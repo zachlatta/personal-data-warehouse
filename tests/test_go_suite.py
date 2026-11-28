@@ -21,7 +21,7 @@ def test_the_go_suite_passes() -> None:
     assert go, "Go is not on PATH; install the version app/go.mod names, since uv run pytest also runs go test ./..."
     env = {key: value for key, value in os.environ.items() if not (key.startswith("PDW_") and "TEST" in key)}
     result = subprocess.run(
-        [go, "test", "./..."], cwd=APP, env=env, capture_output=True, text=True, timeout=900, check=False
+        [go, "test", "-p", "4", "./..."], cwd=APP, env=env, capture_output=True, text=True, timeout=900, check=False
     )
     failures = [line for line in result.stdout.splitlines() if line.startswith(("--- FAIL", "FAIL", "panic:"))]
     assert result.returncode == 0, "\n".join(failures or [result.stdout[-4000:], result.stderr[-4000:]])

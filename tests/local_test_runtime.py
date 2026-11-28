@@ -6,7 +6,7 @@ infrastructure and must never become part of the warehouse runtime.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, MutableMapping
+from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import fcntl
@@ -262,16 +262,47 @@ def callable_requires_postgres(
 OWNED_POSTGRES_URL_ENV = "PDW_TEST_OWNED_POSTGRES_URL"
 
 
-# Workers per CPU when each worker gets its own database. A worker spends much
-# of its time waiting on its Postgres backend, so one per CPU left 20-30% of
-# mew-dev idle; 1.5 beat 1 and 2 on 2026-10-25. More workers than that need
-# more Postgres clusters, and each cluster's data churns through the disk.
-WORKERS_PER_CPU = 1.5
+# Workers per idle CPU for `-n auto`. Capped at MAX_AUTO_WORKERS (overridable
+# via PDW_PYTEST_MAX_WORKERS) so high-core hosts (e.g. 24 vCPUs on mew-dev) do
+# not spawn 25-36 Python workers + 60-95 Postgres backends and burn ~10 GiB RAM.
+WORKERS_PER_CPU = 0.5
+MAX_AUTO_WORKERS = 8
 
 
-# What one worker costs while the suite runs: its Python process (~150 MB after
-# importing every test module) plus its Postgres backend (~30 MB), with margin.
-WORKER_BYTES = 200 * 1024**2
+# What one worker costs while the suite runs: its Python process (~180-220 MB
+# after importing test modules) plus its Postgres backends (~100-150 MB).
+WORKER_BYTES = 350 * 1024**2
+
+
+def max_auto_workers(env: Mapping[str, str]) -> int:
+    raw = env.get("PDW_PYTEST_MAX_WORKERS", "").strip()
+    if raw.isdigit() and int(raw) >= 1:
+        return int(raw)
+    return MAX_AUTO_WORKERS
+
+
+def target_file_count(args: Sequence[str], *, rootdir: Path | None = None) -> int | None:
+    """Count distinct target `.py` test files when pytest is given explicit file args.
+
+    Returns None when any argument is a directory, glob, or non-`.py` selector
+    (or when no positional args were given), so full-suite runs are uncapped by
+    file count.
+    """
+    positional = [arg for arg in args if arg and not arg.startswith("-")]
+    if not positional:
+        return None
+    files: set[Path] = set()
+    for arg in positional:
+        raw_path = arg.split("::", 1)[0]
+        if not raw_path or any(ch in raw_path for ch in "*?["):
+            return None
+        candidate = Path(raw_path)
+        if not candidate.is_absolute() and rootdir is not None:
+            candidate = rootdir / candidate
+        if candidate.is_dir() or candidate.suffix != ".py":
+            return None
+        files.add(candidate.resolve())
+    return len(files) if files else None
 
 
 def auto_worker_count(
@@ -280,19 +311,22 @@ def auto_worker_count(
     cpus: int,
     busy_cpus: float = 0.0,
     available_bytes: int | None = None,
+    target_files: int | None = None,
 ) -> int:
     """What `-n auto` means on this host right now.
 
     Many agents run the suite on one machine at once. A run sizes itself to the
-    CPUs the others leave idle (more workers than that add RAM and contention,
-    not speed) and takes at most half of the memory still available.
-    Oversubscribe only when workers get their own databases.
+    CPUs the others leave idle, caps at MAX_AUTO_WORKERS (or
+    PDW_PYTEST_MAX_WORKERS), takes at most half of the memory still available,
+    and never spawns more workers than the targeted `.py` test files.
     """
     idle = max(1.0, cpus - busy_cpus)
-    per_cpu = 1.0 if env.get("POSTGRES_DATABASE_URL", "").strip() else WORKERS_PER_CPU
-    workers = max(1, round(idle * per_cpu))
+    workers = max(1, round(idle * WORKERS_PER_CPU))
+    workers = min(workers, max_auto_workers(env))
     if available_bytes is not None:
         workers = min(workers, max(1, available_bytes // (2 * WORKER_BYTES)))
+    if target_files is not None:
+        workers = min(workers, max(1, target_files))
     return workers
 
 
@@ -798,6 +832,16 @@ class PostgresTestRuntime:
                 "synchronous_commit=off",
                 "-c",
                 "full_page_writes=off",
+                # Bound disposable Postgres memory: test tables hold only a few
+                # rows, so smaller buffers cut shared + per-backend RAM cleanly.
+                "-c",
+                "shared_buffers=64MB",
+                "-c",
+                "work_mem=2MB",
+                "-c",
+                "maintenance_work_mem=32MB",
+                "-c",
+                "max_wal_size=256MB",
             ],
             timeout=300,
             failure=f"could not start the warehouse Postgres image {image}",

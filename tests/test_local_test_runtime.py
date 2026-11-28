@@ -17,6 +17,7 @@ from personal_data_warehouse.agent_runner import (
 from tests.local_test_runtime import (
     DEFAULT_POSTGRES_IMAGE,
     DisposableDatabases,
+    MAX_AUTO_WORKERS,
     SubscriptionAuthUnavailableError,
     auto_worker_count,
     OWNED_POSTGRES_URL_ENV,
@@ -32,6 +33,7 @@ from tests.local_test_runtime import (
     run_subscription_smoke,
     schedule_key,
     subscription_auth_failure_reason,
+    target_file_count,
     template_provisioner,
     subscription_tests_enabled,
     use_worker_database,
@@ -328,6 +330,14 @@ def test_default_start_launches_extension_complete_postgres_on_a_dynamic_port() 
         "synchronous_commit=off",
         "-c",
         "full_page_writes=off",
+        "-c",
+        "shared_buffers=64MB",
+        "-c",
+        "work_mem=2MB",
+        "-c",
+        "maintenance_work_mem=32MB",
+        "-c",
+        "max_wal_size=256MB",
     ]
     assert ["docker", "port", "pdw-tests-owned-123", "5432/tcp"] in docker.calls
     assert docker.ready_calls == 2
@@ -741,24 +751,48 @@ def test_an_unexpected_worker_id_is_refused() -> None:
         use_worker_database(env, "gw0; DROP")
 
 
-def test_auto_workers_oversubscribe_only_the_owned_per_worker_databases() -> None:
-    assert auto_worker_count({}, cpus=16) == 24
-    assert auto_worker_count({}, cpus=1) == 2
-    # A configured database is shared by every worker, where extra workers
-    # contend instead of filling idle CPU.
-    assert auto_worker_count({"POSTGRES_DATABASE_URL": "postgresql://ci/pdw"}, cpus=4) == 4
+def test_auto_workers_are_capped_and_overrideable_via_env() -> None:
+    assert MAX_AUTO_WORKERS == 8
+    assert auto_worker_count({}, cpus=24) == 8
+    assert auto_worker_count({}, cpus=16) == 8
+    assert auto_worker_count({}, cpus=8) == 4
+    assert auto_worker_count({}, cpus=1) == 1
+    assert auto_worker_count({"PDW_PYTEST_MAX_WORKERS": "12"}, cpus=24) == 12
+    assert auto_worker_count({"PDW_PYTEST_MAX_WORKERS": "4"}, cpus=24) == 4
+    assert auto_worker_count({"PDW_PYTEST_MAX_WORKERS": "bogus"}, cpus=24) == 8
 
 
 def test_auto_workers_size_to_the_cpus_other_runs_leave_idle() -> None:
     # Another agent's suite already keeps 12 of 16 CPUs busy: more workers
     # would only add RAM and contention, not speed.
-    assert auto_worker_count({}, cpus=16, busy_cpus=12.0) == 6
-    assert auto_worker_count({}, cpus=16, busy_cpus=16.0) == 2
+    assert auto_worker_count({}, cpus=16, busy_cpus=12.0) == 2
+    assert auto_worker_count({}, cpus=24, busy_cpus=16.0) == 4
+    assert auto_worker_count({}, cpus=16, busy_cpus=16.0) == 1
 
 
 def test_auto_workers_leave_half_the_available_memory_alone() -> None:
-    assert auto_worker_count({}, cpus=16, available_bytes=2 * 1024**3) == 5
+    # At 350 MiB per worker, 2 GiB available -> half is 1 GiB -> 2 workers.
+    assert auto_worker_count({}, cpus=16, available_bytes=2 * 1024**3) == 2
     assert auto_worker_count({}, cpus=16, available_bytes=1) == 1
+
+
+def test_auto_workers_cap_to_targeted_test_files(tmp_path) -> None:
+    (tmp_path / "tests").mkdir()
+    a = tmp_path / "tests" / "test_a.py"
+    b = tmp_path / "tests" / "test_b.py"
+    a.write_text("", encoding="utf-8")
+    b.write_text("", encoding="utf-8")
+
+    assert target_file_count([], rootdir=tmp_path) is None
+    assert target_file_count(["tests"], rootdir=tmp_path) is None
+    assert target_file_count(["tests/test_*.py"], rootdir=tmp_path) is None
+    assert target_file_count(["tests/test_a.py"], rootdir=tmp_path) == 1
+    assert target_file_count(["tests/test_a.py::test_one", "tests/test_a.py::test_two"], rootdir=tmp_path) == 1
+    assert target_file_count(["tests/test_a.py", "tests/test_b.py"], rootdir=tmp_path) == 2
+
+    assert auto_worker_count({}, cpus=24, target_files=1) == 1
+    assert auto_worker_count({}, cpus=24, target_files=5) == 5
+    assert auto_worker_count({}, cpus=24, target_files=20) == 8
 
 
 def test_workers_bypass_the_userland_port_proxy_when_the_container_ip_answers() -> None:

@@ -36,9 +36,9 @@ Development practices:
   `pyproject.toml`; `-n 0` for a serial run or `--pdb`): each test warehouse is its own
   `pdw_test_*` namespace, and a lock that guards one namespace's objects is keyed per namespace
   (`index_refresh_lock_key`, `query_role_setup_lock_key`). When the run owns its Postgres
-  (`tests/local_test_runtime.py`), `-n auto` is 1.5 workers per CPU the box leaves idle (sampled
-  from /proc/stat at startup, capped at half of MemAvailable), so concurrent agents' suites do
-  not stack RAM. Each worker gets its own database (DDL invalidations and advisory locks are
+  (`tests/local_test_runtime.py`), `-n auto` is 0.5 workers per idle CPU (sampled from
+  `/proc/stat`, capped at 8 — override `PDW_PYTEST_MAX_WORKERS` — half of MemAvailable, and
+  the targeted `.py` file count), so concurrent suites do not stack RAM. Each worker gets its own database (DDL invalidations and advisory locks are
   per database) with JIT off, connects straight to the container IP, and tests run
   longest-first from the last run's durations in `.pytest_cache`. Each Postgres test then runs
   in its own database cloned from a worker template and dropped whole; a test calling a
