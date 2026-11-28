@@ -504,49 +504,11 @@ func (r *Runner) closeGap(stream Stream, w *walk) error {
 
 // readPage fetches, uploads and records one page.
 func (r *Runner) readPage(stream Stream, cursor string, first bool) (pageRead, error) {
-	if r.requests > 0 {
-		gap := r.Delay
-		if r.Pace != nil {
-			gap = r.Pace.Gap()
-		}
-		if gap > 0 {
-			r.Sleep(gap)
-		}
-	}
-	r.requests++
-	query := stream
-	if r.fellBack[stream.Name] && stream.Fallback != nil {
-		query = *stream.Fallback
-	}
-	data, err := r.query(query, cursor)
-	if err != nil && stream.Fallback != nil && !r.fellBack[stream.Name] && strings.Contains(err.Error(), "HTTP 404") {
-		r.Logger.Warningf("X %s: %s answered 404; reading %s instead for this run", stream.Name, stream.Operation, stream.Fallback.Operation)
-		if r.fellBack == nil {
-			r.fellBack = map[string]bool{}
-		}
-		r.fellBack[stream.Name] = true
-		query = *stream.Fallback
-		if r.Pace != nil {
-			r.Sleep(r.Pace.Gap())
-		} else if r.Delay > 0 {
-			r.Sleep(r.Delay)
-		}
-		data, err = r.query(query, cursor)
-	}
+	page, operation, err := r.fetchPage(stream, cursor)
 	if err != nil {
 		return pageRead{}, err
 	}
-	stream.Operation = query.Operation
-	if remaining := r.API.RemainingRequests(); remaining == 0 {
-		r.Logger.Warningf("X %s: rate limit exhausted after this page; resuming next run", stream.Name)
-		r.summary.RateLimited = append(r.summary.RateLimited, stream.Name)
-		r.exhausted = true
-		if err := r.coolDown(stream.Name, time.Time{}); err != nil {
-			return pageRead{}, err
-		}
-	}
-	r.summary.Pages++
-	page := ParsePage(data)
+	stream.Operation = operation
 	now := r.Now()
 	posts := map[string]Post{}
 	var order []string
@@ -784,7 +746,7 @@ func (r *Runner) syncFollowers(stream Stream) error {
 }
 
 func (r *Runner) readFollowerPageDry(stream Stream, cursor string) (string, bool, error) {
-	page, err := r.fetchPage(stream, cursor)
+	page, _, err := r.fetchPage(stream, cursor)
 	if err != nil {
 		return "", false, err
 	}
@@ -813,7 +775,11 @@ func (r *Runner) readFollowerPageDry(stream Stream, cursor string) (string, bool
 	return page.BottomCursor, done, nil
 }
 
-func (r *Runner) fetchPage(stream Stream, cursor string) (Page, error) {
+// fetchPage paces, sends and parses one request for a stream, falling back
+// to the stream's alternate query for the rest of the run when the primary
+// answers 404, and starts a cooldown when X reports the budget spent. It
+// returns the operation actually read.
+func (r *Runner) fetchPage(stream Stream, cursor string) (Page, string, error) {
 	if r.requests > 0 {
 		gap := r.Delay
 		if r.Pace != nil {
@@ -824,24 +790,42 @@ func (r *Runner) fetchPage(stream Stream, cursor string) (Page, error) {
 		}
 	}
 	r.requests++
-	data, err := r.query(stream, cursor)
+	query := stream
+	if r.fellBack[stream.Name] && stream.Fallback != nil {
+		query = *stream.Fallback
+	}
+	data, err := r.query(query, cursor)
+	if err != nil && stream.Fallback != nil && !r.fellBack[stream.Name] && strings.Contains(err.Error(), "HTTP 404") {
+		r.Logger.Warningf("X %s: %s answered 404; reading %s instead for this run", stream.Name, stream.Operation, stream.Fallback.Operation)
+		if r.fellBack == nil {
+			r.fellBack = map[string]bool{}
+		}
+		r.fellBack[stream.Name] = true
+		query = *stream.Fallback
+		if r.Pace != nil {
+			r.Sleep(r.Pace.Gap())
+		} else if r.Delay > 0 {
+			r.Sleep(r.Delay)
+		}
+		data, err = r.query(query, cursor)
+	}
 	if err != nil {
-		return Page{}, err
+		return Page{}, "", err
 	}
 	if remaining := r.API.RemainingRequests(); remaining == 0 {
 		r.Logger.Warningf("X %s: rate limit exhausted after this page; resuming next run", stream.Name)
 		r.summary.RateLimited = append(r.summary.RateLimited, stream.Name)
 		r.exhausted = true
 		if err := r.coolDown(stream.Name, time.Time{}); err != nil {
-			return Page{}, err
+			return Page{}, "", err
 		}
 	}
 	r.summary.Pages++
-	return ParsePage(data), nil
+	return ParsePage(data), query.Operation, nil
 }
 
 func (r *Runner) readFollowerPage(stream Stream, sweep *FollowerSweepState) (done bool, aborted bool, err error) {
-	page, err := r.fetchPage(stream, sweep.Cursor)
+	page, _, err := r.fetchPage(stream, sweep.Cursor)
 	if err != nil {
 		return false, false, err
 	}

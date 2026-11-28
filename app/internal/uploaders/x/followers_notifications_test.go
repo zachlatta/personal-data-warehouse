@@ -576,9 +576,9 @@ func TestFollowersSweepContinuesPastMidSweepEmptyPageWithLiveCursor(t *testing.T
 	api2 := &fakeAPI{
 		remaining: -1,
 		pages: map[string]map[string]any{
-			"Followers|":       roundTrip(t, profileTimeline(userEntry("10", u1), cursorEntry("Bottom", "cur-empty"))),
+			"Followers|":          roundTrip(t, profileTimeline(userEntry("10", u1), cursorEntry("Bottom", "cur-empty"))),
 			"Followers|cur-empty": roundTrip(t, profileTimeline(cursorEntry("Bottom", "cur-p3"))),
-			"Followers|cur-p3": roundTrip(t, profileTimeline(userEntry("9", u2), cursorEntry("Bottom", "0|end"))),
+			"Followers|cur-p3":    roundTrip(t, profileTimeline(userEntry("9", u2), cursorEntry("Bottom", "0|end"))),
 		},
 	}
 	up2 := &recordingUploader{}
@@ -626,7 +626,7 @@ func TestFollowersSweepAbortsAfterConsecutiveEmptyPagesWithLiveCursors(t *testin
 	api2 := &fakeAPI{
 		remaining: -1,
 		pages: map[string]map[string]any{
-			"Followers|":     roundTrip(t, profileTimeline(userEntry("10", u1), cursorEntry("Bottom", "cur-e1"))),
+			"Followers|":       roundTrip(t, profileTimeline(userEntry("10", u1), cursorEntry("Bottom", "cur-e1"))),
 			"Followers|cur-e1": roundTrip(t, profileTimeline(cursorEntry("Bottom", "cur-e2"))),
 			"Followers|cur-e2": roundTrip(t, profileTimeline(cursorEntry("Bottom", "cur-e3"))),
 			"Followers|cur-e3": roundTrip(t, profileTimeline(cursorEntry("Bottom", "cur-e4"))),
