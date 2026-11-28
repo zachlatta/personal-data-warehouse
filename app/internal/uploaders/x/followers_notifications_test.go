@@ -501,3 +501,212 @@ func TestFollowersSweepAbortsUnfollowDetectionOnSuspiciouslyTruncatedResponse(t 
 		t.Fatalf("truncated sweep must abort unfollow detection, got %+v", sum2)
 	}
 }
+
+func TestParseNotificationTimestampHandlesBothStringAndJSONNumber(t *testing.T) {
+	want := time.UnixMilli(1795700000000).UTC()
+	strEntry := map[string]any{
+		"itemType":          "TimelineNotification",
+		"id":                "n-str",
+		"notification_icon": "heart_icon",
+		"rich_message":      map[string]any{"text": "Synth liked your post"},
+		"timestamp_ms":      "1795700000000",
+	}
+	numEntry := roundTrip(t, map[string]any{
+		"itemType":          "TimelineNotification",
+		"id":                "n-num",
+		"notification_icon": "heart_icon",
+		"rich_message":      map[string]any{"text": "Synth liked your post"},
+		"timestamp_ms":      1795700000000,
+	})
+	nStr, _, ok1 := x.ParseNotificationItem("entry-str", 1, strEntry)
+	nNum, _, ok2 := x.ParseNotificationItem("entry-num", 2, numEntry)
+	if !ok1 || !ok2 {
+		t.Fatalf("ok1=%v ok2=%v", ok1, ok2)
+	}
+	if !nStr.OccurredAt.Equal(want) {
+		t.Fatalf("string timestamp_ms = %v, want %v", nStr.OccurredAt, want)
+	}
+	if !nNum.OccurredAt.Equal(want) {
+		t.Fatalf("numeric timestamp_ms = %v, want %v", nNum.OccurredAt, want)
+	}
+}
+
+func TestFollowersSweepContinuesPastMidSweepEmptyPageWithLiveCursor(t *testing.T) {
+	state, err := x.OpenState(filepath.Join(t.TempDir(), "state.sqlite"), myHandle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+
+	u1 := followerUserResult("801", "synth_f1", "Follower One")
+	u2 := followerUserResult("802", "synth_f2", "Follower Two")
+	stream, _ := x.StreamByName("followers")
+	t0 := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+
+	// Baseline: u1 and u2 follow.
+	api1 := &fakeAPI{
+		remaining: -1,
+		pages: map[string]map[string]any{
+			"Followers|": roundTrip(t, profileTimeline(userEntry("10", u1), userEntry("9", u2), cursorEntry("Bottom", "0|end"))),
+		},
+	}
+	if _, err := (&x.Runner{
+		Account: myHandle, UserID: myID, API: api1, Client: &recordingUploader{}, State: state,
+		Streams: []x.Stream{stream}, BackfillPages: 5, Logger: common.NewWriterLogger(io.Discard),
+		Now: func() time.Time { return t0 },
+	}).Sync(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Next sweep: page 1 has u1, page 2 is empty with a live cursor, page 3 has u2 + terminal cursor.
+	// Must NOT finalize early on page 2 and must NOT falsely unfollow u2!
+	t2 := t0.Add(7 * time.Hour)
+	api2 := &fakeAPI{
+		remaining: -1,
+		pages: map[string]map[string]any{
+			"Followers|":       roundTrip(t, profileTimeline(userEntry("10", u1), cursorEntry("Bottom", "cur-empty"))),
+			"Followers|cur-empty": roundTrip(t, profileTimeline(cursorEntry("Bottom", "cur-p3"))),
+			"Followers|cur-p3": roundTrip(t, profileTimeline(userEntry("9", u2), cursorEntry("Bottom", "0|end"))),
+		},
+	}
+	up2 := &recordingUploader{}
+	sum2, err := (&x.Runner{
+		Account: myHandle, UserID: myID, API: api2, Client: up2, State: state,
+		Streams: []x.Stream{stream}, BackfillPages: 5, Logger: common.NewWriterLogger(io.Discard),
+		Now: func() time.Time { return t2 },
+	}).Sync()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum2.Unfollows != 0 || sum2.Followers != 2 || len(api2.calls) != 3 {
+		t.Fatalf("mid-sweep empty page summary=%+v calls=%v", sum2, api2.calls)
+	}
+}
+
+func TestFollowersSweepAbortsAfterConsecutiveEmptyPagesWithLiveCursors(t *testing.T) {
+	state, err := x.OpenState(filepath.Join(t.TempDir(), "state.sqlite"), myHandle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+
+	u1 := followerUserResult("801", "synth_f1", "Follower One")
+	u2 := followerUserResult("802", "synth_f2", "Follower Two")
+	stream, _ := x.StreamByName("followers")
+	t0 := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+
+	api1 := &fakeAPI{
+		remaining: -1,
+		pages: map[string]map[string]any{
+			"Followers|": roundTrip(t, profileTimeline(userEntry("10", u1), userEntry("9", u2), cursorEntry("Bottom", "0|end"))),
+		},
+	}
+	if _, err := (&x.Runner{
+		Account: myHandle, UserID: myID, API: api1, Client: &recordingUploader{}, State: state,
+		Streams: []x.Stream{stream}, BackfillPages: 5, Logger: common.NewWriterLogger(io.Discard),
+		Now: func() time.Time { return t0 },
+	}).Sync(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3 consecutive empty pages with live advancing cursors -> abort sweep, 0 unfollows, sweep reset to idle.
+	t2 := t0.Add(7 * time.Hour)
+	api2 := &fakeAPI{
+		remaining: -1,
+		pages: map[string]map[string]any{
+			"Followers|":     roundTrip(t, profileTimeline(userEntry("10", u1), cursorEntry("Bottom", "cur-e1"))),
+			"Followers|cur-e1": roundTrip(t, profileTimeline(cursorEntry("Bottom", "cur-e2"))),
+			"Followers|cur-e2": roundTrip(t, profileTimeline(cursorEntry("Bottom", "cur-e3"))),
+			"Followers|cur-e3": roundTrip(t, profileTimeline(cursorEntry("Bottom", "cur-e4"))),
+		},
+	}
+	up2 := &recordingUploader{}
+	sum2, err := (&x.Runner{
+		Account: myHandle, UserID: myID, API: api2, Client: up2, State: state,
+		Streams: []x.Stream{stream}, BackfillPages: 5, Logger: common.NewWriterLogger(io.Discard),
+		Now: func() time.Time { return t2 },
+	}).Sync()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum2.Unfollows != 0 {
+		t.Fatalf("consecutive empty pages must abort without unfollows, got %+v", sum2)
+	}
+	sw, err := state.FollowerSweep()
+	if err != nil || sw.Status != "idle" {
+		t.Fatalf("expected aborted sweep to reset to idle, got %+v err=%v", sw, err)
+	}
+}
+
+func TestFollowersSweepTightenedThresholdsRejectPartialSweep(t *testing.T) {
+	state, err := x.OpenState(filepath.Join(t.TempDir(), "state.sqlite"), myHandle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+
+	// Build a 100-follower baseline.
+	entries := make([]map[string]any, 0, 101)
+	for i := 1; i <= 100; i++ {
+		u := followerUserResult(fmt.Sprintf("%d", 2000+i), fmt.Sprintf("synth_%d", i), fmt.Sprintf("Synth %d", i))
+		entries = append(entries, userEntry(fmt.Sprintf("%d", 200-i), u))
+	}
+	entries = append(entries, cursorEntry("Bottom", "0|end"))
+
+	stream, _ := x.StreamByName("followers")
+	t0 := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	api1 := &fakeAPI{
+		remaining: -1,
+		pages:     map[string]map[string]any{"Followers|": roundTrip(t, profileTimeline(entries...))},
+	}
+	if _, err := (&x.Runner{
+		Account: myHandle, UserID: myID, API: api1, Client: &recordingUploader{}, State: state,
+		Streams: []x.Stream{stream}, BackfillPages: 5, ExpectedFollowers: 100,
+		Logger: common.NewWriterLogger(io.Discard), Now: func() time.Time { return t0 },
+	}).Sync(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Next sweep returns only 75 of 100 (< 90% of baseline) -> must abort, 0 unfollows.
+	t2 := t0.Add(7 * time.Hour)
+	partial75 := append(append([]map[string]any(nil), entries[:75]...), cursorEntry("Bottom", "0|end"))
+	api2 := &fakeAPI{
+		remaining: -1,
+		pages:     map[string]map[string]any{"Followers|": roundTrip(t, profileTimeline(partial75...))},
+	}
+	up2 := &recordingUploader{}
+	sum2, err := (&x.Runner{
+		Account: myHandle, UserID: myID, API: api2, Client: up2, State: state,
+		Streams: []x.Stream{stream}, BackfillPages: 5, Logger: common.NewWriterLogger(io.Discard),
+		Now: func() time.Time { return t2 },
+	}).Sync()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum2.Unfollows != 0 {
+		t.Fatalf("75%% partial sweep must abort under 90%% baseline guard, got %+v", sum2)
+	}
+
+	// Also verify ExpectedFollowers guard (70 of 100 reported followers -> < 85% -> abort on fresh state).
+	state2, err := x.OpenState(filepath.Join(t.TempDir(), "state2.sqlite"), myHandle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state2.Close()
+	partial70 := append(append([]map[string]any(nil), entries[:70]...), cursorEntry("Bottom", "0|end"))
+	api3 := &fakeAPI{
+		remaining: -1,
+		pages:     map[string]map[string]any{"Followers|": roundTrip(t, profileTimeline(partial70...))},
+	}
+	if _, err := (&x.Runner{
+		Account: myHandle, UserID: myID, API: api3, Client: &recordingUploader{}, State: state2,
+		Streams: []x.Stream{stream}, BackfillPages: 5, ExpectedFollowers: 100,
+		Logger: common.NewWriterLogger(io.Discard), Now: func() time.Time { return t0 },
+	}).Sync(); err != nil {
+		t.Fatal(err)
+	}
+	sw2, err := state2.FollowerSweep()
+	if err != nil || sw2.HasCompletedBaseline {
+		t.Fatalf("expected <85%% of ExpectedFollowers to abort without completing baseline, got %+v err=%v", sw2, err)
+	}
+}

@@ -132,10 +132,11 @@ type Uploader interface {
 // every run; the backfill walks older history a few pages a run so a first
 // sync of years of likes never bursts into X's rate limits.
 const (
-	DefaultIncrementalPages      = 3
-	DefaultBackfillPages         = 5
-	DefaultRequestDelay          = 3 * time.Second
-	DefaultFollowerSweepInterval = 6 * time.Hour
+	DefaultIncrementalPages          = 3
+	DefaultBackfillPages             = 5
+	DefaultRequestDelay              = 3 * time.Second
+	DefaultFollowerSweepInterval     = 6 * time.Hour
+	maxConsecutiveEmptyFollowerPages = 3
 )
 
 // Summary is the run's counts.
@@ -178,6 +179,9 @@ type Runner struct {
 	// FollowerSweepInterval is how long to wait after a completed follower
 	// sweep before starting the next one (default DefaultFollowerSweepInterval).
 	FollowerSweepInterval time.Duration
+	// ExpectedFollowers is the account's reported follower count from
+	// UserByScreenName (0 if unavailable), used to guard against truncated sweeps.
+	ExpectedFollowers int
 	// Pace randomizes gaps, stream order, skips, page budgets and cooldowns;
 	// nil keeps every run identical (a fixed Delay, the listed order).
 	Pace              *Pacer
@@ -759,9 +763,12 @@ func (r *Runner) syncFollowers(stream Stream) error {
 		pageLimit = r.Pages
 	}
 	for page, budget := 0, r.pages(pageLimit); page < budget; page++ {
-		done, err := r.readFollowerPage(stream, &sweep)
+		done, aborted, err := r.readFollowerPage(stream, &sweep)
 		if err != nil || r.summary.Deferred {
 			return err
+		}
+		if aborted {
+			return r.State.AbortFollowerSweep(sweep.SweepID, r.Now())
 		}
 		if done {
 			return r.finishFollowerSweep(sweep)
@@ -833,10 +840,10 @@ func (r *Runner) fetchPage(stream Stream, cursor string) (Page, error) {
 	return ParsePage(data), nil
 }
 
-func (r *Runner) readFollowerPage(stream Stream, sweep *FollowerSweepState) (bool, error) {
+func (r *Runner) readFollowerPage(stream Stream, sweep *FollowerSweepState) (done bool, aborted bool, err error) {
 	page, err := r.fetchPage(stream, sweep.Cursor)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	now := r.Now()
 	var users []User
@@ -857,7 +864,7 @@ func (r *Runner) readFollowerPage(stream Stream, sweep *FollowerSweepState) (boo
 			if reason := r.BeforeUploadCheck(); reason != "" {
 				r.Logger.Warningf("Skipping X upload: %s", reason)
 				r.summary.Deferred = true
-				return false, nil
+				return false, false, nil
 			}
 		}
 		r.guarded = true
@@ -868,7 +875,7 @@ func (r *Runner) readFollowerPage(stream Stream, sweep *FollowerSweepState) (boo
 		for _, u := range users {
 			existing, ok, err := r.State.Follower(u.UserID)
 			if err != nil {
-				return false, err
+				return false, false, err
 			}
 			firstSeen := now
 			followCount := int64(1)
@@ -913,11 +920,11 @@ func (r *Runner) readFollowerPage(stream Stream, sweep *FollowerSweepState) (boo
 		}
 		body, err := common.GzipJSONL(records)
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
 		stored, err := r.Client.UploadXBatch(body, common.ISOFormat(now))
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
 		r.summary.Batches++
 		r.summary.Followers += len(users)
@@ -925,19 +932,32 @@ func (r *Runner) readFollowerPage(stream Stream, sweep *FollowerSweepState) (boo
 			stored.StorageKey, len(users), newFollows)
 		for _, f := range toStore {
 			if err := r.State.MarkSweepFollowerSeen(sweep.SweepID, f.UserID); err != nil {
-				return false, err
+				return false, false, err
 			}
 			if err := r.State.UpsertFollower(f); err != nil {
-				return false, err
+				return false, false, err
 			}
 		}
 	}
 
-	done := len(users) == 0 || IsEndCursor(page.BottomCursor) || page.BottomCursor == sweep.Cursor
+	terminal := IsEndCursor(page.BottomCursor) || page.BottomCursor == sweep.Cursor
 	sweep.Cursor = page.BottomCursor
 	sweep.PagesRead++
 	sweep.UsersSeen += len(users)
-	return done, nil
+	if len(users) > 0 {
+		sweep.ConsecutiveEmpty = 0
+		return terminal, false, nil
+	}
+	if terminal {
+		return true, false, nil
+	}
+	sweep.ConsecutiveEmpty++
+	if sweep.ConsecutiveEmpty >= maxConsecutiveEmptyFollowerPages {
+		r.Logger.Warningf("X followers: sweep %s saw %d consecutive empty pages with live cursors; aborting sweep without marking unfollowers",
+			sweep.SweepID, sweep.ConsecutiveEmpty)
+		return false, true, nil
+	}
+	return false, false, nil
 }
 
 func (r *Runner) finishFollowerSweep(sweep FollowerSweepState) error {
@@ -946,12 +966,17 @@ func (r *Runner) finishFollowerSweep(sweep FollowerSweepState) error {
 	if err != nil {
 		return err
 	}
-	// Safety guard: if X returned a truncated/empty sweep compared to the last
-	// completed baseline, abort without marking thousands of people unfollowed.
-	if sweep.HasCompletedBaseline && ((sweep.LastCompletedCount >= 20 && distinctSeen == 0) ||
-		(sweep.LastCompletedCount >= 50 && distinctSeen < sweep.LastCompletedCount/2)) {
-		r.Logger.Warningf("X followers: sweep %s saw only %d users (previous completed sweep saw %d); aborting unfollow detection to avoid false positives",
+	// Safety guards: never mark followers unfollowed if the sweep saw
+	// suspiciously fewer followers than the last completed baseline (<90%) or
+	// the account's reported follower count from UserByScreenName (<85%).
+	if sweep.HasCompletedBaseline && sweep.LastCompletedCount >= 20 && distinctSeen*10 < sweep.LastCompletedCount*9 {
+		r.Logger.Warningf("X followers: sweep %s saw only %d users (<90%% of previous completed sweep %d); aborting unfollow detection to avoid false positives",
 			sweep.SweepID, distinctSeen, sweep.LastCompletedCount)
+		return r.State.AbortFollowerSweep(sweep.SweepID, now)
+	}
+	if r.ExpectedFollowers >= 20 && distinctSeen*100 < r.ExpectedFollowers*85 {
+		r.Logger.Warningf("X followers: sweep %s saw only %d users (<85%% of reported follower count %d); aborting unfollow detection to avoid false positives",
+			sweep.SweepID, distinctSeen, r.ExpectedFollowers)
 		return r.State.AbortFollowerSweep(sweep.SweepID, now)
 	}
 	missing, err := r.State.MissingFollowersForSweep(sweep.SweepID)

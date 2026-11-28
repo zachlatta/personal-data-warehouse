@@ -310,6 +310,7 @@ func RunWith(args []string, stdout, stderr io.Writer, getenv func(string) string
 		BackfillPages:         *backfillPages,
 		Delay:                 requestDelay(env),
 		FollowerSweepInterval: followerSweepIntervalFromEnv(env),
+		ExpectedFollowers:     UserFollowersCount(user),
 		Pace:                  pacer,
 		Sleep:                 deps.Sleep,
 		Now:                   deps.Now,

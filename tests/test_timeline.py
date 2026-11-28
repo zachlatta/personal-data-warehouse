@@ -1243,6 +1243,8 @@ def _seed_x(wh: PostgresWarehouse) -> None:
             post("x4", 6, "fan", "Look at what the team built"),
             post("x5", 5, "quoted", "The post that got quoted"),
             post("x6", 4, "zachlatta", "RT @writer: A thread about databases", is_retweet=1, retweeted_post_id="x3"),
+            # Quote of Zach's own post x1 without @-mentioning him: still direct.
+            post("x7", 3, "quoter", "Great launch!", is_quote=1, quoted_post_id="x1"),
         ]
     )
     wh.insert_x_user_posts(
@@ -1743,7 +1745,7 @@ EXPECTED_SEEDED_EVENTS = {
     # The hidden tool turn is machinery, not conversation.
     "whoop_private_coach": 2,
     "hacker_news_item": 4,
-    "x_post": 6,
+    "x_post": 7,
     # 3 non-tweet notifications (xn1 like, xn2 quote, xn3 system); tweet-x2 is skipped.
     "x_notification": 3,
     # 2 post-baseline transitions (follow:802, unfollow:801); baseline follow:801 is skipped.
@@ -1950,6 +1952,7 @@ def test_backfill_normalizes_every_source(warehouse):
         "x4": "direct",  # filed under his mentions
         "x5": "noise",  # context that rode along
         "x6": "self",  # his repost
+        "x7": "direct",  # a quote of his post without an @-mention
     }
     assert x_posts["x2"]["context"] == x_posts["x1"]["context"] == "x1"
     assert x_posts["x1"]["title"] == "X: @zachlatta"

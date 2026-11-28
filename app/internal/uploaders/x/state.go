@@ -68,6 +68,7 @@ func OpenState(path, account string) (*State, error) {
 			updated_at TEXT NOT NULL DEFAULT '',
 			pages_read INTEGER NOT NULL DEFAULT 0,
 			users_seen INTEGER NOT NULL DEFAULT 0,
+			consecutive_empty INTEGER NOT NULL DEFAULT 0,
 			has_completed_baseline INTEGER NOT NULL DEFAULT 0,
 			last_completed_at TEXT NOT NULL DEFAULT '',
 			last_completed_count INTEGER NOT NULL DEFAULT 0
@@ -91,23 +92,32 @@ func OpenState(path, account string) (*State, error) {
 	return s, nil
 }
 
-// ensureOperationColumns adds the operation column to backfill and catchup in
-// existing state databases created before per-operation cursor tracking.
+// ensureOperationColumns adds additive columns to existing state databases
+// created before per-operation cursor tracking or consecutive-empty sweep tracking.
 func (s *State) ensureOperationColumns() error {
-	for _, table := range []string{"backfill", "catchup"} {
-		rows, err := common.Query(s.db.DB, "PRAGMA table_info("+table+")")
+	migrations := []struct {
+		table  string
+		column string
+		ddl    string
+	}{
+		{"backfill", "operation", "ALTER TABLE backfill ADD COLUMN operation TEXT NOT NULL DEFAULT ''"},
+		{"catchup", "operation", "ALTER TABLE catchup ADD COLUMN operation TEXT NOT NULL DEFAULT ''"},
+		{"follower_sweep", "consecutive_empty", "ALTER TABLE follower_sweep ADD COLUMN consecutive_empty INTEGER NOT NULL DEFAULT 0"},
+	}
+	for _, m := range migrations {
+		rows, err := common.Query(s.db.DB, "PRAGMA table_info("+m.table+")")
 		if err != nil {
 			return err
 		}
-		hasOp := false
+		hasCol := false
 		for _, row := range rows {
-			if row.String("name") == "operation" {
-				hasOp = true
+			if row.String("name") == m.column {
+				hasCol = true
 				break
 			}
 		}
-		if !hasOp {
-			if _, err := s.db.DB.Exec("ALTER TABLE " + table + " ADD COLUMN operation TEXT NOT NULL DEFAULT ''"); err != nil {
+		if !hasCol {
+			if _, err := s.db.DB.Exec(m.ddl); err != nil {
 				return err
 			}
 		}
@@ -286,6 +296,7 @@ type FollowerSweepState struct {
 	StartedAt            time.Time
 	PagesRead            int
 	UsersSeen            int
+	ConsecutiveEmpty     int
 	HasCompletedBaseline bool
 	LastCompletedAt      time.Time
 	LastCompletedCount   int
@@ -400,7 +411,7 @@ func (s *State) MissingFollowersForSweep(sweepID string) ([]StoredFollower, erro
 func (s *State) FollowerSweep() (FollowerSweepState, error) {
 	rows, err := common.Query(s.db.DB,
 		`SELECT sweep_id, status, cursor, started_at, pages_read, users_seen,
-		        has_completed_baseline, last_completed_at, last_completed_count
+		        consecutive_empty, has_completed_baseline, last_completed_at, last_completed_count
 		 FROM follower_sweep WHERE id = 1`)
 	if err != nil || len(rows) == 0 {
 		return FollowerSweepState{Status: "idle"}, err
@@ -412,6 +423,7 @@ func (s *State) FollowerSweep() (FollowerSweepState, error) {
 		Cursor:               row.String("cursor"),
 		PagesRead:            int(row.Int("pages_read")),
 		UsersSeen:            int(row.Int("users_seen")),
+		ConsecutiveEmpty:     int(row.Int("consecutive_empty")),
 		HasCompletedBaseline: row.Int("has_completed_baseline") != 0,
 		LastCompletedCount:   int(row.Int("last_completed_count")),
 	}
@@ -467,9 +479,9 @@ func (s *State) SaveFollowerSweep(st FollowerSweepState, now time.Time) error {
 	_, err := s.db.DB.Exec(
 		`INSERT INTO follower_sweep (
 			id, sweep_id, status, cursor, started_at, updated_at,
-			pages_read, users_seen, has_completed_baseline,
+			pages_read, users_seen, consecutive_empty, has_completed_baseline,
 			last_completed_at, last_completed_count
-		) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			sweep_id = excluded.sweep_id,
 			status = excluded.status,
@@ -478,11 +490,12 @@ func (s *State) SaveFollowerSweep(st FollowerSweepState, now time.Time) error {
 			updated_at = excluded.updated_at,
 			pages_read = excluded.pages_read,
 			users_seen = excluded.users_seen,
+			consecutive_empty = excluded.consecutive_empty,
 			has_completed_baseline = excluded.has_completed_baseline,
 			last_completed_at = excluded.last_completed_at,
 			last_completed_count = excluded.last_completed_count`,
 		st.SweepID, st.Status, st.Cursor, started, common.ISOFormat(now),
-		st.PagesRead, st.UsersSeen, baseline, lastCompleted, st.LastCompletedCount,
+		st.PagesRead, st.UsersSeen, st.ConsecutiveEmpty, baseline, lastCompleted, st.LastCompletedCount,
 	)
 	return err
 }
@@ -499,6 +512,7 @@ func (s *State) CompleteFollowerSweep(sweepID string, totalSeen int, now time.Ti
 	}
 	st.Status = "idle"
 	st.Cursor = ""
+	st.ConsecutiveEmpty = 0
 	st.UsersSeen = totalSeen
 	st.HasCompletedBaseline = true
 	st.LastCompletedAt = now.UTC()
@@ -519,5 +533,6 @@ func (s *State) AbortFollowerSweep(sweepID string, now time.Time) error {
 	}
 	st.Status = "idle"
 	st.Cursor = ""
+	st.ConsecutiveEmpty = 0
 	return s.SaveFollowerSweep(st, now)
 }

@@ -603,10 +603,12 @@ launchctl enable gui/$(id -u)/com.zachlatta.personal-data-warehouse.x-upload
 **Followers and unfollowers.** A full follower list is walked incrementally across runs
 (up to `--backfill-pages` per run, paced like every other stream) in `follower_sweep` /
 `follower_sweep_seen` in `x-upload-state.sqlite`. Unfollowers are detected **only** when a
-sweep reaches the end cleanly (`0|...` cursor or empty page), never on a partial or
-rate-limited run, and a sweep that sees fewer than half of the previous completed baseline
-(when baseline ≥ 50) or 0 users (when baseline ≥ 20) aborts unfollow detection to guard
-against truncated API responses. When a sweep completes cleanly, any active follower not seen
+sweep reaches a terminal cursor (`0|...`, empty, or repeated cursor), never on a partial,
+rate-limited, or mid-sweep empty page (up to 3 consecutive empty pages with live cursors
+before aborting the sweep), and a sweep that sees fewer than 90% of the previous completed
+baseline (when baseline ≥ 20) or fewer than 85% of the account's reported follower count
+from `UserByScreenName` (when ≥ 20) aborts unfollow detection to guard against truncated
+API responses. When a sweep completes cleanly, any active follower not seen
 in that sweep is marked `is_following = 0` with `unfollowed_at` stamped in `base_x.followers`
 and an `unfollowed` row in `base_x.follower_events`. After a sweep finishes, the next sweep
 waits `X_FOLLOWER_SWEEP_INTERVAL_HOURS` (default 6 h; `--mode full` starts immediately).

@@ -338,6 +338,19 @@ func UserID(data map[string]any) string {
 	return str(asMap(asMap(data["user"])["result"])["rest_id"])
 }
 
+// UserFollowersCount reads the account's reported follower count from a
+// UserByScreenName response (0 when absent).
+func UserFollowersCount(data map[string]any) int {
+	result := asMap(asMap(data["user"])["result"])
+	if result == nil {
+		return 0
+	}
+	return int(firstInt64(
+		asMap(result["relationship_counts"])["followers"],
+		asMap(result["legacy"])["followers_count"],
+	))
+}
+
 // NormalizeUser reads one GraphQL user result; ok is false for unavailable or
 // tombstone users with no rest_id.
 func NormalizeUser(result map[string]any) (User, bool) {
@@ -499,7 +512,9 @@ func ParseNotificationItem(entryID string, sortIndex int64, itemContent map[stri
 	}
 
 	var occurredAt time.Time
-	if ms := int64Of(firstNonEmpty(str(src["timestamp_ms"]), str(itemContent["timestamp_ms"]))); ms > 0 {
+	// timestamp_ms may arrive as either a JSON string ("1700000000000") or a
+	// JSON number (1700000000000 decoded as float64); never route through str().
+	if ms := firstInt64(src["timestamp_ms"], itemContent["timestamp_ms"]); ms > 0 {
 		occurredAt = time.UnixMilli(ms).UTC()
 	}
 

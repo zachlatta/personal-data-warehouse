@@ -2770,6 +2770,11 @@ _X_RELATION = (
 )
 _X_MENTIONED = _X_RELATION.format(relations="'mentioned'")
 _X_ACTED_ON = _X_RELATION.format(relations="'liked', 'bookmarked'")
+_X_QUOTES_SELF = (
+    "(t.quoted_post_id <> '' AND EXISTS ("
+    "SELECT 1 FROM @x_posts q WHERE q.account = t.account "
+    "AND q.post_id = t.quoted_post_id AND lower(q.author_screen_name) = q.account))"
+)
 
 _X_POST = _simple_adapter(
     name="x_post",
@@ -2811,16 +2816,16 @@ _X_POST = _simple_adapter(
     ),
     search_text=_search_concat("t.text", "t.author_screen_name", "t.author_name"),
     # self: Zach wrote it (a post, reply or repost). direct: someone else
-    # addressed him -- a reply to him, an @-mention, or a post X filed under
-    # his Mentions. self again: he liked or bookmarked someone else's post
-    # (an action he took, the rule that keeps an HN upvote at self). noise:
-    # the context that rode along (the post he replied to, quoted or
-    # reposted); nobody in it is talking to him.
+    # addressed him -- a reply to him, a quote of one of his posts, an @-mention,
+    # or a post X filed under his Mentions. self again: he liked or bookmarked
+    # someone else's post (an action he took, the rule that keeps an HN upvote at
+    # self). noise: the context that rode along (the post he replied to, quoted
+    # or reposted); nobody in it is talking to him.
     priority=(
         "CASE "
         f"WHEN {_X_SELF} THEN 'self' "
         "WHEN lower(t.in_reply_to_screen_name) = t.account OR t.mentions_account <> 0 "
-        f"OR {_X_MENTIONED} THEN 'direct' "
+        f"OR {_X_MENTIONED} OR {_X_QUOTES_SELF} THEN 'direct' "
         f"WHEN {_X_ACTED_ON} THEN 'self' "
         "ELSE 'noise' END"
     ),
