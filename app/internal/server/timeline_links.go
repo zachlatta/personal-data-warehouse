@@ -121,6 +121,20 @@ func timelineDeepLinkFor(row map[string]any, env timelineLinkEnv) *timelineDeepL
 			return nil
 		}
 		return &timelineDeepLink{URL: "https://x.com/i/status/" + postID, Label: "Open on X"}
+	case sourceTable == "x_notifications":
+		if postID := linkString(meta, "target_post_id"); postID != "" && strings.Trim(postID, "0123456789") == "" {
+			return &timelineDeepLink{URL: "https://x.com/i/status/" + postID, Label: "Open on X"}
+		}
+		if uid := linkString(meta, "primary_actor_user_id"); uid != "" && strings.Trim(uid, "0123456789") == "" {
+			return &timelineDeepLink{URL: "https://x.com/i/user/" + uid, Label: "Open on X"}
+		}
+		return nil
+	case sourceTable == "x_follower_events":
+		uid := linkString(meta, "follower_user_id")
+		if uid == "" || strings.Trim(uid, "0123456789") != "" {
+			return nil
+		}
+		return &timelineDeepLink{URL: "https://x.com/i/user/" + uid, Label: "Open on X"}
 	case sourceTable == "contact_cards" || sourceTable == "apple_contact_cards":
 		return contactDeepLink(pk)
 	case sourceTable == "ai_conversation_events":

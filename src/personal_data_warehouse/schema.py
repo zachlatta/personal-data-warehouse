@@ -3785,6 +3785,86 @@ X_USER_POST_COLUMNS = (
     "sync_version",
 )
 
+#: Current and past followers of the account, one row per (account, follower_user_id).
+#: `is_following` is 1 while the user follows the account and 0 once a completed
+#: follower sweep notices they no longer do (`unfollowed_at` holds when it was
+#: noticed, or the epoch 1970-01-01 while active).
+X_FOLLOWER_COLUMNS = (
+    "account",
+    "follower_user_id",
+    "screen_name",
+    "name",
+    "bio",
+    "location",
+    "profile_image_url",
+    "is_blue_verified",
+    "is_verified",
+    "is_protected",
+    "followers_count",
+    "following_count",
+    "tweets_count",
+    "account_created_at",
+    "is_following_back",
+    "is_following",
+    "first_seen_at",
+    "last_seen_at",
+    "unfollowed_at",
+    "follow_count",
+    "last_sweep_id",
+    "raw_json",
+    "exported_at",
+    "synced_at",
+    "sync_version",
+)
+
+#: Follow and unfollow transitions noticed over time. `event_type` is
+#: 'followed' or 'unfollowed'. `is_initial_snapshot` is 1 for followers first
+#: seen during the initial baseline sweep (kept out of timeline.events so the
+#: first backfill does not flood the stream) and 0 for subsequent follows and
+#: all unfollows.
+X_FOLLOWER_EVENT_COLUMNS = (
+    "account",
+    "event_id",
+    "follower_user_id",
+    "screen_name",
+    "name",
+    "event_type",
+    "is_initial_snapshot",
+    "occurred_at",
+    "sweep_id",
+    "raw_json",
+    "exported_at",
+    "synced_at",
+    "sync_version",
+)
+
+#: Interactions with Zach's X account from NotificationsTimeline (All):
+#: likes, reposts, replies, quotes, mentions, follows, and other notices.
+#: `is_tweet_entry` is 1 when the notification came from a TimelineTweet entry
+#: (whose tweet is already in base_x.posts and emitted by x_post) and 0 when it
+#: came from a TimelineNotification entry.
+X_NOTIFICATION_COLUMNS = (
+    "account",
+    "notification_id",
+    "interaction_type",
+    "notification_icon",
+    "message",
+    "primary_actor_user_id",
+    "primary_actor_screen_name",
+    "primary_actor_name",
+    "actor_count",
+    "actors_json",
+    "target_post_id",
+    "target_post_ids_json",
+    "is_tweet_entry",
+    "occurred_at",
+    "sort_index",
+    "raw_json",
+    "exported_at",
+    "synced_at",
+    "sync_version",
+)
+
 
 # --- Android notifications -------------------------------------------------
 #

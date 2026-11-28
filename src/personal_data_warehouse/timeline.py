@@ -2826,6 +2826,94 @@ _X_POST = _simple_adapter(
     ),
 )
 
+_X_NOTIFICATION = _simple_adapter(
+    name="x_notification",
+    source_table="x_notifications",
+    source="x",
+    kind="notification",
+    from_sql="@x_notifications t",
+    # TimelineTweet entries on the notifications tab already land in base_x.posts
+    # and are emitted by x_post, so skip them here to avoid duplicate timeline rows.
+    where="t.is_tweet_entry = 0",
+    event_id="concat_ws('|', t.account, t.notification_id)",
+    event_ts="t.occurred_at",
+    ingest_ts="t.synced_at",
+    actor=(
+        "CASE WHEN t.primary_actor_screen_name <> '' THEN concat('@', t.primary_actor_screen_name) "
+        "ELSE t.primary_actor_name END"
+    ),
+    title=(
+        "CASE WHEN t.message <> '' THEN concat('X: ', left(t.message, 120)) "
+        "ELSE concat('X: ', t.interaction_type) END"
+    ),
+    snippet=_snippet("t.message"),
+    context=(
+        "CASE WHEN t.target_post_id <> '' THEN t.target_post_id "
+        "ELSE concat('x_notifications:', t.account) END"
+    ),
+    source_pk="jsonb_build_object('account', t.account, 'notification_id', t.notification_id)",
+    metadata=(
+        "jsonb_build_object("
+        "'interaction_type', t.interaction_type, "
+        "'notification_icon', t.notification_icon, "
+        "'primary_actor_user_id', t.primary_actor_user_id, "
+        "'primary_actor_screen_name', t.primary_actor_screen_name, "
+        "'actor_count', t.actor_count, "
+        "'target_post_id', t.target_post_id)"
+    ),
+    search_text=_search_concat(
+        "t.message", "t.primary_actor_screen_name", "t.primary_actor_name", "t.interaction_type"
+    ),
+    # direct: replies, mentions, and quotes aimed at Zach. cc: likes, reposts,
+    # and follows (real-people interactions with his account, visible in
+    # self,direct,cc without paging him). noise: X system notices / recommendations.
+    priority=(
+        "CASE "
+        "WHEN t.interaction_type IN ('reply', 'mention', 'quote') THEN 'direct' "
+        "WHEN t.interaction_type IN ('like', 'repost', 'follow') THEN 'cc' "
+        "ELSE 'noise' END"
+    ),
+)
+
+_X_FOLLOWER_EVENT = _simple_adapter(
+    name="x_follower_event",
+    source_table="x_follower_events",
+    source="x",
+    kind="follower_event",
+    from_sql="@x_follower_events t",
+    # Keep the initial baseline sweep out of timeline.events so day-1 backfill
+    # does not emit thousands of rows; all followers remain in base_x.followers.
+    where="t.is_initial_snapshot = 0",
+    event_id="concat_ws('|', t.account, t.event_id)",
+    event_ts="t.occurred_at",
+    ingest_ts="t.synced_at",
+    actor=(
+        "CASE WHEN t.screen_name <> '' THEN concat('@', t.screen_name) "
+        "ELSE t.name END"
+    ),
+    title=(
+        "CASE WHEN t.event_type = 'unfollowed' "
+        "THEN concat('X: @', COALESCE(NULLIF(t.screen_name, ''), t.follower_user_id), ' unfollowed you') "
+        "ELSE concat('X: @', COALESCE(NULLIF(t.screen_name, ''), t.follower_user_id), ' followed you') END"
+    ),
+    snippet=(
+        "CASE WHEN t.name <> '' THEN concat(t.name, ' (@', t.screen_name, ') ', t.event_type) "
+        "ELSE concat('@', COALESCE(NULLIF(t.screen_name, ''), t.follower_user_id), ' ', t.event_type) END"
+    ),
+    context="concat('x_followers:', t.account)",
+    source_pk="jsonb_build_object('account', t.account, 'event_id', t.event_id)",
+    metadata=(
+        "jsonb_build_object("
+        "'event_type', t.event_type, "
+        "'follower_user_id', t.follower_user_id, "
+        "'screen_name', t.screen_name, "
+        "'name', t.name, "
+        "'sweep_id', t.sweep_id)"
+    ),
+    search_text=_search_concat("t.screen_name", "t.name", "t.event_type"),
+    priority="'cc'",
+)
+
 # --- GitHub ---------------------------------------------------------------------
 # `account` is Zach's GitHub login. Logins are case-insensitive on GitHub, so
 # every comparison lowers both sides.
@@ -4143,6 +4231,8 @@ TIMELINE_ADAPTERS: tuple[TimelineAdapter, ...] = (
     _WHOOP_PRIVATE_COACH,
     _HACKER_NEWS_ITEM,
     _X_POST,
+    _X_NOTIFICATION,
+    _X_FOLLOWER_EVENT,
     _GITHUB_COMMIT,
     _GITHUB_ISSUE,
     _GITHUB_COMMENT,
@@ -4388,6 +4478,8 @@ TIMELINE_CONTEXT_GENERIC_ADAPTERS: frozenset[str] = frozenset(
         "hacker_news_item",
         # context is the conversation id: (source, context) IS the thread.
         "x_post",
+        "x_notification",
+        "x_follower_event",
         # context is repo#number: (source, context) IS the issue's conversation.
         "github_commit",
         "github_issue",
@@ -4831,6 +4923,15 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
     "x_posts": _events(),
     "x_user_posts": _detail(
         "x_posts", "why a post is archived (authored / liked / bookmarked / mentioned)"
+    ),
+    "x_followers": _entity(
+        "current and past X followers; follow/unfollow transitions are on x_follower_events"
+    ),
+    "x_follower_events": _events(
+        "post-baseline follow and unfollow transitions reach the timeline; initial baseline snapshot rows stay in base_x"
+    ),
+    "x_notifications": _events(
+        "TimelineNotification interactions (likes, reposts, follows, etc.) reach the timeline; TimelineTweet entries are already emitted by x_post"
     ),
     "hacker_news_profile": _entity("the HN account's current karma and about text"),
     "hacker_news_sync_state": _state("per-list Hacker News walk state"),

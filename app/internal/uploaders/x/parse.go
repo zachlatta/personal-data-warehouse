@@ -59,14 +59,68 @@ func (p Post) Mentions(userID, screenName string) bool {
 	return false
 }
 
+// User is one X account, normalized from a GraphQL user_results.result object.
+// Handles both X's 2026 top-level split (core, profile_bio, location, avatar,
+// relationship_counts, tweet_counts, verification, privacy,
+// relationship_perspectives) and the older legacy block.
+type User struct {
+	UserID          string
+	ScreenName      string
+	Name            string
+	Bio             string
+	Location        string
+	ProfileImageURL string
+	IsBlueVerified  bool
+	IsVerified      bool
+	IsProtected     bool
+	FollowersCount  int64
+	FollowingCount  int64
+	TweetsCount     int64
+	AccountCreated  time.Time
+	IsFollowingBack bool
+	Raw             map[string]any
+}
+
+// NotificationActor is one user who triggered a notification.
+type NotificationActor struct {
+	UserID     string `json:"user_id"`
+	ScreenName string `json:"screen_name"`
+	Name       string `json:"name"`
+}
+
+// Notification is one TimelineNotification entry from NotificationsTimeline.
+type Notification struct {
+	NotificationID   string
+	InteractionType  string
+	NotificationIcon string
+	Message          string
+	Actors           []NotificationActor
+	ActorCount       int64
+	TargetPostIDs    []string
+	OccurredAt       time.Time
+	SortIndex        int64
+	IsTweetEntry     bool
+	Raw              map[string]any
+}
+
 // Entry is one timeline entry: the posts it shows as itself (Primary: an
-// item's tweet, or each tweet of a conversation module) and every post that
-// rides along (Context: what a primary post quotes or reposts).
+// item's tweet, or each tweet of a conversation module), every post that
+// rides along (Context: what a primary post quotes or reposts, or tweets
+// referenced by a notification), any users (Followers list), and any
+// notifications (NotificationsTimeline).
 type Entry struct {
-	EntryID   string
-	SortIndex int64
-	Primary   []Post
-	Context   []Post
+	EntryID       string
+	SortIndex     int64
+	Primary       []Post
+	Context       []Post
+	Users         []User
+	Notifications []Notification
+}
+
+// IsEndCursor reports whether a GraphQL bottom cursor means the list has ended.
+// X's Followers timeline returns a "0|<id>" cursor on the final page.
+func IsEndCursor(cursor string) bool {
+	return cursor == "" || strings.HasPrefix(cursor, "0|")
 }
 
 // Page is one timeline response.
@@ -127,10 +181,33 @@ func (p *Page) add(entry map[string]any) {
 	e := Entry{EntryID: str(entry["entryId"]), SortIndex: int64Of(entry["sortIndex"])}
 	var results []map[string]any
 	if item := asMap(content["itemContent"]); item != nil {
-		results = append(results, tweetResult(item))
+		itemType := str(item["itemType"])
+		switch {
+		case itemType == "TimelineUser" || item["user_results"] != nil:
+			if u, ok := NormalizeUser(asMap(asMap(item["user_results"])["result"])); ok {
+				e.Users = append(e.Users, u)
+			}
+		case itemType == "TimelineNotification" || item["notification_icon"] != nil || item["rich_message"] != nil || item["template"] != nil:
+			if notif, tweets, ok := ParseNotificationItem(e.EntryID, e.SortIndex, item); ok {
+				e.Notifications = append(e.Notifications, notif)
+				e.Context = append(e.Context, tweets...)
+			}
+		default:
+			results = append(results, tweetResult(item))
+		}
 	}
 	for _, raw := range list(content["items"]) {
 		item := asMap(asMap(asMap(raw)["item"])["itemContent"])
+		if item == nil {
+			continue
+		}
+		itemType := str(item["itemType"])
+		if itemType == "TimelineUser" || item["user_results"] != nil {
+			if u, ok := NormalizeUser(asMap(asMap(item["user_results"])["result"])); ok {
+				e.Users = append(e.Users, u)
+			}
+			continue
+		}
 		results = append(results, tweetResult(item))
 	}
 	for _, result := range results {
@@ -141,7 +218,7 @@ func (p *Page) add(entry map[string]any) {
 		e.Primary = append(e.Primary, post)
 		e.Context = append(e.Context, contextPosts(result)...)
 	}
-	if len(e.Primary) > 0 {
+	if len(e.Primary) > 0 || len(e.Users) > 0 || len(e.Notifications) > 0 {
 		p.Entries = append(p.Entries, e)
 	}
 }
@@ -259,6 +336,238 @@ func fullText(tweet map[string]any) string {
 // UserID reads a UserByScreenName response's rest_id.
 func UserID(data map[string]any) string {
 	return str(asMap(asMap(data["user"])["result"])["rest_id"])
+}
+
+// NormalizeUser reads one GraphQL user result; ok is false for unavailable or
+// tombstone users with no rest_id.
+func NormalizeUser(result map[string]any) (User, bool) {
+	if result == nil {
+		return User{}, false
+	}
+	if tn := str(result["__typename"]); tn != "" && tn != "User" {
+		return User{}, false
+	}
+	core := asMap(result["core"])
+	legacy := asMap(result["legacy"])
+	id := firstNonEmpty(str(result["rest_id"]), str(legacy["id_str"]))
+	if id == "" {
+		return User{}, false
+	}
+	relCounts := asMap(result["relationship_counts"])
+	tweetCounts := asMap(result["tweet_counts"])
+	bioMap := asMap(result["profile_bio"])
+	locMap := asMap(result["location"])
+	avatar := asMap(result["avatar"])
+	verif := asMap(result["verification"])
+	privacy := asMap(result["privacy"])
+	persp := asMap(result["relationship_perspectives"])
+
+	u := User{
+		UserID:          id,
+		ScreenName:      firstNonEmpty(str(core["screen_name"]), str(legacy["screen_name"])),
+		Name:            firstNonEmpty(str(core["name"]), str(legacy["name"])),
+		Bio:             firstNonEmpty(str(bioMap["description"]), str(legacy["description"])),
+		Location:        firstNonEmpty(str(locMap["location"]), str(legacy["location"])),
+		ProfileImageURL: firstNonEmpty(str(avatar["image_url"]), str(legacy["profile_image_url_https"])),
+		IsBlueVerified:  boolOf(result["is_blue_verified"]),
+		IsVerified:      boolOf(verif["verified"]) || boolOf(legacy["verified"]),
+		IsProtected:     boolOf(privacy["protected"]) || boolOf(legacy["protected"]),
+		FollowersCount:  firstInt64(relCounts["followers"], legacy["followers_count"]),
+		FollowingCount:  firstInt64(relCounts["following"], legacy["friends_count"]),
+		TweetsCount:     firstInt64(tweetCounts["tweets"], legacy["statuses_count"]),
+		IsFollowingBack: boolOf(persp["following"]) || boolOf(legacy["following"]),
+		Raw:             result,
+	}
+	if createdStr := firstNonEmpty(str(core["created_at"]), str(legacy["created_at"])); createdStr != "" {
+		if created, err := time.Parse(xTimeLayout, createdStr); err == nil {
+			u.AccountCreated = created.UTC()
+		}
+	}
+	return u, true
+}
+
+// ParseNotificationItem normalizes one TimelineNotification itemContent and
+// returns any embedded target tweets so they can be archived in base_x.posts.
+func ParseNotificationItem(entryID string, sortIndex int64, itemContent map[string]any) (Notification, []Post, bool) {
+	if itemContent == nil {
+		return Notification{}, nil, false
+	}
+	// Some GraphQL variants nest fields inside a "payload" sub-object.
+	src := itemContent
+	if payload := asMap(itemContent["payload"]); payload != nil {
+		src = payload
+	}
+	id := firstNonEmpty(str(src["id"]), str(itemContent["id"]), entryID)
+	if id == "" {
+		return Notification{}, nil, false
+	}
+	icon := firstNonEmpty(
+		str(src["notification_icon"]),
+		str(src["notificationType"]),
+		str(itemContent["notification_icon"]),
+		str(asMap(src["icon"])["id"]),
+	)
+	message := firstNonEmpty(
+		str(asMap(src["rich_message"])["text"]),
+		str(asMap(itemContent["rich_message"])["text"]),
+		str(asMap(src["message"])["text"]),
+		str(src["message"]),
+		str(asMap(src["text"])["text"]),
+	)
+	template := asMap(src["template"])
+	if template == nil {
+		template = asMap(itemContent["template"])
+	}
+	// X nests from_users / target_objects under template.from_users (or
+	// template.aggregate_user_actions_v1.from_users) or directly on src.
+	var rawUsers []any
+	var rawTargets []any
+	if template != nil {
+		rawUsers = list(template["from_users"])
+		rawTargets = list(template["target_objects"])
+		if agg := asMap(template["aggregate_user_actions_v1"]); agg != nil {
+			if len(rawUsers) == 0 {
+				rawUsers = list(agg["from_users"])
+			}
+			if len(rawTargets) == 0 {
+				rawTargets = list(agg["target_objects"])
+			}
+		}
+	}
+	if len(rawUsers) == 0 {
+		rawUsers = list(src["from_users"])
+	}
+	if len(rawUsers) == 0 {
+		rawUsers = list(src["users"])
+	}
+	if len(rawTargets) == 0 {
+		rawTargets = list(src["target_objects"])
+	}
+	if len(rawTargets) == 0 {
+		rawTargets = list(src["targetTweets"])
+	}
+
+	var actors []NotificationActor
+	seenActor := map[string]bool{}
+	for _, raw := range rawUsers {
+		switch v := raw.(type) {
+		case string:
+			if v != "" && !seenActor[v] {
+				seenActor[v] = true
+				actors = append(actors, NotificationActor{UserID: v})
+			}
+		case map[string]any:
+			userRes := asMap(asMap(v["user_results"])["result"])
+			if userRes == nil {
+				userRes = v
+			}
+			if u, ok := NormalizeUser(userRes); ok && !seenActor[u.UserID] {
+				seenActor[u.UserID] = true
+				actors = append(actors, NotificationActor{
+					UserID:     u.UserID,
+					ScreenName: u.ScreenName,
+					Name:       u.Name,
+				})
+			}
+		}
+	}
+
+	var targetPostIDs []string
+	var embeddedPosts []Post
+	seenPost := map[string]bool{}
+	for _, raw := range rawTargets {
+		switch v := raw.(type) {
+		case string:
+			if v != "" && !seenPost[v] {
+				seenPost[v] = true
+				targetPostIDs = append(targetPostIDs, v)
+			}
+		case map[string]any:
+			twRes := asMap(asMap(v["tweet_results"])["result"])
+			if twRes == nil {
+				twRes = v
+			}
+			if post, ok := NormalizeTweet(twRes); ok {
+				if !seenPost[post.PostID] {
+					seenPost[post.PostID] = true
+					targetPostIDs = append(targetPostIDs, post.PostID)
+					embeddedPosts = append(embeddedPosts, post)
+					embeddedPosts = append(embeddedPosts, contextPosts(twRes)...)
+				}
+			}
+		}
+	}
+
+	var occurredAt time.Time
+	if ms := int64Of(firstNonEmpty(str(src["timestamp_ms"]), str(itemContent["timestamp_ms"]))); ms > 0 {
+		occurredAt = time.UnixMilli(ms).UTC()
+	}
+
+	notif := Notification{
+		NotificationID:   id,
+		InteractionType:  classifyNotification(icon, message),
+		NotificationIcon: icon,
+		Message:          message,
+		Actors:           actors,
+		ActorCount:       int64(len(actors)),
+		TargetPostIDs:    targetPostIDs,
+		OccurredAt:       occurredAt,
+		SortIndex:        sortIndex,
+		IsTweetEntry:     false,
+		Raw:              itemContent,
+	}
+	return notif, embeddedPosts, true
+}
+
+func classifyNotification(icon, message string) string {
+	lowIcon := strings.ToLower(icon)
+	switch {
+	case strings.Contains(lowIcon, "heart") || strings.Contains(lowIcon, "like") || strings.Contains(lowIcon, "favorite"):
+		return "like"
+	case strings.Contains(lowIcon, "retweet") || strings.Contains(lowIcon, "repost"):
+		return "repost"
+	case strings.Contains(lowIcon, "person") || strings.Contains(lowIcon, "follow"):
+		return "follow"
+	case strings.Contains(lowIcon, "reply") || strings.Contains(lowIcon, "conversation"):
+		return "reply"
+	case strings.Contains(lowIcon, "quote"):
+		return "quote"
+	case strings.Contains(lowIcon, "mention"):
+		return "mention"
+	}
+	lowMsg := strings.ToLower(message)
+	switch {
+	case strings.Contains(lowMsg, "liked"):
+		return "like"
+	case strings.Contains(lowMsg, "reposted") || strings.Contains(lowMsg, "retweeted"):
+		return "repost"
+	case strings.Contains(lowMsg, "followed you"):
+		return "follow"
+	case strings.Contains(lowMsg, "quoted"):
+		return "quote"
+	case strings.Contains(lowMsg, "replied"):
+		return "reply"
+	case strings.Contains(lowMsg, "mentioned"):
+		return "mention"
+	default:
+		return "other"
+	}
+}
+
+func boolOf(value any) bool {
+	b, _ := value.(bool)
+	return b
+}
+
+func firstInt64(values ...any) int64 {
+	for _, v := range values {
+		if v != nil {
+			if n := int64Of(v); n != 0 {
+				return n
+			}
+		}
+	}
+	return 0
 }
 
 func findInstructions(value any) []any {

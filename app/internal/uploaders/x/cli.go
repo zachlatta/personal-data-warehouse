@@ -15,30 +15,34 @@ import (
 )
 
 // Usage is `pdw ingest x --help`.
-const Usage = `pdw ingest x - upload Zach's own X (Twitter) account: his posts, likes, bookmarks and mentions.
+const Usage = `pdw ingest x - upload Zach's own X (Twitter) account: posts, likes, bookmarks, mentions, notifications and followers.
 
 USAGE
-  pdw ingest x [--mode incremental|full] [--streams posts,likes,bookmarks,mentions]
+  pdw ingest x [--mode incremental|full] [--streams posts,likes,bookmarks,mentions,notifications,followers]
                [--pages N] [--backfill-pages N] [--browser NAME] [--dry-run]
                [--state-file PATH] [--lock-file PATH]
 
 Reads the x.com login from this Mac's Chrome-family browser (one keychain
 prompt, "Always Allow"), then reads the account through the same read-only
 GraphQL queries the x.com web client uses -- his posts and replies, his likes,
-his bookmarks and his mentions -- and posts them as gzipped batches to the
-app's /ingest/x/batch endpoint. Every post a page shows rides along: the post
-he replied to, the post he quoted or reposted. Nothing is ever written to X.
+his bookmarks, his mentions, his full notifications timeline (likes, reposts,
+replies, quotes, follows) and his followers list (detecting unfollowers once a
+sweep completes) -- and posts them as gzipped batches to the app's
+/ingest/x/batch endpoint. Every post a page shows rides along: the post he
+replied to, the post he quoted or reposted. Nothing is ever written to X.
 
-Each run reads the newest pages of every stream until it reaches posts it has
+Each run reads the newest pages of every stream until it reaches items it has
 already shipped, then walks a few more pages back into history from where the
-last run stopped, so a first sync of years of likes takes many runs rather
-than one burst. A rate limit stops that stream until the next run. The cookie
-never leaves this Mac and never reaches stdout.
+last run stopped, so a first sync of years of likes or thousands of followers
+takes many runs rather than one burst. A rate limit stops that stream until the
+next run. The cookie never leaves this Mac and never reaches stdout.
 
 FLAGS
   --mode MODE            incremental (default) or full (restart every stream's
-                         history walk; the warehouse upserts).
-  --streams LIST         Comma-separated subset of posts, likes, bookmarks, mentions.
+                         history walk and start a new follower sweep; the
+                         warehouse upserts).
+  --streams LIST         Comma-separated subset of posts, likes, bookmarks,
+                         mentions, notifications, followers.
   --pages N              Newest pages read per stream per run (default 3).
   --backfill-pages N     History pages read per stream per run (default 5; 0 stops the walk).
   --browser NAME         Force a browser (chrome|brave|edge|arc|chromium|vivaldi).
@@ -51,12 +55,13 @@ FLAGS
   --lock-file PATH       Nonblocking lock against overlapping LaunchAgent runs.
 
 ENVIRONMENT
-  X_ACCOUNT              Required: the X handle (e.g. zachlatta). The run refuses
-                         a browser signed in to a different account.
-  X_USER_AGENT           User-Agent for x.com (default: desktop Chrome on macOS).
-  X_REQUEST_DELAY_MS     Median pause between x.com requests (default 3000); each
-                         gap is a random half to twice it, sometimes a longer pause.
-  X_START_JITTER_SECONDS Upper bound of the random wait before a run's first request.
+  X_ACCOUNT                        Required: the X handle (e.g. zachlatta). The run refuses
+                                   a browser signed in to a different account.
+  X_USER_AGENT                     User-Agent for x.com (default: desktop Chrome on macOS).
+  X_REQUEST_DELAY_MS               Median pause between x.com requests (default 3000); each
+                                   gap is a random half to twice it, sometimes a longer pause.
+  X_START_JITTER_SECONDS           Upper bound of the random wait before a run's first request.
+  X_FOLLOWER_SWEEP_INTERVAL_HOURS  Hours between completed follower sweeps (default 6).
 
 Each run also shuffles the stream order, lets a stream sit out now and then,
 varies its page budgets, sends the headers the installed Chrome sends (its
@@ -295,18 +300,19 @@ func RunWith(args []string, stdout, stderr io.Writer, getenv func(string) string
 	}
 
 	runner := &Runner{
-		Account:       account,
-		UserID:        userID,
-		API:           api,
-		Logger:        logger,
-		Streams:       streams,
-		Mode:          *mode,
-		Pages:         *pages,
-		BackfillPages: *backfillPages,
-		Delay:         requestDelay(env),
-		Pace:          pacer,
-		Sleep:         deps.Sleep,
-		Now:           deps.Now,
+		Account:               account,
+		UserID:                userID,
+		API:                   api,
+		Logger:                logger,
+		Streams:               streams,
+		Mode:                  *mode,
+		Pages:                 *pages,
+		BackfillPages:         *backfillPages,
+		Delay:                 requestDelay(env),
+		FollowerSweepInterval: followerSweepIntervalFromEnv(env),
+		Pace:                  pacer,
+		Sleep:                 deps.Sleep,
+		Now:                   deps.Now,
 	}
 	if *dryRun {
 		runner.Client = &dryRunUploader{}
@@ -324,8 +330,8 @@ func RunWith(args []string, stdout, stderr io.Writer, getenv func(string) string
 		runner.BeforeUploadCheck = common.UploadGuard(env, "X", cfg.BaseURL)
 	}
 	summary, err := runner.Sync()
-	fmt.Fprintf(stdout, "X upload complete: pages=%d posts=%d relations=%d batches=%d rate_limited=%s deferred=%t failed=%d dry_run=%t\n",
-		summary.Pages, summary.Posts, summary.Relations, summary.Batches, strings.Join(summary.RateLimited, ","),
+	fmt.Fprintf(stdout, "X upload complete: pages=%d posts=%d relations=%d notifications=%d followers=%d unfollows=%d batches=%d rate_limited=%s deferred=%t failed=%d dry_run=%t\n",
+		summary.Pages, summary.Posts, summary.Relations, summary.Notifications, summary.Followers, summary.Unfollows, summary.Batches, strings.Join(summary.RateLimited, ","),
 		summary.Deferred, len(summary.Failed), *dryRun)
 	if err != nil {
 		fmt.Fprintf(stderr, "pdw ingest x: %v\n", err)
@@ -362,6 +368,18 @@ func requestDelay(env common.Getenv) time.Duration {
 	return time.Duration(ms) * time.Millisecond
 }
 
+func followerSweepIntervalFromEnv(env common.Getenv) time.Duration {
+	raw := env.Env("X_FOLLOWER_SWEEP_INTERVAL_HOURS")
+	if raw == "" {
+		return DefaultFollowerSweepInterval
+	}
+	var hours int
+	if _, err := fmt.Sscanf(raw, "%d", &hours); err != nil || hours <= 0 {
+		return DefaultFollowerSweepInterval
+	}
+	return time.Duration(hours) * time.Hour
+}
+
 // dryRunUploader counts what a real run would post.
 type dryRunUploader struct{ batches int }
 
@@ -380,7 +398,7 @@ func SelectStreams(list string) ([]Stream, error) {
 		name = strings.ToLower(strings.TrimSpace(name))
 		stream, ok := StreamByName(name)
 		if !ok {
-			return nil, fmt.Errorf("unknown stream %q (want posts, likes, bookmarks or mentions)", name)
+			return nil, fmt.Errorf("unknown stream %q (want posts, likes, bookmarks, mentions, notifications or followers)", name)
 		}
 		out = append(out, stream)
 	}

@@ -43,6 +43,7 @@ var fallbackOperations = map[string]Operation{
 	"Likes":                 {QueryID: "ZjyvI1V9gajq5eclHCObzA", Features: timelineFeatures, FieldToggles: timelineFieldToggles},
 	"Bookmarks":             {QueryID: "fjf5b5Lu82lYMSBRhppK2g", Features: timelineFeatures, FieldToggles: timelineFieldToggles},
 	"NotificationsTimeline": {QueryID: "XANkUc-HLIcCl8q85rGC2A", Features: timelineFeatures, FieldToggles: timelineFieldToggles},
+	"Followers":             {QueryID: "6SBWVfRVIH0h71ssRzNVUg", Features: timelineFeatures, FieldToggles: userFieldToggles},
 }
 
 // AuthError means x.com refused the session: the browser is signed out, or
@@ -146,7 +147,10 @@ func wantedBundle(scriptURL string) bool {
 	name := scriptURL[strings.LastIndex(scriptURL, "/")+1:]
 	return strings.HasPrefix(name, "main.") ||
 		strings.HasPrefix(name, "bundle.Bookmarks.") ||
-		strings.HasPrefix(name, "bundle.Notifications.")
+		strings.HasPrefix(name, "bundle.Notifications.") ||
+		strings.HasPrefix(name, "bundle.Network.") ||
+		strings.HasPrefix(name, "bundle.UserLists.") ||
+		strings.HasPrefix(name, "bundle.Follows.")
 }
 
 // Discover reads the signed-in x.com page's client bundles for the API's

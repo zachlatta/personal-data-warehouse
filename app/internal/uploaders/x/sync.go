@@ -1,8 +1,10 @@
 package x
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -86,6 +88,22 @@ var Streams = []Stream{
 			return withCursor(map[string]any{"timeline_type": "Mentions", "count": pageSize}, cursor)
 		},
 	},
+	{
+		Name: "notifications", Operation: "NotificationsTimeline",
+		Page: func(string) string { return "/notifications" },
+		Variables: func(_ string, cursor string) map[string]any {
+			return withCursor(map[string]any{"timeline_type": "All", "count": pageSize}, cursor)
+		},
+	},
+	{
+		Name: "followers", Operation: "Followers",
+		Page: func(h string) string { return "/" + h + "/followers" },
+		Variables: func(userID, cursor string) map[string]any {
+			return withCursor(map[string]any{
+				"userId": userID, "count": 20, "includePromotedContent": false,
+			}, cursor)
+		},
+	},
 }
 
 // StreamByName finds a stream.
@@ -114,20 +132,24 @@ type Uploader interface {
 // every run; the backfill walks older history a few pages a run so a first
 // sync of years of likes never bursts into X's rate limits.
 const (
-	DefaultIncrementalPages = 3
-	DefaultBackfillPages    = 5
-	DefaultRequestDelay     = 3 * time.Second
+	DefaultIncrementalPages      = 3
+	DefaultBackfillPages         = 5
+	DefaultRequestDelay          = 3 * time.Second
+	DefaultFollowerSweepInterval = 6 * time.Hour
 )
 
 // Summary is the run's counts.
 type Summary struct {
-	Posts       int
-	Relations   int
-	Batches     int
-	Pages       int
-	RateLimited []string
-	Failed      []string
-	Deferred    bool
+	Posts         int
+	Relations     int
+	Notifications int
+	Followers     int
+	Unfollows     int
+	Batches       int
+	Pages         int
+	RateLimited   []string
+	Failed        []string
+	Deferred      bool
 	// Skipped sat this run out by chance; CoolingDown are still waiting out
 	// an earlier rate limit.
 	Skipped     []string
@@ -153,6 +175,9 @@ type Runner struct {
 	Pages         int
 	BackfillPages int
 	Delay         time.Duration
+	// FollowerSweepInterval is how long to wait after a completed follower
+	// sweep before starting the next one (default DefaultFollowerSweepInterval).
+	FollowerSweepInterval time.Duration
 	// Pace randomizes gaps, stream order, skips, page budgets and cooldowns;
 	// nil keeps every run identical (a fixed Delay, the listed order).
 	Pace              *Pacer
@@ -287,6 +312,9 @@ func (r *Runner) activeOperation(stream Stream) string {
 }
 
 func (r *Runner) syncStream(stream Stream) error {
+	if stream.Name == "followers" {
+		return r.syncFollowers(stream)
+	}
 	// Gaps an earlier run left open: it stopped (page budget, rate limit,
 	// error) while its pages still held items it had never shipped.
 	var pending []CatchupGap
@@ -529,24 +557,35 @@ func (r *Runner) readPage(stream Stream, cursor string, first bool) (pageRead, e
 		sortIndex int64
 	}
 	var relations []relation
+	var notifications []Notification
 	for _, entry := range page.Entries {
 		for _, post := range entry.Primary {
 			keep(post)
-			if r.relates(stream, post) {
+			if stream.Name == "notifications" {
+				if !r.isMine(post) {
+					notifications = append(notifications, r.tweetNotification(entry.SortIndex, post))
+				}
+			} else if r.relates(stream, post) {
 				relations = append(relations, relation{post.PostID, entry.SortIndex})
 			}
 		}
 		for _, post := range entry.Context {
 			keep(post)
 		}
+		for _, notif := range entry.Notifications {
+			if notif.OccurredAt.IsZero() {
+				notif.OccurredAt = now
+			}
+			notifications = append(notifications, notif)
+		}
 	}
 	if stream.Name == "posts" && first {
 		r.observeNewest(page)
 	}
 	read := pageRead{items: page.Items, next: page.BottomCursor}
-	r.Logger.Infof("X %s: read a page via %s: %d entries, %d posts, more=%t",
-		stream.Name, stream.Operation, page.Items, len(posts), page.BottomCursor != "")
-	if len(posts) == 0 {
+	r.Logger.Infof("X %s: read a page via %s: %d entries, %d posts, %d notifications, more=%t",
+		stream.Name, stream.Operation, page.Items, len(posts), len(notifications), page.BottomCursor != "")
+	if len(posts) == 0 && len(notifications) == 0 {
 		return read, nil
 	}
 	if !r.guarded && r.BeforeUploadCheck != nil {
@@ -558,12 +597,12 @@ func (r *Runner) readPage(stream Stream, cursor string, first bool) (pageRead, e
 	}
 	r.guarded = true
 	fresh := 0
-	records := make([]map[string]any, 0, len(posts)+len(relations))
+	records := make([]map[string]any, 0, len(posts)+len(relations)+len(notifications))
 	for _, id := range order {
 		records = append(records, Envelope(r.Account, now, "post", PostPayload(posts[id], r.UserID, r.Account)))
 	}
 	type seenRow struct {
-		postID       string
+		itemKey      string
 		discoveredAt time.Time
 	}
 	var newlySeen []seenRow
@@ -590,6 +629,22 @@ func (r *Runner) readPage(stream Stream, cursor string, first bool) (pageRead, e
 			"sort_index":    rel.sortIndex,
 		}))
 	}
+	for _, notif := range notifications {
+		seenKey := notif.NotificationID + "#" + strconv.FormatInt(notif.ActorCount, 10)
+		if r.State != nil {
+			_, ok, err := r.State.Discovered(stream.Name, seenKey)
+			if err != nil {
+				return pageRead{}, err
+			}
+			if !ok {
+				fresh++
+				newlySeen = append(newlySeen, seenRow{seenKey, now})
+			}
+		} else {
+			fresh++
+		}
+		records = append(records, Envelope(r.Account, now, "notification", NotificationPayload(notif)))
+	}
 	body, err := common.GzipJSONL(records)
 	if err != nil {
 		return pageRead{}, err
@@ -601,17 +656,351 @@ func (r *Runner) readPage(stream Stream, cursor string, first bool) (pageRead, e
 	r.summary.Batches++
 	r.summary.Posts += len(posts)
 	r.summary.Relations += len(relations)
-	r.Logger.Infof("Uploaded X batch %s: %s page with %d posts, %d %s (%d new)",
-		stored.StorageKey, stream.Name, len(posts), len(relations), stream.Relation, fresh)
+	r.summary.Notifications += len(notifications)
+	if stream.Name == "notifications" {
+		r.Logger.Infof("Uploaded X batch %s: %s page with %d posts, %d notifications (%d new)",
+			stored.StorageKey, stream.Name, len(posts), len(notifications), fresh)
+	} else {
+		r.Logger.Infof("Uploaded X batch %s: %s page with %d posts, %d %s (%d new)",
+			stored.StorageKey, stream.Name, len(posts), len(relations), stream.Relation, fresh)
+	}
 	if r.State != nil {
 		for _, row := range newlySeen {
-			if err := r.State.MarkDiscovered(stream.Name, row.postID, row.discoveredAt); err != nil {
+			if err := r.State.MarkDiscovered(stream.Name, row.itemKey, row.discoveredAt); err != nil {
 				return pageRead{}, err
 			}
 		}
 	}
 	read.fresh = fresh
 	return read, nil
+}
+
+func (r *Runner) isMine(post Post) bool {
+	return post.AuthorUserID == r.UserID || strings.EqualFold(post.AuthorScreenName, r.Account)
+}
+
+func (r *Runner) tweetNotification(sortIndex int64, post Post) Notification {
+	kind := "mention"
+	targetPostID := post.PostID
+	switch {
+	case post.InReplyToUserID == r.UserID || strings.EqualFold(post.InReplyToScreenName, r.Account):
+		kind = "reply"
+		if post.InReplyToPostID != "" {
+			targetPostID = post.InReplyToPostID
+		}
+	case post.IsQuote:
+		kind = "quote"
+		if post.QuotedPostID != "" {
+			targetPostID = post.QuotedPostID
+		}
+	}
+	actor := NotificationActor{
+		UserID:     post.AuthorUserID,
+		ScreenName: post.AuthorScreenName,
+		Name:       post.AuthorName,
+	}
+	return Notification{
+		NotificationID:  "tweet-" + post.PostID,
+		InteractionType: kind,
+		Message:         post.Text,
+		Actors:          []NotificationActor{actor},
+		ActorCount:      1,
+		TargetPostIDs:   []string{targetPostID},
+		OccurredAt:      post.CreatedAt,
+		SortIndex:       sortIndex,
+		IsTweetEntry:    true,
+		Raw:             post.Raw,
+	}
+}
+
+func (r *Runner) followerSweepInterval() time.Duration {
+	if r.FollowerSweepInterval > 0 {
+		return r.FollowerSweepInterval
+	}
+	return DefaultFollowerSweepInterval
+}
+
+// syncFollowers walks the Followers list incrementally across runs. Only a
+// cleanly completed sweep detects unfollowers, so a rate limit, page budget,
+// or crash mid-sweep never marks active followers as unfollowed.
+func (r *Runner) syncFollowers(stream Stream) error {
+	now := r.Now()
+	if r.State == nil {
+		// Dry run: read up to r.pages(r.Pages) pages without recording state.
+		cursor := ""
+		for page, budget := 0, r.pages(r.Pages); page < budget; page++ {
+			next, done, err := r.readFollowerPageDry(stream, cursor)
+			if err != nil || r.summary.Deferred || done || r.exhausted {
+				return err
+			}
+			cursor = next
+		}
+		return nil
+	}
+	sweep, err := r.State.FollowerSweep()
+	if err != nil {
+		return err
+	}
+	if sweep.Status != "active" {
+		if r.Mode != "full" && !sweep.LastCompletedAt.IsZero() {
+			nextDue := sweep.LastCompletedAt.Add(r.followerSweepInterval())
+			if now.Before(nextDue) {
+				r.Logger.Infof("X followers: next sweep not due until %s", nextDue.Format(time.RFC3339))
+				return nil
+			}
+		}
+		sweep, err = r.State.StartFollowerSweep(now.UTC().Format(time.RFC3339Nano), now)
+		if err != nil {
+			return err
+		}
+	}
+	pageLimit := r.BackfillPages
+	if pageLimit <= 0 {
+		pageLimit = r.Pages
+	}
+	for page, budget := 0, r.pages(pageLimit); page < budget; page++ {
+		done, err := r.readFollowerPage(stream, &sweep)
+		if err != nil || r.summary.Deferred {
+			return err
+		}
+		if done {
+			return r.finishFollowerSweep(sweep)
+		}
+		if err := r.State.SaveFollowerSweep(sweep, r.Now()); err != nil {
+			return err
+		}
+		if r.exhausted {
+			return nil
+		}
+	}
+	return nil
+}
+
+func (r *Runner) readFollowerPageDry(stream Stream, cursor string) (string, bool, error) {
+	page, err := r.fetchPage(stream, cursor)
+	if err != nil {
+		return "", false, err
+	}
+	now := r.Now()
+	var records []map[string]any
+	usersCount := 0
+	for _, entry := range page.Entries {
+		for _, u := range entry.Users {
+			usersCount++
+			records = append(records, Envelope(r.Account, now, "follower",
+				FollowerPayload(u, now, now, time.Time{}, 1, true, "dry-run")))
+		}
+	}
+	if len(records) > 0 {
+		body, err := common.GzipJSONL(records)
+		if err != nil {
+			return "", false, err
+		}
+		if _, err := r.Client.UploadXBatch(body, common.ISOFormat(now)); err != nil {
+			return "", false, err
+		}
+		r.summary.Batches++
+		r.summary.Followers += usersCount
+	}
+	done := usersCount == 0 || IsEndCursor(page.BottomCursor) || page.BottomCursor == cursor
+	return page.BottomCursor, done, nil
+}
+
+func (r *Runner) fetchPage(stream Stream, cursor string) (Page, error) {
+	if r.requests > 0 {
+		gap := r.Delay
+		if r.Pace != nil {
+			gap = r.Pace.Gap()
+		}
+		if gap > 0 {
+			r.Sleep(gap)
+		}
+	}
+	r.requests++
+	data, err := r.query(stream, cursor)
+	if err != nil {
+		return Page{}, err
+	}
+	if remaining := r.API.RemainingRequests(); remaining == 0 {
+		r.Logger.Warningf("X %s: rate limit exhausted after this page; resuming next run", stream.Name)
+		r.summary.RateLimited = append(r.summary.RateLimited, stream.Name)
+		r.exhausted = true
+		if err := r.coolDown(stream.Name, time.Time{}); err != nil {
+			return Page{}, err
+		}
+	}
+	r.summary.Pages++
+	return ParsePage(data), nil
+}
+
+func (r *Runner) readFollowerPage(stream Stream, sweep *FollowerSweepState) (bool, error) {
+	page, err := r.fetchPage(stream, sweep.Cursor)
+	if err != nil {
+		return false, err
+	}
+	now := r.Now()
+	var users []User
+	seenOnPage := map[string]bool{}
+	for _, entry := range page.Entries {
+		for _, u := range entry.Users {
+			if !seenOnPage[u.UserID] {
+				seenOnPage[u.UserID] = true
+				users = append(users, u)
+			}
+		}
+	}
+	r.Logger.Infof("X followers: read a page (sweep %s): %d entries, %d users, more=%t",
+		sweep.SweepID, page.Items, len(users), !IsEndCursor(page.BottomCursor))
+
+	if len(users) > 0 {
+		if !r.guarded && r.BeforeUploadCheck != nil {
+			if reason := r.BeforeUploadCheck(); reason != "" {
+				r.Logger.Warningf("Skipping X upload: %s", reason)
+				r.summary.Deferred = true
+				return false, nil
+			}
+		}
+		r.guarded = true
+
+		records := make([]map[string]any, 0, len(users)*2)
+		toStore := make([]StoredFollower, 0, len(users))
+		newFollows := 0
+		for _, u := range users {
+			existing, ok, err := r.State.Follower(u.UserID)
+			if err != nil {
+				return false, err
+			}
+			firstSeen := now
+			followCount := int64(1)
+			isNewFollow := true
+			if ok {
+				if !existing.FirstSeenAt.IsZero() {
+					firstSeen = existing.FirstSeenAt
+				}
+				if existing.Status == "following" {
+					followCount = existing.FollowCount
+					if followCount < 1 {
+						followCount = 1
+					}
+					isNewFollow = false
+				} else {
+					followCount = existing.FollowCount + 1
+				}
+			}
+			records = append(records, Envelope(r.Account, now, "follower",
+				FollowerPayload(u, firstSeen, now, time.Time{}, followCount, true, sweep.SweepID)))
+			if isNewFollow {
+				newFollows++
+				records = append(records, Envelope(r.Account, now, "follower_event",
+					FollowerEventPayload(
+						"follow:"+u.UserID+":"+sweep.SweepID,
+						u.UserID, u.ScreenName, u.Name,
+						"followed", !sweep.HasCompletedBaseline, now, sweep.SweepID, u.Raw,
+					)))
+			}
+			rawBytes, _ := json.Marshal(u.Raw)
+			toStore = append(toStore, StoredFollower{
+				UserID:      u.UserID,
+				ScreenName:  u.ScreenName,
+				Name:        u.Name,
+				Status:      "following",
+				FirstSeenAt: firstSeen,
+				LastSeenAt:  now,
+				FollowCount: followCount,
+				LastSweepID: sweep.SweepID,
+				RawJSON:     string(rawBytes),
+			})
+		}
+		body, err := common.GzipJSONL(records)
+		if err != nil {
+			return false, err
+		}
+		stored, err := r.Client.UploadXBatch(body, common.ISOFormat(now))
+		if err != nil {
+			return false, err
+		}
+		r.summary.Batches++
+		r.summary.Followers += len(users)
+		r.Logger.Infof("Uploaded X batch %s: followers page with %d users (%d new)",
+			stored.StorageKey, len(users), newFollows)
+		for _, f := range toStore {
+			if err := r.State.MarkSweepFollowerSeen(sweep.SweepID, f.UserID); err != nil {
+				return false, err
+			}
+			if err := r.State.UpsertFollower(f); err != nil {
+				return false, err
+			}
+		}
+	}
+
+	done := len(users) == 0 || IsEndCursor(page.BottomCursor) || page.BottomCursor == sweep.Cursor
+	sweep.Cursor = page.BottomCursor
+	sweep.PagesRead++
+	sweep.UsersSeen += len(users)
+	return done, nil
+}
+
+func (r *Runner) finishFollowerSweep(sweep FollowerSweepState) error {
+	now := r.Now()
+	distinctSeen, err := r.State.SweepSeenCount(sweep.SweepID)
+	if err != nil {
+		return err
+	}
+	// Safety guard: if X returned a truncated/empty sweep compared to the last
+	// completed baseline, abort without marking thousands of people unfollowed.
+	if sweep.HasCompletedBaseline && ((sweep.LastCompletedCount >= 20 && distinctSeen == 0) ||
+		(sweep.LastCompletedCount >= 50 && distinctSeen < sweep.LastCompletedCount/2)) {
+		r.Logger.Warningf("X followers: sweep %s saw only %d users (previous completed sweep saw %d); aborting unfollow detection to avoid false positives",
+			sweep.SweepID, distinctSeen, sweep.LastCompletedCount)
+		return r.State.AbortFollowerSweep(sweep.SweepID, now)
+	}
+	missing, err := r.State.MissingFollowersForSweep(sweep.SweepID)
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		records := make([]map[string]any, 0, len(missing)*2)
+		for _, m := range missing {
+			var raw map[string]any
+			if m.RawJSON != "" {
+				_ = json.Unmarshal([]byte(m.RawJSON), &raw)
+			}
+			if raw == nil {
+				raw = map[string]any{}
+			}
+			records = append(records, Envelope(r.Account, now, "follower",
+				UnfollowedFollowerPayload(m, now, sweep.SweepID, raw)))
+			records = append(records, Envelope(r.Account, now, "follower_event",
+				FollowerEventPayload(
+					"unfollow:"+m.UserID+":"+sweep.SweepID,
+					m.UserID, m.ScreenName, m.Name,
+					"unfollowed", false, now, sweep.SweepID, raw,
+				)))
+		}
+		body, err := common.GzipJSONL(records)
+		if err != nil {
+			return err
+		}
+		stored, err := r.Client.UploadXBatch(body, common.ISOFormat(now))
+		if err != nil {
+			return err
+		}
+		r.summary.Batches++
+		r.summary.Unfollows += len(missing)
+		r.Logger.Infof("Uploaded X batch %s: detected %d unfollowers on sweep %s",
+			stored.StorageKey, len(missing), sweep.SweepID)
+		for _, m := range missing {
+			m.Status = "unfollowed"
+			m.UnfollowedAt = now
+			m.LastSweepID = sweep.SweepID
+			if err := r.State.UpsertFollower(m); err != nil {
+				return err
+			}
+		}
+	}
+	r.Logger.Infof("X followers: sweep %s complete (%d followers, %d unfollowers)",
+		sweep.SweepID, distinctSeen, len(missing))
+	return r.State.CompleteFollowerSweep(sweep.SweepID, distinctSeen, now)
 }
 
 // relates says whether a primary post on this stream's page carries its
@@ -689,5 +1078,124 @@ func Envelope(account string, exportedAt time.Time, recordType string, record ma
 		"exported_at":    common.ISOFormat(exportedAt),
 		"record_type":    recordType,
 		"record":         record,
+	}
+}
+
+// FollowerPayload is the record shipped for an active follower.
+func FollowerPayload(u User, firstSeen, lastSeen, unfollowedAt time.Time, followCount int64, isFollowing bool, sweepID string) map[string]any {
+	raw := u.Raw
+	if raw == nil {
+		raw = map[string]any{}
+	}
+	var acctCreated, unfollowed string
+	if !u.AccountCreated.IsZero() {
+		acctCreated = common.ISOFormat(u.AccountCreated)
+	}
+	if !unfollowedAt.IsZero() {
+		unfollowed = common.ISOFormat(unfollowedAt)
+	}
+	return map[string]any{
+		"follower_user_id":   u.UserID,
+		"screen_name":        u.ScreenName,
+		"name":               u.Name,
+		"bio":                u.Bio,
+		"location":           u.Location,
+		"profile_image_url":  u.ProfileImageURL,
+		"is_blue_verified":   u.IsBlueVerified,
+		"is_verified":        u.IsVerified,
+		"is_protected":       u.IsProtected,
+		"followers_count":    u.FollowersCount,
+		"following_count":    u.FollowingCount,
+		"tweets_count":       u.TweetsCount,
+		"account_created_at": acctCreated,
+		"is_following_back":  u.IsFollowingBack,
+		"is_following":       isFollowing,
+		"first_seen_at":      common.ISOFormat(firstSeen),
+		"last_seen_at":       common.ISOFormat(lastSeen),
+		"unfollowed_at":      unfollowed,
+		"follow_count":       followCount,
+		"last_sweep_id":      sweepID,
+		"raw":                raw,
+	}
+}
+
+// UnfollowedFollowerPayload updates a follower row when a sweep notices they
+// are no longer following, preserving profile fields from their last raw snapshot.
+func UnfollowedFollowerPayload(m StoredFollower, unfollowedAt time.Time, sweepID string, raw map[string]any) map[string]any {
+	u, ok := NormalizeUser(raw)
+	if !ok {
+		u = User{UserID: m.UserID, ScreenName: m.ScreenName, Name: m.Name, Raw: raw}
+	}
+	if u.ScreenName == "" {
+		u.ScreenName = m.ScreenName
+	}
+	if u.Name == "" {
+		u.Name = m.Name
+	}
+	return FollowerPayload(u, m.FirstSeenAt, m.LastSeenAt, unfollowedAt, m.FollowCount, false, sweepID)
+}
+
+// FollowerEventPayload is the record shipped for one follow or unfollow transition.
+func FollowerEventPayload(eventID, userID, screenName, name, eventType string, isInitial bool, occurredAt time.Time, sweepID string, raw map[string]any) map[string]any {
+	if raw == nil {
+		raw = map[string]any{}
+	}
+	return map[string]any{
+		"event_id":            eventID,
+		"follower_user_id":    userID,
+		"screen_name":         screenName,
+		"name":                name,
+		"event_type":          eventType,
+		"is_initial_snapshot": isInitial,
+		"occurred_at":         common.ISOFormat(occurredAt),
+		"sweep_id":            sweepID,
+		"raw":                 raw,
+	}
+}
+
+// NotificationPayload is the record shipped for one NotificationsTimeline item.
+func NotificationPayload(n Notification) map[string]any {
+	raw := n.Raw
+	if raw == nil {
+		raw = map[string]any{}
+	}
+	actors := make([]map[string]any, 0, len(n.Actors))
+	for _, a := range n.Actors {
+		actors = append(actors, map[string]any{
+			"user_id":     a.UserID,
+			"screen_name": a.ScreenName,
+			"name":        a.Name,
+		})
+	}
+	var primaryUserID, primaryScreenName, primaryName string
+	if len(n.Actors) > 0 {
+		primaryUserID = n.Actors[0].UserID
+		primaryScreenName = n.Actors[0].ScreenName
+		primaryName = n.Actors[0].Name
+	}
+	var targetPostID string
+	if len(n.TargetPostIDs) > 0 {
+		targetPostID = n.TargetPostIDs[0]
+	}
+	targetIDs := n.TargetPostIDs
+	if targetIDs == nil {
+		targetIDs = []string{}
+	}
+	return map[string]any{
+		"notification_id":           n.NotificationID,
+		"interaction_type":          n.InteractionType,
+		"notification_icon":         n.NotificationIcon,
+		"message":                   n.Message,
+		"primary_actor_user_id":     primaryUserID,
+		"primary_actor_screen_name": primaryScreenName,
+		"primary_actor_name":        primaryName,
+		"actor_count":               n.ActorCount,
+		"actors":                    actors,
+		"target_post_id":            targetPostID,
+		"target_post_ids":           targetIDs,
+		"is_tweet_entry":            n.IsTweetEntry,
+		"occurred_at":               common.ISOFormat(n.OccurredAt),
+		"sort_index":                n.SortIndex,
+		"raw":                       raw,
 	}
 }

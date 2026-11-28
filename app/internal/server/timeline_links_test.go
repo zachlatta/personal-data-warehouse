@@ -421,6 +421,27 @@ func TestTimelineDeepLinkXPostOpensThePostOnX(t *testing.T) {
 	}
 }
 
+func TestTimelineDeepLinkXNotificationAndFollowerEvent(t *testing.T) {
+	likeLink := linkFor(t, "x_notification", "x_notifications",
+		`{"account":"zachlatta","notification_id":"n1"}`,
+		`{"target_post_id":"1900000000000000001","primary_actor_user_id":"701"}`)
+	if likeLink == nil || likeLink.URL != "https://x.com/i/status/1900000000000000001" || likeLink.Label != "Open on X" {
+		t.Fatalf("likeLink = %#v", likeLink)
+	}
+	followLink := linkFor(t, "x_notification", "x_notifications",
+		`{"account":"zachlatta","notification_id":"n2"}`,
+		`{"target_post_id":"","primary_actor_user_id":"702"}`)
+	if followLink == nil || followLink.URL != "https://x.com/i/user/702" {
+		t.Fatalf("followLink = %#v", followLink)
+	}
+	unfollowLink := linkFor(t, "x_follower_event", "x_follower_events",
+		`{"account":"zachlatta","event_id":"unfollow:703:s1"}`,
+		`{"follower_user_id":"703"}`)
+	if unfollowLink == nil || unfollowLink.URL != "https://x.com/i/user/703" || unfollowLink.Label != "Open on X" {
+		t.Fatalf("unfollowLink = %#v", unfollowLink)
+	}
+}
+
 func TestTimelineDeepLinkBrowserVisitOpensOnlyWebPages(t *testing.T) {
 	link := linkFor(t, "browser_visit", "browser_history_visits", `{}`, `{"url":"https://example.com/page?a=1"}`)
 	if link == nil || link.URL != "https://example.com/page?a=1" || link.Label != "Open page" {

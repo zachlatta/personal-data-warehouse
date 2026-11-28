@@ -499,7 +499,8 @@ LaunchAgent:
 - Logs: `~/Library/Logs/personal-data-warehouse/x-upload.run.log` and `.heartbeat`; the run
   heartbeat posts as pipeline `x`
 - Settings: `X_ACCOUNT=<handle>` in the device runtime's `.env` (required);
-  `X_REQUEST_DELAY_MS` (median gap, default 3000), `X_START_JITTER_SECONDS` (default 600)
+  `X_REQUEST_DELAY_MS` (median gap, default 3000), `X_START_JITTER_SECONDS` (default 600),
+  `X_FOLLOWER_SWEEP_INTERVAL_HOURS` (hours between completed follower sweeps, default 6)
   and `X_USER_AGENT` (default: built from the installed Chrome's version) are optional
 
 **Why it runs on the Mac and spends the browser's own login.** X offers no API for a person's
@@ -512,10 +513,14 @@ Mac: every request comes from the network and the session X already sees Zach us
 what was read goes to the warehouse. Over SSH the login keychain is locked (`security` exits
 36), so test it under launchd (`launchctl kickstart`), not from an SSH shell.
 
-**What a run reads.** Four streams, each a read-only GraphQL query: `posts`
+**What a run reads.** Six streams, each a read-only GraphQL query: `posts`
 (`UserTweetsAndReplies`: his posts, replies and reposts, plus the posts he replied to as
-context), `likes` (`Likes`), `bookmarks` (`Bookmarks`) and `mentions`
-(`NotificationsTimeline` with `timeline_type: Mentions`). `UserTweetsAndReplies` requires
+context), `likes` (`Likes`), `bookmarks` (`Bookmarks`), `mentions`
+(`NotificationsTimeline` with `timeline_type: Mentions`), `notifications`
+(`NotificationsTimeline` with `timeline_type: All`: likes, reposts, replies, quotes, mentions,
+and follows on his account, landing in `base_x.notifications` plus embedded tweets in
+`base_x.posts`), and `followers` (`Followers`: paged sweep of who follows his account, landing
+in `base_x.followers` and `base_x.follower_events`). `UserTweetsAndReplies` requires
 the web client's per-request `x-client-transaction-id` header (otherwise x.com answers
 404): `Discover` parses `x.com/home`'s `twitter-site-verification` meta tag,
 `loading-x-anim-0..3` SVG animation paths, and `ondemand.s.*.js` bundle to generate it
@@ -560,7 +565,7 @@ so every run (`pace.go`, all of it seeded and injected so the tests are determin
 - waits a random 0-10 minutes before its first request, off launchd's exact 30-minute grid;
 - spaces requests a random half to twice 3 s apart, with a longer "reading" pause of 4-15x
   about one gap in ten;
-- shuffles the order of the four streams, lets each sit out about one run in ten (never all
+- shuffles the order of the six streams, lets each sit out about one run in ten (never all
   of them; a dry run skips none), and varies each walk's page budget between half and all of
   `--pages` / `--backfill-pages`;
 - sends what the installed Chrome sends: a User-Agent with that Chrome's major version (read
@@ -568,7 +573,7 @@ so every run (`pace.go`, all of it seeded and injected so the tests are determin
   numbers its bundle its own way keeps the default User-Agent), the matching `sec-ch-ua` client hints,
   `sec-fetch-*`, `Accept-Language`, and as Referer the x.com page the web client would make
   that call from (`/<handle>/with_replies`, `/<handle>/likes`, `/i/bookmarks`,
-  `/notifications/mentions`);
+  `/notifications/mentions`, `/notifications`, `/<handle>/followers`);
 - after a 429 or `x-rate-limit-remaining: 0`, keeps that stream off x.com past X's own reset
   and for at least 35-75 minutes (state table `cooldown`); after a 401/403 (signed out or
   challenged), keeps every run off x.com for 2-6 hours, exiting 1 so `/pipelines` shows it.
@@ -595,8 +600,24 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.zachlatta.personal-d
 launchctl enable gui/$(id -u)/com.zachlatta.personal-data-warehouse.x-upload
 ```
 
-SQL starting points: `base_x.posts` joined to `base_x.user_posts` on `(account, post_id)`;
-timeline `source = 'x'` (kind `post`, `metadata->>'post_kind'` `post`/`reply`/`repost`/`quote`);
+**Followers and unfollowers.** A full follower list is walked incrementally across runs
+(up to `--backfill-pages` per run, paced like every other stream) in `follower_sweep` /
+`follower_sweep_seen` in `x-upload-state.sqlite`. Unfollowers are detected **only** when a
+sweep reaches the end cleanly (`0|...` cursor or empty page), never on a partial or
+rate-limited run, and a sweep that sees fewer than half of the previous completed baseline
+(when baseline ≥ 50) or 0 users (when baseline ≥ 20) aborts unfollow detection to guard
+against truncated API responses. When a sweep completes cleanly, any active follower not seen
+in that sweep is marked `is_following = 0` with `unfollowed_at` stamped in `base_x.followers`
+and an `unfollowed` row in `base_x.follower_events`. After a sweep finishes, the next sweep
+waits `X_FOLLOWER_SWEEP_INTERVAL_HOURS` (default 6 h; `--mode full` starts immediately).
+Initial baseline followers carry `is_initial_snapshot = 1` so day-1 backfill stays in
+`base_x` without flooding `timeline.events`.
+
+SQL starting points: `base_x.posts` joined to `base_x.user_posts` on `(account, post_id)`,
+`base_x.notifications` (interactions: likes, reposts, replies, quotes, mentions, follows),
+`base_x.followers` (`is_following = 1` current, `0` unfollowed with `unfollowed_at`), and
+`base_x.follower_events` (`followed`/`unfollowed` transitions);
+timeline `source = 'x'` (kinds `post`, `notification`, `follower_event`);
 search scope `sources => ARRAY['x']`.
 
 ## Local Screen Timelapse Upload Scheduler

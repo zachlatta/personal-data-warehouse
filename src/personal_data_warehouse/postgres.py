@@ -117,6 +117,9 @@ from personal_data_warehouse.schema import (
     GITHUB_SYNC_STATE_COLUMNS,
     HACKER_NEWS_ITEM_COLUMNS,
     BROWSER_HISTORY_VISIT_COLUMNS,
+    X_FOLLOWER_COLUMNS,
+    X_FOLLOWER_EVENT_COLUMNS,
+    X_NOTIFICATION_COLUMNS,
     X_POST_COLUMNS,
     X_USER_POST_COLUMNS,
     ANDROID_NOTIFICATION_EVENT_COLUMNS,
@@ -530,9 +533,13 @@ SEARCH_SOURCE_DEFS: tuple[tuple[str, tuple[str, ...], str], ...] = (
         ("browser_visit", "browser_search"),
         "COALESCE(t.metadata->>'browser', t.kind)",
     ),
-    # Zach's X account: his posts, likes, bookmarks and mentions; the
-    # subsource is the post's kind (post / reply / repost / quote).
-    ("x", ("x_post",), "COALESCE(t.metadata->>'post_kind', t.kind)"),
+    # Zach's X account: his posts, likes, bookmarks, mentions, notifications,
+    # and follow/unfollow events.
+    (
+        "x",
+        ("x_post", "x_notification", "x_follower_event"),
+        "COALESCE(t.metadata->>'post_kind', t.metadata->>'interaction_type', t.metadata->>'event_type', t.kind)",
+    ),
     # Texts on the Android phone since the switch; the subsource is the
     # protocol (sms, mms, rcs).
     (
@@ -1400,9 +1407,12 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
         BROWSER_HISTORY_VISIT_COLUMNS,
         ("account", "device", "browser", "profile", "visit_id"),
     ),
-    # X: one row per post, and one per (post, relation) for why it is here.
+    # X: posts, relations, followers, follower transitions, and notifications.
     "x_posts": TableSpec(X_POST_COLUMNS, ("account", "post_id")),
     "x_user_posts": TableSpec(X_USER_POST_COLUMNS, ("account", "post_id", "relation")),
+    "x_followers": TableSpec(X_FOLLOWER_COLUMNS, ("account", "follower_user_id")),
+    "x_follower_events": TableSpec(X_FOLLOWER_EVENT_COLUMNS, ("account", "event_id")),
+    "x_notifications": TableSpec(X_NOTIFICATION_COLUMNS, ("account", "notification_id")),
     # Android messages: one row per SMS/MMS/RCS message since the switch.
     "android_messages": TableSpec(
         ANDROID_MESSAGE_COLUMNS,
@@ -2314,6 +2324,36 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "x_user_posts_synced_idx",
         "x_user_posts",
         "CREATE INDEX IF NOT EXISTS x_user_posts_synced_idx ON @x_user_posts (synced_at)",
+    ),
+    IndexSpec(
+        "x_followers_synced_idx",
+        "x_followers",
+        "CREATE INDEX IF NOT EXISTS x_followers_synced_idx ON @x_followers (synced_at)",
+    ),
+    IndexSpec(
+        "x_followers_active_idx",
+        "x_followers",
+        "CREATE INDEX IF NOT EXISTS x_followers_active_idx ON @x_followers (account, is_following, unfollowed_at DESC)",
+    ),
+    IndexSpec(
+        "x_follower_events_synced_idx",
+        "x_follower_events",
+        "CREATE INDEX IF NOT EXISTS x_follower_events_synced_idx ON @x_follower_events (synced_at)",
+    ),
+    IndexSpec(
+        "x_follower_events_occurred_idx",
+        "x_follower_events",
+        "CREATE INDEX IF NOT EXISTS x_follower_events_occurred_idx ON @x_follower_events (occurred_at DESC)",
+    ),
+    IndexSpec(
+        "x_notifications_synced_idx",
+        "x_notifications",
+        "CREATE INDEX IF NOT EXISTS x_notifications_synced_idx ON @x_notifications (synced_at)",
+    ),
+    IndexSpec(
+        "x_notifications_occurred_idx",
+        "x_notifications",
+        "CREATE INDEX IF NOT EXISTS x_notifications_occurred_idx ON @x_notifications (occurred_at DESC)",
     ),
     # Android messages. synced_at leads for the freshness probe and the
     # timeline adapter's incremental pass; message_at serves its backfill and
@@ -3410,6 +3450,9 @@ JSONB_COLUMNS_BY_TABLE = {
     "github_events": {"payload_json"},
     "browser_history_visits": {"raw_json"},
     "x_posts": {"raw_json"},
+    "x_followers": {"raw_json"},
+    "x_follower_events": {"raw_json"},
+    "x_notifications": {"raw_json", "actors_json", "target_post_ids_json"},
     "android_notification_events": {"raw_json", "text_lines", "messages", "people", "actions"},
     "android_messages": {"raw_json", "participants", "parts"},
     "android_message_attachments": {"raw_json"},
@@ -3454,6 +3497,7 @@ JSONB_COLUMNS_BY_TABLE = {
 
 JSONB_ARRAY_COLUMNS_BY_TABLE = {
     "hacker_news_items": {"kids_json"},
+    "x_notifications": {"actors_json", "target_post_ids_json"},
     "contact_cards": {
         "emails",
         "phones",
@@ -3566,6 +3610,8 @@ def _is_numeric_column(table: str | None, column: str) -> bool:
 TEXT_COLUMNS_BY_TABLE = {
     "whoop_private_sleeps": {"state"},
     "whoop_private_recoveries": {"state"},
+    # X notification IDs are opaque strings, unlike Android's integer notification_id.
+    "x_notifications": {"notification_id"},
 }
 
 
@@ -3617,6 +3663,10 @@ TIMESTAMP_COLUMNS = {
     "acquired_at",
     # browser_history
     "visited_at",
+    # x followers
+    "account_created_at",
+    "last_seen_at",
+    "unfollowed_at",
     # android_notifications
     "event_at",
     # scans
@@ -3766,6 +3816,19 @@ _APPLE_MESSAGE_OPTIONAL_TIMESTAMPS = frozenset(
 )
 
 INTEGER_COLUMNS = {
+    # x followers & notifications
+    "is_blue_verified",
+    "is_verified",
+    "is_protected",
+    "followers_count",
+    "following_count",
+    "tweets_count",
+    "is_following_back",
+    "is_following",
+    "follow_count",
+    "is_initial_snapshot",
+    "actor_count",
+    "is_tweet_entry",
     # ops.screen_self_audit
     "sent_frames", "sent_frames_matched", "draft_frames", "draft_frames_matched",
     "self_events", "self_events_with_screen",
@@ -4321,7 +4384,13 @@ _WHOOP_PRIVATE_TABLES = (
 
 _BROWSER_HISTORY_TABLES = ("browser_history_visits",)
 
-_X_TABLES = ("x_posts", "x_user_posts")
+_X_TABLES = (
+    "x_posts",
+    "x_user_posts",
+    "x_followers",
+    "x_follower_events",
+    "x_notifications",
+)
 
 _ANDROID_NOTIFICATIONS_TABLES = ("android_notification_events",)
 
@@ -12750,7 +12819,7 @@ class PostgresWarehouse:
         )
 
     def ensure_x_tables(self) -> None:
-        """Provision base_x.posts and base_x.user_posts."""
+        """Provision base_x tables (posts, user_posts, followers, follower_events, notifications)."""
         self._ensure_table_group(list(_X_TABLES))
 
     def insert_x_posts(self, rows: Sequence[Mapping[str, Any]]) -> None:
@@ -12760,6 +12829,18 @@ class PostgresWarehouse:
     def insert_x_user_posts(self, rows: Sequence[Mapping[str, Any]]) -> None:
         """Upsert relations by (account, post_id, relation)."""
         self._insert_full_rows("x_user_posts", X_USER_POST_COLUMNS, rows)
+
+    def insert_x_followers(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        """Upsert followers by (account, follower_user_id)."""
+        self._insert_full_rows("x_followers", X_FOLLOWER_COLUMNS, rows)
+
+    def insert_x_follower_events(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        """Upsert follow/unfollow events by (account, event_id)."""
+        self._insert_full_rows("x_follower_events", X_FOLLOWER_EVENT_COLUMNS, rows)
+
+    def insert_x_notifications(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        """Upsert notifications by (account, notification_id)."""
+        self._insert_full_rows("x_notifications", X_NOTIFICATION_COLUMNS, rows)
 
     def _insert_full_rows(
         self, table: str, columns: Sequence[str], rows: Sequence[Mapping[str, Any]]

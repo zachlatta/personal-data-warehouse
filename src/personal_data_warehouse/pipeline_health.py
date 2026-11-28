@@ -2239,6 +2239,9 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
     "hacker_news_user_items": _data("hacker_news", "synced_at"),
     "x_posts": _data("x", "synced_at", "created_at"),
     "x_user_posts": _data("x", "synced_at"),
+    "x_followers": _data("x", "synced_at"),
+    "x_follower_events": _data("x", "synced_at", "occurred_at"),
+    "x_notifications": _data("x", "synced_at", "occurred_at"),
     "hacker_news_profile": _support("hacker_news", "synced_at", note="profile snapshot"),
     "hacker_news_sync_state": _state("hacker_news", "updated_at"),
     "hacker_news_sessions": _state(

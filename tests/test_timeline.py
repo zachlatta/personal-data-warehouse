@@ -1251,6 +1251,141 @@ def _seed_x(wh: PostgresWarehouse) -> None:
             for post_id, relation in (("x1", "authored"), ("x3", "liked"), ("x4", "mentioned"), ("x6", "authored"))
         ]
     )
+    wh.insert_x_notifications(
+        [
+            # Like notification (cc), quote notification (direct), system notice (noise),
+            # plus a TimelineTweet entry (is_tweet_entry=1) which must stay out of x_notification
+            # because x_post already emits it.
+            {
+                "account": "zachlatta",
+                "notification_id": "xn1",
+                "interaction_type": "like",
+                "notification_icon": "heart_icon",
+                "message": "Synth A liked your post",
+                "primary_actor_user_id": "701",
+                "primary_actor_screen_name": "synth_a",
+                "primary_actor_name": "Synth A",
+                "actor_count": 1,
+                "actors_json": [{"user_id": "701", "screen_name": "synth_a", "name": "Synth A"}],
+                "target_post_id": "x1",
+                "target_post_ids_json": ["x1"],
+                "is_tweet_entry": 0,
+                "occurred_at": _NOW - timedelta(hours=4),
+                "sort_index": 100,
+                "raw_json": {"id": "xn1"},
+                "exported_at": _NOW,
+                "synced_at": _NOW,
+            },
+            {
+                "account": "zachlatta",
+                "notification_id": "xn2",
+                "interaction_type": "quote",
+                "notification_icon": "quote_icon",
+                "message": "Synth B quoted your post",
+                "primary_actor_user_id": "702",
+                "primary_actor_screen_name": "synth_b",
+                "primary_actor_name": "Synth B",
+                "actor_count": 1,
+                "actors_json": [{"user_id": "702", "screen_name": "synth_b", "name": "Synth B"}],
+                "target_post_id": "x1",
+                "target_post_ids_json": ["x1"],
+                "is_tweet_entry": 0,
+                "occurred_at": _NOW - timedelta(hours=3),
+                "sort_index": 101,
+                "raw_json": {"id": "xn2"},
+                "exported_at": _NOW,
+                "synced_at": _NOW,
+            },
+            {
+                "account": "zachlatta",
+                "notification_id": "xn3",
+                "interaction_type": "other",
+                "notification_icon": "bird_icon",
+                "message": "New login alert",
+                "primary_actor_user_id": "",
+                "primary_actor_screen_name": "",
+                "primary_actor_name": "",
+                "actor_count": 0,
+                "actors_json": [],
+                "target_post_id": "",
+                "target_post_ids_json": [],
+                "is_tweet_entry": 0,
+                "occurred_at": _NOW - timedelta(hours=2),
+                "sort_index": 102,
+                "raw_json": {"id": "xn3"},
+                "exported_at": _NOW,
+                "synced_at": _NOW,
+            },
+            {
+                "account": "zachlatta",
+                "notification_id": "tweet-x2",
+                "interaction_type": "reply",
+                "notification_icon": "",
+                "message": "Congrats on the launch",
+                "primary_actor_user_id": "u-replier",
+                "primary_actor_screen_name": "replier",
+                "primary_actor_name": "replier",
+                "actor_count": 1,
+                "actors_json": [{"user_id": "u-replier", "screen_name": "replier", "name": "replier"}],
+                "target_post_id": "x1",
+                "target_post_ids_json": ["x1"],
+                "is_tweet_entry": 1,
+                "occurred_at": _NOW - timedelta(hours=8),
+                "sort_index": 99,
+                "raw_json": {"rest_id": "x2"},
+                "exported_at": _NOW,
+                "synced_at": _NOW,
+            },
+        ]
+    )
+    wh.insert_x_follower_events(
+        [
+            # Initial baseline snapshot (is_initial_snapshot=1) stays out of timeline.events.
+            {
+                "account": "zachlatta",
+                "event_id": "follow:801:s0",
+                "follower_user_id": "801",
+                "screen_name": "synth_f1",
+                "name": "Follower One",
+                "event_type": "followed",
+                "is_initial_snapshot": 1,
+                "occurred_at": _NOW - timedelta(hours=6),
+                "sweep_id": "s0",
+                "raw_json": {"rest_id": "801"},
+                "exported_at": _NOW,
+                "synced_at": _NOW,
+            },
+            # Post-baseline follow and unfollow transitions reach timeline.events as cc.
+            {
+                "account": "zachlatta",
+                "event_id": "follow:802:s1",
+                "follower_user_id": "802",
+                "screen_name": "synth_f2",
+                "name": "Follower Two",
+                "event_type": "followed",
+                "is_initial_snapshot": 0,
+                "occurred_at": _NOW - timedelta(hours=3),
+                "sweep_id": "s1",
+                "raw_json": {"rest_id": "802"},
+                "exported_at": _NOW,
+                "synced_at": _NOW,
+            },
+            {
+                "account": "zachlatta",
+                "event_id": "unfollow:801:s1",
+                "follower_user_id": "801",
+                "screen_name": "synth_f1",
+                "name": "Follower One",
+                "event_type": "unfollowed",
+                "is_initial_snapshot": 0,
+                "occurred_at": _NOW - timedelta(hours=2),
+                "sweep_id": "s1",
+                "raw_json": {"rest_id": "801"},
+                "exported_at": _NOW,
+                "synced_at": _NOW,
+            },
+        ]
+    )
 
 
 def _gh_ts(hours: int) -> str:
@@ -1547,6 +1682,9 @@ EXPECTED_SEEDED_PRIORITIES = {
     "hacker_news_item": "self",
     # Oldest seeded post: Zach's own.
     "x_post": "self",
+    # Oldest seeded notification: like (cc); oldest post-baseline follower event: follow (cc).
+    "x_notification": "cc",
+    "x_follower_event": "cc",
     # Oldest row per adapter: his commit, the old docs issue (noise), his own
     # comment on it (self) and the star (self).
     "github_commit": "self",
@@ -1606,6 +1744,10 @@ EXPECTED_SEEDED_EVENTS = {
     "whoop_private_coach": 2,
     "hacker_news_item": 4,
     "x_post": 6,
+    # 3 non-tweet notifications (xn1 like, xn2 quote, xn3 system); tweet-x2 is skipped.
+    "x_notification": 3,
+    # 2 post-baseline transitions (follow:802, unfollow:801); baseline follow:801 is skipped.
+    "x_follower_event": 2,
     "github_commit": 1,
     "github_issue": 3,
     # The empty COMMENTED review envelope is not an event.
@@ -1819,6 +1961,22 @@ def test_backfill_normalizes_every_source(warehouse):
     assert x_posts["x3"]["metadata"]["relations"] == ["liked"]
     assert x_posts["x1"]["snippet"] == "Shipping a new warehouse source"
     assert x_posts["x1"]["source_table"] == "x_posts"
+
+    x_notifs = {r["source_pk"]["notification_id"]: r for r in rows if r["adapter"] == "x_notification"}
+    assert {k: v["priority"] for k, v in x_notifs.items()} == {
+        "xn1": "cc",
+        "xn2": "direct",
+        "xn3": "noise",
+    }
+    assert x_notifs["xn1"]["context"] == "x1"
+    assert x_notifs["xn1"]["actor"] == "@synth_a"
+
+    x_foll = {r["source_pk"]["event_id"]: r for r in rows if r["adapter"] == "x_follower_event"}
+    assert {k: v["priority"] for k, v in x_foll.items()} == {
+        "follow:802:s1": "cc",
+        "unfollow:801:s1": "cc",
+    }
+    assert x_foll["unfollow:801:s1"]["title"] == "X: @synth_f1 unfollowed you"
 
     # GitHub: one row per classification branch.
     gh = {r["event_id"].split("|", 1)[1]: r for r in rows if r["source"] == "github"}

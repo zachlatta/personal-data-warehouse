@@ -151,10 +151,17 @@ the whole reposted text), `conversation_id` (the thread), `in_reply_to_*`, `quot
 read. `base_x.user_posts` says WHY (`relation` in `authored`, `liked`, `bookmarked`,
 `mentioned`); X stamps no time on a like or bookmark, so `discovered_at` is when the uploader
 first saw it and `sort_index` is X's own order (larger is newer). A post with no relation rode
-along as context: the post he replied to, quoted or reposted. Timeline source `x`, search
-scope `x`: his posts, replies, reposts, likes and bookmarks are `self`, a reply to him or a
-mention `direct`, context `noise`; `timeline.context()` returns the thread. No DMs. Likes or
-bookmarks he took back stay.
+along as context: the post he replied to, quoted or reposted. `base_x.notifications` records
+interactions with his account from the full notifications timeline (`interaction_type` in
+`like`, `repost`, `reply`, `quote`, `mention`, `follow`, `other`, with `primary_actor_*`,
+`actors_json`, `target_post_id`). `base_x.followers` tracks current and past followers
+(`is_following = 1` active, `0` unfollowed with `unfollowed_at` when noticed; `first_seen_at`,
+`last_seen_at`); `base_x.follower_events` logs every follow and unfollow transition over
+time (`event_type` in `followed`, `unfollowed`; `is_initial_snapshot = 0` for post-baseline
+events). Timeline source `x`, search scope
+`x`: his posts, replies, reposts, likes and bookmarks are `self`, replies/mentions/quotes
+`direct`, likes/reposts/follows/unfollows `cc`, context and system notices `noise`;
+`timeline.context()` returns the thread. No DMs. Likes or bookmarks he took back stay.
 
 ## GitHub
 

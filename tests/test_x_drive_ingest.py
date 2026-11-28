@@ -15,6 +15,9 @@ from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.x_drive_ingest import (
     XDriveIngestRunner,
     iter_batch_payloads,
+    record_to_follower_event_row,
+    record_to_follower_row,
+    record_to_notification_row,
     record_to_post_row,
     record_to_relation_row,
 )
@@ -44,6 +47,9 @@ class FakeWarehouse:
         self.ensure_called = False
         self.posts: list[dict[str, object]] = []
         self.relations: list[dict[str, object]] = []
+        self.followers: list[dict[str, object]] = []
+        self.follower_events: list[dict[str, object]] = []
+        self.notifications: list[dict[str, object]] = []
 
     def ensure_x_tables(self) -> None:
         self.ensure_called = True
@@ -53,6 +59,15 @@ class FakeWarehouse:
 
     def insert_x_user_posts(self, rows) -> None:
         self.relations.extend(rows)
+
+    def insert_x_followers(self, rows) -> None:
+        self.followers.extend(rows)
+
+    def insert_x_follower_events(self, rows) -> None:
+        self.follower_events.extend(rows)
+
+    def insert_x_notifications(self, rows) -> None:
+        self.notifications.extend(rows)
 
 
 class FakeObjectStore:
@@ -265,3 +280,171 @@ def test_sensor_skips_an_empty_inbox(monkeypatch) -> None:
     with DagsterInstance.ephemeral() as instance:
         result = defs_module.x_drive_inbox_sensor(build_sensor_context(instance=instance))
     assert isinstance(result, SkipReason)
+
+
+def follower_envelope(
+    user_id: str = "801",
+    *,
+    is_following: bool = True,
+    unfollowed_at: str = "",
+    follow_count: int = 1,
+    exported_at: str = "2026-11-28T12:00:00+00:00",
+):
+    return {
+        "schema_version": 1,
+        "source": "x",
+        "account": "ZachLatta",
+        "exported_at": exported_at,
+        "record_type": "follower",
+        "record": {
+            "follower_user_id": user_id,
+            "screen_name": f"synth_{user_id}",
+            "name": f"Synth {user_id}",
+            "bio": "synthetic bio",
+            "location": "Test City",
+            "profile_image_url": "https://pbs.twimg.com/test.jpg",
+            "is_blue_verified": True,
+            "is_verified": False,
+            "is_protected": False,
+            "followers_count": 42,
+            "following_count": 17,
+            "tweets_count": 99,
+            "account_created_at": "2010-04-04T22:50:42+00:00",
+            "is_following_back": True,
+            "is_following": is_following,
+            "first_seen_at": "2026-11-28T10:00:00+00:00",
+            "last_seen_at": "2026-11-28T12:00:00+00:00",
+            "unfollowed_at": unfollowed_at,
+            "follow_count": follow_count,
+            "last_sweep_id": "sweep-1",
+            "raw": {"rest_id": user_id},
+        },
+    }
+
+
+def follower_event_envelope(
+    event_id: str = "unfollow:801:sweep-2",
+    *,
+    user_id: str = "801",
+    event_type: str = "unfollowed",
+    is_initial_snapshot: bool = False,
+    exported_at: str = "2026-11-28T18:00:00+00:00",
+):
+    return {
+        "schema_version": 1,
+        "source": "x",
+        "account": "zachlatta",
+        "exported_at": exported_at,
+        "record_type": "follower_event",
+        "record": {
+            "event_id": event_id,
+            "follower_user_id": user_id,
+            "screen_name": f"synth_{user_id}",
+            "name": f"Synth {user_id}",
+            "event_type": event_type,
+            "is_initial_snapshot": is_initial_snapshot,
+            "occurred_at": exported_at,
+            "sweep_id": "sweep-2",
+            "raw": {"rest_id": user_id},
+        },
+    }
+
+
+def notification_envelope(
+    notification_id: str = "notif-1",
+    *,
+    interaction_type: str = "like",
+    is_tweet_entry: bool = False,
+    exported_at: str = "2026-11-28T12:00:00+00:00",
+):
+    return {
+        "schema_version": 1,
+        "source": "x",
+        "account": "zachlatta",
+        "exported_at": exported_at,
+        "record_type": "notification",
+        "record": {
+            "notification_id": notification_id,
+            "interaction_type": interaction_type,
+            "notification_icon": "heart_icon",
+            "message": "Synth A liked your post",
+            "primary_actor_user_id": "701",
+            "primary_actor_screen_name": "synth_a",
+            "primary_actor_name": "Synth A",
+            "actor_count": 1,
+            "actors": [{"user_id": "701", "screen_name": "synth_a", "name": "Synth A"}],
+            "target_post_id": "1900000000000000001",
+            "target_post_ids": ["1900000000000000001"],
+            "is_tweet_entry": is_tweet_entry,
+            "occurred_at": "2026-11-28T11:55:00+00:00",
+            "sort_index": 1999999999999999998,
+            "raw": {"id": notification_id},
+        },
+    }
+
+
+def test_record_to_follower_event_and_notification_validate_enums() -> None:
+    row = record_to_follower_row(follower_envelope())
+    assert row["account"] == "zachlatta"
+    assert row["is_following"] == 1
+    assert row["unfollowed_at"] == datetime(1970, 1, 1, tzinfo=UTC)
+
+    ev = record_to_follower_event_row(follower_event_envelope())
+    assert (ev["event_type"], ev["is_initial_snapshot"]) == ("unfollowed", 0)
+    with pytest.raises(ValueError, match="event_type"):
+        record_to_follower_event_row(follower_event_envelope(event_type="blocked"))
+
+    notif = record_to_notification_row(notification_envelope())
+    assert (notif["notification_id"], notif["interaction_type"], notif["actor_count"]) == ("notif-1", "like", 1)
+    assert notif["sort_index"] == 1999999999999999998
+    with pytest.raises(ValueError, match="interaction_type"):
+        record_to_notification_row(notification_envelope(interaction_type="poked"))
+
+
+def test_followers_events_and_notifications_round_trip_through_warehouse(warehouse) -> None:
+    summary = XDriveIngestRunner(
+        warehouse=warehouse,
+        batch_source=lambda: [
+            {
+                "records": [
+                    follower_envelope("801", is_following=True),
+                    follower_envelope(
+                        "801",
+                        is_following=False,
+                        unfollowed_at="2026-11-28T18:00:00+00:00",
+                        exported_at="2026-11-28T18:00:00+00:00",
+                    ),
+                    follower_event_envelope(),
+                    notification_envelope(),
+                ]
+            }
+        ],
+        logger=FakeLogger(),
+    ).sync()
+    assert (summary.followers_written, summary.follower_events_written, summary.notifications_written) == (1, 1, 1)
+
+    followers = warehouse._query_dicts(
+        "SELECT follower_user_id, is_following, unfollowed_at, followers_count FROM @x_followers"
+    )
+    assert followers == [
+        {
+            "follower_user_id": "801",
+            "is_following": 0,
+            "unfollowed_at": datetime(2026, 11, 28, 18, tzinfo=UTC),
+            "followers_count": 42,
+        }
+    ]
+    events = warehouse._query_dicts("SELECT event_id, event_type, is_initial_snapshot FROM @x_follower_events")
+    assert events == [{"event_id": "unfollow:801:sweep-2", "event_type": "unfollowed", "is_initial_snapshot": 0}]
+    notifs = warehouse._query_dicts(
+        "SELECT notification_id, interaction_type, actor_count, actors_json, target_post_ids_json FROM @x_notifications"
+    )
+    assert notifs == [
+        {
+            "notification_id": "notif-1",
+            "interaction_type": "like",
+            "actor_count": 1,
+            "actors_json": [{"user_id": "701", "screen_name": "synth_a", "name": "Synth A"}],
+            "target_post_ids_json": ["1900000000000000001"],
+        }
+    ]

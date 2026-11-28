@@ -37,6 +37,12 @@ BLOB_KIND = "x_blob"
 #: the timeline's priority would file as noise.
 RELATIONS = frozenset({"authored", "liked", "bookmarked", "mentioned"})
 
+#: Allowed transition kinds in base_x.follower_events.
+FOLLOWER_EVENT_TYPES = frozenset({"followed", "unfollowed"})
+
+#: Normalized interaction kinds in base_x.notifications.
+INTERACTION_TYPES = frozenset({"like", "repost", "reply", "quote", "mention", "follow", "other"})
+
 
 @dataclass(frozen=True)
 class XDriveIngestSummary:
@@ -44,6 +50,9 @@ class XDriveIngestSummary:
     posts_written: int
     relations_written: int
     files_promoted: int
+    followers_written: int = 0
+    follower_events_written: int = 0
+    notifications_written: int = 0
 
 
 class XDriveIngestRunner:
@@ -65,6 +74,7 @@ class XDriveIngestRunner:
     def sync(self) -> XDriveIngestSummary:
         self._warehouse.ensure_x_tables()
         batches = posts_written = relations_written = promoted = 0
+        followers_written = follower_events_written = notifications_written = 0
         source = iter(self._batch_source())
         if self._max_batches:
             # islice stops BEFORE pulling the next batch, so the cap never
@@ -74,6 +84,9 @@ class XDriveIngestRunner:
             batches += 1
             posts: dict[tuple[str, str], dict[str, Any]] = {}
             relations: dict[tuple[str, str, str], dict[str, Any]] = {}
+            followers: dict[tuple[str, str], dict[str, Any]] = {}
+            follower_events: dict[tuple[str, str], dict[str, Any]] = {}
+            notifications: dict[tuple[str, str], dict[str, Any]] = {}
             for envelope in batch_records(batch):
                 record_type = str(envelope.get("record_type", ""))
                 if record_type == "post":
@@ -82,11 +95,29 @@ class XDriveIngestRunner:
                 elif record_type == "relation":
                     row = record_to_relation_row(envelope)
                     relations[(row["account"], row["post_id"], row["relation"])] = row
-            # Posts first: a relation names a post the same batch carries.
+                elif record_type == "follower":
+                    row = record_to_follower_row(envelope)
+                    followers[(row["account"], row["follower_user_id"])] = row
+                elif record_type == "follower_event":
+                    row = record_to_follower_event_row(envelope)
+                    follower_events[(row["account"], row["event_id"])] = row
+                elif record_type == "notification":
+                    row = record_to_notification_row(envelope)
+                    notifications[(row["account"], row["notification_id"])] = row
+            # Posts first: relations and notifications may name posts the same batch carries.
             self._warehouse.insert_x_posts(list(posts.values()))
             self._warehouse.insert_x_user_posts(list(relations.values()))
+            if followers:
+                self._warehouse.insert_x_followers(list(followers.values()))
+            if follower_events:
+                self._warehouse.insert_x_follower_events(list(follower_events.values()))
+            if notifications:
+                self._warehouse.insert_x_notifications(list(notifications.values()))
             posts_written += len(posts)
             relations_written += len(relations)
+            followers_written += len(followers)
+            follower_events_written += len(follower_events)
+            notifications_written += len(notifications)
             if self._object_store is not None:
                 ref = nested_mapping(batch, "batch_file")
                 target_key = library_storage_key(str(ref.get("storage_key", "")))
@@ -94,13 +125,22 @@ class XDriveIngestRunner:
                     self._object_store.move_object(ref, new_object_key=target_key)
                     promoted += 1
         self._logger.info(
-            "Ingested %s X batches: %s posts and %s relations", batches, posts_written, relations_written
+            "Ingested %s X batches: %s posts, %s relations, %s followers, %s follower events, %s notifications",
+            batches,
+            posts_written,
+            relations_written,
+            followers_written,
+            follower_events_written,
+            notifications_written,
         )
         return XDriveIngestSummary(
             batches_seen=batches,
             posts_written=posts_written,
             relations_written=relations_written,
             files_promoted=promoted,
+            followers_written=followers_written,
+            follower_events_written=follower_events_written,
+            notifications_written=notifications_written,
         )
 
 
@@ -204,6 +244,117 @@ def record_to_relation_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
         "discovered_at": parse_datetime(record.get("discovered_at")),
         # X's sortIndex is a 64-bit integer; never round-trip it through float.
         "sort_index": _exact_int(sort_index),
+        **_versioning(envelope),
+    }
+
+
+def record_to_follower_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
+    record = nested_mapping(envelope, "record")
+    follower_user_id = str(record.get("follower_user_id", "")).strip()
+    if not follower_user_id:
+        raise ValueError("X follower record has no follower_user_id")
+    raw = record.get("raw")
+    text_fields = (
+        "screen_name",
+        "name",
+        "bio",
+        "location",
+        "profile_image_url",
+        "last_sweep_id",
+    )
+    count_fields = (
+        "followers_count",
+        "following_count",
+        "tweets_count",
+        "follow_count",
+    )
+    bool_fields = (
+        "is_blue_verified",
+        "is_verified",
+        "is_protected",
+        "is_following_back",
+        "is_following",
+    )
+    return {
+        "account": _account(envelope),
+        "follower_user_id": follower_user_id,
+        **{field: str(record.get(field, "") or "") for field in text_fields},
+        **{field: int(bool(record.get(field))) for field in bool_fields},
+        **{field: int_value(record.get(field)) for field in count_fields},
+        "account_created_at": parse_datetime(record.get("account_created_at")),
+        "first_seen_at": parse_datetime(record.get("first_seen_at")),
+        "last_seen_at": parse_datetime(record.get("last_seen_at")),
+        "unfollowed_at": parse_datetime(record.get("unfollowed_at")),
+        "raw_json": dict(raw) if isinstance(raw, Mapping) else {},
+        **_versioning(envelope),
+    }
+
+
+def record_to_follower_event_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
+    record = nested_mapping(envelope, "record")
+    event_id = str(record.get("event_id", "")).strip()
+    follower_user_id = str(record.get("follower_user_id", "")).strip()
+    event_type = str(record.get("event_type", "")).strip()
+    if not event_id:
+        raise ValueError("X follower_event record has no event_id")
+    if not follower_user_id:
+        raise ValueError("X follower_event record has no follower_user_id")
+    if event_type not in FOLLOWER_EVENT_TYPES:
+        raise ValueError(
+            f"unknown X follower event_type {event_type!r}; expected one of {sorted(FOLLOWER_EVENT_TYPES)}"
+        )
+    raw = record.get("raw")
+    return {
+        "account": _account(envelope),
+        "event_id": event_id,
+        "follower_user_id": follower_user_id,
+        "screen_name": str(record.get("screen_name", "") or ""),
+        "name": str(record.get("name", "") or ""),
+        "event_type": event_type,
+        "is_initial_snapshot": int(bool(record.get("is_initial_snapshot"))),
+        "occurred_at": parse_datetime(record.get("occurred_at")),
+        "sweep_id": str(record.get("sweep_id", "") or ""),
+        "raw_json": dict(raw) if isinstance(raw, Mapping) else {},
+        **_versioning(envelope),
+    }
+
+
+def record_to_notification_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
+    record = nested_mapping(envelope, "record")
+    notification_id = str(record.get("notification_id", "")).strip()
+    interaction_type = str(record.get("interaction_type", "")).strip()
+    if not notification_id:
+        raise ValueError("X notification record has no notification_id")
+    if interaction_type not in INTERACTION_TYPES:
+        raise ValueError(
+            f"unknown X interaction_type {interaction_type!r}; expected one of {sorted(INTERACTION_TYPES)}"
+        )
+    raw = record.get("raw")
+    actors_raw = record.get("actors")
+    actors = [dict(a) for a in actors_raw if isinstance(a, Mapping)] if isinstance(actors_raw, list) else []
+    target_ids_raw = record.get("target_post_ids")
+    target_post_ids = (
+        [str(pid) for pid in target_ids_raw if str(pid).strip()]
+        if isinstance(target_ids_raw, list)
+        else []
+    )
+    return {
+        "account": _account(envelope),
+        "notification_id": notification_id,
+        "interaction_type": interaction_type,
+        "notification_icon": str(record.get("notification_icon", "") or ""),
+        "message": str(record.get("message", "") or ""),
+        "primary_actor_user_id": str(record.get("primary_actor_user_id", "") or ""),
+        "primary_actor_screen_name": str(record.get("primary_actor_screen_name", "") or ""),
+        "primary_actor_name": str(record.get("primary_actor_name", "") or ""),
+        "actor_count": int_value(record.get("actor_count")) or len(actors),
+        "actors_json": actors,
+        "target_post_id": str(record.get("target_post_id", "") or ""),
+        "target_post_ids_json": target_post_ids,
+        "is_tweet_entry": int(bool(record.get("is_tweet_entry"))),
+        "occurred_at": parse_datetime(record.get("occurred_at")),
+        "sort_index": _exact_int(record.get("sort_index")),
+        "raw_json": dict(raw) if isinstance(raw, Mapping) else {},
         **_versioning(envelope),
     }
 

@@ -520,7 +520,7 @@ func TestRunnerRecordsEachStreamsRelationOnlyForThePostsItOwns(t *testing.T) {
 	if _, ok := posts["200"]; !ok || posts["211"]["mentions_account"] != true || posts["220"]["mentions_account"] != false {
 		t.Fatalf("posts = %v", posts)
 	}
-	if summary.Batches != 4 || summary.Pages != 4 {
+	if summary.Batches != 5 || summary.Pages != 6 {
 		t.Fatalf("summary = %+v", summary)
 	}
 	if len(observed) != 1 || observed[0].Pipeline != "x" || observed[0].Scope != myHandle ||
@@ -606,7 +606,7 @@ func TestARateLimitStopsOneStreamAndARejectedSessionStopsTheRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(summary.RateLimited, ",") != "likes" || len(api.calls) != 4 {
+	if strings.Join(summary.RateLimited, ",") != "likes" || len(api.calls) != len(x.Streams) {
 		t.Fatalf("summary = %+v calls %v", summary, api.calls)
 	}
 	api = &fakeAPI{remaining: -1, errs: map[string]error{"UserTweetsAndReplies|": &x.AuthError{Status: 401}}}
@@ -617,7 +617,7 @@ func TestARateLimitStopsOneStreamAndARejectedSessionStopsTheRun(t *testing.T) {
 	}
 	api = &fakeAPI{remaining: -1, errs: map[string]error{"Bookmarks|": errors.New("HTTP 404")}}
 	summary, err = (&x.Runner{Account: myHandle, UserID: myID, API: api, Client: uploader, Logger: common.NewWriterLogger(io.Discard)}).Sync()
-	if !errors.Is(err, x.ErrStreamsFailed) || len(summary.Failed) != 1 || len(api.calls) != 4 {
+	if !errors.Is(err, x.ErrStreamsFailed) || len(summary.Failed) != 1 || len(api.calls) != len(x.Streams) {
 		t.Fatalf("a failed stream fails the run after the others ran: %v %+v", err, summary)
 	}
 }
@@ -827,12 +827,12 @@ func TestPacerOrdersSkipsAndBudgetsVaryButStayBounded(t *testing.T) {
 		for _, s := range p.Order(x.Streams) {
 			names = append(names, s.Name)
 		}
-		if len(names) != 4 {
+		if len(names) != len(x.Streams) {
 			t.Fatalf("order lost a stream: %v", names)
 		}
 		orders[strings.Join(names, ",")] = true
 		skipped := p.Skip(x.Streams)
-		if len(skipped) == 4 {
+		if len(skipped) == len(x.Streams) {
 			t.Fatal("never skip every stream")
 		}
 		skips += len(skipped)

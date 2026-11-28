@@ -200,7 +200,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # +1 base: base_android_photos.files, the Pixel's gallery.
         # +2 base: base_x.posts/.user_posts, Zach's X posts, likes, bookmarks
         # and mentions from the Mac uploader.
-        "base": 105,
+        # +3 base: base_x.followers/.follower_events/.notifications, Zach's X
+        # followers, follow/unfollow transitions, and account interactions.
+        "base": 108,
         # +1 derived / +1 marts: derived_slack.file_fingerprints and its
         # marts_slack.image_fingerprints read view (Slack image identification).
         # +5 derived: derived_search.chunk_vectors and its four adapter

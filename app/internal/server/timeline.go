@@ -305,6 +305,8 @@ var timelineFilterCatalog = []timelineFilterCatalogEntry{
 	{source: "whoop_private", kind: "coach_message"},
 	{source: "hacker_news", kind: "hn_item"},
 	{source: "x", kind: "post"},
+	{source: "x", kind: "notification"},
+	{source: "x", kind: "follower_event"},
 	{source: "resideo", kind: "thermostat_reading"},
 	{source: "comma", kind: "drive"},
 	{source: "github", kind: "commit"},

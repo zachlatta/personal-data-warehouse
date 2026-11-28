@@ -340,7 +340,7 @@
       "domain": "x",
       "discoverable": true,
       "query_access": "public",
-      "comment": "X (Twitter). Zach's own account: his posts, likes, bookmarks and mentions."
+      "comment": "X (Twitter). Zach's own account: posts, likes, bookmarks, mentions, notifications, followers and unfollowers."
     },
     {
       "name": "base_comma",
@@ -4230,6 +4230,42 @@
       "query_access": "public",
       "secret": false,
       "comment": "Why a post is here. One row per authored / liked / bookmarked / mentioned relation."
+    },
+    {
+      "id": "x_followers",
+      "kind": "table",
+      "layer": "base",
+      "domain": "x",
+      "schema": "base_x",
+      "name": "followers",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "X followers. Current and past followers (is_following=1 active, 0 unfollowed with unfollowed_at)."
+    },
+    {
+      "id": "x_follower_events",
+      "kind": "table",
+      "layer": "base",
+      "domain": "x",
+      "schema": "base_x",
+      "name": "follower_events",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Follow/unfollow events. Follow and unfollow transitions noticed over time (event_type followed / unfollowed)."
+    },
+    {
+      "id": "x_notifications",
+      "kind": "table",
+      "layer": "base",
+      "domain": "x",
+      "schema": "base_x",
+      "name": "notifications",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "X interactions. Likes, reposts, replies, quotes, mentions, and follows from NotificationsTimeline."
     },
     {
       "id": "plaid_item_tokens",
