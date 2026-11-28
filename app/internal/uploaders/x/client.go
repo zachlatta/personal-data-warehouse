@@ -43,7 +43,7 @@ var fallbackOperations = map[string]Operation{
 	"Likes":                 {QueryID: "ZjyvI1V9gajq5eclHCObzA", Features: timelineFeatures, FieldToggles: timelineFieldToggles},
 	"Bookmarks":             {QueryID: "fjf5b5Lu82lYMSBRhppK2g", Features: timelineFeatures, FieldToggles: timelineFieldToggles},
 	"NotificationsTimeline": {QueryID: "XANkUc-HLIcCl8q85rGC2A", Features: timelineFeatures, FieldToggles: timelineFieldToggles},
-	"Followers":             {QueryID: "6SBWVfRVIH0h71ssRzNVUg", Features: timelineFeatures, FieldToggles: userFieldToggles},
+	"Followers":             {QueryID: "Xe3y9_ndZ9-RtWz8zd_wpg", Features: timelineFeatures, FieldToggles: userFieldToggles},
 }
 
 // AuthError means x.com refused the session: the browser is signed out, or

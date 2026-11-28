@@ -502,8 +502,16 @@ func TestFollowersSweepAbortsUnfollowDetectionOnSuspiciouslyTruncatedResponse(t 
 	}
 }
 
-func TestParseNotificationTimestampHandlesBothStringAndJSONNumber(t *testing.T) {
-	want := time.UnixMilli(1795700000000).UTC()
+func TestParseNotificationTimestampHandlesISOStringAndEpochMillis(t *testing.T) {
+	wantMillis := time.UnixMilli(1795700000000).UTC()
+	wantISO := time.Date(2026, 11, 28, 20, 55, 27, 835000000, time.UTC)
+	isoEntry := map[string]any{
+		"itemType":          "TimelineNotification",
+		"id":                "n-iso",
+		"notification_icon": "heart_icon",
+		"rich_message":      map[string]any{"text": "Synth liked your post"},
+		"timestamp_ms":      "2026-11-28T20:55:27.835Z",
+	}
 	strEntry := map[string]any{
 		"itemType":          "TimelineNotification",
 		"id":                "n-str",
@@ -518,16 +526,20 @@ func TestParseNotificationTimestampHandlesBothStringAndJSONNumber(t *testing.T) 
 		"rich_message":      map[string]any{"text": "Synth liked your post"},
 		"timestamp_ms":      1795700000000,
 	})
+	nISO, _, ok0 := x.ParseNotificationItem("entry-iso", 0, isoEntry)
 	nStr, _, ok1 := x.ParseNotificationItem("entry-str", 1, strEntry)
 	nNum, _, ok2 := x.ParseNotificationItem("entry-num", 2, numEntry)
-	if !ok1 || !ok2 {
-		t.Fatalf("ok1=%v ok2=%v", ok1, ok2)
+	if !ok0 || !ok1 || !ok2 {
+		t.Fatalf("ok0=%v ok1=%v ok2=%v", ok0, ok1, ok2)
 	}
-	if !nStr.OccurredAt.Equal(want) {
-		t.Fatalf("string timestamp_ms = %v, want %v", nStr.OccurredAt, want)
+	if !nISO.OccurredAt.Equal(wantISO) {
+		t.Fatalf("ISO timestamp_ms = %v, want %v", nISO.OccurredAt, wantISO)
 	}
-	if !nNum.OccurredAt.Equal(want) {
-		t.Fatalf("numeric timestamp_ms = %v, want %v", nNum.OccurredAt, want)
+	if !nStr.OccurredAt.Equal(wantMillis) {
+		t.Fatalf("string timestamp_ms = %v, want %v", nStr.OccurredAt, wantMillis)
+	}
+	if !nNum.OccurredAt.Equal(wantMillis) {
+		t.Fatalf("numeric timestamp_ms = %v, want %v", nNum.OccurredAt, wantMillis)
 	}
 }
 

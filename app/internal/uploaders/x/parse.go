@@ -511,12 +511,10 @@ func ParseNotificationItem(entryID string, sortIndex int64, itemContent map[stri
 		}
 	}
 
-	var occurredAt time.Time
-	// timestamp_ms may arrive as either a JSON string ("1700000000000") or a
-	// JSON number (1700000000000 decoded as float64); never route through str().
-	if ms := firstInt64(src["timestamp_ms"], itemContent["timestamp_ms"]); ms > 0 {
-		occurredAt = time.UnixMilli(ms).UTC()
-	}
+	// X's timestamp_ms field carries an RFC3339Nano ISO string in 2026
+	// (e.g. "2026-11-28T20:55:27.835Z"), and may also appear as epoch
+	// milliseconds (string or JSON number).
+	occurredAt := parseNotificationTime(src["timestamp_ms"], itemContent["timestamp_ms"])
 
 	notif := Notification{
 		NotificationID:   id,
@@ -583,6 +581,27 @@ func firstInt64(values ...any) int64 {
 		}
 	}
 	return 0
+}
+
+func parseNotificationTime(values ...any) time.Time {
+	for _, v := range values {
+		if v == nil {
+			continue
+		}
+		if s, ok := v.(string); ok {
+			s = strings.TrimSpace(s)
+			if s == "" {
+				continue
+			}
+			if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+				return t.UTC()
+			}
+		}
+		if ms := int64Of(v); ms > 0 {
+			return time.UnixMilli(ms).UTC()
+		}
+	}
+	return time.Time{}
 }
 
 func findInstructions(value any) []any {
