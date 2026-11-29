@@ -2587,6 +2587,41 @@ def test_health_mart_conforms_sleep_stage_durations_to_one_unit(
     ]
 
 
+def test_health_mart_reads_cycle_sleep_need_from_the_main_sleep_not_a_nap(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """A nap scored inside the cycle carries its own sleep_needed_json.
+
+    The cycle's need is the one WHOOP scored for its main sleep, so a nap that
+    starts earlier in the same cycle must not be read instead.
+    """
+    _seed_health(warehouse)
+    warehouse.insert_whoop_sleeps(
+        [
+            _row(
+                WHOOP_SLEEP_COLUMNS,
+                account="zach",
+                sleep_id="sleep-nap",
+                cycle_id="cycle-done",
+                start_at=TS.replace(hour=10),
+                end_at=TS.replace(hour=11),
+                nap=1,
+                score_state="SCORED",
+                sleep_needed_json={
+                    "baseline_milli": 3_600_000,
+                    "need_from_sleep_debt_milli": 0,
+                    "need_from_recent_strain_milli": 0,
+                    "need_from_recent_nap_milli": 0,
+                },
+                synced_at=TS,
+                sync_version=1,
+            )
+        ]
+    )
+    cycles = {row["cycle_id"]: row for row in _dicts(warehouse, "marts_health_cycles")}
+    assert cycles["cycle-done"]["sleep_need_seconds"] == 29400.0
+
+
 def test_health_mart_reports_a_running_cycle_as_null_not_the_epoch(
     warehouse: PostgresWarehouse,
 ) -> None:
