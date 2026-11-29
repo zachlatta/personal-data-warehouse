@@ -1267,6 +1267,10 @@ _SLACK_FILE = _simple_adapter(
     refresh_hours=48,
 )
 
+# North American toll-free area codes: a text or call from one is an automated
+# service. apple_message, android_message and android_notification all read it.
+_TOLL_FREE_AREA_CODES = "(800|833|844|855|866|877|888)"
+
 _APPLE_MESSAGE = _simple_adapter(
     name="apple_message",
     source_table="apple_messages",
@@ -1437,7 +1441,7 @@ _APPLE_MESSAGE = _simple_adapter(
         "WHEN h.address ~ '^[0-9]{3,6}$' "
         "  OR (h.address <> '' AND h.address NOT LIKE '+%%' AND h.address NOT LIKE '%%@%%') THEN 'noise' "
         "WHEN c.display_name ~ '^[0-9]{3,6}$' OR c.chat_identifier ~ '^[0-9]{3,6}$' THEN 'noise' "
-        "WHEN h.address ~ '^\\+1(800|833|844|855|866|877|888)' THEN 'noise' "
+        f"WHEN h.address ~ '^\\+1{_TOLL_FREE_AREA_CODES}' THEN 'noise' "
         "WHEN c.style = 45 OR COALESCE(roster.n, 0) <= 1 THEN "
         # A conversation needs his participation: two replies ever, or one
         # reply that is not drowned by a 20+ message broadcast stream.
@@ -2380,7 +2384,7 @@ _ANDROID_MESSAGE = _simple_adapter(
     priority=(
         f"CASE WHEN t.is_from_me = 1 THEN {TIMELINE_PRIORITY_SELF} "
         "WHEN t.sender_address NOT LIKE '+%%' "
-        "  OR t.sender_address ~ '^\\+1(800|833|844|855|866|877|888)' "
+        f"  OR t.sender_address ~ '^\\+1{_TOLL_FREE_AREA_CODES}' "
         f"THEN {TIMELINE_PRIORITY_NOISE} "
         f"WHEN t.participant_count >= 10 THEN {TIMELINE_PRIORITY_CC} "
         f"ELSE {TIMELINE_PRIORITY_DIRECT} END"
@@ -2479,7 +2483,7 @@ _ANDROID_NOTIFICATION_SENDER_DIGITS = "regexp_replace(t.title, '[^0-9]', '', 'g'
 _ANDROID_NOTIFICATION_AUTOMATED_SENDER = (
     "(t.title ~ '^[[:space:]0-9()+.-]+$' AND ("
     f"(t.title !~ '[+]' AND {_ANDROID_NOTIFICATION_SENDER_DIGITS} ~ '^[0-9]{{3,6}}$') "
-    f"OR {_ANDROID_NOTIFICATION_SENDER_DIGITS} ~ '^1?(800|833|844|855|866|877|888)[0-9]{{7}}$'))"
+    f"OR {_ANDROID_NOTIFICATION_SENDER_DIGITS} ~ '^1?{_TOLL_FREE_AREA_CODES}[0-9]{{7}}$'))"
 )
 
 _ANDROID_NOTIFICATION = _simple_adapter(
