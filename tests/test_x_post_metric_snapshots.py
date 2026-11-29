@@ -18,6 +18,7 @@ import pytest
 from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.x_drive_ingest import (
     XDriveIngestRunner,
+    batch_post_metric_snapshot_rows,
     is_own_post,
     iter_batch_payloads,
     post_metric_snapshot_rows,
@@ -133,26 +134,116 @@ def test_only_zachs_own_posts_quotes_and_replies_get_snapshots_not_his_reposts_o
     ]
 
 
-def test_ingest_writes_a_snapshot_for_every_own_post_in_every_batch_including_per_post_reads() -> None:
+def graphql_tweet(post_id: str, screen_name: str, *, views: int, retweets: int, quotes: int = 0,
+                  likes: int = 0, wrapped: bool = False, quoted=None, retweeted=None) -> dict:
+    """A GraphQL tweet result in the shape x.com returns and the uploader keeps as raw."""
+    legacy = {
+        "id_str": post_id,
+        "full_text": "synthetic",
+        "reply_count": 1,
+        "retweet_count": retweets,
+        "favorite_count": likes,
+        "quote_count": quotes,
+        "bookmark_count": 2,
+        "is_quote_status": quoted is not None,
+    }
+    if retweeted is not None:
+        legacy["retweeted_status_result"] = {"result": retweeted}
+    tweet = {
+        "__typename": "Tweet",
+        "rest_id": post_id,
+        "core": {"user_results": {"result": {"__typename": "User", "rest_id": "u-" + screen_name,
+                                             "core": {"screen_name": screen_name}}}},
+        "legacy": legacy,
+        "views": {"count": str(views), "state": "EnabledWithCount"},
+    }
+    if quoted is not None:
+        tweet["quoted_status_result"] = {"result": quoted}
+    if wrapped:
+        return {"__typename": "TweetWithVisibilityResults", "tweet": tweet}
+    return tweet
+
+
+def quote_search_read(quote_id: str, quoter: str, quoted: dict, *, exported_at: str) -> list[dict]:
+    """What the uploader's quote search sends for one quote of Zach's post.
+
+    The quoter's post (a `post` record, raw = the quote tweet) and the
+    per-person `post_engagement`; Zach's own post is never a record of its
+    own, only the `quoted_status_result` inside each quote's raw.
+    """
+    quote_raw = graphql_tweet(quote_id, quoter, views=50, retweets=0, quoted=quoted)
+    post = others_post(quote_id, exported_at=exported_at, is_quote=True,
+                       quoted_post_id=quoted.get("rest_id") or quoted["tweet"]["rest_id"])
+    post["record"]["author_screen_name"] = quoter
+    post["record"]["raw"] = quote_raw
+    engagement = post_engagement_envelope(
+        post_id=quoted.get("rest_id") or quoted["tweet"]["rest_id"], actor_user_id="u-" + quoter,
+        actor_screen_name=quoter, engagement_type="quote", engagement_post_id=quote_id,
+        source_method="quote_search", exported_at=exported_at,
+    )
+    engagement["record"]["raw"] = quote_raw
+    return [post, engagement]
+
+
+def test_ingest_snapshots_own_posts_embedded_in_a_quote_search_read() -> None:
     warehouse = SnapshotFakeWarehouse()
+    mine_at_13 = graphql_tweet("1", "ZachLatta", views=900, retweets=7, quotes=2)
+    mine_at_13_older_copy = graphql_tweet("1", "zachlatta", views=880, retweets=7, quotes=2)
+    other_quoted = graphql_tweet("8", "someone_else", views=5, retweets=1)
     summary = XDriveIngestRunner(
         warehouse=warehouse,
         batch_source=lambda: [
             # A posts-stream page: two own posts and someone else's post that rode along.
             {"records": [own_post("1", exported_at=iso(12)), own_post("2", exported_at=iso(12)),
                          others_post("3", exported_at=iso(12)), relation_envelope("1")]},
-            # A per-post read (Retweeters / TweetDetail) carries the post it walked.
-            {"records": [post_engagement_envelope(post_id="1", exported_at=iso(13)),
-                         own_post("1", exported_at=iso(13), view_count=500)]},
+            # A quote-search read of post 1: two quotes, each embedding post 1 as
+            # read then (one copy behind a visibility wrapper), plus a quote of
+            # someone else's post that must not produce a snapshot.
+            {"records": [
+                *quote_search_read("q1", "quoter_one", mine_at_13_older_copy, exported_at=iso(13)),
+                *quote_search_read("q2", "quoter_two", {"__typename": "TweetWithVisibilityResults",
+                                                         "tweet": mine_at_13}, exported_at=iso(13)),
+                *quote_search_read("q3", "quoter_three", other_quoted, exported_at=iso(13)),
+            ]},
         ],
         logger=FakeLogger(),
     ).sync()
-    assert [(r["post_id"], r["observed_at"]) for r in warehouse.snapshots] == [
-        ("1", at(12)),
-        ("2", at(12)),
-        ("1", at(13)),
+    rows = [(r["post_id"], r["observed_at"], r["retweet_count"], r["quote_count"], r["view_count"])
+            for r in warehouse.snapshots]
+    assert rows == [
+        ("1", at(12), 2, 0, 120),
+        ("2", at(12), 2, 0, 120),
+        # The embedded reading, at the batch's export; the highest copy wins whatever the order.
+        ("1", at(13), 7, 2, 900),
     ]
     assert summary.post_metric_snapshots_written == 3
+
+
+def test_a_top_level_read_wins_over_embedded_copies_and_reposts_and_stubs_are_ignored() -> None:
+    mine = graphql_tweet("1", "zachlatta", views=999, retweets=50)
+    batch = [
+        *quote_search_read("q1", "quoter_one", mine, exported_at=iso(13)),
+        own_post("1", exported_at=iso(13), view_count=400, retweet_count=40),
+    ]
+    rows = batch_post_metric_snapshot_rows(batch)
+    assert [(r["post_id"], r["view_count"], r["retweet_count"]) for r in rows] == [("1", 400, 40)]
+
+    # His repost embedded in a quote carries someone else's counts: no row for it,
+    # but the reposted post (if his) is its own reading. A stub without counts is none.
+    original = graphql_tweet("5", "zachlatta", views=70, retweets=3)
+    his_repost = graphql_tweet("6", "zachlatta", views=0, retweets=3, retweeted=original)
+    stub = {"__typename": "Tweet", "rest_id": "7",
+            "core": {"user_results": {"result": {"core": {"screen_name": "zachlatta"}}}},
+            "legacy": {"id_str": "7"}}
+    notification = {
+        "schema_version": 1, "source": "x", "account": "zachlatta", "exported_at": iso(14),
+        "record_type": "notification",
+        "record": {"notification_id": "n1", "interaction_type": "like",
+                   "raw": {"content": {"items": [{"tweet_results": {"result": his_repost}},
+                                                 {"tweet_results": {"result": stub}}]}}},
+    }
+    rows = batch_post_metric_snapshot_rows([notification])
+    assert [(r["post_id"], r["observed_at"], r["view_count"]) for r in rows] == [("5", at(14), 70)]
 
 
 def test_snapshots_are_insert_only_and_skip_counts_equal_to_the_previous_snapshot(warehouse) -> None:

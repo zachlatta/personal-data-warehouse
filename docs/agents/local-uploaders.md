@@ -628,10 +628,18 @@ Initial baseline followers carry `is_initial_snapshot = 1` so day-1 backfill sta
 **Count history.** `base_x.posts` upserts each read's counts, so the ingest also appends
 `base_x.post_metric_snapshots` (PK `(account, post_id, observed_at)`, `observed_at` = the
 batch's `exported_at`): one row for every read of a post Zach wrote (posts, quotes, replies;
-not reposts, whose counts are the reposted post's), in any batch, including the posts the
-`engagements` stream carries, and none when all six counts equal the post's previous
-snapshot. Insert only; replaying a batch writes nothing. The tracking window is whatever the
-uploader re-reads (the newest `posts` page each run, plus per-post reads); nothing refreshes
+not reposts, whose counts are the reposted post's), in any batch, and none when all six
+counts equal the post's previous snapshot. A reading is either a top-level `post` record of
+his, or a post of his embedded in another record's raw JSON: the `engagements` stream never
+sends his post as a record of its own (`Retweeters` returns users, the quote search keeps
+only other people's quotes, `TweetDetail` skips the post it walks), so its counts arrive as
+`quoted_status_result` inside each quote's raw, and notifications embed his tweets the same
+way. Every embedded copy is read at the batch's `exported_at`; a top-level record of the same
+post in that batch wins, and among several embedded copies the highest counts (views first)
+win. The live ingest and the backfill share this extraction
+(`x_drive_ingest.batch_post_metric_snapshot_rows`). Insert only; replaying a batch writes nothing. The tracking window is whatever the
+uploader re-reads (the newest `posts` page each run, plus the quotes of his posts that the
+per-post reads and notifications carry); nothing refreshes
 older posts on purpose. History before the table existed was replayed once from the Drive
 library with `python -m personal_data_warehouse.x_metric_snapshot_backfill` (dry run by
 default; `--apply` writes, holding the X ingest lock; a second `--apply` writes 0). A

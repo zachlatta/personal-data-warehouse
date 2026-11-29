@@ -140,7 +140,7 @@ class XDriveIngestRunner:
                 self._warehouse.insert_x_notifications(list(notifications.values()))
             if post_engagements:
                 self._warehouse.insert_x_post_engagements(list(post_engagements.values()))
-            snapshots = post_metric_snapshot_rows(posts.values())
+            snapshots = batch_post_metric_snapshot_rows(batch_records(batch))
             if snapshots:
                 post_metric_snapshots_written += self._warehouse.insert_x_post_metric_snapshots(snapshots)
             posts_written += len(posts)
@@ -292,18 +292,133 @@ def is_own_post(post_row: Mapping[str, Any]) -> bool:
 
 
 def post_metric_snapshot_rows(post_rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """One base_x.post_metric_snapshots row per own post read, observed at the batch's export."""
-    return [
-        {
-            "account": row["account"],
-            "post_id": row["post_id"],
-            "observed_at": row["exported_at"],
-            **{column: row[column] for column in X_POST_METRIC_COUNT_COLUMNS},
-            "synced_at": row["synced_at"],
-        }
-        for row in post_rows
-        if is_own_post(row)
-    ]
+    """One base_x.post_metric_snapshots row per own top-level post row, observed at the batch's export."""
+    return [_snapshot_row(row) for row in post_rows if is_own_post(row)]
+
+
+#: Record types whose raw JSON can carry one of Zach's posts as it was at the
+#: read: a quote (``quoted_status_result``), a repost of it
+#: (``legacy.retweeted_status_result``), or a notification's tweet.
+_EMBEDDING_RECORD_TYPES = frozenset({"post", "post_engagement", "notification"})
+
+
+def batch_post_metric_snapshot_rows(envelopes: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Every own-post count reading in one batch, one row per post.
+
+    The live ingest and the Drive-library backfill both call this, so they
+    read a batch the same way. Two kinds of reading count:
+
+    - a top-level ``post`` record Zach wrote (the later one in the batch wins,
+      as in base_x.posts);
+    - a post of his embedded in another record's raw JSON. The uploader's
+      per-post reads never send his post as a record of its own (the quote
+      search drops his posts and keeps the quotes, Retweeters sends users),
+      so the quotes' ``quoted_status_result`` is where those reads carry his
+      counts. Every embedded copy was read at the batch's ``exported_at``.
+
+    A top-level record wins over an embedded copy of the same post. Among
+    several embedded copies the highest counts win (views first), which does
+    not depend on record order.
+    """
+    top_level: dict[tuple[str, str], dict[str, Any]] = {}
+    embedded: dict[tuple[str, str], dict[str, Any]] = {}
+    for envelope in envelopes:
+        record_type = str(envelope.get("record_type", ""))
+        if record_type not in _EMBEDDING_RECORD_TYPES:
+            continue
+        if record_type == "post":
+            row = record_to_post_row(envelope)
+            if is_own_post(row):
+                top_level[(row["account"], row["post_id"])] = _snapshot_row(row)
+        account = _account(envelope)
+        versioning = _versioning(envelope)
+        raw = nested_mapping(envelope, "record").get("raw")
+        for tweet in _embedded_tweets(raw):
+            row = _embedded_snapshot_row(tweet, account=account, versioning=versioning)
+            if row is None:
+                continue
+            key = (row["account"], row["post_id"])
+            current = embedded.get(key)
+            if current is None or _count_rank(row) > _count_rank(current):
+                embedded[key] = row
+    return [*top_level.values(), *(row for key, row in embedded.items() if key not in top_level)]
+
+
+def _snapshot_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "account": row["account"],
+        "post_id": row["post_id"],
+        "observed_at": row["exported_at"],
+        **{column: row[column] for column in X_POST_METRIC_COUNT_COLUMNS},
+        "synced_at": row["synced_at"],
+    }
+
+
+def _count_rank(row: Mapping[str, Any]) -> tuple[int, ...]:
+    return (int(row["view_count"]), *(int(row[c]) for c in X_POST_METRIC_COUNT_COLUMNS))
+
+
+def _unwrap_tweet(node: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The Tweet inside a GraphQL tweet result, as the uploader's ``unwrap`` reads it."""
+    typename = str(node.get("__typename", ""))
+    if typename == "TweetWithVisibilityResults":
+        inner = node.get("tweet")
+        node = inner if isinstance(inner, Mapping) else {}
+        typename = str(node.get("__typename", ""))
+    if typename not in ("Tweet", "") or not isinstance(node.get("legacy"), Mapping):
+        return None
+    if not isinstance(node.get("core"), Mapping):
+        return None
+    return node
+
+
+def _embedded_tweets(raw: object) -> Iterable[Mapping[str, Any]]:
+    """Every tweet nested anywhere under a raw payload (not the payload itself)."""
+    stack: list[object] = []
+    if isinstance(raw, Mapping):
+        stack.extend(raw.values())
+    elif isinstance(raw, list):
+        stack.extend(raw)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, Mapping):
+            tweet = _unwrap_tweet(node)
+            if tweet is not None:
+                yield tweet
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+
+
+def _embedded_snapshot_row(
+    tweet: Mapping[str, Any], *, account: str, versioning: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    legacy = nested_mapping(tweet, "legacy")
+    post_id = str(tweet.get("rest_id") or legacy.get("id_str") or "").strip()
+    user = nested_mapping(nested_mapping(nested_mapping(tweet, "core"), "user_results"), "result")
+    screen_name = str(
+        nested_mapping(user, "core").get("screen_name") or nested_mapping(user, "legacy").get("screen_name") or ""
+    )
+    if not post_id or screen_name.strip().lower() != account:
+        return None
+    # A stub without counts is not a reading; zeros would read as a drop.
+    if "favorite_count" not in legacy or "retweet_count" not in legacy:
+        return None
+    # His repost carries the reposted post's counts, not a curve of his own.
+    if nested_mapping(nested_mapping(legacy, "retweeted_status_result"), "result"):
+        return None
+    return {
+        "account": account,
+        "post_id": post_id,
+        "observed_at": versioning["exported_at"],
+        "reply_count": int_value(legacy.get("reply_count")),
+        "retweet_count": int_value(legacy.get("retweet_count")),
+        "like_count": int_value(legacy.get("favorite_count")),
+        "quote_count": int_value(legacy.get("quote_count")),
+        "bookmark_count": int_value(legacy.get("bookmark_count")),
+        "view_count": int_value(nested_mapping(tweet, "views").get("count")),
+        "synced_at": versioning["synced_at"],
+    }
 
 
 def record_to_relation_row(envelope: Mapping[str, Any]) -> dict[str, Any]:

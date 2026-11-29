@@ -5,7 +5,7 @@ every earlier count was overwritten. Every batch the uploader ever sent is
 still in the Drive library (``x/library/batches/...``), and each carries the
 counts as they were at its ``exported_at``. This replays those batches, oldest
 first, through the same row mapping and the same insert the live ingest uses
-(``post_metric_snapshot_rows`` + ``insert_x_post_metric_snapshots``), and
+(``batch_post_metric_snapshot_rows`` + ``insert_x_post_metric_snapshots``), and
 writes nothing else: base_x.posts and every other table are untouched, and no
 batch is moved.
 
@@ -33,9 +33,9 @@ import sys
 import time
 from typing import Any
 
-from personal_data_warehouse.browser_history_drive_ingest import batch_records
+from personal_data_warehouse.browser_history_drive_ingest import batch_records, nested_mapping
 from personal_data_warehouse.schema import X_POST_METRIC_COUNT_COLUMNS
-from personal_data_warehouse.x_drive_ingest import post_metric_snapshot_rows, record_to_post_row
+from personal_data_warehouse.x_drive_ingest import batch_post_metric_snapshot_rows
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +50,9 @@ class XMetricSnapshotBackfillSummary:
     post_records: int
     own_post_reads: int
     distinct_own_posts: int
+    #: Own-post readings that came only from an embedded copy (a quote's
+    #: quoted_status_result, a notification's tweet).
+    embedded_only_reads: int
     #: Rows an empty table would receive (dry run) or rows written (--apply).
     snapshots: int
     first_observed_at: datetime | None
@@ -75,7 +78,7 @@ class XMetricSnapshotBackfill:
         started = time.monotonic()
         if self._apply:
             self._warehouse.ensure_x_tables()
-        batches = post_records = own_reads = snapshots = 0
+        batches = post_records = own_reads = embedded_only = snapshots = 0
         posts_seen: set[tuple[str, str]] = set()
         # Dry run: the last counts per post, to count what the insert would keep.
         last_counts: dict[tuple[str, str], tuple[int, ...]] = {}
@@ -85,16 +88,18 @@ class XMetricSnapshotBackfill:
             if self._max_batches and batches >= self._max_batches:
                 break
             batches += 1
-            posts: dict[tuple[str, str], dict[str, Any]] = {}
-            for envelope in batch_records(batch):
-                if str(envelope.get("record_type", "")) != "post":
-                    continue
-                post_records += 1
-                row = record_to_post_row(envelope)
-                # The later read of a post in one batch wins, as in the live ingest.
-                posts[(row["account"], row["post_id"])] = row
-            rows = post_metric_snapshot_rows(posts.values())
+            envelopes = list(batch_records(batch))
+            post_records += sum(1 for e in envelopes if str(e.get("record_type", "")) == "post")
+            # The live ingest's own extraction: top-level own posts plus his
+            # posts embedded in quotes and notifications.
+            rows = batch_post_metric_snapshot_rows(envelopes)
             own_reads += len(rows)
+            top_level_ids = {
+                str(nested_mapping(e, "record").get("post_id", ""))
+                for e in envelopes
+                if str(e.get("record_type", "")) == "post"
+            }
+            embedded_only += sum(1 for r in rows if r["post_id"] not in top_level_ids)
             for row in rows:
                 posts_seen.add((row["account"], row["post_id"]))
                 observed = row["observed_at"]
@@ -116,6 +121,7 @@ class XMetricSnapshotBackfill:
             batches_seen=batches,
             post_records=post_records,
             own_post_reads=own_reads,
+            embedded_only_reads=embedded_only,
             distinct_own_posts=len(posts_seen),
             snapshots=snapshots,
             first_observed_at=first_at,
@@ -130,7 +136,8 @@ def format_summary(summary: XMetricSnapshotBackfillSummary) -> str:
         [
             f"library batches replayed: {summary.batches_seen}",
             f"post records read: {summary.post_records}",
-            f"own-post reads: {summary.own_post_reads} across {summary.distinct_own_posts} posts",
+            f"own-post reads: {summary.own_post_reads} across {summary.distinct_own_posts} posts "
+            f"({summary.embedded_only_reads} only embedded in a quote or notification)",
             f"snapshots {verb}: {summary.snapshots}",
             f"observed_at range: {summary.first_observed_at} .. {summary.last_observed_at}",
             f"seconds: {summary.seconds}",

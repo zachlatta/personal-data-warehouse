@@ -3773,10 +3773,11 @@ X_POST_COLUMNS = (
 #: his reposts) over time. base_x.posts keeps only the newest counts; this keeps
 #: one row per read in which they moved: `observed_at` is the batch's
 #: `exported_at`, and a read whose counts equal the post's previous snapshot
-#: writes nothing, so each row is a change. Insert only. The posts the
-#: uploader re-reads (the newest page of the posts stream plus any per-post
-#: reads) are the tracking window: an older post stops gaining rows once it
-#: falls out of it.
+#: writes nothing, so each row is a change. Insert only. A reading is a
+#: top-level post record of his or a copy of his post embedded in another
+#: record's raw JSON (a quote's quoted_status_result, a notification's tweet).
+#: The posts the uploader re-reads are the tracking window: an older post
+#: stops gaining rows once it falls out of it.
 X_POST_METRIC_SNAPSHOT_COLUMNS = (
     "account",
     "post_id",
