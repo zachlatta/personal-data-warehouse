@@ -22763,6 +22763,13 @@ FIRST_OBSERVED_UPSERT_COLUMNS_BY_TABLE: dict[str, tuple[str, ...]] = {
     "x_post_engagements": ("first_seen_at", "occurred_at"),
 }
 
+# Columns whose first-written value is preserved on conflict (never overwritten
+# by later re-reads): an engagement's initial-snapshot status is fixed at first
+# sighting so historical reposts never flip onto today's timeline on re-sync.
+IMMUTABLE_ON_CONFLICT_COLUMNS_BY_TABLE: dict[str, tuple[str, ...]] = {
+    "x_post_engagements": ("is_initial_snapshot",),
+}
+
 
 def _dedupe_conflict_rows(
     rows: list[tuple[Any, ...]],
@@ -22872,6 +22879,7 @@ def _upsert_clause(
     version_column = spec.version_column
     observation_columns = OBSERVATION_ONLY_UPSERT_COLUMNS_BY_TABLE.get(table, ())
     first_observed_columns = FIRST_OBSERVED_UPSERT_COLUMNS_BY_TABLE.get(table, ())
+    immutable_columns = IMMUTABLE_ON_CONFLICT_COLUMNS_BY_TABLE.get(table, ())
     content_columns = [
         column
         for column in update_columns
@@ -22892,7 +22900,9 @@ def _upsert_clause(
     assignments_list: list[str] = []
     for column in update_columns:
         quoted_column = _identifier(column)
-        if column in first_observed_columns:
+        if column in immutable_columns:
+            assignments_list.append(f"{quoted_column} = {target_ref}.{quoted_column}")
+        elif column in first_observed_columns:
             assignments_list.append(f"{quoted_column} = LEAST({target_ref}.{quoted_column}, EXCLUDED.{quoted_column})")
         elif column in observation_columns:
             assignments_list.append(

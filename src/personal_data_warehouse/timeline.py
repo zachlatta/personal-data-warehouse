@@ -2926,13 +2926,15 @@ _X_POST_ENGAGEMENT = _simple_adapter(
     source="x",
     kind="post_engagement",
     from_sql="@x_post_engagements t LEFT JOIN @x_posts p ON p.account = t.account AND p.post_id = t.post_id",
-    # Only reposts reach timeline.events here, one row per person (X groups and
-    # truncates repost notifications, which x_notification therefore skips).
-    # Quotes and replies are already on the timeline: the quote/reply tweet via
-    # x_post, and a non-tweet quote/reply notification via x_notification.
-    # Likes stay in base_x.post_engagements + grouped x_notification so a viral
-    # post's hundreds of likes do not flood the timeline.
-    where="t.engagement_type = 'repost'",
+    # Only non-initial-snapshot reposts reach timeline.events here, one row per
+    # person (X groups and truncates repost notifications, which x_notification
+    # therefore skips; initial historical Retweeters walks of posts >7 days old
+    # carry is_initial_snapshot = 1 so old reposts stay in base_x without
+    # flooding today's timeline). Quotes and replies are already on the timeline:
+    # the quote/reply tweet via x_post, and a non-tweet quote/reply notification
+    # via x_notification. Likes stay in base_x.post_engagements + grouped
+    # x_notification so a viral post's hundreds of likes do not flood the timeline.
+    where="t.engagement_type = 'repost' AND t.is_initial_snapshot = 0",
     event_id="concat_ws('|', t.account, t.post_id, t.actor_user_id, t.engagement_type)",
     event_ts=_real_ts("t.occurred_at", "t.first_seen_at", "t.synced_at"),
     ingest_ts="t.synced_at",
@@ -5007,7 +5009,7 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
         "TimelineNotification interactions (likes, follows, etc.) reach the timeline; TimelineTweet entries are emitted by x_post and per-person reposts by x_post_engagement"
     ),
     "x_post_engagements": _events(
-        "per-person reposts reach the timeline individually; quotes/replies are already emitted by x_post (the tweet) or x_notification, and likes stay here"
+        "non-initial-snapshot per-person reposts reach the timeline individually; initial historical snapshots stay in base_x, quotes/replies are emitted by x_post or x_notification, and likes stay here"
     ),
     "hacker_news_profile": _entity("the HN account's current karma and about text"),
     "hacker_news_sync_state": _state("per-list Hacker News walk state"),

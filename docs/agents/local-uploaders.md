@@ -528,7 +528,9 @@ were flagged by a notification, or are due for a refresh, landing one row per
 notifications never drop anyone; existing state DBs whose `posts` backfill already finished run
 one paced `posts` history re-walk tracked by `sync_flags.authored_posts_seeded` to seed all
 historical authored posts, and per-`(post, kind)` resume cursors plus `last_attempted_at`
-rotation let large posts finish across runs without starving other posts). `UserTweetsAndReplies` requires
+rotation let large posts finish across runs without starving other posts; first-walk reposters
+on historical posts (>7 days old) carry `is_initial_snapshot = 1` so they stay in
+`base_x.post_engagements` without flooding `timeline.events`). `UserTweetsAndReplies` requires
 the web client's per-request `x-client-transaction-id` header (otherwise x.com answers
 404): `Discover` parses `x.com/home`'s `twitter-site-verification` meta tag,
 `loading-x-anim-0..3` SVG animation paths, and `ondemand.s.*.js` bundle to generate it

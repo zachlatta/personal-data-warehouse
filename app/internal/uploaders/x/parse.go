@@ -110,13 +110,14 @@ type PostEngagement struct {
 	ActorUserID      string
 	ActorScreenName  string
 	ActorName        string
-	EngagementType   string // "repost", "quote", "reply", "like"
-	EngagementPostID string // quote or reply tweet ID, empty for repost/like
-	OccurredAt       time.Time
-	FirstSeenAt      time.Time
-	LastSeenAt       time.Time
-	SourceMethod     string // "retweeters", "quote_search", "tweet_detail", "notification"
-	Raw              map[string]any
+	EngagementType    string // "repost", "quote", "reply", "like"
+	EngagementPostID  string // quote or reply tweet ID, empty for repost/like
+	IsInitialSnapshot bool   // true for first-walk historical Retweeters (kept out of timeline)
+	OccurredAt        time.Time
+	FirstSeenAt       time.Time
+	LastSeenAt        time.Time
+	SourceMethod      string // "retweeters", "quote_search", "tweet_detail", "notification"
+	Raw               map[string]any
 }
 
 // Entry is one timeline entry: the posts it shows as itself (Primary: an

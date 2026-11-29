@@ -459,6 +459,7 @@ def post_engagement_envelope(
     actor_name: str = "Synth RT1",
     engagement_type: str = "repost",
     engagement_post_id: str = "",
+    is_initial_snapshot: bool = False,
     occurred_at: str = "2026-11-28T12:00:00+00:00",
     first_seen_at: str = "2026-11-28T12:00:00+00:00",
     last_seen_at: str = "2026-11-28T12:00:00+00:00",
@@ -478,6 +479,7 @@ def post_engagement_envelope(
             "actor_name": actor_name,
             "engagement_type": engagement_type,
             "engagement_post_id": engagement_post_id,
+            "is_initial_snapshot": is_initial_snapshot,
             "occurred_at": occurred_at,
             "first_seen_at": first_seen_at,
             "last_seen_at": last_seen_at,
@@ -578,3 +580,54 @@ def test_grouped_notification_expands_every_actor_and_dedupes_across_syncs(wareh
     assert rows[0]["first_seen_at"] == datetime(2026, 11, 28, 11, 30, tzinfo=UTC)
     assert rows[0]["last_seen_at"] == datetime(2026, 11, 28, 13, 0, tzinfo=UTC)
     assert rows[3]["occurred_at"] == datetime(2026, 11, 28, 13, 0, tzinfo=UTC)
+
+
+def test_initial_snapshot_flag_is_preserved_across_resyncs(warehouse) -> None:
+    # First walk of an older post records actor 950 with is_initial_snapshot=True.
+    XDriveIngestRunner(
+        warehouse=warehouse,
+        batch_source=lambda: [
+            {
+                "records": [
+                    post_engagement_envelope(
+                        post_id="1800000000000000001",
+                        actor_user_id="950",
+                        is_initial_snapshot=True,
+                        exported_at="2026-11-28T12:00:00+00:00",
+                    ),
+                ]
+            }
+        ],
+        logger=FakeLogger(),
+    ).sync()
+    # Later sync re-sees 950 with is_initial_snapshot=False and discovers new actor 951.
+    XDriveIngestRunner(
+        warehouse=warehouse,
+        batch_source=lambda: [
+            {
+                "records": [
+                    post_engagement_envelope(
+                        post_id="1800000000000000001",
+                        actor_user_id="950",
+                        is_initial_snapshot=False,
+                        exported_at="2026-11-28T13:00:00+00:00",
+                    ),
+                    post_engagement_envelope(
+                        post_id="1800000000000000001",
+                        actor_user_id="951",
+                        is_initial_snapshot=False,
+                        exported_at="2026-11-28T13:00:00+00:00",
+                    ),
+                ]
+            }
+        ],
+        logger=FakeLogger(),
+    ).sync()
+    rows = warehouse._query_dicts(
+        "SELECT actor_user_id, is_initial_snapshot FROM @x_post_engagements "
+        "WHERE post_id = '1800000000000000001' ORDER BY actor_user_id"
+    )
+    assert rows == [
+        {"actor_user_id": "950", "is_initial_snapshot": 1},
+        {"actor_user_id": "951", "is_initial_snapshot": 0},
+    ]

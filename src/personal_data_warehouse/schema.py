@@ -3878,6 +3878,7 @@ X_POST_ENGAGEMENT_COLUMNS = (
     "actor_screen_name",
     "actor_name",
     "engagement_post_id",
+    "is_initial_snapshot",
     "occurred_at",
     "first_seen_at",
     "last_seen_at",

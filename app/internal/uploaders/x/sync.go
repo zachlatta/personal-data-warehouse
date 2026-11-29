@@ -661,7 +661,6 @@ func (r *Runner) readPage(stream Stream, cursor string, first bool) (pageRead, e
 			"sort_index":    rel.sortIndex,
 		}))
 	}
-	var engagementsCount int
 	var refreshPostIDs []string
 	refreshSeen := map[string]bool{}
 	for _, notif := range notifications {
@@ -679,61 +678,14 @@ func (r *Runner) readPage(stream Stream, cursor string, first bool) (pageRead, e
 			fresh++
 		}
 		records = append(records, Envelope(r.Account, now, "notification", NotificationPayload(notif)))
-		// Expand every actor in the notification (grouped or ungrouped) into
-		// individual post_engagement records so no person is ever lost.
-		if isPostEngagementType(notif.InteractionType) && len(notif.TargetPostIDs) > 0 {
-			engagementPostID := ""
-			if notif.IsTweetEntry {
-				engagementPostID = strings.TrimPrefix(notif.NotificationID, "tweet-")
-			}
+		// Queue referenced posts for full engagement expansion (Retweeters /
+		// quote search / TweetDetail). Per-actor expansion of notification
+		// records happens once in Python ingest (x_drive_ingest.py).
+		if notif.InteractionType == "repost" || notif.InteractionType == "quote" || notif.InteractionType == "reply" {
 			for _, targetPostID := range notif.TargetPostIDs {
-				if targetPostID == "" {
-					continue
-				}
-				if notif.InteractionType != "like" && !refreshSeen[targetPostID] {
+				if targetPostID != "" && !refreshSeen[targetPostID] {
 					refreshSeen[targetPostID] = true
 					refreshPostIDs = append(refreshPostIDs, targetPostID)
-				}
-				for _, actor := range notif.Actors {
-					if actor.UserID == "" {
-						continue
-					}
-					engStream := "engagement:" + notif.InteractionType
-					engKey := targetPostID + ":" + actor.UserID
-					firstSeen := now
-					if !notif.OccurredAt.IsZero() && notif.OccurredAt.Before(firstSeen) {
-						firstSeen = notif.OccurredAt
-					}
-					if r.State != nil {
-						at, ok, err := r.State.Discovered(engStream, engKey)
-						if err != nil {
-							return pageRead{}, err
-						}
-						if ok {
-							firstSeen = at
-						} else {
-							newlySeen = append(newlySeen, seenRow{engStream, engKey, firstSeen})
-						}
-					}
-					occurred := notif.OccurredAt
-					if occurred.IsZero() {
-						occurred = firstSeen
-					}
-					eng := PostEngagement{
-						PostID:           targetPostID,
-						ActorUserID:      actor.UserID,
-						ActorScreenName:  actor.ScreenName,
-						ActorName:        actor.Name,
-						EngagementType:   notif.InteractionType,
-						EngagementPostID: engagementPostID,
-						OccurredAt:       occurred,
-						FirstSeenAt:      firstSeen,
-						LastSeenAt:       now,
-						SourceMethod:     "notification",
-						Raw:              notif.Raw,
-					}
-					records = append(records, Envelope(r.Account, now, "post_engagement", PostEngagementPayload(eng)))
-					engagementsCount++
 				}
 			}
 		}
@@ -750,10 +702,9 @@ func (r *Runner) readPage(stream Stream, cursor string, first bool) (pageRead, e
 	r.summary.Posts += len(posts)
 	r.summary.Relations += len(relations)
 	r.summary.Notifications += len(notifications)
-	r.summary.Engagements += engagementsCount
 	if stream.Name == "notifications" {
-		r.Logger.Infof("Uploaded X batch %s: %s page with %d posts, %d notifications, %d engagements (%d new)",
-			stored.StorageKey, stream.Name, len(posts), len(notifications), engagementsCount, fresh)
+		r.Logger.Infof("Uploaded X batch %s: %s page with %d posts, %d notifications (%d new)",
+			stored.StorageKey, stream.Name, len(posts), len(notifications), fresh)
 	} else {
 		r.Logger.Infof("Uploaded X batch %s: %s page with %d posts, %d %s (%d new)",
 			stored.StorageKey, stream.Name, len(posts), len(relations), stream.Relation, fresh)
@@ -1362,22 +1313,14 @@ func PostEngagementPayload(e PostEngagement) map[string]any {
 		"actor_user_id":      e.ActorUserID,
 		"actor_screen_name":  e.ActorScreenName,
 		"actor_name":         e.ActorName,
-		"engagement_type":    e.EngagementType,
-		"engagement_post_id": e.EngagementPostID,
-		"occurred_at":        common.ISOFormat(e.OccurredAt),
-		"first_seen_at":      common.ISOFormat(e.FirstSeenAt),
-		"last_seen_at":       common.ISOFormat(e.LastSeenAt),
-		"source_method":      e.SourceMethod,
-		"raw":                raw,
-	}
-}
-
-func isPostEngagementType(kind string) bool {
-	switch kind {
-	case "repost", "quote", "reply", "like":
-		return true
-	default:
-		return false
+		"engagement_type":     e.EngagementType,
+		"engagement_post_id":  e.EngagementPostID,
+		"is_initial_snapshot": e.IsInitialSnapshot,
+		"occurred_at":         common.ISOFormat(e.OccurredAt),
+		"first_seen_at":       common.ISOFormat(e.FirstSeenAt),
+		"last_seen_at":        common.ISOFormat(e.LastSeenAt),
+		"source_method":       e.SourceMethod,
+		"raw":                 raw,
 	}
 }
 
@@ -1608,6 +1551,12 @@ func (r *Runner) syncPostRetweeters(scope string, post AuthoredPostState, pagesL
 	seenUsers := map[string]bool{}
 	totalSeen := int64(0)
 	completed := false
+	// First Retweeters walk of a post older than 7 days is an initial historical
+	// snapshot: keep all rows in base_x.post_engagements without flooding
+	// today's timeline.events (subsequent syncs of new reposters set false).
+	isInitialSnapshot := post.RetweetersSyncedAt.IsZero() &&
+		!post.CreatedAt.IsZero() &&
+		r.Now().Sub(post.CreatedAt) > 7*24*time.Hour
 	referer := "/" + r.Account + "/status/" + post.PostID + "/retweets"
 	for *pagesLeft > 0 && !r.summary.Deferred && !r.exhausted {
 		*pagesLeft--
@@ -1634,7 +1583,7 @@ func (r *Runner) syncPostRetweeters(scope string, post AuthoredPostState, pagesL
 		r.Logger.Infof("X engagements: Retweeters for post %s: %d users (total=%d, more=%t)",
 			post.PostID, len(users), totalSeen, !IsEndCursor(page.BottomCursor))
 		if len(users) > 0 {
-			if err := r.uploadPostEngagements(post.PostID, "repost", "retweeters", users, nil, now); err != nil {
+			if err := r.uploadPostEngagements(post.PostID, "repost", "retweeters", isInitialSnapshot, users, nil, now); err != nil {
 				return false, err
 			}
 			if r.summary.Deferred {
@@ -1699,7 +1648,7 @@ func (r *Runner) syncPostQuotes(scope string, post AuthoredPostState, pagesLeft 
 		r.Logger.Infof("X engagements: quotes for post %s: %d quotes (total=%d, more=%t)",
 			post.PostID, len(quotePosts), totalSeen, !IsEndCursor(page.BottomCursor))
 		if len(quotePosts) > 0 {
-			if err := r.uploadPostEngagements(post.PostID, "quote", "quote_search", nil, quotePosts, now); err != nil {
+			if err := r.uploadPostEngagements(post.PostID, "quote", "quote_search", false, nil, quotePosts, now); err != nil {
 				return false, err
 			}
 			if r.summary.Deferred {
@@ -1768,7 +1717,7 @@ func (r *Runner) syncPostReplies(scope string, post AuthoredPostState, pagesLeft
 		r.Logger.Infof("X engagements: replies for post %s: %d replies (total=%d, more=%t)",
 			post.PostID, len(replyPosts), totalSeen, !IsEndCursor(page.BottomCursor))
 		if len(replyPosts) > 0 {
-			if err := r.uploadPostEngagements(post.PostID, "reply", "tweet_detail", nil, replyPosts, now); err != nil {
+			if err := r.uploadPostEngagements(post.PostID, "reply", "tweet_detail", false, nil, replyPosts, now); err != nil {
 				return false, err
 			}
 			if r.summary.Deferred {
@@ -1798,7 +1747,7 @@ func (r *Runner) syncPostReplies(scope string, post AuthoredPostState, pagesLeft
 	return completed, nil
 }
 
-func (r *Runner) uploadPostEngagements(postID, engagementType, sourceMethod string, users []User, posts []Post, now time.Time) error {
+func (r *Runner) uploadPostEngagements(postID, engagementType, sourceMethod string, isInitialSnapshot bool, users []User, posts []Post, now time.Time) error {
 	if !r.guarded && r.BeforeUploadCheck != nil {
 		if reason := r.BeforeUploadCheck(); reason != "" {
 			r.Logger.Warningf("Skipping X upload: %s", reason)
@@ -1833,16 +1782,17 @@ func (r *Runner) uploadPostEngagements(postID, engagementType, sourceMethod stri
 			}
 		}
 		eng := PostEngagement{
-			PostID:          postID,
-			ActorUserID:     u.UserID,
-			ActorScreenName: u.ScreenName,
-			ActorName:       u.Name,
-			EngagementType:  engagementType,
-			OccurredAt:      firstSeen,
-			FirstSeenAt:     firstSeen,
-			LastSeenAt:      now,
-			SourceMethod:    sourceMethod,
-			Raw:             u.Raw,
+			PostID:            postID,
+			ActorUserID:       u.UserID,
+			ActorScreenName:   u.ScreenName,
+			ActorName:         u.Name,
+			EngagementType:    engagementType,
+			IsInitialSnapshot: isInitialSnapshot,
+			OccurredAt:        firstSeen,
+			FirstSeenAt:       firstSeen,
+			LastSeenAt:        now,
+			SourceMethod:      sourceMethod,
+			Raw:               u.Raw,
 		}
 		records = append(records, Envelope(r.Account, now, "post_engagement", PostEngagementPayload(eng)))
 		engagementsCount++

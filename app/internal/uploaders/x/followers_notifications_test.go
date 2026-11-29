@@ -723,10 +723,11 @@ func TestFollowersSweepTightenedThresholdsRejectPartialSweep(t *testing.T) {
 	}
 }
 
-func TestGroupedNotificationExpandsEveryActorIntoPostEngagements(t *testing.T) {
+func TestGroupedNotificationPreservesAllActorsAndQueuesEngagementRefresh(t *testing.T) {
 	// A grouped repost notification with 4 actors and an ungrouped quote
-	// notification must emit individual post_engagement records for EVERY
-	// person, and mark the target post for engagement expansion.
+	// notification must emit both notification records with every actor intact
+	// (no duplicate post_engagement records in Go; Python ingest expands once)
+	// and mark the target post for engagement refresh.
 	t0 := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	grouped := map[string]any{
 		"entryId":   "notification-grp-1",
@@ -806,33 +807,109 @@ func TestGroupedNotificationExpandsEveryActorIntoPostEngagements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sum.Notifications != 2 || sum.Engagements != 5 {
-		t.Fatalf("expected 2 notifications and 5 expanded engagements (4 repost + 1 quote), got %+v", sum)
+	if sum.Notifications != 2 || sum.Engagements != 0 {
+		t.Fatalf("expected 2 notifications and 0 duplicate Go engagements (expanded in Python), got %+v", sum)
 	}
-	seenActors := map[string]string{}
-	for _, batch := range uploader.batches {
-		for _, env := range batch {
-			if env["record_type"] == "post_engagement" {
-				rec := env["record"].(map[string]any)
-				if rec["post_id"] != "5001" {
-					t.Fatalf("unexpected post_id %v", rec["post_id"])
-				}
-				seenActors[rec["actor_user_id"].(string)] = rec["engagement_type"].(string)
-			}
+	notifs := recordsByType(uploader, "notification")
+	if len(notifs) != 2 {
+		t.Fatalf("expected 2 notification records, got %d", len(notifs))
+	}
+	var grpActors []any
+	for _, rec := range notifs {
+		if rec["notification_id"] == "notif-grp-repost" {
+			grpActors, _ = rec["actors"].([]any)
 		}
 	}
-	for _, uid := range []string{"301", "302", "303", "304"} {
-		if seenActors[uid] != "repost" {
-			t.Fatalf("missing expanded reposter %s in %v", uid, seenActors)
-		}
-	}
-	if seenActors["305"] != "quote" {
-		t.Fatalf("missing expanded quoter 305 in %v", seenActors)
+	if len(grpActors) != 4 {
+		t.Fatalf("expected all 4 grouped actors preserved on notification record, got %d", len(grpActors))
 	}
 	// Target post 5001 must be queued for engagement refresh.
 	pending, err := state.PostsNeedingEngagementSync(10, t0, 6*time.Hour)
 	if err != nil || len(pending) != 1 || pending[0].PostID != "5001" || !pending[0].NeedsRefresh {
 		t.Fatalf("expected post 5001 flagged for engagement refresh, got %+v err=%v", pending, err)
+	}
+}
+
+func TestHistoricalPostFirstWalkMarksRepostsAsInitialSnapshotAndLaterSyncMarksNewRepostersLive(t *testing.T) {
+	t0 := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	t1 := t0.Add(30 * time.Minute)
+	state, err := x.OpenState(filepath.Join(t.TempDir(), "state.sqlite"), myHandle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+
+	// Seed a 30-day-old post and a 2-hour-old post.
+	if err := state.UpsertAuthoredPost("9001", t0.Add(-30*24*time.Hour), 1, 0, 0, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.UpsertAuthoredPost("9002", t0.Add(-2*time.Hour), 1, 0, 0, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	pages := map[string]map[string]any{
+		"9001|": roundTrip(t, profileTimeline(
+			userEntry("100", followerUserResult("701", "synth_old", "Synth Old")),
+			cursorEntry("Bottom", "0|end"),
+		)),
+		"9002|": roundTrip(t, profileTimeline(
+			userEntry("100", followerUserResult("702", "synth_recent", "Synth Recent")),
+			cursorEntry("Bottom", "0|end"),
+		)),
+	}
+	api := &funcAPI{
+		query: func(op string, vars map[string]any) (map[string]any, error) {
+			tid, _ := vars["tweetId"].(string)
+			cur, _ := vars["cursor"].(string)
+			return pages[tid+"|"+cur], nil
+		},
+	}
+	engStream, _ := x.StreamByName("engagements")
+
+	// Run 1: first walk of old post 9001 marks reposter 701 is_initial_snapshot=true;
+	// recent post 9002 marks reposter 702 is_initial_snapshot=false.
+	up1 := &recordingUploader{}
+	if _, err := (&x.Runner{
+		Account: myHandle, UserID: myID, API: api, Client: up1, State: state,
+		Streams: []x.Stream{engStream}, Pages: 10, BackfillPages: 0,
+		Logger: common.NewWriterLogger(io.Discard), Now: func() time.Time { return t0 },
+	}).Sync(); err != nil {
+		t.Fatal(err)
+	}
+	snapByActor := map[string]bool{}
+	for _, rec := range recordsByType(up1, "post_engagement") {
+		snapByActor[rec["actor_user_id"].(string)], _ = rec["is_initial_snapshot"].(bool)
+	}
+	if !snapByActor["701"] {
+		t.Fatalf("expected historical post 9001 first-walk reposter 701 is_initial_snapshot=true, got %v", snapByActor)
+	}
+	if snapByActor["702"] {
+		t.Fatalf("expected recent post 9002 reposter 702 is_initial_snapshot=false, got %v", snapByActor)
+	}
+
+	// Run 2: a brand-new reposter (703) reposts old post 9001 later -> is_initial_snapshot=false.
+	if err := state.UpsertAuthoredPost("9001", t0.Add(-30*24*time.Hour), 2, 0, 0, t1); err != nil {
+		t.Fatal(err)
+	}
+	pages["9001|"] = roundTrip(t, profileTimeline(
+		userEntry("101", followerUserResult("703", "synth_new", "Synth New")),
+		userEntry("100", followerUserResult("701", "synth_old", "Synth Old")),
+		cursorEntry("Bottom", "0|end"),
+	))
+	up2 := &recordingUploader{}
+	if _, err := (&x.Runner{
+		Account: myHandle, UserID: myID, API: api, Client: up2, State: state,
+		Streams: []x.Stream{engStream}, Pages: 10, BackfillPages: 0,
+		Logger: common.NewWriterLogger(io.Discard), Now: func() time.Time { return t1 },
+	}).Sync(); err != nil {
+		t.Fatal(err)
+	}
+	snapByActor2 := map[string]bool{}
+	for _, rec := range recordsByType(up2, "post_engagement") {
+		snapByActor2[rec["actor_user_id"].(string)], _ = rec["is_initial_snapshot"].(bool)
+	}
+	if snapByActor2["703"] {
+		t.Fatalf("expected new reposter 703 on subsequent sync of old post to have is_initial_snapshot=false, got %v", snapByActor2)
 	}
 }
 
