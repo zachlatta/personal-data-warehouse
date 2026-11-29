@@ -78,8 +78,23 @@ func OpenState(path, account string) (*State, error) {
 			user_id TEXT NOT NULL,
 			PRIMARY KEY (sweep_id, user_id)
 		)`,
+		`CREATE TABLE IF NOT EXISTS authored_posts (
+			post_id TEXT PRIMARY KEY,
+			created_at TEXT NOT NULL DEFAULT '',
+			retweet_count INTEGER NOT NULL DEFAULT 0,
+			quote_count INTEGER NOT NULL DEFAULT 0,
+			reply_count INTEGER NOT NULL DEFAULT 0,
+			retweeters_synced_count INTEGER NOT NULL DEFAULT -1,
+			quotes_synced_count INTEGER NOT NULL DEFAULT -1,
+			replies_synced_count INTEGER NOT NULL DEFAULT -1,
+			retweeters_synced_at TEXT NOT NULL DEFAULT '',
+			quotes_synced_at TEXT NOT NULL DEFAULT '',
+			replies_synced_at TEXT NOT NULL DEFAULT '',
+			needs_refresh INTEGER NOT NULL DEFAULT 0,
+			updated_at TEXT NOT NULL DEFAULT ''
+		)`,
 	}, map[string]string{"schema_version": "1", "account": account}, []string{
-		"seen", "backfill", "catchup", "cooldown", "followers", "follower_sweep", "follower_sweep_seen",
+		"seen", "backfill", "catchup", "cooldown", "followers", "follower_sweep", "follower_sweep_seen", "authored_posts",
 	})
 	if err != nil {
 		return nil, err
@@ -535,4 +550,152 @@ func (s *State) AbortFollowerSweep(sweepID string, now time.Time) error {
 	st.Cursor = ""
 	st.ConsecutiveEmpty = 0
 	return s.SaveFollowerSweep(st, now)
+}
+
+// AuthoredPostState tracks one of Zach's authored posts and how completely its
+// per-person engagements (reposters, quotes, replies) have been synced.
+type AuthoredPostState struct {
+	PostID                string
+	CreatedAt             time.Time
+	RetweetCount          int64
+	QuoteCount            int64
+	ReplyCount            int64
+	RetweetersSyncedCount int64
+	QuotesSyncedCount     int64
+	RepliesSyncedCount    int64
+	RetweetersSyncedAt    time.Time
+	QuotesSyncedAt        time.Time
+	RepliesSyncedAt       time.Time
+	NeedsRefresh          bool
+}
+
+// UpsertAuthoredPost records or updates engagement counts for one of Zach's
+// authored non-retweet posts without clobbering prior engagement sync markers.
+func (s *State) UpsertAuthoredPost(postID string, createdAt time.Time, retweetCount, quoteCount, replyCount int64, now time.Time) error {
+	if postID == "" {
+		return nil
+	}
+	created := ""
+	if !createdAt.IsZero() {
+		created = createdAt.UTC().Format(time.RFC3339Nano)
+	}
+	_, err := s.db.DB.Exec(
+		`INSERT INTO authored_posts (
+			post_id, created_at, retweet_count, quote_count, reply_count, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(post_id) DO UPDATE SET
+			created_at = CASE WHEN excluded.created_at <> '' THEN excluded.created_at ELSE authored_posts.created_at END,
+			retweet_count = excluded.retweet_count,
+			quote_count = excluded.quote_count,
+			reply_count = excluded.reply_count,
+			updated_at = excluded.updated_at`,
+		postID, created, retweetCount, quoteCount, replyCount, common.ISOFormat(now),
+	)
+	return err
+}
+
+// MarkPostNeedsEngagementRefresh flags a post for engagement expansion after a
+// repost/quote/reply notification references it.
+func (s *State) MarkPostNeedsEngagementRefresh(postID string, now time.Time) error {
+	if postID == "" {
+		return nil
+	}
+	_, err := s.db.DB.Exec(
+		`INSERT INTO authored_posts (post_id, needs_refresh, updated_at) VALUES (?, 1, ?)
+		ON CONFLICT(post_id) DO UPDATE SET needs_refresh = 1, updated_at = excluded.updated_at`,
+		postID, common.ISOFormat(now),
+	)
+	return err
+}
+
+// PostsNeedingEngagementSync returns authored posts whose per-person reposters,
+// quotes, or replies have not yet been synced (or whose counts increased, or
+// that were flagged by a new notification, or recent posts due for a re-check).
+func (s *State) PostsNeedingEngagementSync(limit int, now time.Time, recentRefreshInterval time.Duration) ([]AuthoredPostState, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	recentCreatedCutoff := now.UTC().Add(-7 * 24 * time.Hour).Format(time.RFC3339Nano)
+	staleSyncCutoff := now.UTC().Add(-recentRefreshInterval).Format(time.RFC3339Nano)
+	rows, err := common.Query(s.db.DB,
+		`SELECT post_id, created_at, retweet_count, quote_count, reply_count,
+		        retweeters_synced_count, quotes_synced_count, replies_synced_count,
+		        retweeters_synced_at, quotes_synced_at, replies_synced_at, needs_refresh
+		 FROM authored_posts
+		 WHERE needs_refresh <> 0
+		    OR (retweet_count > 0 AND (retweeters_synced_count < retweet_count OR retweeters_synced_at = ''))
+		    OR (quote_count > 0 AND (quotes_synced_count < quote_count OR quotes_synced_at = ''))
+		    OR (reply_count > 0 AND (replies_synced_count < reply_count OR replies_synced_at = ''))
+		    OR (created_at >= ? AND (
+		        (retweet_count > 0 AND retweeters_synced_at < ?)
+		        OR (quote_count > 0 AND quotes_synced_at < ?)
+		        OR (reply_count > 0 AND replies_synced_at < ?)
+		    ))
+		 ORDER BY needs_refresh DESC, created_at DESC, post_id DESC
+		 LIMIT ?`,
+		recentCreatedCutoff, staleSyncCutoff, staleSyncCutoff, staleSyncCutoff, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]AuthoredPostState, 0, len(rows))
+	for _, row := range rows {
+		st := AuthoredPostState{
+			PostID:                row.String("post_id"),
+			RetweetCount:          row.Int("retweet_count"),
+			QuoteCount:            row.Int("quote_count"),
+			ReplyCount:            row.Int("reply_count"),
+			RetweetersSyncedCount: row.Int("retweeters_synced_count"),
+			QuotesSyncedCount:     row.Int("quotes_synced_count"),
+			RepliesSyncedCount:    row.Int("replies_synced_count"),
+			NeedsRefresh:          row.Int("needs_refresh") != 0,
+		}
+		if t, err := time.Parse(time.RFC3339Nano, row.String("created_at")); err == nil {
+			st.CreatedAt = t.UTC()
+		}
+		if t, err := time.Parse(time.RFC3339Nano, row.String("retweeters_synced_at")); err == nil {
+			st.RetweetersSyncedAt = t.UTC()
+		}
+		if t, err := time.Parse(time.RFC3339Nano, row.String("quotes_synced_at")); err == nil {
+			st.QuotesSyncedAt = t.UTC()
+		}
+		if t, err := time.Parse(time.RFC3339Nano, row.String("replies_synced_at")); err == nil {
+			st.RepliesSyncedAt = t.UTC()
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}
+
+// RecordPostEngagementSync records that one engagement kind ("repost", "quote",
+// or "reply") finished syncing for postID with the observed count.
+func (s *State) RecordPostEngagementSync(postID, kind string, syncedCount int64, now time.Time) error {
+	ts := now.UTC().Format(time.RFC3339Nano)
+	var colCount, colAt string
+	switch kind {
+	case "repost":
+		colCount, colAt = "retweeters_synced_count", "retweeters_synced_at"
+	case "quote":
+		colCount, colAt = "quotes_synced_count", "quotes_synced_at"
+	case "reply":
+		colCount, colAt = "replies_synced_count", "replies_synced_at"
+	default:
+		return nil
+	}
+	_, err := s.db.DB.Exec(
+		`INSERT INTO authored_posts (post_id, `+colCount+`, `+colAt+`, updated_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(post_id) DO UPDATE SET `+colCount+` = excluded.`+colCount+`, `+colAt+` = excluded.`+colAt+`, updated_at = excluded.updated_at`,
+		postID, syncedCount, ts, common.ISOFormat(now),
+	)
+	return err
+}
+
+// ClearPostNeedsEngagementRefresh clears the refresh flag once a post's
+// engagements have been walked.
+func (s *State) ClearPostNeedsEngagementRefresh(postID string, now time.Time) error {
+	_, err := s.db.DB.Exec(
+		`UPDATE authored_posts SET needs_refresh = 0, updated_at = ? WHERE post_id = ?`,
+		common.ISOFormat(now), postID,
+	)
+	return err
 }

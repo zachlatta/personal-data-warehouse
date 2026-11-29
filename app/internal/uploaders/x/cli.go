@@ -18,8 +18,8 @@ import (
 const Usage = `pdw ingest x - upload Zach's own X (Twitter) account: posts, likes, bookmarks, mentions, notifications and followers.
 
 USAGE
-  pdw ingest x [--mode incremental|full] [--streams posts,likes,bookmarks,mentions,notifications,followers]
-               [--pages N] [--backfill-pages N] [--browser NAME] [--dry-run]
+  pdw ingest x [--mode incremental|full] [--streams posts,likes,bookmarks,mentions,notifications,followers,engagements]
+               [--pages N] [--backfill-pages N] [--post-ids ID,...] [--browser NAME] [--dry-run]
                [--state-file PATH] [--lock-file PATH]
 
 Reads the x.com login from this Mac's Chrome-family browser (one keychain
@@ -42,9 +42,10 @@ FLAGS
                          history walk and start a new follower sweep; the
                          warehouse upserts).
   --streams LIST         Comma-separated subset of posts, likes, bookmarks,
-                         mentions, notifications, followers.
+                         mentions, notifications, followers, engagements.
   --pages N              Newest pages read per stream per run (default 3).
   --backfill-pages N     History pages read per stream per run (default 5; 0 stops the walk).
+  --post-ids LIST        Comma-separated post IDs to check in the engagements stream.
   --browser NAME         Force a browser (chrome|brave|edge|arc|chromium|vivaldi).
   --clear-cooldown       Lift the session cooldown (after signing back in to x.com).
   --dry-run              Read and count without uploading or recording state
@@ -146,6 +147,7 @@ func RunWith(args []string, stdout, stderr io.Writer, getenv func(string) string
 	streamList := fs.String("streams", "", "")
 	pages := fs.Int("pages", DefaultIncrementalPages, "")
 	backfillPages := fs.Int("backfill-pages", DefaultBackfillPages, "")
+	postIDList := fs.String("post-ids", "", "")
 	browser := fs.String("browser", "", "")
 	dryRun := fs.Bool("dry-run", false, "")
 	startJitter := fs.Duration("start-jitter", -1, "")
@@ -299,6 +301,13 @@ func RunWith(args []string, stdout, stderr io.Writer, getenv func(string) string
 		return common.ExitFailure
 	}
 
+	var postIDs []string
+	for _, rawID := range strings.Split(*postIDList, ",") {
+		if id := strings.TrimSpace(rawID); id != "" {
+			postIDs = append(postIDs, id)
+		}
+	}
+
 	runner := &Runner{
 		Account:               account,
 		UserID:                userID,
@@ -308,6 +317,7 @@ func RunWith(args []string, stdout, stderr io.Writer, getenv func(string) string
 		Mode:                  *mode,
 		Pages:                 *pages,
 		BackfillPages:         *backfillPages,
+		PostIDs:               postIDs,
 		Delay:                 requestDelay(env),
 		FollowerSweepInterval: followerSweepIntervalFromEnv(env),
 		ExpectedFollowers:     UserFollowersCount(user),
@@ -331,8 +341,8 @@ func RunWith(args []string, stdout, stderr io.Writer, getenv func(string) string
 		runner.BeforeUploadCheck = common.UploadGuard(env, "X", cfg.BaseURL)
 	}
 	summary, err := runner.Sync()
-	fmt.Fprintf(stdout, "X upload complete: pages=%d posts=%d relations=%d notifications=%d followers=%d unfollows=%d batches=%d rate_limited=%s deferred=%t failed=%d dry_run=%t\n",
-		summary.Pages, summary.Posts, summary.Relations, summary.Notifications, summary.Followers, summary.Unfollows, summary.Batches, strings.Join(summary.RateLimited, ","),
+	fmt.Fprintf(stdout, "X upload complete: pages=%d posts=%d relations=%d notifications=%d engagements=%d followers=%d unfollows=%d batches=%d rate_limited=%s deferred=%t failed=%d dry_run=%t\n",
+		summary.Pages, summary.Posts, summary.Relations, summary.Notifications, summary.Engagements, summary.Followers, summary.Unfollows, summary.Batches, strings.Join(summary.RateLimited, ","),
 		summary.Deferred, len(summary.Failed), *dryRun)
 	if err != nil {
 		fmt.Fprintf(stderr, "pdw ingest x: %v\n", err)
@@ -399,7 +409,7 @@ func SelectStreams(list string) ([]Stream, error) {
 		name = strings.ToLower(strings.TrimSpace(name))
 		stream, ok := StreamByName(name)
 		if !ok {
-			return nil, fmt.Errorf("unknown stream %q (want posts, likes, bookmarks, mentions, notifications or followers)", name)
+			return nil, fmt.Errorf("unknown stream %q (want posts, likes, bookmarks, mentions, notifications, followers or engagements)", name)
 		}
 		out = append(out, stream)
 	}

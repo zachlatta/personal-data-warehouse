@@ -264,9 +264,12 @@ func TestOverviewGuidanceStaysWithinBudget(t *testing.T) {
 	//
 	// 2026-11-28: X followers, follow/unfollow events, and notifications added
 	// three base_x table lines ("X followers.", "Follow/unfollow events.",
-	// "X interactions."): 10862. 10862 is those three lines and no more.
-	if guidance > 10862 {
-		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 10862)", guidance)
+	// "X interactions."): 10862.
+	//
+	// 2026-11-29: X per-person post engagements added one base_x table line
+	// ("Per-person post engagements."): 10897. 10897 is that line and no more.
+	if guidance > 10897 {
+		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 10897)", guidance)
 	}
 	if guidance < 3000 {
 		t.Fatalf("catalog guidance renders only %d bytes; it is not reaching the caller", guidance)

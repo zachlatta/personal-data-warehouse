@@ -307,6 +307,7 @@ var timelineFilterCatalog = []timelineFilterCatalogEntry{
 	{source: "x", kind: "post"},
 	{source: "x", kind: "notification"},
 	{source: "x", kind: "follower_event"},
+	{source: "x", kind: "post_engagement"},
 	{source: "resideo", kind: "thermostat_reading"},
 	{source: "comma", kind: "drive"},
 	{source: "github", kind: "commit"},

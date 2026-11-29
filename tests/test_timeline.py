@@ -1338,6 +1338,119 @@ def _seed_x(wh: PostgresWarehouse) -> None:
                 "exported_at": _NOW,
                 "synced_at": _NOW,
             },
+            # Grouped repost notification stays out of x_notification because
+            # per-person reposts are emitted individually by x_post_engagement.
+            {
+                "account": "zachlatta",
+                "notification_id": "xn-repost-grp",
+                "interaction_type": "repost",
+                "notification_icon": "retweet_icon",
+                "message": "Synth R1 and 1 other reposted your post",
+                "primary_actor_user_id": "901",
+                "primary_actor_screen_name": "synth_r1",
+                "primary_actor_name": "Synth R1",
+                "actor_count": 2,
+                "actors_json": [
+                    {"user_id": "901", "screen_name": "synth_r1", "name": "Synth R1"},
+                    {"user_id": "902", "screen_name": "synth_r2", "name": "Synth R2"},
+                ],
+                "target_post_id": "x1",
+                "target_post_ids_json": ["x1"],
+                "is_tweet_entry": 0,
+                "occurred_at": _NOW - timedelta(hours=2),
+                "sort_index": 104,
+                "raw_json": {"id": "xn-repost-grp"},
+                "exported_at": _NOW,
+                "synced_at": _NOW,
+            },
+        ]
+    )
+    wh.insert_x_post_engagements(
+        [
+            # Two individual reposters (both reach timeline as cc), one quote with
+            # engagement_post_id (skipped because x_post already emits x7), one
+            # quote without engagement_post_id (emitted as direct), and one like
+            # (kept in base_x only).
+            {
+                "account": "zachlatta",
+                "post_id": "x1",
+                "actor_user_id": "901",
+                "engagement_type": "repost",
+                "actor_screen_name": "synth_r1",
+                "actor_name": "Synth R1",
+                "engagement_post_id": "",
+                "occurred_at": _NOW - timedelta(hours=2),
+                "first_seen_at": _NOW - timedelta(hours=2),
+                "last_seen_at": _NOW,
+                "source_method": "retweeters",
+                "raw_json": {"rest_id": "901"},
+                "exported_at": _NOW,
+                "synced_at": _NOW,
+            },
+            {
+                "account": "zachlatta",
+                "post_id": "x1",
+                "actor_user_id": "902",
+                "engagement_type": "repost",
+                "actor_screen_name": "synth_r2",
+                "actor_name": "Synth R2",
+                "engagement_post_id": "",
+                "occurred_at": _NOW - timedelta(hours=1),
+                "first_seen_at": _NOW - timedelta(hours=1),
+                "last_seen_at": _NOW,
+                "source_method": "retweeters",
+                "raw_json": {"rest_id": "902"},
+                "exported_at": _NOW,
+                "synced_at": _NOW,
+            },
+            {
+                "account": "zachlatta",
+                "post_id": "x1",
+                "actor_user_id": "u-quoter",
+                "engagement_type": "quote",
+                "actor_screen_name": "quoter",
+                "actor_name": "Quoter",
+                "engagement_post_id": "x7",
+                "occurred_at": _NOW - timedelta(hours=3),
+                "first_seen_at": _NOW - timedelta(hours=3),
+                "last_seen_at": _NOW,
+                "source_method": "quote_search",
+                "raw_json": {"rest_id": "x7"},
+                "exported_at": _NOW,
+                "synced_at": _NOW,
+            },
+            {
+                "account": "zachlatta",
+                "post_id": "x1",
+                "actor_user_id": "903",
+                "engagement_type": "quote",
+                "actor_screen_name": "synth_q3",
+                "actor_name": "Synth Q3",
+                "engagement_post_id": "",
+                "occurred_at": _NOW - timedelta(hours=1),
+                "first_seen_at": _NOW - timedelta(hours=1),
+                "last_seen_at": _NOW,
+                "source_method": "notification",
+                "raw_json": {"id": "notif-q3"},
+                "exported_at": _NOW,
+                "synced_at": _NOW,
+            },
+            {
+                "account": "zachlatta",
+                "post_id": "x1",
+                "actor_user_id": "701",
+                "engagement_type": "like",
+                "actor_screen_name": "synth_a",
+                "actor_name": "Synth A",
+                "engagement_post_id": "",
+                "occurred_at": _NOW - timedelta(hours=4),
+                "first_seen_at": _NOW - timedelta(hours=4),
+                "last_seen_at": _NOW,
+                "source_method": "notification",
+                "raw_json": {"id": "xn1"},
+                "exported_at": _NOW,
+                "synced_at": _NOW,
+            },
         ]
     )
     wh.insert_x_follower_events(
@@ -1684,9 +1797,11 @@ EXPECTED_SEEDED_PRIORITIES = {
     "hacker_news_item": "self",
     # Oldest seeded post: Zach's own.
     "x_post": "self",
-    # Oldest seeded notification: like (cc); oldest post-baseline follower event: follow (cc).
+    # Oldest seeded notification: like (cc); oldest post-baseline follower event: follow (cc);
+    # oldest seeded post engagement: repost (cc).
     "x_notification": "cc",
     "x_follower_event": "cc",
+    "x_post_engagement": "cc",
     # Oldest row per adapter: his commit, the old docs issue (noise), his own
     # comment on it (self) and the star (self).
     "github_commit": "self",
@@ -1746,10 +1861,12 @@ EXPECTED_SEEDED_EVENTS = {
     "whoop_private_coach": 2,
     "hacker_news_item": 4,
     "x_post": 7,
-    # 3 non-tweet notifications (xn1 like, xn2 quote, xn3 system); tweet-x2 is skipped.
+    # 3 non-tweet notifications (xn1 like, xn2 quote, xn3 system); tweet-x2 and xn-repost-grp are skipped.
     "x_notification": 3,
     # 2 post-baseline transitions (follow:802, unfollow:801); baseline follow:801 is skipped.
     "x_follower_event": 2,
+    # 2 individual reposts (901, 902) + 1 quote without tweet (903); quote with tweet x7 and like 701 are skipped.
+    "x_post_engagement": 3,
     "github_commit": 1,
     "github_issue": 3,
     # The empty COMMENTED review envelope is not an event.
@@ -1980,6 +2097,21 @@ def test_backfill_normalizes_every_source(warehouse):
         "unfollow:801:s1": "cc",
     }
     assert x_foll["unfollow:801:s1"]["title"] == "X: @synth_f1 unfollowed you"
+
+    x_eng = {
+        (r["source_pk"]["actor_user_id"], r["source_pk"]["engagement_type"]): r
+        for r in rows
+        if r["adapter"] == "x_post_engagement"
+    }
+    assert {k: v["priority"] for k, v in x_eng.items()} == {
+        ("901", "repost"): "cc",
+        ("902", "repost"): "cc",
+        ("903", "quote"): "direct",
+    }
+    assert x_eng[("901", "repost")]["actor"] == "@synth_r1"
+    assert x_eng[("901", "repost")]["context"] == "x1"
+    assert x_eng[("901", "repost")]["title"] == "X: @synth_r1 reposted your post"
+    assert "Shipping a new warehouse source" in x_eng[("901", "repost")]["snippet"]
 
     # GitHub: one row per classification branch.
     gh = {r["event_id"].split("|", 1)[1]: r for r in rows if r["source"] == "github"}

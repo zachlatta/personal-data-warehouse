@@ -104,6 +104,10 @@ var Streams = []Stream{
 			}, cursor)
 		},
 	},
+	{
+		Name: "engagements", Operation: "Retweeters",
+		Page: func(h string) string { return "/" + h },
+	},
 }
 
 // StreamByName finds a stream.
@@ -132,11 +136,12 @@ type Uploader interface {
 // every run; the backfill walks older history a few pages a run so a first
 // sync of years of likes never bursts into X's rate limits.
 const (
-	DefaultIncrementalPages          = 3
-	DefaultBackfillPages             = 5
-	DefaultRequestDelay              = 3 * time.Second
-	DefaultFollowerSweepInterval     = 6 * time.Hour
-	maxConsecutiveEmptyFollowerPages = 3
+	DefaultIncrementalPages           = 3
+	DefaultBackfillPages              = 5
+	DefaultRequestDelay               = 3 * time.Second
+	DefaultFollowerSweepInterval      = 6 * time.Hour
+	DefaultEngagementRefreshInterval  = 6 * time.Hour
+	maxConsecutiveEmptyFollowerPages  = 3
 )
 
 // Summary is the run's counts.
@@ -144,6 +149,7 @@ type Summary struct {
 	Posts         int
 	Relations     int
 	Notifications int
+	Engagements   int
 	Followers     int
 	Unfollows     int
 	Batches       int
@@ -179,6 +185,11 @@ type Runner struct {
 	// FollowerSweepInterval is how long to wait after a completed follower
 	// sweep before starting the next one (default DefaultFollowerSweepInterval).
 	FollowerSweepInterval time.Duration
+	// EngagementRefreshInterval is how long to wait before re-checking recent
+	// posts' engagements when counts haven't changed (default DefaultEngagementRefreshInterval).
+	EngagementRefreshInterval time.Duration
+	// PostIDs, when non-empty, targets those specific post IDs in the engagements stream.
+	PostIDs []string
 	// ExpectedFollowers is the account's reported follower count from
 	// UserByScreenName (0 if unavailable), used to guard against truncated sweeps.
 	ExpectedFollowers int
@@ -193,10 +204,11 @@ type Runner struct {
 
 	requests int
 	// fellBack names the streams on their Fallback query for this run.
-	fellBack  map[string]bool
-	guarded   bool
-	summary   Summary
-	exhausted bool
+	fellBack      map[string]bool
+	authoredPosts []AuthoredPostState
+	guarded       bool
+	summary       Summary
+	exhausted     bool
 }
 
 // Sync runs one pass over every stream.
@@ -237,6 +249,11 @@ func (r *Runner) Sync() (Summary, error) {
 	if r.Pace != nil {
 		streams = r.Pace.Order(streams)
 		skip = r.Pace.Skip(streams)
+	}
+	if r.State == nil && len(r.PostIDs) == 0 {
+		// In a stateless dry run, keep engagements after posts so it sees the
+		// authored posts discovered on the same run.
+		streams = ensureStreamOrder(streams, "posts", "engagements")
 	}
 	for _, stream := range streams {
 		if r.summary.Deferred || r.exhausted {
@@ -318,6 +335,9 @@ func (r *Runner) activeOperation(stream Stream) string {
 func (r *Runner) syncStream(stream Stream) error {
 	if stream.Name == "followers" {
 		return r.syncFollowers(stream)
+	}
+	if stream.Name == "engagements" {
+		return r.syncEngagements(stream)
 	}
 	// Gaps an earlier run left open: it stopped (page budget, rate limit,
 	// error) while its pages still held items it had never shipped.
@@ -568,10 +588,18 @@ func (r *Runner) readPage(stream Stream, cursor string, first bool) (pageRead, e
 		records = append(records, Envelope(r.Account, now, "post", PostPayload(posts[id], r.UserID, r.Account)))
 	}
 	type seenRow struct {
+		stream       string
 		itemKey      string
 		discoveredAt time.Time
 	}
 	var newlySeen []seenRow
+	var authoredToRecord []Post
+	for _, id := range order {
+		p := posts[id]
+		if stream.Name == "posts" && r.isMine(p) && !p.IsRetweet {
+			authoredToRecord = append(authoredToRecord, p)
+		}
+	}
 	for _, rel := range relations {
 		discovered := now
 		if r.State != nil {
@@ -583,7 +611,7 @@ func (r *Runner) readPage(stream Stream, cursor string, first bool) (pageRead, e
 				discovered = at
 			} else {
 				fresh++
-				newlySeen = append(newlySeen, seenRow{rel.postID, now})
+				newlySeen = append(newlySeen, seenRow{stream.Name, rel.postID, now})
 			}
 		} else {
 			fresh++
@@ -595,6 +623,9 @@ func (r *Runner) readPage(stream Stream, cursor string, first bool) (pageRead, e
 			"sort_index":    rel.sortIndex,
 		}))
 	}
+	var engagementsCount int
+	var refreshPostIDs []string
+	refreshSeen := map[string]bool{}
 	for _, notif := range notifications {
 		seenKey := notif.NotificationID + "#" + strconv.FormatInt(notif.ActorCount, 10)
 		if r.State != nil {
@@ -604,12 +635,70 @@ func (r *Runner) readPage(stream Stream, cursor string, first bool) (pageRead, e
 			}
 			if !ok {
 				fresh++
-				newlySeen = append(newlySeen, seenRow{seenKey, now})
+				newlySeen = append(newlySeen, seenRow{stream.Name, seenKey, now})
 			}
 		} else {
 			fresh++
 		}
 		records = append(records, Envelope(r.Account, now, "notification", NotificationPayload(notif)))
+		// Expand every actor in the notification (grouped or ungrouped) into
+		// individual post_engagement records so no person is ever lost.
+		if isPostEngagementType(notif.InteractionType) && len(notif.TargetPostIDs) > 0 {
+			engagementPostID := ""
+			if notif.IsTweetEntry {
+				engagementPostID = strings.TrimPrefix(notif.NotificationID, "tweet-")
+			}
+			for _, targetPostID := range notif.TargetPostIDs {
+				if targetPostID == "" {
+					continue
+				}
+				if notif.InteractionType != "like" && !refreshSeen[targetPostID] {
+					refreshSeen[targetPostID] = true
+					refreshPostIDs = append(refreshPostIDs, targetPostID)
+				}
+				for _, actor := range notif.Actors {
+					if actor.UserID == "" {
+						continue
+					}
+					engStream := "engagement:" + notif.InteractionType
+					engKey := targetPostID + ":" + actor.UserID
+					firstSeen := now
+					if !notif.OccurredAt.IsZero() && notif.OccurredAt.Before(firstSeen) {
+						firstSeen = notif.OccurredAt
+					}
+					if r.State != nil {
+						at, ok, err := r.State.Discovered(engStream, engKey)
+						if err != nil {
+							return pageRead{}, err
+						}
+						if ok {
+							firstSeen = at
+						} else {
+							newlySeen = append(newlySeen, seenRow{engStream, engKey, firstSeen})
+						}
+					}
+					occurred := notif.OccurredAt
+					if occurred.IsZero() {
+						occurred = firstSeen
+					}
+					eng := PostEngagement{
+						PostID:           targetPostID,
+						ActorUserID:      actor.UserID,
+						ActorScreenName:  actor.ScreenName,
+						ActorName:        actor.Name,
+						EngagementType:   notif.InteractionType,
+						EngagementPostID: engagementPostID,
+						OccurredAt:       occurred,
+						FirstSeenAt:      firstSeen,
+						LastSeenAt:       now,
+						SourceMethod:     "notification",
+						Raw:              notif.Raw,
+					}
+					records = append(records, Envelope(r.Account, now, "post_engagement", PostEngagementPayload(eng)))
+					engagementsCount++
+				}
+			}
+		}
 	}
 	body, err := common.GzipJSONL(records)
 	if err != nil {
@@ -623,16 +712,30 @@ func (r *Runner) readPage(stream Stream, cursor string, first bool) (pageRead, e
 	r.summary.Posts += len(posts)
 	r.summary.Relations += len(relations)
 	r.summary.Notifications += len(notifications)
+	r.summary.Engagements += engagementsCount
 	if stream.Name == "notifications" {
-		r.Logger.Infof("Uploaded X batch %s: %s page with %d posts, %d notifications (%d new)",
-			stored.StorageKey, stream.Name, len(posts), len(notifications), fresh)
+		r.Logger.Infof("Uploaded X batch %s: %s page with %d posts, %d notifications, %d engagements (%d new)",
+			stored.StorageKey, stream.Name, len(posts), len(notifications), engagementsCount, fresh)
 	} else {
 		r.Logger.Infof("Uploaded X batch %s: %s page with %d posts, %d %s (%d new)",
 			stored.StorageKey, stream.Name, len(posts), len(relations), stream.Relation, fresh)
 	}
+	for _, p := range authoredToRecord {
+		r.recordAuthoredPostInMemory(p)
+		if r.State != nil {
+			if err := r.State.UpsertAuthoredPost(p.PostID, p.CreatedAt, p.RetweetCount, p.QuoteCount, p.ReplyCount, now); err != nil {
+				return pageRead{}, err
+			}
+		}
+	}
 	if r.State != nil {
+		for _, pid := range refreshPostIDs {
+			if err := r.State.MarkPostNeedsEngagementRefresh(pid, now); err != nil {
+				return pageRead{}, err
+			}
+		}
 		for _, row := range newlySeen {
-			if err := r.State.MarkDiscovered(stream.Name, row.itemKey, row.discoveredAt); err != nil {
+			if err := r.State.MarkDiscovered(row.stream, row.itemKey, row.discoveredAt); err != nil {
 				return pageRead{}, err
 			}
 		}
@@ -1207,4 +1310,530 @@ func NotificationPayload(n Notification) map[string]any {
 		"sort_index":                n.SortIndex,
 		"raw":                       raw,
 	}
+}
+
+// PostEngagementPayload is the record shipped for one per-person engagement
+// (repost, quote, reply, or like) on one of Zach's posts.
+func PostEngagementPayload(e PostEngagement) map[string]any {
+	raw := e.Raw
+	if raw == nil {
+		raw = map[string]any{}
+	}
+	return map[string]any{
+		"post_id":            e.PostID,
+		"actor_user_id":      e.ActorUserID,
+		"actor_screen_name":  e.ActorScreenName,
+		"actor_name":         e.ActorName,
+		"engagement_type":    e.EngagementType,
+		"engagement_post_id": e.EngagementPostID,
+		"occurred_at":        common.ISOFormat(e.OccurredAt),
+		"first_seen_at":      common.ISOFormat(e.FirstSeenAt),
+		"last_seen_at":       common.ISOFormat(e.LastSeenAt),
+		"source_method":      e.SourceMethod,
+		"raw":                raw,
+	}
+}
+
+func isPostEngagementType(kind string) bool {
+	switch kind {
+	case "repost", "quote", "reply", "like":
+		return true
+	default:
+		return false
+	}
+}
+
+func ensureStreamOrder(streams []Stream, before, after string) []Stream {
+	iBefore, iAfter := -1, -1
+	for i, s := range streams {
+		if s.Name == before {
+			iBefore = i
+		} else if s.Name == after {
+			iAfter = i
+		}
+	}
+	if iBefore == -1 || iAfter == -1 || iBefore < iAfter {
+		return streams
+	}
+	out := make([]Stream, 0, len(streams))
+	for i, s := range streams {
+		if i == iAfter {
+			continue
+		}
+		out = append(out, s)
+		if i == iBefore {
+			out = append(out, streams[iAfter])
+		}
+	}
+	return out
+}
+
+func (r *Runner) recordAuthoredPostInMemory(p Post) {
+	for i := range r.authoredPosts {
+		if r.authoredPosts[i].PostID == p.PostID {
+			r.authoredPosts[i].RetweetCount = p.RetweetCount
+			r.authoredPosts[i].QuoteCount = p.QuoteCount
+			r.authoredPosts[i].ReplyCount = p.ReplyCount
+			if !p.CreatedAt.IsZero() {
+				r.authoredPosts[i].CreatedAt = p.CreatedAt
+			}
+			return
+		}
+	}
+	r.authoredPosts = append(r.authoredPosts, AuthoredPostState{
+		PostID:                p.PostID,
+		CreatedAt:             p.CreatedAt,
+		RetweetCount:          p.RetweetCount,
+		QuoteCount:            p.QuoteCount,
+		ReplyCount:            p.ReplyCount,
+		RetweetersSyncedCount: -1,
+		QuotesSyncedCount:     -1,
+		RepliesSyncedCount:    -1,
+	})
+}
+
+func (r *Runner) engagementRefreshInterval() time.Duration {
+	if r.EngagementRefreshInterval > 0 {
+		return r.EngagementRefreshInterval
+	}
+	return DefaultEngagementRefreshInterval
+}
+
+func (r *Runner) fetchQueryPage(scope, operation, referer string, vars map[string]any) (Page, error) {
+	if r.requests > 0 {
+		gap := r.Delay
+		if r.Pace != nil {
+			gap = r.Pace.Gap()
+		}
+		if gap > 0 {
+			r.Sleep(gap)
+		}
+	}
+	r.requests++
+	if setter, ok := r.API.(interface{ SetReferer(string) }); ok && referer != "" {
+		setter.SetReferer(referer)
+	}
+	data, err := r.API.Query(operation, vars)
+	if err != nil {
+		return Page{}, err
+	}
+	if remaining := r.API.RemainingRequests(); remaining == 0 {
+		r.Logger.Warningf("X %s: rate limit exhausted after this page; resuming next run", scope)
+		r.summary.RateLimited = append(r.summary.RateLimited, scope)
+		r.exhausted = true
+		if err := r.coolDown(scope, time.Time{}); err != nil {
+			return Page{}, err
+		}
+	}
+	r.summary.Pages++
+	return ParsePage(data), nil
+}
+
+// syncEngagements expands per-person reposters (Retweeters), quote posts
+// (SearchTimeline), and replies (TweetDetail) for Zach's recent/active posts
+// within the run's page budget and pacing rules.
+func (r *Runner) syncEngagements(stream Stream) error {
+	now := r.Now()
+	refreshInterval := r.engagementRefreshInterval()
+
+	var candidates []AuthoredPostState
+	explicit := len(r.PostIDs) > 0
+	if explicit {
+		for _, pid := range r.PostIDs {
+			pid = strings.TrimSpace(pid)
+			if pid == "" {
+				continue
+			}
+			candidates = append(candidates, AuthoredPostState{
+				PostID:       pid,
+				NeedsRefresh: true,
+			})
+		}
+	} else if r.State != nil {
+		var err error
+		candidates, err = r.State.PostsNeedingEngagementSync(20, now, refreshInterval)
+		if err != nil {
+			return err
+		}
+	} else {
+		for _, p := range r.authoredPosts {
+			if p.RetweetCount > 0 || p.QuoteCount > 0 || p.ReplyCount > 0 {
+				candidates = append(candidates, p)
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		r.Logger.Infof("X engagements: no authored posts need engagement sync")
+		return nil
+	}
+
+	budget := r.pages(r.Pages)
+	if r.BackfillPages > 0 {
+		budget += r.pages(r.BackfillPages)
+	}
+	if explicit && budget < r.Pages {
+		budget = r.Pages
+	}
+	pagesLeft := budget
+	recentCutoff := now.Add(-7 * 24 * time.Hour)
+	staleCutoff := now.Add(-refreshInterval)
+
+	for _, post := range candidates {
+		if pagesLeft <= 0 || r.summary.Deferred || r.exhausted {
+			break
+		}
+		isRecent := !post.CreatedAt.IsZero() && !post.CreatedAt.Before(recentCutoff)
+		wantReposts := explicit ||
+			(post.NeedsRefresh && (post.RetweetCount > 0 || post.RetweetersSyncedCount < 0)) ||
+			(post.RetweetCount > 0 && (post.RetweetersSyncedCount < post.RetweetCount || post.RetweetersSyncedAt.IsZero() || (isRecent && post.RetweetersSyncedAt.Before(staleCutoff))))
+		wantQuotes := explicit ||
+			(post.NeedsRefresh && (post.QuoteCount > 0 || post.QuotesSyncedCount < 0)) ||
+			(post.QuoteCount > 0 && (post.QuotesSyncedCount < post.QuoteCount || post.QuotesSyncedAt.IsZero() || (isRecent && post.QuotesSyncedAt.Before(staleCutoff))))
+		wantReplies := explicit ||
+			(post.NeedsRefresh && (post.ReplyCount > 0 || post.RepliesSyncedCount < 0)) ||
+			(post.ReplyCount > 0 && (post.RepliesSyncedCount < post.ReplyCount || post.RepliesSyncedAt.IsZero() || (isRecent && post.RepliesSyncedAt.Before(staleCutoff))))
+
+		allDone := true
+		if wantReposts && pagesLeft > 0 && !r.summary.Deferred && !r.exhausted {
+			done, err := r.syncPostRetweeters(stream.Name, post, &pagesLeft)
+			if err != nil {
+				return err
+			}
+			if !done {
+				allDone = false
+			}
+		}
+		if wantQuotes && pagesLeft > 0 && !r.summary.Deferred && !r.exhausted {
+			done, err := r.syncPostQuotes(stream.Name, post, &pagesLeft)
+			if err != nil {
+				var auth *AuthError
+				var limit *RateLimitError
+				if errors.As(err, &auth) || errors.As(err, &limit) {
+					return err
+				}
+				r.Logger.Warningf("X engagements: quote search for post %s failed: %v", post.PostID, err)
+				allDone = false
+			} else if !done {
+				allDone = false
+			}
+		}
+		if wantReplies && pagesLeft > 0 && !r.summary.Deferred && !r.exhausted {
+			done, err := r.syncPostReplies(stream.Name, post, &pagesLeft)
+			if err != nil {
+				var auth *AuthError
+				var limit *RateLimitError
+				if errors.As(err, &auth) || errors.As(err, &limit) {
+					return err
+				}
+				r.Logger.Warningf("X engagements: replies for post %s failed: %v", post.PostID, err)
+				allDone = false
+			} else if !done {
+				allDone = false
+			}
+		}
+		if allDone && r.State != nil && post.NeedsRefresh {
+			if err := r.State.ClearPostNeedsEngagementRefresh(post.PostID, r.Now()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (r *Runner) syncPostRetweeters(scope string, post AuthoredPostState, pagesLeft *int) (bool, error) {
+	cursor := ""
+	seenUsers := map[string]bool{}
+	totalSeen := int64(0)
+	completed := false
+	referer := "/" + r.Account + "/status/" + post.PostID + "/retweets"
+	for *pagesLeft > 0 && !r.summary.Deferred && !r.exhausted {
+		*pagesLeft--
+		vars := withCursor(map[string]any{
+			"tweetId":                post.PostID,
+			"count":                  20,
+			"includePromotedContent": false,
+		}, cursor)
+		page, err := r.fetchQueryPage(scope, "Retweeters", referer, vars)
+		if err != nil {
+			return false, err
+		}
+		now := r.Now()
+		var users []User
+		for _, entry := range page.Entries {
+			for _, u := range entry.Users {
+				if u.UserID != "" && !seenUsers[u.UserID] {
+					seenUsers[u.UserID] = true
+					users = append(users, u)
+				}
+			}
+		}
+		totalSeen += int64(len(users))
+		r.Logger.Infof("X engagements: Retweeters for post %s: %d users (total=%d, more=%t)",
+			post.PostID, len(users), totalSeen, !IsEndCursor(page.BottomCursor))
+		if len(users) > 0 {
+			if err := r.uploadPostEngagements(post.PostID, "repost", "retweeters", users, nil, now); err != nil {
+				return false, err
+			}
+			if r.summary.Deferred {
+				return false, nil
+			}
+		}
+		if len(users) == 0 || IsEndCursor(page.BottomCursor) || page.BottomCursor == cursor {
+			completed = true
+			break
+		}
+		cursor = page.BottomCursor
+	}
+	if completed && r.State != nil {
+		syncedCount := totalSeen
+		if post.RetweetCount > syncedCount {
+			syncedCount = post.RetweetCount
+		}
+		if err := r.State.RecordPostEngagementSync(post.PostID, "repost", syncedCount, r.Now()); err != nil {
+			return false, err
+		}
+	}
+	return completed, nil
+}
+
+func (r *Runner) syncPostQuotes(scope string, post AuthoredPostState, pagesLeft *int) (bool, error) {
+	cursor := ""
+	seenPosts := map[string]bool{}
+	totalSeen := int64(0)
+	completed := false
+	referer := "/" + r.Account + "/status/" + post.PostID + "/quotes"
+	for *pagesLeft > 0 && !r.summary.Deferred && !r.exhausted {
+		*pagesLeft--
+		vars := withCursor(map[string]any{
+			"rawQuery":    "quoted_tweet_id:" + post.PostID,
+			"count":       20,
+			"querySource": "tdqt",
+			"product":     "Latest",
+		}, cursor)
+		page, err := r.fetchQueryPage(scope, "SearchTimeline", referer, vars)
+		if err != nil {
+			return false, err
+		}
+		now := r.Now()
+		var quotePosts []Post
+		for _, entry := range page.Entries {
+			for _, p := range entry.Primary {
+				if p.PostID == "" || seenPosts[p.PostID] || r.isMine(p) {
+					continue
+				}
+				if p.QuotedPostID == post.PostID || p.IsQuote {
+					seenPosts[p.PostID] = true
+					quotePosts = append(quotePosts, p)
+				}
+			}
+		}
+		totalSeen += int64(len(quotePosts))
+		r.Logger.Infof("X engagements: quotes for post %s: %d quotes (total=%d, more=%t)",
+			post.PostID, len(quotePosts), totalSeen, !IsEndCursor(page.BottomCursor))
+		if len(quotePosts) > 0 {
+			if err := r.uploadPostEngagements(post.PostID, "quote", "quote_search", nil, quotePosts, now); err != nil {
+				return false, err
+			}
+			if r.summary.Deferred {
+				return false, nil
+			}
+		}
+		if len(quotePosts) == 0 || IsEndCursor(page.BottomCursor) || page.BottomCursor == cursor {
+			completed = true
+			break
+		}
+		cursor = page.BottomCursor
+	}
+	if completed && r.State != nil {
+		syncedCount := totalSeen
+		if post.QuoteCount > syncedCount {
+			syncedCount = post.QuoteCount
+		}
+		if err := r.State.RecordPostEngagementSync(post.PostID, "quote", syncedCount, r.Now()); err != nil {
+			return false, err
+		}
+	}
+	return completed, nil
+}
+
+func (r *Runner) syncPostReplies(scope string, post AuthoredPostState, pagesLeft *int) (bool, error) {
+	cursor := ""
+	seenPosts := map[string]bool{}
+	totalSeen := int64(0)
+	completed := false
+	referer := "/" + r.Account + "/status/" + post.PostID
+	for *pagesLeft > 0 && !r.summary.Deferred && !r.exhausted {
+		*pagesLeft--
+		vars := withCursor(map[string]any{
+			"focalTweetId":                           post.PostID,
+			"with_rux_injections":                    false,
+			"rankingMode":                            "Recency",
+			"includePromotedContent":                 false,
+			"withCommunity":                          true,
+			"withQuickPromoteEligibilityTweetFields": true,
+			"withBirdwatchNotes":                     true,
+			"withVoice":                              true,
+		}, cursor)
+		page, err := r.fetchQueryPage(scope, "TweetDetail", referer, vars)
+		if err != nil {
+			return false, err
+		}
+		now := r.Now()
+		var replyPosts []Post
+		for _, entry := range page.Entries {
+			for _, p := range entry.Primary {
+				if p.PostID == "" || p.PostID == post.PostID || seenPosts[p.PostID] || r.isMine(p) {
+					continue
+				}
+				if p.InReplyToPostID == post.PostID || p.ConversationID == post.PostID {
+					seenPosts[p.PostID] = true
+					replyPosts = append(replyPosts, p)
+				}
+			}
+		}
+		totalSeen += int64(len(replyPosts))
+		r.Logger.Infof("X engagements: replies for post %s: %d replies (total=%d, more=%t)",
+			post.PostID, len(replyPosts), totalSeen, !IsEndCursor(page.BottomCursor))
+		if len(replyPosts) > 0 {
+			if err := r.uploadPostEngagements(post.PostID, "reply", "tweet_detail", nil, replyPosts, now); err != nil {
+				return false, err
+			}
+			if r.summary.Deferred {
+				return false, nil
+			}
+		}
+		if len(replyPosts) == 0 || IsEndCursor(page.BottomCursor) || page.BottomCursor == cursor {
+			completed = true
+			break
+		}
+		cursor = page.BottomCursor
+	}
+	if completed && r.State != nil {
+		syncedCount := totalSeen
+		if post.ReplyCount > syncedCount {
+			syncedCount = post.ReplyCount
+		}
+		if err := r.State.RecordPostEngagementSync(post.PostID, "reply", syncedCount, r.Now()); err != nil {
+			return false, err
+		}
+	}
+	return completed, nil
+}
+
+func (r *Runner) uploadPostEngagements(postID, engagementType, sourceMethod string, users []User, posts []Post, now time.Time) error {
+	if !r.guarded && r.BeforeUploadCheck != nil {
+		if reason := r.BeforeUploadCheck(); reason != "" {
+			r.Logger.Warningf("Skipping X upload: %s", reason)
+			r.summary.Deferred = true
+			return nil
+		}
+	}
+	r.guarded = true
+
+	type seenEntry struct {
+		stream string
+		key    string
+		at     time.Time
+	}
+	var newlySeen []seenEntry
+	records := make([]map[string]any, 0, len(users)+len(posts)*2)
+	engStream := "engagement:" + engagementType
+	engagementsCount := 0
+
+	for _, u := range users {
+		engKey := postID + ":" + u.UserID
+		firstSeen := now
+		if r.State != nil {
+			at, ok, err := r.State.Discovered(engStream, engKey)
+			if err != nil {
+				return err
+			}
+			if ok {
+				firstSeen = at
+			} else {
+				newlySeen = append(newlySeen, seenEntry{engStream, engKey, firstSeen})
+			}
+		}
+		eng := PostEngagement{
+			PostID:          postID,
+			ActorUserID:     u.UserID,
+			ActorScreenName: u.ScreenName,
+			ActorName:       u.Name,
+			EngagementType:  engagementType,
+			OccurredAt:      firstSeen,
+			FirstSeenAt:     firstSeen,
+			LastSeenAt:      now,
+			SourceMethod:    sourceMethod,
+			Raw:             u.Raw,
+		}
+		records = append(records, Envelope(r.Account, now, "post_engagement", PostEngagementPayload(eng)))
+		engagementsCount++
+	}
+
+	for _, p := range posts {
+		records = append(records, Envelope(r.Account, now, "post", PostPayload(p, r.UserID, r.Account)))
+		if p.AuthorUserID == "" {
+			continue
+		}
+		engKey := postID + ":" + p.AuthorUserID
+		firstSeen := now
+		if !p.CreatedAt.IsZero() && p.CreatedAt.Before(firstSeen) {
+			firstSeen = p.CreatedAt
+		}
+		if r.State != nil {
+			at, ok, err := r.State.Discovered(engStream, engKey)
+			if err != nil {
+				return err
+			}
+			if ok {
+				firstSeen = at
+			} else {
+				newlySeen = append(newlySeen, seenEntry{engStream, engKey, firstSeen})
+			}
+		}
+		occurred := p.CreatedAt
+		if occurred.IsZero() {
+			occurred = firstSeen
+		}
+		eng := PostEngagement{
+			PostID:           postID,
+			ActorUserID:      p.AuthorUserID,
+			ActorScreenName:  p.AuthorScreenName,
+			ActorName:        p.AuthorName,
+			EngagementType:   engagementType,
+			EngagementPostID: p.PostID,
+			OccurredAt:       occurred,
+			FirstSeenAt:      firstSeen,
+			LastSeenAt:       now,
+			SourceMethod:     sourceMethod,
+			Raw:              p.Raw,
+		}
+		records = append(records, Envelope(r.Account, now, "post_engagement", PostEngagementPayload(eng)))
+		engagementsCount++
+	}
+
+	if len(records) == 0 {
+		return nil
+	}
+	body, err := common.GzipJSONL(records)
+	if err != nil {
+		return err
+	}
+	stored, err := r.Client.UploadXBatch(body, common.ISOFormat(now))
+	if err != nil {
+		return err
+	}
+	r.summary.Batches++
+	r.summary.Posts += len(posts)
+	r.summary.Engagements += engagementsCount
+	r.Logger.Infof("Uploaded X batch %s: engagements (%s) for post %s with %d posts, %d engagements (%d new)",
+		stored.StorageKey, engagementType, postID, len(posts), engagementsCount, len(newlySeen))
+	if r.State != nil {
+		for _, row := range newlySeen {
+			if err := r.State.MarkDiscovered(row.stream, row.key, row.at); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

@@ -44,6 +44,9 @@ var fallbackOperations = map[string]Operation{
 	"Bookmarks":             {QueryID: "fjf5b5Lu82lYMSBRhppK2g", Features: timelineFeatures, FieldToggles: timelineFieldToggles},
 	"NotificationsTimeline": {QueryID: "XANkUc-HLIcCl8q85rGC2A", Features: timelineFeatures, FieldToggles: timelineFieldToggles},
 	"Followers":             {QueryID: "Xe3y9_ndZ9-RtWz8zd_wpg", Features: timelineFeatures, FieldToggles: userFieldToggles},
+	"Retweeters":            {QueryID: "X-XEqG5qHQSAwmvy00xfyQ", Features: timelineFeatures, FieldToggles: userFieldToggles},
+	"SearchTimeline":        {QueryID: "AIdc203rPpK_k_2KWSdm7g", Features: timelineFeatures, FieldToggles: timelineFieldToggles},
+	"TweetDetail":           {QueryID: "nBS-WpgA6ZG0CyNHD517JQ", Features: timelineFeatures, FieldToggles: timelineFieldToggles},
 }
 
 // AuthError means x.com refused the session: the browser is signed out, or
@@ -150,7 +153,10 @@ func wantedBundle(scriptURL string) bool {
 		strings.HasPrefix(name, "bundle.Notifications.") ||
 		strings.HasPrefix(name, "bundle.Network.") ||
 		strings.HasPrefix(name, "bundle.UserLists.") ||
-		strings.HasPrefix(name, "bundle.Follows.")
+		strings.HasPrefix(name, "bundle.Follows.") ||
+		strings.HasPrefix(name, "bundle.Search.") ||
+		strings.HasPrefix(name, "bundle.TweetActivity.") ||
+		strings.HasPrefix(name, "bundle.Conversation.")
 }
 
 // Discover reads the signed-in x.com page's client bundles for the API's

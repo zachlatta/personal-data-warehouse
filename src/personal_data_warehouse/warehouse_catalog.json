@@ -4268,6 +4268,18 @@
       "comment": "X interactions. Likes, reposts, replies, quotes, mentions, and follows from NotificationsTimeline."
     },
     {
+      "id": "x_post_engagements",
+      "kind": "table",
+      "layer": "base",
+      "domain": "x",
+      "schema": "base_x",
+      "name": "post_engagements",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Per-person post engagements. One row per (post_id, actor_user_id, engagement_type) for reposts, quotes, replies, and likes."
+    },
+    {
       "id": "plaid_item_tokens",
       "kind": "table",
       "layer": "private",

@@ -121,6 +121,7 @@ from personal_data_warehouse.schema import (
     X_FOLLOWER_EVENT_COLUMNS,
     X_NOTIFICATION_COLUMNS,
     X_POST_COLUMNS,
+    X_POST_ENGAGEMENT_COLUMNS,
     X_USER_POST_COLUMNS,
     ANDROID_NOTIFICATION_EVENT_COLUMNS,
     ANDROID_MESSAGE_COLUMNS,
@@ -537,8 +538,8 @@ SEARCH_SOURCE_DEFS: tuple[tuple[str, tuple[str, ...], str], ...] = (
     # and follow/unfollow events.
     (
         "x",
-        ("x_post", "x_notification", "x_follower_event"),
-        "COALESCE(t.metadata->>'post_kind', t.metadata->>'interaction_type', t.metadata->>'event_type', t.kind)",
+        ("x_post", "x_notification", "x_follower_event", "x_post_engagement"),
+        "COALESCE(t.metadata->>'post_kind', t.metadata->>'engagement_type', t.metadata->>'interaction_type', t.metadata->>'event_type', t.kind)",
     ),
     # Texts on the Android phone since the switch; the subsource is the
     # protocol (sms, mms, rcs).
@@ -1407,12 +1408,15 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
         BROWSER_HISTORY_VISIT_COLUMNS,
         ("account", "device", "browser", "profile", "visit_id"),
     ),
-    # X: posts, relations, followers, follower transitions, and notifications.
+    # X: posts, relations, followers, follower transitions, notifications, and per-person post engagements.
     "x_posts": TableSpec(X_POST_COLUMNS, ("account", "post_id")),
     "x_user_posts": TableSpec(X_USER_POST_COLUMNS, ("account", "post_id", "relation")),
     "x_followers": TableSpec(X_FOLLOWER_COLUMNS, ("account", "follower_user_id")),
     "x_follower_events": TableSpec(X_FOLLOWER_EVENT_COLUMNS, ("account", "event_id")),
     "x_notifications": TableSpec(X_NOTIFICATION_COLUMNS, ("account", "notification_id")),
+    "x_post_engagements": TableSpec(
+        X_POST_ENGAGEMENT_COLUMNS, ("account", "post_id", "actor_user_id", "engagement_type")
+    ),
     # Android messages: one row per SMS/MMS/RCS message since the switch.
     "android_messages": TableSpec(
         ANDROID_MESSAGE_COLUMNS,
@@ -2354,6 +2358,21 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "x_notifications_occurred_idx",
         "x_notifications",
         "CREATE INDEX IF NOT EXISTS x_notifications_occurred_idx ON @x_notifications (occurred_at DESC)",
+    ),
+    IndexSpec(
+        "x_post_engagements_synced_idx",
+        "x_post_engagements",
+        "CREATE INDEX IF NOT EXISTS x_post_engagements_synced_idx ON @x_post_engagements (synced_at)",
+    ),
+    IndexSpec(
+        "x_post_engagements_post_kind_idx",
+        "x_post_engagements",
+        "CREATE INDEX IF NOT EXISTS x_post_engagements_post_kind_idx ON @x_post_engagements (account, post_id, engagement_type, occurred_at DESC)",
+    ),
+    IndexSpec(
+        "x_post_engagements_kind_occurred_idx",
+        "x_post_engagements",
+        "CREATE INDEX IF NOT EXISTS x_post_engagements_kind_occurred_idx ON @x_post_engagements (account, engagement_type, occurred_at DESC)",
     ),
     # Android messages. synced_at leads for the freshness probe and the
     # timeline adapter's incremental pass; message_at serves its backfill and
@@ -3453,6 +3472,7 @@ JSONB_COLUMNS_BY_TABLE = {
     "x_followers": {"raw_json"},
     "x_follower_events": {"raw_json"},
     "x_notifications": {"raw_json", "actors_json", "target_post_ids_json"},
+    "x_post_engagements": {"raw_json"},
     "android_notification_events": {"raw_json", "text_lines", "messages", "people", "actions"},
     "android_messages": {"raw_json", "participants", "parts"},
     "android_message_attachments": {"raw_json"},
@@ -4390,6 +4410,7 @@ _X_TABLES = (
     "x_followers",
     "x_follower_events",
     "x_notifications",
+    "x_post_engagements",
 )
 
 _ANDROID_NOTIFICATIONS_TABLES = ("android_notification_events",)
@@ -12865,6 +12886,10 @@ class PostgresWarehouse:
     def insert_x_notifications(self, rows: Sequence[Mapping[str, Any]]) -> None:
         """Upsert notifications by (account, notification_id)."""
         self._insert_full_rows("x_notifications", X_NOTIFICATION_COLUMNS, rows)
+
+    def insert_x_post_engagements(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        """Upsert per-person post engagements by (account, post_id, actor_user_id, engagement_type)."""
+        self._insert_full_rows("x_post_engagements", X_POST_ENGAGEMENT_COLUMNS, rows)
 
     def _insert_full_rows(
         self, table: str, columns: Sequence[str], rows: Sequence[Mapping[str, Any]]
@@ -22641,6 +22666,11 @@ def _is_jsonb_column(table: str | None, column: str) -> bool:
 # the incoming row's value is empty (see _upsert_assignment). In-batch dedupe
 # applies the same merge so collapsing rows cannot drop these values.
 PRESERVE_NON_EMPTY_COLUMNS_BY_TABLE: dict[str, tuple[str, ...]] = {
+    "x_post_engagements": (
+        "actor_screen_name",
+        "actor_name",
+        "engagement_post_id",
+    ),
     # A message re-sent while its file is still pending must not erase a
     # pointer an earlier batch recorded.
     "android_message_attachments": (
@@ -22723,12 +22753,14 @@ NOOP_UPSERT_GUARD_EXCLUDED_COLUMNS_BY_TABLE: dict[str, tuple[str, ...]] = {
 # the version column advances only when another mutable column differs.
 OBSERVATION_ONLY_UPSERT_COLUMNS_BY_TABLE: dict[str, tuple[str, ...]] = {
     "slack_conversations": ("synced_at",),
+    "x_post_engagements": ("last_seen_at", "exported_at", "synced_at"),
 }
 
 # Columns that keep the earliest value ever written: a resent Android location
 # sample keeps the server receipt time of its first successful upload.
 FIRST_OBSERVED_UPSERT_COLUMNS_BY_TABLE: dict[str, tuple[str, ...]] = {
     "android_location_samples": ("received_at",),
+    "x_post_engagements": ("first_seen_at", "occurred_at"),
 }
 
 

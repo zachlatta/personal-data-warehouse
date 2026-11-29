@@ -78,6 +78,7 @@ def x_drive_ingest(context) -> MaterializeResult:
             "followers_written": MetadataValue.int(summary.followers_written if summary else 0),
             "follower_events_written": MetadataValue.int(summary.follower_events_written if summary else 0),
             "notifications_written": MetadataValue.int(summary.notifications_written if summary else 0),
+            "post_engagements_written": MetadataValue.int(summary.post_engagements_written if summary else 0),
             "files_promoted": MetadataValue.int(summary.files_promoted if summary else 0),
         }
     )

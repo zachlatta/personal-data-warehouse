@@ -18,6 +18,7 @@ from personal_data_warehouse.x_drive_ingest import (
     record_to_follower_event_row,
     record_to_follower_row,
     record_to_notification_row,
+    record_to_post_engagement_row,
     record_to_post_row,
     record_to_relation_row,
 )
@@ -448,3 +449,132 @@ def test_followers_events_and_notifications_round_trip_through_warehouse(warehou
             "target_post_ids_json": ["1900000000000000001"],
         }
     ]
+
+
+def post_engagement_envelope(
+    *,
+    post_id: str = "1900000000000000001",
+    actor_user_id: str = "901",
+    actor_screen_name: str = "synth_rt1",
+    actor_name: str = "Synth RT1",
+    engagement_type: str = "repost",
+    engagement_post_id: str = "",
+    occurred_at: str = "2026-11-28T12:00:00+00:00",
+    first_seen_at: str = "2026-11-28T12:00:00+00:00",
+    last_seen_at: str = "2026-11-28T12:00:00+00:00",
+    source_method: str = "retweeters",
+    exported_at: str = "2026-11-28T12:00:00+00:00",
+):
+    return {
+        "schema_version": 1,
+        "source": "x",
+        "account": "zachlatta",
+        "exported_at": exported_at,
+        "record_type": "post_engagement",
+        "record": {
+            "post_id": post_id,
+            "actor_user_id": actor_user_id,
+            "actor_screen_name": actor_screen_name,
+            "actor_name": actor_name,
+            "engagement_type": engagement_type,
+            "engagement_post_id": engagement_post_id,
+            "occurred_at": occurred_at,
+            "first_seen_at": first_seen_at,
+            "last_seen_at": last_seen_at,
+            "source_method": source_method,
+            "raw": {"rest_id": actor_user_id},
+        },
+    }
+
+
+def test_post_engagement_validates_enum() -> None:
+    row = record_to_post_engagement_row(post_engagement_envelope())
+    assert (row["post_id"], row["actor_user_id"], row["engagement_type"]) == (
+        "1900000000000000001",
+        "901",
+        "repost",
+    )
+    with pytest.raises(ValueError, match="engagement_type"):
+        record_to_post_engagement_row(post_engagement_envelope(engagement_type="bookmark"))
+
+
+def test_grouped_notification_expands_every_actor_and_dedupes_across_syncs(warehouse) -> None:
+    grouped_repost = {
+        "schema_version": 1,
+        "source": "x",
+        "account": "zachlatta",
+        "exported_at": "2026-11-28T12:00:00+00:00",
+        "record_type": "notification",
+        "record": {
+            "notification_id": "notif-grp-rt",
+            "interaction_type": "repost",
+            "notification_icon": "retweet_icon",
+            "message": "Synth One and 2 others reposted your post",
+            "primary_actor_user_id": "901",
+            "primary_actor_screen_name": "synth_rt1",
+            "primary_actor_name": "Synth RT1",
+            "actor_count": 3,
+            "actors": [
+                {"user_id": "901", "screen_name": "synth_rt1", "name": "Synth RT1"},
+                {"user_id": "902", "screen_name": "synth_rt2", "name": "Synth RT2"},
+                {"user_id": "903", "screen_name": "synth_rt3", "name": "Synth RT3"},
+            ],
+            "target_post_id": "1900000000000000001",
+            "target_post_ids": ["1900000000000000001"],
+            "is_tweet_entry": False,
+            "occurred_at": "2026-11-28T11:30:00+00:00",
+            "sort_index": 100,
+            "raw": {"id": "notif-grp-rt"},
+        },
+    }
+    # Batch 1: grouped notification with 3 reposters -> all 3 land individually.
+    s1 = XDriveIngestRunner(
+        warehouse=warehouse,
+        batch_source=lambda: [{"records": [grouped_repost]}],
+        logger=FakeLogger(),
+    ).sync()
+    assert (s1.notifications_written, s1.post_engagements_written) == (1, 3)
+
+    # Batch 2: later Retweeters sync re-sees 901 (with later timestamp and empty name)
+    # plus adds a 4th reposter 904 who was dropped from the grouped notification.
+    s2 = XDriveIngestRunner(
+        warehouse=warehouse,
+        batch_source=lambda: [
+            {
+                "records": [
+                    post_engagement_envelope(
+                        actor_user_id="901",
+                        actor_screen_name="synth_rt1",
+                        actor_name="",
+                        occurred_at="2026-11-28T13:00:00+00:00",
+                        first_seen_at="2026-11-28T13:00:00+00:00",
+                        last_seen_at="2026-11-28T13:00:00+00:00",
+                        exported_at="2026-11-28T13:00:00+00:00",
+                    ),
+                    post_engagement_envelope(
+                        actor_user_id="904",
+                        actor_screen_name="synth_rt4",
+                        actor_name="Synth RT4",
+                        occurred_at="2026-11-28T13:00:00+00:00",
+                        first_seen_at="2026-11-28T13:00:00+00:00",
+                        last_seen_at="2026-11-28T13:00:00+00:00",
+                        exported_at="2026-11-28T13:00:00+00:00",
+                    ),
+                ]
+            }
+        ],
+        logger=FakeLogger(),
+    ).sync()
+    assert s2.post_engagements_written == 2
+
+    rows = warehouse._query_dicts(
+        "SELECT actor_user_id, actor_screen_name, actor_name, engagement_type, occurred_at, first_seen_at, last_seen_at "
+        "FROM @x_post_engagements ORDER BY actor_user_id"
+    )
+    assert [r["actor_user_id"] for r in rows] == ["901", "902", "903", "904"]
+    # 901 was deduped: kept earliest occurred_at/first_seen_at (11:30), preserved non-empty name, advanced last_seen_at (13:00).
+    assert rows[0]["actor_name"] == "Synth RT1"
+    assert rows[0]["occurred_at"] == datetime(2026, 11, 28, 11, 30, tzinfo=UTC)
+    assert rows[0]["first_seen_at"] == datetime(2026, 11, 28, 11, 30, tzinfo=UTC)
+    assert rows[0]["last_seen_at"] == datetime(2026, 11, 28, 13, 0, tzinfo=UTC)
+    assert rows[3]["occurred_at"] == datetime(2026, 11, 28, 13, 0, tzinfo=UTC)

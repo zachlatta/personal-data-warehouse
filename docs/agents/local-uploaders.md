@@ -513,14 +513,19 @@ Mac: every request comes from the network and the session X already sees Zach us
 what was read goes to the warehouse. Over SSH the login keychain is locked (`security` exits
 36), so test it under launchd (`launchctl kickstart`), not from an SSH shell.
 
-**What a run reads.** Six streams, each a read-only GraphQL query: `posts`
+**What a run reads.** Seven streams, each a read-only GraphQL query: `posts`
 (`UserTweetsAndReplies`: his posts, replies and reposts, plus the posts he replied to as
 context), `likes` (`Likes`), `bookmarks` (`Bookmarks`), `mentions`
 (`NotificationsTimeline` with `timeline_type: Mentions`), `notifications`
 (`NotificationsTimeline` with `timeline_type: All`: likes, reposts, replies, quotes, mentions,
 and follows on his account, landing in `base_x.notifications` plus embedded tweets in
-`base_x.posts`), and `followers` (`Followers`: paged sweep of who follows his account, landing
-in `base_x.followers` and `base_x.follower_events`). `UserTweetsAndReplies` requires
+`base_x.posts` and expanding every grouped actor into `base_x.post_engagements`), `followers`
+(`Followers`: paged sweep of who follows his account, landing in `base_x.followers` and
+`base_x.follower_events`), and `engagements` (`Retweeters`, `SearchTimeline` for
+`quoted_tweet_id:<id>`, and `TweetDetail` for replies on his authored posts whose counts grew,
+were flagged by a notification, or are due for a refresh, landing one row per
+`(account, post_id, actor_user_id, engagement_type)` in `base_x.post_engagements` so grouped
+notifications never drop anyone). `UserTweetsAndReplies` requires
 the web client's per-request `x-client-transaction-id` header (otherwise x.com answers
 404): `Discover` parses `x.com/home`'s `twitter-site-verification` meta tag,
 `loading-x-anim-0..3` SVG animation paths, and `ondemand.s.*.js` bundle to generate it
@@ -616,10 +621,13 @@ Initial baseline followers carry `is_initial_snapshot = 1` so day-1 backfill sta
 `base_x` without flooding `timeline.events`.
 
 SQL starting points: `base_x.posts` joined to `base_x.user_posts` on `(account, post_id)`,
-`base_x.notifications` (interactions: likes, reposts, replies, quotes, mentions, follows),
+`base_x.post_engagements` (one row per `(post_id, actor_user_id, engagement_type)` for who
+reposted, quoted, replied to, or liked each post — e.g.
+`SELECT occurred_at, actor_screen_name, actor_name, post_id FROM base_x.post_engagements WHERE engagement_type = 'repost' ORDER BY occurred_at DESC`),
+`base_x.notifications` (raw NotificationsTimeline items),
 `base_x.followers` (`is_following = 1` current, `0` unfollowed with `unfollowed_at`), and
 `base_x.follower_events` (`followed`/`unfollowed` transitions);
-timeline `source = 'x'` (kinds `post`, `notification`, `follower_event`);
+timeline `source = 'x'` (kinds `post`, `post_engagement`, `notification`, `follower_event`);
 search scope `sources => ARRAY['x']`.
 
 ## Local Screen Timelapse Upload Scheduler

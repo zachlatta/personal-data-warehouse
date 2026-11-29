@@ -103,6 +103,22 @@ type Notification struct {
 	Raw              map[string]any
 }
 
+// PostEngagement is one person's engagement (repost, quote, reply, or like)
+// on one of Zach's posts, normalized for base_x.post_engagements.
+type PostEngagement struct {
+	PostID           string
+	ActorUserID      string
+	ActorScreenName  string
+	ActorName        string
+	EngagementType   string // "repost", "quote", "reply", "like"
+	EngagementPostID string // quote or reply tweet ID, empty for repost/like
+	OccurredAt       time.Time
+	FirstSeenAt      time.Time
+	LastSeenAt       time.Time
+	SourceMethod     string // "retweeters", "quote_search", "tweet_detail", "notification"
+	Raw              map[string]any
+}
+
 // Entry is one timeline entry: the posts it shows as itself (Primary: an
 // item's tweet, or each tweet of a conversation module), every post that
 // rides along (Context: what a primary post quotes or reposts, or tweets

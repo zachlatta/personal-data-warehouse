@@ -43,6 +43,9 @@ FOLLOWER_EVENT_TYPES = frozenset({"followed", "unfollowed"})
 #: Normalized interaction kinds in base_x.notifications.
 INTERACTION_TYPES = frozenset({"like", "repost", "reply", "quote", "mention", "follow", "other"})
 
+#: Per-person post engagement kinds in base_x.post_engagements.
+POST_ENGAGEMENT_TYPES = frozenset({"repost", "quote", "reply", "like"})
+
 
 @dataclass(frozen=True)
 class XDriveIngestSummary:
@@ -53,6 +56,7 @@ class XDriveIngestSummary:
     followers_written: int = 0
     follower_events_written: int = 0
     notifications_written: int = 0
+    post_engagements_written: int = 0
 
 
 class XDriveIngestRunner:
@@ -75,6 +79,7 @@ class XDriveIngestRunner:
         self._warehouse.ensure_x_tables()
         batches = posts_written = relations_written = promoted = 0
         followers_written = follower_events_written = notifications_written = 0
+        post_engagements_written = 0
         source = iter(self._batch_source())
         if self._max_batches:
             # islice stops BEFORE pulling the next batch, so the cap never
@@ -87,6 +92,7 @@ class XDriveIngestRunner:
             followers: dict[tuple[str, str], dict[str, Any]] = {}
             follower_events: dict[tuple[str, str], dict[str, Any]] = {}
             notifications: dict[tuple[str, str], dict[str, Any]] = {}
+            post_engagements: dict[tuple[str, str, str, str], dict[str, Any]] = {}
             for envelope in batch_records(batch):
                 record_type = str(envelope.get("record_type", ""))
                 if record_type == "post":
@@ -104,7 +110,24 @@ class XDriveIngestRunner:
                 elif record_type == "notification":
                     row = record_to_notification_row(envelope)
                     notifications[(row["account"], row["notification_id"])] = row
-            # Posts first: relations and notifications may name posts the same batch carries.
+                    for eng in notification_row_to_post_engagements(row):
+                        key = (
+                            eng["account"],
+                            eng["post_id"],
+                            eng["actor_user_id"],
+                            eng["engagement_type"],
+                        )
+                        _merge_post_engagement(post_engagements, key, eng)
+                elif record_type == "post_engagement":
+                    row = record_to_post_engagement_row(envelope)
+                    key = (
+                        row["account"],
+                        row["post_id"],
+                        row["actor_user_id"],
+                        row["engagement_type"],
+                    )
+                    _merge_post_engagement(post_engagements, key, row)
+            # Posts first: relations, notifications, and engagements may name posts the same batch carries.
             self._warehouse.insert_x_posts(list(posts.values()))
             self._warehouse.insert_x_user_posts(list(relations.values()))
             if followers:
@@ -113,11 +136,14 @@ class XDriveIngestRunner:
                 self._warehouse.insert_x_follower_events(list(follower_events.values()))
             if notifications:
                 self._warehouse.insert_x_notifications(list(notifications.values()))
+            if post_engagements:
+                self._warehouse.insert_x_post_engagements(list(post_engagements.values()))
             posts_written += len(posts)
             relations_written += len(relations)
             followers_written += len(followers)
             follower_events_written += len(follower_events)
             notifications_written += len(notifications)
+            post_engagements_written += len(post_engagements)
             if self._object_store is not None:
                 ref = nested_mapping(batch, "batch_file")
                 target_key = library_storage_key(str(ref.get("storage_key", "")))
@@ -125,13 +151,14 @@ class XDriveIngestRunner:
                     self._object_store.move_object(ref, new_object_key=target_key)
                     promoted += 1
         self._logger.info(
-            "Ingested %s X batches: %s posts, %s relations, %s followers, %s follower events, %s notifications",
+            "Ingested %s X batches: %s posts, %s relations, %s followers, %s follower events, %s notifications, %s post engagements",
             batches,
             posts_written,
             relations_written,
             followers_written,
             follower_events_written,
             notifications_written,
+            post_engagements_written,
         )
         return XDriveIngestSummary(
             batches_seen=batches,
@@ -141,6 +168,7 @@ class XDriveIngestRunner:
             followers_written=followers_written,
             follower_events_written=follower_events_written,
             notifications_written=notifications_written,
+            post_engagements_written=post_engagements_written,
         )
 
 
@@ -357,6 +385,141 @@ def record_to_notification_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
         "raw_json": dict(raw) if isinstance(raw, Mapping) else {},
         **_versioning(envelope),
     }
+
+
+def record_to_post_engagement_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
+    record = nested_mapping(envelope, "record")
+    post_id = str(record.get("post_id", "")).strip()
+    actor_user_id = str(record.get("actor_user_id", "")).strip()
+    engagement_type = str(record.get("engagement_type", "")).strip()
+    if not post_id:
+        raise ValueError("X post_engagement record has no post_id")
+    if not actor_user_id:
+        raise ValueError("X post_engagement record has no actor_user_id")
+    if engagement_type not in POST_ENGAGEMENT_TYPES:
+        raise ValueError(
+            f"unknown X engagement_type {engagement_type!r}; expected one of {sorted(POST_ENGAGEMENT_TYPES)}"
+        )
+    versioning = _versioning(envelope)
+    exported_at = versioning["exported_at"]
+    occurred_at = _non_epoch_datetime(record.get("occurred_at"), fallback=exported_at)
+    first_seen_at = _non_epoch_datetime(record.get("first_seen_at"), fallback=occurred_at)
+    last_seen_at = _non_epoch_datetime(record.get("last_seen_at"), fallback=exported_at)
+    raw = record.get("raw")
+    return {
+        "account": _account(envelope),
+        "post_id": post_id,
+        "actor_user_id": actor_user_id,
+        "engagement_type": engagement_type,
+        "actor_screen_name": str(record.get("actor_screen_name", "") or ""),
+        "actor_name": str(record.get("actor_name", "") or ""),
+        "engagement_post_id": str(record.get("engagement_post_id", "") or ""),
+        "occurred_at": occurred_at,
+        "first_seen_at": first_seen_at,
+        "last_seen_at": last_seen_at,
+        "source_method": str(record.get("source_method", "") or ""),
+        "raw_json": dict(raw) if isinstance(raw, Mapping) else {},
+        **versioning,
+    }
+
+
+def notification_row_to_post_engagements(notification_row: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Expand every actor in a notification (grouped or ungrouped) into per-person engagement rows."""
+    interaction_type = str(notification_row.get("interaction_type", "")).strip()
+    if interaction_type not in POST_ENGAGEMENT_TYPES:
+        return []
+    target_ids: list[str] = []
+    raw_targets = notification_row.get("target_post_ids_json")
+    if isinstance(raw_targets, list):
+        target_ids = [str(pid).strip() for pid in raw_targets if str(pid).strip()]
+    if not target_ids:
+        single_target = str(notification_row.get("target_post_id", "") or "").strip()
+        if single_target:
+            target_ids = [single_target]
+    if not target_ids:
+        return []
+    actors_raw = notification_row.get("actors_json")
+    actors = [a for a in actors_raw if isinstance(a, Mapping)] if isinstance(actors_raw, list) else []
+    if not actors and str(notification_row.get("primary_actor_user_id", "") or "").strip():
+        actors = [
+            {
+                "user_id": notification_row.get("primary_actor_user_id", ""),
+                "screen_name": notification_row.get("primary_actor_screen_name", ""),
+                "name": notification_row.get("primary_actor_name", ""),
+            }
+        ]
+    engagement_post_id = ""
+    if notification_row.get("is_tweet_entry"):
+        nid = str(notification_row.get("notification_id", "") or "")
+        if nid.startswith("tweet-"):
+            engagement_post_id = nid.removeprefix("tweet-")
+    exported_at = notification_row["exported_at"]
+    occurred_at = notification_row.get("occurred_at") or exported_at
+    if hasattr(occurred_at, "year") and occurred_at.year <= 1970:
+        occurred_at = exported_at
+    out: list[dict[str, Any]] = []
+    for target_post_id in target_ids:
+        for actor in actors:
+            actor_user_id = str(actor.get("user_id", "") or "").strip()
+            if not actor_user_id:
+                continue
+            out.append(
+                {
+                    "account": notification_row["account"],
+                    "post_id": target_post_id,
+                    "actor_user_id": actor_user_id,
+                    "engagement_type": interaction_type,
+                    "actor_screen_name": str(actor.get("screen_name", "") or ""),
+                    "actor_name": str(actor.get("name", "") or ""),
+                    "engagement_post_id": engagement_post_id,
+                    "occurred_at": occurred_at,
+                    "first_seen_at": occurred_at,
+                    "last_seen_at": exported_at,
+                    "source_method": "notification",
+                    "raw_json": dict(notification_row.get("raw_json") or {}),
+                    "exported_at": exported_at,
+                    "synced_at": notification_row["synced_at"],
+                    "sync_version": notification_row["sync_version"],
+                }
+            )
+    return out
+
+
+def _non_epoch_datetime(value: object, *, fallback: Any) -> Any:
+    if value is None or str(value).strip() == "":
+        return fallback
+    parsed = parse_datetime(value)
+    if parsed.year <= 1970:
+        return fallback
+    return parsed
+
+
+def _merge_post_engagement(
+    store: dict[tuple[str, str, str, str], dict[str, Any]],
+    key: tuple[str, str, str, str],
+    incoming: dict[str, Any],
+) -> None:
+    existing = store.get(key)
+    if existing is None:
+        store[key] = incoming
+        return
+    merged = dict(existing)
+    if incoming["first_seen_at"] < merged["first_seen_at"]:
+        merged["first_seen_at"] = incoming["first_seen_at"]
+    if incoming["occurred_at"] < merged["occurred_at"]:
+        merged["occurred_at"] = incoming["occurred_at"]
+    if incoming["last_seen_at"] > merged["last_seen_at"]:
+        merged["last_seen_at"] = incoming["last_seen_at"]
+    for field in ("actor_screen_name", "actor_name", "engagement_post_id", "source_method"):
+        if incoming[field]:
+            merged[field] = incoming[field]
+    if incoming["raw_json"]:
+        merged["raw_json"] = incoming["raw_json"]
+    if incoming["sync_version"] >= merged["sync_version"]:
+        merged["exported_at"] = incoming["exported_at"]
+        merged["synced_at"] = incoming["synced_at"]
+        merged["sync_version"] = incoming["sync_version"]
+    store[key] = merged
 
 
 def _exact_int(value: object) -> int:

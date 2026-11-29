@@ -3865,6 +3865,29 @@ X_NOTIFICATION_COLUMNS = (
     "sync_version",
 )
 
+#: Per-person engagements on Zach's X posts: one row per
+#: (account, post_id, actor_user_id, engagement_type). Captures every reposter,
+#: quoter, replier, and liker individually — expanding grouped notifications and
+#: reading Retweeters / quote search / TweetDetail directly so grouped
+#: notifications never drop anyone.
+X_POST_ENGAGEMENT_COLUMNS = (
+    "account",
+    "post_id",
+    "actor_user_id",
+    "engagement_type",
+    "actor_screen_name",
+    "actor_name",
+    "engagement_post_id",
+    "occurred_at",
+    "first_seen_at",
+    "last_seen_at",
+    "source_method",
+    "raw_json",
+    "exported_at",
+    "synced_at",
+    "sync_version",
+)
+
 
 # --- Android notifications -------------------------------------------------
 #

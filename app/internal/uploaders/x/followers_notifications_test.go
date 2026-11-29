@@ -722,3 +722,237 @@ func TestFollowersSweepTightenedThresholdsRejectPartialSweep(t *testing.T) {
 		t.Fatalf("expected <85%% of ExpectedFollowers to abort without completing baseline, got %+v err=%v", sw2, err)
 	}
 }
+
+func TestGroupedNotificationExpandsEveryActorIntoPostEngagements(t *testing.T) {
+	// A grouped repost notification with 4 actors and an ungrouped quote
+	// notification must emit individual post_engagement records for EVERY
+	// person, and mark the target post for engagement expansion.
+	t0 := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	grouped := map[string]any{
+		"entryId":   "notification-grp-1",
+		"sortIndex": "9001",
+		"content": map[string]any{
+			"entryType": "TimelineTimelineItem",
+			"itemContent": map[string]any{
+				"itemType":          "TimelineNotification",
+				"id":                "notif-grp-repost",
+				"notification_icon": "retweet_icon",
+				"timestamp_ms":      "2026-11-28T11:55:00.000Z",
+				"rich_message":      map[string]any{"text": "Synth One and 3 others reposted your post"},
+				"template": map[string]any{
+					"aggregate_user_actions_v1": map[string]any{
+						"from_users": []any{
+							map[string]any{"user_results": map[string]any{"result": followerUserResult("301", "synth_r1", "Synth One")}},
+							map[string]any{"user_results": map[string]any{"result": followerUserResult("302", "synth_r2", "Synth Two")}},
+							map[string]any{"user_results": map[string]any{"result": followerUserResult("303", "synth_r3", "Synth Three")}},
+							map[string]any{"user_results": map[string]any{"result": followerUserResult("304", "synth_r4", "Synth Four")}},
+						},
+						"target_objects": []any{
+							map[string]any{"tweet_results": map[string]any{"result": tweet("5001", myID, myHandle, "My post", nil)}},
+						},
+					},
+				},
+			},
+		},
+	}
+	ungroupedQuote := map[string]any{
+		"entryId":   "tweet-5002",
+		"sortIndex": "9000",
+		"content": map[string]any{
+			"entryType": "TimelineTimelineItem",
+			"itemContent": map[string]any{
+				"itemType": "TimelineTweet",
+				"tweet_results": map[string]any{
+					"result": tweet("5002", "305", "synth_q1", "Great point!", map[string]any{
+						"legacy.is_quote_status":      true,
+						"legacy.quoted_status_id_str": "5001",
+					}),
+				},
+			},
+		},
+	}
+	state, err := x.OpenState(filepath.Join(t.TempDir(), "state.sqlite"), myHandle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	api := &fakeAPI{
+		remaining: -1,
+		pages: map[string]map[string]any{
+			"NotificationsTimeline|": roundTrip(t, map[string]any{
+				"viewer_v2": map[string]any{
+					"user_results": map[string]any{
+						"result": map[string]any{
+							"notification_timeline": map[string]any{
+								"timeline": map[string]any{
+									"instructions": []any{
+										map[string]any{"type": "TimelineAddEntries", "entries": []any{grouped, ungroupedQuote}},
+									},
+								},
+							},
+						},
+					},
+				},
+			}),
+		},
+	}
+	uploader := &recordingUploader{}
+	stream, _ := x.StreamByName("notifications")
+	sum, err := (&x.Runner{
+		Account: myHandle, UserID: myID, API: api, Client: uploader, State: state,
+		Streams: []x.Stream{stream}, Pages: 1, BackfillPages: 0,
+		Logger: common.NewWriterLogger(io.Discard), Now: func() time.Time { return t0 },
+	}).Sync()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Notifications != 2 || sum.Engagements != 5 {
+		t.Fatalf("expected 2 notifications and 5 expanded engagements (4 repost + 1 quote), got %+v", sum)
+	}
+	seenActors := map[string]string{}
+	for _, batch := range uploader.batches {
+		for _, env := range batch {
+			if env["record_type"] == "post_engagement" {
+				rec := env["record"].(map[string]any)
+				if rec["post_id"] != "5001" {
+					t.Fatalf("unexpected post_id %v", rec["post_id"])
+				}
+				seenActors[rec["actor_user_id"].(string)] = rec["engagement_type"].(string)
+			}
+		}
+	}
+	for _, uid := range []string{"301", "302", "303", "304"} {
+		if seenActors[uid] != "repost" {
+			t.Fatalf("missing expanded reposter %s in %v", uid, seenActors)
+		}
+	}
+	if seenActors["305"] != "quote" {
+		t.Fatalf("missing expanded quoter 305 in %v", seenActors)
+	}
+	// Target post 5001 must be queued for engagement refresh.
+	pending, err := state.PostsNeedingEngagementSync(10, t0, 6*time.Hour)
+	if err != nil || len(pending) != 1 || pending[0].PostID != "5001" || !pending[0].NeedsRefresh {
+		t.Fatalf("expected post 5001 flagged for engagement refresh, got %+v err=%v", pending, err)
+	}
+}
+
+func TestEngagementsStreamPaginatesRetweetersQuotesRepliesAndPicksUpNewReposters(t *testing.T) {
+	t0 := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	t1 := t0.Add(30 * time.Minute)
+	state, err := x.OpenState(filepath.Join(t.TempDir(), "state.sqlite"), myHandle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+
+	// Seed an authored post with 3 reposts, 1 quote, 1 reply.
+	if err := state.UpsertAuthoredPost("6001", t0.Add(-2*time.Hour), 3, 1, 1, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	quotePost := tweet("6101", "410", "synth_quoter", "Quoting this!", map[string]any{
+		"legacy.is_quote_status":      true,
+		"legacy.quoted_status_id_str": "6001",
+	})
+	replyPost := tweet("6201", "420", "synth_replier", "@"+myHandle+" nice!", map[string]any{
+		"legacy.in_reply_to_status_id_str": "6001",
+		"legacy.conversation_id_str":       "6001",
+	})
+
+	api1 := &fakeAPI{
+		remaining: -1,
+		pages: map[string]map[string]any{
+			"Retweeters|": roundTrip(t, profileTimeline(
+				userEntry("100", followerUserResult("401", "synth_rt1", "Synth RT1")),
+				userEntry("99", followerUserResult("402", "synth_rt2", "Synth RT2")),
+				cursorEntry("Bottom", "rt-p2"),
+			)),
+			"Retweeters|rt-p2": roundTrip(t, profileTimeline(
+				userEntry("98", followerUserResult("402", "synth_rt2", "Synth RT2")), // duplicate across pages must dedupe
+				userEntry("97", followerUserResult("403", "synth_rt3", "Synth RT3")),
+				cursorEntry("Bottom", "0|end"),
+			)),
+			"SearchTimeline|": roundTrip(t, profileTimeline(
+				itemEntry("90", quotePost),
+				cursorEntry("Bottom", "0|end"),
+			)),
+			"TweetDetail|": roundTrip(t, profileTimeline(
+				itemEntry("80", tweet("6001", myID, myHandle, "My original post", nil)),
+				itemEntry("79", replyPost),
+				cursorEntry("Bottom", "0|end"),
+			)),
+		},
+	}
+	up1 := &recordingUploader{}
+	engStream, _ := x.StreamByName("engagements")
+	sum1, err := (&x.Runner{
+		Account: myHandle, UserID: myID, API: api1, Client: up1, State: state,
+		Streams: []x.Stream{engStream}, Pages: 10, BackfillPages: 0,
+		Logger: common.NewWriterLogger(io.Discard), Now: func() time.Time { return t0 },
+	}).Sync()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 3 unique reposters + 1 quote + 1 reply = 5 engagements; 2 tweets (quote + reply).
+	if sum1.Engagements != 5 || sum1.Posts != 2 {
+		t.Fatalf("run 1 summary = %+v", sum1)
+	}
+
+	// Run 2 with unchanged counts: should make 0 API calls (already synced).
+	api2 := &fakeAPI{remaining: -1}
+	up2 := &recordingUploader{}
+	sum2, err := (&x.Runner{
+		Account: myHandle, UserID: myID, API: api2, Client: up2, State: state,
+		Streams: []x.Stream{engStream}, Pages: 10, BackfillPages: 0,
+		Logger: common.NewWriterLogger(io.Discard), Now: func() time.Time { return t1 },
+	}).Sync()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum2.Pages != 0 || len(api2.calls) != 0 {
+		t.Fatalf("expected 0 calls when counts unchanged, got %+v calls=%v", sum2, api2.calls)
+	}
+
+	// Run 3: retweet_count increases from 3 -> 4; a new reposter (404) shows up!
+	// Existing reposter 401 must keep first_seen_at == t0, while 404 gets t1.
+	if err := state.UpsertAuthoredPost("6001", t0.Add(-2*time.Hour), 4, 1, 1, t1); err != nil {
+		t.Fatal(err)
+	}
+	api3 := &fakeAPI{
+		remaining: -1,
+		pages: map[string]map[string]any{
+			"Retweeters|": roundTrip(t, profileTimeline(
+				userEntry("101", followerUserResult("404", "synth_rt4", "Synth RT4")),
+				userEntry("100", followerUserResult("401", "synth_rt1", "Synth RT1")),
+				cursorEntry("Bottom", "0|end"),
+			)),
+		},
+	}
+	up3 := &recordingUploader{}
+	sum3, err := (&x.Runner{
+		Account: myHandle, UserID: myID, API: api3, Client: up3, State: state,
+		Streams: []x.Stream{engStream}, Pages: 10, BackfillPages: 0,
+		Logger: common.NewWriterLogger(io.Discard), Now: func() time.Time { return t1 },
+	}).Sync()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum3.Engagements != 2 || sum3.Pages != 1 {
+		t.Fatalf("run 3 summary = %+v", sum3)
+	}
+	firstSeen := map[string]string{}
+	for _, batch := range up3.batches {
+		for _, env := range batch {
+			if env["record_type"] == "post_engagement" {
+				rec := env["record"].(map[string]any)
+				firstSeen[rec["actor_user_id"].(string)] = rec["first_seen_at"].(string)
+			}
+		}
+	}
+	if firstSeen["401"] != common.ISOFormat(t0) {
+		t.Fatalf("existing reposter 401 first_seen_at = %q, want %q", firstSeen["401"], common.ISOFormat(t0))
+	}
+	if firstSeen["404"] != common.ISOFormat(t1) {
+		t.Fatalf("new reposter 404 first_seen_at = %q, want %q", firstSeen["404"], common.ISOFormat(t1))
+	}
+}

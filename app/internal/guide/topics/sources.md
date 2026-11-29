@@ -151,17 +151,32 @@ the whole reposted text), `conversation_id` (the thread), `in_reply_to_*`, `quot
 read. `base_x.user_posts` says WHY (`relation` in `authored`, `liked`, `bookmarked`,
 `mentioned`); X stamps no time on a like or bookmark, so `discovered_at` is when the uploader
 first saw it and `sort_index` is X's own order (larger is newer). A post with no relation rode
-along as context: the post he replied to, quoted or reposted. `base_x.notifications` records
-interactions with his account from the full notifications timeline (`interaction_type` in
-`like`, `repost`, `reply`, `quote`, `mention`, `follow`, `other`, with `primary_actor_*`,
-`actors_json`, `target_post_id`). `base_x.followers` tracks current and past followers
+along as context: the post he replied to, quoted or reposted. `base_x.notifications` records interactions with his account from the full notifications
+timeline (`interaction_type` in `like`, `repost`, `reply`, `quote`, `mention`, `follow`,
+`other`, with `primary_actor_*`, `actors_json`, `target_post_id`). Because X groups and truncates notification actors, `base_x.post_engagements` stores **one row
+per `(post_id, actor_user_id, engagement_type)`** (`engagement_type` in `repost`, `quote`,
+`reply`, `like`), expanding every grouped notification actor and reading `Retweeters`, quote
+search, and `TweetDetail` directly (deduped across syncs; `occurred_at` is the
+tweet/notification time or `first_seen_at` when X stamps none). Who reposted my posts:
+
+```sql
+SELECT e.occurred_at, e.actor_screen_name, e.actor_name, e.post_id, left(p.text, 100) AS post
+FROM base_x.post_engagements e
+LEFT JOIN base_x.posts p ON p.account = e.account AND p.post_id = e.post_id
+WHERE e.engagement_type = 'repost'
+ORDER BY e.occurred_at DESC
+LIMIT 100;
+```
+
+Filter `e.engagement_type IN ('repost', 'quote', 'reply')` for all three, or add
+`AND e.post_id = '<id>'` for one post. `base_x.followers` tracks current and past followers
 (`is_following = 1` active, `0` unfollowed with `unfollowed_at` when noticed; `first_seen_at`,
 `last_seen_at`); `base_x.follower_events` logs every follow and unfollow transition over
 time (`event_type` in `followed`, `unfollowed`; `is_initial_snapshot = 0` for post-baseline
-events). Timeline source `x`, search scope
-`x`: his posts, replies, reposts, likes and bookmarks are `self`, replies/mentions/quotes
-`direct`, likes/reposts/follows/unfollows `cc`, context and system notices `noise`;
-`timeline.context()` returns the thread. No DMs. Likes or bookmarks he took back stay.
+events). Timeline source `x`, search scope `x`: his posts, replies, reposts, likes and
+bookmarks are `self`, replies/mentions/quotes `direct`, per-person reposts (`kind = 'post_engagement'`),
+likes/follows/unfollows `cc`, context and system notices `noise`; `timeline.context()` returns
+the thread. No DMs. Likes or bookmarks he took back stay.
 
 ## GitHub
 

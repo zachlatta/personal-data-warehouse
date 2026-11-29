@@ -502,12 +502,14 @@ replies, likes, bookmarks, mentions, full notifications timeline (likes, reposts
 quotes, follows), and followers/unfollowers, through the same read-only GraphQL queries the x.com
 web client uses, with that browser's login. It posts them to `/ingest/x/batch`, and Dagster's
 `x_drive_inbox_sensor` promotes them into `base_x.posts` (one row per post),
-`base_x.user_posts` (why each is archived), `base_x.notifications` (interactions),
+`base_x.user_posts` (why each is archived), `base_x.post_engagements` (one row per person for
+every repost, quote, reply, and like, expanding grouped notifications and reading `Retweeters` /
+quote search / `TweetDetail` directly), `base_x.notifications` (interactions),
 `base_x.followers` (current and past followers with `unfollowed_at`), and
 `base_x.follower_events` (`followed`/`unfollowed` transitions). Timeline adapters (`x_post`,
-`x_notification`, `x_follower_event`, source `x`) file his posts, reposts, likes and bookmarks
-as `self`, replies/mentions/quotes as `direct`, likes/reposts/follows/unfollows as `cc`, and
-context or system notices as `noise`; see
+`x_post_engagement`, `x_notification`, `x_follower_event`, source `x`) file his posts, reposts,
+likes and bookmarks as `self`, replies/mentions/quotes as `direct`, per-person reposts and
+likes/follows/unfollows as `cc`, and context or system notices as `noise`; see
 [docs/agents/local-uploaders.md](docs/agents/local-uploaders.md#local-x-upload-scheduler).
 
 ## Android Message Sync
