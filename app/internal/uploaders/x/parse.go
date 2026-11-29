@@ -106,10 +106,10 @@ type Notification struct {
 // PostEngagement is one person's engagement (repost, quote, reply, or like)
 // on one of Zach's posts, normalized for base_x.post_engagements.
 type PostEngagement struct {
-	PostID           string
-	ActorUserID      string
-	ActorScreenName  string
-	ActorName        string
+	PostID            string
+	ActorUserID       string
+	ActorScreenName   string
+	ActorName         string
 	EngagementType    string // "repost", "quote", "reply", "like"
 	EngagementPostID  string // quote or reply tweet ID, empty for repost/like
 	IsInitialSnapshot bool   // true for first-walk historical Retweeters (kept out of timeline)

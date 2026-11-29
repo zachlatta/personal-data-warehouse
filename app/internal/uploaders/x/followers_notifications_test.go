@@ -1246,8 +1246,8 @@ type funcAPI struct {
 	query func(op string, vars map[string]any) (map[string]any, error)
 }
 
-func (f *funcAPI) Discover() error         { return nil }
-func (f *funcAPI) RemainingRequests() int  { return -1 }
+func (f *funcAPI) Discover() error        { return nil }
+func (f *funcAPI) RemainingRequests() int { return -1 }
 func (f *funcAPI) Query(op string, vars map[string]any) (map[string]any, error) {
 	return f.query(op, vars)
 }

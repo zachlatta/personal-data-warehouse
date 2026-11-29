@@ -136,12 +136,12 @@ type Uploader interface {
 // every run; the backfill walks older history a few pages a run so a first
 // sync of years of likes never bursts into X's rate limits.
 const (
-	DefaultIncrementalPages           = 3
-	DefaultBackfillPages              = 5
-	DefaultRequestDelay               = 3 * time.Second
-	DefaultFollowerSweepInterval      = 6 * time.Hour
-	DefaultEngagementRefreshInterval  = 6 * time.Hour
-	maxConsecutiveEmptyFollowerPages  = 3
+	DefaultIncrementalPages          = 3
+	DefaultBackfillPages             = 5
+	DefaultRequestDelay              = 3 * time.Second
+	DefaultFollowerSweepInterval     = 6 * time.Hour
+	DefaultEngagementRefreshInterval = 6 * time.Hour
+	maxConsecutiveEmptyFollowerPages = 3
 )
 
 // Summary is the run's counts.
@@ -1309,10 +1309,10 @@ func PostEngagementPayload(e PostEngagement) map[string]any {
 		raw = map[string]any{}
 	}
 	return map[string]any{
-		"post_id":            e.PostID,
-		"actor_user_id":      e.ActorUserID,
-		"actor_screen_name":  e.ActorScreenName,
-		"actor_name":         e.ActorName,
+		"post_id":             e.PostID,
+		"actor_user_id":       e.ActorUserID,
+		"actor_screen_name":   e.ActorScreenName,
+		"actor_name":          e.ActorName,
 		"engagement_type":     e.EngagementType,
 		"engagement_post_id":  e.EngagementPostID,
 		"is_initial_snapshot": e.IsInitialSnapshot,
