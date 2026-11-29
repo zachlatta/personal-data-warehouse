@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import base64
 import json
 
 from googleapiclient.errors import HttpError
 from httplib2 import Response
+import pytest
 
 from personal_data_warehouse.calendar_sync import (
     CalendarSyncRunner,
@@ -21,11 +22,14 @@ from personal_data_warehouse.google_auth import google_token_json_from_env
 
 
 class FakeLogger:
+    def __init__(self) -> None:
+        self.warnings = []
+
     def info(self, *args, **kwargs) -> None:
         pass
 
-    def warning(self, *args, **kwargs) -> None:
-        pass
+    def warning(self, message, *args, **kwargs) -> None:
+        self.warnings.append(message % args if args else message)
 
 
 class FakeCalendarRequest:
@@ -69,6 +73,7 @@ class FakeCalendarWarehouse:
         self.deleted_event_ids = []
         self.state_rows = []
         self.observations = []
+        self.newest_updated_at = None
         self.ensure_calendar_tables_called = False
 
     def ensure_calendar_tables(self) -> None:
@@ -92,6 +97,11 @@ class FakeCalendarWarehouse:
 
     def record_source_upstream_observation(self, **observation) -> None:
         self.observations.append(observation)
+
+    def load_calendar_newest_updated_at(self, *, account, calendar_id):
+        landed = [row["updated_at"] for row in self.events if row["updated_at"] > datetime.fromtimestamp(0, tz=UTC)]
+        candidates = [value for value in (self.newest_updated_at, *landed) if value is not None]
+        return max(candidates) if candidates else None
 
 
 def test_load_settings_defaults_calendar_accounts_to_gmail_accounts(monkeypatch) -> None:
@@ -342,18 +352,28 @@ def test_runner_falls_back_to_full_sync_when_sync_token_is_stale(monkeypatch) ->
         }
     )
 
+    logger = FakeLogger()
+    now = datetime(2026, 11, 27, 3, tzinfo=UTC)
     runner = CalendarSyncRunner(
         settings=settings,
         warehouse=warehouse,
-        logger=FakeLogger(),
+        logger=logger,
         service_factory=lambda account: service,
+        now=lambda: now,
     )
     summaries = runner.sync_all()
 
     assert summaries[0].sync_type == "full"
     assert "syncToken" not in service.list_calls[1]
     assert service.list_calls[2]["singleEvents"] is True
-    assert warehouse.state_rows[0]["sync_token"] == "fresh-token"
+    state = warehouse.state_rows[0]
+    assert state["sync_token"] == "fresh-token"
+    # The resync is an alert, not only a log line: /pipelines reads `resynced`
+    # as attention, with the reason as the pipeline's banner.
+    assert state["status"] == "resynced"
+    assert "HTTP 410" in state["error"]
+    assert state["resynced_at"] == now
+    assert any("HTTP 410" in warning for warning in logger.warnings)
 
 
 def test_runner_expanded_sync_writes_recurring_instances_and_deletes_stale(monkeypatch) -> None:
@@ -532,3 +552,149 @@ def test_runner_forces_expanded_sync_on_cancelled_event(monkeypatch) -> None:
 
 def test_calendar_api_datetime_normalizes_utc() -> None:
     assert calendar_api_datetime(datetime(2026, 4, 2, 9)) == "2026-04-02T09:00:00Z"
+
+
+def _partial_state(**extra):
+    return {("zach@example.com", "primary"): {"sync_token": "old-token", "last_sync_type": "partial", **extra}}
+
+
+def test_a_calendar_stamp_with_no_event_behind_it_reports_the_newest_landed_event(monkeypatch) -> None:
+    """The calendar's top-level `updated` can move with no event changing.
+
+    Measured 2026-11-29 on a personal calendar: the stamp read 11-29 17:31Z
+    while both the sync token and a plain events.list(updatedMin=...) listed
+    nothing modified after 11-27 02:25Z, the newest event PDW held. The
+    detector read `failing` for two days over a calendar PDW held in full.
+    """
+    monkeypatch.setenv("GMAIL_ACCOUNTS", "zach@example.com")
+    settings = load_settings(require_postgres=False, require_gmail=False, require_calendar=True)
+    landed = datetime(2026, 11, 27, 2, 25, 47, 344000, tzinfo=UTC)
+    service = FakeCalendarService(
+        [
+            {"items": [], "updated": "2026-11-29T17:31:29.136Z", "nextSyncToken": "old-token"},
+            # updatedMin is inclusive: Google lists PDW's newest event itself.
+            {"items": [{"id": "e1", "status": "cancelled", "updated": "2026-11-27T02:25:47.344Z"}],
+             "updated": "2026-11-29T17:31:29.136Z"},
+        ]
+    )
+    warehouse = FakeCalendarWarehouse(state=_partial_state(expanded_synced_at=datetime(2026, 11, 29, 17, tzinfo=UTC)))
+    warehouse.newest_updated_at = landed
+
+    summaries = CalendarSyncRunner(
+        settings=settings, warehouse=warehouse, logger=FakeLogger(), service_factory=lambda account: service,
+        now=lambda: datetime(2026, 11, 29, 17, 35, tzinfo=UTC),
+    ).sync_all()
+
+    verify = service.list_calls[1]
+    assert verify["updatedMin"] == "2026-11-27T02:25:47.344000Z"
+    assert verify["showDeleted"] is True
+    assert "syncToken" not in verify
+    assert len(service.list_calls) == 2
+    assert summaries[0].sync_type == "partial"
+    assert warehouse.state_rows[0]["status"] == "ok"
+    newest = warehouse.observations[-1]
+    assert newest["upstream_newest_at"] == landed
+    assert "no event modified after" in newest["detail"]
+
+
+def test_a_sync_token_that_skipped_a_change_triggers_a_full_resync_with_an_alert(monkeypatch) -> None:
+    monkeypatch.setenv("GMAIL_ACCOUNTS", "zach@example.com")
+    settings = load_settings(require_postgres=False, require_gmail=False, require_calendar=True)
+    now = datetime(2026, 11, 29, 17, 35, tzinfo=UTC)
+    service = FakeCalendarService(
+        [
+            # The token answers "nothing changed" ...
+            {"items": [], "updated": "2026-11-29T17:31:29.136Z", "nextSyncToken": "old-token"},
+            # ... while Google holds an event modified after PDW's newest.
+            {"items": [{"id": "e2", "summary": "Dinner", "updated": "2026-11-29T17:31:29.000Z"}]},
+            # The full resync, then the forced expanded-instance pass.
+            {"items": [{"id": "e2", "summary": "Dinner", "updated": "2026-11-29T17:31:29.000Z"}],
+             "updated": "2026-11-29T17:31:29.136Z", "nextSyncToken": "fresh-token"},
+            {"items": []},
+        ]
+    )
+    warehouse = FakeCalendarWarehouse(state=_partial_state())
+    warehouse.newest_updated_at = datetime(2026, 11, 27, 2, 25, 47, tzinfo=UTC)
+    logger = FakeLogger()
+
+    summaries = CalendarSyncRunner(
+        settings=settings, warehouse=warehouse, logger=logger, service_factory=lambda account: service,
+        now=lambda: now,
+    ).sync_all()
+
+    full = service.list_calls[2]
+    assert "syncToken" not in full and "updatedMin" not in full
+    assert service.list_calls[3]["singleEvents"] is True
+    assert summaries[0].sync_type == "full"
+    assert [row["event_id"] for row in warehouse.events] == ["e2"]
+    state = warehouse.state_rows[0]
+    assert (state["sync_token"], state["status"], state["resynced_at"]) == ("fresh-token", "resynced", now)
+    assert "skipped 1 changed event" in state["error"]
+    assert any("skipped 1 changed event" in warning for warning in logger.warnings)
+    # The detector saw the miss before the resync landed it.
+    assert any(
+        o["upstream_newest_at"] == datetime(2026, 11, 29, 17, 31, 29, tzinfo=UTC) for o in warehouse.observations
+    )
+
+
+def test_a_resync_alert_stays_on_the_pipeline_for_a_day_then_clears(monkeypatch) -> None:
+    monkeypatch.setenv("GMAIL_ACCOUNTS", "zach@example.com")
+    settings = load_settings(require_postgres=False, require_gmail=False, require_calendar=True)
+    resynced_at = datetime(2026, 11, 27, 3, tzinfo=UTC)
+    reason = "full resync at 2026-11-27T03:00:00+00:00: sync token rejected by Google (HTTP 410 Gone)"
+    def run(at):
+        state = _partial_state(status="resynced", error=reason, resynced_at=resynced_at,
+                               expanded_synced_at=at - timedelta(minutes=5))
+        warehouse = FakeCalendarWarehouse(state=state)
+        service = FakeCalendarService([{"items": [], "nextSyncToken": "old-token"}])
+        CalendarSyncRunner(
+            settings=settings, warehouse=warehouse, logger=FakeLogger(), service_factory=lambda account: service,
+            now=lambda: at,
+        ).sync_all()
+        return warehouse.state_rows[0]
+
+    within = run(resynced_at + timedelta(hours=23))
+    assert (within["status"], within["error"], within["resynced_at"]) == ("resynced", reason, resynced_at)
+    after = run(resynced_at + timedelta(hours=25))
+    assert (after["status"], after["error"], after["resynced_at"]) == ("ok", "", resynced_at)
+
+
+def test_a_failed_run_keeps_the_last_resync_time(monkeypatch) -> None:
+    monkeypatch.setenv("GMAIL_ACCOUNTS", "zach@example.com")
+    settings = load_settings(require_postgres=False, require_gmail=False, require_calendar=True)
+    resynced_at = datetime(2026, 11, 27, 3, tzinfo=UTC)
+    warehouse = FakeCalendarWarehouse(state=_partial_state(resynced_at=resynced_at))
+    service = FakeCalendarService([], errors=[HttpError(Response({"status": "403"}), b"forbidden")])
+
+    with pytest.raises(RuntimeError):
+        CalendarSyncRunner(
+            settings=settings, warehouse=warehouse, logger=FakeLogger(), service_factory=lambda account: service,
+        ).sync_all()
+
+    assert warehouse.state_rows[0]["status"] == "failed"
+    assert warehouse.state_rows[0]["resynced_at"] == resynced_at
+
+
+def test_an_event_edited_after_the_token_answered_is_not_a_skip(monkeypatch) -> None:
+    monkeypatch.setenv("GMAIL_ACCOUNTS", "zach@example.com")
+    settings = load_settings(require_postgres=False, require_gmail=False, require_calendar=True)
+    service = FakeCalendarService(
+        [
+            {"items": [], "updated": "2026-11-29T17:31:29.136Z", "nextSyncToken": "old-token"},
+            # Edited a moment after the incremental response was stamped.
+            {"items": [{"id": "e2", "updated": "2026-11-29T17:31:30.000Z"}]},
+        ]
+    )
+    warehouse = FakeCalendarWarehouse(state=_partial_state(expanded_synced_at=datetime(2026, 11, 29, 17, tzinfo=UTC)))
+    warehouse.newest_updated_at = datetime(2026, 11, 27, 2, 25, 47, tzinfo=UTC)
+
+    summaries = CalendarSyncRunner(
+        settings=settings, warehouse=warehouse, logger=FakeLogger(), service_factory=lambda account: service,
+        now=lambda: datetime(2026, 11, 29, 17, 35, tzinfo=UTC),
+    ).sync_all()
+
+    assert summaries[0].sync_type == "partial"
+    assert warehouse.state_rows[0]["status"] == "ok"
+    assert len(service.list_calls) == 2
+    # The detector still sees it as not landed yet; the next run lands it.
+    assert warehouse.observations[-1]["upstream_newest_at"] == datetime(2026, 11, 29, 17, 31, 30, tzinfo=UTC)

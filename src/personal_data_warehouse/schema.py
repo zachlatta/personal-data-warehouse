@@ -185,6 +185,7 @@ CALENDAR_SYNC_STATE_COLUMNS = (
     "expanded_window_end",
     "updated_at",
     "sync_version",
+    "resynced_at",
 )
 
 CONTACT_CARD_COLUMNS = (

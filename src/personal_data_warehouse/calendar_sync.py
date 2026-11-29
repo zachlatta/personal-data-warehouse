@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 import json
 import time
@@ -12,9 +12,17 @@ from googleapiclient.errors import HttpError
 
 from personal_data_warehouse.config import CalendarAccount, Settings
 from personal_data_warehouse.google_auth import load_google_credentials
-from personal_data_warehouse.source_sla import record_upstream_observation
+from personal_data_warehouse.source_sla import CALENDAR_STAMP_SLACK, record_upstream_observation
 
 EPOCH_UTC = datetime.fromtimestamp(0, tz=UTC)
+
+#: A full resync the runner ran on its own stays on the pipeline's state row as
+#: ``resynced`` (attention on /pipelines, reason as its banner) for this long,
+#: so a recovery that happened at night is still there to be read.
+RESYNC_ALERT_WINDOW = timedelta(hours=24)
+
+#: The state status of a calendar the runner recently resynced in full.
+RESYNCED_STATUS = "resynced"
 
 
 @dataclass(frozen=True)
@@ -31,6 +39,10 @@ class CalendarSyncSummary:
     expanded_window_start: datetime | None = None
     expanded_window_end: datetime | None = None
     recurring_changes_seen: bool = False
+    #: The calendar's own top-level ``updated`` from the first events.list page.
+    calendar_updated_at: datetime | None = None
+    #: Why this run replaced an incremental sync with a full resync, if it did.
+    resync_reason: str = ""
 
 
 class CalendarSyncRunner:
@@ -79,22 +91,25 @@ class CalendarSyncRunner:
                         expanded_synced_at=state_datetime(state, "expanded_synced_at"),
                         expanded_window_start=state_datetime(state, "expanded_window_start"),
                         expanded_window_end=state_datetime(state, "expanded_window_end"),
+                        resynced_at=state_datetime(state, "resynced_at"),
                         updated_at=self._now(),
                     )
                     failures.append(f"{account.email_address}/{calendar_id}: {exc}")
                     continue
 
+                status, error, resynced_at = self._resync_alert(state=state, summary=summary)
                 self._warehouse.insert_calendar_sync_state(
                     account=summary.account,
                     calendar_id=summary.calendar_id,
                     sync_token=summary.next_sync_token,
                     last_sync_type=summary.sync_type,
-                    status="ok",
-                    error="",
+                    status=status,
+                    error=error,
                     expanded_synced_at=summary.expanded_synced_at or state_datetime(state, "expanded_synced_at"),
                     expanded_window_start=summary.expanded_window_start
                     or state_datetime(state, "expanded_window_start"),
                     expanded_window_end=summary.expanded_window_end or state_datetime(state, "expanded_window_end"),
+                    resynced_at=resynced_at,
                     updated_at=self._now(),
                 )
                 summaries.append(summary)
@@ -102,6 +117,26 @@ class CalendarSyncRunner:
         if failures:
             raise RuntimeError("Calendar sync failed for: " + "; ".join(failures))
         return summaries
+
+    def _resync_alert(
+        self, *, state: Mapping[str, Any] | None, summary: CalendarSyncSummary
+    ) -> tuple[str, str, datetime]:
+        """The state row's (status, error, resynced_at) after a successful run.
+
+        A resync this run did is the alert; one from the last day keeps the
+        status and reason it was recorded with; after that the row reads ok.
+        """
+        now = self._now()
+        if summary.resync_reason:
+            return RESYNCED_STATUS, f"full resync at {now.isoformat()}: {summary.resync_reason}", now
+        resynced_at = state_datetime(state, "resynced_at")
+        if (
+            resynced_at != EPOCH_UTC
+            and now - resynced_at < RESYNC_ALERT_WINDOW
+            and str((state or {}).get("status", "")) == RESYNCED_STATUS
+        ):
+            return RESYNCED_STATUS, str((state or {}).get("error", "")), resynced_at
+        return "ok", "", resynced_at
 
     def _sync_calendar(
         self,
@@ -113,62 +148,157 @@ class CalendarSyncRunner:
     ) -> CalendarSyncSummary:
         sync_token = str((state or {}).get("sync_token", ""))
         if self._settings.calendar_force_full_sync or not sync_token:
-            return self._sync_calendar_with_expanded_instances(
-                account=account,
-                calendar_id=calendar_id,
-                service=service,
-                state=state,
-                sync_type="full",
-                sync_token=None,
-                force_expanded=True,
-            )
+            return self._full_resync(account=account, calendar_id=calendar_id, service=service, state=state)
 
         try:
-            return self._sync_calendar_with_expanded_instances(
+            summary = self._sync_events(
                 account=account,
                 calendar_id=calendar_id,
                 service=service,
-                state=state,
                 sync_type="partial",
                 sync_token=sync_token,
-                force_expanded=False,
             )
         except HttpError as exc:
             if _http_status(exc) != 410:
                 raise
+            reason = "sync token rejected by Google (HTTP 410 Gone)"
             self._logger.warning(
-                "Calendar sync token for %s/%s is stale, falling back to full sync",
-                account.email_address,
-                calendar_id,
+                "Calendar %s/%s: %s; running a full resync", account.email_address, calendar_id, reason
             )
-            return self._sync_calendar_with_expanded_instances(
-                account=account,
-                calendar_id=calendar_id,
-                service=service,
-                state=state,
-                sync_type="full",
-                sync_token=None,
-                force_expanded=True,
+            return self._full_resync(
+                account=account, calendar_id=calendar_id, service=service, state=state, reason=reason
             )
 
-    def _sync_calendar_with_expanded_instances(
+        # Only an event modified by the time the token's response was stamped
+        # is one the token should have returned; a later edit is the next run's.
+        answered_at = summary.calendar_updated_at
+        skipped = [
+            event
+            for event in self._events_missing_from_pdw(
+                account=account, calendar_id=calendar_id, service=service, summary=summary
+            )
+            if answered_at is not None and event_updated_at(event) <= answered_at
+        ]
+        if skipped:
+            newest = max(event_updated_at(event) for event in skipped)
+            reason = (
+                f"sync token skipped {len(skipped)} changed event(s) that events.list(updatedMin=...) "
+                f"lists, newest modified {newest.isoformat()}"
+            )
+            self._logger.warning(
+                "Calendar %s/%s: %s; running a full resync", account.email_address, calendar_id, reason
+            )
+            return self._full_resync(
+                account=account, calendar_id=calendar_id, service=service, state=state, reason=reason
+            )
+        return self._with_expanded_instances(
+            account=account,
+            calendar_id=calendar_id,
+            service=service,
+            state=state,
+            summary=summary,
+            force_expanded=False,
+        )
+
+    def _full_resync(
         self,
         *,
         account: CalendarAccount,
         calendar_id: str,
         service,
         state: Mapping[str, Any] | None,
-        sync_type: str,
-        sync_token: str | None,
-        force_expanded: bool,
+        reason: str = "",
     ) -> CalendarSyncSummary:
         summary = self._sync_events(
             account=account,
             calendar_id=calendar_id,
             service=service,
-            sync_type=sync_type,
-            sync_token=sync_token,
+            sync_type="full",
+            sync_token=None,
         )
+        # A full listing holds every event, so whatever it finds newer than
+        # PDW is a change made during the run: the observation records it and
+        # the next run lands it; it is no reason to resync again.
+        self._events_missing_from_pdw(account=account, calendar_id=calendar_id, service=service, summary=summary)
+        summary = self._with_expanded_instances(
+            account=account,
+            calendar_id=calendar_id,
+            service=service,
+            state=state,
+            summary=summary,
+            force_expanded=True,
+        )
+        return replace(summary, resync_reason=reason)
+
+    def _events_missing_from_pdw(
+        self,
+        *,
+        account: CalendarAccount,
+        calendar_id: str,
+        service,
+        summary: CalendarSyncSummary,
+    ) -> list[Mapping[str, Any]]:
+        """Events Google modified after PDW's newest, asked without the sync token.
+
+        Runs only when the calendar's own stamp is ahead of what landed. The
+        stamp also moves when no event changes (2026-11-27..29: two days ahead
+        of a calendar PDW held in full), so it alone is no proof of a miss.
+        ``events.list(updatedMin=<PDW's newest>)`` is: it does not consult the
+        token, so a token that silently skips a change cannot hide it. The
+        C11 observation is replaced by what that listing shows: the newest
+        missing event's own stamp, or PDW's newest when nothing is missing.
+        """
+        stamp = summary.calendar_updated_at
+        if stamp is None:
+            return []
+        landed = self._warehouse.load_calendar_newest_updated_at(
+            account=account.email_address, calendar_id=calendar_id
+        )
+        if landed is None or landed == EPOCH_UTC or stamp - landed <= CALENDAR_STAMP_SLACK:
+            return []
+        newer = [
+            event
+            for events in iter_updated_event_pages(
+                service=service,
+                calendar_id=calendar_id,
+                page_size=self._settings.calendar_page_size,
+                updated_min=landed,
+            )
+            for event in events
+            if event_updated_at(event) > landed
+        ]
+        if newer:
+            upstream_newest_at = max(event_updated_at(event) for event in newer)
+            detail = (
+                f"newest event events.list(updatedMin=PDW's newest) lists; calendar `updated` "
+                f"{stamp.isoformat()} ({summary.sync_type} sync)"
+            )
+        else:
+            upstream_newest_at = landed
+            detail = (
+                f"calendar `updated` {stamp.isoformat()} has no event modified after PDW's newest: "
+                f"events.list(updatedMin=...) lists none ({summary.sync_type} sync)"
+            )
+        record_upstream_observation(
+            self._warehouse,
+            self._logger,
+            pipeline="google_calendar",
+            scope=f"{account.email_address}/{calendar_id}",
+            upstream_newest_at=upstream_newest_at,
+            detail=detail,
+        )
+        return newer
+
+    def _with_expanded_instances(
+        self,
+        *,
+        account: CalendarAccount,
+        calendar_id: str,
+        service,
+        state: Mapping[str, Any] | None,
+        summary: CalendarSyncSummary,
+        force_expanded: bool,
+    ) -> CalendarSyncSummary:
         if not self._should_sync_expanded_instances(
             state=state,
             force=force_expanded or summary.recurring_changes_seen,
@@ -179,11 +309,8 @@ class CalendarSyncRunner:
             calendar_id=calendar_id,
             service=service,
         )
-        return CalendarSyncSummary(
-            account=summary.account,
-            calendar_id=summary.calendar_id,
-            sync_type=summary.sync_type,
-            next_sync_token=summary.next_sync_token,
+        return replace(
+            summary,
             events_written=summary.events_written + expanded_summary.events_written,
             deleted_events=summary.deleted_events + expanded_summary.deleted_events,
             expanded_events_written=expanded_summary.events_written,
@@ -191,7 +318,6 @@ class CalendarSyncRunner:
             expanded_synced_at=expanded_summary.expanded_synced_at,
             expanded_window_start=expanded_summary.expanded_window_start,
             expanded_window_end=expanded_summary.expanded_window_end,
-            recurring_changes_seen=summary.recurring_changes_seen,
         )
 
     def _should_sync_expanded_instances(
@@ -222,6 +348,7 @@ class CalendarSyncRunner:
         deleted_events = 0
         next_sync_token = sync_token or ""
         recurring_changes_seen = False
+        calendar_updated: list[datetime] = []
 
         self._logger.info(
             "Starting %s Google Calendar sync for %s/%s",
@@ -235,6 +362,7 @@ class CalendarSyncRunner:
             # unknown), not a claim that the calendar is empty.
             if updated is None:
                 return
+            calendar_updated.append(updated)
             record_upstream_observation(
                 self._warehouse,
                 self._logger,
@@ -281,6 +409,7 @@ class CalendarSyncRunner:
             events_written=events_written,
             deleted_events=deleted_events,
             recurring_changes_seen=recurring_changes_seen,
+            calendar_updated_at=calendar_updated[0] if calendar_updated else None,
         )
 
     def _sync_expanded_instances(
@@ -451,6 +580,37 @@ def iter_expanded_event_pages(
         page_token = response.get("nextPageToken")
         if not page_token:
             return
+
+
+def iter_updated_event_pages(
+    *,
+    service,
+    calendar_id: str,
+    page_size: int,
+    updated_min: datetime,
+) -> Iterator[list[Mapping[str, Any]]]:
+    """Events modified at or after ``updated_min``, deletions included, no sync token."""
+    page_token: str | None = None
+    while True:
+        list_kwargs: dict[str, Any] = {
+            "calendarId": calendar_id,
+            "maxResults": page_size,
+            "showDeleted": True,
+            "updatedMin": calendar_api_datetime(updated_min),
+        }
+        if page_token:
+            list_kwargs["pageToken"] = page_token
+
+        response = execute_calendar_request(lambda: service.events().list(**list_kwargs).execute())
+        yield [item for item in response.get("items", []) if isinstance(item, Mapping)]
+
+        page_token = response.get("nextPageToken")
+        if not page_token:
+            return
+
+
+def event_updated_at(event: Mapping[str, Any]) -> datetime:
+    return parse_rfc3339(str(event.get("updated", ""))) or EPOCH_UTC
 
 
 def execute_calendar_request(operation: Callable[[], Any], *, max_attempts: int = 5) -> Any:

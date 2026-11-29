@@ -41,6 +41,12 @@ FAILING_MULTIPLIER = 6
 #: exact equality would read a landed message as missing.
 LANDED_SLACK_SECONDS = 1
 
+#: How far a calendar's top-level ``updated`` may run ahead of its newest
+#: event's own ``updated`` and still be that event: Google stamps the calendar
+#: after the event (1.01 s on 2026-11-12). The calendar sync uses the same
+#: slack to decide when to ask Google which events are newer than PDW's.
+CALENDAR_STAMP_SLACK = timedelta(seconds=10)
+
 
 #: Hosts that sleep. A device uploader observes only while its host is awake,
 #: so on a laptop a quiet hour is the lid closed, not a detector that stopped
@@ -123,8 +129,10 @@ SOURCE_UPSTREAM_CHECKS: tuple[UpstreamCheck, ...] = (
         pipeline="google_calendar",
         scope="account/calendar_id",
         evidence=(
-            "events.list(maxResults=1, showDeleted=true) top-level `updated`: the calendar's"
-            " own last-modification time, every run (5 min)"
+            "events.list(showDeleted=true) top-level `updated`: the calendar's own"
+            " last-modification time, every run (5 min); when it is ahead of PDW,"
+            " the newest event events.list(updatedMin=PDW's newest) lists, asked"
+            " without the sync token"
         ),
         pdw_newest_sql="""(SELECT max(e.updated_at) FROM @calendar_events e
             WHERE e.account = split_part(o.scope, '/', 1)
@@ -134,7 +142,11 @@ SOURCE_UPSTREAM_CHECKS: tuple[UpstreamCheck, ...] = (
         # Google stamps the calendar's `updated` after the event's own: on
         # 2026-11-12 the calendar read 1.01 s past its newest event, so the
         # shared one-second slack read a fully landed calendar as missing it.
-        landed_slack=timedelta(seconds=10),
+        # The stamp also moves with no event changing at all (2026-11-27..29),
+        # so when it runs ahead the sync asks events.list(updatedMin=...) and
+        # records the newest event that listing shows instead
+        # (CalendarSyncRunner._events_missing_from_pdw).
+        landed_slack=CALENDAR_STAMP_SLACK,
     ),
     UpstreamCheck(
         pipeline="google_drive",

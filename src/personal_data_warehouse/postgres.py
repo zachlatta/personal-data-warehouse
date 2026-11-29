@@ -3027,6 +3027,14 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "calendar_events",
         "CREATE INDEX IF NOT EXISTS calendar_events_synced_at_idx ON @calendar_events (synced_at)",
     ),
+    # The calendar sync's newest-landed lookup and the C11 detector's
+    # pdw_newest_sql (max(updated_at) per calendar), read every run.
+    IndexSpec(
+        "calendar_events_calendar_updated_idx",
+        "calendar_events",
+        "CREATE INDEX IF NOT EXISTS calendar_events_calendar_updated_idx"
+        " ON @calendar_events (account, calendar_id, updated_at)",
+    ),
     IndexSpec(
         "contact_cards_synced_at_idx",
         "contact_cards",
@@ -3650,6 +3658,8 @@ def _is_text_column(table: str | None, column: str) -> bool:
     return column in TEXT_COLUMNS_BY_TABLE.get(table or "", set())
 
 TIMESTAMP_COLUMNS = {
+    # ops.google_calendar_sync_state: the last full resync the runner ran itself
+    "resynced_at",
     # ops.screen_self_audit
     "window_start_at", "window_end_at",
     "status_changed_at",
@@ -14352,6 +14362,7 @@ class PostgresWarehouse:
             "expanded_window_start",
             "expanded_window_end",
             "updated_at",
+            "resynced_at",
         )
         rows = self._query(f"SELECT {', '.join(_identifier(column) for column in columns)} FROM @calendar_sync_state")
         return {
@@ -14372,6 +14383,7 @@ class PostgresWarehouse:
         expanded_window_start: datetime,
         expanded_window_end: datetime,
         updated_at: datetime,
+        resynced_at: datetime,
     ) -> None:
         self._insert(
             "calendar_sync_state",
@@ -14388,10 +14400,26 @@ class PostgresWarehouse:
                     expanded_window_end,
                     updated_at,
                     int(_ensure_utc(updated_at).timestamp() * 1_000_000),
+                    resynced_at,
                 )
             ],
             CALENDAR_SYNC_STATE_COLUMNS,
         )
+
+    def load_calendar_newest_updated_at(self, *, account: str, calendar_id: str) -> datetime | None:
+        """The newest event modification PDW holds for one calendar, or None if it holds none.
+
+        Served by ``calendar_events_calendar_updated_idx``; the calendar sync
+        compares it with the calendar's own ``updated`` stamp every run.
+        """
+        rows = self._query(
+            "SELECT max(updated_at) FROM @calendar_events WHERE account = %s AND calendar_id = %s",
+            (account, calendar_id),
+        )
+        newest = rows[0][0] if rows else None
+        if newest is None:
+            return None
+        return _ensure_utc(newest)
 
     def insert_contact_cards(self, rows: list[dict[str, Any]]) -> None:
         self._insert_rows("contact_cards", rows, CONTACT_CARD_COLUMNS)

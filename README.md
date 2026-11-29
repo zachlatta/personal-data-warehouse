@@ -12,7 +12,10 @@ Current ingestion path:
 - If Gmail expires the saved history cursor, the sync falls back to a full resync for that mailbox.
 - Google Calendar events use the same per-account Google OAuth tokens.
 - Calendar first runs do a full event sync, then later runs use Google Calendar `syncToken`.
-- If Calendar expires the saved sync token, the sync falls back to a full resync for that calendar.
+- If Calendar expires the saved sync token (HTTP 410), or the token returns no change while
+  `events.list(updatedMin=...)` lists an event newer than the warehouse's newest, the sync runs a
+  full resync for that calendar. `ops.google_calendar_sync_state` then reads `resynced` with the
+  reason for a day, which `/pipelines` shows as `attention`.
 - Google Contacts syncs intentionally saved contacts for configured Google accounts through the
   People API. It mirrors source cards with raw JSON payloads, sync tokens, and tombstones; it does
   not import Gmail autocomplete/Other Contacts or infer people across sources.

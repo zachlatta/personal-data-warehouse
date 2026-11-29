@@ -298,7 +298,7 @@ fetched:
 | source | upstream evidence | compared with |
 | --- | --- | --- |
 | `gmail` | `messages.list` first id + `messages.get(format=minimal)` `internalDate`, every reconcile pass (10 min) | `base_gmail.messages.internal_date` per account |
-| `google_calendar` | the top-level `updated` of the sync's own `events.list` response (present even on an empty incremental page; checked 2026-11-11), every run | `base_google_calendar.events.updated_at` per account/calendar |
+| `google_calendar` | the top-level `updated` of the sync's own `events.list` response (present even on an empty incremental page; checked 2026-11-11), every run; when it is more than 10 s ahead of PDW's newest event, the newest event `events.list(updatedMin=<PDW's newest>)` lists, asked without the sync token (the stamp also moves with no event changing: 2026-11-27..29 it read two days ahead of a calendar PDW held in full) | `base_google_calendar.events.updated_at` per account/calendar |
 | `google_drive` | `files.list(orderBy='modifiedTime desc', pageSize=1)` over the files the sync crawls, every run | `base_google_drive.files.modified_time`, plus that file by id (it may be excluded) |
 | `whatsapp` | the linked-device client's newest delivered message, every 5 min while connected | `base_whatsapp.messages.message_at` |
 | `apple_messages` | `pdw ingest apple-messages` posts the newest message in the chat.db snapshot it just read to `/ingest/source-observation` | `base_apple_messages.messages.message_at` |
