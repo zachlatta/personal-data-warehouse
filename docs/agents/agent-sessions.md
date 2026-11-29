@@ -57,6 +57,20 @@ tool's directory that doesn't exist on a given machine is simply skipped, so the
 binary works everywhere. The OpenClaw scan ignores the `<sessionId>.trajectory.jsonl` runtime
 trace and the `.json` sidecars next to each transcript.
 
+**Codex compresses and archives its rollouts.** Newer Codex releases zstd-compress a settled
+rollout in place (`rollout-*.jsonl.zst`) and move an archived one to `archived_sessions`
+beside `sessions` (`AGENT_SESSIONS_CODEX_ARCHIVED_SESSIONS_DIR` overrides it; it is read only
+while the sessions directory is). By 2026-11-26 every rollout in porygon's `~/.codex/sessions`
+was compressed, so a scan of plain `*.jsonl` there found no Codex transcript: the device's C11
+observation stopped (`codex` / porygon read `unknown` from 2026-11-26), whole sessions that
+only ever existed archived never landed, and the lines Codex wrote between the uploader's last
+pass and compression were never read. The uploader now reads both directories and both
+forms. A compressed or archived rollout keeps its progress under the live path Codex first
+wrote (`sessions/YYYY/MM/DD/<name>.jsonl`, from the date in the name), and the progress offset
+counts decompressed bytes, so a rollout already shipped is not shipped again. The first
+pass after an upgrade decompresses every rollout once (about 20 s for porygon's 1,021 on
+2026-11-29); a watcher skips them after that.
+
 **OpenClaw 2026.9 stopped writing `<sessionId>.jsonl` at all.** It imported every transcript
 into the agent's SQLite store (`~/.openclaw/agents/main/agent/openclaw-agent.sqlite`, table
 `transcript_events`: one row per event, `event_json` byte-for-byte the old JSONL line) and

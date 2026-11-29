@@ -127,7 +127,7 @@ func newestDeviceEvents(files []SessionFile) map[string]newestEvent {
 		if latestMod[file.Tool].Sub(mods[i]) > observeRecentSpan {
 			continue
 		}
-		for _, line := range tailLines(file.Path) {
+		for _, line := range tailLines(file) {
 			at, ok := eventTime(file.Tool, line)
 			if ok && at.After(newest[file.Tool].At) {
 				newest[file.Tool] = newestEvent{At: at, SessionID: file.SessionID}
@@ -137,25 +137,13 @@ func newestDeviceEvents(files []SessionFile) map[string]newestEvent {
 	return newest
 }
 
-// tailLines parses the complete JSON lines in the last observeTailBytes of path.
-func tailLines(path string) []map[string]any {
-	handle, err := os.Open(path)
-	if err != nil {
+// tailLines parses the complete JSON lines in the last observeTailBytes of a
+// transcript (of its decompressed bytes, for a compressed one).
+func tailLines(file SessionFile) []map[string]any {
+	data, start := tailBytes(file)
+	if data == nil {
 		return nil
 	}
-	defer handle.Close()
-	info, err := handle.Stat()
-	if err != nil {
-		return nil
-	}
-	start := info.Size() - observeTailBytes
-	if start < 0 {
-		start = 0
-	}
-	if _, err := handle.Seek(start, io.SeekStart); err != nil {
-		return nil
-	}
-	data, _ := io.ReadAll(io.LimitReader(handle, observeTailBytes))
 	if start > 0 {
 		// The first line may be cut mid-way; drop it.
 		if cut := bytes.IndexByte(data, '\n'); cut >= 0 {
@@ -170,6 +158,39 @@ func tailLines(path string) []map[string]any {
 		}
 	}
 	return lines
+}
+
+// tailBytes is the last observeTailBytes of file and where they start.
+func tailBytes(file SessionFile) ([]byte, int64) {
+	if file.compressed {
+		data, err := readZstdFile(file.Path)
+		if err != nil {
+			return nil, 0
+		}
+		start := int64(len(data)) - observeTailBytes
+		if start < 0 {
+			start = 0
+		}
+		return data[start:], start
+	}
+	handle, err := os.Open(file.Path)
+	if err != nil {
+		return nil, 0
+	}
+	defer handle.Close()
+	info, err := handle.Stat()
+	if err != nil {
+		return nil, 0
+	}
+	start := info.Size() - observeTailBytes
+	if start < 0 {
+		start = 0
+	}
+	if _, err := handle.Seek(start, io.SeekStart); err != nil {
+		return nil, 0
+	}
+	data, _ := io.ReadAll(io.LimitReader(handle, observeTailBytes))
+	return data, start
 }
 
 // observeNewest posts each tool's newest event, at most once per

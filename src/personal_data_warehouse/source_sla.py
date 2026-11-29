@@ -42,6 +42,17 @@ FAILING_MULTIPLIER = 6
 LANDED_SLACK_SECONDS = 1
 
 
+#: Hosts that sleep. A device uploader observes only while its host is awake,
+#: so on a laptop a quiet hour is the lid closed, not a detector that stopped
+#: looking: 2026-11-29, crobat's claude_code scope read ``unknown`` after 1.6 h
+#: asleep against the one-hour window a server gets. Servers (mew-dev,
+#: porygon) keep their own window, so their silence stays loud.
+LAPTOP_DEVICES: tuple[str, ...] = ("crobat",)
+
+#: How long a laptop scope may go unobserved: six hours, as argon has always had.
+LAPTOP_OBSERVATION_INTERVAL = 6 * HOUR
+
+
 @dataclass(frozen=True)
 class UpstreamCheck:
     """How one source's newest upstream item is matched against ``base_*``."""
@@ -63,6 +74,9 @@ class UpstreamCheck:
     #: as the same item: a source whose newest stamp is not an item's own
     #: field (a calendar's last modification) can stamp it a little later.
     landed_slack: timedelta = timedelta(seconds=LANDED_SLACK_SECONDS)
+    #: Per-device observation intervals for an ``account/device`` scope, which
+    #: override ``observation_interval`` for that device's scope.
+    device_observation_intervals: tuple[tuple[str, timedelta], ...] = ()
 
 
 def _agent_session_check(pipeline: str, *, observation_interval: timedelta = HOUR) -> UpstreamCheck:
@@ -83,6 +97,9 @@ def _agent_session_check(pipeline: str, *, observation_interval: timedelta = HOU
         # Uploaded every five minutes, then the agent-sessions Drive reader.
         tolerance=HOUR,
         observation_interval=observation_interval,
+        device_observation_intervals=tuple(
+            (device, max(observation_interval, LAPTOP_OBSERVATION_INTERVAL)) for device in LAPTOP_DEVICES
+        ),
     )
 
 
@@ -403,6 +420,18 @@ def landed_slack_seconds_sql(pipeline_column: str) -> str:
     return f"(CASE {pipeline_column} {arms} ELSE {LANDED_SLACK_SECONDS} END)"
 
 
+def _observation_seconds_sql(check: UpstreamCheck) -> str:
+    """The check's observation interval in seconds for observation ``o``."""
+    default = _seconds(check.observation_interval)
+    if not check.device_observation_intervals:
+        return str(default)
+    device = "substr(o.scope, length(split_part(o.scope, '/', 1)) + 2)"
+    arms = " ".join(
+        f"WHEN '{name}' THEN {_seconds(interval)}" for name, interval in check.device_observation_intervals
+    )
+    return f"(CASE {device} {arms} ELSE {default} END)"
+
+
 def source_upstream_health_view_sql() -> str:
     """The live detector: one row per observation, judged against base_*."""
     epoch = "'1970-01-01 00:00:00+00'::timestamptz"
@@ -414,7 +443,7 @@ def source_upstream_health_view_sql() -> str:
                    o.detail, o.observed_at, o.pending_since,
                    {check.pdw_newest_sql} AS pdw_newest_at,
                    {_seconds(check.tolerance)}::bigint AS tolerance_seconds,
-                   {_seconds(check.observation_interval)}::bigint AS expected_observation_seconds,
+                   {_observation_seconds_sql(check)}::bigint AS expected_observation_seconds,
                    {_seconds(check.landed_slack)}::bigint AS landed_slack_seconds
             FROM @source_upstream_observations o
             WHERE o.pipeline = '{check.pipeline}'"""

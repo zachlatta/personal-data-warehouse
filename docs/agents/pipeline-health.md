@@ -281,8 +281,13 @@ Every `kind="source"` entry in `PIPELINES` now carries three things, enforced by
 The collector reads each detector view once per collection (filtered to the pipeline by its
 `pipeline` or `source` column, `DETECTOR_SCOPE_COLUMNS`) and writes its worst row into
 `marts_ops.pipeline_health.sla_detector_status`; a detector with no row for the pipeline is
-`unknown`, because silence is not health. It does **not** colour `status` — that stays C7's
-claim about the pipeline; C11 grades `sla_detector_status` (`scripts/contract_audit.py`).
+`unknown`, because silence is not health. An `unknown` detector whose pipeline's own state
+reports an error or an `action_required` credential at the same time reads `failing`
+(`blind_detector_status`): an expired session or a denied macOS permission stops the
+observations themselves, and on 2026-11-29 `unknown` hid a 6-week browser history gap (Full
+Disk Access refused) and a 10-day ChatGPT gap (session expired) beside a laptop that was
+merely asleep. It does **not** colour `status` — that stays C7's claim about the pipeline;
+C11 grades `sla_detector_status` (`scripts/contract_audit.py`).
 
 **`marts_ops.source_upstream_health`** is the detector for every source below. Each
 collector, or device uploader through `POST /ingest/source-observation`, records what the
@@ -304,7 +309,7 @@ fetched:
 | `claude_desktop` | the first conversation of claude.ai's newest-updated list | that conversation's header row (`seq = 0`) `updated_at` in `base_claude_desktop.events` |
 | `comma` | the newest route in the retained `routes_segments` window | `base_comma.routes.start_at` |
 | `alice_voice_recordings` | the newest `created_at` in the daily listing | `base_alice_voice_recordings.recordings.recorded_at` |
-| `claude_code`, `codex`, `openclaw`, `pi`, `muse_code`, `argon`, `muse` | `pdw ingest agent-sessions` / `muse` read the end of every transcript modified within a day of the tool's newest (and the OpenClaw store): the newest event time, in the field the ingest reads as `occurred_at`, and its session | the newest `occurred_at` PDW holds for that session (`(session_id, seq)` index) |
+| `claude_code`, `codex`, `openclaw`, `pi`, `muse_code`, `argon`, `muse` | `pdw ingest agent-sessions` / `muse` read the end of every transcript modified within a day of the tool's newest (and the OpenClaw store; Codex's zstd-compressed and archived rollouts included): the newest event time, in the field the ingest reads as `occurred_at`, and its session | the newest `occurred_at` PDW holds for that session (`(session_id, seq)` index) |
 | `apple_contacts` / `apple_notes` | the Mac's AddressBook / NoteStore: the newest modification | `base_apple_contacts.cards.source_updated_at` / `base_apple_notes.notes.modified_at` |
 | `browser_history` | the Mac's History databases: the newest visit across profiles | `base_browser_history.visits.visited_at` per device |
 | `android_photos` | MediaStore: the newest gallery file by `date_added`, with its relative path | that exact file by `source_native_id` in `base_android_photos.files` |
@@ -314,7 +319,9 @@ The view is live: a row is `ok` once PDW's newest is at least the source's newes
 slack), `late` when the **oldest** item PDW has not caught up with has been missing for
 longer than the check's `tolerance` (`SOURCE_UPSTREAM_CHECKS` in `source_sla.py`), `failing`
 past six times that, and `unknown` once the observation is older than the collector's own
-interval — a detector that stopped looking is not evidence. The oldest, not the newest:
+interval — a detector that stopped looking is not evidence. A laptop's device scope
+(`LAPTOP_DEVICES`, crobat) gets six hours, as argon has, because it observes only while
+awake; servers keep the check's own window. The oldest, not the newest:
 on a busy source every look names a fresher newest item, so judging the newest read a
 three-day Gmail stall as `ok` (`missing_seconds = 120`). The pipeline_health collector
 carries `pending_since`, the first upstream item PDW did not catch up with, until PDW

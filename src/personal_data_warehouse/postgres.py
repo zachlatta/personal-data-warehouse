@@ -22017,14 +22017,23 @@ class PostgresWarehouse:
         so a re-transcription inside the window reads as slow; that is rare
         and errs loud. Timestamps arrive NULL-translated from the mart; the
         file's birth time is translated here.
+
+        Every measured source has a row even with no memo in the window
+        (2026-11-29: Apple Voice Memos, quiet since the Pixel, had none, so its
+        detector read ``unknown``). A quiet row carries the source's newest
+        recording and the PDW p50 of its last active week, the 7 days ending
+        at its newest short transcribed memo.
         """
         self._ensure_view(
             "marts_ops_voice_memo_landing_health",
             """
             CREATE OR REPLACE VIEW @marts_ops_voice_memo_landing_health AS
-            WITH memos AS (
+            WITH recordings AS (
                 SELECT
                     r.source,
+                    r.account,
+                    r.recording_id,
+                    r.recorded_at,
                     COALESCE(r.duration_seconds, 0)::float8 AS duration_seconds,
                     COALESCE((r.call_metadata_json::jsonb ->> 'ended_at')::timestamptz, r.recorded_at + make_interval(secs => COALESCE(r.duration_seconds, 0)::float8)) AS ended_at,
                     CASE
@@ -22036,15 +22045,7 @@ class PostgresWarehouse:
                             THEN COALESCE((r.call_metadata_json::jsonb ->> 'ended_at')::timestamptz, r.recorded_at + make_interval(secs => COALESCE(r.duration_seconds, 0)::float8))
                         ELSE r.ingested_at
                     END AS arrived_at,
-                    r.transcribed_at,
-                    -- Never transcribable: a provider rejection, or a completed
-                    -- run with no words (silence). Not a stuck memo.
-                    EXISTS (
-                        SELECT 1 FROM @apple_voice_memos_transcription_runs run
-                        WHERE run.source = r.source AND run.account = r.account
-                          AND run.recording_id = r.recording_id
-                          AND run.status IN ('rejected', 'completed')
-                    ) AS attempted
+                    r.transcribed_at
                 FROM @marts_voice_memos_recordings r
                 LEFT JOIN @apple_voice_memos_files f
                   ON r.source = 'apple_voice_memos'
@@ -22052,7 +22053,50 @@ class PostgresWarehouse:
                  AND f.recording_id = r.recording_id
                 WHERE r.is_deleted = 0
                   AND r.size_bytes > 0
-                  AND r.recorded_at >= now() - interval '7 days'
+            ),
+            memos AS (
+                SELECT
+                    m.*,
+                    -- Never transcribable: a provider rejection, or a completed
+                    -- run with no words (silence). Not a stuck memo.
+                    EXISTS (
+                        SELECT 1 FROM @apple_voice_memos_transcription_runs run
+                        WHERE run.source = m.source AND run.account = m.account
+                          AND run.recording_id = m.recording_id
+                          AND run.status IN ('rejected', 'completed')
+                    ) AS attempted
+                FROM recordings m
+                WHERE m.recorded_at >= now() - interval '7 days'
+            ),
+            -- Every source the speed target applies to has a row, memos or
+            -- not: a quiet source reads 'quiet', never a missing row (which
+            -- the pipeline's detector reads as 'unknown').
+            measured_sources(source) AS (
+                VALUES ('apple_voice_memos'), ('google_recorder'), ('android_call_recordings')
+            ),
+            newest AS (
+                SELECT source, max(ended_at) AS newest_recording_ended_at,
+                       max(ended_at) FILTER (WHERE duration_seconds < 120 AND transcribed_at IS NOT NULL) AS newest_short_ended_at
+                FROM recordings
+                GROUP BY source
+            ),
+            -- The last week that had short transcribed memos: the 7 days ending
+            -- at the newest one. While a source is quiet this is the speed
+            -- it last delivered.
+            last_active AS (
+                SELECT
+                    r.source,
+                    count(*) AS last_active_short_recordings,
+                    percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM r.transcribed_at - r.arrived_at)::float8)
+                        AS last_active_pdw_landing_p50_seconds
+                FROM recordings r
+                JOIN newest n ON n.source = r.source
+                WHERE r.source IN (SELECT source FROM measured_sources)
+                  AND r.duration_seconds < 120
+                  AND r.transcribed_at IS NOT NULL
+                  AND r.ended_at > n.newest_short_ended_at - interval '7 days'
+                  AND r.ended_at <= n.newest_short_ended_at
+                GROUP BY r.source
             ),
             measured AS (
                 SELECT
@@ -22076,13 +22120,24 @@ class PostgresWarehouse:
                     count(*) FILTER (
                         WHERE transcribed_at IS NULL AND NOT attempted
                           AND arrived_at < now() - interval '10 minutes' - make_interval(secs => duration_seconds * 0.2)
-                    ) AS stuck_untranscribed,
-                    max(ended_at) AS newest_recording_ended_at
+                    ) AS stuck_untranscribed
                 FROM memos
                 GROUP BY source
+            ),
+            sourced AS (
+                SELECT
+                    s.source,
+                    COALESCE(m.recordings_7d, 0) AS recordings_7d,
+                    COALESCE(m.short_recordings_7d, 0) AS short_recordings_7d,
+                    m.device_delivery_p50_seconds, m.device_delivery_p90_seconds,
+                    m.pdw_landing_p50_seconds, m.pdw_landing_p90_seconds,
+                    m.end_to_transcript_p50_seconds, m.end_to_transcript_p90_seconds,
+                    COALESCE(m.stuck_untranscribed, 0) AS stuck_untranscribed
+                FROM (SELECT source FROM measured_sources UNION SELECT source FROM measured) s
+                LEFT JOIN measured m ON m.source = s.source
             )
             SELECT
-                source,
+                s.source,
                 recordings_7d,
                 short_recordings_7d,
                 round(device_delivery_p50_seconds::numeric, 1) AS device_delivery_p50_seconds,
@@ -22093,16 +22148,20 @@ class PostgresWarehouse:
                 round(end_to_transcript_p90_seconds::numeric, 1) AS end_to_transcript_p90_seconds,
                 30::numeric AS target_p50_seconds,
                 stuck_untranscribed,
-                newest_recording_ended_at,
+                n.newest_recording_ended_at,
                 CASE
                     WHEN stuck_untranscribed > 0 THEN 'failing'
-                    WHEN source NOT IN ('apple_voice_memos', 'google_recorder', 'android_call_recordings') THEN 'unmeasured'
+                    WHEN s.source NOT IN (SELECT source FROM measured_sources) THEN 'unmeasured'
                     WHEN pdw_landing_p50_seconds IS NULL THEN 'quiet'
                     WHEN pdw_landing_p50_seconds > 300 THEN 'failing'
                     WHEN pdw_landing_p50_seconds > 30 THEN 'attention'
                     ELSE 'ok'
-                END AS status
-            FROM measured
+                END AS status,
+                COALESCE(a.last_active_short_recordings, 0) AS last_active_short_recordings,
+                round(a.last_active_pdw_landing_p50_seconds::numeric, 1) AS last_active_pdw_landing_p50_seconds
+            FROM sourced s
+            LEFT JOIN newest n ON n.source = s.source
+            LEFT JOIN last_active a ON a.source = s.source
             """,
         )
 

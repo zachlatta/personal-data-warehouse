@@ -291,15 +291,19 @@ type fileResult struct {
 
 func (r *Runner) readFile(file SessionFile, batch *pendingBatch, remaining int, summary *Summary) (fileResult, bool, error) {
 	sig := file.sig
+	key := file.key()
 	r.recordLatestModTime(summary, sig)
-	if r.unchanged(file.Path, sig) {
+	if r.unchanged(key, sig) {
 		summary.FilesUnchanged++
 		return fileResult{}, false, nil
 	}
+	if file.compressed {
+		return r.readCompressedFile(file, key, batch, remaining)
+	}
 	size := sig.size
-	startOffset, startLine := r.startPosition(file.Path, size)
+	startOffset, startLine := r.startPosition(key, size)
 	if size <= startOffset {
-		r.caughtUp(file.Path, sig)
+		r.caughtUp(key, sig)
 		return fileResult{}, true, nil
 	}
 	if file.Tool == ArgonTool {
@@ -317,6 +321,30 @@ func (r *Runner) readFile(file SessionFile, batch *pendingBatch, remaining int, 
 	n, _ := readFull(handle, data)
 	shortRead := int64(n) < size-startOffset
 	data = data[:n]
+	return r.shipLines(file, key, sig, data, startOffset, startLine, shortRead, batch, remaining)
+}
+
+// readCompressedFile reads a zstd-compressed transcript whole. It no longer
+// grows, so its progress offset is into the decompressed stream, the same
+// bytes the live file held: an offset shipped from the live file carries over.
+func (r *Runner) readCompressedFile(file SessionFile, key string, batch *pendingBatch, remaining int) (fileResult, bool, error) {
+	data, err := readZstdFile(file.Path)
+	if err != nil {
+		r.Logger.Warningf("Skipping unreadable compressed transcript %s: %v", file.Path, err)
+		return fileResult{}, false, nil
+	}
+	size := int64(len(data))
+	startOffset, startLine := r.startPosition(key, size)
+	if size <= startOffset {
+		r.caughtUp(key, file.sig)
+		return fileResult{}, true, nil
+	}
+	return r.shipLines(file, key, file.sig, data[startOffset:], startOffset, startLine, false, batch, remaining)
+}
+
+// shipLines buffers each complete line of data, which starts at startOffset
+// (line startLine) of the transcript kept under key.
+func (r *Runner) shipLines(file SessionFile, key string, sig fileSignature, data []byte, startOffset, startLine int64, shortRead bool, batch *pendingBatch, remaining int) (fileResult, bool, error) {
 
 	offset := startOffset
 	lineNo := startLine
@@ -337,7 +365,7 @@ func (r *Runner) readFile(file SessionFile, batch *pendingBatch, remaining int, 
 			result.skipped++
 			continue
 		}
-		batch.add(r.envelope(file, seq, parsed), file.Path, offset, lineNo)
+		batch.add(r.envelope(file, seq, parsed), key, offset, lineNo)
 		result.selected++
 		if batch.full() {
 			if err := r.flush(batch); err != nil {
@@ -348,12 +376,12 @@ func (r *Runner) readFile(file SessionFile, batch *pendingBatch, remaining int, 
 	if !result.deferred && !shortRead {
 		// Read to the end (a trailing partial line stays in the size, so
 		// finishing it moves the signature and brings the file back).
-		r.caughtUp(file.Path, sig)
+		r.caughtUp(key, sig)
 	}
 	if result.selected == 0 && offset != startOffset {
 		// Consumed only skipped/blank lines; advance so we do not reprocess
 		// them next run. (Files with selected lines commit via flush.)
-		if err := r.commit(file.Path, offset, lineNo); err != nil {
+		if err := r.commit(key, offset, lineNo); err != nil {
 			return result, true, err
 		}
 	}

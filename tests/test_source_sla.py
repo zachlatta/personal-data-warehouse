@@ -26,6 +26,7 @@ from personal_data_warehouse.pipeline_health import (
 from personal_data_warehouse.postgres import POSTGRES_TABLES, PostgresWarehouse, _default_sql, _postgres_type
 from personal_data_warehouse.relations import CATALOG, relation
 from personal_data_warehouse.source_sla import (
+    LAPTOP_DEVICES,
     SOURCE_UPSTREAM_CHECKS,
     SOURCE_UPSTREAM_HEALTH_VIEW,
     source_upstream_health_view_sql,
@@ -429,6 +430,92 @@ def test_the_collector_writes_each_sources_detector_verdict_or_exemption(warehou
             assert bool(row["sla_detector"]) != bool(row["sla_exemption"]), row["pipeline"]
         else:
             assert row["sla_detector"] is None and row["sla_exemption"] is None, row["pipeline"]
+
+
+def test_a_laptop_scope_may_sleep_without_its_detector_going_blind(warehouse):
+    """A laptop's transcripts are observed only while it is awake.
+
+    2026-11-29: crobat's claude_code scope read ``unknown`` after the laptop
+    slept 1.6 h against the one-hour window servers get. A laptop scope gets
+    the six hours argon already had; a server's silence stays loud.
+    """
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC)
+    asleep = now - timedelta(hours=2)
+    for pipeline in ("claude_code", "codex"):
+        for device in (*LAPTOP_DEVICES, "mew-dev"):
+            _observe(warehouse, pipeline, f"a@x.test/{device}", newest_at=None, observed_at=asleep)
+    rows = _health(warehouse)
+    for pipeline in ("claude_code", "codex"):
+        for device in LAPTOP_DEVICES:
+            laptop = rows[(pipeline, f"a@x.test/{device}")]
+            assert laptop["status"] == "ok", (pipeline, device)
+            assert laptop["expected_observation_seconds"] == 21_600
+        server = rows[(pipeline, "a@x.test/mew-dev")]
+        assert server["status"] == "unknown", pipeline
+        assert server["expected_observation_seconds"] == 3_600
+    assert "crobat" in LAPTOP_DEVICES
+
+
+def test_a_blind_detector_behind_a_failing_credential_reads_failing(warehouse):
+    """An expired session or a denied permission stops the observations, and
+    then the detector has nothing to say: until 2026-11-29 that read
+    ``unknown``, the same word as a laptop asleep, and hid a 6-week browser
+    history gap (macOS refused the Chrome folder) and a 10-day ChatGPT gap
+    (the session expired). When the pipeline's own state names the failure,
+    the reason the detector went blind is known, and the verdict is
+    ``failing``."""
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC)
+    # Browser history: the uploader fails every run and never observes.
+    warehouse._command(
+        """
+        INSERT INTO @uploader_heartbeats
+            (pipeline, device, ran_at, status, error, exit_code, duration_seconds, updated_at, sync_version)
+        VALUES ('browser_history', 'example-mac', %s, 'error', 'open Chrome: operation not permitted', 1, 1, %s, 2)
+        """,
+        (now, now),
+    )
+    # ChatGPT: the token was rejected, so the poller stopped observing a day ago.
+    warehouse.ensure_chatgpt_session_table()
+    warehouse._command(
+        "INSERT INTO @chatgpt_sessions (account, session_key, status, error, updated_at)"
+        " VALUES ('a@x.test', 'default', 'action_required', 'ChatGPT session expired', %s)",
+        (now,),
+    )
+    _observe(warehouse, "chatgpt", "a@x.test", newest_at=now - timedelta(days=10),
+             observed_at=now - timedelta(days=1))
+    # Claude Desktop: as blind, but nothing in its own state says why.
+    _observe(warehouse, "claude_desktop", "a@x.test", newest_at=now - timedelta(days=20),
+             observed_at=now - timedelta(days=2))
+    PipelineHealthCollector(warehouse).run()
+    rows = {
+        row["pipeline"]: row["sla_detector_status"]
+        for row in warehouse._query_dicts("SELECT pipeline, sla_detector_status FROM @marts_pipeline_health")
+    }
+    assert rows["browser_history"] == "failing"
+    assert rows["chatgpt"] == "failing"
+    assert rows["claude_desktop"] == "unknown"
+    assert rows["gmail"] == "unknown"
+
+
+def test_a_failing_credential_does_not_override_a_detector_that_still_sees(warehouse):
+    """An imminent ChatGPT expiry is action_required while the poller still
+    polls: the detector's own verdict stands."""
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC)
+    warehouse.ensure_chatgpt_session_table()
+    warehouse._command(
+        "INSERT INTO @chatgpt_sessions (account, session_key, status, error, updated_at)"
+        " VALUES ('a@x.test', 'default', 'action_required', 'ChatGPT session expires in 1 day', %s)",
+        (now,),
+    )
+    _observe(warehouse, "chatgpt", "a@x.test", newest_at=None, observed_at=now)
+    PipelineHealthCollector(warehouse).run()
+    status = warehouse._query_dicts(
+        "SELECT sla_detector_status FROM @marts_pipeline_health WHERE pipeline = 'chatgpt'"
+    )[0]["sla_detector_status"]
+    assert status == "ok"
 
 
 def test_the_query_role_can_read_the_detector(warehouse, query_login):

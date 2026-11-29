@@ -3184,7 +3184,11 @@ class PipelineHealthCollector:
             last_error=str(state.get("last_error", "") or ""),
             last_error_at=_real(state.get("last_error_at")),
             sla_detector=_detector_relation(entry.detector),
-            sla_detector_status=self._detector_status(entry),
+            sla_detector_status=blind_detector_status(
+                self._detector_status(entry),
+                state_error_rows=int(state.get("error_rows", 0) or 0),
+                state_attention_rows=int(state.get("attention_rows", 0) or 0),
+            ),
             sla_exemption=entry.sla_exemption,
         )
         if entry.id == "screen_timelapse":
@@ -3453,6 +3457,23 @@ DETECTOR_STATUS_SEVERITY: tuple[str, ...] = (
     "unmeasured",
 )
 DETECTOR_HEALTHY_STATUSES: frozenset[str] = frozenset({"ok", "quiet"})
+
+
+def blind_detector_status(detector_status: str, *, state_error_rows: int, state_attention_rows: int) -> str:
+    """A detector that went blind because the pipeline's credential failed is ``failing``.
+
+    An expired session or a denied macOS permission stops the observations
+    themselves, so the detector reads ``unknown`` -- the same word as a laptop
+    asleep. Until 2026-11-29 that hid a 6-week browser history gap (Full Disk
+    Access refused on the Chrome folder) and a 10-day ChatGPT gap (session
+    expired). When the pipeline's own state reports an error or an
+    action-required credential at the same time, the reason the detector
+    cannot see is known, and it is a failure. A detector still seeing keeps
+    its own verdict: an imminent expiry while the poller still polls is not.
+    """
+    if detector_status == "unknown" and (state_error_rows > 0 or state_attention_rows > 0):
+        return "failing"
+    return detector_status
 
 
 def _detector_relation(detector: str) -> str:

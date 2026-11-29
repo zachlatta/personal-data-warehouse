@@ -57,7 +57,11 @@ latency, never a recording; `VOICE_MEMO_LANDING_WORKER_ENABLED=0` turns the work
 two minutes) against a 30 s p50 and reports iCloud's phone-to-Mac delivery beside it, never
 in the status: that leg is Apple's (p50 17 s, p90 10 min for short memos, 36 min once for a
 20-minute memo). Semantic search still trails by the chunk (5 min) and embedding (10 min)
-schedules; keyword search reads the timeline row at once.
+schedules; keyword search reads the timeline row at once. Each measured source (Apple, the
+Pixel's Recorder, call recordings) has a row even with no memo in the 7 days: it reads
+`quiet` and carries `last_active_pdw_landing_p50_seconds`, the PDW p50 of the 7 days ending at
+its newest short transcribed memo. Before 2026-11-29 a quiet Apple library had no row, and its
+pipeline's detector read `unknown`.
 
 **`recorded_at` is the store's ZDATE, not the filename.** The filename stamp
 (`20261015 205541-…`) is the recording device's wall clock in an unrecorded zone, and until

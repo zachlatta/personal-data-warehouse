@@ -50,14 +50,33 @@ type SessionFile struct {
 	// looked up only for a transcript with new lines (argonMetaCache).
 	Session map[string]any
 
+	// compressed marks a zstd-compressed transcript (Codex's settled
+	// "*.jsonl.zst"); it is read whole, decompressed.
+	compressed bool
+	// progressKey is the path its upload progress is kept under, when that
+	// is not Path: a Codex rollout keeps the live path Codex first wrote it
+	// at, so compressing or archiving it moves no progress.
+	progressKey string
+
 	sig fileSignature
+}
+
+// key is the path the transcript's upload progress is kept under.
+func (f SessionFile) key() string {
+	if f.progressKey != "" {
+		return f.progressKey
+	}
+	return f.Path
 }
 
 // Dirs names each tool's transcript root; an empty root disables that tool.
 type Dirs struct {
-	ClaudeProjects   string
-	CodexSessions    string
-	OpenClawSessions string
+	ClaudeProjects string
+	CodexSessions  string
+	// CodexArchivedSessions is where Codex moves an archived rollout. It is
+	// read only while CodexSessions is set.
+	CodexArchivedSessions string
+	OpenClawSessions      string
 	// OpenClawStore is the SQLite store newer OpenClaw keeps transcripts in.
 	OpenClawStore string
 	PiSessions    string
@@ -84,15 +103,27 @@ func DirsFromEnv(getenv common.Getenv) Dirs {
 		return common.ExpandUser(value)
 	}
 	openClawSessions := resolve("AGENT_SESSIONS_OPENCLAW_SESSIONS_DIR", "~/.openclaw/agents/main/sessions")
+	codexSessions := resolve("AGENT_SESSIONS_CODEX_SESSIONS_DIR", "~/.codex/sessions")
 	return Dirs{
-		OpenClawStore:    resolve("AGENT_SESSIONS_OPENCLAW_STORE_PATH", defaultOpenClawStore(openClawSessions)),
-		ClaudeProjects:   resolve("AGENT_SESSIONS_CLAUDE_PROJECTS_DIR", "~/.claude/projects"),
-		CodexSessions:    resolve("AGENT_SESSIONS_CODEX_SESSIONS_DIR", "~/.codex/sessions"),
-		OpenClawSessions: openClawSessions,
-		PiSessions:       resolve("AGENT_SESSIONS_PI_SESSIONS_DIR", "~/.pi/agent/sessions"),
-		MuseCodeSessions: resolve("AGENT_SESSIONS_MUSE_CODE_SESSIONS_DIR", defaultMuseCodeSessions(getenv)),
-		ArgonSessions:    resolve("AGENT_SESSIONS_ARGON_SESSIONS_DIR", "~/.gemini/antigravity-cli/brain"),
+		OpenClawStore:         resolve("AGENT_SESSIONS_OPENCLAW_STORE_PATH", defaultOpenClawStore(openClawSessions)),
+		ClaudeProjects:        resolve("AGENT_SESSIONS_CLAUDE_PROJECTS_DIR", "~/.claude/projects"),
+		CodexSessions:         codexSessions,
+		CodexArchivedSessions: resolve("AGENT_SESSIONS_CODEX_ARCHIVED_SESSIONS_DIR", defaultCodexArchivedSessions(codexSessions)),
+		OpenClawSessions:      openClawSessions,
+		PiSessions:            resolve("AGENT_SESSIONS_PI_SESSIONS_DIR", "~/.pi/agent/sessions"),
+		MuseCodeSessions:      resolve("AGENT_SESSIONS_MUSE_CODE_SESSIONS_DIR", defaultMuseCodeSessions(getenv)),
+		ArgonSessions:         resolve("AGENT_SESSIONS_ARGON_SESSIONS_DIR", "~/.gemini/antigravity-cli/brain"),
 	}
+}
+
+// defaultCodexArchivedSessions is archived_sessions beside the sessions
+// directory, where Codex keeps it in CODEX_HOME, so pointing
+// AGENT_SESSIONS_CODEX_SESSIONS_DIR elsewhere moves the archive with it.
+func defaultCodexArchivedSessions(codexSessions string) string {
+	if strings.TrimSpace(codexSessions) == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(filepath.Clean(codexSessions)), "archived_sessions")
 }
 
 // lookup distinguishes "unset" from "set to empty" for a plain getenv by
@@ -114,7 +145,7 @@ func lookup(getenv common.Getenv, name string) (string, bool) {
 func Discover(dirs Dirs) []SessionFile {
 	var files []SessionFile
 	files = append(files, discoverClaudeCode(dirs.ClaudeProjects)...)
-	files = append(files, discoverCodex(dirs.CodexSessions)...)
+	files = append(files, discoverCodex(dirs.CodexSessions, dirs.CodexArchivedSessions)...)
 	files = append(files, discoverOpenClaw(dirs.OpenClawSessions)...)
 	files = append(files, discoverPi(dirs.PiSessions)...)
 	files = append(files, discoverMuseCode(dirs.MuseCodeSessions)...)
@@ -134,6 +165,10 @@ func walkJSONL(root string, visit func(path, name string, info fs.FileInfo)) {
 }
 
 func walkJSONLSkipping(root string, skipDir func(name string) bool, visit func(path, name string, info fs.FileInfo)) {
+	walkTranscripts(root, skipDir, []string{".jsonl"}, visit)
+}
+
+func walkTranscripts(root string, skipDir func(name string) bool, suffixes []string, visit func(path, name string, info fs.FileInfo)) {
 	if strings.TrimSpace(root) == "" {
 		return
 	}
@@ -152,7 +187,7 @@ func walkJSONLSkipping(root string, skipDir func(name string) bool, visit func(p
 			}
 			return nil
 		}
-		if !strings.HasSuffix(d.Name(), ".jsonl") {
+		if !hasAnySuffix(d.Name(), suffixes) {
 			return nil
 		}
 		// Symlinks and other non-regular entries are not transcripts.
@@ -188,15 +223,76 @@ func discoverClaudeCode(root string) []SessionFile {
 	return files
 }
 
-func discoverCodex(root string) []SessionFile {
-	var files []SessionFile
-	walkJSONL(root, func(path, name string, info fs.FileInfo) {
+func hasAnySuffix(name string, suffixes []string) bool {
+	for _, suffix := range suffixes {
+		if strings.HasSuffix(name, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// codexCompressedSuffix: newer Codex releases zstd-compress a settled rollout
+// in place. On porygon every rollout in ~/.codex/sessions was compressed by
+// 2026-11-26, and archived ones move to ~/.codex/archived_sessions, so a
+// discovery of plain "*.jsonl" under sessions alone found no Codex transcript
+// at all and the device's C11 observation stopped.
+const codexCompressedSuffix = ".jsonl.zst"
+
+// codexRolloutDate is the creation date in a rollout's name, which is also the
+// sessions/YYYY/MM/DD directory Codex first writes it in.
+var codexRolloutDate = regexp.MustCompile(`^rollout-(\d{4})-(\d{2})-(\d{2})T`)
+
+// discoverCodex lists every rollout, live, compressed or archived, once. A
+// compressed or archived copy keeps its progress under the live path Codex
+// first wrote (sessions/YYYY/MM/DD/<name>.jsonl), so the offset shipped from
+// the live file carries over and nothing is shipped twice.
+func discoverCodex(sessionsRoot, archivedRoot string) []SessionFile {
+	if strings.TrimSpace(sessionsRoot) == "" {
+		return nil
+	}
+	sessionsRoot = common.ExpandUser(sessionsRoot)
+	byKey := map[string]SessionFile{}
+	var order []string
+	visit := func(path, name string, info fs.FileInfo) {
 		if !strings.HasPrefix(name, "rollout-") {
 			return
 		}
-		files = append(files, sessionFileWithInfo(CodexTool, CodexSessionID(name), path, info))
-	})
+		liveName := strings.TrimSuffix(name, ".zst")
+		file := sessionFileWithInfo(CodexTool, CodexSessionID(liveName), path, info)
+		file.compressed = strings.HasSuffix(name, codexCompressedSuffix)
+		if key := codexLivePath(sessionsRoot, liveName); key != "" && key != path {
+			file.progressKey = key
+		} else if file.compressed {
+			file.progressKey = strings.TrimSuffix(path, ".zst")
+		}
+		prior, seen := byKey[file.key()]
+		if !seen {
+			order = append(order, file.key())
+		} else if file.compressed || !prior.compressed {
+			// The live, uncompressed copy is the one Codex still appends to.
+			return
+		}
+		byKey[file.key()] = file
+	}
+	suffixes := []string{".jsonl", codexCompressedSuffix}
+	walkTranscripts(sessionsRoot, nil, suffixes, visit)
+	walkTranscripts(archivedRoot, nil, suffixes, visit)
+	files := make([]SessionFile, 0, len(order))
+	for _, key := range order {
+		files = append(files, byKey[key])
+	}
 	return files
+}
+
+// codexLivePath is where Codex first wrote the rollout named liveName, or ""
+// when the name carries no date.
+func codexLivePath(sessionsRoot, liveName string) string {
+	match := codexRolloutDate.FindStringSubmatch(liveName)
+	if match == nil {
+		return ""
+	}
+	return filepath.Join(sessionsRoot, match[1], match[2], match[3], liveName)
 }
 
 func discoverOpenClaw(root string) []SessionFile {

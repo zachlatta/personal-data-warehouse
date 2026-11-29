@@ -1432,6 +1432,42 @@ def test_voice_memo_landing_health_is_quiet_with_no_recent_short_memo(warehouse:
     assert _landing(warehouse)["status"] == "quiet"
 
 
+def test_voice_memo_landing_health_keeps_a_quiet_source_with_its_last_active_week(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """A source with no memo in the last 7 days still has its row.
+
+    Until 2026-11-29 the view grouped the 7-day window only, so Apple Voice
+    Memos, quiet since Zach moved to the Pixel, had no row at all; the
+    pipeline's detector then read ``unknown`` (a detector that says nothing)
+    instead of ``quiet``. The row says quiet and carries the last week that
+    had memos, so the speed claim stays checkable while nothing is recorded.
+    """
+    warehouse.ensure_apple_voice_memos_tables()
+    warehouse.ensure_google_recorder_tables()
+    _landed_memo(warehouse, "old-1", ended_ago=timedelta(days=20), duration_seconds=10, delivery_seconds=5, landing_seconds=20)
+    _landed_memo(warehouse, "old-2", ended_ago=timedelta(days=21), duration_seconds=10, delivery_seconds=5, landing_seconds=30)
+    _landed_memo(warehouse, "old-3", ended_ago=timedelta(days=22), duration_seconds=10, delivery_seconds=5, landing_seconds=40)
+    # Outside the 7 days that end at the newest memo: not part of its last active week.
+    _landed_memo(warehouse, "older", ended_ago=timedelta(days=40), duration_seconds=10, delivery_seconds=5, landing_seconds=900)
+
+    row = _landing(warehouse)
+    assert row["recordings_7d"] == 0
+    assert row["status"] == "quiet"
+    assert row["pdw_landing_p50_seconds"] is None
+    assert row["last_active_short_recordings"] == 3
+    assert float(row["last_active_pdw_landing_p50_seconds"]) == 30.0
+    assert row["newest_recording_ended_at"] is not None
+    assert row["newest_recording_ended_at"] < datetime.now(tz=UTC) - timedelta(days=19)
+
+    # A measured source with no memo ever still has a row, and no last week.
+    pixel = _landing(warehouse, "google_recorder")
+    assert pixel["recordings_7d"] == 0
+    assert pixel["status"] == "quiet"
+    assert pixel["newest_recording_ended_at"] is None
+    assert pixel["last_active_pdw_landing_p50_seconds"] is None
+
+
 def _seed_messages(wh: PostgresWarehouse) -> None:
     wh.ensure_apple_messages_tables()
     wh.ensure_whatsapp_tables()

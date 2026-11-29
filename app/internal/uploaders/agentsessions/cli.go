@@ -19,7 +19,8 @@ USAGE
                             [--max-interval DURATION] [--idle-after DURATION]
                             [--state-file PATH] [--lock-file PATH]
 
-Tails ~/.claude/projects, ~/.codex/sessions, ~/.openclaw/agents/main/sessions,
+Tails ~/.claude/projects, ~/.codex/sessions (and ~/.codex/archived_sessions,
+zstd-compressed rollouts included), ~/.openclaw/agents/main/sessions,
 ~/.pi/agent/sessions, Muse Code's ~/.local/share/muse/sessions and Argon's
 ~/.gemini/antigravity-cli/brain (AGENT_SESSIONS_*_DIR override each; set one
 empty to disable that tool on this host), coalesces new lines into gzipped JSONL
