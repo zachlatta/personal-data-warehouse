@@ -60,9 +60,9 @@ build-backend = "hatchling.build"
 # Parallel by default: the suite is ~3,000 tests, mostly DB round-trip-bound, each
 # in its own pdw_test_* schema, so workers hide latency rather than needing less
 # of it. `-n auto` is 0.5 workers per idle CPU, capped at 12
-# (PDW_PYTEST_MAX_WORKERS), half of MemAvailable, and the targeted .py file
-# count (pytest_xdist_auto_num_workers in tests/conftest.py); worksteal keeps
-# every worker busy to the end.
+# (PDW_PYTEST_MAX_WORKERS), half of MemAvailable, and explicit `::` node IDs
+# (pytest_xdist_auto_num_workers in tests/conftest.py); worksteal keeps every
+# worker busy to the end.
 # `-n 0` runs serially (e.g. for --pdb).
 addopts = "-n auto --dist worksteal"
 markers = [

@@ -281,28 +281,31 @@ def max_auto_workers(env: Mapping[str, str]) -> int:
     return MAX_AUTO_WORKERS
 
 
-def target_file_count(args: Sequence[str], *, rootdir: Path | None = None) -> int | None:
-    """Count distinct target `.py` test files when pytest is given explicit file args.
+def target_node_count(args: Sequence[str], *, rootdir: Path | None = None) -> int | None:
+    """Count explicit `file.py::node` IDs when every positional arg is one.
 
-    Returns None when any argument is a directory, glob, or non-`.py` selector
-    (or when no positional args were given), so full-suite runs are uncapped by
-    file count.
+    Whole-file arguments (e.g. `tests/test_postgres_warehouse.py`) are not
+    capped because `--dist worksteal` distributes individual tests across
+    workers. Returns None when no positional args were given or when any arg is
+    a whole file, directory, glob, or non-`.py` selector.
     """
     positional = [arg for arg in args if arg and not arg.startswith("-")]
     if not positional:
         return None
-    files: set[Path] = set()
+    nodes: set[tuple[Path, str]] = set()
     for arg in positional:
-        raw_path = arg.split("::", 1)[0]
-        if not raw_path or any(ch in raw_path for ch in "*?["):
+        if "::" not in arg:
+            return None
+        raw_path, node_suffix = arg.split("::", 1)
+        if not raw_path or not node_suffix or any(ch in raw_path for ch in "*?["):
             return None
         candidate = Path(raw_path)
         if not candidate.is_absolute() and rootdir is not None:
             candidate = rootdir / candidate
         if candidate.is_dir() or candidate.suffix != ".py":
             return None
-        files.add(candidate.resolve())
-    return len(files) if files else None
+        nodes.add((candidate.resolve(), node_suffix))
+    return len(nodes) if nodes else None
 
 
 def auto_worker_count(
@@ -311,22 +314,23 @@ def auto_worker_count(
     cpus: int,
     busy_cpus: float = 0.0,
     available_bytes: int | None = None,
-    target_files: int | None = None,
+    target_nodes: int | None = None,
 ) -> int:
     """What `-n auto` means on this host right now.
 
     Many agents run the suite on one machine at once. A run sizes itself to the
     CPUs the others leave idle, caps at MAX_AUTO_WORKERS (or
     PDW_PYTEST_MAX_WORKERS), takes at most half of the memory still available,
-    and never spawns more workers than the targeted `.py` test files.
+    and never spawns more workers than explicit `::` node IDs when every target
+    is one.
     """
     idle = max(1.0, cpus - busy_cpus)
     workers = max(1, round(idle * WORKERS_PER_CPU))
     workers = min(workers, max_auto_workers(env))
     if available_bytes is not None:
         workers = min(workers, max(1, available_bytes // (2 * WORKER_BYTES)))
-    if target_files is not None:
-        workers = min(workers, max(1, target_files))
+    if target_nodes is not None:
+        workers = min(workers, max(1, target_nodes))
     return workers
 
 

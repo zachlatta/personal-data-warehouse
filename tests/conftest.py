@@ -26,7 +26,7 @@ from tests.local_test_runtime import (
     set_active_database,
     subscription_tests_enabled,
     subscription_tests_skip_reason,
-    target_file_count,
+    target_node_count,
     template_provisioner,
     use_worker_database,
     warehouse_database_name,
@@ -155,7 +155,7 @@ def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
         cpus=cpus,
         busy_cpus=busy_cpus_now(),
         available_bytes=available_memory_bytes(),
-        target_files=target_file_count(config.args, rootdir=Path(config.rootpath)),
+        target_nodes=target_node_count(config.args, rootdir=Path(config.rootpath)),
     )
 
 

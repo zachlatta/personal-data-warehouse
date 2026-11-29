@@ -38,7 +38,7 @@ Development practices:
   (`index_refresh_lock_key`, `query_role_setup_lock_key`). When the run owns its Postgres
   (`tests/local_test_runtime.py`), `-n auto` is 0.5 workers per idle CPU (sampled from
   `/proc/stat`), capped at 12 (`PDW_PYTEST_MAX_WORKERS` overrides), at half of MemAvailable
-  and at the number of `.py` files named on the command line, so concurrent suites do not
+  and at explicit `::` node IDs named on the command line, so concurrent suites do not
   stack RAM; the disposable Postgres container is capped at `--memory 1024m`. Each worker
   gets its own database (DDL invalidations and advisory locks are per database) with JIT
   off, connects straight to the container IP, and tests run longest-first from the last run's durations in `.pytest_cache`. Each Postgres test then runs

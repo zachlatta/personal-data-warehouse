@@ -33,7 +33,7 @@ from tests.local_test_runtime import (
     run_subscription_smoke,
     schedule_key,
     subscription_auth_failure_reason,
-    target_file_count,
+    target_node_count,
     template_provisioner,
     subscription_tests_enabled,
     use_worker_database,
@@ -779,23 +779,30 @@ def test_auto_workers_leave_half_the_available_memory_alone() -> None:
     assert auto_worker_count({}, cpus=16, available_bytes=1) == 1
 
 
-def test_auto_workers_cap_to_targeted_test_files(tmp_path) -> None:
+def test_auto_workers_cap_only_to_explicit_node_ids(tmp_path) -> None:
     (tmp_path / "tests").mkdir()
     a = tmp_path / "tests" / "test_a.py"
     b = tmp_path / "tests" / "test_b.py"
     a.write_text("", encoding="utf-8")
     b.write_text("", encoding="utf-8")
 
-    assert target_file_count([], rootdir=tmp_path) is None
-    assert target_file_count(["tests"], rootdir=tmp_path) is None
-    assert target_file_count(["tests/test_*.py"], rootdir=tmp_path) is None
-    assert target_file_count(["tests/test_a.py"], rootdir=tmp_path) == 1
-    assert target_file_count(["tests/test_a.py::test_one", "tests/test_a.py::test_two"], rootdir=tmp_path) == 1
-    assert target_file_count(["tests/test_a.py", "tests/test_b.py"], rootdir=tmp_path) == 2
+    # Whole-file, directory, glob, and mixed targets are never capped because
+    # `--dist worksteal` distributes individual tests across workers.
+    assert target_node_count([], rootdir=tmp_path) is None
+    assert target_node_count(["tests"], rootdir=tmp_path) is None
+    assert target_node_count(["tests/test_a.py"], rootdir=tmp_path) is None
+    assert target_node_count(["tests/test_a.py", "tests/test_b.py"], rootdir=tmp_path) is None
+    assert target_node_count(["tests/test_a.py", "tests/test_b.py::test_one"], rootdir=tmp_path) is None
+    assert target_node_count(["tests/test_*.py::test_one"], rootdir=tmp_path) is None
 
-    assert auto_worker_count({}, cpus=24, target_files=1) == 1
-    assert auto_worker_count({}, cpus=24, target_files=5) == 5
-    assert auto_worker_count({}, cpus=24, target_files=20) == 12
+    # Explicit `::` node IDs cap workers to the number of distinct node IDs.
+    assert target_node_count(["tests/test_a.py::test_one"], rootdir=tmp_path) == 1
+    assert target_node_count(["tests/test_a.py::test_one", "tests/test_a.py::test_two"], rootdir=tmp_path) == 2
+    assert target_node_count(["tests/test_a.py::test_one", "tests/test_a.py::test_one"], rootdir=tmp_path) == 1
+
+    assert auto_worker_count({}, cpus=24, target_nodes=1) == 1
+    assert auto_worker_count({}, cpus=24, target_nodes=2) == 2
+    assert auto_worker_count({}, cpus=24, target_nodes=20) == 12
 
 
 def test_workers_bypass_the_userland_port_proxy_when_the_container_ip_answers() -> None:
