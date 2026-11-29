@@ -1369,8 +1369,8 @@ def _seed_x(wh: PostgresWarehouse) -> None:
         [
             # Two individual reposters (both reach timeline as cc), one quote with
             # engagement_post_id (skipped because x_post already emits x7), one
-            # quote without engagement_post_id (emitted as direct), and one like
-            # (kept in base_x only).
+            # quote expanded from a non-tweet notification (skipped because
+            # x_notification already emits it), and one like (kept in base_x only).
             {
                 "account": "zachlatta",
                 "post_id": "x1",
@@ -1865,8 +1865,8 @@ EXPECTED_SEEDED_EVENTS = {
     "x_notification": 3,
     # 2 post-baseline transitions (follow:802, unfollow:801); baseline follow:801 is skipped.
     "x_follower_event": 2,
-    # 2 individual reposts (901, 902) + 1 quote without tweet (903); quote with tweet x7 and like 701 are skipped.
-    "x_post_engagement": 3,
+    # 2 individual reposts (901, 902); quotes (x7 via x_post, 903 via x_notification) and like 701 are skipped.
+    "x_post_engagement": 2,
     "github_commit": 1,
     "github_issue": 3,
     # The empty COMMENTED review envelope is not an event.
@@ -2106,7 +2106,6 @@ def test_backfill_normalizes_every_source(warehouse):
     assert {k: v["priority"] for k, v in x_eng.items()} == {
         ("901", "repost"): "cc",
         ("902", "repost"): "cc",
-        ("903", "quote"): "direct",
     }
     assert x_eng[("901", "repost")]["actor"] == "@synth_r1"
     assert x_eng[("901", "repost")]["context"] == "x1"

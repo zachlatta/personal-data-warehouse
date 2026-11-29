@@ -446,12 +446,6 @@ func TestTimelineDeepLinkXNotificationAndFollowerEvent(t *testing.T) {
 	if repostLink == nil || repostLink.URL != "https://x.com/i/status/1900000000000000001" || repostLink.Label != "Open on X" {
 		t.Fatalf("repostLink = %#v", repostLink)
 	}
-	quoteEngLink := linkFor(t, "x_post_engagement", "x_post_engagements",
-		`{"account":"zachlatta","post_id":"1900000000000000001","actor_user_id":"705","engagement_type":"quote"}`,
-		`{"post_id":"1900000000000000001","engagement_post_id":"1900000000000000099"}`)
-	if quoteEngLink == nil || quoteEngLink.URL != "https://x.com/i/status/1900000000000000099" {
-		t.Fatalf("quoteEngLink = %#v", quoteEngLink)
-	}
 }
 
 func TestTimelineDeepLinkBrowserVisitOpensOnlyWebPages(t *testing.T) {

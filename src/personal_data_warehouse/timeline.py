@@ -2926,15 +2926,13 @@ _X_POST_ENGAGEMENT = _simple_adapter(
     source="x",
     kind="post_engagement",
     from_sql="@x_post_engagements t LEFT JOIN @x_posts p ON p.account = t.account AND p.post_id = t.post_id",
-    # Reposts reach timeline.events per person (never grouped/truncated). Quotes
-    # and replies with an engagement_post_id are already emitted with their full
-    # text by x_post; emit any quote/reply that has no tweet row yet. Likes stay
-    # in base_x.post_engagements + grouped x_notification so a viral post's
-    # hundreds of likes do not flood the timeline.
-    where=(
-        "t.engagement_type = 'repost' "
-        "OR (t.engagement_type IN ('quote', 'reply') AND t.engagement_post_id = '')"
-    ),
+    # Only reposts reach timeline.events here, one row per person (X groups and
+    # truncates repost notifications, which x_notification therefore skips).
+    # Quotes and replies are already on the timeline: the quote/reply tweet via
+    # x_post, and a non-tweet quote/reply notification via x_notification.
+    # Likes stay in base_x.post_engagements + grouped x_notification so a viral
+    # post's hundreds of likes do not flood the timeline.
+    where="t.engagement_type = 'repost'",
     event_id="concat_ws('|', t.account, t.post_id, t.actor_user_id, t.engagement_type)",
     event_ts=_real_ts("t.occurred_at", "t.first_seen_at", "t.synced_at"),
     ingest_ts="t.synced_at",
@@ -2944,19 +2942,10 @@ _X_POST_ENGAGEMENT = _simple_adapter(
         "ELSE t.actor_user_id END"
     ),
     title=(
-        "CASE "
-        "WHEN t.engagement_type = 'repost' THEN concat('X: ', "
+        "concat('X: ', "
         "CASE WHEN t.actor_screen_name <> '' THEN concat('@', t.actor_screen_name) "
         "WHEN t.actor_name <> '' THEN t.actor_name ELSE t.actor_user_id END, "
-        "' reposted your post') "
-        "WHEN t.engagement_type = 'quote' THEN concat('X: ', "
-        "CASE WHEN t.actor_screen_name <> '' THEN concat('@', t.actor_screen_name) "
-        "WHEN t.actor_name <> '' THEN t.actor_name ELSE t.actor_user_id END, "
-        "' quoted your post') "
-        "ELSE concat('X: ', "
-        "CASE WHEN t.actor_screen_name <> '' THEN concat('@', t.actor_screen_name) "
-        "WHEN t.actor_name <> '' THEN t.actor_name ELSE t.actor_user_id END, "
-        "' replied to your post') END"
+        "' reposted your post')"
     ),
     snippet=(
         "CASE WHEN COALESCE(p.text, '') <> '' THEN concat("
@@ -2993,11 +2982,7 @@ _X_POST_ENGAGEMENT = _simple_adapter(
     search_text=_search_concat(
         "t.actor_screen_name", "t.actor_name", "t.engagement_type", "COALESCE(p.text, '')"
     ),
-    priority=(
-        "CASE "
-        "WHEN t.engagement_type IN ('quote', 'reply') THEN 'direct' "
-        "ELSE 'cc' END"
-    ),
+    priority="'cc'",
 )
 
 # --- GitHub ---------------------------------------------------------------------
@@ -5022,7 +5007,7 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
         "TimelineNotification interactions (likes, follows, etc.) reach the timeline; TimelineTweet entries are emitted by x_post and per-person reposts by x_post_engagement"
     ),
     "x_post_engagements": _events(
-        "per-person reposts (and any quote/reply without a tweet row) reach the timeline individually; quotes/replies with tweets are already emitted by x_post"
+        "per-person reposts reach the timeline individually; quotes/replies are already emitted by x_post (the tweet) or x_notification, and likes stay here"
     ),
     "hacker_news_profile": _entity("the HN account's current karma and about text"),
     "hacker_news_sync_state": _state("per-list Hacker News walk state"),

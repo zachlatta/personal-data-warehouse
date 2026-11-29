@@ -136,9 +136,7 @@ func timelineDeepLinkFor(row map[string]any, env timelineLinkEnv) *timelineDeepL
 		}
 		return &timelineDeepLink{URL: "https://x.com/i/user/" + uid, Label: "Open on X"}
 	case sourceTable == "x_post_engagements":
-		if postID := linkString(meta, "engagement_post_id"); postID != "" && strings.Trim(postID, "0123456789") == "" {
-			return &timelineDeepLink{URL: "https://x.com/i/status/" + postID, Label: "Open on X"}
-		}
+		// Only reposts reach the timeline from this table: open the reposted post.
 		if postID := linkString(meta, "post_id"); postID != "" && strings.Trim(postID, "0123456789") == "" {
 			return &timelineDeepLink{URL: "https://x.com/i/status/" + postID, Label: "Open on X"}
 		}
