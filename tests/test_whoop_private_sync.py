@@ -167,10 +167,6 @@ class FakeWhoopPrivateWarehouse:
     def insert_whoop_private_sleep_events(self, rows):
         self.sleep_events.extend(rows)
 
-    def insert_whoop_private_heart_rate_samples(self, rows):
-        self.heart_rate_samples.extend(rows)
-        self.heart_rate_batches.append(list(rows))
-
     def replace_whoop_private_heart_rate_samples(self, *, account, start, end, rows):
         if not rows or end <= start:
             return
