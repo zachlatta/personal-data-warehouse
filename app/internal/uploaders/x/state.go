@@ -90,11 +90,19 @@ func OpenState(path, account string) (*State, error) {
 			retweeters_synced_at TEXT NOT NULL DEFAULT '',
 			quotes_synced_at TEXT NOT NULL DEFAULT '',
 			replies_synced_at TEXT NOT NULL DEFAULT '',
+			retweeters_cursor TEXT NOT NULL DEFAULT '',
+			quotes_cursor TEXT NOT NULL DEFAULT '',
+			replies_cursor TEXT NOT NULL DEFAULT '',
+			last_attempted_at TEXT NOT NULL DEFAULT '',
 			needs_refresh INTEGER NOT NULL DEFAULT 0,
 			updated_at TEXT NOT NULL DEFAULT ''
 		)`,
+		`CREATE TABLE IF NOT EXISTS sync_flags (
+			flag TEXT PRIMARY KEY,
+			updated_at TEXT NOT NULL DEFAULT ''
+		)`,
 	}, map[string]string{"schema_version": "1", "account": account}, []string{
-		"seen", "backfill", "catchup", "cooldown", "followers", "follower_sweep", "follower_sweep_seen", "authored_posts",
+		"seen", "backfill", "catchup", "cooldown", "followers", "follower_sweep", "follower_sweep_seen", "authored_posts", "sync_flags",
 	})
 	if err != nil {
 		return nil, err
@@ -118,6 +126,10 @@ func (s *State) ensureOperationColumns() error {
 		{"backfill", "operation", "ALTER TABLE backfill ADD COLUMN operation TEXT NOT NULL DEFAULT ''"},
 		{"catchup", "operation", "ALTER TABLE catchup ADD COLUMN operation TEXT NOT NULL DEFAULT ''"},
 		{"follower_sweep", "consecutive_empty", "ALTER TABLE follower_sweep ADD COLUMN consecutive_empty INTEGER NOT NULL DEFAULT 0"},
+		{"authored_posts", "retweeters_cursor", "ALTER TABLE authored_posts ADD COLUMN retweeters_cursor TEXT NOT NULL DEFAULT ''"},
+		{"authored_posts", "quotes_cursor", "ALTER TABLE authored_posts ADD COLUMN quotes_cursor TEXT NOT NULL DEFAULT ''"},
+		{"authored_posts", "replies_cursor", "ALTER TABLE authored_posts ADD COLUMN replies_cursor TEXT NOT NULL DEFAULT ''"},
+		{"authored_posts", "last_attempted_at", "ALTER TABLE authored_posts ADD COLUMN last_attempted_at TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, m := range migrations {
 		rows, err := common.Query(s.db.DB, "PRAGMA table_info("+m.table+")")
@@ -566,7 +578,30 @@ type AuthoredPostState struct {
 	RetweetersSyncedAt    time.Time
 	QuotesSyncedAt        time.Time
 	RepliesSyncedAt       time.Time
+	RetweetersCursor      string
+	QuotesCursor          string
+	RepliesCursor         string
+	LastAttemptedAt       time.Time
 	NeedsRefresh          bool
+}
+
+// HasFlag reports whether a persistent sync flag has been set.
+func (s *State) HasFlag(flag string) (bool, error) {
+	rows, err := common.Query(s.db.DB, "SELECT 1 AS ok FROM sync_flags WHERE flag = ?", flag)
+	if err != nil {
+		return false, err
+	}
+	return len(rows) > 0, nil
+}
+
+// SetFlag records a persistent sync flag.
+func (s *State) SetFlag(flag string, now time.Time) error {
+	_, err := s.db.DB.Exec(
+		`INSERT INTO sync_flags (flag, updated_at) VALUES (?, ?)
+		ON CONFLICT(flag) DO UPDATE SET updated_at = excluded.updated_at`,
+		flag, common.ISOFormat(now),
+	)
+	return err
 }
 
 // UpsertAuthoredPost records or updates engagement counts for one of Zach's
@@ -609,8 +644,11 @@ func (s *State) MarkPostNeedsEngagementRefresh(postID string, now time.Time) err
 }
 
 // PostsNeedingEngagementSync returns authored posts whose per-person reposters,
-// quotes, or replies have not yet been synced (or whose counts increased, or
-// that were flagged by a new notification, or recent posts due for a re-check).
+// quotes, or replies have not yet been synced (or have an active resume cursor,
+// or whose counts increased, or that were flagged by a new notification, or
+// recent posts due for a re-check). Ordered by least-recently-attempted first
+// (unattempted posts first) so a viral post with many pages never starves
+// other posts behind it.
 func (s *State) PostsNeedingEngagementSync(limit int, now time.Time, recentRefreshInterval time.Duration) ([]AuthoredPostState, error) {
 	if limit <= 0 {
 		limit = 20
@@ -620,9 +658,14 @@ func (s *State) PostsNeedingEngagementSync(limit int, now time.Time, recentRefre
 	rows, err := common.Query(s.db.DB,
 		`SELECT post_id, created_at, retweet_count, quote_count, reply_count,
 		        retweeters_synced_count, quotes_synced_count, replies_synced_count,
-		        retweeters_synced_at, quotes_synced_at, replies_synced_at, needs_refresh
+		        retweeters_synced_at, quotes_synced_at, replies_synced_at,
+		        retweeters_cursor, quotes_cursor, replies_cursor, last_attempted_at,
+		        needs_refresh
 		 FROM authored_posts
 		 WHERE needs_refresh <> 0
+		    OR retweeters_cursor <> ''
+		    OR quotes_cursor <> ''
+		    OR replies_cursor <> ''
 		    OR (retweet_count > 0 AND (retweeters_synced_count < retweet_count OR retweeters_synced_at = ''))
 		    OR (quote_count > 0 AND (quotes_synced_count < quote_count OR quotes_synced_at = ''))
 		    OR (reply_count > 0 AND (replies_synced_count < reply_count OR replies_synced_at = ''))
@@ -631,7 +674,11 @@ func (s *State) PostsNeedingEngagementSync(limit int, now time.Time, recentRefre
 		        OR (quote_count > 0 AND quotes_synced_at < ?)
 		        OR (reply_count > 0 AND replies_synced_at < ?)
 		    ))
-		 ORDER BY needs_refresh DESC, created_at DESC, post_id DESC
+		 ORDER BY CASE WHEN last_attempted_at = '' THEN 0 ELSE 1 END ASC,
+		          last_attempted_at ASC,
+		          needs_refresh DESC,
+		          created_at DESC,
+		          post_id DESC
 		 LIMIT ?`,
 		recentCreatedCutoff, staleSyncCutoff, staleSyncCutoff, staleSyncCutoff, limit,
 	)
@@ -648,6 +695,9 @@ func (s *State) PostsNeedingEngagementSync(limit int, now time.Time, recentRefre
 			RetweetersSyncedCount: row.Int("retweeters_synced_count"),
 			QuotesSyncedCount:     row.Int("quotes_synced_count"),
 			RepliesSyncedCount:    row.Int("replies_synced_count"),
+			RetweetersCursor:      row.String("retweeters_cursor"),
+			QuotesCursor:          row.String("quotes_cursor"),
+			RepliesCursor:         row.String("replies_cursor"),
 			NeedsRefresh:          row.Int("needs_refresh") != 0,
 		}
 		if t, err := time.Parse(time.RFC3339Nano, row.String("created_at")); err == nil {
@@ -662,30 +712,68 @@ func (s *State) PostsNeedingEngagementSync(limit int, now time.Time, recentRefre
 		if t, err := time.Parse(time.RFC3339Nano, row.String("replies_synced_at")); err == nil {
 			st.RepliesSyncedAt = t.UTC()
 		}
+		if t, err := time.Parse(time.RFC3339Nano, row.String("last_attempted_at")); err == nil {
+			st.LastAttemptedAt = t.UTC()
+		}
 		out = append(out, st)
 	}
 	return out, nil
 }
 
-// RecordPostEngagementSync records that one engagement kind ("repost", "quote",
-// or "reply") finished syncing for postID with the observed count.
-func (s *State) RecordPostEngagementSync(postID, kind string, syncedCount int64, now time.Time) error {
-	ts := now.UTC().Format(time.RFC3339Nano)
-	var colCount, colAt string
+// SavePostEngagementCursor persists a resume cursor for one (post, kind) walk
+// and stamps last_attempted_at so the post rotates fairly in the queue.
+func (s *State) SavePostEngagementCursor(postID, kind, cursor string, now time.Time) error {
+	var colCursor string
 	switch kind {
 	case "repost":
-		colCount, colAt = "retweeters_synced_count", "retweeters_synced_at"
+		colCursor = "retweeters_cursor"
 	case "quote":
-		colCount, colAt = "quotes_synced_count", "quotes_synced_at"
+		colCursor = "quotes_cursor"
 	case "reply":
-		colCount, colAt = "replies_synced_count", "replies_synced_at"
+		colCursor = "replies_cursor"
+	default:
+		return nil
+	}
+	ts := now.UTC().Format(time.RFC3339Nano)
+	_, err := s.db.DB.Exec(
+		`INSERT INTO authored_posts (post_id, `+colCursor+`, last_attempted_at, updated_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(post_id) DO UPDATE SET `+colCursor+` = excluded.`+colCursor+`, last_attempted_at = excluded.last_attempted_at, updated_at = excluded.updated_at`,
+		postID, cursor, ts, common.ISOFormat(now),
+	)
+	return err
+}
+
+// TouchPostEngagementAttempt stamps last_attempted_at for a post so it rotates
+// behind unattempted or less-recently-attempted posts on the next run.
+func (s *State) TouchPostEngagementAttempt(postID string, now time.Time) error {
+	ts := now.UTC().Format(time.RFC3339Nano)
+	_, err := s.db.DB.Exec(
+		`UPDATE authored_posts SET last_attempted_at = ?, updated_at = ? WHERE post_id = ?`,
+		ts, common.ISOFormat(now), postID,
+	)
+	return err
+}
+
+// RecordPostEngagementSync records that one engagement kind ("repost", "quote",
+// or "reply") finished syncing for postID with the observed count, clearing
+// its resume cursor and stamping last_attempted_at.
+func (s *State) RecordPostEngagementSync(postID, kind string, syncedCount int64, now time.Time) error {
+	ts := now.UTC().Format(time.RFC3339Nano)
+	var colCount, colAt, colCursor string
+	switch kind {
+	case "repost":
+		colCount, colAt, colCursor = "retweeters_synced_count", "retweeters_synced_at", "retweeters_cursor"
+	case "quote":
+		colCount, colAt, colCursor = "quotes_synced_count", "quotes_synced_at", "quotes_cursor"
+	case "reply":
+		colCount, colAt, colCursor = "replies_synced_count", "replies_synced_at", "replies_cursor"
 	default:
 		return nil
 	}
 	_, err := s.db.DB.Exec(
-		`INSERT INTO authored_posts (post_id, `+colCount+`, `+colAt+`, updated_at) VALUES (?, ?, ?, ?)
-		ON CONFLICT(post_id) DO UPDATE SET `+colCount+` = excluded.`+colCount+`, `+colAt+` = excluded.`+colAt+`, updated_at = excluded.updated_at`,
-		postID, syncedCount, ts, common.ISOFormat(now),
+		`INSERT INTO authored_posts (post_id, `+colCount+`, `+colAt+`, `+colCursor+`, last_attempted_at, updated_at) VALUES (?, ?, ?, '', ?, ?)
+		ON CONFLICT(post_id) DO UPDATE SET `+colCount+` = excluded.`+colCount+`, `+colAt+` = excluded.`+colAt+`, `+colCursor+` = '', last_attempted_at = excluded.last_attempted_at, updated_at = excluded.updated_at`,
+		postID, syncedCount, ts, ts, common.ISOFormat(now),
 	)
 	return err
 }

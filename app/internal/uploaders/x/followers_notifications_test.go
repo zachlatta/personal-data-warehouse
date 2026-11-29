@@ -956,3 +956,221 @@ func TestEngagementsStreamPaginatesRetweetersQuotesRepliesAndPicksUpNewReposters
 		t.Fatalf("new reposter 404 first_seen_at = %q, want %q", firstSeen["404"], common.ISOFormat(t1))
 	}
 }
+
+func TestEngagementsResumesLargePostAcrossRunsWithoutStarvingOtherPosts(t *testing.T) {
+	// A viral post whose Retweeters list exceeds one run's page budget must
+	// persist its resume cursor, share the run's budget with other posts, and
+	// finish across subsequent runs without re-reading page 1 or starving
+	// older posts behind it.
+	t0 := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	t1 := t0.Add(30 * time.Minute)
+	t2 := t1.Add(30 * time.Minute)
+
+	state, err := x.OpenState(filepath.Join(t.TempDir(), "state.sqlite"), myHandle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+
+	// Seed a newer viral post (4 pages of retweeters) and an older post (1 page).
+	if err := state.UpsertAuthoredPost("7001", t0.Add(-1*time.Hour), 80, 0, 0, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.UpsertAuthoredPost("7000", t0.Add(-48*time.Hour), 2, 0, 0, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Custom fake API that keys Retweeters by tweetId + cursor so we can verify
+	// exact resume cursors and zero re-reads of page 1.
+	type call struct{ op, tweetID, cursor string }
+	var calls []call
+	pages := map[string]map[string]any{
+		"7001|": roundTrip(t, profileTimeline(
+			userEntry("104", followerUserResult("501", "synth_v1", "Synth V1")),
+			cursorEntry("Bottom", "v-p2"),
+		)),
+		"7001|v-p2": roundTrip(t, profileTimeline(
+			userEntry("103", followerUserResult("502", "synth_v2", "Synth V2")),
+			cursorEntry("Bottom", "v-p3"),
+		)),
+		"7001|v-p3": roundTrip(t, profileTimeline(
+			userEntry("102", followerUserResult("503", "synth_v3", "Synth V3")),
+			cursorEntry("Bottom", "v-p4"),
+		)),
+		"7001|v-p4": roundTrip(t, profileTimeline(
+			userEntry("101", followerUserResult("504", "synth_v4", "Synth V4")),
+			cursorEntry("Bottom", "0|end"),
+		)),
+		"7000|": roundTrip(t, profileTimeline(
+			userEntry("99", followerUserResult("601", "synth_o1", "Synth O1")),
+			cursorEntry("Bottom", "0|end"),
+		)),
+	}
+	api := &funcAPI{
+		query: func(op string, vars map[string]any) (map[string]any, error) {
+			tid, _ := vars["tweetId"].(string)
+			cur, _ := vars["cursor"].(string)
+			calls = append(calls, call{op, tid, cur})
+			if p, ok := pages[tid+"|"+cur]; ok {
+				return p, nil
+			}
+			return profileTimeline(), nil
+		},
+	}
+
+	engStream, _ := x.StreamByName("engagements")
+
+	// Run 1: budget = 3 pages. Viral post 7001 is capped at 2 pages ("" and "v-p2"),
+	// saving cursor "v-p3", and older post 7000 gets the remaining 1 page and finishes!
+	up1 := &recordingUploader{}
+	sum1, err := (&x.Runner{
+		Account: myHandle, UserID: myID, API: api, Client: up1, State: state,
+		Streams: []x.Stream{engStream}, Pages: 3, BackfillPages: 0,
+		Logger: common.NewWriterLogger(io.Discard), Now: func() time.Time { return t0 },
+	}).Sync()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum1.Pages != 3 || sum1.Engagements != 3 {
+		t.Fatalf("run 1 summary = %+v, calls = %+v", sum1, calls)
+	}
+	wantRun1 := []call{
+		{"Retweeters", "7001", ""},
+		{"Retweeters", "7001", "v-p2"},
+		{"Retweeters", "7000", ""},
+	}
+	if len(calls) != len(wantRun1) {
+		t.Fatalf("run 1 calls = %+v, want %+v", calls, wantRun1)
+	}
+	for i := range wantRun1 {
+		if calls[i] != wantRun1[i] {
+			t.Fatalf("run 1 call[%d] = %+v, want %+v", i, calls[i], wantRun1[i])
+		}
+	}
+
+	// Run 2: older post 7000 is already complete; viral post 7001 resumes from "v-p3"
+	// (never re-reading page 1!) and finishes on "v-p4".
+	calls = nil
+	up2 := &recordingUploader{}
+	sum2, err := (&x.Runner{
+		Account: myHandle, UserID: myID, API: api, Client: up2, State: state,
+		Streams: []x.Stream{engStream}, Pages: 3, BackfillPages: 0,
+		Logger: common.NewWriterLogger(io.Discard), Now: func() time.Time { return t1 },
+	}).Sync()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum2.Pages != 2 || sum2.Engagements != 2 {
+		t.Fatalf("run 2 summary = %+v, calls = %+v", sum2, calls)
+	}
+	wantRun2 := []call{
+		{"Retweeters", "7001", "v-p3"},
+		{"Retweeters", "7001", "v-p4"},
+	}
+	if len(calls) != len(wantRun2) || calls[0] != wantRun2[0] || calls[1] != wantRun2[1] {
+		t.Fatalf("run 2 calls = %+v, want %+v", calls, wantRun2)
+	}
+
+	// Run 3: both posts finished and within refresh window -> 0 API calls.
+	calls = nil
+	sum3, err := (&x.Runner{
+		Account: myHandle, UserID: myID, API: api, Client: &recordingUploader{}, State: state,
+		Streams: []x.Stream{engStream}, Pages: 3, BackfillPages: 0,
+		Logger: common.NewWriterLogger(io.Discard), Now: func() time.Time { return t2 },
+	}).Sync()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum3.Pages != 0 || len(calls) != 0 {
+		t.Fatalf("run 3 expected 0 calls after completion, got %+v calls=%+v", sum3, calls)
+	}
+}
+
+func TestPostsStreamSeedsAuthoredPostsWhenBackfillWasAlreadyDone(t *testing.T) {
+	// Simulates an existing state DB whose posts history backfill already finished
+	// before authored_posts existed: the posts stream must run one paced re-walk
+	// to seed older authored posts, set authored_posts_seeded, and not re-walk again.
+	t0 := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	t1 := t0.Add(30 * time.Minute)
+	state, err := x.OpenState(filepath.Join(t.TempDir(), "state.sqlite"), myHandle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+
+	// Pre-populate state as if an earlier version already completed posts backfill.
+	if err := state.MarkDiscovered("posts", "8002", t0.Add(-24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.SetBackfill("posts", "", "UserTweetsAndReplies", true, t0.Add(-24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	newestPost := tweet("8002", myID, myHandle, "Newest post", map[string]any{
+		"legacy.retweet_count": 0.0, "legacy.quote_count": 0.0, "legacy.reply_count": 0.0,
+	})
+	olderPost := tweet("8001", myID, myHandle, "Older viral post", map[string]any{
+		"legacy.retweet_count": 12.0, "legacy.quote_count": 2.0, "legacy.reply_count": 3.0,
+	})
+	api := &fakeAPI{
+		remaining: -1,
+		pages: map[string]map[string]any{
+			"UserTweetsAndReplies|": roundTrip(t, profileTimeline(
+				itemEntry("200", newestPost),
+				cursorEntry("Bottom", "hist-p2"),
+			)),
+			"UserTweetsAndReplies|hist-p2": roundTrip(t, profileTimeline(
+				itemEntry("100", olderPost),
+				cursorEntry("Bottom", ""),
+			)),
+		},
+	}
+
+	postsStream, _ := x.StreamByName("posts")
+
+	// Run 1: detects backfill.Done without authored_posts_seeded -> re-walks hist-p2
+	// and seeds olderPost (8001) into authored_posts!
+	sum1, err := (&x.Runner{
+		Account: myHandle, UserID: myID, API: api, Client: &recordingUploader{}, State: state,
+		Streams: []x.Stream{postsStream}, Pages: 1, BackfillPages: 2,
+		Logger: common.NewWriterLogger(io.Discard), Now: func() time.Time { return t0 },
+	}).Sync()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum1.Pages != 2 {
+		t.Fatalf("run 1 expected 2 pages (catch-up + 1-time seed backfill), got %+v", sum1)
+	}
+	pending, err := state.PostsNeedingEngagementSync(10, t0, 6*time.Hour)
+	if err != nil || len(pending) != 1 || pending[0].PostID != "8001" || pending[0].RetweetCount != 12 {
+		t.Fatalf("expected older post 8001 seeded into authored_posts, got %+v err=%v", pending, err)
+	}
+	seeded, err := state.HasFlag("authored_posts_seeded")
+	if err != nil || !seeded {
+		t.Fatalf("expected authored_posts_seeded flag set after re-walk completed, got %v err=%v", seeded, err)
+	}
+
+	// Run 2: authored_posts_seeded is now set -> only 1 catch-up page, no re-walk.
+	api.calls = nil
+	sum2, err := (&x.Runner{
+		Account: myHandle, UserID: myID, API: api, Client: &recordingUploader{}, State: state,
+		Streams: []x.Stream{postsStream}, Pages: 1, BackfillPages: 2,
+		Logger: common.NewWriterLogger(io.Discard), Now: func() time.Time { return t1 },
+	}).Sync()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum2.Pages != 1 || len(api.calls) != 1 {
+		t.Fatalf("run 2 expected only 1 catch-up page after seed complete, got %+v calls=%v", sum2, api.calls)
+	}
+}
+
+type funcAPI struct {
+	query func(op string, vars map[string]any) (map[string]any, error)
+}
+
+func (f *funcAPI) Discover() error         { return nil }
+func (f *funcAPI) RemainingRequests() int  { return -1 }
+func (f *funcAPI) Query(op string, vars map[string]any) (map[string]any, error) {
+	return f.query(op, vars)
+}

@@ -525,7 +525,10 @@ and follows on his account, landing in `base_x.notifications` plus embedded twee
 `quoted_tweet_id:<id>`, and `TweetDetail` for replies on his authored posts whose counts grew,
 were flagged by a notification, or are due for a refresh, landing one row per
 `(account, post_id, actor_user_id, engagement_type)` in `base_x.post_engagements` so grouped
-notifications never drop anyone). `UserTweetsAndReplies` requires
+notifications never drop anyone; existing state DBs whose `posts` backfill already finished run
+one paced `posts` history re-walk tracked by `sync_flags.authored_posts_seeded` to seed all
+historical authored posts, and per-`(post, kind)` resume cursors plus `last_attempted_at`
+rotation let large posts finish across runs without starving other posts). `UserTweetsAndReplies` requires
 the web client's per-request `x-client-transaction-id` header (otherwise x.com answers
 404): `Discover` parses `x.com/home`'s `twitter-site-verification` meta tag,
 `loading-x-anim-0..3` SVG animation paths, and `ondemand.s.*.js` bundle to generate it

@@ -381,6 +381,25 @@ func (r *Runner) syncStream(stream Stream) error {
 			backfill = BackfillState{}
 		}
 	}
+	if stream.Name == "posts" && !r.fellBack[stream.Name] && r.BackfillPages > 0 && backfill.Done {
+		// Existing state databases whose posts backfill finished before
+		// authored_posts tracking existed need one paced re-walk so older
+		// authored posts with engagement are seeded into authored_posts.
+		seeded, err := r.State.HasFlag("authored_posts_seeded")
+		if err != nil {
+			return err
+		}
+		if !seeded {
+			r.Logger.Infof("X posts: starting one-time history re-walk to seed authored_posts for per-person engagements")
+			if err := r.State.ResetBackfill(stream.Name); err != nil {
+				return err
+			}
+			if err := r.State.SetFlag("authored_posts_seed_started", r.Now()); err != nil {
+				return err
+			}
+			backfill = BackfillState{}
+		}
+	}
 	if !backfill.Started && top.open != "" {
 		// A first run's open gap is simply the history: the backfill below
 		// starts there, so the catch-up does not walk it twice.
@@ -413,7 +432,17 @@ func (r *Runner) syncStream(stream Stream) error {
 	if !backfill.Started {
 		// The first backfill starts where this run's catch-up stopped, so it
 		// never re-reads the newest pages.
+		if stream.Name == "posts" && !r.fellBack[stream.Name] {
+			if err := r.State.SetFlag("authored_posts_seed_started", r.Now()); err != nil {
+				return err
+			}
+		}
 		if top.reachedEnd {
+			if stream.Name == "posts" && !r.fellBack[stream.Name] {
+				if err := r.State.SetFlag("authored_posts_seeded", r.Now()); err != nil {
+					return err
+				}
+			}
 			return r.State.SetBackfill(stream.Name, "", activeOp, true, r.Now())
 		}
 		backfill.Cursor = top.next
@@ -439,6 +468,15 @@ func (r *Runner) syncStream(stream Stream) error {
 		// page of a fresh walk preserves it too.
 		backfill = BackfillState{Started: true, Cursor: next, Done: done, Operation: activeOp}
 		if done {
+			if stream.Name == "posts" && !r.fellBack[stream.Name] {
+				if seedStarted, err := r.State.HasFlag("authored_posts_seed_started"); err != nil {
+					return err
+				} else if seedStarted {
+					if err := r.State.SetFlag("authored_posts_seeded", r.Now()); err != nil {
+						return err
+					}
+				}
+			}
 			r.Logger.Infof("X %s: history backfill complete", stream.Name)
 			return nil
 		}
@@ -1478,24 +1516,42 @@ func (r *Runner) syncEngagements(stream Stream) error {
 	recentCutoff := now.Add(-7 * 24 * time.Hour)
 	staleCutoff := now.Add(-refreshInterval)
 
-	for _, post := range candidates {
+	for idx, post := range candidates {
 		if pagesLeft <= 0 || r.summary.Deferred || r.exhausted {
 			break
 		}
 		isRecent := !post.CreatedAt.IsZero() && !post.CreatedAt.Before(recentCutoff)
 		wantReposts := explicit ||
+			post.RetweetersCursor != "" ||
 			(post.NeedsRefresh && (post.RetweetCount > 0 || post.RetweetersSyncedCount < 0)) ||
 			(post.RetweetCount > 0 && (post.RetweetersSyncedCount < post.RetweetCount || post.RetweetersSyncedAt.IsZero() || (isRecent && post.RetweetersSyncedAt.Before(staleCutoff))))
 		wantQuotes := explicit ||
+			post.QuotesCursor != "" ||
 			(post.NeedsRefresh && (post.QuoteCount > 0 || post.QuotesSyncedCount < 0)) ||
 			(post.QuoteCount > 0 && (post.QuotesSyncedCount < post.QuoteCount || post.QuotesSyncedAt.IsZero() || (isRecent && post.QuotesSyncedAt.Before(staleCutoff))))
 		wantReplies := explicit ||
+			post.RepliesCursor != "" ||
 			(post.NeedsRefresh && (post.ReplyCount > 0 || post.RepliesSyncedCount < 0)) ||
 			(post.ReplyCount > 0 && (post.RepliesSyncedCount < post.ReplyCount || post.RepliesSyncedAt.IsZero() || (isRecent && post.RepliesSyncedAt.Before(staleCutoff))))
 
+		// When more candidates sit behind this post, cap one post's share of
+		// this run's budget so a viral post with hundreds of reposts makes
+		// steady resumable progress without starving other posts in the same run.
+		postPages := pagesLeft
+		if !explicit && idx < len(candidates)-1 && pagesLeft > 2 {
+			share := budget / 2
+			if share < 2 {
+				share = 2
+			}
+			if postPages > share {
+				postPages = share
+			}
+		}
+		startPostPages := postPages
+
 		allDone := true
-		if wantReposts && pagesLeft > 0 && !r.summary.Deferred && !r.exhausted {
-			done, err := r.syncPostRetweeters(stream.Name, post, &pagesLeft)
+		if wantReposts && postPages > 0 && !r.summary.Deferred && !r.exhausted {
+			done, err := r.syncPostRetweeters(stream.Name, post, &postPages)
 			if err != nil {
 				return err
 			}
@@ -1503,8 +1559,8 @@ func (r *Runner) syncEngagements(stream Stream) error {
 				allDone = false
 			}
 		}
-		if wantQuotes && pagesLeft > 0 && !r.summary.Deferred && !r.exhausted {
-			done, err := r.syncPostQuotes(stream.Name, post, &pagesLeft)
+		if wantQuotes && postPages > 0 && !r.summary.Deferred && !r.exhausted {
+			done, err := r.syncPostQuotes(stream.Name, post, &postPages)
 			if err != nil {
 				var auth *AuthError
 				var limit *RateLimitError
@@ -1517,8 +1573,8 @@ func (r *Runner) syncEngagements(stream Stream) error {
 				allDone = false
 			}
 		}
-		if wantReplies && pagesLeft > 0 && !r.summary.Deferred && !r.exhausted {
-			done, err := r.syncPostReplies(stream.Name, post, &pagesLeft)
+		if wantReplies && postPages > 0 && !r.summary.Deferred && !r.exhausted {
+			done, err := r.syncPostReplies(stream.Name, post, &postPages)
 			if err != nil {
 				var auth *AuthError
 				var limit *RateLimitError
@@ -1531,6 +1587,13 @@ func (r *Runner) syncEngagements(stream Stream) error {
 				allDone = false
 			}
 		}
+		used := startPostPages - postPages
+		pagesLeft -= used
+		if used > 0 && r.State != nil {
+			if err := r.State.TouchPostEngagementAttempt(post.PostID, r.Now()); err != nil {
+				return err
+			}
+		}
 		if allDone && r.State != nil && post.NeedsRefresh {
 			if err := r.State.ClearPostNeedsEngagementRefresh(post.PostID, r.Now()); err != nil {
 				return err
@@ -1541,7 +1604,7 @@ func (r *Runner) syncEngagements(stream Stream) error {
 }
 
 func (r *Runner) syncPostRetweeters(scope string, post AuthoredPostState, pagesLeft *int) (bool, error) {
-	cursor := ""
+	cursor := post.RetweetersCursor
 	seenUsers := map[string]bool{}
 	totalSeen := int64(0)
 	completed := false
@@ -1583,6 +1646,11 @@ func (r *Runner) syncPostRetweeters(scope string, post AuthoredPostState, pagesL
 			break
 		}
 		cursor = page.BottomCursor
+		if r.State != nil {
+			if err := r.State.SavePostEngagementCursor(post.PostID, "repost", cursor, now); err != nil {
+				return false, err
+			}
+		}
 	}
 	if completed && r.State != nil {
 		syncedCount := totalSeen
@@ -1597,7 +1665,7 @@ func (r *Runner) syncPostRetweeters(scope string, post AuthoredPostState, pagesL
 }
 
 func (r *Runner) syncPostQuotes(scope string, post AuthoredPostState, pagesLeft *int) (bool, error) {
-	cursor := ""
+	cursor := post.QuotesCursor
 	seenPosts := map[string]bool{}
 	totalSeen := int64(0)
 	completed := false
@@ -1643,6 +1711,11 @@ func (r *Runner) syncPostQuotes(scope string, post AuthoredPostState, pagesLeft 
 			break
 		}
 		cursor = page.BottomCursor
+		if r.State != nil {
+			if err := r.State.SavePostEngagementCursor(post.PostID, "quote", cursor, now); err != nil {
+				return false, err
+			}
+		}
 	}
 	if completed && r.State != nil {
 		syncedCount := totalSeen
@@ -1657,7 +1730,7 @@ func (r *Runner) syncPostQuotes(scope string, post AuthoredPostState, pagesLeft 
 }
 
 func (r *Runner) syncPostReplies(scope string, post AuthoredPostState, pagesLeft *int) (bool, error) {
-	cursor := ""
+	cursor := post.RepliesCursor
 	seenPosts := map[string]bool{}
 	totalSeen := int64(0)
 	completed := false
@@ -1707,6 +1780,11 @@ func (r *Runner) syncPostReplies(scope string, post AuthoredPostState, pagesLeft
 			break
 		}
 		cursor = page.BottomCursor
+		if r.State != nil {
+			if err := r.State.SavePostEngagementCursor(post.PostID, "reply", cursor, now); err != nil {
+				return false, err
+			}
+		}
 	}
 	if completed && r.State != nil {
 		syncedCount := totalSeen
