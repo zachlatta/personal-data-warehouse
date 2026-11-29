@@ -46,7 +46,7 @@ Development practices:
   `@provisions_template` helper starts from a clone of the template that helper built, and
   `tests/test_warehouse_templates.py` proves that clone is the helper's fresh build, object by
   object. Do not decorate a helper whose result depends on anything but its warehouse. On mew-dev (24 vCPUs)
-  2026-11-28: ~124s full suite, ~4.7 GiB peak RSS + Postgres cgroup (down from ~10–12 GiB at
+  2026-11-28: ~124–132s full suite, ~4.7 GiB peak RSS + Postgres cgroup (down from ~10–12 GiB at
   27–36 workers). Each run writes and deletes ~7 GB; root is mounted without online `discard` there
   (fstrim.timer trims weekly), or the deletion's TRIMs stall the next run's first ~15s.
 * **The Go app deploys before the Python ensure path migrates a view.** A Go query that reads a
