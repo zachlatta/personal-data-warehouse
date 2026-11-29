@@ -308,6 +308,8 @@ def test_default_start_launches_extension_complete_postgres_on_a_dynamic_port() 
         "-d",
         "--name",
         "pdw-tests-owned-123",
+        "--memory",
+        "1024m",
         "--env",
         "POSTGRES_PASSWORD=postgres",
         "--env",
@@ -752,14 +754,15 @@ def test_an_unexpected_worker_id_is_refused() -> None:
 
 
 def test_auto_workers_are_capped_and_overrideable_via_env() -> None:
-    assert MAX_AUTO_WORKERS == 8
-    assert auto_worker_count({}, cpus=24) == 8
+    assert MAX_AUTO_WORKERS == 12
+    assert auto_worker_count({}, cpus=32) == 12
+    assert auto_worker_count({}, cpus=24) == 12
     assert auto_worker_count({}, cpus=16) == 8
     assert auto_worker_count({}, cpus=8) == 4
     assert auto_worker_count({}, cpus=1) == 1
-    assert auto_worker_count({"PDW_PYTEST_MAX_WORKERS": "12"}, cpus=24) == 12
+    assert auto_worker_count({"PDW_PYTEST_MAX_WORKERS": "8"}, cpus=24) == 8
     assert auto_worker_count({"PDW_PYTEST_MAX_WORKERS": "4"}, cpus=24) == 4
-    assert auto_worker_count({"PDW_PYTEST_MAX_WORKERS": "bogus"}, cpus=24) == 8
+    assert auto_worker_count({"PDW_PYTEST_MAX_WORKERS": "bogus"}, cpus=32) == 12
 
 
 def test_auto_workers_size_to_the_cpus_other_runs_leave_idle() -> None:
@@ -792,7 +795,7 @@ def test_auto_workers_cap_to_targeted_test_files(tmp_path) -> None:
 
     assert auto_worker_count({}, cpus=24, target_files=1) == 1
     assert auto_worker_count({}, cpus=24, target_files=5) == 5
-    assert auto_worker_count({}, cpus=24, target_files=20) == 8
+    assert auto_worker_count({}, cpus=24, target_files=20) == 12
 
 
 def test_workers_bypass_the_userland_port_proxy_when_the_container_ip_answers() -> None:

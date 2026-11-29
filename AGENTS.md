@@ -37,16 +37,17 @@ Development practices:
   `pdw_test_*` namespace, and a lock that guards one namespace's objects is keyed per namespace
   (`index_refresh_lock_key`, `query_role_setup_lock_key`). When the run owns its Postgres
   (`tests/local_test_runtime.py`), `-n auto` is 0.5 workers per idle CPU (sampled from
-  `/proc/stat`, capped at 8 — override `PDW_PYTEST_MAX_WORKERS` — half of MemAvailable, and
-  the targeted `.py` file count), so concurrent suites do not stack RAM. Each worker gets its own database (DDL invalidations and advisory locks are
+  `/proc/stat`, capped at 12 — override `PDW_PYTEST_MAX_WORKERS` — half of MemAvailable, and
+  the targeted `.py` file count), so concurrent suites do not stack RAM; the disposable
+  Postgres container is also memory-capped (`--memory 1024m`). Each worker gets its own database (DDL invalidations and advisory locks are
   per database) with JIT off, connects straight to the container IP, and tests run
   longest-first from the last run's durations in `.pytest_cache`. Each Postgres test then runs
   in its own database cloned from a worker template and dropped whole; a test calling a
   `@provisions_template` helper starts from a clone of the template that helper built, and
   `tests/test_warehouse_templates.py` proves that clone is the helper's fresh build, object by
-  object. Do not decorate a helper whose result depends on anything but its warehouse. On mew-dev (16 vCPUs)
-  2026-10-25: 247-288s → 47-62s, ~4 GiB peak; two overlapping suites peak at 6.5 GiB, not
-  9. Each run writes and deletes ~7 GB; root is mounted without online `discard` there
+  object. Do not decorate a helper whose result depends on anything but its warehouse. On mew-dev (24 vCPUs)
+  2026-11-28: ~124s full suite, ~4.7 GiB peak RSS + Postgres cgroup (down from ~10–12 GiB at
+  27–36 workers). Each run writes and deletes ~7 GB; root is mounted without online `discard` there
   (fstrim.timer trims weekly), or the deletion's TRIMs stall the next run's first ~15s.
 * **The Go app deploys before the Python ensure path migrates a view.** A Go query that reads a
   new `marts_*` column returns 500 ("column ... does not exist") until the next ensure run

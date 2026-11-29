@@ -266,7 +266,7 @@ OWNED_POSTGRES_URL_ENV = "PDW_TEST_OWNED_POSTGRES_URL"
 # via PDW_PYTEST_MAX_WORKERS) so high-core hosts (e.g. 24 vCPUs on mew-dev) do
 # not spawn 25-36 Python workers + 60-95 Postgres backends and burn ~10 GiB RAM.
 WORKERS_PER_CPU = 0.5
-MAX_AUTO_WORKERS = 8
+MAX_AUTO_WORKERS = 12
 
 
 # What one worker costs while the suite runs: its Python process (~180-220 MB
@@ -810,6 +810,8 @@ class PostgresTestRuntime:
                 "-d",
                 "--name",
                 container,
+                "--memory",
+                "1024m",
                 "--env",
                 "POSTGRES_PASSWORD=postgres",
                 "--env",
