@@ -12439,22 +12439,46 @@ class PostgresWarehouse:
             WHOOP_PRIVATE_HEART_RATE_SAMPLE_COLUMNS,
         )
 
-    def delete_whoop_private_heart_rate_samples(
-        self, *, account: str, start: datetime, end: datetime, keep_step_seconds: int
+    def replace_whoop_private_heart_rate_samples(
+        self,
+        *,
+        account: str,
+        start: datetime,
+        end: datetime,
+        rows: list[dict[str, Any]],
     ) -> None:
-        """Clear any other grain over a window the current grain just covered.
+        """Atomically replace all heart-rate samples for ``account`` over ``[start, end)``.
 
-        The series is one grid. A sample at a retired step whose timestamp does
-        not land on the current grid survives the upsert -- window boundaries
-        drift by milliseconds -- and then avg(heart_rate) over any range weights
-        that instant twice. Called AFTER the window is written, so the series is
-        never briefly empty.
+        ``metrics-service`` aligns its 6s grid to the request window's start, so
+        re-fetching an overlapping window returns a phase-shifted grid whose
+        timestamps do not collide with earlier fetches on the ``(account,
+        sample_at)`` primary key. Deleting the entire ``[start, end)`` slice and
+        inserting the replacement rows in one transaction guarantees that only
+        one grid ever survives in the slice while PostgreSQL MVCC (READ COMMITTED)
+        keeps concurrent readers from seeing an intermediate empty state before
+        commit.
+
+        An empty ``rows`` list (or non-positive window) is a no-op so a transient
+        empty API response can never wipe previously stored readings.
         """
-        self._command(
-            "DELETE FROM @whoop_private_heart_rate_samples "
-            "WHERE account = %s AND sample_at >= %s AND sample_at < %s AND step_seconds <> %s",
-            (account, start, end, int(keep_step_seconds)),
-        )
+        if not rows or end <= start:
+            return
+        self._command("BEGIN")
+        try:
+            self._command(
+                "DELETE FROM @whoop_private_heart_rate_samples "
+                "WHERE account = %s AND sample_at >= %s AND sample_at < %s",
+                (account, start, end),
+            )
+            self._insert_rows(
+                "whoop_private_heart_rate_samples",
+                rows,
+                WHOOP_PRIVATE_HEART_RATE_SAMPLE_COLUMNS,
+            )
+            self._command("COMMIT")
+        except Exception:
+            self._command("ROLLBACK")
+            raise
 
     def insert_whoop_private_journal_entries(self, rows: list[dict[str, Any]]) -> None:
         self._insert_rows("whoop_private_journal_entries", rows, WHOOP_PRIVATE_JOURNAL_ENTRY_COLUMNS)

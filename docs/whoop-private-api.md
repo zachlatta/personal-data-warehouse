@@ -93,6 +93,19 @@ coarser series. That is why the sync collects the whole history at 6 and keeps n
 workout-scoped second copy — see the WHOOP private-API section of `AGENTS.md`.
 A zero `data` value is a gap marker, not a reading, and is dropped.
 
+**Grid phase follows the request window's `start`, and the server resamples a
+finer series.** Requesting overlapping windows with different `start` timestamps
+(for example, sliding incremental lookbacks) returns 6.0s grids at different
+second/sub-second phases whose timestamps do not collide on `(account,
+sample_at)`. A naive upsert therefore accumulates multiple interleaved grids in
+the overlap; each fetched `[start, end)` slice must atomically replace all
+existing rows in that interval. Because the phase-shifted grids carry distinct
+heart-rate values at intermediate offsets (e.g., 1-3 seconds apart), the backend
+is resampling a finer underlying series rather than repeating a held 6s value.
+In principle, issuing six `step=6` requests shifted by 1 second each over the
+same window could reconstruct a ~1s series, though the warehouse currently
+stores a single 6s grid per slice.
+
 **`heart_rate` is the only metric name.** `hrv`, `rmssd`, `spo2`, `skin_temp`,
 `respiratory_rate` and `steps` all return 400 at a step that works for heart rate.
 There is no continuous HRV series here, contrary to what the iOS write-ups imply —

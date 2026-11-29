@@ -128,6 +128,11 @@ WHOOP_PRIVATE_STATUS_RATE_LIMITED = "rate_limited"
 #: the ONE grain the heart-rate series is stored at; changing it changes
 #: `whoop_private_collection_signature` and re-walks every day of history.
 WHOOP_PRIVATE_HEART_RATE_STEP_SECONDS = 6
+#: Bumped whenever a change to how heart-rate slices are fetched or stored
+#: requires re-walking history (``single_grid=1`` triggers the re-walk after
+#: switching to atomic per-slice replacement so overlapping phase-shifted 6s
+#: grids cannot accumulate).
+WHOOP_PRIVATE_HEART_RATE_SIGNATURE_VERSION = "single_grid=1"
 
 PUBLISH_SESSION_HINT = (
     "run `pdw whoop publish-session` on the Mac whose Chrome holds an "
@@ -304,7 +309,7 @@ def whoop_private_collection_signature(collection: str) -> str:
     window, which is true of every collection but this one.
     """
     if collection == "heart_rate":
-        return f"step={WHOOP_PRIVATE_HEART_RATE_STEP_SECONDS}"
+        return f"step={WHOOP_PRIVATE_HEART_RATE_STEP_SECONDS};{WHOOP_PRIVATE_HEART_RATE_SIGNATURE_VERSION}"
     return ""
 
 
@@ -1088,12 +1093,17 @@ class WhoopPrivateSyncRunner:
           chunk is 3,600 points carrying their own raw_json, and a run's budget
           is dozens of chunks; accumulating them all before one insert was
           affordable at minute grain and is not now.
-        * **The stale grain is deleted over exactly the window just written,
-          after it is written.** A 60s sample colliding with a 6s sample on the
-          primary key loses to it, but one whose millisecond offset misses the
-          6s grid survives beside it and double-counts that minute in every
-          average. Deleting after the insert means the series is never briefly
-          empty.
+        * **Each fetched slice atomically replaces ``[slice.start, slice.end)``
+          in one transaction.** ``metrics-service`` phases its 6s grid to the
+          request window's start, so re-fetching an overlapping recent window
+          returns shifted timestamps that do not collide on the primary key.
+          Deleting the whole ``[slice.start, slice.end)`` interval and inserting
+          the new rows (clamped to ``[slice.start, slice.end)`` so boundary
+          samples cannot leak into neighboring slices) in a single transaction
+          leaves exactly one grid per slice while PostgreSQL MVCC keeps
+          concurrent readers from seeing an intermediate empty state. An empty
+          or failed API response skips the replace so it can never wipe stored
+          readings.
         * **The floor is the account's first cycle**, not `full_sync_start`. A
           member has no heart rate before they had a WHOOP, and production spent
           real runs walking an account whose first cycle is 2025-10-23 back to
@@ -1118,22 +1128,24 @@ class WhoopPrivateSyncRunner:
                     end=slice_.end,
                     step=WHOOP_PRIVATE_HEART_RATE_STEP_SECONDS,
                 )
-                rows = heart_rate_samples_to_rows(
-                    account=config.account,
-                    payload=payload,
-                    step_seconds=WHOOP_PRIVATE_HEART_RATE_STEP_SECONDS,
-                    synced_at=synced_at,
-                )
+                rows = [
+                    row
+                    for row in heart_rate_samples_to_rows(
+                        account=config.account,
+                        payload=payload,
+                        step_seconds=WHOOP_PRIVATE_HEART_RATE_STEP_SECONDS,
+                        synced_at=synced_at,
+                    )
+                    if slice_.start <= row["sample_at"] < slice_.end
+                ]
                 if rows:
-                    self._warehouse.insert_whoop_private_heart_rate_samples(rows)
+                    self._warehouse.replace_whoop_private_heart_rate_samples(
+                        account=config.account,
+                        start=slice_.start,
+                        end=slice_.end,
+                        rows=rows,
+                    )
                     written += len(rows)
-                _call_supported(
-                    self._warehouse.delete_whoop_private_heart_rate_samples,
-                    account=config.account,
-                    start=slice_.start,
-                    end=slice_.end,
-                    keep_step_seconds=WHOOP_PRIVATE_HEART_RATE_STEP_SECONDS,
-                )
         return written, plan.sync_type, plan.next_cursor
 
     def _heart_rate_floor(self, config: WhoopPrivateConfig) -> datetime | None:

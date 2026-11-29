@@ -189,10 +189,15 @@ resuming it would have left every historic row at the old grain forever. A run
 that reads a different signature starts that collection's backfill again from
 now — no `force_full_sync`, no operator who has to know. The walk is bounded by
 `WHOOP_PRIVATE_HEART_RATE_CHUNKS_PER_RUN` (48 six-hour chunks, twelve days a
-run), so a year of history is ~30 runs. The old grain is deleted over exactly
-each window the new one has just written, *after* it is written: two grids in one
-table double-count every minute whose old timestamp misses the new grid, and
-deleting first would leave the series briefly empty.
+run), so a year of history is ~30 runs. Because `metrics-service` aligns its 6s
+grid phase to each request's `start` timestamp, overlapping incremental fetches
+return phase-shifted timestamps that do not collide on `(account, sample_at)`.
+Each non-empty slice therefore deletes all stored rows in `[slice.start,
+slice.end)` and inserts the new rows (clamped to `[slice.start, slice.end)`) in
+one transaction: only one grid ever survives in the slice, PostgreSQL MVCC
+keeps concurrent readers from seeing an intermediate empty state before commit,
+and an empty or failed API response skips the replace so stored readings are
+never wiped.
 
 **The backfill floor is the account's first cycle, not `full_sync_start`.** A
 member has no heart rate before they had a WHOOP. Left at the configured floor

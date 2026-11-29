@@ -363,27 +363,34 @@ def test_samples_upsert_by_their_natural_key(warehouse: PostgresWarehouse) -> No
 
 
 
-def test_a_retired_grain_is_deleted_over_exactly_the_window_rewritten(
+def test_replace_heart_rate_samples_atomically_replaces_slice_and_preserves_bounds(
     warehouse: PostgresWarehouse,
 ) -> None:
-    """One table, one grid.
+    """One table, one grid per [start, end) slice.
 
-    A retired-grain sample that lands on the current grid loses the upsert to
-    the finer reading; one whose millisecond offset misses it survives beside it
-    and weights that instant twice in every average. The delete is scoped to the
-    window just written -- a sample outside it has not been replaced yet and
-    must not be removed, or the series goes briefly empty behind the walk.
+    Both a retired-grain sample (60s) and a phase-shifted 6s sample from an
+    earlier overlapping fetch miss the new primary-key timestamps and would
+    accumulate beside them. Replacing ``[start, end)`` in one transaction drops
+    every prior sample for that account inside ``[start, end)`` and inserts the
+    new grid atomically, leaving rows before ``start``, on/after ``end``, and
+    belonging to other accounts untouched.
     """
     warehouse.ensure_whoop_private_tables()
     synced_at = datetime(2026, 8, 23, 12, tzinfo=UTC)
     start = datetime(2026, 8, 23, 6, tzinfo=UTC)
     end = datetime(2026, 8, 23, 12, tzinfo=UTC)
+    other_account = "someone-else@example.com"
 
-    def sample(sample_at: datetime, step_seconds: int) -> dict:
+    def sample(
+        sample_at: datetime,
+        step_seconds: int = 6,
+        heart_rate: int = 60,
+        account: str = ACCOUNT,
+    ) -> dict:
         return {
-            "account": ACCOUNT,
+            "account": account,
             "sample_at": sample_at,
-            "heart_rate": 60,
+            "heart_rate": heart_rate,
             "step_seconds": step_seconds,
             "raw_json": {},
             "synced_at": synced_at,
@@ -392,30 +399,182 @@ def test_a_retired_grain_is_deleted_over_exactly_the_window_rewritten(
 
     warehouse.insert_whoop_private_heart_rate_samples(
         [
-            sample(start + timedelta(seconds=31), 60),  # stale grain, inside
-            sample(start + timedelta(seconds=36), 6),  # current grain, inside
-            sample(start - timedelta(minutes=1), 60),  # stale grain, OUTSIDE
-            sample(end, 60),  # stale grain, on the exclusive upper bound
+            sample(start + timedelta(seconds=31), step_seconds=60, heart_rate=59),  # stale grain, inside
+            sample(start + timedelta(seconds=36), step_seconds=6, heart_rate=61),  # old 6s phase, inside
+            sample(start - timedelta(minutes=1), step_seconds=6, heart_rate=58),  # outside (< start)
+            sample(end, step_seconds=6, heart_rate=62),  # on exclusive upper bound
+            sample(start + timedelta(seconds=36), step_seconds=6, heart_rate=70, account=other_account),
         ]
     )
 
-    warehouse.delete_whoop_private_heart_rate_samples(
-        account=ACCOUNT, start=start, end=end, keep_step_seconds=6
+    warehouse.replace_whoop_private_heart_rate_samples(
+        account=ACCOUNT,
+        start=start,
+        end=end,
+        rows=[
+            sample(start + timedelta(seconds=38), step_seconds=6, heart_rate=66),
+            sample(start + timedelta(seconds=44), step_seconds=6, heart_rate=67),
+        ],
     )
 
     assert sorted(
         warehouse._query(
-            "SELECT sample_at, step_seconds FROM @whoop_private_heart_rate_samples "
-            "WHERE account = %s ORDER BY sample_at",
-            (ACCOUNT,),
+            "SELECT account, sample_at, heart_rate, step_seconds "
+            "FROM @whoop_private_heart_rate_samples ORDER BY account, sample_at"
         )
     ) == sorted(
         [
-            (start - timedelta(minutes=1), 60),
-            (start + timedelta(seconds=36), 6),
-            (end, 60),
+            (ACCOUNT, start - timedelta(minutes=1), 58, 6),
+            (ACCOUNT, start + timedelta(seconds=38), 66, 6),
+            (ACCOUNT, start + timedelta(seconds=44), 67, 6),
+            (ACCOUNT, end, 62, 6),
+            (other_account, start + timedelta(seconds=36), 70, 6),
         ]
     )
+
+
+def test_replace_heart_rate_samples_empty_rows_is_noop(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """An empty replacement batch must never wipe existing samples."""
+    warehouse.ensure_whoop_private_tables()
+    synced_at = datetime(2026, 8, 23, 12, tzinfo=UTC)
+    start = datetime(2026, 8, 23, 6, tzinfo=UTC)
+    end = datetime(2026, 8, 23, 12, tzinfo=UTC)
+
+    warehouse.insert_whoop_private_heart_rate_samples(
+        [
+            {
+                "account": ACCOUNT,
+                "sample_at": start + timedelta(seconds=6),
+                "heart_rate": 64,
+                "step_seconds": 6,
+                "raw_json": {},
+                "synced_at": synced_at,
+                "sync_version": 1,
+            }
+        ]
+    )
+
+    warehouse.replace_whoop_private_heart_rate_samples(
+        account=ACCOUNT, start=start, end=end, rows=[]
+    )
+
+    assert warehouse._query(
+        "SELECT heart_rate FROM @whoop_private_heart_rate_samples WHERE account = %s",
+        (ACCOUNT,),
+    ) == [(64,)]
+
+
+def test_replace_heart_rate_samples_rolls_back_on_insert_failure(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """DELETE and INSERT run in one transaction, so a failed insert keeps the old slice intact."""
+    warehouse.ensure_whoop_private_tables()
+    synced_at = datetime(2026, 8, 23, 12, tzinfo=UTC)
+    start = datetime(2026, 8, 23, 6, tzinfo=UTC)
+    end = datetime(2026, 8, 23, 12, tzinfo=UTC)
+
+    warehouse.insert_whoop_private_heart_rate_samples(
+        [
+            {
+                "account": ACCOUNT,
+                "sample_at": start + timedelta(seconds=6),
+                "heart_rate": 64,
+                "step_seconds": 6,
+                "raw_json": {},
+                "synced_at": synced_at,
+                "sync_version": 1,
+            }
+        ]
+    )
+
+    with pytest.raises(KeyError):
+        warehouse.replace_whoop_private_heart_rate_samples(
+            account=ACCOUNT,
+            start=start,
+            end=end,
+            rows=[{"account": ACCOUNT, "sample_at": start + timedelta(seconds=8)}],
+        )
+
+    assert warehouse._query(
+        "SELECT sample_at, heart_rate FROM @whoop_private_heart_rate_samples WHERE account = %s",
+        (ACCOUNT,),
+    ) == [(start + timedelta(seconds=6), 64)]
+
+
+def test_replace_heart_rate_samples_keeps_workout_mart_at_single_grid(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """marts_health.workout_heart_rate_samples must reflect only the single replaced grid."""
+    warehouse.ensure_whoop_tables()
+    warehouse.ensure_whoop_private_tables()
+    warehouse._ensure_health_marts_views()
+    synced_at = datetime(2026, 8, 23, 12, tzinfo=UTC)
+    workout_start = datetime(2026, 8, 23, 10, 0, 0, tzinfo=UTC)
+    workout_end = datetime(2026, 8, 23, 10, 1, 0, tzinfo=UTC)
+    warehouse.insert_whoop_workouts(
+        [
+            {
+                "account": ACCOUNT,
+                "workout_id": "w-grid-1",
+                "v1_id": 0,
+                "whoop_user_id": 1,
+                "created_at": workout_start,
+                "updated_at": workout_end,
+                "start_at": workout_start,
+                "end_at": workout_end,
+                "timezone_offset": "+00:00",
+                "sport_name": "running",
+                "sport_id": 0,
+                "score_state": "SCORED",
+                "strain": 10.0,
+                "average_heart_rate": 140,
+                "max_heart_rate": 160,
+                "kilojoule": 200.0,
+                "percent_recorded": 100.0,
+                "distance_meter": 1000.0,
+                "altitude_gain_meter": 0.0,
+                "altitude_change_meter": 0.0,
+                "zone_durations_json": {},
+                "score_json": {},
+                "raw_json": {},
+                "synced_at": synced_at,
+                "sync_version": 1,
+            }
+        ]
+    )
+
+    def make_grid(offset_seconds: int, bpm: int) -> list[dict]:
+        return [
+            {
+                "account": ACCOUNT,
+                "sample_at": workout_start + timedelta(seconds=offset_seconds + 6 * i),
+                "heart_rate": bpm,
+                "step_seconds": 6,
+                "raw_json": {},
+                "synced_at": synced_at,
+                "sync_version": 1,
+            }
+            for i in range(10)
+            if workout_start + timedelta(seconds=offset_seconds + 6 * i) < workout_end
+        ]
+
+    warehouse.replace_whoop_private_heart_rate_samples(
+        account=ACCOUNT, start=workout_start, end=workout_end, rows=make_grid(0, 140)
+    )
+    warehouse.replace_whoop_private_heart_rate_samples(
+        account=ACCOUNT, start=workout_start, end=workout_end, rows=make_grid(3, 145)
+    )
+
+    mart_rows = warehouse._query(
+        "SELECT elapsed_seconds, heart_rate FROM @marts_health_workout_heart_rate_samples "
+        "WHERE workout_id = %s ORDER BY sample_at",
+        ("w-grid-1",),
+    )
+    assert len(mart_rows) == 10
+    assert {hr for _elapsed, hr in mart_rows} == {145}
+    assert [elapsed for elapsed, _hr in mart_rows] == [3 + 6 * i for i in range(10)]
 
 
 def test_pruning_state_removes_retired_collections_and_keeps_live_ones(

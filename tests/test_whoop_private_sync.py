@@ -91,7 +91,7 @@ class FakeWhoopPrivateWarehouse:
         self.sleep_events: list[dict] = []
         self.heart_rate_samples: list[dict] = []
         self.heart_rate_batches: list[list[dict]] = []
-        self.heart_rate_deletes: list[dict] = []
+        self.heart_rate_replaces: list[dict] = []
         self.journal_entries: list[dict] = []
         self.sports: list[dict] = []
         self.documents: list[dict] = []
@@ -171,11 +171,19 @@ class FakeWhoopPrivateWarehouse:
         self.heart_rate_samples.extend(rows)
         self.heart_rate_batches.append(list(rows))
 
-    def delete_whoop_private_heart_rate_samples(self, *, account, start, end, keep_step_seconds):
-        self.heart_rate_deletes.append(
-            {"account": account, "start": start, "end": end, "keep_step_seconds": keep_step_seconds}
+    def replace_whoop_private_heart_rate_samples(self, *, account, start, end, rows):
+        if not rows or end <= start:
+            return
+        self.heart_rate_samples = [
+            row
+            for row in self.heart_rate_samples
+            if not (row["account"] == account and start <= row["sample_at"] < end)
+        ]
+        self.heart_rate_samples.extend(rows)
+        self.heart_rate_batches.append(list(rows))
+        self.heart_rate_replaces.append(
+            {"account": account, "start": start, "end": end, "count": len(rows)}
         )
-        return 0
 
     def insert_whoop_private_journal_entries(self, rows):
         self.journal_entries.extend(rows)
@@ -869,50 +877,224 @@ def test_each_chunk_is_written_before_the_next_is_fetched(monkeypatch) -> None:
     assert all(batch for batch in warehouse.heart_rate_batches)
 
 
-def test_a_rewalk_drops_the_samples_left_behind_at_the_old_grain(monkeypatch) -> None:
+def test_a_rewalk_atomically_replaces_each_fetched_slice(monkeypatch) -> None:
     """Two grids in one table double-count every aggregate.
 
-    A 60s sample and a 6s sample landing on the same instant collide on the
-    primary key and the finer one wins, but a 60s sample whose timestamp is not
-    on the 6s grid -- window boundaries drift by milliseconds -- survives beside
-    it, and then avg(heart_rate) over any range weights those minutes twice. The
-    stale grain is deleted over exactly the window just written, AFTER it is
-    written, so the series is never briefly empty.
+    Both a retired 60s grain and a phase-shifted 6s grid from an earlier
+    sliding window miss the new primary-key timestamps and would survive beside
+    the new rows. Each non-empty slice replaces ``[slice.start, slice.end)`` in
+    one transaction so only one grid ever survives.
     """
     warehouse = FakeWhoopPrivateWarehouse(session=_session_row())
 
     _run(monkeypatch, warehouse=warehouse, client=FakeWhoopPrivateClient())
 
-    assert warehouse.heart_rate_deletes
-    assert {delete["keep_step_seconds"] for delete in warehouse.heart_rate_deletes} == {6}
-    written = [
-        (min(row["sample_at"] for row in batch), max(row["sample_at"] for row in batch))
-        for batch in warehouse.heart_rate_batches
+    assert warehouse.heart_rate_replaces
+    assert len(warehouse.heart_rate_replaces) == len(warehouse.heart_rate_batches)
+    for replace, batch in zip(warehouse.heart_rate_replaces, warehouse.heart_rate_batches, strict=True):
+        assert all(replace["start"] <= row["sample_at"] < replace["end"] for row in batch)
+
+
+def test_overlapping_phase_shifted_heart_rate_fetches_leave_one_grid(monkeypatch) -> None:
+    """Two overlapping fetches with shifted 6s phases must leave exactly one grid in the overlap."""
+    run1_now = NOW
+    run2_now = NOW + timedelta(minutes=15, seconds=2)
+    state = {
+        (ACCOUNT, "heart_rate"): {
+            "watermark_updated_at": NOW - timedelta(days=30),
+            "last_sync_type": "incremental",
+            "status": "ok",
+            "collection_signature": whoop_private_collection_signature("heart_rate"),
+            "updated_at": NOW - timedelta(minutes=15),
+        }
+    }
+    warehouse = FakeWhoopPrivateWarehouse(
+        state=state,
+        session=_session_row(),
+        earliest_cycle_day=(NOW - timedelta(days=30)).date(),
+    )
+
+    class PhaseShiftedHeartRateClient(FakeWhoopPrivateClient):
+        def heart_rate(self, *, user_id, start, end, step):
+            self._record("heart_rate", user_id=user_id, start=start, end=end, step=step)
+            # Emit a clean 6s grid anchored to `start` (mimicking metrics-service).
+            values = []
+            cursor = start
+            bpm = 70 if int(start.timestamp()) % 6 == 0 else 75
+            while cursor < end:
+                values.append({"time": int(cursor.timestamp() * 1000), "data": bpm})
+                cursor += timedelta(minutes=5)
+            return {"name": "heart_rate", "start": int(start.timestamp() * 1000), "values": values}
+
+    client = PhaseShiftedHeartRateClient()
+    _run(monkeypatch, warehouse=warehouse, client=client, now=run1_now)
+    # Persist state from run 1 so run 2 is an incremental overlap.
+    for row in warehouse.state_rows:
+        warehouse.state[(row["account"], row["collection"])] = row
+    warehouse.state_rows.clear()
+
+    _run(monkeypatch, warehouse=warehouse, client=client, now=run2_now)
+
+    run1_start = run1_now - timedelta(hours=6)
+    run2_start = run2_now - timedelta(hours=6)
+    in_overlap = [
+        row for row in warehouse.heart_rate_samples if run2_start <= row["sample_at"] < run1_now
     ]
-    for oldest, newest in written:
-        assert any(
-            delete["start"] <= oldest and delete["end"] >= newest
-            for delete in warehouse.heart_rate_deletes
-        ), "every written window must have had its stale grain cleared"
+    before_overlap = [
+        row for row in warehouse.heart_rate_samples if run1_start <= row["sample_at"] < run2_start
+    ]
+    after_overlap = [
+        row for row in warehouse.heart_rate_samples if run1_now <= row["sample_at"] < run2_now
+    ]
+
+    assert before_overlap, "non-overlapping earlier rows from run 1 must be preserved"
+    assert all(row["heart_rate"] == 70 for row in before_overlap)
+    assert in_overlap, "overlap must contain run 2's grid"
+    assert {row["heart_rate"] for row in in_overlap} == {75}, (
+        "overlap must hold only run 2's phase-shifted grid, with zero leftover run-1 rows"
+    )
+    assert {int(row["sample_at"].timestamp()) % 6 for row in in_overlap} == {2}
+    assert after_overlap, "new tail rows from run 2 must be stored"
+
+
+def test_empty_heart_rate_response_does_not_wipe_stored_samples(monkeypatch) -> None:
+    """An empty or all-zero API response must never delete existing stored samples."""
+    existing_sample = {
+        "account": ACCOUNT,
+        "sample_at": NOW - timedelta(hours=2),
+        "heart_rate": 64,
+        "step_seconds": 6,
+        "raw_json": {"data": 64},
+        "synced_at": NOW - timedelta(minutes=15),
+        "sync_version": 1,
+    }
+    state = {
+        (ACCOUNT, "heart_rate"): {
+            "watermark_updated_at": NOW - timedelta(days=30),
+            "last_sync_type": "incremental",
+            "status": "ok",
+            "collection_signature": whoop_private_collection_signature("heart_rate"),
+            "updated_at": NOW - timedelta(minutes=15),
+        }
+    }
+    warehouse = FakeWhoopPrivateWarehouse(
+        state=state,
+        session=_session_row(),
+        earliest_cycle_day=(NOW - timedelta(days=30)).date(),
+    )
+    warehouse.heart_rate_samples.append(existing_sample)
+
+    class EmptyHeartRateClient(FakeWhoopPrivateClient):
+        def heart_rate(self, *, user_id, start, end, step):
+            self._record("heart_rate", user_id=user_id, start=start, end=end, step=step)
+            return {
+                "name": "heart_rate",
+                "start": int(start.timestamp() * 1000),
+                "values": [{"time": int(start.timestamp() * 1000), "data": 0}],
+            }
+
+    _run(monkeypatch, warehouse=warehouse, client=EmptyHeartRateClient())
+
+    assert not warehouse.heart_rate_replaces
+    assert warehouse.heart_rate_samples == [existing_sample]
+
+
+def test_boundary_samples_outside_slice_bounds_are_not_written(monkeypatch) -> None:
+    """Samples returned slightly before slice.start or on slice.end must not leak into neighbors."""
+    state = {
+        (ACCOUNT, "heart_rate"): {
+            "watermark_updated_at": NOW - timedelta(days=30),
+            "last_sync_type": "incremental",
+            "status": "ok",
+            "collection_signature": whoop_private_collection_signature("heart_rate"),
+            "updated_at": NOW - timedelta(minutes=15),
+        }
+    }
+    warehouse = FakeWhoopPrivateWarehouse(
+        state=state,
+        session=_session_row(),
+        earliest_cycle_day=(NOW - timedelta(days=30)).date(),
+    )
+
+    class LeakyBoundaryClient(FakeWhoopPrivateClient):
+        def heart_rate(self, *, user_id, start, end, step):
+            self._record("heart_rate", user_id=user_id, start=start, end=end, step=step)
+            return {
+                "name": "heart_rate",
+                "start": int(start.timestamp() * 1000),
+                "values": [
+                    {"time": int((start - timedelta(milliseconds=200)).timestamp() * 1000), "data": 60},
+                    {"time": int((start + timedelta(seconds=6)).timestamp() * 1000), "data": 65},
+                    {"time": int(end.timestamp() * 1000), "data": 70},
+                ],
+            }
+
+    _run(monkeypatch, warehouse=warehouse, client=LeakyBoundaryClient())
+
+    assert [row["heart_rate"] for row in warehouse.heart_rate_samples] == [65]
+
+
+def test_heart_rate_api_error_preserves_stored_samples_and_old_signature(monkeypatch) -> None:
+    """A failing API call must never wipe existing samples or advance collection_signature."""
+    existing_sample = {
+        "account": ACCOUNT,
+        "sample_at": NOW - timedelta(hours=2),
+        "heart_rate": 64,
+        "step_seconds": 6,
+        "raw_json": {"data": 64},
+        "synced_at": NOW - timedelta(minutes=15),
+        "sync_version": 1,
+    }
+    state = {
+        (ACCOUNT, "heart_rate"): {
+            "watermark_updated_at": NOW - timedelta(days=30),
+            "last_sync_type": "backfill",
+            "status": "ok",
+            "collection_signature": "step=6",
+            "updated_at": NOW - timedelta(minutes=15),
+        }
+    }
+    warehouse = FakeWhoopPrivateWarehouse(
+        state=state,
+        session=_session_row(),
+        earliest_cycle_day=(NOW - timedelta(days=30)).date(),
+    )
+    warehouse.heart_rate_samples.append(existing_sample)
+
+    class FailingHeartRateClient(FakeWhoopPrivateClient):
+        def heart_rate(self, *, user_id, start, end, step):
+            self._record("heart_rate", user_id=user_id, start=start, end=end, step=step)
+            raise RuntimeError("transient metrics-service 503")
+
+    with pytest.raises(RuntimeError, match="heart_rate: transient metrics-service 503"):
+        _run(monkeypatch, warehouse=warehouse, client=FailingHeartRateClient())
+
+    assert not warehouse.heart_rate_replaces
+    assert warehouse.heart_rate_samples == [existing_sample]
+    recorded = next(row for row in warehouse.state_rows if row["collection"] == "heart_rate")
+    assert recorded["status"] == "failed"
+    assert recorded["collection_signature"] == "step=6"
 
 
 def test_changing_the_heart_rate_grain_rewalks_every_day_it_owns(monkeypatch) -> None:
     """The stored signature is what makes the re-walk automatic.
 
-    Switching the step is not a going-forward change: every historic row is at
-    the old grain, and a cursor that has already reached the floor would never
-    revisit them. The collection records what its rows depend on, and a run that
-    reads a different signature starts the backfill again from now -- the same
-    contract `adapter_signature` gives the timeline.
+    Switching the step or slice-replace semantics is not a going-forward change:
+    every historic row was produced under the old rule, and a cursor that has
+    already reached the floor would never revisit them. The collection records
+    what its rows depend on, and a run that reads a different signature starts
+    the backfill again from now -- the same contract `adapter_signature` gives
+    the timeline.
     """
     finished = {
         (ACCOUNT, "heart_rate"): {
-            # A cursor that has already walked back past the floor: without a
-            # signature this collection is DONE and re-walks nothing, forever.
+            # A cursor that has already walked back past the floor under the
+            # pre-single-grid signature: without a signature bump this
+            # collection is DONE and re-walks nothing, forever.
             "watermark_updated_at": datetime(2025, 1, 1, tzinfo=UTC),
             "last_sync_type": "backfill",
             "status": "ok",
-            "collection_signature": "step=60",
+            "collection_signature": "step=6",
             "updated_at": NOW,
         }
     }
@@ -922,11 +1104,11 @@ def test_changing_the_heart_rate_grain_rewalks_every_day_it_owns(monkeypatch) ->
     _run(monkeypatch, warehouse=warehouse, client=client)
 
     heart_rate_calls = [params for endpoint, params in client.calls if endpoint == "heart_rate"]
-    assert heart_rate_calls, "a changed grain must re-fetch"
+    assert heart_rate_calls, "a changed signature must re-fetch"
     assert max(call["end"] for call in heart_rate_calls) == NOW, "the re-walk restarts at now"
     recorded = next(row for row in warehouse.state_rows if row["collection"] == "heart_rate")
     assert recorded["collection_signature"] == whoop_private_collection_signature("heart_rate")
-    assert recorded["collection_signature"] == "step=6"
+    assert recorded["collection_signature"] == "step=6;single_grid=1"
     # Not resumed from 2025-01-01: the cursor is back to one backfill span
     # below now, which is where a walk that starts over stores itself.
     assert recorded["watermark_updated_at"] == NOW - timedelta(hours=12)
