@@ -251,6 +251,12 @@ and `avdmanager create avd`. With Metro on a fixed port, `adb reverse
 tcp:<port> tcp:<port>` before every launch: the mapping is dropped whenever
 the app process dies, and the dev client then reports a connection refused.
 
+`plugins/with-bounded-gradle.js` caps the generated Android build's memory
+(Gradle heap, in-process Kotlin, no daemons, two workers, ninja job pools) and
+builds only `arm64-v8a`, which every phone and Apple-silicon emulator runs. An
+x86_64 emulator needs `PDW_ANDROID_ARCHS=x86_64` (comma-separated for several)
+set at prebuild, then `npx expo prebuild --clean`.
+
 EAS project: `pdw` under the `zlatta` account (`extra.eas.projectId` in
 `app.json`); bundle id `com.zachlatta.pdw`. For a real device build, run
 `eas build --platform ios --profile development` after `eas credentials` has

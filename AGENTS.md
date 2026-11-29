@@ -37,11 +37,11 @@ Development practices:
   `pdw_test_*` namespace, and a lock that guards one namespace's objects is keyed per namespace
   (`index_refresh_lock_key`, `query_role_setup_lock_key`). When the run owns its Postgres
   (`tests/local_test_runtime.py`), `-n auto` is 0.5 workers per idle CPU (sampled from
-  `/proc/stat`, capped at 12 — override `PDW_PYTEST_MAX_WORKERS` — half of MemAvailable, and
-  the targeted `.py` file count), so concurrent suites do not stack RAM; the disposable
-  Postgres container is also memory-capped (`--memory 1024m`). Each worker gets its own database (DDL invalidations and advisory locks are
-  per database) with JIT off, connects straight to the container IP, and tests run
-  longest-first from the last run's durations in `.pytest_cache`. Each Postgres test then runs
+  `/proc/stat`), capped at 12 (`PDW_PYTEST_MAX_WORKERS` overrides), at half of MemAvailable
+  and at the number of `.py` files named on the command line, so concurrent suites do not
+  stack RAM; the disposable Postgres container is capped at `--memory 1024m`. Each worker
+  gets its own database (DDL invalidations and advisory locks are per database) with JIT
+  off, connects straight to the container IP, and tests run longest-first from the last run's durations in `.pytest_cache`. Each Postgres test then runs
   in its own database cloned from a worker template and dropped whole; a test calling a
   `@provisions_template` helper starts from a clone of the template that helper built, and
   `tests/test_warehouse_templates.py` proves that clone is the helper's fresh build, object by

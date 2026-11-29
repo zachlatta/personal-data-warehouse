@@ -9,7 +9,6 @@ const DEFAULT_ANDROID_ARCHS = 'arm64-v8a';
 
 const BOUNDED_GRADLE_PROPERTIES = Object.freeze({
   'org.gradle.jvmargs': '-Xmx2048m -XX:MaxMetaspaceSize=512m',
-  'kotlin.daemon.jvmargs': '-Xmx1024m',
   'kotlin.compiler.execution.strategy': 'in-process',
   'org.gradle.daemon': 'false',
   'org.gradle.parallel': 'false',
