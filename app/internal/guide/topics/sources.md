@@ -182,8 +182,8 @@ ORDER BY observed_at
 LIMIT 500;
 ```
 
-Only posts the uploader re-reads gain rows: its newest posts page, plus his posts embedded in the quotes and notifications it reads.
-`marts_ops.x_post_engagement_coverage` compares each post's newest `retweet_count`/
+Only posts the uploader re-reads gain rows: its newest posts page, plus his posts embedded
+in the quotes and notifications it reads. `marts_ops.x_post_engagement_coverage` compares each post's newest `retweet_count`/
 `quote_count` with the reposters/quoters recorded (`repost_gap`, `quote_gap`,
 `coverage_status`). `base_x.followers` tracks current and past followers
 (`is_following = 1` active, `0` unfollowed with `unfollowed_at` when noticed; `first_seen_at`,

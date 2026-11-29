@@ -291,11 +291,6 @@ def is_own_post(post_row: Mapping[str, Any]) -> bool:
     )
 
 
-def post_metric_snapshot_rows(post_rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """One base_x.post_metric_snapshots row per own top-level post row, observed at the batch's export."""
-    return [_snapshot_row(row) for row in post_rows if is_own_post(row)]
-
-
 #: Record types whose raw JSON can carry one of Zach's posts as it was at the
 #: read: a quote (``quoted_status_result``), a repost of it
 #: (``legacy.retweeted_status_result``), or a notification's tweet.

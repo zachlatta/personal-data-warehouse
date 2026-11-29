@@ -21,7 +21,6 @@ from personal_data_warehouse.x_drive_ingest import (
     batch_post_metric_snapshot_rows,
     is_own_post,
     iter_batch_payloads,
-    post_metric_snapshot_rows,
     record_to_post_row,
 )
 from personal_data_warehouse.x_metric_snapshot_backfill import XMetricSnapshotBackfill, format_summary
@@ -117,7 +116,13 @@ def test_only_zachs_own_posts_quotes_and_replies_get_snapshots_not_his_reposts_o
         False,
         False,
     ]
-    rows = post_metric_snapshot_rows([own, repost, others])
+    rows = batch_post_metric_snapshot_rows(
+        [
+            own_post(exported_at=iso(12)),
+            own_post("5", exported_at=iso(12), is_retweet=True, retweeted_post_id="7"),
+            others_post("6", exported_at=iso(12)),
+        ]
+    )
     assert rows == [
         {
             "account": "zachlatta",
