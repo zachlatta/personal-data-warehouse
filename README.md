@@ -506,7 +506,11 @@ web client uses, with that browser's login. It posts them to `/ingest/x/batch`, 
 every repost, quote, reply, and like, expanding grouped notifications and reading `Retweeters` /
 quote search / `TweetDetail` directly), `base_x.notifications` (interactions),
 `base_x.followers` (current and past followers with `unfollowed_at`), and
-`base_x.follower_events` (`followed`/`unfollowed` transitions). Timeline adapters (`x_post`,
+`base_x.follower_events` (`followed`/`unfollowed` transitions), and
+`base_x.post_metric_snapshots` (the count history of his own posts: one row per read whose
+reply, repost, like, quote, bookmark or view count moved, since `base_x.posts` keeps only
+the newest). `marts_ops.x_post_engagement_coverage` compares each post's newest repost and
+quote counts with the reposters and quoters recorded. Timeline adapters (`x_post`,
 `x_post_engagement`, `x_notification`, `x_follower_event`, source `x`) file his posts, reposts,
 likes and bookmarks as `self`, replies/mentions/quotes as `direct`, per-person reposts and
 likes/follows/unfollows as `cc`, and context or system notices as `noise`; see

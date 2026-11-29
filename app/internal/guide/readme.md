@@ -149,6 +149,7 @@ More in topic `sql`.
 | voice and transcripts | `marts_voice_memos.recordings`, `marts_voice_memos.transcript_segments`, `marts_calendar.events_with_voice_memos` |
 | health | `marts_health.cycles`, `.sleeps`, `.recoveries`, `.workouts`; high-resolution `base_whoop_private.*` |
 | finance | `marts_finance.net_worth`, `.transactions`, `.accounts`, `.commitments`, `.tax_lots`, `.position_coverage` |
+| X posts and their reach | `base_x.posts`, `base_x.post_metric_snapshots` (count curve), `base_x.post_engagements` (who reposted, quoted) |
 | prior agent sessions | `marts_ai_conversations.sessions`, `marts_ai_conversations.events` |
 | is the data current | `marts_ops.pipeline_health`, `marts_ops.table_freshness`, `marts_ops.timeline_adapter_health` |
 

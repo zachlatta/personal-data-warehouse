@@ -4280,6 +4280,18 @@
       "comment": "Per-person post engagements. One row per (post_id, actor_user_id, engagement_type) for reposts, quotes, replies, and likes."
     },
     {
+      "id": "x_post_metric_snapshots",
+      "kind": "table",
+      "layer": "base",
+      "domain": "x",
+      "schema": "base_x",
+      "name": "post_metric_snapshots",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Post count curves. One row per read of Zach's own post (post_id, observed_at) whose reply, repost, like, quote, bookmark or view count changed."
+    },
+    {
       "id": "plaid_item_tokens",
       "kind": "table",
       "layer": "private",
@@ -4751,6 +4763,18 @@
       "query_access": "public",
       "secret": false,
       "comment": "Call upload inventory compared with landed recordings."
+    },
+    {
+      "id": "marts_ops_x_post_engagement_coverage",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "ops",
+      "schema": "marts_ops",
+      "name": "x_post_engagement_coverage",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "X repost coverage. Each own post's newest repost and quote counts against the reposters and quoters recorded in base_x.post_engagements."
     },
     {
       "id": "script_runs",

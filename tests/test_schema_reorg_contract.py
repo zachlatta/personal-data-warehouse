@@ -203,7 +203,8 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # +3 base: base_x.followers/.follower_events/.notifications, Zach's X
         # followers, follow/unfollow transitions, and account interactions.
         # +1 base: base_x.post_engagements, per-person reposts/quotes/replies/likes.
-        "base": 109,
+        # +1 base: base_x.post_metric_snapshots, the count history of Zach's posts.
+        "base": 110,
         # +1 derived / +1 marts: derived_slack.file_fingerprints and its
         # marts_slack.image_fingerprints read view (Slack image identification).
         # +5 derived: derived_search.chunk_vectors and its four adapter
@@ -278,7 +279,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
             # connection with its status and redacted last error.
             # +1 marts: marts_ops.screen_self_audit, the screen timelapse
             # checked against the self tier per channel (C2).
-            "marts": 81,  # daily script pilot usage
+            # +1 marts: marts_ops.x_post_engagement_coverage, X's repost and
+            # quote counts against the people recorded per post.
+            "marts": 82,  # daily script pilot usage
         # +1 timeline: timeline.context(ref, before, after), the search-hit
         # neighborhood reader. +3 timeline: the semantic, literal, and fusion
         # helpers that let the app execute hybrid retrieval legs concurrently.

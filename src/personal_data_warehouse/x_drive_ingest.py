@@ -23,7 +23,8 @@ from personal_data_warehouse.browser_history_drive_ingest import (
     nested_mapping,
     parse_datetime,
 )
-from personal_data_warehouse.objectstore import ObjectStore
+from personal_data_warehouse.objectstore import ObjectStore, build_object_store, google_drive_spec
+from personal_data_warehouse.schema import X_POST_METRIC_COUNT_COLUMNS
 
 SOURCE = "x"
 OBJECT_PREFIX = "x"
@@ -57,6 +58,7 @@ class XDriveIngestSummary:
     follower_events_written: int = 0
     notifications_written: int = 0
     post_engagements_written: int = 0
+    post_metric_snapshots_written: int = 0
 
 
 class XDriveIngestRunner:
@@ -79,7 +81,7 @@ class XDriveIngestRunner:
         self._warehouse.ensure_x_tables()
         batches = posts_written = relations_written = promoted = 0
         followers_written = follower_events_written = notifications_written = 0
-        post_engagements_written = 0
+        post_engagements_written = post_metric_snapshots_written = 0
         source = iter(self._batch_source())
         if self._max_batches:
             # islice stops BEFORE pulling the next batch, so the cap never
@@ -138,6 +140,9 @@ class XDriveIngestRunner:
                 self._warehouse.insert_x_notifications(list(notifications.values()))
             if post_engagements:
                 self._warehouse.insert_x_post_engagements(list(post_engagements.values()))
+            snapshots = post_metric_snapshot_rows(posts.values())
+            if snapshots:
+                post_metric_snapshots_written += self._warehouse.insert_x_post_metric_snapshots(snapshots)
             posts_written += len(posts)
             relations_written += len(relations)
             followers_written += len(followers)
@@ -151,7 +156,8 @@ class XDriveIngestRunner:
                     self._object_store.move_object(ref, new_object_key=target_key)
                     promoted += 1
         self._logger.info(
-            "Ingested %s X batches: %s posts, %s relations, %s followers, %s follower events, %s notifications, %s post engagements",
+            "Ingested %s X batches: %s posts, %s relations, %s followers, %s follower events, %s notifications, "
+            "%s post engagements, %s post metric snapshots",
             batches,
             posts_written,
             relations_written,
@@ -159,6 +165,7 @@ class XDriveIngestRunner:
             follower_events_written,
             notifications_written,
             post_engagements_written,
+            post_metric_snapshots_written,
         )
         return XDriveIngestSummary(
             batches_seen=batches,
@@ -169,7 +176,22 @@ class XDriveIngestRunner:
             follower_events_written=follower_events_written,
             notifications_written=notifications_written,
             post_engagements_written=post_engagements_written,
+            post_metric_snapshots_written=post_metric_snapshots_written,
         )
+
+
+def x_object_store(settings) -> ObjectStore:
+    """The Drive folder the X batches land in (inbox) and are promoted to (library)."""
+    return build_object_store(
+        google_drive_spec(
+            folder_id=settings.x.google_drive_folder_id,
+            account=settings.x.google_drive_account,
+            source=SOURCE,
+            blob_kind=BLOB_KIND,
+            metadata_kind=BATCH_KIND,
+        ),
+        settings=settings,
+    )
 
 
 def iter_batch_payloads(*, object_store: ObjectStore, stage: str = "inbox") -> Iterable[Mapping[str, Any]]:
@@ -254,6 +276,34 @@ def record_to_post_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
         "raw_json": dict(raw) if isinstance(raw, Mapping) else {},
         **_versioning(envelope),
     }
+
+
+def is_own_post(post_row: Mapping[str, Any]) -> bool:
+    """Zach wrote it: a post, quote or reply by the account, not a repost.
+
+    A repost's counts are the reposted post's, so they are not his post's
+    curve. The author test is the timeline's own (`lower(author_screen_name)
+    = account`); `account` is already lowercased.
+    """
+    return (
+        str(post_row.get("author_screen_name", "")).strip().lower() == post_row["account"]
+        and not post_row.get("is_retweet")
+    )
+
+
+def post_metric_snapshot_rows(post_rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """One base_x.post_metric_snapshots row per own post read, observed at the batch's export."""
+    return [
+        {
+            "account": row["account"],
+            "post_id": row["post_id"],
+            "observed_at": row["exported_at"],
+            **{column: row[column] for column in X_POST_METRIC_COUNT_COLUMNS},
+            "synced_at": row["synced_at"],
+        }
+        for row in post_rows
+        if is_own_post(row)
+    ]
 
 
 def record_to_relation_row(envelope: Mapping[str, Any]) -> dict[str, Any]:

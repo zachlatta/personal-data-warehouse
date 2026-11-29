@@ -169,7 +169,23 @@ LIMIT 100;
 ```
 
 Filter `e.engagement_type IN ('repost', 'quote', 'reply')` for all three, or add
-`AND e.post_id = '<id>'` for one post. `base_x.followers` tracks current and past followers
+`AND e.post_id = '<id>'` for one post. `base_x.posts` keeps only the newest counts; their
+history is `base_x.post_metric_snapshots`, one row per read of his own post (posts, quotes,
+replies; not reposts) whose counts moved, `observed_at` the read. A post's curve, for "why did
+this do well":
+
+```sql
+SELECT observed_at, view_count, like_count, retweet_count, quote_count, reply_count, bookmark_count
+FROM base_x.post_metric_snapshots
+WHERE post_id = '<id>'
+ORDER BY observed_at
+LIMIT 500;
+```
+
+Only posts the uploader re-reads (its newest posts page, plus per-post reads) gain rows.
+`marts_ops.x_post_engagement_coverage` compares each post's newest `retweet_count`/
+`quote_count` with the reposters/quoters recorded (`repost_gap`, `quote_gap`,
+`coverage_status`). `base_x.followers` tracks current and past followers
 (`is_following = 1` active, `0` unfollowed with `unfollowed_at` when noticed; `first_seen_at`,
 `last_seen_at`); `base_x.follower_events` logs every follow and unfollow transition over
 time (`event_type` in `followed`, `unfollowed`; `is_initial_snapshot = 0` for post-baseline

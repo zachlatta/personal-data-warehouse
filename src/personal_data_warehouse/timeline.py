@@ -5008,6 +5008,11 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
     "x_notifications": _events(
         "TimelineNotification interactions (likes, follows, etc.) reach the timeline; TimelineTweet entries are emitted by x_post and per-person reposts by x_post_engagement"
     ),
+    "x_post_metric_snapshots": _detail(
+        "x_posts",
+        "the post's engagement counts over time (one row per change); "
+        "join on (account, post_id), or read marts_ops.x_post_engagement_coverage",
+    ),
     "x_post_engagements": _events(
         "non-initial-snapshot per-person reposts reach the timeline individually; initial historical snapshots stay in base_x, quotes/replies are emitted by x_post or x_notification, and likes stay here"
     ),

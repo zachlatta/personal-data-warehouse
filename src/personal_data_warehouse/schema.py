@@ -3769,6 +3769,37 @@ X_POST_COLUMNS = (
     "sync_version",
 )
 
+#: Engagement counts of Zach's own posts (his posts, quotes and replies, not
+#: his reposts) over time. base_x.posts keeps only the newest counts; this keeps
+#: one row per read in which they moved: `observed_at` is the batch's
+#: `exported_at`, and a read whose counts equal the post's previous snapshot
+#: writes nothing, so each row is a change. Insert only. The posts the
+#: uploader re-reads (the newest page of the posts stream plus any per-post
+#: reads) are the tracking window: an older post stops gaining rows once it
+#: falls out of it.
+X_POST_METRIC_SNAPSHOT_COLUMNS = (
+    "account",
+    "post_id",
+    "observed_at",
+    "reply_count",
+    "retweet_count",
+    "like_count",
+    "quote_count",
+    "bookmark_count",
+    "view_count",
+    "synced_at",
+)
+
+#: The counts a snapshot compares with the post's previous one.
+X_POST_METRIC_COUNT_COLUMNS = (
+    "reply_count",
+    "retweet_count",
+    "like_count",
+    "quote_count",
+    "bookmark_count",
+    "view_count",
+)
+
 #: Why a post is in the archive. One row per (post, relation): authored /
 #: liked / bookmarked / mentioned. X stamps no time on a like or a bookmark,
 #: so `discovered_at` is when the uploader first saw the relation and

@@ -625,13 +625,36 @@ waits `X_FOLLOWER_SWEEP_INTERVAL_HOURS` (default 6 h; `--mode full` starts immed
 Initial baseline followers carry `is_initial_snapshot = 1` so day-1 backfill stays in
 `base_x` without flooding `timeline.events`.
 
+**Count history.** `base_x.posts` upserts each read's counts, so the ingest also appends
+`base_x.post_metric_snapshots` (PK `(account, post_id, observed_at)`, `observed_at` = the
+batch's `exported_at`): one row for every read of a post Zach wrote (posts, quotes, replies;
+not reposts, whose counts are the reposted post's), in any batch, including the posts the
+`engagements` stream carries, and none when all six counts equal the post's previous
+snapshot. Insert only; replaying a batch writes nothing. The tracking window is whatever the
+uploader re-reads (the newest `posts` page each run, plus per-post reads); nothing refreshes
+older posts on purpose. History before the table existed was replayed once from the Drive
+library with `python -m personal_data_warehouse.x_metric_snapshot_backfill` (dry run by
+default; `--apply` writes, holding the X ingest lock; a second `--apply` writes 0). A
+backfilled row older than a live one is compared only with its own predecessor, so a live
+row may repeat the counts of a backfilled row just before it.
+`marts_ops.x_post_engagement_coverage` is the completeness check: per post, the newest
+`retweet_count`/`quote_count` against the reposter/quoter rows in `base_x.post_engagements`
+(`repost_gap`, `quote_gap`, `coverage_status` in `complete`, `partial`, `not_recorded`,
+`no_amplification`). A positive gap is people not walked yet or not listed by X (protected or
+deleted accounts); a negative one is people who took it back, whose rows stay; one person
+quoting twice is two quotes and one row.
+
 SQL starting points: `base_x.posts` joined to `base_x.user_posts` on `(account, post_id)`,
 `base_x.post_engagements` (one row per `(post_id, actor_user_id, engagement_type)` for who
 reposted, quoted, replied to, or liked each post — e.g.
 `SELECT occurred_at, actor_screen_name, actor_name, post_id FROM base_x.post_engagements WHERE engagement_type = 'repost' ORDER BY occurred_at DESC`),
 `base_x.notifications` (raw NotificationsTimeline items),
 `base_x.followers` (`is_following = 1` current, `0` unfollowed with `unfollowed_at`), and
-`base_x.follower_events` (`followed`/`unfollowed` transitions);
+`base_x.follower_events` (`followed`/`unfollowed` transitions),
+`base_x.post_metric_snapshots` (a post's count curve:
+`SELECT observed_at, view_count, like_count, retweet_count, quote_count FROM base_x.post_metric_snapshots WHERE post_id = '<id>' ORDER BY observed_at`),
+and `marts_ops.x_post_engagement_coverage` (X's repost and quote counts against the people
+recorded per post);
 timeline `source = 'x'` (kinds `post`, `post_engagement`, `notification`, `follower_event`);
 search scope `sources => ARRAY['x']`.
 

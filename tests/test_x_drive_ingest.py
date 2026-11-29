@@ -51,6 +51,7 @@ class FakeWarehouse:
         self.followers: list[dict[str, object]] = []
         self.follower_events: list[dict[str, object]] = []
         self.notifications: list[dict[str, object]] = []
+        self.post_metric_snapshots: list[dict[str, object]] = []
 
     def ensure_x_tables(self) -> None:
         self.ensure_called = True
@@ -69,6 +70,10 @@ class FakeWarehouse:
 
     def insert_x_notifications(self, rows) -> None:
         self.notifications.extend(rows)
+
+    def insert_x_post_metric_snapshots(self, rows) -> int:
+        self.post_metric_snapshots.extend(rows)
+        return len(rows)
 
 
 class FakeObjectStore:
@@ -276,7 +281,7 @@ class FakeSettings:
 def test_sensor_skips_an_empty_inbox(monkeypatch) -> None:
     assert defs_module.x_drive_inbox_sensor.minimum_interval_seconds == 60
     monkeypatch.setattr(defs_module, "load_settings", lambda **_kwargs: FakeSettings())
-    monkeypatch.setattr(defs_module, "_x_object_store", lambda _settings: object())
+    monkeypatch.setattr(defs_module, "x_object_store", lambda _settings: object())
     monkeypatch.setattr(defs_module, "has_batch_payloads", lambda **_kwargs: False)
     with DagsterInstance.ephemeral() as instance:
         result = defs_module.x_drive_inbox_sensor(build_sensor_context(instance=instance))

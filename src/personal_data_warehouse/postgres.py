@@ -122,6 +122,8 @@ from personal_data_warehouse.schema import (
     X_NOTIFICATION_COLUMNS,
     X_POST_COLUMNS,
     X_POST_ENGAGEMENT_COLUMNS,
+    X_POST_METRIC_COUNT_COLUMNS,
+    X_POST_METRIC_SNAPSHOT_COLUMNS,
     X_USER_POST_COLUMNS,
     ANDROID_NOTIFICATION_EVENT_COLUMNS,
     ANDROID_MESSAGE_COLUMNS,
@@ -1417,6 +1419,10 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
     "x_post_engagements": TableSpec(
         X_POST_ENGAGEMENT_COLUMNS, ("account", "post_id", "actor_user_id", "engagement_type")
     ),
+    # Insert-only count history of Zach's own posts; observed_at is the batch's exported_at.
+    "x_post_metric_snapshots": TableSpec(
+        X_POST_METRIC_SNAPSHOT_COLUMNS, ("account", "post_id", "observed_at"), "synced_at"
+    ),
     # Android messages: one row per SMS/MMS/RCS message since the switch.
     "android_messages": TableSpec(
         ANDROID_MESSAGE_COLUMNS,
@@ -2358,6 +2364,11 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "x_notifications_occurred_idx",
         "x_notifications",
         "CREATE INDEX IF NOT EXISTS x_notifications_occurred_idx ON @x_notifications (occurred_at DESC)",
+    ),
+    IndexSpec(
+        "x_post_metric_snapshots_synced_idx",
+        "x_post_metric_snapshots",
+        "CREATE INDEX IF NOT EXISTS x_post_metric_snapshots_synced_idx ON @x_post_metric_snapshots (synced_at)",
     ),
     IndexSpec(
         "x_post_engagements_synced_idx",
@@ -4411,6 +4422,7 @@ _X_TABLES = (
     "x_follower_events",
     "x_notifications",
     "x_post_engagements",
+    "x_post_metric_snapshots",
 )
 
 _ANDROID_NOTIFICATIONS_TABLES = ("android_notification_events",)
@@ -12864,8 +12876,84 @@ class PostgresWarehouse:
         )
 
     def ensure_x_tables(self) -> None:
-        """Provision base_x tables (posts, user_posts, followers, follower_events, notifications)."""
+        """Provision base_x and marts_ops.x_post_engagement_coverage, which reads it."""
         self._ensure_table_group(list(_X_TABLES))
+        self._ensure_x_post_engagement_coverage_view()
+
+    def _ensure_x_post_engagement_coverage_view(self) -> None:
+        """marts_ops.x_post_engagement_coverage: X's counts against the people PDW recorded.
+
+        One row per own post with a count snapshot. ``retweet_count`` and
+        ``quote_count`` are the newest snapshot's, what X said; the recorded
+        columns count the per-person rows in base_x.post_engagements. A
+        positive gap is people PDW has not recorded (not walked yet, or X did
+        not list them: protected and deleted accounts drop out of Retweeters).
+        A negative one is people who took it back, whose rows stay. One person
+        quoting twice is two quotes and one row. Timestamps read NULL rather
+        than the warehouse's epoch sentinel.
+        """
+        self._ensure_view(
+            "marts_ops_x_post_engagement_coverage",
+            """
+            CREATE OR REPLACE VIEW @marts_ops_x_post_engagement_coverage AS
+            WITH latest AS (
+                SELECT DISTINCT ON (s.account, s.post_id)
+                    s.account, s.post_id, s.observed_at, s.retweet_count, s.quote_count
+                FROM @x_post_metric_snapshots s
+                ORDER BY s.account, s.post_id, s.observed_at DESC
+            ),
+            recorded AS (
+                SELECT
+                    e.account,
+                    e.post_id,
+                    count(*) FILTER (WHERE e.engagement_type = 'repost') AS reposters_recorded,
+                    count(*) FILTER (WHERE e.engagement_type = 'quote') AS quoters_recorded,
+                    max(e.last_seen_at) AS engagements_last_seen_at
+                FROM @x_post_engagements e
+                WHERE e.engagement_type IN ('repost', 'quote')
+                GROUP BY e.account, e.post_id
+            ),
+            joined AS (
+                SELECT
+                    l.account,
+                    l.post_id,
+                    p.created_at,
+                    COALESCE(p.url, '') AS url,
+                    l.observed_at AS counts_observed_at,
+                    l.retweet_count,
+                    COALESCE(r.reposters_recorded, 0) AS reposters_recorded,
+                    l.quote_count,
+                    COALESCE(r.quoters_recorded, 0) AS quoters_recorded,
+                    r.engagements_last_seen_at
+                FROM latest l
+                LEFT JOIN recorded r ON r.account = l.account AND r.post_id = l.post_id
+                LEFT JOIN @x_posts p ON p.account = l.account AND p.post_id = l.post_id
+            )
+            SELECT
+                account,
+                post_id,
+                NULLIF(created_at, '1970-01-01 00:00:00+00'::timestamptz) AS created_at,
+                url,
+                NULLIF(counts_observed_at, '1970-01-01 00:00:00+00'::timestamptz) AS counts_observed_at,
+                retweet_count,
+                reposters_recorded,
+                retweet_count - reposters_recorded AS repost_gap,
+                quote_count,
+                quoters_recorded,
+                quote_count - quoters_recorded AS quote_gap,
+                NULLIF(engagements_last_seen_at, '1970-01-01 00:00:00+00'::timestamptz)
+                    AS engagements_last_seen_at,
+                CASE
+                    WHEN retweet_count + quote_count = 0 AND reposters_recorded + quoters_recorded = 0
+                        THEN 'no_amplification'
+                    WHEN reposters_recorded + quoters_recorded = 0 THEN 'not_recorded'
+                    WHEN retweet_count <= reposters_recorded AND quote_count <= quoters_recorded
+                        THEN 'complete'
+                    ELSE 'partial'
+                END AS coverage_status
+            FROM joined
+            """,
+        )
 
     def insert_x_posts(self, rows: Sequence[Mapping[str, Any]]) -> None:
         """Upsert posts by (account, post_id); a re-read refreshes the counts."""
@@ -12890,6 +12978,67 @@ class PostgresWarehouse:
     def insert_x_post_engagements(self, rows: Sequence[Mapping[str, Any]]) -> None:
         """Upsert per-person post engagements by (account, post_id, actor_user_id, engagement_type)."""
         self._insert_full_rows("x_post_engagements", X_POST_ENGAGEMENT_COLUMNS, rows)
+
+    def insert_x_post_metric_snapshots(self, rows: Sequence[Mapping[str, Any]]) -> int:
+        """Append count snapshots, skipping any equal to the post's previous one.
+
+        Insert only: an existing (account, post_id, observed_at) is left as it
+        is, so replaying a batch writes nothing. A row whose six counts equal
+        the newest snapshot observed before it is not a change and is dropped,
+        both against the table and against an earlier row of the same call.
+        Returns how many rows were written.
+        """
+        if not rows:
+            return 0
+        table = "x_post_metric_snapshots"
+        columns = X_POST_METRIC_SNAPSHOT_COLUMNS
+        ordered = sorted(
+            (
+                {column: row.get(column, _default_python_value(column, table=table)) for column in columns}
+                for row in rows
+            ),
+            key=lambda row: (row["account"], row["post_id"], row["observed_at"]),
+        )
+        kept: list[dict[str, Any]] = []
+        for row in ordered:
+            previous = kept[-1] if kept else None
+            if previous is not None and (previous["account"], previous["post_id"]) == (
+                row["account"],
+                row["post_id"],
+            ):
+                if previous["observed_at"] == row["observed_at"]:
+                    continue
+                if all(previous[c] == row[c] for c in X_POST_METRIC_COUNT_COLUMNS):
+                    continue
+            kept.append(row)
+        values = [
+            tuple(_normalize_insert_value(row[column], table=table, column=column) for column in columns)
+            for row in kept
+        ]
+        column_sql = ", ".join(_identifier(column) for column in columns)
+        template = "(" + ", ".join(f"%s::{_postgres_type(column, table=table)}" for column in columns) + ")"
+        same_counts = " AND ".join(f"p.{c} = v.{c}" for c in X_POST_METRIC_COUNT_COLUMNS)
+        sql = f"""
+            INSERT INTO {self.sql_relation(table)} ({column_sql})
+            SELECT v.* FROM (VALUES %s) AS v ({column_sql})
+            WHERE NOT EXISTS (
+                SELECT 1 FROM (
+                    SELECT * FROM @x_post_metric_snapshots s
+                    WHERE s.account = v.account AND s.post_id = v.post_id
+                      AND s.observed_at < v.observed_at
+                    ORDER BY s.observed_at DESC
+                    LIMIT 1
+                ) p
+                WHERE {same_counts}
+            )
+            ON CONFLICT (account, post_id, observed_at) DO NOTHING
+            RETURNING 1
+        """
+        with self._connection.cursor() as cursor:
+            written = execute_values(
+                cursor, self._expand_relations(sql), values, template=template, page_size=1000, fetch=True
+            )
+        return len(written)
 
     def _insert_full_rows(
         self, table: str, columns: Sequence[str], rows: Sequence[Mapping[str, Any]]
