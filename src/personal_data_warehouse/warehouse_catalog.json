@@ -2866,7 +2866,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "How agents use PDW, measured daily from request/result pairs over a trailing window, per agent source plus 'all'. Priority telemetry distinguishes successful effective filters, attention-only scopes, scopes including noise/background, empty or all-five no-ops, invalid or failed filters, and bulk-hint retries whose returned mix improved. Rates also cover search-first, base-only SQL, and SQL-error sessions. Reads attention when the guidance is not landing against the targets; fewer than 10 PDW sessions reads no_data."
+      "comment": "How agents use PDW, measured daily from request/result pairs over a trailing window, per agent source plus 'all'. Priority telemetry distinguishes successful effective filters, attention-only scopes, scopes including noise/background, empty or all-five no-ops, invalid or failed filters, and bulk-hint retries whose returned mix improved. Rates also cover the graded right start (search, timeline SQL or a schema/columns read first), search-first alone, base-only SQL, and SQL-error sessions; statement timeouts are counted apart in sql_timeouts. Reads attention when the guidance is not landing against the targets; fewer than 10 PDW sessions reads no_data."
     },
     {
       "id": "marts_agent_top_failures",

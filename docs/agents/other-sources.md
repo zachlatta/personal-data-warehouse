@@ -360,8 +360,9 @@ lands in `base_android_notifications.events`, from 2026-10-24.
   `(account, device, event_id)`. The `android_notification` adapter puts each notification's
   first appearance with each `content_sha256` on the timeline (re-posts of the same text, group
   summaries and empty shells stay in `base_*`), tiered by SQL: ongoing or posted by PDW's own
-  app (`com.zachlatta.pdw*`) `background`, a `msg`/`call` notification `direct` (`cc` for a group
-  conversation), the rest `noise`. These rows never page, even `direct` ones: the phone already
+  app (`com.zachlatta.pdw*`) `background`, a `msg`/`call` notification from a short code (3-6
+  digits) or a toll-free number `noise` (the same senders `android_message` files as noise), any
+  other `msg`/`call` notification `direct` (`cc` for a group conversation), the rest `noise`. These rows never page, even `direct` ones: the phone already
   showed the notification, and most mirror a source that pages itself. The same rows also
   stop the mirrored source's PDW alert on the phone: an Android delivery is skipped as
   `already_notified` when another app already posted a notification for that event

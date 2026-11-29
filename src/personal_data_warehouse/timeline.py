@@ -554,7 +554,7 @@ _GMAIL_AUTOMATED_SENDER_PATTERN = (
     "'(notifications?@|digest@|updates@|alerts?@|billing@|receipts?@|invoice|"
     "statements?@|bank@|hcb@|dinobox@|sign@|bot@|metabase@|\\mfact\\w*@|replies\\+|info@|contact@|hello@|"
     "support@|feedback@|service@|security@|accounts?@|verify|apply@|jobs@|"
-    "calendar-notification@|\\mmail@|menu@|reports?@|abuse@|coolify@|deploy@|"
+    "calendar-notification@|\\mmail@|menu@|reports?@|abuse@|coolify@|deploy@|(^|<)system@|"
     "\\mci@|build@|@members\\.|ebay@ebay\\.com|"
     "@(email|mail|msg|notify|alert|news|marketing|info|update)[\\w-]*\\.|"
     "^(education|announce(ments)?|events?|press|community|news)@)'"
@@ -581,6 +581,18 @@ _GMAIL_HUMAN_ACTION_RELAY = (
     "    AND (t.subject || ' ' || t.snippet) ~* '(you have a new offer|buyer sent a new offer|you.ve got an offer)') "
     "OR (t.from_address ~* '(^|<)noreply@github\\.com>?$' "
     "    AND t.subject ~* '^request to install '))"
+)
+# Shared support and front-desk inboxes. A person may answer from one, so
+# unlike the automated senders above they stay attention mail (cc), but they
+# reach `direct` only in a thread Zach has written in: their reimbursement
+# notices, promotions, case updates and checkout prompts otherwise came in
+# through the known-correspondent and addressed-to-me fallbacks as if a person
+# had written to him (sampled 2026-11-29: forwarding receipts to a concierge@
+# address made it a "correspondent"). The rule only takes rows off `direct`:
+# mail the bulk fallback would have filed as noise stays noise.
+_GMAIL_SUPPORT_DESK_SENDER_PATTERN = (
+    "'(^|<)(help|helpdesk|care|customer[-_.]?(care|service|support|relations|success)|"
+    "customerservice|reservations?|concierge|guest[-_.]?services)@'"
 )
 _GMAIL_OTP_SUBJECT_PATTERN = (
     "'(login code|verification code|security code|confirmation code|authentication code|"
@@ -822,6 +834,10 @@ _GMAIL_EMAIL = _simple_adapter(
         f"WHEN {_GMAIL_HUMAN_ACTION_RELAY} THEN 'cc' "
         f"WHEN 'CATEGORY_FORUMS' = ANY(t.label_ids) AND ({_GMAIL_AUTOMATED_FROM} OR {_GMAIL_FORUMS_NOISE}) THEN 'noise' "
         f"WHEN 'CATEGORY_FORUMS' = ANY(t.label_ids) AND t.from_address !~* {_GMAIL_BULK_SENDER_PATTERN} THEN 'cc' "
+        f"WHEN t.from_address ~* {_GMAIL_SUPPORT_DESK_SENDER_PATTERN} AND NOT {_GMAIL_AUTOMATED_FROM} "
+        f"  AND NOT {_GMAIL_I_POSTED_IN_THREAD} THEN "
+        f"  CASE WHEN {_GMAIL_BULK_CATEGORY} AND NOT ({_GMAIL_KNOWN_CORRESPONDENT} AND {_GMAIL_ADDRESSED}) "
+        "  THEN 'noise' ELSE 'cc' END "
         f"WHEN NOT {_GMAIL_AUTOMATED_FROM} AND {_GMAIL_MY_REPLY_AFTER} THEN 'direct' "
         f"WHEN NOT {_GMAIL_AUTOMATED_FROM} AND {_GMAIL_I_POSTED_IN_THREAD} THEN "
         f"  CASE WHEN {_GMAIL_ADDRESSED} THEN 'direct' ELSE 'cc' END "
@@ -2455,6 +2471,17 @@ _ANDROID_NOTIFICATION_TEXT = (
     "NULLIF(left(t.text_lines::text, 2000), '[]')",
 )
 
+# A text alert from a short code (3-6 digits, no country code) or a toll-free
+# number is a service, not a person: apple_message and android_message file
+# the same senders as noise, and the phone's alert for the same text read
+# `direct` (sampled 2026-11-29). A messaging alert's title is its sender.
+_ANDROID_NOTIFICATION_SENDER_DIGITS = "regexp_replace(t.title, '[^0-9]', '', 'g')"
+_ANDROID_NOTIFICATION_AUTOMATED_SENDER = (
+    "(t.title ~ '^[[:space:]0-9()+.-]+$' AND ("
+    f"(t.title !~ '[+]' AND {_ANDROID_NOTIFICATION_SENDER_DIGITS} ~ '^[0-9]{{3,6}}$') "
+    f"OR {_ANDROID_NOTIFICATION_SENDER_DIGITS} ~ '^1?(800|833|844|855|866|877|888)[0-9]{{7}}$'))"
+)
+
 _ANDROID_NOTIFICATION = _simple_adapter(
     name="android_notification",
     kind="notification",
@@ -2473,6 +2500,8 @@ _ANDROID_NOTIFICATION = _simple_adapter(
     priority=(
         f"CASE WHEN t.is_ongoing <> 0 OR t.package_name LIKE 'com.zachlatta.pdw%%' "
         f"THEN {TIMELINE_PRIORITY_BACKGROUND} "
+        f"WHEN t.category IN ('msg', 'call', 'missed_call') AND {_ANDROID_NOTIFICATION_AUTOMATED_SENDER} "
+        f"THEN {TIMELINE_PRIORITY_NOISE} "
         "WHEN t.category IN ('msg', 'call', 'missed_call') AND t.is_group_conversation <> 0 "
         f"THEN {TIMELINE_PRIORITY_CC} "
         f"WHEN t.category IN ('msg', 'call', 'missed_call') THEN {TIMELINE_PRIORITY_DIRECT} "
@@ -3744,6 +3773,28 @@ def _agent_harness_metadata(alias: str) -> str:
     return f"(CASE WHEN {scalar} THEN true ELSE {_agent_broadcast_prompt(alias)} END)"
 
 
+def _agent_launched_by_session(alias: str) -> str:
+    """A Claude Code session another session started as a subprocess.
+
+    The launcher is provenance the prompt cannot fake or hide: Claude Code
+    writes a ``derived-from`` meta row naming the parent session and how it
+    was started. ``via: subprocess`` is an agent running ``claude -p`` (a
+    probe, an eval, a sandbox build task); ``resume`` and ``compact`` carry the
+    same row for a session Zach continued, so only ``subprocess`` counts. The
+    row is written at the head of the transcript (seq 1 on every one sampled
+    2026-11-29), so the probe reads the first few rows by the (session_id, seq)
+    index. Prompt shape alone cannot do this: those sessions opened with "hi"
+    or an ordinary build request, and sat on ``self`` until then.
+    """
+    return f"""({alias}.source = 'claude_code' AND EXISTS (
+        SELECT 1 FROM @ai_conversation_events launch
+        WHERE launch.source = {alias}.source AND launch.session_id = {alias}.session_id
+          AND launch.seq <= 4 AND launch.event_type = 'derived-from'
+          AND CASE WHEN launch.raw_json IS JSON
+              THEN launch.raw_json::jsonb @> '{{"sessions":[{{"via":"subprocess"}}]}}'::jsonb
+              ELSE false END))"""
+
+
 def _agent_workspace(alias: str) -> str:
     """A linked worktree's project and relative path, without its run slug."""
     return f"regexp_replace({alias}.cwd, '(/\\.paseo/worktrees/[^/]+/)[^/]+/?', '\\1')"
@@ -3807,7 +3858,7 @@ _AGENT_ORCHESTRATED_PROMPT_PATTERN = (
     "(pure |external |live )*(public )?web research|research task|"
     "(task|goal|context|mission|objective)\\s*[:—-]|\\*\\*(task|goal|context|objective)|"
     "<command-name>|\\x7b\"|small install task|work in /|in the repo (at )?/|"
-    "reply with (only|exactly)|respond with only|cleanup task)'"
+    "reply with (only|exactly|just)\\M|respond with only|cleanup task)'"
 )
 
 # Harness-injected `role = 'user'` turns. Every agent CLI opens a transcript by
@@ -3925,6 +3976,7 @@ def _agent_session_adapter() -> TimelineAdapter:
           THEN {TIMELINE_PRIORITY_BACKGROUND}
         WHEN s.user_event_count = 0 OR s.non_sidechain_count = 0 OR fp.text IS NULL
           THEN {TIMELINE_PRIORITY_BACKGROUND}
+        WHEN {_agent_launched_by_session('s')} THEN {TIMELINE_PRIORITY_BACKGROUND}
         WHEN fp.text ~* {_AGENT_ORCHESTRATED_PROMPT_PATTERN}
           OR st.session_title ~* {_AGENT_HARNESS_ENVELOPE_PATTERN}
           THEN {TIMELINE_PRIORITY_BACKGROUND}

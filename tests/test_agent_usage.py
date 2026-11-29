@@ -22,12 +22,13 @@ def _codex_exec_input(script: str) -> str:
 
 
 def _event(session: str, seq: int, *, source: str = "claude_code", tool: str = "", inp: str = "",
-           res: str = "", subtype: str = "message", raw: str = "{}", when: datetime | None = None) -> dict:
+           res: str = "", subtype: str = "message", raw: str = "{}", when: datetime | None = None,
+           event_type: str = "assistant") -> dict:
     when = when or datetime.now(tz=UTC) - timedelta(hours=1)
     return _default_row(
         AGENT_SESSION_EVENT_COLUMNS,
         source=source, session_id=session, event_uuid=f"{session}-{seq}", account="z", device="porygon",
-        seq=seq, occurred_at=when, role="assistant" if tool else "user", event_type="assistant",
+        seq=seq, occurred_at=when, role="assistant" if tool else "user", event_type=event_type,
         subtype=subtype, tool_name=tool, tool_input_json=inp, tool_result_json=res, raw_json=raw,
         ingested_at=when,
     )
@@ -366,16 +367,23 @@ def test_agent_usage_view_judges_against_the_targets(warehouse: PostgresWarehous
         return AgentUsageSnapshot(**base)
 
     warehouse.write_agent_usage(
-        [snap("all"), snap("codex", first_search=5), snap("pi", sessions=3, pdw_sessions=3, first_search=3)],
+        [snap("all"), snap("codex", first_search=5), snap("pi", sessions=3, pdw_sessions=3, first_search=3),
+         snap("argon", first_search=16, first_schema=10)],
         collected_at=now,
     )
     rows = {row["source"]: row for row in warehouse._query_dicts("SELECT * FROM @marts_agent_usage")}
     assert rows["all"]["status"] == "ok"
     assert float(rows["all"]["search_first_rate"]) == 0.75
+    # Reading a relation's columns first is the step the guide teaches, so it
+    # is a right start: the graded share is search, timeline SQL or schema.
+    assert float(rows["all"]["right_start_rate"]) == 0.95
+    assert float(rows["argon"]["search_first_rate"]) == 0.4
+    assert float(rows["argon"]["right_start_rate"]) == 0.65
+    assert rows["argon"]["status"] == "ok"
     assert float(rows["all"]["attention_scope_rate"]) == 0.4
     assert float(rows["all"]["bulk_hint_retry_rate"]) == 0.625
     assert float(rows["all"]["bulk_hint_improvement_rate"]) == 0.8
-    assert rows["codex"]["status"] == "attention"  # 5/40 search-first
+    assert rows["codex"]["status"] == "attention"  # (5 + 8)/40 right starts
     assert rows["pi"]["status"] == "no_data"
 
     # The snapshot upsert is version-guarded on collected_at (an older write
@@ -818,3 +826,124 @@ def test_shell_opening_quote_is_a_command_position(warehouse):
     warehouse.ensure_pipeline_health_tables()
     warehouse.insert_agent_session_events([_event('shell-quote',1,tool='Bash',inp=json.dumps({'command':command}))])
     assert {s.source:s for s in AgentUsageCollector(warehouse).collect()}['all'].invented_calls == 1
+
+
+def _codex_item_completed(command: str, output: str) -> str:
+    """raw_json of a modern Codex item_completed row, as the ingest stores it."""
+    import json
+
+    return json.dumps({
+        "ordinal": 7.0,
+        "payload": {"completed_at_ms": 1.0, "item": {
+            "aggregated_output": output,
+            "command": ["/usr/bin/zsh", "-lc", command],
+            "exit_code": 1.0,
+        }},
+    })
+
+
+def test_a_codex_sql_error_is_read_from_the_items_own_output(warehouse: PostgresWarehouse) -> None:
+    """Codex nests the output at payload.item.aggregated_output.
+
+    The calls CTE looked for item.aggregated_output at the top level, fell back
+    to the whole row, and the quoted-cell stripper then erased every string in
+    it: Codex read 0 SQL-error sessions until 2026-11-29 although some of its
+    SQL calls carried a SQLSTATE.
+    """
+    warehouse.ensure_agent_sessions_tables()
+    warehouse.ensure_pipeline_health_tables()
+    error = 'pdw sql: ERROR: column "start_time" does not exist (SQLSTATE 42703)\n'
+    warehouse.insert_agent_session_events([
+        _event("codex-err", 1, source="codex", subtype="item_completed", event_type="event_msg",
+               raw=_codex_item_completed('pdw sql "SELECT start_time FROM marts_health.cycles"', error)),
+    ])
+    snapshot = {s.source: s for s in AgentUsageCollector(warehouse).collect()}["codex"]
+    assert (snapshot.pdw_sessions, snapshot.first_sql, snapshot.sql_calls) == (1, 1, 1)
+    assert snapshot.sql_error_sessions == 1
+
+
+def test_a_codex_code_mode_wrapper_is_not_a_read_of_its_own(warehouse: PostgresWarehouse) -> None:
+    """A code-mode `exec` whose commands come from an array has no `cmd` literal.
+
+    Its tool_input_json carries `"commands": []`, so the parsed input was NULL
+    and the call fell through to other_read -- ahead of the item_completed rows
+    its commands produce, with a token_usage_record row between them. Codex read
+    0 first-SQL sessions until 2026-11-29 because these empty wrappers came first.
+    """
+    warehouse.ensure_agent_sessions_tables()
+    warehouse.ensure_pipeline_health_tables()
+    script = (
+        'const cmds=["pdw sql \\"SELECT status FROM marts_ops.agent_usage\\""];\n'
+        "for (const c of cmds) text(await tools.exec_command({cmd: c}));"
+    )
+    warehouse.insert_agent_session_events([
+        _event("codex-wrap", 1, source="codex", subtype="tool_use", tool="exec", inp=_codex_exec_input(script)),
+        _event("codex-wrap", 2, source="codex", subtype="", event_type="token_usage_record"),
+        _event("codex-wrap", 3, source="codex", subtype="item_completed", event_type="event_msg",
+               raw=_codex_item_completed('pdw sql "SELECT status FROM marts_ops.agent_usage"', "status\nok\n")),
+    ])
+    snapshot = {s.source: s for s in AgentUsageCollector(warehouse).collect()}["codex"]
+    assert snapshot.pdw_sessions == 1
+    assert (snapshot.first_search, snapshot.first_schema, snapshot.first_sql) == (0, 0, 1)
+    assert snapshot.sql_calls == 1
+
+
+def test_a_code_mode_wrapper_with_no_shell_rows_is_judged_by_its_script(warehouse: PostgresWarehouse) -> None:
+    """With no item_completed rows after it, the script text is the only record."""
+    warehouse.ensure_agent_sessions_tables()
+    warehouse.ensure_pipeline_health_tables()
+    script = 'const cmds=["pdw search --priority self lease"];\nfor (const c of cmds) await tools.exec_command({cmd: c});'
+    warehouse.insert_agent_session_events([
+        _event("codex-alone", 1, source="codex", subtype="tool_use", tool="exec", inp=_codex_exec_input(script)),
+    ])
+    snapshot = {s.source: s for s in AgentUsageCollector(warehouse).collect()}["codex"]
+    assert (snapshot.pdw_sessions, snapshot.first_search) == (1, 1)
+
+
+def test_an_argon_sql_error_is_read_from_its_content_string(warehouse: PostgresWarehouse) -> None:
+    """Argon (Antigravity) writes a run_command's output as {"content": "<text>"}.
+
+    The CTE only unwrapped content as an array of parts, so the error stayed
+    inside one JSON string that the quoted-cell stripper erased: Argon read 0
+    SQL-error sessions until 2026-11-29.
+    """
+    import json
+
+    warehouse.ensure_agent_sessions_tables()
+    warehouse.ensure_pipeline_health_tables()
+    command = 'pdw sql "SELECT start_time FROM marts_health.cycles"'
+    output = (
+        "Created At: 2026-11-28T15:00:02-05:00\nCompleted At: 2026-11-28T15:00:04-05:00\n"
+        "Command exited with code 1.\n\nCommand output:\n"
+        'pdw sql: ERROR: column "start_time" does not exist (SQLSTATE 42703) (hint: run describe_table)\n'
+    )
+    warehouse.insert_agent_session_events([
+        _event("argon-err", 1, source="argon", subtype="tool_use", tool="run_command",
+               inp=json.dumps({"tool_calls": [{"args": {"CommandLine": command, "WaitMsBeforeAsync": 1000}}]})),
+        _event("argon-err", 2, source="argon", subtype="tool_result", res=json.dumps({"content": output})),
+    ])
+    snapshot = {s.source: s for s in AgentUsageCollector(warehouse).collect()}["argon"]
+    assert (snapshot.pdw_sessions, snapshot.first_sql, snapshot.sql_calls) == (1, 1, 1)
+    assert snapshot.sql_error_sessions == 1
+
+
+def test_timeouts_are_counted_apart_from_sql_error_sessions(warehouse: PostgresWarehouse) -> None:
+    """A statement timeout is a cost, not a wrong guess: report it on its own.
+
+    A guessed column costs one retry because the error lists the columns; a
+    57014 costs 30-60 s and says the query shape was wrong. Folding both into
+    one session rate hid which one was moving.
+    """
+    warehouse.ensure_agent_sessions_tables()
+    warehouse.ensure_pipeline_health_tables()
+    timeout = "pdw sql: ERROR: canceling statement due to statement timeout (SQLSTATE 57014)"
+    guessed = 'pdw sql: ERROR: column "id" does not exist (SQLSTATE 42703)'
+    sql = '{"command":"pdw sql \\"SELECT 1 FROM marts_ops.agent_usage\\""}'
+    warehouse.insert_agent_session_events([
+        _event("only-timeout", 1, tool="Bash", inp=sql), _event("only-timeout", 2, res=timeout),
+        _event("both", 1, tool="Bash", inp=sql), _event("both", 2, res=timeout),
+        _event("both", 3, tool="Bash", inp=sql), _event("both", 4, res=guessed),
+    ])
+    snapshot = {s.source: s for s in AgentUsageCollector(warehouse).collect()}["all"]
+    assert snapshot.sql_error_sessions == 1
+    assert snapshot.sql_timeouts == 2

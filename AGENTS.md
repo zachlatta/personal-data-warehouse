@@ -90,8 +90,9 @@ that, not from this prose.
   takes `priorities`, and every hit names its tier. The manual is `pdw readme` / the MCP
   `readme` tool, rendered from `app/internal/guide/` (see [The agent guide](#the-agent-guide)).
   *Held up by* the guide tests, `test_schema_comments_publish_the_start_here_guidance`, and
-  `marts_ops.agent_usage`, which measures from real sessions the search-first share (target
-  ≥ 60%), priority-filter share (≥ 40%) and SQL-error sessions (< 10%). Its subcommand
+  `marts_ops.agent_usage`, which measures from real sessions the right-start share (search,
+  timeline SQL or a columns read first; target ≥ 60%), priority-filter share (≥ 40%) and
+  SQL-error sessions (< 10%; timeouts apart). Its subcommand
   list is pinned to the Go dispatcher by
   `test_the_python_subcommand_lists_are_the_go_dispatchers_commands`.
 - **C4 — raw source data for every source is queryable via SQL.** `base_<source>` is a

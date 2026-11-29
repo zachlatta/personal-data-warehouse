@@ -36,7 +36,7 @@ from personal_data_warehouse.answer_benchmark import (
 )
 from personal_data_warehouse.agent_usage import (
     PRIORITY_FILTER_TARGET,
-    SEARCH_FIRST_TARGET,
+    RIGHT_START_TARGET,
     SQL_ERROR_SESSION_CEILING,
     AGENT_TOP_FAILURES,
 )
@@ -7983,14 +7983,19 @@ class PostgresWarehouse:
                        CASE WHEN bulk_hints_shown > 0 THEN round(bulk_hint_scoped_retries::numeric / bulk_hints_shown, 3) END AS bulk_hint_retry_rate,
                        CASE WHEN bulk_hint_scoped_retries > 0 THEN round(bulk_hint_improved_retries::numeric / bulk_hint_scoped_retries, 3) END AS bulk_hint_improvement_rate,
                        CASE WHEN sql_calls > 0 THEN round(sql_base_only::numeric / sql_calls, 3) END AS sql_base_only_rate,
-                       CASE WHEN pdw_sessions > 0 THEN round(sql_error_sessions::numeric / pdw_sessions, 3) END AS sql_error_session_rate
+                       CASE WHEN pdw_sessions > 0 THEN round(sql_error_sessions::numeric / pdw_sessions, 3) END AS sql_error_session_rate,
+                       -- The graded opener: search, timeline SQL, or a schema /
+                       -- columns read. Reading a relation's columns before SQL is
+                       -- the step the guide teaches, so it is not a wrong start;
+                       -- search_first_rate stays beside it as the diagnostic.
+                       CASE WHEN pdw_sessions > 0 THEN round((first_search + first_schema)::numeric / pdw_sessions, 3) END AS right_start_rate
                 FROM measured
             )
             SELECT *,
                    CASE
                        WHEN collected_at IS NULL OR now() - collected_at > interval '2 days' THEN 'unknown'
                        WHEN pdw_sessions < 10 THEN 'no_data'
-                       WHEN search_first_rate < {SEARCH_FIRST_TARGET}
+                       WHEN right_start_rate < {RIGHT_START_TARGET}
                          OR priority_filter_rate < {PRIORITY_FILTER_TARGET}
                          OR sql_error_session_rate > {SQL_ERROR_SESSION_CEILING} THEN 'attention'
                        ELSE 'ok'
