@@ -166,6 +166,51 @@ func TestCodexProgressFollowsARolloutThroughCompressionAndArchive(t *testing.T) 
 	}
 }
 
+// Codex rewrites a rollout as it compresses it: every line gains an
+// "ordinal" field, so the bytes grow while the lines keep their order and
+// count. Resuming the compressed copy at the live file's byte offset landed
+// mid-line on 2026-11-29 and shipped 10,000 porygon lines under seqs a few
+// lines too high. The resume point is the shipped line count.
+func TestCodexResumesARewrittenCompressedRolloutByLineNotByte(t *testing.T) {
+	root := t.TempDir()
+	sessions := filepath.Join(root, "sessions")
+	archived := filepath.Join(root, "archived_sessions")
+	dirs := Dirs{CodexSessions: sessions, CodexArchivedSessions: archived}
+	state, err := OpenState(filepath.Join(t.TempDir(), "s.sqlite"), "z@x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+
+	livePath := filepath.Join(sessions, "2026", "08", "14", codexLive)
+	writePlain(t, livePath, []byte(`{"timestamp":"2026-08-14T23:29:20Z","type":"session_meta"}`+"\n"+
+		`{"timestamp":"2026-08-14T23:30:00Z","type":"a"}`+"\n"))
+	uploads := &fakeUploads{}
+	if summary, err := codexRunner(dirs, uploads, state, nil).Sync(); err != nil || summary.LinesSelected != 2 {
+		t.Fatalf("live summary = %+v, err = %v", summary, err)
+	}
+	if err := os.Remove(livePath); err != nil {
+		t.Fatal(err)
+	}
+	writeZstd(t, filepath.Join(archived, codexLive+".zst"), []byte(
+		`{"timestamp":"2026-08-14T23:29:20Z","ordinal":0,"type":"session_meta","padding":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}`+"\n"+
+			`{"timestamp":"2026-08-14T23:30:00Z","ordinal":1,"type":"a"}`+"\n"+
+			`{"timestamp":"2026-08-14T23:31:00Z","ordinal":2,"type":"b"}`+"\n"))
+	summary, err := codexRunner(dirs, uploads, state, nil).Sync()
+	if err != nil || summary.LinesSelected != 1 || summary.LinesSkipped != 0 {
+		t.Fatalf("rewritten summary = %+v, err = %v", summary, err)
+	}
+	record := uploads.batches[len(uploads.batches)-1][0]["record"].(map[string]any)
+	line := record["line"].(map[string]any)
+	if record["seq"].(float64) != 2 || line["type"] != "b" || line["ordinal"].(float64) != 2 {
+		t.Fatalf("the one unshipped line keeps its own seq: %v", record)
+	}
+	// Caught up: the next pass ships nothing.
+	if summary, err := codexRunner(dirs, uploads, state, nil).Sync(); err != nil || summary.LinesSelected != 0 {
+		t.Fatalf("third summary = %+v, err = %v", summary, err)
+	}
+}
+
 // A rollout present both live and as a compressed copy is one transcript:
 // the live file, the only one Codex still appends to, is read.
 func TestCodexReadsOneCopyOfARolloutPresentTwice(t *testing.T) {

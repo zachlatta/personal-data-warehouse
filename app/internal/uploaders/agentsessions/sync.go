@@ -324,22 +324,50 @@ func (r *Runner) readFile(file SessionFile, batch *pendingBatch, remaining int, 
 	return r.shipLines(file, key, sig, data, startOffset, startLine, shortRead, batch, remaining)
 }
 
-// readCompressedFile reads a zstd-compressed transcript whole. It no longer
-// grows, so its progress offset is into the decompressed stream, the same
-// bytes the live file held: an offset shipped from the live file carries over.
+// readCompressedFile reads a zstd-compressed transcript whole and resumes it
+// by LINE count, never by byte offset. Codex rewrites a rollout as it
+// compresses it (each line gains an "ordinal" field; line order and count
+// are kept), so the byte offset shipped from the live file lands mid-line in
+// the compressed copy. Resuming there on 2026-11-29 skipped a partial line
+// and shipped every later line under a seq a few lines too high in 132
+// porygon sessions. Line N of the compressed copy is line N of the live
+// file, so the shipped line count carries over exactly.
 func (r *Runner) readCompressedFile(file SessionFile, key string, batch *pendingBatch, remaining int) (fileResult, bool, error) {
 	data, err := readZstdFile(file.Path)
 	if err != nil {
 		r.Logger.Warningf("Skipping unreadable compressed transcript %s: %v", file.Path, err)
 		return fileResult{}, false, nil
 	}
-	size := int64(len(data))
-	startOffset, startLine := r.startPosition(key, size)
-	if size <= startOffset {
+	startLine := r.shippedLines(key)
+	startOffset, ok := offsetAfterLines(data, startLine)
+	if !ok || startOffset >= int64(len(data)) {
 		r.caughtUp(key, file.sig)
 		return fileResult{}, true, nil
 	}
 	return r.shipLines(file, key, file.sig, data[startOffset:], startOffset, startLine, false, batch, remaining)
+}
+
+// shippedLines is how many lines of key have been shipped (0 outside
+// incremental mode or without state).
+func (r *Runner) shippedLines(key string) int64 {
+	if r.Mode != "incremental" || r.State == nil {
+		return 0
+	}
+	return r.progress[key].UploadedLines
+}
+
+// offsetAfterLines is the byte offset just past the first n complete lines of
+// data; false when data has fewer than n complete lines.
+func offsetAfterLines(data []byte, n int64) (int64, bool) {
+	offset := 0
+	for i := int64(0); i < n; i++ {
+		next := bytes.IndexByte(data[offset:], '\n')
+		if next < 0 {
+			return 0, false
+		}
+		offset += next + 1
+	}
+	return int64(offset), true
 }
 
 // shipLines buffers each complete line of data, which starts at startOffset
