@@ -18,12 +18,12 @@ FROM marts_health.cycles ORDER BY start_at DESC LIMIT 7;
 - **HRV:** `base_whoop_private.recoveries.hrv_rmssd_seconds` is SECONDS where the public
   `base_whoop.recoveries.hrv_rmssd_milli` is milliseconds. The mart publishes one column,
   `hrv_rmssd_milli`.
-- **Durations:** public sleep-stage totals are milliseconds (`*_milli`), private ones
-  seconds; the mart exposes only `*_seconds`. But in `marts_health.sleeps` the columns
-  `habitual_sleep_need_seconds`, `need_from_strain_seconds`, `sleep_debt_pre_seconds`,
-  `sleep_debt_post_seconds` and `sleep_latency_seconds` pass **milliseconds** through
-  under a `_seconds` name — divide those five by 1000. Verify against the raw row when a
-  sleep number looks like 7,669 hours.
+- **Durations:** both sources record sleep durations in milliseconds (public `*_milli`,
+  and the private `debt_pre`, `habitual_sleep_need`, `latency`, ... columns). The mart
+  converts every one to `*_seconds`; divide by 1000 only when reading a `base_*` table.
+- **Sleep need:** `marts_health.cycles.sleep_need_seconds` is the need WHOOP scored for
+  the cycle's opening sleep, NULL when there is none. The private cycle's `sleep_need` is
+  0 on every row (null upstream); do not read it.
 - **Strain:** the displayed 0–21 score is `base_whoop.cycles.strain` /
   `base_whoop_private.cycles.scaled_strain`. In the private table `day_strain` is the raw
   unscaled value (max ~0.024) and `intensity_score` is 0 on every row — either reads as

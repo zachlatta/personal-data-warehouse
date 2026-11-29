@@ -6414,10 +6414,13 @@ class PostgresWarehouse:
         Two conforming rules are load-bearing and neither is cosmetic:
 
         * **Units.** The private API records HRV in SECONDS where the public API
-          uses milliseconds, and its sleep-stage durations in seconds where the
-          public API uses milliseconds. A view that exposed both under one name
-          would be a silent 1000x error, so every conformed column states its
-          unit in its name and one source is converted into the other's.
+          uses milliseconds. Its sleep durations (stages, need, debt, latency)
+          are MILLISECONDS like the public API's: on every scored night
+          `light_sleep_duration` equals `total_light_sleep_time_milli` and
+          `habitual_sleep_need` equals `sleep_needed_json.baseline_milli`. A
+          view that exposed two units under one name would be a silent 1000x
+          error, so every conformed column states its unit in its name and is
+          converted to it here.
         * **The epoch sentinel.** Warehouse timestamps are NOT NULL and store
           absence as 1970-01-01, so `end_at` on a running cycle sorts OLDEST.
           Every exposed timestamp is translated with NULLIF, or none would be:
@@ -6467,7 +6470,13 @@ class PostgresWarehouse:
                 c.kilojoule,
                 c.average_heart_rate,
                 c.max_heart_rate,
-                p.sleep_need AS sleep_need_seconds,
+                -- The private cycle's `sleep_need` is null upstream on every
+                -- row (the sync stores that as 0), so it is not read: the need
+                -- is the one WHOOP scored for the cycle's opening (non-nap)
+                -- sleep, from the public sleep_needed_json in milliseconds.
+                -- The nap term is already negative (a reduction). NULL, never
+                -- a false 0, when the cycle has no scored main sleep.
+                need.sleep_need_milli / 1000.0 AS sleep_need_seconds,
                 NULLIF(p.predicted_end, {epoch}) AS predicted_end,
                 p.data_state,
                 (p.cycle_id IS NOT NULL)::int::bigint AS has_private_detail,
@@ -6477,6 +6486,18 @@ class PostgresWarehouse:
             FROM @whoop_cycles c
             LEFT JOIN @whoop_private_cycles p
               ON p.account = c.account AND p.cycle_id = c.cycle_id
+            LEFT JOIN LATERAL (
+                SELECT
+                    (s.sleep_needed_json->>'baseline_milli')::double precision
+                    + (s.sleep_needed_json->>'need_from_sleep_debt_milli')::double precision
+                    + (s.sleep_needed_json->>'need_from_recent_strain_milli')::double precision
+                    + (s.sleep_needed_json->>'need_from_recent_nap_milli')::double precision
+                    AS sleep_need_milli
+                FROM @whoop_sleeps s
+                WHERE s.account = c.account AND s.cycle_id = c.cycle_id AND s.nap = 0
+                ORDER BY s.start_at, s.sleep_id
+                LIMIT 1
+            ) need ON true
             """,
         )
         self._ensure_view(
@@ -6497,9 +6518,11 @@ class PostgresWarehouse:
                 s.sleep_consistency_percentage,
                 s.sleep_efficiency_percentage,
                 s.respiratory_rate,
-                -- Public stage totals are MILLISECONDS; the private source
-                -- records the same measurements in seconds. Everything here is
-                -- seconds so the two can never be added together by accident.
+                -- Both sources record sleep durations in MILLISECONDS (public
+                -- *_milli totals; private debt, need and latency, which equal
+                -- the public sleep_needed_json values exactly). Everything here
+                -- is seconds so no reader meets a millisecond value under a
+                -- *_seconds name.
                 s.total_in_bed_time_milli / 1000.0 AS time_in_bed_seconds,
                 s.total_awake_time_milli / 1000.0 AS awake_seconds,
                 s.total_no_data_time_milli / 1000.0 AS no_data_seconds,
@@ -6508,11 +6531,11 @@ class PostgresWarehouse:
                 s.total_rem_sleep_time_milli / 1000.0 AS rem_sleep_seconds,
                 s.sleep_cycle_count,
                 s.disturbance_count,
-                p.debt_pre AS sleep_debt_pre_seconds,
-                p.debt_post AS sleep_debt_post_seconds,
-                p.habitual_sleep_need AS habitual_sleep_need_seconds,
-                p.need_from_strain AS need_from_strain_seconds,
-                p.latency AS sleep_latency_seconds,
+                p.debt_pre / 1000.0 AS sleep_debt_pre_seconds,
+                p.debt_post / 1000.0 AS sleep_debt_post_seconds,
+                p.habitual_sleep_need / 1000.0 AS habitual_sleep_need_seconds,
+                p.need_from_strain / 1000.0 AS need_from_strain_seconds,
+                p.latency / 1000.0 AS sleep_latency_seconds,
                 NULLIF(p.optimal_sleep_start, {epoch}) AS optimal_sleep_start,
                 NULLIF(p.optimal_sleep_end, {epoch}) AS optimal_sleep_end,
                 (p.activity_id IS NOT NULL)::int::bigint AS has_private_detail,

@@ -255,6 +255,12 @@ app gets restyled, the key moves, and the column quietly goes null.
 
 - Private `hrv_rmssd` is in **seconds**; the public API's `hrv_rmssd_milli` is
   milliseconds. Mixing them is a 1000x error.
+- Every private sleep duration (`debt_pre`, `debt_post`, `habitual_sleep_need`,
+  `need_from_strain`, `credit_from_naps`, `latency`, `arousal_time`, the stage durations,
+  `time_in_bed`) is **milliseconds**, equal to the public API's `*_milli` values;
+  `credit_from_naps` is the positive form of the public `need_from_recent_nap_milli`.
+- The cycle's `sleep_need` arrives as null; the sync stores that as 0. Read the need from
+  the sleep's public `sleep_needed_json` instead.
 - `during`, `days` and `optimal_sleep_times` use PostgreSQL range notation
   `['start','end')` — parse them, do not cast.
 - Day boundaries are user-local. Take `timezone_offset` from bootstrap first.

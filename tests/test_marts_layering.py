@@ -2322,7 +2322,9 @@ def _seed_health(wh: PostgresWarehouse) -> None:
                 # WHOOP displays and what base_whoop.cycles.strain matches.
                 day_strain=0.019,
                 scaled_strain=14.2,
-                sleep_need=28800.0,
+                # Upstream sends sleep_need as null on every cycle and the
+                # sync stores that as 0; the mart must not publish it.
+                sleep_need=0.0,
                 data_state="complete",
                 synced_at=TS,
                 sync_version=1,
@@ -2343,6 +2345,14 @@ def _seed_health(wh: PostgresWarehouse) -> None:
                 sleep_performance_percentage=88.0,
                 total_in_bed_time_milli=28_800_000,
                 total_rem_sleep_time_milli=5_400_000,
+                # The public API's sleep need, in MILLISECONDS. The nap term
+                # is a reduction and arrives negative.
+                sleep_needed_json={
+                    "baseline_milli": 27_000_000,
+                    "need_from_sleep_debt_milli": 1_800_000,
+                    "need_from_recent_strain_milli": 900_000,
+                    "need_from_recent_nap_milli": -300_000,
+                },
                 synced_at=TS,
                 sync_version=1,
             )
@@ -2357,10 +2367,16 @@ def _seed_health(wh: PostgresWarehouse) -> None:
                 cycle_id="cycle-done",
                 start_at=TS,
                 end_at=TS.replace(hour=20),
-                debt_pre=1800.0,
-                debt_post=900.0,
-                habitual_sleep_need=27000.0,
-                latency=420.0,
+                # The private API's sleep durations are MILLISECONDS too: they
+                # equal the public sleep_needed_json values exactly.
+                debt_pre=1_800_000.0,
+                debt_post=900_000.0,
+                habitual_sleep_need=27_000_000.0,
+                need_from_strain=900_000.0,
+                credit_from_naps=300_000.0,
+                latency=420_000.0,
+                light_sleep_duration=14_400_000.0,
+                time_in_bed=28_800_000.0,
                 synced_at=TS,
                 sync_version=1,
             )
@@ -2509,12 +2525,20 @@ def test_health_mart_conforms_both_whoop_sources(warehouse: PostgresWarehouse) -
 
     cycles = {row["cycle_id"]: row for row in _dicts(warehouse, "marts_health_cycles")}
     assert cycles["cycle-done"]["strain"] == 14.2
-    assert cycles["cycle-done"]["sleep_need_seconds"] == 28800.0
+    # baseline + debt + strain + (negative) nap, from the cycle's main sleep.
+    assert cycles["cycle-done"]["sleep_need_seconds"] == 29400.0
+    # No main sleep to read a need from: NULL, never the upstream null-as-0.
+    assert cycles["cycle-running"]["sleep_need_seconds"] is None
     assert cycles["cycle-done"]["has_private_detail"] == 1
     assert cycles["cycle-running"]["has_private_detail"] == 0
 
     sleep = _dicts(warehouse, "marts_health_sleeps")[0]
+    # Every private duration arrives in milliseconds and leaves in seconds.
     assert sleep["sleep_debt_pre_seconds"] == 1800.0
+    assert sleep["sleep_debt_post_seconds"] == 900.0
+    assert sleep["habitual_sleep_need_seconds"] == 27000.0
+    assert sleep["need_from_strain_seconds"] == 900.0
+    assert sleep["sleep_latency_seconds"] == 420.0
     assert sleep["is_nap"] == 0
 
     workout = _dicts(warehouse, "marts_health_workouts")[0]
@@ -2547,11 +2571,10 @@ def test_health_mart_exposes_one_hrv_unit(warehouse: PostgresWarehouse) -> None:
 def test_health_mart_conforms_sleep_stage_durations_to_one_unit(
     warehouse: PostgresWarehouse,
 ) -> None:
-    """Public stage totals are milliseconds; private ones are seconds.
+    """Both sources record sleep durations in milliseconds.
 
     Every duration the mart exposes is seconds and says so in its name, so a
-    caller cannot add a public column to a private one and be silently 1000x
-    out.
+    caller never meets a millisecond value under a seconds name.
     """
     _seed_health(warehouse)
     sleep = _dicts(warehouse, "marts_health_sleeps")[0]

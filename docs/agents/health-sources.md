@@ -25,9 +25,17 @@ without it:
 - **`hrv_rmssd_milli` is the only HRV column.** `base_whoop_private.recoveries` records it
   in **seconds**; `base_whoop.recoveries` in milliseconds. The mart publishes one column,
   in milliseconds.
-- **Every duration is `*_seconds`.** Public sleep-stage totals are milliseconds
-  (`total_rem_sleep_time_milli`) and private ones are seconds; the mart exposes no
-  `*_milli` duration at all, so two sources' columns cannot be added together by accident.
+- **Every duration is `*_seconds`.** Both sources record sleep durations in
+  **milliseconds**: public stage totals (`total_rem_sleep_time_milli`) and the private
+  `debt_pre`, `debt_post`, `habitual_sleep_need`, `need_from_strain`, `latency`,
+  `arousal_time` and stage durations alike (each private value equals the public one
+  exactly). Only private `hrv_rmssd` is seconds. The mart divides every duration by 1000
+  and exposes no `*_milli` duration at all. Until 2026-11-29 the five private sleep-need
+  columns passed milliseconds through under `*_seconds` names.
+- **`marts_health.cycles.sleep_need_seconds` comes from the public sleep.** The private
+  cycle's `sleep_need` is null upstream on every cycle (the sync stores it as 0), so the
+  mart sums the cycle's opening non-nap sleep's `sleep_needed_json` (baseline + debt +
+  strain + the negative nap term) and is NULL when the cycle has no such sleep.
 
 The epoch sentinel is translated on **every** exposed timestamp, which is what makes
 `marts_health.cycles.end_at` NULL for the cycle still running instead of sorting oldest.
