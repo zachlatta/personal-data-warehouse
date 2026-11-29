@@ -2974,7 +2974,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Voice landing speed. Per source, last 7 days. Apple: pdw_landing_* is Mac file to stored transcript (memos under 2 min, target_p50_seconds 30); device_delivery_* is iCloud's phone-to-Mac leg, reported only. status: ok, attention, failing (p50 over 5 min or stuck_untranscribed), quiet (no short memo; last_active_* is its last week with one), unmeasured."
+      "comment": "Voice landing speed. Per source (a row even when quiet); *_7d and p50/p90 cover the last 7 days, newest_recording_ended_at is the newest ever. Apple: pdw_landing_* is Mac file to stored transcript (memos under 2 min, target_p50_seconds 30); device_delivery_* is iCloud's phone-to-Mac leg, reported only. status: ok, attention, failing (p50 over 5 min or stuck_untranscribed), quiet (no short memo; last_active_* is its last week with one), unmeasured."
     },
     {
       "id": "marts_ops_slack_conversation_health",
