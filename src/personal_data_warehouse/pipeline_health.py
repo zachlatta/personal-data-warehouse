@@ -675,7 +675,8 @@ PIPELINES: tuple[Pipeline, ...] = (
             updated_column="updated_at",
             status_column="status",
             error_column="error",
-            # Must equal calendar_sync.RESYNCED_STATUS: a calendar whose sync
+            # calendar_sync.RESYNCED_STATUS (the pipeline_health test writes the
+            # constant, so a rename fails it): a calendar whose sync
             # token Google rejected (410) or that skipped a change the runner
             # found without it was resynced in full on its own; the row reads
             # `attention` with the reason for a day (RESYNC_ALERT_WINDOW).

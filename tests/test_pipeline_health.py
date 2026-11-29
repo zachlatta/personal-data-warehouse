@@ -17,6 +17,7 @@ from dotenv import load_dotenv
 from tests.conftest import cleanup_test_warehouse, make_test_schema
 from tests.local_test_runtime import provisions_template
 
+from personal_data_warehouse.calendar_sync import RESYNCED_STATUS
 from personal_data_warehouse.pipeline_health import (
     COLLECTOR_STALE_SECONDS,
     DATA_BASIS_REQUIRED_ABOVE,
@@ -384,7 +385,7 @@ def test_a_calendar_the_sync_resynced_on_its_own_reads_attention_with_the_reason
             "SELECT status, last_error FROM @marts_pipeline_health WHERE pipeline = 'google_calendar'"
         )[0]
 
-    row = record("resynced", reason)
+    row = record(RESYNCED_STATUS, reason)
     assert row["status"] == "attention"
     assert "HTTP 410" in row["last_error"]
     assert warehouse.load_calendar_sync_state()[("z@x.test", "primary")]["resynced_at"] == now
