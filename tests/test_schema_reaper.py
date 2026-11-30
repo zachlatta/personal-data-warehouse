@@ -67,6 +67,9 @@ def test_cleanup_test_warehouse_drops_every_physical_schema_and_base_namespace()
     assert warehouse.closed is True
 
 
+# make_test_schema() hands a templated test its template's namespace, which
+# already exists; this test needs the timestamped name of an empty database.
+@pytest.mark.fresh_db
 def test_reap_drops_only_stale_timestamped_schemas(connection) -> None:
     stale_stamp = (datetime.now(tz=UTC) - timedelta(hours=13)).strftime("%Y%m%d%H%M%S")
     stale = f"pdw_test_{stale_stamp}_deadbeef"
