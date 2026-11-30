@@ -52,17 +52,18 @@ def test_go_row_store_writes_python_tables_and_provisions_identical_ones():
         python_side.ensure_screen_timelapse_tables()
         python_schema = python_side.physical_schema_name("base_screen_timelapse")
         go_schema = go_side.physical_schema_name("base_screen_timelapse")
-        result = subprocess.run(
-            ["go", "test", "./internal/server", "-run", "^TestScreenTimelapseRowStoreIntegration$", "-count=1", "-v"],
-            cwd=Path(__file__).resolve().parents[1] / "app",
+        from tests.go_test_runner import run_go_test
+
+        result = run_go_test(
+            "./internal/server",
+            run_pattern="^TestScreenTimelapseRowStoreIntegration$",
             env={
                 **os.environ,
                 "PDW_SCREEN_TIMELAPSE_TEST_DATABASE_URL": url,
                 "PDW_SCREEN_TIMELAPSE_TEST_SCHEMA": python_schema,
                 "PDW_SCREEN_TIMELAPSE_TEST_GO_SCHEMA": go_schema,
             },
-            text=True,
-            capture_output=True,
+            verbose=True,
             timeout=300,
         )
         assert result.returncode == 0, result.stdout + result.stderr

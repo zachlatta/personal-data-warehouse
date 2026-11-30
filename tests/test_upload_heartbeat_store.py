@@ -17,16 +17,17 @@ def test_heartbeat_failure_streak_and_python_schema_agree():
     warehouse = PostgresWarehouse(url, schema=make_test_schema("heartbeat_streak"))
     try:
         warehouse._ensure_table_group(["uploader_heartbeats"])
-        result = subprocess.run(
-            ["go", "test", "./internal/server", "-run", "^TestUploaderHeartbeatStoreStreakIntegration$", "-count=1", "-v"],
-            cwd=Path(__file__).resolve().parents[1] / "app",
+        from tests.go_test_runner import run_go_test
+
+        result = run_go_test(
+            "./internal/server",
+            run_pattern="^TestUploaderHeartbeatStoreStreakIntegration$",
             env={
                 **os.environ,
                 "PDW_HEARTBEAT_TEST_DATABASE_URL": url,
                 "PDW_HEARTBEAT_TEST_SCHEMA": warehouse.physical_schema_name("ops"),
             },
-            text=True,
-            capture_output=True,
+            verbose=True,
             timeout=300,
         )
         assert result.returncode == 0, result.stdout + result.stderr

@@ -594,12 +594,13 @@ def test_the_app_refuses_an_empty_moment_and_the_worker_purges_the_approved_one(
     with _isolated_database() as (warehouse, url):
         _seed_moments(warehouse)
         name = "TestScreenTimelapsePurgeProposalReviewApproval"
-        result = subprocess.run(
-            ["go", "test", "./internal/mutations", "-run", f"^{name}$", "-count=1", "-v"],
-            cwd=Path(__file__).resolve().parents[1] / "app",
+        from tests.go_test_runner import run_go_test
+
+        result = run_go_test(
+            "./internal/mutations",
+            run_pattern=f"^{name}$",
             env={**os.environ, "PDW_SCREEN_TIMELAPSE_PURGE_TEST_URL": url},
-            capture_output=True,
-            text=True,
+            verbose=True,
             timeout=180,
         )
         assert result.returncode == 0, result.stdout + result.stderr

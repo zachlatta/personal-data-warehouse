@@ -48,26 +48,32 @@ def test_existing_token_table_gains_usage_counter(warehouse):
 
 
 def test_go_token_persistence_and_usage_against_disposable_postgres():
-    result = subprocess.run(
-        ["go", "test", "./internal/accesstokens", "-run", "^TestPostgresStoreRoundTripsTheTokenLifecycle$", "-count=1", "-v"],
-        cwd=Path("app"),
+    from tests.go_test_runner import run_go_test
+
+    result = run_go_test(
+        "./internal/accesstokens",
+        run_pattern="^TestPostgresStoreRoundTripsTheTokenLifecycle$",
         env={**os.environ, "PDW_TEST_POSTGRES_URL": os.environ["POSTGRES_DATABASE_URL"]},
-        text=True, capture_output=True, timeout=120,
+        verbose=True,
+        timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "SKIP" not in result.stdout
 
 
 def test_go_projection_cursor_with_concurrent_and_backdated_arrivals():
+    from tests.go_test_runner import run_go_test
+
     # Use the same physical names and real expander as the running app. Each
     # integration test owns a disposable database; no SQL rewriting is needed.
     wh = PostgresWarehouse(os.environ["POSTGRES_DATABASE_URL"])
     wh.ensure_external_feed_tables()
-    result = subprocess.run(
-        ["go", "test", "./internal/externalfeeds", "-run", "^TestPostgresProjectionCursor$", "-count=1", "-v"],
-        cwd=Path("app"), env={
-            **os.environ, "PDW_EXTERNAL_FEED_TEST_URL": os.environ["POSTGRES_DATABASE_URL"],
-        }, text=True, capture_output=True, timeout=120,
+    result = run_go_test(
+        "./internal/externalfeeds",
+        run_pattern="^TestPostgresProjectionCursor$",
+        env={**os.environ, "PDW_EXTERNAL_FEED_TEST_URL": os.environ["POSTGRES_DATABASE_URL"]},
+        verbose=True,
+        timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "SKIP" not in result.stdout
@@ -75,6 +81,8 @@ def test_go_projection_cursor_with_concurrent_and_backdated_arrivals():
 
 def test_real_go_app_serves_python_provisioned_memos_with_an_issued_key(tmp_path):
     """Real catalog expansion, real app process and real HTTP via curl."""
+    from tests.go_test_runner import compiled_go_binary
+
     wh = PostgresWarehouse(os.environ["POSTGRES_DATABASE_URL"])
     now = datetime.now(UTC)
     _seed(wh, [
@@ -85,8 +93,7 @@ def test_real_go_app_serves_python_provisioned_memos_with_an_issued_key(tmp_path
     _transcribe(wh, "stale", "new-transcript", now)
     wh.ensure_upstream_mutation_tables()
     wh.ensure_timeline_tables()
-    binary = tmp_path / "pdw-mcp"
-    subprocess.run(["go", "build", "-o", str(binary), "./cmd/pdw-mcp"], cwd="app", check=True, capture_output=True, timeout=180)
+    binary = compiled_go_binary("./cmd/pdw-mcp", timeout=180)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]

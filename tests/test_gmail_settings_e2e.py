@@ -72,11 +72,14 @@ class _Logger:
 
 
 def _run_go_test(name: str, env: dict[str, str]) -> None:
-    result = subprocess.run(
-        ["go", "test", "./internal/mutations", "-run", f"^{name}$", "-count=1", "-v"],
-        cwd=Path(__file__).resolve().parents[1] / "app",
+    from tests.go_test_runner import run_go_test
+
+    result = run_go_test(
+        "./internal/mutations",
+        run_pattern=f"^{name}$",
         env={**os.environ, **env},
-        capture_output=True, text=True, timeout=180,
+        verbose=True,
+        timeout=180,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"--- PASS: {name}" in result.stdout, result.stdout + result.stderr

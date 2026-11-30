@@ -301,9 +301,14 @@ def test_go_feed_module_against_the_same_provisioned_schema(warehouse):
         PDW_FEED_TEST_URL=os.environ["POSTGRES_DATABASE_URL"],
         PDW_FEED_TEST_RELATIONS=json.dumps({name: wh.sql_relation(name) for name in names}),
     )
-    result = subprocess.run(
-        ["go", "test", "./internal/feed", "-run", "TestPostgres", "-count=1", "-v"],
-        cwd=REPO / "app", env=env, text=True, capture_output=True, timeout=300,
+    from tests.go_test_runner import run_go_test
+
+    result = run_go_test(
+        "./internal/feed",
+        run_pattern="TestPostgres",
+        env=env,
+        verbose=True,
+        timeout=300,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "--- SKIP" not in result.stdout, result.stdout

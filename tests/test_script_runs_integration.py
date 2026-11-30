@@ -38,13 +38,16 @@ def test_script_worker_reads_and_telemetry_ddl_match(warehouse, monkeypatch):
                     conn.rollback()
                 else:
                     raise AssertionError(f"unprivileged login accepted {statement}")
-    result = subprocess.run(
-        ["go", "test", "./internal/scripts", "-run", "^TestScriptDatabaseIntegration$", "-count=1", "-v"],
-        cwd=Path(__file__).resolve().parents[1] / "app",
+    from tests.go_test_runner import run_go_test
+
+    result = run_go_test(
+        "./internal/scripts",
+        run_pattern="^TestScriptDatabaseIntegration$",
         env={**os.environ, "PDW_SCRIPT_TEST_URL": os.environ["POSTGRES_DATABASE_URL"],
              "PDW_SCRIPT_TEST_QUERY_URL": query_url,
              "PDW_SCRIPT_TEST_SCHEMA": schema, "PDW_SCRIPT_TEST_ROLE": warehouse.query_role},
-        capture_output=True, text=True, timeout=120,
+        verbose=True,
+        timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "--- PASS: TestScriptDatabaseIntegration" in result.stdout

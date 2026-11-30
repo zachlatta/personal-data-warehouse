@@ -67,6 +67,10 @@ def test_every_go_postgres_test_in_the_mutation_packages_runs() -> None:
     from psycopg2.extensions import make_dsn
 
     from tests.conftest import make_test_schema
+    from tests.go_test_runner import discover_go_postgres_packages, run_go_test
+
+    packages = discover_go_postgres_packages(("./internal/mutations", "./internal/mutationworkers"))
+    assert packages, "no Postgres-backed Go mutation packages discovered"
 
     admin = psycopg2.connect(os.environ["POSTGRES_DATABASE_URL"])
     admin.autocommit = True
@@ -75,17 +79,14 @@ def test_every_go_postgres_test_in_the_mutation_packages_runs() -> None:
         cursor.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(database)))
     try:
         url = make_dsn(os.environ["POSTGRES_DATABASE_URL"], dbname=database)
-        result = subprocess.run(
-            ["go", "test", *GO_POSTGRES_PACKAGES, "-count=1", "-p", "1", "-v"],
-            cwd=ROOT / "app",
-            env={**os.environ, "PDW_TEST_POSTGRES_URL": url},
-            capture_output=True,
-            text=True,
-            timeout=600,
-        )
-        assert result.returncode == 0, result.stdout[-20000:] + result.stderr
-        assert "PDW_TEST_POSTGRES_URL is not set" not in result.stdout, "a Postgres-backed Go test skipped"
-        assert result.stdout.count("--- PASS") >= 10, result.stdout[-5000:]
+        env = {**os.environ, "PDW_TEST_POSTGRES_URL": url}
+        passed = 0
+        for pkg in packages:
+            result = run_go_test(pkg, env=env, verbose=True, timeout=600)
+            assert result.returncode == 0, result.stdout[-20000:] + result.stderr
+            assert "PDW_TEST_POSTGRES_URL is not set" not in result.stdout, "a Postgres-backed Go test skipped"
+            passed += result.stdout.count("--- PASS")
+        assert passed >= 10, f"expected >= 10 passing Go tests across {packages}, got {passed}"
     finally:
         with admin.cursor() as cursor:
             cursor.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(database)))
@@ -118,12 +119,13 @@ def test_go_policy_outcome_alerts_survive_restart_and_transport_failure() -> Non
         wh.ensure_upstream_mutation_tables()
         wh.ensure_timeline_tables()
         ensure_notification_tables(wh)
-        result = subprocess.run(
-            ["go", "test", "./internal/server", "-run", "^TestPolicyOutcomeAlertsSurviveRestartAndTransportFailure$", "-count=1", "-v"],
-            cwd=ROOT / "app",
+        from tests.go_test_runner import run_go_test
+
+        result = run_go_test(
+            "./internal/server",
+            run_pattern="^TestPolicyOutcomeAlertsSurviveRestartAndTransportFailure$",
             env={**os.environ, "PDW_POLICY_OUTBOX_TEST_URL": url},
-            capture_output=True,
-            text=True,
+            verbose=True,
             timeout=300,
         )
         assert result.returncode == 0, result.stdout + result.stderr

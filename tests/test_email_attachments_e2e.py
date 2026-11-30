@@ -55,11 +55,14 @@ def _isolated_warehouse() -> Iterator[tuple[PostgresWarehouse, str]]:
 
 
 def _run_go_test(name: str, env: dict[str, str]) -> None:
-    result = subprocess.run(
-        ["go", "test", "./internal/mutations", "-run", f"^{name}$", "-count=1", "-v"],
-        cwd=Path(__file__).resolve().parents[1] / "app",
+    from tests.go_test_runner import run_go_test
+
+    result = run_go_test(
+        "./internal/mutations",
+        run_pattern=f"^{name}$",
         env={**os.environ, **env},
-        capture_output=True, text=True, timeout=120,
+        verbose=True,
+        timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     # A skipped Go test exits 0 too; this half of the test must actually run.

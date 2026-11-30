@@ -44,17 +44,18 @@ def test_go_search_timing_store_writes_the_python_tables_and_its_ddl_matches():
     go_schema = f"{ops_schema}_go"
     try:
         warehouse._ensure_table_group(["search_request_timings", "search_request_timing_state"])
-        result = subprocess.run(
-            ["go", "test", "./internal/server", "-run", "^TestSearchTimingStoreIntegration$", "-count=1", "-v"],
-            cwd=Path(__file__).resolve().parents[1] / "app",
+        from tests.go_test_runner import run_go_test
+
+        result = run_go_test(
+            "./internal/server",
+            run_pattern="^TestSearchTimingStoreIntegration$",
             env={
                 **os.environ,
                 "PDW_SEARCH_TIMING_TEST_DATABASE_URL": url,
                 "PDW_SEARCH_TIMING_TEST_SCHEMA": ops_schema,
                 "PDW_SEARCH_TIMING_TEST_GO_SCHEMA": go_schema,
             },
-            text=True,
-            capture_output=True,
+            verbose=True,
             timeout=300,
         )
         assert result.returncode == 0, result.stdout + result.stderr

@@ -26,16 +26,17 @@ def test_mcp_proxy_persistence_and_python_schema_agree():
     warehouse = PostgresWarehouse(url, schema=make_test_schema("mcp_proxy"))
     try:
         warehouse._ensure_table_group(["mcp_connections"])
-        result = subprocess.run(
-            ["go", "test", "./internal/mcpproxy", "-run", "^TestPostgresStoreIntegration$", "-count=1"],
-            cwd=Path(__file__).resolve().parents[1] / "app",
+        from tests.go_test_runner import run_go_test
+
+        result = run_go_test(
+            "./internal/mcpproxy",
+            run_pattern="^TestPostgresStoreIntegration$",
             env={
                 **os.environ,
                 "PDW_PROXY_TEST_DATABASE_URL": url,
                 "PDW_PROXY_TEST_SCHEMA": warehouse.physical_schema_name("private"),
             },
-            text=True,
-            capture_output=True,
+            verbose=False,
             timeout=120,
         )
         assert result.returncode == 0, result.stdout + result.stderr

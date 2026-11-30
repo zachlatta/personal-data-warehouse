@@ -118,8 +118,9 @@ def test_go_push_registry_upgrades_and_replaces_capabilities(warehouse):
     wh._command(f"CREATE SCHEMA IF NOT EXISTS {table.rsplit('.', 1)[0]}")
     wh._command(PUSH_DEVICES_BEFORE_CAPABILITIES.format(table=table))
     env = dict(os.environ, PDW_PUSH_TEST_URL=os.environ["POSTGRES_DATABASE_URL"], PDW_PUSH_TEST_TABLE=table)
-    result = subprocess.run(["go", "test", "./internal/push", "-run", "TestPostgresStore", "-count=1", "-v"],
-                            cwd=Path(__file__).resolve().parents[1] / "app", env=env, text=True, capture_output=True, timeout=120)
+    from tests.go_test_runner import run_go_test
+
+    result = run_go_test("./internal/push", run_pattern="TestPostgresStore", env=env, verbose=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "--- SKIP" not in result.stdout
 
@@ -213,8 +214,9 @@ def test_go_worker_against_the_same_provisioned_schema(warehouse):
     names = (*TABLES, "timeline_events", "push_devices", "marts_notification_health", *source_tables)
     env = dict(os.environ, PDW_NOTIFICATION_TEST_URL=os.environ["POSTGRES_DATABASE_URL"],
                PDW_NOTIFICATION_TEST_RELATIONS=json.dumps({name: wh.sql_relation(name) for name in names}))
-    result = subprocess.run(["go", "test", "./internal/notifications", "-run", "TestPostgresNotifications", "-count=1"],
-                            cwd=Path(__file__).resolve().parents[1] / "app", env=env, text=True, capture_output=True, timeout=120)
+    from tests.go_test_runner import run_go_test
+
+    result = run_go_test("./internal/notifications", run_pattern="TestPostgresNotifications", env=env, verbose=False, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
 
 @pytest.mark.parametrize("view,columns", [

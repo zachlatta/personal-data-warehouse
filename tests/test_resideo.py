@@ -624,12 +624,13 @@ def test_a_proposal_is_reviewed_approved_and_applied_by_the_worker() -> None:
     with _isolated_database() as (wh, url):
         run_sync(wh, FakeClient([shadow()]), now=datetime.now(tz=UTC))
         name = "TestThermostatProposalReviewApproval"
-        result = subprocess.run(
-            ["go", "test", "./internal/mutations", "-run", f"^{name}$", "-count=1", "-v"],
-            cwd=Path(__file__).resolve().parents[1] / "app",
+        from tests.go_test_runner import run_go_test
+
+        result = run_go_test(
+            "./internal/mutations",
+            run_pattern=f"^{name}$",
             env={**os.environ, "PDW_RESIDEO_TEST_URL": url},
-            capture_output=True,
-            text=True,
+            verbose=True,
             timeout=180,
         )
         assert result.returncode == 0, result.stdout + result.stderr
