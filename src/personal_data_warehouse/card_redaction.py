@@ -93,6 +93,13 @@ _CARD_LAYOUTS = frozenset(
     [(4,4,4,n) for n in range(1,4)] +
     [(4,4,4,4,n) for n in range(1,4)]
 )
+_CARD_LAYOUT_PREFIXES = frozenset(
+    layout[:k] for layout in _CARD_LAYOUTS for k in range(1, len(layout) + 1)
+)
+_VALID_SEPS = frozenset(
+    a + b + c for a in (' ', '-') for b in ('', ' ', '-') for c in ('', ' ', '-')
+)
+_LUHN_DOUBLE = (0, 2, 4, 6, 8, 1, 3, 5, 7, 9)
 
 
 def standalone_end(value: str, end: int) -> bool:
@@ -110,21 +117,37 @@ def card_spans(value: str, *, merge=True):
     neighbouring phone/date/time interpretations. No speculative token veto
     may suppress it, and no layout-free concatenation may invent a card.
     """
-    atoms = list(_DIGITS.finditer(value))
+    atoms = [(m.start(), m.end(), m[0]) for m in _DIGITS.finditer(value)]
+    if not atoms:
+        return
+    n_atoms = len(atoms)
     readings = set()
-    for i,atom in enumerate(atoms):
-        digits = ''
-        groups = ()
-        for j in range(i,len(atoms)):
-            if j>i and not _SEPARATOR.fullmatch(value[atoms[j-1].end():atoms[j].start()]):
+    for i in range(n_atoms):
+        start_i, end_i, tok_i = atoms[i]
+        len_i = len(tok_i)
+        groups = (len_i,)
+        if groups not in _CARD_LAYOUT_PREFIXES:
+            continue
+        digits = tok_i
+        if groups in _CARD_LAYOUTS:
+            if is_card(digits) and card_brands(digits) and card_token_boundary(value, start_i, end_i):
+                readings.add((start_i, end_i))
+            continue
+        prev_end = end_i
+        for j in range(i + 1, n_atoms):
+            start_j, end_j, tok_j = atoms[j]
+            if start_j - prev_end > 3 or value[prev_end:start_j] not in _VALID_SEPS:
                 break
-            digits += atoms[j][0]
-            groups += (len(atoms[j][0]),)
-            if len(digits)>19:
+            groups += (len(tok_j),)
+            if groups not in _CARD_LAYOUT_PREFIXES:
                 break
+            digits += tok_j
+            prev_end = end_j
             if (groups in _CARD_LAYOUTS and is_card(digits) and card_brands(digits)
-                    and card_token_boundary(value,atom.start(),atoms[j].end())):
-                readings.add((atom.start(),atoms[j].end()))
+                    and card_token_boundary(value, start_i, end_j)):
+                readings.add((start_i, end_j))
+    if not readings:
+        return
     valid = sorted(readings)
     codes = []
     for start,end in valid:
@@ -152,6 +175,8 @@ def card_spans(value: str, *, merge=True):
     yield from merged
 
 def _apply_edits(value, edits):
+    if not edits:
+        return value
     output = []
     cursor = 0
     for start, end, replacement in edits:
@@ -161,17 +186,24 @@ def _apply_edits(value, edits):
     return ''.join(output)
 
 
-def _text_edits(value):
+def _text_edits(value, *, require_card=False):
     # Keep offsets through escaped-digit decoding: unmasked escapes must survive.
-    chars = []; bounds = [0]; pos = 0
-    while pos < len(value):
-        match = _ESCAPE.match(value, pos) if value[pos] == '\\' else None
-        chars.append(chr(int(match[1], 16)) if match else value[pos])
-        pos = match.end() if match else pos + 1
-        bounds.append(pos)
-    decoded = ''.join(chars)
+    if '\\' in value:
+        chars = []; bounds = [0]; pos = 0
+        while pos < len(value):
+            match = _ESCAPE.match(value, pos) if value[pos] == '\\' else None
+            chars.append(chr(int(match[1], 16)) if match else value[pos])
+            pos = match.end() if match else pos + 1
+            bounds.append(pos)
+        decoded = ''.join(chars)
+    else:
+        decoded = value
+        bounds = None
+    spans = list(card_spans(decoded))
+    if require_card and not spans:
+        return []
     edits = []
-    for start, end in card_spans(decoded):
+    for start, end in spans:
         digits = decoded[start:end].replace(' ', '').replace('-', '')
         edits.append((start, end, '[card ****'+digits[-4:]+']'))
         while (code := _ADJACENT_CODE.match(decoded, end)) and standalone_end(decoded, code.end()):
@@ -193,6 +225,8 @@ def _text_edits(value):
             merged[-1] = (previous_start, max(end, previous_end), previous_replacement)
         else:
             merged.append((start, end, replacement))
+    if bounds is None:
+        return merged
     return [(bounds[a], bounds[b], replacement) for a, b, replacement in merged]
 
 
@@ -250,42 +284,44 @@ def _redaction_edits(value, context):
 
 
 def _card_edits(value, context):
+    tokens = _json_tokens(value)
+    if tokens is None:
+        return _text_edits(value, require_card=not context)
     if not context and not card_count(value):
         return []
-    tokens = _json_tokens(value)
-    if tokens is not None:
-        codes = set()
-        for index, token in enumerate(tokens[:-2]):
-            if (token[0].startswith('"') and tokens[index+1][0] == ':' and
-                    _CODE_KEY.fullmatch(json.loads(token[0])) and _code_token(tokens[index+2][0])):
-                codes.add(index+2)
-        edits = []
-        for index, token in enumerate(tokens):
-            raw = token[0]
-            if index in codes:
-                edits.append((token.start(), token.end(), '"[redacted]"'))
-            elif raw.startswith('"'):
-                inner = _card_edits(json.loads(raw), True)
-                if inner:
-                    bounds = _json_string_bounds(raw)
-                    edits.extend((token.start()+bounds[a], token.start()+bounds[b],
-                                  json.dumps(replacement, ensure_ascii=True)[1:-1])
-                                 for a, b, replacement in inner)
-            elif raw[0] in '-0123456789':
-                inner = _text_edits(raw)
-                if inner:
-                    edits.append((token.start(), token.end(), json.dumps(_apply_edits(raw, inner))))
-        return edits
-    return _text_edits(value)
+    codes = set()
+    for index, token in enumerate(tokens[:-2]):
+        if (token[0].startswith('"') and tokens[index+1][0] == ':' and
+                _CODE_KEY.fullmatch(json.loads(token[0])) and _code_token(tokens[index+2][0])):
+            codes.add(index+2)
+    edits = []
+    for index, token in enumerate(tokens):
+        raw = token[0]
+        if index in codes:
+            edits.append((token.start(), token.end(), '"[redacted]"'))
+        elif raw.startswith('"'):
+            inner = _card_edits(json.loads(raw), True)
+            if inner:
+                bounds = _json_string_bounds(raw)
+                edits.extend((token.start()+bounds[a], token.start()+bounds[b],
+                              json.dumps(replacement, ensure_ascii=True)[1:-1])
+                             for a, b, replacement in inner)
+        elif raw[0] in '-0123456789':
+            inner = _text_edits(raw)
+            if inner:
+                edits.append((token.start(), token.end(), json.dumps(_apply_edits(raw, inner))))
+    return edits
 
 def is_card(value: str) -> bool:
-    digits = value.replace(' ', '').replace('-', '')
+    digits = value.replace(' ', '').replace('-', '') if (' ' in value or '-' in value) else value
     if not 13 <= len(digits) <= 19 or not digits.isascii() or not digits.isdigit():
         return False
     total = 0
-    for index, digit in enumerate(reversed(digits)):
-        n = int(digit) * (2 if index % 2 else 1)
-        total += n - 9 if n > 9 else n
+    double = False
+    for ch in reversed(digits):
+        d = ord(ch) - 48
+        total += _LUHN_DOUBLE[d] if double else d
+        double = not double
     return total % 10 == 0
 
 
@@ -299,7 +335,7 @@ def card_count(value: str) -> int:
     if tokens is not None:
         return sum(card_count(json.loads(raw)) if raw.startswith('"') else card_count(raw)
                    for token in tokens if (raw := token[0])[0] in '"-0123456789')
-    decoded = _ESCAPE.sub(lambda m: chr(int(m[1], 16)), value)
+    decoded = _ESCAPE.sub(lambda m: chr(int(m[1], 16)), value) if '\\' in value else value
     return sum(1 for _ in card_spans(decoded))
 
 

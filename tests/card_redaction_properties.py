@@ -6,9 +6,21 @@ import re
 from pathlib import Path
 
 
+_LUHN_DOUBLE = (0, 2, 4, 6, 8, 1, 3, 5, 7, 9)
+_DIGITS_RE = re.compile(r'[0-9]+')
+_VALID_SEPS = frozenset(
+    a + b + c for a in (' ', '-') for b in ('', ' ', '-') for c in ('', ' ', '-')
+)
+
+
 def checksum_valid(value):
-    return sum((int(c)*2-9 if int(c)>4 else int(c)*2) if i%2 else int(c)
-               for i,c in enumerate(reversed(value))) % 10 == 0
+    total = 0
+    double = False
+    for ch in reversed(value):
+        d = ord(ch) - 48
+        total += _LUHN_DOUBLE[d] if double else d
+        double = not double
+    return total % 10 == 0
 
 
 def render_groups(number,grouping,variant):
@@ -32,7 +44,7 @@ def canonical_url_token(value):
     except (ValueError,binascii.Error):return False
 
 
-def unambiguous_insertion(context, pan, following, layouts):
+def unambiguous_insertion(context, pan, following, layouts, *, _layout_sets=None):
     """Independent exhaustive checksum oracle for known insertion ground truth.
 
     Prefix numbers can accidentally form a SECOND valid PAN with inserted
@@ -40,21 +52,38 @@ def unambiguous_insertion(context, pan, following, layouts):
     exact-preservation properties construct one valid reading, without consulting
     the redactor or filtering the safe prose through it.
     """
-    value=context+pan+following;atoms=list(re.finditer(r'[0-9]+',value))
-    readings=[]
-    for i,atom in enumerate(atoms):
-        digits=''
-        groups=[]
-        for j in range(i,len(atoms)):
-            if j>i and not re.fullmatch(r'[ -]{1,3}',value[atoms[j-1].end():atoms[j].start()]):
+    if _layout_sets is None:
+        layout_tuples = frozenset(tuple(g) for g in layouts)
+        layout_prefixes = frozenset(g[:k] for g in layout_tuples for k in range(1, len(g) + 1))
+    else:
+        layout_tuples, layout_prefixes = _layout_sets
+    value = context + pan + following
+    atoms = [(m.start(), m.end(), m[0]) for m in _DIGITS_RE.finditer(value)]
+    n_atoms = len(atoms)
+    readings = []
+    for i in range(n_atoms):
+        start_i, end_i, tok_i = atoms[i]
+        groups = (len(tok_i),)
+        if groups not in layout_prefixes:
+            continue
+        digits = tok_i
+        if groups in layout_tuples:
+            if checksum_valid(digits):
+                readings.append((start_i, end_i))
+            continue
+        prev_end = end_i
+        for j in range(i + 1, n_atoms):
+            start_j, end_j, tok_j = atoms[j]
+            if start_j - prev_end > 3 or value[prev_end:start_j] not in _VALID_SEPS:
                 break
-            digits+=atoms[j][0]
-            groups.append(len(atoms[j][0]))
-            if len(digits)>19:
+            groups += (len(tok_j),)
+            if groups not in layout_prefixes:
                 break
-            if groups in layouts and checksum_valid(digits):
-                readings.append((atom.start(),atoms[j].end()))
-    return readings==[(len(context),len(context)+len(pan))]
+            digits += tok_j
+            prev_end = end_j
+            if groups in layout_tuples and checksum_valid(digits):
+                readings.append((start_i, end_j))
+    return readings == [(len(context), len(context) + len(pan))]
 
 
 def encoded_document(pan, replacement, depth, mixed, encoded_slash):
@@ -85,6 +114,8 @@ def property_cases():
         prefix = ('4' if n in (13,16,19) else '6') + digits(n-2)
         return next(prefix+str(i) for i in range(10) if checksum_valid(prefix+str(i)))
     formats = [(g,s) for g in config['groupings'] for s in (['plain'] if len(g)==1 else config['separator_variants'])]
+    layout_tuples = frozenset(tuple(g) for g in config['groupings'])
+    layout_sets = (layout_tuples, frozenset(g[:k] for g in layout_tuples for k in range(1, len(g) + 1)))
     for i in range(config['iterations']):
         area = str(200+rand(700)); exchange=str(200+rand(700)); line=digits(4)
         phone = area+'-'+exchange+'-'+line
@@ -127,7 +158,7 @@ def property_cases():
         for attempt in range(1000):
             number=valid_number(sum(grouping))
             pan=render_groups(number,grouping,variant)
-            if unambiguous_insertion(context,pan,following['input'],config['groupings']):
+            if unambiguous_insertion(context,pan,following['input'],config['groupings'],_layout_sets=layout_sets):
                 break
         else:
             raise AssertionError(f'could not construct unambiguous synthetic PAN at {i}, layout {grouping}, variant {variant}')
@@ -154,7 +185,7 @@ def property_cases():
         grouping,variant=formats[i%len(formats)]
         for attempt in range(1000):
             number=valid_number(sum(grouping));pan=render_groups(number,grouping,variant)
-            if unambiguous_insertion('',pan,' CVV2: 987',config['groupings']):
+            if unambiguous_insertion('',pan,' CVV2: 987',config['groupings'],_layout_sets=layout_sets):
                 break
         else:
             raise AssertionError('could not construct unambiguous encoded PAN')
