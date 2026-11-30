@@ -68,16 +68,28 @@ def test_payment_labels_through_writer_archive_and_legacy_repair(warehouse,tmp_p
     from tests.test_card_scrub_discovery import MemoryArchive
     sources=list(_AI_EVENT_TABLE_BY_SOURCE.items())
     values=[]
+    writer_rows=[]
+    expected_by_table={table:{} for _,table in sources}
+    legacy_by_table={table:[] for _,table in sources}
     for i,(value,expected) in enumerate(payment_label_cases()):
         source,table=sources[i%len(sources)]
         row=dict(event(),source=source,event_uuid=f'label-{i}',session_id='label-session',seq=2*i+1,
                  text=value,raw_json=json.dumps({'text':value}),tool_input_json=json.dumps({'text':value}),tool_result_json=json.dumps({'text':value}))
-        warehouse.insert_agent_session_events([row])
-        stored=warehouse._query(f'SELECT text FROM @{table} WHERE event_uuid=%s',(row['event_uuid'],))[0][0]
-        assert stored==expected
-        legacy=dict(row,event_uuid=f'legacy-label-{i}',seq=2*i+2)
-        warehouse._insert_rows(table,[legacy],AGENT_SESSION_EVENT_COLUMNS)
+        writer_rows.append(row)
+        expected_by_table[table][row['event_uuid']]=expected
+        legacy_by_table[table].append(dict(row,event_uuid=f'legacy-label-{i}',seq=2*i+2))
         values.append(value)
+    warehouse.insert_agent_session_events(writer_rows[:1])
+    warehouse.insert_agent_session_events(writer_rows[1:])
+    for table,expected_map in expected_by_table.items():
+        if not expected_map:
+            continue
+        stored=dict(warehouse._query(f'SELECT event_uuid, text FROM @{table}'))
+        for event_uuid,expected in expected_map.items():
+            assert stored[event_uuid]==expected
+    for table,legacy_rows in legacy_by_table.items():
+        if legacy_rows:
+            warehouse._insert_rows(table,legacy_rows,AGENT_SESSION_EVENT_COLUMNS)
     plan=discover(warehouse,workers=2)
     assert sum(c['matches']>0 for c in plan['candidates'])==len(values)
     path=tmp_path/'labels-plan.json';write_plan(path,plan)
