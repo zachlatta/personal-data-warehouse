@@ -24,7 +24,7 @@ def test_the_go_suite_passes() -> None:
         for key, value in os.environ.items()
         if not (
             (key.startswith("PDW_") and "TEST" in key)
-            or key in {"POSTGRES_DATABASE_URL", "PDW_OWNED_POSTGRES_URL"}
+            or key == "POSTGRES_DATABASE_URL"
             or key.startswith("PYTEST_")
         )
     }

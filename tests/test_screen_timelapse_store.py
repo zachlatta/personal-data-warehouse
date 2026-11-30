@@ -8,8 +8,6 @@ and what it creates must be exactly what the Python TableSpec/IndexSpec would
 from __future__ import annotations
 
 import os
-from pathlib import Path
-import subprocess
 
 import pytest
 

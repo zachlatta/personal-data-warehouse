@@ -10,8 +10,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 import os
-from pathlib import Path
-import subprocess
 
 import psycopg2
 from psycopg2 import sql

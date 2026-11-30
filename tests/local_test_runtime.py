@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 import fcntl
 import functools
 import hashlib
@@ -1017,7 +1016,7 @@ def _reset_warm_slot(slot: "_WarmSlot") -> bool:
     """Reset a warm slot in place to its template's contents.
 
     Returns True when the slot is again exactly a fresh clone, or False when
-    the test changed something a row DELETE cannot undo (DDL, grants,
+    the test changed something a TRUNCATE cannot undo (DDL, grants,
     comments, statistics, a seeded row, a sequence it cannot restore) and the
     slot must be dropped and cloned again.
     """
@@ -2056,7 +2055,8 @@ class PostgresTestRuntime:
             # Released only after this run's databases are gone, so the
             # collector never mistakes a closing run for a crashed one.
             try:
-                run_lock_path(self._lock_dir, run_id or "").unlink(missing_ok=True) if run_id else None
+                if run_id:
+                    run_lock_path(self._lock_dir, run_id).unlink(missing_ok=True)
             finally:
                 os.close(self._run_lock_fd)
                 self._run_lock_fd = None

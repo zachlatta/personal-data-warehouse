@@ -15,8 +15,6 @@ from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
-from pathlib import Path
-import subprocess
 from threading import Thread
 
 from googleapiclient.discovery import build

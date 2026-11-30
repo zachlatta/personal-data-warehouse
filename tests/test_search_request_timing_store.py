@@ -9,8 +9,6 @@ DDL in a sibling schema this test then compares.
 from __future__ import annotations
 
 import os
-from pathlib import Path
-import subprocess
 
 import pytest
 

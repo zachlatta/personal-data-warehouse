@@ -1360,7 +1360,7 @@ def test_a_warm_slot_restores_seeded_sequences_and_keeps_plain_dml_warm() -> Non
 
 
 def test_the_collector_drops_old_templates_staging_and_dead_runs_and_keeps_the_rest() -> None:
-    from tests.local_test_runtime import TEMPLATE_MIN_IDLE_SECONDS, plan_collection
+    from tests.local_test_runtime import plan_collection
 
     hour = 3600
     mb = 1024 * 1024

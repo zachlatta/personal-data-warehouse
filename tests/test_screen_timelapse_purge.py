@@ -15,8 +15,6 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 import json
 import os
-from pathlib import Path
-import subprocess
 import threading
 
 import psycopg2
