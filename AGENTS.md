@@ -13,42 +13,27 @@ Development practices:
 * We use TDD for this repo and follow good code practices
 * When asked to refactor or change existing code flows, please plan to completely replace the old legacy flow with the new requested flow - including ripping out any and all legacy code
 * When querying the database, you can use the pdw CLI
-* Before finishing a change, run `uv run pytest`, the canonical full local verification command.
-  It self-provisions and removes an extension-complete warehouse Postgres on a random local port
-  when `POSTGRES_DATABASE_URL` is absent, reuses an explicitly configured test URL (refusing
-  one whose database already holds the warehouse: `timeline.events` or another managed table
-  with rows), builds/reuses the managed agent image (its tag hashes only what the image
-  bakes in, so a server- or test-only Go edit reuses it; workers and overlapping runs share
-  one build per tag under an flock; see the README's agent image paragraph), and runs the
-  subscription smokes when logged in (skipping them when the provider login is missing or
-  expired; log in with
-  `uv run personal-data-warehouse-agent-auth login codex` — or `claude` — and run
-  `uv run pytest tests/test_agent_runner_live.py -k subscription` to run them on purpose). Use
-  `uv run pytest --unit-only` only as an explicit faster iteration, not final verification;
-  missing environment variables never opt tests out. No production database URL is necessary or
-  recommended for tests.
-  The disposable Postgres runs with `fsync`, `synchronous_commit` and `full_page_writes` off —
-  it is thrown away per run, and on Docker-for-Mac each fsync is a virtual block device round
-  trip — and the image is published for arm64 as well as amd64 so an Apple-silicon Mac runs it
-  natively. Measured 2026-09-20 on porygon (OrbStack, image on the external NVMe) over the same
-  167 DB-heavy tests: emulated amd64 with fsync on 352s, native arm64 with fsync off 88s.
-  The suite runs under `pytest-xdist` by default (`-n auto --dist worksteal` in
-  `pyproject.toml`; `-n 0` for a serial run or `--pdb`): each test warehouse is its own
-  `pdw_test_*` namespace, and a lock that guards one namespace's objects is keyed per namespace
-  (`index_refresh_lock_key`, `query_role_setup_lock_key`). When the run owns its Postgres
-  (`tests/local_test_runtime.py`), `-n auto` is 0.5 workers per idle CPU (sampled from
-  `/proc/stat`), capped at 12 (`PDW_PYTEST_MAX_WORKERS` overrides), at half of MemAvailable
-  and at explicit `::` node IDs named on the command line, so concurrent suites do not
-  stack RAM; the disposable Postgres container is capped at `--memory 1024m`. Each worker
-  gets its own database (DDL invalidations and advisory locks are per database) with JIT
-  off, connects straight to the container IP, and tests run longest-first from the last run's durations in `.pytest_cache`. Each Postgres test then runs
-  in its own database cloned from a worker template and dropped whole; a test calling a
-  `@provisions_template` helper starts from a clone of the template that helper built, and
-  `tests/test_warehouse_templates.py` proves that clone is the helper's fresh build, object by
-  object. Do not decorate a helper whose result depends on anything but its warehouse. On mew-dev (24 vCPUs)
-  2026-11-28: ~124–132s full suite, ~4.7 GiB peak RSS + Postgres cgroup (down from ~10–12 GiB at
-  27–36 workers). Each run writes and deletes ~7 GB; root is mounted without online `discard` there
-  (fstrim.timer trims weekly), or the deletion's TRIMs stall the next run's first ~15s.
+* Before finishing a change, run `uv run pytest`, the canonical full local verification command
+  and the gate (CI runs it too). With no `POSTGRES_DATABASE_URL` it provisions the
+  extension-complete warehouse Postgres itself; an explicitly configured test URL is reused
+  (refused if it already holds the warehouse). It builds/reuses the managed agent image (tag
+  hashes only what the image bakes in; one build per tag under an flock; see the README) and
+  runs the subscription smokes when logged in (skipped when the login is missing or expired;
+  `uv run personal-data-warehouse-agent-auth login codex` or `claude`, then
+  `uv run pytest tests/test_agent_runner_live.py -k subscription`). `uv run pytest --unit-only`
+  is an explicit faster iteration, never final verification; missing environment variables
+  never opt tests out, and no production database URL is needed.
+  Outside CI the owned Postgres is one persistent per-user tmpfs container (`pdw-test-pg-<uid>`,
+  fsync off) reused across runs; `CI` or `PDW_TEST_PG_EPHEMERAL=1` gives a throwaway one per run.
+  Templates are built once per cluster, keyed by a hash of every file under `src/` and the
+  helper's test modules, and collected when stale; each Postgres test runs in a per-worker warm
+  database reset by TRUNCATE, re-cloned after any catalog change, and
+  `tests/test_warehouse_templates.py` proves each clone is its helper's fresh build. Do not
+  decorate a `@provisions_template` helper whose result depends on anything but its warehouse.
+  The suite runs under `pytest-xdist` (`-n auto`: half the idle CPUs, capped at 12 and by RAM;
+  `-n 0` for `--pdb`; one or two explicit node IDs run in-process). `bin/pytest-fast` runs only
+  the tests whose recorded inputs changed (`--full` rebuilds its map); it is the inner loop,
+  not the gate. Detail, env vars and measurements: [docs/agents/test-runner.md](docs/agents/test-runner.md).
 * **The Go app deploys before the Python ensure path migrates a view.** A Go query that reads a
   new `marts_*` column returns 500 ("column ... does not exist") until the next ensure run
   rebuilds the view, about a minute after the push on 2026-10-20 (the Feed `saved` column).
@@ -225,6 +210,7 @@ Read the file for the area you are changing before you change it.
 | reviewed writes (Notes, Contacts), the phone app (Android and iOS) and push | [docs/agents/mutations-and-app.md](docs/agents/mutations-and-app.md) |
 | access tokens beside `PDW_SECRET_TOKEN`, `pdw token`, the `cli_authorize` bootstrap, MCP connector grants, secret rotation | [docs/agents/access-tokens.md](docs/agents/access-tokens.md) |
 | the Feed tab: `pdw feed`, engagement logging, how to remove it | [docs/feed.md](docs/feed.md) |
+| the test runner: persistent test Postgres, templates, warm slots, `bin/pytest-fast` | [docs/agents/test-runner.md](docs/agents/test-runner.md) |
 | WhatsApp, Hacker News, GitHub, Android notifications, scans, the Resideo thermostat, comma.ai drives, shared attachment enrichment | [docs/agents/other-sources.md](docs/agents/other-sources.md) |
 
 ## The agent guide
