@@ -40,6 +40,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -287,7 +288,7 @@ func (s *sendState) send(db *sql.DB, now time.Time) ([]string, error) {
 	if len(hrColumns) == 0 {
 		summary.SkippedTables = append(summary.SkippedTables, hrSamplesTable.name)
 	} else {
-		if !contains(hrColumns, hrSamplesTable.key) {
+		if !slices.Contains(hrColumns, hrSamplesTable.key) {
 			return nil, fmt.Errorf("%s has no %s column", hrSamplesTable.name, hrSamplesTable.key)
 		}
 		if err := r.observe(db, summary, now); err != nil {
@@ -396,28 +397,13 @@ func (s *sendState) streamSamples(db *sql.DB, columns []string, fromMS, toMS int
 		quotedList(columns))
 	next := fromMS
 	for {
-		rows, err := db.Query(query, next, toMS, pageSize)
+		page, err := common.Query(db, query, next, toMS, pageSize)
 		if err != nil {
 			return fmt.Errorf("hr_samples: %w", err)
 		}
-		n := 0
-		var batch []map[string]any
-		for rows.Next() {
-			values, err := scanRow(rows, len(columns))
-			if err != nil {
-				rows.Close()
-				return fmt.Errorf("hr_samples: %w", err)
-			}
-			batch = append(batch, rowMap(columns, values))
-			n++
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return fmt.Errorf("hr_samples: %w", err)
-		}
-		for _, row := range batch {
-			ms := int64Value(row["timestampMs"])
+		for _, scanned := range page {
+			row := jsonSafe(scanned)
+			ms := common.ToInt(row["timestampMs"])
 			s.readCounts[ms/bucketMS]++
 			s.summary.SamplesRead++
 			if err := s.queue(pendingRecord{recordType: RecordHRSample, record: SampleRecord(row), sampleMS: ms}); err != nil {
@@ -425,7 +411,7 @@ func (s *sendState) streamSamples(db *sql.DB, columns []string, fromMS, toMS int
 			}
 			next = ms + 1
 		}
-		if n < pageSize {
+		if len(page) < pageSize {
 			return nil
 		}
 	}
@@ -442,26 +428,16 @@ func (s *sendState) sendChangedRows(db *sql.DB, t table) error {
 		s.summary.SkippedTables = append(s.summary.SkippedTables, t.name)
 		return nil
 	}
-	if !contains(columns, t.key) {
+	if !slices.Contains(columns, t.key) {
 		return fmt.Errorf("%s has no %s column", t.name, t.key)
 	}
-	rows, err := db.Query(fmt.Sprintf(`SELECT %s FROM %s ORDER BY %s`, quotedList(columns), quote(t.name), quote(t.key)))
+	scanned, err := common.Query(db, fmt.Sprintf(`SELECT %s FROM %s ORDER BY %s`, quotedList(columns), quote(t.name), quote(t.key)))
 	if err != nil {
 		return fmt.Errorf("%s: %w", t.name, err)
 	}
-	var all []map[string]any
-	for rows.Next() {
-		values, err := scanRow(rows, len(columns))
-		if err != nil {
-			rows.Close()
-			return fmt.Errorf("%s: %w", t.name, err)
-		}
-		all = append(all, rowMap(columns, values))
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return fmt.Errorf("%s: %w", t.name, err)
+	all := make([]map[string]any, 0, len(scanned))
+	for _, row := range scanned {
+		all = append(all, jsonSafe(row))
 	}
 	sent := s.st.Cycles
 	kept := s.cycles
@@ -599,7 +575,7 @@ func Record(t table, row map[string]any) map[string]any {
 	record := map[string]any{}
 	raw := map[string]any{}
 	for name, value := range row {
-		if contains(t.known, name) {
+		if slices.Contains(t.known, name) {
 			record[name] = value
 		} else {
 			raw[name] = value
@@ -652,33 +628,19 @@ func Envelope(account, device string, exportedAt time.Time, recordType string, r
 // tableColumns returns a table's column names in order, or none when the
 // table does not exist.
 func tableColumns(db *sql.DB, name string) ([]string, error) {
-	rows, err := db.Query(fmt.Sprintf("PRAGMA table_info(%s)", quote(name)))
-	if err != nil {
-		return nil, fmt.Errorf("%s columns: %w", name, err)
-	}
-	defer rows.Close()
-	cols, err := rows.Columns()
+	quoted, err := common.QuoteIdentifier(name)
 	if err != nil {
 		return nil, err
 	}
-	nameIndex := -1
-	for i, c := range cols {
-		if c == "name" {
-			nameIndex = i
-		}
+	rows, err := common.Query(db, "PRAGMA table_info("+quoted+")")
+	if err != nil {
+		return nil, fmt.Errorf("%s columns: %w", name, err)
 	}
-	if nameIndex < 0 {
-		return nil, fmt.Errorf("%s columns: PRAGMA table_info has no name column", name)
+	out := make([]string, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.String("name"))
 	}
-	var out []string
-	for rows.Next() {
-		values, err := scanRow(rows, len(cols))
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, fmt.Sprint(values[nameIndex]))
-	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // bucketCounts is how many samples each ten-minute bucket in [fromMS, toMS)
@@ -728,24 +690,12 @@ func closedHourCounts(db *sql.DB, now time.Time, n int) ([]HourCount, error) {
 	return out, rows.Err()
 }
 
-func scanRow(rows *sql.Rows, n int) ([]any, error) {
-	values := make([]any, n)
-	pointers := make([]any, n)
-	for i := range values {
-		pointers[i] = &values[i]
-	}
-	if err := rows.Scan(pointers...); err != nil {
-		return nil, err
-	}
-	return values, nil
-}
-
-// rowMap names a row's values, as JSON-safe values: text for bytes, null for
-// a float JSON cannot carry.
-func rowMap(columns []string, values []any) map[string]any {
-	row := make(map[string]any, len(columns))
-	for i, name := range columns {
-		switch v := values[i].(type) {
+// jsonSafe is a scanned row's values as JSON can carry them: text for bytes,
+// null for a float JSON cannot carry, 0/1 for a boolean.
+func jsonSafe(scanned common.Row) map[string]any {
+	row := make(map[string]any, len(scanned.Columns))
+	for _, name := range scanned.Columns {
+		switch v := scanned.Values[name].(type) {
 		case []byte:
 			row[name] = string(v)
 		case float64:
@@ -779,34 +729,10 @@ func quotedList(names []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-func contains(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
-}
-
 func contentHash(record map[string]any) string {
 	raw, _ := json.Marshal(record)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:16])
-}
-
-func int64Value(v any) int64 {
-	switch x := v.(type) {
-	case int64:
-		return x
-	case float64:
-		return int64(x)
-	case int:
-		return int64(x)
-	case string:
-		n, _ := strconv.ParseInt(x, 10, 64)
-		return n
-	}
-	return 0
 }
 
 func loadState(path string) (state, error) {
