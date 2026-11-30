@@ -53,11 +53,13 @@ def test_go_declares_the_notification_outbox_exactly_as_python_owns_it() -> None
         assert statement in python, f"notifications.py does not declare: {statement[:80]}"
 
 
-# Every Postgres-backed Go test in these packages runs here, whole packages,
-# never a hand-kept list: a new test is run (or this fails) without editing
-# this file. They skip without PDW_TEST_POSTGRES_URL, which is how CI's plain
-# `go test ./...` runs them, so a skip here means a test was not exercised.
-GO_POSTGRES_PACKAGES = ("./internal/mutations", "./internal/mutationworkers/...")
+# Every Postgres-backed Go test under these roots runs here, whole packages,
+# never a hand-kept list: every package whose tests read PDW_TEST_POSTGRES_URL
+# is found by discover_go_postgres_packages, so a new one is run (or this
+# fails) without editing this file. They skip without the URL, which is how
+# the plain `go test ./...` in test_go_suite runs them (it also runs the
+# packages' pure unit tests), so a skip here means a test was not exercised.
+GO_POSTGRES_ROOTS = ("./internal/mutations", "./internal/mutationworkers")
 
 
 @pytest.mark.local_integration
@@ -69,7 +71,7 @@ def test_every_go_postgres_test_in_the_mutation_packages_runs() -> None:
     from tests.conftest import make_test_schema
     from tests.go_test_runner import discover_go_postgres_packages, run_go_test
 
-    packages = discover_go_postgres_packages(("./internal/mutations", "./internal/mutationworkers"))
+    packages = discover_go_postgres_packages(GO_POSTGRES_ROOTS)
     assert packages, "no Postgres-backed Go mutation packages discovered"
 
     admin = psycopg2.connect(os.environ["POSTGRES_DATABASE_URL"])

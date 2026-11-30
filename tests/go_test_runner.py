@@ -3,8 +3,8 @@
 Every `go test ./pkg -run ^X$ -count=1` wrapper otherwise re-invokes the Go
 toolchain and re-links the package's test binary on every pytest item and every
 run (4x for ./internal/server, 6x+ for ./internal/mutations, etc.). Caching the
-compiled test binary under .pytest_cache/pdw-go-bins/ keyed by a fast tree
-fingerprint of app/ keeps every Go integration test running live against the
+compiled test binary under .pytest_cache/pdw-go-bins/ keyed by a content hash
+of app/ and the Go toolchain keeps every Go integration test running live against the
 Python-provisioned Postgres while cutting compilation/linking out of the loop.
 """
 
@@ -13,6 +13,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Mapping
@@ -20,30 +21,38 @@ from typing import Mapping
 ROOT = Path(__file__).resolve().parents[1]
 APP_DIR = ROOT / "app"
 CACHE_DIR = ROOT / ".pytest_cache" / "pdw-go-bins"
-_HASH_EXTENSIONS = frozenset({".go", ".json", ".sql", ".tmpl", ".html", ".txt", ".md"})
-_HASH_FILENAMES = frozenset({"go.mod", "go.sum"})
-_IGNORED_DIRS = frozenset({".git", "node_modules", "dist", "build"})
+_IGNORED_DIRS = frozenset({".git", "node_modules"})
+# Environment the Go toolchain builds differently under.
+_GO_BUILD_ENV = ("GOFLAGS", "CGO_ENABLED", "GOOS", "GOARCH", "GOAMD64", "GOEXPERIMENT", "GOTOOLCHAIN", "CC")
 
 _cached_fingerprint: str | None = None
 
 
 def app_tree_fingerprint() -> str:
-    """Fast content-metadata fingerprint of app/ for Go binary cache keys."""
+    """Content hash of every file under app/, plus the Go toolchain and build env.
+
+    Every file, not a list of source extensions: packages go:embed shell
+    scripts, wasm, js, jar, swift and plist files, and a stale embed would run
+    an old binary against new code. (~55 ms for app/'s ~740 files.)
+    """
     global _cached_fingerprint
     if _cached_fingerprint is not None:
         return _cached_fingerprint
     hasher = hashlib.sha256()
-    entries: list[str] = []
+    go = shutil.which("go") or ""
+    hasher.update(f"go={go}\0".encode())
+    if go:
+        stat = os.stat(os.path.realpath(go))
+        hasher.update(f"{stat.st_size}:{stat.st_mtime_ns}\0".encode())
+    for name in _GO_BUILD_ENV:
+        hasher.update(f"{name}={os.environ.get(name, '')}\0".encode())
     for dirpath, dirnames, filenames in os.walk(APP_DIR):
         dirnames[:] = sorted(d for d in dirnames if d not in _IGNORED_DIRS)
-        rel_dir = os.path.relpath(dirpath, APP_DIR)
         for name in sorted(filenames):
-            if name in _HASH_FILENAMES or os.path.splitext(name)[1] in _HASH_EXTENSIONS:
-                full = os.path.join(dirpath, name)
-                st = os.stat(full)
-                rel = name if rel_dir == "." else f"{rel_dir}/{name}"
-                entries.append(f"{rel}\0{st.st_size}\0{st.st_mtime_ns}\n")
-    hasher.update("".join(entries).encode("utf-8"))
+            full = os.path.join(dirpath, name)
+            hasher.update(os.path.relpath(full, APP_DIR).encode("utf-8") + b"\0")
+            with open(full, "rb") as handle:
+                hasher.update(hashlib.sha256(handle.read()).digest())
     _cached_fingerprint = hasher.hexdigest()[:16]
     return _cached_fingerprint
 
