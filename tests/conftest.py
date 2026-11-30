@@ -121,27 +121,34 @@ _DISPOSABLE_DATABASES = pytest.StashKey[DisposableDatabases]()
 
 @pytest.fixture(autouse=True)
 def _disposable_database(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
-    """Run each Postgres test in its own database cloned from a worker template.
+    """Run each Postgres test in a warm reusable slot (or fresh clone on fresh_db).
 
     Only in the run's own cluster: a configured POSTGRES_DATABASE_URL keeps the
     shared database and per-schema cleanup. The test's warehouse fixtures read
-    the URL from the environment, so they reach the clone unchanged.
+    the URL from the environment, so they reach the slot unchanged.
     """
     databases = request.config.stash.get(_DISPOSABLE_DATABASES, None)
     if databases is None or request.node.get_closest_marker("local_integration") is None:
         yield
         return
-    provisioner = _item_provisioner(request.node)
-    url = databases.clone(databases.template_for(provisioner))
+    fresh = request.node.get_closest_marker("fresh_db") is not None
+    provisioner = None if fresh else _item_provisioner(request.node)
+    template = databases.base_template if fresh else databases.template_for(provisioner)
+    url = databases.acquire_slot(template, fresh=fresh)
     monkeypatch.setenv("POSTGRES_DATABASE_URL", url)
     set_active_database(
-        ActiveDatabase(name=url.rsplit("/", 1)[1], provisioner=provisioner, namespace=databases.namespace)
+        ActiveDatabase(
+            name=url.rsplit("/", 1)[1],
+            provisioner=provisioner,
+            namespace=databases.namespace,
+            fresh_db=fresh,
+        )
     )
     try:
         yield
     finally:
         set_active_database(None)
-        databases.drop(url)
+        databases.release_slot(url, fresh=fresh)
 
 
 def _item_provisioner(item: pytest.Item):

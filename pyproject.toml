@@ -68,6 +68,7 @@ addopts = "-n auto --dist worksteal"
 markers = [
     "local_integration: tests that need local Docker or a real disposable Postgres",
     "subscription_agent: real subscription-backed agent canaries",
+    "fresh_db: run this test in a freshly cloned empty database instead of a warm reusable slot",
 ]
 
 [tool.hatch.build.targets.wheel]

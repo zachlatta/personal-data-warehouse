@@ -1109,3 +1109,93 @@ def test_persistent_postgres_reuses_healthy_matching_container_and_recreates_on_
     assert any(c[:3] == ["docker", "rm", "-f"] for c in calls)
     assert any(c[:2] == ["docker", "run"] for c in calls)
     rt3.close()
+
+
+def test_warm_slot_resets_dirty_tables_triggers_sequences_and_reclones_on_ddl() -> None:
+    import psycopg2
+
+    def provision(warehouse) -> None:
+        ns = warehouse.schema_namespace
+        warehouse._raw_command(f'CREATE SCHEMA "{ns}_app"')
+        warehouse._raw_command(f'CREATE SEQUENCE "{ns}_app".item_seq')
+        warehouse._raw_command(
+            f'CREATE TABLE "{ns}_app".items (id bigint DEFAULT nextval(\'"{ns}_app".item_seq\'), body text)'
+        )
+        warehouse._raw_command(
+            f'CREATE TABLE "{ns}_app".seeded (id int primary key, val text); '
+            f'INSERT INTO "{ns}_app".seeded VALUES (1, \'initial\')'
+        )
+        # Append-only trigger that refuses normal DELETE (like base_feed.item_versions).
+        warehouse._raw_command(
+            f'CREATE FUNCTION "{ns}_app".deny_delete() RETURNS trigger LANGUAGE plpgsql AS $$ '
+            f"BEGIN RAISE EXCEPTION 'append-only'; END; $$; "
+            f'CREATE TRIGGER items_append_only BEFORE DELETE ON "{ns}_app".items '
+            f'FOR EACH ROW EXECUTE FUNCTION "{ns}_app".deny_delete()'
+        )
+
+    helper = provisions_template(provision)
+    databases = DisposableDatabases.create(_owned_postgres_url(), worker="gw996")
+    try:
+        tmpl = databases.template_for(helper)
+        ns = databases.namespace
+
+        # First test: inserts a row, advances sequence, triggers append-only guard.
+        url1 = databases.acquire_slot(tmpl)
+        conn = psycopg2.connect(url1)
+        conn.autocommit = True
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f'INSERT INTO "{ns}_app".items (body) VALUES (\'hello\') RETURNING id')
+                assert cur.fetchone() == (1,)
+                with pytest.raises(psycopg2.Error, match="append-only"):
+                    cur.execute(f'DELETE FROM "{ns}_app".items')
+        finally:
+            conn.close()
+        databases.release_slot(url1)
+
+        # Second test reuses the EXACT same warm slot DB, now empty with sequence restarted.
+        url2 = databases.acquire_slot(tmpl)
+        assert url2 == url1
+        conn = psycopg2.connect(url2)
+        conn.autocommit = True
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f'SELECT count(*) FROM "{ns}_app".items')
+                assert cur.fetchone() == (0,)
+                cur.execute(f'INSERT INTO "{ns}_app".items (body) VALUES (\'again\') RETURNING id')
+                assert cur.fetchone() == (1,)
+                cur.execute(f'SELECT val FROM "{ns}_app".seeded WHERE id = 1')
+                assert cur.fetchone() == ("initial",)
+                # Now mutate DDL: slot must be discarded and re-cloned.
+                cur.execute(f'CREATE TABLE "{ns}_app".extra_ddl (x int)')
+        finally:
+            conn.close()
+        databases.release_slot(url2)
+
+        url3 = databases.acquire_slot(tmpl)
+        assert url3 != url2
+        conn = psycopg2.connect(url3)
+        conn.autocommit = True
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT to_regclass(%s)", (f'"{ns}_app".extra_ddl',))
+                assert cur.fetchone() == (None,)
+                # Mutate seeded row: slot must be discarded and re-cloned.
+                cur.execute(f'UPDATE "{ns}_app".seeded SET val = \'mutated\' WHERE id = 1')
+        finally:
+            conn.close()
+        databases.release_slot(url3)
+
+        url4 = databases.acquire_slot(tmpl)
+        assert url4 != url3
+        conn = psycopg2.connect(url4)
+        conn.autocommit = True
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f'SELECT val FROM "{ns}_app".seeded WHERE id = 1')
+                assert cur.fetchone() == ("initial",)
+        finally:
+            conn.close()
+        databases.release_slot(url4)
+    finally:
+        databases.close()

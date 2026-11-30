@@ -562,6 +562,230 @@ class ActiveDatabase:
     namespace: str
     namespace_taken: bool = False
     provisioned: bool = False
+    fresh_db: bool = False
+
+
+@dataclass
+class _TemplateBaseline:
+    """Immutable catalog and seeded-row snapshot of a freshly cloned template."""
+
+    ddl_fingerprint: tuple[str, str, str, str, str]
+    seeded_hashes: dict[tuple[str, str], str]
+
+
+@dataclass
+class _WarmSlot:
+    """A reusable per-worker database cloned from a template."""
+
+    name: str
+    url: str
+    template: str
+    baseline: _TemplateBaseline
+
+
+MAX_WARM_SLOTS_PER_WORKER = 6
+
+
+def warm_slots_enabled(env: Mapping[str, str] = os.environ) -> bool:
+    raw = env.get("PDW_TEST_WARM_SLOTS", "").strip().lower()
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    return True
+
+
+_DDL_FINGERPRINT_SQL = """
+SELECT
+    COALESCE((
+        SELECT md5(string_agg(nspname, ',' ORDER BY nspname))
+        FROM pg_namespace
+        WHERE nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+          AND nspname NOT LIKE 'pg_temp_%'
+          AND nspname NOT LIKE 'pg_toast_temp_%'
+    ), ''),
+    COALESCE((
+        SELECT md5(string_agg(
+            n.nspname || '.' || c.relname || ':' || c.relkind::text || ':' || c.relnatts::text || ':'
+            || c.relchecks::text || ':' || c.relhasindex::text || ':' || c.relhastriggers::text
+            || ':' || COALESCE(c.relacl::text, ''),
+            '|' ORDER BY n.nspname, c.relname
+        ))
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+          AND n.nspname NOT LIKE 'pg_temp_%'
+          AND n.nspname NOT LIKE 'pg_toast_temp_%'
+    ), ''),
+    COALESCE((
+        SELECT md5(string_agg(
+            n.nspname || '.' || p.proname || ':' || p.pronargs::text || ':' || COALESCE(p.proacl::text, ''),
+            '|' ORDER BY n.nspname, p.proname, p.oid
+        ))
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+          AND n.nspname NOT LIKE 'pg_temp_%'
+          AND n.nspname NOT LIKE 'pg_toast_temp_%'
+    ), ''),
+    COALESCE((
+        SELECT md5(string_agg(
+            n.nspname || '.' || c.relname || '.' || t.tgname || ':' || t.tgenabled::text,
+            '|' ORDER BY n.nspname, c.relname, t.tgname
+        ))
+        FROM pg_trigger t
+        JOIN pg_class c ON c.oid = t.tgrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE NOT t.tgisinternal
+    ), ''),
+    COALESCE((
+        SELECT md5(string_agg(extname, ',' ORDER BY extname))
+        FROM pg_extension
+    ), '')
+"""
+
+
+def _ddl_fingerprint(cursor) -> tuple[str, str, str, str, str]:
+    cursor.execute(_DDL_FINGERPRINT_SQL)
+    row = cursor.fetchone()
+    return (str(row[0]), str(row[1]), str(row[2]), str(row[3]), str(row[4]))
+
+
+def _table_rows_hash(cursor, schema: str, table: str) -> str:
+    ident = psycopg2.sql.SQL("{}.{}").format(
+        psycopg2.sql.Identifier(schema),
+        psycopg2.sql.Identifier(table),
+    )
+    cursor.execute(
+        psycopg2.sql.SQL(
+            "SELECT COALESCE(md5(string_agg(t::text, E'\\n' ORDER BY t::text)), '') FROM {} AS t"
+        ).format(ident)
+    )
+    return str(cursor.fetchone()[0])
+
+
+def _snapshot_template_baseline(url: str) -> _TemplateBaseline:
+    conn = psycopg2.connect(url)
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cursor:
+            fp = _ddl_fingerprint(cursor)
+            # Only tables whose main fork is non-empty can hold seeded rows.
+            cursor.execute(
+                """
+                SELECT n.nspname, c.relname
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+                  AND n.nspname NOT LIKE 'pg_temp_%'
+                  AND n.nspname NOT LIKE 'pg_toast_temp_%'
+                  AND c.relkind = 'r'
+                  AND pg_relation_size(c.oid, 'main') > 0
+                ORDER BY 1, 2
+                """
+            )
+            seeded_hashes: dict[tuple[str, str], str] = {}
+            for schema, table in cursor.fetchall():
+                row_hash = _table_rows_hash(cursor, schema, table)
+                if row_hash:
+                    seeded_hashes[(schema, table)] = row_hash
+            return _TemplateBaseline(ddl_fingerprint=fp, seeded_hashes=seeded_hashes)
+    finally:
+        conn.close()
+
+
+def _reset_warm_slot(url: str, baseline: _TemplateBaseline) -> bool:
+    """Reset a warm slot in place via dirty-table DELETE.
+
+    Returns True when the slot is clean and safe to reuse, or False when the
+    test mutated DDL, extensions, triggers, or seeded template rows and the
+    slot must be discarded and re-cloned.
+    """
+    conn = psycopg2.connect(url)
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cursor:
+            # Close any stray backends left open by the test so locks and
+            # transactions cannot block reset or leak into the next test.
+            cursor.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+            )
+            if _ddl_fingerprint(cursor) != baseline.ddl_fingerprint:
+                return False
+
+            # Verify seeded template tables (e.g. ops.notification_state,
+            # ops.search_schema_state) were not modified; if they were, re-clone.
+            for (schema, table), expected_hash in baseline.seeded_hashes.items():
+                if _table_rows_hash(cursor, schema, table) != expected_hash:
+                    return False
+
+            # Any non-seeded table with main fork > 0 bytes may hold rows.
+            # Using pg_relation_size is synchronous (no pg_stat flush delay).
+            cursor.execute(
+                """
+                SELECT n.nspname, c.relname
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+                  AND n.nspname NOT LIKE 'pg_temp_%'
+                  AND n.nspname NOT LIKE 'pg_toast_temp_%'
+                  AND c.relkind = 'r'
+                  AND pg_relation_size(c.oid, 'main') > 0
+                ORDER BY 1, 2
+                """
+            )
+            dirty_tables = [
+                (schema, table)
+                for schema, table in cursor.fetchall()
+                if (schema, table) not in baseline.seeded_hashes
+            ]
+
+            if dirty_tables:
+                # session_replication_role = 'replica' inside one transaction
+                # bypasses append-only / cascading user triggers (e.g.
+                # base_feed.item_versions) without ACCESS EXCLUSIVE locks or
+                # relcache/plancache invalidation, and reverts on COMMIT.
+                conn.autocommit = False
+                try:
+                    with conn.cursor() as tx:
+                        tx.execute("SET LOCAL session_replication_role = 'replica'")
+                        for schema, table in dirty_tables:
+                            tx.execute(
+                                psycopg2.sql.SQL("DELETE FROM {}.{}").format(
+                                    psycopg2.sql.Identifier(schema),
+                                    psycopg2.sql.Identifier(table),
+                                )
+                            )
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    return False
+                finally:
+                    conn.autocommit = True
+
+            # Reset any sequences that were advanced during the test.
+            cursor.execute(
+                """
+                SELECT schemaname, sequencename
+                FROM pg_sequences
+                WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
+                  AND last_value IS NOT NULL
+                """
+            )
+            for schema, seq in cursor.fetchall():
+                cursor.execute(
+                    psycopg2.sql.SQL("ALTER SEQUENCE {}.{} RESTART").format(
+                        psycopg2.sql.Identifier(schema),
+                        psycopg2.sql.Identifier(seq),
+                    )
+                )
+        return True
+    except psycopg2.Error:
+        return False
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 _active: ActiveDatabase | None = None
@@ -652,7 +876,11 @@ class DisposableDatabases:
         self.base_template = f"pdw_tmpl_ext_{ext_hash}"
         self._full_templates: dict[int, str] = {}
         self._ephemeral_templates: set[str] = set()
+        self._warm_slots: dict[str, _WarmSlot] = {}
+        self._slot_by_url: dict[str, _WarmSlot] = {}
+        self._baselines: dict[str, _TemplateBaseline] = {}
         self._clones = 0
+        self._slot_counter = 0
 
     @classmethod
     def create(cls, admin_url: str, *, worker: str, run_id: str | None = None) -> "DisposableDatabases":
@@ -772,6 +1000,49 @@ class DisposableDatabases:
 
     def drop(self, url: str) -> None:
         self._execute("DROP DATABASE IF EXISTS {} WITH (FORCE)", urlsplit(url).path.lstrip("/"))
+
+    def acquire_slot(self, template: str, *, fresh: bool = False) -> str:
+        """Return a database URL for one test, reusing a warm slot when allowed."""
+        if fresh or not warm_slots_enabled():
+            return self.clone(template)
+        slot = self._warm_slots.get(template)
+        if slot is not None:
+            # Refresh LRU order.
+            self._warm_slots[template] = self._warm_slots.pop(template)
+            return slot.url
+        while len(self._warm_slots) >= MAX_WARM_SLOTS_PER_WORKER:
+            _, evicted = next(iter(self._warm_slots.items()))
+            self._discard_slot(evicted)
+        self._slot_counter += 1
+        name = f"{self._clone_prefix}s{self._slot_counter}"
+        self._execute(f"CREATE DATABASE {{}} TEMPLATE {{}} STRATEGY {CLONE_STRATEGY}", name, template)
+        url = self._url(name)
+        baseline = self._baselines.get(template)
+        if baseline is None:
+            baseline = _snapshot_template_baseline(url)
+            self._baselines[template] = baseline
+        slot = _WarmSlot(name=name, url=url, template=template, baseline=baseline)
+        self._warm_slots[template] = slot
+        self._slot_by_url[url] = slot
+        return url
+
+    def release_slot(self, url: str, *, fresh: bool = False) -> None:
+        """Reset a warm slot in place, or discard & drop it if DDL/seeded rows mutated."""
+        if fresh or not warm_slots_enabled():
+            self.drop(url)
+            return
+        slot = self._slot_by_url.get(url)
+        if slot is None:
+            self.drop(url)
+            return
+        if not _reset_warm_slot(slot.url, slot.baseline):
+            self._discard_slot(slot)
+
+    def _discard_slot(self, slot: _WarmSlot) -> None:
+        if self._warm_slots.get(slot.template) is slot:
+            self._warm_slots.pop(slot.template, None)
+        self._slot_by_url.pop(slot.url, None)
+        self.drop(slot.url)
 
     def existing(self) -> list[str]:
         """This worker's per-test clones still present."""
