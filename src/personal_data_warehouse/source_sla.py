@@ -362,6 +362,23 @@ SOURCE_UPSTREAM_CHECKS: tuple[UpstreamCheck, ...] = (
         observation_interval=2 * HOUR,
     ),
     UpstreamCheck(
+        pipeline="openwhoop",
+        scope="account/device",
+        evidence=(
+            "open_whoop.db on the phone: the newest hr_samples timestampMs, every uploader"
+            " run (5 min). The app writes samples only while the strap is connected, so a"
+            " newest sample PDW lacks is the strap recording and PDW not receiving it"
+        ),
+        pdw_newest_sql="""(SELECT max(s.sample_at) FROM @openwhoop_hr_samples s
+            WHERE s.account = split_part(o.scope, '/', 1)
+              AND s.device = substr(o.scope, length(split_part(o.scope, '/', 1)) + 2))""",
+        # Uploaded every five minutes, then the Drive reader (60 s sensor).
+        # Late at 20 min; failing at 6x, two hours without the strap's samples
+        # landing.
+        tolerance=20 * MINUTE,
+        observation_interval=2 * HOUR,
+    ),
+    UpstreamCheck(
         pipeline="apple_messages",
         scope="account",
         evidence=(
@@ -406,6 +423,7 @@ SOURCE_UPSTREAM_INPUT_TABLES: tuple[str, ...] = (
     "android_photos_files",
     "android_messages",
     "android_screen_time_events",
+    "openwhoop_hr_samples",
 )
 
 

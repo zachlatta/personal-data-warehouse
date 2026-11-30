@@ -34,6 +34,7 @@ ANDROID_MODULE = REPO_ROOT / "ops" / "android" / "pdw-google-recorder"
 NOTIFICATIONS_MODULE = REPO_ROOT / "ops" / "android" / "pdw-android-notifications"
 MESSAGES_MODULE = REPO_ROOT / "ops" / "android" / "pdw-android-messages"
 SCREEN_TIME_MODULE = REPO_ROOT / "ops" / "android" / "pdw-android-screen-time"
+OPENWHOOP_MODULE = REPO_ROOT / "ops" / "android" / "pdw-openwhoop"
 SCREEN_TIMELAPSE_MODULE = REPO_ROOT / "ops" / "android" / "pdw-screen-timelapse"
 PHOTOS_MODULE = REPO_ROOT / "ops" / "android" / "pdw-android-photos"
 LIB = "_pdw-upload-lib.sh"
@@ -56,6 +57,7 @@ WRAPPERS: dict[str, tuple[str, str | None]] = {
     "android-notifications-upload-android": ('"$PDW" ingest android-notifications', "android_notifications"),
     "android-messages-upload-android": ('"$PDW" ingest android-messages', "android_messages"),
     "android-screen-time-upload-android": ('"$PDW" ingest android-screen-time', "android_screen_time"),
+    "openwhoop-upload-android": ('"$PDW" ingest openwhoop', "openwhoop"),
     "android-photos-upload-android": ('"$PDW" ingest android-photos', "android_photos"),
     "photos-upload-launchd": ('"$PDW" ingest apple-photos --mode incremental --limit', "apple_photos"),
     "apple-notes-mutation-worker-launchd": ('exec "$PDW" mutations apple-notes', None),
@@ -269,6 +271,7 @@ def test_the_android_scripts_are_plain_sh_for_android() -> None:
         BIN / "android-notifications-upload-android",
         BIN / "android-messages-upload-android",
         BIN / "android-screen-time-upload-android",
+        BIN / "openwhoop-upload-android",
         BIN / "screen-timelapse-upload-android",
         BIN / "android-photos-upload-android",
         BIN / LIB,
@@ -276,6 +279,7 @@ def test_the_android_scripts_are_plain_sh_for_android() -> None:
         *sorted(NOTIFICATIONS_MODULE.iterdir()),
         *sorted(MESSAGES_MODULE.iterdir()),
         *sorted(SCREEN_TIME_MODULE.iterdir()),
+        *sorted(OPENWHOOP_MODULE.iterdir()),
         *sorted(PHOTOS_MODULE.iterdir()),
         SCREEN_TIMELAPSE_MODULE / "service.sh",
         SCREEN_TIMELAPSE_MODULE / "screen-timelapse-upload-wake",
@@ -319,6 +323,7 @@ ANDROID_UPLOADERS: dict[str, tuple[str, str, int]] = {
     "pdw-android-notifications": ("android-notifications-upload-android", "PDW_ANDROID_NOTIFICATIONS_STATE_DIR", 660),
     "pdw-android-messages": ("android-messages-upload-android", "PDW_ANDROID_MESSAGES_STATE_DIR", 660),
     "pdw-android-screen-time": ("android-screen-time-upload-android", "PDW_ANDROID_SCREEN_TIME_STATE_DIR", 360),
+    "pdw-openwhoop": ("openwhoop-upload-android", "PDW_OPENWHOOP_STATE_DIR", 360),
     "pdw-screen-timelapse": ("screen-timelapse-upload-android", "PDW_SCREEN_TIMELAPSE_STATE_DIR", 360),
     "pdw-android-photos": ("android-photos-upload-android", "PDW_ANDROID_PHOTOS_STATE_DIR", 960),
 }
@@ -585,6 +590,19 @@ def test_the_screen_time_service_runs_every_five_minutes_and_keeps_usage_access(
     text = _wrapper("android-screen-time-upload-android")
     assert 'STATE_DIR="${PDW_ANDROID_SCREEN_TIME_STATE_DIR:-/data/misc_ce/0/pdw-android-screen-time}"' in text
     assert '--state-file "$STATE_DIR/android-screen-time-upload.json"' in text
+
+
+def test_the_openwhoop_service_runs_every_five_minutes_after_unlock() -> None:
+    service = (OPENWHOOP_MODULE / "service.sh").read_text()
+    assert '"$MODDIR/bin/openwhoop-upload-android"' in service
+    assert "FLOOR=300" in service
+    assert 'getprop sys.user.0.ce_available' in service
+    state = re.search(r"(?m)^STATE=(\S+)$", service).group(1)
+    assert state == "/data/misc_ce/0/pdw-openwhoop"
+    text = _wrapper("openwhoop-upload-android")
+    assert 'STATE_DIR="${PDW_OPENWHOOP_STATE_DIR:-/data/misc_ce/0/pdw-openwhoop}"' in text
+    assert '--state-file "$STATE_DIR/openwhoop-upload.json"' in text
+    assert '--lock-file "$STATE_DIR/openwhoop-upload.lock"' in text
 
 
 def test_recorder_supervisor_retries_settled_audio_without_another_write(tmp_path: Path) -> None:

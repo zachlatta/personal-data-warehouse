@@ -108,6 +108,9 @@ var ingestSourceDefs = map[string]ingestSourceDef{
 	// Usage events and daily usage totals (screen time) from each Android device's uploader.
 	"android_location":    {source: "android_location", blobKind: "android_location_blob", metadataKind: "android_location_export_batch"},
 	"android_screen_time": {source: "android_screen_time", blobKind: "android_screen_time_blob", metadataKind: "android_screen_time_export_batch"},
+	// The OpenWhoop app's strap data (1 Hz heart rate, RR intervals, its own
+	// daily and activity estimates), from the phone's uploader.
+	"openwhoop": {source: "openwhoop", blobKind: "openwhoop_blob", metadataKind: "openwhoop_export_batch"},
 	// Documents scanned from a network scanner's panel (pdw ingest scanner).
 	"scans": {source: "scans", blobKind: "scan_document", metadataKind: "scan_export_batch"},
 }
@@ -641,6 +644,7 @@ func ingestArtifacts() []ingestArtifact {
 		batch("/ingest/android-messages/batch", "android_messages", "android-messages/inbox", "android_message_export_batch"),
 		batch("/ingest/android-screen-time/batch", "android_screen_time", "android-screen-time/inbox", "android_screen_time_export_batch"),
 		batch("/ingest/android-location/batch", "android_location", "android-location/inbox", "android_location_export_batch"),
+		batch("/ingest/openwhoop/batch", "openwhoop", "openwhoop/inbox", "openwhoop_export_batch"),
 		batch("/ingest/scans/batch", "scans", "scans/inbox", "scan_export_batch"),
 		// --- muse: a workspace file whose bytes do not ride inline in a batch
 		{

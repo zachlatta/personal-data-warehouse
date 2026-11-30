@@ -21,6 +21,7 @@ import (
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/googlerecorder"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/manualfinance"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/muse"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/openwhoop"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/photos"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/plaid"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/scanner"
@@ -62,6 +63,7 @@ var ingestSources = map[string]localCommand{
 	"android-call-recordings": androidcallrecordings.Run,
 	"manual-finance":          manualfinance.Run,
 	"muse":                    muse.Run,
+	"openwhoop":               openwhoop.Run,
 	"plaid":                   plaid.Run,
 	"scanner":                 scanner.Run,
 	"screen-timelapse":        screentimelapse.Run,
@@ -107,6 +109,7 @@ SOURCES
   android-photos   Upload the Pixel's photos and videos: camera, screenshots, saved images (run as root on it)
   android-location Collect approximate network location and upload its offline queue (root on Android)
   android-screen-time  Upload an Android device's screen time: app usage, screen and lock events (run as root on it)
+  openwhoop        Upload the OpenWhoop app's WHOOP strap data: 1 Hz heart rate, RR intervals (root on the Pixel)
   screen-timelapse Upload the periodic whole-screen captures (Mac and phone)
   apple-notes      Upload local Apple Notes
   apple-messages   Upload local Apple Messages (iMessage/SMS/RCS)

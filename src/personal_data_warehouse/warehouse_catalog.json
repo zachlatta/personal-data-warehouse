@@ -383,6 +383,14 @@
       "comment": "Android screen time. App use, screen and lock events, and daily totals from every Android device."
     },
     {
+      "name": "base_openwhoop",
+      "layer": "base",
+      "domain": "openwhoop",
+      "discoverable": true,
+      "query_access": "public",
+      "comment": "OpenWhoop phone app. 1 Hz strap heart rate with RR intervals; its own estimates, not WHOOP scores."
+    },
+    {
       "name": "base_scans",
       "layer": "base",
       "domain": "scans",
@@ -4053,6 +4061,42 @@
       "query_access": "public",
       "secret": false,
       "comment": "Raw, with repeats. One bucket can repeat under new keys, so a SUM here overcounts. Read marts_android_screen_time.daily_usage."
+    },
+    {
+      "id": "openwhoop_hr_samples",
+      "kind": "table",
+      "layer": "base",
+      "domain": "openwhoop",
+      "schema": "base_openwhoop",
+      "name": "hr_samples",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "1 Hz heart rate. One row per strap sample from the OpenWhoop app with its beat-to-beat intervals (rr_intervals_ms, ms). WHOOP's cloud has 6 s HR and no RR."
+    },
+    {
+      "id": "openwhoop_daily_cycles",
+      "kind": "table",
+      "layer": "base",
+      "domain": "openwhoop",
+      "schema": "base_openwhoop",
+      "name": "daily_cycles",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "App's day estimates. OpenWhoop's own strain, recovery and sleep per day, not WHOOP scores; source 'pdw' rows are copies of WHOOP's. 0 or epoch where the app had none."
+    },
+    {
+      "id": "openwhoop_activities",
+      "kind": "table",
+      "layer": "base",
+      "domain": "openwhoop",
+      "schema": "base_openwhoop",
+      "name": "activities",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "App's activities. Detected (source 'local'), logged ('manual') or copied from WHOOP ('pdw'), with minutes per heart-rate zone."
     },
     {
       "id": "marts_android_screen_time_daily_usage",

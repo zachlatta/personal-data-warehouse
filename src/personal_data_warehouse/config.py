@@ -360,6 +360,14 @@ class AndroidScreenTimeConfig:
 
 
 @dataclass(frozen=True)
+class OpenWhoopConfig:
+    """Where the phone's OpenWhoop uploader's batches land (via the app)."""
+
+    google_drive_account: str
+    google_drive_folder_id: str
+
+
+@dataclass(frozen=True)
 class AndroidLocationConfig:
     """Where the Android devices' location uploaders' batches land (via the app)."""
 
@@ -733,6 +741,7 @@ class Settings:
     android_messages: AndroidMessagesConfig | None = None
     android_location: AndroidLocationConfig | None = None
     android_screen_time: AndroidScreenTimeConfig | None = None
+    openwhoop: OpenWhoopConfig | None = None
     scans: ScansConfig | None = None
     photos: PhotosConfig | None = None
     manual_finance: ManualFinanceConfig | None = None
@@ -821,6 +830,8 @@ class Settings:
             configured_domains.add(email_domain(self.android_location.google_drive_account))
         if self.android_screen_time is not None:
             configured_domains.add(email_domain(self.android_screen_time.google_drive_account))
+        if self.openwhoop is not None:
+            configured_domains.add(email_domain(self.openwhoop.google_drive_account))
         if self.scans is not None:
             configured_domains.add(email_domain(self.scans.google_drive_account))
         if self.whatsapp is not None:
@@ -903,6 +914,7 @@ def load_settings(
     require_android_messages: bool = False,
     require_android_location: bool = False,
     require_android_screen_time: bool = False,
+    require_openwhoop: bool = False,
     require_scans: bool = False,
     require_photos: bool = False,
     require_manual_finance: bool = False,
@@ -1475,6 +1487,32 @@ def load_settings(
         android_screen_time = AndroidScreenTimeConfig(
             google_drive_account=android_screen_time_google_drive_account,
             google_drive_folder_id=android_screen_time_google_drive_folder_id,
+        )
+
+    # OpenWhoop: the same shared ingest folder and account as browser
+    # history; the app files the phone's batches there.
+    openwhoop_google_drive_account = (
+        os.getenv("OPENWHOOP_GOOGLE_DRIVE_ACCOUNT") or browser_history_google_drive_account
+    ).strip()
+    openwhoop_google_drive_folder_id = (
+        os.getenv("OPENWHOOP_GOOGLE_DRIVE_FOLDER_ID") or browser_history_google_drive_folder_id
+    ).strip()
+    openwhoop: OpenWhoopConfig | None = None
+    if require_openwhoop or os.getenv("OPENWHOOP_GOOGLE_DRIVE_FOLDER_ID"):
+        if not openwhoop_google_drive_account:
+            raise ValueError(
+                "OPENWHOOP_GOOGLE_DRIVE_ACCOUNT, BROWSER_HISTORY_GOOGLE_DRIVE_ACCOUNT "
+                "or GMAIL_ACCOUNTS must be set for OpenWhoop sync"
+            )
+        if not openwhoop_google_drive_folder_id:
+            raise ValueError(
+                "OPENWHOOP_GOOGLE_DRIVE_FOLDER_ID, BROWSER_HISTORY_GOOGLE_DRIVE_FOLDER_ID, "
+                "APPLE_MESSAGES_GOOGLE_DRIVE_FOLDER_ID, APPLE_NOTES_GOOGLE_DRIVE_FOLDER_ID, "
+                "or VOICE_MEMOS_GOOGLE_DRIVE_FOLDER_ID must be set"
+            )
+        openwhoop = OpenWhoopConfig(
+            google_drive_account=openwhoop_google_drive_account,
+            google_drive_folder_id=openwhoop_google_drive_folder_id,
         )
 
     # Android location: the same shared ingest folder and account as
@@ -2476,6 +2514,8 @@ def load_settings(
         google_scopes.append(GOOGLE_DRIVE_SCOPE)
     if android_screen_time:
         google_scopes.append(GOOGLE_DRIVE_SCOPE)
+    if openwhoop:
+        google_scopes.append(GOOGLE_DRIVE_SCOPE)
     if scans:
         google_scopes.append(GOOGLE_DRIVE_SCOPE)
     if whatsapp and whatsapp.storage_backend == "google_drive":
@@ -2539,6 +2579,7 @@ def load_settings(
         android_messages=android_messages,
         android_location=android_location,
         android_screen_time=android_screen_time,
+        openwhoop=openwhoop,
         scans=scans,
         photos=photos,
         manual_finance=manual_finance,

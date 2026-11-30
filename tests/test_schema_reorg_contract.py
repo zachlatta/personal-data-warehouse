@@ -92,6 +92,7 @@ def _provision_everything(wh: PostgresWarehouse) -> None:
     wh.ensure_android_messages_tables()
     wh.ensure_android_location_tables()
     wh.ensure_android_screen_time_tables()
+    wh.ensure_openwhoop_tables()
     wh.ensure_screen_timelapse_tables()
     wh.ensure_agent_sessions_tables()
     wh.ensure_plaid_tables()
@@ -204,7 +205,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # followers, follow/unfollow transitions, and account interactions.
         # +1 base: base_x.post_engagements, per-person reposts/quotes/replies/likes.
         # +1 base: base_x.post_metric_snapshots, the count history of Zach's posts.
-        "base": 110,
+        # +3 base: base_openwhoop.hr_samples/.daily_cycles/.activities, the
+        # Pixel's OpenWhoop app's 1 Hz heart rate and its own estimates.
+        "base": 113,
         # +1 derived / +1 marts: derived_slack.file_fingerprints and its
         # marts_slack.image_fingerprints read view (Slack image identification).
         # +5 derived: derived_search.chunk_vectors and its four adapter

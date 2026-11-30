@@ -1073,6 +1073,28 @@ PIPELINES: tuple[Pipeline, ...] = (
         detector=SOURCE_UPSTREAM_HEALTH_VIEW,
     ),
     _source(
+        "openwhoop",
+        "OpenWhoop (the phone app's WHOOP strap data: 1 Hz heart rate, RR intervals)",
+        cadence="uploader every 5 min on the Pixel",
+        transport=(
+            "WHOOP strap → OpenWhoop app (BLE) → open_whoop.db → Magisk service → pdw ingest"
+            " openwhoop → /ingest/openwhoop/batch → Drive inbox → Dagster"
+        ),
+        data=DAY,
+        basis=(
+            "The strap is worn all day and the app writes about a sample a second while"
+            " it is connected, so a day without a sample is the app or the uploader"
+            " stopped. The tight detector is source_upstream_health: a sample in the"
+            " phone's database that has not landed reads late after 20 min and failing"
+            " after 2 h. A strap that is off or disconnected writes nothing, so it is"
+            " not a fault there"
+        ),
+        note="run heartbeat posted by bin/openwhoop-upload-android on the phone",
+        run=UPLOADER_RUN_INTERVAL,
+        state=_uploader_heartbeat("openwhoop"),
+        detector=SOURCE_UPSTREAM_HEALTH_VIEW,
+    ),
+    _source(
         "scans",
         "Scans (documents scanned from the network scanner's panel)",
         cadence="on demand: whenever Start is pressed on a PDW name",
@@ -2185,6 +2207,19 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
     "android_location_samples": _data("android_location", "synced_at", "measured_at"),
     "android_screen_time_events": _data("android_screen_time", "synced_at", "event_at"),
     "android_screen_time_daily_usage": _support("android_screen_time", "synced_at"),
+    "openwhoop_hr_samples": _data(
+        "openwhoop",
+        "synced_at",
+        "sample_at",
+        note="about one row a second while the strap is connected (~86k a day), with "
+        "openwhoop_hr_samples_sample_at_idx leading on sample_at so the event-time probe stays cheap",
+    ),
+    "openwhoop_daily_cycles": _support(
+        "openwhoop", "synced_at", "start_at", note="the app's own day estimates, re-sent as they change"
+    ),
+    "openwhoop_activities": _support(
+        "openwhoop", "synced_at", "start_at", note="the app's activities, re-sent as they change"
+    ),
     # Scans
     "scan_documents": _data("scans", "synced_at", "scanned_at"),
     "alice_voice_recording_artifacts": _support("alice_voice_recordings", "ingested_at"),

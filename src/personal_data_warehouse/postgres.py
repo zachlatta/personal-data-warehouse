@@ -131,6 +131,9 @@ from personal_data_warehouse.schema import (
     ANDROID_SCREEN_TIME_DAILY_USAGE_COLUMNS,
     ANDROID_SCREEN_TIME_EVENT_COLUMNS,
     ANDROID_LOCATION_SAMPLE_COLUMNS,
+    OPENWHOOP_ACTIVITY_COLUMNS,
+    OPENWHOOP_DAILY_CYCLE_COLUMNS,
+    OPENWHOOP_HR_SAMPLE_COLUMNS,
     SCAN_DOCUMENT_COLUMNS,
     SCREEN_TIMELAPSE_ACCESSIBILITY_TREE_COLUMNS,
     SCREEN_TIMELAPSE_DESCRIPTION_COLUMNS,
@@ -1446,6 +1449,20 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
         ANDROID_SCREEN_TIME_DAILY_USAGE_COLUMNS,
         ("account", "device", "usage_key"),
     ),
+    # OpenWhoop: the phone app's own WHOOP strap data, one row per heart rate
+    # sample (~86k a day), per day it scored and per activity.
+    "openwhoop_hr_samples": TableSpec(
+        OPENWHOOP_HR_SAMPLE_COLUMNS,
+        ("account", "device", "sample_at"),
+    ),
+    "openwhoop_daily_cycles": TableSpec(
+        OPENWHOOP_DAILY_CYCLE_COLUMNS,
+        ("account", "device", "cycle_id"),
+    ),
+    "openwhoop_activities": TableSpec(
+        OPENWHOOP_ACTIVITY_COLUMNS,
+        ("account", "device", "activity_id"),
+    ),
     # Scans: one row per document scanned from a network scanner's panel.
     "scan_documents": TableSpec(
         SCAN_DOCUMENT_COLUMNS,
@@ -2459,6 +2476,32 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "ON @android_screen_time_daily_usage (device, bucket_start_at DESC)",
     ),
     IndexSpec(
+        "openwhoop_hr_samples_synced_idx",
+        "openwhoop_hr_samples",
+        "CREATE INDEX IF NOT EXISTS openwhoop_hr_samples_synced_idx "
+        "ON @openwhoop_hr_samples (synced_at)",
+    ),
+    # The event-time freshness probe reads max(sample_at) across devices; the
+    # primary key leads with account.
+    IndexSpec(
+        "openwhoop_hr_samples_sample_at_idx",
+        "openwhoop_hr_samples",
+        "CREATE INDEX IF NOT EXISTS openwhoop_hr_samples_sample_at_idx "
+        "ON @openwhoop_hr_samples (sample_at)",
+    ),
+    IndexSpec(
+        "openwhoop_daily_cycles_synced_idx",
+        "openwhoop_daily_cycles",
+        "CREATE INDEX IF NOT EXISTS openwhoop_daily_cycles_synced_idx "
+        "ON @openwhoop_daily_cycles (synced_at)",
+    ),
+    IndexSpec(
+        "openwhoop_activities_synced_idx",
+        "openwhoop_activities",
+        "CREATE INDEX IF NOT EXISTS openwhoop_activities_synced_idx "
+        "ON @openwhoop_activities (synced_at)",
+    ),
+    IndexSpec(
         "android_notification_events_synced_idx",
         "android_notification_events",
         "CREATE INDEX IF NOT EXISTS android_notification_events_synced_idx "
@@ -3349,7 +3392,7 @@ def _default_python_value(column: str, *, table: str | None = None) -> Any:
     """The Python-side twin of ``_default_sql``: what an absent field stores."""
     if _is_jsonb_column(table, column):
         return [] if column in JSONB_ARRAY_COLUMNS_BY_TABLE.get(table or "", set()) else {}
-    if column in ARRAY_COLUMNS:
+    if column in ARRAY_COLUMNS or column in FLOAT_ARRAY_COLUMNS:
         return []
     if _is_text_column(table, column):
         return ""
@@ -3419,6 +3462,12 @@ ARRAY_COLUMNS = {
     "recurrence",
     "available_products",
     "billed_products",
+}
+
+#: double precision[] columns: a list of measurements in their own unit.
+FLOAT_ARRAY_COLUMNS = {
+    # base_openwhoop.hr_samples: a sample's beat-to-beat intervals, ms.
+    "rr_intervals_ms",
 }
 
 JSONB_COLUMNS_BY_TABLE = {
@@ -3498,6 +3547,9 @@ JSONB_COLUMNS_BY_TABLE = {
     "android_location_samples": {"raw_json"},
     "android_screen_time_events": {"raw_json"},
     "android_screen_time_daily_usage": {"raw_json"},
+    "openwhoop_hr_samples": {"raw_json"},
+    "openwhoop_daily_cycles": {"raw_json"},
+    "openwhoop_activities": {"raw_json"},
     "scan_documents": {"raw_json"},
     "hacker_news_profile": {"raw_json"},
     "whoop_private_sports": {"raw_json"},
@@ -3712,6 +3764,9 @@ TIMESTAMP_COLUMNS = {
     "event_at",
     # scans
     "scanned_at",
+    # openwhoop
+    "sleep_start_at",
+    "sleep_end_at",
     # android_screen_time
     "bucket_start_at",
     "bucket_end_at",
@@ -3904,6 +3959,9 @@ INTEGER_COLUMNS = {
     "back_page_count",
     # agent_failure_shapes
     "failed_calls",
+    # openwhoop
+    "bpm",
+    "is_auto_detected",
     # android_screen_time
     "usage_event_type",
     "standby_bucket",
@@ -4272,6 +4330,21 @@ INTEGER_COLUMNS = {
 }
 
 FLOAT_COLUMNS = {
+    # openwhoop: the phone app's own estimates, in its units.
+    "resting_heart_rate_bpm",
+    "hrv_ms",
+    "sleep_need_minutes",
+    "asleep_minutes",
+    "light_minutes",
+    "sws_minutes",
+    "rem_minutes",
+    "awake_minutes",
+    "zone0_minutes",
+    "zone1_minutes",
+    "zone2_minutes",
+    "zone3_minutes",
+    "zone4_minutes",
+    "zone5_minutes",
     # comma.ai: miles, as comma reports them, and WGS84 degrees.
     "total_distance_miles",
     "week_distance_miles",
@@ -4438,6 +4511,8 @@ _X_TABLES = (
 _ANDROID_NOTIFICATIONS_TABLES = ("android_notification_events",)
 
 _ANDROID_SCREEN_TIME_TABLES = ("android_screen_time_events", "android_screen_time_daily_usage")
+
+_OPENWHOOP_TABLES = ("openwhoop_hr_samples", "openwhoop_daily_cycles", "openwhoop_activities")
 
 # One row per real bucket. The uploader's usage_key hashes the exact bucket
 # start, and Android has moved the start of its historical buckets by up to
@@ -7127,6 +7202,9 @@ class PostgresWarehouse:
         # The ChatGPT poller creates its sync table on first use; the view reads
         # it, so make sure it exists rather than leave the detector unbuilt.
         self.ensure_chatgpt_conversation_sync_table()
+        # OpenWhoop's tables are otherwise created only when its first batch
+        # is promoted; the view must not wait on the phone.
+        self.ensure_openwhoop_tables()
         if not all(self._relation_exists(table) for table in SOURCE_UPSTREAM_INPUT_TABLES):
             return
         self._ensure_view("marts_ops_source_upstream_health", source_upstream_health_view_sql())
@@ -13165,6 +13243,22 @@ class PostgresWarehouse:
         self._insert_full_rows(
             "android_screen_time_daily_usage", ANDROID_SCREEN_TIME_DAILY_USAGE_COLUMNS, rows
         )
+
+    def ensure_openwhoop_tables(self) -> None:
+        """Provision base_openwhoop.hr_samples, .daily_cycles and .activities."""
+        self._ensure_table_group(list(_OPENWHOOP_TABLES))
+
+    def insert_openwhoop_hr_samples(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        """Upsert heart rate samples by (account, device, sample_at)."""
+        self._insert_full_rows("openwhoop_hr_samples", OPENWHOOP_HR_SAMPLE_COLUMNS, rows)
+
+    def insert_openwhoop_daily_cycles(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        """Upsert the app's daily estimates by (account, device, cycle_id), latest upload winning."""
+        self._insert_full_rows("openwhoop_daily_cycles", OPENWHOOP_DAILY_CYCLE_COLUMNS, rows)
+
+    def insert_openwhoop_activities(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        """Upsert the app's activities by (account, device, activity_id), latest upload winning."""
+        self._insert_full_rows("openwhoop_activities", OPENWHOOP_ACTIVITY_COLUMNS, rows)
 
     def ensure_android_messages_tables(self) -> None:
         """Provision base_android_messages.messages and .attachments, and the
@@ -22835,6 +22929,8 @@ def _postgres_type(column: str, *, table: str | None = None) -> str:
         return "jsonb"
     if column in ARRAY_COLUMNS:
         return "text[]"
+    if column in FLOAT_ARRAY_COLUMNS:
+        return "double precision[]"
     # Per-table TEXT/NUMERIC run before the global name sets: ledger column
     # names collide with raw-source float columns, and one source's label
     # column collides with another source's numeric column of the same name.
@@ -22907,6 +23003,8 @@ def _default_sql(column: str, *, table: str | None = None) -> str:
         return "'{}'::jsonb"
     if column in ARRAY_COLUMNS:
         return "'{}'::text[]"
+    if column in FLOAT_ARRAY_COLUMNS:
+        return "'{}'::double precision[]"
     if _is_text_column(table, column):
         return "''"
     if _is_numeric_column(table, column):

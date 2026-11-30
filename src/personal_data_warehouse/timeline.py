@@ -5036,6 +5036,22 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
         "Android's daily screen time totals per app and device; reached through "
         "marts_android_screen_time.daily_usage, not timeline events"
     ),
+    # OpenWhoop: the phone app's WHOOP strap telemetry (~86k samples a day) and
+    # its own estimates. WHOOP's cloud (base_whoop) already puts every cycle,
+    # sleep and workout on the timeline; these are not WHOOP's scores and are
+    # unvalidated against them, so they stay off it.
+    "openwhoop_hr_samples": _entity(
+        "1 Hz heart rate and RR intervals from the OpenWhoop app; read "
+        "base_openwhoop.hr_samples directly, not timeline events"
+    ),
+    "openwhoop_daily_cycles": _entity(
+        "the OpenWhoop app's own day estimates; read base_openwhoop.daily_cycles directly "
+        "(WHOOP's scored cycles reach the timeline from base_whoop)"
+    ),
+    "openwhoop_activities": _entity(
+        "the OpenWhoop app's activities; read base_openwhoop.activities directly "
+        "(WHOOP's workouts reach the timeline from base_whoop)"
+    ),
     # Feed tab: agents' cards are entities; the clients' engagement log is the
     # events table (open/share/save/dismiss reach the timeline, telemetry does not).
     "feed_items": _entity(

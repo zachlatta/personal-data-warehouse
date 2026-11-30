@@ -432,6 +432,12 @@ func (c *Client) UploadAndroidScreenTimeBatch(gzipBytes []byte, exportedAt strin
 	return c.post("/ingest/android-screen-time/batch", gzipBytes, "application/gzip", map[string]string{"exported_at": exportedAt})
 }
 
+// UploadOpenWhoopBatch posts a gzipped JSONL batch of the OpenWhoop app's
+// heart rate samples, daily cycles and activities from the phone.
+func (c *Client) UploadOpenWhoopBatch(gzipBytes []byte, exportedAt string) (StoredObject, error) {
+	return c.post("/ingest/openwhoop/batch", gzipBytes, "application/gzip", map[string]string{"exported_at": exportedAt})
+}
+
 // UploadScansBatch posts a gzipped JSONL batch of scan records, each naming
 // the PDF UploadScanDocument already stored.
 func (c *Client) UploadScansBatch(gzipBytes []byte, exportedAt string) (StoredObject, error) {

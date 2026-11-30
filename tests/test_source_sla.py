@@ -100,7 +100,7 @@ def test_pollers_and_device_uploaders_compare_with_the_source_not_their_own_hear
         "claude_desktop", "comma", "alice_voice_recordings",
         "claude_code", "codex", "openclaw", "pi", "muse_code", "argon", "muse",
         "apple_contacts", "apple_notes", "browser_history", "x",
-        "android_photos", "android_messages", "android_screen_time",
+        "android_photos", "android_messages", "android_screen_time", "openwhoop",
     ):
         assert PIPELINES_BY_ID[pipeline].detector == SOURCE_UPSTREAM_HEALTH_VIEW, pipeline
 
@@ -390,6 +390,32 @@ def test_the_device_uploaders_lookups_read_what_landed(warehouse):
                 ("apple_contacts", "a@x.test"), ("android_screen_time", "a@x.test/pichu")):
         assert (rows[key]["status"], rows[key]["landed"]) == ("ok", 1), key
     assert rows[("codex", "a@x.test/mew-dev")]["status"] == "late"
+
+
+def test_openwhoop_fails_when_the_phones_samples_have_not_landed_for_two_hours(warehouse):
+    """A sample in the phone's database that PDW lacks is the strap recording and
+    PDW not receiving it: late after 20 min, failing after 2 h. A strap that is
+    off writes nothing, so a newest sample PDW holds reads ok however old."""
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC)
+    landed_at = now - timedelta(hours=9)
+    warehouse.insert_openwhoop_hr_samples(
+        [{"account": "a@x.test", "device": "pichu", "sample_at": landed_at, "bpm": 61,
+          "rr_intervals_ms": [981.0], "source": "ble", "exported_at": now, "synced_at": now,
+          "sync_version": 1}]
+    )
+    assert upstream_check("openwhoop").tolerance * 6 == timedelta(hours=2)
+    cases = (
+        ("a@x.test/pichu", landed_at, "ok"),  # strap off since; nothing pending
+        ("a@x.test/phone-late", now - timedelta(minutes=30), "late"),
+        ("a@x.test/phone-failing", now - timedelta(hours=2, minutes=5), "failing"),
+    )
+    for scope, newest_at, _ in cases:
+        _observe(warehouse, "openwhoop", scope, newest_at=newest_at,
+                 newest_id=str(int(newest_at.timestamp() * 1000)), observed_at=now)
+    rows = _health(warehouse)
+    for scope, _, status in cases:
+        assert rows[("openwhoop", scope)]["status"] == status, scope
 
 
 def test_an_older_observation_never_overwrites_a_newer_one(warehouse):

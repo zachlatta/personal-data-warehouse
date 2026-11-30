@@ -218,7 +218,7 @@ Read the file for the area you are changing before you change it.
 | Slack: polling, discovery, coverage, huddles, sending, file bytes | [docs/agents/slack.md](docs/agents/slack.md) |
 | voice recordings, the Voice Memos uploader and the Pixel's Google Recorder uploader | [docs/agents/voice.md](docs/agents/voice.md) |
 | finance: Plaid, SimpleFIN, the ledger, manual documents, securities | [docs/agents/finance.md](docs/agents/finance.md) |
-| WHOOP and the health mart | [docs/agents/health-sources.md](docs/agents/health-sources.md) |
+| WHOOP, OpenWhoop and the health mart | [docs/agents/health-sources.md](docs/agents/health-sources.md) |
 | agent sessions, Claude Desktop, ChatGPT, Muse, the app's ingest path | [docs/agents/agent-sessions.md](docs/agents/agent-sessions.md) |
 | the agent guide's history, how agents stumble and the weekly top failures | [docs/agents/agent-guide.md](docs/agents/agent-guide.md) |
 | local Mac uploaders and their macOS permissions, and the Pixel's photo uploader | [docs/agents/local-uploaders.md](docs/agents/local-uploaders.md) |

@@ -131,8 +131,32 @@ Zone time is `zone_durations_v2_json`. Sleep consistency and hours come from
 is_latest = 1 AND status <> 'OPTIMAL'`. These are WHOOP's own models and wellness
 guidance, not a diagnosis.
 
+## OpenWhoop: the phone's own strap readings
+
+`base_openwhoop` is a third WHOOP source, collected on the Pixel by the OpenWhoop app
+(Bluetooth straight from the strap), keyed `(account, device)`:
+
+- `base_openwhoop.hr_samples` — heart rate about **once a second** (`sample_at`, `bpm`)
+  with each beat-to-beat interval in `rr_intervals_ms` (`double precision[]`, ms). The
+  only source of RR intervals and of sub-6-second heart rate; data starts 2026-11-28.
+- `base_openwhoop.daily_cycles`, `base_openwhoop.activities` — the **app's own
+  estimates** of strain, recovery, HRV, sleep and activities. They are not WHOOP's
+  scores and are not validated against them: for WHOOP's numbers use `marts_health`.
+  Rows with `source = 'pdw'` are WHOOP's cloud rows copied onto the phone. A value the app
+  left empty reads 0 (the epoch for times).
+
+None of it is in `marts_health` or on the timeline.
+
+```sql
+-- every beat-to-beat interval of the last ten minutes, in order
+SELECT s.sample_at, s.bpm, u.rr_ms
+FROM base_openwhoop.hr_samples s, unnest(s.rr_intervals_ms) WITH ORDINALITY AS u(rr_ms, i)
+WHERE s.device = 'pichu' AND s.sample_at >= now() - interval '10 minutes'
+ORDER BY s.sample_at, u.i;
+```
+
 ## When it stops
 
-`whoop` and `whoop_private` are separate pipelines in `marts_ops.pipeline_health`, so one
-dying is never hidden by the other. `action_required` on either is a credential that a
+`whoop`, `whoop_private` and `openwhoop` are separate pipelines in `marts_ops.pipeline_health`, so one
+dying is never hidden by the others. `action_required` on either is a credential that a
 person must repair{{if .CLI}} (`pdw whoop publish-session` for the private source, the OAuth flow for the public one; topic `ingest`){{end}}, not a transient error.

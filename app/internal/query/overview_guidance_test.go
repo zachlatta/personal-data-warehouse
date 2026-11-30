@@ -272,8 +272,13 @@ func TestOverviewGuidanceStaysWithinBudget(t *testing.T) {
 	// 2026-11-28: X post count history added the base_x.post_metric_snapshots
 	// line ("Post count curves.") and the marts_ops.x_post_engagement_coverage
 	// line ("X repost coverage."): 10947. 10947 is those two lines and no more.
-	if guidance > 10947 {
-		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 10947)", guidance)
+	//
+	// 2026-11-29: the OpenWhoop source added the base_openwhoop schema line
+	// ("OpenWhoop phone app.") and its three tables ("1 Hz heart rate.",
+	// "App's day estimates.", "App's activities."): 11021. 11021 is those four
+	// lines and no more.
+	if guidance > 11021 {
+		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11021)", guidance)
 	}
 	if guidance < 3000 {
 		t.Fatalf("catalog guidance renders only %d bytes; it is not reaching the caller", guidance)

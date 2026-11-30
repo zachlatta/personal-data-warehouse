@@ -866,6 +866,11 @@ TIMELINE_EXEMPT_BASE_SCHEMAS: dict[str, str] = {
         "marts_android_screen_time.daily_usage and base_android_screen_time.events "
         "rather than timeline.events"
     ),
+    "base_openwhoop": (
+        "1 Hz heart rate telemetry and the OpenWhoop app's own, unvalidated estimates; "
+        "WHOOP's cloud cycles, sleeps and workouts already reach timeline.events from "
+        "base_whoop, so the app's copies would duplicate them"
+    ),
 }
 
 

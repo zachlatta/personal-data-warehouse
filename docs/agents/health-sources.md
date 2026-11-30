@@ -1,4 +1,4 @@
-# Health: WHOOP
+# Health: WHOOP and OpenWhoop
 
 Moved out of AGENTS.md on 2026-10-01 so the file every session loads holds only the
 contracts and the rules every change needs. Start at [AGENTS.md](../../AGENTS.md).
@@ -342,3 +342,70 @@ Added 2026-10-14, at Zach's request ("build 1 to 3" in the zrl-bot WHOOP thread)
   `trend_points` infers each point's year from its snapshot date (labels are `TUE, OCT 13`)
   and prefers the newest snapshot for a day. Measured on production 2026-10-14, the
   heaviest (`stress_days`, ~356 x 1.6 MB payloads) reads in about a second.
+
+## OpenWhoop (the phone's own strap readings, a third source)
+
+`base_openwhoop` is a third WHOOP source, beside the two cloud APIs above. The OpenWhoop app
+on the Pixel (`com.zachlatta.whoop`, built from the sysadmin repo's `scripts/pixel-whoop`)
+reads the strap over Bluetooth itself, so it has what WHOOP's cloud never exposes: heart rate
+about once a second and every beat-to-beat (RR) interval the strap sends. Its day and
+activity numbers are the **app's own local estimates**, computed on the phone from that
+heart rate. They are not WHOOP's strain, recovery or sleep scores and have not been checked
+against them, so they are **not** conformed into `marts_health`. That waits on a validation
+against WHOOP. `base_whoop` and `base_whoop_private` are unchanged by this source.
+
+| relation | grain | notes |
+| --- | --- | --- |
+| `base_openwhoop.hr_samples` | one row per sample, PK `(account, device, sample_at)` | `bpm`, `rr_intervals_ms` (`double precision[]`, ms, in the order the strap sent them: the app's `rrIntervalsCsv`, else its single `rrMs`, else empty), `source` (`ble`) |
+| `base_openwhoop.daily_cycles` | one row per day the app scored, PK `(account, device, cycle_id)` | strain, recovery, RHR (`resting_heart_rate_bpm`), `hrv_ms`, sleep stage minutes, SpO2, skin temperature, kJ; `source = 'pdw'` is a WHOOP cloud row the app copied from PDW, not an estimate |
+| `base_openwhoop.activities` | one row per activity, PK `(account, device, activity_id)` | detected (`source = 'local'`, id `auto-<startMs>`), logged (`manual`) or copied from WHOOP (`pdw`); minutes per HR zone `zone0_minutes`..`zone5_minutes` |
+
+Every table carries `raw_json`: the app's columns the warehouse does not type, normally `{}`.
+The uploader reads columns by name, so a column a later app version adds lands there instead
+of breaking the read, and a table the app has not created yet is skipped. A column the app
+left NULL is stored as 0 (or the epoch for a time), per the warehouse convention. Cycles and
+activities change in place on the phone (a day recomputed, an activity relabelled); the
+latest upload wins. A row the phone deletes stays in PDW, and so does the history the app
+loses: Room is built with `fallbackToDestructiveMigration()`, so a schema bump without a
+migration wipes the phone's database, and PDW is then the only copy.
+
+Not on the timeline (`TIMELINE_EXEMPT_BASE_SCHEMAS`): the samples are telemetry, and WHOOP's
+own cycles, sleeps and workouts already reach `timeline.events` from `base_whoop`.
+
+- **The uploader.** `pdw ingest openwhoop` (`app/internal/uploaders/openwhoop`), root on the
+  phone. It opens `open_whoop.db` read-only (`common.OpenSQLiteReadOnly`) and skips the run
+  while its `-wal`/`-shm` are absent, so root never creates them. `hr_samples` is
+  incremental: the state file keeps the newest `timestampMs` sent and each run reads again
+  from the start of the ten-minute bucket ten minutes before it. The app's "Pull History"
+  writes the strap's stored history with its **original, older** timestamps, which no fixed
+  overlap catches, so the state also keeps each ten-minute bucket's sample count for the last
+  seven days; a bucket whose count changed is read and sent again. The first run (or a lost
+  state file) sends the whole database in batches of 10,000 records, saving progress after
+  each, so a large first run resumes after the 360 s timeout. `daily_cycles` and `activities`
+  are read whole and sent when a row's content hash changed. `--dry-run` sends and records
+  nothing and prints `hr_samples_hour <UTC hour> <count>` for the last `--reconcile-hours`
+  (48) closed hours, to reconcile against the warehouse.
+- **The trigger.** The `pdw-openwhoop` Magisk module (`ops/android/pdw-openwhoop/service.sh`)
+  runs `bin/openwhoop-upload-android` every 5 minutes after the first unlock. State is
+  `/data/misc_ce/0/pdw-openwhoop` (`.env`: `OPENWHOOP_DEVICE`, `OPENWHOOP_ACCOUNT`; pdw's
+  config under `config/pdw/`). Heartbeat `openwhoop`. It is assembled like
+  `pdw-android-screen-time` (the module dir, the wrapper and `_pdw-upload-lib.sh` in `bin/`,
+  a release linux/arm64 `pdw`, a generated `module.prop` and `skip_mount`), without the
+  exporter APK.
+- **The reader.** `/ingest/openwhoop/batch` writes the shared ingest Drive folder;
+  `openwhoop_drive_inbox_sensor` (60 s) runs `openwhoop_drive_ingest`
+  (`openwhoop_drive_ingest.py`), up to 50 batches a run.
+- **Health.** Pipeline `openwhoop` in `marts_ops.pipeline_health`: the run heartbeat (late
+  at 1 h, stale at 3 h) and C11's `marts_ops.source_upstream_health` row `openwhoop`, which
+  compares the newest `timestampMs` in the phone's database (posted each run) with
+  `max(sample_at)` per device: `late` once a sample the phone holds has been missing for
+  20 min, `failing` after 2 h. The app writes samples only while the strap is connected, so
+  a strap that is off or charging leaves nothing pending and reads `ok`.
+
+```sql
+-- the phone's closed-hour counts (pdw ingest openwhoop --dry-run) against PDW
+SELECT date_trunc('hour', sample_at AT TIME ZONE 'UTC') AS hour_utc, count(*)
+FROM base_openwhoop.hr_samples
+WHERE device = 'pichu' AND sample_at >= now() - interval '48 hours'
+GROUP BY 1 ORDER BY 1;
+```

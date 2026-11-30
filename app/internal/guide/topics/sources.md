@@ -264,6 +264,13 @@ midnight), so a total belongs to its bucket; for a calendar day, pair events. Ne
 `KEYGUARD_HIDDEN`, ...) at `event_at`. Android keeps about ten days, so a device's history
 starts ten days before its first upload (`pichu`: from its setup on 2026-10-23). Not on the timeline.
 
+## OpenWhoop (1 Hz heart rate and RR intervals)
+
+`base_openwhoop.hr_samples` is the Pixel's OpenWhoop app's own strap readings: heart rate
+about once a second at `sample_at` with beat-to-beat intervals in `rr_intervals_ms` (ms).
+`base_openwhoop.daily_cycles` and `.activities` are the app's estimates, not WHOOP's scores.
+Not on the timeline and not in `marts_health`; see topic `health`.
+
 ## Scans (paper documents)
 
 `base_scans.documents` is one row per document scanned from the scanner's panel (Scan > to PC >

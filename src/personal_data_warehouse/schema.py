@@ -4209,6 +4209,105 @@ ANDROID_SCREEN_TIME_DAILY_USAGE_COLUMNS = (
 )
 
 
+# --- OpenWhoop -----------------------------------------------------------------
+#
+# The OpenWhoop app (com.zachlatta.whoop) on the Pixel reads Zach's WHOOP
+# strap over Bluetooth itself; `pdw ingest openwhoop` reads the app's own Room
+# database on the phone. A third WHOOP source beside base_whoop and
+# base_whoop_private (both WHOOP's cloud), and the only one with heart rate at
+# about one sample a second and the beat-to-beat (RR) intervals the strap
+# sends, which WHOOP's cloud never exposes. Every row is keyed by
+# (account, device). raw_json holds any column of the app's table the
+# warehouse does not type (normally {}); a column the app left NULL is stored
+# as 0 or the epoch, like every warehouse column.
+#
+# One row per sample the app recorded, at its own timestamp. The strap's
+# stored history ("Pull History" in the app) lands with its original times.
+OPENWHOOP_HR_SAMPLE_COLUMNS = (
+    "account",
+    "device",
+    "sample_at",
+    "bpm",
+    # Beat-to-beat intervals in milliseconds, in the order the strap sent
+    # them: the app's rrIntervalsCsv, else its single rrMs, else empty.
+    "rr_intervals_ms",
+    # How the app got the sample ('ble').
+    "source",
+    "raw_json",
+    "exported_at",
+    "synced_at",
+    "sync_version",
+)
+
+# One row per day the app scored: OpenWhoop's OWN estimates from the strap's
+# heart rate, not WHOOP's scores (those are base_whoop.cycles / .recoveries /
+# .sleeps). Rows change in place as the app recomputes the day; the latest
+# upload wins. source 'pdw' marks a day the app copied from PDW's WHOOP cloud
+# data rather than computed.
+OPENWHOOP_DAILY_CYCLE_COLUMNS = (
+    "account",
+    "device",
+    "cycle_id",
+    "start_at",
+    "end_at",
+    "sleep_start_at",
+    "sleep_end_at",
+    "day_label",
+    "strain",
+    "recovery_score",
+    "resting_heart_rate_bpm",
+    "hrv_ms",
+    "sleep_performance_percentage",
+    "sleep_efficiency_percentage",
+    "sleep_consistency_percentage",
+    "sleep_need_minutes",
+    "asleep_minutes",
+    "light_minutes",
+    "sws_minutes",
+    "rem_minutes",
+    "awake_minutes",
+    "respiratory_rate",
+    "spo2_percentage",
+    "skin_temp_celsius",
+    "kilojoule",
+    "average_heart_rate",
+    "max_heart_rate",
+    "source",
+    "raw_json",
+    "exported_at",
+    "synced_at",
+    "sync_version",
+)
+
+# One row per activity the app detected or Zach logged in it (source 'local'
+# auto-detected, 'manual', or 'pdw' copied from WHOOP's workouts), with time
+# per heart-rate zone. Relabelling one changes the row in place.
+OPENWHOOP_ACTIVITY_COLUMNS = (
+    "account",
+    "device",
+    "activity_id",
+    "start_at",
+    "end_at",
+    "sport_name",
+    "strain",
+    "average_heart_rate",
+    "max_heart_rate",
+    "kilojoule",
+    "zone0_minutes",
+    "zone1_minutes",
+    "zone2_minutes",
+    "zone3_minutes",
+    "zone4_minutes",
+    "zone5_minutes",
+    "is_auto_detected",
+    "source",
+    "raw_json",
+    "exported_at",
+    "synced_at",
+    "sync_version",
+)
+
+
 # --- Scans -------------------------------------------------------------------
 #
 # Documents scanned from a network scanner's own panel. `pdw ingest scanner`

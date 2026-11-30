@@ -312,6 +312,12 @@ func e2eCases() []e2eCase {
 			wantProps: map[string]string{"pdw_kind": "android_screen_time_export_batch", "pdw_stage": "inbox", "pdw_source": "android_screen_time", "batch_sha256": sha(batchBody)},
 		},
 		{
+			name: "openwhoop/batch", endpoint: "/ingest/openwhoop/batch", body: batchBody,
+			extra:    url.Values{"exported_at": {"2026-06-19T12:34:56+00:00"}},
+			wantName: "20260619T123456Z-" + sha(batchBody) + ".jsonl.gz", wantMime: "application/gzip",
+			wantProps: map[string]string{"pdw_kind": "openwhoop_export_batch", "pdw_stage": "inbox", "pdw_source": "openwhoop", "batch_sha256": sha(batchBody)},
+		},
+		{
 			name: "android-location/batch", endpoint: "/ingest/android-location/batch", body: locationBody,
 			extra:    url.Values{"exported_at": {"2026-06-19T12:34:56+00:00"}},
 			wantName: "20260619T123456Z-" + sha(locationBody) + ".jsonl.gz", wantMime: "application/gzip",
@@ -592,6 +598,9 @@ func TestIngestEndToEndGoClient(t *testing.T) {
 		}},
 		{"android-screen-time/batch", func() (ingestclient.StoredObject, error) {
 			return client.UploadAndroidScreenTimeBatch([]byte("gzipped-batch"), "2026-06-19T12:34:56+00:00")
+		}},
+		{"openwhoop/batch", func() (ingestclient.StoredObject, error) {
+			return client.UploadOpenWhoopBatch([]byte("gzipped-batch"), "2026-06-19T12:34:56+00:00")
 		}},
 		{"scans/batch", func() (ingestclient.StoredObject, error) {
 			return client.UploadScansBatch([]byte("gzipped-batch"), "2026-06-19T12:34:56+00:00")
