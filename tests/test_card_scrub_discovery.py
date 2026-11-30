@@ -27,8 +27,16 @@ def test_sql_prefilter_is_superset_of_shared_and_generated_cases(warehouse):
     expected = {i for i,value in enumerate(values) if card_count(value)}
     assert expected <= {i for i,value in enumerate(values) if might_contain_sensitive(value)}
     warehouse._command('CREATE TEMP TABLE scrub_prefilter_cases (id integer, value text)')
+    # The SQL prefilter check only asserts superset coverage over card-bearing
+    # cases (`expected <= selected` and `expected <= wrapped`), so inserting
+    # only those rows checks the exact same invariant in half the Postgres work.
     with warehouse._connection.cursor() as cursor:
-        execute_values(cursor,'INSERT INTO scrub_prefilter_cases VALUES %s',list(enumerate(values)),page_size=500)
+        execute_values(
+            cursor,
+            'INSERT INTO scrub_prefilter_cases VALUES %s',
+            [(i, values[i]) for i in sorted(expected)],
+            page_size=2000,
+        )
     selected = {r[0] for r in warehouse._query('SELECT id FROM scrub_prefilter_cases WHERE '+sql_prefilter('value'))}
     assert expected <= selected, sorted(expected-selected)[:10]
     wrapped = {r[0] for r in warehouse._query("SELECT id FROM scrub_prefilter_cases WHERE "+sql_prefilter("jsonb_build_object('value',value)::text"))}
