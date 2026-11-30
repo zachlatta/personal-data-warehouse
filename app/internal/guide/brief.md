@@ -25,17 +25,17 @@ after 42703/42P01 read the server's hint (it lists the real columns) instead of 
 
 | You want | Run |
 | --- | --- |
-| This brief / the full guide / one topic | `pdw readme [full\|topic]` (bare `pdw` prints the brief) |
+| This brief / the full guide / one topic | `pdw readme [full\|topic]` (or bare `pdw`) |
 | Search | `pdw search [--priority TIERS] [--source NAMES] [--since DATE] [--mode hybrid\|keyword\|exact] [-n N] [--full] '<terms>'` |
 | Conversation around a hit | `pdw context '<ref>' [--before N] [--after N] [--full]` |
-| Read-only SQL | `pdw sql -q '<why>' '<SQL>'` (CSV by default; `--output json\|nd-json`; multi-line SQL via `--file` or stdin) |
+| Read-only SQL | `pdw sql -q '<why>' '<SQL>'` (CSV; `--output json\|nd-json`; multi-line SQL via `--file` or stdin) |
 | One relation's exact columns | `pdw columns <schema.relation>` |
-| Every relation with row estimates, or one schema / layer | `pdw schema [marts_finance\|marts\|base_]` |
-| Other tools (`get_object --save <path>` for file/screenshot bytes, `notify`, `propose_mutation*`, `<conn>__<tool>`) | `pdw list`, `pdw describe <tool>`, `pdw call <tool> --data '<json>'`; built-ins return a plain JSON object (no MCP content array); `--output text` prints it |
+| Every relation (row estimates), or one schema/layer | `pdw schema [marts_finance\|marts\|base_]` |
+| Other tools (`get_object --save <path>` for file bytes, `notify`, `propose_mutation*`, `<conn>__<tool>`) | `pdw list`, `pdw describe <tool>`, `pdw call <tool> --data '<json>'`; built-ins return a plain JSON object (no MCP content array); `--output text` prints it |
 | Put cards in Zach's Feed tab, read his engagement | `pdw feed push\|edit\|remove\|restore\|history\|stats` (topic `feed`) |
 | Setup | `pdw login`, `pdw version`, `pdw update --check`; uploaders: `pdw ingest <source>` (topic `ingest`) |
 
-Not commands: `pdw query` (`pdw sql`), `pdw tools`/`pdw connections` (`pdw list`), `pdw schema_overview`, `pdw describe_table`, `pdw call sql|query|search|context`.
+Not commands: `pdw query` (`pdw sql`), `pdw tables`/`pdw schemas` (`pdw schema`), `pdw tools`/`pdw connections` (`pdw list`), `pdw schema_overview`, `pdw describe_table`, `pdw call sql|query|search|context`.
 {{- else -}}
 ## Tool map
 

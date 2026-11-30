@@ -2,6 +2,7 @@ package query
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/csv"
 	"encoding/json"
@@ -1020,7 +1021,7 @@ func schemaErrorHint(message, sql string) string {
 		// write .{0,300} to grab context around a match.
 		return "(hint: PostgreSQL regex repeat counts max out at 255 — use .{0,255}, or take context with substr(col, greatest(1, strpos(lower(col), 'needle') - 300), 600).)"
 	}
-	if hint := statementTimeoutHint(message); hint != "" {
+	if hint := statementTimeoutHint(message, sql); hint != "" {
 		return hint
 	}
 	if hint := datetimeOperatorHint(message); hint != "" {
@@ -1065,10 +1066,15 @@ func opsPermissionHint(message, sql string) string {
 	// Postgres names only the bare relation ("permission denied for table
 	// slack_sync_state"), and the caller may have reached it through a quoted
 	// name or a view, so the SQL text alone is not a reliable trigger.
-	if !strings.Contains(strings.ToLower(sql), "ops.") && !deniedRelationIsOps(message) {
+	denied := deniedOpsRelation(message)
+	if !strings.Contains(strings.ToLower(sql), "ops.") && denied == "" {
 		return ""
 	}
-	return "(hint: most ops.* sync-state tables are internal and not readable by the query role. For pipeline and freshness debugging read marts_ops.table_freshness (per-table last write, newest event, and age), marts_ops.pipeline_health (per-pipeline status + last error), marts_ops.mart_view_health, marts_ops.timeline_adapter_health, and marts_ops.plaid_item_health — those are the supported surfaces, and they answer the same questions.)"
+	specific := ""
+	if view := opsReadView(denied); view != "" {
+		specific = "ops." + denied + " is read through " + view + ". "
+	}
+	return "(hint: " + specific + "Most ops.* sync-state tables are internal and not readable by the query role. For pipeline and freshness debugging read marts_ops.table_freshness (per-table last write, newest event, and age), marts_ops.pipeline_health (per-pipeline status + last error), marts_ops.mart_view_health, marts_ops.timeline_adapter_health, and marts_ops.plaid_item_health — those are the supported surfaces, and they answer the same questions.)"
 }
 
 // opsRelationNames are the bare table names living in the ops schema, so a
@@ -1084,7 +1090,9 @@ func init() {
 	}
 }
 
-func deniedRelationIsOps(message string) bool {
+// deniedOpsRelation returns the bare ops relation a permission error names,
+// or "" when it names none.
+func deniedOpsRelation(message string) string {
 	for _, marker := range []string{"permission denied for table ", "permission denied for view ", "permission denied for relation "} {
 		_, after, ok := strings.Cut(message, marker)
 		if !ok {
@@ -1094,11 +1102,31 @@ func deniedRelationIsOps(message string) bool {
 		if len(fields) == 0 {
 			continue
 		}
-		if opsRelationNames[strings.ToLower(strings.Trim(fields[0], `"`))] {
-			return true
+		name := strings.ToLower(strings.Trim(fields[0], `"`))
+		if opsRelationNames[name] {
+			return name
 		}
 	}
-	return false
+	return ""
+}
+
+// opsReadViews name the public read view for a denied ops table, where one
+// carries the same facts. TestOpsReadViewsNameCatalogRelations holds every
+// entry to the catalog. Every *_sync_state table reads through pipeline_health
+// (opsReadView), so those need no entry.
+var opsReadViews = map[string]string{
+	"search_request_timings": "marts_ops.search_request_latency",
+	"uploader_heartbeats":    "marts_ops.pipeline_health",
+}
+
+func opsReadView(table string) string {
+	if view, ok := opsReadViews[table]; ok {
+		return view
+	}
+	if strings.HasSuffix(table, "_sync_state") && opsRelationNames[table] {
+		return "marts_ops.pipeline_health"
+	}
+	return ""
 }
 
 var (
@@ -1139,14 +1167,25 @@ func textJSONHint(message string) string {
 	return "(hint: that column stores JSON as text, not jsonb — cast it first, e.g. raw_json::jsonb ->> 'key'. JSON columns are text on the older sources (slack, gmail, apple_*, whatsapp, the agent-session event tables) and real jsonb on the newer ones (plaid, whoop, google_drive, manual_finance, ...); run " + discoveryCall("<schema.table>") + " to see which one this is.)"
 }
 
+// agentSessionsViewRe finds marts_ai_conversations.sessions in a statement.
+var agentSessionsViewRe = regexp.MustCompile(`(?i)\bmarts_ai_conversations"?\s*\.\s*"?sessions\b`)
+
 // statementTimeoutHint fires when a query exhausts the server's statement
 // budget (SQLSTATE 57014). The common cause is text-scanning raw tables, so
 // the recovery path names the search layer rather than suggesting a retry.
-func statementTimeoutHint(message string) string {
-	if strings.Contains(message, "canceling statement due to statement timeout") {
-		return "(hint: the query exceeded the server's statement budget and a retry will too. Narrow it with selective indexed predicates (a time bound, priority, source) and LIMIT. For a text, name or identifier lookup use the search tool instead of ILIKE/regex over text columns — `pdw search '<terms>'` on the CLI, `--mode exact` for an id, path or amount. If the timed-out call WAS a search, scope it instead of retrying: --priority self,direct,cc or --source <name> (MCP: priorities, sources), and drop generic words. Do not add a narrow recent --since to a broad search on common words: the ranked scan then walks past every older match (measured 2026-10-10, 0.46s unscoped against past 60s with since three days ago).)"
+// marts_ai_conversations.sessions is the exception: the view rolls up every
+// agent event on each read, so a time bound on it does not save the scan.
+func statementTimeoutHint(message, sql string) string {
+	if !strings.Contains(message, "canceling statement due to statement timeout") {
+		return ""
 	}
-	return ""
+	if agentSessionsViewRe.MatchString(sql) {
+		return "(hint: marts_ai_conversations.sessions is a view that aggregates every agent event on each read, so a filter on its own columns does not make it cheap and a retry will time out too. " +
+			"Filter marts_ai_conversations.events by occurred_at (and source or cwd) and GROUP BY source, session_id for just the sessions you need, " +
+			"or read one session by exact session_id (WHERE source = '<source>' AND session_id = '<id>'), " +
+			"or find past agent work with `pdw search --priority self,background '<terms>'` (MCP: search with priorities [\"self\",\"background\"]).)"
+	}
+	return "(hint: the query exceeded the server's statement budget and a retry will too. Narrow it with selective indexed predicates (a time bound, priority, source) and LIMIT. For a text, name or identifier lookup use the search tool instead of ILIKE/regex over text columns — `pdw search '<terms>'` on the CLI, `--mode exact` for an id, path or amount. If the timed-out call WAS a search, scope it instead of retrying: --priority self,direct,cc or --source <name> (MCP: priorities, sources), and drop generic words. Do not add a narrow recent --since to a broad search on common words: the ranked scan then walks past every older match (measured 2026-10-10, 0.46s unscoped against past 60s with since three days ago).)"
 }
 
 // datetimeOperatorHint fires when a timestamptz column is compared to an epoch
@@ -1285,8 +1324,9 @@ func undefinedFunctionHint(message string) string {
 }
 
 // undefinedTableHint fires on a missing relation (SQLSTATE 42P01). A known
-// wrong name (slack_channels) is mapped to the right one; anything else points
-// at schema_overview for the canonical table list.
+// wrong name (slack_channels) is mapped to the right one; a schema-qualified
+// name is answered from the catalog across schemas (catalogRelationHint);
+// anything else points at schema_overview for the canonical table list.
 func undefinedTableHint(message string) string {
 	if !strings.Contains(message, "42P01") || !strings.Contains(message, "does not exist") {
 		return ""
@@ -1299,53 +1339,156 @@ func undefinedTableHint(message string) string {
 		return fmt.Sprintf("(hint: there is no %s relation — use %s. Run "+discoveryCall("")+" for the exact relation names.)", rel, remap)
 	}
 	if schema, name, qualified := strings.Cut(rel, "."); qualified {
-		known := false
-		candidates := []string{}
-		for _, obj := range warehouse.Objects {
-			if obj.Schema != schema {
-				continue
-			}
-			known = true
-			if obj.IsRelation() && obj.QueryAccess != "denied" && (obj.Discoverable || obj.QueryAccess == "app_only") {
-				candidates = append(candidates, obj.Name)
-			}
-		}
-		if !known {
-			return fmt.Sprintf("(hint: PDW has no schema %s; connected warehouses go through `pdw call <connection>__<tool>` (`pdw list`).)", schema)
-		}
-		slices.Sort(candidates)
-		suggestions := similarColumns(name, candidates)
-		// Reuse authoritative synonyms, but only when their target is a
-		// queryable relation in this schema.
-		synonym := tableRemaps[strings.TrimPrefix(schema, "base_")+"_"+name]
-		for _, candidate := range candidates {
-			full := schema + "." + candidate
-			if full == synonym || relationEditDistance(name, candidate) <= 2 {
-				suggestions = append(suggestions, candidate)
-			}
-		}
-		slices.Sort(suggestions)
-		suggestions = slices.Compact(suggestions)
-		slices.SortStableFunc(suggestions, func(a, b string) int {
-			score := func(name string) int {
-				if schema+"."+name == synonym {
-					return -1
-				}
-				return relationEditDistance(name, strings.TrimPrefix(rel, schema+"."))
-			}
-			return score(a) - score(b)
-		})
-		if len(suggestions) > 3 {
-			suggestions = suggestions[:3]
-		}
-		if len(suggestions) > 0 {
-			for i := range suggestions {
-				suggestions[i] = schema + "." + suggestions[i]
-			}
-			return "(hint: no such relation — suggestion: " + strings.Join(suggestions, ", ") + ". Run " + discoveryCall("") + " for exact relation names.)"
+		if hint := catalogRelationHint(schema, name); hint != "" {
+			return hint
 		}
 	}
 	return "(hint: no such relation — run " + discoveryCall("") + " for the relation list, or " + discoveryCall("<schema.table>") + " to have the closest matches named for you.)"
+}
+
+// catalogRelationHint names the relations closest to a missing schema.name,
+// from the catalog alone (no database round trip), across schemas: in the week
+// to 2026-11-30 base_calendar.events, marts_slack.messages and
+// base_apple_voice_memos.transcript_segments were each answered with "no such
+// relation" or "connected warehouses go through pdw call" while the relation
+// sat one schema over. Ranking, best first: an authoritative synonym, the same
+// name in the requested domain, a close name in the requested schema, a close
+// name elsewhere in the domain, then the same name in any other schema. With
+// none of those, the requested schema's own relations are listed. Only when
+// no catalog relation is close and the schema does not exist does it point at
+// the connections. Returns "" when the generic hint is the best answer.
+func catalogRelationHint(schema, name string) string {
+	type candidate struct{ schema, name string }
+	known := false
+	var candidates, inSchema []candidate
+	for _, obj := range warehouse.Objects {
+		if obj.Schema == schema {
+			known = true
+		}
+		if !obj.IsRelation() || obj.QueryAccess == "denied" || (!obj.Discoverable && obj.QueryAccess != "app_only") {
+			continue
+		}
+		c := candidate{obj.Schema, obj.Name}
+		candidates = append(candidates, c)
+		if obj.Schema == schema {
+			inSchema = append(inSchema, c)
+		}
+	}
+	domain := schemaDomain(schema)
+	sameDomain := func(other string) bool {
+		otherDomain := schemaDomain(other)
+		return domain != "" && otherDomain != "" && (strings.Contains(otherDomain, domain) || strings.Contains(domain, otherDomain))
+	}
+	synonym := tableRemaps[strings.TrimPrefix(schema, "base_")+"_"+name]
+	tier := func(c candidate) int {
+		switch {
+		// A synonym leads when it renames the relation (base_slack.channels
+		// -> base_slack.conversations); one keeping the requested name is
+		// ranked with the other same-name relations, marts first.
+		case c.name != name && c.schema+"."+c.name == synonym:
+			return 0
+		case c.name == name && sameDomain(c.schema):
+			return 1
+		case c.schema == schema && relationNamesClose(name, c.name):
+			return 2
+		case sameDomain(c.schema) && relationNamesClose(name, c.name):
+			return 3
+		case c.name == name:
+			return 4
+		}
+		return -1
+	}
+	type ranked struct {
+		candidate
+		tier, distance, layer int
+	}
+	var matches []ranked
+	for _, c := range candidates {
+		if t := tier(c); t >= 0 {
+			matches = append(matches, ranked{c, t, relationEditDistance(name, c.name), relationLayerRank(c.schema)})
+		}
+	}
+	slices.SortFunc(matches, func(a, b ranked) int {
+		return cmp.Or(cmp.Compare(a.tier, b.tier), cmp.Compare(a.distance, b.distance), cmp.Compare(a.layer, b.layer),
+			cmp.Compare(a.schema, b.schema), cmp.Compare(a.name, b.name))
+	})
+	display := func(rs []ranked) string {
+		names := make([]string, 0, 3)
+		for _, r := range rs[:min(3, len(rs))] {
+			names = append(names, r.schema+"."+r.name)
+		}
+		return strings.Join(names, ", ")
+	}
+	prefix := "no such relation"
+	if !known {
+		prefix = "PDW has no schema " + schema
+	}
+	// Tier 4 (the same name in an unrelated schema) only leads when nothing
+	// in the requested schema or domain is close.
+	if len(matches) > 0 && matches[0].tier < 4 {
+		return "(hint: " + prefix + " — suggestion: " + display(matches) + ". Run " + discoveryCall("") + " for exact relation names.)"
+	}
+	if len(inSchema) > 0 {
+		slices.SortFunc(inSchema, func(a, b candidate) int { return cmp.Compare(a.name, b.name) })
+		listed := make([]string, 0, 3)
+		for _, c := range inSchema[:min(3, len(inSchema))] {
+			listed = append(listed, schema+"."+c.name)
+		}
+		holds := strings.Join(listed, ", ")
+		if more := len(inSchema) - len(listed); more > 0 {
+			holds += fmt.Sprintf(" and %d more", more)
+		}
+		elsewhere := ""
+		if len(matches) > 0 {
+			elsewhere = "; " + name + " exists as " + display(matches)
+		}
+		return "(hint: no such relation — " + schema + " holds " + holds + elsewhere + ". Run schema_overview with that schema (`pdw schema " + schema + "`) for its whole list.)"
+	}
+	if len(matches) > 0 {
+		return "(hint: " + prefix + " — suggestion: " + display(matches) + ". Run " + discoveryCall("") + " for exact relation names.)"
+	}
+	if !known {
+		return fmt.Sprintf("(hint: PDW has no schema %s and no catalog relation is close; connected warehouses go through `pdw call <connection>__<tool>` (`pdw list`).)", schema)
+	}
+	return ""
+}
+
+// relationNamesClose reports whether a guessed relation name is near a real
+// one: a typo (two edits), the same words with or without underscores, or one
+// name's words a subset of the other's once plurals are folded
+// (upstream_mutations ~ upstream_mutation_operations).
+func relationNamesClose(want, have string) bool {
+	if relationEditDistance(want, have) <= 2 || len(similarColumns(want, []string{have})) > 0 {
+		return true
+	}
+	singular := func(name string) map[string]bool {
+		words := map[string]bool{}
+		for word := range columnWords(name) {
+			if len(word) > 3 {
+				word = strings.TrimSuffix(word, "s")
+			}
+			words[word] = true
+		}
+		return words
+	}
+	a, b := singular(want), singular(have)
+	return len(a) > 0 && len(b) > 0 && (wordsSubset(a, b) || wordsSubset(b, a))
+}
+
+// relationLayerRank orders equally close relations the way C5 tells a
+// consumer to read: timeline, then marts, derived and base.
+func relationLayerRank(schema string) int {
+	switch {
+	case schema == "timeline":
+		return 0
+	case strings.HasPrefix(schema, "marts_"):
+		return 1
+	case strings.HasPrefix(schema, "derived_"):
+		return 2
+	case strings.HasPrefix(schema, "base_"):
+		return 3
+	}
+	return 4
 }
 
 // inventedAgentSessionRelation recognizes the agent-session tables models

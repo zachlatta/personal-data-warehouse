@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -240,5 +241,80 @@ func TestUsageExamplesDoNotTeachTheRedundantCallPath(t *testing.T) {
 		if strings.Contains(usage, forbidden) {
 			t.Fatalf("usage still teaches the blocked path %q", forbidden)
 		}
+	}
+}
+
+// The top C17 failure shape in the week to 2026-11-30 was an invented command
+// answered with the whole usage text. Relation-listing guesses, `mutate`,
+// `auth` and `start` get a one-line redirect naming the real command.
+func TestInventedListingAndSetupCommandsGetOneLineRedirects(t *testing.T) {
+	for _, c := range []struct {
+		command string
+		want    []string
+	}{
+		{"tables", []string{"pdw schema", "pdw columns <schema.table>"}},
+		{"schemas", []string{"pdw schema", "pdw columns <schema.table>"}},
+		{"ls", []string{"pdw schema", "pdw columns <schema.table>"}},
+		{"mutate", []string{"propose_mutation_help", "pdw readme mutations"}},
+		{"auth", []string{"pdw login", "pdw config"}},
+		{"start", []string{"pdw readme"}},
+	} {
+		var outBuf, errBuf bytes.Buffer
+		code := run([]string{c.command}, strings.NewReader(""), &outBuf, &errBuf, func(string) string { return "" })
+		errOut := errBuf.String()
+		if code != 2 || outBuf.Len() != 0 {
+			t.Fatalf("pdw %s: code=%d stdout=%q, want exit 2 and nothing on stdout", c.command, code, outBuf.String())
+		}
+		if lines := strings.Count(strings.TrimRight(errOut, "\n"), "\n") + 1; lines != 1 {
+			t.Fatalf("pdw %s wrote %d stderr lines, want 1:\n%s", c.command, lines, errOut)
+		}
+		for _, want := range c.want {
+			if !strings.Contains(errOut, want) {
+				t.Fatalf("pdw %s: redirect %q does not name %q", c.command, errOut, want)
+			}
+		}
+	}
+	if commandRedirects["mutate"] != commandRedirects["mutation"] {
+		t.Fatal("`pdw mutate` must say exactly what `pdw mutation` says")
+	}
+}
+
+// Any other unknown command is one line naming the dispatcher's commands, not
+// the usage text, and it is answered before the config check (a missing token
+// is not the caller's mistake here).
+func TestAnArbitraryUnknownCommandIsOneLineListingTheRealCommands(t *testing.T) {
+	var outBuf, errBuf bytes.Buffer
+	code := run([]string{"frobnicate", "--x"}, strings.NewReader(""), &outBuf, &errBuf, func(string) string { return "" })
+	errOut := errBuf.String()
+	if code != 2 {
+		t.Fatalf("code=%d, want 2", code)
+	}
+	if lines := strings.Count(strings.TrimRight(errOut, "\n"), "\n") + 1; lines > 2 {
+		t.Fatalf("unknown command wrote %d stderr lines, want at most 2:\n%s", lines, errOut)
+	}
+	if strings.Contains(errOut, "AUTO-UPDATE") {
+		t.Fatalf("unknown command dumped the usage:\n%s", errOut)
+	}
+	for _, want := range []string{`pdw: unknown command "frobnicate"`, "pdw --help for usage"} {
+		if !strings.Contains(errOut, want) {
+			t.Fatalf("unknown command message %q lacks %q", errOut, want)
+		}
+	}
+	for _, name := range dispatchedCommands(t) {
+		if !regexp.MustCompile(`[ ,]` + regexp.QuoteMeta(name) + `[,;]`).MatchString(errOut) {
+			t.Fatalf("unknown command message %q does not list dispatched command %q", errOut, name)
+		}
+	}
+}
+
+// The list printed for an unknown command is the dispatcher's own: every
+// command run() dispatches, and nothing else.
+func TestKnownCommandsAreExactlyTheDispatchedCommands(t *testing.T) {
+	got := slices.Clone(knownCommands)
+	want := dispatchedCommands(t)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("knownCommands = %v, dispatcher dispatches %v", got, want)
 	}
 }

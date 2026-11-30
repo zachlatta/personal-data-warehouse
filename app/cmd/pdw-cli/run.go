@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -324,6 +325,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		fmt.Fprintf(stderr, "pdw: there is no %q command; %s\n", cmd, redirect)
 		return 2
 	}
+	// Any other unknown command gets one line naming the real ones, before the
+	// help and config checks: the full usage text (~200 lines) after an
+	// invented command was the top agent stumble in the week to 2026-11-30.
+	if !slices.Contains(knownCommands, cmd) {
+		return unknownCommand(stderr, cmd)
+	}
 	if cmd == "call" {
 		if name, _, err := extractToolName(rest); err == nil && callFenceRedirect(name, stderr) {
 			return 2
@@ -396,10 +403,24 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	case "feed":
 		return runFeed(client, rest, stdin, stdout, stderr, getenv)
 	default:
-		fmt.Fprintf(stderr, "pdw: unknown command %q\n", cmd)
-		fmt.Fprint(stderr, usage)
-		return 2
+		return unknownCommand(stderr, cmd)
 	}
+}
+
+// knownCommands are the commands run() dispatches, in the order an agent
+// needs them. TestKnownCommandsAreExactlyTheDispatchedCommands reads run.go's
+// dispatcher and fails when this list and it disagree, so the list an
+// unknown command prints cannot drift from what the binary accepts.
+var knownCommands = []string{
+	"search", "context", "sql", "columns", "schema", "readme", "run", "list", "describe", "call",
+	"feed", "notifications", "token", "login", "logout", "config", "version", "update",
+	"ingest", "mutations", "heartbeat", "chatgpt", "whoop", "hn", "slack",
+}
+
+// unknownCommand answers a command the dispatcher does not have in one line.
+func unknownCommand(stderr io.Writer, cmd string) int {
+	fmt.Fprintf(stderr, "pdw: unknown command %q; commands: %s; pdw --help for usage\n", cmd, strings.Join(knownCommands, ", "))
+	return 2
 }
 
 // schemaSearchFirstNudge is printed to stderr before every schema dump.
@@ -1411,12 +1432,20 @@ var commandRedirects = map[string]string{
 	"schema_overview": "print the warehouse schema with `pdw schema`",
 	"describe_table":  "list one relation's columns with `pdw columns <table>`",
 	"tools":           "list the server's tools with `pdw list`",
+	// `pdw tables` / `pdw schemas` / `pdw ls`: the top invented commands in the
+	// week to 2026-11-30, each answered with the whole usage text.
+	"tables":  listRelationsRedirect,
+	"schemas": listRelationsRedirect,
+	"ls":      listRelationsRedirect,
+	"auth":    "save the warehouse URL and token with `pdw login`; `pdw config show` prints the resolved configuration",
+	"start":   "read the agent guide with `pdw readme` (a bare `pdw` prints it too)",
 	// `pdw connections` (the MCP tool's name): four sessions in the week to
 	// 2026-10-12, each followed by a ~100-line usage dump.
 	"connections":     "the CLI lists every connected upstream tool with `pdw list` (`pdw describe <connection>__<tool>` for its arguments) and calls one with `pdw call <connection>__<tool> --data '<json>'`",
 	"connection_call": "call a connected upstream tool with `pdw call <connection>__<tool> --data '<json>'`",
 	// `pdw mutation`: reviewed writes are proposed through the server tools.
-	"mutation": "reviewed writes go through `pdw call propose_mutation_help --data '{\"type\":\"<provider.op>\"}'` then `pdw call propose_mutation`; `pdw readme mutations` is the guide (`pdw mutations` runs the local Apple workers)",
+	"mutation": mutationRedirect,
+	"mutate":   mutationRedirect,
 	// `pdw get <ref>` and `pdw get-object <ref>`: five sessions in the fortnight
 	// to 2026-10-10 wanted a hit's whole record and got the global usage.
 	"get":        readHitRedirect,
@@ -1425,6 +1454,11 @@ var commandRedirects = map[string]string{
 	"show":       readHitRedirect,
 	"fetch":      readHitRedirect,
 }
+
+const (
+	listRelationsRedirect = "list relations with `pdw schema [schema|layer prefix]` (e.g. `pdw schema marts_`) and one relation's columns with `pdw columns <schema.table>`"
+	mutationRedirect      = "reviewed writes go through `pdw call propose_mutation_help --data '{\"type\":\"<provider.op>\"}'` then `pdw call propose_mutation`; `pdw readme mutations` is the guide (`pdw mutations` runs the local Apple workers)"
+)
 
 const readHitRedirect = "read a search hit's conversation with `pdw context '<ref>'`, and its whole text with " +
 	"`pdw context '<ref>' --full -b 0 -a 0`. Its whole source row is the `sql:` line `pdw search` prints under the hit " +

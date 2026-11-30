@@ -85,6 +85,9 @@ ORDER BY seq DESC LIMIT 5;
   `account`, `device`, `title`, `cwd`, `git_branch`, `git_commit`, `repo_url`, `model`,
   `cli_version`, `entrypoint`, `first_prompt`, `started_at`, `ended_at`, `event_count`,
   token sums. `first_prompt` and `title` are the cheapest way to skim many sessions.
+  **Trap:** it is a view that aggregates every agent event on each read, so a broad read
+  times out; filter `marts_ai_conversations.events` by `occurred_at` (and `source` or `cwd`)
+  and group the sessions you need, look one up by exact `session_id`, or search first.
 - `marts_ai_conversations.events` — one row per turn or tool call: `seq`, `occurred_at`,
   `role`, `event_type`, `subtype`, `text`, `tool_name`, `tool_input_json`,
   `tool_result_json`, `is_sidechain`, `raw_json`, per-event token counts.

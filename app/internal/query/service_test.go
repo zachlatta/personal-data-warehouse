@@ -1048,3 +1048,125 @@ func TestAuditSQLHints(t *testing.T) {
 		}
 	}
 }
+
+// C17, the week to 2026-11-30: a missing relation whose schema had no close
+// name, or did not exist, was answered with the bare "no such relation" (or
+// with "connected warehouses go through pdw call") although the catalog held
+// the relation one schema over. Each case below recurred in real sessions.
+func missingRelationHint(rel string) string {
+	return schemaErrorHint(`ERROR: relation "`+rel+`" does not exist (SQLSTATE 42P01)`, "SELECT * FROM "+rel+" LIMIT 1")
+}
+
+func TestMissingCalendarSchemaNamesTheGoogleCalendarRelations(t *testing.T) {
+	hint := missingRelationHint("base_calendar.events")
+	for _, want := range []string{"base_google_calendar.events", "marts_calendar.events_with_voice_memos"} {
+		if !strings.Contains(hint, want) {
+			t.Fatalf("hint = %q, want it to name %s", hint, want)
+		}
+	}
+	if strings.Contains(hint, "connected warehouses") || strings.Contains(hint, "pdw call") {
+		t.Fatalf("a catalog relation is close, so the hint must not send the caller to connections: %q", hint)
+	}
+}
+
+func TestMissingSlackMartRelationNamesTheBaseRelation(t *testing.T) {
+	if hint := missingRelationHint("marts_slack.messages"); !strings.Contains(hint, "base_slack.messages") {
+		t.Fatalf("hint = %q, want it to name base_slack.messages", hint)
+	}
+}
+
+func TestMissingMutationQueueRelationNamesTheOperationsTable(t *testing.T) {
+	if hint := missingRelationHint("ops.upstream_mutations"); !strings.Contains(hint, "ops.upstream_mutation_operations") {
+		t.Fatalf("hint = %q, want it to name ops.upstream_mutation_operations", hint)
+	}
+}
+
+func TestMissingFeedRelationNamesTheFeedMart(t *testing.T) {
+	if hint := missingRelationHint("marts_feed.cards"); !strings.Contains(hint, "marts_feed.item_engagement") {
+		t.Fatalf("hint = %q, want it to name marts_feed.item_engagement", hint)
+	}
+}
+
+func TestTheSameRelationNameInAnotherSchemaRanksFirst(t *testing.T) {
+	hint := missingRelationHint("base_apple_voice_memos.transcript_segments")
+	_, suggestions, ok := strings.Cut(hint, "suggestion: ")
+	if !ok || !strings.HasPrefix(suggestions, "marts_voice_memos.transcript_segments") {
+		t.Fatalf("hint = %q, want marts_voice_memos.transcript_segments as the first suggestion", hint)
+	}
+}
+
+// A denied ops table is answered with its own read view where one exists.
+func TestOpsPermissionHintNamesTheDeniedTablesReadView(t *testing.T) {
+	for table, want := range map[string]string{
+		"search_request_timings": "marts_ops.search_request_latency",
+		"uploader_heartbeats":    "marts_ops.pipeline_health",
+		"gmail_sync_state":       "marts_ops.pipeline_health",
+		"whoop_sync_state":       "marts_ops.pipeline_health",
+	} {
+		hint := schemaErrorHint("ERROR: permission denied for table "+table+" (SQLSTATE 42501)", "SELECT * FROM ops."+table+" LIMIT 1")
+		if !strings.Contains(hint, "ops."+table+" is read through "+want) {
+			t.Fatalf("hint for %s = %q, want it to name %s as the table's read view", table, hint, want)
+		}
+		if !strings.Contains(hint, "marts_ops.table_freshness") {
+			t.Fatalf("hint for %s = %q lost the general list", table, hint)
+		}
+	}
+	// A denied table with no specific view keeps the general list alone.
+	hint := schemaErrorHint("ERROR: permission denied for table agent_usage (SQLSTATE 42501)", "SELECT * FROM ops.agent_usage")
+	if strings.Contains(hint, "is read through") || !strings.Contains(hint, "marts_ops.pipeline_health") {
+		t.Fatalf("hint = %q", hint)
+	}
+}
+
+// The specific read views are a small map; the catalog keeps it honest.
+func TestOpsReadViewsNameCatalogRelations(t *testing.T) {
+	relations := map[string]warehouse.CatalogObject{}
+	for _, obj := range warehouse.Objects {
+		if obj.IsRelation() {
+			relations[obj.Schema+"."+obj.Name] = obj
+		}
+	}
+	for table, view := range opsReadViews {
+		if _, ok := relations["ops."+table]; !ok {
+			t.Errorf("opsReadViews names ops.%s, which is not in the catalog", table)
+		}
+		obj, ok := relations[view]
+		if !ok || !obj.Discoverable || obj.QueryAccess == "denied" {
+			t.Errorf("opsReadViews sends ops.%s to %s, which is not a public catalog relation", table, view)
+		}
+	}
+	checked := 0
+	for _, obj := range warehouse.Objects {
+		if obj.Schema == "ops" && strings.HasSuffix(obj.Name, "_sync_state") && obj.QueryAccess == "denied" {
+			checked++
+			if opsReadView(obj.Name) != "marts_ops.pipeline_health" {
+				t.Errorf("ops.%s has no read view", obj.Name)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("expected denied ops *_sync_state tables in the catalog")
+	}
+}
+
+// marts_ai_conversations.sessions aggregates every agent event on each read, so
+// "add a time bound and retry" does not save it; the hint names what does.
+func TestStatementTimeoutOnTheSessionsViewNamesWhatWorks(t *testing.T) {
+	message := "ERROR: canceling statement due to statement timeout (SQLSTATE 57014)"
+	hint := schemaErrorHint(message, "SELECT session_id, title FROM marts_ai_conversations.sessions WHERE started_at > now() - interval '7 days'")
+	for _, want := range []string{
+		"aggregates every agent event",
+		"marts_ai_conversations.events",
+		"occurred_at",
+		"session_id",
+		"pdw search --priority self,background",
+	} {
+		if !strings.Contains(hint, want) {
+			t.Fatalf("hint = %q, want it to contain %q", hint, want)
+		}
+	}
+	generic := schemaErrorHint(message, "SELECT * FROM base_slack.messages WHERE text ILIKE '%x%'")
+	if strings.Contains(generic, "aggregates every agent event") || !strings.Contains(generic, "statement budget") {
+		t.Fatalf("generic timeout hint = %q", generic)
+	}
+}
