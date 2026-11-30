@@ -163,7 +163,7 @@ func TestHTTPAuthenticationBoundary(t *testing.T) {
 	s := Service{Secret: []byte("test-secret")}
 	mux := http.NewServeMux()
 	s.Register(mux, func(http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "unauthorized", 401) })
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "unauthorized", http.StatusUnauthorized) })
 	})
 	for _, path := range []string{APIPath, APIPath + "/settings", APIPath + "/web/register", APIPath + "/web/disable"} {
 		method := "POST"

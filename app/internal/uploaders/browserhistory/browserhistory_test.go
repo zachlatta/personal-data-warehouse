@@ -33,7 +33,7 @@ const (
 	linkChainBoth  = 0x30000000     // LINK, chain start + end: an ordinary click
 	typedChainBoth = 0x30000000 | 1 // TYPED in the omnibox
 	redirectHop    = 0x10000000     // LINK, chain start without end: redirected onward
-	serverRedirect = 0xA0000000 | 0 // LINK, chain end via server redirect
+	serverRedirect = 0xA0000000     // LINK, chain end via server redirect
 	autoSubframe   = 0x30000000 | 3
 )
 
@@ -242,9 +242,7 @@ func uploadedRecords(app *testfixtures.FakeApp) []map[string]any {
 		if call.Path != "/ingest/browser-history/batch" {
 			continue
 		}
-		for _, envelope := range testfixtures.DecodeGzipJSONL(call.Body) {
-			records = append(records, envelope)
-		}
+		records = append(records, testfixtures.DecodeGzipJSONL(call.Body)...)
 	}
 	return records
 }

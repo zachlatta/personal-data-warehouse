@@ -49,7 +49,7 @@ func runScript(client *cliclient.Client, args []string, stdin io.Reader, stdout,
 		fmt.Fprintln(stderr, "pdw run: pdw run script.js [--args @file.json] or pdw run -")
 		return 2
 	}
-	var reader io.Reader = stdin
+	reader := stdin
 	var source *os.File
 	if file != "-" {
 		var e error

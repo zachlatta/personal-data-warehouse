@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -75,9 +76,13 @@ var snmpErrorNames = map[int]string{
 }
 
 func snmpSet(ctx context.Context, conn net.Conn, community string, requestID int, oid, value string) error {
+	encodedOID, err := berOID(oid)
+	if err != nil {
+		return err
+	}
 	packet := berSeq(berInt(0), berOctets([]byte(community)),
 		berTLV(0xa3, append(append(append(berInt(requestID), berInt(0)...), berInt(0)...),
-			berSeq(berSeq(berOID(oid), berOctets([]byte(value))))...)))
+			berSeq(berSeq(encodedOID, berOctets([]byte(value))))...)))
 	deadline := time.Now().Add(3 * time.Second)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
@@ -209,12 +214,18 @@ func berInt(v int) []byte {
 
 func berOctets(v []byte) []byte { return berTLV(0x04, v) }
 
-func berOID(oid string) []byte {
-	var parts []int
-	for _, s := range strings.Split(oid, ".") {
-		var n int
-		fmt.Sscanf(s, "%d", &n)
+func berOID(oid string) ([]byte, error) {
+	arcs := strings.Split(oid, ".")
+	parts := make([]int, 0, len(arcs))
+	for _, s := range arcs {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 0 {
+			return nil, fmt.Errorf("invalid OID %q", oid)
+		}
 		parts = append(parts, n)
+	}
+	if len(parts) < 2 {
+		return nil, fmt.Errorf("invalid OID %q: fewer than two arcs", oid)
 	}
 	out := []byte{byte(40*parts[0] + parts[1])}
 	for _, n := range parts[2:] {
@@ -224,7 +235,7 @@ func berOID(oid string) []byte {
 		}
 		out = append(out, enc...)
 	}
-	return berTLV(0x06, out)
+	return berTLV(0x06, out), nil
 }
 
 type berReader struct {

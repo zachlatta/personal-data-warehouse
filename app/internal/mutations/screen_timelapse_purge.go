@@ -39,10 +39,6 @@ type screenTimelapsePurgeTarget struct {
 	DisplayIndex int
 }
 
-func isScreenTimelapsePurgeInput(mutation MutationInput) bool {
-	return strings.TrimSpace(mutation.Type) == ScreenTimelapsePurgeMomentOperation
-}
-
 func screenTimelapsePurgeTargetFromInput(mutation MutationInput) (screenTimelapsePurgeTarget, error) {
 	raw := mutation.Raw
 	var unknown []string

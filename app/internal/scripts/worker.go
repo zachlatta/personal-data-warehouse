@@ -90,7 +90,7 @@ func worker() (err error) {
 		if !mod.Memory().Write(uint32(ptr), append(b, 0)) {
 			return fmt.Errorf("invalid memory")
 		}
-		defer call("free", ptr)
+		defer func() { _, _ = call("free", ptr) }() // the guest heap is discarded with the run
 		result, e := call(name, ptr, uint64(len(b)))
 		if e != nil {
 			return e

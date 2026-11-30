@@ -234,10 +234,6 @@ func TestJavaScriptUnitTests(t *testing.T) {
 	}
 }
 
-func jsString(value string) string {
-	return `"` + strings.ReplaceAll(strings.ReplaceAll(value, `\`, `\\`), `"`, `\"`) + `"`
-}
-
 // Android opens PDW links in the phone app only if this file, fetched without
 // auth, names the app's package and a signing key in the documented shape.
 func TestAssetLinksNameTheAndroidApp(t *testing.T) {

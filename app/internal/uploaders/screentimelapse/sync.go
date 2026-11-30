@@ -343,7 +343,7 @@ func (r *Runner) Sync() (Summary, error) {
 			m.pending = append(m.pending, c)
 		}
 	}
-	var ready []*moment
+	ready := []*moment{}
 	for _, m := range moments {
 		if len(m.pending) == 0 {
 			continue
@@ -364,8 +364,11 @@ func (r *Runner) Sync() (Summary, error) {
 	})
 	// The limit cuts between moments, never through one.
 	taken, files := 0, 0
-	for taken < len(ready) && (taken == 0 || files+len(ready[taken].pending) <= limit) {
-		files += len(ready[taken].pending)
+	for _, m := range ready {
+		if taken > 0 && files+len(m.pending) > limit {
+			break
+		}
+		files += len(m.pending)
 		taken++
 	}
 	for _, m := range ready[taken:] {
@@ -539,7 +542,7 @@ func (r *Runner) judgeMoment(m *moment) ([]outgoing, []*candidate, error) {
 		case placeErr != nil:
 			r.Logger.Warningf("Withholding %s: %s (no sure box: %v)", c.path, cardReason, placeErr)
 			withheld = append(withheld, c)
-		case len(boxes[index]) == 0:
+		case index < 0 || index >= len(boxes) || len(boxes[index]) == 0:
 			r.Logger.Warningf("Withholding %s: %s (the box does not reach this screen)", c.path, cardReason)
 			withheld = append(withheld, c)
 		default:

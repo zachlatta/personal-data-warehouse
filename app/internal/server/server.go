@@ -206,7 +206,9 @@ func NewMux(cfg config.Config, authSvc *pdwauth.Service, runner query.Runner, mu
 }
 
 func NewMuxWithNotifications(cfg config.Config, authSvc *pdwauth.Service, runner query.Runner, notificationSvc *notifications.Service, mutationSvcs ...*mutations.Service) http.Handler {
-	handler, _ := NewMuxWithBackground(nil, cfg, authSvc, runner, notificationSvc, mutationSvcs...)
+	// A nil context builds the request-only mux: no background loop starts,
+	// so discarding the cleanup function leaks nothing.
+	handler, _ := NewMuxWithBackground(nil, cfg, authSvc, runner, notificationSvc, mutationSvcs...) //nolint:staticcheck // SA1012, see above
 	return handler
 }
 
@@ -278,7 +280,10 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 				}
 				notifier.NotifyAsync(mutationNotification(request, mutationSvc.RequestJSON))
 			})
-			go mutationSvc.RunPolicyOutcomes(ctx, policyOutcomeInterval)
+			// A request-only mux (nil ctx) has no lifecycle to stop the loop.
+			if ctx != nil {
+				go mutationSvc.RunPolicyOutcomes(ctx, policyOutcomeInterval)
+			}
 			mutationSvc.SetRequestWithdrawn(func(_ context.Context, request mutations.Request) {
 				notifier.NotifyAsync(mutationWithdrawnNotification(request))
 			})
@@ -305,7 +310,7 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 	}
 	mux.Handle("/api/external-feeds", authSvc.RequireStaticBearer()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", 405)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -316,12 +321,12 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 		mux.Handle(feed.Path, authSvc.RequireStaticBearer()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			p, _ := pdwauth.PrincipalFromContext(r.Context())
 			if string(p.Scope) != feed.Scope {
-				http.Error(w, "use a dedicated key for this feed", 403)
+				http.Error(w, "use a dedicated key for this feed", http.StatusForbidden)
 				return
 			}
 			if r.Method == http.MethodGet {
 				if err := tokenSvc.RecordFeedUse(r.Context(), p.TokenID); err != nil {
-					http.Error(w, "usage store unavailable", 503)
+					http.Error(w, "usage store unavailable", http.StatusServiceUnavailable)
 					return
 				}
 			}
@@ -419,10 +424,10 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 		extra = append(extra, getObjectTool(store, driveStores, authSvc, baseURL, cfg.ObjectStoreURLTTL, time.Now))
 		mux.Handle(objectsPathPrefix, objectDownloadHandler(store, driveStores, authSvc, cfg.ObjectStoreMaxObjectBytes, logger))
 	}
-	ingestSvc, ingestEnabled, err := newIngestService(cfg, authSvc, time.Now, logger)
+	ingestSvc, err := newIngestService(cfg, authSvc, time.Now, logger)
 	if err != nil {
 		logger.Error("ingestion configured but failed to initialize; client uploads disabled", "error", err.Error())
-	} else if ingestEnabled {
+	} else if ingestSvc != nil {
 		if cfg.PostgresDatabaseURL != "" {
 			notify, nerr := postgresNotifier(cfg.PostgresDatabaseURL, cfg.QueryTimeout)
 			if nerr != nil {

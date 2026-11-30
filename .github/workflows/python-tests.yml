@@ -43,6 +43,24 @@ jobs:
       - name: Ruff
         run: uvx ruff@0.14.1 check .
 
+  # The Go strictness wall over app/ (app/.golangci.yml plus nilaway). Both
+  # tools are pinned in the script, so CI and a local run lint identically.
+  go-lint:
+    name: Go lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: app/go.sum
+
+      - name: golangci-lint and nilaway
+        run: scripts/go_lint.sh
+
   formal-models:
     name: Formal models
     runs-on: ubuntu-latest

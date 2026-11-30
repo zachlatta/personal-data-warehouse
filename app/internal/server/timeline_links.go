@@ -89,14 +89,14 @@ func timelineDeepLinkFor(row map[string]any, env timelineLinkEnv) *timelineDeepL
 	sourceTable, _ := row["source_table"].(string)
 	sourceTable = warehouse.CurrentSourceTable(sourceTable)
 
-	switch {
-	case sourceTable == "slack_messages" || sourceTable == "slack_files":
+	switch sourceTable {
+	case "slack_messages", "slack_files":
 		return slackDeepLink(pk, meta, env)
-	case sourceTable == "gmail_messages":
+	case "gmail_messages":
 		return superhumanDeepLink(linkString(pk, "account"), linkString(meta, "thread_id"))
-	case sourceTable == "calendar_events":
+	case "calendar_events":
 		return calendarDeepLink(pk)
-	case sourceTable == "google_drive_files":
+	case "google_drive_files":
 		fileID := linkString(pk, "file_id")
 		if fileID == "" {
 			return nil
@@ -105,7 +105,7 @@ func timelineDeepLinkFor(row map[string]any, env timelineLinkEnv) *timelineDeepL
 			URL:   "https://drive.google.com/open?id=" + url.QueryEscape(fileID) + "&authuser=" + url.QueryEscape(linkString(pk, "account")),
 			Label: "Google Drive",
 		}
-	case sourceTable == "browser_history_visits":
+	case "browser_history_visits":
 		// The visit's own page; only web URLs are worth a button (a
 		// chrome:// or file:// URL opens nothing on another device).
 		page := linkString(meta, "url")
@@ -113,7 +113,7 @@ func timelineDeepLinkFor(row map[string]any, env timelineLinkEnv) *timelineDeepL
 			return nil
 		}
 		return &timelineDeepLink{URL: page, Label: "Open page"}
-	case sourceTable == "x_posts":
+	case "x_posts":
 		// The post on x.com, built from its id rather than trusted from the
 		// stored URL, so a hit never links anywhere but x.com.
 		postID := linkString(pk, "post_id")
@@ -121,7 +121,7 @@ func timelineDeepLinkFor(row map[string]any, env timelineLinkEnv) *timelineDeepL
 			return nil
 		}
 		return &timelineDeepLink{URL: "https://x.com/i/status/" + postID, Label: "Open on X"}
-	case sourceTable == "x_notifications":
+	case "x_notifications":
 		if postID := linkString(meta, "target_post_id"); postID != "" && strings.Trim(postID, "0123456789") == "" {
 			return &timelineDeepLink{URL: "https://x.com/i/status/" + postID, Label: "Open on X"}
 		}
@@ -129,23 +129,23 @@ func timelineDeepLinkFor(row map[string]any, env timelineLinkEnv) *timelineDeepL
 			return &timelineDeepLink{URL: "https://x.com/i/user/" + uid, Label: "Open on X"}
 		}
 		return nil
-	case sourceTable == "x_follower_events":
+	case "x_follower_events":
 		uid := linkString(meta, "follower_user_id")
 		if uid == "" || strings.Trim(uid, "0123456789") != "" {
 			return nil
 		}
 		return &timelineDeepLink{URL: "https://x.com/i/user/" + uid, Label: "Open on X"}
-	case sourceTable == "x_post_engagements":
+	case "x_post_engagements":
 		// Only reposts reach the timeline from this table: open the reposted post.
 		if postID := linkString(meta, "post_id"); postID != "" && strings.Trim(postID, "0123456789") == "" {
 			return &timelineDeepLink{URL: "https://x.com/i/status/" + postID, Label: "Open on X"}
 		}
 		return nil
-	case sourceTable == "contact_cards" || sourceTable == "apple_contact_cards":
+	case "contact_cards", "apple_contact_cards":
 		return contactDeepLink(pk)
-	case sourceTable == "ai_conversation_events":
+	case "ai_conversation_events":
 		return agentSessionDeepLink(pk)
-	case sourceTable == "whatsapp_messages":
+	case "whatsapp_messages":
 		m := whatsappPhoneJIDPattern.FindStringSubmatch(linkString(pk, "chat_id"))
 		if m == nil {
 			return nil
@@ -155,11 +155,11 @@ func timelineDeepLinkFor(row map[string]any, env timelineLinkEnv) *timelineDeepL
 			AppURL: "whatsapp://send?phone=" + m[1],
 			Label:  "WhatsApp",
 		}
-	case sourceTable == "apple_messages":
+	case "apple_messages":
 		return appleMessagesDeepLink(linkString(meta, "chat_id"))
-	case sourceTable == "android_messages":
+	case "android_messages":
 		return androidMessagesDeepLink(meta)
-	case sourceTable == "apple_note_revisions":
+	case "apple_note_revisions":
 		noteID := linkString(pk, "note_id")
 		if noteID == "" {
 			return nil
@@ -169,7 +169,7 @@ func timelineDeepLinkFor(row map[string]any, env timelineLinkEnv) *timelineDeepL
 			AppURL: "mobilenotes://showNote?identifier=" + url.QueryEscape(noteID),
 			Label:  "Notes",
 		}
-	case sourceTable == "upstream_mutation_requests":
+	case "upstream_mutation_requests":
 		if env.baseURL == "" {
 			return nil
 		}
@@ -178,7 +178,7 @@ func timelineDeepLinkFor(row map[string]any, env timelineLinkEnv) *timelineDeepL
 			return nil
 		}
 		return &timelineDeepLink{URL: env.baseURL + mutations.ReviewPath + "/requests/" + url.PathEscape(id), Label: "Mutation review"}
-	case sourceTable == "upstream_mutations":
+	case "upstream_mutations":
 		if env.baseURL == "" {
 			return nil
 		}

@@ -17,17 +17,6 @@ const appleNotesBodyPreviewLimit = 400
 // ones without reading every note's provenance.
 const appleNotesDefaultFolder = "PDW Agent"
 
-func isAppleNotesMutation(mutation Mutation) bool {
-	if mutation.Provider == AppleNotesProvider {
-		return true
-	}
-	switch mutation.Operation {
-	case AppleNotesCreateNoteOperation, AppleNotesUpdateNoteOperation:
-		return true
-	}
-	return false
-}
-
 func normalizeAppleNotesFolder(value string) string {
 	if trimmed := strings.TrimSpace(value); trimmed != "" {
 		return trimmed

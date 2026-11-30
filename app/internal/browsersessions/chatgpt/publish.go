@@ -16,9 +16,7 @@ import (
 func ResolveAccount(explicit string, getenv func(string) string) string {
 	candidates := []string{explicit, getenv("CHATGPT_ACCOUNT"), getenv("AGENT_SESSIONS_ACCOUNT"),
 		getenv("APPLE_MESSAGES_ACCOUNT"), getenv("VOICE_MEMOS_ACCOUNT")}
-	for _, part := range strings.Split(getenv("GMAIL_ACCOUNTS"), ",") {
-		candidates = append(candidates, part)
-	}
+	candidates = append(candidates, strings.Split(getenv("GMAIL_ACCOUNTS"), ",")...)
 	for _, c := range candidates {
 		if v := strings.TrimSpace(c); v != "" {
 			return v

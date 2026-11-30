@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -306,8 +307,8 @@ func (r *tsReader) readClass(head int) (*tsClass, error) {
 	}
 	classes := make([]*tsClass, len(singles))
 	next := super
-	for i := len(singles) - 1; i >= 0; i-- {
-		classes[i] = &tsClass{Name: singles[i].Name, Version: singles[i].Version, Super: next}
+	for i, single := range slices.Backward(singles) {
+		classes[i] = &tsClass{Name: single.Name, Version: single.Version, Super: next}
 		next = classes[i]
 	}
 	for _, class := range classes {

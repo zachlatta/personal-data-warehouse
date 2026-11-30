@@ -300,7 +300,6 @@ func TestPolicyOutcomesAreReportedOnceAndThreeFailuresTurnThePolicyOff(t *testin
 	f := newPolicyFixture(t, PolicyModeEnforce)
 	ctx := context.Background()
 	// Each failed run is its own request, approved by the policy.
-	var ids []string
 	for i := range 3 {
 		if i > 0 {
 			// Clear the rate limits between runs; this test is about outcomes.
@@ -312,7 +311,6 @@ func TestPolicyOutcomesAreReportedOnceAndThreeFailuresTurnThePolicyOff(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		ids = append(ids, proposal.RequestID)
 		setRequestStatus(t, f.store, proposal.RequestID, "failed_terminal")
 	}
 	var mine []PolicyOutcome

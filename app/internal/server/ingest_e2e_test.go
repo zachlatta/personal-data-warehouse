@@ -218,9 +218,9 @@ func e2eService(t *testing.T, driveURL string) *ingestService {
 		IngestFolderIDs:                     folders,
 		IngestMaxObjectBytes:                64 * 1024 * 1024,
 	}
-	svc, enabled, err := newIngestService(cfg, objectsTestSigner(), func() time.Time { return objectsTestNow }, slog.Default())
-	if err != nil || !enabled {
-		t.Fatalf("newIngestService enabled=%v err=%v", enabled, err)
+	svc, err := newIngestService(cfg, objectsTestSigner(), func() time.Time { return objectsTestNow }, slog.Default())
+	if err != nil || svc == nil {
+		t.Fatalf("newIngestService svc=%v err=%v", svc, err)
 	}
 	return svc
 }

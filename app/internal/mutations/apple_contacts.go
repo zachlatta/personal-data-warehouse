@@ -20,15 +20,6 @@ import (
 
 var appleContactsCardIDPattern = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}:ABPerson$`)
 
-// appleContactsScalarFields are the settable single-valued card properties, in the
-// order previews list them.
-var appleContactsScalarFields = []string{
-	"given_name", "family_name", "middle_name", "nickname", "organization", "job_title", "department",
-}
-
-// appleContactsListFields are the multi-valued properties; each entry is {label, value}.
-var appleContactsListFields = []string{"emails", "phones", "urls"}
-
 var appleContactsPhoneDigits = regexp.MustCompile(`\d`)
 
 func isAppleContactsMutation(mutation Mutation) bool {

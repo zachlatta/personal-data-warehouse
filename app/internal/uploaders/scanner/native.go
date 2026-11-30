@@ -218,10 +218,10 @@ func readPages(r *bufio.Reader, extend func()) ([][]byte, error) {
 		if len(header) >= 2 {
 			page = int(binary.LittleEndian.Uint16(header))
 		}
-		switch {
-		case kind == recordPageEnd:
+		switch kind {
+		case recordPageEnd:
 			continue
-		case kind == recordJPEG:
+		case recordJPEG:
 			if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
 				return nil, err
 			}

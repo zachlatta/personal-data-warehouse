@@ -226,7 +226,10 @@ func (r *Runner) materialize(location fileLocation) (path string, cleanup func()
 
 func nonEmptyFile(path string) bool {
 	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+	if err != nil || info == nil {
+		return false
+	}
+	return info.Mode().IsRegular() && info.Size() > 0
 }
 
 var extensionPattern = regexp.MustCompile(`^\.[A-Za-z0-9]{1,16}$`)

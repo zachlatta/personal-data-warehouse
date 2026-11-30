@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -170,27 +171,10 @@ func (e *driveError) Error() string {
 }
 
 func driveStatus(err error) int {
-	var de *driveError
-	if asDriveError(err, &de) {
+	if de, ok := errors.AsType[*driveError](err); ok {
 		return de.Status
 	}
 	return 0
-}
-
-func asDriveError(err error, target **driveError) bool {
-	for err != nil {
-		if de, ok := err.(*driveError); ok {
-			*target = de
-			return true
-		}
-		type unwrapper interface{ Unwrap() error }
-		u, ok := err.(unwrapper)
-		if !ok {
-			return false
-		}
-		err = u.Unwrap()
-	}
-	return false
 }
 
 func isTransientStatus(status int) bool {

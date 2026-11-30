@@ -501,7 +501,7 @@ func TestSyncFailsLoudlyWhenAnICloudOriginalCannotBeDownloaded(t *testing.T) {
 const unexportable = "UUID-MISSING|original"
 
 // scheduledRun is one scheduled run against the shared state file.
-func scheduledRun(t *testing.T, dir, library string, at time.Time, exporter Exporter, limit int) (Summary, error, *fakeClient) {
+func scheduledRun(t *testing.T, dir, library string, at time.Time, exporter Exporter, limit int) (Summary, *fakeClient, error) {
 	t.Helper()
 	client := &fakeClient{}
 	state := openTestState(t, dir, library)
@@ -509,7 +509,7 @@ func scheduledRun(t *testing.T, dir, library string, at time.Time, exporter Expo
 	runner := newRunner(library, client, state, exporter, at)
 	runner.Limit = limit
 	summary, err := runner.Sync()
-	return summary, err, client
+	return summary, client, err
 }
 
 func TestAFilePhotoKitCanNeverExportStopsFailingEveryLaterRun(t *testing.T) {
@@ -520,7 +520,7 @@ func TestAFilePhotoKitCanNeverExportStopsFailingEveryLaterRun(t *testing.T) {
 	for attempt := 0; attempt < MaxFatalAttempts; attempt++ {
 		// Space runs past the longest backoff so each one really re-attempts.
 		at := fixtureNow.Add(time.Duration(attempt) * (MaxRetryBackoff + time.Hour))
-		summary, err, _ := scheduledRun(t, dir, library, at, &fakeExporter{failIDs: ids(unexportable)}, 0)
+		summary, _, err := scheduledRun(t, dir, library, at, &fakeExporter{failIDs: ids(unexportable)}, 0)
 		summaries = append(summaries, summary)
 		errs = append(errs, err)
 	}
@@ -545,12 +545,12 @@ func TestAFailingFileBacksOffInsteadOfConsumingTheNextRunsLimit(t *testing.T) {
 	// The newest candidate is the one PhotoKit rejects, so an unbacked-off
 	// retry would eat the whole limit of every run behind it.
 	failing := ids("UUID-LIVE|original")
-	_, err, first := scheduledRun(t, dir, library, fixtureNow, &fakeExporter{failIDs: failing}, 1)
+	_, first, err := scheduledRun(t, dir, library, fixtureNow, &fakeExporter{failIDs: failing}, 1)
 	var exportErr *ExportError
 	if !errors.As(err, &exportErr) || len(first.files) != 0 {
 		t.Fatalf("first run err = %v files = %v", err, first.files)
 	}
-	summary, err, client := scheduledRun(t, dir, library, fixtureNow.Add(5*time.Minute), &fakeExporter{failIDs: failing}, 1)
+	summary, client, err := scheduledRun(t, dir, library, fixtureNow.Add(5*time.Minute), &fakeExporter{failIDs: failing}, 1)
 	if err != nil || summary.FilesDeferred != 1 || summary.FilesUploaded != 1 || client.files[0]["extension"] != ".mov" {
 		t.Fatalf("second run = %+v err = %v files = %v", summary, err, client.files)
 	}
@@ -560,12 +560,12 @@ func TestADeferredFileIsRetriedOnceItsBackoffExpires(t *testing.T) {
 	dir := t.TempDir()
 	library := copyFixtureLibrary(t, dir)
 	scheduledRun(t, dir, library, fixtureNow, &fakeExporter{failIDs: ids(unexportable)}, 0)
-	summary, _, client := scheduledRun(t, dir, library, fixtureNow.Add(RetryDelay(1)+time.Minute), &fakeExporter{}, 0)
+	summary, client, _ := scheduledRun(t, dir, library, fixtureNow.Add(RetryDelay(1)+time.Minute), &fakeExporter{}, 0)
 	if summary.FilesDeferred != 0 || len(client.files) != 1 || client.files[0]["extension"] != ".heic" {
 		t.Fatalf("summary = %+v files = %v", summary, client.files)
 	}
 	// Inside the backoff it is deferred instead.
-	summary, _, client = scheduledRun(t, dir, library, fixtureNow.Add(time.Minute), &fakeExporter{}, 0)
+	summary, client, _ = scheduledRun(t, dir, library, fixtureNow.Add(time.Minute), &fakeExporter{}, 0)
 	if summary.FilesDeferred != 0 || len(client.files) != 0 {
 		t.Fatalf("after success nothing should be pending: %+v", summary)
 	}
@@ -580,7 +580,7 @@ func TestFailuresKeepFailingTheRunWhileNothingAtAllSucceeds(t *testing.T) {
 	// reporting a green "everything is just failing" steady state.
 	for attempt := 0; attempt < MaxFatalAttempts+3; attempt++ {
 		at := fixtureNow.Add(time.Duration(attempt) * (MaxRetryBackoff + time.Hour))
-		_, err, _ := scheduledRun(t, dir, library, at, &fakeExporter{failIDs: everything}, 0)
+		_, _, err := scheduledRun(t, dir, library, at, &fakeExporter{failIDs: everything}, 0)
 		var exportErr *ExportError
 		if !errors.As(err, &exportErr) {
 			t.Fatalf("attempt %d went quiet: %v", attempt, err)
@@ -593,7 +593,7 @@ func TestEditingTheAssetClearsTheFailureBackoff(t *testing.T) {
 	library := copyFixtureLibrary(t, dir)
 	scheduledRun(t, dir, library, fixtureNow, &fakeExporter{failIDs: ids(unexportable)}, 0)
 	execFixtureSQL(t, library, "UPDATE ZASSET SET ZFAVORITE = 1 WHERE ZUUID = 'UUID-MISSING'")
-	summary, err, client := scheduledRun(t, dir, library, fixtureNow.Add(5*time.Minute), &fakeExporter{}, 0)
+	summary, client, err := scheduledRun(t, dir, library, fixtureNow.Add(5*time.Minute), &fakeExporter{}, 0)
 	if err != nil || summary.FilesDeferred != 0 || len(client.files) != 1 {
 		t.Fatalf("summary = %+v err = %v", summary, err)
 	}

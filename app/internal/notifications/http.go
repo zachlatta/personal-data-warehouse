@@ -101,7 +101,9 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	}
 	return true
 }
-func unavailable(w http.ResponseWriter) { http.Error(w, "notification storage unavailable", 503) }
+func unavailable(w http.ResponseWriter) {
+	http.Error(w, "notification storage unavailable", http.StatusServiceUnavailable)
+}
 func (s *Service) status(w http.ResponseWriter, r *http.Request) {
 	page, ok := ledgerPageParams(r)
 	if !ok {
@@ -244,7 +246,7 @@ func validSubscription(sub subscription) bool {
 }
 func (s *Service) registerWeb(w http.ResponseWriter, r *http.Request) {
 	if s.PublicKey == "" {
-		http.Error(w, "web push is not configured", 503)
+		http.Error(w, "web push is not configured", http.StatusServiceUnavailable)
 		return
 	}
 	var input struct {
@@ -291,7 +293,7 @@ func (s *Service) opened(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.validProof(input.ID, input.Proof) {
-		http.Error(w, "invalid open proof", 403)
+		http.Error(w, "invalid open proof", http.StatusForbidden)
 		return
 	}
 	res, err := s.DB.ExecContext(r.Context(), s.q(`UPDATE @notification_deliveries SET opened_at=CASE WHEN opened_at='epoch'::timestamptz THEN now() ELSE opened_at END,updated_at=now() WHERE id=$1`), input.ID)

@@ -75,8 +75,6 @@ func TestPostgresStoreIntegration(t *testing.T) {
 		t.Fatal("concurrent updates were lost")
 	}
 
-	versionBefore := rows[0].Version
-
 	// The status, when it changed and the redacted cause are readable beside
 	// the sealed payload, for marts_ops.mcp_connection_health.
 	if err := store.Update(ctx, "skills", func(c *record) error {
@@ -105,7 +103,7 @@ func TestPostgresStoreIntegration(t *testing.T) {
 	if rows, err = store.List(ctx); err != nil {
 		t.Fatal(err)
 	}
-	versionBefore = rows[0].Version
+	versionBefore := rows[0].Version
 
 	// A master secret rotation: the new secret current, the old one previous.
 	rotated, err := NewPostgresStore(url, "rotated-encryption-key", "test-encryption-key")

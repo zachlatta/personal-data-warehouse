@@ -143,7 +143,7 @@ func BuildWritebackHelper(root string, compile func(source, output string) error
 	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
 		return "", err
 	}
-	defer syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+	defer func() { _ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN) }() // closing the file releases it too
 	binary := HelperBinaryPath(root)
 	if HelperIsCurrent(root) {
 		return binary, nil

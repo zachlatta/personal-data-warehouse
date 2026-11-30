@@ -45,7 +45,7 @@ func newStubServer(t *testing.T, handler func(http.ResponseWriter, *http.Request
 		s.lastBody, _ = io.ReadAll(r.Body)
 		handler(w, r)
 	}))
-	t.Cleanup(s.Server.Close)
+	t.Cleanup(s.Close)
 	return s
 }
 

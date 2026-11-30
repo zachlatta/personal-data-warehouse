@@ -60,6 +60,8 @@ func (p Principal) Allows(path string) bool {
 		return true
 	case ScopeAgent:
 		return path == agentToolsPath || strings.HasPrefix(path, agentToolsPath+"/")
+	case ScopeOAuthQuery:
+		return false
 	}
 	return false
 }
@@ -72,6 +74,8 @@ func (p Principal) CanReview() bool {
 	switch p.Scope {
 	case ScopeRoot, ScopeReviewer:
 		return true
+	case ScopeFull, ScopeAgent, ScopeOAuthQuery:
+		return false
 	}
 	return false
 }

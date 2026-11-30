@@ -30,10 +30,6 @@ const (
 	maxScheduleAhead = 60 * 24 * time.Hour
 )
 
-// scheduleKeys are lifted off every mutation entry before its type parses
-// it, so no type has to know them.
-var scheduleKeys = []string{"not_before", "not_after", "precondition"}
-
 // MutationSchedule is one mutation's timing and precondition. Zero times mean
 // none.
 type MutationSchedule struct {

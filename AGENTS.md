@@ -43,6 +43,9 @@ Development practices:
   required). A catalog edit generates into `app/`, so it looks purely Python and is not: on
   2026-08-28 a new mart's catalog comment pushed `TestOverviewGuidanceStaysWithinBudget` past
   its byte cap and reached `main` red behind a fully green `uv run pytest`.
+* **Go lint wall: `scripts/go_lint.sh [pkgs]`** — golangci-lint (`app/.golangci.yml`) plus
+  nilaway, pinned; CI's `Go lint` job, not `uv run pytest`. Run it before committing Go. Inner
+  loop from `app/`: `go test -vet=off ./internal/<pkg>/...`, then `uv run pytest`.
 
 ## The contracts
 
