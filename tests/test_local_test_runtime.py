@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 import os
+import re
 import subprocess
 from urllib.parse import urlsplit, urlunsplit
 import uuid
@@ -431,6 +432,8 @@ def test_unexpected_interrupt_during_startup_removes_the_exact_owned_container()
         which=lambda executable: f"/usr/local/bin/{executable}",
         name_factory=lambda: "pdw-tests-owned-123",
         persistent=False,
+        # Never a real host slot: this test must not queue behind real suites.
+        suite_slots=FakeSlots(),
     )
 
     with pytest.raises(KeyboardInterrupt):
@@ -1043,6 +1046,10 @@ def test_persistent_postgres_reuses_healthy_matching_container_and_recreates_on_
             return subprocess.CompletedProcess(cmd, 0, stdout="cid\n", stderr="")
         if cmd[:2] == ["docker", "port"]:
             return subprocess.CompletedProcess(cmd, 0, stdout="127.0.0.1:15433\n", stderr="")
+        if cmd[:2] == ["docker", "exec"] or cmd[:2] == ["docker", "logs"]:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="not ready")
+        if cmd[:3] == ["docker", "rm", "-f"] and cmd[-1] != "pdw-dbfix-unit":
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
         if cmd[:3] == ["docker", "rm", "-f"]:
             state["running"] = False
             state["label"] = ""
@@ -1065,8 +1072,12 @@ def test_persistent_postgres_reuses_healthy_matching_container_and_recreates_on_
     assert rt1.reused_persistent is False
     run_cmd = next(c for c in calls if c[:2] == ["docker", "run"])
     assert "--tmpfs" in run_cmd
-    assert "/var/lib/postgresql:rw,size=1g" in run_cmd
+    assert "/var/lib/postgresql:rw,size=3g" in run_cmd
+    # tmpfs pages are charged to the cgroup: the cap covers them plus Postgres.
+    assert run_cmd[run_cmd.index("--memory") + 1] == "4096m"
     assert "autovacuum=off" in run_cmd
+    # The run is named, and the name is handed to workers.
+    assert re.fullmatch(r"[0-9a-f]{8}", env1["PDW_TEST_RUN_ID"])
     rt1.close()
     # Persistent container is NOT removed on close, but slot IS released.
     assert not any(c[:3] == ["docker", "rm", "-f"] for c in calls)
@@ -1109,6 +1120,37 @@ def test_persistent_postgres_reuses_healthy_matching_container_and_recreates_on_
     assert any(c[:3] == ["docker", "rm", "-f"] for c in calls)
     assert any(c[:2] == ["docker", "run"] for c in calls)
     rt3.close()
+
+    # A drifted container another live run still uses is never replaced:
+    # this run gets an ephemeral container of its own instead.
+    from tests.local_test_runtime import hold_run_lock
+
+    calls.clear()
+    state["image_id"] = "sha256:ccc"
+    live = hold_run_lock(tmp_path, "0badc0de")
+    try:
+        rt4 = PostgresTestRuntime(
+            env={"PDW_TEST_PG_CONTAINER": "pdw-dbfix-unit"},
+            runner=fake_runner,
+            which=lambda x: f"/usr/bin/{x}",
+            sleep=lambda _: None,
+            suite_slots=FakeSlots(),
+            connect=lambda *_a, **_kw: FakePersistentConn(),
+            persistent=True,
+            lock_dir=tmp_path,
+            name_factory=lambda: "pdw-tests-ephemeral-1",
+            readiness_timeout_seconds=0,
+        )
+        try:
+            rt4.start()
+        except LocalTestStartupError:
+            pass  # the fake ephemeral container never answers pg_isready
+        assert not any(c[:3] == ["docker", "rm", "-f"] and c[-1] == "pdw-dbfix-unit" for c in calls)
+        ephemeral = [c for c in calls if c[:2] == ["docker", "run"]]
+        assert ephemeral and "pdw-tests-ephemeral-1" in ephemeral[0]
+        rt4.close()
+    finally:
+        os.close(live)
 
 
 def test_warm_slot_resets_dirty_tables_triggers_sequences_and_reclones_on_ddl() -> None:
@@ -1197,5 +1239,349 @@ def test_warm_slot_resets_dirty_tables_triggers_sequences_and_reclones_on_ddl() 
         finally:
             conn.close()
         databases.release_slot(url4)
+    finally:
+        databases.close()
+
+
+def _unique_worker() -> str:
+    # A pseudo-worker per test: parametrized cases run concurrently under
+    # xdist and must not share database names.
+    return f"gw{900000 + uuid.uuid4().int % 99999}"
+
+
+def _warm_slot_fixture_template(databases):
+    def provision(warehouse) -> None:
+        ns = warehouse.schema_namespace
+        warehouse._raw_command(f'CREATE SCHEMA "{ns}_app"')
+        warehouse._raw_command(f'CREATE TYPE "{ns}_app".tier AS ENUM (\'a\', \'b\')')
+        warehouse._raw_command(f'CREATE SEQUENCE "{ns}_app".seeded_seq')
+        warehouse._raw_command(
+            f'CREATE TABLE "{ns}_app".seeded (id bigint PRIMARY KEY DEFAULT nextval(\'"{ns}_app".seeded_seq\'), '
+            f"val text NOT NULL DEFAULT 'x')"
+        )
+        warehouse._raw_command(f'INSERT INTO "{ns}_app".seeded (val) VALUES (\'one\'), (\'two\')')
+        warehouse._raw_command(f'CREATE TABLE "{ns}_app".items (id bigserial PRIMARY KEY, body text)')
+        warehouse._raw_command(
+            f'CREATE FUNCTION "{ns}_app".answer() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$'
+        )
+        warehouse._raw_command(f'CREATE VIEW "{ns}_app".item_bodies AS SELECT body FROM "{ns}_app".items')
+
+    return databases.template_for(provisions_template(provision))
+
+
+def _run_sql(url: str, *statements: str):
+    import psycopg2
+
+    conn = psycopg2.connect(url)
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cur:
+            result = None
+            for statement in statements:
+                cur.execute(statement)
+                result = cur.fetchall() if cur.description else None
+            return result
+    finally:
+        conn.close()
+
+
+# Each mutation is one the prototype's five-part fingerprint (names, relkind,
+# column count, check count, trigger names) did not see, so a reused slot
+# would have handed the next test a different schema than its template.
+_UNDETECTED_BY_A_NAME_FINGERPRINT = {
+    "replace_function_body": 'CREATE OR REPLACE FUNCTION "{ns}_app".answer() RETURNS int LANGUAGE sql AS $$ SELECT 2 $$',
+    "replace_view": 'CREATE OR REPLACE VIEW "{ns}_app".item_bodies AS SELECT upper(body) AS body FROM "{ns}_app".items',
+    "comment": 'COMMENT ON TABLE "{ns}_app".items IS \'changed\'',
+    "column_default": 'ALTER TABLE "{ns}_app".seeded ALTER COLUMN val SET DEFAULT \'y\'',
+    "column_not_null": 'ALTER TABLE "{ns}_app".items ALTER COLUMN body SET NOT NULL',
+    "column_rename": 'ALTER TABLE "{ns}_app".items RENAME COLUMN body TO text_body',
+    "enum_value": 'ALTER TYPE "{ns}_app".tier ADD VALUE \'c\'',
+    "analyze": 'INSERT INTO "{ns}_app".items (body) SELECT g::text FROM generate_series(1, 50) g; ANALYZE "{ns}_app".items',
+    "grant": 'GRANT SELECT ON "{ns}_app".items TO PUBLIC',
+    "drop_view": 'DROP VIEW "{ns}_app".item_bodies',
+    "index": 'CREATE INDEX ON "{ns}_app".items (body)',
+    "database_setting": "ALTER DATABASE {db} SET work_mem = '3MB'",
+}
+
+
+@pytest.mark.parametrize("mutation", sorted(_UNDETECTED_BY_A_NAME_FINGERPRINT))
+def test_a_warm_slot_is_recloned_after_any_catalog_change(mutation: str) -> None:
+    databases = DisposableDatabases.create(_owned_postgres_url(), worker=_unique_worker())
+    try:
+        template = _warm_slot_fixture_template(databases)
+        ns = databases.namespace
+        first = databases.acquire_slot(template)
+        db = first.rsplit("/", 1)[1]
+        _run_sql(first, _UNDETECTED_BY_A_NAME_FINGERPRINT[mutation].format(ns=ns, db=f'"{db}"'))
+        databases.release_slot(first)
+
+        second = databases.acquire_slot(template)
+        assert second != first, f"{mutation} left the slot in place"
+        assert _run_sql(second, f'SELECT "{ns}_app".answer()') == [(1,)]
+        assert _run_sql(second, f"SELECT count(*) FROM pg_description d JOIN pg_class c ON c.oid = d.objoid "
+                                f"WHERE c.relname = 'items'") == [(0,)]
+        databases.release_slot(second)
+    finally:
+        databases.close()
+
+
+def test_a_warm_slot_restores_seeded_sequences_and_keeps_plain_dml_warm() -> None:
+    databases = DisposableDatabases.create(_owned_postgres_url(), worker=_unique_worker())
+    try:
+        template = _warm_slot_fixture_template(databases)
+        ns = databases.namespace
+        first = databases.acquire_slot(template)
+        _run_sql(
+            first,
+            f'INSERT INTO "{ns}_app".items (body) VALUES (\'a\'), (\'b\')',
+            # A sequence the template advanced, advanced further by the test.
+            f'SELECT nextval(\'"{ns}_app".seeded_seq\')',
+            # A temporary table lives and dies with its backend.
+            "CREATE TEMP TABLE scratch (x int)",
+            "INSERT INTO scratch VALUES (1)",
+        )
+        databases.release_slot(first)
+
+        second = databases.acquire_slot(template)
+        assert second == first, "plain DML and a temp table must not cost a re-clone"
+        assert _run_sql(second, f'SELECT count(*) FROM "{ns}_app".items') == [(0,)]
+        assert _run_sql(second, f'INSERT INTO "{ns}_app".items (body) VALUES (\'c\') RETURNING id') == [(1,)]
+        # The seeded table's sequence is back where the template left it (2),
+        # not restarted at 1 — a restart would collide with seeded id 1.
+        assert _run_sql(second, f'INSERT INTO "{ns}_app".seeded (val) VALUES (\'three\') RETURNING id') == [(3,)]
+        databases.release_slot(second)
+
+        third = databases.acquire_slot(template)
+        assert third != second, "the insert into a seeded table re-clones"
+        assert _run_sql(third, f'SELECT id, val FROM "{ns}_app".seeded ORDER BY id') == [(1, "one"), (2, "two")]
+        databases.release_slot(third)
+    finally:
+        databases.close()
+
+
+def test_the_collector_drops_old_templates_staging_and_dead_runs_and_keeps_the_rest() -> None:
+    from tests.local_test_runtime import TEMPLATE_MIN_IDLE_SECONDS, plan_collection
+
+    hour = 3600
+    mb = 1024 * 1024
+    databases = [
+        ("pdw_tmpl_ctor_old", 20 * mb, 7 * hour),  # past the TTL
+        ("pdw_tmpl_ctor_cur", 20 * mb, 30),
+        ("pdw_tmpl_p_unseen", 20 * mb, None),  # ledger has no row yet: just built
+        ("pdw_tb_0123456789ab", 5 * mb, None),  # a crashed builder's staging copy
+        ("pdw_rdeadbeef_gw0", 8 * mb, None),  # a run that crashed
+        ("pdw_rdeadbeef_gw0_s1", 8 * mb, None),
+        ("pdw_rfeedface_gw3", 8 * mb, None),  # a live run
+        ("pdw", 8 * mb, None),
+        ("pdw_gw1", 8 * mb, None),  # an ephemeral-mode name: never ours to drop
+    ]
+    doomed = plan_collection(
+        databases, ttl=6 * hour, budget=10**12, run_alive=lambda run_id: run_id == "feedface"
+    )
+    assert sorted(doomed) == sorted(
+        ["pdw_tmpl_ctor_old", "pdw_tb_0123456789ab", "pdw_rdeadbeef_gw0", "pdw_rdeadbeef_gw0_s1"]
+    )
+    # keep= protects what this run is about to use, staging included.
+    assert "pdw_tb_0123456789ab" not in plan_collection(
+        databases, ttl=6 * hour, budget=10**12, keep=frozenset({"pdw_tb_0123456789ab"}), run_alive=lambda _: True
+    )
+
+
+def test_over_budget_the_collector_evicts_least_recently_used_idle_templates_only() -> None:
+    from tests.local_test_runtime import TEMPLATE_MIN_IDLE_SECONDS, plan_collection
+
+    mb = 1024 * 1024
+    idle = TEMPLATE_MIN_IDLE_SECONDS
+    databases = [
+        ("pdw_tmpl_a", 100 * mb, idle + 50),  # oldest
+        ("pdw_tmpl_b", 100 * mb, idle + 10),
+        ("pdw_tmpl_c", 100 * mb, idle - 1),  # used too recently to evict
+        ("pdw_tmpl_d", 100 * mb, 0),
+    ]
+    # 400 MB against a 250 MB budget: evict the oldest until under it.
+    assert plan_collection(databases, ttl=10**9, budget=250 * mb, run_alive=lambda _: True) == [
+        "pdw_tmpl_a",
+        "pdw_tmpl_b",
+    ]
+    # Even if still over budget, recently used templates stay.
+    assert plan_collection(databases, ttl=10**9, budget=0, run_alive=lambda _: True) == [
+        "pdw_tmpl_a",
+        "pdw_tmpl_b",
+    ]
+
+
+def test_a_run_is_alive_exactly_while_its_lock_is_held(tmp_path) -> None:
+    from tests.local_test_runtime import any_run_alive, hold_run_lock, run_is_alive, run_lock_path
+
+    assert run_is_alive(tmp_path, "abcd1234") is False
+    assert any_run_alive(tmp_path) is False
+    fd = hold_run_lock(tmp_path, "abcd1234")
+    try:
+        assert run_is_alive(tmp_path, "abcd1234") is True
+        assert any_run_alive(tmp_path) is True
+    finally:
+        os.close(fd)
+    assert run_is_alive(tmp_path, "abcd1234") is False
+    # Checking a dead run removes its lock file.
+    assert not run_lock_path(tmp_path, "abcd1234").exists()
+
+
+def test_the_collector_drops_a_dead_runs_databases_in_the_real_cluster() -> None:
+    from pathlib import Path
+
+    import psycopg2
+
+    from tests.local_test_runtime import DEFAULT_PERSISTENT_LOCK_DIR, collect_stale_templates, hold_run_lock
+
+    # The real lock directory: with any other, this run (and every other live
+    # run sharing the cluster) would look dead and lose its databases.
+    lock_dir = Path(os.environ.get("PDW_TEST_PG_LOCK_DIR", DEFAULT_PERSISTENT_LOCK_DIR))
+    url = _owned_postgres_url()
+    admin_url = url.rsplit("/", 1)[0] + "/postgres"
+    dead, live = uuid.uuid4().hex[:8], uuid.uuid4().hex[:8]
+    names = [f"pdw_r{dead}_gw0", f"pdw_r{live}_gw0"]
+    conn = psycopg2.connect(admin_url)
+    conn.autocommit = True
+    fd = hold_run_lock(lock_dir, live)
+    try:
+        with conn.cursor() as cursor:
+            for name in names:
+                cursor.execute(f'CREATE DATABASE "{name}" TEMPLATE template0')
+            # Other workers' template builds hold the lock shared; a startup
+            # round would skip, this one waits its turn.
+            dropped = collect_stale_templates(cursor, lock_dir=lock_dir, env={}, wait=True)
+            cursor.execute("SELECT datname FROM pg_database WHERE datname = ANY(%s)", (names,))
+            remaining = {row[0] for row in cursor.fetchall()}
+        assert f"pdw_r{dead}_gw0" in dropped
+        assert remaining == {f"pdw_r{live}_gw0"}
+    finally:
+        os.close(fd)
+        with conn.cursor() as cursor:
+            for name in names:
+                cursor.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        conn.close()
+
+
+def test_the_persistent_cgroup_cap_covers_the_tmpfs_plus_postgres_itself() -> None:
+    from tests.local_test_runtime import _persistent_memory_limit
+
+    assert _persistent_memory_limit({}, "3g") == "4096m"
+    assert _persistent_memory_limit({}, "1536m") == "2560m"
+    assert _persistent_memory_limit({}, None) == "1024m"
+    assert _persistent_memory_limit({"PDW_TEST_PG_MEMORY": "6g"}, "3g") == "6g"
+
+
+def test_the_template_hash_covers_every_file_under_src(tmp_path, monkeypatch) -> None:
+    import tests.local_test_runtime as runtime
+
+    (tmp_path / "src" / "pkg").mkdir(parents=True)
+    (tmp_path / "tests").mkdir()
+    for relpath in runtime._TEMPLATE_INFRA_RELPATHS:
+        (tmp_path / relpath).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / relpath).write_text("x")
+    module = tmp_path / "src" / "pkg" / "timeline_like.py"
+    module.write_text("SQL = 'CREATE VIEW v AS SELECT 1'\n")
+    data = tmp_path / "src" / "pkg" / "catalog.json"
+    data.write_text("{}")
+    monkeypatch.setattr(runtime, "_REPO_ROOT", tmp_path)
+
+    def digest() -> str:
+        runtime.warehouse_schema_hash.cache_clear()
+        return runtime.warehouse_schema_hash()
+
+    try:
+        first = digest()
+        module.write_text("SQL = 'CREATE VIEW v AS SELECT 2'\n")
+        second = digest()
+        data.write_text('{"a": 1}')
+        third = digest()
+        (tmp_path / "src" / "pkg" / "new_module.py").write_text("")
+        fourth = digest()
+        monkeypatch.setenv("PDW_QUERY_POSTGRES_ROLE", "other_role")
+        fifth = digest()
+        assert len({first, second, third, fourth, fifth}) == 5
+        # bytecode caches are not inputs
+        (tmp_path / "src" / "pkg" / "__pycache__").mkdir()
+        (tmp_path / "src" / "pkg" / "__pycache__" / "x.cpython-312.pyc").write_bytes(b"\0")
+        assert digest() == fifth
+    finally:
+        monkeypatch.undo()
+        runtime.warehouse_schema_hash.cache_clear()
+
+
+def test_a_provisioner_template_key_covers_the_test_helpers_it_calls() -> None:
+    from pathlib import Path
+
+    import tests.local_test_runtime as runtime
+    from tests.test_timeline import _ensure_all_source_tables
+
+    files = runtime._provisioner_source_files(getattr(_ensure_all_source_tables, "__wrapped__"))
+    assert Path(runtime.__file__).resolve().parent / "test_timeline.py" in files
+    # A helper's own module is part of its key: editing it builds a new template.
+    key, shared = runtime._provisioner_template_key(_ensure_all_source_tables)
+    assert shared is True and len(key) == 12
+
+
+def test_a_reset_slot_is_physically_fresh_no_dead_tuples_no_wal_no_counters() -> None:
+    # A DELETE-based reset left dead tuples: the next test's scan pruned them
+    # and wrote WAL, failing a Go test that asserts an idle refresh writes none.
+    databases = DisposableDatabases.create(_owned_postgres_url(), worker=_unique_worker())
+    try:
+        template = _warm_slot_fixture_template(databases)
+        ns = databases.namespace
+        first = databases.acquire_slot(template)
+        _run_sql(first, f'INSERT INTO "{ns}_app".items (body) SELECT g::text FROM generate_series(1, 500) g')
+        databases.release_slot(first)
+
+        second = databases.acquire_slot(template)
+        assert second == first
+        assert _run_sql(second, f"SELECT pg_relation_size(to_regclass('{ns}_app.items'))") == [(0,)]
+        plan = _run_sql(second, f'EXPLAIN (ANALYZE, WAL, FORMAT JSON) DELETE FROM "{ns}_app".items')[0][0]
+        assert plan[0]["Plan"].get("WAL Records", 0) == 0, plan
+        assert _run_sql(
+            second,
+            f"SELECT n_tup_ins + n_tup_del FROM pg_stat_user_tables WHERE schemaname = '{ns}_app' AND relname = 'items'",
+        ) == [(0,)]
+        databases.release_slot(second)
+    finally:
+        databases.close()
+
+
+def test_a_reset_truncates_tables_that_reference_a_dirty_one_and_reclones_if_one_is_seeded() -> None:
+    def provision(warehouse) -> None:
+        ns = warehouse.schema_namespace
+        warehouse._raw_command(f'CREATE SCHEMA "{ns}_fk"')
+        warehouse._raw_command(f'CREATE TABLE "{ns}_fk".parent (id int PRIMARY KEY)')
+        warehouse._raw_command(f'CREATE TABLE "{ns}_fk".child (id int REFERENCES "{ns}_fk".parent (id))')
+        warehouse._raw_command(f'CREATE TABLE "{ns}_fk".seeded_parent (id int PRIMARY KEY)')
+        warehouse._raw_command(
+            f'CREATE TABLE "{ns}_fk".seeded_child (id int REFERENCES "{ns}_fk".seeded_parent (id))')
+        warehouse._raw_command(f'INSERT INTO "{ns}_fk".seeded_parent VALUES (1)')
+        warehouse._raw_command(f'INSERT INTO "{ns}_fk".seeded_child VALUES (1)')
+
+    databases = DisposableDatabases.create(_owned_postgres_url(), worker=_unique_worker())
+    try:
+        template = databases.template_for(provisions_template(provision))
+        ns = databases.namespace
+        first = databases.acquire_slot(template)
+        _run_sql(first, f'INSERT INTO "{ns}_fk".parent VALUES (1)', f'INSERT INTO "{ns}_fk".child VALUES (1)')
+        databases.release_slot(first)
+        second = databases.acquire_slot(template)
+        assert second == first
+        assert _run_sql(second, f'SELECT (SELECT count(*) FROM "{ns}_fk".parent), (SELECT count(*) FROM "{ns}_fk".child)') == [(0, 0)]
+        # Only the parent dirty: its referencing child (empty) joins the truncate.
+        _run_sql(second, f'INSERT INTO "{ns}_fk".parent VALUES (2)')
+        databases.release_slot(second)
+        third = databases.acquire_slot(template)
+        assert third == first
+        assert _run_sql(third, f'SELECT count(*) FROM "{ns}_fk".parent') == [(0,)]
+        # A dirty table a seeded table references: truncating would empty the
+        # seeded rows, so the slot is cloned again instead.
+        _run_sql(third, f'INSERT INTO "{ns}_fk".seeded_parent VALUES (2)')
+        databases.release_slot(third)
+        fourth = databases.acquire_slot(template)
+        assert fourth != third
+        assert _run_sql(fourth, f'SELECT id FROM "{ns}_fk".seeded_child') == [(1,)]
+        databases.release_slot(fourth)
     finally:
         databases.close()
