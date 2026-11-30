@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import time
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import psycopg2
@@ -7541,6 +7542,36 @@ def test_query_role_setup_is_skipped_once_privileges_are_correct(warehouse: Post
     # concurrently updated"). A freshly constructed warehouse must report no
     # drift, i.e. the next construction does zero catalog writes.
     assert warehouse._query_role_setup_needed() is False
+
+
+def test_a_cluster_without_the_query_role_creates_it_and_joins_it(monkeypatch) -> None:
+    # Roles are cluster-wide, and the test cluster outlives a run, so the
+    # default pdw_query exists after the first one. Name a role no cluster
+    # has seen, so the create-and-grant branch runs on every run.
+    role = "pdw_query_t" + uuid.uuid4().hex[:12]
+    monkeypatch.setenv("PDW_QUERY_POSTGRES_ROLE", role)
+    url = _postgres_url()
+    wh = PostgresWarehouse(url, schema=make_test_schema("fresh_query_role"))
+    try:
+        assert wh.query_role == role
+        assert wh._query_role_membership_ready() is True
+        (member,) = wh._query(
+            "SELECT pg_has_role(current_user, %s, 'MEMBER') FROM pg_roles WHERE rolname = %s", (role, role)
+        )[0]
+        assert member is True
+        # A second construction finds the role and membership already there.
+        again = PostgresWarehouse(url, schema=wh.schema_namespace)
+        again.close()
+    finally:
+        cleanup_test_warehouse(wh)
+        connection = psycopg2.connect(url)
+        connection.autocommit = True
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(f'DROP OWNED BY "{role}"')
+                cursor.execute(f'DROP ROLE "{role}"')
+        finally:
+            connection.close()
 
 
 def test_query_role_setup_detects_and_repairs_revoked_table_privileges(warehouse: PostgresWarehouse) -> None:
