@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 import fcntl
 import functools
+import hashlib
 import inspect
 import os
 from pathlib import Path
@@ -260,6 +261,10 @@ def callable_requires_postgres(
 # Set by the controller to the URL of the Postgres it launched, so a worker can
 # tell its own disposable cluster from a configured database it must not touch.
 OWNED_POSTGRES_URL_ENV = "PDW_TEST_OWNED_POSTGRES_URL"
+RUN_ID_ENV = "PDW_TEST_RUN_ID"
+PERSISTENT_PG_LABEL = "pdw.test.config_hash"
+DEFAULT_PERSISTENT_TMPFS_SIZE = "1g"
+DEFAULT_PERSISTENT_LOCK_DIR = "/tmp/pdw-test-pg-locks"
 
 
 # Workers per idle CPU for `-n auto`. Capped at MAX_AUTO_WORKERS (overridable
@@ -446,7 +451,10 @@ def use_worker_database(env: MutableMapping[str, str], worker: str | None) -> bo
         return False
     if not re.fullmatch(r"gw\d+", worker):
         raise LocalTestStartupError(f"unexpected xdist worker id {worker!r}")
-    database = f"pdw_{worker}"
+    run_id = env.get(RUN_ID_ENV, "").strip()
+    if run_id and not re.fullmatch(r"[0-9a-f]{4,16}", run_id):
+        raise LocalTestStartupError(f"unexpected test run id {run_id!r}")
+    database = f"pdw_r{run_id}_{worker}" if run_id else f"pdw_{worker}"
     worker_url = urlunsplit(urlsplit(url)._replace(path=f"/{database}"))
     try:
         admin = psycopg2.connect(url)
@@ -744,8 +752,76 @@ class SuiteSlots:
             os.close(fd)
 
 
+def persistent_postgres_enabled(env: Mapping[str, str]) -> bool:
+    """Whether to reuse a persistent per-host tmpfs test Postgres container."""
+    ephemeral = env.get("PDW_TEST_PG_EPHEMERAL", "").strip().lower()
+    if ephemeral in {"1", "true", "yes", "on"}:
+        return False
+    raw = env.get("PDW_TEST_PG_PERSISTENT", "").strip().lower()
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    return not bool(env.get("CI"))
+
+
+def default_persistent_container_name(env: Mapping[str, str]) -> str:
+    override = env.get("PDW_TEST_PG_CONTAINER", "").strip()
+    if override:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", override):
+            raise LocalTestStartupError(f"invalid PDW_TEST_PG_CONTAINER: {override!r}")
+        return override
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    return f"pdw-test-pg-{uid}"
+
+
+def _persistent_tmpfs_size(env: Mapping[str, str]) -> str | None:
+    raw = env.get("PDW_TEST_PG_TMPFS_SIZE", DEFAULT_PERSISTENT_TMPFS_SIZE).strip().lower()
+    if raw in {"", "0", "off", "false", "no", "none"}:
+        return None
+    return raw
+
+
+def _persistent_postgres_args(*, persistent: bool) -> list[str]:
+    args = [
+        "postgres",
+        "-c",
+        "shared_preload_libraries=pg_textsearch",
+        # Disposable database: durability buys nothing, and on
+        # Docker-for-Mac every fsync is a virtual block device round
+        # trip (~1.4 ms measured 2026-09-20). Measured on the same 167
+        # DB-heavy tests: 352s with fsync on, 190s with these off.
+        "-c",
+        "fsync=off",
+        "-c",
+        "synchronous_commit=off",
+        "-c",
+        "full_page_writes=off",
+        # Bound disposable Postgres memory: test tables hold only a few
+        # rows, so smaller buffers cut shared + per-backend RAM cleanly.
+        "-c",
+        "shared_buffers=128MB" if persistent else "shared_buffers=64MB",
+        "-c",
+        "work_mem=2MB",
+        "-c",
+        "maintenance_work_mem=32MB",
+        "-c",
+        "max_wal_size=256MB",
+    ]
+    if persistent:
+        args += [
+            "-c",
+            "autovacuum=off",
+            "-c",
+            "jit=off",
+            "-c",
+            "max_connections=300",
+        ]
+    return args
+
+
 class PostgresTestRuntime:
-    """Own one disposable extension-complete Postgres for a pytest session."""
+    """Own or reuse one disposable extension-complete Postgres for a pytest session."""
 
     def __init__(
         self,
@@ -760,6 +836,9 @@ class PostgresTestRuntime:
         unit_only: bool = False,
         probe_configured_url: Callable[[str], None] = refuse_live_warehouse,
         suite_slots: SuiteSlots | None = None,
+        connect: Callable[..., object] | None = None,
+        persistent: bool | None = None,
+        lock_dir: str | os.PathLike[str] | None = None,
     ) -> None:
         self._env = env
         self._suite_slots = suite_slots if suite_slots is not None else SuiteSlots.from_env(env)
@@ -772,12 +851,30 @@ class PostgresTestRuntime:
         self._monotonic = monotonic
         self._readiness_timeout_seconds = readiness_timeout_seconds
         self._unit_only = unit_only
+        self._connect = connect
+        self._persistent = persistent_postgres_enabled(env) if persistent is None else persistent
+        self._lock_dir = Path(
+            lock_dir
+            if lock_dir is not None
+            else env.get("PDW_TEST_PG_LOCK_DIR", DEFAULT_PERSISTENT_LOCK_DIR)
+        )
         self._owned_container: str | None = None
+        self._destroy_on_close: bool = True
         self._injected_url: str | None = None
+        self._run_id: str | None = None
+        self._reused_persistent: bool = False
 
     @property
     def owned_container(self) -> str | None:
         return self._owned_container
+
+    @property
+    def reused_persistent(self) -> bool:
+        return self._reused_persistent
+
+    @property
+    def run_id(self) -> str | None:
+        return self._run_id
 
     def start(self) -> str | None:
         if self._unit_only:
@@ -797,58 +894,192 @@ class PostgresTestRuntime:
         # One of a few host-wide slots, held until close(): see SuiteSlots.
         self._suite_slots.acquire()
         self._slot_held = True
+        image = self._env.get("PDW_POSTGRES_IMAGE", "").strip() or DEFAULT_POSTGRES_IMAGE
+        if self._persistent:
+            try:
+                return self._start_or_reuse_persistent(image)
+            except LocalTestStartupError:
+                # Fall back to an ephemeral container if persistent setup fails.
+                if not self._slot_held:
+                    self._suite_slots.acquire()
+                    self._slot_held = True
+                self._owned_container = None
+                self._destroy_on_close = True
+                self._reused_persistent = False
         container = self._name_factory()
         self._owned_container = container
-        image = self._env.get("PDW_POSTGRES_IMAGE", "").strip() or DEFAULT_POSTGRES_IMAGE
+        self._destroy_on_close = True
         try:
-            return self._start_owned_container(container, image)
+            return self._start_owned_container(container, image, persistent=False)
         except BaseException:
             self.close()
             raise
 
-    def _start_owned_container(self, container: str, image: str) -> str:
-        launched = self._run(
+    def _image_digest(self, image: str) -> str:
+        inspected = self._run(
+            ["docker", "image", "inspect", "-f", "{{.Id}}", image],
+            timeout=15,
+            failure=f"could not inspect image {image}",
+        )
+        if int(getattr(inspected, "returncode", 1)) == 0:
+            digest = str(getattr(inspected, "stdout", "") or "").strip()
+            if digest:
+                return digest
+        return image
+
+    def _persistent_config_hash(self, image: str, tmpfs_size: str | None) -> str:
+        payload = "\n".join(
             [
-                "docker",
-                "run",
-                "-d",
-                "--name",
+                f"image={image}",
+                f"digest={self._image_digest(image)}",
+                f"tmpfs={tmpfs_size or 'none'}",
+                f"port={self._env.get('PDW_TEST_PG_PORT', '').strip()}",
+                f"args={' '.join(_persistent_postgres_args(persistent=True))}",
+                f"ext={','.join(sorted(POSTGRES_EXTENSIONS))}",
+            ]
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+    def _probe_live_url(self, url: str) -> bool:
+        connect_fn = self._connect if self._connect is not None else psycopg2.connect
+        try:
+            conn = connect_fn(url, connect_timeout=2)
+        except Exception:
+            return False
+        try:
+            conn.autocommit = True
+            with conn.cursor() as cursor:
+                cursor.execute("SELECT 1")
+                if cursor.fetchone() != (1,):
+                    return False
+                cursor.execute(
+                    "SELECT extname FROM pg_extension WHERE extname = ANY(%s)",
+                    (sorted(POSTGRES_EXTENSIONS),),
+                )
+                found = {row[0] for row in cursor.fetchall()}
+                return POSTGRES_EXTENSIONS <= found
+        except Exception:
+            return False
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _start_or_reuse_persistent(self, image: str) -> str:
+        container = default_persistent_container_name(self._env)
+        tmpfs_size = _persistent_tmpfs_size(self._env)
+        config_hash = self._persistent_config_hash(image, tmpfs_size)
+        self._lock_dir.mkdir(mode=0o777, parents=True, exist_ok=True)
+        lock_path = self._lock_dir / f"{container}.lock"
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o666)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            inspected = self._run(
+                [
+                    "docker",
+                    "inspect",
+                    "-f",
+                    f"{{{{.State.Running}}}} {{{{index .Config.Labels \"{PERSISTENT_PG_LABEL}\"}}}}",
+                    container,
+                ],
+                timeout=15,
+                failure=f"could not inspect persistent Postgres container {container}",
+            )
+            if int(getattr(inspected, "returncode", 1)) == 0:
+                parts = str(getattr(inspected, "stdout", "") or "").strip().split()
+                is_running = len(parts) >= 1 and parts[0] == "true"
+                existing_hash = parts[1] if len(parts) >= 2 else ""
+                if is_running and existing_hash == config_hash:
+                    published = self._run(
+                        ["docker", "port", container, "5432/tcp"],
+                        timeout=15,
+                        failure="could not resolve persistent Postgres port",
+                    )
+                    port = (
+                        self._parse_port(str(getattr(published, "stdout", "") or ""))
+                        if int(getattr(published, "returncode", 1)) == 0
+                        else None
+                    )
+                    if port is not None:
+                        base_url = f"postgresql://postgres:postgres@127.0.0.1:{port}/pdw"
+                        probe_url = (
+                            direct_postgres_url(base_url, container, runner=self._runner)
+                            if self._connect is None
+                            else base_url
+                        )
+                        if self._probe_live_url(probe_url):
+                            self._owned_container = container
+                            self._destroy_on_close = False
+                            self._reused_persistent = True
+                            self._run_id = uuid.uuid4().hex[:8]
+                            self._env["POSTGRES_DATABASE_URL"] = base_url
+                            self._env[RUN_ID_ENV] = self._run_id
+                            self._injected_url = base_url
+                            return base_url
+                # Stale, stopped, unhealthy, or config-drifted container: replace it.
+                self._runner(
+                    ["docker", "rm", "-f", "-v", container],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=30,
+                )
+
+            self._owned_container = container
+            self._destroy_on_close = False
+            self._reused_persistent = False
+            url = self._start_owned_container(
                 container,
-                "--memory",
-                "1024m",
-                "--env",
-                "POSTGRES_PASSWORD=postgres",
-                "--env",
-                "POSTGRES_DB=pdw",
-                "--env",
-                "PDW_PGBACKREST_ENABLED=false",
-                "--publish",
-                "127.0.0.1::5432",
                 image,
-                "postgres",
-                "-c",
-                "shared_preload_libraries=pg_textsearch",
-                # Disposable database: durability buys nothing, and on
-                # Docker-for-Mac every fsync is a virtual block device round
-                # trip (~1.4 ms measured 2026-09-20). Measured on the same 167
-                # DB-heavy tests: 352s with fsync on, 190s with these off.
-                "-c",
-                "fsync=off",
-                "-c",
-                "synchronous_commit=off",
-                "-c",
-                "full_page_writes=off",
-                # Bound disposable Postgres memory: test tables hold only a few
-                # rows, so smaller buffers cut shared + per-backend RAM cleanly.
-                "-c",
-                "shared_buffers=64MB",
-                "-c",
-                "work_mem=2MB",
-                "-c",
-                "maintenance_work_mem=32MB",
-                "-c",
-                "max_wal_size=256MB",
-            ],
+                persistent=True,
+                tmpfs_size=tmpfs_size,
+                config_hash=config_hash,
+            )
+            self._run_id = uuid.uuid4().hex[:8]
+            self._env[RUN_ID_ENV] = self._run_id
+            return url
+        finally:
+            os.close(fd)
+
+    def _start_owned_container(
+        self,
+        container: str,
+        image: str,
+        *,
+        persistent: bool = False,
+        tmpfs_size: str | None = None,
+        config_hash: str | None = None,
+    ) -> str:
+        fixed_port = self._env.get("PDW_TEST_PG_PORT", "").strip() if persistent else ""
+        publish_spec = f"127.0.0.1:{fixed_port}:5432" if fixed_port else "127.0.0.1::5432"
+        command = [
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            container,
+            "--memory",
+            "1024m",
+        ]
+        if persistent and tmpfs_size:
+            command += ["--tmpfs", f"/var/lib/postgresql:rw,size={tmpfs_size}"]
+        if config_hash:
+            command += ["--label", f"{PERSISTENT_PG_LABEL}={config_hash}"]
+        command += [
+            "--env",
+            "POSTGRES_PASSWORD=postgres",
+            "--env",
+            "POSTGRES_DB=pdw",
+            "--env",
+            "PDW_PGBACKREST_ENABLED=false",
+            "--publish",
+            publish_spec,
+            image,
+            *_persistent_postgres_args(persistent=persistent),
+        ]
+        launched = self._run(
+            command,
             timeout=300,
             failure=f"could not start the warehouse Postgres image {image}",
         )
@@ -875,18 +1106,89 @@ class PostgresTestRuntime:
                 include_logs=True,
             )
 
-        self._wait_until_ready()
-        self._install_extensions()
-
         url = f"postgresql://postgres:postgres@127.0.0.1:{port}/pdw"
+        if persistent:
+            connect_url = (
+                direct_postgres_url(url, container, runner=self._runner)
+                if self._connect is None
+                else url
+            )
+            self._wait_until_ready_direct(connect_url)
+            self._install_extensions_direct(connect_url)
+        else:
+            self._wait_until_ready()
+            self._install_extensions()
+
         self._env["POSTGRES_DATABASE_URL"] = url
         self._injected_url = url
         return url
 
+    def _wait_until_ready_direct(self, url: str) -> None:
+        connect_fn = self._connect if self._connect is not None else psycopg2.connect
+        deadline = self._monotonic() + self._readiness_timeout_seconds
+        while True:
+            try:
+                conn = connect_fn(url, connect_timeout=2)
+            except Exception:
+                conn = None
+            if conn is not None:
+                try:
+                    with conn.cursor() as cursor:
+                        cursor.execute("SELECT 1")
+                        if cursor.fetchone() == (1,):
+                            return
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+            if self._monotonic() >= deadline:
+                self._raise_startup_error(
+                    "disposable Postgres did not become ready before the timeout",
+                    include_logs=True,
+                )
+            self._sleep(0.1)
+
+    def _install_extensions_direct(self, url: str) -> None:
+        connect_fn = self._connect if self._connect is not None else psycopg2.connect
+        try:
+            conn = connect_fn(url, connect_timeout=10)
+            conn.autocommit = True
+            try:
+                with conn.cursor() as cursor:
+                    for extension in sorted(POSTGRES_EXTENSIONS):
+                        cursor.execute(f"CREATE EXTENSION IF NOT EXISTS {extension}")
+                    cursor.execute("ALTER ROLE CURRENT_USER SET jit = off")
+                    cursor.execute(
+                        "SELECT extname FROM pg_extension WHERE extname = ANY(%s)",
+                        (sorted(POSTGRES_EXTENSIONS),),
+                    )
+                    found = {row[0] for row in cursor.fetchall()}
+            finally:
+                conn.close()
+        except Exception as error:
+            self._raise_startup_error(
+                f"could not install the warehouse search extensions: {error}",
+                include_logs=True,
+                cause=error,
+            )
+        missing = sorted(POSTGRES_EXTENSIONS - found)
+        if missing:
+            self._raise_startup_error(
+                f"warehouse Postgres is missing search extensions: {', '.join(missing)}; verify PDW_POSTGRES_IMAGE",
+                include_logs=True,
+            )
+
     def close(self) -> None:
         container = self._owned_container
+        destroy = self._destroy_on_close
+        run_id = self._run_id
+        injected_url = self._injected_url
         self._owned_container = None
-        if container is not None:
+        self._run_id = None
+        if container is not None and destroy:
             try:
                 # -v also removes the anonymous volume the image declares for
                 # /var/lib/postgresql; without it every run leaks ~0.5 GB.
@@ -899,12 +1201,43 @@ class PostgresTestRuntime:
                 )
             except (OSError, subprocess.SubprocessError):
                 pass
-        if self._injected_url is not None and self._env.get("POSTGRES_DATABASE_URL") == self._injected_url:
+        elif container is not None and run_id and injected_url:
+            # Persistent container stays running; drop any databases left over from this run.
+            self._cleanup_run_databases(self._env.get("POSTGRES_DATABASE_URL") or injected_url, run_id)
+        if injected_url is not None and self._env.get("POSTGRES_DATABASE_URL") in {
+            injected_url,
+            self._env.get(OWNED_POSTGRES_URL_ENV),
+        }:
             self._env.pop("POSTGRES_DATABASE_URL", None)
+        if run_id is not None and self._env.get(RUN_ID_ENV) == run_id:
+            self._env.pop(RUN_ID_ENV, None)
         self._injected_url = None
         if self._slot_held:
             self._slot_held = False
             self._suite_slots.release()
+
+    def _cleanup_run_databases(self, url: str, run_id: str) -> None:
+        connect_fn = self._connect if self._connect is not None else psycopg2.connect
+        try:
+            admin = connect_fn(url, connect_timeout=5)
+            admin.autocommit = True
+            try:
+                with admin.cursor() as cursor:
+                    cursor.execute(
+                        "SELECT datname FROM pg_database WHERE starts_with(datname, %s)",
+                        (f"pdw_r{run_id}_",),
+                    )
+                    names = [row[0] for row in cursor.fetchall()]
+                    for name in names:
+                        cursor.execute(
+                            psycopg2.sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(
+                                psycopg2.sql.Identifier(name)
+                            )
+                        )
+            finally:
+                admin.close()
+        except Exception:
+            pass
 
     def _run(self, command: list[str], *, timeout: float, failure: str) -> subprocess.CompletedProcess:
         try:

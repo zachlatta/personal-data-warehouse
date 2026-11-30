@@ -99,6 +99,7 @@ def runtime(env: dict[str, str], docker: FakeDocker, **kwargs) -> PostgresTestRu
     kwargs.setdefault("probe_configured_url", lambda _url: None)
     # Never a real host slot: these tests must not queue behind real suites.
     kwargs.setdefault("suite_slots", FakeSlots())
+    kwargs.setdefault("persistent", False)
     return PostgresTestRuntime(
         env=env,
         runner=docker,
@@ -429,6 +430,7 @@ def test_unexpected_interrupt_during_startup_removes_the_exact_owned_container()
         runner=interrupted_run,
         which=lambda executable: f"/usr/local/bin/{executable}",
         name_factory=lambda: "pdw-tests-owned-123",
+        persistent=False,
     )
 
     with pytest.raises(KeyboardInterrupt):
@@ -980,3 +982,130 @@ def test_a_configured_database_url_takes_no_slot() -> None:
     postgres.start()
     postgres.close()
     assert slots.events == []
+
+
+def test_persistent_postgres_reuses_healthy_matching_container_and_recreates_on_drift(tmp_path) -> None:
+    from tests.local_test_runtime import PERSISTENT_PG_LABEL, persistent_postgres_enabled
+
+    assert persistent_postgres_enabled({}) is True
+    assert persistent_postgres_enabled({"CI": "true"}) is False
+    assert persistent_postgres_enabled({"PDW_TEST_PG_EPHEMERAL": "1"}) is False
+    assert persistent_postgres_enabled({"PDW_TEST_PG_PERSISTENT": "0"}) is False
+    assert persistent_postgres_enabled({"CI": "true", "PDW_TEST_PG_PERSISTENT": "1"}) is True
+
+    class FakePersistentConn:
+        def __init__(self) -> None:
+            self.autocommit = False
+
+        def cursor(self):
+            class Cur:
+                def __enter__(self_c):
+                    return self_c
+
+                def __exit__(self_c, *_exc):
+                    return None
+
+                def execute(self_c, sql, params=None):
+                    self_c._sql = str(sql)
+
+                def fetchone(self_c):
+                    return (1,)
+
+                def fetchall(self_c):
+                    if "pg_extension" in self_c._sql:
+                        return [(ext,) for ext in sorted(POSTGRES_EXTENSIONS)]
+                    return []
+
+            return Cur()
+
+        def close(self) -> None:
+            pass
+
+    state = {"running": False, "label": "", "image_id": "sha256:aaa"}
+    calls: list[list[str]] = []
+
+    def fake_runner(command, **kwargs):
+        cmd = list(command)
+        calls.append(cmd)
+        if cmd == ["docker", "info"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if cmd[:3] == ["docker", "image", "inspect"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout=state["image_id"] + "\n", stderr="")
+        if cmd[:2] == ["docker", "inspect"]:
+            if not state["running"]:
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="no such container")
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"true {state['label']}\n", stderr="")
+        if cmd[:2] == ["docker", "run"]:
+            state["running"] = True
+            for i, arg in enumerate(cmd):
+                if arg == "--label" and i + 1 < len(cmd) and cmd[i + 1].startswith(f"{PERSISTENT_PG_LABEL}="):
+                    state["label"] = cmd[i + 1].split("=", 1)[1]
+            return subprocess.CompletedProcess(cmd, 0, stdout="cid\n", stderr="")
+        if cmd[:2] == ["docker", "port"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="127.0.0.1:15433\n", stderr="")
+        if cmd[:3] == ["docker", "rm", "-f"]:
+            state["running"] = False
+            state["label"] = ""
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        raise AssertionError(f"unexpected command: {cmd}")
+
+    env1 = {"PDW_TEST_PG_CONTAINER": "pdw-dbfix-unit"}
+    slots1 = FakeSlots()
+    rt1 = PostgresTestRuntime(
+        env=env1,
+        runner=fake_runner,
+        which=lambda x: f"/usr/bin/{x}",
+        sleep=lambda _: None,
+        suite_slots=slots1,
+        connect=lambda *_a, **_kw: FakePersistentConn(),
+        persistent=True,
+        lock_dir=tmp_path,
+    )
+    assert rt1.start() == "postgresql://postgres:postgres@127.0.0.1:15433/pdw"
+    assert rt1.reused_persistent is False
+    run_cmd = next(c for c in calls if c[:2] == ["docker", "run"])
+    assert "--tmpfs" in run_cmd
+    assert "/var/lib/postgresql:rw,size=1g" in run_cmd
+    assert "autovacuum=off" in run_cmd
+    rt1.close()
+    # Persistent container is NOT removed on close, but slot IS released.
+    assert not any(c[:3] == ["docker", "rm", "-f"] for c in calls)
+    assert slots1.events == ["acquire", "release"]
+
+    # Second run with same image digest reuses without docker run.
+    calls.clear()
+    env2 = {"PDW_TEST_PG_CONTAINER": "pdw-dbfix-unit"}
+    rt2 = PostgresTestRuntime(
+        env=env2,
+        runner=fake_runner,
+        which=lambda x: f"/usr/bin/{x}",
+        sleep=lambda _: None,
+        suite_slots=FakeSlots(),
+        connect=lambda *_a, **_kw: FakePersistentConn(),
+        persistent=True,
+        lock_dir=tmp_path,
+    )
+    assert rt2.start() == "postgresql://postgres:postgres@127.0.0.1:15433/pdw"
+    assert rt2.reused_persistent is True
+    assert not any(c[:2] == ["docker", "run"] for c in calls)
+    rt2.close()
+
+    # Third run with new image digest recreates the container.
+    calls.clear()
+    state["image_id"] = "sha256:bbb"
+    env3 = {"PDW_TEST_PG_CONTAINER": "pdw-dbfix-unit"}
+    rt3 = PostgresTestRuntime(
+        env=env3,
+        runner=fake_runner,
+        which=lambda x: f"/usr/bin/{x}",
+        sleep=lambda _: None,
+        suite_slots=FakeSlots(),
+        connect=lambda *_a, **_kw: FakePersistentConn(),
+        persistent=True,
+        lock_dir=tmp_path,
+    )
+    assert rt3.start() == "postgresql://postgres:postgres@127.0.0.1:15433/pdw"
+    assert rt3.reused_persistent is False
+    assert any(c[:3] == ["docker", "rm", "-f"] for c in calls)
+    assert any(c[:2] == ["docker", "run"] for c in calls)
+    rt3.close()
