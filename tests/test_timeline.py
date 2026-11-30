@@ -4686,11 +4686,26 @@ def test_prune_clamps_a_large_backlog_instead_of_declining_it(warehouse):
         """,
         (_NOW - timedelta(hours=20), _NOW),
     )
-    _engine(warehouse).run()
+    initial_engine = _engine(warehouse)
+    try:
+        initial_engine.run()
+    finally:
+        initial_engine.close()
 
     def _count() -> int:
         return warehouse._query(
             "SELECT count(*) FROM @timeline_events WHERE adapter = 'finance_transaction'"
+        )[0][0]
+
+    def _orphans() -> int:
+        return warehouse._query(
+            """
+            SELECT count(*) FROM @timeline_events e
+            WHERE e.adapter = 'finance_transaction'
+              AND NOT EXISTS (
+                  SELECT 1 FROM @finance_transactions t WHERE t.transaction_id = e.event_id
+              )
+            """
         )[0][0]
 
     total = _count()
@@ -4702,27 +4717,31 @@ def test_prune_clamps_a_large_backlog_instead_of_declining_it(warehouse):
     )
 
     first = _count()
-    _engine(warehouse).run()
+    initial_engine = _engine(warehouse)
+    try:
+        initial_engine.run()
+    finally:
+        initial_engine.close()
     after_one = _count()
     assert after_one < first, "a clamped prune must still make progress"
 
-    for _ in range(30):
-        _engine(warehouse).run()
+    prune_engine = _engine(warehouse, adapters=[adapter_by_name("finance_transaction")])
+    try:
+        for _ in range(30):
+            prune_engine.run()
+            if _orphans() == 0:
+                # One settled pass confirms a converged backlog is a no-op.
+                prune_engine.run()
+                break
+    finally:
+        prune_engine.close()
     settled = _count()
 
     # The contract is that no timeline row outlives its source row. Comparing
     # raw counts would be wrong here: the re-keyed rows are still live under
     # new ids and the incremental watermark has not seen them yet (the rename
     # did not bump sync_version), so the timeline legitimately lags them.
-    orphans = warehouse._query(
-        """
-        SELECT count(*) FROM @timeline_events e
-        WHERE e.adapter = 'finance_transaction'
-          AND NOT EXISTS (
-              SELECT 1 FROM @finance_transactions t WHERE t.transaction_id = e.event_id
-          )
-        """
-    )[0][0]
+    orphans = _orphans()
     assert orphans == 0, f"repeated runs must drain the backlog; {orphans} orphans remain"
     assert settled < total, "the orphans were never removed"
 
