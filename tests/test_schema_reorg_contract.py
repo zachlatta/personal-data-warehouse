@@ -517,6 +517,28 @@ def test_go_catalog_is_generated_from_the_json_catalog() -> None:
     assert result.returncode == 0, result.stderr or result.stdout
 
 
+def test_the_go_catalog_check_never_writes_inside_the_tree(monkeypatch) -> None:
+    # The agent image's tag hashes every file under app/ while other tests
+    # run this check; a transient catalog_gen.go.check beside the target was
+    # read mid-delete (FileNotFoundError) and could change the tag.
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("gen_catalog_check", REPO_ROOT / "scripts/generate_go_warehouse_catalog.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    formatted: list[Path] = []
+    real_gofmt = module._gofmt
+
+    def recording_gofmt(path):
+        formatted.append(Path(path).resolve())
+        real_gofmt(path)
+
+    monkeypatch.setattr(module, "_gofmt", recording_gofmt)
+    monkeypatch.setattr(sys, "argv", ["generate_go_warehouse_catalog.py", "--check"])
+    assert module.main() == 0
+    assert formatted and not any(path.is_relative_to(REPO_ROOT.resolve()) for path in formatted)
+
+
 def test_go_catalog_has_no_second_editable_relation_table() -> None:
     relations_go = (REPO_ROOT / "app/internal/warehouse/relations.go").read_text()
     assert "var Relations = map[string]Relation{" not in relations_go

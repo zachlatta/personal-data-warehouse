@@ -250,13 +250,16 @@ def main() -> int:
 
     generated = render()
     if args.check:
-        formatted = TARGET.parent / (TARGET.name + ".check")
-        formatted.write_text(generated)
-        try:
+        # Format a copy outside the tree: other readers of app/ (the agent
+        # image's tag hash, Go's test cache key) must never see a transient
+        # file appear or vanish mid-walk.
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="pdw-catalog-check-") as scratch:
+            formatted = Path(scratch) / TARGET.name
+            formatted.write_text(generated)
             _gofmt(formatted)
             expected = formatted.read_text()
-        finally:
-            formatted.unlink(missing_ok=True)
         current = TARGET.read_text() if TARGET.exists() else ""
         if current != expected:
             print(
