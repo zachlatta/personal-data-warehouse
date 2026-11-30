@@ -329,7 +329,7 @@ func (r *Runner) readFile(file SessionFile, batch *pendingBatch, remaining int, 
 // compresses it (each line gains an "ordinal" field; line order and count
 // are kept), so the byte offset shipped from the live file lands mid-line in
 // the compressed copy. Resuming there on 2026-11-29 skipped a partial line
-// and shipped every later line under a seq a few lines too high in 132
+// and shipped every later line under a seq a few lines too high in 116
 // porygon sessions. Line N of the compressed copy is line N of the live
 // file, so the shipped line count carries over exactly.
 func (r *Runner) readCompressedFile(file SessionFile, key string, batch *pendingBatch, remaining int) (fileResult, bool, error) {

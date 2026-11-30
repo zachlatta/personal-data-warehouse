@@ -169,8 +169,8 @@ func TestCodexProgressFollowsARolloutThroughCompressionAndArchive(t *testing.T) 
 // Codex rewrites a rollout as it compresses it: every line gains an
 // "ordinal" field, so the bytes grow while the lines keep their order and
 // count. Resuming the compressed copy at the live file's byte offset landed
-// mid-line on 2026-11-29 and shipped 10,000 porygon lines under seqs a few
-// lines too high. The resume point is the shipped line count.
+// mid-line on 2026-11-29 and shipped later lines under seqs a few lines too
+// high. The resume point is the shipped line count.
 func TestCodexResumesARewrittenCompressedRolloutByLineNotByte(t *testing.T) {
 	root := t.TempDir()
 	sessions := filepath.Join(root, "sessions")
