@@ -7,6 +7,7 @@ import pytest
 from dotenv import load_dotenv
 
 from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.local_test_runtime import provisions_template
 
 from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.timeline import TimelineSyncEngine
@@ -35,6 +36,7 @@ def warehouse():
         cleanup_test_warehouse(wh)
 
 
+@provisions_template
 def _ensure_all_table_groups(wh: PostgresWarehouse) -> None:
     # search_text() is only (re)created once every source table it reads exists,
     # so building the full set is required to test the function.

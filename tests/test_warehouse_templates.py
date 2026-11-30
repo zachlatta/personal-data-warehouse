@@ -21,8 +21,15 @@ from personal_data_warehouse.postgres import (
 )
 from personal_data_warehouse.relations import ALL_CANONICAL_SCHEMAS, physical_schema_name
 from tests.local_test_runtime import DisposableDatabases
+from tests.test_agent_usage import _provision_agent_usage
+from tests.test_collation_health import _provision_pipeline_health
+from tests.test_google_drive_source_sync import _ensure_all_table_groups as _gdrive_sync_ensure_all
+from tests.test_google_drive_source_warehouse import _ensure_all_table_groups as _gdrive_wh_ensure_all
 from tests.test_pipeline_health import _provision_every_table
+from tests.test_postgres_warehouse import _ensure_all_table_groups as _pg_wh_ensure_all
+from tests.test_search_index import _provision as _search_index_provision
 from tests.test_timeline import _ensure_all_source_tables
+from tests.test_whoop_private_warehouse import _provision_whoop_private
 
 # Columns whose value is the moment provisioning ran, so a template built
 # minutes earlier legitimately differs from a fresh build.
@@ -137,11 +144,31 @@ def _catalog(url: str, namespace: str) -> dict[str, object]:
 
 
 @pytest.mark.parametrize(
-    ("provision", "worker"),
-    [(_ensure_all_source_tables, "gw9000"), (_provision_every_table, "gw9001")],
-    ids=["_ensure_all_source_tables", "_provision_every_table"],
+    ("provision", "worker", "min_relations"),
+    [
+        (_ensure_all_source_tables, "gw9000", 500),
+        (_provision_every_table, "gw9001", 500),
+        (_pg_wh_ensure_all, "gw9003", 500),
+        (_search_index_provision, "gw9004", 500),
+        (_gdrive_wh_ensure_all, "gw9005", 500),
+        (_gdrive_sync_ensure_all, "gw9006", 400),
+        (_provision_pipeline_health, "gw9007", 20),
+        (_provision_agent_usage, "gw9008", 20),
+        (_provision_whoop_private, "gw9009", 10),
+    ],
+    ids=[
+        "_ensure_all_source_tables",
+        "_provision_every_table",
+        "test_postgres_warehouse._ensure_all_table_groups",
+        "test_search_index._provision",
+        "test_google_drive_source_warehouse._ensure_all_table_groups",
+        "test_google_drive_source_sync._ensure_all_table_groups",
+        "test_collation_health._provision_pipeline_health",
+        "test_agent_usage._provision_agent_usage",
+        "test_whoop_private_warehouse._provision_whoop_private",
+    ],
 )
-def test_a_cloned_template_is_exactly_what_its_helper_builds(provision, worker) -> None:
+def test_a_cloned_template_is_exactly_what_its_helper_builds(provision, worker, min_relations) -> None:
     databases = DisposableDatabases.create(_owned_postgres_url(), worker=worker)
     try:
         fresh_url = databases.clone(databases.base_template)
@@ -156,7 +183,7 @@ def test_a_cloned_template_is_exactly_what_its_helper_builds(provision, worker) 
 
         fresh = _catalog(fresh_url, fresh_namespace)
         cloned = _catalog(cloned_url, databases.namespace)
-        assert len(fresh["relations"]) > 500, "the helper built less than a whole warehouse"
+        assert len(fresh["relations"]) > min_relations, "the helper built fewer relations than expected"
         for kind in fresh:
             assert cloned[kind] == fresh[kind], f"cloned template differs from a fresh build in {kind}"
     finally:

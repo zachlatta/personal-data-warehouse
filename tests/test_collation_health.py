@@ -25,6 +25,7 @@ import pytest
 from dotenv import load_dotenv
 
 from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.local_test_runtime import provisions_template
 
 from personal_data_warehouse.collation_health import (
     AMCHECK_MAX_PER_RUN,
@@ -56,12 +57,17 @@ def _postgres_url() -> str:
     return url
 
 
+@provisions_template
+def _provision_pipeline_health(wh: PostgresWarehouse) -> None:
+    wh.ensure_pipeline_health_tables()
+
+
 @pytest.fixture()
 def warehouse():
     schema = make_test_schema()
     wh = PostgresWarehouse(_postgres_url(), schema=schema)
     try:
-        wh.ensure_pipeline_health_tables()
+        _provision_pipeline_health(wh)
         yield wh
     finally:
         cleanup_test_warehouse(wh)

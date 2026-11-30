@@ -10,6 +10,7 @@ import pytest
 from dotenv import load_dotenv
 
 from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.local_test_runtime import provisions_template
 
 from personal_data_warehouse.postgres import (
     SEARCH_EMBEDDING_DIMENSIONS,
@@ -55,12 +56,13 @@ def _pgvector_usable(wh: PostgresWarehouse) -> bool:
     return wh.pgvector_available()
 
 
+@provisions_template
 def _provision(wh: PostgresWarehouse) -> None:
     # The timeline engine runs every adapter, so every source table must
     # exist; borrow the exhaustive helper the search_text tests use.
     from tests.test_postgres_warehouse import _ensure_all_table_groups
 
-    _ensure_all_table_groups(wh)
+    _ensure_all_table_groups.__wrapped__(wh)
     wh.ensure_search_index_tables()
 
 

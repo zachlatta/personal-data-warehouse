@@ -13,6 +13,7 @@ import pytest
 from dotenv import load_dotenv
 
 from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.local_test_runtime import provisions_template
 
 from personal_data_warehouse.config import load_settings
 from personal_data_warehouse.slack_sync import SlackApiCallError, SlackSyncRunner
@@ -2428,6 +2429,7 @@ def test_postgres_ensure_indexes_tolerates_missing_pg_textsearch(warehouse: Post
     assert "timeline_events_time_idx" in index_names
 
 
+@provisions_template
 def _ensure_all_table_groups(warehouse: PostgresWarehouse) -> None:
     warehouse.ensure_tables()
     warehouse.ensure_calendar_tables()

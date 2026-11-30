@@ -13,6 +13,7 @@ from personal_data_warehouse.agent_usage import (
 )
 from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.schema import AGENT_SESSION_EVENT_COLUMNS
+from tests.local_test_runtime import provisions_template
 from tests.test_postgres_warehouse import _default_row, warehouse  # noqa: F401 - fixture
 
 
@@ -34,9 +35,14 @@ def _event(session: str, seq: int, *, source: str = "claude_code", tool: str = "
     )
 
 
-def _seed(wh: PostgresWarehouse) -> None:
+@provisions_template
+def _provision_agent_usage(wh: PostgresWarehouse) -> None:
     wh.ensure_agent_sessions_tables()
     wh.ensure_pipeline_health_tables()
+
+
+def _seed(wh: PostgresWarehouse) -> None:
+    _provision_agent_usage(wh)
     wh.insert_agent_session_events(
         [
             # Session A: schema first, then SQL against base_* that errors, then a search with priorities.
