@@ -502,9 +502,55 @@ def use_worker_database(env: MutableMapping[str, str], worker: str | None) -> bo
 # state its own code would have built, and nothing it creates outlives it.
 
 _PROVISIONS_TEMPLATE = "_pdw_provisions_template"
-# WAL_LOG copies the template block by block through WAL; FILE_COPY would
-# force a cluster-wide checkpoint for every test.
-CLONE_STRATEGY = "WAL_LOG"
+# FILE_COPY avoids writing ~23 MB per clone through WAL; on tmpfs with
+# fsync=off / full_page_writes=off it is ~1.7x faster than WAL_LOG.
+CLONE_STRATEGY = os.environ.get("PDW_TEST_CLONE_STRATEGY", "FILE_COPY").strip().upper() or "FILE_COPY"
+
+_SCHEMA_INPUT_RELPATHS = (
+    "src/personal_data_warehouse/postgres.py",
+    "src/personal_data_warehouse/relations.py",
+    "src/personal_data_warehouse/schema.py",
+    "src/personal_data_warehouse/warehouse_catalog.json",
+)
+
+
+@functools.lru_cache(maxsize=1)
+def warehouse_schema_hash() -> str:
+    """Short deterministic hash of every file that defines warehouse DDL."""
+    repo_root = Path(__file__).resolve().parent.parent
+    hasher = hashlib.sha256()
+    hasher.update(",".join(sorted(POSTGRES_EXTENSIONS)).encode("utf-8"))
+    for relpath in _SCHEMA_INPUT_RELPATHS:
+        path = repo_root / relpath
+        hasher.update(relpath.encode("utf-8"))
+        if path.is_file():
+            hasher.update(path.read_bytes())
+    return hasher.hexdigest()[:12]
+
+
+def _advisory_lock_key(name: str) -> int:
+    raw = hashlib.sha256(f"pdw_tmpl_lock:{name}".encode("utf-8")).digest()[:8]
+    return int.from_bytes(raw, "big", signed=True)
+
+
+def _provisioner_template_key(provisioner: Callable[..., object]) -> tuple[str, bool]:
+    """Return (short_hash, is_shared_cluster_template) for a provisioner."""
+    raw = getattr(provisioner, "__wrapped__", provisioner)
+    is_local = bool(getattr(raw, "__closure__", None)) or "<locals>" in getattr(raw, "__qualname__", "")
+    hasher = hashlib.sha256()
+    hasher.update(warehouse_schema_hash().encode("utf-8"))
+    hasher.update(f"{getattr(raw, '__module__', '')}.{getattr(raw, '__qualname__', '')}".encode("utf-8"))
+    try:
+        hasher.update(inspect.getsource(raw).encode("utf-8"))
+    except (OSError, TypeError):
+        code = getattr(raw, "__code__", None)
+        if code is not None:
+            hasher.update(code.co_code)
+            hasher.update(repr(code.co_consts).encode("utf-8"))
+    if is_local:
+        hasher.update(f"{os.getpid()}:{id(raw)}:{uuid.uuid4().hex}".encode("utf-8"))
+        return hasher.hexdigest()[:12], False
+    return hasher.hexdigest()[:12], True
 
 
 @dataclass
@@ -593,36 +639,43 @@ def template_provisioner(function: Callable[..., object]) -> Callable[..., objec
 
 
 class DisposableDatabases:
-    """A worker's templates and per-test clones in the run's own cluster."""
+    """Cluster-shared templates and per-worker clones in the run's own cluster."""
 
-    def __init__(self, admin, admin_url: str, worker: str, namespace: str) -> None:
+    def __init__(self, admin, admin_url: str, worker: str, namespace: str, *, run_id: str = "") -> None:
         self._admin = admin
         self._admin_url = admin_url
         self._worker = worker
+        self._run_id = run_id
+        self._clone_prefix = f"pdw_r{run_id}_{worker}_" if run_id else f"pdw_{worker}_"
         self.namespace = namespace
-        self.base_template = f"pdw_{worker}_template"
+        ext_hash = hashlib.sha256(",".join(sorted(POSTGRES_EXTENSIONS)).encode("utf-8")).hexdigest()[:8]
+        self.base_template = f"pdw_tmpl_ext_{ext_hash}"
         self._full_templates: dict[int, str] = {}
+        self._ephemeral_templates: set[str] = set()
         self._clones = 0
 
     @classmethod
-    def create(cls, admin_url: str, *, worker: str) -> "DisposableDatabases":
-        if not re.fullmatch(r"gw\d+", worker):
+    def create(cls, admin_url: str, *, worker: str, run_id: str | None = None) -> "DisposableDatabases":
+        if not re.fullmatch(r"gw\d+|main", worker):
             raise LocalTestStartupError(f"unexpected xdist worker id {worker!r}")
-        stamp = datetime.now(tz=UTC).strftime("%Y%m%d%H%M%S")
+        resolved_run_id = (
+            os.environ.get(RUN_ID_ENV, "").strip() if run_id is None else run_id.strip()
+        )
+        namespace = f"pdw_test_tmpl_{warehouse_schema_hash()}"
         try:
-            admin = psycopg2.connect(admin_url)
+            # Connect the admin handle to the cluster-shared `postgres` database
+            # so pg_advisory_lock coordinates template builds across ALL workers
+            # and concurrent runs (advisory locks are per-database).
+            cluster_admin_url = urlunsplit(urlsplit(admin_url)._replace(path="/postgres"))
+            admin = psycopg2.connect(cluster_admin_url)
             admin.autocommit = True
-            databases = cls(admin, admin_url, worker, f"pdw_test_{stamp}_{uuid.uuid4().hex}")
-            databases._drop_matching(f"pdw_{worker}_")
-            databases._execute("CREATE DATABASE {} TEMPLATE template0", databases.base_template)
-            connection = psycopg2.connect(databases._url(databases.base_template))
-            connection.autocommit = True
-            try:
-                with connection.cursor() as cursor:
-                    for extension in sorted(POSTGRES_EXTENSIONS):
-                        cursor.execute(f"CREATE EXTENSION IF NOT EXISTS {extension}")
-            finally:
-                connection.close()
+            databases = cls(admin, admin_url, worker, namespace, run_id=resolved_run_id)
+            databases._drop_matching(databases._clone_prefix)
+            databases._ensure_cluster_template(
+                databases.base_template,
+                source_template="template0",
+                builder=databases._install_template_extensions,
+            )
         except psycopg2.Error as error:
             raise LocalTestStartupError(
                 f"Local integration startup failed: could not create {worker}'s template database: {error}. "
@@ -630,27 +683,90 @@ class DisposableDatabases:
             ) from error
         return databases
 
+    def _install_template_extensions(self, url: str) -> None:
+        connection = psycopg2.connect(url)
+        connection.autocommit = True
+        try:
+            with connection.cursor() as cursor:
+                for extension in sorted(POSTGRES_EXTENSIONS):
+                    cursor.execute(f"CREATE EXTENSION IF NOT EXISTS {extension}")
+        finally:
+            connection.close()
+
+    def _database_exists(self, name: str) -> bool:
+        with self._admin.cursor() as cursor:
+            cursor.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,))
+            return cursor.fetchone() is not None
+
+    def _ensure_cluster_template(
+        self,
+        name: str,
+        *,
+        source_template: str,
+        builder: Callable[[str], None],
+    ) -> str:
+        """Build ``name`` once per cluster under a Postgres advisory lock."""
+        if self._database_exists(name):
+            return name
+        lock_key = _advisory_lock_key(name)
+        with self._admin.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_lock(%s)", (lock_key,))
+        staging = f"pdw_tb_{uuid.uuid4().hex[:12]}"
+        published = False
+        try:
+            if self._database_exists(name):
+                return name
+            strategy = f" STRATEGY {CLONE_STRATEGY}" if source_template != "template0" else ""
+            self._execute(f"CREATE DATABASE {{}} TEMPLATE {{}}{strategy}", staging, source_template)
+            builder(self._url(staging))
+            with self._admin.cursor() as cursor:
+                cursor.execute(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                    "WHERE datname = %s AND pid <> pg_backend_pid()",
+                    (staging,),
+                )
+            try:
+                self._execute("ALTER DATABASE {} RENAME TO {}", staging, name)
+            except psycopg2.errors.DuplicateDatabase:
+                return name
+            published = True
+            return name
+        finally:
+            if not published:
+                try:
+                    self._execute("DROP DATABASE IF EXISTS {} WITH (FORCE)", staging)
+                except psycopg2.Error:
+                    pass
+            with self._admin.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_unlock(%s)", (lock_key,))
+
     def template_for(self, provisioner: Callable[..., object] | None) -> str:
-        """The base template, or the one ``provisioner`` built (built on first use)."""
+        """The base template, or the one ``provisioner`` built (shared across workers)."""
         if provisioner is None:
             return self.base_template
         key = id(provisioner)
         if key not in self._full_templates:
             from personal_data_warehouse.postgres import PostgresWarehouse
 
-            name = f"pdw_{self._worker}_full{len(self._full_templates)}"
-            self._execute("CREATE DATABASE {} TEMPLATE {}", name, self.base_template)
-            warehouse = PostgresWarehouse(self._url(name), schema=self.namespace)
-            try:
-                getattr(provisioner, "__wrapped__", provisioner)(warehouse)
-            finally:
-                warehouse.close()
+            prov_hash, is_shared = _provisioner_template_key(provisioner)
+            name = f"pdw_tmpl_p_{prov_hash}" if is_shared else f"{self._clone_prefix}p_{prov_hash}"
+
+            def build(staging_url: str) -> None:
+                warehouse = PostgresWarehouse(staging_url, schema=self.namespace)
+                try:
+                    getattr(provisioner, "__wrapped__", provisioner)(warehouse)
+                finally:
+                    warehouse.close()
+
+            self._ensure_cluster_template(name, source_template=self.base_template, builder=build)
+            if not is_shared:
+                self._ephemeral_templates.add(name)
             self._full_templates[key] = name
         return self._full_templates[key]
 
     def clone(self, template: str) -> str:
         self._clones += 1
-        name = f"pdw_{self._worker}_c{self._clones}"
+        name = f"{self._clone_prefix}c{self._clones}"
         self._execute(f"CREATE DATABASE {{}} TEMPLATE {{}} STRATEGY {CLONE_STRATEGY}", name, template)
         return self._url(name)
 
@@ -662,13 +778,16 @@ class DisposableDatabases:
         with self._admin.cursor() as cursor:
             cursor.execute(
                 "SELECT datname FROM pg_database WHERE starts_with(datname, %s) ORDER BY datname",
-                (f"pdw_{self._worker}_c",),
+                (f"{self._clone_prefix}c",),
             )
             return [row[0] for row in cursor.fetchall()]
 
     def close(self) -> None:
         try:
-            self._drop_matching(f"pdw_{self._worker}_")
+            self._drop_matching(self._clone_prefix)
+            for name in list(self._ephemeral_templates):
+                self._execute("DROP DATABASE IF EXISTS {} WITH (FORCE)", name)
+            self._ephemeral_templates.clear()
         finally:
             self._admin.close()
 

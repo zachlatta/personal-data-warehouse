@@ -93,6 +93,16 @@ def pytest_configure(config: pytest.Config) -> None:
             databases = DisposableDatabases.create(os.environ["POSTGRES_DATABASE_URL"], worker=worker)
             config.stash[_DISPOSABLE_DATABASES] = databases
             config.add_cleanup(databases.close)
+        elif (
+            worker is None
+            and not unit_only
+            and os.environ.get("POSTGRES_DATABASE_URL")
+            and os.environ.get(OWNED_POSTGRES_URL_ENV) == os.environ.get("POSTGRES_DATABASE_URL")
+            and not getattr(config.option, "numprocesses", None)
+        ):
+            databases = DisposableDatabases.create(os.environ["POSTGRES_DATABASE_URL"], worker="main")
+            config.stash[_DISPOSABLE_DATABASES] = databases
+            config.add_cleanup(databases.close)
     except LocalTestStartupError as error:
         raise pytest.UsageError(str(error)) from error
     if unit_only and not os.environ.get("POSTGRES_DATABASE_URL"):
