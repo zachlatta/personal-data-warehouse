@@ -1,0 +1,9 @@
+#!/bin/sh
+# Incremental test run: only the tests whose recorded inputs changed
+# (tests/incremental.py). `bin/pytest-fast --full` runs everything and
+# rebuilds the map; `uv run pytest` stays the full gate before landing.
+cd "$(dirname "$0")/.." || exit 1
+if [ -x .venv/bin/python ]; then
+  exec .venv/bin/python -m tests.incremental "$@"
+fi
+exec uv run python -m tests.incremental "$@"
