@@ -685,8 +685,8 @@ const pipelinesPageHTML = `<!doctype html>
     return healthRow(a, a.source,
       rows(a.pdw_sessions) + " of " + rows(a.sessions) + " sessions used PDW in " + a.window_days + " days",
       [
-        ["search first", pct(a.search_first_rate),
-          "share of PDW sessions whose FIRST call was a search (target 60%); schema-first " + rows(a.first_schema) + ", sql-first " + rows(a.first_sql), false],
+        ["right start", pct(a.pdw_sessions ? (a.first_search + a.first_schema) / a.pdw_sessions : null),
+          "share of PDW sessions whose FIRST call was a search, timeline SQL or a schema/columns read (target 60%); search-first " + pct(a.search_first_rate) + ", schema-first " + rows(a.first_schema) + ", sql-first " + rows(a.first_sql), false],
         ["effective priority scope", pct(a.priority_filter_rate),
           rows(a.search_with_priority) + " successful, non-no-op filters (target 40%); attention-only " + rows(a.search_attention_only) + ", including noise/background " + rows(a.search_including_lower_tiers), true],
         ["scope mistakes", rows(a.search_noop_priority + a.search_invalid_or_failed_priority),
@@ -696,7 +696,9 @@ const pipelinesPageHTML = `<!doctype html>
         ["base-only SQL", pct(a.sql_base_only_rate),
           rows(a.sql_base_only) + " SQL calls went straight to base_* with no timeline reference", true],
         ["SQL errors", pct(a.sql_error_session_rate),
-          "sessions with an undefined-column/table, permission or timeout error (ceiling 10%); timeouts " + rows(a.sql_timeouts), true]
+          "sessions with an undefined-column/table, permission or other non-timeout SQL error (ceiling 10%)", true],
+        ["SQL timeouts", rows(a.sql_timeouts),
+          "statements cancelled at the timeout (SQLSTATE 57014), counted apart from SQL errors", true]
       ],
       a.invented_calls ? rows(a.invented_calls) + " invented pdw commands (pdw query, pdw --version, …)" : "");
   }

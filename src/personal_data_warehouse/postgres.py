@@ -36,7 +36,7 @@ from personal_data_warehouse.answer_benchmark import (
 )
 from personal_data_warehouse.agent_usage import (
     PRIORITY_FILTER_TARGET,
-    SEARCH_FIRST_TARGET,
+    RIGHT_START_TARGET,
     SQL_ERROR_SESSION_CEILING,
     AGENT_TOP_FAILURES,
 )
@@ -3027,6 +3027,14 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "calendar_events",
         "CREATE INDEX IF NOT EXISTS calendar_events_synced_at_idx ON @calendar_events (synced_at)",
     ),
+    # The calendar sync's newest-landed lookup and the C11 detector's
+    # pdw_newest_sql (max(updated_at) per calendar), read every run.
+    IndexSpec(
+        "calendar_events_calendar_updated_idx",
+        "calendar_events",
+        "CREATE INDEX IF NOT EXISTS calendar_events_calendar_updated_idx"
+        " ON @calendar_events (account, calendar_id, updated_at)",
+    ),
     IndexSpec(
         "contact_cards_synced_at_idx",
         "contact_cards",
@@ -3650,6 +3658,8 @@ def _is_text_column(table: str | None, column: str) -> bool:
     return column in TEXT_COLUMNS_BY_TABLE.get(table or "", set())
 
 TIMESTAMP_COLUMNS = {
+    # ops.google_calendar_sync_state: the last full resync the runner ran itself
+    "resynced_at",
     # ops.screen_self_audit
     "window_start_at", "window_end_at",
     "status_changed_at",
@@ -7973,14 +7983,19 @@ class PostgresWarehouse:
                        CASE WHEN bulk_hints_shown > 0 THEN round(bulk_hint_scoped_retries::numeric / bulk_hints_shown, 3) END AS bulk_hint_retry_rate,
                        CASE WHEN bulk_hint_scoped_retries > 0 THEN round(bulk_hint_improved_retries::numeric / bulk_hint_scoped_retries, 3) END AS bulk_hint_improvement_rate,
                        CASE WHEN sql_calls > 0 THEN round(sql_base_only::numeric / sql_calls, 3) END AS sql_base_only_rate,
-                       CASE WHEN pdw_sessions > 0 THEN round(sql_error_sessions::numeric / pdw_sessions, 3) END AS sql_error_session_rate
+                       CASE WHEN pdw_sessions > 0 THEN round(sql_error_sessions::numeric / pdw_sessions, 3) END AS sql_error_session_rate,
+                       -- The graded opener: search, timeline SQL, or a schema /
+                       -- columns read. Reading a relation's columns before SQL is
+                       -- the step the guide teaches, so it is not a wrong start;
+                       -- search_first_rate stays beside it as the diagnostic.
+                       CASE WHEN pdw_sessions > 0 THEN round((first_search + first_schema)::numeric / pdw_sessions, 3) END AS right_start_rate
                 FROM measured
             )
             SELECT *,
                    CASE
                        WHEN collected_at IS NULL OR now() - collected_at > interval '2 days' THEN 'unknown'
                        WHEN pdw_sessions < 10 THEN 'no_data'
-                       WHEN search_first_rate < {SEARCH_FIRST_TARGET}
+                       WHEN right_start_rate < {RIGHT_START_TARGET}
                          OR priority_filter_rate < {PRIORITY_FILTER_TARGET}
                          OR sql_error_session_rate > {SQL_ERROR_SESSION_CEILING} THEN 'attention'
                        ELSE 'ok'
@@ -14352,6 +14367,7 @@ class PostgresWarehouse:
             "expanded_window_start",
             "expanded_window_end",
             "updated_at",
+            "resynced_at",
         )
         rows = self._query(f"SELECT {', '.join(_identifier(column) for column in columns)} FROM @calendar_sync_state")
         return {
@@ -14372,6 +14388,7 @@ class PostgresWarehouse:
         expanded_window_start: datetime,
         expanded_window_end: datetime,
         updated_at: datetime,
+        resynced_at: datetime,
     ) -> None:
         self._insert(
             "calendar_sync_state",
@@ -14388,10 +14405,26 @@ class PostgresWarehouse:
                     expanded_window_end,
                     updated_at,
                     int(_ensure_utc(updated_at).timestamp() * 1_000_000),
+                    resynced_at,
                 )
             ],
             CALENDAR_SYNC_STATE_COLUMNS,
         )
+
+    def load_calendar_newest_updated_at(self, *, account: str, calendar_id: str) -> datetime | None:
+        """The newest event modification PDW holds for one calendar, or None if it holds none.
+
+        Served by ``calendar_events_calendar_updated_idx``; the calendar sync
+        compares it with the calendar's own ``updated`` stamp every run.
+        """
+        rows = self._query(
+            "SELECT max(updated_at) FROM @calendar_events WHERE account = %s AND calendar_id = %s",
+            (account, calendar_id),
+        )
+        newest = rows[0][0] if rows else None
+        if newest is None:
+            return None
+        return _ensure_utc(newest)
 
     def insert_contact_cards(self, rows: list[dict[str, Any]]) -> None:
         self._insert_rows("contact_cards", rows, CONTACT_CARD_COLUMNS)

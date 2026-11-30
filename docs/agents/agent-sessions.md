@@ -537,6 +537,12 @@ Only the opening prompt's `cwd` is the launch directory. Claude Code records the
 `cwd` on every line, so a `cwd` rule (a probe launched from `.factory-scratch`) is a
 session rule, never a turn rule.
 
+A Claude Code session another session started is classified by its launcher, not its
+prompt: Claude Code writes a `derived-from` meta row at the head of the transcript, and
+`"via": "subprocess"` means an agent ran `claude -p` (a probe, an eval, a sandbox build
+task), so the session is `background` even when it opens with "hi" or an ordinary request.
+`resume` and `compact` carry the same row for a session Zach continued, and stay `self`.
+
 A one-shot schedule never recurs, so only its prompt can show it is one. Nothing in the
 transcript marks a Paseo schedule launch (a schedule run and a session Zach types into
 both arrive as `sdk-cli` with the same metadata rows). The rules therefore read the run

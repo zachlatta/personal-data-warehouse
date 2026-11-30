@@ -51,7 +51,20 @@ their transcripts (`marts_ai_conversations.events`) and writes two things:
   Until 2026-10-28 it matched the bare digits, so a result row holding `42703` counted, and
   42804 (`NOT is_deleted` on an integer flag) did not count at all.
   The search-first share is the C3 timeline-first share: a session's first question call is
-  `search`, or SQL that names `timeline.events` / `timeline.search_text[_exact]`.
+  `search`, or SQL that names `timeline.events` / `timeline.search_text[_exact]`. The graded
+  share is `right_start_rate`: search-first plus sessions that open on `pdw schema` /
+  `pdw columns` (MCP `schema_overview` / `describe_table`), because reading a relation's
+  columns before writing SQL is the step the guide teaches; until 2026-11-29 those sessions
+  read as wrong starts. A session whose only SQL failures are
+  statement timeouts (SQLSTATE 57014) is not a SQL-error session; timeouts are
+  `sql_timeouts`, because a timeout costs 30-60 s and a guessed column one retry.
+  Each provider writes its call and output differently, and the collector has to unwrap all
+  of them before the error predicate runs: Codex nests a command's output at
+  `payload.item.aggregated_output`, and Argon writes `{"content": "<text>"}`. Left as raw
+  JSON, the quoted-cell stripper erased the error line, and until 2026-11-29 both providers
+  read 0 SQL-error sessions. A Codex code-mode `exec` wrapper whose commands come from an
+  array has `"commands": []`; its commands are the `item_completed` rows after it (with a
+  `token_usage_record` between), so the wrapper is skipped rather than counted as a read.
   Three rules keep the denominator to sessions that asked the warehouse something. A Codex `item_completed` row is classified by its `command` only, not the
   output it printed or a message naming a command (a printed skill or README names
   `pdw sql` at a line start without running it). `pdw list` and `pdw describe <connection>__<tool>`

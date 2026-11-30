@@ -680,3 +680,197 @@ def test_numbered_email_cohort_is_bulk_but_individual_replies_are_self(warehouse
         assert actual[f"me@example.test|sequence-{i}"] == "noise"
     for i in range(10):
         assert actual[f"me@example.test|quotes-{i}"] == "self"
+
+
+def _derived_from(session: str, via: str) -> str:
+    """The meta row Claude Code writes when another session started this one."""
+    import json
+
+    return json.dumps({
+        "sessionId": session, "type": "derived-from", "v": 1.0,
+        "sessions": [{"id": "00000000-0000-0000-0000-00000000aaaa", "started": session,
+                      "type": "claude_code_session", "via": via}],
+    })
+
+
+def test_a_session_another_session_launched_is_background_whatever_it_says(warehouse):
+    """Classify a harness-launched session by its launcher, not its words.
+
+    A Claude Code session that another session started as a subprocess
+    (`derived-from ... "via":"subprocess"`) is a test or a probe an agent ran,
+    even when its prompt is a plain "hi" or a small build task that reads like
+    a request. Those sat on `self` beside the sessions Zach typed (sampled
+    2026-11-29). A resumed or compacted session carries the same meta row with
+    another `via`, and is still his.
+    """
+    _ensure_all_source_tables(warehouse)
+    sessions = [
+        ("spawned-hi", "subprocess", "hi"),
+        ("spawned-task", "subprocess", "Build a small Python CLI, wordfreq.py, that prints the top words."),
+        ("resumed", "resume", "where did we leave the fictional freight question?"),
+        ("compacted", "compact", "keep going on the fictional invoice"),
+        ("typed", None, "did the fictional research finish last night?"),
+    ]
+    for session, via, prompt in sessions:
+        rows = [("session-owner", "meta", "", "{}")]
+        if via:
+            rows.append(("derived-from", "meta", "", _derived_from(session, via)))
+        rows.append(("user", "user", prompt, "{}"))
+        for seq, (event_type, role, text, raw) in enumerate(rows):
+            warehouse._command(
+                "INSERT INTO @claude_code_events (source,session_id,event_uuid,seq,occurred_at,"
+                "role,event_type,text,raw_json,cwd,git_branch,entrypoint,ingested_at) "
+                "VALUES ('claude_code',%s,%s,%s,%s,%s,%s,%s,%s,'/fictional/sandbox','sandbox',"
+                "CASE WHEN %s = 'user' THEN 'sdk-cli' ELSE '' END,%s)",
+                (session, f"{session}-{seq}", seq, _NOW, role, event_type, text, raw, role, _NOW),
+            )
+    engine = _engine(
+        warehouse,
+        adapters=[adapter_by_name("agent_session"), adapter_by_name("agent_session_turn")],
+    )
+    try:
+        engine.run()
+    finally:
+        engine.close()
+    priority = dict(warehouse._query(
+        "SELECT source_pk->>'session_id', priority::text FROM @timeline_events "
+        "WHERE adapter = 'agent_session'"
+    ))
+    assert priority == {
+        "spawned-hi": "background",
+        "spawned-task": "background",
+        "resumed": "self",
+        "compacted": "self",
+        "typed": "self",
+    }
+    # The turns follow their session: a launched session's prompt is not his words.
+    turns = dict(warehouse._query(
+        "SELECT split_part(event_id, '|', 2), priority::text FROM @timeline_events "
+        "WHERE adapter = 'agent_session_turn'"
+    ))
+    assert turns["spawned-hi"] == "background"
+    assert turns["typed"] == "self"
+
+
+@pytest.mark.parametrize("prompt", ["reply with just: ok", "Reply with just the word OK."])
+def test_a_fixed_reply_probe_is_background(warehouse, prompt):
+    """`Reply with just: ok` is a liveness probe, like `Reply with exactly`."""
+    _ensure_all_source_tables(warehouse)
+    warehouse._command(
+        "INSERT INTO @claude_code_events (source,session_id,event_uuid,seq,occurred_at,"
+        "role,text,cwd,entrypoint,ingested_at) "
+        "VALUES ('claude_code','probe','probe-0',0,%s,'user',%s,'/fictional/home','sdk-cli',%s)",
+        (_NOW, prompt, _NOW),
+    )
+    engine = _engine(warehouse, adapters=[adapter_by_name("agent_session")])
+    try:
+        engine.run()
+    finally:
+        engine.close()
+    assert warehouse._query("SELECT priority::text FROM @timeline_events") == [("background",)]
+
+
+def test_support_desk_mail_is_direct_only_in_a_thread_zach_is_in(warehouse):
+    """A help desk writing to him is not a person reaching him unless he engaged.
+
+    help@, customer-care@, reservations@ ... are shared role inboxes: their
+    payment notices, case updates and checkout prompts reached `direct` through
+    the addressed-to-me fallback (sampled 2026-11-29). When Zach replied in the
+    thread, the same desk is a conversation he is having, and stays `direct`.
+    `system@` is machine mail and sits with the automated senders; no-reply
+    never reaches `direct` at all.
+    """
+    _ensure_all_source_tables(warehouse)
+    me = "me@example.test"
+    rows = [
+        # (message_id, thread, minutes after _NOW, from, subject)
+        ("desk-notice", "t-notice", 0, "Pet Cover <help@petcover.example>", "Action required: update payment"),
+        ("desk-case", "t-case", 0, "customer-relations@cars.example", "Customer Care Case # 12345"),
+        ("desk-hotel", "t-hotel", 0, "reservations@hotel.example", "Would you like to check out?"),
+        ("desk-reply", "t-reply", 0, "Movies <help@movies.example>", "Re: refund for my order"),
+        ("my-answer", "t-reply", 30, me, "Re: refund for my order"),
+        ("machine", "t-machine", 0, "Hosting <system@hosting.example>", "Completed transferring projects"),
+        ("noreply", "t-noreply", 0, "no-reply@shop.example", "Your order shipped"),
+        ("noreply-answer", "t-noreply", 30, me, "Re: Your order shipped"),
+        ("person", "t-person", 0, "Alex Example <alex@example.test>", "lunch next week?"),
+        # Forwarding receipts to a desk twice makes it a "known correspondent";
+        # its bulk notices were `direct` for that reason and are cc now.
+        ("fwd-1", "t-fwd-1", -90, me, "Fwd: receipt"),
+        ("fwd-2", "t-fwd-2", -60, me, "Fwd: receipt"),
+        ("desk-known-bulk", "t-known", 0, "Expenses <concierge@expenses.example>", "Report approved"),
+        # Bulk desk mail from a desk he never wrote to was noise and stays noise.
+        ("desk-bulk", "t-bulk", 0, "Deals <help@deals.example>", "Get 50% off this week"),
+        # `system@` is the whole local part: an issue tracker relaying people's
+        # comments from buganizer-system@ is not machine mail.
+        ("tracker", "t-tracker", 0, "buganizer-system@tracker.example", "Re: Issue 1234: a fictional bug"),
+    ]
+    to = {"fwd-1": ["concierge@expenses.example"], "fwd-2": ["concierge@expenses.example"],
+          "my-answer": ["help@movies.example"], "noreply-answer": ["no-reply@shop.example"],
+          "tracker": ["fictional-list@example.test"]}
+    bulk = {"desk-known-bulk", "desk-bulk"}
+    for message_id, thread, minutes, sender, subject in rows:
+        labels = ["INBOX", "IMPORTANT"] + (["CATEGORY_UPDATES"] if message_id in bulk else [])
+        if sender == me:
+            labels.append("SENT")
+        warehouse._command(
+            "INSERT INTO @gmail_messages (account,message_id,thread_id,internal_date,from_address,"
+            "subject,to_addresses,label_ids,synced_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (me, message_id, thread, _NOW + timedelta(minutes=minutes), sender, subject,
+             to.get(message_id, [me]), labels, _NOW),
+        )
+    engine = _engine(warehouse, adapters=[adapter_by_name("gmail_email")])
+    try:
+        engine.run()
+    finally:
+        engine.close()
+    actual = dict(warehouse._query("SELECT split_part(event_id,'|',2), priority::text FROM @timeline_events"))
+    assert actual["desk-notice"] == "cc"
+    assert actual["desk-case"] == "cc"
+    assert actual["desk-hotel"] == "cc"
+    assert actual["desk-reply"] == "direct", "he answered the desk: a conversation"
+    assert actual["machine"] == "noise"
+    assert actual["noreply"] == "noise"
+    assert actual["person"] == "direct"
+    assert actual["desk-known-bulk"] == "cc"
+    assert actual["desk-bulk"] == "noise"
+    assert actual["tracker"] == "cc"
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("26266", "noise"),          # an SMS short code
+        ("727-27", "noise"),         # a short code as some apps print it
+        ("(800) 555-0100", "noise"), # toll-free: an automated service
+        ("+1 888-555-0100", "noise"),
+        ("+15555550100", "direct"),  # an ordinary number is a person until shown otherwise
+        ("(555) 555-0100", "direct"),
+        ("Alex Example", "direct"),
+    ],
+)
+def test_a_short_code_or_toll_free_text_alert_is_noise(warehouse, title, expected):
+    """apple_message and android_message already file these senders as noise;
+    the phone's own alert for the same text read `direct` (sampled 2026-11-29)."""
+    _ensure_all_source_tables(warehouse)
+    when = _NOW - timedelta(minutes=5)
+    warehouse.insert_android_notification_events([{
+        "account": "me@example.test", "device": "testphone", "event_id": "n1",
+        "event_type": "posted", "event_at": when, "notification_key": "k1",
+        "package_name": "com.google.android.apps.messaging", "app_label": "Messages",
+        "notification_id": 1, "notification_tag": "", "user_id": "0",
+        "posted_at": when, "notification_when_at": when,
+        "channel_id": "messages", "channel_name": "Messages", "category": "msg",
+        "group_key": "", "sort_key": "", "importance": 4, "is_group_summary": 0,
+        "is_ongoing": 0, "is_clearable": 1, "is_conversation": 1, "is_group_conversation": 0,
+        "flags": 0, "visibility": 0, "title": title, "text": "Your code is 123456", "sub_text": "",
+        "big_text": "", "info_text": "", "summary_text": "", "conversation_title": "",
+        "text_lines": [], "messages": [], "people": [], "actions": [], "removal_reason": 0,
+        "removal_reason_name": "", "content_sha256": "sha-1", "raw_json": {},
+        "exported_at": when, "synced_at": when, "sync_version": 1,
+    }])
+    engine = _engine(warehouse, adapters=[adapter_by_name("android_notification")])
+    try:
+        engine.run()
+    finally:
+        engine.close()
+    assert warehouse._query("SELECT priority::text FROM @timeline_events") == [(expected,)]

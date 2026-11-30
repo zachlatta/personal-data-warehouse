@@ -17,6 +17,7 @@ from dotenv import load_dotenv
 from tests.conftest import cleanup_test_warehouse, make_test_schema
 from tests.local_test_runtime import provisions_template
 
+from personal_data_warehouse.calendar_sync import RESYNCED_STATUS
 from personal_data_warehouse.pipeline_health import (
     COLLECTOR_STALE_SECONDS,
     DATA_BASIS_REQUIRED_ABOVE,
@@ -363,6 +364,47 @@ def test_whatsapp_session_status_colours_the_pipeline_row(warehouse):
     )
     assert collect()["status"] in ("ok", "no_data", "late")  # no data rows seeded; the state itself is clear
     assert collect()["status"] != "attention"
+
+
+def test_a_calendar_the_sync_resynced_on_its_own_reads_attention_with_the_reason(warehouse):
+    """A sync token Google rejected or that skipped a change is recovered by a
+    full resync; the alert is the pipeline row, not only a log line."""
+    _provision_every_table(warehouse)
+    now = datetime.now(tz=UTC)
+    epoch = datetime.fromtimestamp(0, tz=UTC)
+    reason = f"full resync at {now.isoformat()}: sync token rejected by Google (HTTP 410 Gone)"
+
+    def record(status: str, error: str) -> dict:
+        warehouse.insert_calendar_sync_state(
+            account="z@x.test", calendar_id="primary", sync_token="t", last_sync_type="full",
+            status=status, error=error, expanded_synced_at=now, expanded_window_start=epoch,
+            expanded_window_end=epoch, resynced_at=now, updated_at=now,
+        )
+        PipelineHealthCollector(warehouse).run_all()
+        return warehouse._query_dicts(
+            "SELECT status, last_error FROM @marts_pipeline_health WHERE pipeline = 'google_calendar'"
+        )[0]
+
+    row = record(RESYNCED_STATUS, reason)
+    assert row["status"] == "attention"
+    assert "HTTP 410" in row["last_error"]
+    assert warehouse.load_calendar_sync_state()[("z@x.test", "primary")]["resynced_at"] == now
+    assert record("ok", "")["status"] != "attention"
+
+
+def test_the_calendar_newest_landed_lookup_reads_one_calendar(warehouse):
+    _provision_every_table(warehouse)
+    now = datetime.now(tz=UTC)
+    assert warehouse.load_calendar_newest_updated_at(account="z@x.test", calendar_id="primary") is None
+    warehouse._command(
+        "INSERT INTO @calendar_events (account, calendar_id, event_id, updated_at, synced_at) VALUES"
+        " ('z@x.test', 'primary', 'e1', %s, %s), ('z@x.test', 'primary', 'e2', %s, %s),"
+        " ('z@x.test', 'other', 'e3', %s, %s)",
+        (now - timedelta(days=2), now, now - timedelta(days=1), now, now, now),
+    )
+    assert warehouse.load_calendar_newest_updated_at(
+        account="z@x.test", calendar_id="primary"
+    ) == now - timedelta(days=1)
 
 
 def test_whoop_action_required_remains_an_operator_visible_attention_state():

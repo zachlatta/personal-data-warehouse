@@ -67,7 +67,7 @@ AGENT_USAGE_STATEMENT_TIMEOUT_MS = 240_000
 
 #: Targets the view judges against. Below any of them the row reads
 #: ``attention``: the guidance is not landing and the skill/tool text needs work.
-SEARCH_FIRST_TARGET = 0.6
+RIGHT_START_TARGET = 0.6
 PRIORITY_FILTER_TARGET = 0.4
 SQL_ERROR_SESSION_CEILING = 0.1
 #: Contract C17: each week this many top failure shapes are fixed before the next.
@@ -534,7 +534,7 @@ def analyze_search_calls(rows: list[dict[str, Any]]) -> SearchUsageMetrics:
 
 _AGENT_USAGE_CALLS_CTE = """
 WITH ev AS (
-  SELECT source, session_id, seq, occurred_at, subtype, tool_name, turn_id,
+  SELECT source, session_id, seq, occurred_at, subtype, event_type, tool_name, turn_id,
          CASE WHEN source = 'codex' AND subtype = 'item_completed'
               THEN coalesce('{"command":' || substring(raw_json from '{codex_command}') || '}', '')
               ELSE tool_input_json END AS inp0,
@@ -560,7 +560,9 @@ ev2 AS (
   SELECT e.*,
          r.res AS id_res,
          lead(e.res0) OVER (PARTITION BY e.source, e.session_id ORDER BY e.seq) AS next_res,
-         lead(e.subtype) OVER (PARTITION BY e.source, e.session_id ORDER BY e.seq) AS next_subtype
+         lead(e.subtype) OVER (PARTITION BY e.source, e.session_id ORDER BY e.seq) AS next_subtype,
+         lead(e.event_type) OVER (PARTITION BY e.source, e.session_id ORDER BY e.seq) AS next_event_type,
+         lead(e.subtype, 2) OVER (PARTITION BY e.source, e.session_id ORDER BY e.seq) AS next2_subtype
   FROM ev e
   LEFT JOIN results_by_id r
     ON r.source = e.source AND r.session_id = e.session_id
@@ -582,22 +584,45 @@ calls_raw AS (
     -- item_completed row. Count that self-contained row, not both it and the
     -- preceding custom `exec` call, regardless of which candidate branch the
     -- latter matched. Older transcripts retain the id/lead()-based pairing.
+    -- Codex writes a token_usage_record between a code-mode wrapper and its
+    -- first command's item_completed; it is bookkeeping, not a result, so the
+    -- wrapper is still the duplicate. Left in, a wrapper whose commands come
+    -- from an array (`"commands": []`) read as an other_read opener, and
+    -- Codex read 0 first-SQL sessions until 2026-11-29.
+    -- coalesce: a session's last row has no lead(), and NOT (... NULL) would
+    -- silently drop a final call instead of keeping it.
     AND NOT (
       source = 'codex' AND subtype = 'tool_use' AND tool_name = 'exec'
-      AND next_subtype = 'item_completed'
+      AND (coalesce(next_subtype, '') = 'item_completed'
+           OR (coalesce(next_event_type, '') = 'token_usage_record'
+               AND coalesce(next2_subtype, '') = 'item_completed'))
     )
 ),
 calls AS (
   SELECT source, session_id, seq, occurred_at, tool_name,
-    CASE WHEN pg_input_is_valid(inp, 'jsonb') THEN
+    -- The command text: a Codex script's extracted `cmd` literals (its
+    -- script when it has none), Argon's run_command CommandLine(s), or a
+    -- shell tool's command.
+    CASE WHEN pg_input_is_valid(inp, 'jsonb') THEN coalesce(
       CASE WHEN jsonb_typeof(inp::jsonb->'commands') = 'array' THEN
-        (SELECT string_agg(cmd, chr(10)) FROM jsonb_array_elements_text(inp::jsonb->'commands') AS cmd)
-      ELSE coalesce(inp::jsonb->>'command', inp::jsonb->>'cmd', inp) END
+        (SELECT string_agg(cmd, chr(10)) FROM jsonb_array_elements_text(inp::jsonb->'commands') AS cmd) END,
+      CASE WHEN jsonb_typeof(inp::jsonb->'tool_calls') = 'array' THEN
+        (SELECT string_agg(cmd #>> '{}', chr(10))
+         FROM jsonb_path_query(inp::jsonb, '$.tool_calls[*].args.CommandLine') AS cmd) END,
+      inp::jsonb->>'command', inp::jsonb->>'cmd', inp::jsonb->>'input', inp)
       ELSE inp END AS inp, is_mcp,
+    -- The call's own output. Modern Codex nests it at
+    -- payload.item.aggregated_output and Argon writes {"content": "<text>"};
+    -- anything left as raw JSON loses its error line to the quoted-cell
+    -- stripper in the SQL-error predicate, which is why both providers read 0
+    -- SQL-error sessions until 2026-11-29.
     CASE WHEN NOT is_mcp AND pg_input_is_valid(result, 'jsonb') THEN
-      coalesce(result::jsonb #>> '{item,aggregated_output}',
+      coalesce(result::jsonb #>> '{payload,item,aggregated_output}',
+               result::jsonb #>> '{item,aggregated_output}',
                result::jsonb ->> 'aggregated_output', result::jsonb ->> 'output',
-               result::jsonb #>> '{content,0,content}', result::jsonb #>> '{content,0,text}', result)
+               result::jsonb #>> '{content,0,content}', result::jsonb #>> '{content,0,text}',
+               CASE WHEN jsonb_typeof(result::jsonb->'content') = 'string' THEN result::jsonb->>'content' END,
+               result)
       ELSE result END AS result
   FROM calls_raw
 ),
@@ -676,7 +701,12 @@ per_session AS (
          count(*) FILTER (WHERE kind = 'sql') AS sql_calls,
          count(*) FILTER (WHERE kind = 'sql' AND inp ~* 'base_[a-z0-9_]+[.]'
                             AND inp !~* 'timeline[.]' AND inp !~* 'marts_') AS sql_base_only,
-         max(CASE WHEN kind = 'sql' AND {sql_failed} THEN 1 ELSE 0 END)
+         -- A session whose only failures are statement timeouts is counted in
+         -- sql_timeouts, not here: a guessed column costs one retry, a 57014
+         -- costs 30-60 s, and one rate over both hid which was moving.
+         max(CASE WHEN kind = 'sql' AND {sql_failed}
+                   AND NOT (result ~ 'SQLSTATE 57014' AND result !~ 'SQLSTATE (?!57014)[0-9A-Z]{5}')
+                  THEN 1 ELSE 0 END)
              AS sql_error_session,
          count(*) FILTER (WHERE kind = 'sql' AND {sql_failed} AND result ~ 'SQLSTATE 57014') AS sql_timeouts,
          count(*) FILTER (WHERE kind = 'invented') AS invented_calls
