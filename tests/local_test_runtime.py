@@ -583,7 +583,7 @@ class _WarmSlot:
     baseline: _TemplateBaseline
 
 
-MAX_WARM_SLOTS_PER_WORKER = 6
+MAX_WARM_SLOTS_PER_WORKER = 2
 
 
 def warm_slots_enabled(env: Mapping[str, str] = os.environ) -> bool:
@@ -1210,7 +1210,7 @@ def _persistent_postgres_args(*, persistent: bool) -> list[str]:
         # Bound disposable Postgres memory: test tables hold only a few
         # rows, so smaller buffers cut shared + per-backend RAM cleanly.
         "-c",
-        "shared_buffers=128MB" if persistent else "shared_buffers=64MB",
+        "shared_buffers=64MB",
         "-c",
         "work_mem=2MB",
         "-c",
@@ -1338,11 +1338,13 @@ class PostgresTestRuntime:
         return image
 
     def _persistent_config_hash(self, image: str, tmpfs_size: str | None) -> str:
+        memory = self._env.get("PDW_TEST_PG_MEMORY", "1536m").strip() or "1536m" if tmpfs_size else "1024m"
         payload = "\n".join(
             [
                 f"image={image}",
                 f"digest={self._image_digest(image)}",
                 f"tmpfs={tmpfs_size or 'none'}",
+                f"memory={memory}",
                 f"port={self._env.get('PDW_TEST_PG_PORT', '').strip()}",
                 f"args={' '.join(_persistent_postgres_args(persistent=True))}",
                 f"ext={','.join(sorted(POSTGRES_EXTENSIONS))}",
@@ -1463,6 +1465,11 @@ class PostgresTestRuntime:
     ) -> str:
         fixed_port = self._env.get("PDW_TEST_PG_PORT", "").strip() if persistent else ""
         publish_spec = f"127.0.0.1:{fixed_port}:5432" if fixed_port else "127.0.0.1::5432"
+        memory_limit = (
+            self._env.get("PDW_TEST_PG_MEMORY", "1536m").strip() or "1536m"
+            if persistent and tmpfs_size
+            else "1024m"
+        )
         command = [
             "docker",
             "run",
@@ -1470,7 +1477,7 @@ class PostgresTestRuntime:
             "--name",
             container,
             "--memory",
-            "1024m",
+            memory_limit,
         ]
         if persistent and tmpfs_size:
             command += ["--tmpfs", f"/var/lib/postgresql:rw,size={tmpfs_size}"]
