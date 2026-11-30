@@ -31,7 +31,7 @@ from personal_data_warehouse.search_index import (
     vector_literal,
     window_start,
 )
-from personal_data_warehouse.timeline import TimelineSyncEngine
+from personal_data_warehouse.timeline import TimelineSyncEngine, adapter_by_name
 
 
 def _postgres_url() -> str:
@@ -66,11 +66,12 @@ def _provision(wh: PostgresWarehouse) -> None:
     wh.ensure_search_index_tables()
 
 
-def _sync_timeline(wh: PostgresWarehouse) -> None:
+def _sync_timeline(wh: PostgresWarehouse, *, adapters=None) -> None:
     engine = TimelineSyncEngine(
         source_url=_postgres_url(),
         source_schema=wh._schema,
         dest_schema=wh._schema,
+        **({"adapters": adapters} if adapters is not None else {}),
     )
     try:
         engine.run()
@@ -1152,10 +1153,9 @@ def test_bm25_index_probe_reads_every_bm25_index_in_the_warehouse(warehouse: Pos
     every write and can break the table it sits on, so every one is read."""
 
     _provision(warehouse)
-    warehouse.ensure_pipeline_health_tables()
     warehouse._set_search_path()
     _seed_slack(warehouse, ["alpha bravo charlie"])
-    _sync_timeline(warehouse)
+    _sync_timeline(warehouse, adapters=[adapter_by_name("slack_message")])
     warehouse._command(
         "INSERT INTO @upstream_mutation_requests (id, title) VALUES ('r1', 'order the budget meeting')"
     )
@@ -1206,7 +1206,7 @@ def test_bm25_index_bloat_is_a_search_health_row(warehouse: PostgresWarehouse) -
     warehouse.ensure_pipeline_health_tables()
     warehouse._set_search_path()
     _seed_slack(warehouse, ["alpha bravo charlie"])
-    _sync_timeline(warehouse)
+    _sync_timeline(warehouse, adapters=[adapter_by_name("slack_message")])
 
     measured = record_bm25_index_bloat(warehouse)
     assert measured["index_count"] >= 4
