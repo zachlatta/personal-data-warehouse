@@ -461,7 +461,7 @@ func BuildHelper(destinationDir string) (string, error) {
 	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
 		return "", err
 	}
-	defer syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+	defer func() { _ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN) }() // closing the file releases it too
 
 	if isFile(binary) && isFile(stamp) && strings.TrimSpace(readFileIfExists(stamp)) == digest {
 		return appBundle, nil
@@ -535,5 +535,8 @@ func runBounded(timeout time.Duration, name string, args ...string) (string, err
 
 func isFile(path string) bool {
 	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular()
+	if err != nil || info == nil {
+		return false
+	}
+	return info.Mode().IsRegular()
 }

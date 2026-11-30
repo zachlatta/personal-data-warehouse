@@ -1,9 +1,10 @@
 package externalfeeds
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
-	"sort"
+	"slices"
 	"sync"
 )
 
@@ -44,13 +45,13 @@ func (s *MemoryStore) Replace(feed string, items []Item) {
 func (s *MemoryStore) Page(_ context.Context, feed Definition, since uint64, limit int) ([]map[string]any, uint64, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var items []memoryItem
+	items := []memoryItem{}
 	for _, v := range s.feeds[feed.Scope] {
 		if v.seq > since {
 			items = append(items, v)
 		}
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].seq < items[j].seq })
+	slices.SortFunc(items, func(a, b memoryItem) int { return cmp.Compare(a.seq, b.seq) })
 	more := len(items) > limit
 	if more {
 		items = items[:limit]

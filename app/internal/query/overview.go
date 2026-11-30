@@ -408,7 +408,7 @@ func (s *Service) renderOverview(database string, tables []tableRef, facts map[s
 	var out strings.Builder
 	if withPreamble {
 		out.WriteString(startHereBlock())
-		out.WriteString(fmt.Sprintf(overviewPreamble, database))
+		fmt.Fprintf(&out, overviewPreamble, database)
 		out.WriteString("\n")
 	}
 
@@ -432,7 +432,7 @@ func (s *Service) renderOverview(database string, tables []tableRef, facts map[s
 
 	for _, schema := range schemas {
 		relations := bySchema[schema]
-		out.WriteString(fmt.Sprintf("# %s (%d relation%s)\n", schema, len(relations), plural(len(relations))))
+		fmt.Fprintf(&out, "# %s (%d relation%s)\n", schema, len(relations), plural(len(relations)))
 		for _, line := range wrapComment(schemaHeadlines[schema], 88) {
 			if line != "" {
 				out.WriteString("#   " + line + "\n")

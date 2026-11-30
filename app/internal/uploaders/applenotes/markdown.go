@@ -72,10 +72,6 @@ func removeWhitespaceOutside(n *xhtml.Node) bool {
 	return removeWhitespaceInside(n) || (n != nil && n.Type == xhtml.ElementNode && n.Data == "pre")
 }
 
-func isWhitespaceText(n *xhtml.Node) bool {
-	return n != nil && n.Type == xhtml.TextNode && strings.TrimSpace(n.Data) == ""
-}
-
 func (c *converter) canIgnore(n *xhtml.Node, removeInside bool) bool {
 	switch n.Type {
 	case xhtml.ElementNode:

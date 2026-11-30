@@ -1327,9 +1327,10 @@ func PostEngagementPayload(e PostEngagement) map[string]any {
 func ensureStreamOrder(streams []Stream, before, after string) []Stream {
 	iBefore, iAfter := -1, -1
 	for i, s := range streams {
-		if s.Name == before {
+		switch s.Name {
+		case before:
 			iBefore = i
-		} else if s.Name == after {
+		case after:
 			iAfter = i
 		}
 	}

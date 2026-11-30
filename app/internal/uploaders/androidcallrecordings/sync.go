@@ -91,9 +91,11 @@ func BuildMetadata(account, device string, r Recording, audioSHA string, uploade
 		"content_sha256":   audioSHA,
 		"file_modified_at": common.ISOFormat(r.ModifiedAt),
 	}
+	// Fields was decoded from the recorder's own JSON, so the round trip
+	// (which normalises its value types) cannot fail.
 	var fields map[string]any
 	encoded, _ := json.Marshal(r.Fields)
-	json.Unmarshal(encoded, &fields)
+	_ = json.Unmarshal(encoded, &fields)
 	for key, value := range fields {
 		recording[key] = value
 	}

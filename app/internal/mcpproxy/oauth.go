@@ -64,7 +64,10 @@ func (s *Service) discover(ctx context.Context, endpoint string) (*oauthex.Prote
 			candidates = append(candidates, challenge.Params["resource_metadata"])
 		}
 	}
-	u, _ := url.Parse(endpoint)
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, nil, errors.New("MCP endpoint is not a valid URL")
+	}
 	origin := u.Scheme + "://" + u.Host
 	candidates = append(candidates, origin+"/.well-known/oauth-protected-resource"+strings.TrimRight(u.Path, "/"), origin+"/.well-known/oauth-protected-resource")
 	var resource *oauthex.ProtectedResourceMetadata

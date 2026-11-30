@@ -75,7 +75,7 @@ func calendarDayPreviewTargets(mutations []Mutation) []calendarDayPreviewTarget 
 		}
 
 		dayStart := time.Date(start.In(location).Year(), start.In(location).Month(), start.In(location).Day(), 0, 0, 0, 0, location)
-		dayEnd := dayStart.AddDate(0, 0, 1)
+		var dayEnd time.Time
 		allDay := startAllDay && endAllDay
 		if allDay {
 			// Google all-day end dates are exclusive. Using the parsed end as the

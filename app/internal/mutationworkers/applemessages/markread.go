@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -86,7 +87,9 @@ func (e *Executor) markRead(mutation queue.Mutation) queue.Result {
 	// Leave a window Zach opened himself alone; close only the one we open.
 	windowsBefore := -1
 	if out, err := e.runner(countWindowsScript()); err == nil {
-		fmt.Sscanf(strings.TrimSpace(out), "%d", &windowsBefore)
+		if n, perr := strconv.Atoi(strings.TrimSpace(out)); perr == nil {
+			windowsBefore = n
+		}
 	}
 	opened := e.now()
 	if err := e.opener(conversationURL(chat)); err != nil {

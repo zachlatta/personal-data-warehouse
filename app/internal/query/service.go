@@ -237,14 +237,6 @@ func normalizeStatements(statements []Statement) ([]Statement, statementValidati
 	return normalized, statementValidationError{}
 }
 
-func statementQuestions(statements []Statement) []string {
-	questions := make([]string, 0, len(statements))
-	for _, statement := range statements {
-		questions = append(questions, statement.Question)
-	}
-	return questions
-}
-
 // ExecuteFull runs a single read-only SQL statement and returns the entire
 // result formatted as CSV/JSON/NDJSON. It applies no per-field truncation and
 // only enforces the FullQueryRowCap safety
@@ -610,47 +602,6 @@ func (s *Service) describeTable(ctx context.Context, table tableRef) Result {
 	}
 	s.logger.DebugContext(ctx, "schema overview table described", "table", table.DisplayName(), "columns", len(columns), "duration", time.Since(started))
 	return result
-}
-
-func (s *Service) truncateRows(rows []map[string]any) ([]map[string]any, Truncation) {
-	return s.truncateRowsWithMaxRows(rows, s.opts.MaxRows)
-}
-
-func (s *Service) truncateRowsWithMaxRows(rows []map[string]any, maxRows int) ([]map[string]any, Truncation) {
-	trunc := Truncation{MaxRows: maxRows, MaxFieldChars: s.opts.MaxFieldChars}
-	if len(rows) > maxRows {
-		trunc.Rows = true
-		rows = rows[:maxRows]
-	}
-	out := make([]map[string]any, 0, len(rows))
-	for rowIndex, row := range rows {
-		copied := make(map[string]any, len(row))
-		for column, value := range row {
-			switch v := value.(type) {
-			case string:
-				copied[column] = s.truncateString(rowIndex, column, v, &trunc)
-			default:
-				copied[column] = value
-			}
-		}
-		out = append(out, copied)
-	}
-	return out, trunc
-}
-
-func (s *Service) truncateString(rowIndex int, column, value string, trunc *Truncation) string {
-	chars := utf8.RuneCountInString(value)
-	if chars <= s.opts.MaxFieldChars {
-		return value
-	}
-	runes := []rune(value)
-	trunc.Fields = append(trunc.Fields, FieldTruncation{
-		Row:      rowIndex,
-		Column:   column,
-		Returned: s.opts.MaxFieldChars,
-		Total:    chars,
-	})
-	return string(runes[:s.opts.MaxFieldChars])
 }
 
 func rowsToCSV(columns []string, rows []map[string]any) (string, error) {
@@ -1637,10 +1588,6 @@ func rowString(row map[string]any, column string) string {
 	return csvValue(value)
 }
 
-func quotePostgresIdentifier(identifier string) string {
-	return `"` + strings.ReplaceAll(identifier, `"`, `""`) + `"`
-}
-
 func normalizeFormat(format string) string {
 	switch strings.ToLower(strings.TrimSpace(format)) {
 	case "json", "ndjson":
@@ -1648,20 +1595,6 @@ func normalizeFormat(format string) string {
 	default:
 		return "csv"
 	}
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 // hiddenReadableRelationNames lists the ops relations the query role may read.

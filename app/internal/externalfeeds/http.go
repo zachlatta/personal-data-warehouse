@@ -30,7 +30,7 @@ func NewHandler(feed Definition, store Store) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-cache")
 		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", 405)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		if r.URL.Query().Has("offset") {
@@ -46,7 +46,7 @@ func NewHandler(feed Definition, store Store) http.Handler {
 		defer cancel()
 		rows, next, more, err := store.Page(ctx, feed, since, 200)
 		if err != nil {
-			http.Error(w, "feed temporarily unavailable", 503)
+			http.Error(w, "feed temporarily unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		if rows == nil {

@@ -157,6 +157,28 @@ def test_mobile_changes_are_checked_before_landing_and_only_main_can_publish() -
         )
 
 
+def test_ci_runs_the_go_strictness_wall() -> None:
+    """`go build` and `go vet` accept a missed enum case, a dropped error and a nil
+    dereference; the lint wall is what refuses them, so CI must run it."""
+    config = yaml.safe_load((REPO_ROOT / "app/.golangci.yml").read_text())
+    assert config["version"] == "2"
+    enabled = set(config["linters"]["enable"])
+    assert {"errcheck", "exhaustive", "govet", "ineffassign", "staticcheck", "unused"} <= enabled
+    assert config["linters"]["settings"]["exhaustive"]["default-signifies-exhaustive"] is False
+
+    script = (REPO_ROOT / "scripts/go_lint.sh").read_text()
+    assert "golangci-lint\" run" in script
+    assert 'go vet -vettool="$tools/nilaway"' in script
+
+    steps = [step for job in _workflow(PYTHON_TESTS_WORKFLOW)["jobs"].values() for step in job["steps"]]
+    assert any(step.get("run") == "scripts/go_lint.sh" for step in steps), "CI does not run scripts/go_lint.sh"
+    assert any(
+        str(step.get("uses", "")).startswith("actions/setup-go")
+        and step.get("with", {}).get("go-version-file") == "app/go.mod"
+        for step in steps
+    )
+
+
 def test_ci_runs_the_database_backed_contract_suites() -> None:
     """CI must run the whole suite, or explicitly name every contract suite.
 

@@ -104,7 +104,11 @@ func TestPostgresNotifications(t *testing.T) {
 		return w.Code
 	}
 	proof, _ := json.Marshal(map[string]string{"delivery_id": d.ID, "open_proof": d.Alert.OpenProof})
-	if req(APIPath+"/opened", string(proof)) != 200 || req(APIPath+"/opened", string(proof)) != 200 {
+	// Opened twice: the second report of the same open must succeed too.
+	if req(APIPath+"/opened", string(proof)) != 200 {
+		t.Fatal("open failed")
+	}
+	if req(APIPath+"/opened", string(proof)) != 200 {
 		t.Fatal("open failed")
 	}
 	if count(`SELECT count(*) FROM @notification_deliveries WHERE opened_at>'epoch'`) != 1 {

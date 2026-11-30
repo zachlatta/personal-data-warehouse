@@ -517,7 +517,6 @@ func runSQL(client *cliclient.Client, args []string, stdin io.Reader, stdout, st
 	if code != 0 {
 		return code
 	}
-	code = 0
 	input, err := json.Marshal(sqlCommandInput{Question: question, SQL: sql, Format: format})
 	if err != nil {
 		fmt.Fprintln(stderr, "pdw sql:", err)

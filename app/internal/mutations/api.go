@@ -230,7 +230,7 @@ func (s *Service) apiRequestRoute(w http.ResponseWriter, r *http.Request) {
 			apiError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
-		mutation, err := s.store.UpdateSlackMessageMutation(r.Context(), requestID, parts[2], UpdateSlackMessageMutationInput{Text: body.Text}, actor)
+		mutation, err := s.store.UpdateSlackMessageMutation(r.Context(), requestID, parts[2], UpdateSlackMessageMutationInput(body), actor)
 		if err != nil {
 			apiStoreError(w, err)
 			return
@@ -242,7 +242,7 @@ func (s *Service) apiRequestRoute(w http.ResponseWriter, r *http.Request) {
 			apiError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
-		mutation, err := s.store.UpdateTextMessageMutation(r.Context(), requestID, parts[2], UpdateTextMessageMutationInput{Text: body.Text}, actor)
+		mutation, err := s.store.UpdateTextMessageMutation(r.Context(), requestID, parts[2], UpdateTextMessageMutationInput(body), actor)
 		if err != nil {
 			apiStoreError(w, err)
 			return

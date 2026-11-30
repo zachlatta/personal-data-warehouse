@@ -1,0 +1,50 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - exhaustive
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+  settings:
+    errcheck:
+      exclude-functions:
+        # `defer tx.Rollback()` after a Commit returns sql.ErrTxDone by design.
+        - (*database/sql.Tx).Rollback
+    exhaustive:
+      # A default case does not make a switch over one of this module's enums
+      # exhaustive: a new member must be handled where it is switched on.
+      default-signifies-exhaustive: false
+      # Foreign enums with many members, where a switch deliberately handles
+      # the few node kinds or reflect kinds it cares about.
+      ignore-types: ^(reflect\.Kind|golang\.org/x/net/html\.NodeType)$
+    staticcheck:
+      # Everything except the documentation-style checks (package and exported
+      # doc comment wording), capitalised error strings (many name a product:
+      # "Photos", "Full Disk Access") and the De Morgan's-law rewrite hint.
+      checks:
+        - all
+        - -ST1000
+        - -ST1003
+        - -ST1005
+        - -ST1016
+        - -ST1020
+        - -ST1021
+        - -ST1022
+        - -QF1001
+  exclusions:
+    # Unchecked Close/Flush/os.Remove/Setenv and fmt.Fprint* to a writer: the
+    # golangci-lint standard preset. Everything else errcheck finds fails.
+    presets:
+      - std-error-handling
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

@@ -1,6 +1,7 @@
 package voicememos
 
 import (
+	"errors"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -41,6 +42,9 @@ type ProcessRunner func(args ...string) (int, string, error)
 
 // DefaultProcessRunner executes the command.
 func DefaultProcessRunner(args ...string) (int, string, error) {
+	if len(args) == 0 {
+		return 0, "", errors.New("no command to run")
+	}
 	cmd := exec.Command(args[0], args[1:]...)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr

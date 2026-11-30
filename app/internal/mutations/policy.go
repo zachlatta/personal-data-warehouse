@@ -600,6 +600,9 @@ func EvaluatePolicy(in PolicyInput) (PolicyEvaluation, error) {
 		}
 		chosen = matched
 	}
+	if chosen == nil {
+		return review("the request has no mutations for a policy to cover", nil)
+	}
 	eval.PolicyID, eval.PolicyVersion, eval.Mode = chosen.ID, chosen.Version, chosen.Mode
 
 	reasons, err := policyLimitFailures(*chosen, facts, in.Ledger, now, eval.Inputs)

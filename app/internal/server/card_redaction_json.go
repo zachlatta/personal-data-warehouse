@@ -247,7 +247,10 @@ func cardJSONEdits(s string) []cardEdit {
 			if len(inner) > 0 {
 				bounds := cardJSONStringBounds(raw)
 				for _, edit := range inner {
-					encoded, _ := json.Marshal(edit.replacement)
+					encoded, err := json.Marshal(edit.replacement)
+					if err != nil || len(encoded) < 2 {
+						continue
+					}
 					edits = append(edits, cardEdit{token[0] + bounds[edit.start], token[0] + bounds[edit.end], string(encoded[1 : len(encoded)-1])})
 				}
 			}

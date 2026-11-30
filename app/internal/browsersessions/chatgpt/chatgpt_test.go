@@ -213,6 +213,9 @@ func TestEnsureBrowser(t *testing.T) {
 	if _, err := s.EnsureBrowser("netscape", true); err == nil || !strings.Contains(err.Error(), "unknown browser") {
 		t.Fatalf("err = %v", err)
 	}
+	if len(*log) != 0 {
+		t.Fatalf("an installed or unknown browser must not run anything: %v", *log)
+	}
 	s, log = fakeSetup(map[string]bool{}, nil)
 	if _, err := s.EnsureBrowser("", false); err == nil || !strings.Contains(err.Error(), "no Chrome-family browser is installed") {
 		t.Fatalf("err = %v", err)
@@ -270,7 +273,6 @@ func (f fakeValidator) Validate(string) (chatgpt.Validation, error) { return f.r
 type harness struct {
 	deps      chatgpt.Deps
 	published []string
-	installs  []bool
 	discovers []string
 	prompted  bool
 }

@@ -195,15 +195,15 @@ type ingestService struct {
 }
 
 // newIngestService builds the ingestion service from config. It returns
-// (nil, false) when ingestion is not configured, and skips any artifact whose
+// nil when ingestion is not configured, and skips any artifact whose
 // source has no resolvable Drive folder (logging the omission).
-func newIngestService(cfg config.Config, signer *pdwauth.Service, now func() time.Time, logger *slog.Logger) (*ingestService, bool, error) {
+func newIngestService(cfg config.Config, signer *pdwauth.Service, now func() time.Time, logger *slog.Logger) (*ingestService, error) {
 	if !cfg.IngestEnabled() {
-		return nil, false, nil
+		return nil, nil
 	}
 	conn, err := driveConnectionFromConfig(cfg)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	stores := map[string]objectstore.ObjectStore{}
 	for slug, def := range ingestSourceDefs {
@@ -216,7 +216,7 @@ func newIngestService(cfg config.Config, signer *pdwauth.Service, now func() tim
 			conn,
 		))
 		if err != nil {
-			return nil, false, fmt.Errorf("build ingest store for %s: %w", slug, err)
+			return nil, fmt.Errorf("build ingest store for %s: %w", slug, err)
 		}
 		stores[slug] = store
 	}
@@ -237,9 +237,9 @@ func newIngestService(cfg config.Config, signer *pdwauth.Service, now func() tim
 		resumable[a.endpoint] = a
 	}
 	if len(artifacts) == 0 && len(resumable) == 0 {
-		return nil, false, nil
+		return nil, nil
 	}
-	return &ingestService{artifacts: artifacts, resumable: resumable, stores: stores, signer: signer, maxBytes: cfg.IngestMaxObjectBytes, now: now, logger: logger}, true, nil
+	return &ingestService{artifacts: artifacts, resumable: resumable, stores: stores, signer: signer, maxBytes: cfg.IngestMaxObjectBytes, now: now, logger: logger}, nil
 }
 
 type ingestResponse struct {
@@ -428,9 +428,9 @@ func decodeResumableFileRequest(body []byte, timeField string) (resumableFileReq
 }
 
 func (svc *ingestService) handleResumableFile(w http.ResponseWriter, r *http.Request, artifact resumableFileArtifact) {
-	store := svc.stores[artifact.sourceSlug]
-	resumableStore, ok := store.(objectstore.ResumableFileStore)
-	if !ok {
+	store, ok := svc.stores[artifact.sourceSlug]
+	resumableStore, resumable := store.(objectstore.ResumableFileStore)
+	if !ok || !resumable {
 		http.Error(w, "resumable uploads are unavailable", http.StatusNotImplemented)
 		return
 	}

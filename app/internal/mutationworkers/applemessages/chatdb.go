@@ -17,8 +17,6 @@ var appleEpoch = time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func toAppleNanos(t time.Time) int64 { return t.Sub(appleEpoch).Nanoseconds() }
 
-func fromAppleNanos(n int64) time.Time { return appleEpoch.Add(time.Duration(n)).UTC() }
-
 // ChatDBStore reads the live chat.db read-only. These are point lookups for
 // one handle, not the uploader's whole-store scan, so they read the live file
 // (WAL included, which is what makes a just-sent message visible) rather than
@@ -53,12 +51,6 @@ func (s *ChatDBStore) OneToOneChat(handle, service string) (Chat, bool, error) {
 	defer db.Close()
 	return oneToOneChat(db, handle, service)
 }
-
-// findSentCandidateLimit bounds how many outgoing rows to the handle since
-// approval are decoded. A person texted hundreds of times in the window since
-// one approval is not a real shape; past the bound the check fails rather than
-// guess.
-const findSentCandidateLimit = 500
 
 // findSent matches an outgoing message by its handle (a one-to-one message
 // carries the recipient's handle) or by the one-to-one chat it was sent in

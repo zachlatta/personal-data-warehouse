@@ -40,9 +40,6 @@ type cancelStore interface {
 	CancelRequest(ctx context.Context, id string, input CancelInput) (Request, error)
 }
 
-// cancellableStatuses are the mutation statuses a cancel stops.
-var cancellableStatuses = []string{"approved", "failed_retryable"}
-
 func (s *PostgresStore) CancelRequest(ctx context.Context, id string, input CancelInput) (Request, error) {
 	ctx, cancel := s.withTimeout(ctx)
 	defer cancel()

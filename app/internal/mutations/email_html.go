@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -401,7 +402,7 @@ func renderHTMLEmailText(value string, withListMarkers bool) string {
 						top.count++
 						indent := strings.Repeat("  ", len(listStack)-1)
 						if top.ordered {
-							current.WriteString(fmt.Sprintf("%s%d. ", indent, top.count))
+							fmt.Fprintf(&current, "%s%d. ", indent, top.count)
 						} else {
 							current.WriteString(indent + "- ")
 						}
@@ -771,9 +772,10 @@ func collectAllTextNodes(n *html.Node) []*html.Node {
 	var walk func(cur *html.Node)
 	walk = func(cur *html.Node) {
 		for c := cur.FirstChild; c != nil; c = c.NextSibling {
-			if c.Type == html.TextNode {
+			switch c.Type {
+			case html.TextNode:
 				out = append(out, c)
-			} else if c.Type == html.ElementNode {
+			case html.ElementNode:
 				tag := strings.ToLower(c.Data)
 				if tag != "script" && tag != "style" {
 					walk(c)
@@ -1194,8 +1196,7 @@ func patchRichHTMLWithPlainTextEdit(existingEditorHTML string, newPlainText stri
 	wordCellBudget := maxTotalWordLCSCells
 
 	// Apply hunks in reverse order so DOM mutations do not invalidate earlier indices.
-	for hi := len(hunks) - 1; hi >= 0; hi-- {
-		h := hunks[hi]
+	for _, h := range slices.Backward(hunks) {
 		oldCount := h.oldEnd - h.oldStart
 		newCount := h.newEnd - h.newStart
 
@@ -1470,8 +1471,8 @@ func splitWordPieces(w string) []pieceSpan {
 			out = append(out, pieceSpan{core, lo, hi})
 		}
 	}
-	for i := len(tail) - 1; i >= 0; i-- {
-		out = append(out, tail[i])
+	for _, piece := range slices.Backward(tail) {
+		out = append(out, piece)
 	}
 	return out
 }
@@ -1649,7 +1650,10 @@ func patchLineTextNodes(textNodes []*html.Node, newLine string, wordCellBudget *
 		}
 		hunkLen := h.oldEnd - h.oldStart
 		for el, cnt := range inHunk {
-			st := runStats[el]
+			st, ok := runStats[el]
+			if !ok {
+				continue
+			}
 			st.touched = true
 			if cnt < hunkLen {
 				st.crossBound = true
@@ -1671,8 +1675,7 @@ func patchLineTextNodes(textNodes []*html.Node, newLine string, wordCellBudget *
 	}
 
 	// Apply word hunks in reverse order so byte offsets inside earlier text nodes stay valid.
-	for hi := len(hunks) - 1; hi >= 0; hi-- {
-		h := hunks[hi]
+	for _, h := range slices.Backward(hunks) {
 		replacement := joinTokenWords(newWords[h.newStart:h.newEnd])
 
 		if h.oldStart == h.oldEnd {
@@ -2157,8 +2160,8 @@ func htmlEdgeSpacerCounts(h string) (leading, trailing, dupPSpacers int) {
 			break
 		}
 	}
-	for i := len(nodes) - 1; i >= 0; i-- {
-		if isEdgeSpacer(nodes[i]) {
+	for _, n := range slices.Backward(nodes) {
+		if isEdgeSpacer(n) {
 			trailing++
 		} else {
 			break

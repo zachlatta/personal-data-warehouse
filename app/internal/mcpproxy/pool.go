@@ -110,6 +110,7 @@ func (p *sessionPool) releaser(slot poolSlot, session *mcp.ClientSession) func(b
 func (p *sessionPool) evictLocked() {
 	now := poolNow()
 	var oldest poolSlot
+	var oldestSession *pooledSession
 	var oldestAt time.Time
 	for slot, pooled := range p.sessions {
 		if now.Sub(pooled.lastUsed) > poolIdleTimeout {
@@ -118,11 +119,11 @@ func (p *sessionPool) evictLocked() {
 			continue
 		}
 		if oldestAt.IsZero() || pooled.lastUsed.Before(oldestAt) {
-			oldest, oldestAt = slot, pooled.lastUsed
+			oldest, oldestSession, oldestAt = slot, pooled, pooled.lastUsed
 		}
 	}
-	if len(p.sessions) >= poolMaxSessions {
-		go p.sessions[oldest].session.Close()
+	if len(p.sessions) >= poolMaxSessions && oldestSession != nil {
+		go oldestSession.session.Close()
 		delete(p.sessions, oldest)
 	}
 }

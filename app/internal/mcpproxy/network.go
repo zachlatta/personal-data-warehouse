@@ -24,7 +24,10 @@ func validateResourceURL(raw string) error {
 	if err := validateURL(raw); err != nil {
 		return err
 	}
-	u, _ := url.Parse(raw)
+	u, err := url.Parse(raw)
+	if err != nil {
+		return err
+	}
 	if u.RawQuery != "" {
 		return errors.New("MCP endpoint must not contain a query string; use web authentication instead")
 	}
