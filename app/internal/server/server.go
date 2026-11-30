@@ -206,7 +206,9 @@ func NewMux(cfg config.Config, authSvc *pdwauth.Service, runner query.Runner, mu
 }
 
 func NewMuxWithNotifications(cfg config.Config, authSvc *pdwauth.Service, runner query.Runner, notificationSvc *notifications.Service, mutationSvcs ...*mutations.Service) http.Handler {
-	handler, _ := NewMuxWithBackground(context.Background(), cfg, authSvc, runner, notificationSvc, mutationSvcs...)
+	// A nil context builds the request-only mux: no background loop starts,
+	// so discarding the cleanup function leaks nothing.
+	handler, _ := NewMuxWithBackground(nil, cfg, authSvc, runner, notificationSvc, mutationSvcs...) //nolint:staticcheck // SA1012, see above
 	return handler
 }
 
@@ -278,7 +280,10 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 				}
 				notifier.NotifyAsync(mutationNotification(request, mutationSvc.RequestJSON))
 			})
-			go mutationSvc.RunPolicyOutcomes(ctx, policyOutcomeInterval)
+			// A request-only mux (nil ctx) has no lifecycle to stop the loop.
+			if ctx != nil {
+				go mutationSvc.RunPolicyOutcomes(ctx, policyOutcomeInterval)
+			}
 			mutationSvc.SetRequestWithdrawn(func(_ context.Context, request mutations.Request) {
 				notifier.NotifyAsync(mutationWithdrawnNotification(request))
 			})
