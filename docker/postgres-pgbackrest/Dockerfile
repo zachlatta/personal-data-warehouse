@@ -8,6 +8,11 @@ LABEL org.opencontainers.image.description="Postgres with pgBackRest for S3-back
 # only now and then, so without this a Debian security fix (OpenSSL
 # CVE-2026-84782, deb12u2, on 2026-10-27) waits for upstream (sysadmin
 # mew-coolify/2026-10-27-general-maintenance.md).
+# The build cache reuses this layer until the base image changes, so a Debian
+# fix that lands between base rebuilds needs a new stamp: zlib CVE-2026-85091
+# (1:1.2.13.dfsg-1+deb12u1) on 2026-11-30 (sysadmin
+# mew-coolify/2026-11-30-general-maintenance.md).
+ARG APT_UPGRADE_STAMP=2026-11-30
 RUN apt-get update \
     && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends \
