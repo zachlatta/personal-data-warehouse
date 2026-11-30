@@ -164,7 +164,17 @@ def _item_provisioner(item: pytest.Item):
     return next(iter(found)) if len(found) == 1 else None
 
 
+# Up to this many explicit `::` node IDs run in this process (as with -n 0):
+# starting one xdist worker and sampling busy CPUs for 0.25 s cost more than
+# the tests (one unit test: 0.92 s with a worker, 0.37 s without; ditto,
+# 2026-11-29).
+IN_PROCESS_MAX_NODES = 2
+
+
 def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
+    target_nodes = target_node_count(config.args, rootdir=Path(config.rootpath))
+    if target_nodes is not None and target_nodes <= IN_PROCESS_MAX_NODES:
+        return 0
     load_dotenv()
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
     return auto_worker_count(
@@ -172,7 +182,7 @@ def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
         cpus=cpus,
         busy_cpus=busy_cpus_now(),
         available_bytes=available_memory_bytes(),
-        target_nodes=target_node_count(config.args, rootdir=Path(config.rootpath)),
+        target_nodes=target_nodes,
     )
 
 

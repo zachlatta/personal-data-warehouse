@@ -29,7 +29,6 @@ import json
 import time
 from typing import Any
 
-from curl_cffi import requests as cffi_requests
 
 DEFAULT_BASE_URL = "https://chatgpt.com"
 # The Chrome build curl_cffi impersonates at the TLS layer; the UA header
@@ -123,9 +122,14 @@ class ChatGPTBackendClient:
         if not session_credential:
             raise ChatGPTAuthError("no ChatGPT session credential configured")
         self._cookie_header = _cookie_header(session_credential)
-        self._session = (
-            session if session is not None else cffi_requests.Session(impersonate=DEFAULT_IMPERSONATE)
-        )
+        if session is None:
+            # Imported here, not at module level: postgres.py imports this
+            # module, and curl_cffi (with bs4 and markdownify behind it) was
+            # ~50 ms of every test process's startup.
+            from curl_cffi import requests as cffi_requests
+
+            session = cffi_requests.Session(impersonate=DEFAULT_IMPERSONATE)
+        self._session = session
         self._base = base_url.rstrip("/")
         self._user_agent = user_agent
         self._timeout = timeout
