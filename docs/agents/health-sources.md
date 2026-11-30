@@ -356,9 +356,18 @@ against WHOOP. `base_whoop` and `base_whoop_private` are unchanged by this sourc
 
 | relation | grain | notes |
 | --- | --- | --- |
-| `base_openwhoop.hr_samples` | one row per sample, PK `(account, device, sample_at)` | `bpm`, `rr_intervals_ms` (`double precision[]`, ms, in the order the strap sent them: the app's `rrIntervalsCsv`, else its single `rrMs`, else empty), `source` (`ble`) |
+| `base_openwhoop.hr_samples` | one row per sample, PK `(account, device, sample_at)` | `bpm`, `rr_intervals_ms` (`double precision[]`, ms, in the order the strap sent them: the app's `rrIntervalsCsv`, else its single `rrMs`, else empty), `source` (`ble`; `ble_v0` = pre-2026-11-30 decoder, invalid) |
 | `base_openwhoop.daily_cycles` | one row per day the app scored, PK `(account, device, cycle_id)` | strain, recovery, RHR (`resting_heart_rate_bpm`), `hrv_ms`, sleep stage minutes, SpO2, skin temperature, kJ; `source = 'pdw'` is a WHOOP cloud row the app copied from PDW, not an estimate |
 | `base_openwhoop.activities` | one row per activity, PK `(account, device, activity_id)` | detected (`source = 'local'`, id `auto-<startMs>`), logged (`manual`) or copied from WHOOP (`pdw`); minutes per HR zone `zone0_minutes`..`zone5_minutes` |
+
+**Rows before 2026-11-30 are not heart rate.** The app's WHOOP 5.0 decoder read the wrong
+bytes until sysadmin commit `f960484` (2026-11-30): realtime `bpm` was a byte of the packet's
+timestamp (107 for most of 2026-11-28..30) and history drains were stamped with their arrival
+time, so its strain, activities and cycles from then are wrong too. App v3 marks those rows
+`source = 'ble_v0'` (`hr_samples`) and `'local_v0'` (`daily_cycles`, `activities`); skip both.
+Only `source = 'ble'` rows written by the fixed app are 1 Hz heart rate (checked against
+`base_whoop_private.heart_rate_samples`: MAE 0.5 bpm). See the sysadmin repo's
+`pichu/2026-11-30-openwhoop-hr-decoding.md`.
 
 Every table carries `raw_json`: the app's columns the warehouse does not type, normally `{}`.
 The uploader reads columns by name, so a column a later app version adds lands there instead
@@ -366,8 +375,8 @@ of breaking the read, and a table the app has not created yet is skipped. A colu
 left NULL is stored as 0 (or the epoch for a time), per the warehouse convention. Cycles and
 activities change in place on the phone (a day recomputed, an activity relabelled); the
 latest upload wins. A row the phone deletes stays in PDW, and so does the history the app
-loses: Room is built with `fallbackToDestructiveMigration()`, so a schema bump without a
-migration wipes the phone's database, and PDW is then the only copy.
+loses. Since sysadmin `cec19bc` (2026-11-29) Room has no destructive fallback: every schema
+bump needs a migration, and an unmigrated bump fails instead of wiping the phone's database.
 
 Not on the timeline (`TIMELINE_EXEMPT_BASE_SCHEMAS`): the samples are telemetry, and WHOOP's
 own cycles, sleeps and workouts already reach `timeline.events` from `base_whoop`.
