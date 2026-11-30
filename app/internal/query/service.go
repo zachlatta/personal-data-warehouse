@@ -1374,11 +1374,7 @@ func catalogRelationHint(schema, name string) string {
 			inSchema = append(inSchema, c)
 		}
 	}
-	domain := schemaDomain(schema)
-	sameDomain := func(other string) bool {
-		otherDomain := schemaDomain(other)
-		return domain != "" && otherDomain != "" && (strings.Contains(otherDomain, domain) || strings.Contains(domain, otherDomain))
-	}
+	sameDomain := func(other string) bool { return sameSchemaDomain(schema, other) }
 	synonym := tableRemaps[strings.TrimPrefix(schema, "base_")+"_"+name]
 	tier := func(c candidate) int {
 		switch {

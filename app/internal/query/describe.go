@@ -235,21 +235,26 @@ func (s *Service) relationsLike(ctx context.Context, name string) []tableRef {
 // marts_calendar.x is far likelier to mean base_google_calendar.x than
 // base_android_notifications.x, which sorts first alphabetically.
 func rankByDomain(refs []tableRef, schema string) []tableRef {
-	domain := schemaDomain(schema)
-	if domain == "" {
+	if schemaDomain(schema) == "" {
 		return refs
 	}
 	ranked := make([]tableRef, 0, len(refs))
 	var others []tableRef
 	for _, ref := range refs {
-		other := schemaDomain(ref.Schema)
-		if other != "" && (strings.Contains(other, domain) || strings.Contains(domain, other)) {
+		if sameSchemaDomain(schema, ref.Schema) {
 			ranked = append(ranked, ref)
 		} else {
 			others = append(others, ref)
 		}
 	}
 	return append(ranked, others...)
+}
+
+// sameSchemaDomain reports whether two layered schemas cover one domain, one
+// domain name containing the other: marts_calendar ~ base_google_calendar.
+func sameSchemaDomain(a, b string) bool {
+	da, db := schemaDomain(a), schemaDomain(b)
+	return da != "" && db != "" && (strings.Contains(da, db) || strings.Contains(db, da))
 }
 
 // schemaDomain strips the layer prefix: base_google_calendar -> google_calendar.
