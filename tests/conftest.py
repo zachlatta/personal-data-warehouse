@@ -254,9 +254,10 @@ _TEST_SCHEMA_MAX_AGE = timedelta(hours=12)
 
 def make_test_schema(label: str = "") -> str:
     active = active_database()
-    if active is not None and active.provisioner is not None and not label and not active.namespace_taken:
-        # The test's database was cloned from a template provisioned in this
-        # namespace; its first warehouse is that warehouse.
+    if active is not None and not active.fresh_db and not label and not active.namespace_taken:
+        # The test's database was cloned from a template already initialized in
+        # this namespace (schemas, query-role grants, schema comments, and any
+        # @provisions_template tables); its first warehouse is that warehouse.
         active.namespace_taken = True
         return active.namespace
     stamp = datetime.now(tz=UTC).strftime("%Y%m%d%H%M%S")

@@ -161,3 +161,21 @@ def test_a_cloned_template_is_exactly_what_its_helper_builds(provision, worker) 
             assert cloned[kind] == fresh[kind], f"cloned template differs from a fresh build in {kind}"
     finally:
         databases.close()
+
+
+def test_constructor_template_is_exactly_a_fresh_warehouse_constructor() -> None:
+    databases = DisposableDatabases.create(_owned_postgres_url(), worker="gw9002")
+    try:
+        fresh_url = databases.clone(databases.base_template)
+        fresh_namespace = f"{databases.namespace}_ctor_fresh"
+        warehouse = PostgresWarehouse(fresh_url, schema=fresh_namespace)
+        warehouse.close()
+
+        cloned_url = databases.clone(databases.template_for(None))
+        fresh = _catalog(fresh_url, fresh_namespace)
+        cloned = _catalog(cloned_url, databases.namespace)
+        assert len(fresh["schemas"]) > 30, "constructor built fewer than the canonical schemas"
+        for kind in fresh:
+            assert cloned[kind] == fresh[kind], f"constructor template differs from a fresh build in {kind}"
+    finally:
+        databases.close()

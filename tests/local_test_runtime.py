@@ -874,6 +874,8 @@ class DisposableDatabases:
         self.namespace = namespace
         ext_hash = hashlib.sha256(",".join(sorted(POSTGRES_EXTENSIONS)).encode("utf-8")).hexdigest()[:8]
         self.base_template = f"pdw_tmpl_ext_{ext_hash}"
+        self.constructor_template = f"pdw_tmpl_ctor_{warehouse_schema_hash()}"
+        self._constructor_ready = False
         self._full_templates: dict[int, str] = {}
         self._ephemeral_templates: set[str] = set()
         self._warm_slots: dict[str, _WarmSlot] = {}
@@ -968,10 +970,27 @@ class DisposableDatabases:
             with self._admin.cursor() as cursor:
                 cursor.execute("SELECT pg_advisory_unlock(%s)", (lock_key,))
 
+    def ensure_constructor_template(self) -> str:
+        """Build the constructor-initialized template (schemas + grants + comments) once per cluster."""
+        if not self._constructor_ready:
+            from personal_data_warehouse.postgres import PostgresWarehouse
+
+            def build(staging_url: str) -> None:
+                warehouse = PostgresWarehouse(staging_url, schema=self.namespace)
+                warehouse.close()
+
+            self._ensure_cluster_template(
+                self.constructor_template,
+                source_template=self.base_template,
+                builder=build,
+            )
+            self._constructor_ready = True
+        return self.constructor_template
+
     def template_for(self, provisioner: Callable[..., object] | None) -> str:
-        """The base template, or the one ``provisioner`` built (shared across workers)."""
+        """The constructor-initialized template, or the one ``provisioner`` built."""
         if provisioner is None:
-            return self.base_template
+            return self.ensure_constructor_template()
         key = id(provisioner)
         if key not in self._full_templates:
             from personal_data_warehouse.postgres import PostgresWarehouse
@@ -986,7 +1005,8 @@ class DisposableDatabases:
                 finally:
                     warehouse.close()
 
-            self._ensure_cluster_template(name, source_template=self.base_template, builder=build)
+            source = self.ensure_constructor_template()
+            self._ensure_cluster_template(name, source_template=source, builder=build)
             if not is_shared:
                 self._ephemeral_templates.add(name)
             self._full_templates[key] = name
