@@ -19,21 +19,32 @@ What a test's inputs are, recorded while it runs (the `Recorder` plugin below):
   (imports, constants, class bodies, decorators, signatures) is the module's
   `<module>` block, and so is the body of a memoised function or one that sets
   globals, and any function that ran while a repository module was importing
-  (module-level SQL builders, registries). A test depends on the `<module>`
-  block of every repository module it imported, entered or reached through a
-  static import. A template database a worker built once counts for every
-  test that cloned it;
+  (module-level SQL builders, registries), or that was called from inside a
+  memoised or module-state function (one that fills a module-level dict or
+  list). A test depends on the `<module>` block of every repository module it
+  imported, entered or reached through a static import;
+- the build of every template database it was cloned from. Templates outlive
+  runs in the persistent test cluster, so the map stores each template's build
+  dependencies under the template's cluster name (a hash of every build
+  input). A run whose map lacks that exact name builds its own copy inside the
+  recorder; a test cloned from a build the map never saw is marked
+  `unmapped` and selected again;
 - the repository files it opened (an audit hook), the directories it listed,
-  and the programs it ran: `go` depends on every non-Python path plus the
-  Python files Go sources name; `git`, a child Python and anything unknown
-  depend on the whole tree; a script on its directory.
+  and the programs it ran (see the rules below);
 
 A run selects every test with a changed input, every test that failed last
 time, and every test file that is new or whose `<module>` block changed.
 Anything the map cannot judge forces a full run: no map yet, a change to
-pytest configuration, the lock file, conftest.py, local_test_runtime.py, this
-module, `.env`, the test environment, or any code or file the session used
-outside a test (startup, collection hooks). When in doubt it selects.
+pytest configuration, the lock file, any conftest.py, the warehouse catalog,
+local_test_runtime.py, this module, `.env`, the test environment, a path the
+map has never seen (a new file other than a test file: an existence check is
+not a read), or any code or file the session used outside a test (startup,
+collection hooks). Programs: `go` and a compiled Go test binary depend on
+every non-Python path; a shell running a repository script on every
+non-Python path and bin/ (the whole tree if it or anything it sources starts
+Python or cannot be resolved); git, uv, docker build and any child Python on
+the whole tree, and so does a forked or multiprocessing child (its code runs
+where the recorder cannot see it). When in doubt it selects.
 
 The full suite stays the gate before landing and in CI: `bin/pytest-fast
 --full` runs everything and rebuilds the map.
@@ -59,7 +70,7 @@ ROOT_PREFIX = str(ROOT) + os.sep
 STATE_DIR = ROOT / ".pytest_cache" / "pdw-fast"
 DB_PATH = STATE_DIR / "map.sqlite"
 RUN_DIR_ENV = "PDW_FAST_RUN_DIR"
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 
 # A change to any of these files makes the map untrustworthy: full run.
 INFRA_FILES = (
@@ -73,6 +84,15 @@ INFRA_FILES = (
     "tests/incremental.py",
     "bin/pytest-fast",
 )
+# Paths whose change always forces a full run, wherever they appear: pytest
+# loads every conftest.py at startup, and the catalog decides every schema,
+# template and generated Go file.
+FULL_RUN_NAMES = ("conftest.py",)
+FULL_RUN_PATHS = ("src/personal_data_warehouse/warehouse_catalog.json",)
+TEMPLATES_ENV = "PDW_FAST_TEMPLATES"
+# Functions that read files only to fingerprint them for a cache key.
+FINGERPRINT_OPENERS = frozenset({"tests/local_test_runtime.py::_hash_file"})
+CONSTRUCTOR_TEMPLATE = "@constructor"
 # Environment that changes what tests do. PATH is left out on purpose: it
 # differs between shells; the programs tests run are pinned by INFRA_PROGRAMS.
 INFRA_ENV_PREFIXES = ("PDW_", "POSTGRES_", "CI", "GITHUB_ACTIONS", "PYTEST_")
@@ -122,11 +142,16 @@ class ParsedFile:
         # with their function; module-level ones belong to <module>)
         self.imports: dict[str, set[str]] = defaultdict(set)
         self.package = _package_of(relpath)
+        # qualnames whose body is folded into <module> (memoised, global-
+        # setting, or filling a module-level container): what they compute
+        # serves every later caller, so their callees are module state too.
+        self.shared: set[str] = set()
         try:
             tree = ast.parse(source)
         except SyntaxError:
             self.blocks[MODULE] = "syntax-error:" + sha(source)
             return
+        self._module_names = _module_level_names(tree)
         self._visit_body(tree.body, prefix="", owner=MODULE)
         self.blocks[MODULE] = sha(ast.dump(tree))
 
@@ -164,7 +189,8 @@ class ParsedFile:
         # A memoised function or one that sets module globals runs once and
         # serves every later caller: its body is part of the enclosing block,
         # so a change to it selects everyone who depends on that block.
-        if _is_shared(node):
+        if _is_shared(node, getattr(self, "_module_names", frozenset())):
+            self.shared.add(qualname)
             self._visit_body(node.body, prefix=f"{qualname}.<locals>.", owner=owner)
             return
         key = qualname
@@ -217,6 +243,7 @@ class StoredFile(ParsedFile):
         self.blocks = blocks
         self.imports = imports
         self.package = _package_of(relpath)
+        self.shared = set()
 
 
 def _is_type_checking(test: ast.expr) -> bool:
@@ -225,13 +252,51 @@ def _is_type_checking(test: ast.expr) -> bool:
     )
 
 
-def _is_shared(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+_MUTATORS = frozenset({"append", "add", "update", "setdefault", "extend", "insert", "pop", "popitem",
+                       "remove", "discard", "clear", "__setitem__", "appendleft"})
+
+
+def _module_level_names(tree: ast.Module) -> frozenset[str]:
+    names: set[str] = set()
+    for statement in tree.body:
+        targets: list[ast.expr] = []
+        if isinstance(statement, ast.Assign):
+            targets = statement.targets
+        elif isinstance(statement, (ast.AnnAssign, ast.AugAssign)):
+            targets = [statement.target]
+        for target in targets:
+            for node in ast.walk(target):
+                if isinstance(node, ast.Name):
+                    names.add(node.id)
+    return frozenset(names)
+
+
+def _is_shared(node: ast.FunctionDef | ast.AsyncFunctionDef, module_names: frozenset[str] = frozenset()) -> bool:
+    """Whether a function's effect outlives the call that made it: memoised,
+    setting a global, or filling a module-level container (a cache dict, a
+    registry list). Such a body is module state for every later caller."""
     for decorator in node.decorator_list:
         target = decorator.func if isinstance(decorator, ast.Call) else decorator
         name = target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", "")
         if name in CACHE_DECORATORS:
             return True
-    return any(isinstance(child, ast.Global) for child in ast.walk(ast.Module(body=node.body, type_ignores=[])))
+    body = ast.Module(body=node.body, type_ignores=[])
+    local: set[str] = {a.arg for a in ast.walk(node.args) if isinstance(a, ast.arg)}
+    for child in ast.walk(body):
+        if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store):
+            local.add(child.id)
+    for child in ast.walk(body):
+        if isinstance(child, ast.Global):
+            return True
+        container = None
+        if isinstance(child, (ast.Subscript, ast.Attribute)) and isinstance(child.ctx, (ast.Store, ast.Del)):
+            container = child.value
+        elif (isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute)
+              and child.func.attr in _MUTATORS):
+            container = child.func.value
+        if isinstance(container, ast.Name) and container.id in module_names and container.id not in local:
+            return True
+    return False
 
 
 def _package_of(relpath: str) -> str:
@@ -281,6 +346,21 @@ def _find_module_path(name: str) -> str | None:
 
 # --- recording: the pytest plugin --------------------------------------------------
 
+_SHARED_BY_FILE: dict[str, frozenset[str]] = {}
+
+
+def _runtime_shared_names(filename: str) -> frozenset[str]:
+    """Qualnames of the module-state functions in a repository file (parsed once)."""
+    found = _SHARED_BY_FILE.get(filename)
+    if found is None:
+        try:
+            found = frozenset(ParsedFile(filename, Path(filename).read_text()).shared)
+        except (OSError, UnicodeDecodeError):
+            found = frozenset()
+        _SHARED_BY_FILE[filename] = found
+    return found
+
+
 
 class Recorder:
     """Per-process recorder of what each test (and the session around it) used."""
@@ -296,7 +376,8 @@ class Recorder:
         self.tests: dict[str, dict] = {}
         self.fixture_ctx: dict[int, str] = {}
         self.import_codes: set[tuple[str, str]] = set()
-        self.templates: set[str] = set()
+        # per test: template key -> the cluster template name it resolved to
+        self.templates: dict[str, str] = {}
         self.ctx = "@global"
         self._codes = self.codes[self.ctx]
         self._self_file = str(Path(__file__).resolve())
@@ -311,6 +392,7 @@ class Recorder:
 
         getframe = sys._getframe
         import_codes = self.import_codes
+        shared_names = _runtime_shared_names
 
         def on_code(code, offset):  # noqa: ARG001 - sys.monitoring signature
             filename = code.co_filename
@@ -324,9 +406,13 @@ class Recorder:
                     frame = getframe(1).f_back
                     while frame is not None:
                         outer = frame.f_code
-                        if outer.co_name == "<module>" and outer.co_filename.startswith(ROOT_PREFIX) and (
-                            not outer.co_filename.startswith(venv)
+                        outer_file = outer.co_filename
+                        if outer_file.startswith(ROOT_PREFIX) and not outer_file.startswith(venv) and (
+                            outer.co_name == "<module>" or outer.co_qualname in shared_names(outer_file)
                         ):
+                            # Called while a module imports, or from inside a
+                            # memoised / module-state function: its result is
+                            # kept for later callers, not just this test.
                             import_codes.add(key)
                             break
                         frame = frame.f_back
@@ -353,6 +439,11 @@ class Recorder:
             if isinstance(path, int) or path is None:
                 return
             self._record_open(os.fsdecode(path))
+        elif event == "sqlite3.connect":
+            # sqlite opens its file in C, past the open hook.
+            database = args[0] if args else None
+            if isinstance(database, (str, bytes, os.PathLike)) and os.fsdecode(database) not in ("", ":memory:"):
+                self._record_open(os.fsdecode(database))
         elif event in ("os.listdir", "os.scandir"):
             path = args[0] if args else "."
             if isinstance(path, int):
@@ -365,6 +456,11 @@ class Recorder:
             relative = rel(os.path.abspath(os.fsdecode(args[0])))
             if relative is not None and self._repo_caller():
                 self.listings[self.ctx].add(relative.split("*", 1)[0].rsplit("/", 1)[0] or ".")
+        elif event in ("os.fork", "os.forkpty", CHILD_PROCESS_EVENT):
+            # A forked or multiprocessing child runs repository code this
+            # recorder never sees: like a child Python, it can use anything.
+            if self._repo_caller(imports_count=True):
+                self.programs[self.ctx].add(("<fork>", "cwd="))
         elif event in ("subprocess.Popen", "os.system", "os.posix_spawn", "os.exec"):
             # Only programs repository code started: not xdist's own workers.
             if not self._repo_caller(imports_count=True):
@@ -405,6 +501,11 @@ class Recorder:
                 opener = f"{rel(filename)}::{frame.f_code.co_qualname}"
                 break
             frame = frame.f_back
+        if opener in FINGERPRINT_OPENERS:
+            # Hashing a file to name a cache entry is not using it: the
+            # template names it yields are tracked by name (see
+            # _record_template_builds), and a stale entry is never reused.
+            return
         if "__pycache__" in relative:
             # importlib reading a bytecode cache: the import of the .py beside it
             directory, _, name = relative.rpartition("/__pycache__/")
@@ -435,12 +536,12 @@ class Recorder:
             self.switch(previous)
 
     def pytest_runtest_protocol(self, item, nextitem):  # noqa: ARG002
-        self.templates = set()
+        self.templates = {}
         self.switch(f"@test:{item.nodeid}")
         try:
             return (yield)
         finally:
-            record_templates = sorted(self.templates)
+            record_templates = dict(sorted(self.templates.items()))
             fixtures = set()
             info = getattr(item, "_fixtureinfo", None)
             for defs in (info.name2fixturedefs.values() if info else ()):
@@ -493,6 +594,27 @@ class Recorder:
         (self.out_dir / f"{worker}.json").write_text(json.dumps(payload))
 
 
+CHILD_PROCESS_EVENT = "pdw_fast.child_process"
+
+
+def _install_child_process_hook() -> None:
+    """Audit every multiprocessing start: spawn and forkserver children are
+    started without an os.fork or subprocess audit event in this process."""
+    import multiprocessing.process
+
+    base = multiprocessing.process.BaseProcess
+    if getattr(base.start, "_pdw_fast", False):
+        return
+    original = base.start
+
+    def start(self):
+        sys.audit(CHILD_PROCESS_EVENT)
+        return original(self)
+
+    start._pdw_fast = True
+    base.start = start
+
+
 def _install_plugin_hooks() -> None:
     import pytest
 
@@ -507,6 +629,7 @@ if os.environ.get(RUN_DIR_ENV) and "pytest" in sys.modules:
     # Imported as a plugin (`-p tests.incremental`) before conftest.py, so the
     # session's own startup code is recorded too.
     _install_plugin_hooks()
+    _install_child_process_hook()
     _RECORDER = Recorder(Path(os.environ[RUN_DIR_ENV]))
 
 
@@ -516,28 +639,61 @@ def pytest_configure(config) -> None:
         _record_template_builds(_RECORDER)
 
 
+def template_key(provisioner) -> str:
+    if provisioner is None:
+        return CONSTRUCTOR_TEMPLATE
+    target = getattr(provisioner, "__wrapped__", provisioner)
+    return f"{getattr(target, '__module__', '')}.{getattr(target, '__qualname__', '')}"
+
+
+def _known_templates() -> dict[str, str]:
+    path = os.environ.get(TEMPLATES_ENV, "")
+    try:
+        return json.loads(Path(path).read_text()) if path else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def _record_template_builds(recorder: Recorder) -> None:
-    """A worker builds each provisioner's template database inside the first
-    test that needs it; later tests only clone it. Record the build in its own
-    context and charge it to every test that asks for that template."""
+    """Charge a template's build code to every test that clones it.
+
+    A template is built once (per cluster, which outlives runs) and later
+    tests only clone it, so its build code runs in no test. The map keeps each
+    template's build dependencies under the template's cluster name, which
+    hashes every input of the build. When the map holds the deps for exactly
+    that name they are reused; otherwise this run builds its own copy, inside
+    the recorder, and the map learns them."""
     from tests import local_test_runtime
 
     databases = local_test_runtime.DisposableDatabases
     original = databases.template_for
     if getattr(original, "_pdw_fast", False):
         return
+    known = _known_templates()
 
-    def template_for(self, provisioner):
-        if provisioner is None:
-            return original(self, provisioner)
-        target = getattr(provisioner, "__wrapped__", provisioner)
-        key = f"@template:{getattr(target, '__module__', '')}.{getattr(target, '__qualname__', '')}"
-        recorder.templates.add(key)
-        previous = recorder.switch(key)
+    def build_in(key: str, call):
+        previous = recorder.switch(f"@template:{key}")
         try:
-            return original(self, provisioner)
+            return call()
         finally:
             recorder.switch(previous)
+
+    def template_for(self, provisioner, **kwargs):
+        ctor_name = self.template_name(None)
+        recorder.templates[CONSTRUCTOR_TEMPLATE] = ctor_name
+        ctor_private = known.get(CONSTRUCTOR_TEMPLATE) != ctor_name
+        build_in(CONSTRUCTOR_TEMPLATE, lambda: self.ensure_constructor_template(private=ctor_private))
+        if provisioner is None:
+            return self.ensure_constructor_template(private=ctor_private)
+        key = template_key(provisioner)
+        name = self.template_name(provisioner)
+        if not name.startswith(local_test_runtime.TEMPLATE_PREFIX):
+            # A helper defined inside a test gets a template of its own,
+            # built fresh in this process: its build is the test's own code.
+            return original(self, provisioner, private_base=ctor_private)
+        recorder.templates[key] = name
+        private = known.get(key) != name
+        return build_in(key, lambda: original(self, provisioner, private=private, private_base=ctor_private))
 
     template_for._pdw_fast = True
     databases.template_for = template_for
@@ -562,6 +718,9 @@ CREATE TABLE IF NOT EXISTS shared (data TEXT, opener TEXT);
 CREATE INDEX IF NOT EXISTS shared_by_data ON shared (data);
 CREATE TABLE IF NOT EXISTS import_blocks (path TEXT, block TEXT, PRIMARY KEY (path, block));
 CREATE TABLE IF NOT EXISTS infra (path TEXT, block TEXT);
+CREATE TABLE IF NOT EXISTS known (path TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS template_deps (template TEXT, name TEXT, path TEXT, block TEXT);
+CREATE INDEX IF NOT EXISTS template_deps_by_template ON template_deps (template);
 CREATE INDEX IF NOT EXISTS infra_by_path ON infra (path);
 """
 
@@ -700,20 +859,112 @@ def glob_matches(prefix: str, path: str) -> bool:
     return path.startswith(prefix)
 
 
+SHELLS = ("sh", "bash", "zsh", "dash")
+# Programs a shell script can start that read Python sources or the whole tree.
+_STARTS_PYTHON = re.compile(r"python|\buv\b|pytest|-m\s+personal_data_warehouse|\.py\b|\bgit\b|\bdocker\b|"
+                            r"\bmake\b|\beval\b")
+
+
+def _shell_script(argv: list[str], cwd: str) -> tuple[str, str] | None:
+    """What a shell was asked to run: ("file", repo path) or ("inline", text),
+    or None (stdin, or a script outside the repository)."""
+    for index, arg in enumerate(argv):
+        if arg == "-c":
+            return ("inline", argv[index + 1]) if index + 1 < len(argv) else None
+        if arg.startswith("-"):
+            continue
+        absolute = os.path.abspath(os.path.join(cwd or str(ROOT), arg))
+        relative = rel(absolute)
+        return ("file", relative) if relative is not None and os.path.isfile(absolute) else None
+    return None
+
+
+_SOURCE_LINE = re.compile(r"^\s*(?:\.|source)\s+(\S+)")
+
+
+def _shell_runs_python(kind: str, target: str) -> bool:
+    """Whether a script (or inline text) or anything it sources starts Python
+    (comments aside). Conservative: any mention counts, and so does a sourced
+    file that cannot be resolved to a repository file (in its own directory or
+    bin/, or by absolute path). A sourced .env is data, not code."""
+    todo: list[tuple[Path | None, str | None]] = [(ROOT / target, None) if kind == "file" else (None, target)]
+    seen: set[Path] = set()
+    while todo:
+        path, text = todo.pop()
+        if path is not None:
+            if path in seen:
+                continue
+            seen.add(path)
+            try:
+                text = path.read_text(errors="replace")
+            except OSError:
+                return True
+        lines = [line for line in (text or "").splitlines() if not line.lstrip().startswith("#")]
+        if _STARTS_PYTHON.search("\n".join(lines)):
+            return True
+        base = path.parent if path is not None else ROOT
+        for line in lines:
+            match = _SOURCE_LINE.match(line)
+            if match is None:
+                continue
+            raw = match.group(1).strip("\"'")
+            name = raw.rsplit("/", 1)[-1]
+            if name == ".env":
+                continue
+            found = []
+            if raw.startswith("/") and "$" not in raw:
+                if rel(os.path.abspath(raw)) is None or not os.path.isfile(raw):
+                    return True  # outside the repository, or missing
+                found = [Path(raw)]
+            else:
+                found = [d / name for d in (base, ROOT / "bin") if (d / name).is_file()]
+            if not found:
+                return True
+            todo.extend((candidate, None) for candidate in found)
+    return False
+
+
 def program_prefixes(programs: set[tuple[str, ...]]) -> set[str]:
     prefixes: set[str] = set()
     for program, *rest in programs:
         name = os.path.basename(program)
         cwd = rest[-1][4:] if rest and rest[-1].startswith("cwd=") else ""
         argv = rest[:-1] if rest and rest[-1].startswith("cwd=") else rest
-        if name == "go" or name.startswith("go1"):
+        cached_go = program.startswith(str(ROOT / ".pytest_cache" / "pdw-go-bins")) or (
+            ".pytest_cache/pdw-go-bins/" in program)
+        if name == "go" or name.startswith("go1") or cached_go:
+            # A compiled Go test binary (tests/go_test_runner.py) is the whole
+            # app/ tree and its embeds, like `go` itself.
             # Go tests read fixtures, workflows and the catalog outside app/,
             # and a few name a Python file: every non-.py path, plus those.
             prefixes.add(NON_PYTHON)
             prefixes.update(FILE_PREFIX + path for path in go_python_reads())
-        elif name in ("git", "docker", "<shell>", "sudo", "uv", "make") or name.startswith("python") or (
-            program == sys.executable
+        elif name == "docker" and not {"build", "buildx", "compose", "cp"} & set(argv):
+            # docker run/inspect/port/exec/rm (the test Postgres): only the
+            # repository paths it is handed, like any other program.
+            for candidate in argv:
+                for piece in str(candidate).split(":"):
+                    absolute = os.path.abspath(os.path.join(cwd or str(ROOT), piece)) if piece else ""
+                    relative = rel(absolute) if absolute and os.path.exists(absolute) else None
+                    if relative:
+                        prefixes.add(relative.rstrip("/") + "/" if os.path.isdir(absolute) else FILE_PREFIX + relative)
+        elif name in SHELLS and (script := _shell_script(argv, cwd)) is not None:
+            # A shell running a repository script (or inline text) reads
+            # non-Python files (its libraries, config, fixtures) and runs
+            # programs; only one that starts Python can depend on Python sources.
+            kind, target = script
+            if _shell_runs_python(kind, target):
+                prefixes.add("")
+            else:
+                prefixes.add(NON_PYTHON)
+                prefixes.add("bin/")
+                if kind == "file" and "/" in target:
+                    prefixes.add(target.rsplit("/", 1)[0] + "/")
+        elif name in ("git", "docker", "<shell>", "<fork>", "sudo", "uv", "make", "env", *SHELLS) or (
+            name.startswith("python") or program == sys.executable
+            or program.startswith(str(ROOT / ".venv")) or "/.venv/" in program
         ):
+            # (a .venv console script is a child interpreter too)
             # git reads the index and the tree; a child interpreter imports and
             # reads what it likes: everything.
             prefixes.add("")
@@ -836,15 +1087,11 @@ def merge_run(db: sqlite3.Connection, run_dir: Path, *, head: str, scope_files: 
     touched_files.update(p for p, b in infra_rows if b != LISTING and not p.startswith("~"))
 
     shared_rows: set[tuple[str, str]] = set()
-    test_rows: list[tuple] = []
-    dep_rows: list[tuple[str, str, str]] = []
-    glob_rows: list[tuple[str, str]] = []
-    for nodeid, record in tests.items():
-        test_file = record.get("file") or nodeid.split("::", 1)[0]
-        ctxs = [f"@test:{nodeid}", f"@collect:{test_file}", *record.get("fixtures", []),
-                *record.get("templates", [])]
+
+    def ctx_deps(ctxs: list[str], seed_files: set[str]) -> tuple[set[tuple[str, str]], set[tuple[str, ...]], set[str], set[str], set[str]]:
+        """(dep rows, programs, modules, whole-file reads, listed dirs) of contexts."""
         blocks: set[tuple[str, str]] = set()
-        files: set[str] = {test_file}
+        files: set[str] = set(seed_files)
         whole: set[str] = set()
         dirs: set[str] = set()
         progs: set[tuple[str, ...]] = set()
@@ -865,12 +1112,59 @@ def merge_run(db: sqlite3.Connection, run_dir: Path, *, head: str, scope_files: 
         modules = closure(files, blocks)
         rows = {(p, b) for p, b in blocks if b != MODULE} | {(p, MODULE) for p in modules}
         rows |= {(p, WHOLE) for p in whole} | {(d, LISTING) for d in dirs}
-        dep_rows.extend((nodeid, p, b) for p, b in rows)
-        glob_rows.extend((nodeid, prefix) for prefix in program_prefixes(progs))
+        return rows, progs, modules, whole, dirs
+
+    # Templates built in this run: their build is recorded under the cluster
+    # name it stands for, replacing what the map held for that template.
+    built: dict[str, str] = {}
+    for record in tests.values():
+        for key, name in (record.get("templates") or {}).items():
+            if codes.get(f"@template:{key}") or opens.get(f"@template:{key}"):
+                built[key] = name
+    for key, name in built.items():
+        rows, progs, modules, whole, dirs = ctx_deps([f"@template:{key}"], set())
+        db.execute("DELETE FROM template_deps WHERE template = ?", (key,))
+        db.executemany("INSERT INTO template_deps VALUES (?, ?, ?, ?)",
+                       [(key, name, p, b) for p, b in sorted(rows)] +
+                       [(key, name, "~program", prefix) for prefix in sorted(program_prefixes(progs))] +
+                       [(key, name, "~none", "~none")])
         touched_files |= modules | whole
         data_files |= whole
         listing_dirs |= dirs
-        test_rows.append((nodeid, test_file, record.get("outcome", "passed"), int(bool(record.get("pg"))),
+    stored_templates: dict[str, tuple[str, list[tuple[str, str]]]] = {}
+    for key, name, path, block in db.execute("SELECT template, name, path, block FROM template_deps"):
+        entry = stored_templates.setdefault(key, (name, []))
+        if path != "~none":
+            entry[1].append((path, block))
+
+    test_rows: list[tuple] = []
+    dep_rows: list[tuple[str, str, str]] = []
+    glob_rows: list[tuple[str, str]] = []
+    for nodeid, record in tests.items():
+        test_file = record.get("file") or nodeid.split("::", 1)[0]
+        ctxs = [f"@test:{nodeid}", f"@collect:{test_file}", *record.get("fixtures", [])]
+        rows, progs, modules, whole, dirs = ctx_deps(ctxs, {test_file})
+        prefixes = program_prefixes(progs)
+        outcome = record.get("outcome", "passed")
+        for key, name in (record.get("templates") or {}).items():
+            stored = stored_templates.get(key)
+            if stored is None or stored[0] != name:
+                # The build this test's database came from was never recorded
+                # for this exact template: the map cannot say what it depends
+                # on, so the test is selected again next run (which records it).
+                outcome = "unmapped"
+                continue
+            for path, block in stored[1]:
+                if path == "~program":
+                    prefixes.add(block)
+                else:
+                    rows.add((path, block))
+        dep_rows.extend((nodeid, p, b) for p, b in rows)
+        glob_rows.extend((nodeid, prefix) for prefix in prefixes)
+        touched_files |= modules | whole
+        data_files |= whole
+        listing_dirs |= dirs
+        test_rows.append((nodeid, test_file, outcome, int(bool(record.get("pg"))),
                           round(float(record.get("duration", 0.0)), 4)))
 
     if full and scope_files is not None:
@@ -889,6 +1183,14 @@ def merge_run(db: sqlite3.Connection, run_dir: Path, *, head: str, scope_files: 
     else:
         sync_paths = touched_files | (synced_candidates or set())
     visible = set(git("ls-files", "-co", "--exclude-standard", "-z").split("\0"))
+    # Every path the map has seen: a path it has not is new, and nothing can
+    # say what a new file changes (an existence check is not a read).
+    if full:
+        db.execute("DELETE FROM known")
+        db.executemany("INSERT OR IGNORE INTO known VALUES (?)", [(p,) for p in sorted(visible) if p])
+    else:
+        db.executemany("INSERT OR IGNORE INTO known VALUES (?)",
+                       [(p,) for p in sorted(synced_candidates or ()) if p and (ROOT / p).exists()])
     for path in sorted(sync_paths):
         if path.startswith(("/", "<")):
             continue
@@ -986,9 +1288,21 @@ def select(db: sqlite3.Connection, scope_files: set[str]) -> Selection:
     globs = list(db.execute("SELECT nodeid, prefix FROM globs"))
     changed_dirs: set[str] = set()
 
+    known_paths = {r[0] for r in db.execute("SELECT path FROM known")}
     for path in sorted(candidates):
         now = file_hash(path)
         stored = db.execute("SELECT hash FROM files WHERE path = ?", (path,)).fetchone()
+        if path.rsplit("/", 1)[-1] in FULL_RUN_NAMES or path in FULL_RUN_PATHS:
+            if stored is None or stored[0] != now:
+                selection.full_reason = f"{path} changed"
+                return selection
+            continue
+        if (stored is None and path not in known_paths and path not in INFRA_FILES and now != "absent"
+                and not (path in scope_files and path.startswith("tests/")
+                         and path.rsplit("/", 1)[-1].startswith("test_"))):
+            # A new test file runs whole; any other new file is unmapped.
+            selection.full_reason = f"{path} is new to the map"
+            return selection
         if path in INFRA_FILES:
             if stored is None or stored[0] != now:
                 selection.full_reason = f"{path} changed"
@@ -1038,9 +1352,10 @@ def select(db: sqlite3.Connection, scope_files: set[str]) -> Selection:
         selection.add(_tests_with(db, directory, [LISTING]), f"lists {directory}")
 
     # Tests that failed last time, and test files the map has not seen.
-    for nodeid, test_file in db.execute("SELECT nodeid, file FROM tests WHERE outcome = 'failed'"):
+    for nodeid, test_file, outcome in db.execute(
+            "SELECT nodeid, file, outcome FROM tests WHERE outcome IN ('failed', 'unmapped')"):
         if test_file in scope_files:
-            selection.add([nodeid], "failed last run")
+            selection.add([nodeid], "failed last run" if outcome == "failed" else "its template's build is not mapped")
     selection.files |= scope_files - known_files
     selection.nodeids = {
         n for n in selection.nodeids
@@ -1056,9 +1371,14 @@ def default_scope() -> set[str]:
     return {p for p in git("ls-files", "-co", "--exclude-standard", "-z", "--", "tests/test_*.py").split("\0") if p}
 
 
-def run_pytest(args: list[str], run_dir: Path) -> int:
+def run_pytest(args: list[str], run_dir: Path, db: sqlite3.Connection | None = None, *, full: bool = False) -> int:
     env = dict(os.environ)
     env[RUN_DIR_ENV] = str(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    known = {} if full or db is None else dict(db.execute("SELECT DISTINCT template, name FROM template_deps"))
+    templates = run_dir / "templates.known"
+    templates.write_text(json.dumps(known))
+    env[TEMPLATES_ENV] = str(templates)
     command = [sys.executable, "-m", "pytest", "-p", "tests.incremental", *args]
     return subprocess.run(command, cwd=ROOT, env=env, check=False).returncode
 
@@ -1122,7 +1442,7 @@ def main(argv: list[str]) -> int:
         if dry_run:
             return 0
         head = git("rev-parse", "HEAD").strip()
-        code = run_pytest([*passthrough, *sorted(scope)], run_dir)
+        code = run_pytest([*passthrough, *sorted(scope)], run_dir, db, full=True)
         if run_dir.exists() and code in (0, 1):
             merge_run(db, run_dir, head=head, scope_files=scope, full=True, synced_candidates=None)
         _cleanup(run_dir)
@@ -1134,9 +1454,6 @@ def main(argv: list[str]) -> int:
     in_files = [r for r in rows.values() if r[1] in selection.files]
     count = len(nodeids) + len(in_files)
     seconds = sum(rows[n][4] for n in nodeids if n in rows) + sum(r[4] for r in in_files)
-    known_files = {r[1] for r in rows.values()}
-    needs_pg = (any(rows[n][3] if n in rows else True for n in nodeids) or any(r[3] for r in in_files)
-                or any(f not in known_files for f in files))
     print(f"pytest-fast: {count} tests selected ({len(files)} whole files) from "
           f"{len(selection.candidates)} changed paths in {select_seconds * 1000:.0f} ms", file=sys.stderr)
     if explain:
@@ -1152,15 +1469,11 @@ def main(argv: list[str]) -> int:
         merge_run(db, run_dir, head=selection.head, scope_files=None, full=False, synced_candidates=selection.candidates)
         return 0
     workers = ["-n", "0"] if count <= SERIAL_MAX_TESTS and seconds <= SERIAL_MAX_SECONDS else []
-    unit_only = [] if needs_pg else ["--unit-only"]
-    code = run_pytest([*workers, *unit_only, *passthrough, *files, *nodeids], run_dir)
+    # Never --unit-only: whether a test needs Postgres is decided by a static
+    # detector that misses some fixtures (one reading os.environ[...] without a
+    # skip), and the persistent test Postgres makes starting it nearly free.
+    code = run_pytest([*workers, *passthrough, *files, *nodeids], run_dir, db)
     complete = run_dir.exists() and code in (0, 1)
-    if complete and unit_only and any("--unit-only" in (t.get("skip_reason") or "") for t in _reported(run_dir).values()):
-        # A selected test now needs Postgres: run the selection again with it.
-        print("pytest-fast: a selected test now needs Postgres; rerunning with it", file=sys.stderr)
-        _cleanup(run_dir)
-        code = run_pytest([*workers, *passthrough, *files, *nodeids], run_dir)
-        complete = run_dir.exists() and code in (0, 1)
     complete = complete and set(nodeids) <= set(_reported(run_dir))
     if complete:
         merged = time.perf_counter()
