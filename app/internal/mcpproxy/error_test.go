@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestUpstreamFailureCauseIsSanitizedAndLogged(t *testing.T) {
@@ -74,5 +75,15 @@ func TestFailingUpstreamIncludesCause(t *testing.T) {
 		if !strings.Contains(output, "upstream unavailable") || strings.Contains(output, token) || strings.Contains(output, "write may") {
 			t.Fatal(output)
 		}
+	}
+}
+
+// A provider's error_description can be in any language, and last_error is a
+// Postgres text column that refuses invalid UTF-8, so the cap must not split
+// a character.
+func TestRedactCauseCapsOnACharacterBoundary(t *testing.T) {
+	got := redactCause(strings.Repeat("é", 10), 5)
+	if !utf8.ValidString(got) || got != "éé…" {
+		t.Fatalf("redactCause = %q", got)
 	}
 }

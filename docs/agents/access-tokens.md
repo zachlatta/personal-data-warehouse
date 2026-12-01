@@ -176,7 +176,10 @@ as `invalid_grant`, or a 401) sets `authorization_failed` and sends one push ale
 connection enters it; an unreachable token endpoint, a 5xx or a 429 is retried once and
 then reported as `transient:` without changing the status. Before this, every refresh
 error read "upstream authorization expired" and flipped the status, with the cause
-dropped.
+dropped. Since 2026-11-30 a failed sign-in writes `last_error` too: the provider's
+callback `error` and `error_description`, or the token endpoint's refusal, redacted. Only
+the flow that is pending can write it (its own browser, or a pasted loopback redirect);
+a stale or foreign callback is logged and changes nothing.
 
 `PDW_SECRET_TOKEN_PREVIOUS` opens a rotation window. While it is set, the previous
 secret still verifies everywhere the current one does (OAuth tokens and client ids,

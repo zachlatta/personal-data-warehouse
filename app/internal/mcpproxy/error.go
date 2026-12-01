@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 var causeURL = regexp.MustCompile(`https?://[^\s<>"']+`)
@@ -48,6 +49,11 @@ func redactCause(cause string, limit int, secrets ...string) string {
 	})
 	cause = causeToken.ReplaceAllString(cause, "[REDACTED]")
 	if len(cause) > limit {
+		// Back off to a character boundary: last_error is a Postgres text
+		// column, which refuses a split UTF-8 sequence.
+		for limit > 0 && !utf8.RuneStart(cause[limit]) {
+			limit--
+		}
 		cause = cause[:limit] + "…"
 	}
 	return cause
