@@ -119,13 +119,12 @@ def parse_stress_anchor(payload: Mapping[str, Any]) -> datetime | None:
 def _compute_utc_offset_minutes(last_label_minutes: int, anchor: datetime) -> int:
     # Wrap modulo 24h into (-11h, +13h] (-659..+780 minutes): keeps Hawaii
     # (-10h) and New Zealand summer (+13h); a 24h clock cannot represent a 26h
-    # span, so only Samoa (-11h), Baker Island (-12h), and Kiribati (+14h) wrap.
+    # span, so only American Samoa/Niue (-11h), Baker Island (-12h) and
+    # Kiribati's Line Islands (+14h) wrap.
     anchor_utc_minutes = anchor.hour * 60 + anchor.minute
     offset = (last_label_minutes - anchor_utc_minutes) % _MINUTES_PER_DAY
     if offset > 780:
         offset -= _MINUTES_PER_DAY
-    if offset <= -660:
-        offset += _MINUTES_PER_DAY
     return offset
 
 

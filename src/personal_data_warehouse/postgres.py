@@ -12819,23 +12819,11 @@ class PostgresWarehouse:
         try:
             self._insert_rows("whoop_private_documents", rows, WHOOP_PRIVATE_DOCUMENT_COLUMNS)
             for account, doc_key, sample_rows in parsed_by_doc:
-                self._command(
-                    "DELETE FROM @whoop_private_stress_samples WHERE account = %s AND doc_key = %s",
-                    (account, doc_key),
-                )
-                if sample_rows:
-                    self._insert_whoop_private_stress_samples_do_nothing(sample_rows)
+                self._replace_whoop_private_stress_samples_in_transaction(account, doc_key, sample_rows)
             self._command("COMMIT")
         except Exception:
             self._command("ROLLBACK")
             raise
-
-    def insert_whoop_private_stress_samples(self, rows: list[dict[str, Any]]) -> None:
-        self._insert_rows(
-            "whoop_private_stress_samples",
-            rows,
-            WHOOP_PRIVATE_STRESS_SAMPLE_COLUMNS,
-        )
 
     def _insert_whoop_private_stress_samples_do_nothing(self, rows: list[dict[str, Any]]) -> None:
         """Insert stress samples without stealing PKs owned by another ``doc_key``.
@@ -12888,16 +12876,20 @@ class PostgresWarehouse:
         """Atomically replace all stress samples belonging to one ``(account, doc_key)``."""
         self._command("BEGIN")
         try:
-            self._command(
-                "DELETE FROM @whoop_private_stress_samples WHERE account = %s AND doc_key = %s",
-                (account, doc_key),
-            )
-            if rows:
-                self._insert_whoop_private_stress_samples_do_nothing(rows)
+            self._replace_whoop_private_stress_samples_in_transaction(account, doc_key, rows)
             self._command("COMMIT")
         except Exception:
             self._command("ROLLBACK")
             raise
+
+    def _replace_whoop_private_stress_samples_in_transaction(
+        self, account: str, doc_key: str, rows: list[dict[str, Any]]
+    ) -> None:
+        self._command(
+            "DELETE FROM @whoop_private_stress_samples WHERE account = %s AND doc_key = %s",
+            (account, doc_key),
+        )
+        self._insert_whoop_private_stress_samples_do_nothing(rows)
 
     def list_whoop_private_stress_document_keys(
         self, *, account: str | None = None
