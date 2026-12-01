@@ -355,6 +355,22 @@ func (c *Client) RemainingRequests() int { return c.lastRemaining }
 // animation frames, and ondemand.s bundle.
 func (c *Client) HasTransactionID() bool { return c.tx != nil }
 
+// sameOrigin says whether target is on exactly base's scheme and host. The
+// session cookie is sent only then: a string-prefix test would also pass
+// "https://x.com.example.net/" and "https://x.com@example.net/".
+func sameOrigin(target, base string) bool {
+	t, err := url.Parse(target)
+	if err != nil {
+		return false
+	}
+	b, err := url.Parse(base)
+	if err != nil {
+		return false
+	}
+	return t.User == nil && t.Host != "" &&
+		strings.EqualFold(t.Scheme, b.Scheme) && strings.EqualFold(t.Host, b.Host)
+}
+
 func (c *Client) get(target string, headers map[string]string, api bool) ([]byte, error) {
 	req, err := http.NewRequest(http.MethodGet, target, nil)
 	if err != nil {
@@ -365,7 +381,7 @@ func (c *Client) get(target string, headers map[string]string, api bool) ([]byte
 	for k, v := range clientHints(c.UserAgent) {
 		req.Header.Set(k, v)
 	}
-	if strings.HasPrefix(target, c.BaseURL) {
+	if sameOrigin(target, c.BaseURL) {
 		// The cookie goes to x.com only, never to the bundle CDN.
 		req.Header.Set("Cookie", c.Session.CookieHeader())
 	}
