@@ -4072,7 +4072,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "1 Hz heart rate. One row per strap sample from the OpenWhoop app with its beat-to-beat intervals (rr_intervals_ms, ms). WHOOP's cloud has 6 s HR and no RR."
+      "comment": "1 Hz heart rate. One row per strap sample from the OpenWhoop app with its beat-to-beat intervals (rr_intervals_ms, ms). Only source 'ble' is heart rate; 'ble_v0' rows are the old decoder's and invalid. Read marts_health.heart_rate_samples or .rr_intervals, which keep only valid rows. WHOOP's cloud has 6 s HR and no RR."
     },
     {
       "id": "openwhoop_daily_cycles",
@@ -4423,7 +4423,31 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Six-second heart rate scoped to one workout: marts_health.workouts joined to the one continuous series on the workout's own start/end bounds. elapsed_seconds is the offset into the workout, for plotting. Replaced the separate base_whoop_private.workout_heart_rate_samples table on 2026-08-26, when the continuous series moved to the same six-second grain and that table became a second copy of identical readings. Filter by workout_id or a time range; it is a range join over millions of samples."
+      "comment": "Heart rate scoped to one workout. marts_health.workouts joined to each heart-rate series on the workout's own start/end bounds. source 'whoop_cloud' is WHOOP's six-second series; 'openwhoop' is the phone's ~1 Hz series with rr_intervals_ms, valid decoder rows only, joined on time alone because the phone uploads under its own account name. elapsed_seconds is the offset into the workout, for plotting. Filter by workout_id or a time range, and by source when one resolution is wanted; it is a range join over millions of samples."
+    },
+    {
+      "id": "marts_health_heart_rate_samples",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "health",
+      "schema": "marts_health",
+      "name": "heart_rate_samples",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Heart rate, both series. One row per reading per source, never merged: source 'whoop_cloud' is WHOOP's six-second grid (step_seconds 6, no RR); 'openwhoop' is the phone's ~1 Hz Bluetooth series (step_seconds NULL, beat-to-beat rr_intervals_ms), valid decoder rows only. The same second can appear once per source, so filter by source before averaging. account differs by source (the phone uploads under its own account name). Filter on sample_at, which is indexed on both sides."
+    },
+    {
+      "id": "marts_health_rr_intervals",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "health",
+      "schema": "marts_health",
+      "name": "rr_intervals",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Beat-to-beat (RR) intervals. One row per beat from the phone's OpenWhoop series, valid decoder rows only: sample_at is the heart-rate sample it arrived with, beat_index its 1-based position in that sample, rr_ms the interval in milliseconds. Nothing is filtered or corrected: ectopic beats, dropouts and artefacts are left in for the reader to judge before computing HRV. WHOOP's cloud has no RR."
     },
     {
       "id": "marts_health_healthspan_weeks",

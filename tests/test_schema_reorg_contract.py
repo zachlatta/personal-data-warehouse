@@ -284,7 +284,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
             # checked against the self tier per channel (C2).
             # +1 marts: marts_ops.x_post_engagement_coverage, X's repost and
             # quote counts against the people recorded per post.
-            "marts": 82,  # daily script pilot usage
+            # +2 marts: marts_health.heart_rate_samples (both heart-rate series,
+            # unmerged) and marts_health.rr_intervals (OpenWhoop beat-to-beat).
+            "marts": 84,  # daily script pilot usage
         # +1 timeline: timeline.context(ref, before, after), the search-hit
         # neighborhood reader. +3 timeline: the semantic, literal, and fusion
         # helpers that let the app execute hybrid retrieval legs concurrently.

@@ -46,7 +46,7 @@ is NULL for it.
 | relation | what it holds |
 | --- | --- |
 | `base_whoop_private.heart_rate_samples` | one series at one grain: a reading every six seconds, every hour of every day (~14,400 rows/day) |
-| `marts_health.workout_heart_rate_samples` | the same series joined to each workout's bounds, keyed `workout_id`, with `elapsed_seconds` |
+| `marts_health.workout_heart_rate_samples` | each heart-rate series joined to each workout's bounds, keyed `workout_id`, with `elapsed_seconds`; `source = 'whoop_cloud'` (6 s) or `source = 'openwhoop'` (1 Hz, `rr_intervals_ms`) |
 | `base_whoop_private.sleep_events` | the hypnogram: one row per LIGHT / REM / SWS / WAKE / LATENCY / DISTURBANCES stage |
 | `base_whoop_private.journal_entries` | the journal answers (on the timeline, `whoop_private`, priority `self`) |
 | `base_whoop_private.cycles`, `.sleeps`, `.recoveries`, `.workouts` | high-resolution copies: strain components, sleep debt, HRV/RHR components, zone durations, GPS summary |
@@ -138,21 +138,30 @@ guidance, not a diagnosis.
 
 - `base_openwhoop.hr_samples` — heart rate about **once a second** (`sample_at`, `bpm`)
   with each beat-to-beat interval in `rr_intervals_ms` (`double precision[]`, ms). The
-  only source of RR intervals and of sub-6-second heart rate; data starts 2026-11-28.
+  only source of RR intervals and of sub-6-second heart rate. Only `source = 'ble'` is
+  heart rate (from 2026-11-30); `source = 'ble_v0'` rows are an old decoder's and wrong.
 - `base_openwhoop.daily_cycles`, `base_openwhoop.activities` — the **app's own
   estimates** of strain, recovery, HRV, sleep and activities. They are not WHOOP's
   scores and are not validated against them: for WHOOP's numbers use `marts_health`.
   Rows with `source = 'pdw'` are WHOOP's cloud rows copied onto the phone. A value the app
   left empty reads 0 (the epoch for times).
 
-None of it is in `marts_health` or on the timeline.
+Read the heart rate through `marts_health`, which keeps only valid rows:
+`marts_health.heart_rate_samples` lists both series, one row per reading per `source`
+(`source = 'whoop_cloud'` every 6 s, `source = 'openwhoop'` ~1 Hz with `rr_intervals_ms`), never merged, so
+filter by `source` before averaging; `account` differs by source.
+`marts_health.rr_intervals` is one row per beat (`sample_at`, `beat_index`, `rr_ms`),
+unfiltered: judge ectopic beats and dropouts before computing HRV. The app's estimates
+are not in `marts_health`, and none of it is on the timeline.
 
 ```sql
+-- heart rate around a moment, both resolutions
+SELECT source, sample_at, heart_rate FROM marts_health.heart_rate_samples
+WHERE sample_at BETWEEN '2026-12-01 03:00Z' AND '2026-12-01 03:05Z' ORDER BY source, sample_at;
+
 -- every beat-to-beat interval of the last ten minutes, in order
-SELECT s.sample_at, s.bpm, u.rr_ms
-FROM base_openwhoop.hr_samples s, unnest(s.rr_intervals_ms) WITH ORDINALITY AS u(rr_ms, i)
-WHERE s.device = 'pichu' AND s.sample_at >= now() - interval '10 minutes'
-ORDER BY s.sample_at, u.i;
+SELECT sample_at, beat_index, rr_ms FROM marts_health.rr_intervals
+WHERE sample_at >= now() - interval '10 minutes' ORDER BY sample_at, beat_index;
 ```
 
 ## When it stops
