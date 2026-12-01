@@ -225,6 +225,7 @@ from personal_data_warehouse.schema import (
     WHOOP_PRIVATE_SLEEP_COLUMNS,
     WHOOP_PRIVATE_SLEEP_EVENT_COLUMNS,
     WHOOP_PRIVATE_SPORT_COLUMNS,
+    WHOOP_PRIVATE_STRESS_SAMPLE_COLUMNS,
     WHOOP_PRIVATE_SYNC_STATE_COLUMNS,
     WHOOP_PRIVATE_WORKOUT_COLUMNS,
     WHOOP_PROFILE_COLUMNS,
@@ -1387,6 +1388,15 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
     "whoop_private_documents": TableSpec(
         WHOOP_PRIVATE_DOCUMENT_COLUMNS,
         ("account", "kind", "doc_key"),
+    ),
+    # ~500k rows/year at the per-minute grain extracted from stress documents.
+    "whoop_private_stress_samples": TableSpec(
+        WHOOP_PRIVATE_STRESS_SAMPLE_COLUMNS,
+        ("account", "sample_at", "point_index"),
+        storage_parameters=(
+            ("autovacuum_analyze_scale_factor", "0.02"),
+            ("autovacuum_vacuum_scale_factor", "0.05"),
+        ),
     ),
     "whoop_private_healthspan_weeks": TableSpec(
         WHOOP_PRIVATE_HEALTHSPAN_WEEK_COLUMNS,
@@ -2747,6 +2757,24 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "whoop_private_documents",
         "CREATE INDEX IF NOT EXISTS whoop_private_documents_kind_idx "
         "ON @whoop_private_documents (account, kind, collected_at DESC)",
+    ),
+    IndexSpec(
+        "whoop_private_stress_samples_synced_idx",
+        "whoop_private_stress_samples",
+        "CREATE INDEX IF NOT EXISTS whoop_private_stress_samples_synced_idx "
+        "ON @whoop_private_stress_samples (synced_at)",
+    ),
+    IndexSpec(
+        "whoop_private_stress_samples_time_idx",
+        "whoop_private_stress_samples",
+        "CREATE INDEX IF NOT EXISTS whoop_private_stress_samples_time_idx "
+        "ON @whoop_private_stress_samples (sample_at DESC)",
+    ),
+    IndexSpec(
+        "whoop_private_stress_samples_doc_idx",
+        "whoop_private_stress_samples",
+        "CREATE INDEX IF NOT EXISTS whoop_private_stress_samples_doc_idx "
+        "ON @whoop_private_stress_samples (account, doc_key)",
     ),
     IndexSpec(
         "whoop_private_healthspan_weeks_synced_idx",
@@ -4328,6 +4356,8 @@ INTEGER_COLUMNS = {
     "has_optimal_range",
     "message_index",
     "visible_to_user",
+    "point_index",
+    "utc_offset_minutes",
 }
 
 FLOAT_COLUMNS = {
@@ -4475,6 +4505,7 @@ FLOAT_COLUMNS = {
     "hrv_component",
     "rhr_component",
     "recovery_rate",
+    "stress",
 }
 
 # Order matters only for readability; _ensure_table_group creates each with
@@ -4489,6 +4520,7 @@ _WHOOP_PRIVATE_TABLES = (
     "whoop_private_journal_entries",
     "whoop_private_sports",
     "whoop_private_documents",
+    "whoop_private_stress_samples",
     "whoop_private_healthspan_weeks",
     "whoop_private_healthspan_contributors",
     "whoop_private_lab_results",
@@ -6968,7 +7000,7 @@ class PostgresWarehouse:
         has turned into an object or a null yields no rows rather than an
         error that takes the whole view down.
         """
-        self._ensure_table_group(["whoop_private_documents"])
+        self._ensure_table_group(["whoop_private_documents", "whoop_private_stress_samples"])
 
         def arr(expr: str) -> str:
             return f"(CASE WHEN jsonb_typeof({expr}) = 'array' THEN {expr} ELSE '[]'::jsonb END)"
@@ -7132,6 +7164,22 @@ class PostgresWarehouse:
             FROM @whoop_private_documents d
             LEFT JOIN LATERAL jsonb_array_elements({arr("d.raw_json -> 'trend_list'")}) AS t(trend) ON true
             WHERE d.kind = 'stress' AND d.raw_json ? 'gauge'
+            """,
+        )
+        self._ensure_view(
+            "marts_health_stress_samples",
+            """
+            CREATE OR REPLACE VIEW @marts_health_stress_samples AS
+            -- Per-minute WHOOP Stress Monitor readings (0.0-3.0) materialized
+            -- from base_whoop_private.documents (kind='stress'). sample_at is
+            -- part of the primary key and never the epoch sentinel, so it is
+            -- exposed raw to preserve index range scans.
+            SELECT
+                s.account,
+                s.sample_at,
+                s.stress,
+                s.level
+            FROM @whoop_private_stress_samples s
             """,
         )
         snapshot_day = "((d.collected_at AT TIME ZONE 'UTC')::date + 1)"
@@ -12736,7 +12784,147 @@ class PostgresWarehouse:
         self._insert_rows("whoop_private_sports", rows, WHOOP_PRIVATE_SPORT_COLUMNS)
 
     def insert_whoop_private_documents(self, rows: list[dict[str, Any]]) -> None:
-        self._insert_rows("whoop_private_documents", rows, WHOOP_PRIVATE_DOCUMENT_COLUMNS)
+        if not rows:
+            return
+        stress_docs = [row for row in rows if row.get("kind") == "stress"]
+        if not stress_docs:
+            self._insert_rows("whoop_private_documents", rows, WHOOP_PRIVATE_DOCUMENT_COLUMNS)
+            return
+
+        from personal_data_warehouse.whoop_private_stress import parse_whoop_stress_samples
+
+        parsed_by_doc: list[tuple[str, str, list[dict[str, Any]]]] = []
+        skipped: dict[str, int] = {}
+        for row in stress_docs:
+            account = str(row["account"])
+            doc_key = str(row["doc_key"])
+            result = parse_whoop_stress_samples(
+                row.get("raw_json"),
+                account=account,
+                doc_key=doc_key,
+                synced_at=row["synced_at"],
+                sync_version=int(row.get("sync_version") or 1),
+            )
+            if result.skip_reason is not None:
+                skipped[result.skip_reason] = skipped.get(result.skip_reason, 0) + 1
+            parsed_by_doc.append((account, doc_key, result.rows))
+        if skipped:
+            logging.getLogger(__name__).warning(
+                "whoop_private stress_samples: skipped %d stress document(s) without rows (%s)",
+                sum(skipped.values()),
+                skipped,
+            )
+
+        self._command("BEGIN")
+        try:
+            self._insert_rows("whoop_private_documents", rows, WHOOP_PRIVATE_DOCUMENT_COLUMNS)
+            for account, doc_key, sample_rows in parsed_by_doc:
+                self._command(
+                    "DELETE FROM @whoop_private_stress_samples WHERE account = %s AND doc_key = %s",
+                    (account, doc_key),
+                )
+                if sample_rows:
+                    self._insert_whoop_private_stress_samples_do_nothing(sample_rows)
+            self._command("COMMIT")
+        except Exception:
+            self._command("ROLLBACK")
+            raise
+
+    def insert_whoop_private_stress_samples(self, rows: list[dict[str, Any]]) -> None:
+        self._insert_rows(
+            "whoop_private_stress_samples",
+            rows,
+            WHOOP_PRIVATE_STRESS_SAMPLE_COLUMNS,
+        )
+
+    def _insert_whoop_private_stress_samples_do_nothing(self, rows: list[dict[str, Any]]) -> None:
+        """Insert stress samples without stealing PKs owned by another ``doc_key``.
+
+        An in-progress day's ``extended24_hour_graph`` is a rolling ~24h window
+        that overlaps the tail of yesterday's document. Using ``ON CONFLICT DO
+        NOTHING`` after deleting the current ``doc_key`` ensures the in-progress
+        day never overwrites yesterday's ``doc_key`` (which would otherwise lose
+        yesterday's rows the next time the in-progress day slides forward and is
+        re-synced).
+        """
+        if not rows:
+            return
+        table = "whoop_private_stress_samples"
+        columns = WHOOP_PRIVATE_STRESS_SAMPLE_COLUMNS
+        spec = POSTGRES_TABLES[table]
+        tuples = _dedupe_conflict_rows(
+            [
+                tuple(_normalize_insert_value(row[column], table=table, column=column) for column in columns)
+                for row in rows
+            ],
+            columns,
+            spec,
+            table=table,
+        )
+        column_sql = ", ".join(_identifier(column) for column in columns)
+        pk_sql = ", ".join(_identifier(column) for column in spec.primary_key)
+        template = "(" + ", ".join(["%s"] * len(columns)) + ")"
+        sql = f"""
+            INSERT INTO {self.sql_relation(table)} ({column_sql})
+            VALUES %s
+            ON CONFLICT ({pk_sql}) DO NOTHING
+        """
+        with self._connection.cursor() as cursor:
+            execute_values(
+                cursor,
+                self._expand_relations(sql),
+                tuples,
+                template=template,
+                page_size=POSTGRES_INSERT_PAGE_SIZES.get(table, 1000),
+            )
+
+    def replace_whoop_private_stress_samples_for_doc(
+        self,
+        *,
+        account: str,
+        doc_key: str,
+        rows: list[dict[str, Any]],
+    ) -> None:
+        """Atomically replace all stress samples belonging to one ``(account, doc_key)``."""
+        self._command("BEGIN")
+        try:
+            self._command(
+                "DELETE FROM @whoop_private_stress_samples WHERE account = %s AND doc_key = %s",
+                (account, doc_key),
+            )
+            if rows:
+                self._insert_whoop_private_stress_samples_do_nothing(rows)
+            self._command("COMMIT")
+        except Exception:
+            self._command("ROLLBACK")
+            raise
+
+    def list_whoop_private_stress_document_keys(
+        self, *, account: str | None = None
+    ) -> list[tuple[str, str]]:
+        if account is None:
+            rows = self._query(
+                "SELECT account, doc_key FROM @whoop_private_documents "
+                "WHERE kind = 'stress' ORDER BY account, doc_key"
+            )
+        else:
+            rows = self._query(
+                "SELECT account, doc_key FROM @whoop_private_documents "
+                "WHERE kind = 'stress' AND account = %s ORDER BY doc_key",
+                (account,),
+            )
+        return [(str(row[0]), str(row[1])) for row in rows]
+
+    def get_whoop_private_document(
+        self, *, account: str, kind: str, doc_key: str
+    ) -> dict[str, Any] | None:
+        rows = self._query_dicts(
+            "SELECT account, kind, doc_key, collected_at, raw_json, synced_at, sync_version "
+            "FROM @whoop_private_documents "
+            "WHERE account = %s AND kind = %s AND doc_key = %s",
+            (account, kind, doc_key),
+        )
+        return rows[0] if rows else None
 
     def insert_whoop_private_healthspan_weeks(self, rows: list[dict[str, Any]]) -> None:
         self._insert_rows("whoop_private_healthspan_weeks", rows, WHOOP_PRIVATE_HEALTHSPAN_WEEK_COLUMNS)

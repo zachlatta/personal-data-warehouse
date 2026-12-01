@@ -144,6 +144,7 @@ ORDER BY started_at DESC LIMIT 50;
 | `base_whoop_private.cycles`, `.sleeps`, `.recoveries`, `.workouts` | high-resolution copies of the public rows (strain components, sleep debt, HRV/RHR components, zone durations, GPS) |
 | `base_whoop_private.sports` | the 204-sport catalog resolving a workout's `sport_id` |
 | `base_whoop_private.documents` | Tier-2 raw UI payloads kept as `raw_json`, keyed `(kind, doc_key)`: `trend`, `stress`, `cardio_details`, `sleep_deep_dive`, `strain_deep_dive`, `behavior_impact`, `health_monitor`, `health_tab`, plus the raw screens behind the Healthspan, labs and coach tables (`healthspan`, `healthspan_bloodwork_insights`, `achievements`, `weekly_plan`, `advanced_labs*`) |
+| `base_whoop_private.stress_samples` | per-minute Stress Monitor series (`0.0`–`3.0`, `LOW`/`MEDIUM`/`HIGH`) materialized from `documents` (`kind = 'stress'`) with reconstructed UTC timestamps; read `marts_health.stress_samples` |
 | `ops.whoop_private_sync_state` | per-collection watermark, status and error |
 | `private.whoop_private_sessions` | the credential |
 
@@ -336,13 +337,42 @@ Added 2026-10-14, at Zach's request ("build 1 to 3" in the zrl-bot WHOOP thread)
   `_rekey_whoop_private_snapshot_documents` moved the old rows onto the new keys; the labs
   `current` rows are cursors, not snapshots, and keep their key.
 - **Views over the documents**, so nobody walks the JSON: `marts_health.strength_sets`,
-  `strength_prs`, `strain_targets`, `health_monitor`, `stress_days`, `trend_points` and
-  `workout_routes` (`_ensure_whoop_document_marts_views`). They are views, not typed
-  tables: a restyle makes a column NULL instead of failing the sync, and every array goes
-  through a type guard so a reshaped payload yields no rows rather than an error.
-  `trend_points` infers each point's year from its snapshot date (labels are `TUE, OCT 13`)
-  and prefers the newest snapshot for a day. Measured on production 2026-10-14, the
-  heaviest (`stress_days`, ~356 x 1.6 MB payloads) reads in about a second.
+  `strength_prs`, `strain_targets`, `health_monitor`, `stress_days`, `stress_samples`,
+  `trend_points` and `workout_routes` (`_ensure_whoop_document_marts_views`). Most are plain
+  views over `base_whoop_private.documents` so a restyle makes a column NULL instead of
+  failing the sync, and every array goes through a type guard so a reshaped payload yields
+  no rows rather than an error. `trend_points` infers each point's year from its snapshot
+  date (labels are `TUE, OCT 13`) and prefers the newest snapshot for a day. Measured on
+  production 2026-10-14, the heaviest plain view (`stress_days`, ~356 x 1.6 MB payloads)
+  reads in about a second.
+- **Per-minute stress (`marts_health.stress_samples` over `base_whoop_private.stress_samples`).**
+  Unnesting `extended24_hour_graph` across hundreds of ~1.7 MB `stress` documents hits the
+  read statement timeout, so `base_whoop_private.stress_samples` materializes the per-minute
+  series (`whoop_private_stress.py`) in the same transaction whenever a `stress` document is
+  stored or replaced (`DELETE` for `(account, doc_key)` then `INSERT ... ON CONFLICT DO
+  NOTHING`, so an in-progress day's rolling 24-hour overlap never steals yesterday's rows);
+  `uv run personal-data-warehouse-whoop-stress-backfill` (or
+  `uv run python -m personal_data_warehouse.whoop_private_stress`) rebuilds it idempotently
+  from stored documents with zero API calls.
+  - **Timestamp reconstruction:** each point carries only a local clock label (`"3:27 PM"`,
+    no date) and a normalized `position_x` in `[0, 1]`. The anchor is the
+    `stressScoreTimestamp` query parameter on top-level `typeform_url`, parsed as UTC and
+    truncated to the minute (matching the last point's minute). Per-document
+    `utc_offset_minutes` is `last_label - anchor_utc` wrapped modulo 24 h into
+    `(-12 h, +12 h]`. Points are sorted by `position_x` and walked backwards from the
+    anchor, subtracting `(next_label - curr_label) mod 1440` minutes; on DST transitions
+    (`1:59 AM -> 3:00 AM` or `1:59 AM -> 1:00 AM`) or mid-day timezone shifts,
+    `minutes_per_px` (median 1-minute `dx`) adjusts `delta_min` by the nearest multiple of
+    60 minutes so the span matches true elapsed UTC time. Repeated minute labels (~135/day)
+    keep the minute-truncated `sample_at` and are ordered by `point_index` (`0, 1, ...`).
+    Docs missing `typeform_url`/anchor, `extended24_hour_graph`, or with unparseable labels
+    yield zero rows and log a warning rather than guessing.
+  - **Agreement with `marts_health.stress_days`:** total covered hours match within minutes,
+    but `extended24_hour_graph` smooths the plotted line slightly toward `MEDIUM` (and
+    occasionally labels `2.0` as `MEDIUM`), so a completed day's `level = 'HIGH'` sum can
+    sit ~0.1–0.4 h below `stress_days.high_hours`; on an in-progress day,
+    `extended24_hour_graph` is a rolling ~24 h window while `stress_days` (`TOTAL DAY`)
+    covers only the current cycle so far.
 
 ## OpenWhoop (the phone's own strap readings, a third source)
 

@@ -207,7 +207,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # +1 base: base_x.post_metric_snapshots, the count history of Zach's posts.
         # +3 base: base_openwhoop.hr_samples/.daily_cycles/.activities, the
         # Pixel's OpenWhoop app's 1 Hz heart rate and its own estimates.
-        "base": 113,
+        # +1 base: base_whoop_private.stress_samples (per-minute WHOOP Stress
+        # Monitor series materialized from stress documents).
+        "base": 114,
         # +1 derived / +1 marts: derived_slack.file_fingerprints and its
         # marts_slack.image_fingerprints read view (Slack image identification).
         # +5 derived: derived_search.chunk_vectors and its four adapter
@@ -286,7 +288,8 @@ def test_catalog_object_counts_match_the_target_map() -> None:
             # quote counts against the people recorded per post.
             # +2 marts: marts_health.heart_rate_samples (both heart-rate series,
             # unmerged) and marts_health.rr_intervals (OpenWhoop beat-to-beat).
-            "marts": 84,  # daily script pilot usage
+            # +1 marts: marts_health.stress_samples (per-minute WHOOP Stress Monitor).
+            "marts": 85,  # daily script pilot usage
         # +1 timeline: timeline.context(ref, before, after), the search-hit
         # neighborhood reader. +3 timeline: the semantic, literal, and fusion
         # helpers that let the app execute hybrid retrieval legs concurrently.
@@ -901,7 +904,6 @@ _GUIDE_NON_COLUMN_PROSE_TOKENS = frozenset(
         "strain_deep_dive",
         "strength_prs",
         "strength_workout",
-        "stress",
         "trend",
         "unclassified",
         "unmatched_sale",

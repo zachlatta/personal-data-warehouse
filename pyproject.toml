@@ -34,6 +34,7 @@ personal-data-warehouse-resideo-auth = "personal_data_warehouse.resideo_auth:mai
 personal-data-warehouse-whoop-auth = "personal_data_warehouse.whoop_auth:main"
 personal-data-warehouse-whoop-sync = "personal_data_warehouse.whoop_sync:main"
 personal-data-warehouse-whoop-private-sync = "personal_data_warehouse.whoop_private_sync:main"
+personal-data-warehouse-whoop-stress-backfill = "personal_data_warehouse.whoop_private_stress:main"
 # Every device-side client (the uploaders, the mutation workers, the
 # browser-session publishers, the run heartbeat) is native Go in the pdw CLI
 # (`pdw ingest <source>`, `pdw mutations <provider>`, `pdw <service>

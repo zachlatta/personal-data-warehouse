@@ -277,8 +277,13 @@ func TestOverviewGuidanceStaysWithinBudget(t *testing.T) {
 	// ("OpenWhoop phone app.") and its three tables ("1 Hz heart rate.",
 	// "App's day estimates.", "App's activities."): 11021. 11021 is those four
 	// lines and no more.
-	if guidance > 11021 {
-		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11021)", guidance)
+	//
+	// 2026-12-01: WHOOP Stress Monitor per-minute samples added
+	// base_whoop_private.stress_samples ("Per-minute stress samples.") and
+	// marts_health.stress_samples ("Per-minute stress."): 11066. 11066 is those
+	// two lines and no more.
+	if guidance > 11066 {
+		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11066)", guidance)
 	}
 	if guidance < 3000 {
 		t.Fatalf("catalog guidance renders only %d bytes; it is not reaching the caller", guidance)

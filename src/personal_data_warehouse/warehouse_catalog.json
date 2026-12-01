@@ -1460,6 +1460,18 @@
       "comment": "Tier-2 BFF payloads kept as faithful raw_json, keyed by (kind, doc_key): trends, stress, cardio details, sleep/strain deep dives, behavior impact, health_tab, health_monitor (per day), and the raw Healthspan, Advanced Labs, achievements and weekly-plan screens behind the typed healthspan_*/lab_results tables. These are UI documents: WHOOP restyles them without notice."
     },
     {
+      "id": "whoop_private_stress_samples",
+      "kind": "table",
+      "layer": "base",
+      "domain": "whoop_private",
+      "schema": "base_whoop_private",
+      "name": "stress_samples",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Per-minute stress samples. WHOOP Stress Monitor readings (0.0-3.0, LOW/MEDIUM/HIGH) extracted from base_whoop_private.documents (kind='stress') with reconstructed UTC timestamps. Keyed by (account, sample_at, point_index); read marts_health.stress_samples."
+    },
+    {
       "id": "whoop_private_healthspan_weeks",
       "kind": "table",
       "layer": "base",
@@ -4544,6 +4556,18 @@
       "query_access": "public",
       "secret": false,
       "comment": "Daily stress. Stress Monitor score and hours in low/medium/high stress."
+    },
+    {
+      "id": "marts_health_stress_samples",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "health",
+      "schema": "marts_health",
+      "name": "stress_samples",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Per-minute stress. WHOOP Stress Monitor readings (0-3) with UTC timestamps."
     },
     {
       "id": "marts_health_trend_points",

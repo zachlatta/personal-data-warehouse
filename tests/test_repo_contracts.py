@@ -862,6 +862,7 @@ def test_whoop_private_is_registered_in_both_registries() -> None:
         "whoop_private_heart_rate_samples",
         "whoop_private_sleep_events",
         "whoop_private_documents",
+        "whoop_private_stress_samples",
     }
     assert duplicated <= tables
     for table in duplicated:

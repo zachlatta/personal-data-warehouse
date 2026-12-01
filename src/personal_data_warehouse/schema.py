@@ -2215,6 +2215,24 @@ WHOOP_PRIVATE_DOCUMENT_COLUMNS = (
     "sync_version",
 )
 
+WHOOP_PRIVATE_STRESS_SAMPLE_COLUMNS = (
+    "account",
+    # The source stress document's doc_key (local day YYYY-MM-DD).
+    "doc_key",
+    # Reconstructed UTC timestamp, truncated to the minute.
+    "sample_at",
+    # 0-based order within (account, sample_at) for repeated minute labels.
+    "point_index",
+    # WHOOP Stress Monitor value (0.0-3.0).
+    "stress",
+    # WHOOP band label: LOW / MEDIUM / HIGH.
+    "level",
+    # Per-document UTC offset in minutes inferred from the last point vs anchor.
+    "utc_offset_minutes",
+    "synced_at",
+    "sync_version",
+)
+
 # Healthspan, Advanced Labs and the WHOOP Coach. Typed from UI payloads on
 # purpose (see whoop_private_healthspan.py): the parsers fail loudly on a
 # restyle rather than writing a week with no contributors.

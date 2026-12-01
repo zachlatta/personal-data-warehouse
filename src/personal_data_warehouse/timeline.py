@@ -5211,6 +5211,10 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
         "whoop_cycles",
         "Tier-2 raw UI payloads (trends, stress, cardio details, sleep deep-dive) kept as raw_json",
     ),
+    "whoop_private_stress_samples": _detail(
+        "whoop_cycles",
+        "per-minute WHOOP Stress Monitor series extracted from stress documents; read marts_health.stress_samples",
+    ),
     "whoop_private_journal_entries": _events(
         "one event per journal question Zach answered; no public-API equivalent"
     ),

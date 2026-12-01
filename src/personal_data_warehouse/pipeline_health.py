@@ -2315,6 +2315,13 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
         "collected_at",
         note="Tier-2 UI payloads kept as raw_json; collected_at is when the page was fetched",
     ),
+    "whoop_private_stress_samples": _data(
+        "whoop_private",
+        "synced_at",
+        "sample_at",
+        note="per-minute WHOOP Stress Monitor series extracted from stress documents, "
+        "with whoop_private_stress_samples_time_idx leading on sample_at",
+    ),
     "whoop_private_sports": _support("whoop_private", "synced_at", note="sport catalog"),
     "whoop_private_healthspan_weeks": _data(
         "whoop_private",

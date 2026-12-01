@@ -51,7 +51,7 @@ is NULL for it.
 | `base_whoop_private.journal_entries` | the journal answers (on the timeline, `whoop_private`, priority `self`) |
 | `base_whoop_private.cycles`, `.sleeps`, `.recoveries`, `.workouts` | high-resolution copies: strain components, sleep debt, HRV/RHR components, zone durations, GPS summary |
 | `base_whoop_private.sports` | the sport catalog resolving a workout's `sport_id` |
-| `base_whoop_private.documents` | raw `jsonb` UI payloads keyed `(kind, doc_key)`, behind the views below: `trend` (`<metric>:<YYYY-MM>`), `stress`, `cardio_details`, `strength_workout` (per workout; `{}` = nothing logged), `strength_prs`, `health_tab` and `weekly_plan` (one per day), `sleep_deep_dive`, `strain_deep_dive`, `behavior_impact`, `health_monitor`, and the raw screens behind Healthspan, labs and coach |
+| `base_whoop_private.documents` | raw `jsonb` UI payloads keyed `(kind, doc_key)`, behind the views below: `trend` (`<metric>:<YYYY-MM>`), `'stress'`, `cardio_details`, `strength_workout` (per workout; `{}` = nothing logged), `strength_prs`, `health_tab` and `weekly_plan` (one per day), `sleep_deep_dive`, `strain_deep_dive`, `behavior_impact`, `health_monitor`, and the raw screens behind Healthspan, labs and coach |
 
 Read these screens through their views, not the JSON:
 
@@ -62,6 +62,7 @@ Read these screens through their views, not the JSON:
 | `marts_health.strain_targets` | Strain Coach target and optimal band per day, in strain units, beside the strain reached |
 | `marts_health.health_monitor` | per day and vital: value and Zach's own baseline (`baseline_low`/`high`, or `baseline_value` for "near 62"); `status = 'CONCERN_RANGE'` is outside it |
 | `marts_health.stress_days` | Stress Monitor score and hours in low/medium/high stress, per day and scope |
+| `marts_health.stress_samples` | per-minute Stress Monitor readings (`sample_at`, `stress` 0–3, `level` LOW/MEDIUM/HIGH) |
 | `marts_health.trend_points` | one value per metric and day from WHOOP's trend charts (STEPS, CALORIES, HRV, VO2_MAX weekly, WEIGHT, WHOOP_AGE, ...) |
 | `marts_health.workout_routes` | GPS points per workout, in `point_index` order |
 

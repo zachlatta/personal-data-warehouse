@@ -194,6 +194,28 @@ Every one of the four answers **200 on any date**, including years before the ac
 existed (an empty payload, not a 404), so a backfill needs no missing-day handling -- but
 it also cannot detect its own floor, which is why the walk stops at the first cycle.
 
+### Stress Monitor (`/health-service/v2/stress-bff/{date}`)
+
+Each `stress` document carries ~1,380–1,515 per-minute Stress Monitor points (0.0–3.0)
+under `extended24_hour_graph.graph.plots[].plot.segments[].points[]` (typically one
+`LINE_PLOT` with multiple `segments` separated by wear gaps, plus an `OVERLAY_PLOT` with
+no `segments`). `stress_graph` (since wake) and `previous_stress_graph` are subsets of
+`extended24_hour_graph`.
+
+Each point has:
+- `position_x`: normalized x-coordinate in `[0, 1]`, linear in elapsed UTC time across the
+  graph window (even across DST transitions).
+- `data_scrubber_details.value_display`: stress score string (e.g. `"1.0"`).
+- `data_scrubber_details.primary_contextual_display`: local 12-hour clock label with no
+  date (e.g. `"3:27 PM"`).
+- `data_scrubber_details.secondary_contextual_display`: band label (`LOW`, `MEDIUM`, `HIGH`).
+
+**Anchor:** top-level `typeform_url` carries `stressScoreTimestamp=<UTC ISO-8601>`
+(URL-encoded colons). Truncated to the minute, it equals the last point's local minute;
+walking backwards from it in `position_x` order (with `position_x`-based hour-jump
+correction on DST days) reconstructs UTC `sample_at` for every point into
+`base_whoop_private.stress_samples` / `marts_health.stress_samples`.
+
 ### Healthspan, labs and the coach
 
 Found 2026-10-11. `app.whoop.com`'s bundle has no Healthspan at all, so guessing service
