@@ -137,15 +137,17 @@ uv run python scripts/priority_benchmark.py measure
 `sql` is read-only: put its SQL in ignored scratch and use `pdw sql --file` after
 reading columns. The evaluator executes the adapter SELECTs, checks every SQL
 rewrite anchor, and recomputes parent sessions before turns. Any adapter whose
-source row appears once as `@relation t` and whose `event_id` is that row's key
-columns joined by `|` is evaluated by binding `t` to the labeled rows, so its own
-SELECT (every probe into other rows intact) runs on exactly the labeled events;
-`supported_adapters()` lists them, and a label for any other adapter is refused.
-That covers every adapter carrying `direct` (android_notification,
-android_message, apple_message, whatsapp_message, x_post among them), not only the
-agent, Slack and Gmail adapters the benchmark began with. A test runs the proposed
-SQL over every seeded fixture row of every supported adapter and requires it to
-reproduce the stored tier exactly. Gmail's query-role
+source row appears once as `@relation t` (or whose relation is read once inside a
+subquery aliased `t`, as calendar_event keeps each event's newest sync) and whose
+`event_id` is that row's key columns joined by `|` is evaluated by binding that
+relation to the labeled rows, so its own SELECT (every probe into other rows
+intact) runs on exactly the labeled events; `supported_adapters()` lists them, and
+a label for any other adapter is refused. A test requires every adapter whose
+classification can return `direct` to be supported (android_notification,
+android_message, apple_message, whatsapp_message, x_post and calendar_event among
+them), not only the agent, Slack and Gmail adapters the benchmark began with.
+Another runs the proposed SQL over every seeded fixture row of every supported
+adapter and requires it to reproduce the stored tier exactly. Gmail's query-role
 evaluation rebuilds its inaccessible caches from public rows using the engine's
 shared correspondent aggregation; it tests fresh-cache semantics, not daily cache
 timing. Tests execute the proposed SQL against a fictional warehouse.

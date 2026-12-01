@@ -137,7 +137,21 @@ ATTENTION_ADAPTERS = {
     "apple_message",
     "whatsapp_message",
     "x_post",
+    "calendar_event",
 }
+
+
+def test_every_adapter_that_can_emit_direct_is_supported():
+    """A tier an adapter can assign is a tier the benchmark must be able to grade."""
+    from personal_data_warehouse.timeline import TIMELINE_ADAPTERS
+
+    direct = {
+        adapter.name
+        for adapter in TIMELINE_ADAPTERS
+        if "'direct'" in adapter.priority_expression
+    }
+    assert direct
+    assert direct <= script.supported_adapters()
 
 
 def test_proposed_sql_covers_the_attention_adapters():

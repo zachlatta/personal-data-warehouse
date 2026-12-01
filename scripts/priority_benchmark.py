@@ -32,6 +32,13 @@ def values(keys):
 #: bound generically.
 AGENT_ADAPTERS = ("agent_session", "agent_session_turn")
 _ANCHOR_RE = re.compile(r"@([a-z_]+) t\b")
+# A source read once inside a subquery aliased `t` (calendar_event keeps the
+# newest sync_version per event with DISTINCT ON): bind the relation there,
+# under its own name, so the subquery's selection still runs.
+_SUBQUERY_ANCHOR_RE = re.compile(
+    r"FROM \(\s*SELECT\b(?:(?!\bFROM\b).)*?\bFROM @([a-z_]+)\n(?:(?!\bFROM\b).)*?\)\s+t\b",
+    re.DOTALL,
+)
 _EVENT_ID_RE = re.compile(
     r"COALESCE\(\(concat_ws\('\|', (t\.[a-z_]+(?:, t\.[a-z_]+)*)\)\), ''\)\s+AS event_id"
 )
@@ -39,24 +46,37 @@ _PARAMS = dict(cursor_ts="'9999-01-01'::timestamptz", cursor_id="'~'", limit=100
 
 
 def _bindable(adapter):
-    """(relation, key columns) when one `@relation t` row is the whole event.
+    """(target, relation, alias, key columns) when one source row is the event.
 
-    An adapter qualifies when its source row appears once as `t` and its
-    event_id is that row's key columns joined by `|`: binding `t` to the
-    labeled rows then runs the adapter's own SELECT, with every probe into
-    other rows intact, on exactly the labeled events.
+    An adapter qualifies when its source row appears once as `t` (directly,
+    or through a subquery aliased `t` that reads the relation once) and its
+    event_id is that row's key columns joined by `|`: binding that relation
+    to the labeled rows then runs the adapter's own SELECT, with every probe
+    into other rows intact, on exactly the labeled events.
     """
     sql = adapter.backfill_sql
-    anchors = _ANCHOR_RE.findall(sql)
     event_id = _EVENT_ID_RE.search(sql)
-    if len(anchors) != 1 or event_id is None:
+    if event_id is None:
         return None
+    anchors = _ANCHOR_RE.findall(sql)
+    if len(anchors) == 1:
+        relation, target, alias = anchors[0], f"@{anchors[0]} t", "t"
+    else:
+        nested = _SUBQUERY_ANCHOR_RE.findall(sql)
+        if anchors or len(nested) != 1:
+            return None
+        relation = nested[0]
+        if len(re.findall(rf"@{relation}\b", sql)) != 1:
+            return None
+        target, alias = f"FROM @{relation}\n", relation
+        if sql.count(target) != 1:
+            return None
     try:
         sql % _PARAMS
     except (KeyError, ValueError):
         return None
     fields = tuple(field.removeprefix("t.") for field in event_id.group(1).split(", "))
-    return anchors[0], fields
+    return target, relation, alias, fields
 
 
 def supported_adapters():
@@ -66,7 +86,7 @@ def supported_adapters():
 
 
 def _bound_adapter_sql(name, labels):
-    relation, fields = _bindable(adapter_by_name(name))
+    target, relation, alias, fields = _bindable(adapter_by_name(name))
     selected = sorted(
         {tuple(r["event_id"].split("|")) for r in labels if r["adapter"] == name}
     )
@@ -75,10 +95,12 @@ def _bound_adapter_sql(name, labels):
     predicate = " AND ".join(f"original.{f}=wanted.{f}" for f in fields)
     bound = (
         f"(SELECT original.* FROM @{relation} original JOIN (VALUES {values(selected)}) "
-        f"wanted({','.join(fields)}) ON {predicate}) t"
+        f"wanted({','.join(fields)}) ON {predicate}) {alias}"
     )
+    if target.startswith("FROM "):
+        bound = "FROM " + bound + "\n"
     sql = (
-        replace_required(adapter_by_name(name).backfill_sql, f"@{relation} t", bound, count=1)
+        replace_required(adapter_by_name(name).backfill_sql, target, bound, count=1)
         % _PARAMS
     )
     ctes = []
