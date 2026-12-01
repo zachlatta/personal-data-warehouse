@@ -269,8 +269,11 @@ starts ten days before its first upload (`pichu`: from its setup on 2026-10-23).
 
 `base_openwhoop.hr_samples` is the Pixel's OpenWhoop app's own strap readings: heart rate
 about once a second at `sample_at` with beat-to-beat intervals in `rr_intervals_ms` (ms).
+Read it through `marts_health.heart_rate_samples` (beside WHOOP's six-second series),
+`marts_health.rr_intervals` (one row per beat) and `marts_health.workout_heart_rate_samples`,
+which keep only valid rows: `source = 'ble_v0'` (before 2026-11-30) is not heart rate.
 `base_openwhoop.daily_cycles` and `.activities` are the app's estimates, not WHOOP's scores.
-Not on the timeline and not in `marts_health`; see topic `health`.
+Not on the timeline; see topic `health`.
 
 ## Scans (paper documents)
 

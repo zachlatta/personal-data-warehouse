@@ -5133,8 +5133,8 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
     # sleep and workout on the timeline; these are not WHOOP's scores and are
     # unvalidated against them, so they stay off it.
     "openwhoop_hr_samples": _entity(
-        "1 Hz heart rate and RR intervals from the OpenWhoop app; read "
-        "base_openwhoop.hr_samples directly, not timeline events"
+        "1 Hz heart rate and RR intervals from the OpenWhoop app; reached through "
+        "marts_health.heart_rate_samples and marts_health.rr_intervals, not timeline events"
     ),
     "openwhoop_daily_cycles": _entity(
         "the OpenWhoop app's own day estimates; read base_openwhoop.daily_cycles directly "

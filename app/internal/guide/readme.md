@@ -147,7 +147,7 @@ More in topic `sql`.
 | files, notes, photos | `base_google_drive.files`, `derived_documents.google_drive_file_texts`, `base_apple_notes.notes`, `marts_photos.photos`, `marts_files.attachments` |
 | screens / screenshots | `marts_screen_timelapse.active_screens`, `base_screen_timelapse.screenshots` (periodic Mac & phone); `marts_photos.photos` (phone screenshots) |
 | voice and transcripts | `marts_voice_memos.recordings`, `marts_voice_memos.transcript_segments`, `marts_calendar.events_with_voice_memos` |
-| health | `marts_health.cycles`, `.sleeps`, `.recoveries`, `.workouts`; high-resolution `base_whoop_private.*` |
+| health | `marts_health.cycles`, `.sleeps`, `.recoveries`, `.workouts`, `.heart_rate_samples`, `.rr_intervals`; high-resolution `base_whoop_private.*` |
 | finance | `marts_finance.net_worth`, `.transactions`, `.accounts`, `.commitments`, `.tax_lots`, `.position_coverage` |
 | X posts and their reach | `base_x.posts`, `base_x.post_metric_snapshots` (count curve), `base_x.post_engagements` (who reposted, quoted) |
 | prior agent sessions | `marts_ai_conversations.sessions`, `marts_ai_conversations.events` |

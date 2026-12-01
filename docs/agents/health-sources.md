@@ -133,7 +133,8 @@ ORDER BY started_at DESC LIMIT 50;
 | relation | what it holds |
 | --- | --- |
 | `base_whoop_private.heart_rate_samples` | continuous heart rate at 6s, every hour of every day (`step` 6/60/600 are the only values the API accepts; 6 is the only one stored) |
-| `marts_health.workout_heart_rate_samples` | that same series joined to each workout's own bounds, with `elapsed_seconds` |
+| `marts_health.workout_heart_rate_samples` | that same series (`source = 'whoop_cloud'`) and OpenWhoop's 1 Hz series (`'openwhoop'`) joined to each workout's own bounds, with `elapsed_seconds` |
+| `marts_health.heart_rate_samples` | both heart-rate series, one row per reading per `source`, never merged (see [OpenWhoop](#openwhoop-the-phones-own-strap-readings-a-third-source)) |
 | `base_whoop_private.sleep_events` | the hypnogram: one row per LIGHT / REM / SWS / DISTURBANCES stage |
 | `base_whoop_private.journal_entries` | the journal answers Zach typed (timeline adapter `whoop_private_journal`) |
 | `base_whoop_private.healthspan_weeks` | one row per weekly Healthspan update: WHOOP Age, chronological age, Pace of Aging (adapter `whoop_private_healthspan`) |
@@ -352,7 +353,8 @@ about once a second and every beat-to-beat (RR) interval the strap sends. Its da
 activity numbers are the **app's own local estimates**, computed on the phone from that
 heart rate. They are not WHOOP's strain, recovery or sleep scores and have not been checked
 against them, so they are **not** conformed into `marts_health`. That waits on a validation
-against WHOOP. `base_whoop` and `base_whoop_private` are unchanged by this source.
+against WHOOP. The heart rate itself was checked (below) and **is** conformed. `base_whoop`
+and `base_whoop_private` are unchanged by this source.
 
 | relation | grain | notes |
 | --- | --- | --- |
@@ -368,6 +370,31 @@ time, so its strain, activities and cycles from then are wrong too. App v3 marks
 Only `source = 'ble'` rows written by the fixed app are 1 Hz heart rate (checked against
 `base_whoop_private.heart_rate_samples`: MAE 0.5 bpm). See the sysadmin repo's
 `pichu/2026-11-30-openwhoop-hr-decoding.md`.
+
+### Which marts read it
+
+Three `marts_health` views read `base_openwhoop.hr_samples`, all through one allow-list,
+`OPENWHOOP_VALID_HR_SOURCES` in `postgres.py` (today `('ble')`). It is an allow-list, not
+`source <> 'ble_v0'`, so a new marker an app version invents stays out until someone has
+checked its `bpm` against WHOOP's series and added it there.
+
+| view | what it adds |
+| --- | --- |
+| `marts_health.heart_rate_samples` | both series, `UNION ALL`, one row per reading per `source`: `whoop_cloud` (`step_seconds` 6, `device` and `rr_intervals_ms` NULL) and `openwhoop` (`step_seconds` NULL because the phone's spacing is irregular, ~1 s; `device`; `rr_intervals_ms`, empty when the strap sent no beat). Never deduplicated: the same second can appear once per source, so filter by `source` before averaging. `sample_at` is exposed raw (it is the key and never the epoch) so a time-range filter uses each side's index |
+| `marts_health.rr_intervals` | one row per beat, `unnest(rr_intervals_ms) WITH ORDINALITY`: `sample_at` of the heart-rate sample it came with, `beat_index` 1..N in the strap's order, `rr_ms`. No artefact rejection in SQL; the reader judges ectopic beats and dropouts |
+| `marts_health.workout_heart_rate_samples` | the phone's rows inside each workout window, beside the cloud rows, distinguished by the appended `source`, `device` and `rr_intervals_ms` columns. The cloud rows and the first nine columns are unchanged |
+
+**`account` differs by source.** The phone uploads under its own configured account name
+(`OPENWHOOP_ACCOUNT`), which is not the WHOOP account's string, and nothing in the data
+links the two. So `heart_rate_samples` filtered by the WHOOP account sees only the cloud
+series, and `workout_heart_rate_samples` joins the phone's rows to a workout **on time
+alone**, reporting the workout's account. That is right for one wearer, which this warehouse
+has; a second wearer would need an explicit account mapping first.
+
+**Cost.** The workout join is two index range scans: the cloud side on its
+`(account, sample_at)` primary key, the phone side on its `(account, device, sample_at)`
+primary key, `hr_samples_pkey`, with the allow-list applied as a filter on the rows in the
+window. Measured on production 2026-12-01 for one workout, a few milliseconds.
 
 Every table carries `raw_json`: the app's columns the warehouse does not type, normally `{}`.
 The uploader reads columns by name, so a column a later app version adds lands there instead
@@ -412,6 +439,13 @@ own cycles, sleeps and workouts already reach `timeline.events` from `base_whoop
   a strap that is off or charging leaves nothing pending and reads `ok`.
 
 ```sql
+-- RR intervals over one night's sleep, in strap order
+SELECT r.sample_at, r.beat_index, r.rr_ms
+FROM marts_health.rr_intervals r
+JOIN marts_health.sleeps s ON r.sample_at >= s.start_at AND r.sample_at < s.end_at
+WHERE s.is_nap = 0 AND s.start_at >= now() - interval '1 day'
+ORDER BY r.sample_at, r.beat_index;
+
 -- the phone's closed-hour counts (pdw ingest openwhoop --dry-run) against PDW
 SELECT date_trunc('hour', sample_at AT TIME ZONE 'UTC') AS hour_utc, count(*)
 FROM base_openwhoop.hr_samples

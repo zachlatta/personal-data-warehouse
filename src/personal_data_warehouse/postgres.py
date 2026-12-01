@@ -4515,6 +4515,12 @@ _ANDROID_SCREEN_TIME_TABLES = ("android_screen_time_events", "android_screen_tim
 
 _OPENWHOOP_TABLES = ("openwhoop_hr_samples", "openwhoop_daily_cycles", "openwhoop_activities")
 
+#: base_openwhoop.hr_samples.source values whose bpm is heart rate. An
+#: allow-list, not a deny-list: the app's pre-2026-11-30 decoder read the wrong
+#: bytes and marks its rows 'ble_v0', and a future invalid marker must stay out
+#: of marts_health until someone has checked it against WHOOP's own series.
+OPENWHOOP_VALID_HR_SOURCES = ("ble",)
+
 # One row per real bucket. The uploader's usage_key hashes the exact bucket
 # start, and Android has moved the start of its historical buckets by up to
 # about 2 s between exports, so one bucket is stored once per start it has had.
@@ -6529,9 +6535,14 @@ class PostgresWarehouse:
                 # marts_health.workout_heart_rate_samples reads it, and either
                 # source's ensure_* path may be the one that builds these views.
                 "whoop_private_heart_rate_samples",
+                # marts_health.heart_rate_samples, .rr_intervals and
+                # .workout_heart_rate_samples read the phone's 1 Hz series too;
+                # its table otherwise appears only with the first phone batch.
+                "openwhoop_hr_samples",
             ]
         )
         epoch = "TIMESTAMPTZ '1970-01-01 00:00:00+00'"
+        openwhoop_valid = ", ".join(f"'{source}'" for source in OPENWHOOP_VALID_HR_SOURCES)
         self._ensure_view(
             "marts_health_cycles",
             f"""
@@ -6723,7 +6734,12 @@ class PostgresWarehouse:
                 NULLIF(s.sample_at, {epoch}) AS sample_at,
                 EXTRACT(EPOCH FROM (s.sample_at - w.start_at))::bigint AS elapsed_seconds,
                 s.heart_rate,
-                s.step_seconds
+                s.step_seconds,
+                -- Appended, never inserted: CREATE OR REPLACE VIEW only accepts
+                -- new columns at the end, so existing readers keep working.
+                'whoop_cloud'::text AS source,
+                NULL::text AS device,
+                NULL::double precision[] AS rr_intervals_ms
             FROM @marts_health_workouts w
             JOIN @whoop_private_heart_rate_samples s
               ON s.account = w.account
@@ -6733,6 +6749,86 @@ class PostgresWarehouse:
             -- holds the epoch sentinel), and an open-ended range is not a
             -- window. It reappears the moment the workout is scored.
             WHERE w.start_at IS NOT NULL AND w.end_at IS NOT NULL
+            UNION ALL
+            -- The phone's 1 Hz readings inside the same window. Joined on time
+            -- ONLY: the phone uploads under its own configured account, which
+            -- is not the WHOOP account's string and has no identity link in
+            -- the data, while the strap it reads is the one WHOOP scores the
+            -- workout from. A warehouse with two wearers would need a mapping.
+            SELECT
+                w.account,
+                w.workout_id,
+                w.sport_name,
+                w.start_at AS workout_start_at,
+                w.end_at AS workout_end_at,
+                o.sample_at,
+                EXTRACT(EPOCH FROM (o.sample_at - w.start_at))::bigint AS elapsed_seconds,
+                o.bpm AS heart_rate,
+                NULL::bigint AS step_seconds,
+                'openwhoop'::text AS source,
+                o.device,
+                o.rr_intervals_ms
+            FROM @marts_health_workouts w
+            JOIN @openwhoop_hr_samples o
+              ON o.sample_at >= w.start_at
+             AND o.sample_at < w.end_at
+             AND o.source IN ({openwhoop_valid})
+            WHERE w.start_at IS NOT NULL AND w.end_at IS NOT NULL
+            """,
+        )
+        self._ensure_view(
+            "marts_health_heart_rate_samples",
+            f"""
+            CREATE OR REPLACE VIEW @marts_health_heart_rate_samples AS
+            -- One row per reading from each source, never merged: WHOOP's cloud
+            -- series is a six-second grid and the phone's is ~1 Hz with RR, so
+            -- the same second can appear once per source. sample_at is the
+            -- reading's key and is never the epoch sentinel, so it is exposed
+            -- raw: a NULLIF around it would make every time-range filter on
+            -- this view a sequential scan of millions of rows.
+            SELECT
+                s.account,
+                'whoop_cloud'::text AS source,
+                NULL::text AS device,
+                s.sample_at,
+                s.heart_rate,
+                s.step_seconds,
+                NULL::double precision[] AS rr_intervals_ms
+            FROM @whoop_private_heart_rate_samples s
+            UNION ALL
+            SELECT
+                o.account,
+                'openwhoop'::text AS source,
+                o.device,
+                o.sample_at,
+                o.bpm AS heart_rate,
+                -- Irregular, about one second apart: no fixed step to state.
+                NULL::bigint AS step_seconds,
+                o.rr_intervals_ms
+            FROM @openwhoop_hr_samples o
+            -- An allow-list of decoders known to produce heart rate, so a new
+            -- invalid marker (ble_v0 was the old decoder's) is excluded until
+            -- someone checks it, rather than silently read as bpm.
+            WHERE o.source IN ({openwhoop_valid})
+            """,
+        )
+        self._ensure_view(
+            "marts_health_rr_intervals",
+            f"""
+            CREATE OR REPLACE VIEW @marts_health_rr_intervals AS
+            -- One row per beat-to-beat interval, in the order the strap sent
+            -- them within their sample. Nothing is filtered: ectopic beats and
+            -- dropouts are left for the reader to judge.
+            SELECT
+                o.account,
+                o.device,
+                o.sample_at,
+                r.beat_index,
+                r.rr_ms
+            FROM @openwhoop_hr_samples o
+            CROSS JOIN LATERAL unnest(o.rr_intervals_ms)
+                WITH ORDINALITY AS r(rr_ms, beat_index)
+            WHERE o.source IN ({openwhoop_valid})
             """,
         )
         self._ensure_healthspan_marts_views()

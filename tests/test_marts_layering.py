@@ -33,6 +33,7 @@ from personal_data_warehouse.postgres import (
     FLOAT_COLUMNS,
     INTEGER_COLUMNS,
     JSONB_ARRAY_COLUMNS_BY_TABLE,
+    OPENWHOOP_VALID_HR_SOURCES,
     TIMESTAMP_COLUMNS,
     PostgresWarehouse,
 )
@@ -47,6 +48,7 @@ from personal_data_warehouse.schema import (
     CONTACT_CARD_COLUMNS,
     GOOGLE_RECORDER_RECORDING_COLUMNS,
     MEDIA_FINGERPRINT_COLUMNS,
+    OPENWHOOP_HR_SAMPLE_COLUMNS,
     PLAID_LIABILITY_COLUMNS,
     SLACK_FILE_COLUMNS,
     SLACK_FILE_FINGERPRINT_COLUMNS,
@@ -2548,6 +2550,181 @@ def test_the_workout_heart_rate_view_windows_the_one_series_by_the_workout(
     # The readable name comes through the mart, not the public row's slug.
     assert {row["sport_name"] for row in rows} == {"Running"}
     assert {row["step_seconds"] for row in rows} == {6}
+
+
+#: The phone uploads under its own configured account, not the WHOOP one.
+PHONE_ACCOUNT = "phone"
+
+
+def _seed_heart_rate(wh: PostgresWarehouse) -> None:
+    """WHOOP's six-second series plus the phone's 1 Hz series, in workout-1's window.
+
+    workout-1 runs TS..13:00. The phone rows include the old decoder's
+    ``ble_v0`` and an unknown marker, both of which must stay out of every mart.
+    """
+    _seed_health(wh)
+    wh.insert_whoop_private_heart_rate_samples(
+        [
+            _row(
+                WHOOP_PRIVATE_HEART_RATE_SAMPLE_COLUMNS,
+                account="zach",
+                sample_at=sample_at,
+                heart_rate=heart_rate,
+                step_seconds=6,
+                synced_at=TS,
+                sync_version=1,
+            )
+            for sample_at, heart_rate in (
+                (TS - timedelta(minutes=1), 58),  # before the workout
+                (TS, 121),
+                (TS + timedelta(minutes=30), 154),
+            )
+        ]
+    )
+    wh.insert_openwhoop_hr_samples(
+        [
+            _row(
+                OPENWHOOP_HR_SAMPLE_COLUMNS,
+                account=PHONE_ACCOUNT,
+                device="pixel",
+                sample_at=sample_at,
+                bpm=bpm,
+                rr_intervals_ms=rr,
+                source=source,
+                synced_at=TS,
+                sync_version=1,
+            )
+            for sample_at, bpm, rr, source in (
+                (TS - timedelta(seconds=5), 60, [1000.0], "ble"),  # before the workout
+                (TS + timedelta(seconds=1), 122, [495.0, 490.5, 501.25], "ble"),
+                (TS + timedelta(seconds=2), 123, [], "ble"),  # a sample with no beats
+                (TS + timedelta(seconds=3), 107, [700.0, 710.0], "ble_v0"),  # old decoder
+                (TS + timedelta(seconds=4), 99, [650.0], "ble_v9"),  # unchecked marker
+                (TS.replace(hour=13), 97, [610.0], "ble"),  # the end bound: excluded
+            )
+        ]
+    )
+
+
+def test_openwhoop_allow_lists_only_the_fixed_decoder() -> None:
+    """The pre-2026-11-30 decoder's rows read a timestamp byte as bpm."""
+    assert OPENWHOOP_VALID_HR_SOURCES == ("ble",)
+
+
+def test_heart_rate_samples_lists_both_series_unmerged_and_only_valid_phone_rows(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """One row per reading per source: the two series are never deduplicated.
+
+    ``ble_v0`` (the old decoder) and any marker not on the allow-list stay out,
+    so a new invalid marker cannot be read as heart rate by default.
+    """
+    _seed_heart_rate(warehouse)
+    rows = _dicts(warehouse, "marts_health_heart_rate_samples", order_by="source, sample_at")
+
+    assert [
+        (row["source"], row["account"], row["device"], row["sample_at"], row["heart_rate"])
+        for row in rows
+    ] == [
+        ("openwhoop", PHONE_ACCOUNT, "pixel", TS - timedelta(seconds=5), 60),
+        ("openwhoop", PHONE_ACCOUNT, "pixel", TS + timedelta(seconds=1), 122),
+        ("openwhoop", PHONE_ACCOUNT, "pixel", TS + timedelta(seconds=2), 123),
+        ("openwhoop", PHONE_ACCOUNT, "pixel", TS.replace(hour=13), 97),
+        ("whoop_cloud", "zach", None, TS - timedelta(minutes=1), 58),
+        ("whoop_cloud", "zach", None, TS, 121),
+        ("whoop_cloud", "zach", None, TS + timedelta(minutes=30), 154),
+    ]
+    cloud = [row for row in rows if row["source"] == "whoop_cloud"]
+    phone = [row for row in rows if row["source"] == "openwhoop"]
+    assert {row["step_seconds"] for row in cloud} == {6}
+    assert {row["rr_intervals_ms"] is None for row in cloud} == {True}
+    assert {row["step_seconds"] for row in phone} == {None}
+    assert phone[1]["rr_intervals_ms"] == [495.0, 490.5, 501.25]
+    assert phone[2]["rr_intervals_ms"] == []
+    assert _column_types(warehouse, "marts_health_heart_rate_samples") == [
+        ("account", "text"),
+        ("source", "text"),
+        ("device", "text"),
+        ("sample_at", "timestamp with time zone"),
+        ("heart_rate", "bigint"),
+        ("step_seconds", "bigint"),
+        ("rr_intervals_ms", "ARRAY"),
+    ]
+
+
+def test_rr_intervals_is_one_row_per_beat_in_the_order_the_strap_sent_them(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """beat_index is 1..N within its sample; an empty array yields no row.
+
+    The old decoder's and an unchecked marker's intervals never appear.
+    """
+    _seed_heart_rate(warehouse)
+    rows = _dicts(warehouse, "marts_health_rr_intervals", order_by="sample_at, beat_index")
+
+    assert [
+        (row["account"], row["device"], row["sample_at"], row["beat_index"], row["rr_ms"])
+        for row in rows
+    ] == [
+        (PHONE_ACCOUNT, "pixel", TS - timedelta(seconds=5), 1, 1000.0),
+        (PHONE_ACCOUNT, "pixel", TS + timedelta(seconds=1), 1, 495.0),
+        (PHONE_ACCOUNT, "pixel", TS + timedelta(seconds=1), 2, 490.5),
+        (PHONE_ACCOUNT, "pixel", TS + timedelta(seconds=1), 3, 501.25),
+        (PHONE_ACCOUNT, "pixel", TS.replace(hour=13), 1, 610.0),
+    ]
+    total_beats = warehouse._query(
+        "SELECT sum(cardinality(rr_intervals_ms)) FROM "
+        f"{warehouse.sql_relation('marts_health_heart_rate_samples')} WHERE source = 'openwhoop'"
+    )[0][0]
+    assert total_beats == len(rows)
+
+
+def test_workout_heart_rate_adds_the_phone_series_after_the_existing_columns(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """Cloud rows and the deployed column prefix are unchanged.
+
+    The phone's valid readings inside the window join on time alone (it
+    uploads under its own account name), end-exclusive like the cloud side.
+    """
+    _seed_heart_rate(warehouse)
+    columns = _columns(warehouse, "marts_health_workout_heart_rate_samples")
+    assert columns == [
+        # Deployed before 2026-12-01; CREATE OR REPLACE VIEW only appends.
+        "account",
+        "workout_id",
+        "sport_name",
+        "workout_start_at",
+        "workout_end_at",
+        "sample_at",
+        "elapsed_seconds",
+        "heart_rate",
+        "step_seconds",
+        "source",
+        "device",
+        "rr_intervals_ms",
+    ]
+    rows = _dicts(
+        warehouse, "marts_health_workout_heart_rate_samples", order_by="source, sample_at"
+    )
+    assert [
+        (
+            row["source"],
+            row["account"],
+            row["workout_id"],
+            row["elapsed_seconds"],
+            row["heart_rate"],
+            row["step_seconds"],
+            row["device"],
+            row["rr_intervals_ms"],
+        )
+        for row in rows
+    ] == [
+        ("openwhoop", "zach", "workout-1", 1, 122, None, "pixel", [495.0, 490.5, 501.25]),
+        ("openwhoop", "zach", "workout-1", 2, 123, None, "pixel", []),
+        ("whoop_cloud", "zach", "workout-1", 0, 121, 6, None, None),
+        ("whoop_cloud", "zach", "workout-1", 1800, 154, 6, None, None),
+    ]
 
 
 def test_health_mart_conforms_both_whoop_sources(warehouse: PostgresWarehouse) -> None:
