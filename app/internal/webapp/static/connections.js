@@ -5,6 +5,20 @@ export function clientNames(value) {
   return [...new Set(value.split(",").map((name) => name.trim()).filter(Boolean))];
 }
 
+const CONNECTED = "Connected. Tools are ready. Some MCP apps need a reconnect to discover newly added tools.";
+const DISCOVERY_FAILED = "Authorization succeeded, but tool discovery failed. Retry discovery below.";
+const RETRY = "Click Authenticate to try again in this browser.";
+
+// authMessage is the banner after an OAuth redirect. A failure names the
+// connection's stored last_error (the provider's own error, redacted by the
+// server) when there is one; the caller renders it as text, never HTML.
+export function authMessage(auth, connection) {
+  if (auth === "connected") return CONNECTED;
+  if (auth === "discovery_failed") return DISCOVERY_FAILED;
+  if (connection && connection.last_error) return `Authorization for ${connection.name} failed: ${connection.last_error}. ${RETRY}`;
+  return `Authorization failed or expired. ${RETRY}`;
+}
+
 export function mount(container, ctx) {
   ctx.setSubtitle("MCP connections");
   let disposed = false;
@@ -15,9 +29,13 @@ export function mount(container, ctx) {
   root.append(h("h1", "", "One connection. All your tools."), h("p", "", "Connect Skills, Tasks, your data warehouse, or another remote MCP server. Authenticate here; use its tools through PDW everywhere."), message, list);
   container.append(root);
 
-  const auth = new URLSearchParams(location.search).get("auth");
+  const params = new URLSearchParams(location.search);
+  const auth = params.get("auth");
+  // The callback names the connection whose failure it stored; the first
+  // load replaces the generic banner with that connection's last_error.
+  let failedConnection = auth === "failed" ? params.get("connection") : null;
   if (auth) {
-    message.textContent = auth === "connected" ? "Connected. Tools are ready. Some MCP apps need a reconnect to discover newly added tools." : auth === "discovery_failed" ? "Authorization succeeded, but tool discovery failed. Retry discovery below." : "Authorization failed or expired. Click Authenticate to try again in this browser.";
+    message.textContent = authMessage(auth, null);
     history.replaceState(null, "", "/connections");
   }
 
@@ -59,10 +77,16 @@ export function mount(container, ctx) {
       const data = await request("/api/connections");
       if (disposed) return;
       clear(list);
+      if (failedConnection) {
+        const failed = data.connections.find((c) => c.name === failedConnection);
+        failedConnection = null;
+        if (failed) message.textContent = authMessage("failed", failed);
+      }
       if (!data.connections.length) list.append(h("p", "", "No connections yet. Add a server below, then authenticate."));
       for (const c of data.connections) {
         const card = h("section", "connection-card");
         card.append(h("h2", "", c.name), h("p", "connection-url", c.url), h("p", "connection-status " + (!c.enabled ? "off" : c.status === "connected" ? "on" : "attention"), `${c.enabled ? c.status.replaceAll("_", " ") : "disabled"} · ${c.tool_count} tools · prefix ${c.name}__${c.loopback ? " · loopback sign-in" : ""}`));
+        if (c.last_error && c.status !== "connected") card.append(h("p", "connection-error", `Last error: ${c.last_error}`));
         card.append(h("p", "", `Tool discovery: ${c.discovery_status || "not yet run"} · last success: ${c.last_discovered_at && !c.last_discovered_at.startsWith("0001") ? new Date(c.last_discovered_at).toLocaleString() : "never"}. Refreshes automatically every five minutes.`));
         const paste = h("div", "connection-paste");
         const controls = h("div", "connection-actions");
@@ -80,7 +104,7 @@ export function mount(container, ctx) {
             const result = await action(c.name, "complete", { url: redirect.value.trim() });
             if (disposed) return;
             await load();
-            message.textContent = result.status === "connected" ? "Connected. Tools are ready. Some MCP apps need a reconnect to discover newly added tools." : "Authorization succeeded, but tool discovery failed. Retry discovery below.";
+            message.textContent = authMessage(result.status === "connected" ? "connected" : "discovery_failed", null);
           }));
           paste.prepend(open);
           paste.append(finish);

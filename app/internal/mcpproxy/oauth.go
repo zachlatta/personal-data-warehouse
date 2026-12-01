@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	mcpauth "github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
@@ -253,8 +254,11 @@ func (s *Service) StartAppOAuth(ctx context.Context, handoff string) (authURL, b
 	return authURL, browser, err
 }
 func (s *Service) CompleteOAuth(ctx context.Context, state, code, browser, issuer string) (string, error) {
-	id, _, err := s.completeOAuth(ctx, state, code, issuer, boundToBrowser(browser))
-	return id, err
+	id, _, err := s.completeOAuth(ctx, state, code, issuer, callbackError{}, boundToBrowser(browser))
+	if err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 // boundToBrowser accepts a web-callback flow started by the browser holding
@@ -277,14 +281,71 @@ func (s *Service) CompletePastedOAuth(ctx context.Context, id, pasted string) er
 	if owner, _, _ := strings.Cut(q.Get("state"), "."); owner != id {
 		return errors.New("that address belongs to a different connection's sign-in")
 	}
-	_, _, err = s.completeOAuth(ctx, q.Get("state"), q.Get("code"), q.Get("iss"), func(p *pendingAuth) bool { return p.Loopback })
+	_, _, err = s.completeOAuth(ctx, q.Get("state"), q.Get("code"), q.Get("iss"), callbackErrorFrom(q), func(p *pendingAuth) bool { return p.Loopback })
 	return err
+}
+
+// callbackError is the error a provider put on the redirect back to PDW
+// (RFC 6749 4.1.2.1): error and error_description, sanitized. Until
+// 2026-11-30 both were dropped, so a provider that refused the sign-in left
+// only "Authorization failed or expired" on the Connections page.
+type callbackError struct {
+	Code        string
+	Description string
+}
+
+const (
+	callbackErrorCodeLimit        = 64
+	callbackErrorDescriptionLimit = 200
+)
+
+func callbackErrorFrom(q url.Values) callbackError {
+	return callbackError{Code: cleanCallbackParam(q.Get("error"), callbackErrorCodeLimit), Description: cleanCallbackParam(q.Get("error_description"), callbackErrorDescriptionLimit)}
+}
+
+// cleanCallbackParam makes an unauthenticated query value safe to log and
+// store: control characters become spaces, whitespace collapses, anything
+// shaped like a URL query or token is redacted, and the text is capped.
+func cleanCallbackParam(value string, limit int) string {
+	value = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, value)
+	return redactCause(strings.Join(strings.Fields(value), " "), limit)
+}
+
+func (e callbackError) String() string {
+	switch {
+	case e.Code != "" && e.Description != "":
+		return e.Code + ": " + e.Description
+	case e.Code != "":
+		return e.Code
+	default:
+		return e.Description
+	}
+}
+
+// oauthFailureLimit caps the last_error an OAuth callback failure stores.
+const oauthFailureLimit = 300
+
+// failOAuth records why a consumed OAuth flow failed where /api/connections,
+// the Connections page and marts_ops.mcp_connection_health read it, with the
+// flow's own secrets removed, and returns the error the caller reports.
+func failOAuth(c *record, status, summary string, secrets ...string) error {
+	setStatus(c, status)
+	c.LastError = redactCause(summary, oauthFailureLimit, secrets...)
+	return errors.New(c.LastError + "; reconnect")
 }
 
 // completeOAuth also reports where the flow started (appReturn for the phone
 // app, "" for the web page) so the callback can send the browser back there.
 // bound says whether this caller may finish the pending flow.
-func (s *Service) completeOAuth(ctx context.Context, state, code, issuer string, bound func(*pendingAuth) bool) (id, returnTo string, err error) {
+// upstream is the error the provider sent back, if any. A flow this caller
+// may finish records every failure in c.LastError; one it may not (a stale or
+// foreign state) changes nothing, so a forged callback cannot write there.
+func (s *Service) completeOAuth(ctx context.Context, state, code, issuer string, upstream callbackError, bound func(*pendingAuth) bool) (id, returnTo string, err error) {
 	id, _, ok := strings.Cut(state, ".")
 	if !ok || !namePattern.MatchString(id) {
 		return "", "", errors.New("invalid OAuth state")
@@ -302,24 +363,36 @@ func (s *Service) completeOAuth(ctx context.Context, state, code, issuer string,
 			return errors.New("OAuth issuer mismatch")
 		}
 		c.Pending = nil // Consume even if the provider rejects the exchange.
+		secrets := []string{code, state, p.Verifier, c.OAuth.ClientSecret}
 		if code == "" {
-			setStatus(c, "authorization_denied")
-			exchangeErr = errors.New("upstream authorization was denied")
+			summary := "upstream authorization was denied"
+			if upstream != (callbackError{}) {
+				summary += " (" + upstream.String() + ")"
+			} else {
+				summary += " (the provider returned no code)"
+			}
+			exchangeErr = failOAuth(c, "authorization_denied", summary, secrets...)
 			return nil
 		}
 		oauthCtx := context.WithValue(ctx, oauth2.HTTPClient, s.client)
 		token, err := c.OAuth.Exchange(oauthCtx, code, oauth2.VerifierOption(p.Verifier), oauth2.SetAuthURLParam("resource", c.Resource))
 		if err != nil || token.AccessToken == "" {
-			setStatus(c, statusAuthorizationFailed)
-			exchangeErr = errors.New("upstream token exchange failed; reconnect")
+			cause := "token endpoint returned no access token"
+			if err != nil {
+				cause = classifyRefreshError(err, secrets...).cause
+			}
+			if upstream != (callbackError{}) {
+				cause += "; provider reported " + upstream.String()
+			}
+			exchangeErr = failOAuth(c, statusAuthorizationFailed, "upstream token exchange failed ("+cause+")", secrets...)
 			return nil
 		}
 		if token.Type() != "Bearer" {
-			setStatus(c, statusAuthorizationFailed)
-			exchangeErr = errors.New("only bearer upstream tokens are supported")
+			exchangeErr = failOAuth(c, statusAuthorizationFailed, "upstream returned a non-bearer token; only bearer upstream tokens are supported", secrets...)
 			return nil
 		}
 		c.Token = *token
+		c.LastError = ""
 		setStatus(c, "authorized")
 		return nil
 	})
@@ -327,7 +400,8 @@ func (s *Service) completeOAuth(ctx context.Context, state, code, issuer string,
 		return "", returnTo, err
 	}
 	if exchangeErr != nil {
-		return "", returnTo, exchangeErr
+		// id names the connection that now carries the failure in LastError.
+		return id, returnTo, exchangeErr
 	}
 	return id, returnTo, nil
 }

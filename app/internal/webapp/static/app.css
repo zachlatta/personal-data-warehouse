@@ -403,6 +403,7 @@ a.filelink:hover { text-decoration: underline; }
   padding: 10px 12px; border-radius: var(--radius); background: var(--warn-soft); border: 1px solid var(--warn-border);
   color: var(--text); font-size: 13px;
 }
+.connection-card p.connection-error { font-size: 13px; color: var(--warn); overflow-wrap: anywhere; }
 p.connection-url { font: 12.5px var(--mono); color: var(--text-3); margin: 2px 0 8px; overflow-wrap: anywhere; }
 .connections details { margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--border); }
 .connections summary { cursor: pointer; color: var(--text-2); font-size: 13px; font-weight: 500; }

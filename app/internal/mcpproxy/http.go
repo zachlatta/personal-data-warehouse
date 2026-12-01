@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -26,10 +28,11 @@ type summary struct {
 	ToolCount              int       `json:"tool_count"`
 	Version                int64     `json:"version"`
 	Authenticated          bool      `json:"authenticated"`
+	LastError              string    `json:"last_error"`
 }
 
 func summarize(c record) summary {
-	return summary{DiscoveryStatus: c.DiscoveryStatus, LastDiscoveryAttemptAt: c.LastDiscoveryAttemptAt, LastDiscoveredAt: c.LastDiscoveredAt, Name: c.Name, URL: c.URL, Enabled: c.Enabled, AllClients: c.AllClients, Clients: c.Clients, Loopback: c.Loopback, Status: c.Status, ToolCount: len(c.Tools), Version: c.Version, Authenticated: c.Token.AccessToken != ""}
+	return summary{DiscoveryStatus: c.DiscoveryStatus, LastDiscoveryAttemptAt: c.LastDiscoveryAttemptAt, LastDiscoveredAt: c.LastDiscoveredAt, Name: c.Name, URL: c.URL, Enabled: c.Enabled, AllClients: c.AllClients, Clients: c.Clients, Loopback: c.Loopback, Status: c.Status, ToolCount: len(c.Tools), Version: c.Version, Authenticated: c.Token.AccessToken != "", LastError: c.LastError}
 }
 func writeJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -232,32 +235,47 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 		failure(w, 405, "method not allowed")
 		return
 	}
-	state := r.URL.Query().Get("state")
-	id, _, _ := strings.Cut(state, ".")
+	q := r.URL.Query()
+	state, code := q.Get("state"), q.Get("code")
+	upstream := callbackErrorFrom(q)
+	claimed, _, _ := strings.Cut(state, ".")
+	if !namePattern.MatchString(claimed) {
+		claimed = ""
+	}
 	browser := ""
-	if namePattern.MatchString(id) {
-		if cookie, err := r.Cookie("pdw_mcp_" + id); err == nil {
+	if claimed != "" {
+		if cookie, err := r.Cookie("pdw_mcp_" + claimed); err == nil {
 			browser = cookie.Value
 		}
 	}
-	id, returnTo, err := s.completeOAuth(r.Context(), state, r.URL.Query().Get("code"), r.URL.Query().Get("iss"), boundToBrowser(browser))
-	done := func(status string) {
+	id, returnTo, err := s.completeOAuth(r.Context(), state, code, q.Get("iss"), upstream, boundToBrowser(browser))
+	done := func(status, failed string) {
 		if returnTo == appReturn {
 			http.Redirect(w, r, appReturn+"?auth="+status, http.StatusSeeOther)
 			return
 		}
-		http.Redirect(w, r, "/connections?auth="+status, http.StatusSeeOther)
+		target := url.Values{"auth": {status}}
+		if failed != "" {
+			target.Set("connection", failed)
+		}
+		http.Redirect(w, r, "/connections?"+target.Encode(), http.StatusSeeOther)
 	}
 	if err != nil {
-		done("failed")
+		// Never log code, state or anything the flow holds: the error text is
+		// already redacted, and redacting again removes this request's values.
+		slog.WarnContext(r.Context(), "MCP OAuth callback failed", "connection", claimed, "error", redactCause(err.Error(), oauthFailureLimit, code, state), "upstream_error", upstream.Code, "upstream_error_description", upstream.Description)
+		// id is set only when the flow belonged to this browser and its
+		// failure is stored on the connection for the page to show.
+		done("failed", id)
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: "pdw_mcp_" + id, Path: callbackPath, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: -1})
 	status := "connected"
 	if err := s.Refresh(r.Context(), id); err != nil {
+		slog.WarnContext(r.Context(), "MCP tool discovery failed after OAuth", "connection", id, "error", redactCause(err.Error(), oauthFailureLimit))
 		status = "discovery_failed"
 	}
-	done(status)
+	done(status, "")
 }
 func (s *Service) start(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
