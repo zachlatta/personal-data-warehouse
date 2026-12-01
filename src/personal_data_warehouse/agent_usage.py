@@ -201,9 +201,10 @@ class AgentUsageSnapshot:
     window_days: int
     sessions: int
     pdw_sessions: int
-    #: PDW sessions a schedule started (``agent_schedule_run_sql``). They count
-    #: in pdw_sessions and the SQL-error rate, but not in the first_* counts:
-    #: a sweep opens at the mart it watches by design.
+    #: PDW sessions a schedule started (``agent_schedule_run_sql``) and the
+    #: helpers a run started in its own worktree. They count in pdw_sessions
+    #: and the SQL-error rate, but not in the first_* counts: a sweep opens at
+    #: the mart it watches by design.
     scheduled_sessions: int
     first_search: int
     first_schema: int
@@ -722,10 +723,23 @@ per_session AS (
 -- 346 first reads in three days to 2026-11-29 were one recurring desk
 -- watch's `max(internal_date)` probe), so C3's first-move counts leave it
 -- out and scheduled_sessions reports how many were left out.
-scheduled AS (
-  SELECT p.source, p.session_id, {scheduled_run} AS scheduled
+schedule_runs AS (
+  SELECT p.source, p.session_id, fp.cwd, fp.occurred_at, {scheduled_run} AS scheduled
   FROM per_session p
   {opening_prompt}
+),
+-- So are the helpers a run starts in its own linked worktree (a Paseo
+-- worktree path is one run's), up to three hours after it began: their
+-- briefs differ every run, but they work the same sweep. 29 of 43 feed-run
+-- helpers in the week to 2026-12-01 opened this way, and one other session.
+scheduled AS (
+  SELECT r.source, r.session_id,
+         r.scheduled OR (coalesce(r.cwd, '') ~ '/[.]paseo/worktrees/' AND EXISTS (
+           SELECT 1 FROM schedule_runs run
+           WHERE run.scheduled AND run.cwd = r.cwd
+             AND run.occurred_at BETWEEN r.occurred_at - interval '3 hours' AND r.occurred_at
+             AND (run.source, run.session_id) <> (r.source, r.session_id))) AS scheduled
+  FROM schedule_runs r
 ),
 admin AS (
   SELECT source, session_id,

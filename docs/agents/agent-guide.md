@@ -65,8 +65,10 @@ their transcripts (`marts_ai_conversations.events`) and writes two things:
   same local clock time on three days or weekdays (the agent_session adapter's rule); or
   when the identical prompt (40+ characters) opens four sessions in one workspace within a
   week either side, which is an interval schedule that keeps no clock time
-  (`agent_schedule_run_sql` in `timeline.py`). An orchestrated worker with its own brief is
-  still graded, though the timeline files it as `background`. A session whose only SQL failures are
+  (`agent_schedule_run_sql` in the timeline module). A helper a run starts in its own Paseo
+  worktree, up to three hours after the run began, is part of the same sweep: the feed runs'
+  research helpers get a new brief every run. Any other orchestrated worker with its own
+  brief is still graded, though the timeline files it as `background`. A session whose only SQL failures are
   statement timeouts (SQLSTATE 57014) is not a SQL-error session; timeouts are
   `sql_timeouts`, because a timeout costs 30-60 s and a guessed column one retry.
   Each provider writes its call and output differently, and the collector has to unwrap all

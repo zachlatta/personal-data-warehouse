@@ -380,8 +380,15 @@ def test_scheduled_sweeps_are_left_out_of_the_first_move_counts_and_counted(
     watch = "Run one check for `work/2026-01-05-fictional-watch/` and stop when its rules say so."
     rows: list[dict] = []
     # A recurring desk task names itself.
+    worktree = "/home/z/.paseo/worktrees/ab12cd34/fictional-slug"
     rows += _session("envelope", 'Recurring desk task "Fictional watch". Read the work item first.',
-                     _SQL_FIRST, when=now - timedelta(hours=2))
+                     _SQL_FIRST, when=now - timedelta(hours=5), cwd=worktree)
+    # A helper the run starts in its own linked worktree is part of the sweep,
+    # whatever its brief says; a session there hours later is not.
+    rows += _session("helper", "You are a research helper for one run of a fictional curation job.",
+                     _SQL_FIRST, when=now - timedelta(hours=4, minutes=50), cwd=worktree)
+    rows += _session("later", "what did the fictional watch find yesterday?", _SQL_FIRST,
+                     when=now - timedelta(hours=1), cwd=worktree)
     # So does one run of a Paseo schedule.
     rows += _session("paseo", "Fictional review run. You are one run of the Paseo schedule for reviews.",
                      _SQL_FIRST, when=now - timedelta(hours=3))
@@ -402,14 +409,14 @@ def test_scheduled_sweeps_are_left_out_of_the_first_move_counts_and_counted(
     warehouse.insert_agent_session_events(rows)
 
     [a] = [s for s in AgentUsageCollector(warehouse, window_days=14).run() if s.source == "all"]
-    assert a.pdw_sessions == 11
-    assert a.scheduled_sessions == 6
-    assert (a.first_search, a.first_schema, a.first_sql, a.first_invented) == (1, 0, 4, 0)
+    assert a.pdw_sessions == 13
+    assert a.scheduled_sessions == 7
+    assert (a.first_search, a.first_schema, a.first_sql, a.first_invented) == (1, 0, 5, 0)
 
     row = {r["source"]: r for r in warehouse._query_dicts("SELECT * FROM @marts_agent_usage")}["all"]
-    assert int(row["scheduled_sessions"]) == 6
-    assert float(row["search_first_rate"]) == round(1 / 5, 3)
-    assert float(row["right_start_rate"]) == round(1 / 5, 3)
+    assert int(row["scheduled_sessions"]) == 7
+    assert float(row["search_first_rate"]) == round(1 / 6, 3)
+    assert float(row["right_start_rate"]) == round(1 / 6, 3)
 
 
 def test_agent_usage_view_judges_against_the_targets(warehouse: PostgresWarehouse) -> None:
