@@ -437,6 +437,60 @@ def test_backfill_is_idempotent_and_rebuilds_from_stored_documents(
     ]
 
 
+def test_backfill_cli_entry_point_builds_its_warehouse_and_prints_the_summary(
+    warehouse: PostgresWarehouse,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The console script ran nowhere but production until this test: its main()
+    # imported a helper from the wrong module and died before reading a document.
+    import json
+    import sys
+
+    import personal_data_warehouse.config as config
+    import personal_data_warehouse.warehouse as warehouse_module
+    from personal_data_warehouse.whoop_private_stress import main
+
+    warehouse.ensure_whoop_private_tables()
+    doc_ok = _stress_doc(
+        anchor_iso="2026-11-28T20:02:00Z",
+        segments=[[(0.100, "3:01 PM", "0.5", "LOW"), (0.101, "3:02 PM", "1.9", "MEDIUM")]],
+    )
+    warehouse._insert_rows(
+        "whoop_private_documents",
+        [
+            document_to_row(
+                account=ACCOUNT,
+                kind="stress",
+                doc_key="2026-11-28",
+                payload=doc_ok,
+                collected_at=datetime(2026, 11, 28, 0, 0, tzinfo=UTC),
+                synced_at=SYNCED_AT,
+            )
+        ],
+        ("account", "kind", "doc_key", "collected_at", "raw_json", "synced_at", "sync_version"),
+    )
+    sentinel_settings = object()
+    monkeypatch.setattr(config, "load_settings", lambda **_: sentinel_settings)
+    monkeypatch.setattr(
+        warehouse_module,
+        "warehouse_from_settings",
+        lambda settings: warehouse if settings is sentinel_settings else None,
+    )
+    monkeypatch.setattr(sys, "argv", ["personal-data-warehouse-whoop-stress-backfill"])
+
+    main()
+
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1]) == {
+        "documents_parsed": 1,
+        "documents_scanned": 1,
+        "documents_skipped": 0,
+        "samples_written": 2,
+        "skip_reasons": {},
+    }
+    assert len(_dicts(warehouse, "marts_health_stress_samples")) == 2
+
+
 def test_in_progress_day_overlap_does_not_steal_or_delete_previous_day_rows(
     warehouse: PostgresWarehouse,
 ) -> None:

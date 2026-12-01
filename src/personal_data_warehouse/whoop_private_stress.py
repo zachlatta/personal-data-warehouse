@@ -362,7 +362,7 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     from personal_data_warehouse.config import load_settings
-    from personal_data_warehouse.postgres import warehouse_from_settings
+    from personal_data_warehouse.warehouse import warehouse_from_settings
 
     settings = load_settings(require_gmail=False)
     warehouse = warehouse_from_settings(settings)
