@@ -12,7 +12,10 @@ Timestamp reconstruction rule:
    ``typeform_url``, parsed as UTC and truncated to the minute. It matches the
    last point's local minute.
 2. Per-document UTC offset: ``last_label_minutes - anchor_utc_minutes``,
-   wrapped modulo 24h into ``(-12h, +12h]`` (``-719..+720`` minutes).
+   wrapped modulo 24h into ``(-11h, +13h]`` (``-659..+780`` minutes). A 24h
+   clock modulo cannot distinguish a 26h IANA range (``-12..+14h``), so
+   ``(-11h, +13h]`` keeps Hawaii (``-10h``) and New Zealand summer (``+13h``)
+   while wrapping only ``-12h..-11h`` and ``+14h``.
 3. Backwards walk: sort points by ``position_x`` ascending and walk backwards
    from the anchor, subtracting ``(next_label - curr_label) mod 1440`` minutes
    (0 for a repeated minute). On DST transitions (e.g. ``1:59 AM -> 3:00 AM``
@@ -114,10 +117,15 @@ def parse_stress_anchor(payload: Mapping[str, Any]) -> datetime | None:
 
 
 def _compute_utc_offset_minutes(last_label_minutes: int, anchor: datetime) -> int:
+    # Wrap modulo 24h into (-11h, +13h] (-659..+780 minutes): keeps Hawaii
+    # (-10h) and New Zealand summer (+13h); a 24h clock cannot represent a 26h
+    # span, so only Samoa (-11h), Baker Island (-12h), and Kiribati (+14h) wrap.
     anchor_utc_minutes = anchor.hour * 60 + anchor.minute
     offset = (last_label_minutes - anchor_utc_minutes) % _MINUTES_PER_DAY
-    if offset > 720:
+    if offset > 780:
         offset -= _MINUTES_PER_DAY
+    if offset <= -660:
+        offset += _MINUTES_PER_DAY
     return offset
 
 

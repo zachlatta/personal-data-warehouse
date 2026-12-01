@@ -213,6 +213,27 @@ def test_dst_spring_forward_and_fall_back_and_travel_offset() -> None:
         datetime(2026, 11, 27, 7, 30, tzinfo=UTC),
     ]
 
+    # Positive extreme travel offset: UTC+13 (New Zealand summer, NZDT).
+    # Anchor 2026-01-15T10:30:10Z -> 11:30 PM UTC+13.
+    nzdt_doc = _stress_doc(
+        anchor_iso="2026-01-15T10:30:10Z",
+        segments=[
+            [
+                (0.500, "11:29 PM", "0.7", "LOW"),
+                (0.501, "11:30 PM", "0.9", "LOW"),
+            ]
+        ],
+    )
+    nzdt = parse_whoop_stress_samples(
+        nzdt_doc, account=ACCOUNT, doc_key="2026-01-15", synced_at=SYNCED_AT
+    )
+    assert nzdt.skip_reason is None
+    assert nzdt.utc_offset_minutes == 780
+    assert [r["sample_at"] for r in nzdt.rows] == [
+        datetime(2026, 1, 15, 10, 29, tzinfo=UTC),
+        datetime(2026, 1, 15, 10, 30, tzinfo=UTC),
+    ]
+
 
 def test_repeated_minute_label_keeps_both_ordered() -> None:
     """(d) Repeated minute label keeps both points ordered by point_index."""

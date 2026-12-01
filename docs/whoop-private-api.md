@@ -212,9 +212,11 @@ Each point has:
 
 **Anchor:** top-level `typeform_url` carries `stressScoreTimestamp=<UTC ISO-8601>`
 (URL-encoded colons). Truncated to the minute, it equals the last point's local minute;
-walking backwards from it in `position_x` order (with `position_x`-based hour-jump
-correction on DST days) reconstructs UTC `sample_at` for every point into
-`base_whoop_private.stress_samples` / `marts_health.stress_samples`.
+per-document `utc_offset_minutes` is `last_label - anchor_utc` wrapped modulo 24 h into
+`(-11 h, +13 h]` (keeping Hawaii `-10 h` and New Zealand summer `+13 h`). Walking backwards
+from the anchor in `position_x` order (with `position_x`-based hour-jump correction on DST
+days) reconstructs UTC `sample_at` for every point into `base_whoop_private.stress_samples`
+/ `marts_health.stress_samples`.
 
 ### Healthspan, labs and the coach
 

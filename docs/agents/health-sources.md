@@ -359,14 +359,17 @@ Added 2026-10-14, at Zach's request ("build 1 to 3" in the zrl-bot WHOOP thread)
     `stressScoreTimestamp` query parameter on top-level `typeform_url`, parsed as UTC and
     truncated to the minute (matching the last point's minute). Per-document
     `utc_offset_minutes` is `last_label - anchor_utc` wrapped modulo 24 h into
-    `(-12 h, +12 h]`. Points are sorted by `position_x` and walked backwards from the
+    `(-11 h, +13 h]` (keeping Hawaii `-10 h` and New Zealand summer `+13 h`; a 24 h clock
+    modulo cannot distinguish a 26 h `-12..+14 h` span). Points are sorted by `position_x` and walked backwards from the
     anchor, subtracting `(next_label - curr_label) mod 1440` minutes; on DST transitions
     (`1:59 AM -> 3:00 AM` or `1:59 AM -> 1:00 AM`) or mid-day timezone shifts,
     `minutes_per_px` (median 1-minute `dx`) adjusts `delta_min` by the nearest multiple of
     60 minutes so the span matches true elapsed UTC time. Repeated minute labels (~135/day)
     keep the minute-truncated `sample_at` and are ordered by `point_index` (`0, 1, ...`).
     Docs missing `typeform_url`/anchor, `extended24_hour_graph`, or with unparseable labels
-    yield zero rows and log a warning rather than guessing.
+    yield zero rows and log a warning rather than guessing. The per-minute series starts at
+    `2025-11-01` because the earliest 9 stored stress documents (`2025-10-23`..`2025-10-31`)
+    have empty graphs (`no_points`).
   - **Agreement with `marts_health.stress_days`:** total covered hours match within minutes,
     but `extended24_hour_graph` smooths the plotted line slightly toward `MEDIUM` (and
     occasionally labels `2.0` as `MEDIUM`), so a completed day's `level = 'HIGH'` sum can
