@@ -3948,6 +3948,7 @@ def agent_opening_prompt_sql(session_alias: str, row_alias: str = "fp") -> str:
         ORDER BY e2.seq LIMIT 1
     ) {row_alias} ON TRUE"""
 
+
 _AGENT_ORCHESTRATED_PROMPT_PATTERN = (
     "'^\\s*(" + _AGENT_AUTOMATED_PROMPT_PREFIX + "|" + _AGENT_DISPATCH_PROMPT_PREFIX + "|you are |you''re |your (task|job|goal|mission|role)\\M|"
     "(pure |external |live )*(public )?web research|research task|"
