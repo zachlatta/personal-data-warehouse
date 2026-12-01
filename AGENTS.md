@@ -80,7 +80,9 @@ that, not from this prose.
   *Held up by* the guide tests, `test_schema_comments_publish_the_start_here_guidance`, and
   `marts_ops.agent_usage`, which measures from real sessions the right-start share (search,
   timeline SQL or a columns read first; target ≥ 60%), priority-filter share (≥ 40%) and
-  SQL-error sessions (< 10%; timeouts apart). Its subcommand
+  SQL-error sessions (< 10%; timeouts apart). Runs a schedule started open at the mart they
+  watch by design: they are counted in `scheduled_sessions` and left out of the first-move
+  shares (`test_scheduled_sweeps_are_left_out_of_the_first_move_counts_and_counted`). Its subcommand
   list is pinned to the Go dispatcher by
   `test_the_python_subcommand_lists_are_the_go_dispatchers_commands`.
 - **C4 — raw source data for every source is queryable via SQL.** `base_<source>` is a
@@ -212,7 +214,7 @@ Read the file for the area you are changing before you change it.
 | local Mac uploaders and their macOS permissions, and the Pixel's photo uploader | [docs/agents/local-uploaders.md](docs/agents/local-uploaders.md) |
 | reviewed writes (Notes, Contacts), the phone app (Android and iOS) and push | [docs/agents/mutations-and-app.md](docs/agents/mutations-and-app.md) |
 | access tokens beside `PDW_SECRET_TOKEN`, `pdw token`, the `cli_authorize` bootstrap, MCP connector grants, secret rotation | [docs/agents/access-tokens.md](docs/agents/access-tokens.md) |
-| the Feed tab: `pdw feed`, engagement logging, how to remove it | [docs/feed.md](docs/feed.md) |
+| the Feed tab: `pdw feed`, engagement logging, why `feed_get`/`feed_history`/`feed_events` exist beside SQL over `base_feed`, how to remove it | [docs/feed.md](docs/feed.md#why-get-history-and-events-are-tools-and-not-only-sql) |
 | the test runner: persistent test Postgres, templates, warm slots, `bin/pytest-fast` | [docs/agents/test-runner.md](docs/agents/test-runner.md) |
 | WhatsApp, Hacker News, GitHub, Android notifications, scans, the Resideo thermostat, comma.ai drives, shared attachment enrichment | [docs/agents/other-sources.md](docs/agents/other-sources.md) |
 

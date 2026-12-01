@@ -244,8 +244,9 @@ changed), `removed` (with `removal_reason_name`: `click` is a tap, `cancel` a sw
 sender, text), `category` (`msg`, `email`, `call`, …), `channel_name`, `is_ongoing`,
 `posted_at`, `notification_key` (one notification across its events). Timeline source
 `android_notifications`: kind `notification` is each notification's first appearance with
-each text (a one-to-one message or call `direct`, a group conversation `cc`, ongoing
-`background`, the rest `noise`); kind `opened` is a tap and `notification_action` a button,
+each text (a one-to-one message or call from a person `direct`, a group conversation `cc`,
+ongoing and the PDW and Intelligence apps' own alerts `background`, the rest, including texts
+from short codes, toll-free numbers and HCB's receipt bot, `noise`); kind `opened` is a tap and `notification_action` a button,
 expansion, swipe or snooze, both `self`. Texts themselves are
 `base_android_messages`. Android redacts one-time codes and other sensitive notifications for this listener.
 

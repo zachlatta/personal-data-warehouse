@@ -49,6 +49,7 @@ from personal_data_warehouse.pdw_cli_commands import (
     PDW_CLI_FLAG_SPELLINGS,
     PDW_CLI_READ_SUBCOMMANDS,
 )
+from personal_data_warehouse.timeline import agent_opening_prompt_sql, agent_schedule_run_sql
 from personal_data_warehouse.warehouse_catalog import CATALOG
 
 logger = logging.getLogger(__name__)
@@ -200,6 +201,10 @@ class AgentUsageSnapshot:
     window_days: int
     sessions: int
     pdw_sessions: int
+    #: PDW sessions a schedule started (``agent_schedule_run_sql``). They count
+    #: in pdw_sessions and the SQL-error rate, but not in the first_* counts:
+    #: a sweep opens at the mart it watches by design.
+    scheduled_sessions: int
     first_search: int
     first_schema: int
     first_sql: int
@@ -713,6 +718,15 @@ per_session AS (
   FROM reads
   GROUP BY source, session_id
 ),
+-- A run a schedule started opens at the mart it watches by design (155 of
+-- 346 first reads in three days to 2026-11-29 were one recurring desk
+-- watch's `max(internal_date)` probe), so C3's first-move counts leave it
+-- out and scheduled_sessions reports how many were left out.
+scheduled AS (
+  SELECT p.source, p.session_id, {scheduled_run} AS scheduled
+  FROM per_session p
+  {opening_prompt}
+),
 admin AS (
   SELECT source, session_id,
          count(*) FILTER (WHERE kind = 'admin') AS admin_calls,
@@ -723,10 +737,11 @@ by_source AS (
   SELECT s.source,
          count(*) AS sessions,
          count(p.session_id) AS pdw_sessions,
-         coalesce(sum(p.first_search), 0) AS first_search,
-         coalesce(sum(p.first_schema), 0) AS first_schema,
-         coalesce(sum(p.first_sql), 0) AS first_sql,
-         coalesce(sum(p.first_invented), 0) AS first_invented,
+         count(*) FILTER (WHERE sch.scheduled) AS scheduled_sessions,
+         coalesce(sum(p.first_search) FILTER (WHERE NOT sch.scheduled), 0) AS first_search,
+         coalesce(sum(p.first_schema) FILTER (WHERE NOT sch.scheduled), 0) AS first_schema,
+         coalesce(sum(p.first_sql) FILTER (WHERE NOT sch.scheduled), 0) AS first_sql,
+         coalesce(sum(p.first_invented) FILTER (WHERE NOT sch.scheduled), 0) AS first_invented,
          coalesce(sum(p.search_calls), 0) AS search_calls,
          coalesce(sum(p.sql_calls), 0) AS sql_calls,
          coalesce(sum(p.sql_base_only), 0) AS sql_base_only,
@@ -738,12 +753,13 @@ by_source AS (
          max(s.newest) AS newest_session_at
   FROM sessions s
   LEFT JOIN per_session p ON p.source = s.source AND p.session_id = s.session_id
+  LEFT JOIN scheduled sch ON sch.source = s.source AND sch.session_id = s.session_id
   LEFT JOIN admin a ON a.source = s.source AND a.session_id = s.session_id
   GROUP BY s.source
 )
 SELECT * FROM by_source
 UNION ALL
-SELECT 'all', sum(sessions), sum(pdw_sessions), sum(first_search), sum(first_schema), sum(first_sql),
+SELECT 'all', sum(sessions), sum(pdw_sessions), sum(scheduled_sessions), sum(first_search), sum(first_schema), sum(first_sql),
        sum(first_invented), sum(search_calls), sum(sql_calls),
        sum(sql_base_only), sum(sql_error_sessions), sum(sql_timeouts), sum(invented_calls),
        sum(admin_calls), sum(connection_calls), max(newest_session_at)
@@ -784,6 +800,8 @@ def _expand_agent_usage_regexes(statement: str) -> str:
         .replace("{mcp_non_question}", MCP_NON_QUESTION_TOOL_RE)
         .replace("{timeline_sql}", TIMELINE_SQL_RE)
         .replace("{codex_command}", CODEX_COMMAND_RE)
+        .replace("{scheduled_run}", "coalesce(" + agent_schedule_run_sql("fp") + ", false)")
+        .replace("{opening_prompt}", agent_opening_prompt_sql("p"))
     )
 
 
@@ -1009,6 +1027,7 @@ class AgentUsageCollector:
                     window_days=self._window_days,
                     sessions=int(row["sessions"] or 0),
                     pdw_sessions=int(row["pdw_sessions"] or 0),
+                    scheduled_sessions=int(row["scheduled_sessions"] or 0),
                     first_search=int(row["first_search"] or 0),
                     first_schema=int(row["first_schema"] or 0),
                     first_sql=int(row["first_sql"] or 0),

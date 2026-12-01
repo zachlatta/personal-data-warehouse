@@ -187,14 +187,15 @@ def c2_priority_tiers() -> Verdict:
 
 def c3_agents_start_at_timeline() -> Verdict:
     title = "agents start at the timeline and filter by priority"
-    rows = pdw_sql("agent usage", "SELECT source, status, right_start_rate, search_first_rate, priority_filter_rate, sql_base_only_rate, sql_error_session_rate, sql_timeouts, pdw_sessions FROM marts_ops.agent_usage WHERE source = 'all'")
+    rows = pdw_sql("agent usage", "SELECT source, status, right_start_rate, search_first_rate, priority_filter_rate, sql_base_only_rate, sql_error_session_rate, sql_timeouts, pdw_sessions, scheduled_sessions FROM marts_ops.agent_usage WHERE source = 'all'")
     if not rows:
         return _unavailable("C3", title, "marts_ops.agent_usage (has the daily asset run?)")
     r = rows[0]
     ev = (f"right start {r['right_start_rate']} (search-first {r['search_first_rate']}), "
           f"priority filter {r['priority_filter_rate']}, base-only SQL {r['sql_base_only_rate']}, "
           f"SQL-error sessions {r['sql_error_session_rate']}, timeouts {r['sql_timeouts']} "
-          f"over {r['pdw_sessions']} PDW sessions")
+          f"over {r['pdw_sessions']} PDW sessions ({r['scheduled_sessions']} schedule runs left out of the "
+          f"first-move rates)")
     status = {"ok": GREEN, "attention": YELLOW}.get(str(r["status"]), YELLOW)
     return Verdict("C3", title, status, ev)
 

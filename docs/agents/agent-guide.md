@@ -55,7 +55,18 @@ their transcripts (`marts_ai_conversations.events`) and writes two things:
   share is `right_start_rate`: search-first plus sessions that open on `pdw schema` /
   `pdw columns` (MCP `schema_overview` / `describe_table`), because reading a relation's
   columns before writing SQL is the step the guide teaches; until 2026-11-29 those sessions
-  read as wrong starts. A session whose only SQL failures are
+  read as wrong starts. Both shares leave out the runs a schedule started, which open at the
+  mart they watch by design (155 of 346 first reads in the three days to 2026-11-29 were one
+  recurring desk watch's `max(internal_date)` probe). `scheduled_sessions` counts them; they
+  stay in `pdw_sessions` and in the SQL-error share. A run is a schedule's when its opening
+  prompt (the first user row that is not a harness preamble) is the "Recurring desk task"
+  template, a Paseo schedule's declaration or titled header, a scheduled follow-up agent or
+  a titled watch with its work item and `state.json`; or when the same prompt recurs at the
+  same local clock time on three days or weekdays (the agent_session adapter's rule); or
+  when the identical prompt (40+ characters) opens four sessions in one workspace within a
+  week either side, which is an interval schedule that keeps no clock time
+  (`agent_schedule_run_sql` in `timeline.py`). An orchestrated worker with its own brief is
+  still graded, though the timeline files it as `background`. A session whose only SQL failures are
   statement timeouts (SQLSTATE 57014) is not a SQL-error session; timeouts are
   `sql_timeouts`, because a timeout costs 30-60 s and a guessed column one retry.
   Each provider writes its call and output differently, and the collector has to unwrap all

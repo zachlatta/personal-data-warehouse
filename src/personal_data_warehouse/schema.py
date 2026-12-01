@@ -2909,6 +2909,8 @@ AGENT_USAGE_COLUMNS = (
     "window_days",
     "sessions",
     "pdw_sessions",
+    # PDW sessions a schedule started; left out of the first_* counts.
+    "scheduled_sessions",
     "first_search",
     "first_schema",
     "first_sql",

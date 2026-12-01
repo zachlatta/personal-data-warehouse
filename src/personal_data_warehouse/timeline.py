@@ -1271,6 +1271,15 @@ _SLACK_FILE = _simple_adapter(
 # service. apple_message, android_message and android_notification all read it.
 _TOLL_FREE_AREA_CODES = "(800|833|844|855|866|877|888)"
 
+# Services that text from an ordinary long number, which neither the short-code
+# nor the toll-free rule can see, matched on the name the sender is saved
+# under. HCB's card bot (receipt reminders, charge alerts, card locks) is the
+# one measured: it was the largest `direct` sender in apple_message,
+# android_message and android_notification on 2026-12-01, and Zach answers it
+# with receipt photos, so apple_message's never-replied broadcast rule cannot
+# catch it either. "Alex from HCB" is a person and stays one.
+_SERVICE_SENDER_NAME = "'^HCB( |$)'"
+
 _APPLE_MESSAGE = _simple_adapter(
     name="apple_message",
     source_table="apple_messages",
@@ -1442,6 +1451,7 @@ _APPLE_MESSAGE = _simple_adapter(
         "  OR (h.address <> '' AND h.address NOT LIKE '+%%' AND h.address NOT LIKE '%%@%%') THEN 'noise' "
         "WHEN c.display_name ~ '^[0-9]{3,6}$' OR c.chat_identifier ~ '^[0-9]{3,6}$' THEN 'noise' "
         f"WHEN h.address ~ '^\\+1{_TOLL_FREE_AREA_CODES}' THEN 'noise' "
+        f"WHEN t.sender_name ~ {_SERVICE_SENDER_NAME} THEN 'noise' "
         "WHEN c.style = 45 OR COALESCE(roster.n, 0) <= 1 THEN "
         # A conversation needs his participation: two replies ever, or one
         # reply that is not drowned by a 20+ message broadcast stream.
@@ -2385,6 +2395,7 @@ _ANDROID_MESSAGE = _simple_adapter(
         f"CASE WHEN t.is_from_me = 1 THEN {TIMELINE_PRIORITY_SELF} "
         "WHEN t.sender_address NOT LIKE '+%%' "
         f"  OR t.sender_address ~ '^\\+1{_TOLL_FREE_AREA_CODES}' "
+        f"  OR t.sender_name ~ {_SERVICE_SENDER_NAME} "
         f"THEN {TIMELINE_PRIORITY_NOISE} "
         f"WHEN t.participant_count >= 10 THEN {TIMELINE_PRIORITY_CC} "
         f"ELSE {TIMELINE_PRIORITY_DIRECT} END"
@@ -2413,8 +2424,9 @@ _ANDROID_LOCATION = _simple_adapter(
 # (Android's removal reason 1, REASON_CLICK), and is `self`.
 #
 # A notification's tier: an ongoing one (media, VPN, a foreground service) or
-# one PDW's own app posted (its alerts are copies of timeline events, drawn as
-# conversations since 2026-10-28) is `background` machinery; a message or call
+# one PDW's or Intelligence's app posted (copies of machinery already on the
+# timeline) is `background`; a text from a service (short code, toll-free, a
+# named service like HCB's bot) is `noise`; a message or call
 # from one person is `direct`, from a group conversation `cc`; everything else
 # -- app alerts, promotions, reminders -- is `noise`. A message notification
 # often mirrors a row another source already has (Slack, Gmail, WhatsApp,
@@ -2475,15 +2487,27 @@ _ANDROID_NOTIFICATION_TEXT = (
     "NULLIF(left(t.text_lines::text, 2000), '[]')",
 )
 
-# A text alert from a short code (3-6 digits, no country code) or a toll-free
-# number is a service, not a person: apple_message and android_message file
-# the same senders as noise, and the phone's alert for the same text read
-# `direct` (sampled 2026-11-29). A messaging alert's title is its sender.
+# A text alert from a short code (3-6 digits, no country code), a toll-free
+# number or a named service (_SERVICE_SENDER_NAME) is a service, not a person:
+# apple_message and android_message file the same senders as noise, and the
+# phone's alert for the same text read `direct` (sampled 2026-11-29). A
+# messaging alert's title is its sender.
 _ANDROID_NOTIFICATION_SENDER_DIGITS = "regexp_replace(t.title, '[^0-9]', '', 'g')"
 _ANDROID_NOTIFICATION_AUTOMATED_SENDER = (
-    "(t.title ~ '^[[:space:]0-9()+.-]+$' AND ("
+    "((t.title ~ '^[[:space:]0-9()+.-]+$' AND ("
     f"(t.title !~ '[+]' AND {_ANDROID_NOTIFICATION_SENDER_DIGITS} ~ '^[0-9]{{3,6}}$') "
-    f"OR {_ANDROID_NOTIFICATION_SENDER_DIGITS} ~ '^1?{_TOLL_FREE_AREA_CODES}[0-9]{{7}}$'))"
+    f"OR {_ANDROID_NOTIFICATION_SENDER_DIGITS} ~ '^1?{_TOLL_FREE_AREA_CODES}[0-9]{{7}}$')) "
+    f"OR t.title ~ {_SERVICE_SENDER_NAME})"
+)
+
+# Apps whose alerts are copies of machinery already on the timeline: PDW's own
+# (copies of timeline events, drawn as conversations since 2026-10-28) and
+# Intelligence's (its agents' chat replies and workflow asks, which arrive as
+# `msg` conversations and read `direct` until 2026-12-01; the agent sessions
+# behind them are `background`).
+_ANDROID_NOTIFICATION_MACHINERY_APP = (
+    "(t.package_name LIKE 'com.zachlatta.pdw%%' "
+    "OR t.package_name LIKE 'com.zachlatta.intelligence%%')"
 )
 
 _ANDROID_NOTIFICATION = _simple_adapter(
@@ -2502,7 +2526,7 @@ _ANDROID_NOTIFICATION = _simple_adapter(
     search_text=_search_concat(*_ANDROID_NOTIFICATION_TEXT),
     where=_ANDROID_NOTIFICATION_FIRST_APPEARANCE,
     priority=(
-        f"CASE WHEN t.is_ongoing <> 0 OR t.package_name LIKE 'com.zachlatta.pdw%%' "
+        f"CASE WHEN t.is_ongoing <> 0 OR {_ANDROID_NOTIFICATION_MACHINERY_APP} "
         f"THEN {TIMELINE_PRIORITY_BACKGROUND} "
         f"WHEN t.category IN ('msg', 'call', 'missed_call') AND {_ANDROID_NOTIFICATION_AUTOMATED_SENDER} "
         f"THEN {TIMELINE_PRIORITY_NOISE} "
@@ -3856,6 +3880,73 @@ def _agent_scheduled_prompt(alias: str) -> str:
             LIMIT 3
         ) scheduled_weeks)>=3)"""
     return f"(CASE WHEN {daily} THEN true ELSE {weekly} END)"
+
+
+# The opening of a run a schedule started: the recurring-agent-tasks
+# skill's "Recurring desk task" template, a Paseo schedule's own declaration
+# (including its titled `(Paseo schedule "...")` header), a scheduled
+# follow-up agent, or a titled desk watch with its work item and state.json.
+_AGENT_SCHEDULE_RUN_OPENING = (
+    "'^\\s*(recurring (desk )?task\\M|you are one run of this paseo schedule\\M)"
+    "|\\(paseo schedule \"[^\"]{1,80}\"'"
+)
+
+
+def _agent_interval_prompt(alias: str) -> str:
+    """An interval schedule: one opening prompt verbatim in 4+ sessions of one
+    workspace within a week either side. Unlike the daily/weekly rule it keeps
+    no clock time (a watch every 50 minutes drifts across the day), so it needs
+    the whole text, not a prefix: an orchestrator's briefs share a prefix and
+    differ in the task. Rides the broadcast-prompt index."""
+    return f"""(length({alias}.text) >= 40 AND (
+        SELECT count(*) FROM (
+            SELECT DISTINCT rep.session_id
+            FROM @ai_conversation_events rep
+            WHERE rep.role = 'user' AND length(rep.text) >= 40
+              AND left(rep.text, 64) = left({alias}.text, 64)
+              AND rep.text = {alias}.text AND rep.source = {alias}.source
+              AND {_agent_workspace('rep')} = {_agent_workspace(alias)}
+              AND rep.occurred_at BETWEEN {alias}.occurred_at - interval '7 days'
+                                      AND {alias}.occurred_at + interval '7 days'
+            LIMIT 4
+        ) runs) >= 4)"""
+
+
+def agent_schedule_run_sql(alias: str) -> str:
+    """True when a session's opening prompt (``alias``, a row of
+    ai_conversation_events) is a run a schedule started.
+
+    For ``marts_ops.agent_usage``: a scheduled sweep opens at the mart it
+    watches by design, so contract C3's first-move rates leave it out (Zach,
+    2026-11-29). It is narrower than the agent_session adapter's `background`:
+    an orchestrated worker answering a question is still graded. Not part of
+    any adapter's SQL, so changing it re-walks nothing.
+    """
+    opening = _agent_opening(alias)
+    return f"""(CASE WHEN {alias}.text IS NULL THEN false
+        WHEN {opening} ~* {_AGENT_SCHEDULE_RUN_OPENING}
+          OR {alias}.text ~* {_AGENT_SCHEDULE_ENVELOPE_PATTERN}
+          OR {opening} ~* '\\myou are an? (scheduled|one-shot|recurring)( [[:alpha:]-]+){{0,3}} agent\\M'
+          OR ({opening} ~* '^\\s*((one|a) [[:alpha:] -]{{0,20}}follow-up|recurring [[:alpha:] -]{{1,40}})\\s*:'
+              AND {opening} ~* '\\mwork/[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}-[^/[:space:]]+/'
+              AND {opening} ~* '\\mstate\\.json\\M')
+          THEN true
+        WHEN {_agent_scheduled_prompt(alias)} THEN true
+        ELSE {_agent_interval_prompt(alias)} END)"""
+
+
+def agent_opening_prompt_sql(session_alias: str, row_alias: str = "fp") -> str:
+    """LATERAL join of a session's opening prompt, as the agent_session
+    adapter takes it: the first user row with text that is not a harness's
+    environment preamble. ``session_alias`` has ``source`` and ``session_id``."""
+    return f"""LEFT JOIN LATERAL (
+        SELECT e2.text, e2.source, e2.session_id, e2.cwd, e2.seq, e2.occurred_at
+        FROM @ai_conversation_events e2
+        WHERE e2.source = {session_alias}.source AND e2.session_id = {session_alias}.session_id
+          AND e2.role = 'user' AND e2.text != ''
+          AND NOT {_agent_environment_preamble('e2')}
+        ORDER BY e2.seq LIMIT 1
+    ) {row_alias} ON TRUE"""
 
 _AGENT_ORCHESTRATED_PROMPT_PATTERN = (
     "'^\\s*(" + _AGENT_AUTOMATED_PROMPT_PREFIX + "|" + _AGENT_DISPATCH_PROMPT_PREFIX + "|you are |you''re |your (task|job|goal|mission|role)\\M|"

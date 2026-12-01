@@ -851,15 +851,20 @@ def test_support_desk_mail_is_direct_only_in_a_thread_zach_is_in(warehouse):
 def test_a_short_code_or_toll_free_text_alert_is_noise(warehouse, title, expected):
     """apple_message and android_message already file these senders as noise;
     the phone's own alert for the same text read `direct` (sampled 2026-11-29)."""
+    assert _alert_priority(warehouse, title=title) == expected
+
+
+def _alert_priority(warehouse, *, title, package_name="com.google.android.apps.messaging",
+                    app_label="Messages", channel_id="messages", category="msg"):
     _ensure_all_source_tables(warehouse)
     when = _NOW - timedelta(minutes=5)
     warehouse.insert_android_notification_events([{
         "account": "me@example.test", "device": "testphone", "event_id": "n1",
         "event_type": "posted", "event_at": when, "notification_key": "k1",
-        "package_name": "com.google.android.apps.messaging", "app_label": "Messages",
+        "package_name": package_name, "app_label": app_label,
         "notification_id": 1, "notification_tag": "", "user_id": "0",
         "posted_at": when, "notification_when_at": when,
-        "channel_id": "messages", "channel_name": "Messages", "category": "msg",
+        "channel_id": channel_id, "channel_name": channel_id, "category": category,
         "group_key": "", "sort_key": "", "importance": 4, "is_group_summary": 0,
         "is_ongoing": 0, "is_clearable": 1, "is_conversation": 1, "is_group_conversation": 0,
         "flags": 0, "visibility": 0, "title": title, "text": "Your code is 123456", "sub_text": "",
@@ -873,4 +878,107 @@ def test_a_short_code_or_toll_free_text_alert_is_noise(warehouse, title, expecte
         engine.run()
     finally:
         engine.close()
-    assert warehouse._query("SELECT priority::text FROM @timeline_events") == [(expected,)]
+    [(priority,)] = warehouse._query("SELECT priority::text FROM @timeline_events")
+    return priority
+
+
+@pytest.mark.parametrize(
+    ("alert", "expected"),
+    [
+        # The Intelligence app's alerts are its agents' messages (chats and
+        # workflow asks), drawn as conversations: machinery, like PDW's own.
+        (dict(title="desk", package_name="com.zachlatta.intelligence", app_label="Intelligence",
+              channel_id="intelligence_conversations"), "background"),
+        # HCB's card bot texts receipt reminders and charge alerts from an
+        # ordinary long number, saved in contacts under the service's name.
+        (dict(title="HCB Reimbursements"), "noise"),
+        (dict(title="HCB"), "noise"),
+        # A person whose contact name mentions the service is still a person.
+        (dict(title="Alex from HCB"), "direct"),
+        (dict(title="HCBX Example"), "direct"),
+    ],
+)
+def test_agent_app_and_service_text_alerts_are_not_direct(warehouse, alert, expected):
+    assert _alert_priority(warehouse, **alert) == expected
+
+
+def test_a_service_that_texts_from_a_long_number_is_noise_in_both_message_adapters(warehouse):
+    """Zach answers the HCB bot with receipt photos, so the one-way-broadcast
+    rule (no replies) cannot see it; the saved contact name is the evidence."""
+    _ensure_all_source_tables(warehouse)
+    service, person = "+15550000077", "+15550000088"
+    warehouse._command(
+        """
+        INSERT INTO @contact_cards (source, account, source_kind, address_book_id, card_id,
+                                   display_name, phones, source_updated_at, synced_at)
+        VALUES ('google', 'z@x.test', 'personal', 'ab1', 'card-service', 'HCB Reimbursements',
+                %s::jsonb, %s, %s),
+               ('google', 'z@x.test', 'personal', 'ab1', 'card-person', 'Alex Example',
+                %s::jsonb, %s, %s)
+        """,
+        (f'[{{"value": "{service}"}}]', _NOW, _NOW, f'[{{"value": "{person}"}}]', _NOW, _NOW),
+    )
+    for handle, address, chat in (("h-service", service, "c-service"), ("h-person", person, "c-person")):
+        warehouse._command(
+            "INSERT INTO @apple_message_handles (account, handle_id, address) VALUES ('z@x.test', %s, %s)",
+            (handle, address),
+        )
+        warehouse._command(
+            "INSERT INTO @apple_message_chats (account, chat_id, style) VALUES ('z@x.test', %s, 45)",
+            (chat,),
+        )
+        # Two of Zach's replies and one inbound text per chat: a conversation.
+        for n, from_me in enumerate((1, 1, 0)):
+            message_id = f"{chat}-{n}"
+            when = _NOW - timedelta(hours=3 - n)
+            warehouse._command(
+                """
+                INSERT INTO @apple_message_chat_messages (account, chat_id, message_id, message_date, ingested_at)
+                VALUES ('z@x.test', %s, %s, %s, %s)
+                """,
+                (chat, message_id, when, _NOW),
+            )
+            warehouse._command(
+                """
+                INSERT INTO @apple_messages (account, message_id, handle_id, body_text, message_at,
+                                            is_from_me, ingested_at)
+                VALUES ('z@x.test', %s, %s, 'a receipt', %s, %s, %s)
+                """,
+                (message_id, handle, when, from_me, _NOW),
+            )
+
+    def android_text(key, sender, name, *, from_me=0):
+        return {
+            "account": "z@x.test", "device": "testphone", "message_key": key, "bugle_id": 1,
+            "chat_key": sender, "chat_name": name,
+            "participants": [{"address": sender, "name": name}],
+            "participant_count": 1, "is_group": 0, "protocol": 0, "protocol_name": "sms",
+            "bugle_status": 100, "is_from_me": from_me, "message_kind": "text",
+            "sender_address": "+15550000001" if from_me else sender,
+            "sender_name": "" if from_me else name,
+            "self_address": "+15550000001", "sim_name": "Example Carrier",
+            "message_at": _NOW - timedelta(hours=1), "sent_at": _NOW - timedelta(hours=1),
+            "subject": "", "body_text": "Your card was charged", "parts": [], "attachment_count": 0,
+            "is_read": 1, "is_seen": 1, "is_hidden": 0, "telephony_uri": key, "rcs_message_id": "",
+            "raw_json": {}, "exported_at": _NOW, "synced_at": _NOW, "sync_version": 1,
+        }
+
+    warehouse.insert_android_messages([
+        android_text("sms-service", service, "HCB Reimbursements"),
+        android_text("sms-reply", service, "HCB Reimbursements", from_me=1),
+        android_text("sms-person", person, "Alex Example"),
+    ])
+    engine = _engine(
+        warehouse, adapters=[adapter_by_name("apple_message"), adapter_by_name("android_message")]
+    )
+    try:
+        engine.run()
+    finally:
+        engine.close()
+    actual = dict(warehouse._query("SELECT event_id, priority::text FROM @timeline_events"))
+    assert actual["z@x.test|c-service-2"] == "noise"
+    assert actual["z@x.test|c-service-0"] == "self"
+    assert actual["z@x.test|c-person-2"] == "direct"
+    assert actual["z@x.test|testphone|sms-service"] == "noise"
+    assert actual["z@x.test|testphone|sms-reply"] == "self"
+    assert actual["z@x.test|testphone|sms-person"] == "direct"

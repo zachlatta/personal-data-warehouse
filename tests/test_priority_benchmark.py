@@ -125,7 +125,26 @@ def test_private_label_roundtrip_and_missing_measurements_fail_loudly(warehouse)
     assert verdict()["status"] == "failing" and verdict()["missing"] == 2
 
 
-def test_proposed_adapter_sql_executes_on_test_warehouse(warehouse):
+# The adapters that carry `direct` and most `self`: the benchmark must be able
+# to evaluate a proposed rule on each of them, not only the four it began with.
+ATTENTION_ADAPTERS = {
+    "agent_session",
+    "agent_session_turn",
+    "slack_message",
+    "gmail_email",
+    "android_notification",
+    "android_message",
+    "apple_message",
+    "whatsapp_message",
+    "x_post",
+}
+
+
+def test_proposed_sql_covers_the_attention_adapters():
+    assert ATTENTION_ADAPTERS <= script.supported_adapters()
+
+
+def test_proposed_adapter_sql_reproduces_every_stored_classification(warehouse):
     _ensure_all_source_tables(warehouse)
     _seed_sources(warehouse)
     engine = _engine(warehouse)
@@ -133,28 +152,21 @@ def test_proposed_adapter_sql_executes_on_test_warehouse(warehouse):
         engine.run()
     finally:
         engine.close()
+    supported = script.supported_adapters()
     rows = warehouse._query_dicts(
-        "SELECT adapter,event_id FROM @timeline_events "
-        "WHERE adapter IN ('agent_session','agent_session_turn','slack_message','gmail_email') "
-        "AND (adapter<>'agent_session_turn' OR actor='user') ORDER BY adapter,event_id"
+        "SELECT adapter,event_id,priority::text AS expected FROM @timeline_events "
+        "WHERE adapter = ANY(%s) ORDER BY adapter,event_id",
+        (sorted(supported),),
     )
-    selected = {}
-    for row in rows:
-        selected.setdefault(
-            row["adapter"],
-            dict(
-                **row,
-                expected=EXPECTED_SEEDED_PRIORITIES[row["adapter"]],
-                stratum="all",
-            ),
-        )
-    assert len(selected) == 4
-    data = payload(list(selected.values()))
+    labels = [dict(**row, stratum="all") for row in rows]
+    assert ATTENTION_ADAPTERS <= {row["adapter"] for row in labels}
+    data = payload(labels)
     result = warehouse._query_dicts(
-        proposed_sql(data, namespace=warehouse.schema_namespace)
+        proposed_sql(data, output="rows", namespace=warehouse.schema_namespace)
     )
-    assert len(result) == 4
-    assert all(r["correct"] == r["expected_count"] == 1 for r in result)
+    assert len(result) == len(labels)
+    wrong = [r for r in result if r["actual"] != r["expected"]]
+    assert wrong == []
     # A hard-coded background classifier cannot clear the same gold coverage.
     background = (
         "(SELECT adapter,event_id,'background'::text priority FROM @timeline_events)"
@@ -162,7 +174,7 @@ def test_proposed_adapter_sql_executes_on_test_warehouse(warehouse):
     baseline = warehouse._query_dicts(
         benchmark.benchmark_sql(data, actual_relation=background)
     )
-    assert all(r["correct"] == 0 for r in baseline)
+    assert not all(r["correct"] == r["expected_count"] for r in baseline)
 
 
 def test_missing_stratum_measurement_cannot_pass_at_ninety_percent(warehouse):

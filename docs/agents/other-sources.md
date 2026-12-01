@@ -274,7 +274,10 @@ Every SMS, MMS and RCS message on the Android phone (`pichu`) since it took over
   outgoing (`is_from_me`), 100-199 incoming, 200+ a conversation event with no parts
   (`message_kind` `system`, kept out of the timeline). `protocol` 0 SMS, 1 MMS, 3 RCS.
 - **Downstream.** Timeline adapter `android_message` (kind `message`; `self` when sent, `noise`
-  for short codes, RCS businesses and toll-free numbers, `cc` in a conversation of 10+, else
+  for short codes, RCS businesses, toll-free numbers and named texting services (a sender
+  name starting `HCB`: HCB's receipt bot texts from an ordinary number, and Zach answers it
+  with receipts, so apple_message files it as `noise` by the same name), `cc` in a
+  conversation of 10+, else
   `direct`); `marts_messages.messages` source `android_messages`. A message first uploaded as
   `bugle:<row>` and again under its telephony key is two rows; the push capture pages for the
   first and skips the second (same phone, message time and `chat_key`).
@@ -360,8 +363,10 @@ lands in `base_android_notifications.events`, from 2026-10-24.
   `(account, device, event_id)`. The `android_notification` adapter puts each notification's
   first appearance with each `content_sha256` on the timeline (re-posts of the same text, group
   summaries and empty shells stay in `base_*`), tiered by SQL: ongoing or posted by PDW's own
-  app (`com.zachlatta.pdw*`) `background`, a `msg`/`call` notification from a short code (3-6
-  digits) or a toll-free number `noise` (the same senders `android_message` files as noise), any
+  app (`com.zachlatta.pdw*`) or Intelligence's (`com.zachlatta.intelligence*`, its agents'
+  chats and workflow asks) `background`, a `msg`/`call` notification from a short code (3-6
+  digits), a toll-free number or a named texting service (a title starting `HCB`, HCB's
+  receipt bot) `noise` (the same senders `android_message` files as noise), any
   other `msg`/`call` notification `direct` (`cc` for a group conversation), the rest `noise`. These rows never page, even `direct` ones: the phone already
   showed the notification, and most mirror a source that pages itself. The same rows also
   stop the mirrored source's PDW alert on the phone: an Android delivery is skipped as

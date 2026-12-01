@@ -392,6 +392,38 @@ else `$PASEO_AGENT_ID`) and `--reason`. MCP: `feed_push`, `feed_get`, `feed_upda
 `feed_remove`, `feed_restore`, `feed_history`, `feed_rank`, `feed_list`, `feed_save`, `feed_stats`,
 `feed_events`. No scheduled agent writes the feed yet; Zach asked to hold off.
 
+### Why `get`, `history` and `events` are tools and not only SQL
+
+Reads go through SQL by default, and all three relations these tools read
+(`base_feed.items`, `base_feed.item_versions`, `base_feed.events`, plus
+`marts_feed.item_engagement`) are open to `pdw sql`. Use SQL for anything the tools do not
+filter: aggregates, joins across cards, other windows. The three read tools stay because
+each returns something one SQL row does not, and each is the read half of a write tool:
+
+- **`feed_get`** assembles one card from three relations: the live row, its engagement from
+  `marts_feed.item_engagement` and its version count. When the row is gone (a hard
+  `DELETE`), it answers with the delete tombstone's snapshot and `deleted: true`; with
+  `version` it answers with that version's full snapshot. That output is the shape
+  `feed_update` and `feed_restore` take, so reverting a card is `get --version N`, then
+  `restore --version N`. In SQL that is a three-way join with a fallback into jsonb
+  snapshots.
+- **`feed_history`** lists versions with `changed_fields` and `diff` decoded and leaves out
+  the full snapshots unless asked (each is a whole card). Its source filter reads the
+  snapshot's `source`, so it also finds cards that no longer have a row. The version
+  numbers that `feed_restore` and `feed_get` take come from it. It is the least used of the
+  three (5 sessions in the 30 days to 2026-12-01). If it falls out of use, retire it with
+  its CLI subcommand, the guide rows and the `CLI_FEED_READ_RE` entry in `agent_usage.py`.
+- **`feed_events`** is how the feed agents read engagement (`pdw feed events` ran in 295
+  sessions in the 30 days to 2026-12-01). An event carries only `item_id`, so a source
+  filter in SQL needs a join to `base_feed.items`; the tool filters by source in one call,
+  checks `types` against the event types the app writes (an unknown type is an error that
+  lists the valid ones, not an empty result), reads `since` as a duration (`7d`) and caps
+  `limit` at 1,000. Its rows are the same `Event` the phone posts to `/api/feed/events`.
+  Unlike the marts, it includes events from test builds.
+
+All three are `other_read` in `marts_ops.agent_usage`, so opening a session on one is not
+counted as a search-first start.
+
 An order list puts those cards above every card you did not list, best first; use --score to place cards at exact weights.
 
 ## Turning it off

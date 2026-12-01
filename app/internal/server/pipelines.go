@@ -171,12 +171,12 @@ ORDER BY source, priority`
 // Contract C3, measured: are agents starting at the timeline and scoping by
 // tier. Daily from the sessions PDW indexes; a one-off audit decays.
 var pipelineAgentUsageSQL = `
-SELECT source, status, window_days, sessions, pdw_sessions, first_search, first_schema, first_sql,
+SELECT source, status, window_days, sessions, pdw_sessions, scheduled_sessions, first_search, first_schema, first_sql,
        first_invented, search_calls, search_with_priority, sql_calls, sql_base_only,
        search_attention_only, search_including_lower_tiers, search_noop_priority,
        search_invalid_or_failed_priority, bulk_hints_shown, bulk_hint_scoped_retries,
        bulk_hint_improved_retries, sql_error_sessions, sql_timeouts, invented_calls,
-       search_first_rate, priority_filter_rate, attention_scope_rate, lower_tier_scope_rate,
+       search_first_rate, right_start_rate, priority_filter_rate, attention_scope_rate, lower_tier_scope_rate,
        noop_priority_rate, invalid_or_failed_priority_rate, bulk_hint_retry_rate,
        bulk_hint_improvement_rate,
        sql_base_only_rate, sql_error_session_rate, newest_session_at, collected_at, snapshot_age_seconds

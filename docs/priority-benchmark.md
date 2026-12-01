@@ -110,6 +110,13 @@ without evaluating shell code. Shorter common text is insufficient without a
 recipient/launch registry. Explicit parenthesized agent-relay markers are also
 background. Human text with no matching earlier call stays self.
 
+A text or text alert from a service is noise: short codes, toll-free numbers and
+named services that text from an ordinary number (a sender saved as `HCB …`: HCB's
+receipt bot, which Zach answers with receipts, so the never-replied broadcast rule
+misses it). "Alex from HCB" is a person. The PDW and Intelligence apps' own phone
+alerts are copies of machinery already on the timeline (Intelligence's are its
+agents' chats and workflow asks) and are background.
+
 Marketplace human messages are direct; buyer offers and app-install requests are
 cc relays. Generic marketplace promotions and CI notices are noise.
 Outbound numbered email sequences to at least ten distinct recipients with the
@@ -129,7 +136,16 @@ uv run python scripts/priority_benchmark.py measure
 
 `sql` is read-only: put its SQL in ignored scratch and use `pdw sql --file` after
 reading columns. The evaluator executes the adapter SELECTs, checks every SQL
-rewrite anchor, and recomputes parent sessions before turns. Gmail's query-role
+rewrite anchor, and recomputes parent sessions before turns. Any adapter whose
+source row appears once as `@relation t` and whose `event_id` is that row's key
+columns joined by `|` is evaluated by binding `t` to the labeled rows, so its own
+SELECT (every probe into other rows intact) runs on exactly the labeled events;
+`supported_adapters()` lists them, and a label for any other adapter is refused.
+That covers every adapter carrying `direct` (android_notification,
+android_message, apple_message, whatsapp_message, x_post among them), not only the
+agent, Slack and Gmail adapters the benchmark began with. A test runs the proposed
+SQL over every seeded fixture row of every supported adapter and requires it to
+reproduce the stored tier exactly. Gmail's query-role
 evaluation rebuilds its inaccessible caches from public rows using the engine's
 shared correspondent aggregation; it tests fresh-cache semantics, not daily cache
 timing. Tests execute the proposed SQL against a fictional warehouse.

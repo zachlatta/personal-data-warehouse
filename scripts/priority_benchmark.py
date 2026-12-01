@@ -2,11 +2,16 @@
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 from personal_data_warehouse import priority_benchmark as benchmark
 from personal_data_warehouse.relations import expand_relations
-from personal_data_warehouse.timeline import adapter_by_name, gmail_correspondents_sql
+from personal_data_warehouse.timeline import (
+    TIMELINE_ADAPTERS,
+    adapter_by_name,
+    gmail_correspondents_sql,
+)
 
 
 def replace_required(sql, target, replacement, *, count=None):
@@ -22,22 +27,90 @@ def values(keys):
     return ",".join("(" + ",".join(map(benchmark.quote, key)) + ")" for key in keys)
 
 
+#: The agent adapters' turns resolve their parent sessions inside the same
+#: proposed run, so they are composed by hand below; every other adapter is
+#: bound generically.
+AGENT_ADAPTERS = ("agent_session", "agent_session_turn")
+_ANCHOR_RE = re.compile(r"@([a-z_]+) t\b")
+_EVENT_ID_RE = re.compile(
+    r"COALESCE\(\(concat_ws\('\|', (t\.[a-z_]+(?:, t\.[a-z_]+)*)\)\), ''\)\s+AS event_id"
+)
+_PARAMS = dict(cursor_ts="'9999-01-01'::timestamptz", cursor_id="'~'", limit=100000)
+
+
+def _bindable(adapter):
+    """(relation, key columns) when one `@relation t` row is the whole event.
+
+    An adapter qualifies when its source row appears once as `t` and its
+    event_id is that row's key columns joined by `|`: binding `t` to the
+    labeled rows then runs the adapter's own SELECT, with every probe into
+    other rows intact, on exactly the labeled events.
+    """
+    sql = adapter.backfill_sql
+    anchors = _ANCHOR_RE.findall(sql)
+    event_id = _EVENT_ID_RE.search(sql)
+    if len(anchors) != 1 or event_id is None:
+        return None
+    try:
+        sql % _PARAMS
+    except (KeyError, ValueError):
+        return None
+    fields = tuple(field.removeprefix("t.") for field in event_id.group(1).split(", "))
+    return anchors[0], fields
+
+
+def supported_adapters():
+    return set(AGENT_ADAPTERS) | {
+        adapter.name for adapter in TIMELINE_ADAPTERS if _bindable(adapter) is not None
+    }
+
+
+def _bound_adapter_sql(name, labels):
+    relation, fields = _bindable(adapter_by_name(name))
+    selected = sorted(
+        {tuple(r["event_id"].split("|")) for r in labels if r["adapter"] == name}
+    )
+    if any(len(key) != len(fields) for key in selected):
+        raise ValueError(f"{name} event_ids must have {len(fields)} '|' parts")
+    predicate = " AND ".join(f"original.{f}=wanted.{f}" for f in fields)
+    bound = (
+        f"(SELECT original.* FROM @{relation} original JOIN (VALUES {values(selected)}) "
+        f"wanted({','.join(fields)}) ON {predicate}) t"
+    )
+    sql = (
+        replace_required(adapter_by_name(name).backfill_sql, f"@{relation} t", bound, count=1)
+        % _PARAMS
+    )
+    ctes = []
+    if name == "gmail_email":
+        ctes += [
+            "benchmark_accounts AS MATERIALIZED (SELECT DISTINCT account FROM @gmail_messages)",
+            "benchmark_correspondents AS MATERIALIZED ("
+            + gmail_correspondents_sql("benchmark_accounts") % {}
+            + ")",
+        ]
+        sql = replace_required(sql, "@gmail_sync_state", "benchmark_accounts")
+        sql = replace_required(
+            sql, "@timeline_gmail_correspondents", "benchmark_correspondents"
+        )
+    query = f"SELECT '{name}'::text adapter,event_id,priority::text FROM ({sql}) normalized"
+    return ctes, query
+
+
 def proposed_sql(payload, *, output="summary", namespace="public"):
     benchmark.validate_payload(payload)
-    supported = {"agent_session", "agent_session_turn", "slack_message", "gmail_email"}
-    unsupported = set(payload["requirements"]) - supported
+    unsupported = set(payload["requirements"]) - supported_adapters()
     if unsupported:
         raise ValueError(
             "No proposed adapter SQL for: " + ", ".join(sorted(unsupported))
         )
     labels = payload["labels"]
-    params = dict(cursor_ts="'9999-01-01'::timestamptz", cursor_id="'~'", limit=100000)
     queries, ctes = [], []
     sessions = sorted(
         {
             tuple(r["event_id"].split("|")[:2])
             for r in labels
-            if r["adapter"] in ("agent_session", "agent_session_turn")
+            if r["adapter"] in AGENT_ADAPTERS
         }
     )
     if sessions:
@@ -49,47 +122,16 @@ def proposed_sql(payload, *, output="summary", namespace="public"):
                 "ON e.source=wanted.source AND e.session_id=wanted.session_id\n",
                 count=1,
             )
-            % params
+            % _PARAMS
         )
         ctes.append("proposed_sessions AS MATERIALIZED (" + sql + ")")
         queries.append(
             "SELECT 'agent_session'::text adapter,event_id,priority::text FROM proposed_sessions"
         )
-    for name, table, fields in (
-        (
-            "slack_message",
-            "slack_messages",
-            ("account", "team_id", "conversation_id", "message_ts"),
-        ),
-        ("gmail_email", "gmail_messages", ("account", "message_id")),
-    ):
-        selected = sorted(
-            {tuple(r["event_id"].split("|")) for r in labels if r["adapter"] == name}
-        )
-        if not selected:
-            continue
-        predicate = " AND ".join(f"original.{f}=wanted.{f}" for f in fields)
-        bound = f'(SELECT original.* FROM @{table} original JOIN (VALUES {values(selected)}) wanted({",".join(fields)}) ON {predicate}) t'
-        sql = (
-            replace_required(
-                adapter_by_name(name).backfill_sql, f"@{table} t", bound, count=1
-            )
-            % params
-        )
-        if name == "gmail_email":
-            ctes += [
-                "benchmark_accounts AS MATERIALIZED (SELECT DISTINCT account FROM @gmail_messages)",
-                "benchmark_correspondents AS MATERIALIZED ("
-                + gmail_correspondents_sql("benchmark_accounts") % {}
-                + ")",
-            ]
-            sql = replace_required(sql, "@gmail_sync_state", "benchmark_accounts")
-            sql = replace_required(
-                sql, "@timeline_gmail_correspondents", "benchmark_correspondents"
-            )
-        queries.append(
-            f"SELECT '{name}'::text adapter,event_id,priority::text FROM ({sql}) normalized"
-        )
+    for name in sorted(set(payload["requirements"]) - set(AGENT_ADAPTERS)):
+        adapter_ctes, query = _bound_adapter_sql(name, labels)
+        ctes += adapter_ctes
+        queries.append(query)
     selected = sorted(
         {
             tuple(r["event_id"].split("|"))
@@ -115,7 +157,7 @@ def proposed_sql(payload, *, output="summary", namespace="public"):
             replace_required(
                 sql, "ON sess.adapter = 'agent_session'", "ON TRUE", count=1
             )
-            % params
+            % _PARAMS
         )
         queries.append(
             f"SELECT 'agent_session_turn'::text adapter,event_id,priority::text FROM ({sql}) normalized"

@@ -24,14 +24,14 @@ def _codex_exec_input(script: str) -> str:
 
 def _event(session: str, seq: int, *, source: str = "claude_code", tool: str = "", inp: str = "",
            res: str = "", subtype: str = "message", raw: str = "{}", when: datetime | None = None,
-           event_type: str = "assistant") -> dict:
+           event_type: str = "assistant", text: str = "", cwd: str = "") -> dict:
     when = when or datetime.now(tz=UTC) - timedelta(hours=1)
     return _default_row(
         AGENT_SESSION_EVENT_COLUMNS,
         source=source, session_id=session, event_uuid=f"{session}-{seq}", account="z", device="porygon",
         seq=seq, occurred_at=when, role="assistant" if tool else "user", event_type=event_type,
         subtype=subtype, tool_name=tool, tool_input_json=inp, tool_result_json=res, raw_json=raw,
-        ingested_at=when,
+        ingested_at=when, text=text, cwd=cwd,
     )
 
 
@@ -356,12 +356,69 @@ def test_sql_over_the_timeline_is_a_timeline_start(warehouse: PostgresWarehouse)
     assert (snapshot.first_search, snapshot.first_sql) == (2, 2)
 
 
+_SQL_FIRST = '{"command":"pdw sql \\"SELECT max(internal_date) FROM base_gmail.messages\\""}'
+_SEARCH_FIRST = '{"command":"pdw search --priority self \\"lease\\""}'
+
+
+def _session(name: str, opening: str, first_call: str, *, when: datetime, cwd: str = "/home/z/desk") -> list[dict]:
+    return [
+        _event(name, 0, text=opening, cwd=cwd, when=when),
+        _event(name, 1, tool="Bash", inp=first_call, cwd=cwd, when=when + timedelta(seconds=5)),
+        _event(name, 2, res="ok", cwd=cwd, when=when + timedelta(seconds=6)),
+    ]
+
+
+def test_scheduled_sweeps_are_left_out_of_the_first_move_counts_and_counted(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """A desk schedule's run starts at the mart it watches, by design: 155 of
+    346 first reads in three days were one recurring `max(internal_date)`
+    probe (2026-11-29). They are reported in scheduled_sessions and left out of
+    the first-move counts the C3 rates divide, not graded as wrong starts."""
+    _provision_agent_usage(warehouse)
+    now = datetime.now(tz=UTC)
+    watch = "Run one check for `work/2026-01-05-fictional-watch/` and stop when its rules say so."
+    rows: list[dict] = []
+    # A recurring desk task names itself.
+    rows += _session("envelope", 'Recurring desk task "Fictional watch". Read the work item first.',
+                     _SQL_FIRST, when=now - timedelta(hours=2))
+    # So does one run of a Paseo schedule.
+    rows += _session("paseo", "Fictional review run. You are one run of the Paseo schedule for reviews.",
+                     _SQL_FIRST, when=now - timedelta(hours=3))
+    # An interval schedule repeats one prompt verbatim in one workspace; no
+    # run says what it is, and it does not keep a clock time.
+    for n, minutes in enumerate((40, 95, 170, 260)):
+        rows += _session(f"interval-{n}", watch, _SQL_FIRST, when=now - timedelta(minutes=minutes))
+    # The same prompt three times is not yet a schedule.
+    for n, minutes in enumerate((50, 130, 210)):
+        rows += _session(f"thrice-{n}", watch.replace("fictional-watch", "fictional-other"),
+                         _SQL_FIRST, when=now - timedelta(minutes=minutes))
+    # Zach's own questions, and an orchestrated worker with a unique brief:
+    # both are graded.
+    rows += _session("human", "how did the freight bill break down last month?", _SQL_FIRST,
+                     when=now - timedelta(hours=5))
+    rows += _session("worker", "You are a research helper. Find the fictional lease renewal date.",
+                     _SEARCH_FIRST, when=now - timedelta(hours=6))
+    warehouse.insert_agent_session_events(rows)
+
+    [a] = [s for s in AgentUsageCollector(warehouse, window_days=14).run() if s.source == "all"]
+    assert a.pdw_sessions == 11
+    assert a.scheduled_sessions == 6
+    assert (a.first_search, a.first_schema, a.first_sql, a.first_invented) == (1, 0, 4, 0)
+
+    row = {r["source"]: r for r in warehouse._query_dicts("SELECT * FROM @marts_agent_usage")}["all"]
+    assert int(row["scheduled_sessions"]) == 6
+    assert float(row["search_first_rate"]) == round(1 / 5, 3)
+    assert float(row["right_start_rate"]) == round(1 / 5, 3)
+
+
 def test_agent_usage_view_judges_against_the_targets(warehouse: PostgresWarehouse) -> None:
     warehouse.ensure_pipeline_health_tables()
     now = datetime.now(tz=UTC)
 
     def snap(source: str, **over) -> AgentUsageSnapshot:
-        base = dict(source=source, window_days=14, sessions=100, pdw_sessions=40, first_search=30,
+        base = dict(source=source, window_days=14, sessions=100, pdw_sessions=40, scheduled_sessions=0,
+                    first_search=30,
                     first_schema=8, first_sql=2, first_invented=0, search_calls=50, search_with_priority=25,
                     search_attention_only=20, search_including_lower_tiers=5,
                     search_noop_priority=3, search_invalid_or_failed_priority=2,
@@ -391,6 +448,21 @@ def test_agent_usage_view_judges_against_the_targets(warehouse: PostgresWarehous
     assert float(rows["all"]["bulk_hint_improvement_rate"]) == 0.8
     assert rows["codex"]["status"] == "attention"  # (5 + 8)/40 right starts
     assert rows["pi"]["status"] == "no_data"
+    assert int(rows["all"]["scheduled_sessions"]) == 0
+
+    # Scheduled sweeps leave the first-move denominator: 30 of 40 graded
+    # sessions opened on a search when 20 more were schedule runs.
+    warehouse.write_agent_usage(
+        [snap("all", pdw_sessions=60, scheduled_sessions=20), snap("sweeps", pdw_sessions=15,
+         scheduled_sessions=10, first_search=5, first_schema=0, first_sql=0)],
+        collected_at=now + timedelta(seconds=1),
+    )
+    rows = {row["source"]: row for row in warehouse._query_dicts("SELECT * FROM @marts_agent_usage")}
+    assert float(rows["all"]["search_first_rate"]) == 0.75
+    assert float(rows["all"]["right_start_rate"]) == 0.95
+    assert float(rows["all"]["sql_error_session_rate"]) == round(2 / 60, 3)
+    # Five graded sessions is not a sample, however many sweeps ran.
+    assert rows["sweeps"]["status"] == "no_data"
 
     # The snapshot upsert is version-guarded on collected_at (an older write
     # never overwrites a newer one), so age the row in place instead.
