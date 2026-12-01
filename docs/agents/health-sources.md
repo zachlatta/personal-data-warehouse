@@ -392,9 +392,9 @@ alone**, reporting the workout's account. That is right for one wearer, which th
 has; a second wearer would need an explicit account mapping first.
 
 **Cost.** The workout join is two index range scans: the cloud side on its
-`(account, sample_at)` primary key, the phone side on `openwhoop_hr_samples_sample_at_idx`,
-with the allow-list applied as a filter on the rows in the window. Measured on production
-2026-12-01 for one workout, a few milliseconds.
+`(account, sample_at)` primary key, the phone side on its `(account, device, sample_at)`
+primary key, `hr_samples_pkey`, with the allow-list applied as a filter on the rows in the
+window. Measured on production 2026-12-01 for one workout, a few milliseconds.
 
 Every table carries `raw_json`: the app's columns the warehouse does not type, normally `{}`.
 The uploader reads columns by name, so a column a later app version adds lands there instead
