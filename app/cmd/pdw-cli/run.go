@@ -1432,6 +1432,10 @@ var commandRedirects = map[string]string{
 	"schema_overview": "print the warehouse schema with `pdw schema`",
 	"describe_table":  "list one relation's columns with `pdw columns <table>`",
 	"tools":           "list the server's tools with `pdw list`",
+	// `pdw info <conn>__<tool>` / `pdw tool <conn>__<tool>`: a connected
+	// tool's arguments, in the week to 2026-12-02.
+	"info": describeToolRedirect,
+	"tool": describeToolRedirect,
 	// `pdw tables` / `pdw schemas` / `pdw ls`: the top invented commands in the
 	// week to 2026-11-30, each answered with the whole usage text.
 	"tables":  listRelationsRedirect,
@@ -1456,6 +1460,7 @@ var commandRedirects = map[string]string{
 }
 
 const (
+	describeToolRedirect  = "a tool's arguments are `pdw describe <tool>` (`pdw list` names every tool), a relation's columns `pdw columns <schema.relation>`"
 	listRelationsRedirect = "list relations with `pdw schema [schema|layer prefix]` (e.g. `pdw schema marts_`) and one relation's columns with `pdw columns <schema.table>`"
 	mutationRedirect      = "reviewed writes go through `pdw call propose_mutation_help --data '{\"type\":\"<provider.op>\"}'` then `pdw call propose_mutation`; `pdw readme mutations` is the guide (`pdw mutations` runs the local Apple workers)"
 )

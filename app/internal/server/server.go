@@ -132,7 +132,13 @@ var serverInstructions = "Call the readme tool first: it is the brief agent guid
 
 const schemaFirstReminder = "Call describe_table for each relation before SQL that references it; call schema_overview only to find a relation you do not know. The conversation around a search hit is the context tool, not SQL."
 
-const queryDescription = "The single MCP SQL entry point. Run read-only Postgres SQL and return each bounded result in full, without cursor helper tools or field truncation. " + schemaFirstReminder + timelinePrioritySQLReminder + " Each SQL statement must be paired with question, a concise plain-English question this SQL statement is trying to answer."
+// searchBeforeSQLReminder is contract C3's opener: a session whose
+// first need is an aggregate goes to SQL first; anything else starts with
+// search. Most graded sessions that opened on SQL in the fortnight to
+// 2026-12-02 were not aggregates.
+const searchBeforeSQLReminder = " Open with search for a person, topic, phrase or identifier; SQL goes first only for an aggregate (a count, sum or GROUP BY)."
+
+const queryDescription = "The single MCP SQL entry point. Run read-only Postgres SQL and return each bounded result in full, without cursor helper tools or field truncation." + searchBeforeSQLReminder + " " + schemaFirstReminder + timelinePrioritySQLReminder + " Each SQL statement must be paired with question, a concise plain-English question this SQL statement is trying to answer."
 
 var searchDescription = "FIRST tool for any text, topic, person, phrase, or identifier lookup across all synced sources; it searches the cross-source timeline and needs no schema discovery. " +
 	"Query with the FEWEST distinctive words the answering record would contain (\"runway burn rate months cash remaining\", not \"how long our money lasts\"); on a miss drop words. " +
@@ -149,7 +155,7 @@ const schemaOverviewDescription = "For finding a relation you do not know: not b
 
 const describeTableDescription = "Return one relation's exact columns with their Postgres types, plus its indexes and row estimate. This is the authoritative column list: schema_overview intentionally omits columns, so call this for each relation you are about to reference instead of guessing column names. Accepts a schema-qualified name (base_gmail.messages) or a bare table name when only one schema has it, and names concrete candidates when the relation does not exist."
 
-const sqlDescription = "The single CLI SQL entry point. Run a read-only Postgres SQL statement and return its full result, like a psql session." + timelinePrioritySQLReminder + " Refuses write SQL and caps the response at 1,000,000 rows. Each call must include question, a concise plain-English question this SQL statement is trying to answer, so server logs capture the caller's intent."
+const sqlDescription = "The single CLI SQL entry point. Run a read-only Postgres SQL statement and return its full result, like a psql session." + searchBeforeSQLReminder + timelinePrioritySQLReminder + " Refuses write SQL and caps the response at 1,000,000 rows. Each call must include question, a concise plain-English question this SQL statement is trying to answer, so server logs capture the caller's intent."
 
 func NewMCPServer(runner query.Runner, opts query.Options) *mcp.Server {
 	return NewMCPServerWithMutations(runner, opts, nil)

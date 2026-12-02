@@ -950,11 +950,18 @@ var columnRemaps = map[string]string{
 	"content":    "agent-session and chat text is in text (marts_ai_conversations.events.text) or body_text (marts_messages.messages); timeline.events has snippet and search_text",
 	"provider":   "agent-session relations name the tool in source (claude_code, codex, chatgpt, claude_desktop, openclaw, pi, muse_code, argon, muse), not provider",
 	"turn_index": "agent-session turns are ordered by seq within (source, session_id)",
+	// The week to 2026-12-02: Gmail's body columns guessed on agent turns and
+	// the timeline, copied from the drill SQL a search hit prints.
+	"body_markdown_full": gmailBodyColumnElsewhere,
+	"body_markdown":      gmailBodyColumnElsewhere,
 	// The week to 2026-10-10: operation_type in six sessions, content_text in five.
 	"operation_type": "ops.upstream_mutation_operations names the operation in operation (e.g. gmail.send_email) and the system in provider",
 	"content_text": "a Google Drive document's text is derived_documents.google_drive_file_texts.text (join on account, file_id), an agent turn's is marts_ai_conversations.events.text, " +
 		"and timeline.events has snippet and search_text; base_muse.files is the only relation with a content_text column",
 }
+
+const gmailBodyColumnElsewhere = "body_markdown_full and body_markdown_clean exist only on base_gmail.messages: an agent turn's text is marts_ai_conversations.events.text, " +
+	"timeline.events has snippet and search_text, and a hit's whole text is the context tool (pdw context '<ref>' --full) rather than SQL"
 
 // tableRemaps point a wrong table name at the right one. The catalog supplies
 // one entry per stable logical id (those ids read like table names — they are

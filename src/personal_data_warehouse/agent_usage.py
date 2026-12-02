@@ -69,6 +69,9 @@ AGENT_USAGE_STATEMENT_TIMEOUT_MS = 240_000
 #: Targets the view judges against. Below any of them the row reads
 #: ``attention``: the guidance is not landing and the skill/tool text needs work.
 RIGHT_START_TARGET = 0.6
+#: Contract C3's search-first target, kept at 0.60 by Zach on
+#: 2026-12-02 with aggregate-first sessions out of the denominator.
+SEARCH_FIRST_TARGET = 0.6
 PRIORITY_FILTER_TARGET = 0.4
 SQL_ERROR_SESSION_CEILING = 0.1
 #: Contract C17: each week this many top failure shapes are fixed before the next.
@@ -179,6 +182,39 @@ CLI_FEED_READ_RE = _CLI_BEFORE + r"feed[[:space:]]+(list|get|history|stats|event
 #: in `first_search` (the view's "search-first" share is the timeline-first
 #: share). SQL that never names the timeline schema still counts as `first_sql`.
 TIMELINE_SQL_RE = r"(^|[^A-Za-z0-9_])timeline[.](events|search_text|search_text_exact)([^A-Za-z0-9_]|$)"
+#: SQL whose question is an aggregate: an aggregate function called (``count(``,
+#: ``sum (``; not ``t.count`` or ``discount_total``) or a GROUP BY. start-here's
+#: rule is "search first; SQL for aggregates, joins, drill-down", so a session
+#: whose first need is one of these did not miss a search. Matched
+#: case-insensitively against the call's command text, like TIMELINE_SQL_RE.
+AGGREGATE_SQL_RE = (
+    r"(^|[^A-Za-z0-9_.])(count|sum|avg|min|max|percentile_cont|percentile_disc|stddev|stddev_pop"
+    r"|stddev_samp|variance|var_pop|var_samp|bool_and|bool_or|mode)[[:space:]]*[(]"
+    r"|(^|[^A-Za-z0-9_])group[[:space:]]+by([^A-Za-z0-9_]|$)"
+)
+#: The statement a call's first ``pdw sql`` ran: its first quoted argument
+#: after the flags (``-q``/``--question`` and ``--output`` take a value). A
+#: shell call often holds more than its SQL -- a second ``pdw sql``, a Python
+#: one-liner, an ``intelligence`` command -- and matching AGGREGATE_SQL_RE
+#: against all of it counted lookups as aggregates on the 2026-12-02
+#: production sample.
+_SHELL_DQ = r'"(?:[^"\\]|\\.)*"'
+_SHELL_SQ = r"'[^']*'"
+_SQL_FLAG = (
+    r"[[:space:]]+(?:(?:-q|--question|-o|--output)(?:=|[[:space:]]+)(?:" + _SHELL_DQ + "|" + _SHELL_SQ
+    + r"""|[^[:space:]"']+)|--(?!question|output)[a-z][-a-z]*)"""
+)
+CLI_SQL_STATEMENT_RE = r"pdw[[:space:]]+sql(?:" + _SQL_FLAG + r")*[[:space:]]+(" + _SHELL_DQ + "|" + _SHELL_SQ + ")"
+#: That statement as a SQL expression over a call's ``inp``: the MCP ``query``
+#: tool's ``sql`` (or first ``queries`` entry, never its ``question``), the CLI
+#: statement above, and failing both (a heredoc, ``"$SQL"``) the text from the
+#: first ``pdw sql`` on.
+FIRST_SQL_STATEMENT_EXPR = (
+    "CASE WHEN is_mcp AND pg_input_is_valid(inp, 'jsonb') THEN coalesce(inp::jsonb->>'sql', "
+    "inp::jsonb#>>'{queries,0,sql}', inp) WHEN is_mcp THEN inp "
+    "ELSE coalesce((regexp_match(inp, '{cli_sql_statement}'))[1], "
+    "substring(inp from 'pdw[[:space:]]+sql.*'), inp) END"
+)
 #: Modern Codex writes a command and its whole output in one item_completed
 #: row. Only the command is the call: matching the raw row also matched text
 #: the command PRINTED -- `cat`-ing a skill or `pdw readme` puts `pdw sql` and
@@ -206,6 +242,12 @@ class AgentUsageSnapshot:
     #: and the SQL-error rate, but not in the first_* counts: a sweep opens at
     #: the mart it watches by design.
     scheduled_sessions: int
+    #: Graded sessions whose first question -- after any schema/columns read,
+    #: the step the guide teaches -- was aggregate SQL off the timeline
+    #: (``AGGREGATE_SQL_RE``). start-here sends a count, sum or GROUP BY to SQL
+    #: first, so they leave search_first_rate's denominator (Zach
+    #: 2026-12-02); right_start_rate still grades them.
+    aggregate_first: int
     first_search: int
     first_schema: int
     first_sql: int
@@ -612,9 +654,11 @@ calls AS (
     CASE WHEN pg_input_is_valid(inp, 'jsonb') THEN coalesce(
       CASE WHEN jsonb_typeof(inp::jsonb->'commands') = 'array' THEN
         (SELECT string_agg(cmd, chr(10)) FROM jsonb_array_elements_text(inp::jsonb->'commands') AS cmd) END,
+      -- A batch with no CommandLine (a sub-agent spawn, a file write) ran
+      -- no command: '' rather than falling through to the raw input.
       CASE WHEN jsonb_typeof(inp::jsonb->'tool_calls') = 'array' THEN
-        (SELECT string_agg(cmd #>> '{}', chr(10))
-         FROM jsonb_path_query(inp::jsonb, '$.tool_calls[*].args.CommandLine') AS cmd) END,
+        coalesce((SELECT string_agg(cmd #>> '{}', chr(10))
+         FROM jsonb_path_query(inp::jsonb, '$.tool_calls[*].args.CommandLine') AS cmd), '') END,
       inp::jsonb->>'command', inp::jsonb->>'cmd', inp::jsonb->>'input', inp)
       ELSE inp END AS inp, is_mcp,
     -- The call's own output. Modern Codex nests it at
@@ -655,6 +699,11 @@ classified AS (
       ELSE 'other_read'
     END AS kind
   FROM calls
+  -- The candidate filter above matched the whole tool input; a shell call
+  -- is a PDW call only when its command invokes pdw. A sub-agent brief or a
+  -- description that names `pdw sql` on a line of its own invokes nothing;
+  -- on 2026-12-02 most other_read openers were Argon batches of that shape.
+  WHERE is_mcp OR inp ~ '{invoked}'
 ),
 script_calls AS (
   SELECT c.*, r.operations_json, r.outcome,
@@ -696,6 +745,13 @@ reads AS (
   SELECT *, row_number() OVER (PARTITION BY source, session_id ORDER BY seq) AS nth
   FROM pdw WHERE kind NOT IN ('admin', 'connection')
 ),
+-- The first question once schema/columns reads are set aside: reading a
+-- relation's columns before SQL does not change what was asked.
+first_question AS (
+  SELECT source, session_id, min(seq) AS seq
+  FROM reads WHERE kind <> 'schema'
+  GROUP BY source, session_id
+),
 per_session AS (
   SELECT source, session_id,
          max(CASE WHEN nth = 1 AND (kind = 'search' OR (kind = 'sql' AND inp ~* '{timeline_sql}'))
@@ -703,6 +759,12 @@ per_session AS (
          max(CASE WHEN nth = 1 AND kind = 'schema' THEN 1 ELSE 0 END) AS first_schema,
          max(CASE WHEN nth = 1 AND kind = 'sql' AND inp !~* '{timeline_sql}' THEN 1 ELSE 0 END) AS first_sql,
          max(CASE WHEN nth = 1 AND kind = 'invented' THEN 1 ELSE 0 END) AS first_invented,
+         -- The first need was an aggregate: the first question after
+         -- any schema reads is SQL off the timeline with an aggregate in it.
+         -- A timeline aggregate is already a timeline start, so it is not one.
+         max(CASE WHEN reads.seq = fq.seq AND kind = 'sql'
+                       AND inp !~* '{timeline_sql}' AND ({first_sql_statement}) ~* '{aggregate_sql}'
+                  THEN 1 ELSE 0 END) AS aggregate_first,
          count(*) FILTER (WHERE kind = 'search') AS search_calls,
          count(*) FILTER (WHERE kind = 'sql') AS sql_calls,
          count(*) FILTER (WHERE kind = 'sql' AND inp ~* 'base_[a-z0-9_]+[.]'
@@ -717,6 +779,7 @@ per_session AS (
          count(*) FILTER (WHERE kind = 'sql' AND {sql_failed} AND result ~ 'SQLSTATE 57014') AS sql_timeouts,
          count(*) FILTER (WHERE kind = 'invented') AS invented_calls
   FROM reads
+  LEFT JOIN first_question fq USING (source, session_id)
   GROUP BY source, session_id
 ),
 -- A run a schedule started opens at the mart it watches by design (155 of
@@ -752,6 +815,7 @@ by_source AS (
          count(*) AS sessions,
          count(p.session_id) AS pdw_sessions,
          count(*) FILTER (WHERE sch.scheduled) AS scheduled_sessions,
+         coalesce(sum(p.aggregate_first) FILTER (WHERE NOT sch.scheduled), 0) AS aggregate_first,
          coalesce(sum(p.first_search) FILTER (WHERE NOT sch.scheduled), 0) AS first_search,
          coalesce(sum(p.first_schema) FILTER (WHERE NOT sch.scheduled), 0) AS first_schema,
          coalesce(sum(p.first_sql) FILTER (WHERE NOT sch.scheduled), 0) AS first_sql,
@@ -773,7 +837,7 @@ by_source AS (
 )
 SELECT * FROM by_source
 UNION ALL
-SELECT 'all', sum(sessions), sum(pdw_sessions), sum(scheduled_sessions), sum(first_search), sum(first_schema), sum(first_sql),
+SELECT 'all', sum(sessions), sum(pdw_sessions), sum(scheduled_sessions), sum(aggregate_first), sum(first_search), sum(first_schema), sum(first_sql),
        sum(first_invented), sum(search_calls), sum(sql_calls),
        sum(sql_base_only), sum(sql_error_sessions), sum(sql_timeouts), sum(invented_calls),
        sum(admin_calls), sum(connection_calls), max(newest_session_at)
@@ -813,6 +877,9 @@ def _expand_agent_usage_regexes(statement: str) -> str:
         .replace("{feed_read}", CLI_FEED_READ_RE)
         .replace("{mcp_non_question}", MCP_NON_QUESTION_TOOL_RE)
         .replace("{timeline_sql}", TIMELINE_SQL_RE)
+        .replace("{aggregate_sql}", AGGREGATE_SQL_RE)
+        .replace("{first_sql_statement}", FIRST_SQL_STATEMENT_EXPR)
+        .replace("{cli_sql_statement}", CLI_SQL_STATEMENT_RE.replace("'", "''"))
         .replace("{codex_command}", CODEX_COMMAND_RE)
         .replace("{scheduled_run}", "coalesce(" + agent_schedule_run_sql("fp") + ", false)")
         .replace("{opening_prompt}", agent_opening_prompt_sql("p"))
@@ -1042,6 +1109,7 @@ class AgentUsageCollector:
                     sessions=int(row["sessions"] or 0),
                     pdw_sessions=int(row["pdw_sessions"] or 0),
                     scheduled_sessions=int(row["scheduled_sessions"] or 0),
+                    aggregate_first=int(row["aggregate_first"] or 0),
                     first_search=int(row["first_search"] or 0),
                     first_schema=int(row["first_schema"] or 0),
                     first_sql=int(row["first_sql"] or 0),

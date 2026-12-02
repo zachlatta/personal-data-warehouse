@@ -2929,6 +2929,10 @@ AGENT_USAGE_COLUMNS = (
     "pdw_sessions",
     # PDW sessions a schedule started; left out of the first_* counts.
     "scheduled_sessions",
+    # Graded sessions whose first question (after any schema/columns read) was
+    # aggregate SQL off the timeline: start-here sends a count or a GROUP BY to
+    # SQL first, so they leave search_first_rate's denominator.
+    "aggregate_first",
     "first_search",
     "first_schema",
     "first_sql",

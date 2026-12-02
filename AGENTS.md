@@ -82,7 +82,10 @@ that, not from this prose.
   timeline SQL or a columns read first; target ≥ 60%), priority-filter share (≥ 40%) and
   SQL-error sessions (< 10%; timeouts apart). Runs a schedule started open at the mart they
   watch by design: they are counted in `scheduled_sessions` and left out of the first-move
-  shares (`test_scheduled_sweeps_are_left_out_of_the_first_move_counts_and_counted`). Its subcommand
+  shares (`test_scheduled_sweeps_are_left_out_of_the_first_move_counts_and_counted`). The
+  search-first share (also ≥ 60%) leaves out sessions whose first question is an aggregate
+  (`aggregate_first`), which start-here sends to SQL first
+  (`test_sessions_whose_first_need_is_an_aggregate_leave_the_search_first_denominator`). Its subcommand
   list is pinned to the Go dispatcher by
   `test_the_python_subcommand_lists_are_the_go_dispatchers_commands`.
 - **C4 — raw source data for every source is queryable via SQL.** `base_<source>` is a

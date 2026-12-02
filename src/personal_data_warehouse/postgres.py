@@ -37,6 +37,7 @@ from personal_data_warehouse.answer_benchmark import (
 from personal_data_warehouse.agent_usage import (
     PRIORITY_FILTER_TARGET,
     RIGHT_START_TARGET,
+    SEARCH_FIRST_TARGET,
     SQL_ERROR_SESSION_CEILING,
     AGENT_TOP_FAILURES,
 )
@@ -4218,6 +4219,7 @@ INTEGER_COLUMNS = {
     "sessions",
     "pdw_sessions",
     "scheduled_sessions",
+    "aggregate_first",
     "first_search",
     "first_schema",
     "first_sql",
@@ -8507,7 +8509,7 @@ class PostgresWarehouse:
             ),
             rated AS (
                 SELECT source, window_days, sessions, pdw_sessions, scheduled_sessions,
-                       first_search, first_schema, first_sql, first_invented,
+                       aggregate_first, first_search, first_schema, first_sql, first_invented,
                        search_calls, search_with_priority, search_attention_only,
                        search_including_lower_tiers, search_noop_priority,
                        search_invalid_or_failed_priority, bulk_hints_shown,
@@ -8520,7 +8522,10 @@ class PostgresWarehouse:
                        -- The first-move rates divide the sessions that were not
                        -- schedule runs (scheduled_sessions): a sweep opens at the
                        -- mart it watches by design. SQL errors still count them.
-                       CASE WHEN pdw_sessions - scheduled_sessions > 0 THEN round(first_search::numeric / (pdw_sessions - scheduled_sessions), 3) END AS search_first_rate,
+                       -- Search-first also leaves out the sessions whose first
+                       -- need was an aggregate (aggregate_first): start-here
+                       -- sends a count or GROUP BY to SQL first.
+                       CASE WHEN pdw_sessions - scheduled_sessions - aggregate_first > 0 THEN round(first_search::numeric / (pdw_sessions - scheduled_sessions - aggregate_first), 3) END AS search_first_rate,
                        CASE WHEN search_calls > 0 THEN round(search_with_priority::numeric / search_calls, 3) END AS priority_filter_rate,
                        CASE WHEN search_calls > 0 THEN round(search_attention_only::numeric / search_calls, 3) END AS attention_scope_rate,
                        CASE WHEN search_calls > 0 THEN round(search_including_lower_tiers::numeric / search_calls, 3) END AS lower_tier_scope_rate,
@@ -8542,6 +8547,7 @@ class PostgresWarehouse:
                        WHEN collected_at IS NULL OR now() - collected_at > interval '2 days' THEN 'unknown'
                        WHEN pdw_sessions - scheduled_sessions < 10 THEN 'no_data'
                        WHEN right_start_rate < {RIGHT_START_TARGET}
+                         OR search_first_rate < {SEARCH_FIRST_TARGET}
                          OR priority_filter_rate < {PRIORITY_FILTER_TARGET}
                          OR sql_error_session_rate > {SQL_ERROR_SESSION_CEILING} THEN 'attention'
                        ELSE 'ok'

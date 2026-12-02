@@ -800,3 +800,16 @@ func TestHighTrafficSQLDescriptionsPutPriorityGuidanceAtTheDecisionPoint(t *test
 		}
 	}
 }
+
+// Contract C3: a session opens with search unless its first
+// need is an aggregate. The SQL tools are where an agent that skipped the guide
+// decides, so both spellings say it there.
+func TestSQLDescriptionsSendLookupsToSearchAndOnlyAggregatesToSQLFirst(t *testing.T) {
+	for name, description := range map[string]string{"sql": sqlDescription, "query": queryDescription} {
+		for _, want := range []string{"search", "aggregate", "GROUP BY"} {
+			if !strings.Contains(description, want) {
+				t.Fatalf("%s description must mention %q: %s", name, want, description)
+			}
+		}
+	}
+}

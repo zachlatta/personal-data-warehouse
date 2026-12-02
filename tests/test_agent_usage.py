@@ -356,8 +356,67 @@ def test_sql_over_the_timeline_is_a_timeline_start(warehouse: PostgresWarehouse)
     assert (snapshot.first_search, snapshot.first_sql) == (2, 2)
 
 
-_SQL_FIRST = '{"command":"pdw sql \\"SELECT max(internal_date) FROM base_gmail.messages\\""}'
+_SQL_FIRST = '{"command":"pdw sql \\"SELECT subject FROM base_gmail.messages ORDER BY internal_date DESC LIMIT 5\\""}'
 _SEARCH_FIRST = '{"command":"pdw search --priority self \\"lease\\""}'
+
+
+def test_sessions_whose_first_need_is_an_aggregate_leave_the_search_first_denominator(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """start-here sends an aggregate (a count, a sum, a GROUP BY) to
+    SQL first, so a session whose first question is one is not a missed
+    search. It is counted in aggregate_first and left out of
+    search_first_rate's denominator; the 0.60 target stays. A columns read
+    before that SQL is the step the guide teaches, so it does not hide the
+    aggregate. A lookup is still a SQL-first session, and an aggregate over
+    the timeline is already a timeline start."""
+
+    warehouse.ensure_agent_sessions_tables()
+    warehouse.ensure_pipeline_health_tables()
+    mcp = "mcp__claude_ai_Personal_Data_Warehouse__query"
+    sql = 'pdw sql -q x \\"{}\\"'
+    warehouse.insert_agent_session_events(
+        [
+            _event("count", 1, tool="Bash",
+                   inp='{"command":"' + sql.format("SELECT count(*) FROM base_gmail.messages") + '"}'),
+            _event("grouped", 1, tool=mcp,
+                   inp='{"queries":[{"sql":"SELECT label, sum(amount) FROM marts_finance.transactions GROUP BY 1"}]}'),
+            _event("cols-then-avg", 1, tool="Bash", inp='{"command":"pdw columns marts_health.daily"}'),
+            _event("cols-then-avg", 2, res="ok"),
+            _event("cols-then-avg", 3, tool="Bash",
+                   inp='{"command":"' + sql.format("SELECT AVG (strain) FROM marts_health.daily") + '"}'),
+            # A lookup that merely names a column called count is not an aggregate.
+            _event("lookup", 1, tool="Bash",
+                   inp='{"command":"' + sql.format("SELECT t.count, discount_total FROM base_feed.items t LIMIT 5") + '"}'),
+            _event("timeline-agg", 1, tool="Bash",
+                   inp='{"command":"' + sql.format("SELECT source, count(*) FROM timeline.events GROUP BY 1") + '"}'),
+            # Only the first statement counts: a lookup whose call goes on to
+            # count something else, or runs a script that sums, is a lookup.
+            _event("lookup-then-count", 1, tool="Bash",
+                   inp='{"command":"pdw sql -q \\"how many?\\" \\"SELECT subject FROM base_gmail.messages LIMIT 5\\"'
+                       '; pdw sql \\"SELECT count(*) FROM base_gmail.messages\\"; python3 -c \\"print(sum([1]))\\""}'),
+            _event("mcp-lookup", 1, tool=mcp,
+                   inp='{"question":"count(*) of what?","sql":"SELECT subject FROM base_gmail.messages LIMIT 5"}'),
+            _event("search", 1, tool="Bash", inp=_SEARCH_FIRST),
+            # The aggregate came after a search: the session is search-first.
+            _event("search", 3, tool="Bash",
+                   inp='{"command":"' + sql.format("SELECT count(*) FROM base_gmail.messages") + '"}'),
+        ]
+    )
+
+    snapshot = {
+        row.source: row for row in AgentUsageCollector(warehouse, window_days=14).run()
+    }["all"]
+    assert snapshot.pdw_sessions == 8
+    assert (snapshot.first_search, snapshot.first_schema, snapshot.first_sql) == (2, 1, 5)
+    assert snapshot.aggregate_first == 3
+
+    row = {r["source"]: r for r in warehouse._query_dicts("SELECT * FROM @marts_agent_usage")}["all"]
+    assert int(row["aggregate_first"]) == 3
+    # 2 timeline starts over the 5 sessions whose first need was not an aggregate.
+    assert float(row["search_first_rate"]) == 0.4
+    # The graded right start is unchanged: (2 + 1) over all 8.
+    assert float(row["right_start_rate"]) == round(3 / 8, 3)
 
 
 def _session(name: str, opening: str, first_call: str, *, when: datetime, cwd: str = "/home/z/desk") -> list[dict]:
@@ -425,7 +484,7 @@ def test_agent_usage_view_judges_against_the_targets(warehouse: PostgresWarehous
 
     def snap(source: str, **over) -> AgentUsageSnapshot:
         base = dict(source=source, window_days=14, sessions=100, pdw_sessions=40, scheduled_sessions=0,
-                    first_search=30,
+                    aggregate_first=0, first_search=30,
                     first_schema=8, first_sql=2, first_invented=0, search_calls=50, search_with_priority=25,
                     search_attention_only=20, search_including_lower_tiers=5,
                     search_noop_priority=3, search_invalid_or_failed_priority=2,
@@ -438,7 +497,8 @@ def test_agent_usage_view_judges_against_the_targets(warehouse: PostgresWarehous
 
     warehouse.write_agent_usage(
         [snap("all"), snap("codex", first_search=5), snap("pi", sessions=3, pdw_sessions=3, first_search=3),
-         snap("argon", first_search=16, first_schema=10)],
+         snap("argon", first_search=16, first_schema=10),
+         snap("argon_agg", first_search=16, first_schema=10, first_sql=14, aggregate_first=14)],
         collected_at=now,
     )
     rows = {row["source"]: row for row in warehouse._query_dicts("SELECT * FROM @marts_agent_usage")}
@@ -449,7 +509,14 @@ def test_agent_usage_view_judges_against_the_targets(warehouse: PostgresWarehous
     assert float(rows["all"]["right_start_rate"]) == 0.95
     assert float(rows["argon"]["search_first_rate"]) == 0.4
     assert float(rows["argon"]["right_start_rate"]) == 0.65
-    assert rows["argon"]["status"] == "ok"
+    # The 0.60 search-first target is judged too: 16 of 40 is not
+    # enough, even with a right start of 0.65 ...
+    assert rows["argon"]["status"] == "attention"
+    # ... until the 14 sessions whose first need was an aggregate leave the
+    # denominator: 16 of 26.
+    assert float(rows["argon_agg"]["search_first_rate"]) == round(16 / 26, 3)
+    assert float(rows["argon_agg"]["right_start_rate"]) == 0.65
+    assert rows["argon_agg"]["status"] == "ok"
     assert float(rows["all"]["attention_scope_rate"]) == 0.4
     assert float(rows["all"]["bulk_hint_retry_rate"]) == 0.625
     assert float(rows["all"]["bulk_hint_improvement_rate"]) == 0.8
@@ -1010,6 +1077,38 @@ def test_an_argon_sql_error_is_read_from_its_content_string(warehouse: PostgresW
     snapshot = {s.source: s for s in AgentUsageCollector(warehouse).collect()}["argon"]
     assert (snapshot.pdw_sessions, snapshot.first_sql, snapshot.sql_calls) == (1, 1, 1)
     assert snapshot.sql_error_sessions == 1
+
+
+def test_pdw_named_outside_the_command_is_not_a_pdw_call(warehouse: PostgresWarehouse) -> None:
+    """Invoking, not mentioning, makes a PDW call -- judged on the command.
+
+    The candidate filter matched the whole tool input. An Argon batch whose
+    commands were `intelligence workflow status ...` beside a sub-agent brief
+    that names `pdw sql` on a line of its own, or a Claude Code Bash call
+    whose description starts with "pdw", read as an other_read opener: most
+    other_read first moves on 2026-12-02 were that shape.
+    """
+    import json
+
+    warehouse.ensure_agent_sessions_tables()
+    warehouse.ensure_pipeline_health_tables()
+    brief = "You are a checker.\npdw sql is the SQL entry point; search first."
+    warehouse.insert_agent_session_events([
+        _event("argon-brief", 1, source="argon", subtype="tool_use", tool="run_command",
+               inp=json.dumps({"tool_calls": [
+                   {"args": {"CommandLine": "intelligence workflow status --run r1 --now \"gate\""}},
+                   {"args": {"Content": brief}, "name": "spawn_agent"},
+               ]})),
+        _event("argon-brief", 2, source="argon", subtype="tool_use", tool="run_command",
+               inp=json.dumps({"tool_calls": [{"args": {"Content": brief}, "name": "spawn_agent"}]})),
+        _event("argon-brief", 3, source="argon", subtype="tool_use", tool="run_command",
+               inp=json.dumps({"tool_calls": [{"args": {"CommandLine": "pdw search --priority self lease"}}]})),
+        _event("bash-desc", 1, tool="Bash",
+               inp=json.dumps({"command": "git status", "description": "pdw search is next"})),
+    ])
+    snapshots = {s.source: s for s in AgentUsageCollector(warehouse).collect()}
+    assert (snapshots["argon"].pdw_sessions, snapshots["argon"].first_search) == (1, 1)
+    assert snapshots["claude_code"].pdw_sessions == 0
 
 
 def test_timeouts_are_counted_apart_from_sql_error_sessions(warehouse: PostgresWarehouse) -> None:

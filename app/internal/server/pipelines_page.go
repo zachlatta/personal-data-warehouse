@@ -686,7 +686,7 @@ const pipelinesPageHTML = `<!doctype html>
       rows(a.pdw_sessions) + " of " + rows(a.sessions) + " sessions used PDW in " + a.window_days + " days",
       [
         ["right start", pct(a.right_start_rate),
-          "share of PDW sessions whose FIRST call was a search, timeline SQL or a schema/columns read (target 60%), leaving out " + rows(a.scheduled_sessions) + " schedule runs; search-first " + pct(a.search_first_rate) + ", schema-first " + rows(a.first_schema) + ", sql-first " + rows(a.first_sql), false],
+          "share of PDW sessions whose FIRST call was a search, timeline SQL or a schema/columns read (target 60%), leaving out " + rows(a.scheduled_sessions) + " schedule runs; search-first " + pct(a.search_first_rate) + " (target 60%, aggregate-first sessions left out), schema-first " + rows(a.first_schema) + ", sql-first " + rows(a.first_sql), false],
         ["effective priority scope", pct(a.priority_filter_rate),
           rows(a.search_with_priority) + " successful, non-no-op filters (target 40%); attention-only " + rows(a.search_attention_only) + ", including noise/background " + rows(a.search_including_lower_tiers), true],
         ["scope mistakes", rows(a.search_noop_priority + a.search_invalid_or_failed_priority),

@@ -12,8 +12,8 @@ including this page. This is the brief; {{if .CLI}}`pdw readme full`{{else}}`rea
 {{if .CLI}}   `pdw search --priority {{.Attention}} '<terms>'` (`-n 10`; `--source`, `--since`, `--mode exact`, `--full`){{else}}   `search` `{"query": "<terms>", "priorities": {{jsonList (split .Attention)}}}` (also `sources`, `since`, `mode: exact`){{end}}
 2. **Read the conversation** around a hit (email/Slack thread, chat, or neighbouring agent turns):
 {{if .CLI}}   `pdw context '<ref>'` (`--full` for whole texts); a hit's `sql:` line reads its source row verbatim{{else}}   `context` `{"ref": "<ref>"}` (`before`/`after` 5, `full: true` for whole texts); `drill_sql` reads its source row verbatim{{end}}
-3. **SQL** only for aggregates, joins, predicates and drill-down, walking
-   `timeline.events` (bounded, priority-filtered) → `marts_*`/`derived_*` → `base_*`.
+3. **SQL** first only for aggregates (count, sum, `GROUP BY`); joins and drill-down follow a search,
+   walking `timeline.events` (bounded, priority-filtered) → `marts_*`/`derived_*` → `base_*`.
 4. **Columns before SQL, every time, and wait for them:** {{if .CLI}}`pdw columns <schema.relation>`; `pdw schema` only for unknown relations.{{else}}`describe_table` `{"relation": "<schema.relation>"}`; `schema_overview` only for unknown relations.{{end}}
    Read the output before writing SQL (parallel or fallback calls are still guesses).
 
@@ -69,9 +69,9 @@ Not commands: `pdw query` (`pdw sql`), `pdw tables`/`pdw schemas` (`pdw schema`)
 
 ## SQL traps
 
-- PDW is PostgreSQL 18, not ClickHouse. `timeline.events` has `occurred_at`, `actor`, `snippet`,
-  `search_text` and `adapter` + `event_id`; `ref`, `who` and `text` exist only on
-  `timeline.search_text()` rows. There is no `event_ts` (renamed `occurred_at` on 2026-10-25).
+- PDW is PostgreSQL 18. `timeline.events` has `occurred_at`, `actor`, `snippet`,
+  `search_text` (no `body`) and `adapter` + `event_id`; `ref`, `who` and `text` exist only on
+  `timeline.search_text()` rows.
 - Booleans are `bigint` 0/1 (`is_deleted = 0`, never `= true` or `NOT is_deleted`). Absence is the epoch
   `1970-01-01`, not NULL, on `base_*`; `marts_*` translate it. Name the time column per source
   (`base_gmail.messages.internal_date`, `base_slack.messages.message_datetime`, `timeline.events.occurred_at`).
@@ -81,7 +81,7 @@ Not commands: `pdw query` (`pdw sql`), `pdw tables`/`pdw schemas` (`pdw schema`)
 - Keys are `<thing>_id`, almost never a bare `id`: `base_gmail.messages.message_id`, `base_feed.items.item_id`.
   Slack: `conversation_id` (not `channel_id`), `user_id`/`username` (not `user_name`), channel names in
   `base_slack.conversations`. `search_text()` rows name the sender `who` (not `actor`); agent `events`
-  have `role`, `occurred_at` (no `actor`, `created_at`). Regex repeat counts max out at 255: use `.{0,255}`, or `substr(col, greatest(1, strpos(col, x) - 300), 600)`.
+  have `role`, `occurred_at`, `text` (no `actor`, `created_at`, `body*`, `content`). Regex repeat counts max out at 255: use `.{0,255}`, or `substr(col, greatest(1, strpos(col, x) - 300), 600)`.
 - `ops.*` is unreadable by the query role; `marts_ops.*` is the health surface (topic `ops`).
   A mutation's status: `ops.upstream_mutation_requests.id` (not `request_id`), with `context_json`
   and `result_json`; its operations carry `request_id` and the type in `operation`.

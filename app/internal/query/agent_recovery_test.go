@@ -102,6 +102,10 @@ func TestRecurringWrongColumnNamesAreRemapped(t *testing.T) {
 		{"provider", "SELECT provider FROM marts_ai_conversations.sessions LIMIT 1", []string{"source"}},
 		{"turn_index", "SELECT turn_index FROM marts_ai_conversations.events LIMIT 1", []string{"seq"}},
 		{"body", "SELECT body FROM timeline.events LIMIT 1", []string{"snippet", "search_text"}},
+		// The week to 2026-12-02: Gmail's body column names guessed on agent
+		// turns, copied from the drill SQL a search hit prints.
+		{"body_markdown_full", "SELECT body_markdown_full FROM marts_ai_conversations.events LIMIT 1", []string{"marts_ai_conversations.events.text", "pdw context"}},
+		{"body_markdown", "SELECT body_markdown FROM marts_ai_conversations.events LIMIT 1", []string{"marts_ai_conversations.events.text", "body_markdown_clean"}},
 	} {
 		hint := schemaErrorHint(`ERROR: column "`+c.column+`" does not exist (SQLSTATE 42703)`, c.sql)
 		for _, want := range c.want {

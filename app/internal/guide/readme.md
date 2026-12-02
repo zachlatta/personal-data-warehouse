@@ -21,7 +21,7 @@ discovery calls below are what is current.
 {{if .CLI}}   `pdw context '<ref>'` (`--full`: whole texts){{else}}   `context` with `{"ref": "<ref>"}` (`before`/`after` default 5, max 50; `full: true` for whole texts){{end}}
    That is the one way to read it. In SQL, `timeline.context(ref, before, after)` is the
    same function; name its columns (`SELECT *` returns the full `search_text`).
-3. **Structured questions** (aggregates, joins, predicates, drill-down) are SQL, walked
+3. **Aggregates** (count, sum, `GROUP BY`) go to SQL first; joins and drill-down follow a search, walked
    timeline first: bounded `timeline.events` filtered by priority → `marts_*` (stable
    per-domain read views) or `derived_*` (the modelled facts behind them) → `base_*`
    (raw provider rows, reached from a hit's `source_table`/`source_pk`).

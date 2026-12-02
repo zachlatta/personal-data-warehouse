@@ -58,7 +58,16 @@ their transcripts (`marts_ai_conversations.events`) and writes two things:
   read as wrong starts. Both shares leave out the runs a schedule started, which open at the
   mart they watch by design (155 of 346 first reads in the three days to 2026-11-29 were one
   recurring desk watch's `max(internal_date)` probe). `scheduled_sessions` counts them; they
-  stay in `pdw_sessions` and in the SQL-error share. A run is a schedule's when its opening
+  stay in `pdw_sessions` and in the SQL-error share. Search-first also leaves out
+  `aggregate_first`: graded sessions whose first question, after any schema/columns read, is
+  SQL off the timeline with an aggregate in it (`count(`, `sum(`, `max(`, ..., or `GROUP BY`),
+  because start-here sends an aggregate to SQL first (2026-12-02; the 0.60 target
+  stays, and `status` judges it beside the right start). Only the first statement of that
+  call is read: the first `pdw sql` argument after its flags, or the MCP `query`'s `sql`,
+  never its `question` or the rest of a shell line. A timeline aggregate is already a
+  timeline start. A shell call is a PDW call only when its extracted command invokes `pdw`:
+  an Argon batch whose sub-agent brief names `pdw sql`, or a Bash description that starts
+  with "pdw", ran nothing, and until 2026-12-02 such batches read as `other_read` openers. A run is a schedule's when its opening
   prompt (the first user row that is not a harness preamble) is the "Recurring desk task"
   template, a Paseo schedule's declaration or titled header, a scheduled follow-up agent or
   a titled watch with its work item and `state.json`; or when the same prompt recurs at the

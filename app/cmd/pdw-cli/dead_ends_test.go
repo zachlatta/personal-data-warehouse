@@ -44,6 +44,10 @@ func TestToolNamesTypedAsCommandsAreRedirected(t *testing.T) {
 		"connections": "pdw list",
 		// `pdw mutation`: 2 sessions wanting the reviewed-write help.
 		"mutation": "propose_mutation_help",
+		// `pdw info <conn>__<tool>` and `pdw tool <conn>__<tool>`: agents
+		// wanting a connected tool's arguments in the week to 2026-12-02.
+		"info": "pdw describe",
+		"tool": "pdw describe",
 	} {
 		_, errOut, code := runCLI(t, "http://127.0.0.1:1", "", cmd)
 		if code != 2 || !strings.Contains(errOut, want) {
