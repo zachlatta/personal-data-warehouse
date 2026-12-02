@@ -135,18 +135,30 @@ carry dozens of threads, and one busy channel would eat the whole run. They are
 drained by `slack_workspace_thread_backfill_sync`, which selects parents whose
 replies we do not hold from any conversation, newest first.
 
-`SLACK_ASSET_SWEEP_HOT_LIMIT` (30) and `SLACK_ASSET_SWEEP_COLD_LIMIT` (10) are a
+`SLACK_ASSET_SWEEP_HOT_LIMIT` (15) and `SLACK_ASSET_SWEEP_COLD_LIMIT` (25) are a
 **rate budget, not a preference**: they are the sustained call rate this stage
 adds (~8/min) against the `conversations.history` ceiling it shares with
 freshness and coverage. They were 20 and 40 while the hot bucket was ~1.5k
 channels; on 2026-11-11 it was 9,395 (active within the week) to 5,549 cold,
-so 30 and 10 put the two rotations at about 26 and 46 hours, inside the
-four-day SLA the health view judges, and give twenty calls a run back to the
-freshness pass, which was stopping at the rate limit on every run (see
-[Polling](#polling-how-the-sync-finds-new-messages)). Raise them for a
-catch-up and put them back; every stage aborts gracefully on the shared
-rate-limit budget, so over-asking does not fail runs, it starves the freshness
-pass, where a DM is waiting.
+so they became 30 and 10, giving twenty calls a run back to the freshness
+pass, which was stopping at the rate limit on every run (see
+[Polling](#polling-how-the-sync-finds-new-messages)). On 2026-12-02 the hot
+bucket was 1,341 and the cold one 14,235, so 30/10 walked the cold bucket in
+~5.5 days, past the four-day SLA the health view judges; 15/25 puts the
+rotations at ~7.5 and ~48 hours for the same forty calls. Re-measure the two
+buckets before moving the split. Raise them for a catch-up and put them back;
+every stage aborts gracefully on the shared rate-limit budget, so over-asking
+does not fail runs, it starves the freshness pass, where a DM is waiting.
+
+**A failed poll is retried within the hour, and a poll that answers clears
+it.** A failure stamps the same `updated_at` the rotation orders by, so a
+channel that hit a transient error went to the back of the cold rotation; and
+a later quiet poll only stamped the clock, keeping `status = 'error'`. After
+the 2026-11-23 `token_revoked` outage that left 19 public channels unasked for
+nine days and the `slack` row at `attention` (`state_error_rows = 19`). Now an
+`error` row older than `SLACK_SWEEP_ERROR_RETRY_AFTER_SECONDS` (an hour) leads
+its sweep bucket, and `touch_slack_conversation_sync_state` turns `error` back
+into `ok` the way it already did `gone`.
 
 - **Membership is deliberately not a filter, and `is_member` is not trustworthy
   anyway.** `base_slack.conversations.is_member` said 202 while Slack's own client

@@ -49,6 +49,31 @@ if [ "${HATCH_HOOK_DRY_RUN:-0}" = "1" ]; then
     silent "dry run: $pdw cannot run pdw ingest muse"
 fi
 
+# Keep pdw current. The background self-update is off (above), and nothing
+# else updates this VM: the session manifest and source observation shipped on
+# 2026-11-11 and had still not reached it three weeks later. So the hook runs
+# the explicit update itself, once a day, before the ingest that will use it.
+# The stamp is written first, so an update that fails or hangs behind the
+# egress proxy waits a day rather than adding its timeout to every run.
+update_stamp="$state_dir/pdw-update.stamp"
+update_every="${PDW_HOOK_UPDATE_INTERVAL_SECONDS:-86400}"
+now=$(date +%s)
+last_update=$(cat "$update_stamp" 2>/dev/null || true)
+case "$last_update" in '' | *[!0-9]*) last_update=0 ;; esac
+if [ $((now - last_update)) -ge "$update_every" ]; then
+    printf '%s\n' "$now" >"$update_stamp"
+    if command -v timeout >/dev/null 2>&1; then
+        update_output=$(timeout 90 "$pdw" update 2>&1)
+    else
+        update_output=$("$pdw" update 2>&1)
+    fi
+    update_rc=$?
+    {
+        printf '=== %s pdw update rc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$update_rc"
+        printf '%s\n' "$update_output" | tail -n 5
+    } >>"$run_log"
+fi
+
 started=$(date +%s)
 ran_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 output=$("$pdw" ingest muse --home "$MUSE_HOME_DIR" 2>&1)

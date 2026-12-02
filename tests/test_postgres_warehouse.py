@@ -6060,6 +6060,127 @@ def test_postgres_touch_slack_conversation_sync_state_keeps_the_cursor_and_moves
     assert healed == [("1770000000.000011", "partial", "ok", "", polled_at)]
 
 
+def test_postgres_a_poll_that_answered_clears_a_transient_conversation_error(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """A quiet poll after a credential outage clears the outage's error.
+
+    Only a poll that finds new messages writes a cursor (and with it
+    status 'ok'); a quiet one only stamps the clock. Until 2026-12-02 that
+    stamp kept an 'error' verdict, so 19 public channels that failed with
+    token_revoked during the 2026-11-23 outage would have read 'error' forever
+    once polled, holding the slack pipeline at attention with
+    state_error_rows=19. The cursor and sync type are still preserved.
+    """
+    warehouse.ensure_slack_tables()
+    warehouse.insert_slack_sync_state(
+        account="zrl",
+        team_id="T1",
+        object_type="conversation",
+        object_id="C-revoked",
+        cursor_ts="1770000000.000012",
+        last_sync_type="sweep",
+        status="error",
+        error="conversations.history failed: token_revoked",
+        updated_at=datetime(2026, 11, 23, 18, 44, tzinfo=UTC),
+        sync_version=1,
+    )
+
+    polled_at = datetime(2026, 12, 2, 19, tzinfo=UTC)
+    warehouse.touch_slack_conversation_sync_state(
+        account="zrl",
+        team_id="T1",
+        conversation_id="C-revoked",
+        updated_at=polled_at,
+        sync_version=2,
+    )
+
+    rows = warehouse._query(
+        """
+        SELECT cursor_ts, last_sync_type, status, error, updated_at
+        FROM @slack_sync_state
+        WHERE account = %s AND team_id = %s AND object_type = 'conversation' AND object_id = %s
+        """,
+        ("zrl", "T1", "C-revoked"),
+    )
+    assert rows == [("1770000000.000012", "sweep", "ok", "", polled_at)]
+
+
+def test_postgres_public_sweep_retries_a_failed_channel_before_its_rotation_comes_round(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """A transient failure is retried within the hour, not a rotation later.
+
+    The sweep orders by the last poll, and a failure stamps that clock, so a
+    channel that failed went to the back of a ~5-day cold rotation: on
+    2026-12-02 the 19 channels that failed with token_revoked on 2026-11-23
+    had not been asked again, behind 6,471 channels last polled earlier. A
+    failure older than the retry delay is offered first in its bucket; one
+    that just failed waits, so a channel that keeps failing costs one call an
+    hour, not one every pass.
+    """
+    now = datetime.now(tz=UTC)
+    warehouse.ensure_slack_tables()
+    channel_ids = ("C-never", "C-polled-long-ago", "C-failed-earlier", "C-failed-just-now", "C-hot-failed")
+    warehouse.insert_slack_conversations(
+        [
+            _slack_conversation_row(
+                conversation_id=conversation_id,
+                conversation_type="public_channel",
+                is_member=0,
+                raw_json=f'{{"id":"{conversation_id}"}}',
+            )
+            for conversation_id in channel_ids
+        ]
+    )
+    warehouse.insert_slack_messages(
+        [
+            _slack_message_row(
+                conversation_id=conversation_id,
+                message_ts=f"1770000000.00000{index}",
+                message_datetime=now - (timedelta(days=1) if conversation_id == "C-hot-failed" else timedelta(days=90)),
+            )
+            for index, conversation_id in enumerate(channel_ids)
+        ]
+    )
+    states = {
+        "C-polled-long-ago": ("ok", "", now - timedelta(days=30)),
+        "C-failed-earlier": ("error", "conversations.history failed: token_revoked", now - timedelta(days=9)),
+        "C-failed-just-now": ("error", "conversations.history failed: token_revoked", now - timedelta(minutes=5)),
+        "C-hot-failed": ("error", "conversations.history failed: token_revoked", now - timedelta(hours=2)),
+    }
+    for conversation_id, (status, error, updated_at) in states.items():
+        warehouse.insert_slack_sync_state(
+            account="zrl",
+            team_id="T1",
+            object_type="conversation",
+            object_id=conversation_id,
+            cursor_ts="1770000000.000001",
+            last_sync_type="sweep",
+            status=status,
+            error=error,
+            updated_at=updated_at,
+            sync_version=1,
+        )
+
+    swept = warehouse.load_slack_public_sweep_candidate_payloads(
+        account="zrl", team_id="T1", hot_within_days=7, hot_limit=10, cold_limit=10
+    )
+    assert [payload["id"] for payload in swept] == [
+        "C-hot-failed",
+        "C-failed-earlier",
+        "C-never",
+        "C-polled-long-ago",
+        "C-failed-just-now",
+    ]
+
+    # With a budget of one cold poll, the overdue retry is the one taken.
+    one = warehouse.load_slack_public_sweep_candidate_payloads(
+        account="zrl", team_id="T1", hot_within_days=7, hot_limit=0, cold_limit=1
+    )
+    assert [payload["id"] for payload in one] == ["C-failed-earlier"]
+
+
 def test_postgres_mark_slack_conversation_inactive_excludes_it_from_active_loads(
     warehouse: PostgresWarehouse,
 ) -> None:

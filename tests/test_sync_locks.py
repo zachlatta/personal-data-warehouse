@@ -408,14 +408,18 @@ def test_slack_public_sweep_polls_public_channels_regardless_of_membership(monke
     assert len(summaries) == 1
     call = calls[0]
     assert call["sync_public_sweep_only"] is True
-    # Forty polls a run, split by where the channels are: measured 2026-11-11
-    # there were 9,395 non-member channels active within the week and 5,549
-    # quieter ones, so thirty and ten put each bucket's rotation at about 26
-    # and 46 hours, inside the four-day cycle. It was sixty (twenty hot, forty
-    # cold) when the hot bucket was ~1.5k; the twenty calls it gives back go
-    # to the freshness pass, which shares the conversations.history budget.
-    assert call["sweep_hot_limit"] == 30
-    assert call["sweep_cold_limit"] == 10
+    # Forty polls a run (the twenty given back from sixty on 2026-11-11 go to
+    # the freshness pass, which shares the conversations.history budget), split
+    # by where the channels are: measured 2026-12-02, 1,341 live public
+    # channels spoke within the week and 14,235 did not, so 30/10 (set for
+    # 9,395/5,549 on 2026-11-11) walked the cold bucket in ~5.5 days, past the
+    # four-day cycle. Fifteen and twenty-five put the rotations at ~7.5h and
+    # ~48h; every 5-minute run is 288 a day.
+    assert call["sweep_hot_limit"] + call["sweep_cold_limit"] == 40
+    four_days_of_runs = 4 * 288
+    assert call["sweep_cold_limit"] * four_days_of_runs >= 14_235 * 1.5
+    assert call["sweep_hot_limit"] * four_days_of_runs >= 1_341 * 4
+    assert (call["sweep_hot_limit"], call["sweep_cold_limit"]) == (15, 25)
     assert call["sweep_hot_within_days"] == 7
     assert call["skip_known_errors"] is True
     # Replies are left to the thread-backfill drain, as coverage does: fetching

@@ -861,6 +861,11 @@ GMAIL_UNARCHIVE_OPERATION = "gmail.unarchive_threads"
 GMAIL_MODIFY_THREAD_LABELS_OPERATION = "gmail.modify_thread_labels"
 GMAIL_SEND_EMAIL_OPERATION = "gmail.send_email"
 SLACK_PROVIDER = "slack"
+# How long the public sweep waits before asking a channel that failed again
+# (load_slack_public_sweep_candidate_payloads): soon enough that a credential
+# outage heals within the hour, rare enough that a channel that keeps failing
+# costs one conversations.history call an hour.
+SLACK_SWEEP_ERROR_RETRY_AFTER_SECONDS = 3600
 SLACK_MARK_CONVERSATION_READ_OPERATION = "slack.mark_conversation_read"
 SLACK_SEND_MESSAGE_OPERATION = "slack.send_message"
 CALENDAR_PROVIDER = "google_calendar"
@@ -16811,6 +16816,7 @@ class PostgresWarehouse:
         hot_within_days: int = 7,
         hot_limit: int = 0,
         cold_limit: int = 0,
+        error_retry_after_seconds: int = SLACK_SWEEP_ERROR_RETRY_AFTER_SECONDS,
     ) -> list[dict[str, Any]]:
         """Live public channels due a history poll, hottest bucket first.
 
@@ -16831,6 +16837,13 @@ class PostgresWarehouse:
         picked up first), which is why the sweep must stamp that column even when
         a poll returns nothing — otherwise the same channels are re-picked
         forever and the tail never advances.
+
+        A failed poll stamps that clock too, which would send a channel that
+        hit a transient failure (an expired token) to the back of the cold
+        rotation, days away: on 2026-12-02 the 19 channels that failed with
+        ``token_revoked`` on 2026-11-23 had not been asked again. So within
+        each bucket an ``error`` verdict older than ``error_retry_after_seconds``
+        comes first; a channel that keeps failing costs one call per delay.
         """
         payloads: list[dict[str, Any]] = []
         seen: set[str] = set()
@@ -16865,10 +16878,13 @@ class PostgresWarehouse:
                   -- a live row with a gone verdict is one discovery re-listed,
                   -- and the verdict is stale (load_slack_conversation_payloads).
                   AND {activity_predicate}
-                ORDER BY s.updated_at ASC NULLS FIRST, c.conversation_id
+                ORDER BY
+                  (COALESCE(s.status, '') = 'error'
+                   AND s.updated_at < now() - make_interval(secs => %s)) DESC,
+                  s.updated_at ASC NULLS FIRST, c.conversation_id
                 LIMIT %s
                 """,
-                (account, team_id, int(hot_within_days), int(limit)),
+                (account, team_id, int(hot_within_days), int(error_retry_after_seconds), int(limit)),
             )
             for payload in _json_payloads(rows):
                 conversation_id = str(payload.get("id") or "")
@@ -16894,8 +16910,9 @@ class PostgresWarehouse:
         Without this a quiet channel is re-polled every run and the rest of the
         workspace is never reached. The existing cursor, sync type and status are
         preserved on conflict: this says when we last looked, not what we know.
-        The one exception is a 'gone' verdict, which a poll that answered has
-        just disproved, so it becomes 'ok' and its error is cleared.
+        The exception is a failure verdict ('gone', or a transient 'error' such
+        as an expired token), which a poll that answered has just disproved, so
+        it becomes 'ok' and its error is cleared.
         """
         self._command(
             """
@@ -16907,8 +16924,8 @@ class PostgresWarehouse:
             ON CONFLICT (account, team_id, object_type, object_id) DO UPDATE
                SET updated_at = EXCLUDED.updated_at,
                    sync_version = EXCLUDED.sync_version,
-                   status = CASE WHEN s.status = 'gone' THEN 'ok' ELSE s.status END,
-                   error = CASE WHEN s.status = 'gone' THEN '' ELSE s.error END
+                   status = CASE WHEN s.status IN ('gone', 'error') THEN 'ok' ELSE s.status END,
+                   error = CASE WHEN s.status IN ('gone', 'error') THEN '' ELSE s.error END
             """,
             (account, team_id, conversation_id, _ensure_utc(updated_at), int(sync_version)),
         )

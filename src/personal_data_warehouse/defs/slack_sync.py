@@ -302,6 +302,11 @@ def _record_coverage_stage_run(*, warehouse, stage, summaries, now: datetime) ->
         )
 
 
+# Per-run public sweep budget (see run_slack_public_sweep_sync).
+SLACK_SWEEP_HOT_LIMIT = 15
+SLACK_SWEEP_COLD_LIMIT = 25
+
+
 def run_slack_public_sweep_sync(*, settings, warehouse, logger) -> list[SlackSyncSummary]:
     """Poll live public channels for new history, member or not.
 
@@ -318,10 +323,12 @@ def run_slack_public_sweep_sync(*, settings, warehouse, logger) -> list[SlackSyn
     (~8/min at the defaults) against the ceiling it shares with freshness and
     coverage -- and freshness, where a DM is waiting, is the stage that runs
     out (every pass stopped at the rate limit on 2026-11-11). The split follows
-    the buckets' sizes: 9,395 non-member channels active within the week and
-    5,549 quieter ones that day, so 30 hot and 10 cold put each rotation at
-    about 26 and 46 hours, inside the four-day cycle
-    marts_ops.slack_conversation_health judges. Raise them for a catch-up, not
+    the buckets' sizes: on 2026-12-02 1,341 live public channels had spoken
+    within the week and 14,235 had not, so the 30/10 split set for the
+    9,395/5,549 measured on 2026-11-11 took ~5.5 days to walk the cold bucket,
+    past the four-day cycle marts_ops.slack_conversation_health judges. 15 hot
+    and 25 cold put the rotations at about 7.5 and 48 hours for the same 40
+    calls a run. Re-measure the buckets before moving them. Raise them for a catch-up, not
     forever; every stage aborts gracefully on the shared rate-limit budget, so
     over-asking here does not fail runs, it starves the freshness pass.
     """
@@ -333,8 +340,8 @@ def run_slack_public_sweep_sync(*, settings, warehouse, logger) -> list[SlackSyn
         sync_members=False,
         sync_public_sweep_only=True,
         sweep_hot_within_days=_int_env("SLACK_ASSET_SWEEP_HOT_DAYS", 7),
-        sweep_hot_limit=_int_env("SLACK_ASSET_SWEEP_HOT_LIMIT", 30),
-        sweep_cold_limit=_int_env("SLACK_ASSET_SWEEP_COLD_LIMIT", 10),
+        sweep_hot_limit=_int_env("SLACK_ASSET_SWEEP_HOT_LIMIT", SLACK_SWEEP_HOT_LIMIT),
+        sweep_cold_limit=_int_env("SLACK_ASSET_SWEEP_COLD_LIMIT", SLACK_SWEEP_COLD_LIMIT),
         skip_known_errors=True,
         # Decoupled from replies, like coverage and for the same reason: a page
         # of 200 parents can carry dozens of threads, and fetching each one

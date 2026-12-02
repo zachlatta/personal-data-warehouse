@@ -502,8 +502,14 @@ at most once an hour (`DefaultManifestInterval`); `modified_at` on its row is th
 time. Reconcile a session whose file's `modified_at` is at least 15 minutes older than its
 shard's: it must be in `marts_ai_conversations.sessions` (`source = 'muse'`) with the same
 `event_count`, unless the session has grown since (`ended_at` after the shard's
-`modified_at`). The VM's `pdw` does not self-update (the hook sets `PDW_NO_AUTO_UPDATE=1`):
-ask Muse to run `PDW_NO_AUTO_UPDATE=1 ~/.local/bin/pdw update` after a release.
+`modified_at`). The VM's background self-update is off (the hook sets
+`PDW_NO_AUTO_UPDATE=1`; it hangs behind the egress proxy), so the hook runs the explicit
+`pdw update` itself, at most once a day (`~/.local/state/pdw/pdw-update.stamp`, 90 s
+timeout, result in the run log), before that run's ingest. Until 2026-12-02 nothing did:
+the manifest and the source observation shipped 2026-11-11 and three weeks later the VM had
+published neither, so the `muse` detector read `unknown`. The hook itself is a copy on the
+VM (`~/hooks/scripts/pdw-ingest.sh`) that `pdw update` does not touch; a hook change still
+needs Muse to copy it again (`ops/muse/README.md`).
 
 What PDW does **not** get: Muse's Postgres (feed, goals, ideas, device and health tables)
 is reachable only through the agent's own read-only `muse.db` tool, not from a shell, and
