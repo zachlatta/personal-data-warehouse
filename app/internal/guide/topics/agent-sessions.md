@@ -32,7 +32,11 @@ Opening declarations of a subagent, runner, reviewer or parent-owned assignment
 are automation evidence. This includes bounded read-only/smoke probes, Muse's
 assignment envelope and interrupted openers in email/voice dispatch worktrees.
 Asking to start a subagent or consult a reviewer stays `self`; page-generated
-“Check N contracts” requests also stay `self`. Formal messages from another agent
+“Check N contracts” requests also stay `self`. Only sessions Zach starts himself
+are `self`: a fan-out brief whose sentence opens "Subagent for …", and an `sdk-cli`
+job an agent scheduled that writes about him in the third person ("Zach's phone",
+"he is scheduled to …"), are `background`. An email he writes to his agents from a
+mailbox PDW does not sync is `self` on the turn that delivered it (`metadata.zach_email`). Formal messages from another agent
 are `background` within a human session. PDW does not yet ingest Paseo's parent-agent
 registry; these text signals are heuristics. Independent self-focused samples
 measure precision as well as gold-self recall, both with a 90% floor.

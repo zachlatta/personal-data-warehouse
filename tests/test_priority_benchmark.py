@@ -158,6 +158,20 @@ def test_proposed_sql_covers_the_attention_adapters():
     assert ATTENTION_ADAPTERS <= script.supported_adapters()
 
 
+def test_proposed_sql_reads_no_sync_state_the_query_role_cannot(warehouse):
+    """The proposed SQL runs as the read-only query role (`pdw sql --file`).
+    calendar_event asks whether Zach organized an event through the synced
+    accounts list, an ops table that role cannot read, so it is rebuilt from
+    public rows for every adapter that names it, not only gmail_email."""
+    labels = [
+        dict(adapter="calendar_event", event_id="a|primary|e1", expected="self", stratum="all"),
+        dict(adapter="gmail_email", event_id="a|m1", expected="self", stratum="all"),
+    ]
+    sql = proposed_sql(payload(labels), namespace=warehouse.schema_namespace)
+    assert "gmail_sync_state" not in sql
+    assert sql.count("benchmark_accounts AS MATERIALIZED") == 1
+
+
 def test_proposed_adapter_sql_reproduces_every_stored_classification(warehouse):
     _ensure_all_source_tables(warehouse)
     _seed_sources(warehouse)

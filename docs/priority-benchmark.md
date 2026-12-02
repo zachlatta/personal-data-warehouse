@@ -63,6 +63,18 @@ The resulting-self holdout uses salt `post-delivery-self-2026-11-12-r9`, drawing
 40 sessions and 60 user turns while excluding all earlier labels. Preserve its
 independent judgments in `blind_self_precision_holdout` and enforce its own floor.
 
+Every adapter that can emit `direct` is labeled. The 2026-12-02 cohort covers the
+eleven that had no labels: 20 events per adapter by `md5(event_id)` (stratum
+`blind_2026_12_02`) and five per stored tier by
+`md5(event_id || 'tier-stratified-2026-12-02')`, excluding the blind draw
+(`tier_stratified_2026_12_02`). Windows are fixed per adapter by where its events
+are: 2026-11-04 18:00 to 2026-11-11 18:00 UTC for android_message,
+android_notification, calendar_event, hacker_news_item, slack_file and
+whatsapp_message; 2026-11-18 18:00 to 2026-11-25 18:00 for apple_message and
+x_notification; 2026-11-25 18:00 to 2026-12-02 00:00 for x_post; and 2026-10-01 to
+2026-12-02 for github_issue and github_comment. The draw projects content, chat
+size, channel membership and Zach's own messages in the chat, never the tier.
+
 Paseo's retained local agent records contain parent-agent labels, but PDW has no
 corresponding registry or launch-source columns. Provider JSON in the evaluated
 window lacks those Paseo keys. Ingesting parent-agent and schedule/workflow launch
@@ -91,7 +103,10 @@ Untargeted public community Slack chatter is noise, regardless of membership;
 private channels/group DMs, public name mentions, broadcast replies and addressing
 use the cc/direct rules. Attachment shells are background.
 
-Automated agent prompts are background. The detailed provenance, envelope and
+Automated agent prompts are background, and only sessions Zach starts himself are
+self (Zach, 2026-12-01: a scheduled job he asked for is not his own act). An email
+Zach writes to his agents is his act: the turn that delivered it is self, the
+dispatcher's session stays background. The detailed provenance, envelope and
 repetition rules are in the [agent sessions guide](../app/internal/guide/topics/agent-sessions.md).
 The fan-out probe examines at most 16 matching deliveries and requires four
 distinct non-subagent sessions. Repeated deliveries within one session do not
@@ -115,7 +130,24 @@ named services that text from an ordinary number (a sender saved as `HCB …`: H
 receipt bot, which Zach answers with receipts, so the never-replied broadcast rule
 misses it). "Alex from HCB" is a person. The PDW and Intelligence apps' own phone
 alerts are copies of machinery already on the timeline (Intelligence's are its
-agents' chats and workflow asks) and are background.
+agents' chats and workflow asks) and are background; so are Paseo's agent
+permission alerts and Gemini's answers. A missed call is judged by the number
+after "Missed call from". An unsaved sender that signs with a "Name: " banner in a
+chat Zach never wrote in, or sends a one-time code or an opt-out confirmation, is
+a service. Google Play services and Android's hidden "sensitive" one-time codes
+are noise; a Google Chat app relaying a Drive share (`Google Drive (App)`) is cc.
+An ongoing status alert (navigation, playback) is a system notice, noise, so that
+`background` stays the machinery an agent scope reads. A chat with Zach's own
+address is agents testing delivery: background on both sides.
+
+Machine mail never reaches `direct`: an auto-reply or out-of-office reply
+(subject, `Auto-Submitted: auto-replied`, `X-Autoreply`) is noise, as is bulk mail
+(`Precedence: bulk`, `List-Unsubscribe`, newsletter subjects); list mail
+(`List-Id`), a generated notice (`Auto-Submitted: auto-generated`) and a
+held-message moderation notice are cc. These only demote what would be direct,
+and list or bulk mail in a thread Zach wrote in, and relays (GitHub, Docs), keep
+their tier. A quote of Zach's post without an @-mention is people talking about
+him in public: cc on X, in posts and in notifications alike.
 
 Marketplace human messages are direct; buyer offers and app-install requests are
 cc relays. Generic marketplace promotions and CI notices are noise.
@@ -193,6 +225,16 @@ newest one.
   by up to 10) by a `self` event from that channel's adapters. A draft on screen is
   not a send, and an abandoned draft has no event to find, so this is a lower bound.
   `sent_recall` is the same share over frames that show a finished send.
+  A frame showing a reply sent earlier matches a `self` event of the channel sent
+  in the day before whose title carries the frame's window title (the thread's
+  subject, eight characters or more). Zach mails his agents (`zrl-bot`) from a
+  mailbox PDW does not sync; each such email reaches the timeline as the agent
+  turn that delivered it, which is `self` and flagged `zach_email`. Those turns
+  count for the email channel, and match only frames whose window title or
+  reading names the agents' inbox, since he mails them many times a day.
+  `sent_recall` is read over `recall_window_days`: 7, 14 or 28 days, the
+  narrowest holding five send frames (`recall_sent_frames`), because synced
+  sends on screen run at one or two a week.
 - **screen_coverage**: the share of the channel's `self` events with an active frame
   on any device within 6 minutes. A `self` send while no screen was in use is what an
   automated send filed as Zach's looks like.

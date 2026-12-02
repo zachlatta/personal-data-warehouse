@@ -2988,6 +2988,9 @@ SCREEN_SELF_AUDIT_COLUMNS = (
     "draft_frames_matched",
     "self_events",
     "self_events_with_screen",
+    "recall_window_days",
+    "recall_sent_frames",
+    "recall_sent_frames_matched",
     "collected_at",
 )
 

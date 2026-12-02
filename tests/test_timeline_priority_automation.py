@@ -846,6 +846,9 @@ def test_support_desk_mail_is_direct_only_in_a_thread_zach_is_in(warehouse):
         ("+15555550100", "direct"),  # an ordinary number is a person until shown otherwise
         ("(555) 555-0100", "direct"),
         ("Alex Example", "direct"),
+        # The dialer names a missed call by its number (sampled 2026-12-02).
+        ("Missed call from +1 833-555-0100", "noise"),
+        ("Missed call from (555) 555-0100", "direct"),
     ],
 )
 def test_a_short_code_or_toll_free_text_alert_is_noise(warehouse, title, expected):
@@ -855,7 +858,8 @@ def test_a_short_code_or_toll_free_text_alert_is_noise(warehouse, title, expecte
 
 
 def _alert_priority(warehouse, *, title, package_name="com.google.android.apps.messaging",
-                    app_label="Messages", channel_id="messages", category="msg"):
+                    app_label="Messages", channel_id="messages", category="msg",
+                    text="Your code is 123456"):
     _ensure_all_source_tables(warehouse)
     when = _NOW - timedelta(minutes=5)
     warehouse.insert_android_notification_events([{
@@ -867,7 +871,7 @@ def _alert_priority(warehouse, *, title, package_name="com.google.android.apps.m
         "channel_id": channel_id, "channel_name": channel_id, "category": category,
         "group_key": "", "sort_key": "", "importance": 4, "is_group_summary": 0,
         "is_ongoing": 0, "is_clearable": 1, "is_conversation": 1, "is_group_conversation": 0,
-        "flags": 0, "visibility": 0, "title": title, "text": "Your code is 123456", "sub_text": "",
+        "flags": 0, "visibility": 0, "title": title, "text": text, "sub_text": "",
         "big_text": "", "info_text": "", "summary_text": "", "conversation_title": "",
         "text_lines": [], "messages": [], "people": [], "actions": [], "removal_reason": 0,
         "removal_reason_name": "", "content_sha256": "sha-1", "raw_json": {},
@@ -982,3 +986,348 @@ def test_a_service_that_texts_from_a_long_number_is_noise_in_both_message_adapte
     assert actual["z@x.test|testphone|sms-service"] == "noise"
     assert actual["z@x.test|testphone|sms-reply"] == "self"
     assert actual["z@x.test|testphone|sms-person"] == "direct"
+
+
+def _gmail_headers(**headers: str) -> str:
+    import json
+
+    return json.dumps(
+        {"payload": {"headers": [{"name": k.replace("_", "-"), "value": v} for k, v in headers.items()]}},
+        separators=(",", ":"),
+    )
+
+
+def test_machine_mail_that_would_read_direct_is_demoted(warehouse):
+    """Auto-replies, newsletters and system notices reached `direct` through the
+    addressed-to-me and in-my-thread fallbacks (sampled 2026-12-01): an
+    out-of-office reply lands in the thread Zach started, a newsletter is
+    addressed to him, a calendar-access notice comes from a colleague's address.
+    The rule only takes rows off `direct`; mail that was cc or noise stays put,
+    and a person writing to him, including on a list he answered, stays direct.
+    """
+    _ensure_all_source_tables(warehouse)
+    me = "me@example.test"
+    rows = [
+        # (message_id, thread, minutes after _NOW, from, subject, payload headers)
+        ("my-ask", "t-ooo", -60, me, "Fiscal sponsor confirmation", {}),
+        ("auto-reply", "t-ooo", 0, "staff@fund.example", "Automatic reply: Fiscal sponsor confirmation", {}),
+        ("ooo-header", "t-ooo", 1, "team@fund.example",
+         "Team out until Monday Re: Fiscal sponsor confirmation",
+         {"Auto_Submitted": "auto-replied", "X_Autoreply": "yes"}),
+        ("newsletter-subject", "t-news", 0, "author@blog.example", "Week in Review - a fictional issue", {}),
+        ("bulk-header", "t-bulk", 0, "alumni@program.example", "Alumni update",
+         {"Precedence": "bulk", "List_Unsubscribe": "<mailto:u@program.example>"}),
+        ("unsubscribe-only", "t-unsub", 0, "owner@studio.example", "Small studio available",
+         {"List_Unsubscribe": "<https://prefs.example/u>"}),
+        ("list-id", "t-list", 0, "colleague@org.example", "Team update",
+         {"List_Id": "<staff.org.example>"}),
+        ("system-notice", "t-cal", 0, "colleague@org.example",
+         "Colleague updated your access to the calendar", {"Auto_Submitted": "auto-generated"}),
+        ("held-message", "t-held", 0, "team@org.example", "Review a held message for a fictional group", {}),
+        ("person", "t-person", 0, "Alex Example <alex@example.test>", "lunch next week?", {}),
+        # He answered this list thread: the next message on it is a conversation.
+        ("list-answered", "t-answered", 0, "colleague@org.example", "Re: plan",
+         {"List_Id": "<staff.org.example>"}),
+        ("my-list-reply", "t-answered", -30, me, "Re: plan", {}),
+        # Newsletters from a bulk sender were noise and remain noise.
+        ("promo", "t-promo", 0, "news@shop.example", "Week in Review", {}),
+        # GitHub puts List-Unsubscribe on every relay; a reply on his own
+        # issue is still someone answering him.
+        ("relay", "t-relay", 0, "Someone <notifications@github.com>", "Re: [org/repo] a fictional bug (Issue #1)",
+         {"List_Unsubscribe": "<mailto:unsub@reply.github.com>", "List_ID": "org/repo <repo.org.github.com>"}),
+    ]
+    cc = {"relay": ["author@noreply.github.com"]}
+    for message_id, thread, minutes, sender, subject, headers in rows:
+        labels = ["INBOX", "CATEGORY_PERSONAL"] + (["SENT"] if sender == me else [])
+        warehouse._command(
+            "INSERT INTO @gmail_messages (account,message_id,thread_id,internal_date,from_address,"
+            "subject,to_addresses,cc_addresses,label_ids,payload_json,synced_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (me, message_id, thread, _NOW + timedelta(minutes=minutes), sender, subject,
+             [me] if sender != me else ["staff@fund.example"], cc.get(message_id, []), labels,
+             _gmail_headers(**headers) if headers else "", _NOW),
+        )
+    engine = _engine(warehouse, adapters=[adapter_by_name("gmail_email")])
+    try:
+        engine.run()
+    finally:
+        engine.close()
+    actual = dict(warehouse._query("SELECT split_part(event_id,'|',2), priority::text FROM @timeline_events"))
+    assert actual["auto-reply"] == "noise"
+    assert actual["ooo-header"] == "noise"
+    assert actual["newsletter-subject"] == "noise"
+    assert actual["bulk-header"] == "noise"
+    assert actual["unsubscribe-only"] == "noise"
+    assert actual["list-id"] == "cc"
+    assert actual["system-notice"] == "cc"
+    assert actual["held-message"] == "cc"
+    assert actual["person"] == "direct"
+    assert actual["list-answered"] == "direct"
+    assert actual["promo"] == "noise"
+    assert actual["relay"] == "direct"
+    assert actual["my-ask"] == "self"
+
+
+@pytest.mark.parametrize(
+    ("alert", "expected"),
+    [
+        # Quick Share's "1 transfer complete" is Google Play services talking.
+        (dict(title="1 transfer complete", package_name="com.google.android.gms",
+              app_label="Google Play services", channel_id="nearby_sharing_file"), "noise"),
+        # A Google Chat app in Gmail relays a person's share or access request.
+        (dict(title="Google Drive (App)", package_name="com.google.android.gm", app_label="Gmail",
+              channel_id="^nc_default_"), "cc"),
+        # A person in Google Chat is still a person.
+        (dict(title="Alex Example", package_name="com.google.android.gm", app_label="Gmail",
+              channel_id="^nc_default_"), "direct"),
+        # Gemini's answers are a model's output, like an agent's.
+        (dict(title="Gemini", package_name="com.google.android.googlequicksearchbox",
+              app_label="Google", channel_id="gemini_sync_chat_channel"), "background"),
+        # Android hides one-time codes as "sensitive" content; no sender is shown.
+        (dict(title="", text="Sensitive notification content hidden"), "noise"),
+    ],
+)
+def test_system_app_alerts_are_not_direct(warehouse, alert, expected):
+    assert _alert_priority(warehouse, **alert) == expected
+
+
+def test_a_banner_text_from_an_unsaved_number_he_never_answered_is_noise(warehouse):
+    """Club booking systems text "California Example : Registration confirmed"
+    from an ordinary long number (sampled 2026-12-02). An unsaved sender, a
+    "Name : " banner and no reply from Zach in that chat is a service; a reply
+    makes it a conversation, and a person's ordinary first text stays direct."""
+    _ensure_all_source_tables(warehouse)
+
+    def text(key, sender, body, *, from_me=0, name=""):
+        return {
+            "account": "z@x.test", "device": "testphone", "message_key": key, "bugle_id": 1,
+            "chat_key": sender, "chat_name": name or sender,
+            "participants": [{"address": sender, "name": name}],
+            "participant_count": 1, "is_group": 0, "protocol": 0, "protocol_name": "sms",
+            "bugle_status": 100, "is_from_me": from_me, "message_kind": "text",
+            "sender_address": "+15550000001" if from_me else sender,
+            "sender_name": "" if from_me else name,
+            "self_address": "+15550000001", "sim_name": "Example Carrier",
+            "message_at": _NOW - timedelta(hours=1), "sent_at": _NOW - timedelta(hours=1),
+            "subject": "", "body_text": body, "parts": [], "attachment_count": 0,
+            "is_read": 1, "is_seen": 1, "is_hidden": 0, "telephony_uri": key, "rcs_message_id": "",
+            "raw_json": {}, "exported_at": _NOW, "synced_at": _NOW, "sync_version": 1,
+        }
+
+    warehouse.insert_android_messages([
+        text("club", "+15550000101", "Example Club : Registration confirmed for open play."),
+        text("venue", "+15550000102", "The Venue: You are on the waitlist."),
+        text("answered", "+15550000103", "The Venue: Can you play at 6?"),
+        text("answered-reply", "+15550000103", "Yes", from_me=1),
+        text("saved", "+15550000104", "Note: I moved lunch to noon.", name="Alex Example"),
+        text("stranger", "+15550000105", "Zach! Thank you for the intro yesterday."),
+    ])
+    engine = _engine(warehouse, adapters=[adapter_by_name("android_message")])
+    try:
+        engine.run()
+    finally:
+        engine.close()
+    actual = dict(warehouse._query("SELECT split_part(event_id,'|',3), priority::text FROM @timeline_events"))
+    assert actual["club"] == "noise"
+    assert actual["venue"] == "noise"
+    assert actual["answered"] == "direct"
+    assert actual["saved"] == "direct"
+    assert actual["stranger"] == "direct"
+
+
+@pytest.mark.parametrize(
+    ("entrypoint", "prompt", "expected"),
+    [
+        # A brief one agent wrote for the subagents it fans out.
+        ("sdk-cli", "Read start-here per repo instructions. Subagent for a fictional video pack. "
+         "Research only: do not edit files.", "background"),
+        # One-shot jobs an agent scheduled for Zach's return describe him in
+        # the third person (only sessions he starts count as his).
+        ("sdk-cli", "Check the fictional order Zach's assistant placed "
+         "(he is scheduled to land at noon).", "background"),
+        ("sdk-cli", "Read `work/2026-01-01-fictional/README.md` first. Zach's fictional "
+         "reminder is due today.", "background"),
+        # Zach typing into a terminal session he started stays his, even when
+        # he pastes text that names him.
+        ("cli", "Why does this email say Zach's account was locked?", "self"),
+        # Asking an agent to start a subagent is his request, not a brief.
+        ("sdk-cli", "Use a subagent for the research, then summarize it for me.", "self"),
+        ("sdk-cli", "Fix the flaky test in the fictional repo.", "self"),
+    ],
+)
+def test_agent_spawned_and_scheduled_sessions_are_not_self(warehouse, entrypoint, prompt, expected):
+    _ensure_all_source_tables(warehouse)
+    warehouse._command(
+        "INSERT INTO @claude_code_events (source,session_id,event_uuid,seq,occurred_at,"
+        "role,text,cwd,entrypoint,ingested_at) "
+        "VALUES ('claude_code','spawned','turn-0',0,%s,'user',%s,'/fictional/project',%s,%s)",
+        (_NOW, prompt, entrypoint, _NOW),
+    )
+    _run_agent_adapters(warehouse)
+    actual = _agent_priorities(warehouse)
+    assert actual["claude_code|spawned"] == expected
+    assert actual["claude_code|spawned|0"] == expected
+
+
+@pytest.mark.parametrize(
+    ("alert", "expected"),
+    [
+        # Paseo's alerts are its agents asking for permission: machinery.
+        (dict(title="Agent needs permission", package_name="sh.paseo", app_label="Paseo",
+              channel_id="fcm_fallback_notifications", category=""), "background"),
+    ],
+)
+def test_agent_orchestrator_alerts_are_machinery(warehouse, alert, expected):
+    assert _alert_priority(warehouse, **alert) == expected
+
+
+def test_an_ongoing_status_alert_is_a_system_notice(warehouse):
+    """Navigation and playback alerts are status indicators, not the
+    warehouse's machinery: `background` is where agents look for prior agent
+    work, so they were moved to `noise` (labeled 2026-12-02)."""
+    _ensure_all_source_tables(warehouse)
+    _alert_priority(warehouse, title="0.3 mi · Turn left", package_name="com.google.android.apps.maps",
+                    app_label="Maps", channel_id="navigation", category="navigation")
+    warehouse._command("UPDATE @android_notification_events SET is_ongoing = 1")
+    warehouse._command("DELETE FROM @timeline_events")
+    warehouse._command("DELETE FROM @timeline_sync_state")
+    engine = _engine(warehouse, adapters=[adapter_by_name("android_notification")])
+    try:
+        engine.run()
+    finally:
+        engine.close()
+    assert warehouse._query("SELECT priority::text FROM @timeline_events") == [("noise",)]
+
+
+def test_a_code_or_opt_out_text_from_an_unsaved_number_is_noise(warehouse):
+    _ensure_all_source_tables(warehouse)
+
+    def text(key, sender, body, name=""):
+        return {
+            "account": "z@x.test", "device": "testphone", "message_key": key, "bugle_id": 1,
+            "chat_key": sender, "chat_name": name or sender,
+            "participants": [{"address": sender, "name": name}],
+            "participant_count": 1, "is_group": 0, "protocol": 0, "protocol_name": "sms",
+            "bugle_status": 100, "is_from_me": 0, "message_kind": "text",
+            "sender_address": sender, "sender_name": name,
+            "self_address": "+15550000001", "sim_name": "Example Carrier",
+            "message_at": _NOW - timedelta(hours=1), "sent_at": _NOW - timedelta(hours=1),
+            "subject": "", "body_text": body, "parts": [], "attachment_count": 0,
+            "is_read": 1, "is_seen": 1, "is_hidden": 0, "telephony_uri": key, "rcs_message_id": "",
+            "raw_json": {}, "exported_at": _NOW, "synced_at": _NOW, "sync_version": 1,
+        }
+
+    warehouse.insert_android_messages([
+        text("code", "+15550000201", "Your online scheduling verification code: 123456"),
+        text("optout", "+15550000202", "You have successfully been unsubscribed. Reply START to resubscribe."),
+        text("friend", "+15550000203", "what was the verification code they sent you?", name="Alex Example"),
+    ])
+    engine = _engine(warehouse, adapters=[adapter_by_name("android_message")])
+    try:
+        engine.run()
+    finally:
+        engine.close()
+    actual = dict(warehouse._query("SELECT split_part(event_id,'|',3), priority::text FROM @timeline_events"))
+    assert actual == {"code": "noise", "optout": "noise", "friend": "direct"}
+
+
+def test_a_chat_with_his_own_address_is_machinery(warehouse):
+    """Agents test message delivery by texting Zach's own address; both sides
+    of that chat read as Zach (labeled 2026-12-02), and neither is his act or
+    a person reaching him."""
+    _ensure_all_source_tables(warehouse)
+    for handle, address, chat in (("h-own", "z@x.test", "c-own"), ("h-friend", "+15550000301", "c-friend")):
+        warehouse._command(
+            "INSERT INTO @apple_message_handles (account, handle_id, address) VALUES ('z@x.test', %s, %s)",
+            (handle, address),
+        )
+        warehouse._command(
+            "INSERT INTO @apple_message_chats (account, chat_id, style) VALUES ('z@x.test', %s, 45)", (chat,)
+        )
+        for n, from_me in enumerate((1, 1, 0)):
+            message_id = f"{chat}-{n}"
+            when = _NOW - timedelta(hours=3 - n)
+            warehouse._command(
+                "INSERT INTO @apple_message_chat_messages (account, chat_id, message_id, message_date, ingested_at) "
+                "VALUES ('z@x.test', %s, %s, %s, %s)",
+                (chat, message_id, when, _NOW),
+            )
+            warehouse._command(
+                "INSERT INTO @apple_messages (account, message_id, handle_id, body_text, message_at, "
+                "is_from_me, ingested_at) VALUES ('z@x.test', %s, %s, 'delivery test', %s, %s, %s)",
+                (message_id, handle, when, from_me, _NOW),
+            )
+    engine = _engine(warehouse, adapters=[adapter_by_name("apple_message")])
+    try:
+        engine.run()
+    finally:
+        engine.close()
+    actual = dict(warehouse._query("SELECT event_id, priority::text FROM @timeline_events"))
+    assert actual["z@x.test|c-own-0"] == "background"
+    assert actual["z@x.test|c-own-2"] == "background"
+    assert actual["z@x.test|c-friend-0"] == "self"
+    assert actual["z@x.test|c-friend-2"] == "direct"
+
+
+def test_an_invitation_address_is_an_automated_invite(warehouse):
+    _ensure_all_source_tables(warehouse)
+    warehouse._command(
+        "INSERT INTO @calendar_events (account, calendar_id, event_id, summary, organizer_email, "
+        "start_at, status, attendees_json, synced_at, sync_version) "
+        "VALUES ('z@x.test', 'primary', 'webinar', 'How to prepare a strategy session', "
+        "'invitation@webinar.example', %s, 'confirmed', '[]', %s, 1)",
+        (_NOW, _NOW),
+    )
+    engine = _engine(warehouse, adapters=[adapter_by_name("calendar_event")])
+    try:
+        engine.run()
+    finally:
+        engine.close()
+    assert warehouse._query("SELECT priority::text FROM @timeline_events") == [("noise",)]
+
+
+_DISPATCH = (
+    "An email was received at zrl-bot@example.test.\n\nCarefully understand it, process it, and reply to it.\n"
+    "This is run 00000000-1111-2222-3333-444444444444 of the workflow \u201cFictional Email Task\u201d.\n"
+    "------------------------\nFrom: {sender}\nTo: zrl-bot@example.test\nSubject: fictional trip\n\n"
+    "Can you book the fictional morning session?\n---\n"
+    "Gmail message 1a2b3c in thread 4d5e6f, in the mailbox that received it."
+)
+
+
+@pytest.mark.parametrize(
+    ("sender", "opening", "expected"),
+    [
+        # Zach's own email, sent from a mailbox PDW does not sync: the turn
+        # that delivered it is the only record of his act.
+        ("Zach Latta <control@example.test>", _DISPATCH, "self"),
+        # The same request sent from a synced mailbox is already a gmail_email
+        # self event; the delivery stays machinery.
+        ("Zach Latta <zach@zachlatta.com>", _DISPATCH, "background"),
+        ("Zach Latta <zach@hackclub.com>", _DISPATCH, "background"),
+        # Someone else's email is a person reaching his agent, not his act.
+        ("Alex Example <alex@example.test>", _DISPATCH, "background"),
+        # A brief that quotes him without a delivered Gmail message is not a delivery.
+        ("Zach Latta <control@example.test>",
+         "You are the Builder. Zach wrote:\nFrom: {sender}\nCan you book it?", "background"),
+    ],
+)
+def test_the_turn_that_delivers_zachs_own_email_to_an_agent_is_self(warehouse, sender, opening, expected):
+    """An email Zach writes to his agents is his act (the rule keeps only what
+    agents start off `self`). The dispatcher's envelope keeps the session
+    `background`; the one turn carrying his email is `self` and flagged."""
+    _ensure_all_source_tables(warehouse)
+    warehouse._command(
+        "INSERT INTO @claude_code_events (source,session_id,event_uuid,seq,occurred_at,"
+        "role,text,cwd,entrypoint,ingested_at) "
+        "VALUES ('claude_code','dispatch','turn-0',0,%s,'user',%s,'/fictional/desk','sdk-cli',%s)",
+        (_NOW, opening.format(sender=sender), _NOW),
+    )
+    _run_agent_adapters(warehouse)
+    actual = _agent_priorities(warehouse)
+    assert actual["claude_code|dispatch"] == "background"
+    assert actual["claude_code|dispatch|0"] == expected
+    [(flag,)] = warehouse._query(
+        "SELECT metadata->>'zach_email' FROM @timeline_events WHERE event_id = 'claude_code|dispatch|0'"
+    )
+    assert flag == ("true" if expected == "self" else "false")

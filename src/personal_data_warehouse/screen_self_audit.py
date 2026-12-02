@@ -34,6 +34,13 @@ WINDOW_DAYS = 7
 SETTLE_HOURS = 2
 MATCH_BEFORE_MINUTES = 10
 MATCH_AFTER_MINUTES = 30
+#: A frame can show a reply sent earlier, as Zach reads the thread again
+#: (2026-11-16 and 2026-11-19: replies sent 42 and 62 minutes before the frame).
+#: Its window title is then the thread's subject, so a self event of the
+#: channel whose title carries it, sent up to a day before, is the send it
+#: shows. A title shorter than ``THREAD_TITLE_MIN_CHARS`` is too generic.
+THREAD_MATCH_BEFORE_HOURS = 24
+THREAD_TITLE_MIN_CHARS = 8
 COVERAGE_WINDOW_MINUTES = 6
 #: A run is written at most this often; the collector calls in every ten minutes.
 RUN_INTERVAL_HOURS = 24
@@ -57,8 +64,12 @@ SCREEN_SELF_AUDIT_FAILING_COVERAGE = 0.5
 #: timeline adapters a send from those apps reaches. A phone message sent from
 #: Google Messages may be an SMS/RCS (android_message) or an iMessage relayed
 #: through the Mac (apple_message), so either one is a match.
+#: Zach writes to his agents (zrl-bot) from a mailbox PDW does not sync; that
+#: email reaches the timeline as the agent turn that delivered it, `self` and
+#: flagged ``zach_email`` (timeline._AGENT_DELIVERS_ZACH_EMAIL). Only those
+#: turns of agent_session_turn count for the email channel.
 CHANNELS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
-    ("email", ("Superhuman", "Gmail"), ("gmail_email",)),
+    ("email", ("Superhuman", "Gmail"), ("agent_session_turn", "gmail_email")),
     ("slack", ("Slack",), ("slack_message",)),
     (
         "phone_messages",
@@ -67,6 +78,23 @@ CHANNELS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ),
     ("whatsapp", ("WhatsApp",), ("whatsapp_message",)),
 )
+
+#: Synced email sends on screen run at one or two a week, so a seven-day
+#: sent_recall rests on one frame or none. Each run widens the recall window
+#: through ``RECALL_WINDOW_STEPS_DAYS`` until it holds ``RECALL_MIN_SENT_FRAMES``
+#: send frames (stopping at the widest), and records the window it used and
+#: its counts; follow-through and coverage keep the seven-day window.
+RECALL_WINDOW_STEPS_DAYS: tuple[int, ...] = (7, 14, 28)
+RECALL_MAX_WINDOW_DAYS = RECALL_WINDOW_STEPS_DAYS[-1]
+RECALL_MIN_SENT_FRAMES = 5
+
+# The flagged-turn filter for adapters that carry more than the channel's acts.
+_ADAPTER_EVENT_FILTER = "(t.adapter <> 'agent_session_turn' OR t.metadata->>'zach_email' = 'true')"
+#: He mails his agents many times a day, so a delivered email is evidence only
+#: for a frame whose window title or reading names their inbox; a send to a
+#: person still needs its gmail_email event.
+AGENT_INBOX_PATTERN = r"\mzrl-?bot"
+_FRAME_EVENT_FILTER = "(t.adapter <> 'agent_session_turn' OR f.to_agents)"
 
 AUDITED_ADAPTERS: tuple[str, ...] = tuple(
     sorted({adapter for _, _, adapters in CHANNELS for adapter in adapters})
@@ -87,7 +115,9 @@ def _values(rows: list[tuple[str, str]]) -> str:
 
 
 def audit_sql() -> str:
-    """One row per channel for the window ``[%(window_start)s, %(window_end)s)``."""
+    """One row per channel for the window ``[%(window_start)s, %(window_end)s)``,
+    plus send-frame counts over each recall window ending at ``%(window_end)s``
+    (``recall_<days>_sent`` / ``recall_<days>_matched``)."""
     apps = [(app.lower(), channel) for channel, names, _ in CHANNELS for app in names]
     adapters = [(adapter, channel) for channel, _, names in CHANNELS for adapter in names]
     return (
@@ -96,22 +126,32 @@ def audit_sql() -> str:
         channel_adapters(adapter, channel) AS (VALUES {_values(adapters)}),
         frames AS (
             SELECT DISTINCT s.device, s.captured_at, c.channel,
-                   s.summary ~* '{_DRAFT}' AS is_draft
+                   s.captured_at >= %(window_start)s AS in_window,
+                   s.summary ~* '{_DRAFT}' AS is_draft,
+                   lower(btrim(COALESCE(s.window_title, ''))) AS thread_title,
+                   concat_ws(' ', s.window_title, s.summary) ~* '{AGENT_INBOX_PATTERN}' AS to_agents
             FROM @marts_screen_timelapse_active_screens s
             JOIN channel_apps c ON c.app = lower(s.app)
-            WHERE s.captured_at >= %(window_start)s
+            WHERE s.captured_at >= %(recall_start)s
               AND s.captured_at < %(window_end)s
               AND s.summary ~* '{_ACTS}'
         ),
         frame_outcomes AS (
-            SELECT f.channel, f.is_draft,
+            SELECT f.channel, f.is_draft, f.in_window, f.captured_at,
                    EXISTS (
                        SELECT 1 FROM @timeline_events t
                        JOIN channel_adapters ca ON ca.adapter = t.adapter AND ca.channel = f.channel
-                       WHERE t.priority = 'self'
+                       WHERE t.priority = 'self' AND {_ADAPTER_EVENT_FILTER} AND {_FRAME_EVENT_FILTER}
                          AND t.occurred_at >= f.captured_at - interval '{MATCH_BEFORE_MINUTES} minutes'
                          AND t.occurred_at <= f.captured_at + interval '{MATCH_AFTER_MINUTES} minutes'
-                   ) AS matched
+                   ) OR (length(f.thread_title) >= {THREAD_TITLE_MIN_CHARS} AND EXISTS (
+                       SELECT 1 FROM @timeline_events t
+                       JOIN channel_adapters ca ON ca.adapter = t.adapter AND ca.channel = f.channel
+                       WHERE t.priority = 'self' AND {_ADAPTER_EVENT_FILTER} AND {_FRAME_EVENT_FILTER}
+                         AND t.occurred_at >= f.captured_at - interval '{THREAD_MATCH_BEFORE_HOURS} hours'
+                         AND t.occurred_at <= f.captured_at + interval '{MATCH_AFTER_MINUTES} minutes'
+                         AND strpos(lower(t.title), f.thread_title) > 0
+                   )) AS matched
             FROM frames f
         ),
         self_events AS (
@@ -123,7 +163,7 @@ def audit_sql() -> str:
                    ) AS screen_in_use
             FROM @timeline_events t
             JOIN channel_adapters ca ON ca.adapter = t.adapter
-            WHERE t.priority = 'self'
+            WHERE t.priority = 'self' AND {_ADAPTER_EVENT_FILTER}
               AND t.adapter IN (SELECT adapter FROM channel_adapters)
               AND t.occurred_at >= %(window_start)s
               AND t.occurred_at < %(window_end)s
@@ -132,10 +172,13 @@ def audit_sql() -> str:
         SELECT c.channel,
                (SELECT string_agg(ca.adapter, ',' ORDER BY ca.adapter)
                   FROM channel_adapters ca WHERE ca.channel = c.channel) AS adapters,
-               count(fo.*) FILTER (WHERE NOT fo.is_draft)::bigint AS sent_frames,
-               count(fo.*) FILTER (WHERE NOT fo.is_draft AND fo.matched)::bigint AS sent_frames_matched,
-               count(fo.*) FILTER (WHERE fo.is_draft)::bigint AS draft_frames,
-               count(fo.*) FILTER (WHERE fo.is_draft AND fo.matched)::bigint AS draft_frames_matched,
+               count(fo.*) FILTER (WHERE fo.in_window AND NOT fo.is_draft)::bigint AS sent_frames,
+               count(fo.*) FILTER (WHERE fo.in_window AND NOT fo.is_draft AND fo.matched)::bigint
+                   AS sent_frames_matched,
+               count(fo.*) FILTER (WHERE fo.in_window AND fo.is_draft)::bigint AS draft_frames,
+               count(fo.*) FILTER (WHERE fo.in_window AND fo.is_draft AND fo.matched)::bigint
+                   AS draft_frames_matched,
+               {_recall_columns()},
                (SELECT count(*) FROM self_events se WHERE se.channel = c.channel)::bigint AS self_events,
                (SELECT count(*) FROM self_events se
                  WHERE se.channel = c.channel AND se.screen_in_use)::bigint AS self_events_with_screen
@@ -147,10 +190,39 @@ def audit_sql() -> str:
     )
 
 
+def _recall_columns() -> str:
+    return ", ".join(
+        f"count(fo.*) FILTER (WHERE NOT fo.is_draft AND fo.captured_at >= "
+        f"%(window_end)s - interval '{days} days')::bigint AS recall_{days}_sent, "
+        f"count(fo.*) FILTER (WHERE NOT fo.is_draft AND fo.matched AND fo.captured_at >= "
+        f"%(window_end)s - interval '{days} days')::bigint AS recall_{days}_matched"
+        for days in RECALL_WINDOW_STEPS_DAYS
+    )
+
+
+def _recall_window(row: dict) -> dict:
+    """The narrowest recall window holding enough send frames, or the widest."""
+    for days in RECALL_WINDOW_STEPS_DAYS:
+        if row[f"recall_{days}_sent"] >= RECALL_MIN_SENT_FRAMES or days == RECALL_MAX_WINDOW_DAYS:
+            chosen = days
+            break
+    measured = {k: v for k, v in row.items() if not k.startswith("recall_")}
+    return {
+        **measured,
+        "recall_window_days": chosen,
+        "recall_sent_frames": row[f"recall_{chosen}_sent"],
+        "recall_sent_frames_matched": row[f"recall_{chosen}_matched"],
+    }
+
+
 def audit_params(window_end: datetime) -> dict:
     """The settled window ending ``SETTLE_HOURS`` before ``window_end``."""
     end = window_end - timedelta(hours=SETTLE_HOURS)
-    return {"window_start": end - timedelta(days=WINDOW_DAYS), "window_end": end}
+    return {
+        "window_start": end - timedelta(days=WINDOW_DAYS),
+        "window_end": end,
+        "recall_start": end - timedelta(days=RECALL_MAX_WINDOW_DAYS),
+    }
 
 
 def run_screen_self_audit(warehouse, *, now: datetime, force: bool = False) -> list[dict] | None:
@@ -167,7 +239,7 @@ def run_screen_self_audit(warehouse, *, now: datetime, force: bool = False) -> l
     rows = warehouse._query_dicts(audit_sql(), params)
     written = [
         {
-            **row,
+            **_recall_window(row),
             "measured_at": now,
             "window_start_at": params["window_start"],
             "window_end_at": params["window_end"],

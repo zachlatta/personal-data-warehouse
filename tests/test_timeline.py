@@ -2090,7 +2090,7 @@ def test_backfill_normalizes_every_source(warehouse):
         "x4": "direct",  # filed under his mentions
         "x5": "noise",  # context that rode along
         "x6": "self",  # his repost
-        "x7": "direct",  # a quote of his post without an @-mention
+        "x7": "cc",  # a quote of his post without an @-mention: talk about him, not to him
     }
     assert x_posts["x2"]["context"] == x_posts["x1"]["context"] == "x1"
     assert x_posts["x1"]["title"] == "X: @zachlatta"
@@ -2106,7 +2106,7 @@ def test_backfill_normalizes_every_source(warehouse):
     x_notifs = {r["source_pk"]["notification_id"]: r for r in rows if r["adapter"] == "x_notification"}
     assert {k: v["priority"] for k, v in x_notifs.items()} == {
         "xn1": "cc",
-        "xn2": "direct",
+        "xn2": "cc",  # a quote: talk about him in public
         "xn3": "noise",
     }
     assert x_notifs["xn1"]["context"] == "x1"
@@ -2172,7 +2172,7 @@ def test_backfill_normalizes_every_source(warehouse):
     assert notifications["n1"]["priority"] == "direct"
     assert "lunch at noon?" in notifications["n3"]["search_text"]
     assert "[]" not in notifications["n6"]["search_text"]
-    assert notifications["n5"]["priority"] == "background"
+    assert notifications["n5"]["priority"] == "noise", "an ongoing status alert is a system notice"
     assert notifications["n6"]["priority"] == "noise"
     assert notifications["n10"]["priority"] == "background"
     assert notifications["s1"]["kind"] == "opened"

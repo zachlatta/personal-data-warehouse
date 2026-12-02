@@ -742,6 +742,47 @@ _GMAIL_AUTOMATED_FROM = (
     " OR t.from_address ~* '\\[bot\\]')"
 )
 
+
+def _gmail_header(name: str, value: str = "") -> str:
+    """A message header, read from the stored Gmail API payload's JSON text."""
+    return f"(t.payload_json ~* '\"name\":\\s*\"({name})\",\\s*\"value\":\\s*\"({value})')"
+
+
+# Mail a machine wrote that still reached `direct` through the in-my-thread and
+# addressed-to-me fallbacks (sampled 2026-12-01): an out-of-office reply lands
+# in the thread Zach started, a newsletter is addressed to him, and a calendar
+# access notice or a held-message moderation notice comes from a colleague's or
+# the team's own address. RFC 3834's Auto-Submitted, Precedence and the List-*
+# headers say so where the sender cannot. These only take rows off `direct`
+# (see _GMAIL_DIRECT_DEMOTION): an auto-reply is always machinery; list and bulk
+# mail stay direct in a thread Zach has written in, and so does a relay.
+_GMAIL_AUTO_REPLY = (
+    "(t.subject ~* '^(automatic reply|auto(matic)?[ -]?(reply|response)|autoreply|"
+    "out of (the )?office|ooo)\\M' "
+    f"OR {_gmail_header('auto-submitted', 'auto-replied')} "
+    f"OR {_gmail_header('x-autoreply|x-autorespond', '')})"
+)
+_GMAIL_BULK_MAIL = (
+    "(t.subject ~* '\\m(newsletter|(week|month|year) in review|weekly (digest|roundup|recap))\\M' "
+    f"OR {_gmail_header('precedence', 'bulk|junk')} "
+    f"OR {_gmail_header('list-unsubscribe')})"
+)
+_GMAIL_LIST_OR_SYSTEM_NOTICE = (
+    "(t.subject ~* '^review a held message\\M' "
+    f"OR {_gmail_header('list-id')} "
+    f"OR {_gmail_header('precedence', 'list')} "
+    f"OR {_gmail_header('auto-submitted', 'auto-(generated|notified)')})"
+)
+_GMAIL_DIRECT_DEMOTION = (
+    f"CASE WHEN {_GMAIL_AUTO_REPLY} THEN 'noise' "
+    # GitHub and Docs put list headers on every relay; the relay rules above
+    # already decided which of their copies are aimed at him.
+    f"WHEN {_GMAIL_I_POSTED_IN_THREAD} OR t.from_address ~* {_GMAIL_RELAY_SENDER_PATTERN} THEN 'direct' "
+    f"WHEN {_GMAIL_BULK_MAIL} THEN 'noise' "
+    f"WHEN {_GMAIL_LIST_OR_SYSTEM_NOTICE} THEN 'cc' "
+    "ELSE 'direct' END"
+)
+
 _GMAIL_EMAIL = _simple_adapter(
     name="gmail_email",
     source_table="gmail_messages",
@@ -802,8 +843,11 @@ _GMAIL_EMAIL = _simple_adapter(
     # my own mail (minus mail-merge blasts) > relayed-human notifications at
     # the cc tier > threads I engage with > known humans addressed to me >
     # starred > bulk/automated > addressed to me > everything else at cc.
+    # The base tier is computed once in a scalar subquery so that only a row
+    # it calls `direct` pays for _GMAIL_DIRECT_DEMOTION's header reads.
     priority=(
-        "CASE "
+        "(SELECT CASE WHEN gmail_base.tier = 'direct' "
+        f"THEN {_GMAIL_DIRECT_DEMOTION} ELSE gmail_base.tier END FROM (SELECT CASE "
         # Mail from any of my synced mailboxes is my own action, including the
         # copy that lands in a different account (cross-account forwards) —
         # unless it is one send of a mail-merge blast nobody had replied to.
@@ -846,7 +890,7 @@ _GMAIL_EMAIL = _simple_adapter(
         f"  AND NOT {_GMAIL_BULK_CATEGORY} THEN 'direct' "
         f"WHEN {_GMAIL_BULK_CATEGORY} OR {_GMAIL_AUTOMATED_FROM} THEN 'noise' "
         f"WHEN {_GMAIL_ADDRESSED} THEN 'direct' "
-        "ELSE 'cc' END"
+        "ELSE 'cc' END AS tier) gmail_base)"
     ),
     refresh_hours=72,
 )
@@ -1443,8 +1487,12 @@ _APPLE_MESSAGE = _simple_adapter(
     # automated services; a 1:1 chat Zach has never once replied to is a
     # one-way broadcast, not a conversation; a big group is direct for the
     # week he takes part in it (see _group_week_engaged), never per hour.
+    # A chat whose other party is the account's own address is not
+    # correspondence: agents test message delivery there (labeled 2026-12-02),
+    # and both of its sides read as Zach.
     priority=(
         "CASE "
+        "WHEN h.address <> '' AND lower(h.address) = lower(t.account) THEN 'background' "
         "WHEN t.is_from_me = 1 THEN 'self' "
         "WHEN t.is_system_message = 1 OR t.is_service_message = 1 OR t.is_spam = 1 THEN 'noise' "
         "WHEN h.address ~ '^[0-9]{3,6}$' "
@@ -1790,7 +1838,7 @@ _CALENDAR_EVENT = _simple_adapter(
         "  OR t.organizer_email ILIKE '%%holiday%%' THEN 'noise' "
         # Event platforms (lu.ma, Eventbrite, Meetup) send the invite from a
         # robot; the human who listed the event never addressed him.
-        "WHEN t.organizer_email ~* '(calendar-invite@|no-?reply|invite@|eventbrite|"
+        "WHEN t.organizer_email ~* '(calendar-invite@|no-?reply|invit(e|ation)@|eventbrite|"
         "lu\\.ma|meetup\\.com)' THEN 'noise' "
         "WHEN t.description LIKE '%%͏%%' OR t.description LIKE '%%­%%' THEN 'noise' "
         # Gmail's auto-created flight/hotel/reservation events list Zach as
@@ -2353,6 +2401,29 @@ _ANDROID_MESSAGE_ACTOR = (
     "CASE WHEN t.is_from_me = 1 THEN 'me' "
     "ELSE COALESCE(NULLIF(t.sender_name, ''), t.sender_address) END"
 )
+# A booking or club system texting from an ordinary long number signs every
+# text with a banner ("Example Club : Registration confirmed", "The Venue: You
+# are on the waitlist"), which neither the short-code nor the toll-free rule
+# sees (sampled in `direct` on 2026-12-02). Three things together make it a
+# service: the sender is not saved as a contact, the text opens with a
+# "Name: " banner, and Zach has never written in that chat. A reply makes it
+# a conversation; a saved contact or an ordinary first text stays a person.
+# A one-time code or an opt-out confirmation from an unsaved ordinary number
+# is a service too (labeled 2026-12-02: "Your verification code is ...", "You
+# have successfully been unsubscribed ... Reply START"). A saved contact asking
+# for a code is a person and stays one.
+_SERVICE_TEXT_PATTERN = (
+    "'\\m(verification|security|login|one-time|confirmation|access) code\\M"
+    "|\\mreply (stop|start)\\M|\\msuccessfully (been )?unsubscribed\\M'"
+)
+
+_ANDROID_MESSAGE_SERVICE_BANNER = (
+    "(t.sender_name = '' AND t.participant_count <= 1 "
+    "AND t.body_text ~ '^[[:upper:]][[:alnum:]&''.-]*( [[:alnum:]&''.-]+){0,4} ?: [[:upper:]]' "
+    "AND NOT EXISTS (SELECT 1 FROM @android_messages mine "
+    "WHERE mine.account = t.account AND mine.chat_key = t.chat_key AND mine.is_from_me = 1))"
+)
+
 _ANDROID_MESSAGE = _simple_adapter(
     name="android_message",
     source_table="android_messages",
@@ -2397,6 +2468,8 @@ _ANDROID_MESSAGE = _simple_adapter(
         f"  OR t.sender_address ~ '^\\+1{_TOLL_FREE_AREA_CODES}' "
         f"  OR t.sender_name ~ {_SERVICE_SENDER_NAME} "
         f"THEN {TIMELINE_PRIORITY_NOISE} "
+        f"WHEN {_ANDROID_MESSAGE_SERVICE_BANNER} THEN {TIMELINE_PRIORITY_NOISE} "
+        f"WHEN t.sender_name = '' AND t.body_text ~* {_SERVICE_TEXT_PATTERN} THEN {TIMELINE_PRIORITY_NOISE} "
         f"WHEN t.participant_count >= 10 THEN {TIMELINE_PRIORITY_CC} "
         f"ELSE {TIMELINE_PRIORITY_DIRECT} END"
     ),
@@ -2492,9 +2565,12 @@ _ANDROID_NOTIFICATION_TEXT = (
 # apple_message and android_message file the same senders as noise, and the
 # phone's alert for the same text read `direct` (sampled 2026-11-29). A
 # messaging alert's title is its sender.
+# The dialer titles a missed call "Missed call from +1 833-...": the number
+# after that prefix is the sender.
+_ANDROID_NOTIFICATION_SENDER = "regexp_replace(t.title, '^missed call from ', '', 'i')"
 _ANDROID_NOTIFICATION_SENDER_DIGITS = "regexp_replace(t.title, '[^0-9]', '', 'g')"
 _ANDROID_NOTIFICATION_AUTOMATED_SENDER = (
-    "((t.title ~ '^[[:space:]0-9()+.-]+$' AND ("
+    f"(({_ANDROID_NOTIFICATION_SENDER} ~ '^[[:space:]0-9()+.-]+$' AND ("
     f"(t.title !~ '[+]' AND {_ANDROID_NOTIFICATION_SENDER_DIGITS} ~ '^[0-9]{{3,6}}$') "
     f"OR {_ANDROID_NOTIFICATION_SENDER_DIGITS} ~ '^1?{_TOLL_FREE_AREA_CODES}[0-9]{{7}}$')) "
     f"OR t.title ~ {_SERVICE_SENDER_NAME})"
@@ -2507,7 +2583,27 @@ _ANDROID_NOTIFICATION_AUTOMATED_SENDER = (
 # behind them are `background`).
 _ANDROID_NOTIFICATION_MACHINERY_APP = (
     "(t.package_name LIKE 'com.zachlatta.pdw%%' "
-    "OR t.package_name LIKE 'com.zachlatta.intelligence%%')"
+    "OR t.package_name LIKE 'com.zachlatta.intelligence%%' "
+    "OR t.package_name = 'sh.paseo')"
+)
+
+# System apps that post `msg`-category alerts with no person behind them,
+# sampled in `direct` on 2026-12-01: Google Play services (Quick Share's
+# "1 transfer complete"), and Android hiding a one-time code as "Sensitive
+# notification content hidden", which shows no sender at all. Gemini's replies
+# are a model's output, like an agent's, so they sit with the machinery. A
+# Google Chat app in Gmail ("Google Drive (App)") relays a person's share or
+# access request, as Gmail's own Drive-share mail does: cc, not direct.
+_ANDROID_NOTIFICATION_SYSTEM_ALERT = (
+    "(t.package_name IN ('android', 'com.android.systemui', 'com.google.android.gms') "
+    "OR (t.title = '' AND t.text = 'Sensitive notification content hidden'))"
+)
+_ANDROID_NOTIFICATION_MODEL_REPLY = (
+    "(t.package_name = 'com.google.android.googlequicksearchbox' AND t.channel_id LIKE 'gemini%%')"
+)
+_ANDROID_NOTIFICATION_CHAT_APP_RELAY = (
+    "(t.package_name = 'com.google.android.gm' AND t.category IN ('msg', 'call', 'missed_call') "
+    "AND t.title ~ '\\(App\\)$')"
 )
 
 _ANDROID_NOTIFICATION = _simple_adapter(
@@ -2526,10 +2622,13 @@ _ANDROID_NOTIFICATION = _simple_adapter(
     search_text=_search_concat(*_ANDROID_NOTIFICATION_TEXT),
     where=_ANDROID_NOTIFICATION_FIRST_APPEARANCE,
     priority=(
-        f"CASE WHEN t.is_ongoing <> 0 OR {_ANDROID_NOTIFICATION_MACHINERY_APP} "
+        f"CASE WHEN {_ANDROID_NOTIFICATION_MACHINERY_APP} OR {_ANDROID_NOTIFICATION_MODEL_REPLY} "
         f"THEN {TIMELINE_PRIORITY_BACKGROUND} "
+        f"WHEN t.is_ongoing <> 0 THEN {TIMELINE_PRIORITY_NOISE} "
         f"WHEN t.category IN ('msg', 'call', 'missed_call') AND {_ANDROID_NOTIFICATION_AUTOMATED_SENDER} "
         f"THEN {TIMELINE_PRIORITY_NOISE} "
+        f"WHEN {_ANDROID_NOTIFICATION_SYSTEM_ALERT} THEN {TIMELINE_PRIORITY_NOISE} "
+        f"WHEN {_ANDROID_NOTIFICATION_CHAT_APP_RELAY} THEN {TIMELINE_PRIORITY_CC} "
         "WHEN t.category IN ('msg', 'call', 'missed_call') AND t.is_group_conversation <> 0 "
         f"THEN {TIMELINE_PRIORITY_CC} "
         f"WHEN t.category IN ('msg', 'call', 'missed_call') THEN {TIMELINE_PRIORITY_DIRECT} "
@@ -2873,17 +2972,21 @@ _X_POST = _simple_adapter(
     ),
     search_text=_search_concat("t.text", "t.author_screen_name", "t.author_name"),
     # self: Zach wrote it (a post, reply or repost). direct: someone else
-    # addressed him -- a reply to him, a quote of one of his posts, an @-mention,
-    # or a post X filed under his Mentions. self again: he liked or bookmarked
-    # someone else's post (an action he took, the rule that keeps an HN upvote at
-    # self). noise: the context that rode along (the post he replied to, quoted
-    # or reposted); nobody in it is talking to him.
+    # addressed him -- a reply to him, an @-mention, or a post X filed under
+    # his Mentions. self again: he liked or bookmarked someone else's post (an
+    # action he took, the rule that keeps an HN upvote at self). cc: a quote of
+    # one of his posts with no @-mention, which is people talking about him in
+    # public, not to him (labeled 2026-12-02: a widely quoted post filled the
+    # sample with them, all `direct`). noise: the context that rode along
+    # (the post he replied to, quoted or reposted); nobody in it is talking to
+    # him.
     priority=(
         "CASE "
         f"WHEN {_X_SELF} THEN 'self' "
         "WHEN lower(t.in_reply_to_screen_name) = t.account OR t.mentions_account <> 0 "
-        f"OR {_X_MENTIONED} OR {_X_QUOTES_SELF} THEN 'direct' "
+        f"OR {_X_MENTIONED} THEN 'direct' "
         f"WHEN {_X_ACTED_ON} THEN 'self' "
+        f"WHEN {_X_QUOTES_SELF} THEN 'cc' "
         "ELSE 'noise' END"
     ),
 )
@@ -2932,8 +3035,9 @@ _X_NOTIFICATION = _simple_adapter(
     # self,direct,cc without paging him). noise: X system notices / recommendations.
     priority=(
         "CASE "
-        "WHEN t.interaction_type IN ('reply', 'mention', 'quote') THEN 'direct' "
-        "WHEN t.interaction_type IN ('like', 'repost', 'follow') THEN 'cc' "
+        "WHEN t.interaction_type IN ('reply', 'mention') THEN 'direct' "
+        # A quote is people talking about him in public, as x_post files it.
+        "WHEN t.interaction_type IN ('like', 'repost', 'follow', 'quote') THEN 'cc' "
         "ELSE 'noise' END"
     ),
 )
@@ -4018,6 +4122,26 @@ def _muse_loop_session_title_sql() -> str:
     )
 
 
+# Only sessions Zach starts himself are `self` (Zach, 2026-12-01: a scheduled
+# job he asked for is not his own act). Two briefs another agent wrote still
+# read `self` on 2026-12-01, both launched through Paseo's `sdk-cli`, the
+# entrypoint his own Paseo sessions share:
+# * a fan-out brief that names its role in a sentence of its own ("Subagent
+#   for a short video pack."); asking for one ("use a subagent for the
+#   research") is his request and stays his;
+# * a one-shot job an agent scheduled for his return, which writes about him
+#   in the third person ("Check the fictional order Zach's assistant placed
+#   ... he is scheduled to land at noon"). Over the 45 days to 2026-12-02 every
+#   `self` session it matched was written by an agent. It reads only the
+#   opening's first 400 characters, and never a terminal (`cli`) session,
+#   where Zach pastes mail that names him.
+_AGENT_SUBAGENT_BRIEF = "'(^|[.!?\\n]\\s*)subagent (for|of|on|in|to)\\M'"
+_AGENT_THIRD_PERSON_BRIEF = (
+    "'\\mzach(''|’)s\\M"
+    "|\\mzach (is|was|has|had|will|wants|needs|asked|said|prefers|approved|requested)\\M"
+    "|\\mhe is scheduled to\\M'"
+)
+
 # How far back the agent adapters re-walk their own `self` rows (see the
 # refresh query in _agent_session_adapter).
 AGENT_PRIORITY_REFRESH_HOURS = 24 * 15
@@ -4073,6 +4197,9 @@ def _agent_session_adapter() -> TimelineAdapter:
         WHEN s.user_event_count = 0 OR s.non_sidechain_count = 0 OR fp.text IS NULL
           THEN {TIMELINE_PRIORITY_BACKGROUND}
         WHEN {_agent_launched_by_session('s')} THEN {TIMELINE_PRIORITY_BACKGROUND}
+        WHEN {_agent_opening('fp')} ~* {_AGENT_SUBAGENT_BRIEF}
+          OR (s.entrypoint = 'sdk-cli' AND left(fp.text, 400) ~* {_AGENT_THIRD_PERSON_BRIEF})
+          THEN {TIMELINE_PRIORITY_BACKGROUND}
         WHEN fp.text ~* {_AGENT_ORCHESTRATED_PROMPT_PATTERN}
           OR st.session_title ~* {_AGENT_HARNESS_ENVELOPE_PATTERN}
           THEN {TIMELINE_PRIORITY_BACKGROUND}
@@ -4278,8 +4405,26 @@ _AGENT_DELIVERED_TURN = f"""(
           AND {delivery_text_matches('delivered.sent_text','e.delivery_prompt')}
     ))"""
 
+# Zach mails his agents (zrl-bot) from a mailbox PDW does not sync, so the
+# only record of that act is the agent turn the email dispatcher delivered it
+# in: its envelope names the Gmail message and quotes the headers, "From: Zach
+# Latta <...>". Each delivered Gmail message appears in exactly one prompt
+# (checked over the 30 days to 2026-12-02), so that turn is `self` whatever
+# the session's tier: the envelope keeps the session machinery, the email in
+# it is his. Mail from a mailbox PDW syncs is already a gmail_email `self`
+# event, so a delivery of it stays background. The flag in metadata is what
+# screen_self_audit matches an email send frame against.
+_ZACH_SYNCED_MAIL_DOMAINS = ("zachlatta.com", "hackclub.com")
+_AGENT_ZACH_EMAIL_SENDER = "substring(e.text FROM '\nFrom: Zach Latta <([^>\n]+)>')"
+_AGENT_DELIVERS_ZACH_EMAIL = (
+    "(e.role = 'user' AND e.text ~ 'Gmail message [0-9a-f]+ in thread [0-9a-f]+' "
+    f"AND {_AGENT_ZACH_EMAIL_SENDER} !~* "
+    f"'@({'|'.join(d.replace('.', '[.]') for d in _ZACH_SYNCED_MAIL_DOMAINS)})$')"
+)
+
 _AGENT_TURN_PRIORITY = (
-    "CASE WHEN e.role = 'user' AND e.session_priority = 'self' THEN CASE "
+    f"CASE WHEN {_AGENT_DELIVERS_ZACH_EMAIL} THEN {TIMELINE_PRIORITY_SELF} "
+    "WHEN e.role = 'user' AND e.session_priority = 'self' THEN CASE "
     f"WHEN {_agent_environment_preamble('e')} "
     f"  OR e.text ~* {_AGENT_HARNESS_USER_TURN_PATTERN} THEN {TIMELINE_PRIORITY_BACKGROUND} "
     f"WHEN {_agent_harness_metadata('e')} THEN {TIMELINE_PRIORITY_BACKGROUND} "
@@ -4347,7 +4492,8 @@ def _agent_session_turn_adapter() -> TimelineAdapter:
             (jsonb_build_object('source', e.source, 'session_id', e.session_id,
                                 'event_uuid', e.event_uuid))::text AS source_pk,
             (jsonb_build_object('seq', e.seq, 'role', e.role, 'device', e.device,
-                                'session_title', e.session_title))::text AS metadata,
+                                'session_title', e.session_title,
+                                'zach_email', COALESCE({_AGENT_DELIVERS_ZACH_EMAIL}, false)))::text AS metadata,
             concat_ws(E'\n', NULLIF(e.session_title, ''), NULLIF(e.text, '')) AS search_text,
             e.ingested_at AS ingest_ts,
             {_AGENT_TURN_PRIORITY} AS priority

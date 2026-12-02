@@ -2910,7 +2910,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Screen vs self. Per channel per daily run (last 30 days; is_latest marks the newest run). follow_through: share of active frames showing Zach composing, replying, sending or posting in a messaging app followed by a self event from that channel within 30 minutes (drafts can be abandoned, so a lower bound on recall); sent_recall is the same over frames that show a finished send. screen_coverage: share of the channel's self events with an active screen within 6 minutes. Counts only, no screen text."
+      "comment": "Screen vs self. Per channel per daily run (last 30 days; is_latest marks the newest run). follow_through: share of active frames showing Zach composing, replying, sending or posting in a messaging app followed by a self event from that channel within 30 minutes (drafts can be abandoned, so a lower bound on recall); sent_recall is the same over frames that show a finished send, read over recall_window_days (7, 14 or 28: the narrowest holding 5 send frames; recall_sent_frames counts them). screen_coverage: share of the channel's self events with an active screen within 6 minutes. Counts only, no screen text."
     },
     {
       "id": "marts_timeline_priority_mix",

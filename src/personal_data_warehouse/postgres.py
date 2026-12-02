@@ -4039,6 +4039,7 @@ INTEGER_COLUMNS = {
     # ops.screen_self_audit
     "sent_frames", "sent_frames_matched", "draft_frames", "draft_frames_matched",
     "self_events", "self_events_with_screen",
+    "recall_window_days", "recall_sent_frames", "recall_sent_frames_matched",
     # comma.ai
     "segment_number",
     "offset_seconds",
@@ -8428,7 +8429,19 @@ class PostgresWarehouse:
                 WHERE a.measured_at >= now() - interval '{SCREEN_SELF_AUDIT_HISTORY_DAYS} days'
             ), rated AS (
                 SELECT runs.*,
-                       CASE WHEN sent_frames > 0
+                       -- sent_recall reads the recall window the run chose (the
+                       -- narrowest holding enough send frames); a run from before
+                       -- that window existed (recall_window_days = 0) reads its own.
+                       CASE WHEN recall_window_days > 0 THEN recall_window_days
+                            ELSE EXTRACT(DAY FROM window_end_at - window_start_at)::bigint END
+                           AS recall_days,
+                       CASE WHEN recall_window_days > 0 THEN recall_sent_frames ELSE sent_frames END
+                           AS recall_sent,
+                       CASE WHEN recall_window_days > 0 THEN recall_sent_frames_matched
+                            ELSE sent_frames_matched END AS recall_matched,
+                       CASE WHEN recall_window_days > 0 AND recall_sent_frames > 0
+                            THEN round(recall_sent_frames_matched::numeric / recall_sent_frames, 4)
+                            WHEN recall_window_days = 0 AND sent_frames > 0
                             THEN round(sent_frames_matched::numeric / sent_frames, 4) END AS sent_recall,
                        CASE WHEN act_frames > 0
                             THEN round(act_frames_matched::numeric / act_frames, 4) END AS follow_through,
@@ -8463,6 +8476,9 @@ class PostgresWarehouse:
                 sent_frames, sent_frames_matched,
                 draft_frames, draft_frames_matched,
                 self_events, self_events_with_screen,
+                recall_days AS recall_window_days,
+                recall_sent AS recall_sent_frames,
+                recall_matched AS recall_sent_frames_matched,
                 string_to_array(adapters, ',') AS adapters,
                 window_start_at, window_end_at,
                 (EXTRACT(EPOCH FROM now() - measured_at))::bigint AS run_age_seconds

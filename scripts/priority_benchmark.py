@@ -85,6 +85,11 @@ def supported_adapters():
     }
 
 
+_BENCHMARK_ACCOUNTS = (
+    "benchmark_accounts AS MATERIALIZED (SELECT DISTINCT account FROM @gmail_messages)"
+)
+
+
 def _bound_adapter_sql(name, labels):
     target, relation, alias, fields = _bindable(adapter_by_name(name))
     selected = sorted(
@@ -104,14 +109,18 @@ def _bound_adapter_sql(name, labels):
         % _PARAMS
     )
     ctes = []
+    # The synced-accounts list is ops state the query role cannot read; the
+    # accounts that have mail are the same set, rebuilt from public rows for
+    # every adapter that asks it (gmail_email, calendar_event).
+    if "@gmail_sync_state" in sql:
+        ctes.append(_BENCHMARK_ACCOUNTS)
+        sql = replace_required(sql, "@gmail_sync_state", "benchmark_accounts")
     if name == "gmail_email":
-        ctes += [
-            "benchmark_accounts AS MATERIALIZED (SELECT DISTINCT account FROM @gmail_messages)",
+        ctes.append(
             "benchmark_correspondents AS MATERIALIZED ("
             + gmail_correspondents_sql("benchmark_accounts") % {}
-            + ")",
-        ]
-        sql = replace_required(sql, "@gmail_sync_state", "benchmark_accounts")
+            + ")"
+        )
         sql = replace_required(
             sql, "@timeline_gmail_correspondents", "benchmark_correspondents"
         )
@@ -152,7 +161,7 @@ def proposed_sql(payload, *, output="summary", namespace="public"):
         )
     for name in sorted(set(payload["requirements"]) - set(AGENT_ADAPTERS)):
         adapter_ctes, query = _bound_adapter_sql(name, labels)
-        ctes += adapter_ctes
+        ctes += [cte for cte in adapter_ctes if cte not in ctes]
         queries.append(query)
     selected = sorted(
         {
