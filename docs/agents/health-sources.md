@@ -338,13 +338,58 @@ Added 2026-10-14, at Zach's request ("build 1 to 3" in the zrl-bot WHOOP thread)
   `current` rows are cursors, not snapshots, and keep their key.
 - **Views over the documents**, so nobody walks the JSON: `marts_health.strength_sets`,
   `strength_prs`, `strain_targets`, `health_monitor`, `stress_days`, `stress_samples`,
-  `trend_points` and `workout_routes` (`_ensure_whoop_document_marts_views`). Most are plain
+  `trend_points`, `workout_routes`, `weekly_plan` and `weekly_plan_results`
+  (`_ensure_whoop_document_marts_views`). Most are plain
   views over `base_whoop_private.documents` so a restyle makes a column NULL instead of
   failing the sync, and every array goes through a type guard so a reshaped payload yields
   no rows rather than an error. `trend_points` infers each point's year from its snapshot
   date (labels are `TUE, OCT 13`) and prefers the newest snapshot for a day. Measured on
   production 2026-10-14, the heaviest plain view (`stress_days`, ~356 x 1.6 MB payloads)
   reads in about a second.
+- **The Weekly Plan (`marts_health.weekly_plan`, `marts_health.weekly_plan_results`).**
+  Added 2026-12-01. The plan is a weekly set of goals: hours of sleep a night, minutes in HR
+  zones 4-5 a week, and days of strain and recovery activities. Each day's
+  `weekly_plan` document is the plan screen as of that day; weeks run Monday to Sunday
+  (`date_trunc('week', doc_key::date)` matched `plan.date_picker.current_date_range_display`
+  on every doc checked). The layout the views read:
+  - `plan.goal_section[]` has one section per goal (`id` `SLEEP_HOURS`,
+    `HR_ZONES_FOUR_TO_FIVE`, `ACTIVITIES`), each with `goal_cards[].content`. The activities
+    section holds two cards, `content.id` `ACTIVITIES_ANY_STRAIN` and
+    `ACTIVITIES_ANY_RECOVERY`, so `goal_id` is the card `id` when present, else the section's.
+  - Sleep: the card `title` is the target (`H:MM+ Hours`), `progress_display` this week's
+    average per night (`h:mm`). Per-night bars are under `graph.plots[].plot.bar_groups[]`,
+    not in the view.
+  - HR zones 4-5: `progress_breakdown.total_progress_steps` is the target in **ms**, and
+    `current_progress_steps` is **capped at the target** (it equals
+    `total_progress_steps` on any week over 100%). `progress_seconds` is the uncapped
+    `progress_display` percent (`NNN%`, floored) times the target, so it can sit up to 1% of
+    the target below the true time. `upper_left_display` (`h:mm:ss`) is WHOOP's exact
+    uncapped elapsed time and is exposed as `elapsed_seconds` (NULL for other goals); compare
+    against it when seconds matter, and `progress_seconds` falls back to it when the percent
+    does not parse.
+    `circular_progress_indicator.current_progress_percentage.percentage` is capped at 100
+    too.
+  - Activities: `progress_display` is `done/target` (`n/m`, never capped), `goal_days` the
+    target, `days[].style` the per-day state.
+  - `checkmark_style = 'ENABLED'` is `goal_met`. Sleep is only checked on the week's last
+    day, when the average is final; HR and activities check as soon as they pass.
+  - `plan.header_items[]` (`CURRENT_PLAN_TILE`) carries the plan's name and `plan_id`. The
+    `plan_id` is **per week** (a new id every week as of 2026-12-01).
+  - `summary` is WHOOP's verdict on the **previous** week, present on Monday to Thursday
+    docs only and a JSON `null` (not an absent key) otherwise. Its `plan_id` is the judged
+    week's, and its three items (`H:MM+ Hours of Sleep`, `N Minutes in HR Zones 4-5`,
+    `Activity Goals`) carry `progress_display` and `style` `COMPLETE`/`MISSED`. The HR item
+    is `h:mm`, truncated to the minute; `Activity Goals` is activity goals met of goals
+    (`n/2`), not days. `weekly_plan_results` takes the newest doc of the following week with
+    items, and maps titles to `goal_id` (`ACTIVITIES` for the combined item; NULL for a title
+    it does not know).
+  - **Checked against production 2026-12-01** (every `weekly_plan` doc since the
+    2026-10-14 rekey): every judged week with snapshots (all but the first verdict, which
+    judges the week before the rekey) agrees with that week's latest snapshot: sleep
+    seconds equal, HR `elapsed_seconds` equal to the minute, the HR status equal to `goal_met`, the
+    sleep status equal to average >= target, and `Activity Goals` equal to the count of activity goals met. The
+    summary never changed between the Monday and Thursday docs of a week. Both views read
+    in under 0.1 s.
 - **Per-minute stress (`marts_health.stress_samples` over `base_whoop_private.stress_samples`).**
   Unnesting `extended24_hour_graph` across hundreds of ~1.7 MB `stress` documents hits the
   read statement timeout, so `base_whoop_private.stress_samples` materializes the per-minute

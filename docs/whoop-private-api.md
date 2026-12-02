@@ -236,7 +236,7 @@ service and `HTTP 404 Not Found` means the service exists but the path does not.
 | `/advanced-labs-service/v1/advanced-labs/tests/{testId}`, `/advanced-labs-service/v1/biomarker-tests/{testId}` | one test's results; its record (`test_date`, source) |
 | `/advanced-labs-service/v1/advanced-labs/biomarkers/{id}`, `.../all_recordings/{id}` | range bands (the y-axis labels of the detail chart) and explanation; every recorded value |
 | `/milestones-service/v1/bff/milestones/hub?selectedTab=HEALTHSPAN` | achievements |
-| `/progression-service/v1/weekly-plan` | the weekly plan |
+| `/progression-service/v1/weekly-plan` | the Weekly Plan: `plan.goal_section[]` goal cards for this week so far, and `summary`, WHOOP's verdict on the previous week (Monday to Thursday only). Read through `marts_health.weekly_plan` and `marts_health.weekly_plan_results` |
 | `/ai-conversation-service/v1/conversations?next_token=` | WHOOP Coach chat history (`nextToken` is ignored) |
 | `/ai-conversation-service/v2/conversation/{id}` | one conversation's messages |
 

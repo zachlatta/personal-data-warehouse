@@ -65,6 +65,8 @@ Read these screens through their views, not the JSON:
 | `marts_health.stress_samples` | per-minute Stress Monitor readings (`sample_at`, `stress` 0–3, `level` LOW/MEDIUM/HIGH) |
 | `marts_health.trend_points` | one value per metric and day from WHOOP's trend charts (STEPS, CALORIES, HRV, VO2_MAX weekly, WEIGHT, WHOOP_AGE, ...) |
 | `marts_health.workout_routes` | GPS points per workout, in `point_index` order |
+| `marts_health.weekly_plan` | the WHOOP Weekly Plan per day and goal: sleep per night, HR zones 4-5 time (seconds, uncapped; exact in `elapsed_seconds`), activity days, `goal_met`; weeks start Monday, `is_latest_in_week` is the week's tally |
+| `marts_health.weekly_plan_results` | WHOOP's end-of-week verdict per goal (`status` COMPLETE/MISSED), by the judged week's `week_start` |
 
 ```sql
 -- the day's heart rate

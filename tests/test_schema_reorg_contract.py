@@ -289,7 +289,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
             # +2 marts: marts_health.heart_rate_samples (both heart-rate series,
             # unmerged) and marts_health.rr_intervals (OpenWhoop beat-to-beat).
             # +1 marts: marts_health.stress_samples (per-minute WHOOP Stress Monitor).
-            "marts": 85,  # daily script pilot usage
+            # +2 marts: marts_health.weekly_plan/.weekly_plan_results, the WHOOP
+            # Weekly Plan's daily progress and WHOOP's end-of-week verdict.
+            "marts": 87,  # daily script pilot usage
         # +1 timeline: timeline.context(ref, before, after), the search-hit
         # neighborhood reader. +3 timeline: the semantic, literal, and fusion
         # helpers that let the app execute hybrid retrieval legs concurrently.

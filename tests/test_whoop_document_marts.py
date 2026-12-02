@@ -309,3 +309,357 @@ def test_single_row_snapshots_are_rekeyed_by_day_once(warehouse: PostgresWarehou
         # The labs cursor is not a snapshot and keeps its key.
         ("advanced_labs", "current"): {"v": 1},
     }
+
+
+# ---------------------------------------------------------------------------
+# Weekly Plan: marts_health.weekly_plan and marts_health.weekly_plan_results
+# ---------------------------------------------------------------------------
+
+PLAN_ID = "plan-0000"
+
+
+def _sleep_section(progress: str, *, checkmark: str = "DISABLED", target: str = "8:00+ Hours") -> dict:
+    return {
+        "id": "SLEEP_HOURS",
+        "goal_cards": [
+            {
+                "type": "GOAL_GRAPHING_CARD",
+                "content": {
+                    "title": target,
+                    "checkmark_style": checkmark,
+                    "progress_display": progress,
+                    "graph": {"plots": []},
+                },
+            }
+        ],
+    }
+
+
+def _hr_section(percent: str, elapsed: str | None, *, capped_ms: int, checkmark: str = "DISABLED") -> dict:
+    breakdown = {"total_progress_steps": 1500000, "current_progress_steps": capped_ms, "upper_right_display": "0:25:00"}
+    if elapsed is not None:
+        breakdown["upper_left_display"] = elapsed
+    return {
+        "id": "HR_ZONES_FOUR_TO_FIVE",
+        "goal_cards": [
+            {
+                "type": "GOAL_PROGRESS_CARD",
+                "content": {
+                    "title": "HR Zones 4-5 Time",
+                    "checkmark_style": checkmark,
+                    "progress_display": percent,
+                    "progress_breakdown": breakdown,
+                },
+            }
+        ],
+    }
+
+
+def _activity_card(goal: str, progress: str, *, checkmark: str = "DISABLED") -> dict:
+    return {
+        "type": "GOAL_TILE",
+        "content": {
+            "id": goal,
+            "goal_days": 4,
+            "title_display": goal.replace("ACTIVITIES_", "").title(),
+            "checkmark_style": checkmark,
+            "progress_display": progress,
+            "days": [{"title_display": "MON", "style": "ACTIVITY_COMPLETE"}],
+        },
+    }
+
+
+def _plan(sections, *, summary=None, percent: int = 25) -> dict:
+    doc = {
+        "plan": {
+            "header_items": [
+                {
+                    "type": "CURRENT_PLAN_TILE",
+                    "content": {
+                        "title_display": "Custom",
+                        "destination": {"parameters": {"plan_id": PLAN_ID}},
+                    },
+                }
+            ],
+            "progress_bar": {"percent_value": percent},
+            "goal_section": sections,
+        }
+    }
+    if summary is not None:
+        doc["summary"] = summary
+    return doc
+
+
+def _summary(items: list[tuple[str, str, str]]) -> dict:
+    return {
+        "plan_id": PLAN_ID,
+        "summary": {
+            "title_display": "SUMMARY",
+            "items": [{"title_display": t, "progress_display": p, "style": s} for t, p, s in items],
+        },
+    }
+
+
+def _full_week(sleep: str, percent: str, elapsed: str | None, capped_ms: int, strain: str, recovery: str, **kw) -> dict:
+    return _plan(
+        [
+            _sleep_section(sleep),
+            _hr_section(percent, elapsed, capped_ms=capped_ms, checkmark="ENABLED" if capped_ms >= 1500000 else "DISABLED"),
+            {
+                "id": "ACTIVITIES",
+                "goal_cards": [
+                    _activity_card("ACTIVITIES_ANY_STRAIN", strain),
+                    _activity_card("ACTIVITIES_ANY_RECOVERY", recovery),
+                ],
+            },
+        ],
+        **kw,
+    )
+
+
+def _seed_weekly_plan(wh: PostgresWarehouse) -> None:
+    wh.ensure_whoop_private_tables()
+    at = lambda day: datetime(2026, 11, day, 23, tzinfo=UTC)  # noqa: E731
+    wh.insert_whoop_private_documents(
+        [
+            # Week of Mon 2026-11-02: a mid-week snapshot, then the last one.
+            _doc("weekly_plan", "2026-11-04", _full_week("9:47", "47%", "0:11:51", 711000, "2/4", "0/4"), collected_at=at(4)),
+            _doc("weekly_plan", "2026-11-08", _full_week("5:52", "47%", "0:11:51", 711000, "5/4", "1/4"), collected_at=at(8)),
+            # Week of Mon 2026-11-09: over 100% HR time; the steps are capped at the target.
+            _doc(
+                "weekly_plan",
+                "2026-11-09",
+                _full_week(
+                    "5:41", "248%", "1:02:13", 1500000, "1/4", "0/4",
+                    summary=_summary([("8:00+ Hours of Sleep", "5:44", "MISSED"),
+                                      ("25 Minutes in HR Zones 4-5", "0:11", "MISSED"),
+                                      ("Activity Goals", "1/5", "MISSED")]),
+                ),
+                collected_at=at(9),
+            ),
+            # A later Monday-to-Thursday doc restates the verdict and wins.
+            _doc(
+                "weekly_plan",
+                "2026-11-11",
+                _full_week(
+                    "5:36", "248%", None, 1500000, "3/4", "0/4",
+                    summary=_summary([("8:00+ Hours of Sleep", "5:46", "MISSED"),
+                                      ("25 Minutes in HR Zones 4-5", "0:11", "MISSED"),
+                                      ("Activity Goals", "5/5", "COMPLETE")]),
+                ),
+                collected_at=at(11),
+            ),
+            # Friday: summary is a JSON null, as WHOOP sends it.
+            _doc("weekly_plan", "2026-11-13", _full_week("5:33", "248%", "1:02:13", 1500000, "3/4", "0/4", summary=None)
+                 | {"summary": None}, collected_at=at(13)),
+            # Week of Mon 2026-11-16: restyled strings parse to NULL and keep the raw display.
+            _doc(
+                "weekly_plan",
+                "2026-11-16",
+                _plan(
+                    [
+                        _sleep_section("about eight hours", target="Sleep more"),
+                        _hr_section("lots", None, capped_ms=5000),
+                        {"id": "ACTIVITIES", "goal_cards": [_activity_card("ACTIVITIES_ANY_STRAIN", "two of three")]},
+                    ],
+                    summary=_summary([("8:00+ Hours of Sleep", "most nights", "COMPLETE"),
+                                      ("25 Minutes in HR Zones 4-5", "1:02", "COMPLETE")]),
+                ),
+                collected_at=at(16),
+            ),
+            # Week of Mon 2026-11-23: no goal sections and no usable summary.
+            _doc("weekly_plan", "2026-11-23", {"plan": {"goal_section": None}, "summary": None}, collected_at=at(23)),
+            _doc("weekly_plan", "2026-11-24", {"plan": {}}, collected_at=at(24)),
+            _doc("weekly_plan", "2026-11-25", {"summary": {"plan_id": PLAN_ID, "summary": {"items": []}}},
+                 collected_at=at(25)),
+            # Not a weekly plan, and not a date key: never read.
+            _doc("health_tab", "2026-11-04", _full_week("1:00", "1%", None, 0, "0/4", "0/4")),
+        ]
+    )
+
+
+def _plan_rows(wh: PostgresWarehouse) -> dict[tuple[date, str], dict]:
+    return {(row["snapshot_day"], row["goal_id"]): row for row in _dicts(wh, "marts_health_weekly_plan")}
+
+
+def test_weekly_plan_parses_every_goal_of_a_mid_week_snapshot(warehouse: PostgresWarehouse) -> None:
+    _seed_weekly_plan(warehouse)
+    rows = _plan_rows(warehouse)
+    day = date(2026, 11, 4)
+
+    assert {goal for snapshot, goal in rows if snapshot == day} == {
+        "SLEEP_HOURS", "HR_ZONES_FOUR_TO_FIVE", "ACTIVITIES_ANY_STRAIN", "ACTIVITIES_ANY_RECOVERY",
+    }
+    sleep = rows[(day, "SLEEP_HOURS")]
+    assert sleep["account"] == ACCOUNT
+    assert sleep["week_start"] == date(2026, 11, 2)
+    assert sleep["collected_at"] == datetime(2026, 11, 4, 23, tzinfo=UTC)
+    assert (sleep["plan_name"], sleep["plan_id"], sleep["plan_progress_percent"]) == ("Custom", PLAN_ID, 25)
+    assert sleep["title"] == "8:00+ Hours"
+    assert (sleep["target_seconds"], sleep["progress_seconds"]) == (28800, 9 * 3600 + 47 * 60)
+    assert sleep["progress_percent"] == pytest.approx(122.3)
+    assert sleep["target_days"] is None and sleep["progress_days"] is None
+    assert sleep["goal_met"] == 0 and sleep["progress_display"] == "9:47"
+
+    hr = rows[(day, "HR_ZONES_FOUR_TO_FIVE")]
+    # The displayed percent (floored) times the target; the exact time is beside it.
+    assert hr["target_seconds"] == 1500
+    assert hr["progress_seconds"] == pytest.approx(0.47 * 1500)
+    assert hr["elapsed_seconds"] == 11 * 60 + 51
+    assert hr["progress_percent"] == pytest.approx(47.0)
+    assert sleep["elapsed_seconds"] is None
+    assert hr["goal_met"] == 0 and hr["progress_display"] == "47%"
+
+    strain = rows[(day, "ACTIVITIES_ANY_STRAIN")]
+    assert (strain["target_days"], strain["progress_days"]) == (4, 2)
+    assert strain["target_seconds"] is None and strain["progress_seconds"] is None
+    assert strain["progress_percent"] == pytest.approx(50.0)
+    recovery = rows[(day, "ACTIVITIES_ANY_RECOVERY")]
+    assert (recovery["target_days"], recovery["progress_days"]) == (4, 0)
+
+
+def test_weekly_plan_hr_time_above_the_target_is_not_capped(warehouse: PostgresWarehouse) -> None:
+    _seed_weekly_plan(warehouse)
+    rows = _plan_rows(warehouse)
+
+    over = rows[(date(2026, 11, 9), "HR_ZONES_FOUR_TO_FIVE")]
+    # The steps stop at the target (capped); the percent and the elapsed display do not.
+    assert over["target_seconds"] == 1500
+    assert over["progress_seconds"] == pytest.approx(2.48 * 1500)
+    assert over["progress_percent"] == pytest.approx(248.0)
+    assert over["elapsed_seconds"] == 3600 + 2 * 60 + 13
+    assert over["goal_met"] == 1
+    # Without the elapsed display, progress still reads from the percent.
+    no_elapsed = rows[(date(2026, 11, 11), "HR_ZONES_FOUR_TO_FIVE")]
+    assert no_elapsed["progress_seconds"] == pytest.approx(2.48 * 1500)
+    assert no_elapsed["elapsed_seconds"] is None
+    # Activity days above the target are kept, not capped.
+    assert rows[(date(2026, 11, 8), "ACTIVITIES_ANY_STRAIN")]["progress_days"] == 5
+
+
+def test_weekly_plan_restyled_strings_parse_to_null_and_keep_the_display(warehouse: PostgresWarehouse) -> None:
+    _seed_weekly_plan(warehouse)
+    rows = _plan_rows(warehouse)
+    day = date(2026, 11, 16)
+
+    sleep = rows[(day, "SLEEP_HOURS")]
+    assert (sleep["target_seconds"], sleep["progress_seconds"], sleep["progress_percent"]) == (None, None, None)
+    assert sleep["progress_display"] == "about eight hours"
+    hr = rows[(day, "HR_ZONES_FOUR_TO_FIVE")]
+    assert hr["target_seconds"] == 1500
+    assert (hr["progress_seconds"], hr["progress_percent"], hr["elapsed_seconds"]) == (None, None, None)
+    assert hr["progress_display"] == "lots"
+    strain = rows[(day, "ACTIVITIES_ANY_STRAIN")]
+    # The target falls back to goal_days; the count is unreadable.
+    assert (strain["target_days"], strain["progress_days"], strain["progress_percent"]) == (4, None, None)
+    assert strain["progress_display"] == "two of three"
+
+
+def test_weekly_plan_skips_docs_without_goal_sections(warehouse: PostgresWarehouse) -> None:
+    _seed_weekly_plan(warehouse)
+    rows = _plan_rows(warehouse)
+
+    assert {snapshot for snapshot, _ in rows} == {
+        date(2026, 11, 4), date(2026, 11, 8), date(2026, 11, 9), date(2026, 11, 11),
+        date(2026, 11, 13), date(2026, 11, 16),
+    }
+
+
+def test_weekly_plan_marks_one_latest_snapshot_per_week(warehouse: PostgresWarehouse) -> None:
+    _seed_weekly_plan(warehouse)
+    rows = _dicts(warehouse, "marts_health_weekly_plan")
+
+    latest = sorted((r["week_start"], r["snapshot_day"], r["goal_id"]) for r in rows if r["is_latest_in_week"] == 1)
+    assert latest == sorted(
+        [(date(2026, 11, 2), date(2026, 11, 8), goal) for goal in
+         ("SLEEP_HOURS", "HR_ZONES_FOUR_TO_FIVE", "ACTIVITIES_ANY_STRAIN", "ACTIVITIES_ANY_RECOVERY")]
+        + [(date(2026, 11, 9), date(2026, 11, 13), goal) for goal in
+           ("SLEEP_HOURS", "HR_ZONES_FOUR_TO_FIVE", "ACTIVITIES_ANY_STRAIN", "ACTIVITIES_ANY_RECOVERY")]
+        + [(date(2026, 11, 16), date(2026, 11, 16), goal) for goal in
+           ("SLEEP_HOURS", "HR_ZONES_FOUR_TO_FIVE", "ACTIVITIES_ANY_STRAIN")]
+    )
+    assert all(r["is_latest_in_week"] == 0 for r in rows if r["snapshot_day"] == date(2026, 11, 4))
+
+
+def test_weekly_plan_results_judge_the_previous_week_from_its_newest_summary(warehouse: PostgresWarehouse) -> None:
+    _seed_weekly_plan(warehouse)
+    rows = _dicts(warehouse, "marts_health_weekly_plan_results", order_by="week_start, item_index")
+
+    assert [(r["week_start"], r["item_index"], r["goal_id"], r["status"]) for r in rows] == [
+        (date(2026, 11, 2), 1, "SLEEP_HOURS", "MISSED"),
+        (date(2026, 11, 2), 2, "HR_ZONES_FOUR_TO_FIVE", "MISSED"),
+        (date(2026, 11, 2), 3, "ACTIVITIES", "COMPLETE"),
+        (date(2026, 11, 9), 1, "SLEEP_HOURS", "COMPLETE"),
+        (date(2026, 11, 9), 2, "HR_ZONES_FOUR_TO_FIVE", "COMPLETE"),
+    ]
+    sleep, hr, activities = rows[:3]
+    # The 2026-11-11 doc restates the verdict and wins over the Monday one.
+    assert (sleep["snapshot_day"], sleep["collected_at"]) == (date(2026, 11, 11), datetime(2026, 11, 11, 23, tzinfo=UTC))
+    assert sleep["account"] == ACCOUNT and sleep["plan_id"] == PLAN_ID
+    assert (sleep["title"], sleep["progress_display"], sleep["progress_seconds"]) == (
+        "8:00+ Hours of Sleep", "5:46", 5 * 3600 + 46 * 60,
+    )
+    assert (hr["progress_seconds"], hr["progress_count"]) == (660, None)
+    assert (activities["progress_count"], activities["target_count"], activities["progress_seconds"]) == (5, 5, None)
+    # A restyled verdict keeps its raw display and parses to NULL.
+    restyled = rows[3]
+    assert (restyled["progress_display"], restyled["progress_seconds"], restyled["progress_count"]) == (
+        "most nights", None, None,
+    )
+    assert rows[4]["progress_seconds"] == 3600 + 2 * 60
+
+
+def test_weekly_plan_columns_say_their_units(warehouse: PostgresWarehouse) -> None:
+    warehouse.ensure_whoop_private_tables()
+
+    def comments(logical: str) -> dict[str, str]:
+        return dict(
+            warehouse._query(
+                """
+                SELECT a.attname, col_description(a.attrelid, a.attnum)
+                FROM pg_attribute a
+                WHERE a.attrelid = %s::regclass AND a.attnum > 0
+                """,
+                (warehouse.sql_relation(logical),),
+            )
+        )
+
+    plan = comments("marts_health_weekly_plan")
+    assert "uncapped" in plan["progress_seconds"]
+    assert "Monday" in plan["week_start"]
+    assert "COMPLETE or MISSED" in comments("marts_health_weekly_plan_results")["status"]
+
+
+def test_weekly_plan_flags_are_bigint_like_every_warehouse_boolean(warehouse: PostgresWarehouse) -> None:
+    # Warehouse booleans are bigint 0/1 (strength_prs.is_latest), not boolean.
+    warehouse.ensure_whoop_private_tables()
+    types = dict(
+        warehouse._query(
+            """
+            SELECT a.attname, format_type(a.atttypid, a.atttypmod)
+            FROM pg_attribute a
+            WHERE a.attrelid = %s::regclass AND a.attname IN ('goal_met', 'is_latest_in_week')
+            """,
+            (warehouse.sql_relation("marts_health_weekly_plan"),),
+        )
+    )
+    assert types == {"goal_met": "bigint", "is_latest_in_week": "bigint"}
+
+
+def test_weekly_plan_hr_falls_back_to_the_elapsed_time_when_the_percent_is_restyled(
+    warehouse: PostgresWarehouse,
+) -> None:
+    warehouse.ensure_whoop_private_tables()
+    warehouse.insert_whoop_private_documents(
+        [
+            _doc("weekly_plan", "2026-11-04", _plan([_hr_section("most of it", "0:12:05", capped_ms=725000)])),
+            _doc("weekly_plan", "2026-11-05", _plan([_hr_section("64%", "twelve minutes", capped_ms=730000)])),
+        ]
+    )
+    rows = _plan_rows(warehouse)
+
+    restyled_percent = rows[(date(2026, 11, 4), "HR_ZONES_FOUR_TO_FIVE")]
+    assert restyled_percent["progress_seconds"] == restyled_percent["elapsed_seconds"] == 12 * 60 + 5
+    restyled_elapsed = rows[(date(2026, 11, 5), "HR_ZONES_FOUR_TO_FIVE")]
+    assert restyled_elapsed["elapsed_seconds"] is None
+    assert restyled_elapsed["progress_seconds"] == pytest.approx(0.64 * 1500)

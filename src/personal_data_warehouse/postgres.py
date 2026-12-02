@@ -7334,6 +7334,222 @@ class PostgresWarehouse:
             WHERE d.kind = 'cardio_details'
             """,
         )
+        self._ensure_weekly_plan_views(arr=arr, num=num, day_key=day_key)
+
+    #: What each weekly-plan column means, published as Postgres column
+    #: comments: units and the capped/uncapped HR distinction are not
+    #: guessable from the names.
+    _WEEKLY_PLAN_COLUMN_COMMENTS = {
+        "week_start": "Monday of the plan week (WHOOP weeks run Monday to Sunday).",
+        "snapshot_day": "Day the snapshot was taken (doc_key); one snapshot per day.",
+        "is_latest_in_week": "1 on the week's newest snapshot (the final tally once the week is over), else 0.",
+        "plan_name": "Current plan tile title, e.g. 'Custom'.",
+        "goal_id": "SLEEP_HOURS, HR_ZONES_FOUR_TO_FIVE, ACTIVITIES_ANY_STRAIN or ACTIVITIES_ANY_RECOVERY.",
+        "target_seconds": "Sleep: target per night. HR zones 4-5: target per week. NULL for activity goals.",
+        "progress_seconds": (
+            "Sleep: this week's average per night. HR zones 4-5: time this week, uncapped, as the "
+            "displayed percent (floored) times the target (WHOOP's current_progress_steps stops at the target)."
+        ),
+        "elapsed_seconds": (
+            "HR zones 4-5 only: WHOOP's exact uncapped elapsed time this week, to the second "
+            "(upper_left_display); NULL for other goals or when missing or unparseable."
+        ),
+        "target_days": "Activity goals: days required this week.",
+        "progress_days": "Activity goals: days done this week, uncapped (5 of 3 is 5).",
+        "progress_percent": "100 * progress / target, uncapped.",
+        "goal_met": "1 when WHOOP's checkmark on the goal card is set, else 0.",
+        "plan_progress_percent": "WHOOP's goals-accomplished percent for the whole plan at this snapshot.",
+        "progress_display": "WHOOP's raw progress string; parsed columns are NULL when it does not parse.",
+    }
+    _WEEKLY_PLAN_RESULT_COLUMN_COMMENTS = {
+        "week_start": "Monday of the week judged (the summary doc's week minus 7 days).",
+        "goal_id": "SLEEP_HOURS, HR_ZONES_FOUR_TO_FIVE or ACTIVITIES (both activity goals); NULL for an unknown title.",
+        "progress_seconds": "Sleep: average per night. HR zones 4-5: time in the week, minute precision.",
+        "progress_count": "Activity Goals: activity goals met (of target_count).",
+        "target_count": "Activity Goals: activity goals in the plan.",
+        "status": "WHOOP's verdict: COMPLETE or MISSED.",
+        "snapshot_day": "The doc that carried this summary: the newest in the following week.",
+        "progress_display": "WHOOP's raw progress string; parsed columns are NULL when it does not parse.",
+    }
+
+    def _ensure_weekly_plan_views(self, *, arr, num, day_key) -> None:
+        """WHOOP's Weekly Plan, from the daily ``weekly_plan`` documents.
+
+        Each day's doc is the plan screen as of that day: one goal card per
+        goal (sleep hours per night, HR zones 4-5 minutes per week, strain and
+        recovery activity days). Its ``summary`` (Monday to Thursday docs
+        only, a JSON null otherwise) is WHOOP's verdict on the week before.
+        Every display string is parsed by a regex-guarded CASE, so a restyle
+        is a NULL beside the raw ``progress_display``, never an error.
+        """
+
+        def hm(expr: str) -> str:
+            # 'H:MM' -> seconds ('5:46' is 20760).
+            return (
+                f"(CASE WHEN {expr} ~ '^[0-9]+:[0-5][0-9]$' THEN "
+                f"split_part({expr}, ':', 1)::bigint * 3600 + split_part({expr}, ':', 2)::bigint * 60 END)"
+            )
+
+        def hms(expr: str) -> str:
+            # 'H:MM:SS' -> seconds ('0:40:29' is 2429).
+            return (
+                f"(CASE WHEN {expr} ~ '^[0-9]+:[0-5][0-9]:[0-5][0-9]$' THEN "
+                f"split_part({expr}, ':', 1)::bigint * 3600 + split_part({expr}, ':', 2)::bigint * 60 "
+                f"+ split_part({expr}, ':', 3)::bigint END)"
+            )
+
+        def leading_hm(expr: str) -> str:
+            # '8:00+ Hours' -> 28800.
+            match = f"regexp_match({expr}, '^([0-9]+):([0-5][0-9])\\M')"
+            return f"(({match})[1]::bigint * 3600 + ({match})[2]::bigint * 60)"
+
+        def percent(expr: str) -> str:
+            return f"(CASE WHEN {expr} ~ '^[0-9]+(\\.[0-9]+)?%$' THEN rtrim({expr}, '%')::double precision END)"
+
+        def fraction(expr: str, index: int) -> str:
+            # 'n/m' -> n (index 1) or m (index 2).
+            return f"(regexp_match({expr}, '^([0-9]+)/([0-9]+)$'))[{index}]::bigint"
+
+        self._ensure_view(
+            "marts_health_weekly_plan",
+            f"""
+            CREATE OR REPLACE VIEW @marts_health_weekly_plan AS
+            WITH cards AS (
+                SELECT
+                    d.account,
+                    {day_key("d.doc_key")} AS snapshot_day,
+                    d.collected_at,
+                    d.raw_json -> 'plan' AS plan,
+                    COALESCE(NULLIF(c.card -> 'content' ->> 'id', ''), s.section ->> 'id') AS goal_id,
+                    c.card -> 'content' AS content
+                FROM @whoop_private_documents d
+                CROSS JOIN LATERAL jsonb_array_elements({arr("d.raw_json -> 'plan' -> 'goal_section'")})
+                    AS s(section)
+                CROSS JOIN LATERAL jsonb_array_elements({arr("s.section -> 'goal_cards'")}) AS c(card)
+                WHERE d.kind = 'weekly_plan'
+                  AND d.doc_key ~ '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}$'
+                  AND jsonb_typeof(c.card -> 'content') = 'object'
+            ),
+            parsed AS (
+                SELECT
+                    cards.*,
+                    date_trunc('week', snapshot_day)::date AS week_start,
+                    NULLIF(content ->> 'progress_display', '') AS progress_display,
+                    content -> 'progress_breakdown' AS breakdown,
+                    (
+                        SELECT h -> 'content'
+                        FROM jsonb_array_elements({arr("plan -> 'header_items'")}) WITH ORDINALITY AS hi(h, n)
+                        WHERE h ->> 'type' = 'CURRENT_PLAN_TILE'
+                        ORDER BY n
+                        LIMIT 1
+                    ) AS plan_tile
+                FROM cards
+            ),
+            measured AS (
+                SELECT
+                    parsed.*,
+                    COALESCE(
+                        -- HR zones: total_progress_steps is the target in ms.
+                        ({num("breakdown ->> 'total_progress_steps'")} / 1000)::bigint,
+                        -- Sleep: the card title is the target, 'H:MM+ Hours'.
+                        {leading_hm("content ->> 'title'")}
+                    ) AS target_seconds,
+                    COALESCE(
+                        {fraction("progress_display", 2)},
+                        ({num("content ->> 'goal_days'")})::bigint
+                    ) AS target_days,
+                    {fraction("progress_display", 1)} AS progress_days
+                FROM parsed
+            ),
+            valued AS (
+                SELECT
+                    measured.*,
+                    CASE WHEN breakdown IS NOT NULL
+                         -- current_progress_steps stops at the target; the
+                         -- displayed percent does not. The exact elapsed
+                         -- time is the fallback when the percent is restyled.
+                         THEN COALESCE(
+                             {percent("progress_display")} * target_seconds / 100,
+                             {hms("breakdown ->> 'upper_left_display'")}::double precision
+                         )
+                         ELSE {hm("progress_display")}::double precision
+                    END AS progress_seconds,
+                    {hms("breakdown ->> 'upper_left_display'")} AS elapsed_seconds
+                FROM measured
+            )
+            SELECT
+                account,
+                week_start,
+                snapshot_day,
+                collected_at,
+                (snapshot_day = max(snapshot_day) OVER (PARTITION BY account, week_start))::int::bigint AS is_latest_in_week,
+                NULLIF(plan_tile ->> 'title_display', '') AS plan_name,
+                NULLIF(plan_tile -> 'destination' -> 'parameters' ->> 'plan_id', '') AS plan_id,
+                goal_id,
+                COALESCE(NULLIF(content ->> 'title_display', ''), NULLIF(content ->> 'title', '')) AS title,
+                target_seconds,
+                progress_seconds,
+                elapsed_seconds,
+                target_days,
+                progress_days,
+                round((CASE
+                    WHEN target_seconds > 0 THEN 100 * progress_seconds / target_seconds
+                    WHEN target_days > 0 THEN 100.0 * progress_days / target_days
+                END)::numeric, 1)::double precision AS progress_percent,
+                (COALESCE(content ->> 'checkmark_style', '') = 'ENABLED')::int::bigint AS goal_met,
+                {num("plan -> 'progress_bar' ->> 'percent_value'")} AS plan_progress_percent,
+                progress_display
+            FROM valued
+            """,
+        )
+        self._ensure_column_comments("marts_health_weekly_plan", self._WEEKLY_PLAN_COLUMN_COMMENTS)
+
+        title = "NULLIF(i.item ->> 'title_display', '')"
+        progress = "NULLIF(i.item ->> 'progress_display', '')"
+        self._ensure_view(
+            "marts_health_weekly_plan_results",
+            f"""
+            CREATE OR REPLACE VIEW @marts_health_weekly_plan_results AS
+            WITH summaries AS (
+                -- Monday to Thursday docs carry the previous week's verdict;
+                -- the newest one with items wins.
+                SELECT DISTINCT ON (d.account, (date_trunc('week', {day_key("d.doc_key")})::date - 7))
+                    d.account,
+                    (date_trunc('week', {day_key("d.doc_key")})::date - 7) AS week_start,
+                    {day_key("d.doc_key")} AS snapshot_day,
+                    d.collected_at,
+                    d.raw_json -> 'summary' AS summary
+                FROM @whoop_private_documents d
+                WHERE d.kind = 'weekly_plan'
+                  AND d.doc_key ~ '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}$'
+                  AND jsonb_array_length({arr("d.raw_json -> 'summary' -> 'summary' -> 'items'")}) > 0
+                ORDER BY d.account, (date_trunc('week', {day_key("d.doc_key")})::date - 7), d.doc_key DESC
+            )
+            SELECT
+                s.account,
+                s.week_start,
+                NULLIF(s.summary ->> 'plan_id', '') AS plan_id,
+                i.item_index::bigint AS item_index,
+                CASE
+                    WHEN {title} ~* 'sleep' THEN 'SLEEP_HOURS'
+                    WHEN {title} ~* 'hr zones' THEN 'HR_ZONES_FOUR_TO_FIVE'
+                    WHEN {title} ~* '^activit' THEN 'ACTIVITIES'
+                END AS goal_id,
+                {title} AS title,
+                {hm(progress)} AS progress_seconds,
+                {fraction(progress, 1)} AS progress_count,
+                {fraction(progress, 2)} AS target_count,
+                NULLIF(i.item ->> 'style', '') AS status,
+                {progress} AS progress_display,
+                s.snapshot_day,
+                s.collected_at
+            FROM summaries s
+            CROSS JOIN LATERAL jsonb_array_elements({arr("s.summary -> 'summary' -> 'items'")})
+                WITH ORDINALITY AS i(item, item_index)
+            WHERE jsonb_typeof(i.item) = 'object'
+            """,
+        )
+        self._ensure_column_comments("marts_health_weekly_plan_results", self._WEEKLY_PLAN_RESULT_COLUMN_COMMENTS)
 
     def ensure_agent_sessions_tables(self) -> None:
         self._ensure_table_group(_AI_CONVERSATION_EVENT_TABLES)
@@ -9650,7 +9866,12 @@ class PostgresWarehouse:
         if not current_type or current_type[0][0] != type_comment:
             self._raw_command(f"COMMENT ON TYPE {type_ref} IS %s", (type_comment,))
 
-        table_ref = self.sql_relation("timeline_events")
+        self._ensure_column_comments("timeline_events", self._TIMELINE_EVENT_COLUMN_COMMENTS)
+
+    def _ensure_column_comments(self, relation: str, comments: dict[str, str]) -> None:
+        """Write each column comment that drifted; probe first so an ensure
+        that changes nothing writes nothing."""
+        table_ref = self.sql_relation(relation)
         current = {
             column: comment
             for column, comment in self._query(
@@ -9662,7 +9883,7 @@ class PostgresWarehouse:
                 (table_ref,),
             )
         }
-        for column, comment in self._TIMELINE_EVENT_COLUMN_COMMENTS.items():
+        for column, comment in comments.items():
             if column not in current or current[column] == comment:
                 continue
             self._raw_command(

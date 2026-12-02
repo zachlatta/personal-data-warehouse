@@ -4594,6 +4594,30 @@
       "comment": "GPS routes. Points per workout_id, in point_index order."
     },
     {
+      "id": "marts_health_weekly_plan",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "health",
+      "schema": "marts_health",
+      "name": "weekly_plan",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "WHOOP Weekly Plan. Per day and goal: target, progress (seconds or days), goal_met; is_latest_in_week."
+    },
+    {
+      "id": "marts_health_weekly_plan_results",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "health",
+      "schema": "marts_health",
+      "name": "weekly_plan_results",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Weekly Plan verdict. WHOOP's COMPLETE/MISSED per goal for the judged week_start."
+    },
+    {
       "id": "notification_state",
       "kind": "table",
       "layer": "ops",

@@ -282,8 +282,12 @@ func TestOverviewGuidanceStaysWithinBudget(t *testing.T) {
 	// base_whoop_private.stress_samples ("Per-minute stress samples.") and
 	// marts_health.stress_samples ("Per-minute stress."): 11066. 11066 is those
 	// two lines and no more.
-	if guidance > 11066 {
-		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11066)", guidance)
+	//
+	// 2026-12-01: the WHOOP Weekly Plan added marts_health.weekly_plan
+	// ("WHOOP Weekly Plan.") and marts_health.weekly_plan_results ("Weekly
+	// Plan verdict."): 11118. 11118 is those two lines and no more.
+	if guidance > 11118 {
+		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11118)", guidance)
 	}
 	if guidance < 3000 {
 		t.Fatalf("catalog guidance renders only %d bytes; it is not reaching the caller", guidance)
