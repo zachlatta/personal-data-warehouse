@@ -57,6 +57,9 @@ fi
 # egress proxy waits a day rather than adding its timeout to every run.
 update_stamp="$state_dir/pdw-update.stamp"
 update_every="${PDW_HOOK_UPDATE_INTERVAL_SECONDS:-86400}"
+# A malformed interval would make the test below an error, read as false, and
+# switch the update off for good; fall back to a day instead.
+case "$update_every" in '' | *[!0-9]*) update_every=86400 ;; esac
 now=$(date +%s)
 last_update=$(cat "$update_stamp" 2>/dev/null || true)
 case "$last_update" in '' | *[!0-9]*) last_update=0 ;; esac

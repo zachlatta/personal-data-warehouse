@@ -110,3 +110,20 @@ def test_a_failed_update_never_costs_the_ingest(tmp_path: Path) -> None:
     _run(home, runtime)
     calls = (tmp_path / "calls.log").read_text().splitlines()
     assert [call.split("|")[0] for call in calls].count("update") == 1
+
+
+def test_a_malformed_update_interval_falls_back_to_a_day(tmp_path: Path) -> None:
+    """A non-numeric interval must not quietly turn the daily update off.
+
+    `[ N -ge abc ]` is an error, which reads as false, so a typo in
+    PDW_HOOK_UPDATE_INTERVAL_SECONDS would have skipped every update with only
+    a stderr line the hook runtime discards.
+    """
+    home, runtime = _home(tmp_path, ingest_rc=0)
+    result = _run(home, runtime, PDW_HOOK_UPDATE_INTERVAL_SECONDS="1d")
+    assert "integer expression expected" not in result.stderr
+    calls = (tmp_path / "calls.log").read_text().splitlines()
+    assert calls[0].startswith("update|")
+    _run(home, runtime, PDW_HOOK_UPDATE_INTERVAL_SECONDS="1d")
+    calls = (tmp_path / "calls.log").read_text().splitlines()
+    assert [call.split("|")[0] for call in calls].count("update") == 1
