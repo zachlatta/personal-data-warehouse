@@ -51,10 +51,84 @@ fi
 
 # Keep pdw current. The background self-update is off (above), and nothing
 # else updates this VM: the session manifest and source observation shipped on
-# 2026-11-11 and had still not reached it three weeks later. So the hook runs
-# the explicit update itself, once a day, before the ingest that will use it.
+# 2026-11-11 and had still not reached it three weeks later. So the hook
+# updates pdw itself, once a day, before the ingest that will use it.
+#
+# It installs the release itself rather than running `pdw update`, because
+# that command is only as good as the binary already here: the VM sat on
+# v0.0.739, whose `pdw update` asks api.github.com unauthenticated, and Muse's
+# shared egress IP is rate-limited there (http 403, 2026-12-02). The hook reads
+# the app's release proxy instead (/cli/release/latest, assets under
+# /cli/release/download/), the same path install.sh and every current
+# `pdw update` use; the ingest needs the app reachable anyway.
+pdw_app_url() {
+    local url="${PDW_API_URL:-}"
+    local config="${XDG_CONFIG_HOME:-$HOME/.config}/pdw/config.json"
+    if [ -z "$url" ] && [ -r "$config" ]; then
+        url=$(sed -n 's/.*"base_url": *"\([^"]*\)".*/\1/p' "$config" | head -n 1)
+    fi
+    url="${url:-https://personal-data-warehouse.zachlatta.com}"
+    printf '%s\n' "${url%/}"
+}
+
+# Runs in a subshell so its trap removes the staging directory on every exit.
+# Prints one line for the run log; a nonzero status means nothing was installed.
+update_pdw() (
+    base=$(pdw_app_url)
+    case "$(uname -s)" in
+        Linux) os=linux ;;
+        Darwin) os=darwin ;;
+        *) echo "unsupported OS $(uname -s)"; exit 1 ;;
+    esac
+    case "$(uname -m)" in
+        x86_64 | amd64) arch=amd64 ;;
+        aarch64 | arm64) arch=arm64 ;;
+        armv7*) arch=arm ;;
+        *) echo "unsupported architecture $(uname -m)"; exit 1 ;;
+    esac
+    # Three requests, 90 seconds at most between them.
+    curl_opts=(-fsSL --connect-timeout 10)
+    latest=$(curl "${curl_opts[@]}" --max-time 15 "$base/cli/release/latest" 2>&1) \
+        || { echo "could not read $base/cli/release/latest: $(printf '%s' "$latest" | tail -n 1)"; exit 1; }
+    tag=$(printf '%s' "$latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
+    tag_pattern='^pdw-cli/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+    [[ "$tag" =~ $tag_pattern ]] || { echo "latest tag '$tag' is not a pdw release"; exit 1; }
+    version="${tag#pdw-cli/}"
+    current=$("$pdw" version 2>/dev/null | head -n 1)
+    if [ "$current" = "$version" ]; then
+        echo "$version is the latest release"
+        exit 0
+    fi
+
+    asset="pdw-cli_${version}_${os}_${arch}.tar.gz"
+    # Stage beside the binary so the final mv is a rename on one filesystem:
+    # the hook never runs a half-written pdw.
+    tmp=$(mktemp -d "$(dirname "$pdw")/.pdw-update.XXXXXX") || { echo "cannot stage beside $pdw"; exit 1; }
+    trap 'rm -rf "$tmp"' EXIT
+    download="$base/cli/release/download/$tag"
+    curl "${curl_opts[@]}" --max-time 15 -o "$tmp/SHA256SUMS" "$download/SHA256SUMS" 2>/dev/null \
+        || { echo "could not download $download/SHA256SUMS"; exit 1; }
+    curl "${curl_opts[@]}" --max-time 60 -o "$tmp/$asset" "$download/$asset" 2>/dev/null \
+        || { echo "could not download $download/$asset"; exit 1; }
+    expected=$(awk -v name="$asset" '$2 == name {print $1}' "$tmp/SHA256SUMS" | head -n 1)
+    [ -n "$expected" ] || { echo "no SHA256SUMS entry for $asset"; exit 1; }
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual=$(sha256sum "$tmp/$asset" | awk '{print $1}')
+    else
+        actual=$(shasum -a 256 "$tmp/$asset" | awk '{print $1}')
+    fi
+    [ "$expected" = "$actual" ] || { echo "checksum mismatch for $asset: expected $expected, got $actual"; exit 1; }
+    tar -xzf "$tmp/$asset" -C "$tmp" pdw-cli 2>/dev/null || { echo "$asset has no pdw-cli binary"; exit 1; }
+    chmod 0755 "$tmp/pdw-cli"
+    reports=$("$tmp/pdw-cli" version 2>/dev/null | head -n 1)
+    [ "$reports" = "$version" ] || { echo "the downloaded binary reports '$reports', not $version"; exit 1; }
+    mv -f "$tmp/pdw-cli" "$pdw" || { echo "could not replace $pdw"; exit 1; }
+    echo "${current:-unknown} -> $version installed"
+)
+
 # The stamp is written first, so an update that fails or hangs behind the
 # egress proxy waits a day rather than adding its timeout to every run.
+# PDW_HOOK_UPDATE_INTERVAL_SECONDS=0 runs it now.
 update_stamp="$state_dir/pdw-update.stamp"
 update_every="${PDW_HOOK_UPDATE_INTERVAL_SECONDS:-86400}"
 # A malformed interval would make the test below an error, read as false, and
@@ -65,16 +139,12 @@ last_update=$(cat "$update_stamp" 2>/dev/null || true)
 case "$last_update" in '' | *[!0-9]*) last_update=0 ;; esac
 if [ $((now - last_update)) -ge "$update_every" ]; then
     printf '%s\n' "$now" >"$update_stamp"
-    if command -v timeout >/dev/null 2>&1; then
-        update_output=$(timeout 90 "$pdw" update 2>&1)
+    if update_output=$(update_pdw 2>&1); then
+        update_result="pdw update: $update_output"
     else
-        update_output=$("$pdw" update 2>&1)
+        update_result="pdw update failed: $update_output"
     fi
-    update_rc=$?
-    {
-        printf '=== %s pdw update rc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$update_rc"
-        printf '%s\n' "$update_output" | tail -n 5
-    } >>"$run_log"
+    printf '=== %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(printf '%s' "$update_result" | tail -n 1)" >>"$run_log"
 fi
 
 started=$(date +%s)

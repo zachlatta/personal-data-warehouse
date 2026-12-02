@@ -503,13 +503,21 @@ time. Reconcile a session whose file's `modified_at` is at least 15 minutes olde
 shard's: it must be in `marts_ai_conversations.sessions` (`source = 'muse'`) with the same
 `event_count`, unless the session has grown since (`ended_at` after the shard's
 `modified_at`). The VM's background self-update is off (the hook sets
-`PDW_NO_AUTO_UPDATE=1`; it hangs behind the egress proxy), so the hook runs the explicit
-`pdw update` itself, at most once a day (`~/.local/state/pdw/pdw-update.stamp`, 90 s
-timeout, result in the run log), before that run's ingest. Until 2026-12-02 nothing did:
-the manifest and the source observation shipped 2026-11-11 and three weeks later the VM had
-published neither, so the `muse` detector read `unknown`. The hook itself is a copy on the
-VM (`~/hooks/scripts/pdw-ingest.sh`) that `pdw update` does not touch; a hook change still
-needs Muse to copy it again (`ops/muse/README.md`).
+`PDW_NO_AUTO_UPDATE=1`; it hangs behind the egress proxy), so the hook updates `pdw`
+itself, at most once a day (`~/.local/state/pdw/pdw-update.stamp`; curl limits keep it
+within 90 s; `PDW_HOOK_UPDATE_INTERVAL_SECONDS=0` forces it; result in the run log), before
+that run's ingest. Until 2026-12-02 nothing did: the manifest and the source observation
+shipped 2026-11-11 and three weeks later the VM had published neither, so the `muse`
+detector read `unknown`. The hook does not run `pdw update`, because that command is only
+as good as the binary already there: the VM was on v0.0.739, whose `pdw update` asks
+`api.github.com` unauthenticated, and Muse's shared egress IP got `http 403: API rate limit
+exceeded` (2026-12-02). Every `pdw` since 2026-10-09 updates through the app's release
+proxy (`internal/clirelease`), and the hook uses that same proxy directly: it reads
+`/cli/release/latest` from the app `pdw` is logged in to, downloads the tarball and
+`SHA256SUMS`, checks the SHA-256 and that the new binary reports the tag's version, and
+renames it over `~/.local/bin/pdw` from a staging directory beside it. The hook itself is a
+copy on the VM (`~/hooks/scripts/pdw-ingest.sh`) that this update does not touch; a hook
+change still needs Muse to copy it again (`ops/muse/README.md`).
 
 What PDW does **not** get: Muse's Postgres (feed, goals, ideas, device and health tables)
 is reachable only through the agent's own read-only `muse.db` tool, not from a shell, and
