@@ -35,7 +35,7 @@ def _platform() -> str:
     return f"{platform.system().lower()}_{arch}"
 
 
-def _fake_pdw(version: str, calls: Path, *, ingest_rc: int = 0, update_rc: int = 0) -> str:
+def _fake_pdw(version: str, calls: Path, *, ingest_rc: int = 0) -> str:
     return (
         "#!/usr/bin/env bash\n"
         f'printf "%s|MUSE_ACCOUNT=%s|NO_UPDATE=%s|HOME=%s|BIN={version}\\n" '
@@ -43,7 +43,6 @@ def _fake_pdw(version: str, calls: Path, *, ingest_rc: int = 0, update_rc: int =
         f'if [ "$1" = version ]; then echo "{version}"; exit 0; fi\n'
         'if [ "$1" = ingest ]; then echo "Muse upload complete: transcripts=1"; '
         f'[ {ingest_rc} -ne 0 ] && echo "pdw ingest muse: boom" >&2; exit {ingest_rc}; fi\n'
-        f'if [ "$1" = update ]; then exit {update_rc}; fi\n'
         "exit 0\n"
     )
 
@@ -108,13 +107,13 @@ def app(tmp_path: Path) -> Iterator[FakeApp]:
         server.server_close()
 
 
-def _home(tmp_path: Path, *, ingest_rc: int = 0, update_rc: int = 0, version: str = OLD_VERSION) -> tuple[Path, Path]:
+def _home(tmp_path: Path, *, ingest_rc: int = 0, version: str = OLD_VERSION) -> tuple[Path, Path]:
     home = tmp_path / "hatch"
     (home / ".local" / "bin").mkdir(parents=True)
     (home / ".config" / "pdw").mkdir(parents=True)
     (home / ".config" / "pdw" / "muse.env").write_text("MUSE_ACCOUNT=z@example.test\n")
     pdw = home / ".local" / "bin" / "pdw"
-    pdw.write_text(_fake_pdw(version, tmp_path / "calls.log", ingest_rc=ingest_rc, update_rc=update_rc))
+    pdw.write_text(_fake_pdw(version, tmp_path / "calls.log", ingest_rc=ingest_rc))
     pdw.chmod(0o755)
     runtime = tmp_path / "runtime.sh"
     runtime.write_text(FAKE_RUNTIME)
