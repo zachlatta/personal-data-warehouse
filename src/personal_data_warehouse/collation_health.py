@@ -277,7 +277,7 @@ class CollationHealthCollector:
 
         The collation and amcheck rows cost a daily amount of work; the
         checksum counter is one catalog read, and corruption should colour
-        /pipelines within minutes, not by tomorrow's 03:41 run. Upserts the one
+        /pipelines within minutes, not by tomorrow's 09:41 run. Upserts the one
         row and prunes nothing.
         """
         finding = self._checksum_finding()

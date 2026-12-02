@@ -398,7 +398,7 @@ SEARCH_TEXT_POOL_PART_LOW_VOLUME = 1
 # PostgreSQL 18 prefetches neither for a plain index scan -- and nothing can
 # split one ordered scan, because every filter applies after the heap visit.
 # So the 5,000-row pool was ONE serial chain of random reads: 4,448 reads,
-# 719 ms of read wait for one cold scoped pool on production 2026-12-02, and
+# 719 ms of read wait for one cold scoped pool on production 2026-12-02 UTC, and
 # p50 5.3 s for the scoped lexical leg of real idle-host searches over 2 s
 # (2026-11-25..12-02). Measured the same night, 4,000 random timeline heap
 # reads took 1.32 s as one chain and 0.39 s as four concurrent chains of
@@ -3111,6 +3111,18 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "slack_files",
         "CREATE INDEX CONCURRENTLY IF NOT EXISTS slack_files_created_at_idx ON @slack_files (created_at DESC)",
     ),
+    # The hourly Slack image-fingerprint candidate pick (contract C6). It
+    # seq-scanned the 2 GB files heap on every call: 165 calls and 258 GB
+    # through shared buffers in a week (production, 2026-12-02 UTC), evicting
+    # the search working set. Its keys and time come from this partial index
+    # over live images (~1M of 1.7M rows); details are read for the slice only.
+    IndexSpec(
+        "slack_files_image_candidate_idx",
+        "slack_files",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS slack_files_image_candidate_idx "
+        "ON @slack_files (account, team_id, file_id, created_at) "
+        "WHERE mimetype LIKE 'image/%' AND is_deleted = 0 AND url_private <> ''",
+    ),
     # The notification fan-out attaches a Slack message's image by message
     # under a one-second bound (resolveImageAttachmentForRow); the primary key
     # leads with file_id, so it cannot serve that lookup.
@@ -3386,12 +3398,23 @@ SEARCH_CHUNK_VECTOR_TRIGGERS: tuple[tuple[str, str], ...] = (
 )
 
 
-POSTGRES_OBSOLETE_INDEXES: tuple[tuple[str, str], ...] = (
+# Indexes a previous search_text() names, retired only once no function in
+# the warehouse names them any more. The pre-shard search_text() named the
+# unsharded attention index as a LITERAL in a scoring CASE arm, which the
+# planner folds on every call: dropping it before CREATE OR REPLACE installs
+# the new function fails every search ("index ... does not exist"). The
+# generic obsolete-index pass runs inside _ensure_indexes, BEFORE the function
+# refresh, so these are dropped after it, under the search-schema lock that
+# every function refresh (old code too) takes, and only while no pg_proc body
+# in the warehouse's schemas still names them.
+POSTGRES_INDEXES_RETIRED_BY_SEARCH_FUNCTIONS: tuple[str, ...] = (
     # The unsharded big attention and agent-work BM25 indexes, replaced by
     # their hash shards (SEARCH_TEXT_POOL_SHARDS) so a scoped pool fetches its
     # heap rows on several workers instead of one serial chain.
-    ("timeline_events_search_text_bm25_attention_idx", "timeline_events"),
-    ("timeline_events_search_text_bm25_agent_work_idx", "timeline_events"),
+    "timeline_events_search_text_bm25_attention_idx",
+    "timeline_events_search_text_bm25_agent_work_idx",
+)
+POSTGRES_OBSOLETE_INDEXES: tuple[tuple[str, str], ...] = (
     # The global ANN graph over per-sha vectors (on search_chunk_embeddings),
     # replaced by the per-partition graphs on search_chunk_vectors. Retired
     # through the vector table's ensure, which runs only after the semantic
@@ -7996,7 +8019,7 @@ class PostgresWarehouse:
                 CASE
                     -- Judged against the COLLATION collector's own cadence, not
                     -- the ten-minutely freshness collector's. That asset runs
-                    -- daily at 03:41 because it costs a bounded sequential scan
+                    -- daily at 09:41 because it costs a bounded sequential scan
                     -- of every unique index's heap; measuring it against
                     -- COLLECTOR_STALE_SECONDS (1 hour) made every one of its
                     -- 252 rows read `unknown` for ~96% of each day -- the level
@@ -17485,23 +17508,32 @@ class PostgresWarehouse:
         # download and flagged ~6,500 a day as excessive_downloads. Looked up
         # only for the selected slice: parsing raw_json for the whole pending
         # set on every run would cost far more than the slice.
+        # Two steps, so the pick never reads the files heap wide: the keys,
+        # time and attempt count of the newest undone images come from
+        # slack_files_image_candidate_idx (an index-only scan; the image
+        # filter below is that index's predicate, as literals), and the
+        # details the fetcher needs are read for the selected slice only.
         rows = self._query_dicts(
             """
             SELECT
-                c.*,
-                COALESCE(t.thumbnail_url, '') AS thumbnail_url,
-                COALESCE(t.is_external, 0) AS is_external,
-                COALESCE(t.file_mode, '') AS file_mode,
-                COALESCE(t.external_type, '') AS external_type
+                c.account,
+                c.team_id,
+                c.file_id,
+                d.url_private,
+                d.mimetype,
+                d.name,
+                d.size,
+                c.created_at,
+                c.attempts,
+                COALESCE(d.thumbnail_url, '') AS thumbnail_url,
+                COALESCE(d.is_external, 0) AS is_external,
+                COALESCE(d.file_mode, '') AS file_mode,
+                COALESCE(d.external_type, '') AS external_type
             FROM (
             SELECT
                 f.account,
                 f.storage_key AS team_id,
                 f.attachment_id AS file_id,
-                max(f.storage_url) AS url_private,
-                max(f.mime_type) AS mimetype,
-                max(f.filename) AS name,
-                max(f.size_bytes) AS size,
                 max(f.occurred_at) AS created_at,
                 COALESCE(max(l.attempts), 0) AS attempts
             FROM @marts_files_attachments f
@@ -17510,7 +17542,7 @@ class PostgresWarehouse:
                AND l.team_id = f.storage_key
                AND l.file_id = f.attachment_id
             WHERE f.source = 'slack'
-              AND f.mime_type LIKE %s
+              AND f.mime_type LIKE 'image/%%'
               AND f.is_deleted = 0
               AND f.storage_url <> ''
               AND (
@@ -17527,6 +17559,10 @@ class PostgresWarehouse:
             ) AS c
             LEFT JOIN LATERAL (
                 SELECT
+                    max(a.storage_url) FILTER (WHERE a.live_image) AS url_private,
+                    max(a.mime_type) FILTER (WHERE a.live_image) AS mimetype,
+                    max(a.filename) FILTER (WHERE a.live_image) AS name,
+                    max(a.size_bytes) FILTER (WHERE a.live_image) AS size,
                     COALESCE(max(NULLIF(a.thumbnail_url, '')), '') AS thumbnail_url,
                     COALESCE(max(a.is_external), 0) AS is_external,
                     CASE
@@ -17534,15 +17570,20 @@ class PostgresWarehouse:
                         ELSE COALESCE(max(NULLIF(a.file_mode, '')), '')
                     END AS file_mode,
                     COALESCE(max(NULLIF(a.external_type, '')), '') AS external_type
-                FROM @marts_files_attachments a
-                WHERE a.source = 'slack'
-                  AND a.account = c.account
-                  AND a.storage_key = c.team_id
-                  AND a.attachment_id = c.file_id
-            ) AS t ON true
+                FROM (
+                    SELECT x.*,
+                           (x.mime_type LIKE 'image/%%' AND x.is_deleted = 0
+                            AND x.storage_url <> '') AS live_image
+                    FROM @marts_files_attachments x
+                    WHERE x.source = 'slack'
+                      AND x.account = c.account
+                      AND x.storage_key = c.team_id
+                      AND x.attachment_id = c.file_id
+                ) AS a
+            ) AS d ON true
             ORDER BY c.created_at DESC
             """,
-            ("image/%", int(max_attempts), now, int(limit)),
+            (int(max_attempts), now, int(limit)),
         )
         return rows
 
@@ -18382,8 +18423,61 @@ class PostgresWarehouse:
             return
         try:
             self._ensure_search_views_if_possible_locked()
+            # After the refresh and still under its lock, so no function
+            # refresh (this code's or an older deploy's) can interleave.
+            self._drop_indexes_retired_by_search_functions()
         finally:
             self._command("SELECT pg_advisory_unlock(%s)", (SEARCH_SCHEMA_REFRESH_LOCK_ID,))
+
+    def _drop_indexes_retired_by_search_functions(self) -> None:
+        """Drop POSTGRES_INDEXES_RETIRED_BY_SEARCH_FUNCTIONS no function names.
+
+        A retired index stays while any function body in the warehouse's
+        schemas still names it: a planner-folded literal there fails every
+        call once the index is gone.
+        """
+        schemas = self.physical_schema_names(include_hidden=True)
+        replacements = (*SEARCH_TEXT_ATTENTION_SHARD_INDEXES, *SEARCH_TEXT_AGENT_WORK_SHARD_INDEXES)
+        try:
+            # Keep the old indexes until every shard replacing them is valid:
+            # a revert during the CONCURRENTLY builds then finds its index.
+            ready = self._query(
+                """
+                SELECT count(*) FROM pg_index AS i
+                INNER JOIN pg_class AS c ON c.oid = i.indexrelid
+                INNER JOIN pg_namespace AS n ON n.oid = c.relnamespace
+                WHERE n.nspname = ANY(%s) AND c.relname = ANY(%s)
+                  AND i.indisvalid AND i.indisready
+                """,
+                (schemas, list(replacements)),
+            )
+            if not ready or int(ready[0][0]) < len(replacements):
+                return
+            present = self._query(
+                """
+                SELECT c.relname, n.nspname
+                FROM pg_class AS c
+                INNER JOIN pg_namespace AS n ON n.oid = c.relnamespace
+                WHERE n.nspname = ANY(%s) AND c.relname = ANY(%s) AND c.relkind = 'i'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM pg_proc AS p
+                      INNER JOIN pg_namespace AS pn ON pn.oid = p.pronamespace
+                      WHERE pn.nspname = ANY(%s)
+                        AND strpos(p.prosrc, c.relname) > 0
+                  )
+                """,
+                (schemas, list(POSTGRES_INDEXES_RETIRED_BY_SEARCH_FUNCTIONS), schemas),
+            )
+        except Exception:
+            logger.warning("Could not look up indexes retired by the search functions", exc_info=True)
+            return
+        for name, schema in present:
+            try:
+                self._command(
+                    f"DROP INDEX CONCURRENTLY IF EXISTS {_identifier(str(schema))}.{_identifier(str(name))}"
+                )
+            except Exception:
+                logger.warning("Could not drop retired search index %s", name, exc_info=True)
 
     def _acquire_advisory_lock_without_snapshot(self, key: int, *, wait_seconds: float) -> bool:
         """Take session advisory lock ``key``, waiting at most ``wait_seconds``.
@@ -19135,6 +19229,8 @@ class PostgresWarehouse:
             BEGIN
                 -- A scoped pool is one shard per process: its Parallel Append
                 -- needs a worker for every child but the one the leader runs.
+                -- set_config(..., true) is transaction-local, so an error
+                -- before the restore below cannot leak the setting.
                 IF saved_workers::integer < """ + str(SEARCH_TEXT_POOL_SHARDS) + r""" THEN
                     PERFORM set_config('max_parallel_workers_per_gather', '""" + str(SEARCH_TEXT_POOL_SHARDS) + r"""', true);
                 END IF;

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -148,16 +149,27 @@ def test_search_view_refresh_builds_indexes_before_taking_its_lock_and_never_blo
     monkeypatch.setattr(
         warehouse, "_ensure_search_views_if_possible_locked", lambda: steps.append(("locked", None))
     )
+    monkeypatch.setattr(
+        warehouse,
+        "_drop_indexes_retired_by_search_functions",
+        lambda: steps.append(("retire", None)),
+    )
 
     warehouse._ensure_search_views_if_possible()
 
     # The index pass (which may run CREATE INDEX CONCURRENTLY) comes first,
     # outside the lock; the lock is only ever tried, never waited on inside
-    # a blocking pg_advisory_lock statement.
+    # a blocking pg_advisory_lock statement. Retiring the indexes an older
+    # search_text() named comes after the function refresh and inside the
+    # lock, so no function refresh can reinstall a reference between the
+    # check and the drop. DROP INDEX CONCURRENTLY waits only for sessions
+    # holding a lock on the table, never for old snapshots, so the lock's
+    # pollers (which hold neither) cannot deadlock it.
     assert steps == [
         ("indexes", ("timeline_events",)),
         ("SELECT pg_try_advisory_lock(%s)", (SEARCH_SCHEMA_REFRESH_LOCK_ID,)),
         ("locked", None),
+        ("retire", None),
         ("SELECT pg_advisory_unlock(%s)", (SEARCH_SCHEMA_REFRESH_LOCK_ID,)),
     ]
 
@@ -2940,12 +2952,76 @@ def test_only_timeline_bm25_indexes_are_registered() -> None:
     assert "adapter IN (" in agent_small.sql and agent_small.rebuild_on_definition_change
     assert "'noise'" not in postgres_module.SEARCH_TEXT_AGENT_WORK_PRIORITIES_SQL
     # The unsharded big indexes they replace are retired, not left beside the
-    # shards to be maintained on every timeline write.
-    retired = {name for name, _table in postgres_module.POSTGRES_OBSOLETE_INDEXES}
-    assert {
+    # shards to be maintained on every timeline write -- but NOT through the
+    # generic obsolete pass, which runs inside _ensure_indexes before the
+    # function refresh while the old search_text() still names them.
+    retired = set(postgres_module.POSTGRES_INDEXES_RETIRED_BY_SEARCH_FUNCTIONS)
+    assert retired == {
         "timeline_events_search_text_bm25_attention_idx",
         "timeline_events_search_text_bm25_agent_work_idx",
-    } <= retired
+    }
+    assert not retired & {name for name, _table in postgres_module.POSTGRES_OBSOLETE_INDEXES}
+
+
+def test_a_retired_search_index_outlives_every_function_that_names_it(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """The deploy order that would fail every search must not happen.
+
+    The pre-shard search_text() names the unsharded attention index as a
+    literal the planner folds on every call. If the index pass dropped it
+    before CREATE OR REPLACE installed the new function, every search would
+    raise "index ... does not exist" until the refresh ran -- or for as long
+    as an older worker kept reinstalling the old function. So the index pass
+    never drops it, and the post-refresh step drops it only once no function
+    names it and every shard replacing it is valid.
+    """
+    if not _pg_textsearch_usable(warehouse):
+        pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
+    import personal_data_warehouse.postgres as postgres_module
+
+    _ensure_all_table_groups(warehouse)
+    schema = _physical_relation(warehouse, "timeline_events").schema
+    table = _physical_relation(warehouse, "timeline_events")
+    old = "timeline_events_search_text_bm25_attention_idx"
+
+    def exists() -> bool:
+        return bool(
+            warehouse._query(
+                "SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = %s AND c.relname = %s",
+                (schema, old),
+            )
+        )
+
+    warehouse._command(f'CREATE INDEX {old} ON "{table.schema}"."{table.name}" (event_id)')
+    # A function body that still names it, as the pre-shard search_text did.
+    warehouse._command(
+        f'CREATE FUNCTION "{schema}".old_search_probe() RETURNS text LANGUAGE plpgsql AS '
+        f"$f$ BEGIN RETURN '{old}'; END $f$"
+    )
+    # The index pass (which runs before the function refresh) leaves it.
+    warehouse._ensured_index_names.clear()
+    warehouse._ensure_indexes(["timeline_events"])
+    assert exists()
+    # The post-refresh step leaves it while a function names it...
+    warehouse._drop_indexes_retired_by_search_functions()
+    assert exists()
+    # ...and while a shard replacing it is not built.
+    warehouse._command(f'DROP FUNCTION "{schema}".old_search_probe()')
+    missing = postgres_module.SEARCH_TEXT_ATTENTION_SHARD_INDEXES[2]
+    warehouse._command(f'DROP INDEX "{schema}".{missing}')
+    warehouse._drop_indexes_retired_by_search_functions()
+    assert exists()
+    warehouse._ensured_index_names.discard(missing)
+    warehouse._ensure_indexes(["timeline_events"])
+    warehouse._drop_indexes_retired_by_search_functions()
+    assert not exists()
+    # And the full refresh path runs that step after the function refresh.
+    source = inspect.getsource(postgres_module.PostgresWarehouse._ensure_search_views_if_possible)
+    assert source.index("_ensure_search_views_if_possible_locked()") < source.index(
+        "_drop_indexes_retired_by_search_functions()"
+    ) < source.index("pg_advisory_unlock")
 
 
 def test_the_scoped_pool_shards_fit_one_parallel_append() -> None:

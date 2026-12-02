@@ -212,7 +212,7 @@ for an attention-scoped pool from its partial index. Slow searches whose
 slowest leg was the scoped lexical one were the largest group of C6's idle-host slow
 searches. `..._bm25_agent_work_idx` / `..._bm25_agent_work_lowvol_idx` follow the attention
 pair's rules (literal tier predicate, subset test, no adapter list on the big one).
-`search_text_pool` tries attention first. Since 2026-12-02 both scopes' big index is three
+`search_text_pool` tries attention first. Since 2026-12-01 both scopes' big index is three
 hash shards (see the performance contract below), and each scope takes its indexes only
 when every shard and its low-volume partner are valid, because the deploy that adds them
 builds them `CONCURRENTLY` and the shards that exist hold only part of the scope. Until
@@ -686,7 +686,7 @@ guest saw as idle. Three plan faults, fixed in the functions themselves, and a c
   `search_text('boiler inspection', 20, self/direct/cc)` made, 1,309 (86%) were
   `timeline.events` heap pages and 171 the attention BM25 index. Keeping the BM25 indexes
   resident therefore barely moves it.
-- *Since 2026-12-02 the scoped pools' high-volume partition is split by the index, not
+- *Since 2026-12-01 the scoped pools' high-volume partition is split by the index, not
   by a filter.* The second point above is why the split has to live in the index: the
   attention and agent-work high-volume partitions are each three partial BM25 indexes,
   `..._attention_shard{0,1,2}_idx` / `..._agent_work_shard{0,1,2}_idx`, whose predicate
@@ -696,7 +696,7 @@ guest saw as idle. Three plan faults, fixed in the functions themselves, and a c
   PostgreSQL gives a Parallel Append of non-partial children fls(children) workers plus
   the leader, so three shards is the most that still gets a process each
   (`test_the_scoped_pool_shards_fit_one_parallel_append`). Measured on production
-  2026-12-02: real searches over 2 s on an idle host had a scoped lexical leg of p50
+  2026-12-02 UTC (the evening of 2026-12-01 Eastern): real searches over 2 s on an idle host had a scoped lexical leg of p50
   5.3 s, one cold attention pool made 4,448 reads (719 ms of read wait at that hour), and
   4,000 random `timeline.events` heap reads took 1.32 s as one chain against 0.39 s as
   four concurrent chains of 1,000. A hash split keeps every shard a uniform sample, so
@@ -708,6 +708,14 @@ guest saw as idle. Three plan faults, fixed in the functions themselves, and a c
   `test_a_sharded_scope_ranks_and_floors_like_one_unsharded_corpus` holds the order and
   the floor to the unsharded general pool's. The broad (unscoped) pool is not sharded:
   its global index is 8.4 GB over every row, and sharding it is a separate decision.
+  **The unsharded indexes are retired after the function refresh, not by the index
+  pass.** The pre-shard `search_text()` names the unsharded attention index as a literal
+  the planner folds on every call, and the generic obsolete-index drop runs inside
+  `_ensure_indexes`, before `CREATE OR REPLACE`: dropping it there fails every search
+  until the new function lands. `POSTGRES_INDEXES_RETIRED_BY_SEARCH_FUNCTIONS` are
+  dropped by `_drop_indexes_retired_by_search_functions`, under the search-schema lock,
+  only once no function body in the warehouse names them and every shard is valid
+  (`test_a_retired_search_index_outlives_every_function_that_names_it`).
 - *The cache warm now reads the attention-tier heap.* `warm_attention_heap()` runs last in
   `prewarm_search_indexes_if_needed`, so on every deploy, restart, REINDEX and six-hourly
   cold-cache re-warm, after the indexes. It visits every `self`/`direct`/`cc` row through

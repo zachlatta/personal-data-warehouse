@@ -151,7 +151,7 @@ def test_schedule_is_daily_and_skips_overlap(monkeypatch):
     into the ten-minute freshness collector would either make that collector
     expensive or make this check useless.
     """
-    assert collation_health_defs.COLLATION_HEALTH_CRON == "41 3 * * *"
+    assert collation_health_defs.COLLATION_HEALTH_CRON == "41 9 * * *"
     calls = {}
 
     def _fake_guard(context, *, job_name):

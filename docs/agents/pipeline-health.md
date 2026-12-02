@@ -357,7 +357,7 @@ had accumulated: `base_apple_messages.chat_messages` 30,043, `base_slack.message
 differed in `sync_version` and `ingested_at`, which is the upsert-became-insert signature.
 
 **There is now a detector, because Postgres will never be one here.** The `collation_health`
-Dagster asset (daily 03:41) writes `ops.collation_health`, read through
+Dagster asset (daily 09:41 UTC) writes `ops.collation_health`, read through
 `marts_ops.collation_health` and rendered on `/pipelines`. It is detector-only — no `REINDEX`,
 no `CREATE EXTENSION`, no DDL (`test_the_detector_issues_no_ddl_and_no_repair` pins that), and
 a finding keeps the run green so the one signal that matters does not become a permanently red

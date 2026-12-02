@@ -28,8 +28,15 @@ COLLATION_HEALTH_POSTGRES_LOCK_ID = 7_403_111_909
 # Daily, not ten-minutely, and separate from the freshness collector for that
 # reason: the corroborating divergence probe costs a sequential scan of every
 # unique index's heap under the size ceiling (~2 GB of reads on the production
-# shape). 03:41 keeps it clear of the on-the-hour and half-hour schedules.
-COLLATION_HEALTH_CRON = "41 3 * * *"
+# shape). :41 keeps it clear of the on-the-hour and half-hour schedules.
+# 09:41 UTC is the search-quiet hour (contract C6): the heap rotation reads
+# ~46 GB a day (322 GB in 300 verify_heapam calls, week to 2026-12-02 UTC).
+# verify_heapam reads through a bulk-read ring, so it spares shared buffers,
+# but it flushes the OS page cache the search working set also lives in. At
+# 03:41 that flush led into 04:00-07:00, the busiest search hours of a
+# 14-day sample (413-625 searches an hour); 09:00-10:00 carried 103. The
+# rotation itself, and so C10's coverage, is unchanged.
+COLLATION_HEALTH_CRON = "41 9 * * *"
 
 
 @asset(

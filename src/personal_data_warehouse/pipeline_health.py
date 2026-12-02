@@ -127,7 +127,7 @@ STALE_MULTIPLIER = 6
 COLLECTOR_STALE_SECONDS = 3600
 #: How old the COLLATION snapshot may be before marts_ops.collation_health stops
 #: speaking for the present. Deliberately not COLLECTOR_STALE_SECONDS: that asset
-#: runs daily at 03:41, not every ten minutes, because it costs a bounded
+#: runs daily at 09:41, not every ten minutes, because it costs a bounded
 #: sequential scan of every unique index's heap. Judged against the hourly
 #: window, all 252 of its rows read `unknown` for ~96% of every day -- level 4
 #: was dark by construction, and a genuine finding could not be told apart from
@@ -2053,7 +2053,7 @@ PIPELINES: tuple[Pipeline, ...] = (
         id="collation_health",
         label="Collation drift & index integrity",
         kind="internal",
-        cadence="daily 03:41",
+        cadence="daily 09:41",
         transport="Dagster collation_health asset over pg_database/pg_collation + unique indexes",
         expected_data_interval=2 * DAY,
         expected_run_interval=None,

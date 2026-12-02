@@ -419,3 +419,31 @@ def _jsonable(value):
     if isinstance(value, datetime):
         return value.isoformat()
     return value
+
+
+def test_the_candidate_scan_reads_the_narrow_image_index_not_the_files_heap(warehouse):
+    """Contract C6: the hourly candidate pick must not stream base_slack.files.
+
+    Measured on production 2026-12-02 UTC: the pick seq-scanned the 2 GB files
+    heap on every call -- 165 calls, 258 GB through shared buffers in a week,
+    evicting the search working set. The candidate keys and times come from a
+    partial index over live images only; the per-file details are read for
+    the selected slice alone.
+    """
+    insert_files(warehouse, [file_row(file_id=f"F_{n}") for n in range(5)])
+    connection = warehouse._connection
+    warehouse._command("LOAD 'auto_explain'")
+    warehouse._command("SET auto_explain.log_min_duration = 0")
+    warehouse._command("SET client_min_messages = log")
+    warehouse._command("SET enable_seqscan = off")
+    del connection.notices[:]
+    try:
+        rows = candidates(warehouse, limit=2)
+        plans = "".join(connection.notices)
+    finally:
+        warehouse._command("RESET enable_seqscan")
+        warehouse._command("RESET client_min_messages")
+        warehouse._command("RESET auto_explain.log_min_duration")
+    assert len(rows) == 2
+    assert "slack_files_image_candidate_idx" in plans, plans
+    assert all(row["url_private"] and row["mimetype"] == "image/png" for row in rows)
