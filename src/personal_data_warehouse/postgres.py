@@ -391,16 +391,61 @@ ATTENTION_HEAP_WARM_SETTINGS: tuple[tuple[str, str], ...] = (
 # row scored against the global index is a different number.
 SEARCH_TEXT_POOL_PART_HIGH_VOLUME = 0
 SEARCH_TEXT_POOL_PART_LOW_VOLUME = 1
-# The same two partitions, scanned through the ATTENTION indexes instead of the
+# The scoped pools' HIGH-VOLUME partitions are SHARDED by a hash of the event
+# id, one partial BM25 index per shard, one shard per parallel worker
+# (contract C6). An index-ordered BM25 scan fetches its heap rows one at a
+# time -- pg_textsearch has no bitmap scan and no returnable column, and
+# PostgreSQL 18 prefetches neither for a plain index scan -- and nothing can
+# split one ordered scan, because every filter applies after the heap visit.
+# So the 5,000-row pool was ONE serial chain of random reads: 4,448 reads,
+# 719 ms of read wait for one cold scoped pool on production 2026-12-02, and
+# p50 5.3 s for the scoped lexical leg of real idle-host searches over 2 s
+# (2026-11-25..12-02). Measured the same night, 4,000 random timeline heap
+# reads took 1.32 s as one chain and 0.39 s as four concurrent chains of
+# 1,000. A random hash split keeps each shard a uniform sample, so its term
+# statistics match the unsharded corpus (closely: the shards are ~830k
+# documents each) and its first depth/N rows are close to the unsharded first
+# depth rows that hash there.
+#
+# Three shards, because PostgreSQL gives a Parallel Append of non-partial
+# children fls(children) workers plus the leader: three shards and the
+# low-volume partition are four children on four processes, and a fourth
+# shard would make five children on still four processes.
+SEARCH_TEXT_POOL_SHARDS = 3
+SEARCH_TEXT_POOL_SHARD_DEPTH = -(-SEARCH_TEXT_BROAD_POOL // SEARCH_TEXT_POOL_SHARDS)
+# The two partitions, scanned through the ATTENTION indexes instead of the
 # general ones. Separate part numbers because they are separate BM25 corpora:
 # a row scored against the attention index's term statistics is a different
-# number than the same row scored against the global index's.
-SEARCH_TEXT_POOL_PART_ATTENTION_HIGH_VOLUME = 2
+# number than the same row scored against the global index's. Each shard is a
+# corpus of its own, so each has its own part number.
+SEARCH_TEXT_POOL_PART_ATTENTION_HIGH_VOLUME_SHARDS: tuple[int, ...] = tuple(
+    10 + shard for shard in range(SEARCH_TEXT_POOL_SHARDS)
+)
 SEARCH_TEXT_POOL_PART_ATTENTION_LOW_VOLUME = 3
-# And once more for the AGENT-WORK indexes (`self,background`): two more BM25
-# corpora, so two more part numbers.
-SEARCH_TEXT_POOL_PART_AGENT_WORK_HIGH_VOLUME = 4
+# And once more for the AGENT-WORK indexes (`self,background`).
+SEARCH_TEXT_POOL_PART_AGENT_WORK_HIGH_VOLUME_SHARDS: tuple[int, ...] = tuple(
+    20 + shard for shard in range(SEARCH_TEXT_POOL_SHARDS)
+)
 SEARCH_TEXT_POOL_PART_AGENT_WORK_LOW_VOLUME = 5
+SEARCH_TEXT_ATTENTION_SHARD_INDEXES: tuple[str, ...] = tuple(
+    f"timeline_events_search_text_bm25_attention_shard{shard}_idx"
+    for shard in range(SEARCH_TEXT_POOL_SHARDS)
+)
+SEARCH_TEXT_AGENT_WORK_SHARD_INDEXES: tuple[str, ...] = tuple(
+    f"timeline_events_search_text_bm25_agent_work_shard{shard}_idx"
+    for shard in range(SEARCH_TEXT_POOL_SHARDS)
+)
+
+
+def search_text_pool_shard_sql(event_id_sql: str, shard: int) -> str:
+    """The shard predicate: identical text in the index and in the scan.
+
+    The planner uses a partial index only when it can prove the query implies
+    the predicate, so the scan repeats it literally. The sign bit is masked
+    rather than abs()'d: abs(-2147483648) raises, and hashtext() can return it.
+    mod(), not `%`: the pool scans are format() templates.
+    """
+    return f"mod(hashtext({event_id_sql}) & 2147483647, {SEARCH_TEXT_POOL_SHARDS}) = {shard}"
 # The tiers the partial "attention" BM25 indexes contain.
 #
 # `priorities => ARRAY['self']` is the single most important query an agent
@@ -2983,13 +3028,19 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
     # plain (non-concurrent) DROP+CREATE -- minutes of exclusive lock on the
     # 45 GB timeline heap. The low-volume one must carry the list to be the
     # low-volume partition at all, and at 54 MB of text its rebuild is seconds.
-    IndexSpec(
-        "timeline_events_search_text_bm25_attention_idx",
-        "timeline_events",
-        "CREATE INDEX CONCURRENTLY IF NOT EXISTS timeline_events_search_text_bm25_attention_idx "
-        "ON @timeline_events USING bm25 (search_text) WITH (text_config='english') "
-        f"WHERE priority IN ({SEARCH_TEXT_ATTENTION_PRIORITIES_SQL})",
-        requires_pg_textsearch=True,
+    # The big one is SHARDED (SEARCH_TEXT_POOL_SHARDS): one partial index per
+    # hash shard, so the pool fetches its heap rows on one worker per shard.
+    *(
+        IndexSpec(
+            name,
+            "timeline_events",
+            f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {name} "
+            "ON @timeline_events USING bm25 (search_text) WITH (text_config='english') "
+            f"WHERE priority IN ({SEARCH_TEXT_ATTENTION_PRIORITIES_SQL}) "
+            f"AND {search_text_pool_shard_sql('event_id', shard)}",
+            requires_pg_textsearch=True,
+        )
+        for shard, name in enumerate(SEARCH_TEXT_ATTENTION_SHARD_INDEXES)
     ),
     IndexSpec(
         "timeline_events_search_text_bm25_attention_lowvol_idx",
@@ -3011,13 +3062,17 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
     # so roughly a 1.5 GB index. Same rules as the attention pair: the big one
     # carries the tier alone and builds CONCURRENTLY; the low-volume one
     # carries the adapter list and rebuilds when it moves.
-    IndexSpec(
-        "timeline_events_search_text_bm25_agent_work_idx",
-        "timeline_events",
-        "CREATE INDEX CONCURRENTLY IF NOT EXISTS timeline_events_search_text_bm25_agent_work_idx "
-        "ON @timeline_events USING bm25 (search_text) WITH (text_config='english') "
-        f"WHERE priority IN ({SEARCH_TEXT_AGENT_WORK_PRIORITIES_SQL})",
-        requires_pg_textsearch=True,
+    *(
+        IndexSpec(
+            name,
+            "timeline_events",
+            f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {name} "
+            "ON @timeline_events USING bm25 (search_text) WITH (text_config='english') "
+            f"WHERE priority IN ({SEARCH_TEXT_AGENT_WORK_PRIORITIES_SQL}) "
+            f"AND {search_text_pool_shard_sql('event_id', shard)}",
+            requires_pg_textsearch=True,
+        )
+        for shard, name in enumerate(SEARCH_TEXT_AGENT_WORK_SHARD_INDEXES)
     ),
     IndexSpec(
         "timeline_events_search_text_bm25_agent_work_lowvol_idx",
@@ -3332,6 +3387,11 @@ SEARCH_CHUNK_VECTOR_TRIGGERS: tuple[tuple[str, str], ...] = (
 
 
 POSTGRES_OBSOLETE_INDEXES: tuple[tuple[str, str], ...] = (
+    # The unsharded big attention and agent-work BM25 indexes, replaced by
+    # their hash shards (SEARCH_TEXT_POOL_SHARDS) so a scoped pool fetches its
+    # heap rows on several workers instead of one serial chain.
+    ("timeline_events_search_text_bm25_attention_idx", "timeline_events"),
+    ("timeline_events_search_text_bm25_agent_work_idx", "timeline_events"),
     # The global ANN graph over per-sha vectors (on search_chunk_embeddings),
     # replaced by the per-partition graphs on search_chunk_vectors. Retired
     # through the vector table's ensure, which runs only after the semantic
@@ -18934,10 +18994,49 @@ class PostgresWarehouse:
         # to_bm25query() pins an index by name and checks the plan used it.
         # The runtime `priorities` filter in pool_where still does the actual
         # selection (a call for just `self` must not return `direct`).
-        attention_pool_parts = two_partition_pool(
-            "timeline_events_search_text_bm25_attention_idx",
+        # The scoped pools take their high-volume partition from hash shards
+        # (SEARCH_TEXT_POOL_SHARDS), each a partial index whose predicate the
+        # scan repeats literally, SEARCH_TEXT_POOL_SHARD_DEPTH rows each, so
+        # the heap visits run on one worker per shard. The low-volume
+        # partition stays one index: its sources live there whole.
+        def sharded_pool(
+            shard_indexes: tuple[str, ...],
+            low_index: str,
+            shard_parts: tuple[int, ...],
+            low_part: int,
+            extra_where: str,
+        ) -> list[tuple[int, str]]:
+            return [
+                (
+                    part,
+                    pool_partition(
+                        f"t.adapter NOT IN ({low_volume_list})",
+                        index_name,
+                        SEARCH_TEXT_POOL_SHARD_DEPTH,
+                        part,
+                        f"{extra_where} AND {search_text_pool_shard_sql('t.event_id', shard)}",
+                    ),
+                )
+                for shard, (index_name, part) in enumerate(
+                    zip(shard_indexes, shard_parts, strict=True)
+                )
+            ] + [
+                (
+                    low_part,
+                    pool_partition(
+                        f"t.adapter IN ({low_volume_list})",
+                        low_index,
+                        SEARCH_TEXT_BROAD_SMALL_POOL,
+                        low_part,
+                        extra_where,
+                    ),
+                )
+            ]
+
+        attention_pool_parts = sharded_pool(
+            SEARCH_TEXT_ATTENTION_SHARD_INDEXES,
             "timeline_events_search_text_bm25_attention_lowvol_idx",
-            SEARCH_TEXT_POOL_PART_ATTENTION_HIGH_VOLUME,
+            SEARCH_TEXT_POOL_PART_ATTENTION_HIGH_VOLUME_SHARDS,
             SEARCH_TEXT_POOL_PART_ATTENTION_LOW_VOLUME,
             f" AND t.priority IN ({SEARCH_TEXT_ATTENTION_PRIORITIES_SQL})",
         )
@@ -18945,10 +19044,10 @@ class PostgresWarehouse:
         # that hold only `self` and `background`, for the prior-agent-work
         # scope the attention pair cannot serve. Same literal-predicate rule,
         # same subset rule (chosen in search_text_pool, after attention).
-        agent_work_pool_parts = two_partition_pool(
-            "timeline_events_search_text_bm25_agent_work_idx",
+        agent_work_pool_parts = sharded_pool(
+            SEARCH_TEXT_AGENT_WORK_SHARD_INDEXES,
             "timeline_events_search_text_bm25_agent_work_lowvol_idx",
-            SEARCH_TEXT_POOL_PART_AGENT_WORK_HIGH_VOLUME,
+            SEARCH_TEXT_POOL_PART_AGENT_WORK_HIGH_VOLUME_SHARDS,
             SEARCH_TEXT_POOL_PART_AGENT_WORK_LOW_VOLUME,
             f" AND t.priority IN ({SEARCH_TEXT_AGENT_WORK_PRIORITIES_SQL})",
         )
@@ -18965,6 +19064,20 @@ class PostgresWarehouse:
             f"WHEN {part} THEN $part${one_shot_pool(sql)}$part$"
             for part, sql in broad_pool_parts + attention_pool_parts + agent_work_pool_parts
         )
+
+        def pool_indexes_ready(names: tuple[str, ...]) -> str:
+            regclasses = ",\n".join(
+                f"                                to_regclass('{name}')" for name in names
+            )
+            return (
+                "(\n"
+                "                          SELECT count(*) FROM pg_catalog.pg_index i\n"
+                "                          WHERE i.indisvalid AND i.indisready\n"
+                "                            AND i.indexrelid IN (\n"
+                f"{regclasses}\n"
+                "                            )\n"
+                f"                      ) = {len(names)}"
+            )
 
         def pool_union(parts: list[tuple[int, str]]) -> str:
             return " UNION ALL ".join(
@@ -19017,30 +19130,35 @@ class PostgresWarehouse:
             SET jit = off
             VOLATILE
             AS $pool$
+            DECLARE
+                saved_workers text := current_setting('max_parallel_workers_per_gather');
             BEGIN
-                IF attention THEN
+                -- A scoped pool is one shard per process: its Parallel Append
+                -- needs a worker for every child but the one the leader runs.
+                IF saved_workers::integer < """ + str(SEARCH_TEXT_POOL_SHARDS) + r""" THEN
+                    PERFORM set_config('max_parallel_workers_per_gather', '""" + str(SEARCH_TEXT_POOL_SHARDS) + r"""', true);
+                END IF;
+                -- A scoped pool needs every one of its indexes built and
+                -- valid: the shards are CONCURRENTLY builds a deploy may not
+                -- have finished, to_bm25query() raises on an index that is not
+                -- there, and the shards that do exist hold only part of the
+                -- scope. Until then the scope keeps the slower general pool.
+                IF attention AND """ + pool_indexes_ready(
+                    (*SEARCH_TEXT_ATTENTION_SHARD_INDEXES, "timeline_events_search_text_bm25_attention_lowvol_idx")
+                ) + r""" THEN
                     RETURN QUERY EXECUTE $q$"""
             + pool_union(attention_pool_parts)
             + r"""$q$ USING query, priorities, since;
                 -- Agent work: only when every requested tier is in the
                 -- agent-work indexes (anything else would come back silently
-                -- empty), and only once both are built and valid. They are
-                -- CONCURRENTLY builds that a deploy may not have finished,
-                -- and to_bm25query() raises on an index that is not there:
-                -- until then this scope keeps the slower general pool rather
-                -- than failing every search that asks for it.
+                -- empty), and only once all of them are built and valid.
                 ELSIF priorities IS NOT NULL
                       AND priorities <@ ARRAY["""
             + SEARCH_TEXT_AGENT_WORK_PRIORITIES_SQL
             + r"""]
-                      AND (
-                          SELECT count(*) FROM pg_catalog.pg_index i
-                          WHERE i.indisvalid AND i.indisready
-                            AND i.indexrelid IN (
-                                to_regclass('timeline_events_search_text_bm25_agent_work_idx'),
-                                to_regclass('timeline_events_search_text_bm25_agent_work_lowvol_idx')
-                            )
-                      ) = 2 THEN
+                      AND """ + pool_indexes_ready(
+                    (*SEARCH_TEXT_AGENT_WORK_SHARD_INDEXES, "timeline_events_search_text_bm25_agent_work_lowvol_idx")
+                ) + r""" THEN
                     RETURN QUERY EXECUTE $q$"""
             + pool_union(agent_work_pool_parts)
             + r"""$q$ USING query, priorities, since;
@@ -19049,6 +19167,7 @@ class PostgresWarehouse:
             + pool_union(broad_pool_parts)
             + r"""$q$ USING query, priorities, since;
                 END IF;
+                PERFORM set_config('max_parallel_workers_per_gather', saved_workers, true);
             END;
             $pool$;
             """
@@ -19074,25 +19193,39 @@ class PostgresWarehouse:
             f"WHEN c.part = {SEARCH_TEXT_POOL_PART_LOW_VOLUME} "
             f"THEN ({broad_candidate_scored_text_sql} <@> "
             "to_bm25query(query, 'timeline_events_search_text_bm25_lowvol_idx'))::real "
-            f"WHEN c.part = {SEARCH_TEXT_POOL_PART_ATTENTION_HIGH_VOLUME} "
-            f"THEN ({broad_candidate_scored_text_sql} <@> "
-            "to_bm25query(query, 'timeline_events_search_text_bm25_attention_idx'))::real "
-            f"WHEN c.part = {SEARCH_TEXT_POOL_PART_ATTENTION_LOW_VOLUME} "
+            + "".join(
+                # Shards are CONCURRENTLY builds: a sub-SELECT name, see below.
+                f"WHEN c.part = {part} "
+                f"THEN ({broad_candidate_scored_text_sql} <@> "
+                f"to_bm25query(query, (SELECT '{name}'::text)))::real "
+                for part, name in zip(
+                    SEARCH_TEXT_POOL_PART_ATTENTION_HIGH_VOLUME_SHARDS,
+                    SEARCH_TEXT_ATTENTION_SHARD_INDEXES,
+                    strict=True,
+                )
+            )
+            + f"WHEN c.part = {SEARCH_TEXT_POOL_PART_ATTENTION_LOW_VOLUME} "
             f"THEN ({broad_candidate_scored_text_sql} <@> "
             "to_bm25query(query, "
             "'timeline_events_search_text_bm25_attention_lowvol_idx'))::real "
-            # The agent-work index names are scalar sub-SELECTs, not literals.
-            # to_bm25query() is IMMUTABLE, so with both arguments constant the
-            # planner folds it while planning -- in every arm, reached or not
-            # -- and it raises when the index is missing. search_text_pool
-            # only uses this pair once it is built, but the fold would still
-            # fail every broad search during the deploy that builds it. An
-            # InitPlan is evaluated only when its arm is reached.
-            f"WHEN c.part = {SEARCH_TEXT_POOL_PART_AGENT_WORK_HIGH_VOLUME} "
-            f"THEN ({broad_candidate_scored_text_sql} <@> "
-            "to_bm25query(query, "
-            "(SELECT 'timeline_events_search_text_bm25_agent_work_idx'::text)))::real "
-            f"WHEN c.part = {SEARCH_TEXT_POOL_PART_AGENT_WORK_LOW_VOLUME} "
+            # The shard and agent-work index names are scalar sub-SELECTs, not
+            # literals. to_bm25query() is IMMUTABLE, so with both arguments
+            # constant the planner folds it while planning -- in every arm,
+            # reached or not -- and it raises when the index is missing.
+            # search_text_pool only uses an index once it is built, but the
+            # fold would still fail every broad search during the deploy that
+            # builds it. An InitPlan is evaluated only when its arm is reached.
+            + "".join(
+                f"WHEN c.part = {part} "
+                f"THEN ({broad_candidate_scored_text_sql} <@> "
+                f"to_bm25query(query, (SELECT '{name}'::text)))::real "
+                for part, name in zip(
+                    SEARCH_TEXT_POOL_PART_AGENT_WORK_HIGH_VOLUME_SHARDS,
+                    SEARCH_TEXT_AGENT_WORK_SHARD_INDEXES,
+                    strict=True,
+                )
+            )
+            + f"WHEN c.part = {SEARCH_TEXT_POOL_PART_AGENT_WORK_LOW_VOLUME} "
             f"THEN ({broad_candidate_scored_text_sql} <@> "
             "to_bm25query(query, "
             "(SELECT 'timeline_events_search_text_bm25_agent_work_lowvol_idx'::text)))::real "
@@ -19438,16 +19571,28 @@ class PostgresWarehouse:
                     RETURN QUERY
                         -- The per-source floor needs a RANK, not a score, and
                         -- inside one partition the scan ordinal IS the score
-                        -- order. The two partitions split by adapter and every
-                        -- source's adapters live entirely in one of them
+                        -- order. The high- and low-volume partitions split by
+                        -- adapter and every source's adapters live entirely in
+                        -- one of them
                         -- (test_the_two_bm25_pool_partitions_cover_every_adapter_exactly_once),
-                        -- so ordering a source's rows by ordinal orders them by
-                        -- score, without scoring any of them.
+                        -- but a scoped pool's high-volume partition is hash
+                        -- SHARDED, so a source's rows can sit in every shard.
+                        -- src_rank is therefore the ordinal within the source's
+                        -- rows of ONE part: each part's first floor rows of a
+                        -- source are floor CANDIDATES, and since a source's
+                        -- best floor rows are among the union of every part's
+                        -- first floor rows, scoring the candidates and keeping
+                        -- each source's best floor (in_floor, below) is exact.
+                        -- src_slot interleaves the shards' ordinals only to
+                        -- count how many rows the floor will hold.
                         WITH broad_ranked AS (
                             SELECT u.adapter, u.event_id, u.source, u.part, u.pool_rank,
                                    row_number() OVER (
-                                       PARTITION BY u.source ORDER BY u.part, u.pool_rank
-                                   ) AS src_rank
+                                       PARTITION BY u.source, u.part ORDER BY u.pool_rank
+                                   ) AS src_rank,
+                                   row_number() OVER (
+                                       PARTITION BY u.source ORDER BY u.pool_rank, u.part
+                                   ) AS src_slot
                             FROM unnest(pool_adapter, pool_event_id, pool_source,
                                         pool_part, pool_rank)
                                  AS u(adapter, event_id, source, part, pool_rank)
@@ -19474,7 +19619,10 @@ class PostgresWarehouse:
                                 WHERE r.src_rank > """ + str(SEARCH_TEXT_SOURCE_FLOOR) + r"""
                             ) f
                             WHERE f.fill_rank <= greatest(
-                                per_source - (SELECT count(*) FROM broad_floor), 0)
+                                per_source - (
+                                    SELECT count(*) FROM broad_ranked
+                                    WHERE src_slot <= """ + str(SEARCH_TEXT_SOURCE_FLOOR) + r"""
+                                ), 0)
                         ),
                         broad_candidates AS (
                             SELECT adapter, event_id, source, part, src_rank FROM broad_floor
@@ -19497,11 +19645,21 @@ class PostgresWarehouse:
                             JOIN @timeline_events t
                               ON t.adapter = c.adapter AND t.event_id = c.event_id
                         ),
+                        -- A source's floor is its best floor candidates by
+                        -- score. Unsharded, a source has at most floor
+                        -- candidates, so all of them are its floor.
                         broad_top AS (
-                            SELECT s.* FROM broad_scored s
-                            WHERE s.score < 0 OR (s.prefix_scored AND s.score = 0)
-                            ORDER BY (s.src_rank > """ + str(SEARCH_TEXT_SOURCE_FLOOR) + r""") ASC,
-                                     (s.score = 0) ASC, s.score ASC
+                            SELECT f.* FROM (
+                                SELECT s.*,
+                                       s.src_rank <= """ + str(SEARCH_TEXT_SOURCE_FLOOR) + r"""
+                                       AND row_number() OVER (
+                                           PARTITION BY s.source, (s.src_rank <= """ + str(SEARCH_TEXT_SOURCE_FLOOR) + r""")
+                                           ORDER BY (s.score = 0) ASC, s.score ASC
+                                       ) <= """ + str(SEARCH_TEXT_SOURCE_FLOOR) + r""" AS in_floor
+                                FROM broad_scored s
+                                WHERE s.score < 0 OR (s.prefix_scored AND s.score = 0)
+                            ) f
+                            ORDER BY f.in_floor DESC, (f.score = 0) ASC, f.score ASC
                             LIMIT per_source
                         )
                         -- The preview is windowed only for the rows returned:
@@ -19519,8 +19677,7 @@ class PostgresWarehouse:
                         FROM broad_top c
                         JOIN @timeline_events t
                           ON t.adapter = c.adapter AND t.event_id = c.event_id
-                        ORDER BY (c.src_rank > """ + str(SEARCH_TEXT_SOURCE_FLOOR) + r""") ASC,
-                                 (c.score = 0) ASC, c.score ASC;
+                        ORDER BY c.in_floor DESC, (c.score = 0) ASC, c.score ASC;
                     RETURN;
                 END IF;
 """
