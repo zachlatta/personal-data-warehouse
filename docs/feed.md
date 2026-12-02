@@ -79,11 +79,12 @@ phone, web ── POST /api/feed/events ──▶ base_feed.events ──▶ mar
   same route into a sandboxed frame; see [The page on the laptop](#the-page-on-the-laptop).
   When an inline article fails online, a full-width “Open the page” button opens the card’s primary URL in the tracked browser; a cached 422 shows it immediately for a day, while offline failures keep their offline message.
 - **Ready to read offline** (added 2026-10-26 from Zach's email: "Have pdw feed download
-  it's items and articles so stuff is ready to read offline"). After every feed load that
-  reaches the server, the phone (`offline.ts`, the plan and bookkeeping in
-  `offline-store.ts`) downloads every saved card and the first 40 cards of the page in
-  served order, seen or not. Every one gets its pictures (photos, video posters, an X post's
-  avatar, media and quoted post, the source icon) into expo-image's disk cache. Every one
+  it's items and articles so stuff is ready to read offline"). After every fresh feed page
+  the app gets online, the phone (`offline-sync.ts`, then `offline.ts`, the plan and
+  bookkeeping in `offline-store.ts`) writes the page to disk and downloads every saved card
+  and the first 40 cards of the page in served order, seen or not. Every one gets its
+  pictures (photos, video posters, an X post's avatar, media and quoted post, the source
+  icon) into expo-image's disk cache. Every one
   with an article gets the article, read through the same `GET /api/feed/article`, into
   `Documents/pdw-offline/` with up to 15 of its pictures (3 MB each, 8 MB per article; past
   that a picture stays a network image and is hidden offline), three articles at a time.
@@ -97,7 +98,17 @@ phone, web ── POST /api/feed/events ──▶ base_feed.events ──▶ mar
   Saved; over the cap the least recently opened go first, saved cards last. **Videos are not
   downloaded** (an embedded player cannot be stored and an mp4 is large): offline a video
   shows its poster and "Needs a connection to play". Pages opened in the feed's browser are
-  not downloaded either. Each run logs a `ui` `offline_prefetch` event (`cards`,
+  not downloaded either. A fresh page comes from the Feed tab's own loads, from the
+  Review tab's Feed door (every Review paint, foreground and 60 s tick fetches the feed),
+  and from the app launching or coming to the front on any other tab (the copy had
+  only been refreshed by opening the Feed tab, so days spent only in Review left the
+  offline page old, removed cards included). Outside the Feed tab it
+  runs at most once every 30 minutes unless the served or saved card ids changed; it logs
+  no `load` and no `impression`, and leaves out hides still waiting to upload. A Feed tab
+  already on screen keeps its list until its own next load; when that load fails offline it
+  shows the newer page from disk. A card hidden on the older list is taken out of the newer
+  page on disk rather than that list being written over it. Each run logs a `ui`
+  `offline_prefetch` event (`trigger` = `feed`, `review_door` or `foreground`; `cards`,
   `media_urls`, `planned`, `articles`, `failed`, `stopped_offline`, `stored`,
   `store_bytes`; `dwell_ms` = how long it took), and the `ui` `article` event says
   `offline: true` when the article came from the phone. Offline means a request that never
@@ -455,7 +466,7 @@ Then remove one registration in each of these places:
 | `app/internal/webapp/` | `/feed` in `Routes` (`webapp.go`) and its route test; the `feed` route and import in `static/app.js`; the nav link and three `modulepreload` lines in `static/index.html`; the `feed` block in `static/api.js`; the `feed` rules in `static/app.css`; the `/feed` mentions in `README.md` and `docs/agents/mutations-and-app.md` |
 | `mobile/src/app/(tabs)/_layout.tsx` | `<Tabs.Screen name="feed" ... />` and its import |
 | `mobile/src/app/(tabs)/mutations.tsx` | `ReviewToFeedDoor` and its `connectFeedLogger` / `review-door-card` imports |
-| `mobile/src/app/_layout.tsx` | `<Stack.Screen name="feed/[id]" ... />` |
+| `mobile/src/app/_layout.tsx` | `<Stack.Screen name="feed/[id]" ... />`, `<TrackedBrowserHost />`, the offline-copy `useEffect` (`refreshOfflineCopy`) and their three feed imports |
 | `mobile/package.json` | `src/features/*/*.test.mjs` in the test script (harmless if left) |
 | `src/personal_data_warehouse/postgres.py` | `ensure_feed_tables(self)` in `ensure_timeline_tables`, the `feed` entry in `SEARCH_SOURCE_DEFS` |
 | module `personal_data_warehouse.timeline` | `_FEED_ENGAGEMENT` and its entries in `TIMELINE_ADAPTERS`, `TIMELINE_CONTEXT_GENERIC_ADAPTERS`, `TIMELINE_TABLE_COVERAGE`, `RAW_DDL_TABLES` |

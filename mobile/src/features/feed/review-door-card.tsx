@@ -7,9 +7,9 @@ import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import type { AppConfig } from '@/lib/config';
 
-import { fetchFeed } from './api';
 import { recordUi } from './engagement';
 import { FEED_ENABLED } from './index';
+import { fetchFeedShared, syncOfflineCopy } from './offline-sync';
 import { requestFeedJump, reviewDoorPreview, type ReviewDoorPreview } from './review-door';
 
 type Props = {
@@ -26,6 +26,9 @@ type Props = {
 // Compact door to the Feed tab shown under "All caught up." in Review.
 // Fetches asynchronously so it never delays the Review list, hides itself on
 // error or 0 unseen, and never records a feed impression for the previewed card.
+// The page it fetches also keeps the offline copy current (offline-sync.ts,
+// trigger review_door), so the Feed reads fresh in the air even when he only
+// opened Review.
 export function ReviewToFeedDoor({ config, paintKey = 0, refreshKey = 0, onOpenFeed }: Props) {
   const theme = useTheme();
   const [paint, setPaint] = useState<{ paintKey: number; preview: ReviewDoorPreview | null }>({ paintKey: -1, preview: null });
@@ -34,8 +37,9 @@ export function ReviewToFeedDoor({ config, paintKey = 0, refreshKey = 0, onOpenF
   useEffect(() => {
     if (!FEED_ENABLED) return;
     let cancelled = false;
-    fetchFeed(config)
+    fetchFeedShared(config)
       .then((page) => {
+        syncOfflineCopy(config, page, 'review_door');
         if (!cancelled) setPaint({ paintKey, preview: reviewDoorPreview(page) });
       })
       .catch(() => {

@@ -1,5 +1,7 @@
 // The feed's offline copies on the phone (offline-store.ts is the plan and
-// the bookkeeping). After every feed load online, prefetchOffline puts the
+// the bookkeeping). After every fresh feed page online (offline-sync.ts:
+// the Feed tab's loads, the Review tab's Feed door, the app coming to the
+// front), prefetchOffline puts the
 // saved queue's and the next cards' pictures in expo-image's disk cache and
 // their articles, with up to 8 MB of pictures each, in Documents/pdw-offline.
 // The detail view reads an article from here first; useOffline is whether
@@ -202,6 +204,14 @@ async function prefetchMedia(urls: string[]): Promise<void> {
 
 let running = false;
 
+/** Which part of the app got the fresh page a prefetch run is for (offline-sync.ts). */
+export type OfflineTrigger = 'feed' | 'review_door' | 'foreground';
+
+/** Whether a prefetchOffline run is downloading now (a new one would return at once). */
+export function isPrefetchRunning(): boolean {
+  return running;
+}
+
 // An explicit save takes priority even while the ahead-of-reading batch is
 // running. The reader uses the same storeArticle path and its per-url lock.
 export async function prefetchSavedCard(config: AppConfig, item: FeedItem): Promise<void> {
@@ -219,11 +229,17 @@ export async function prefetchSavedCard(config: AppConfig, item: FeedItem): Prom
 }
 
 /**
- * After a feed load online: download the saved queue's and the next cards'
+ * After a fresh feed page online (offline-sync.ts; trigger says which part
+ * of the app got it): download the saved queue's and the next cards'
  * pictures and articles, three at a time, until done, offline, or the app
  * leaves the front; then evict what is old or over the size cap.
  */
-export async function prefetchOffline(config: AppConfig, items: FeedItem[], saved: FeedItem[]): Promise<void> {
+export async function prefetchOffline(
+  config: AppConfig,
+  items: FeedItem[],
+  saved: FeedItem[],
+  trigger: OfflineTrigger,
+): Promise<void> {
   if (running) return;
   running = true;
   const startedAt = Date.now();
@@ -272,6 +288,7 @@ export async function prefetchOffline(config: AppConfig, items: FeedItem[], save
     recordUi('offline_prefetch', {
       dwell_ms: Date.now() - startedAt,
       metadata: {
+        trigger,
         cards: cards.length,
         media_urls: media.length,
         articles,

@@ -53,8 +53,9 @@ import { shortAge, sourceBubbles } from './rich';
 import { ACCENT, SourceAvatar, type MediaAction } from './rich-views';
 import { loadLiked, toggleLiked, useLikedIds } from './liked';
 import { loadSaved, toggleSaved, useSavedIds } from './saved';
-import { readFeedCache, writeFeedCache } from './feed-cache';
-import { prefetchOffline, prefetchSavedCard, setOffline, useOffline } from './offline';
+import { readFeedCache } from './feed-cache';
+import { prefetchSavedCard, setOffline, useOffline } from './offline';
+import { lastOfflineCopyAt, persistScreenList, setFeedScreenInFront, shouldAdoptDiskPage, syncOfflineCopy } from './offline-sync';
 import { isOfflineError, OFFLINE_PAGE_MAX_AGE_MS } from './offline-store';
 import { ScrollGestureTracker, scrollMetadata } from './scroll-gestures';
 import { shareCard } from './share-sheet';
@@ -188,6 +189,10 @@ export default function FeedScreen() {
   const [jumpSeq, setJumpSeq] = useState(0);
   const [lifecycle] = useState(() => new FeedSessionLifecycle(feedSessionCoordinator));
   const loadedAt = useRef(0);
+  // An offline load that showed a newer page another tab wrote: when that
+  // page was written (offline-sync.ts), and when its cards were fetched.
+  const adoptedAt = useRef(0);
+  const screenPageAt = useRef(0);
   // The error banner sits above the first card when it is showing.
   const headerHeight = useRef(0);
   // A full-screen video turned sideways (usePortraitWindow): the feed behind
@@ -283,14 +288,15 @@ export default function FeedScreen() {
       if (fresh.length) recordUi('new_pill_shown', { metadata: { count: fresh.length, view: view.current } });
       if (!preserve) loadedIds.current = page.items.map((i) => i.item_id);
       setItems((current) => refreshItems(current, page.items, preserve));
-      writeFeedCache(page);
       setPageAt(Date.now());
       setOffline(false);
-      // Download what is next and saved, for reading offline.
-      void prefetchOffline(config, page.items, page.saved ?? []);
+      // Write the page to disk and download what is next and saved, for
+      // reading offline.
+      syncOfflineCopy(config, page, 'feed');
       setError(null);
       setDisabled(false);
       loadedAt.current = Date.now();
+      screenPageAt.current = loadedAt.current;
     } catch (e) {
       recordFeedEvent('load', {
         at: startedAt,
@@ -301,9 +307,15 @@ export default function FeedScreen() {
       else if (isOfflineError(e)) {
         setOffline(true);
         // Nothing on screen (the page on disk was past the cold start's 3
-        // days): offline, an older page beats an empty feed.
-        const disk = loadedIds.current.length ? null : readFeedCache(Date.now(), OFFLINE_PAGE_MAX_AGE_MS);
+        // days): offline, an older page beats an empty feed. And a newer
+        // page another tab wrote (offline-sync.ts) beats the one on screen:
+        // this is the screen's own load, so the list moves only now.
+        const screenAt = Math.max(loadedAt.current, adoptedAt.current);
+        const disk = shouldAdoptDiskPage(loadedIds.current.length > 0, screenAt) ? readFeedCache(Date.now(), OFFLINE_PAGE_MAX_AGE_MS) : null;
         if (disk) {
+          adoptedAt.current = lastOfflineCopyAt();
+          screenPageAt.current = disk.at;
+          pendingItems.current = null;
           adoptCachedPage(disk.page);
           savedPage.current = disk.page.saved ?? [];
           pageItems.current = [...disk.page.items, ...(disk.page.saved ?? [])];
@@ -326,9 +338,15 @@ export default function FeedScreen() {
   }, [config]);
 
   // Keep the disk copy in step with what is on screen, hides included, so a
-  // hidden card does not come back on the next cold start.
+  // hidden card does not come back on the next cold start. When a newer page
+  // came in on another tab (offline-sync.ts), the hides are taken out of it
+  // instead of writing this older list over it.
   useEffect(() => {
-    if (loadedAt.current) writeFeedCache({ items, saved: savedPage.current, generated_at: new Date().toISOString() });
+    const screenAt = Math.max(loadedAt.current, adoptedAt.current);
+    if (!screenAt) return;
+    const shown = new Set(items.map((i) => i.item_id));
+    const hidden = loadedIds.current.filter((id) => !shown.has(id));
+    persistScreenList(screenAt, { items, saved: savedPage.current }, hidden, screenPageAt.current || screenAt);
   }, [items]);
 
   // Re-measure once new cards have laid out.
@@ -355,6 +373,7 @@ export default function FeedScreen() {
   host.useFocusEffect(
     useCallback(() => {
       focused.current = true;
+      setFeedScreenInFront(true);
       lifecycle.focus();
       const jump = consumeFeedJump();
       if (jump) {
@@ -375,6 +394,7 @@ export default function FeedScreen() {
       else measure();
       return () => {
         focused.current = false;
+        setFeedScreenInFront(false);
         jumpController.current.clear();
         gate.current.leave(pause, () => {
           if (lifecycle.blur()) endFeedSession('blur');

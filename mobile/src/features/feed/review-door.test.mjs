@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { FeedJumpController, consumeFeedJump, requestFeedJump, reviewDoorPreview } from './review-door.ts';
+import * as refresh from './refresh.ts';
 
 function item(id, overrides = {}) {
   return {
@@ -54,7 +55,7 @@ test('requestFeedJump / consumeFeedJump is one-shot', () => {
 
 const require = createRequire(import.meta.url);
 
-function doorHarness({ page = null, pages = null, failure = null, feedEnabled = true } = {}) {
+function doorHarness({ page = null, pages = null, failure = null, feedEnabled = true, clock = null } = {}) {
   const state = [];
   const refs = [];
   const effectDeps = [];
@@ -66,6 +67,8 @@ function doorHarness({ page = null, pages = null, failure = null, feedEnabled = 
   const otherEvents = [];
   let openedFeed = 0;
   let fetchCount = 0;
+  const cacheWrites = [];
+  const prefetches = [];
 
   const react = {
     useState(initial) {
@@ -106,10 +109,29 @@ function doorHarness({ page = null, pages = null, failure = null, feedEnabled = 
     './engagement': {
       recordUi: (action, fields) => uiEvents.push({ action, ...fields }),
       recordFeedEvent: (type, fields) => otherEvents.push({ type, ...fields }),
+      pendingFeedEvents: () => [],
     },
+    './refresh': refresh,
     './index': { FEED_ENABLED: feedEnabled },
     './review-door': { reviewDoorPreview, requestFeedJump, consumeFeedJump },
+    './feed-cache': { writeFeedCache: (p) => cacheWrites.push(p.items.map((i) => i.item_id)), readFeedCache: () => null },
+    './offline': {
+      prefetchOffline: async (_config, items, saved, trigger) => {
+        prefetches.push({ ids: items.map((i) => i.item_id), saved: saved.map((i) => i.item_id), trigger });
+      },
+      isPrefetchRunning: () => false,
+    },
   };
+  // The real offline-sync path, over the stubbed disk cache and prefetch.
+  const syncSource = ts.transpileModule(readFileSync(new URL('./offline-sync.ts', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS },
+  }).outputText;
+  modules['./offline-sync'] = {};
+  runInNewContext(syncSource, {
+    exports: modules['./offline-sync'],
+    require: (id) => modules[id] ?? require(id),
+    Date: clock ? Object.assign(class extends Date {}, { now: () => clock.now }) : Date,
+  });
   const source = ts.transpileModule(readFileSync(new URL('./review-door-card.tsx', import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
@@ -128,7 +150,7 @@ function doorHarness({ page = null, pages = null, failure = null, feedEnabled = 
     for (const fn of pendingEffects.splice(0)) fn();
     await new Promise((resolve) => setImmediate(resolve));
   };
-  return { render, flushEffects, uiEvents, otherEvents, openedFeed: () => openedFeed, fetchCount: () => fetchCount };
+  return { render, flushEffects, uiEvents, otherEvents, cacheWrites, prefetches, openedFeed: () => openedFeed, fetchCount: () => fetchCount };
 }
 
 function collectText(node) {
@@ -256,6 +278,52 @@ test('ReviewToFeedDoor periodic refresh updates count without logging shown; foc
   h.render(1, 1);
   await h.flushEffects();
   assert.equal(h.uiEvents.length, 2);
+});
+
+test('ReviewToFeedDoor keeps the offline copy current: its page writes the feed cache and starts one prefetch, throttled for 30 minutes unless the cards change', async () => {
+  const clock = { now: 5_000_000 };
+  const first = { items: [item('picks:a'), item('picks:b')], saved: [item('picks:s')], unseen_count: 2, generated_at: '' };
+  const changed = { items: [item('picks:c'), item('picks:a')], saved: [item('picks:s')], unseen_count: 2, generated_at: '' };
+  const h = doorHarness({ pages: [first, first, changed], clock });
+  h.render(0, 0);
+  await h.flushEffects();
+  h.render(0, 0);
+  await h.flushEffects();
+  assert.deepEqual(h.cacheWrites, [['picks:a', 'picks:b']]);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.prefetches)), [{ ids: ['picks:a', 'picks:b'], saved: ['picks:s'], trigger: 'review_door' }]);
+
+  // The 60 s tick ten minutes later, same cards: no new download.
+  clock.now += 10 * 60_000;
+  h.render(0, 1);
+  await h.flushEffects();
+  h.render(0, 1);
+  await h.flushEffects();
+  assert.equal(h.fetchCount(), 2);
+  assert.equal(h.prefetches.length, 1);
+  assert.equal(h.cacheWrites.length, 1);
+
+  // A later paint with changed cards downloads again at once.
+  clock.now += 60_000;
+  h.render(1, 1);
+  await h.flushEffects();
+  h.render(1, 1);
+  await h.flushEffects();
+  assert.equal(h.fetchCount(), 3);
+  assert.equal(h.prefetches.length, 2);
+  assert.deepEqual(h.cacheWrites[1], ['picks:c', 'picks:a']);
+});
+
+test('ReviewToFeedDoor offline refresh logs no feed impression and no load', async () => {
+  const page = { items: [item('picks:a')], saved: [], unseen_count: 1, generated_at: '' };
+  const h = doorHarness({ page });
+  h.render();
+  await h.flushEffects();
+  h.render();
+  await h.flushEffects();
+  assert.equal(h.prefetches.length, 1);
+  assert.deepEqual(h.otherEvents, [], 'no recordFeedEvent: no impression, no load');
+  assert.deepEqual(h.uiEvents.map((e) => e.action), ['review_to_feed']);
+  assert.ok(!h.uiEvents.some((e) => e.action === 'load' || e.action === 'impression'));
 });
 
 test('FeedJumpController scrolls immediately on an already-mounted list, waits for stale loads, retries on scrollToIndexFailed, and clears on empty settle or blur', () => {
