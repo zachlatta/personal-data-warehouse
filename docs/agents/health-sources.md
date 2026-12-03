@@ -505,7 +505,8 @@ window. Measured on production 2026-12-01 for one workout, a few milliseconds.
 Every table carries `raw_json`: the app's columns the warehouse does not type, normally `{}`.
 The uploader reads columns by name, so a column a later app version adds lands there instead
 of breaking the read, and a table the app has not created yet is skipped. A column the app
-left NULL is stored as 0 (or the epoch for a time), per the warehouse convention. Cycles and
+left NULL is stored as 0 (or the epoch for a time), per the warehouse convention, except
+`raw_ble_frames.strap_time` and `strap_events.value`, which stay NULL (below). Cycles and
 activities change in place on the phone (a day recomputed, an activity relabelled); the
 latest upload wins. A row the phone deletes stays in PDW, and so does the history the app
 loses. Since sysadmin `cec19bc` (2026-11-29) Room has no destructive fallback: every schema

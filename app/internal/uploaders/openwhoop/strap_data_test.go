@@ -204,7 +204,11 @@ func TestADryRunReadsFramesButKeepsNoCursor(t *testing.T) {
 	if summary.FramesRead != 3 {
 		t.Fatalf("summary = %+v", summary)
 	}
-	if _, err := loadState(statePath); err != nil {
+	st, err := loadState(statePath)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if len(st.Cursors) != 0 {
+		t.Fatalf("dry run saved cursors %v; want none", st.Cursors)
 	}
 }

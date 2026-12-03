@@ -3902,6 +3902,7 @@ def _column_constraint_sql(column: str, *, table: str) -> str:
         return "NULL"
     return f"NOT NULL DEFAULT {_default_sql(column, table=table)}"
 
+
 TIMESTAMP_COLUMNS = {
     # ops.google_calendar_sync_state: the last full resync the runner ran itself
     "resynced_at",
