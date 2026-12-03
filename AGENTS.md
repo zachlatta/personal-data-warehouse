@@ -331,6 +331,10 @@ Two rules follow, and the second is the one that bites:
   (`tests/test_marts_layering.py`) is the shape to copy; it is cheap to repeat once per
   exposed timestamp.
 
+**The declared exceptions** are `NULLABLE_COLUMNS_BY_TABLE` in `postgres.py`, each with its
+reason: `base_openwhoop.raw_ble_frames.strap_time` and `base_openwhoop.strap_events.value`
+are NULL when absent, because the epoch or 0 would read as a real strap time or battery level.
+
 Booleans are the sibling trap: they are `bigint` 0/1 here, not `boolean` (`is_from_me = 1`,
 never `= true`). A conforming view over several sources should make the conformed column's
 type explicit rather than mixing a bigint from one source with a bool from another.

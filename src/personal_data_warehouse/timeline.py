@@ -5290,6 +5290,14 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
         "the OpenWhoop app's activities; read base_openwhoop.activities directly "
         "(WHOOP's workouts reach the timeline from base_whoop)"
     ),
+    "openwhoop_raw_ble_frames": _entity(
+        "undecoded WHOOP strap frames (~110k a day), raw material for decoders; read "
+        "base_openwhoop.raw_ble_frames directly, not timeline events"
+    ),
+    "openwhoop_strap_events": _entity(
+        "the strap's wrist, battery and link telemetry; read base_openwhoop.strap_events "
+        "directly, not timeline events"
+    ),
     # Feed tab: agents' cards are entities; the clients' engagement log is the
     # events table (open/share/save/dismiss reach the timeline, telemetry does not).
     "feed_items": _entity(

@@ -21,7 +21,9 @@ from personal_data_warehouse.openwhoop_drive_ingest import (
     iter_batch_payloads,
     record_to_activity_row,
     record_to_cycle_row,
+    record_to_raw_frame_row,
     record_to_sample_row,
+    record_to_strap_event_row,
 )
 from personal_data_warehouse.postgres import PostgresWarehouse
 from tests.conftest import cleanup_test_warehouse, make_test_schema
@@ -53,6 +55,8 @@ class FakeWarehouse:
         self.samples: list[dict[str, object]] = []
         self.cycles: list[dict[str, object]] = []
         self.activities: list[dict[str, object]] = []
+        self.frames: list[dict[str, object]] = []
+        self.events: list[dict[str, object]] = []
 
     def ensure_openwhoop_tables(self) -> None:
         self.ensure_called = True
@@ -65,6 +69,12 @@ class FakeWarehouse:
 
     def insert_openwhoop_activities(self, rows) -> None:
         self.activities.extend(rows)
+
+    def insert_openwhoop_raw_ble_frames(self, rows) -> None:
+        self.frames.extend(rows)
+
+    def insert_openwhoop_strap_events(self, rows) -> None:
+        self.events.extend(rows)
 
 
 class FakeObjectStore:
@@ -155,6 +165,28 @@ def activity(activity_id: str = "auto-1795990000000", sport: str = "Activity", a
     }
 
 
+FRAME_MS = 1796000500250
+
+
+def frame(row_id: int = 7, received_ms: int = FRAME_MS, strap_ms: int | None = FRAME_MS - 3_600_000, payload="0aFF10", **raw):
+    """A raw_ble_frames record as the uploader sends it (synthetic bytes)."""
+    return {
+        "id": row_id,
+        "receivedAtMs": received_ms,
+        "strapTimeMs": strap_ms,
+        "characteristic": "fd4b0005",
+        "packetType": 47,
+        "commandOrEvent": 128,
+        "parsedAs": "historical" if strap_ms is not None else "unknown",
+        "payloadHex": payload,
+        "raw_json": raw,
+    }
+
+
+def strap_event(row_id: int = 3, at_ms: int = FRAME_MS, kind: str = "battery", value: int | None = 81, detail=None):
+    return {"id": row_id, "timestampMs": at_ms, "type": kind, "value": value, "detail": detail, "raw_json": {}}
+
+
 def envelope(record_type, record, *, device: str = "testphone", exported_at: str = "2026-11-29T23:10:00+00:00"):
     return {
         "schema_version": 1,
@@ -211,6 +243,34 @@ def test_record_to_activity_row_maps_zones() -> None:
     assert row["end_at"] == datetime.fromtimestamp(1795992400, tz=UTC)
 
 
+def test_record_to_raw_frame_row_decodes_the_hex_payload_and_keeps_a_null_strap_time() -> None:
+    row = record_to_raw_frame_row(envelope("raw_ble_frame", frame(rssi=-61)))
+    assert row["received_at"] == datetime.fromtimestamp(FRAME_MS / 1000, tz=UTC)
+    assert row["strap_time"] == datetime.fromtimestamp((FRAME_MS - 3_600_000) / 1000, tz=UTC)
+    assert (row["phone_row_id"], row["characteristic"], row["packet_type"], row["command_or_event"]) == (
+        7,
+        "fd4b0005",
+        47,
+        128,
+    )
+    assert (row["parsed_as"], row["payload"], row["payload_bytes"]) == ("historical", b"\x0a\xff\x10", 3)
+    assert row["raw_json"] == {"rssi": -61}
+    # Not a historical record: no strap time, and NULL says so (not the epoch).
+    assert record_to_raw_frame_row(envelope("raw_ble_frame", frame(strap_ms=None)))["strap_time"] is None
+    # Hex that does not decode is kept, not dropped: the bytes stay empty and
+    # the text rides in raw_json for whoever decodes later.
+    bad = record_to_raw_frame_row(envelope("raw_ble_frame", frame(payload="0g")))
+    assert (bad["payload"], bad["payload_bytes"], bad["raw_json"]) == (b"", 0, {"payloadHex": "0g"})
+
+
+def test_record_to_strap_event_row_keeps_a_null_value_and_detail() -> None:
+    row = record_to_strap_event_row(envelope("strap_event", strap_event()))
+    assert (row["phone_row_id"], row["type"], row["value"], row["detail"]) == (3, "battery", 81, "")
+    assert row["event_at"] == datetime.fromtimestamp(FRAME_MS / 1000, tz=UTC)
+    wrist = record_to_strap_event_row(envelope("strap_event", strap_event(kind="wrist_off", value=None, detail="x")))
+    assert (wrist["value"], wrist["detail"]) == (None, "x")
+
+
 def test_drive_ingest_splits_records_dedupes_and_promotes() -> None:
     store = FakeObjectStore(
         listings=[listing("b", "2026-11-29T23:15:00+00:00"), listing("a", "2026-11-29T23:10:00+00:00")],
@@ -223,7 +283,14 @@ def test_drive_ingest_splits_records_dedupes_and_promotes() -> None:
                 envelope("activity", activity()),
             ),
             # A second device with the same sample time is its own row.
-            "b": gz(envelope("hr_sample", sample(), device="tablet"), {"record_type": "strap_event"}),
+            # A record with no time is dropped, not filed at the epoch.
+            "b": gz(
+                envelope("hr_sample", sample(), device="tablet"),
+                {"record_type": "strap_event"},
+                envelope("raw_ble_frame", frame()),
+                envelope("raw_ble_frame", frame()),
+                envelope("strap_event", strap_event()),
+            ),
         },
     )
     warehouse = FakeWarehouse()
@@ -240,7 +307,9 @@ def test_drive_ingest_splits_records_dedupes_and_promotes() -> None:
         summary.cycles_written,
         summary.activities_written,
         summary.files_promoted,
-    ) == (2, 2, 1, 1, 2)
+        summary.frames_written,
+        summary.strap_events_written,
+    ) == (2, 2, 1, 1, 2, 1, 1)
     assert [s["device"] for s in warehouse.samples] == ["testphone", "tablet"]
     assert store.moved[0] == ("a", "openwhoop/library/batches/2026/11/a.jsonl.gz")
 
@@ -275,6 +344,51 @@ def test_re_promoting_a_batch_lands_each_sample_once(warehouse) -> None:
     }
     assert columns["rr_intervals_ms"] == "ARRAY"
     assert columns["bpm"] == "bigint" and columns["sample_at"] == "timestamp with time zone"
+
+
+def test_raw_frames_and_strap_events_round_trip_and_re_sends_land_once(warehouse) -> None:
+    payload = bytes(range(112)).hex()
+    batch = [
+        envelope("raw_ble_frame", frame(1, payload=payload)),
+        envelope("raw_ble_frame", frame(2, received_ms=FRAME_MS + 10, strap_ms=None, payload="aa")),
+        envelope("strap_event", strap_event(1)),
+        envelope("strap_event", strap_event(2, at_ms=FRAME_MS + 5, kind="wrist_on", value=None)),
+    ]
+    _run(warehouse, *batch)
+    # The uploader's ten-minute overlap re-sends the batch with a later export.
+    _run(warehouse, *[{**e, "exported_at": "2026-11-29T23:15:00+00:00"} for e in batch])
+    # The app's database was recreated: its row ids start again at 1, at a
+    # later time. A row of its own, not an overwrite of the first frame.
+    _run(warehouse, envelope("raw_ble_frame", frame(1, received_ms=FRAME_MS + 86_400_000, payload="bb")))
+    frames = warehouse._query_dicts(
+        "SELECT phone_row_id, strap_time, payload, payload_bytes, parsed_as FROM @openwhoop_raw_ble_frames "
+        "ORDER BY received_at"
+    )
+    assert [(f["phone_row_id"], bytes(f["payload"]), f["payload_bytes"]) for f in frames] == [
+        (1, bytes(range(112)), 112),
+        (2, b"\xaa", 1),
+        (1, b"\xbb", 1),
+    ]
+    assert frames[0]["strap_time"] == datetime.fromtimestamp((FRAME_MS - 3_600_000) / 1000, tz=UTC)
+    assert frames[1]["strap_time"] is None
+    events = warehouse._query_dicts("SELECT type, value FROM @openwhoop_strap_events ORDER BY event_at")
+    assert events == [{"type": "battery", "value": 81}, {"type": "wrist_on", "value": None}]
+    columns = {
+        (r["table_name"], r["column_name"]): (r["data_type"], r["is_nullable"])
+        for r in warehouse._query_dicts(
+            "SELECT table_name, column_name, data_type, is_nullable FROM information_schema.columns "
+            "WHERE table_schema = %s AND table_name IN ('raw_ble_frames', 'strap_events')",
+            (warehouse._object_schema("openwhoop_raw_ble_frames"),),
+        )
+    }
+    assert columns[("raw_ble_frames", "payload")] == ("bytea", "NO")
+    assert columns[("raw_ble_frames", "strap_time")] == ("timestamp with time zone", "YES")
+    assert columns[("strap_events", "value")] == ("bigint", "YES")
+    # Only the two documented exceptions are nullable.
+    assert sorted(k for k, (_, nullable) in columns.items() if nullable == "YES") == [
+        ("raw_ble_frames", "strap_time"),
+        ("strap_events", "value"),
+    ]
 
 
 def test_a_recomputed_day_and_a_relabelled_activity_replace_the_old_row(warehouse) -> None:

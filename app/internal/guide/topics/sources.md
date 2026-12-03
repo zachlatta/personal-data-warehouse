@@ -273,7 +273,8 @@ Read it through `marts_health.heart_rate_samples` (beside WHOOP's six-second ser
 `marts_health.rr_intervals` (one row per beat) and `marts_health.workout_heart_rate_samples`,
 which keep only valid rows: `source = 'ble_v0'` (before 2026-11-30) is not heart rate.
 `base_openwhoop.daily_cycles` and `.activities` are the app's estimates, not WHOOP's scores.
-Not on the timeline; see topic `health`.
+`base_openwhoop.raw_ble_frames` holds the strap's other frames as undecoded bytes, and
+`.strap_events` its wrist, battery and link events. Not on the timeline; see topic `health`.
 
 ## Scans (paper documents)
 

@@ -4111,6 +4111,30 @@
       "comment": "App's activities. Detected (source 'local'), logged ('manual') or copied from WHOOP ('pdw'), with minutes per heart-rate zone."
     },
     {
+      "id": "openwhoop_raw_ble_frames",
+      "kind": "table",
+      "layer": "base",
+      "domain": "openwhoop",
+      "schema": "base_openwhoop",
+      "name": "raw_ble_frames",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Undecoded strap frames. Raw payload bytes of every frame the app did not turn into heart rate; strap_time is NULL unless parsed_as = 'historical'. The phone keeps 14 days; this is the only long-term copy."
+    },
+    {
+      "id": "openwhoop_strap_events",
+      "kind": "table",
+      "layer": "base",
+      "domain": "openwhoop",
+      "schema": "base_openwhoop",
+      "name": "strap_events",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Strap and link events. Wrist on/off, battery (value is percent), connects and drops; value is NULL when there is none."
+    },
+    {
       "id": "marts_android_screen_time_daily_usage",
       "kind": "view",
       "layer": "marts",

@@ -28,6 +28,19 @@
 // estimate is recomputed, an activity relabelled): each run reads them whole
 // and sends the rows whose content hash changed.
 //
+// raw_ble_frames (every strap frame the app does not turn into heart rate,
+// ~110k a day, payload as lowercase hex) and strap_events (wrist on/off,
+// battery, link up/down) are append-only, from Room schema 4. Each is read
+// incrementally by its own time column (receivedAtMs, timestampMs): the state
+// keeps the newest time sent, and each run reads again from ten minutes before
+// it, which covers the app's batched writes (every 10 s); the warehouse
+// upserts by (time, phone row id), so the overlap only re-sends. They are read
+// in (time, id) order, so frames sharing a millisecond are never split across
+// a page and lost. The phone prunes raw frames after 14 days, so a frame not
+// sent by then is gone. The first run (or a lost state file) sends the whole
+// table, in batches, saving progress after each; raw_ble_frames goes last so
+// its backlog never holds up the small tables.
+//
 // Every row is keyed by (account, device).
 package openwhoop
 
@@ -78,6 +91,9 @@ const (
 	RecordHRSample   = "hr_sample"
 	RecordDailyCycle = "daily_cycle"
 	RecordActivity   = "activity"
+	RecordStrapEvent = "strap_event"
+	// RecordRawBLEFrame is one raw strap frame.
+	RecordRawBLEFrame = "raw_ble_frame"
 )
 
 // table is one Room table the uploader reads.
@@ -89,6 +105,9 @@ type table struct {
 	// known are the columns the warehouse types; any other column goes to
 	// the record's raw_json.
 	known []string
+	// timeColumn, for an append-only table, is the column it is read
+	// incrementally by (with key as the tiebreak).
+	timeColumn string
 }
 
 var (
@@ -113,6 +132,19 @@ var (
 			"z0Min", "z1Min", "z2Min", "z3Min", "z4Min", "z5Min", "isAutoDetected", "source",
 		},
 	}
+	strapEventsTable = table{
+		name: "strap_events", recordType: RecordStrapEvent, key: "id", timeColumn: "timestampMs",
+		known: []string{"id", "timestampMs", "type", "value", "detail"},
+	}
+	rawFramesTable = table{
+		name: "raw_ble_frames", recordType: RecordRawBLEFrame, key: "id", timeColumn: "receivedAtMs",
+		known: []string{
+			"id", "receivedAtMs", "strapTimeMs", "characteristic", "packetType", "commandOrEvent",
+			"parsedAs", "payloadHex",
+		},
+	}
+	// appendOnlyTables are sent in this order, the big one last.
+	appendOnlyTables = []table{strapEventsTable, rawFramesTable}
 )
 
 // Uploader is what the runner needs from the ingest client.
@@ -135,6 +167,10 @@ type Summary struct {
 	CyclesSent      int
 	ActivitiesRead  int
 	ActivitiesSent  int
+	StrapEventsRead int
+	StrapEventsSent int
+	FramesRead      int
+	FramesSent      int
 	Batches         int
 	Deferred        bool
 	SkippedTables   []string
@@ -173,6 +209,9 @@ type state struct {
 	// Cycles and Activities are a content hash per row sent, by row id.
 	Cycles     map[string]string `json:"cycles"`
 	Activities map[string]string `json:"activities"`
+	// Cursors is, per append-only table, the newest time sent (ms): every
+	// row at or before it is in the warehouse.
+	Cursors map[string]int64 `json:"cursors"`
 }
 
 // sendState is what one run has read and sent so far.
@@ -186,6 +225,8 @@ type sendState struct {
 	lastSentMS int64
 	cycles     map[string]string
 	activities map[string]string
+	// lastSentTime is, per append-only table, the time of the last row sent.
+	lastSentTime map[string]int64
 	// lookbackBucket is the oldest bucket whose count is kept.
 	lookbackBucket int64
 }
@@ -196,6 +237,8 @@ type pendingRecord struct {
 	sampleMS   int64
 	id         string
 	hash       string
+	// table is an append-only record's table.
+	table string
 }
 
 // Sync reads the OpenWhoop database and sends what is new or changed.
@@ -245,7 +288,7 @@ func (r *Runner) Sync() (Summary, error) {
 	now := r.Now()
 	s := &sendState{
 		r: r, st: &st, summary: &summary, readCounts: map[int64]int64{},
-		cycles: map[string]string{}, activities: map[string]string{},
+		cycles: map[string]string{}, activities: map[string]string{}, lastSentTime: map[string]int64{},
 		lookbackBucket: now.Add(-bucketLookback).UnixMilli() / bucketMS,
 	}
 	hrColumns, err := s.send(db, now)
@@ -300,6 +343,11 @@ func (s *sendState) send(db *sql.DB, now time.Time) ([]string, error) {
 	}
 	for _, t := range []table{dailyCyclesTable, activitiesTable} {
 		if err := s.sendChangedRows(db, t); err != nil {
+			return nil, err
+		}
+	}
+	for _, t := range appendOnlyTables {
+		if err := s.sendAppended(db, t); err != nil {
 			return nil, err
 		}
 	}
@@ -465,6 +513,55 @@ func (s *sendState) sendChangedRows(db *sql.DB, t table) error {
 	return nil
 }
 
+// sendAppended streams an append-only table oldest first, from ten minutes
+// before the newest time sent (the whole table on a first run), paging by
+// (time, id) so rows sharing a millisecond are all read.
+func (s *sendState) sendAppended(db *sql.DB, t table) error {
+	columns, err := tableColumns(db, t.name)
+	if err != nil {
+		return err
+	}
+	if len(columns) == 0 {
+		s.summary.SkippedTables = append(s.summary.SkippedTables, t.name)
+		return nil
+	}
+	for _, required := range []string{t.key, t.timeColumn} {
+		if !slices.Contains(columns, required) {
+			return fmt.Errorf("%s has no %s column", t.name, required)
+		}
+	}
+	startMS := int64(0)
+	if cursor := s.st.Cursors[t.name]; cursor > 0 {
+		startMS = max(cursor-sampleOverlap.Milliseconds(), 0)
+	}
+	// The (time, id) order rides the time index, which carries the rowid.
+	query := fmt.Sprintf(`SELECT %s FROM %s WHERE %s >= ? AND (%s > ? OR %s > ?) ORDER BY %s, %s LIMIT ?`,
+		quotedList(columns), quote(t.name), quote(t.timeColumn), quote(t.timeColumn), quote(t.key),
+		quote(t.timeColumn), quote(t.key))
+	lastMS, lastID := startMS, int64(math.MinInt64)
+	for {
+		page, err := common.Query(db, query, lastMS, lastMS, lastID, pageSize)
+		if err != nil {
+			return fmt.Errorf("%s: %w", t.name, err)
+		}
+		for _, scanned := range page {
+			row := jsonSafe(scanned)
+			lastMS, lastID = common.ToInt(row[t.timeColumn]), common.ToInt(row[t.key])
+			if t.recordType == RecordRawBLEFrame {
+				s.summary.FramesRead++
+			} else {
+				s.summary.StrapEventsRead++
+			}
+			if err := s.queue(pendingRecord{recordType: t.recordType, record: Record(t, row), sampleMS: lastMS, table: t.name}); err != nil {
+				return err
+			}
+		}
+		if len(page) < pageSize {
+			return nil
+		}
+	}
+}
+
 func (s *sendState) queue(rec pendingRecord) error {
 	s.pending = append(s.pending, rec)
 	if len(s.pending) >= s.r.BatchSize {
@@ -512,6 +609,12 @@ func (s *sendState) flush() error {
 		case RecordActivity:
 			s.summary.ActivitiesSent++
 			s.activities[rec.id] = rec.hash
+		case RecordStrapEvent:
+			s.summary.StrapEventsSent++
+			s.lastSentTime[rec.table] = rec.sampleMS
+		case RecordRawBLEFrame:
+			s.summary.FramesSent++
+			s.lastSentTime[rec.table] = rec.sampleMS
 		}
 	}
 	r.Logger.Infof("Uploaded OpenWhoop batch %s with %d records", stored.StorageKey, len(s.pending))
@@ -536,6 +639,11 @@ func (s *sendState) flush() error {
 	}
 	for id, hash := range s.activities {
 		s.st.Activities[id] = hash
+	}
+	// Append-only tables go oldest first, so every row at or before the last
+	// one sent is in the warehouse.
+	for name, ms := range s.lastSentTime {
+		s.st.Cursors[name] = ms
 	}
 	return writeState(r.StatePath, *s.st)
 }
@@ -736,7 +844,10 @@ func contentHash(record map[string]any) string {
 }
 
 func loadState(path string) (state, error) {
-	st := state{Buckets: map[string]int64{}, Cycles: map[string]string{}, Activities: map[string]string{}}
+	st := state{
+		Buckets: map[string]int64{}, Cycles: map[string]string{}, Activities: map[string]string{},
+		Cursors: map[string]int64{},
+	}
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return st, nil
@@ -755,6 +866,9 @@ func loadState(path string) (state, error) {
 	}
 	if st.Activities == nil {
 		st.Activities = map[string]string{}
+	}
+	if st.Cursors == nil {
+		st.Cursors = map[string]int64{}
 	}
 	return st, nil
 }

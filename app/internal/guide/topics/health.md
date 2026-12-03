@@ -148,6 +148,14 @@ guidance, not a diagnosis.
   scores and are not validated against them: for WHOOP's numbers use `marts_health`.
   Rows with `source = 'pdw'` are WHOOP's cloud rows copied onto the phone. A value the app
   left empty reads 0 (the epoch for times).
+- `base_openwhoop.raw_ble_frames` — every strap frame the app did not turn into heart
+  rate, **undecoded**: `payload` is raw bytes (`encode(payload, 'hex')`).
+  `parsed_as = 'historical'` rows are the strap's stored records, with `strap_time` and
+  the motion, skin temperature and SpO2 bytes nobody decodes yet; other frames are
+  'unknown' or 'event', with `strap_time` NULL. The phone keeps 14 days; PDW keeps all.
+- `base_openwhoop.strap_events` — wear time (`type = 'wrist_on'` / 'wrist_off'),
+  battery (`value` is the percent), link and Bluetooth events at `event_at`; `value` is
+  NULL when there is no number.
 
 Read the heart rate through `marts_health`, which keeps only valid rows:
 `marts_health.heart_rate_samples` lists both series, one row per reading per `source`

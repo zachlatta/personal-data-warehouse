@@ -135,6 +135,8 @@ from personal_data_warehouse.schema import (
     OPENWHOOP_ACTIVITY_COLUMNS,
     OPENWHOOP_DAILY_CYCLE_COLUMNS,
     OPENWHOOP_HR_SAMPLE_COLUMNS,
+    OPENWHOOP_RAW_BLE_FRAME_COLUMNS,
+    OPENWHOOP_STRAP_EVENT_COLUMNS,
     SCAN_DOCUMENT_COLUMNS,
     SCREEN_TIMELAPSE_ACCESSIBILITY_TREE_COLUMNS,
     SCREEN_TIMELAPSE_DESCRIPTION_COLUMNS,
@@ -1524,6 +1526,17 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
         OPENWHOOP_ACTIVITY_COLUMNS,
         ("account", "device", "activity_id"),
     ),
+    # Room schema 4: every strap frame the app does not decode (~110k a day)
+    # and the strap's link events. The phone's row id restarts if the app's
+    # database is recreated, so the time leads the key.
+    "openwhoop_raw_ble_frames": TableSpec(
+        OPENWHOOP_RAW_BLE_FRAME_COLUMNS,
+        ("account", "device", "received_at", "phone_row_id"),
+    ),
+    "openwhoop_strap_events": TableSpec(
+        OPENWHOOP_STRAP_EVENT_COLUMNS,
+        ("account", "device", "event_at", "phone_row_id"),
+    ),
     # Scans: one row per document scanned from a network scanner's panel.
     "scan_documents": TableSpec(
         SCAN_DOCUMENT_COLUMNS,
@@ -2563,6 +2576,26 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "ON @openwhoop_activities (synced_at)",
     ),
     IndexSpec(
+        "openwhoop_raw_ble_frames_synced_idx",
+        "openwhoop_raw_ble_frames",
+        "CREATE INDEX IF NOT EXISTS openwhoop_raw_ble_frames_synced_idx "
+        "ON @openwhoop_raw_ble_frames (synced_at)",
+    ),
+    # Decoders read one kind of frame in strap-clock order (the historical
+    # records' sensor bytes: motion, skin temperature, SpO2).
+    IndexSpec(
+        "openwhoop_raw_ble_frames_decode_idx",
+        "openwhoop_raw_ble_frames",
+        "CREATE INDEX IF NOT EXISTS openwhoop_raw_ble_frames_decode_idx "
+        "ON @openwhoop_raw_ble_frames (account, device, parsed_as, strap_time)",
+    ),
+    IndexSpec(
+        "openwhoop_strap_events_synced_idx",
+        "openwhoop_strap_events",
+        "CREATE INDEX IF NOT EXISTS openwhoop_strap_events_synced_idx "
+        "ON @openwhoop_strap_events (synced_at)",
+    ),
+    IndexSpec(
         "android_notification_events_synced_idx",
         "android_notification_events",
         "CREATE INDEX IF NOT EXISTS android_notification_events_synced_idx "
@@ -3507,6 +3540,12 @@ EPOCH_UTC = datetime(1970, 1, 1, tzinfo=UTC)
 
 def _default_python_value(column: str, *, table: str | None = None) -> Any:
     """The Python-side twin of ``_default_sql``: what an absent field stores."""
+    if _is_nullable_column(table, column):
+        return None
+    if column in BYTEA_COLUMNS_BY_TABLE.get(table or "", set()):
+        return b""
+    if column in INTEGER_COLUMNS_BY_TABLE.get(table or "", set()):
+        return 0
     if _is_jsonb_column(table, column):
         return [] if column in JSONB_ARRAY_COLUMNS_BY_TABLE.get(table or "", set()) else {}
     if column in ARRAY_COLUMNS or column in FLOAT_ARRAY_COLUMNS:
@@ -3667,6 +3706,8 @@ JSONB_COLUMNS_BY_TABLE = {
     "openwhoop_hr_samples": {"raw_json"},
     "openwhoop_daily_cycles": {"raw_json"},
     "openwhoop_activities": {"raw_json"},
+    "openwhoop_raw_ble_frames": {"raw_json"},
+    "openwhoop_strap_events": {"raw_json"},
     "scan_documents": {"raw_json"},
     "hacker_news_profile": {"raw_json"},
     "whoop_private_sports": {"raw_json"},
@@ -3826,6 +3867,41 @@ TEXT_COLUMNS_BY_TABLE = {
 def _is_text_column(table: str | None, column: str) -> bool:
     return column in TEXT_COLUMNS_BY_TABLE.get(table or "", set())
 
+
+#: bytea columns: bytes stored as the source sent them, undecoded.
+BYTEA_COLUMNS_BY_TABLE = {
+    # A strap frame's inner payload (the phone sends it as hex).
+    "openwhoop_raw_ble_frames": {"payload"},
+}
+
+#: bigint columns whose name another table uses for a different type.
+INTEGER_COLUMNS_BY_TABLE = {
+    # finance_observations.value is text.
+    "openwhoop_strap_events": {"value"},
+}
+
+#: The only TableSpec columns that are NULL rather than the 0/epoch sentinel
+#: ("Absence is the epoch, not NULL" in AGENTS.md), each because the sentinel
+#: would read as a real reading. No default: an absent value is NULL.
+NULLABLE_COLUMNS_BY_TABLE = {
+    # NULL: not a historical record, so no strap clock. The epoch would sort
+    # every live frame before the history it arrived with.
+    "openwhoop_raw_ble_frames": {"strap_time"},
+    # NULL: the event has no number. 0 would read as a 0% battery.
+    "openwhoop_strap_events": {"value"},
+}
+
+
+def _is_nullable_column(table: str | None, column: str) -> bool:
+    return column in NULLABLE_COLUMNS_BY_TABLE.get(table or "", set())
+
+
+def _column_constraint_sql(column: str, *, table: str) -> str:
+    """A TableSpec column's NULL rule and default, after its type."""
+    if _is_nullable_column(table, column):
+        return "NULL"
+    return f"NOT NULL DEFAULT {_default_sql(column, table=table)}"
+
 TIMESTAMP_COLUMNS = {
     # ops.google_calendar_sync_state: the last full resync the runner ran itself
     "resynced_at",
@@ -3884,6 +3960,7 @@ TIMESTAMP_COLUMNS = {
     # openwhoop
     "sleep_start_at",
     "sleep_end_at",
+    "strap_time",
     # android_screen_time
     "bucket_start_at",
     "bucket_end_at",
@@ -4080,6 +4157,10 @@ INTEGER_COLUMNS = {
     # openwhoop
     "bpm",
     "is_auto_detected",
+    "phone_row_id",
+    "packet_type",
+    "command_or_event",
+    "payload_bytes",
     # android_screen_time
     "usage_event_type",
     "standby_bucket",
@@ -4636,7 +4717,13 @@ _ANDROID_NOTIFICATIONS_TABLES = ("android_notification_events",)
 
 _ANDROID_SCREEN_TIME_TABLES = ("android_screen_time_events", "android_screen_time_daily_usage")
 
-_OPENWHOOP_TABLES = ("openwhoop_hr_samples", "openwhoop_daily_cycles", "openwhoop_activities")
+_OPENWHOOP_TABLES = (
+    "openwhoop_hr_samples",
+    "openwhoop_daily_cycles",
+    "openwhoop_activities",
+    "openwhoop_raw_ble_frames",
+    "openwhoop_strap_events",
+)
 
 #: base_openwhoop.hr_samples.source values whose bpm is heart rate. An
 #: allow-list, not a deny-list: the app's pre-2026-11-30 decoder read the wrong
@@ -12053,7 +12140,7 @@ class PostgresWarehouse:
                 self._add_spec_columns(table, missing)
         else:
             column_sql = [
-                f"{_identifier(column)} {_postgres_type(column, table=table)} NOT NULL DEFAULT {_default_sql(column, table=table)}"
+                f"{_identifier(column)} {_postgres_type(column, table=table)} {_column_constraint_sql(column, table=table)}"
                 for column in spec.columns
             ]
             primary_key = ", ".join(_identifier(column) for column in spec.primary_key)
@@ -12093,7 +12180,7 @@ class PostgresWarehouse:
                     cursor.execute(
                         f"ALTER TABLE {relation} ADD COLUMN IF NOT EXISTS "
                         f"{_identifier(column)} {_postgres_type(column, table=table)} "
-                        f"NOT NULL DEFAULT {_default_sql(column, table=table)}"
+                        f"{_column_constraint_sql(column, table=table)}"
                     )
                 cursor.execute("COMMIT")
             except psycopg2.errors.LockNotAvailable:
@@ -13856,7 +13943,7 @@ class PostgresWarehouse:
         )
 
     def ensure_openwhoop_tables(self) -> None:
-        """Provision base_openwhoop.hr_samples, .daily_cycles and .activities."""
+        """Provision base_openwhoop: hr_samples, daily_cycles, activities, raw_ble_frames, strap_events."""
         self._ensure_table_group(list(_OPENWHOOP_TABLES))
 
     def insert_openwhoop_hr_samples(self, rows: Sequence[Mapping[str, Any]]) -> None:
@@ -13870,6 +13957,14 @@ class PostgresWarehouse:
     def insert_openwhoop_activities(self, rows: Sequence[Mapping[str, Any]]) -> None:
         """Upsert the app's activities by (account, device, activity_id), latest upload winning."""
         self._insert_full_rows("openwhoop_activities", OPENWHOOP_ACTIVITY_COLUMNS, rows)
+
+    def insert_openwhoop_raw_ble_frames(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        """Upsert raw strap frames by (account, device, received_at, phone_row_id)."""
+        self._insert_full_rows("openwhoop_raw_ble_frames", OPENWHOOP_RAW_BLE_FRAME_COLUMNS, rows)
+
+    def insert_openwhoop_strap_events(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        """Upsert strap events by (account, device, event_at, phone_row_id)."""
+        self._insert_full_rows("openwhoop_strap_events", OPENWHOOP_STRAP_EVENT_COLUMNS, rows)
 
     def ensure_android_messages_tables(self) -> None:
         """Provision base_android_messages.messages and .attachments, and the
@@ -23718,6 +23813,10 @@ def _postgres_type(column: str, *, table: str | None = None) -> str:
     # TABLE runs through relation expansion.
     if table == "timeline_events" and column == "priority":
         return "@timeline_priority"
+    if column in BYTEA_COLUMNS_BY_TABLE.get(table or "", set()):
+        return "bytea"
+    if column in INTEGER_COLUMNS_BY_TABLE.get(table or "", set()):
+        return "bigint"
     if _is_jsonb_column(table, column):
         return "jsonb"
     if column in ARRAY_COLUMNS:
@@ -23790,6 +23889,10 @@ def _default_sql(column: str, *, table: str | None = None) -> str:
         # tests/test_timeline.py::test_no_adapter_can_emit_the_unclassified_sentinel;
         # prod carried 0 such rows at 2026-08-23.
         return "'unclassified'"
+    if column in BYTEA_COLUMNS_BY_TABLE.get(table or "", set()):
+        return "''::bytea"
+    if column in INTEGER_COLUMNS_BY_TABLE.get(table or "", set()):
+        return "0"
     if _is_jsonb_column(table, column):
         if column in JSONB_ARRAY_COLUMNS_BY_TABLE.get(table or "", set()):
             return "'[]'::jsonb"

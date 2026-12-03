@@ -209,7 +209,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # Pixel's OpenWhoop app's 1 Hz heart rate and its own estimates.
         # +1 base: base_whoop_private.stress_samples (per-minute WHOOP Stress
         # Monitor series materialized from stress documents).
-        "base": 114,
+        # +2 base: base_openwhoop.raw_ble_frames/.strap_events, the strap's
+        # undecoded frames and its wrist, battery and link events.
+        "base": 116,
         # +1 derived / +1 marts: derived_slack.file_fingerprints and its
         # marts_slack.image_fingerprints read view (Slack image identification).
         # +5 derived: derived_search.chunk_vectors and its four adapter

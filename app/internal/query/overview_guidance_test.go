@@ -286,8 +286,12 @@ func TestOverviewGuidanceStaysWithinBudget(t *testing.T) {
 	// 2026-12-01: the WHOOP Weekly Plan added marts_health.weekly_plan
 	// ("WHOOP Weekly Plan.") and marts_health.weekly_plan_results ("Weekly
 	// Plan verdict."): 11118. 11118 is those two lines and no more.
-	if guidance > 11118 {
-		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11118)", guidance)
+	//
+	// 2026-12-02: OpenWhoop's Room schema 4 tables added base_openwhoop.raw_ble_frames
+	// ("Undecoded strap frames.") and base_openwhoop.strap_events ("Strap and
+	// link events."): 11177. 11177 is those two lines and no more.
+	if guidance > 11177 {
+		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11177)", guidance)
 	}
 	if guidance < 3000 {
 		t.Fatalf("catalog guidance renders only %d bytes; it is not reaching the caller", guidance)

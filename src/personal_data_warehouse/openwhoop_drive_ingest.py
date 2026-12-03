@@ -12,6 +12,11 @@ cycle_id / activity_id) and change in place as the app recomputes a day or
 relabels an activity; the latest upload wins (``sync_version`` is the
 batch's export time).
 
+Raw strap frames and strap events (Room schema 4) are append-only on the
+phone and upsert by (account, device, time, phone row id): the time leads
+because the phone's row id starts again if the app's database is recreated. A
+frame's payload arrives as hex and is stored as the bytes, undecoded.
+
 The uploader sends each row's columns under the app's own names plus
 ``raw_json`` (the columns it does not know); a sample also carries its RR
 intervals already read into ``rr_intervals_ms``.
@@ -43,6 +48,8 @@ BLOB_KIND = "openwhoop_blob"
 HR_SAMPLE_RECORD_TYPE = "hr_sample"
 DAILY_CYCLE_RECORD_TYPE = "daily_cycle"
 ACTIVITY_RECORD_TYPE = "activity"
+RAW_BLE_FRAME_RECORD_TYPE = "raw_ble_frame"
+STRAP_EVENT_RECORD_TYPE = "strap_event"
 
 EPOCH = datetime.fromtimestamp(0, tz=UTC)
 
@@ -54,6 +61,8 @@ class OpenWhoopDriveIngestSummary:
     cycles_written: int
     activities_written: int
     files_promoted: int
+    frames_written: int = 0
+    strap_events_written: int = 0
 
 
 class OpenWhoopDriveIngestRunner:
@@ -78,6 +87,8 @@ class OpenWhoopDriveIngestRunner:
         samples_written = 0
         cycles_written = 0
         activities_written = 0
+        frames_written = 0
+        events_written = 0
         promoted = 0
         source = iter(self._batch_source())
         if self._max_batches:
@@ -87,6 +98,8 @@ class OpenWhoopDriveIngestRunner:
             samples: dict[tuple[str, str, datetime], dict[str, Any]] = {}
             cycles: dict[tuple[str, str, str], dict[str, Any]] = {}
             activities: dict[tuple[str, str, str], dict[str, Any]] = {}
+            frames: dict[tuple[str, str, datetime, int], dict[str, Any]] = {}
+            events: dict[tuple[str, str, datetime, int], dict[str, Any]] = {}
             for envelope in batch_records(batch):
                 record_type = str(envelope.get("record_type", ""))
                 if record_type == HR_SAMPLE_RECORD_TYPE:
@@ -101,12 +114,24 @@ class OpenWhoopDriveIngestRunner:
                     row = record_to_activity_row(envelope)
                     if row["activity_id"]:
                         activities[(row["account"], row["device"], row["activity_id"])] = row
+                elif record_type == RAW_BLE_FRAME_RECORD_TYPE:
+                    row = record_to_raw_frame_row(envelope)
+                    if row["received_at"] != EPOCH:
+                        frames[(row["account"], row["device"], row["received_at"], row["phone_row_id"])] = row
+                elif record_type == STRAP_EVENT_RECORD_TYPE:
+                    row = record_to_strap_event_row(envelope)
+                    if row["event_at"] != EPOCH:
+                        events[(row["account"], row["device"], row["event_at"], row["phone_row_id"])] = row
             self._warehouse.insert_openwhoop_hr_samples(list(samples.values()))
             self._warehouse.insert_openwhoop_daily_cycles(list(cycles.values()))
             self._warehouse.insert_openwhoop_activities(list(activities.values()))
+            self._warehouse.insert_openwhoop_strap_events(list(events.values()))
+            self._warehouse.insert_openwhoop_raw_ble_frames(list(frames.values()))
             samples_written += len(samples)
             cycles_written += len(cycles)
             activities_written += len(activities)
+            frames_written += len(frames)
+            events_written += len(events)
             if self._object_store is not None:
                 batch_file = nested_mapping(batch, "batch_file")
                 target_key = library_storage_key(str(batch_file.get("storage_key", "")))
@@ -114,11 +139,14 @@ class OpenWhoopDriveIngestRunner:
                     self._object_store.move_object(batch_file, new_object_key=target_key)
                     promoted += 1
         self._logger.info(
-            "Ingested %s OpenWhoop batches: %s samples, %s daily cycles, %s activities",
+            "Ingested %s OpenWhoop batches: %s samples, %s daily cycles, %s activities, "
+            "%s strap events, %s raw frames",
             batches,
             samples_written,
             cycles_written,
             activities_written,
+            events_written,
+            frames_written,
         )
         return OpenWhoopDriveIngestSummary(
             batches_seen=batches,
@@ -126,6 +154,8 @@ class OpenWhoopDriveIngestRunner:
             cycles_written=cycles_written,
             activities_written=activities_written,
             files_promoted=promoted,
+            frames_written=frames_written,
+            strap_events_written=events_written,
         )
 
 
@@ -242,6 +272,55 @@ def record_to_activity_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
             "zone4_minutes": _float(record.get("z4Min")),
             "zone5_minutes": _float(record.get("z5Min")),
             "is_auto_detected": _int(record.get("isAutoDetected")),
+        }
+    )
+    return row
+
+
+def record_to_raw_frame_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
+    """One raw strap frame: its routing and its payload bytes, undecoded.
+
+    ``strap_time`` stays None (NULL) for a frame with no strap clock: only a
+    historical record carries one. Hex that does not decode keeps the frame
+    with no bytes and the text in raw_json, so nothing the phone sent is lost.
+    """
+    record, row = _common(envelope)
+    del row["source"]
+    hex_text = _text(record.get("payloadHex"))
+    try:
+        payload = bytes.fromhex(hex_text)
+    except ValueError:
+        payload = b""
+        row["raw_json"]["payloadHex"] = hex_text
+    strap_ms = _int(record.get("strapTimeMs"))
+    row.update(
+        {
+            "received_at": epoch_ms(record.get("receivedAtMs")),
+            "phone_row_id": _int(record.get("id")),
+            "strap_time": epoch_ms(strap_ms) if strap_ms > 0 else None,
+            "characteristic": _text(record.get("characteristic")),
+            "packet_type": _int(record.get("packetType")),
+            "command_or_event": _int(record.get("commandOrEvent")),
+            "parsed_as": _text(record.get("parsedAs")),
+            "payload": payload,
+            "payload_bytes": len(payload),
+        }
+    )
+    return row
+
+
+def record_to_strap_event_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
+    """One strap or link event; ``value`` stays None (NULL) when it has no number."""
+    record, row = _common(envelope)
+    del row["source"]
+    value = record.get("value")
+    row.update(
+        {
+            "event_at": epoch_ms(record.get("timestampMs")),
+            "phone_row_id": _int(record.get("id")),
+            "type": _text(record.get("type")),
+            "value": None if value is None else _int(value),
+            "detail": _text(record.get("detail")),
         }
     )
     return row

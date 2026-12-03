@@ -31,6 +31,11 @@ open (its -wal and -shm files exist), and sends gzipped batches to the app's
                 the strap's stored history with its original times)
   daily_cycles  the app's own estimates of each day, and
   activities    of each activity: the rows whose content changed
+  strap_events  wrist on/off, battery and link events, and
+  raw_ble_frames every strap frame the app does not turn into heart rate,
+                its payload undecoded (Room schema 4; the app prunes them
+                after 14 days): what is new since the last run, re-reading
+                ten minutes back
 
 The first run (or a lost state file) sends the whole database, in batches,
 saving progress after each. Columns are read by name: a column the warehouse
@@ -153,9 +158,10 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	if !summary.NewestSampleAt.IsZero() {
 		newest = common.ISOFormat(summary.NewestSampleAt)
 	}
-	fmt.Fprintf(stdout, "OpenWhoop upload complete: samples_read=%d samples=%d buckets_reread=%d cycles_read=%d cycles=%d activities_read=%d activities=%d batches=%d newest_sample_at=%s skipped_tables=%s deferred=%t dry_run=%t\n",
+	fmt.Fprintf(stdout, "OpenWhoop upload complete: samples_read=%d samples=%d buckets_reread=%d cycles_read=%d cycles=%d activities_read=%d activities=%d strap_events_read=%d strap_events=%d frames_read=%d frames=%d batches=%d newest_sample_at=%s skipped_tables=%s deferred=%t dry_run=%t\n",
 		summary.SamplesRead, summary.SamplesSent, summary.BucketsReread, summary.CyclesRead, summary.CyclesSent,
-		summary.ActivitiesRead, summary.ActivitiesSent, summary.Batches, newest,
+		summary.ActivitiesRead, summary.ActivitiesSent, summary.StrapEventsRead, summary.StrapEventsSent,
+		summary.FramesRead, summary.FramesSent, summary.Batches, newest,
 		strings.Join(summary.SkippedTables, ","), summary.Deferred, *dryRun)
 	if err != nil {
 		fmt.Fprintf(stderr, "pdw ingest openwhoop: %v\n", err)

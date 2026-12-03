@@ -2220,6 +2220,15 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
     "openwhoop_activities": _support(
         "openwhoop", "synced_at", "start_at", note="the app's activities, re-sent as they change"
     ),
+    "openwhoop_raw_ble_frames": _support(
+        "openwhoop",
+        "synced_at",
+        "received_at",
+        note="undecoded strap frames (~110k a day) sent with the samples; the hr_samples row carries the pipeline's freshness",
+    ),
+    "openwhoop_strap_events": _support(
+        "openwhoop", "synced_at", "event_at", note="wrist, battery and link events, a few a day"
+    ),
     # Scans
     "scan_documents": _data("scans", "synced_at", "scanned_at"),
     "alice_voice_recording_artifacts": _support("alice_voice_recordings", "ingested_at"),

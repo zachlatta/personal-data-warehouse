@@ -4334,6 +4334,57 @@ OPENWHOOP_ACTIVITY_COLUMNS = (
     "sync_version",
 )
 
+# Room schema 4 (2026-12-02) adds two append-only tables. Both keep the phone's
+# own row id, keyed after the time because Room's autoincrement starts again
+# if the app's database is ever recreated. Two columns here are the warehouse's
+# only exceptions to "absence is the epoch, not NULL": a NULL strap_time means
+# the frame is not a historical record (it carries no strap clock), and a NULL
+# value means the event has no number (only battery has one). Either as 0 or
+# the epoch would read as a real reading.
+#
+# One row per strap frame the app did not turn into heart rate, undecoded:
+# payload is the frame's inner payload bytes as the strap sent them (the app's
+# payloadHex). The phone prunes these after 14 days; PDW is the long-term copy.
+OPENWHOOP_RAW_BLE_FRAME_COLUMNS = (
+    "account",
+    "device",
+    # When the phone received the frame (the app's receivedAtMs).
+    "received_at",
+    "phone_row_id",
+    # The strap's own clock for a historical record (strapTimeMs); NULL for
+    # every other frame. Can be hours older than received_at after a pull.
+    "strap_time",
+    # First 8 hex digits of the GATT characteristic UUID ('fd4b0005').
+    "characteristic",
+    "packet_type",
+    "command_or_event",
+    # The app's routing of the frame: 'historical', 'unknown' or 'event'.
+    "parsed_as",
+    "payload",
+    "payload_bytes",
+    "raw_json",
+    "exported_at",
+    "synced_at",
+    "sync_version",
+)
+
+# One row per strap or link event: wrist_on, wrist_off, battery (value is the
+# percent, detail where it came from), connected / disconnected (detail is the
+# strap address or the reason), gatt_op_timeout, bt_off, bt_on.
+OPENWHOOP_STRAP_EVENT_COLUMNS = (
+    "account",
+    "device",
+    "event_at",
+    "phone_row_id",
+    "type",
+    "value",
+    "detail",
+    "raw_json",
+    "exported_at",
+    "synced_at",
+    "sync_version",
+)
+
 
 # --- Scans -------------------------------------------------------------------
 #

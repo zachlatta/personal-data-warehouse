@@ -439,6 +439,34 @@ and `base_whoop_private` are unchanged by this source.
 | `base_openwhoop.hr_samples` | one row per sample, PK `(account, device, sample_at)` | `bpm`, `rr_intervals_ms` (`double precision[]`, ms, in the order the strap sent them: the app's `rrIntervalsCsv`, else its single `rrMs`, else empty), `source` (`ble`; `ble_v0` = pre-2026-11-30 decoder, invalid) |
 | `base_openwhoop.daily_cycles` | one row per day the app scored, PK `(account, device, cycle_id)` | strain, recovery, RHR (`resting_heart_rate_bpm`), `hrv_ms`, sleep stage minutes, SpO2, skin temperature, kJ; `source = 'pdw'` is a WHOOP cloud row the app copied from PDW, not an estimate |
 | `base_openwhoop.activities` | one row per activity, PK `(account, device, activity_id)` | detected (`source = 'local'`, id `auto-<startMs>`), logged (`manual`) or copied from WHOOP (`pdw`); minutes per HR zone `zone0_minutes`..`zone5_minutes` |
+| `base_openwhoop.raw_ble_frames` | one row per strap frame the app did not turn into heart rate, PK `(account, device, received_at, phone_row_id)` | `received_at` (phone clock), `strap_time` (strap clock, **NULL** unless `parsed_as = 'historical'`), `characteristic` (first 8 hex of the GATT UUID, `fd4b0005`), `packet_type`, `command_or_event`, `parsed_as`, `payload` (`bytea`, the frame's inner payload, **undecoded**), `payload_bytes`. From app Room schema 4 (2026-12-02) |
+| `base_openwhoop.strap_events` | one row per strap or link event, PK `(account, device, event_at, phone_row_id)` | `type`: `wrist_on`, `wrist_off`, `battery` (`value` = percent, `detail` = `strap_event`, `command_response` or `battery_service`), `connected` / `disconnected` (`detail` = strap address or reason), `gatt_op_timeout`, `bt_off`, `bt_on`; `value` **NULL** when the event has no number |
+
+### Raw frames and strap events (Room schema 4)
+
+App v4 keeps every frame the strap sends that it does not turn into heart rate, so the
+sensor data nobody decodes yet is not thrown away. **The payloads are raw bytes.** Nothing in
+PDW decodes them; decoding motion (accelerometer), skin temperature and SpO2 is later work,
+and so is any `marts_health` view over them. `parsed_as` is the app's routing of the frame:
+
+- `historical` — a history record (on `fd4b0005`, packet type 47, command 128, 112 bytes
+  each in the first sample): the strap's stored minute-by-minute buffer, carrying its own
+  timestamp in `strap_time` and the 88 sensor bytes a decoder wants. After a history pull,
+  `strap_time` can be hours older than `received_at`.
+- `unknown` — any other frame (about 20 (characteristic, packet type, command) groups, 8-112
+  bytes), kept for whoever works out what they are.
+- `event` — a strap event frame. (`realtime` is reserved by the app and not written.)
+
+**The phone keeps raw frames for 14 days** (`StrapDataRecorder.kt` prunes older ones at most
+hourly); PDW is the only long-term copy, so an uploader outage longer than that loses frames
+for good. That is about 110k frames and 12 MB of payload a day. `strap_events` is not pruned.
+
+`strap_time` and `value` are the two **explicit exceptions** to "absence is the epoch, not
+NULL" (AGENTS.md): a NULL `strap_time` means the frame is not a historical record, and a NULL
+`value` means the event carries no number. The epoch or 0 would read as a real strap time or
+a 0% battery. They are listed in `NULLABLE_COLUMNS_BY_TABLE` in `postgres.py`, the only
+TableSpec columns that may be NULL. The key leads with the time, not the phone's row id,
+because Room's autoincrement restarts if the app's database is ever recreated.
 
 **Rows before 2026-11-30 are not heart rate.** The app's WHOOP 5.0 decoder read the wrong
 bytes until sysadmin commit `f960484` (2026-11-30): realtime `bpm` was a byte of the packet's
@@ -496,7 +524,13 @@ own cycles, sleeps and workouts already reach `timeline.events` from `base_whoop
   seven days; a bucket whose count changed is read and sent again. The first run (or a lost
   state file) sends the whole database in batches of 10,000 records, saving progress after
   each, so a large first run resumes after the 360 s timeout. `daily_cycles` and `activities`
-  are read whole and sent when a row's content hash changed. `--dry-run` sends and records
+  are read whole and sent when a row's content hash changed. `strap_events` and
+  `raw_ble_frames` are append-only and read incrementally by `timestampMs` / `receivedAtMs`:
+  the state keeps each table's newest time sent and each run reads again from ten minutes
+  before it (the app writes every 10 s), paging by `(time, id)` so frames sharing a
+  millisecond are never split. Their first run sends the whole table, `raw_ble_frames` last
+  so its backlog never holds up the rest. A v3 database without them skips them. `payloadHex`
+  is sent as the phone stored it and decoded to bytes by the reader. `--dry-run` sends and records
   nothing and prints `hr_samples_hour <UTC hour> <count>` for the last `--reconcile-hours`
   (48) closed hours, to reconcile against the warehouse.
 - **The trigger.** The `pdw-openwhoop` Magisk module (`ops/android/pdw-openwhoop/service.sh`)
@@ -514,7 +548,11 @@ own cycles, sleeps and workouts already reach `timeline.events` from `base_whoop
   compares the newest `timestampMs` in the phone's database (posted each run) with
   `max(sample_at)` per device: `late` once a sample the phone holds has been missing for
   20 min, `failing` after 2 h. The app writes samples only while the strap is connected, so
-  a strap that is off or charging leaves nothing pending and reads `ok`.
+  a strap that is off or charging leaves nothing pending and reads `ok`. `raw_ble_frames`
+  and `strap_events` are support tables of the same pipeline row and add no detector of
+  their own: they arrive in the same uploader runs as the samples, so the samples' detector
+  already catches a stalled uploader, and a second observation would need a second
+  `(pipeline, scope)` row in `source_upstream_health`.
 
 ```sql
 -- RR intervals over one night's sleep, in strap order
@@ -523,6 +561,17 @@ FROM marts_health.rr_intervals r
 JOIN marts_health.sleeps s ON r.sample_at >= s.start_at AND r.sample_at < s.end_at
 WHERE s.is_nap = 0 AND s.start_at >= now() - interval '1 day'
 ORDER BY r.sample_at, r.beat_index;
+
+-- historical records of the last day, oldest strap time first, payload as hex
+SELECT strap_time, received_at, payload_bytes, encode(payload, 'hex') AS payload_hex
+FROM base_openwhoop.raw_ble_frames
+WHERE parsed_as = 'historical' AND strap_time >= now() - interval '1 day'
+ORDER BY strap_time LIMIT 100;
+
+-- wear time: wrist on/off and battery over the last week
+SELECT event_at, type, value, detail FROM base_openwhoop.strap_events
+WHERE type IN ('wrist_on', 'wrist_off', 'battery') AND event_at >= now() - interval '7 days'
+ORDER BY event_at;
 
 -- the phone's closed-hour counts (pdw ingest openwhoop --dry-run) against PDW
 SELECT date_trunc('hour', sample_at AT TIME ZONE 'UTC') AS hour_utc, count(*)

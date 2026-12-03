@@ -401,7 +401,8 @@ func TestTablesTheAppHasNotCreatedAreSkipped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(summary.SkippedTables, []string{"daily_cycles", "activities"}) || summary.SamplesSent != 2 {
+	want := []string{"daily_cycles", "activities", "strap_events", "raw_ble_frames"}
+	if !reflect.DeepEqual(summary.SkippedTables, want) || summary.SamplesSent != 2 {
 		t.Fatalf("summary = %+v", summary)
 	}
 }
@@ -413,7 +414,7 @@ func TestAnEmptyDatabaseWithoutTablesSendsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(summary.SkippedTables) != 3 || len(client.batches) != 0 {
+	if len(summary.SkippedTables) != 5 || len(client.batches) != 0 {
 		t.Fatalf("summary = %+v", summary)
 	}
 }
