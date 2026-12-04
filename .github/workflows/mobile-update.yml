@@ -51,8 +51,10 @@ jobs:
       # build on the phone, so a moved runtime read "unchanged" there for days
       # (2026-11-29). Compare the two newest Android updates instead: a moved
       # runtime means phones on the old one get no OTA until they reinstall.
+      # It only warns, so an EAS outage here must not skip the build queue below.
       - name: Warn when the Android runtime moved
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
