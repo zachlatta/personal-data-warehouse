@@ -47,6 +47,18 @@ jobs:
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: npx eas-cli update --channel preview --auto --non-interactive
+      # The build-queue step below compares with the newest EAS build, not the
+      # build on the phone, so a moved runtime read "unchanged" there for days
+      # (2026-11-29). Compare the two newest Android updates instead: a moved
+      # runtime means phones on the old one get no OTA until they reinstall.
+      - name: Warn when the Android runtime moved
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          npx eas-cli update:list --branch preview --platform android --limit 2 --json --non-interactive > /tmp/android-updates.json
+          node scripts/ota-runtime-change.mjs < /tmp/android-updates.json
       # An OTA update only reaches an install whose native fingerprint matches.
       # When a platform's fingerprint moved (new native package, iOS or Android
       # config), queue a new preview build for it; its link is on expo.dev and

@@ -297,6 +297,7 @@ test("a sitting says what it was, and a load names what was served in order", as
   const [begin] = ofType("session_start");
   assert.equal(begin.metadata.trigger, "launch");
   assert.equal(begin.metadata.update_id, "web");
+  assert.equal(begin.metadata.runtime_version, "web");
   assert.equal(typeof begin.metadata.tz, "string");
   const [load] = ofType("load");
   assert.equal(load.session_id, begin.session_id);

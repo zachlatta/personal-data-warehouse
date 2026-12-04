@@ -153,13 +153,15 @@ let launched = false;
 const appStartedAt = Date.now();
 let lastSessionEndedAt = 0;
 
-// What the phone was: app version and build, the OTA update it runs, the
-// OS, light or dark. Sent once per sitting, on session_start.
+// What the phone was: app version and build, the OTA update it runs and the
+// native runtime it runs on (an OTA reaches only its own runtime), the OS,
+// light or dark. Sent once per sitting, on session_start.
 function deviceContext(): Record<string, unknown> {
   return {
     app_version: Constants.expoConfig?.version ?? '',
     update_id: Updates.updateId ?? 'embedded',
     channel: Updates.channel ?? '',
+    runtime_version: Updates.runtimeVersion ?? '',
     os: `${Device.osName ?? ''} ${Device.osVersion ?? ''}`.trim(),
     color_scheme: Appearance.getColorScheme() ?? '',
     tz: Intl.DateTimeFormat().resolvedOptions().timeZone,

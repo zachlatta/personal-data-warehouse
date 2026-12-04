@@ -16,7 +16,7 @@ const hooks = registerHooks({
     const source = {
       'native:expo-constants': 'export default {expoConfig:{version:"test"}}',
       'native:expo-device': 'export const modelName="test", osName="test", osVersion="test";',
-      'native:expo-updates': 'export const updateId="test", channel="test";',
+      'native:expo-updates': 'export const updateId="test", channel="test", runtimeVersion="test-runtime";',
       'native:react-native': 'export const AppState={currentState:"active",addEventListener(){}}; export const Appearance={getColorScheme(){return "light"}};',
       'native:expo-file-system': 'export const Paths={document:"test"}; export class File {exists=false; write(){} }',
       'native:./api': 'export async function postFeedEvents() {throw Error("offline fixture")}',
@@ -26,6 +26,17 @@ const hooks = registerHooks({
 });
 const logger = await import('./engagement.ts');
 hooks.deregister();
+
+// The runtime on the phone is what decides whether an OTA can reach it at all, so
+// every sitting says it beside the update it runs.
+test('session_start names the native runtime beside the update and channel', () => {
+  logger.startFeedSession(1, 'focus');
+  const begin = logger.pendingFeedEvents().filter(e => e.type === 'session_start').at(-1);
+  assert.equal(begin.metadata.update_id, 'test');
+  assert.equal(begin.metadata.channel, 'test');
+  assert.equal(begin.metadata.runtime_version, 'test-runtime');
+  logger.endFeedSession('background');
+});
 for (const host of ['tab', 'embedded']) {
   test(`${host}: real logger stamps impression, detail, browser and close with one id`, () => {
     const lifecycle = new FeedSessionLifecycle();

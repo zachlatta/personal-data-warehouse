@@ -213,7 +213,7 @@ phone, web ── POST /api/feed/events ──▶ base_feed.events ──▶ mar
   - `session_start` adds `metadata.trigger` (`launch` = first sitting since the app
     started, `foreground`, `focus` = back from another tab),
     `gap_ms` since the last sitting, `since_app_start_ms`, `app_version`, `update_id`,
-    `channel`, `os`, `color_scheme`, `tz`; `session_end` adds `reason` (`background`,
+    `channel`, `runtime_version` (the native runtime an OTA must match), `os`, `color_scheme`, `tz`; `session_end` adds `reason` (`background`,
     `blur`). Impressions add `metadata.view` (`all`, `saved`, `source:<s>`), `height`
     and `ended_at`. `media` adds `zoom` and `view_close` (`dwell_ms` = time in the photo
     viewer). A link tapped in a card's summary is now an `open` (`via` `body_link`); one
@@ -277,6 +277,12 @@ phone, web ── POST /api/feed/events ──▶ base_feed.events ──▶ mar
   `shares` pairs each share in the window with the first `self` `gmail_email` or `slack_message`
   timeline event within 5 minutes after it whose snippet contains the card title's first 30
   characters (case-insensitive), or `null`: a share's count said nothing about why he sent it.
+  `phone_app` (the line under the header) is the phone's newest sitting whatever the window,
+  emulator and web excluded: its `update_id`, that update's publish time (EAS update ids are
+  UUIDv7, so the first 48 bits are Unix ms), its age in days, `channel` and `runtime_version`.
+  An OTA reaches only a build with the same runtime, so an update older than the last publish
+  means no OTA reached the phone; `mobile-update.yml` warns when a publish moves the Android
+  runtime, and `mobile/fingerprint.config.js` keeps build-only config plugins out of it.
   `--by taste` adds `by_taste`, one row per `metadata.taste` section (labels that differ only by
   case, surrounding spaces or a trailing colon merged; most common spelling shown): cards first
   seen in the window, opened, `open_share`, average score and live unseen cards. `--by tag` adds
@@ -385,7 +391,7 @@ video does: desktop Chrome's `<video>` cannot play it) and `less_like_this`.
   ends the sitting (`reason` `background`); leaving `/feed` for another view ends it (`blur`). Both end
   every open stretch first, so each hide is a new impression and sub-300 ms ones are possible on a
   quick flick through the tab. `session_start` has `trigger` `launch`, `foreground` or `focus`,
-  and `app_version`, `update_id` and `channel` all read `web`.
+  and `app_version`, `update_id`, `channel` and `runtime_version` all read `web`.
 - **`scroll` here** is one scroll from first move to 150 ms at rest, without the phone's `drag_ms`,
   `release_velocity` and `momentum`, which need a finger.
 - **Outbox:** `localStorage` (`pdw_feed_outbox`, at most 5,000 events, read on every use because two

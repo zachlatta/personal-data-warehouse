@@ -569,6 +569,9 @@ type Stats struct {
 	ByTag        []TagStats       `json:"by_tag,omitempty"`
 	TopItems     []Item           `json:"top_items"`
 	Ignored      []Item           `json:"ignored"`
+	// PhoneApp is the update and runtime at the phone's latest sitting,
+	// whatever the window; nil before any phone has opened the Feed.
+	PhoneApp *PhoneApp `json:"phone_app"`
 }
 
 // StatsBreakdowns are the values --by accepts.
@@ -650,6 +653,9 @@ func (s *Store) Stats(ctx context.Context, query StatsQuery) (Stats, error) {
 	// Visits span sources; source filters apply to cards and events only.
 	if err := s.DB.QueryRowContext(qctx, s.q(`
 		SELECT count(*) FROM @marts_feed_sessions WHERE started_at >= $1`), since).Scan(&out.Sessions); err != nil {
+		return out, err
+	}
+	if out.PhoneApp, err = s.phoneApp(qctx); err != nil {
 		return out, err
 	}
 	if out.Shares, err = s.shares(qctx, source, since); err != nil {

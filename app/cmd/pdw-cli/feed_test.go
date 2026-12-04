@@ -340,3 +340,32 @@ func TestFeedPushPrintsStockNoteForCreatedCardsOnly(t *testing.T) {
 		t.Fatalf("updated card must not print stock:\n%s", out)
 	}
 }
+
+// One line says what the phone runs, so an OTA that never reached it shows the
+// day it happens: an update days old beside its runtime.
+func TestFeedStatsPrintsThePhonesUpdateAgeAndRuntime(t *testing.T) {
+	srv := feedStub(t, `{"since":"2026-12-02T05:00:00Z","sessions":7,"events_by_type":{},"sources":[],`+
+		`"phone_app":{"device":"Pixel Test","seen_at":"2026-12-04T03:28:56.963Z","update_id":"01a2169f-1199-78c5-8264-49f44a526533",`+
+		`"update_published_at":"2026-11-26T06:50:53.209Z","update_age_days":7.94,"channel":"preview",`+
+		`"runtime_version":"334fac3b1bc811654debffce6ec0ea6d42239c6d"}}`)
+	out, stderr, code := runCLI(t, srv.URL, "", "feed", "stats", "--since", "2d")
+	if code != 0 {
+		t.Fatalf("code=%d stderr=%s", code, stderr)
+	}
+	want := "phone app (Pixel Test, last session 2026-12-04T03:28:56Z): update 01a2169f-1199-78c5-8264-49f44a526533" +
+		" published 2026-11-26 06:50:53 UTC, 7.9 days old, runtime 334fac3b1bc811654debffce6ec0ea6d42239c6d, channel preview\n"
+	if !strings.Contains(out, want) {
+		t.Fatalf("missing %q in:\n%s", want, out)
+	}
+
+	// A build that predates runtime_version, running its embedded bundle.
+	srv = feedStub(t, `{"since":"2026-12-02T05:00:00Z","sessions":1,"events_by_type":{},"sources":[],`+
+		`"phone_app":{"device":"Pixel Test","seen_at":"2026-12-04T03:28:56Z","update_id":"embedded",`+
+		`"update_published_at":null,"update_age_days":null,"channel":"preview","runtime_version":""}}`)
+	out, _, _ = runCLI(t, srv.URL, "", "feed", "stats", "--since", "2d")
+	want = "phone app (Pixel Test, last session 2026-12-04T03:28:56Z): update embedded" +
+		" (no publish time), runtime not reported, channel preview\n"
+	if !strings.Contains(out, want) {
+		t.Fatalf("missing %q in:\n%s", want, out)
+	}
+}

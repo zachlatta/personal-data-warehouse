@@ -1256,3 +1256,44 @@ func TestPostgresFeedAPIUnseenCount(t *testing.T) {
 		t.Fatalf("items=%d unseen_count=%d, want 1 and %d", len(resp.Items), resp.UnseenCount, want)
 	}
 }
+
+// Stats names what the phone ran at its newest sitting, so a stranded phone (an
+// old update under an old runtime) shows the day it happens. The emulator and
+// the web page are not the phone, even when they opened the Feed later.
+func TestPostgresFeedStatsNamesThePhonesUpdateAndRuntime(t *testing.T) {
+	store, now := postgresStore(t)
+	ctx := context.Background()
+	start := func(id string, at time.Duration, meta map[string]any) Event {
+		return Event{EventID: id, Type: "session_start", SessionID: id, OccurredAt: now.Add(at), Metadata: meta}
+	}
+	phone := map[string]any{"update_id": "01a2169f-1199-78c5-8264-49f44a526533", "channel": "preview",
+		"runtime_version": "334fac3b1bc811654debffce6ec0ea6d42239c6d"}
+	if _, _, err := store.RecordEvents(ctx, []Event{start("pa-old", 5*time.Minute, map[string]any{"update_id": "embedded"})}, "pixel", "Pixel Test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.RecordEvents(ctx, []Event{start("pa-phone", 10*time.Minute, phone)}, "pixel", "Pixel Test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.RecordEvents(ctx, []Event{start("pa-emu", 20*time.Minute, map[string]any{"update_id": "x"})}, "android-emulator", "sdk_gphone64_x86_64"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.RecordEvents(ctx, []Event{start("pa-web", 30*time.Minute, map[string]any{"update_id": "web", "channel": "web"})}, "browser", "Chrome"); err != nil {
+		t.Fatal(err)
+	}
+	defer store.DB.Exec(store.q("DELETE FROM @feed_events WHERE event_id LIKE 'pa-%'"))
+
+	stats, err := store.Stats(ctx, StatsQuery{Since: now.Add(-24 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := stats.PhoneApp
+	if got == nil || got.Device != "Pixel Test" || got.UpdateID != phone["update_id"] || got.Channel != "preview" ||
+		got.RuntimeVersion != phone["runtime_version"] || !got.SeenAt.Equal(now.Add(10*time.Minute)) {
+		t.Fatalf("phone app: %+v", got)
+	}
+	published := time.Date(2026, 11, 26, 6, 50, 53, 209_000_000, time.UTC)
+	if got.UpdatePublishedAt == nil || !got.UpdatePublishedAt.Equal(published) || got.UpdateAgeDays == nil ||
+		*got.UpdateAgeDays != now.Sub(published).Hours()/24 {
+		t.Fatalf("publish time and age: %v %v", got.UpdatePublishedAt, got.UpdateAgeDays)
+	}
+}

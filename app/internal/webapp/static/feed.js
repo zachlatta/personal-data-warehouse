@@ -40,6 +40,7 @@ function deviceContext() {
     app_version: "web",
     update_id: "web",
     channel: "web",
+    runtime_version: "web",
     os: navigator.platform || "",
     color_scheme: window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
     tz: Intl.DateTimeFormat().resolvedOptions().timeZone,

@@ -626,6 +626,9 @@ func printFeedText(w io.Writer, sub string, raw json.RawMessage) {
 		}
 	case "stats":
 		fmt.Fprintf(w, "since %s: %d sessions\n", str(out, "since"), int(num(out, "sessions")))
+		if app, ok := out["phone_app"].(map[string]any); ok {
+			fmt.Fprintln(w, phoneAppLine(app))
+		}
 		if byType, ok := out["events_by_type"].(map[string]any); ok && len(byType) > 0 {
 			parts := []string{}
 			for _, kind := range []string{"impression", "open", "close", "expand", "dismiss", "undismiss", "share", "save", "unsave", "like", "unlike", "web", "session_start", "session_end"} {
@@ -875,4 +878,29 @@ func asList(v any) []map[string]any {
 		}
 	}
 	return out
+}
+
+// phoneAppLine is what the phone ran at its newest sitting. An OTA reaches only
+// a build with the same runtime, so an update many days old next to its
+// runtime is how a phone left behind by a native change shows up.
+func phoneAppLine(app map[string]any) string {
+	str := func(k string) string { v, _ := app[k].(string); return v }
+	age, _ := app["update_age_days"].(float64)
+	seen := str("seen_at")
+	if t, err := time.Parse(time.RFC3339Nano, seen); err == nil {
+		seen = t.UTC().Format(time.RFC3339)
+	}
+	line := fmt.Sprintf("phone app (%s, last session %s): update %s", str("device"), seen, str("update_id"))
+	published, err := time.Parse(time.RFC3339Nano, str("update_published_at"))
+	if err == nil {
+		line += fmt.Sprintf(" published %s UTC, %.1f days old", published.UTC().Format(time.DateTime), age)
+	} else {
+		line += " (no publish time)"
+	}
+	if runtime := str("runtime_version"); runtime != "" {
+		line += ", runtime " + runtime
+	} else {
+		line += ", runtime not reported"
+	}
+	return line + ", channel " + str("channel")
 }

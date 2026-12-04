@@ -384,7 +384,9 @@ func Tools(store *Store) []tool.Tool {
 				"and cards seen twice or more without any engagement. shares lists each share in the window with what Zach wrote when he sent it " +
 				"(message: the first self email or Slack message within 5 minutes after it whose text holds the card title's first 30 characters, or null). " +
 				"by: taste adds per-section results (by_taste); by: tag adds per-tag results (by_tag). Sittings exclude emulators and always cover all sources; " +
-				"source filters apply to cards, event counts, shares, sections and tags. Use it before writing the next batch. CLI: pdw feed stats.",
+				"source filters apply to cards, event counts, shares, sections and tags. phone_app is the phone's newest sitting whatever the window: " +
+				"its OTA update_id, update_published_at (from the UUIDv7), update_age_days and native runtime_version; an old update means no OTA reached it. " +
+				"Use it before writing the next batch. CLI: pdw feed stats.",
 			Handle: func(ctx context.Context, in statsInput) (Stats, error) {
 				since, err := sinceTime(in.Since, store.now(), 7*24*time.Hour)
 				if err != nil {
