@@ -186,3 +186,41 @@ func TestTokenCommandRejectsUnknownSubcommands(t *testing.T) {
 		t.Fatalf("exit = %d", exit)
 	}
 }
+
+// The delegated issuer is created and narrowed only with the master secret
+// (docs/agents/access-tokens.md, "Delegated issuer").
+func TestTokenCommandsCreateAnIssuerAndSetItsPrincipals(t *testing.T) {
+	srv, svc := tokenServer(t)
+	env := envWithHome(t.TempDir(), map[string]string{"PDW_API_URL": srv.URL, "PDW_SECRET_TOKEN": cliTestMaster, "PDW_CLIENT_NAME": "zach"})
+	var stdout, stderr bytes.Buffer
+	if exit := run([]string{"token", "create", "--name", "intelligence-issuer", "--scope", "issuer", "--ttl", "183d",
+		"--assert", "workflow:heating", "--assert", "workflow:feed-picks"}, strings.NewReader(""), &stdout, &stderr, env); exit != 0 {
+		t.Fatalf("create: %d %s", exit, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "may assert workflow:heating, workflow:feed-picks") {
+		t.Fatalf("create = %s", stdout.String())
+	}
+	tokens, err := svc.List(context.Background())
+	if err != nil || len(tokens) != 1 || tokens[0].Scope != pdwauth.ScopeIssuer || len(tokens[0].AllowedPrincipals) != 2 {
+		t.Fatalf("tokens = %+v %v", tokens, err)
+	}
+	id := tokens[0].ID
+
+	stdout.Reset()
+	if exit := run([]string{"token", "principals", id, "workflow:heating"}, strings.NewReader(""), &stdout, &stderr, env); exit != 0 {
+		t.Fatalf("principals: %d %s", exit, stderr.String())
+	}
+	if got, _ := svc.List(context.Background()); strings.Join(got[0].AllowedPrincipals, ",") != "workflow:heating" {
+		t.Fatalf("after narrowing = %v", got[0].AllowedPrincipals)
+	}
+	if exit := run([]string{"token", "principals", id}, strings.NewReader(""), &stdout, &stderr, env); exit != 0 {
+		t.Fatalf("clear: %d %s", exit, stderr.String())
+	}
+	if got, _ := svc.List(context.Background()); len(got[0].AllowedPrincipals) != 0 {
+		t.Fatalf("after clearing = %v", got[0].AllowedPrincipals)
+	}
+	stderr.Reset()
+	if exit := run([]string{"token", "create", "--name", "x", "--assert", "workflow:heating"}, strings.NewReader(""), &stdout, &stderr, env); exit == 0 || !strings.Contains(stderr.String(), "issuer") {
+		t.Fatalf("a full token accepted --assert: %s", stderr.String())
+	}
+}

@@ -7,8 +7,8 @@ including a host's `full` token, gets 403 on those routes. Never try to approve 
 A workflow whose own token holds a grant on a mutation policy (Zach's rule, e.g. a heating
 policy) may get `status: approved` straight back from `propose_mutation`: PDW approved it
 inside the policy and it runs within seconds. Anything outside the policy waits for Zach as
-usual, with the reason in the request's `policy`. Policies bind to the token id, never to
-the client name you send.
+usual, with the reason in the request's `policy`. Policies bind to the token id (or to a
+`workflow:<id>` principal an issuer stamped on a per-run token), never to the client name you send.
 Prefer this path for any change to Zach's Gmail (mail, labels and filters), Google Drive, Calendar, Google or Apple Contacts, Slack
 (a message sent as him, or his read state), Apple Notes, or a text message (RCS/SMS from his Pixel); use a direct connector only for
 something PDW has no mutation type for, and say why. Deleting a screen capture from the warehouse is a mutation too

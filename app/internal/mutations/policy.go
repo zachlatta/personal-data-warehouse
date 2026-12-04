@@ -158,17 +158,32 @@ type Policy struct {
 // Actor is approved_by for a mutation this version approved.
 func (p Policy) Actor() string { return fmt.Sprintf("%s%s@%d", PolicyActorPrefix, p.ID, p.Version) }
 
-// PolicyGrant gives one token the right to use one policy until it expires.
+// PolicyGrant gives one token, or every token carrying one workflow
+// principal, the right to use one policy until it expires. Exactly one of
+// TokenID and Principal is set.
 type PolicyGrant struct {
-	ID        string
-	PolicyID  string
-	TokenID   string
+	ID       string
+	PolicyID string
+	TokenID  string
+	// Principal ("workflow:<id>") names the tokens a delegated issuer mints
+	// for that workflow's runs, so the grant outlives each run's token.
+	Principal string
 	Label     string
 	ExpiresAt time.Time
 	RevokedAt time.Time
 	RevokedBy string
 	CreatedBy string
 	CreatedAt time.Time
+}
+
+// Covers reports whether the grant names tokenID, or names the principal the
+// token carries. An empty value never matches: the master secret has no
+// token, and a token without a principal matches no principal grant.
+func (g PolicyGrant) Covers(tokenID, principal string) bool {
+	if g.TokenID != "" {
+		return tokenID != "" && g.TokenID == tokenID
+	}
+	return g.Principal != "" && principal != "" && tokenID != "" && g.Principal == principal
 }
 
 // Active reports whether the grant may be used at now. A grant with no
@@ -472,7 +487,10 @@ func (e PolicyEvaluation) JSON() map[string]any {
 
 // PolicyInput is everything EvaluatePolicy reads.
 type PolicyInput struct {
-	TokenID   string
+	TokenID string
+	// Principal is the workflow principal the proposing token carries,
+	// asserted by its issuer; empty for every other token.
+	Principal string
 	Mutations []storedMutation
 	// Policies are the current version of every policy for the request's
 	// operations; Grants every grant on them.
@@ -490,6 +508,9 @@ type PolicyInput struct {
 func EvaluatePolicy(in PolicyInput) (PolicyEvaluation, error) {
 	now := in.Now.UTC()
 	eval := PolicyEvaluation{TokenID: in.TokenID, EvaluatedAt: now, Inputs: map[string]any{}}
+	if in.Principal != "" {
+		eval.Inputs["principal"] = in.Principal
+	}
 	if len(in.Mutations) == 0 {
 		return eval, nil
 	}
@@ -577,7 +598,7 @@ func EvaluatePolicy(in PolicyInput) (PolicyEvaluation, error) {
 		var matched *Policy
 		for i := range candidates[index] {
 			policy := candidates[index][i]
-			reasons := policyEligibility(policy, in.Grants, in.TokenID, facts[index], now)
+			reasons := policyEligibility(policy, in.Grants, in.TokenID, in.Principal, facts[index], now)
 			if len(reasons) == 0 {
 				matched = &policy
 				break
@@ -623,16 +644,16 @@ func EvaluatePolicy(in PolicyInput) (PolicyEvaluation, error) {
 	return eval, nil
 }
 
-// policyEligibility lists why policy cannot approve one mutation for token;
-// empty means it can, limits aside.
-func policyEligibility(policy Policy, grants []PolicyGrant, tokenID string, facts PolicyFacts, now time.Time) []string {
+// policyEligibility lists why policy cannot approve one mutation for token
+// (and the principal it carries); empty means it can, limits aside.
+func policyEligibility(policy Policy, grants []PolicyGrant, tokenID, principal string, facts PolicyFacts, now time.Time) []string {
 	if policy.Unreadable != "" {
 		return []string{fmt.Sprintf("policy %s v%d cannot be read: %s", policy.ID, policy.Version, policy.Unreadable)}
 	}
 	var reasons []string
 	granted := false
 	for _, grant := range grants {
-		if grant.PolicyID == policy.ID && grant.TokenID == tokenID && grant.Active(now) {
+		if grant.PolicyID == policy.ID && grant.Covers(tokenID, principal) && grant.Active(now) {
 			granted = true
 			break
 		}

@@ -81,6 +81,66 @@ func (m *MemoryStore) Revoke(_ context.Context, id string, at time.Time) error {
 		row.token.RevokedAt = at
 		m.rows[id] = row
 	}
+	// Revoking an issuer revokes its children with it.
+	for childID, child := range m.rows {
+		if child.token.ParentTokenID == id && child.token.RevokedAt.IsZero() {
+			child.token.RevokedAt = at
+			m.rows[childID] = child
+		}
+	}
+	return nil
+}
+
+func (m *MemoryStore) InsertChild(_ context.Context, child Token, hash string, now time.Time, check func(Token, int) error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	parent, ok := m.rows[child.ParentTokenID]
+	if !ok {
+		return ErrIssuerInactive
+	}
+	live := 0
+	for _, row := range m.rows {
+		if row.token.ParentTokenID == child.ParentTokenID && row.token.Status(now) == StatusActive {
+			live++
+		}
+	}
+	if err := check(parent.token, live); err != nil {
+		return err
+	}
+	m.rows[child.ID] = memoryRow{token: child, hash: hash}
+	return nil
+}
+
+func (m *MemoryStore) ListChildren(_ context.Context, parentID string, limit int) ([]Token, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Token
+	for _, row := range m.rows {
+		if row.token.ParentTokenID == parentID {
+			out = append(out, row.token)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.After(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (m *MemoryStore) SetAllowedPrincipals(_ context.Context, id string, principals []string, _ time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	row, ok := m.rows[id]
+	if !ok {
+		return ErrNotFound
+	}
+	row.token.AllowedPrincipals = append([]string(nil), principals...)
+	m.rows[id] = row
 	return nil
 }
 

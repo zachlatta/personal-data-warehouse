@@ -3,6 +3,7 @@ package accesstokens
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -42,10 +43,20 @@ var ensureStatements = []string{
 	)`,
 	`ALTER TABLE @app_access_tokens ADD COLUMN IF NOT EXISTS request_count bigint NOT NULL DEFAULT 0`,
 	`CREATE INDEX IF NOT EXISTS app_access_tokens_updated_idx ON @app_access_tokens (updated_at)`,
+	// The delegated issuer (2026-12-04): a child names the issuer that minted
+	// it, the principal the issuer asserted and its run labels; an issuer
+	// lists the principals the master secret lets it assert. The Python
+	// ensure path declares the same columns and index.
+	`ALTER TABLE @app_access_tokens ADD COLUMN IF NOT EXISTS parent_token_id text NOT NULL DEFAULT ''`,
+	`ALTER TABLE @app_access_tokens ADD COLUMN IF NOT EXISTS principal text NOT NULL DEFAULT ''`,
+	`ALTER TABLE @app_access_tokens ADD COLUMN IF NOT EXISTS labels_json jsonb NOT NULL DEFAULT '{}'::jsonb`,
+	`ALTER TABLE @app_access_tokens ADD COLUMN IF NOT EXISTS allowed_principals_json jsonb NOT NULL DEFAULT '[]'::jsonb`,
+	`CREATE INDEX IF NOT EXISTS app_access_tokens_parent_idx ON @app_access_tokens (parent_token_id, created_at) WHERE parent_token_id <> ''`,
 }
 
 const tokenColumns = `id, kind, scope, client_name, label, created_by, secret_sha256, created_at, last_used_at,
-	idle_timeout_seconds, expires_at, revoked_at, grant_ttl_seconds, redeemed_at, redeemed_token_id, request_count`
+	idle_timeout_seconds, expires_at, revoked_at, grant_ttl_seconds, redeemed_at, redeemed_token_id, request_count,
+	parent_token_id, principal, labels_json, allowed_principals_json`
 
 // PostgresStore keeps tokens in private.app_access_tokens.
 type PostgresStore struct {
@@ -109,12 +120,29 @@ type execer interface {
 func insertToken(ctx context.Context, db execer, token Token, hash string) error {
 	_, err := db.ExecContext(ctx, warehouse.ExpandRelations(`
 		INSERT INTO @app_access_tokens (`+tokenColumns+`, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $8)`),
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19::jsonb, $20::jsonb, $8)`),
 		token.ID, token.Kind, string(token.Scope), token.ClientName, token.Label, token.CreatedBy, hash,
 		token.CreatedAt.UTC(), token.LastUsedAt.UTC(), int64(token.IdleTimeout/time.Second),
 		toDB(token.ExpiresAt), toDB(token.RevokedAt), int64(token.GrantTTL/time.Second),
-		toDB(token.RedeemedAt), token.RedeemedTokenID, token.RequestCount)
+		toDB(token.RedeemedAt), token.RedeemedTokenID, token.RequestCount,
+		token.ParentTokenID, token.Principal, labelsJSON(token.Labels), principalsJSON(token.AllowedPrincipals))
 	return err
+}
+
+func labelsJSON(labels map[string]string) string {
+	if len(labels) == 0 {
+		return "{}"
+	}
+	out, _ := json.Marshal(labels)
+	return string(out)
+}
+
+func principalsJSON(principals []string) string {
+	if len(principals) == 0 {
+		return "[]"
+	}
+	out, _ := json.Marshal(principals)
+	return string(out)
 }
 
 type scanner interface{ Scan(dest ...any) error }
@@ -124,9 +152,23 @@ func scanToken(row scanner) (Token, string, error) {
 	var scope, hash string
 	var idle, grant int64
 	var expires, revoked, redeemed time.Time
+	var labels, principals []byte
 	if err := row.Scan(&t.ID, &t.Kind, &scope, &t.ClientName, &t.Label, &t.CreatedBy, &hash, &t.CreatedAt, &t.LastUsedAt,
-		&idle, &expires, &revoked, &grant, &redeemed, &t.RedeemedTokenID, &t.RequestCount); err != nil {
+		&idle, &expires, &revoked, &grant, &redeemed, &t.RedeemedTokenID, &t.RequestCount,
+		&t.ParentTokenID, &t.Principal, &labels, &principals); err != nil {
 		return Token{}, "", err
+	}
+	if err := json.Unmarshal(labels, &t.Labels); err != nil {
+		return Token{}, "", fmt.Errorf("token %s labels: %w", t.ID, err)
+	}
+	if err := json.Unmarshal(principals, &t.AllowedPrincipals); err != nil {
+		return Token{}, "", fmt.Errorf("token %s allowed principals: %w", t.ID, err)
+	}
+	if len(t.Labels) == 0 {
+		t.Labels = nil
+	}
+	if len(t.AllowedPrincipals) == 0 {
+		t.AllowedPrincipals = nil
 	}
 	t.Scope = pdwauth.Scope(scope)
 	t.IdleTimeout = time.Duration(idle) * time.Second
@@ -192,8 +234,9 @@ func (s *PostgresStore) Revoke(ctx context.Context, id string, at time.Time) err
 	err = s.db.QueryRowContext(ctx, warehouse.ExpandRelations(`
 		WITH target AS (SELECT id FROM @app_access_tokens WHERE id = $1),
 		updated AS (
+			-- Revoking an issuer revokes every child it minted, in one statement.
 			UPDATE @app_access_tokens SET revoked_at = $2, updated_at = $2
-			WHERE id = $1 AND revoked_at = '1970-01-01 00:00:00+00'::timestamptz
+			WHERE (id = $1 OR parent_token_id = $1) AND revoked_at = '1970-01-01 00:00:00+00'::timestamptz
 		)
 		SELECT EXISTS (SELECT 1 FROM target)`), id, at.UTC()).Scan(&found)
 	if err != nil {
@@ -241,6 +284,91 @@ func (s *PostgresStore) Redeem(ctx context.Context, codeID string, mint func(Tok
 		return Token{}, err
 	}
 	return minted, nil
+}
+
+// liveChildSQL counts a parent's children still active at $2: the same rule
+// as Token.Status, in SQL.
+const liveChildSQL = `SELECT count(*) FROM @app_access_tokens
+	WHERE parent_token_id = $1
+	  AND kind = 'access'
+	  AND revoked_at = '1970-01-01 00:00:00+00'::timestamptz
+	  AND (expires_at = '1970-01-01 00:00:00+00'::timestamptz OR expires_at > $2)
+	  AND (idle_timeout_seconds <= 0 OR last_used_at + make_interval(secs => idle_timeout_seconds) > $2)`
+
+// InsertChild holds the issuer's row lock across the count and the insert, so
+// concurrent mints for one issuer serialize and never pass the cap.
+func (s *PostgresStore) InsertChild(ctx context.Context, child Token, hash string, now time.Time, check func(Token, int) error) error {
+	ctx, cancel, err := s.begin(ctx)
+	if err != nil {
+		return storeError(err)
+	}
+	defer cancel()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return storeError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	parent, _, err := scanToken(tx.QueryRowContext(ctx, warehouse.ExpandRelations(`SELECT `+tokenColumns+` FROM @app_access_tokens WHERE id = $1 FOR UPDATE`), child.ParentTokenID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrIssuerInactive
+	}
+	if err != nil {
+		return storeError(err)
+	}
+	var live int
+	if err := tx.QueryRowContext(ctx, warehouse.ExpandRelations(liveChildSQL), child.ParentTokenID, now.UTC()).Scan(&live); err != nil {
+		return storeError(err)
+	}
+	if err := check(parent, live); err != nil {
+		return err
+	}
+	if err := insertToken(ctx, tx, child, hash); err != nil {
+		return storeError(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return storeError(err)
+	}
+	return nil
+}
+
+func (s *PostgresStore) ListChildren(ctx context.Context, parentID string, limit int) ([]Token, error) {
+	ctx, cancel, err := s.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	rows, err := s.db.QueryContext(ctx, warehouse.ExpandRelations(`SELECT `+tokenColumns+` FROM @app_access_tokens
+		WHERE parent_token_id = $1 AND parent_token_id <> '' ORDER BY created_at DESC, id LIMIT $2`), parentID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Token
+	for rows.Next() {
+		token, _, err := scanToken(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, token)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) SetAllowedPrincipals(ctx context.Context, id string, principals []string, at time.Time) error {
+	ctx, cancel, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	result, err := s.db.ExecContext(ctx, warehouse.ExpandRelations(
+		`UPDATE @app_access_tokens SET allowed_principals_json = $2::jsonb, updated_at = $3 WHERE id = $1`), id, principalsJSON(principals), at.UTC())
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err == nil && n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func toDB(t time.Time) time.Time {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/externalfeeds"
 	"net/http"
+	"regexp"
 	"strings"
 )
 
@@ -29,6 +30,11 @@ const (
 	// decisions (approve, deny, edit, undo). A host CLI never holds one, so an
 	// agent on a host cannot approve its own proposal.
 	ScopeReviewer Scope = "reviewer"
+	// ScopeIssuer is a delegated issuer (Intelligence's run broker): it may
+	// only mint, list and revoke its own short-lived agent-scope children
+	// through IssuerChildrenPath. It reads no warehouse data, decides no
+	// mutation, manages no connection and administers no other token.
+	ScopeIssuer Scope = "issuer"
 	// ScopeOAuthQuery is an OAuth MCP connector grant (/mcp only). It is
 	// never a static bearer: the token store refuses it there.
 	ScopeOAuthQuery Scope = "query"
@@ -37,8 +43,21 @@ const (
 // Issuable reports whether s is one of the scopes an issued token may carry.
 // Root is never issued: it is the master secret.
 func (s Scope) Issuable() bool {
-	return s == ScopeFull || s == ScopeAgent || s == ScopeReviewer || externalfeeds.IsScope(string(s))
+	return s == ScopeFull || s == ScopeAgent || s == ScopeReviewer || s == ScopeIssuer || externalfeeds.IsScope(string(s))
 }
+
+// IssuerChildrenPath is the whole surface an issuer-scoped token reaches.
+const IssuerChildrenPath = "/api/tokens/children"
+
+// WorkflowPrincipalPrefix spells a workflow identity that a mutation policy
+// grant may name and an issuer may assert for a child token.
+const WorkflowPrincipalPrefix = "workflow:"
+
+var workflowPrincipalPattern = regexp.MustCompile(`^workflow:[a-z0-9][a-z0-9._-]{0,127}$`)
+
+// ValidWorkflowPrincipal reports whether s is a principal PDW understands:
+// "workflow:<id>", lower case, no wildcard.
+func ValidWorkflowPrincipal(s string) bool { return workflowPrincipalPattern.MatchString(s) }
 
 // agentToolsPath is the whole surface an agent-scoped token reaches.
 const agentToolsPath = "/api/tools"
@@ -48,6 +67,12 @@ type Principal struct {
 	Scope      Scope
 	TokenID    string // empty for the master secret
 	ClientName string // the name the caller sent in "<client>:<token>"
+	// ParentTokenID is the issuer that minted this token; empty otherwise.
+	ParentTokenID string
+	// ParentPrincipal is the workflow identity the issuer asserted for this
+	// token ("workflow:<id>"), set only while the issuer is still allowed to
+	// assert it. Mutation policy grants naming it apply to this token.
+	ParentPrincipal string
 }
 
 // Allows reports whether this principal may reach path.
@@ -60,6 +85,8 @@ func (p Principal) Allows(path string) bool {
 		return true
 	case ScopeAgent:
 		return path == agentToolsPath || strings.HasPrefix(path, agentToolsPath+"/")
+	case ScopeIssuer:
+		return path == IssuerChildrenPath || strings.HasPrefix(path, IssuerChildrenPath+"/")
 	case ScopeOAuthQuery:
 		return false
 	}
@@ -74,7 +101,7 @@ func (p Principal) CanReview() bool {
 	switch p.Scope {
 	case ScopeRoot, ScopeReviewer:
 		return true
-	case ScopeFull, ScopeAgent, ScopeOAuthQuery:
+	case ScopeFull, ScopeAgent, ScopeIssuer, ScopeOAuthQuery:
 		return false
 	}
 	return false

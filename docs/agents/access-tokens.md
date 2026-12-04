@@ -20,6 +20,8 @@ when the token is issued.
 | reviewer token (the phone app) | `pdw_<id>_<secret>` | `reviewer`: what `full` reaches, plus approving, denying, editing and undoing mutation requests | as `full` |
 | CLI token from `cli_authorize` | `pdw_<id>_<secret>` | `agent`: `/api/tools` only (the CLI's entire surface) | hard expiry, default 24 h, max 7 days |
 | bootstrap code | `pdwb_<id>_<secret>` | none: redeemable once for one `agent` token | 15 minutes, single use |
+| delegated issuer | `pdw_<id>_<secret>` | `issuer`: only `/api/tokens/children`, to mint, list and revoke its own `agent` children | hard expiry, at most 183 days, plus the idle window |
+| issuer child | `pdw_<id>_<secret>` | `agent`, minted by an issuer | at most 24 h, idle at most 1 h, and never past its issuer |
 
 Answers to the open questions in the original tasks:
 
@@ -91,6 +93,79 @@ and cannot follow weekly renewals the way a `cli_authorize` token is renewed. Ke
 readable only by the workflow (its own Unix user, mode `0600`), and design the grant so a
 stolen token is an acceptable outcome.
 
+## Delegated issuer
+
+Intelligence runs each workflow in its own container and wants a PDW token per run,
+without holding the master secret (which would make it a PDW administrator). An
+**issuer** token is the delegation: Zach creates it once with the master secret, and it
+can do exactly three things, all on `/api/tokens/children`:
+
+```bash
+pdw token create --name intelligence-issuer --scope issuer --ttl 183d \
+  --assert workflow:heating --assert workflow:feed-picks
+```
+
+| call | does |
+| --- | --- |
+| `POST /api/tokens/children` `{name, scope, ttl, idle_timeout, parent_principal?, labels: {run_id, workflow_id, host}}` | mints one child and returns its token once (201) |
+| `GET /api/tokens/children` | lists its own children, newest first (at most 1,000), never a secret |
+| `DELETE /api/tokens/children/<id>` | revokes one of its own children; any other id is 404 |
+
+Every other path is 403 for an issuer (`auth.Principal.Allows`), so it reads no
+warehouse data, decides no mutation (`CanReview` is false), manages no connection and
+administers no token. No other credential reaches the children API, the master secret
+included: it administers through `/api/auth/tokens`.
+
+**PDW enforces the child limits; the issuer's request is never trusted**
+(`accesstokens.IssueChild`):
+
+- scope `agent` only: a `full`, `reviewer`, `issuer` or feed child is 400;
+- `ttl` at most 24 h (the default) and `idle_timeout` between 5 min and 1 h (the default);
+- `name` starts with `intelligence-run-` and has the run after it;
+- `labels` are exactly `run_id`, `workflow_id` and `host`, each non-empty, at most 128
+  characters, no control characters; an unknown body field is 400;
+- **child ⊆ issuer:** a child is `agent` scope (it reaches `/api/tools` and cannot mint),
+  its expiry may not pass the issuer's, it carries only a principal the issuer may assert,
+  and it authenticates only while its issuer does (`childRejection`): an issuer that is
+  revoked, expired or idle takes every child with it on the child's next request;
+- at most **200 live children** per issuer (`MaxLiveChildren`, 409 past it). The count
+  and the insert run under the issuer's row lock (`PostgresStore.InsertChild`), so
+  concurrent mints never pass it; a revoked, expired or idle child frees its slot.
+
+**Revoking the issuer kills every child.** `pdw token revoke <issuer id>` stamps
+`revoked_at` on the issuer and every child in one statement, and a child also checks its
+issuer on every request, so even a child row the revoke missed is refused. To rotate,
+revoke the issuer and create a new one.
+
+Children are ordinary rows of `private.app_access_tokens` with `parent_token_id`,
+`principal` and `labels_json` set (an issuer keeps `allowed_principals_json`), so `pdw
+token list` shows them too, labelled `issued by <issuer id>`. Every child is logged by
+id, issuer, run, workflow and host when it is minted; no secret is logged.
+
+### Principals: policy grants that outlive a run's token
+
+A mutation policy grant normally names one token id, which a per-run token would break.
+A grant may instead name a **principal**, `workflow:<id>` (lower case letters, digits,
+`.`, `_`, `-`), and then applies to any token carrying that principal. Only an issuer's
+child carries one, as `parent_principal`, and only:
+
+- if Zach allowed that issuer to assert it (`--assert` at creation, or
+  `pdw token principals <issuer id> workflow:a workflow:b`, which replaces the list;
+  no principals clears it), checked when the child is minted (403 otherwise);
+- if it names the run's own `workflow_id` label (`workflow:heating` needs
+  `workflow_id: heating`);
+- while the issuer may still assert it: removing a principal from the issuer strips it
+  from every live child on its next request (the child still works as a plain `agent`
+  token, so its proposals go to review).
+
+The proposal records it in `upstream_mutation_requests.requested_by_principal` beside
+`requested_by_token_id`; the policy evaluator (`PolicyGrant.Covers`) and the worker's
+claim-time re-check (`upstream_mutation_policy.py`) accept a grant whose `token_id`
+matches, or whose `principal` matches a non-empty principal on a token-authenticated
+request. A grant names exactly one of the two, and is created like any grant: a
+`pdw.mutation_policy` proposal `grant: {id, policy_id, principal: "workflow:heating",
+label, expires_at}` that Zach approves.
+
 ## Why `agent` is narrower than `full`
 
 `cli_authorize` is meant to be called by an agent, for an agent. Without a narrower
@@ -112,7 +187,7 @@ keeps logs far longer than 15 minutes.
 - `app/internal/auth`: `Principal`, the scope check, and the static-bearer middleware.
   The master secret is checked first, then `TokenAuthenticator`.
 - `app/internal/accesstokens`: the Postgres and in-memory stores, the token API and the
-  redemption handlers, and the bootstrap script.
+  redemption handlers, the bootstrap script, and the delegated issuer (`issuer.go`).
 - `app/internal/clirelease`: `/cli/install.sh` and the release proxy behind it.
   `/cli/release/latest` is GitHub's latest-release JSON (cached 5 minutes, served stale
   if GitHub refuses) with every download URL rewritten to

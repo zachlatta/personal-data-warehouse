@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -86,6 +87,15 @@ type Token struct {
 	GrantTTL        time.Duration `json:"-"`
 	RedeemedAt      time.Time     `json:"redeemed_at,omitempty"`
 	RedeemedTokenID string        `json:"redeemed_token_id,omitempty"`
+	// ParentTokenID is the issuer that minted a child token; empty otherwise.
+	ParentTokenID string `json:"parent_token_id,omitempty"`
+	// Principal is the workflow identity an issuer asserted for its child.
+	Principal string `json:"principal,omitempty"`
+	// Labels are a child's run_id, workflow_id and host.
+	Labels map[string]string `json:"labels,omitempty"`
+	// AllowedPrincipals are the principals an issuer may assert, which only
+	// the master secret sets.
+	AllowedPrincipals []string `json:"allowed_principals,omitempty"`
 }
 
 // Status is the token's standing at now.
@@ -130,6 +140,15 @@ type Store interface {
 	// secret hash, and when mint succeeds inserts the token it returned and
 	// marks the code redeemed by it.
 	Redeem(ctx context.Context, codeID string, mint func(code Token, hash string) (Token, error), mintedHash string, at time.Time) (Token, error)
+	// InsertChild locks the issuer row child.ParentTokenID, counts its
+	// children still active at now, calls check with both, and inserts the
+	// child only when check returns nil. Of concurrent calls for one issuer,
+	// each sees the others' committed children. A store failure is wrapped
+	// with errStore; check's error is returned as is.
+	InsertChild(ctx context.Context, child Token, hash string, now time.Time, check func(issuer Token, live int) error) error
+	// ListChildren returns at most limit of parentID's children, newest first.
+	ListChildren(ctx context.Context, parentID string, limit int) ([]Token, error)
+	SetAllowedPrincipals(ctx context.Context, id string, principals []string, at time.Time) error
 }
 
 // Service is the token authority over a Store.
@@ -161,6 +180,9 @@ type IssueRequest struct {
 	TTL         time.Duration
 	ExpiresAt   time.Time // absolute deadline; takes precedence over TTL
 	CreatedBy   string
+	// AllowedPrincipals, for an issuer only, are the workflow principals
+	// ("workflow:<id>") it may assert for its children.
+	AllowedPrincipals []string
 }
 
 func (s *Service) Issue(ctx context.Context, req IssueRequest) (Issued, error) {
@@ -173,7 +195,14 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (Issued, error) {
 		scope = pdwauth.ScopeFull
 	}
 	if !scope.Issuable() {
-		return Issued{}, fmt.Errorf("scope must be full, agent, reviewer or a registered external feed scope")
+		return Issued{}, fmt.Errorf("scope must be full, agent, reviewer, issuer or a registered external feed scope")
+	}
+	allowed, err := validatePrincipals(req.AllowedPrincipals)
+	if err != nil {
+		return Issued{}, err
+	}
+	if len(allowed) > 0 && scope != pdwauth.ScopeIssuer {
+		return Issued{}, errNotAnIssuer
 	}
 	idle := req.IdleTimeout
 	if idle == 0 {
@@ -192,16 +221,16 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (Issued, error) {
 	if !req.ExpiresAt.IsZero() && !req.ExpiresAt.After(now) {
 		return Issued{}, errors.New("expires_at must be in the future")
 	}
-	if scope == pdwauth.ScopeAgent {
+	if scope == pdwauth.ScopeAgent || scope == pdwauth.ScopeIssuer {
 		deadline := req.ExpiresAt
 		if deadline.IsZero() && req.TTL > 0 {
 			deadline = now.Add(req.TTL)
 		}
 		if deadline.IsZero() {
-			return Issued{}, errors.New("an agent-scope token needs a hard expiry: pass ttl or expires_at")
+			return Issued{}, fmt.Errorf("an %s-scope token needs a hard expiry: pass ttl or expires_at", scope)
 		}
 		if deadline.Sub(now) > MaxWorkflowTokenLifetime {
-			return Issued{}, fmt.Errorf("an agent-scope token may live at most %s", formatDuration(MaxWorkflowTokenLifetime))
+			return Issued{}, fmt.Errorf("an %s-scope token may live at most %s", scope, formatDuration(MaxWorkflowTokenLifetime))
 		}
 	}
 	token := Token{
@@ -213,6 +242,9 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (Issued, error) {
 		CreatedAt:   now,
 		LastUsedAt:  now,
 		IdleTimeout: idle,
+	}
+	if scope == pdwauth.ScopeIssuer {
+		token.AllowedPrincipals = allowed
 	}
 	if req.TTL > 0 {
 		token.ExpiresAt = now.Add(req.TTL)
@@ -256,6 +288,25 @@ func (s *Service) AuthenticateToken(ctx context.Context, raw string) (pdwauth.Pr
 	if status := token.Status(now); status != StatusActive {
 		return pdwauth.Principal{}, &pdwauth.TokenRejectedError{Reason: rejectionReason(token, status)}
 	}
+	principal := pdwauth.Principal{Scope: token.Scope, TokenID: token.ID}
+	if token.ParentTokenID != "" {
+		// A child lives only while its issuer does, and carries a principal
+		// only while the issuer may still assert it.
+		parent, _, err := s.store.Get(ctx, token.ParentTokenID)
+		if errors.Is(err, ErrNotFound) {
+			return pdwauth.Principal{}, &pdwauth.TokenRejectedError{Reason: fmt.Sprintf("access token %s names an issuer that no longer exists", token.ID)}
+		}
+		if err != nil {
+			return pdwauth.Principal{}, err
+		}
+		if reason := childRejection(token, parent, now); reason != "" {
+			return pdwauth.Principal{}, &pdwauth.TokenRejectedError{Reason: reason}
+		}
+		principal.ParentTokenID = parent.ID
+		if token.Principal != "" && slices.Contains(parent.AllowedPrincipals, token.Principal) {
+			principal.ParentPrincipal = token.Principal
+		}
+	}
 	if !externalfeeds.IsScope(string(token.Scope)) && now.Sub(token.LastUsedAt) >= touchEvery {
 		if err := s.store.Touch(ctx, id, now); err != nil {
 			// A missed touch costs at most a minute of idle clock; it is not
@@ -263,7 +314,7 @@ func (s *Service) AuthenticateToken(ctx context.Context, raw string) (pdwauth.Pr
 			s.logger.WarnContext(ctx, "access token last_used_at update failed", "token_id", id, "error", err)
 		}
 	}
-	return pdwauth.Principal{Scope: token.Scope, TokenID: token.ID}, nil
+	return principal, nil
 }
 
 func rejectionReason(token Token, status string) string {
@@ -277,6 +328,9 @@ func rejectionReason(token Token, status string) string {
 		reason = fmt.Sprintf("access token %s expired: unused since %s, past its %s idle limit", token.ID, token.LastUsedAt.UTC().Format(time.RFC3339), formatDuration(token.IdleTimeout))
 	default:
 		reason = fmt.Sprintf("access token %s is %s", token.ID, status)
+	}
+	if token.ParentTokenID != "" {
+		return reason + "; the issuer mints a new one"
 	}
 	if token.Scope == pdwauth.ScopeAgent {
 		return reason + "; ask for a new one with the cli_authorize MCP tool"
@@ -292,6 +346,7 @@ func (s *Service) List(ctx context.Context) ([]Token, error) { return s.store.Li
 
 // Revoke stops a token, an unredeemed bootstrap code, or an OAuth connector
 // grant (and every access and refresh token minted from it) authenticating.
+// Revoking an issuer revokes every child it minted in the same statement.
 func (s *Service) Revoke(ctx context.Context, id string) error {
 	id = strings.TrimSpace(id)
 	if err := s.store.Revoke(ctx, id, s.now().UTC()); err != nil {

@@ -180,3 +180,89 @@ func TestPostgresStoreKeepsOAuthGrants(t *testing.T) {
 		t.Fatal("revoked grant accepted")
 	}
 }
+
+// The delegated issuer against the SQL production runs: the live-child cap
+// holds under concurrent mints, the columns round-trip, narrowing the issuer
+// reaches a live child, and revoking the issuer revokes every child row.
+func TestPostgresStoreEnforcesTheIssuersChildLimits(t *testing.T) {
+	svc, store, c := postgresService(t)
+	ctx := context.Background()
+	issued := mustIssue(t, svc, IssueRequest{ClientName: "pg-issuer", Scope: pdwauth.ScopeIssuer, TTL: 48 * time.Hour, AllowedPrincipals: []string{"workflow:pg-heating"}})
+	issuer := pdwauth.Principal{Scope: pdwauth.ScopeIssuer, TokenID: issued.Token.ID, ClientName: "rotom"}
+	req := ChildRequest{Name: "intelligence-run-pg", TTL: time.Hour, IdleTimeout: 30 * time.Minute, ParentPrincipal: "workflow:pg-heating",
+		Labels: map[string]string{"run_id": "r1", "workflow_id": "pg-heating", "host": "h1"}}
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	minted, capped := 0, 0
+	var first Issued
+	for i := 0; i < MaxLiveChildren+20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			child, err := svc.IssueChild(ctx, issuer, req)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				minted++
+				if first.Secret == "" {
+					first = child
+				}
+			case errors.Is(err, ErrChildCap):
+				capped++
+			default:
+				t.Errorf("mint: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if minted != MaxLiveChildren || capped != 20 {
+		t.Fatalf("minted %d, capped %d; want %d and 20", minted, capped, MaxLiveChildren)
+	}
+
+	got, _, err := store.Get(ctx, first.Token.ID)
+	if err != nil || got.ParentTokenID != issued.Token.ID || got.Principal != "workflow:pg-heating" || got.Labels["host"] != "h1" || got.Scope != pdwauth.ScopeAgent {
+		t.Fatalf("child round trip = %+v %v", got, err)
+	}
+	parent, _, err := store.Get(ctx, issued.Token.ID)
+	if err != nil || len(parent.AllowedPrincipals) != 1 || parent.AllowedPrincipals[0] != "workflow:pg-heating" {
+		t.Fatalf("issuer round trip = %+v %v", parent, err)
+	}
+	children, err := svc.ListChildren(ctx, issued.Token.ID)
+	if err != nil || len(children) != MaxLiveChildren {
+		t.Fatalf("listed %d children: %v", len(children), err)
+	}
+	p, err := authenticate(svc, first.Secret)
+	if err != nil || p.ParentPrincipal != "workflow:pg-heating" {
+		t.Fatalf("child principal = %+v %v", p, err)
+	}
+	if _, err := svc.SetAllowedPrincipals(ctx, issued.Token.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := authenticate(svc, first.Secret); err != nil || p.ParentPrincipal != "" {
+		t.Fatalf("after narrowing = %+v %v", p, err)
+	}
+
+	// Children that idled out free their slots in the SQL count too.
+	c.Advance(31 * time.Minute)
+	if _, err := svc.IssueChild(ctx, issuer, ChildRequest{Name: req.Name, Labels: req.Labels}); err != nil {
+		t.Fatalf("mint after the others idled out: %v", err)
+	}
+
+	if err := svc.Revoke(ctx, issued.Token.ID); err != nil {
+		t.Fatal(err)
+	}
+	var unrevoked int
+	if err := store.db.QueryRowContext(ctx, warehouse.ExpandRelations(
+		`SELECT count(*) FROM @app_access_tokens WHERE parent_token_id = $1 AND revoked_at = '1970-01-01 00:00:00+00'::timestamptz`),
+		issued.Token.ID).Scan(&unrevoked); err != nil {
+		t.Fatal(err)
+	}
+	if unrevoked != 0 {
+		t.Fatalf("%d children outlived the issuer's revoke", unrevoked)
+	}
+	if _, err := svc.IssueChild(ctx, issuer, req); !errors.Is(err, ErrIssuerInactive) {
+		t.Fatalf("a revoked issuer minted: %v", err)
+	}
+}

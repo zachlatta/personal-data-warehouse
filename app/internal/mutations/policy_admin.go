@@ -172,7 +172,7 @@ func policyJSON(policy Policy) map[string]any {
 
 func grantJSON(grant PolicyGrant, now time.Time) map[string]any {
 	return map[string]any{
-		"id": grant.ID, "policy_id": grant.PolicyID, "token_id": grant.TokenID, "label": grant.Label,
+		"id": grant.ID, "policy_id": grant.PolicyID, "token_id": grant.TokenID, "principal": grant.Principal, "label": grant.Label,
 		"expires_at": nullableTime(grant.ExpiresAt), "revoked_at": nullableTime(grant.RevokedAt), "revoked_by": grant.RevokedBy,
 		"created_by": grant.CreatedBy, "created_at": nullableTime(grant.CreatedAt), "active": grant.Active(now),
 	}

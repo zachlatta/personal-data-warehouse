@@ -10,7 +10,7 @@ does not depend on a policy and is never re-checked here.
 
 The checks: the kill switch (``PDW_MUTATION_AUTO_APPROVE=0`` or the settings
 row), the policy still enforced and at the version that approved it, inside
-its valid dates, the proposing token's grant still active, the rate limits
+its valid dates, the proposing token's grant (or its workflow principal's) still active, the rate limits
 still passing over what other requests under the policy have claimed, and no
 setpoint change the policy did not make inside its pause window.
 """
@@ -169,19 +169,24 @@ def policy_recheck_failure(
     if valid_until and valid_until > _EPOCH and now >= valid_until:
         return f"policy {policy_id} has ended"
     request = query(
-        "SELECT requested_by_token_id FROM @upstream_mutation_requests WHERE id = %s",
+        "SELECT requested_by_token_id, requested_by_principal FROM @upstream_mutation_requests WHERE id = %s",
         (mutation.get("request_id"),),
     )
     token_id = str(request[0]["requested_by_token_id"] or "") if request else ""
+    principal = str(request[0]["requested_by_principal"] or "") if request else ""
+    # A grant names the proposing token, or the workflow principal its
+    # delegated issuer asserted (app/internal/mutations/policy.go, Covers).
     grants = query(
         """
         SELECT id FROM @mutation_policy_grants
-        WHERE policy_id = %s AND token_id = %s AND token_id <> ''
+        WHERE policy_id = %s
+          AND ((token_id <> '' AND token_id = %s)
+               OR (token_id = '' AND principal <> '' AND principal = %s AND %s <> ''))
           AND revoked_at <= '1970-01-01 00:00:00+00'::timestamptz
           AND expires_at > %s
         FOR SHARE
         """,
-        (policy_id, token_id, now),
+        (policy_id, token_id, principal, token_id, now),
     )
     if not grants:
         return f"the proposing token's grant on policy {policy_id} was revoked or has expired"

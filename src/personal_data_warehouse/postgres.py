@@ -10655,6 +10655,13 @@ class PostgresWarehouse:
             """,
             "ALTER TABLE @app_access_tokens ADD COLUMN IF NOT EXISTS request_count bigint NOT NULL DEFAULT 0",
             "CREATE INDEX IF NOT EXISTS app_access_tokens_updated_idx ON @app_access_tokens (updated_at)",
+            # The delegated issuer (2026-12-04): a child's issuer, asserted
+            # principal and run labels; an issuer's allowed principals.
+            "ALTER TABLE @app_access_tokens ADD COLUMN IF NOT EXISTS parent_token_id text NOT NULL DEFAULT ''",
+            "ALTER TABLE @app_access_tokens ADD COLUMN IF NOT EXISTS principal text NOT NULL DEFAULT ''",
+            "ALTER TABLE @app_access_tokens ADD COLUMN IF NOT EXISTS labels_json jsonb NOT NULL DEFAULT '{}'::jsonb",
+            "ALTER TABLE @app_access_tokens ADD COLUMN IF NOT EXISTS allowed_principals_json jsonb NOT NULL DEFAULT '[]'::jsonb",
+            "CREATE INDEX IF NOT EXISTS app_access_tokens_parent_idx ON @app_access_tokens (parent_token_id, created_at) WHERE parent_token_id <> ''",
         ):
             self._command(sql)
         self._apply_catalog_grant("app_access_tokens")
@@ -10762,6 +10769,7 @@ class PostgresWarehouse:
             # The authenticated token behind a proposal (the Go app writes it;
             # requested_by is only the caller-chosen client name).
             "ALTER TABLE @upstream_mutation_requests ADD COLUMN IF NOT EXISTS requested_by_token_id text NOT NULL DEFAULT ''",
+            "ALTER TABLE @upstream_mutation_requests ADD COLUMN IF NOT EXISTS requested_by_principal text NOT NULL DEFAULT ''",
             # Approve now, run later (app/internal/mutations/schedule.go).
             "ALTER TABLE @upstream_mutation_requests ADD COLUMN IF NOT EXISTS not_before timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz",
             "ALTER TABLE @upstream_mutation_requests ADD COLUMN IF NOT EXISTS not_after timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz",
@@ -10815,6 +10823,9 @@ class PostgresWarehouse:
             )
             """,
             "CREATE INDEX IF NOT EXISTS mutation_policy_grants_policy_idx ON @mutation_policy_grants (policy_id, token_id)",
+            # A grant may name a workflow principal instead of a token
+            # (2026-12-04, the delegated issuer); token_id is '' then.
+            "ALTER TABLE @mutation_policy_grants ADD COLUMN IF NOT EXISTS principal text NOT NULL DEFAULT ''",
             """
             CREATE TABLE IF NOT EXISTS @mutation_policy_evaluations (
                 request_id text NOT NULL,

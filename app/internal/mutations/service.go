@@ -128,6 +128,8 @@ func (s *Service) ProposeMutation(ctx context.Context, input ProposeMutationInpu
 		RequestedBy: requestActor(ctx),
 		// The id, not the name: a policy grant binds to who authenticated.
 		RequestedByTokenID: requestTokenID(ctx),
+		// The principal only a delegated issuer's child carries.
+		RequestedByPrincipal: requestPrincipal(ctx),
 	}
 	if replaces := strings.TrimSpace(input.ReplacesRequestID); replaces != "" {
 		create.Replaces = &RequestReplacement{
@@ -157,6 +159,16 @@ func requestActor(ctx context.Context) string {
 func requestTokenID(ctx context.Context) string {
 	if principal, ok := auth.PrincipalFromContext(ctx); ok {
 		return principal.TokenID
+	}
+	return ""
+}
+
+// requestPrincipal is the workflow principal the authenticated token
+// carries: set by the token store only for a delegated issuer's child, and
+// only while the issuer may still assert it.
+func requestPrincipal(ctx context.Context) string {
+	if principal, ok := auth.PrincipalFromContext(ctx); ok && principal.TokenID != "" {
+		return principal.ParentPrincipal
 	}
 	return ""
 }

@@ -129,6 +129,9 @@ type CreateRequestInput struct {
 	// master secret. RequestedBy is only the name the caller chose to send;
 	// a mutation policy grant binds to this id, never to that name.
 	RequestedByTokenID string
+	// RequestedByPrincipal is the workflow principal the proposing token
+	// carried (asserted by its delegated issuer); a grant naming it applies.
+	RequestedByPrincipal string
 	// Replaces names the earlier request this proposal stands in for. The
 	// store closes that request out in the same transaction — withdrawing it
 	// if it is still pending, linking it if it is dead — or refuses the whole
@@ -265,7 +268,9 @@ type Request struct {
 	// RequestedByTokenID is the authenticated token that proposed the
 	// request (see CreateRequestInput).
 	RequestedByTokenID string
-	ApprovedBy         string
+	// RequestedByPrincipal is the workflow principal it carried, if any.
+	RequestedByPrincipal string
+	ApprovedBy           string
 	// WithdrawnBy is the agent identity that withdrew the request; the
 	// reason is in Error, exactly where a reviewer's denial reason lives.
 	WithdrawnBy   string

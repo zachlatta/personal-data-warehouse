@@ -929,7 +929,9 @@ moment of one device; a general warehouse-row purge would be its own design.
 A **policy** is a named, versioned rule for one mutation type that only Zach can create,
 widen or extend; a **grant** gives one authenticated token (one workflow's identity,
 `requested_by_token_id`, see [access tokens](access-tokens.md#workflow-identities-and-requested_by_token_id))
-the right to use it until the grant expires. PDW decides, inside the proposal's own
+the right to use it until the grant expires. A grant may name a workflow principal
+(`workflow:<id>`) instead, which covers every per-run token a delegated issuer mints for
+that workflow (see [access tokens](access-tokens.md#principals-policy-grants-that-outlive-a-runs-token)). PDW decides, inside the proposal's own
 transaction (`PostgresStore.CreateRequest` → `evaluateRequestPolicy`, `app/internal/mutations/policy*.go`):
 
 1. **Type rules** (`typeRules`, in code). A type is proposable and never auto-approved

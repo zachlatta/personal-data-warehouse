@@ -431,3 +431,56 @@ def test_a_policy_counts_only_its_own_claims_not_a_lookalike_id(warehouse, monke
     )
     request_id = _seed_policy_approved_request(warehouse)
     assert [row["request_id"] for row in _claim(warehouse)] == [request_id]
+
+
+def _seed_principal_grant(wh: PostgresWarehouse, principal: str = "workflow:heating") -> None:
+    wh._command(
+        """
+        INSERT INTO @mutation_policy_grants (id, policy_id, token_id, principal, label, expires_at, created_by)
+        VALUES ('grant-wf', %s, '', %s, 'workflow grant', %s, 'test')
+        """,
+        (POLICY, principal, datetime.now(tz=UTC) + timedelta(days=30)),
+    )
+
+
+def _set_request_principal(wh: PostgresWarehouse, request_id: str, token_id: str, principal: str) -> None:
+    wh._command(
+        "UPDATE @upstream_mutation_requests SET requested_by_token_id = %s, requested_by_principal = %s WHERE id = %s",
+        (token_id, principal, request_id),
+    )
+
+
+@pytest.mark.local_integration
+def test_a_principal_grant_holds_at_claim_for_a_run_token_carrying_it(warehouse) -> None:
+    """A delegated issuer's per-run token carries workflow:<id>; a grant naming
+    that principal (token_id '') is what the claim re-checks."""
+    _seed_policy(warehouse)
+    _seed_principal_grant(warehouse)
+    request_id = _seed_policy_approved_request(warehouse)
+    _set_request_principal(warehouse, request_id, "tok_run_1", "workflow:heating")
+    assert [row["request_id"] for row in _claim(warehouse)] == [request_id]
+
+
+@pytest.mark.local_integration
+@pytest.mark.parametrize(
+    ("token_id", "principal"),
+    [("tok_run_1", ""), ("tok_run_1", "workflow:payroll"), ("", "workflow:heating")],
+)
+def test_a_principal_grant_never_covers_another_or_a_missing_principal(warehouse, token_id, principal) -> None:
+    _seed_policy(warehouse)
+    _seed_principal_grant(warehouse)
+    request_id = _seed_policy_approved_request(warehouse)
+    _set_request_principal(warehouse, request_id, token_id, principal)
+    assert _claim(warehouse) == []
+    assert "revoked" in _sent_back(warehouse, request_id)["error"]
+
+
+@pytest.mark.local_integration
+def test_a_revoked_principal_grant_sends_the_change_back_to_review(warehouse) -> None:
+    _seed_policy(warehouse)
+    _seed_principal_grant(warehouse)
+    request_id = _seed_policy_approved_request(warehouse)
+    _set_request_principal(warehouse, request_id, "tok_run_1", "workflow:heating")
+    warehouse._command("UPDATE @mutation_policy_grants SET revoked_at = now(), revoked_by = 'app:test'")
+    assert _claim(warehouse) == []
+    _sent_back(warehouse, request_id)

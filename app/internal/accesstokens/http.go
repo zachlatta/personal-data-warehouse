@@ -44,6 +44,12 @@ type TokenView struct {
 	RevokedAt       *time.Time `json:"revoked_at,omitempty"`
 	RedeemedAt      *time.Time `json:"redeemed_at,omitempty"`
 	RedeemedTokenID string     `json:"redeemed_token_id,omitempty"`
+	// The delegated issuer's fields: a child's issuer, asserted principal and
+	// run labels, and an issuer's allowed principals.
+	ParentTokenID     string            `json:"parent_token_id,omitempty"`
+	Principal         string            `json:"principal,omitempty"`
+	Labels            map[string]string `json:"labels,omitempty"`
+	AllowedPrincipals []string          `json:"allowed_principals,omitempty"`
 }
 
 func viewOf(t Token, now time.Time) TokenView {
@@ -69,6 +75,11 @@ func viewOf(t Token, now time.Time) TokenView {
 		RevokedAt:       opt(t.RevokedAt),
 		RedeemedAt:      opt(t.RedeemedAt),
 		RedeemedTokenID: t.RedeemedTokenID,
+
+		ParentTokenID:     t.ParentTokenID,
+		Principal:         t.Principal,
+		Labels:            t.Labels,
+		AllowedPrincipals: t.AllowedPrincipals,
 	}
 	if (t.Kind == KindAccess || t.Kind == KindOAuth) && t.IdleTimeout > 0 {
 		v.IdleTimeout = formatDuration(t.IdleTimeout)
@@ -96,6 +107,10 @@ func Register(mux *http.ServeMux, svc *Service, bearer func(http.Handler) http.H
 	})))
 	mux.Handle(TokensPath, admin)
 	mux.Handle(TokensPath+"/", admin)
+	// The delegated issuer's children API: an issuer token only.
+	children := bearer(requireIssuer(http.HandlerFunc(svc.serveChildren)))
+	mux.Handle(pdwauth.IssuerChildrenPath, children)
+	mux.Handle(pdwauth.IssuerChildrenPath+"/", children)
 	mux.HandleFunc(BootstrapRedeemPath, func(w http.ResponseWriter, r *http.Request) {
 		svc.serveRedeem(w, r, baseURL)
 	})
@@ -136,6 +151,8 @@ func (s *Service) serveAdmin(w http.ResponseWriter, r *http.Request) {
 			IdleTimeout string     `json:"idle_timeout"`
 			TTL         string     `json:"ttl"`
 			ExpiresAt   *time.Time `json:"expires_at"`
+			// AllowedPrincipals, for scope issuer only.
+			AllowedPrincipals []string `json:"allowed_principals"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBytes)).Decode(&body); err != nil {
 			http.Error(w, "invalid JSON body", http.StatusBadRequest)
@@ -167,6 +184,8 @@ func (s *Service) serveAdmin(w http.ResponseWriter, r *http.Request) {
 			TTL:         ttl,
 			ExpiresAt:   expires,
 			CreatedBy:   pdwauth.ClientNameFromContext(r.Context()),
+
+			AllowedPrincipals: body.AllowedPrincipals,
 		})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -185,6 +204,34 @@ func (s *Service) serveAdmin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"revoked": id})
+	case id != "" && r.Method == http.MethodPatch:
+		// The one mutable field: the principals an issuer may assert.
+		var body struct {
+			AllowedPrincipals *[]string `json:"allowed_principals"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBytes))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&body); err != nil || body.AllowedPrincipals == nil {
+			http.Error(w, `invalid JSON body: want {"allowed_principals": ["workflow:<id>", ...]}`, http.StatusBadRequest)
+			return
+		}
+		token, err := s.SetAllowedPrincipals(r.Context(), id, *body.AllowedPrincipals)
+		switch {
+		case errors.Is(err, ErrNotFound):
+			http.Error(w, "no token "+id, http.StatusNotFound)
+			return
+		case errors.Is(err, errNotAnIssuer):
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		case errors.Is(err, errInvalidPrincipal):
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		case err != nil:
+			s.logger.ErrorContext(r.Context(), "set allowed principals failed", "token_id", id, "error", err)
+			http.Error(w, "could not update token", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"info": viewOf(token, s.now())})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}

@@ -19,6 +19,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/zachlatta/personal-data-warehouse/app/internal/auth"
 )
 
 const (
@@ -46,7 +48,7 @@ var (
 		policyActionSetAutoApprove: {"enabled"},
 	}
 	policySpecKeys  = map[string]bool{"id": true, "operation": true, "account": true, "match": true, "deny": true, "limits": true, "mode": true, "valid_from": true, "valid_until": true}
-	grantSpecKeys   = map[string]bool{"id": true, "policy_id": true, "token_id": true, "label": true, "expires_at": true}
+	grantSpecKeys   = map[string]bool{"id": true, "policy_id": true, "token_id": true, "principal": true, "label": true, "expires_at": true}
 	modeNarrowOrder = map[string]int{PolicyModeEnforce: 2, PolicyModeDryRun: 1, PolicyModeOff: 0}
 )
 
@@ -113,7 +115,7 @@ func policyChangeFromInput(mutation MutationInput) (map[string]any, error) {
 	case policyActionGrant:
 		spec, ok := raw["grant"].(map[string]any)
 		if !ok {
-			return nil, errors.New("grant needs grant: {id, policy_id, token_id, label, expires_at}")
+			return nil, errors.New("grant needs grant: {id, policy_id, token_id or principal, label, expires_at}")
 		}
 		grant, err := grantFromSpec(spec)
 		if err != nil {
@@ -252,9 +254,14 @@ func grantFromSpec(spec map[string]any) (PolicyGrant, error) {
 		PolicyID: strings.TrimSpace(stringFromAny(spec["policy_id"])),
 		TokenID:  strings.TrimSpace(stringFromAny(spec["token_id"])),
 		Label:    strings.TrimSpace(stringFromAny(spec["label"])),
+
+		Principal: strings.TrimSpace(stringFromAny(spec["principal"])),
 	}
-	if !policyIDPattern.MatchString(grant.ID) || !policyIDPattern.MatchString(grant.PolicyID) || grant.TokenID == "" {
-		return PolicyGrant{}, errors.New("grant needs id, policy_id and token_id (an issued token's id, never a client name)")
+	if !policyIDPattern.MatchString(grant.ID) || !policyIDPattern.MatchString(grant.PolicyID) || (grant.TokenID == "") == (grant.Principal == "") {
+		return PolicyGrant{}, errors.New("grant needs id, policy_id and exactly one of token_id (an issued token's id, never a client name) or principal (workflow:<id>, asserted by a delegated issuer)")
+	}
+	if grant.Principal != "" && !auth.ValidWorkflowPrincipal(grant.Principal) {
+		return PolicyGrant{}, fmt.Errorf("grant principal %q must be spelled workflow:<id>", grant.Principal)
 	}
 	expires, err := parseSpecTime(spec["expires_at"], "expires_at")
 	if err != nil {
@@ -268,10 +275,23 @@ func grantFromSpec(spec map[string]any) (PolicyGrant, error) {
 }
 
 func grantSpec(grant PolicyGrant) map[string]any {
-	return map[string]any{
+	spec := map[string]any{
 		"id": grant.ID, "policy_id": grant.PolicyID, "token_id": grant.TokenID, "label": grant.Label,
 		"expires_at": grant.ExpiresAt.UTC().Format(time.RFC3339),
 	}
+	if grant.Principal != "" {
+		delete(spec, "token_id")
+		spec["principal"] = grant.Principal
+	}
+	return spec
+}
+
+// grantee is who a grant names, for review summaries.
+func (g PolicyGrant) grantee() string {
+	if g.Principal != "" {
+		return "principal " + g.Principal
+	}
+	return "token " + g.TokenID
 }
 
 // policyNarrowing compares an existing policy version with a proposed one
@@ -490,7 +510,7 @@ func policyChangeBase(ctx context.Context, tx sqlQueryer, payload map[string]any
 		if err != nil || !found {
 			return "grant:none", err
 		}
-		return fmt.Sprintf("grant:%s|%s|%s|%d|%d", grant.PolicyID, grant.TokenID, grant.Label, grant.ExpiresAt.Unix(), grant.RevokedAt.Unix()), nil
+		return fmt.Sprintf("grant:%s|%s|%s|%s|%d|%d", grant.PolicyID, grant.TokenID, grant.Principal, grant.Label, grant.ExpiresAt.Unix(), grant.RevokedAt.Unix()), nil
 	case policyActionSetAutoApprove:
 		rows, err := queryContext(ctx, tx, `SELECT value::text FROM @mutation_policy_settings WHERE key = $1`, AutoApproveSettingKey)
 		if err != nil {
@@ -595,12 +615,12 @@ func judgePolicyChange(ctx context.Context, tx sqlQueryer, payload map[string]an
 			return policyChangeReview{}, err
 		}
 		if !found {
-			return policyChangeReview{Summary: fmt.Sprintf("grants policy %s to token %s (%s)", grant.PolicyID, grant.TokenID, grant.Label),
+			return policyChangeReview{Summary: fmt.Sprintf("grants policy %s to %s (%s)", grant.PolicyID, grant.grantee(), grant.Label),
 				Diff:   []map[string]any{{"field": "grant", "before": "none", "after": grantSpec(grant), "verdict": "widens"}},
 				Widens: []string{"a new grant"}}, nil
 		}
 		// Only an earlier expiry on the same grant narrows.
-		narrows := existing.PolicyID == grant.PolicyID && existing.TokenID == grant.TokenID && existing.Active(time.Now()) && !grant.ExpiresAt.After(existing.ExpiresAt)
+		narrows := existing.PolicyID == grant.PolicyID && existing.TokenID == grant.TokenID && existing.Principal == grant.Principal && existing.Active(time.Now()) && !grant.ExpiresAt.After(existing.ExpiresAt)
 		review := policyChangeReview{Narrowing: narrows, Summary: "changes grant " + grant.ID,
 			Diff: []map[string]any{{"field": "grant", "before": grantSpec(existing), "after": grantSpec(grant), "verdict": map[bool]string{true: "narrows", false: "widens"}[narrows]}}}
 		if !narrows {
@@ -805,11 +825,11 @@ func applyPolicyChange(ctx context.Context, tx *sql.Tx, payload map[string]any, 
 			return nil, err
 		}
 		if _, err := execContext(ctx, tx, `
-			INSERT INTO @mutation_policy_grants AS existing (id, policy_id, token_id, label, expires_at, created_by, change_request_id, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
+			INSERT INTO @mutation_policy_grants AS existing (id, policy_id, token_id, principal, label, expires_at, created_by, change_request_id, created_at, updated_at)
+			VALUES ($1, $2, $3, $9, $4, $5, $6, $7, $8, $8)
 			ON CONFLICT (id) DO UPDATE SET expires_at = EXCLUDED.expires_at, label = EXCLUDED.label, updated_at = EXCLUDED.updated_at
-			  WHERE existing.policy_id = EXCLUDED.policy_id AND existing.token_id = EXCLUDED.token_id`,
-			grant.ID, grant.PolicyID, grant.TokenID, grant.Label, grant.ExpiresAt, createdBy, requestID, now); err != nil {
+			  WHERE existing.policy_id = EXCLUDED.policy_id AND existing.token_id = EXCLUDED.token_id AND existing.principal = EXCLUDED.principal`,
+			grant.ID, grant.PolicyID, grant.TokenID, grant.Label, grant.ExpiresAt, createdBy, requestID, now, grant.Principal); err != nil {
 			return nil, err
 		}
 		return map[string]any{"grant_id": grant.ID}, nil

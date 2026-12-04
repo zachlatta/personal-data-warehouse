@@ -176,6 +176,9 @@ func TestOnlyAReviewerPrincipalReachesAReviewRoute(t *testing.T) {
 		// its own proposal, whatever client name it sends.
 		"full host token": asPrincipal(auth.Principal{Scope: auth.ScopeFull, TokenID: "hosttoken", ClientName: "test-phone"}),
 		"feed token":      asPrincipal(auth.Principal{Scope: auth.Scope("feed:voice-memos"), TokenID: "feedtoken", ClientName: "web"}),
+		// The delegated issuer, and a child it minted carrying a workflow principal.
+		"issuer token": asPrincipal(auth.Principal{Scope: auth.ScopeIssuer, TokenID: "issuertoken", ClientName: "rotom"}),
+		"issuer child": asPrincipal(auth.Principal{Scope: auth.ScopeAgent, TokenID: "childtoken", ClientName: "intelligence-run-1", ParentTokenID: "issuertoken", ParentPrincipal: "workflow:heating"}),
 	}
 	for name, requireAuth := range nonReviewers {
 		store := newAPIFakeStore(pendingFixture())

@@ -50,6 +50,10 @@ var mutationPolicySchemaStatements = []string{
 		updated_at timestamptz NOT NULL DEFAULT now()
 	)`,
 	`CREATE INDEX IF NOT EXISTS mutation_policy_grants_policy_idx ON @mutation_policy_grants (policy_id, token_id)`,
+	// A grant may name a workflow principal instead of a token (2026-12-04,
+	// the delegated issuer); token_id is '' then. The Python ensure path
+	// declares the same column.
+	`ALTER TABLE @mutation_policy_grants ADD COLUMN IF NOT EXISTS principal text NOT NULL DEFAULT ''`,
 	`CREATE TABLE IF NOT EXISTS @mutation_policy_evaluations (
 		request_id text NOT NULL,
 		phase text NOT NULL DEFAULT 'propose',
@@ -121,11 +125,11 @@ func scanPolicy(row scanner) (Policy, error) {
 	return policy, nil
 }
 
-const grantColumns = `id, policy_id, token_id, label, expires_at, revoked_at, revoked_by, created_by, created_at`
+const grantColumns = `id, policy_id, token_id, principal, label, expires_at, revoked_at, revoked_by, created_by, created_at`
 
 func scanGrant(row scanner) (PolicyGrant, error) {
 	var grant PolicyGrant
-	err := row.Scan(&grant.ID, &grant.PolicyID, &grant.TokenID, &grant.Label, &grant.ExpiresAt, &grant.RevokedAt,
+	err := row.Scan(&grant.ID, &grant.PolicyID, &grant.TokenID, &grant.Principal, &grant.Label, &grant.ExpiresAt, &grant.RevokedAt,
 		&grant.RevokedBy, &grant.CreatedBy, &grant.CreatedAt)
 	return grant, err
 }
@@ -319,7 +323,7 @@ func qualifiedRelation(logicalID string) string { return warehouse.SQLRelation(l
 
 // evaluateRequestPolicy loads the policy state for normalized under the
 // policies' advisory locks and decides the request.
-func evaluateRequestPolicy(ctx context.Context, tx *sql.Tx, tokenID string, normalized []storedMutation, now time.Time) (PolicyEvaluation, error) {
+func evaluateRequestPolicy(ctx context.Context, tx *sql.Tx, tokenID, principal string, normalized []storedMutation, now time.Time) (PolicyEvaluation, error) {
 	operations := map[string]bool{}
 	for _, mutation := range normalized {
 		operations[mutation.Operation] = true
@@ -369,6 +373,7 @@ func evaluateRequestPolicy(ctx context.Context, tx *sql.Tx, tokenID string, norm
 	}
 	return EvaluatePolicy(PolicyInput{
 		TokenID:            tokenID,
+		Principal:          principal,
 		Mutations:          normalized,
 		Policies:           policies,
 		Grants:             grants,

@@ -110,6 +110,8 @@ func (s *Service) UndoRequest(ctx context.Context, requestID, actor string) (Req
 		Mutations:          mutations,
 		RequestedBy:        actor,
 		RequestedByTokenID: requestTokenID(ctx),
+
+		RequestedByPrincipal: requestPrincipal(ctx),
 	}, false)
 	if err != nil {
 		return Request{}, err

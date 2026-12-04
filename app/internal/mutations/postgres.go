@@ -255,19 +255,20 @@ func (s *PostgresStore) CreateRequest(ctx context.Context, input CreateRequestIn
 	if _, err := execContext(ctx, tx, `
 		INSERT INTO @upstream_mutation_requests (
 			id, status, title, reason, context_json, result_json, idempotency_key,
-			requested_by, requested_by_token_id, created_at, updated_at, not_before, not_after
+			requested_by, requested_by_token_id, created_at, updated_at, not_before, not_after, requested_by_principal
 		)
-		VALUES ($1, 'pending_review', $2, $3, $4::jsonb, '{}'::jsonb, $5, $6, $7, $8, $9, $10, $11)
+		VALUES ($1, 'pending_review', $2, $3, $4::jsonb, '{}'::jsonb, $5, $6, $7, $8, $9, $10, $11, $12)
 	`, requestID, input.Title, input.Reason, jsonString(input.Context), idempotencyKey, input.RequestedBy, input.RequestedByTokenID, now, now,
-		scheduleTime(requestNotBefore(normalized)), scheduleTime(requestNotAfter(normalized))); err != nil {
+		scheduleTime(requestNotBefore(normalized)), scheduleTime(requestNotAfter(normalized)), input.RequestedByPrincipal); err != nil {
 		return Request{}, err
 	}
 	if err := appendRequestEvent(ctx, tx, requestID, "created", "agent", input.RequestedBy, map[string]any{
-		"requested_by_token_id": input.RequestedByTokenID,
-		"title":                 input.Title,
-		"reason":                input.Reason,
-		"context":               input.Context,
-		"mutation_count":        len(normalized),
+		"requested_by_token_id":  input.RequestedByTokenID,
+		"requested_by_principal": input.RequestedByPrincipal,
+		"title":                  input.Title,
+		"reason":                 input.Reason,
+		"context":                input.Context,
+		"mutation_count":         len(normalized),
 	}); err != nil {
 		return Request{}, err
 	}
@@ -300,7 +301,7 @@ func (s *PostgresStore) CreateRequest(ctx context.Context, input CreateRequestIn
 	}
 	// The policy decision rides in the proposal's transaction, under the
 	// policies' advisory locks, so its rate limits count exactly.
-	evaluation, err := evaluateRequestPolicy(ctx, tx, input.RequestedByTokenID, normalized, now)
+	evaluation, err := evaluateRequestPolicy(ctx, tx, input.RequestedByTokenID, input.RequestedByPrincipal, normalized, now)
 	if err != nil {
 		return Request{}, fmt.Errorf("evaluate mutation policy: %w", err)
 	}
@@ -371,7 +372,7 @@ func (s *PostgresStore) ListRequests(ctx context.Context, filter RequestFilter) 
 		       NULL::jsonb AS context_json, NULL::jsonb AS result_json,
 		       request.error, request.idempotency_key,
 		       request.superseded_by_request_id, request.replaces_request_id, request.revision,
-		       request.requested_by, request.requested_by_token_id, request.approved_by, request.withdrawn_by,
+		       request.requested_by, request.requested_by_token_id, request.requested_by_principal, request.approved_by, request.withdrawn_by,
 		       request.created_at, request.updated_at,
 		       request.approved_at, request.executed_at, request.observed_at, request.withdrawn_at,
 		       request.not_before, request.not_after,
@@ -1075,7 +1076,7 @@ func (s *PostgresStore) getRequest(ctx context.Context, id string) (Request, err
 		SELECT request.id, request.status, request.title, request.reason, request.context_json,
 		       request.result_json, request.error, request.idempotency_key,
 		       request.superseded_by_request_id, request.replaces_request_id, request.revision,
-		       request.requested_by, request.requested_by_token_id, request.approved_by, request.withdrawn_by,
+		       request.requested_by, request.requested_by_token_id, request.requested_by_principal, request.approved_by, request.withdrawn_by,
 		       request.created_at, request.updated_at,
 		       request.approved_at, request.executed_at, request.observed_at, request.withdrawn_at,
 		       request.not_before, request.not_after,
@@ -1414,6 +1415,7 @@ func scanRequest(row scanner) (Request, error) {
 		&request.Revision,
 		&request.RequestedBy,
 		&request.RequestedByTokenID,
+		&request.RequestedByPrincipal,
 		&request.ApprovedBy,
 		&request.WithdrawnBy,
 		&request.CreatedAt,
@@ -2562,6 +2564,9 @@ var upstreamMutationSchemaStatements = []string{
 	// The authenticated token behind a proposal (2026-11-11); requested_by is
 	// only the caller-chosen client name. The Python ensure path declares it too.
 	`ALTER TABLE @upstream_mutation_requests ADD COLUMN IF NOT EXISTS requested_by_token_id text NOT NULL DEFAULT ''`,
+	// The workflow principal a delegated issuer asserted for the proposing
+	// token (2026-12-04). The Python ensure path declares it too.
+	`ALTER TABLE @upstream_mutation_requests ADD COLUMN IF NOT EXISTS requested_by_principal text NOT NULL DEFAULT ''`,
 	// Approve now, run later (2026-11-11, schedule.go). The Python ensure
 	// path declares the same five columns.
 	`ALTER TABLE @upstream_mutation_requests ADD COLUMN IF NOT EXISTS not_before timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz`,

@@ -76,6 +76,10 @@ func (s *Service) RequireStaticBearer() func(http.Handler) http.Handler {
 					http.Error(w, "this token reaches only "+feed.Path, http.StatusForbidden)
 					return
 				}
+				if principal.Scope == ScopeIssuer {
+					http.Error(w, "this token's scope (issuer) reaches only "+IssuerChildrenPath+", to mint, list and revoke its own agent tokens", http.StatusForbidden)
+					return
+				}
 				http.Error(w, "this token's scope ("+string(principal.Scope)+") reaches only "+agentToolsPath+", the warehouse tools API the pdw CLI uses", http.StatusForbidden)
 				return
 			}

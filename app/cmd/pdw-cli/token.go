@@ -16,22 +16,29 @@ import (
 	"github.com/zachlatta/personal-data-warehouse/app/internal/cliclient"
 )
 
-const tokenUsage = `usage: pdw token <list|create|revoke>
+const tokenUsage = `usage: pdw token <list|create|revoke|principals>
 
 Issued access tokens sit beside the master secret (PDW_SECRET_TOKEN); see
 docs/agents/access-tokens.md. Managing them needs the master secret: an
 issued token cannot list, mint or revoke tokens.
 
   pdw token list [--output text|json]
-  pdw token create --name CLIENT [--label TEXT] [--idle 30d] [--ttl DURATION | --expires DATE] [--scope full|agent|reviewer]
+  pdw token create --name CLIENT [--label TEXT] [--idle 30d] [--ttl DURATION | --expires DATE] [--scope full|agent|reviewer|issuer] [--assert workflow:ID ...]
         Print a new token once. It dies after --idle without use (default 30d)
         and, with --ttl or --expires (2027-04-15 or RFC 3339), at a hard
         expiry. An agent-scope token (one workflow's identity, which a
         mutation policy grant names) must have a hard expiry, at most 183d. Use it with "pdw login --token" or
-        paste it into the iOS app or a web page.
+        paste it into the iOS app or a web page. An issuer token (Intelligence's
+        run broker) may only mint, list and revoke its own short-lived agent
+        children at /api/tokens/children; it needs a hard expiry (at most 183d),
+        and each --assert names a workflow principal it may give a child.
+  pdw token principals ID [workflow:ID ...]
+        Replace the principals an issuer may assert (none clears them). Its
+        live children lose a removed principal on their next request.
   pdw token revoke ID
         Also turns off an MCP connector: each connector login is listed with
         kind "oauth", and revoking it stops its access and refresh tokens.
+        Revoking an issuer revokes every child it minted.
 `
 
 const tokensAPIPath = "/api/auth/tokens"
@@ -69,13 +76,18 @@ func runToken(client *cliclient.Client, args []string, stdout, stderr io.Writer)
 		idle := fs.String("idle", "", "idle timeout, e.g. 30d")
 		ttl := fs.String("ttl", "", "hard expiry, e.g. 90d")
 		expires := fs.String("expires", "", "hard expiry as a date (2027-04-15, midnight UTC) or RFC 3339 time")
-		scope := fs.String("scope", "", "full (default), agent, or reviewer (the phone app: may approve mutations)")
+		scope := fs.String("scope", "", "full (default), agent, reviewer (the phone app: may approve mutations) or issuer")
+		var asserts stringList
+		fs.Var(&asserts, "assert", "a workflow principal an issuer may assert (repeatable)")
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() > 0 || strings.TrimSpace(*name) == "" {
 			fmt.Fprint(stderr, tokenUsage)
 			return 2
 		}
 		body := map[string]any{
 			"client_name": *name, "label": *label, "idle_timeout": *idle, "ttl": *ttl, "scope": *scope,
+		}
+		if len(asserts) > 0 {
+			body["allowed_principals"] = []string(asserts)
 		}
 		if value := strings.TrimSpace(*expires); value != "" {
 			if *ttl != "" {
@@ -102,6 +114,9 @@ func runToken(client *cliclient.Client, args []string, stdout, stderr io.Writer)
 			return 1
 		}
 		fmt.Fprintf(stdout, "Issued %s for %s (scope %s, idle limit %s%s).\n", created.Info.ID, created.Info.ClientName, created.Info.Scope, created.Info.IdleTimeout, expirySuffix(created.Info.ExpiresAt))
+		if len(created.Info.AllowedPrincipals) > 0 {
+			fmt.Fprintf(stdout, "It may assert %s.\n", strings.Join(created.Info.AllowedPrincipals, ", "))
+		}
 		fmt.Fprintln(stdout, "This is the only time the token is shown:")
 		fmt.Fprintln(stdout, created.Token)
 		return 0
@@ -114,6 +129,29 @@ func runToken(client *cliclient.Client, args []string, stdout, stderr io.Writer)
 			return tokenError(stderr, err)
 		}
 		fmt.Fprintf(stdout, "Revoked %s.\n", args[1])
+		return 0
+	case "principals":
+		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
+			fmt.Fprint(stderr, tokenUsage)
+			return 2
+		}
+		principals := append([]string{}, args[2:]...)
+		raw, err := client.Request(ctx, http.MethodPatch, tokensAPIPath+"/"+url.PathEscape(strings.TrimSpace(args[1])), map[string]any{"allowed_principals": principals})
+		if err != nil {
+			return tokenError(stderr, err)
+		}
+		var updated struct {
+			Info tokenView `json:"info"`
+		}
+		if err := json.Unmarshal(raw, &updated); err != nil {
+			fmt.Fprintln(stderr, "pdw token principals: decode response:", err)
+			return 1
+		}
+		if len(updated.Info.AllowedPrincipals) == 0 {
+			fmt.Fprintf(stdout, "Issuer %s may assert no principal.\n", updated.Info.ID)
+			return 0
+		}
+		fmt.Fprintf(stdout, "Issuer %s may assert %s.\n", updated.Info.ID, strings.Join(updated.Info.AllowedPrincipals, ", "))
 		return 0
 	default:
 		fmt.Fprintf(stderr, "pdw token: unknown subcommand %q\n", args[0])
@@ -135,6 +173,8 @@ type tokenView struct {
 	IdleTimeout   string     `json:"idle_timeout"`
 	IdleExpiresAt *time.Time `json:"idle_expires_at"`
 	ExpiresAt     *time.Time `json:"expires_at"`
+
+	AllowedPrincipals []string `json:"allowed_principals"`
 }
 
 func expirySuffix(at *time.Time) string {
