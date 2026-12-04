@@ -880,7 +880,8 @@ func asList(v any) []map[string]any {
 	return out
 }
 
-// phoneAppLine is what the phone ran at its newest sitting. An OTA reaches only
+// phoneAppLine is what the phone ran when last seen (its newest Feed sitting or
+// offline sync, whichever is later). An OTA reaches only
 // a build with the same runtime, so an update many days old next to its
 // runtime is how a phone left behind by a native change shows up.
 func phoneAppLine(app map[string]any) string {
@@ -890,7 +891,7 @@ func phoneAppLine(app map[string]any) string {
 	if t, err := time.Parse(time.RFC3339Nano, seen); err == nil {
 		seen = t.UTC().Format(time.RFC3339)
 	}
-	line := fmt.Sprintf("phone app (%s, last session %s): update %s", str("device"), seen, str("update_id"))
+	line := fmt.Sprintf("phone app (%s, last seen %s): update %s", str("device"), seen, str("update_id"))
 	published, err := time.Parse(time.RFC3339Nano, str("update_published_at"))
 	if err == nil {
 		line += fmt.Sprintf(" published %s UTC, %.1f days old", published.UTC().Format(time.DateTime), age)

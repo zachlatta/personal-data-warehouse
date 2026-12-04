@@ -352,7 +352,7 @@ func TestFeedStatsPrintsThePhonesUpdateAgeAndRuntime(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code=%d stderr=%s", code, stderr)
 	}
-	want := "phone app (Pixel Test, last session 2026-12-04T03:28:56Z): update 01a2169f-1199-78c5-8264-49f44a526533" +
+	want := "phone app (Pixel Test, last seen 2026-12-04T03:28:56Z): update 01a2169f-1199-78c5-8264-49f44a526533" +
 		" published 2026-11-26 06:50:53 UTC, 7.9 days old, runtime 334fac3b1bc811654debffce6ec0ea6d42239c6d, channel preview\n"
 	if !strings.Contains(out, want) {
 		t.Fatalf("missing %q in:\n%s", want, out)
@@ -363,7 +363,7 @@ func TestFeedStatsPrintsThePhonesUpdateAgeAndRuntime(t *testing.T) {
 		`"phone_app":{"device":"Pixel Test","seen_at":"2026-12-04T03:28:56Z","update_id":"embedded",`+
 		`"update_published_at":null,"update_age_days":null,"channel":"preview","runtime_version":""}}`)
 	out, _, _ = runCLI(t, srv.URL, "", "feed", "stats", "--since", "2d")
-	want = "phone app (Pixel Test, last session 2026-12-04T03:28:56Z): update embedded" +
+	want = "phone app (Pixel Test, last seen 2026-12-04T03:28:56Z): update embedded" +
 		" (no publish time), runtime not reported, channel preview\n"
 	if !strings.Contains(out, want) {
 		t.Fatalf("missing %q in:\n%s", want, out)

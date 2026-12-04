@@ -153,15 +153,25 @@ let launched = false;
 const appStartedAt = Date.now();
 let lastSessionEndedAt = 0;
 
-// What the phone was: app version and build, the OTA update it runs and the
-// native runtime it runs on (an OTA reaches only its own runtime), the OS,
-// light or dark. Sent once per sitting, on session_start.
-function deviceContext(): Record<string, unknown> {
+/**
+ * The OTA update the phone runs, its channel and the native runtime under it
+ * (an OTA reaches only its own runtime). session_start and offline_prefetch
+ * both carry it, so feed stats sees an update arrive on an open of any tab.
+ */
+export function appUpdate(): { update_id: string; channel: string; runtime_version: string } {
   return {
-    app_version: Constants.expoConfig?.version ?? '',
     update_id: Updates.updateId ?? 'embedded',
     channel: Updates.channel ?? '',
     runtime_version: Updates.runtimeVersion ?? '',
+  };
+}
+
+// What the phone was: app version and build, its update and runtime
+// (appUpdate), the OS, light or dark. Sent once per sitting, on session_start.
+function deviceContext(): Record<string, unknown> {
+  return {
+    app_version: Constants.expoConfig?.version ?? '',
+    ...appUpdate(),
     os: `${Device.osName ?? ''} ${Device.osVersion ?? ''}`.trim(),
     color_scheme: Appearance.getColorScheme() ?? '',
     tz: Intl.DateTimeFormat().resolvedOptions().timeZone,

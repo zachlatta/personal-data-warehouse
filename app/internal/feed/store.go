@@ -569,8 +569,8 @@ type Stats struct {
 	ByTag        []TagStats       `json:"by_tag,omitempty"`
 	TopItems     []Item           `json:"top_items"`
 	Ignored      []Item           `json:"ignored"`
-	// PhoneApp is the update and runtime at the phone's latest sitting,
-	// whatever the window; nil before any phone has opened the Feed.
+	// PhoneApp is the update and runtime the phone last reported (a Feed
+	// sitting or an offline sync), whatever the window; nil before any has.
 	PhoneApp *PhoneApp `json:"phone_app"`
 }
 

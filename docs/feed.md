@@ -110,7 +110,8 @@ phone, web ── POST /api/feed/events ──▶ base_feed.events ──▶ mar
   page on disk rather than that list being written over it. Each run logs a `ui`
   `offline_prefetch` event (`trigger` = `feed`, `review_door` or `foreground`; `cards`,
   `media_urls`, `planned`, `articles`, `failed`, `stopped_offline`, `stored`,
-  `store_bytes`; `dwell_ms` = how long it took), and the `ui` `article` event says
+  `store_bytes`, and since 2026-12-04 `update_id`, `channel`, `runtime_version` as on
+  `session_start`; `dwell_ms` = how long it took), and the `ui` `article` event says
   `offline: true` when the article came from the phone. Offline means a request that never
   reached the server; the app has no network-type check, so it downloads on cellular too.
 - **Card context** (added 2026-10-21 after reviewing the recordings): `GET /api/feed`
@@ -277,9 +278,12 @@ phone, web ── POST /api/feed/events ──▶ base_feed.events ──▶ mar
   `shares` pairs each share in the window with the first `self` `gmail_email` or `slack_message`
   timeline event within 5 minutes after it whose snippet contains the card title's first 30
   characters (case-insensitive), or `null`: a share's count said nothing about why he sent it.
-  `phone_app` (the line under the header) is the phone's newest sitting whatever the window,
-  emulator and web excluded: its `update_id`, that update's publish time (EAS update ids are
-  UUIDv7, so the first 48 bits are Unix ms), its age in days, `channel` and `runtime_version`.
+  `phone_app` (the line under the header) is the phone's newest event that names its update,
+  a `session_start` or an `offline_prefetch`, whatever the window, emulator and web excluded
+  (most app opens land on Review or Timeline and never start a Feed sitting, but each runs
+  the offline sync); `seen_at` is that event's time: its `update_id`, that update's publish
+  time (EAS update ids are UUIDv7, so the first 48 bits are Unix ms), its age in days,
+  `channel` and `runtime_version`.
   An OTA reaches only a build with the same runtime, so an update older than the last publish
   means no OTA reached the phone; `mobile-update.yml` warns when a publish moves the Android
   runtime, and `mobile/fingerprint.config.js` keeps build-only config plugins out of it.

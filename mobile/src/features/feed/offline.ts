@@ -16,7 +16,7 @@ import type { AppConfig } from '@/lib/config';
 import { fetchArticle, FeedApiError, type FeedItem } from './api';
 import { knownNotArticle } from './article-fallback';
 import { articleUrl, type FeedArticle } from './article';
-import { recordUi } from './engagement';
+import { appUpdate, recordUi } from './engagement';
 import {
   cardMediaUrls,
   emptyIndex,
@@ -297,6 +297,7 @@ export async function prefetchOffline(
         stopped_offline: stopped,
         stored: Object.values(idx.entries).filter((e) => e.file).length,
         store_bytes: storeBytes(idx),
+        ...appUpdate(),
       },
     });
   } finally {
