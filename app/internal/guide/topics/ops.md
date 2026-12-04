@@ -96,8 +96,8 @@ Before each send/retry, the worker checks synced source state. In
 `already_notified`: another app on the phone already posted a notification for that
 event in `base_android_notifications.events`. None is a transport failure.
 Gmail uses message labels/sent thread messages, Slack uses conversation or explicit
-thread read cursors and same-thread replies, and Messages uses incoming read state
-and sent replies. Direct-chat later outgoing messages count as responses; unrelated
+thread read cursors and same-thread replies, and Messages and Android Messages use
+incoming read state and sent replies. Direct-chat later outgoing messages count as responses; unrelated
 group posts do not. WhatsApp supports response evidence but not verified local read
 state. Missing/unsynced evidence can still notify; a notification tap alone never
 proves a source read. Existing accepted pushes cannot be recalled. The full source

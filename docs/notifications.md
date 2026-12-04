@@ -155,6 +155,12 @@ skips, not failures. The web/mobile ledger shows separate read/reply skip counts
 - **Messages:** an incoming message's is_read/date_read, or a later successfully
   sent message in the same one-to-one chat. A group response must explicitly
   quote the original message. Reactions and unsent messages do not count.
+- **Android Messages (Google Messages on the phone):** an incoming text's `is_read`
+  (the phone's own read state, uploaded again when it changes), or a later text Zach
+  wrote in the same one-to-one chat. In a group it must reply to this text
+  (`reply_to_message_key`). Reactions do not count. While Zach is in the conversation
+  Google Messages posts no notification of its own, so the phone witness below has
+  nothing to see; this check is what keeps a burst he was reading from paging him.
 - **WhatsApp:** a later outgoing message in the same direct chat, or an explicit
   quoted response in a group. The synced data does not yet provide a verified
   local per-message read watermark, so read-only suppression is not claimed.
@@ -190,9 +196,22 @@ build, not an OTA update, and until then that phone gets every alert.
   sender is the alert's actor or its text opens with the same 20 characters as the
   alert's snippet. The millisecond alone is not enough, since two apps' messages can
   share one; or
+- the phone's notification carries a message within a minute of the event from the
+  alert's actor whose text opens with the same 20 characters (at least 10 of them):
+  sender and words together, for an app whose clock disagrees with the source's; or
+- it was posted after the event, names the actor in its title and opens its text like
+  the alert's snippet (at least 10 characters), MessagingStyle or not; or
 - it shows the alert's title (an email app shows the subject) and the first 30
-  characters of the alert's text, of which there must be at least 10. A subject alone, or
-  a subject with an empty or very short body, is not proof of the same email.
+  characters of the alert's text, of which there must be at least 10; or
+- it shows the alert's title (at least 8 characters) and nothing else, the way a mail
+  app posts a message it has no preview for (or with the subject cut short, keeping at
+  least 20 characters), under a title naming the sender: the actor's address, or a
+  word of three or more characters from its local part. A bare subject from no named
+  sender, or a subject above a different body, is not proof of the same email.
+
+Both sides are compared lower-cased, with whitespace folded and invisible format
+characters (zero-width spaces, soft hyphens) dropped; chat text also drops a leading
+list bullet.
 
 Any package but PDW's own counts, and group summaries do not. The notification must be
 posted between two minutes before the event and ten minutes after it: a later one that

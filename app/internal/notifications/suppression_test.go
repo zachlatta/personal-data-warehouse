@@ -117,6 +117,30 @@ func TestPostgresNotificationsSuppression(t *testing.T) {
 	check("wa-direct-response", "whatsapp", `{"account":"a","chat_id":"direct@lid","message_id":"wa"}`, "", "already_replied")
 	check("wa-reaction-not-response", "whatsapp", `{"account":"a","chat_id":"direct@lid","message_id":"wa"}`,
 		`UPDATE @whatsapp_messages SET message_kind='encReactionMessage' WHERE message_id='out'`, "")
+	// Google Messages: the phone's own read state, a later text of Zach's in
+	// a one-to-one chat, or (in a group) one that replies to this text.
+	exec(`INSERT INTO @android_messages(account,device,message_key,chat_key,is_group,is_from_me,is_read,message_at,message_kind) VALUES
+ ('a','phone','sms-read','chat-1',0,0,1,now()-interval '1 hour','text'),
+ ('a','phone','sms','chat-1',0,0,0,now()-interval '1 hour','text'),
+ ('a','phone','group-sms','group-1',1,0,0,now()-interval '1 hour','text')`)
+	sms := `{"account":"a","device":"phone","message_key":"sms"}`
+	groupSMS := `{"account":"a","device":"phone","message_key":"group-sms"}`
+	check("sms-read", "android_messages", `{"account":"a","device":"phone","message_key":"sms-read"}`, "", "already_read")
+	check("sms-unread", "android_messages", sms, "", "")
+	check("sms-other-chat", "android_messages", sms,
+		`INSERT INTO @android_messages(account,device,message_key,chat_key,is_from_me,message_at,message_kind) VALUES ('a','phone','elsewhere','chat-2',1,now(),'text')`, "")
+	check("sms-reaction", "android_messages", sms,
+		`INSERT INTO @android_messages(account,device,message_key,chat_key,is_from_me,is_reaction,message_at,message_kind) VALUES ('a','phone','thumbs','chat-1',1,1,now(),'reaction')`, "")
+	check("sms-earlier-text", "android_messages", sms,
+		`INSERT INTO @android_messages(account,device,message_key,chat_key,is_from_me,message_at,message_kind) VALUES ('a','phone','before','chat-1',1,now()-interval '2 hours','text')`, "")
+	check("sms-replied", "android_messages", sms,
+		`INSERT INTO @android_messages(account,device,message_key,chat_key,is_from_me,message_at,message_kind) VALUES ('a','phone','reply','chat-1',1,now(),'text')`, "already_replied")
+	check("sms-other-phone", "android_messages", `{"account":"a","device":"tablet","message_key":"sms"}`, "", "")
+	check("sms-missing-key", "android_messages", `{"account":"a","device":"phone"}`, "", "")
+	check("group-sms-unrelated", "android_messages", groupSMS,
+		`INSERT INTO @android_messages(account,device,message_key,chat_key,is_group,is_from_me,message_at,message_kind) VALUES ('a','phone','group-out','group-1',1,1,now(),'text')`, "")
+	check("group-sms-replied", "android_messages", groupSMS,
+		`UPDATE @android_messages SET reply_to_message_key='group-sms' WHERE message_key='group-out'`, "already_replied")
 	// A retry must evaluate fresh read state.
 	exec("DELETE FROM @gmail_messages WHERE message_id='sent'")
 	check("retry-read", "gmail", mail, `UPDATE @notification_deliveries SET status='retry',next_attempt_at=now() WHERE notification_id=(SELECT id FROM @notification_events WHERE event_id='retry-read'); UPDATE @gmail_messages SET label_ids=ARRAY[]::text[]`, "already_read")

@@ -208,7 +208,7 @@ def test_go_worker_against_the_same_provisioned_schema(warehouse):
     wh.ensure_upstream_mutation_tables()
     source_tables = ("gmail_messages", "slack_messages", "slack_conversations", "slack_account_identities",
                      "apple_messages", "apple_message_chat_messages", "apple_message_chats",
-                     "whatsapp_messages", "whatsapp_chats", "android_notification_events")
+                     "whatsapp_messages", "whatsapp_chats", "android_messages", "android_notification_events")
     wh._ensure_table_group(list(source_tables))
     names = (*TABLES, "timeline_events", "push_devices", "marts_notification_health", *source_tables)
     env = dict(os.environ, PDW_NOTIFICATION_TEST_URL=os.environ["POSTGRES_DATABASE_URL"],

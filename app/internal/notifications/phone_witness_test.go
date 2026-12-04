@@ -214,6 +214,47 @@ func TestPostgresNotificationsPhoneWitness(t *testing.T) {
 		t.Fatalf("a notification on one phone decided another's alert: %v", got)
 	}
 
+	// A mail app often posts only the subject (a forward, a message it has no
+	// preview for). The subject under a title naming the sender is enough;
+	// the same subject under anyone else's name is not.
+	subjectAt := "timestamptz '2026-11-02 09:00:00+00'"
+	phone("com.example.mail", subjectAt+" + interval '40 seconds'", "Alice Example", "Fwd: Quarterly planning notes", "Fwd: Quarterly planning notes", nil, 0)
+	expectFrom("mail-subject-only", "gmail", subjectAt, "alice.example@example.com", "Fwd: Quarterly planning notes", "---------- Forwarded message ---------", skipped)
+	expectFrom("mail-subject-only-no-snippet", "gmail", subjectAt, "alice.example@example.com", "Fwd: Quarterly planning notes", "", skipped)
+	expectFrom("mail-subject-only-other-sender", "gmail", subjectAt, "bob@example.org", "Fwd: Quarterly planning notes", "---------- Forwarded message ---------", sent)
+	// A long subject cut short, with no preview, still names this email; a
+	// subject too short to tell emails apart does not.
+	cutAt := "timestamptz '2026-11-02 09:30:00+00'"
+	phone("com.example.mail", cutAt+" + interval '30 seconds'", "Carol Sample", "Please sign: the renewal agreement for ", "", nil, 0)
+	phone("com.example.mail", cutAt+" + interval '35 seconds'", "Carol Sample", "Hi", "Hi", nil, 0)
+	expectFrom("mail-subject-cut-short", "gmail", cutAt, "carol@example.com", "Please sign: the renewal agreement for the north office lease", "Yes, please sign today.", skipped)
+	expectFrom("mail-short-subject-only", "gmail", cutAt, "carol@example.com", "Hi", "Are you free tomorrow afternoon?", sent)
+	// A subject shown above another body is another email, sender or not.
+	expectFrom("mail-subject-other-body", "gmail", mailAt, "sender@example.com", "Re: Budget", "Not this one at all", sent)
+
+	// Invisible format characters (a newsletter's zero-width spaces) on one
+	// side only do not make the text differ.
+	invisibleAt := "timestamptz '2026-11-02 10:00:00+00'"
+	phone("com.example.mail", invisibleAt+" + interval '25 seconds'", "Weekly Letter", "Weekly letter: issue 12", "Weekly letter: issue 12\nThis week\u200b on home-\u200bgrown tomatoes and more", nil, 0)
+	expect("mail-invisible-characters", "gmail", invisibleAt, "Weekly letter: issue 12", "This week on home-grown tomatoes and more", skipped)
+
+	// A chat app whose clock disagrees with the source's by seconds: the same
+	// sender and the same words within a minute are the same message, either
+	// alone is not.
+	nearAt := "timestamptz '2026-11-02 11:00:00.250+00'"
+	phone("com.example.chat", nearAt+" + interval '4 seconds'", "Dana", "", "", []map[string]any{{"text": "can you review the draft today?", "sender": "Dana", "time_ms": 1793617203250.0}}, 0)
+	expectFrom("chat-near-same", "slack", nearAt, "dana", "", "can you review the draft today?", skipped)
+	expectFrom("chat-near-other-sender", "slack", nearAt, "erin", "", "can you review the draft today?", sent)
+	expectFrom("chat-near-other-words", "slack", nearAt, "dana", "", "lunch at noon works for me", sent)
+
+	// A plain notification (no MessagingStyle messages) naming the sender in
+	// its title and opening with the message, list bullet or not.
+	plainAt := "timestamptz '2026-11-02 12:00:00+00'"
+	phone("com.example.team", plainAt+" + interval '3 seconds'", "#general: Frank", "• Is the venue booked for Friday?", "", nil, 0)
+	expectFrom("chat-plain-bullet", "slack", plainAt, "frank", "", "Is the venue booked for Friday?", skipped)
+	expectFrom("chat-plain-other-sender", "slack", plainAt, "grace", "", "Is the venue booked for Friday?", sent)
+	expectFrom("chat-plain-short", "slack", plainAt, "frank", "", "Is", sent)
+
 	// Nothing on the phone: Android still gets the alert, after its hold.
 	expect("unwitnessed", "whatsapp", "now() - interval '1 hour'", "", "anyone there?", sent)
 

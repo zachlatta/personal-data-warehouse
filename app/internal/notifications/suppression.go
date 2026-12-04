@@ -124,54 +124,98 @@ CROSS JOIN LATERAL (SELECT 1 FROM @notification_deliveries o WHERE o.id=s.delive
 WHERE COALESCE(s.delivery_id,'')<>''
 ORDER BY s.event_at DESC LIMIT 1`
 
+// witnessText is how both sides of a witness comparison are read: lower
+// case, invisible format characters (zero-width spaces and joiners, soft
+// hyphens, the byte-order mark) dropped, whitespace runs folded to one space,
+// trimmed. A newsletter's preview carries zero-width characters that one
+// side keeps and the other does not.
+func witnessText(expr string) string {
+	return `lower(btrim(regexp_replace(regexp_replace(COALESCE(` + expr + `,''),'[\u200b-\u200f\u2060\ufeff\u00ad]','','g'),'\s+',' ','g')))`
+}
+
+// chatText is witnessText without a leading list bullet or quote marker,
+// for comparing chat messages: the opening "• " of a Slack list item is not
+// what tells two messages apart.
+func chatText(expr string) string {
+	return `regexp_replace(` + witnessText(expr) + `,` + listMarker + `,'')`
+}
+
+// listMarker is a leading list bullet or quote marker and the spaces after it.
+const listMarker = `'^[•◦▪·*>-]+ *'`
+
 // phoneWitness is true when another app on the recipient's own Android phone
 // (never another phone) already posted a notification for this event, from
-// base_android_notifications: any package
-// but PDW's own, no group summaries, posted from two minutes before the event
-// until phoneWitnessWindow after it. It is the same event when either
+// base_android_notifications: any package but PDW's own, no group summaries,
+// posted from two minutes before the event until phoneWitnessWindow after it.
+// It is the same event when the notification
 //
-//   - the notification is a MessagingStyle one carrying a message at the
-//     event's millisecond (chat apps stamp each message with its send time)
-//     whose sender is the alert's actor or whose text opens like the alert's
-//     snippet; the millisecond alone is not enough, since two apps' messages
-//     can share one; or
-//   - it shows the alert's title (an email's subject) and the alert's text
-//     opening, at least 10 characters of it; a subject alone is not.
+//   - is a MessagingStyle one carrying a message at the event's millisecond
+//     (chat apps stamp each message with its send time) whose sender is the
+//     alert's actor or whose text opens like the alert's snippet; the
+//     millisecond alone is not enough, since two apps' messages can share one;
+//   - carries a message within a minute of the event from the alert's actor
+//     that opens with the same 20 characters (at least 10 of them): sender
+//     and words together, for when the app's clock and the source's disagree;
+//   - was posted after the event, names the actor in its title and opens its
+//     text like the snippet (at least 10 characters), MessagingStyle or not;
+//   - shows the alert's title (an email's subject) and the alert's text
+//     opening, at least 10 characters of it; or
+//   - shows the alert's title (at least 8 characters) and nothing else, the
+//     way a mail app posts a message it has no preview for (or with the
+//     subject cut short, keeping at least 20 characters), under a title that
+//     names the sender: the actor's address, or a word of three or more
+//     characters from its local part ("Alice Example" for
+//     alice.example@...). A bare subject from no named sender is not proof
+//     it is the same email, and neither is a subject above another body.
 //
 // Which app it was is deliberately not checked: what counts is that the phone
 // already told Zach, so a source whose app does not notify (or is muted, or
 // not installed) keeps paging, and a new app needs no list edit. Missing
 // evidence (listener down, phone unknown) means the alert is sent.
-const phoneWitness = `WITH n AS MATERIALIZED (
- SELECT event_ts, payload, ` + phoneWitnessAnchor + ` AS anchor,
+var phoneWitness = `WITH n AS MATERIALIZED (
+ SELECT event_ts, ` + phoneWitnessAnchor + ` AS anchor,
    lower(btrim(COALESCE(payload->>'actor',''))) AS actor,
-   btrim(COALESCE(payload->>'title','')) AS title,
-   lower(left(btrim(regexp_replace(COALESCE(payload->>'snippet',''),'\s+',' ','g')),20)) AS body20,
-   lower(left(btrim(regexp_replace(COALESCE(payload->>'snippet',''),'\s+',' ','g')),30)) AS body30
+   ARRAY(SELECT t FROM regexp_split_to_table(split_part(lower(btrim(COALESCE(payload->>'actor',''))),'@',1),'[^[:alnum:]]+') t WHERE length(t)>=3) AS actor_names,
+   ` + witnessText(`payload->>'title'`) + ` AS title,
+   left(` + chatText(`payload->>'snippet'`) + `,20) AS body20,
+   left(` + witnessText(`payload->>'snippet'`) + `,30) AS body30
  FROM @notification_events WHERE id=$1)
 SELECT EXISTS (
  SELECT 1 FROM n
  JOIN @android_notification_events e ON e.account=$2 AND e.device=$3
    AND e.event_at >= n.anchor - interval '2 minutes'
    AND e.event_at < n.anchor + ` + phoneWitnessWindow + `
+ CROSS JOIN LATERAL (SELECT ` + witnessText("e.title") + ` AS title, ` + witnessText("e.text") + ` AS text, ` + witnessText("e.big_text") + ` AS big_text) w
  WHERE e.event_type IN ('posted','active') AND e.is_group_summary=0
    AND e.package_name NOT LIKE 'com.zachlatta.pdw%'
    AND (
      (n.event_ts>'epoch'::timestamptz AND jsonb_typeof(e.messages)='array' AND EXISTS (
        SELECT 1 FROM jsonb_array_elements(e.messages) m
-       WHERE jsonb_typeof(m->'time_ms')='number'
-         AND abs((m->>'time_ms')::numeric - extract(epoch FROM n.event_ts)*1000) < 2
-         AND ((n.actor<>'' AND lower(btrim(COALESCE(m->>'sender','')))=n.actor)
-           OR (n.body20<>'' AND lower(left(btrim(regexp_replace(COALESCE(m->>'text',''),'\s+',' ','g')),20))=n.body20))))
+       CROSS JOIN LATERAL (SELECT
+         abs(CASE WHEN jsonb_typeof(m->'time_ms')='number' THEN (m->>'time_ms')::numeric END - extract(epoch FROM n.event_ts)*1000) AS ms_off,
+         lower(btrim(COALESCE(m->>'sender',''))) AS sender,
+         left(` + chatText(`m->>'text'`) + `,20) AS body20) mm
+       WHERE (mm.ms_off < 2 AND ((n.actor<>'' AND mm.sender=n.actor) OR (n.body20<>'' AND mm.body20=n.body20)))
+          OR (mm.ms_off < 60000 AND n.actor<>'' AND length(n.body20)>=10 AND mm.sender=n.actor AND mm.body20=n.body20)))
+     OR (n.event_ts>'epoch'::timestamptz AND n.actor<>'' AND length(n.body20)>=10
+       AND e.event_at >= n.event_ts - interval '2 seconds'
+       AND strpos(w.title, n.actor)>0
+       AND (left(regexp_replace(w.text,` + listMarker + `,''),20)=n.body20 OR left(regexp_replace(w.big_text,` + listMarker + `,''),20)=n.body20))
      OR (n.title<>'' AND length(n.body30)>=10
-       AND strpos(lower(concat_ws(E'\n',e.title,e.text,e.big_text)), lower(n.title))>0
-       AND strpos(lower(regexp_replace(concat_ws(' ',e.text,e.big_text),'\s+',' ','g')), n.body30)>0)
+       AND strpos(concat_ws(E'\n',w.title,w.text,w.big_text), n.title)>0
+       AND strpos(concat_ws(' ',w.text,w.big_text), n.body30)>0)
+     OR (length(n.title)>=8 AND n.actor<>''
+       AND (w.text=n.title OR (length(w.text)>=20 AND left(n.title,length(w.text))=w.text))
+       AND w.big_text IN ('',w.text,n.title)
+       AND (strpos(w.title,n.actor)>0 OR EXISTS (SELECT 1 FROM unnest(n.actor_names) a WHERE strpos(w.title,a)>0)))
    ))`
 
 // sourceSuppression is Zach's own read or reply in the source, which holds on
 // every device.
 func (s *Service) sourceSuppression(ctx context.Context, source, raw string) (string, error) {
-	if source != "gmail" && source != "slack" && source != "apple_messages" && source != "whatsapp" {
+	switch source {
+	case "gmail", "slack", "apple_messages", "android_messages", "whatsapp":
+	default:
 		return "", nil
 	}
 	var pk map[string]string
@@ -190,6 +234,9 @@ func (s *Service) sourceSuppression(ctx context.Context, source, raw string) (st
 	case "apple_messages":
 		query = messagesSuppression
 		args = []any{pk["account"], pk["message_id"]}
+	case "android_messages":
+		query = androidMessagesSuppression
+		args = []any{pk["account"], pk["device"], pk["message_key"]}
 	case "whatsapp":
 		query = whatsappSuppression
 		args = []any{pk["account"], pk["chat_id"], pk["message_id"]}
@@ -260,6 +307,24 @@ const messagesSuppression = `SELECT CASE
      AND (c.style=45 OR r.reply_to_guid=m.message_id)
  ) THEN 'already_replied' ELSE '' END
  FROM @apple_messages m WHERE m.account=$1 AND m.message_id=$2`
+
+// Google Messages on the Android phone: is_read on an incoming text is the
+// phone's own read state (the uploader sends the row again when it changes).
+// A later text Zach wrote in a one-to-one chat is a response; in a group it
+// must reply to this text. A reaction is not a response. While he is in the
+// conversation Google Messages posts no notification, so the phone witness
+// has nothing to see and this is what keeps PDW from paging the burst he was
+// already reading.
+const androidMessagesSuppression = `SELECT CASE
+ WHEN m.is_from_me=0 AND m.is_read=1 THEN 'already_read'
+ WHEN m.chat_key<>'' AND EXISTS (
+   SELECT 1 FROM @android_messages r
+   WHERE r.account=m.account AND r.device=m.device AND r.chat_key=m.chat_key
+     AND r.is_from_me=1 AND r.is_reaction=0 AND r.message_kind<>'system'
+     AND r.message_at>m.message_at
+     AND (m.is_group=0 OR r.reply_to_message_key=m.message_key)
+ ) THEN 'already_replied' ELSE '' END
+ FROM @android_messages m WHERE m.account=$1 AND m.device=$2 AND m.message_key=$3`
 
 // WhatsApp's synced corpus has no verified per-message local read watermark.
 // Do not mistake an absent/default unread count or a recipient's receipt for

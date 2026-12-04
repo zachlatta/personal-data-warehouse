@@ -365,6 +365,11 @@ see `mobile/README.md`.
   the alert's title plus at least 10 characters of its text's opening. Only the recipient's
   own phone counts: the app stamps each alert with `pdw.delivery_id`, and the listener row
   carrying it names the phone. An unknown phone or a failed check sends. iOS still gets it.
+  Since 2026-12-04 a mail app's subject-only notification under the sender's name, a chat
+  message within a minute from the same sender with the same words, and a plain
+  notification naming the sender also count. Android Messages has its own read/reply
+  suppression. Most remaining duplicates are a witness that lands (phone -> Drive ->
+  Dagster, one to three minutes) after the hold, which the check cannot see.
   See
   [docs/notifications.md](../notifications.md#already-shown-on-the-android-phone).
 - **Android's 50-notification package cap and burst pacing (2026-11-05).** Joining the 861

@@ -2489,6 +2489,13 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "android_messages",
         "CREATE INDEX IF NOT EXISTS android_messages_message_at_idx ON @android_messages (message_at DESC)",
     ),
+    # The notification worker's reply check before each send: Zach's later
+    # texts in one chat (app/internal/notifications/suppression.go).
+    IndexSpec(
+        "android_messages_chat_time_idx",
+        "android_messages",
+        "CREATE INDEX IF NOT EXISTS android_messages_chat_time_idx ON @android_messages (account, device, chat_key, message_at)",
+    ),
     IndexSpec(
         "android_message_attachments_message_idx",
         "android_message_attachments",
