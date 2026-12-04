@@ -235,8 +235,10 @@ func (s *PostgresStore) Revoke(ctx context.Context, id string, at time.Time) err
 		WITH target AS (SELECT id FROM @app_access_tokens WHERE id = $1),
 		updated AS (
 			-- Revoking an issuer revokes every child it minted, in one statement.
+			-- Every ordinary token's parent_token_id is '', so an empty id must
+			-- match no child.
 			UPDATE @app_access_tokens SET revoked_at = $2, updated_at = $2
-			WHERE (id = $1 OR parent_token_id = $1) AND revoked_at = '1970-01-01 00:00:00+00'::timestamptz
+			WHERE (id = $1 OR (parent_token_id = $1 AND parent_token_id <> '')) AND revoked_at = '1970-01-01 00:00:00+00'::timestamptz
 		)
 		SELECT EXISTS (SELECT 1 FROM target)`), id, at.UTC()).Scan(&found)
 	if err != nil {

@@ -52,6 +52,7 @@ def test_the_go_and_python_ddl_declare_the_same_issuer_columns() -> None:
         assert statement in go_mutations, f"Go does not declare {statement}"
         assert statement in python, f"postgres.py does not declare {statement}"
 
+
 @pytest.mark.local_integration
 def test_the_python_ensure_path_adds_the_issuer_columns_to_an_existing_table(warehouse) -> None:
     warehouse.ensure_app_access_token_tables()

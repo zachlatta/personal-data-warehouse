@@ -250,6 +250,15 @@ func TestPostgresStoreEnforcesTheIssuersChildLimits(t *testing.T) {
 		t.Fatalf("mint after the others idled out: %v", err)
 	}
 
+	// An empty id names no token: the cascade must not read every ordinary
+	// token's empty parent_token_id as "a child of this one".
+	if err := svc.Revoke(ctx, " "); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("revoke of an empty id = %v, want ErrNotFound", err)
+	}
+	if p, err := authenticate(svc, issued.Secret); err != nil || p.Scope != pdwauth.ScopeIssuer {
+		t.Fatalf("an empty-id revoke reached the issuer: %+v %v", p, err)
+	}
+
 	if err := svc.Revoke(ctx, issued.Token.ID); err != nil {
 		t.Fatal(err)
 	}
