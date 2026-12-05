@@ -179,6 +179,31 @@ export function localizeArticle(html: string, dataUris: Record<string, string>):
   return pictures.replace(IMG, (tag) => (tag.startsWith(`<img src="data:`) ? tag : (swap(tag) ?? tag)));
 }
 
+// The offline_prefetch event names the articles it could not download (it
+// had only counted them, so no agent could tell which cards failed).
+// base_feed.events refuses metadata of 16 KB or more and drops the whole
+// batch, so the list, each url and each reason are capped.
+export const MAX_FAILED_URLS = 10;
+const MAX_FAILED_URL_CHARS = 500;
+const MAX_FAILED_REASON_CHARS = 200;
+
+export type FailedArticle = { url: string; reason: string };
+
+/** Why an article download failed: the server's text for a 422, else http_<status>, else unknown. */
+export function failureReason(e: unknown): string {
+  if (e instanceof Error && 'status' in e && typeof e.status === 'number') {
+    const reason = e.status === 422 && e.message ? e.message : `http_${e.status}`;
+    return reason.slice(0, MAX_FAILED_REASON_CHARS);
+  }
+  return 'unknown';
+}
+
+/** Adds one failure to the event's list, up to MAX_FAILED_URLS. */
+export function noteFailure(list: FailedArticle[], url: string, e: unknown): void {
+  if (list.length >= MAX_FAILED_URLS) return;
+  list.push({ url: url.slice(0, MAX_FAILED_URL_CHARS), reason: failureReason(e) });
+}
+
 /**
  * A request that never reached the server (no connection, DNS, a refused
  * or dropped socket, a timeout), as against an HTTP error (FeedApiError

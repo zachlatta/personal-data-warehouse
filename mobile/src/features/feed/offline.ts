@@ -26,11 +26,13 @@ import {
   isOfflineError,
   localizeArticle,
   MAX_IMAGE_BYTES,
+  noteFailure,
   parseIndex,
   pickArticleImages,
   planArticles,
   plannedCards,
   storeBytes,
+  type FailedArticle,
   type OfflineIndex,
   type StoredImage,
 } from './offline-store';
@@ -249,6 +251,7 @@ export async function prefetchOffline(
   const todo = planArticles(urls, loadIndex(), startedAt);
   let articles = 0;
   let failed = 0;
+  const failedUrls: FailedArticle[] = [];
   let stopped = false;
   try {
     const queue = [...todo];
@@ -266,6 +269,7 @@ export async function prefetchOffline(
             setOffline(true);
           } else {
             failed++;
+            noteFailure(failedUrls, url, e);
             if (e instanceof FeedApiError) storeFailure(url, e);
           }
         }
@@ -293,6 +297,7 @@ export async function prefetchOffline(
         media_urls: media.length,
         articles,
         failed,
+        failed_urls: failedUrls,
         planned: todo.length,
         stopped_offline: stopped,
         stored: Object.values(idx.entries).filter((e) => e.file).length,
