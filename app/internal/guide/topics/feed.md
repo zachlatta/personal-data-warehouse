@@ -29,6 +29,9 @@ Stdin also takes a JSON array of cards, one card object, or JSON Lines.{{else}}`
   when nothing changed. Each created card also returns `stock` (its `metadata.taste` section's
   live unseen count and 14d open share, and each tag's live unseen count and 21d open share in
   that source, flagged with `!` at 5+ unseen and under 5% opened).
+- **Each new article is read as it lands**: a created card, or a changed url, that is not an
+  X post or a video returns `reader`: `ok (<words> words)`, the reader's error (the phone
+  will show no article; fix or drop the card), or `timeout`.
 - **Before pushing a link, ask whether it is already a card**:
   {{if .CLI}}`pdw feed list --all --url URL` (repeatable){{else}}`feed_list` with `urls` plus
   `include_removed` and `include_dismissed`{{end}} matches a card's url, key and links, removed

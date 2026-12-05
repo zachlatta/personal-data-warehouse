@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1295,5 +1296,96 @@ func TestPostgresFeedStatsNamesThePhonesUpdateAndRuntime(t *testing.T) {
 	if got.UpdatePublishedAt == nil || !got.UpdatePublishedAt.Equal(published) || got.UpdateAgeDays == nil ||
 		*got.UpdateAgeDays != now.Sub(published).Hours()/24 {
 		t.Fatalf("publish time and age: %v %v", got.UpdatePublishedAt, got.UpdateAgeDays)
+	}
+}
+
+// A pushed card's article is checked as it lands (one card in 40 cached for
+// offline reading returned 422 "the page answered HTTP 403" and nothing said
+// so until the phone tried it): a created card, or one whose url changed,
+// carries reader.
+func TestPostgresFeedPushChecksEachNewArticle(t *testing.T) {
+	store, _ := postgresStore(t)
+	defer store.DB.Exec(store.q("DELETE FROM @feed_items WHERE source = 'reader-test'"))
+	tools := Tools(store)
+	var mu sync.Mutex
+	var asked []string
+	store.ReadArticle = func(_ context.Context, u string) (*Article, error) {
+		mu.Lock()
+		asked = append(asked, u)
+		mu.Unlock()
+		switch u {
+		case "https://example.com/forbidden":
+			return nil, fmt.Errorf("the page answered HTTP 403")
+		case "https://example.com/app":
+			return nil, ErrNotArticle
+		}
+		return &Article{URL: u, Words: 1520}, nil
+	}
+	store.ResolveX = nil
+	readers := func(out map[string]any) map[string]any {
+		got := map[string]any{}
+		for _, raw := range out["items"].([]any) {
+			item := raw.(map[string]any)
+			got[item["item_id"].(string)] = item["reader"]
+		}
+		return got
+	}
+	out := call(t, tools, "feed_push", map[string]any{"source": "reader-test", "items": []map[string]any{
+		{"key": "article", "url": "https://example.com/article"},
+		{"key": "forbidden", "url": "https://example.com/forbidden"},
+		{"key": "app", "url": "https://example.com/app"},
+		{"key": "x", "url": "https://x.com/someone/status/123456789"},
+		{"key": "video", "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
+		{"key": "clip", "url": "https://example.com/clip", "media": []map[string]any{{"type": "video", "url": "https://example.com/v.mp4"}}},
+		{"key": "note", "title": "no url"},
+	}})
+	got := readers(out)
+	want := map[string]any{
+		"reader-test:article":   "ok (1520 words)",
+		"reader-test:forbidden": "the page answered HTTP 403",
+		"reader-test:app":       "no readable article on this page",
+		"reader-test:x":         nil,
+		"reader-test:video":     nil,
+		"reader-test:clip":      nil,
+		"reader-test:note":      nil,
+	}
+	for id, w := range want {
+		if got[id] != w {
+			t.Errorf("%s reader = %v, want %v", id, got[id], w)
+		}
+	}
+	if len(asked) != 3 {
+		t.Fatalf("asked %v; X posts, videos and cards with no url must not be read", asked)
+	}
+
+	// An update that keeps the url is not read again; one that changes it is.
+	asked = nil
+	out = call(t, tools, "feed_push", map[string]any{"source": "reader-test", "items": []map[string]any{
+		{"key": "article", "url": "https://example.com/article", "title": "retitled"},
+		{"key": "forbidden", "url": "https://example.com/moved"},
+	}})
+	got = readers(out)
+	if got["reader-test:article"] != nil || got["reader-test:forbidden"] != "ok (1520 words)" {
+		t.Fatalf("update readers: %v", got)
+	}
+	if len(asked) != 1 || asked[0] != "https://example.com/moved" {
+		t.Fatalf("asked %v; only the moved url must be read", asked)
+	}
+	for _, raw := range out["items"].([]any) {
+		if item := raw.(map[string]any); item["status"] != "updated" {
+			t.Fatalf("status: %v", out)
+		}
+	}
+}
+
+// A store with no reader (the module's tests, or an app built without one)
+// pushes as before, with no reader field.
+func TestPostgresFeedPushWithoutAReaderLeavesReaderOut(t *testing.T) {
+	store, _ := postgresStore(t)
+	defer store.DB.Exec(store.q("DELETE FROM @feed_items WHERE source = 'reader-none'"))
+	store.ReadArticle = nil
+	out := call(t, Tools(store), "feed_push", map[string]any{"source": "reader-none", "items": []map[string]any{{"url": "https://example.com/a"}}})
+	if _, has := out["items"].([]any)[0].(map[string]any)["reader"]; has {
+		t.Fatalf("reader without a reader: %v", out)
 	}
 }

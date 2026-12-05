@@ -369,3 +369,30 @@ func TestFeedStatsPrintsThePhonesUpdateAgeAndRuntime(t *testing.T) {
 		t.Fatalf("missing %q in:\n%s", want, out)
 	}
 }
+
+// The push's article check prints beside stock, so an agent sees at once
+// which new card the phone will show without an article.
+func TestFeedPushPrintsTheReaderCheck(t *testing.T) {
+	srv := feedStub(t, `{"created":3,"updated":1,"items":[`+
+		`{"item_id":"picks:https://a.test/1","status":"created","reader":"ok (1520 words)","stock":{`+
+		`"section":{"name":"Space","live_unseen":2,"items_seen":0,"items_opened":0,"open_share":null,"window_days":14}}},`+
+		`{"item_id":"picks:https://a.test/2","status":"created","reader":"the page answered HTTP 403"},`+
+		`{"item_id":"picks:https://a.test/3","status":"updated","reader":"timeout"},`+
+		`{"item_id":"picks:https://x.com/a/status/1","status":"created"}]}`)
+	out, stderr, code := runCLI(t, srv.URL, `[{"title":"a"}]`, "feed", "push", "--source", "picks")
+	if code != 0 {
+		t.Fatalf("code=%d stderr=%s", code, stderr)
+	}
+	for _, want := range []string{
+		"  created  picks:https://a.test/1\n    stock: section 'Space' 2 unseen\n    reader: ok (1520 words)\n",
+		"  created  picks:https://a.test/2\n    reader: the page answered HTTP 403\n",
+		"  updated  picks:https://a.test/3\n    reader: timeout\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Count(out, "reader:") != 3 {
+		t.Fatalf("a card without reader must print none:\n%s", out)
+	}
+}

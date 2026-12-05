@@ -110,10 +110,13 @@ phone, web ── POST /api/feed/events ──▶ base_feed.events ──▶ mar
   page on disk rather than that list being written over it. Each run logs a `ui`
   `offline_prefetch` event (`trigger` = `feed`, `review_door` or `foreground`; `cards`,
   `media_urls`, `planned`, `articles`, `failed`, `stopped_offline`, `stored`,
-  `store_bytes`, and since 2026-12-04 `update_id`, `channel`, `runtime_version` as on
-  `session_start`; `dwell_ms` = how long it took), and the `ui` `article` event says
-  `offline: true` when the article came from the phone. Offline means a request that never
-  reached the server; the app has no network-type check, so it downloads on cellular too.
+  `store_bytes`, since 2026-12-04 `update_id`, `channel`, `runtime_version` as on
+  `session_start`, and since 2026-12-05 `failed_urls`: up to 10 `{url, reason}`, the
+  reason being the server's text for a 422 ("the page answered HTTP 403"), else
+  `http_<status>` or `unknown`, so an agent can name the cards that will not read offline;
+  `dwell_ms` = how long it took), and the `ui` `article` event says `offline: true` when
+  the article came from the phone. Offline means a request that never reached the server;
+  the app has no network-type check, so it downloads on cellular too.
 - **Card context** (added 2026-10-21 after reviewing the recordings): `GET /api/feed`
   sends the phone only `hn_points` and `hn_comments`. No card has a line above it saying
   why it is here: the `taste` line (and an X post's title in that spot) came out on
@@ -296,7 +299,13 @@ phone, web ── POST /api/feed/events ──▶ base_feed.events ──▶ mar
   unseen count and 14-day open share plus each tag's live unseen count and 21-day open share in
   that source, and `pdw feed push` prints a `stock:` line flagging (`!`) any section or tag with
   5+ unseen and under 5% opened. All are computed in Go from existing relations, so no view change
-  is needed.
+  is needed. Since 2026-12-05 the push also reads each created card's article, or a changed url's
+  (`pushread.go`), unless it is an X post or a video, by the phone's own rule: of the 40 cards cached for
+  offline reading, one answered 422 "the page answered HTTP 403" and nothing had said so.
+  It goes through the shared `ArticleReader` (so its 6-hour cache is warm for the phone), 4 at a
+  time, and the push waits at most the reader's 12 s: the card's result carries `reader`, `ok
+  (<words> words)`, the reader's error, or `timeout`, and `pdw feed push` prints a `reader:` line
+  beside `stock:`. It never fails the push.
 - **Review-to-Feed door** (added 2026-11-26): when the phone's Review tab (`mobile/src/app/(tabs)/mutations.tsx`)
   has no pending requests ("All caught up. Nothing is waiting on you."), `ReviewToFeedDoor`
   (`mobile/src/features/feed/review-door-card.tsx`, logic in `review-door.ts`) asynchronously reads

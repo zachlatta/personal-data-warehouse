@@ -593,6 +593,9 @@ func printFeedText(w io.Writer, sub string, raw json.RawMessage) {
 					fmt.Fprintf(w, "    stock: %s\n", line)
 				}
 			}
+			if reader := str(it, "reader"); reader != "" {
+				fmt.Fprintf(w, "    reader: %s\n", reader)
+			}
 		}
 	case "list":
 		items := asList(out["items"])

@@ -57,7 +57,10 @@ func Register(mux *http.ServeMux, opts Options) []tool.Tool {
 		return nil
 	}
 	store.ResolveX = ResolveXPost
-	(&handler{store: store, articles: NewArticleReader(), logger: logger}).register(mux, opts.Auth)
+	// One reader, so a push's article check fills the cache the phone reads.
+	articles := NewArticleReader()
+	store.ReadArticle = articles.Read
+	(&handler{store: store, articles: articles, logger: logger}).register(mux, opts.Auth)
 	logger.Info("feed module enabled", "api", APIPath)
 	return Tools(store)
 }

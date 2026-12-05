@@ -335,3 +335,24 @@ func TestGuideCoversScreenshotsThroughPDW(t *testing.T) {
 	}
 }
 
+// A push says whether each new card's article reads (an unreadable page was
+// found only when the phone tried it), so the feed topic teaches the reader
+// field under Pushing cards.
+func TestFeedGuideTeachesThePushReaderCheck(t *testing.T) {
+	for _, surface := range []Surface{SurfaceCLI, SurfaceMCP} {
+		feed := mustRender(t, surface, "feed")
+		start := strings.Index(feed, "## Pushing cards")
+		if start < 0 {
+			t.Fatalf("%s feed topic has no Pushing cards section", surface)
+		}
+		section := feed[start:]
+		if end := strings.Index(section[len("## Pushing cards"):], "\n## "); end >= 0 {
+			section = section[:len("## Pushing cards")+end]
+		}
+		for _, want := range []string{"`reader`", "ok (<words> words)", "timeout"} {
+			if !strings.Contains(section, want) {
+				t.Errorf("%s feed topic's Pushing cards omits %q", surface, want)
+			}
+		}
+	}
+}

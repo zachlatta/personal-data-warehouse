@@ -79,6 +79,12 @@ type PushResult struct {
 	ItemID string     `json:"item_id"`
 	Status string     `json:"status"` // created | updated | unchanged
 	Stock  *PushStock `json:"stock,omitempty"`
+	// Reader is a created card's (or a changed url's) article check:
+	// "ok (<words> words)", the reader's error, or "timeout" (pushread.go).
+	Reader string `json:"reader,omitempty"`
+	// readURL is the url to check: set for a created card or a changed url
+	// the phone would read as an article.
+	readURL string
 }
 
 // Push upserts cards by (source, key). Re-pushing a removed card restores
@@ -105,7 +111,7 @@ func (s *Store) Push(ctx context.Context, items []normalized, m Mutation) ([]Pus
 			       EXCLUDED.embed, EXCLUDED.author, EXCLUDED.site, EXCLUDED.tags, EXCLUDED.published_at, EXCLUDED.expires_at,
 			       EXCLUDED.metadata, 'epoch'::timestamptz)
 			   OR ($11::float8 IS NOT NULL AND $11::float8 IS DISTINCT FROM f.score)
-			RETURNING (xmax = 0)`)
+			RETURNING (xmax = 0), COALESCE(old.url, '')`)
 		now := s.now()
 		for _, item := range items {
 			metadata, err := json.Marshal(item.Metadata)
@@ -128,9 +134,10 @@ func (s *Store) Push(ctx context.Context, items []normalized, m Mutation) ([]Pus
 				return invalid("item %s: %s", item.ItemID, err.Error())
 			}
 			var inserted bool
+			var oldURL string
 			err = tx.QueryRowContext(ctx, statement, item.ItemID, item.Source, item.Key, item.Title, item.Body,
 				item.URL, item.ImageURL, item.Author, item.Site, tagsLiteral(item.Tags), item.Score,
-				orEpoch(item.PublishedAt), orEpoch(item.ExpiresAt), string(metadata), m.Actor, now, links, media, embed).Scan(&inserted)
+				orEpoch(item.PublishedAt), orEpoch(item.ExpiresAt), string(metadata), m.Actor, now, links, media, embed).Scan(&inserted, &oldURL)
 			status := "updated"
 			switch {
 			case errors.Is(err, sql.ErrNoRows):
@@ -140,7 +147,11 @@ func (s *Store) Push(ctx context.Context, items []normalized, m Mutation) ([]Pus
 			case inserted:
 				status = "created"
 			}
-			results = append(results, PushResult{ItemID: item.ItemID, Status: status})
+			result := PushResult{ItemID: item.ItemID, Status: status}
+			if (inserted || (status == "updated" && oldURL != item.URL)) && pushReadable(item) {
+				result.readURL = item.URL
+			}
+			results = append(results, result)
 		}
 		return nil
 	})
@@ -154,6 +165,13 @@ func (s *Store) Push(ctx context.Context, items []normalized, m Mutation) ([]Pus
 		for i := range results {
 			results[i].Stock = nil
 		}
+	}
+	urls := make([]string, len(results))
+	for i, r := range results {
+		urls[i] = r.readURL
+	}
+	for i, note := range checkPushedArticles(ctx, s.ReadArticle, urls, pushReadTimeout) {
+		results[i].Reader = note
 	}
 	return results, nil
 }

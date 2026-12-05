@@ -31,6 +31,9 @@ type Store struct {
 	// ResolveX reads an X post for a pushed x.com url (xpost.go); nil
 	// leaves X links as plain cards. Register sets ResolveXPost.
 	ResolveX XResolver
+	// ReadArticle checks a pushed card's article (pushread.go); nil checks
+	// nothing. Register sets the shared ArticleReader's Read.
+	ReadArticle ArticleCheck
 }
 
 func NewStore(databaseURL string, timeout time.Duration) (*Store, error) {
