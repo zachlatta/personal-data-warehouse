@@ -160,6 +160,7 @@ var ingestSourceEnvInfix = map[string]string{
 	"apple_notes":             "APPLE_NOTES",
 	"google_recorder":         "GOOGLE_RECORDER",
 	"android_call_recordings": "ANDROID_CALL_RECORDINGS",
+	"android_voicemails":      "ANDROID_VOICEMAILS",
 	"browser_history":         "BROWSER_HISTORY",
 	"x":                       "X",
 	"android_notifications":   "ANDROID_NOTIFICATIONS",

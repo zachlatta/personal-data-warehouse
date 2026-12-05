@@ -550,6 +550,7 @@ def provision_everything(warehouse) -> None:
     warehouse.ensure_alice_voice_recordings_tables()
     warehouse.ensure_google_recorder_tables()
     warehouse.ensure_android_call_recordings_tables()
+    warehouse.ensure_android_voicemails_tables()
     warehouse.ensure_whatsapp_tables()
     warehouse.ensure_whatsapp_client_session_table()
     warehouse.ensure_photos_tables()

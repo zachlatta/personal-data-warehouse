@@ -57,6 +57,7 @@ from personal_data_warehouse.schema import (
     ALICE_VOICE_RECORDING_COLUMNS,
     GOOGLE_RECORDER_RECORDING_COLUMNS,
     ANDROID_CALL_RECORDINGS_RECORDING_COLUMNS,
+    ANDROID_VOICEMAILS_COLUMNS,
     AGENT_RUN_COLUMNS,
     AGENT_RUN_EVENT_COLUMNS,
     AGENT_RUN_TOOL_CALL_COLUMNS,
@@ -668,6 +669,9 @@ SEARCH_SOURCE_ALIASES: dict[str, str] = {
     "gdrive": "google_drive",
     "google_recorder": "transcript",
     "android_call_recordings": "transcript",
+    "android_voicemails": "transcript",
+    "voicemail": "transcript",
+    "voicemails": "transcript",
     "imessages": "imessage",
     "mutation_requests": "mutation_request",
     "mutations": "mutation",
@@ -1260,6 +1264,10 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
     ),
     "android_call_recordings_recordings": TableSpec(
         ANDROID_CALL_RECORDINGS_RECORDING_COLUMNS,
+        ("account", "recording_id"),
+    ),
+    "android_voicemails_voicemails": TableSpec(
+        ANDROID_VOICEMAILS_COLUMNS,
         ("account", "recording_id"),
     ),
     "apple_notes": TableSpec(APPLE_NOTE_COLUMNS, ("account", "note_id")),
@@ -2012,6 +2020,11 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "android_call_recordings_recordings_recorded_idx",
         "android_call_recordings_recordings",
         "CREATE INDEX IF NOT EXISTS android_call_recordings_recordings_recorded_idx ON @android_call_recordings_recordings (recorded_at DESC)",
+    ),
+    IndexSpec(
+        "android_voicemails_voicemails_recorded_idx",
+        "android_voicemails_voicemails",
+        "CREATE INDEX IF NOT EXISTS android_voicemails_voicemails_recorded_idx ON @android_voicemails_voicemails (recorded_at DESC)",
     ),
     IndexSpec(
         "alice_voice_recording_artifacts_recording_idx",
@@ -3250,6 +3263,11 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "CREATE INDEX IF NOT EXISTS android_call_recordings_recordings_ingested_at_idx ON @android_call_recordings_recordings (ingested_at)",
     ),
     IndexSpec(
+        "android_voicemails_voicemails_ingested_at_idx",
+        "android_voicemails_voicemails",
+        "CREATE INDEX IF NOT EXISTS android_voicemails_voicemails_ingested_at_idx ON @android_voicemails_voicemails (ingested_at)",
+    ),
+    IndexSpec(
         "whatsapp_messages_ingested_at_idx",
         "whatsapp_messages",
         "CREATE INDEX IF NOT EXISTS whatsapp_messages_ingested_at_idx ON @whatsapp_messages (ingested_at)",
@@ -3749,6 +3767,7 @@ JSONB_COLUMNS_BY_TABLE = {
     "alice_voice_recording_artifacts": {"raw_metadata_json"},
     "google_recorder_recordings": {"raw_metadata_json"},
     "android_call_recordings_recordings": {"raw_metadata_json"},
+    "android_voicemails_voicemails": {"raw_metadata_json"},
 }
 
 JSONB_ARRAY_COLUMNS_BY_TABLE = {
@@ -3802,6 +3821,7 @@ NUMERIC_COLUMNS_BY_TABLE = {
     # which would round a 4.35 s memo to 4.
     "google_recorder_recordings": {"duration_seconds"},
     "android_call_recordings_recordings": {"duration_seconds"},
+    "android_voicemails_voicemails": {"duration_seconds"},
     "finance_transactions": {"amount"},
     # Share counts and prices are exact NUMERIC for the same reason money is:
     # a fractional-share position accumulated over hundreds of buys must not
@@ -3885,6 +3905,8 @@ BYTEA_COLUMNS_BY_TABLE = {
 INTEGER_COLUMNS_BY_TABLE = {
     # finance_observations.value is text.
     "openwhoop_strap_events": {"value"},
+    # The call log provider's integers; generic names, so typed per table.
+    "android_voicemails_voicemails": {"call_log_id", "presentation", "is_new", "transcription_state"},
 }
 
 #: The only TableSpec columns that are NULL rather than the 0/epoch sentinel
@@ -6587,6 +6609,13 @@ class PostgresWarehouse:
         self._ensure_voice_memos_mart_views()
         self._ensure_search_views_if_possible()
 
+    def ensure_android_voicemails_tables(self) -> None:
+        # The table is also in the voice mart's own group, so any voice
+        # source's ensure path provisions it; this is the reader's entry point.
+        self._ensure_table_group(["android_voicemails_voicemails"])
+        self._ensure_voice_memos_mart_views()
+        self._ensure_search_views_if_possible()
+
     def ensure_voice_memos_tables(self) -> None:
         self.ensure_apple_voice_memos_tables()
 
@@ -7734,6 +7763,27 @@ class PostgresWarehouse:
                 WHERE r.device = h.device AND r.is_deleted = 0 AND r.storage_key <> ''
             ) b ON true
             WHERE h.pipeline = 'android_call_recordings'
+        """)
+        # The same comparison for the dialer's voicemails (C11): the phone's
+        # newest downloaded voicemail, as the uploader last saw it, against the
+        # newest one landed. A voicemail ends its duration after it was left.
+        self._ensure_table_group(["android_voicemails_voicemails"])
+        self._ensure_view("marts_ops_android_voicemails_health", """
+            CREATE OR REPLACE VIEW @marts_ops_android_voicemails_health AS
+            SELECT h.device, NULLIF(h.newest_finished_at, TIMESTAMPTZ '1970-01-01') AS newest_finished_at,
+                   b.newest_landed_at,
+                   CASE WHEN h.newest_finished_at = TIMESTAMPTZ '1970-01-01 00:00:00+00' THEN 'ok'
+                        WHEN h.ran_at < now() - interval '30 minutes' THEN 'failing'
+                        WHEN h.newest_finished_at > COALESCE(b.newest_landed_at, TIMESTAMPTZ '1970-01-01')
+                         AND h.newest_finished_at < now() - interval '5 minutes' THEN 'failing'
+                        ELSE 'ok' END AS status
+            FROM @uploader_heartbeats h
+            LEFT JOIN LATERAL (
+                SELECT max(COALESCE(NULLIF(r.raw_metadata_json::text, '')::jsonb -> 'recording' ->> 'ended_at', (r.recorded_at + make_interval(secs => r.duration_seconds::float8))::text)::timestamptz) AS newest_landed_at
+                FROM @android_voicemails_voicemails r
+                WHERE r.device = h.device AND r.is_deleted = 0 AND r.storage_key <> ''
+            ) b ON true
+            WHERE h.pipeline = 'android_voicemails'
         """)
         self.ensure_source_upstream_health_view_if_possible()
 
@@ -16093,6 +16143,9 @@ class PostgresWarehouse:
     def insert_android_call_recordings_recordings(self, rows: list[dict[str, Any]]) -> None:
         self._insert_rows("android_call_recordings_recordings", rows, ANDROID_CALL_RECORDINGS_RECORDING_COLUMNS)
 
+    def insert_android_voicemails_voicemails(self, rows: list[dict[str, Any]]) -> None:
+        self._insert_rows("android_voicemails_voicemails", rows, ANDROID_VOICEMAILS_COLUMNS)
+
     def insert_alice_voice_recording_artifacts(self, rows: list[dict[str, Any]]) -> None:
         self._insert_rows(
             "alice_voice_recording_artifacts",
@@ -22471,6 +22524,7 @@ class PostgresWarehouse:
                 "alice_voice_recordings",
                 "google_recorder_recordings",
                 "android_call_recordings_recordings",
+                "android_voicemails_voicemails",
                 "apple_note_attachments",
                 "apple_note_revisions",
             ]
@@ -22585,6 +22639,30 @@ class PostgresWarehouse:
                     g.is_deleted,
                     NULLIF(g.ingested_at, TIMESTAMPTZ '1970-01-01 00:00:00+00') AS ingested_at, COALESCE((NULLIF(g.raw_metadata_json::text, '')::jsonb -> 'recording')::text, '{}') AS call_metadata_json
                 FROM @android_call_recordings_recordings g
+                UNION ALL
+                -- Visual voicemails the phone's dialer downloaded. A
+                -- voicemail is a caller reaching Zach, so its call metadata
+                -- (kind 'voicemail', direction 'in', the caller's number and
+                -- cached contact name) is served the way a call's is.
+                SELECT
+                    'android_voicemails'::text AS source,
+                    g.account,
+                    g.recording_id,
+                    NULLIF(g.recorded_at, TIMESTAMPTZ '1970-01-01 00:00:00+00') AS recorded_at,
+                    NULLIF(g.duration_seconds, 0) AS duration_seconds,
+                    g.title,
+                    g.filename,
+                    g.content_type,
+                    g.size_bytes,
+                    g.content_sha256,
+                    g.storage_backend,
+                    g.storage_key,
+                    g.storage_file_id,
+                    g.storage_url,
+                    NULL::text AS recording_url,
+                    g.is_deleted,
+                    NULLIF(g.ingested_at, TIMESTAMPTZ '1970-01-01 00:00:00+00') AS ingested_at, COALESCE((NULLIF(g.raw_metadata_json::text, '')::jsonb -> 'recording')::text, '{}') AS call_metadata_json
+                FROM @android_voicemails_voicemails g
                 UNION ALL
                 SELECT * FROM (
                 -- Audio recorded or saved inside Apple Notes (call recordings,

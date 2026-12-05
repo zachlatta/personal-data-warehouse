@@ -773,3 +773,10 @@ func (c *Client) UploadAndroidCallRecordingsMetadata(payload map[string]any, rec
 		"metadata_dedup_sha256": metadataDedupSHA256,
 	})
 }
+
+func (c *Client) UploadAndroidVoicemailsMetadata(payload map[string]any, recordedAt, audioContentSHA256, metadataDedupSHA256 string) (StoredObject, error) {
+	return c.postJSON("/ingest/android-voicemails/metadata", payload, map[string]string{
+		"recorded_at": recordedAt, "audio_content_sha256": audioContentSHA256,
+		"metadata_dedup_sha256": metadataDedupSHA256,
+	})
+}

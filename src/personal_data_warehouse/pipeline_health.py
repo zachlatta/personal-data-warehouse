@@ -974,6 +974,30 @@ PIPELINES: tuple[Pipeline, ...] = (
         detector="marts_ops_android_call_recordings_health",
     ),
     _source(
+        "android_voicemails",
+        "Android voicemails (Pixel)",
+        cadence="uploader on every voicemail download, every 5 min as the floor",
+        transport=(
+            "pichu Magisk service → pdw ingest android-voicemails (a copy of calllog.db)"
+            " → /ingest/android-voicemails/* → Drive inbox → Dagster"
+        ),
+        data=14 * DAY,
+        basis=(
+            "voicemails arrive only when someone leaves one, irregularly and with gaps"
+            " of days. So silence is"
+            " not an outage; the run heartbeat detects uploader failure and"
+            " marts_ops.android_voicemails_health compares the phone's newest downloaded"
+            " voicemail with the newest landed one"
+        ),
+        note="run heartbeat posted by bin/voicemails-upload-android on the phone",
+        run=UPLOADER_RUN_INTERVAL,
+        state=_uploader_heartbeat("android_voicemails"),
+        # Callers decide when voicemails arrive: a quiet week is not late.
+        freshness_escalates=False,
+        # The phone's own call log inventory against landed voicemails (C11).
+        detector="marts_ops_android_voicemails_health",
+    ),
+    _source(
         "android_photos",
         "Pixel photos",
         cadence="uploader on every camera or screenshot write, every 5 min as the floor; Wi-Fi only",
@@ -2198,6 +2222,7 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
     "alice_voice_recordings": _data("alice_voice_recordings", "ingested_at", "recorded_at"),
     "google_recorder_recordings": _data("google_recorder", "ingested_at", "recorded_at"),
     "android_call_recordings_recordings": _data("android_call_recordings", "ingested_at", "recorded_at"),
+    "android_voicemails_voicemails": _data("android_voicemails", "ingested_at", "recorded_at"),
     # Android notifications
     "android_notification_events": _data("android_notifications", "synced_at", "event_at"),
     # Android messages

@@ -322,3 +322,9 @@ func (c *Client) UploadAndroidCallRecordingsAudio(path, recordedAt, extension, c
 }
 
 const androidCallRecordingsResumableEndpoint = "/ingest/android-call-recordings/audio/resumable"
+
+func (c *Client) UploadAndroidVoicemailsAudio(path, recordedAt, extension, contentType, contentSHA256 string) (StoredObject, error) {
+	return c.uploadResumableFile(androidVoicemailsResumableEndpoint, "Android voicemail", "recorded_at", recordedAt, path, extension, contentType, contentSHA256)
+}
+
+const androidVoicemailsResumableEndpoint = "/ingest/android-voicemails/audio/resumable"

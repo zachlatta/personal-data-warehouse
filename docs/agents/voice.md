@@ -5,9 +5,10 @@ contracts and the rules every change needs. Start at [AGENTS.md](../../AGENTS.md
 
 ## Voice recordings (a multi-source domain, one pipeline)
 
-Voice has **five** sources — `base_apple_voice_memos.files` (the Mac uploader),
+Voice has **six** sources — `base_apple_voice_memos.files` (the Mac uploader),
 `base_google_recorder.recordings` (Google Recorder on the Pixel, from 2026-10-23),
 `base_android_call_recordings.recordings` (BCR phone calls),
+`base_android_voicemails.voicemails` (the Pixel dialer's visual voicemails),
 `base_alice_voice_recordings.recordings`, and the audio rows of
 `base_apple_notes.attachments` (call recordings, voicemails and the Notes app's own
 recorder; collapsed to one recording per attachment on its newest revision) — and exactly
@@ -613,6 +614,80 @@ ledger and logs stay in root-only `/data/misc_ce/0/pdw-call-recordings`.
 when installed. Only that reaper deletes local files after querying stored hash and size.
 Neither uploader nor promotion tombstones missing files: `is_deleted` remains bigint 0
 and the stored object remains available after phone cleanup.
+
+## Android voicemails
+
+Zach asked for the phone's voicemails on 2026-12-04. Android keeps them in the call log
+provider, not in a folder: each visual voicemail is a row of
+`/data/data/com.android.providers.contacts/databases/calllog.db` `calls` with `type = 4`
+(`CallLog.Calls.VOICEMAIL_TYPE`), and its audio is the file the row's `_data` names in the
+provider's `app_voicemail-data/`. On the Pixel the dialer is Google's Phone app
+(`com.google.android.dialer`) over OMTP visual voicemail: AMR-NB (`audio/amr`) files, a
+row reads `has_content = 1` once its audio is downloaded, and the dialer's own
+transcription column is usually empty, so AssemblyAI transcribes them like every other
+voice source.
+
+`pdw ingest android-voicemails` runs as root on the phone, from the `pdw-voicemails` Magisk
+module (`ops/android/pdw-voicemails/service.sh`, wrapper `bin/voicemails-upload-android`,
+state and token in root-only `/data/misc_ce/0/pdw-voicemails`). It never opens the live
+database: it copies `calllog.db` to its scratch directory, refuses a copy taken while the
+provider's journal is non-empty, runs `quick_check` on the copy and reads that, three
+attempts a run. Each voicemail whose audio the dialer has downloaded and that has not
+changed for ten seconds goes through the shared paired-audio ledger and queue
+(`recordingupload`): the AMR file unchanged plus a sidecar with the parsed fields and the
+provider's row verbatim (`calllog_raw_json`, BLOB columns dropped). `recording_id` is
+`<date ms>-<call log _id>`. A voicemail marked read, or transcribed later by the dialer,
+sends a new sidecar only. A voicemail deleted on the phone is skipped and never
+tombstoned. `inotifyd` on `app_voicemail-data` marks a run due (60 s wakelock) and the
+loop runs every five minutes as the floor; read-state changes land on the floor run.
+
+The app files both objects under `android-voicemails/inbox/`
+(`/ingest/android-voicemails/audio/resumable`, `/ingest/android-voicemails/metadata`,
+which NOTIFYs the voice landing worker), and `android_voicemails_drive_inbox_sensor` /
+the worker promote them into `base_android_voicemails.voicemails`. From there they enter
+`marts_voice_memos.recordings` as `android_voicemails`, with `call_metadata_json` carrying
+`kind = 'voicemail'`, `direction = 'in'` and the caller's number and cached contact name,
+and every shared pass applies: content-addressed transcription, enrichment (prompt v13
+tells the agent a voicemail is the caller alone and to title it Voicemail from the
+caller), continuity, the external voice feed. The one voice timeline adapter emits a
+voicemail as priority `direct` with the caller as `actor` (contact name, else number,
+else `unknown caller`); every other voice recording stays `self`. Changing those two
+expressions re-walks the voice adapter's rows once (a small source).
+A re-downloaded voicemail (new call log id, same bytes) is the same recording in the mart.
+
+Voicemails are not in `marts_ops.voice_memo_landing_health`'s 30 s target: when a message
+reaches the phone is the carrier's leg. `marts_ops.android_voicemails_health` is the C11
+detector: the uploader's newest settled voicemail per device (`newest_finished_at` on its
+heartbeat, the message's time plus its length) against the newest one landed. A device
+whose last heartbeat reported no voicemail reads `ok`. Once it has reported one, the row
+reads `failing` when that heartbeat is more than 30 minutes old (whether or not anything
+is pending), or when the reported voicemail is more than five minutes old and newer than
+anything landed. In
+`marts_ops.pipeline_health` the source is usage-driven (`freshness_escalates=False`,
+14-day interval): voicemails arrive irregularly, with gaps of days, so a quiet stretch
+reads `quiet` and the heartbeat colours the row.
+
+On the phone (`ssh pichu`): logs and heartbeat in `/data/misc_ce/0/pdw-voicemails/logs/`,
+`touch /data/misc_ce/0/pdw-voicemails/paused` to stop uploads, and a manual run is
+`sh /data/adb/modules/pdw-voicemails/bin/voicemails-upload-android`.
+
+Deploying the module touches four files in a private repo (the phone's host-ops
+repository, where the other Pixel module installers live), all of which must change
+together:
+
+- `scripts/install-pixel-voicemails-upload`, the installer (modelled on
+  `install-pixel-call-recordings-upload`, without the reaper): it assembles the module
+  from this repository's `ops/android/pdw-voicemails/` and `bin/` files plus the release
+  linux/arm64 `pdw`, and writes the root-only state directory with the pdw config and
+  `.env`. The release must include `pdw ingest android-voicemails`, so deploy the app and
+  publish the release first.
+- `scripts/pichu-pdw-flows`: `pdw-voicemails` in `KNOWN_MODULES`, or the flow audit
+  reports it as an unknown module.
+- `pichu/security-baseline/magisk-modules.txt`: the module's entry with the first 16 hex
+  of `sha256sum ops/android/pdw-voicemails/service.sh`, or the weekly security audit
+  reports it as new. A change to `service.sh` changes that hash.
+- `scripts/pixel-baseline`: a voicemails section (supervisor running, `paused`, last
+  run's exit code).
 
 ## External voice-memo feed
 

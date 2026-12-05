@@ -1,0 +1,41 @@
+{
+  "account": "owner@example.com",
+  "calllog_raw_json": "{\"_data\":\"/data/user/0/com.android.providers.contacts/app_voicemail-data/voicemail1000000000000000001\",\"_id\":900,\"countryiso\":\"US\",\"date\":1704164645000,\"deleted\":0,\"duration\":40,\"geocoded_location\":\"Example City, ST\",\"has_content\":1,\"is_omtp_voicemail\":1,\"is_read\":1,\"last_modified\":0,\"mime_type\":\"audio/amr\",\"name\":\"Example Caller\",\"new\":0,\"number\":\"+15550100100\",\"numbertype\":null,\"presentation\":1,\"source_data\":\"321\",\"source_package\":\"com.google.android.dialer\",\"subscription_component_name\":null,\"subscription_id\":\"2\",\"transcription\":\"Hi it is Example Caller about the invoice\",\"transcription_state\":0,\"type\":4,\"voicemail_uri\":null}",
+  "device": "example-phone",
+  "recording": {
+    "call_log_id": 900,
+    "caller_names": [],
+    "contact_names": [
+      "Example Caller"
+    ],
+    "content_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "content_type": "audio/amr",
+    "country_iso": "US",
+    "direction": "in",
+    "duration_ms": 40000,
+    "duration_seconds": 40,
+    "ended_at": "2024-01-02T03:04:45Z",
+    "extension": ".amr",
+    "file_modified_at": "2024-01-02T03:05:35+00:00",
+    "filename": "1704164645000-900.amr",
+    "geocoded_location": "Example City, ST",
+    "is_new": false,
+    "is_read": true,
+    "kind": "voicemail",
+    "phone_account_id": "2",
+    "phone_numbers": [
+      "+15550100100"
+    ],
+    "presentation": 1,
+    "provider_transcription": "Hi it is Example Caller about the invoice",
+    "recorded_at": "2024-01-02T03:04:05+00:00",
+    "recording_id": "1704164645000-900",
+    "size_bytes": 13,
+    "source_package": "com.google.android.dialer",
+    "title": "Voicemail from Example Caller",
+    "transcription_state": 0
+  },
+  "schema_version": 1,
+  "source": "android_voicemails",
+  "uploaded_at": "2024-01-02T03:06:05+00:00"
+}

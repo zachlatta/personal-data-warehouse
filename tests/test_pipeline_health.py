@@ -3013,6 +3013,9 @@ USAGE_DRIVEN_PIPELINES = {
     # Judgments exist only when Zach records two memos back to back; the run
     # heartbeat (failed judgments, stuck backlog) is the detector.
     "voice_memo_continuity",
+    # Voicemails arrive when someone leaves one; the run heartbeat and the
+    # phone inventory detector judge the uploader.
+    "android_voicemails",
 }
 
 

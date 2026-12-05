@@ -9,10 +9,19 @@ import pytest
 BIN = Path(__file__).resolve().parents[1] / "bin"
 
 
+# Both inventory-reporting phone uploaders: BCR calls and the dialer's voicemails.
+WRAPPERS = {
+    "call-recordings-upload-android": ("PDW_ANDROID_CALL_RECORDINGS_STATE_DIR", "android_call_recordings"),
+    "voicemails-upload-android": ("PDW_ANDROID_VOICEMAILS_STATE_DIR", "android_voicemails"),
+}
+
+
+@pytest.mark.parametrize("wrapper", sorted(WRAPPERS))
 @pytest.mark.parametrize("inventory", ["2026-11-16T12:00:00Z", ""])
 @pytest.mark.parametrize("exit_code", [0, 1])
-def test_wrapper_posts_one_current_heartbeat_with_resolved_device_and_inventory(tmp_path, inventory, exit_code):
-    for name in ("call-recordings-upload-android", "_pdw-upload-lib.sh"):
+def test_wrapper_posts_one_current_heartbeat_with_resolved_device_and_inventory(tmp_path, wrapper, inventory, exit_code):
+    state_env, pipeline = WRAPPERS[wrapper]
+    for name in (wrapper, "_pdw-upload-lib.sh"):
         shutil.copyfile(BIN / name, tmp_path / name)
     fake = tmp_path / "pdw"
     fake.write_text('''#!/bin/sh
@@ -30,16 +39,17 @@ esac
 ''')
     fake.chmod(0o755)
     calls = tmp_path / "calls"
-    env = {**os.environ, "PDW_ANDROID_CALL_RECORDINGS_STATE_DIR": str(tmp_path / "state"),
+    env = {**os.environ, state_env: str(tmp_path / "state"),
            "PDW_BIN": str(fake), "TEST_CALLS": str(calls), "TEST_INVENTORY": inventory,
            "TEST_EXIT_CODE": str(exit_code)}
     for current_inventory in (inventory, ""):
         env["TEST_INVENTORY"] = current_inventory
-        result = subprocess.run(["/bin/sh", str(tmp_path / "call-recordings-upload-android")],
+        result = subprocess.run(["/bin/sh", str(tmp_path / wrapper)],
                                 env=env, capture_output=True, text=True)
         assert result.returncode == exit_code, result.stderr
     args = calls.read_text().splitlines()
     assert args.count("heartbeat") == 2, "each run, including empty runs, must post exactly once"
+    assert args.count(pipeline) == 2
     assert args.count("example-phone") == 2
     assert "pichu" not in args
     assert args.count("--newest-finished-at") == 2

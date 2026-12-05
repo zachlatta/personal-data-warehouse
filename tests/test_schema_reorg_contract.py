@@ -211,7 +211,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # Monitor series materialized from stress documents).
         # +2 base: base_openwhoop.raw_ble_frames/.strap_events, the strap's
         # undecoded frames and its wrist, battery and link events.
-        "base": 116,
+        # +1 base: base_android_voicemails.voicemails, the phone dialer's
+        # visual voicemails.
+        "base": 117,
         # +1 derived / +1 marts: derived_slack.file_fingerprints and its
         # marts_slack.image_fingerprints read view (Slack image identification).
         # +5 derived: derived_search.chunk_vectors and its four adapter
@@ -280,6 +282,8 @@ def test_catalog_object_counts_match_the_target_map() -> None:
             # +1 marts: marts_ops.timeline_priority_correctness, the C2 verdict.
             # +1 marts: marts_ops.android_call_recordings_health, BCR upload
             # inventory against landed calls.
+            # +1 marts: marts_ops.android_voicemails_health, the phone's
+            # voicemail inventory against landed voicemails.
             # +1 marts: marts_voice_memos.start_screenshots, the phone screen
             # as a Pixel memo started.
             # +1 marts: marts_ops.mcp_connection_health, one row per proxied MCP
@@ -293,7 +297,7 @@ def test_catalog_object_counts_match_the_target_map() -> None:
             # +1 marts: marts_health.stress_samples (per-minute WHOOP Stress Monitor).
             # +2 marts: marts_health.weekly_plan/.weekly_plan_results, the WHOOP
             # Weekly Plan's daily progress and WHOOP's end-of-week verdict.
-            "marts": 87,  # daily script pilot usage
+            "marts": 88,  # daily script pilot usage
         # +1 timeline: timeline.context(ref, before, after), the search-hit
         # neighborhood reader. +3 timeline: the semantic, literal, and fusion
         # helpers that let the app execute hybrid retrieval legs concurrently.

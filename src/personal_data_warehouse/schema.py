@@ -4560,3 +4560,44 @@ ANDROID_CALL_RECORDINGS_RECORDING_COLUMNS = (
     "ingested_at",
     "sync_version",
 )
+
+# One row per visual voicemail the phone's dialer downloaded: the call log
+# provider's voicemail row (calllog.db `calls`, type 4) plus the stored audio.
+# The parsed caller columns are copies; raw_metadata_json keeps the provider's
+# row verbatim under calllog_raw_json.
+ANDROID_VOICEMAILS_COLUMNS = (
+    "account",
+    "recording_id",
+    "device",
+    "call_log_id",
+    "phone_number",
+    "contact_name",
+    "presentation",
+    "geocoded_location",
+    "is_read",
+    "is_new",
+    "provider_transcription",
+    "transcription_state",
+    "source_package",
+    "title",
+    "recorded_at",
+    "duration_seconds",
+    "filename",
+    "extension",
+    "content_type",
+    "size_bytes",
+    "content_sha256",
+    "file_modified_at",
+    "storage_backend",
+    "storage_key",
+    "storage_file_id",
+    "storage_url",
+    "metadata_storage_key",
+    "metadata_storage_file_id",
+    "metadata_storage_url",
+    "metadata_content_sha256",
+    "is_deleted",
+    "raw_metadata_json",
+    "ingested_at",
+    "sync_version",
+)

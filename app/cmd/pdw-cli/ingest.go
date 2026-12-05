@@ -14,6 +14,7 @@ import (
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/androidnotifications"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/androidphotos"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/androidscreentime"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/androidvoicemails"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/applecontacts"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/applemessages"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/applenotes"
@@ -61,6 +62,7 @@ var ingestSources = map[string]localCommand{
 	"android-screen-time":     androidscreentime.Run,
 	"google-recorder":         googlerecorder.Run,
 	"android-call-recordings": androidcallrecordings.Run,
+	"android-voicemails":      androidvoicemails.Run,
 	"manual-finance":          manualfinance.Run,
 	"muse":                    muse.Run,
 	"openwhoop":               openwhoop.Run,
@@ -103,6 +105,7 @@ source's own flags.
 SOURCES
   voice-memos      Upload local macOS Voice Memos recordings
   android-call-recordings  Upload BCR call recordings (root on Android)
+  android-voicemails  Upload the phone's visual voicemails from the call log (root on Android)
   google-recorder  Upload Google Recorder's recordings (run as root on the Pixel)
   android-notifications  Upload the notifications the Pixel receives (run as root on it)
   android-messages Upload the texts (SMS, MMS, RCS) the Pixel sends and receives (run as root on it)

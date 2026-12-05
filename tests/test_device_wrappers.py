@@ -42,6 +42,7 @@ LIB = "_pdw-upload-lib.sh"
 # wrapper -> (the pdw invocation it must contain, heartbeat pipelines or None)
 WRAPPERS: dict[str, tuple[str, str | None]] = {
     "call-recordings-upload-android": ('"$PDW" ingest android-call-recordings', "android_call_recordings"),
+    "voicemails-upload-android": ('"$PDW" ingest android-voicemails', "android_voicemails"),
     "android-location-upload-android": ('"$PDW" ingest android-location', "android_location"),
     "agent-sessions-upload-launchd": ('"$PDW" ingest agent-sessions --mode incremental --watch', "claude_code,codex,pi,muse_code,argon"),
     "agent-sessions-upload-systemd": ('"$PDW" ingest agent-sessions --mode incremental --watch', "${AGENT_SESSIONS_HEARTBEAT_PIPELINES:-openclaw}"),
@@ -318,6 +319,7 @@ def test_the_screen_timelapse_android_service_runs_every_five_minutes_and_compre
 # module -> (wrapper, state-dir env var, timeout seconds)
 ANDROID_UPLOADERS: dict[str, tuple[str, str, int]] = {
     "pdw-call-recordings": ("call-recordings-upload-android", "PDW_ANDROID_CALL_RECORDINGS_STATE_DIR", 960),
+    "pdw-voicemails": ("voicemails-upload-android", "PDW_ANDROID_VOICEMAILS_STATE_DIR", 960),
     "pdw-android-location": ("android-location-upload-android", "PDW_ANDROID_LOCATION_STATE_DIR", 120),
     "pdw-google-recorder": ("google-recorder-upload-android", "PDW_GOOGLE_RECORDER_STATE_DIR", 960),
     "pdw-android-notifications": ("android-notifications-upload-android", "PDW_ANDROID_NOTIFICATIONS_STATE_DIR", 660),
@@ -370,6 +372,17 @@ def test_call_recordings_service_waits_for_credential_encrypted_storage() -> Non
     assert '[ "$(getprop sys.boot_completed)" = 1 ]' in wait.group(1)
     assert '[ "$(getprop sys.user.0.ce_available)" = true ]' in wait.group(1)
     assert '[ -d "$STATE" ]' in wait.group(1)
+
+
+def test_voicemails_service_waits_for_the_provider_and_never_creates_its_directory() -> None:
+    service = (REPO_ROOT / "ops" / "android" / "pdw-voicemails" / "service.sh").read_text()
+    wait = re.search(r"(?m)^until (.*); do$", service)
+    assert wait is not None
+    assert '[ "$(getprop sys.user.0.ce_available)" = true ]' in wait.group(1)
+    assert '[ -d "$VM" ]' in wait.group(1)
+    assert "/data/data/com.android.providers.contacts/app_voicemail-data" in service
+    assert 'mkdir -p "$VM"' not in service and "mkdir -p \"$STATE/logs\" \"$VM\"" not in service
+    assert 'inotifyd "$MODDIR/bin/voicemails-upload-wake" "$VM:wnyd"' in service
 
 
 def test_android_location_service_does_not_set_ineffective_throttle_allowlist() -> None:

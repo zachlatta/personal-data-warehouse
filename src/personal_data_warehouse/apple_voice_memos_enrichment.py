@@ -21,7 +21,7 @@ from personal_data_warehouse.apple_voice_memos_transcription import ASSEMBLYAI_K
 
 
 DEFAULT_AGENT_ENRICHMENT_PROVIDER = "agent_codex"
-AGENT_ENRICHMENT_PROMPT_VERSION = "apple-voice-memo-enrichment-agent-v12"
+AGENT_ENRICHMENT_PROMPT_VERSION = "apple-voice-memo-enrichment-agent-v13"
 DEFAULT_ENRICHMENT_MAX_ERROR_ATTEMPTS = 5
 LOCAL_TRANSCRIPT_ASSEMBLY_SENTINEL = "[LOCAL_TRANSCRIPT_ASSEMBLY]"
 LOCAL_TRANSCRIPT_ASSEMBLY_MIN_SOURCE_CHARS = 12_000
@@ -2553,6 +2553,7 @@ def enrichment_task_input(
 def enrichment_instructions() -> list[str]:
     return [
         "For phone calls, use call_metadata as identity evidence: contact names are strong hints, caller names weaker, numbers alone weak. Verify speakers against the transcript; never invent a surname. Identify Zach and the other party only when supported. Title calls Call with <contact or number>, with incoming/outgoing direction when known. Keep transcript corrections evidence-based.",
+        "A voicemail (call_metadata.kind is voicemail) is a message the caller left for Zach: Zach does not speak in it, the caller is its only participant unless the recording says otherwise, and the carrier's greeting or prompts are not a speaker. Identify the caller from what they say and the call metadata, title it Voicemail from <caller>, put what they ask of Zach in action_items, and select a calendar event only when the caller names one.",
         "Before final output, read input_data.path, then start with multiple focused `pdw search --priority self,direct,cc '<distinctive terms>'` calls across the timeline. Follow useful refs with timeline.context(ref, 5, 5); use `pdw schema`, `pdw columns`, and `pdw sql -q '<intent>' '<SQL>'` only for structured predicates, aggregates, or drill-down.",
         "Make separate warehouse checks for: the selected calendar event including attendee data, participant/person identity evidence, and suspicious domain terms or organizations that need spelling verification.",
         "Hard requirements: accurate date/time, accurate participant/name spellings, and accurate domain terms in transcript.",

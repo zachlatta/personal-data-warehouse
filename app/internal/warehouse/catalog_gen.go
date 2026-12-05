@@ -38,7 +38,7 @@ var TimelinePriorities = TimelinePriorityContract{
 	},
 	Tiers: []TimelinePriorityTier{
 		{Name: "self", Meaning: "Zach initiated it", TypicalRows: "his sent mail and messages, his notes, photos and voice memos, his agent sessions and the turns he typed into them, his own calendar events, his workouts, even WHOOP-detected ones, and his card purchases and payments"},
-		{Name: "direct", Meaning: "a real person reaching him directly", TypicalRows: "DMs, email addressed to him, small group threads, big group chats for the week he takes part in them, a real `<@id>` ping, and replies in a thread of his that are conversation rather than announcements"},
+		{Name: "direct", Meaning: "a real person reaching him directly", TypicalRows: "DMs, email addressed to him, voicemails left for him, small group threads, big group chats for the week he takes part in them, a real `<@id>` ping, and replies in a thread of his that are conversation rather than announcements"},
 		{Name: "cc", Meaning: "real-people activity he is peripheral to", TypicalRows: "cc'd mail, private team channels he sits in, big group chats he is not taking part in that week, replies under his channel-wide broadcasts, people talking about him in public, and others editing a file he owns"},
 		{Name: "noise", Meaning: "bulk or automated traffic, including the untargeted public community firehose", TypicalRows: "newsletters, bots, CI/system notices, auto-created/deleted/declined calendar events, health telemetry, and public community chatter not aimed at him, member or not"},
 		{Name: "background", Meaning: "the warehouse's own machinery and other people's background work", TypicalRows: "enrichment runs, mutation workers, contact-card churn, model answers and tool output in agent sessions, orchestrated (orchestrator-spawned) agent sessions, and Drive files other people change"},
@@ -128,6 +128,7 @@ var Schemas = []CatalogSchema{
 	{Name: "marts_android_screen_time", Layer: "marts", Domain: "android_screen_time", Discoverable: true, Comment: "Phone minutes; start with marts_android_screen_time.daily_usage."},
 	{Name: "base_android_location", Layer: "base", Domain: "android_location", Discoverable: true, Comment: "Approximate Android location."},
 	{Name: "base_android_call_recordings", Layer: "base", Domain: "android_call_recordings", Discoverable: true, Comment: "BCR phone calls."},
+	{Name: "base_android_voicemails", Layer: "base", Domain: "android_voicemails", Discoverable: true, Comment: "Phone voicemails."},
 }
 
 // Objects is every managed warehouse object keyed by its stable logical id.
@@ -461,6 +462,8 @@ var Objects = []CatalogObject{
 	{ID: "android_location_samples", Kind: "table", Layer: "base", Domain: "android_location", Schema: "base_android_location", Name: "samples", Discoverable: true, QueryAccess: "public", Secret: false, Comment: ""},
 	{ID: "android_call_recordings_recordings", Kind: "table", Layer: "base", Domain: "android_call_recordings", Schema: "base_android_call_recordings", Name: "recordings", Discoverable: true, QueryAccess: "public", Secret: false, Comment: "BCR calls; read marts_voice_memos.recordings."},
 	{ID: "marts_ops_android_call_recordings_health", Kind: "view", Layer: "marts", Domain: "ops", Schema: "marts_ops", Name: "android_call_recordings_health", Discoverable: true, QueryAccess: "public", Secret: false, Comment: "Call upload inventory compared with landed recordings."},
+	{ID: "android_voicemails_voicemails", Kind: "table", Layer: "base", Domain: "android_voicemails", Schema: "base_android_voicemails", Name: "voicemails", Discoverable: true, QueryAccess: "public", Secret: false, Comment: "Voicemails; read marts_voice_memos.recordings."},
+	{ID: "marts_ops_android_voicemails_health", Kind: "view", Layer: "marts", Domain: "ops", Schema: "marts_ops", Name: "android_voicemails_health", Discoverable: true, QueryAccess: "public", Secret: false, Comment: "Voicemail inventory vs landed."},
 	{ID: "marts_ops_x_post_engagement_coverage", Kind: "view", Layer: "marts", Domain: "ops", Schema: "marts_ops", Name: "x_post_engagement_coverage", Discoverable: true, QueryAccess: "public", Secret: false, Comment: "X repost coverage. Each own post's newest repost and quote counts against the reposters and quoters recorded in base_x.post_engagements."},
 	{ID: "script_runs", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "script_runs", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "marts_script_runs", Kind: "view", Layer: "marts", Domain: "ops", Schema: "marts_ops", Name: "script_runs", Discoverable: true, QueryAccess: "public", Secret: false, Comment: ""},

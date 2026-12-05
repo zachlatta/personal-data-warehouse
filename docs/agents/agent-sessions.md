@@ -699,6 +699,7 @@ running/stopped/default status, including ones already disabled. This covers:
 | `apple_voice_memos_enrichment_job` | `apple_voice_memos_enrichment_backlog_sensor` |
 | `google_recorder_drive_ingest_job` | `google_recorder_drive_inbox_sensor` |
 | `android_call_recordings_drive_ingest_job` | `android_call_recordings_drive_inbox_sensor` |
+| `android_voicemails_drive_ingest_job` | `android_voicemails_drive_inbox_sensor` |
 | `upstream_mutation_worker_job` (screen-capture deletion) | `upstream_mutation_sensor`, and the resident executor |
 | `upstream_mutation_observer_job` | `upstream_mutation_observation_sensor` |
 

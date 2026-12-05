@@ -21,7 +21,7 @@
       {
         "name": "direct",
         "meaning": "a real person reaching him directly",
-        "typical_rows": "DMs, email addressed to him, small group threads, big group chats for the week he takes part in them, a real `<@id>` ping, and replies in a thread of his that are conversation rather than announcements"
+        "typical_rows": "DMs, email addressed to him, voicemails left for him, small group threads, big group chats for the week he takes part in them, a real `<@id>` ping, and replies in a thread of his that are conversation rather than announcements"
       },
       {
         "name": "cc",
@@ -669,6 +669,14 @@
       "discoverable": true,
       "query_access": "public",
       "comment": "BCR phone calls."
+    },
+    {
+      "name": "base_android_voicemails",
+      "layer": "base",
+      "domain": "android_voicemails",
+      "discoverable": true,
+      "query_access": "public",
+      "comment": "Phone voicemails."
     }
   ],
   "objects": [
@@ -4903,6 +4911,30 @@
       "query_access": "public",
       "secret": false,
       "comment": "Call upload inventory compared with landed recordings."
+    },
+    {
+      "id": "android_voicemails_voicemails",
+      "kind": "table",
+      "layer": "base",
+      "domain": "android_voicemails",
+      "schema": "base_android_voicemails",
+      "name": "voicemails",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Voicemails; read marts_voice_memos.recordings."
+    },
+    {
+      "id": "marts_ops_android_voicemails_health",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "ops",
+      "schema": "marts_ops",
+      "name": "android_voicemails_health",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Voicemail inventory vs landed."
     },
     {
       "id": "marts_ops_x_post_engagement_coverage",

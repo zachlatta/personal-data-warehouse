@@ -9,10 +9,11 @@ from dagster import DagsterInstance, RunRequest, SkipReason, build_asset_context
 from personal_data_warehouse import paired_audio_defs as shared
 from personal_data_warehouse.definitions import defs
 from personal_data_warehouse.defs import android_call_recordings_drive_ingest as calls
+from personal_data_warehouse.defs import android_voicemails_drive_ingest as voicemails
 from personal_data_warehouse.defs import google_recorder_drive_ingest as recorder
 
 
-@pytest.fixture(params=[recorder, calls], ids=["google_recorder", "android_call_recordings"])
+@pytest.fixture(params=[recorder, calls, voicemails], ids=["google_recorder", "android_call_recordings", "android_voicemails"])
 def source(request):
     return request.param
 

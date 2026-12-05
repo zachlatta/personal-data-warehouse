@@ -69,3 +69,5 @@ one-shot grant), not a hung binary.
   `PDW_INGEST_TAILSCALE_HOST` names it, lifting the public edge's 100 MiB body cap.
 
 `pdw ingest android-call-recordings` uploads settled BCR audio/JSON pairs on Android.
+`pdw ingest android-voicemails` uploads the dialer's downloaded voicemails from a copy of the
+call log (root on Android).

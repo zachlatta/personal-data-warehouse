@@ -1690,7 +1690,14 @@ _VOICE_RECORDING = _simple_adapter(
         f"GREATEST(COALESCE(t.ingested_at, {_EPOCH}), "
         f"COALESCE(t.transcribed_at, {_EPOCH}), COALESCE(t.enriched_at, {_EPOCH}))"
     ),
-    actor="'me'",
+    # A voicemail is the caller speaking, not Zach: its actor is the caller's
+    # cached contact name, else the number the call log recorded.
+    actor=(
+        "CASE WHEN t.source = 'android_voicemails' THEN COALESCE("
+        "NULLIF(t.call_metadata_json::jsonb #>> '{contact_names,0}', ''), "
+        "NULLIF(t.call_metadata_json::jsonb #>> '{phone_numbers,0}', ''), "
+        "'unknown caller') ELSE 'me' END"
+    ),
     title="t.title",
     snippet=_snippet("COALESCE(t.summary, '')"),
     context="t.account",
@@ -1718,8 +1725,13 @@ _VOICE_RECORDING = _simple_adapter(
         "SELECT concat_ws('|', t.source, t.account, t.recording_id) "
         "FROM @marts_voice_memos_recordings t"
     ),
-    # He pressed record: a deliberate 'self', not an unexamined default.
-    priority=TIMELINE_PRIORITY_SELF,
+    # He pressed record (or BCR recorded his call): a deliberate 'self', not
+    # an unexamined default. A voicemail is someone else reaching him
+    # directly, so it is 'direct'.
+    priority=(
+        f"CASE WHEN t.source = 'android_voicemails' THEN {TIMELINE_PRIORITY_DIRECT} "
+        f"ELSE {TIMELINE_PRIORITY_SELF} END"
+    ),
 )
 
 _DATE_ONLY = r"'^\d{4}-\d{2}-\d{2}$'"
@@ -5123,6 +5135,8 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
     # Google Recorder on the Pixel: on the timeline through the voice adapter.
     "google_recorder_recordings": _events(),
     "android_call_recordings_recordings": _events(),
+    # The phone dialer's voicemails, on the timeline through the same adapter.
+    "android_voicemails_voicemails": _events(),
     # Apple Notes: every note has revision rows (the note row is the current
     # state; the revisions are the edit activity).
     "apple_notes": _entity("current note state; edits surface via apple_note_revisions"),

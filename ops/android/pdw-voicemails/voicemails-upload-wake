@@ -1,0 +1,8 @@
+#!/system/bin/sh
+# inotifyd handler for the pdw-voicemails service: the dialer wrote a
+# voicemail's audio ($1 event, $2 directory, $3 file).
+# Marks an upload run due and keeps the phone awake for a minute so the
+# service's loop gets to it before the phone suspends (see service.sh).
+: > /data/misc_ce/0/pdw-voicemails/due
+echo "pdw_android_voicemails_due 60000000000" > /sys/power/wake_lock 2>/dev/null
+exit 0

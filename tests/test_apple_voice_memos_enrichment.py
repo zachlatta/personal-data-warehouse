@@ -641,7 +641,14 @@ def test_enrichment_prompt_teaches_turn_level_speakers_from_the_agenda() -> None
     prompt = enrichment_user_prompt(input_file=AGENT_USER_PROMPT_INPUT_FILE)
     assert "speaker_turns" in prompt
     assert "agenda" in prompt
-    assert AGENT_ENRICHMENT_PROMPT_VERSION == "apple-voice-memo-enrichment-agent-v12"
+    assert AGENT_ENRICHMENT_PROMPT_VERSION == "apple-voice-memo-enrichment-agent-v13"
+
+
+def test_enrichment_prompt_teaches_that_a_voicemail_is_the_caller_alone() -> None:
+    prompt = enrichment_user_prompt(input_file=AGENT_USER_PROMPT_INPUT_FILE)
+    assert "call_metadata.kind is voicemail" in prompt
+    assert "Zach does not speak in it" in prompt
+    assert "Voicemail from <caller>" in prompt
 
 
 def test_segment_preserving_fallback_assembles_local_transcript_sentinel() -> None:
@@ -1760,7 +1767,7 @@ def test_enrichment_prompt_teaches_sessions_spans_and_sectioned_summaries() -> N
     assert "one speaker_turns entry per turn" in prompt
     assert "introduced by first name only" in prompt
     assert "recording owner" in prompt
-    assert AGENT_ENRICHMENT_PROMPT_VERSION == "apple-voice-memo-enrichment-agent-v12"
+    assert AGENT_ENRICHMENT_PROMPT_VERSION == "apple-voice-memo-enrichment-agent-v13"
 
 
 def test_an_unresolved_label_is_not_named_after_someone_its_evidence_merely_mentions() -> None:

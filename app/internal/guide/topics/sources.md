@@ -353,6 +353,12 @@ Android BCR calls: `base_android_call_recordings.recordings`; read enriched call
 evidence. Phone cleanup never deletes the warehouse copy. Check
 `marts_ops.android_call_recordings_health` for source inventory gaps.
 
+Android voicemails (the phone dialer's visual voicemail): `base_android_voicemails.voicemails`
+(caller number, cached contact name, read state); read transcripts and summaries in
+`marts_voice_memos.recordings` (`source = 'android_voicemails'`). Search with source
+`transcript`; a voicemail is priority `direct` and its actor is the caller.
+`marts_ops.android_voicemails_health` compares the phone's newest voicemail with PDW's.
+
 External consumers: the web app's `/external-feeds` page issues scoped voice-memo
 keys. `GET /api/external-feeds/voice-memos` exposes only the last 48 hours after
 transcription and current recording enrichment, including unmatched calendar outcomes.

@@ -56,6 +56,7 @@ func resumableFileArtifacts() []resumableFileArtifact {
 		{endpoint: "/ingest/voice-memos/audio/resumable", sourceSlug: "apple_voice_memos", kind: "voice_memo_audio", timeField: "recorded_at", keyPrefix: "apple-voice-memos/inbox"},
 		{endpoint: "/ingest/google-recorder/audio/resumable", sourceSlug: "google_recorder", kind: "google_recorder_audio", timeField: "recorded_at", keyPrefix: "google-recorder/inbox"},
 		{endpoint: "/ingest/android-call-recordings/audio/resumable", sourceSlug: "android_call_recordings", kind: "android_call_recordings_audio", timeField: "recorded_at", keyPrefix: "android-call-recordings/inbox"},
+		{endpoint: "/ingest/android-voicemails/audio/resumable", sourceSlug: "android_voicemails", kind: "android_voicemails_audio", timeField: "recorded_at", keyPrefix: "android-voicemails/inbox"},
 		// A text's files go straight to the library: the message batch that
 		// names them carries the pointer, so nothing promotes them.
 		{endpoint: "/ingest/android-messages/attachment/resumable", sourceSlug: "android_messages", kind: "android_message_attachment", timeField: "message_at", keyPrefix: "android-messages/library/attachments"},
@@ -101,6 +102,8 @@ var ingestSourceDefs = map[string]ingestSourceDef{
 	// Google Recorder on the Pixel, sent by the phone's own uploader.
 	"google_recorder":         {source: "google_recorder", blobKind: "google_recorder_audio", metadataKind: "google_recorder_metadata"},
 	"android_call_recordings": {source: "android_call_recordings", blobKind: "android_call_recordings_audio", metadataKind: "android_call_recordings_metadata"},
+	// The phone dialer's visual voicemails, from the phone's uploader.
+	"android_voicemails": {source: "android_voicemails", blobKind: "android_voicemails_audio", metadataKind: "android_voicemails_metadata"},
 	// Every notification the Pixel posts or removes, from the phone's uploader.
 	"android_notifications": {source: "android_notifications", blobKind: "android_notification_blob", metadataKind: "android_notification_export_batch"},
 	// Every SMS, MMS and RCS message on the Pixel since the switch, from the phone's uploader.
@@ -780,6 +783,36 @@ func ingestArtifacts() []ingestArtifact {
 					return ingestBuildResult{}, fmt.Errorf("invalid recorded_at: %w", err)
 				}
 				key := fmt.Sprintf("android-call-recordings/inbox/%04d/%02d/%s-%s.json",
+					recordedAt.Year(), int(recordedAt.Month()), recordedAt.Format("2006-01-02"), safeObjectKeyPart(audioSHA))
+				return ingestBuildResult{objectKey: key, sourceContentSHA: dedupSHA, appProperties: map[string]string{}}, nil
+			},
+		},
+		{
+			endpoint:   "/ingest/android-voicemails/metadata",
+			sourceSlug: "android_voicemails",
+			kind:       "android_voicemails_metadata",
+			isJSON:     true,
+			// Deduped by the client's sha over the sidecar without its upload
+			// time: a voicemail marked read or transcribed later lands a new
+			// sidecar, while an unchanged one deduplicates.
+			notifyChannel: voiceMemoLandingChannel,
+			build: func(q url.Values, sha string, now time.Time) (ingestBuildResult, error) {
+				audioSHA, err := required(q, "audio_content_sha256")
+				if err != nil {
+					return ingestBuildResult{}, err
+				}
+				dedupSHA, err := required(q, "metadata_dedup_sha256")
+				if err != nil {
+					return ingestBuildResult{}, err
+				}
+				if !sha256HexPattern.MatchString(dedupSHA) {
+					return ingestBuildResult{}, fmt.Errorf("metadata_dedup_sha256 must be a hex sha256")
+				}
+				recordedAt, err := parseTimestamp(q.Get("recorded_at"))
+				if err != nil {
+					return ingestBuildResult{}, fmt.Errorf("invalid recorded_at: %w", err)
+				}
+				key := fmt.Sprintf("android-voicemails/inbox/%04d/%02d/%s-%s.json",
 					recordedAt.Year(), int(recordedAt.Month()), recordedAt.Format("2006-01-02"), safeObjectKeyPart(audioSHA))
 				return ingestBuildResult{objectKey: key, sourceContentSHA: dedupSHA, appProperties: map[string]string{}}, nil
 			},
