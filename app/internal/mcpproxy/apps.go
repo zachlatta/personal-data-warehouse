@@ -104,13 +104,6 @@ func uiURIs(c *record) map[string]*mcp.Resource {
 	return out
 }
 
-// UIResources lists the upstream views the caller in ctx may read: only the
-// connections its client is allowed, exactly as Tools filters tools.
-func (s *Service) UIResources(ctx context.Context) ([]mcpapps.Resource, error) {
-	_, views, err := s.Snapshot(ctx)
-	return views, err
-}
-
 // uiResources is one connection's views as PDW lists them, each read back
 // through ReadUIResource (which checks access again for the reading caller).
 func (s *Service) uiResources(c *record) []mcpapps.Resource {

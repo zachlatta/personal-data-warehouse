@@ -10,7 +10,6 @@
 package mcpapps
 
 import (
-	"context"
 	"mime"
 	"slices"
 	"strings"
@@ -129,9 +128,6 @@ type Resource struct {
 	Resource *mcp.Resource
 	Read     mcp.ResourceHandler
 }
-
-// Lister lists the app views available to the caller in ctx.
-type Lister func(ctx context.Context) []Resource
 
 // Register adds resources to server. A server that registers any resource
 // advertises the resources capability, which is how a host learns it may

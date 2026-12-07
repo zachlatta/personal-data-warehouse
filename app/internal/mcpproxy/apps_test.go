@@ -166,7 +166,7 @@ func TestDiscoveryKeepsToolMetaAndNamespacesViews(t *testing.T) {
 		t.Fatal("the stored upstream definition was rewritten")
 	}
 
-	views, err := service.UIResources(context.Background())
+	views, err := uiViews(service, context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,13 +226,13 @@ func TestReadUIResourceProxiesTheViewAndKeepsItsMeta(t *testing.T) {
 func TestViewsFollowTheConnectionsClientAllowlist(t *testing.T) {
 	service, upstream := newBoardConnection(t, "t3code")
 	allowed, other := clientContext("t3code"), clientContext("someone-else")
-	if views, _ := service.UIResources(allowed); len(views) != 2 {
+	if views, _ := uiViews(service, allowed); len(views) != 2 {
 		t.Fatalf("allowed client sees %d views", len(views))
 	}
-	if views, _ := service.UIResources(other); len(views) != 0 {
+	if views, _ := uiViews(service, other); len(views) != 0 {
 		t.Fatalf("another client sees %d views", len(views))
 	}
-	if views, _ := service.UIResources(context.Background()); len(views) != 0 {
+	if views, _ := uiViews(service, context.Background()); len(views) != 0 {
 		t.Fatalf("an unnamed caller sees %d views", len(views))
 	}
 	if _, err := service.ReadUIResource(other, "ui://connections/air/board/view"); err == nil || !strings.Contains(err.Error(), "not found") {
@@ -247,7 +247,7 @@ func TestViewsFollowTheConnectionsClientAllowlist(t *testing.T) {
 
 	// Disabling the connection hides its views from everyone.
 	_ = service.store.Update(context.Background(), "air", func(c *record) error { c.Enabled = false; return nil })
-	if views, _ := service.UIResources(allowed); len(views) != 0 {
+	if views, _ := uiViews(service, allowed); len(views) != 0 {
 		t.Fatal("a disabled connection's views are listed")
 	}
 	if _, err := service.ReadUIResource(allowed, "ui://connections/air/board/view"); err == nil {
@@ -262,7 +262,7 @@ func TestViewsFollowTheConnectionsClientAllowlist(t *testing.T) {
 func TestMockHostRendersAProxiedViewAndItsAppOnlyCallReachesTheUpstream(t *testing.T) {
 	service, upstream := newBoardConnection(t)
 	tools, _ := service.Tools(context.Background())
-	views, _ := service.UIResources(context.Background())
+	views, _ := uiViews(service, context.Background())
 	server := mcp.NewServer(&mcp.Implementation{Name: "pdw", Version: "0"}, &mcp.ServerOptions{Capabilities: mcpapps.ServerCapabilities()})
 	for _, tl := range tools {
 		tl.RegisterMCP(server, tool.Hooks{})
@@ -346,4 +346,11 @@ func TestRewriteUIContentsHandlesMIMETypeSpellings(t *testing.T) {
 	if err != nil || strings.Contains(out.Contents[0].Text, "air__") {
 		t.Fatalf("a non-view was rewritten: %+v %v", out, err)
 	}
+}
+
+// uiViews is the views half of Snapshot: the upstream views the caller in
+// ctx may read.
+func uiViews(s *Service, ctx context.Context) ([]mcpapps.Resource, error) {
+	_, views, err := s.Snapshot(ctx)
+	return views, err
 }
