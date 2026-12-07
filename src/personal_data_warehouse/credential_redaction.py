@@ -25,6 +25,9 @@ _URL = re.compile(r'(?i)(?:postgres(?:ql)?|mysql|mariadb|rediss?|amqps?|mongodb(
 _PDW = re.compile(r'(pdw_[a-z0-9]{12,24}_)([A-Za-z0-9_-]{30,})')
 _SLACK = re.compile(r'xox[abcdepr](?:\.xox[a-z])?-[A-Za-z0-9%-]{10,}')
 _GITHUB = re.compile(r'gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}')
+# Hack Club CDN API keys: the prefix alone is distinctive, so no boundary check,
+# and 16 hex characters mask a copy cut short (a title or a log truncation).
+_CDN = re.compile(r'sk_cdn_[0-9a-f]{16,}')
 _SK = re.compile(r'sk-[A-Za-z0-9_-]{20,}')
 _AWS_ID = re.compile(r'(?:AKIA|ASIA)[A-Z0-9]{16}')
 _AWS_RUN = re.compile(r'[A-Za-z0-9/+=]+')
@@ -68,7 +71,7 @@ _MARKER_KIND = re.compile(r'\[REDACTED:([a-z_]+):[0-9a-f]{6}\]')
 # characters an anchor can contain are kept (tab and printable ASCII except
 # '&', '<', '>' and '?', which Go escapes routinely and no anchor uses). An sk-
 # key's left boundary may be an escape letter or unit. Python confirms each row.
-_PREFILTER_HEAD = (r"pdw_|u00(09|2[0-57-9a-f]|3[0-9abd]|[4-7][0-9a-f])|xox[abcdepr]|gh[pousr]_|github_pat_|"
+_PREFILTER_HEAD = (r"pdw_|u00(09|2[0-57-9a-f]|3[0-9abd]|[4-7][0-9a-f])|xox[abcdepr]|gh[pousr]_|github_pat_|sk_cdn_|"
                    r"(^|[^a-z0-9_-]|[ntrbf]|u00[0-9a-f]{2})sk-[a-z0-9_-]{20}|private key|bearer|"
                    r"(akia|asia)[a-z0-9]{16}|")
 SQL_PREFILTER = (_PREFILTER_HEAD + r"://[^[:space:]/]*@|" + _LABEL + r"""[[:space:]"'t]*[:=]""")
@@ -135,6 +138,8 @@ def _text_edits(value):
     for m in _GITHUB.finditer(value):
         if _boundary(value, m.start(), '-') and _has_letter_and_digit(m[0]) and not _placeholder(m[0]):
             candidates.append((m.start(), m.end(), 'github_token'))
+    for m in _CDN.finditer(value):
+        candidates.append((m.start(), m.end(), 'hack_club_cdn_key'))
     for m in _SK.finditer(value):
         # OpenSSH security-key algorithms (sk-ssh-ed25519@openssh.com) are names.
         if (_boundary(value, m.start(), '-/.') and value[m.end():m.end() + 1] != '@' and

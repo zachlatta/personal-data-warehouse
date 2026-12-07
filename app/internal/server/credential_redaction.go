@@ -30,10 +30,13 @@ const credentialLabel = `(?:secret[ _-]?access[ _-]?key|client[ _-]?secret|secre
 	`api[ _-]?key|apikey|passphrase|password|passwd|secret|token)`
 
 var (
-	credentialURL     = regexp.MustCompile(`(?i)(?:postgres(?:ql)?|mysql|mariadb|rediss?|amqps?|mongodb(?:\+srv)?|https?)://([^ \t\n\r\f\v/@:?#'"<>\[\]\\]*):([^ \t\n\r\f\v/@?#'"<>\[\]\\]+)@`)
-	credentialPDW     = regexp.MustCompile(`(pdw_[a-z0-9]{12,24}_)([A-Za-z0-9_-]{30,})`)
-	credentialSlack   = regexp.MustCompile(`xox[abcdepr](?:\.xox[a-z])?-[A-Za-z0-9%-]{10,}`)
-	credentialGitHub  = regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}`)
+	credentialURL    = regexp.MustCompile(`(?i)(?:postgres(?:ql)?|mysql|mariadb|rediss?|amqps?|mongodb(?:\+srv)?|https?)://([^ \t\n\r\f\v/@:?#'"<>\[\]\\]*):([^ \t\n\r\f\v/@?#'"<>\[\]\\]+)@`)
+	credentialPDW    = regexp.MustCompile(`(pdw_[a-z0-9]{12,24}_)([A-Za-z0-9_-]{30,})`)
+	credentialSlack  = regexp.MustCompile(`xox[abcdepr](?:\.xox[a-z])?-[A-Za-z0-9%-]{10,}`)
+	credentialGitHub = regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}`)
+	// Hack Club CDN API keys: the prefix alone is distinctive, so no boundary check,
+	// and 16 hex characters mask a copy cut short (a title or a log truncation).
+	credentialCDN     = regexp.MustCompile(`sk_cdn_[0-9a-f]{16,}`)
 	credentialSK      = regexp.MustCompile(`sk-[A-Za-z0-9_-]{20,}`)
 	credentialAWSID   = regexp.MustCompile(`(?:AKIA|ASIA)[A-Z0-9]{16}`)
 	credentialAWSRun  = regexp.MustCompile(`[A-Za-z0-9/+=]+`)
@@ -157,6 +160,9 @@ func credentialTextEdits(s string) []cardEdit {
 		if credentialBoundary(s, m[0], "-") && hasLetterAndDigit(token) && !credentialPlaceholderValue(token) {
 			candidates = append(candidates, credentialCandidate{m[0], m[1], "github_token"})
 		}
+	}
+	for _, m := range credentialCDN.FindAllStringIndex(s, -1) {
+		candidates = append(candidates, credentialCandidate{m[0], m[1], "hack_club_cdn_key"})
 	}
 	for _, m := range credentialSK.FindAllStringIndex(s, -1) {
 		token := s[m[0]:m[1]]

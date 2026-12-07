@@ -52,6 +52,16 @@ def test_credential_prefilter_includes_nested_unicode(warehouse):
     assert not warehouse._query('SELECT ' + sql_prefilter('%s', scope='credentials'), (CARD,))[0][0]
 
 
+def test_credential_prefilter_selects_a_hack_club_cdn_key(warehouse):
+    from personal_data_warehouse.card_prefilter import sql_prefilter
+    from tests.credential_redaction_properties import expand
+    key = expand('<<cdn>>')
+    escaped = '"' + ''.join(r'\u%04x' % ord(c) for c in key) + '"'
+    for value in (key, json.dumps({'text': 'key ' + key}), escaped, json.dumps({'nested': escaped})):
+        assert ScrubSelector('credentials').count(value) == 1
+        assert warehouse._query('SELECT ' + sql_prefilter('%s', scope='credentials'), (value,))[0][0]
+
+
 @pytest.mark.parametrize('dirty', ['source', 'timeline', 'chunk'])
 def test_credentials_rebuild_all_database_copies(warehouse, dirty, tmp_path):
     from personal_data_warehouse.scrub_conversation_cards import discover, scrub, write_plan, read_plan
