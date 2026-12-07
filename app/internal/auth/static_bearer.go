@@ -138,3 +138,28 @@ func (s *Service) authenticateStatic(r *http.Request, name, token string) (Princ
 		return Principal{}, http.StatusServiceUnavailable, "token store unavailable; retry, or use the master secret"
 	}
 }
+
+// AuthenticateCredential resolves a "<client_name>:<token>" credential held
+// somewhere other than the Authorization header -- the inline mutation review
+// keeps a reviewer's in an HttpOnly cookie -- exactly as RequireStaticBearer
+// would: the master secret, then the issued-token store, so a revoked token
+// stops working there too. It returns ErrUnknownToken for anything malformed
+// or refused; the caller decides what the principal may do (CanReview).
+func (s *Service) AuthenticateCredential(r *http.Request, credential string) (Principal, error) {
+	if len(s.keys.current().secret) == 0 {
+		return Principal{}, ErrUnknownToken
+	}
+	colon := strings.IndexByte(credential, ':')
+	if colon <= 0 {
+		return Principal{}, ErrUnknownToken
+	}
+	name, ok := ValidateClientName(credential[:colon])
+	if !ok {
+		return Principal{}, ErrUnknownToken
+	}
+	principal, status, _ := s.authenticateStatic(r, name, credential[colon+1:])
+	if status != 0 {
+		return Principal{}, ErrUnknownToken
+	}
+	return principal, nil
+}

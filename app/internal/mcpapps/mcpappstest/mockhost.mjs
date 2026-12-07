@@ -35,11 +35,15 @@ class Element {
   click() { for (const fn of this.listeners.click || []) fn({ type: "click", target: this }); }
   getBoundingClientRect() { return { width: 400, height: 80 + 18 * countNodes(this) }; }
   get scrollWidth() { return 400; }
+  get scrollHeight() { return this.getBoundingClientRect().height; }
 }
 
 function countNodes(el) { return el.children.reduce((n, c) => n + 1 + countNodes(c), 0); }
 
-export function mount(html) {
+// options.timeScale multiplies every timer the view sets (0.01 runs a 5 s
+// poll in 50 ms); options.globals adds globals (fetch, location, ...).
+export function mount(html, options = {}) {
+  const scale = options.timeScale ?? 1;
   const sent = [];
   const listeners = [];
   const host = { postMessage(message) { sent.push(JSON.parse(JSON.stringify(message))); } };
@@ -65,20 +69,21 @@ export function mount(html) {
     JSON,
     Date,
     Object,
-    setTimeout,
+    setTimeout: (fn, ms) => setTimeout(fn, (ms || 0) * scale),
     clearTimeout,
     addEventListener(type, fn, capture) {
       if (type === "message") listeners.push({ fn, capture: !!capture });
     },
   };
+  Object.assign(sandbox, options.globals || {});
   sandbox.window = sandbox;
   Object.defineProperty(sandbox, "parent", { value: host, configurable: true, writable: true });
   const context = vm.createContext(sandbox);
   for (const match of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)) {
     vm.runInContext(match[1], context);
   }
-  function deliver(data) {
-    const event = { type: "message", source: host, data: JSON.parse(JSON.stringify(data)) };
+  function deliver(data, source = host) {
+    const event = { type: "message", source, data: JSON.parse(JSON.stringify(data)) };
     for (const { fn } of [...listeners.filter((l) => l.capture), ...listeners.filter((l) => !l.capture)]) fn(event);
   }
   return {
@@ -88,6 +93,8 @@ export function mount(html) {
     window: sandbox,
     context,
     deliver,
+    // A message from another window, e.g. a frame the view embedded.
+    deliverFrom(source, data) { deliver(data, source); },
     respond(id, result) { deliver({ jsonrpc: "2.0", id, result }); },
     notify(method, params) { deliver({ jsonrpc: "2.0", method, params }); },
     // The first message the view posted that matches, waiting for it.

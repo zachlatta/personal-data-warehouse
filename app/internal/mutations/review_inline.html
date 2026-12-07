@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Approve in PDW</title>
+<style nonce="{{.Nonce}}">
+  :root { color-scheme: light dark; }
+  html, body { margin: 0; padding: 0; background: transparent; }
+  body { font: 13px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; color: CanvasText; }
+  .box { display: flex; flex-direction: column; gap: 8px; padding: 2px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .note { opacity: .72; font-size: 12px; }
+  .error { color: #dc2626; font-size: 12px; }
+  .ok { color: #16a34a; font-weight: 600; }
+  button { font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; border-radius: 6px; padding: 6px 12px; border: 1px solid rgba(127,127,127,.45); background: transparent; color: inherit; }
+  button.approve { background: #16a34a; border-color: #16a34a; color: #fff; }
+  button.reject { color: #dc2626; border-color: #dc2626; }
+  button:disabled { opacity: .5; cursor: default; }
+  input, textarea { font: inherit; font-size: 12px; padding: 5px 8px; border-radius: 6px; border: 1px solid rgba(127,127,127,.45); background: Canvas; color: CanvasText; }
+  input { flex: 1; min-width: 12em; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 44px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="box" id="box"></div>
+<script nonce="{{.Nonce}}">
+(function () {
+  "use strict";
+  var PAGE = {
+    state: {{.State}},
+    requestId: {{.RequestID}},
+    title: {{.Title}},
+    status: {{.Status}},
+    mutations: {{.Mutations}},
+    csrf: {{.CSRF}},
+    signedInAs: {{.SignedInAs}},
+    pending: {{.Pending}}
+  };
+  var base = location.pathname.replace(/\/requests\/[^/]+$/, "");
+  var box = document.getElementById("box");
+
+  function tell(state, extra) {
+    var message = { source: "pdw-inline-review", requestId: PAGE.requestId, state: state, height: Math.ceil(document.documentElement.scrollHeight) };
+    for (var k in extra || {}) message[k] = extra[k];
+    if (window.parent && window.parent !== window) window.parent.postMessage(message, "*");
+  }
+  function el(tag, attrs, text) {
+    var node = document.createElement(tag);
+    for (var k in attrs || {}) {
+      if (k === "className") node.className = attrs[k]; else node.setAttribute(k, attrs[k]);
+    }
+    if (text) node.textContent = text;
+    return node;
+  }
+  function clear() { while (box.firstChild) box.removeChild(box.firstChild); }
+  function post(path, fields) {
+    return fetch(path, { method: "POST", credentials: "include", body: new URLSearchParams(fields) }).then(function (response) {
+      return response.json().catch(function () { return {}; }).then(function (body) {
+        if (!response.ok) throw new Error(body.error || ("HTTP " + response.status));
+        return body;
+      });
+    });
+  }
+
+  function renderSignIn(message) {
+    clear();
+    box.appendChild(el("div", null, "Sign in to PDW here to approve or reject inline."));
+    var row = el("div", { className: "row" });
+    var input = el("input", { type: "password", autocomplete: "current-password", placeholder: "Reviewer token", "aria-label": "Reviewer token" });
+    var button = el("button", { type: "button" }, "Sign in");
+    row.appendChild(input); row.appendChild(button);
+    box.appendChild(row);
+    var error = el("div", { className: "error" }, message || "");
+    error.hidden = !message;
+    box.appendChild(error);
+    box.appendChild(el("div", { className: "note" }, "Use the token you sign in to PDW's web app with. Agent tokens are refused. It is kept in an HttpOnly cookie for this app only."));
+    button.addEventListener("click", function () {
+      var token = input.value.trim();
+      if (!token) return;
+      button.disabled = true;
+      post(base + "/session", { token: token }).then(function () {
+        location.replace(location.pathname + "?after_sign_in=1");
+      }).catch(function (e) {
+        button.disabled = false;
+        renderSignIn(e.message);
+      });
+    });
+    tell("signed_out");
+  }
+
+  function renderReady(message) {
+    clear();
+    var head = el("div", { className: "row" });
+    head.appendChild(el("strong", null, PAGE.title || "Mutation request"));
+    head.appendChild(el("span", { className: "note" }, PAGE.mutations + " mutation(s) · " + String(PAGE.status).replace(/_/g, " ")));
+    box.appendChild(head);
+    if (!PAGE.pending) {
+      box.appendChild(el("div", { className: message ? "ok" : "note" }, message || "This request is no longer waiting for review."));
+      appendSignOut();
+      tell("decided", { status: PAGE.status });
+      return;
+    }
+    var actions = el("div", { className: "row" });
+    var approve = el("button", { type: "button", className: "approve" }, "Approve");
+    var reject = el("button", { type: "button", className: "reject" }, "Reject");
+    actions.appendChild(approve); actions.appendChild(reject);
+    box.appendChild(actions);
+    var reason = el("textarea", { placeholder: "Why reject? (optional; recorded on the request)", "aria-label": "Rejection reason" });
+    reason.hidden = true;
+    box.appendChild(reason);
+    var confirmRow = el("div", { className: "row" });
+    confirmRow.hidden = true;
+    var confirmButton = el("button", { type: "button" });
+    var cancel = el("button", { type: "button" }, "Cancel");
+    confirmRow.appendChild(confirmButton); confirmRow.appendChild(cancel);
+    box.appendChild(confirmRow);
+    var error = el("div", { className: "error" }, message || "");
+    error.hidden = !message;
+    box.appendChild(error);
+    var action = "";
+    function ask(which) {
+      action = which;
+      actions.hidden = true;
+      reason.hidden = which !== "reject";
+      confirmButton.className = which;
+      confirmButton.textContent = which === "approve" ? "Confirm approve: it runs" : "Confirm reject";
+      confirmRow.hidden = false;
+      tell("confirming");
+    }
+    approve.addEventListener("click", function () { ask("approve"); });
+    reject.addEventListener("click", function () { ask("reject"); });
+    cancel.addEventListener("click", function () { renderReady(); });
+    confirmButton.addEventListener("click", function () {
+      confirmButton.disabled = true; cancel.disabled = true;
+      confirmButton.textContent = action === "approve" ? "Approving…" : "Rejecting…";
+      var fields = { csrf: PAGE.csrf };
+      if (action === "reject") fields.reason = reason.value.trim();
+      post(base + "/requests/" + encodeURIComponent(PAGE.requestId) + "/" + action, fields).then(function (body) {
+        PAGE.status = body.status || (action === "approve" ? "approved" : "rejected");
+        PAGE.pending = false;
+        renderReady(action === "approve" ? "Approved. It runs shortly." : "Rejected.");
+      }).catch(function (e) {
+        renderReady(e.message);
+      });
+    });
+    appendSignOut();
+    tell("ready", { status: PAGE.status });
+  }
+
+  function appendSignOut() {
+    var row = el("div", { className: "row note" });
+    row.appendChild(el("span", null, "Signed in to PDW" + (PAGE.signedInAs ? " as " + PAGE.signedInAs : "")));
+    var out = el("button", { type: "button" }, "Sign out");
+    out.addEventListener("click", function () {
+      post(base + "/session/sign-out", {}).then(function () { location.replace(location.pathname); });
+    });
+    row.appendChild(out);
+    box.appendChild(row);
+  }
+
+  switch (PAGE.state) {
+    case "ready": renderReady(); break;
+    case "blocked":
+      box.appendChild(el("div", null, "This app's browser did not keep PDW's sign-in (it blocks third-party cookies here). Use Open review in PDW instead."));
+      tell("blocked");
+      break;
+    case "not_found":
+      box.appendChild(el("div", null, "PDW has no request " + PAGE.requestId + "."));
+      tell("not_found");
+      break;
+    default: renderSignIn();
+  }
+})();
+</script>
+</body>
+</html>

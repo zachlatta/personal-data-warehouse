@@ -226,7 +226,7 @@ func rewriteUIContents(connection, upstream, namespaced string, result *mcp.Read
 		case isUIURI(copied.URI):
 			copied.URI = NamespacedUIURI(connection, copied.URI)
 		}
-		if copied.MIMEType == mcpapps.MIMEType {
+		if mcpapps.IsAppMIMEType(copied.MIMEType) {
 			prefix := connection + "__"
 			if copied.Blob != nil {
 				copied.Blob = []byte(mcpapps.InjectToolPrefix(string(copied.Blob), prefix))

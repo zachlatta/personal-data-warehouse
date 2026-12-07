@@ -2,7 +2,7 @@
 
 Nothing in PDW writes to an upstream service directly. A mutation is **proposed**, lands
 in a review queue, and runs only after a human approves it in the web or phone review UI.
-Only Zach's web and phone sessions can approve, deny or edit a request: every agent token,
+Only Zach's own sign-ins (web, phone, or PDW's inline review frame) can approve, deny or edit a request: every agent token,
 including a host's `full` token, gets 403 on those routes. Never try to approve your own proposal.
 A workflow whose own token holds a grant on a mutation policy (Zach's rule, e.g. a heating
 policy) may get `status: approved` straight back from `propose_mutation`: PDW approved it
@@ -22,8 +22,8 @@ the home Brother printer is one too (`printer.print_document`).
    shapes are strict. {{if .CLI}}`pdw call propose_mutation_help --data '{"type":"gmail.send_email"}'`{{else}}Pass `{"type":"gmail.send_email"}`{{end}} to get one type.
 2. {{if .CLI}}`pdw call propose_mutation --data '<json>'`{{else}}`propose_mutation`{{end}} — `mutations` is an array of `{type, ...payload}`
    entries. It returns a `request_id` and an `approval_url`; it executes nothing.
-{{if not .CLI}}   A host that renders MCP Apps (T3 Code) shows the proposal inline with its live status
-   and a link to the review page; the inline view cannot approve or deny either.
+{{if not .CLI}}   A host that renders MCP Apps (T3 Code) shows the proposal inline with its live status. Zach
+   can approve or reject it there, in a PDW frame Zach signs in to directly; your token cannot.
 {{end}}
 Supported types: `gmail.send_email`, `gmail.archive_threads`, `gmail.unarchive_threads`,
 `gmail.modify_thread_labels`, `gmail.create_filter`, `gmail.replace_filter`, `gmail.delete_filter`,

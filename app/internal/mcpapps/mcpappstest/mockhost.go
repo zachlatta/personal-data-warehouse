@@ -40,7 +40,10 @@ func Run(t *testing.T, html string, data []byte, scenario string) string {
 import { mount, fail } from "./mockhost.mjs";
 const html = readFileSync(new URL("./view.html", import.meta.url), "utf8");
 const data = JSON.parse(readFileSync(new URL("./data.json", import.meta.url), "utf8"));
-const view = mount(html);
+// A page that needs globals the default mount lacks is mounted by the
+// scenario itself, with options; view is then null.
+let view = null;
+try { view = mount(html); } catch (error) { view = null; }
 try {
 ` + scenario + `
 } catch (error) {

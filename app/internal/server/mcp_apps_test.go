@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -134,7 +136,10 @@ func (s *appsMutationStore) ApproveRequest(_ context.Context, id string, actor s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.decisions = append(s.decisions, "approve "+id+" by "+actor)
-	return s.requests[id], nil
+	request := s.requests[id]
+	request.Status = "approved"
+	s.requests[id] = request
+	return request, nil
 }
 
 func (s *appsMutationStore) RejectRequest(_ context.Context, id string, actor string, _ string) (mutations.Request, error) {
@@ -290,4 +295,148 @@ view.document.getElementById("open").click();
 const link = await view.next((m) => m.method === "ui/open-link", "open-link");
 if (link.params.url !== "https://pdw.example.test/mutation-review/requests/req-apps") fail("link " + link.params.url);
 `)
+}
+
+func mintToken(t *testing.T, srv *httptest.Server, scope string) (secret, id string) {
+	t.Helper()
+	status, body := apiRequest(t, srv, http.MethodPost, "/api/auth/tokens", "admin:"+muxAPITestSecret, `{"client_name":"`+scope+`-client","scope":"`+scope+`","ttl":"2h"}`)
+	if status != http.StatusCreated {
+		t.Fatalf("mint %s: %d %s", scope, status, body)
+	}
+	var minted struct {
+		Token string `json:"token"`
+		Info  struct {
+			ID string `json:"id"`
+		} `json:"info"`
+	}
+	if err := json.Unmarshal([]byte(body), &minted); err != nil {
+		t.Fatal(err)
+	}
+	return minted.Token, minted.Info.ID
+}
+
+// inlinePost posts a form to the inline review surface the way PDW's frame
+// does from a sandboxed iframe: Origin null, the cookie, no Authorization
+// unless a test adds one.
+func inlinePost(t *testing.T, srv *httptest.Server, path, cookie, bearer string, form url.Values) (int, string, *http.Response) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "null")
+	if cookie != "" {
+		req.AddCookie(&http.Cookie{Name: mutations.InlineReviewCookie, Value: cookie})
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(raw), resp
+}
+
+func inlinePage(t *testing.T, srv *httptest.Server, requestID, cookie string) string {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+mutations.InlineReviewPath+"/requests/"+requestID, nil)
+	if cookie != "" {
+		req.AddCookie(&http.Cookie{Name: mutations.InlineReviewCookie, Value: cookie})
+	}
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return string(raw)
+}
+
+var inlineCSRFPattern = regexp.MustCompile(`csrf: "([^"]*)"`)
+
+// Inline approve end to end on PDW's real auth: only a reviewer credential
+// signs in (agent, full and MCP OAuth tokens are refused), the decision needs
+// that cookie plus the page's CSRF token, an Authorization header counts for
+// nothing, and revoking the reviewer token ends the inline session.
+func TestInlineApprovalUsesOnlyTheReviewersOwnCredential(t *testing.T) {
+	store := &appsMutationStore{requests: map[string]mutations.Request{}}
+	srv := newMCPAppsTestServer(t, store)
+	agentOAuth := oauthAccessToken(t, srv)
+
+	// The view may frame PDW's configured origin and nothing else.
+	var read mcp.ReadResourceResult
+	if err := json.Unmarshal(mcpRPC(t, srv, agentOAuth, "resources/read", map[string]any{"uri": mutations.ReviewAppURI}), &read); err != nil {
+		t.Fatal(err)
+	}
+	if csp, _ := json.Marshal(read.Contents[0].Meta); !strings.Contains(string(csp), `"frameDomains":["https://pdw.example.test"]`) || !strings.Contains(string(csp), `"connectDomains":[]`) {
+		t.Fatalf("csp = %s", csp)
+	}
+
+	proposed, _ := toolResultText(t, mcpRPC(t, srv, agentOAuth, "tools/call", map[string]any{"name": "propose_mutation", "arguments": map[string]any{
+		"title": "Archive old mail", "reason": "inbox zero",
+		"mutations": []any{map[string]any{"type": "gmail.archive_threads", "account": "zach@example.test", "thread_ids": []any{"t1"}}},
+	}}))
+	if !strings.Contains(proposed, "req-apps") {
+		t.Fatalf("propose: %s", proposed)
+	}
+
+	agent, _ := mintToken(t, srv, "agent")
+	full, _ := mintToken(t, srv, "full")
+	reviewer, reviewerID := mintToken(t, srv, "reviewer")
+	signIn := mutations.InlineReviewPath + "/session"
+	for name, token := range map[string]string{"agent": agent, "full": full, "mcp oauth": agentOAuth, "garbage": "nope"} {
+		status, body, resp := inlinePost(t, srv, signIn, "", "", url.Values{"token": {token}})
+		if (status != http.StatusUnauthorized && status != http.StatusForbidden) || len(resp.Cookies()) != 0 {
+			t.Fatalf("%s token signed in: %d %s", name, status, body)
+		}
+	}
+	status, body, resp := inlinePost(t, srv, signIn, "", "", url.Values{"token": {reviewer}})
+	if status != http.StatusOK || len(resp.Cookies()) != 1 {
+		t.Fatalf("reviewer sign-in: %d %s", status, body)
+	}
+	cookie := resp.Cookies()[0].Value
+
+	page := inlinePage(t, srv, "req-apps", cookie)
+	match := inlineCSRFPattern.FindStringSubmatch(page)
+	if match == nil || match[1] == "" {
+		t.Fatalf("no csrf for the signed-in reviewer:\n%s", page)
+	}
+	csrf := match[1]
+	approve := mutations.InlineReviewPath + "/requests/req-apps/approve"
+	for name, c := range map[string]struct{ cookie, bearer string }{
+		"agent bearer":   {"", "agent-client:" + agent},
+		"master bearer":  {"", "admin:" + muxAPITestSecret},
+		"oauth bearer":   {"", agentOAuth},
+		"nothing at all": {"", ""},
+	} {
+		if status, body, _ := inlinePost(t, srv, approve, c.cookie, c.bearer, url.Values{"csrf": {csrf}}); status != http.StatusUnauthorized {
+			t.Fatalf("%s approved: %d %s", name, status, body)
+		}
+	}
+	if status, _, _ := inlinePost(t, srv, approve, cookie, "", url.Values{}); status != http.StatusForbidden {
+		t.Fatalf("approve without csrf: %d", status)
+	}
+	if len(store.decisions) != 0 {
+		t.Fatalf("decided without the reviewer: %v", store.decisions)
+	}
+	status, body, _ = inlinePost(t, srv, approve, cookie, "", url.Values{"csrf": {csrf}})
+	if status != http.StatusOK || !strings.Contains(body, `"status":"approved"`) || len(store.decisions) != 1 || store.decisions[0] != "approve req-apps by app:inline" {
+		t.Fatalf("approve: %d %s %v", status, body, store.decisions)
+	}
+	// The view's status poll sees it.
+	if text, _ := toolResultText(t, mcpRPC(t, srv, agentOAuth, "tools/call", map[string]any{"name": mutations.ReviewStatusToolName, "arguments": map[string]any{"request_id": "req-apps"}})); !strings.Contains(text, `"status": "approved"`) {
+		t.Fatalf("status after approve: %s", text)
+	}
+
+	// Revoking the reviewer token ends the inline session at once.
+	if status, body := apiRequest(t, srv, http.MethodDelete, "/api/auth/tokens/"+reviewerID, "admin:"+muxAPITestSecret, ""); status >= 300 {
+		t.Fatalf("revoke: %d %s", status, body)
+	}
+	if page := inlinePage(t, srv, "req-apps", cookie); !strings.Contains(page, `state: "signed_out"`) {
+		t.Fatal("a revoked reviewer token still signs the frame in")
+	}
+	if status, _, _ := inlinePost(t, srv, mutations.InlineReviewPath+"/requests/req-apps/reject", cookie, "", url.Values{"csrf": {csrf}}); status != http.StatusForbidden {
+		t.Fatalf("revoked cookie rejected: %d", status)
+	}
 }

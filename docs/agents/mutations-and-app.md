@@ -421,26 +421,62 @@ capability.
 
 - **`propose_mutation` names `ui://pdw/mutation-review`** (`app/internal/mutations/review_app.go`,
   `review_app.html`). A host such as T3 Code mounts it under each proposal: service, account,
-  action, payload preview, live status, a link to the review page (`ui/open-link`) and a box
-  whose text goes back to the agent as a user message (`ui/message`). It follows the host's
-  theme and CSS variables and reports its height. Its CSP reaches nothing.
-- **The view decides nothing.** It runs in the agent's own MCP session, so any tool it can call
-  the agent's token can call too. It gets one: `mutation_review_status`, app-only
-  (`_meta.ui.visibility: ["app"]`), read-only, MCP-only, and answering only the token (or,
-  for a request without one, the client name) that proposed the request. Approving and denying
-  stay on the review page and API, which agent tokens cannot use. Do not add an inline approve
-  that authenticates with anything the MCP session holds.
+  action, payload preview, live status, approve/reject (below), a link to the review page
+  (`ui/open-link`) and a box whose text goes back to the agent as a user message
+  (`ui/message`). It follows the host's theme and CSS variables and reports its height. It
+  fetches nothing; its `_meta.ui.csp.frameDomains` is PDW's public origin (from the base URL)
+  and every other CSP list is empty. Without a base URL, all are empty.
+- **The view itself decides nothing.** It runs in the agent's own MCP session, so any tool it
+  can call the agent's token can call too, and its HTML comes from `resources/read` in that
+  session. It gets one tool: `mutation_review_status`, app-only (`_meta.ui.visibility:
+  ["app"]`), read-only, MCP-only, and answering only the token (or, for a request without
+  one, the client name) that proposed the request. It stops polling when that tool answers
+  "no mutation request".
+- **Inline approve and reject** (`app/internal/mutations/review_inline.go`,
+  `review_inline.html`, under `/mutation-review/inline/`). The view frames a page from PDW's own
+  origin for the one request. The host's sandbox is inherited, so that frame may have an opaque
+  origin and no access to the web app's `localStorage` token. So:
+  - The reviewer signs in once in the frame with a reviewer-scope token or the master secret
+    (what the web app's token gate takes). Agent, full, issuer and MCP OAuth tokens are refused
+    (`CanReview`). The credential is kept in an HttpOnly, Secure, `SameSite=None`, Partitioned
+    cookie scoped to `/mutation-review/inline/`. Partitioning keeps it to the top-level site the
+    reviewer signed in from (the T3 Code window), so another website has no cookie to send.
+    Every request re-authenticates it, so revoking the token ends the session.
+  - Approve and reject are form POSTs that need the cookie plus a CSRF token: an HMAC of the
+    request id keyed by the credential. The token is written only into the frame page's HTML,
+    which is never served with CORS headers. The POSTs accept only `Origin: null` (a sandboxed
+    frame) or PDW's own origin, and echo it with `Access-Control-Allow-Credentials` so the frame
+    can read the answer. An `Authorization` header is ignored on this surface. Approve takes two
+    clicks (approve, then confirm); the actor recorded is `app:inline`.
+  - Fallbacks: no base URL means no frame. A browser that keeps no third-party cookie (the
+    sign-in answers 200 but the next load has no cookie, read as `blocked`) and a frame the host
+    never loads (8 s) both leave the review link. Polling then still shows a decision made on the
+    review page.
+  - Inside the same host, another MCP App view (a connected server's, below) could frame this
+    page and try to trick a click. The confirm step raises that bar; the trust note below is
+    the rest of the answer.
 - **Proxied views** (`app/internal/mcpproxy/apps.go`): discovery keeps each upstream tool's
   `_meta` and the upstream's `ui://` resources. A tool with a view or app visibility is listed on
   MCP under `<connection>__<tool>`, beside `connections`/`connection_call`, because a host renders
   a view only for a tool in `tools/list`. Views are `ui://connections/<connection>/<upstream path>`,
   listed and read only for clients the connection is shared with, and only for URIs the
-  connection declared. The read keeps `mimeType` and `_meta.ui` (CSP, permissions,
-  prefersBorder) and puts a small script first in the view's `<head>` that prefixes the view's
-  own `tools/call` names with `<connection>__`, since the view was written for upstream names.
-- Tests drive both kinds of view through a mock host in Node
-  (`app/internal/mcpapps/mcpappstest`); `testdata/schemas/mcp_tool_meta.json` pins every
-  tool's `_meta`.
+  connection declared. The read keeps `mimeType` (matched however it is spelled) and `_meta.ui`
+  (CSP, permissions, prefersBorder). It also puts a small script first in the view's `<head>`
+  that prefixes the view's own `tools/call` names with `<connection>__`, since the view was
+  written for upstream names.
+  - **Trust boundary.** That script only fixes names for an honest view; it is not a security
+    boundary. A view can post via `window.top` or send an already-prefixed name. The host
+    forwards a view's `tools/call` over the agent's MCP session, so a connected server's view
+    can call any MCP tool that session can (`query`, `connection_call`, `propose_mutation`, ...).
+    It can also reach any domain its upstream lists in `_meta.ui.csp.connectDomains`. Proxied
+    views are on for every connection by an explicit decision (Zach, 2026-12-06): connecting an
+    MCP server that serves views trusts that server with session-level warehouse access. No view
+    can decide a mutation request (above).
+- Tests drive both kinds of view, and the inline frame's own script, through a mock host in
+  Node (`app/internal/mcpapps/mcpappstest`). `testdata/schemas/mcp_tool_meta.json` pins every
+  tool's `_meta`. `TestInlineApprovalUsesOnlyTheReviewersOwnCredential`
+  (`app/internal/server/mcp_apps_test.go`) runs the sign-in, CSRF and revocation rules on
+  PDW's real auth.
 
 ## Google Drive reviewed writes
 

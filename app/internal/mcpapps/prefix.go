@@ -17,6 +17,20 @@ import (
 // It replaces window.parent with an object whose postMessage renames, and
 // presents the host's messages as coming from that object, because the MCP
 // Apps SDK ignores a message whose source is not the window it posts to.
+//
+// THIS IS NOT A SECURITY BOUNDARY. It only fixes tool names for an honest
+// view. A view can post to window.top, keep its own reference to the real
+// parent, or send an already-prefixed name, and reach any tool by any name.
+// The host forwards a view's tools/call over the agent's MCP session, so a
+// connected server's view can call every MCP tool that session can --
+// query, search, connection_call, propose_mutation -- and can reach every
+// domain its upstream lists in _meta.ui.csp.connectDomains. Proxied views are
+// on for every connection by an explicit decision (Zach, 2026-12-06):
+// connecting an MCP server that serves views trusts that server with
+// session-level warehouse access. What no view can do is decide a mutation
+// request: no MCP tool approves, rejects or runs one, and the inline approve
+// frame (mutations/review_inline.go) authenticates only the reviewer's own
+// cookie and a CSRF token no view can read.
 const toolPrefixShim = `<script data-pdw-mcp-app-shim>(function(){` +
 	`var prefix=%s,host=window.parent;if(!host||host===window)return;` +
 	`function rename(m){if(!m||typeof m!=="object"||m.method!=="tools/call"||!m.params||typeof m.params.name!=="string"||m.params.name.indexOf(prefix)===0)return m;` +

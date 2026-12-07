@@ -11,7 +11,9 @@ package mcpapps
 
 import (
 	"context"
+	"mime"
 	"slices"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -158,4 +160,15 @@ func ContentSize(content *mcp.ResourceContents) int {
 		return 0
 	}
 	return len(content.Text) + len(content.Blob)
+}
+
+// IsAppMIMEType reports whether mimeType names an MCP App view, however it is
+// spelled: "text/html; profile=mcp-app", "TEXT/HTML;Profile=MCP-App" and the
+// canonical "text/html;profile=mcp-app" are the same media type.
+func IsAppMIMEType(mimeType string) bool {
+	mediaType, params, err := mime.ParseMediaType(mimeType)
+	if err != nil {
+		return false
+	}
+	return mediaType == "text/html" && strings.EqualFold(params["profile"], "mcp-app")
 }

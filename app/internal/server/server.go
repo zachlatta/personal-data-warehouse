@@ -178,7 +178,7 @@ func nativeAppResources(mutationSvc *mutations.Service) []mcpapps.Resource {
 	if mutationSvc == nil {
 		return nil
 	}
-	return []mcpapps.Resource{mutations.ReviewAppResource()}
+	return []mcpapps.Resource{mutationSvc.ReviewAppResource()}
 }
 
 // buildRegistry constructs the shared query.Service and assembles the
@@ -264,6 +264,10 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 		// The review surface: one JSON API behind the static bearer, read by
 		// the web SPA (below) and the iOS app alike.
 		mutationSvc.RegisterAPI(mux, authSvc.RequireStaticBearer())
+		// Inline approve/reject inside the MCP App view: a PDW-origin frame
+		// authenticated by the reviewer's own HttpOnly cookie, never by an
+		// MCP or agent credential (mutations/review_inline.go).
+		mutationSvc.RegisterInlineReview(mux, authSvc.AuthenticateCredential)
 	}
 	// The browser UI is a static single-page app over the JSON API. It is
 	// mounted unconditionally: the shell is inert without a token, and a view

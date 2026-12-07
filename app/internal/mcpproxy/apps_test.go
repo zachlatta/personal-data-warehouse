@@ -329,3 +329,21 @@ if (done.params.refreshed !== true) fail("the view did not receive the host's an
 		t.Fatalf("upstream calls = %v", upstream.calls)
 	}
 }
+
+// A view whose mimeType is spelled with whitespace or another case is still a
+// view: its tool calls are prefixed, and its mimeType passes through as sent.
+func TestRewriteUIContentsHandlesMIMETypeSpellings(t *testing.T) {
+	for _, mimeType := range []string{"text/html; profile=mcp-app", "Text/HTML;Profile=MCP-App"} {
+		out, err := rewriteUIContents("air", "ui://board/view", "ui://connections/air/board/view", &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: "ui://board/view", MIMEType: mimeType, Text: "<html><head></head></html>"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.Contents[0].Text, `"air__"`) || out.Contents[0].MIMEType != mimeType {
+			t.Fatalf("%q: %+v", mimeType, out.Contents[0])
+		}
+	}
+	out, err := rewriteUIContents("air", "ui://board/view", "ui://connections/air/board/view", &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: "ui://board/view", MIMEType: "text/plain", Text: "<head>"}}})
+	if err != nil || strings.Contains(out.Contents[0].Text, "air__") {
+		t.Fatalf("a non-view was rewritten: %+v %v", out, err)
+	}
+}

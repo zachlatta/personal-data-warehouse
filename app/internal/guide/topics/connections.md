@@ -36,6 +36,13 @@ its `ui://` view is served as `ui://connections/<connection>/...` to the clients
 connection is shared with. A tool marked app-only (`_meta.ui.visibility: ["app"]`) is for
 the view to call, not the model.
 {{end}}
+**A connected server's views run with this session's access.** The host forwards a view's
+tool calls over the same MCP session, so a view can call any PDW tool the session can
+(`query`, `connection_call`, ...) and reach the domains its server lists in
+`_meta.ui.csp.connectDomains`. PDW's tool-name prefixing is not a security boundary. Views are
+on for every connection by design: connecting a server that serves views trusts it that far.
+No view can approve a mutation request.
+
 When a tool's schema closes its object (`additionalProperties: false`), PDW refuses an
 argument it does not list as `invalid_input`, naming the arguments the tool takes, without
 calling the upstream; correct the argument names rather than retrying.

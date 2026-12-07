@@ -92,3 +92,16 @@ func TestToolPrefixShimCannotBreakOutOfItsScript(t *testing.T) {
 		t.Fatalf("prefix closed the script: %s", shim)
 	}
 }
+
+func TestIsAppMIMETypeNormalizesSpelling(t *testing.T) {
+	for _, ok := range []string{"text/html;profile=mcp-app", "text/html; profile=mcp-app", "TEXT/HTML; Profile=MCP-App", `text/html; charset=utf-8; profile="mcp-app"`} {
+		if !IsAppMIMEType(ok) {
+			t.Errorf("%q is an MCP App view", ok)
+		}
+	}
+	for _, no := range []string{"text/html", "text/plain;profile=mcp-app", "text/html;profile=other", "", "text/html;;;"} {
+		if IsAppMIMEType(no) {
+			t.Errorf("%q is not an MCP App view", no)
+		}
+	}
+}

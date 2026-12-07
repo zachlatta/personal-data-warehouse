@@ -73,6 +73,8 @@
     border: 1px solid var(--pdw-border); border-radius: calc(var(--pdw-radius) - 2px); padding: 6px 8px;
   }
   .note { color: var(--pdw-muted-fg); font-size: 11px; }
+  .inline { border-top: 1px solid var(--pdw-border); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .inline iframe { width: 100%; border: 0; height: 120px; background: transparent; color-scheme: normal; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -89,6 +91,11 @@
   <ul class="mutations" id="mutations"></ul>
   <div class="sub" id="more" hidden></div>
   <div class="error" id="error" hidden></div>
+  <section class="inline" id="inline" hidden>
+    <div class="sub">Approve or reject</div>
+    <div id="inline-frame"></div>
+    <div class="note" id="inline-note" hidden></div>
+  </section>
   <div class="actions">
     <button class="primary" id="open" type="button" disabled>Open review in PDW</button>
     <button id="refresh" type="button" disabled>Refresh status</button>
@@ -99,19 +106,23 @@
     <textarea id="feedback" placeholder="What should change? The agent can propose a corrected request."></textarea>
     <div class="actions"><button id="send" type="button">Send feedback</button><span class="note" id="sent"></span></div>
   </details>
-  <div class="note">Approving and denying happen only on PDW's review page, signed in as you. This view cannot run anything.</div>
+  <div class="note">Approving and rejecting happen only in PDW, signed in as you: in PDW's own frame above or on its review page. The agent cannot approve through this view.</div>
 </main>
 <script>
 (function () {
   "use strict";
   var PROTOCOL_VERSION = "2026-01-26";
+  // PDW's public origin, filled in by the server; "" without one.
+  var PDW_ORIGIN = "__PDW_ORIGIN__";
+  var INLINE_PATH = "/mutation-review/inline/requests/";
+  var INLINE_TIMEOUT_MS = 8000;
   var STATUS_TOOL = "mutation_review_status";
   var POLL_MS = 5000;
   var POLL_LIMIT_MS = 30 * 60 * 1000;
   var host = window.parent;
   var nextId = 1;
   var pending = {};
-  var state = { input: null, requestId: "", reviewURL: "", status: null, terminal: false, pollStarted: 0, timer: 0 };
+  var state = { input: null, requestId: "", reviewURL: "", status: null, terminal: false, gone: false, pollStarted: 0, timer: 0, frame: null, frameTimer: 0 };
   var $ = function (id) { return document.getElementById(id); };
 
   // --- JSON-RPC 2.0 over postMessage (the MCP Apps bridge) ---
@@ -126,6 +137,7 @@
   function notify(method, params) { send({ jsonrpc: "2.0", method: method, params: params || {} }); }
 
   window.addEventListener("message", function (event) {
+    if (state.frame && event.source === state.frame.contentWindow) { onFrameMessage(event.data); return; }
     if (event.source !== host) return;
     var msg = event.data;
     if (!msg || msg.jsonrpc !== "2.0") return;
@@ -312,6 +324,7 @@
     $("feedback-box").hidden = !state.requestId;
     reportSize();
     if (state.requestId) { state.pollStarted = Date.now(); poll(); }
+    if (state.requestId && data.status === "pending_review") mountInline();
   }
 
   function safeURL(raw) {
@@ -334,6 +347,8 @@
     var reviewURL = safeURL(status.review_url);
     if (reviewURL) { state.reviewURL = reviewURL; $("open").disabled = false; }
     text("updated", "Updated " + new Date().toLocaleTimeString());
+    if (status.status === "pending_review") mountInline();
+    else if (state.frame && status.terminal) unmountInline("");
     reportSize();
   }
 
@@ -341,7 +356,13 @@
     if (!state.requestId) return Promise.resolve();
     return request("tools/call", { name: STATUS_TOOL, arguments: { request_id: state.requestId } }).then(function (result) {
       var data = parseResult(result);
-      if (!data || result.isError || data.error) throw new Error((data && data.error) || "status unavailable");
+      if (!data || result.isError || data.error) {
+        var message = (data && data.error) || "status unavailable";
+        // The request is not there (or not this agent's): polling cannot
+        // change that, so stop instead of asking for half an hour.
+        if (/no mutation request/.test(message)) state.gone = true;
+        throw new Error(message);
+      }
       applyStatus(data);
     });
   }
@@ -350,9 +371,65 @@
   function poll() {
     stopPolling();
     refresh().catch(function (e) { text("updated", "Status refresh failed: " + e.message); reportSize(); }).then(function () {
-      if (state.terminal || Date.now() - state.pollStarted > POLL_LIMIT_MS) return;
+      if (state.terminal || state.gone || Date.now() - state.pollStarted > POLL_LIMIT_MS) return;
       state.timer = setTimeout(poll, document.hidden ? POLL_MS * 4 : POLL_MS);
     });
+  }
+
+  // --- inline approve/reject: PDW's own frame (review_inline.go) ---
+  function inlineNote(message) { text("inline-note", message); reportSize(); }
+  function mountInline() {
+    if (state.frame || !state.requestId || state.terminal) return;
+    $("inline").hidden = false;
+    if (!PDW_ORIGIN) {
+      inlineNote("Inline approval needs PDW's public URL. Use Open review in PDW; this view updates when you decide there.");
+      return;
+    }
+    var frame = document.createElement("iframe");
+    frame.setAttribute("title", "Approve or reject in PDW");
+    frame.setAttribute("src", PDW_ORIGIN + INLINE_PATH + encodeURIComponent(state.requestId));
+    frame.setAttribute("referrerpolicy", "no-referrer");
+    state.frame = frame;
+    $("inline-frame").appendChild(frame);
+    // A host that does not allow the frame (CSP) or a load failure is
+    // silent: fall back after a while.
+    state.frameTimer = setTimeout(function () {
+      unmountInline("PDW could not load here. Use Open review in PDW; this view updates when you decide there.");
+    }, INLINE_TIMEOUT_MS);
+    reportSize();
+  }
+  function unmountInline(message) {
+    if (state.frameTimer) { clearTimeout(state.frameTimer); state.frameTimer = 0; }
+    if (state.frame && state.frame.parentNode) state.frame.parentNode.removeChild(state.frame);
+    state.frame = null;
+    if (message) { $("inline").hidden = false; inlineNote(message); } else { $("inline").hidden = true; }
+    reportSize();
+  }
+  function onFrameMessage(data) {
+    if (!data || data.source !== "pdw-inline-review" || data.requestId !== state.requestId) return;
+    if (state.frameTimer) { clearTimeout(state.frameTimer); state.frameTimer = 0; }
+    if (typeof data.height === "number" && data.height > 0 && state.frame) {
+      state.frame.style.height = Math.min(Math.max(data.height, 40), 600) + "px";
+    }
+    switch (data.state) {
+      case "signed_out":
+        inlineNote("Sign in once with your PDW reviewer token to decide here, or use Open review in PDW.");
+        break;
+      case "blocked":
+        unmountInline("This app keeps no sign-in for PDW (third-party cookies are blocked). Use Open review in PDW; this view updates when you decide there.");
+        return;
+      case "decided":
+        inlineNote("");
+        state.pollStarted = Date.now();
+        poll();
+        break;
+      case "not_found":
+        unmountInline("");
+        return;
+      default:
+        inlineNote("");
+    }
+    reportSize();
   }
 
   $("open").addEventListener("click", function () {

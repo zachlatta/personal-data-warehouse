@@ -3,6 +3,7 @@ package mutations
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -24,9 +25,10 @@ import (
 // propose and withdraw, only Zach's reviewer sessions approve, deny or edit.
 // The view runs inside the agent's own MCP session, so every tool it can call
 // is a tool the agent's token can call; it is therefore given exactly one,
-// the read-only ReviewStatusToolName, and decides nothing. Approving is a link
-// (ui/open-link) to PDW's authenticated review page, where the reviewer signs
-// in as themselves. Feedback typed into the view goes back to the agent as a
+// the read-only ReviewStatusToolName, and decides nothing. Approve and reject
+// happen in a frame PDW serves from its own origin, under the reviewer's own
+// sign-in there (review_inline.go), or on the full review page the view opens
+// with ui/open-link. Feedback typed into the view goes back to the agent as a
 // user message (ui/message), which can make the agent propose a replacement
 // but can never make anything run.
 const (
@@ -42,27 +44,49 @@ const (
 //go:embed review_app.html
 var reviewAppHTML string
 
-// ReviewAppHTML is the self-contained view document.
-func ReviewAppHTML() string { return reviewAppHTML }
+// reviewAppOriginPlaceholder is where the view learns PDW's origin, the one
+// origin it may frame for inline approval (review_inline.go).
+const reviewAppOriginPlaceholder = `"__PDW_ORIGIN__"`
 
-// ReviewAppResource is the ui://pdw/mutation-review resource. Its CSP lets it
-// reach nothing: everything it shows arrives over the host bridge.
-func ReviewAppResource() mcpapps.Resource {
-	meta := mcp.Meta{"ui": map[string]any{
+// ReviewAppHTML is the self-contained view document for a PDW served at
+// origin ("" when PDW has no public base URL: no inline approval).
+func ReviewAppHTML(origin string) string {
+	quoted, _ := json.Marshal(origin)
+	// json.Marshal escapes <, > and &, so the value cannot close the script.
+	return strings.Replace(reviewAppHTML, reviewAppOriginPlaceholder, string(quoted), 1)
+}
+
+// reviewAppMeta is the view's _meta.ui. The view itself fetches nothing;
+// the one thing its CSP allows is framing PDW's own origin, where the
+// reviewer approves or rejects (review_inline.go). Without a public base URL
+// every list is empty and the view falls back to opening the review page.
+func reviewAppMeta(origin string) mcp.Meta {
+	frames := []any{}
+	if origin != "" {
+		frames = append(frames, origin)
+	}
+	return mcp.Meta{"ui": map[string]any{
 		"csp": map[string]any{
 			"connectDomains":  []any{},
 			"resourceDomains": []any{},
-			"frameDomains":    []any{},
+			"frameDomains":    frames,
 			"baseUriDomains":  []any{},
 		},
 		"prefersBorder": true,
 	}}
+}
+
+// ReviewAppResource is the ui://pdw/mutation-review resource.
+func (s *Service) ReviewAppResource() mcpapps.Resource {
+	origin := s.origin()
+	meta := reviewAppMeta(origin)
+	html := ReviewAppHTML(origin)
 	return mcpapps.Resource{
 		Resource: &mcp.Resource{
 			URI:         ReviewAppURI,
 			Name:        "mutation-review",
 			Title:       "Mutation review",
-			Description: "Inline view of a proposed PDW mutation request: what it changes, its live review status, and a link to approve or deny it in PDW's review page.",
+			Description: "Inline view of a proposed PDW mutation request: what it changes, its live review status, and approve or reject for a signed-in reviewer (or a link to PDW's review page).",
 			MIMEType:    mcpapps.MIMEType,
 			Meta:        meta,
 		},
@@ -73,7 +97,7 @@ func ReviewAppResource() mcpapps.Resource {
 			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{
 				URI:      ReviewAppURI,
 				MIMEType: mcpapps.MIMEType,
-				Text:     reviewAppHTML,
+				Text:     html,
 				Meta:     meta,
 			}}}, nil
 		},

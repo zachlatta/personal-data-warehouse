@@ -163,7 +163,7 @@ func connectInMemory(t *testing.T, server *mcp.Server) *mcp.ClientSession {
 }
 
 func TestReviewAppResourceIsAnInertMCPAppDocument(t *testing.T) {
-	resource := ReviewAppResource()
+	resource := NewService(newAPIFakeStore(), Config{BaseURL: "https://pdw.example.test/"}).ReviewAppResource()
 	if resource.Resource.URI != ReviewAppURI || resource.Resource.MIMEType != mcpapps.MIMEType {
 		t.Fatalf("resource = %+v", resource.Resource)
 	}
@@ -175,9 +175,16 @@ func TestReviewAppResourceIsAnInertMCPAppDocument(t *testing.T) {
 	if content.URI != ReviewAppURI || content.MIMEType != mcpapps.MIMEType || len(content.Text) > mcpapps.MaxResourceBytes {
 		t.Fatalf("content = %s %s %d", content.URI, content.MIMEType, len(content.Text))
 	}
+	// The view fetches nothing; the one origin it may frame is PDW's own.
 	csp, _ := json.Marshal(content.Meta)
-	if !strings.Contains(string(csp), `"connectDomains":[]`) {
-		t.Fatalf("the view reaches nothing on its own: %s", csp)
+	if string(csp) != `{"ui":{"csp":{"baseUriDomains":[],"connectDomains":[],"frameDomains":["https://pdw.example.test"],"resourceDomains":[]},"prefersBorder":true}}` {
+		t.Fatalf("csp = %s", csp)
+	}
+	if listed, _ := json.Marshal(resource.Resource.Meta); string(listed) != string(csp) {
+		t.Fatalf("listed meta %s differs from read meta %s", listed, csp)
+	}
+	if !strings.Contains(content.Text, `var PDW_ORIGIN = "https://pdw.example.test";`) {
+		t.Fatal("the view does not know PDW's origin")
 	}
 	html := content.Text
 	for _, want := range []string{"ui/initialize", "ui/notifications/size-changed", "ui/open-link", "ui/message", "tools/call", `"` + ReviewStatusToolName + `"`, "2026-01-26", "--background", "--radius"} {
@@ -194,6 +201,23 @@ func TestReviewAppResourceIsAnInertMCPAppDocument(t *testing.T) {
 	if _, err := resource.Read(context.Background(), &mcp.ReadResourceRequest{Params: &mcp.ReadResourceParams{URI: "ui://pdw/other"}}); err == nil {
 		t.Fatal("read another URI")
 	}
+
+	// Without a public base URL (or with one that is not http(s)) the view
+	// may frame nothing and falls back to the review link.
+	for _, base := range []string{"", "ftp://pdw.example.test", "not a url"} {
+		bare := NewService(newAPIFakeStore(), Config{BaseURL: base}).ReviewAppResource()
+		read, err := bare.Read(context.Background(), &mcp.ReadResourceRequest{Params: &mcp.ReadResourceParams{URI: ReviewAppURI}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		csp, _ := json.Marshal(read.Contents[0].Meta)
+		if !strings.Contains(string(csp), `"frameDomains":[]`) || !strings.Contains(read.Contents[0].Text, `var PDW_ORIGIN = "";`) {
+			t.Fatalf("base %q: csp %s", base, csp)
+		}
+	}
+	if strings.Contains(ReviewAppHTML(`x"</script><script>alert(1)//`), "</script><script>alert") {
+		t.Fatal("the origin can close the view's script")
+	}
 }
 
 // The view in a mock MCP Apps host: initialize with a dark theme, the
@@ -209,7 +233,7 @@ func TestReviewAppDrivesTheBridgeInAMockHost(t *testing.T) {
 	approved := status
 	approved.Status, approved.Terminal = "succeeded", true
 	data, _ := json.Marshal(map[string]any{"pending": status, "done": approved})
-	mcpappstest.Run(t, ReviewAppHTML(), data, `
+	mcpappstest.Run(t, ReviewAppHTML("https://pdw.example.test"), data, `
 const init = await view.next((m) => m.method === "ui/initialize", "ui/initialize");
 if (init.params.protocolVersion !== "2026-01-26" || !init.params.appInfo) fail("bad initialize " + JSON.stringify(init));
 view.respond(init.id, { protocolVersion: "2026-01-26", hostInfo: { name: "mock", version: "1" }, hostCapabilities: {},
@@ -264,5 +288,97 @@ evil.respond(evilInit.id, {});
 evil.notify("ui/notifications/tool-result", { content: [{ type: "text", text: JSON.stringify({ request_id: "req-9", approval_url: "javascript:alert(1)", status: "pending_review" }) }] });
 await evil.settle();
 if (!evil.document.getElementById("open").disabled) fail("a javascript: link was enabled");
+`)
+}
+
+// reviewAppScenarioPrelude mounts the view fast-forwarded, answers
+// initialize, and delivers a pending proposal; it leaves `v` and `frame()`.
+const reviewAppScenarioPrelude = `
+const v = mount(html, { timeScale: 0.01 });
+const init = await v.next((m) => m.method === "ui/initialize", "ui/initialize");
+v.respond(init.id, { protocolVersion: "2026-01-26", hostContext: { theme: "light" } });
+v.notify("ui/notifications/tool-result", { content: [{ type: "text", text: JSON.stringify({ request_id: "req-1", approval_url: "https://pdw.example.test/mutation-review/requests/req-1", status: "pending_review" }) }] });
+const frame = () => v.document.getElementById("inline-frame").children[0];
+const note = () => v.document.getElementById("inline-note");
+`
+
+// Inline approve: the view frames PDW's own origin for this request only,
+// sizes the frame from its messages, and on the frame's "decided" polls the
+// status at once and removes the frame once the request has run.
+func TestReviewAppFramesPDWForInlineApproval(t *testing.T) {
+	service := NewService(newAPIFakeStore(reviewAppRequest()), Config{BaseURL: "https://pdw.example.test"})
+	status, _ := service.ReviewStatus(agentContext("tok-a", "agent-a"), ReviewStatusInput{RequestID: "req-1"})
+	done := status
+	done.Status, done.Terminal = "succeeded", true
+	data, _ := json.Marshal(map[string]any{"pending": status, "done": done})
+	mcpappstest.Run(t, ReviewAppHTML("https://pdw.example.test"), data, reviewAppScenarioPrelude+`
+const first = await v.next((m) => m.method === "tools/call", "first poll");
+v.respond(first.id, { content: [{ type: "text", text: JSON.stringify(data.pending) }] });
+await v.settle();
+const f = frame();
+if (!f || f.tagName !== "IFRAME") fail("no frame");
+if (f.getAttribute("src") !== "https://pdw.example.test/mutation-review/inline/requests/req-1") fail("frame src " + f.getAttribute("src"));
+if (v.document.getElementById("inline").hidden) fail("inline section hidden");
+f.contentWindow = { name: "pdw-frame" };
+// A message from some other window claiming to be PDW is ignored.
+v.deliverFrom({ name: "impostor" }, { source: "pdw-inline-review", requestId: "req-1", state: "decided", height: 999 });
+v.deliverFrom(f.contentWindow, { source: "pdw-inline-review", requestId: "other", state: "decided", height: 999 });
+v.deliverFrom(f.contentWindow, { source: "pdw-inline-review", requestId: "req-1", state: "signed_out", height: 150 });
+if (f.style.height !== "150px") fail("frame height " + f.style.height);
+if (!/Sign in once/.test(note().textContent)) fail("signed-out note: " + note().textContent);
+v.deliverFrom(f.contentWindow, { source: "pdw-inline-review", requestId: "req-1", state: "decided", height: 90 });
+const after = await v.next((m) => m.method === "tools/call", "poll after the decision");
+v.respond(after.id, { content: [{ type: "text", text: JSON.stringify(data.done) }] });
+await v.settle();
+if (frame()) fail("the frame stayed after the request ran");
+if (v.document.getElementById("status").textContent !== "succeeded") fail("status not refreshed");
+`)
+}
+
+// Fallbacks: no public base URL frames nothing; a browser that keeps no
+// third-party cookie, or a frame the host never loads, leaves the review
+// link -- and polling still shows the decision made there.
+func TestReviewAppFallsBackToTheReviewLink(t *testing.T) {
+	service := NewService(newAPIFakeStore(reviewAppRequest()), Config{})
+	status, _ := service.ReviewStatus(agentContext("tok-a", "agent-a"), ReviewStatusInput{RequestID: "req-1"})
+	data, _ := json.Marshal(map[string]any{"pending": status})
+	mcpappstest.Run(t, ReviewAppHTML(""), data, reviewAppScenarioPrelude+`
+const poll = await v.next((m) => m.method === "tools/call", "poll");
+v.respond(poll.id, { content: [{ type: "text", text: JSON.stringify(data.pending) }] });
+await v.settle();
+if (frame()) fail("framed without an origin");
+if (!/public URL/.test(note().textContent) || note().hidden) fail("no-origin note: " + note().textContent);
+v.document.getElementById("open").click();
+const link = await v.next((m) => m.method === "ui/open-link", "open-link");
+if (link.params.url !== "https://pdw.example.test/mutation-review/requests/req-1") fail("link " + link.params.url);
+`)
+	mcpappstest.Run(t, ReviewAppHTML("https://pdw.example.test"), data, reviewAppScenarioPrelude+`
+await v.settle();
+const f = frame();
+f.contentWindow = {};
+v.deliverFrom(f.contentWindow, { source: "pdw-inline-review", requestId: "req-1", state: "blocked", height: 60 });
+if (frame()) fail("kept a frame that cannot sign in");
+if (!/third-party cookies/.test(note().textContent)) fail("blocked note: " + note().textContent);
+
+// A frame that never answers (the host refused it) times out to the link.
+const w = mount(html, { timeScale: 0.01 });
+const winit = await w.next((m) => m.method === "ui/initialize", "init");
+w.respond(winit.id, {});
+w.notify("ui/notifications/tool-result", { content: [{ type: "text", text: JSON.stringify({ request_id: "req-1", approval_url: "https://pdw.example.test/mutation-review/requests/req-1", status: "pending_review" }) }] });
+await new Promise((r) => setTimeout(r, 150));
+if (w.document.getElementById("inline-frame").children.length) fail("a silent frame was kept");
+if (!/could not load/.test(w.document.getElementById("inline-note").textContent)) fail("timeout note");
+`)
+}
+
+// A request the status tool does not know (or will not show this agent)
+// stops the poll instead of asking every 5 s for half an hour.
+func TestReviewAppStopsPollingANotFoundRequest(t *testing.T) {
+	mcpappstest.Run(t, ReviewAppHTML("https://pdw.example.test"), nil, reviewAppScenarioPrelude+`
+const poll = await v.next((m) => m.method === "tools/call", "poll");
+v.respond(poll.id, { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "no mutation request req-1" }) }] });
+await new Promise((r) => setTimeout(r, 300)); // six 5 s intervals at this scale
+const more = v.sent.filter((m) => m.method === "tools/call" && !m._seen);
+if (more.length) fail("kept polling a missing request: " + more.length);
 `)
 }
