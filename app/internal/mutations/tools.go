@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/zachlatta/personal-data-warehouse/app/internal/mcpapps"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/tool"
 )
 
@@ -27,6 +28,8 @@ func Tools(service *Service) []tool.Tool {
 			NameStr:        "propose_mutation",
 			TitleStr:       "Propose Mutation",
 			DescriptionStr: proposeMutationDescription,
+			// MCP Apps hosts render each proposal inline (review_app.go).
+			MetaField: mcpapps.ToolMeta(ReviewAppURI),
 			Handle: func(ctx context.Context, in ProposeMutationInput) (ProposalResponse, error) {
 				response, err := service.ProposeMutation(ctx, in)
 				return response, agentFacingError(err)
@@ -59,6 +62,7 @@ func Tools(service *Service) []tool.Tool {
 				return MutationHelpFor(in)
 			},
 		},
+		reviewStatusTool(service),
 	}
 }
 

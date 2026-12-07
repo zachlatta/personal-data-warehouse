@@ -16,12 +16,14 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	pdwauth "github.com/zachlatta/personal-data-warehouse/app/internal/auth"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/mcpapps"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/tool"
 	"golang.org/x/oauth2"
 )
 
 var namePattern = regexp.MustCompile(`^[a-z]([a-z0-9_]{0,22}[a-z0-9])?$`)
 var toolPattern = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
+var errConnectionNotFound = errors.New("connection not found")
 var errUnavailable = errors.New("MCP connection is unavailable; check Connections in the PDW web interface")
 
 type Service struct {
@@ -45,25 +47,35 @@ func allowed(ctx context.Context, c *record) bool {
 }
 func exists(c *record) error {
 	if c.Version == 0 || c.Deleted {
-		return errors.New("connection not found")
+		return errConnectionNotFound
 	}
 	return nil
 }
 func (s *Service) Tools(ctx context.Context) ([]tool.Tool, error) {
+	tools, _, err := s.Snapshot(ctx)
+	return tools, err
+}
+
+// Snapshot is the tools and MCP Apps views (ui:// resources) of every
+// connection the caller in ctx is allowed, from one read of the store.
+func (s *Service) Snapshot(ctx context.Context) ([]tool.Tool, []mcpapps.Resource, error) {
 	records, err := s.store.List(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	result := []tool.Tool{}
-	for _, c := range records {
-		if !allowed(ctx, &c) {
+	var views []mcpapps.Resource
+	for i := range records {
+		c := &records[i]
+		if !allowed(ctx, c) {
 			continue
 		}
 		for _, def := range c.Tools {
 			result = append(result, &proxyTool{service: s, connection: c.Name, url: c.URL, generation: c.Generation, definition: def})
 		}
+		views = append(views, s.uiResources(c)...)
 	}
-	return result, nil
+	return result, views, nil
 }
 
 type bearerTransport struct {
@@ -246,11 +258,13 @@ func (s *Service) Refresh(ctx context.Context, id string) (refreshErr error) {
 		seen[def.Name] = true
 		defs = append(defs, def)
 	}
+	views := discoverUIResources(ctx, session)
 	return s.store.Update(ctx, id, func(current *record) error {
 		if current.Deleted || !current.Enabled || current.Generation != c.Generation || current.URL != c.URL {
 			return errUnavailable
 		}
 		current.Tools = defs
+		current.Resources = views
 		setStatus(current, statusConnected)
 		current.DiscoveryStatus = "ok"
 		current.LastDiscoveredAt = time.Now().UTC()
@@ -352,6 +366,9 @@ func (t *proxyTool) RegisterMCP(server *mcp.Server, hooks tool.Hooks) {
 	def := *t.definition
 	def.Name = t.Name()
 	def.Description = t.Description()
+	// The upstream's _meta (MCP Apps' ui.resourceUri and ui.visibility among
+	// it) is kept, with its view URI moved into this connection's namespace.
+	def.Meta = t.mcpMeta()
 	server.AddTool(&def, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if hooks.OnCall != nil {
 			hooks.OnCall(ctx, t.Name())

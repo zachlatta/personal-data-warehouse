@@ -1,0 +1,13 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "request_id": {
+      "description": "the request_id propose_mutation returned",
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id"
+  ],
+  "type": "object"
+}

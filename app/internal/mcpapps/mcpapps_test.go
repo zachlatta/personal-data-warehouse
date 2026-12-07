@@ -1,0 +1,94 @@
+package mcpapps
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func decodeMeta(t *testing.T, raw string) map[string]any {
+	t.Helper()
+	var meta map[string]any
+	if err := json.Unmarshal([]byte(raw), &meta); err != nil {
+		t.Fatal(err)
+	}
+	return meta
+}
+
+func TestToolUIFromMetaReadsTheNestedAndTheLegacyKey(t *testing.T) {
+	ui, ok := ToolUIFromMeta(decodeMeta(t, `{"ui":{"resourceUri":"ui://board/view","visibility":["app"]}}`))
+	if !ok || ui.ResourceURI != "ui://board/view" || len(ui.Visibility) != 1 || ui.ModelVisible() || !ui.AppVisible() {
+		t.Fatalf("nested = %+v ok=%v", ui, ok)
+	}
+	ui, ok = ToolUIFromMeta(decodeMeta(t, `{"ui/resourceUri":"ui://legacy/view"}`))
+	if !ok || ui.ResourceURI != "ui://legacy/view" || !ui.ModelVisible() || !ui.AppVisible() {
+		t.Fatalf("legacy = %+v ok=%v", ui, ok)
+	}
+	if _, ok := ToolUIFromMeta(decodeMeta(t, `{"other":1}`)); ok {
+		t.Fatal("a tool without _meta.ui declared a view")
+	}
+	if _, ok := ToolUIFromMeta(nil); ok {
+		t.Fatal("nil meta declared a view")
+	}
+}
+
+func TestRewriteToolMetaMovesOnlyTheViewURI(t *testing.T) {
+	meta := decodeMeta(t, `{"ui":{"resourceUri":"ui://board/view","visibility":["model","app"]},"ui/resourceUri":"ui://board/view","vendor":{"x":1}}`)
+	out := RewriteToolMeta(meta, func(uri string) string { return "ui://connections/air/" + strings.TrimPrefix(uri, "ui://") })
+	raw, _ := json.Marshal(out)
+	want := `{"ui":{"resourceUri":"ui://connections/air/board/view","visibility":["model","app"]},"ui/resourceUri":"ui://connections/air/board/view","vendor":{"x":1}}`
+	if string(raw) != want {
+		t.Fatalf("rewritten = %s", raw)
+	}
+	if meta["ui"].(map[string]any)["resourceUri"] != "ui://board/view" {
+		t.Fatal("the upstream definition was mutated")
+	}
+}
+
+func TestToolMetaShape(t *testing.T) {
+	raw, _ := json.Marshal(ToolMeta("ui://pdw/x", VisibilityApp))
+	if string(raw) != `{"ui":{"resourceUri":"ui://pdw/x","visibility":["app"]}}` {
+		t.Fatalf("meta = %s", raw)
+	}
+	raw, _ = json.Marshal(ToolMeta("ui://pdw/x"))
+	if string(raw) != `{"ui":{"resourceUri":"ui://pdw/x"}}` {
+		t.Fatalf("meta = %s", raw)
+	}
+}
+
+func TestServerCapabilitiesAdvertiseTheExtension(t *testing.T) {
+	raw, _ := json.Marshal(ServerCapabilities())
+	if !strings.Contains(string(raw), `"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}`) || !strings.Contains(string(raw), `"logging":{}`) {
+		t.Fatalf("capabilities = %s", raw)
+	}
+}
+
+func TestInjectToolPrefixGoesBeforeTheViewsOwnScripts(t *testing.T) {
+	for _, c := range []struct{ name, html, before string }{
+		{"head", `<!doctype html><html><head><script>app()</script></head></html>`, `<html><head>`},
+		{"head with attributes", `<HTML lang="en"><HEAD data-x="1"><script>app()</script>`, `<HEAD data-x="1">`},
+		{"no head", `<html lang="en"><body><script>app()</script></body></html>`, `<html lang="en">`},
+		{"fragment", `<script>app()</script>`, ``},
+	} {
+		out := InjectToolPrefix(c.html, "air__")
+		shim := strings.Index(out, "data-pdw-mcp-app-shim")
+		app := strings.Index(out, "app()")
+		if shim < 0 || app < shim || !strings.Contains(out[:shim], c.before) {
+			t.Errorf("%s: %s", c.name, out)
+		}
+		if strings.Count(out, "data-pdw-mcp-app-shim") != 1 {
+			t.Errorf("%s: injected more than once", c.name)
+		}
+	}
+	// <header> is not <head>.
+	if out := InjectToolPrefix(`<header>x</header>`, "a__"); !strings.HasPrefix(out, "<script") {
+		t.Fatalf("matched <header>: %s", out)
+	}
+}
+
+func TestToolPrefixShimCannotBreakOutOfItsScript(t *testing.T) {
+	shim := ToolPrefixShim(`x</script><script>alert(1)</script>`)
+	if strings.Count(shim, "</script>") != 1 {
+		t.Fatalf("prefix closed the script: %s", shim)
+	}
+}

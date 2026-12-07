@@ -1,0 +1,161 @@
+// Package mcpapps holds PDW's side of the MCP Apps extension
+// (io.modelcontextprotocol/ui, protocol 2026-01-26): a tool names an
+// interactive HTML view in _meta.ui.resourceUri, the host reads that ui://
+// resource with resources/read and mounts it in a sandboxed iframe, and the
+// view talks to the host over a postMessage JSON-RPC bridge.
+//
+// Two producers use it. The MCP proxy passes an upstream server's views
+// through under a per-connection namespace (mcpproxy), and the mutation
+// service serves PDW's own review view for propose_mutation (mutations).
+package mcpapps
+
+import (
+	"context"
+	"slices"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const (
+	// ExtensionID is the capability key of the MCP Apps extension.
+	ExtensionID = "io.modelcontextprotocol/ui"
+	// ProtocolVersion is the MCP Apps protocol revision PDW speaks.
+	ProtocolVersion = "2026-01-26"
+	// MIMEType is the only content type a host mounts as an app view.
+	MIMEType = "text/html;profile=mcp-app"
+	// MaxResourceBytes is the largest view a host accepts.
+	MaxResourceBytes = 5 << 20
+	// Scheme is the URI scheme of every app view.
+	Scheme = "ui://"
+
+	// VisibilityModel lets the model see and call the tool.
+	VisibilityModel = "model"
+	// VisibilityApp lets an app view call the tool through the host.
+	VisibilityApp = "app"
+
+	// legacyResourceURIKey is the flat key early MCP-UI servers used before
+	// the extension settled on _meta.ui.resourceUri.
+	legacyResourceURIKey = "ui/resourceUri"
+)
+
+// ToolUI is a tool's _meta.ui: which view renders its calls and who may call it.
+type ToolUI struct {
+	ResourceURI string
+	// Visibility is empty when the tool did not say, which the extension
+	// reads as both the model and the app.
+	Visibility []string
+}
+
+// ToolUIFromMeta reads a tool's _meta, accepting the legacy flat key.
+// ok is false when the tool declares neither a view nor a visibility.
+func ToolUIFromMeta(meta map[string]any) (ToolUI, bool) {
+	var ui ToolUI
+	if nested, isMap := meta["ui"].(map[string]any); isMap {
+		ui.ResourceURI, _ = nested["resourceUri"].(string)
+		if raw, isList := nested["visibility"].([]any); isList {
+			for _, value := range raw {
+				if s, isString := value.(string); isString {
+					ui.Visibility = append(ui.Visibility, s)
+				}
+			}
+		} else if list, isStrings := nested["visibility"].([]string); isStrings {
+			ui.Visibility = append(ui.Visibility, list...)
+		}
+	}
+	if ui.ResourceURI == "" {
+		ui.ResourceURI, _ = meta[legacyResourceURIKey].(string)
+	}
+	return ui, ui.ResourceURI != "" || len(ui.Visibility) > 0
+}
+
+// ModelVisible reports whether the host shows the tool to the model.
+func (u ToolUI) ModelVisible() bool {
+	return len(u.Visibility) == 0 || slices.Contains(u.Visibility, VisibilityModel)
+}
+
+// AppVisible reports whether an app view may call the tool.
+func (u ToolUI) AppVisible() bool {
+	return len(u.Visibility) == 0 || slices.Contains(u.Visibility, VisibilityApp)
+}
+
+// ToolMeta builds the _meta a tool carries to name its view. visibility may be
+// empty (both the model and the app).
+func ToolMeta(resourceURI string, visibility ...string) mcp.Meta {
+	ui := map[string]any{}
+	if resourceURI != "" {
+		ui["resourceUri"] = resourceURI
+	}
+	if len(visibility) > 0 {
+		list := make([]any, 0, len(visibility))
+		for _, v := range visibility {
+			list = append(list, v)
+		}
+		ui["visibility"] = list
+	}
+	return mcp.Meta{"ui": ui}
+}
+
+// RewriteToolMeta returns a copy of meta with every resource URI the tool
+// names passed through rewrite (both the nested and the legacy key), and
+// everything else, visibility included, unchanged.
+func RewriteToolMeta(meta map[string]any, rewrite func(string) string) mcp.Meta {
+	if meta == nil {
+		return nil
+	}
+	out := mcp.Meta{}
+	for key, value := range meta {
+		out[key] = value
+	}
+	if nested, ok := meta["ui"].(map[string]any); ok {
+		copied := map[string]any{}
+		for key, value := range nested {
+			copied[key] = value
+		}
+		if uri, ok := copied["resourceUri"].(string); ok && uri != "" {
+			copied["resourceUri"] = rewrite(uri)
+		}
+		out["ui"] = copied
+	}
+	if uri, ok := out[legacyResourceURIKey].(string); ok && uri != "" {
+		out[legacyResourceURIKey] = rewrite(uri)
+	}
+	return out
+}
+
+// Resource is one app view a server lists, with how it is read.
+type Resource struct {
+	Resource *mcp.Resource
+	Read     mcp.ResourceHandler
+}
+
+// Lister lists the app views available to the caller in ctx.
+type Lister func(ctx context.Context) []Resource
+
+// Register adds resources to server. A server that registers any resource
+// advertises the resources capability, which is how a host learns it may
+// call resources/read.
+func Register(server *mcp.Server, resources []Resource) {
+	for _, r := range resources {
+		if r.Resource == nil || r.Read == nil {
+			continue
+		}
+		server.AddResource(r.Resource, r.Read)
+	}
+}
+
+// ServerCapabilities is what PDW's MCP server advertises: the SDK default
+// (logging) plus the MCP Apps extension. Tools and resources are added by the
+// SDK as they are registered.
+func ServerCapabilities() *mcp.ServerCapabilities {
+	caps := &mcp.ServerCapabilities{Logging: &mcp.LoggingCapabilities{}}
+	caps.AddExtension(ExtensionID, map[string]any{"mimeTypes": []any{MIMEType}})
+	return caps
+}
+
+// ContentSize is the decoded size of one resource content item.
+func ContentSize(content *mcp.ResourceContents) int {
+	if content == nil {
+		return 0
+	}
+	return len(content.Text) + len(content.Blob)
+}

@@ -56,7 +56,10 @@ type record struct {
 	Issuer   string
 	Pending  *pendingAuth
 	Tools    []*mcp.Tool
-	Status   string
+	// Resources are the upstream's ui:// MCP App views from its
+	// resources/list at the last discovery (see apps.go).
+	Resources []*mcp.Resource
+	Status    string
 	// StatusChangedAt is when Status last changed; LastError is the redacted
 	// cause of the last failure (a "transient:" prefix leaves Status alone).
 	// Both are also written in plain text beside the sealed payload, with

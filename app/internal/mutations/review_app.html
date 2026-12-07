@@ -1,0 +1,393 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mutation review</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --pdw-bg: var(--background, #ffffff);
+    --pdw-fg: var(--foreground, #18181b);
+    --pdw-card: var(--card, #ffffff);
+    --pdw-card-fg: var(--card-foreground, var(--pdw-fg));
+    --pdw-muted: var(--muted, #f4f4f5);
+    --pdw-muted-fg: var(--muted-foreground, #71717a);
+    --pdw-border: var(--border, #e4e4e7);
+    --pdw-primary: var(--primary, #18181b);
+    --pdw-primary-fg: var(--primary-foreground, #fafafa);
+    --pdw-destructive: var(--destructive, #dc2626);
+    --pdw-radius: var(--radius, 0.5rem);
+  }
+  :root[data-theme="dark"] {
+    --pdw-bg: var(--background, #09090b);
+    --pdw-fg: var(--foreground, #fafafa);
+    --pdw-card: var(--card, #18181b);
+    --pdw-muted: var(--muted, #27272a);
+    --pdw-muted-fg: var(--muted-foreground, #a1a1aa);
+    --pdw-border: var(--border, #3f3f46);
+    --pdw-primary: var(--primary, #fafafa);
+    --pdw-primary-fg: var(--primary-foreground, #18181b);
+    --pdw-destructive: var(--destructive, #f87171);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: transparent; }
+  body {
+    font: 13px/1.45 var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif);
+    color: var(--pdw-fg);
+  }
+  .card {
+    background: var(--pdw-card); color: var(--pdw-card-fg);
+    border: 1px solid var(--pdw-border); border-radius: var(--pdw-radius);
+    padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;
+  }
+  header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  h1 { font-size: 14px; font-weight: 600; margin: 0; overflow-wrap: anywhere; }
+  .sub { color: var(--pdw-muted-fg); font-size: 12px; overflow-wrap: anywhere; }
+  .badge {
+    flex: none; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+    background: var(--pdw-muted); color: var(--pdw-fg); white-space: nowrap;
+  }
+  .badge[data-tone="good"] { background: color-mix(in srgb, #16a34a 18%, transparent); }
+  .badge[data-tone="bad"] { background: color-mix(in srgb, var(--pdw-destructive) 20%, transparent); color: var(--pdw-destructive); }
+  .badge[data-tone="wait"] { background: color-mix(in srgb, #d97706 20%, transparent); }
+  ul.mutations { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  li.mutation { border: 1px solid var(--pdw-border); border-radius: calc(var(--pdw-radius) - 2px); padding: 8px 10px; }
+  .row { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .type { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; font-weight: 600; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 6px 0 0; font-size: 12px; }
+  dt { color: var(--pdw-muted-fg); }
+  dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 8.5em; overflow: auto; }
+  .error { color: var(--pdw-destructive); font-size: 12px; overflow-wrap: anywhere; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button {
+    font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+    border-radius: calc(var(--pdw-radius) - 2px); padding: 6px 12px;
+    border: 1px solid var(--pdw-border); background: transparent; color: var(--pdw-fg);
+  }
+  button.primary { background: var(--pdw-primary); color: var(--pdw-primary-fg); border-color: var(--pdw-primary); }
+  button:disabled { opacity: .5; cursor: default; }
+  textarea {
+    width: 100%; min-height: 56px; resize: vertical; font: inherit; font-size: 12px;
+    color: var(--pdw-fg); background: var(--pdw-bg);
+    border: 1px solid var(--pdw-border); border-radius: calc(var(--pdw-radius) - 2px); padding: 6px 8px;
+  }
+  .note { color: var(--pdw-muted-fg); font-size: 11px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main class="card" id="app" aria-live="polite">
+  <header>
+    <div>
+      <h1 id="title">Mutation request</h1>
+      <div class="sub" id="subtitle">Waiting for the proposal…</div>
+    </div>
+    <span class="badge" id="status">proposing</span>
+  </header>
+  <div class="sub" id="reason" hidden></div>
+  <ul class="mutations" id="mutations"></ul>
+  <div class="sub" id="more" hidden></div>
+  <div class="error" id="error" hidden></div>
+  <div class="actions">
+    <button class="primary" id="open" type="button" disabled>Open review in PDW</button>
+    <button id="refresh" type="button" disabled>Refresh status</button>
+    <span class="note" id="updated"></span>
+  </div>
+  <details id="feedback-box" hidden>
+    <summary class="sub">Send feedback to the agent</summary>
+    <textarea id="feedback" placeholder="What should change? The agent can propose a corrected request."></textarea>
+    <div class="actions"><button id="send" type="button">Send feedback</button><span class="note" id="sent"></span></div>
+  </details>
+  <div class="note">Approving and denying happen only on PDW's review page, signed in as you. This view cannot run anything.</div>
+</main>
+<script>
+(function () {
+  "use strict";
+  var PROTOCOL_VERSION = "2026-01-26";
+  var STATUS_TOOL = "mutation_review_status";
+  var POLL_MS = 5000;
+  var POLL_LIMIT_MS = 30 * 60 * 1000;
+  var host = window.parent;
+  var nextId = 1;
+  var pending = {};
+  var state = { input: null, requestId: "", reviewURL: "", status: null, terminal: false, pollStarted: 0, timer: 0 };
+  var $ = function (id) { return document.getElementById(id); };
+
+  // --- JSON-RPC 2.0 over postMessage (the MCP Apps bridge) ---
+  function send(message) { host.postMessage(message, "*"); }
+  function request(method, params) {
+    var id = nextId++;
+    return new Promise(function (resolve, reject) {
+      pending[id] = { resolve: resolve, reject: reject };
+      send({ jsonrpc: "2.0", id: id, method: method, params: params || {} });
+    });
+  }
+  function notify(method, params) { send({ jsonrpc: "2.0", method: method, params: params || {} }); }
+
+  window.addEventListener("message", function (event) {
+    if (event.source !== host) return;
+    var msg = event.data;
+    if (!msg || msg.jsonrpc !== "2.0") return;
+    if (msg.id !== undefined && msg.method === undefined) {
+      var waiter = pending[msg.id];
+      if (!waiter) return;
+      delete pending[msg.id];
+      if (msg.error) waiter.reject(new Error(msg.error.message || "request failed"));
+      else waiter.resolve(msg.result);
+      return;
+    }
+    switch (msg.method) {
+      case "ui/notifications/tool-input":
+        onToolInput(msg.params && msg.params.arguments);
+        break;
+      case "ui/notifications/tool-result":
+        onToolResult(msg.params);
+        break;
+      case "ui/notifications/tool-cancelled":
+        setError("The proposal was cancelled before it finished.");
+        break;
+      case "ui/notifications/host-context-changed":
+        applyHostContext(msg.params);
+        break;
+      case "ui/resource-teardown":
+        stopPolling();
+        if (msg.id !== undefined) send({ jsonrpc: "2.0", id: msg.id, result: {} });
+        break;
+      case "ping":
+        if (msg.id !== undefined) send({ jsonrpc: "2.0", id: msg.id, result: {} });
+        break;
+      default:
+        if (msg.id !== undefined) send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "method not found" } });
+    }
+  });
+
+  // --- theme and size ---
+  function applyHostContext(ctx) {
+    if (!ctx) return;
+    if (ctx.theme === "light" || ctx.theme === "dark") document.documentElement.setAttribute("data-theme", ctx.theme);
+    var vars = ctx.styles && ctx.styles.variables;
+    if (vars && typeof vars === "object") {
+      Object.keys(vars).forEach(function (name) {
+        if (/^--[A-Za-z0-9-]+$/.test(name) && typeof vars[name] === "string") document.documentElement.style.setProperty(name, vars[name]);
+      });
+    }
+  }
+  var lastHeight = 0;
+  function reportSize() {
+    var height = Math.ceil(document.documentElement.getBoundingClientRect().height);
+    if (height === lastHeight) return;
+    lastHeight = height;
+    notify("ui/notifications/size-changed", { width: Math.ceil(document.documentElement.scrollWidth), height: height });
+  }
+  if (typeof ResizeObserver === "function") new ResizeObserver(reportSize).observe(document.documentElement);
+
+  // --- rendering (textContent only: every value here came from a payload) ---
+  function text(id, value) { var el = $(id); el.textContent = value || ""; el.hidden = !value; }
+  function setError(message) { text("error", message); reportSize(); }
+  function tone(status) {
+    if (/^(succeeded|observed|approved|executing)$/.test(status)) return "good";
+    if (/^(rejected|failed_terminal|failed_retryable|blocked_missing_credentials)$/.test(status)) return "bad";
+    if (status === "pending_review") return "wait";
+    return "";
+  }
+  function setStatus(status) {
+    var badge = $("status");
+    badge.textContent = (status || "unknown").replace(/_/g, " ");
+    badge.setAttribute("data-tone", tone(status));
+  }
+  function service(type, provider) {
+    if (provider) return provider;
+    var dot = (type || "").indexOf(".");
+    return dot > 0 ? type.slice(0, dot) : "";
+  }
+  function display(value) {
+    if (value === null || value === undefined) return "";
+    if (typeof value === "string") return value;
+    try { return JSON.stringify(value, null, 1); } catch (e) { return String(value); }
+  }
+  // Fields a reviewer looks at first, then everything else.
+  var FIRST = ["to", "cc", "bcc", "recipients", "recipient", "phone_number", "conversation", "channel", "channel_id",
+    "thread_id", "thread_ids", "subject", "summary", "title", "name", "start", "end", "text", "body", "body_text", "message"];
+  function renderMutation(m) {
+    var li = document.createElement("li");
+    li.className = "mutation";
+    var row = document.createElement("div");
+    row.className = "row";
+    var type = document.createElement("span");
+    type.className = "type";
+    type.textContent = m.type || "mutation";
+    row.appendChild(type);
+    var sub = document.createElement("span");
+    sub.className = "sub";
+    sub.textContent = [service(m.type, m.service), m.account].filter(Boolean).join(" · ");
+    row.appendChild(sub);
+    if (m.status) {
+      var badge = document.createElement("span");
+      badge.className = "badge";
+      badge.textContent = m.status.replace(/_/g, " ");
+      badge.setAttribute("data-tone", tone(m.status));
+      row.appendChild(badge);
+    }
+    li.appendChild(row);
+    var payload = m.payload || {};
+    var keys = Object.keys(payload).filter(function (k) { return k !== "type" && k !== "account" && k !== "operation"; });
+    keys.sort(function (a, b) {
+      var ia = FIRST.indexOf(a), ib = FIRST.indexOf(b);
+      return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || (a < b ? -1 : a > b ? 1 : 0);
+    });
+    if (keys.length) {
+      var dl = document.createElement("dl");
+      keys.slice(0, 14).forEach(function (k) {
+        var dt = document.createElement("dt"); dt.textContent = k.replace(/_/g, " ");
+        var dd = document.createElement("dd"); dd.textContent = display(payload[k]);
+        dl.appendChild(dt); dl.appendChild(dd);
+      });
+      li.appendChild(dl);
+    }
+    if (m.error) {
+      var err = document.createElement("div"); err.className = "error"; err.textContent = m.error; li.appendChild(err);
+    }
+    return li;
+  }
+  function renderMutations(list, total) {
+    var ul = $("mutations");
+    while (ul.firstChild) ul.removeChild(ul.firstChild);
+    (list || []).forEach(function (m) { ul.appendChild(renderMutation(m)); });
+    var shown = (list || []).length;
+    text("more", total > shown ? (total - shown) + " more mutation(s) — open the review for all of them." : "");
+  }
+  function fromInput(args) {
+    return (Array.isArray(args.mutations) ? args.mutations : []).map(function (raw) {
+      raw = raw || {};
+      var payload = {};
+      Object.keys(raw).forEach(function (k) {
+        payload[k] = /base64|^data$|^bytes$/i.test(k) ? "(bytes omitted)" : raw[k];
+      });
+      return { type: raw.type || raw.operation, account: raw.account, payload: payload };
+    });
+  }
+
+  function onToolInput(args) {
+    if (!args || typeof args !== "object") return;
+    state.input = args;
+    text("title", args.title || "Mutation request");
+    $("title").hidden = false;
+    text("reason", args.reason || "");
+    if (!state.status) {
+      var list = fromInput(args);
+      renderMutations(list, list.length);
+      text("subtitle", "Proposing " + list.length + " mutation(s)…");
+    }
+    reportSize();
+  }
+
+  function parseResult(result) {
+    if (!result) return null;
+    if (result.structuredContent && typeof result.structuredContent === "object") return result.structuredContent;
+    var blocks = result.content || [];
+    for (var i = 0; i < blocks.length; i++) {
+      if (blocks[i] && blocks[i].type === "text") {
+        try { return JSON.parse(blocks[i].text); } catch (e) { return { error: blocks[i].text }; }
+      }
+    }
+    return null;
+  }
+
+  function onToolResult(result) {
+    var data = parseResult(result);
+    if (!data) return;
+    if (result.isError || data.error) {
+      setStatus("not proposed");
+      setError(typeof data.error === "string" ? data.error : "The proposal was refused.");
+      text("subtitle", "Nothing was queued for review.");
+      return;
+    }
+    state.requestId = data.request_id || "";
+    state.reviewURL = safeURL(data.approval_url || data.review_url);
+    setStatus(data.status);
+    text("subtitle", "Request " + state.requestId);
+    $("open").disabled = !state.reviewURL;
+    $("refresh").disabled = !state.requestId;
+    $("feedback-box").hidden = !state.requestId;
+    reportSize();
+    if (state.requestId) { state.pollStarted = Date.now(); poll(); }
+  }
+
+  function safeURL(raw) {
+    if (typeof raw !== "string") return "";
+    try {
+      var url = new URL(raw);
+      return url.protocol === "https:" || url.protocol === "http:" ? url.href : "";
+    } catch (e) { return ""; }
+  }
+
+  function applyStatus(status) {
+    state.status = status;
+    state.terminal = !!status.terminal;
+    if (status.title) text("title", status.title);
+    if (status.reason) text("reason", status.reason);
+    setStatus(status.status);
+    text("subtitle", "Request " + status.request_id + (status.requested_by ? " · proposed by " + status.requested_by : ""));
+    renderMutations(status.mutations, status.mutation_count);
+    text("error", status.error || "");
+    var reviewURL = safeURL(status.review_url);
+    if (reviewURL) { state.reviewURL = reviewURL; $("open").disabled = false; }
+    text("updated", "Updated " + new Date().toLocaleTimeString());
+    reportSize();
+  }
+
+  function refresh() {
+    if (!state.requestId) return Promise.resolve();
+    return request("tools/call", { name: STATUS_TOOL, arguments: { request_id: state.requestId } }).then(function (result) {
+      var data = parseResult(result);
+      if (!data || result.isError || data.error) throw new Error((data && data.error) || "status unavailable");
+      applyStatus(data);
+    });
+  }
+
+  function stopPolling() { if (state.timer) { clearTimeout(state.timer); state.timer = 0; } }
+  function poll() {
+    stopPolling();
+    refresh().catch(function (e) { text("updated", "Status refresh failed: " + e.message); reportSize(); }).then(function () {
+      if (state.terminal || Date.now() - state.pollStarted > POLL_LIMIT_MS) return;
+      state.timer = setTimeout(poll, document.hidden ? POLL_MS * 4 : POLL_MS);
+    });
+  }
+
+  $("open").addEventListener("click", function () {
+    if (!state.reviewURL) return;
+    request("ui/open-link", { url: state.reviewURL }).catch(function (e) { setError("Could not open the review page: " + e.message); });
+    // Polling may have stopped on its time limit; reviewing restarts it.
+    if (!state.terminal) { state.pollStarted = Date.now(); poll(); }
+  });
+  $("refresh").addEventListener("click", function () {
+    state.pollStarted = Date.now();
+    poll();
+  });
+  $("send").addEventListener("click", function () {
+    var feedback = $("feedback").value.trim();
+    if (!feedback || !state.requestId) return;
+    var title = (state.status && state.status.title) || (state.input && state.input.title) || "";
+    var message = "Review feedback on mutation request " + state.requestId + (title ? " (" + title + ")" : "") + ":\n" + feedback +
+      "\n\nIf it needs changing, propose a corrected request with replaces_request_id " + state.requestId + ".";
+    $("send").disabled = true;
+    request("ui/message", { role: "user", content: [{ type: "text", text: message }] }).then(function () {
+      $("feedback").value = "";
+      text("sent", "Sent to the agent.");
+    }).catch(function (e) { text("sent", "Could not send: " + e.message); }).then(function () { $("send").disabled = false; reportSize(); });
+  });
+
+  request("ui/initialize", {
+    protocolVersion: PROTOCOL_VERSION,
+    appInfo: { name: "pdw-mutation-review", version: "1" },
+    appCapabilities: {}
+  }).then(function (result) {
+    applyHostContext(result && result.hostContext);
+    notify("ui/notifications/initialized", {});
+    reportSize();
+  }).catch(function () { reportSize(); });
+})();
+</script>
+</body>
+</html>

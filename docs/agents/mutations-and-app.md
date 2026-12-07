@@ -413,6 +413,35 @@ see `mobile/README.md`.
     `private.push_devices.capabilities` no longer holds `android_native_alerts`. Until that launch
     the server keeps sending data-only alerts, which the older build drops without a sign.
 
+## MCP Apps: the inline review view and proxied views
+
+PDW speaks the MCP Apps extension (`io.modelcontextprotocol/ui`, protocol `2026-01-26`;
+`app/internal/mcpapps`). Its MCP server advertises the extension and the `resources`
+capability.
+
+- **`propose_mutation` names `ui://pdw/mutation-review`** (`app/internal/mutations/review_app.go`,
+  `review_app.html`). A host such as T3 Code mounts it under each proposal: service, account,
+  action, payload preview, live status, a link to the review page (`ui/open-link`) and a box
+  whose text goes back to the agent as a user message (`ui/message`). It follows the host's
+  theme and CSS variables and reports its height. Its CSP reaches nothing.
+- **The view decides nothing.** It runs in the agent's own MCP session, so any tool it can call
+  the agent's token can call too. It gets one: `mutation_review_status`, app-only
+  (`_meta.ui.visibility: ["app"]`), read-only, MCP-only, and answering only the token (or,
+  for a request without one, the client name) that proposed the request. Approving and denying
+  stay on the review page and API, which agent tokens cannot use. Do not add an inline approve
+  that authenticates with anything the MCP session holds.
+- **Proxied views** (`app/internal/mcpproxy/apps.go`): discovery keeps each upstream tool's
+  `_meta` and the upstream's `ui://` resources. A tool with a view or app visibility is listed on
+  MCP under `<connection>__<tool>`, beside `connections`/`connection_call`, because a host renders
+  a view only for a tool in `tools/list`. Views are `ui://connections/<connection>/<upstream path>`,
+  listed and read only for clients the connection is shared with, and only for URIs the
+  connection declared. The read keeps `mimeType` and `_meta.ui` (CSP, permissions,
+  prefersBorder) and puts a small script first in the view's `<head>` that prefixes the view's
+  own `tools/call` names with `<connection>__`, since the view was written for upstream names.
+- Tests drive both kinds of view through a mock host in Node
+  (`app/internal/mcpapps/mcpappstest`); `testdata/schemas/mcp_tool_meta.json` pins every
+  tool's `_meta`.
+
 ## Google Drive reviewed writes
 
 `google_drive.upload_file`, `create_folder`, `add_permission`, `update_permission`

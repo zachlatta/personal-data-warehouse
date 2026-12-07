@@ -33,6 +33,7 @@ var mcpSnapshotTools = []string{
 	"propose_mutation",
 	"propose_mutation_help",
 	"withdraw_mutation",
+	"mutation_review_status",
 }
 
 func TestMCPToolInputSchemasMatchGolden(t *testing.T) {
@@ -89,6 +90,35 @@ func TestMCPToolInputSchemasMatchGolden(t *testing.T) {
 		if string(gotWithNL) != string(want) {
 			t.Fatalf("input schema for %s drifted.\n--- want ---\n%s\n--- got ---\n%s", name, want, gotWithNL)
 		}
+	}
+
+	// Every tool's _meta, in one golden: which tools an MCP Apps host renders
+	// with a view (_meta.ui.resourceUri) and which it hides from the model
+	// (_meta.ui.visibility), so adding or dropping one is a reviewed change.
+	metas := map[string]any{}
+	for _, tl := range tools.Tools {
+		if len(tl.Meta) > 0 {
+			metas[tl.Name] = tl.Meta
+		}
+	}
+	got, err := json.MarshalIndent(metas, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = append(got, '\n')
+	path := filepath.Join("testdata", "schemas", "mcp_tool_meta.json")
+	if *updateSchemaGoldens {
+		if err := os.WriteFile(path, got, 0o644); err != nil {
+			t.Fatalf("write golden: %v", err)
+		}
+		return
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read golden %s: %v (run with -update to create it)", path, err)
+	}
+	if string(got) != string(want) {
+		t.Fatalf("tool _meta drifted.\n--- want ---\n%s\n--- got ---\n%s", want, got)
 	}
 }
 

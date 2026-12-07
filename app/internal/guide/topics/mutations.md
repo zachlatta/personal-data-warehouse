@@ -22,7 +22,9 @@ the home Brother printer is one too (`printer.print_document`).
    shapes are strict. {{if .CLI}}`pdw call propose_mutation_help --data '{"type":"gmail.send_email"}'`{{else}}Pass `{"type":"gmail.send_email"}`{{end}} to get one type.
 2. {{if .CLI}}`pdw call propose_mutation --data '<json>'`{{else}}`propose_mutation`{{end}} — `mutations` is an array of `{type, ...payload}`
    entries. It returns a `request_id` and an `approval_url`; it executes nothing.
-
+{{if not .CLI}}   A host that renders MCP Apps (T3 Code) shows the proposal inline with its live status
+   and a link to the review page; the inline view cannot approve or deny either.
+{{end}}
 Supported types: `gmail.send_email`, `gmail.archive_threads`, `gmail.unarchive_threads`,
 `gmail.modify_thread_labels`, `gmail.create_filter`, `gmail.replace_filter`, `gmail.delete_filter`,
 `gmail.create_label`, `gmail.update_label`, `gmail.delete_label`, `calendar.create_event`, `calendar.update_event`,

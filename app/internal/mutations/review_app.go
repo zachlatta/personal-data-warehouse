@@ -1,0 +1,293 @@
+package mutations
+
+import (
+	"context"
+	_ "embed"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/zachlatta/personal-data-warehouse/app/internal/mcpapps"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/tool"
+)
+
+// The mutation review MCP App: a host that speaks MCP Apps renders each
+// propose_mutation call inline (service, account, action, target, payload,
+// live status) instead of a bare request id.
+//
+// The security boundary is the one the review queue already has: agents
+// propose and withdraw, only Zach's reviewer sessions approve, deny or edit.
+// The view runs inside the agent's own MCP session, so every tool it can call
+// is a tool the agent's token can call; it is therefore given exactly one,
+// the read-only ReviewStatusToolName, and decides nothing. Approving is a link
+// (ui/open-link) to PDW's authenticated review page, where the reviewer signs
+// in as themselves. Feedback typed into the view goes back to the agent as a
+// user message (ui/message), which can make the agent propose a replacement
+// but can never make anything run.
+const (
+	// ReviewAppURI is the view propose_mutation names in _meta.ui.resourceUri.
+	ReviewAppURI = "ui://pdw/mutation-review"
+	// ReviewStatusToolName is the app-only read the view polls.
+	ReviewStatusToolName = "mutation_review_status"
+	// reviewStatusMutationLimit bounds the mutations one status read returns;
+	// the view says how many more there are and links to the full review.
+	reviewStatusMutationLimit = 25
+)
+
+//go:embed review_app.html
+var reviewAppHTML string
+
+// ReviewAppHTML is the self-contained view document.
+func ReviewAppHTML() string { return reviewAppHTML }
+
+// ReviewAppResource is the ui://pdw/mutation-review resource. Its CSP lets it
+// reach nothing: everything it shows arrives over the host bridge.
+func ReviewAppResource() mcpapps.Resource {
+	meta := mcp.Meta{"ui": map[string]any{
+		"csp": map[string]any{
+			"connectDomains":  []any{},
+			"resourceDomains": []any{},
+			"frameDomains":    []any{},
+			"baseUriDomains":  []any{},
+		},
+		"prefersBorder": true,
+	}}
+	return mcpapps.Resource{
+		Resource: &mcp.Resource{
+			URI:         ReviewAppURI,
+			Name:        "mutation-review",
+			Title:       "Mutation review",
+			Description: "Inline view of a proposed PDW mutation request: what it changes, its live review status, and a link to approve or deny it in PDW's review page.",
+			MIMEType:    mcpapps.MIMEType,
+			Meta:        meta,
+		},
+		Read: func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+			if req.Params.URI != ReviewAppURI {
+				return nil, mcp.ResourceNotFoundError(req.Params.URI)
+			}
+			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{
+				URI:      ReviewAppURI,
+				MIMEType: mcpapps.MIMEType,
+				Text:     reviewAppHTML,
+				Meta:     meta,
+			}}}, nil
+		},
+	}
+}
+
+// ReviewStatusInput names the request the view shows.
+type ReviewStatusInput struct {
+	RequestID string `json:"request_id" jsonschema:"the request_id propose_mutation returned"`
+}
+
+// ReviewStatus is what the view renders: never a decision, only state.
+type ReviewStatus struct {
+	RequestID     string                 `json:"request_id"`
+	Title         string                 `json:"title"`
+	Reason        string                 `json:"reason,omitempty"`
+	Status        string                 `json:"status"`
+	Terminal      bool                   `json:"terminal"`
+	Revision      int64                  `json:"revision"`
+	ReviewURL     string                 `json:"review_url"`
+	RequestedBy   string                 `json:"requested_by,omitempty"`
+	CreatedAt     string                 `json:"created_at,omitempty"`
+	UpdatedAt     string                 `json:"updated_at,omitempty"`
+	Error         string                 `json:"error,omitempty"`
+	MutationCount int                    `json:"mutation_count"`
+	Mutations     []ReviewStatusMutation `json:"mutations"`
+}
+
+// ReviewStatusMutation is one mutation as the view lists it.
+type ReviewStatusMutation struct {
+	ID      string         `json:"id"`
+	Type    string         `json:"type"`
+	Service string         `json:"service"`
+	Account string         `json:"account,omitempty"`
+	Status  string         `json:"status"`
+	Error   string         `json:"error,omitempty"`
+	Payload map[string]any `json:"payload,omitempty"`
+}
+
+// terminalRequestStatuses end the view's polling: nothing further happens
+// to the request without a new proposal.
+var terminalRequestStatuses = map[string]bool{
+	"succeeded": true, "observed": true, "rejected": true, StatusWithdrawn: true,
+	StatusCancelled: true, "failed_terminal": true, StatusSkippedPrecondition: true,
+}
+
+// ReviewStatus reads a request for the view. Only the client that proposed
+// it may read it: the review queue is not agent-readable in SQL, and this
+// must not become a way to read another agent's proposals.
+func (s *Service) ReviewStatus(ctx context.Context, in ReviewStatusInput) (ReviewStatus, error) {
+	if s == nil || s.store == nil {
+		return ReviewStatus{}, errors.New("mutation store is not configured")
+	}
+	id := strings.TrimSpace(in.RequestID)
+	if id == "" {
+		return ReviewStatus{}, invalidProposalInput(errors.New("request_id is required"))
+	}
+	notFound := invalidProposalInput(fmt.Errorf("no mutation request %s", id))
+	request, err := s.store.GetRequest(ctx, id, MutationPage{Limit: reviewStatusMutationLimit})
+	if errors.Is(err, ErrNotFound) {
+		return ReviewStatus{}, notFound
+	}
+	if err != nil {
+		return ReviewStatus{}, err
+	}
+	if !proposedByCaller(ctx, request) {
+		return ReviewStatus{}, notFound
+	}
+	return s.reviewStatusFor(request), nil
+}
+
+// proposedByCaller binds the read to who proposed: the token id when the
+// request recorded one, else the client name.
+func proposedByCaller(ctx context.Context, request Request) bool {
+	if request.RequestedByTokenID != "" {
+		return request.RequestedByTokenID == requestTokenID(ctx)
+	}
+	return request.RequestedBy == requestActor(ctx)
+}
+
+func (s *Service) reviewStatusFor(request Request) ReviewStatus {
+	out := ReviewStatus{
+		RequestID:     request.ID,
+		Title:         request.Title,
+		Reason:        clip(request.Reason, 600),
+		Status:        request.Status,
+		Terminal:      terminalRequestStatuses[request.Status],
+		Revision:      request.Revision,
+		ReviewURL:     s.requestURL(request.ID),
+		RequestedBy:   request.RequestedBy,
+		CreatedAt:     formatTime(request.CreatedAt),
+		UpdatedAt:     formatTime(request.UpdatedAt),
+		Error:         clip(request.Error, 600),
+		MutationCount: request.MutationCount,
+		Mutations:     []ReviewStatusMutation{},
+	}
+	for _, m := range request.Mutations {
+		out.Mutations = append(out.Mutations, ReviewStatusMutation{
+			ID:      m.ID,
+			Type:    m.Operation,
+			Service: m.Provider,
+			Account: m.Account,
+			Status:  m.Status,
+			Error:   clip(m.Error, 400),
+			Payload: payloadPreview(m.Payload),
+		})
+	}
+	if out.MutationCount < len(out.Mutations) {
+		out.MutationCount = len(out.Mutations)
+	}
+	return out
+}
+
+func formatTime(t time.Time) string {
+	if t.IsZero() || t.Unix() == 0 {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+// payloadPreview is a bounded copy of a payload for display: long strings
+// clipped, long lists cut, and byte fields (an upload's base64) left out.
+func payloadPreview(payload map[string]any) map[string]any {
+	if len(payload) == 0 {
+		return nil
+	}
+	out := map[string]any{}
+	keys := make([]string, 0, len(payload))
+	for k := range payload {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if isBytesField(k) {
+			out[k] = "(bytes omitted)"
+			continue
+		}
+		out[k] = previewValue(payload[k], 0)
+		if len(out) >= 40 {
+			break
+		}
+	}
+	return out
+}
+
+func isBytesField(key string) bool {
+	k := strings.ToLower(key)
+	return strings.Contains(k, "base64") || k == "data" || k == "bytes"
+}
+
+func previewValue(v any, depth int) any {
+	switch value := v.(type) {
+	case string:
+		return clip(value, 500)
+	case []any:
+		if value == nil {
+			return []any{}
+		}
+		if depth >= 2 {
+			return fmt.Sprintf("(%d items)", len(value))
+		}
+		limit := min(len(value), 10)
+		list := make([]any, 0, limit+1)
+		for _, item := range value[:limit] {
+			list = append(list, previewValue(item, depth+1))
+		}
+		if len(value) > limit {
+			list = append(list, fmt.Sprintf("… %d more", len(value)-limit))
+		}
+		return list
+	case []string:
+		items := make([]any, len(value))
+		for i, item := range value {
+			items[i] = item
+		}
+		return previewValue(items, depth)
+	case map[string]any:
+		if depth >= 2 {
+			return fmt.Sprintf("(%d fields)", len(value))
+		}
+		nested := map[string]any{}
+		for k, item := range value {
+			if isBytesField(k) {
+				nested[k] = "(bytes omitted)"
+				continue
+			}
+			nested[k] = previewValue(item, depth+1)
+		}
+		return nested
+	default:
+		return value
+	}
+}
+
+func clip(s string, limit int) string {
+	if utf8.RuneCountInString(s) <= limit {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:limit]) + "…"
+}
+
+// reviewStatusTool is the view's one tool: app-only, read-only, and scoped
+// to the caller's own proposals.
+func reviewStatusTool(service *Service) tool.Tool {
+	return &tool.Typed[ReviewStatusInput, ReviewStatus]{
+		NameStr:        ReviewStatusToolName,
+		TitleStr:       "Mutation Review Status",
+		DescriptionStr: "Read-only status of a mutation request you proposed, for the inline mutation review view. It cannot approve, deny, edit or run anything; approval happens only in PDW's review page.",
+		SurfacesField:  tool.SurfaceMCPOnly,
+		MetaField:      mcpapps.ToolMeta(ReviewAppURI, mcpapps.VisibilityApp),
+		Handle: func(ctx context.Context, in ReviewStatusInput) (ReviewStatus, error) {
+			status, err := service.ReviewStatus(ctx, in)
+			return status, agentFacingError(err)
+		},
+	}
+}

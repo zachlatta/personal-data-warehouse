@@ -29,6 +29,12 @@ Read the tool's input definition **before the first call**. Use its exact argume
 and types, and check every unfamiliar definition before launching parallel calls.
 Some clients cache definitions; reconnect PDW in that client if newly connected tools
 have not appeared.
+
+A connected tool with an MCP Apps view (`_meta.ui.resourceUri`) is also listed under its
+own `<connection>__<tool>` name, so a host that renders MCP Apps (T3 Code) shows its view;
+its `ui://` view is served as `ui://connections/<connection>/...` to the clients the
+connection is shared with. A tool marked app-only (`_meta.ui.visibility: ["app"]`) is for
+the view to call, not the model.
 {{end}}
 When a tool's schema closes its object (`additionalProperties: false`), PDW refuses an
 argument it does not list as `invalid_input`, naming the arguments the tool takes, without
@@ -64,7 +70,8 @@ client names; a client-name restriction is not isolation from those administrato
 ## Limits and troubleshooting
 
 This version proxies tools over remote Streamable HTTP. Local stdio, legacy SSE endpoints,
-private-network addresses, resources, prompts, sampling and elicitation are not supported.
+private-network addresses, prompts, sampling and elicitation are not supported; of an
+upstream's resources, only its MCP Apps views (`ui://`) pass through.
 Each call opens an upstream session; providers must not require session-local state across
 separate tool calls. Use the provider's Streamable HTTP endpoint, not its website URL.
 

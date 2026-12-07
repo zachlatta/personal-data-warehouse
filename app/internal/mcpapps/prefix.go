@@ -1,0 +1,49 @@
+package mcpapps
+
+import (
+	"encoding/json"
+	"regexp"
+	"strings"
+)
+
+// A proxied view was written for its upstream server, so it calls tools by
+// their upstream names ("refresh_table"), while PDW lists them as
+// <connection>__<tool>. The host forwards a view's tools/call to PDW with the
+// name the view used, which PDW does not have (or, worse, which is one of
+// PDW's own tools or another connection's). ToolPrefixShim is a small script
+// PDW puts first in a proxied view's <head>: it adds the connection prefix to
+// every tools/call the view sends to the host, and nothing else.
+//
+// It replaces window.parent with an object whose postMessage renames, and
+// presents the host's messages as coming from that object, because the MCP
+// Apps SDK ignores a message whose source is not the window it posts to.
+const toolPrefixShim = `<script data-pdw-mcp-app-shim>(function(){` +
+	`var prefix=%s,host=window.parent;if(!host||host===window)return;` +
+	`function rename(m){if(!m||typeof m!=="object"||m.method!=="tools/call"||!m.params||typeof m.params.name!=="string"||m.params.name.indexOf(prefix)===0)return m;` +
+	`var p={},c={},k;for(k in m.params)p[k]=m.params[k];p.name=prefix+m.params.name;for(k in m)c[k]=m[k];c.params=p;return c;}` +
+	`var shim={postMessage:function(m,o,t){return host.postMessage(rename(m),o,t);}};` +
+	`window.addEventListener("message",function(e){if(e.source===host){try{Object.defineProperty(e,"source",{value:shim,configurable:true});}catch(_){}}},true);` +
+	`try{Object.defineProperty(window,"parent",{configurable:true,get:function(){return shim;}});}catch(_){}` +
+	`})();</script>`
+
+var headOpen = regexp.MustCompile(`(?i)<head(\s[^>]*)?>`)
+var htmlOpen = regexp.MustCompile(`(?i)<html(\s[^>]*)?>`)
+
+// ToolPrefixShim returns the script that prefixes a view's tool calls.
+func ToolPrefixShim(prefix string) string {
+	quoted, _ := json.Marshal(prefix)
+	// json.Marshal escapes <, > and & so the literal cannot close the script.
+	return strings.Replace(toolPrefixShim, "%s", string(quoted), 1)
+}
+
+// InjectToolPrefix puts the shim before any of the view's own scripts: right
+// after <head>, else right after <html>, else at the very start.
+func InjectToolPrefix(html, prefix string) string {
+	shim := ToolPrefixShim(prefix)
+	for _, open := range []*regexp.Regexp{headOpen, htmlOpen} {
+		if loc := open.FindStringIndex(html); loc != nil {
+			return html[:loc[1]] + shim + html[loc[1]:]
+		}
+	}
+	return shim + html
+}

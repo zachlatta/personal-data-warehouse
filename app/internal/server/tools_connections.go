@@ -3,11 +3,13 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/zachlatta/personal-data-warehouse/app/internal/mcpapps"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/tool"
 )
 
@@ -25,10 +27,32 @@ import (
 // switch that restored the flat listing was removed on 2026-10-01: one way to
 // reach a connected tool (C9), and production never set it.
 
+// The one exception is a tool that declares an MCP Apps view
+// (_meta.ui.resourceUri) or app visibility (_meta.ui.visibility): an MCP Apps
+// host renders a view only for a tool it finds in tools/list, and forwards a
+// view's own tools/call by name, so those tools are also listed under their
+// <connection>__<tool> name, with their _meta kept and the view URI
+// namespaced (mcpproxy/apps.go). An app-only tool (visibility ["app"]) is
+// hidden from the model by the host. They are few, and connection_call still
+// reaches them.
+
 // isConnectionTool reports whether a registry entry is a proxied upstream
 // tool, which the proxy names <connection>__<tool>.
 func isConnectionTool(t tool.Tool) bool {
 	return strings.Contains(t.Name(), "__")
+}
+
+// hasAppUI reports whether a proxied tool declares an MCP Apps view or
+// visibility, which lists it on MCP under its own name.
+func hasAppUI(t tool.Tool) bool {
+	app, ok := t.(interface {
+		AppUI() (mcpapps.ToolUI, bool)
+	})
+	if !ok {
+		return false
+	}
+	ui, declared := app.AppUI()
+	return declared && (ui.ResourceURI != "" || slices.Contains(ui.Visibility, mcpapps.VisibilityApp))
 }
 
 type connectionsInput struct {

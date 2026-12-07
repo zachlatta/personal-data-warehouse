@@ -1,0 +1,15 @@
+{
+  "mutation_review_status": {
+    "ui": {
+      "resourceUri": "ui://pdw/mutation-review",
+      "visibility": [
+        "app"
+      ]
+    }
+  },
+  "propose_mutation": {
+    "ui": {
+      "resourceUri": "ui://pdw/mutation-review"
+    }
+  }
+}

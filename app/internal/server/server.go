@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/zachlatta/personal-data-warehouse/app/internal/externalfeeds"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/feed"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/hackernewssession"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/mcpapps"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mcpproxy"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mutations"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/notifications"
@@ -167,7 +169,16 @@ func NewMCPServerWithMutations(runner query.Runner, opts query.Options, mutation
 		logger = slog.Default()
 	}
 	registry, _ := buildRegistry(runner, opts, mutationSvc, logger)
-	return newMCPServerFromRegistry(registry, logger)
+	return newMCPServerFromRegistry(registry, logger, nativeAppResources(mutationSvc)...)
+}
+
+// nativeAppResources are PDW's own MCP Apps views: the mutation review view
+// propose_mutation names, when the mutation service is configured.
+func nativeAppResources(mutationSvc *mutations.Service) []mcpapps.Resource {
+	if mutationSvc == nil {
+		return nil
+	}
+	return []mcpapps.Resource{mutations.ReviewAppResource()}
 }
 
 // buildRegistry constructs the shared query.Service and assembles the
@@ -180,18 +191,24 @@ func buildRegistry(runner query.Runner, opts query.Options, mutationSvc *mutatio
 	return tool.NewRegistry(tools, mutations.Tools(mutationSvc)), svc
 }
 
-func newMCPServerFromRegistry(registry *tool.Registry, logger *slog.Logger) *mcp.Server {
+// newMCPServerFromRegistry builds the MCP server for one request: the
+// registry's tools, plus resources, which are the MCP Apps views (ui://) the
+// caller may read -- PDW's own and those of the connections it is allowed.
+func newMCPServerFromRegistry(registry *tool.Registry, logger *slog.Logger, resources ...mcpapps.Resource) *mcp.Server {
 	serverLogger := logger.With("component", "server")
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:    "personal-data-warehouse",
 		Version: "0.1.0",
-	}, &mcp.ServerOptions{Instructions: serverInstructions})
+	}, &mcp.ServerOptions{Instructions: serverInstructions, Capabilities: mcpapps.ServerCapabilities()})
 	serverLogger.Debug("registering MCP tools")
 	hooks := mcpToolHooks(serverLogger)
 	var proxied []tool.Tool
 	for _, t := range registry.Filter(toolShowsOnMCP).All() {
 		if isConnectionTool(t) {
 			proxied = append(proxied, t)
+			if hasAppUI(t) {
+				t.RegisterMCP(server, hooks)
+			}
 			continue
 		}
 		t.RegisterMCP(server, hooks)
@@ -201,6 +218,7 @@ func newMCPServerFromRegistry(registry *tool.Registry, logger *slog.Logger) *mcp
 			t.RegisterMCP(server, hooks)
 		}
 	}
+	mcpapps.Register(server, resources)
 	return server
 }
 
@@ -564,7 +582,8 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 	// The Feed tab (docs/feed.md): an optional module, off with PDW_FEED_ENABLED=0.
 	extra = append(extra, feed.Register(mux, feed.Options{DatabaseURL: cfg.PostgresDatabaseURL, Timeout: cfg.QueryTimeout, Auth: authSvc.RequireStaticBearer(), Getenv: os.Getenv, Logger: logger})...)
 	registry, _ := buildRegistry(runner, queryOpts, mutationSvc, slog.Default(), extra...)
-	mcpServer := newMCPServerFromRegistry(registry, slog.Default())
+	nativeResources := nativeAppResources(mutationSvc)
+	mcpServer := newMCPServerFromRegistry(registry, slog.Default(), nativeResources...)
 	var proxy *mcpproxy.Service
 	if cfg.PostgresDatabaseURL != "" {
 		store, err := mcpproxy.NewPostgresStore(cfg.PostgresDatabaseURL, cfg.SecretToken, cfg.PreviousSecretToken)
@@ -623,17 +642,19 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 		mux.Handle("/api/connections", unavailable)
 		mux.Handle("/api/connections/", unavailable)
 	}
-	snapshot := func(ctx context.Context) (*tool.Registry, error) {
+	// snapshot is the registry plus the connections the caller is allowed,
+	// and the MCP Apps views (PDW's own and those connections') it may read.
+	snapshot := func(ctx context.Context) (*tool.Registry, []mcpapps.Resource) {
 		if proxy == nil {
-			return registry, nil
+			return registry, nativeResources
 		}
-		proxied, err := proxy.Tools(ctx)
+		proxied, views, err := proxy.Snapshot(ctx)
 		if err != nil {
 			// Core warehouse tools remain usable during a connection-store outage.
 			logger.WarnContext(ctx, "MCP connections unavailable; serving warehouse tools only")
-			return registry, nil
+			return registry, nativeResources
 		}
-		return tool.NewRegistry(registry.All(), proxied), nil
+		return tool.NewRegistry(registry.All(), proxied), append(slices.Clone(nativeResources), views...)
 	}
 	// Stateless: every tool here is a self-contained request/response, and
 	// clients (notably the Claude connector) reuse their Mcp-Session-Id across
@@ -644,8 +665,8 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 		if proxy == nil {
 			return mcpServer
 		}
-		current, _ := snapshot(r.Context())
-		return newMCPServerFromRegistry(current, slog.Default())
+		current, resources := snapshot(r.Context())
+		return newMCPServerFromRegistry(current, slog.Default(), resources...)
 	}, &mcp.StreamableHTTPOptions{
 		JSONResponse: true,
 		Stateless:    true,
@@ -658,10 +679,7 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 	mux.Handle("/mcp", withSearchSurface("mcp", mcpproxy.TraceMiddleware(protected)))
 
 	apiHandler := api.NewDynamicHandler(func(ctx context.Context) (*tool.Registry, error) {
-		current, err := snapshot(ctx)
-		if err != nil {
-			return nil, err
-		}
+		current, _ := snapshot(ctx)
 		return current.Filter(toolShowsOnCLI), nil
 	}, slog.Default())
 	apiProtected := authSvc.RequireStaticBearer()(withScriptExclusions(apiHandler))

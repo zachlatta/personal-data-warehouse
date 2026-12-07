@@ -50,6 +50,9 @@ type Typed[I any, O any] struct {
 	// ArgumentHint, when set, runs before decoding on the CLI/HTTP path and
 	// before normalization and validation on the MCP path.
 	ArgumentHint ArgumentHint
+	// MetaField is the tool's MCP _meta, e.g. the MCP Apps view that renders
+	// its calls (mcpapps.ToolMeta). The CLI/HTTP surface does not carry it.
+	MetaField mcp.Meta
 }
 
 func (t *Typed[I, O]) Name() string        { return t.NameStr }
@@ -143,6 +146,7 @@ func (t *Typed[I, O]) RegisterMCP(server *mcp.Server, hooks Hooks) {
 		Name:        t.NameStr,
 		Title:       t.TitleStr,
 		Description: t.DescriptionStr,
+		Meta:        t.MetaField,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input I) (*mcp.CallToolResult, any, error) {
 		return t.mcpCallToolResult(ctx, input, hooks), nil, nil
 	})
@@ -162,6 +166,7 @@ func (t *Typed[I, O]) registerNormalizingMCP(server *mcp.Server, hooks Hooks) {
 		Title:       t.TitleStr,
 		Description: t.DescriptionStr,
 		InputSchema: inputSchema,
+		Meta:        t.MetaField,
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		input := req.Params.Arguments
 		var err error
