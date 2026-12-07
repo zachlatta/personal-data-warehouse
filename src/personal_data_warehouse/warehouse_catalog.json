@@ -2870,7 +2870,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Answer benchmark (C16). Do fresh agents with only PDW answer Zach's real past questions right? Latest run: correct and right-source rates, median seconds and PDW calls, contaminated (copied) answers. A run over ten days old reads no_data."
+      "comment": "Answer benchmark (C16). Do fresh agents with only PDW answer Zach's real past questions right? Latest completed run: correct and right-source rates, median seconds and PDW calls, contaminated (copied) answers. A run over ten days old reads no_data."
     },
     {
       "id": "marts_search_benchmark_history",

@@ -8912,13 +8912,18 @@ class PostgresWarehouse:
         # reads no_data instead of an empty result. A run older than ten days
         # also reads no_data: the run is weekly and a benchmark that stopped
         # must not keep its last green. Rates are over every question asked.
+        # Only completed runs count: a run row is written at the start with the
+        # epoch as collected_at, so a deploy that kills the run leaves a row the
+        # next run resumes, and that row is not a result.
         self._ensure_view(
             "marts_answer_benchmark",
             f"""
             CREATE OR REPLACE VIEW @marts_answer_benchmark AS
-            WITH ranked AS (
+            WITH completed AS (
+                SELECT * FROM @answer_benchmark_runs WHERE collected_at > {epoch}
+            ), ranked AS (
                 SELECT r.*, row_number() OVER (ORDER BY r.collected_at DESC) AS recency
-                FROM @answer_benchmark_runs r
+                FROM completed r
             ), latest AS (
                 SELECT * FROM ranked WHERE recency = 1
             ), previous AS (
@@ -8952,7 +8957,7 @@ class PostgresWarehouse:
                 {ANSWER_CORRECT_TARGET}::numeric AS correct_target,
                 {ANSWER_MEDIAN_SECONDS_TARGET * 1000}::bigint AS elapsed_p50_target_ms,
                 {ANSWER_PDW_CALLS_TARGET}::bigint AS pdw_calls_target,
-                (SELECT count(*) FROM @answer_benchmark_runs)::bigint AS history_runs,
+                (SELECT count(*) FROM completed)::bigint AS history_runs,
                 NULLIF(p.collected_at, {epoch}) AS previous_collected_at,
                 CASE WHEN p.questions > 0 AND l.questions > 0
                      THEN round(l.correct::numeric / l.questions - p.correct::numeric / p.questions, 3)
@@ -9484,13 +9489,56 @@ class PostgresWarehouse:
     def write_answer_benchmark_run(
         self, run: Any, results: Sequence[dict[str, Any]], *, collected_at: datetime
     ) -> None:
-        """Store one run: private per-question rows, then the ops aggregate row."""
+        """Store one run: private per-question rows, then the ops aggregate row.
+
+        ``collected_at`` is when the run completed. A run row written at the
+        start carries the epoch there (``start_answer_benchmark_run``) and is
+        overwritten here: the upsert's version column is ``collected_at``.
+        """
         self._insert_rows("answer_benchmark_results", list(results), ANSWER_BENCHMARK_RESULT_COLUMNS)
         self._insert_rows(
             "answer_benchmark_runs",
             [_pipeline_health_row(run, collected_at=collected_at)],
             ANSWER_BENCHMARK_RUN_COLUMNS,
         )
+
+    def start_answer_benchmark_run(self, run: Any) -> None:
+        """The run row an unfinished run is resumed by: counts zero, ``collected_at`` the epoch."""
+        self._insert_rows(
+            "answer_benchmark_runs",
+            [_pipeline_health_row(run, collected_at=PIPELINE_HEALTH_EPOCH)],
+            ANSWER_BENCHMARK_RUN_COLUMNS,
+        )
+
+    def write_answer_benchmark_result(self, result: dict[str, Any]) -> None:
+        """One graded answer, written the moment it is graded so a deploy cannot lose it."""
+        self._insert_rows("answer_benchmark_results", [result], ANSWER_BENCHMARK_RESULT_COLUMNS)
+
+    def unfinished_answer_benchmark_run(
+        self, *, provider: str, model: str, prompt_version: str, started_after: datetime
+    ) -> dict[str, Any] | None:
+        """The newest run that started after ``started_after`` and never completed."""
+        rows = self._query_dicts(
+            "SELECT run_id, started_at FROM @answer_benchmark_runs"
+            " WHERE collected_at = %s AND provider = %s AND model = %s AND prompt_version = %s"
+            " AND started_at >= %s ORDER BY started_at DESC LIMIT 1",
+            (PIPELINE_HEALTH_EPOCH, provider, model, prompt_version, started_after),
+        )
+        return rows[0] if rows else None
+
+    def answer_benchmark_results(self, run_id: str) -> list[dict[str, Any]]:
+        return self._query_dicts(
+            "SELECT " + ", ".join(ANSWER_BENCHMARK_RESULT_COLUMNS)
+            + " FROM @answer_benchmark_results WHERE run_id = %s ORDER BY question_id",
+            (run_id,),
+        )
+
+    def latest_completed_answer_benchmark_at(self) -> datetime | None:
+        rows = self._query(
+            "SELECT max(collected_at) FROM @answer_benchmark_runs WHERE collected_at > %s",
+            (PIPELINE_HEALTH_EPOCH,),
+        )
+        return rows[0][0] if rows else None
 
     def query_timeline_refs(self, sql: str) -> list[dict[str, Any]]:
         """Run the answer benchmark's ref lookup (a read of timeline.events)."""

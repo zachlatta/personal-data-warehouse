@@ -1,8 +1,9 @@
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 
 import pytest
-from dagster import DefaultScheduleStatus, build_asset_context, build_schedule_context
+from dagster import DefaultScheduleStatus, SkipReason, build_asset_context, build_schedule_context
 
 from personal_data_warehouse.defs import answer_benchmark as asset_module
 from personal_data_warehouse.pipeline_health import DAY, pipeline
@@ -10,7 +11,8 @@ from personal_data_warehouse.pipeline_health import DAY, pipeline
 
 def test_weekly_schedule_and_health():
     schedule = asset_module.answer_benchmark_weekly
-    assert schedule.cron_schedule == '17 6 * * 2'
+    # Daily, so a missed week catches up; answer_benchmark_due keeps it weekly.
+    assert schedule.cron_schedule == '17 6 * * *'
     assert schedule.execution_timezone == 'UTC'
     assert schedule.default_status == DefaultScheduleStatus.RUNNING
     assert int(asset_module.answer_benchmark_job.tags['dagster/max_runtime']) == 21600
@@ -21,9 +23,37 @@ def test_weekly_schedule_and_health():
 def test_schedule_checks_for_active_job(monkeypatch):
     guard = Mock(return_value={})
     monkeypatch.setattr(asset_module, 'skip_if_job_active', guard)
-    context = build_schedule_context()
+    monkeypatch.setattr(asset_module, 'latest_completed_run_at', Mock(return_value=None))
+    context = build_schedule_context(scheduled_execution_time=datetime(2026, 12, 8, 6, 17, tzinfo=UTC))
     asset_module.answer_benchmark_weekly(context)
     guard.assert_called_once_with(context, job_name='answer_benchmark_job')
+
+
+TUESDAY = datetime(2026, 12, 8, 6, 17, tzinfo=UTC)
+WEDNESDAY = TUESDAY + timedelta(days=1)
+
+
+@pytest.mark.parametrize('now,last_completed,due', [
+    # The weekly slot always runs (a run in progress is the active-job guard's).
+    (TUESDAY, TUESDAY - timedelta(days=1), True),
+    # Any other day runs only when no run has completed in eight days.
+    (WEDNESDAY, WEDNESDAY - timedelta(days=7), False),
+    (WEDNESDAY, WEDNESDAY - timedelta(days=8, minutes=1), True),
+    (WEDNESDAY, None, True),
+])
+def test_the_schedule_catches_up_daily_when_no_run_completed_in_eight_days(now, last_completed, due):
+    assert asset_module.answer_benchmark_due(now, last_completed) is due
+
+
+def test_schedule_skips_an_off_day_with_a_recent_completed_run(monkeypatch):
+    monkeypatch.setattr(asset_module, 'skip_if_job_active', Mock(return_value={}))
+    monkeypatch.setattr(asset_module, 'latest_completed_run_at', Mock(return_value=WEDNESDAY - timedelta(days=2)))
+    result = asset_module.answer_benchmark_weekly(build_schedule_context(scheduled_execution_time=WEDNESDAY))
+    assert isinstance(result, SkipReason)
+    monkeypatch.setattr(asset_module, 'latest_completed_run_at', Mock(return_value=WEDNESDAY - timedelta(days=9)))
+    assert not isinstance(
+        asset_module.answer_benchmark_weekly(build_schedule_context(scheduled_execution_time=WEDNESDAY)), SkipReason
+    )
 
 
 @pytest.mark.parametrize('acquired,failed', [(False, False), (True, False), (True, True)])

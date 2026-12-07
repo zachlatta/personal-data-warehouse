@@ -102,8 +102,11 @@ uv run python scripts/answer_benchmark.py run --write
 uv run python scripts/answer_benchmark.py pull
 ```
 
-Dagster's `answer_benchmark` asset runs every Tuesday at **06:17 UTC** (`17 6 * * 2`),
-a day after the search benchmark, with its schedule enabled by default. The job skips a tick
+Dagster's `answer_benchmark` asset runs every Tuesday at **06:17 UTC**, a day after the
+search benchmark, with its schedule enabled by default. The schedule is evaluated daily
+(`17 6 * * *`): on any other day it runs only when no run has completed in eight days, so a
+missed week catches up the next morning instead of the next Tuesday. Every weekly run from
+2026-11-03 to 2026-12-01 failed or was cancelled by a deploy. The job skips a tick
 when it is already active and takes its own exclusive warehouse lock. It reads questions from
 `private.answer_benchmark_questions` and shares the recorded-run path with `run --write`.
 Pipeline health expects new data every eight days; the answer mart separately reports
@@ -116,8 +119,15 @@ A valid provider login must exist in the configured agent auth volume.
 
 The job has a **six-hour** Dagster runtime cap and each question has a ten-minute timeout.
 Fifty questions all timing out would take about 8.3 hours: Dagster cancels such a run at
-six hours. Results are saved only after all questions finish, so cancellation saves no
-partial benchmark row; the previous row ages normally and eventually reads `no_data`.
+six hours. A run survives that, and a deploy: its `ops.answer_benchmark_runs` row is written
+at the start with the epoch as `collected_at`, and each graded answer goes to
+`private.answer_benchmark_results` as soon as it is graded. The next full run resumes the
+newest unfinished run of the same provider, model and prompt version from the last seven
+days. It asks only the questions that have no answer yet, or whose agent errored as its
+container stopped, and then completes the run. `marts_ops.answer_benchmark` reads completed
+runs only. `run --write --only` or `--limit` always starts its own run. Before 2026-12-07,
+results were saved only at the end, and the redeploys of 2026-11-24 and 2026-12-01 lost 72
+graded answers.
 The first recorded baseline on 2026-10-28 took about 25 minutes for 50 questions:
 48 correct, median 22 seconds and five PDW calls.
 

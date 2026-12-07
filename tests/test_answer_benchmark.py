@@ -374,3 +374,138 @@ def test_recorded_path_loads_questions_and_persists_grades(warehouse: PostgresWa
     assert [item.question_id for item in graded] == ["q-02"]
     stored = warehouse._query_dicts("SELECT question_id, correct FROM @answer_benchmark_results")
     assert [(r["question_id"], r["correct"]) for r in stored] == [("q-02", 1)]
+
+
+# -- surviving a deploy ----------------------------------------------------------
+
+
+class _Killed(BaseException):
+    """A deploy killing the run mid-question: not an Exception the runner may absorb."""
+
+
+class _RecordingAgent:
+    def __init__(self, *, kill_on: str = "") -> None:
+        self.asked: list[str] = []
+        self._kill_on = kill_on
+
+    def ask(self, question):
+        if question.question_id == self._kill_on:
+            raise _Killed()
+        self.asked.append(question.question_id)
+        return _attempt("Confirmed Sept 3.", [])
+
+
+def _publish(warehouse: PostgresWarehouse, count: int) -> list[str]:
+    ids = [f"q-{index:02d}" for index in range(1, count + 1)]
+    warehouse.publish_answer_benchmark_questions(
+        [question_row(_question(question_id=qid), updated_at=T0) for qid in ids]
+    )
+    return ids
+
+
+def _recorded(warehouse: PostgresWarehouse, agent: Any, **overrides: Any):
+    values: dict[str, Any] = dict(warehouse=warehouse, agent=agent, provider="codex", model="gpt-6.1-sol")
+    values.update(overrides)
+    return run_recorded_benchmark(**values)
+
+
+def test_an_interrupted_run_keeps_its_answers_and_the_next_run_grades_only_the_rest(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """C16 must survive a deploy.
+
+    On 2026-11-24 and 2026-12-01 a redeploy cancelled the weekly run at
+    question 49 and 23 of 50, and every graded answer was lost because results
+    were written only when the run ended. Each answer is now written as it is
+    graded, under a run row created at the start; the next run resumes that run,
+    asks only the questions it lacks, and completes it.
+    """
+    warehouse.ensure_pipeline_health_tables()
+    ids = _publish(warehouse, 5)
+
+    first = _RecordingAgent(kill_on="q-04")
+    with pytest.raises(_Killed):
+        _recorded(warehouse, first)
+    assert first.asked == ["q-01", "q-02", "q-03"]
+    kept = warehouse._query_dicts("SELECT run_id, question_id FROM @answer_benchmark_results ORDER BY 2")
+    assert [row["question_id"] for row in kept] == ["q-01", "q-02", "q-03"]
+    # An unfinished run is not a result: the mart still reads only completed runs.
+    mart = warehouse._query_dicts("SELECT status, run_id, history_runs FROM @marts_answer_benchmark")[0]
+    assert (mart["status"], mart["run_id"], mart["history_runs"]) == ("no_data", None, 0)
+
+    second = _RecordingAgent()
+    summary, graded = _recorded(warehouse, second)
+    assert second.asked == ["q-04", "q-05"]
+    assert summary.run_id == kept[0]["run_id"]
+    assert summary.questions == 5 and summary.correct == 5
+    assert sorted(item.question_id for item in graded) == ids
+    mart = warehouse._query_dicts("SELECT status, run_id, questions, history_runs FROM @marts_answer_benchmark")[0]
+    assert (mart["status"], mart["run_id"], mart["questions"], mart["history_runs"]) == ("ok", summary.run_id, 5, 1)
+
+    # A completed run is never resumed: the next run starts over.
+    third = _RecordingAgent()
+    again, _ = _recorded(warehouse, third)
+    assert third.asked == ids and again.run_id != summary.run_id
+    assert warehouse._query_dicts("SELECT history_runs FROM @marts_answer_benchmark")[0]["history_runs"] == 2
+
+
+def test_only_a_recent_unfinished_run_of_the_same_model_is_resumed(warehouse: PostgresWarehouse) -> None:
+    warehouse.ensure_pipeline_health_tables()
+    ids = _publish(warehouse, 3)
+    with pytest.raises(_Killed):
+        _recorded(warehouse, _RecordingAgent(kill_on="q-02"))
+
+    # Another model's run is not this one's to finish.
+    other = _RecordingAgent()
+    _recorded(warehouse, other, model="other-model")
+    assert other.asked == ids
+
+    # Older than seven days, the questions and the agent have moved on.
+    warehouse._command(
+        "UPDATE @answer_benchmark_runs SET started_at = started_at - interval '8 days'"
+        " WHERE model = 'gpt-6.1-sol'"
+    )
+    stale = _RecordingAgent()
+    _recorded(warehouse, stale)
+    assert stale.asked == ids
+
+    # A partial run (--only, --limit) neither resumes nor is resumed into.
+    with pytest.raises(_Killed):
+        _recorded(warehouse, _RecordingAgent(kill_on="q-02"))
+    partial = _RecordingAgent()
+    _recorded(warehouse, partial, only=["q-01"])
+    assert partial.asked == ["q-01"]
+    full = _RecordingAgent()
+    _recorded(warehouse, full)
+    assert full.asked == ["q-02", "q-03"]
+
+
+def test_an_errored_question_is_asked_again_when_its_run_resumes(warehouse: PostgresWarehouse) -> None:
+    """A question that errored as the container went down was not graded."""
+    warehouse.ensure_pipeline_health_tables()
+    _publish(warehouse, 3)
+
+    class DyingAgent(_RecordingAgent):
+        def ask(self, question):
+            if question.question_id == "q-02":
+                return _attempt("", [], status="error", error="container stopped")
+            return super().ask(question)
+
+    with pytest.raises(_Killed):
+        _recorded(warehouse, DyingAgent(kill_on="q-03"))
+    resumed = _RecordingAgent()
+    summary, _ = _recorded(warehouse, resumed)
+    assert resumed.asked == ["q-02", "q-03"]
+    assert summary.questions == 3 and summary.errors == 0
+
+
+def test_the_latest_completed_run_ignores_an_unfinished_one(warehouse: PostgresWarehouse) -> None:
+    warehouse.ensure_pipeline_health_tables()
+    assert warehouse.latest_completed_answer_benchmark_at() is None
+    _publish(warehouse, 2)
+    _recorded(warehouse, _RecordingAgent())
+    completed = warehouse.latest_completed_answer_benchmark_at()
+    assert completed is not None
+    with pytest.raises(_Killed):
+        _recorded(warehouse, _RecordingAgent(kill_on="q-02"))
+    assert warehouse.latest_completed_answer_benchmark_at() == completed

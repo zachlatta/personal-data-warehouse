@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import os
+from datetime import UTC, datetime, timedelta
 
 from dagster import (
-    DefaultScheduleStatus, Definitions, MaterializeResult, asset,
+    DefaultScheduleStatus, Definitions, MaterializeResult, SkipReason, asset,
     define_asset_job, definitions, schedule,
 )
 
@@ -17,7 +18,15 @@ from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
 ANSWER_BENCHMARK_POSTGRES_LOCK_ID = 8_407_112_990
-ANSWER_BENCHMARK_CRON = "17 6 * * 2"
+#: Evaluated daily; answer_benchmark_due keeps it to the weekly slot unless the
+#: benchmark has fallen behind. Every weekly run from 2026-11-03 to 2026-12-01
+#: failed or was cancelled by a deploy, and a weekly-only schedule left C16
+#: without a result for five weeks.
+ANSWER_BENCHMARK_CRON = "17 6 * * *"
+#: Tuesday, the weekly slot.
+ANSWER_BENCHMARK_WEEKDAY = 1
+#: With no completed run in this long, every day is a run day until one completes.
+ANSWER_BENCHMARK_CATCH_UP_AFTER = timedelta(days=8)
 
 
 def benchmark_model() -> tuple[str, str]:
@@ -74,12 +83,34 @@ answer_benchmark_job = define_asset_job(
 )
 
 
+def answer_benchmark_due(now: datetime, last_completed_at: datetime | None) -> bool:
+    """The weekly slot, or any day once no run has completed in eight days."""
+    if now.astimezone(UTC).weekday() == ANSWER_BENCHMARK_WEEKDAY:
+        return True
+    return last_completed_at is None or now - last_completed_at > ANSWER_BENCHMARK_CATCH_UP_AFTER
+
+
+def latest_completed_run_at() -> datetime | None:
+    warehouse = warehouse_from_settings(load_settings(require_gmail=False))
+    try:
+        return warehouse.latest_completed_answer_benchmark_at()
+    finally:
+        warehouse.close()
+
+
 @schedule(
     cron_schedule=ANSWER_BENCHMARK_CRON, execution_timezone="UTC",
     job=answer_benchmark_job, default_status=DefaultScheduleStatus.RUNNING,
 )
 def answer_benchmark_weekly(context):
-    return skip_if_job_active(context, job_name="answer_benchmark_job")
+    active = skip_if_job_active(context, job_name="answer_benchmark_job")
+    if isinstance(active, SkipReason):
+        return active
+    now = context.scheduled_execution_time or datetime.now(tz=UTC)
+    last = latest_completed_run_at()
+    if not answer_benchmark_due(now, last):
+        return SkipReason(f"answer benchmark completed at {last.isoformat()}; next weekly slot is Tuesday")
+    return active
 
 
 @definitions

@@ -34,7 +34,7 @@ import logging
 import re
 import uuid
 from dataclasses import asdict, dataclass, field, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Protocol, Sequence
 
@@ -76,6 +76,11 @@ PDW_CALLS_TARGET = 6
 CORRECT_FAILING_FLOOR = 0.70
 #: The run is weekly; a row older than this reads no_data.
 STALE_DAYS = 10
+#: An unfinished run younger than this is resumed rather than started over. A
+#: redeploy cancelled the runs of 2026-11-24 (at question 49 of 50) and
+#: 2026-12-01 (23 of 50); within a week the questions and the agent are the
+#: same, so the answers already graded still count.
+RESUME_DAYS = 7
 MIN_LEAK_MARKER_CHARS = 20
 MAX_TRACE_CHARS = 4_000
 
@@ -679,8 +684,51 @@ def result_row(graded: GradedAnswer, *, run_id: str) -> dict[str, Any]:
     }
 
 
+def graded_from_row(row: Mapping[str, Any]) -> GradedAnswer:
+    """A stored private.answer_benchmark_results row, back as the grade it was."""
+
+    def loads(key: str, default: Any) -> Any:
+        value = row.get(key)
+        return json.loads(value) if value else default
+
+    return GradedAnswer(
+        question_id=str(row["question_id"]),
+        agent_run_id=str(row.get("agent_run_id") or ""),
+        provider=str(row.get("provider") or ""),
+        model=str(row.get("model") or ""),
+        status=str(row.get("status") or ""),
+        error=str(row.get("error") or ""),
+        answer_text=str(row.get("answer_text") or ""),
+        cited_refs=tuple(loads("cited_refs_json", [])),
+        facts_matched=int(row.get("facts_matched") or 0),
+        facts_total=int(row.get("facts_total") or 0),
+        correct=bool(row.get("correct")),
+        source_correct=bool(row.get("source_correct")),
+        contaminated=bool(row.get("contaminated")),
+        contamination_reason=str(row.get("contamination_reason") or ""),
+        pdw_calls=int(row.get("pdw_calls") or 0),
+        invented_calls=int(row.get("invented_calls") or 0),
+        sql_errors=int(row.get("sql_errors") or 0),
+        proxy_drops=int(row.get("proxy_drops") or 0),
+        exclusion_counts=loads("exclusion_counts_json", {}),
+        elapsed_ms=int(row.get("elapsed_ms") or 0),
+        # Cut at MAX_TRACE_CHARS when stored, so it may no longer parse.
+        tool_trace=(),
+        started_at=row["started_at"],
+        completed_at=row["completed_at"],
+    )
+
+
 class AnswerBenchmarkRunner:
-    """Ask every active question, one at a time, grade, and optionally persist."""
+    """Ask every active question, one at a time, grade, and optionally persist.
+
+    With a warehouse, the run row is written first and each graded answer the
+    moment it is graded, so a run a deploy kills keeps what it graded. With
+    ``resume``, the newest unfinished run of the same provider, model and
+    prompt from the last ``RESUME_DAYS`` is continued: only the questions it
+    has no answer for (or whose agent errored, as one does when its container
+    is stopped) are asked, and the run then completes.
+    """
 
     def __init__(
         self,
@@ -702,15 +750,26 @@ class AnswerBenchmarkRunner:
         self._clock = clock or (lambda: datetime.now(tz=UTC))
 
     def run(
-        self, questions: Sequence[AnswerQuestion], *, limit: int | None = None
+        self, questions: Sequence[AnswerQuestion], *, limit: int | None = None, resume: bool = False
     ) -> tuple[AnswerBenchmarkRun, list[GradedAnswer]]:
         active = [question for question in questions if question.active]
         if limit is not None:
             active = active[:limit]
-        run_id = f"answer-{uuid.uuid4().hex}"
-        started_at = self._clock()
-        graded: list[GradedAnswer] = []
-        for index, question in enumerate(active, start=1):
+        note = "" if active else "no active questions in private.answer_benchmark_questions"
+        run_id, started_at, prior = self._resume() if resume else (None, self._clock(), [])
+        if run_id is None:
+            run_id = f"answer-{uuid.uuid4().hex}"
+            if self._warehouse is not None:
+                self._warehouse.start_answer_benchmark_run(summarize(
+                    [], run_id=run_id, provider=self._provider, model=self._model,
+                    started_at=started_at, note="unfinished",
+                ))
+        else:
+            self._log.info("answer benchmark resuming %s with %d answers graded", run_id, len(prior))
+        done = {item.question_id for item in prior}
+        todo = [question for question in active if question.question_id not in done]
+        graded: list[GradedAnswer] = list(prior)
+        for index, question in enumerate(todo, start=1):
             try:
                 attempt = self._agent.ask(question)
             except Exception as error:  # noqa: BLE001 - one broken question must not end the run
@@ -722,23 +781,39 @@ class AnswerBenchmarkRunner:
                 )
             item = grade(question, attempt, self._resolver)
             graded.append(item)
+            if self._warehouse is not None:
+                self._warehouse.write_answer_benchmark_result(result_row(item, run_id=run_id))
             self._log.info(
                 "answer benchmark %d/%d %s: %s%s, %d pdw calls, %.0fs",
-                index, len(active), question.question_id,
+                len(prior) + index, len(prior) + len(todo), question.question_id,
                 "correct" if item.correct else "wrong",
                 " (contaminated)" if item.contaminated else "",
                 item.pdw_calls, item.elapsed_ms / 1000,
             )
-        note = "" if active else "no active questions in private.answer_benchmark_questions"
         summary = summarize(
             graded, run_id=run_id, provider=self._provider, model=self._model,
             started_at=started_at, note=note,
         )
         if self._warehouse is not None:
-            self._warehouse.write_answer_benchmark_run(
-                summary, [result_row(item, run_id=run_id) for item in graded], collected_at=self._clock()
-            )
+            self._warehouse.write_answer_benchmark_run(summary, [], collected_at=self._clock())
         return summary, graded
+
+    def _resume(self) -> tuple[str | None, datetime, list[GradedAnswer]]:
+        now = self._clock()
+        if self._warehouse is None:
+            return None, now, []
+        unfinished = self._warehouse.unfinished_answer_benchmark_run(
+            provider=self._provider, model=self._model, prompt_version=PROMPT_VERSION,
+            started_after=now - timedelta(days=RESUME_DAYS),
+        )
+        if unfinished is None:
+            return None, now, []
+        run_id = str(unfinished["run_id"])
+        prior = [
+            graded_from_row(row) for row in self._warehouse.answer_benchmark_results(run_id)
+            if row.get("status") == "completed"
+        ]
+        return run_id, unfinished["started_at"], prior
 
 
 # -- ref resolution ------------------------------------------------------------
@@ -833,7 +908,12 @@ def run_recorded_benchmark(
     *, warehouse: Any, agent: AnswerAgent, provider: str, model: str,
     limit: int | None = None, only: Sequence[str] = (), logger_: Any = None,
 ) -> tuple[AnswerBenchmarkRun, list[GradedAnswer]]:
-    """Shared recorded-run path; the caller owns and closes the warehouse."""
+    """Shared recorded-run path; the caller owns and closes the warehouse.
+
+    A full run resumes the newest unfinished one; a partial run (``only`` or
+    ``limit``) always starts its own, so it never completes a full run with a
+    subset of the questions.
+    """
     warehouse.ensure_pipeline_health_tables()
     questions = [question_from_row(row) for row in warehouse.load_answer_benchmark_questions()]
     if only:
@@ -842,7 +922,7 @@ def run_recorded_benchmark(
     return AnswerBenchmarkRunner(
         agent=agent, resolver=WarehouseRefResolver(warehouse), provider=provider,
         model=model, warehouse=warehouse, logger_=logger_,
-    ).run(questions, limit=limit)
+    ).run(questions, limit=limit, resume=not only and limit is None)
 
 
 def _run_command(args: argparse.Namespace) -> int:
