@@ -325,16 +325,16 @@ def test_the_mart_judges_the_latest_run_against_the_targets(
     warehouse: PostgresWarehouse, overrides: dict[str, Any], expected: str
 ) -> None:
     warehouse.ensure_pipeline_health_tables()
-    warehouse.write_answer_benchmark_run(_run(**overrides), [], collected_at=datetime.now(tz=UTC))
+    warehouse.write_answer_benchmark_run(_run(**overrides), collected_at=datetime.now(tz=UTC))
     assert _status(warehouse) == expected
 
 
 def test_the_mart_shows_the_trend_and_goes_stale(warehouse: PostgresWarehouse) -> None:
     warehouse.ensure_pipeline_health_tables()
     now = datetime.now(tz=UTC)
-    warehouse.write_answer_benchmark_run(_run(run_id="a", correct=40, started_at=now - timedelta(days=8)), [],
+    warehouse.write_answer_benchmark_run(_run(run_id="a", correct=40, started_at=now - timedelta(days=8)),
                                          collected_at=now - timedelta(days=7))
-    warehouse.write_answer_benchmark_run(_run(run_id="b", correct=46), [], collected_at=now)
+    warehouse.write_answer_benchmark_run(_run(run_id="b", correct=46), collected_at=now)
     row = warehouse._query_dicts("SELECT * FROM @marts_answer_benchmark")[0]
     assert row["run_id"] == "b" and row["history_runs"] == 2
     assert float(row["correct_rate_change"]) == pytest.approx(0.12)

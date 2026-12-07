@@ -104,7 +104,7 @@ uv run python scripts/answer_benchmark.py pull
 
 Dagster's `answer_benchmark` asset runs every Tuesday at **06:17 UTC**, a day after the
 search benchmark, with its schedule enabled by default. The schedule is evaluated daily
-(`17 6 * * *`): on any other day it runs only when no run has completed in eight days, so a
+(`17 6 * * *`): on any other day it runs only when no run has completed in seven days, so a
 missed week catches up the next morning instead of the next Tuesday. Every weekly run from
 2026-11-03 to 2026-12-01 failed or was cancelled by a deploy. The job skips a tick
 when it is already active and takes its own exclusive warehouse lock. It reads questions from

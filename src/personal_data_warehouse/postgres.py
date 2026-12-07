@@ -9486,16 +9486,15 @@ class PostgresWarehouse:
             + " FROM @answer_benchmark_questions ORDER BY question_id"
         )
 
-    def write_answer_benchmark_run(
-        self, run: Any, results: Sequence[dict[str, Any]], *, collected_at: datetime
-    ) -> None:
-        """Store one run: private per-question rows, then the ops aggregate row.
+    def write_answer_benchmark_run(self, run: Any, *, collected_at: datetime) -> None:
+        """Complete one run: its ops aggregate row.
 
         ``collected_at`` is when the run completed. A run row written at the
         start carries the epoch there (``start_answer_benchmark_run``) and is
-        overwritten here: the upsert's version column is ``collected_at``.
+        overwritten here: the upsert's version column is ``collected_at``. The
+        per-question rows were written as each was graded
+        (``write_answer_benchmark_result``).
         """
-        self._insert_rows("answer_benchmark_results", list(results), ANSWER_BENCHMARK_RESULT_COLUMNS)
         self._insert_rows(
             "answer_benchmark_runs",
             [_pipeline_health_row(run, collected_at=collected_at)],

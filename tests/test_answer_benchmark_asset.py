@@ -36,12 +36,16 @@ WEDNESDAY = TUESDAY + timedelta(days=1)
 @pytest.mark.parametrize('now,last_completed,due', [
     # The weekly slot always runs (a run in progress is the active-job guard's).
     (TUESDAY, TUESDAY - timedelta(days=1), True),
-    # Any other day runs only when no run has completed in eight days.
+    # Any other day runs only when no run has completed in seven days.
+    (WEDNESDAY, TUESDAY - timedelta(days=1), False),
     (WEDNESDAY, WEDNESDAY - timedelta(days=7), False),
+    # Last Tuesday's run completed at 06:45, this Tuesday's failed: catch up
+    # the next morning, not two days later.
+    (WEDNESDAY, TUESDAY - timedelta(days=7) + timedelta(minutes=28), True),
     (WEDNESDAY, WEDNESDAY - timedelta(days=8, minutes=1), True),
     (WEDNESDAY, None, True),
 ])
-def test_the_schedule_catches_up_daily_when_no_run_completed_in_eight_days(now, last_completed, due):
+def test_the_schedule_catches_up_daily_when_no_run_completed_in_seven_days(now, last_completed, due):
     assert asset_module.answer_benchmark_due(now, last_completed) is due
 
 

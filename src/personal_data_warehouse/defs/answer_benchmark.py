@@ -26,7 +26,10 @@ ANSWER_BENCHMARK_CRON = "17 6 * * *"
 #: Tuesday, the weekly slot.
 ANSWER_BENCHMARK_WEEKDAY = 1
 #: With no completed run in this long, every day is a run day until one completes.
-ANSWER_BENCHMARK_CATCH_UP_AFTER = timedelta(days=8)
+#: Seven, not eight: a Tuesday run completes after the 06:17 tick, so the next
+#: Wednesday tick is under eight days from the last completion and a missed
+#: Tuesday would wait until Thursday.
+ANSWER_BENCHMARK_CATCH_UP_AFTER = timedelta(days=7)
 
 
 def benchmark_model() -> tuple[str, str]:
@@ -84,7 +87,7 @@ answer_benchmark_job = define_asset_job(
 
 
 def answer_benchmark_due(now: datetime, last_completed_at: datetime | None) -> bool:
-    """The weekly slot, or any day once no run has completed in eight days."""
+    """The weekly slot, or any day once no run has completed in seven days."""
     if now.astimezone(UTC).weekday() == ANSWER_BENCHMARK_WEEKDAY:
         return True
     return last_completed_at is None or now - last_completed_at > ANSWER_BENCHMARK_CATCH_UP_AFTER

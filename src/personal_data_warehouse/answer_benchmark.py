@@ -795,7 +795,7 @@ class AnswerBenchmarkRunner:
             started_at=started_at, note=note,
         )
         if self._warehouse is not None:
-            self._warehouse.write_answer_benchmark_run(summary, [], collected_at=self._clock())
+            self._warehouse.write_answer_benchmark_run(summary, collected_at=self._clock())
         return summary, graded
 
     def _resume(self) -> tuple[str | None, datetime, list[GradedAnswer]]:
