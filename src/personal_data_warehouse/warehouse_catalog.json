@@ -2906,7 +2906,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Failure shapes. Failed agent calls to PDW per ISO week by shape (a SQLSTATE and message, or a pdw command that does not exist), ranked by sessions; a top-three shape also top three the week before reads failing (contract C17)."
+      "comment": "Failure shapes. Failed agent calls to PDW per ISO week by shape (a SQLSTATE and message, a pdw command that does not exist, or kind call_input: a connection call refused for an argument its tool does not take), ranked by sessions; a top-three shape also top three the week before reads failing (contract C17)."
     },
     {
       "id": "marts_screen_self_audit",

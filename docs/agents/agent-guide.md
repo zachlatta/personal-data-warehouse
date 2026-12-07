@@ -105,7 +105,11 @@ their transcripts (`marts_ai_conversations.events`) and writes two things:
   ranked by sessions. A shape is the SQLSTATE plus the normalized message (aliases and
   numbers dropped), with the relations the statement read for a missing column or a
   timeout (`42703 column "id" does not exist on base_gmail.messages`). Or it is the `pdw`
-  command the CLI does not have (`pdw query`, `pdw call sql`). A top-three shape reads
+  command the CLI does not have (`pdw query`, `pdw call sql`). Or, kind `call_input`, it is
+  a `pdw call <connection>__<tool>` or MCP `connection_call` that PDW refused with
+  `invalid_input (http 400): unknown field` (`airtable__list_schema unknown field
+  "base_id"`); in the week of 2026-11-30 `intelligence__query unknown field "sql"` alone
+  was 100 sessions. These are not SQL-error sessions. A top-three shape reads
   `attention`. One that was also top three the week before reads `failing`, and that is
   what `scripts/contract_audit.py` grades as C17, on the last complete week.
 

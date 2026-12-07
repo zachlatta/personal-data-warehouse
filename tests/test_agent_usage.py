@@ -923,6 +923,59 @@ def test_top_failures_rank_each_week_and_flag_a_shape_left_unfixed(warehouse: Po
     assert len(warehouse._query_dicts("SELECT 1 FROM @marts_agent_top_failures")) == 3
 
 
+def test_an_upstream_call_with_an_unknown_argument_is_a_ranked_failure_shape(warehouse: PostgresWarehouse) -> None:
+    """C17 sees a connection call PDW refused for an argument the tool does not take.
+
+    `pdw call <connection>__<tool>` and the MCP `connection_call` twin are
+    checked against the tool's cached schema; an argument it does not list
+    fails with `invalid_input (http 400): unknown field "<key>"`. In the week
+    of 2026-11-30 one such shape was 100 sessions, invisible to a view that
+    ranked only SQL errors and invented commands. It is kind `call_input`, and
+    it is not a SQL error session.
+    """
+    import json
+
+    from personal_data_warehouse.agent_usage import AgentFailureShapeCollector, failure_shape
+
+    cli_error = (
+        'Exit code 1\npdw call: invalid_input (http 400): unknown field "base_id"; '
+        "airtable__list_schema takes: base (required), include_fields"
+    )
+    assert failure_shape("call_input", "", cli_error) == (
+        "call_input", "", 'airtable__list_schema unknown field "base_id"'
+    )
+
+    warehouse.ensure_agent_sessions_tables()
+    warehouse.ensure_pipeline_health_tables()
+    mcp_error = json.dumps({
+        "isError": True,
+        "content": [{"type": "text", "text": json.dumps({
+            "error": 'unknown fields "body", "html_body"; zrl_bot_email_control__send_email takes: to (required)'
+        }, indent=2)}],
+    })
+    warehouse.insert_agent_session_events([
+        _event("cli", 1, tool="Bash",
+               inp='{"command":"pdw call airtable__list_schema --data \'{\\"base_id\\":\\"app1\\"}\'"}'),
+        _event("cli", 2, res=cli_error),
+        _event("mcp", 1, tool="mcp__claude_ai_Personal_Data_Warehouse__connection_call",
+               inp='{"tool":"zrl_bot_email_control__send_email","arguments":{"body":"x"}}'),
+        _event("mcp", 2, res=mcp_error),
+        # A skill whose text quotes the error is data, not this call's failure.
+        _event("prose", 1, tool="Bash", inp='{"command":"pdw call skills__skill_read --data \'{}\'"}'),
+        _event("prose", 2, res='{"body": "`pdw call: invalid_input (http 400): unknown field \\"sql\\"; '
+                               'intelligence__query takes: query`"}'),
+    ])
+
+    shapes = AgentFailureShapeCollector(warehouse).run()
+    assert {(s.shape, s.kind, s.sessions) for s in shapes} == {
+        ('airtable__list_schema unknown field "base_id"', "call_input", 1),
+        ('zrl_bot_email_control__send_email unknown fields "body", "html_body"', "call_input", 1),
+    }
+    ranked = warehouse._query_dicts("SELECT shape, kind, rank FROM @marts_agent_top_failures ORDER BY rank")
+    assert [(r["kind"], r["rank"]) for r in ranked] == [("call_input", 1), ("call_input", 2)]
+    assert {s.source: s for s in AgentUsageCollector(warehouse).collect()}["all"].sql_error_sessions == 0
+
+
 def test_quoted_sql_errors_are_data(warehouse):
     from personal_data_warehouse.agent_usage import failure_shape
     wh = warehouse

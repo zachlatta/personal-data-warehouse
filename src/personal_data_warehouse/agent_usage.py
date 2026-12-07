@@ -860,6 +860,8 @@ ORDER BY source, session_id, seq
 def _expand_agent_usage_regexes(statement: str) -> str:
     return (
         statement.replace("{sql_failed}", SQL_FAILED_PREDICATE).replace("{invoked}", CLI_INVOKED_RE)
+        .replace("{call_input_error}", CALL_INPUT_ERROR_EXPR)
+        .replace("{call_input_cli}", CLI_CALL_INPUT_ERROR_RE)
         .replace("{invented}", CLI_INVENTED_RE.replace("'", "''"))
         .replace("{heredoc}", HEREDOC_RE.replace("'", "''"))
         .replace("{python_string}", PYTHON_STRING_RE.replace("'", "''"))
@@ -886,19 +888,40 @@ def _expand_agent_usage_regexes(statement: str) -> str:
     )
 
 
+#: A connection call PDW refused before reaching the upstream, because an
+#: argument is not in the tool's closed schema: the CLI's own stderr line, or
+#: the error text of an MCP ``connection_call`` that came back ``isError``.
+#: Only the call's own error line counts -- a skill or a transcript that QUOTES
+#: the message comes back as a result body, mid-line. In the week of
+#: 2026-11-30, `intelligence__query unknown field "sql"` alone was 100 sessions
+#: and C17 ranked none of it: the view held only SQL errors and invented commands.
+CLI_CALL_INPUT_ERROR_RE = r"(?:^|\n)(?:STDERR: )?pdw call: invalid_input \(http 400\): (unknown fields? [^\n]*)"
+CALL_INPUT_ERROR_EXPR = (
+    "coalesce(CASE WHEN NOT is_mcp THEN substring(result from '{call_input_cli}')"
+    " WHEN pg_input_is_valid(result, 'jsonb') AND result::jsonb->>'isError' = 'true'"
+    " THEN substring(result::jsonb #>> '{content,0,text}' from '\"error\": \"(unknown fields? .*)')"
+    " END, '')"
+)
+
+
 # Contract C17's evidence: every failed PDW call -- a SQL statement the
-# server answered with a SQLSTATE, or a command the CLI does not have -- since
-# a given instant, with enough of the request and the error to name its shape.
+# server answered with a SQLSTATE, a command the CLI does not have, or a
+# connection call refused for an unknown argument (`call_input`) -- since a
+# given instant, with enough of the request and the error to name its shape.
 # The error is cut from around the first SQLSTATE so a long result row set
 # never travels.
 AGENT_FAILURE_CALLS_SQL = _AGENT_USAGE_CALLS_CTE + """
-SELECT source, session_id, seq, occurred_at, kind, left(inp, 4000) AS inp,
+SELECT source, session_id, seq, occurred_at,
+       CASE WHEN kind = 'connection' THEN 'call_input' ELSE kind END AS kind,
+       left(inp, 4000) AS inp,
        CASE WHEN kind = 'sql'
             THEN left(result, 4000)
-            WHEN kind = 'script_error' THEN result ELSE '' END AS error
+            WHEN kind = 'script_error' THEN result
+            WHEN kind = 'connection' THEN left({call_input_error}, 1000) ELSE '' END AS error
 FROM pdw
 WHERE occurred_at >= %(since)s
-  AND (kind IN ('invented','script_error') OR (kind = 'sql' AND {sql_failed}))
+  AND (kind IN ('invented','script_error') OR (kind = 'sql' AND {sql_failed})
+       OR (kind = 'connection' AND {call_input_error} <> ''))
 ORDER BY occurred_at, source, session_id, seq
 """
 
@@ -909,6 +932,10 @@ AGENT_FAILURE_CALLS_SQL = _expand_agent_usage_regexes(AGENT_FAILURE_CALLS_SQL)
 
 
 _PY_INVENTED_RE = re.compile(CLI_INVENTED_RE.replace("[[:space:]]", r"\s"))
+#: The refusal itself: which fields, and the `<connection>__<tool>` that does not take them.
+_CALL_INPUT_RE = re.compile(
+    r'(unknown fields? "[^"]*"(?:, "[^"]*")*); ([A-Za-z0-9_-]+__[A-Za-z0-9_]+) takes:'
+)
 _SQL_ERROR_LINE_RE = re.compile(SQL_ERROR_RE + r"\s*([^\n]*?)\s*\(SQLSTATE ([0-9A-Z]{5})\)")
 _MISSING_COLUMN_RE = re.compile(r'^column "?(?:[A-Za-z_][A-Za-z0-9_]*\.)?([A-Za-z_][A-Za-z0-9_]*)"? does not exist$')
 _STATEMENT_RELATION_RE = re.compile(
@@ -940,6 +967,12 @@ def failure_shape(kind: str, inp: str, error: str) -> tuple[str, str, str] | Non
     """
     if kind == "script_error":
         return "script_error", "", "script " + re.sub(r"[^a-z_]", "", error)[:60]
+    if kind == "call_input":
+        refused = _CALL_INPUT_RE.search(_unescape(error))
+        if not refused:
+            return None
+        fields, tool = refused.groups()
+        return "call_input", "", f"{tool} {fields}"
     if kind == "invented":
         inp = _command_text(inp)
         match = _PY_INVENTED_RE.search(inp)
@@ -993,6 +1026,8 @@ def _own_sql_error(error: str):
 
 
 def _failure_example(kind: str, inp: str, error: str) -> str:
+    if kind == "call_input":
+        return _unescape(error)[:240].strip()
     if kind == "invented":
         inp = _command_text(inp)
         match = _PY_INVENTED_RE.search(inp)
