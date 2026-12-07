@@ -5,7 +5,8 @@ import re
 import pytest
 
 from personal_data_warehouse import card_redaction as cr
-from personal_data_warehouse.credential_redaction import credential_count, credential_edits, credential_kinds, redact_credentials
+from personal_data_warehouse.credential_redaction import (credential_count, credential_edits, credential_kinds,
+                                                          might_contain_credential, redact_credentials)
 from tests.credential_redaction_properties import FIXTURE, MARKER, corpus, corpus_digest, expand
 
 
@@ -29,13 +30,21 @@ def test_generated_wrappers_mask_identically():
         assert redact_credentials(expected) == expected, name
 
 
+def test_the_prefilter_passes_every_masked_shape():
+    # derived_redaction skips the masker when the prefilter says no, so an
+    # anchor missing here leaves that kind in clear text in every derived copy.
+    for name, value, expected in corpus():
+        if value != expected:
+            assert might_contain_credential(value), name
+
+
 def test_kinds_name_each_masked_shape():
     kinds = {}
     for case in FIXTURE['cases']:
         for kind, n in credential_kinds(expand(case['input'])).items():
             kinds[kind] = kinds.get(kind, 0) + n
-    assert set(kinds) == {'url_password', 'slack_token', 'github_token', 'openai_key', 'anthropic_key',
-                          'aws_secret_key', 'private_key', 'pdw_token', 'bearer_token', 'password', 'secret'}
+    assert set(kinds) == {'url_password', 'slack_token', 'github_token', 'hack_club_cdn_key', 'openai_key',
+                          'anthropic_key', 'aws_secret_key', 'private_key', 'pdw_token', 'bearer_token', 'password', 'secret'}
 
 
 def test_card_and_credential_boundaries_compose():
