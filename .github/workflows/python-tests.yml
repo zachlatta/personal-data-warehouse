@@ -113,6 +113,11 @@ jobs:
       - name: Install PDF rendering tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils
 
+      # max_connections: the default 100 is too few for the Contract suites.
+      # accesstokens' TestPostgresStoreEnforcesTheIssuersChildLimits mints 220
+      # children concurrently through an unbounded database/sql pool, and the
+      # job went red on "too many clients" from 2026-12-05 (sysadmin
+      # mew-coolify/2026-12-10-general-maintenance.md).
       - name: Start the warehouse Postgres
         run: |
           set -euo pipefail
@@ -122,7 +127,7 @@ jobs:
             -e PDW_PGBACKREST_ENABLED=false \
             -p 5432:5432 \
             "$PDW_POSTGRES_IMAGE" \
-            postgres -c shared_preload_libraries=pg_textsearch
+            postgres -c shared_preload_libraries=pg_textsearch -c max_connections=400
 
           for _ in $(seq 1 60); do
             if docker exec pdw-postgres pg_isready -U postgres -d pdw >/dev/null 2>&1; then
