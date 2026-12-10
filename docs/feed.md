@@ -417,7 +417,7 @@ video does: desktop Chrome's `<video>` cannot play it) and `less_like_this`.
 `pdw feed push` (alias `add`), `get ID [--version N]`, `update` (alias `edit`; ids,
 or `--source S` for every live card; `--clear` empties fields), `remove` (alias `delete`;
 soft), `restore ID [--version N]` or `--source S`, `history [ID] [--source S] [--full]`,
-`rank`, `save` / `unsave`, `list` (`--view saved` is the queue), `stats`, `events`. Mutations take `--agent` (default `$PDW_AGENT_NAME`,
+`rank`, `save` / `unsave`, `list` (`--view saved` is the queue), `stats`, `events`, `shelf`. Mutations take `--agent` (default `$PDW_AGENT_NAME`,
 else `$PASEO_AGENT_ID`) and `--reason`. MCP: `feed_push`, `feed_get`, `feed_update`,
 `feed_remove`, `feed_restore`, `feed_history`, `feed_rank`, `feed_list`, `feed_save`, `feed_stats`,
 `feed_events`. No scheduled agent writes the feed yet; Zach asked to hold off.
@@ -458,6 +458,7 @@ An order list puts those cards above every card you did not list, best first; us
 
 ## Turning it off
 
+- **Kindle shelf (`pdw feed shelf`)**: builds one daily reflowable AZW3 digest (`pdw-feed-shelf-YYYY-MM-DD.azw3`, titled `Feed: Thu Dec 10`) in `/mnt/us/documents` from the top unseen `picks` cards in Feed order whose readable article (`GET /api/feed/article`) is at least 600 words (up to 5 articles, with a contents page and each card's title, site, word count, `metadata.why`, and text), keeps the 7 newest shelf documents without touching other files, and logs a cardless `ui` event (`action: "kindle_shelf"`, `item_ids`, `document`) without marking cards seen. On the Kindle (`ops/kindle/pdw-feed-shelf.conf` / `pdw-feed-shelf.sh`), it runs at most once every 20 hours while awake and on Wi-Fi; turn it off by touching `/var/local/kindle-pdw/feed-shelf.paused` or running `initctl stop pdw-feed-shelf`.
 - Server: set `PDW_FEED_ENABLED=0` on the app deployment. No routes, no tools; the phone's
   tab and the web page then say the feed is off.
 - Phone: `FEED_ENABLED = false` in `mobile/src/features/feed/index.tsx` hides the tab

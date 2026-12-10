@@ -46,6 +46,8 @@ USAGE
                                         Per source, each share with what he wrote, and
                                         with --by taste or --by tag each section's or tag's results.
   pdw feed events [--item ID] [--type open,dismiss] [--since 7d] [-n 100]
+  pdw feed shelf [--dir DIR] [--source picks] [--min-words 600] [--max-articles 5] [--keep 7]
+                                        Build today's Kindle AZW3 digest of top unseen long reads.
 
 An order list puts those cards above every card you did not list, best first; use --score to place cards at exact weights.
 
@@ -91,6 +93,12 @@ READ FLAGS
   --type TYPES      events: session_start, session_end, impression, open, close,
                     expand, dismiss, undismiss, share, media, save, unsave.
   --item ID, --since TIME (2026-10-01, or 7d / 12h)
+  --dir DIR         shelf: output directory (default /mnt/us/documents).
+  --min-words N     shelf: minimum article words (default 600).
+  --max-articles N  shelf: maximum articles per document (default 5).
+  --keep N          shelf: newest shelf documents to keep (default 7).
+  --device NAME     shelf: device name on the ui event (default kindle).
+  --dry-run         shelf: select and fetch without writing or logging an event.
   --output FMT      text (default) or json.
 
 EXAMPLES
@@ -524,8 +532,10 @@ func runFeed(client *cliclient.Client, args []string, stdin io.Reader, stdout, s
 		}
 		return call("feed_events", map[string]any{"item_id": item, "source": source, "types": []string(types),
 			"since": since, "limit": limit})
+	case "shelf":
+		return runFeedShelf(client, fs, parse, &output, stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "pdw feed: unknown subcommand %q (push, get, update, remove, restore, history, rank, save, unsave, list, stats, events)\n", sub)
+		fmt.Fprintf(stderr, "pdw feed: unknown subcommand %q (push, get, update, remove, restore, history, rank, save, unsave, list, stats, events, shelf)\n", sub)
 		return 2
 	}
 }

@@ -794,6 +794,17 @@ for days or weeks, `kindle` is listed in `SCREEN_TIMELAPSE_INTERMITTENT_DEVICES`
 (`pipeline_health.py`) so 4+ days without frames does not turn `screen_timelapse` to
 `attention`.
 
+**Daily Feed shelf on the Kindle (`pdw feed shelf`).** Using that same `linux/arm` `pdw` binary,
+the `pdw-feed-shelf` Upstart job (`ops/kindle/pdw-feed-shelf.conf`, wrapper
+`ops/kindle/pdw-feed-shelf.sh`, installed by `ops/kindle/install-feed-shelf.sh`) wakes every
+15 minutes and, when the Kindle is awake, on Wi-Fi, and the newest
+`/mnt/us/documents/pdw-feed-shelf-*.azw3` is over 20 hours old, runs `pdw feed shelf` to write
+one daily reflowable AZW3 digest of up to 5 unseen `picks` long reads (≥ 600 words), prune
+older shelf documents beyond the 7 newest (leaving all other books untouched), poke
+`com.lab126.scanner`, and log a cardless `ui` `kindle_shelf` feed event without marking cards
+seen. Turn it off by touching `/var/local/kindle-pdw/feed-shelf.paused` or running
+`initctl stop pdw-feed-shelf` on the Kindle.
+
 **A CLI login token is not an ingestion signing key.** The installer must receive
 credentials whose token is the app's `PDW_SECRET_TOKEN` (or a still-accepted
 keyring secret). A working `pdw sql` login does not establish that: API access
