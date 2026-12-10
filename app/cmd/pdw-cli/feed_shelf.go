@@ -49,6 +49,7 @@ func runFeedShelf(
 	parse func() error,
 	output *string,
 	stdout, stderr io.Writer,
+	getenv func(string) string,
 ) int {
 	var (
 		dir         string
@@ -57,6 +58,7 @@ func runFeedShelf(
 		maxArticles int
 		keep        int
 		device      string
+		tz          string
 		dryRun      bool
 		noEvent     bool
 	)
@@ -66,6 +68,7 @@ func runFeedShelf(
 	fs.IntVar(&maxArticles, "max-articles", feedshelf.DefaultMaxArticles, "maximum articles per document")
 	fs.IntVar(&keep, "keep", feedshelf.DefaultKeepDocs, "newest shelf documents to keep")
 	fs.StringVar(&device, "device", feedshelf.DefaultDevice, "device name recorded on the ui event")
+	fs.StringVar(&tz, "tz", "", "IANA timezone for document title and filename date (default $PDW_TZ or America/New_York)")
 	fs.BoolVar(&dryRun, "dry-run", false, "select and fetch without writing, pruning or logging an event")
 	fs.BoolVar(&noEvent, "no-event", false, "write the document without posting the kindle_shelf feed event")
 
@@ -87,6 +90,13 @@ func runFeedShelf(
 	}
 	if keep <= 0 {
 		return fail(2, errors.New("--keep must be positive"))
+	}
+	if strings.TrimSpace(tz) == "" && getenv != nil {
+		tz = getenv("PDW_TZ")
+	}
+	loc, err := feedshelf.LoadLocation(tz)
+	if err != nil {
+		return fail(2, err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -127,7 +137,7 @@ func runFeedShelf(
 		MaxArticles: maxArticles,
 	})
 
-	now := feedShelfNow()
+	now := feedShelfNow().In(loc)
 	title := feedshelf.DocumentTitle(now)
 	filename := feedshelf.ShelfFilename(now)
 

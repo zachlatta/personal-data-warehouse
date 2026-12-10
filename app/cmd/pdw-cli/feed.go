@@ -98,6 +98,7 @@ READ FLAGS
   --max-articles N  shelf: maximum articles per document (default 5).
   --keep N          shelf: newest shelf documents to keep (default 7).
   --device NAME     shelf: device name on the ui event (default kindle).
+  --tz ZONE         shelf: IANA timezone for title and filename date (default $PDW_TZ or America/New_York).
   --dry-run         shelf: select and fetch without writing or logging an event.
   --no-event        shelf: write the document without logging the kindle_shelf event.
   --output FMT      text (default) or json.
@@ -534,7 +535,7 @@ func runFeed(client *cliclient.Client, args []string, stdin io.Reader, stdout, s
 		return call("feed_events", map[string]any{"item_id": item, "source": source, "types": []string(types),
 			"since": since, "limit": limit})
 	case "shelf":
-		return runFeedShelf(client, fs, parse, &output, stdout, stderr)
+		return runFeedShelf(client, fs, parse, &output, stdout, stderr, getenv)
 	default:
 		fmt.Fprintf(stderr, "pdw feed: unknown subcommand %q (push, get, update, remove, restore, history, rank, save, unsave, list, stats, events, shelf)\n", sub)
 		return 2

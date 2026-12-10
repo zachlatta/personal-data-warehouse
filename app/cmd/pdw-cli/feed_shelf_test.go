@@ -167,3 +167,50 @@ func TestFeedShelfDryRunDoesNotWriteOrPostEvent(t *testing.T) {
 		t.Fatalf("unexpected json output:\n%s", out)
 	}
 }
+
+func TestFeedShelfUsesNewYorkDateForLateEveningUTC(t *testing.T) {
+	origNow := feedShelfNow
+	// 01:00 UTC on Fri Dec 11 is 20:00 EST on Thu Dec 10.
+	feedShelfNow = func() time.Time { return time.Date(2026, 12, 11, 1, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { feedShelfNow = origNow })
+
+	dir := t.TempDir()
+	srv := newStubServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tools/feed_list":
+			_, _ = io.WriteString(w, `{"data":{"count":1,"items":[`+
+				`{"item_id":"picks:1","source":"picks","title":"Evening Essay","site":"a.test","url":"https://a.test/1","engagement":{"impressions":0}}`+
+				`]}}`)
+		case "/api/feed/article":
+			_, _ = io.WriteString(w, `{"url":"https://a.test/1","title":"Evening Essay","words":750,"html":"<p>`+strings.Repeat("word ", 750)+`</p>"}`)
+		case "/api/feed/events":
+			_, _ = io.WriteString(w, `{"accepted":1,"duplicates":0}`)
+		}
+	})
+
+	out, stderr, code := runCLI(t, srv.URL, "", "feed", "shelf", "--dir", dir, "--no-event", "--output", "json")
+	if code != 0 {
+		t.Fatalf("code=%d stderr=%s", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pdw-feed-shelf-2026-12-10.azw3")); err != nil {
+		t.Fatalf("expected NY date filename pdw-feed-shelf-2026-12-10.azw3: %v", err)
+	}
+	if !strings.Contains(out, `"title": "Feed: Thu Dec 10"`) || !strings.Contains(out, `"document": "pdw-feed-shelf-2026-12-10.azw3"`) {
+		t.Fatalf("unexpected output:\n%s", out)
+	}
+
+	// Explicit --tz UTC uses UTC date.
+	outUTC, stderrUTC, codeUTC := runCLI(t, srv.URL, "", "feed", "shelf", "--dir", dir, "--tz", "UTC", "--dry-run", "--output", "json")
+	if codeUTC != 0 {
+		t.Fatalf("UTC code=%d stderr=%s", codeUTC, stderrUTC)
+	}
+	if !strings.Contains(outUTC, `"title": "Feed: Fri Dec 11"`) || !strings.Contains(outUTC, `"document": "pdw-feed-shelf-2026-12-11.azw3"`) {
+		t.Fatalf("unexpected UTC output:\n%s", outUTC)
+	}
+
+	// Invalid --tz fails with exit 2 before contacting server.
+	_, _, codeBad := runCLI(t, srv.URL, "", "feed", "shelf", "--dir", dir, "--tz", "Not/A_Zone")
+	if codeBad != 2 {
+		t.Fatalf("invalid tz exit = %d, want 2", codeBad)
+	}
+}

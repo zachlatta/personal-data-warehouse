@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/leotaku/mobi"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/feed"
@@ -33,6 +34,7 @@ const (
 	DefaultKeepDocs    = 7
 	DefaultDevice      = "kindle"
 	DefaultDir         = "/mnt/us/documents"
+	DefaultTimezone    = "America/New_York"
 
 	shelfFilePrefix = "pdw-feed-shelf-"
 	shelfFileExt    = ".azw3"
@@ -62,6 +64,21 @@ type Skipped struct {
 	Title  string `json:"title,omitempty"`
 	URL    string `json:"url,omitempty"`
 	Reason string `json:"reason"`
+}
+
+// LoadLocation resolves an IANA timezone name, defaulting to DefaultTimezone
+// ("America/New_York"). Embedded time/tzdata ensures this works on devices such
+// as the Kindle that lack system zoneinfo files.
+func LoadLocation(tz string) (*time.Location, error) {
+	name := strings.TrimSpace(tz)
+	if name == "" {
+		name = DefaultTimezone
+	}
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, fmt.Errorf("invalid timezone %q: %w", name, err)
+	}
+	return loc, nil
 }
 
 // DocumentTitle formats the Kindle document title for a given date,
@@ -573,7 +590,7 @@ func BuildShelfEvent(now time.Time, document, title string, itemIDs []string) fe
 	shortHash := hex.EncodeToString(h.Sum(nil))[:12]
 	idsCopy := append([]string(nil), itemIDs...)
 	return feed.Event{
-		EventID:    fmt.Sprintf("kindle-shelf-%s-%s", now.UTC().Format("2006-01-02"), shortHash),
+		EventID:    fmt.Sprintf("kindle-shelf-%s-%s", now.Format("2006-01-02"), shortHash),
 		Type:       "ui",
 		OccurredAt: now.UTC(),
 		Metadata: map[string]any{

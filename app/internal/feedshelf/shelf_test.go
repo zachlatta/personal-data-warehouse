@@ -358,6 +358,21 @@ func TestBuildShelfEventPayloadAndDoesNotMarkSeen(t *testing.T) {
 	}
 }
 
+func TestEveningUTCFormatsAsPreviousDayInNewYork(t *testing.T) {
+	loc, err := LoadLocation("")
+	if err != nil {
+		t.Fatalf("LoadLocation default: %v", err)
+	}
+	utcEvening := time.Date(2026, 12, 11, 1, 0, 0, 0, time.UTC) // 8pm EST on Thu Dec 10
+	local := utcEvening.In(loc)
+	if got := DocumentTitle(local); got != "Feed: Thu Dec 10" {
+		t.Fatalf("DocumentTitle(%s) = %q, want %q", utcEvening, got, "Feed: Thu Dec 10")
+	}
+	if got := ShelfFilename(local); got != "pdw-feed-shelf-2026-12-10.azw3" {
+		t.Fatalf("ShelfFilename(%s) = %q, want %q", utcEvening, got, "pdw-feed-shelf-2026-12-10.azw3")
+	}
+}
+
 func mustDate(t *testing.T, s string) time.Time {
 	t.Helper()
 	d, err := time.Parse("2006-01-02", s)
