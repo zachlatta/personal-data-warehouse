@@ -46,7 +46,7 @@ USAGE
                                         Per source, each share with what he wrote, and
                                         with --by taste or --by tag each section's or tag's results.
   pdw feed events [--item ID] [--type open,dismiss] [--since 7d] [-n 100]
-  pdw feed shelf [--dir DIR] [--source picks] [--min-words 600] [--max-articles 5] [--keep 7]
+  pdw feed shelf [--dir DIR] [--source picks] [--min-words 600] [--max-articles 5] [--keep 7] [--dry-run]
                                         Build today's Kindle AZW3 digest of top unseen long reads.
 
 An order list puts those cards above every card you did not list, best first; use --score to place cards at exact weights.
@@ -99,6 +99,7 @@ READ FLAGS
   --keep N          shelf: newest shelf documents to keep (default 7).
   --device NAME     shelf: device name on the ui event (default kindle).
   --dry-run         shelf: select and fetch without writing or logging an event.
+  --no-event        shelf: write the document without logging the kindle_shelf event.
   --output FMT      text (default) or json.
 
 EXAMPLES
