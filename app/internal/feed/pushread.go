@@ -34,18 +34,25 @@ const (
 // same rule as the phone's articleUrl and cardVideo (mobile/src/features/feed/
 // article.ts, video.ts).
 func pushReadable(item normalized) bool {
-	u := strings.TrimSpace(item.URL)
+	return ReadsAsArticle(item.URL, item.Embed, item.Media)
+}
+
+// ReadsAsArticle is whether the phone reads a card with this url, embed and
+// media as an article (not an X post, not a video): the rule the push check
+// and the Kindle shelf (internal/feedshelf) share.
+func ReadsAsArticle(rawURL string, embed *Embed, media []Media) bool {
+	u := strings.TrimSpace(rawURL)
 	lower := strings.ToLower(u)
 	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
 		return false
 	}
-	if item.Embed != nil && item.Embed.Type == EmbedTypeXPost {
+	if embed != nil && embed.Type == EmbedTypeXPost {
 		return false
 	}
 	if _, ok := XStatusID(u); ok {
 		return false
 	}
-	return !cardIsVideo(u, item.Media)
+	return !cardIsVideo(u, media)
 }
 
 // cardIsVideo mirrors the phone's cardVideo: a video page with at most one

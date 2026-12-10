@@ -112,6 +112,34 @@ func TestSelectSkipsSeenShortAndFailedKeepsOrderAndCapsAtFive(t *testing.T) {
 	}
 }
 
+// The shelf reads a card as an article by the same rule the phone and the push
+// check use (feed.ReadsAsArticle), not a looser host list of its own.
+func TestSelectUsesThePhonesArticleRule(t *testing.T) {
+	items := []feed.Item{
+		{ItemID: "picks:channel", Source: "picks", Title: "Channel page", URL: "https://www.youtube.com/@somechannel"},
+		{ItemID: "picks:gif", Source: "picks", Title: "One gif", URL: "https://gif.test/post",
+			Media: []feed.Media{{Type: "gif", URL: "https://gif.test/a.gif"}}},
+		{ItemID: "picks:reel", Source: "picks", Title: "A reel", URL: "https://www.instagram.com/reel/AbCdEf123/"},
+	}
+	fetched := map[string]bool{}
+	fetcher := func(_ context.Context, rawURL string) (*feed.Article, error) {
+		fetched[rawURL] = true
+		return &feed.Article{URL: rawURL, Words: 900, HTML: wordsHTML(900, rawURL)}, nil
+	}
+	selected, skipped := Select(context.Background(), items, fetcher, SelectOptions{Source: "picks", MinWords: 600, MaxArticles: 5})
+	if len(selected) != 1 || selected[0].Item.ItemID != "picks:channel" {
+		t.Fatalf("selected = %v, want only picks:channel (skipped=%v)", selected, skipped)
+	}
+	for _, s := range skipped {
+		if s.Reason != "not_article" {
+			t.Fatalf("skipped %s for %q, want not_article", s.ItemID, s.Reason)
+		}
+	}
+	if len(fetched) != 1 {
+		t.Fatalf("fetched %v, want only the channel page", fetched)
+	}
+}
+
 func TestWriteAZW3ProducesValidContainerAndContentsListsFiveTitles(t *testing.T) {
 	now := time.Date(2026, 12, 10, 18, 0, 0, 0, time.UTC)
 	entries := make([]Entry, 5)

@@ -123,7 +123,7 @@ func Select(ctx context.Context, items []feed.Item, fetch ArticleFetcher, opts S
 			continue
 		}
 		rawURL := strings.TrimSpace(item.URL)
-		if !isReadableArticleCandidate(item, rawURL) {
+		if !feed.ReadsAsArticle(rawURL, item.Embed, item.Media) {
 			skipped = append(skipped, Skipped{ItemID: item.ItemID, Title: item.Title, URL: rawURL, Reason: "not_article"})
 			continue
 		}
@@ -151,44 +151,6 @@ func isSeenOrInactive(item feed.Item) bool {
 	}
 	if item.Engagement.Impressions > 0 || item.Engagement.FirstSeenAt != nil {
 		return true
-	}
-	return false
-}
-
-func isReadableArticleCandidate(item feed.Item, rawURL string) bool {
-	lower := strings.ToLower(rawURL)
-	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
-		return false
-	}
-	if item.Embed != nil && item.Embed.Type == feed.EmbedTypeXPost {
-		return false
-	}
-	if _, ok := feed.XStatusID(rawURL); ok {
-		return false
-	}
-	if isVideoURL(rawURL) {
-		return false
-	}
-	if len(item.Media) == 1 && item.Media[0].Type != "image" {
-		return false
-	}
-	return true
-}
-
-func isVideoURL(raw string) bool {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	host = strings.TrimPrefix(host, "www.")
-	host = strings.TrimPrefix(host, "m.")
-	host = strings.TrimPrefix(host, "music.")
-	switch host {
-	case "youtu.be", "youtube.com", "youtube-nocookie.com", "vimeo.com", "player.vimeo.com", "tiktok.com":
-		return true
-	case "instagram.com":
-		return strings.Contains(u.Path, "/reel/") || strings.Contains(u.Path, "/reels/") || strings.Contains(u.Path, "/tv/")
 	}
 	return false
 }
