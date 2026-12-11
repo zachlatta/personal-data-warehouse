@@ -9,7 +9,7 @@
 
 # The third-party packages pdw imports. This stage reruns on every app/ edit
 # (a second or two), but its output changes only when that list does.
-FROM golang:1.26.11-bookworm AS pdw-cli-deps
+FROM golang:1.26.12-bookworm AS pdw-cli-deps
 ENV CGO_ENABLED=0
 WORKDIR /src
 COPY app/go.mod app/go.sum ./
@@ -21,7 +21,7 @@ RUN go list -deps -f '{{if not .Standard}}{{if not .Module.Main}}{{.ImportPath}}
 # Std and those packages are nearly all of a cold compile (21.7 s of it vs
 # 1.6 s after a CLI edit, 2026-11-25), so they compile into a cached layer
 # keyed on the list, and a CLI edit recompiles only the module's own packages.
-FROM golang:1.26.11-bookworm AS pdw-cli
+FROM golang:1.26.12-bookworm AS pdw-cli
 ENV CGO_ENABLED=0
 WORKDIR /src
 COPY app/go.mod app/go.sum ./
