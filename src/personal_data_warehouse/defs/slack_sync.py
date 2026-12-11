@@ -394,6 +394,26 @@ def _user_sync_budget() -> timedelta:
     return timedelta(seconds=_int_env("SLACK_USER_SYNC_BUDGET_SECONDS", 3 * 60 * 60))
 
 
+def _user_sync_rate_limit_budget_seconds() -> int:
+    # A 3-hour users.list walk shares the workspace token with the 5-minute
+    # freshness pass. The 120s sleep budget designed for 5-minute runs aborted
+    # the daily walk after ~4 retries (~14k of 253k users, 2026-12-09). 600 s
+    # is five times that and still fits the job's max_runtime: the page after
+    # the last walk-budget check can spend all of it, so walk budget + this +
+    # the lock wait must stay under 13,500 s.
+    return _int_env("SLACK_USER_SYNC_RATE_LIMIT_BUDGET_SECONDS", 600)
+
+
+def _user_sync_page_interval_seconds() -> float:
+    # Slack's users.list is Tier 2 (20 req/min = 3s/page). Spacing fast pages
+    # keeps the walk from bursting into 429s while adding zero delay when a
+    # page already takes longer than 3s.
+    raw = os.getenv("SLACK_USER_SYNC_PAGE_INTERVAL_SECONDS")
+    if raw is None or not raw.strip():
+        return 3.0
+    return max(0.0, float(raw))
+
+
 def run_slack_user_sync(*, settings, warehouse, logger) -> list[SlackSyncSummary]:
     return SlackSyncRunner(
         settings=settings,
@@ -401,11 +421,12 @@ def run_slack_user_sync(*, settings, warehouse, logger) -> list[SlackSyncSummary
         logger=logger,
         sync_users=True,
         user_sync_budget=_user_sync_budget(),
+        user_page_interval_seconds=_user_sync_page_interval_seconds(),
         sync_members=False,
         use_existing_conversations=True,
         conversation_limit=0,
         sync_thread_replies=False,
-        max_rate_limit_sleep_seconds=_rate_limit_budget_seconds(),
+        max_rate_limit_sleep_seconds=_user_sync_rate_limit_budget_seconds(),
     ).sync_all()
 
 
@@ -902,7 +923,8 @@ slack_workspace_metadata_sync_job = define_asset_job(
 slack_workspace_user_sync_job = define_asset_job(
     "slack_workspace_user_sync_job",
     selection=[slack_workspace_user_sync],
-    # The 3 h walk budget plus the 30 min lock wait, under the 4 h global cap.
+    # The 3 h walk budget, the 10 min rate-limit sleep budget and the 30 min
+    # lock wait, under the 4 h global cap.
     tags={"dagster/max_runtime": "13500"},
 )
 

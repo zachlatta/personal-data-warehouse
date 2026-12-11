@@ -330,6 +330,7 @@ class SlackSyncRunner:
         sync_users: bool = True,
         user_page_limit: int | None = None,
         user_sync_budget: timedelta | None = None,
+        user_page_interval_seconds: float = 0.0,
         sync_members: bool = True,
         freshness_priority: bool = False,
         use_existing_conversations: bool = False,
@@ -379,6 +380,9 @@ class SlackSyncRunner:
         # How long one run may walk users.list before it stops at a committed
         # cursor for the next run to continue. None walks to the end.
         self._user_sync_budget = user_sync_budget
+        # Minimum wall-clock spacing between consecutive users.list pages so
+        # fast responses do not burst past Slack's Tier 2 (20 req/min) limit.
+        self._user_page_interval_seconds = max(0.0, float(user_page_interval_seconds))
         self._sync_members_enabled = sync_members
         self._freshness_priority = freshness_priority
         self._use_existing_conversations = use_existing_conversations
@@ -1416,65 +1420,81 @@ class SlackSyncRunner:
         started: float,
     ) -> int:
         users_written = 0
-        for page_index, (users, next_cursor) in enumerate(
-            iter_cursor_pages_with_cursor(
-                client,
-                "users.list",
-                "members",
-                limit=self._settings.slack_page_size,
-                call=self._call,
-                start_cursor=start_cursor,
-            ),
-            start=1,
-        ):
-            rows = [
-                user_to_row(account=account, team_id=team_id, user=user, synced_at=synced_at)
-                for user in users
-                if isinstance(user, Mapping)
-            ]
-            self._warehouse.insert_slack_users(rows)
-            users_written += len(rows)
-            now = self._now()
-            self._warehouse.insert_slack_sync_state(
-                account=account,
-                team_id=team_id,
-                object_type=SLACK_USER_LIST_STATE_TYPE,
-                object_id=SLACK_USER_LIST_OBJECT_ID,
-                cursor_ts=next_cursor,
-                last_sync_type="users",
-                status="ok" if next_cursor else SLACK_CONVERSATION_LIST_COMPLETE,
-                error="",
-                updated_at=now,
-                sync_version=sync_version_from_datetime(now),
-            )
-            self._logger.info("Synced %s Slack users for %s so far", users_written, account)
-            if not next_cursor:
+        page_started = started
+        try:
+            for page_index, (users, next_cursor) in enumerate(
+                iter_cursor_pages_with_cursor(
+                    client,
+                    "users.list",
+                    "members",
+                    limit=self._settings.slack_page_size,
+                    call=self._call,
+                    start_cursor=start_cursor,
+                ),
+                start=1,
+            ):
+                rows = [
+                    user_to_row(account=account, team_id=team_id, user=user, synced_at=synced_at)
+                    for user in users
+                    if isinstance(user, Mapping)
+                ]
+                self._warehouse.insert_slack_users(rows)
+                users_written += len(rows)
+                now = self._now()
                 self._warehouse.insert_slack_sync_state(
                     account=account,
                     team_id=team_id,
-                    object_type=SLACK_USER_LIST_PASS_STATE_TYPE,
+                    object_type=SLACK_USER_LIST_STATE_TYPE,
                     object_id=SLACK_USER_LIST_OBJECT_ID,
-                    cursor_ts="",
+                    cursor_ts=next_cursor,
                     last_sync_type="users",
-                    status="ok",
+                    status="ok" if next_cursor else SLACK_CONVERSATION_LIST_COMPLETE,
                     error="",
                     updated_at=now,
                     sync_version=sync_version_from_datetime(now),
                 )
-                self._logger.info("Finished the Slack users.list walk for %s", account)
-                break
-            if self._user_page_limit is not None and page_index >= self._user_page_limit:
-                break
-            if (
-                self._user_sync_budget is not None
-                and self._monotonic() - started >= self._user_sync_budget.total_seconds()
-            ):
-                self._logger.info(
-                    "Slack users.list walk for %s stopped at its %s budget; the next run resumes",
-                    account,
-                    self._user_sync_budget,
-                )
-                break
+                self._logger.info("Synced %s Slack users for %s so far", users_written, account)
+                if not next_cursor:
+                    self._warehouse.insert_slack_sync_state(
+                        account=account,
+                        team_id=team_id,
+                        object_type=SLACK_USER_LIST_PASS_STATE_TYPE,
+                        object_id=SLACK_USER_LIST_OBJECT_ID,
+                        cursor_ts="",
+                        last_sync_type="users",
+                        status="ok",
+                        error="",
+                        updated_at=now,
+                        sync_version=sync_version_from_datetime(now),
+                    )
+                    self._logger.info("Finished the Slack users.list walk for %s", account)
+                    break
+                if self._user_page_limit is not None and page_index >= self._user_page_limit:
+                    break
+                now_mono = self._monotonic()
+                if (
+                    self._user_sync_budget is not None
+                    and now_mono - started >= self._user_sync_budget.total_seconds()
+                ):
+                    self._logger.info(
+                        "Slack users.list walk for %s stopped at its %s budget; the next run resumes",
+                        account,
+                        self._user_sync_budget,
+                    )
+                    break
+                if self._user_page_interval_seconds > 0:
+                    remaining_pace = self._user_page_interval_seconds - (now_mono - page_started)
+                    if remaining_pace > 0:
+                        self._sleep(remaining_pace)
+                    page_started = self._monotonic()
+        except SlackRateLimitBudgetExceeded as exc:
+            self._logger.warning(
+                "Stopping Slack users.list walk for %s after rate limit budget was exhausted "
+                "(%s users synced this run; next run resumes from committed cursor): %s",
+                account,
+                users_written,
+                exc,
+            )
         return users_written
 
     def _walk_conversation_list(

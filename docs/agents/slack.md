@@ -88,8 +88,13 @@ while the `slack` pipeline read `ok` on the strength of message writes. Now each
 commits its cursor to `ops.slack_sync_state` (`object_type = 'user_list'`, status `ok`
 mid-walk, `complete` at the end); a run walks for `SLACK_USER_SYNC_BUDGET_SECONDS` (3 h)
 and stops there, and the next run continues from the cursor, so a full pass takes about
-two runs. An expired cursor restarts the walk. The job's `dagster/max_runtime` is 13,500 s
-(the budget plus the 30-minute lock wait). A walk that reaches the end stamps
+two runs. An expired cursor restarts the walk. Since 2026-12-11 the walk spaces its pages
+at least `SLACK_USER_SYNC_PAGE_INTERVAL_SECONDS` (3 s, `users.list` is Tier 2) apart and
+may sleep `SLACK_USER_SYNC_RATE_LIMIT_BUDGET_SECONDS` (600 s) on 429s: it had shared the
+five-minute runs' 120 s budget, which aborted it after about four retries on 2026-12-09.
+When that budget runs out the walk stops at its committed cursor and the run succeeds;
+the next run resumes. The job's `dagster/max_runtime` is 13,500 s (the walk budget, the
+rate-limit sleep budget and the 30-minute lock wait). A walk that reaches the end stamps
 `object_type = 'user_list_pass'`, which is the run heartbeat of the `slack_users`
 pipeline on `/pipelines`: it reads `late` after four days without a finished pass.
 

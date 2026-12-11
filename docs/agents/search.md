@@ -429,7 +429,9 @@ time-clustered slice are cheap even cold (805k rows: 461 ms cold, 401 ms warm), 
 filtered graph walk at 4% of a partition took 581 ms p50 / 7.8 s max and missed a quarter of
 the true top-400. Counting a slice instead of estimating it cost up to 1.4 s. A scoped
 graph walk keeps `ef_search` 1,000 (at 400, two of twelve slack_file queries settled in the
-wrong neighbourhood entirely); an unscoped search walks four graphs at the pool size (400). Cheaper
+wrong neighbourhood entirely); a walk of whole partitions only (an unscoped search, or a
+sources scope with no `since`) walks at the pool size (`SEARCH_HYBRID_MIN_CANDIDATES`, 250
+since 2026-12-11, which matched 400's top-20 with ~38% fewer HNSW reads). Cheaper
 settings lost labeled answers: at 150 per graph two voice-memo cases that exact search ranks
 first fell out of the leg. Before and
 after numbers are in the "Scoped semantic search" table below.
@@ -617,7 +619,7 @@ leg in most of the rest.
   rows by ctid. It runs under the scoped planner hints `search_text_exact` uses, because the
   trigram estimate (871 rows) kept it serial: 2.9 s on 4 workers against 8.5 s serial.
 - *The app cuts the literal leg once the others have answered.* `runHybridSearch` gives it
-  `exactLegGrace` (750 ms) after the lexical and semantic legs both return, then cancels its
+  `exactLegGrace` (350 ms since 2026-12-11, 750 ms before) after the lexical and semantic legs both return, then cancels its
   statement and fuses the two answering legs; the response's `fallback_reason` says the
   literal leg was left out and to search again in exact mode, and the timing row records
   `degraded_legs = 'exact'`. A rare identifier, the case the leg exists for, answers in
@@ -706,8 +708,15 @@ guest saw as idle. Three plan faults, fixed in the functions themselves, and a c
   candidates, and the source's floor is its best of them by score (`in_floor`), which is
   exact because a source's best rows are among the union of every shard's first rows.
   `test_a_sharded_scope_ranks_and_floors_like_one_unsharded_corpus` holds the order and
-  the floor to the unsharded general pool's. The broad (unscoped) pool is not sharded:
-  its global index is 8.4 GB over every row, and sharding it is a separate decision.
+  the floor to the unsharded general pool's. Since 2026-12-11 the broad (unscoped) pool
+  and the source-scoped `search_text` branches are sharded the same way: three
+  `timeline_events_search_text_bm25_shard{0,1,2}_idx` over every row, used once all three
+  are valid (unscoped lexical 1.6-2.5 s serial against 0.39-1.1 s sharded, measured that
+  day); until then, and whenever one is invalid, the unsharded global index serves. A
+  source-scoped call whose priorities fit the attention or agent-work tiers scans those
+  shards instead of the global ones (gmail scoped to self/direct/cc read 202k buffers in
+  3.5 s on the global index, 2026-12-10). The unsharded global index (about 9 GB) is
+  still built and warmed as that fallback; retiring it is an open decision.
   **The unsharded indexes are retired after the function refresh, not by the index
   pass.** The pre-shard `search_text()` names the unsharded attention index as a literal
   the planner folds on every call, and the generic obsolete-index drop runs inside

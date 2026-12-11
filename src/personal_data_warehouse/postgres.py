@@ -431,6 +431,16 @@ SEARCH_TEXT_POOL_PART_AGENT_WORK_HIGH_VOLUME_SHARDS: tuple[int, ...] = tuple(
     20 + shard for shard in range(SEARCH_TEXT_POOL_SHARDS)
 )
 SEARCH_TEXT_POOL_PART_AGENT_WORK_LOW_VOLUME = 5
+# And once more for the GLOBAL (unscoped) pool, so unscoped broad searches run
+# on one worker per shard instead of one serial 5,000-row chain on the 8.9 GB
+# global BM25 index (measured 2026-12-11: 1.6-2.5s serial vs 0.39-1.1s sharded).
+SEARCH_TEXT_POOL_PART_GLOBAL_HIGH_VOLUME_SHARDS: tuple[int, ...] = tuple(
+    30 + shard for shard in range(SEARCH_TEXT_POOL_SHARDS)
+)
+SEARCH_TEXT_GLOBAL_SHARD_INDEXES: tuple[str, ...] = tuple(
+    f"timeline_events_search_text_bm25_shard{shard}_idx"
+    for shard in range(SEARCH_TEXT_POOL_SHARDS)
+)
 SEARCH_TEXT_ATTENTION_SHARD_INDEXES: tuple[str, ...] = tuple(
     f"timeline_events_search_text_bm25_attention_shard{shard}_idx"
     for shard in range(SEARCH_TEXT_POOL_SHARDS)
@@ -807,7 +817,10 @@ SEARCH_HYBRID_EXACT_MAX_CHUNK_MATCHES = 5000
 # attempted for a shorter query.
 SEARCH_HYBRID_EXACT_MIN_CHARS = 3
 SEARCH_HYBRID_CANDIDATE_MULTIPLIER = 8
-SEARCH_HYBRID_MIN_CANDIDATES = 400
+# Measured 2026-12-11 on cold production vectors: 250 matches 400's top-20
+# 20/20 while cutting HNSW buffer touches by ~38% (1.16-1.56s -> 0.26-0.59s),
+# staying above the 150 floor where voice-memo recall dropped on 2026-10-14.
+SEARCH_HYBRID_MIN_CANDIDATES = 250
 SEARCH_HYBRID_MAX_CANDIDATES = 800
 # Agent-session chunks are only 3.05% of the global HNSW. Asking that index for
 # 1000 qualifying rows made each query-vector leg scan ~97k embeddings and take
@@ -3089,6 +3102,20 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
     # low-volume partition at all, and at 54 MB of text its rebuild is seconds.
     # The big one is SHARDED (SEARCH_TEXT_POOL_SHARDS): one partial index per
     # hash shard, so the pool fetches its heap rows on one worker per shard.
+    # Global BM25 shards: three equal hash shards of the full timeline corpus
+    # so unscoped broad searches run on 4 parallel workers (3 shards + lowvol)
+    # instead of one serial 5,000-row scan on timeline_events_search_text_bm25_idx.
+    *(
+        IndexSpec(
+            name,
+            "timeline_events",
+            f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {name} "
+            "ON @timeline_events USING bm25 (search_text) WITH (text_config='english') "
+            f"WHERE {search_text_pool_shard_sql('event_id', shard)}",
+            requires_pg_textsearch=True,
+        )
+        for shard, name in enumerate(SEARCH_TEXT_GLOBAL_SHARD_INDEXES)
+    ),
     *(
         IndexSpec(
             name,
@@ -3415,6 +3442,7 @@ def _semantic_partition_branches_sql() -> str:
                     ELSE
                         ann_branches := ann_branches || format(ann_branch, $q$@{table}$q$, part_scope);
                         walk_parts := walk_parts || {position};
+                        has_filtered_walk := has_filtered_walk OR NOT part_whole;
                     END IF;
                 END IF;"""
         )
@@ -19348,46 +19376,100 @@ class PostgresWarehouse:
             adapter_list = ", ".join(f"'{adapter}'" for adapter in adapters)
             return f"t.adapter IN ({adapter_list})"
 
-        def branch(source: str, adapters: tuple[str, ...], subsource: str) -> tuple[str, str]:
+        def branch(
+            source: str,
+            adapters: tuple[str, ...],
+            subsource: str,
+            *,
+            high_volume_indexes: tuple[str, ...] = ("timeline_events_search_text_bm25_idx",),
+            low_volume_index: str = "timeline_events_search_text_bm25_lowvol_idx",
+            extra_where: str = "",
+        ) -> tuple[str, str]:
             # Score through the index that COVERS this branch's adapters.
             # vchord-bm25 raises when the named index is not the one the plan
             # used, and a low-volume branch's adapter filter is fully covered by
             # the partial index -- so naming the global index there is a branch
             # failure waiting for a plan flip. It is also the fast plan.
-            index_name = (
-                "timeline_events_search_text_bm25_idx"
-                if source in SEARCH_TEXT_HIGH_VOLUME_SOURCES
-                else "timeline_events_search_text_bm25_lowvol_idx"
-            )
-            rank = f"t.search_text <@> to_bm25query(%1$L, '{index_name}')"
-            # The priority filter is pushed into the branch WHERE, not applied
-            # to the branch's results: filtering after a top-k scan returns the
-            # top-k of the WHOLE corpus intersected with the tier, which for
-            # 'self' (503k of 48M rows) is almost always empty. Served by
-            # timeline_events_priority_time_idx.
-            where_sql = (
-                f"({adapter_filter(adapters)}) "
-                "AND t.search_text != '' "
-                "AND NOT COALESCE((t.metadata->>'deleted')::boolean, false) "
-                "AND (%3$L::timestamptz IS NULL OR t.occurred_at >= %3$L::timestamptz) "
-                "AND (%4$L::text[] IS NULL OR t.priority::text = ANY (%4$L::text[]))"
-            )
-            if source == "google_drive":
-                where_sql += f" AND {SEARCH_DRIVE_EXCLUSION_SQL}"
-            return (
-                source,
-                f"( SELECT '{source}'::text AS source, {subsource} AS subsource, "
-                "t.context AS context, t.actor AS who, t.occurred_at AS occurred_at, "
-                "COALESCE(t.source_pk->>'account', t.metadata->>'account', '') AS account, "
-                "t.adapter || ':' || t.event_id AS ref, t.search_text AS text, "
-                f"({rank})::real AS score, t.title AS title, "
-                "t.source_table AS source_table, t.source_pk AS source_pk, "
-                "t.priority::text AS priority "
-                "FROM @timeline_events t "
-                f"WHERE {where_sql} ORDER BY {rank} LIMIT %2$s )"
-            )
+            def _single_scan(index_name: str, shard_where: str = "") -> str:
+                rank = f"t.search_text <@> to_bm25query(%1$L, '{index_name}')"
+                scored_text = (
+                    f"(CASE WHEN octet_length(t.search_text) > {SEARCH_TEXT_SCORE_SCAN_CHARS} "
+                    f"THEN left(t.search_text, {SEARCH_TEXT_SCORE_SCAN_CHARS}) "
+                    "ELSE t.search_text END)"
+                )
+                score_expr = (
+                    f"(CASE WHEN ({scored_text} <@> to_bm25query(%1$L, '{index_name}')) = 0 "
+                    f"AND octet_length(t.search_text) > {SEARCH_TEXT_SCORE_SCAN_CHARS} "
+                    f"THEN (-1e-9)::real "
+                    f"ELSE ({scored_text} <@> to_bm25query(%1$L, '{index_name}'))::real END)"
+                )
+                # The priority filter is pushed into the branch WHERE, not
+                # applied to the branch's results: filtering after a top-k scan
+                # returns the top-k of the WHOLE corpus intersected with the
+                # tier, which for 'self' (503k of 48M rows) is almost always
+                # empty. Served by timeline_events_priority_time_idx.
+                where_sql = (
+                    f"({adapter_filter(adapters)}) "
+                    "AND t.search_text != '' "
+                    "AND NOT COALESCE((t.metadata->>'deleted')::boolean, false) "
+                    "AND (%3$L::timestamptz IS NULL OR t.occurred_at >= %3$L::timestamptz) "
+                    "AND (%4$L::text[] IS NULL OR t.priority::text = ANY (%4$L::text[]))"
+                    f"{extra_where}{shard_where}"
+                )
+                if source == "google_drive":
+                    where_sql += f" AND {SEARCH_DRIVE_EXCLUSION_SQL}"
+                return (
+                    f"( SELECT '{source}'::text AS source, {subsource} AS subsource, "
+                    "t.context AS context, t.actor AS who, t.occurred_at AS occurred_at, "
+                    "COALESCE(t.source_pk->>'account', t.metadata->>'account', '') AS account, "
+                    "t.adapter || ':' || t.event_id AS ref, t.search_text AS text, "
+                    f"{score_expr} AS score, t.title AS title, "
+                    "t.source_table AS source_table, t.source_pk AS source_pk, "
+                    "t.priority::text AS priority "
+                    "FROM @timeline_events t "
+                    f"WHERE {where_sql} ORDER BY {rank} LIMIT %2$s )"
+                )
+
+            if source in SEARCH_TEXT_HIGH_VOLUME_SOURCES:
+                if len(high_volume_indexes) == 1:
+                    return (source, _single_scan(high_volume_indexes[0]))
+                shard_scans = [
+                    _single_scan(
+                        index_name,
+                        f" AND {search_text_pool_shard_sql('t.event_id', shard)}",
+                    )
+                    for shard, index_name in enumerate(high_volume_indexes)
+                ]
+                return (source, " UNION ALL ".join(shard_scans))
+            return (source, _single_scan(low_volume_index))
 
         branches = [branch(*definition) for definition in SEARCH_SOURCE_DEFS]
+        global_sharded_branches = [
+            branch(
+                *definition,
+                high_volume_indexes=SEARCH_TEXT_GLOBAL_SHARD_INDEXES,
+                low_volume_index="timeline_events_search_text_bm25_lowvol_idx",
+            )
+            for definition in SEARCH_SOURCE_DEFS
+        ]
+        attention_branches = [
+            branch(
+                *definition,
+                high_volume_indexes=SEARCH_TEXT_ATTENTION_SHARD_INDEXES,
+                low_volume_index="timeline_events_search_text_bm25_attention_lowvol_idx",
+                extra_where=f" AND t.priority IN ({SEARCH_TEXT_ATTENTION_PRIORITIES_SQL})",
+            )
+            for definition in SEARCH_SOURCE_DEFS
+        ]
+        agent_work_branches = [
+            branch(
+                *definition,
+                high_volume_indexes=SEARCH_TEXT_AGENT_WORK_SHARD_INDEXES,
+                low_volume_index="timeline_events_search_text_bm25_agent_work_lowvol_idx",
+                extra_where=f" AND t.priority IN ({SEARCH_TEXT_AGENT_WORK_PRIORITIES_SQL})",
+            )
+            for definition in SEARCH_SOURCE_DEFS
+        ]
 
         # The BROAD (unscoped) path. It does not touch the branch array at all:
         # both partitions are index-ordered scans of a BM25 index, the pool
@@ -19601,6 +19683,13 @@ class PostgresWarehouse:
                 )
             ]
 
+        global_sharded_pool_parts = sharded_pool(
+            SEARCH_TEXT_GLOBAL_SHARD_INDEXES,
+            "timeline_events_search_text_bm25_lowvol_idx",
+            SEARCH_TEXT_POOL_PART_GLOBAL_HIGH_VOLUME_SHARDS,
+            SEARCH_TEXT_POOL_PART_LOW_VOLUME,
+            "",
+        )
         attention_pool_parts = sharded_pool(
             SEARCH_TEXT_ATTENTION_SHARD_INDEXES,
             "timeline_events_search_text_bm25_attention_lowvol_idx",
@@ -19630,7 +19719,12 @@ class PostgresWarehouse:
         # Append through RETURN QUERY EXECUTE. Rows are the partitions' rows.
         pool_partition_whens = "\n                        ".join(
             f"WHEN {part} THEN $part${one_shot_pool(sql)}$part$"
-            for part, sql in broad_pool_parts + attention_pool_parts + agent_work_pool_parts
+            for part, sql in (
+                broad_pool_parts
+                + global_sharded_pool_parts[:-1]
+                + attention_pool_parts
+                + agent_work_pool_parts
+            )
         )
 
         def pool_indexes_ready(names: tuple[str, ...]) -> str:
@@ -19732,6 +19826,15 @@ class PostgresWarehouse:
                     RETURN QUERY EXECUTE $q$"""
             + pool_union(agent_work_pool_parts)
             + r"""$q$ USING query, priorities, since;
+                -- Global sharded pool: once all three global shards are valid,
+                -- unscoped broad searches run across 4 parallel workers (3
+                -- shards + lowvol) instead of one serial 5,000-row scan.
+                ELSIF """ + pool_indexes_ready(
+                    (*SEARCH_TEXT_GLOBAL_SHARD_INDEXES, "timeline_events_search_text_bm25_lowvol_idx")
+                ) + r""" THEN
+                    RETURN QUERY EXECUTE $q$"""
+            + pool_union(global_sharded_pool_parts)
+            + r"""$q$ USING query, priorities, since;
                 ELSE
                     RETURN QUERY EXECUTE $q$"""
             + pool_union(broad_pool_parts)
@@ -19763,6 +19866,16 @@ class PostgresWarehouse:
             f"WHEN c.part = {SEARCH_TEXT_POOL_PART_LOW_VOLUME} "
             f"THEN ({broad_candidate_scored_text_sql} <@> "
             "to_bm25query(query, 'timeline_events_search_text_bm25_lowvol_idx'))::real "
+            + "".join(
+                f"WHEN c.part = {part} "
+                f"THEN ({broad_candidate_scored_text_sql} <@> "
+                f"to_bm25query(query, (SELECT '{name}'::text)))::real "
+                for part, name in zip(
+                    SEARCH_TEXT_POOL_PART_GLOBAL_HIGH_VOLUME_SHARDS,
+                    SEARCH_TEXT_GLOBAL_SHARD_INDEXES,
+                    strict=True,
+                )
+            )
             + "".join(
                 # Shards are CONCURRENTLY builds: a sub-SELECT name, see below.
                 f"WHEN c.part = {part} "
@@ -19814,6 +19927,15 @@ class PostgresWarehouse:
         # search results rather than making the read-only query surface error.
         branch_sources_array = ", ".join(f"'{source}'" for source, _ in branches)
         branch_sql_array = ",\n                        ".join(f"$b${sql}$b$" for _, sql in branches)
+        global_sharded_branch_sql_array = ",\n                        ".join(
+            f"$b${sql}$b$" for _, sql in global_sharded_branches
+        )
+        attention_branch_sql_array = ",\n                        ".join(
+            f"$b${sql}$b$" for _, sql in attention_branches
+        )
+        agent_work_branch_sql_array = ",\n                        ".join(
+            f"$b${sql}$b$" for _, sql in agent_work_branches
+        )
         distinct_sources = sorted({source for source, _ in branches})
         search_text_sources_values = ", ".join(f"('{source}')" for source in distinct_sources)
         # search_text_exact() runs as ONE scan over the timeline document, so
@@ -20067,6 +20189,22 @@ class PostgresWarehouse:
             + branch_sql_array
             + r"""
                 ];
+                global_sharded_branch_sqls text[] := ARRAY[
+                        """
+            + global_sharded_branch_sql_array
+            + r"""
+                ];
+                attention_branch_sqls text[] := ARRAY[
+                        """
+            + attention_branch_sql_array
+            + r"""
+                ];
+                agent_work_branch_sqls text[] := ARRAY[
+                        """
+            + agent_work_branch_sql_array
+            + r"""
+                ];
+                active_branch_sqls text[];
                 branch_source text;
                 requested_priority text;
                 branch text;
@@ -20257,13 +20395,41 @@ class PostgresWarehouse:
                 -- of a selective adapter filter (~5.6ms per document, 3.5s for
                 -- one small branch). Restored right after the loop, because the
                 -- merge below needs a real sort.
+                -- Source-scoped calls also use the attention or agent-work
+                -- partial BM25 indexes whenever every requested priority fits
+                -- inside them and all shards are valid. Scanning the 8.9 GB
+                -- global index for gmail + self/direct/cc touched 202k buffers
+                -- and took 3.5s on an idle host (2026-12-10).
+                IF priorities IS NOT NULL
+                   AND priorities <@ ARRAY["""
+            + SEARCH_TEXT_ATTENTION_PRIORITIES_SQL
+            + r"""]
+                   AND """ + pool_indexes_ready(
+                    (*SEARCH_TEXT_ATTENTION_SHARD_INDEXES, "timeline_events_search_text_bm25_attention_lowvol_idx")
+                ) + r""" THEN
+                    active_branch_sqls := attention_branch_sqls;
+                ELSIF priorities IS NOT NULL
+                      AND priorities <@ ARRAY["""
+            + SEARCH_TEXT_AGENT_WORK_PRIORITIES_SQL
+            + r"""]
+                      AND """ + pool_indexes_ready(
+                    (*SEARCH_TEXT_AGENT_WORK_SHARD_INDEXES, "timeline_events_search_text_bm25_agent_work_lowvol_idx")
+                ) + r""" THEN
+                    active_branch_sqls := agent_work_branch_sqls;
+                ELSIF """ + pool_indexes_ready(
+                    (*SEARCH_TEXT_GLOBAL_SHARD_INDEXES, "timeline_events_search_text_bm25_lowvol_idx")
+                ) + r""" THEN
+                    active_branch_sqls := global_sharded_branch_sqls;
+                ELSE
+                    active_branch_sqls := branch_sqls;
+                END IF;
                 PERFORM set_config('enable_sort', 'off', true);
-                FOR branch_idx IN 1..coalesce(array_length(branch_sqls, 1), 0) LOOP
+                FOR branch_idx IN 1..coalesce(array_length(active_branch_sqls, 1), 0) LOOP
                     branch_source := branch_sources[branch_idx];
                     IF sources IS NOT NULL AND NOT branch_source = ANY (sources) THEN
                         CONTINUE;
                     END IF;
-                    branch := branch_sqls[branch_idx];
+                    branch := active_branch_sqls[branch_idx];
                     executed_branches := executed_branches + 1;
                     BEGIN
                         EXECUTE format(
@@ -20921,6 +21087,7 @@ class PostgresWarehouse:
                 part_scope text;
                 part_whole boolean;
                 part_exact boolean;
+                has_filtered_walk boolean := false;
                 branches text[] := '{}';
                 exact_scans text[] := '{}';
                 ann_branches text[] := '{}';
@@ -21056,20 +21223,23 @@ class PostgresWarehouse:
                 IF coalesce(array_length(branches, 1), 0) = 0 THEN
                     RETURN;
                 END IF;
-                -- An unscoped search walks all four graphs with ef_search at
-                -- the pool size. 150 per graph touched 11.2k pages per query
-                -- against 19.9k at 400 (the old global graph: 7.6k), but on
-                -- the labeled benchmark it lost two voice-memo answers that
-                -- exact search ranks first and 400 ranks 1-2 (2026-10-14).
-                -- A scoped walk keeps 1,000: on one partition's graph a
-                -- 400-row walk can settle in the wrong neighbourhood entirely
-                -- (two of twelve slack_file queries found none of the true
-                -- top-50; 1,000 found 39-46). Both stay inside pgvector's
-                -- 1,000 cap.
+                -- A walk of whole partitions only (unscoped, or sources whose
+                -- partitions are wholly in scope with no since) runs with
+                -- ef_search at the pool size: it has no filter to starve it.
+                -- 150 per graph touched 11.2k pages per query against 19.9k at
+                -- 400 (the old global graph: 7.6k), but on the labeled
+                -- benchmark it lost two voice-memo answers that exact search
+                -- ranks first and 400 ranks 1-2 (2026-10-14); 250 matched
+                -- 400's top-20 (SEARCH_HYBRID_MIN_CANDIDATES, 2026-12-11).
+                -- Any FILTERED walk (has_filtered_walk) keeps 1,000: on one
+                -- partition's graph a 400-row filtered walk can settle in the
+                -- wrong neighbourhood entirely (two of twelve slack_file
+                -- queries found none of the true top-50; 1,000 found 39-46).
+                -- Both stay inside pgvector's 1,000 cap.
                 PERFORM set_config(
                     'hnsw.ef_search',
                     CASE
-                        WHEN sem_adapters IS NULL AND since IS NULL
+                        WHEN NOT has_filtered_walk
                             THEN least(1000, greatest(requested_candidates, 100))
                         ELSE 1000
                     END::text,
@@ -21267,6 +21437,14 @@ class PostgresWarehouse:
                                   AND (
                                       $1 IS NULL
                                       OR c.adapter = ANY ($1)
+                                  )
+                                  -- since, applied in the probe so an old
+                                  -- match cannot use up the cap. A window
+                                  -- chunk starts up to an hour before its
+                                  -- events, as in the window join below.
+                                  AND (
+                                      $2 IS NULL
+                                      OR c.occurred_at + interval '1 hour' > $2
                                   )
                                 LIMIT """ + str(SEARCH_HYBRID_EXACT_MAX_CHUNK_MATCHES + 1) + r"""
                               ) m

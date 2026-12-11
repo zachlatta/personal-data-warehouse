@@ -556,7 +556,7 @@ _GMAIL_AUTOMATED_SENDER_PATTERN = (
     "support@|feedback@|service@|security@|accounts?@|verify|apply@|jobs@|"
     "calendar-notification@|\\mmail@|menu@|reports?@|abuse@|coolify@|deploy@|(^|<)system@|"
     "\\mci@|build@|@members\\.|ebay@ebay\\.com|"
-    "@(email|mail|msg|notify|alert|news|marketing|info|update)[\\w-]*\\.|"
+    "@(email|mail|msg|messaging|notify|notification|alert|news|marketing|info|update)[\\w-]*\\.|"
     "^(education|announce(ments)?|events?|press|community|news)@)'"
 )
 # Automated senders that carry a human's words to Zach (code-review comments,
@@ -592,7 +592,10 @@ _GMAIL_HUMAN_ACTION_RELAY = (
 # mail the bulk fallback would have filed as noise stays noise.
 _GMAIL_SUPPORT_DESK_SENDER_PATTERN = (
     "'(^|<)(help|helpdesk|care|customer[-_.]?(care|service|support|relations|success)|"
-    "customerservice|reservations?|concierge|guest[-_.]?services)@'"
+    "customerservice|[[:alnum:]._-]*reservations?|concierge|guest[-_.]?services)@'"
+)
+_GMAIL_AUTOMATED_BILL_SUBJECT_PATTERN = (
+    "'^(guest bill|hotel folio|your folio|your stay receipt|receipt from )'"
 )
 _GMAIL_OTP_SUBJECT_PATTERN = (
     "'(login code|verification code|security code|confirmation code|authentication code|"
@@ -874,6 +877,7 @@ _GMAIL_EMAIL = _simple_adapter(
         "       ELSE 'cc' END "
         f"WHEN t.subject ~* {_GMAIL_RSVP_SUBJECT_PATTERN} THEN 'cc' "
         f"WHEN t.subject ~* {_GMAIL_OTP_SUBJECT_PATTERN} THEN 'noise' "
+        f"WHEN t.subject ~* {_GMAIL_AUTOMATED_BILL_SUBJECT_PATTERN} AND NOT {_GMAIL_I_POSTED_IN_THREAD} THEN 'noise' "
         f"WHEN {_GMAIL_AUTOMATED_FROM} AND t.subject ~* '^(re: )?new comment' THEN 'cc' "
         f"WHEN {_GMAIL_HUMAN_ACTION_RELAY} THEN 'cc' "
         f"WHEN 'CATEGORY_FORUMS' = ANY(t.label_ids) AND ({_GMAIL_AUTOMATED_FROM} OR {_GMAIL_FORUMS_NOISE}) THEN 'noise' "
@@ -2585,7 +2589,8 @@ _ANDROID_NOTIFICATION_AUTOMATED_SENDER = (
     f"(({_ANDROID_NOTIFICATION_SENDER} ~ '^[[:space:]0-9()+.-]+$' AND ("
     f"(t.title !~ '[+]' AND {_ANDROID_NOTIFICATION_SENDER_DIGITS} ~ '^[0-9]{{3,6}}$') "
     f"OR {_ANDROID_NOTIFICATION_SENDER_DIGITS} ~ '^1?{_TOLL_FREE_AREA_CODES}[0-9]{{7}}$')) "
-    f"OR t.title ~ {_SERVICE_SENDER_NAME})"
+    f"OR t.title ~ {_SERVICE_SENDER_NAME} "
+    "OR t.title ~* '@rbm\\.goog$')"
 )
 
 # Apps whose alerts are copies of machinery already on the timeline: PDW's own
@@ -2608,14 +2613,17 @@ _ANDROID_NOTIFICATION_MACHINERY_APP = (
 # access request, as Gmail's own Drive-share mail does: cc, not direct.
 _ANDROID_NOTIFICATION_SYSTEM_ALERT = (
     "(t.package_name IN ('android', 'com.android.systemui', 'com.google.android.gms') "
+    "OR (t.package_name = 'org.telegram.messenger' AND t.title = 'Telegram') "
     "OR (t.title = '' AND t.text = 'Sensitive notification content hidden'))"
 )
 _ANDROID_NOTIFICATION_MODEL_REPLY = (
     "(t.package_name = 'com.google.android.googlequicksearchbox' AND t.channel_id LIKE 'gemini%%')"
 )
 _ANDROID_NOTIFICATION_CHAT_APP_RELAY = (
-    "(t.package_name = 'com.google.android.gm' AND t.category IN ('msg', 'call', 'missed_call') "
-    "AND t.title ~ '\\(App\\)$')"
+    "((t.package_name = 'com.google.android.gm' AND t.category IN ('msg', 'call', 'missed_call') "
+    "AND t.title ~ '\\(App\\)$') "
+    "OR (t.package_name = 'com.Slack' AND t.category IN ('msg', 'call', 'missed_call') "
+    "AND t.title ~* '\\(bot\\)$'))"
 )
 
 _ANDROID_NOTIFICATION = _simple_adapter(
@@ -3774,6 +3782,7 @@ _AGENT_AUTOMATED_PROMPT_PREFIX = (
     # An orchestrator relaying a worker's result into a lead's user channel
     # labels itself; Zach's own words never carry this disclaimer.
     "|\\[[[:alnum:] _-]{1,40}\\] \\(from the system, not the human\\)"
+    "|\\[t3 code: the agent in t3 thread \"[^\"]+\" sent this message, not the user\\.\\]"
     # A formal harness header carrying a sender agent identity, not a topic.
     "|this is a [[:alpha:] -]+ review: agent [0-9a-f-]{36}"
 )
@@ -3788,8 +3797,9 @@ _AGENT_DISPATCH_PROMPT_PREFIX = (
     # The workflow app hands one reviewer question to a fresh agent.
     "|answer the reviewer.s question [0-9]+ about workflow proposal [0-9a-f-]{36}\\M"
     # Zach does not write about himself in the third person; an agent
-    # handing work on does ("Zach requested the agent follow-up in ...").
-    "|zach (requested|asked|approved)\\M"
+    # handing work on does ("Zach requested the agent follow-up in ...",
+    # "Zach explicitly asked: ...").
+    "|zach (explicitly )?(requested|asked|approved)\\M"
 )
 _AGENT_HARNESS_ENVELOPE_PATTERN = "'^\\s*(" + _AGENT_AUTOMATED_PROMPT_PREFIX + ")'"
 # A schedule's role declaration can follow a job title, and applies to a
@@ -3845,7 +3855,10 @@ def _agent_delegated_prompt(alias: str) -> str:
     opening = _agent_opening(alias)
     role = (
         r"\myou are (an? |the |that )?([[:alpha:]-]+[[:space:]]){0,5}"
-        r"(subagent|runner|reviewer)\M"
+        r"(sub-?agent|runner|reviewer)\M"
+        r"|^\s*role\s*:\s*(builder|checker|lander|landing worker|publisher|orchestrator|reviewer|worker|sub-?agent)\M"
+        r"|^\s*#[^\n]{0,120}\massignment\M[^\n]*\n+\s*-\s*\*\*role:\*\*\s*(builder|checker|lander|landing worker|publisher|orchestrator|reviewer|worker|sub-?agent)\M"
+        r"|^\s*read\M[^\n]{0,160}\.factory-scratch/"
         r"|(^|[.!?\n][[:space:]]*)(read-only (audit|reviewer)|independent read-only review)\M"
         r"|\m(user|he) explicitly (delegates this to|asked to continue in) a (background )?subagent\M"
         r"|^[[:alpha:] ]{1,60} explicitly requests you \([[:alnum:]. -]+\)"
@@ -3858,6 +3871,7 @@ def _agent_delegated_prompt(alias: str) -> str:
     probe = (
         r"^\s*(perform|run) only (a )?read-only [^.\n]{0,60}(compatibility|smoke) (check|test)\M"
         r"|^\s*this is an? (authorized )?[[:alpha:] -]{0,30}(compatibility|smoke) (check|test) only\M"
+        r"|^\s*this smoke test\M"
         r"|^\s*(one-time|one bounded) read-only (check|verification)\M"
         r"|^\s*report the (current )?(date|time) and stop\M"
     )
@@ -3892,9 +3906,16 @@ def _agent_harness_metadata(alias: str) -> str:
         f"OR ({alias}.git_branch IN ('','HEAD') "
         f"    AND {alias}.cwd IN ('/tmp','/private/tmp')) "
         f"OR {_agent_delegated_prompt(alias)} "
+        # Paseo attaches <paseo-message kind="agent-message" .../> to every
+        # prompt delivered by another Paseo agent (e.g. a workflow orchestrator
+        # messaging a Builder/Checker/Lander worker).
+        f"OR {alias}.text LIKE '%%<paseo-message kind=\"agent-message\"%%' "
         f"OR {alias}.text ~* {_AGENT_SCHEDULE_ENVELOPE_PATTERN} "
         # Workflow dispatcher envelope with a run identity; no task vocabulary.
         f"OR {alias}.text ~* 'this is run [0-9a-f-]{{36}} of the workflow' "
+        f"OR {_agent_opening(alias)} ~* '\\(factory task run [0-9a-f-]{{8,36}}' "
+        f"OR ({alias}.entrypoint = 'sdk-cli' "
+        f"    AND {_agent_opening(alias)} ~* '(^|[.!?\\n]\\s*)you run on [[:alnum:].-]+\\.') "
         f"OR {alias}.text ~* 'this is an unattended (agent )?(session|run)\\M' "
         # A run prompt a schedule from the recurring-agent-tasks skill starts
         # when it is not the standard "Recurring desk task" template: a titled
@@ -3903,7 +3924,7 @@ def _agent_harness_metadata(alias: str) -> str:
         # something Zach types (asking for a follow-up, resuming a work item).
         f"OR ({_agent_opening(alias)} ~* '^\\s*((one|a) [[:alpha:] -]{{0,20}}follow-up|recurring [[:alpha:] -]{{1,40}})\\s*:' "
         f"    AND {_agent_opening(alias)} ~* '\\mwork/[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}-[^/[:space:]]+/'"
-        f"    AND {_agent_opening(alias)} ~* '\\mstate\\.json\\M') "
+        f"    AND {_agent_opening(alias)} ~* '\\m(state\\.json|readme\\.md)\\M') "
         # A one-shot follow-up another agent scheduled; it may follow a
         # boilerplate first line, so it is not anchored.
         f"OR {_agent_opening(alias)} ~* '\\myou are an? (scheduled|one-shot|recurring)( [[:alpha:]-]+){{0,3}} agent\\M' "
@@ -4045,7 +4066,7 @@ def agent_schedule_run_sql(alias: str) -> str:
           OR {opening} ~* '\\myou are an? (scheduled|one-shot|recurring)( [[:alpha:]-]+){{0,3}} agent\\M'
           OR ({opening} ~* '^\\s*((one|a) [[:alpha:] -]{{0,20}}follow-up|recurring [[:alpha:] -]{{1,40}})\\s*:'
               AND {opening} ~* '\\mwork/[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}-[^/[:space:]]+/'
-              AND {opening} ~* '\\mstate\\.json\\M')
+              AND {opening} ~* '\\m(state\\.json|readme\\.md)\\M')
           THEN true
         WHEN {_agent_scheduled_prompt(alias)} THEN true
         ELSE {_agent_interval_prompt(alias)} END)"""

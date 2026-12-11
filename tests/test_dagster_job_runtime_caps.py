@@ -70,9 +70,16 @@ def test_the_user_sync_walks_inside_its_runtime_cap(monkeypatch) -> None:
 
     monkeypatch.setattr(slack_sync, "SlackSyncRunner", Runner)
     monkeypatch.delenv("SLACK_USER_SYNC_BUDGET_SECONDS", raising=False)
+    monkeypatch.delenv("SLACK_USER_SYNC_RATE_LIMIT_BUDGET_SECONDS", raising=False)
+    monkeypatch.delenv("SLACK_USER_SYNC_PAGE_INTERVAL_SECONDS", raising=False)
     slack_sync.run_slack_user_sync(settings=None, warehouse=None, logger=None)
     budget = captured["user_sync_budget"]
     lock_wait = slack_sync._user_sync_lock_wait_seconds()
     cap = int(slack_sync.slack_workspace_user_sync_job.tags[MAX_RUNTIME_TAG])
+    rate_limit_sleep = captured["max_rate_limit_sleep_seconds"]
     assert budget == timedelta(hours=3)
-    assert budget.total_seconds() + lock_wait < cap
+    # The walk budget is checked between pages, so the page fetched after the
+    # last check can still spend the whole rate-limit sleep budget on 429s.
+    assert budget.total_seconds() + rate_limit_sleep + lock_wait < cap
+    assert rate_limit_sleep > 120, "the 5-minute runs' 120 s budget aborted the walk"
+    assert captured["user_page_interval_seconds"] == 3.0

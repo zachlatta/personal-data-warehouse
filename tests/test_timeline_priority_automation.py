@@ -1331,3 +1331,186 @@ def test_the_turn_that_delivers_zachs_own_email_to_an_agent_is_self(warehouse, s
         "SELECT metadata->>'zach_email' FROM @timeline_events WHERE event_id = 'claude_code|dispatch|0'"
     )
     assert flag == ("true" if expected == "self" else "false")
+
+
+@pytest.mark.parametrize(
+    ("session_id", "opening", "expected"),
+    [
+        (
+            "paseo-msg-tag",
+            "Please fix the failing test in this worktree.\n\n"
+            '<paseo-message kind="agent-message" message-id="00000000-0000-0000-0000-000000000001" '
+            'source-agent-id="11111111-1111-1111-1111-111111111111"/>',
+            "background",
+        ),
+        (
+            "role-builder",
+            "Role: Builder\nCurrent step: Step 1 of 7 — Do the work (step id: build)",
+            "background",
+        ),
+        (
+            "role-checker",
+            "Role: Checker — Step 3 of 7: Fits the codebase (`fit`), Pass 1",
+            "background",
+        ),
+        (
+            "role-lander",
+            "Role: Landing worker\nCurrent step: Step 7 of 7 — Land and deploy",
+            "background",
+        ),
+        (
+            "markdown-assignment",
+            "# Step 2 Gate Checker Assignment — Meets the Request (First Pass)\n\n"
+            "- **Role:** Checker (Step 2 of 3: `meets` gate)",
+            "background",
+        ),
+        (
+            "factory-scratch-read",
+            "Read .factory-scratch/builder-prompt.md completely and execute all instructions.",
+            "background",
+        ),
+        (
+            "factory-scratch-abs",
+            "Read and execute the full Step 1 Builder instructions in "
+            "/workspace/worktrees/abc/wf-factory-task-demo/.factory-scratch/step1-builder-prompt.md.",
+            "background",
+        ),
+        (
+            "hyphenated-subagent",
+            "Hello! You are the Builder sub-agent for Step 1 of 7.",
+            "background",
+        ),
+        (
+            "t3-code-relay",
+            '[T3 Code: the agent in T3 thread "00000000-0000-4000-8000-000000000001" '
+            "sent this message, not the user.]\n\nPlease review the draft.",
+            "background",
+        ),
+        (
+            "recurring-readme",
+            'Recurring follow-up: "Example SKU follow-up". '
+            "Read work/2026-12-09-example-sku/README.md in /srv/app/desk.",
+            "background",
+        ),
+        (
+            "sdk-cli-factory-task-run",
+            "One-shot cleanup for the example/old-repo -> example/new-repo rename "
+            "(Factory Task run 00000000-0000-4000-8000-000000000002). "
+            "You run on host-a. Read the start-here skill first.",
+            "background",
+        ),
+        (
+            "sdk-cli-you-run-on",
+            "Verify the cron status. You run on host-a. Report the output.",
+            "background",
+        ),
+        (
+            "sdk-cli-smoke-test",
+            "This smoke test uses no repository. Select no project. The task: check id -u.",
+            "background",
+        ),
+        (
+            "sdk-cli-zach-explicitly-asked",
+            'Zach explicitly asked: "run a one-off check on the test fixtures in host-a." '
+            "Execute a one-time check.",
+            "background",
+        ),
+        (
+            "human-question",
+            "Can you help me debug why the role selector dropdown is misaligned?",
+            "self",
+        ),
+        (
+            "human-read-file",
+            "Read README.md and summarize the architecture for me.",
+            "self",
+        ),
+        (
+            "human-overview",
+            "build a small interactive chart comparing weekly bicycle tire pressures",
+            "self",
+        ),
+        (
+            "human-research-question",
+            "did the sourdough fermentation timer test finish earlier?",
+            "self",
+        ),
+    ],
+)
+def test_workflow_and_agent_relay_sessions_classify_as_background(warehouse, session_id, opening, expected):
+    """Paseo/Factory workflow sessions and T3 Code agent relays must land on
+    background deterministically, while ordinary human prompts stay self."""
+    _ensure_all_source_tables(warehouse)
+    warehouse._command(
+        "INSERT INTO @claude_code_events (source,session_id,event_uuid,seq,occurred_at,"
+        "role,text,cwd,entrypoint,ingested_at) "
+        "VALUES ('claude_code',%s,'turn-0',0,%s,'user',%s,'/fictional/repo','sdk-cli',%s)",
+        (session_id, _NOW, opening, _NOW),
+    )
+    _run_agent_adapters(warehouse)
+    actual = _agent_priorities(warehouse)
+    assert actual[f"claude_code|{session_id}"] == expected
+    assert actual[f"claude_code|{session_id}|0"] == expected
+
+
+def test_android_notification_filters_telegram_system_rbm_bots_and_slack_bots(warehouse):
+    """Telegram generic placeholders and RCS business-messaging bots (@rbm.goog)
+    are noise, Slack (bot) alerts are cc relays, and real person DMs stay direct."""
+    _ensure_all_source_tables(warehouse)
+    rows = [
+        ("tg-sys", "org.telegram.messenger", "Telegram", "msg", "Telegram", "New message"),
+        ("tg-human", "org.telegram.messenger", "Telegram", "msg", "Alex Example", "Message"),
+        ("rbm-bot", "com.google.android.apps.messaging", "Messages", "msg", "airline_demo_agent@rbm.goog", "Time to check in"),
+        ("slack-bot", "com.Slack", "Slack", "msg", "Figma (bot)", "Upgrade request from Alex"),
+    ]
+    for event_id, pkg, label, cat, title, text in rows:
+        warehouse._command(
+            "INSERT INTO @android_notification_events "
+            "(account, device, event_id, event_type, event_at, notification_key, package_name, "
+            "app_label, posted_at, category, title, text, content_sha256, synced_at, sync_version) "
+            "VALUES ('z@x.test', 'pichu', %s, 'posted', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1)",
+            (event_id, _NOW, f"k|{event_id}", pkg, label, _NOW, cat, title, text, f"sha-{event_id}", _NOW),
+        )
+    engine = _engine(warehouse, adapters=[adapter_by_name("android_notification")])
+    try:
+        engine.run()
+    finally:
+        engine.close()
+    actual = dict(warehouse._query("SELECT event_id, priority::text FROM @timeline_events"))
+    assert actual["z@x.test|pichu|tg-sys"] == "noise"
+    assert actual["z@x.test|pichu|tg-human"] == "direct"
+    assert actual["z@x.test|pichu|rbm-bot"] == "noise"
+    assert actual["z@x.test|pichu|slack-bot"] == "cc"
+
+
+def test_gmail_keeps_hotel_bills_and_notification_subdomains_out_of_direct(warehouse):
+    """Notification/messaging subdomains, hotel guest bills, and *reservations@
+    inboxes must not leak into direct, while ordinary personal mail stays direct."""
+    _ensure_all_source_tables(warehouse)
+    rows = [
+        ("m-notif", "t-notif", "billing@notification.example.com", "Payment request", "Your invoice is ready"),
+        ("m-msg", "t-msg", "messenger@messaging.example.com", "Receipt from Cafe", "Receipt for $3.12"),
+        ("m-hotel-bill", "t-hotel-bill", "frontdesk@example.com", "Guest Bill from Example Hotel", "An HTML viewer is required"),
+        ("m-hotel-res", "t-hotel-res", "examplehotelreservations@gmail.com", "Your upcoming stay", "We look forward to welcoming you"),
+        ("m-human", "t-human", "alex@example.com", "Coffee next week?", "Hey Zach, want to grab coffee?"),
+    ]
+    for msg_id, thread_id, sender, subject, snippet in rows:
+        warehouse._command(
+            "INSERT INTO @gmail_messages "
+            "(account, message_id, thread_id, internal_date, label_ids, from_address, "
+            "to_addresses, subject, snippet, synced_at, sync_version) "
+            "VALUES ('zach@zachlatta.com', %s, %s, %s, ARRAY['INBOX','CATEGORY_PERSONAL'], %s, "
+            "ARRAY['zach@zachlatta.com'], %s, %s, %s, 1)",
+            (msg_id, thread_id, _NOW, sender, subject, snippet, _NOW),
+        )
+    engine = _engine(warehouse, adapters=[adapter_by_name("gmail_email")])
+    try:
+        engine.run()
+    finally:
+        engine.close()
+    actual = dict(warehouse._query("SELECT event_id, priority::text FROM @timeline_events"))
+    assert actual["zach@zachlatta.com|m-notif"] == "noise"
+    assert actual["zach@zachlatta.com|m-msg"] == "noise"
+    assert actual["zach@zachlatta.com|m-hotel-bill"] == "noise"
+    assert actual["zach@zachlatta.com|m-hotel-res"] == "cc"
+    assert actual["zach@zachlatta.com|m-human"] == "direct"

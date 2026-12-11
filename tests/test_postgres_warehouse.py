@@ -2716,7 +2716,7 @@ def test_search_hybrid_uses_a_deep_filtered_semantic_candidate_pool() -> None:
     # merge. On the 73-case scoped benchmark, a 400-row depth-50 pool improved
     # MRR and hit@5 with unchanged hit@1/hit@10/found, so do not bring the old
     # 1,000-2,000 row default back.
-    assert sql.count("least(greatest(per_source * 8, 400), 800)") >= 1
+    assert sql.count("least(greatest(per_source * 8, 250), 800)") >= 1
 
 
 def test_search_hybrid_promotes_only_the_measured_bm25_head() -> None:
@@ -2786,7 +2786,7 @@ def test_search_hybrid_uses_iterative_hnsw_for_filtered_recent_searches() -> Non
     sql = _search_text_function_sql()
 
     assert "set_config('hnsw.iterative_scan', 'relaxed_order', true)" in sql
-    assert "WHEN sem_adapters IS NULL AND since IS NULL" in sql
+    assert "WHEN NOT has_filtered_walk" in sql
     assert "THEN least(1000, greatest(requested_candidates, 100))" in sql
     assert "ELSE 1000" in sql
     assert "set_config('hnsw.max_scan_tuples', '100000', true)" in sql
@@ -2882,10 +2882,12 @@ def test_only_timeline_bm25_indexes_are_registered() -> None:
         for ix in postgres_module.POSTGRES_INDEXES
         if getattr(ix, "requires_pg_textsearch", False)
     }
+    global_shards = postgres_module.SEARCH_TEXT_GLOBAL_SHARD_INDEXES
     attention_shards = postgres_module.SEARCH_TEXT_ATTENTION_SHARD_INDEXES
     agent_work_shards = postgres_module.SEARCH_TEXT_AGENT_WORK_SHARD_INDEXES
     assert set(bm25_indexes) == {
         "timeline_events_search_text_bm25_idx",
+        *global_shards,
         "timeline_events_search_text_bm25_lowvol_idx",
         *attention_shards,
         "timeline_events_search_text_bm25_attention_lowvol_idx",
@@ -3780,13 +3782,18 @@ def test_search_text_broad_scores_are_the_real_operator_score_on_a_small_corpus(
     # Independent recompute, through the same index the row's pool partition
     # was scanned with. Equality here is what proves the reported score is the
     # operator's own value and not an artifact of how the row was fetched.
+    import personal_data_warehouse.postgres as postgres_module
+
     for _, ref, score in hits:
         adapter, event_id = ref.split(":", 1)
-        index_name = (
-            "timeline_events_search_text_bm25_lowvol_idx"
-            if adapter in SEARCH_TEXT_LOW_VOLUME_ADAPTERS
-            else "timeline_events_search_text_bm25_idx"
-        )
+        if adapter in SEARCH_TEXT_LOW_VOLUME_ADAPTERS:
+            index_name = "timeline_events_search_text_bm25_lowvol_idx"
+        else:
+            [(shard,)] = warehouse._query(
+                f"SELECT mod(hashtext(%s) & 2147483647, {postgres_module.SEARCH_TEXT_POOL_SHARDS})",
+                (event_id,),
+            )
+            index_name = postgres_module.SEARCH_TEXT_GLOBAL_SHARD_INDEXES[int(shard)]
         expected = warehouse._query(
             "SELECT (t.search_text <@> to_bm25query(%s, '" + index_name + "'))::real "
             "FROM @timeline_events t WHERE t.adapter = %s AND t.event_id = %s",
@@ -3986,7 +3993,11 @@ def test_search_text_raises_when_every_branch_fails(warehouse: PostgresWarehouse
     _ensure_all_table_groups(warehouse)
     warehouse._set_search_path()
 
+    import personal_data_warehouse.postgres as postgres_module
+
     warehouse._command("DROP INDEX IF EXISTS timeline_events_search_text_bm25_idx")
+    for shard_idx in postgres_module.SEARCH_TEXT_GLOBAL_SHARD_INDEXES:
+        warehouse._command(f"DROP INDEX IF EXISTS {shard_idx}")
     # The per-branch guard (and therefore the aggregate "every branch failed"
     # message) belongs to the SCOPED path. This assertion used to be written
     # against an unscoped call, and silently stopped testing what it claims to
@@ -4531,9 +4542,9 @@ def test_search_text_runs_its_pool_partitions_on_parallel_workers(
 
     import personal_data_warehouse.postgres as postgres_module
 
-    # Broad: two partitions. Attention: the high-volume partition is one
-    # shard per worker, plus the low-volume partition.
-    children = 2 if priorities is None else postgres_module.SEARCH_TEXT_POOL_SHARDS + 1
+    # Broad, attention, and agent work each run three high-volume shards plus
+    # the low-volume partition (four parallel children).
+    children = postgres_module.SEARCH_TEXT_POOL_SHARDS + 1
     assert "Parallel Append" in plans, plans
     assert plans.count("Function Scan on search_text_pool_partition") == children, plans
     # Planned is the plan's promise (one process per child, with the leader);
@@ -4609,7 +4620,7 @@ def test_search_text_serves_agent_work_scopes_from_the_agent_work_indexes(
         postgres_module.SEARCH_TEXT_POOL_PART_AGENT_WORK_LOW_VOLUME,
     }
     general_parts = {
-        postgres_module.SEARCH_TEXT_POOL_PART_HIGH_VOLUME,
+        *postgres_module.SEARCH_TEXT_POOL_PART_GLOBAL_HIGH_VOLUME_SHARDS,
         postgres_module.SEARCH_TEXT_POOL_PART_LOW_VOLUME,
     }
 
@@ -4730,7 +4741,7 @@ def test_search_text_serves_attention_scopes_from_every_shard_and_falls_back_whi
         warehouse._ensure_indexes(["timeline_events"])
     assert refs == expected
     assert parts == {
-        postgres_module.SEARCH_TEXT_POOL_PART_HIGH_VOLUME,
+        *postgres_module.SEARCH_TEXT_POOL_PART_GLOBAL_HIGH_VOLUME_SHARDS,
         postgres_module.SEARCH_TEXT_POOL_PART_LOW_VOLUME,
     }
 
@@ -8316,6 +8327,11 @@ def test_search_text_broad_candidates_are_scored_through_their_own_partition_ind
     # to_bm25query() raises on a shard a deploy has not finished building.
     for shard_part, name in (
         *zip(
+            postgres_module.SEARCH_TEXT_POOL_PART_GLOBAL_HIGH_VOLUME_SHARDS,
+            postgres_module.SEARCH_TEXT_GLOBAL_SHARD_INDEXES,
+            strict=True,
+        ),
+        *zip(
             postgres_module.SEARCH_TEXT_POOL_PART_ATTENTION_HIGH_VOLUME_SHARDS,
             postgres_module.SEARCH_TEXT_ATTENTION_SHARD_INDEXES,
             strict=True,
@@ -8332,6 +8348,7 @@ def test_search_text_broad_candidates_are_scored_through_their_own_partition_ind
     for part in (
         postgres_module.SEARCH_TEXT_POOL_PART_HIGH_VOLUME,
         postgres_module.SEARCH_TEXT_POOL_PART_LOW_VOLUME,
+        *postgres_module.SEARCH_TEXT_POOL_PART_GLOBAL_HIGH_VOLUME_SHARDS,
         *postgres_module.SEARCH_TEXT_POOL_PART_ATTENTION_HIGH_VOLUME_SHARDS,
         postgres_module.SEARCH_TEXT_POOL_PART_ATTENTION_LOW_VOLUME,
         *postgres_module.SEARCH_TEXT_POOL_PART_AGENT_WORK_HIGH_VOLUME_SHARDS,
@@ -8877,8 +8894,8 @@ def test_search_text_pool_is_one_shot_dynamic_sql_with_the_query_inlined() -> No
     )
     import personal_data_warehouse.postgres as postgres_module
 
-    # Broad: two partitions. Attention and agent work: shards plus low-volume.
-    partitions = 2 + 2 * (postgres_module.SEARCH_TEXT_POOL_SHARDS + 1)
+    # Broad fallback (2) + global shards (3) + attention (shards+1) + agent work (shards+1).
+    partitions = 2 + postgres_module.SEARCH_TEXT_POOL_SHARDS + 2 * (postgres_module.SEARCH_TEXT_POOL_SHARDS + 1)
     assert pool.count("to_bm25query(%1$L,") == partitions, "every partition inlines the query"
     assert "RETURN QUERY EXECUTE format(partition_sql, query) USING priorities, since;" in sql
     assert "($1 IS NULL OR t.priority::text = ANY ($1))" in pool
@@ -9015,6 +9032,137 @@ def test_search_hybrid_exact_literal_leg_is_one_shot_dynamic_sql_with_the_patter
     assert "c.text ILIKE %2$L ESCAPE" in probe
     assert "c.text ILIKE %3$L ESCAPE" in probe
     assert "c.text ILIKE %4$L ESCAPE" in probe
+    assert "c.occurred_at + interval '1 hour' > $2" in probe
+
+
+def test_scoped_search_text_uses_attention_and_agent_work_partial_indexes() -> None:
+    """Source-scoped search_text with attention or agent-work priorities must
+    route through the sharded partial BM25 indexes instead of the 8.9 GB global
+    index (measured 3.53s / 202k buffers on prod for gmail + self/direct/cc)."""
+    sql = _search_text_function_sql()
+    fn = sql[sql.index("CREATE OR REPLACE FUNCTION @search_text(") : sql.index("CREATE OR REPLACE FUNCTION @search_text_exact(")]
+    assert "attention_branch_sqls text[] :=" in fn
+    assert "agent_work_branch_sqls text[] :=" in fn
+    assert "active_branch_sqls := attention_branch_sqls;" in fn
+    assert "active_branch_sqls := agent_work_branch_sqls;" in fn
+    for idx in (
+        "timeline_events_search_text_bm25_shard0_idx",
+        "timeline_events_search_text_bm25_shard1_idx",
+        "timeline_events_search_text_bm25_shard2_idx",
+        "timeline_events_search_text_bm25_attention_shard0_idx",
+        "timeline_events_search_text_bm25_attention_shard1_idx",
+        "timeline_events_search_text_bm25_attention_shard2_idx",
+        "timeline_events_search_text_bm25_attention_lowvol_idx",
+        "timeline_events_search_text_bm25_agent_work_shard0_idx",
+        "timeline_events_search_text_bm25_agent_work_shard1_idx",
+        "timeline_events_search_text_bm25_agent_work_shard2_idx",
+        "timeline_events_search_text_bm25_agent_work_lowvol_idx",
+    ):
+        assert idx in fn
+
+
+def test_scoped_search_text_filters_priorities_falls_back_on_invalid_shard_and_keeps_truncated_hits(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """Real-Postgres behavioral check for scoped search_text (M2/M3):
+    - sources + attention priorities ('self','direct') filters strictly to those tiers
+    - sources + agent-work priorities ('self','background') filters strictly to those tiers
+    - sources + priority outside both ('noise') routes through global shards and returns noise only
+    - a >200k-char document matching only past the prefix keeps -1e-9 score instead of being dropped
+    - dropping one attention shard or one global shard falls back cleanly without losing hits
+    """
+    if not _pg_textsearch_usable(warehouse):
+        pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
+    import personal_data_warehouse.postgres as postgres_module
+
+    _ensure_all_table_groups(warehouse)
+    long_body = ("fillerword " * 22000) + " quokka tailmatch"
+    assert len(long_body.encode("utf-8")) > postgres_module.SEARCH_TEXT_SCORE_SCAN_CHARS
+    rows = [
+        ("gmail_email", "gm-self", "gmail", "email", "quokka self email", "self"),
+        ("gmail_email", "gm-direct", "gmail", "email", "quokka direct email", "direct"),
+        ("gmail_email", "gm-cc", "gmail", "email", "quokka cc email", "cc"),
+        ("gmail_email", "gm-noise", "gmail", "email", "quokka noise email", "noise"),
+        ("gmail_email", "gm-bg", "gmail", "email", "quokka background email", "background"),
+        ("gmail_email", "gm-long", "gmail", "email", long_body, "direct"),
+        ("slack_message", "sl-direct", "slack", "message", "quokka direct slack", "direct"),
+    ]
+    for adapter, event_id, source, kind, text, priority in rows:
+        warehouse._command(
+            "INSERT INTO @timeline_events (adapter, event_id, source, kind, occurred_at, "
+            "source_table, search_text, priority, actor, title, snippet, context) "
+            "VALUES (%s, %s, %s, %s, now(), 'test_table', %s, %s, 'a', 't', 's', 'c')",
+            (adapter, event_id, source, kind, text, priority),
+        )
+
+    # 1. Attention-scoped source search: strictly self + direct Gmail (including >200k doc).
+    att_rows = warehouse._query(
+        "SELECT ref, priority, score FROM @search_text('quokka', 20, ARRAY['gmail'], NULL, ARRAY['self','direct'])"
+    )
+    att_by_ref = {ref: (prio, score) for ref, prio, score in att_rows}
+    assert set(att_by_ref) == {"gmail_email:gm-self", "gmail_email:gm-direct", "gmail_email:gm-long"}
+    assert {prio for prio, _ in att_by_ref.values()} == {"self", "direct"}
+    assert att_by_ref["gmail_email:gm-long"][1] == pytest.approx(-1e-9, rel=1e-2)
+
+    # 2. Agent-work-scoped source search: strictly self + background Gmail.
+    aw_rows = warehouse._query(
+        "SELECT ref, priority FROM @search_text('quokka', 20, ARRAY['gmail'], NULL, ARRAY['self','background'])"
+    )
+    assert {ref for ref, _ in aw_rows} == {"gmail_email:gm-self", "gmail_email:gm-bg"}
+    assert {prio for _, prio in aw_rows} == {"self", "background"}
+
+    # 3. Priority outside both attention and agent-work ('noise'): strictly noise Gmail.
+    noise_rows = warehouse._query(
+        "SELECT ref, priority FROM @search_text('quokka', 20, ARRAY['gmail'], NULL, ARRAY['noise'])"
+    )
+    assert noise_rows == [("gmail_email:gm-noise", "noise")]
+
+    # 4. Fallback when one attention shard is missing: identical results, no error.
+    missing_att = postgres_module.SEARCH_TEXT_ATTENTION_SHARD_INDEXES[0]
+    warehouse._set_search_path()
+    warehouse._command(f"DROP INDEX IF EXISTS {missing_att}")
+    try:
+        fallback_att = warehouse._query(
+            "SELECT ref FROM @search_text('quokka', 20, ARRAY['gmail'], NULL, ARRAY['self','direct'])"
+        )
+    finally:
+        warehouse._ensured_index_names.discard(missing_att)
+        warehouse._ensure_indexes(["timeline_events"])
+    assert {ref for (ref,) in fallback_att} == {
+        "gmail_email:gm-self",
+        "gmail_email:gm-direct",
+        "gmail_email:gm-long",
+    }
+
+    # 5. Unscoped broad search uses global shards and falls back when a global shard is missing.
+    all_expected = {f"{a}:{eid}" for a, eid, *_ in rows}
+    broad_sharded = warehouse._query("SELECT ref FROM @search_text('quokka', 20)")
+    assert {ref for (ref,) in broad_sharded} == all_expected
+
+    missing_global = postgres_module.SEARCH_TEXT_GLOBAL_SHARD_INDEXES[0]
+    warehouse._set_search_path()
+    warehouse._command(f"DROP INDEX IF EXISTS {missing_global}")
+    try:
+        broad_fallback = warehouse._query("SELECT ref FROM @search_text('quokka', 20)")
+    finally:
+        warehouse._ensured_index_names.discard(missing_global)
+        warehouse._ensure_indexes(["timeline_events"])
+    assert {ref for (ref,) in broad_fallback} == all_expected
+
+
+def test_search_hybrid_semantic_whole_partition_walk_does_not_inflate_ef_search_to_1000() -> None:
+    """Whole-partition semantic walks (e.g. sources=['gmail'], since=NULL) are
+    unfiltered and must use requested_candidates (250), reserving ef_search=1000
+    strictly for filtered graph walks."""
+    import personal_data_warehouse.postgres as postgres_module
+
+    assert postgres_module.SEARCH_HYBRID_MIN_CANDIDATES == 250
+    sql = _search_text_function_sql()
+    sem = sql[sql.index("CREATE OR REPLACE FUNCTION @search_hybrid_semantic(") :]
+    sem = sem[: sem.index("$semantic$;")]
+    assert "has_filtered_walk boolean := false;" in sem
+    assert "WHEN NOT has_filtered_walk" in sem
+    assert "THEN least(1000, greatest(requested_candidates, 100))" in sem
 
 
 def test_search_hybrid_exact_rechecks_the_chunk_text_once() -> None:
@@ -9384,9 +9532,10 @@ def test_the_agent_work_scope_is_served_from_the_agent_work_indexes() -> None:
     agent_at = pool_fn.index(
         "priorities <@ ARRAY[" + postgres_module.SEARCH_TEXT_AGENT_WORK_PRIORITIES_SQL + "]"
     )
+    global_sharded_at = pool_fn.index("Global sharded pool:")
     general_at = pool_fn.index("ELSE\n")
-    assert attention_at < agent_at < general_at
-    agent_branch = pool_fn[agent_at:general_at]
+    assert attention_at < agent_at < global_sharded_at < general_at
+    agent_branch = pool_fn[agent_at:global_sharded_at]
     attention_branch = pool_fn[attention_at:agent_at]
     assert "priorities IS NOT NULL" in attention_branch
     for branch, names in (

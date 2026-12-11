@@ -18,10 +18,11 @@ import (
 const slowSearchThreshold = 2 * time.Second
 
 // exactLegGrace is how long the hybrid literal leg may run on after the
-// lexical and semantic legs have both answered before it is cut. C6's budget
-// is two seconds a search; on 2026-10-27 the median of the slower of those two
-// legs was about 1.3s, so 750ms keeps a cut search inside it.
-const exactLegGrace = 750 * time.Millisecond
+// lexical and semantic legs have both answered before it is cut. Rare
+// identifiers answer in ~50-150ms and are never cut; tightening from 750ms to
+// 350ms stops slow common-word trigram scans from pushing 1.3-1.6s searches
+// over C6's two-second target.
+const exactLegGrace = 350 * time.Millisecond
 
 // hybridTimings is where a hybrid search spent its wall clock. The three
 // retrieval legs run concurrently, so wall time is roughly embed + the

@@ -4337,3 +4337,107 @@ def test_a_rejected_user_list_cursor_restarts_the_walk(monkeypatch):
     _user_sync_runner(settings, warehouse, client, budget_seconds=60, clock=lambda: 0).sync_all()
     assert [params.get("cursor") for method, params in client.calls if method == "users.list"] == ["expired", ""]
     assert [row["user_id"] for row in warehouse.users] == ["U1"]
+
+
+def test_user_sync_stops_gracefully_on_rate_limit_budget_and_resumes_from_cursor(monkeypatch):
+    # A daily user sync run hitting rate limits used to crash on the short
+    # sleep budget. Rate-limit exhaustion must stop cleanly at the last
+    # committed cursor so the next run resumes instead of failing the job.
+    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
+    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
+    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
+    identity = {
+        "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club", "user_id": "U1"}],
+        "team.info": [{"ok": True, "team": {"id": "T1", "name": "Hack Club", "domain": "hackclub"}}],
+    }
+    first = FakeSlackClient(
+        {
+            **identity,
+            "users.list": [
+                {"ok": True, "members": [{"id": "U1"}], "response_metadata": {"next_cursor": "c1"}},
+                SlackRateLimitedError(retry_after=30),
+            ],
+        }
+    )
+    warehouse = FakeWarehouse()
+    summaries = SlackSyncRunner(
+        settings=settings,
+        warehouse=warehouse,
+        logger=NullLogger(),
+        client_factory=lambda account: first,
+        sleep=lambda seconds: None,
+        sync_users=True,
+        sync_members=False,
+        use_existing_conversations=True,
+        conversation_limit=0,
+        sync_thread_replies=False,
+        user_sync_budget=timedelta(hours=3),
+        max_rate_limit_sleep_seconds=10,
+    ).sync_all()
+
+    assert [s.users_written for s in summaries] == [1]
+    cursors = [u for u in warehouse.state_updates if u["object_type"] == "user_list"]
+    assert cursors[-1]["cursor_ts"] == "c1" and cursors[-1]["status"] == "ok"
+    assert not [u for u in warehouse.state_updates if u["object_type"] == "user_list_pass"]
+
+    second = FakeSlackClient(
+        {
+            **identity,
+            "users.list": [{"ok": True, "members": [{"id": "U2"}], "response_metadata": {}}],
+        }
+    )
+    resumed = FakeWarehouse(states={("zrl", "T1", "user_list", "users"): cursors[-1]})
+    SlackSyncRunner(
+        settings=settings,
+        warehouse=resumed,
+        logger=NullLogger(),
+        client_factory=lambda account: second,
+        sleep=lambda seconds: None,
+        sync_users=True,
+        sync_members=False,
+        use_existing_conversations=True,
+        conversation_limit=0,
+        sync_thread_replies=False,
+        user_sync_budget=timedelta(hours=3),
+        max_rate_limit_sleep_seconds=1800,
+    ).sync_all()
+    assert [params.get("cursor") for method, params in second.calls if method == "users.list"] == ["c1"]
+    assert [row["user_id"] for row in resumed.users] == ["U2"]
+    assert len([u for u in resumed.state_updates if u["object_type"] == "user_list_pass"]) == 1
+
+
+def test_user_sync_paces_fast_pages_without_delaying_slow_pages(monkeypatch):
+    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
+    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
+    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
+    client = FakeSlackClient(
+        {
+            "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club", "user_id": "U1"}],
+            "team.info": [{"ok": True, "team": {"id": "T1", "name": "Hack Club", "domain": "hackclub"}}],
+            "users.list": [
+                {"ok": True, "members": [{"id": "U1"}], "response_metadata": {"next_cursor": "c1"}},
+                {"ok": True, "members": [{"id": "U2"}], "response_metadata": {"next_cursor": "c2"}},
+                {"ok": True, "members": [{"id": "U3"}], "response_metadata": {}},
+            ],
+        }
+    )
+    # started=0, page1 now_mono=0.5 (sleeps 2.5s), page2_start=3.0
+    # page2 slow -> now_mono=17.0 (14s > 3s, sleeps 0s), page3_start=17.0
+    ticks = iter([0.0, 0.5, 3.0, 17.0, 17.0])
+    sleeps: list[float] = []
+    SlackSyncRunner(
+        settings=settings,
+        warehouse=FakeWarehouse(),
+        logger=NullLogger(),
+        client_factory=lambda account: client,
+        sleep=sleeps.append,
+        sync_users=True,
+        sync_members=False,
+        use_existing_conversations=True,
+        conversation_limit=0,
+        sync_thread_replies=False,
+        user_sync_budget=timedelta(hours=3),
+        user_page_interval_seconds=3.0,
+        monotonic=lambda: next(ticks, 100.0),
+    ).sync_all()
+    assert sleeps == [2.5]
