@@ -20,10 +20,12 @@ type fakeBugle struct {
 	err    error
 	sinces []time.Time
 	texts  []string
+	asked  [][]string
 }
 
-func (f *fakeBugle) FindSent(recipient, text string, since time.Time) (SentMessage, bool, error) {
+func (f *fakeBugle) FindSent(recipients []string, text string, since time.Time) (SentMessage, bool, error) {
 	f.calls++
+	f.asked = append(f.asked, recipients)
 	f.sinces = append(f.sinces, since)
 	f.texts = append(f.texts, text)
 	if f.err != nil {
@@ -46,8 +48,8 @@ func (h *deviceHarness) device() *Device {
 	clock := time.Date(2026, 10, 24, 22, 0, 0, 0, time.UTC)
 	return &Device{
 		Bugle: h.bugle,
-		SendText: func(recipient, text string) error {
-			h.sends = append(h.sends, recipient+"|"+text)
+		SendText: func(recipients []string, text string) error {
+			h.sends = append(h.sends, strings.Join(recipients, ",")+"|"+text)
 			return h.sendErr
 		},
 		Now:   func() time.Time { return clock },
@@ -159,11 +161,12 @@ func seedBugle(t *testing.T) string {
 		`CREATE TABLE conversation_participants (conversation_id INT, participant_id INT)`,
 		`CREATE TABLE messages (_id INTEGER PRIMARY KEY, conversation_id INT, message_protocol INT, message_status INT, sent_timestamp INT, received_timestamp INT, sms_error_code INT)`,
 		`CREATE TABLE parts (_id INTEGER PRIMARY KEY, message_id INT, text TEXT)`,
-		`INSERT INTO participants VALUES (1, '+13105550123'), (2, '+13105550199')`,
+		`INSERT INTO participants VALUES (1, '+13105550123'), (2, '+13105550199'), (3, '+13105550100')`,
 		// 1: one-to-one with +13105550123; 2: a group with them in it; 3: a
-		// one-to-one keyed only through its participant row.
-		`INSERT INTO conversations VALUES (1, 1, '+13105550123', NULL), (2, 2, NULL, 'rcs-group-1'), (3, 1, NULL, '')`,
-		`INSERT INTO conversation_participants VALUES (1, 1), (2, 1), (2, 2), (3, 2)`,
+		// one-to-one keyed only through its participant row; 4: a group MMS
+		// of all three (no RCS group id).
+		`INSERT INTO conversations VALUES (1, 1, '+13105550123', NULL), (2, 2, NULL, 'rcs-group-1'), (3, 1, NULL, ''), (4, 3, NULL, NULL)`,
+		`INSERT INTO conversation_participants VALUES (1, 1), (2, 1), (2, 2), (3, 2), (4, 1), (4, 2), (4, 3)`,
 	}
 	for _, statement := range statements {
 		if _, err := db.Exec(statement); err != nil {
@@ -183,26 +186,45 @@ func seedBugle(t *testing.T) string {
 	insert(3, 2, 2, ms+120_000, "hi")        // the group
 	insert(4, 1, 2, ms+180_000, "hi\n")      // the send
 	insert(5, 3, 1, ms+240_000, " see you ") // keyed through participants
+	insert(6, 4, 1, ms+300_000, "hi")        // the three-person group
 	return path
 }
 
 func TestBugleFindSentMatchesOnlyTheOneToOneOutgoingCopy(t *testing.T) {
 	bugle := BugleDB{Path: seedBugle(t)}
-	sent, found, err := bugle.FindSent("+13105550123", "hi", approved)
+	sent, found, err := bugle.FindSent([]string{"+13105550123"}, "hi", approved)
 	if err != nil || !found || sent.BugleID != 4 || sent.State != "delivered" || sent.Protocol != "rcs" {
 		t.Fatalf("FindSent = %+v %v %v", sent, found, err)
 	}
-	if other, found, _ := bugle.FindSent("+13105550199", "see you", approved); !found || other.BugleID != 5 || other.State != "sent" {
+	if other, found, _ := bugle.FindSent([]string{"+13105550199"}, "see you", approved); !found || other.BugleID != 5 || other.State != "sent" {
 		t.Fatalf("participant-keyed FindSent = %+v %v", other, found)
 	}
-	if _, found, _ := bugle.FindSent("+13105550123", "something else", approved); found {
+	if _, found, _ := bugle.FindSent([]string{"+13105550123"}, "something else", approved); found {
 		t.Fatal("different text must not match")
 	}
-	if _, found, _ := bugle.FindSent("+13105550123", "hi", approved.Add(5*time.Minute)); found {
+	if _, found, _ := bugle.FindSent([]string{"+13105550123"}, "hi", approved.Add(5*time.Minute)); found {
 		t.Fatal("a send before the window must not match")
 	}
-	if _, found, _ := bugle.FindSent("+13105550199", "hi", approved); found {
+	if _, found, _ := bugle.FindSent([]string{"+13105550199"}, "hi", approved); found {
 		t.Fatal("a group message must not count as a one-to-one send")
+	}
+}
+
+func TestBugleFindSentMatchesAGroupByItsExactMembers(t *testing.T) {
+	bugle := BugleDB{Path: seedBugle(t)}
+	sent, found, err := bugle.FindSent([]string{"+13105550199", "+13105550123"}, "hi", approved)
+	if err != nil || !found || sent.BugleID != 3 {
+		t.Fatalf("two-member group FindSent = %+v %v %v; want the RCS group's copy in any member order", sent, found, err)
+	}
+	three, found, err := bugle.FindSent([]string{"+13105550100", "+13105550123", "+13105550199"}, "hi", approved)
+	if err != nil || !found || three.BugleID != 6 || three.State != "sent" {
+		t.Fatalf("three-member group FindSent = %+v %v %v", three, found, err)
+	}
+	if _, found, _ := bugle.FindSent([]string{"+13105550123", "+13105550100"}, "hi", approved); found {
+		t.Fatal("a group with an extra member must not count as this group's send")
+	}
+	if _, found, _ := bugle.FindSent([]string{"+13105550123", "+13105550199"}, "hi", approved.Add(3*time.Minute)); found {
+		t.Fatal("a group send before the window must not match")
 	}
 }
 
@@ -216,7 +238,7 @@ func TestBugleRefusesADatabaseMessagesHasNotOpened(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
-	if _, _, err := (BugleDB{Path: path}).FindSent("+13105550123", "hi", approved); err == nil || !strings.Contains(err.Error(), "-wal") {
+	if _, _, err := (BugleDB{Path: path}).FindSent([]string{"+13105550123"}, "hi", approved); err == nil || !strings.Contains(err.Error(), "-wal") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -298,5 +320,110 @@ func TestUnknownOperationsAreDeferredNotBurned(t *testing.T) {
 	m.Operation = "android_messages.unsend"
 	if got := NewExecutor(fakeTransport(DeviceResult{Outcome: OutcomeSent}, nil, &requests)).Execute(m); got.Status != queue.StatusFailedRetryable || len(requests) != 0 {
 		t.Fatalf("result = %+v", got)
+	}
+}
+
+func groupRequest(text string) DeviceRequest {
+	return DeviceRequest{MutationID: "m1", Recipients: []string{"(310) 555-0123", "+13105550199"}, Text: text, Since: approved}
+}
+
+func TestDeviceSendsAGroupTextToEveryMemberAtOnce(t *testing.T) {
+	sent := SentMessage{BugleID: 8, Protocol: "rcs", Status: 1, State: "sent"}
+	h := &deviceHarness{bugle: &fakeBugle{rows: []SentMessage{{}, sent}}}
+	result := h.device().Send(groupRequest("Meet each other"))
+	if result.Outcome != OutcomeSent || !result.Verified || result.Message.BugleID != 8 {
+		t.Fatalf("result = %+v", result)
+	}
+	if len(h.sends) != 1 || h.sends[0] != "+13105550123,+13105550199|Meet each other" {
+		t.Fatalf("sends = %q; want one send to both members", h.sends)
+	}
+	for _, asked := range h.bugle.asked {
+		if strings.Join(asked, ",") != "+13105550123,+13105550199" {
+			t.Fatalf("the duplicate check asked about %q, want the whole group", asked)
+		}
+	}
+}
+
+func TestDeviceDoesNotResendAGroupTextMessagesAlreadyHolds(t *testing.T) {
+	h := &deviceHarness{bugle: &fakeBugle{rows: []SentMessage{{BugleID: 3, Protocol: "mms", Status: 1, State: "sent"}}}}
+	if result := h.device().Send(groupRequest("hi")); result.Outcome != OutcomeAlreadySent || len(h.sends) != 0 {
+		t.Fatalf("result = %+v, sends = %q", result, h.sends)
+	}
+}
+
+func TestDeviceRefusesAnAmbiguousGroup(t *testing.T) {
+	for _, bad := range []DeviceRequest{
+		{Recipients: []string{"+13105550123"}, Text: "hi"},
+		{Recipients: []string{"+13105550123", "310-555-0123"}, Text: "hi"},
+		{Recipients: []string{"+13105550123", "Ada"}, Text: "hi"},
+		{Recipient: "+13105550100", Recipients: []string{"+13105550123", "+13105550199"}, Text: "hi"},
+	} {
+		h := &deviceHarness{bugle: &fakeBugle{}}
+		if result := h.device().Send(bad); result.Outcome != OutcomeRefused || len(h.sends) != 0 {
+			t.Fatalf("%+v: result = %+v", bad, result)
+		}
+	}
+}
+
+func TestSmstoURIJoinsGroupMembersWithCommas(t *testing.T) {
+	// Google Messages splits the smsto: recipient list on commas only.
+	if got := smstoURI([]string{"+13105550123", "+13105550199"}); got != "smsto:+13105550123,+13105550199" {
+		t.Fatalf("smstoURI = %q", got)
+	}
+	if got := smstoURI([]string{"+13105550123"}); got != "smsto:+13105550123" {
+		t.Fatalf("smstoURI = %q", got)
+	}
+}
+
+func groupMutation(recipients []any, text string) queue.Mutation {
+	return queue.Mutation{ID: "m1", Provider: Provider, Operation: SendMessageOperation, Account: "you@example.com",
+		ApprovedAt: approved, Payload: map[string]any{"recipients": recipients, "text": text}}
+}
+
+func TestExecutorSendsAGroupTextAsOneRequest(t *testing.T) {
+	var requests []DeviceRequest
+	message := &SentMessage{BugleID: 8, Protocol: "rcs", Status: 1, State: "sent"}
+	got := NewExecutor(fakeTransport(DeviceResult{Outcome: OutcomeSent, Message: message, Verified: true}, nil, &requests)).
+		Execute(groupMutation([]any{"(310) 555-0123", "+13105550199"}, "hi all"))
+	if got.Status != queue.StatusSucceeded {
+		t.Fatalf("result = %+v", got)
+	}
+	if len(requests) != 1 || strings.Join(requests[0].Recipients, ",") != "+13105550123,+13105550199" || requests[0].Text != "hi all" {
+		t.Fatalf("request = %+v", requests)
+	}
+	// An older phone binary reads only "recipient": leaving it empty makes
+	// that binary refuse the group (nothing sent) instead of texting one member.
+	if requests[0].Recipient != "" {
+		t.Fatalf("a group request must not name a single recipient: %+v", requests[0])
+	}
+	if members, _ := got.ResultJSON["recipients"].([]string); len(members) != 2 {
+		t.Fatalf("result JSON = %+v", got.ResultJSON)
+	}
+}
+
+func TestExecutorRefusesABadGroupBeforeThePhoneIsAsked(t *testing.T) {
+	for _, recipients := range [][]any{{"+13105550123"}, {"+13105550123", "310-555-0123"}, {"+13105550123", "Ada"}, {}} {
+		var requests []DeviceRequest
+		got := NewExecutor(fakeTransport(DeviceResult{Outcome: OutcomeSent}, nil, &requests)).Execute(groupMutation(recipients, "hi"))
+		if got.Status != queue.StatusFailedTerminal || len(requests) != 0 {
+			t.Fatalf("%v: result = %+v, requests = %d", recipients, got, len(requests))
+		}
+	}
+	var requests []DeviceRequest
+	both := groupMutation([]any{"+13105550123", "+13105550199"}, "hi")
+	both.Payload["recipient"] = "+13105550100"
+	if got := NewExecutor(fakeTransport(DeviceResult{Outcome: OutcomeSent}, nil, &requests)).Execute(both); got.Status != queue.StatusFailedTerminal || len(requests) != 0 {
+		t.Fatalf("recipient and recipients together: result = %+v", got)
+	}
+}
+
+func TestTheAllowlistCoversEveryGroupMember(t *testing.T) {
+	var requests []DeviceRequest
+	executor := NewExecutor(fakeTransport(DeviceResult{Outcome: OutcomeSent}, nil, &requests)).WithAllowedRecipients([]string{"+13105550123", "+13105550199"})
+	if got := executor.Execute(groupMutation([]any{"+13105550123", "+13105550100"}, "hi")); got.Status != queue.StatusFailedTerminal || len(requests) != 0 {
+		t.Fatalf("a group with one member outside the allowlist: result = %+v", got)
+	}
+	if got := executor.Execute(groupMutation([]any{"+13105550123", "+13105550199"}, "hi")); got.Status != queue.StatusSucceeded {
+		t.Fatalf("an allowed group: result = %+v", got)
 	}
 }

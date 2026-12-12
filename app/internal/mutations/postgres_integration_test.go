@@ -1009,3 +1009,81 @@ func TestCreateRequestHandlesGroupSharedSendersAndConflictingContacts(t *testing
 		t.Fatalf("cc = %#v, want %#v", msg["cc"], wantCC)
 	}
 }
+
+// A group text's review reads the Pixel's group conversation with exactly
+// its members out of base_android_messages: an RCS group's chat_key is its
+// group id, so the members are matched on the participants list, whatever
+// order the proposal named them in, and a group with one more member is a
+// different conversation.
+func TestGetRequestHydratesAGroupTextWithTheGroupsLatestMessages(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	suffix := time.Now().UnixNano()
+	account := fmt.Sprintf("group-%d@example.test", suffix)
+	if _, err := store.db.ExecContext(ctx, "CREATE SCHEMA IF NOT EXISTS "+warehouse.QuoteIdent(warehouse.SchemaOf("android_messages"))); err != nil {
+		t.Fatalf("create android messages schema: %v", err)
+	}
+	if _, err := execContext(ctx, store.db, `
+		CREATE TABLE IF NOT EXISTS @android_messages (
+			account text, chat_key text, participants jsonb, participant_count bigint, is_group bigint,
+			protocol_name text, is_from_me bigint, sender_address text, message_at timestamptz, body_text text
+		)
+	`); err != nil {
+		t.Fatalf("create android messages table: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = execContext(context.Background(), store.db, `DELETE FROM @android_messages WHERE account = $1`, account)
+	})
+	backing := seedCleanContactPointsFixture(t, store, suffix)
+	if _, err := store.db.ExecContext(ctx, fmt.Sprintf(`INSERT INTO %s VALUES ('phone', '13105550123', 'Ada Lovelace', now())`, backing)); err != nil {
+		t.Fatalf("seed contact point: %v", err)
+	}
+	pair := `[{"address":"+13105550199"},{"address":"+13105550123"}]`
+	trio := `[{"address":"+13105550123"},{"address":"+13105550199"},{"address":"+13105550100"}]`
+	for _, row := range []struct {
+		participants string
+		count        int
+		fromMe       int
+		sender, body string
+		at           string
+	}{
+		{pair, 2, 0, "+13105550123", "the pair's newest", "2026-12-01T12:00:00Z"},
+		{pair, 2, 1, "", "the pair's older", "2026-11-30T12:00:00Z"},
+		{trio, 3, 0, "+13105550100", "the trio's", "2026-12-02T12:00:00Z"},
+	} {
+		if _, err := execContext(ctx, store.db, `
+			INSERT INTO @android_messages (account, chat_key, participants, participant_count, is_group, protocol_name, is_from_me, sender_address, message_at, body_text)
+			VALUES ($1, 'rcs-group:fixture', $2::jsonb, $3, 1, 'rcs', $4, $5, $6::timestamptz, $7)
+		`, account, row.participants, row.count, row.fromMe, row.sender, row.at, row.body); err != nil {
+			t.Fatalf("seed group message: %v", err)
+		}
+	}
+	request, err := store.CreateRequest(ctx, CreateRequestInput{
+		Title: fmt.Sprintf("group text %d", suffix), Reason: "integration test", RequestedBy: "test",
+		Mutations: []MutationInput{{
+			Type: AndroidMessagesSendMessageOperation, Account: account,
+			Recipients: []string{"+13105550123", "+13105550199"}, RecipientsRaw: []any{"+13105550123", "+13105550199"},
+			Text: "Meet each other",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("CreateRequest: %v", err)
+	}
+	read, err := store.GetRequest(ctx, request.ID, AllMutations)
+	if err != nil {
+		t.Fatalf("GetRequest: %v", err)
+	}
+	message := mapFromAny(read.Mutations[0].Preview["text_message"])
+	recent := mapSliceFromAny(message["recent_messages"])
+	if len(recent) != 2 || recent[0]["text"] != "the pair's newest" || recent[0]["sender"] != "+13105550123" || recent[1]["is_from_me"] != true {
+		t.Fatalf("recent group messages = %#v", message["recent_messages"])
+	}
+	members := mapSliceFromAny(message["members"])
+	if len(members) != 2 || members[0]["recipient_name"] != "Ada Lovelace" || members[1]["recipient"] != "+13105550199" {
+		t.Fatalf("members = %#v", message["members"])
+	}
+	warnings := strings.Join(stringSliceFromAny(message["warnings"]), "\n")
+	if strings.Contains(warnings, "new group") || !strings.Contains(warnings, "+13105550199 is not on any contact card") {
+		t.Fatalf("warnings = %q", warnings)
+	}
+}

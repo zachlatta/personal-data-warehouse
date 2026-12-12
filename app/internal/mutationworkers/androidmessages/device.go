@@ -1,5 +1,6 @@
 // Package androidmessages applies approved android_messages.send_message
-// mutations: one text, as Zach, from Google Messages on his Pixel.
+// mutations: one text, as Zach, from Google Messages on his Pixel, to one
+// number or to one group conversation with two or more numbers.
 //
 // SMS and RCS have no server API, and the Pixel is the only thing that can
 // send as Zach. The work is split in two:
@@ -14,18 +15,23 @@
 //     uses for "reply with a message" (RESPOND_VIA_MESSAGE to
 //     NoConfirmationSmsSendService). That needs no screen and works while the
 //     phone is locked, and Messages sends over RCS or SMS exactly as when
-//     Zach taps send.
+//     Zach taps send. A group text puts every member in the one smsto: URI,
+//     comma-separated (the only separator Messages splits on); Messages then
+//     sends to the conversation with exactly those members, starting it if
+//     needed (an RCS group when every member can join one, else group MMS).
 //
 // Messages has no idempotency key, and a text cannot be unsent, so the rule
 // every branch serves is "one approval sends one message": before sending, the
 // phone looks in Messages' database (bugle_db, read-only) for an outgoing
-// message with the same text to the same number since the approval, and
+// message with the same text to the same number (or the same group members)
+// since the approval, and
 // treats a match as the send having already happened. A failure that may have
 // sent (a dropped SSH session) is retryable only because of that check.
 package androidmessages
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -72,10 +78,14 @@ var (
 	verifyPoll = time.Second
 )
 
-// DeviceRequest is what porygon sends the phone, as JSON on stdin.
+// DeviceRequest is what the queue worker sends the phone, as JSON on stdin.
+// A one-to-one text names Recipient; a group text names Recipients and
+// leaves Recipient empty, so a phone binary from before group texts refuses
+// it (sending nothing) rather than texting one member.
 type DeviceRequest struct {
 	MutationID string    `json:"mutation_id"`
 	Recipient  string    `json:"recipient"`
+	Recipients []string  `json:"recipients,omitempty"`
 	Text       string    `json:"text"`
 	Since      time.Time `json:"since"`
 }
@@ -117,23 +127,24 @@ func outgoingState(status int64) string {
 // Bugle is the slice of Messages' database the device reads.
 type Bugle interface {
 	// FindSent returns the newest outgoing message with this text (ignoring
-	// surrounding whitespace) in the one-to-one conversation with this
-	// number, queued at or after since.
-	FindSent(recipient, text string, since time.Time) (SentMessage, bool, error)
+	// surrounding whitespace), queued at or after since, in the one-to-one
+	// conversation with the number when recipients has one, or in a group
+	// conversation with exactly these members when it has several.
+	FindSent(recipients []string, text string, since time.Time) (SentMessage, bool, error)
 }
 
 // Device sends one text through Google Messages.
 type Device struct {
 	Bugle Bugle
-	// SendText asks Messages to send; nil uses the RESPOND_VIA_MESSAGE
-	// service through `am`.
-	SendText func(recipient, text string) error
+	// SendText asks Messages to send to one number or one group; nil uses
+	// the RESPOND_VIA_MESSAGE service through `am`.
+	SendText func(recipients []string, text string) error
 	Now      func() time.Time
 	Sleep    func(time.Duration)
 }
 
 // Send applies one request. It never panics on bad input: every problem is
-// a result the porygon half can record.
+// a result the queue worker can record.
 func (d *Device) Send(request DeviceRequest) DeviceResult {
 	if d.Now == nil {
 		d.Now = time.Now
@@ -144,7 +155,7 @@ func (d *Device) Send(request DeviceRequest) DeviceResult {
 	if d.SendText == nil {
 		d.SendText = amSendText
 	}
-	recipient, err := NormalizeRecipient(request.Recipient)
+	recipients, err := requestRecipients(request)
 	if err != nil {
 		return DeviceResult{Outcome: OutcomeRefused, Error: err.Error()}
 	}
@@ -156,21 +167,21 @@ func (d *Device) Send(request DeviceRequest) DeviceResult {
 	if since.IsZero() {
 		since = d.Now().Add(-24 * time.Hour)
 	}
-	if existing, found, err := d.Bugle.FindSent(recipient, text, since); err != nil {
+	if existing, found, err := d.Bugle.FindSent(recipients, text, since); err != nil {
 		return DeviceResult{Outcome: OutcomeRetry, Error: fmt.Sprintf("could not read Messages' database to check for an earlier send, so nothing was sent: %v", err)}
 	} else if found {
 		return DeviceResult{Outcome: OutcomeAlreadySent, Message: &existing, Verified: true}
 	}
 
 	started := d.Now()
-	if err := d.SendText(recipient, request.Text); err != nil {
+	if err := d.SendText(recipients, request.Text); err != nil {
 		return DeviceResult{Outcome: OutcomeRetry, Error: fmt.Sprintf("Messages' send service refused the request, so nothing was sent: %v", err)}
 	}
 
 	deadline := started.Add(verifyWait)
 	var latest *SentMessage
 	for {
-		sent, found, err := d.Bugle.FindSent(recipient, text, started.Add(-time.Minute))
+		sent, found, err := d.Bugle.FindSent(recipients, text, started.Add(-time.Minute))
 		if err == nil && found {
 			latest = &sent
 			switch sent.State {
@@ -194,6 +205,45 @@ func (d *Device) Send(request DeviceRequest) DeviceResult {
 	}
 	return DeviceResult{Outcome: OutcomeSent, Verified: false,
 		Note: fmt.Sprintf("Messages accepted the send but the text did not appear in its database within %ds", int(verifyWait.Seconds()))}
+}
+
+// requestRecipients is who a request sends to: its one Recipient, or its
+// group's Recipients.
+func requestRecipients(request DeviceRequest) ([]string, error) {
+	if len(request.Recipients) == 0 {
+		recipient, err := NormalizeRecipient(request.Recipient)
+		if err != nil {
+			return nil, err
+		}
+		return []string{recipient}, nil
+	}
+	if strings.TrimSpace(request.Recipient) != "" {
+		return nil, errors.New("the request names both a recipient and group recipients")
+	}
+	return NormalizeGroup(request.Recipients)
+}
+
+// NormalizeGroup is a group text's members in E.164 form, in order. A group
+// is two or more distinct numbers; anything else is refused, never narrowed
+// to a one-to-one text.
+func NormalizeGroup(values []string) ([]string, error) {
+	if len(values) < 2 {
+		return nil, fmt.Errorf("a group text needs at least two numbers, got %d", len(values))
+	}
+	out := make([]string, 0, len(values))
+	seen := map[string]bool{}
+	for _, value := range values {
+		number, err := NormalizeRecipient(value)
+		if err != nil {
+			return nil, err
+		}
+		if seen[number] {
+			return nil, fmt.Errorf("the group lists %s twice", number)
+		}
+		seen[number] = true
+		out = append(out, number)
+	}
+	return out, nil
 }
 
 // NormalizeRecipient is the E.164 number Messages keys a conversation by. A
@@ -227,16 +277,22 @@ func allDigits(value string) bool {
 	return value != ""
 }
 
+// smstoURI is the send intent's data: every member, comma-separated. Google
+// Messages splits the recipient list on commas only (not semicolons).
+func smstoURI(recipients []string) string {
+	return "smsto:" + strings.Join(recipients, ",")
+}
+
 // amSendText starts Messages' send service as root. The text travels as an
 // argv element, never through a shell.
-func amSendText(recipient, text string) error {
+func amSendText(recipients []string, text string) error {
 	am := "am"
 	if _, err := exec.LookPath(am); err != nil {
 		am = "/system/bin/am"
 	}
 	out, err := exec.Command(am, "startservice", "--user", "0",
 		"-a", SendAction,
-		"-d", "smsto:"+recipient,
+		"-d", smstoURI(recipients),
 		"--es", SendTextExtraKey, text,
 		"-n", SendService,
 	).CombinedOutput()
@@ -286,8 +342,42 @@ WHERE m.received_timestamp >= ?1
 ORDER BY m._id DESC
 LIMIT 1`
 
+// The conversation is a group (MMS or RCS) whose participants are exactly
+// these numbers: Messages lists the other members, never Zach himself, so the
+// member count and the matching member count both equal the group's size.
+// It is found by its members, not by an id, so a send that started a new
+// group is found as surely as one into an existing group.
+const findSentInGroupQuery = `
+SELECT
+  m._id,
+  COALESCE(m.message_protocol, -1),
+  COALESCE(m.message_status, -1),
+  COALESCE(m.sent_timestamp, 0),
+  COALESCE(m.sms_error_code, 0)
+FROM messages m
+JOIN conversations c ON c._id = m.conversation_id
+JOIN parts p ON p.message_id = m._id
+WHERE m.received_timestamp >= ?1
+  AND m.message_status >= 0 AND m.message_status < 100
+  AND (
+    SELECT count(*) FROM conversation_participants cp
+    WHERE cp.conversation_id = c._id
+  ) = ?4
+  AND (
+    SELECT count(DISTINCT pp.normalized_destination) FROM conversation_participants cp
+    JOIN participants pp ON pp._id = cp.participant_id
+    WHERE cp.conversation_id = c._id
+      AND pp.normalized_destination IN (SELECT value FROM json_each(?2))
+  ) = ?4
+  AND trim(p.text, ' ' || char(9) || char(10) || char(13)) = ?3
+ORDER BY m._id DESC
+LIMIT 1`
+
 // FindSent implements Bugle.
-func (b BugleDB) FindSent(recipient, text string, since time.Time) (SentMessage, bool, error) {
+func (b BugleDB) FindSent(recipients []string, text string, since time.Time) (SentMessage, bool, error) {
+	if len(recipients) == 0 {
+		return SentMessage{}, false, errors.New("no recipients to look for")
+	}
 	path := b.Path
 	if path == "" {
 		path = DefaultDatabasePath
@@ -306,7 +396,15 @@ func (b BugleDB) FindSent(recipient, text string, since time.Time) (SentMessage,
 	}
 	defer db.Close()
 	var id, protocol, status, sentMS, errorCode int64
-	err = db.QueryRow(findSentQuery, since.UnixMilli(), recipient, strings.TrimSpace(text)).Scan(&id, &protocol, &status, &sentMS, &errorCode)
+	query, args := findSentQuery, []any{since.UnixMilli(), recipients[0], strings.TrimSpace(text)}
+	if len(recipients) > 1 {
+		members, err := json.Marshal(recipients)
+		if err != nil {
+			return SentMessage{}, false, err
+		}
+		query, args = findSentInGroupQuery, []any{since.UnixMilli(), string(members), strings.TrimSpace(text), len(recipients)}
+	}
+	err = db.QueryRow(query, args...).Scan(&id, &protocol, &status, &sentMS, &errorCode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SentMessage{}, false, nil
 	}

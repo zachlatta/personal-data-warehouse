@@ -1359,6 +1359,45 @@ test('an unchecked Pixel text warns, and a sent one names its protocol', () => {
   assert.equal(isTextMessageSendMutation({ provider: 'apple_messages', operation: 'apple_messages.send_message' }), false);
 });
 
+test('a Pixel group text is reviewed as one message to every member', () => {
+  const mutation = {
+    id: 'mut-group', request_id: 'req-group', provider: 'android_messages', operation: 'android_messages.send_message', status: 'pending_review',
+    payload: { recipients: ['+13105550123', '+13105550199'], text: 'Meet each other' },
+    preview: { text_message: {
+      group: true, recipients: ['+13105550123', '+13105550199'], recipient_names: ['Ada Lovelace'],
+      members: [
+        { recipient: '+13105550123', recipient_name: 'Ada Lovelace', recipient_names: ['Ada Lovelace'], has_history: true },
+        { recipient: '+13105550199', recipient_names: [], has_history: false },
+      ],
+      warnings: ['+13105550199 is not on any contact card.'],
+      effect: 'Sends this text as Zach from Google Messages on his Pixel to one group conversation with every number listed.',
+      recent_messages: [
+        { message_at: '2026-10-10T12:00:00Z', is_from_me: false, sender: '+13105550123', text: 'newest' },
+        { message_at: '2026-10-09T12:00:00Z', is_from_me: true, text: 'older' },
+      ],
+    } },
+  };
+  const review = textMessageReview(mutation);
+  assert.equal(review.group, true);
+  assert.equal(review.heading, 'Group text Ada Lovelace, +13105550199');
+  assert.deepEqual(review.members.map((m) => [m.recipient, m.name]), [['+13105550123', 'Ada Lovelace'], ['+13105550199', '']]);
+  assert.equal(review.recipient, '+13105550123, +13105550199');
+  assert.equal(review.recipientName, 'Ada Lovelace, +13105550199');
+  assert.deepEqual(review.recent.map((m) => m.actor), ['You', 'Ada Lovelace']);
+  assert.deepEqual(review.warnings, ['+13105550199 is not on any contact card.']);
+  const decision = requestDecision({ status: 'pending_review', mutation_count: 1, mutations: [mutation] });
+  assert.equal(decision.approveLabel, 'Send');
+  assert.equal(decision.doneLabel, 'Sent to Ada Lovelace, +13105550199');
+});
+
+test('an unchecked Pixel group text warns and still names it a group', () => {
+  const review = textMessageReview({ provider: 'android_messages', operation: 'android_messages.send_message',
+    payload: { recipients: ['+13105550123', '+13105550199'], text: 'hi' }, preview: {} });
+  assert.equal(review.group, true);
+  assert.match(review.effect, /group/);
+  assert.equal(review.warnings.length, 1);
+});
+
 test('policyBadge shows a dry run as would auto-approve and says why a policy did not cover a request', async () => {
   const { policyBadge } = await import('./mutation-review.ts');
   assert.equal(policyBadge({}), null);

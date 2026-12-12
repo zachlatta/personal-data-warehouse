@@ -151,18 +151,22 @@ func (e *Executor) Execute(mutation queue.Mutation) queue.Result {
 	if payload == nil {
 		payload = map[string]any{}
 	}
-	recipient, err := NormalizeRecipient(stringValue(payload["recipient"]))
+	recipients, group, err := payloadRecipients(payload)
 	if err != nil {
-		return queue.Result{Status: queue.StatusFailedTerminal, Error: err.Error()}
+		return queue.Result{Status: queue.StatusFailedTerminal, Error: err.Error() + "; nothing was sent"}
 	}
 	text := stringValue(payload["text"])
 	if strings.TrimSpace(text) == "" {
 		return queue.Result{Status: queue.StatusFailedTerminal, Error: "payload has no text"}
 	}
-	if len(e.allowed) > 0 && !e.allowed[recipient] {
-		return queue.Result{
-			Status: queue.StatusFailedTerminal,
-			Error:  fmt.Sprintf("%s is not in %s; nothing was sent", recipient, AllowedRecipientsEnv),
+	if len(e.allowed) > 0 {
+		for _, recipient := range recipients {
+			if !e.allowed[recipient] {
+				return queue.Result{
+					Status: queue.StatusFailedTerminal,
+					Error:  fmt.Sprintf("%s is not in %s; nothing was sent", recipient, AllowedRecipientsEnv),
+				}
+			}
 		}
 	}
 	since := mutation.ApprovedAt
@@ -172,7 +176,13 @@ func (e *Executor) Execute(mutation queue.Mutation) queue.Result {
 	// Messages stamps a row with the phone's clock; a minute of slack covers
 	// a phone and a warehouse that disagree slightly.
 	since = since.Add(-time.Minute)
-	request, err := json.Marshal(DeviceRequest{MutationID: mutation.ID, Recipient: recipient, Text: text, Since: since.UTC()})
+	deviceRequest := DeviceRequest{MutationID: mutation.ID, Text: text, Since: since.UTC()}
+	if group {
+		deviceRequest.Recipients = recipients
+	} else {
+		deviceRequest.Recipient = recipients[0]
+	}
+	request, err := json.Marshal(deviceRequest)
 	if err != nil {
 		return queue.Result{Status: queue.StatusFailedTerminal, Error: err.Error()}
 	}
@@ -192,7 +202,12 @@ func (e *Executor) Execute(mutation queue.Mutation) queue.Result {
 			Error:  "could not reach the Pixel (" + detail + "); the next attempt checks Messages for an earlier send before sending",
 		}
 	}
-	resultJSON := map[string]any{"recipient": recipient, "verified": result.Verified}
+	resultJSON := map[string]any{"verified": result.Verified}
+	if group {
+		resultJSON["recipients"] = recipients
+	} else {
+		resultJSON["recipient"] = recipients[0]
+	}
 	if result.Message != nil {
 		resultJSON["bugle_id"] = result.Message.BugleID
 		resultJSON["protocol"] = result.Message.Protocol
@@ -219,6 +234,37 @@ func (e *Executor) Execute(mutation queue.Mutation) queue.Result {
 	default:
 		return queue.Result{Status: queue.StatusFailedRetryable, Error: result.Error, ResultJSON: resultJSON}
 	}
+}
+
+// payloadRecipients is who an approved text goes to: the payload's one
+// `recipient`, or its group's `recipients` (two or more distinct numbers).
+// A payload naming both, or a group that does not normalize, is refused
+// before the phone is asked.
+func payloadRecipients(payload map[string]any) ([]string, bool, error) {
+	raw, group := payload["recipients"]
+	if !group {
+		recipient, err := NormalizeRecipient(stringValue(payload["recipient"]))
+		if err != nil {
+			return nil, false, err
+		}
+		return []string{recipient}, false, nil
+	}
+	if strings.TrimSpace(stringValue(payload["recipient"])) != "" {
+		return nil, true, fmt.Errorf("payload names both recipient and recipients")
+	}
+	values := []string{}
+	switch typed := raw.(type) {
+	case []any:
+		for _, item := range typed {
+			values = append(values, stringValue(item))
+		}
+	case []string:
+		values = append(values, typed...)
+	default:
+		return nil, true, fmt.Errorf("payload recipients is not a list")
+	}
+	members, err := NormalizeGroup(values)
+	return members, true, err
 }
 
 func stringValue(value any) string {

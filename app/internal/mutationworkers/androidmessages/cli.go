@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/ingestclient"
@@ -13,13 +14,17 @@ import (
 const deviceUsage = `Usage: pdw mutations android-messages-device <send|find> [flags]
 
 The phone half of android_messages.send_message, run as root on the Pixel by
-porygon's "pdw mutations android-messages" worker over SSH. Not for humans.
+the "pdw mutations android-messages" queue worker over SSH. Not for humans.
 
-  send   read a JSON request {mutation_id, recipient, text, since} on stdin,
-         send the text through Google Messages unless Messages already holds
-         an outgoing copy since "since", and print a JSON result
+  send   read a JSON request {mutation_id, recipient | recipients[], text,
+         since} on stdin, send the text through Google Messages (to one number,
+         or to one group conversation with every number in recipients) unless
+         Messages already holds an outgoing copy since "since", and print a
+         JSON result
   find   read-only: print the newest outgoing message matching
-         --recipient and --text since --since (RFC 3339), or nothing
+         --recipient and --text since --since (RFC 3339), or nothing;
+         --recipient with several comma-separated numbers looks in the group
+         conversation with exactly those members
 
 Flags:
   --db PATH   Messages' database (default ` + DefaultDatabasePath + `)
@@ -38,7 +43,7 @@ func RunDevice(args []string, stdin io.Reader, stdout, stderr io.Writer, _ func(
 	flags := flag.NewFlagSet("android-messages-device "+command, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	dbPath := flags.String("db", DefaultDatabasePath, "Messages' database")
-	recipient := flags.String("recipient", "", "find: the number")
+	recipient := flags.String("recipient", "", "find: the number, or a group's numbers comma-separated")
 	text := flags.String("text", "", "find: the text")
 	since := flags.String("since", "", "find: RFC 3339 start time")
 	if err := flags.Parse(args[1:]); err != nil {
@@ -61,12 +66,19 @@ func RunDevice(args []string, stdin io.Reader, stdout, stderr io.Writer, _ func(
 			fmt.Fprintf(stderr, "--since must be RFC 3339: %v\n", err)
 			return 2
 		}
-		number, err := NormalizeRecipient(*recipient)
+		var numbers []string
+		if values := strings.Split(*recipient, ","); len(values) > 1 {
+			numbers, err = NormalizeGroup(values)
+		} else {
+			var number string
+			number, err = NormalizeRecipient(*recipient)
+			numbers = []string{number}
+		}
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 2
 		}
-		message, found, err := bugle.FindSent(number, *text, start)
+		message, found, err := bugle.FindSent(numbers, *text, start)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1

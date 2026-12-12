@@ -672,6 +672,45 @@ test("textMessageView keeps old Mac sends readable but not editable", () => {
   assert.match(view.warnings[0], /not checked/);
 });
 
+test("textMessageView reads a group text as one message to every member", () => {
+  const mutation = {
+    provider: "android_messages", operation: "android_messages.send_message", account: "you@example.com",
+    payload: { recipients: ["+13105550123", "+13105550199"], text: "Meet each other" },
+    preview: { text_message: {
+      group: true, recipients: ["+13105550123", "+13105550199"], recipient_names: ["Ada Lovelace"],
+      members: [
+        { recipient: "+13105550123", recipient_name: "Ada Lovelace", recipient_names: ["Ada Lovelace"], has_history: true },
+        { recipient: "+13105550199", recipient_names: [], has_history: false },
+      ],
+      warnings: ["+13105550199 is not on any contact card."],
+      effect: "Sends this text as Zach from Google Messages on his Pixel to one group conversation with every number listed.",
+      recent_messages: [
+        { message_at: "2026-10-10T12:00:00Z", is_from_me: false, sender: "+13105550123", text: "newest" },
+        { message_at: "2026-10-09T12:00:00Z", is_from_me: true, text: "older" },
+      ],
+    } },
+  };
+  const view = V.textMessageView(mutation);
+  assert.equal(view.group, true);
+  assert.equal(view.heading, "Group text Ada Lovelace, +13105550199");
+  assert.deepEqual(view.members.map((m) => [m.recipient, m.name]), [["+13105550123", "Ada Lovelace"], ["+13105550199", ""]]);
+  assert.equal(view.recipient, "+13105550123, +13105550199");
+  assert.equal(view.editable, true);
+  assert.deepEqual(view.recent.map((m) => m.actor), ["You", "Ada Lovelace"]);
+  assert.deepEqual(view.warnings, ["+13105550199 is not on any contact card."]);
+  assert.match(view.effect, /group/);
+});
+
+test("textMessageView flags a group text the warehouse did not check", () => {
+  const view = V.textMessageView({ provider: "android_messages", operation: "android_messages.send_message",
+    payload: { recipients: ["+13105550123", "+13105550199"], text: "hi" }, preview: {} });
+  assert.equal(view.group, true);
+  assert.equal(view.heading, "Group text +13105550123, +13105550199");
+  assert.match(view.effect, /group/);
+  assert.equal(view.warnings.length, 1);
+  assert.match(view.warnings[0], /not checked/);
+});
+
 test("appleMessagesMarkReadView names the conversation and lists what is unread", () => {
   const mutation = {
     provider: "apple_messages", operation: "apple_messages.mark_read", account: "you@example.com", status: "pending_review",

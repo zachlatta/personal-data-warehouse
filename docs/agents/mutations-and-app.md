@@ -728,7 +728,9 @@ split the two stages. The app needs `APPLE_CONTACTS_ACCOUNTS` (falls back to
 
 ## Sending text messages (android_messages.send_message)
 
-`android_messages.send_message` sends one text as Zach from Google Messages on his Pixel
+`android_messages.send_message` sends one text as Zach from Google Messages on his Pixel,
+to one number (`recipient`) or to one group conversation (`recipients`, 2 to 10 numbers;
+see [Group texts](#group-texts) below)
 (device `pichu`; he switched from the iPhone on 2026-10-23, and `apple_messages.send_message`
 is retired: the proposal API refuses it and the Mac worker fails any old approved row
 terminal with nothing sent). SMS and RCS have no server API, so the proposal, review and edit
@@ -773,6 +775,38 @@ executor is local, in two halves (`app/internal/mutationworkers/androidmessages`
   for testing; `ANDROID_MESSAGES_MUTATIONS_ENABLED=0` pauses the worker. The app needs
   `ANDROID_MESSAGES_ACCOUNTS` (falls back to the Apple Messages setting, then
   `GMAIL_ACCOUNTS`); the account is `base_android_messages.messages.account`.
+
+### Group texts
+
+A proposal with `recipients` instead of `recipient` sends one message to the group
+conversation with exactly those members (Zach is never listed: Messages adds him). Added
+2026-12-12, after an introduction between two people had to be proposed as two one-to-one
+texts because a group could not be queued.
+
+- **How the phone starts it.** The same no-UI send service, with every member in one
+  `smsto:` URI, comma-separated (`smsto:+13105550123,+13105550199`). Read from Google
+  Messages `messages.android_20261120_01_RC04`: `NoConfirmationSmsSendService` hands the
+  intent to its MAPI messenger, which splits the scheme-specific part on commas only (a
+  `;` is not a separator), resolves each number to a recipient, checks whether every
+  member can join an RCS group and sends to the conversation with those recipients
+  (an RCS group, otherwise group MMS), creating it when none exists.
+- **One approval sends one message.** The duplicate check matches a conversation by its
+  members, not its id: `conversation_participants` lists exactly the members (never
+  Zach, checked against 845 ingested group rows on 2026-12-12), so a conversation whose
+  participant count and matching-member count both equal the group's size is that
+  group, whether it existed before or the send just created it.
+- **Old phone binaries refuse groups.** The queue worker leaves the device request's
+  `recipient` empty for a group, so a phone pdw from before group texts refuses the
+  request (`failed_terminal`, nothing sent) instead of texting one member. The phone's
+  pdw self-updates from releases; approve a group text only after the release reaches it.
+- **Review.** `hydrateAndroidMessagesPreviews` names every member from the contact book,
+  says whether Zach has a one-to-one history with each, and shows the latest messages of
+  the ingested group with exactly those members (`base_android_messages.messages` with
+  `is_group = 1`, matched on the sorted `participants` addresses). It warns on each
+  stranger, each first text and a new group. The words stay editable; the members do not.
+- **Allowlist.** `ANDROID_MESSAGES_SEND_ALLOWED_RECIPIENTS` must hold every member.
+- **Check by hand:** `... android-messages-device find --recipient '+1...,+1...' --text
+  ... --since ...` reads the group the same way, read-only.
 
 ## Marking texts read (apple_messages.mark_read)
 

@@ -1532,7 +1532,7 @@ export function checkAttachmentLimits(attachments) {
 }
 
 // textMessageView is a text message as a reviewer must read it: the exact
-// number it goes to, who the contact book says that is, the words (from the
+// number it goes to (or, for a group text, every member's number and card), who the contact book says that is, the words (from the
 // payload, which is what runs), the latest messages with that number, and the
 // warnings for a stranger or a first text. `resolved` is false when the read
 // path could not consult the warehouse, which is its own warning. Only a
@@ -1542,21 +1542,41 @@ export function textMessageView(mutation) {
   const preview = asMap(asMap(mutation.preview).text_message);
   const result = asMap(mutation.result);
   const android = mutation.provider === "android_messages" || mutation.operation === ANDROID_MESSAGES_SEND;
-  const recipient = trimStr(payload.recipient) || trimStr(preview.recipient);
-  const names = stringSlice(preview.recipient_names);
+  // A group text (payload.recipients) goes to one conversation with every
+  // member; each member is shown as its number and the card it is on.
+  const groupNumbers = stringSlice(payload.recipients).length ? stringSlice(payload.recipients) : stringSlice(preview.recipients);
+  const group = groupNumbers.length > 0;
+  const memberInfo = new Map(mapSlice(preview.members).map((member) => [trimStr(member.recipient), member]));
+  const members = groupNumbers.map((number) => {
+    const info = asMap(memberInfo.get(number));
+    return { recipient: number, name: trimStr(info.recipient_name) || stringSlice(info.recipient_names).join(" / "), hasHistory: info.has_history === true };
+  });
+  const recipient = group ? groupNumbers.join(", ") : (trimStr(payload.recipient) || trimStr(preview.recipient));
+  const names = group ? members.map((member) => member.name).filter(Boolean) : stringSlice(preview.recipient_names);
   const resolved = "warnings" in preview;
   const warnings = stringSlice(preview.warnings);
-  if (!resolved) warnings.push("The recipient was not checked against the warehouse. Verify the number or address below before approving.");
+  if (!resolved) warnings.push(group
+    ? "The members were not checked against the warehouse. Verify every number below before approving."
+    : "The recipient was not checked against the warehouse. Verify the number or address below before approving.");
   const service = trimStr(payload.service) || trimStr(preview.service) || "auto";
+  const senderName = (address) => {
+    const member = members.find((m) => m.recipient === address);
+    return (member && member.name) || address;
+  };
   const recent = mapSlice(preview.recent_messages).map((message) => ({
     at: trimStr(message.message_at),
     isFromMe: message.is_from_me === true,
-    actor: message.is_from_me === true ? "You" : (names[0] || recipient),
+    actor: message.is_from_me === true ? "You" : (group ? senderName(trimStr(message.sender)) || "A member" : (names[0] || recipient)),
     service: trimStr(message.service),
     text: str(message.text),
   })).reverse();
+  const heading = group
+    ? "Group text " + members.map((member) => member.name || member.recipient).join(", ")
+    : (names.length ? "Text " + names.join(" / ") : "Text " + recipient);
   return {
-    heading: names.length ? "Text " + names.join(" / ") : "Text " + recipient,
+    heading,
+    group,
+    members,
     android,
     editable: android,
     recipient,
@@ -1568,7 +1588,9 @@ export function textMessageView(mutation) {
     edited: preview.edited === true,
     recent,
     warnings,
-    effect: trimStr(preview.effect) || (android
+    effect: trimStr(preview.effect) || (group
+      ? "Sends this text as Zach from Google Messages on his Pixel to one group conversation with " + recipient + ", starting the group if it does not exist yet. Everyone in it sees every member's number and every reply. It cannot be unsent once delivered."
+      : android
       ? "Sends this text as Zach from Google Messages on his Pixel to " + recipient + ". It cannot be unsent once delivered."
       : "Sends this text as Zach from Messages on his Mac to " + recipient + ". It cannot be unsent once delivered."),
     sent: trimStr(result.message_guid) !== "" || Number(result.bugle_id) > 0,

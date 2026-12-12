@@ -227,8 +227,13 @@ type MutationInput struct {
 	ThreadTS           string
 	ReplyBroadcast     bool
 	Recipient          string
-	Service            string
-	Chat               string
+	// Recipients is a group text's members (android_messages.send_message):
+	// two or more numbers, all in one conversation. RecipientsRaw is the
+	// value as proposed, so a comma-joined string is refused, not dropped.
+	Recipients    []string
+	RecipientsRaw any
+	Service       string
+	Chat          string
 	// Raw is the entry as proposed. Types that refuse unknown keys (the Gmail
 	// filter and label types) validate against it.
 	Raw      map[string]any

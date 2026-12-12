@@ -106,9 +106,16 @@ export function isTextMessageSendMutation(mutation: MutationLike): boolean {
 
 export type TextMessageRecent = { at: string; isFromMe: boolean; actor: string; service: string; text: string };
 
+export type TextMessageMember = { recipient: string; name: string; hasHistory: boolean };
+
 export type TextMessageReview = {
   heading: string;
+  // A group text goes to one conversation with every member.
+  group: boolean;
+  members: TextMessageMember[];
+  // One number, or a group's numbers comma-separated.
   recipient: string;
+  // The contact name, or a group's members by name (number when unnamed).
   recipientName: string;
   text: string;
   edited: boolean;
@@ -118,33 +125,59 @@ export type TextMessageReview = {
   sent: { protocol: string; alreadySent: boolean; state: string } | null;
 };
 
-// textMessageReview is a text as a reviewer must read it: the exact number,
-// who the contact book says that is, the words from the payload (what runs),
-// the latest messages with that number oldest first, and the warnings for a
-// stranger, a first text, or a preview the server could not check.
+function textList(value: unknown): string[] {
+  return Array.isArray(value) ? value.map((item) => text(item)).filter(Boolean) : [];
+}
+
+// textMessageReview is a text as a reviewer must read it: the exact number
+// (or every group member's number and card), who the contact book says that
+// is, the words from the payload (what runs), the latest messages with that
+// number (or in that group) oldest first, and the warnings for a stranger, a
+// first text, a new group, or a preview the server could not check.
 export function textMessageReview(mutation: MutationLike): TextMessageReview {
   const payload = asRecord(mutation.payload);
   const preview = asRecord(asRecord(mutation.preview).text_message);
   const result = asRecord(mutation.result);
-  const recipient = text(payload.recipient) || text(preview.recipient);
-  const names = Array.isArray(preview.recipient_names) ? preview.recipient_names.map((name) => text(name)).filter(Boolean) : [];
-  const warnings = Array.isArray(preview.warnings) ? preview.warnings.map((warning) => text(warning)).filter(Boolean) : [];
-  if (!('warnings' in preview)) warnings.push('The number was not checked against the warehouse. Verify it before approving.');
+  const groupNumbers = textList(payload.recipients).length ? textList(payload.recipients) : textList(preview.recipients);
+  const group = groupNumbers.length > 0;
+  const memberInfo = new Map((Array.isArray(preview.members) ? preview.members : []).map((item) => {
+    const member = asRecord(item);
+    return [text(member.recipient), member] as const;
+  }));
+  const members: TextMessageMember[] = groupNumbers.map((number) => {
+    const info = asRecord(memberInfo.get(number));
+    return { recipient: number, name: text(info.recipient_name) || textList(info.recipient_names).join(' / '), hasHistory: info.has_history === true };
+  });
+  const recipient = group ? groupNumbers.join(', ') : text(payload.recipient) || text(preview.recipient);
+  const names = group ? [] : textList(preview.recipient_names);
+  const warnings = textList(preview.warnings);
+  if (!('warnings' in preview)) {
+    warnings.push(group
+      ? 'The numbers were not checked against the warehouse. Verify each one before approving.'
+      : 'The number was not checked against the warehouse. Verify it before approving.');
+  }
+  const senderName = (address: string) => members.find((member) => member.recipient === address)?.name || address || 'A member';
   const recent = (Array.isArray(preview.recent_messages) ? preview.recent_messages : []).map((item) => {
     const message = asRecord(item);
     const fromMe = message.is_from_me === true;
-    return { at: text(message.message_at), isFromMe: fromMe, actor: fromMe ? 'You' : (names[0] || recipient), service: text(message.service), text: text(message.text) };
+    const actor = fromMe ? 'You' : group ? senderName(text(message.sender)) : (names[0] || recipient);
+    return { at: text(message.message_at), isFromMe: fromMe, actor, service: text(message.service), text: text(message.text) };
   }).reverse();
   const sent = Number(result.bugle_id) > 0 || result.already_sent === true
     ? { protocol: text(result.protocol).toUpperCase(), alreadySent: result.already_sent === true, state: text(result.state) }
     : null;
+  const memberNames = members.map((member) => member.name || member.recipient).join(', ');
   return {
-    heading: names.length ? `Text ${names.join(' / ')}` : `Text ${recipient}`,
+    heading: group ? `Group text ${memberNames}` : names.length ? `Text ${names.join(' / ')}` : `Text ${recipient}`,
+    group,
+    members,
     recipient,
-    recipientName: names.join(' / '),
+    recipientName: group ? memberNames : names.join(' / '),
     text: text(payload.text) || text(preview.text),
     edited: preview.edited === true,
-    effect: text(preview.effect) || `Sends this text as Zach from Google Messages on his Pixel to ${recipient}. It cannot be unsent once delivered.`,
+    effect: text(preview.effect) || (group
+      ? `Sends this text as Zach from Google Messages on his Pixel to one group conversation with ${recipient}, starting the group if it does not exist yet. Everyone in it sees every member's number and every reply. It cannot be unsent once delivered.`
+      : `Sends this text as Zach from Google Messages on his Pixel to ${recipient}. It cannot be unsent once delivered.`),
     recent,
     warnings,
     sent,

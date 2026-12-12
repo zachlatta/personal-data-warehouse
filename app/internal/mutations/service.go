@@ -606,6 +606,8 @@ func mutationInputFromMap(raw map[string]any, index int) (MutationInput, error) 
 		ThreadTS:           strings.TrimSpace(stringFromAny(raw["thread_ts"])),
 		ReplyBroadcast:     boolFromAny(raw["reply_broadcast"]),
 		Recipient:          strings.TrimSpace(stringFromAny(raw["recipient"])),
+		Recipients:         stringSliceFromAny(raw["recipients"]),
+		RecipientsRaw:      raw["recipients"],
 		Service:            strings.TrimSpace(stringFromAny(raw["service"])),
 		Chat:               strings.TrimSpace(stringFromAny(raw["chat"])),
 		Raw:                cloneMap(raw),

@@ -141,10 +141,17 @@ authoritative when this list and it disagree.
   number belongs to the person before proposing. Emails (old iMessage handles) are
   refused. `text` is plain, at most 4,000 characters. The review shows the number, the
   contact card(s) it is on, the latest messages with it from either phone, warns on a
-  stranger or a first text, and lets Zach edit the words before he approves. No group
-  chats. One approval sends one message: the phone checks Messages' database for the same
-  text since approval before sending. `apple_messages.send_message` is retired (he left
-  the iPhone on 2026-10-23).
+  stranger or a first text, and lets Zach edit the words before he approves. One
+  approval sends one message: the phone checks Messages' database for the same text
+  since approval before sending. `apple_messages.send_message` is retired (he left the
+  iPhone on 2026-10-23).
+- **Group texts (introductions, plans with several people):** the same type with
+  `recipients` instead of `recipient`: 2 to 10 E.164 numbers, not Zach's own. One message
+  goes to the group conversation with exactly those people, and Messages starts it if
+  none exists, so everyone sees every number and every reply. When Zach asks to
+  introduce people or text several at once, propose one group text, never one-to-one
+  texts standing in for it. The review names each member and warns on a stranger or a
+  new group.
 - **Mark texts read:** `apple_messages.mark_read` marks ONE one-to-one conversation read;
   `chat` is its `base_apple_messages.chats.chat_identifier` (E.164 phone, email, or short
   code like `72975`). No group chats. The Mac opens the conversation in Messages, so it

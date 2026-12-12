@@ -2,6 +2,7 @@ package mutations
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -203,9 +204,168 @@ func TestMutationHelpDocumentsAndroidMessagesSend(t *testing.T) {
 		}
 		return out
 	}(), " "))
-	for _, want := range []string{"android_messages.send_message", "recipient", "e.164", "pixel", "approves", "edit"} {
+	for _, want := range []string{"android_messages.send_message", "recipient", "recipients", "group", "e.164", "pixel", "approves", "edit"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("help for android_messages.send_message does not mention %q", want)
 		}
+	}
+}
+
+func proposeOneText(t *testing.T, entry map[string]any) (storedMutation, error) {
+	t.Helper()
+	service, store := androidMessagesService(t)
+	full := map[string]any{"type": AndroidMessagesSendMessageOperation, "account": "you@example.com"}
+	for key, value := range entry {
+		full[key] = value
+	}
+	if _, err := service.ProposeMutation(context.Background(), ProposeMutationInput{
+		Title: "Introduce two friends", Reason: "Zach asked", Mutations: []map[string]any{full},
+	}); err != nil {
+		if len(store.createCalls) != 0 {
+			t.Fatalf("a refused proposal must store nothing")
+		}
+		return storedMutation{}, err
+	}
+	stored, err := normalizeForStorage(store.createCalls[0])
+	if err != nil {
+		t.Fatalf("normalizeForStorage: %v", err)
+	}
+	if len(stored) != 1 {
+		t.Fatalf("expected 1 mutation, got %d", len(stored))
+	}
+	return stored[0], nil
+}
+
+func TestProposeAndroidMessagesGroupTextStoresEveryMemberAndOneText(t *testing.T) {
+	mutation, err := proposeOneText(t, map[string]any{
+		"recipients": []any{"(310) 555-0123", "+1 310 555 0199"},
+		"text":       "Meet each other!  \n",
+	})
+	if err != nil {
+		t.Fatalf("ProposeMutation: %v", err)
+	}
+	if mutation.Provider != AndroidMessagesProvider || mutation.Operation != AndroidMessagesSendMessageOperation {
+		t.Fatalf("unexpected provider/operation %q %q", mutation.Provider, mutation.Operation)
+	}
+	recipients, ok := mutation.Payload["recipients"].([]any)
+	if !ok || len(recipients) != 2 || recipients[0] != "+13105550123" || recipients[1] != "+13105550199" {
+		t.Fatalf("payload recipients = %#v", mutation.Payload["recipients"])
+	}
+	if _, ok := mutation.Payload["recipient"]; ok {
+		t.Fatalf("a group text must not carry a single recipient: %#v", mutation.Payload)
+	}
+	if mutation.Payload["text"] != "Meet each other!" {
+		t.Fatalf("payload text = %q", mutation.Payload["text"])
+	}
+	preview := mapFromAny(mutation.Preview["text_message"])
+	if preview["group"] != true || preview["text"] != "Meet each other!" {
+		t.Fatalf("preview = %#v", preview)
+	}
+	if got := stringSliceFromAny(preview["recipients"]); len(got) != 2 || got[0] != "+13105550123" || got[1] != "+13105550199" {
+		t.Fatalf("preview recipients = %#v", preview["recipients"])
+	}
+	effect := strings.ToLower(stringFromAny(preview["effect"]))
+	for _, want := range []string{"group", "pixel", "every", "cannot be unsent"} {
+		if !strings.Contains(effect, want) {
+			t.Fatalf("group effect %q does not mention %q", effect, want)
+		}
+	}
+	if mutation.Title != "Group text +13105550123, +13105550199" {
+		t.Fatalf("title = %q", mutation.Title)
+	}
+}
+
+func TestProposeAndroidMessagesGroupTextRefusesAnAmbiguousGroup(t *testing.T) {
+	many := []any{}
+	for index := 0; index <= androidMessagesGroupLimit; index++ {
+		many = append(many, fmt.Sprintf("+1310555%04d", index))
+	}
+	cases := []struct {
+		name  string
+		entry map[string]any
+		want  string
+	}{
+		{"both fields", map[string]any{"recipient": "+13105550123", "recipients": []any{"+13105550199", "+13105550100"}, "text": "hi"}, "not both"},
+		{"one member", map[string]any{"recipients": []any{"+13105550123"}, "text": "hi"}, "at least two"},
+		{"a duplicate", map[string]any{"recipients": []any{"+13105550123", "310-555-0123"}, "text": "hi"}, "twice"},
+		{"a name", map[string]any{"recipients": []any{"+13105550123", "Ada Lovelace"}, "text": "hi"}, "not a phone number"},
+		{"an email", map[string]any{"recipients": []any{"+13105550123", "someone@example.com"}, "text": "hi"}, "phone numbers only"},
+		{"a string", map[string]any{"recipients": "+13105550123,+13105550199", "text": "hi"}, "array"},
+		{"too many", map[string]any{"recipients": many, "text": "hi"}, "at most"},
+		{"no text", map[string]any{"recipients": []any{"+13105550123", "+13105550199"}, "text": " "}, "must include text"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := proposeOneText(t, tc.entry); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want it to mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestTextMessageGroupInfoNamesEveryMemberAndWarnsOnANewGroup(t *testing.T) {
+	group := Mutation{Provider: AndroidMessagesProvider, Operation: AndroidMessagesSendMessageOperation, Account: "you@example.com",
+		Payload: map[string]any{"recipients": []any{"+13105550123", "+13105550199"}, "text": "edited words"},
+		Preview: map[string]any{"text_message": map[string]any{"recipients": []any{"+13105550123", "+13105550199"}, "group": true, "text": "original words"}}}
+	infos := map[textMessageTarget]*textMessageRecipientInfo{
+		{account: "you@example.com", recipient: "+13105550123"}: {names: []string{"Ada Lovelace"}, recent: []map[string]any{{"text": "see you soon"}}},
+		{account: "you@example.com", recipient: "+13105550199"}: {},
+	}
+	groups := map[textMessageTarget][]map[string]any{}
+	out := applyTextMessageGroupInfo([]Mutation{group}, infos, groups)
+	message := mapFromAny(out[0].Preview["text_message"])
+	if message["text"] != "edited words" {
+		t.Fatalf("the preview must show the words that run: %#v", message["text"])
+	}
+	members, _ := message["members"].([]map[string]any)
+	if len(members) != 2 || members[0]["recipient"] != "+13105550123" || members[0]["recipient_name"] != "Ada Lovelace" || members[0]["has_history"] != true {
+		t.Fatalf("members = %#v", members)
+	}
+	if members[1]["recipient"] != "+13105550199" || members[1]["has_history"] != false {
+		t.Fatalf("second member = %#v", members[1])
+	}
+	if got := stringSliceFromAny(message["recipient_names"]); len(got) != 1 || got[0] != "Ada Lovelace" {
+		t.Fatalf("recipient_names = %#v", message["recipient_names"])
+	}
+	warnings, _ := message["warnings"].([]string)
+	joined := strings.Join(warnings, "\n")
+	for _, want := range []string{"+13105550199 is not on any contact card", "+13105550199", "new group"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("warnings %q do not mention %q", warnings, want)
+		}
+	}
+	if strings.Contains(joined, "+13105550123 is not") {
+		t.Fatalf("a known member must not be flagged: %q", warnings)
+	}
+
+	existing := map[textMessageTarget][]map[string]any{
+		{account: "you@example.com", recipient: "+13105550123,+13105550199"}: {{"text": "earlier in the group", "is_from_me": false, "sender": "+13105550123"}},
+	}
+	out = applyTextMessageGroupInfo([]Mutation{group}, infos, existing)
+	message = mapFromAny(out[0].Preview["text_message"])
+	if recent, _ := message["recent_messages"].([]map[string]any); len(recent) != 1 {
+		t.Fatalf("recent group messages = %#v", message["recent_messages"])
+	}
+	warnings, _ = message["warnings"].([]string)
+	if strings.Contains(strings.Join(warnings, "\n"), "new group") {
+		t.Fatalf("an existing group conversation must not be called new: %q", warnings)
+	}
+}
+
+func TestUpdatedTextMessagePayloadKeepsAGroupsMembers(t *testing.T) {
+	members := []any{"+13105550123", "+13105550199"}
+	mutation := Mutation{Provider: AndroidMessagesProvider, Operation: AndroidMessagesSendMessageOperation, Title: "Group text +13105550123, +13105550199",
+		Payload: map[string]any{"recipients": members, "text": "Draft."},
+		Preview: map[string]any{}}
+	payload, preview, _, err := updatedTextMessagePayload(mutation, UpdateTextMessageMutationInput{Text: "Final."})
+	if err != nil {
+		t.Fatalf("updatedTextMessagePayload: %v", err)
+	}
+	if payload["text"] != "Final." || len(stringSliceFromAny(payload["recipients"])) != 2 {
+		t.Fatalf("payload = %#v", payload)
+	}
+	message := mapFromAny(preview["text_message"])
+	if message["group"] != true || len(stringSliceFromAny(message["recipients"])) != 2 || message["text"] != "Final." {
+		t.Fatalf("preview rebuilt from the payload = %#v", message)
 	}
 }

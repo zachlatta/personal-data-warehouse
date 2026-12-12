@@ -590,12 +590,13 @@ func MutationHelp() MutationHelpDocument {
 			},
 			{
 				Type:        AndroidMessagesSendMessageOperation,
-				Summary:     "Send a text (RCS, or SMS when the recipient has no RCS) as Zach to one phone number, from Google Messages on his Pixel. Executed on the phone, not in the cloud.",
+				Summary:     "Send a text (RCS, or SMS when the recipient has no RCS) as Zach from Google Messages on his Pixel: to one phone number, or to a group conversation with two or more numbers (recipients), which starts the group chat if it does not exist. Executed on the phone, not in the cloud.",
 				RequiresEnv: "ANDROID_MESSAGES_ACCOUNTS",
 				Fields: []MutationHelpArg{
 					{Name: "type", JSONType: "string", Required: true, Description: "literal " + AndroidMessagesSendMessageOperation},
 					{Name: "account", JSONType: "string", Required: true, Description: "configured Android Messages account label (base_android_messages.messages.account)"},
-					{Name: "recipient", JSONType: "string", Required: true, Description: "ONE phone number in E.164 form (+13105550123; a bare 10-digit number is read as +1). Take it from marts_contacts.contact_points or the chat_key of a one-to-one base_android_messages conversation, never from a name alone. Email addresses (old iMessage handles) are refused."},
+					{Name: "recipient", JSONType: "string", Description: "for a one-to-one text: ONE phone number in E.164 form (+13105550123; a bare 10-digit number is read as +1). Take it from marts_contacts.contact_points or the chat_key of a one-to-one base_android_messages conversation, never from a name alone. Email addresses (old iMessage handles) are refused. Give recipient or recipients, not both."},
+					{Name: "recipients", JSONType: "array<string>", Description: "for a group text (an introduction, a plan with several people): a JSON array of 2 to 10 distinct E.164 phone numbers, NOT including Zach's own. One message goes to one group conversation with exactly these people (Messages reuses an existing group with the same members or starts a new one), so every member sees every other member's number and every reply. Never use one-to-one texts to stand in for a group: that is a different message."},
 					{Name: "text", JSONType: "string", Required: true, Description: "the message, plain text, at most 4000 characters"},
 				},
 				Example: map[string]any{
@@ -604,10 +605,11 @@ func MutationHelp() MutationHelpDocument {
 					"recipient": "+13105550123",
 					"text":      "Running 10 minutes late, sorry!",
 				},
-				ExtraNotes: "Nothing is sent until a human approves the request; the review shows the exact number, the contact card(s) it belongs to, and the latest messages exchanged with it on the Pixel or the iPhone before it, and warns when the number is on no card or has never been texted. The reviewer can edit the words before approving; approval sends the stored (edited) text. " +
-					"Executed by the resident android-messages worker on porygon, which asks the Pixel to send through Google Messages' own background send service (no screen, works while the phone is locked), so it normally sends within seconds of approval; Messages picks RCS or SMS for the conversation itself. " +
-					"One approval sends one message: before every attempt the phone looks in Google Messages' database for an outgoing message with the same text to the same number since approval, and records an already-sent match as success instead of sending again. " +
-					"The result JSON carries the sent message's protocol (rcs/sms) and status. Group chats are not supported: one recipient per mutation. apple_messages.send_message is retired.",
+				ExtraNotes: "Nothing is sent until a human approves the request; the review shows the exact number(s), the contact card(s) each belongs to, and the latest messages exchanged with it on the Pixel or the iPhone before it (for a group: the latest messages in the group with exactly those members), and warns when a number is on no card, has never been texted, or the group does not exist yet. The reviewer can edit the words before approving; approval sends the stored (edited) text; the numbers are not editable. " +
+					"A group text: {\"type\":\"" + AndroidMessagesSendMessageOperation + "\",\"account\":\"you@example.com\",\"recipients\":[\"+13105550123\",\"+13105550199\"],\"text\":\"Meet each other!\"}. " +
+					"Executed by the resident android-messages worker, which asks the Pixel to send through Google Messages' own background send service (no screen, works while the phone is locked), so it normally sends within seconds of approval; Messages picks RCS or SMS/MMS for the conversation itself. " +
+					"One approval sends one message: before every attempt the phone looks in Google Messages' database for an outgoing message with the same text in the conversation with the same number (or with exactly the same group members) since approval, and records an already-sent match as success instead of sending again. " +
+					"The result JSON carries the sent message's protocol (rcs/sms/mms) and status. apple_messages.send_message is retired.",
 			},
 			{
 				Type:        AppleMessagesMarkReadOperation,

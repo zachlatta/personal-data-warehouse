@@ -13,8 +13,9 @@ import { textMessageReview } from '@/lib/mutation-review';
 
 const TEXT_MAX = 4000;
 
-// A text from the Pixel, reviewed as the message it is: who receives it, the
-// latest messages with them, and the words. The words are editable while the
+// A text from the Pixel, reviewed as the message it is: who receives it (for
+// a group text, every member by card and number), the latest messages with
+// them, and the words. The words are editable while the
 // request is pending and save through update-text-message, so the edit is on
 // the server before approval: approval sends what is stored, never what is on
 // screen. The number is not editable here or on the web: a wrong number is a
@@ -82,15 +83,31 @@ export function TextMessageCard({
   };
   return (
     <View style={[styles.card, alone ? styles.cardAlone : { backgroundColor: theme.backgroundElement }]}>
-      <View style={styles.header}>
-        <Avatar name={review.recipientName || review.recipient} size={30} />
+      {review.group ? (
         <View style={styles.headerCopy}>
-          <ThemedText type="smallBold" numberOfLines={1}>{review.recipientName || review.recipient || 'Unknown number'}</ThemedText>
-          <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
-            {review.recipientName ? `${review.recipient} · ` : ''}text from your Pixel
-          </ThemedText>
+          <ThemedText type="smallBold" numberOfLines={2}>{review.heading}</ThemedText>
+          <ThemedText type="small" themeColor="textSecondary">group text from your Pixel</ThemedText>
+          {review.members.map((member) => (
+            <View key={member.recipient} style={styles.header}>
+              <Avatar name={member.name || member.recipient} size={24} />
+              <View style={styles.headerCopy}>
+                <ThemedText type="small" numberOfLines={1}>{member.name || 'Not on any contact card'}</ThemedText>
+                <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>{member.recipient}</ThemedText>
+              </View>
+            </View>
+          ))}
         </View>
-      </View>
+      ) : (
+        <View style={styles.header}>
+          <Avatar name={review.recipientName || review.recipient} size={30} />
+          <View style={styles.headerCopy}>
+            <ThemedText type="smallBold" numberOfLines={1}>{review.recipientName || review.recipient || 'Unknown number'}</ThemedText>
+            <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
+              {review.recipientName ? `${review.recipient} · ` : ''}text from your Pixel
+            </ThemedText>
+          </View>
+        </View>
+      )}
 
       {alone ? (
         <ThemedText type="small" themeColor="textSecondary">{review.effect}</ThemedText>
@@ -106,7 +123,7 @@ export function TextMessageCard({
 
       {review.recent.length ? (
         <View style={styles.context}>
-          <ThemedText type="smallBold" themeColor="textSecondary">LATEST MESSAGES</ThemedText>
+          <ThemedText type="smallBold" themeColor="textSecondary">{review.group ? 'LATEST MESSAGES IN THIS GROUP' : 'LATEST MESSAGES'}</ThemedText>
           {review.recent.map((message, index) => (
             <View key={`${message.at}-${index}`} style={[styles.bubbleRow, message.isFromMe && styles.bubbleRowMine]}>
               <View style={[styles.bubble, { backgroundColor: message.isFromMe ? theme.backgroundSelected : surface }]}>

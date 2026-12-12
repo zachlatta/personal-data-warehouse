@@ -1139,12 +1139,19 @@ function renderTextMessage(request, mutation, actions) {
   const action = h("div", "slack-action");
   action.appendChild(h("strong", "", "What will happen"));
   action.appendChild(h("p", "", view.effect));
-  action.appendChild(dl([["To", view.recipient], ["Contact", view.recipientName || "not on any contact card"], ["Sent as", view.serviceLabel], ["From", view.from]]));
+  if (view.group) {
+    action.appendChild(dl([
+      ...view.members.map((member, index) => ["Member " + (index + 1), member.recipient + " · " + (member.name || "not on any contact card")]),
+      ["Sent as", view.serviceLabel], ["From", view.from],
+    ]));
+  } else {
+    action.appendChild(dl([["To", view.recipient], ["Contact", view.recipientName || "not on any contact card"], ["Sent as", view.serviceLabel], ["From", view.from]]));
+  }
   article.appendChild(action);
   for (const warning of view.warnings) article.appendChild(h("p", "bad slack-warning", warning));
   if (view.recent.length) {
     const context = h("section", "slack-context");
-    context.appendChild(h("h4", "", "Latest messages with " + (view.recipientName || view.recipient)));
+    context.appendChild(h("h4", "", view.group ? "Latest messages in this group" : "Latest messages with " + (view.recipientName || view.recipient)));
     for (const message of view.recent) {
       const row = h("p", "m");
       row.appendChild(h("strong", "", message.actor + " "));
