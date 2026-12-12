@@ -76,6 +76,10 @@ func (s *Service) RequireStaticBearer() func(http.Handler) http.Handler {
 					http.Error(w, "this token reaches only "+feed.Path, http.StatusForbidden)
 					return
 				}
+				if principal.Scope == ScopeFeedShelf {
+					http.Error(w, "this token's scope (feed_shelf) reaches only "+strings.Join(FeedShelfPaths, ", ")+", the calls pdw feed shelf makes", http.StatusForbidden)
+					return
+				}
 				if principal.Scope == ScopeIssuer {
 					http.Error(w, "this token's scope (issuer) reaches only "+IssuerChildrenPath+", to mint, list and revoke its own agent tokens", http.StatusForbidden)
 					return

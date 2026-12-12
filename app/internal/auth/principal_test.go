@@ -193,3 +193,40 @@ func TestReviewerScopeReachesWhatFullDoesAndMayDecideMutations(t *testing.T) {
 		}
 	}
 }
+
+// The Kindle's shelf job holds a feed_shelf token: a portable e-reader must
+// reach the three calls `pdw feed shelf` makes and nothing else, so a lost
+// Kindle reads no mail, runs no SQL and decides no mutation.
+func TestFeedShelfScopeReachesOnlyTheShelfsThreeCalls(t *testing.T) {
+	if !ScopeFeedShelf.Issuable() {
+		t.Fatal("a feed_shelf token must be issuable for the Kindle")
+	}
+	if (Principal{Scope: ScopeFeedShelf}).CanReview() {
+		t.Fatal("a feed_shelf token must not decide mutations")
+	}
+	svc := newStaticBearerService(testMaster)
+	svc.SetTokenAuthenticator(&fakeTokens{principals: map[string]Principal{
+		"pdw_kkkk_shelf": {Scope: ScopeFeedShelf, TokenID: "kkkk"},
+	}})
+	for _, path := range FeedShelfPaths {
+		if rec, _, _ := serveStatic(t, svc, path, "Bearer kindle:pdw_kkkk_shelf"); rec.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d", path, rec.Code)
+		}
+	}
+	if len(FeedShelfPaths) != 3 {
+		t.Fatalf("feed_shelf reaches %v, want exactly the shelf's three calls", FeedShelfPaths)
+	}
+	for _, path := range []string{
+		"/api/tools", "/api/tools/sql", "/api/tools/search", "/api/tools/feed_get", "/api/tools/feed_list/x",
+		"/api/tools/feed_listx", "/api/feed", "/api/feed/search", "/api/feed/article/x", "/api/feed/eventsx",
+		"/api/auth/tokens", "/api/mutations/requests/abc/approve", "/api/timeline", "/api/push/register", "/mcp",
+	} {
+		rec, _, ran := serveStatic(t, svc, path, "Bearer kindle:pdw_kkkk_shelf")
+		if ran || rec.Code != http.StatusForbidden {
+			t.Fatalf("%s: status = %d ran = %v", path, rec.Code, ran)
+		}
+		if !strings.Contains(rec.Body.String(), "/api/feed/article") {
+			t.Fatalf("%s: body should name the allowed surface: %q", path, rec.Body.String())
+		}
+	}
+}

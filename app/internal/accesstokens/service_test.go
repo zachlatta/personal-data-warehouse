@@ -327,3 +327,21 @@ func TestAWorkflowAgentTokenNeedsAHardExpiryWithinASeason(t *testing.T) {
 		t.Fatalf("principal = %+v, %v", principal, err)
 	}
 }
+
+// The Kindle sleeps for weeks between shelf runs, so its feed_shelf token
+// takes the longest idle window and needs no hard expiry.
+func TestAFeedShelfTokenIsIssuedForTheKindleWithALongIdleWindow(t *testing.T) {
+	svc, c := newTestService(t)
+	tok := mustIssue(t, svc, IssueRequest{ClientName: "kindle-feed-shelf", Scope: pdwauth.ScopeFeedShelf, IdleTimeout: MaxIdleTimeout})
+	if tok.Token.Scope != pdwauth.ScopeFeedShelf || tok.Token.IdleTimeout != MaxIdleTimeout || !tok.Token.ExpiresAt.IsZero() {
+		t.Fatalf("token = %+v", tok.Token)
+	}
+	c.Advance(90 * 24 * time.Hour)
+	p, err := authenticate(svc, tok.Secret)
+	if err != nil {
+		t.Fatalf("a Kindle asleep for 90 days lost its token: %v", err)
+	}
+	if p.Scope != pdwauth.ScopeFeedShelf || p.Allows("/api/tools/sql") || !p.Allows("/api/tools/feed_list") {
+		t.Fatalf("principal = %+v", p)
+	}
+}

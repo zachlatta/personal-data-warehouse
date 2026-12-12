@@ -23,7 +23,7 @@ docs/agents/access-tokens.md. Managing them needs the master secret: an
 issued token cannot list, mint or revoke tokens.
 
   pdw token list [--output text|json]
-  pdw token create --name CLIENT [--label TEXT] [--idle 30d] [--ttl DURATION | --expires DATE] [--scope full|agent|reviewer|issuer] [--assert workflow:ID ...]
+  pdw token create --name CLIENT [--label TEXT] [--idle 30d] [--ttl DURATION | --expires DATE] [--scope full|agent|reviewer|issuer|feed_shelf] [--assert workflow:ID ...]
         Print a new token once. It dies after --idle without use (default 30d)
         and, with --ttl or --expires (2027-04-15 or RFC 3339), at a hard
         expiry. An agent-scope token (one workflow's identity, which a
@@ -31,7 +31,9 @@ issued token cannot list, mint or revoke tokens.
         paste it into the iOS app or a web page. An issuer token (Intelligence's
         run broker) may only mint, list and revoke its own short-lived agent
         children at /api/tokens/children; it needs a hard expiry (at most 183d),
-        and each --assert names a workflow principal it may give a child.
+        and each --assert names a workflow principal it may give a child. A
+        feed_shelf token (the Kindle) reaches only the three calls "pdw feed
+        shelf" makes; give it --idle 365d so a Kindle asleep for weeks keeps it.
   pdw token principals ID [workflow:ID ...]
         Replace the principals an issuer may assert (none clears them). Its
         live children lose a removed principal on their next request.
@@ -76,7 +78,7 @@ func runToken(client *cliclient.Client, args []string, stdout, stderr io.Writer)
 		idle := fs.String("idle", "", "idle timeout, e.g. 30d")
 		ttl := fs.String("ttl", "", "hard expiry, e.g. 90d")
 		expires := fs.String("expires", "", "hard expiry as a date (2027-04-15, midnight UTC) or RFC 3339 time")
-		scope := fs.String("scope", "", "full (default), agent, reviewer (the phone app: may approve mutations) or issuer")
+		scope := fs.String("scope", "", "full (default), agent, reviewer (the phone app: may approve mutations), issuer or feed_shelf (the Kindle)")
 		var asserts stringList
 		fs.Var(&asserts, "assert", "a workflow principal an issuer may assert (repeatable)")
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() > 0 || strings.TrimSpace(*name) == "" {

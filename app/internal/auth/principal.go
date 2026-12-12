@@ -6,6 +6,7 @@ import (
 	"github.com/zachlatta/personal-data-warehouse/app/internal/externalfeeds"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -35,6 +36,10 @@ const (
 	// through IssuerChildrenPath. It reads no warehouse data, decides no
 	// mutation, manages no connection and administers no other token.
 	ScopeIssuer Scope = "issuer"
+	// ScopeFeedShelf is the Kindle's token: only the three calls `pdw feed
+	// shelf` makes (FeedShelfPaths), so a lost e-reader reaches no SQL, search,
+	// mail or mutation review.
+	ScopeFeedShelf Scope = "feed_shelf"
 	// ScopeOAuthQuery is an OAuth MCP connector grant (/mcp only). It is
 	// never a static bearer: the token store refuses it there.
 	ScopeOAuthQuery Scope = "query"
@@ -43,8 +48,13 @@ const (
 // Issuable reports whether s is one of the scopes an issued token may carry.
 // Root is never issued: it is the master secret.
 func (s Scope) Issuable() bool {
-	return s == ScopeFull || s == ScopeAgent || s == ScopeReviewer || s == ScopeIssuer || externalfeeds.IsScope(string(s))
+	return s == ScopeFull || s == ScopeAgent || s == ScopeReviewer || s == ScopeIssuer || s == ScopeFeedShelf || externalfeeds.IsScope(string(s))
 }
+
+// FeedShelfPaths are the whole surface a feed_shelf token reaches: the feed
+// list tool, the article reader and the engagement log, exactly what
+// app/cmd/pdw-cli/feed_shelf.go calls.
+var FeedShelfPaths = []string{"/api/tools/feed_list", "/api/feed/article", "/api/feed/events"}
 
 // IssuerChildrenPath is the whole surface an issuer-scoped token reaches.
 const IssuerChildrenPath = "/api/tokens/children"
@@ -87,6 +97,8 @@ func (p Principal) Allows(path string) bool {
 		return path == agentToolsPath || strings.HasPrefix(path, agentToolsPath+"/")
 	case ScopeIssuer:
 		return path == IssuerChildrenPath || strings.HasPrefix(path, IssuerChildrenPath+"/")
+	case ScopeFeedShelf:
+		return slices.Contains(FeedShelfPaths, path)
 	case ScopeOAuthQuery:
 		return false
 	}
@@ -101,7 +113,7 @@ func (p Principal) CanReview() bool {
 	switch p.Scope {
 	case ScopeRoot, ScopeReviewer:
 		return true
-	case ScopeFull, ScopeAgent, ScopeIssuer, ScopeOAuthQuery:
+	case ScopeFull, ScopeAgent, ScopeIssuer, ScopeFeedShelf, ScopeOAuthQuery:
 		return false
 	}
 	return false

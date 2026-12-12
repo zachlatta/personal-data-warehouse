@@ -195,7 +195,7 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (Issued, error) {
 		scope = pdwauth.ScopeFull
 	}
 	if !scope.Issuable() {
-		return Issued{}, fmt.Errorf("scope must be full, agent, reviewer, issuer or a registered external feed scope")
+		return Issued{}, fmt.Errorf("scope must be full, agent, reviewer, issuer, feed_shelf or a registered external feed scope")
 	}
 	allowed, err := validatePrincipals(req.AllowedPrincipals)
 	if err != nil {

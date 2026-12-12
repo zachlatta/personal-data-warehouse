@@ -18,6 +18,7 @@ when the token is issued.
 | master secret | `PDW_SECRET_TOKEN` | `root`: everything, including token administration and ingest signing | until rotated in the deployment env |
 | issued token | `pdw_<id>_<secret>` | `full`: every bearer surface except token administration and mutation review decisions | dies after `idle_timeout` unused (default 30 days), optionally a hard `expires_at` |
 | reviewer token (the phone app) | `pdw_<id>_<secret>` | `reviewer`: what `full` reaches, plus approving, denying, editing and undoing mutation requests | as `full` |
+| Kindle shelf token | `pdw_<id>_<secret>` | `feed_shelf`: only `/api/tools/feed_list`, `/api/feed/article` and `/api/feed/events`, the three calls `pdw feed shelf` makes | as `full`; issue it with `--idle 365d` |
 | CLI token from `cli_authorize` | `pdw_<id>_<secret>` | `agent`: `/api/tools` only (the CLI's entire surface) | hard expiry, default 24 h, max 7 days |
 | bootstrap code | `pdwb_<id>_<secret>` | none: redeemable once for one `agent` token | 15 minutes, single use |
 | delegated issuer | `pdw_<id>_<secret>` | `issuer`: only `/api/tokens/children`, to mint, list and revoke its own `agent` children | hard expiry, at most 183 days, plus the idle window |
@@ -119,7 +120,7 @@ included: it administers through `/api/auth/tokens`.
 **PDW enforces the child limits; the issuer's request is never trusted**
 (`accesstokens.IssueChild`):
 
-- scope `agent` only: a `full`, `reviewer`, `issuer` or feed child is 400;
+- scope `agent` only: a `full`, `reviewer`, `issuer`, `feed_shelf` or feed child is 400;
 - `ttl` at most 24 h (the default) and `idle_timeout` between 5 min and 1 h (the default);
 - `name` starts with `intelligence-run-` and has the run after it;
 - `labels` are exactly `run_id`, `workflow_id` and `host`, each non-empty, at most 128
@@ -181,6 +182,26 @@ Any other path returns 403 naming the scope.
 The tool's result carries the bootstrap code, so the MCP result log line for
 `cli_authorize` is redacted (`server.mcpToolHooks`). The code is short-lived, but Loki
 keeps logs far longer than 15 minutes.
+
+## The Kindle's `feed_shelf` token
+
+The rooted Kindle builds its daily Feed shelf with `pdw feed shelf`
+([local-uploaders.md](local-uploaders.md)). A portable e-reader is easy to lose, so it never
+holds a `full` token (SQL, search, mail, connections) or the master secret. A `feed_shelf`
+token reaches exactly the three paths the shelf calls, matched whole
+(`auth.FeedShelfPaths`): the `feed_list` tool, the article reader and the engagement log.
+Every other tool (`sql`, `search`, `feed_get`, ...) and route is 403 naming those three, and
+it decides no mutation. An issuer cannot mint one.
+
+```bash
+pdw token create --name kindle-feed-shelf --scope feed_shelf --idle 365d   # master secret
+```
+
+The Kindle can sleep for weeks between runs, so it takes the longest idle window and no
+hard expiry. Install it on the Kindle with `pdw login --token` (its config lives under
+`/var/local/kindle-pdw/config/pdw/config.json`), and revoke it with `pdw token revoke` if
+the Kindle is lost. It is not an upload key: the screen uploader signs with
+`PDW_INGEST_SECRET`.
 
 ## Where it lives
 

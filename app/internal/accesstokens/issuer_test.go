@@ -420,3 +420,12 @@ func secretHalf(token string) string {
 	_, secret, _ := parseCredential(token, accessPrefix)
 	return secret
 }
+
+func TestAnIssuerCannotMintAFeedShelfChild(t *testing.T) {
+	_, _, h := newHTTPFixture(t)
+	issuer, _ := issueIssuer(t, h, "")
+	rec := do(t, h, http.MethodPost, pdwauth.IssuerChildrenPath, "rotom:"+issuer, childJSON(t, func(b map[string]any) { b["scope"] = "feed_shelf" }))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("feed_shelf child: %d %s", rec.Code, rec.Body.String())
+	}
+}

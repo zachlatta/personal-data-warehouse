@@ -224,3 +224,25 @@ func TestTokenCommandsCreateAnIssuerAndSetItsPrincipals(t *testing.T) {
 		t.Fatalf("a full token accepted --assert: %s", stderr.String())
 	}
 }
+
+// The Kindle's token (docs/agents/access-tokens.md, "The Kindle's feed_shelf token").
+func TestTokenCreateIssuesAFeedShelfTokenForTheKindle(t *testing.T) {
+	srv, svc := tokenServer(t)
+	env := envWithHome(t.TempDir(), map[string]string{"PDW_API_URL": srv.URL, "PDW_SECRET_TOKEN": cliTestMaster, "PDW_CLIENT_NAME": "zach"})
+	var stdout, stderr bytes.Buffer
+	if exit := run([]string{"token", "create", "--name", "kindle-feed-shelf", "--scope", "feed_shelf", "--idle", "365d"},
+		strings.NewReader(""), &stdout, &stderr, env); exit != 0 {
+		t.Fatalf("create: %d %s", exit, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "scope feed_shelf") {
+		t.Fatalf("create = %s", stdout.String())
+	}
+	tokens, err := svc.List(context.Background())
+	if err != nil || len(tokens) != 1 || tokens[0].Scope != pdwauth.ScopeFeedShelf || tokens[0].IdleTimeout != 365*24*time.Hour {
+		t.Fatalf("tokens = %+v %v", tokens, err)
+	}
+	stdout.Reset()
+	if exit := run([]string{"token", "help"}, strings.NewReader(""), &stdout, &stderr, env); !strings.Contains(stdout.String()+stderr.String(), "feed_shelf") {
+		t.Fatalf("token help (exit %d) does not list feed_shelf: %s%s", exit, stdout.String(), stderr.String())
+	}
+}
