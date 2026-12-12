@@ -290,6 +290,7 @@ func TestProposeAndroidMessagesGroupTextRefusesAnAmbiguousGroup(t *testing.T) {
 		{"a duplicate", map[string]any{"recipients": []any{"+13105550123", "310-555-0123"}, "text": "hi"}, "twice"},
 		{"a name", map[string]any{"recipients": []any{"+13105550123", "Ada Lovelace"}, "text": "hi"}, "not a phone number"},
 		{"an email", map[string]any{"recipients": []any{"+13105550123", "someone@example.com"}, "text": "hi"}, "phone numbers only"},
+		{"an empty entry", map[string]any{"recipients": []any{"+13105550123", " ", "+13105550199"}, "text": "hi"}, "empty"},
 		{"a string", map[string]any{"recipients": "+13105550123,+13105550199", "text": "hi"}, "array"},
 		{"too many", map[string]any{"recipients": many, "text": "hi"}, "at most"},
 		{"no text", map[string]any{"recipients": []any{"+13105550123", "+13105550199"}, "text": " "}, "must include text"},

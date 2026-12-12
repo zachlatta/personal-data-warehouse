@@ -56,6 +56,11 @@ func androidMessagesGroupRecipients(mutation MutationInput) ([]string, error) {
 	if text, ok := mutation.RecipientsRaw.(string); ok && strings.TrimSpace(text) != "" {
 		return nil, errors.New("recipients must be a JSON array of E.164 phone numbers, not one string")
 	}
+	// Recipients drops blank entries; a blank in the proposed list is refused
+	// rather than silently narrowing the group.
+	if items, ok := mutation.RecipientsRaw.([]any); ok && len(items) != len(mutation.Recipients) {
+		return nil, errors.New("recipients has an empty entry; list only the members' phone numbers")
+	}
 	if len(mutation.Recipients) < 2 {
 		return nil, errors.New("recipients needs at least two phone numbers for a group text; for one person use recipient")
 	}
@@ -336,13 +341,14 @@ func (s *PostgresStore) hydrateAndroidMessagesPreviews(ctx context.Context, muta
 		// An RCS group is keyed by its group id, not its members, so the
 		// conversation is found by its exact member set: participants never
 		// lists Zach himself, and participant_count is that list's length.
+		// COLLATE "C" sorts bytewise, as textMessageGroupKey's sort.Strings does.
 		rows, err := queryContext(ctx, s.db, `
 			SELECT message.message_at, message.is_from_me, message.protocol_name, LEFT(message.body_text, 300), message.sender_address
 			FROM @android_messages AS message
 			WHERE message.account = $1 AND message.is_group = 1 AND message.participant_count = $3
 			  AND COALESCE(message.body_text, '') <> ''
 			  AND (
-			      SELECT string_agg(member->>'address', ',' ORDER BY member->>'address')
+			      SELECT string_agg(member->>'address', ',' ORDER BY member->>'address' COLLATE "C")
 			      FROM jsonb_array_elements(message.participants) AS member
 			  ) = $2
 			ORDER BY message.message_at DESC

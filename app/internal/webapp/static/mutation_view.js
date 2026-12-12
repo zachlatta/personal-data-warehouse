@@ -1532,8 +1532,9 @@ export function checkAttachmentLimits(attachments) {
 }
 
 // textMessageView is a text message as a reviewer must read it: the exact
-// number it goes to (or, for a group text, every member's number and card), who the contact book says that is, the words (from the
-// payload, which is what runs), the latest messages with that number, and the
+// number it goes to (or, for a group text, every member's number and card),
+// who the contact book says that is, the words (from the payload, which is
+// what runs), the latest messages with that number (or in that group), and the
 // warnings for a stranger or a first text. `resolved` is false when the read
 // path could not consult the warehouse, which is its own warning. Only a
 // Pixel send (android_messages) is editable; Mac sends are history.
