@@ -25,6 +25,18 @@ if [ "${1:-}" = "--force" ]; then
     FORCE=1
 fi
 
+# The Kindle's env file (PDW_API_URL, PDW_INGEST_SECRET), as the screen
+# uploader reads it. pdw's bearer token comes from its login at
+# $XDG_CONFIG_HOME/pdw/config.json: a feed_shelf token
+# (docs/agents/local-uploaders.md, "Daily Feed shelf on the Kindle").
+PDW_ENV_FILE="${PDW_ENV_FILE:-$PDW_DIR/.env}"
+if [ -r "$PDW_ENV_FILE" ]; then
+    set -a
+    # shellcheck disable=SC1090
+    . "$PDW_ENV_FILE"
+    set +a
+fi
+
 export HOME="${HOME_OVERRIDE:-$PDW_DIR}"
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$PDW_DIR/config}"
 export TMPDIR="${TMPDIR:-$PDW_DIR/tmp}"
@@ -62,17 +74,25 @@ if [ "$FORCE" -ne 1 ] && command -v lipc-get-prop >/dev/null 2>&1; then
     fi
 fi
 
-# Check age of newest existing shelf document unless --force.
-if [ "$FORCE" -ne 1 ]; then
-    now_epoch="$(date +%s)"
+# Sets newest_doc and newest_mtime to the newest shelf document (empty and 0
+# when there is none).
+find_newest_shelf_doc() {
+    newest_doc=""
     newest_mtime=0
     for f in "$SHELF_DIR"/pdw-feed-shelf-*.azw3; do
         [ -f "$f" ] || continue
         mtime="$(stat -c %Y "$f" 2>/dev/null || echo 0)"
         if [ "$mtime" -gt "$newest_mtime" ]; then
             newest_mtime="$mtime"
+            newest_doc="$f"
         fi
     done
+}
+
+# Check age of newest existing shelf document unless --force.
+if [ "$FORCE" -ne 1 ]; then
+    now_epoch="$(date +%s)"
+    find_newest_shelf_doc
     if [ "$newest_mtime" -gt 0 ]; then
         age=$((now_epoch - newest_mtime))
         if [ "$age" -ge 0 ] && [ "$age" -lt "$SHELF_MAX_AGE_SECONDS" ]; then
@@ -103,9 +123,19 @@ if out="$("$PDW_BIN" feed shelf \
     --keep "$SHELF_KEEP" \
     --device kindle 2>&1)"; then
     log_msg "ok: $out"
-    # Ask the Kindle library scanner to pick up the new file immediately.
+    # Ask the library scanner to index the new file now. Firmware 5.20.2's
+    # com.lab126.scanner writes only reScanFile (a path) and doFullScan (an
+    # int); it has no triggerUpdate. A refused rescan is logged, not fatal:
+    # the document is on disk and the next scan finds it.
     if command -v lipc-set-prop >/dev/null 2>&1; then
-        lipc-set-prop com.lab126.scanner triggerUpdate 1 >/dev/null 2>&1 || true
+        find_newest_shelf_doc
+        if [ -n "$newest_doc" ] && lipc-set-prop com.lab126.scanner reScanFile "$newest_doc" >/dev/null 2>&1; then
+            log_msg "rescanned $newest_doc"
+        elif lipc-set-prop com.lab126.scanner doFullScan 1 >/dev/null 2>&1; then
+            log_msg "reScanFile ${newest_doc:-(no shelf document)} failed; started a full library scan"
+        else
+            log_msg "warning: library rescan failed (reScanFile ${newest_doc:-(no shelf document)} and doFullScan 1); the document appears on the next scan"
+        fi
     fi
     exit 0
 else

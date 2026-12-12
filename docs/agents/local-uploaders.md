@@ -803,7 +803,17 @@ one daily reflowable AZW3 digest of up to 5 unseen `picks` long reads (≥ 600 w
 older shelf documents beyond the 7 newest (leaving all other books untouched), poke
 `com.lab126.scanner`, and log a cardless `ui` `kindle_shelf` feed event without marking cards
 seen. Turn it off by touching `/var/local/kindle-pdw/feed-shelf.paused` or running
-`initctl stop pdw-feed-shelf` on the Kindle.
+`initctl stop pdw-feed-shelf` on the Kindle. The wrapper sources `/var/local/kindle-pdw/.env`
+(for `PDW_API_URL`) and runs with `HOME=/var/local/kindle-pdw` and
+`XDG_CONFIG_HOME=/var/local/kindle-pdw/config`, so `pdw` reads its bearer token from
+`/var/local/kindle-pdw/config/pdw/config.json`. That token is a least-privilege `feed_shelf`
+token, never `full` ([access-tokens.md](access-tokens.md#the-kindles-feed_shelf-token)):
+mint it with `pdw token create --name kindle-feed-shelf --scope feed_shelf --idle 365d` and
+install it on the Kindle with
+`HOME=/var/local/kindle-pdw XDG_CONFIG_HOME=/var/local/kindle-pdw/config /var/local/kindle-pdw/bin/pdw login --base-url <PDW_API_URL> --client kindle-feed-shelf --token <token>`.
+After a build it rescans the new document with
+`lipc-set-prop com.lab126.scanner reScanFile <path>`, falling back to `doFullScan 1` and
+logging when both fail: firmware 5.20.2's scanner has no `triggerUpdate` property.
 
 **A CLI login token is not an ingestion signing key.** The installer must receive
 credentials whose token is the app's `PDW_SECRET_TOKEN` (or a still-accepted
