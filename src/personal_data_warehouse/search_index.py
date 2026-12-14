@@ -197,7 +197,16 @@ def record_search_cache_residency(warehouse: Any) -> dict[str, int | float]:
     while the cache is cold, rather than preserve how warm it was days ago.
     """
 
-    measured = warehouse.measure_search_cache_residency()
+    # One pg_buffercache snapshot feeds both gauges; reading the view costs
+    # seconds on a large pool, so it is never read twice per pass.
+    try:
+        residency = warehouse.measure_search_residency()
+    except Exception as error:
+        # The callers record the index gauge's error from the raise; mark the
+        # heap gauge here so neither keeps a stale success.
+        warehouse.write_search_health("timeline_heap_residency", last_error=str(error)[:500])
+        raise
+    measured = residency["indexes"]
     warehouse.write_search_health(
         "cache_residency",
         configured=1,
@@ -213,24 +222,20 @@ def record_search_cache_residency(warehouse: Any) -> dict[str, int | float]:
     )
     # The lexical pool's cold reads are mostly timeline heap pages, which the
     # index gauge above cannot see (86% of them on 2026-11-11).
-    try:
-        heap = warehouse.measure_timeline_heap_residency()
-    except Exception as error:  # noqa: BLE001 - one gauge must not hide the other
-        warehouse.write_search_health("timeline_heap_residency", last_error=str(error)[:500])
-    else:
-        warehouse.write_search_health(
-            "timeline_heap_residency",
-            configured=1,
-            pgvector_available=1,
-            caught_up=1,
-            processed_rows=1,
-            pending_count=0,
-            resident_bytes=heap["resident_bytes"],
-            total_bytes=heap["total_bytes"],
-            resident_fraction=heap["resident_fraction"],
-            last_success_at=datetime.now(tz=UTC),
-            last_error="",
-        )
+    heap = residency["timeline_heap"]
+    warehouse.write_search_health(
+        "timeline_heap_residency",
+        configured=1,
+        pgvector_available=1,
+        caught_up=1,
+        processed_rows=1,
+        pending_count=0,
+        resident_bytes=heap["resident_bytes"],
+        total_bytes=heap["total_bytes"],
+        resident_fraction=heap["resident_fraction"],
+        last_success_at=datetime.now(tz=UTC),
+        last_error="",
+    )
     return measured
 
 

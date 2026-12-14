@@ -88,12 +88,24 @@ class FakeWarehouse:
         self.message_low_water: dict[tuple[str, str, str], str] = {}
         self.low_water_calls = []
         self.known_conversation_id_calls: list[list[str]] = []
+        self.state_loads: list[str] = []
+        self.thread_state_calls: list[list[str]] = []
 
     def ensure_slack_tables(self):
         self.ensure_calls += 1
 
-    def load_slack_sync_state(self):
-        return dict(self.states)
+    def load_slack_non_thread_sync_state(self):
+        self.state_loads.append("non_thread")
+        return {key: state for key, state in self.states.items() if key[2] != "thread"}
+
+    def load_slack_thread_sync_state(self, *, account, team_id, object_ids):
+        wanted = list(object_ids)
+        self.thread_state_calls.append(wanted)
+        return {
+            key: state
+            for key, state in self.states.items()
+            if key[:3] == (account, team_id, "thread") and key[3] in set(wanted)
+        }
 
     def insert_slack_teams(self, rows):
         self.teams.extend(rows)
@@ -1956,6 +1968,66 @@ def test_runner_thread_replies_only_is_resumable(monkeypatch):
     assert summary.sync_type == "thread_replies"
     assert summary.messages_written == 2
     assert any(update["object_type"] == "thread" and update["object_id"] == "C2:1713974600.000100" for update in warehouse.state_updates)
+
+
+def test_runner_loads_run_wide_state_without_threads_and_fetches_only_the_batch(monkeypatch):
+    """Threads are nearly all of ops.slack_sync_state; no run loads them all.
+
+    The run-wide state is every non-thread row (conversation polling state
+    included, so S1 is unchanged); the thread stage asks for exactly the
+    threads in the bounded batch it is about to walk, and still honours them.
+    """
+    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
+    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
+    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
+    warehouse = FakeWarehouse()
+    warehouse.thread_refs = [
+        {"conversation_id": "C1", "thread_ts": "1713974400.000100", "reply_count": 1, "latest_reply_ts": "1713974500.000100"},
+        {"conversation_id": "C2", "thread_ts": "1713974600.000100", "reply_count": 1, "latest_reply_ts": "1713974700.000100"},
+        {"conversation_id": "C3", "thread_ts": "1713974800.000100", "reply_count": 1, "latest_reply_ts": "1713974900.000100"},
+    ]
+    warehouse.states = {
+        ("zrl", "T1", "thread", "C1:1713974400.000100"): {
+            "status": "gone",
+            "last_sync_type": "thread_replies",
+            "cursor_ts": "1713974400.000100",
+        },
+        ("zrl", "T1", "thread", "C9:1713970000.000100"): {"status": "ok", "cursor_ts": ""},
+        ("zrl", "T1", "conversation", "C1"): {"status": "ok", "last_sync_type": "partial"},
+    }
+    # The refs query is the database's filter; return the raw batch so the
+    # runner's own check against the fetched thread state is what skips C1.
+    warehouse.load_slack_thread_parent_refs = lambda **kwargs: warehouse.thread_refs[: kwargs["limit"]]
+    client = FakeSlackClient(
+        {
+            "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club"}],
+            "team.info": [{"ok": True, "team": {"id": "T1", "name": "Hack Club"}}],
+            "conversations.replies": [
+                {
+                    "ok": True,
+                    "messages": [{"ts": "1713974600.000100", "user": "U1", "text": "root", "reply_count": 1}],
+                    "response_metadata": {},
+                }
+            ],
+        }
+    )
+
+    SlackSyncRunner(
+        settings=settings,
+        warehouse=warehouse,
+        logger=NullLogger(),
+        client_factory=lambda account: client,
+        sync_thread_replies_only=True,
+        skip_known_errors=True,
+        thread_limit=2,
+        sleep=lambda seconds: None,
+    ).sync_all()
+
+    assert warehouse.state_loads == ["non_thread"]
+    # Only the bounded batch's threads, never C9's (outside the batch).
+    assert warehouse.thread_state_calls == [["C1:1713974400.000100", "C2:1713974600.000100"]]
+    # The fetched state is honoured: C1 is gone, so only C2 is walked.
+    assert [params["channel"] for method, params in client.calls if method == "conversations.replies"] == ["C2"]
 
 
 def test_runner_reprocesses_completed_thread_when_latest_reply_advances(monkeypatch):

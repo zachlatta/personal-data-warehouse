@@ -890,17 +890,19 @@ def test_record_search_cache_residency_refreshes_the_living_health_row() -> None
     class Warehouse:
         def __init__(self) -> None:
             self.writes = []
+            self.measurements = 0
 
-        def measure_search_cache_residency(self):
+        def measure_search_residency(self):
+            self.measurements += 1
             return {
-                "target_count": 5,
-                "resident_bytes": 2_500,
-                "total_bytes": 10_000,
-                "resident_fraction": 0.25,
+                "indexes": {
+                    "target_count": 5,
+                    "resident_bytes": 2_500,
+                    "total_bytes": 10_000,
+                    "resident_fraction": 0.25,
+                },
+                "timeline_heap": {"resident_bytes": 800, "total_bytes": 8_000, "resident_fraction": 0.1},
             }
-
-        def measure_timeline_heap_residency(self):
-            return {"resident_bytes": 800, "total_bytes": 8_000, "resident_fraction": 0.1}
 
         def write_search_health(self, component, **facts):
             self.writes.append((component, facts))
@@ -908,6 +910,8 @@ def test_record_search_cache_residency_refreshes_the_living_health_row() -> None
     warehouse = Warehouse()
     measured = record_search_cache_residency(warehouse)
 
+    # One pg_buffercache snapshot per five-minute pass, not one per gauge.
+    assert warehouse.measurements == 1
     assert measured["resident_fraction"] == 0.25
     component, facts = warehouse.writes[0]
     assert component == "cache_residency"
@@ -924,30 +928,29 @@ def test_record_search_cache_residency_refreshes_the_living_health_row() -> None
     assert facts["last_error"] == ""
 
 
-def test_a_failing_heap_gauge_is_its_own_error_and_keeps_the_index_gauge() -> None:
+def test_a_failed_residency_snapshot_marks_the_heap_gauge_and_raises_for_the_index_gauge() -> None:
+    """One snapshot feeds both gauges, so a failure must reach both rows.
+
+    The callers record the index row's error from the raised exception; the
+    heap row is marked here so neither gauge keeps a stale success.
+    """
+
     class Warehouse:
         def __init__(self) -> None:
             self.writes = []
 
-        def measure_search_cache_residency(self):
-            return {"target_count": 5, "resident_bytes": 2_500, "total_bytes": 10_000, "resident_fraction": 0.25}
-
-        def measure_timeline_heap_residency(self):
+        def measure_search_residency(self):
             raise RuntimeError("pg_buffercache extension is not installed")
 
         def write_search_health(self, component, **facts):
             self.writes.append((component, facts))
 
     warehouse = Warehouse()
-    measured = record_search_cache_residency(warehouse)
+    with pytest.raises(RuntimeError, match="pg_buffercache"):
+        record_search_cache_residency(warehouse)
 
-    assert measured["resident_fraction"] == 0.25
-    assert [component for component, _ in warehouse.writes] == [
-        "cache_residency",
-        "timeline_heap_residency",
-    ]
-    assert warehouse.writes[0][1]["last_error"] == ""
-    assert "pg_buffercache" in warehouse.writes[1][1]["last_error"]
+    assert [component for component, _ in warehouse.writes] == ["timeline_heap_residency"]
+    assert "pg_buffercache" in warehouse.writes[0][1]["last_error"]
 
 
 def test_timeline_heap_residency_is_measured_and_shown_beside_the_indexes(
@@ -955,7 +958,7 @@ def test_timeline_heap_residency_is_measured_and_shown_beside_the_indexes(
 ) -> None:
     _provision(warehouse)
     warehouse.ensure_pipeline_health_tables()
-    measured = warehouse.measure_timeline_heap_residency()
+    measured = warehouse.measure_search_residency()["timeline_heap"]
     assert measured["total_bytes"] >= 0
     assert 0.0 <= measured["resident_fraction"] <= 1.0
     warehouse.write_search_health(

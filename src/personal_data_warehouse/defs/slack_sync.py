@@ -552,15 +552,15 @@ def _metadata_conversation_types(*, warehouse, now: datetime) -> tuple[str, ...]
 def _sync_states_of_type(warehouse, object_type: str) -> dict[str, Mapping[str, object]] | None:
     """Sync-state rows of one object_type, keyed by object_id.
 
-    Prefers the scoped loader; the full-table fallback materialises 1.1M rows and
-    exists only so a warehouse double in a test still works.
+    Prefers the scoped loader; the run-wide fallback exists only so a
+    warehouse double in a test still works.
     """
     scoped = getattr(warehouse, "load_slack_sync_state_by_type", None)
     try:
         if scoped is not None:
             rows = scoped(object_type)
         else:
-            loader = getattr(warehouse, "load_slack_sync_state", None)
+            loader = getattr(warehouse, "load_slack_non_thread_sync_state", None)
             if loader is None:
                 return None
             rows = loader()

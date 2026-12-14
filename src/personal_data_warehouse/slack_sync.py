@@ -442,7 +442,10 @@ class SlackSyncRunner:
 
     def sync_all(self) -> list[SlackSyncSummary]:
         self._warehouse.ensure_slack_tables()
-        state_by_key = self._warehouse.load_slack_sync_state()
+        # Every row but threads: all conversation polling state (S1) and the
+        # stage cursors. Threads are nearly all of the table; the thread stage
+        # fetches only its own batch (_sync_account_thread_replies).
+        state_by_key = self._warehouse.load_slack_non_thread_sync_state()
         summaries: list[SlackSyncSummary] = []
         failures: list[str] = []
 
@@ -1620,6 +1623,17 @@ class SlackSyncRunner:
             order=self._thread_order,
             missing_replies_only=self._thread_missing_replies_only,
         )
+        thread_state_by_key = self._warehouse.load_slack_thread_sync_state(
+            account=account.account,
+            team_id=team_id,
+            object_ids=[
+                thread_state_object_id(
+                    conversation_id=str(thread_ref["conversation_id"]),
+                    thread_ts=str(thread_ref["thread_ts"]),
+                )
+                for thread_ref in thread_refs
+            ],
+        )
         messages_written = 0
         files_written = 0
         last_walk_ref: Mapping[str, Any] | None = None
@@ -1629,7 +1643,7 @@ class SlackSyncRunner:
             thread_ts = str(thread_ref["thread_ts"])
             latest_reply_ts = str(thread_ref.get("latest_reply_ts") or "")
             object_id = thread_state_object_id(conversation_id=conversation_id, thread_ts=thread_ts)
-            state = state_by_key.get((account.account, team_id, "thread", object_id))
+            state = thread_state_by_key.get((account.account, team_id, "thread", object_id))
             # Only terminally-gone threads are dropped; a transient 'error' is
             # retried so it can heal instead of freezing as failing forever.
             if self._skip_known_errors and self._state_has_status(state, SLACK_SYNC_STATE_GONE):

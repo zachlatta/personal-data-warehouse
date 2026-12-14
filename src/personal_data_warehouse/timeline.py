@@ -1893,6 +1893,30 @@ _DRIVE_FILE = _simple_adapter(
         WHERE ft.account = t.account AND ft.file_id = t.file_id
           AND ft.text_extraction_status = 'ok' AND ft.text != ''
     ) txt ON TRUE""",
+    # ingest_ts is GREATEST over the extraction LATERAL, which no index can
+    # serve: before this candidate set every tick scanned every file and
+    # probed the LATERAL for each, seconds per tick. Each branch is an index range
+    # scan; together they cover every input of ingest_ts, and the outer
+    # predicate still applies the exact GREATEST, so the join is a plan
+    # barrier only and the signature below keeps the deployed fingerprint.
+    changed_join_sql="""JOIN (
+        SELECT account, file_id FROM @google_drive_files
+        WHERE ingested_at >= %(watermark_ts)s
+        UNION
+        SELECT account, file_id FROM @google_drive_file_texts
+        WHERE extracted_at >= %(watermark_ts)s
+    ) pdw_changed ON pdw_changed.account = t.account AND pdw_changed.file_id = t.file_id""",
+    changed_join_anchor="@google_drive_files t",
+    signature_changed_join_sql="",
+    # Same value as max() over the LATERAL join (the signature's probe), read
+    # from the two watermark indexes instead of every file.
+    max_ingest_sql="""SELECT GREATEST(
+        (SELECT max(ingested_at) FROM @google_drive_files),
+        (SELECT max(ft.extracted_at) FROM @google_drive_file_texts ft
+         WHERE ft.text_extraction_status = 'ok' AND ft.text != ''
+           AND EXISTS (SELECT 1 FROM @google_drive_files f
+                       WHERE f.account = ft.account AND f.file_id = ft.file_id))
+    )""",
     event_id="concat_ws('|', t.account, t.file_id)",
     event_ts=_real_ts("t.modified_time", "t.created_time", "t.ingested_at"),
     ingest_ts="GREATEST(t.ingested_at, COALESCE(txt.extracted_ingest_ts, t.ingested_at))",

@@ -42,6 +42,7 @@ from personal_data_warehouse.relations import relation
 from personal_data_warehouse.timeline import TimelineSyncEngine, adapter_by_name
 from personal_data_warehouse.postgres import (
     ARRAY_COLUMNS,
+    search_vector_hnsw_index_specs,
     ATTENTION_HEAP_WARM_SETTINGS,
     ATTACHMENT_BACKFILL_STATE_COLUMNS,
     ATTACHMENT_COLUMNS,
@@ -529,7 +530,15 @@ def test_slack_fingerprint_candidates_read_the_conformed_attachment_mart() -> No
     assert "FROM @slack_files" not in sql
 
 
-def test_search_cache_residency_targets_hnsw_and_all_bm25_indexes() -> None:
+def test_search_residency_reads_pg_buffercache_once_for_indexes_and_heap() -> None:
+    """One snapshot of shared_buffers answers both residency gauges.
+
+    pg_buffercache materialises a header for every buffer, seconds of work on
+    a large pool, and the heap gauge used to pay for a second full pass every
+    five minutes. The view must be
+    read once, grouped once, and never DISTINCTed: a buffer header is already
+    unique per (relfilenode, fork, block).
+    """
     warehouse = object.__new__(PostgresWarehouse)
     warehouse._schema = "test"
     calls: list[tuple[str, tuple | None]] = []
@@ -538,39 +547,109 @@ def test_search_cache_residency_targets_hnsw_and_all_bm25_indexes() -> None:
         calls.append((sql, params))
         if "FROM pg_extension" in sql:
             return [("public",)]
-        return [(5, 10_000, 2_500)]
+        return [(5, 10_000, 2_500, 8_000, 800)]
 
     warehouse._query = query
-    measured = warehouse.measure_search_cache_residency()
+    measured = warehouse.measure_search_residency()
 
     assert measured == {
-        "target_count": 5,
-        "total_bytes": 10_000,
-        "resident_bytes": 2_500,
-        "resident_fraction": 0.25,
+        "indexes": {
+            "target_count": 5,
+            "total_bytes": 10_000,
+            "resident_bytes": 2_500,
+            "resident_fraction": 0.25,
+        },
+        "timeline_heap": {
+            "total_bytes": 8_000,
+            "resident_bytes": 800,
+            "resident_fraction": 0.1,
+        },
     }
     sql, params = calls[1]
-    assert '"public"."pg_buffercache"' in sql
-    assert set(params[3]) == {
+    assert sql.count('"public"."pg_buffercache"') == 1
+    assert "DISTINCT" not in sql.upper()
+    assert set(params["hnsw_names"]) == {
         "search_chunk_vectors_gmail_hnsw_idx",
         "search_chunk_vectors_slack_hnsw_idx",
         "search_chunk_vectors_slack_file_hnsw_idx",
         "search_chunk_vectors_other_hnsw_idx",
     }
-    assert set(params[1]) == set(warehouse.bm25_timeline_index_names())
+    assert set(params["bm25_names"]) == set(warehouse.bm25_timeline_index_names())
 
 
-def test_search_cache_residency_query_executes_with_no_indexes_yet(
+def test_search_residency_query_executes_with_no_indexes_yet(
     warehouse: PostgresWarehouse,
 ) -> None:
     warehouse.ensure_pipeline_health_tables()
 
-    measured = warehouse.measure_search_cache_residency()
+    measured = warehouse.measure_search_residency()
 
-    assert measured["target_count"] == 0
-    assert measured["total_bytes"] == 0
-    assert measured["resident_bytes"] == 0
-    assert measured["resident_fraction"] == 0.0
+    assert measured["indexes"] == {
+        "target_count": 0,
+        "total_bytes": 0,
+        "resident_bytes": 0,
+        "resident_fraction": 0.0,
+    }
+    assert measured["timeline_heap"] == {
+        "total_bytes": 0,
+        "resident_bytes": 0,
+        "resident_fraction": 0.0,
+    }
+
+
+def test_search_residency_counts_each_resident_block_exactly(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """The single pass agrees with a direct per-relation buffer count.
+
+    The heap gauge counts main-fork blocks of timeline.events; the index
+    gauge counts every resident block of the HNSW and BM25 indexes, capped
+    at their main-fork size, exactly as the two separate reads did.
+    """
+    warehouse.ensure_pipeline_health_tables()
+    warehouse.ensure_search_index_tables()
+    warehouse.ensure_timeline_tables()
+    warehouse._command(
+        "INSERT INTO @timeline_events (adapter, event_id, source, kind, occurred_at, source_table) "
+        "SELECT 't', 'e' || g, 's', 'k', now(), 'x' FROM generate_series(1, 2000) g"
+    )
+    # Pull every heap page into shared buffers.
+    warehouse._query("SELECT count(*) FROM @timeline_events")
+    buffer_view = warehouse._pg_buffercache_view()
+    heap = warehouse.sql_relation("timeline_events")
+    targets = warehouse._query(
+        """
+        SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE (n.nspname = %s AND c.relname = ANY(%s))
+           OR (n.nspname = %s AND c.relname = ANY(%s))
+        """,
+        (
+            warehouse._object_schema("timeline_events"),
+            warehouse.bm25_timeline_index_names(),
+            warehouse._object_schema("search_chunk_vectors"),
+            [spec.name for spec in search_vector_hnsw_index_specs()],
+        ),
+    )
+    block = int(warehouse._query("SELECT current_setting('block_size')::bigint")[0][0])
+
+    measured = warehouse.measure_search_residency()
+
+    expected_heap = warehouse._query(
+        f"""
+        SELECT count(*) FROM {buffer_view} b
+        WHERE b.relfilenode = pg_relation_filenode(%s::regclass) AND b.relforknumber = 0
+          AND b.reldatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
+        """,
+        (heap,),
+    )[0][0]
+    heap_bytes = warehouse._query("SELECT pg_relation_size(%s::regclass)", (heap,))[0][0]
+    # The gauge is read after the reference count, and the heap cannot leave
+    # shared buffers between two reads of an idle test database.
+    assert measured["timeline_heap"]["total_bytes"] == heap_bytes > 0
+    assert measured["timeline_heap"]["resident_bytes"] == min(expected_heap * block, heap_bytes)
+    assert measured["timeline_heap"]["resident_bytes"] > 0
+    assert measured["indexes"]["target_count"] == len(targets)
+    assert 0.0 <= measured["indexes"]["resident_fraction"] <= 1.0
 
 
 def test_search_index_prewarm_reads_hnsw_then_every_bm25_index_and_never_buffers(
@@ -5757,7 +5836,7 @@ def test_postgres_slack_sync_state_preserves_cursor_ts_when_error_write_has_empt
         sync_version=2,
     )
 
-    state = warehouse.load_slack_sync_state()[key]
+    state = warehouse.load_slack_non_thread_sync_state()[key]
     assert state["cursor_ts"] == "1700.0001"
     assert state["status"] == "error"
     assert state["error"] == "channel_not_found"
@@ -6700,6 +6779,78 @@ def _insert_sync_state(
     )
 
 
+def test_slack_sync_state_loads_every_non_thread_row_and_only_the_threads_asked_for(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """Thread rows are nearly all of ops.slack_sync_state and no stage reads them all.
+
+    Every Slack job used to materialise the whole table into a dict, seconds
+    per run. The run-wide load is
+    every non-thread row -- every conversation's polling state stays loaded,
+    which is what S1's freshness and coverage passes decide from -- and the
+    thread-replies stage fetches only its current batch's threads.
+    """
+    warehouse.ensure_slack_tables()
+    for object_type, object_id in (
+        ("conversation", "C1"),
+        ("conversation", "D1"),
+        ("conversation_list", "public_channel"),
+        ("read_state", "D1"),
+        ("thread", "C1:1700.0001"),
+        ("thread", "C1:1700.0002"),
+        ("thread", "C2:1700.0003"),
+    ):
+        _insert_sync_state(warehouse, object_type=object_type, object_id=object_id, status="ok")
+    warehouse.insert_slack_sync_state(
+        account="zrl", team_id="T-other", object_type="thread", object_id="C1:1700.0001",
+        cursor_ts="", last_sync_type="thread_replies", status="gone", error="",
+        updated_at=datetime(2026, 5, 19, 12, tzinfo=UTC), sync_version=1,
+    )
+
+    run_wide = warehouse.load_slack_non_thread_sync_state()
+    assert set(run_wide) == {
+        ("zrl", "T1", "conversation", "C1"),
+        ("zrl", "T1", "conversation", "D1"),
+        ("zrl", "T1", "conversation_list", "public_channel"),
+        ("zrl", "T1", "read_state", "D1"),
+    }
+    assert run_wide[("zrl", "T1", "conversation", "D1")]["status"] == "ok"
+
+    threads = warehouse.load_slack_thread_sync_state(
+        account="zrl", team_id="T1", object_ids=["C1:1700.0001", "C2:1700.0003", "C9:missing"]
+    )
+    assert set(threads) == {
+        ("zrl", "T1", "thread", "C1:1700.0001"),
+        ("zrl", "T1", "thread", "C2:1700.0003"),
+    }
+    assert threads[("zrl", "T1", "thread", "C1:1700.0001")]["status"] == "ok"
+    assert warehouse.load_slack_thread_sync_state(account="zrl", team_id="T1", object_ids=[]) == {}
+
+    # Both reads are index-backed: the run-wide one by a partial index over
+    # the non-thread rows, the batch one by the scope index.
+    warehouse._command("ANALYZE @slack_sync_state")
+    with warehouse._connection.cursor() as cursor:
+        cursor.execute("SET enable_seqscan = off")
+        try:
+            cursor.execute(
+                warehouse._expand_relations(
+                    "EXPLAIN SELECT * FROM @slack_sync_state WHERE object_type <> 'thread'"
+                )
+            )
+            non_thread_plan = "\n".join(row[0] for row in cursor.fetchall())
+            cursor.execute(
+                warehouse._expand_relations(
+                    "EXPLAIN SELECT * FROM @slack_sync_state WHERE account = 'zrl' AND team_id = 'T1' "
+                    "AND object_type = 'thread' AND object_id = ANY(ARRAY['C1:1700.0001'])"
+                )
+            )
+            thread_plan = "\n".join(row[0] for row in cursor.fetchall())
+        finally:
+            cursor.execute("RESET enable_seqscan")
+    assert "slack_sync_state_non_thread_idx" in non_thread_plan
+    assert "Seq Scan" not in thread_plan
+
+
 def test_postgres_slack_thread_parent_refs_skip_gone_but_retry_errors(
     warehouse: PostgresWarehouse,
 ) -> None:
@@ -6877,7 +7028,13 @@ def test_postgres_ensure_slack_tables_reclassifies_legacy_gone_errors(
 
     warehouse.ensure_slack_tables()
 
-    states = warehouse.load_slack_sync_state()
+    states = {
+        **warehouse.load_slack_non_thread_sync_state(),
+        **warehouse.load_slack_thread_sync_state(
+            account="zrl", team_id="T1",
+            object_ids=["C-dead:1770000000.000001", "C-dead-thread:1770000000.000002"],
+        ),
+    }
     by_id = {key[3]: state for key, state in states.items() if key[3] in legacy}
     assert by_id["C-dead:1770000000.000001"]["status"] == "gone"
     assert by_id["C-dead-thread:1770000000.000002"]["status"] == "gone"
@@ -6986,7 +7143,7 @@ def test_postgres_slack_read_state_stamp_is_its_own_sync_state(
         account="zrl", team_id="T1", conversation_ids=[], updated_at=stamped_at, sync_version=8
     )
 
-    states = warehouse.load_slack_sync_state()
+    states = warehouse.load_slack_non_thread_sync_state()
     assert states[("zrl", "T1", "read_state", "D1")]["updated_at"] == stamped_at
     assert states[("zrl", "T1", "conversation", "D1")]["updated_at"] == datetime(2026, 5, 19, 12, tzinfo=UTC)
 
@@ -8157,6 +8314,53 @@ def test_query_role_setup_is_skipped_once_privileges_are_correct(warehouse: Post
     # concurrently updated"). A freshly constructed warehouse must report no
     # drift, i.e. the next construction does zero catalog writes.
     assert warehouse._query_role_setup_needed() is False
+
+
+def test_query_role_drift_probe_checks_privileges_only_inside_the_managed_schemas(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """Privilege checks run on the managed schemas' objects, never the catalog's.
+
+    Every warehouse construction runs this probe on a fresh connection.
+    Flattened, the planner put has_*_privilege in
+    the seq-scan filter of pg_class and pg_proc, so it checked every function
+    in the database -- pg_catalog's thousands included -- before the namespace
+    join discarded them. The privilege filter must sit above the scan.
+    """
+    sql, params = warehouse._query_role_drift_probe()
+    with warehouse._connection.cursor() as cursor:
+        cursor.execute("EXPLAIN (FORMAT JSON) " + sql, params)
+        plan = cursor.fetchone()[0]
+
+    scans: list[dict] = []
+
+    def walk(node: dict) -> None:
+        if node.get("Relation Name") in {"pg_class", "pg_proc"}:
+            scans.append(node)
+        for child in node.get("Plans", []):
+            walk(child)
+
+    walk(plan[0]["Plan"])
+    assert {node["Relation Name"] for node in scans} == {"pg_class", "pg_proc"}
+    for node in scans:
+        conditions = " ".join(str(node.get(key, "")) for key in ("Filter", "Index Cond", "Recheck Cond"))
+        assert "privilege" not in conditions, (node["Relation Name"], conditions)
+
+
+def test_query_role_setup_detects_a_function_the_role_cannot_execute(
+    warehouse: PostgresWarehouse,
+) -> None:
+    schema = warehouse.physical_schema_names()[0]
+    function = f'"{schema}".pdw_drift_probe_fn'
+    warehouse._raw_command(f"CREATE FUNCTION {function}() RETURNS int LANGUAGE sql AS 'SELECT 1'")
+    try:
+        warehouse._raw_command(f"REVOKE EXECUTE ON FUNCTION {function}() FROM PUBLIC")
+        warehouse._raw_command(f'REVOKE EXECUTE ON FUNCTION {function}() FROM "{warehouse.query_role}"')
+        assert warehouse._query_role_setup_needed() is True
+        warehouse._raw_command(f'GRANT EXECUTE ON FUNCTION {function}() TO "{warehouse.query_role}"')
+        assert warehouse._query_role_setup_needed() is False
+    finally:
+        warehouse._raw_command(f"DROP FUNCTION {function}()")
 
 
 def test_a_cluster_without_the_query_role_creates_it_and_joins_it(monkeypatch) -> None:

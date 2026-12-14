@@ -1109,6 +1109,30 @@ class TableSpec:
     storage_parameters: tuple[tuple[str, str], ...] = ()
 
 
+SLACK_SYNC_STATE_READ_COLUMNS = (
+    "account",
+    "team_id",
+    "object_type",
+    "object_id",
+    "cursor_ts",
+    "last_sync_type",
+    "status",
+    "error",
+    "updated_at",
+)
+#: Thread ids per ``= ANY`` probe; a thread stage's batch is usually smaller.
+SLACK_THREAD_STATE_BATCH_SIZE = 5000
+
+
+def _slack_sync_state_by_key(rows: Sequence[Sequence[Any]]) -> dict[tuple[str, str, str, str], dict[str, Any]]:
+    return {
+        (str(row[0]), str(row[1]), str(row[2]), str(row[3])): dict(
+            zip(SLACK_SYNC_STATE_READ_COLUMNS, row, strict=True)
+        )
+        for row in rows
+    }
+
+
 @dataclass(frozen=True)
 class IndexSpec:
     name: str
@@ -2238,6 +2262,14 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "slack_sync_state",
         "CREATE INDEX IF NOT EXISTS slack_sync_state_coverage_stage_idx ON @slack_sync_state (object_type, object_id) WHERE object_type = 'coverage_stage'",
     ),
+    # Every Slack job's run-wide state load: all rows but threads, a few
+    # percent of the heap. Without it each run seq-scanned the whole table.
+    # CONCURRENTLY: every Slack job writes this table.
+    IndexSpec(
+        "slack_sync_state_non_thread_idx",
+        "slack_sync_state",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS slack_sync_state_non_thread_idx ON @slack_sync_state (account, team_id, object_type, object_id) WHERE object_type <> 'thread'",
+    ),
     # The slack_users pipeline's run heartbeat: one row per account the
     # pipeline-health collector reads every ten minutes.
     IndexSpec(
@@ -3268,6 +3300,13 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "google_drive_files_ingested_at_idx",
         "google_drive_files",
         "CREATE INDEX CONCURRENTLY IF NOT EXISTS google_drive_files_ingested_at_idx ON @google_drive_files (ingested_at)",
+    ),
+    # The other branch of drive_file's incremental candidate set and lean
+    # high-water probe: text extractions since the watermark.
+    IndexSpec(
+        "google_drive_file_texts_extracted_at_idx",
+        "google_drive_file_texts",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS google_drive_file_texts_extracted_at_idx ON @google_drive_file_texts (extracted_at)",
     ),
     IndexSpec(
         "calendar_events_synced_at_idx",
@@ -5310,6 +5349,21 @@ class PostgresWarehouse:
         ``private`` in full — unreachable for the role AND for PUBLIC.
         """
 
+        with self._connection.cursor() as cursor:
+            cursor.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (self._query_role,))
+            if cursor.fetchone() is None:
+                return True
+            if self._query_login_setup_needed():
+                return True
+            cursor.execute(*self._query_role_drift_probe())
+            return bool(cursor.fetchone()[0])
+
+    def _query_role_drift_probe(self) -> tuple[str, dict[str, Any]]:
+        """The read-only drift probe and its parameters; true means drift.
+
+        Every PostgresWarehouse construction runs it, on a fresh connection,
+        so its plan matters.
+        """
         schemas = self.physical_schema_names()
         allowed_schemas, allowed_relations, allowed_functions = self._query_role_allowlist()
         denied_schemas = [
@@ -5320,90 +5374,96 @@ class PostgresWarehouse:
             for obj in CATALOG.objects
             if obj.query_access == "denied" and obj.is_relation
         ]
-        with self._connection.cursor() as cursor:
-            cursor.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (self._query_role,))
-            if cursor.fetchone() is None:
-                return True
-            if self._query_login_setup_needed():
-                return True
-            cursor.execute(
-                """
-                SELECT
-                    -- the connecting user must be able to hand out the role's grants
-                    NOT pg_has_role(current_user, %(role)s, 'MEMBER')
-                    -- every schema the role reaches must exist and be usable
-                 OR EXISTS (
-                        SELECT 1
-                        FROM unnest(%(schemas)s::text[] || %(allowed_schemas)s::text[]) AS s(name)
-                        LEFT JOIN pg_namespace n ON n.nspname = s.name
-                        WHERE n.oid IS NULL
-                           OR NOT has_schema_privilege(%(role)s, n.oid, 'USAGE')
-                    )
-                    -- ...every relation and function in the public ones readable
-                 OR EXISTS (
-                        SELECT 1
+        return (
+            """
+            SELECT
+                -- the connecting user must be able to hand out the role's grants
+                NOT pg_has_role(current_user, %(role)s, 'MEMBER')
+                -- every schema the role reaches must exist and be usable
+             OR EXISTS (
+                    SELECT 1
+                    FROM unnest(%(schemas)s::text[] || %(allowed_schemas)s::text[]) AS s(name)
+                    LEFT JOIN pg_namespace n ON n.nspname = s.name
+                    WHERE n.oid IS NULL
+                       OR NOT has_schema_privilege(%(role)s, n.oid, 'USAGE')
+                )
+                -- ...every relation and function in the public ones readable
+                -- OFFSET 0 keeps each namespace filter below the privilege
+                -- check. Flattened, the planner evaluated has_*_privilege on
+                -- every row of pg_class and pg_proc (pg_catalog's thousands
+                -- of functions included) before the namespace join threw
+                -- them away, which was most of the probe's time.
+             OR EXISTS (
+                    SELECT 1
+                    FROM (
+                        SELECT c.oid
                         FROM pg_class c
                         JOIN pg_namespace n ON n.oid = c.relnamespace
                         WHERE n.nspname = ANY(%(schemas)s::text[])
                           AND c.relkind = ANY (ARRAY['r', 'v', 'm', 'p', 'f']::"char"[])
-                          AND NOT has_table_privilege(%(role)s, c.oid, 'SELECT')
-                    )
-                 OR EXISTS (
-                        SELECT 1
+                        OFFSET 0
+                    ) managed
+                    WHERE NOT has_table_privilege(%(role)s, managed.oid, 'SELECT')
+                )
+             OR EXISTS (
+                    SELECT 1
+                    FROM (
+                        SELECT p.oid
                         FROM pg_proc p
                         JOIN pg_namespace n ON n.oid = p.pronamespace
                         WHERE n.nspname = ANY(%(schemas)s::text[])
-                          AND NOT has_function_privilege(%(role)s, p.oid, 'EXECUTE')
-                    )
-                    -- ...and each individually allowlisted object outside them
-                 OR EXISTS (
-                        SELECT 1
-                        FROM unnest(%(allowed_relations)s::text[]) AS r(name)
-                        WHERE to_regclass(r.name) IS NOT NULL
-                          AND NOT has_table_privilege(%(role)s, to_regclass(r.name), 'SELECT')
-                    )
-                 OR EXISTS (
-                        SELECT 1
-                        FROM unnest(%(allowed_functions)s::text[]) AS f(name)
-                        WHERE to_regprocedure(f.name) IS NOT NULL
-                          AND NOT has_function_privilege(%(role)s, to_regprocedure(f.name), 'EXECUTE')
-                    )
-                    -- Credentials and un-allowlisted operational state must stay
-                    -- unreachable, for the query role and for PUBLIC. Checked
-                    -- against *any* privilege, mirroring the REVOKE ALL the
-                    -- sweep issues, so this can never certify a narrower
-                    -- boundary than it sets.
-                 OR EXISTS (
-                        SELECT 1
-                        FROM pg_namespace n
-                        WHERE n.nspname = ANY(%(denied_schemas)s::text[])
-                          AND (
-                                has_schema_privilege(%(role)s, n.oid, 'USAGE, CREATE')
-                             OR has_schema_privilege('public', n.oid, 'USAGE, CREATE')
-                          )
-                    )
-                 OR EXISTS (
-                        SELECT 1
-                        FROM unnest(%(denied_relations)s::text[]) AS r(name)
-                        WHERE to_regclass(r.name) IS NOT NULL
-                          AND (
-                                has_table_privilege(%(role)s, to_regclass(r.name), %(any_privilege)s)
-                             OR has_table_privilege('public', to_regclass(r.name), %(any_privilege)s)
-                          )
-                    )
-                """,
-                {
-                    "role": self._query_role,
-                    "schemas": schemas,
-                    "allowed_schemas": allowed_schemas,
-                    "allowed_relations": allowed_relations,
-                    "allowed_functions": allowed_functions,
-                    "denied_schemas": denied_schemas,
-                    "denied_relations": denied_relations,
-                    "any_privilege": "SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER",
-                },
-            )
-            return bool(cursor.fetchone()[0])
+                        OFFSET 0
+                    ) managed
+                    WHERE NOT has_function_privilege(%(role)s, managed.oid, 'EXECUTE')
+                )
+                -- ...and each individually allowlisted object outside them
+             OR EXISTS (
+                    SELECT 1
+                    FROM unnest(%(allowed_relations)s::text[]) AS r(name)
+                    WHERE to_regclass(r.name) IS NOT NULL
+                      AND NOT has_table_privilege(%(role)s, to_regclass(r.name), 'SELECT')
+                )
+             OR EXISTS (
+                    SELECT 1
+                    FROM unnest(%(allowed_functions)s::text[]) AS f(name)
+                    WHERE to_regprocedure(f.name) IS NOT NULL
+                      AND NOT has_function_privilege(%(role)s, to_regprocedure(f.name), 'EXECUTE')
+                )
+                -- Credentials and un-allowlisted operational state must stay
+                -- unreachable, for the query role and for PUBLIC. Checked
+                -- against *any* privilege, mirroring the REVOKE ALL the
+                -- sweep issues, so this can never certify a narrower
+                -- boundary than it sets.
+             OR EXISTS (
+                    SELECT 1
+                    FROM pg_namespace n
+                    WHERE n.nspname = ANY(%(denied_schemas)s::text[])
+                      AND (
+                            has_schema_privilege(%(role)s, n.oid, 'USAGE, CREATE')
+                         OR has_schema_privilege('public', n.oid, 'USAGE, CREATE')
+                      )
+                )
+             OR EXISTS (
+                    SELECT 1
+                    FROM unnest(%(denied_relations)s::text[]) AS r(name)
+                    WHERE to_regclass(r.name) IS NOT NULL
+                      AND (
+                            has_table_privilege(%(role)s, to_regclass(r.name), %(any_privilege)s)
+                         OR has_table_privilege('public', to_regclass(r.name), %(any_privilege)s)
+                      )
+                )
+            """,
+            {
+                "role": self._query_role,
+                "schemas": schemas,
+                "allowed_schemas": allowed_schemas,
+                "allowed_relations": allowed_relations,
+                "allowed_functions": allowed_functions,
+                "denied_schemas": denied_schemas,
+                "denied_relations": denied_relations,
+                "any_privilege": "SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER",
+            },
+        )
 
     def _query_role_allowlist(self) -> tuple[list[str], list[str], list[str]]:
         """Objects granted individually outside the blanket-granted schemas.
@@ -9261,89 +9321,90 @@ class PostgresWarehouse:
             raise RuntimeError("pg_buffercache extension is not installed")
         return f'{_identifier(str(extension[0][0]))}."pg_buffercache"'
 
-    def measure_search_cache_residency(self) -> dict[str, int | float]:
-        """Measure shared-buffer residency for the search working-set indexes.
+    def measure_search_residency(self) -> dict[str, dict[str, int | float]]:
+        """Shared-buffer residency of the search indexes and the timeline heap.
 
         This is intentionally named precisely: ``pg_buffercache`` observes
-        Postgres shared buffers, not the kernel's filesystem page cache. The
-        weekly benchmark samples it beside latency/host pressure so an
-        ``io_bound`` verdict can say whether the HNSW + BM25 working set was
-        actually warm rather than leaving the cause in an SSH transcript.
+        Postgres shared buffers, not the kernel's filesystem page cache.
+        ``indexes`` covers the HNSW + BM25 working set, sampled beside
+        latency/host pressure so an ``io_bound`` verdict can say whether it
+        was actually warm. ``timeline_heap`` is the heap the lexical pool
+        visits: each pooled BM25 hit is a heap visit, and on 2026-11-11 those
+        were 86% of a cold scoped lexical leg's reads, so index residency
+        alone cannot explain a slow keyword search.
+
+        One read of the view serves both. pg_buffercache materialises a header
+        for every buffer in the pool, so on a large pool each read costs
+        seconds whatever it filters on. It used to be read twice every five
+        minutes, the index read with a redundant DISTINCT over (fork, block),
+        which a buffer header already is unique by. The index gauge counts every resident
+        fork of its targets, capped at the main-fork size; the heap gauge
+        counts main-fork blocks only, as each did when they were separate.
         """
 
         buffer_view = self._pg_buffercache_view()
-
-        timeline_schema = self._object_schema("timeline_events")
-        embeddings_schema = self._object_schema("search_chunk_vectors")
-        bm25_names = self.bm25_timeline_index_names()
-        hnsw_names = [spec.name for spec in search_vector_hnsw_index_specs()]
         rows = self._query(
             f"""
             WITH targets AS (
-                SELECT c.oid, pg_relation_size(c.oid)::bigint AS total_bytes
+                SELECT c.oid, pg_relation_filenode(c.oid) AS filenode,
+                       pg_relation_size(c.oid)::bigint AS total_bytes,
+                       false AS is_heap
                 FROM pg_class c
                 JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE (n.nspname = %s AND c.relname = ANY(%s))
-                   OR (n.nspname = %s AND c.relname = ANY(%s))
+                WHERE (n.nspname = %(timeline_schema)s AND c.relname = ANY(%(bm25_names)s))
+                   OR (n.nspname = %(embeddings_schema)s AND c.relname = ANY(%(hnsw_names)s))
+                UNION ALL
+                SELECT c.oid, pg_relation_filenode(c.oid), pg_relation_size(c.oid)::bigint, true
+                FROM pg_class c WHERE c.oid = to_regclass(%(heap)s)
+            ), resident AS (
+                SELECT b.relfilenode,
+                       count(*)::bigint AS all_forks,
+                       count(*) FILTER (WHERE b.relforknumber = 0)::bigint AS main_fork
+                FROM {buffer_view} b
+                WHERE b.reldatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
+                  AND b.relfilenode IN (SELECT filenode FROM targets)
+                GROUP BY b.relfilenode
             ), per_relation AS (
-                SELECT t.oid, t.total_bytes,
-                       (count(DISTINCT (b.relforknumber, b.relblocknumber))
-                           FILTER (WHERE b.relblocknumber IS NOT NULL))::bigint
-                           AS resident_blocks
+                SELECT t.is_heap, t.total_bytes,
+                       LEAST(
+                           t.total_bytes,
+                           CASE WHEN t.is_heap THEN COALESCE(r.main_fork, 0)
+                                ELSE COALESCE(r.all_forks, 0) END
+                           * current_setting('block_size')::bigint
+                       ) AS resident_bytes
                 FROM targets t
-                LEFT JOIN {buffer_view} b
-                  ON b.relfilenode = pg_relation_filenode(t.oid)
-                 AND b.reldatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
-                GROUP BY t.oid, t.total_bytes
+                LEFT JOIN resident r ON r.relfilenode = t.filenode
             )
-            SELECT count(*)::bigint AS target_count,
-                   COALESCE(sum(total_bytes), 0)::bigint AS total_bytes,
-                   COALESCE(sum(LEAST(
-                       total_bytes,
-                       resident_blocks * current_setting('block_size')::bigint
-                   )), 0)::bigint AS resident_bytes
+            SELECT count(*) FILTER (WHERE NOT is_heap)::bigint,
+                   COALESCE(sum(total_bytes) FILTER (WHERE NOT is_heap), 0)::bigint,
+                   COALESCE(sum(resident_bytes) FILTER (WHERE NOT is_heap), 0)::bigint,
+                   COALESCE(sum(total_bytes) FILTER (WHERE is_heap), 0)::bigint,
+                   COALESCE(sum(resident_bytes) FILTER (WHERE is_heap), 0)::bigint
             FROM per_relation
             """,
-            (timeline_schema, bm25_names, embeddings_schema, hnsw_names),
+            {
+                "timeline_schema": self._object_schema("timeline_events"),
+                "bm25_names": self.bm25_timeline_index_names(),
+                "embeddings_schema": self._object_schema("search_chunk_vectors"),
+                "hnsw_names": [spec.name for spec in search_vector_hnsw_index_specs()],
+                "heap": self.sql_relation("timeline_events"),
+            },
         )
-        target_count, total_bytes, resident_bytes = rows[0]
-        total = int(total_bytes or 0)
-        resident = int(resident_bytes or 0)
-        return {
-            "target_count": int(target_count or 0),
-            "total_bytes": total,
-            "resident_bytes": resident,
-            "resident_fraction": (resident / total if total else 0.0),
-        }
-
-    def measure_timeline_heap_residency(self) -> dict[str, int | float]:
-        """Shared-buffer residency of the timeline heap the lexical pool visits.
-
-        Each pooled BM25 hit is a heap visit, and on 2026-11-11 those were 86%
-        of a cold scoped lexical leg's reads, so index residency alone cannot
-        explain a slow keyword search. The attention-tier rows the warm loads
-        are ~14% of the heap's pages; this reads the whole heap's fraction.
-        """
-        buffer_view = self._pg_buffercache_view()
-        rows = self._query(
-            f"""
-            SELECT pg_relation_size(c.oid)::bigint,
-                   (SELECT count(*) FROM {buffer_view} b
-                     WHERE b.relfilenode = pg_relation_filenode(c.oid)
-                       AND b.relforknumber = 0
-                       AND b.reldatabase = (SELECT oid FROM pg_database
-                                            WHERE datname = current_database()))::bigint
-                       * current_setting('block_size')::bigint
-            FROM pg_class c WHERE c.oid = %s::regclass
-            """,
-            (self.sql_relation("timeline_events"),),
+        target_count, index_total, index_resident, heap_total, heap_resident = (
+            int(value or 0) for value in rows[0]
         )
-        total, resident = (int(value or 0) for value in rows[0])
-        resident = min(resident, total)
         return {
-            "total_bytes": total,
-            "resident_bytes": resident,
-            "resident_fraction": (resident / total if total else 0.0),
+            "indexes": {
+                "target_count": target_count,
+                "total_bytes": index_total,
+                "resident_bytes": index_resident,
+                "resident_fraction": (index_resident / index_total if index_total else 0.0),
+            },
+            "timeline_heap": {
+                "total_bytes": heap_total,
+                "resident_bytes": heap_resident,
+                "resident_fraction": (heap_resident / heap_total if heap_total else 0.0),
+            },
         }
 
     def _attention_heap_warm_sql(self) -> str:
@@ -16836,50 +16897,49 @@ class PostgresWarehouse:
     def load_slack_sync_state_by_type(self, object_type: str) -> dict[tuple[str, str, str, str], dict[str, Any]]:
         """Sync-state rows of one object_type — a handful, not the whole table.
 
-        The metadata and coverage stages pick what to do next from this state,
-        and neither must pay for load_slack_sync_state()'s full-table read to do
-        it: ops.slack_sync_state is 1.1M rows / 363 MB, and that whole dict is
-        already materialised once per stage. The partial indexes keep these
+        The metadata and coverage stages pick what to do next from this state
+        before a run loads anything wider. The partial indexes keep these
         single-digit-row lookups instead of a seq scan over the heap.
         """
-        columns = (
-            "account",
-            "team_id",
-            "object_type",
-            "object_id",
-            "cursor_ts",
-            "last_sync_type",
-            "status",
-            "error",
-            "updated_at",
-        )
         rows = self._query(
-            f"SELECT {', '.join(_identifier(column) for column in columns)} FROM @slack_sync_state "
-            "WHERE object_type = %s",
+            f"SELECT {', '.join(_identifier(column) for column in SLACK_SYNC_STATE_READ_COLUMNS)} "
+            "FROM @slack_sync_state WHERE object_type = %s",
             (object_type,),
         )
-        return {
-            (str(row[0]), str(row[1]), str(row[2]), str(row[3])): dict(zip(columns, row, strict=True))
-            for row in rows
-        }
+        return _slack_sync_state_by_key(rows)
 
-    def load_slack_sync_state(self) -> dict[tuple[str, str, str, str], dict[str, Any]]:
-        columns = (
-            "account",
-            "team_id",
-            "object_type",
-            "object_id",
-            "cursor_ts",
-            "last_sync_type",
-            "status",
-            "error",
-            "updated_at",
+    def load_slack_non_thread_sync_state(self) -> dict[tuple[str, str, str, str], dict[str, Any]]:
+        """Every sync-state row except threads: what a Slack run decides from.
+
+        Thread rows are nearly all of ops.slack_sync_state, and loading the
+        whole table into a dict cost every Slack job seconds and its memory
+        every run. Every conversation's polling state is
+        here, so the freshness and coverage passes (S1) see exactly what they
+        did; the thread stage fetches its own batch with
+        ``load_slack_thread_sync_state``. Served by the partial
+        slack_sync_state_non_thread_idx.
+        """
+        rows = self._query(
+            f"SELECT {', '.join(_identifier(column) for column in SLACK_SYNC_STATE_READ_COLUMNS)} "
+            "FROM @slack_sync_state WHERE object_type <> 'thread'"
         )
-        rows = self._query(f"SELECT {', '.join(_identifier(column) for column in columns)} FROM @slack_sync_state")
-        return {
-            (str(row[0]), str(row[1]), str(row[2]), str(row[3])): dict(zip(columns, row, strict=True))
-            for row in rows
-        }
+        return _slack_sync_state_by_key(rows)
+
+    def load_slack_thread_sync_state(
+        self, *, account: str, team_id: str, object_ids: Sequence[str]
+    ) -> dict[tuple[str, str, str, str], dict[str, Any]]:
+        """Sync-state rows of the named threads, one slack_state_scope_idx probe each."""
+        ids = list(dict.fromkeys(str(object_id) for object_id in object_ids))
+        states: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        for start in range(0, len(ids), SLACK_THREAD_STATE_BATCH_SIZE):
+            rows = self._query(
+                f"SELECT {', '.join(_identifier(column) for column in SLACK_SYNC_STATE_READ_COLUMNS)} "
+                "FROM @slack_sync_state WHERE account = %s AND team_id = %s "
+                "AND object_type = 'thread' AND object_id = ANY(%s)",
+                (account, team_id, ids[start : start + SLACK_THREAD_STATE_BATCH_SIZE]),
+            )
+            states.update(_slack_sync_state_by_key(rows))
+        return states
 
     def insert_slack_teams(self, rows: list[dict[str, Any]]) -> None:
         self._insert_rows("slack_teams", rows, SLACK_TEAM_COLUMNS)

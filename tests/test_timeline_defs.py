@@ -108,11 +108,11 @@ class _FakeCacheWarehouse:
         self.closed = False
         _FakeCacheWarehouse.instances.append(self)
 
-    def measure_search_cache_residency(self):
-        return {"resident_fraction": self.resident_fraction, "resident_bytes": 1, "total_bytes": 10, "target_count": 2}
-
-    def measure_timeline_heap_residency(self):
-        return {"resident_fraction": 0.1, "resident_bytes": 1, "total_bytes": 10}
+    def measure_search_residency(self):
+        return {
+            "indexes": {"resident_fraction": self.resident_fraction, "resident_bytes": 1, "total_bytes": 10, "target_count": 2},
+            "timeline_heap": {"resident_fraction": 0.1, "resident_bytes": 1, "total_bytes": 10},
+        }
 
     def write_search_health(self, component, **facts):
         # The index gauge is written first; the timeline heap gauge follows.

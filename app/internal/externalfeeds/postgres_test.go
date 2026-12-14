@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -21,6 +22,8 @@ func TestPostgresProjectionCursor(t *testing.T) {
 	}
 	defer store.Close()
 	store.db.SetMaxOpenConns(1)
+	// This test exercises the projection itself, so every poll refreshes.
+	store.refreshEvery = 0
 	ctx := context.Background()
 	exec := func(q string) {
 		t.Helper()
@@ -165,4 +168,109 @@ func TestPostgresProjectionCursor(t *testing.T) {
 			t.Fatalf("refresh did not recover after lock release: %v %v", rows, err)
 		}
 	})
+}
+
+// The projection runs at most once per refresh interval; between refreshes a
+// poll reads the stored items, so it neither re-projects nor writes. Expiry
+// then delivers arrivals and applies deletions: tombstones and items that left
+// the window, neither of which any source timestamp would announce.
+func TestPostgresRefreshIsRateLimited(t *testing.T) {
+	url := os.Getenv("PDW_EXTERNAL_FEED_TEST_URL")
+	if url == "" {
+		t.Skip("disposable warehouse required")
+	}
+	store, err := NewPostgresStore(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	store.db.SetMaxOpenConns(1)
+	if store.refreshEvery != DefaultRefreshInterval || DefaultRefreshInterval < 15*time.Second || DefaultRefreshInterval > 30*time.Second {
+		t.Fatalf("refresh interval %v outside 15-30 s", store.refreshEvery)
+	}
+	clock := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	store.now = func() time.Time { return clock }
+	ctx := context.Background()
+	exec := func(q string) {
+		t.Helper()
+		if _, err := store.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := func(rows []map[string]any) []string {
+		out := []string{}
+		for _, row := range rows {
+			out = append(out, row["id"].(string))
+		}
+		slices.Sort(out)
+		return out
+	}
+	page := func(since uint64) ([]string, uint64) {
+		t.Helper()
+		rows, next, _, err := store.Page(ctx, feed(t), since, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids(rows), next
+	}
+	sequence := func() int64 {
+		t.Helper()
+		var n int64
+		if err := store.db.QueryRowContext(ctx, warehouse.ExpandRelations(`SELECT last_value FROM @external_feed_seq`)).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	exec(`CREATE TEMP TABLE ttl_source(item_key text PRIMARY KEY,recorded_at timestamptz DEFAULT now(),payload_json text,ready boolean DEFAULT true)`)
+	exec(`INSERT INTO ttl_source(item_key,payload_json) VALUES ('a','{"id":"a"}'),('b','{"id":"b"}')`)
+	got, cursor := page(0)
+	if !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("first poll %v", got)
+	}
+
+	// Inside the interval: an arrival, a tombstone and an item leaving the
+	// window are all invisible, and the poll allocates nothing.
+	exec(`INSERT INTO ttl_source(item_key,payload_json) VALUES ('c','{"id":"c"}')`)
+	exec(`UPDATE ttl_source SET ready=false WHERE item_key='a'`)
+	exec(`UPDATE ttl_source SET recorded_at=now()-interval '49 hours' WHERE item_key='b'`)
+	before := sequence()
+	clock = clock.Add(DefaultRefreshInterval - time.Second)
+	if got, next := page(cursor); len(got) != 0 || next != cursor {
+		t.Fatalf("poll inside the interval re-projected: %v", got)
+	}
+	if got, _ := page(0); !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("stored projection not served between refreshes: %v", got)
+	}
+	if sequence() != before {
+		t.Fatal("poll inside the interval allocated arrivals")
+	}
+
+	// At expiry the refresh delivers the arrival and drops both deletions.
+	clock = clock.Add(time.Second)
+	if got, _ := page(cursor); !slices.Equal(got, []string{"c"}) {
+		t.Fatalf("arrival after expiry %v", got)
+	}
+	if got, _ := page(0); !slices.Equal(got, []string{"c"}) {
+		t.Fatalf("tombstoned and aged-out items survived the refresh: %v", got)
+	}
+
+	// A failed refresh is not recorded: the next poll retries at once rather
+	// than serving a stale projection for a whole interval.
+	clock = clock.Add(DefaultRefreshInterval)
+	exec(`ALTER TABLE ttl_source RENAME TO ttl_source_away`)
+	if _, _, _, err := store.Page(ctx, feed(t), 0, 100); err == nil {
+		t.Fatal("refresh against a missing source succeeded")
+	}
+	exec(`ALTER TABLE ttl_source_away RENAME TO ttl_source`)
+	exec(`INSERT INTO ttl_source(item_key,payload_json) VALUES ('d','{"id":"d"}')`)
+	if got, _ := page(0); !slices.Equal(got, []string{"c", "d"}) {
+		t.Fatalf("retry after a failed refresh %v", got)
+	}
+}
+
+func feed(t *testing.T) Definition {
+	t.Helper()
+	f := All()[0]
+	f.SourceSQL = `SELECT item_key,recorded_at,payload_json FROM pg_temp.ttl_source WHERE ready AND recorded_at>=now()-interval '48 hours'`
+	return f
 }

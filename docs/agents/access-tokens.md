@@ -337,15 +337,27 @@ changes. A transaction advisory lock covers allocation through commit, so a read
 cannot advance past an uncommitted arrival. Late/backdated enrichments and arrivals
 between pages receive later numbers and cannot be skipped by cursor paging.
 The indexed `(feed, sync_version)` read is bounded to 201 rows (one lookahead);
-the entire refresh/read has a two-second deadline. The 48-hour window remains
-based on recording time. A consumer offline beyond that window cannot recover
-expired recordings from this endpoint.
+the entire refresh/read has a two-second deadline. The read itself takes no lock:
+numbers are allocated only under the lock and each refresh commits before the next
+takes it, so a reader never sees a number while a smaller one is still
+uncommitted. The 48-hour window remains based on recording time. A consumer offline
+beyond that window cannot recover expired recordings from this endpoint.
 
 Each refresh materializes the mart query once and filters changed payloads before
 calling `nextval` or upserting. An unchanged refresh neither allocates sequence
 values nor locks/writes item tuples; only the separate per-key usage counter is
 written. The sequence's catalog-qualified name is bound as a regclass parameter,
 not placed inside a quoted relation marker.
+
+A refresh runs at most once per 20 seconds per app process
+(`externalfeeds.DefaultRefreshInterval`); a poll in between is only the cursor read
+of `ops.external_feed_items`, so a newly ready memo can take up to 20 seconds to
+appear. Before this, every once-a-second poll re-ran the whole projection, which
+made it the warehouse's largest consumer of database time in a pg_stat_statements
+audit. The interval is a clock on purpose, not a `max(enriched_at)`
+watermark: the same refresh removes items that aged out of the window or became
+ineligible, and neither moves any timestamp. A failed refresh is not recorded, so
+the next poll retries it.
 
 Voice enrichment must postdate its latest transcription (`enriched_at >= transcribed_at`).
 A re-transcribed memo disappears until re-enrichment finishes. Calendar matching

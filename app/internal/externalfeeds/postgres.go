@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"sync"
+	"time"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
@@ -21,10 +22,28 @@ var ensureStatements = []string{
 	`CREATE INDEX IF NOT EXISTS external_feed_items_cursor_idx ON @external_feed_items(feed,sync_version)`,
 }
 
+// DefaultRefreshInterval bounds how often one app process re-projects a
+// feed's source into ops.external_feed_items. Between refreshes a poll is a
+// cursor read of the stored projection. Every poll used to re-run the whole
+// projection (the voice memo mart over five tables, every row serialized,
+// diffed, upserted and pruned) under a global advisory lock, once a second
+// per consumer, which made it the warehouse's largest consumer of database
+// time in a pg_stat_statements audit. A watermark such as max(enriched_at)
+// cannot replace the clock: the same refresh deletes items that aged out of
+// the window or were tombstoned, and neither advances any timestamp.
+const DefaultRefreshInterval = 20 * time.Second
+
 type PostgresStore struct {
 	db      *sql.DB
 	mu      sync.Mutex
 	ensured bool
+
+	refreshEvery time.Duration
+	now          func() time.Time
+	// refreshMu serializes this process's refreshes so concurrent polls at
+	// expiry run one projection, not one each.
+	refreshMu   sync.Mutex
+	refreshedAt map[string]time.Time
 }
 
 func NewPostgresStore(url string) (*PostgresStore, error) {
@@ -32,7 +51,7 @@ func NewPostgresStore(url string) (*PostgresStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &PostgresStore{db: db}, nil
+	return &PostgresStore{db: db, refreshEvery: DefaultRefreshInterval, now: time.Now, refreshedAt: map[string]time.Time{}}, nil
 }
 func (s *PostgresStore) Close() error { return s.db.Close() }
 func (s *PostgresStore) ensure(ctx context.Context) error {
@@ -54,59 +73,77 @@ func (s *PostgresStore) Page(ctx context.Context, feed Definition, since uint64,
 	if err := s.ensure(ctx); err != nil {
 		return nil, since, false, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	if err := s.refreshIfDue(ctx, feed); err != nil {
+		return nil, since, false, err
+	}
+	// The read needs no advisory lock: arrival numbers are allocated only under
+	// it and every refresh commits before the next one takes it, so a reader
+	// never sees a number while a smaller one is still uncommitted.
+	result, err := s.db.QueryContext(ctx, warehouse.ExpandRelations(`SELECT sync_version,payload_json FROM @external_feed_items WHERE feed=$1 AND sync_version>$2 ORDER BY sync_version LIMIT $3`), feed.Scope, since, limit+1)
 	if err != nil {
 		return nil, since, false, err
 	}
-	defer tx.Rollback()
-	// Every refresh takes the same transaction lock BEFORE allocating arrival
-	// numbers. A later reader cannot advance past an earlier uncommitted arrival.
-	// Scope the lock by physical table so isolated warehouses do not contend.
-	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, warehouse.SQLRelation("external_feed_items")); err != nil {
-		return nil, since, false, err
-	}
-	// Materialize the source ONCE, and compare before inserting. ON CONFLICT's
-	// WHERE alone would still lock unchanged tuples and evaluate nextval, writing
-	// WAL on every idle poll. Neither happens when changed is empty.
-	_, err = tx.ExecContext(ctx, refreshSQL(feed.SourceSQL), feed.Scope, warehouse.SQLRelation("external_feed_seq"))
-	if err != nil {
-		return nil, since, false, err
-	}
-	result, err := tx.QueryContext(ctx, warehouse.ExpandRelations(`SELECT sync_version,payload_json FROM @external_feed_items WHERE feed=$1 AND sync_version>$2 ORDER BY sync_version LIMIT $3`), feed.Scope, since, limit+1)
-	if err != nil {
-		return nil, since, false, err
-	}
+	defer result.Close()
 	rows := []map[string]any{}
 	more := false
 	for result.Next() {
 		var n uint64
 		var raw string
-		if err = result.Scan(&n, &raw); err != nil {
-			break
+		if err := result.Scan(&n, &raw); err != nil {
+			return nil, since, false, err
 		}
 		if len(rows) == limit {
 			more = true
 			break
 		}
 		var row map[string]any
-		if err = json.Unmarshal([]byte(raw), &row); err != nil {
-			break
+		if err := json.Unmarshal([]byte(raw), &row); err != nil {
+			return nil, since, false, err
 		}
 		rows = append(rows, row)
 		since = n
 	}
-	scanErr := result.Err()
-	result.Close()
-	if err != nil {
-		return nil, since, false, err
-	}
-	if scanErr != nil {
-		return nil, since, false, scanErr
-	}
-	if err = tx.Commit(); err != nil {
+	if err := result.Err(); err != nil {
 		return nil, since, false, err
 	}
 	return rows, since, more, nil
+}
+
+// refreshIfDue re-projects the feed when this process has not done so within
+// refreshEvery. A failed refresh is not recorded, so the next poll retries.
+func (s *PostgresStore) refreshIfDue(ctx context.Context, feed Definition) error {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	started := s.now()
+	if last, ok := s.refreshedAt[feed.Scope]; ok && started.Sub(last) < s.refreshEvery {
+		return nil
+	}
+	if err := s.refresh(ctx, feed); err != nil {
+		return err
+	}
+	s.refreshedAt[feed.Scope] = started
+	return nil
+}
+
+func (s *PostgresStore) refresh(ctx context.Context, feed Definition) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Every refresh takes the same transaction lock BEFORE allocating arrival
+	// numbers. A later reader cannot advance past an earlier uncommitted arrival.
+	// Scope the lock by physical table so isolated warehouses do not contend.
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, warehouse.SQLRelation("external_feed_items")); err != nil {
+		return err
+	}
+	// Materialize the source ONCE, and compare before inserting. ON CONFLICT's
+	// WHERE alone would still lock unchanged tuples and evaluate nextval, writing
+	// WAL on every idle poll. Neither happens when changed is empty.
+	if _, err = tx.ExecContext(ctx, refreshSQL(feed.SourceSQL), feed.Scope, warehouse.SQLRelation("external_feed_seq")); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func refreshSQL(source string) string {

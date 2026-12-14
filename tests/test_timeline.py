@@ -429,6 +429,126 @@ def test_expected_fixtures_cover_every_adapter():
     assert set(EXPECTED_SEEDED_PRIORITIES) == registered
 
 
+def test_drive_incremental_prefilters_changed_files_without_resetting_history():
+    """drive_file's watermark is GREATEST over a text-extraction LATERAL.
+
+    No index serves that expression, so every five-minute tick scanned every
+    Drive file plus a lateral probe each. The candidate set is the union
+    of two index-backed watermark scans -- files ingested and texts extracted
+    since the watermark -- and the outer predicate still applies the exact
+    GREATEST, so it is a plan barrier only: adapter_signature must stay the
+    deployed one, or the deploy re-walks every Drive file.
+    """
+    adapter = adapter_by_name("drive_file")
+    sql = adapter.incremental_sql
+    assert "pdw_changed" in sql
+    candidates = sql.split("pdw_changed", 1)[0]
+    assert "ingested_at >= %(watermark_ts)s" in candidates
+    assert "extracted_at >= %(watermark_ts)s" in candidates
+    assert "UNION" in candidates
+    # Backfill, refresh and the signature SQL stay full-range.
+    assert "pdw_changed" not in adapter.backfill_sql
+    assert "pdw_changed" not in adapter.signature_incremental_sql
+    # The high-water probe is two index-backed max() reads, not a max() over
+    # the LATERAL join of every file.
+    assert "LATERAL" not in adapter.max_ingest_sql
+    assert "LATERAL" in adapter.signature_max_ingest_sql
+    assert adapter_definition_signature(adapter) == (
+        "1b77062ef5ddf5d603bd709b648dd5582d77712b284e6afba5e451433dd78bae"
+    )
+    indexed = {(spec.table, spec.name) for spec in POSTGRES_INDEXES}
+    assert ("google_drive_files", "google_drive_files_ingested_at_idx") in indexed
+    assert ("google_drive_file_texts", "google_drive_file_texts_extracted_at_idx") in indexed
+
+
+def test_drive_incremental_candidates_match_the_full_watermark_scan(warehouse):
+    """Same rows, same order, same priority as the unfiltered GREATEST scan.
+
+    Covers each input of ingest_ts: a newly ingested file, an old file whose
+    text was extracted after the watermark, an old file with a new but failed
+    or empty extraction (a candidate the outer GREATEST must still reject),
+    an untouched file, and the keyset tie-break at exactly the watermark.
+    """
+    _ensure_all_source_tables(warehouse)
+    old = _NOW - timedelta(days=30)
+    watermark = _NOW - timedelta(hours=1)
+    owner = '[{"displayName": "Zach Latta", "emailAddress": "z@x.test"}]'
+    files = [
+        # (file_id, ingested_at, last_modifying_user, starred)
+        ("f-new", _NOW, "Zach Latta", 0),
+        ("f-text", old, "Someone Else", 0),
+        ("f-failed", old, "Zach Latta", 0),
+        ("f-empty", old, "Zach Latta", 0),
+        ("f-old", old, "Zach Latta", 0),
+        ("f-tie-a", watermark, "Zach Latta", 1),
+        ("f-tie-b", watermark, "Zach Latta", 0),
+    ]
+    for file_id, ingested_at, modifier, starred in files:
+        warehouse._command(
+            """
+            INSERT INTO @google_drive_files (account, file_id, name, owners_json,
+                                            last_modifying_user, starred, modified_time, ingested_at)
+            VALUES ('z@x.test', %s, %s, %s::jsonb, %s, %s, %s, %s)
+            """,
+            (file_id, f"{file_id}.doc", owner, modifier, starred, old, ingested_at),
+        )
+    texts = [
+        # (file_id, text, status, extracted_at)
+        ("f-text", "fresh extraction", "ok", _NOW - timedelta(minutes=5)),
+        ("f-failed", "", "error", _NOW - timedelta(minutes=5)),
+        ("f-empty", "", "ok", _NOW - timedelta(minutes=5)),
+        ("f-old", "stale extraction", "ok", old),
+    ]
+    for file_id, text, status, extracted_at in texts:
+        warehouse._command(
+            """
+            INSERT INTO @google_drive_file_texts (account, file_id, extractor, text,
+                                                  text_extraction_status, extracted_at)
+            VALUES ('z@x.test', %s, 'drive_export', %s, %s, %s)
+            """,
+            (file_id, text, status, extracted_at),
+        )
+    adapter = adapter_by_name("drive_file")
+    engine = _engine(warehouse)
+    try:
+        engine._connect()
+
+        def page(sql: str, watermark_id: str, limit: int) -> list[tuple]:
+            return engine._fetch(
+                sql, {"watermark_ts": watermark, "watermark_id": watermark_id, "limit": limit}
+            )
+
+        for watermark_id, limit in (("", 100), ("z@x.test|f-tie-a", 100), ("", 2)):
+            fast = page(adapter.incremental_sql, watermark_id, limit)
+            full = page(adapter.signature_incremental_sql, watermark_id, limit)
+            assert fast == full
+        rows = page(adapter.incremental_sql, "", 100)
+        columns = list(TIMELINE_NORMALIZED_COLUMNS)
+        by_id = {row[0]: dict(zip(columns, row, strict=True)) for row in rows}
+        assert list(by_id) == [
+            "z@x.test|f-tie-a",
+            "z@x.test|f-tie-b",
+            "z@x.test|f-text",
+            "z@x.test|f-new",
+        ]
+        assert by_id["z@x.test|f-text"]["ingest_ts"] == _NOW - timedelta(minutes=5)
+        assert "fresh extraction" in by_id["z@x.test|f-text"]["search_text"]
+        assert by_id["z@x.test|f-text"]["priority"] == "cc"
+        assert by_id["z@x.test|f-new"]["priority"] == "self"
+        # The keyset skips the row at exactly (watermark, id) and keeps the tie after it.
+        after_tie = page(adapter.incremental_sql, "z@x.test|f-tie-a", 100)
+        assert [row[0] for row in after_tie][:1] == ["z@x.test|f-tie-b"]
+        # The lean high-water probe agrees with the full one.
+        with engine._source_conn.cursor() as cursor:
+            cursor.execute(engine._source_sql(adapter.max_ingest_sql))
+            lean = cursor.fetchone()[0]
+            cursor.execute(engine._source_sql(adapter.signature_max_ingest_sql))
+            full_max = cursor.fetchone()[0]
+        assert lean == full_max == _NOW
+    finally:
+        engine.close()
+
+
 def test_heavy_adapters_bound_incremental_scans_to_changed_candidates():
     # The incremental predicate is a computed ingest_ts (GREATEST over the
     # attachment/enrichment LATERAL), which no index can serve: without a

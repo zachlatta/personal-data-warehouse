@@ -70,13 +70,14 @@ def test_go_projection_cursor_with_concurrent_and_backdated_arrivals():
     wh.ensure_external_feed_tables()
     result = run_go_test(
         "./internal/externalfeeds",
-        run_pattern="^TestPostgresProjectionCursor$",
+        run_pattern="^(TestPostgresProjectionCursor|TestPostgresRefreshIsRateLimited)$",
         env={**os.environ, "PDW_EXTERNAL_FEED_TEST_URL": os.environ["POSTGRES_DATABASE_URL"]},
         verbose=True,
         timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "SKIP" not in result.stdout
+    assert "--- PASS: TestPostgresRefreshIsRateLimited" in result.stdout
 
 
 def test_real_go_app_serves_python_provisioned_memos_with_an_issued_key(tmp_path):
