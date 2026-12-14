@@ -88,9 +88,9 @@ def test_apple_voice_memos_enrichment_runs_on_astra_not_the_fleet_default(monkey
         agent=UNCONFIGURED_AGENT_RESOURCE,
     )
 
-    assert apple_voice_memos_enrichment_defs.DEFAULT_VOICE_MEMOS_ENRICHMENT_MODEL == "gpt-6-astra"
-    assert client.model == "gpt-6-astra"
-    assert client._agent.model == "gpt-6-astra"
+    assert apple_voice_memos_enrichment_defs.DEFAULT_VOICE_MEMOS_ENRICHMENT_MODEL == "gpt-6.3-astra"
+    assert client.model == "gpt-6.3-astra"
+    assert client._agent.model == "gpt-6.3-astra"
     assert client._agent.reasoning_effort == "medium"
 
 
@@ -106,7 +106,7 @@ def test_apple_voice_memos_enrichment_does_not_reuse_the_fleet_resource_when_the
     )
 
     assert fleet.model == "gpt-agent"
-    assert client._agent.model == "gpt-6-astra"
+    assert client._agent.model == "gpt-6.3-astra"
 
 
 def test_apple_voice_memos_enrichment_model_and_effort_env_override(monkeypatch) -> None:

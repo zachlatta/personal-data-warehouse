@@ -1831,7 +1831,7 @@ class _RunnerWarehouse:
 
 
 class _RunnerClient:
-    model = "gpt-6-astra"
+    model = "gpt-6.3-astra"
 
     def create_agentic_structured(self, **_kwargs):
         return {
