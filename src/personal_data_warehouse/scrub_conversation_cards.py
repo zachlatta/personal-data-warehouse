@@ -26,7 +26,7 @@ import psycopg2
 
 from personal_data_warehouse.card_scrub_selector import ScrubSelector, resolve_selector, add_selector_arguments
 from personal_data_warehouse.card_redaction import sensitive_count, is_card, redact_row
-from personal_data_warehouse.postgres import PostgresWarehouse, POSTGRES_TABLES, _AI_CONVERSATION_EVENT_TABLES
+from personal_data_warehouse.postgres import PostgresWarehouse, POSTGRES_TABLES, _AI_CONVERSATION_EVENT_TABLES, default_postgres_application_name
 from personal_data_warehouse.card_prefilter import ConfirmationPool, available_cpus, count_row, sql_prefilter
 
 
@@ -125,8 +125,6 @@ def _details(candidates):
 
 def _scan_table(warehouse, table, pool, page_size, connection=None, snapshot=None, blocks=None,
                 since=None, month=None, selected_limit=None, statistics=None):
-    from personal_data_warehouse.postgres import default_postgres_application_name
-
     owned = connection is None
     conn = connection or psycopg2.connect(
         warehouse._database_url,
@@ -224,8 +222,6 @@ def discover(warehouse, *, workers=1, page_size=500, connection=None, include_re
             candidates = [item for table in TABLES for item in _scan_table(warehouse,table,pool,page_size,connection)]
             if include_related:candidates=_attach_related(warehouse,candidates,connection)
         elif workers == 1:
-            from personal_data_warehouse.postgres import default_postgres_application_name
-
             conn=psycopg2.connect(
                 warehouse._database_url,
                 application_name=default_postgres_application_name("card-scrub"),
@@ -241,8 +237,6 @@ def discover(warehouse, *, workers=1, page_size=500, connection=None, include_re
             # PostgreSQL's background-worker ceiling is lower. Export one live
             # read-only snapshot so tuple movement cannot hide a row between
             # range reads. Views/small tables use normal parallel SELECTs.
-            from personal_data_warehouse.postgres import default_postgres_application_name
-
             coordinator=psycopg2.connect(
                 warehouse._database_url,
                 application_name=default_postgres_application_name("card-scrub-coord"),

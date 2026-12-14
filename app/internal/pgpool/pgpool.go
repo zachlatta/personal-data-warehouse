@@ -54,18 +54,18 @@ var (
 	PoolFeed          = Spec{Name: "feed", MaxOpen: 2, MaxIdle: 1, Server: true}
 
 	// Low-traffic server state & ingest pools (1 open, 1 idle, evicted after 2m).
-	PoolScripts             = Spec{Name: "scripts", MaxOpen: 1, MaxIdle: 1, Server: true}
-	PoolIngest              = Spec{Name: "ingest", MaxOpen: 1, MaxIdle: 1, Server: true}
-	PoolScreenTimelapse     = Spec{Name: "screen-timelapse-ingest", MaxOpen: 1, MaxIdle: 1, Server: true}
-	PoolHeartbeatIngest     = Spec{Name: "heartbeat-ingest", MaxOpen: 1, MaxIdle: 1, Server: true}
-	PoolSourceObsIngest     = Spec{Name: "source-observation-ingest", MaxOpen: 1, MaxIdle: 1, Server: true}
-	PoolCredentialIngest    = Spec{Name: "credential-ingest", MaxOpen: 1, MaxIdle: 1, Server: true}
-	PoolSlackSession        = Spec{Name: "slacksession", MaxOpen: 1, MaxIdle: 1, Server: true}
-	PoolWhoopSession        = Spec{Name: "whoopsession", MaxOpen: 1, MaxIdle: 1, Server: true}
-	PoolHackerNewsSession   = Spec{Name: "hackernewssession", MaxOpen: 1, MaxIdle: 1, Server: true}
-	PoolChatGPTSession      = Spec{Name: "chatgptsession", MaxOpen: 1, MaxIdle: 1, Server: true}
-	PoolPush                = Spec{Name: "push", MaxOpen: 1, MaxIdle: 1, Server: true}
-	PoolExternalFeeds       = Spec{Name: "externalfeeds", MaxOpen: 1, MaxIdle: 1, Server: true}
+	PoolScripts           = Spec{Name: "scripts", MaxOpen: 1, MaxIdle: 1, Server: true}
+	PoolIngest            = Spec{Name: "ingest", MaxOpen: 1, MaxIdle: 1, Server: true}
+	PoolScreenTimelapse   = Spec{Name: "screen-timelapse-ingest", MaxOpen: 1, MaxIdle: 1, Server: true}
+	PoolHeartbeatIngest   = Spec{Name: "heartbeat-ingest", MaxOpen: 1, MaxIdle: 1, Server: true}
+	PoolSourceObsIngest   = Spec{Name: "source-observation-ingest", MaxOpen: 1, MaxIdle: 1, Server: true}
+	PoolCredentialIngest  = Spec{Name: "credential-ingest", MaxOpen: 1, MaxIdle: 1, Server: true}
+	PoolSlackSession      = Spec{Name: "slacksession", MaxOpen: 1, MaxIdle: 1, Server: true}
+	PoolWhoopSession      = Spec{Name: "whoopsession", MaxOpen: 1, MaxIdle: 1, Server: true}
+	PoolHackerNewsSession = Spec{Name: "hackernewssession", MaxOpen: 1, MaxIdle: 1, Server: true}
+	PoolChatGPTSession    = Spec{Name: "chatgptsession", MaxOpen: 1, MaxIdle: 1, Server: true}
+	PoolPush              = Spec{Name: "push", MaxOpen: 1, MaxIdle: 1, Server: true}
+	PoolExternalFeeds     = Spec{Name: "externalfeeds", MaxOpen: 1, MaxIdle: 1, Server: true}
 
 	// Out-of-process CLI / worker pools (not counted in the server budget).
 	PoolPlaidUploader  = Spec{Name: "plaid-uploader", MaxOpen: 2, MaxIdle: 1, Server: false}

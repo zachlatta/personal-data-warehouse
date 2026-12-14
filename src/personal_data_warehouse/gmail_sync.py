@@ -33,7 +33,7 @@ import warnings
 import zlib
 
 from personal_data_warehouse.config import GmailAccount, Settings, env_slug
-from personal_data_warehouse.postgres import PostgresWarehouse
+from personal_data_warehouse.postgres import PostgresWarehouse, default_postgres_application_name
 from personal_data_warehouse.warehouse import warehouse_from_settings
 from personal_data_warehouse.schema import SyncState
 from personal_data_warehouse.source_sla import record_upstream_observation
@@ -126,8 +126,6 @@ def exclusive_gmail_sync_lock() -> Iterator[bool]:
 @contextmanager
 def exclusive_postgres_advisory_lock(postgres_url: str, lock_id: int) -> Iterator[bool]:
     import psycopg2
-    from personal_data_warehouse.postgres import default_postgres_application_name
-
     connection = psycopg2.connect(
         postgres_url,
         application_name=default_postgres_application_name("gmail-lock"),

@@ -32,7 +32,7 @@ import psycopg2
 
 from personal_data_warehouse.card_prefilter import available_cpus, sql_prefilter
 from personal_data_warehouse.credential_redaction import credential_edits
-from personal_data_warehouse.postgres import POSTGRES_TABLES, PostgresWarehouse, _AI_CONVERSATION_EVENT_TABLES
+from personal_data_warehouse.postgres import POSTGRES_TABLES, PostgresWarehouse, _AI_CONVERSATION_EVENT_TABLES, default_postgres_application_name
 
 DERIVED = ('timeline_events', 'search_chunks')
 _KIND = re.compile(r'\[REDACTED:([a-z_]+):[0-9a-f]{6}\]')
@@ -124,8 +124,6 @@ def _scope_sql(table, since, until):
 def scan(database_url, schema, *, tables, since=None, until=None, workers=1, page_size=200, examples=0, progress=None):
     warehouse = PostgresWarehouse(database_url, schema=schema, initialize=False)
     warehouse._connection.set_session(readonly=True, autocommit=True)
-    from personal_data_warehouse.postgres import default_postgres_application_name
-
     connection = psycopg2.connect(
         warehouse._database_url,
         application_name=default_postgres_application_name("credential-scrub"),

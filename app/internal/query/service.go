@@ -922,10 +922,6 @@ func (s *Service) sqlUsageHint(ctx context.Context, sql string) string {
 	return sqlUsageHintWithEstimates(sql, estimates)
 }
 
-func sqlUsageHint(sql string) string {
-	return sqlUsageHintWithEstimates(sql, nil)
-}
-
 func sqlUsageHintWithEstimates(sql string, estimates map[string]int64) string {
 	hints := make([]string, 0, 3)
 	if hint := rawTextScanHint(sql, estimates); hint != "" {

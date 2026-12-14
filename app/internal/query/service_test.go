@@ -892,7 +892,7 @@ func TestGmailBodyHintPointsAtTheCleanColumn(t *testing.T) {
 			t.Fatalf("gmailBodyHint(%q) fired=%v, want %v", sql, got, want)
 		}
 	}
-	if !strings.Contains(sqlUsageHint("SELECT body_text FROM base_gmail.messages LIMIT 1"), "body_markdown_clean") {
+	if !strings.Contains(sqlUsageHintWithEstimates("SELECT body_text FROM base_gmail.messages LIMIT 1", nil), "body_markdown_clean") {
 		t.Fatal("the usage hint must carry the gmail body hint")
 	}
 }
