@@ -78,13 +78,21 @@ _MARKER_KIND = re.compile(r'\[REDACTED:([a-z_]+):[0-9a-f]{6}\]')
 # characters an anchor can contain are kept (tab and printable ASCII except
 # '&', '<', '>' and '?', which Go escapes routinely and no anchor uses). An sk-
 # key's left boundary may be an escape letter or unit. Python confirms each row.
-_PREFILTER_HEAD = (r"pdw_|u00(09|2[0-57-9a-f]|3[0-9abd]|[4-7][0-9a-f])|xox[abcdepr]|gh[pousr]_|github_pat_|sk_cdn_|"
+_PREFILTER_HEAD = (r"pdw_|u00(0[9a-d]|2[0-57-9a-f]|3[0-9abd]|[4-7][0-9a-f]|a0)|xox[abcdepr]|gh[pousr]_|github_pat_|sk_cdn_|"
                    r"(^|[^a-z0-9_-]|[ntrbf]|u00[0-9a-f]{2})sk-[a-z0-9_-]{20}|private key|bearer|"
                    r"(akia|asia)[a-z0-9]{16}|")
-SQL_PREFILTER = (_PREFILTER_HEAD + r"://[^[:space:]/]*@|" + _LABEL + r"""[[:space:]"'t]*[:=]|""" +
-                 _PROSE_LABEL_PATTERN + r"""(?:[[:space:]]+[^[:space:]]+){0,6}(?:[[:space:]"'`(\[]+|[nt])[a-z0-9_-]{24}""")
-_PREFILTER = re.compile('(?i)' + _PREFILTER_HEAD + r"://[^\s/]*@|" + _LABEL + r"""[\s"'t]*[:=]|""" +
-                        _PROSE_LABEL_PATTERN + r"""(?:\s+\S+){0,6}(?:[\s"'`(\[]+|[nt])[a-z0-9_-]{24}""")
+SQL_PREFILTER = (
+    _PREFILTER_HEAD + r"://[^[:space:]/]*@|" + _LABEL + r"""[[:space:]"'t]*[:=]|""" +
+    _PROSE_LABEL_PATTERN +
+    r"""(?:[]),"'`]+|(?:[^[:alnum:]_.:=/(!?;[:space:]-]|[nt])[^[:space:]]*)?"""
+    r"""(?:[[:space:]]+[^[:space:]]+){0,6}(?:[][[:space:]"'`(,)[]+|[nt]+)[a-z0-9_-]{24}"""
+)
+_PREFILTER = re.compile(
+    '(?i)' + _PREFILTER_HEAD + r"://[^\s/]*@|" + _LABEL + r"""[\s"'t]*[:=]|""" +
+    _PROSE_LABEL_PATTERN +
+    r"""(?:[,)\]"\'`]+|(?:[^a-z0-9_.:=/(!?;\s-]|[nt])\S*)?"""
+    r"""(?:\s+\S+){0,6}(?:[\s"'`(\[,)\]]+|[nt]+)[a-z0-9_-]{24}"""
+)
 
 
 def might_contain_credential(value: str) -> bool:

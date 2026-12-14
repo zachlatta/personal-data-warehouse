@@ -64,14 +64,50 @@ def test_credential_prefilter_selects_a_hack_club_cdn_key(warehouse):
 
 def test_credential_prefilter_selects_prose_labelled_credentials(warehouse):
     from personal_data_warehouse.card_prefilter import sql_prefilter
+    from personal_data_warehouse.credential_redaction import might_contain_credential
     from tests.credential_redaction_properties import expand
     key = expand('<<prose43>>')
     plain = 'here is the production api key to use ' + key
     newline = 'here is the production api key\n' + key
+    comma = 'the api key, ' + key
+    comma_tight = 'the api key,' + key
+    comma_prose = 'my api key, which is ' + key
+    parens = '(api key) ' + key
+    brackets = '[token] ' + key
+    wrapped_bracket = 'the api key [' + key + ']'
+    nbsp = 'api key\u00a0is ' + key
     escaped = '"' + ''.join(r'\u%04x' % ord(c) for c in plain) + '"'
-    for value in (plain, json.dumps({'text': plain}), json.dumps({'text': newline}), escaped):
-        assert ScrubSelector('credentials').count(value) == 1
-        assert warehouse._query('SELECT ' + sql_prefilter('%s', scope='credentials'), (value,))[0][0]
+    samples = (
+        plain,
+        json.dumps({'text': plain}),
+        json.dumps({'text': newline}),
+        comma,
+        comma_tight,
+        json.dumps({'text': comma}),
+        comma_prose,
+        parens,
+        brackets,
+        wrapped_bracket,
+        nbsp,
+        json.dumps({'text': nbsp}),
+        escaped,
+    )
+    for value in samples:
+        assert might_contain_credential(value), value
+        assert ScrubSelector('credentials').count(value) == 1, value
+        assert warehouse._query('SELECT ' + sql_prefilter('%s', scope='credentials'), (value,))[0][0], value
+
+
+def test_credential_sql_and_python_prefilters_select_every_masked_fixture_case(warehouse):
+    from personal_data_warehouse.card_prefilter import sql_prefilter
+    from personal_data_warehouse.credential_redaction import might_contain_credential
+    from tests.credential_redaction_properties import FIXTURE, expand
+    for case in FIXTURE['cases']:
+        value = expand(case['input'])
+        expected = expand(case.get('expected', case['input']))
+        if value != expected:
+            assert might_contain_credential(value), case['name']
+            assert warehouse._query('SELECT ' + sql_prefilter('%s', scope='credentials'), (value,))[0][0], case['name']
 
 
 @pytest.mark.parametrize('dirty', ['source', 'timeline', 'chunk'])
