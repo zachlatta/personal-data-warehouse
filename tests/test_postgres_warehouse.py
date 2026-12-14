@@ -948,7 +948,7 @@ def test_search_prewarm_fingerprint_tracks_relfilenodes_not_normal_growth() -> N
 
     warehouse._query = query
     fingerprint = warehouse._search_index_fingerprint(
-        [("timeline.idx", "read")]
+        ["timeline.idx"]
     )
 
     assert fingerprint

@@ -753,7 +753,7 @@ TIMELINE_HEAP_RESIDENCY_FLOOR = 0.10
 #: Fraction of ``shared_buffers`` that search-index prewarm may fill in
 #: ``buffer`` mode. On a 20 GiB ``shared_buffers`` host (15 GiB budget) this
 #: holds all four HNSW graphs plus the attention and low-volume BM25 indexes
-#: (~38% of total search index bytes, comfortably above
+#: (about a third of total search index bytes, comfortably above
 #: ``SEARCH_CACHE_RESIDENCY_FLOOR``) while leaving 25% (5 GiB) free for the
 #: attention heap warm and active queries. Larger global BM25 indexes overflow
 #: into ``read`` mode (OS page cache) instead of evicting ``shared_buffers``.
@@ -19695,7 +19695,7 @@ class PostgresWarehouse:
         )
         return bool(rows and rows[0][0])
 
-    def _search_index_prewarm_targets(self) -> list[tuple[str, str]]:
+    def _search_index_prewarm_targets(self) -> list[str]:
         """Search index regclass names in shared_buffers priority order.
 
         HNSW graphs are random-walked on every hybrid search, followed by the
@@ -19728,67 +19728,52 @@ class PostgresWarehouse:
             ),
             key=lambda spec: _bm25_prewarm_priority(spec.name),
         )
-        hnsw_targets = [
-            (f"{self._object_schema(spec.table)}.{spec.name}", "buffer")
-            for spec in hnsw
+        return [
+            f"{self._object_schema(spec.table)}.{spec.name}"
+            for spec in (*hnsw, *bm25)
         ]
-        bm25_targets = [
-            (
-                f"{self._object_schema(spec.table)}.{spec.name}",
-                "buffer" if _bm25_prewarm_priority(spec.name) < 3 else "read",
-            )
-            for spec in bm25
-        ]
-        return hnsw_targets + bm25_targets
 
     def _resolve_search_index_prewarm_targets(
-        self, targets: Sequence[tuple[str, str]]
+        self, names: Sequence[str]
     ) -> list[tuple[str, str]]:
         """Assign ``buffer`` vs ``read`` modes from live shared_buffers and index sizes."""
-        if not targets:
+        if not names:
             return []
-        names = [name for name, _mode in targets]
         rows = self._query(
             "SELECT pg_size_bytes(current_setting('shared_buffers'))::bigint, "
             "wanted.name, COALESCE(pg_relation_size(to_regclass(wanted.name)), 0)::bigint "
             "FROM unnest(%s::text[]) WITH ORDINALITY AS wanted(name, ord) "
             "ORDER BY wanted.ord",
-            (names,),
+            (list(names),),
         )
         if not rows:
-            return list(targets)
+            return [(name, "read") for name in names]
         shared_buffers_bytes = int(rows[0][0] or 0)
         index_sizes = [(str(row[1]), int(row[2] or 0)) for row in rows]
         return plan_search_index_prewarm(
             index_sizes, shared_buffers_bytes=shared_buffers_bytes
         )
 
-    def _existing_search_index_targets(
-        self, targets: Sequence[tuple[str, str]]
-    ) -> list[tuple[str, str]]:
-        if not targets:
+    def _existing_search_index_targets(self, names: Sequence[str]) -> list[str]:
+        if not names:
             return []
-        names = [name for name, _mode in targets]
         rows = self._query(
             "SELECT wanted.name FROM unnest(%s::text[]) AS wanted(name) "
             "WHERE to_regclass(wanted.name) IS NOT NULL",
-            (names,),
+            (list(names),),
         )
         present = {str(row[0]) for row in rows}
-        return [target for target in targets if target[0] in present]
+        return [name for name in names if name in present]
 
-    def _search_index_fingerprint(
-        self, targets: Sequence[tuple[str, str]]
-    ) -> str:
+    def _search_index_fingerprint(self, names: Sequence[str]) -> str:
         """Hash relfilenodes and sizes so a same-OID REINDEX triggers a warm."""
 
-        if not targets:
+        if not names:
             return ""
-        names = [name for name, _mode in targets]
         rows = self._query(
             "SELECT wanted.name, pg_relation_filenode(to_regclass(wanted.name)) "
             "FROM unnest(%s::text[]) AS wanted(name) ORDER BY wanted.name",
-            (names,),
+            (list(names),),
         )
         return hashlib.sha256(
             json.dumps(rows, default=str, separators=(",", ":")).encode("utf-8")
