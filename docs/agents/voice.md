@@ -241,7 +241,8 @@ unresolved, including a whole 35-minute interview.
 
 **The enrichment agent runs on the newest Astra, not the fleet model.**
 `DEFAULT_VOICE_MEMOS_ENRICHMENT_MODEL` is `gpt-6.3-astra` (was `gpt-6-astra` from 2026-10-04
-until 2026-12-14, when Codex listed 6.3 Astra as its most capable model); `VOICE_MEMOS_ENRICHMENT_MODEL` /
+until 2026-12-14, when Codex listed 6.3 Astra as its most capable model);
+`VOICE_MEMOS_ENRICHMENT_MODEL` /
 `VOICE_MEMOS_ENRICHMENT_REASONING_EFFORT` override it per deployment, and the client builds
 its own agent resource because the injected fleet one carries `AGENT_MODEL`. Neither the
 model nor the prompt version is part of an enrichment's completion identity (unless
@@ -251,8 +252,8 @@ worth ~40 hours of serial agent runs, most of them over the old 8-speaker diariz
 2026-12-14 move to 6.3 Astra likewise re-enriches nothing on its own, and
 `VOICE_MEMOS_ENRICHMENT_FORCE_PROMPT_VERSION_SINCE` cannot backfill it either: it selects
 recordings whose enrichment is on an older prompt version, not an older model. A
-`VOICE_MEMOS_ENRICHMENT_MODEL` set on
-the Dagster deployment outranks this default, so check it is unset for the change to apply.
+`VOICE_MEMOS_ENRICHMENT_MODEL` set on the Dagster deployment outranks this default, so check
+it is unset for the change to apply.
 
 **A long recording is several sessions; the prompt (`...-agent-v10`) attributes per session.**
 The agent splits the recording into sessions from introductions and handoffs, writes one
