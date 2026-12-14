@@ -1052,6 +1052,54 @@ def test_connections_collector_filters_client_backends_and_detects_53300_burst(w
     assert "53300" in row["detail"]
 
 
+def test_connections_rolling_peak_decays_after_burst_window_despite_ten_minute_refreshes(
+    warehouse,
+):
+    """Refreshing every 10 minutes must preserve peak_at rather than ratcheting
+    collected_at, so a 1h peak decays back to live usage once it ages past 1h."""
+    from personal_data_warehouse.collation_health import (
+        CONNECTIONS_BURST_WINDOW,
+        FINDING_CONNECTIONS_SATURATED,
+        OBJECT_ID_CONNECTIONS,
+        connections_finding,
+    )
+
+    warehouse.ensure_pipeline_health_tables()
+    t0 = datetime.now(UTC) - timedelta(hours=2)
+    clock = [t0]
+    collector = CollationHealthCollector(warehouse, now=lambda: clock[0])
+
+    # Seed a high peak at t0 (e.g., 90% of the live max_connections).
+    max_conns = int(
+        warehouse._query_dicts("SELECT current_setting('max_connections')::integer AS m")[0]["m"]
+    )
+    high_peak = max(1, int(max_conns * 0.90))
+    burst = connections_finding(
+        max_connections=max_conns,
+        by_application={"pdw-app/query": high_peak},
+        peak_used=high_peak,
+    )
+    assert burst.finding == FINDING_CONNECTIONS_SATURATED
+    warehouse.upsert_collation_health([burst], collected_at=t0)
+
+    # Advance in 10-minute steps up to 50m: peak must remain visible (attention).
+    for mins in (10, 20, 30, 40, 50):
+        clock[0] = t0 + timedelta(minutes=mins)
+        collector.refresh_database_integrity()
+        row = _findings(warehouse)[OBJECT_ID_CONNECTIONS]
+        assert row["heap_rows"] == high_peak, f"at +{mins}m peak decayed early: {row}"
+        assert row["finding"] == FINDING_CONNECTIONS_SATURATED
+
+    # Advance past CONNECTIONS_BURST_WINDOW (1h) at +70m: peak must decay to live
+    # client count and finding must return to ok.
+    clock[0] = t0 + CONNECTIONS_BURST_WINDOW + timedelta(minutes=10)
+    collector.refresh_database_integrity()
+    row = _findings(warehouse)[OBJECT_ID_CONNECTIONS]
+    assert row["heap_rows"] < high_peak, f"peak ratcheted past 1h window: {row}"
+    assert row["finding"] == FINDING_OK
+    assert row["status"] == "ok"
+
+
 # --- heap structure (C10: a flipped bit written with a valid checksum) ---------
 #
 # On 2026-10-05 a single bit flipped in shared-buffers RAM moved line pointer 1

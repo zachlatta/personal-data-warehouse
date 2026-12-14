@@ -321,22 +321,38 @@ class CollationHealthCollector:
         used = sum(by_application.values())
 
         # Rolling 1-hour peak from the prior snapshot so a burst caught on one
-        # 10-minute sample stays visible across the window.
+        # 10-minute sample stays visible across the window, keyed on when the
+        # peak actually occurred (stored in recorded_version) rather than
+        # collected_at so 10-minute refreshes do not ratchet the peak forever.
         peak_used = used
+        peak_at = now
         try:
             prev_rows = self._warehouse._query_dicts(
                 """
-                SELECT heap_rows, collected_at
+                SELECT heap_rows, recorded_version, collected_at
                 FROM @collation_health
                 WHERE object_id = %s
                 """,
                 (OBJECT_ID_CONNECTIONS,),
             )
             if prev_rows:
-                prev_at = prev_rows[0].get("collected_at")
                 prev_peak = int(prev_rows[0].get("heap_rows") or 0)
-                if prev_at is not None and (now - prev_at) <= CONNECTIONS_BURST_WINDOW:
-                    peak_used = max(used, prev_peak)
+                prev_peak_at: datetime | None = None
+                raw_peak_at = str(prev_rows[0].get("recorded_version") or "").strip()
+                if raw_peak_at:
+                    try:
+                        prev_peak_at = datetime.fromisoformat(raw_peak_at)
+                    except ValueError:
+                        prev_peak_at = None
+                if prev_peak_at is None:
+                    prev_peak_at = prev_rows[0].get("collected_at")
+                if (
+                    prev_peak_at is not None
+                    and prev_peak > used
+                    and timedelta(0) <= (now - prev_peak_at) <= CONNECTIONS_BURST_WINDOW
+                ):
+                    peak_used = prev_peak
+                    peak_at = prev_peak_at
         except Exception:  # noqa: BLE001
             pass
 
@@ -362,6 +378,7 @@ class CollationHealthCollector:
             max_connections=max_conns,
             by_application=by_application,
             peak_used=peak_used,
+            peak_at=peak_at,
             recent_53300_errors=recent_53300,
         )
 
@@ -1111,6 +1128,7 @@ def connections_finding(
     max_connections: int,
     by_application: dict[str, int],
     peak_used: int | None = None,
+    peak_at: datetime | None = None,
     recent_53300_errors: int = 0,
 ) -> CollationFinding:
     """Judge live client-backend Postgres connection usage and 1h peak/bursts."""
@@ -1134,7 +1152,7 @@ def connections_finding(
         scope=SCOPE_DATABASE,
         object_name="connections",
         provider="",
-        recorded_version="",
+        recorded_version=peak_at.isoformat() if peak_at is not None else "",
         actual_version=f"{peak}/{max_connections}",
         dependent_indexes=0,
         finding=finding_code,
