@@ -20,6 +20,9 @@ func TestProseLabelledCredentials(t *testing.T) {
 	if len(key24) != 24 {
 		t.Fatalf("expected 24-char synthetic key, got %d", len(key24))
 	}
+	hex32 := strings.Join([]string{"a1b2c3d4e5f60718", "293a4b5c6d7e8f90"}, "")
+	sha40 := strings.Join([]string{"0123456789abcdef0123", "456789abcdef01234567"}, "")
+	sha64 := strings.Join([]string{"0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"}, "")
 
 	t.Run("masks prose-labelled secrets", func(t *testing.T) {
 		cases := []struct {
@@ -46,6 +49,11 @@ func TestProseLabelledCredentials(t *testing.T) {
 				name:   "quoted token here",
 				input:  "use this secret token here `" + key32 + "` for testing",
 				secret: key32,
+			},
+			{
+				name:   "32-char hex api secret key",
+				input:  "API secret key - " + hex32 + " for webhook",
+				secret: hex32,
 			},
 		}
 		for _, tc := range cases {
@@ -81,6 +89,17 @@ func TestProseLabelledCredentials(t *testing.T) {
 			{"ordinary long word without digits", "the api key is supercalifragilisticexpialidocious"},
 			{"more than 6 words away", "the api key is stored in a safe vault over there " + key32},
 			{"across sentence boundary", "rotate the api key. Then inspect " + key32},
+			{"40-char git commit sha", "the api key commit " + sha40 + " was reverted"},
+			{"64-char sha256 digest", "password verified SHA-256 " + sha64 + " ok"},
+			{"hyphenated branch slug", "account token breaks on branch `wf-factory-task-repo-project-a1b2c3d4e5f6`."},
+			{"docker container name", "secret on app-web (`app-web-8555c9d2e1f4a3b6c7d8`)"},
+			{"coolify 24-char app id", "api key on Coolify app a1b2c3d4e5f6g7h8i9j0k1l2 (literal)"},
+			{"request id", "secret dry_req_id req_24d8eec91e145caa0123456789abcdef"},
+			{"pdw call snake_case tool name", "stored secret via stdin (`pdw call mcp_server__tool_read_item_v2 --data @-`)"},
+			{"across newline boundary", "rotate the api key\n" + key43},
+			{"all-caps env var label", "MY_SERVICE_API_KEY and " + key32},
+			{"compound word label 1Password", "store it in 1Password and use " + key32},
+			{"hyphen-prefixed label", "generic-api-key " + key32},
 		}
 		for _, tc := range unchanged {
 			t.Run(tc.name, func(t *testing.T) {

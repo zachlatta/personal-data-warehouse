@@ -116,12 +116,34 @@ func isProseSecretToken(s string) bool {
 	if len(s) < credentialProseMin {
 		return false
 	}
+	hasUpper, hasLower, hasDigit, allHex := false, false, false, true
 	for _, c := range []byte(s) {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+		switch {
+		case c >= 'A' && c <= 'Z':
+			hasUpper = true
+			if c > 'F' {
+				allHex = false
+			}
+		case c >= 'a' && c <= 'z':
+			hasLower = true
+			if c > 'f' {
+				allHex = false
+			}
+		case c >= '0' && c <= '9':
+			hasDigit = true
+		case c == '_' || c == '-':
+			allHex = false
+		default:
 			return false
 		}
 	}
-	return hasLetterAndDigit(s) && !credentialPlaceholderValue(s) && !credentialEnvName.MatchString(s) && !credentialUUID.MatchString(s)
+	if credentialPlaceholderValue(s) || credentialEnvName.MatchString(s) || credentialUUID.MatchString(s) {
+		return false
+	}
+	if hasUpper && hasLower && hasDigit {
+		return true
+	}
+	return len(s) >= 32 && len(s) != 40 && len(s) != 64 && allHex && (hasUpper || hasLower) && hasDigit
 }
 
 // Real Slack tokens are 40+ characters; shorter ones are test or doc fakes.
@@ -246,14 +268,10 @@ func credentialTextEdits(s string) []cardEdit {
 		if m[1] < len(s) && (cardWordByte(s[m[1]]) || strings.ContainsRune(".-:=/(!?;", rune(s[m[1]]))) {
 			continue
 		}
-		start := m[0]
-		for start > 0 && start > m[0]-credentialIdentifierWalk && (cardWordByte(s[start-1]) || s[start-1] == '.' || s[start-1] == '-') {
-			start--
-		}
-		if start > 0 && s[start-1] == '/' {
+		if !credentialBoundary(s, m[0], "-./") {
 			continue
 		}
-		checkStart := start
+		checkStart := m[0]
 		if checkStart > 0 && s[checkStart-1] == ' ' {
 			w := checkStart - 1
 			for w > 0 && w > checkStart-1-credentialIdentifierWalk && (cardWordByte(s[w-1]) || s[w-1] == '.' || s[w-1] == '-') {
@@ -271,14 +289,10 @@ func credentialTextEdits(s string) []cardEdit {
 			pos++
 		}
 		for words := 0; pos < len(s) && words <= credentialProseMaxWords; words++ {
-			newlines := 0
-			for pos < len(s) && strings.IndexByte(" \t\n\r\f\v", s[pos]) >= 0 {
-				if s[pos] == '\n' {
-					newlines++
-				}
+			for pos < len(s) && strings.IndexByte(" \t\f\v", s[pos]) >= 0 {
 				pos++
 			}
-			if newlines >= 2 || pos >= len(s) {
+			if pos >= len(s) || s[pos] == '\n' || s[pos] == '\r' {
 				break
 			}
 			rawStart := pos

@@ -31,7 +31,7 @@ import multiprocessing
 import psycopg2
 
 from personal_data_warehouse.card_prefilter import available_cpus, sql_prefilter
-from personal_data_warehouse.credential_redaction import credential_edits
+from personal_data_warehouse.credential_redaction import credential_edits, might_contain_credential
 from personal_data_warehouse.postgres import POSTGRES_TABLES, PostgresWarehouse, _AI_CONVERSATION_EVENT_TABLES, default_postgres_application_name
 
 DERIVED = ('timeline_events', 'search_chunks')
@@ -53,7 +53,7 @@ def row_matches(row):
     for column, value in row.items():
         if isinstance(value, (dict, list)):
             value = json.dumps(value)
-        if not isinstance(value, str):
+        if not isinstance(value, str) or not might_contain_credential(value):
             continue
         edits = credential_edits(value)
         if not edits:
@@ -121,7 +121,7 @@ def _scope_sql(table, since, until):
     return (' AND '.join(where) or 'TRUE'), params
 
 
-def scan(database_url, schema, *, tables, since=None, until=None, workers=1, page_size=200, examples=0, progress=None):
+def scan(database_url, schema, *, tables, since=None, until=None, workers=1, page_size=500, examples=0, progress=None):
     warehouse = PostgresWarehouse(database_url, schema=schema, initialize=False)
     warehouse._connection.set_session(readonly=True, autocommit=True)
     connection = psycopg2.connect(
@@ -144,6 +144,11 @@ def scan(database_url, schema, *, tables, since=None, until=None, workers=1, pag
             where, params = _scope_sql(table, since, until)
             keys = POSTGRES_TABLES[table].primary_key
             with connection.cursor() as cursor:
+                if workers > 1:
+                    cursor.execute('SET max_parallel_workers_per_gather = %s', (min(workers, 12),))
+                    cursor.execute('SET min_parallel_table_scan_size = 0')
+                    cursor.execute('SET parallel_setup_cost = 0')
+                    cursor.execute('SET parallel_tuple_cost = 0')
                 cursor.execute(warehouse._expand_relations(f'SELECT count(*) FROM @{table} WHERE {where}'), params)
                 scanned[table] = cursor.fetchone()[0]
                 cursor.execute(warehouse._expand_relations(

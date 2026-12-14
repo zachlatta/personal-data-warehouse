@@ -20,6 +20,7 @@ from collections import Counter
 from personal_data_warehouse import card_redaction as _cr
 
 _WS = ' \t\n\r\f\v'
+_HWS = ' \t\f\v'
 _URL = re.compile(r'(?i)(?:postgres(?:ql)?|mysql|mariadb|rediss?|amqps?|mongodb(?:\+srv)?|https?)://'
                   r'([^ \t\n\r\f\v/@:?#\'"<>\[\]\\]*):([^ \t\n\r\f\v/@?#\'"<>\[\]\\]+)@')
 _PDW = re.compile(r'(pdw_[a-z0-9]{12,24}_)([A-Za-z0-9_-]{30,})')
@@ -45,6 +46,7 @@ _PROSE_MAX_WORDS = 6
 _PROSE_MAX_CHUNK = 512
 _UUID = re.compile(r'(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
 _PROSE_TOKEN_CHARS = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-')
+_HEX_CHARS = frozenset('0123456789abcdefABCDEF')
 # The label is matched alone and its identifier found by a bounded walk back:
 # a lazy identifier prefix in the pattern is quadratic on long base64 runs.
 _LABELLED = re.compile(r'(?i)(' + _LABEL + r')[ \t]*\\*["\']?[ \t]*[:=][ \t]*\\*["\']?[ \t]*'
@@ -84,19 +86,44 @@ _PREFILTER_HEAD = (r"pdw_|u00(0[9a-d]|2[0-57-9a-f]|3[0-9abd]|[4-7][0-9a-f]|a0)|x
 SQL_PREFILTER = (
     _PREFILTER_HEAD + r"://[^[:space:]/]*@|" + _LABEL + r"""[[:space:]"'t]*[:=]|""" +
     _PROSE_LABEL_PATTERN +
-    r"""(?:[]),"'`]+|(?:[^[:alnum:]_.:=/(!?;[:space:]-]|[nt])[^[:space:]]*)?"""
-    r"""(?:[[:space:]]+[^[:space:]]+){0,6}(?:[][[:space:]"'`(,)[]+|[nt]+)[a-z0-9_-]{24}"""
+    r"""(?:[]),"'`]+|(?:[^[:alnum:]_.:=/(!?;[:space:]-]|t)[^[:space:]]*)?"""
+    r"""(?:[ \t\f\v]+[^[:space:]]+){0,6}(?:[][ \t\f\v"'`(,)[]+|t)[a-z0-9_-]{24}"""
 )
-_PREFILTER = re.compile(
-    '(?i)' + _PREFILTER_HEAD + r"://[^\s/]*@|" + _LABEL + r"""[\s"'t]*[:=]|""" +
-    _PROSE_LABEL_PATTERN +
-    r"""(?:[,)\]"\'`]+|(?:[^a-z0-9_.:=/(!?;\s-]|[nt])\S*)?"""
-    r"""(?:\s+\S+){0,6}(?:[\s"'`(\[,)\]]+|[nt]+)[a-z0-9_-]{24}"""
+_PRE_U00 = re.compile(r'(?i)u00(?:0[9a-d]|2[0-57-9a-f]|3[0-9abd]|[4-7][0-9a-f]|a0)')
+_PRE_XOX = re.compile(r'(?i)xox[abcdepr]')
+_PRE_GH = re.compile(r'(?i)gh[pousr]_')
+_PRE_SK = re.compile(r'(?i)(?:^|[^a-z0-9_-]|[ntrbf]|u00[0-9a-f]{2})sk-[a-z0-9_-]{20}')
+_PRE_AWS = re.compile(r'(?i)(?:akia|asia)[a-z0-9]{16}')
+_PRE_URL = re.compile(r'://[^\s/]*@')
+_PRE_LABEL_KV = re.compile(r'(?i)' + _LABEL + r"""[\s"'t]*[:=]""")
+_PRE_PROSE = re.compile(
+    '(?i)' + _PROSE_LABEL_PATTERN +
+    r"""(?:[,)\]"\'`]+|(?:[^a-z0-9_.:=/(!?;\s-]|t)\S*)?"""
+    r"""(?:[ \t\f\v\u00a0]+\S+){0,6}(?:[ \t\f\v\u00a0"'`(\[,)\]]+|t)[a-z0-9_-]{24}"""
 )
 
 
 def might_contain_credential(value: str) -> bool:
-    return bool(_PREFILTER.search(value.replace('\\', '')))
+    s = value.replace('\\', '')
+    lower = s.lower()
+    if ('pdw_' in lower or 'github_pat_' in lower or 'sk_cdn_' in lower or
+            'private key' in lower or 'bearer' in lower):
+        return True
+    if 'u00' in lower and _PRE_U00.search(s):
+        return True
+    if 'xox' in lower and _PRE_XOX.search(s):
+        return True
+    if 'gh' in lower and _PRE_GH.search(s):
+        return True
+    if 'sk-' in lower and _PRE_SK.search(s):
+        return True
+    if ('akia' in lower or 'asia' in lower) and _PRE_AWS.search(s):
+        return True
+    if '://' in s and _PRE_URL.search(s):
+        return True
+    if 'key' in lower or 'pass' in lower or 'secret' in lower or 'token' in lower:
+        return bool(_PRE_LABEL_KV.search(s) or _PRE_PROSE.search(s))
+    return False
 
 
 def marker(kind: str, value: str) -> str:
@@ -121,9 +148,17 @@ def _secret_value(value):
 
 
 def _is_prose_secret_token(value):
-    return (len(value) >= _PROSE_MIN and all(c in _PROSE_TOKEN_CHARS for c in value) and
-            _has_letter_and_digit(value) and not _placeholder(value) and
-            not ('_' in value and all(c in _ENV_CHARS for c in value)) and not _UUID.match(value))
+    if (len(value) < _PROSE_MIN or not all(c in _PROSE_TOKEN_CHARS for c in value) or
+            _placeholder(value) or ('_' in value and all(c in _ENV_CHARS for c in value)) or
+            _UUID.match(value)):
+        return False
+    has_upper = any('A' <= c <= 'Z' for c in value)
+    has_lower = any('a' <= c <= 'z' for c in value)
+    has_digit = any('0' <= c <= '9' for c in value)
+    if has_upper and has_lower and has_digit:
+        return True
+    return (len(value) >= 32 and len(value) not in (40, 64) and
+            all(c in _HEX_CHARS for c in value) and _has_letter_and_digit(value))
 
 
 def _not_secret_label(label):
@@ -141,35 +176,44 @@ def _boundary(value, start, extra=''):
 
 def _text_edits(value):
     candidates = []
-    for head in _PEM_HEAD.finditer(value):
-        foot = _PEM_FOOT.search(value, head.end())
-        end = foot.start() if foot else _PEM_TAIL.match(value, head.end()).end()
-        body = value[head.end():end]
-        if len(_BASE64_CHAR.findall(body)) >= 64:
-            candidates.append((head.end(), end, 'private_key'))
-    for m in _URL.finditer(value):
-        user, password = m[1], m[2]
-        if (len(password) >= 6 and password != user and not _placeholder(password) and
-                password.lower() not in _PLACEHOLDER_PASSWORDS and not _example_host(_URL_HOST.match(value, m.end())[0])):
-            candidates.append((m.start(2), m.end(2), 'url_password'))
-    for m in _PDW.finditer(value):
-        candidates.append((m.start(2), m.end(2), 'pdw_token'))
-    for m in _SLACK.finditer(value):
-        if (len(m[0]) >= _SLACK_MIN and _boundary(value, m.start()) and _has_letter_and_digit(m[0][5:]) and
-                not _placeholder(m[0])):
-            candidates.append((m.start(), m.end(), 'slack_token'))
-    for m in _GITHUB.finditer(value):
-        if _boundary(value, m.start(), '-') and _has_letter_and_digit(m[0]) and not _placeholder(m[0]):
-            candidates.append((m.start(), m.end(), 'github_token'))
-    for m in _CDN.finditer(value):
-        candidates.append((m.start(), m.end(), 'hack_club_cdn_key'))
-    for m in _SK.finditer(value):
-        # OpenSSH security-key algorithms (sk-ssh-ed25519@openssh.com) are names.
-        if (_boundary(value, m.start(), '-/.') and value[m.end():m.end() + 1] != '@' and
-                _has_letter_and_digit(m[0][3:]) and not _placeholder(m[0])):
-            candidates.append((m.start(), m.end(), 'anthropic_key' if m[0].startswith('sk-ant-') else 'openai_key'))
-    if any(_boundary(value, m.start()) and (m.end() == len(value) or value[m.end()] not in _WORD)
-           for m in _AWS_ID.finditer(value)):
+    lower = value.lower()
+    if 'private key-----' in lower:
+        for head in _PEM_HEAD.finditer(value):
+            foot = _PEM_FOOT.search(value, head.end())
+            end = foot.start() if foot else _PEM_TAIL.match(value, head.end()).end()
+            body = value[head.end():end]
+            if len(_BASE64_CHAR.findall(body)) >= 64:
+                candidates.append((head.end(), end, 'private_key'))
+    if '://' in value:
+        for m in _URL.finditer(value):
+            user, password = m[1], m[2]
+            if (len(password) >= 6 and password != user and not _placeholder(password) and
+                    password.lower() not in _PLACEHOLDER_PASSWORDS and not _example_host(_URL_HOST.match(value, m.end())[0])):
+                candidates.append((m.start(2), m.end(2), 'url_password'))
+    if 'pdw_' in value:
+        for m in _PDW.finditer(value):
+            candidates.append((m.start(2), m.end(2), 'pdw_token'))
+    if 'xox' in value:
+        for m in _SLACK.finditer(value):
+            if (len(m[0]) >= _SLACK_MIN and _boundary(value, m.start()) and _has_letter_and_digit(m[0][5:]) and
+                    not _placeholder(m[0])):
+                candidates.append((m.start(), m.end(), 'slack_token'))
+    if 'gh' in value or 'github_pat_' in value:
+        for m in _GITHUB.finditer(value):
+            if _boundary(value, m.start(), '-') and _has_letter_and_digit(m[0]) and not _placeholder(m[0]):
+                candidates.append((m.start(), m.end(), 'github_token'))
+    if 'sk_cdn_' in value:
+        for m in _CDN.finditer(value):
+            candidates.append((m.start(), m.end(), 'hack_club_cdn_key'))
+    if 'sk-' in value:
+        for m in _SK.finditer(value):
+            # OpenSSH security-key algorithms (sk-ssh-ed25519@openssh.com) are names.
+            if (_boundary(value, m.start(), '-/.') and value[m.end():m.end() + 1] != '@' and
+                    _has_letter_and_digit(m[0][3:]) and not _placeholder(m[0])):
+                candidates.append((m.start(), m.end(), 'anthropic_key' if m[0].startswith('sk-ant-') else 'openai_key'))
+    if ('AKIA' in value or 'ASIA' in value) and any(
+            _boundary(value, m.start()) and (m.end() == len(value) or value[m.end()] not in _WORD)
+            for m in _AWS_ID.finditer(value)):
         for m in _AWS_RUN.finditer(value):
             run = m[0]
             # The run must stand alone: one cut out of a URL path or encoding
@@ -180,72 +224,68 @@ def _text_edits(value):
                     any(c.isascii() and c.islower() for c in run) and any('0' <= c <= '9' for c in run) and
                     not _placeholder(run)):
                 candidates.append((m.start(), m.end(), 'aws_secret_key'))
-    for m in _BEARER.finditer(value):
-        if _boundary(value, m.start()) and _secret_value(m[1]):
-            candidates.append((m.start(1), m.end(1), 'bearer_token'))
-    for m in _LABELLED.finditer(value):
-        start = m.start(1)
-        while start > max(0, m.start(1) - _IDENTIFIER_WALK) and value[start - 1] in _IDENTIFIER:
-            start -= 1
-        label, secret = value[start:m.end(1)], m[2]
-        # A label ending a path component (/etc/passwd:) names a file.
-        if (_not_secret_label(label) or not _secret_value(secret) or start > 0 and value[start - 1] == '/' or
-                m.end() < len(value) and value[m.end()] == '('):
-            continue
-        candidates.append((m.start(2), m.end(2), 'password' if 'pass' in label.lower() else 'secret'))
-    for m in _PROSE_LABEL.finditer(value):
-        if m.end() < len(value) and (value[m.end()] in _IDENTIFIER or value[m.end()] in ':=/(!?;'):
-            continue
-        start = m.start()
-        while start > max(0, m.start() - _IDENTIFIER_WALK) and value[start - 1] in _IDENTIFIER:
-            start -= 1
-        if start > 0 and value[start - 1] == '/':
-            continue
-        check_start = start
-        if check_start > 0 and value[check_start - 1] == ' ':
-            w = check_start - 1
-            while w > max(0, check_start - 1 - _IDENTIFIER_WALK) and value[w - 1] in _IDENTIFIER:
-                w -= 1
-            if w < check_start - 1:
-                check_start = w
-        if _not_secret_label(value[check_start:m.end()]):
-            continue
-        pos = m.end()
-        while pos < len(value) and value[pos] in ',)]"\'`':
-            pos += 1
-        for _ in range(_PROSE_MAX_WORDS + 1):
-            newlines = 0
-            while pos < len(value) and value[pos] in _WS:
-                if value[pos] == '\n':
-                    newlines += 1
+    if 'bearer' in lower:
+        for m in _BEARER.finditer(value):
+            if _boundary(value, m.start()) and _secret_value(m[1]):
+                candidates.append((m.start(1), m.end(1), 'bearer_token'))
+    if 'key' in lower or 'pass' in lower or 'secret' in lower or 'token' in lower:
+        for m in _LABELLED.finditer(value):
+            start = m.start(1)
+            while start > max(0, m.start(1) - _IDENTIFIER_WALK) and value[start - 1] in _IDENTIFIER:
+                start -= 1
+            label, secret = value[start:m.end(1)], m[2]
+            # A label ending a path component (/etc/passwd:) names a file.
+            if (_not_secret_label(label) or not _secret_value(secret) or start > 0 and value[start - 1] == '/' or
+                    m.end() < len(value) and value[m.end()] == '('):
+                continue
+            candidates.append((m.start(2), m.end(2), 'password' if 'pass' in label.lower() else 'secret'))
+        for m in _PROSE_LABEL.finditer(value):
+            if m.end() < len(value) and (value[m.end()] in _IDENTIFIER or value[m.end()] in ':=/(!?;'):
+                continue
+            if not _boundary(value, m.start(), '-./'):
+                continue
+            check_start = m.start()
+            if check_start > 0 and value[check_start - 1] == ' ':
+                w = check_start - 1
+                while w > max(0, check_start - 1 - _IDENTIFIER_WALK) and value[w - 1] in _IDENTIFIER:
+                    w -= 1
+                if w < check_start - 1:
+                    check_start = w
+            if _not_secret_label(value[check_start:m.end()]):
+                continue
+            pos = m.end()
+            while pos < len(value) and value[pos] in ',)]"\'`':
                 pos += 1
-            if newlines >= 2 or pos >= len(value):
-                break
-            raw_start = pos
-            limit = min(len(value), raw_start + _PROSE_MAX_CHUNK)
-            while pos < limit and value[pos] not in _WS:
-                pos += 1
-            if pos == limit and pos < len(value) and value[pos] not in _WS:
-                break
-            raw_end = pos
-            tok_start, tok_end = raw_start, raw_end
-            while tok_start < tok_end and value[tok_start] in '"\'`([':
-                tok_start += 1
-            sentence_end = False
-            while tok_end > tok_start and value[tok_end - 1] in '"\'`)],;!?':
-                if value[tok_end - 1] in ';!?':
-                    sentence_end = True
-                tok_end -= 1
-            if tok_end > tok_start and value[tok_end - 1] == '.':
-                sentence_end = True
-                tok_end -= 1
-                while tok_end > tok_start and value[tok_end - 1] in '"\'`)]':
+            for _ in range(_PROSE_MAX_WORDS + 1):
+                while pos < len(value) and value[pos] in _HWS:
+                    pos += 1
+                if pos >= len(value) or value[pos] in '\n\r':
+                    break
+                raw_start = pos
+                limit = min(len(value), raw_start + _PROSE_MAX_CHUNK)
+                while pos < limit and value[pos] not in _WS:
+                    pos += 1
+                if pos == limit and pos < len(value) and value[pos] not in _WS:
+                    break
+                raw_end = pos
+                tok_start, tok_end = raw_start, raw_end
+                while tok_start < tok_end and value[tok_start] in '"\'`([':
+                    tok_start += 1
+                sentence_end = False
+                while tok_end > tok_start and value[tok_end - 1] in '"\'`)],;!?':
+                    if value[tok_end - 1] in ';!?':
+                        sentence_end = True
                     tok_end -= 1
-            if tok_start < tok_end and _is_prose_secret_token(value[tok_start:tok_end]):
-                candidates.append((tok_start, tok_end, 'labelled'))
-                break
-            if sentence_end:
-                break
+                if tok_end > tok_start and value[tok_end - 1] == '.':
+                    sentence_end = True
+                    tok_end -= 1
+                    while tok_end > tok_start and value[tok_end - 1] in '"\'`)]':
+                        tok_end -= 1
+                if tok_start < tok_end and _is_prose_secret_token(value[tok_start:tok_end]):
+                    candidates.append((tok_start, tok_end, 'labelled'))
+                    break
+                if sentence_end:
+                    break
     accepted = []
     for start, end, kind in candidates:
         if not any(start < b and end > a for a, b, _ in accepted):
