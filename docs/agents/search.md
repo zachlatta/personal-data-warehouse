@@ -367,7 +367,10 @@ will always sometimes pass a user's question through — and are not fixed by gu
   host's largest block reader (155 GB in three days). A needle found in more than
   `SEARCH_HYBRID_EXACT_MAX_CHUNK_MATCHES` (5,000) chunks is a word every BM25 hit already
   contains, and the leg returns nothing for it ("Robinhood": 113,227 chunks, grouped for
-  7.4s). Measured against the live function over the 25 short labeled needles: identical
+  7.4s). Since 2026-12-14 a ~1 ms `EXPLAIN (FORMAT JSON)` planner row-estimate gate skips
+  common-word scans estimated above `SEARCH_HYBRID_EXACT_PLANNER_MAX_ROWS` (20,000, 4× the
+  5,000 cap) before touching the trigram index, while keeping rare tokens and narrowly
+  scoped (`sources`/`since`) queries on the exact leg. Measured against the live function over the 25 short labeled needles: identical
   refs and MRR, p50 1.29s -> 0.30s, p90 4.4s -> 1.1s. Since
   2026-09-19 ordinary alphabetic names take the chunk path too: keeping them on the
   full-document recheck cost ~1 GB of heap read and ~2s per two-word search (6.4 GB across
@@ -449,10 +452,11 @@ Queries (the app's Go client only, never the Python document indexer) are wrappe
 instruction prefix from `SEARCH_EMBEDDINGS_QUERY_PREFIX`, per Qwen3-Embedding's
 instruction-asymmetric training. The app embeds the instructed **and** raw query in one
 batched request; sentence-shaped queries also get instructed and raw deterministic
-content-word forms in that request. BM25, literal, and one ANN leg per vector run concurrently
-on separate pooled Postgres connections, then `timeline.search_hybrid_fuse` combines their
-compact evidence; `timeline.search_hybrid` is the compatible direct-SQL wrapper over the same
-helpers. Separate legs, not a blend: the instructed and raw forms land in different
+content-word forms in that request. BM25 and literal legs overlap with query embedding as soon as the helper probe confirms
+hybrid is installed, and the ANN leg launches as soon as the vector returns (preserving
+`exactLegGrace` until both lexical and semantic answer); `timeline.search_hybrid_fuse`
+then combines their compact evidence, and `timeline.search_hybrid` is the compatible
+direct-SQL wrapper over the same helpers. Separate legs, not a blend: the instructed and raw forms land in different
 neighbourhoods and each retrieves answers the other misses, so averaging them into one vector
 averages the difference away — measured on the labeled benchmark, blending scored MRR 0.234
 where two legs scored 0.300. The content-word forms raised the expanded live-agent benchmark
@@ -933,10 +937,16 @@ every warm evicted every other page Postgres held; and the global BM25 index was
 displaced pages for deferred reclaim and never truncate the file, so a day after a plain
 REINDEX to 6.36 GB the warm was reading 7 GB of dead pages every time. Now the
 post-reconcile repair measures residency and goes through the same floor and
-interval as the cold-cache guard (`restore_search_cache_after_reconcile`), the warm has
-no `buffer` pass, and `marts_ops.search_health` carries a `bm25_index_bloat` row
+interval as the cold-cache guard (`restore_search_cache_after_reconcile`), and
+`marts_ops.search_health` carries a `bm25_index_bloat` row
 (`resident_bytes` = live segment bytes, `total_bytes` = file bytes, `attention` below
-60% live) so the 2x file is a number. The repair for the file is a plain `REINDEX` in a
+60% live) so the 2x file is a number. Since 2026-12-14 (with `shared_buffers = 20 GB`),
+`prewarm_search_indexes_if_needed` budgets `buffer` mode dynamically up to
+`SEARCH_PREWARM_BUFFER_BUDGET_FRACTION` (75%) of `current_setting('shared_buffers')` in
+priority order (HNSW graphs, then attention/low-volume/agent-work BM25) and runs overflow
+global BM25 indexes in synchronous `read` mode first — so prewarm populates
+`pg_buffercache` above the 20% `SEARCH_RESIDENCY_REWARM_FLOOR` instead of warming only OS
+page cache and re-triggering every six hours. The repair for the file is a plain `REINDEX` in a
 maintenance window; pg_textsearch 1.4.0 adds `bm25_compact()` for keeping it there.
 The RAM question this answered: mew has 2×16 GB DDR4 in A2/B2 with A1/B1 free (128 GB
 max) — but do not buy sticks to hold a cache the warmer is flushing.

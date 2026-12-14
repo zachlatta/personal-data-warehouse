@@ -28,9 +28,10 @@ const slowSearchThreshold = 2 * time.Second
 // over C6's two-second target.
 const exactLegGrace = 350 * time.Millisecond
 
-// hybridTimings is where a hybrid search spent its wall clock. The three
-// retrieval legs run concurrently, so wall time is roughly embed + the
-// slowest leg + fuse; naming the slowest leg says which one to fix.
+// hybridTimings is where a hybrid search spent its wall clock. Embedding
+// overlaps with the lexical and exact legs, and semantic starts as soon as the
+// vector returns, so wall time is roughly max(embed+semantic, lexical, exact)+fuse;
+// naming the slowest leg says which one to fix.
 type hybridTimings struct {
 	Embed    time.Duration
 	Lexical  time.Duration

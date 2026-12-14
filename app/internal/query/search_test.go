@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -21,6 +22,7 @@ type fakeSearchRunner struct {
 	argsResults map[string]RawResult
 	argsErrs    map[string]error
 	delays      map[string]time.Duration
+	onStart     func(statement string)
 	mu          sync.Mutex
 	active      int
 	maxActive   int
@@ -38,6 +40,9 @@ func (r *fakeSearchRunner) QueryArgs(ctx context.Context, statement string, args
 		r.maxActive = r.active
 	}
 	r.mu.Unlock()
+	if r.onStart != nil {
+		r.onStart(statement)
+	}
 	if delay := r.delays[statement]; delay > 0 {
 		// A cancelled context ends the statement the way pgx's cancel
 		// request ends it on the server.
@@ -77,16 +82,42 @@ func (r *fakeSearchRunner) callsFor(statement string) [][]any {
 }
 
 type fakeEmbedder struct {
-	model  string
-	vector []float64
-	err    error
-	calls  int
+	model     string
+	vector    []float64
+	err       error
+	delay     time.Duration
+	onStart   func()
+	onEnd     func()
+	mu        sync.Mutex
+	calls     int
+	cancelled bool
 }
 
 func (f *fakeEmbedder) Model() string { return f.model }
 
-func (f *fakeEmbedder) Embed(context.Context, string) ([]float64, error) {
+func (f *fakeEmbedder) Embed(ctx context.Context, _ string) ([]float64, error) {
+	f.mu.Lock()
 	f.calls++
+	f.mu.Unlock()
+	if f.onStart != nil {
+		f.onStart()
+	}
+	if f.delay > 0 {
+		select {
+		case <-time.After(f.delay):
+		case <-ctx.Done():
+			f.mu.Lock()
+			f.cancelled = true
+			f.mu.Unlock()
+			if f.onEnd != nil {
+				f.onEnd()
+			}
+			return nil, ctx.Err()
+		}
+	}
+	if f.onEnd != nil {
+		f.onEnd()
+	}
 	return f.vector, f.err
 }
 
@@ -430,8 +461,151 @@ func TestSearchHybridFallsBackWhenEmbeddingFails(t *testing.T) {
 	if !strings.Contains(resp.FallbackReason, "embedding request failed") || !strings.Contains(resp.FallbackReason, "endpoint down") {
 		t.Fatalf("fallback_reason = %q", resp.FallbackReason)
 	}
-	if len(runner.statements) != 1 || runner.statements[0] != searchTextSQL {
-		t.Fatalf("statements = %#v", runner.statements)
+	// Lexical and exact legs may have started speculatively while the
+	// embedding request was in flight, then been cancelled when it failed;
+	// semantic and fuse must not run, and the final query must be keyword
+	// fallback.
+	if len(runner.statements) == 0 || runner.statements[len(runner.statements)-1] != searchTextSQL {
+		t.Fatalf("statements = %#v, want final statement %q", runner.statements, searchTextSQL)
+	}
+	for _, forbidden := range []string{searchHybridSemanticSQL, searchHybridFuseSQL} {
+		if slices.Contains(runner.statements, forbidden) {
+			t.Fatalf("unexpected %q in statements %#v", forbidden, runner.statements)
+		}
+	}
+}
+
+func TestSearchHybridOverlapsEmbeddingWithLexicalAndExactLegs(t *testing.T) {
+	embedDone := make(chan struct{})
+	var lexicalStartedBeforeEmbedDone, exactStartedBeforeEmbedDone atomic.Bool
+	runner := &fakeSearchRunner{
+		fakeRunner: fakeRunner{results: hybridProbeResult(true)},
+		argsResults: map[string]RawResult{
+			searchHybridLexicalSQL:  searchRefRows("gmail_email:a|m1"),
+			searchHybridSemanticSQL: semanticHits(),
+			searchHybridExactSQL:    searchRefRows("slack_message:zrl|T1|C1|1.0"),
+			searchHybridFuseSQL:     searchHit(),
+		},
+		delays: map[string]time.Duration{
+			searchHybridLexicalSQL:  60 * time.Millisecond,
+			searchHybridExactSQL:    60 * time.Millisecond,
+			searchHybridSemanticSQL: 25 * time.Millisecond,
+		},
+		onStart: func(statement string) {
+			select {
+			case <-embedDone:
+			default:
+				if statement == searchHybridLexicalSQL {
+					lexicalStartedBeforeEmbedDone.Store(true)
+				}
+				if statement == searchHybridExactSQL {
+					exactStartedBeforeEmbedDone.Store(true)
+				}
+			}
+		},
+	}
+	embedder := &fakeEmbedder{
+		model:  "test-model",
+		vector: []float64{0.5, -1.25},
+		delay:  60 * time.Millisecond,
+		onEnd:  func() { close(embedDone) },
+	}
+	svc := NewService(runner, Options{SearchEmbedder: embedder})
+
+	started := time.Now()
+	resp := svc.Search(context.Background(), SearchRequest{Query: "offer letter"})
+	elapsed := time.Since(started)
+	if resp.Error != "" {
+		t.Fatalf("error: %s", resp.Error)
+	}
+	if resp.Mode != SearchModeHybrid || resp.FallbackReason != "" {
+		t.Fatalf("mode = %q fallback = %q", resp.Mode, resp.FallbackReason)
+	}
+	if !lexicalStartedBeforeEmbedDone.Load() || !exactStartedBeforeEmbedDone.Load() {
+		t.Fatalf("expected lexical and exact to start before embedding returned (lexical=%v exact=%v)",
+			lexicalStartedBeforeEmbedDone.Load(), exactStartedBeforeEmbedDone.Load())
+	}
+	// Serial would be 60ms embed + 60ms lexical/exact = 120ms+ (or 145ms);
+	// overlapped is max(60ms+25ms, 60ms) ≈ 85ms.
+	if elapsed >= 135*time.Millisecond {
+		t.Fatalf("expected overlapped wall time < 135ms, got %s", elapsed)
+	}
+}
+
+func TestSearchHybridExactLegGraceWaitsForEmbeddingAndSemantic(t *testing.T) {
+	runner := &fakeSearchRunner{
+		fakeRunner: fakeRunner{results: hybridProbeResult(true)},
+		argsResults: map[string]RawResult{
+			searchHybridLexicalSQL:  searchRefRows("gmail_email:a|m1"),
+			searchHybridSemanticSQL: semanticHits(),
+			searchHybridExactSQL:    searchRefRows("slack_message:zrl|T1|C1|1.0"),
+			searchHybridFuseSQL:     searchHit(),
+		},
+		delays: map[string]time.Duration{
+			searchHybridLexicalSQL:  5 * time.Millisecond,
+			searchHybridSemanticSQL: 25 * time.Millisecond,
+			searchHybridExactSQL:    95 * time.Millisecond,
+		},
+	}
+	embedder := &fakeEmbedder{
+		model:  "test-model",
+		vector: []float64{0.5, -1.25},
+		delay:  60 * time.Millisecond,
+	}
+	svc := NewService(runner, Options{SearchEmbedder: embedder})
+	svc.exactLegGrace = 50 * time.Millisecond
+
+	resp := svc.Search(context.Background(), SearchRequest{Query: "offer letter"})
+	if resp.Error != "" {
+		t.Fatalf("error: %s", resp.Error)
+	}
+	if resp.FallbackReason != "" {
+		t.Fatalf("exact leg should not be cut while embed+semantic are still running; fallback = %q", resp.FallbackReason)
+	}
+	fuseCalls := runner.callsFor(searchHybridFuseSQL)
+	if len(fuseCalls) != 1 {
+		t.Fatalf("fuse calls = %#v", fuseCalls)
+	}
+	if refs, ok := fuseCalls[0][4].([]string); !ok || len(refs) != 1 {
+		t.Fatalf("expected exact refs preserved, got %#v", fuseCalls[0][4])
+	}
+}
+
+func TestSearchHybridCancelsSpeculativeLegsWhenEmbeddingFails(t *testing.T) {
+	runner := &fakeSearchRunner{
+		fakeRunner: fakeRunner{results: hybridProbeResult(true)},
+		argsResults: map[string]RawResult{
+			searchTextSQL: searchHit(),
+		},
+		delays: map[string]time.Duration{
+			searchHybridLexicalSQL: 2 * time.Second,
+			searchHybridExactSQL:   2 * time.Second,
+		},
+	}
+	embedder := &fakeEmbedder{
+		model: "test-model",
+		err:   errors.New("endpoint down"),
+		delay: 25 * time.Millisecond,
+	}
+	svc := NewService(runner, Options{SearchEmbedder: embedder})
+
+	started := time.Now()
+	resp := svc.Search(context.Background(), SearchRequest{Query: "offer letter"})
+	elapsed := time.Since(started)
+	if resp.Error != "" {
+		t.Fatalf("error: %s", resp.Error)
+	}
+	if resp.Mode != SearchModeKeyword {
+		t.Fatalf("mode = %q, want keyword fallback", resp.Mode)
+	}
+	if !strings.Contains(resp.FallbackReason, "embedding request failed") {
+		t.Fatalf("fallback_reason = %q", resp.FallbackReason)
+	}
+	if elapsed >= 500*time.Millisecond {
+		t.Fatalf("expected speculative legs to be cancelled promptly on embed failure, took %s", elapsed)
+	}
+	if !slices.Contains(runner.cancelled, searchHybridLexicalSQL) || !slices.Contains(runner.cancelled, searchHybridExactSQL) {
+		t.Fatalf("expected both lexical and exact to be cancelled, got cancelled=%#v", runner.cancelled)
 	}
 }
 

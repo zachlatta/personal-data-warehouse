@@ -412,10 +412,9 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) SearchResponse 
 		priorities = req.Priorities
 	}
 
+	started := time.Now()
 	statement := ""
 	var args []any
-	var hybridVector string
-	var embedDuration time.Duration
 	var timings *hybridTimings
 	switch mode {
 	case SearchModeExact:
@@ -425,36 +424,37 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) SearchResponse 
 		statement = searchTextSQL
 		args = []any{resp.Query, maxResults, sources, since, priorities}
 	case SearchModeHybrid:
-		embedStarted := time.Now()
-		vector, reason := s.hybridQueryVector(ctx, resp.Query)
-		embedDuration = time.Since(embedStarted)
-		if reason != "" {
+		if s.embedder == nil {
 			resp.Mode = SearchModeKeyword
-			resp.FallbackReason = reason
+			resp.FallbackReason = searchFallbackEmbeddingsUnconfigured
 			statement = searchTextSQL
 			args = []any{resp.Query, maxResults, sources, since, priorities}
 			break
 		}
-		hybridVector = vector
 		statement = searchHybridFuseSQL
 	}
 
-	started := time.Now().Add(-embedDuration)
 	s.logger.InfoContext(ctx, "search started", "query", resp.Query, "mode", resp.Mode, "fallback_reason", resp.FallbackReason, "max_results", maxResults, "sources", req.Sources, "since", req.Since, "priorities", req.Priorities)
 	var raw RawResult
 	var err error
-	if hybridVector != "" {
+	if resp.Mode == SearchModeHybrid {
 		var legs hybridTimings
-		var degraded string
-		raw, legs, degraded, err = s.runHybridSearch(
+		var degraded, fallback string
+		raw, legs, degraded, fallback, err = s.runHybridSearch(
 			ctx, runner, resp.Query, maxResults, sources, since, priorities,
-			hybridVector, s.embedder.Model(),
 		)
-		if degraded != "" {
-			resp.FallbackReason = degraded
+		if fallback != "" {
+			resp.Mode = SearchModeKeyword
+			resp.FallbackReason = fallback
+			statement = searchTextSQL
+			args = []any{resp.Query, maxResults, sources, since, priorities}
+			raw, err = runner.QueryArgs(ctx, statement, args, maxResults)
+		} else {
+			if degraded != "" {
+				resp.FallbackReason = degraded
+			}
+			timings = &legs
 		}
-		legs.Embed = embedDuration
-		timings = &legs
 	} else {
 		raw, err = runner.QueryArgs(ctx, statement, args, maxResults)
 	}
@@ -556,13 +556,19 @@ func isBareActorContext(text string, row map[string]any) bool {
 	return true
 }
 
-// runHybridSearch fans BM25, one ANN call, and the
-// short-literal leg across independent read-only transactions. PostgreSQL does
-// not parallelize HNSW scans inside the old monolithic function; at production
-// scale that left one core saturated while a 28-vCPU host sat 80-92% idle.
-// Separate pooled connections make wall time approximately max(legs)+fusion
-// instead of sum(legs), while search_hybrid_fuse remains the single authority
-// for RRF weights and result shaping.
+// runHybridSearch overlaps query embedding with the lexical (BM25) and
+// short-literal (exact) legs across independent read-only transactions, then
+// launches the semantic (ANN) leg as soon as the query vector arrives.
+// Neither lexical nor exact needs the embedding vector, so starting them as
+// soon as searchHybridInstalled confirms the helper functions exist hides
+// embedding latency behind the database legs: wall time is roughly
+// max(embed+semantic, lexical, exact)+fuse instead of
+// embed+max(lexical, exact, semantic)+fuse, while search_hybrid_fuse remains
+// the single authority for RRF weights and result shaping.
+//
+// A non-empty fallback return value means hybrid is unavailable (missing
+// pgvector helpers or embedding failure) and the caller should run keyword
+// search with that reason.
 func (s *Service) runHybridSearch(
 	ctx context.Context,
 	runner ArgsRunner,
@@ -571,14 +577,46 @@ func (s *Service) runHybridSearch(
 	sources any,
 	since any,
 	priorities any,
-	vector string,
-	embeddingModel string,
-) (RawResult, hybridTimings, string, error) {
+) (RawResult, hybridTimings, string, string, error) {
+	type embedResult struct {
+		vector   []float64
+		err      error
+		duration time.Duration
+	}
+	embedCtx, cancelEmbed := context.WithCancel(ctx)
+	defer cancelEmbed()
+	embedCh := make(chan embedResult, 1)
+	go func() {
+		embedStarted := time.Now()
+		vector, err := s.embedder.Embed(embedCtx, query)
+		embedCh <- embedResult{vector: vector, err: err, duration: time.Since(embedStarted)}
+	}()
+
+	// Probe helper installation concurrently with the speculative embedding
+	// request: on a host without pgvector we cancel the embedding and fall
+	// back to keyword search without issuing any hybrid leg SQL.
+	installed, probeErr := s.searchHybridInstalled(ctx)
+	if probeErr != nil {
+		cancelEmbed()
+		<-embedCh
+		return RawResult{}, hybridTimings{}, "", "search_hybrid probe failed: " + probeErr.Error(), nil
+	}
+	if !installed {
+		cancelEmbed()
+		<-embedCh
+		return RawResult{}, hybridTimings{}, "", searchFallbackHybridNotInstalled, nil
+	}
+
 	var (
 		lexical, exact, semantic          RawResult
 		lexicalErr, exactErr, semanticErr error
+		embedFallback                     string
 		timings                           hybridTimings
 	)
+	// legCtx is cancelled only when embedding fails so speculative lexical and
+	// exact legs stop promptly before keyword fallback runs.
+	legCtx, cancelLegs := context.WithCancel(ctx)
+	defer cancelLegs()
 	// The literal leg runs on its own context so it can be cut: once the
 	// lexical and semantic legs have answered, it gets exactLegGrace more and
 	// is then cancelled (pgx sends the server a cancel request), and the
@@ -587,7 +625,7 @@ func (s *Service) runHybridSearch(
 	// other two had answered in 1-3s; it was the slowest leg of 21 of the 49
 	// real searches over 10s that day. A rare identifier, the case the leg
 	// exists for, answers in milliseconds and is never cut.
-	exactCtx, cancelExact := context.WithCancel(ctx)
+	exactCtx, cancelExact := context.WithCancel(legCtx)
 	defer cancelExact()
 	othersDone := make(chan struct{})
 	exactDone := make(chan struct{})
@@ -597,6 +635,8 @@ func (s *Service) runHybridSearch(
 		case <-othersDone:
 		case <-exactDone:
 			return
+		case <-legCtx.Done():
+			return
 		}
 		grace := time.NewTimer(s.exactLegGrace)
 		defer grace.Stop()
@@ -605,6 +645,7 @@ func (s *Service) runHybridSearch(
 			exactCut.Store(true)
 			cancelExact()
 		case <-exactDone:
+		case <-legCtx.Done():
 		}
 	}()
 	// A plain group, not WithContext: one leg exhausting the statement budget
@@ -621,7 +662,7 @@ func (s *Service) runHybridSearch(
 		started := time.Now()
 		defer func() { timings.Lexical = time.Since(started) }()
 		lexical, lexicalErr = runner.QueryArgs(
-			ctx, searchHybridLexicalSQL,
+			legCtx, searchHybridLexicalSQL,
 			[]any{query, maxResults, sources, since, priorities}, maxResults,
 		)
 		return nil
@@ -638,17 +679,32 @@ func (s *Service) runHybridSearch(
 	})
 	group.Go(func() error {
 		defer others.Done()
+		res := <-embedCh
+		timings.Embed = res.duration
+		if res.err != nil {
+			embedFallback = "embedding request failed: " + res.err.Error()
+			cancelLegs()
+			return nil
+		}
+		if len(res.vector) == 0 {
+			embedFallback = "embedding request returned no vector"
+			cancelLegs()
+			return nil
+		}
 		started := time.Now()
 		defer func() { timings.Semantic = time.Since(started) }()
 		// The SQL function owns the measured candidate bound. maxRows=0
 		// lets SQL return every event inside it for rank fusion.
 		semantic, semanticErr = runner.QueryArgs(
 			ctx, searchHybridSemanticSQL,
-			[]any{vector, embeddingModel, maxResults, sources, since, nil}, 0,
+			[]any{VectorLiteral(res.vector), s.embedder.Model(), maxResults, sources, since, nil}, 0,
 		)
 		return nil
 	})
 	_ = group.Wait()
+	if embedFallback != "" {
+		return RawResult{}, timings, "", embedFallback, nil
+	}
 	cutNote := ""
 	if exactErr != nil && exactCut.Load() && ctx.Err() == nil {
 		// Cut on purpose, not failed: fuse without it, and say so.
@@ -662,7 +718,7 @@ func (s *Service) runHybridSearch(
 		{name: "semantic", err: semanticErr},
 	})
 	if err != nil {
-		return RawResult{}, timings, "", err
+		return RawResult{}, timings, "", "", err
 	}
 	for _, leg := range []struct {
 		name string
@@ -684,7 +740,7 @@ func (s *Service) runHybridSearch(
 	semanticRows = append(semanticRows, semantic.Rows...)
 	semanticJSON, err := json.Marshal(semanticRows)
 	if err != nil {
-		return RawResult{}, timings, "", fmt.Errorf("encode hybrid semantic evidence: %w", err)
+		return RawResult{}, timings, "", "", fmt.Errorf("encode hybrid semantic evidence: %w", err)
 	}
 	fuseStarted := time.Now()
 	fused, err := runner.QueryArgs(
@@ -696,7 +752,7 @@ func (s *Service) runHybridSearch(
 		maxResults,
 	)
 	timings.Fuse = time.Since(fuseStarted)
-	return fused, timings, degraded, err
+	return fused, timings, degraded, "", err
 }
 
 type hybridLegResult struct {
@@ -755,57 +811,6 @@ func searchRefs(result RawResult) []string {
 		}
 	}
 	return refs
-}
-
-// hybridQueryVector embeds the query for the hybrid path, returning the one
-// instructed vector whose ANN neighborhood won the expanded benchmark.
-// A non-empty reason means hybrid is unavailable and the caller should run
-// keyword search, reporting the reason so a misconfigured deployment is
-// visible instead of silently degraded.
-func (s *Service) hybridQueryVector(ctx context.Context, queryText string) (string, string) {
-	if s.embedder == nil {
-		return "", searchFallbackEmbeddingsUnconfigured
-	}
-	// The catalog probe is a Postgres round trip and the embedding call is an
-	// HTTP round trip to the GPU box; neither input depends on the other, so
-	// running them back to back spent the probe's latency for nothing on every
-	// single hybrid search. Overlap them.
-	var (
-		installed bool
-		probeErr  error
-		vector    []float64
-		embedErr  error
-	)
-	// Deliberately a plain group, not WithContext: neither leg should cancel
-	// the other. A failed probe still wants the embedding's error text for the
-	// log, and cancelling the probe on a slow embedder would turn a degraded
-	// GPU box into a misleading "probe failed" fallback reason.
-	var group errgroup.Group
-	group.Go(func() error {
-		installed, probeErr = s.searchHybridInstalled(ctx)
-		return nil
-	})
-	group.Go(func() error {
-		vector, embedErr = s.embedder.Embed(ctx, queryText)
-		return nil
-	})
-	_ = group.Wait()
-	// The probe's verdict is reported first: "postgres image lacks pgvector" is
-	// the actionable one, and on such a host the speculative embedding is
-	// simply discarded.
-	if probeErr != nil {
-		return "", "search_hybrid probe failed: " + probeErr.Error()
-	}
-	if !installed {
-		return "", searchFallbackHybridNotInstalled
-	}
-	if embedErr != nil {
-		return "", "embedding request failed: " + embedErr.Error()
-	}
-	if len(vector) == 0 {
-		return "", "embedding request returned no vector"
-	}
-	return VectorLiteral(vector), ""
 }
 
 // searchHybridInstalled probes for timeline.search_hybrid. Probed per request

@@ -652,22 +652,39 @@ def test_search_residency_counts_each_resident_block_exactly(
     assert 0.0 <= measured["indexes"]["resident_fraction"] <= 1.0
 
 
-def test_search_index_prewarm_reads_hnsw_then_every_bm25_index_and_never_buffers(
+def test_search_index_prewarm_buffers_hot_indexes_within_shared_buffers_budget_and_reads_overflow(
     monkeypatch,
 ) -> None:
-    """A new deploy/reindex warms the ANN graph through both cache layers.
+    """Prewarm buffers hot indexes within 75% of shared_buffers and reads overflow.
 
-    HNSW is read into the kernel cache, then every BM25 index. There is no
-    ``buffer`` pass: the graph is 10.3 GB and ``shared_buffers`` is 8 GB, so
-    loading it through pg_prewarm's buffer mode evicted every other page the
-    search path had (measured 2026-09-20, 17 such loads a day). Postgres
-    fills its own pool from the warmed kernel cache on first use. A second
-    call for the same postmaster/index fingerprint is free.
-
-    The kernel-cache mode must be the synchronous ``read``: ``prefetch`` is an
-    async hint the kernel dropped under pressure on 2026-09-19, leaving 1% of
-    HNSW resident behind a "warmed" log line.
+    On a 20 GiB shared_buffers host (15 GiB buffer budget), all four HNSW graphs
+    (~12.1 GiB) plus the attention and low-volume BM25 indexes (~2.8 GiB) fit in
+    ``buffer`` mode so pg_buffercache residency lands well above the 20% rewarm
+    floor, while larger agent-work and global BM25 indexes fall back to
+    synchronous ``read`` (OS page cache) executed FIRST so they never evict the
+    buffered working set. The attention heap warms LAST.
     """
+    gib = 1024**3
+    shared_buffers_bytes = 20 * gib
+    sizes_by_name = {
+        "derived_search.search_chunk_vectors_gmail_hnsw_idx": int(3.8 * gib),
+        "derived_search.search_chunk_vectors_slack_hnsw_idx": int(4.7 * gib),
+        "derived_search.search_chunk_vectors_slack_file_hnsw_idx": int(1.4 * gib),
+        "derived_search.search_chunk_vectors_other_hnsw_idx": int(2.4 * gib),
+        "timeline.timeline_events_search_text_bm25_attention_lowvol_idx": int(0.1 * gib),
+        "timeline.timeline_events_search_text_bm25_attention_shard0_idx": int(0.8 * gib),
+        "timeline.timeline_events_search_text_bm25_attention_shard1_idx": int(0.8 * gib),
+        "timeline.timeline_events_search_text_bm25_attention_shard2_idx": int(0.8 * gib),
+        "timeline.timeline_events_search_text_bm25_lowvol_idx": int(0.4 * gib),
+        "timeline.timeline_events_search_text_bm25_agent_work_lowvol_idx": int(0.15 * gib),
+        "timeline.timeline_events_search_text_bm25_agent_work_shard0_idx": int(0.6 * gib),
+        "timeline.timeline_events_search_text_bm25_agent_work_shard1_idx": int(0.6 * gib),
+        "timeline.timeline_events_search_text_bm25_agent_work_shard2_idx": int(0.6 * gib),
+        "timeline.timeline_events_search_text_bm25_idx": int(8.9 * gib),
+        "timeline.timeline_events_search_text_bm25_shard0_idx": int(5.3 * gib),
+        "timeline.timeline_events_search_text_bm25_shard1_idx": int(5.3 * gib),
+        "timeline.timeline_events_search_text_bm25_shard2_idx": int(5.3 * gib),
+    }
 
     warehouse = object.__new__(PostgresWarehouse)
     warehouse._schema = "public"
@@ -697,6 +714,11 @@ def test_search_index_prewarm_reads_hnsw_then_every_bm25_index_and_never_buffers
     def query(sql, params=None):
         if "pg_postmaster_start_time" in sql:
             return [(now,)]
+        if "pg_size_bytes" in sql:
+            return [
+                (shared_buffers_bytes, name, sizes_by_name.get(name, int(0.5 * gib)))
+                for name in params[0]
+            ]
         if "pg_prewarm" in sql:
             prewarm_calls.append((params[0], params[1]))
             return [(1,)]
@@ -722,21 +744,63 @@ def test_search_index_prewarm_reads_hnsw_then_every_bm25_index_and_never_buffers
     # The heap the lexical pool visits is warmed LAST, after every index.
     assert prewarm_calls[-1] == ("timeline.events attention heap", "bitmap")
     prewarm_calls.pop()
-    assert prewarm_calls[:4] == [
-        (f"derived_search.search_chunk_vectors_{partition}_hnsw_idx", "read")
-        for partition in ("gmail", "slack", "slack_file", "other")
-    ]
-    assert prewarm_calls[4:] == [
-        (f"timeline.{name}", "read")
-        for name in warehouse.bm25_timeline_index_names()
-    ]
-    assert {mode for _name, mode in prewarm_calls} == {"read"}
+    modes = [mode for _name, mode in prewarm_calls]
+    assert set(modes) == {"read", "buffer"}
+    # Overflow "read" targets run FIRST, hot "buffer" targets run SECOND.
+    first_buffer = modes.index("buffer")
+    assert all(mode == "read" for mode in modes[:first_buffer])
+    assert all(mode == "buffer" for mode in modes[first_buffer:])
+    buffered_names = {name for name, mode in prewarm_calls if mode == "buffer"}
+    read_names = {name for name, mode in prewarm_calls if mode == "read"}
+    for partition in ("gmail", "slack", "slack_file", "other"):
+        assert f"derived_search.search_chunk_vectors_{partition}_hnsw_idx" in buffered_names
+    assert "timeline.timeline_events_search_text_bm25_attention_lowvol_idx" in buffered_names
+    assert "timeline.timeline_events_search_text_bm25_idx" in read_names
+    assert "prefetch" not in set(modes)
     assert "prewarmed_signature" in state_updates[-1][0]
     assert state_updates[-1][1] == (
         "new-signature",
         now,
         "new-fingerprint",
     )
+
+
+def test_plan_search_index_prewarm_respects_shared_buffers_budget() -> None:
+    from personal_data_warehouse.postgres import (
+        SEARCH_PREWARM_BUFFER_BUDGET_FRACTION,
+        plan_search_index_prewarm,
+    )
+
+    gib = 1024**3
+    indexes = [
+        ("hnsw_a", 4 * gib),
+        ("hnsw_b", 5 * gib),
+        ("bm25_att", 2 * gib),
+        ("bm25_global", 10 * gib),
+    ]
+    # 8 GiB shared_buffers -> 6 GiB budget: only hnsw_a (4 GiB) + bm25_att (2 GiB) fit.
+    plan_8g = plan_search_index_prewarm(indexes, shared_buffers_bytes=8 * gib)
+    assert plan_8g == [
+        ("hnsw_b", "read"),
+        ("bm25_global", "read"),
+        ("hnsw_a", "buffer"),
+        ("bm25_att", "buffer"),
+    ]
+    # 20 GiB shared_buffers -> 15 GiB budget: hnsw_a + hnsw_b + bm25_att = 11 GiB fit.
+    plan_20g = plan_search_index_prewarm(indexes, shared_buffers_bytes=20 * gib)
+    assert plan_20g == [
+        ("bm25_global", "read"),
+        ("hnsw_a", "buffer"),
+        ("hnsw_b", "buffer"),
+        ("bm25_att", "buffer"),
+    ]
+    # 64 GiB shared_buffers -> 48 GiB budget: everything fits in buffer mode.
+    plan_64g = plan_search_index_prewarm(indexes, shared_buffers_bytes=64 * gib)
+    assert all(mode == "buffer" for _name, mode in plan_64g)
+    # Zero budget falls back cleanly to read mode for every target.
+    plan_zero = plan_search_index_prewarm(indexes, shared_buffers_bytes=0)
+    assert all(mode == "read" for _name, mode in plan_zero)
+    assert SEARCH_PREWARM_BUFFER_BUDGET_FRACTION == 0.75
 
 
 def test_attention_heap_warm_reads_the_tier_heap_through_a_prefetched_bitmap_scan(
@@ -838,6 +902,8 @@ def test_search_index_prewarm_is_skipped_for_same_postmaster_and_fingerprint(
     def query(sql, params=None):
         if "pg_postmaster_start_time" in sql:
             return [(now,)]
+        if "pg_size_bytes" in sql:
+            return [(20 * 1024**3, name, 1024**2) for name in params[0]]
         if "pg_prewarm" in sql:
             prewarm_calls.append((params[0], params[1]))
             return [(1,)]
@@ -9562,10 +9628,104 @@ def test_search_hybrid_exact_rechecks_the_chunk_text_once() -> None:
     exact = sql[sql.index("CREATE OR REPLACE FUNCTION @search_hybrid_exact(") :]
     exact = exact[: exact.index("$exact$;")]
     literal = exact[exact.index("exact_pattern_c := ") : exact.index("ELSE\n                            SELECT array_agg(x.ref)")]
-    assert literal.count("c.text ILIKE") == 3, "only the probe matches chunk text"
+    probe_and_ranking = literal[literal.index("INTO exact_plan;") :]
+    assert probe_and_ranking.count("c.text ILIKE") == 3, "only the probe matches chunk text"
     statements = literal.split("EXECUTE format($lit$")[1:]
     for ranking in statements[1:]:
         assert "c.ctid = ANY ($5)" in ranking.split("$lit$, ", 1)[0]
+
+
+def test_search_hybrid_exact_has_planner_row_estimate_gate() -> None:
+    """Common-word exact scans are skipped via a ~1ms EXPLAIN row-estimate gate."""
+    from personal_data_warehouse.postgres import SEARCH_HYBRID_EXACT_PLANNER_MAX_ROWS
+
+    sql = _search_text_function_sql()
+    exact = sql[sql.index("CREATE OR REPLACE FUNCTION @search_hybrid_exact(") :]
+    exact = exact[: exact.index("$exact$;")]
+    assert "VOLATILE" in exact[: exact.index("AS $exact$")]
+    assert "EXPLAIN (FORMAT JSON) SELECT 1 FROM @search_chunks c WHERE " in exact
+    assert f"IF exact_est_rows > {SEARCH_HYBRID_EXACT_PLANNER_MAX_ROWS} THEN" in exact
+    assert "c.occurred_at > %L::timestamptz - interval ''1 hour''" in exact
+    assert exact.index("INTO exact_plan;") < exact.index("INTO matched_chunks")
+
+
+def test_search_hybrid_exact_planner_gate_skips_common_needles_and_keeps_rare_ones(
+    warehouse: PostgresWarehouse, monkeypatch
+) -> None:
+    """Integration test: planner gate skips needles estimated above the threshold
+    while allowing rare needles and narrowly scoped queries through."""
+    import personal_data_warehouse.postgres as postgres_module
+
+    _ensure_all_table_groups(warehouse)
+    base_time = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    for idx in range(50):
+        adapter = "scan_document" if idx < 2 else "gmail_email"
+        source = "scans" if idx < 2 else "gmail"
+        occurred_at = base_time + timedelta(days=idx)
+        text = f"commonphrase document {idx}" + (" raretoken99" if idx == 49 else "")
+        warehouse._command(
+            """
+            INSERT INTO @timeline_events
+                (adapter, event_id, source, kind, occurred_at, source_table,
+                 search_text, priority, actor, title, snippet, context)
+            VALUES (%s, %s, %s, 'note', %s, 'test_tbl', %s, 'self', 'a', 't', 's', 'c')
+            """,
+            (adapter, f"pgate-{idx}", source, occurred_at, text),
+        )
+        warehouse._command(
+            """
+            INSERT INTO @search_chunks
+                (chunk_id, adapter, event_id, source, context, occurred_at,
+                 chunk_index, anchor, text, text_sha256)
+            VALUES (%s, %s, %s, %s, 'c', %s, 0, %s, %s, %s)
+            """,
+            (
+                f"pgate-c-{idx}",
+                adapter,
+                f"pgate-{idx}",
+                source,
+                occurred_at,
+                f"{adapter}|pgate-{idx}|0",
+                text,
+                f"sha-pgate-{idx}",
+            ),
+        )
+    warehouse._command("ANALYZE @search_chunks")
+
+    # Lower the planner gate threshold to 10 so 50 matching chunks triggers it
+    # while 1-2 matching chunks pass through.
+    monkeypatch.setattr(postgres_module, "SEARCH_HYBRID_EXACT_PLANNER_MAX_ROWS", 10)
+    warehouse._ensure_search_text_function()
+
+    # Unscoped common phrase (50 est rows > 10) -> skipped by planner gate.
+    warehouse._connection.notices.clear()
+    assert warehouse._query("SELECT ref FROM @search_hybrid_exact('commonphrase', 10)") == []
+    assert not warehouse._connection.notices, warehouse._connection.notices
+    # Rare token (<= 10 est rows) -> passes planner gate and returns its ref.
+    rare_refs = [
+        r[0] for r in warehouse._query("SELECT ref FROM @search_hybrid_exact('raretoken99', 10)")
+    ]
+    assert not warehouse._connection.notices, warehouse._connection.notices
+    assert rare_refs == ["gmail_email:pgate-49"]
+    # Same common phrase scoped to scans (2 rows <= 10) -> passes planner gate.
+    scoped_refs = [
+        r[0]
+        for r in warehouse._query(
+            "SELECT ref FROM @search_hybrid_exact('commonphrase', 10, ARRAY['scans'])"
+        )
+    ]
+    assert not warehouse._connection.notices, warehouse._connection.notices
+    assert set(scoped_refs) == {"scan_document:pgate-0", "scan_document:pgate-1"}
+    # Same common phrase scoped by recent since (2 rows <= 10) -> passes planner gate.
+    since_refs = [
+        r[0]
+        for r in warehouse._query(
+            "SELECT ref FROM @search_hybrid_exact('commonphrase', 10, NULL, %s)",
+            (base_time + timedelta(days=48),),
+        )
+    ]
+    assert not warehouse._connection.notices, warehouse._connection.notices
+    assert set(since_refs) == {"gmail_email:pgate-48", "gmail_email:pgate-49"}
 
 
 def test_search_hybrid_exact_probe_runs_on_parallel_workers_and_restores_the_planner() -> None:

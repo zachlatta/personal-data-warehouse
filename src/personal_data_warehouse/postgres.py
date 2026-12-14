@@ -750,6 +750,57 @@ SEARCH_CACHE_RESIDENCY_FLOOR = 0.20
 #: attention pages are on disk. The gauge has existed since 2026-11-11, so the
 #: 11-05..07 window has no reading of it.
 TIMELINE_HEAP_RESIDENCY_FLOOR = 0.10
+#: Fraction of ``shared_buffers`` that search-index prewarm may fill in
+#: ``buffer`` mode. On a 20 GiB ``shared_buffers`` host (15 GiB budget) this
+#: holds all four HNSW graphs plus the attention and low-volume BM25 indexes
+#: (~38% of total search index bytes, comfortably above
+#: ``SEARCH_CACHE_RESIDENCY_FLOOR``) while leaving 25% (5 GiB) free for the
+#: attention heap warm and active queries. Larger global BM25 indexes overflow
+#: into ``read`` mode (OS page cache) instead of evicting ``shared_buffers``.
+SEARCH_PREWARM_BUFFER_BUDGET_FRACTION = 0.75
+
+
+def _bm25_prewarm_priority(index_name: str) -> int:
+    """Rank timeline BM25 indexes for shared_buffers residency (lower is hotter)."""
+    if "_attention_" in index_name:
+        return 0
+    if "_lowvol_" in index_name and "_agent_work_" not in index_name:
+        return 1
+    if "_agent_work_" in index_name:
+        return 2
+    return 3
+
+
+def plan_search_index_prewarm(
+    index_sizes: Sequence[tuple[str, int]],
+    *,
+    shared_buffers_bytes: int,
+    buffer_budget_fraction: float = SEARCH_PREWARM_BUFFER_BUDGET_FRACTION,
+) -> list[tuple[str, str]]:
+    """Choose ``buffer`` vs ``read`` modes for search indexes within shared_buffers.
+
+    ``index_sizes`` must be ordered from highest to lowest priority for
+    ``shared_buffers`` residency (HNSW graphs, then scoped/low-volume BM25,
+    then global BM25). Indexes that fit within
+    ``shared_buffers_bytes * buffer_budget_fraction`` are warmed with
+    ``buffer`` so they populate ``pg_buffercache`` (which
+    ``measure_search_residency`` and ``should_rewarm_search_indexes`` check);
+    indexes that would overflow the budget fall back to ``read`` (OS page
+    cache). ``read`` targets execute first so they never compete with the
+    subsequent ``buffer`` pass.
+    """
+    budget = int(max(shared_buffers_bytes, 0) * max(buffer_budget_fraction, 0.0))
+    buffered_bytes = 0
+    read_targets: list[tuple[str, str]] = []
+    buffer_targets: list[tuple[str, str]] = []
+    for name, size_bytes in index_sizes:
+        size = max(int(size_bytes), 0)
+        if budget > 0 and buffered_bytes + size <= budget:
+            buffer_targets.append((name, "buffer"))
+            buffered_bytes += size
+        else:
+            read_targets.append((name, "read"))
+    return read_targets + buffer_targets
 
 _BM25_SUMMARY_TOTAL = re.compile(
     r"Total:\s*(?P<segments>\d+)\s+segments?,\s*(?P<pages>\d+)\s+pages"
@@ -816,6 +867,12 @@ SEARCH_HYBRID_EXACT_MAX_WORDS = 3
 # it. Only one of the 74 labeled needles exceeds it, and the leg never ranked
 # that one's answer.
 SEARCH_HYBRID_EXACT_MAX_CHUNK_MATCHES = 5000
+# Planner row-estimate gate for search_hybrid_exact: common words spend 1.2-1.6s
+# scanning search_chunks_text_trgm_idx only to exceed LIMIT 5001 and return 0
+# rows. A ~1ms EXPLAIN (FORMAT JSON) skips scans whose planner estimate is
+# already >4x the cap (giving 4x headroom against planner overestimates while
+# skipping hopeless common needles like "meeting", "invoice", or common phrases).
+SEARCH_HYBRID_EXACT_PLANNER_MAX_ROWS = SEARCH_HYBRID_EXACT_MAX_CHUNK_MATCHES * 4
 # search_text_exact() raises below this needle length, so the leg must not be
 # attempted for a shorter query.
 SEARCH_HYBRID_EXACT_MIN_CHARS = 3
@@ -19548,6 +19605,8 @@ class PostgresWarehouse:
                 str(SEARCH_HYBRID_LEXICAL_HEAD_WEIGHT),
                 str(SEARCH_HYBRID_LEXICAL_HEAD_RANKS),
                 str(SEARCH_HYBRID_EXACT_MAX_WORDS),
+                str(SEARCH_HYBRID_EXACT_MAX_CHUNK_MATCHES),
+                str(SEARCH_HYBRID_EXACT_PLANNER_MAX_ROWS),
                 str(SEARCH_HYBRID_MIN_CANDIDATES),
                 str(SEARCH_HYBRID_MAX_CANDIDATES),
                 str(SEARCH_HYBRID_AGENT_CANDIDATE_MULTIPLIER),
@@ -19637,46 +19696,72 @@ class PostgresWarehouse:
         return bool(rows and rows[0][0])
 
     def _search_index_prewarm_targets(self) -> list[tuple[str, str]]:
-        """Search index regclass names and their measured-best warm modes.
+        """Search index regclass names in shared_buffers priority order.
 
-        HNSW is larger than ``shared_buffers`` and random-walked, so read it
-        through the kernel cache before filling the scarce Postgres buffers.
-        ``buffer`` alone left only about 9% of the graph resident in the OS
-        cache after a production REINDEX on 2026-09-02; warming the kernel
-        cache first took contract-audit hybrid p50 from 2.44s to 0.21s.  BM25
-        is read last rather than buffered so it does not evict the ANN graph
-        from Postgres's 8 GiB pool.
+        HNSW graphs are random-walked on every hybrid search, followed by the
+        scoped/low-volume BM25 indexes (attention, general lowvol, agent_work)
+        that serve C3's recommended priority scopes, and finally the multi-GB
+        global BM25 indexes.
 
-        There is deliberately no ``buffer`` pass any more.  HNSW is 10.3 GB
-        against an 8 GB ``shared_buffers``, so loading it through pg_prewarm's
-        buffer mode evicted every other page the search path held -- and on
-        2026-09-20 that load ran 17 times a day behind the timeline's
-        post-reconcile warm.  Postgres fills its own pool from the warmed
-        kernel cache on first use; the kernel cache is what a warm restores.
+        ``_resolve_search_index_prewarm_targets`` sizes the ``buffer`` pass
+        dynamically against ``current_setting('shared_buffers')`` (capped at
+        ``SEARCH_PREWARM_BUFFER_BUDGET_FRACTION`` so ``shared_buffers`` is
+        never overflowed, leaving room for ``warm_attention_heap`` and active
+        queries) and demotes overflow indexes to synchronous ``read`` (OS page
+        cache). Using ``buffer`` for the hot working set populates
+        ``pg_buffercache`` directly, aligning prewarm with what
+        ``measure_search_residency`` and ``should_rewarm_search_indexes``
+        measure instead of leaving ``shared_buffers`` cold and re-reading every
+        six hours.
 
-        The kernel-cache mode is ``read``, not ``prefetch``.  ``prefetch`` is
-        an asynchronous ``posix_fadvise(WILLNEED)`` hint: on 2026-09-19 a
-        forced warm reported 3.46M blocks in 26 seconds and ``fincore`` then
-        found 1% of HNSW and 10% of BM25 resident -- the hint had been
-        dropped under memory pressure and the warm was a fiction with a
-        success log line.  ``read`` pulls the pages synchronously (10 GB of
-        HNSW in 9.6s, 6.7 GB of BM25 in 4.4s on the same host) and the
-        residency it reports is real.
+        The kernel-cache fallback is ``read``, never ``prefetch`` (which is an
+        asynchronous ``posix_fadvise(WILLNEED)`` hint that the kernel dropped
+        under memory pressure on 2026-09-19).
         """
 
         hnsw = search_vector_hnsw_index_specs()
-        bm25 = [
-            spec
-            for spec in POSTGRES_INDEXES
-            if spec.table == "timeline_events" and spec.requires_pg_textsearch
+        bm25 = sorted(
+            (
+                spec
+                for spec in POSTGRES_INDEXES
+                if spec.table == "timeline_events" and spec.requires_pg_textsearch
+            ),
+            key=lambda spec: _bm25_prewarm_priority(spec.name),
+        )
+        hnsw_targets = [
+            (f"{self._object_schema(spec.table)}.{spec.name}", "buffer")
+            for spec in hnsw
         ]
-        hnsw_names = [
-            f"{self._object_schema(spec.table)}.{spec.name}" for spec in hnsw
-        ]
-        return [(name, "read") for name in hnsw_names] + [
-            (f"{self._object_schema(spec.table)}.{spec.name}", "read")
+        bm25_targets = [
+            (
+                f"{self._object_schema(spec.table)}.{spec.name}",
+                "buffer" if _bm25_prewarm_priority(spec.name) < 3 else "read",
+            )
             for spec in bm25
         ]
+        return hnsw_targets + bm25_targets
+
+    def _resolve_search_index_prewarm_targets(
+        self, targets: Sequence[tuple[str, str]]
+    ) -> list[tuple[str, str]]:
+        """Assign ``buffer`` vs ``read`` modes from live shared_buffers and index sizes."""
+        if not targets:
+            return []
+        names = [name for name, _mode in targets]
+        rows = self._query(
+            "SELECT pg_size_bytes(current_setting('shared_buffers'))::bigint, "
+            "wanted.name, COALESCE(pg_relation_size(to_regclass(wanted.name)), 0)::bigint "
+            "FROM unnest(%s::text[]) WITH ORDINALITY AS wanted(name, ord) "
+            "ORDER BY wanted.ord",
+            (names,),
+        )
+        if not rows:
+            return list(targets)
+        shared_buffers_bytes = int(rows[0][0] or 0)
+        index_sizes = [(str(row[1]), int(row[2] or 0)) for row in rows]
+        return plan_search_index_prewarm(
+            index_sizes, shared_buffers_bytes=shared_buffers_bytes
+        )
 
     def _existing_search_index_targets(
         self, targets: Sequence[tuple[str, str]]
@@ -19761,8 +19846,9 @@ class PostgresWarehouse:
         ):
             return {"warmed": False, "reason": "current", "blocks": 0}
 
+        planned_targets = self._resolve_search_index_prewarm_targets(targets)
         blocks = 0
-        for relation_name, mode in targets:
+        for relation_name, mode in planned_targets:
             rows = self._query(
                 "SELECT pg_prewarm(%s::regclass, %s)",
                 (relation_name, mode),
@@ -21799,7 +21885,9 @@ class PostgresWarehouse:
             RETURNS TABLE (ref text, rnk bigint)
             LANGUAGE plpgsql
             SET jit = off
-            STABLE
+            -- VOLATILE only because the planner gate EXPLAINs the chunk probe,
+            -- which Postgres refuses inside a STABLE function. It reads only.
+            VOLATILE
             AS $exact$
             DECLARE
                 per_source integer := least(greatest(coalesce(max_results, 50), 1), """
@@ -21808,6 +21896,9 @@ class PostgresWarehouse:
                 exact_refs text[];
                 chat_exact_refs text[];
                 matched_chunks tid[];
+                exact_plan json;
+                exact_plan_where text;
+                exact_est_rows numeric;
                 saved_parallel_setup_cost text;
                 saved_parallel_tuple_cost text;
                 saved_min_parallel_scan text;
@@ -21912,6 +22003,45 @@ class PostgresWarehouse:
                                 exact_needle_b, '\', '\\'), '%', '\%'), '_', '\_') || '%';
                             exact_pattern_c := '%' || replace(replace(replace(
                                 exact_needle_c, '\', '\\'), '%', '\%'), '_', '\_') || '%';
+                            -- Planner row-estimate gate (~1ms): skip hopeless
+                            -- common-word trigram scans that would spend >1s
+                            -- only to hit LIMIT 5001 and return 0 rows.
+                            -- Deduplicate identical pattern variants so the
+                            -- planner does not triple-count the same ILIKE, and
+                            -- keep c.occurred_at bare on the left so Postgres
+                            -- uses its occurred_at histogram for scoped queries.
+                            exact_plan_where := format('c.text ILIKE %L ESCAPE ''\''', exact_pattern);
+                            IF exact_pattern_b IS DISTINCT FROM exact_pattern THEN
+                                exact_plan_where := exact_plan_where
+                                    || format(' OR c.text ILIKE %L ESCAPE ''\''', exact_pattern_b);
+                            END IF;
+                            IF exact_pattern_c IS DISTINCT FROM exact_pattern
+                               AND exact_pattern_c IS DISTINCT FROM exact_pattern_b THEN
+                                exact_plan_where := exact_plan_where
+                                    || format(' OR c.text ILIKE %L ESCAPE ''\''', exact_pattern_c);
+                            END IF;
+                            exact_plan_where := '(' || exact_plan_where || ')';
+                            IF sem_adapters IS NOT NULL THEN
+                                exact_plan_where := exact_plan_where
+                                    || format(' AND c.adapter = ANY (%L::text[])', sem_adapters);
+                            END IF;
+                            IF since IS NOT NULL THEN
+                                exact_plan_where := exact_plan_where
+                                    || format(
+                                        ' AND c.occurred_at > %L::timestamptz - interval ''1 hour''',
+                                        since
+                                    );
+                            END IF;
+                            EXECUTE $q$EXPLAIN (FORMAT JSON) SELECT 1 FROM @search_chunks c WHERE $q$
+                                || exact_plan_where
+                              INTO exact_plan;
+                            exact_est_rows := COALESCE(
+                                (exact_plan -> 0 -> 'Plan' ->> 'Plan Rows')::numeric,
+                                0
+                            );
+                            IF exact_est_rows > """ + str(SEARCH_HYBRID_EXACT_PLANNER_MAX_ROWS) + r""" THEN
+                                exact_refs := NULL;
+                            ELSE
                             -- One trigram recheck, not three. Until 2026-10-27
                             -- a count gate, the plain-document refs and the
                             -- conversation-window refs each re-ran the same
@@ -22101,6 +22231,7 @@ class PostgresWarehouse:
                                 coalesce(exact_refs, ARRAY[]::text[])
                                 || coalesce(chat_exact_refs, ARRAY[]::text[])
                             )[1:per_source];
+                            END IF;
                             END IF;
                         ELSE
                             SELECT array_agg(x.ref)
