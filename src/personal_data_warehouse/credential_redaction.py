@@ -38,6 +38,13 @@ _BASE64_CHAR = re.compile(r'[A-Za-z0-9+/]')
 _BEARER = re.compile(r'(?i)bearer[ \t]+([A-Za-z0-9._~+/=-]{16,})')
 _LABEL = (r'(?:secret[ _-]?access[ _-]?key|client[ _-]?secret|secret[ _-]?key|private[ _-]?key|'
           r'api[ _-]?key|apikey|passphrase|password|passwd|secret|token)')
+_PROSE_LABEL_PATTERN = r'(?:access[ _-]?key|' + _LABEL + r')'
+_PROSE_LABEL = re.compile(r'(?i)' + _PROSE_LABEL_PATTERN)
+_PROSE_MIN = 24
+_PROSE_MAX_WORDS = 6
+_PROSE_MAX_CHUNK = 512
+_UUID = re.compile(r'(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+_PROSE_TOKEN_CHARS = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-')
 # The label is matched alone and its identifier found by a bounded walk back:
 # a lazy identifier prefix in the pattern is quadratic on long base64 runs.
 _LABELLED = re.compile(r'(?i)(' + _LABEL + r')[ \t]*\\*["\']?[ \t]*[:=][ \t]*\\*["\']?[ \t]*'
@@ -74,8 +81,10 @@ _MARKER_KIND = re.compile(r'\[REDACTED:([a-z_]+):[0-9a-f]{6}\]')
 _PREFILTER_HEAD = (r"pdw_|u00(09|2[0-57-9a-f]|3[0-9abd]|[4-7][0-9a-f])|xox[abcdepr]|gh[pousr]_|github_pat_|sk_cdn_|"
                    r"(^|[^a-z0-9_-]|[ntrbf]|u00[0-9a-f]{2})sk-[a-z0-9_-]{20}|private key|bearer|"
                    r"(akia|asia)[a-z0-9]{16}|")
-SQL_PREFILTER = (_PREFILTER_HEAD + r"://[^[:space:]/]*@|" + _LABEL + r"""[[:space:]"'t]*[:=]""")
-_PREFILTER = re.compile('(?i)' + _PREFILTER_HEAD + r"://[^\s/]*@|" + _LABEL + r"""[\s"'t]*[:=]""")
+SQL_PREFILTER = (_PREFILTER_HEAD + r"://[^[:space:]/]*@|" + _LABEL + r"""[[:space:]"'t]*[:=]|""" +
+                 _PROSE_LABEL_PATTERN + r"""(?:[[:space:]]+[^[:space:]]+){0,6}(?:[[:space:]"'`(\[]+|[nt])[a-z0-9_-]{24}""")
+_PREFILTER = re.compile('(?i)' + _PREFILTER_HEAD + r"://[^\s/]*@|" + _LABEL + r"""[\s"'t]*[:=]|""" +
+                        _PROSE_LABEL_PATTERN + r"""(?:\s+\S+){0,6}(?:[\s"'`(\[]+|[nt])[a-z0-9_-]{24}""")
 
 
 def might_contain_credential(value: str) -> bool:
@@ -101,6 +110,12 @@ def _placeholder(value):
 def _secret_value(value):
     return (len(value) >= 8 and _has_letter_and_digit(value) and not _placeholder(value) and
             not ('_' in value and all(c in _ENV_CHARS for c in value)))
+
+
+def _is_prose_secret_token(value):
+    return (len(value) >= _PROSE_MIN and all(c in _PROSE_TOKEN_CHARS for c in value) and
+            _has_letter_and_digit(value) and not _placeholder(value) and
+            not ('_' in value and all(c in _ENV_CHARS for c in value)) and not _UUID.match(value))
 
 
 def _not_secret_label(label):
@@ -170,6 +185,59 @@ def _text_edits(value):
                 m.end() < len(value) and value[m.end()] == '('):
             continue
         candidates.append((m.start(2), m.end(2), 'password' if 'pass' in label.lower() else 'secret'))
+    for m in _PROSE_LABEL.finditer(value):
+        if m.end() < len(value) and (value[m.end()] in _IDENTIFIER or value[m.end()] in ':=/(!?;'):
+            continue
+        start = m.start()
+        while start > max(0, m.start() - _IDENTIFIER_WALK) and value[start - 1] in _IDENTIFIER:
+            start -= 1
+        if start > 0 and value[start - 1] == '/':
+            continue
+        check_start = start
+        if check_start > 0 and value[check_start - 1] == ' ':
+            w = check_start - 1
+            while w > max(0, check_start - 1 - _IDENTIFIER_WALK) and value[w - 1] in _IDENTIFIER:
+                w -= 1
+            if w < check_start - 1:
+                check_start = w
+        if _not_secret_label(value[check_start:m.end()]):
+            continue
+        pos = m.end()
+        while pos < len(value) and value[pos] in ',)]"\'`':
+            pos += 1
+        for _ in range(_PROSE_MAX_WORDS + 1):
+            newlines = 0
+            while pos < len(value) and value[pos] in _WS:
+                if value[pos] == '\n':
+                    newlines += 1
+                pos += 1
+            if newlines >= 2 or pos >= len(value):
+                break
+            raw_start = pos
+            limit = min(len(value), raw_start + _PROSE_MAX_CHUNK)
+            while pos < limit and value[pos] not in _WS:
+                pos += 1
+            if pos == limit and pos < len(value) and value[pos] not in _WS:
+                break
+            raw_end = pos
+            tok_start, tok_end = raw_start, raw_end
+            while tok_start < tok_end and value[tok_start] in '"\'`([':
+                tok_start += 1
+            sentence_end = False
+            while tok_end > tok_start and value[tok_end - 1] in '"\'`)],;!?':
+                if value[tok_end - 1] in ';!?':
+                    sentence_end = True
+                tok_end -= 1
+            if tok_end > tok_start and value[tok_end - 1] == '.':
+                sentence_end = True
+                tok_end -= 1
+                while tok_end > tok_start and value[tok_end - 1] in '"\'`)]':
+                    tok_end -= 1
+            if tok_start < tok_end and _is_prose_secret_token(value[tok_start:tok_end]):
+                candidates.append((tok_start, tok_end, 'labelled'))
+                break
+            if sentence_end:
+                break
     accepted = []
     for start, end, kind in candidates:
         if not any(start < b and end > a for a, b, _ in accepted):

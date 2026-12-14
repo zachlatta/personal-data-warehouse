@@ -625,6 +625,7 @@ is dropped, and a credential owns its digits, so no card mask lands inside one):
 | `aws_secret_key` | a standalone 40-character mixed-case alphanumeric run (delimited by whitespace, quotes, `=:,;`, `\|` or brackets, so not a slice of a URL path or encoding) in a value that also holds an `AKIA`/`ASIA` access key id (the id is kept) |
 | `bearer_token` | the token after `Bearer ` |
 | `password`, `secret` | the value after a label ending in `password`, `passwd`, `passphrase`, `secret`, `secret key`, `secret access key`, `client secret`, `private key`, `api key` or `token` and `:` or `=` (or a JSON field with such a key); paging, counter, tracking and public-client labels (`next_page_token`/`nextPageToken`, `max_tokens`, `email_token`, `clientToken`) and file paths (`/etc/passwd:`) are excluded |
+| `labelled` | a standalone 24+ character `[A-Za-z0-9_-]` token (letter + digit, not a UUID, placeholder, URL, or file path) within 6 words after a credential label (`api key`, `token`, `secret`, `password`, `access key`, `private key`, …) in prose; same not-secret label exclusions apply |
 
 Every token and labelled value must hold a letter and a digit, be 8+ characters, and
 not look like a placeholder (`$VAR`, `<token>`, `{…}`, `***`, `...`, `your…`,

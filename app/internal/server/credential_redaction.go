@@ -29,6 +29,14 @@ const credentialDelimiters = " \t\n\r\f\v\"'=:,;()[]{}<>|`\\"
 const credentialLabel = `(?:secret[ _-]?access[ _-]?key|client[ _-]?secret|secret[ _-]?key|private[ _-]?key|` +
 	`api[ _-]?key|apikey|passphrase|password|passwd|secret|token)`
 
+const credentialProseLabelPattern = `(?i)(?:access[ _-]?key|` + credentialLabel + `)`
+
+const (
+	credentialProseMin      = 24
+	credentialProseMaxWords = 6
+	credentialProseMaxChunk = 512
+)
+
 var (
 	credentialURL    = regexp.MustCompile(`(?i)(?:postgres(?:ql)?|mysql|mariadb|rediss?|amqps?|mongodb(?:\+srv)?|https?)://([^ \t\n\r\f\v/@:?#'"<>\[\]\\]*):([^ \t\n\r\f\v/@?#'"<>\[\]\\]+)@`)
 	credentialPDW    = regexp.MustCompile(`(pdw_[a-z0-9]{12,24}_)([A-Za-z0-9_-]{30,})`)
@@ -49,6 +57,8 @@ var (
 	// back, as Python does (a lazy prefix is quadratic in Python's engine).
 	credentialLabelled = regexp.MustCompile(`(?i)(` + credentialLabel + `)[ \t]*\\*["']?[ \t]*[:=][ \t]*\\*["']?[ \t]*` +
 		"([^ \\t\\n\\r\\f\\v\"'\\\\`,;&|<>(){}\\[\\]]+)")
+	credentialProseLabel = regexp.MustCompile(credentialProseLabelPattern)
+	credentialUUID       = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	credentialLabelKey  = regexp.MustCompile(`(?i)^(?:[A-Za-z0-9_. -]*?` + credentialLabel + `)$`)
 	credentialNotSecret = regexp.MustCompile(`(?i)(?:^|[_. 0-9-])(?:page|next|prev|previous|continuation|sync|cursor|csrf|xsrf|idempotency|pagination|max|min|num|total|input|output|cache|count|reasoning|completion|prompt|email|visit|client|set)[ _-]?token$`)
 	// camelCase identifiers (nextPageToken) are split before the check above.
@@ -100,6 +110,18 @@ func credentialPlaceholderValue(s string) bool {
 
 func credentialSecretValue(s string) bool {
 	return utf8.RuneCountInString(s) >= 8 && hasLetterAndDigit(s) && !credentialPlaceholderValue(s) && !credentialEnvName.MatchString(s)
+}
+
+func isProseSecretToken(s string) bool {
+	if len(s) < credentialProseMin {
+		return false
+	}
+	for _, c := range []byte(s) {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return hasLetterAndDigit(s) && !credentialPlaceholderValue(s) && !credentialEnvName.MatchString(s) && !credentialUUID.MatchString(s)
 }
 
 // Real Slack tokens are 40+ characters; shorter ones are test or doc fakes.
@@ -219,6 +241,84 @@ func credentialTextEdits(s string) []cardEdit {
 			kind = "password"
 		}
 		candidates = append(candidates, credentialCandidate{m[4], m[5], kind})
+	}
+	for _, m := range credentialProseLabel.FindAllStringIndex(s, -1) {
+		if m[1] < len(s) && (cardWordByte(s[m[1]]) || strings.ContainsRune(".-:=/(!?;", rune(s[m[1]]))) {
+			continue
+		}
+		start := m[0]
+		for start > 0 && start > m[0]-credentialIdentifierWalk && (cardWordByte(s[start-1]) || s[start-1] == '.' || s[start-1] == '-') {
+			start--
+		}
+		if start > 0 && s[start-1] == '/' {
+			continue
+		}
+		checkStart := start
+		if checkStart > 0 && s[checkStart-1] == ' ' {
+			w := checkStart - 1
+			for w > 0 && w > checkStart-1-credentialIdentifierWalk && (cardWordByte(s[w-1]) || s[w-1] == '.' || s[w-1] == '-') {
+				w--
+			}
+			if w < checkStart-1 {
+				checkStart = w
+			}
+		}
+		if credentialNotSecretLabel(s[checkStart:m[1]]) {
+			continue
+		}
+		pos := m[1]
+		for pos < len(s) && strings.IndexByte(",)]\"'`", s[pos]) >= 0 {
+			pos++
+		}
+		for words := 0; pos < len(s) && words <= credentialProseMaxWords; words++ {
+			newlines := 0
+			for pos < len(s) && strings.IndexByte(" \t\n\r\f\v", s[pos]) >= 0 {
+				if s[pos] == '\n' {
+					newlines++
+				}
+				pos++
+			}
+			if newlines >= 2 || pos >= len(s) {
+				break
+			}
+			rawStart := pos
+			limit := rawStart + credentialProseMaxChunk
+			if limit > len(s) {
+				limit = len(s)
+			}
+			for pos < limit && strings.IndexByte(" \t\n\r\f\v", s[pos]) < 0 {
+				pos++
+			}
+			if pos == limit && pos < len(s) && strings.IndexByte(" \t\n\r\f\v", s[pos]) < 0 {
+				break
+			}
+			rawEnd := pos
+			tokStart, tokEnd := rawStart, rawEnd
+			for tokStart < tokEnd && strings.IndexByte("\"'`([", s[tokStart]) >= 0 {
+				tokStart++
+			}
+			sentenceEnd := false
+			for tokEnd > tokStart && strings.IndexByte("\"'`)],;!?", s[tokEnd-1]) >= 0 {
+				if strings.IndexByte(";!?", s[tokEnd-1]) >= 0 {
+					sentenceEnd = true
+				}
+				tokEnd--
+			}
+			if tokEnd > tokStart && s[tokEnd-1] == '.' {
+				sentenceEnd = true
+				tokEnd--
+				for tokEnd > tokStart && strings.IndexByte("\"'`)]", s[tokEnd-1]) >= 0 {
+					tokEnd--
+				}
+			}
+			if tokStart < tokEnd && isProseSecretToken(s[tokStart:tokEnd]) {
+				candidates = append(candidates, credentialCandidate{tokStart, tokEnd, "labelled"})
+				break
+			}
+			if sentenceEnd {
+				break
+			}
+		}
 	}
 	accepted := []cardEdit{}
 	for _, c := range candidates {

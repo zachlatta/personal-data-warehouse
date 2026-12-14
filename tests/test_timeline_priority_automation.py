@@ -1514,3 +1514,67 @@ def test_gmail_keeps_hotel_bills_and_notification_subdomains_out_of_direct(wareh
     assert actual["zach@zachlatta.com|m-hotel-bill"] == "noise"
     assert actual["zach@zachlatta.com|m-hotel-res"] == "cc"
     assert actual["zach@zachlatta.com|m-human"] == "direct"
+
+
+def test_argon_email_run_harness_openers_classify_background_while_delivery_and_interactive_stay_self(
+    warehouse,
+):
+    """Email-run harness envelopes in Antigravity (argon) sessions must land on
+    background even when they quote a delivered Gmail message, while an actual
+    email-delivery turn and an interactive typed request stay self."""
+    _ensure_all_source_tables(warehouse)
+    quoted_mail = (
+        "An email was received at zrl-bot@example.test.\n"
+        "------------------------\n"
+        "From: Zach Latta <control@example.test>\n"
+        "To: zrl-bot@example.test\n"
+        "Subject: fictional errand\n\n"
+        "Please check the fictional reservation.\n---\n"
+        "Gmail message 9a8b7c in thread 1d2e3f, in the mailbox that received it."
+    )
+    follow_up_opener = (
+        "For follow-up email replies, compare your answer with earlier sent replies in the thread. "
+        'Use "Correction:" only when an earlier reply was wrong.\n\n' + quoted_mail
+    )
+    continue_run_opener = (
+        "Continue your earlier email task in new run 11111111-2222-3333-4444-555555555555 "
+        "(earlier run aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee is over).\n\n" + quoted_mail
+    )
+    continue_run_bare = (
+        "Continue your earlier email task in new run 22222222-3333-4444-5555-666666666666 "
+        "(earlier run bbbbbbbb-cccc-dddd-eeee-ffffffffffff is over). Resume the pending check."
+    )
+    email_delivery_turn = (
+        "A new email in this run's thread, from Zach Latta <control@example.test>:\n\n"
+        "Re: fictional errand\n\n"
+        "From: Zach Latta <control@example.test>\n"
+        "Actually book Tuesday instead.\n---\n"
+        "Gmail message 4f5e6d in thread 1d2e3f, in the mailbox that received it."
+    )
+    interactive_turn = "help me refactor the fictional parser module in this repo"
+
+    rows = [
+        ("followup-sess", "t0", 0, follow_up_opener, "/fictional/worktrees/abc/wf-zach-email-task-1"),
+        ("followup-sess", "t1", 1, email_delivery_turn, "/fictional/worktrees/abc/wf-zach-email-task-1"),
+        ("continue-sess", "t0", 0, continue_run_opener, "/fictional/worktrees/abc/wf-zach-email-task-2"),
+        ("continue-bare", "t0", 0, continue_run_bare, "/fictional/worktrees/abc/wf-zach-email-task-3"),
+        ("interactive-sess", "t0", 0, interactive_turn, "/fictional/repo"),
+    ]
+    for session_id, event_uuid, seq, text, cwd in rows:
+        warehouse._command(
+            "INSERT INTO @argon_events (source,session_id,event_uuid,seq,occurred_at,"
+            "role,text,cwd,ingested_at) "
+            "VALUES ('argon',%s,%s,%s,%s,'user',%s,%s,%s)",
+            (session_id, event_uuid, seq, _NOW + timedelta(seconds=seq), text, cwd, _NOW),
+        )
+    _run_agent_adapters(warehouse)
+    actual = _agent_priorities(warehouse)
+    assert actual["argon|followup-sess"] == "background"
+    assert actual["argon|followup-sess|0"] == "background"
+    assert actual["argon|followup-sess|1"] == "self"
+    assert actual["argon|continue-sess"] == "background"
+    assert actual["argon|continue-sess|0"] == "background"
+    assert actual["argon|continue-bare"] == "background"
+    assert actual["argon|continue-bare|0"] == "background"
+    assert actual["argon|interactive-sess"] == "self"
+    assert actual["argon|interactive-sess|0"] == "self"

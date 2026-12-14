@@ -62,6 +62,18 @@ def test_credential_prefilter_selects_a_hack_club_cdn_key(warehouse):
         assert warehouse._query('SELECT ' + sql_prefilter('%s', scope='credentials'), (value,))[0][0]
 
 
+def test_credential_prefilter_selects_prose_labelled_credentials(warehouse):
+    from personal_data_warehouse.card_prefilter import sql_prefilter
+    from tests.credential_redaction_properties import expand
+    key = expand('<<prose43>>')
+    plain = 'here is the production api key to use ' + key
+    newline = 'here is the production api key\n' + key
+    escaped = '"' + ''.join(r'\u%04x' % ord(c) for c in plain) + '"'
+    for value in (plain, json.dumps({'text': plain}), json.dumps({'text': newline}), escaped):
+        assert ScrubSelector('credentials').count(value) == 1
+        assert warehouse._query('SELECT ' + sql_prefilter('%s', scope='credentials'), (value,))[0][0]
+
+
 @pytest.mark.parametrize('dirty', ['source', 'timeline', 'chunk'])
 def test_credentials_rebuild_all_database_copies(warehouse, dirty, tmp_path):
     from personal_data_warehouse.scrub_conversation_cards import discover, scrub, write_plan, read_plan

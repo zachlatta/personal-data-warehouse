@@ -3893,6 +3893,15 @@ def _agent_delegated_prompt(alias: str) -> str:
         ) END)"""
 
 
+# Workflow harness envelopes for email-task runs: the follow-up reply instruction
+# wrapper and the continuation handoff naming both run UUIDs. Even when they quote
+# a delivered Gmail message, the envelope turn is machinery, not Zach's own act.
+_AGENT_EMAIL_RUN_HARNESS_PATTERN = (
+    r"'^\s*for follow-up email replies,\s+compare your answer with earlier sent replies in the thread\M"
+    r"|\min new run [0-9a-f-]{36} \(earlier run [0-9a-f-]{36} is over\)'"
+)
+
+
 def _agent_harness_metadata(alias: str) -> str:
     # Claude's user-channel loops/compactions carry provenance even when their
     # wording is an ordinary request. parent_uuid alone is just turn threading.
@@ -3913,6 +3922,7 @@ def _agent_harness_metadata(alias: str) -> str:
         f"OR {alias}.text ~* {_AGENT_SCHEDULE_ENVELOPE_PATTERN} "
         # Workflow dispatcher envelope with a run identity; no task vocabulary.
         f"OR {alias}.text ~* 'this is run [0-9a-f-]{{36}} of the workflow' "
+        f"OR {_agent_opening(alias)} ~* {_AGENT_EMAIL_RUN_HARNESS_PATTERN} "
         f"OR {_agent_opening(alias)} ~* '\\(factory task run [0-9a-f-]{{8,36}}' "
         f"OR ({alias}.entrypoint = 'sdk-cli' "
         f"    AND {_agent_opening(alias)} ~* '(^|[.!?\\n]\\s*)you run on [[:alnum:].-]+\\.') "
@@ -4451,6 +4461,7 @@ _ZACH_SYNCED_MAIL_DOMAINS = ("zachlatta.com", "hackclub.com")
 _AGENT_ZACH_EMAIL_SENDER = "substring(e.text FROM '\nFrom: Zach Latta <([^>\n]+)>')"
 _AGENT_DELIVERS_ZACH_EMAIL = (
     "(e.role = 'user' AND e.text ~ 'Gmail message [0-9a-f]+ in thread [0-9a-f]+' "
+    f"AND NOT ({_agent_opening('e')} ~* {_AGENT_EMAIL_RUN_HARNESS_PATTERN}) "
     f"AND {_AGENT_ZACH_EMAIL_SENDER} !~* "
     f"'@({'|'.join(d.replace('.', '[.]') for d in _ZACH_SYNCED_MAIL_DOMAINS)})$')"
 )
