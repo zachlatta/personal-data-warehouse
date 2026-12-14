@@ -10,9 +10,8 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
-
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mutations"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
@@ -50,7 +49,7 @@ func OpenPostgres(ctx context.Context, databaseURL string, timeout time.Duration
 	if databaseURL == "" {
 		return nil, errors.New("POSTGRES_DATABASE_URL must be set")
 	}
-	db, err := sql.Open("pgx", databaseURL)
+	db, err := pgpool.Open(databaseURL, pgpool.PoolMutationWorker)
 	if err != nil {
 		return nil, err
 	}

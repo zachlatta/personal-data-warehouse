@@ -149,6 +149,13 @@ FINDING_CHECKSUMS_DISABLED = "checksums_disabled"
 #: by a daily or weekly job still keeps the row failing.
 CHECKSUM_FAILURE_WINDOW = timedelta(days=7)
 
+#: Postgres connection saturation row, sampled every ten minutes beside the
+#: checksum counter. Reads attention at >= 80% of max_connections and lists
+#: active connections by application_name so a leak or pool storm is named.
+OBJECT_ID_CONNECTIONS = "connections"
+FINDING_CONNECTIONS_SATURATED = "connections_saturated"
+CONNECTIONS_ATTENTION_THRESHOLD = 0.80
+
 #: Heap-size ceiling for the corroborating divergence probe. The probe is a
 #: ``count(*)`` plus a ``count(DISTINCT key)`` with index plans disabled, so it
 #: costs a sequential scan of the heap; the ceiling is what keeps that a
@@ -261,7 +268,11 @@ class CollationHealthCollector:
     # -- collection --------------------------------------------------------
 
     def collect(self) -> list[CollationFinding]:
-        findings = [self._database_finding(), self._checksum_finding()]
+        findings = [
+            self._database_finding(),
+            self._checksum_finding(),
+            self._connections_finding(),
+        ]
         findings.extend(self._collation_findings())
         findings.extend(self._index_findings())
         findings.extend(self._heap_findings())
@@ -273,16 +284,35 @@ class CollationHealthCollector:
         return findings
 
     def refresh_database_integrity(self) -> CollationFinding:
-        """Re-measure only the checksum row, for the ten-minute collector.
+        """Re-measure checksum and connection rows, for the ten-minute collector.
 
         The collation and amcheck rows cost a daily amount of work; the
-        checksum counter is one catalog read, and corruption should colour
-        /pipelines within minutes, not by tomorrow's 09:41 run. Upserts the one
-        row and prunes nothing.
+        checksum counter and pg_stat_activity connection count are cheap
+        catalog reads, and corruption or connection saturation should colour
+        /pipelines within minutes, not by tomorrow's 09:41 run. Upserts those
+        rows and prunes nothing.
         """
-        finding = self._checksum_finding()
-        self._warehouse.upsert_collation_health([finding], collected_at=self._now())
-        return finding
+        checksum = self._checksum_finding()
+        connections = self._connections_finding()
+        self._warehouse.upsert_collation_health([checksum, connections], collected_at=self._now())
+        return checksum
+
+    def _connections_finding(self) -> CollationFinding:
+        max_rows = self._warehouse._query_dicts(
+            "SELECT current_setting('max_connections')::integer AS max_connections"
+        )
+        max_conns = int((max_rows[0] if max_rows else {}).get("max_connections") or 0)
+        app_rows = self._warehouse._query_dicts(
+            """
+            SELECT COALESCE(NULLIF(application_name, ''), '<unset>') AS app,
+                   count(*) AS n
+            FROM pg_stat_activity
+            GROUP BY 1
+            ORDER BY 2 DESC, 1 ASC
+            """
+        )
+        by_application = {str(row["app"]): int(row["n"]) for row in app_rows}
+        return connections_finding(max_connections=max_conns, by_application=by_application)
 
     def _checksum_finding(self) -> CollationFinding:
         rows = self._warehouse._query_dicts(
@@ -1023,3 +1053,32 @@ def checksum_finding(
         f"{count} page checksum failure(s) recorded since the stats reset, none since {last}"
     )
     return finding
+
+
+def connections_finding(
+    *,
+    max_connections: int,
+    by_application: dict[str, int],
+) -> CollationFinding:
+    """Judge live Postgres connection usage against max_connections."""
+    used = sum(int(v) for v in by_application.values())
+    ratio = (used / max_connections) if max_connections > 0 else 0.0
+    pct = ratio * 100.0
+    ranked = sorted(by_application.items(), key=lambda kv: (-int(kv[1]), kv[0]))
+    breakdown = ", ".join(f"{app}={int(n)}" for app, n in ranked[:12]) if ranked else "none"
+    finding_code = (
+        FINDING_CONNECTIONS_SATURATED
+        if max_connections > 0 and ratio >= CONNECTIONS_ATTENTION_THRESHOLD
+        else FINDING_OK
+    )
+    return CollationFinding(
+        object_id=OBJECT_ID_CONNECTIONS,
+        scope=SCOPE_DATABASE,
+        object_name="connections",
+        provider="",
+        recorded_version="",
+        actual_version=f"{used}/{max_connections}",
+        dependent_indexes=0,
+        finding=finding_code,
+        detail=f"{used}/{max_connections} connections ({pct:.1f}%); by application_name: {breakdown}",
+    )

@@ -2,11 +2,15 @@ package query
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	pdwauth "github.com/zachlatta/personal-data-warehouse/app/internal/auth"
 )
@@ -181,6 +185,9 @@ type SearchTiming struct {
 	// DegradedLegs is the comma-separated legs the answer went without
 	// ("exact" when the literal leg was cut); empty when all three answered.
 	DegradedLegs string
+	// ErrorSQLState is the 5-character Postgres SQLSTATE on failed searches
+	// (e.g. "53300", "57014"); empty on ok or non-Postgres errors.
+	ErrorSQLState string
 }
 
 // LegMillis is one leg's timing as stored, -1 for a leg the search did not
@@ -242,9 +249,25 @@ func searchSurfaceFrom(ctx context.Context) string {
 	return surface
 }
 
+var sqlstateErrorRe = regexp.MustCompile(`SQLSTATE ([0-9A-Z]{5})`)
+
+func extractSQLState(err error) string {
+	if err == nil {
+		return ""
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code != "" {
+		return pgErr.Code
+	}
+	if match := sqlstateErrorRe.FindStringSubmatch(err.Error()); len(match) == 2 {
+		return match[1]
+	}
+	return ""
+}
+
 // recordSearch hands the finished search to the recorder. A recorder that
 // panics is logged and swallowed: a timing is never worth a search.
-func (s *Service) recordSearch(ctx context.Context, req SearchRequest, resp SearchResponse, status string, duration time.Duration, timings *hybridTimings) {
+func (s *Service) recordSearch(ctx context.Context, req SearchRequest, resp SearchResponse, status string, err error, duration time.Duration, timings *hybridTimings) {
 	if s.timingRecorder == nil {
 		return
 	}
@@ -258,6 +281,7 @@ func (s *Service) recordSearch(ctx context.Context, req SearchRequest, resp Sear
 		HasSources:    len(req.Sources) > 0,
 		Rows:          resp.TotalRows,
 		Duration:      duration,
+		ErrorSQLState: extractSQLState(err),
 	}
 	if timings != nil {
 		timing.Hybrid = true

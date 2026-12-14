@@ -43,7 +43,7 @@ server's hint rather than guessing a second name. `marts_ops.agent_usage` measur
 | Read-only SQL | `pdw sql -q '<why>' '<SQL>'` (CSV by default; `--output json\|nd-json`; multi-line SQL: `--file q.sql` or stdin) |
 | One relation's exact columns | `pdw columns <schema.relation>` |
 | Every relation with row estimates, or one schema / layer | `pdw schema [marts_finance\|marts\|base_]` |
-| Other tools | `pdw list`, `pdw describe <tool>`, `pdw call <tool> --data '<json>'` (`get_object --save <path>` downloads and converts HEIC); built-ins: plain JSON object (no MCP content array); `--output text` prints it |
+| Other tools | `pdw list [connection]`, `pdw describe <connection\|tool>`, `pdw call <tool> --data '<json>'` (`get_object --save <path>` downloads and converts HEIC); built-ins: plain JSON object (no MCP content array); `--output text` prints it |
 | A local uploader or credential publisher | `pdw ingest <source>`, `pdw slack\|chatgpt\|whoop\|hn publish-session` (topic `ingest`) |
 | Setup and upkeep | `pdw login`, `pdw config show`, `pdw version`, `pdw update --check` |
 

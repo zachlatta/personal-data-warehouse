@@ -29,6 +29,7 @@ than paging deeper.
   address, phone number, amount, URL, path, file id or error string. Number-format
   variants match (`1441.52` finds `1,441.52`; phone punctuation is ignored). A Google
   Drive file id searched this way returns the file itself, not only the mail about it.
+  For dozens of identifiers, use one {{if .CLI}}`pdw sql` (`WHERE x = ANY(ARRAY[...])` on the relevant marts/base table) or one `pdw run` script; keep at most 4 pdw calls in flight.{{else}}`query` (`WHERE x = ANY(ARRAY[...])` on the relevant marts/base table) or one `run` script; keep at most 4 PDW calls in flight.{{end}}
 - `keyword`: BM25 only, for when you specifically want lexical ranking.
 
 ## Scoping

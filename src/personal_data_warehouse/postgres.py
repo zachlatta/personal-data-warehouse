@@ -3177,6 +3177,29 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "CREATE INDEX IF NOT EXISTS timeline_events_search_text_trgm_idx ON @timeline_events USING gin (search_text public.gin_trgm_ops)",
         requires_pg_trgm=True,
     ),
+    # Partial trigram indexes for the two recommended priority scopes
+    # (attention = self/direct/cc, ~4.0% of rows; agent_work = self/background,
+    # ~4.15% of rows). Without these, a priority-scoped search_text_exact()
+    # Stage 2 scan reads the 13 GB global trigram index and detoasts thousands
+    # of noise rows for regex recheck before discarding them on priority
+    # (measured 2026-12-14 on prod: 25.8 s / 118,689 block reads for 19 hits on
+    # a domain needle). Built CONCURRENTLY so deploys never block timeline writes.
+    IndexSpec(
+        "timeline_events_search_text_trgm_attention_idx",
+        "timeline_events",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS timeline_events_search_text_trgm_attention_idx "
+        "ON @timeline_events USING gin (search_text public.gin_trgm_ops) "
+        f"WHERE priority IN ({SEARCH_TEXT_ATTENTION_PRIORITIES_SQL})",
+        requires_pg_trgm=True,
+    ),
+    IndexSpec(
+        "timeline_events_search_text_trgm_agent_work_idx",
+        "timeline_events",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS timeline_events_search_text_trgm_agent_work_idx "
+        "ON @timeline_events USING gin (search_text public.gin_trgm_ops) "
+        f"WHERE priority IN ({SEARCH_TEXT_AGENT_WORK_PRIORITIES_SQL})",
+        requires_pg_trgm=True,
+    ),
     # Ingestion-timestamp indexes on the larger event sources so the timeline's
     # incremental sync (WHERE ingest_ts > watermark) never falls back to a
     # per-tick sequential scan. Created CONCURRENTLY where the table is big in
@@ -4948,6 +4971,18 @@ def _bridge_balance_is_behind_plaid_sql(account_id_expr: str, day_expr: str) -> 
     floor = f"({day_expr} - {BRIDGE_SILENT_ACCOUNT_RECENT_DAYS})"
     return f"COALESCE({plaid} > COALESCE({bridge}, {floor}), FALSE)"
 
+def default_postgres_application_name(component: str | None = None) -> str:
+    """Return a Postgres application_name for Python / Dagster connections."""
+    job = os.getenv("DAGSTER_RUN_JOB_NAME", "").strip()
+    if job:
+        base = f"dagster/{job}"
+    else:
+        base = os.getenv("PDW_APP_NAME", "").strip() or "pdw-dagster"
+    if component:
+        base = f"{base}/{component}"
+    return base[:63]
+
+
 class PostgresWarehouse:
     def __init__(self, postgres_database_url: str, *, schema: str = "public", initialize: bool = True) -> None:
         normalized = normalize_postgres_url(postgres_database_url)
@@ -4961,7 +4996,8 @@ class PostgresWarehouse:
         # collide in the shared Postgres database.
         self._schema = _validate_identifier(schema)
         self._query_role = _validate_identifier(os.getenv("PDW_QUERY_POSTGRES_ROLE", "pdw_query"))
-        self._connection = psycopg2.connect(normalized)
+        self._application_name = default_postgres_application_name()
+        self._connection = psycopg2.connect(normalized, application_name=self._application_name)
         self._connection.autocommit = True
         self._ensured_index_names: set[str] = set()
         self._pg_trgm_ensured = False
@@ -5088,6 +5124,7 @@ class PostgresWarehouse:
         connection = psycopg2.connect(
             query_url,
             options="-c default_transaction_read_only=on -c statement_timeout=30000",
+            application_name=default_postgres_application_name("readonly"),
         )
         connection.autocommit = True
         try:
@@ -8433,6 +8470,7 @@ class PostgresWarehouse:
                     -- behind an all-green dashboard).
                     WHEN finding = 'checksum_failures' THEN 'failing'
                     WHEN finding = 'checksums_disabled' THEN 'attention'
+                    WHEN finding = 'connections_saturated' THEN 'attention'
                     -- 'heap' is verify_heapam's verdict: a page damaged in
                     -- memory and then written carries a VALID checksum
                     -- (2026-10-05), so only a structural check can see it.
@@ -8796,7 +8834,7 @@ class PostgresWarehouse:
                 VALUES ('rolling_24h', interval '24 hours'),
                        ('rolling_7d', interval '7 days')
             ), traffic AS MATERIALIZED (
-                SELECT occurred_at, duration_ms, status, slowest_leg,
+                SELECT occurred_at, duration_ms, status, slowest_leg, error_sqlstate,
                        CASE
                            WHEN io_pressure_full_avg10 < 0 OR cpu_pressure_some_avg10 < 0
                              OR load_1m < 0 OR cpu_count < 0 THEN 'unmeasured'
@@ -8827,6 +8865,9 @@ class PostgresWarehouse:
             ), leg_counts AS (
                 SELECT "window", COALESCE(NULLIF(slowest_leg, ''), 'unmeasured') AS leg, count(*) AS n
                 FROM windowed WHERE duration_ms > 2000 GROUP BY "window", 2
+            ), error_sqlstate_counts AS (
+                SELECT "window", COALESCE(NULLIF(error_sqlstate, ''), 'other') AS sqlstate, count(*) AS n
+                FROM windowed WHERE status = 'error' GROUP BY "window", 2
             ), rated AS (
                 SELECT m.*,
                        slow_requests::numeric / NULLIF(requests, 0) AS share_over_2s,
@@ -8834,7 +8875,9 @@ class PostgresWarehouse:
                        COALESCE((SELECT jsonb_object_agg(saturation, n) FROM saturation_counts s
                                  WHERE s."window" = m."window"), '{{}}'::jsonb) AS saturation_mix,
                        COALESCE((SELECT jsonb_object_agg(leg, n) FROM leg_counts l
-                                 WHERE l."window" = m."window"), '{{}}'::jsonb) AS slowest_leg_mix
+                                 WHERE l."window" = m."window"), '{{}}'::jsonb) AS slowest_leg_mix,
+                       COALESCE((SELECT jsonb_object_agg(sqlstate, n) FROM error_sqlstate_counts e
+                                 WHERE e."window" = m."window"), '{{}}'::jsonb) AS errors_by_sqlstate
                 FROM measured m
             )
             SELECT *, CASE
@@ -13118,7 +13161,7 @@ class PostgresWarehouse:
         """
 
         relation = self.sql_relation("whoop_oauth_tokens")
-        connection = psycopg2.connect(self._database_url)
+        connection = psycopg2.connect(self._database_url, application_name=self._application_name)
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -13163,7 +13206,7 @@ class PostgresWarehouse:
 
         installed = _canonical_whoop_token_json(token_json)
         relation = self.sql_relation("whoop_oauth_tokens")
-        connection = psycopg2.connect(self._database_url)
+        connection = psycopg2.connect(self._database_url, application_name=self._application_name)
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -13203,7 +13246,7 @@ class PostgresWarehouse:
 
         expected_canonical = _canonical_whoop_token_json(expected_token_json)
         relation = self.sql_relation("whoop_oauth_tokens")
-        connection = psycopg2.connect(self._database_url)
+        connection = psycopg2.connect(self._database_url, application_name=self._application_name)
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -14323,7 +14366,7 @@ class PostgresWarehouse:
         """
 
         relation = self.sql_relation("resideo_oauth_tokens")
-        connection = psycopg2.connect(self._database_url)
+        connection = psycopg2.connect(self._database_url, application_name=self._application_name)
         try:
             with connection.cursor() as cursor:
                 cursor.execute(f"SELECT token_json FROM {relation} WHERE account = %s FOR UPDATE", (account,))
@@ -15081,7 +15124,7 @@ class PostgresWarehouse:
         if not refresh_token:
             raise ValueError("WHOOP private session needs a refresh token")
         relation = self.sql_relation("whoop_private_sessions")
-        connection = psycopg2.connect(self._database_url)
+        connection = psycopg2.connect(self._database_url, application_name=self._application_name)
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -15172,7 +15215,7 @@ class PostgresWarehouse:
         columns = WHOOP_PRIVATE_SESSION_COLUMNS
         select_list = ", ".join(_identifier(column) for column in columns)
         relation = self.sql_relation("whoop_private_sessions")
-        connection = psycopg2.connect(self._database_url)
+        connection = psycopg2.connect(self._database_url, application_name=self._application_name)
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -20548,6 +20591,7 @@ class PostgresWarehouse:
                 -- the probe cap and the scan walks the time index instead.
                 matched tid[];
                 match_clause text;
+                stage2_priority_literal text := '';
             BEGIN
                 IF length(needle) < 3 THEN
                     RAISE EXCEPTION 'search_text_exact: query must be at least 3 characters'
@@ -20717,6 +20761,25 @@ class PostgresWarehouse:
             + r""", """
             + str(SEARCH_TEXT_EXACT_RECENT_ROWS)
             + r""");
+                ELSIF priorities IS NOT NULL THEN
+                    recent_slice_sql := format($s$
+                        SELECT e.ctid, e.adapter, e.occurred_at, e.search_text, e.metadata, e.priority
+                        FROM unnest($3::@timeline_priority[]) AS p(priority)
+                        CROSS JOIN LATERAL (
+                            SELECT t.ctid, t.adapter, t.occurred_at, t.search_text, t.metadata, t.priority
+                            FROM @timeline_events t
+                            WHERE t.priority = p.priority
+                              AND ($2 IS NULL OR t.occurred_at >= $2)
+                            ORDER BY t.occurred_at DESC
+                            LIMIT %s
+                        ) e
+                        ORDER BY e.occurred_at DESC
+                        LIMIT %s
+                    $s$, """
+            + str(SEARCH_TEXT_EXACT_RECENT_ROWS)
+            + r""", """
+            + str(SEARCH_TEXT_EXACT_RECENT_ROWS)
+            + r""");
                 ELSE
                     recent_slice_sql := format($s$
                         SELECT t.ctid, t.adapter, t.occurred_at, t.search_text, t.metadata, t.priority
@@ -20762,18 +20825,39 @@ class PostgresWarehouse:
                     PERFORM set_config('cpu_operator_cost', '1', true);
                     PERFORM set_config('enable_indexscan', 'off', true);
                     PERFORM set_config('enable_seqscan', 'off', true);
+                    -- Add the literal tier predicate when the requested
+                    -- priorities fit inside one of the partial trigram indexes
+                    -- (attention or agent_work). The planner requires a literal
+                    -- predicate to prove partial-index eligibility; the runtime
+                    -- `t.priority::text = ANY ($3)` filter still selects the
+                    -- exact requested subset (e.g. 'self' alone).
+                    IF priorities IS NOT NULL AND priorities <@ ARRAY["""
+            + SEARCH_TEXT_ATTENTION_PRIORITIES_SQL
+            + r"""] THEN
+                        stage2_priority_literal := $p$ AND t.priority IN ("""
+            + SEARCH_TEXT_ATTENTION_PRIORITIES_SQL
+            + r""")$p$;
+                    ELSIF priorities IS NOT NULL AND priorities <@ ARRAY["""
+            + SEARCH_TEXT_AGENT_WORK_PRIORITIES_SQL
+            + r"""] THEN
+                        stage2_priority_literal := $p$ AND t.priority IN ("""
+            + SEARCH_TEXT_AGENT_WORK_PRIORITIES_SQL
+            + r""")$p$;
+                    ELSE
+                        stage2_priority_literal := '';
+                    END IF;
                     EXECUTE format($lit$
                         SELECT array_agg(m.ctid) FROM (
                             SELECT t.ctid
                             FROM @timeline_events t
                             WHERE t.search_text ~* %1$L
-                              AND t.search_text != ''
+                              AND t.search_text != ''%2$s
                               AND """
             + exact_one_shot(exact_table_scope_filters)
             + r"""
                             LIMIT $4
                         ) m
-                    $lit$, needle_regex)
+                    $lit$, needle_regex, stage2_priority_literal)
                     INTO matched
                     USING sources, since, priorities, """
             + str(SEARCH_TEXT_EXACT_PROBE_CAP + 1)

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	pdwauth "github.com/zachlatta/personal-data-warehouse/app/internal/auth"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
@@ -51,7 +52,7 @@ func newSourceObservationStore(databaseURL string, timeout time.Duration) (*sour
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	db, err := sql.Open("pgx", databaseURL)
+	db, err := pgpool.Open(databaseURL, pgpool.PoolSourceObsIngest)
 	if err != nil {
 		return nil, err
 	}

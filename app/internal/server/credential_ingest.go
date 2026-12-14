@@ -12,9 +12,8 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
-
 	pdwauth "github.com/zachlatta/personal-data-warehouse/app/internal/auth"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
@@ -41,7 +40,7 @@ func newClaudeDesktopCredentialStore(databaseURL string, timeout time.Duration) 
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	db, err := sql.Open("pgx", databaseURL)
+	db, err := pgpool.Open(databaseURL, pgpool.PoolCredentialIngest)
 	if err != nil {
 		return nil, err
 	}

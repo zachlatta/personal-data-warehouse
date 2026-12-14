@@ -15,8 +15,8 @@ import (
 	"log/slog"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/deeplink"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/push"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
@@ -164,11 +164,10 @@ func New(databaseURL string, secret []byte, sender Sender, render func(map[strin
 
 // Tests supply their isolated schemas before initialization touches the registry.
 func newWithExpansion(databaseURL string, secret []byte, sender Sender, render func(map[string]any) Alert, expand func(string) string) (*Service, error) {
-	db, err := sql.Open("pgx", databaseURL)
+	db, err := pgpool.Open(databaseURL, pgpool.PoolNotifications)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(3)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := push.Ensure(ctx, db, expand); err != nil {

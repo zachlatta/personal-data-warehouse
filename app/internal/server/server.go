@@ -29,6 +29,7 @@ import (
 	"github.com/zachlatta/personal-data-warehouse/app/internal/notifications"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/objectstore"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/push"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/query"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/scripts"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/slacksession"
@@ -696,7 +697,7 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 	// them (the real Postgres runner does; bare test fakes may not).
 	timelineRunner, timelineEnabled := runner.(timelineQuerier)
 	if cfg.TimelineDatabaseURL != "" && cfg.TimelineDatabaseURL != cfg.PostgresDatabaseURL {
-		dedicated, terr := query.NewPostgresRunnerWithRole(cfg.TimelineDatabaseURL, cfg.QueryTimeout, cfg.QueryPostgresRole)
+		dedicated, terr := query.NewPostgresRunnerWithSpec(cfg.TimelineDatabaseURL, cfg.QueryTimeout, cfg.QueryPostgresRole, pgpool.PoolTimeline)
 		if terr != nil {
 			logger.Error("timeline database configured but failed to initialize; timeline disabled", "error", terr.Error())
 			timelineEnabled = false

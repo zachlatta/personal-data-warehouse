@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"sync"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
@@ -28,7 +28,7 @@ type PostgresStore struct {
 }
 
 func NewPostgresStore(url string) (*PostgresStore, error) {
-	db, err := sql.Open("pgx", url)
+	db, err := pgpool.Open(url, pgpool.PoolExternalFeeds)
 	if err != nil {
 		return nil, err
 	}

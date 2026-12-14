@@ -12,8 +12,7 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
-
+	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
@@ -37,7 +36,7 @@ type Store struct {
 }
 
 func NewStore(databaseURL string, timeout time.Duration) (*Store, error) {
-	db, err := sql.Open("pgx", databaseURL)
+	db, err := pgpool.Open(databaseURL, pgpool.PoolFeed)
 	if err != nil {
 		return nil, err
 	}

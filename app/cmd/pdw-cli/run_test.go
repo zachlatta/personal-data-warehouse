@@ -1207,3 +1207,64 @@ func TestDescribeExplainsBuiltInOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestListFiltersByConnectionOrPrefix(t *testing.T) {
+	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"data":[
+			{"name":"acme_crm__list_orgs","title":"List Orgs","description":"List organizations"},
+			{"name":"acme_crm__get_org","title":"Get Org","description":"Fetch one organization"},
+			{"name":"skills__skill_read","title":"Read Skill","description":"Read a skill"}
+		]}`)
+	})
+	for _, filter := range []string{"acme_crm", "acme_crm__", "acme_crm__*"} {
+		out, diagnostics, code := runCLI(t, srv.URL, "", "list", filter)
+		if code != 0 {
+			t.Fatalf("list %q failed: code=%d stderr=%s", filter, code, diagnostics)
+		}
+		if !strings.Contains(out, "acme_crm__list_orgs") || !strings.Contains(out, "acme_crm__get_org") {
+			t.Fatalf("list %q missing acme_crm tools:\n%s", filter, out)
+		}
+		if strings.Contains(out, "skills__skill_read") {
+			t.Fatalf("list %q included unrelated tool:\n%s", filter, out)
+		}
+	}
+}
+
+func TestDescribeConnectionPrintsToolsAndArgSummary(t *testing.T) {
+	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"data":[
+			{"name":"acme_crm__list_orgs","title":"List Orgs","description":"List organizations","input_schema":{"type":"object","properties":{"limit":{"type":"integer"},"query":{"type":"string"}},"required":["query"]}},
+			{"name":"acme_crm__get_org","title":"Get Org","description":"Fetch one organization","input_schema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}},
+			{"name":"skills__skill_read","title":"Read Skill","description":"Read a skill","input_schema":{}}
+		]}`)
+	})
+	for _, arg := range []string{"acme_crm", "acme_crm__*"} {
+		out, diagnostics, code := runCLI(t, srv.URL, "", "describe", arg)
+		if code != 0 {
+			t.Fatalf("describe %q failed: code=%d stderr=%s", arg, code, diagnostics)
+		}
+		if !strings.Contains(out, "acme_crm__list_orgs") || !strings.Contains(out, "query") || !strings.Contains(out, "limit") {
+			t.Fatalf("describe %q missing tool or args:\n%s", arg, out)
+		}
+		if !strings.Contains(out, "acme_crm__get_org") || !strings.Contains(out, "id") {
+			t.Fatalf("describe %q missing second tool:\n%s", arg, out)
+		}
+		if strings.Contains(out, "skills__skill_read") {
+			t.Fatalf("describe %q included unrelated connection:\n%s", arg, out)
+		}
+	}
+	out, diagnostics, code := runCLI(t, srv.URL, "", "describe", "connections")
+	if code != 0 || !strings.Contains(out, "pdw list") {
+		t.Fatalf("describe connections code=%d out=%q stderr=%q", code, out, diagnostics)
+	}
+}
+
+func TestToolsRedirectNamesConnectionCommands(t *testing.T) {
+	_, diagnostics, code := runCLI(t, "", "", "tools", "acme_bot")
+	if code != 2 {
+		t.Fatalf("tools acme_bot code=%d, want 2", code)
+	}
+	if !strings.Contains(diagnostics, "pdw list acme_bot") || !strings.Contains(diagnostics, "pdw describe acme_bot__<tool>") {
+		t.Fatalf("tools acme_bot stderr = %q", diagnostics)
+	}
+}

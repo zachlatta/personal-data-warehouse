@@ -14,8 +14,7 @@ import (
 	"sync"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
-
+	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
@@ -59,7 +58,7 @@ func NewPostgresStore(databaseURL string, timeout time.Duration) (*PostgresStore
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	db, err := sql.Open("pgx", databaseURL)
+	db, err := pgpool.Open(databaseURL, pgpool.PoolMutations)
 	if err != nil {
 		return nil, err
 	}

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -80,6 +81,11 @@ type Service struct {
 	timingRecorder TimingRecorder
 	// now resolves a relative search since (7d); tests pin it.
 	now func() time.Time
+
+	// Cached pg_class.reltuples estimates for rawTextScanHint (10m TTL).
+	rowEstMu       sync.Mutex
+	rowEstCache    map[string]int64
+	rowEstCachedAt time.Time
 }
 
 type tableRef struct {
@@ -302,7 +308,7 @@ func (s *Service) executeFull(
 	}
 	started := time.Now()
 	s.logger.InfoContext(ctx, "sql started", "surface", logName, "question", question, "sql", sql, "format", format, "row_cap", rowCap)
-	resp.Hint = sqlUsageHint(sql)
+	resp.Hint = s.sqlUsageHint(ctx, sql)
 	raw, err := s.runner.Query(ctx, sql, rowCap+1)
 	if err != nil {
 		resp.Error = s.queryErrorMessage(ctx, err.Error(), sql)
@@ -477,7 +483,9 @@ func (s *Service) SchemaOverviewFiltered(ctx context.Context, filter string) Res
 		tables = kept
 		if len(tables) == 0 {
 			failure := fmt.Sprintf("no queryable schema matches %q; run "+discoveryCall("")+" with no filter for the list", filter)
-			if filter == "ops" {
+			if strings.Contains(filter, "__") {
+				failure = fmt.Sprintf("%q: that is a connection tool; run `pdw describe %s`", filter, filter)
+			} else if filter == "ops" {
 				failure = "ops is hidden from schema_overview, but the query role reads these ops relations; describe one with " + discoveryCall("ops.<name>") + ": " + strings.Join(hiddenReadableRelationNames(), ", ")
 			}
 			schemaResult.Error = failure
@@ -800,17 +808,43 @@ const maxHintRelations = 3
 // limit anything hits today.
 const maxHintColumns = 80
 
-// rawTextScanHint warns BEFORE a statement runs when its shape is the one
-// that times out: a pattern match (ILIKE, LIKE, ~, ~*, regexp_*) over a raw
-// base_* table with no timeline reference anywhere in the statement. In 14
-// days of agent sessions 324 SQL calls did exactly this, and every statement
-// timeout in that window was one of them; the timeout hint arrived ten
-// seconds too late. The statement still runs -- a bounded ILIKE over a small
-// table is fine -- so this is advice, not a fence.
-func rawTextScanHint(sql string) string {
+// rawTextScanRowThreshold is the minimum planner row estimate for a raw
+// base_* relation to trigger rawTextScanHint. Small lookup/metadata tables
+// (base_feed.items, base_slack.users, base_google_drive.files) are safe to
+// filter with ILIKE and must not emit noisy hints.
+const rawTextScanRowThreshold int64 = 1_000_000
+
+const rowEstimateCacheTTL = 10 * time.Minute
+
+func (s *Service) cachedRowEstimates(ctx context.Context) map[string]int64 {
+	nowFn := s.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn()
+	s.rowEstMu.Lock()
+	if s.rowEstCache != nil && now.Sub(s.rowEstCachedAt) < rowEstimateCacheTTL {
+		cached := s.rowEstCache
+		s.rowEstMu.Unlock()
+		return cached
+	}
+	s.rowEstMu.Unlock()
+
+	estimates := s.tableRowEstimates(ctx)
+	if len(estimates) == 0 {
+		return nil
+	}
+	s.rowEstMu.Lock()
+	s.rowEstCache = estimates
+	s.rowEstCachedAt = now
+	s.rowEstMu.Unlock()
+	return estimates
+}
+
+func rawTextScanCandidate(sql string) ([]string, bool) {
 	lower := strings.ToLower(sql)
 	if strings.Contains(lower, "timeline.") {
-		return ""
+		return nil, false
 	}
 	// Only a pattern match after the first FROM filters rows; one inside the
 	// SELECT list (left(regexp_replace(text, ...))) just formats the output.
@@ -818,8 +852,37 @@ func rawTextScanHint(sql string) string {
 	if loc := firstFromKeyword.FindStringIndex(lower); loc != nil {
 		predicates = lower[loc[0]:]
 	}
-	if !rawBaseTableRef.MatchString(lower) || !rawTextScanOp.MatchString(predicates) {
+	if !rawTextScanOp.MatchString(predicates) {
+		return nil, false
+	}
+	refs := rawBaseTableRef.FindAllString(lower, -1)
+	if len(refs) == 0 {
+		return nil, false
+	}
+	return refs, true
+}
+
+// rawTextScanHint warns BEFORE a statement runs when its shape is the one
+// that times out: a pattern match (ILIKE, LIKE, ~, ~*, regexp_*) over a large
+// raw base_* table (>= 1M estimated rows) with no timeline reference anywhere
+// in the statement. Small raw tables (for example base_feed.items or
+// base_slack.users) are safe to scan and get no hint.
+func rawTextScanHint(sql string, rowEstimates map[string]int64) string {
+	refs, ok := rawTextScanCandidate(sql)
+	if !ok {
 		return ""
+	}
+	if len(rowEstimates) > 0 {
+		large := false
+		for _, ref := range refs {
+			if est, found := rowEstimates[ref]; found && est >= rawTextScanRowThreshold {
+				large = true
+				break
+			}
+		}
+		if !large {
+			return ""
+		}
 	}
 	return "(hint: this pattern-matches text in a raw base_* table without going through the timeline. " +
 		"That is the query shape that hits the statement timeout on the large sources. For text search use " +
@@ -851,9 +914,21 @@ func gmailBodyHint(sql string) string {
 	return "(hint: base_gmail.messages.body_text and body_html are the raw MIME parts and are mostly tracking URLs and HTML on bulk mail; read body_markdown_clean for the message as written.)"
 }
 
+func (s *Service) sqlUsageHint(ctx context.Context, sql string) string {
+	var estimates map[string]int64
+	if _, candidate := rawTextScanCandidate(sql); candidate {
+		estimates = s.cachedRowEstimates(ctx)
+	}
+	return sqlUsageHintWithEstimates(sql, estimates)
+}
+
 func sqlUsageHint(sql string) string {
+	return sqlUsageHintWithEstimates(sql, nil)
+}
+
+func sqlUsageHintWithEstimates(sql string, estimates map[string]int64) string {
 	hints := make([]string, 0, 3)
-	if hint := rawTextScanHint(sql); hint != "" {
+	if hint := rawTextScanHint(sql, estimates); hint != "" {
 		hints = append(hints, hint)
 	}
 	if hint := gmailBodyHint(sql); hint != "" {

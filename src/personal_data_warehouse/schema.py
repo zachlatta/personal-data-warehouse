@@ -3089,6 +3089,9 @@ SEARCH_REQUEST_TIMING_COLUMNS = (
     # The legs the fused answer went without: "exact" when the literal leg was
     # cut after the others answered, or a leg that hit the statement timeout.
     "degraded_legs",
+    # Postgres SQLSTATE when status = 'error' (for example '53300' for
+    # too_many_connections or '57014' for query_canceled); '' on ok or non-PG errors.
+    "error_sqlstate",
 )
 
 # The search-timing writer's own heartbeat: ONE upserted row, refreshed every

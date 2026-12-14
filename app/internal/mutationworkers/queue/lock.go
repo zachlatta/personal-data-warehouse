@@ -2,7 +2,6 @@ package queue
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +9,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/common"
 )
 
@@ -79,16 +79,12 @@ func (l SyncLock) Acquire(ctx context.Context) (func(), bool, error) {
 }
 
 func acquireAdvisoryLock(ctx context.Context, url string, lockID int64) (func(), bool, error) {
-	db, err := sql.Open("pgx", url)
+	// One dedicated session: an advisory lock is session-scoped, so the pool
+	// must never hand the release to a different connection.
+	db, err := pgpool.Open(url, pgpool.PoolMutationLock)
 	if err != nil {
 		return nil, false, err
 	}
-	// One dedicated session: an advisory lock is session-scoped, so the pool
-	// must never hand the release to a different connection.
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(0)
-	db.SetConnMaxIdleTime(0)
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		_ = db.Close()

@@ -847,10 +847,18 @@ func TestExecuteFullJSONFormatReturnsRowSlice(t *testing.T) {
 
 func TestRawTextScanHintFiresOnlyForRawPatternScansOutsideTheTimeline(t *testing.T) {
 	// The shape behind every statement timeout in 14 days of agent sessions:
-	// ILIKE over a raw base_* table with no timeline reference.
+	// ILIKE over a LARGE raw base_* table with no timeline reference.
+	estimates := map[string]int64{
+		"base_slack.messages": 45_000_000,
+		"base_gmail.messages": 2_000_000,
+		"base_feed.items":     5_000,
+		"base_slack.users":    15_000,
+	}
 	cases := map[string]bool{
 		"SELECT * FROM base_slack.messages WHERE text ILIKE '%malted%' LIMIT 20":                                                            true,
 		"SELECT * FROM base_gmail.messages m WHERE m.subject ~* 'invoice' ORDER BY internal_date DESC":                                      true,
+		"SELECT * FROM base_feed.items WHERE title ILIKE '%launch%' LIMIT 20":                                                               false,
+		"SELECT * FROM base_slack.users WHERE real_name ILIKE '%alex%' LIMIT 20":                                                            false,
 		"SELECT * FROM base_slack.messages WHERE conversation_id = 'C1' AND message_datetime > now() - interval '1 day'":                    false,
 		"SELECT * FROM timeline.search_text('malted', 20)":                                                                                  false,
 		"SELECT e.* FROM timeline.events e JOIN base_slack.messages m ON m.message_ts = e.source_pk->>'ts' WHERE e.search_text ILIKE '%x%'": false,
@@ -861,12 +869,12 @@ func TestRawTextScanHintFiresOnlyForRawPatternScansOutsideTheTimeline(t *testing
 		"select left(regexp_replace(text,'\\s+',' ','g'),160) from base_slack.messages where text ilike '%liftoff%'":                                    true,
 	}
 	for sql, want := range cases {
-		got := rawTextScanHint(sql) != ""
+		got := rawTextScanHint(sql, estimates) != ""
 		if got != want {
 			t.Fatalf("rawTextScanHint(%q) fired=%v, want %v", sql, got, want)
 		}
 	}
-	if hint := rawTextScanHint("SELECT * FROM base_slack.messages WHERE text ILIKE '%x%'"); !strings.Contains(hint, "timeline.search_text") {
+	if hint := rawTextScanHint("SELECT * FROM base_slack.messages WHERE text ILIKE '%x%'", estimates); !strings.Contains(hint, "timeline.search_text") {
 		t.Fatalf("the hint must say what to use instead; got %q", hint)
 	}
 }
@@ -1168,5 +1176,18 @@ func TestStatementTimeoutOnTheSessionsViewNamesWhatWorks(t *testing.T) {
 	generic := schemaErrorHint(message, "SELECT * FROM base_slack.messages WHERE text ILIKE '%x%'")
 	if strings.Contains(generic, "aggregates every agent event") || !strings.Contains(generic, "statement budget") {
 		t.Fatalf("generic timeout hint = %q", generic)
+	}
+}
+
+func TestSchemaOverviewRedirectsConnectionToolName(t *testing.T) {
+	svc := NewService(overviewRunner(), Options{})
+	resp := svc.SchemaOverviewFiltered(context.Background(), "acme_bot__reply_to_message")
+	if len(resp.Results) != 1 || resp.Results[0].Error == "" {
+		t.Fatalf("expected error result, got %+v", resp.Results)
+	}
+	got := resp.Results[0].Error
+	const want = "that is a connection tool; run `pdw describe acme_bot__reply_to_message`"
+	if !strings.Contains(got, want) {
+		t.Fatalf("error = %q, want to contain %q", got, want)
 	}
 }

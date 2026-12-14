@@ -7,8 +7,7 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
-
+	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
@@ -70,7 +69,7 @@ type PostgresStore struct {
 
 // OpenPostgres opens a lazy pool on databaseURL.
 func OpenPostgres(databaseURL string) (*PostgresStore, error) {
-	db, err := sql.Open("pgx", databaseURL)
+	db, err := pgpool.Open(databaseURL, pgpool.PoolPlaidUploader)
 	if err != nil {
 		return nil, err
 	}

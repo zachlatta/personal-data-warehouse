@@ -63,6 +63,15 @@ SHORT_PROBE_QUERIES: tuple[str, ...] = (
     "Sonoma",
     "flight confirmation",
 )
+#: Representative exact-mode identifiers (domain, email, URL path, rare token)
+#: for measuring timeline.search_text_exact() latency in all-tier and attention
+#: scopes (contract C6).
+EXACT_IDENTIFIER_PROBE_QUERIES: tuple[str, ...] = (
+    "example.org",
+    "noreply@github.com",
+    "docs.google.com/document/d/",
+    "pgbackrest",
+)
 DEFAULT_PROBE_QUERIES: tuple[str, ...] = TERM_BAG_PROBE_QUERIES + SHORT_PROBE_QUERIES
 DEFAULT_DEPTH = 50
 LATENCY_DEPTH = 20
@@ -294,12 +303,14 @@ def label_rows_to_cases(rows: Sequence[dict[str, Any]]) -> list[BenchmarkCase]:
 class SearchBenchmarkRunner:
     def __init__(self, *, warehouse: Any, client: SearchClient, mode: str = "hybrid",
                  probe_queries: Sequence[str] = DEFAULT_PROBE_QUERIES, depth: int = DEFAULT_DEPTH,
+                 run_labeled: bool = True,
                  logger_: Any = None, sample_host: Any = sample_host_saturation) -> None:
         self._warehouse = warehouse
         self._client = client
         self._mode = mode
         self._probes = tuple(probe_queries)
         self._depth = depth
+        self._run_labeled = run_labeled
         self._log = logger_ or logger
         self._sample_host = sample_host
 
@@ -334,11 +345,15 @@ class SearchBenchmarkRunner:
                     )
         host = host.worse(self._sample_host())
 
-        cases = [
-            case
-            for case in label_rows_to_cases(self._warehouse.load_search_benchmark_labels())
-            if case.verdict != "NOT_IN_CORPUS"
-        ]
+        cases = (
+            [
+                case
+                for case in label_rows_to_cases(self._warehouse.load_search_benchmark_labels())
+                if case.verdict != "NOT_IN_CORPUS"
+            ]
+            if self._run_labeled
+            else []
+        )
         ranks: dict[str, list[int | None]] = {name: [] for name in scopes}
         comparable: list[bool] = []
         all_relevant_lower_tier = 0

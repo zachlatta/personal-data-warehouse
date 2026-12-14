@@ -12,7 +12,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
-	_ "github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
 )
 
 // queryParallelWorkersPerGather is the per-statement parallel worker budget for
@@ -25,23 +26,16 @@ type PostgresRunner struct {
 	queryRole    string
 }
 
-// Pool limits for the warehouse connection. database/sql defaults to
-// MaxIdleConns=2 and MaxOpenConns=UNLIMITED, and both halves are wrong here.
-// Unlimited lets a burst of concurrent tool calls race the warehouse's
-// max_connections=60 -- which is shared with Dagster and every other client --
-// and be refused by the server instead of queued in this process. Idle=2 means
-// a third concurrent search opens a fresh connection across the tailnet, pays
-// the TLS handshake, and then throws the connection away.
 const (
-	postgresMaxOpenConns    = 25
-	postgresMaxIdleConns    = 10
-	postgresConnMaxLifetime = 30 * time.Minute
+	tooManyConnectionsSQLState = "53300"
+	tooManyConnectionsMessage  = "the warehouse is out of database connections; retry in a few seconds and do not fan out parallel searches; use one SQL query or `pdw run` for bulk lookups"
 )
 
-func configurePool(db *sql.DB) {
-	db.SetMaxOpenConns(postgresMaxOpenConns)
-	db.SetMaxIdleConns(postgresMaxIdleConns)
-	db.SetConnMaxLifetime(postgresConnMaxLifetime)
+var tooManyConnectionsBackoff = []time.Duration{
+	100 * time.Millisecond,
+	250 * time.Millisecond,
+	500 * time.Millisecond,
+	1000 * time.Millisecond,
 }
 
 func NewPostgresRunner(databaseURL string, timeout time.Duration) (*PostgresRunner, error) {
@@ -49,18 +43,23 @@ func NewPostgresRunner(databaseURL string, timeout time.Duration) (*PostgresRunn
 }
 
 func NewPostgresRunnerWithRole(databaseURL string, timeout time.Duration, queryRole string) (*PostgresRunner, error) {
+	return NewPostgresRunnerWithSpec(databaseURL, timeout, queryRole, pgpool.PoolQuery)
+}
+
+// NewPostgresRunnerWithSpec opens a query runner using a named pgpool.Spec
+// (for example pgpool.PoolTimeline for a dedicated timeline database).
+func NewPostgresRunnerWithSpec(databaseURL string, timeout time.Duration, queryRole string, spec pgpool.Spec) (*PostgresRunner, error) {
 	if _, err := queryRoleSQL(queryRole); err != nil {
 		return nil, err
 	}
 	logger := slog.Default().With("component", "postgres")
 	started := time.Now()
-	logger.Info("opening Postgres connection", "timeout", timeout)
-	db, err := sql.Open("pgx", databaseURL)
+	logger.Info("opening Postgres connection", "pool", spec.Name, "timeout", timeout)
+	db, err := pgpool.Open(databaseURL, spec)
 	if err != nil {
-		logger.Error("Postgres open failed", "error", err)
+		logger.Error("Postgres open failed", "pool", spec.Name, "error", err)
 		return nil, err
 	}
-	configurePool(db)
 	effectiveTimeout := timeout
 	if effectiveTimeout <= 0 {
 		effectiveTimeout = 30 * time.Second
@@ -69,10 +68,10 @@ func NewPostgresRunnerWithRole(databaseURL string, timeout time.Duration, queryR
 	defer cancel()
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
-		logger.Error("Postgres ping failed", "error", err, "duration", time.Since(started))
+		logger.Error("Postgres ping failed", "pool", spec.Name, "error", err, "duration", time.Since(started))
 		return nil, err
 	}
-	logger.Info("Postgres connection ready", "duration", time.Since(started))
+	logger.Info("Postgres connection ready", "pool", spec.Name, "duration", time.Since(started))
 	return &PostgresRunner{db: db, queryTimeout: effectiveTimeout, queryRole: queryRole}, nil
 }
 
@@ -101,7 +100,9 @@ func (r *PostgresRunner) QueryArgs(ctx context.Context, statement string, args [
 	started := time.Now()
 	logger.DebugContext(ctx, "Postgres query dispatch", "sql", statement, "max_rows", maxRows)
 
-	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := beginReadOnlyTxWithRetry(ctx, func(c context.Context) (*sql.Tx, error) {
+		return r.db.BeginTx(c, &sql.TxOptions{ReadOnly: true})
+	}, sleepWithContext)
 	if err != nil {
 		logger.ErrorContext(ctx, "Postgres begin read-only tx failed", "error", err, "duration", time.Since(started))
 		return RawResult{}, err
@@ -187,6 +188,58 @@ func (r *PostgresRunner) QueryArgs(ctx context.Context, statement string, args [
 	}
 	logger.DebugContext(ctx, "Postgres query returned", "sql", statement, "rows", len(result.Rows), "columns", len(result.Columns), "duration", time.Since(started))
 	return result, nil
+}
+
+func isTooManyConnections(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == tooManyConnectionsSQLState {
+		return true
+	}
+	return strings.Contains(err.Error(), "SQLSTATE "+tooManyConnectionsSQLState)
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// beginReadOnlyTxWithRetry retries transient SQLSTATE 53300 connection
+// exhaustion with short backoff (~1.85s total) before returning an
+// agent-readable error that still wraps the underlying PgError for SQLSTATE
+// telemetry.
+func beginReadOnlyTxWithRetry(
+	ctx context.Context,
+	begin func(context.Context) (*sql.Tx, error),
+	sleep func(context.Context, time.Duration) error,
+) (*sql.Tx, error) {
+	tx, err := begin(ctx)
+	if err == nil || !isTooManyConnections(err) {
+		return tx, err
+	}
+	lastErr := err
+	for _, delay := range tooManyConnectionsBackoff {
+		if sleepErr := sleep(ctx, delay); sleepErr != nil {
+			return nil, &postgresError{err: lastErr, text: tooManyConnectionsMessage}
+		}
+		tx, err = begin(ctx)
+		if err == nil {
+			return tx, nil
+		}
+		if !isTooManyConnections(err) {
+			return nil, err
+		}
+		lastErr = err
+	}
+	return nil, &postgresError{err: lastErr, text: tooManyConnectionsMessage}
 }
 
 // postgresError carries a Postgres error whose text has been widened to

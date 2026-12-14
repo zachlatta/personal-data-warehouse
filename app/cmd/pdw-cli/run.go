@@ -60,9 +60,9 @@ COMMANDS
                              or "--for 7d"); the mute ends by itself. See
                              "pdw notifications --help".
   config show                Print the resolved configuration with the token redacted.
-  list                       List every tool the server exposes.
+  list [PREFIX]              List every tool the server exposes (or filter by connection/prefix, e.g. acme_crm or acme_crm__*).
                                --json   Emit the raw tool list as a JSON array.
-  describe <name>            Print one tool's title, description, and input schema.
+  describe <name>            Print one tool's schema, or a connection's tools and argument summary (e.g. acme_crm or acme_crm__*).
   call <name> [--data JSON]  Invoke a NON-SQL tool. With --data, send that JSON
                              as the request body (--data @file.json reads a file,
                              --data @- reads stdin). Without --data, read JSON from
@@ -321,7 +321,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	// fortnight to 2026-10-27), and the next call was `pdw query "<sql>"`.
 	// It is also before the config check: the caller's mistake is the command,
 	// and reporting a missing token instead sends them to fix the wrong thing.
-	if redirect, ok := commandRedirects[cmd]; ok {
+	if redirect, ok := commandRedirectMessage(cmd, rest); ok {
 		fmt.Fprintf(stderr, "pdw: there is no %q command; %s\n", cmd, redirect)
 		return 2
 	}
@@ -839,14 +839,21 @@ func runList(client *cliclient.Client, args []string, stdout, stderr io.Writer) 
 		fmt.Fprintln(stderr, "pdw list:", err)
 		return 2
 	}
-	if fs.NArg() > 0 {
+	if fs.NArg() > 1 {
 		fmt.Fprintln(stderr, "pdw list: unexpected positional arguments")
 		return 2
+	}
+	filter := ""
+	if fs.NArg() == 1 {
+		filter = strings.TrimSpace(fs.Arg(0))
 	}
 	tools, err := client.ListTools(context.Background())
 	if err != nil {
 		fmt.Fprintln(stderr, "pdw list:", err)
 		return 1
+	}
+	if filter != "" {
+		tools = filterToolsByPrefix(tools, filter)
 	}
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
@@ -884,6 +891,10 @@ func runDescribe(client *cliclient.Client, args []string, stdout, stderr io.Writ
 		fmt.Fprintln(stdout, "readme is MCP-only; the CLI renders the same guide with `pdw readme [topic]`.")
 		return 0
 	}
+	if name == "connections" {
+		fmt.Fprintln(stdout, "connections is MCP-only; use `pdw list [connection]` to list connected tools and `pdw describe <connection>` or `pdw describe <connection>__<tool>` for arguments.")
+		return 0
+	}
 	tools, err := client.ListTools(context.Background())
 	if err != nil {
 		fmt.Fprintln(stderr, "pdw describe:", err)
@@ -904,8 +915,102 @@ func runDescribe(client *cliclient.Client, args []string, stdout, stderr io.Writ
 			return 0
 		}
 	}
+	if connTools := connectionToolsForDescribe(tools, name); len(connTools) > 0 {
+		tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "TOOL\tARGS\tDESCRIPTION")
+		for _, t := range connTools {
+			fmt.Fprintf(tw, "%s\t%s\t%s\n", t.Name, formatToolArgSummary(t.InputSchema), firstLine(t.Description))
+		}
+		tw.Flush()
+		fmt.Fprintln(stdout, "\nRun `pdw describe <tool>` for full input_schema.")
+		return 0
+	}
 	fmt.Fprintf(stderr, "pdw describe: no tool named %q; %s\n", name, unknownToolHint(name, tools))
 	return 1
+}
+
+// filterToolsByPrefix filters tools by a connection name, prefix, or
+// `<prefix>__*` glob. When an exact `<filter>__` connection namespace exists
+// and the caller gave a bare name, only that connection's tools are returned.
+func filterToolsByPrefix(tools []cliclient.ToolInfo, raw string) []cliclient.ToolInfo {
+	lowered := strings.ToLower(strings.TrimSpace(raw))
+	prefix := strings.TrimSuffix(lowered, "*")
+	if !strings.Contains(lowered, "*") && !strings.Contains(lowered, "__") {
+		connPrefix := lowered + "__"
+		var exact []cliclient.ToolInfo
+		for _, t := range tools {
+			name := strings.ToLower(t.Name)
+			if name == lowered || strings.HasPrefix(name, connPrefix) {
+				exact = append(exact, t)
+			}
+		}
+		if len(exact) > 0 {
+			return exact
+		}
+	}
+	var matched []cliclient.ToolInfo
+	for _, t := range tools {
+		if strings.HasPrefix(strings.ToLower(t.Name), prefix) {
+			matched = append(matched, t)
+		}
+	}
+	return matched
+}
+
+// connectionToolsForDescribe returns all tools belonging to a connection when
+// the caller passed `<connection>`, `<connection>__`, or `<connection>__*`.
+func connectionToolsForDescribe(tools []cliclient.ToolInfo, raw string) []cliclient.ToolInfo {
+	conn := strings.ToLower(strings.TrimSpace(raw))
+	conn = strings.TrimSuffix(conn, "*")
+	conn = strings.TrimSuffix(conn, "__")
+	if conn == "" || strings.Contains(conn, "__") {
+		return nil
+	}
+	prefix := conn + "__"
+	var matched []cliclient.ToolInfo
+	for _, t := range tools {
+		if strings.HasPrefix(strings.ToLower(t.Name), prefix) {
+			matched = append(matched, t)
+		}
+	}
+	return matched
+}
+
+func formatToolArgSummary(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return "(no args)"
+	}
+	var schema struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+		Required   []string                   `json:"required"`
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil || len(schema.Properties) == 0 {
+		return "(no args)"
+	}
+	reqSet := make(map[string]bool, len(schema.Required))
+	var req, opt []string
+	for _, r := range schema.Required {
+		reqSet[r] = true
+		req = append(req, r)
+	}
+	slices.Sort(req)
+	for name := range schema.Properties {
+		if !reqSet[name] {
+			opt = append(opt, name)
+		}
+	}
+	slices.Sort(opt)
+	var parts []string
+	if len(req) > 0 {
+		parts = append(parts, "req: "+strings.Join(req, ","))
+	}
+	if len(opt) > 0 {
+		parts = append(parts, "opt: "+strings.Join(opt, ","))
+	}
+	if len(parts) == 0 {
+		return "(no args)"
+	}
+	return strings.Join(parts, "; ")
 }
 
 // unknownToolHint answers a tool name that does not exist with the names that
@@ -1431,7 +1536,7 @@ var commandRedirects = map[string]string{
 	"sql_query":       "run SQL with `pdw sql -q '<question>' '<sql>'`",
 	"schema_overview": "print the warehouse schema with `pdw schema`",
 	"describe_table":  "list one relation's columns with `pdw columns <table>`",
-	"tools":           "list the server's tools with `pdw list`",
+	"tools":           "list the server's tools with `pdw list [connection]` and inspect one with `pdw describe <connection>__<tool>`",
 	// `pdw info <conn>__<tool>` / `pdw tool <conn>__<tool>`: a connected
 	// tool's arguments, in the week to 2026-12-02.
 	"info": describeToolRedirect,
@@ -1457,6 +1562,20 @@ var commandRedirects = map[string]string{
 	"get_object": readHitRedirect,
 	"show":       readHitRedirect,
 	"fetch":      readHitRedirect,
+}
+
+func commandRedirectMessage(name string, rest []string) (string, bool) {
+	redirect, ok := commandRedirects[name]
+	if !ok {
+		return "", false
+	}
+	if name == "tools" && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+		target := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(rest[0]), "*"), "__")
+		if target != "" {
+			return fmt.Sprintf("list %s's tools with `pdw list %s` and inspect one with `pdw describe %s__<tool>`", target, target, target), true
+		}
+	}
+	return redirect, true
 }
 
 const (

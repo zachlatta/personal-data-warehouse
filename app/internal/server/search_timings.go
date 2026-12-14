@@ -13,8 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
-
+	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/query"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
@@ -220,14 +219,10 @@ type searchTimingStore struct {
 }
 
 func newSearchTimingStore(databaseURL string) (*searchTimingStore, error) {
-	db, err := sql.Open("pgx", databaseURL)
+	db, err := pgpool.Open(databaseURL, pgpool.PoolSearchTimings)
 	if err != nil {
 		return nil, err
 	}
-	// One worker writes; the second connection is headroom for the heartbeat
-	// racing a slow insert's cleanup, not for throughput.
-	db.SetMaxOpenConns(2)
-	db.SetMaxIdleConns(1)
 	return &searchTimingStore{
 		db:            db,
 		schema:        warehouse.SchemaOf("search_request_timings"),
@@ -272,12 +267,14 @@ func searchTimingDDL(schema, timings, state string) []string {
 	load_1m double precision NOT NULL DEFAULT -1,
 	cpu_count bigint NOT NULL DEFAULT -1,
 	degraded_legs text NOT NULL DEFAULT '',
+	error_sqlstate text NOT NULL DEFAULT '',
 	PRIMARY KEY (occurred_at, request_id)
 )`,
 		// Added 2026-10-27. CREATE TABLE IF NOT EXISTS leaves an existing
 		// table alone, and the app writes before the Python ensure path adds
 		// the column, so the app adds it too.
 		`ALTER TABLE ` + timings + ` ADD COLUMN IF NOT EXISTS degraded_legs text NOT NULL DEFAULT ''`,
+		`ALTER TABLE ` + timings + ` ADD COLUMN IF NOT EXISTS error_sqlstate text NOT NULL DEFAULT ''`,
 		`CREATE TABLE IF NOT EXISTS ` + state + ` (
 	writer text NOT NULL DEFAULT '',
 	ticked_at timestamptz NOT NULL DEFAULT ` + epoch + `,
@@ -326,9 +323,9 @@ func (s *searchTimingStore) insert(ctx context.Context, t query.SearchTiming, p 
 			 has_priorities, has_sources, result_rows, duration_ms,
 			 embed_ms, lexical_ms, exact_ms, semantic_ms, fuse_ms, slowest_leg,
 			 io_pressure_full_avg10, cpu_pressure_some_avg10, load_1m, cpu_count,
-			 degraded_legs)
+			 degraded_legs, error_sqlstate)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-		        $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+		        $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
 		ON CONFLICT (occurred_at, request_id) DO NOTHING`,
 		t.OccurredAt.UTC(), t.RequestID, t.Surface, t.Client, t.Mode, t.Status,
 		searchTimingFlag(t.HasPriorities), searchTimingFlag(t.HasSources), int64(t.Rows), t.Duration.Milliseconds(),
@@ -336,7 +333,7 @@ func (s *searchTimingStore) insert(ctx context.Context, t query.SearchTiming, p 
 		t.LegMillis("exact"), t.LegMillis("semantic"),
 		t.LegMillis("fuse"), t.SlowestLeg,
 		p.IOFullAvg10, p.CPUSomeAvg10, p.Load1m, int64(p.CPUCount),
-		t.DegradedLegs,
+		t.DegradedLegs, t.ErrorSQLState,
 	)
 	return err
 }

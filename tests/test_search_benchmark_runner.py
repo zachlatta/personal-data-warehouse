@@ -301,3 +301,27 @@ def test_runner_notes_an_unmeasured_host(warehouse: PostgresWarehouse) -> None:
     assert result.io_pressure_full_avg10 == -1 and result.load_1m == -1
     assert "stored -1" in result.note
     assert warehouse._query_dicts("SELECT saturation FROM @marts_search_benchmark")[0]["saturation"] == "unmeasured"
+
+
+def test_exact_identifier_probes_measure_both_scopes_without_term_bag_mrr(
+    warehouse: PostgresWarehouse,
+) -> None:
+    from personal_data_warehouse.search_benchmark_runner import EXACT_IDENTIFIER_PROBE_QUERIES
+
+    warehouse.ensure_pipeline_health_tables()
+    client = FakeClient({}, seconds=0.4)
+    result = SearchBenchmarkRunner(
+        warehouse=warehouse,
+        client=client,
+        mode="exact",
+        probe_queries=EXACT_IDENTIFIER_PROBE_QUERIES,
+        run_labeled=False,
+    ).run()
+    assert result.mode == "exact"
+    assert result.probe_queries == len(EXACT_IDENTIFIER_PROBE_QUERIES)
+    assert result.attention_probe_queries == len(EXACT_IDENTIFIER_PROBE_QUERIES)
+    assert result.labeled_cases == 0
+    assert all(mode == "exact" for _, mode, _, _ in client.calls)
+    row = warehouse._query_dicts("SELECT mode, status, probe_queries FROM @marts_search_benchmark WHERE mode = 'exact'")[0]
+    assert row["status"] == "ok"
+    assert row["probe_queries"] == len(EXACT_IDENTIFIER_PROBE_QUERIES)

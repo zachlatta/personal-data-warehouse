@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 	"golang.org/x/oauth2"
 )
@@ -107,7 +107,7 @@ func NewPostgresStore(databaseURL, secret string, previous ...string) (*Postgres
 	if secret == "" {
 		return nil, errors.New("MCP credential encryption requires the PDW app secret")
 	}
-	db, err := sql.Open("pgx", databaseURL)
+	db, err := pgpool.Open(databaseURL, pgpool.PoolMCPProxy)
 	if err != nil {
 		return nil, err
 	}

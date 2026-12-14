@@ -948,7 +948,10 @@ def test_the_collector_reads_the_live_checksum_counter(warehouse):
 def test_the_integrity_row_refreshes_alone_without_pruning_the_daily_snapshot(warehouse):
     """The ten-minute collector refreshes the checksum row; the daily
     collation/amcheck rows it did not measure must survive untouched."""
-    from personal_data_warehouse.collation_health import OBJECT_ID_DATA_CHECKSUMS
+    from personal_data_warehouse.collation_health import (
+        OBJECT_ID_CONNECTIONS,
+        OBJECT_ID_DATA_CHECKSUMS,
+    )
 
     collector = CollationHealthCollector(warehouse)
     collector.run()
@@ -957,7 +960,38 @@ def test_the_integrity_row_refreshes_alone_without_pruning_the_daily_snapshot(wa
     assert refreshed.object_id == OBJECT_ID_DATA_CHECKSUMS
     after = _findings(warehouse)
     assert set(after) == set(before)
+    assert OBJECT_ID_CONNECTIONS in after
     assert after[OBJECT_ID_DATA_CHECKSUMS]["collected_at"] >= before[OBJECT_ID_DATA_CHECKSUMS]["collected_at"]
+    assert after[OBJECT_ID_CONNECTIONS]["collected_at"] >= before[OBJECT_ID_CONNECTIONS]["collected_at"]
+
+
+def test_connections_finding_marks_attention_at_80_percent_and_lists_applications(warehouse):
+    from personal_data_warehouse.collation_health import (
+        FINDING_CONNECTIONS_SATURATED,
+        OBJECT_ID_CONNECTIONS,
+        connections_finding,
+    )
+
+    now = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+    ok_finding = connections_finding(
+        max_connections=60,
+        by_application={"pdw-app/query": 10, "pdw-dagster": 8},
+    )
+    assert ok_finding.object_id == OBJECT_ID_CONNECTIONS
+    assert ok_finding.finding == FINDING_OK
+    assert "18/60" in ok_finding.detail
+    assert "pdw-app/query=10" in ok_finding.detail
+    warehouse.write_collation_health([ok_finding], collected_at=now)
+    assert _findings(warehouse)[OBJECT_ID_CONNECTIONS]["status"] == "ok"
+
+    saturated = connections_finding(
+        max_connections=60,
+        by_application={"pdw-app/query": 25, "pdw-dagster": 15, "<unset>": 8},
+    )
+    assert saturated.finding == FINDING_CONNECTIONS_SATURATED
+    assert "48/60" in saturated.detail
+    warehouse.write_collation_health([saturated], collected_at=now)
+    assert _findings(warehouse)[OBJECT_ID_CONNECTIONS]["status"] == "attention"
 
 
 # --- heap structure (C10: a flipped bit written with a valid checksum) ---------

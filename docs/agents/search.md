@@ -861,6 +861,30 @@ stays on inlined `ILIKE` because it is gated to short queries (`<= 3` words) ove
 2–6 KB `derived_search.chunks` documents (with an unordered `LIMIT 401` count gate and 1-hour
 chat-window recovery via `timeline_events_context_time_idx`), not multi-megabyte timeline ones.
 
+**Priority-scoped `search_text_exact` uses partial trigram indexes (2026-12-14).** By December
+2026 `timeline.events` held 68.5M rows (92.8% `noise`, 4.0% attention `self/direct/cc`, 4.15%
+`self/background`), and `timeline_events_search_text_trgm_idx` had grown to 13 GB. In PostgreSQL
+a `Bitmap Heap Scan` always evaluates `Recheck Cond` (`search_text ~* ...`) before `Filter`
+(`priority = ANY(...)`), so a priority-scoped exact search scanned the 13 GB global trigram index
+and detoasted thousands of `noise` rows before discarding them. Measured on production 2026-12-14
+with `EXPLAIN (ANALYZE, BUFFERS)` under `priorities => ARRAY['self','direct','cc']`:
+
+- Stage 2 on a common domain needle (`example.org`): 25.8 s, 24,568 global trigram candidates,
+  118,689 shared block reads (15.96 s I/O wait), 24,156 removed by recheck, 93 removed by priority
+  filter -> 19 hits (warm repeat through `search_text_exact`: 1.38 s, 207,561 hits).
+- Generic email needle (`noreply@github.com`): 6.62 s, 379,569 buffers (136,885 reads).
+- URL-prefix needle (`docs.google.com/document/d/`): 3.23 s, 98,841 buffers (20,794 reads).
+- Rare token (`pgbackrest`): 2.57 s, 82,522 buffers (36,638 reads).
+- Synthetic zero-hit id (`ORD-987654`): 0.94 s, 35,296 buffers (3,091 reads).
+
+`timeline_events_search_text_trgm_attention_idx` (`WHERE priority IN ('self','direct','cc')`) and
+`timeline_events_search_text_trgm_agent_work_idx` (`WHERE priority IN ('self','background')`) are
+built `CONCURRENTLY`, and Stage 2 of `search_text_exact` emits the matching literal `t.priority IN (...)`
+predicate whenever `priorities` is a subset of that scope (and Stage 1 walks
+`timeline_events_priority_time_idx` when `sources IS NULL AND priorities IS NOT NULL`). Because
+the literal predicate is always implied by the runtime `priorities` filter, it is safe before the
+concurrent build finishes and switches automatically to the ~4% partial trigram index once valid.
+
 **The search working set does not fit in RAM, so what evicts it decides the latency.**
 Measured 2026-08-26 on `mew-coolify` (28 vCPU, 26 GB; `shared_buffers` was then 10 GB,
 and is **8 GB as of 2026-09-01**): the HNSW index was 8.5 GB, the global BM25 index

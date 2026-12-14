@@ -18,22 +18,23 @@ including this page. This is the brief; {{if .CLI}}`pdw readme full`{{else}}`rea
    Read the output before writing SQL (parallel or fallback calls are still guesses).
 
 Never open with schema discovery or `ILIKE` a raw `base_*` body column (times out);
-after 42703/42P01 read the server's hint (it lists the real columns) instead of guessing.
+after 42703/42P01 read the server's hint instead of guessing.
+Bulk lookups (dozens of ids): one {{if .CLI}}`pdw sql` (`WHERE x = ANY(ARRAY[...])`) or `pdw run`; ≤4 calls in flight.{{else}}`query` (`WHERE x = ANY(ARRAY[...])`) or `run`; ≤4 calls in flight.{{end}}
 
 {{if .CLI -}}
 ## Command map
 
 | You want | Run |
 | --- | --- |
-| This brief / the full guide / one topic | `pdw readme [full\|topic]` (or bare `pdw`) |
+| Brief / full guide / topic | `pdw readme [full\|topic]` (or bare `pdw`) |
 | Search | `pdw search [--priority TIERS] [--source NAMES] [--since DATE] [--mode hybrid\|keyword\|exact] [-n N] [--full] '<terms>'` |
-| Conversation around a hit | `pdw context '<ref>' [--before N] [--after N] [--full]` |
-| Read-only SQL | `pdw sql -q '<why>' '<SQL>'` (CSV; `--output json\|nd-json`; multi-line SQL via `--file` or stdin) |
+| Hit's conversation | `pdw context '<ref>' [--before N] [--after N] [--full]` |
+| Read-only SQL | `pdw sql -q '<why>' '<SQL>'` (CSV; `--output json\|nd-json`; `--file` or stdin) |
 | One relation's exact columns | `pdw columns <schema.relation>` |
 | Every relation (row estimates), or one schema/layer | `pdw schema [marts_finance\|marts\|base_]` |
-| Other tools (`get_object --save <path>` for file bytes, `notify`, `propose_mutation*`, `<conn>__<tool>`) | `pdw list`, `pdw describe <tool>`, `pdw call <tool> --data '<json>'`; built-ins return a plain JSON object (no MCP content array); `--output text` prints it |
-| Put cards in Zach's Feed tab, read his engagement | `pdw feed push\|edit\|remove\|restore\|history\|stats` (topic `feed`) |
-| Setup | `pdw login`, `pdw version`, `pdw update --check`; uploaders: `pdw ingest <source>` (topic `ingest`) |
+| Other tools (`get_object --save <path>`, `notify`, `propose_mutation*`, `<conn>__<tool>`) | `pdw list [conn]`, `pdw describe <conn\|tool>`, `pdw call <tool> --data '<json>'`; built-ins return a plain JSON object (no MCP content array); `--output text` prints it |
+| Feed tab & engagement | `pdw feed push\|edit\|remove\|restore\|history\|stats` (topic `feed`) |
+| Setup & uploaders | `pdw login`, `pdw version`, `pdw update --check`, `pdw ingest <source>` (topic `ingest`) |
 
 Not commands: `pdw query` (`pdw sql`), `pdw tables`/`pdw schemas` (`pdw schema`), `pdw tools`/`pdw connections` (`pdw list`), `pdw schema_overview`, `pdw describe_table`, `pdw call sql|query|search|context`.
 {{- else -}}
@@ -102,8 +103,8 @@ Absence is not evidence: check freshness before reporting a negative, and state 
 
 ## Topics
 
-{{if .CLI}}`pdw run script.js`{{else}}`run`{{end}} composes dependent reads in server-side JavaScript; topic `scripts` has the API and limits.
+{{if .CLI}}`pdw run script.js`{{else}}`run`{{end}} composes dependent reads in server-side JS (topic `scripts`).
 
 {{range .Topics}}- `{{.Name}}` — {{.Summary}}
 {{end}}
-{{if .CLI}}Read one with `pdw readme <topic>`; `pdw readme full` is the complete guide.{{else}}Read one with `readme` and `{"topic": "<name>"}`; `{"topic": "full"}` is the complete guide.{{end}}
+{{if .CLI}}Read a topic: `pdw readme <topic>`; full guide: `pdw readme full`.{{else}}Read a topic: `readme` `{"topic": "<name>"}`; full: `{"topic": "full"}`.{{end}}

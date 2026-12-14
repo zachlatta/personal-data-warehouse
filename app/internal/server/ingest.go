@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -20,6 +19,7 @@ import (
 	pdwauth "github.com/zachlatta/personal-data-warehouse/app/internal/auth"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/config"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/objectstore"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
 )
 
 // ingestPathPrefix is the mount point for the semantic per-source upload
@@ -159,11 +159,10 @@ const agentSessionsLandingChannel = "pdw_agent_sessions_landing"
 // connect, so an unreachable database costs a warning per upload, never the
 // app's startup.
 func postgresNotifier(databaseURL string, timeout time.Duration) (func(ctx context.Context, channel, payload string) error, error) {
-	db, err := sql.Open("pgx", databaseURL)
+	db, err := pgpool.Open(databaseURL, pgpool.PoolIngest)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(2)
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}

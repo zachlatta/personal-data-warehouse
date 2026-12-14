@@ -3696,6 +3696,156 @@ def test_search_text_exact_matches_number_format_variants(warehouse: PostgresWar
     assert len(rows) == 1 and "Phone Fixture" in rows[0][0]
 
 
+def test_search_text_exact_priority_scope_uses_partial_trigram_index_without_rechecking_noise(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """A priority-scoped exact search must use the partial trigram index so it
+    never fetches or detoasts noise rows for regex recheck (contract C6)."""
+    warehouse.ensure_timeline_tables()
+    warehouse._ensure_search_views_if_possible()
+
+    # Both partial trigram indexes must exist alongside the global one.
+    index_names = {
+        row[0]
+        for row in warehouse._query(
+            """
+            SELECT indexname
+            FROM pg_indexes
+            WHERE schemaname = %s AND tablename = 'events'
+            """,
+            (warehouse.physical_schema_name("timeline"),),
+        )
+    }
+    assert "timeline_events_search_text_trgm_attention_idx" in index_names
+    assert "timeline_events_search_text_trgm_agent_work_idx" in index_names
+
+    # Seed 500 noise rows with the needle, 500 unrelated attention rows (so the
+    # btree priority index does not look cheaper than the partial trigram index),
+    # and 4 matching attention/background rows.
+    needle = "exact-trgm-needle-7741"
+    warehouse._command(
+        """
+        INSERT INTO @timeline_events
+            (adapter, event_id, occurred_at, source, kind, priority, search_text, metadata)
+        SELECT
+            'slack_message',
+            'noise-' || g,
+            timestamptz '2026-01-01 00:00:00+00' + make_interval(secs => g),
+            'slack',
+            'message',
+            'noise'::@timeline_priority,
+            'bulk chatter ' || %s || ' row ' || g,
+            '{}'::jsonb
+        FROM generate_series(1, 500) AS g
+        """,
+        (needle,),
+    )
+    warehouse._command(
+        """
+        INSERT INTO @timeline_events
+            (adapter, event_id, occurred_at, source, kind, priority, search_text, metadata)
+        SELECT
+            'gmail_email',
+            'att-other-' || g,
+            timestamptz '2026-01-01 00:00:00+00' + make_interval(secs => g),
+            'gmail',
+            'email',
+            'direct'::@timeline_priority,
+            'unrelated correspondence number ' || g,
+            '{}'::jsonb
+        FROM generate_series(1, 500) AS g
+        """
+    )
+    for event_id, prio in (
+        ("att-self", "self"),
+        ("att-direct", "direct"),
+        ("att-cc", "cc"),
+        ("bg-1", "background"),
+    ):
+        warehouse._command(
+            """
+            INSERT INTO @timeline_events
+                (adapter, event_id, occurred_at, source, kind, priority, search_text, metadata)
+            VALUES (
+                'gmail_email', %s, timestamptz '2026-01-02 00:00:00+00',
+                'gmail', 'email', %s::@timeline_priority,
+                'important note ' || %s, '{}'::jsonb
+            )
+            """,
+            (event_id, prio, needle),
+        )
+    warehouse._command("VACUUM ANALYZE @timeline_events")
+
+    # Under Stage 2's scan settings, an attention-scoped literal predicate must
+    # pick the partial attention trigram index and never inspect the 500 noise rows.
+    with warehouse._connection.cursor() as cursor:
+        cursor.execute("BEGIN")
+        try:
+            cursor.execute("SET LOCAL enable_seqscan = off")
+            cursor.execute("SET LOCAL enable_indexscan = off")
+            cursor.execute("SET LOCAL cpu_operator_cost = 1")
+            cursor.execute(
+                warehouse._expand_relations(
+                    f"""
+                    EXPLAIN (ANALYZE, FORMAT JSON)
+                    SELECT t.ctid
+                    FROM @timeline_events t
+                    WHERE t.search_text ~* 'exact-trgm-needle-7741'
+                      AND t.search_text != ''
+                      AND t.priority IN ('self', 'direct', 'cc')
+                      AND t.priority::text = ANY (ARRAY['self', 'direct', 'cc'])
+                    LIMIT 2001
+                    """
+                )
+            )
+            plan_json = cursor.fetchone()[0]
+        finally:
+            cursor.execute("ROLLBACK")
+
+    plan_text = json.dumps(plan_json)
+    assert "timeline_events_search_text_trgm_attention_idx" in plan_text
+
+    def _walk(node: dict) -> list[dict]:
+        out = [node]
+        for child in node.get("Plans", []):
+            out.extend(_walk(child))
+        return out
+
+    nodes = _walk(plan_json[0]["Plan"])
+    bitmap_index_scans = [n for n in nodes if n.get("Node Type") == "Bitmap Index Scan"]
+    assert bitmap_index_scans, plan_text
+    # Only the 3 attention rows should emerge from the partial index, never the 500 noise rows.
+    assert bitmap_index_scans[0]["Actual Rows"] == 3, plan_text
+
+    # End-to-end search_text_exact respects exact subset filters.
+    att_refs = {
+        r[0]
+        for r in warehouse._query(
+            "SELECT ref FROM @search_text_exact(%s, 10, priorities => ARRAY['self','direct','cc'])",
+            (needle,),
+        )
+    }
+    assert att_refs == {"gmail_email:att-self", "gmail_email:att-direct", "gmail_email:att-cc"}
+
+    self_refs = {
+        r[0]
+        for r in warehouse._query(
+            "SELECT ref FROM @search_text_exact(%s, 10, priorities => ARRAY['self'])",
+            (needle,),
+        )
+    }
+    assert self_refs == {"gmail_email:att-self"}
+
+    bg_refs = {
+        r[0]
+        for r in warehouse._query(
+            "SELECT ref FROM @search_text_exact(%s, 10, priorities => ARRAY['self','background'])",
+            (needle,),
+        )
+    }
+    assert bg_refs == {"gmail_email:att-self", "gmail_email:bg-1"}
+
+
 def test_search_text_broad_scores_are_the_real_operator_score_on_a_small_corpus(
     warehouse: PostgresWarehouse,
 ) -> None:
@@ -8938,7 +9088,7 @@ def test_search_text_exact_scan_is_one_shot_dynamic_sql_with_the_patterns_inline
         )
     ]
     assert "$lit$, needle_regex, recent_slice_sql)" in recent
-    assert "$lit$, needle_regex)" in probe
+    assert "$lit$, needle_regex, stage2_priority_literal)" in probe
     assert "$lit$, needle_regex, coalesce(scope_timeline_sources, '{}'::text[]))" in source_walk
     assert "$lit$, needle_regex)" in priority_walk
     assert scan.startswith("RETURN QUERY EXECUTE format($lit$")
@@ -8949,7 +9099,7 @@ def test_search_text_exact_scan_is_one_shot_dynamic_sql_with_the_patterns_inline
     priority_walk_template = priority_walk[: priority_walk.index("$lit$, needle_regex")]
     template = scan[: scan.index("$lit$, needle")]
 
-    assert sql.count(f"{SEARCH_TEXT_EXACT_RECENT_ROWS}") == 3
+    assert sql.count(f"{SEARCH_TEXT_EXACT_RECENT_ROWS}") == 5
     assert "FROM (%2$s) t" in recent_template
     assert "OFFSET 0" in recent_template
     assert "r.search_text ~* %1$L" in recent_template

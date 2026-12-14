@@ -999,7 +999,7 @@ def test_exclusive_postgres_advisory_lock_releases_all_session_locks(monkeypatch
         def close(self) -> None:
             commands.append("connection.close")
 
-    monkeypatch.setattr(psycopg2, "connect", lambda postgres_url: FakeConnection())
+    monkeypatch.setattr(psycopg2, "connect", lambda postgres_url, **_kwargs: FakeConnection())
 
     with exclusive_postgres_advisory_lock("postgresql://postgres/locks", 1234) as acquired:
         assert acquired

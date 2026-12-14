@@ -107,3 +107,14 @@ def test_idle_slow_share_requires_five_and_ten_percent(warehouse, idle, slow, st
     assert row['p90_ms'] == 1000  # isolates the independent idle-host condition
     assert row['status'] == status
     assert float(row['idle_slow_share']) == pytest.approx(idle / slow)
+
+
+def test_errors_by_sqlstate_groups_failed_searches_by_sqlstate(warehouse):
+    warehouse.ensure_pipeline_health_tables()
+    seed(warehouse, [120] * 10, status='ok')
+    seed(warehouse, [1850] * 3, status='error', error_sqlstate='53300', client='cli')
+    seed(warehouse, [60000] * 2, status='error', error_sqlstate='57014', client='web')
+    seed(warehouse, [500] * 1, status='error', error_sqlstate='', client='ios')
+    row = read(warehouse)['rolling_24h']
+    assert row['errors'] == 6
+    assert row['errors_by_sqlstate'] == {'53300': 3, '57014': 2, 'other': 1}

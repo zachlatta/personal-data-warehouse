@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"sync"
 
+	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
@@ -18,12 +19,10 @@ type Store struct {
 }
 
 func NewStore(url string) (*Store, error) {
-	db, e := sql.Open("pgx", url)
+	db, e := pgpool.Open(url, pgpool.PoolScripts)
 	if e != nil {
 		return nil, e
 	}
-	db.SetMaxOpenConns(2)
-	db.SetMaxIdleConns(1)
 	return &Store{db: db, table: warehouse.SQLRelation("script_runs"), schema: warehouse.SchemaOf("script_runs")}, nil
 }
 func (s *Store) Close() error { return s.db.Close() }
