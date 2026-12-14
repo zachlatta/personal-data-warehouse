@@ -5258,6 +5258,9 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
         "pages; reach it from a session row's source_pk (source, session_id) or through "
         "marts_ai_conversations.sessions",
     ),
+    "ai_conversation_session_rollup_state": _state(
+        "the computation version of the last full build of derived_ai_conversations.sessions"
+    ),
     # Screen timelapse: one event per capture moment; a tree is the detail of
     # the moment it was read at.
     "screen_timelapse_screenshots": _events("one event per capture moment (display 1)"),

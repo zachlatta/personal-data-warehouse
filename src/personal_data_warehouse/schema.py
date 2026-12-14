@@ -1693,6 +1693,18 @@ AI_CONVERSATION_SESSION_ROLLUP_COLUMNS = (
     "refreshed_at",
 )
 
+#: ops.ai_conversation_session_rollup_state: one row per full build of a
+#: trigger-kept roll-up (today only derived_ai_conversations.sessions), naming
+#: the computation version it ran. The ensure path builds when it is absent or
+#: older, so the first build runs exactly once however many trigger writes
+#: land before it.
+AI_CONVERSATION_SESSION_ROLLUP_STATE_COLUMNS = (
+    "rollup",
+    "built_version",
+    "built_sessions",
+    "built_at",
+)
+
 #: Codex ``response_item`` types that the normalizer before 2026-10-02 stored
 #: as ``role = 'meta'`` with no ``tool_name``/``tool_input_json``/
 #: ``tool_result_json``: the custom ``exec``/``apply_patch`` tool Codex runs

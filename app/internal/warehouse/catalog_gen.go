@@ -348,6 +348,7 @@ var Objects = []CatalogObject{
 	{ID: "slack_sync_state", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "slack_sync_state", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "chatgpt_conversation_sync", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "chatgpt_conversation_sync", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "claude_desktop_conversation_state", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "claude_desktop_conversation_state", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
+	{ID: "ai_conversation_session_rollup_state", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "ai_conversation_session_rollup_state", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "search_schema_state", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "search_schema_state", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "pipeline_health", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "pipeline_health", Discoverable: false, QueryAccess: "app_only", Secret: false, Comment: ""},
 	{ID: "pipeline_table_freshness", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "pipeline_table_freshness", Discoverable: false, QueryAccess: "app_only", Secret: false, Comment: ""},

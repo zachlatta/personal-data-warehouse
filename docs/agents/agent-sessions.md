@@ -243,10 +243,15 @@ Both now read `derived_ai_conversations.sessions`, one row per `(source, session
 - **First build and rebuilds** happen in `_ensure_ai_conversation_session_rollups`, which
   runs from both `ensure_agent_sessions_tables` and `ensure_timeline_tables`. On deploy,
   whichever runs first builds the table before the `agent_session` backfill can walk an
-  empty one. It rebuilds when the table is empty while events exist, or when any row's
-  `rollup_version` differs from `AI_CONVERSATION_SESSION_ROLLUP_VERSION`. **Bump that
-  constant whenever the computation changes.** The rebuild holds `SHARE` locks on the event
-  tables (writers wait, readers do not) so no trigger can commit underneath it.
+  empty one. It builds whenever events exist and `ops.ai_conversation_session_rollup_state`
+  has no record of a full build at the current `AI_CONVERSATION_SESSION_ROLLUP_VERSION`.
+  The record is written in the build's own transaction. The table having rows proves
+  nothing: the triggers exist before the first build, so a write in between leaves a
+  current row behind (`test_a_write_before_the_first_build_does_not_stand_in_for_it`).
+  **Bump that constant whenever the computation changes.** The rebuild holds `SHARE`
+  locks on the event tables (writers wait, readers do not) so no trigger can commit
+  underneath it. Missing triggers are checked per table, never by bare name, because all
+  nine tables are physically `events` (`test_ensure_restores_one_tables_missing_triggers`).
 - **Columns.** Absent values are `''`, `0` and the epoch here; the mart turns them back
   into the `NULL`s the live aggregate returned, column for column
   (`test_every_source_converges_on_the_live_aggregate_across_batches` holds it to the old

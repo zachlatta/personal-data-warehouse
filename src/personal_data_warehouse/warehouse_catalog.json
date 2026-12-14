@@ -3529,6 +3529,17 @@
       }
     },
     {
+      "id": "ai_conversation_session_rollup_state",
+      "kind": "table",
+      "layer": "ops",
+      "domain": "ops",
+      "schema": "ops",
+      "name": "ai_conversation_session_rollup_state",
+      "discoverable": false,
+      "query_access": "denied",
+      "secret": false
+    },
+    {
       "id": "search_schema_state",
       "kind": "table",
       "layer": "ops",

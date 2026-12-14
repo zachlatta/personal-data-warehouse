@@ -63,6 +63,7 @@ from personal_data_warehouse.schema import (
     AGENT_RUN_TOOL_CALL_COLUMNS,
     AGENT_SESSION_EVENT_COLUMNS,
     AI_CONVERSATION_SESSION_ROLLUP_COLUMNS,
+    AI_CONVERSATION_SESSION_ROLLUP_STATE_COLUMNS,
     LEGACY_CODEX_TOOL_SUBTYPES,
     ATTACHMENT_BACKFILL_STATE_COLUMNS,
     GMAIL_FILTER_COLUMNS,
@@ -1393,6 +1394,11 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
     # tables above (_ensure_ai_conversation_session_rollups).
     "ai_conversation_session_rollups": TableSpec(
         AI_CONVERSATION_SESSION_ROLLUP_COLUMNS, ("source", "session_id"), version_column="rollup_version"
+    ),
+    # Which computation version the last full build of that table ran, so a
+    # deploy builds it exactly once however many trigger writes land first.
+    "ai_conversation_session_rollup_state": TableSpec(
+        AI_CONVERSATION_SESSION_ROLLUP_STATE_COLUMNS, ("rollup",), version_column="built_version"
     ),
     "agent_runs": TableSpec(AGENT_RUN_COLUMNS, ("run_id",)),
     "agent_run_events": TableSpec(AGENT_RUN_EVENT_COLUMNS, ("run_id", "event_index")),
@@ -4260,6 +4266,9 @@ INTEGER_COLUMNS = {
     "opening_prompt_seq",
     "opening_prompt_is_sidechain",
     "rollup_version",
+    # ops.ai_conversation_session_rollup_state
+    "built_version",
+    "built_sessions",
     # x followers & notifications
     "is_blue_verified",
     "is_verified",
@@ -5009,7 +5018,7 @@ _AI_EVENT_TABLE_BY_SOURCE = {
 # recompute the whole session rather than add counters.
 #
 # Bump the version whenever the computation below changes: the ensure path
-# rebuilds every row whose version differs.
+# rebuilds the whole table when the recorded build's version differs.
 AI_CONVERSATION_SESSION_ROLLUP_VERSION = 1
 
 #: Advisory-lock class for "this session's roll-up is being recomputed". The
@@ -5017,6 +5026,10 @@ AI_CONVERSATION_SESSION_ROLLUP_VERSION = 1
 AI_CONVERSATION_SESSION_ROLLUP_LOCK_CLASS = 1095324499  # 'AISS'
 
 _AI_SESSION_ROLLUP_TRIGGER_PREFIX = "ai_conversation_session_rollup"
+
+#: The ops.ai_conversation_session_rollup_state row recording the last full
+#: build of derived_ai_conversations.sessions.
+_AI_SESSION_ROLLUP_STATE_KEY = "derived_ai_conversations.sessions"
 
 _EPOCH_SQL = "'1970-01-01 00:00:00+00'::timestamptz"
 
@@ -5284,28 +5297,28 @@ def _ai_session_rollup_trigger_sql() -> tuple[tuple[str, str, str], ...]:
                 (
                     table,
                     f"{prefix}_insert",
-                    f"CREATE TRIGGER {prefix}_insert AFTER INSERT ON @{table} "
+                    f"CREATE OR REPLACE TRIGGER {prefix}_insert AFTER INSERT ON @{table} "
                     "REFERENCING NEW TABLE AS ai_session_rollup_new "
                     f"FOR EACH STATEMENT EXECUTE FUNCTION {function}",
                 ),
                 (
                     table,
                     f"{prefix}_update",
-                    f"CREATE TRIGGER {prefix}_update AFTER UPDATE ON @{table} "
+                    f"CREATE OR REPLACE TRIGGER {prefix}_update AFTER UPDATE ON @{table} "
                     "REFERENCING OLD TABLE AS ai_session_rollup_old NEW TABLE AS ai_session_rollup_new "
                     f"FOR EACH STATEMENT EXECUTE FUNCTION {function}",
                 ),
                 (
                     table,
                     f"{prefix}_delete",
-                    f"CREATE TRIGGER {prefix}_delete AFTER DELETE ON @{table} "
+                    f"CREATE OR REPLACE TRIGGER {prefix}_delete AFTER DELETE ON @{table} "
                     "REFERENCING OLD TABLE AS ai_session_rollup_old "
                     f"FOR EACH STATEMENT EXECUTE FUNCTION {function}",
                 ),
                 (
                     table,
                     f"{prefix}_truncate",
-                    f"CREATE TRIGGER {prefix}_truncate AFTER TRUNCATE ON @{table} "
+                    f"CREATE OR REPLACE TRIGGER {prefix}_truncate AFTER TRUNCATE ON @{table} "
                     f"FOR EACH STATEMENT EXECUTE FUNCTION {function}",
                 ),
             )
@@ -24144,36 +24157,52 @@ class PostgresWarehouse:
         )
         if not installed or installed[0][0] != function_sql.split("$fn$")[1]:
             self._raw_command(function_sql)
+        # Keyed by the table itself, never its bare name: all nine are
+        # physically `events` (base_codex.events, base_pi.events, ...), so a
+        # name-only check would see one table's triggers on every other.
         existing = {
             (str(table), str(name))
             for table, name in self._query(
                 """
-                SELECT c.relname, t.tgname
-                FROM pg_trigger t
-                JOIN pg_class c ON c.oid = t.tgrelid
-                WHERE t.tgrelid = ANY(%s::regclass[]) AND NOT t.tgisinternal
+                SELECT r.table_name, t.tgname
+                FROM unnest(%s::text[], %s::text[]) AS r(table_name, relation)
+                JOIN pg_trigger t ON t.tgrelid = r.relation::regclass
+                WHERE NOT t.tgisinternal
                 """,
-                ([self.sql_relation(table) for table in _AI_CONVERSATION_EVENT_TABLES],),
+                (
+                    list(_AI_CONVERSATION_EVENT_TABLES),
+                    [self.sql_relation(table) for table in _AI_CONVERSATION_EVENT_TABLES],
+                ),
             )
         }
         for table, name, statement in _ai_session_rollup_trigger_sql():
-            physical = canonical_relation(table).with_namespace(self._schema).name
-            if (physical, name) not in existing:
+            if (table, name) not in existing:
+                # OR REPLACE: two ensures racing past the check both succeed.
                 self._command(statement)
+        self._ensure_table("ai_conversation_session_rollup_state")
         if self._ai_conversation_session_rollups_need_build():
             self.rebuild_ai_conversation_session_rollups()
 
     def _ai_conversation_session_rollups_need_build(self) -> bool:
-        """True when a row predates the current computation, or the table is
-        empty while events exist (a database the triggers arrived after)."""
-        stale = self._query(
-            "SELECT 1 FROM @ai_conversation_session_rollups WHERE rollup_version <> %s LIMIT 1",
-            (AI_CONVERSATION_SESSION_ROLLUP_VERSION,),
+        """True until a full build of the current computation has committed.
+
+        Decided by the durable build record, never by whether the table has
+        rows: the triggers exist before the first build runs, so any write in
+        between (an ingest, a scrub, an old container's run) leaves a current
+        row behind, and an emptiness check would then skip the build and
+        leave every older session out for good.
+        """
+        built = self._query(
+            "SELECT built_version FROM @ai_conversation_session_rollup_state WHERE rollup = %s",
+            (_AI_SESSION_ROLLUP_STATE_KEY,),
         )
-        if stale:
-            return True
-        if self._query("SELECT 1 FROM @ai_conversation_session_rollups LIMIT 1"):
+        if built and int(built[0][0]) == AI_CONVERSATION_SESSION_ROLLUP_VERSION:
             return False
+        # With no events at all there is nothing to build, and the triggers
+        # (already in place) cover every row from the first write on. The
+        # record waits for the first ensure that sees events, whose build is
+        # then redundant but cheap, so a fresh database stays a pure
+        # function of its schema (no build timestamp).
         return any(
             self._query(f"SELECT 1 FROM @{table} LIMIT 1") for table in _AI_CONVERSATION_EVENT_TABLES
         )
@@ -24194,6 +24223,20 @@ class PostgresWarehouse:
             self._command("DELETE FROM @ai_conversation_session_rollups")
             self._command(ai_conversation_session_rollup_upsert_sql(None))
             written = int(self._query("SELECT count(*) FROM @ai_conversation_session_rollups")[0][0])
+            # Recorded in the same transaction as the build, so the record
+            # exists exactly when a complete build does.
+            self._command(
+                """
+                INSERT INTO @ai_conversation_session_rollup_state
+                    (rollup, built_version, built_sessions, built_at)
+                VALUES (%s, %s, %s, now())
+                ON CONFLICT (rollup) DO UPDATE SET
+                    built_version = EXCLUDED.built_version,
+                    built_sessions = EXCLUDED.built_sessions,
+                    built_at = EXCLUDED.built_at
+                """,
+                (_AI_SESSION_ROLLUP_STATE_KEY, AI_CONVERSATION_SESSION_ROLLUP_VERSION, written),
+            )
             self._command("COMMIT")
         except Exception:
             self._command("ROLLBACK")

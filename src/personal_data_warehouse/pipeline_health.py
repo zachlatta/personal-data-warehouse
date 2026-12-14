@@ -2309,6 +2309,11 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
         "started_at",
         note="per-session roll-up of every agent source, recomputed by triggers on their event tables",
     ),
+    # A build marker, not a heartbeat: no written column, so it can never
+    # make an agent source look alive (same as search_schema_state).
+    "ai_conversation_session_rollup_state": _state(
+        "timeline", None, "version of the last full build of derived_ai_conversations.sessions"
+    ),
     # WHOOP
     "comma_routes": _data("comma", "synced_at", "start_at"),
     "comma_devices": _support("comma", "synced_at", note="current device and totals, refreshed every poll"),

@@ -334,7 +334,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # decision, and the kill switch (app/internal/mutations/policy_store.go).
         # +1 ops: ops.notification_mutes, per-source alert mutes with an end.
         # +1 ops: ops.screen_self_audit, one row per channel per daily run.
-        "ops": 57,  # outgoing feed projection and script-run telemetry
+        # +1 ops: ops.ai_conversation_session_rollup_state, the version of the
+        # last full build of derived_ai_conversations.sessions.
+        "ops": 58,  # outgoing feed projection and script-run telemetry
         # +1 private: push_devices, the iOS app's registered push tokens.
         # +1 private: private.search_benchmark_labels, the benchmark's labels kept
         # where a lost gitignored directory cannot take them (C8's stated gap).

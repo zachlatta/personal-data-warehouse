@@ -288,10 +288,12 @@ def test_ensure_builds_an_existing_database_once_and_rebuilds_a_stale_version(wa
             warehouse.insert_agent_session_events(batch)
     expected = _rollups(warehouse)
 
-    # A database whose events predate the triggers: the table is empty.
+    # A database whose events predate the triggers: the table is empty and
+    # no build has been recorded.
     for table in _AI_CONVERSATION_EVENT_TABLES:
         warehouse._command(f"ALTER TABLE @{table} DISABLE TRIGGER USER")
     warehouse._command("DELETE FROM @ai_conversation_session_rollups")
+    warehouse._command("DELETE FROM @ai_conversation_session_rollup_state")
     warehouse.insert_agent_session_events([_event("argon", "late", 0, role="user", text="hi")])
     for table in _AI_CONVERSATION_EVENT_TABLES:
         warehouse._command(f"ALTER TABLE @{table} ENABLE TRIGGER USER")
@@ -312,13 +314,64 @@ def test_ensure_builds_an_existing_database_once_and_rebuilds_a_stale_version(wa
     warehouse.ensure_timeline_tables()
     assert _rollups(warehouse) == rebuilt
 
-    # A row computed by an older definition is rebuilt.
-    warehouse._command("UPDATE @ai_conversation_session_rollups SET rollup_version = 0, event_count = 999")
+    assert warehouse._query(
+        "SELECT built_version, built_sessions FROM @ai_conversation_session_rollup_state"
+    ) == [(AI_CONVERSATION_SESSION_ROLLUP_VERSION, len(rebuilt))]
+
+    # A build recorded by an older definition is redone.
+    warehouse._command("UPDATE @ai_conversation_session_rollups SET event_count = 999")
+    warehouse._command("UPDATE @ai_conversation_session_rollup_state SET built_version = 0")
     warehouse.ensure_timeline_tables()
     assert {k: v["event_count"] for k, v in _rollups(warehouse).items()} == {
         k: v["event_count"] for k, v in rebuilt.items()
     }
     _assert_matches_legacy(warehouse)
+
+
+def test_a_write_before_the_first_build_does_not_stand_in_for_it(warehouse):
+    """Deploy order: the triggers exist before the first build runs, so an
+    ingest in between leaves a current-version row. The build must still run
+    and cover every older session, not see a non-empty table and stop."""
+    _provision(warehouse)
+    for table in _AI_CONVERSATION_EVENT_TABLES:
+        warehouse._command(f"ALTER TABLE @{table} DISABLE TRIGGER USER")
+    warehouse.insert_agent_session_events(
+        [_event("codex", f"old-{index}", 0, role="user", text=f"old {index}") for index in range(50)]
+    )
+    warehouse._command("DELETE FROM @ai_conversation_session_rollups")
+    warehouse._command("DELETE FROM @ai_conversation_session_rollup_state")
+    for table in _AI_CONVERSATION_EVENT_TABLES:
+        warehouse._command(f"ALTER TABLE @{table} ENABLE TRIGGER USER")
+    # The write that lands between trigger creation and the first build.
+    warehouse.insert_agent_session_events([_event("claude_code", "new", 0, role="user", text="new")])
+    assert len(_rollups(warehouse)) == 1
+
+    warehouse.ensure_agent_sessions_tables()
+    warehouse.ensure_timeline_tables()
+    assert len(_rollups(warehouse)) == 51
+    assert len(_mart(warehouse)) == 51
+    _assert_matches_legacy(warehouse)
+
+
+def test_ensure_restores_one_tables_missing_triggers(warehouse):
+    """All nine tables are physically `events`; one table's triggers must
+    not count for another's (a first ensure that stopped partway)."""
+    _provision(warehouse)
+    for kind in ("insert", "update", "delete", "truncate"):
+        warehouse._command(f"DROP TRIGGER ai_conversation_session_rollup_{kind} ON @codex_events")
+
+    def codex_triggers() -> int:
+        return warehouse._query(
+            "SELECT count(*) FROM pg_trigger WHERE tgrelid = %s::regclass"
+            " AND tgname LIKE 'ai_conversation_session_rollup_%%'",
+            (warehouse.sql_relation("codex_events"),),
+        )[0][0]
+
+    assert codex_triggers() == 0
+    warehouse.ensure_agent_sessions_tables()
+    assert codex_triggers() == 4
+    warehouse.insert_agent_session_events([_event("codex", "after", 0, role="user", text="hi")])
+    assert ("codex", "after") in _rollups(warehouse)
 
 
 def test_triggers_exist_on_every_event_table_and_ensure_does_not_duplicate_them(warehouse):
