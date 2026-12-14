@@ -499,7 +499,12 @@ def main(argv: list[str] | None = None) -> int:
     if not url:
         print("POSTGRES_DATABASE_URL must be set", file=sys.stderr)
         return 2
-    connection = psycopg2.connect(url)
+    from personal_data_warehouse.postgres import default_postgres_application_name
+
+    connection = psycopg2.connect(
+        url,
+        application_name=default_postgres_application_name("schema-upgrade"),
+    )
     connection.autocommit = True
     upgrader = SchemaUpgrader(connection, namespace=args.namespace)
     try:

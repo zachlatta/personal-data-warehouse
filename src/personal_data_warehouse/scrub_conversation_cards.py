@@ -125,8 +125,13 @@ def _details(candidates):
 
 def _scan_table(warehouse, table, pool, page_size, connection=None, snapshot=None, blocks=None,
                 since=None, month=None, selected_limit=None, statistics=None):
+    from personal_data_warehouse.postgres import default_postgres_application_name
+
     owned = connection is None
-    conn = connection or psycopg2.connect(warehouse._database_url)
+    conn = connection or psycopg2.connect(
+        warehouse._database_url,
+        application_name=default_postgres_application_name("card-scrub"),
+    )
     try:
         if owned:
             conn.set_session(readonly=True,autocommit=not bool(snapshot),isolation_level='REPEATABLE READ' if snapshot else 'READ COMMITTED')
@@ -219,7 +224,12 @@ def discover(warehouse, *, workers=1, page_size=500, connection=None, include_re
             candidates = [item for table in TABLES for item in _scan_table(warehouse,table,pool,page_size,connection)]
             if include_related:candidates=_attach_related(warehouse,candidates,connection)
         elif workers == 1:
-            conn=psycopg2.connect(warehouse._database_url)
+            from personal_data_warehouse.postgres import default_postgres_application_name
+
+            conn=psycopg2.connect(
+                warehouse._database_url,
+                application_name=default_postgres_application_name("card-scrub"),
+            )
             try:
                 conn.set_session(readonly=True,autocommit=True)
                 watermarks=_watermarks(warehouse,conn)
@@ -231,7 +241,12 @@ def discover(warehouse, *, workers=1, page_size=500, connection=None, include_re
             # PostgreSQL's background-worker ceiling is lower. Export one live
             # read-only snapshot so tuple movement cannot hide a row between
             # range reads. Views/small tables use normal parallel SELECTs.
-            coordinator=psycopg2.connect(warehouse._database_url)
+            from personal_data_warehouse.postgres import default_postgres_application_name
+
+            coordinator=psycopg2.connect(
+                warehouse._database_url,
+                application_name=default_postgres_application_name("card-scrub-coord"),
+            )
             try:
                 coordinator.set_session(readonly=True,isolation_level='REPEATABLE READ',autocommit=False)
                 with coordinator.cursor() as cursor:

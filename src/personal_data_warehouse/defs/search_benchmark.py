@@ -16,7 +16,11 @@ from dagster import (
 
 from personal_data_warehouse.config import load_settings
 from personal_data_warehouse.schedule_guards import skip_if_job_active
-from personal_data_warehouse.search_benchmark_runner import AppSearchClient, SearchBenchmarkRunner
+from personal_data_warehouse.search_benchmark_runner import (
+    EXACT_IDENTIFIER_PROBE_QUERIES,
+    AppSearchClient,
+    SearchBenchmarkRunner,
+)
 from personal_data_warehouse.search_index import record_search_cache_residency
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
@@ -48,6 +52,7 @@ def search_benchmark(context) -> MaterializeResult:
     settings = load_settings(require_gmail=False)
     warehouse = warehouse_from_settings(settings)
     result = None
+    exact_result = None
     residency = None
     try:
         with exclusive_sync_lock(
@@ -58,9 +63,18 @@ def search_benchmark(context) -> MaterializeResult:
                 context.log.warning("Skipping search benchmark because another run is already active")
             else:
                 warehouse.ensure_pipeline_health_tables()
+                client = AppSearchClient(base_url=base_url, secret_token=secret_token)
                 result = SearchBenchmarkRunner(
                     warehouse=warehouse,
-                    client=AppSearchClient(base_url=base_url, secret_token=secret_token),
+                    client=client,
+                    logger_=context.log,
+                ).run()
+                exact_result = SearchBenchmarkRunner(
+                    warehouse=warehouse,
+                    client=client,
+                    mode="exact",
+                    probe_queries=EXACT_IDENTIFIER_PROBE_QUERIES,
+                    run_labeled=False,
                     logger_=context.log,
                 ).run()
                 try:
@@ -76,6 +90,8 @@ def search_benchmark(context) -> MaterializeResult:
         metadata={
             "latency_p50_ms": MetadataValue.int(result.latency_p50_ms if result else 0),
             "latency_p90_ms": MetadataValue.int(result.latency_p90_ms if result else 0),
+            "exact_latency_p50_ms": MetadataValue.int(exact_result.latency_p50_ms if exact_result else 0),
+            "exact_latency_p90_ms": MetadataValue.int(exact_result.latency_p90_ms if exact_result else 0),
             "labeled_cases": MetadataValue.int(result.labeled_cases if result else 0),
             "mrr": MetadataValue.float((result.mrr_milli / 1000) if result else 0.0),
             "errors": MetadataValue.int(result.errors if result else 0),

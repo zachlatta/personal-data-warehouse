@@ -155,6 +155,7 @@ CHECKSUM_FAILURE_WINDOW = timedelta(days=7)
 OBJECT_ID_CONNECTIONS = "connections"
 FINDING_CONNECTIONS_SATURATED = "connections_saturated"
 CONNECTIONS_ATTENTION_THRESHOLD = 0.80
+CONNECTIONS_BURST_WINDOW = timedelta(hours=1)
 
 #: Heap-size ceiling for the corroborating divergence probe. The probe is a
 #: ``count(*)`` plus a ``count(DISTINCT key)`` with index plans disabled, so it
@@ -298,21 +299,71 @@ class CollationHealthCollector:
         return checksum
 
     def _connections_finding(self) -> CollationFinding:
+        now = self._now()
         max_rows = self._warehouse._query_dicts(
             "SELECT current_setting('max_connections')::integer AS max_connections"
         )
         max_conns = int((max_rows[0] if max_rows else {}).get("max_connections") or 0)
+        # Only client backends consume max_connections slots; background
+        # processes (checkpointer, walwriter, autovacuum launcher, archiver)
+        # have empty application_name and do not count against the limit.
         app_rows = self._warehouse._query_dicts(
             """
             SELECT COALESCE(NULLIF(application_name, ''), '<unset>') AS app,
                    count(*) AS n
             FROM pg_stat_activity
+            WHERE backend_type = 'client backend'
             GROUP BY 1
             ORDER BY 2 DESC, 1 ASC
             """
         )
         by_application = {str(row["app"]): int(row["n"]) for row in app_rows}
-        return connections_finding(max_connections=max_conns, by_application=by_application)
+        used = sum(by_application.values())
+
+        # Rolling 1-hour peak from the prior snapshot so a burst caught on one
+        # 10-minute sample stays visible across the window.
+        peak_used = used
+        try:
+            prev_rows = self._warehouse._query_dicts(
+                """
+                SELECT heap_rows, collected_at
+                FROM @collation_health
+                WHERE object_id = %s
+                """,
+                (OBJECT_ID_CONNECTIONS,),
+            )
+            if prev_rows:
+                prev_at = prev_rows[0].get("collected_at")
+                prev_peak = int(prev_rows[0].get("heap_rows") or 0)
+                if prev_at is not None and (now - prev_at) <= CONNECTIONS_BURST_WINDOW:
+                    peak_used = max(used, prev_peak)
+        except Exception:  # noqa: BLE001
+            pass
+
+        # Detect sub-minute bursts between 10-minute samples via SQLSTATE 53300
+        # failures recorded in ops.search_request_timings over the last hour.
+        recent_53300 = 0
+        try:
+            burst_rows = self._warehouse._query_dicts(
+                """
+                SELECT count(*) AS n
+                FROM @search_request_timings
+                WHERE occurred_at >= %s
+                  AND status = 'error'
+                  AND error_sqlstate = '53300'
+                """,
+                (now - CONNECTIONS_BURST_WINDOW,),
+            )
+            recent_53300 = int((burst_rows[0] if burst_rows else {}).get("n") or 0)
+        except Exception:  # noqa: BLE001
+            pass
+
+        return connections_finding(
+            max_connections=max_conns,
+            by_application=by_application,
+            peak_used=peak_used,
+            recent_53300_errors=recent_53300,
+        )
 
     def _checksum_finding(self) -> CollationFinding:
         rows = self._warehouse._query_dicts(
@@ -1059,26 +1110,34 @@ def connections_finding(
     *,
     max_connections: int,
     by_application: dict[str, int],
+    peak_used: int | None = None,
+    recent_53300_errors: int = 0,
 ) -> CollationFinding:
-    """Judge live Postgres connection usage against max_connections."""
+    """Judge live client-backend Postgres connection usage and 1h peak/bursts."""
     used = sum(int(v) for v in by_application.values())
-    ratio = (used / max_connections) if max_connections > 0 else 0.0
-    pct = ratio * 100.0
+    peak = max(used, int(peak_used)) if peak_used is not None else used
+    ratio = (peak / max_connections) if max_connections > 0 else 0.0
+    pct = (used / max_connections * 100.0) if max_connections > 0 else 0.0
     ranked = sorted(by_application.items(), key=lambda kv: (-int(kv[1]), kv[0]))
     breakdown = ", ".join(f"{app}={int(n)}" for app, n in ranked[:12]) if ranked else "none"
-    finding_code = (
-        FINDING_CONNECTIONS_SATURATED
-        if max_connections > 0 and ratio >= CONNECTIONS_ATTENTION_THRESHOLD
-        else FINDING_OK
+    saturated = (
+        (max_connections > 0 and ratio >= CONNECTIONS_ATTENTION_THRESHOLD)
+        or int(recent_53300_errors) > 0
     )
+    finding_code = FINDING_CONNECTIONS_SATURATED if saturated else FINDING_OK
+    parts = [f"{used}/{max_connections} client connections ({pct:.1f}%, 1h peak {peak}/{max_connections})"]
+    if int(recent_53300_errors) > 0:
+        parts.append(f"{int(recent_53300_errors)} SQLSTATE 53300 error(s) in last 1h")
+    parts.append(f"by application_name: {breakdown}")
     return CollationFinding(
         object_id=OBJECT_ID_CONNECTIONS,
         scope=SCOPE_DATABASE,
         object_name="connections",
         provider="",
         recorded_version="",
-        actual_version=f"{used}/{max_connections}",
+        actual_version=f"{peak}/{max_connections}",
         dependent_indexes=0,
         finding=finding_code,
-        detail=f"{used}/{max_connections} connections ({pct:.1f}%); by application_name: {breakdown}",
+        detail="; ".join(parts),
+        heap_rows=peak,
     )

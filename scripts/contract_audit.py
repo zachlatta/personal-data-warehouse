@@ -413,7 +413,7 @@ def c6_performance(*, skip_probes: bool = False) -> Verdict:
     bench = pdw_sql(
         "search benchmark saturation",
         "SELECT saturation, io_pressure_full_avg10, cpu_pressure_some_avg10, load_1m, cpu_count, latency_p50_ms, collected_at"
-        " FROM marts_ops.search_benchmark ORDER BY collected_at DESC NULLS LAST LIMIT 1",
+        " FROM marts_ops.search_benchmark WHERE mode = 'hybrid' ORDER BY collected_at DESC NULLS LAST LIMIT 1",
     )
     b = (bench or [None])[0]
     if b:

@@ -5716,21 +5716,26 @@ class TimelineSyncEngine:
         return expand_relations('@' + logical_name, namespace=namespace)
 
     def _connect(self) -> None:
+        from personal_data_warehouse.postgres import PostgresWarehouse, default_postgres_application_name
+
         if self._source_conn is None:
-            self._source_conn = psycopg2.connect(self._source_url)
+            self._source_conn = psycopg2.connect(
+                self._source_url,
+                application_name=default_postgres_application_name("timeline-src"),
+            )
             self._source_conn.autocommit = True
             with self._source_conn.cursor() as cursor:
                 cursor.execute("SET default_transaction_read_only = on")
                 cursor.execute(_TIMELINE_JIT_OFF_SQL)
                 cursor.execute(self._search_path_sql(self._source_schema))
         if self._dest_conn is None:
-            # Import here to avoid a module cycle (postgres.py is the DDL layer).
-            from personal_data_warehouse.postgres import PostgresWarehouse
-
             warehouse = PostgresWarehouse(self._dest_url, schema=self._dest_schema)
             warehouse.ensure_timeline_tables()
             warehouse.close()
-            self._dest_conn = psycopg2.connect(self._dest_url)
+            self._dest_conn = psycopg2.connect(
+                self._dest_url,
+                application_name=default_postgres_application_name("timeline-dst"),
+            )
             self._dest_conn.autocommit = True
             with self._dest_conn.cursor() as cursor:
                 cursor.execute(_TIMELINE_JIT_OFF_SQL)

@@ -3846,6 +3846,36 @@ def test_search_text_exact_priority_scope_uses_partial_trigram_index_without_rec
     assert bg_refs == {"gmail_email:att-self", "gmail_email:bg-1"}
 
 
+def test_every_python_postgres_connect_sets_application_name() -> None:
+    """Every psycopg/psycopg2.connect() call under src/ must set application_name
+    so Postgres connections can always be attributed in pg_stat_activity."""
+    import ast
+    from pathlib import Path
+
+    src_root = Path(__file__).resolve().parents[1] / "src"
+    offenders: list[str] = []
+    for path in sorted(src_root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr == "connect"
+                and isinstance(func.value, ast.Name)
+                and func.value.id in {"psycopg2", "psycopg"}
+            ):
+                kw_names = {kw.arg for kw in node.keywords if kw.arg is not None}
+                if "application_name" not in kw_names:
+                    rel = path.relative_to(src_root.parent)
+                    offenders.append(f"{rel}:{node.lineno}")
+    assert not offenders, (
+        "psycopg/psycopg2.connect() calls missing application_name:\n  "
+        + "\n  ".join(offenders)
+    )
+
+
 def test_search_text_broad_scores_are_the_real_operator_score_on_a_small_corpus(
     warehouse: PostgresWarehouse,
 ) -> None:

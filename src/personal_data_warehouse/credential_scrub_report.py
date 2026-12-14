@@ -124,7 +124,12 @@ def _scope_sql(table, since, until):
 def scan(database_url, schema, *, tables, since=None, until=None, workers=1, page_size=200, examples=0, progress=None):
     warehouse = PostgresWarehouse(database_url, schema=schema, initialize=False)
     warehouse._connection.set_session(readonly=True, autocommit=True)
-    connection = psycopg2.connect(warehouse._database_url)
+    from personal_data_warehouse.postgres import default_postgres_application_name
+
+    connection = psycopg2.connect(
+        warehouse._database_url,
+        application_name=default_postgres_application_name("credential-scrub"),
+    )
     connection.set_session(readonly=True, autocommit=True)
     started = time.monotonic()
     counts = Counter()

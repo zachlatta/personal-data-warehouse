@@ -993,6 +993,64 @@ def test_connections_finding_marks_attention_at_80_percent_and_lists_application
     warehouse.write_collation_health([saturated], collected_at=now)
     assert _findings(warehouse)[OBJECT_ID_CONNECTIONS]["status"] == "attention"
 
+    burst_53300 = connections_finding(
+        max_connections=60,
+        by_application={"pdw-app/query": 4},
+        recent_53300_errors=7,
+    )
+    assert burst_53300.finding == FINDING_CONNECTIONS_SATURATED
+    assert "53300" in burst_53300.detail
+    warehouse.write_collation_health([burst_53300], collected_at=now)
+    assert _findings(warehouse)[OBJECT_ID_CONNECTIONS]["status"] == "attention"
+
+    rolling_peak = connections_finding(
+        max_connections=60,
+        by_application={"pdw-app/query": 4},
+        peak_used=50,
+    )
+    assert rolling_peak.finding == FINDING_CONNECTIONS_SATURATED
+    assert "50/60" in rolling_peak.detail
+    warehouse.write_collation_health([rolling_peak], collected_at=now)
+    assert _findings(warehouse)[OBJECT_ID_CONNECTIONS]["status"] == "attention"
+
+
+def test_connections_collector_filters_client_backends_and_detects_53300_burst(warehouse):
+    from personal_data_warehouse.collation_health import (
+        FINDING_CONNECTIONS_SATURATED,
+        OBJECT_ID_CONNECTIONS,
+    )
+
+    warehouse.ensure_pipeline_health_tables()
+    collector = CollationHealthCollector(warehouse)
+    # Only client backends are counted (background processes like checkpointer/walwriter excluded).
+    client_count = warehouse._query_dicts(
+        "SELECT count(*) AS n FROM pg_stat_activity WHERE backend_type = 'client backend'"
+    )[0]["n"]
+    total_count = warehouse._query_dicts(
+        "SELECT count(*) AS n FROM pg_stat_activity"
+    )[0]["n"]
+    finding = collector._connections_finding()
+    assert f"{client_count}/" in finding.detail
+    if total_count > client_count:
+        assert not finding.detail.startswith(f"{total_count}/")
+
+    # A recent 53300 burst in ops.search_request_timings elevates connections to attention
+    # even when point-in-time client connection count is low.
+    now = datetime.now(UTC)
+    warehouse._command(
+        """
+        INSERT INTO @search_request_timings
+            (occurred_at, request_id, surface, client, mode, status, error_sqlstate, duration_ms)
+        VALUES (%s, 'burst-53300-1', 'api', 'cli', 'exact', 'error', '53300', 1850)
+        """,
+        (now - timedelta(minutes=5),),
+    )
+    collector.refresh_database_integrity()
+    row = _findings(warehouse)[OBJECT_ID_CONNECTIONS]
+    assert row["finding"] == FINDING_CONNECTIONS_SATURATED
+    assert row["status"] == "attention"
+    assert "53300" in row["detail"]
+
 
 # --- heap structure (C10: a flipped bit written with a valid checksum) ---------
 #

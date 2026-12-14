@@ -325,3 +325,69 @@ def test_exact_identifier_probes_measure_both_scopes_without_term_bag_mrr(
     row = warehouse._query_dicts("SELECT mode, status, probe_queries FROM @marts_search_benchmark WHERE mode = 'exact'")[0]
     assert row["status"] == "ok"
     assert row["probe_queries"] == len(EXACT_IDENTIFIER_PROBE_QUERIES)
+
+
+def test_search_benchmark_asset_runs_both_hybrid_and_exact_identifier_probes(
+    monkeypatch,
+) -> None:
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from personal_data_warehouse.defs import search_benchmark as sb_defs
+    from personal_data_warehouse.search_benchmark_runner import (
+        DEFAULT_PROBE_QUERIES,
+        EXACT_IDENTIFIER_PROBE_QUERIES,
+    )
+
+    monkeypatch.setenv("PDW_API_URL", "https://example.test")
+    monkeypatch.setenv("PDW_SECRET_TOKEN", "test-token")
+
+    @contextmanager
+    def _acquired(**_kwargs):
+        yield True
+
+    class _FakeWarehouse:
+        def ensure_pipeline_health_tables(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    calls: list[dict] = []
+
+    class _FakeRunner:
+        def __init__(self, *, warehouse, client, mode="hybrid", probe_queries=DEFAULT_PROBE_QUERIES, run_labeled=True, logger_=None, **_kw):
+            calls.append({
+                "mode": mode,
+                "probe_queries": tuple(probe_queries),
+                "run_labeled": run_labeled,
+            })
+            self._mode = mode
+
+        def run(self):
+            return SimpleNamespace(
+                mode=self._mode,
+                latency_p50_ms=420,
+                latency_p90_ms=800,
+                labeled_cases=10 if self._mode == "hybrid" else 0,
+                mrr_milli=450 if self._mode == "hybrid" else 0,
+                errors=0,
+                note="",
+            )
+
+    monkeypatch.setattr(sb_defs, "load_settings", lambda **_kw: object())
+    monkeypatch.setattr(sb_defs, "warehouse_from_settings", lambda _s: _FakeWarehouse())
+    monkeypatch.setattr(sb_defs, "exclusive_sync_lock", _acquired)
+    monkeypatch.setattr(sb_defs, "SearchBenchmarkRunner", _FakeRunner)
+    monkeypatch.setattr(sb_defs, "record_search_cache_residency", lambda _w: {"resident_fraction": 0.5})
+
+    from dagster import build_asset_context
+
+    sb_defs.search_benchmark(build_asset_context())
+
+    assert len(calls) == 2, f"expected hybrid + exact runs, got {calls}"
+    by_mode = {c["mode"]: c for c in calls}
+    assert set(by_mode) == {"hybrid", "exact"}
+    assert by_mode["hybrid"]["run_labeled"] is True
+    assert by_mode["exact"]["probe_queries"] == EXACT_IDENTIFIER_PROBE_QUERIES
+    assert by_mode["exact"]["run_labeled"] is False

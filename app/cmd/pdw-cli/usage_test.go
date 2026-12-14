@@ -318,3 +318,38 @@ func TestKnownCommandsAreExactlyTheDispatchedCommands(t *testing.T) {
 		t.Fatalf("knownCommands = %v, dispatcher dispatches %v", got, want)
 	}
 }
+
+func TestUsageDocumentsConnectionToolFiltersAndToolsRedirect(t *testing.T) {
+	for _, want := range []string{
+		"list [PREFIX]",
+		"describe <name>",
+		"connection's tools and argument summary",
+	} {
+		if !strings.Contains(usage, want) {
+			t.Fatalf("usage missing %q", want)
+		}
+	}
+
+	var outBuf, errBuf bytes.Buffer
+	code := run([]string{"tools"}, strings.NewReader(""), &outBuf, &errBuf, func(string) string { return "" })
+	if code != 2 || outBuf.Len() != 0 {
+		t.Fatalf("pdw tools: code=%d stdout=%q, want exit 2 and empty stdout", code, outBuf.String())
+	}
+	for _, want := range []string{"pdw list [connection]", "pdw describe <connection>__<tool>"} {
+		if !strings.Contains(errBuf.String(), want) {
+			t.Fatalf("pdw tools stderr = %q, want %q", errBuf.String(), want)
+		}
+	}
+
+	outBuf.Reset()
+	errBuf.Reset()
+	code = run([]string{"tools", "acme_crm"}, strings.NewReader(""), &outBuf, &errBuf, func(string) string { return "" })
+	if code != 2 || outBuf.Len() != 0 {
+		t.Fatalf("pdw tools acme_crm: code=%d stdout=%q, want exit 2 and empty stdout", code, outBuf.String())
+	}
+	for _, want := range []string{"pdw list acme_crm", "pdw describe acme_crm__<tool>"} {
+		if !strings.Contains(errBuf.String(), want) {
+			t.Fatalf("pdw tools acme_crm stderr = %q, want %q", errBuf.String(), want)
+		}
+	}
+}

@@ -22,7 +22,12 @@ class PostgresMutationNotificationListener:
     """A dedicated LISTEN connection; ``channel`` defaults to the mutation queue's."""
 
     def __init__(self, database_url: str, channel: str = MUTATION_NOTIFICATION_CHANNEL) -> None:
-        self._connection = psycopg2.connect(database_url)
+        from personal_data_warehouse.postgres import default_postgres_application_name
+
+        self._connection = psycopg2.connect(
+            database_url,
+            application_name=default_postgres_application_name("mutation-listen"),
+        )
         self._connection.autocommit = True
         with self._connection.cursor() as cursor:
             cursor.execute(f'LISTEN "{channel}"')
