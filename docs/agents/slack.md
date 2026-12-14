@@ -240,6 +240,11 @@ cron ran 8–23 minutes, skipped every other tick, and DM landing p95 read ~30 m
 while every other Slack number was `ok`. The per-type windows and caps survive as
 `freshness_window_by_type` / `freshness_limit_by_type`, applied per priority group inside
 the one pass; `test_slack_freshness_sync_runs_priority_cycle` pins the single runner.
+Since 2026-12-14 that preamble no longer reads the whole of `ops.slack_sync_state`
+either: a run loads every row except threads (`load_slack_non_thread_sync_state`, on the
+partial `slack_sync_state_non_thread_idx`), which is all conversation polling state, and the
+thread stage fetches only its own batch's thread rows (`load_slack_thread_sync_state`);
+`test_runner_loads_run_wide_state_without_threads_and_fetches_only_the_batch` pins both.
 
 **The tail was a conversation we had never heard of, not a slow fetch.** The freshness
 pass takes its candidates from the *cached* `base_slack.conversations` rows, and discovery

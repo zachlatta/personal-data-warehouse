@@ -202,8 +202,9 @@ def record_search_cache_residency(warehouse: Any) -> dict[str, int | float]:
     try:
         residency = warehouse.measure_search_residency()
     except Exception as error:
-        # The callers record the index gauge's error from the raise; mark the
-        # heap gauge here so neither keeps a stale success.
+        # The scheduled callers (search_chunks, the benchmark) record the
+        # index gauge's error from the raise; mark the heap gauge here so
+        # neither keeps a stale success.
         warehouse.write_search_health("timeline_heap_residency", last_error=str(error)[:500])
         raise
     measured = residency["indexes"]
