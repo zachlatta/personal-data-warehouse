@@ -83,3 +83,20 @@ def test_long_identifier_runs_are_linear():
     for value in (blob, json.dumps({'tool_result': blob}), 'token=' + blob):
         credential_edits(value)
     assert time.monotonic() - started < 3
+
+
+def test_prose_labelled_two_tokens_is_idempotent():
+    k1 = expand('<<prose32>>')
+    k2 = expand('<<prose43>>')
+    h1 = expand('<<prosehex32>>')
+    cases = (
+        f'the api key is {k1} {k2}',
+        f'api key {k1} is {k2}',
+        f'use this secret token `{k1}` and `{k2}`',
+        f'API secret key - "{h1}" / {k1}',
+    )
+    for value in cases:
+        pass1 = redact_credentials(value)
+        assert pass1 != value
+        assert redact_credentials(pass1) == pass1
+        assert credential_count(pass1) == 0

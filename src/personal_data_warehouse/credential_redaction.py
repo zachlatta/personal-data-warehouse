@@ -268,6 +268,8 @@ def _text_edits(value):
                 if pos == limit and pos < len(value) and value[pos] not in _WS:
                     break
                 raw_end = pos
+                if '[REDACTED:' in value[raw_start:raw_end]:
+                    break
                 tok_start, tok_end = raw_start, raw_end
                 while tok_start < tok_end and value[tok_start] in '"\'`([':
                     tok_start += 1

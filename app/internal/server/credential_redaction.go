@@ -307,6 +307,9 @@ func credentialTextEdits(s string) []cardEdit {
 				break
 			}
 			rawEnd := pos
+			if strings.Contains(s[rawStart:rawEnd], "[REDACTED:") {
+				break
+			}
 			tokStart, tokEnd := rawStart, rawEnd
 			for tokStart < tokEnd && strings.IndexByte("\"'`([", s[tokStart]) >= 0 {
 				tokStart++

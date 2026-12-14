@@ -109,4 +109,31 @@ func TestProseLabelledCredentials(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("idempotent when two secret-shaped tokens follow a prose label", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			input string
+		}{
+			{"adjacent tokens", "the api key is " + key32 + " " + key43},
+			{"separated by filler word", "api key " + key32 + " is " + key43},
+			{"quoted marker before second token", "use this secret token `" + key32 + "` and `" + key24 + "`"},
+			{"wrapped marker before second token", "API secret key - \"" + hex32 + "\" / " + key32},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				pass1 := redactCredentials(tc.input)
+				if pass1 == tc.input {
+					t.Fatalf("expected first pass to redact %q", tc.input)
+				}
+				pass2 := redactCredentials(pass1)
+				if pass2 != pass1 {
+					t.Fatalf("not idempotent:\npass1: %q\npass2: %q", pass1, pass2)
+				}
+				if n := credentialCount(pass1); n != 0 {
+					t.Fatalf("expected credentialCount(pass1) == 0, got %d for %q", n, pass1)
+				}
+			})
+		}
+	})
 }
