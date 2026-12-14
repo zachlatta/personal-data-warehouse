@@ -148,9 +148,9 @@ def proposed_sql(payload, *, output="summary", namespace="public"):
         sql = (
             replace_required(
                 adapter_by_name("agent_session").backfill_sql,
-                "FROM @ai_conversation_events e\n",
-                f"FROM @ai_conversation_events e JOIN (VALUES {values(sessions)}) wanted(source,session_id) "
-                "ON e.source=wanted.source AND e.session_id=wanted.session_id\n",
+                "FROM @ai_conversation_session_rollups r\n",
+                f"FROM @ai_conversation_session_rollups r JOIN (VALUES {values(sessions)}) wanted(source,session_id) "
+                "ON r.source=wanted.source AND r.session_id=wanted.session_id\n",
                 count=1,
             )
             % _PARAMS

@@ -225,7 +225,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # of each screen frame.
         # +1 derived: derived_finance.alert_reviews, an agent's decision on
         # each Capital One alert exact matching could not settle.
-        "derived": 33,
+        # +1 derived: derived_ai_conversations.sessions, the stored per-session
+        # roll-up the event tables' triggers recompute.
+        "derived": 34,
         # +3 marts: the cross-source entry points marts_messages.messages and
         # marts_voice_memos.recordings/.transcript_segments, which gave the two
         # domains that had per-source views but no unified read interface one.
@@ -350,7 +352,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # graph walk as a PARALLEL SAFE function so the walks share workers.
         # +2 internal: internal.search_text_pool and its PARALLEL SAFE
         # search_text_pool_partition, the lexical pool's partitions on workers.
-        "internal": 10,
+        # +1 internal: the statement trigger function that recomputes
+        # derived_ai_conversations.sessions for the sessions a write touched.
+        "internal": 11,
     }
 
 

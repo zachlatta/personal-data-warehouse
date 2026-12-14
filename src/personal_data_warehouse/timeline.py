@@ -4152,6 +4152,15 @@ def _agent_environment_preamble(alias: str) -> str:
     )
 
 
+def agent_environment_preamble_sql(alias: str) -> str:
+    """The harness-preamble predicate as plain SQL (``%`` not doubled).
+
+    derived_ai_conversations.sessions stores each session's opening prompt
+    with this exact rule, so the agent_session adapter reads it from there.
+    """
+    return _agent_environment_preamble(alias).replace("%%", "%")
+
+
 # A Muse loop session has neither title source the roll-up reads: Muse writes
 # no session title, and a loop has no prompt Zach typed (the uploader files its
 # opener as role = 'system'). Measured 2026-09-29, that left 730 of 745 Muse
@@ -4215,40 +4224,59 @@ AGENT_PRIORITY_REFRESH_HOURS = 24 * 15
 
 
 def _agent_session_adapter() -> TimelineAdapter:
-    """Session-level roll-up over marts_ai_conversations.events.
+    """Session-level timeline rows, paged from derived_ai_conversations.sessions.
 
     One timeline row per session/conversation (Claude Code, Codex, OpenClaw,
     Claude Desktop, ChatGPT, pi, Muse — the row's ``source`` is the per-session source
     value), matching the marts_ai_conversations.sessions roll-up. Individual transcript
     lines are surfaced through the session's detail view, not as separate
-    timeline entries.
+    timeline entries. ``source_table`` stays ``ai_conversation_events``: a
+    row's source_pk drills back to the session's events.
 
-    The GROUP BY aggregates only cheap scalars; first/last text-ish fields
-    (title, first prompt, model, cwd, ...) come from per-session LATERAL
-    probes on each source table's (session_id, seq) index. The session row's
-    search document carries only those headline fields — transcript content
-    is indexed per turn by the agent_session_turn adapter below.
+    Pages read the stored roll-up; only the recurrence, launcher and
+    delivery rules still probe the event tables, per paged session. The
+    session row's search document carries only headline fields — transcript
+    content is indexed per turn by the agent_session_turn adapter below.
+    A session whose earliest real event time falls on 1970-01-01 itself
+    (none ever has) would now take its ingest time as event_ts.
     """
+    # One stored row per session (derived_ai_conversations.sessions), which
+    # the event tables' triggers recompute whenever a session's lines are
+    # written. Until 2026-12-14 this was a GROUP BY over every agent event
+    # plus six LATERAL probes per session, ~467 ms a page. The column
+    # expressions reproduce the old aggregate: max() of a text column is ''
+    # only when every value was, so NULLIF restores max(NULLIF(...)).
     aggregate = f"""
         SELECT
-            e.source,
-            e.session_id,
-            COALESCE(min(e.occurred_at) FILTER (WHERE e.occurred_at > {_EPOCH_GUARD}),
-                     max(e.ingested_at)) AS event_ts,
-            COALESCE(max(e.occurred_at) FILTER (WHERE e.occurred_at > {_EPOCH_GUARD}),
-                     {_EPOCH}) AS end_ts,
-            max(NULLIF(e.device, '')) AS device,
-            max(NULLIF(e.account, '')) AS account,
-            COALESCE(min(NULLIF(e.entrypoint, '')), '') AS entrypoint,
-            count(*) AS event_count,
-            count(*) FILTER (WHERE e.role = 'user') AS user_event_count,
-            count(*) FILTER (WHERE e.role = 'assistant') AS assistant_event_count,
-            count(*) FILTER (WHERE e.is_sidechain = 0) AS non_sidechain_count,
-            sum(e.output_tokens) AS output_tokens,
-            max(e.ingested_at) AS ingest_ts
-        FROM @ai_conversation_events e
+            r.source,
+            r.session_id,
+            CASE WHEN r.started_at > {_EPOCH_GUARD} THEN r.started_at
+                 ELSE r.last_ingested_at END AS event_ts,
+            CASE WHEN r.ended_at > {_EPOCH_GUARD} THEN r.ended_at ELSE {_EPOCH} END AS end_ts,
+            NULLIF(r.device, '') AS device,
+            NULLIF(r.account, '') AS account,
+            r.min_entrypoint AS entrypoint,
+            r.event_count,
+            r.user_event_count,
+            r.assistant_event_count,
+            r.non_sidechain_event_count AS non_sidechain_count,
+            r.output_tokens,
+            r.last_ingested_at AS ingest_ts,
+            r.title AS session_title,
+            r.model,
+            r.cwd,
+            r.git_branch,
+            r.repo_url,
+            r.opening_prompt_text,
+            r.opening_prompt_seq,
+            r.opening_prompt_occurred_at,
+            r.opening_prompt_cwd,
+            r.opening_prompt_is_sidechain,
+            r.opening_prompt_entrypoint,
+            r.opening_prompt_git_branch,
+            r.opening_prompt_raw_json
+        FROM @ai_conversation_session_rollups r
         {{changed_join}}
-        GROUP BY e.source, e.session_id
     """
     # `fp.cwd` under `.factory-scratch` is a probe an agent launched from its
     # worktree's scratch folder. Only the opening prompt's cwd is the launch
@@ -4311,40 +4339,27 @@ def _agent_session_adapter() -> TimelineAdapter:
             s.ingest_ts AS ingest_ts,
             {priority_sql} AS priority
         FROM agent_session_page s
+        -- The stored roll-up carries what the per-session probes used to
+        -- read. Each keeps its alias and is NULL when no event had the
+        -- field, so the expressions above and the priority rules are
+        -- unchanged.
         LEFT JOIN LATERAL (
-            SELECT e2.session_title FROM @ai_conversation_events e2
-            WHERE e2.source = s.source AND e2.session_id = s.session_id AND e2.session_title != ''
-            ORDER BY e2.seq LIMIT 1
+            SELECT s.session_title WHERE s.session_title != ''
         ) st ON TRUE
         LEFT JOIN LATERAL (
-            SELECT e2.text, e2.source, e2.session_id, e2.cwd, e2.seq, e2.occurred_at,
-                   e2.is_sidechain, e2.entrypoint, e2.git_branch, e2.raw_json
-            FROM @ai_conversation_events e2
-            WHERE e2.source = s.source AND e2.session_id = s.session_id
-              AND e2.role = 'user' AND e2.text != ''
-              AND NOT {_agent_environment_preamble('e2')}
-            ORDER BY e2.seq LIMIT 1
+            SELECT s.opening_prompt_text AS text, s.source, s.session_id,
+                   s.opening_prompt_cwd AS cwd, s.opening_prompt_seq AS seq,
+                   s.opening_prompt_occurred_at AS occurred_at,
+                   s.opening_prompt_is_sidechain AS is_sidechain,
+                   s.opening_prompt_entrypoint AS entrypoint,
+                   s.opening_prompt_git_branch AS git_branch,
+                   s.opening_prompt_raw_json AS raw_json
+            WHERE s.opening_prompt_text != ''
         ) fp ON TRUE
-        LEFT JOIN LATERAL (
-            SELECT e2.model FROM @ai_conversation_events e2
-            WHERE e2.source = s.source AND e2.session_id = s.session_id AND e2.model != ''
-            ORDER BY e2.seq DESC LIMIT 1
-        ) md ON TRUE
-        LEFT JOIN LATERAL (
-            SELECT e2.cwd FROM @ai_conversation_events e2
-            WHERE e2.source = s.source AND e2.session_id = s.session_id AND e2.cwd != ''
-            ORDER BY e2.seq LIMIT 1
-        ) cw ON TRUE
-        LEFT JOIN LATERAL (
-            SELECT e2.git_branch FROM @ai_conversation_events e2
-            WHERE e2.source = s.source AND e2.session_id = s.session_id AND e2.git_branch != ''
-            ORDER BY e2.seq DESC LIMIT 1
-        ) gb ON TRUE
-        LEFT JOIN LATERAL (
-            SELECT e2.repo_url FROM @ai_conversation_events e2
-            WHERE e2.source = s.source AND e2.session_id = s.session_id AND e2.repo_url != ''
-            ORDER BY e2.seq LIMIT 1
-        ) ru ON TRUE
+        LEFT JOIN LATERAL (SELECT s.model WHERE s.model != '') md ON TRUE
+        LEFT JOIN LATERAL (SELECT s.cwd WHERE s.cwd != '') cw ON TRUE
+        LEFT JOIN LATERAL (SELECT s.git_branch WHERE s.git_branch != '') gb ON TRUE
+        LEFT JOIN LATERAL (SELECT s.repo_url WHERE s.repo_url != '') ru ON TRUE
     """
     backfill_sql = f"""
         WITH agent_session_page AS MATERIALIZED (
@@ -4359,11 +4374,7 @@ def _agent_session_adapter() -> TimelineAdapter:
         ORDER BY 4 DESC, 1 DESC
     """
     changed_join = """
-        JOIN (
-            SELECT DISTINCT source, session_id
-            FROM @ai_conversation_events
-            WHERE ingested_at >= %(watermark_ts)s
-        ) changed ON changed.source = e.source AND changed.session_id = e.session_id
+        WHERE r.last_ingested_at >= %(watermark_ts)s
     """
     incremental_sql = f"""
         WITH agent_session_page AS MATERIALIZED (
@@ -4381,8 +4392,8 @@ def _agent_session_adapter() -> TimelineAdapter:
     # Zach typed when they land. Measured 2026-11-23, the first 4 of one hourly
     # job's 72 sessions stayed `self` because nothing revisited them. Only a
     # `self` row can be demoted by such evidence, so the refresh pages that set
-    # from the timeline itself (its (priority, occurred_at) index) and
-    # regroups only those sessions' transcript lines.
+    # from the timeline itself (its (priority, occurred_at) index) and reads
+    # only those sessions' roll-up rows.
     refreshable_join = """
         JOIN (
             SELECT tl.source_pk->>'source' AS source,
@@ -4394,7 +4405,7 @@ def _agent_session_adapter() -> TimelineAdapter:
               AND (tl.occurred_at, tl.event_id) < (%(cursor_ts)s, %(cursor_id)s)
             ORDER BY tl.occurred_at DESC, tl.event_id DESC
             LIMIT %(limit)s
-        ) refreshable ON refreshable.source = e.source AND refreshable.session_id = e.session_id
+        ) refreshable ON refreshable.source = r.source AND refreshable.session_id = r.session_id
     """
     refresh_sql = f"""
         WITH agent_session_page AS MATERIALIZED (
@@ -4415,10 +4426,11 @@ def _agent_session_adapter() -> TimelineAdapter:
         kind="agent_session",
         backfill_sql=backfill_sql,
         incremental_sql=incremental_sql,
-        max_ingest_sql="SELECT max(ingested_at) FROM @ai_conversation_events",
+        max_ingest_sql="SELECT max(last_ingested_at) FROM @ai_conversation_session_rollups",
         priority_expression=priority_sql,
-        # Enrichment does several indexed probes per session after pagination.
-        # Keep historical pages small enough for the fast lane to stay responsive.
+        # The recurrence rules still probe the event tables per session after
+        # pagination. Keep historical pages small enough for the fast lane to
+        # stay responsive.
         batch_size=1000,
         # The weekly rule needs a job's third week, so a 15-day window lets a
         # new weekly schedule's first run converge as well.
@@ -5240,6 +5252,12 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
     "argon_events": _events("one session roll-up row plus one row per user/assistant turn"),
     "muse_events": _events("one session roll-up row plus one row per user/assistant turn"),
     "muse_files": _events("one row per Muse workspace file at its latest content"),
+    "ai_conversation_session_rollups": _detail(
+        "claude_code_events",
+        "the stored per-session roll-up of every agent source, which the agent_session adapter "
+        "pages; reach it from a session row's source_pk (source, session_id) or through "
+        "marts_ai_conversations.sessions",
+    ),
     # Screen timelapse: one event per capture moment; a tree is the detail of
     # the moment it was read at.
     "screen_timelapse_screenshots": _events("one event per capture moment (display 1)"),

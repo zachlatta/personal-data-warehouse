@@ -945,6 +945,17 @@ def rebuild_sessions(warehouse, sessions, page_size, selector=None):
     warehouse._command('CREATE OR REPLACE TEMP VIEW card_scrub_events AS SELECT '+select+
                        ' FROM @ai_conversation_events e WHERE (e.source,e.session_id) IN ('+where+')',
                        (stamp,)+tuple(v for pair in ordered for v in pair))
+    # The agent_session adapter pages the stored per-session roll-up, which
+    # the event tables' triggers have already recomputed from the redacted
+    # rows inside this transaction; scope it the same way.
+    with warehouse._connection.cursor() as cursor:
+        cursor.execute(warehouse._expand_relations('SELECT * FROM @ai_conversation_session_rollups LIMIT 0'))
+        rollup_columns=[d[0] for d in cursor.description]
+    rollup_select=','.join('%s::timestamptz AS last_ingested_at' if c=='last_ingested_at' else f'r."{c}"'
+                           for c in rollup_columns)
+    warehouse._command('CREATE OR REPLACE TEMP VIEW card_scrub_session_rollups AS SELECT '+rollup_select+
+                       ' FROM @ai_conversation_session_rollups r WHERE (r.source,r.session_id) IN ('+where+')',
+                       (stamp,)+tuple(v for pair in ordered for v in pair))
     # Borrow the SAME transaction for both canonical adapter reads and writes.
     # Do not connect/close the engine: this helper owns no extra connection,
     # changes no global adapter watermark and runs no independent backfill.
@@ -958,7 +969,8 @@ def rebuild_sessions(warehouse, sessions, page_size, selector=None):
         adapter = adapter_by_name(name)
         watermark_ts, watermark_id = stamp, ''
         while True:
-            sql=adapter.incremental_sql.replace('@ai_conversation_events','pg_temp.card_scrub_events')
+            sql=(adapter.incremental_sql.replace('@ai_conversation_events','pg_temp.card_scrub_events')
+                 .replace('@ai_conversation_session_rollups','pg_temp.card_scrub_session_rollups'))
             rows = engine._fetch(sql, dict(watermark_ts=watermark_ts, watermark_id=watermark_id, limit=page_size))
             if not rows:
                 break
@@ -997,6 +1009,7 @@ def rebuild_sessions(warehouse, sessions, page_size, selector=None):
                            ','.join('(%s,%s)' for _ in batch)+')',
                            (warehouse.sql_relation('timeline_events_seq'),)+tuple(v for key in batch for v in key))
     warehouse._command('DROP VIEW pg_temp.card_scrub_events')
+    warehouse._command('DROP VIEW pg_temp.card_scrub_session_rollups')
     return keys, regenerated_keys
 
 def session_identity(row):

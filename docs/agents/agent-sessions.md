@@ -218,6 +218,50 @@ content is available through `timeline.search_text()` with `source = 'agent_sess
 confused with `ops.ai_processing_agent_runs` / `ops.ai_processing_agent_run_events`, which log the
 warehouse's own internal enrichment agent.)
 
+### The stored session roll-up: `derived_ai_conversations.sessions`
+
+**`marts_ai_conversations.sessions` reads a stored table, not the events.** Until
+2026-12-14 it was a live `GROUP BY` with nine ordered `array_agg`s over every agent event
+(7M rows, 40+ GB): a `SELECT count(*)` took 20.5 s across seven workers. The
+`agent_session` timeline adapter re-aggregated the same union on every page and ran six
+per-session probes after it: 467 ms a page, 14,784 s of database time over ~79 hours.
+Both now read `derived_ai_conversations.sessions`, one row per `(source, session_id)`
+(~49k rows).
+
+- **Kept by triggers, in the writer's transaction.** Each of the nine `base_*` event tables
+  has statement-level `AFTER INSERT/UPDATE/DELETE/TRUNCATE` triggers
+  (`ai_conversation_session_rollup_*`, function
+  `internal.ai_conversation_session_rollup_refresh`). A write recomputes exactly the
+  sessions it touched, from their `base_*` rows. A recompute, not counters, because a
+  session's lines arrive over many batches and a batch may rewrite stored lines (the
+  upsert, the Codex renormalizer, the card and credential scrubs). An UPDATE that changes
+  only tool payloads recomputes nothing. Every write path is covered without its own
+  hook, including a hand-run SQL repair.
+- **Two writers of one session** take a per-session advisory lock, so the second
+  recomputes after the first commits and neither batch is lost
+  (`test_concurrent_writers_of_one_session_both_land`).
+- **First build and rebuilds** happen in `_ensure_ai_conversation_session_rollups`, which
+  runs from both `ensure_agent_sessions_tables` and `ensure_timeline_tables`. On deploy,
+  whichever runs first builds the table before the `agent_session` backfill can walk an
+  empty one. It rebuilds when the table is empty while events exist, or when any row's
+  `rollup_version` differs from `AI_CONVERSATION_SESSION_ROLLUP_VERSION`. **Bump that
+  constant whenever the computation changes.** The rebuild holds `SHARE` locks on the event
+  tables (writers wait, readers do not) so no trigger can commit underneath it.
+- **Columns.** Absent values are `''`, `0` and the epoch here; the mart turns them back
+  into the `NULL`s the live aggregate returned, column for column
+  (`test_every_source_converges_on_the_live_aggregate_across_batches` holds it to the old
+  SQL). `min_entrypoint`, `non_sidechain_event_count` and the `opening_prompt_*` columns
+  are the adapter's classification inputs. `opening_prompt_raw_json` keeps only the
+  `isMeta`/`isCompactSummary` flags of that row's `raw_json`.
+- **What still reads events per session.** The adapter's recurrence, launcher and
+  delivery rules (`_agent_scheduled_prompt`, `_agent_launched_by_session`, ...) probe the
+  event tables for the sessions on a page; only the page itself comes from the roll-up.
+  `source_table` stays `ai_conversation_events`, so a row's `source_pk` still drills to
+  the events.
+- **Health.** pg_depend sees only the roll-up, so `MART_VIEW_TRIGGER_INPUTS` in
+  `pipeline_health.py` names the nine event tables. The mart is still judged on every
+  agent source's own SLA.
+
 ### Codex tool calls: one custom tool, many inner calls
 
 **Codex runs nearly every tool through a custom tool, and until 2026-10-02 PDW stored those

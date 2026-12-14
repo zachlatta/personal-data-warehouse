@@ -29,7 +29,9 @@ Three transports feed the same row schema:
 
 The unified raw event surface is ``marts_ai_conversations.events``. The
 session-level roll-up (counts, token sums, header) is
-``marts_ai_conversations.sessions``, so it stays correct no matter how a
+``marts_ai_conversations.sessions``, over the stored
+``derived_ai_conversations.sessions``: triggers on the event tables recompute
+each session this ingest touches, so it stays correct no matter how a
 session's lines are split across batches over time, and treats every ``source``
 uniformly.
 """

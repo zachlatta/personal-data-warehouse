@@ -1099,7 +1099,7 @@ func schemaErrorHint(message, sql string) string {
 		// write .{0,300} to grab context around a match.
 		return "(hint: PostgreSQL regex repeat counts max out at 255 — use .{0,255}, or take context with substr(col, greatest(1, strpos(lower(col), 'needle') - 300), 600).)"
 	}
-	if hint := statementTimeoutHint(message, sql); hint != "" {
+	if hint := statementTimeoutHint(message); hint != "" {
 		return hint
 	}
 	if hint := datetimeOperatorHint(message); hint != "" {
@@ -1245,23 +1245,12 @@ func textJSONHint(message string) string {
 	return "(hint: that column stores JSON as text, not jsonb — cast it first, e.g. raw_json::jsonb ->> 'key'. JSON columns are text on the older sources (slack, gmail, apple_*, whatsapp, the agent-session event tables) and real jsonb on the newer ones (plaid, whoop, google_drive, manual_finance, ...); run " + discoveryCall("<schema.table>") + " to see which one this is.)"
 }
 
-// agentSessionsViewRe finds marts_ai_conversations.sessions in a statement.
-var agentSessionsViewRe = regexp.MustCompile(`(?i)\bmarts_ai_conversations"?\s*\.\s*"?sessions\b`)
-
 // statementTimeoutHint fires when a query exhausts the server's statement
 // budget (SQLSTATE 57014). The common cause is text-scanning raw tables, so
 // the recovery path names the search layer rather than suggesting a retry.
-// marts_ai_conversations.sessions is the exception: the view rolls up every
-// agent event on each read, so a time bound on it does not save the scan.
-func statementTimeoutHint(message, sql string) string {
+func statementTimeoutHint(message string) string {
 	if !strings.Contains(message, "canceling statement due to statement timeout") {
 		return ""
-	}
-	if agentSessionsViewRe.MatchString(sql) {
-		return "(hint: marts_ai_conversations.sessions is a view that aggregates every agent event on each read, so a filter on its own columns does not make it cheap and a retry will time out too. " +
-			"Filter marts_ai_conversations.events by occurred_at (and source or cwd) and GROUP BY source, session_id for just the sessions you need, " +
-			"or read one session by exact session_id (WHERE source = '<source>' AND session_id = '<id>'), " +
-			"or find past agent work with `pdw search --priority self,background '<terms>'` (MCP: search with priorities [\"self\",\"background\"]).)"
 	}
 	return "(hint: the query exceeded the server's statement budget and a retry will too. Narrow it with selective indexed predicates (a time bound, priority, source) and LIMIT. For a text, name or identifier lookup use the search tool instead of ILIKE/regex over text columns — `pdw search '<terms>'` on the CLI, `--mode exact` for an id, path or amount. If the timed-out call WAS a search, scope it instead of retrying: --priority self,direct,cc or --source <name> (MCP: priorities, sources), and drop generic words. Do not add a narrow recent --since to a broad search on common words: the ranked scan then walks past every older match (measured 2026-10-10, 0.46s unscoped against past 60s with since three days ago).)"
 }

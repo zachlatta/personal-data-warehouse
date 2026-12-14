@@ -295,6 +295,26 @@ MART_PROBE_STATEMENT_TIMEOUT_MS = 5_000
 #: 540 ms end to end.
 EXPENSIVE_MART_VIEWS: frozenset[str] = frozenset({"clean_gmail_inbox"})
 
+#: Tables a trigger keeps, mapped to the tables whose writes it recomputes
+#: them from. pg_depend cannot see a trigger, so without this a view over
+#: derived_ai_conversations.sessions would be judged on that one table and
+#: stop reporting a quiet agent source. Each input is judged on its own
+#: pipeline's SLA, exactly as when the mart read the events directly.
+#: Pinned to postgres._AI_CONVERSATION_EVENT_TABLES by a test.
+MART_VIEW_TRIGGER_INPUTS: dict[str, tuple[str, ...]] = {
+    "ai_conversation_session_rollups": (
+        "chatgpt_events",
+        "claude_desktop_events",
+        "claude_code_events",
+        "codex_events",
+        "openclaw_events",
+        "pi_events",
+        "muse_code_events",
+        "argon_events",
+        "muse_events",
+    ),
+}
+
 
 def mart_view_ids() -> tuple[str, ...]:
     """Every ``marts_*`` view, read from the catalog rather than a second registry.
@@ -2279,6 +2299,16 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
     "chatgpt_events": _data("chatgpt", "ingested_at", "occurred_at"),
     "chatgpt_sessions": _state("chatgpt", "updated_at", "published chatgpt.com session"),
     "chatgpt_conversation_sync": _state("chatgpt", "synced_at"),
+    # Written by triggers on every agent source's event table (the row's
+    # last_ingested_at is its newest event's), so its rows are only as fresh
+    # as those tables; marts_ai_conversations.sessions is judged on all nine
+    # through MART_VIEW_TRIGGER_INPUTS.
+    "ai_conversation_session_rollups": _support(
+        "claude_code",
+        "last_ingested_at",
+        "started_at",
+        note="per-session roll-up of every agent source, recomputed by triggers on their event tables",
+    ),
     # WHOOP
     "comma_routes": _data("comma", "synced_at", "start_at"),
     "comma_devices": _support("comma", "synced_at", note="current device and totals, refreshed every poll"),
@@ -2936,6 +2966,7 @@ class PipelineHealthCollector:
                     logical = physical_to_logical.get((dep_schema, dep_name))
                     if logical is not None:
                         found.add(logical)
+                        found.update(MART_VIEW_TRIGGER_INPUTS.get(logical, ()))
             return sorted(found)
 
         return {view: resolve(view) for view in edges}

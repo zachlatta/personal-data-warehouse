@@ -1157,25 +1157,15 @@ func TestOpsReadViewsNameCatalogRelations(t *testing.T) {
 	}
 }
 
-// marts_ai_conversations.sessions aggregates every agent event on each read, so
-// "add a time bound and retry" does not save it; the hint names what does.
-func TestStatementTimeoutOnTheSessionsViewNamesWhatWorks(t *testing.T) {
+// marts_ai_conversations.sessions reads the stored per-session roll-up
+// (derived_ai_conversations.sessions) since 2026-12-14, so a timeout on it is an
+// ordinary one: it gets the general advice, not the old "it aggregates every
+// event" special case that sent agents back to GROUP BY the events themselves.
+func TestStatementTimeoutOnTheSessionsViewGetsTheGeneralHint(t *testing.T) {
 	message := "ERROR: canceling statement due to statement timeout (SQLSTATE 57014)"
 	hint := schemaErrorHint(message, "SELECT session_id, title FROM marts_ai_conversations.sessions WHERE started_at > now() - interval '7 days'")
-	for _, want := range []string{
-		"aggregates every agent event",
-		"marts_ai_conversations.events",
-		"occurred_at",
-		"session_id",
-		"pdw search --priority self,background",
-	} {
-		if !strings.Contains(hint, want) {
-			t.Fatalf("hint = %q, want it to contain %q", hint, want)
-		}
-	}
-	generic := schemaErrorHint(message, "SELECT * FROM base_slack.messages WHERE text ILIKE '%x%'")
-	if strings.Contains(generic, "aggregates every agent event") || !strings.Contains(generic, "statement budget") {
-		t.Fatalf("generic timeout hint = %q", generic)
+	if strings.Contains(hint, "aggregates every agent event") || !strings.Contains(hint, "statement budget") {
+		t.Fatalf("sessions timeout hint = %q", hint)
 	}
 }
 

@@ -296,8 +296,14 @@ func TestOverviewGuidanceStaysWithinBudget(t *testing.T) {
 	// marts_voice_memos.recordings.") and marts_ops.android_voicemails_health
 	// ("Voicemail inventory vs landed."): 11267. 11267 is those three lines
 	// and no more.
-	if guidance > 11267 {
-		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11267)", guidance)
+	//
+	// 2026-12-14: the stored session roll-up behind marts_ai_conversations.sessions
+	// added the derived_ai_conversations schema line ("Stored AI session
+	// roll-up.") and its table ("Per-session roll-up; read
+	// marts_ai_conversations.sessions."): 11332. 11332 is those two lines and
+	// no more.
+	if guidance > 11332 {
+		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11332)", guidance)
 	}
 	if guidance < 3000 {
 		t.Fatalf("catalog guidance renders only %d bytes; it is not reaching the caller", guidance)

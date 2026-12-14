@@ -1718,6 +1718,33 @@ def test_a_stale_input_makes_the_mart_that_reads_it_stale(warehouse):
     assert row["stalest_pipeline_expected_seconds"] == int(stale_by.total_seconds())
 
 
+def test_a_stale_agent_source_reaches_the_sessions_mart_through_its_trigger_kept_table(warehouse):
+    """marts_ai_conversations.sessions reads derived_ai_conversations.sessions,
+    which triggers keep; pg_depend sees only that one table, so the mart is
+    still judged on every agent source the triggers read."""
+    _provision_every_table(warehouse)
+    now = datetime.now(tz=UTC)
+    stale_by = pipeline("codex").expected_data_interval
+    assert stale_by is not None
+    old = now - stale_by * (STALE_MULTIPLIER + 1)
+    warehouse._command(
+        """
+        INSERT INTO @codex_events (account, source, session_id, event_uuid, ingested_at, occurred_at)
+        VALUES ('z@x.test', 'codex', 's1', 'e1', %s, %s)
+        """,
+        (old, old),
+    )
+    PipelineHealthCollector(warehouse).run_all()
+
+    row = warehouse._query_dicts(
+        "SELECT input_status, stalest_pipeline, input_pipelines"
+        " FROM @marts_mart_view_health WHERE view_id = 'clean_agent_sessions'"
+    )[0]
+    assert row["stalest_pipeline"] == "codex"
+    assert row["input_status"] == "stale"
+    assert {"codex", "pi", "chatgpt", "muse"} <= set(row["input_pipelines"])
+
+
 def test_declared_upstream_failure_attention_and_recovery_reach_the_mart(warehouse):
     """A fresh write from one Item cannot hide another Item's declared trouble.
 

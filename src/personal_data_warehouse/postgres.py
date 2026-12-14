@@ -62,6 +62,7 @@ from personal_data_warehouse.schema import (
     AGENT_RUN_EVENT_COLUMNS,
     AGENT_RUN_TOOL_CALL_COLUMNS,
     AGENT_SESSION_EVENT_COLUMNS,
+    AI_CONVERSATION_SESSION_ROLLUP_COLUMNS,
     LEGACY_CODEX_TOOL_SUBTYPES,
     ATTACHMENT_BACKFILL_STATE_COLUMNS,
     GMAIL_FILTER_COLUMNS,
@@ -299,6 +300,7 @@ from personal_data_warehouse.slack_sync import (
 from personal_data_warehouse.timeline import (
     TIMELINE_ADAPTERS,
     TIMELINE_PRIORITY_DEFINITIONS,
+    agent_environment_preamble_sql,
     timeline_context_branch_sql,
 )
 
@@ -1387,6 +1389,11 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
     "muse_events": TableSpec(AGENT_SESSION_EVENT_COLUMNS, ("source", "session_id", "event_uuid")),
     # The Muse agent's persistent workspace as it currently stands.
     "muse_files": TableSpec(MUSE_FILE_COLUMNS, ("account", "path")),
+    # One row per AI conversation session, kept by triggers on the event
+    # tables above (_ensure_ai_conversation_session_rollups).
+    "ai_conversation_session_rollups": TableSpec(
+        AI_CONVERSATION_SESSION_ROLLUP_COLUMNS, ("source", "session_id"), version_column="rollup_version"
+    ),
     "agent_runs": TableSpec(AGENT_RUN_COLUMNS, ("run_id",)),
     "agent_run_events": TableSpec(AGENT_RUN_EVENT_COLUMNS, ("run_id", "event_index")),
     "agent_run_tool_calls": TableSpec(AGENT_RUN_TOOL_CALL_COLUMNS, ("run_id", "event_index", "tool_name")),
@@ -3362,6 +3369,22 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "CREATE INDEX IF NOT EXISTS whatsapp_messages_ingested_at_idx ON @whatsapp_messages (ingested_at)",
     ),
     *_ai_conversation_event_index_specs(),
+    # derived_ai_conversations.sessions: the agent_session timeline adapter's
+    # incremental pages and max-ingest probe walk last_ingested_at (it is also
+    # the freshness collector's written column); readers of
+    # marts_ai_conversations.sessions sort by started_at.
+    IndexSpec(
+        "ai_conversation_session_rollups_ingested_idx",
+        "ai_conversation_session_rollups",
+        "CREATE INDEX IF NOT EXISTS ai_conversation_session_rollups_ingested_idx "
+        "ON @ai_conversation_session_rollups (last_ingested_at, source, session_id)",
+    ),
+    IndexSpec(
+        "ai_conversation_session_rollups_started_idx",
+        "ai_conversation_session_rollups",
+        "CREATE INDEX IF NOT EXISTS ai_conversation_session_rollups_started_idx "
+        "ON @ai_conversation_session_rollups (started_at DESC)",
+    ),
     # The shared enrichment table is only ~100k rows but ~0.5 GB of extracted
     # text, so the freshness collector's cost guard would skip an unindexed
     # max(updated_at) and leave every attachment/media/caption enrichment
@@ -4023,6 +4046,10 @@ def _column_constraint_sql(column: str, *, table: str) -> str:
 
 
 TIMESTAMP_COLUMNS = {
+    # derived_ai_conversations.sessions (the per-session roll-up)
+    "last_ingested_at",
+    "opening_prompt_occurred_at",
+    "refreshed_at",
     # ops.google_calendar_sync_state: the last full resync the runner ran itself
     "resynced_at",
     # ops.screen_self_audit
@@ -4226,6 +4253,13 @@ _APPLE_MESSAGE_OPTIONAL_TIMESTAMPS = frozenset(
 )
 
 INTEGER_COLUMNS = {
+    # derived_ai_conversations.sessions (the per-session roll-up)
+    "user_event_count",
+    "assistant_event_count",
+    "non_sidechain_event_count",
+    "opening_prompt_seq",
+    "opening_prompt_is_sidechain",
+    "rollup_version",
     # x followers & notifications
     "is_blue_verified",
     "is_verified",
@@ -4959,6 +4993,324 @@ _AI_EVENT_TABLE_BY_SOURCE = {
     "argon": "argon_events",
     "muse": "muse_events",
 }
+
+
+# derived_ai_conversations.sessions -------------------------------------------
+#
+# marts_ai_conversations.sessions used to GROUP BY every agent event on each
+# read (7M rows, 40+ GB: a count(*) took 20.5 s on 2026-12-14), and the
+# agent_session timeline adapter re-aggregated the same union on every page
+# (467 ms a page, 14,784 s over ~79 hours). The roll-up is now stored, one row
+# per session, and kept by statement-level triggers on the nine event tables:
+# a write to any of them recomputes exactly the sessions it touched, from the
+# base_* rows, in the writer's own transaction. A session's lines arrive over
+# many batches and a batch may rewrite rows already stored (the upsert, the
+# Codex renormalizer, the card and credential scrubs), so the triggers
+# recompute the whole session rather than add counters.
+#
+# Bump the version whenever the computation below changes: the ensure path
+# rebuilds every row whose version differs.
+AI_CONVERSATION_SESSION_ROLLUP_VERSION = 1
+
+#: Advisory-lock class for "this session's roll-up is being recomputed". The
+#: two-int lock space does not overlap the bigint one other locks here use.
+AI_CONVERSATION_SESSION_ROLLUP_LOCK_CLASS = 1095324499  # 'AISS'
+
+_AI_SESSION_ROLLUP_TRIGGER_PREFIX = "ai_conversation_session_rollup"
+
+_EPOCH_SQL = "'1970-01-01 00:00:00+00'::timestamptz"
+
+
+#: The event columns the roll-up reads. Arms name them rather than SELECT *,
+#: so no plan carries a row's raw text or tool payloads through a sort.
+_AI_SESSION_ROLLUP_AGG_COLUMNS = (
+    "source", "session_id", "event_uuid", "seq", "account", "device", "session_title", "cwd",
+    "git_branch", "git_commit", "repo_url", "model", "cli_version", "entrypoint", "occurred_at",
+    "role", "is_sidechain", "input_tokens", "output_tokens", "cache_read_tokens",
+    "cache_creation_tokens", "ingested_at",
+)
+_AI_SESSION_ROLLUP_PROMPT_COLUMNS = (
+    "event_uuid", "seq", "role", "text", "occurred_at", "cwd", "is_sidechain", "entrypoint",
+    "git_branch", "raw_json",
+)
+
+
+def _ai_session_events_for_keys_sql(keys: str | None) -> str:
+    """Every base_* event row of the sessions in the ``keys`` CTE, or of every
+    session when ``keys`` is None (the full rebuild: one pass per table).
+
+    One arm per source table, joined to the keys on its own (session_id, seq)
+    index. The union is over every table rather than the one a trigger fired
+    on, so the roll-up stays right even if a session's rows sit in more than
+    one table, as the mart's union always allowed.
+    """
+    select = ", ".join(f"e.{column}" for column in _AI_SESSION_ROLLUP_AGG_COLUMNS)
+    join = (
+        f" JOIN {keys} k ON e.session_id = k.session_id AND e.source = k.source" if keys else ""
+    )
+    return "\n            UNION ALL\n            ".join(
+        f"SELECT {select} FROM @{table} e{join}" for table in _AI_CONVERSATION_EVENT_TABLES
+    )
+
+
+def _ai_session_events_of_sql(outer: str) -> str:
+    """The prompt-probe columns of every event row of the session ``outer`` names."""
+    select = ", ".join(f"e.{column}" for column in _AI_SESSION_ROLLUP_PROMPT_COLUMNS)
+    return "\n                UNION ALL\n                ".join(
+        f"SELECT {select} FROM @{table} e "
+        f"WHERE e.session_id = {outer}.session_id AND e.source = {outer}.source"
+        for table in _AI_CONVERSATION_EVENT_TABLES
+    )
+
+
+def ai_conversation_session_rollup_upsert_sql(keys_sql: str | None) -> str:
+    """Recompute and upsert the roll-up rows of the sessions ``keys_sql`` selects.
+
+    ``keys_sql`` is a SELECT of distinct ``(source, session_id)``; None means
+    every session (the full rebuild). Header fields follow the
+    mart's long-standing rule (first non-empty by seq, last for branch,
+    commit, model and CLI version); ``event_uuid`` breaks seq ties so a
+    recompute is deterministic.
+    """
+
+    def first(column: str, *, last: bool = False) -> str:
+        order = "e.seq DESC, e.event_uuid DESC" if last else "e.seq, e.event_uuid"
+        return (
+            f"COALESCE((array_agg(e.{column} ORDER BY {order}) "
+            f"FILTER (WHERE e.{column} <> ''))[1], '')"
+        )
+
+    columns = ", ".join(AI_CONVERSATION_SESSION_ROLLUP_COLUMNS)
+    updates = ",\n                ".join(
+        f"{column} = EXCLUDED.{column}"
+        for column in AI_CONVERSATION_SESSION_ROLLUP_COLUMNS
+        if column not in ("source", "session_id")
+    )
+    # Only the two provenance flags the agent_session rules read survive from
+    # the opening row's raw_json. pg_input_is_valid keeps a line jsonb cannot
+    # hold (a \u0000 escape) from failing the writer's insert.
+    raw = "op_row.raw_json"
+    flags = (
+        f"CASE WHEN NOT pg_input_is_valid({raw}, 'jsonb') THEN '{{}}' "
+        f"WHEN jsonb_typeof({raw}::jsonb) <> 'object' THEN '{{}}' "
+        f"ELSE jsonb_strip_nulls(jsonb_build_object("
+        f"'isMeta', {raw}::jsonb -> 'isMeta', "
+        f"'isCompactSummary', {raw}::jsonb -> 'isCompactSummary'))::text END"
+    )
+    keys_cte = f"keys AS MATERIALIZED ({keys_sql}),\n        " if keys_sql else ""
+    return f"""
+        WITH {keys_cte}session_events AS (
+            {_ai_session_events_for_keys_sql("keys" if keys_sql else None)}
+        ),
+        agg AS (
+            SELECT
+                e.source,
+                e.session_id,
+                max(e.account) AS account,
+                max(e.device) AS device,
+                {first('session_title')} AS title,
+                {first('cwd')} AS cwd,
+                {first('git_branch', last=True)} AS git_branch,
+                {first('git_commit', last=True)} AS git_commit,
+                {first('repo_url')} AS repo_url,
+                {first('model', last=True)} AS model,
+                {first('cli_version', last=True)} AS cli_version,
+                {first('entrypoint')} AS entrypoint,
+                COALESCE(min(NULLIF(e.entrypoint, '')), '') AS min_entrypoint,
+                COALESCE(min(e.occurred_at) FILTER (WHERE e.occurred_at > {_EPOCH_SQL}),
+                         {_EPOCH_SQL}) AS started_at,
+                COALESCE(max(e.occurred_at) FILTER (WHERE e.occurred_at > {_EPOCH_SQL}),
+                         {_EPOCH_SQL}) AS ended_at,
+                count(*)::bigint AS event_count,
+                count(*) FILTER (WHERE e.role = 'user')::bigint AS user_event_count,
+                count(*) FILTER (WHERE e.role = 'assistant')::bigint AS assistant_event_count,
+                count(*) FILTER (WHERE e.is_sidechain = 0)::bigint AS non_sidechain_event_count,
+                COALESCE(sum(e.input_tokens), 0)::bigint AS input_tokens,
+                COALESCE(sum(e.output_tokens), 0)::bigint AS output_tokens,
+                COALESCE(sum(e.cache_read_tokens), 0)::bigint AS cache_read_tokens,
+                COALESCE(sum(e.cache_creation_tokens), 0)::bigint AS cache_creation_tokens,
+                max(e.ingested_at) AS last_ingested_at
+            FROM session_events e
+            GROUP BY e.source, e.session_id
+        )
+        INSERT INTO @ai_conversation_session_rollups AS r ({columns})
+        SELECT
+            agg.source, agg.session_id, agg.account, agg.device, agg.title, agg.cwd,
+            agg.git_branch, agg.git_commit, agg.repo_url, agg.model, agg.cli_version,
+            agg.entrypoint, agg.min_entrypoint,
+            COALESCE(fp.text, ''),
+            agg.started_at, agg.ended_at,
+            agg.event_count, agg.user_event_count, agg.assistant_event_count,
+            agg.non_sidechain_event_count,
+            agg.input_tokens, agg.output_tokens, agg.cache_read_tokens, agg.cache_creation_tokens,
+            agg.last_ingested_at,
+            COALESCE(op.text, ''),
+            COALESCE(op.seq, 0),
+            COALESCE(op.occurred_at, {_EPOCH_SQL}),
+            COALESCE(op.cwd, ''),
+            COALESCE(op.is_sidechain, 0),
+            COALESCE(op.entrypoint, ''),
+            COALESCE(op.git_branch, ''),
+            COALESCE(op.raw_flags, '{{}}'),
+            {AI_CONVERSATION_SESSION_ROLLUP_VERSION},
+            now()
+        FROM agg
+        LEFT JOIN LATERAL (
+            SELECT fp_row.text FROM (
+                {_ai_session_events_of_sql('agg')}
+            ) fp_row
+            WHERE fp_row.role = 'user' AND fp_row.text <> ''
+            ORDER BY fp_row.seq, fp_row.event_uuid LIMIT 1
+        ) fp ON TRUE
+        LEFT JOIN LATERAL (
+            SELECT op_row.text, op_row.seq, op_row.occurred_at, op_row.cwd, op_row.is_sidechain,
+                   op_row.entrypoint, op_row.git_branch, {flags} AS raw_flags
+            FROM (
+                {_ai_session_events_of_sql('agg')}
+            ) op_row
+            WHERE op_row.role = 'user' AND op_row.text <> ''
+              AND NOT {agent_environment_preamble_sql('op_row')}
+            ORDER BY op_row.seq, op_row.event_uuid LIMIT 1
+        ) op ON TRUE
+        ON CONFLICT (source, session_id) DO UPDATE SET
+                {updates}
+    """
+
+
+def ai_conversation_session_rollup_prune_sql(keys_sql: str) -> str:
+    """Drop the roll-up rows of sessions ``keys_sql`` selects that have no events left."""
+    exists = " OR ".join(
+        f"EXISTS (SELECT 1 FROM @{table} e WHERE e.session_id = k.session_id AND e.source = k.source)"
+        for table in _AI_CONVERSATION_EVENT_TABLES
+    )
+    return f"""
+        DELETE FROM @ai_conversation_session_rollups r
+        USING ({keys_sql}) k
+        WHERE r.source = k.source AND r.session_id = k.session_id
+          AND NOT ({exists})
+    """
+
+
+def _ai_session_rollup_function_sql() -> str:
+    """The trigger function every event table's write triggers call."""
+    keys = "SELECT DISTINCT t.source, t.session_id FROM unnest($1::text[], $2::text[]) AS t(source, session_id)"
+    upsert = ai_conversation_session_rollup_upsert_sql(keys)
+    prune = ai_conversation_session_rollup_prune_sql(keys)
+    orphans = " OR ".join(
+        f"EXISTS (SELECT 1 FROM @{table} e WHERE e.session_id = r.session_id AND e.source = r.source)"
+        for table in _AI_CONVERSATION_EVENT_TABLES
+    )
+    inputs = sorted(
+        set(_AI_SESSION_ROLLUP_AGG_COLUMNS + _AI_SESSION_ROLLUP_PROMPT_COLUMNS)
+        - {"source", "session_id", "event_uuid"}
+    )
+    changed = (
+        "(" + ", ".join(f"n.{c}" for c in inputs) + ") IS DISTINCT FROM ("
+        + ", ".join(f"o.{c}" for c in inputs) + ")"
+    )
+    return f"""
+        CREATE OR REPLACE FUNCTION @ai_conversation_session_rollup_refresh()
+        RETURNS trigger LANGUAGE plpgsql AS $fn$
+        DECLARE
+            touched_sources text[];
+            touched_sessions text[];
+            lock_key integer;
+        BEGIN
+            IF TG_OP = 'TRUNCATE' THEN
+                DELETE FROM @ai_conversation_session_rollups r WHERE NOT ({orphans});
+                RETURN NULL;
+            ELSIF TG_OP = 'INSERT' THEN
+                SELECT array_agg(t.source), array_agg(t.session_id)
+                  INTO touched_sources, touched_sessions
+                  FROM (SELECT DISTINCT source, session_id FROM ai_session_rollup_new) t;
+            ELSIF TG_OP = 'UPDATE' THEN
+                -- Only rows whose roll-up inputs moved: a scrub that rewrites
+                -- tool payloads alone changes no session.
+                SELECT array_agg(t.source), array_agg(t.session_id)
+                  INTO touched_sources, touched_sessions
+                  FROM (
+                      SELECT n.source, n.session_id
+                      FROM ai_session_rollup_new n
+                      LEFT JOIN ai_session_rollup_old o
+                        ON o.source = n.source AND o.session_id = n.session_id
+                       AND o.event_uuid = n.event_uuid
+                      WHERE o.event_uuid IS NULL OR ({changed})
+                      UNION
+                      SELECT o.source, o.session_id
+                      FROM ai_session_rollup_old o
+                      LEFT JOIN ai_session_rollup_new n
+                        ON o.source = n.source AND o.session_id = n.session_id
+                       AND o.event_uuid = n.event_uuid
+                      WHERE n.event_uuid IS NULL OR ({changed})
+                  ) t;
+            ELSE
+                SELECT array_agg(t.source), array_agg(t.session_id)
+                  INTO touched_sources, touched_sessions
+                  FROM (SELECT DISTINCT source, session_id FROM ai_session_rollup_old) t;
+            END IF;
+            IF touched_sources IS NULL THEN
+                RETURN NULL;
+            END IF;
+            -- Two writers of one session must not each recompute it from a
+            -- snapshot missing the other's rows. The per-session lock makes
+            -- the second wait; its next statement then reads with a fresh
+            -- snapshot that includes the first one's commit. Taken in one
+            -- global order so concurrent statements cannot deadlock.
+            FOR lock_key IN
+                SELECT DISTINCT hashtext(t.source || chr(31) || t.session_id)
+                FROM unnest(touched_sources, touched_sessions) AS t(source, session_id)
+                ORDER BY 1
+            LOOP
+                PERFORM pg_advisory_xact_lock({AI_CONVERSATION_SESSION_ROLLUP_LOCK_CLASS}, lock_key);
+            END LOOP;
+            EXECUTE $sql${upsert}$sql$ USING touched_sources, touched_sessions;
+            IF TG_OP <> 'INSERT' THEN
+                EXECUTE $sql${prune}$sql$ USING touched_sources, touched_sessions;
+            END IF;
+            RETURN NULL;
+        END
+        $fn$
+    """
+
+
+def _ai_session_rollup_trigger_sql() -> tuple[tuple[str, str, str], ...]:
+    """(table, trigger name, CREATE TRIGGER) for every event table."""
+    specs: list[tuple[str, str, str]] = []
+    function = "@ai_conversation_session_rollup_refresh()"
+    for table in _AI_CONVERSATION_EVENT_TABLES:
+        prefix = _AI_SESSION_ROLLUP_TRIGGER_PREFIX
+        specs.extend(
+            (
+                (
+                    table,
+                    f"{prefix}_insert",
+                    f"CREATE TRIGGER {prefix}_insert AFTER INSERT ON @{table} "
+                    "REFERENCING NEW TABLE AS ai_session_rollup_new "
+                    f"FOR EACH STATEMENT EXECUTE FUNCTION {function}",
+                ),
+                (
+                    table,
+                    f"{prefix}_update",
+                    f"CREATE TRIGGER {prefix}_update AFTER UPDATE ON @{table} "
+                    "REFERENCING OLD TABLE AS ai_session_rollup_old NEW TABLE AS ai_session_rollup_new "
+                    f"FOR EACH STATEMENT EXECUTE FUNCTION {function}",
+                ),
+                (
+                    table,
+                    f"{prefix}_delete",
+                    f"CREATE TRIGGER {prefix}_delete AFTER DELETE ON @{table} "
+                    "REFERENCING OLD TABLE AS ai_session_rollup_old "
+                    f"FOR EACH STATEMENT EXECUTE FUNCTION {function}",
+                ),
+                (
+                    table,
+                    f"{prefix}_truncate",
+                    f"CREATE TRIGGER {prefix}_truncate AFTER TRUNCATE ON @{table} "
+                    f"FOR EACH STATEMENT EXECUTE FUNCTION {function}",
+                ),
+            )
+        )
+    return tuple(specs)
 
 
 #: Columns the poller adds to private.claude_desktop_credentials beside the
@@ -7814,6 +8166,7 @@ class PostgresWarehouse:
         self.ensure_chatgpt_tables()
         self.ensure_claude_desktop_tables()
         self._ensure_ai_conversation_events_view()
+        self._ensure_ai_conversation_session_rollups()
         self._ensure_clean_agent_sessions_view()
         self._ensure_search_views_if_possible()
 
@@ -9865,6 +10218,12 @@ class PostgresWarehouse:
         # adapter reads exists, every timeline sync run fails on that adapter.
         self.ensure_resideo_tables()
         self.ensure_comma_tables()
+        # The agent_session adapter reads the stored per-session roll-up. A
+        # deploy's first timeline sync can run before the agent ingest does,
+        # and a backfill over an empty roll-up would finish having walked
+        # nothing, so the timeline builds it too.
+        if all(self._relation_exists(table) for table in _AI_CONVERSATION_EVENT_TABLES):
+            self._ensure_ai_conversation_session_rollups()
         # Before _ensure_table, which would otherwise add an empty occurred_at
         # beside a not-yet-renamed event_ts, and before the indexes that name it.
         from personal_data_warehouse.notifications import CAPTURE_FUNCTION_SQL
@@ -23762,40 +24121,120 @@ class PostgresWarehouse:
             """,
         )
 
+    def _ensure_ai_conversation_session_rollups(self) -> None:
+        """derived_ai_conversations.sessions, its triggers, and its first build.
+
+        Runs from ensure_agent_sessions_tables and from ensure_timeline_tables,
+        so whichever of the agent ingest or the timeline sync runs first after
+        a deploy builds the table before anything reads it: the agent_session
+        adapter's backfill must never walk an empty roll-up. Each DDL statement
+        runs only when its object is missing (CREATE TRIGGER queues behind
+        every writer of the table); the function is replaced in place, which
+        takes no table lock.
+        """
+        self._ensure_table("ai_conversation_session_rollups")
+        self._ensure_indexes(["ai_conversation_session_rollups"])
+        # Replaced only when the body changed: the timeline runs this every
+        # five minutes, and each replacement is a catalog write that
+        # invalidates every session's cached plans.
+        function_sql = self._expand_relations(_ai_session_rollup_function_sql())
+        installed = self._query(
+            "SELECT p.prosrc FROM pg_proc p WHERE p.oid = to_regprocedure(%s)",
+            (self.sql_relation("ai_conversation_session_rollup_refresh") + "()",),
+        )
+        if not installed or installed[0][0] != function_sql.split("$fn$")[1]:
+            self._raw_command(function_sql)
+        existing = {
+            (str(table), str(name))
+            for table, name in self._query(
+                """
+                SELECT c.relname, t.tgname
+                FROM pg_trigger t
+                JOIN pg_class c ON c.oid = t.tgrelid
+                WHERE t.tgrelid = ANY(%s::regclass[]) AND NOT t.tgisinternal
+                """,
+                ([self.sql_relation(table) for table in _AI_CONVERSATION_EVENT_TABLES],),
+            )
+        }
+        for table, name, statement in _ai_session_rollup_trigger_sql():
+            physical = canonical_relation(table).with_namespace(self._schema).name
+            if (physical, name) not in existing:
+                self._command(statement)
+        if self._ai_conversation_session_rollups_need_build():
+            self.rebuild_ai_conversation_session_rollups()
+
+    def _ai_conversation_session_rollups_need_build(self) -> bool:
+        """True when a row predates the current computation, or the table is
+        empty while events exist (a database the triggers arrived after)."""
+        stale = self._query(
+            "SELECT 1 FROM @ai_conversation_session_rollups WHERE rollup_version <> %s LIMIT 1",
+            (AI_CONVERSATION_SESSION_ROLLUP_VERSION,),
+        )
+        if stale:
+            return True
+        if self._query("SELECT 1 FROM @ai_conversation_session_rollups LIMIT 1"):
+            return False
+        return any(
+            self._query(f"SELECT 1 FROM @{table} LIMIT 1") for table in _AI_CONVERSATION_EVENT_TABLES
+        )
+
+    def rebuild_ai_conversation_session_rollups(self) -> int:
+        """Recompute every session's roll-up row from the event tables.
+
+        The triggers keep the table current from then on; this is the first
+        build on an existing database and the rebuild after the computation
+        changes. It holds SHARE locks on the event tables for its duration so
+        no writer's trigger can commit a newer row underneath it (writers wait,
+        readers do not). Returns the number of sessions written.
+        """
+        self._command("BEGIN")
+        try:
+            for table in _AI_CONVERSATION_EVENT_TABLES:
+                self._command(f"LOCK TABLE @{table} IN SHARE MODE")
+            self._command("DELETE FROM @ai_conversation_session_rollups")
+            self._command(ai_conversation_session_rollup_upsert_sql(None))
+            written = int(self._query("SELECT count(*) FROM @ai_conversation_session_rollups")[0][0])
+            self._command("COMMIT")
+        except Exception:
+            self._command("ROLLBACK")
+            raise
+        logger.info("rebuilt derived_ai_conversations.sessions: %s sessions", written)
+        return written
+
     def _ensure_clean_agent_sessions_view(self) -> None:
-        # Session-level roll-up over the per-line event log. Header fields take
-        # the first/last non-empty value seen so a session split across batches
-        # converges; counts and token sums aggregate the whole session, which a
-        # stored-aggregate upsert could not do correctly across batches.
+        # marts_ai_conversations.sessions is a read of the stored roll-up
+        # (derived_ai_conversations.sessions), which the event tables' triggers
+        # recompute per touched session. It keeps the columns and NULL
+        # semantics the live GROUP BY had: a header field no event carried is
+        # NULL, and so is a session with no real event time.
         self._ensure_view(
             "clean_agent_sessions",
-            """
+            f"""
             CREATE OR REPLACE VIEW @clean_agent_sessions AS
             SELECT
                 source,
                 session_id,
-                max(account) AS account,
-                max(device) AS device,
-                (array_agg(session_title ORDER BY seq) FILTER (WHERE session_title != ''))[1] AS title,
-                (array_agg(cwd ORDER BY seq) FILTER (WHERE cwd != ''))[1] AS cwd,
-                (array_agg(git_branch ORDER BY seq DESC) FILTER (WHERE git_branch != ''))[1] AS git_branch,
-                (array_agg(git_commit ORDER BY seq DESC) FILTER (WHERE git_commit != ''))[1] AS git_commit,
-                (array_agg(repo_url ORDER BY seq) FILTER (WHERE repo_url != ''))[1] AS repo_url,
-                (array_agg(model ORDER BY seq DESC) FILTER (WHERE model != ''))[1] AS model,
-                (array_agg(cli_version ORDER BY seq DESC) FILTER (WHERE cli_version != ''))[1] AS cli_version,
-                (array_agg(entrypoint ORDER BY seq) FILTER (WHERE entrypoint != ''))[1] AS entrypoint,
-                (array_agg(text ORDER BY seq) FILTER (WHERE role = 'user' AND text != ''))[1] AS first_prompt,
-                min(occurred_at) FILTER (WHERE occurred_at > '1970-01-01 00:00:00+00'::timestamptz) AS started_at,
-                max(occurred_at) FILTER (WHERE occurred_at > '1970-01-01 00:00:00+00'::timestamptz) AS ended_at,
-                count(*)::bigint AS event_count,
-                count(*) FILTER (WHERE role = 'user')::bigint AS user_event_count,
-                count(*) FILTER (WHERE role = 'assistant')::bigint AS assistant_event_count,
-                sum(input_tokens)::bigint AS input_tokens,
-                sum(output_tokens)::bigint AS output_tokens,
-                sum(cache_read_tokens)::bigint AS cache_read_tokens,
-                sum(cache_creation_tokens)::bigint AS cache_creation_tokens
-            FROM @ai_conversation_events
-            GROUP BY source, session_id
+                account,
+                device,
+                NULLIF(title, '') AS title,
+                NULLIF(cwd, '') AS cwd,
+                NULLIF(git_branch, '') AS git_branch,
+                NULLIF(git_commit, '') AS git_commit,
+                NULLIF(repo_url, '') AS repo_url,
+                NULLIF(model, '') AS model,
+                NULLIF(cli_version, '') AS cli_version,
+                NULLIF(entrypoint, '') AS entrypoint,
+                NULLIF(first_prompt, '') AS first_prompt,
+                NULLIF(started_at, {_EPOCH_SQL}) AS started_at,
+                NULLIF(ended_at, {_EPOCH_SQL}) AS ended_at,
+                event_count,
+                user_event_count,
+                assistant_event_count,
+                input_tokens,
+                output_tokens,
+                cache_read_tokens,
+                cache_creation_tokens
+            FROM @ai_conversation_session_rollups
             """
         )
 

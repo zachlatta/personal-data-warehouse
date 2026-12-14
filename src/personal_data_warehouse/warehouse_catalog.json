@@ -423,6 +423,14 @@
       "comment": "Feed tab. Cards agents push with pdw feed push, and every engagement event the phone app and the web page record on them."
     },
     {
+      "name": "derived_ai_conversations",
+      "layer": "derived",
+      "domain": "ai_conversations",
+      "discoverable": true,
+      "query_access": "public",
+      "comment": "Stored AI session roll-up."
+    },
+    {
       "name": "derived_documents",
       "layer": "derived",
       "domain": "documents",
@@ -2262,6 +2270,18 @@
         "schema": "marts",
         "name": "ai_conversation_sessions"
       }
+    },
+    {
+      "id": "ai_conversation_session_rollups",
+      "kind": "table",
+      "layer": "derived",
+      "domain": "ai_conversations",
+      "schema": "derived_ai_conversations",
+      "name": "sessions",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Per-session roll-up; read marts_ai_conversations.sessions."
     },
     {
       "id": "photo_files",
@@ -4733,6 +4753,17 @@
       "domain": "internal",
       "schema": "internal",
       "name": "feed_item_version",
+      "discoverable": false,
+      "query_access": "denied",
+      "secret": false
+    },
+    {
+      "id": "ai_conversation_session_rollup_refresh",
+      "kind": "function",
+      "layer": "internal",
+      "domain": "internal",
+      "schema": "internal",
+      "name": "ai_conversation_session_rollup_refresh",
       "discoverable": false,
       "query_access": "denied",
       "secret": false

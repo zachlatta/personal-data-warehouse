@@ -1574,8 +1574,9 @@ AGENT_RUN_TOOL_CALL_COLUMNS = (
 
 # AI conversation logs (Claude Code, Codex, OpenClaw, Claude Desktop, ChatGPT).
 # One row per raw transcript/conversation event; source-owned physical tables
-# share this row shape, and marts_ai_conversations.sessions provides the
-# session-level roll-up so cross-batch counts and token sums stay correct.
+# share this row shape. derived_ai_conversations.sessions (below) is the stored
+# session-level roll-up, recomputed per touched session so cross-batch counts
+# and token sums stay correct; marts_ai_conversations.sessions reads it.
 # One row per file in the Muse agent's persistent workspace (base_muse.files):
 # the workspace as it currently stands, keyed by (account, path). Text files
 # carry their content inline; binaries carry the object-store pointer for their
@@ -1636,6 +1637,60 @@ AGENT_SESSION_EVENT_COLUMNS = (
     "raw_json",
     "ingested_at",
     "sync_version",
+)
+
+#: derived_ai_conversations.sessions: one stored row per (source, session_id)
+#: across every AI conversation source, recomputed from that session's base_*
+#: rows whenever any of them is written (see
+#: PostgresWarehouse._ensure_ai_conversation_session_rollups). Absent values
+#: are '' / 0 / the epoch, as everywhere else; marts_ai_conversations.sessions
+#: translates them back to NULL.
+#:
+#: The header fields match the mart: ``title``, ``cwd``, ``repo_url``,
+#: ``entrypoint`` and ``first_prompt`` are the first non-empty value by seq,
+#: ``git_branch``, ``git_commit``, ``model`` and ``cli_version`` the last.
+#: ``min_entrypoint``, ``non_sidechain_event_count`` and the ``opening_prompt_*``
+#: columns are what the agent_session timeline adapter classifies a session
+#: by: the lexicographically smallest entrypoint, and the first user row with
+#: text that is not a harness's environment preamble.
+#: ``opening_prompt_raw_json`` keeps only the provenance flags of that row's
+#: raw_json (``isMeta``, ``isCompactSummary``), the only keys any rule reads.
+AI_CONVERSATION_SESSION_ROLLUP_COLUMNS = (
+    "source",
+    "session_id",
+    "account",
+    "device",
+    "title",
+    "cwd",
+    "git_branch",
+    "git_commit",
+    "repo_url",
+    "model",
+    "cli_version",
+    "entrypoint",
+    "min_entrypoint",
+    "first_prompt",
+    "started_at",
+    "ended_at",
+    "event_count",
+    "user_event_count",
+    "assistant_event_count",
+    "non_sidechain_event_count",
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_creation_tokens",
+    "last_ingested_at",
+    "opening_prompt_text",
+    "opening_prompt_seq",
+    "opening_prompt_occurred_at",
+    "opening_prompt_cwd",
+    "opening_prompt_is_sidechain",
+    "opening_prompt_entrypoint",
+    "opening_prompt_git_branch",
+    "opening_prompt_raw_json",
+    "rollup_version",
+    "refreshed_at",
 )
 
 #: Codex ``response_item`` types that the normalizer before 2026-10-02 stored
