@@ -334,7 +334,9 @@ logs them and stops rather than refetching them forever.
 the name the user sees (in T3 Code and the Codex app) in `CODEX_HOME/session_index.jsonl`
 (beside `sessions/`), one line per rename: `{"id", "thread_name", "updated_at"}`. The
 newest `updated_at` per id is the name; on a tie the later line wins, and a blank newest
-name names nothing (the last shipped name stays).
+name names nothing (the last shipped name stays). A rollout with no index entry (a
+`codex exec` run or a sub-agent thread Codex never named) stays untitled; that is the
+source having no name, not a lost one.
 
 - **The uploader** (`app/internal/uploaders/agentsessions/codextitle.go`) reads the index
   once a pass and ships the name as `record.session.title` on every Codex line, so lines
