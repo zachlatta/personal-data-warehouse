@@ -519,3 +519,59 @@ def test_json_token_regex_does_not_explode_memory_on_large_strings():
     assert tokens is not None and len(tokens) == 9
     # Old alternation-in-star regex allocated ~75 MB of NFA mark stack here.
     assert peak < 10_000_000
+
+
+def test_count_row_and_single_pass_tally_match_sensitive_count_including_non_ascii():
+    import random
+    from personal_data_warehouse import card_prefilter as cp
+    from personal_data_warehouse.card_redaction import card_count, sensitive_count
+
+    def legacy_count_row(row):
+        return sum(sensitive_count(v if isinstance(v, str) else json.dumps(v))
+                   for v in row.values() if isinstance(v, (str, dict, list)))
+
+    def legacy_tally(selector, row):
+        sel = selector.count_row(row)
+        return sel, legacy_count_row(row) - sel
+
+    # Exact counterexample: json.dumps escapes non-ASCII to \uXXXX before sk-,
+    # so might_contain_credential returns False while credential_count finds it.
+    counterexample = {'c1': [3565918985606777, '日本sk-' + 'c' * 40]}
+    assert cp.count_row(counterexample) == legacy_count_row(counterexample)
+    for scope in ('credentials', 'labelled'):
+        selector = ScrubSelector(scope)
+        assert cp._CountWithTally(selector)(counterexample) == legacy_tally(selector, counterexample)
+
+    pieces = [
+        '4111 1111 1111 1111', '378282246310005', '6011 0009 9013 9424',
+        '\\u0034\\u0031', '\\\\u0034', 'u0041', '"', '\\', ' ', '-', '\n',
+        TOKEN, 'sk-' + 'c' * 40, 'ghp_' + 'B' * 36, 'AKIA' + 'D' * 16,
+        'https://user:pw@host', 'password: hunter2xyz99', 'é', '\u00a0', '日本',
+        'cvv 123', 'card: ', 'plain text',
+    ]
+    rng = random.Random(20261214)
+
+    def rand_str():
+        return ''.join(rng.choice(pieces) for _ in range(rng.randint(0, 6)))
+
+    def rand_val(depth=0):
+        pick = rng.random()
+        if depth < 2 and pick < 0.2:
+            return {rand_str()[:8]: rand_val(depth + 1) for _ in range(rng.randint(0, 2))}
+        if depth < 2 and pick < 0.4:
+            return [rand_val(depth + 1) for _ in range(rng.randint(0, 2))]
+        if pick < 0.55:
+            return json.dumps(rand_str())
+        if pick < 0.65:
+            return rng.randint(0, 10 ** 16)
+        return rand_str()
+
+    selectors = (ScrubSelector('credentials'), ScrubSelector('labelled'))
+    for _ in range(400):
+        row = {f'c{j}': rand_val() for j in range(rng.randint(1, 3))}
+        assert cp.count_row(row) == legacy_count_row(row), row
+        expected_cards = sum(card_count(v if isinstance(v, str) else json.dumps(v))
+                             for v in row.values() if isinstance(v, (str, dict, list)))
+        assert cp.card_count_row(row) == expected_cards, row
+        for selector in selectors:
+            assert cp._CountWithTally(selector)(row) == legacy_tally(selector, row), (selector.scope, row)

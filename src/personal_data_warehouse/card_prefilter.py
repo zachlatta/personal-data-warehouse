@@ -87,8 +87,7 @@ def count_row(row):
             continue
         if might_contain_card(v):
             total += card_count(v)
-        if might_contain_credential(v):
-            total += credential_count(v)
+        total += credential_count(v)
     return total
 
 
@@ -106,18 +105,14 @@ class _CountWithTally:
                 v = json.dumps(v)
             if not isinstance(v, str):
                 continue
+            creds = credential_count(v)
+            cards = card_count(v) if might_contain_card(v) else 0
             if scope == 'credentials':
-                if might_contain_credential(v):
-                    selected += credential_count(v)
-                if might_contain_card(v):
-                    left_alone += card_count(v)
+                sel = creds if (creds and might_contain_credential(v)) else 0
             else:
-                has_card = might_contain_card(v)
-                sel = self.selector.count(v) if has_card else 0
-                total = ((card_count(v) if has_card else 0) +
-                         (credential_count(v) if might_contain_credential(v) else 0))
-                selected += sel
-                left_alone += total - sel
+                sel = self.selector.count(v) if cards else 0
+            selected += sel
+            left_alone += (cards + creds) - sel
         return selected, left_alone
 
 
