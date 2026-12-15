@@ -326,6 +326,36 @@ sessions it touched (their `assistant_events` count grows). `base_codex.events` 
 in a legacy subtype after convergence are ones whose `raw_json` would not parse; the run
 logs them and stops rather than refetching them forever.
 
+### Codex session titles: `session_index.jsonl`
+
+**No Codex rollout line names its thread, so until 2026-12-15 every Codex session reached
+`marts_ai_conversations.sessions` untitled**, and
+`marts_ai_conversations.events.session_title` was empty on every Codex row. Codex keeps
+the name the user sees (in T3 Code and the Codex app) in `CODEX_HOME/session_index.jsonl`
+(beside `sessions/`), one line per rename: `{"id", "thread_name", "updated_at"}`. The
+newest `updated_at` per id is the name; on a tie the later line wins, and a blank newest
+name names nothing (the last shipped name stays).
+
+- **The uploader** (`app/internal/uploaders/agentsessions/codextitle.go`) reads the index
+  once a pass and ships the name as `record.session.title` on every Codex line, so lines
+  shipped after a session is named land titled (`codex_event_row` sets `session_title`
+  from it).
+- **A rename touches only the index, never the rollout**, so a watcher that skips an
+  unchanged rollout would never see it. Whenever a session's name differs from the one
+  this host last shipped (the `session_title_state` table beside `file_state` in the
+  uploader's SQLite state), the uploader ships a `codex_session_title` record
+  (`record: {tool, session_id, title}`) and records it as shipped only once its batch is
+  uploaded. Sessions shipped before titles were read have no shipped name, so the first
+  pass after the upgrade names every one of them; a restart ships nothing again.
+- **Ingest** (`AgentSessionsDriveIngestRunner`) takes the newest title record per session
+  and `set_agent_session_titles` rewrites `session_title` on every stored row of that
+  session whose title differs, with the run's `ingested_at`/`sync_version`. The roll-up
+  triggers then recompute `derived_ai_conversations.sessions` (its title is the first
+  non-empty by seq, and every row now carries the same name), and the moved
+  `ingested_at` makes the `agent_session` and `agent_session_turn` timeline adapters
+  re-read the session. A title record never becomes an event row. The legacy Codex
+  renormalization keeps a row's stored `session_title`.
+
 ### OpenClaw Agent Sessions (openclaw VM)
 
 OpenClaw runs on the `openclaw` Ubuntu VM (libvirt/KVM guest on `rotom`; reach it with
@@ -525,6 +555,15 @@ keyed by `entrypoint`: `Muse self-improvement run`, `Muse hourly feed run`,
 usage at all, so `input_tokens`/`output_tokens` are 0 by fact, not by a mapping gap. Reasoning items stay in `raw_json`
 only, as for every provider; Meta's own `muse.db` tool withholds them, but they are in
 the transcript files on Zach's VM.
+
+**Muse sessions have no title anywhere PDW can read, so `marts_ai_conversations.sessions.title`
+stays empty for `muse`.** Checked 2026-12-15: no `base_muse.events` row
+has a title-like key (`title`, `thread_name`, `session_name`, `display_name`, `topic`);
+the only `name` keys are tool calls'. The `session_header` line carries only `type`,
+`session_id`, `agent_id`, `version` and `created_at`. The uploader reads `sessions.json`
+for the model alone, and PDW keeps no copy of it, so a name field there is unverified. If
+Muse ever writes one, ship it in `museSessionMeta` as `title`, as Argon does. Until then,
+the timeline's loop name or first prompt is the only label a Muse session has.
 
 **The session manifest makes hosted Muse checkable.** Nothing outside the VM can list its
 transcripts, so each `pdw ingest muse` run also publishes a metadata-only manifest as

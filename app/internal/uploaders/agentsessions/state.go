@@ -36,7 +36,16 @@ func OpenState(path, account string) (*State, error) {
 			uploaded_lines INTEGER NOT NULL DEFAULT 0,
 			last_uploaded_at TEXT NOT NULL DEFAULT ''
 		)`,
-	}, map[string]string{"schema_version": stateSchemaVersion, "account": account}, []string{"file_state"})
+		// The session title last shipped (see codextitle.go), so a rename is
+		// shipped once and a restart does not ship every title again.
+		`CREATE TABLE IF NOT EXISTS session_title_state (
+			tool TEXT NOT NULL,
+			session_id TEXT NOT NULL,
+			title TEXT NOT NULL DEFAULT '',
+			last_uploaded_at TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (tool, session_id)
+		)`,
+	}, map[string]string{"schema_version": stateSchemaVersion, "account": account}, []string{"file_state", "session_title_state"})
 	if err != nil {
 		return nil, err
 	}
@@ -76,8 +85,35 @@ func (s *State) RecordProgress(path string, offset, lines int64, now time.Time) 
 	return err
 }
 
-// Reset forgets every file.
+// LoadTitles reads every shipped session title, keyed by titleKey.
+func (s *State) LoadTitles() (map[string]string, error) {
+	rows, err := common.Query(s.db.DB, "SELECT tool, session_id, title FROM session_title_state")
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(rows))
+	for _, row := range rows {
+		out[titleKey(row.String("tool"), row.String("session_id"))] = row.String("title")
+	}
+	return out, nil
+}
+
+// RecordTitle commits a session title after it was durably uploaded.
+func (s *State) RecordTitle(tool, sessionID, title string, now time.Time) error {
+	_, err := s.db.DB.Exec(`INSERT INTO session_title_state (tool, session_id, title, last_uploaded_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(tool, session_id) DO UPDATE SET
+			title = excluded.title,
+			last_uploaded_at = excluded.last_uploaded_at`,
+		tool, sessionID, title, common.ISOFormat(now))
+	return err
+}
+
+// Reset forgets every file and every shipped title.
 func (s *State) Reset() error {
-	_, err := s.db.DB.Exec("DELETE FROM file_state")
+	if _, err := s.db.DB.Exec("DELETE FROM file_state"); err != nil {
+		return err
+	}
+	_, err := s.db.DB.Exec("DELETE FROM session_title_state")
 	return err
 }

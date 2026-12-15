@@ -252,6 +252,7 @@ func discoverCodex(sessionsRoot, archivedRoot string) []SessionFile {
 		return nil
 	}
 	sessionsRoot = common.ExpandUser(sessionsRoot)
+	names := codexThreadNames(codexSessionIndexPath(sessionsRoot))
 	byKey := map[string]SessionFile{}
 	var order []string
 	visit := func(path, name string, info fs.FileInfo) {
@@ -261,6 +262,9 @@ func discoverCodex(sessionsRoot, archivedRoot string) []SessionFile {
 		liveName := strings.TrimSuffix(name, ".zst")
 		file := sessionFileWithInfo(CodexTool, CodexSessionID(liveName), path, info)
 		file.compressed = strings.HasSuffix(name, codexCompressedSuffix)
+		if title := names[file.SessionID]; title != "" {
+			file.Session = map[string]any{"title": title}
+		}
 		if key := codexLivePath(sessionsRoot, liveName); key != "" && key != path {
 			file.progressKey = key
 		} else if file.compressed {

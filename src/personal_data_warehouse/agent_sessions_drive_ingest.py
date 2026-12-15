@@ -69,6 +69,7 @@ class AgentSessionsDriveIngestSummary:
     files_promoted: int
     files_written: int = 0
     codex_rows_renormalized: int = 0
+    session_titles_set: int = 0
 
 
 #: Rows of legacy Codex tool shapes rewritten per ingest run, and per
@@ -116,7 +117,12 @@ class AgentSessionsDriveIngestRunner:
             key=record_exported_at,
         )
         file_records = [record for record in records if record.get("record_type") == MUSE_FILE_RECORD_TYPE]
-        event_records = [record for record in records if record.get("record_type") != MUSE_FILE_RECORD_TYPE]
+        title_records = [record for record in records if _is_session_title_record(record)]
+        event_records = [
+            record
+            for record in records
+            if record.get("record_type") != MUSE_FILE_RECORD_TYPE and not _is_session_title_record(record)
+        ]
         event_rows = dedupe_rows(
             [record_to_event_row(record, ingested_at=ingested_at) for record in event_records],
             ("source", "session_id", "event_uuid"),
@@ -129,6 +135,10 @@ class AgentSessionsDriveIngestRunner:
         )
         if file_rows:
             self._warehouse.insert_muse_files(file_rows)
+        # After the events: a title names every row of its session, including
+        # rows this same run just wrote.
+        titles = session_title_updates(title_records)
+        titles_set = self._warehouse.set_agent_session_titles(titles, ingested_at=ingested_at) if titles else 0
 
         promoted = 0
         promote = self._object_store is not None or self._object_store_factory is not None
@@ -143,11 +153,12 @@ class AgentSessionsDriveIngestRunner:
         renormalized = self._renormalize_legacy_codex_tool_rows(ingested_at)
 
         self._logger.info(
-            "Ingested %s agent-session batches, %s events, %s Muse workspace files; "
-            "renormalized %s legacy Codex tool rows",
+            "Ingested %s agent-session batches, %s events, %s Muse workspace files, "
+            "%s session titles; renormalized %s legacy Codex tool rows",
             len(batches),
             len(event_rows),
             len(file_rows),
+            titles_set,
             renormalized,
         )
         return AgentSessionsDriveIngestSummary(
@@ -156,6 +167,7 @@ class AgentSessionsDriveIngestRunner:
             files_promoted=promoted,
             files_written=len(file_rows),
             codex_rows_renormalized=renormalized,
+            session_titles_set=titles_set,
         )
 
     def _renormalize_legacy_codex_tool_rows(self, ingested_at: datetime) -> int:
@@ -328,11 +340,40 @@ def _renormalize_codex_row(stored: Mapping[str, Any], *, ingested_at: datetime) 
         device=str(stored.get("device", "")),
         seq=int(stored.get("seq", 0) or 0),
         ingested_at=ingested_at,
+        session={"title": str(stored.get("session_title") or "")},
     )
     # Same primary key or nothing: a rewrite must land on the row it came from.
     if row["event_uuid"] != str(stored.get("event_uuid", "")) or row["subtype"] in LEGACY_CODEX_TOOL_SUBTYPES:
         return None
     return row
+
+
+#: A record that names a stored session rather than adding a line to it:
+#: ``<tool>_session_title`` with ``record: {tool, session_id, title}``. The
+#: Codex uploader ships one whenever a thread's name in Codex's
+#: ``session_index.jsonl`` differs from the one it last shipped.
+SESSION_TITLE_RECORD_SUFFIX = "_session_title"
+
+
+def _is_session_title_record(record: Mapping[str, Any]) -> bool:
+    return str(record.get("record_type", "")).endswith(SESSION_TITLE_RECORD_SUFFIX)
+
+
+def session_title_updates(records: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str], str]:
+    """``{(source, session_id): title}`` from title records, the last one per
+    session winning (records arrive sorted by ``exported_at``). A record with
+    no session id or an empty title names nothing."""
+    titles: dict[tuple[str, str], str] = {}
+    for record in records:
+        payload = record.get("record")
+        payload = payload if isinstance(payload, Mapping) else {}
+        record_type = str(record.get("record_type", ""))
+        source = str(payload.get("tool") or record_type[: -len(SESSION_TITLE_RECORD_SUFFIX)])
+        session_id = str(payload.get("session_id", "") or "")
+        title = str(payload.get("title", "") or "").strip()
+        if source and session_id and title:
+            titles[(source, session_id)] = title
+    return titles
 
 
 def _tool_from_record_type(record: Mapping[str, Any]) -> str:
@@ -600,6 +641,7 @@ def codex_event_row(
     device: str,
     seq: int,
     ingested_at: datetime,
+    session: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     payload = line.get("payload") if isinstance(line.get("payload"), Mapping) else {}
     row = _base_row(
@@ -613,6 +655,9 @@ def codex_event_row(
         occurred_at=parse_datetime(str(line.get("timestamp", ""))),
         ingested_at=ingested_at,
     )
+    # No rollout line names the thread; the uploader reads the name Codex
+    # keeps in session_index.jsonl and ships it as session.title.
+    row["session_title"] = str((session or {}).get("title", "") or "")
     line_type = str(line.get("type", ""))
 
     if line_type == "session_meta":
@@ -1651,6 +1696,7 @@ _EVENT_ROW_BUILDERS: dict[str, Callable[..., dict[str, Any]]] = {
 # read from outside the line itself (Muse: the session kind; Muse Code and
 # Argon: a subagent's parent, workspace cwd, and title).
 _SESSION_AWARE_ROW_BUILDERS: dict[str, Callable[..., dict[str, Any]]] = {
+    "codex": codex_event_row,
     "muse": muse_event_row,
     MUSE_CODE_SOURCE: muse_code_event_row,
     ARGON_SOURCE: argon_event_row,

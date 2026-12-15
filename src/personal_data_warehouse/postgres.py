@@ -17031,7 +17031,7 @@ class PostgresWarehouse:
         placeholders = ", ".join(["%s"] * len(LEGACY_CODEX_TOOL_SUBTYPES))
         return self._query_dicts(
             f"""
-            SELECT source, session_id, event_uuid, account, device, seq, raw_json
+            SELECT source, session_id, event_uuid, account, device, seq, session_title, raw_json
             FROM @codex_events
             WHERE subtype IN ({placeholders})
             ORDER BY occurred_at DESC
@@ -17039,6 +17039,48 @@ class PostgresWarehouse:
             """,
             (*LEGACY_CODEX_TOOL_SUBTYPES, int(limit)),
         )
+
+    def set_agent_session_titles(
+        self, titles: Mapping[tuple[str, str], str], *, ingested_at: datetime
+    ) -> int:
+        """Set ``session_title`` on every stored row of each ``(source, session_id)``.
+
+        A tool that keeps a session's name outside its transcript (Codex's
+        ``session_index.jsonl``) renames a session without writing a line, so
+        the name is applied to rows already stored. Only rows whose title
+        differs are rewritten; they take this run's ``ingested_at`` (and
+        ``sync_version``) like any re-ingest, which is what makes the roll-up
+        triggers and the timeline re-read the session. Returns how many
+        sessions had a row retitled.
+        """
+        from personal_data_warehouse.card_redaction import redact_row
+
+        by_table: dict[str, tuple[list[str], list[str]]] = {}
+        for (source, session_id), title in titles.items():
+            table = _AI_EVENT_TABLE_BY_SOURCE.get(source)
+            if table is None:
+                raise ValueError(f"unknown AI conversation event source: {source!r}")
+            ids, names = by_table.setdefault(table, ([], []))
+            ids.append(session_id)
+            names.append(str(redact_row({"session_title": title})["session_title"]))
+        version = int(ingested_at.astimezone(UTC).timestamp() * 1_000_000)
+        retitled: set[tuple[str, str]] = set()
+        with self._connection.cursor() as cursor:
+            for table, (ids, names) in by_table.items():
+                cursor.execute(
+                    self._expand_relations(
+                        f"""
+                        UPDATE @{table} AS e
+                        SET session_title = t.title, ingested_at = %s, sync_version = %s
+                        FROM unnest(%s::text[], %s::text[]) AS t(session_id, title)
+                        WHERE e.session_id = t.session_id AND e.session_title IS DISTINCT FROM t.title
+                        RETURNING e.source, e.session_id
+                        """
+                    ),
+                    (ingested_at, version, ids, names),
+                )
+                retitled.update((str(source), str(session_id)) for source, session_id in cursor.fetchall())
+        return len(retitled)
 
     def insert_muse_files(self, rows: list[dict[str, Any]]) -> None:
         self._insert_rows("muse_files", rows, MUSE_FILE_COLUMNS)

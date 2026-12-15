@@ -34,6 +34,9 @@ type Summary struct {
 	// FilesUnchanged counts transcripts (and the OpenClaw store) a
 	// SkipUnchanged pass passed over because nothing about them moved.
 	FilesUnchanged int
+	// TitlesShipped counts session-title records shipped because a
+	// session's name differs from the one last shipped (codextitle.go).
+	TitlesShipped int
 	// LatestModTime is the newest non-future real modification time seen
 	// across all discovered transcripts this pass. Zero when no files exist
 	// or all mtimes are in the future.
@@ -78,6 +81,9 @@ type Runner struct {
 	// restarted watcher does not issue thousands of per-file SQLite SELECTs.
 	progress  map[string]FileProgress
 	argonMeta argonMetaCache
+	// titles is each session's title as last shipped, keyed by titleKey;
+	// loaded once from state, then kept current by commitTitle.
+	titles map[string]string
 }
 
 // fileSignature is what a watcher compares between passes. An append moves
@@ -170,6 +176,9 @@ type pendingBatch struct {
 	pending   map[string][2]int64 // path -> (offset, line_no) of its last buffered line
 	order     []string
 	batches   int
+	// titles are the session titles whose records are in records, committed
+	// as shipped once the batch is uploaded.
+	titles []queuedTitle
 }
 
 func newPendingBatch(size int) *pendingBatch {
@@ -184,12 +193,27 @@ func (b *pendingBatch) add(record map[string]any, path string, offset, lineNo in
 	b.pending[path] = [2]int64{offset, lineNo}
 }
 
+func (b *pendingBatch) addTitle(record map[string]any, title queuedTitle) {
+	b.records = append(b.records, record)
+	b.titles = append(b.titles, title)
+}
+
+func (b *pendingBatch) titleQueued(key string) bool {
+	for _, title := range b.titles {
+		if titleKey(title.tool, title.sessionID) == key {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *pendingBatch) full() bool { return len(b.records) >= b.batchSize }
 
 func (b *pendingBatch) reset() {
 	b.records = nil
 	b.pending = map[string][2]int64{}
 	b.order = nil
+	b.titles = nil
 	b.batches++
 }
 
@@ -220,6 +244,16 @@ func (r *Runner) Sync() (Summary, error) {
 		}
 		r.progress = loaded
 	}
+	if r.titles == nil {
+		r.titles = map[string]string{}
+		if r.State != nil {
+			loaded, err := r.State.LoadTitles()
+			if err != nil {
+				return Summary{}, err
+			}
+			r.titles = loaded
+		}
+	}
 	r.pass = map[string]fileSignature{}
 	files := Discover(r.Dirs)
 	r.observeNewest(files)
@@ -238,6 +272,10 @@ func (r *Runner) Sync() (Summary, error) {
 		if r.Limit > 0 && remaining <= 0 {
 			summary.LimitReached = true
 			break
+		}
+		// Before the unchanged check: a rename moves only the index.
+		if err := r.queueTitle(file, batch, &summary); err != nil {
+			return summary, err
 		}
 		result, ok, err := r.readFile(file, batch, remaining, &summary)
 		if err != nil {
@@ -271,15 +309,15 @@ func (r *Runner) Sync() (Summary, error) {
 	for key, sig := range r.pass {
 		r.shipped[key] = sig
 	}
-	if r.SkipUnchanged && summary.LinesSelected == 0 && summary.LinesSkipped == 0 {
+	if r.SkipUnchanged && summary.LinesSelected == 0 && summary.LinesSkipped == 0 && summary.TitlesShipped == 0 {
 		return summary, nil
 	}
 	suffix := ""
 	if summary.LimitReached {
 		suffix = " (run limit reached; remaining lines deferred to next run)"
 	}
-	r.Logger.Infof("Agent sessions upload summary: files=%d new=%d lines=%d skipped=%d batches=%d%s",
-		summary.FilesSeen, summary.FilesWithNewLines, summary.LinesSelected, summary.LinesSkipped, summary.BatchesUploaded, suffix)
+	r.Logger.Infof("Agent sessions upload summary: files=%d new=%d lines=%d skipped=%d titles=%d batches=%d%s",
+		summary.FilesSeen, summary.FilesWithNewLines, summary.LinesSelected, summary.LinesSkipped, summary.TitlesShipped, summary.BatchesUploaded, suffix)
 	return summary, nil
 }
 
@@ -463,6 +501,11 @@ func (r *Runner) flush(batch *pendingBatch) error {
 	for _, path := range batch.order {
 		progress := batch.pending[path]
 		if err := r.commit(path, progress[0], progress[1]); err != nil {
+			return err
+		}
+	}
+	for _, title := range batch.titles {
+		if err := r.commitTitle(title); err != nil {
 			return err
 		}
 	}

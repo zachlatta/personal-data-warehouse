@@ -376,3 +376,114 @@ def test_legacy_codex_custom_tool_rows_are_renormalized_in_place(warehouse) -> N
         """
     )
     assert hits == [("codex-sess",)]
+
+
+def _codex_batch(records: list[dict]) -> dict:
+    return {
+        "schema_version": 1,
+        "source": "agent_sessions",
+        "batch_file": {"storage_key": "agent-sessions/inbox/batches/codex.jsonl.gz"},
+        "records": records,
+    }
+
+
+def _codex_line_envelope(seq: int, *, title: str | None) -> dict:
+    record = {
+        "tool": "codex",
+        "session_id": "codex-sess",
+        "seq": seq,
+        "line": {
+            "timestamp": f"2026-06-14T17:00:0{seq}Z",
+            "type": "response_item",
+            "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": f"turn {seq}"}]},
+        },
+    }
+    if title is not None:
+        record["session"] = {"title": title}
+    return {
+        "schema_version": 1,
+        "source": "agent_sessions",
+        "account": "zach@example.com",
+        "device": "host-a",
+        "exported_at": "2026-06-14T17:10:00+00:00",
+        "record_type": "codex_event",
+        "record": record,
+    }
+
+
+def _codex_title_envelope(title: str) -> dict:
+    return {
+        "schema_version": 1,
+        "source": "agent_sessions",
+        "account": "zach@example.com",
+        "device": "host-a",
+        "exported_at": "2026-06-14T17:20:00+00:00",
+        "record_type": "codex_session_title",
+        "record": {"tool": "codex", "session_id": "codex-sess", "title": title},
+    }
+
+
+def test_a_codex_rename_retitles_every_stored_row_and_the_session(warehouse) -> None:
+    # Codex sessions uploaded before the uploader read session_index.jsonl
+    # carry no title; the title record the uploader ships names every stored
+    # row (marts_ai_conversations.events) and the roll-up
+    # (marts_ai_conversations.sessions), and moves ingested_at so the
+    # timeline re-reads the session. A later rename replaces it the same way.
+    first_run = datetime(2026, 6, 14, 18, tzinfo=UTC)
+    AgentSessionsDriveIngestRunner(
+        warehouse=warehouse,
+        batch_source=lambda: [_codex_batch([_codex_line_envelope(0, title=None), _codex_line_envelope(1, title=None)])],
+        logger=FakeLogger(),
+        now=lambda: first_run,
+    ).sync()
+
+    def titles() -> tuple[list[tuple[str, datetime]], list[tuple[str]]]:
+        events = warehouse._query(
+            "SELECT session_title, ingested_at FROM @ai_conversation_events "
+            "WHERE source = 'codex' AND session_id = 'codex-sess' ORDER BY seq"
+        )
+        sessions = warehouse._query(
+            "SELECT title FROM @clean_agent_sessions WHERE source = 'codex' AND session_id = 'codex-sess'"
+        )
+        return events, sessions
+
+    # The mart reads an untitled session as NULL.
+    assert titles() == ([("", first_run), ("", first_run)], [(None,)])
+
+    named_run = datetime(2026, 6, 14, 19, tzinfo=UTC)
+    summary = AgentSessionsDriveIngestRunner(
+        warehouse=warehouse,
+        batch_source=lambda: [_codex_batch([_codex_title_envelope("Fix the uploader")])],
+        logger=FakeLogger(),
+        now=lambda: named_run,
+    ).sync()
+    assert (summary.events_written, summary.session_titles_set) == (0, 1)
+    assert titles() == (
+        [("Fix the uploader", named_run), ("Fix the uploader", named_run)],
+        [("Fix the uploader",)],
+    )
+
+    # A new line shipped after the rename carries the name; a second rename
+    # replaces it on every row, old and new.
+    renamed_run = datetime(2026, 6, 14, 20, tzinfo=UTC)
+    AgentSessionsDriveIngestRunner(
+        warehouse=warehouse,
+        batch_source=lambda: [
+            _codex_batch([_codex_line_envelope(2, title="Fix the uploader"), _codex_title_envelope("Codex titles")])
+        ],
+        logger=FakeLogger(),
+        now=lambda: renamed_run,
+    ).sync()
+    events, sessions = titles()
+    assert [title for title, _ in events] == ["Codex titles"] * 3
+    assert sessions == [("Codex titles",)]
+
+    # Re-applying the same title is a no-op: no row is rewritten.
+    again = AgentSessionsDriveIngestRunner(
+        warehouse=warehouse,
+        batch_source=lambda: [_codex_batch([_codex_title_envelope("Codex titles")])],
+        logger=FakeLogger(),
+        now=lambda: datetime(2026, 6, 14, 21, tzinfo=UTC),
+    ).sync()
+    assert again.session_titles_set == 0
+    assert {ingested for _, ingested in titles()[0]} == {renamed_run}

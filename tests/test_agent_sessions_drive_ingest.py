@@ -41,6 +41,11 @@ class FakeWarehouse:
     def legacy_codex_tool_rows(self, *, limit: int) -> list[dict[str, object]]:
         return []
 
+    def set_agent_session_titles(self, titles, *, ingested_at) -> int:
+        self.titles = getattr(self, "titles", [])
+        self.titles.append((dict(titles), ingested_at))
+        return len(titles)
+
 
 def test_pi_event_row_normalizes_session_messages_and_tools() -> None:
     session = pi_event_row(
@@ -1373,3 +1378,75 @@ def test_muse_rows_for_the_manifest_fixture_match_the_manifest_event_count() -> 
     rows = [record_to_event_row(record, ingested_at=datetime(2026, 11, 11, tzinfo=UTC)) for record in shipped]
     assert len(shipped) == 11
     assert len({(row["source"], row["session_id"], row["event_uuid"]) for row in rows}) == 7
+
+
+def _codex_title_envelope(session_id: str, title: str, *, exported_at: str) -> dict:
+    return {
+        "schema_version": 1,
+        "source": "agent_sessions",
+        "account": "zach@example.com",
+        "device": "host-a",
+        "exported_at": exported_at,
+        "record_type": "codex_session_title",
+        "record": {"tool": "codex", "session_id": session_id, "title": title},
+    }
+
+
+def test_codex_lines_carry_the_session_title_the_uploader_read_from_the_session_index() -> None:
+    row = record_to_event_row(
+        {
+            "account": "a",
+            "device": "d",
+            "record_type": "codex_event",
+            "record": {
+                "tool": "codex",
+                "session_id": CODEX_SESSION,
+                "seq": 3,
+                "line": {"timestamp": "2026-06-14T17:00:00Z", "type": "event_msg", "payload": {"type": "agent_message"}},
+                "session": {"title": "Fix the uploader"},
+            },
+        },
+        ingested_at=INGESTED_AT,
+    )
+    assert (row["source"], row["session_title"]) == ("codex", "Fix the uploader")
+
+
+def test_codex_session_title_records_rename_the_stored_session_and_are_not_events() -> None:
+    # A rename touches only Codex's session index, never the rollout, so the
+    # uploader ships the new name on its own and ingest applies it to every
+    # stored row of the session. Newest record per session wins.
+    batch = {
+        **batch_payload(),
+        "records": [
+            *batch_payload()["records"],
+            _codex_title_envelope(CODEX_SESSION, "Older name", exported_at="2026-06-14T17:30:00+00:00"),
+            _codex_title_envelope(CODEX_SESSION, "Newer name", exported_at="2026-06-14T17:40:00+00:00"),
+            _codex_title_envelope("other-session", "Other", exported_at="2026-06-14T17:35:00+00:00"),
+        ],
+    }
+    warehouse = FakeWarehouse()
+    summary = AgentSessionsDriveIngestRunner(
+        warehouse=warehouse,
+        batch_source=lambda: [batch],
+        logger=FakeLogger(),
+        now=lambda: INGESTED_AT,
+    ).sync()
+    assert summary.events_written == 2
+    assert {row["source"] for row in warehouse.events} == {"claude_code"}
+    assert warehouse.titles == [
+        ({("codex", CODEX_SESSION): "Newer name", ("codex", "other-session"): "Other"}, INGESTED_AT)
+    ]
+    assert summary.session_titles_set == 2
+
+
+def test_renormalizing_a_legacy_codex_row_keeps_its_session_title() -> None:
+    warehouse = LegacyCodexWarehouse(
+        [{**_legacy_codex_row(_codex_custom_call("exec", "text(1)"), seq=1), "session_title": "Named thread"}]
+    )
+    AgentSessionsDriveIngestRunner(
+        warehouse=warehouse,
+        batch_source=lambda: [],
+        logger=FakeLogger(),
+        now=lambda: INGESTED_AT,
+    ).sync()
+    assert [row["session_title"] for row in warehouse.events] == ["Named thread"]
