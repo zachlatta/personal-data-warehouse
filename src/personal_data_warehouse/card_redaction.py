@@ -83,7 +83,9 @@ _ESCAPE = re.compile(r'\\+u(003[0-9]|0020|002[dD])')
 _DIGITS = re.compile(r'[0-9]+')
 _SEPARATOR = re.compile(r'[ -]{1,3}')
 _ADJACENT_CODE = re.compile(r'(?:[ -]{1,3}|[:=] {0,3})([0-9]{3,4})(?![0-9])')
-_JSON_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|[{}\[\]:,]|true|false|null')
+# Unrolled quoted-string loop: identical language to "(?:[^"\\]|\\.)*" without
+# per-character NFA mark-stack frames (~150 bytes/char on multi-MB JSON strings).
+_JSON_TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|[{}\[\]:,]|true|false|null')
 # Explicit storage policy, mirrored in Go and pinned by shared fixtures.
 # A contiguous PAN is one whole run; grouped PANs must match one of these
 # layouts. Independent identifiers are never joined by length/Luhn alone.

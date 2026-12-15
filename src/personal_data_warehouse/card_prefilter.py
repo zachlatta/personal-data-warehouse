@@ -6,9 +6,10 @@ import os
 import re
 import threading
 
-from personal_data_warehouse.card_redaction import CARD_POLICY, sensitive_count, redact_row
-from personal_data_warehouse.credential_redaction import SQL_PREFILTER, might_contain_credential
+from personal_data_warehouse.card_redaction import CARD_POLICY, card_count, sensitive_count, redact_row
+from personal_data_warehouse.credential_redaction import SQL_PREFILTER, credential_count, might_contain_credential
 
+DEFAULT_MAX_WORKERS = 4
 UNICODE_UNIT = r'u[0-9a-fA-F]{4}'
 UNIT_DIGITS = '0000'
 MIN_CARD_DIGITS = min(n for issuer in CARD_POLICY['issuers'] for n in issuer['lengths'])
@@ -47,18 +48,77 @@ def _sql_literal(pattern):
     return pattern.replace("'", "''")
 
 
+def might_contain_card(value):
+    if 'u00' in value:
+        return True
+    if '\\' not in value and 'u' not in value:
+        return bool(_WINDOW.search(value))
+    return bool(_WINDOW.search(_UNIT.sub(UNIT_DIGITS, value.replace('\\', ''))))
+
+
 def might_contain_sensitive(value):
-    return (might_contain_credential(value) or 'u00' in value or
-            bool(_WINDOW.search(_UNIT.sub(UNIT_DIGITS,value.replace('\\','')))))
+    return might_contain_credential(value) or might_contain_card(value)
 
 
 def available_cpus():
     return max(1,len(os.sched_getaffinity(0)) if hasattr(os,'sched_getaffinity') else os.cpu_count() or 1)
 
 
+def default_workers(cap=DEFAULT_MAX_WORKERS):
+    return max(1, min(available_cpus(), cap))
+
+
+def card_count_row(row):
+    total = 0
+    for v in row.values():
+        if isinstance(v, (dict, list)):
+            v = json.dumps(v)
+        if isinstance(v, str) and might_contain_card(v):
+            total += card_count(v)
+    return total
+
+
 def count_row(row):
-    return sum(sensitive_count(v if isinstance(v,str) else json.dumps(v))
-               for v in row.values() if isinstance(v,(str,dict,list)))
+    total = 0
+    for v in row.values():
+        if isinstance(v, (dict, list)):
+            v = json.dumps(v)
+        if not isinstance(v, str):
+            continue
+        if might_contain_card(v):
+            total += card_count(v)
+        if might_contain_credential(v):
+            total += credential_count(v)
+    return total
+
+
+class _CountWithTally:
+    """Compute (selected_count, left_alone_count) in one pass and one IPC trip."""
+    def __init__(self, selector):
+        self.selector = selector
+
+    def __call__(self, row):
+        selected = 0
+        left_alone = 0
+        scope = self.selector.scope
+        for v in row.values():
+            if isinstance(v, (dict, list)):
+                v = json.dumps(v)
+            if not isinstance(v, str):
+                continue
+            if scope == 'credentials':
+                if might_contain_credential(v):
+                    selected += credential_count(v)
+                if might_contain_card(v):
+                    left_alone += card_count(v)
+            else:
+                has_card = might_contain_card(v)
+                sel = self.selector.count(v) if has_card else 0
+                total = ((card_count(v) if has_card else 0) +
+                         (credential_count(v) if might_contain_credential(v) else 0))
+                selected += sel
+                left_alone += total - sel
+        return selected, left_alone
 
 
 class ConfirmationPool:
@@ -73,30 +133,40 @@ class ConfirmationPool:
         self.left_alone = 0
         self._pool = None
         self._lock = threading.Lock()
+        self._inflight = threading.Semaphore(max(1, min(self.workers, 2)))
 
-    def counts(self, rows, *, statistics=None):
-        counts = self._map(self.selector.count_row if self.selector else count_row,rows)
+    def counts(self, rows, *, statistics=None, offload=False):
         if self.tally and self.selector and self.selector.scope != "all":
-            total = sum(self._map(count_row,rows))
-            with self._lock: self.left_alone += total - sum(counts)
-            if statistics is not None: statistics['left_alone'] += total - sum(counts)
-        return counts
+            pairs = self._map(_CountWithTally(self.selector), rows, offload=offload)
+            counts = [selected for selected, _ in pairs]
+            left_alone = sum(other for _, other in pairs)
+            if left_alone:
+                with self._lock: self.left_alone += left_alone
+                if statistics is not None: statistics['left_alone'] += left_alone
+            return counts
+        return self._map(self.selector.count_row if self.selector else count_row, rows, offload=offload)
 
     def redacted(self, rows):
         return self._map(self.selector.redact_row if self.selector else redact_row,rows)
 
-    def _map(self,function,rows):
-        if self.workers == 1 or len(rows) < 64:
+    def _map(self,function,rows,*,offload=False):
+        if self.workers == 1 or len(rows) < 2 or (len(rows) < 64 and not offload):
             return list(map(function,rows))
         with self._lock:
             if self._pool is None:
-                self._pool = ProcessPoolExecutor(max_workers=self.workers,mp_context=multiprocessing.get_context('spawn'))
-        try:
-            return list(self._pool.map(function,rows,chunksize=8))
-        except TimeoutError:
-            raise
-        except Exception:
-            raise RuntimeError('candidate confirmation worker failed') from None
+                self._pool = ProcessPoolExecutor(
+                    max_workers=self.workers,
+                    mp_context=multiprocessing.get_context('spawn'),
+                    max_tasks_per_child=512,
+                )
+        chunksize = max(1, min(8, (len(rows) + self.workers - 1) // self.workers))
+        with self._inflight:
+            try:
+                return list(self._pool.map(function,rows,chunksize=chunksize))
+            except TimeoutError:
+                raise
+            except Exception:
+                raise RuntimeError('candidate confirmation worker failed') from None
 
     def __enter__(self): return self
 

@@ -235,3 +235,54 @@ def test_cleanup_refuses_parent_references(tmp_path, monkeypatch):
     for path in (tmp_path/'..', tmp_path/'a'/'..'/'b'):
         with pytest.raises(ValueError,match='parent'): m.cleanup(path)
     assert (tmp_path/'b').exists()
+
+
+def test_controller_passes_bounded_workers_to_plan_apply_and_verify(tmp_path, monkeypatch):
+    from personal_data_warehouse import scrub_conversation_window as m
+    calls = []
+    monkeypatch.setattr(m, 'snapshot', lambda state: {'schedules': [], 'runs': []})
+    monkeypatch.setattr(m, 'assert_current', lambda state: None)
+
+    def fake_docker(args, **kwargs):
+        calls.append(args)
+        if args[:2] == ['ps', '-q']:
+            return 'cid-1\n'
+        if args[0] == 'inspect':
+            return json.dumps([{
+                'Id': 'cid-1',
+                'Image': 'img-1',
+                'Name': '/w',
+                'Config': {'Env': ['A=1']},
+                'HostConfig': {'NetworkMode': 'net'},
+                'State': {'Running': True},
+            }])
+        return ''
+
+    monkeypatch.setattr(m, 'docker', fake_docker)
+    plan_dir = tmp_path / 'plan-default'
+    m.plan(plan_dir)
+    cards = next(c for c in calls if 'personal_data_warehouse.scrub_conversation_cards' in c)
+    assert cards[cards.index('--workers') + 1] == str(m.DEFAULT_WORKERS)
+
+    calls.clear()
+    plan_dir2 = tmp_path / 'plan-custom'
+    m.plan(plan_dir2, workers=2)
+    cards = next(c for c in calls if 'personal_data_warehouse.scrub_conversation_cards' in c)
+    assert cards[cards.index('--workers') + 1] == '2'
+
+    calls.clear()
+    m.apply(plan_dir2, workers=3)
+    cards = next(c for c in calls if 'personal_data_warehouse.scrub_conversation_cards' in c)
+    assert cards[cards.index('--workers') + 1] == '3'
+
+    calls.clear()
+    m.verify(plan_dir2, workers=2)
+    cards = next(c for c in calls if 'personal_data_warehouse.scrub_conversation_cards' in c)
+    assert '--verify' in cards and cards[cards.index('--workers') + 1] == '2'
+
+    with pytest.raises(ValueError, match='--workers'):
+        m.plan(tmp_path / 'bad', workers=0)
+    with pytest.raises(ValueError, match='--workers'):
+        m.apply(plan_dir2, workers=0)
+    with pytest.raises(ValueError, match='--workers'):
+        m.verify(plan_dir2, workers=0)

@@ -1088,10 +1088,13 @@ sentinels, then select 13 digits within a 49-character normalized window.
 Four preserves up to four literal digits after an ordinary word ending in `u`
 as well as the possible decoded character; this deliberately permits false
 positives and never makes a checksum decision. Nested escaping only adds digits.
-Only prefiltered IDs are fetched and confirmed in bounded memory batches by
-spawned processes. The CLI defaults `--workers` to available CPUs. Large heaps
-use disjoint block ranges under one exported read-only snapshot so live tuple
-updates cannot escape discovery; ordinary scans allow parallel PostgreSQL plans.
+Only prefiltered IDs are fetched and confirmed in byte-bounded memory batches by
+spawned processes. The CLI defaults `--workers` to `min(available CPUs, 4)` (and
+the window controller passes `--workers 4` by default) so full-history plan and
+verify runs do not saturate the host. Large heaps use disjoint block ranges under
+one exported read-only snapshot so live tuple updates cannot escape discovery,
+and concurrent scan connections disable nested PostgreSQL parallel gathers so
+database backends stay bounded by `--workers`.
 Apply rechecks saved identities, checks timeline/chunk changes since the
 discovery cursors and confirms a bounded MVCC delta under writer locks.
 New selected candidates outside its plan roll back the repair and require live catch-up.

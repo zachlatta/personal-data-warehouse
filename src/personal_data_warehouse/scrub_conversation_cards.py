@@ -27,10 +27,14 @@ import psycopg2
 from personal_data_warehouse.card_scrub_selector import ScrubSelector, resolve_selector, add_selector_arguments
 from personal_data_warehouse.card_redaction import sensitive_count, is_card, redact_row
 from personal_data_warehouse.postgres import PostgresWarehouse, POSTGRES_TABLES, _AI_CONVERSATION_EVENT_TABLES, default_postgres_application_name
-from personal_data_warehouse.card_prefilter import ConfirmationPool, available_cpus, count_row, sql_prefilter
+from personal_data_warehouse.card_prefilter import ConfirmationPool, available_cpus, count_row, default_workers, sql_prefilter
 
 
 TABLES = (*_AI_CONVERSATION_EVENT_TABLES, 'timeline_events', 'search_chunks')
+# Bound full-row fetches per scan thread so large tool outputs cannot pile up
+# in libpq, Python row lists, and ProcessPoolExecutor IPC queues.
+SCAN_BATCH_ROWS = 64
+SCAN_BATCH_BYTES = 8 * 1024 * 1024
 # A session this large runs in its own group (see apply_batches).
 LARGE_SESSION_ROWS = 10000
 # The in-window recheck costs about 0.7 s per prefiltered MB in production, so a
@@ -124,7 +128,7 @@ def _details(candidates):
 
 
 def _scan_table(warehouse, table, pool, page_size, connection=None, snapshot=None, blocks=None,
-                since=None, month=None, selected_limit=None, statistics=None):
+                since=None, month=None, selected_limit=None, statistics=None, parallel_gather=None):
     owned = connection is None
     conn = connection or psycopg2.connect(
         warehouse._database_url,
@@ -132,52 +136,89 @@ def _scan_table(warehouse, table, pool, page_size, connection=None, snapshot=Non
     )
     try:
         if owned:
-            conn.set_session(readonly=True,autocommit=not bool(snapshot),isolation_level='REPEATABLE READ' if snapshot else 'READ COMMITTED')
-        with conn.cursor() as cursor:
-            if snapshot:cursor.execute('SET TRANSACTION SNAPSHOT %s',(snapshot,))
+            conn.set_session(readonly=True,autocommit=False,isolation_level='REPEATABLE READ' if snapshot else 'READ COMMITTED')
+        gather = parallel_gather if parallel_gather is not None else (min(pool.workers, 4) if pool.workers > 1 and not blocks else 0)
+        with conn.cursor() as setup:
+            if snapshot:
+                setup.execute('SET TRANSACTION SNAPSHOT %s', (snapshot,))
+            setup.execute('SET jit = off')
             # A normal cursor allows PostgreSQL parallel plans; DECLARE/server
             # cursors and keyset LIMIT/ORDER scans suppress that parallelism.
-            cursor.execute('SET max_parallel_workers_per_gather = %s', (pool.workers if pool.workers > 1 and not blocks else 0,))
-            if pool.workers > 1 and not blocks:
-                cursor.execute('SET min_parallel_table_scan_size=0')
-                cursor.execute('SET parallel_setup_cost=0')
-                cursor.execute('SET parallel_tuple_cost=0')
-            scope = "candidate.adapter IN ('agent_session', 'agent_session_turn')" if table in DERIVED else 'TRUE'
-            predicate = sql_prefilter('to_jsonb(candidate)::text', scope=pool.selector.scope if pool.selector else 'all')
-            keys=POSTGRES_TABLES[table].primary_key
-            key_sql=','.join(keys)
-            bounded = ' AND candidate.ctid >= %s::tid AND candidate.ctid < %s::tid' if blocks else ''
-            params=(f'({blocks[0]},0)',f'({blocks[1]},0)') if blocks else ()
-            if since:
-                bounded += ' AND age(candidate.xmin) <= age(pg_snapshot_xmin(%s::pg_snapshot)::xid)'
-                params += (since,)
-            if month:
-                bounded += " AND candidate.occurred_at >= %s::timestamptz AND candidate.occurred_at < ((%s::date + interval '1 month') AT TIME ZONE 'UTC')"
-                params += (month+'-01T00:00:00Z',month+'-01')
-            # Buffer only IDs, never every prefiltered payload. Fetch matching
-            # content in bounded PK batches using this same MVCC snapshot.
-            # Keep payload conversion/TOAST reads behind the cheap MVCC test;
-            # WHERE conjunct order is not an execution-order guarantee.
-            if since:
-                predicate = 'CASE WHEN age(candidate.xmin) <= age(pg_snapshot_xmin(%s::pg_snapshot)::xid) THEN ('+predicate+') ELSE false END'
-                params = (since,)+params
-            cursor.execute(warehouse._expand_relations(f'SELECT {key_sql} FROM @{table} candidate WHERE {scope} AND ({predicate}){bounded}'),params)
-            result = []
-            while values := cursor.fetchmany(page_size):
-                placeholders=','.join('('+','.join('%s' for _ in keys)+')' for _ in values)
-                rows=_read_on(warehouse,conn,f'SELECT * FROM @{table} WHERE ({key_sql}) IN ({placeholders})',tuple(v for key in values for v in key))
-                counts=pool.counts(rows,statistics=statistics) if statistics is not None else pool.counts(rows)
-                for row,matches in zip(rows,counts,strict=True):
-                    if not matches: continue
-                    identity = session_identity(row) if table in DERIVED else (row['source'],row['session_id'])
-                    result.append(dict(table=table,key=[row[k] for k in POSTGRES_TABLES[table].primary_key],
-                                       session=list(identity) if identity else None,month=row['occurred_at'].strftime('%Y-%m'),
-                                       source=row['source'],matches=matches))
-                    if selected_limit is not None and len(result)>selected_limit:
-                        raise RuntimeError('delta limit exceeded; selected readings require catch-up')
-            return result
+            setup.execute('SET max_parallel_workers_per_gather = %s', (gather,))
+            if gather > 0:
+                setup.execute('SET min_parallel_table_scan_size=0')
+                setup.execute('SET parallel_setup_cost=0')
+                setup.execute('SET parallel_tuple_cost=0')
+        scope = "candidate.adapter IN ('agent_session', 'agent_session_turn')" if table in DERIVED else 'TRUE'
+        predicate = sql_prefilter('to_jsonb(candidate)::text', scope=pool.selector.scope if pool.selector else 'all')
+        keys=POSTGRES_TABLES[table].primary_key
+        key_sql=','.join(keys)
+        bounded = ' AND candidate.ctid >= %s::tid AND candidate.ctid < %s::tid' if blocks else ''
+        params=(f'({blocks[0]},0)',f'({blocks[1]},0)') if blocks else ()
+        if since:
+            bounded += ' AND age(candidate.xmin) <= age(pg_snapshot_xmin(%s::pg_snapshot)::xid)'
+            params += (since,)
+        if month:
+            bounded += " AND candidate.occurred_at >= %s::timestamptz AND candidate.occurred_at < ((%s::date + interval '1 month') AT TIME ZONE 'UTC')"
+            params += (month+'-01T00:00:00Z',month+'-01')
+        # Buffer only IDs, never every prefiltered payload. Fetch matching
+        # content in byte-bounded PK batches using this same MVCC snapshot.
+        # Keep payload conversion/TOAST reads behind the cheap MVCC test;
+        # WHERE conjunct order is not an execution-order guarantee.
+        if since:
+            predicate = 'CASE WHEN age(candidate.xmin) <= age(pg_snapshot_xmin(%s::pg_snapshot)::xid) THEN ('+predicate+') ELSE false END'
+            params = (since,)+params
+        query = warehouse._expand_relations(
+            f'SELECT {key_sql}, octet_length(to_jsonb(candidate)::text) FROM @{table} candidate WHERE {scope} AND ({predicate}){bounded}'
+        )
+        result = []
+        max_batch_rows = max(1, min(page_size, SCAN_BATCH_ROWS))
+
+        def process_batch(batch_keys, batch_bytes):
+            placeholders = ','.join('(' + ','.join('%s' for _ in keys) + ')' for _ in batch_keys)
+            rows = _read_on(
+                warehouse,
+                conn,
+                f'SELECT * FROM @{table} WHERE ({key_sql}) IN ({placeholders})',
+                tuple(v for key in batch_keys for v in key),
+            )
+            offload = batch_bytes >= 256_000
+            counts = (pool.counts(rows, statistics=statistics, offload=offload)
+                      if statistics is not None else pool.counts(rows, offload=offload))
+            for row, matches in zip(rows, counts, strict=True):
+                if not matches:
+                    continue
+                identity = session_identity(row) if table in DERIVED else (row['source'], row['session_id'])
+                result.append(dict(table=table, key=[row[k] for k in POSTGRES_TABLES[table].primary_key],
+                                   session=list(identity) if identity else None, month=row['occurred_at'].strftime('%Y-%m'),
+                                   source=row['source'], matches=matches))
+                if selected_limit is not None and len(result) > selected_limit:
+                    raise RuntimeError('delta limit exceeded; selected readings require catch-up')
+
+        use_server_cursor = gather == 0 and not conn.autocommit
+        cursor_cm = conn.cursor(name=f'card_scrub_{threading.get_ident()}') if use_server_cursor else conn.cursor()
+        with cursor_cm as cursor:
+            if use_server_cursor:
+                cursor.itersize = page_size
+            cursor.execute(query, params)
+            batch_keys = []
+            batch_bytes = 0
+            while chunk := cursor.fetchmany(page_size):
+                for item in chunk:
+                    key = item[:-1]
+                    size = int(item[-1] or 0)
+                    if batch_keys and (len(batch_keys) >= max_batch_rows or batch_bytes + size > SCAN_BATCH_BYTES):
+                        process_batch(batch_keys, batch_bytes)
+                        batch_keys = []
+                        batch_bytes = 0
+                    batch_keys.append(key)
+                    batch_bytes += size
+            if batch_keys:
+                process_batch(batch_keys, batch_bytes)
+        return result
     finally:
-        if owned: conn.close()
+        if owned:
+            conn.close()
 
 
 def _read_on(warehouse,connection,sql,params=None):
@@ -209,14 +250,15 @@ def _attach_related(warehouse,candidates,connection):
     return list(indexed.values())
 
 
-def discover(warehouse, *, workers=1, page_size=500, connection=None, include_related=True, selector=None):
-    """One read-only discovery pass. CLI defaults to all available host CPUs.
+def discover(warehouse, *, workers=1, page_size=500, connection=None, include_related=True, selector=None, tally=True):
+    """One read-only discovery pass. CLI defaults to a bounded worker budget.
 
-    Table scans run concurrently and allow server-side parallel scans; only
-    prefiltered rows cross memory-only IPC to spawned Python confirmations.
-    Supplying the existing connection verifies uncommitted application changes.
+    Table scans run concurrently without nested PostgreSQL parallel gathers;
+    only prefiltered rows in byte-bounded batches cross memory-only IPC to
+    spawned Python confirmations. Supplying the existing connection verifies
+    uncommitted application changes.
     """
-    with ConfirmationPool(workers, selector) as pool:
+    with ConfirmationPool(workers, selector, tally=tally) as pool:
         if connection is not None:
             watermarks=_watermarks(warehouse,connection)
             candidates = [item for table in TABLES for item in _scan_table(warehouse,table,pool,page_size,connection)]
@@ -227,16 +269,16 @@ def discover(warehouse, *, workers=1, page_size=500, connection=None, include_re
                 application_name=default_postgres_application_name("card-scrub"),
             )
             try:
-                conn.set_session(readonly=True,autocommit=True)
+                conn.set_session(readonly=True,autocommit=False)
                 watermarks=_watermarks(warehouse,conn)
-                candidates=[item for table in TABLES for item in _scan_table(warehouse,table,pool,page_size,conn)]
+                candidates=[item for table in TABLES for item in _scan_table(warehouse,table,pool,page_size,conn,parallel_gather=0)]
                 if include_related:candidates=_attach_related(warehouse,candidates,conn)
             finally:conn.close()
         else:
-            # Physical non-overlapping block ranges use all host CPUs even if
-            # PostgreSQL's background-worker ceiling is lower. Export one live
-            # read-only snapshot so tuple movement cannot hide a row between
-            # range reads. Views/small tables use normal parallel SELECTs.
+            # Physical non-overlapping block ranges share the bounded worker
+            # budget without spawning nested PostgreSQL parallel workers per
+            # connection. Export one live read-only snapshot so tuple movement
+            # cannot hide a row between range reads.
             coordinator=psycopg2.connect(
                 warehouse._database_url,
                 application_name=default_postgres_application_name("card-scrub-coord"),
@@ -255,7 +297,7 @@ def discover(warehouse, *, workers=1, page_size=500, connection=None, include_re
                             jobs.extend((table,(start,min(start+size,pages))) for start in range(0,pages,size))
                         else:jobs.append((table,None))
                 with ThreadPoolExecutor(max_workers=workers) as scans:
-                    groups=scans.map(lambda job:_scan_table(warehouse,job[0],pool,page_size,snapshot=snapshot,blocks=job[1]),jobs)
+                    groups=scans.map(lambda job:_scan_table(warehouse,job[0],pool,page_size,snapshot=snapshot,blocks=job[1],parallel_gather=0),jobs)
                     candidates=[item for group in groups for item in group]
                 if include_related:candidates=_attach_related(warehouse,candidates,coordinator)
             finally:coordinator.close()
@@ -361,7 +403,7 @@ def discover_resumable(warehouse, path, *, selector=None, workers=1, page_size=5
     pending=[job for job in state['jobs'] if job not in state['completed']]
     def scan(job, pool):
         statistics={'left_alone':0}
-        rows=_scan_table(warehouse,job[0],pool,page_size,month=job[1],statistics=statistics)
+        rows=_scan_table(warehouse,job[0],pool,page_size,month=job[1],statistics=statistics,parallel_gather=0)
         return rows,statistics['left_alone']
     with ConfirmationPool(workers,selector) as pool, ThreadPoolExecutor(max_workers=workers) as scans:
         futures={scans.submit(scan,job,pool):job for job in pending}
@@ -1070,7 +1112,7 @@ def main():
     parser.add_argument('--resume', action='store_true', help='checkpoint source-table/month discovery and resume an existing private plan')
     parser.add_argument('--catch-up', action='store_true', help='refresh an existing plan with live selected-delta passes')
     parser.add_argument('--plan', type=Path, help='private ID-only discovery plan; new file for discovery, existing file for apply')
-    parser.add_argument('--workers', type=int, default=available_cpus(), help='Python confirmation processes and concurrent SQL scan budget')
+    parser.add_argument('--workers', type=int, default=default_workers(), help='Python confirmation processes and concurrent SQL scan budget (default: min(CPUs, 4))')
     parser.add_argument('--max-source-rows',type=int,default=500)
     parser.add_argument('--only-session', nargs=2, metavar=('SOURCE','SESSION'),
                         help='apply only seed-matched readings in this session from a completed checkpoint')
@@ -1143,7 +1185,7 @@ def main():
                 baseline = read_plan(args.plan)
                 if baseline.get('selector',ScrubSelector().specification) != selector.specification:
                     raise ValueError('plan selector differs from current selector')
-            after = discover(warehouse,workers=args.workers,selector=selector)['counts']
+            after = discover(warehouse,workers=args.workers,selector=selector,tally=False)['counts']
             before = baseline['counts'] if args.plan else after
         else:
             if args.resume:

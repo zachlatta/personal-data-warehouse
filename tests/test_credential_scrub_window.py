@@ -415,3 +415,107 @@ def test_the_timed_window_skips_the_left_alone_recount(warehouse, tmp_path, monk
     state = m.apply_batches(warehouse, path, window=lambda _: nullcontext(), selector=selector, planned_only=True, gap_seconds=0)
     assert len(state['batches']['completed']) == 1
     assert warehouse._query('SELECT text FROM @claude_code_events WHERE event_uuid=%s', (row['event_uuid'],))[0][0] == CARD + ' use ' + MASKED
+
+
+def test_default_workers_is_bounded_on_high_cpu_hosts(monkeypatch):
+    from personal_data_warehouse import card_prefilter
+    monkeypatch.setattr(card_prefilter, 'available_cpus', lambda: 28)
+    assert card_prefilter.default_workers() == card_prefilter.DEFAULT_MAX_WORKERS == 4
+    monkeypatch.setattr(card_prefilter, 'available_cpus', lambda: 2)
+    assert card_prefilter.default_workers() == 2
+
+
+def test_single_pass_tally_uses_one_ipc_trip_and_verify_skips_tally(warehouse, monkeypatch):
+    import sys
+    from personal_data_warehouse import card_prefilter
+    from personal_data_warehouse import scrub_conversation_cards as m
+
+    selector = ScrubSelector('credentials')
+    rows = [{'text': CARD + ' ' + TOKEN}] * 70 + [{'text': 'ordinary text'}] * 10
+    map_calls = []
+    orig_map = card_prefilter.ConfirmationPool._map
+
+    def counted_map(self, fn, items, *, offload=False):
+        map_calls.append(len(items))
+        return orig_map(self, fn, items, offload=offload)
+
+    monkeypatch.setattr(card_prefilter.ConfirmationPool, '_map', counted_map)
+    with card_prefilter.ConfirmationPool(2, selector, tally=True) as pool:
+        counts = pool.counts(rows)
+        assert counts == [1] * 70 + [0] * 10
+        assert pool.left_alone == 70
+    assert len(map_calls) == 1
+
+    # Verify CLI must pass tally=False to discover().
+    seen_tally = []
+    orig_discover = m.discover
+
+    def spy_discover(*args, **kwargs):
+        seen_tally.append(kwargs.get('tally'))
+        return orig_discover(*args, **kwargs)
+
+    monkeypatch.setattr(m, 'discover', spy_discover)
+    monkeypatch.setattr(m, 'PostgresWarehouse', lambda *a, **k: warehouse)
+    monkeypatch.setattr(warehouse, 'close', lambda: warehouse._connection.set_session(readonly=False, autocommit=True))
+    monkeypatch.setattr(sys, 'argv', ['scrub', '--scope', 'credentials', '--verify', '--workers', '1'])
+    m.main()
+    assert seen_tally == [False]
+
+
+def test_scan_table_uses_byte_bounded_fetches_and_disables_nested_parallel_gather(warehouse, monkeypatch):
+    from personal_data_warehouse import scrub_conversation_cards as m
+    from personal_data_warehouse.card_prefilter import ConfirmationPool
+
+    selector = ScrubSelector('credentials')
+    padding = 'x' * 1500
+    rows = [
+        dict(event(), session_id=f's-{i}', event_uuid=f'e-{i}', seq=i + 1,
+             text=f'{padding} use {TOKEN}', raw_json='{}')
+        for i in range(6)
+    ]
+    warehouse._insert_rows('claude_code_events', rows, AGENT_SESSION_EVENT_COLUMNS)
+
+    batch_sizes = []
+    orig_read_on = m._read_on
+
+    def spy_read_on(wh, conn, sql, params=None):
+        result = orig_read_on(wh, conn, sql, params)
+        if 'SELECT * FROM @claude_code_events' in sql:
+            batch_sizes.append(len(result))
+        return result
+
+    monkeypatch.setattr(m, '_read_on', spy_read_on)
+    monkeypatch.setattr(m, 'SCAN_BATCH_BYTES', 2500)
+    with ConfirmationPool(1, selector) as pool:
+        found = m._scan_table(warehouse, 'claude_code_events', pool, 500, parallel_gather=0)
+    assert len(found) == 6
+    assert len(batch_sizes) >= 3 and max(batch_sizes) <= 2
+
+    # Concurrent discover() must pass parallel_gather=0 so PG backends stay bounded.
+    seen_gather = []
+    orig_scan = m._scan_table
+
+    def spy_scan(*args, **kwargs):
+        seen_gather.append(kwargs.get('parallel_gather'))
+        return orig_scan(*args, **kwargs)
+
+    monkeypatch.setattr(m, '_scan_table', spy_scan)
+    plan = m.discover(warehouse, workers=2, selector=selector)
+    assert len([c for c in plan['candidates'] if c['table'] == 'claude_code_events']) == 6
+    assert seen_gather and all(g == 0 for g in seen_gather)
+
+
+def test_json_token_regex_does_not_explode_memory_on_large_strings():
+    import tracemalloc
+    from personal_data_warehouse import card_redaction
+
+    payload = json.dumps({'type': 'tool_result', 'blob': 'diagnostic text 0123456789 ' * 20000})
+    tracemalloc.start()
+    try:
+        tokens = card_redaction._json_tokens(payload)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert tokens is not None and len(tokens) == 9
+    # Old alternation-in-star regex allocated ~75 MB of NFA mark stack here.
+    assert peak < 10_000_000

@@ -17,6 +17,7 @@ import tempfile
 
 RUNTIME_NAME='pdw-conversation-credential-scrub'
 MAINTENANCE_ROOT=Path('/var/lib/pdw-maintenance')
+DEFAULT_WORKERS=4
 
 
 def docker(args, *, capture=True):
@@ -71,7 +72,8 @@ def runtime(directory, state, module, *args):
             '--scope','credentials','--plan',f'/scrub/credential-{module}-plan.json',*args],capture=False)
 
 
-def plan(directory, archive_args=None):
+def plan(directory, archive_args=None, workers=DEFAULT_WORKERS):
+    if workers < 1: raise ValueError('--workers must be positive')
     directory.mkdir(mode=0o700,parents=True,exist_ok=False)
     writers=[]
     for label in ('personal-data-warehouse-dagster','app'):
@@ -90,7 +92,7 @@ def plan(directory, archive_args=None):
     save(directory/'state.json',state)
     assert_current(state)
     save(directory/'before-plan.json',snapshot(state))
-    if archive_args is None: runtime(directory,state,'cards')
+    if archive_args is None: runtime(directory,state,'cards','--workers',str(workers))
     else:
         save(directory/'archive-scope.json',archive_args)
         runtime(directory,state,'objects',*archive_args)
@@ -112,9 +114,10 @@ def restore(directory):
 
 
 def apply(directory, max_canonical_rows=5000, max_source_rows=500, max_plan_rows=20000, max_groups=None,
-          large_session_window_seconds=None, max_group_mb=40):
+          large_session_window_seconds=None, max_group_mb=40, workers=DEFAULT_WORKERS):
     # A group that overruns its 60-second transaction rolls back; rerunning
     # apply with a cap just above the largest session isolates it.
+    if workers < 1: raise ValueError('--workers must be positive')
     if not 0<max_canonical_rows<=30000: raise ValueError('--max-canonical-rows must be 1..30000')
     if max_groups is not None and max_groups<1: raise ValueError('--max-groups must be positive')
     if large_session_window_seconds is not None and not 0<large_session_window_seconds<=300:
@@ -128,7 +131,7 @@ def apply(directory, max_canonical_rows=5000, max_source_rows=500, max_plan_rows
     try:
         docker(['stop','--time','30',*[w['Id'] for w in state['writers']]])
         runtime(directory,state,'cards','--apply','--session-batches','--planned-only',
-                '--writers-paused','--max-canonical-rows',str(max_canonical_rows),'--window-seconds','60',
+                '--writers-paused','--workers',str(workers),'--max-canonical-rows',str(max_canonical_rows),'--window-seconds','60',
                 '--max-source-rows',str(max_source_rows),'--max-plan-rows',str(max_plan_rows),
                 '--max-group-mb',str(max_group_mb),
                 *(['--max-groups',str(max_groups)] if max_groups else []),
@@ -137,14 +140,15 @@ def apply(directory, max_canonical_rows=5000, max_source_rows=500, max_plan_rows
         restore(directory)
 
 
-def verify(directory):
+def verify(directory, workers=DEFAULT_WORKERS):
+    if workers < 1: raise ValueError('--workers must be positive')
     state=json.loads((directory/'state.json').read_text())
     assert_current(state)
     after=snapshot(state)
     before=json.loads((directory/'before-stop.json').read_text())
     if after['schedules'] != before['schedules']:
         raise RuntimeError('schedule/sensor status changed; inspect saved state before proceeding')
-    runtime(directory,state,'cards','--verify')
+    runtime(directory,state,'cards','--verify','--workers',str(workers))
     # The environment file is a copy of the Dagster secrets; keep it only
     # until the scans pass, so a failed verify can be rerun.
     (directory/'runtime.env').unlink(missing_ok=True)
@@ -201,6 +205,7 @@ def main():
     parser.add_argument('--max-groups',type=int,help='apply only: session groups per writer outage; rerun apply to resume')
     parser.add_argument('--large-session-window-seconds',type=int,help='apply only: deadline (<= 300, default 300) for a lone session over 10,000 rows or --max-group-mb')
     parser.add_argument('--max-group-mb',type=int,default=40,help='apply only: prefiltered megabytes per session group (the recheck runs about 0.7 s per MB)')
+    parser.add_argument('--workers',type=int,default=DEFAULT_WORKERS,help='plan/apply/verify: bounded Python and SQL scan concurrency (default 4)')
     parser.add_argument('--exported-from')
     parser.add_argument('--exported-before')
     parser.add_argument('--max-objects',type=int,default=70000)
@@ -214,8 +219,10 @@ def main():
         plan(directory,['--exported-from',args.exported_from,'--exported-before',args.exported_before,
                         '--max-objects',str(args.max_objects),'--max-bytes',str(args.max_bytes)])
     elif args.phase.startswith('archive-'): archive(directory,args.phase.removeprefix('archive-'))
+    elif args.phase=='plan': plan(directory,workers=args.workers)
     elif args.phase=='apply': apply(directory,args.max_canonical_rows,args.max_source_rows,args.max_plan_rows,args.max_groups,
-                                         args.large_session_window_seconds,args.max_group_mb)
+                                         args.large_session_window_seconds,args.max_group_mb,workers=args.workers)
+    elif args.phase=='verify': verify(directory,workers=args.workers)
     else: globals()[args.phase](directory)
 
 
