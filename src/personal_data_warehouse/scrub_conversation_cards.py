@@ -27,7 +27,7 @@ import psycopg2
 from personal_data_warehouse.card_scrub_selector import ScrubSelector, resolve_selector, add_selector_arguments
 from personal_data_warehouse.card_redaction import sensitive_count, is_card, redact_row
 from personal_data_warehouse.postgres import PostgresWarehouse, POSTGRES_TABLES, _AI_CONVERSATION_EVENT_TABLES, default_postgres_application_name
-from personal_data_warehouse.card_prefilter import ConfirmationPool, available_cpus, count_row, default_workers, sql_prefilter
+from personal_data_warehouse.card_prefilter import ConfirmationPool, count_row, default_workers, sql_prefilter
 
 
 TABLES = (*_AI_CONVERSATION_EVENT_TABLES, 'timeline_events', 'search_chunks')

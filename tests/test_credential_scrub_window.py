@@ -524,7 +524,7 @@ def test_json_token_regex_does_not_explode_memory_on_large_strings():
 def test_count_row_and_single_pass_tally_match_sensitive_count_including_non_ascii():
     import random
     from personal_data_warehouse import card_prefilter as cp
-    from personal_data_warehouse.card_redaction import card_count, sensitive_count
+    from personal_data_warehouse.card_redaction import sensitive_count
 
     def legacy_count_row(row):
         return sum(sensitive_count(v if isinstance(v, str) else json.dumps(v))
@@ -570,8 +570,5 @@ def test_count_row_and_single_pass_tally_match_sensitive_count_including_non_asc
     for _ in range(400):
         row = {f'c{j}': rand_val() for j in range(rng.randint(1, 3))}
         assert cp.count_row(row) == legacy_count_row(row), row
-        expected_cards = sum(card_count(v if isinstance(v, str) else json.dumps(v))
-                             for v in row.values() if isinstance(v, (str, dict, list)))
-        assert cp.card_count_row(row) == expected_cards, row
         for selector in selectors:
             assert cp._CountWithTally(selector)(row) == legacy_tally(selector, row), (selector.scope, row)

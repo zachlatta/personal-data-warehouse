@@ -6,7 +6,7 @@ import os
 import re
 import threading
 
-from personal_data_warehouse.card_redaction import CARD_POLICY, card_count, sensitive_count, redact_row
+from personal_data_warehouse.card_redaction import CARD_POLICY, card_count, redact_row
 from personal_data_warehouse.credential_redaction import SQL_PREFILTER, credential_count, might_contain_credential
 
 DEFAULT_MAX_WORKERS = 4
@@ -66,16 +66,6 @@ def available_cpus():
 
 def default_workers(cap=DEFAULT_MAX_WORKERS):
     return max(1, min(available_cpus(), cap))
-
-
-def card_count_row(row):
-    total = 0
-    for v in row.values():
-        if isinstance(v, (dict, list)):
-            v = json.dumps(v)
-        if isinstance(v, str) and might_contain_card(v):
-            total += card_count(v)
-    return total
 
 
 def count_row(row):
