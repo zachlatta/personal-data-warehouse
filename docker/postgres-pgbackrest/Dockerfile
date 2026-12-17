@@ -13,7 +13,7 @@ LABEL org.opencontainers.image.description="Postgres with pgBackRest for S3-back
 # (1:1.2.13.dfsg-1+deb12u1) on 2026-11-30 (sysadmin
 # mew-coolify/2026-11-30-general-maintenance.md); util-linux CVE-2026-53613 (deb12u4)
 # and glibc CVE-2026-136270 (deb12u15) on 2026-12-10.
-ARG APT_UPGRADE_STAMP=2026-12-10
+ARG APT_UPGRADE_STAMP=2026-12-17
 RUN apt-get update \
     && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends \
