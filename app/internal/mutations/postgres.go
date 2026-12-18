@@ -3412,3 +3412,72 @@ func requestNotAfter(mutations []storedMutation) time.Time {
 	}
 	return latest
 }
+
+// GetPrintDocument loads and verifies the exact stored PDF bytes for one
+// printer.print_document mutation. Only mutations belonging to requestID with
+// operation printer.print_document are returned.
+func (s *PostgresStore) GetPrintDocument(ctx context.Context, requestID, mutationID string) (PrintDocumentFile, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	if err := s.EnsureTables(ctx); err != nil {
+		return PrintDocumentFile{}, err
+	}
+	var operation string
+	var payloadRaw []byte
+	err := queryRowContext(ctx, s.db, `
+		SELECT operation, payload_json
+		FROM @upstream_mutations
+		WHERE request_id = $1 AND id = $2
+	`, requestID, mutationID).Scan(&operation, &payloadRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PrintDocumentFile{}, ErrNotFound
+	}
+	if err != nil {
+		return PrintDocumentFile{}, err
+	}
+	if operation != PrinterPrintDocumentOperation {
+		return PrintDocumentFile{}, ErrNotFound
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(payloadRaw, &payload); err != nil {
+		return PrintDocumentFile{}, ErrPrintDocumentCorrupt
+	}
+	return printDocumentFromPayload(mutationID, payload)
+}
+
+// ListPrintDocumentRefs returns the id and filename of every
+// printer.print_document mutation on requestID without loading PDF bytes or
+// running other mutation-type enrichments.
+func (s *PostgresStore) ListPrintDocumentRefs(ctx context.Context, requestID string) ([]PrintDocumentRef, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	if err := s.EnsureTables(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := queryContext(ctx, s.db, `
+		SELECT id, COALESCE(payload_json->>'filename', '')
+		FROM @upstream_mutations
+		WHERE request_id = $1 AND operation = $2
+		ORDER BY request_index ASC, created_at ASC, id ASC
+		LIMIT $3
+	`, requestID, PrinterPrintDocumentOperation, inlinePrintDocumentLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	refs := []PrintDocumentRef{}
+	for rows.Next() {
+		var id, filename string
+		if err := rows.Scan(&id, &filename); err != nil {
+			return nil, err
+		}
+		refs = append(refs, PrintDocumentRef{
+			MutationID: id,
+			Filename:   sanitizePDFFilename(filename),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return refs, nil
+}

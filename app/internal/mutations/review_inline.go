@@ -100,6 +100,8 @@ func (h *inlineReview) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.page(w, r, parts[1])
 	case len(parts) == 3 && parts[0] == "requests" && parts[1] != "" && (parts[2] == "approve" || parts[2] == "reject") && r.Method == http.MethodPost:
 		h.decide(w, r, parts[1], parts[2])
+	case len(parts) == 5 && parts[0] == "requests" && parts[1] != "" && parts[2] == "mutations" && parts[3] != "" && parts[4] == "pdf":
+		h.printDocument(w, r, parts[1], parts[3])
 	default:
 		http.NotFound(w, r)
 	}
@@ -252,6 +254,12 @@ func (h *inlineReview) decide(w http.ResponseWriter, r *http.Request, requestID,
 	inlineJSON(w, http.StatusOK, map[string]any{"request_id": requestID, "status": request.Status})
 }
 
+type inlinePrintDocument struct {
+	ID       string `json:"id"`
+	Filename string `json:"filename"`
+	URL      string `json:"url"`
+}
+
 type inlinePage struct {
 	Nonce      string
 	Origin     string
@@ -263,6 +271,46 @@ type inlinePage struct {
 	CSRF       string
 	SignedInAs string
 	Pending    bool
+	Documents  []inlinePrintDocument
+}
+
+func (h *inlineReview) printDocument(w http.ResponseWriter, r *http.Request, requestID, mutationID string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	query := r.URL.Query()
+	expRaw, sig := query.Get("exp"), query.Get("sig")
+	if expRaw != "" || sig != "" {
+		if h.service.printDocSigner == nil || h.service.printDocSigner.VerifyObjectDownload(printDocumentSignPrefix+requestID, mutationID, expRaw, sig) != nil {
+			http.Error(w, "invalid or expired link", http.StatusForbidden)
+			return
+		}
+	} else {
+		_, _, signedIn := h.reviewer(r)
+		if !signedIn {
+			if _, err := r.Cookie(InlineReviewCookie); err != nil {
+				http.Error(w, "sign in to PDW here first", http.StatusUnauthorized)
+				return
+			}
+			http.Error(w, reviewerOnlyMessage, http.StatusForbidden)
+			return
+		}
+	}
+	doc, err := h.service.getPrintDocument(r.Context(), requestID, mutationID)
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrPrintDocumentMissing) {
+		http.NotFound(w, r)
+		return
+	}
+	if errors.Is(err, ErrPrintDocumentCorrupt) {
+		http.Error(w, "print document is unavailable", http.StatusInternalServerError)
+		return
+	}
+	if err != nil {
+		http.Error(w, "could not load print document", http.StatusInternalServerError)
+		return
+	}
+	writePrintDocumentHTTP(w, r, doc)
 }
 
 func (h *inlineReview) page(w http.ResponseWriter, r *http.Request, requestID string) {
@@ -293,6 +341,16 @@ func (h *inlineReview) page(w http.ResponseWriter, r *http.Request, requestID st
 		data.Pending = request.Status == StatusPendingReview
 		data.CSRF = inlineCSRF(credential, requestID)
 		data.SignedInAs = principal.ClientName
+		if refs := h.service.listPrintDocumentRefs(r.Context(), request); len(refs) > 0 {
+			data.Documents = make([]inlinePrintDocument, 0, len(refs))
+			for _, ref := range refs {
+				data.Documents = append(data.Documents, inlinePrintDocument{
+					ID:       ref.MutationID,
+					Filename: ref.Filename,
+					URL:      h.service.printDocumentInlineURL(request.ID, ref.MutationID),
+				})
+			}
+		}
 	}
 	connect := data.Origin
 	if connect == "" {

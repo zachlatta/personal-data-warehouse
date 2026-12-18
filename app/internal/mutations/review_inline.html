@@ -15,6 +15,8 @@
   .error { color: #dc2626; font-size: 12px; }
   .ok { color: #16a34a; font-weight: 600; }
   button { font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; border-radius: 6px; padding: 6px 12px; border: 1px solid rgba(127,127,127,.45); background: transparent; color: inherit; }
+  a.doc-link { font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; border-radius: 6px; padding: 6px 12px; border: 1px solid rgba(127,127,127,.45); background: transparent; color: inherit; text-decoration: none; display: inline-flex; align-items: center; }
+  a.doc-link:hover { border-color: currentColor; }
   button.approve { background: #16a34a; border-color: #16a34a; color: #fff; }
   button.reject { color: #dc2626; border-color: #dc2626; }
   button:disabled { opacity: .5; cursor: default; }
@@ -37,7 +39,8 @@
     mutations: {{.Mutations}},
     csrf: {{.CSRF}},
     signedInAs: {{.SignedInAs}},
-    pending: {{.Pending}}
+    pending: {{.Pending}},
+    documents: {{.Documents}}
   };
   var base = location.pathname.replace(/\/requests\/[^/]+$/, "");
   var box = document.getElementById("box");
@@ -91,6 +94,18 @@
     tell("signed_out");
   }
 
+  function appendDocuments(container) {
+    var docs = Array.isArray(PAGE.documents) ? PAGE.documents : [];
+    for (var i = 0; i < docs.length; i++) {
+      var doc = docs[i];
+      if (!doc || !doc.url) continue;
+      var label = docs.length === 1 ? "Open PDF ↗" : ("Open " + (doc.filename || "PDF") + " ↗");
+      var attrs = { className: "doc-link", href: doc.url, target: "_blank", rel: "noopener noreferrer" };
+      if (doc.filename) attrs.title = doc.filename;
+      container.appendChild(el("a", attrs, label));
+    }
+  }
+
   function renderReady(message) {
     clear();
     var head = el("div", { className: "row" });
@@ -99,6 +114,11 @@
     box.appendChild(head);
     if (!PAGE.pending) {
       box.appendChild(el("div", { className: message ? "ok" : "note" }, message || "This request is no longer waiting for review."));
+      if (Array.isArray(PAGE.documents) && PAGE.documents.length) {
+        var docRow = el("div", { className: "row" });
+        appendDocuments(docRow);
+        box.appendChild(docRow);
+      }
       appendSignOut();
       tell("decided", { status: PAGE.status });
       return;
@@ -107,6 +127,7 @@
     var approve = el("button", { type: "button", className: "approve" }, "Approve");
     var reject = el("button", { type: "button", className: "reject" }, "Reject");
     actions.appendChild(approve); actions.appendChild(reject);
+    appendDocuments(actions);
     box.appendChild(actions);
     var reason = el("textarea", { placeholder: "Why reject? (optional; recorded on the request)", "aria-label": "Rejection reason" });
     reason.hidden = true;

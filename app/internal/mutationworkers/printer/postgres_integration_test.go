@@ -60,6 +60,15 @@ func TestIntegrationAnApprovedPrintIsClaimedOnlyByThePrinterWorker(t *testing.T)
 		preview["sides"] != raw["sides"] || preview["sheets"] != float64(1) {
 		t.Fatalf("preview = %#v", request.Mutations[0].Preview)
 	}
+	// The inline PDF helpers read the exact stored PDF bytes back from Postgres.
+	refs, err := app.ListPrintDocumentRefs(ctx, request.ID)
+	if err != nil || len(refs) != 1 || refs[0].MutationID != request.Mutations[0].ID || refs[0].Filename != "a.pdf" {
+		t.Fatalf("ListPrintDocumentRefs = %#v, %v", refs, err)
+	}
+	pdfFile, err := app.GetPrintDocument(ctx, request.ID, request.Mutations[0].ID)
+	if err != nil || string(pdfFile.Data) != string(testPDF) || pdfFile.Filename != "a.pdf" || pdfFile.ContentType != "application/pdf" {
+		t.Fatalf("GetPrintDocument = %#v, %v", pdfFile, err)
+	}
 	if _, err := app.ApproveRequest(ctx, request.ID, "test-reviewer"); err != nil {
 		t.Fatalf("approve: %v", err)
 	}

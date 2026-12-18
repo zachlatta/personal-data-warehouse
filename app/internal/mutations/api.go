@@ -126,7 +126,7 @@ func (s *Service) apiRequestRoute(w http.ResponseWriter, r *http.Request) {
 	if actor == apiReviewerActorPrefix {
 		actor = apiReviewerActorPrefix + "ios"
 	}
-	if r.Method != http.MethodGet && !requestCanReview(r) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && !requestCanReview(r) {
 		apiError(w, http.StatusForbidden, reviewerOnlyMessage)
 		return
 	}
@@ -262,6 +262,8 @@ func (s *Service) apiRequestRoute(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		apiJSON(w, http.StatusOK, map[string]any{"mutation": mutationJSON(mutation)})
+	case len(parts) == 4 && parts[1] == "mutations" && parts[3] == "pdf" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+		s.apiPrintDocument(w, r, requestID, parts[2])
 	default:
 		http.NotFound(w, r)
 	}
@@ -300,6 +302,23 @@ func apiMutationPage(r *http.Request) (MutationPage, error) {
 	return page, nil
 }
 
+func (s *Service) apiPrintDocument(w http.ResponseWriter, r *http.Request, requestID, mutationID string) {
+	doc, err := s.getPrintDocument(r.Context(), requestID, mutationID)
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrPrintDocumentMissing) {
+		apiError(w, http.StatusNotFound, "print document not found")
+		return
+	}
+	if errors.Is(err, ErrPrintDocumentCorrupt) {
+		apiError(w, http.StatusInternalServerError, "print document is unavailable")
+		return
+	}
+	if err != nil {
+		apiError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writePrintDocumentHTTP(w, r, doc)
+}
+
 func (s *Service) apiWriteRequestPage(w http.ResponseWriter, r *http.Request, requestID string, page MutationPage) {
 	request, err := s.store.GetRequest(r.Context(), requestID, page)
 	if err != nil {
@@ -307,6 +326,7 @@ func (s *Service) apiWriteRequestPage(w http.ResponseWriter, r *http.Request, re
 		return
 	}
 	item := s.requestJSON(request, true)
+	s.attachPrintDocumentURLs(item, request)
 	var nextOffset any
 	if next := page.Offset + len(request.Mutations); len(request.Mutations) > 0 && next < request.MutationCount {
 		nextOffset = next
@@ -318,6 +338,26 @@ func (s *Service) apiWriteRequestPage(w http.ResponseWriter, r *http.Request, re
 		"next_offset": nextOffset,
 	}
 	apiJSON(w, http.StatusOK, map[string]any{"request": item})
+}
+
+func (s *Service) attachPrintDocumentURLs(item map[string]any, request Request) {
+	if s.printDocSigner == nil {
+		return
+	}
+	rawMutations, ok := item["mutations"].([]map[string]any)
+	if !ok {
+		return
+	}
+	for i, m := range request.Mutations {
+		if i >= len(rawMutations) || m.Operation != PrinterPrintDocumentOperation {
+			continue
+		}
+		preview := cloneMap(m.Preview)
+		printPreview := cloneMap(mapFromAny(preview["print_document"]))
+		printPreview["pdf_url"] = s.printDocumentInlineURL(request.ID, m.ID)
+		preview["print_document"] = printPreview
+		rawMutations[i]["preview"] = preview
+	}
 }
 
 func decodeOptionalJSON(r *http.Request, into any) error {

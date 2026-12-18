@@ -3,6 +3,9 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -438,5 +441,78 @@ func TestInlineApprovalUsesOnlyTheReviewersOwnCredential(t *testing.T) {
 	}
 	if status, _, _ := inlinePost(t, srv, mutations.InlineReviewPath+"/requests/req-apps/reject", cookie, "", url.Values{"csrf": {csrf}}); status != http.StatusForbidden {
 		t.Fatalf("revoked cookie rejected: %d", status)
+	}
+}
+
+func TestInlineReviewPrintDocumentSignedURLEndToEnd(t *testing.T) {
+	pdfBytes := []byte("%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n")
+	encoded := base64.StdEncoding.EncodeToString(pdfBytes)
+	sum := sha256.Sum256(pdfBytes)
+	store := &appsMutationStore{
+		requests: map[string]mutations.Request{
+			"req-print-e2e": {
+				ID:            "req-print-e2e",
+				Status:        mutations.StatusPendingReview,
+				Title:         "Print test packet",
+				MutationCount: 1,
+				Mutations: []mutations.Mutation{{
+					ID:        "mut-print-e2e",
+					RequestID: "req-print-e2e",
+					Provider:  mutations.PrinterProvider,
+					Operation: mutations.PrinterPrintDocumentOperation,
+					Account:   mutations.PrinterAccount,
+					Status:    mutations.StatusPendingReview,
+					Payload: map[string]any{
+						"filename":     "packet.pdf",
+						"content_type": "application/pdf",
+						"data_base64":  encoded,
+						"size_bytes":   len(pdfBytes),
+						"sha256":       hex.EncodeToString(sum[:]),
+						"page_count":   1,
+						"copies":       1,
+						"sides":        mutations.PrintOneSided,
+					},
+				}},
+			},
+		},
+	}
+	srv := newMCPAppsTestServer(t, store)
+
+	reviewer, _ := mintToken(t, srv, "reviewer")
+	status, body, resp := inlinePost(t, srv, mutations.InlineReviewPath+"/session", "", "", url.Values{"token": {reviewer}})
+	if status != http.StatusOK || len(resp.Cookies()) != 1 {
+		t.Fatalf("reviewer sign-in: %d %s", status, body)
+	}
+	cookie := resp.Cookies()[0].Value
+	page := inlinePage(t, srv, "req-print-e2e", cookie)
+	urlMatch := regexp.MustCompile(`"url":"([^"]+)"`).FindStringSubmatch(page)
+	if urlMatch == nil {
+		t.Fatalf("no signed PDF url in inline page:\n%s", page)
+	}
+	signedURL := strings.ReplaceAll(urlMatch[1], `\u0026`, "&")
+	parsed, err := url.Parse(signedURL)
+	if err != nil {
+		t.Fatalf("parse signed url %q: %v", signedURL, err)
+	}
+
+	// Opening the signed link from an external browser (no cookie, no bearer)
+	// serves the exact PDF inline.
+	pdfResp, err := srv.Client().Get(srv.URL + parsed.RequestURI())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pdfResp.Body.Close()
+	gotBody, err := io.ReadAll(pdfResp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pdfResp.StatusCode != http.StatusOK || string(gotBody) != string(pdfBytes) {
+		t.Fatalf("signed pdf fetch: status=%d body=%q", pdfResp.StatusCode, string(gotBody))
+	}
+	if ct := pdfResp.Header.Get("Content-Type"); ct != "application/pdf" {
+		t.Fatalf("Content-Type = %q", ct)
+	}
+	if cd := pdfResp.Header.Get("Content-Disposition"); !strings.HasPrefix(cd, "inline;") || !strings.Contains(cd, "packet.pdf") {
+		t.Fatalf("Content-Disposition = %q", cd)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,8 +20,106 @@ var (
 )
 
 type Service struct {
-	store Store
-	cfg   Config
+	store          Store
+	cfg            Config
+	printDocSigner PrintDocumentSigner
+}
+
+// SetPrintDocumentSigner attaches the HMAC signer used to mint short-lived
+// inline PDF links for printer.print_document mutations.
+func (s *Service) SetPrintDocumentSigner(signer PrintDocumentSigner) {
+	if s == nil {
+		return
+	}
+	s.printDocSigner = signer
+}
+
+func (s *Service) now() time.Time {
+	if s != nil && s.cfg.Now != nil {
+		return s.cfg.Now()
+	}
+	return time.Now()
+}
+
+// printDocumentInlineURL returns the URL that serves a print proposal's PDF
+// inline. When a signer is configured it carries a short-lived HMAC signature
+// so opening the link in a new tab or external browser from T3 works without
+// the partitioned inline-review cookie.
+func (s *Service) printDocumentInlineURL(requestID, mutationID string) string {
+	path := InlineReviewPath + "/requests/" + url.PathEscape(requestID) + "/mutations/" + url.PathEscape(mutationID) + "/pdf"
+	if origin := s.origin(); origin != "" {
+		path = origin + path
+	}
+	if s.printDocSigner == nil {
+		return path
+	}
+	exp := s.now().Add(printDocumentLinkTTL)
+	sig := s.printDocSigner.SignObjectDownload(printDocumentSignPrefix+requestID, mutationID, exp)
+	return path + "?exp=" + strconv.FormatInt(exp.Unix(), 10) + "&sig=" + url.QueryEscape(sig)
+}
+
+func (s *Service) getPrintDocument(ctx context.Context, requestID, mutationID string) (PrintDocumentFile, error) {
+	if s == nil || s.store == nil {
+		return PrintDocumentFile{}, errors.New("mutation store is not configured")
+	}
+	if store, ok := s.store.(printDocumentStore); ok {
+		return store.GetPrintDocument(ctx, requestID, mutationID)
+	}
+	request, err := s.store.GetRequest(ctx, requestID, AllMutations)
+	if err != nil {
+		return PrintDocumentFile{}, err
+	}
+	for _, m := range request.Mutations {
+		if m.ID == mutationID && m.Operation == PrinterPrintDocumentOperation {
+			return printDocumentFromPayload(m.ID, m.Payload)
+		}
+	}
+	return PrintDocumentFile{}, ErrNotFound
+}
+
+func (s *Service) listPrintDocumentRefs(ctx context.Context, request Request) []PrintDocumentRef {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	// Single-mutation requests already carry their only mutation on the page
+	// read, so avoid an extra round trip in the common case.
+	if request.MutationCount <= 1 && len(request.Mutations) <= 1 {
+		if len(request.Mutations) == 1 && request.Mutations[0].Operation == PrinterPrintDocumentOperation {
+			filename, _ := request.Mutations[0].Payload["filename"].(string)
+			return []PrintDocumentRef{{
+				MutationID: request.Mutations[0].ID,
+				Filename:   sanitizePDFFilename(filename),
+			}}
+		}
+		return nil
+	}
+	if store, ok := s.store.(printDocumentListStore); ok {
+		refs, err := store.ListPrintDocumentRefs(ctx, request.ID)
+		if err == nil {
+			return refs
+		}
+	}
+	mutations := request.Mutations
+	if len(mutations) < request.MutationCount {
+		if full, err := s.store.GetRequest(ctx, request.ID, MutationPage{Limit: inlinePrintDocumentLimit}); err == nil {
+			mutations = full.Mutations
+		}
+	}
+	var refs []PrintDocumentRef
+	for _, m := range mutations {
+		if m.Operation != PrinterPrintDocumentOperation {
+			continue
+		}
+		filename, _ := m.Payload["filename"].(string)
+		refs = append(refs, PrintDocumentRef{
+			MutationID: m.ID,
+			Filename:   sanitizePDFFilename(filename),
+		})
+		if len(refs) >= inlinePrintDocumentLimit {
+			break
+		}
+	}
+	return refs
 }
 
 type ProposalResponse struct {

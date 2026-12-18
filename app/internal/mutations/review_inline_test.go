@@ -1,14 +1,18 @@
 package mutations
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/auth"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mcpapps/mcpappstest"
@@ -267,4 +271,250 @@ const sent = new URLSearchParams(posts[0].body);
 if (sent.get("csrf") !== data.csrf || [...sent.keys()].length !== 1) fail("body " + posts[0].body);
 if (posts[0].init.headers) fail("the frame sent headers of its own");
 `)
+}
+
+func samplePrintRequest(id, status string) (Request, []byte) {
+	pdf := []byte("%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n")
+	sum := sha256.Sum256(pdf)
+	encoded := base64.StdEncoding.EncodeToString(pdf)
+	return Request{
+		ID:            id,
+		Status:        status,
+		Title:         "Print reading packet",
+		MutationCount: 1,
+		Mutations: []Mutation{{
+			ID:        "mut-print-1",
+			RequestID: id,
+			Provider:  PrinterProvider,
+			Operation: PrinterPrintDocumentOperation,
+			Account:   PrinterAccount,
+			Status:    status,
+			Payload: map[string]any{
+				"filename":     "reading.pdf",
+				"content_type": "application/pdf",
+				"data_base64":  encoded,
+				"size_bytes":   len(pdf),
+				"sha256":       hex.EncodeToString(sum[:]),
+				"page_count":   6,
+				"copies":       1,
+				"sides":        PrintLongEdge,
+			},
+			Preview: map[string]any{
+				"print_document": map[string]any{
+					"filename":   "reading.pdf",
+					"page_count": 6,
+					"copies":     1,
+					"sides":      PrintLongEdge,
+				},
+			},
+		}},
+	}, pdf
+}
+
+func newInlineServerWithSigner(t *testing.T, now func() time.Time, requests ...Request) (*httptest.Server, *apiFakeStore, *auth.Service) {
+	t.Helper()
+	store := newAPIFakeStore(requests...)
+	signer := auth.NewService([]byte("test-inline-pdf-secret"), now)
+	service := NewService(store, Config{BaseURL: "https://pdw.example.test", Now: now})
+	service.SetPrintDocumentSigner(signer)
+	mux := http.NewServeMux()
+	service.RegisterInlineReview(mux, fakeCredentials)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv, store, signer
+}
+
+func TestInlinePageIncludesPrintDocumentLinkOnlyWhenSignedIn(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	req, _ := samplePrintRequest("req-print", StatusPendingReview)
+	srv, _, _ := newInlineServerWithSigner(t, func() time.Time { return now }, req)
+	path := InlineReviewPath + "/requests/req-print"
+
+	// Signed out: never leaks the filename or signed URL.
+	_, signedOutHTML := inlineCall{method: http.MethodGet, path: path}.do(t, srv)
+	if strings.Contains(signedOutHTML, "reading.pdf") || strings.Contains(signedOutHTML, "/pdf") {
+		t.Fatalf("signed-out page leaked print document:\n%s", signedOutHTML)
+	}
+
+	// Signed in: includes a signed inline PDF link.
+	_, readyHTML := inlineCall{method: http.MethodGet, path: path, cookie: cookieFor("inline-review:reviewer-token")}.do(t, srv)
+	if !strings.Contains(readyHTML, "reading.pdf") {
+		t.Fatalf("signed-in page missing print document filename:\n%s", readyHTML)
+	}
+	if !strings.Contains(readyHTML, InlineReviewPath+"/requests/req-print/mutations/mut-print-1/pdf?exp=") || !strings.Contains(readyHTML, `\u0026sig=`) {
+		t.Fatalf("signed-in page missing signed PDF URL:\n%s", readyHTML)
+	}
+}
+
+func TestInlinePrintDocumentEndpointSecurityAndHeaders(t *testing.T) {
+	currentTime := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time { return currentTime }
+	pendingReq, pdfBytes := samplePrintRequest("req-print", StatusPendingReview)
+	approvedReq, _ := samplePrintRequest("req-approved", "approved")
+	emailReq := reviewAppRequest()
+	emailReq.Mutations[0].ID = "mut-email-1"
+
+	srv, _, signer := newInlineServerWithSigner(t, now, pendingReq, approvedReq, emailReq)
+	pdfPath := InlineReviewPath + "/requests/req-print/mutations/mut-print-1/pdf"
+	reviewer := cookieFor("inline-review:reviewer-token")
+
+	// Signed URL works without any cookie (external browser from T3).
+	exp := currentTime.Add(time.Hour)
+	sig := signer.SignObjectDownload(printDocumentSignPrefix+"req-print", "mut-print-1", exp)
+	signedPath := pdfPath + "?exp=" + url.QueryEscape(strconv.FormatInt(exp.Unix(), 10)) + "&sig=" + url.QueryEscape(sig)
+
+	resp, body := inlineCall{method: http.MethodGet, path: signedPath}.do(t, srv)
+	if resp.StatusCode != http.StatusOK || body != string(pdfBytes) {
+		t.Fatalf("signed GET: status=%d len=%d want=%d body=%q", resp.StatusCode, len(body), len(pdfBytes), body)
+	}
+	if got := resp.Header.Get("Content-Type"); got != "application/pdf" {
+		t.Fatalf("Content-Type = %q, want application/pdf", got)
+	}
+	if got := resp.Header.Get("Content-Disposition"); !strings.HasPrefix(got, "inline;") || !strings.Contains(got, "reading.pdf") {
+		t.Fatalf("Content-Disposition = %q, want inline with reading.pdf", got)
+	}
+	if got := resp.Header.Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q", got)
+	}
+	if got := resp.Header.Get("Cache-Control"); got != "private, no-store" {
+		t.Fatalf("Cache-Control = %q", got)
+	}
+	if got := resp.Header.Get("Referrer-Policy"); got != "no-referrer" {
+		t.Fatalf("Referrer-Policy = %q", got)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("PDF must not be CORS-readable: %q", got)
+	}
+
+	// HEAD works with signed URL and returns empty body.
+	resp, body = inlineCall{method: http.MethodHead, path: signedPath}.do(t, srv)
+	if resp.StatusCode != http.StatusOK || body != "" || resp.Header.Get("Content-Type") != "application/pdf" {
+		t.Fatalf("signed HEAD: status=%d body=%q ct=%q", resp.StatusCode, body, resp.Header.Get("Content-Type"))
+	}
+
+	// Reviewer cookie also works without query signature.
+	resp, body = inlineCall{method: http.MethodGet, path: pdfPath, cookie: reviewer}.do(t, srv)
+	if resp.StatusCode != http.StatusOK || body != string(pdfBytes) {
+		t.Fatalf("cookie GET: status=%d len=%d", resp.StatusCode, len(body))
+	}
+
+	// Already-approved print request is still viewable.
+	resp, body = inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-approved/mutations/mut-print-1/pdf", cookie: reviewer}.do(t, srv)
+	if resp.StatusCode != http.StatusOK || body != string(pdfBytes) {
+		t.Fatalf("approved GET: status=%d", resp.StatusCode)
+	}
+
+	// Security failures: auth, non-reviewer, tampered/replayed/expired sig, non-print mutation, missing, bad method.
+	for name, tc := range map[string]struct {
+		call   inlineCall
+		status int
+	}{
+		"no auth":               {inlineCall{method: http.MethodGet, path: pdfPath}, http.StatusUnauthorized},
+		"bearer header ignored": {inlineCall{method: http.MethodGet, path: pdfPath, bearer: "x:master-secret"}, http.StatusUnauthorized},
+		"agent cookie":          {inlineCall{method: http.MethodGet, path: pdfPath, cookie: cookieFor("x:agent-token")}, http.StatusForbidden},
+		"full cookie":           {inlineCall{method: http.MethodGet, path: pdfPath, cookie: cookieFor("x:full-token")}, http.StatusForbidden},
+		"tampered sig":          {inlineCall{method: http.MethodGet, path: signedPath + "x"}, http.StatusForbidden},
+		"replayed on other req": {inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-approved/mutations/mut-print-1/pdf?exp=" + strconv.FormatInt(exp.Unix(), 10) + "&sig=" + url.QueryEscape(sig)}, http.StatusForbidden},
+		"non-print mutation":    {inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-1/mutations/mut-email-1/pdf", cookie: reviewer}, http.StatusNotFound},
+		"missing request":       {inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/nope/mutations/mut-print-1/pdf", cookie: reviewer}, http.StatusNotFound},
+		"missing mutation":      {inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-print/mutations/nope/pdf", cookie: reviewer}, http.StatusNotFound},
+		"POST refused":          {inlineCall{method: http.MethodPost, path: signedPath, origin: "null"}, http.StatusMethodNotAllowed},
+	} {
+		resp, body := tc.call.do(t, srv)
+		if resp.StatusCode != tc.status {
+			t.Errorf("%s: got %d (%s), want %d", name, resp.StatusCode, body, tc.status)
+		}
+	}
+
+	// Expired signature is refused.
+	currentTime = currentTime.Add(2 * time.Hour)
+	resp, _ = inlineCall{method: http.MethodGet, path: signedPath}.do(t, srv)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expired sig: got %d, want 403", resp.StatusCode)
+	}
+}
+
+func TestInlineFrameRendersOpenPDFLinkNextToApproveAndReject(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	req, _ := samplePrintRequest("req-print", StatusPendingReview)
+	srv, _, _ := newInlineServerWithSigner(t, func() time.Time { return now }, req)
+	_, html := inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-print", cookie: cookieFor("inline-review:reviewer-token")}.do(t, srv)
+	mcpappstest.Run(t, html, []byte("{}"), `
+const f = mount(html, { globals: {
+  location: { pathname: "/mutation-review/inline/requests/req-print", replace() {} },
+  URLSearchParams,
+  fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+} });
+await f.next((m) => m.source === "pdw-inline-review" && m.state === "ready", "ready");
+const box = f.document.getElementById("box");
+const walk = (n, fn) => { if (fn(n)) return n; for (const c of n.children || []) { const r = walk(c, fn); if (r) return r; } return null; };
+const approve = walk(box, (n) => n.tagName === "BUTTON" && n.textContent === "Approve");
+if (!approve) fail("missing Approve button");
+const actionsRow = approve.parentNode;
+const link = walk(actionsRow, (n) => n.tagName === "A");
+if (!link) fail("no Open PDF link next to Approve and Reject");
+if (!/Open PDF/.test(link.textContent)) fail("unexpected link text: " + link.textContent);
+if (link.getAttribute("target") !== "_blank") fail("target=" + link.getAttribute("target"));
+if (!/noopener/.test(link.getAttribute("rel") || "") || !/noreferrer/.test(link.getAttribute("rel") || "")) fail("rel=" + link.getAttribute("rel"));
+if (!/\/mutation-review\/inline\/requests\/req-print\/mutations\/mut-print-1\/pdf\?exp=\d+&sig=/.test(link.getAttribute("href") || "")) fail("href=" + link.getAttribute("href"));
+`)
+}
+
+func TestInlineFrameRendersPrintLinksForDecidedAndMultiDocRequests(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	approvedReq, _ := samplePrintRequest("req-approved", "approved")
+	multiReq, _ := samplePrintRequest("req-multi", StatusPendingReview)
+	second := multiReq.Mutations[0]
+	second.ID = "mut-print-2"
+	second.Payload = cloneMap(second.Payload)
+	second.Payload["filename"] = "appendix.pdf"
+	multiReq.Mutations = append(multiReq.Mutations, second)
+	multiReq.MutationCount = 2
+
+	corruptReq, _ := samplePrintRequest("req-corrupt", StatusPendingReview)
+	corruptReq.Mutations[0].Payload["sha256"] = "0000000000000000000000000000000000000000000000000000000000000000"
+	missingBytesReq, _ := samplePrintRequest("req-missing", StatusPendingReview)
+	delete(missingBytesReq.Mutations[0].Payload, "data_base64")
+
+	srv, _, _ := newInlineServerWithSigner(t, func() time.Time { return now }, approvedReq, multiReq, corruptReq, missingBytesReq)
+	reviewer := cookieFor("inline-review:reviewer-token")
+
+	// Decided print request still renders an Open PDF link.
+	_, approvedHTML := inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-approved", cookie: reviewer}.do(t, srv)
+	mcpappstest.Run(t, approvedHTML, []byte("{}"), `
+const f = mount(html, { globals: {
+  location: { pathname: "/mutation-review/inline/requests/req-approved", replace() {} },
+  URLSearchParams,
+  fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+} });
+await f.next((m) => m.source === "pdw-inline-review" && m.state === "decided", "decided");
+const box = f.document.getElementById("box");
+const walk = (n, fn) => { if (fn(n)) return n; for (const c of n.children || []) { const r = walk(c, fn); if (r) return r; } return null; };
+const link = walk(box, (n) => n.tagName === "A");
+if (!link || !/Open PDF/.test(link.textContent)) fail("decided print request missing Open PDF link");
+`)
+
+	// Multi-document print request labels each link with its filename.
+	_, multiHTML := inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-multi", cookie: reviewer}.do(t, srv)
+	mcpappstest.Run(t, multiHTML, []byte("{}"), `
+const f = mount(html, { globals: {
+  location: { pathname: "/mutation-review/inline/requests/req-multi", replace() {} },
+  URLSearchParams,
+  fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+} });
+await f.next((m) => m.source === "pdw-inline-review" && m.state === "ready", "ready");
+const box = f.document.getElementById("box");
+const links = [];
+const walk = (n) => { if (n.tagName === "A") links.push(n.textContent); for (const c of n.children || []) walk(c); };
+walk(box);
+if (links.length !== 2 || !/reading\.pdf/.test(links[0]) || !/appendix\.pdf/.test(links[1])) fail("links=" + JSON.stringify(links));
+`)
+
+	// Corrupt hash -> 500; missing bytes -> 404.
+	if resp, _ := (inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-corrupt/mutations/mut-print-1/pdf", cookie: reviewer}).do(t, srv); resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("corrupt pdf status = %d, want 500", resp.StatusCode)
+	}
+	if resp, _ := (inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-missing/mutations/mut-print-1/pdf", cookie: reviewer}).do(t, srv); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing pdf status = %d, want 404", resp.StatusCode)
+	}
 }

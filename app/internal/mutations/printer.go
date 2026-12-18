@@ -2,6 +2,7 @@ package mutations
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -9,9 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"mime"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // printer.print_document prints one PDF on Zach's home printer, the Brother
@@ -35,7 +39,48 @@ const (
 	PrintOneSided  = "one-sided"
 	PrintLongEdge  = "two-sided-long-edge"
 	PrintShortEdge = "two-sided-short-edge"
+
+	printDocumentSignPrefix  = "print-document:"
+	printDocumentLinkTTL     = time.Hour
+	inlinePrintDocumentLimit = 25
 )
+
+var (
+	// ErrPrintDocumentMissing reports a print mutation whose PDF bytes are absent.
+	ErrPrintDocumentMissing = errors.New("print document bytes are missing")
+	// ErrPrintDocumentCorrupt reports a stored PDF whose bytes are invalid or fail its sha256 check.
+	ErrPrintDocumentCorrupt = errors.New("print document bytes are corrupted")
+)
+
+// PrintDocumentSigner signs and verifies short-lived URLs for inline print
+// proposal PDFs (*auth.Service implements it).
+type PrintDocumentSigner interface {
+	SignObjectDownload(fileID, account string, exp time.Time) string
+	VerifyObjectDownload(fileID, account, expRaw, sig string) error
+}
+
+// PrintDocumentRef identifies one print_document mutation on a request.
+type PrintDocumentRef struct {
+	MutationID string
+	Filename   string
+}
+
+// PrintDocumentFile is a validated PDF ready to serve inline to a reviewer.
+type PrintDocumentFile struct {
+	MutationID  string
+	Filename    string
+	ContentType string
+	Data        []byte
+	SHA256      string
+}
+
+type printDocumentStore interface {
+	GetPrintDocument(ctx context.Context, requestID, mutationID string) (PrintDocumentFile, error)
+}
+
+type printDocumentListStore interface {
+	ListPrintDocumentRefs(ctx context.Context, requestID string) ([]PrintDocumentRef, error)
+}
 
 var printDocumentKeys = map[string]bool{
 	"type": true, "operation": true, "account": true, "title": true, "reason": true,
@@ -222,4 +267,55 @@ func hydratePrintDocuments(mutations []Mutation) []Mutation {
 		mutations[index].Payload = payload
 	}
 	return mutations
+}
+
+func sanitizePDFFilename(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || len(trimmed) > 255 || trimmed == "." || trimmed == ".." ||
+		strings.ContainsAny(trimmed, "/\\") ||
+		strings.ContainsFunc(trimmed, func(r rune) bool { return r < 32 || r == 127 }) {
+		return "document.pdf"
+	}
+	return trimmed
+}
+
+// printDocumentFromPayload decodes and verifies the exact stored PDF bytes for
+// a printer.print_document mutation payload.
+func printDocumentFromPayload(mutationID string, payload map[string]any) (PrintDocumentFile, error) {
+	encoded, _ := payload["data_base64"].(string)
+	if strings.TrimSpace(encoded) == "" {
+		return PrintDocumentFile{}, ErrPrintDocumentMissing
+	}
+	data, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(data) == 0 || len(data) > maxPrintDocumentBytes || !bytes.HasPrefix(data, []byte("%PDF-")) {
+		return PrintDocumentFile{}, ErrPrintDocumentCorrupt
+	}
+	sum := sha256.Sum256(data)
+	gotHash := hex.EncodeToString(sum[:])
+	if wantHash, _ := payload["sha256"].(string); wantHash != "" && gotHash != wantHash {
+		return PrintDocumentFile{}, ErrPrintDocumentCorrupt
+	}
+	filename, _ := payload["filename"].(string)
+	return PrintDocumentFile{
+		MutationID:  mutationID,
+		Filename:    sanitizePDFFilename(filename),
+		ContentType: "application/pdf",
+		Data:        data,
+		SHA256:      gotHash,
+	}, nil
+}
+
+func writePrintDocumentHTTP(w http.ResponseWriter, r *http.Request, doc PrintDocumentFile) {
+	w.Header().Set("Content-Type", "application/pdf")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": sanitizePDFFilename(doc.Filename)}))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Length", strconv.Itoa(len(doc.Data)))
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(doc.Data)
 }

@@ -749,3 +749,59 @@ func TestAPIDecisionAnswersWithTheFirstPage(t *testing.T) {
 		t.Fatalf("approve answered with %d mutations, want the first page", got)
 	}
 }
+
+func TestAPIPrintDocumentEndpointAndPreviewURL(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	req, pdfBytes := samplePrintRequest("req-print", StatusPendingReview)
+	emailReq := reviewAppRequest()
+	emailReq.Mutations[0].ID = "mut-email-1"
+	store := newAPIFakeStore(req, emailReq)
+	svc := NewService(store, Config{BaseURL: "https://pdw.example", Now: func() time.Time { return now }})
+	svc.SetPrintDocumentSigner(auth.NewService([]byte("api-print-secret"), func() time.Time { return now }))
+	mux := http.NewServeMux()
+	svc.RegisterAPI(mux, passthrough)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	resp, err := http.Get(srv.URL + APIPath + "/requests/req-print")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := decodeBody(t, resp)
+	mutationsList := body["request"].(map[string]any)["mutations"].([]any)
+	preview := mutationsList[0].(map[string]any)["preview"].(map[string]any)
+	printPreview := preview["print_document"].(map[string]any)
+	pdfURL, _ := printPreview["pdf_url"].(string)
+	if !strings.HasPrefix(pdfURL, "https://pdw.example"+InlineReviewPath+"/requests/req-print/mutations/mut-print-1/pdf?exp=") || !strings.Contains(pdfURL, "&sig=") {
+		t.Fatalf("pdf_url = %q", pdfURL)
+	}
+
+	pdfResp, err := http.Get(srv.URL + APIPath + "/requests/req-print/mutations/mut-print-1/pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pdfResp.Body.Close()
+	if pdfResp.StatusCode != http.StatusOK {
+		t.Fatalf("API pdf status = %d", pdfResp.StatusCode)
+	}
+	if ct := pdfResp.Header.Get("Content-Type"); ct != "application/pdf" {
+		t.Fatalf("Content-Type = %q", ct)
+	}
+	if cd := pdfResp.Header.Get("Content-Disposition"); !strings.HasPrefix(cd, "inline;") || !strings.Contains(cd, "reading.pdf") {
+		t.Fatalf("Content-Disposition = %q", cd)
+	}
+	raw := make([]byte, len(pdfBytes)+16)
+	n, _ := pdfResp.Body.Read(raw)
+	if string(raw[:n]) != string(pdfBytes) {
+		t.Fatalf("PDF body mismatch: got %q", string(raw[:n]))
+	}
+
+	nonPrint, err := http.Get(srv.URL + APIPath + "/requests/req-1/mutations/mut-email-1/pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonPrint.Body.Close()
+	if nonPrint.StatusCode != http.StatusNotFound {
+		t.Fatalf("non-print status = %d, want 404", nonPrint.StatusCode)
+	}
+}

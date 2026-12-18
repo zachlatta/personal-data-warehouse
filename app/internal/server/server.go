@@ -262,6 +262,9 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 	logger.Info("registering HTTP handlers", "base_url", baseURL, "git_sha", buildinfo.GitSHA())
 	authSvc.RegisterHandlers(mux, baseURL)
 	if mutationSvc != nil {
+		if authSvc != nil {
+			mutationSvc.SetPrintDocumentSigner(authSvc)
+		}
 		// The review surface: one JSON API behind the static bearer, read by
 		// the web SPA (below) and the iOS app alike.
 		mutationSvc.RegisterAPI(mux, authSvc.RequireStaticBearer())
