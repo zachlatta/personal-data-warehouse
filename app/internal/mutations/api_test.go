@@ -66,6 +66,24 @@ func (s *apiFakeStore) GetRequest(_ context.Context, id string, page MutationPag
 	r.Mutations = r.Mutations[start:end]
 	return r, nil
 }
+func (s *apiFakeStore) GetPrintDocument(_ context.Context, requestID, mutationID string) (PrintDocumentFile, error) {
+	for _, m := range s.requests[requestID].Mutations {
+		if m.ID == mutationID && m.Operation == PrinterPrintDocumentOperation {
+			return printDocumentFromPayload(m.ID, m.Payload)
+		}
+	}
+	return PrintDocumentFile{}, ErrNotFound
+}
+func (s *apiFakeStore) ListPrintDocumentRefs(_ context.Context, requestID string) ([]PrintDocumentRef, error) {
+	refs := []PrintDocumentRef{}
+	for _, m := range s.requests[requestID].Mutations {
+		if m.Operation == PrinterPrintDocumentOperation {
+			filename, _ := m.Payload["filename"].(string)
+			refs = append(refs, PrintDocumentRef{MutationID: m.ID, Filename: sanitizePDFFilename(filename)})
+		}
+	}
+	return refs, nil
+}
 func (s *apiFakeStore) UpdateGmailEmailMutation(context.Context, string, string, UpdateGmailEmailMutationInput, string) (Mutation, error) {
 	return Mutation{}, errors.New("not used")
 }
@@ -750,12 +768,10 @@ func TestAPIDecisionAnswersWithTheFirstPage(t *testing.T) {
 	}
 }
 
-func TestAPIPrintDocumentEndpointAndPreviewURL(t *testing.T) {
+func TestAPIPrintPreviewCarriesASignedInlinePDFURL(t *testing.T) {
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
-	req, pdfBytes := samplePrintRequest("req-print", StatusPendingReview)
-	emailReq := reviewAppRequest()
-	emailReq.Mutations[0].ID = "mut-email-1"
-	store := newAPIFakeStore(req, emailReq)
+	req, _ := samplePrintRequest("req-print", StatusPendingReview)
+	store := newAPIFakeStore(req)
 	svc := NewService(store, Config{BaseURL: "https://pdw.example", Now: func() time.Time { return now }})
 	svc.SetPrintDocumentSigner(auth.NewService([]byte("api-print-secret"), func() time.Time { return now }))
 	mux := http.NewServeMux()
@@ -774,34 +790,5 @@ func TestAPIPrintDocumentEndpointAndPreviewURL(t *testing.T) {
 	pdfURL, _ := printPreview["pdf_url"].(string)
 	if !strings.HasPrefix(pdfURL, "https://pdw.example"+InlineReviewPath+"/requests/req-print/mutations/mut-print-1/pdf?exp=") || !strings.Contains(pdfURL, "&sig=") {
 		t.Fatalf("pdf_url = %q", pdfURL)
-	}
-
-	pdfResp, err := http.Get(srv.URL + APIPath + "/requests/req-print/mutations/mut-print-1/pdf")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pdfResp.Body.Close()
-	if pdfResp.StatusCode != http.StatusOK {
-		t.Fatalf("API pdf status = %d", pdfResp.StatusCode)
-	}
-	if ct := pdfResp.Header.Get("Content-Type"); ct != "application/pdf" {
-		t.Fatalf("Content-Type = %q", ct)
-	}
-	if cd := pdfResp.Header.Get("Content-Disposition"); !strings.HasPrefix(cd, "inline;") || !strings.Contains(cd, "reading.pdf") {
-		t.Fatalf("Content-Disposition = %q", cd)
-	}
-	raw := make([]byte, len(pdfBytes)+16)
-	n, _ := pdfResp.Body.Read(raw)
-	if string(raw[:n]) != string(pdfBytes) {
-		t.Fatalf("PDF body mismatch: got %q", string(raw[:n]))
-	}
-
-	nonPrint, err := http.Get(srv.URL + APIPath + "/requests/req-1/mutations/mut-email-1/pdf")
-	if err != nil {
-		t.Fatal(err)
-	}
-	nonPrint.Body.Close()
-	if nonPrint.StatusCode != http.StatusNotFound {
-		t.Fatalf("non-print status = %d, want 404", nonPrint.StatusCode)
 	}
 }

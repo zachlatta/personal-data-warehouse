@@ -74,11 +74,10 @@ type PrintDocumentFile struct {
 	SHA256      string
 }
 
+// printDocumentStore reads print proposal PDFs without paging or enriching
+// the whole request; *PostgresStore implements it.
 type printDocumentStore interface {
 	GetPrintDocument(ctx context.Context, requestID, mutationID string) (PrintDocumentFile, error)
-}
-
-type printDocumentListStore interface {
 	ListPrintDocumentRefs(ctx context.Context, requestID string) ([]PrintDocumentRef, error)
 }
 
@@ -307,15 +306,13 @@ func printDocumentFromPayload(mutationID string, payload map[string]any) (PrintD
 
 func writePrintDocumentHTTP(w http.ResponseWriter, r *http.Request, doc PrintDocumentFile) {
 	w.Header().Set("Content-Type", "application/pdf")
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": sanitizePDFFilename(doc.Filename)}))
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": doc.Filename}))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Length", strconv.Itoa(len(doc.Data)))
-	if r.Method == http.MethodHead {
-		w.WriteHeader(http.StatusOK)
-		return
-	}
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(doc.Data)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(doc.Data)
+	}
 }

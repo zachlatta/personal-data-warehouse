@@ -126,7 +126,7 @@ func (s *Service) apiRequestRoute(w http.ResponseWriter, r *http.Request) {
 	if actor == apiReviewerActorPrefix {
 		actor = apiReviewerActorPrefix + "ios"
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead && !requestCanReview(r) {
+	if r.Method != http.MethodGet && !requestCanReview(r) {
 		apiError(w, http.StatusForbidden, reviewerOnlyMessage)
 		return
 	}
@@ -262,8 +262,6 @@ func (s *Service) apiRequestRoute(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		apiJSON(w, http.StatusOK, map[string]any{"mutation": mutationJSON(mutation)})
-	case len(parts) == 4 && parts[1] == "mutations" && parts[3] == "pdf" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
-		s.apiPrintDocument(w, r, requestID, parts[2])
 	default:
 		http.NotFound(w, r)
 	}
@@ -300,23 +298,6 @@ func apiMutationPage(r *http.Request) (MutationPage, error) {
 		page.Offset = offset
 	}
 	return page, nil
-}
-
-func (s *Service) apiPrintDocument(w http.ResponseWriter, r *http.Request, requestID, mutationID string) {
-	doc, err := s.getPrintDocument(r.Context(), requestID, mutationID)
-	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrPrintDocumentMissing) {
-		apiError(w, http.StatusNotFound, "print document not found")
-		return
-	}
-	if errors.Is(err, ErrPrintDocumentCorrupt) {
-		apiError(w, http.StatusInternalServerError, "print document is unavailable")
-		return
-	}
-	if err != nil {
-		apiError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writePrintDocumentHTTP(w, r, doc)
 }
 
 func (s *Service) apiWriteRequestPage(w http.ResponseWriter, r *http.Request, requestID string, page MutationPage) {

@@ -135,6 +135,37 @@ func (s *appsMutationStore) GetRequest(_ context.Context, id string, _ mutations
 	return request, nil
 }
 
+func (s *appsMutationStore) GetPrintDocument(_ context.Context, requestID, mutationID string) (mutations.PrintDocumentFile, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.requests[requestID].Mutations {
+		if m.ID != mutationID || m.Operation != mutations.PrinterPrintDocumentOperation {
+			continue
+		}
+		encoded, _ := m.Payload["data_base64"].(string)
+		data, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return mutations.PrintDocumentFile{}, mutations.ErrPrintDocumentCorrupt
+		}
+		filename, _ := m.Payload["filename"].(string)
+		return mutations.PrintDocumentFile{MutationID: m.ID, Filename: filename, ContentType: "application/pdf", Data: data}, nil
+	}
+	return mutations.PrintDocumentFile{}, mutations.ErrNotFound
+}
+
+func (s *appsMutationStore) ListPrintDocumentRefs(_ context.Context, requestID string) ([]mutations.PrintDocumentRef, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	refs := []mutations.PrintDocumentRef{}
+	for _, m := range s.requests[requestID].Mutations {
+		if m.Operation == mutations.PrinterPrintDocumentOperation {
+			filename, _ := m.Payload["filename"].(string)
+			refs = append(refs, mutations.PrintDocumentRef{MutationID: m.ID, Filename: filename})
+		}
+	}
+	return refs, nil
+}
+
 func (s *appsMutationStore) ApproveRequest(_ context.Context, id string, actor string) (mutations.Request, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

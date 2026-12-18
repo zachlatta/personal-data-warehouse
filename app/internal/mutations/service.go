@@ -62,19 +62,11 @@ func (s *Service) getPrintDocument(ctx context.Context, requestID, mutationID st
 	if s == nil || s.store == nil {
 		return PrintDocumentFile{}, errors.New("mutation store is not configured")
 	}
-	if store, ok := s.store.(printDocumentStore); ok {
-		return store.GetPrintDocument(ctx, requestID, mutationID)
+	store, ok := s.store.(printDocumentStore)
+	if !ok {
+		return PrintDocumentFile{}, errors.New("serving a print document needs the Postgres store")
 	}
-	request, err := s.store.GetRequest(ctx, requestID, AllMutations)
-	if err != nil {
-		return PrintDocumentFile{}, err
-	}
-	for _, m := range request.Mutations {
-		if m.ID == mutationID && m.Operation == PrinterPrintDocumentOperation {
-			return printDocumentFromPayload(m.ID, m.Payload)
-		}
-	}
-	return PrintDocumentFile{}, ErrNotFound
+	return store.GetPrintDocument(ctx, requestID, mutationID)
 }
 
 func (s *Service) listPrintDocumentRefs(ctx context.Context, request Request) []PrintDocumentRef {
@@ -93,31 +85,15 @@ func (s *Service) listPrintDocumentRefs(ctx context.Context, request Request) []
 		}
 		return nil
 	}
-	if store, ok := s.store.(printDocumentListStore); ok {
-		refs, err := store.ListPrintDocumentRefs(ctx, request.ID)
-		if err == nil {
-			return refs
-		}
+	store, ok := s.store.(printDocumentStore)
+	if !ok {
+		return nil
 	}
-	mutations := request.Mutations
-	if len(mutations) < request.MutationCount {
-		if full, err := s.store.GetRequest(ctx, request.ID, MutationPage{Limit: inlinePrintDocumentLimit}); err == nil {
-			mutations = full.Mutations
-		}
-	}
-	var refs []PrintDocumentRef
-	for _, m := range mutations {
-		if m.Operation != PrinterPrintDocumentOperation {
-			continue
-		}
-		filename, _ := m.Payload["filename"].(string)
-		refs = append(refs, PrintDocumentRef{
-			MutationID: m.ID,
-			Filename:   sanitizePDFFilename(filename),
-		})
-		if len(refs) >= inlinePrintDocumentLimit {
-			break
-		}
+	// A failed lookup only costs the frame its PDF links; the decision
+	// buttons still render.
+	refs, err := store.ListPrintDocumentRefs(ctx, request.ID)
+	if err != nil {
+		return nil
 	}
 	return refs
 }
