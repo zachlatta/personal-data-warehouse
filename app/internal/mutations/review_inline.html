@@ -96,13 +96,24 @@
 
   function appendDocuments(container) {
     var docs = Array.isArray(PAGE.documents) ? PAGE.documents : [];
+    var embedded = !!(window.parent && window.parent !== window);
     for (var i = 0; i < docs.length; i++) {
       var doc = docs[i];
       if (!doc || !doc.url) continue;
       var label = docs.length === 1 ? "Open PDF ↗" : ("Open " + (doc.filename || "PDF") + " ↗");
       var attrs = { className: "doc-link", href: doc.url, target: "_blank", rel: "noopener noreferrer" };
       if (doc.filename) attrs.title = doc.filename;
-      container.appendChild(el("a", attrs, label));
+      var link = el("a", attrs, label);
+      if (embedded) {
+        (function (url) {
+          link.addEventListener("click", function (e) {
+            if (e && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (typeof e.button === "number" && e.button !== 0))) return;
+            if (e && typeof e.preventDefault === "function") e.preventDefault();
+            tell("open_link", { url: url });
+          });
+        })(doc.url);
+      }
+      container.appendChild(link);
     }
   }
 

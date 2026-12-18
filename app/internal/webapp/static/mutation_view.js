@@ -1728,3 +1728,18 @@ export function gmailSettingsView(mutation) {
       : result.already_applied ? "Already looked like that" : "",
   };
 }
+
+export function printDocumentPDFLink(mutation) {
+  if (!mutation || mutation.operation !== "printer.print_document") return "";
+  const preview = asMap(mutation.preview);
+  const doc = asMap(preview.print_document);
+  const raw = trimStr(doc.pdf_url);
+  if (!raw) return "";
+  if (raw.startsWith("/") && !raw.startsWith("//")) return raw;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : "";
+  } catch {
+    return "";
+  }
+}

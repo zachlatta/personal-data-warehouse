@@ -405,6 +405,21 @@
     if (message) { $("inline").hidden = false; inlineNote(message); } else { $("inline").hidden = true; }
     reportSize();
   }
+  function safeInlinePDFURL(raw) {
+    if (typeof raw !== "string" || !PDW_ORIGIN || !state.requestId) return "";
+    try {
+      var u = new URL(raw);
+      if ((u.protocol !== "https:" && u.protocol !== "http:") || u.origin !== PDW_ORIGIN) return "";
+      var prefix = INLINE_PATH + encodeURIComponent(state.requestId) + "/mutations/";
+      var suffix = "/pdf";
+      if (u.pathname.indexOf(prefix) !== 0 || !u.pathname.endsWith(suffix)) return "";
+      var seg = u.pathname.slice(prefix.length, u.pathname.length - suffix.length);
+      if (!seg || seg.indexOf("/") >= 0) return "";
+      var decoded = decodeURIComponent(seg);
+      if (!decoded || decoded === "." || decoded === ".." || /[\/\\]/.test(decoded)) return "";
+      return u.toString();
+    } catch (e) { return ""; }
+  }
   function onFrameMessage(data) {
     if (!data || data.source !== "pdw-inline-review" || data.requestId !== state.requestId) return;
     if (state.frameTimer) { clearTimeout(state.frameTimer); state.frameTimer = 0; }
@@ -412,6 +427,12 @@
       state.frame.style.height = Math.min(Math.max(data.height, 40), 600) + "px";
     }
     switch (data.state) {
+      case "open_link":
+        var pdfURL = safeInlinePDFURL(data.url);
+        if (pdfURL) {
+          request("ui/open-link", { url: pdfURL }).catch(function (e) { setError("Could not open the PDF: " + e.message); });
+        }
+        return;
       case "signed_out":
         inlineNote("Sign in once with your PDW reviewer token to decide here, or use Open review in PDW.");
         break;

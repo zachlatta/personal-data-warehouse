@@ -981,3 +981,71 @@ test("sanitizePastedHTML removes scripts, svg, comments, and class/data attribut
   assert.match(clean, /Hello <em>world<\/em> once = 7/);
   assert.match(clean, /<ul><li>One<\/li><\/ul>/);
 }));
+
+test("printDocumentPDFLink accepts safe print_document URLs and rejects unsafe schemes", () => {
+  const mk = (op, pdf_url) => ({ operation: op, preview: { print_document: { pdf_url } } });
+  assert.equal(
+    V.printDocumentPDFLink(mk("printer.print_document", "https://pdw.example/mutation-review/inline/requests/r1/mutations/m1/pdf?exp=1&sig=s")),
+    "https://pdw.example/mutation-review/inline/requests/r1/mutations/m1/pdf?exp=1&sig=s",
+  );
+  assert.equal(
+    V.printDocumentPDFLink(mk("printer.print_document", "/mutation-review/inline/requests/r1/mutations/m1/pdf")),
+    "/mutation-review/inline/requests/r1/mutations/m1/pdf",
+  );
+  assert.equal(V.printDocumentPDFLink(mk("printer.print_document", "javascript:alert(1)")), "");
+  assert.equal(V.printDocumentPDFLink(mk("printer.print_document", "data:application/pdf;base64,JVBERi0=")), "");
+  assert.equal(V.printDocumentPDFLink(mk("printer.print_document", "//evil.example/a.pdf")), "");
+  assert.equal(V.printDocumentPDFLink(mk("gmail.send_email", "https://pdw.example/a.pdf")), "");
+  assert.equal(V.printDocumentPDFLink({ operation: "printer.print_document", preview: {} }), "");
+});
+
+test("renderGeneric renders Open PDF link for valid print_document URL and omits it for unsafe URLs", async () => {
+  class StubEl {
+    constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.className = ""; this.textContent = ""; this.attrs = {}; }
+    appendChild(child) { this.children.push(child); return child; }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+  }
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    createElement: (tag) => new StubEl(tag),
+    createTextNode: (text) => ({ nodeType: 3, textContent: String(text) }),
+  };
+  try {
+    const { renderGeneric } = await import("../mutations.js");
+    const findLinks = (node, out = []) => {
+      if (node.tagName === "A") out.push(node);
+      for (const c of node.children || []) findLinks(c, out);
+      return out;
+    };
+
+    const validURL = "https://pdw.example/mutation-review/inline/requests/r1/mutations/m1/pdf?exp=1&sig=s";
+    const card = renderGeneric({
+      provider: "printer",
+      operation: "printer.print_document",
+      account: "home-brother",
+      status: "pending_review",
+      title: "Print reading.pdf",
+      payload: { filename: "reading.pdf" },
+      preview: { print_document: { filename: "reading.pdf", pdf_url: validURL } },
+    });
+    const links = findLinks(card);
+    assert.equal(links.length, 1);
+    assert.equal(links[0].textContent, "Open PDF ↗");
+    assert.equal(links[0].href, validURL);
+    assert.equal(links[0].target, "_blank");
+    assert.equal(links[0].rel, "noopener noreferrer");
+
+    const unsafeCard = renderGeneric({
+      provider: "printer",
+      operation: "printer.print_document",
+      account: "home-brother",
+      status: "pending_review",
+      title: "Print bad.pdf",
+      payload: { filename: "bad.pdf" },
+      preview: { print_document: { filename: "bad.pdf", pdf_url: "javascript:alert(1)" } },
+    });
+    assert.equal(findLinks(unsafeCard).length, 0);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});

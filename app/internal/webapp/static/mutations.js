@@ -1292,28 +1292,13 @@ function renderGmailSettings(mutation) {
   return article;
 }
 
-function printDocumentPDFLink(mutation) {
-  if (mutation.operation !== "printer.print_document") return "";
-  const preview = mutation.preview && typeof mutation.preview === "object" ? mutation.preview : null;
-  const doc = preview && preview.print_document && typeof preview.print_document === "object" ? preview.print_document : null;
-  const raw = doc && typeof doc.pdf_url === "string" ? doc.pdf_url.trim() : "";
-  if (!raw) return "";
-  if (raw.startsWith("/")) return raw;
-  try {
-    const parsed = new URL(raw);
-    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : "";
-  } catch {
-    return "";
-  }
-}
-
-function renderGeneric(mutation) {
+export function renderGeneric(mutation) {
   const article = h("article", "mut generic");
   article.appendChild(mutationHead(mutation.provider || "mutation", mutation.title || mutation.operation || "mutation", mutation.status));
   article.appendChild(h("p", "mmeta m", [mutation.status, mutation.operation, "for", mutation.account].filter(Boolean).join(" ")));
   if (mutation.reason) article.appendChild(h("p", "mreason", mutation.reason));
   if (mutation.error) article.appendChild(h("p", "bad", mutation.error));
-  const pdfURL = printDocumentPDFLink(mutation);
+  const pdfURL = V.printDocumentPDFLink(mutation);
   if (pdfURL) {
     const row = h("div", "mactions");
     const link = h("a", "b", "Open PDF ↗");

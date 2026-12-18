@@ -382,3 +382,44 @@ const more = v.sent.filter((m) => m.method === "tools/call" && !m._seen);
 if (more.length) fail("kept polling a missing request: " + more.length);
 `)
 }
+
+// The inline review frame runs inside the host's popup-blocking sandbox, so it
+// asks review_app.html to open print PDFs via ui/open-link. review_app.html
+// only forwards URLs on PDW's own origin whose path is a single mutation's
+// /pdf endpoint for the active request.
+func TestReviewAppOpensValidatedInlinePDFLink(t *testing.T) {
+	service := NewService(newAPIFakeStore(reviewAppRequest()), Config{BaseURL: "https://pdw.example.test"})
+	status, _ := service.ReviewStatus(agentContext("tok-a", "agent-a"), ReviewStatusInput{RequestID: "req-1"})
+	data, _ := json.Marshal(map[string]any{"pending": status})
+	mcpappstest.Run(t, ReviewAppHTML("https://pdw.example.test"), data, reviewAppScenarioPrelude+`
+const first = await v.next((m) => m.method === "tools/call", "first poll");
+v.respond(first.id, { content: [{ type: "text", text: JSON.stringify(data.pending) }] });
+await v.settle();
+const f = frame();
+f.contentWindow = { name: "pdw-frame" };
+
+const validURL = "https://pdw.example.test/mutation-review/inline/requests/req-1/mutations/mut-print-1/pdf?exp=1797598800&sig=kid.abc";
+const badURLs = [
+  "https://evil.example/mutation-review/inline/requests/req-1/mutations/mut-print-1/pdf?exp=1&sig=s",
+  "javascript:alert(1)",
+  "https://pdw.example.test/mutation-review/inline/requests/req-2/mutations/mut-print-1/pdf?exp=1&sig=s",
+  "https://pdw.example.test/mutation-review/inline/requests/req-1/mutations/mut-print-1/approve",
+  "https://pdw.example.test/mutation-review/inline/requests/req-1/mutations/../../other/pdf?exp=1&sig=s",
+  "https://pdw.example.test/mutation-review/inline/requests/req-1/mutations/%2e%2e/pdf?exp=1&sig=s",
+  "https://pdw.example.test/mutation-review/inline/requests/req-1/mutations/a/b/pdf?exp=1&sig=s",
+  "https://pdw.example.test/mutation-review/inline/requests/req-1/mutations//pdf?exp=1&sig=s",
+];
+// Impostor window and every invalid URL must be ignored.
+v.deliverFrom({ name: "impostor" }, { source: "pdw-inline-review", requestId: "req-1", state: "open_link", url: validURL });
+for (const url of badURLs) {
+  v.deliverFrom(f.contentWindow, { source: "pdw-inline-review", requestId: "req-1", state: "open_link", url });
+}
+await v.settle();
+if (v.sent.some((m) => m.method === "ui/open-link")) fail("forwarded invalid open_link: " + JSON.stringify(v.sent));
+
+// Valid signed PDF URL for this request is forwarded to ui/open-link.
+v.deliverFrom(f.contentWindow, { source: "pdw-inline-review", requestId: "req-1", state: "open_link", url: validURL });
+const opened = await v.next((m) => m.method === "ui/open-link", "ui/open-link");
+if (opened.params.url !== validURL) fail("opened url=" + opened.params.url);
+`)
+}

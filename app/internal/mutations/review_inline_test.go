@@ -456,7 +456,23 @@ if (!link) fail("no Open PDF link next to Approve and Reject");
 if (!/Open PDF/.test(link.textContent)) fail("unexpected link text: " + link.textContent);
 if (link.getAttribute("target") !== "_blank") fail("target=" + link.getAttribute("target"));
 if (!/noopener/.test(link.getAttribute("rel") || "") || !/noreferrer/.test(link.getAttribute("rel") || "")) fail("rel=" + link.getAttribute("rel"));
-if (!/\/mutation-review\/inline\/requests\/req-print\/mutations\/mut-print-1\/pdf\?exp=\d+&sig=/.test(link.getAttribute("href") || "")) fail("href=" + link.getAttribute("href"));
+const href = link.getAttribute("href") || "";
+if (!/\/mutation-review\/inline\/requests\/req-print\/mutations\/mut-print-1\/pdf\?exp=\d+&sig=/.test(href)) fail("href=" + href);
+
+// Clicking when embedded prevents default and asks the parent to open the link.
+let prevented = false;
+const clickHandler = (link.listeners && link.listeners.click && link.listeners.click[0]) || null;
+if (!clickHandler) fail("missing click handler on embedded Open PDF link");
+clickHandler({ type: "click", button: 0, preventDefault() { prevented = true; } });
+if (!prevented) fail("click did not call preventDefault()");
+const openMsg = await f.next((m) => m.source === "pdw-inline-review" && m.state === "open_link", "open_link");
+if (openMsg.requestId !== "req-print" || openMsg.url !== href) fail("open_link=" + JSON.stringify(openMsg));
+
+// Modified / middle-click falls through to default browser behavior.
+let modPrevented = false;
+clickHandler({ type: "click", button: 0, metaKey: true, preventDefault() { modPrevented = true; } });
+clickHandler({ type: "click", button: 1, preventDefault() { modPrevented = true; } });
+if (modPrevented) fail("modified/middle click should not call preventDefault()");
 `)
 }
 
