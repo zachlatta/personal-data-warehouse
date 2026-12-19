@@ -27,7 +27,8 @@ distribution** over 730 days (the query is in `pipeline_health.py`), and any int
 week or more must carry a `data_basis` saying where it came from
 (`test_a_long_data_sla_says_where_its_number_came_from`). `google_contacts` is the instructive
 exception: measurement says contact edits really do go 51 days quiet, so its data SLA is
-deliberately loose and its **hourly run heartbeat** is what catches it breaking.
+deliberately loose and its **hourly run heartbeat** is what catches it breaking (past the
+interval it reads `quiet` while its upstream detector agrees; see the contact-book paragraph below).
 
 **Measure the gap between USES, not between rows** — and check the pipeline has a heartbeat
 before you loosen anything. Two pipelines were re-set on 2026-08-27 and each had made the

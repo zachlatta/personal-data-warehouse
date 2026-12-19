@@ -110,7 +110,7 @@ const pipelinesPageHTML = `<!doctype html>
     failing: "its own sync state records an error",
     attention: "needs a manual step (a re-link, a re-login)",
     manual: "no cadence expected (manual uploads)",
-    quiet: "past its usual gap between uses, which for a usage-driven source is Zach not using it; its run heartbeat is the detector",
+    quiet: "past its usual gap: for a usage-driven source, Zach not using it; for a contact book, nobody editing a contact while its upstream check agrees and its run is current. The run heartbeat and upstream check are the detectors",
     paused: "intentionally paused — enable the experiment on the notifications page",
     no_data: "nothing has ever arrived",
     unknown: "the freshness snapshot itself is stale — check the pipeline_health asset",
