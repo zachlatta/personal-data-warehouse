@@ -618,7 +618,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--actor", default="", help="who is closing the claims (required with --apply)")
     parser.add_argument("--reason", default="", help="why (required with --apply)")
     parser.add_argument("--json", action="store_true", help="print the verdicts as JSON")
-    parser.add_argument("--namespace", default="public", help=argparse.SUPPRESS)
     return parser
 
 
@@ -631,8 +630,17 @@ def main(argv: Sequence[str] | None = None, *, out=None) -> int:
         raise SystemExit("--apply needs --actor and --reason")
     from personal_data_warehouse.postgres import PostgresWarehouse
 
-    url = os.environ.get("POSTGRES_DATABASE_URL", "")
-    warehouse = PostgresWarehouse(url, schema=args.namespace, initialize=False)
+    url = os.environ.get("POSTGRES_DATABASE_URL", "").strip()
+    if not url:
+        raise SystemExit("POSTGRES_DATABASE_URL must be set")
+    warehouse = PostgresWarehouse(url, initialize=False)
+    try:
+        return _run(warehouse, args, out)
+    finally:
+        warehouse.close()
+
+
+def _run(warehouse, args: argparse.Namespace, out) -> int:
     verdicts = plan_reconciliation(
         warehouse.read_only_query,
         stale_after=timedelta(hours=args.stale_after_hours),

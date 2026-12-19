@@ -484,7 +484,21 @@ def test_the_dry_run_writes_nothing_and_apply_needs_an_operator_and_a_reason(war
     _seed_incident(warehouse)
     before = _snapshot(warehouse)
     out = io.StringIO()
-    monkeypatch.setattr("personal_data_warehouse.postgres.PostgresWarehouse", lambda *a, **k: warehouse)
+    closes: list[bool] = []
+
+    class _Borrowed:
+        """The fixture's warehouse, whose connection main() closes when it is done."""
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(warehouse, name)
+
+        def close(self) -> None:
+            closes.append(True)
+
+    monkeypatch.setattr("personal_data_warehouse.postgres.PostgresWarehouse", lambda *a, **k: _Borrowed())
+    monkeypatch.delenv("POSTGRES_DATABASE_URL", raising=False)
+    with pytest.raises(SystemExit, match="POSTGRES_DATABASE_URL must be set"):
+        reconcile.main(["--request-id", "req_stuck"], out=io.StringIO())
     monkeypatch.setenv("POSTGRES_DATABASE_URL", "postgresql://unused")
     assert reconcile.main(["--request-id", "req_stuck"], out=out) == 0
     report = out.getvalue()
@@ -492,6 +506,7 @@ def test_the_dry_run_writes_nothing_and_apply_needs_an_operator_and_a_reason(war
     assert "superseded: 2" in report and "not_applied: 1" in report
     assert "dry run: nothing written" in report
     assert _snapshot(warehouse) == before
+    assert closes == [True]
 
     with pytest.raises(SystemExit, match="--actor and --reason"):
         reconcile.main(["--apply", "--actor", "operator-test"], out=io.StringIO())
