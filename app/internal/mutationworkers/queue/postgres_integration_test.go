@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mutations"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
 // testStores opens the app's own mutation store (to propose and approve a
@@ -439,10 +440,38 @@ func TestIntegrationAppleContactsMergedCardTargetReadsTheNewestSucceededMerge(t 
 	stamp := fmt.Sprintf("%012X", time.Now().UnixNano()%0xFFFFFFFFFFFF)
 	gone := "AF0D7001-E8F8-4772-AE89-" + stamp + ":ABPerson"
 	kept := "AACADB21-739D-4B5F-A14E-" + stamp + ":ABPerson"
+	elsewhere := "0EBE0000-739D-4B5F-A14E-" + stamp + ":ABPerson"
+	// A merge is only proposed for cards that share an email, so the three
+	// synthetic cards do. The card table is the warehouse's; a throwaway
+	// database gets the columns the proposal check reads.
+	if _, err := worker.db.ExecContext(ctx, "CREATE SCHEMA IF NOT EXISTS "+warehouse.QuoteIdent(warehouse.SchemaOf("apple_contact_cards"))); err != nil {
+		t.Fatalf("create contacts schema: %v", err)
+	}
+	if _, err := worker.db.ExecContext(ctx, expand(`
+		CREATE TABLE IF NOT EXISTS @apple_contact_cards (
+			source text, account text, source_kind text, address_book_id text, card_id text,
+			display_name text NOT NULL DEFAULT '', given_name text NOT NULL DEFAULT '', family_name text NOT NULL DEFAULT '',
+			organization text NOT NULL DEFAULT '', job_title text NOT NULL DEFAULT '', notes text NOT NULL DEFAULT '',
+			emails jsonb NOT NULL DEFAULT '[]', phones jsonb NOT NULL DEFAULT '[]', urls jsonb NOT NULL DEFAULT '[]',
+			addresses jsonb NOT NULL DEFAULT '[]', nicknames jsonb NOT NULL DEFAULT '[]', dates jsonb NOT NULL DEFAULT '{}',
+			photos jsonb NOT NULL DEFAULT '[]', raw_json jsonb NOT NULL DEFAULT '{}',
+			is_deleted bigint NOT NULL DEFAULT 0, source_updated_at timestamptz NOT NULL DEFAULT now(),
+			PRIMARY KEY (source, account, source_kind, address_book_id, card_id)
+		)`)); err != nil {
+		t.Fatalf("create card table: %v", err)
+	}
+	email := `[{"value":"synthetic-` + stamp + `@example.com"}]`
+	for _, cardID := range []string{gone, kept, elsewhere} {
+		if _, err := worker.db.ExecContext(ctx, expand(`
+			INSERT INTO @apple_contact_cards (source, account, source_kind, address_book_id, card_id, given_name, emails)
+			VALUES ('apple_contacts', 'owner@example.test', 'apple_contacts', 'synthetic-book', $1, 'Test', $2::jsonb)`), cardID, email); err != nil {
+			t.Fatalf("seed card: %v", err)
+		}
+	}
 	request := approvedRequest(t, app, "merge",
 		mutations.MutationInput{Type: mutations.AppleContactsMergeContactsOperation, KeepCardID: kept, MergeCardIDs: []string{gone}},
 		// A merge that never ran says nothing about where the card went.
-		mutations.MutationInput{Type: mutations.AppleContactsMergeContactsOperation, KeepCardID: "0EBE0000-739D-4B5F-A14E-" + stamp + ":ABPerson", MergeCardIDs: []string{gone}},
+		mutations.MutationInput{Type: mutations.AppleContactsMergeContactsOperation, KeepCardID: elsewhere, MergeCardIDs: []string{gone}},
 	)
 	actor := "mac:test-host:apple_contacts_mutation_worker"
 	claimed, err := worker.ClaimApproved(ctx, 500, actor, []string{"apple_contacts"})
