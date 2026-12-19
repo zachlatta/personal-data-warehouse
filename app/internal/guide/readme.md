@@ -143,7 +143,7 @@ More in topic `sql`.
 | everything, cross-source | `timeline.events`, `timeline.search_text()`, `timeline.search_text_exact()`, `timeline.context()` |
 | mail | `base_gmail.messages` (read `body_markdown_clean`, not `body_text`, which is tracking URLs), `base_gmail.attachments`, `marts_inbox.gmail_threads` |
 | chat | `marts_messages.messages` (iMessage + WhatsApp, sender-resolved), `base_slack.messages`, `marts_inbox.slack_items`, `marts_slack.huddles` |
-| calendar and contacts | `base_google_calendar.events`, `marts_contacts.contacts`, `marts_contacts.contact_points` |
+| calendar and contacts | `base_google_calendar.events`; people `marts_contacts.people`, `.person_points` (sources topic); cards `marts_contacts.contacts` |
 | files, notes, photos | `base_google_drive.files`, `derived_documents.google_drive_file_texts`, `base_apple_notes.notes`, `marts_photos.photos`, `marts_files.attachments` |
 | screens / screenshots | `marts_screen_timelapse.active_screens`, `base_screen_timelapse.screenshots` (periodic Mac & phone); `marts_photos.photos` (phone screenshots) |
 | voice and transcripts | `marts_voice_memos.recordings`, `marts_voice_memos.transcript_segments`, `marts_calendar.events_with_voice_memos` |

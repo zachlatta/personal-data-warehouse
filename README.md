@@ -370,6 +370,10 @@ Dagster exposes `google_contacts_sync` in the `contacts` group, scheduled hourly
 `contacts_sync_hourly`. The sync writes `base_google_contacts.cards` and
 `ops.google_contacts_sync_state`. The canonical `marts_contacts.contacts` view unions active Google and Apple
 cards; `marts_contacts.contact_points` normalizes every email address and phone number for identity joins.
+To look someone up, read `marts_contacts.people`: every card grouped into people across the Apple, personal
+Google and work Google books by a shared email or phone (never by name), with a `match_status`, the preferred
+card (personal Google first) and the identifiers other people share. `marts_contacts.person_points` shows
+which books hold each email and phone and which are shared with other people. Both are read-only views.
 
 ## WHOOP Sync
 
@@ -1411,6 +1415,8 @@ The canonical identity views are:
 - `marts_contacts.contact_points`: normalized phone and email identifiers, one row per card and identity with the
   card's labels (`point_labels`) and `is_primary`. A phone written with `+` keeps its own country code; post-dial
   digits (`;123`, `,,1#`, `ext 12`) are not part of `normalized_value`.
+- `marts_contacts.people`, `marts_contacts.person_points`: the cross-book lookup, cards grouped into people by
+  email/phone with shared and conflicting identifiers kept visible.
 - `marts_messages.apple_messages`: Messages rows with `sender_name`, `sender_address`, and resolved contact
   provenance.
 

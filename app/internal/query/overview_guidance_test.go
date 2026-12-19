@@ -302,8 +302,13 @@ func TestOverviewGuidanceStaysWithinBudget(t *testing.T) {
 	// roll-up.") and its table ("Per-session roll-up; read
 	// marts_ai_conversations.sessions."): 11332. 11332 is those two lines and
 	// no more.
-	if guidance > 11332 {
-		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11332)", guidance)
+	// 2026-12-19: the cross-book contact lookup added marts_contacts.people
+	// ("Start here to look someone up.") and marts_contacts.person_points
+	// ("Who holds each email/phone."), 71 bytes; the contacts schema line and
+	// marts_contacts.contacts ("One row per card.") gave back 9: 11394. 11394
+	// is those two lines and no more.
+	if guidance > 11394 {
+		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11394)", guidance)
 	}
 	if guidance < 3000 {
 		t.Fatalf("catalog guidance renders only %d bytes; it is not reaching the caller", guidance)

@@ -5738,6 +5738,8 @@ def test_postgres_ensure_contacts_recovers_when_existing_view_has_extra_columns(
         "SELECT pg_get_viewdef(to_regclass(%s))",
         (warehouse.sql_relation("clean_contacts"),),
     )[0][0]
+    warehouse._command("DROP VIEW @marts_contacts_person_points")
+    warehouse._command("DROP VIEW @marts_contacts_people")
     warehouse._command("DROP VIEW @clean_contact_points")
     warehouse._command("DROP VIEW @clean_contacts")
     warehouse._command(

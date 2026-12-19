@@ -244,6 +244,8 @@ def test_a_changed_contact_points_definition_rebuilds_the_messages_views(
     warehouse.ensure_contacts_tables()
     warehouse.ensure_apple_messages_tables()
     warehouse.ensure_whatsapp_tables()
+    warehouse._command("DROP VIEW @marts_contacts_person_points")
+    warehouse._command("DROP VIEW @marts_contacts_people")
     warehouse._command("DROP VIEW @marts_messages_messages")
     warehouse._command("DROP VIEW @clean_apple_messages")
     warehouse._command("DROP VIEW @clean_contact_points")
@@ -264,4 +266,6 @@ def test_a_changed_contact_points_definition_rebuilds_the_messages_views(
     assert "is_primary" in _columns(warehouse, "clean_contact_points")
     assert "sender_name" in _columns(warehouse, "clean_apple_messages")
     assert "sender_name" in _columns(warehouse, "marts_messages_messages")
+    assert "person_id" in _columns(warehouse, "marts_contacts_people")
+    assert "point_status" in _columns(warehouse, "marts_contacts_person_points")
 

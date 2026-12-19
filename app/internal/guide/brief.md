@@ -93,7 +93,7 @@ Not commands: `pdw query` (`pdw sql`), `pdw tables`/`pdw schemas` (`pdw schema`)
 
 `timeline.events` (everything) · mail `base_gmail.messages`, `marts_inbox.gmail_threads` · chat
 `marts_messages.messages`, `base_slack.messages` · calendar/contacts `base_google_calendar.events`,
-`marts_contacts.contacts` · files/notes/photos `base_google_drive.files`, `base_apple_notes.notes`,
+`marts_contacts.people` (look someone up) · files/notes/photos `base_google_drive.files`, `base_apple_notes.notes`,
 `marts_photos.photos`, `marts_files.attachments` · screens `marts_screen_timelapse.active_screens` ·
 voice `marts_voice_memos.recordings` · health `marts_health.*` · finance `marts_finance.net_worth`,
 `.transactions` · sessions `marts_ai_conversations.sessions`, `.events` · freshness

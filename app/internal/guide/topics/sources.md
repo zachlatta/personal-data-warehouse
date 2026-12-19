@@ -39,9 +39,28 @@ and state the window and freshness.
 ## Calendar and contacts
 
 - `base_google_calendar.events` — every synced calendar; expanded recurring instances.
-- `marts_contacts.contacts` — Apple and Google cards unified; `marts_contacts.contact_points`
-  — one row per card and normalised phone or email (`point_labels`, `is_primary`) for
-  identity joins. Raw cards: `base_apple_contacts.cards`, `base_google_contacts.cards`.
+- **Look someone up in `marts_contacts.people`**: every card in the Apple, personal Google and
+  work Google books, grouped into `person_id` by a shared email or phone, never by name. Read
+  every card of a match, and the `is_preferred = 1` one first (personal Google, then Apple, then
+  work Google). `match_status` is 'single'; 'copies' (one card per book, names agree);
+  'names_differ' (check `person_names`); 'duplicate_cards' (one book has several same-named
+  cards); or 'ambiguous' (the linked cards disagree: separate candidates, no preferred card).
+  ```sql
+  SELECT person_id, match_status, is_preferred, book, display_name, person_names, shared_identifiers
+  FROM marts_contacts.people
+  WHERE person_id IN (SELECT person_id FROM marts_contacts.people WHERE display_name ILIKE '%ada%')
+  ORDER BY person_id, book_rank;
+  ```
+- `marts_contacts.person_points` — each person's emails and phones with the `books` that hold
+  them and `missing_from_books`, where the books disagree. Look up a number or email by
+  `normalized_value` (lowercased email; phone digits with country code, `1` before 10 digits
+  written without `+`, post-dial digits dropped) to get every person holding it:
+  `SELECT * FROM marts_contacts.person_points WHERE normalized_value = '15555550123'`.
+  `point_status = 'shared_with_other_people'` (a card's shared_identifiers in the people view)
+  is a family or office line: it links no cards, so never call it one person.
+- `marts_contacts.contacts` — one row per card; `marts_contacts.contact_points` — one row per
+  card and normalised phone or email (`point_labels`, `is_primary`), which other sources join
+  through. Raw cards: `base_apple_contacts.cards`, `base_google_contacts.cards`.
 - `marts_calendar.events_with_voice_memos` / `marts_calendar.unmatched_voice_memos` —
   meetings joined to the recordings made during them, from every voice source, one row each.
 

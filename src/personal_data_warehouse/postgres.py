@@ -4306,6 +4306,240 @@ TIMESTAMP_COLUMNS = {
     "refresh_expires_at",
 }
 
+# marts_contacts.people: every live card in Zach's three address books, grouped
+# into people through emails and phones only. The books are named by the
+# account's domain: personal Google (his chosen primary book) ranks first, then
+# Apple, then work Google; any other Google account keeps its own name and
+# ranks last.
+#
+# An identifier links the cards holding it when it marks one person: no book
+# holds it on two cards, or every card holding it carries the same non-empty
+# name (a duplicated card). An identifier on cards whose names differ is a
+# shared family or office number and links nothing; each holder lists it in
+# shared_identifiers instead. Names therefore only withhold a link or flag a
+# disagreement; they never create one. People are the connected components of
+# the linking identifiers, found with a recursive walk (a few hundred
+# milliseconds over the whole books, measured December 2026).
+#
+# Edges are built by grouping each identifier's holders rather than by
+# self-joining the points: the planner estimates one row out of the jsonb
+# expansion in contact_points and picks a nested loop that took ten seconds.
+_CONTACT_BOOK_SQL = """CASE
+            WHEN c.source = 'apple_contacts' THEN 'apple'
+            WHEN c.source = 'google_people' AND lower(split_part(c.account, '@', 2)) = 'zachlatta.com'
+                THEN 'personal_google'
+            WHEN c.source = 'google_people' AND lower(split_part(c.account, '@', 2)) = 'hackclub.com'
+                THEN 'work_google'
+            ELSE c.source || ':' || c.account
+        END"""
+
+_CONTACT_PEOPLE_VIEW_SQL = f"""
+CREATE OR REPLACE VIEW @marts_contacts_people AS
+WITH RECURSIVE cards AS (
+    SELECT
+        c.source,
+        c.account,
+        c.source_kind,
+        c.address_book_id,
+        c.card_id,
+        c.display_name,
+        c.organization,
+        c.source_updated_at,
+        {_CONTACT_BOOK_SQL} AS book,
+        json_build_array(c.source, c.account, c.source_kind, c.address_book_id, c.card_id)::text AS card_key,
+        NULLIF(regexp_replace(lower(trim(c.display_name)), '[[:space:]]+', ' ', 'g'), '') AS name_key
+    FROM @clean_contacts c
+), ranked AS (
+    SELECT
+        cards.*,
+        CASE book WHEN 'personal_google' THEN 1 WHEN 'apple' THEN 2 WHEN 'work_google' THEN 3 ELSE 4 END
+            AS book_rank
+    FROM cards
+), points AS (
+    SELECT DISTINCT r.card_key, r.book, r.name_key, p.point_type, p.normalized_value
+    FROM @clean_contact_points p
+    JOIN ranked r
+      ON (r.source, r.account, r.source_kind, r.address_book_id, r.card_id)
+       = (p.source, p.account, p.source_kind, p.address_book_id, p.card_id)
+    WHERE p.normalized_value <> ''
+), in_book AS (
+    SELECT points.*, count(*) OVER (PARTITION BY point_type, normalized_value, book) AS cards_in_book
+    FROM points
+), classified AS (
+    SELECT
+        card_key,
+        point_type || ':' || normalized_value AS identifier,
+        CASE
+            WHEN count(*) OVER holders = 1 THEN 'own'
+            WHEN max(cards_in_book) OVER holders = 1 THEN 'link'
+            WHEN bool_and(name_key IS NOT NULL) OVER holders
+                 AND min(name_key) OVER holders = max(name_key) OVER holders THEN 'link'
+            ELSE 'shared'
+        END AS kind
+    FROM in_book
+    WINDOW holders AS (PARTITION BY point_type, normalized_value)
+), identifier_holders AS (
+    SELECT array_agg(card_key) AS card_keys
+    FROM classified
+    WHERE kind = 'link'
+    GROUP BY identifier
+), edges AS (
+    SELECT DISTINCT a, b
+    FROM identifier_holders, unnest(card_keys) a, unnest(card_keys) b
+    WHERE a <> b
+), reach AS (
+    SELECT card_key AS card, card_key AS other FROM ranked
+    UNION
+    SELECT reach.card, edges.b FROM reach JOIN edges ON edges.a = reach.other
+), grouped AS (
+    SELECT ranked.*, components.root
+    FROM ranked
+    JOIN (SELECT card, min(other) AS root FROM reach GROUP BY card) components
+      ON components.card = ranked.card_key
+), person AS (
+    SELECT
+        root,
+        count(*) AS card_count,
+        count(*) - count(DISTINCT book) AS extra_cards_in_a_book,
+        count(DISTINCT name_key) AS name_count,
+        (array_agg(book || ':' || card_id ORDER BY book_rank, card_id, card_key))[1] AS person_id,
+        (array_agg(card_key ORDER BY book_rank, card_id, card_key))[1] AS first_card
+    FROM grouped
+    GROUP BY root
+), person_status AS (
+    SELECT
+        person.*,
+        CASE
+            WHEN card_count = 1 THEN 'single'
+            WHEN extra_cards_in_a_book > 0 AND name_count <= 1 THEN 'duplicate_cards'
+            WHEN extra_cards_in_a_book > 0 THEN 'ambiguous'
+            WHEN name_count > 1 THEN 'names_differ'
+            ELSE 'copies'
+        END AS match_status
+    FROM person
+), person_books AS (
+    SELECT root, array_agg(book ORDER BY book_rank, book) AS books
+    FROM (SELECT DISTINCT root, book, book_rank FROM grouped) b
+    GROUP BY root
+), person_names AS (
+    SELECT root, array_agg(name ORDER BY rank, name) AS names
+    FROM (
+        SELECT root, trim(display_name) AS name, min(book_rank) AS rank
+        FROM grouped
+        WHERE trim(display_name) <> ''
+        GROUP BY root, trim(display_name)
+    ) n
+    GROUP BY root
+), card_identifiers AS (
+    SELECT
+        card_key,
+        array_agg(identifier ORDER BY identifier) FILTER (WHERE kind = 'link') AS linked_by,
+        array_agg(identifier ORDER BY identifier) FILTER (WHERE kind = 'shared') AS shared_identifiers
+    FROM classified
+    GROUP BY card_key
+)
+SELECT
+    ps.person_id,
+    ps.match_status,
+    (ps.match_status IN ('single', 'copies', 'names_differ') AND g.card_key = ps.first_card)::int::bigint
+        AS is_preferred,
+    g.book,
+    g.book_rank,
+    g.source,
+    g.account,
+    g.source_kind,
+    g.address_book_id,
+    g.card_id,
+    g.display_name,
+    g.organization,
+    ps.card_count AS person_card_count,
+    pb.books AS person_books,
+    COALESCE(pn.names, ARRAY[]::text[]) AS person_names,
+    COALESCE(ci.linked_by, ARRAY[]::text[]) AS linked_by,
+    COALESCE(ci.shared_identifiers, ARRAY[]::text[]) AS shared_identifiers,
+    -- The base tables store "never" as the 1970 epoch; say NULL here.
+    NULLIF(g.source_updated_at, '1970-01-01 00:00:00+00'::timestamptz) AS source_updated_at
+FROM grouped g
+JOIN person_status ps ON ps.root = g.root
+JOIN person_books pb ON pb.root = g.root
+LEFT JOIN person_names pn ON pn.root = g.root
+LEFT JOIN card_identifiers ci ON ci.card_key = g.card_key
+"""
+
+# marts_contacts.person_points: the competing details of each person. One row
+# per (person, email/phone): which of the person's books hold it, which lack
+# it, and how many other people carry the same value, so an agent sees where
+# the books disagree and which numbers identify nobody in particular.
+_CONTACT_PERSON_POINTS_VIEW_SQL = """
+CREATE OR REPLACE VIEW @marts_contacts_person_points AS
+WITH member_points AS (
+    SELECT DISTINCT
+        pe.person_id,
+        pe.match_status,
+        pe.person_books,
+        pe.book,
+        pe.book_rank,
+        p.point_type,
+        p.normalized_value,
+        trim(v.point_value) AS point_value
+    FROM @marts_contacts_people pe
+    JOIN @clean_contact_points p
+      ON (p.source, p.account, p.source_kind, p.address_book_id, p.card_id)
+       = (pe.source, pe.account, pe.source_kind, pe.address_book_id, pe.card_id)
+    CROSS JOIN LATERAL unnest(p.point_values) AS v(point_value)
+    WHERE p.normalized_value <> ''
+), held AS (
+    -- One pass: the books come back in book_rank order by aggregating a
+    -- rank-prefixed key and stripping the prefix. Joining a second aggregate
+    -- for them took seconds, the planner estimating one row on each side.
+    SELECT
+        person_id,
+        match_status,
+        person_books,
+        point_type,
+        normalized_value,
+        array_agg(DISTINCT point_value ORDER BY point_value) AS point_values,
+        ARRAY(
+            SELECT substr(ranked_book, 4)
+            FROM unnest(array_agg(DISTINCT lpad(book_rank::text, 3, '0') || book)) ranked_book
+            ORDER BY ranked_book
+        ) AS books
+    FROM member_points
+    GROUP BY person_id, match_status, person_books, point_type, normalized_value
+), compared AS (
+    SELECT
+        h.person_id,
+        h.match_status,
+        h.point_type,
+        h.normalized_value,
+        h.point_values,
+        h.books,
+        ARRAY(
+            SELECT u.book
+            FROM unnest(h.person_books) WITH ORDINALITY AS u(book, position)
+            WHERE u.book <> ALL (h.books)
+            ORDER BY u.position
+        ) AS missing_from_books,
+        count(*) OVER (PARTITION BY h.point_type, h.normalized_value) - 1 AS other_people
+    FROM held h
+)
+SELECT
+    person_id,
+    match_status,
+    point_type,
+    normalized_value,
+    point_values,
+    books,
+    missing_from_books,
+    other_people,
+    CASE
+        WHEN other_people > 0 THEN 'shared_with_other_people'
+        WHEN cardinality(missing_from_books) = 0 THEN 'in_every_book'
+        ELSE 'missing_from_some_books'
+    END AS point_status
+FROM compared
+"""
+
 # The base_apple_messages timestamps whose 1970 epoch means "never happened";
 # marts_messages.apple_messages reports them as NULL. ingested_at is always a
 # real write time and stays as stored.
@@ -5711,6 +5945,7 @@ class PostgresWarehouse:
         self._ensure_clean_contacts_view()
         if self._ensure_clean_contact_points_view():
             rebuild_apple_messages_view = True
+        self._ensure_contact_people_views()
         if rebuild_apple_messages_view:
             messages = canonical_relation("apple_messages").with_namespace(self._schema)
             if self._physical_table_exists(schema=messages.schema, table=messages.name):
@@ -23001,6 +23236,8 @@ class PostgresWarehouse:
         # apple_messages. Remove only these derived views before replacing a
         # drifted contacts view; all three are recreated in this ensure path.
         for logical_name in (
+            "marts_contacts_person_points",
+            "marts_contacts_people",
             "marts_messages_messages",
             "clean_apple_messages",
             "clean_contact_points",
@@ -23090,8 +23327,17 @@ class PostgresWarehouse:
                 display_name, organization, source_updated_at,
                 point_type, normalized_value
             """.replace("__PHONE_KEY__", contact_phone_key_sql("p.point_value")),
-            dependents=("marts_messages_messages", "clean_apple_messages"),
+            dependents=(
+                "marts_contacts_person_points",
+                "marts_contacts_people",
+                "marts_messages_messages",
+                "clean_apple_messages",
+            ),
         )
+
+    def _ensure_contact_people_views(self) -> None:
+        self._ensure_view("marts_contacts_people", _CONTACT_PEOPLE_VIEW_SQL)
+        self._ensure_view("marts_contacts_person_points", _CONTACT_PERSON_POINTS_VIEW_SQL)
 
     def _ensure_clean_apple_messages_view(self) -> None:
         # Sender identity is a property of the HANDLE, not of the message: the

@@ -37,7 +37,7 @@ Several statements may share one call; each returns its own result or error.
 | `base_<source>` | a faithful copy of the provider's rows, every field | drill-down from a hit's `source_table`/`source_pk`; a field no mart exposes |
 
 Raw rows never learn about identity; the marts do. A question about "who" is answered
-from a mart (`marts_contacts.contacts`, `marts_messages.messages`), not by joining
+from a mart (`marts_contacts.people`, `marts_messages.messages`), not by joining
 handles by hand. `ops`, `private` and `internal` are hidden and not a query surface; the
 read-only role cannot read most of `ops.*` — freshness is `marts_ops.table_freshness`.
 
