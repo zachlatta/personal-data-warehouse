@@ -1,8 +1,11 @@
 package server
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/zachlatta/personal-data-warehouse/app/internal/onepassword"
 )
 
 func TestProseLabelledCredentials(t *testing.T) {
@@ -136,4 +139,84 @@ func TestProseLabelledCredentials(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestOnePasswordGetCredentialOutputIsFullyRedacted(t *testing.T) {
+	delivered, err := onepassword.DeliverCredential(onepassword.ItemCredential{
+		ID:         "item-portal",
+		VaultID:    "vault-personal",
+		VaultTitle: "Personal",
+		Title:      "Example Portal",
+		Category:   "LOGIN",
+		Username:   "user@example.com",
+		Password:   "correct horse battery staple",
+		OTPCode:    "123456",
+		Notes:      "Recovery PIN: 9876\nBackup code: abcd-efgh",
+		Websites:   []onepassword.Website{{URL: "https://portal.example.com"}},
+		Fields: []onepassword.CredentialField{
+			{ID: "sec1", Title: "Security answer", Type: "CONCEALED", Value: "Fluffy"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("DeliverCredential: %v", err)
+	}
+	out := onepassword.GetCredentialOutput{
+		RequestID:  "req-123",
+		Status:     "retrieved",
+		Connection: "personal",
+		Credential: delivered,
+	}
+	compact, err := json.Marshal(out)
+	if err != nil {
+		t.Fatalf("marshal compact: %v", err)
+	}
+	pretty, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal pretty: %v", err)
+	}
+	wrapped, err := json.Marshal(map[string]any{
+		"role":    "tool",
+		"content": string(pretty),
+	})
+	if err != nil {
+		t.Fatalf("marshal wrapped: %v", err)
+	}
+
+	secrets := []string{
+		delivered.CredentialSecret,
+		"correct horse battery staple",
+		"123456",
+		"9876",
+		"abcd-efgh",
+		"Fluffy",
+	}
+	preserved := []string{
+		"user@example.com",
+		"Example Portal",
+		"vault-personal",
+		"https://portal.example.com",
+	}
+
+	for name, raw := range map[string]string{
+		"compact": string(compact),
+		"pretty":  string(pretty),
+		"wrapped": string(wrapped),
+	} {
+		t.Run(name, func(t *testing.T) {
+			redacted := redactCredentials(raw)
+			if !strings.Contains(redacted, "[REDACTED:secret:") {
+				t.Fatalf("expected secret redaction marker in %s", redacted)
+			}
+			for _, secret := range secrets {
+				if strings.Contains(redacted, secret) {
+					t.Fatalf("secret %q survived redaction in %s", secret, redacted)
+				}
+			}
+			for _, keep := range preserved {
+				if !strings.Contains(redacted, keep) {
+					t.Fatalf("non-secret metadata %q was unexpectedly lost in %s", keep, redacted)
+				}
+			}
+		})
+	}
 }

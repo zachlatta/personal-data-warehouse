@@ -75,6 +75,10 @@ var typeRules = map[string]TypeRule{
 	// A policy change: agents may propose one, no policy may approve one.
 	// Only a change PDW proves a narrowing applies without Zach.
 	PolicyChangeOperation: {AgentProposable: true, AutoApprovable: false},
+	// 1Password credential retrieval: must be proposed via
+	// onepassword_request_credential (which verifies live item metadata) and
+	// always requires explicit human approval; no policy may ever approve it.
+	OnePasswordGetCredentialOperation: {AgentProposable: false, AutoApprovable: false},
 }
 
 // forbiddenCategories are kinds of change agents may never propose, whatever

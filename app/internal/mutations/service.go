@@ -195,6 +195,9 @@ func (s *Service) ProposeMutation(ctx context.Context, input ProposeMutationInpu
 		if operation == "" {
 			operation = strings.TrimSpace(stringFromAny(raw["operation"]))
 		}
+		if operation == OnePasswordGetCredentialOperation {
+			return ProposalResponse{}, invalidProposalInput(fmt.Errorf("mutation %d: use onepassword_request_credential to request a 1Password credential so PDW verifies the item metadata before review", index))
+		}
 		if !TypeRuleFor(operation).AgentProposable {
 			category, _ := ForbiddenCategory(operation)
 			return ProposalResponse{}, invalidProposalInput(fmt.Errorf("mutation %d: %s is forbidden: agents may never propose %s; ask Zach to do it himself", index, operation, category))
@@ -572,6 +575,8 @@ func (s *Service) validateMutation(index int, mutation MutationInput) error {
 		if _, err := policyChangeFromInput(mutation); err != nil {
 			return fmt.Errorf("mutation %d %w", index, err)
 		}
+	case OnePasswordGetCredentialOperation:
+		return fmt.Errorf("mutation %d: use onepassword_request_credential to request a 1Password credential so PDW verifies the item metadata before review", index)
 	default:
 		return fmt.Errorf("mutation %d has unsupported type %q; expected gmail.archive_threads, gmail.unarchive_threads, gmail.modify_thread_labels, gmail.send_email, gmail.create_filter, gmail.replace_filter, gmail.delete_filter, gmail.create_label, gmail.update_label, gmail.delete_label, google_people.contacts, contacts.batch_mutation, calendar.create_event, calendar.update_event, calendar.delete_event, apple_notes.create_note, apple_notes.update_note, apple_contacts.create_contact, apple_contacts.update_contact, apple_contacts.merge_contacts, android_messages.send_message, apple_messages.mark_read, slack.mark_conversation_read, slack.send_message, screen_timelapse.purge_moment, printer.print_document, resideo.set_thermostat, or pdw.mutation_policy", index, mutationType)
 	}

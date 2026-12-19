@@ -5479,6 +5479,7 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
     ),
     "whoop_private_sync_state": _state("per-collection private-API scan watermark"),
     "mcp_connections": _state("encrypted MCP proxy connection configuration and OAuth credentials; not synced source events"),
+    "onepassword_connections": _state("encrypted 1Password Service Account connection configuration; not synced source events"),
     "app_access_tokens": _state("hashed bearer tokens issued beside PDW_SECRET_TOKEN and single-use cli_authorize codes; not synced source events"),
     "external_feed_items": _state("bounded outgoing feed projections; authoritative recordings remain reachable through the voice timeline adapter and marts_voice_memos.recordings"),
     "slack_sessions": _state("pasted Slack web session credential (xoxc token + `d` cookie)"),

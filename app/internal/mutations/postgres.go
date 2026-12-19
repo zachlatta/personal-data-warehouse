@@ -1795,6 +1795,20 @@ func normalizeForStorage(input CreateRequestInput) ([]storedMutation, error) {
 					"print_document": printDocumentPreview(doc),
 				},
 			})
+		case OnePasswordGetCredentialOperation:
+			payload, preview, err := onePasswordPayloadAndPreview(mutation)
+			if err != nil {
+				return nil, fmt.Errorf("mutation %d %w", index, err)
+			}
+			out = append(out, storedMutation{
+				Provider:  OnePasswordProvider,
+				Operation: OnePasswordGetCredentialOperation,
+				Account:   account,
+				Title:     optionalTitle(mutation.Title, "1Password login"),
+				Reason:    reason,
+				Payload:   payload,
+				Preview:   preview,
+			})
 		case AppleMessagesMarkReadOperation:
 			if err := validateAppleMessagesMarkRead(mutation); err != nil {
 				return nil, fmt.Errorf("mutation %d %w", index, err)

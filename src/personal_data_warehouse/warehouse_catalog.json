@@ -4885,6 +4885,17 @@
       "secret": true
     },
     {
+      "id": "onepassword_connections",
+      "kind": "table",
+      "layer": "private",
+      "domain": "private",
+      "schema": "private",
+      "name": "onepassword_connections",
+      "discoverable": false,
+      "query_access": "denied",
+      "secret": true
+    },
+    {
       "id": "external_feed_items",
       "kind": "table",
       "layer": "ops",

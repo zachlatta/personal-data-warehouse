@@ -53,12 +53,16 @@ type Typed[I any, O any] struct {
 	// MetaField is the tool's MCP _meta, e.g. the MCP Apps view that renders
 	// its calls (mcpapps.ToolMeta). The CLI/HTTP surface does not carry it.
 	MetaField mcp.Meta
+	// SuppressLogOutput prevents the tool's output from being written to logs
+	// on either MCP or HTTP/CLI surfaces (used for secret-bearing responses).
+	SuppressLogOutput bool
 }
 
 func (t *Typed[I, O]) Name() string        { return t.NameStr }
 func (t *Typed[I, O]) Title() string       { return t.TitleStr }
 func (t *Typed[I, O]) Description() string { return t.DescriptionStr }
 func (t *Typed[I, O]) Surfaces() Surface   { return t.SurfacesField }
+func (t *Typed[I, O]) LogOutput() bool     { return !t.SuppressLogOutput }
 
 func (t *Typed[I, O]) InputSchema() (*jsonschema.Schema, error) {
 	var zero I
@@ -237,7 +241,11 @@ func (t *Typed[I, O]) mcpCallToolResult(ctx context.Context, input I, hooks Hook
 	}
 	isErr := t.IsError != nil && t.IsError(out)
 	if hooks.OnResult != nil {
-		hooks.OnResult(ctx, t.NameStr, out, isErr, nil)
+		logged := any(out)
+		if t.SuppressLogOutput {
+			logged = "<not logged>"
+		}
+		hooks.OnResult(ctx, t.NameStr, logged, isErr, nil)
 	}
 	if mc, ok := any(out).(MultiContentMarshaler); ok {
 		return mc.MCPCallToolResult(isErr)

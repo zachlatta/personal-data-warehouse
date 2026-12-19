@@ -972,7 +972,7 @@ def test_connections_finding_marks_attention_at_80_percent_and_lists_application
         connections_finding,
     )
 
-    now = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+    now = datetime.now(tz=UTC)
     ok_finding = connections_finding(
         max_connections=60,
         by_application={"pdw-app/query": 10, "pdw-dagster": 8},

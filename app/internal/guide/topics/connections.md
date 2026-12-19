@@ -94,3 +94,22 @@ the sweep heartbeat and failures. Clients caching definitions may need to reconn
 `last_error` means the provider refused the refresh grant or a sign-in (reconnect it in Connections);
 an error starting `transient:` is a token endpoint that was briefly down, and a call
 failing that way says so: retry it shortly rather than reconnecting.
+
+## 1Password connections
+
+When a 1Password Service Account connection is configured on `/connections` and shared with
+this client, three tools are available for approval-gated website logins:
+
+1. `onepassword_search` — search item **metadata only** (by `query`, `url`, `vault`, or
+   `category`). Returns `vault_id`, `item_id`, title, websites, and tags; never secrets.
+2. `onepassword_request_credential` — request human approval for one specific `vault_id` +
+   `item_id` with a clear `reason` (and optional `url`). PDW verifies the item metadata live
+   from 1Password and queues a Mutation Review request (phone push + `/mutation-review`).
+   No policy can auto-approve credential retrieval.
+3. `onepassword_get_credential` — after approval, call with `request_id` to retrieve the
+   item. Strictly bound to the requesting client/token, valid for 10 minutes after approval,
+   and one-time use. Non-secret metadata (`username`, `title`, `websites`) is returned
+   directly; secrets (`password`, computed `otp_code`, `notes`, custom fields) are
+   base64-JSON encoded in `credential.credential_secret` (`credential_secret_encoding:
+   "base64_json"`) so transcript redaction masks them automatically. Decode in memory when
+   logging in and never print or echo decoded secrets into logs, notes, commits, or messages.

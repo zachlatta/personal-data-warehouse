@@ -130,6 +130,9 @@ func (h *handler) handleToolCall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.logger.InfoContext(r.Context(), "API tool result", "tool", name, "client", pdwauth.ClientNameFromContext(r.Context()), "is_error", isErr, "output", loggedOutput(t, out))
+	if policy, ok := t.(interface{ LogOutput() bool }); ok && !policy.LogOutput() {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	// Soft IsError (per-statement errors etc.) returns 200 with data;
 	// callers inspect partial-success fields in the body. Matches MCP.
 	_ = isErr

@@ -121,6 +121,10 @@ func NewPostgresStore(databaseURL, secret string, previous ...string) (*Postgres
 }
 func (s *PostgresStore) Close() error { return s.db.Close() }
 
+// DB exposes the shared bounded connection pool so sibling connection stores
+// (such as 1Password connections) stay within pgpool.AppPoolBudget.
+func (s *PostgresStore) DB() *sql.DB { return s.db }
+
 // plainStatus is the status stored in plain text: a deleted or disabled
 // connection says so, whatever its last runtime status was.
 func plainStatus(c record) string {

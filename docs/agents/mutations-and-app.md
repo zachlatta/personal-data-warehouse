@@ -503,6 +503,25 @@ capability.
   (`app/internal/server/mcp_apps_test.go`) runs the presigned inline review flow end to end on
   PDW's real auth.
 
+## 1Password credential approvals
+
+`onepassword.get_credential` (`app/internal/mutations/onepassword.go`,
+`app/internal/onepassword/`) gates 1Password secret retrieval behind the same review queue,
+phone push notifications, `/mutation-review`, and inline MCP Apps review (`ui://pdw/mutation-review`):
+
+- **Never raw-proposable, never auto-approvable.** `TypeRuleFor` sets `AgentProposable: false`
+  and `AutoApprovable: false`, so agents must call `onepassword_request_credential` (which
+  verifies the vault and item title/websites live from 1Password metadata before creating
+  the request) and no policy grant can ever auto-approve secret retrieval.
+- **No worker runs it and no secret touches Postgres.** Neither the Python cloud worker nor
+  any device worker claims `provider = 'onepassword'`. After explicit human approval, the
+  requesting agent calls `onepassword_get_credential(request_id)`, which atomically checks
+  caller binding (`requested_by_token_id` or `requested_by`), non-policy human approval,
+  10-minute TTL, and live connection/vault access, fetches the item from 1Password via the
+  pure-Go WASM SDK, marks the request `succeeded` with a strictly non-secret receipt
+  (`retrieved_at`, `retrieved_by`, `vault_id`, `item_id`), and returns the credential
+  ephemerally with `LogOutput() == false` and `Cache-Control: no-store`.
+
 ## Google Drive reviewed writes
 
 `google_drive.upload_file`, `create_folder`, `add_permission`, `update_permission`

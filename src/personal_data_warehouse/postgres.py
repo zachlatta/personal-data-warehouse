@@ -1715,6 +1715,11 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
     "mcp_connections": TableSpec(
         ("name", "payload", "updated_at", "status", "status_changed_at", "last_error"), ("name",), "updated_at"
     ),
+    # Owner-managed 1Password Service Account connections, AES-GCM encrypted
+    # by the Go app under PDW_SECRET_TOKEN. Denied to pdw_query.
+    "onepassword_connections": TableSpec(
+        ("name", "payload", "updated_at", "status", "last_error"), ("name",), "updated_at"
+    ),
     # PK (account, session_key) is load-bearing: the app's publish endpoint
     # upserts this same table with ON CONFLICT (account, session_key). See
     # app/internal/slacksession/store.go.
@@ -8246,7 +8251,7 @@ class PostgresWarehouse:
         See personal_data_warehouse/pipeline_health.py: the tables hold measured
         facts, the views turn them into a live status.
         """
-        self._ensure_table_group(["mcp_connections"])
+        self._ensure_table_group(["mcp_connections", "onepassword_connections"])
         # One row per MCP connection the app proxies. Until 2026-11-23 the
         # status lived only inside the sealed payload, so a connection whose
         # refresh grant was revoked (about 11 hours on 2026-11-22..23) showed

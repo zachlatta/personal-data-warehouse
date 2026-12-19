@@ -28,6 +28,7 @@ import (
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mutations"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/notifications"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/objectstore"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/onepassword"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/push"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/query"
@@ -593,6 +594,7 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 	nativeResources := nativeAppResources(mutationSvc)
 	mcpServer := newMCPServerFromRegistry(registry, slog.Default(), nativeResources...)
 	var proxy *mcpproxy.Service
+	var opSvc *onepassword.Service
 	if cfg.PostgresDatabaseURL != "" {
 		store, err := mcpproxy.NewPostgresStore(cfg.PostgresDatabaseURL, cfg.SecretToken, cfg.PreviousSecretToken)
 		if err != nil {
@@ -614,6 +616,24 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 				notifier.NotifyAsync(mcpAuthorizationFailedNotification(connection, cause))
 			})
 			proxy.Register(mux, authSvc.RequireStaticBearer())
+
+			if opStore, opErr := onepassword.NewPostgresStoreWithDB(store.DB(), cfg.SecretToken, cfg.PreviousSecretToken); opErr != nil {
+				logger.Error("1Password connection store could not initialize")
+			} else {
+				if cfg.PreviousSecretToken != "" {
+					go func() {
+						resealed, err := opStore.ResealUnderCurrentSecret(context.Background())
+						if err != nil {
+							logger.Error("1Password connections could not be re-encrypted under the current secret", "error", err)
+							return
+						}
+						logger.Info("1Password connections re-encrypted under the current secret", "connections", resealed)
+					}()
+				}
+				opSvc = onepassword.New(opStore, mutationSvc, onepassword.Options{HasReviewUI: baseURL != ""})
+				opSvc.Register(mux, authSvc.RequireStaticBearer())
+			}
+
 			cleanup = func() { _ = store.Close() }
 			if ctx != nil {
 				refreshDone := make(chan struct{})
@@ -650,19 +670,38 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 		mux.Handle("/api/connections", unavailable)
 		mux.Handle("/api/connections/", unavailable)
 	}
+	if opSvc == nil {
+		unavailable := authSvc.RequireStaticBearer()(pdwauth.RequireRoot(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "1Password connections require the application database", http.StatusServiceUnavailable)
+		})))
+		mux.Handle(onepassword.APIPath, unavailable)
+		mux.Handle(onepassword.APIPath+"/", unavailable)
+	}
 	// snapshot is the registry plus the connections the caller is allowed,
 	// and the MCP Apps views (PDW's own and those connections') it may read.
 	snapshot := func(ctx context.Context) (*tool.Registry, []mcpapps.Resource) {
-		if proxy == nil {
+		var proxied []tool.Tool
+		var views []mcpapps.Resource
+		if proxy != nil {
+			var err error
+			proxied, views, err = proxy.Snapshot(ctx)
+			if err != nil {
+				// Core warehouse tools remain usable during a connection-store outage.
+				logger.WarnContext(ctx, "MCP connections unavailable; serving warehouse tools only")
+			}
+		}
+		var opTools []tool.Tool
+		if opSvc != nil {
+			var err error
+			opTools, err = opSvc.Tools(ctx)
+			if err != nil {
+				logger.WarnContext(ctx, "1Password connections unavailable; serving warehouse tools only")
+			}
+		}
+		if len(proxied) == 0 && len(opTools) == 0 && len(views) == 0 {
 			return registry, nativeResources
 		}
-		proxied, views, err := proxy.Snapshot(ctx)
-		if err != nil {
-			// Core warehouse tools remain usable during a connection-store outage.
-			logger.WarnContext(ctx, "MCP connections unavailable; serving warehouse tools only")
-			return registry, nativeResources
-		}
-		return tool.NewRegistry(registry.All(), proxied), append(slices.Clone(nativeResources), views...)
+		return tool.NewRegistry(registry.All(), proxied, opTools), append(slices.Clone(nativeResources), views...)
 	}
 	// Stateless: every tool here is a self-contained request/response, and
 	// clients (notably the Claude connector) reuse their Mcp-Session-Id across
@@ -670,7 +709,7 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 	// "session not found" 404s, which the connector treated as the server
 	// being down, so its tools never loaded for that conversation.
 	mcpHandler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
-		if proxy == nil {
+		if proxy == nil && opSvc == nil {
 			return mcpServer
 		}
 		current, resources := snapshot(r.Context())

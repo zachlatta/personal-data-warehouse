@@ -94,3 +94,50 @@ shared between tool calls. Each tool call uses a fresh upstream session. Clients
 cache tool lists need to reconnect after adding or changing connections.
 
 Reference: [MCP authorization](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization).
+
+## 1Password connections
+
+`/connections` also manages 1Password Service Account connections via the official pure-Go
+WASM SDK (`github.com/1password/onepassword-sdk-go`). No extra container, daemon, or `op`
+CLI binary is required.
+
+### Operator setup
+
+1. In 1Password.com, open **Developer → Service Accounts** and create a new Service Account
+   with **read-only** access to only the vault(s) you want agents to discover.
+2. Copy the generated Service Account token (`ops_…`).
+3. Open `/connections` in the PDW web app (signed in with `PDW_SECRET_TOKEN`), add a
+   1Password connection with a name (e.g. `personal`), the token, an optional comma-separated
+   vault allowlist, and the allowed PDW client names (or all authenticated clients).
+4. Click **Add 1Password connection** (or **Test connection**) to verify the token and view
+   the accessible vaults.
+
+Configuration is stored in `private.onepassword_connections` (denied to `pdw_query`),
+AES-GCM encrypted under a domain-separated key derived from `PDW_SECRET_TOKEN` with the
+connection name as associated data (`PreviousSecretToken` rotation reseals rows on startup).
+All `/api/connections/onepassword` management endpoints require the master secret
+(`ScopeRoot`) and return `Cache-Control: no-store`; the token is never returned by any API
+or logged, and upstream errors are redacted before storage or display.
+
+### Approval-gated agent workflow
+
+Shared clients receive three tools on both `/mcp` and `/api/tools` (`pdw call`):
+
+- `onepassword_search`: lists/searches **non-secret item metadata only** (vault, `item_id`,
+  title, category, website URLs, tags) across allowed vaults. Never fetches passwords or OTP
+  codes.
+- `onepassword_request_credential`: verifies the target vault and item live against
+  1Password metadata (so the reviewer sees authoritative titles and URLs, never agent-spoofed
+  labels) and queues a `onepassword.get_credential` request in PDW Mutation Review (triggering
+  phone push notifications, `/mutation-review`, and inline MCP Apps review). No mutation
+  policy can ever auto-approve it.
+- `onepassword_get_credential`: after explicit human approval, lets **only the original
+  requesting token/client** retrieve the item **once** within 10 minutes of approval.
+  Non-secret metadata (`username`, `title`, `vault_id`, `websites`) is returned directly;
+  all secret values (`password`, computed `otp_code` — never the raw `otpauth://` seed —
+  `notes`, and custom fields) are base64-JSON encoded inside `credential.credential_secret`
+  (`credential_secret_encoding: "base64_json"`) so PDW's existing transcript redaction
+  boundary masks 100% of secrets if the tool result is ingested into agent-session storage,
+  timeline, or search. Retrieval atomically consumes the approval and records only a
+  non-secret audit receipt (`retrieved_at`, `retrieved_by`, `vault_id`, `item_id`), with
+  `LogOutput() == false` and `Cache-Control: no-store`.

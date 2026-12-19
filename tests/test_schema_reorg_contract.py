@@ -345,7 +345,7 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # +2 private: private.answer_benchmark_questions and _results, C16's
         # real questions, gold answers and the agent's graded answers.
         # +1 private: private.priority_benchmark_labels, the C2 label mirror.
-        "private": 18,  # encrypted MCP connections, HN session
+        "private": 19,  # encrypted MCP connections, 1Password connections, HN session
         # +2 internal: the row-trigger functions that keep
         # derived_search.chunk_vectors in step with chunks and embeddings.
         # +2 internal: the Feed tab's card-versioning trigger and the guard

@@ -221,7 +221,10 @@ CLOUD_MUTATION_PROVIDERS: tuple[str, ...] = tuple(
 )
 # pdw.mutation_policy rows are applied by the Go app inside the approving
 # transaction (app/internal/mutations/policy_change.go) and never wait approved.
-APPLIED_AT_APPROVAL_MUTATION_PROVIDERS: tuple[str, ...] = ("pdw",)
+# onepassword.get_credential rows are claimed directly by the Go app when the
+# approved requester calls onepassword_get_credential (never by a worker, and
+# secrets are never persisted in Postgres).
+APPLIED_AT_APPROVAL_MUTATION_PROVIDERS: tuple[str, ...] = ("pdw", "onepassword")
 
 
 def build_cloud_mutation_executors(*, settings, warehouse, logger) -> CloudMutationExecutors:
