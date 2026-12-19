@@ -4312,18 +4312,27 @@ TIMESTAMP_COLUMNS = {
 # Apple, then work Google; any other Google account keeps its own name and
 # ranks last.
 #
-# An identifier links the cards holding it when it marks one person: no book
-# holds it on two cards, or every card holding it carries the same non-empty
-# name (a duplicated card). An identifier on cards whose names differ is a
-# shared family or office number and links nothing; each holder lists it in
-# shared_identifiers instead. Names therefore only withhold a link or flag a
-# disagreement; they never create one. People are the connected components of
-# the linking identifiers, found with a recursive walk (a few hundred
-# milliseconds over the whole books, measured December 2026).
+# Names are compared on letters and digits only, lowercased, so "Example. co"
+# and "Example.co" agree; a name that is an email address or has no letters
+# (Apple shows an unnamed card's email or number) counts as no name.
 #
-# Edges are built by grouping each identifier's holders rather than by
-# self-joining the points: the planner estimates one row out of the jsonb
-# expansion in contact_points and picks a nested loop that took ten seconds.
+# An identifier links the cards holding it when their names do not conflict
+# and either no book holds it twice or every holder is named (a duplicated
+# card). An identifier on cards whose names conflict links nothing on its own:
+# it may be an office line or a family email, and one shared value is no
+# evidence that two differently named cards are one person. Two such cards are
+# linked only when they corroborate each other by sharing at least two
+# identifiers that no book holds twice (a nickname with the same email and
+# phone). A group that still holds conflicting names without that
+# corroboration (reached through an unnamed card) is 'ambiguous' and names no
+# preferred card. Names therefore only withhold a link or flag a disagreement;
+# they never create one.
+#
+# People are the connected components of the links, found with a recursive walk
+# (well under a second over the whole books, measured December 2026). Edges
+# come from grouping each identifier's holders, not from self-joining the
+# points: the planner estimates one row out of the jsonb expansion in
+# contact_points and picked a nested loop that took ten seconds.
 _CONTACT_BOOK_SQL = """CASE
             WHEN c.source = 'apple_contacts' THEN 'apple'
             WHEN c.source = 'google_people' AND lower(split_part(c.account, '@', 2)) = 'zachlatta.com'
@@ -4331,6 +4340,12 @@ _CONTACT_BOOK_SQL = """CASE
             WHEN c.source = 'google_people' AND lower(split_part(c.account, '@', 2)) = 'hackclub.com'
                 THEN 'work_google'
             ELSE c.source || ':' || c.account
+        END"""
+
+_CONTACT_NAME_KEY_SQL = """CASE
+            WHEN trim(c.display_name) ~ '^[^[:space:]@]+@[^[:space:]@]+$' THEN NULL
+            WHEN c.display_name !~ '[[:alpha:]]' THEN NULL
+            ELSE NULLIF(lower(regexp_replace(c.display_name, '[^[:alnum:]]', '', 'g')), '')
         END"""
 
 _CONTACT_PEOPLE_VIEW_SQL = f"""
@@ -4347,7 +4362,7 @@ WITH RECURSIVE cards AS (
         c.source_updated_at,
         {_CONTACT_BOOK_SQL} AS book,
         json_build_array(c.source, c.account, c.source_kind, c.address_book_id, c.card_id)::text AS card_key,
-        NULLIF(regexp_replace(lower(trim(c.display_name)), '[[:space:]]+', ' ', 'g'), '') AS name_key
+        {_CONTACT_NAME_KEY_SQL} AS name_key
     FROM @clean_contacts c
 ), ranked AS (
     SELECT
@@ -4356,37 +4371,50 @@ WITH RECURSIVE cards AS (
             AS book_rank
     FROM cards
 ), points AS (
-    SELECT DISTINCT r.card_key, r.book, r.name_key, p.point_type, p.normalized_value
+    SELECT DISTINCT r.card_key, r.book, r.name_key, p.point_type || ':' || p.normalized_value AS identifier
     FROM @clean_contact_points p
     JOIN ranked r
       ON (r.source, r.account, r.source_kind, r.address_book_id, r.card_id)
        = (p.source, p.account, p.source_kind, p.address_book_id, p.card_id)
     WHERE p.normalized_value <> ''
 ), in_book AS (
-    SELECT points.*, count(*) OVER (PARTITION BY point_type, normalized_value, book) AS cards_in_book
+    SELECT points.*, count(*) OVER (PARTITION BY identifier, book) AS cards_in_book
     FROM points
 ), classified AS (
     SELECT
         card_key,
-        point_type || ':' || normalized_value AS identifier,
-        CASE
-            WHEN count(*) OVER holders = 1 THEN 'own'
-            WHEN max(cards_in_book) OVER holders = 1 THEN 'link'
-            WHEN bool_and(name_key IS NOT NULL) OVER holders
-                 AND min(name_key) OVER holders = max(name_key) OVER holders THEN 'link'
-            ELSE 'shared'
-        END AS kind
+        identifier,
+        count(*) OVER holders AS holders,
+        max(cards_in_book) OVER holders = 1 AS one_per_book,
+        COALESCE(min(name_key) OVER holders <> max(name_key) OVER holders, false) AS names_conflict,
+        bool_and(name_key IS NOT NULL) OVER holders AS all_named
     FROM in_book
-    WINDOW holders AS (PARTITION BY point_type, normalized_value)
+    WINDOW holders AS (PARTITION BY identifier)
+), linking AS (
+    SELECT card_key, identifier
+    FROM classified
+    WHERE holders > 1 AND NOT names_conflict AND (one_per_book OR all_named)
+), corroborating AS (
+    SELECT identifier, array_agg(card_key) AS card_keys
+    FROM classified
+    WHERE holders > 1 AND one_per_book
+    GROUP BY identifier
+), corroborated AS (
+    SELECT a, b
+    FROM corroborating, unnest(card_keys) a, unnest(card_keys) b
+    WHERE a < b
+    GROUP BY a, b
+    HAVING count(*) >= 2
 ), identifier_holders AS (
     SELECT array_agg(card_key) AS card_keys
-    FROM classified
-    WHERE kind = 'link'
+    FROM linking
     GROUP BY identifier
 ), edges AS (
-    SELECT DISTINCT a, b
-    FROM identifier_holders, unnest(card_keys) a, unnest(card_keys) b
-    WHERE a <> b
+    SELECT a, b FROM identifier_holders, unnest(card_keys) a, unnest(card_keys) b WHERE a <> b
+    UNION
+    SELECT a, b FROM corroborated
+    UNION
+    SELECT b, a FROM corroborated
 ), reach AS (
     SELECT card_key AS card, card_key AS other FROM ranked
     UNION
@@ -4402,6 +4430,8 @@ WITH RECURSIVE cards AS (
         count(*) AS card_count,
         count(*) - count(DISTINCT book) AS extra_cards_in_a_book,
         count(DISTINCT name_key) AS name_count,
+        array_agg(card_key) FILTER (WHERE name_key IS NOT NULL) AS named_cards,
+        array_agg(name_key) FILTER (WHERE name_key IS NOT NULL) AS card_names,
         (array_agg(book || ':' || card_id ORDER BY book_rank, card_id, card_key))[1] AS person_id,
         (array_agg(card_key ORDER BY book_rank, card_id, card_key))[1] AS first_card
     FROM grouped
@@ -4413,6 +4443,15 @@ WITH RECURSIVE cards AS (
             WHEN card_count = 1 THEN 'single'
             WHEN extra_cards_in_a_book > 0 AND name_count <= 1 THEN 'duplicate_cards'
             WHEN extra_cards_in_a_book > 0 THEN 'ambiguous'
+            WHEN name_count > 1 AND EXISTS (
+                -- Two differently named cards that never corroborated each other.
+                SELECT 1
+                FROM unnest(named_cards, card_names) AS x(card, name),
+                     unnest(named_cards, card_names) AS y(card, name)
+                WHERE x.card < y.card
+                  AND x.name <> y.name
+                  AND NOT EXISTS (SELECT 1 FROM corroborated c WHERE c.a = x.card AND c.b = y.card)
+            ) THEN 'ambiguous'
             WHEN name_count > 1 THEN 'names_differ'
             ELSE 'copies'
         END AS match_status
@@ -4430,12 +4469,25 @@ WITH RECURSIVE cards AS (
         GROUP BY root, trim(display_name)
     ) n
     GROUP BY root
+), placed AS (
+    -- Each identifier on each card, with whether the card's own person holds it
+    -- on another card (it linked them) and whether another person holds it too
+    -- (it identifies nobody in particular).
+    SELECT
+        p.card_key,
+        p.identifier,
+        count(*) OVER (PARTITION BY p.identifier, g.root) > 1 AS within_person,
+        min(g.root) OVER (PARTITION BY p.identifier) <> max(g.root) OVER (PARTITION BY p.identifier)
+            AS across_people
+    FROM points p
+    JOIN grouped g ON g.card_key = p.card_key
 ), card_identifiers AS (
     SELECT
         card_key,
-        array_agg(identifier ORDER BY identifier) FILTER (WHERE kind = 'link') AS linked_by,
-        array_agg(identifier ORDER BY identifier) FILTER (WHERE kind = 'shared') AS shared_identifiers
-    FROM classified
+        array_agg(identifier ORDER BY identifier) FILTER (WHERE within_person AND NOT across_people)
+            AS linked_by,
+        array_agg(identifier ORDER BY identifier) FILTER (WHERE across_people) AS shared_identifiers
+    FROM placed
     GROUP BY card_key
 )
 SELECT
@@ -4470,6 +4522,9 @@ LEFT JOIN card_identifiers ci ON ci.card_key = g.card_key
 # per (person, email/phone): which of the person's books hold it, which lack
 # it, and how many other people carry the same value, so an agent sees where
 # the books disagree and which numbers identify nobody in particular.
+#
+# point_values keeps every raw spelling the cards wrote: contact_points holds
+# one row per card and value with each spelling in its point_values array.
 _CONTACT_PERSON_POINTS_VIEW_SQL = """
 CREATE OR REPLACE VIEW @marts_contacts_person_points AS
 WITH member_points AS (
@@ -4481,7 +4536,7 @@ WITH member_points AS (
         pe.book_rank,
         p.point_type,
         p.normalized_value,
-        trim(v.point_value) AS point_value
+        v.point_value
     FROM @marts_contacts_people pe
     JOIN @clean_contact_points p
       ON (p.source, p.account, p.source_kind, p.address_book_id, p.card_id)
@@ -23327,6 +23382,10 @@ class PostgresWarehouse:
                 display_name, organization, source_updated_at,
                 point_type, normalized_value
             """.replace("__PHONE_KEY__", contact_phone_key_sql("p.point_value")),
+            # The cross-book lookup and the Apple Messages views read
+            # contact_points; a drifted definition drops them first (lookup
+            # views before people, messages mart before apple_messages), and
+            # ensure_contacts_tables recreates them right after.
             dependents=(
                 "marts_contacts_person_points",
                 "marts_contacts_people",
@@ -23336,7 +23395,11 @@ class PostgresWarehouse:
         )
 
     def _ensure_contact_people_views(self) -> None:
-        self._ensure_view("marts_contacts_people", _CONTACT_PEOPLE_VIEW_SQL)
+        self._ensure_view(
+            "marts_contacts_people",
+            _CONTACT_PEOPLE_VIEW_SQL,
+            dependents=("marts_contacts_person_points",),
+        )
         self._ensure_view("marts_contacts_person_points", _CONTACT_PERSON_POINTS_VIEW_SQL)
 
     def _ensure_clean_apple_messages_view(self) -> None:

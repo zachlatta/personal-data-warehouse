@@ -224,7 +224,7 @@ def test_same_named_duplicates_in_one_book_join_but_name_no_preferred_card(wareh
     assert {tuple(row["shared_identifiers"]) for row in people.values()} == {()}
 
 
-def test_one_card_matching_two_different_cards_in_another_book_is_ambiguous(
+def test_a_card_matching_two_differently_named_cards_links_only_where_names_agree(
     warehouse: PostgresWarehouse,
 ) -> None:
     _seed(
@@ -236,33 +236,182 @@ def test_one_card_matching_two_different_cards_in_another_book_is_ambiguous(
 
     people = _people(warehouse)
 
+    riley, robin = people["apple:A1:ABPerson"], people["personal_google:people/c2"]
+    assert riley["person_id"] == "personal_google:people/c1"
+    assert riley["match_status"] == "copies"
+    assert robin["person_id"] == "personal_google:people/c2"
+    assert riley["shared_identifiers"] == robin["shared_identifiers"] == ["email:robin@example.test"]
+
+
+def test_an_unnamed_card_bridging_two_named_cards_in_one_book_is_ambiguous(
+    warehouse: PostgresWarehouse,
+) -> None:
+    _seed(
+        warehouse,
+        _card("apple", "A1:ABPerson", "", emails=["robin@example.test"], phones=["555-010-0005"]),
+        _card("personal_google", "people/c1", "Riley Example", phones=["555-010-0005"]),
+        _card("personal_google", "people/c2", "Robin Example", emails=["robin@example.test"]),
+    )
+
+    people = _people(warehouse)
+
+    assert len({row["person_id"] for row in people.values()}) == 1
     assert {row["match_status"] for row in people.values()} == {"ambiguous"}
     assert {row["is_preferred"] for row in people.values()} == {0}
     assert people["apple:A1:ABPerson"]["person_names"] == ["Riley Example", "Robin Example"]
 
 
-def test_copies_whose_names_disagree_stay_linked_and_show_both_names(warehouse: PostgresWarehouse) -> None:
+def test_one_office_number_on_differently_named_cards_in_two_books_links_nobody(
+    warehouse: PostgresWarehouse,
+) -> None:
+    office = "+1 555 010 0042"
     _seed(
         warehouse,
-        _card("apple", "A1:ABPerson", "Alex Q.", emails=["alex@example.test"], phones=["555-010-0007"]),
+        _card("apple", "A1:ABPerson", "Pat Example", phones=[office]),
+        _card("personal_google", "people/c1", "Sam Sample", phones=[office]),
+    )
+
+    people = _people(warehouse)
+
+    pat, sam = people["apple:A1:ABPerson"], people["personal_google:people/c1"]
+    assert pat["person_id"] != sam["person_id"]
+    assert pat["person_card_count"] == sam["person_card_count"] == 1
+    assert pat["linked_by"] == sam["linked_by"] == []
+    assert pat["shared_identifiers"] == sam["shared_identifiers"] == ["phone:15550100042"]
+    assert [(p["person_id"], p["point_status"]) for p in _points(warehouse, "15550100042")] == [
+        ("apple:A1:ABPerson", "shared_with_other_people"),
+        ("personal_google:people/c1", "shared_with_other_people"),
+    ]
+
+
+def test_a_nickname_sharing_one_identifier_stays_a_separate_candidate(warehouse: PostgresWarehouse) -> None:
+    _seed(
+        warehouse,
+        _card("apple", "A1:ABPerson", "Alex Q.", emails=["alex@example.test"]),
         _card("personal_google", "people/c1", "Alexander Quinn", emails=["alex@example.test"]),
     )
 
     people = _people(warehouse)
 
+    apple, personal = people["apple:A1:ABPerson"], people["personal_google:people/c1"]
+    assert apple["person_id"] != personal["person_id"]
+    assert apple["shared_identifiers"] == personal["shared_identifiers"] == ["email:alex@example.test"]
+
+
+def test_a_nickname_corroborated_by_two_identifiers_is_one_person_and_shows_both_names(
+    warehouse: PostgresWarehouse,
+) -> None:
+    _seed(
+        warehouse,
+        _card(
+            "apple",
+            "A1:ABPerson",
+            "Alex Q.",
+            emails=["alex@example.test"],
+            phones=["555-010-0006", "555-010-0007"],
+        ),
+        _card("personal_google", "people/c1", "Alexander Quinn", emails=["alex@example.test"], phones=["5550100006"]),
+    )
+
+    people = _people(warehouse)
+
     personal = people["personal_google:people/c1"]
+    assert people["apple:A1:ABPerson"]["person_id"] == personal["person_id"]
     assert personal["match_status"] == "names_differ"
     assert personal["is_preferred"] == 1
     assert personal["person_names"] == ["Alexander Quinn", "Alex Q."]
+    assert personal["linked_by"] == ["email:alex@example.test", "phone:15550100006"]
+    assert personal["shared_identifiers"] == []
 
     phone = _points(warehouse, "15550100007")
     assert [(p["books"], p["missing_from_books"], p["point_status"]) for p in phone] == [
         (["apple"], ["personal_google"], "missing_from_some_books")
     ]
-    email = _points(warehouse, "alex@example.test")
-    assert [(p["books"], p["missing_from_books"], p["point_status"], p["point_values"]) for p in email] == [
-        (["personal_google", "apple"], [], "in_every_book", ["alex@example.test"])
+    shared = _points(warehouse, "15550100006")
+    assert [(p["books"], p["point_status"], p["point_values"]) for p in shared] == [
+        (["personal_google", "apple"], "in_every_book", ["555-010-0006", "5550100006"])
     ]
+
+
+def test_punctuation_and_an_email_shown_as_the_name_do_not_count_as_different_names(
+    warehouse: PostgresWarehouse,
+) -> None:
+    _seed(
+        warehouse,
+        _card("apple", "A1:ABPerson", "Example. co Support", emails=["support@example.test"]),
+        _card("personal_google", "people/c1", "Example.co Support", emails=["support@example.test"]),
+        _card("apple", "A2:ABPerson", "pat@example.test", emails=["pat@example.test"]),
+        _card("personal_google", "people/c2", "Pat Example", emails=["pat@example.test"]),
+    )
+
+    people = _people(warehouse)
+
+    assert people["apple:A1:ABPerson"]["person_id"] == "personal_google:people/c1"
+    assert people["apple:A2:ABPerson"]["person_id"] == "personal_google:people/c2"
+    assert {row["match_status"] for row in people.values()} == {"copies"}
+
+
+def test_conflicting_names_joined_through_an_unnamed_card_are_ambiguous(warehouse: PostgresWarehouse) -> None:
+    _seed(
+        warehouse,
+        _card("apple", "A1:ABPerson", "Pat Example", emails=["pat@example.test"]),
+        _card("personal_google", "people/c1", "", emails=["pat@example.test"], phones=["555-010-0008"]),
+        _card("work_google", "people/w1", "Sam Sample", phones=["555-010-0008"]),
+    )
+
+    people = _people(warehouse)
+
+    assert len({row["person_id"] for row in people.values()}) == 1
+    assert {row["match_status"] for row in people.values()} == {"ambiguous"}
+    assert {row["is_preferred"] for row in people.values()} == {0}
+
+
+def test_lookup_reads_one_row_per_card_value_contact_points_and_survives_its_drift_rebuild(
+    warehouse: PostgresWarehouse,
+) -> None:
+    # contact_points keeps one row per card and value with every raw spelling in
+    # point_values. The lookup must keep every spelling, and must be dropped and
+    # rebuilt when the ensure path replaces a contact_points whose columns drifted.
+    _seed(
+        warehouse,
+        _card("apple", "A1:ABPerson", "Pat Example", phones=["(555) 010-0009", "555.010.0009"]),
+        _card("personal_google", "people/c1", "Pat Example", phones=["5550100009"]),
+    )
+
+    points = _points(warehouse, "15550100009")
+    assert [(p["person_id"], p["point_values"]) for p in points] == [
+        ("personal_google:people/c1", ["(555) 010-0009", "555.010.0009", "5550100009"])
+    ]
+
+    # Another checkout's contact_points with a column this code does not define,
+    # with the lookup views built on top of it: CREATE OR REPLACE cannot drop the
+    # column, so the ensure path must drop the lookup views first.
+    current = warehouse._query(
+        "SELECT pg_get_viewdef(to_regclass(%s))", (warehouse.sql_relation("clean_contact_points"),)
+    )[0][0].strip().rstrip(";")
+    warehouse._command("DROP VIEW @marts_contacts_person_points")
+    warehouse._command("DROP VIEW @marts_contacts_people")
+    warehouse._command("DROP VIEW @clean_contact_points")
+    warehouse._command(
+        f"CREATE VIEW @clean_contact_points AS SELECT drifted.*, ''::text AS point_label FROM ({current}) drifted"
+    )
+    warehouse._ensure_contact_people_views()
+
+    warehouse.ensure_contacts_tables()
+
+    rebuilt = _points(warehouse, "15550100009")
+    assert [(p["person_id"], p["point_values"]) for p in rebuilt] == [
+        ("personal_google:people/c1", ["(555) 010-0009", "555.010.0009", "5550100009"])
+    ]
+    assert _people(warehouse)["apple:A1:ABPerson"]["match_status"] == "copies"
+    columns = {
+        row[0]
+        for row in warehouse._query(
+            "SELECT attname FROM pg_attribute WHERE attrelid = to_regclass(%s) AND attnum > 0",
+            (warehouse.sql_relation("clean_contact_points"),),
+        )
+    }
+    assert "point_label" not in columns
 
 
 def test_deleted_cards_are_left_out(warehouse: PostgresWarehouse) -> None:
