@@ -314,7 +314,7 @@ func reviewStatusTool(service *Service) tool.Tool {
 	return &tool.Typed[ReviewStatusInput, ReviewStatus]{
 		NameStr:        ReviewStatusToolName,
 		TitleStr:       "Mutation Review Status",
-		DescriptionStr: "Read-only status of a mutation request you proposed, for the inline mutation review view. It cannot approve, deny, edit or run anything; approval happens only in PDW's review page.",
+		DescriptionStr: "Read-only status of a mutation request you proposed, for the inline mutation review view. It cannot approve, deny, edit or run anything itself; for a pending request it returns a short-lived presigned inline_url the view frames for approve and reject.",
 		SurfacesField:  tool.SurfaceMCPOnly,
 		MetaField:      mcpapps.ToolMeta(ReviewAppURI, mcpapps.VisibilityApp),
 		Handle: func(ctx context.Context, in ReviewStatusInput) (ReviewStatus, error) {

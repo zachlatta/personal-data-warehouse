@@ -52,9 +52,9 @@ func (s *Service) now() time.Time {
 }
 
 // printDocumentInlineURL returns the URL that serves a print proposal's PDF
-// inline. When a signer is configured it carries a short-lived HMAC signature
-// so opening the link in a new tab or external browser from T3 works without
-// the partitioned inline-review cookie.
+// inline. When a signer is configured it carries a short-lived HMAC signature,
+// the only credential the PDF route accepts, so the link opens in a new tab or
+// external browser without any login.
 func (s *Service) printDocumentInlineURL(requestID, mutationID string) string {
 	path := InlineReviewPath + "/requests/" + url.PathEscape(requestID) + "/mutations/" + url.PathEscape(mutationID) + "/pdf"
 	if origin := s.origin(); origin != "" {
