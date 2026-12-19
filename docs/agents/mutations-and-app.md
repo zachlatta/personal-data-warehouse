@@ -747,9 +747,14 @@ claims older than 24 h (`--stale-after-hours`, at least 1). It reads only the wa
 `base_apple_contacts.cards` rows) inside `READ ONLY` transactions, and has no executor,
 Google client or `osascript` to call. Each operation gets one of four verdicts:
 
-- `superseded`: no card from this claim exists, and exactly one later succeeded create
-  for the same name and phones (and at least its emails) made a card the book holds
-  today. For a merge: another recorded merge already folded the cards into the same card.
+- `superseded`: no card from this claim exists, and exactly one succeeded create that
+  ran after the claim proposed the same name and phones (and at least its emails). The
+  card it made must still be in the book today, holding that name and every proposed
+  phone and email. Matching never rests on a name alone or on a phone suffix: numbers
+  compare whole, country code included (a bare ten-digit number reads as `+1`). A write
+  from before the claim never counts, and a later card whose contact points changed reads
+  `outcome_unknown`. For a merge: another recorded merge already folded the cards into the
+  same card.
 - `not_applied`: no card from this claim exists and nothing replaced it. For an update or
   delete: the card still carries the reviewed etag. For a merge: every card is still
   there and the kept card has not changed since before the claim.

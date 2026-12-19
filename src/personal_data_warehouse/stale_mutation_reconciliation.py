@@ -144,9 +144,39 @@ class ReconciliationSummary:
 # --------------------------------------------------------------------------- identity
 
 
-def _digits(value: Any) -> str:
-    digits = re.sub(r"\D", "", str(value or ""))
-    return digits[-10:] if len(digits) >= 7 else ""
+def _phone(value: Any) -> str:
+    """One phone number as a whole, country code included, never a suffix.
+
+    ``+44 7700 900123`` and ``+1 770 090 0123`` share their last ten digits and are
+    different numbers, so nothing is truncated. A number written with ``+`` or ``00``
+    keeps its own country code; a bare ten-digit number, or eleven starting with 1, is
+    read as North American (``+1``). Any other bare number has no country to compare
+    and only matches the same digits written the same bare way.
+    """
+    text = str(value or "").strip()
+    digits = re.sub(r"\D", "", text)
+    if len(digits) < 7:
+        return ""
+    if text.startswith("+"):
+        return "+" + digits
+    if digits.startswith("00"):
+        return "+" + digits[2:]
+    if len(digits) == 10:
+        return "+1" + digits
+    if len(digits) == 11 and digits.startswith("1"):
+        return "+" + digits
+    return "local:" + digits
+
+
+def _phones(items: Any) -> frozenset[str]:
+    """Every number in a phone list; Google's E.164 ``canonicalForm`` wins when present."""
+    out: set[str] = set()
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, Mapping):
+            out.add(_phone(item.get("canonicalForm") or item.get("value")))
+        else:
+            out.add(_phone(item))
+    return frozenset(p for p in out if p)
 
 
 def _text(value: Any) -> str:
@@ -170,8 +200,19 @@ class Identity:
 
     def delivered_by(self, other: Identity) -> bool:
         """``other`` creates the card this one would have: same name, same phones, and
-        at least every email this one carried (a later pass may add an email)."""
-        return bool(self.name) and self.name == other.name and self.phones == other.phones and self.emails <= other.emails
+        at least every email this one carried (a later pass may add an email). A name
+        alone is never enough: there must be a phone or an email to compare."""
+        return (
+            bool(self.name)
+            and bool(self.phones or self.emails)
+            and self.name == other.name
+            and self.phones == other.phones
+            and self.emails <= other.emails
+        )
+
+    def carried_by(self, card: Identity) -> bool:
+        """The card holds this name and every one of these phones and emails."""
+        return bool(self.name) and self.name == card.name and self.phones <= card.phones and self.emails <= card.emails
 
 
 def _name(given: Any, family: Any, fallback: Any = "") -> str:
@@ -190,7 +231,7 @@ def google_person_identity(person: Mapping[str, Any]) -> Identity:
     first = names[0] if names and isinstance(names[0], Mapping) else {}
     return Identity(
         name=_name(first.get("givenName"), first.get("familyName"), first.get("displayName")),
-        phones=frozenset(p for p in map(_digits, _values(person.get("phoneNumbers"))) if p),
+        phones=_phones(person.get("phoneNumbers")),
         emails=frozenset(e for e in map(_text, _values(person.get("emailAddresses"))) if e),
     )
 
@@ -198,13 +239,13 @@ def google_person_identity(person: Mapping[str, Any]) -> Identity:
 def apple_contact_identity(contact: Mapping[str, Any]) -> Identity:
     return Identity(
         name=_name(contact.get("given_name"), contact.get("family_name"), contact.get("organization")),
-        phones=frozenset(p for p in map(_digits, _values(contact.get("phones"))) if p),
+        phones=_phones(contact.get("phones")),
         emails=frozenset(e for e in map(_text, _values(contact.get("emails"))) if e),
     )
 
 
 def card_identity(card: Mapping[str, Any]) -> Identity:
-    phones = {_digits(card.get("primary_phone")), *map(_digits, _values(card.get("phones")))}
+    phones = {_phone(card.get("primary_phone")), *_phones(card.get("phones"))}
     emails = {_text(card.get("primary_email")), *map(_text, _values(card.get("emails")))}
     return Identity(
         name=_name(card.get("given_name"), card.get("family_name"), card.get("display_name")),
@@ -376,21 +417,45 @@ def _create_verdict(
             (f"{len(unexplained)} matching card(s) changed after the claim and no recorded write explains them",),
             evidence,
         )
-    live = {str(card["card_id"]) for card in book.cards if int(card.get("is_deleted") or 0) == 0}
-    delivered = [
-        s for s in book.successors
-        if s.mutation_id != mutation_id and s.card_id in live and identity.delivered_by(s.identity)
-    ]
-    if len({s.card_id for s in delivered}) == 1:
-        successor = delivered[0]
-        evidence.update(successor_mutation_id=successor.mutation_id, successor_request_id=successor.request_id,
-                        successor_card_id=successor.card_id)
-        return OperationVerdict(index, op, SUPERSEDED, ("no card from this claim exists",), evidence)
-    if delivered:
-        evidence["successor_card_ids"] = sorted({s.card_id for s in delivered})
+    proposing = [s for s in book.successors if s.mutation_id != mutation_id and identity.delivered_by(s.identity)]
+    # A write that ran before this claim cannot have replaced it.
+    earlier = [s for s in proposing if s.executed_at <= claimed_at]
+    later = [s for s in proposing if s.executed_at > claimed_at]
+    if earlier:
+        evidence["earlier_write_card_ids"] = sorted({s.card_id for s in earlier})
+    later_cards = sorted({s.card_id for s in later})
+    if len(later_cards) > 1:
+        evidence["successor_card_ids"] = later_cards
         return OperationVerdict(index, op, OUTCOME_UNKNOWN,
-                                (f"{len(evidence['successor_card_ids'])} later writes each deliver this card",), evidence)
+                                (f"{len(later_cards)} later writes each deliver this card",), evidence)
+    if later:
+        successor = later[0]
+        evidence.update(successor_mutation_id=successor.mutation_id, successor_request_id=successor.request_id,
+                        successor_card_id=successor.card_id, successor_executed_at=successor.executed_at.isoformat())
+        card = _card(book, successor.card_id)
+        # The later write's payload is not enough: the card it made must still hold
+        # this name and every phone and email this create proposed, today.
+        if card is None or int(card.get("is_deleted") or 0):
+            return OperationVerdict(index, op, OUTCOME_UNKNOWN,
+                                    ("the later write's card is no longer in the address book",), evidence)
+        current = card_identity(card)
+        if not identity.carried_by(current):
+            evidence["successor_card_missing"] = {
+                "name": identity.name != current.name,
+                "phones": len(identity.phones - current.phones),
+                "emails": len(identity.emails - current.emails),
+            }
+            return OperationVerdict(index, op, OUTCOME_UNKNOWN,
+                                    ("the later write's card no longer carries every proposed contact point",), evidence)
+        return OperationVerdict(
+            index, op, SUPERSEDED,
+            ("no card from this claim exists",
+             "a write after the claim made a card that still carries every proposed phone and email"),
+            evidence,
+        )
     reasons = ["no card from this claim exists", "no later write delivered the same card"]
+    if earlier:
+        reasons.append(f"{len(evidence['earlier_write_card_ids'])} matching card(s) came from a write before the claim")
     if preexisting:
         reasons.append(f"{len(preexisting)} matching card(s) predate the claim")
     return OperationVerdict(index, op, NOT_APPLIED, tuple(reasons), evidence)

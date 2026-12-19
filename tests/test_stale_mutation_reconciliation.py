@@ -79,10 +79,11 @@ def _mark_stale_claim(
         )
 
 
-def _record_success(warehouse: PostgresWarehouse, mutation_id: str, result: Mapping[str, Any], *, status: str = "observed") -> None:
+def _record_success(warehouse: PostgresWarehouse, mutation_id: str, result: Mapping[str, Any], *,
+                    status: str = "observed", executed_at: datetime = AFTER_CLAIM) -> None:
     warehouse._command(
         "UPDATE @upstream_mutations SET status = %s, result_json = %s::jsonb, executed_at = %s WHERE id = %s",
-        (status, reconcile.json.dumps(dict(result)), AFTER_CLAIM, mutation_id),
+        (status, reconcile.json.dumps(dict(result)), executed_at, mutation_id),
     )
 
 
@@ -552,3 +553,140 @@ def test_the_close_never_writes_success():
     assert "SET status = 'failed_terminal'" in body
     assert "succeeded" not in body.replace("Never writes ``succeeded``", "")
     assert "AND status = 'executing'" in body and "AND attempt_count = %s" in body
+
+
+# --------------------------------------------------------------------------- counterexamples
+# A replacement is claimed only for a write that ran after the claim, whose card still
+# holds every proposed contact point, matched on whole numbers. Everything else stays
+# open to a person (outcome_unknown) or says plainly that nothing replaced it.
+
+
+def _seed_stuck_and_later(
+    warehouse: PostgresWarehouse,
+    *,
+    stuck: Mapping[str, Any],
+    later: Mapping[str, Any],
+    card: Mapping[str, Any],
+    executed_at: datetime = AFTER_CLAIM,
+) -> str:
+    warehouse.ensure_contacts_tables()
+    seeded = _seed_mutation_request(warehouse, request_id="req_stuck", title="create",
+                                    mutations=[_google_batch(_create("a", stuck))])
+    other = _seed_mutation_request(warehouse, request_id="req_other", title="create too",
+                                   mutations=[_google_batch(_create("x", later))])
+    _record_success(warehouse, other["mutations"][0]["id"],
+                    {"operation_results": [{"op": "create_contact", "client_op_id": "x",
+                                            "resource_name": "people/other"}]},
+                    executed_at=executed_at)
+    warehouse.insert_contact_cards([dict(card)])
+    mutation_id = seeded["mutations"][0]["id"]
+    _mark_stale_claim(warehouse, [mutation_id])
+    return mutation_id
+
+
+def test_a_matching_write_from_before_the_claim_is_not_a_replacement(warehouse):
+    person = _person("Alex", "Sample", phone="+1 555 010 0001", email="alex@example.test")
+    mutation_id = _seed_stuck_and_later(
+        warehouse, stuck=person, later=person, executed_at=CLAIMED_AT - timedelta(days=1),
+        card=_google_card("people/other", "Alex", "Sample", phone="+15550100001", emails=["alex@example.test"],
+                          updated=CLAIMED_AT - timedelta(days=1)),
+    )
+    verdict = _plan(warehouse)[mutation_id]
+    assert verdict.verdict != reconcile.SUPERSEDED
+    assert verdict.verdict == reconcile.NOT_APPLIED
+    assert verdict.operations[0].evidence["earlier_write_card_ids"] == ["people/other"]
+    assert "successor_card_id" not in verdict.operations[0].evidence
+
+
+@pytest.mark.parametrize(
+    "card_phone, card_emails, missing",
+    [
+        ("+15550100099", ["alex@example.test"], {"name": False, "phones": 1, "emails": 0}),  # phone changed
+        ("+15550100001", ["new@example.test"], {"name": False, "phones": 0, "emails": 1}),  # email changed
+    ],
+)
+def test_a_later_card_whose_contact_points_changed_is_left_for_a_person(warehouse, card_phone, card_emails, missing):
+    person = _person("Alex", "Sample", phone="+1 555 010 0001", email="alex@example.test")
+    mutation_id = _seed_stuck_and_later(
+        warehouse, stuck=person, later=person,
+        card=_google_card("people/other", "Alex", "Sample", phone=card_phone, emails=card_emails),
+    )
+    verdict = _plan(warehouse)[mutation_id]
+    assert verdict.verdict == reconcile.OUTCOME_UNKNOWN
+    assert verdict.operations[0].evidence["successor_card_missing"] == missing
+
+    cards_before = _snapshot(warehouse)["contact_cards"]
+    reconcile.apply_reconciliation(warehouse, [verdict], actor="operator-test", reason="review")
+    row = _status(warehouse, mutation_id)
+    assert row["status"] == "failed_terminal"
+    assert "needs human review" in row["error"]
+    assert _snapshot(warehouse)["contact_cards"] == cards_before
+
+
+def test_a_later_card_that_is_gone_is_left_for_a_person(warehouse):
+    person = _person("Alex", "Sample", phone="+1 555 010 0001")
+    mutation_id = _seed_stuck_and_later(
+        warehouse, stuck=person, later=person,
+        card=_google_card("people/other", "Alex", "Sample", phone="+15550100001", is_deleted=1),
+    )
+    assert _plan(warehouse)[mutation_id].verdict == reconcile.OUTCOME_UNKNOWN
+
+
+@pytest.mark.parametrize(
+    "stuck_phone, other_phone",
+    [
+        ("+44 7700 900123", "+1 770 090 0123"),
+        ("+1 415 555 0100", "+44 415 555 0100"),
+        ("0044 415 555 0100", "(415) 555-0100"),
+    ],
+)
+def test_international_numbers_sharing_ten_digits_are_different_people(warehouse, stuck_phone, other_phone):
+    mutation_id = _seed_stuck_and_later(
+        warehouse,
+        stuck=_person("Alex", "Sample", phone=stuck_phone),
+        later=_person("Alex", "Sample", phone=other_phone),
+        card=_google_card("people/other", "Alex", "Sample", phone=other_phone),
+    )
+    verdict = _plan(warehouse)[mutation_id]
+    assert verdict.verdict != reconcile.SUPERSEDED
+    assert "successor_card_id" not in verdict.operations[0].evidence
+
+
+def test_phone_normalization_keeps_the_whole_number():
+    assert reconcile._phone("+44 7700 900123") != reconcile._phone("+1 770 090 0123")
+    assert reconcile._phone("+1 415 555 0100") != reconcile._phone("+44 415 555 0100")
+    assert reconcile._phone("0044 415 555 0100") == reconcile._phone("+44 415 555 0100")
+    # North American numbers match however they are written.
+    assert {reconcile._phone(v) for v in ("(415) 555-0100", "415.555.0100", "1-415-555-0100", "+1 415 555 0100")} == {
+        "+14155550100"
+    }
+    # A bare non-NANP number has no country code to compare and only matches itself.
+    assert reconcile._phone("07700 900123") == "local:07700900123"
+    assert reconcile._phone("07700 900123") != reconcile._phone("+44 7700 900123")
+    assert reconcile._phone("12345") == ""
+    # Google's canonicalForm is preferred over the display value.
+    assert reconcile._phones([{"value": "(415) 555-0100", "canonicalForm": "+14155550100"}]) == frozenset({"+14155550100"})
+
+
+@pytest.mark.parametrize(
+    "stuck, later, card",
+    [
+        # Name only: the same name with no phone or email to compare.
+        (_person("Alex", "Sample"), _person("Alex", "Sample"), ("Alex", "Sample", "")),
+        # Same name, phone differs only outside the last ten digits.
+        (_person("Alex", "Sample", phone="+44 415 555 0100"), _person("Alex", "Sample", phone="+1 415 555 0100"),
+         ("Alex", "Sample", "+1 415 555 0100")),
+        # Same phone, a different name.
+        (_person("Alex", "Sample", phone="+1 555 010 0001"), _person("Blair", "Sample", phone="+1 555 010 0001"),
+         ("Blair", "Sample", "+1 555 010 0001")),
+    ],
+)
+def test_a_name_or_a_phone_alone_is_not_a_replacement(warehouse, stuck, later, card):
+    given, family, phone = card
+    mutation_id = _seed_stuck_and_later(
+        warehouse, stuck=stuck, later=later,
+        card=_google_card("people/other", given, family, phone=phone),
+    )
+    verdict = _plan(warehouse)[mutation_id]
+    assert verdict.verdict != reconcile.SUPERSEDED
+    assert "successor_card_id" not in verdict.operations[0].evidence
