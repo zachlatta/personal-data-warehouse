@@ -731,7 +731,8 @@ and it is applied three times with the same code:
 - **Proposal** (`PostgresStore.enrichAppleContactsMerges`, over `base_apple_contacts.cards`):
   every named card must be in the warehouse, and every card to delete must share an email
   (case-insensitive) or a phone with the kept card. Phones have two keys.
-  `contactmerge.PhoneKey` is the subscriber lookup key, the contact-points key: all digits
+  `contactmerge.PhoneKey` is the subscriber lookup key (stricter than
+  `marts_contacts.contact_points.normalized_value`, which keeps every digit): all digits
   with a country code (a bare ten-digit number gains a North American 1; an explicit `+`
   keeps its own), at least seven, and nothing after a post-dial marker (`,` `;` `#` `*`,
   ext/x/p/w). `contactmerge.DialKey` adds the post-dial sequence back (spacing dropped,

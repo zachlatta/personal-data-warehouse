@@ -40,11 +40,10 @@ func TestASharedEmailOrPhoneIsEvidenceWhateverItsSpelling(t *testing.T) {
 	}
 }
 
-// TestPhoneKeyMatchesTheContactPointsKey runs the cases of
-// tests/fixtures/contact_phone_keys.json (the contact-points phone key) with
-// one difference: a key under MinPhoneDigits is "" here, because a short code
-// is never evidence. Synthetic 555 and documentation numbers only.
-func TestPhoneKeyMatchesTheContactPointsKey(t *testing.T) {
+// TestPhoneKeyCases pins the subscriber key. A key under MinPhoneDigits is ""
+// because a short code is never evidence. Synthetic 555 and documentation
+// numbers only.
+func TestPhoneKeyCases(t *testing.T) {
 	for _, c := range []struct{ name, input, want string }{
 		{"formatted_us", "+1 (555) 555-0100", "15555550100"},
 		{"bare_ten_digits_is_nanp", "5555550100", "15555550100"},

@@ -81,12 +81,10 @@ func EmailKey(value string) string {
 // and ";" pauses, "#", "*", and ext/x/p/w before more digits) is dialled after
 // the call connects, so it is never read as part of the subscriber's number.
 //
-// It computes the same key as marts_contacts.contact_points.normalized_value
-// (warehouse.ContactPhoneKey and contact_phone_key_sql, pinned by
-// tests/fixtures/contact_phone_keys.json on the contact-points branch); the
-// cases in contactmerge_test.go are that fixture's. A number written without a
-// country code in any other national format keeps its digits as written, so it
-// matches only the same spelling.
+// marts_contacts.contact_points.normalized_value does not compute this key yet:
+// it keeps every digit, post-dial ones included, and does not honour an
+// explicit "+". A number written without a country code in any other national
+// format keeps its digits as written, so it matches only the same spelling.
 //
 // PhoneKey drops extensions, so it finds a line but must not decide whether a
 // card already holds a value or is the same person: DialKey does that.
