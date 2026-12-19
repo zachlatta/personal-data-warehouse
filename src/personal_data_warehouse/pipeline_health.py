@@ -456,6 +456,16 @@ class Pipeline:
     #: the only detector, so it must declare one. ``data=None`` is not the same
     #: thing: that reads ``manual``, a claim that no cadence exists at all.
     freshness_escalates: bool = True
+    #: True for a source whose data goes quiet because nothing changed in it
+    #: (a contact book nobody edited) and whose own C11 ``detector`` can say so.
+    #: Past its interval the data and event age read ``quiet`` only while the
+    #: detector agrees PDW holds the source's newest item AND the run heartbeat
+    #: is current; otherwise they escalate as usual. A detector reporting
+    #: ``late``/``stale``/``failing`` (a change the source has and PDW lacks)
+    #: colours ``status`` too, so a missed change is actionable even while the
+    #: last landed edit is recent. Requires ``detector``, ``state`` and a run
+    #: interval: ``test_exactly_the_contact_books_go_quiet_only_when_their_detector_agrees``.
+    quiet_when_upstream_agrees: bool = False
     #: C11. A source's own SLA is detected by asking the source, not inferred
     #: from this row being green. Every ``kind="source"`` pipeline names either
     #: the catalog id of the ``marts_ops`` view that compares PDW with the
@@ -557,6 +567,7 @@ def _source(
     state: StateSource | None = None,
     note: str = "",
     freshness_escalates: bool = True,
+    quiet_when_upstream_agrees: bool = False,
     detector: str = "",
     exemption: str = "",
 ) -> Pipeline:
@@ -573,6 +584,7 @@ def _source(
         state=state,
         note=note,
         freshness_escalates=freshness_escalates,
+        quiet_when_upstream_agrees=quiet_when_upstream_agrees,
         detector=detector,
         sla_exemption=exemption,
     )
@@ -730,7 +742,14 @@ PIPELINES: tuple[Pipeline, ...] = (
             status_column="status",
             error_column="error",
         ),
-        note="data goes quiet for months by nature; judge this one on last_run_at",
+        note=(
+            "contact edits go quiet for months: past its interval the data reads"
+            " 'quiet' while the People API's own newest contact has landed and the"
+            " hourly run is current; a missed change, a failing run or a stopped"
+            " one still escalates"
+        ),
+        # A quiet book and a broken sync differ in what the source says.
+        quiet_when_upstream_agrees=True,
         detector=SOURCE_UPSTREAM_HEALTH_VIEW,
     ),
     _source(
@@ -745,9 +764,17 @@ PIPELINES: tuple[Pipeline, ...] = (
             " (late at 42d) is the tightest honest bound; the run heartbeat in"
             " ops.uploader_heartbeats is what catches the Mac not pushing"
         ),
-        note="run heartbeat posted by bin/apple-contacts-upload-launchd",
+        note=(
+            "run heartbeat posted by bin/apple-contacts-upload-launchd; past its"
+            " interval the data reads 'quiet' while the Mac's AddressBook says its"
+            " newest card has landed and the heartbeat is current"
+        ),
         run=UPLOADER_RUN_INTERVAL,
         state=_uploader_heartbeat("apple_contacts"),
+        # 2026-12-19: read `late` (and three contact marts behind it) with a
+        # minutes-old heartbeat and the AddressBook agreeing: nobody had
+        # edited a contact. The detector tells a quiet book from a broken sync.
+        quiet_when_upstream_agrees=True,
         detector=SOURCE_UPSTREAM_HEALTH_VIEW,
     ),
     _source(
@@ -2642,6 +2669,8 @@ class PipelineSnapshot:
     sla_detector: str = ""
     sla_detector_status: str = ""
     sla_exemption: str = ""
+    #: 1 when the pipeline declares ``quiet_when_upstream_agrees``.
+    freshness_quiet_when_upstream_agrees: int = 0
 
 
 @dataclass(frozen=True)
@@ -3309,6 +3338,7 @@ class PipelineHealthCollector:
                 state_attention_rows=int(state.get("attention_rows", 0) or 0),
             ),
             sla_exemption=entry.sla_exemption,
+            freshness_quiet_when_upstream_agrees=1 if entry.quiet_when_upstream_agrees else 0,
         )
         if entry.id == "screen_timelapse":
             self._apply_screen_timelapse_device_freshness(snapshot)

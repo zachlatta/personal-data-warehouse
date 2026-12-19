@@ -268,6 +268,7 @@ from personal_data_warehouse.pipeline_health import (
     ACCOUNT_STALE_MULTIPLIER,
     COLLATION_SNAPSHOT_STALE_SECONDS,
     COLLECTOR_STALE_SECONDS,
+    DETECTOR_HEALTHY_STATUSES,
     PGBACKREST_SNAPSHOT_STALE_SECONDS,
     PGBACKREST_RESTORE_DRILL_STALE_SECONDS,
     WAL_READY_ATTENTION,
@@ -4720,6 +4721,7 @@ INTEGER_COLUMNS = {
     "expected_data_interval_seconds",
     "expected_run_interval_seconds",
     "freshness_informational",
+    "freshness_quiet_when_upstream_agrees",
     "row_estimate",
     "byte_size",
     "table_count",
@@ -8384,6 +8386,7 @@ class PostgresWarehouse:
         including how old the snapshot itself is.
         """
         epoch = "'1970-01-01 00:00:00+00'::timestamptz"
+        detector_healthy = ", ".join(f"'{status}'" for status in sorted(DETECTOR_HEALTHY_STATUSES))
         # A pipeline's own SLA drives the thresholds, so a 5-minute poller and a
         # monthly upload are judged on their own terms.
         def freshness_status(at: str, expected: str, *, unmonitored: str) -> str:
@@ -8424,7 +8427,8 @@ class PostgresWarehouse:
                     NULLIF(collected_at, {epoch}) AS collected_at,
                     NULLIF(sla_detector, '') AS sla_detector,
                     NULLIF(sla_detector_status, '') AS sla_detector_status,
-                    NULLIF(sla_exemption, '') AS sla_exemption
+                    NULLIF(sla_exemption, '') AS sla_exemption,
+                    freshness_quiet_when_upstream_agrees
                 FROM @pipeline_health
             ),
             judged AS (
@@ -8464,21 +8468,46 @@ class PostgresWarehouse:
                     END AS raw_event_status
                 FROM measured
             ),
+            agreed AS (
+                -- A contact book goes quiet because nobody edited a contact.
+                -- Its own C11 detector can tell that from a broken sync: the
+                -- source's newest item has landed (detector healthy) and the
+                -- run heartbeat is current. Anything else -- a missed change,
+                -- a blind detector, a stopped run -- is not quiet. A detector
+                -- that sees a missed change colours status itself
+                -- (upstream_verdict), because the last landed edit can be
+                -- recent while a newer one is missing.
+                SELECT
+                    judged.*,
+                    (freshness_informational = 1
+                     OR (freshness_quiet_when_upstream_agrees = 1
+                         AND run_status = 'ok'
+                         AND sla_detector_status IN ({detector_healthy})))
+                        AS freshness_quiet_allowed,
+                    CASE WHEN freshness_quiet_when_upstream_agrees = 1
+                          AND sla_detector_status IN ('failing', 'error') THEN 'failing'
+                         WHEN freshness_quiet_when_upstream_agrees = 1
+                          AND sla_detector_status IN ('stale', 'late') THEN sla_detector_status
+                    END AS upstream_verdict
+                FROM judged
+            ),
             classified AS (
                 -- A usage-driven source (pi, muse_code, argon, Alice) goes quiet
                 -- because Zach is not using it, so past its interval its data
                 -- and event age read 'quiet', observed but never escalating;
                 -- its run heartbeat alone colours status. data=None would
                 -- have read 'manual' instead, which claims no cadence at all.
+                -- A contact book reads 'quiet' the same way, but only while
+                -- its detector agrees (freshness_quiet_allowed above).
                 SELECT
-                    judged.*,
-                    CASE WHEN freshness_informational = 1
+                    agreed.*,
+                    CASE WHEN freshness_quiet_allowed
                           AND raw_data_status IN ('late', 'stale') THEN 'quiet'
                          ELSE raw_data_status END AS data_status,
-                    CASE WHEN freshness_informational = 1
+                    CASE WHEN freshness_quiet_allowed
                           AND raw_event_status IN ('late', 'stale') THEN 'quiet'
                          ELSE raw_event_status END AS event_status
-                FROM judged
+                FROM agreed
             )
             SELECT
                 pipeline,
@@ -8501,13 +8530,14 @@ class PostgresWarehouse:
                     -- pipeline with eleven red marts behind it (2026-09-19).
                     WHEN state_error_rows > 0
                      AND state_error_rows * 100 >= state_rows THEN 'failing'
+                    WHEN upstream_verdict = 'failing' THEN 'failing'
                     WHEN state_error_rows > 0 OR state_attention_rows > 0 THEN 'attention'
                     -- Event lateness escalates exactly like write lateness.
                     -- Only 'late'/'stale' escalate: 'unmonitored', 'unmeasured'
                     -- and 'no_data' are statements about the measurement, and
                     -- a measurement gap must never colour a pipeline red.
-                    WHEN 'stale' IN (data_status, run_status, event_status) THEN 'stale'
-                    WHEN 'late' IN (data_status, run_status, event_status) THEN 'late'
+                    WHEN 'stale' IN (data_status, run_status, event_status, upstream_verdict) THEN 'stale'
+                    WHEN 'late' IN (data_status, run_status, event_status, upstream_verdict) THEN 'late'
                     WHEN data_status = 'no_data'
                      AND run_status IN ('no_data', 'unmonitored') THEN 'no_data'
                     WHEN data_status = 'manual' THEN 'manual'

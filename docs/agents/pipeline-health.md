@@ -61,8 +61,24 @@ Pixel replaced the iPhone on 2026-10-23 a Mac memo is occasional), `voice_memo_c
 `search_requests` (searches stop when nobody searches; the app's timing writer beats every
 ten minutes), pinned by `test_exactly_the_usage_driven_sources_skip_freshness_escalation`,
 which also requires each to declare a heartbeat. `data=None` is not the same thing: it reads
-`manual`, a claim that no cadence exists at all. Sources with a real data SLA (contacts,
-browser history) keep escalating.
+`manual`, a claim that no cadence exists at all. Sources with a real data SLA (browser
+history) keep escalating.
+
+**A contact book goes quiet because nobody edited a contact, and its own detector can say
+so.** On 2026-12-19 `apple_contacts` read `late` (last edit 2026-10-26, late at 42 days),
+and `marts_contacts.contacts`, `marts_contacts.contact_points` and
+`marts_messages.apple_messages` read `late` behind it, while the uploader's heartbeat was
+minutes old, the Mac's AddressBook in `marts_ops.source_upstream_health` named the card PDW
+already held, and the timeline adapter lag was zero. `apple_contacts` and `google_contacts`
+declare `quiet_when_upstream_agrees=True`: past the interval their `data_status` /
+`event_status` read `quiet` only while `sla_detector_status` is healthy **and**
+`run_status` is `ok`. `last_write_at` and `newest_event_at` still show the last edit. Every
+broken shape still escalates: a detector reading `late`/`failing` (a card the source has
+and PDW lacks) colours `status` even when the last landed edit is recent; a detector that
+has gone blind (`unknown`) leaves the data age escalating; a failing run is `failing`; a
+stopped run is `stale`. Pinned by `test_a_quiet_contact_book_reads_quiet_and_keeps_its_last_edit_visible`,
+`test_a_broken_contact_sync_stays_actionable` and
+`test_a_contact_sync_that_stopped_running_reads_stale_not_quiet` (`tests/test_source_sla.py`).
 
 The rule both cases point at: **a loose data SLA is only honest when something else is
 tight.** Loosening one without a heartbeat is how `manual_finance` (`data=None`) made its own

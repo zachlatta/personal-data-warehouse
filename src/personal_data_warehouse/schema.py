@@ -2740,6 +2740,10 @@ PIPELINE_HEALTH_COLUMNS = (
     "sla_detector",
     "sla_detector_status",
     "sla_exemption",
+    # 1 when data and event age past the interval read 'quiet' only while the
+    # source's own detector (sla_detector_status) agrees and the run is current:
+    # a contact book nobody edited, as opposed to one whose sync broke.
+    "freshness_quiet_when_upstream_agrees",
 )
 
 PIPELINE_TABLE_FRESHNESS_COLUMNS = (

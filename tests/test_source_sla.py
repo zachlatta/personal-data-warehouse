@@ -558,6 +558,203 @@ def test_the_query_role_can_read_the_detector(warehouse, query_login):
         connection.close()
 
 
+# --- a quiet address book is not a broken sync -------------------------------------
+#
+# On 2026-12-19 apple_contacts read `late` (last edit 2026-10-26, late at 42d)
+# while its uploader posted a clean heartbeat minutes old, the Mac's own
+# AddressBook said its newest card was the one PDW held, and the timeline
+# adapter lag was zero; clean_contacts, clean_contact_points and
+# clean_apple_messages read `late` behind it. Nobody had edited a contact. A
+# contact book's own detector can tell the two apart, so data age past the
+# interval reads `quiet` only while that detector agrees and the run is
+# current; every broken shape still escalates.
+
+CONTACT_SOURCES = ("apple_contacts", "google_contacts")
+CONTACT_VIEWS = ("clean_contacts", "clean_contact_points", "clean_apple_messages")
+CONTACT_SCOPE = "a@x.test"
+
+
+def test_exactly_the_contact_books_go_quiet_only_when_their_detector_agrees():
+    gated = {entry.id for entry in PIPELINES if entry.quiet_when_upstream_agrees}
+    assert gated == set(CONTACT_SOURCES)
+    for pipeline_id in gated:
+        entry = PIPELINES_BY_ID[pipeline_id]
+        # The detector decides quiet; the heartbeat must still say the sync runs.
+        assert entry.detector == SOURCE_UPSTREAM_HEALTH_VIEW, pipeline_id
+        assert entry.state is not None and entry.expected_run_interval is not None, pipeline_id
+        # Data age stays escalating whenever the detector does not agree.
+        assert entry.freshness_escalates, pipeline_id
+        assert entry.expected_data_interval is not None, pipeline_id
+
+
+def _seed_contact_book(
+    wh,
+    pipeline_id: str,
+    *,
+    edited_ago: timedelta,
+    upstream_ahead_by: timedelta | None,
+    observed_ago: timedelta,
+    run_ago: timedelta,
+    run_ok: bool,
+) -> datetime:
+    """One card edited ``edited_ago``, the source's own newest, and the run state."""
+    now = datetime.now(tz=UTC)
+    edited_at = now - edited_ago
+    if pipeline_id == "apple_contacts":
+        wh._command(
+            "INSERT INTO @apple_contact_cards"
+            " (source, account, source_kind, address_book_id, card_id, source_updated_at, synced_at)"
+            " VALUES ('apple_contacts', %s, 'apple_contacts', 'local', 'c1', %s, %s)",
+            (CONTACT_SCOPE, edited_at, edited_at),
+        )
+        wh._command(
+            """
+            INSERT INTO @uploader_heartbeats
+                (pipeline, device, ran_at, status, error, exit_code, duration_seconds, updated_at, sync_version)
+            VALUES ('apple_contacts', 'example-mac', %s, %s, %s, %s, 2, %s, 2)
+            """,
+            (
+                now - run_ago,
+                "ok" if run_ok else "error",
+                "" if run_ok else "AddressBook: operation not permitted",
+                0 if run_ok else 1,
+                now - run_ago,
+            ),
+        )
+    else:
+        wh._command(
+            "INSERT INTO @contact_cards"
+            " (source, account, source_kind, address_book_id, card_id, source_updated_at, synced_at)"
+            " VALUES ('google_people', %s, 'google_contacts', 'people/me', 'people/c1', %s, %s)",
+            (CONTACT_SCOPE, edited_at, edited_at),
+        )
+        wh._command(
+            "INSERT INTO @contact_sync_state"
+            " (source, account, source_kind, address_book_id, status, error, updated_at)"
+            " VALUES ('google_people', %s, 'google_contacts', 'people/me', %s, %s, %s)",
+            (
+                CONTACT_SCOPE,
+                "ok" if run_ok else "error",
+                "" if run_ok else "People API: 401 invalid_grant",
+                now - run_ago,
+            ),
+        )
+    upstream_newest = edited_at if upstream_ahead_by is None else edited_at + upstream_ahead_by
+    _observe(wh, pipeline_id, CONTACT_SCOPE, newest_at=upstream_newest,
+             newest_id="c-upstream" if upstream_ahead_by else "c1", observed_at=now - observed_ago)
+    return edited_at
+
+
+def _contact_health(wh, pipeline_id: str) -> tuple[dict, dict[str, dict]]:
+    (row,) = wh._query_dicts(
+        "SELECT status, data_status, event_status, run_status, sla_detector_status, last_write_at,"
+        " newest_event_at FROM @marts_pipeline_health WHERE pipeline = %s",
+        (pipeline_id,),
+    )
+    views = {
+        view["view_id"]: view
+        for view in wh._query_dicts(
+            "SELECT view_id, input_status, cause_pipelines FROM @marts_mart_view_health"
+            " WHERE view_id = ANY(%s)",
+            (list(CONTACT_VIEWS),),
+        )
+    }
+    return row, views
+
+
+def _run_interval(pipeline_id: str) -> timedelta:
+    return PIPELINES_BY_ID[pipeline_id].expected_run_interval
+
+
+@pytest.mark.parametrize("pipeline_id", CONTACT_SOURCES)
+def test_a_quiet_contact_book_reads_quiet_and_keeps_its_last_edit_visible(warehouse, pipeline_id):
+    _provision_everything(warehouse)
+    # Far past the data interval: 150 days is stale for Apple, late for Google.
+    edited_at = _seed_contact_book(
+        warehouse, pipeline_id, edited_ago=timedelta(days=150), upstream_ahead_by=None,
+        observed_ago=timedelta(minutes=5), run_ago=timedelta(minutes=5), run_ok=True,
+    )
+    PipelineHealthCollector(warehouse).run()
+
+    row, views = _contact_health(warehouse, pipeline_id)
+    assert {k: row[k] for k in ("status", "data_status", "event_status", "run_status", "sla_detector_status")} == {
+        "status": "ok", "data_status": "quiet", "event_status": "quiet", "run_status": "ok",
+        "sla_detector_status": "ok",
+    }
+    # Quiet is a verdict, not a hidden timestamp: the last edit is still shown.
+    assert abs(row["last_write_at"] - edited_at) < timedelta(seconds=1)
+    assert abs(row["newest_event_at"] - edited_at) < timedelta(seconds=1)
+    assert set(views) == set(CONTACT_VIEWS)
+    for view_id, view in views.items():
+        assert pipeline_id not in view["cause_pipelines"], (view_id, view)
+        assert view["input_status"] not in ("late", "stale", "failing", "attention"), (view_id, view)
+
+
+def _broken_cases():
+    # (case, seed overrides, expected status, whether data age still escalates)
+    return [
+        # A card the source holds and PDW lacks, two days missing, while the book
+        # is otherwise old: the detector disagrees, so data age is not quiet.
+        ("missed_change_old_book",
+         {"edited_ago": timedelta(days=150), "upstream_ahead_by": timedelta(days=148)},
+         "failing", True),
+        # The same missed change on a book edited yesterday: data age is within
+        # its SLA, and the detector alone must still colour the row.
+        ("missed_change_fresh_book",
+         {"edited_ago": timedelta(days=2), "upstream_ahead_by": timedelta(days=1)},
+         "failing", False),
+        # The detector has not heard from the source in a day: blind, not agreeing.
+        ("detector_blind",
+         {"edited_ago": timedelta(days=150), "observed_ago": timedelta(days=1)},
+         None, True),
+        # The run itself fails: red, whatever the book looks like.
+        ("failing_run", {"edited_ago": timedelta(days=150), "run_ok": False}, "failing", False),
+    ]
+
+
+@pytest.mark.parametrize("pipeline_id", CONTACT_SOURCES)
+@pytest.mark.parametrize(("case", "overrides", "expected_status", "data_escalates"),
+                         _broken_cases(), ids=[case[0] for case in _broken_cases()])
+def test_a_broken_contact_sync_stays_actionable(
+    warehouse, pipeline_id, case, overrides, expected_status, data_escalates
+):
+    _provision_everything(warehouse)
+    seed = {
+        "upstream_ahead_by": None, "observed_ago": timedelta(minutes=5),
+        "run_ago": timedelta(minutes=5), "run_ok": True, **overrides,
+    }
+    _seed_contact_book(warehouse, pipeline_id, **seed)
+    PipelineHealthCollector(warehouse).run()
+
+    row, views = _contact_health(warehouse, pipeline_id)
+    assert row["status"] not in ("ok", "no_data", "manual"), (case, row)
+    if expected_status is not None:
+        assert row["status"] == expected_status, (case, row)
+    if data_escalates:
+        assert row["data_status"] in ("late", "stale"), (case, row)
+    assert row["last_write_at"] is not None
+    for view_id, view in views.items():
+        assert pipeline_id in view["cause_pipelines"], (case, view_id, view)
+
+
+@pytest.mark.parametrize("pipeline_id", CONTACT_SOURCES)
+def test_a_contact_sync_that_stopped_running_reads_stale_not_quiet(warehouse, pipeline_id):
+    _provision_everything(warehouse)
+    # The detector last agreed, but the heartbeat is far past its stale point.
+    _seed_contact_book(
+        warehouse, pipeline_id, edited_ago=timedelta(days=150), upstream_ahead_by=None,
+        observed_ago=timedelta(minutes=5), run_ago=_run_interval(pipeline_id) * 7, run_ok=True,
+    )
+    PipelineHealthCollector(warehouse).run()
+
+    row, views = _contact_health(warehouse, pipeline_id)
+    assert row["run_status"] == "stale"
+    assert row["status"] == "stale"
+    assert row["data_status"] in ("late", "stale")
+    for view_id, view in views.items():
+        assert pipeline_id in view["cause_pipelines"], (view_id, view)
+
+
 # --- the app's copy of the table -------------------------------------------------
 
 SOURCE_OBSERVATION_DDL_GOLDEN = (
