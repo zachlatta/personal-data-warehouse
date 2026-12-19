@@ -1,9 +1,11 @@
 package mutations
 
 import (
+	"context"
 	"crypto/rand"
 	_ "embed"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"html/template"
 	"net/http"
@@ -11,9 +13,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/zachlatta/personal-data-warehouse/app/internal/webapp"
 )
 
-// Inline approve and reject inside the MCP App view (review_app.go).
+// Inline review, editing, approve and reject inside the MCP App view (review_app.go).
 //
 // The view is mounted by the host (T3 Code, etc.) in an opaque-origin
 // sandboxed iframe. Third-party partitioned cookies do not hold reliably in
@@ -28,12 +32,12 @@ import (
 //   - The view embeds that presigned URL from PDW's own origin (named in
 //     _meta.ui.csp.frameDomains). GET verifies (requestID, exp, sig) in
 //     constant time before reading the request, and never serves CORS headers.
-//   - Approve and reject are two-click form POSTs carrying the verified
-//     (exp, sig) pair in the POST body (no cookies, no Authorization header).
-//     Each POST checks Origin ("null" for a sandboxed frame or PDW's own
-//     origin) and re-verifies (requestID, exp, sig) in constant time. Those
-//     checks guard browser cross-origin requests and accidental clicks, not
-//     non-browser HTTP clients that already hold (exp, sig).
+//   - Approve, reject and inline message edits are form POSTs carrying the
+//     verified (exp, sig) pair in the POST body (no cookies, no Authorization
+//     header). Each POST checks Origin ("null" for a sandboxed frame or PDW's
+//     own origin) and re-verifies (requestID, exp, sig) in constant time.
+//     Those checks guard browser cross-origin requests and accidental clicks,
+//     not non-browser HTTP clients that already hold (exp, sig).
 //   - Security boundary: mutation_review_status is app-only
 //     (_meta.ui.visibility: ["app"]), which is host-enforced metadata rather
 //     than server-enforced. Presigned inline approval therefore relies on the
@@ -50,10 +54,13 @@ import (
 const (
 	// InlineReviewPath is the inline approval surface the view frames.
 	InlineReviewPath = ReviewPath + "/inline"
-	// inlineReviewActor is recorded as who approved or rejected.
+	// inlineReviewActor is recorded as who approved, edited or rejected.
 	inlineReviewActor = apiReviewerActorPrefix + "inline"
 	// inlineReviewLinkTTL bounds how long one presigned inline review URL is valid.
-	inlineReviewLinkTTL = 10 * time.Minute
+	inlineReviewLinkTTL       = 10 * time.Minute
+	inlineReviewMutationLimit = reviewStatusMutationLimit
+	inlineEmailFormLimit      = 32 << 20
+	inlineTextFormLimit       = 128 << 10
 )
 
 // InlineReviewSigner signs and verifies short-lived presigned URLs for the
@@ -88,6 +95,9 @@ func (h *inlineReview) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.page(w, r, parts[1])
 	case len(parts) == 3 && parts[0] == "requests" && parts[1] != "" && (parts[2] == "approve" || parts[2] == "reject") && r.Method == http.MethodPost:
 		h.decide(w, r, parts[1], parts[2])
+	case len(parts) == 5 && parts[0] == "requests" && parts[1] != "" && parts[2] == "mutations" && parts[3] != "" &&
+		(parts[4] == "update-email" || parts[4] == "update-slack-message" || parts[4] == "update-text-message") && r.Method == http.MethodPost:
+		h.editMutation(w, r, parts[1], parts[3], parts[4])
 	case len(parts) == 5 && parts[0] == "requests" && parts[1] != "" && parts[2] == "mutations" && parts[3] != "" && parts[4] == "pdf":
 		h.printDocument(w, r, parts[1], parts[3])
 	default:
@@ -127,7 +137,8 @@ func (s *Service) origin() string {
 
 // allowedOrigin admits a POST from a sandboxed frame (Origin "null") or from
 // PDW itself, and echoes it for CORS so the frame can read the answer. The
-// GET page is never served with CORS headers.
+// GET page is never served with CORS headers: its signed parameters stay
+// unreadable to every other document.
 func (h *inlineReview) allowedOrigin(w http.ResponseWriter, r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin != "null" && (origin == "" || origin != h.service.origin()) {
@@ -139,16 +150,60 @@ func (h *inlineReview) allowedOrigin(w http.ResponseWriter, r *http.Request) boo
 	return true
 }
 
-func (h *inlineReview) decide(w http.ResponseWriter, r *http.Request, requestID, action string) {
+func (h *inlineReview) requireAuthorizedPost(w http.ResponseWriter, r *http.Request, requestID string, maxBytes int64) bool {
 	if !h.allowedOrigin(w, r) {
-		return
+		return false
+	}
+	if maxBytes > 0 {
+		r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 	}
 	if err := r.ParseForm(); err != nil {
 		inlineJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid form"})
-		return
+		return false
 	}
 	if !h.verifySignature(requestID, r.PostForm.Get("exp"), r.PostForm.Get("sig")) {
 		inlineJSON(w, http.StatusForbidden, map[string]any{"error": "this inline review link is invalid or expired; refresh status or open review in PDW"})
+		return false
+	}
+	return true
+}
+
+func (h *inlineReview) checkExpectedRevision(ctx context.Context, w http.ResponseWriter, requestID, raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true
+	}
+	expected, err := strconv.ParseInt(trimmed, 10, 64)
+	if err != nil || expected <= 0 {
+		inlineJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid expected_revision"})
+		return false
+	}
+	current, err := h.service.store.GetRequest(ctx, requestID, MutationPage{Limit: 1})
+	if err != nil {
+		status := http.StatusConflict
+		if errors.Is(err, ErrNotFound) {
+			status = http.StatusNotFound
+		}
+		inlineJSON(w, status, map[string]any{"error": err.Error()})
+		return false
+	}
+	if current.Revision > 0 && current.Revision != expected {
+		inlineJSON(w, http.StatusConflict, map[string]any{
+			"error":    "this request was updated elsewhere; reload to see the latest version",
+			"conflict": true,
+			"revision": current.Revision,
+			"status":   current.Status,
+		})
+		return false
+	}
+	return true
+}
+
+func (h *inlineReview) decide(w http.ResponseWriter, r *http.Request, requestID, action string) {
+	if !h.requireAuthorizedPost(w, r, requestID, inlineTextFormLimit) {
+		return
+	}
+	if action == "approve" && !h.checkExpectedRevision(r.Context(), w, requestID, r.PostForm.Get("expected_revision")) {
 		return
 	}
 	var (
@@ -173,7 +228,77 @@ func (h *inlineReview) decide(w http.ResponseWriter, r *http.Request, requestID,
 		inlineJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
-	inlineJSON(w, http.StatusOK, map[string]any{"request_id": requestID, "status": request.Status})
+	inlineJSON(w, http.StatusOK, map[string]any{
+		"request_id": requestID,
+		"status":     request.Status,
+		"revision":   request.Revision,
+	})
+}
+
+func (h *inlineReview) editMutation(w http.ResponseWriter, r *http.Request, requestID, mutationID, action string) {
+	limit := int64(inlineTextFormLimit)
+	if action == "update-email" {
+		limit = inlineEmailFormLimit
+	}
+	if !h.requireAuthorizedPost(w, r, requestID, limit) {
+		return
+	}
+	if !h.checkExpectedRevision(r.Context(), w, requestID, r.PostForm.Get("expected_revision")) {
+		return
+	}
+	rawPayload := strings.TrimSpace(r.PostForm.Get("payload"))
+	if rawPayload == "" {
+		inlineJSON(w, http.StatusBadRequest, map[string]any{"error": "missing edit payload"})
+		return
+	}
+	var (
+		mutation Mutation
+		err      error
+	)
+	switch action {
+	case "update-email":
+		var body apiUpdateEmailBody
+		if err := json.Unmarshal([]byte(rawPayload), &body); err != nil {
+			inlineJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON payload"})
+			return
+		}
+		mutation, err = h.service.store.UpdateGmailEmailMutation(r.Context(), requestID, mutationID, gmailEmailUpdateInputFromJSON(body), inlineReviewActor)
+	case "update-slack-message":
+		var body apiUpdateSlackMessageBody
+		if err := json.Unmarshal([]byte(rawPayload), &body); err != nil {
+			inlineJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON payload"})
+			return
+		}
+		mutation, err = h.service.store.UpdateSlackMessageMutation(r.Context(), requestID, mutationID, UpdateSlackMessageMutationInput(body), inlineReviewActor)
+	case "update-text-message":
+		var body apiUpdateTextMessageBody
+		if err := json.Unmarshal([]byte(rawPayload), &body); err != nil {
+			inlineJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON payload"})
+			return
+		}
+		mutation, err = h.service.store.UpdateTextMessageMutation(r.Context(), requestID, mutationID, UpdateTextMessageMutationInput(body), inlineReviewActor)
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		status := http.StatusConflict
+		if errors.Is(err, ErrNotFound) {
+			status = http.StatusNotFound
+		}
+		inlineJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	response := map[string]any{
+		"mutation": mutationJSON(mutation),
+	}
+	if refreshed, err := h.service.store.GetRequest(r.Context(), requestID, MutationPage{Limit: inlineReviewMutationLimit}); err == nil {
+		item := h.service.requestJSON(refreshed, true)
+		h.service.attachPrintDocumentURLs(item, refreshed)
+		response["request"] = item
+		response["revision"] = refreshed.Revision
+	}
+	inlineJSON(w, http.StatusOK, response)
 }
 
 type inlinePrintDocument struct {
@@ -189,11 +314,15 @@ type inlinePage struct {
 	RequestID string
 	Title     string
 	Status    string
+	Revision  int64
 	Mutations int
 	Exp       string
 	Sig       string
 	Pending   bool
 	Documents []inlinePrintDocument
+	Request   map[string]any
+	SharedCSS template.CSS
+	SharedJS  template.JS
 }
 
 func (h *inlineReview) printDocument(w http.ResponseWriter, r *http.Request, requestID, mutationID string) {
@@ -228,7 +357,18 @@ func (h *inlineReview) page(w http.ResponseWriter, r *http.Request, requestID st
 		http.Error(w, "could not render", http.StatusInternalServerError)
 		return
 	}
-	data := inlinePage{Nonce: base64.RawStdEncoding.EncodeToString(nonce), Origin: h.service.origin(), RequestID: requestID}
+	sharedCSS, sharedJS, err := webapp.InlineMutationReviewBundle()
+	if err != nil {
+		http.Error(w, "could not render", http.StatusInternalServerError)
+		return
+	}
+	data := inlinePage{
+		Nonce:     base64.RawStdEncoding.EncodeToString(nonce),
+		Origin:    h.service.origin(),
+		RequestID: requestID,
+		SharedCSS: template.CSS(sharedCSS),
+		SharedJS:  template.JS(sharedJS),
+	}
 	query := r.URL.Query()
 	expRaw, sig := query.Get("exp"), query.Get("sig")
 	httpStatus := http.StatusOK
@@ -236,17 +376,21 @@ func (h *inlineReview) page(w http.ResponseWriter, r *http.Request, requestID st
 		data.State = "expired"
 		httpStatus = http.StatusForbidden
 	} else {
-		request, err := h.service.store.GetRequest(r.Context(), requestID, MutationPage{Limit: 1})
+		request, err := h.service.store.GetRequest(r.Context(), requestID, MutationPage{Limit: inlineReviewMutationLimit})
 		if err != nil {
 			data.State = "not_found"
 		} else {
 			data.State = "ready"
 			data.Title = request.Title
 			data.Status = request.Status
+			data.Revision = request.Revision
 			data.Mutations = request.MutationCount
 			data.Pending = request.Status == StatusPendingReview
 			data.Exp = expRaw
 			data.Sig = sig
+			requestItem := h.service.requestJSON(request, true)
+			h.service.attachPrintDocumentURLs(requestItem, request)
+			data.Request = requestItem
 			if refs := h.service.listPrintDocumentRefs(r.Context(), request); len(refs) > 0 {
 				data.Documents = make([]inlinePrintDocument, 0, len(refs))
 				for _, ref := range refs {
@@ -263,7 +407,7 @@ func (h *inlineReview) page(w http.ResponseWriter, r *http.Request, requestID st
 	if connect == "" {
 		connect = "'none'"
 	}
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+data.Nonce+"'; style-src 'nonce-"+data.Nonce+"'; connect-src "+connect+"; form-action 'none'; base-uri 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+data.Nonce+"'; style-src 'unsafe-inline'; img-src https: data:; connect-src "+connect+"; form-action 'none'; base-uri 'none'")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")

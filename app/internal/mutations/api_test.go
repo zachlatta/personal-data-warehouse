@@ -84,14 +84,61 @@ func (s *apiFakeStore) ListPrintDocumentRefs(_ context.Context, requestID string
 	}
 	return refs, nil
 }
-func (s *apiFakeStore) UpdateGmailEmailMutation(context.Context, string, string, UpdateGmailEmailMutationInput, string) (Mutation, error) {
-	return Mutation{}, errors.New("not used")
+func (s *apiFakeStore) updateMutation(requestID, mutationID, actor string, fn func(Mutation) (map[string]any, map[string]any, string, error)) (Mutation, error) {
+	req, ok := s.requests[requestID]
+	if !ok {
+		return Mutation{}, ErrNotFound
+	}
+	if req.Status != StatusPendingReview {
+		return Mutation{}, errors.New("request is not pending review")
+	}
+	for i, m := range req.Mutations {
+		if m.ID != mutationID {
+			continue
+		}
+		if m.Status != StatusPendingReview {
+			return Mutation{}, errors.New("mutation is not pending review")
+		}
+		payload, preview, title, err := fn(m)
+		if err != nil {
+			return Mutation{}, err
+		}
+		m.Payload = payload
+		m.Preview = preview
+		m.Title = title
+		m.Revision++
+		req.Mutations[i] = m
+		req.Revision++
+		s.requests[requestID] = req
+		s.actors = append(s.actors, actor)
+		return m, nil
+	}
+	return Mutation{}, ErrNotFound
 }
-func (s *apiFakeStore) UpdateSlackMessageMutation(context.Context, string, string, UpdateSlackMessageMutationInput, string) (Mutation, error) {
-	return Mutation{}, errors.New("not used")
+
+func (s *apiFakeStore) UpdateGmailEmailMutation(_ context.Context, requestID, mutationID string, input UpdateGmailEmailMutationInput, actor string) (Mutation, error) {
+	return s.updateMutation(requestID, mutationID, actor, func(m Mutation) (map[string]any, map[string]any, string, error) {
+		if !isGmailEmailMutation(m) {
+			return nil, nil, "", errors.New("not a gmail email mutation")
+		}
+		return updatedGmailEmailPayload(m, input)
+	})
 }
-func (s *apiFakeStore) UpdateTextMessageMutation(context.Context, string, string, UpdateTextMessageMutationInput, string) (Mutation, error) {
-	return Mutation{}, errors.New("not used")
+func (s *apiFakeStore) UpdateSlackMessageMutation(_ context.Context, requestID, mutationID string, input UpdateSlackMessageMutationInput, actor string) (Mutation, error) {
+	return s.updateMutation(requestID, mutationID, actor, func(m Mutation) (map[string]any, map[string]any, string, error) {
+		if !isSlackSendMessageMutation(m) {
+			return nil, nil, "", errors.New("not a slack send mutation")
+		}
+		return updatedSlackMessagePayload(m, input)
+	})
+}
+func (s *apiFakeStore) UpdateTextMessageMutation(_ context.Context, requestID, mutationID string, input UpdateTextMessageMutationInput, actor string) (Mutation, error) {
+	return s.updateMutation(requestID, mutationID, actor, func(m Mutation) (map[string]any, map[string]any, string, error) {
+		if !isAndroidMessagesSendMutation(m) {
+			return nil, nil, "", errors.New("not an android messages send mutation")
+		}
+		return updatedTextMessagePayload(m, input)
+	})
 }
 func (s *apiFakeStore) RemoveMutation(_ context.Context, requestID, mutationID, actor string) (Mutation, error) {
 	if _, ok := s.requests[requestID]; !ok {

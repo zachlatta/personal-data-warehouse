@@ -6,6 +6,14 @@
 import { mutations } from "./api.js";
 import { h, clear, frag, button, link, confirmDialog, formatWhen, fmtFull } from "./ui.js";
 import * as V from "./mutation_view.js";
+import {
+  renderGmailThread,
+  renderGmailEmail,
+  renderSlackSendMessage,
+  renderTextMessage,
+  slackAvatar,
+  slackOpenLink,
+} from "./mutation_messages.js";
 import { RequestCache } from "./request_cache.js";
 
 const LIST_PATH = "/mutation-review";
@@ -65,18 +73,6 @@ function codeList(container, fields) {
   });
 }
 
-// A sandboxed iframe over a self-contained white document: the body HTML is
-// raw provider markup and must never run in the app's origin.
-function bodyFrame(html, quoted) {
-  const frame = document.createElement("iframe");
-  frame.className = "mail-frame" + (quoted ? " quoted" : "");
-  frame.setAttribute("sandbox", "");
-  frame.setAttribute("referrerpolicy", "no-referrer");
-  frame.style.height = V.gmailBodyFrameHeight(html, quoted) + "px";
-  frame.srcdoc = V.emailHTMLDocument(html);
-  return frame;
-}
-
 function mutationHead(eyebrow, title, statusText) {
   const head = h("div", "mhead");
   const left = h("div");
@@ -88,88 +84,6 @@ function mutationHead(eyebrow, title, statusText) {
 }
 
 // --- gmail threads --------------------------------------------------------------
-
-function renderGmailMessage(message, open) {
-  const from = V.gmailMessageSender(message);
-  const to = V.stringSlice(message.to_addresses).join(", ");
-  const cc = V.stringSlice(message.cc_addresses).join(", ");
-  let preview = V.truncateRunes(V.trimStr(message.preview_text), 900);
-  if (!preview) preview = V.truncateRunes(V.trimStr(message.snippet), 900);
-  const node = h("details", "gmsg");
-  if (open) node.open = true;
-  const summary = h("summary", "gmsg-sum");
-  summary.appendChild(h("span", "avatar", V.senderInitial(from)));
-  const main = h("div", "gmsg-main");
-  const header = h("div", "gmsg-head");
-  const who = h("div");
-  who.appendChild(h("strong", "", from));
-  if (to) who.appendChild(h("span", "gto", "to " + to));
-  if (cc) who.appendChild(h("span", "gto", "cc " + cc));
-  header.appendChild(who);
-  header.appendChild(h("time", "", V.formatGmailFullTime(message.internal_date)));
-  main.appendChild(header);
-  if (preview) main.appendChild(h("p", "gmsg-preview", preview));
-  summary.appendChild(main);
-  node.appendChild(summary);
-
-  const rawBody = V.trimStr(message.body_html);
-  if (rawBody) {
-    // email.reply_threads messages arrive with quoted_html already split off;
-    // preview.threads messages carry the whole thing and are split here.
-    let body = rawBody; let quoted = V.trimStr(message.quoted_html);
-    if (!quoted) ({ body, quoted } = V.splitGmailQuotedHTML(rawBody));
-    const wrap = h("div", "gmsg-body");
-    wrap.appendChild(bodyFrame(body, false));
-    if (quoted) {
-      const q = details("Quoted message", "gquoted");
-      q.appendChild(bodyFrame(quoted, true));
-      wrap.appendChild(q);
-    }
-    node.appendChild(wrap);
-  } else if (preview) {
-    const wrap = h("div", "gmsg-body");
-    wrap.appendChild(h("p", "", preview));
-    node.appendChild(wrap);
-  }
-  return node;
-}
-
-function renderGmailThread(thread, { open = false, afterMessages = null } = {}) {
-  const t = V.gmailThreadSummary(thread);
-  const node = h("details", "gthread");
-  if (open) node.open = true;
-  const summary = h("summary", "grow");
-  const sender = h("span", "gsender", t.senderName);
-  if (t.messageCount > 1) sender.appendChild(h("span", "gcount", " " + t.messageCount));
-  summary.appendChild(sender);
-  const labels = h("span", "glabels");
-  t.labels.forEach((label) => labels.appendChild(h("span", "glabel", label)));
-  summary.appendChild(labels);
-  const subject = h("span", "gsubject");
-  subject.appendChild(h("strong", "", t.subject));
-  if (t.latestPreview) subject.appendChild(h("span", "gprev", " - " + t.latestPreview));
-  summary.appendChild(subject);
-  summary.appendChild(h("span", "gdate", V.formatGmailCompactTime(t.latestAt)));
-  node.appendChild(summary);
-
-  const expanded = h("div", "gexpanded");
-  const subjectHead = h("div", "gexp-subject");
-  subjectHead.appendChild(h("h4", "", t.subject));
-  const meta = h("div", "gmeta m");
-  if (t.messageCount > 0) meta.appendChild(h("span", "", t.messageCount + " message" + V.plural(t.messageCount)));
-  t.labels.forEach((label) => meta.appendChild(h("span", "glabel", label)));
-  if (t.threadId) meta.appendChild(h("span", "thread-id", t.threadId));
-  subjectHead.appendChild(meta);
-  expanded.appendChild(subjectHead);
-  if (t.messages.length) {
-    const list = h("div", "gmessages");
-    t.messages.forEach((message, index) => list.appendChild(renderGmailMessage(message, V.gmailMessageOpen(message, index, t.messages, t.unread))));
-    expanded.appendChild(list);
-  }
-  if (afterMessages) expanded.appendChild(afterMessages);
-  node.appendChild(expanded);
-  return node;
-}
 
 function renderGmailLabelChanges(payload, threadCount) {
   const section = h("section", "glabel-delta");
@@ -216,383 +130,6 @@ function renderGmailGroup(group) {
   threads.forEach((thread) => list.appendChild(renderGmailThread(thread)));
   article.appendChild(list);
   return article;
-}
-
-// --- gmail send_email --------------------------------------------------------------
-
-// Trailing empty blocks in a contenteditable are cursor room, not content.
-function stripTrailingEmptyBlocks(root) {
-  const template = document.createElement("template");
-  template.innerHTML = root.innerHTML || "";
-  while (template.content.lastElementChild && template.content.lastElementChild.textContent.trim() === "" && !template.content.lastElementChild.querySelector("img")) {
-    template.content.lastElementChild.remove();
-  }
-  return template.innerHTML.trim() || "<div><br></div>";
-}
-
-function renderComposer(request, mutation, variant, deliveryMode, hasVariants, actions) {
-  const form = h("form", "composer");
-  const baseline = {
-    deliveryMode,
-    to: V.stringSlice(variant.to).join(", "),
-    cc: V.stringSlice(variant.cc).join(", "),
-    bcc: V.stringSlice(variant.bcc).join(", "),
-    subject: V.str(variant.subject),
-    editorHTML: V.sanitizeEmailEditorHTML(V.str(variant.editor_html)) || "<div><br></div>",
-  };
-  const state = { deliveryMode, bodyEdited: false, dirty: false };
-
-  const modes = h("div", "delivery");
-  const modeName = "delivery-" + mutation.id + "-" + (variant.id || "default");
-  const modeRadios = {};
-  for (const [value, label] of [["send", "Send email"], ["draft", "Create draft"]]) {
-    const lab = h("label", "delivery-opt");
-    const radio = h("input"); radio.type = "radio"; radio.name = modeName; radio.value = value; radio.checked = deliveryMode === value;
-    modeRadios[value] = radio;
-    radio.addEventListener("change", () => { if (radio.checked) { state.deliveryMode = value; updateDirty(); } });
-    lab.appendChild(radio); lab.appendChild(h("span", "", label));
-    modes.appendChild(lab);
-  }
-  form.appendChild(modes);
-  if (hasVariants) {
-    const copy = h("p", "m", "Selected proposal: ");
-    copy.appendChild(h("strong", "", variant.title || variant.id));
-    form.appendChild(copy);
-  }
-
-  const fields = h("div", "cfields");
-  const fromRow = h("div", "cfield");
-  fromRow.appendChild(h("span", "lab", "From"));
-  fromRow.appendChild(h("span", "m", V.str(variant.from) || mutation.account));
-  fields.appendChild(fromRow);
-  const inputs = {};
-  for (const [key, label, value] of [
-    ["to", "To", baseline.to],
-    ["cc", "Cc", baseline.cc],
-    ["bcc", "Bcc", baseline.bcc],
-    ["subject", "Subject", baseline.subject],
-  ]) {
-    const lab = h("label", "cfield");
-    lab.appendChild(h("span", "lab", label));
-    const input = h("input"); input.value = value; input.autocomplete = "off";
-    input.addEventListener("input", () => updateDirty());
-    inputs[key] = input;
-    lab.appendChild(input);
-    fields.appendChild(lab);
-  }
-  form.appendChild(fields);
-
-  const baselineAttachments = [...V.emailAttachments(variant)];
-  let attachments = [...baselineAttachments];
-  let attachmentsChanged = false;
-  const attachmentWrap = h("div", "attachments");
-  const attachmentError = h("div", "bad");
-  const picker = h("input"); picker.type = "file"; picker.multiple = true;
-  picker.setAttribute("aria-label", "Add attachments");
-  let readingAttachments = false;
-  function paintAttachments() {
-    clear(attachmentWrap);
-    attachmentWrap.appendChild(h("strong", "", "Attachments"));
-    attachmentWrap.appendChild(attachmentList(attachments, index => {
-      attachments.splice(index, 1); attachmentsChanged = true; paintAttachments(); updateDirty();
-    }));
-    attachmentWrap.appendChild(picker);
-    attachmentWrap.appendChild(attachmentError);
-  }
-  picker.addEventListener("change", async () => {
-    attachmentError.textContent = "";
-    readingAttachments = true;
-    picker.disabled = true;
-    try {
-      const files = [...picker.files];
-      if (attachments.length + files.length > 100 ||
-          files.reduce((n, f) => n + f.size, 0) + attachments.reduce((n, a) => n + V.attachmentSize(a), 0) > 20 * 1024 * 1024) {
-        throw new Error("Attachments may contain at most 100 files and total at most 20 MiB.");
-      }
-      const added = [];
-      for (const file of files) {
-        const data = await new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result).split(",")[1]);
-          reader.onerror = () => reject(new Error("Could not read " + file.name));
-          reader.onabort = () => reject(new Error("File read cancelled"));
-          reader.readAsDataURL(file);
-        });
-        added.push({ filename: file.name, content_type: file.type || "application/octet-stream", data_base64: data });
-      }
-      V.checkAttachmentLimits([...attachments, ...added]);
-      attachments.push(...added);
-      attachmentsChanged = true;
-      paintAttachments();
-      updateDirty();
-    } catch (err) { attachmentError.textContent = errorText(err); }
-    finally { readingAttachments = false; picker.disabled = false; picker.value = ""; }
-  });
-  paintAttachments();
-  form.appendChild(attachmentWrap);
-  const forward = V.gmailForwardView(mutation.email);
-  if (forward) form.appendChild(renderForwardNote(forward));
-
-  const editorWrap = h("div", "editor-wrap");
-  const toolbar = h("div", "toolbar");
-  const editor = h("div", "editor");
-  editor.contentEditable = "true";
-  editor.spellcheck = true;
-  // editor_html is sanitized both server-side (email_html.go) and client-side
-  // (sanitizeEmailEditorHTML) before seeding the contenteditable composer.
-  editor.innerHTML = baseline.editorHTML;
-  const baselineNormalizedHTML = stripTrailingEmptyBlocks(editor);
-  editor.addEventListener("input", () => {
-    state.bodyEdited = stripTrailingEmptyBlocks(editor) !== baselineNormalizedHTML;
-    updateDirty();
-  });
-  editor.addEventListener("paste", (ev) => {
-    const dt = ev.clipboardData;
-    if (!dt) return;
-    ev.preventDefault();
-    const html = dt.getData("text/html");
-    if (html) {
-      const clean = V.sanitizePastedHTML(html);
-      if (clean) document.execCommand("insertHTML", false, clean);
-    } else {
-      const text = dt.getData("text/plain");
-      if (text) document.execCommand("insertText", false, text);
-    }
-    state.bodyEdited = stripTrailingEmptyBlocks(editor) !== baselineNormalizedHTML;
-    updateDirty();
-  });
-  for (const [label, command, title] of [["B", "bold", "Bold"], ["I", "italic", "Italic"], ["• list", "insertUnorderedList", "Bulleted list"], ["1. list", "insertOrderedList", "Numbered list"], ["Undo", "undo", "Undo"]]) {
-    const b = button(label, "tb", () => {
-      editor.focus();
-      document.execCommand(command, false, null);
-      state.bodyEdited = stripTrailingEmptyBlocks(editor) !== baselineNormalizedHTML;
-      updateDirty();
-    });
-    b.title = title;
-    toolbar.appendChild(b);
-  }
-  editorWrap.appendChild(toolbar);
-  editorWrap.appendChild(editor);
-  const signatureHTML = V.trimStr(variant.signature_html);
-  let signatureNode = null;
-  if (signatureHTML) {
-    signatureNode = h("div", "signature");
-    signatureNode.innerHTML = V.sanitizeEmailEditorHTML(signatureHTML);
-    editorWrap.appendChild(signatureNode);
-  }
-  const quotedHTML = V.trimStr(variant.quoted_html);
-  if (quotedHTML) {
-    const q = details(forward ? forward.quoteLabel : "Quoted thread", "gquoted");
-    q.appendChild(bodyFrame(quotedHTML, true));
-    editorWrap.appendChild(q);
-  }
-  form.appendChild(editorWrap);
-
-  const errorNode = h("div", "bad");
-  form.appendChild(errorNode);
-
-  function buildInput(deliveryOverride) {
-    state.bodyEdited = stripTrailingEmptyBlocks(editor) !== baselineNormalizedHTML;
-    const body = state.bodyEdited
-      ? V.assembleEmailBody({
-          editorHTML: V.sanitizeEmailEditorHTML(stripTrailingEmptyBlocks(editor)),
-          editorText: editor.innerText,
-          signatureHTML,
-          signatureText: signatureNode ? signatureNode.innerText : "",
-          quotedHTML,
-          quotedText: V.str(variant.quoted_text),
-        })
-      : {
-          body_html: V.str(variant.body_html),
-          body_text: V.str(variant.body_text),
-        };
-    return {
-      delivery_mode: deliveryOverride || state.deliveryMode,
-      selected_variant_id: V.str(variant.id),
-      editor_format: "html",
-      body_edited: state.bodyEdited,
-      message: {
-        to: V.splitEmailAddressList(inputs.to.value),
-        cc: V.splitEmailAddressList(inputs.cc.value),
-        bcc: V.splitEmailAddressList(inputs.bcc.value),
-        subject: inputs.subject.value.trim(),
-        body_text: body.body_text,
-        body_html: body.body_html,
-        attachments,
-        reply_to_thread_id: V.str(variant.reply_to_thread_id),
-        in_reply_to: V.str(variant.in_reply_to),
-        references: V.stringSlice(variant.references),
-      },
-    };
-  }
-
-  async function save(deliveryOverride, { reload = true } = {}) {
-    if (readingAttachments) { errorNode.textContent = "Wait for attachments to finish reading."; throw new Error("Wait for attachments to finish reading."); }
-    errorNode.textContent = "";
-    try {
-      await mutations.updateEmail(request.id, mutation.id, buildInput(deliveryOverride));
-      state.bodyEdited = false;
-      state.dirty = false;
-      if (actions.setPendingSave) actions.setPendingSave(mutation.id, null);
-      if (reload) {
-        mutationsChanged();
-        actions.reload();
-      }
-    } catch (err) {
-      errorNode.textContent = errorText(err);
-      throw err;
-    }
-  }
-
-  async function submit(deliveryOverride) {
-    try { await save(deliveryOverride, { reload: true }); } catch { /* error shown in errorNode */ }
-  }
-
-  const buttons = h("div", "cactions");
-  const primary = button(hasVariants ? "Use this version" : "Save email changes", "primary", () => submit(null));
-  const draft = button("Save as draft instead", "", () => submit("draft"));
-  const revert = button("Revert", "subtle", () => {
-    state.deliveryMode = baseline.deliveryMode;
-    for (const [val, radio] of Object.entries(modeRadios)) radio.checked = val === baseline.deliveryMode;
-    inputs.to.value = baseline.to;
-    inputs.cc.value = baseline.cc;
-    inputs.bcc.value = baseline.bcc;
-    inputs.subject.value = baseline.subject;
-    attachments = [...baselineAttachments];
-    attachmentsChanged = false;
-    paintAttachments();
-    editor.innerHTML = baseline.editorHTML;
-    state.bodyEdited = false;
-    errorNode.textContent = "";
-    updateDirty();
-  });
-  revert.hidden = true;
-  buttons.appendChild(primary); buttons.appendChild(draft); buttons.appendChild(revert);
-  form.appendChild(buttons);
-  form.addEventListener("submit", (ev) => { ev.preventDefault(); submit(null); });
-
-  function updateDirty() {
-    const metadataDirty =
-      state.deliveryMode !== baseline.deliveryMode ||
-      inputs.to.value !== baseline.to ||
-      inputs.cc.value !== baseline.cc ||
-      inputs.bcc.value !== baseline.bcc ||
-      inputs.subject.value !== baseline.subject ||
-      attachmentsChanged;
-    state.dirty = state.bodyEdited || metadataDirty;
-    revert.hidden = !state.dirty;
-    if (actions.setPendingSave) {
-      const active = !form.parentElement || !form.parentElement.hidden;
-      actions.setPendingSave(mutation.id, active && state.dirty ? () => save(null, { reload: false }) : null);
-    }
-  }
-  form._syncPendingSave = updateDirty;
-  return form;
-}
-
-function renderComposerPanels(request, mutation, email, actions) {
-  const variants = V.mapSlice(email.variants);
-  const hasVariants = email.has_variants === true && variants.length > 1;
-  const wrap = h("div", "composers");
-  const panels = [];
-  if (hasVariants) {
-    const tabs = h("div", "vtabs");
-    variants.forEach((variant, index) => {
-      const tab = button(variant.title || "Version " + (index + 1), "vtab" + (variant.selected ? " active" : ""), () => {
-        tabs.querySelectorAll(".vtab").forEach((t, i) => t.classList.toggle("active", i === index));
-        panels.forEach((panel, i) => { panel.hidden = i !== index; });
-        const activeForm = panels[index] && panels[index].firstChild;
-        if (activeForm && activeForm._syncPendingSave) activeForm._syncPendingSave();
-      });
-      tabs.appendChild(tab);
-    });
-    wrap.appendChild(tabs);
-  }
-  variants.forEach((variant) => {
-    const panel = h("div", "vpanel");
-    panel.hidden = hasVariants && !variant.selected;
-    panel.appendChild(renderComposer(request, mutation, variant, email.delivery_mode, hasVariants, actions));
-    panels.push(panel);
-    wrap.appendChild(panel);
-  });
-  return wrap;
-}
-
-function renderReplyContext(threads, composer) {
-  const wrap = h("div", "reply-context");
-  wrap.appendChild(h("div", "eyebrow", "Replying in thread"));
-  const list = h("div", "gthreads");
-  threads.forEach((thread, index) => {
-    list.appendChild(renderGmailThread(thread, index === 0 && composer ? { open: true, afterMessages: composer } : {}));
-  });
-  wrap.appendChild(list);
-  return wrap;
-}
-
-function renderGmailEmail(request, mutation, actions) {
-  const email = V.asMap(mutation.email);
-  const deliveryMode = email.delivery_mode === "draft" ? "draft" : "send";
-  const message = V.asMap(email.message);
-  const threads = V.mapSlice(email.reply_threads);
-  const pending = request.status === "pending_review" && mutation.status === "pending_review";
-  const article = h("article", "mut email");
-  article.appendChild(mutationHead("Gmail Email", V.gmailEmailTitle(deliveryMode), mutation.status));
-  article.appendChild(h("p", "mmeta m", mutation.operation + " for " + mutation.account));
-  article.appendChild(h("p", "mreason", V.gmailEmailActionText(deliveryMode)));
-  if (pending) {
-    const composer = renderComposerPanels(request, mutation, email, actions);
-    if (threads.length) article.appendChild(renderReplyContext(threads, composer));
-    else article.appendChild(composer);
-    const removeRow = h("div", "remove-row");
-    const removeError = h("span", "bad");
-    removeRow.appendChild(button("Don't send this one", "danger", async () => {
-      if (!confirmDialog("Mark this email as do-not-send? It will be skipped when the request is approved.")) return;
-      removeError.textContent = "";
-      try { await mutations.remove(request.id, mutation.id); mutationsChanged(); actions.reload(); } catch (err) { removeError.textContent = errorText(err); }
-    }));
-    removeRow.appendChild(removeError);
-    article.appendChild(removeRow);
-  } else {
-    if (threads.length) article.appendChild(renderReplyContext(threads, null));
-    const ro = h("div", "email-ro");
-    ro.appendChild(dl([
-      ["Delivery", deliveryMode], ["From", V.str(message.from) || mutation.account],
-      ["To", V.stringSlice(message.to).join(", ")], ["Cc", V.stringSlice(message.cc).join(", ")],
-      ["Bcc", V.stringSlice(message.bcc).join(", ")], ["Subject", V.str(message.subject)],
-    ]));
-    ro.appendChild(attachmentList(V.emailAttachments(message)));
-    const forward = V.gmailForwardView(email);
-    if (forward) ro.appendChild(renderForwardNote(forward));
-    ro.appendChild(bodyFrame(V.trimStr(message.body_html), false));
-    article.appendChild(ro);
-  }
-  return article;
-}
-
-function renderForwardNote(forward) {
-  const note = h("div", "forward-note");
-  note.appendChild(h("div", "eyebrow", forward.heading));
-  note.appendChild(h("p", "m", forward.filesText));
-  return note;
-}
-
-// Download as opaque bytes: never render an attachment as active HTML in our origin.
-function attachmentList(attachments, onRemove) {
-  const list = h("div", "attachment-list");
-  for (const [index, attachment] of attachments.entries()) {
-    const row = h("div", "attachment-row");
-    row.appendChild(button(attachment.filename + " (" + V.attachmentSize(attachment).toLocaleString() + " bytes)", "subtle", () => {
-      const bytes = Uint8Array.from(atob(attachment.data_base64), c => c.charCodeAt(0));
-      const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
-      const a = document.createElement("a");
-      a.href = url; a.download = attachment.filename; a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }));
-    row.appendChild(h("span", "muted", attachment.content_type));
-    if (onRemove) row.appendChild(button("Remove", "danger", () => onRemove(index)));
-    list.appendChild(row);
-  }
-  return list;
 }
 
 // --- contacts -------------------------------------------------------------------
@@ -935,32 +472,6 @@ function renderSlackMarkReadBody(mutation, view, requestReason) {
   return body;
 }
 
-// A Slack profile picture, falling back to the initial when the workspace has
-// no image for that user or the CDN will not serve it.
-function slackAvatar(url, name) {
-  if (!url) return h("span", "avatar", V.senderInitial(name));
-  const image = document.createElement("img");
-  image.className = "avatar avatar-photo";
-  image.src = url;
-  image.alt = name;
-  image.loading = "lazy";
-  image.referrerPolicy = "no-referrer";
-  image.addEventListener("error", () => image.replaceWith(h("span", "avatar", V.senderInitial(name))));
-  return image;
-}
-
-function slackOpenLink(link, name) {
-  const anchor = document.createElement("a");
-  anchor.className = "slack-open";
-  anchor.href = link.url;
-  anchor.target = "_blank";
-  anchor.rel = "noopener";
-  anchor.title = "Open " + (name ? name + "'s message" : "this") + " in Slack";
-  anchor.textContent = "↗";
-  anchor.addEventListener("click", (event) => event.stopPropagation());
-  return anchor;
-}
-
 function renderSlackMarkRead(request, mutation, suppliedView) {
   const view = suppliedView || V.slackMarkReadView(mutation);
   const node = h("details", "slack-review-row");
@@ -1004,210 +515,6 @@ function renderSlackMarkRead(request, mutation, suppliedView) {
     node.appendChild(renderSlackMarkReadBody(mutation, view, request && request.reason));
   });
   return node;
-}
-
-// A Slack send is reviewed as the message it is: who receives it, the words,
-// and the conversation or thread they land in -- with the words editable while
-// the request is still pending, because a review that can only approve or deny
-// a near-miss reply is a review that denies it.
-function renderSlackSendMessage(request, mutation, actions) {
-  const view = V.slackSendMessageView(mutation);
-  const pending = request && request.status === "pending_review" && mutation.status === "pending_review";
-  const article = h("article", "mut slack-send");
-  article.appendChild(mutationHead("slack", mutation.title || view.heading, mutation.status));
-
-  const action = h("div", "slack-action");
-  action.appendChild(h("strong", "", "What will happen"));
-  action.appendChild(h("p", "", view.effect));
-  const recipient = h("div", "slack-recipient");
-  recipient.appendChild(view.avatarUrl && (view.conversationType === "im" || view.delivery === "dm")
-    ? slackAvatar(view.avatarUrl, view.recipientLabel)
-    : h("span", "slack-kind-icon", view.conversationType === "public_channel" ? "#" : view.conversationType === "private_channel" ? "◈" : view.conversationType === "mpim" ? "◎" : "@"));
-  const recipientCopy = h("span", "slack-row-copy");
-  const headline = h("span", "slack-row-headline");
-  headline.appendChild(h("strong", "", view.recipientLabel || "Unknown recipient"));
-  headline.appendChild(h("span", "slack-context-chip", view.deliveryLabel));
-  if (view.verified) headline.appendChild(h("span", "slack-context-chip ok", "in warehouse"));
-  recipientCopy.appendChild(headline);
-  recipientCopy.appendChild(h("span", "slack-row-preview", ["as " + mutation.account, view.replyBroadcast ? "also posted to the conversation" : ""].filter(Boolean).join(" · ")));
-  recipient.appendChild(recipientCopy);
-  if (view.open) recipient.appendChild(slackOpenLink(view.open, view.recipientLabel));
-  action.appendChild(recipient);
-  article.appendChild(action);
-  for (const warning of view.warnings) article.appendChild(h("p", "bad slack-warning", warning));
-
-  if (view.messages.length) {
-    const context = h("section", "slack-context");
-    const contextHead = h("div", "slack-context-head");
-    contextHead.appendChild(h("h4", "", view.contextLabel));
-    contextHead.appendChild(h("span", "m", view.messages.length + " message" + V.plural(view.messages.length)));
-    context.appendChild(contextHead);
-    const transcript = h("div", "slack-transcript");
-    for (const message of view.messages) {
-      const row = h("article", "slack-msg" + (message.isThreadParent ? " target" : ""));
-      row.appendChild(slackAvatar(message.avatarUrl, message.actorName));
-      const copy = h("div", "slack-msg-copy");
-      const head = h("div", "slack-msg-head");
-      head.appendChild(h("strong", "", message.actorName));
-      if (message.sentAt) {
-        const when = h("time", "", formatWhen(message.sentAt));
-        when.title = fmtFull(message.sentAt);
-        head.appendChild(when);
-      }
-      copy.appendChild(head);
-      copy.appendChild(h("p", "slack-msg-text", message.text || "(no text)"));
-      if (message.isThreadParent) {
-        const tags = h("div", "slack-msg-tags");
-        tags.appendChild(h("span", "slack-read-through", "replying to this"));
-        copy.appendChild(tags);
-      }
-      row.appendChild(copy);
-      if (message.open) row.appendChild(slackOpenLink(message.open, message.actorName));
-      transcript.appendChild(row);
-    }
-    context.appendChild(transcript);
-    article.appendChild(context);
-  }
-
-  const compose = h("section", "slack-compose");
-  const composeHead = h("div", "slack-context-head");
-  composeHead.appendChild(h("h4", "", view.sent ? "Message sent" : "Your message"));
-  if (view.edited) composeHead.appendChild(h("span", "m", "edited in review"));
-  compose.appendChild(composeHead);
-  if (pending) {
-    const form = h("form", "slack-compose-form");
-    const editor = h("textarea", "slack-compose-text");
-    editor.value = view.text;
-    editor.rows = Math.min(14, Math.max(4, view.text.split("\n").length + 1));
-    editor.spellcheck = true;
-    editor.maxLength = 4000;
-    form.appendChild(editor);
-    const meta = h("div", "slack-compose-meta");
-    const counter = h("span", "m", editor.value.length + " / 4000");
-    editor.addEventListener("input", () => { counter.textContent = editor.value.length + " / 4000"; });
-    meta.appendChild(h("span", "m", "Slack formatting: *bold*, _italic_, <@U…> mentions."));
-    meta.appendChild(counter);
-    form.appendChild(meta);
-    const errorNode = h("div", "bad");
-    form.appendChild(errorNode);
-    async function submit() {
-      errorNode.textContent = "";
-      const text = editor.value.trim();
-      if (!text) { errorNode.textContent = "The message cannot be empty."; return; }
-      try {
-        await mutations.updateSlackMessage(request.id, mutation.id, { text });
-        mutationsChanged();
-        actions.reload();
-      } catch (err) { errorNode.textContent = errorText(err); }
-    }
-    const buttons = h("div", "cactions");
-    buttons.appendChild(button("Save message changes", "primary", submit));
-    form.appendChild(buttons);
-    form.addEventListener("submit", (ev) => { ev.preventDefault(); submit(); });
-    compose.appendChild(form);
-  } else {
-    compose.appendChild(h("pre", "slack-compose-readonly", view.text || "(no text)"));
-  }
-  if (view.sent) {
-    const sent = h("p", "m slack-sent");
-    sent.appendChild(document.createTextNode(view.sent.alreadySent ? "Already in Slack from an earlier attempt: " : "Posted as message ") );
-    sent.appendChild(h("code", "", view.sent.messageTs));
-    if (view.sent.open) sent.appendChild(slackOpenLink(view.sent.open, view.recipientLabel));
-    compose.appendChild(sent);
-  }
-  article.appendChild(compose);
-
-  const technical = details("Exact Slack target", "raw");
-  technical.appendChild(dl([
-    ["Conversation ID", view.conversationId],
-    ["User ID", view.userId],
-    ["Thread timestamp", view.threadTs],
-    ["Account", mutation.account],
-    ["Checked against the warehouse", view.resolved ? (view.verified ? "yes, found" : "yes, not found") : "no"],
-  ]));
-  article.appendChild(technical);
-  if (mutation.reason && mutation.reason !== (request && request.reason)) article.appendChild(h("p", "mreason", mutation.reason));
-  if (mutation.error) article.appendChild(h("p", "bad", mutation.error));
-  return article;
-}
-
-function renderTextMessage(request, mutation, actions) {
-  const view = V.textMessageView(mutation);
-  const pending = request && request.status === "pending_review" && mutation.status === "pending_review";
-  const article = h("article", "mut text-message");
-  article.appendChild(mutationHead("Messages", mutation.title || view.heading, mutation.status));
-  const action = h("div", "slack-action");
-  action.appendChild(h("strong", "", "What will happen"));
-  action.appendChild(h("p", "", view.effect));
-  if (view.group) {
-    action.appendChild(dl([
-      ...view.members.map((member, index) => ["Member " + (index + 1), member.recipient + " · " + (member.name || "not on any contact card")]),
-      ["Sent as", view.serviceLabel], ["From", view.from],
-    ]));
-  } else {
-    action.appendChild(dl([["To", view.recipient], ["Contact", view.recipientName || "not on any contact card"], ["Sent as", view.serviceLabel], ["From", view.from]]));
-  }
-  article.appendChild(action);
-  for (const warning of view.warnings) article.appendChild(h("p", "bad slack-warning", warning));
-  if (view.recent.length) {
-    const context = h("section", "slack-context");
-    context.appendChild(h("h4", "", view.group ? "Latest messages in this group" : "Latest messages with " + (view.recipientName || view.recipient)));
-    for (const message of view.recent) {
-      const row = h("p", "m");
-      row.appendChild(h("strong", "", message.actor + " "));
-      if (message.at) row.appendChild(h("span", "m", formatWhen(message.at) + " "));
-      row.appendChild(document.createTextNode(message.text));
-      context.appendChild(row);
-    }
-    article.appendChild(context);
-  }
-
-  const compose = h("section", "slack-compose");
-  const composeHead = h("div", "slack-context-head");
-  composeHead.appendChild(h("h4", "", view.sent ? "Message sent" : "Message"));
-  if (view.edited) composeHead.appendChild(h("span", "m", "edited in review"));
-  compose.appendChild(composeHead);
-  if (pending && view.editable) {
-    // The words are editable until approval. Saving stores them on the
-    // server; approval sends what is stored, never what is on screen.
-    const form = h("form", "slack-compose-form");
-    const editor = h("textarea", "slack-compose-text");
-    editor.value = view.text;
-    editor.rows = Math.min(14, Math.max(4, view.text.split("\n").length + 1));
-    editor.spellcheck = true;
-    editor.maxLength = 4000;
-    form.appendChild(editor);
-    const meta = h("div", "slack-compose-meta");
-    const counter = h("span", "m", editor.value.length + " / 4000");
-    editor.addEventListener("input", () => { counter.textContent = editor.value.length + " / 4000"; });
-    meta.appendChild(h("span", "m", "Plain text. Save before approving."));
-    meta.appendChild(counter);
-    form.appendChild(meta);
-    const errorNode = h("div", "bad");
-    form.appendChild(errorNode);
-    async function submit() {
-      errorNode.textContent = "";
-      const text = editor.value.trim();
-      if (!text) { errorNode.textContent = "The message cannot be empty."; return; }
-      try {
-        await mutations.updateTextMessage(request.id, mutation.id, { text });
-        mutationsChanged();
-        actions.reload();
-      } catch (err) { errorNode.textContent = errorText(err); }
-    }
-    const buttons = h("div", "cactions");
-    buttons.appendChild(button("Save message changes", "primary", submit));
-    form.appendChild(buttons);
-    form.addEventListener("submit", (ev) => { ev.preventDefault(); submit(); });
-    compose.appendChild(form);
-  } else {
-    compose.appendChild(pre(view.text));
-  }
-  article.appendChild(compose);
-  if (view.sent) article.appendChild(h("p", "m", (view.alreadySent ? "Already sent earlier" : "Sent") + (view.sentService ? " over " + view.sentService : "")));
-  if (mutation.reason && mutation.reason !== (request && request.reason)) article.appendChild(h("p", "mreason", mutation.reason));
-  if (mutation.error) article.appendChild(h("p", "bad", mutation.error));
-  return article;
 }
 
 function renderAppleMessagesMarkRead(mutation) {
@@ -1827,6 +1134,27 @@ function paintDetail(root, ctx, request, actions, refreshing) {
   let decision = null;
   const pageActions = {
     ...actions,
+    compact: false,
+    async saveEmail(requestId, mutationId, input) {
+      const updated = await mutations.updateEmail(requestId, mutationId, input);
+      mutationsChanged();
+      return updated;
+    },
+    async saveSlackMessage(requestId, mutationId, input) {
+      const updated = await mutations.updateSlackMessage(requestId, mutationId, input);
+      mutationsChanged();
+      return updated;
+    },
+    async saveTextMessage(requestId, mutationId, input) {
+      const updated = await mutations.updateTextMessage(requestId, mutationId, input);
+      mutationsChanged();
+      return updated;
+    },
+    async removeMutation(requestId, mutationId) {
+      const updated = await mutations.remove(requestId, mutationId);
+      mutationsChanged();
+      return updated;
+    },
     setPendingSave(mutationId, fn) {
       if (fn) pendingSaves.set(mutationId, fn);
       else pendingSaves.delete(mutationId);

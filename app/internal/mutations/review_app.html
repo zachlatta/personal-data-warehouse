@@ -461,7 +461,7 @@
     if (!data || data.source !== "pdw-inline-review" || data.requestId !== state.requestId) return;
     if (state.frameTimer) { clearTimeout(state.frameTimer); state.frameTimer = 0; }
     if (typeof data.height === "number" && data.height > 0 && state.frame) {
-      state.frame.style.height = Math.min(Math.max(data.height, 40), 600) + "px";
+      state.frame.style.height = Math.min(Math.max(data.height, 40), 1200) + "px";
     }
     switch (data.state) {
       case "open_link":
@@ -490,10 +490,13 @@
         state.inlineRefreshed = false;
         inlineNote("");
         break;
+      case "edited":
       case "decided":
         inlineNote("");
         state.pollStarted = Date.now();
         poll();
+        break;
+      case "resized":
         break;
       case "not_found":
         unmountInline("");

@@ -253,7 +253,7 @@ const decided = await f.next((m) => m.state === "decided", "decided");
 if (decided.status !== "approved") fail("decided " + JSON.stringify(decided));
 if (posts.length !== 1 || posts[0].path !== "/mutation-review/inline/requests/req-1/approve" || posts[0].init.credentials) fail("posts " + JSON.stringify(posts));
 const sent = new URLSearchParams(posts[0].body);
-if (sent.get("exp") !== data.exp || sent.get("sig") !== data.sig || [...sent.keys()].length !== 2) fail("body " + posts[0].body);
+if (sent.get("exp") !== data.exp || sent.get("sig") !== data.sig || sent.get("expected_revision") !== "3" || [...sent.keys()].length !== 3) fail("body " + posts[0].body);
 if (posts[0].init.headers) fail("the frame sent headers of its own");
 
 // A 403 on POST (expired signature) tells the parent view "expired" so it can
@@ -525,4 +525,336 @@ if (links.length !== 2 || !/reading\.pdf/.test(links[0]) || !/appendix\.pdf/.tes
 	if resp, _ := (inlineCall{method: http.MethodGet, path: signPDF("req-missing", "mut-print-1")}).do(t, srv); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("missing pdf status = %d, want 404", resp.StatusCode)
 	}
+}
+
+func sampleSlackSendRequest(id string) Request {
+	msgs := make([]any, 0, 6)
+	for i := 1; i <= 6; i++ {
+		msgs = append(msgs, map[string]any{
+			"message_ts": "170000000" + strconv.Itoa(i) + ".000100",
+			"sent_at":    "2026-12-18T11:0" + strconv.Itoa(i) + ":00Z",
+			"user_id":    "U123",
+			"actor_name": "Alex",
+			"text":       "Context message #" + strconv.Itoa(i),
+			"is_from_me": i%2 == 0,
+		})
+	}
+	return Request{
+		ID:                   id,
+		Status:               StatusPendingReview,
+		Title:                "Reply to Alex on Slack",
+		Revision:             2,
+		MutationCount:        1,
+		PendingMutationCount: 1,
+		Mutations: []Mutation{{
+			ID:        "mut-slack-1",
+			RequestID: id,
+			Provider:  SlackProvider,
+			Operation: SlackSendMessageOperation,
+			Account:   "workspace-main",
+			Status:    StatusPendingReview,
+			Revision:  2,
+			Payload: map[string]any{
+				"conversation_id": "D999",
+				"text":            "Sounds good, see you at 3pm!",
+			},
+			Preview: map[string]any{
+				"slack_message": map[string]any{
+					"team_id":            "T1",
+					"conversation_id":    "D999",
+					"conversation_type":  "im",
+					"conversation_found": true,
+					"recipient_label":    "Alex",
+					"delivery":           "dm",
+					"text":               "Sounds good, see you at 3pm!",
+					"messages":           msgs,
+				},
+			},
+		}},
+	}
+}
+
+func sampleGmailReplyRequest(id string) Request {
+	return Request{
+		ID:                   id,
+		Status:               StatusPendingReview,
+		Title:                "Reply to Jordan",
+		Revision:             4,
+		MutationCount:        1,
+		PendingMutationCount: 1,
+		Mutations: []Mutation{{
+			ID:        "mut-gmail-1",
+			RequestID: id,
+			Provider:  "gmail",
+			Operation: GmailSendEmailOperation,
+			Account:   "zach@example.test",
+			Status:    StatusPendingReview,
+			Revision:  4,
+			Payload: map[string]any{
+				"delivery_mode": "send",
+				"message": map[string]any{
+					"from":               "Zach <zach@example.test>",
+					"to":                 []any{"Jordan <jordan@example.test>"},
+					"subject":            "Re: Friday dinner",
+					"body_text":          "Count me in for 7pm!\n",
+					"body_html":          "<div>Count me in for 7pm!</div><script>alert(1)</script>",
+					"reply_to_thread_id": "thread-42",
+				},
+			},
+			Preview: map[string]any{
+				"reply_threads": []any{
+					map[string]any{
+						"thread_id":           "thread-42",
+						"subject":             "Friday dinner",
+						"latest_from_name":    "Jordan",
+						"latest_from_address": "jordan@example.test",
+						"message_count":       2,
+						"messages": []any{
+							map[string]any{
+								"message_id":    "m1",
+								"from_name":     "Jordan",
+								"from_address":  "jordan@example.test",
+								"preview_text":  "Want to grab dinner Friday at 7pm?",
+								"body_html":     "<div>Want to grab dinner Friday at 7pm?</div><script>evil()</script>",
+								"internal_date": "2026-12-18T10:00:00Z",
+							},
+						},
+					},
+				},
+			},
+		}},
+	}
+}
+
+func sampleTextSendRequest(id string) Request {
+	return Request{
+		ID:                   id,
+		Status:               StatusPendingReview,
+		Title:                "Text Sam",
+		Revision:             1,
+		MutationCount:        1,
+		PendingMutationCount: 1,
+		Mutations: []Mutation{{
+			ID:        "mut-sms-1",
+			RequestID: id,
+			Provider:  AndroidMessagesProvider,
+			Operation: AndroidMessagesSendMessageOperation,
+			Account:   "pixel",
+			Status:    StatusPendingReview,
+			Revision:  1,
+			Payload: map[string]any{
+				"recipient": "+15555550101",
+				"text":      "On my way now",
+			},
+			Preview: map[string]any{
+				"text_message": map[string]any{
+					"recipient":       "+15555550101",
+					"recipient_name":  "Sam",
+					"recipient_names": []any{"Sam"},
+					"text":            "On my way now",
+					"warnings":        []any{},
+					"recent_messages": []any{
+						map[string]any{
+							"message_at": "2026-12-18T11:30:00Z",
+							"is_from_me": false,
+							"service":    "RCS",
+							"text":       "Are you heading over soon?",
+						},
+					},
+				},
+			},
+		}},
+	}
+}
+
+func TestInlineEditEndpointsRequireSignatureAndPersistWithRevision(t *testing.T) {
+	currentTime := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time { return currentTime }
+	slackReq := sampleSlackSendRequest("req-slack")
+	gmailReq := sampleGmailReplyRequest("req-gmail")
+	smsReq := sampleTextSendRequest("req-sms")
+	srv, store, signer := newInlineServer(t, now, slackReq, gmailReq, smsReq)
+	exp := currentTime.Add(time.Hour)
+
+	slackEditPath := InlineReviewPath + "/requests/req-slack/mutations/mut-slack-1/update-slack-message"
+	slackExp, slackSig, _ := signedInlineQuery(signer, "req-slack", exp)
+	gmailExp, gmailSig, _ := signedInlineQuery(signer, "req-gmail", exp)
+	smsExp, smsSig, _ := signedInlineQuery(signer, "req-sms", exp)
+	slackPayload := `{"text":"Updated Slack wording"}`
+
+	for name, tc := range map[string]struct {
+		call   inlineCall
+		status int
+	}{
+		"no signature":       {inlineCall{origin: "null", form: url.Values{"payload": {slackPayload}}}, http.StatusForbidden},
+		"bearer ignored":     {inlineCall{origin: "null", bearer: "x:master-secret", form: url.Values{"payload": {slackPayload}}}, http.StatusForbidden},
+		"wrong request sig":  {inlineCall{origin: "null", form: url.Values{"exp": {gmailExp}, "sig": {gmailSig}, "payload": {slackPayload}}}, http.StatusForbidden},
+		"tampered sig":       {inlineCall{origin: "null", form: url.Values{"exp": {slackExp}, "sig": {slackSig + "x"}, "payload": {slackPayload}}}, http.StatusForbidden},
+		"foreign origin":     {inlineCall{origin: "https://evil.example", form: url.Values{"exp": {slackExp}, "sig": {slackSig}, "payload": {slackPayload}}}, http.StatusForbidden},
+		"missing payload":    {inlineCall{origin: "null", form: url.Values{"exp": {slackExp}, "sig": {slackSig}}}, http.StatusBadRequest},
+		"bad json":           {inlineCall{origin: "null", form: url.Values{"exp": {slackExp}, "sig": {slackSig}, "payload": {"{bad"}}}, http.StatusBadRequest},
+		"stale revision":     {inlineCall{origin: "null", form: url.Values{"exp": {slackExp}, "sig": {slackSig}, "payload": {slackPayload}, "expected_revision": {"1"}}}, http.StatusConflict},
+	} {
+		tc.call.method, tc.call.path = http.MethodPost, slackEditPath
+		resp, body := tc.call.do(t, srv)
+		if resp.StatusCode != tc.status {
+			t.Errorf("%s: got %d (%s), want %d", name, resp.StatusCode, body, tc.status)
+		}
+	}
+
+	// Valid Slack edit persists and bumps revision (2 -> 3).
+	resp, body := inlineCall{
+		method: http.MethodPost, path: slackEditPath, origin: "null",
+		form: url.Values{"exp": {slackExp}, "sig": {slackSig}, "expected_revision": {"2"}, "payload": {slackPayload}},
+	}.do(t, srv)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"revision":3`) || !strings.Contains(body, "Updated Slack wording") {
+		t.Fatalf("slack edit: %d %s", resp.StatusCode, body)
+	}
+	if got := store.requests["req-slack"].Mutations[0].Payload["text"]; got != "Updated Slack wording" {
+		t.Fatalf("stored slack text = %v", got)
+	}
+	// Approve with stale revision fails 409 conflict; with revision 3 succeeds.
+	resp, body = inlineCall{
+		method: http.MethodPost, path: InlineReviewPath + "/requests/req-slack/approve", origin: "null",
+		form: url.Values{"exp": {slackExp}, "sig": {slackSig}, "expected_revision": {"2"}},
+	}.do(t, srv)
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(body, `"conflict":true`) {
+		t.Fatalf("stale approve: %d %s", resp.StatusCode, body)
+	}
+	resp, body = inlineCall{
+		method: http.MethodPost, path: InlineReviewPath + "/requests/req-slack/approve", origin: "null",
+		form: url.Values{"exp": {slackExp}, "sig": {slackSig}, "expected_revision": {"3"}},
+	}.do(t, srv)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"status":"approved"`) {
+		t.Fatalf("fresh approve: %d %s", resp.StatusCode, body)
+	}
+
+	// Valid Gmail edit persists subject & body and bumps revision (4 -> 5).
+	gmailEditPath := InlineReviewPath + "/requests/req-gmail/mutations/mut-gmail-1/update-email"
+	gmailPayload := `{"delivery_mode":"send","editor_format":"html","body_edited":true,"message":{"to":["Jordan <jordan@example.test>"],"subject":"Re: Friday dinner at 7:30","body_html":"<div>Actually 7:30pm works better!</div>","body_text":"Actually 7:30pm works better!\n"}}`
+	resp, body = inlineCall{
+		method: http.MethodPost, path: gmailEditPath, origin: "null",
+		form: url.Values{"exp": {gmailExp}, "sig": {gmailSig}, "expected_revision": {"4"}, "payload": {gmailPayload}},
+	}.do(t, srv)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"revision":5`) || !strings.Contains(body, "7:30pm works better!") {
+		t.Fatalf("gmail edit: %d %s", resp.StatusCode, body)
+	}
+
+	// Valid SMS/Android Messages edit persists and bumps revision (1 -> 2).
+	smsEditPath := InlineReviewPath + "/requests/req-sms/mutations/mut-sms-1/update-text-message"
+	smsPayload := `{"text":"Leaving in 5 mins!"}`
+	resp, body = inlineCall{
+		method: http.MethodPost, path: smsEditPath, origin: "null",
+		form: url.Values{"exp": {smsExp}, "sig": {smsSig}, "expected_revision": {"1"}, "payload": {smsPayload}},
+	}.do(t, srv)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"revision":2`) || !strings.Contains(body, "Leaving in 5 mins!") {
+		t.Fatalf("sms edit: %d %s", resp.StatusCode, body)
+	}
+	if got := store.requests["req-sms"].Mutations[0].Payload["text"]; got != "Leaving in 5 mins!" {
+		t.Fatalf("stored sms text = %v", got)
+	}
+
+	// Expired signature on edit POST is refused with 403.
+	currentTime = exp.Add(time.Second)
+	resp, _ = inlineCall{
+		method: http.MethodPost, path: smsEditPath, origin: "null",
+		form: url.Values{"exp": {smsExp}, "sig": {smsSig}, "payload": {smsPayload}},
+	}.do(t, srv)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expired edit POST: got %d, want 403", resp.StatusCode)
+	}
+}
+
+func TestInlineFrameRendersContextAndSavesEditsBeforeApproving(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	srv, _, signer := newInlineServer(t, func() time.Time { return now }, sampleSlackSendRequest("req-slack"), sampleGmailReplyRequest("req-gmail"), sampleTextSendRequest("req-sms"))
+	exp := now.Add(time.Hour)
+
+	// 1. Slack: recent context (6 messages, 1 collapsed behind "Show 1 earlier message"),
+	// edit text -> Approve becomes "Save & Approve" -> confirm saves edit then approves.
+	_, _, slackQuery := signedInlineQuery(signer, "req-slack", exp)
+	_, slackHTML := inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-slack" + slackQuery}.do(t, srv)
+	mcpappstest.Run(t, slackHTML, []byte("{}"), `
+const posts = [];
+const f = mount(html, { globals: {
+  location: { pathname: "/mutation-review/inline/requests/req-slack", href: "/mutation-review/inline/requests/req-slack", replace() {} },
+  URLSearchParams,
+  fetch: async (path, init) => {
+    posts.push({ path, body: String(init.body) });
+    if (path.endsWith("/update-slack-message")) {
+      return { ok: true, status: 200, json: async () => ({ revision: 3, mutation: { id: "mut-slack-1" } }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ status: "approved", revision: 3 }) };
+  },
+} });
+await f.next((m) => m.source === "pdw-inline-review" && m.state === "ready", "ready");
+const box = f.document.getElementById("box");
+const walk = (n, fn) => { if (fn(n)) return n; for (const c of n.children || []) { const r = walk(c, fn); if (r) return r; } return null; };
+if (!box.textContent.includes("Context message #6")) fail("missing recent Slack context");
+const showEarlier = walk(box, (n) => n.tagName === "BUTTON" && n.textContent.includes("Show 1 earlier message"));
+if (!showEarlier) fail("missing Show 1 earlier message button");
+const textarea = walk(box, (n) => n.tagName === "TEXTAREA" && n.className.includes("slack-compose-text"));
+if (!textarea) fail("missing Slack textarea");
+textarea.value = "Updated inline Slack reply";
+for (const fn of textarea.listeners.input || []) fn({ type: "input", target: textarea });
+const saveApprove = walk(box, (n) => n.tagName === "BUTTON" && n.textContent === "Save & Approve");
+if (!saveApprove) fail("Approve button did not switch to Save & Approve");
+saveApprove.click();
+const confirm = walk(box, (n) => n.tagName === "BUTTON" && n.textContent === "Confirm save & approve: it runs");
+if (!confirm) fail("missing Confirm save & approve button");
+confirm.click();
+await f.next((m) => m.state === "decided" && m.status === "approved", "decided");
+if (posts.length !== 2) fail("expected 2 posts (edit + approve), got " + JSON.stringify(posts));
+if (!posts[0].path.endsWith("/update-slack-message")) fail("first post was " + posts[0].path);
+if (!posts[1].path.endsWith("/approve")) fail("second post was " + posts[1].path);
+const approveParams = new URLSearchParams(posts[1].body);
+if (approveParams.get("expected_revision") !== "3") fail("approve did not use bumped revision: " + posts[1].body);
+`)
+
+	// 2. Gmail: reply context renders and <script> is stripped from preview & editor.
+	_, _, gmailQuery := signedInlineQuery(signer, "req-gmail", exp)
+	_, gmailHTML := inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-gmail" + gmailQuery}.do(t, srv)
+	mcpappstest.Run(t, gmailHTML, []byte("{}"), `
+const f = mount(html, { globals: {
+  location: { pathname: "/mutation-review/inline/requests/req-gmail", href: "/mutation-review/inline/requests/req-gmail", replace() {} },
+  URLSearchParams,
+  fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+} });
+await f.next((m) => m.source === "pdw-inline-review" && m.state === "ready", "ready");
+const box = f.document.getElementById("box");
+if (!box.textContent.includes("Replying in thread") || !box.textContent.includes("Want to grab dinner Friday at 7pm?")) {
+  fail("missing Gmail reply thread context: " + box.textContent);
+}
+const walk = (n, fn) => { if (fn(n)) return n; for (const c of n.children || []) { const r = walk(c, fn); if (r) return r; } return null; };
+const editor = walk(box, (n) => n.className === "editor");
+if (!editor || String(editor.innerHTML).includes("<script")) fail("editor missing or unsanitized: " + (editor && editor.innerHTML));
+const frame = walk(box, (n) => n.tagName === "IFRAME");
+if (!frame || String(frame.srcdoc).includes("<script")) fail("mail frame missing or unsanitized");
+`)
+
+	// 3. SMS / Android Messages: recent conversation renders and edits persist.
+	_, _, smsQuery := signedInlineQuery(signer, "req-sms", exp)
+	_, smsHTML := inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-sms" + smsQuery}.do(t, srv)
+	mcpappstest.Run(t, smsHTML, []byte("{}"), `
+const posts = [];
+const f = mount(html, { globals: {
+  location: { pathname: "/mutation-review/inline/requests/req-sms", href: "/mutation-review/inline/requests/req-sms", replace() {} },
+  URLSearchParams,
+  fetch: async (path, init) => {
+    posts.push({ path, body: String(init.body) });
+    return { ok: true, status: 200, json: async () => ({ revision: 2, request: null }) };
+  },
+} });
+await f.next((m) => m.source === "pdw-inline-review" && m.state === "ready", "ready");
+const box = f.document.getElementById("box");
+if (!box.textContent.includes("Are you heading over soon?")) fail("missing SMS recent context");
+const walk = (n, fn) => { if (fn(n)) return n; for (const c of n.children || []) { const r = walk(c, fn); if (r) return r; } return null; };
+const textarea = walk(box, (n) => n.tagName === "TEXTAREA" && n.className.includes("slack-compose-text"));
+textarea.value = "Be there in 5!";
+for (const fn of textarea.listeners.input || []) fn({ type: "input", target: textarea });
+const saveBtn = walk(box, (n) => n.tagName === "BUTTON" && n.textContent === "Save message changes");
+saveBtn.click();
+await f.next((m) => m.state === "edited" && m.revision === 2, "edited");
+if (posts.length !== 1 || !posts[0].path.endsWith("/update-text-message")) fail("posts=" + JSON.stringify(posts));
+`)
 }

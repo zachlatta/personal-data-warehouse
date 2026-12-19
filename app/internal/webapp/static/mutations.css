@@ -208,7 +208,7 @@ details.gmsg { border: 1px solid var(--border); border-radius: var(--radius); ba
 summary.gmsg-sum { display: flex; gap: 12px; padding: 10px 12px; list-style: none; align-items: flex-start; }
 summary.gmsg-sum::-webkit-details-marker { display: none; }
 .gmsg-main { flex: 1; min-width: 0; }
-.gmsg-head { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; }
+.gmsg-head { display: flex; justify-content: space-between; gap: 2px 10px; flex-wrap: wrap; font-size: 13px; }
 .gmsg-head time { color: var(--text-3); font-size: 12px; white-space: nowrap; }
 .gto { color: var(--text-3); margin-left: 8px; font-size: 12.5px; }
 .gmsg-preview { color: var(--text-2); font-size: 13px; margin-top: 2px; }
@@ -420,7 +420,7 @@ summary.slack-group-summary::-webkit-details-marker, summary.slack-review-summar
   .glabels { display: none; }
   .gsubject { grid-column: 1 / 3; }
   .cdiff .crow { grid-template-columns: 1fr; }
-  .slack-msg-head { display: block; }
+  .slack-msg-head { display: flex; justify-content: space-between; align-items: baseline; gap: 2px 8px; flex-wrap: wrap; }
   .review-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .guardrail-card ul { grid-template-columns: 1fr; }
 }
@@ -522,3 +522,38 @@ summary.slack-group-summary::-webkit-details-marker, summary.slack-review-summar
 table.policy-diff { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
 table.policy-diff th, table.policy-diff td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
 table.policy-diff th { font-weight: 500; color: var(--text-2); }
+
+/* shared compact/inline overrides: tighter chrome inside the embedded review
+   frame while keeping the same visual language, touch targets and readability */
+.context-more { margin-bottom: 6px; font-size: 12px; min-height: 28px; padding: 0 10px; }
+.cfield-toggle { display: flex; justify-content: flex-start; }
+.cfield-toggle button { min-height: 26px; font-size: 12px; padding: 0 8px; }
+.mut.compact { padding: 12px 14px; margin-bottom: 10px; box-shadow: none; }
+.mut.compact .mhead { margin-bottom: 6px; }
+.mut.compact .mhead h3 { font-size: 13.5px; }
+.mut.compact .slack-action { margin: 6px 0 8px; padding: 8px 10px; }
+.mut.compact .slack-recipient { margin-top: 0; padding: 6px 8px; }
+.mut.compact .slack-context { margin: 8px 0; }
+.mut.compact .slack-msg { padding: 7px 9px; gap: 8px; }
+.mut.compact .slack-msg .avatar { width: 24px; height: 24px; font-size: 11px; }
+.mut.compact .slack-msg-text { font-size: 13px; line-height: 1.45; }
+.mut.compact .slack-compose { margin: 8px 0 0; }
+.mut.compact .slack-compose-text { min-height: 76px; font-size: 13.5px; padding: 8px 10px; }
+.mut.compact form.composer { padding: 10px 12px; margin-top: 8px; }
+.mut.compact .delivery { gap: 14px; margin-bottom: 8px; }
+.mut.compact .cfields { gap: 6px; }
+.mut.compact .cfield { grid-template-columns: 58px 1fr; gap: 8px; }
+.mut.compact .editor { min-height: 110px; padding: 9px 11px; font-size: 13.5px; }
+.mut.compact .cactions { margin-top: 8px; flex-wrap: wrap; }
+.mut.compact .reply-context { margin-top: 6px; }
+.mut.compact summary.grow { padding: 8px 10px; font-size: 12.5px; }
+.mut.compact .gexpanded { padding: 8px 10px 10px; }
+.mut.compact .gmsg-body { padding: 0 10px 10px 42px; }
+
+@media (max-width: 480px) {
+  .mut.compact { padding: 10px; }
+  .mut.compact .cfield { grid-template-columns: 1fr; gap: 3px; }
+  .mut.compact .gmsg-body { padding: 0 8px 8px; }
+  .mut.compact .slack-compose-text { min-height: 88px; font-size: 14px; }
+  .mut.compact .cactions button { flex: 1; min-height: 36px; }
+}

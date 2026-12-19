@@ -60,6 +60,7 @@ export function mount(html, options = {}) {
     hidden: false,
     getElementById: (id) => ids.get(id) || null,
     createElement: (tag) => new Element(tag),
+    createTextNode: (text) => { const n = new Element("#text"); n._text = String(text ?? ""); return n; },
   };
   const sandbox = {
     document,

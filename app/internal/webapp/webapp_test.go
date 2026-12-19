@@ -501,3 +501,38 @@ func TestPhoneLayoutKeepsWhatPhonesShowed(t *testing.T) {
 		}
 	}
 }
+
+func TestInlineMutationReviewBundleExecutesInNode(t *testing.T) {
+	css, js, err := InlineMutationReviewBundle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(css, "--accent:") || !strings.Contains(css, ".mut.compact") {
+		t.Fatalf("inline CSS missing tokens or compact rules")
+	}
+	if strings.Contains(strings.ToLower(css), "</style") {
+		t.Fatalf("inline CSS contains unescaped </style")
+	}
+	if strings.Contains(strings.ToLower(js), "</script") {
+		t.Fatalf("inline JS contains unescaped </script")
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	check := js + `
+const m = globalThis.PDWMutationReview;
+if (!m || !m.V || !m.UI || !m.Messages) throw new Error("missing namespace");
+for (const fn of ["isOutgoingMessageMutation", "renderGmailEmail", "renderSlackSendMessage", "renderTextMessage", "renderGmailThread"]) {
+  if (typeof m.Messages[fn] !== "function") throw new Error("missing Messages." + fn);
+}
+if (!m.Messages.isOutgoingMessageMutation({ provider: "slack", operation: "slack.send_message" })) throw new Error("slack not outgoing");
+if (!m.Messages.isOutgoingMessageMutation({ provider: "gmail", operation: "gmail.send_email" })) throw new Error("gmail not outgoing");
+if (!m.Messages.isOutgoingMessageMutation({ provider: "android_messages", operation: "android_messages.send_message" })) throw new Error("sms not outgoing");
+if (m.Messages.isOutgoingMessageMutation({ provider: "gmail", operation: "gmail.archive_threads" })) throw new Error("archive should not be outgoing");
+`
+	cmd := exec.Command(node, "-e", check)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("bundle failed in node: %v\n%s", err, out)
+	}
+}

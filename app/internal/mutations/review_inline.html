@@ -4,28 +4,42 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Approve in PDW</title>
+<title>Review in PDW</title>
 <style nonce="{{.Nonce}}">
-  :root { color-scheme: light dark; }
-  html, body { margin: 0; padding: 0; background: transparent; }
-  body { font: 13px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; color: CanvasText; }
-  .box { display: flex; flex-direction: column; gap: 8px; padding: 2px; }
+{{.SharedCSS}}
+  html, body { height: auto; min-height: 0; margin: 0; padding: 0; background: transparent; color: var(--text); }
+  body { font: 13px/1.45 var(--font); overflow-x: hidden; }
+  .box { display: flex; flex-direction: column; gap: 8px; padding: 2px; max-width: 100%; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  .note { opacity: .72; font-size: 12px; }
-  .error { color: #dc2626; font-size: 12px; }
-  .ok { color: #16a34a; font-weight: 600; }
-  button { font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; border-radius: 6px; padding: 6px 12px; border: 1px solid rgba(127,127,127,.45); background: transparent; color: inherit; }
-  a.doc-link { font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; border-radius: 6px; padding: 6px 12px; border: 1px solid rgba(127,127,127,.45); background: transparent; color: inherit; text-decoration: none; display: inline-flex; align-items: center; }
-  a.doc-link:hover { border-color: currentColor; }
-  button.approve { background: #16a34a; border-color: #16a34a; color: #fff; }
-  button.reject { color: #dc2626; border-color: #dc2626; }
-  button:disabled { opacity: .5; cursor: default; }
-  textarea { font: inherit; font-size: 12px; padding: 5px 8px; border-radius: 6px; border: 1px solid rgba(127,127,127,.45); background: Canvas; color: CanvasText; width: 100%; box-sizing: border-box; min-height: 44px; }
-  [hidden] { display: none !important; }
+  .inline-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .inline-head strong { font-size: 13.5px; color: var(--text); }
+  .inline-messages { display: flex; flex-direction: column; gap: 8px; }
+  .note { color: var(--text-3); font-size: 12px; }
+  .error { color: var(--danger); font-size: 12.5px; }
+  .ok-msg { color: var(--ok); font-weight: 600; font-size: 12.5px; }
+  .conflict-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--danger-border); border-radius: var(--radius); background: var(--danger-soft); color: var(--danger); font-size: 12.5px; }
+  a.doc-link {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    font: 500 13px/1 var(--font); color: var(--text); background: var(--surface);
+    border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+    padding: 0 12px; min-height: 32px; text-decoration: none; cursor: pointer;
+  }
+  a.doc-link:hover { background: var(--surface-2); border-color: var(--text-3); }
+  button.approve { background: var(--ok); border-color: var(--ok); color: var(--on-ok); }
+  button.approve:hover { filter: brightness(.95); background: var(--ok); border-color: var(--ok); }
+  button.reject { color: var(--danger); border-color: var(--danger-border); }
+  button.reject:hover { background: var(--danger-soft); border-color: var(--danger); }
+  .inline-reject-reason { width: 100%; min-height: 52px; resize: vertical; }
+  @media (max-width: 480px) {
+    .inline-actions button, .inline-confirm button, a.doc-link { flex: 1; min-height: 36px; }
+  }
 </style>
 </head>
 <body>
 <div class="box" id="box"></div>
+<script nonce="{{.Nonce}}">
+{{.SharedJS}}
+</script>
 <script nonce="{{.Nonce}}">
 (function () {
   "use strict";
@@ -34,20 +48,47 @@
     requestId: {{.RequestID}},
     title: {{.Title}},
     status: {{.Status}},
+    revision: {{.Revision}},
     mutations: {{.Mutations}},
     exp: {{.Exp}},
     sig: {{.Sig}},
     pending: {{.Pending}},
-    documents: {{.Documents}}
+    documents: {{.Documents}},
+    request: {{.Request}}
   };
+  var Shared = (typeof window !== "undefined" && window.PDWMutationReview) || {};
+  var V = Shared.V || {};
+  var Messages = Shared.Messages || {};
   var base = location.pathname.replace(/\/requests\/[^/]+$/, "");
   var box = document.getElementById("box");
+  var lastPostedHeight = 0;
+
+  function measureHeight() {
+    var boxH = box && typeof box.scrollHeight === "number" ? box.scrollHeight : 0;
+    var docH = document.documentElement && typeof document.documentElement.scrollHeight === "number"
+      ? document.documentElement.scrollHeight
+      : 0;
+    return Math.ceil(Math.max(boxH, docH, 40));
+  }
 
   function tell(state, extra) {
-    var message = { source: "pdw-inline-review", requestId: PAGE.requestId, state: state, height: Math.ceil(document.documentElement.scrollHeight) };
+    var height = measureHeight();
+    lastPostedHeight = height;
+    var message = { source: "pdw-inline-review", requestId: PAGE.requestId, state: state, height: height };
     for (var k in extra || {}) message[k] = extra[k];
     if (window.parent && window.parent !== window) window.parent.postMessage(message, "*");
   }
+
+  function reportHeightIfChanged() {
+    var height = measureHeight();
+    if (height === lastPostedHeight) return;
+    tell("resized");
+  }
+
+  if (typeof ResizeObserver === "function" && box) {
+    new ResizeObserver(reportHeightIfChanged).observe(box);
+  }
+
   function el(tag, attrs, text) {
     var node = document.createElement(tag);
     for (var k in attrs || {}) {
@@ -56,17 +97,39 @@
     if (text) node.textContent = text;
     return node;
   }
+
   function clear() { while (box.firstChild) box.removeChild(box.firstChild); }
+
   function post(path, fields) {
     return fetch(path, { method: "POST", body: new URLSearchParams(fields) }).then(function (response) {
       return response.json().catch(function () { return {}; }).then(function (body) {
         if (!response.ok) {
           var err = new Error(body.error || ("HTTP " + response.status));
           err.status = response.status;
+          err.conflict = !!body.conflict;
+          err.revision = body.revision;
           throw err;
         }
         return body;
       });
+    });
+  }
+
+  function postEdit(requestId, mutationId, endpoint, input) {
+    var fields = {
+      exp: PAGE.exp,
+      sig: PAGE.sig,
+      payload: JSON.stringify(input)
+    };
+    if (PAGE.revision > 0) fields.expected_revision = String(PAGE.revision);
+    var path = base + "/requests/" + encodeURIComponent(requestId) + "/mutations/" + encodeURIComponent(mutationId) + "/" + endpoint;
+    return post(path, fields).then(function (body) {
+      if (body && body.request) PAGE.request = body.request;
+      if (body && typeof body.revision === "number" && body.revision > 0) PAGE.revision = body.revision;
+      return body;
+    }).catch(function (err) {
+      if (err && err.status === 403) tell("expired");
+      throw err;
     });
   }
 
@@ -93,14 +156,68 @@
     }
   }
 
-  function renderReady(message) {
+  function outgoingMutations() {
+    if (!PAGE.request || !Array.isArray(PAGE.request.mutations) || typeof Messages.isOutgoingMessageMutation !== "function") {
+      return [];
+    }
+    return PAGE.request.mutations.filter(function (m) { return Messages.isOutgoingMessageMutation(m); });
+  }
+
+  function renderReady(message, options) {
+    var opts = options || {};
     clear();
-    var head = el("div", { className: "row" });
+    var head = el("div", { className: "inline-head" });
     head.appendChild(el("strong", null, PAGE.title || "Mutation request"));
     head.appendChild(el("span", { className: "note" }, PAGE.mutations + " mutation(s) · " + String(PAGE.status).replace(/_/g, " ")));
     box.appendChild(head);
+
+    var pendingSaves = new Map();
+    var approveBtn = null;
+    var confirmBtn = null;
+    var currentAction = "";
+
+    function syncApproveLabels() {
+      var dirty = pendingSaves.size > 0;
+      if (approveBtn) approveBtn.textContent = dirty ? "Save & Approve" : "Approve";
+      if (confirmBtn && currentAction === "approve") {
+        confirmBtn.textContent = dirty ? "Confirm save & approve: it runs" : "Confirm approve: it runs";
+      }
+    }
+
+    var outgoing = outgoingMutations();
+    if (outgoing.length) {
+      var list = el("div", { className: "inline-messages" });
+      var editorActions = {
+        compact: true,
+        saveEmail: function (reqId, mutId, input) { return postEdit(reqId, mutId, "update-email", input); },
+        saveSlackMessage: function (reqId, mutId, input) { return postEdit(reqId, mutId, "update-slack-message", input); },
+        saveTextMessage: function (reqId, mutId, input) { return postEdit(reqId, mutId, "update-text-message", input); },
+        setPendingSave: function (mutId, fn) {
+          if (fn) pendingSaves.set(mutId, fn);
+          else pendingSaves.delete(mutId);
+          syncApproveLabels();
+        },
+        reload: function () {
+          renderReady("Saved changes.", { ok: true });
+          tell("edited", { revision: PAGE.revision, status: PAGE.status });
+        },
+        onLayoutChange: reportHeightIfChanged
+      };
+      for (var i = 0; i < outgoing.length; i++) {
+        var m = outgoing[i];
+        if (V.isGmailEmailMutation && V.isGmailEmailMutation(m)) {
+          list.appendChild(Messages.renderGmailEmail(PAGE.request, m, editorActions));
+        } else if (V.isSlackSendMessageMutation && V.isSlackSendMessageMutation(m)) {
+          list.appendChild(Messages.renderSlackSendMessage(PAGE.request, m, editorActions));
+        } else if (V.isTextMessageMutation && V.isTextMessageMutation(m)) {
+          list.appendChild(Messages.renderTextMessage(PAGE.request, m, editorActions));
+        }
+      }
+      box.appendChild(list);
+    }
+
     if (!PAGE.pending) {
-      box.appendChild(el("div", { className: message ? "ok" : "note" }, message || "This request is no longer waiting for review."));
+      box.appendChild(el("div", { className: message ? "ok-msg" : "note" }, message || "This request is no longer waiting for review."));
       if (Array.isArray(PAGE.documents) && PAGE.documents.length) {
         var docRow = el("div", { className: "row" });
         appendDocuments(docRow);
@@ -109,53 +226,93 @@
       tell("decided", { status: PAGE.status });
       return;
     }
-    var actions = el("div", { className: "row" });
-    var approve = el("button", { type: "button", className: "approve" }, "Approve");
+
+    var actions = el("div", { className: "row inline-actions" });
+    approveBtn = el("button", { type: "button", className: "approve" }, "Approve");
     var reject = el("button", { type: "button", className: "reject" }, "Reject");
-    actions.appendChild(approve); actions.appendChild(reject);
+    actions.appendChild(approveBtn); actions.appendChild(reject);
     appendDocuments(actions);
     box.appendChild(actions);
-    var reason = el("textarea", { placeholder: "Why reject? (optional; recorded on the request)", "aria-label": "Rejection reason" });
+
+    var reason = el("textarea", { className: "inline-reject-reason", placeholder: "Why reject? (optional; recorded on the request)", "aria-label": "Rejection reason" });
     reason.hidden = true;
     box.appendChild(reason);
-    var confirmRow = el("div", { className: "row" });
+
+    var confirmRow = el("div", { className: "row inline-confirm" });
     confirmRow.hidden = true;
-    var confirmButton = el("button", { type: "button" });
+    confirmBtn = el("button", { type: "button" });
     var cancel = el("button", { type: "button" }, "Cancel");
-    confirmRow.appendChild(confirmButton); confirmRow.appendChild(cancel);
+    confirmRow.appendChild(confirmBtn); confirmRow.appendChild(cancel);
     box.appendChild(confirmRow);
-    var error = el("div", { className: "error" }, message || "");
-    error.hidden = !message;
-    box.appendChild(error);
-    var action = "";
+
+    if (opts.conflict) {
+      var conflictBar = el("div", { className: "conflict-bar" });
+      conflictBar.appendChild(el("span", null, message || "This request was updated elsewhere."));
+      var reloadBtn = el("button", { type: "button" }, "Reload latest");
+      reloadBtn.addEventListener("click", function () { location.replace(location.href); });
+      conflictBar.appendChild(reloadBtn);
+      box.appendChild(conflictBar);
+    } else if (message) {
+      box.appendChild(el("div", { className: opts.ok ? "ok-msg" : "error" }, message));
+    }
+
     function ask(which) {
-      action = which;
+      currentAction = which;
       actions.hidden = true;
       reason.hidden = which !== "reject";
-      confirmButton.className = which;
-      confirmButton.textContent = which === "approve" ? "Confirm approve: it runs" : "Confirm reject";
+      confirmBtn.className = which;
+      var dirty = pendingSaves.size > 0;
+      confirmBtn.textContent = which === "approve"
+        ? (dirty ? "Confirm save & approve: it runs" : "Confirm approve: it runs")
+        : "Confirm reject";
       confirmRow.hidden = false;
       tell("confirming");
     }
-    approve.addEventListener("click", function () { ask("approve"); });
+    approveBtn.addEventListener("click", function () { ask("approve"); });
     reject.addEventListener("click", function () { ask("reject"); });
-    cancel.addEventListener("click", function () { renderReady(); });
-    confirmButton.addEventListener("click", function () {
-      confirmButton.disabled = true; cancel.disabled = true;
-      confirmButton.textContent = action === "approve" ? "Approving…" : "Rejecting…";
-      var fields = { exp: PAGE.exp, sig: PAGE.sig };
-      if (action === "reject") fields.reason = reason.value.trim();
-      post(base + "/requests/" + encodeURIComponent(PAGE.requestId) + "/" + action, fields).then(function (body) {
-        PAGE.status = body.status || (action === "approve" ? "approved" : "rejected");
+    cancel.addEventListener("click", function () {
+      currentAction = "";
+      confirmRow.hidden = true;
+      reason.hidden = true;
+      actions.hidden = false;
+      tell("ready", { status: PAGE.status });
+    });
+    confirmBtn.addEventListener("click", function () {
+      confirmBtn.disabled = true; cancel.disabled = true;
+      var dirty = currentAction === "approve" && pendingSaves.size > 0;
+      confirmBtn.textContent = currentAction === "approve" ? (dirty ? "Saving & approving…" : "Approving…") : "Rejecting…";
+
+      var chain = Promise.resolve();
+      if (dirty) {
+        pendingSaves.forEach(function (saveFn) {
+          chain = chain.then(function () { return saveFn(); });
+        });
+      }
+      chain.then(function () {
+        var fields = { exp: PAGE.exp, sig: PAGE.sig };
+        if (currentAction === "approve" && PAGE.revision > 0) {
+          fields.expected_revision = String(PAGE.revision);
+        }
+        if (currentAction === "reject") fields.reason = reason.value.trim();
+        return post(base + "/requests/" + encodeURIComponent(PAGE.requestId) + "/" + currentAction, fields);
+      }).then(function (body) {
+        PAGE.status = body.status || (currentAction === "approve" ? "approved" : "rejected");
+        if (typeof body.revision === "number" && body.revision > 0) PAGE.revision = body.revision;
+        if (PAGE.request) PAGE.request.status = PAGE.status;
         PAGE.pending = false;
-        renderReady(action === "approve" ? "Approved. It runs shortly." : "Rejected.");
+        renderReady(currentAction === "approve" ? "Approved. It runs shortly." : "Rejected.", { ok: true });
       }).catch(function (e) {
         if (e && e.status === 403) {
           tell("expired");
         }
-        renderReady(e.message);
+        if (e && e.conflict) {
+          renderReady(e.message, { conflict: true });
+        } else {
+          renderReady(e.message);
+        }
       });
     });
+
     tell("ready", { status: PAGE.status });
   }
 

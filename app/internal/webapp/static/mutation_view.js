@@ -538,8 +538,9 @@ export function gmailBodyFrameHeight(bodyHTML, quoted) {
 }
 
 export function emailHTMLDocument(bodyHTML) {
-  return '<!doctype html><html><head><base target="_blank"><style>html,body{margin:0;padding:0;background:white;color:#202124;font-family:Arial,sans-serif;}img{max-width:100%;height:auto;}table{max-width:100%;}a{color:#1a73e8;}</style></head><body>'
-    + str(bodyHTML) + "</body></html>";
+  const safeBody = str(bodyHTML).replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "");
+  return '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src https: http: data:; style-src \'unsafe-inline\'"><base target="_blank"><style>html,body{margin:0;padding:0;background:white;color:#202124;font-family:Arial,sans-serif;}img{max-width:100%;height:auto;}table{max-width:100%;}a{color:#1a73e8;}</style></head><body>'
+    + safeBody + "</body></html>";
 }
 
 export function splitGmailQuotedHTML(bodyHTML) {
@@ -661,12 +662,22 @@ function sanitizeNodeTree(parent, { stripClass = false } = {}) {
   }
 }
 
+function fallbackSanitizeHTML(raw) {
+  return raw
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "")
+    .replace(/\s+on[a-z0-9_-]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/(\s+(?:href|src)\s*=\s*)"\s*javascript:[^"]*"/gi, '$1"#"')
+    .replace(/(\s+(?:href|src)\s*=\s*)'\s*javascript:[^']*'/gi, "$1'#'")
+    .trim();
+}
+
 // sanitizeEmailEditorHTML parses HTML into an inert DOM document (DOMParser)
 // with a strict element/attribute allow-list so executable markup never runs
 // and visible text (including "once = 5", "only=yes", etc.) is never altered.
 export function sanitizeEmailEditorHTML(value) {
   const raw = str(value);
   if (!raw.trim()) return "";
+  if (typeof DOMParser !== "function") return fallbackSanitizeHTML(raw);
   const doc = new DOMParser().parseFromString(raw, "text/html");
   sanitizeNodeTree(doc.body, { stripClass: false });
   return doc.body.innerHTML.trim();
@@ -677,6 +688,7 @@ export function sanitizeEmailEditorHTML(value) {
 export function sanitizePastedHTML(value) {
   const raw = str(value);
   if (!raw.trim()) return "";
+  if (typeof DOMParser !== "function") return fallbackSanitizeHTML(raw);
   const doc = new DOMParser().parseFromString(raw, "text/html");
   sanitizeNodeTree(doc.body, { stripClass: true });
   return doc.body.innerHTML.trim();

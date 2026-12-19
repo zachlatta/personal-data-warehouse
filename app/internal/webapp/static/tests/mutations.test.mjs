@@ -1049,3 +1049,20 @@ test("renderGeneric renders Open PDF link for valid print_document URL and omits
     globalThis.document = prevDoc;
   }
 });
+
+test("emailHTMLDocument adds restrictive CSP and strips script tags", () => {
+  const doc = V.emailHTMLDocument("<div>Hello</div><script>alert(1)</script><p>World</p>");
+  assert.match(doc, /Content-Security-Policy/);
+  assert.match(doc, /default-src 'none'/);
+  assert.ok(!doc.includes("<script"), "script tag leaked into emailHTMLDocument");
+  assert.ok(doc.includes("<div>Hello</div>") && doc.includes("<p>World</p>"));
+});
+
+test("isOutgoingMessageMutation covers Slack, Gmail, and SMS sends", async () => {
+  const { isOutgoingMessageMutation } = await import("../mutation_messages.js");
+  assert.equal(isOutgoingMessageMutation({ provider: "gmail", operation: "gmail.send_email" }), true);
+  assert.equal(isOutgoingMessageMutation({ provider: "slack", operation: "slack.send_message" }), true);
+  assert.equal(isOutgoingMessageMutation({ provider: "android_messages", operation: "android_messages.send_message" }), true);
+  assert.equal(isOutgoingMessageMutation({ provider: "gmail", operation: "gmail.archive_threads" }), false);
+  assert.equal(isOutgoingMessageMutation({ provider: "slack", operation: "slack.mark_conversation_read" }), false);
+});
