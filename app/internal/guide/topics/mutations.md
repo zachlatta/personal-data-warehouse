@@ -198,6 +198,11 @@ on) or `permanent`. It does not change the
   every proposal is a `mutation_requests` event on the timeline (search scope `mutations`).
   `blocked_missing_credentials` means a person must re-grant something; it is not
   retried.
+- **A create or merge stuck `executing` is never re-run.** Its worker died after claiming
+  it, and a replay would duplicate cards or delete gone ones. Do not re-propose it: report
+  it. An operator closes it from warehouse evidence as `failed_terminal`, with
+  `result_json.reconciliation.verdict` `superseded`, `not_applied` or `outcome_unknown`
+  (it may have applied: check the address book before proposing again).
 - Do not retry one mutation across both surfaces{{if .CLI}} (CLI and MCP){{end}}; check the queue first.
 
 ## Check status

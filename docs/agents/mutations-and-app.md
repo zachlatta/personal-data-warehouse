@@ -736,6 +736,45 @@ target is already folded into the same kept card skips it (`already_merged_card_
 one folded into a *different* card stays terminal, because that is a real conflict. A card
 nobody merged is still simply missing.
 
+**A create or merge claim whose worker died is closed from evidence, never replayed.**
+In September 2026 a resident worker claimed a Google request's single-create mutations
+and died before it wrote or recorded anything, and an Apple merge was claimed by a Mac
+worker that was then restarted. Neither operation is in a reclaim set, so the rows sat
+`executing` for three months, and a later request created the same Google cards again.
+`personal_data_warehouse.stale_mutation_reconciliation` is the way out. It considers only
+claims older than 24 h (`--stale-after-hours`, at least 1). It reads only the warehouse
+(the mutation ledger and the synced `base_google_contacts.cards` /
+`base_apple_contacts.cards` rows) inside `READ ONLY` transactions, and has no executor,
+Google client or `osascript` to call. Each operation gets one of four verdicts:
+
+- `superseded`: no card from this claim exists, and exactly one later succeeded create
+  for the same name and phones (and at least its emails) made a card the book holds
+  today. For a merge: another recorded merge already folded the cards into the same card.
+- `not_applied`: no card from this claim exists and nothing replaced it. For an update or
+  delete: the card still carries the reviewed etag. For a merge: every card is still
+  there and the kept card has not changed since before the claim.
+- `outcome_unknown`: the evidence cannot rule the write out. Examples: a matching card
+  that changed after the claim with no recorded write behind it, a merged card that is
+  gone, a kept card edited after the claim, two possible successors, or a book with no
+  sync since the claim.
+- `unsupported`: there is no evidence model for the operation, or the worker reclaims it
+  itself (Apple `update_contact`). These rows are reported and left alone.
+
+A batch takes the worst verdict among its operations. The tool dry-runs by default.
+`--apply --actor <who> --reason <why>` closes every row with a closable verdict as
+`failed_terminal`. It never writes `succeeded`, and never returns a row to the queue.
+`error` says which verdict applied. `result_json.reconciliation` holds the verdict, the
+evidence (card ids, the successor mutation and request, `observed_through`), and the
+operator and reason. Each close writes a `stale_claim_closed` mutation event, and the
+request gets a `stale_claims_reconciled` event with per-verdict counts. The close is a
+compare-and-set on the exact claim (`status = 'executing'` plus the same `claimed_by`,
+`claimed_at` and `attempt_count`). A worker that recorded an outcome first keeps it, and
+a row claimed again is skipped. A reviewer can then mark the failed request superseded by
+the later one (`…/supersede`). Run it where the warehouse URL lives, for example
+`/app/.venv/bin/python -m personal_data_warehouse.stale_mutation_reconciliation --request-id <id>`
+in the Dagster container. `tests/test_stale_mutation_reconciliation.py` covers each
+verdict, partial batches, lost races and the dry run.
+
 **The worker launches Contacts.app and waits for its address book before writing.** From
 2026-09-21 to 2026-10-08, osascript's implicit launch of Contacts kept answering
 `Application isn't running` (`-600`), even though `open -g -j -a Contacts` started the same

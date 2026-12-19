@@ -11843,6 +11843,131 @@ class PostgresWarehouse:
         )
         return int(rows[0][0]) if rows else 0
 
+    def read_only_query(self, sql: str, params: Sequence[Any] | None = None) -> list[dict[str, Any]]:
+        """Run one statement in a READ ONLY transaction: Postgres refuses any write."""
+        self._command("BEGIN READ ONLY")
+        try:
+            rows = self._query_dicts(sql, params)
+        except BaseException:
+            self._command("ROLLBACK")
+            raise
+        self._command("COMMIT")
+        return rows
+
+    def close_stale_executing_mutations(
+        self,
+        *,
+        request_id: str,
+        closures: Sequence[Mapping[str, Any]],
+        actor: str,
+        reason: str,
+    ) -> list[str]:
+        """Close stale ``executing`` claims of one request as ``failed_terminal``,
+        recording the evidence (stale_mutation_reconciliation.py decides it).
+
+        Each close is a compare-and-set on the exact claim of a row still
+        ``executing``: a worker that recorded an outcome first, or claimed the row
+        again, wins, and that row is left alone. Never writes ``succeeded`` and
+        never makes a row claimable again. Returns the ids it closed.
+        """
+        if not actor.strip() or not reason.strip():
+            raise ValueError("closing a stale claim needs an actor and a reason")
+        if not closures:
+            return []
+        self.ensure_upstream_mutation_tables()
+        now = datetime.now(tz=UTC)
+        closed: list[dict[str, Any]] = []
+        self._command("BEGIN")
+        try:
+            for closure in closures:
+                reconciliation = {
+                    **dict(closure["reconciliation"]),
+                    "closed_by": actor,
+                    "closed_at": now.isoformat(),
+                    "reason": reason,
+                }
+                rows = self._query_dicts(
+                    """
+                    UPDATE @upstream_mutations
+                       SET status = 'failed_terminal',
+                           error = %s,
+                           result_json = result_json || jsonb_build_object('reconciliation', %s::jsonb),
+                           updated_at = %s
+                     WHERE id = %s
+                       AND request_id = %s
+                       AND status = 'executing'
+                       AND claimed_by = %s
+                       AND claimed_at = %s
+                       AND attempt_count = %s
+                    RETURNING id
+                    """,
+                    (
+                        str(closure["error"]),
+                        _jsonb_param(reconciliation),
+                        now,
+                        str(closure["mutation_id"]),
+                        request_id,
+                        str(closure["claimed_by"]),
+                        closure["claimed_at"],
+                        int(closure["attempt_count"]),
+                    ),
+                )
+                if not rows:
+                    continue
+                closed.append(closure)
+                self._append_upstream_mutation_event(
+                    str(closure["mutation_id"]),
+                    event_type="stale_claim_closed",
+                    actor_type="operator",
+                    actor_id=actor,
+                    event_json={
+                        "status": "failed_terminal",
+                        "verdict": str(closure["verdict"]),
+                        "reason": reason,
+                        "previous_claimed_by": str(closure["claimed_by"]),
+                        "previous_claimed_at": closure["claimed_at"].isoformat(),
+                        "attempt_count": int(closure["attempt_count"]),
+                        "reconciliation": dict(closure["reconciliation"]),
+                    },
+                )
+            if closed:
+                verdicts: dict[str, list[str]] = {}
+                for closure in closed:
+                    verdicts.setdefault(str(closure["verdict"]), []).append(str(closure["mutation_id"]))
+                self._command(
+                    """
+                    INSERT INTO @upstream_mutation_request_events (
+                        request_id, event_index, event_type, actor_type, actor_id, event_json, created_at
+                    )
+                    SELECT %s, COALESCE(max(event_index) + 1, 0), 'stale_claims_reconciled', 'operator', %s, %s, %s
+                    FROM @upstream_mutation_request_events
+                    WHERE request_id = %s
+                    """,
+                    (
+                        request_id,
+                        actor,
+                        _jsonb_param(
+                            {
+                                "reason": reason,
+                                "closed": len(closed),
+                                "counts": {verdict: len(ids) for verdict, ids in sorted(verdicts.items())},
+                                "mutation_ids": {verdict: ids for verdict, ids in sorted(verdicts.items())},
+                            }
+                        ),
+                        now,
+                        request_id,
+                    ),
+                )
+            self._command("COMMIT")
+        except BaseException:
+            self._command("ROLLBACK")
+            raise
+        if closed:
+            # After the commit, as the claim path does: the refresh re-runs the
+            # ensure DDL, which has no business inside this transaction.
+            self._refresh_upstream_mutation_request_status(request_id)
+        return [str(closure["mutation_id"]) for closure in closed]
+
     def complete_upstream_mutation(self, mutation_id: str, *, result_json: dict[str, Any], actor_id: str) -> None:
         now = datetime.now(tz=UTC)
         self._command(
