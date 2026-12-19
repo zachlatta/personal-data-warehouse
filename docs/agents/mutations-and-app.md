@@ -758,10 +758,13 @@ Google client or `osascript` to call. Each operation gets one of four verdicts:
 - `not_applied`: no card from this claim exists and nothing replaced it. For an update or
   delete: the card still carries the reviewed etag. For a merge: every card is still
   there and the kept card has not changed since before the claim.
-- `outcome_unknown`: the evidence cannot rule the write out. Examples: a matching card
-  that changed after the claim with no recorded write behind it, a merged card that is
-  gone, a kept card edited after the claim, two possible successors, or a book with no
-  sync since the claim.
+- `outcome_unknown`: the evidence cannot settle it, and a person reviews the address
+  book. Either the write is not ruled out: a matching card that changed after the claim
+  with no recorded write behind it, a merged card that is gone, a kept card edited after
+  the claim, or a book with no sync since the claim. Or the replacement is uncertain: two
+  possible successors, a later card that lost a proposed phone or email, or a later write
+  under the same name whose phones or emails differ (for example, a number with an
+  extension written another way).
 - `unsupported`: there is no evidence model for the operation, or the worker reclaims it
   itself (Apple `update_contact`). These rows are reported and left alone.
 

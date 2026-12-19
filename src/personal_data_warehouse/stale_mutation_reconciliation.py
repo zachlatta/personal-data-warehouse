@@ -17,9 +17,11 @@ Verdicts, per mutation (a batch mutation takes the worst of its operations):
     The write did not land and nothing replaced it. Closed as ``failed_terminal`` with the
     evidence; whether it is still wanted is a person's decision.
 ``outcome_unknown``
-    The evidence cannot rule a write out (an unattributed matching card changed after the
-    claim, a merged card is gone, the source has not synced since the claim, ...). Closed
-    as ``failed_terminal`` saying it may have applied, so nobody re-proposes it blind.
+    The evidence cannot settle it: a write is not ruled out (an unattributed matching card
+    changed after the claim, a merged card is gone, the source has not synced since the
+    claim, ...), or a later write may or may not be the replacement (same name, different
+    phones or emails; its card changed since). Closed as ``failed_terminal`` saying a
+    person must review the address book, so nobody re-proposes it blind.
 ``unsupported``
     No evidence model for this operation (or the worker reclaims it on its own). Never
     touched.
@@ -113,8 +115,8 @@ class ClaimVerdict:
             SUPERSEDED: "stale claim closed: not applied; a later reviewed write delivered the same card",
             NOT_APPLIED: "stale claim closed: not applied; nothing replaced it — propose again only if still wanted",
             OUTCOME_UNKNOWN: (
-                "stale claim closed: outcome unknown, it may have applied — "
-                "needs human review of the address book before proposing again"
+                "stale claim closed: outcome unknown, the evidence cannot settle whether it applied "
+                "or what replaced it — needs human review of the address book before proposing again"
             ),
         }[self.verdict]
         return f"{head} ({'; '.join(self.reasons)})" if self.reasons else head
@@ -453,6 +455,20 @@ def _create_verdict(
              "a write after the claim made a card that still carries every proposed phone and email"),
             evidence,
         )
+    # A later write under the same name whose phones or emails differ may or may not be
+    # the replacement (a number written another way, a detail corrected): a person compares.
+    near = sorted({
+        s.card_id for s in book.successors
+        if s.mutation_id != mutation_id and s.executed_at > claimed_at and identity.name and s.identity.name == identity.name
+    })
+    if near:
+        evidence["same_name_later_card_ids"] = near
+        reasons = ["no card from this claim exists",
+                   f"{len(near)} later write(s) made a card under the same name whose phones or emails differ; "
+                   "a person must compare them"]
+        if preexisting:
+            reasons.append(f"{len(preexisting)} matching card(s) predate the claim")
+        return OperationVerdict(index, op, OUTCOME_UNKNOWN, tuple(reasons), evidence)
     reasons = ["no card from this claim exists", "no later write delivered the same card"]
     if earlier:
         reasons.append(f"{len(evidence['earlier_write_card_ids'])} matching card(s) came from a write before the claim")

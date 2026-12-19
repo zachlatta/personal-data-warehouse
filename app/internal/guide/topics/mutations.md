@@ -202,7 +202,7 @@ on) or `permanent`. It does not change the
   it, and a replay would duplicate cards or delete gone ones. Do not re-propose it: report
   it. An operator closes it from warehouse evidence as `failed_terminal`, with
   `result_json.reconciliation.verdict` `superseded`, `not_applied` or `outcome_unknown`
-  (it may have applied: check the address book before proposing again).
+  (a person must check the address book before anything is proposed again).
 - Do not retry one mutation across both surfaces{{if .CLI}} (CLI and MCP){{end}}; check the queue first.
 
 ## Check status

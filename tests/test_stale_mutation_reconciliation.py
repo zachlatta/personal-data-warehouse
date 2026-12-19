@@ -251,7 +251,7 @@ def test_a_card_nobody_explains_that_changed_after_the_claim_is_an_unknown_outco
     reconcile.apply_reconciliation(warehouse, [verdict], actor="operator-test", reason="review")
     row = _status(warehouse, ids["casey"])
     assert row["status"] == "failed_terminal"
-    assert "outcome unknown, it may have applied" in row["error"]
+    assert "outcome unknown, the evidence cannot settle whether it applied" in row["error"]
     assert "needs human review" in row["error"]
 
 
@@ -648,8 +648,21 @@ def test_international_numbers_sharing_ten_digits_are_different_people(warehouse
         card=_google_card("people/other", "Alex", "Sample", phone=other_phone),
     )
     verdict = _plan(warehouse)[mutation_id]
-    assert verdict.verdict != reconcile.SUPERSEDED
+    assert verdict.verdict == reconcile.OUTCOME_UNKNOWN
     assert "successor_card_id" not in verdict.operations[0].evidence
+    assert verdict.operations[0].evidence["same_name_later_card_ids"] == ["people/other"]
+
+
+def test_a_phone_written_with_an_extension_is_not_the_same_number_written_without_one(warehouse):
+    mutation_id = _seed_stuck_and_later(
+        warehouse,
+        stuck=_person("Alex", "Sample", phone="(415) 555-0100;123"),
+        later=_person("Alex", "Sample", phone="+4155550100123"),
+        card=_google_card("people/other", "Alex", "Sample", phone="+4155550100123"),
+    )
+    verdict = _plan(warehouse)[mutation_id]
+    assert verdict.verdict == reconcile.OUTCOME_UNKNOWN
+    assert "a person must compare them" in "; ".join(verdict.reasons)
 
 
 def test_phone_normalization_keeps_the_whole_number():
