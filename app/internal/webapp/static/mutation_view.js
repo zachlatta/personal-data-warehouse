@@ -1295,12 +1295,24 @@ export function appleContactsView(mutation) {
     if (trimStr(contact[key])) scalars.push([key.replace("_", " "), trimStr(contact[key])]);
   }
   const remove = asMap(preview.remove);
-  const cards = mapSlice(preview.cards).map((card) => ({
-    cardId: trimStr(card.card_id), missing: card.missing === true,
-    displayName: trimStr(card.display_name), organization: trimStr(card.organization), jobTitle: trimStr(card.job_title),
-    emails: contactEntries(card.emails), phones: contactEntries(card.phones), urls: contactEntries(card.urls), note: str(card.note),
-    kept: action === "merge" && trimStr(card.card_id) === trimStr(preview.keep_card_id),
-  }));
+  // merge_check is the merge rule applied when the request was read: what each
+  // card to delete shares with the kept card, what it spells differently (kept
+  // in the note), and why the merge will stop, if it will.
+  const check = asMap(preview.merge_check);
+  const checked = new Map(mapSlice(check.cards).map((entry) => [trimStr(entry.card_id), entry]));
+  const cards = mapSlice(preview.cards).map((card) => {
+    const rule = asMap(checked.get(trimStr(card.card_id)));
+    return {
+      cardId: trimStr(card.card_id), missing: card.missing === true,
+      displayName: trimStr(card.display_name), organization: trimStr(card.organization), jobTitle: trimStr(card.job_title),
+      emails: contactEntries(card.emails), phones: contactEntries(card.phones), urls: contactEntries(card.urls), note: str(card.note),
+      addresses: stringSlice(card.addresses), birthday: trimStr(card.birthday), hasPhoto: card.has_photo === true,
+      kept: action === "merge" && trimStr(card.card_id) === trimStr(preview.keep_card_id),
+      shared: [...stringSlice(rule.shared_emails).map((v) => "email " + v), ...stringSlice(rule.shared_phones).map((v) => "phone " + v)],
+      conflicts: mapSlice(rule.conflicts).map((c) => trimStr(c.label) + " " + trimStr(c.other) + " (the kept card has " + trimStr(c.kept) + ")"),
+    };
+  });
+  const mergeProblems = action === "merge" ? stringSlice(check.problems) : [];
   const changes = stringSlice(preview.changes);
   return {
     heading, action, name: str(preview.name), cardId: trimStr(preview.card_id), keepCardId: trimStr(preview.keep_card_id),
@@ -1308,7 +1320,7 @@ export function appleContactsView(mutation) {
     emails: contactEntries(contact.emails), phones: contactEntries(contact.phones), urls: contactEntries(contact.urls),
     remove: { emails: stringSlice(remove.emails), phones: stringSlice(remove.phones), urls: stringSlice(remove.urls) },
     changes, destructive: changes.some((c) => c.includes("removed") || c.includes("replaced") || c.includes("deleted")),
-    cards,
+    cards, mergeProblems,
   };
 }
 

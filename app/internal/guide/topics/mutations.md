@@ -125,10 +125,12 @@ authoritative when this list and it disagree.
   book to the other, so a contact that must exist in both needs a proposal for each.
   `update_contact` is additive — scalars are set, emails/phones/urls are added, nothing is
   dropped unless named in `remove`, and `append_note` is preferred over `note`.
-  `merge_contacts` deletes the merged cards after copying their values: propose it only
-  for cards that share an email or phone in `marts_contacts.contact_points`, never on a
-  name match alone, and keep the card with the photo or hand-typed note. The review shows
-  each card's current contents; the executor records the pre-edit cards in the result.
+  `merge_contacts` deletes the merged cards after copying their emails, phones, URLs and
+  notes. It is refused unless each merged card shares an email or phone with the kept
+  card (a name match never counts) and holds no address, date or photo the kept card
+  lacks; a differing name or job field is kept in the note. The shared values are
+  checked again on the Mac, and the merge stops if they changed. The review shows each
+  card, what it shares and any conflict; the result records the pre-edit cards.
   An `update_contact` naming a card an earlier approved merge already deleted is applied
   to the surviving card (`redirected_from` in the result), so batching merges and updates
   from one snapshot is safe. Like Notes these run on a Mac and iCloud syncs the change to

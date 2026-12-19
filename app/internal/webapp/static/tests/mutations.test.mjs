@@ -461,6 +461,26 @@ test("appleContactsView reads the contact preview, flags destructive changes, an
   assert.equal(u.destructive, false);
   assert.deepEqual(u.scalars, [["organization", "Hack Club"]]);
   assert.equal(appleContactsView({ preview: {} }).heading, "Update Apple Contact");
+  assert.deepEqual(u.mergeProblems, []);
+});
+
+test("appleContactsView shows what each merged card shares, what conflicts, and why the merge will stop", () => {
+  const v = appleContactsView({ preview: { contact: {
+    action: "merge", keep_card_id: "K:ABPerson", merge_card_ids: ["M:ABPerson"],
+    cards: [
+      { card_id: "K:ABPerson", display_name: "Test Person", emails: [{ value: "test.person@example.com" }] },
+      { card_id: "M:ABPerson", display_name: "Test Persona", emails: [{ value: "test.person@example.com" }], addresses: ["1 Example St, Testville"], has_photo: true },
+    ],
+    merge_check: { ok: false, problems: ["deleting card M:ABPerson would lose its 1 address and photo"], cards: [
+      { card_id: "M:ABPerson", shared_emails: ["test.person@example.com"], shared_phones: ["802 555 0100"], conflicts: [{ label: "last name", kept: "Person", other: "Persona" }] },
+    ] },
+  } } });
+  assert.deepEqual(v.mergeProblems, ["deleting card M:ABPerson would lose its 1 address and photo"]);
+  assert.deepEqual(v.cards[1].shared, ["email test.person@example.com", "phone 802 555 0100"]);
+  assert.deepEqual(v.cards[1].conflicts, ["last name Persona (the kept card has Person)"]);
+  assert.deepEqual(v.cards[1].addresses, ["1 Example St, Testville"]);
+  assert.equal(v.cards[1].hasPhoto, true);
+  assert.deepEqual(v.cards[0].shared, []);
 });
 
 test("appleNotesView reads the note preview", () => {

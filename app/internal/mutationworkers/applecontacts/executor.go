@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/zachlatta/personal-data-warehouse/app/internal/contactmerge"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mutationworkers/applescript"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mutationworkers/queue"
 )
@@ -64,15 +65,33 @@ var ScalarFields = []Field{
 // ListFields are the list fields, mapped to the AppleScript element class.
 var ListFields = []Field{{"emails", "email"}, {"phones", "phone"}, {"urls", "url"}}
 
+// KeptOnlyFields are list fields the executor reads but cannot copy onto
+// another card. A merge that would delete a card holding one the kept card
+// lacks is stopped (contactmerge.Losses). Each maps to the AppleScript element
+// and the expressions that render one element's label and value as text; a
+// social profile has no label in Contacts' dictionary.
+var KeptOnlyFields = []struct {
+	Key, Property, Elements, Label, Value string
+}{
+	{"addresses", "address", "addresses", `my txt(label of e)`, `my txt(street of e) & ", " & my txt(city of e) & ", " & my txt(state of e) & ", " & my txt(zip of e) & ", " & my txt(country of e)`},
+	{"dates", "custom date", "custom dates", `my txt(label of e)`, `my txt(value of e)`},
+	{"related_names", "related name", "related names", `my txt(label of e)`, `my txt(value of e)`},
+	{"social_profiles", "social profile", "social profiles", `""`, `my txt(service name of e) & " " & my txt(user name of e) & " " & my txt(url of e)`},
+	{"instant_messages", "instant message", "instant messages", `my txt(label of e)`, `my txt(service name of e) & " " & my txt(user name of e)`},
+}
+
 var (
 	labelWrapperRE = regexp.MustCompile(`^_\$!<(.*)>!\$_$`)
 	nonDigitRE     = regexp.MustCompile(`\D`)
 )
 
-// ErrCardNotFound and ErrInvalidMutation are terminal.
+// ErrCardNotFound, ErrInvalidMutation and ErrMergeBlocked are terminal.
 var (
 	ErrCardNotFound    = errors.New("apple contacts card not found")
 	ErrInvalidMutation = errors.New("invalid apple contacts mutation")
+	// ErrMergeBlocked is the merge rule refusing to delete a card
+	// (contactmerge.Evaluate); nothing was written.
+	ErrMergeBlocked = errors.New("merge stopped before deleting anything")
 )
 
 // Entry is one labelled list value (an email, phone or url).
@@ -83,27 +102,60 @@ type Entry struct {
 
 // Card is a parsed read of one Contacts person.
 type Card struct {
-	CardID  string
-	Scalars map[string]string
-	Note    string
-	Lists   map[string][]Entry
+	CardID   string
+	Scalars  map[string]string
+	Note     string
+	Birthday string
+	HasPhoto bool
+	// Lists holds ListFields and KeptOnlyFields by key.
+	Lists map[string][]Entry
 }
 
-// Map renders the card the way the Python executor recorded it in
-// result_json.previous_card(s).
+// Map renders the card as result_json.previous_card(s) records it.
 func (c Card) Map() map[string]any {
-	out := map[string]any{"card_id": c.CardID, "note": c.Note}
+	out := map[string]any{"card_id": c.CardID, "note": c.Note, "birthday": c.Birthday, "has_photo": c.HasPhoto}
 	for _, field := range ScalarFields {
 		out[field.Key] = c.Scalars[field.Key]
 	}
+	keys := make([]string, 0, len(ListFields)+len(KeptOnlyFields))
 	for _, field := range ListFields {
-		entries := make([]map[string]any, 0, len(c.Lists[field.Key]))
-		for _, entry := range c.Lists[field.Key] {
+		keys = append(keys, field.Key)
+	}
+	for _, field := range KeptOnlyFields {
+		keys = append(keys, field.Key)
+	}
+	for _, key := range keys {
+		entries := make([]map[string]any, 0, len(c.Lists[key]))
+		for _, entry := range c.Lists[key] {
 			entries = append(entries, map[string]any{"label": entry.Label, "value": entry.Value})
 		}
-		out[field.Key] = entries
+		out[key] = entries
 	}
 	return out
+}
+
+// mergeCard is the card in the merge rule's shape.
+func (c Card) mergeCard() contactmerge.Card {
+	values := func(key string) []string {
+		out := make([]string, 0, len(c.Lists[key]))
+		for _, entry := range c.Lists[key] {
+			out = append(out, entry.Value)
+		}
+		return out
+	}
+	return contactmerge.Card{
+		ID:              c.CardID,
+		Scalars:         c.Scalars,
+		Emails:          values("emails"),
+		Phones:          values("phones"),
+		Addresses:       values("addresses"),
+		Birthday:        c.Birthday,
+		Dates:           values("dates"),
+		RelatedNames:    values("related_names"),
+		SocialProfiles:  values("social_profiles"),
+		InstantMessages: values("instant_messages"),
+		HasPhoto:        c.HasPhoto,
+	}
 }
 
 // NormalizeLabel: `_$!<Work>!$_` is how Contacts spells its built-in labels;
@@ -142,7 +194,8 @@ func ParseCardDump(raw string) (Card, error) {
 	if len(head) > 1 {
 		card.CardID = head[1]
 	}
-	// card, id, then the scalar fields in ScalarFields order, then the note.
+	// card, id, the scalar fields in ScalarFields order, the note, the
+	// birthday, and whether the card has a photo.
 	for index, field := range ScalarFields {
 		if len(head) > 2+index {
 			card.Scalars[field.Key] = scalar(head[2+index])
@@ -150,11 +203,22 @@ func ParseCardDump(raw string) (Card, error) {
 			card.Scalars[field.Key] = ""
 		}
 	}
-	if len(head) > 2+len(ScalarFields) {
-		card.Note = scalar(head[2+len(ScalarFields)])
+	tail := 2 + len(ScalarFields)
+	if len(head) > tail {
+		card.Note = scalar(head[tail])
+	}
+	if len(head) > tail+1 {
+		card.Birthday = strings.TrimSpace(scalar(head[tail+1]))
+	}
+	if len(head) > tail+2 {
+		card.HasPhoto = strings.TrimSpace(head[tail+2]) == "1"
 	}
 	kinds := map[string]string{}
 	for _, field := range ListFields {
+		card.Lists[field.Key] = []Entry{}
+		kinds[field.Property] = field.Key
+	}
+	for _, field := range KeptOnlyFields {
 		card.Lists[field.Key] = []Entry{}
 		kinds[field.Property] = field.Key
 	}
@@ -167,7 +231,11 @@ func ParseCardDump(raw string) (Card, error) {
 		if !ok {
 			continue
 		}
-		card.Lists[key] = append(card.Lists[key], Entry{Label: NormalizeLabel(parts[1]), Value: scalar(parts[2])})
+		value := strings.TrimSpace(scalar(parts[2]))
+		if strings.Trim(value, ", ") == "" {
+			continue
+		}
+		card.Lists[key] = append(card.Lists[key], Entry{Label: NormalizeLabel(parts[1]), Value: value})
 	}
 	return card, nil
 }
@@ -230,11 +298,16 @@ func readScript(cardID string) string {
 	for _, field := range ScalarFields {
 		scalarReads = append(scalarReads, fmt.Sprintf("my txt(%s of p)", field.Property))
 	}
-	listReads := make([]string, 0, len(ListFields))
+	listReads := make([]string, 0, len(ListFields)+len(KeptOnlyFields))
 	for _, field := range ListFields {
 		listReads = append(listReads, fmt.Sprintf(`repeat with e in %s of p
 		set out to out & rs & "%s" & us & my txt(label of e) & us & my txt(value of e)
 		end repeat`, field.Key, field.Property))
+	}
+	for _, field := range KeptOnlyFields {
+		listReads = append(listReads, fmt.Sprintf(`repeat with e in %s of p
+		set out to out & rs & "%s" & us & (%s) & us & (%s)
+		end repeat`, field.Elements, field.Property, field.Label, field.Value))
 	}
 	return fmt.Sprintf(`
 	on txt(v)
@@ -246,7 +319,9 @@ func readScript(cardID string) string {
 	    set us to (ASCII character 31)
 	    set rs to (ASCII character 30)
 	    set p to person id %s
-	    set out to "card" & us & (id of p) & us & %s & us & my txt(note of p)
+	    set hasPhoto to "0"
+	    if image of p is not missing value then set hasPhoto to "1"
+	    set out to "card" & us & (id of p) & us & %s & us & my txt(note of p) & us & my txt(birth date of p) & us & hasPhoto
 	    %s
 	    return out
 	  end tell
@@ -428,7 +503,7 @@ func (e *Executor) Execute(mutation queue.Mutation) queue.Result {
 	if errors.Is(err, errLedgerUnavailable) || errors.Is(err, errNotReady) {
 		return queue.Result{Status: queue.StatusFailedRetryable, Error: err.Error()}
 	}
-	if errors.Is(err, ErrCardNotFound) || errors.Is(err, ErrInvalidMutation) {
+	if errors.Is(err, ErrCardNotFound) || errors.Is(err, ErrInvalidMutation) || errors.Is(err, ErrMergeBlocked) {
 		return queue.Result{Status: queue.StatusFailedTerminal, Error: err.Error()}
 	}
 	status, message := applescript.Classify(err.Error(), "Contacts.app")
@@ -623,26 +698,37 @@ func (e *Executor) merge(payload map[string]any) (queue.Result, error) {
 		toDelete = append(toDelete, other)
 	}
 
+	// The merge rule, against the cards as Contacts.app holds them now: each
+	// card still shares the email or phone the proposal recorded, and deleting
+	// it loses nothing the merge cannot copy. A blocked merge writes nothing.
+	scalarOverrides := map[string]string{}
+	for _, field := range ScalarFields {
+		scalarOverrides[field.Key] = stringValue(overrides[field.Key])
+	}
+	mergeCards := make([]contactmerge.Card, 0, len(others))
+	for _, other := range others {
+		mergeCards = append(mergeCards, other.mergeCard())
+	}
+	check := contactmerge.Evaluate(keep.mergeCard(), mergeCards, scalarOverrides, contactmerge.EvidenceFromPayload(payload["evidence"]))
+	if !check.OK() {
+		return queue.Result{}, fmt.Errorf("%w: %s", ErrMergeBlocked, strings.Join(check.Problems, "; "))
+	}
+
 	// The union: every list value the kept card lacks, every scalar it has
-	// empty.
-	union := changes{Scalars: map[string]string{}, Lists: map[string][]Entry{}}
+	// empty, every note it lacks, and a note line keeping any name or job
+	// field the deleted card spelled differently.
+	union := changes{Scalars: check.Fill, Lists: map[string][]Entry{}}
 	for _, field := range ListFields {
 		union.Lists[field.Key] = []Entry{}
 	}
-	for _, other := range others {
-		for _, field := range ScalarFields {
-			if strings.TrimSpace(keep.Scalars[field.Key]) == "" &&
-				strings.TrimSpace(other.Scalars[field.Key]) != "" &&
-				strings.TrimSpace(stringValue(overrides[field.Key])) == "" {
-				union.Scalars[field.Key] = other.Scalars[field.Key]
-			}
-		}
+	for index, other := range others {
 		for _, field := range ListFields {
 			union.Lists[field.Key] = append(union.Lists[field.Key], other.Lists[field.Key]...)
 		}
-		otherNote := strings.TrimSpace(other.Note)
-		if otherNote != "" && !strings.Contains(keep.Note, otherNote) {
-			union.AppendNote = strings.Trim(union.AppendNote+"\n"+otherNote, "\n")
+		for _, text := range []string{strings.TrimSpace(other.Note), contactmerge.PreservedNote(check.Cards[index].Conflicts)} {
+			if text != "" && !strings.Contains(keep.Note, text) && !strings.Contains(union.AppendNote, text) {
+				union.AppendNote = strings.Trim(union.AppendNote+"\n"+text, "\n")
+			}
 		}
 	}
 	for key, value := range overrides {
@@ -655,13 +741,19 @@ func (e *Executor) merge(payload map[string]any) (queue.Result, error) {
 			}
 		case "append_note":
 			if text := stringValue(value); text != "" {
-				union.AppendNote = text
+				union.AppendNote = strings.Trim(union.AppendNote+"\n"+text, "\n")
 			}
 		default:
 			if text := stringValue(value); text != "" {
 				union.Scalars[key] = text
 			}
 		}
+	}
+
+	// A replacing `note` override replaces the kept card's note, not what the
+	// deleted cards' notes and fields contribute.
+	if union.Note != "" && union.AppendNote != "" {
+		union.Note, union.AppendNote = union.Note+"\n"+union.AppendNote, ""
 	}
 
 	lines, added, _, noteChanged := applyChanges("p", keep, union, nil)
@@ -690,6 +782,7 @@ func (e *Executor) merge(payload map[string]any) (queue.Result, error) {
 			"deleted_card_ids":        toDelete,
 			"already_merged_card_ids": alreadyMerged,
 			"previous_cards":          previous,
+			"merge_check":             check.Map(),
 		},
 	}, nil
 }

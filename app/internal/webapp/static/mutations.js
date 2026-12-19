@@ -340,7 +340,14 @@ function renderContactCard(card) {
   box.appendChild(head);
   box.appendChild(h("p", "m", card.cardId));
   if (card.missing) return box;
-  box.appendChild(dl([["Organization", card.organization], ["Title", card.jobTitle]]));
+  box.appendChild(dl([["Organization", card.organization], ["Title", card.jobTitle], ["Birthday", card.birthday], ["Photo", card.hasPhoto ? "yes" : ""]]));
+  if (card.mergeTarget) {
+    box.appendChild(card.shared.length
+      ? h("p", "", "Shares with the kept card: " + card.shared.join(", "))
+      : h("p", "bad", "Shares no email or phone with the kept card"));
+    if (card.conflicts.length) box.appendChild(h("p", "m", "Kept in the kept card's note: " + card.conflicts.join("; ")));
+  }
+  if (card.addresses.length) box.appendChild(contactEntryList(card.addresses.map((value) => ({ label: "address", value }))));
   if (card.emails.length) box.appendChild(contactEntryList(card.emails));
   if (card.phones.length) box.appendChild(contactEntryList(card.phones));
   if (card.urls.length) box.appendChild(contactEntryList(card.urls));
@@ -353,6 +360,7 @@ function renderAppleContacts(mutation) {
   const article = h("article", "mut contacts");
   article.appendChild(mutationHead("Apple Contacts", view.heading, mutation.status));
   article.appendChild(h("p", "mmeta m", mutation.operation + " for " + mutation.account));
+  if (view.mergeProblems.length) article.appendChild(h("p", "bad", "This merge will stop without deleting anything: " + view.mergeProblems.join(" ")));
   if (view.destructive) article.appendChild(h("p", "bad", "Destructive: " + view.changes.filter((c) => c.includes("removed") || c.includes("replaced") || c.includes("deleted")).join("; ")));
   const proposed = h("section", "contact-proposed");
   proposed.appendChild(h("h4", "", view.action === "merge" ? "Overrides applied after the merge" : "Proposed"));

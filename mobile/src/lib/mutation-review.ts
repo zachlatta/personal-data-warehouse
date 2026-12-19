@@ -1503,6 +1503,13 @@ export type AppleContactCard = {
   role: string;
   points: ContactReviewPoint[];
   note: string;
+  addresses: string[];
+  hasPhoto: boolean;
+  // From preview.merge_check, for a card a merge would delete: what it shares
+  // with the kept card, and the fields it spells differently, which the merge
+  // keeps in the kept card's note.
+  shared: string[];
+  conflicts: string[];
 };
 
 export type AppleContactsReview = {
@@ -1520,6 +1527,9 @@ export type AppleContactsReview = {
   deletedCount: number;
   effect: string;
   warning: string;
+  // Why the merge will stop without deleting anything (the merge rule,
+  // re-applied when the request was read); empty when it will run.
+  mergeProblems: string[];
   destructive: string[];
   raw: Record<string, unknown>;
 };
@@ -1556,7 +1566,7 @@ function appleContactRole(contact: Record<string, unknown>): string {
   return [text(contact.job_title), text(contact.organization)].filter(Boolean).join(' · ');
 }
 
-function appleCard(row: Record<string, unknown>, keepCardId: string): AppleContactCard {
+function appleCard(row: Record<string, unknown>, keepCardId: string, rule: Record<string, unknown>): AppleContactCard {
   const cardId = text(row.card_id);
   return {
     cardId,
@@ -1566,6 +1576,10 @@ function appleCard(row: Record<string, unknown>, keepCardId: string): AppleConta
     role: appleContactRole(row),
     points: appleContactPoints(row),
     note: text(row.note),
+    addresses: stringList(row.addresses),
+    hasPhoto: row.has_photo === true,
+    shared: [...stringList(rule.shared_emails).map((value) => `email ${value}`), ...stringList(rule.shared_phones).map((value) => `phone ${value}`)],
+    conflicts: recordList(rule.conflicts).map((conflict) => `${text(conflict.label)} ${text(conflict.other)} (the kept card has ${text(conflict.kept)})`),
   };
 }
 
@@ -1582,7 +1596,10 @@ export function appleContactsReview(mutation: MutationLike): AppleContactsReview
   const op: AppleContactOp = opText === 'create' ? 'create' : opText === 'merge' ? 'merge' : 'update';
   const keepCardId = text(preview.keep_card_id ?? payload.keep_card_id);
   const cardId = text(preview.card_id ?? payload.card_id);
-  const cards = recordList(preview.cards).map((row) => appleCard(row, keepCardId));
+  const check = asRecord(preview.merge_check);
+  const rules = new Map(recordList(check.cards).map((rule) => [text(rule.card_id), rule]));
+  const cards = recordList(preview.cards).map((row) => appleCard(row, keepCardId, rules.get(text(row.card_id)) ?? {}));
+  const mergeProblems = op === 'merge' ? stringList(check.problems) : [];
   // A merge shows the kept card first whatever order the server sent.
   cards.sort((a, b) => Number(b.kept) - Number(a.kept));
   const current = op === 'create' ? undefined : cards.find((card) => (op === 'merge' ? card.kept : card.cardId === cardId)) ?? cards[0];
@@ -1630,7 +1647,7 @@ export function appleContactsReview(mutation: MutationLike): AppleContactsReview
   const effect = op === 'create'
     ? 'Creates a new card in Apple Contacts on the Mac; iCloud syncs it everywhere.'
     : op === 'merge'
-      ? `Copies every email, phone and website onto the kept card, fills its empty fields, then deletes the other ${deletedCount === 1 ? 'card' : `${deletedCount} cards`}.`
+      ? `Copies every email, phone and website onto the kept card, fills its empty fields, keeps any name or job field that differs in its note, then deletes the other ${deletedCount === 1 ? 'card' : `${deletedCount} cards`}. It stops without deleting anything if a card shares no email or phone with the kept card, or holds an address, date or photo it cannot copy.`
       : 'Sets the listed fields and adds the listed emails, phones and websites. Everything else on the card stays as it is.';
 
   return {
@@ -1648,6 +1665,7 @@ export function appleContactsReview(mutation: MutationLike): AppleContactsReview
     deletedCount,
     effect,
     warning,
+    mergeProblems,
     destructive,
     raw: payload,
   };

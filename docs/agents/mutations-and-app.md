@@ -719,10 +719,40 @@ resolve:
   (`emails`/`phones`/`urls` values to delete). Additive by default: nothing leaves the card
   unless named in `remove`, and `result_json.previous_card` records the pre-edit card.
 - `apple_contacts.merge_contacts` — `keep_card_id` + `merge_card_ids` + optional `contact`
-  overrides. Unions every list field, fills the kept card's empty scalars from the merged
-  ones, applies the overrides, then **deletes the merged cards**; `result_json.previous_cards`
-  holds all of them. Only `update_contact` is reclaimed from a stale `executing` claim — a
+  overrides. Unions emails, phones and URLs, appends the merged cards' notes, fills the kept
+  card's empty scalars from the merged ones, applies the overrides, then **deletes the merged
+  cards**; `result_json.previous_cards` holds all of them and `result_json.merge_check` the
+  rule's verdict. The merge rule below decides whether it may delete anything. Only `update_contact` is reclaimed from a stale `executing` claim — a
   replayed create duplicates and a replayed merge deletes cards that are already gone.
+
+**The merge rule: a name match never deletes a card.** `app/internal/contactmerge` holds it,
+and it is applied three times with the same code:
+
+- **Proposal** (`PostgresStore.enrichAppleContactsMerges`, over `base_apple_contacts.cards`):
+  every named card must be in the warehouse, and every card to delete must share an email
+  (case-insensitive) or a phone (last ten digits, at least seven) with the kept card. A card
+  that also holds data the executor cannot copy (an address, a birthday or other date, a
+  related name, a social profile, an instant-message account, or a photo) that the kept card
+  lacks is refused with the reason and the way out: copy it onto the kept card or remove it in
+  Contacts, or keep that card instead. Both cards having a photo is refused too, because a
+  card holds one and nothing can tell whether they match. The shared values are stored in
+  the payload as `evidence`.
+- **Review** (`applyAppleContactsCardRows`): the rule is applied again to the rows as they
+  are when the request is opened, against the recorded `evidence`, as
+  `preview.contact.merge_check` (`ok`, `problems`, and per card `shared_emails`,
+  `shared_phones`, `would_lose`, `conflicts`). The web and phone reviews show what each card
+  shares, what it spells differently, and why the merge will stop.
+- **Execution** (`applecontacts.Executor.merge`, over Contacts.app): before writing, the
+  executor reads every card, including addresses, custom dates, related names, social
+  profiles, instant messages, the birthday and whether it has a photo, and applies the rule
+  against the recorded `evidence`. A value the proposal relied on that has left either card,
+  a merge with no recorded evidence (one proposed before the rule existed), or anything it
+  would lose fails the mutation `failed_terminal` with the reason and writes nothing.
+
+A name or job field the deleted card spells differently from the kept card (after overrides)
+is not lost: the merge appends `Merged card: last name: …; organization: …` to the kept
+card's note. Tests use synthetic cards only (`contactmerge_test.go`, `executor_test.go`,
+`tests/test_apple_contacts_merge_rule.py`); never test a merge against a real card.
 
 **A card an earlier merge deleted is redirected, not failed.** Two requests proposed from
 one warehouse snapshot can name the same card — one `merge_contacts` folds it away, the

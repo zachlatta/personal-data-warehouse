@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/zachlatta/personal-data-warehouse/app/internal/contactmerge"
 )
 
 // Apple Contacts mutations are executed on a Mac, not in the cloud worker: iCloud
@@ -329,11 +331,157 @@ func appleContactsCardIDsForMutations(mutations []Mutation) []string {
 	return out
 }
 
+// appleContactsCardRow is one base_apple_contacts.cards row as read, JSON
+// columns still encoded.
+type appleContactsCardRow struct {
+	CardID, DisplayName, GivenName, FamilyName, MiddleName, Department string
+	Organization, JobTitle, Notes, UpdatedAt                           string
+	Emails, Phones, URLs, Addresses, Nicknames, Dates, Photos          string
+}
+
+// appleContactsCard is a warehouse card twice over: Display is what the
+// reviewer sees, Merge is what the merge rule compares.
+type appleContactsCard struct {
+	Display map[string]any
+	Merge   contactmerge.Card
+}
+
+func (row appleContactsCardRow) card() appleContactsCard {
+	emails := decodeJSONSlice([]byte(row.Emails))
+	phones := decodeJSONSlice([]byte(row.Phones))
+	urls := decodeJSONSlice([]byte(row.URLs))
+	dates := decodeJSONMap([]byte(row.Dates))
+	nickname := ""
+	for _, item := range decodeJSONSlice([]byte(row.Nicknames)) {
+		if value := strings.TrimSpace(stringFromAny(mapFromAny(item)["value"])); value != "" {
+			nickname = value
+			break
+		}
+	}
+	addresses := []string{}
+	for _, item := range decodeJSONSlice([]byte(row.Addresses)) {
+		address := mapFromAny(item)
+		parts := []string{}
+		for _, key := range []string{"streetAddress", "city", "region", "postalCode", "country"} {
+			if value := strings.TrimSpace(stringFromAny(address[key])); value != "" {
+				parts = append(parts, value)
+			}
+		}
+		if len(parts) > 0 {
+			addresses = append(addresses, strings.Join(parts, ", "))
+		}
+	}
+	birthday := ""
+	for _, item := range anySlice(dates["birthdays"]) {
+		if value := strings.TrimSpace(stringFromAny(mapFromAny(item)["date"])); value != "" {
+			birthday = value
+			break
+		}
+	}
+	joined := func(list any, keys ...string) []string {
+		out := []string{}
+		for _, item := range anySlice(list) {
+			entry := mapFromAny(item)
+			parts := []string{}
+			for _, key := range keys {
+				if value := strings.TrimSpace(stringFromAny(entry[key])); value != "" {
+					parts = append(parts, value)
+				}
+			}
+			if len(parts) > 0 {
+				out = append(out, strings.Join(parts, " "))
+			}
+		}
+		return out
+	}
+	hasPhoto := false
+	for _, item := range decodeJSONSlice([]byte(row.Photos)) {
+		if mapFromAny(item)["has_image"] == true {
+			hasPhoto = true
+		}
+	}
+	display := map[string]any{
+		"card_id":      row.CardID,
+		"display_name": row.DisplayName,
+		"organization": row.Organization,
+		"job_title":    row.JobTitle,
+		"emails":       emails,
+		"phones":       phones,
+		"urls":         urls,
+		"addresses":    addresses,
+		"birthday":     birthday,
+		"has_photo":    hasPhoto,
+		"note":         row.Notes,
+	}
+	if row.UpdatedAt != "" {
+		display["source_updated_at"] = row.UpdatedAt
+	}
+	return appleContactsCard{
+		Display: display,
+		Merge: contactmerge.Card{
+			ID: row.CardID,
+			Scalars: map[string]string{
+				"given_name": row.GivenName, "family_name": row.FamilyName, "middle_name": row.MiddleName,
+				"nickname": nickname, "organization": row.Organization, "job_title": row.JobTitle, "department": row.Department,
+			},
+			Emails:         joined(emails, "value"),
+			Phones:         joined(phones, "value"),
+			Addresses:      addresses,
+			Birthday:       birthday,
+			Dates:          joined(dates["events"], "date"),
+			RelatedNames:   joined(dates["related_names"], "value"),
+			SocialProfiles: joined(dates["social_profiles"], "service", "username", "url"),
+			HasPhoto:       hasPhoto,
+		},
+	}
+}
+
+func anySlice(value any) []any {
+	list, _ := value.([]any)
+	return list
+}
+
+// appleContactsMergeCheck applies the merge rule to a merge payload over the
+// warehouse cards. recorded is nil when the merge is being proposed and the
+// payload's evidence when it is being reviewed. A card the warehouse does not
+// hold is an error: the rule cannot be applied to it.
+func appleContactsMergeCheck(payload map[string]any, cards map[string]appleContactsCard, recorded map[string]contactmerge.Evidence) (contactmerge.Check, error) {
+	keepID := strings.TrimSpace(stringFromAny(payload["keep_card_id"]))
+	var missing []string
+	keep, ok := cards[keepID]
+	if !ok {
+		missing = append(missing, keepID)
+	}
+	others := []contactmerge.Card{}
+	for _, raw := range stringSliceFromAny(payload["merge_card_ids"]) {
+		id := strings.TrimSpace(raw)
+		card, ok := cards[id]
+		if !ok {
+			missing = append(missing, id)
+			continue
+		}
+		others = append(others, card.Merge)
+	}
+	if len(missing) > 0 {
+		return contactmerge.Check{}, fmt.Errorf("names card(s) %s, which base_apple_contacts.cards does not hold, so the merge rule cannot be checked", strings.Join(missing, ", "))
+	}
+	overrides := map[string]string{}
+	contact := mapFromAny(payload["contact"])
+	for _, key := range contactmerge.ScalarKeys {
+		overrides[key] = stringFromAny(contact[key])
+	}
+	return contactmerge.Evaluate(keep.Merge, others, overrides, recorded), nil
+}
+
 // applyAppleContactsCardRows attaches the current card rows to each mutation's
 // preview under contact.cards, in the order the proposal names them (kept card
 // first for a merge). A card the warehouse no longer holds is reported as such
 // rather than omitted, so a merge of a vanished card is visible before approval.
-func applyAppleContactsCardRows(mutations []Mutation, cards map[string]map[string]any) []Mutation {
+// A merge also gets contact.merge_check: the rule applied to the cards as they
+// are now against the evidence recorded at proposal time, so a reviewer sees
+// what each card shares with the kept card, what conflicts, and whether the
+// merge will be stopped.
+func applyAppleContactsCardRows(mutations []Mutation, cards map[string]appleContactsCard) []Mutation {
 	for index := range mutations {
 		mutation := &mutations[index]
 		if !isAppleContactsMutation(*mutation) {
@@ -353,7 +501,7 @@ func applyAppleContactsCardRows(mutations []Mutation, cards map[string]map[strin
 		rows := make([]map[string]any, 0, len(ids))
 		for _, id := range ids {
 			if card, ok := cards[id]; ok {
-				rows = append(rows, card)
+				rows = append(rows, card.Display)
 				continue
 			}
 			rows = append(rows, map[string]any{"card_id": id, "missing": true})
@@ -361,6 +509,14 @@ func applyAppleContactsCardRows(mutations []Mutation, cards map[string]map[strin
 		preview := cloneMap(mutation.Preview)
 		contact := cloneMap(mapFromAny(preview["contact"]))
 		contact["cards"] = rows
+		if mutation.Operation == AppleContactsMergeContactsOperation {
+			check, err := appleContactsMergeCheck(mutation.Payload, cards, contactmerge.EvidenceFromPayload(mutation.Payload["evidence"]))
+			if err != nil {
+				contact["merge_check"] = map[string]any{"ok": false, "problems": []string{"The merge " + err.Error() + "; it will stop unless Contacts.app still holds every card."}, "cards": []map[string]any{}}
+			} else {
+				contact["merge_check"] = check.Map()
+			}
+		}
 		preview["contact"] = contact
 		mutation.Preview = preview
 	}

@@ -726,6 +726,29 @@ test('an apple merge reads as the kept card first, names the deletions, and warn
   assert.equal(appleContactPointExists({ kind: 'phone', label: '', value: '+1 802-555-0100' }, review.cards), true);
 });
 
+test('an apple merge shows what each card shares with the kept card and why the merge will stop', () => {
+  const mutation = appleMutation('apple_contacts.merge_contacts',
+    { keep_card_id: 'K:ABPerson', merge_card_ids: ['M:ABPerson'] },
+    {
+      action: 'merge', keep_card_id: 'K:ABPerson', merge_card_ids: ['M:ABPerson'],
+      cards: [
+        { card_id: 'K:ABPerson', display_name: 'Test Person', emails: [{ value: 'test.person@example.com' }] },
+        { card_id: 'M:ABPerson', display_name: 'Test Persona', emails: [{ value: 'test.person@example.com' }], addresses: ['1 Example St, Testville'], has_photo: true },
+      ],
+      merge_check: { ok: false, problems: ['deleting card M:ABPerson would lose its 1 address and photo'], cards: [
+        { card_id: 'M:ABPerson', shared_emails: ['test.person@example.com'], shared_phones: [], conflicts: [{ label: 'last name', kept: 'Person', other: 'Persona' }] },
+      ] },
+    });
+  const review = appleContactsReview(mutation);
+  assert.deepEqual(review.mergeProblems, ['deleting card M:ABPerson would lose its 1 address and photo']);
+  const merged = review.cards.find((card) => !card.kept);
+  assert.deepEqual(merged.shared, ['email test.person@example.com']);
+  assert.deepEqual(merged.conflicts, ['last name Persona (the kept card has Person)']);
+  assert.deepEqual(merged.addresses, ['1 Example St, Testville']);
+  assert.equal(merged.hasPhoto, true);
+  assert.match(review.effect, /stops without deleting anything/);
+});
+
 test('an apple update shows before → after against the card today and says what is removed', () => {
   const mutation = appleMutation('apple_contacts.update_contact',
     { card_id: 'K:ABPerson', contact: { organization: 'Hack Club', job_title: 'Controller', append_note: 'seen 2026-09', phones: [{ label: 'mobile', value: '+18025550100' }] }, remove: { emails: ['old@example.test'] } },

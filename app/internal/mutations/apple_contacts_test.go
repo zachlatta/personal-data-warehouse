@@ -178,6 +178,62 @@ func TestAppleContactsRequiresAConfiguredAccount(t *testing.T) {
 	}
 }
 
+// syntheticCardRow is a base_apple_contacts.cards row for a made-up person.
+func syntheticCardRow(id, given, family string, emails, phones string) appleContactsCardRow {
+	return appleContactsCardRow{
+		CardID: id, DisplayName: given + " " + family, GivenName: given, FamilyName: family,
+		Emails: emails, Phones: phones, URLs: "[]", Addresses: "[]", Nicknames: "[]", Dates: "{}", Photos: "[]",
+	}
+}
+
+func TestAWarehouseCardRowBecomesTheMergeRulesCard(t *testing.T) {
+	row := syntheticCardRow(testMergeCard, "Test", "Person", `[{"label":"work","value":"test.person@example.com"}]`, `[{"label":"mobile","value":"+1 802 555 0100","canonicalForm":"+18025550100"}]`)
+	row.MiddleName, row.Department, row.Organization = "Q", "Testing", "Example Org"
+	row.Nicknames = `[{"value":"Tester"}]`
+	row.Addresses = `[{"streetAddress":"1 Example St","city":"Testville","region":"VT","postalCode":"05401","country":"","label":"home"},{"streetAddress":""}]`
+	row.Dates = `{"birthdays":[{"date":"2000-01-01T00:00:00+00:00"}],"events":[{"date":"2010-06-01T00:00:00+00:00","label":"anniversary"}],"related_names":[{"value":"Sample Relative"}],"social_profiles":[{"service":"example","username":"tester","url":""}]}`
+	row.Photos = `[{"has_image":true}]`
+	card := row.card()
+	merge := card.Merge
+	if merge.Scalars["middle_name"] != "Q" || merge.Scalars["nickname"] != "Tester" || merge.Scalars["department"] != "Testing" ||
+		strings.Join(merge.Emails, ",") != "test.person@example.com" || strings.Join(merge.Phones, ",") != "+1 802 555 0100" ||
+		strings.Join(merge.Addresses, "|") != "1 Example St, Testville, VT, 05401" || merge.Birthday != "2000-01-01T00:00:00+00:00" ||
+		strings.Join(merge.Dates, ",") != "2010-06-01T00:00:00+00:00" || strings.Join(merge.RelatedNames, ",") != "Sample Relative" ||
+		strings.Join(merge.SocialProfiles, ",") != "example tester" || !merge.HasPhoto {
+		t.Fatalf("merge card %+v", merge)
+	}
+	if card.Display["has_photo"] != true || card.Display["birthday"] != "2000-01-01T00:00:00+00:00" || card.Display["display_name"] != "Test Person" {
+		t.Fatalf("display %v", card.Display)
+	}
+}
+
+func syntheticCards() map[string]appleContactsCard {
+	return map[string]appleContactsCard{
+		testKeepCard:  syntheticCardRow(testKeepCard, "Test", "Person", `[{"value":"test.person@example.com"}]`, "[]").card(),
+		testMergeCard: syntheticCardRow(testMergeCard, "Test", "Person", `[{"value":"Test.Person@example.com"}]`, "[]").card(),
+	}
+}
+
+func TestTheMergeCheckRefusesANameMatchAndAMissingCard(t *testing.T) {
+	payload := map[string]any{"keep_card_id": testKeepCard, "merge_card_ids": []any{testMergeCard}}
+	check, err := appleContactsMergeCheck(payload, syntheticCards(), nil)
+	if err != nil || !check.OK() || strings.Join(check.Cards[0].Shared.Emails, ",") != "Test.Person@example.com" {
+		t.Fatalf("check %+v err %v", check, err)
+	}
+
+	cards := syntheticCards()
+	cards[testMergeCard] = syntheticCardRow(testMergeCard, "Test", "Person", `[{"value":"another.person@example.com"}]`, "[]").card()
+	check, err = appleContactsMergeCheck(payload, cards, nil)
+	if err != nil || check.OK() || !strings.Contains(strings.Join(check.Problems, " "), "matching name is not evidence") {
+		t.Fatalf("check %+v err %v", check, err)
+	}
+
+	delete(cards, testMergeCard)
+	if _, err := appleContactsMergeCheck(payload, cards, nil); err == nil || !strings.Contains(err.Error(), testMergeCard) {
+		t.Fatalf("a card the warehouse lacks must be named, got %v", err)
+	}
+}
+
 func TestApplyAppleContactsCardRowsOrdersKeptCardFirstAndMarksMissing(t *testing.T) {
 	mutations := []Mutation{{
 		Provider:  AppleContactsProvider,
@@ -189,11 +245,53 @@ func TestApplyAppleContactsCardRowsOrdersKeptCardFirstAndMarksMissing(t *testing
 	if len(ids) != 2 || ids[0] != testKeepCard {
 		t.Fatalf("unexpected ids %v", ids)
 	}
-	out := applyAppleContactsCardRows(mutations, map[string]map[string]any{
-		testKeepCard: {"card_id": testKeepCard, "display_name": "Ada"},
-	})
-	cards, _ := mapFromAny(mapFromAny(out[0].Preview["contact"]))["cards"].([]map[string]any)
-	if len(cards) != 2 || stringFromAny(cards[0]["display_name"]) != "Ada" || cards[1]["missing"] != true {
+	out := applyAppleContactsCardRows(mutations, map[string]appleContactsCard{testKeepCard: syntheticCards()[testKeepCard]})
+	contact := mapFromAny(out[0].Preview["contact"])
+	cards, _ := contact["cards"].([]map[string]any)
+	if len(cards) != 2 || stringFromAny(cards[0]["display_name"]) != "Test Person" || cards[1]["missing"] != true {
 		t.Fatalf("unexpected cards %v", cards)
+	}
+	check := mapFromAny(contact["merge_check"])
+	if check["ok"] != false || !strings.Contains(strings.Join(stringSliceFromAny(check["problems"]), " "), testMergeCard) {
+		t.Fatalf("a merge of a card the warehouse lacks must say so, got %v", check)
+	}
+}
+
+func TestTheReviewReappliesTheRuleAgainstTheRecordedEvidence(t *testing.T) {
+	merge := func(evidence any) []Mutation {
+		return []Mutation{{
+			Provider: AppleContactsProvider, Operation: AppleContactsMergeContactsOperation,
+			Payload: map[string]any{"keep_card_id": testKeepCard, "merge_card_ids": []any{testMergeCard}, "evidence": evidence},
+			Preview: map[string]any{"contact": map[string]any{"action": "merge"}},
+		}}
+	}
+	checkOf := func(mutations []Mutation) map[string]any {
+		return mapFromAny(mapFromAny(mutations[0].Preview["contact"])["merge_check"])
+	}
+	recorded := []any{map[string]any{"card_id": testMergeCard, "emails": []any{"test.person@example.com"}, "phones": []any{}}}
+	check := checkOf(applyAppleContactsCardRows(merge(recorded), syntheticCards()))
+	if check["ok"] != true {
+		t.Fatalf("check %v", check)
+	}
+	cards := check["cards"].([]map[string]any)
+	if strings.Join(stringSliceFromAny(cards[0]["shared_emails"]), ",") != "Test.Person@example.com" {
+		t.Fatalf("the review must show what the cards share, got %v", cards)
+	}
+
+	changed := syntheticCards()
+	changed[testMergeCard] = syntheticCardRow(testMergeCard, "Test", "Persona", `[{"value":"test.person@example.com"}]`, `[{"value":"802 555 0101"}]`).card()
+	recorded = []any{map[string]any{"card_id": testMergeCard, "emails": []any{"test.person@example.com"}, "phones": []any{"802 555 0100"}}}
+	check = checkOf(applyAppleContactsCardRows(merge(recorded), changed))
+	if check["ok"] != false || !strings.Contains(strings.Join(stringSliceFromAny(check["problems"]), " "), "phone 802 555 0100") {
+		t.Fatalf("evidence that changed since the proposal must be visible at review, got %v", check)
+	}
+	conflicts := check["cards"].([]map[string]any)[0]["conflicts"].([]map[string]any)
+	if len(conflicts) != 1 || conflicts[0]["label"] != "last name" || conflicts[0]["other"] != "Persona" {
+		t.Fatalf("conflicts %v", conflicts)
+	}
+
+	check = checkOf(applyAppleContactsCardRows(merge(nil), syntheticCards()))
+	if check["ok"] != false || !strings.Contains(strings.Join(stringSliceFromAny(check["problems"]), " "), "no shared email or phone was recorded") {
+		t.Fatalf("a merge proposed before evidence was recorded must say it will stop, got %v", check)
 	}
 }

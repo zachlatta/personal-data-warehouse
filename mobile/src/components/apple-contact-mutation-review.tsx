@@ -36,6 +36,14 @@ function CurrentCard({ card, merge }: { card: AppleContactCard; merge: boolean }
         ) : null}
       </View>
       {card.points.length ? <View>{card.points.map((point, i) => <PointRow key={`${point.kind}-${point.value}-${i}`} point={point} />)}</View> : null}
+      {card.addresses.map((address, i) => <ThemedText key={`address-${i}`} type="small" themeColor="textSecondary" style={styles.currentNote}>{address}</ThemedText>)}
+      {card.hasPhoto ? <ThemedText type="small" themeColor="textSecondary" style={styles.currentNote}>Has a photo</ThemedText> : null}
+      {merge && !card.kept && !card.missing ? (
+        card.shared.length
+          ? <ThemedText type="small" style={styles.currentNote}>Shares with the kept card: {card.shared.join(', ')}</ThemedText>
+          : <ThemedText type="small" style={[styles.currentNote, styles.warningText]}>Shares no email or phone with the kept card</ThemedText>
+      ) : null}
+      {merge && card.conflicts.length ? <ThemedText type="small" themeColor="textSecondary" style={styles.currentNote}>Kept in the kept card&apos;s note: {card.conflicts.join('; ')}</ThemedText> : null}
       {card.note ? <ThemedText type="small" themeColor="textSecondary" numberOfLines={3} style={styles.currentNote}>{card.note}</ThemedText> : null}
       {!card.missing && !card.points.length && !card.note ? <ThemedText type="small" themeColor="textSecondary" style={styles.currentNote}>Only a name.</ThemedText> : null}
     </View>
@@ -73,6 +81,12 @@ export function AppleContactMutationCard({
           </View>
         </View>
 
+        {review.mergeProblems.length ? (
+          <View style={styles.warning}>
+            <ThemedText type="smallBold" style={styles.warningText}>This merge will stop without deleting anything:</ThemedText>
+            {review.mergeProblems.map((line) => <ThemedText key={line} type="small" style={styles.warningText}>• {line}</ThemedText>)}
+          </View>
+        ) : null}
         {review.warning ? (
           <View style={styles.warning}><ThemedText type="small" style={styles.warningText}>{review.warning}</ThemedText></View>
         ) : null}

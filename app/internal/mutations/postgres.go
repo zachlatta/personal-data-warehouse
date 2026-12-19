@@ -174,6 +174,9 @@ func (s *PostgresStore) CreateRequest(ctx context.Context, input CreateRequestIn
 	if normalized, err = s.enrichPolicyChanges(ctx, normalized); err != nil {
 		return Request{}, err
 	}
+	if normalized, err = s.enrichAppleContactsMerges(ctx, normalized); err != nil {
+		return Request{}, err
+	}
 	s.enrichContactPreviews(ctx, normalized)
 	s.enrichSlackMarkReadPreviews(ctx, normalized)
 	s.enrichSlackSendMessagePreviews(ctx, normalized)
@@ -2963,10 +2966,12 @@ func (s *PostgresStore) querySlackMarkReadPreviewRows(
 }
 
 // hydrateAppleContactsCardPreviews places the current base_apple_contacts.cards row
-// beside every card an Apple Contacts proposal names. It belongs on the read path:
-// a card changes after a request is proposed (the uploader re-syncs it every five
-// minutes), and a merge reviewed as bare ids is a merge approved unread. Failure is
-// non-fatal; the client then shows the ids without their current contents.
+// beside every card an Apple Contacts proposal names, and for a merge re-applies
+// the merge rule to those rows against the evidence recorded at proposal time. It
+// belongs on the read path: a card changes after a request is proposed (the
+// uploader re-syncs it every five minutes), and a merge reviewed as bare ids is a
+// merge approved unread. Failure is non-fatal; the client then shows the ids
+// without their current contents.
 func (s *PostgresStore) hydrateAppleContactsCardPreviews(ctx context.Context, mutations []Mutation) []Mutation {
 	if s == nil || s.db == nil {
 		return mutations
@@ -2975,51 +2980,96 @@ func (s *PostgresStore) hydrateAppleContactsCardPreviews(ctx context.Context, mu
 	if len(ids) == 0 {
 		return mutations
 	}
+	cards, err := s.loadAppleContactsCards(ctx, ids)
+	if err != nil {
+		return mutations
+	}
+	return applyAppleContactsCardRows(mutations, cards)
+}
+
+// enrichAppleContactsMerges applies the merge rule when a merge is proposed:
+// every card must be in base_apple_contacts.cards, and every card to delete must
+// share an email or phone with the kept card and hold nothing the merge cannot
+// copy. The shared values are recorded in the payload as `evidence`, which the
+// executor checks again against Contacts.app before it deletes anything.
+func (s *PostgresStore) enrichAppleContactsMerges(ctx context.Context, mutations []storedMutation) ([]storedMutation, error) {
+	for index := range mutations {
+		if mutations[index].Operation != AppleContactsMergeContactsOperation {
+			continue
+		}
+		if s == nil || s.db == nil {
+			return nil, errors.New("cannot check the merge: the warehouse is not connected")
+		}
+		payload := mutations[index].Payload
+		ids := append([]string{stringFromAny(payload["keep_card_id"])}, stringSliceFromAny(payload["merge_card_ids"])...)
+		cards, err := s.loadAppleContactsCards(ctx, ids)
+		if err != nil {
+			return nil, fmt.Errorf("read the cards to merge: %w", err)
+		}
+		check, err := appleContactsMergeCheck(payload, cards, nil)
+		if err != nil {
+			return nil, invalidProposalInput(fmt.Errorf("mutation %d %w", index, err))
+		}
+		if !check.OK() {
+			return nil, invalidProposalInput(fmt.Errorf("mutation %d cannot merge: %s", index, strings.Join(check.Problems, "; ")))
+		}
+		evidence := make([]any, 0, len(check.Cards))
+		for _, card := range check.Cards {
+			evidence = append(evidence, card.Shared.Map())
+		}
+		payload = cloneMap(payload)
+		payload["evidence"] = evidence
+		mutations[index].Payload = payload
+		preview := cloneMap(mutations[index].Preview)
+		contact := cloneMap(mapFromAny(preview["contact"]))
+		contact["merge_check"] = check.Map()
+		preview["contact"] = contact
+		mutations[index].Preview = preview
+	}
+	return mutations, nil
+}
+
+// loadAppleContactsCards reads the live (not deleted) rows of the named cards.
+func (s *PostgresStore) loadAppleContactsCards(ctx context.Context, ids []string) (map[string]appleContactsCard, error) {
 	args := make([]any, 0, len(ids))
 	values := make([]string, 0, len(ids))
 	for _, id := range ids {
-		args = append(args, id)
+		args = append(args, strings.TrimSpace(id))
 		values = append(values, fmt.Sprintf("($%d)", len(args)))
 	}
 	rows, err := queryContext(ctx, s.db, fmt.Sprintf(`
 		WITH wanted(card_id) AS (VALUES %s)
-		SELECT card.card_id, COALESCE(card.display_name, ''), COALESCE(card.organization, ''), COALESCE(card.job_title, ''),
+		SELECT card.card_id, COALESCE(card.display_name, ''),
+		       COALESCE(card.given_name, ''), COALESCE(card.family_name, ''),
+		       COALESCE(card.raw_json->>'ZMIDDLENAME', ''), COALESCE(card.raw_json->>'ZDEPARTMENT', ''),
+		       COALESCE(card.organization, ''), COALESCE(card.job_title, ''),
 		       COALESCE(card.emails::text, '[]'), COALESCE(card.phones::text, '[]'), COALESCE(card.urls::text, '[]'),
+		       COALESCE(card.addresses::text, '[]'), COALESCE(card.nicknames::text, '[]'),
+		       COALESCE(card.dates::text, '{}'), COALESCE(card.photos::text, '[]'),
 		       COALESCE(card.notes, ''), card.source_updated_at
 		FROM @apple_contact_cards AS card
 		JOIN wanted ON wanted.card_id = card.card_id
 		WHERE card.is_deleted = 0
 	`, strings.Join(values, ", ")), args...)
 	if err != nil {
-		return mutations
+		return nil, err
 	}
 	defer rows.Close()
-	cards := map[string]map[string]any{}
+	cards := map[string]appleContactsCard{}
 	for rows.Next() {
-		var cardID, displayName, organization, jobTitle, emails, phones, urls, notes string
+		var row appleContactsCardRow
 		var updatedAt sql.NullTime
-		if err := rows.Scan(&cardID, &displayName, &organization, &jobTitle, &emails, &phones, &urls, &notes, &updatedAt); err != nil {
-			return mutations
-		}
-		card := map[string]any{
-			"card_id":      cardID,
-			"display_name": displayName,
-			"organization": organization,
-			"job_title":    jobTitle,
-			"emails":       decodeJSONSlice([]byte(emails)),
-			"phones":       decodeJSONSlice([]byte(phones)),
-			"urls":         decodeJSONSlice([]byte(urls)),
-			"note":         notes,
+		if err := rows.Scan(&row.CardID, &row.DisplayName, &row.GivenName, &row.FamilyName, &row.MiddleName, &row.Department,
+			&row.Organization, &row.JobTitle, &row.Emails, &row.Phones, &row.URLs, &row.Addresses, &row.Nicknames,
+			&row.Dates, &row.Photos, &row.Notes, &updatedAt); err != nil {
+			return nil, err
 		}
 		if updatedAt.Valid {
-			card["source_updated_at"] = updatedAt.Time.UTC().Format(time.RFC3339)
+			row.UpdatedAt = updatedAt.Time.UTC().Format(time.RFC3339)
 		}
-		cards[cardID] = card
+		cards[row.CardID] = row.card()
 	}
-	if err := rows.Err(); err != nil {
-		return mutations
-	}
-	return applyAppleContactsCardRows(mutations, cards)
+	return cards, rows.Err()
 }
 
 func decodeJSONSlice(data []byte) []any {

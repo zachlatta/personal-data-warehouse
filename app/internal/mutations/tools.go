@@ -566,8 +566,10 @@ func MutationHelp() MutationHelpDocument {
 					"merge_card_ids": []string{"44C1F82A-1F0E-4C2B-9E1B-2A5E4F7B8C9D:ABPerson"},
 					"contact":        map[string]any{"family_name": "Lovelace"},
 				},
-				ExtraNotes: "Destructive: the merged cards are deleted after their values are copied. Only propose it for cards you have confirmed are the same person through a shared email or phone in marts_contacts.contact_points, never on a name match alone. " +
-					"Every pre-merge card is recorded in the result JSON (previous_cards). Keep the card with the photo or the hand-typed note as keep_card_id.",
+				ExtraNotes: "Destructive: the merged cards are deleted after their emails, phones, URLs and notes are copied. The proposal is refused unless every merged card shares an email or phone with keep_card_id in base_apple_contacts.cards (a matching name is never enough), " +
+					"and refused when a merged card holds an address, date, related name, social profile or photo the kept card lacks, because the merge cannot copy those: keep that card instead, or fix the cards in Contacts first. " +
+					"A name or job field that differs is kept in the kept card's note. The shared values are recorded and checked again on the Mac; if they changed, the merge stops and must be proposed again. " +
+					"Every pre-merge card is recorded in the result JSON (previous_cards).",
 			},
 			{
 				Type:        SlackMarkConversationReadOperation,

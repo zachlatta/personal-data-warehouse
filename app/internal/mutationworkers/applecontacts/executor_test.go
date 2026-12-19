@@ -74,23 +74,23 @@ func TestNormalizeLabelStripsTheContactsWrapper(t *testing.T) {
 }
 
 func TestParseCardDumpReadsScalarsAndLists(t *testing.T) {
-	card, err := ParseCardDump(dump(keep, "Melanie", "Smith", "Hack Club", "", "hi",
-		[]pair{{"_$!<Home>!$_", "melanie@hackclub.com"}}, []pair{{"_$!<Other>!$_", "(413) 552-8582"}}, nil))
+	card, err := ParseCardDump(dump(keep, "Test", "Person", "Hack Club", "", "hi",
+		[]pair{{"_$!<Home>!$_", "test.person@example.com"}}, []pair{{"_$!<Other>!$_", "(802) 555-0143"}}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if card.CardID != keep || card.Scalars["given_name"] != "Melanie" || card.Scalars["organization"] != "Hack Club" || card.Note != "hi" {
+	if card.CardID != keep || card.Scalars["given_name"] != "Test" || card.Scalars["organization"] != "Hack Club" || card.Note != "hi" {
 		t.Fatalf("card %+v", card)
 	}
-	if !reflect.DeepEqual(card.Lists["emails"], []Entry{{"home", "melanie@hackclub.com"}}) ||
-		!reflect.DeepEqual(card.Lists["phones"], []Entry{{"other", "(413) 552-8582"}}) ||
+	if !reflect.DeepEqual(card.Lists["emails"], []Entry{{"home", "test.person@example.com"}}) ||
+		!reflect.DeepEqual(card.Lists["phones"], []Entry{{"other", "(802) 555-0143"}}) ||
 		len(card.Lists["urls"]) != 0 {
 		t.Fatalf("lists %+v", card.Lists)
 	}
 	// The result_json shape the reviewer reads back.
 	m := card.Map()
-	if m["card_id"] != keep || m["given_name"] != "Melanie" || !reflect.DeepEqual(m["urls"], []map[string]any{}) ||
-		!reflect.DeepEqual(m["emails"], []map[string]any{{"label": "home", "value": "melanie@hackclub.com"}}) {
+	if m["card_id"] != keep || m["given_name"] != "Test" || !reflect.DeepEqual(m["urls"], []map[string]any{}) ||
+		!reflect.DeepEqual(m["emails"], []map[string]any{{"label": "home", "value": "test.person@example.com"}}) {
 		t.Fatalf("map %v", m)
 	}
 	if _, err := ParseCardDump(""); !errors.Is(err, ErrCardNotFound) {
@@ -104,25 +104,25 @@ func TestParseCardDumpReadsScalarsAndLists(t *testing.T) {
 }
 
 func TestCreateContactBuildsTheCardAndReturnsItsID(t *testing.T) {
-	runner := &fakeRunner{results: []string{"NEW-ID:ABPerson" + FieldSeparator + "Rebeka Lawrence-Gomez"}}
+	runner := &fakeRunner{results: []string{"NEW-ID:ABPerson" + FieldSeparator + "Synthetic Contact"}}
 	result := NewExecutor(runner.run).Execute(mutation(CreateContactOperation, map[string]any{
 		"contact": map[string]any{
-			"given_name": "Rebeka", "family_name": "Lawrence-Gomez", "organization": "Hack Club",
-			"job_title": "Deputy to the Founder",
-			"emails":    entryList(pair{"work", "rebeka@hackclub.com"}),
-			"phones":    entryList(pair{"mobile", "+18027528709"}),
+			"given_name": "Synthetic", "family_name": "Contact", "organization": "Hack Club",
+			"job_title": "Example Title",
+			"emails":    entryList(pair{"work", "synthetic.contact@example.com"}),
+			"phones":    entryList(pair{"mobile", "+18025550142"}),
 		},
 	}))
-	if result.Status != queue.StatusSucceeded || result.ResultJSON["card_id"] != "NEW-ID:ABPerson" || result.ResultJSON["action"] != "create" || result.ResultJSON["name"] != "Rebeka Lawrence-Gomez" {
+	if result.Status != queue.StatusSucceeded || result.ResultJSON["card_id"] != "NEW-ID:ABPerson" || result.ResultJSON["action"] != "create" || result.ResultJSON["name"] != "Synthetic Contact" {
 		t.Fatalf("result %+v", result)
 	}
 	script := runner.scripts[0]
 	for _, want := range []string{
-		`make new person with properties {first name:"Rebeka", last name:"Lawrence-Gomez", organization:"Hack Club", job title:"Deputy to the Founder"}`,
-		`make new email at end of emails of newPerson with properties {label:"work", value:"rebeka@hackclub.com"}`,
-		`make new phone at end of phones of newPerson with properties {label:"mobile", value:"+18027528709"}`,
+		`make new person with properties {first name:"Synthetic", last name:"Contact", organization:"Hack Club", job title:"Example Title"}`,
+		`make new email at end of emails of newPerson with properties {label:"work", value:"synthetic.contact@example.com"}`,
+		`make new phone at end of phones of newPerson with properties {label:"mobile", value:"+18025550142"}`,
 		`set organization of newPerson to "Hack Club"`,
-		`set job title of newPerson to "Deputy to the Founder"`,
+		`set job title of newPerson to "Example Title"`,
 		"return (id of newPerson) & (ASCII character 31) & (name of newPerson)",
 	} {
 		if !strings.Contains(script, want) {
@@ -161,72 +161,72 @@ func TestCreateContactDedupesListValuesAndNeedsAName(t *testing.T) {
 
 func TestUpdateContactAddsOnlyValuesTheCardLacksAndRecordsThePreviousCard(t *testing.T) {
 	runner := &fakeRunner{results: []string{
-		dump(keep, "Melanie", "Smith", "", "", "", []pair{{"_$!<Home>!$_", "melanie@hackclub.com"}}, nil, nil),
-		keep + FieldSeparator + "Melanie Smith",
+		dump(keep, "Test", "Person", "", "", "", []pair{{"_$!<Home>!$_", "test.person@example.com"}}, nil, nil),
+		keep + FieldSeparator + "Test Person",
 	}}
 	result := NewExecutor(runner.run).Execute(mutation(UpdateContactOperation, map[string]any{
 		"card_id": keep,
 		"contact": map[string]any{
-			"organization": "Hack Club", "job_title": "Director of Operations, HCB",
-			"emails": entryList(pair{"work", "Melanie@HackClub.com"}, pair{"home", "mel@example.com"}),
+			"organization": "Hack Club", "job_title": "Operations Lead, Example",
+			"emails": entryList(pair{"work", "Test.Person@Example.com"}, pair{"home", "tp@example.org"}),
 		},
 	}))
 	if result.Status != queue.StatusSucceeded {
 		t.Fatalf("result %+v", result)
 	}
 	previous := result.ResultJSON["previous_card"].(map[string]any)
-	if previous["given_name"] != "Melanie" || previous["card_id"] != keep {
+	if previous["given_name"] != "Test" || previous["card_id"] != keep {
 		t.Fatalf("previous_card %v", previous)
 	}
-	if !reflect.DeepEqual(result.ResultJSON["added"], map[string][]string{"emails": {"mel@example.com"}, "phones": {}, "urls": {}}) {
+	if !reflect.DeepEqual(result.ResultJSON["added"], map[string][]string{"emails": {"tp@example.org"}, "phones": {}, "urls": {}}) {
 		t.Fatalf("added %v", result.ResultJSON["added"])
 	}
-	if result.ResultJSON["changed"] != true || result.ResultJSON["note_changed"] != false || result.ResultJSON["name"] != "Melanie Smith" {
+	if result.ResultJSON["changed"] != true || result.ResultJSON["note_changed"] != false || result.ResultJSON["name"] != "Test Person" {
 		t.Fatalf("result %v", result.ResultJSON)
 	}
 	write := runner.scripts[1]
-	for _, want := range []string{`person id "` + keep + `"`, `set organization of p to "Hack Club"`, `set job title of p to "Director of Operations, HCB"`, `value:"mel@example.com"`} {
+	for _, want := range []string{`person id "` + keep + `"`, `set organization of p to "Hack Club"`, `set job title of p to "Operations Lead, Example"`, `value:"tp@example.org"`} {
 		if !strings.Contains(write, want) {
 			t.Fatalf("write lacks %q:\n%s", want, write)
 		}
 	}
-	if strings.Contains(write, "Melanie@HackClub.com") { // already on the card, case-insensitively
+	if strings.Contains(write, "Test.Person@Example.com") { // already on the card, case-insensitively
 		t.Fatalf("write re-adds an existing email:\n%s", write)
 	}
 }
 
 func TestUpdateContactCanRemoveAValueAndAppendToTheNote(t *testing.T) {
 	runner := &fakeRunner{results: []string{
-		dump(keep, "Max", "Wofford", "", "", "old note", []pair{{"_$!<Work>!$_", "max@hackedu.us"}}, nil, nil),
-		keep + FieldSeparator + "Max Wofford",
+		dump(keep, "Sample", "User", "", "", "old note", []pair{{"_$!<Work>!$_", "sample.user@example.org"}}, nil, nil),
+		keep + FieldSeparator + "Sample User",
 	}}
 	result := NewExecutor(runner.run).Execute(mutation(UpdateContactOperation, map[string]any{
 		"card_id": keep,
-		"contact": map[string]any{"append_note": "Left HQ 2026"},
-		"remove":  map[string]any{"emails": []any{"max@hackedu.us"}},
+		"contact": map[string]any{"append_note": "Moved 2026"},
+		"remove":  map[string]any{"emails": []any{"sample.user@example.org"}},
 	}))
 	if result.Status != queue.StatusSucceeded || result.ResultJSON["note_changed"] != true {
 		t.Fatalf("result %+v", result)
 	}
 	write := runner.scripts[1]
-	if !strings.Contains(write, `delete (every email of p whose value is "max@hackedu.us")`) ||
-		!strings.Contains(write, `set note of p to "old note" & linefeed & "Left HQ 2026"`) {
+	if !strings.Contains(write, `delete (every email of p whose value is "sample.user@example.org")`) ||
+		!strings.Contains(write, `set note of p to "old note" & linefeed & "Moved 2026"`) {
 		t.Fatalf("write:\n%s", write)
 	}
-	if !reflect.DeepEqual(result.ResultJSON["removed"], map[string][]string{"emails": {"max@hackedu.us"}, "phones": {}, "urls": {}}) {
+	if !reflect.DeepEqual(result.ResultJSON["removed"], map[string][]string{"emails": {"sample.user@example.org"}, "phones": {}, "urls": {}}) {
 		t.Fatalf("removed %v", result.ResultJSON["removed"])
 	}
 }
 
 func TestUpdateContactNoteReplacesAndARemovedValueCanBeReAdded(t *testing.T) {
 	runner := &fakeRunner{results: []string{
-		dump(keep, "Max", "Wofford", "", "", "old", nil, []pair{{"_$!<Mobile>!$_", "(310) 414-7928"}}, nil),
-		keep + FieldSeparator + "Max Wofford",
+		dump(keep, "Sample", "User", "", "", "old", nil, []pair{{"_$!<Mobile>!$_", "(802) 555-0144"}}, nil),
+		keep + FieldSeparator + "Sample User",
 	}}
 	result := NewExecutor(runner.run).Execute(mutation(UpdateContactOperation, map[string]any{
 		"card_id": keep,
-		"contact": map[string]any{"note": "new", "append_note": "ignored", "phones": entryList(pair{"work", "+13104147928"})},
-		"remove":  map[string]any{"phones": []any{"310-414-7928"}},
+		"contact": map[string]any{"note": "new", "append_note": "ignored", "phones": entryList(pair{"work", "+18025550144"})},
+		"remove":  map[string]any{"phones": []any{"802-555-0144"}},
 	}))
 	if result.Status != queue.StatusSucceeded {
 		t.Fatalf("result %+v", result)
@@ -237,16 +237,16 @@ func TestUpdateContactNoteReplacesAndARemovedValueCanBeReAdded(t *testing.T) {
 	}
 	// Phones match on their last ten digits, so the removal finds the stored
 	// spelling and the re-add is then allowed.
-	if !strings.Contains(write, `delete (every phone of p whose value is "(310) 414-7928")`) ||
-		!strings.Contains(write, `make new phone at end of phones of p with properties {label:"work", value:"+13104147928"}`) {
+	if !strings.Contains(write, `delete (every phone of p whose value is "(802) 555-0144")`) ||
+		!strings.Contains(write, `make new phone at end of phones of p with properties {label:"work", value:"+18025550144"}`) {
 		t.Fatalf("phone remove/add:\n%s", write)
 	}
 }
 
 func TestUpdateContactWithNothingNewStillSucceedsWithoutWriting(t *testing.T) {
-	runner := &fakeRunner{results: []string{dump(keep, "Max", "Wofford", "", "", "", []pair{{"_$!<Work>!$_", "max@hackclub.com"}}, nil, nil)}}
+	runner := &fakeRunner{results: []string{dump(keep, "Sample", "User", "", "", "", []pair{{"_$!<Work>!$_", "sample.user@example.com"}}, nil, nil)}}
 	result := NewExecutor(runner.run).Execute(mutation(UpdateContactOperation, map[string]any{
-		"card_id": keep, "contact": map[string]any{"emails": entryList(pair{"work", "max@hackclub.com"}), "given_name": "Max"},
+		"card_id": keep, "contact": map[string]any{"emails": entryList(pair{"work", "sample.user@example.com"}), "given_name": "Sample"},
 	}))
 	if result.Status != queue.StatusSucceeded || result.ResultJSON["changed"] != false || result.ResultJSON["card_id"] != keep {
 		t.Fatalf("result %+v", result)
@@ -267,27 +267,98 @@ func TestUpdateContactNeedsACardID(t *testing.T) {
 	}
 }
 
+// fakeCard is a synthetic card read the way the read script emits it,
+// including the fields a merge cannot copy.
+type fakeCard struct {
+	id, first, last, org, title, note, birthday string
+	photo                                       bool
+	emails, phones, urls, addresses, dates      []pair
+}
+
+func (c fakeCard) dump() string {
+	photo := "0"
+	if c.photo {
+		photo = "1"
+	}
+	records := []string{strings.Join([]string{"card", c.id, c.first, c.last, "", "", c.org, c.title, "", c.note, c.birthday, photo}, FieldSeparator)}
+	for _, list := range []struct {
+		kind    string
+		entries []pair
+	}{{"email", c.emails}, {"phone", c.phones}, {"url", c.urls}, {"address", c.addresses}, {"custom date", c.dates}} {
+		for _, e := range list.entries {
+			records = append(records, strings.Join([]string{list.kind, e.label, e.value}, FieldSeparator))
+		}
+	}
+	return strings.Join(records, RecordSeparator)
+}
+
+// evidence is the payload's record of what the merged card shared with the
+// kept card when the merge was proposed.
+func evidence(cardID string, emails, phones []any) []any {
+	return []any{map[string]any{"card_id": cardID, "emails": emails, "phones": phones}}
+}
+
+func TestReadScriptReadsWhatAMergeCannotCopy(t *testing.T) {
+	script := readScript(keep)
+	for _, want := range []string{
+		"my txt(birth date of p)",
+		"if image of p is not missing value then set hasPhoto to \"1\"",
+		"repeat with e in addresses of p",
+		"repeat with e in custom dates of p",
+		"repeat with e in related names of p",
+		"repeat with e in social profiles of p",
+		// A social profile has no label property; asking for one fails the read.
+		`"social profile" & us & ("") & us & (my txt(service name of e)`,
+		"repeat with e in instant messages of p",
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("read script lacks %q:\n%s", want, script)
+		}
+	}
+	card, err := ParseCardDump(fakeCard{
+		id: keep, first: "Test", birthday: "Saturday, January 1, 2000", photo: true,
+		addresses: []pair{{"_$!<Home>!$_", "1 Example St, Testville, VT, 05401, "}, {"", ", , , , "}},
+		dates:     []pair{{"_$!<Anniversary>!$_", "Tuesday, June 1, 2010"}},
+	}.dump())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if card.Birthday != "Saturday, January 1, 2000" || !card.HasPhoto ||
+		!reflect.DeepEqual(card.Lists["addresses"], []Entry{{"home", "1 Example St, Testville, VT, 05401,"}}) ||
+		!reflect.DeepEqual(card.Lists["dates"], []Entry{{"anniversary", "Tuesday, June 1, 2010"}}) {
+		t.Fatalf("card %+v (an address with every field empty is no address)", card)
+	}
+	if m := card.Map(); m["has_photo"] != true || m["birthday"] != "Saturday, January 1, 2000" || len(m["addresses"].([]map[string]any)) != 1 {
+		t.Fatalf("map %v", m)
+	}
+}
+
 func TestMergeContactsUnionsTheListsOntoTheKeptCardAndDeletesTheRest(t *testing.T) {
 	runner := &fakeRunner{results: []string{
-		dump(keep, "Katie", "Latta", "", "", "", []pair{{"_$!<Home>!$_", "katie@example.com"}}, nil, nil),
-		dump(other, "Katie", "Latta", "Acme", "", "", nil, []pair{{"_$!<Mobile>!$_", "(310) 414-7928"}}, nil),
-		keep + FieldSeparator + "Katie Latta",
+		fakeCard{id: keep, first: "Test", last: "Person", emails: []pair{{"_$!<Home>!$_", "test.person@example.com"}}}.dump(),
+		fakeCard{id: other, first: "Test", last: "Person", org: "Example Org",
+			emails: []pair{{"_$!<Work>!$_", "Test.Person@example.com"}}, phones: []pair{{"_$!<Mobile>!$_", "(802) 555-0144"}}}.dump(),
+		keep + FieldSeparator + "Test Person",
 	}}
 	result := NewExecutor(runner.run).Execute(mutation(MergeContactsOperation, map[string]any{
 		"keep_card_id": keep, "merge_card_ids": []any{other},
+		"evidence": evidence(other, []any{"Test.Person@example.com"}, []any{}),
 	}))
 	if result.Status != queue.StatusSucceeded {
 		t.Fatalf("result %+v", result)
 	}
 	write := runner.scripts[2]
 	for _, want := range []string{
-		`make new phone at end of phones of p with properties {label:"mobile", value:"(310) 414-7928"}`,
-		`set organization of p to "Acme"`, // a scalar the kept card lacked
+		`make new phone at end of phones of p with properties {label:"mobile", value:"(802) 555-0144"}`,
+		`set organization of p to "Example Org"`, // a scalar the kept card lacked
 		`delete person id "` + other + `"`,
 	} {
 		if !strings.Contains(write, want) {
 			t.Fatalf("write lacks %q:\n%s", want, write)
 		}
+	}
+	if strings.Contains(write, "make new email") || strings.Contains(write, "set note") {
+		t.Fatalf("the shared email is already on the kept card and nothing conflicts:\n%s", write)
 	}
 	if strings.Index(write, "delete person id") > strings.Index(write, "\nsave") {
 		t.Fatalf("delete must precede save:\n%s", write)
@@ -299,42 +370,129 @@ func TestMergeContactsUnionsTheListsOntoTheKeptCardAndDeletesTheRest(t *testing.
 	if !reflect.DeepEqual(result.ResultJSON["deleted_card_ids"], []string{other}) || result.ResultJSON["action"] != "merge" {
 		t.Fatalf("result %v", result.ResultJSON)
 	}
-	if !reflect.DeepEqual(result.ResultJSON["added"], map[string][]string{"emails": {}, "phones": {"(310) 414-7928"}, "urls": {}}) {
+	if !reflect.DeepEqual(result.ResultJSON["added"], map[string][]string{"emails": {}, "phones": {"(802) 555-0144"}, "urls": {}}) {
 		t.Fatalf("added %v", result.ResultJSON["added"])
+	}
+	check := result.ResultJSON["merge_check"].(map[string]any)
+	cards := check["cards"].([]map[string]any)
+	if check["ok"] != true || !reflect.DeepEqual(cards[0]["shared_emails"], []string{"Test.Person@example.com"}) {
+		t.Fatalf("merge_check %v", check)
 	}
 }
 
-func TestMergeContactsAppliesFieldOverridesOnTopOfTheUnion(t *testing.T) {
+func TestMergeNeverDeletesACardThatOnlySharesAName(t *testing.T) {
 	runner := &fakeRunner{results: []string{
-		dump(keep, "Rebeka", "Hack Club", "", "", "", nil, nil, nil),
-		dump(other, "Rebeka", "Lawrence-Gomez", "", "", "", nil, []pair{{"_$!<Mobile>!$_", "+18027528709"}}, nil),
-		keep + FieldSeparator + "Rebeka Lawrence-Gomez",
+		fakeCard{id: keep, first: "Test", last: "Person", emails: []pair{{"", "test.person@example.com"}}}.dump(),
+		fakeCard{id: other, first: "Test", last: "Person", emails: []pair{{"", "different.person@example.com"}}}.dump(),
 	}}
 	result := NewExecutor(runner.run).Execute(mutation(MergeContactsOperation, map[string]any{
-		"keep_card_id": keep, "merge_card_ids": []any{other}, "contact": map[string]any{"family_name": "Lawrence-Gomez"},
+		"keep_card_id": keep, "merge_card_ids": []any{other},
+		// A forged or stale record cannot stand in for what the cards hold.
+		"evidence": evidence(other, []any{"test.person@example.com"}, []any{}),
 	}))
-	if result.Status != queue.StatusSucceeded || !strings.Contains(runner.scripts[2], `set last name of p to "Lawrence-Gomez"`) {
-		t.Fatalf("result %+v script:\n%s", result, runner.scripts[2])
+	if result.Status != queue.StatusFailedTerminal || !strings.Contains(result.Error, "matching name is not evidence") {
+		t.Fatalf("result %+v", result)
+	}
+	if len(runner.scripts) != 2 {
+		t.Fatalf("a blocked merge must only read; ran %d scripts", len(runner.scripts))
+	}
+}
+
+func TestMergeStopsWhenTheEvidenceChangedAfterTheProposal(t *testing.T) {
+	runner := &fakeRunner{results: []string{
+		fakeCard{id: keep, first: "Test", emails: []pair{{"", "test.person@example.com"}}, phones: []pair{{"", "802 555 0150"}}}.dump(),
+		// The phone is still shared; the email the proposal relied on is gone.
+		fakeCard{id: other, first: "Test", phones: []pair{{"", "+1 802 555 0150"}}}.dump(),
+	}}
+	result := NewExecutor(runner.run).Execute(mutation(MergeContactsOperation, map[string]any{
+		"keep_card_id": keep, "merge_card_ids": []any{other},
+		"evidence": evidence(other, []any{"test.person@example.com"}, []any{"+1 802 555 0150"}),
+	}))
+	if result.Status != queue.StatusFailedTerminal || !strings.Contains(result.Error, "changed after the merge was proposed") ||
+		!strings.Contains(result.Error, "email test.person@example.com") || len(runner.scripts) != 2 {
+		t.Fatalf("result %+v scripts %d", result, len(runner.scripts))
+	}
+
+	runner = &fakeRunner{results: []string{
+		fakeCard{id: keep, first: "Test", emails: []pair{{"", "test.person@example.com"}}}.dump(),
+		fakeCard{id: other, first: "Test", emails: []pair{{"", "test.person@example.com"}}}.dump(),
+	}}
+	result = NewExecutor(runner.run).Execute(mutation(MergeContactsOperation, map[string]any{"keep_card_id": keep, "merge_card_ids": []any{other}}))
+	if result.Status != queue.StatusFailedTerminal || !strings.Contains(result.Error, "propose the merge again") || len(runner.scripts) != 2 {
+		t.Fatalf("a merge proposed without recorded evidence must stop: %+v", result)
+	}
+}
+
+func TestMergeBlocksTheDeletionOfDataItCannotCopy(t *testing.T) {
+	runner := &fakeRunner{results: []string{
+		fakeCard{id: keep, first: "Test", emails: []pair{{"", "test.person@example.com"}}}.dump(),
+		fakeCard{id: other, first: "Test", birthday: "Saturday, January 1, 2000", photo: true,
+			emails: []pair{{"", "test.person@example.com"}}, addresses: []pair{{"home", "1 Example St, Testville, VT, 05401, "}}}.dump(),
+	}}
+	result := NewExecutor(runner.run).Execute(mutation(MergeContactsOperation, map[string]any{
+		"keep_card_id": keep, "merge_card_ids": []any{other},
+		"evidence": evidence(other, []any{"test.person@example.com"}, []any{}),
+	}))
+	if result.Status != queue.StatusFailedTerminal || !strings.Contains(result.Error, "would lose its 1 address, birthday and photo") ||
+		!strings.Contains(result.Error, "keep "+other+" instead") || len(runner.scripts) != 2 {
+		t.Fatalf("result %+v scripts %d", result, len(runner.scripts))
+	}
+}
+
+func TestMergeKeepsAConflictingNameInTheKeptCardsNoteAndAppliesOverrides(t *testing.T) {
+	runner := &fakeRunner{results: []string{
+		fakeCard{id: keep, first: "Synthetic", last: "Example", org: "Example Org", emails: []pair{{"", "synthetic.contact@example.com"}}}.dump(),
+		fakeCard{id: other, first: "Synthetic", last: "Contact", org: "Sample Co", phones: []pair{{"_$!<Mobile>!$_", "+18025550142"}},
+			emails: []pair{{"", "synthetic.contact@example.com"}}}.dump(),
+		keep + FieldSeparator + "Synthetic Contact",
+	}}
+	result := NewExecutor(runner.run).Execute(mutation(MergeContactsOperation, map[string]any{
+		"keep_card_id": keep, "merge_card_ids": []any{other}, "contact": map[string]any{"family_name": "Contact"},
+		"evidence": evidence(other, []any{"synthetic.contact@example.com"}, []any{}),
+	}))
+	write := runner.scripts[2]
+	if result.Status != queue.StatusSucceeded || !strings.Contains(write, `set last name of p to "Contact"`) {
+		t.Fatalf("result %+v script:\n%s", result, write)
+	}
+	// The override settles the last name; the organization the deleted card
+	// spelled differently survives in the note.
+	if !strings.Contains(write, `set note of p to "Merged card: organization: Sample Co"`) || strings.Contains(write, "last name: Contact") {
+		t.Fatalf("write:\n%s", write)
 	}
 }
 
 func TestMergeContactsCarriesTheOtherCardsNoteAndListOverrides(t *testing.T) {
 	runner := &fakeRunner{results: []string{
-		dump(keep, "K", "L", "", "", "kept note", nil, nil, nil),
-		dump(other, "K", "L", "", "", "other note", nil, nil, nil),
+		fakeCard{id: keep, first: "K", last: "L", note: "kept note", emails: []pair{{"", "k.l@example.com"}}}.dump(),
+		fakeCard{id: other, first: "K", last: "L", note: "other note", emails: []pair{{"", "k.l@example.com"}}}.dump(),
 		keep + FieldSeparator + "K L",
 	}}
 	result := NewExecutor(runner.run).Execute(mutation(MergeContactsOperation, map[string]any{
 		"keep_card_id": keep, "merge_card_ids": []any{other},
-		"contact": map[string]any{"urls": entryList(pair{"homepage", "https://example.com/"})},
+		"contact":  map[string]any{"urls": entryList(pair{"homepage", "https://example.com/"}), "append_note": "proposal note"},
+		"evidence": evidence(other, []any{"k.l@example.com"}, []any{}),
 	}))
 	if result.Status != queue.StatusSucceeded || result.ResultJSON["note_changed"] != true {
 		t.Fatalf("result %+v", result)
 	}
 	write := runner.scripts[2]
-	if !strings.Contains(write, `set note of p to "kept note" & linefeed & "other note"`) ||
+	if !strings.Contains(write, `set note of p to "kept note" & linefeed & "other note" & linefeed & "proposal note"`) ||
 		!strings.Contains(write, `make new url at end of urls of p with properties {label:"homepage", value:"https://example.com/"}`) {
 		t.Fatalf("write:\n%s", write)
+	}
+
+	// A replacing note replaces the kept card's note, not the deleted card's.
+	runner = &fakeRunner{results: []string{
+		fakeCard{id: keep, first: "K", note: "kept note", emails: []pair{{"", "k.l@example.com"}}}.dump(),
+		fakeCard{id: other, first: "K", note: "other note", emails: []pair{{"", "k.l@example.com"}}}.dump(),
+		keep + FieldSeparator + "K",
+	}}
+	NewExecutor(runner.run).Execute(mutation(MergeContactsOperation, map[string]any{
+		"keep_card_id": keep, "merge_card_ids": []any{other}, "contact": map[string]any{"note": "fresh"},
+		"evidence": evidence(other, []any{"k.l@example.com"}, []any{}),
+	}))
+	if !strings.Contains(runner.scripts[2], `set note of p to "fresh" & linefeed & "other note"`) {
+		t.Fatalf("write:\n%s", runner.scripts[2])
 	}
 }
 
@@ -447,12 +605,12 @@ func mergedInto(targets map[string]string) MergedInto {
 func TestUpdateOfACardMergedAwayIsRedirectedToTheSurvivingCard(t *testing.T) {
 	runner := &raisingThen{results: []any{
 		missingCard(other),
-		dump(keep, "Sam", "Griffis", "", "", "", []pair{{"_$!<Other>!$_", "sam@example.com"}}, nil, nil),
-		keep + FieldSeparator + "Sam Griffis",
+		dump(keep, "Example", "Person", "", "", "", []pair{{"_$!<Other>!$_", "example.person@example.com"}}, nil, nil),
+		keep + FieldSeparator + "Example Person",
 	}}
 	executor := NewExecutor(runner.run).WithMergedInto(mergedInto(map[string]string{other: keep}))
 	result := executor.Execute(mutation(UpdateContactOperation, map[string]any{
-		"card_id": other, "contact": map[string]any{"emails": entryList(pair{"work", "sam@hackclub.example"})},
+		"card_id": other, "contact": map[string]any{"emails": entryList(pair{"work", "example.person@example.net"})},
 	}))
 	if result.Status != queue.StatusSucceeded {
 		t.Fatalf("status = %s (%s)", result.Status, result.Error)
@@ -461,7 +619,7 @@ func TestUpdateOfACardMergedAwayIsRedirectedToTheSurvivingCard(t *testing.T) {
 		t.Fatalf("result = %v", result.ResultJSON)
 	}
 	added := result.ResultJSON["added"].(map[string][]string)
-	if !reflect.DeepEqual(added["emails"], []string{"sam@hackclub.example"}) {
+	if !reflect.DeepEqual(added["emails"], []string{"example.person@example.net"}) {
 		t.Fatalf("added = %v", added)
 	}
 	if !strings.Contains(runner.scripts[2], `person id "`+keep+`"`) {
@@ -471,7 +629,7 @@ func TestUpdateOfACardMergedAwayIsRedirectedToTheSurvivingCard(t *testing.T) {
 
 func TestUpdateOfACardMergedAwayFollowsAChainOfMerges(t *testing.T) {
 	middle := "11111111-0000-4468-9061-D2D41468E05A:ABPerson"
-	runner := &raisingThen{results: []any{missingCard(other), dump(keep, "Sam", "Griffis", "", "", "", nil, nil, nil), keep + FieldSeparator + "Sam Griffis"}}
+	runner := &raisingThen{results: []any{missingCard(other), dump(keep, "Example", "Person", "", "", "", nil, nil, nil), keep + FieldSeparator + "Example Person"}}
 	executor := NewExecutor(runner.run).WithMergedInto(mergedInto(map[string]string{other: middle, middle: keep}))
 	result := executor.Execute(mutation(UpdateContactOperation, map[string]any{
 		"card_id": other, "contact": map[string]any{"organization": "Hack Club"},
@@ -493,7 +651,7 @@ func TestAMergeCycleInTheLedgerTerminates(t *testing.T) {
 }
 
 func TestAnUnchangedRedirectedUpdateStillRecordsWhereItWent(t *testing.T) {
-	runner := &raisingThen{results: []any{missingCard(other), dump(keep, "Sam", "Griffis", "Hack Club", "", "", nil, nil, nil)}}
+	runner := &raisingThen{results: []any{missingCard(other), dump(keep, "Example", "Person", "Hack Club", "", "", nil, nil, nil)}}
 	executor := NewExecutor(runner.run).WithMergedInto(mergedInto(map[string]string{other: keep}))
 	result := executor.Execute(mutation(UpdateContactOperation, map[string]any{
 		"card_id": other, "contact": map[string]any{"organization": "Hack Club"},
@@ -529,10 +687,11 @@ func TestALedgerThatCannotBeAskedIsRetriedNotRetired(t *testing.T) {
 }
 
 func TestMergeSkipsACardAlreadyMergedIntoTheKeptCard(t *testing.T) {
+	// The card is gone, so there is nothing left to compare or to lose.
 	runner := &raisingThen{results: []any{
-		dump(keep, "Sam", "Griffis", "", "", "", nil, nil, nil),
+		dump(keep, "Example", "Person", "", "", "", nil, nil, nil),
 		missingCard(other),
-		keep + FieldSeparator + "Sam Griffis",
+		keep + FieldSeparator + "Example Person",
 	}}
 	executor := NewExecutor(runner.run).WithMergedInto(mergedInto(map[string]string{other: keep}))
 	result := executor.Execute(mutation(MergeContactsOperation, map[string]any{
@@ -552,7 +711,7 @@ func TestMergeSkipsACardAlreadyMergedIntoTheKeptCard(t *testing.T) {
 
 func TestMergeRefusesACardAlreadyMergedSomewhereElse(t *testing.T) {
 	elsewhere := "22222222-0000-4468-9061-D2D41468E05A:ABPerson"
-	runner := &raisingThen{results: []any{dump(keep, "Sam", "Griffis", "", "", "", nil, nil, nil), missingCard(other)}}
+	runner := &raisingThen{results: []any{dump(keep, "Example", "Person", "", "", "", nil, nil, nil), missingCard(other)}}
 	executor := NewExecutor(runner.run).WithMergedInto(mergedInto(map[string]string{other: elsewhere}))
 	result := executor.Execute(mutation(MergeContactsOperation, map[string]any{
 		"keep_card_id": keep, "merge_card_ids": []any{other},
