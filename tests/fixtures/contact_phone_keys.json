@@ -1,0 +1,27 @@
+{
+  "description": "The phone identity key of marts_contacts.contact_points.normalized_value. Python checks every case through the view and the marts_messages.apple_messages handle join; Go checks warehouse.ContactPhoneKey, which the notification avatar lookup and the text-message review previews use. Synthetic 555 and documentation numbers only.",
+  "cases": [
+    {"name": "formatted_us", "input": "+1 (555) 555-0100", "expected": "15555550100"},
+    {"name": "bare_ten_digits_is_nanp", "input": "5555550100", "expected": "15555550100"},
+    {"name": "formatted_ten_digits_is_nanp", "input": "(555) 555-0100", "expected": "15555550100"},
+    {"name": "uri_with_plus", "input": "tel:+15555550100", "expected": "15555550100"},
+    {"name": "international_twelve_digits", "input": "+447700900123", "expected": "447700900123"},
+    {"name": "explicit_international_ten_digits", "input": "+4930123456", "expected": "4930123456"},
+    {"name": "explicit_international_ten_digits_formatted", "input": "+49 30 123456", "expected": "4930123456"},
+    {"name": "semicolon_extension", "input": "(555) 555-0100;123", "expected": "15555550100"},
+    {"name": "comma_pause", "input": "5555550100,123", "expected": "15555550100"},
+    {"name": "conference_dial_string", "input": "(555) 555-0100,,,1,1,5555550199#,1", "expected": "15555550100"},
+    {"name": "eleven_digits_with_dial_string", "input": "15555550100,,,5555550199#,1", "expected": "15555550100"},
+    {"name": "hash_suffix", "input": "+1 555 555 0100 #12", "expected": "15555550100"},
+    {"name": "star_suffix", "input": "555-555-0100*9", "expected": "15555550100"},
+    {"name": "ext_word", "input": "555.555.0100 ext. 12", "expected": "15555550100"},
+    {"name": "ext_upper", "input": "555-555-0100 EXT 12", "expected": "15555550100"},
+    {"name": "x_extension", "input": "555-555-0100 x12", "expected": "15555550100"},
+    {"name": "pause_p", "input": "5555550100p123", "expected": "15555550100"},
+    {"name": "wait_w", "input": "5555550100W123", "expected": "15555550100"},
+    {"name": "international_with_extension", "input": "+44 7700 900123 ext 4", "expected": "447700900123"},
+    {"name": "short_code", "input": "72975", "expected": "72975"},
+    {"name": "star_short_code", "input": "*86", "expected": "86"},
+    {"name": "no_digits", "input": "Sam", "expected": ""}
+  ]
+}

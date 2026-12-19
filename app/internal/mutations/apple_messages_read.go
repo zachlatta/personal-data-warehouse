@@ -111,13 +111,14 @@ func (s *PostgresStore) hydrateAppleMessagesMarkReadPreviews(ctx context.Context
 		}
 		info := &appleMessagesChatInfo{}
 		infos[target] = info
+		pointType, key := appleMessagesContactKey(target.recipient)
 		nameRows, err := queryContext(ctx, s.db, `
 			SELECT DISTINCT display_name
 			FROM @clean_contact_points
-			WHERE normalized_value = $1 AND COALESCE(display_name, '') <> ''
+			WHERE point_type = $1 AND normalized_value = $2 AND COALESCE(display_name, '') <> ''
 			ORDER BY display_name
 			LIMIT 5
-		`, appleMessagesContactKey(target.recipient))
+		`, pointType, key)
 		if err != nil {
 			return mutations
 		}

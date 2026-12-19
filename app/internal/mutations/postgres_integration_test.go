@@ -1087,3 +1087,41 @@ func TestGetRequestHydratesAGroupTextWithTheGroupsLatestMessages(t *testing.T) {
 		t.Fatalf("warnings = %q", warnings)
 	}
 }
+
+// TestTextReviewPreviewsNameTheCardTheMessagesMartResolves keys a recipient
+// the way marts_contacts.contact_points does: ten digits after an explicit
+// "+" stay an international number (a US 1 in front would name a different
+// card or none), and both text reviews read the same key.
+func TestTextReviewPreviewsNameTheCardTheMessagesMartResolves(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	suffix := time.Now().UnixNano()
+	contactPointsTable := seedCleanContactPointsFixture(t, store, suffix)
+	if _, err := store.db.ExecContext(ctx, fmt.Sprintf(`
+		INSERT INTO %s (point_type, normalized_value, display_name, source_updated_at)
+		VALUES
+			('phone', '4930123456', 'International Card', '2026-10-01 00:00:00+00'),
+			('phone', '14930123456', 'Wrong Country Card', '2026-10-01 00:00:00+00'),
+			('email', '4930123456', 'Not A Phone', '2026-10-01 00:00:00+00')
+	`, contactPointsTable)); err != nil {
+		t.Fatalf("seed clean_contact_points: %v", err)
+	}
+	const recipient = "+4930123456"
+	account := fmt.Sprintf("texts-%d@example.test", suffix)
+
+	send := Mutation{Provider: AndroidMessagesProvider, Operation: AndroidMessagesSendMessageOperation, Account: account,
+		Payload: map[string]any{"recipient": recipient, "text": "hi"}}
+	out := store.hydrateAndroidMessagesPreviews(ctx, []Mutation{send})
+	message := mapFromAny(out[0].Preview["text_message"])
+	if got := stringSliceFromAny(message["recipient_names"]); !reflect.DeepEqual(got, []string{"International Card"}) {
+		t.Fatalf("send review names = %#v, want the international card only", message["recipient_names"])
+	}
+
+	read := Mutation{Provider: AppleMessagesProvider, Operation: AppleMessagesMarkReadOperation, Account: account,
+		Payload: map[string]any{"chat": recipient}}
+	out = store.hydrateAppleMessagesMarkReadPreviews(ctx, []Mutation{read})
+	view := mapFromAny(out[0].Preview["mark_read"])
+	if got := stringSliceFromAny(view["chat_names"]); !reflect.DeepEqual(got, []string{"International Card"}) {
+		t.Fatalf("mark-read review names = %#v, want the international card only", view["chat_names"])
+	}
+}

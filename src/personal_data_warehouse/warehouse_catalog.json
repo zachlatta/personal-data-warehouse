@@ -2189,7 +2189,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "One row per (card, email/phone), with normalized_value in the shape other sources match on: lowercased emails, digits-only phones with a leading country code.",
+      "comment": "One row per card and email/phone; normalized_value: lowercased email, or phone digits with country code. Post-dial digits are dropped; point_labels and is_primary keep the card's labels.",
       "previous": {
         "schema": "marts",
         "name": "contact_points"

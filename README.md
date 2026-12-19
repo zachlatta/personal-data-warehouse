@@ -1408,7 +1408,9 @@ Dagster's `apple_contacts_drive_inbox_sensor` consumes uploaded batches into
 The canonical identity views are:
 
 - `marts_contacts.contacts`: active Google and Apple cards.
-- `marts_contacts.contact_points`: normalized phone and email identifiers.
+- `marts_contacts.contact_points`: normalized phone and email identifiers, one row per card and identity with the
+  card's labels (`point_labels`) and `is_primary`. A phone written with `+` keeps its own country code; post-dial
+  digits (`;123`, `,,1#`, `ext 12`) are not part of `normalized_value`.
 - `marts_messages.apple_messages`: Messages rows with `sender_name`, `sender_address`, and resolved contact
   provenance.
 

@@ -40,7 +40,7 @@ and state the window and freshness.
 
 - `base_google_calendar.events` — every synced calendar; expanded recurring instances.
 - `marts_contacts.contacts` — Apple and Google cards unified; `marts_contacts.contact_points`
-  — normalised phones and emails for identity joins. Raw cards: `base_apple_contacts.cards`,
+  — one row per card and normalised phone or email (`point_labels`, `is_primary`) for identity joins. Raw cards: `base_apple_contacts.cards`,
   `base_google_contacts.cards`.
 - `marts_calendar.events_with_voice_memos` / `marts_calendar.unmatched_voice_memos` —
   meetings joined to the recordings made during them, from every voice source, one row each.

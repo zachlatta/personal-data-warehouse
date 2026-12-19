@@ -259,8 +259,18 @@ func TestPerSourceAndroidChannelsColorsAndGrouping(t *testing.T) {
 }
 
 func TestNotificationPhoneDigitsMatchContactPoints(t *testing.T) {
-	for in, want := range map[string]string{"+1 (555) 555-0100": "15555550100", "5555550100": "15555550100", "+447700900123": "447700900123", "Sam": "", "12345": ""} {
+	for in, want := range map[string]string{"+1 (555) 555-0100": "15555550100", "5555550100": "15555550100", "+447700900123": "447700900123",
+		"+4930123456": "4930123456", "(555) 555-0100;123": "15555550100", "Sam": "", "12345": ""} {
 		if got := notificationPhoneDigits(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestNotificationWhatsAppPhoneDigitsKeepTheJIDsCountryCode(t *testing.T) {
+	for in, want := range map[string]string{"15555550100@s.whatsapp.net": "15555550100", "4930123456@s.whatsapp.net": "4930123456",
+		"123456789@lid": "", "123@g.us": ""} {
+		if got := notificationWhatsAppPhoneDigits(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
 	}

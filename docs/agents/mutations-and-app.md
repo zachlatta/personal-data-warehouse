@@ -814,7 +814,12 @@ executor is local, in two halves (`app/internal/mutationworkers/androidmessages`
   app saves an unsaved edit before Send.
 - **Review.** `hydrateAndroidMessagesPreviews` names the contact card(s) for the number and
   shows the six newest messages with it from `base_android_messages` (1:1 `chat_key`) and
-  `base_apple_messages` (handle), warning on a stranger or a first text.
+  `base_apple_messages` (handle), warning on a stranger or a first text. Both text
+  reviews key the number with `warehouse.ContactPhoneKey`, the Go twin of the
+  `marts_contacts.contact_points.normalized_value` rule that `marts_messages.apple_messages`
+  resolves senders by (an explicit `+` keeps its own country code; post-dial digits are
+  dropped), so a review names the card the messages mart does.
+  `tests/fixtures/contact_phone_keys.json` holds both to the same answers.
 - **`ANDROID_MESSAGES_SEND_ALLOWED_RECIPIENTS`** (porygon env or repo `.env`) restricts sends
   for testing; `ANDROID_MESSAGES_MUTATIONS_ENABLED=0` pauses the worker. The app needs
   `ANDROID_MESSAGES_ACCOUNTS` (falls back to the Apple Messages setting, then

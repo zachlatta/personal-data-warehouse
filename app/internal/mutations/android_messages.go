@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
 // Android Messages sends are executed on Zach's phone, not in the cloud worker:
@@ -282,10 +284,10 @@ func (s *PostgresStore) hydrateAndroidMessagesPreviews(ctx context.Context, muta
 		nameRows, err := queryContext(ctx, s.db, `
 			SELECT DISTINCT display_name
 			FROM @clean_contact_points
-			WHERE normalized_value = $1 AND COALESCE(display_name, '') <> ''
+			WHERE point_type = 'phone' AND normalized_value = $1 AND COALESCE(display_name, '') <> ''
 			ORDER BY display_name
 			LIMIT 5
-		`, strings.TrimPrefix(target.recipient, "+"))
+		`, warehouse.ContactPhoneKey(target.recipient))
 		if err != nil {
 			return mutations
 		}

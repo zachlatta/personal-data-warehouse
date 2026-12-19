@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
 // Shared Messages handle helpers. apple_messages.mark_read (apple_messages_read.go)
@@ -62,14 +64,15 @@ func isAllDigits(value string) bool {
 	return value != ""
 }
 
-// appleMessagesContactKey is the marts_contacts.contact_points.normalized_value a
-// recipient matches: digits with the country code for a phone, the lowercased
-// address for an email.
-func appleMessagesContactKey(recipient string) string {
+// appleMessagesContactKey is the marts_contacts.contact_points point_type and
+// normalized_value a recipient matches: the lowercased address for an email,
+// warehouse.ContactPhoneKey for a phone or short code, so the review names the
+// same card marts_messages.apple_messages resolves the handle to.
+func appleMessagesContactKey(recipient string) (string, string) {
 	if strings.Contains(recipient, "@") {
-		return strings.ToLower(recipient)
+		return "email", strings.ToLower(strings.TrimSpace(recipient))
 	}
-	return strings.TrimPrefix(recipient, "+")
+	return "phone", warehouse.ContactPhoneKey(recipient)
 }
 
 type appleMessagesTarget struct {

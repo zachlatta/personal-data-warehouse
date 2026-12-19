@@ -4321,6 +4321,31 @@ _APPLE_MESSAGE_OPTIONAL_TIMESTAMPS = frozenset(
     }
 )
 
+
+def contact_phone_key_sql(value: str) -> str:
+    """SQL for the phone identity key of marts_contacts.contact_points.
+
+    Digits only, with a country code. A bare ten-digit number is North American
+    and gains a leading 1; a number written with an explicit ``+`` already
+    names its country, so ten digits after a ``+`` stay as written. Everything
+    from a post-dial marker on (``,`` and ``;`` pauses, ``#``, ``*``, and
+    ``ext``/``x``/``p``/``w`` before more digits) is dialled after the call
+    connects and is not part of whose number it is. ``app/internal/warehouse``
+    computes the same key as ContactPhoneKey; both are checked against
+    ``tests/fixtures/contact_phone_keys.json``.
+    """
+    dialled = (
+        f"regexp_replace(regexp_replace({value}, '^([^0-9]*[0-9][^,;#*]*)[,;#*].*$', '\\1'), "
+        "'([0-9][^a-zA-Z]*)(ext\\.?|x|p|w)[^0-9a-zA-Z]*[0-9].*$', '\\1', 'i')"
+    )
+    digits = f"regexp_replace({dialled}, '[^0-9]', '', 'g')"
+    return (
+        f"CASE WHEN {value} ~ '^[^0-9]*[+]' THEN {digits} "
+        f"WHEN length({digits}) = 10 THEN '1' || {digits} "
+        f"ELSE {digits} END"
+    )
+
+
 INTEGER_COLUMNS = {
     # derived_ai_conversations.sessions (the per-session roll-up)
     "user_event_count",
@@ -5684,7 +5709,8 @@ class PostgresWarehouse:
         self._ensure_table_group(["contact_cards", "contact_sync_state", "apple_contact_cards"])
         rebuild_apple_messages_view = self._prepare_contacts_view_replacement()
         self._ensure_clean_contacts_view()
-        self._ensure_clean_contact_points_view()
+        if self._ensure_clean_contact_points_view():
+            rebuild_apple_messages_view = True
         if rebuild_apple_messages_view:
             messages = canonical_relation("apple_messages").with_namespace(self._schema)
             if self._physical_table_exists(schema=messages.schema, table=messages.name):
@@ -22540,7 +22566,7 @@ class PostgresWarehouse:
             for function_name in ("search_text", "search_text_exact")
         )
 
-    def _ensure_view(self, view: str, create_sql: str, *, dependents: tuple[str, ...] = ()) -> None:
+    def _ensure_view(self, view: str, create_sql: str, *, dependents: tuple[str, ...] = ()) -> bool:
         # CREATE OR REPLACE VIEW refuses to drop, rename, or retype an existing
         # view's columns, and this database is shared: another checkout running
         # a different revision can leave a view whose columns no longer match
@@ -22554,6 +22580,10 @@ class PostgresWarehouse:
         # a few statements later. Without naming them the plain DROP fails on
         # the dependency and every ensure wedges — the failure mode the drop is
         # meant to expose is only useful for objects nobody here rebuilds.
+        #
+        # Returns whether the view was dropped and recreated, which is when the
+        # caller must rebuild any `dependents` it named.
+        recreated = False
         try:
             self._command(create_sql)
         except psycopg2.errors.InvalidTableDefinition:
@@ -22561,7 +22591,9 @@ class PostgresWarehouse:
                 self._command(f"DROP VIEW IF EXISTS {self.sql_relation(dependent)}")
             self._command(f"DROP VIEW IF EXISTS {self.sql_relation(view)}")
             self._command(create_sql)
+            recreated = True
         self._ensure_relation_comments()
+        return recreated
 
     #: Relations whose Postgres COMMENT this connection has already confirmed
     #: matches the catalog. Class-level default so every instance starts empty.
@@ -22854,53 +22886,86 @@ class PostgresWarehouse:
             )
         return True
 
-    def _ensure_clean_contact_points_view(self) -> None:
-        self._ensure_view(
+    def _ensure_clean_contact_points_view(self) -> bool:
+        return self._ensure_view(
             "clean_contact_points",
             """
             CREATE OR REPLACE VIEW @clean_contact_points AS
-            SELECT DISTINCT
-                c.source,
-                c.account,
-                c.source_kind,
-                c.address_book_id,
-                c.card_id,
-                c.display_name,
-                c.organization,
-                c.source_updated_at,
-                points.point_type,
-                points.point_value,
-                points.point_label,
-                CASE
-                    WHEN points.point_type = 'email' THEN lower(trim(points.point_value))
-                    ELSE CASE
-                        WHEN length(regexp_replace(points.point_value, '[^0-9]', '', 'g')) = 10
-                            THEN '1' || regexp_replace(points.point_value, '[^0-9]', '', 'g')
-                        ELSE regexp_replace(points.point_value, '[^0-9]', '', 'g')
-                    END
-                END AS normalized_value
-            FROM @clean_contacts c
-            CROSS JOIN LATERAL (
-                SELECT 'email'::text AS point_type,
-                       value->>'value' AS point_value,
-                       COALESCE(value->>'type', value->>'label', '') AS point_label
-                FROM jsonb_array_elements(COALESCE(c.emails, '[]'::jsonb)) value
-                WHERE COALESCE(value->>'value', '') <> ''
-                UNION
-                SELECT 'email', c.primary_email, 'primary'
-                WHERE c.primary_email <> ''
-                UNION
-                SELECT 'phone',
-                       COALESCE(NULLIF(value->>'canonicalForm', ''), value->>'value'),
-                       COALESCE(value->>'type', value->>'label', '')
-                FROM jsonb_array_elements(COALESCE(c.phones, '[]'::jsonb)) value
-                WHERE COALESCE(NULLIF(value->>'canonicalForm', ''), value->>'value', '') <> ''
-                UNION
-                SELECT 'phone', c.primary_phone, 'primary'
-                WHERE c.primary_phone <> ''
-            ) points
-            WHERE points.point_value <> ''
-            """,
+            WITH points AS (
+                SELECT
+                    c.source,
+                    c.account,
+                    c.source_kind,
+                    c.address_book_id,
+                    c.card_id,
+                    c.display_name,
+                    c.organization,
+                    c.source_updated_at,
+                    p.point_type,
+                    p.point_value,
+                    p.point_label,
+                    p.is_primary,
+                    p.position,
+                    CASE
+                        WHEN p.point_type = 'email' THEN lower(trim(p.point_value))
+                        ELSE __PHONE_KEY__
+                    END AS normalized_value
+                FROM @clean_contacts c
+                CROSS JOIN LATERAL (
+                    SELECT 'email'::text AS point_type,
+                           e.value->>'value' AS point_value,
+                           COALESCE(e.value->>'type', e.value->>'label', '') AS point_label,
+                           0::bigint AS is_primary,
+                           e.position
+                    FROM jsonb_array_elements(COALESCE(c.emails, '[]'::jsonb))
+                         WITH ORDINALITY AS e(value, position)
+                    WHERE COALESCE(e.value->>'value', '') <> ''
+                    UNION ALL
+                    SELECT 'email', c.primary_email, '', 1, 0
+                    WHERE c.primary_email <> ''
+                    UNION ALL
+                    SELECT 'phone',
+                           COALESCE(NULLIF(ph.value->>'canonicalForm', ''), ph.value->>'value'),
+                           COALESCE(ph.value->>'type', ph.value->>'label', ''),
+                           0,
+                           ph.position
+                    FROM jsonb_array_elements(COALESCE(c.phones, '[]'::jsonb))
+                         WITH ORDINALITY AS ph(value, position)
+                    WHERE COALESCE(NULLIF(ph.value->>'canonicalForm', ''), ph.value->>'value', '') <> ''
+                    UNION ALL
+                    SELECT 'phone', c.primary_phone, '', 1, 0
+                    WHERE c.primary_phone <> ''
+                ) p
+            )
+            -- One row per card (its full key) and identity: a primary value the
+            -- card also lists, or one number listed twice, is one row that keeps
+            -- every raw spelling and every label the card gave it.
+            SELECT
+                source,
+                account,
+                source_kind,
+                address_book_id,
+                card_id,
+                display_name,
+                organization,
+                source_updated_at,
+                point_type,
+                (array_agg(point_value ORDER BY position = 0, position, point_value))[1] AS point_value,
+                array_agg(DISTINCT point_value ORDER BY point_value) AS point_values,
+                COALESCE(
+                    array_agg(DISTINCT point_label ORDER BY point_label)
+                        FILTER (WHERE point_label <> ''),
+                    '{}'::text[]
+                ) AS point_labels,
+                max(is_primary) AS is_primary,
+                normalized_value
+            FROM points
+            GROUP BY
+                source, account, source_kind, address_book_id, card_id,
+                display_name, organization, source_updated_at,
+                point_type, normalized_value
+            """.replace("__PHONE_KEY__", contact_phone_key_sql("p.point_value")),
+            dependents=("marts_messages_messages", "clean_apple_messages"),
         )
 
     def _ensure_clean_apple_messages_view(self) -> None:
@@ -22946,9 +23011,7 @@ class PostgresWarehouse:
                   ON cp.point_type = CASE WHEN h.address LIKE '%@%' THEN 'email' ELSE 'phone' END
                  AND cp.normalized_value = CASE
                      WHEN h.address LIKE '%@%' THEN lower(trim(h.address))
-                     WHEN length(regexp_replace(h.address, '[^0-9]', '', 'g')) = 10
-                         THEN '1' || regexp_replace(h.address, '[^0-9]', '', 'g')
-                     ELSE regexp_replace(h.address, '[^0-9]', '', 'g')
+                     ELSE __HANDLE_PHONE_KEY__
                  END
                 ORDER BY
                     h.account,
@@ -22969,7 +23032,9 @@ class PostgresWarehouse:
             FROM @apple_messages m
             LEFT JOIN resolved_handles r
               ON r.account = m.account AND r.handle_id = m.handle_id
-            """.replace("__BASE_COLUMNS__", base_columns),
+            """.replace("__BASE_COLUMNS__", base_columns).replace(
+                "__HANDLE_PHONE_KEY__", contact_phone_key_sql("h.address")
+            ),
             dependents=("marts_messages_messages",),
         )
         self._ensure_messages_mart_view_if_possible()

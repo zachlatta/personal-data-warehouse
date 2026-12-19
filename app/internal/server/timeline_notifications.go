@@ -423,11 +423,7 @@ LIMIT 1`),
 		var senderJID string
 		_ = db.QueryRowContext(ctx, warehouse.ExpandRelations(`SELECT sender_jid FROM @whatsapp_messages WHERE account=$1 AND chat_id=$2 AND message_id=$3`),
 			linkString(pk, "account"), linkString(pk, "chat_id"), linkString(pk, "message_id")).Scan(&senderJID)
-		phone := ""
-		if strings.HasSuffix(senderJID, "@s.whatsapp.net") {
-			phone = notificationPhoneDigits(strings.SplitN(senderJID, "@", 2)[0])
-		}
-		return lookupPersonAvatarKey(ctx, db, phone, "", actor)
+		return lookupPersonAvatarKey(ctx, db, notificationWhatsAppPhoneDigits(senderJID), "", actor)
 	case "gmail":
 		var fromAddr string
 		_ = db.QueryRowContext(ctx, warehouse.ExpandRelations(`SELECT from_address FROM @gmail_messages WHERE account=$1 AND message_id=$2`),
@@ -525,23 +521,25 @@ func notificationEmail(s string) string {
 	return s
 }
 
-// notificationPhoneDigits matches marts_contacts.contact_points.normalized_value:
-// digits only, with a leading country code (a bare 10-digit number is NANP).
+// notificationPhoneDigits is the marts_contacts.contact_points.normalized_value
+// of a sender's phone (warehouse.ContactPhoneKey), or "" for a short code too
+// short to name a person's card.
 func notificationPhoneDigits(address string) string {
-	var b strings.Builder
-	for _, r := range address {
-		if r >= '0' && r <= '9' {
-			b.WriteRune(r)
-		}
-	}
-	digits := b.String()
-	if len(digits) == 10 {
-		return "1" + digits
-	}
-	if len(digits) < 7 {
+	key := warehouse.ContactPhoneKey(address)
+	if len(key) < 7 {
 		return ""
 	}
-	return digits
+	return key
+}
+
+// notificationWhatsAppPhoneDigits keys a WhatsApp sender's phone JID. Its user
+// part is the full international number without the "+", so ten digits there
+// are not a bare US number.
+func notificationWhatsAppPhoneDigits(senderJID string) string {
+	if !strings.HasSuffix(senderJID, "@s.whatsapp.net") {
+		return ""
+	}
+	return notificationPhoneDigits("+" + strings.SplitN(senderJID, "@", 2)[0])
 }
 
 const notificationSlackAvatarKeySQL = `
@@ -565,14 +563,16 @@ const notificationContactPhotoKeySQL = `
 SELECT source, account, source_kind, address_book_id, card_id, url FROM (
     SELECT c.source, c.account, c.source_kind, c.address_book_id, c.card_id, photo->>'url' AS url, 0 AS rank
     FROM @clean_contact_points cp
-    JOIN @clean_contacts c ON c.source = cp.source AND c.account = cp.account AND c.card_id = cp.card_id
+    JOIN @clean_contacts c ON c.source = cp.source AND c.account = cp.account AND c.source_kind = cp.source_kind
+        AND c.address_book_id = cp.address_book_id AND c.card_id = cp.card_id
     CROSS JOIN LATERAL jsonb_array_elements(c.photos) photo
     WHERE $1 <> '' AND cp.point_type = 'phone' AND cp.normalized_value = $1
       AND photo->>'url' LIKE 'https://%' AND NOT COALESCE((photo->>'default')::boolean, false)
     UNION ALL
     SELECT c.source, c.account, c.source_kind, c.address_book_id, c.card_id, photo->>'url' AS url, 1 AS rank
     FROM @clean_contact_points cp
-    JOIN @clean_contacts c ON c.source = cp.source AND c.account = cp.account AND c.card_id = cp.card_id
+    JOIN @clean_contacts c ON c.source = cp.source AND c.account = cp.account AND c.source_kind = cp.source_kind
+        AND c.address_book_id = cp.address_book_id AND c.card_id = cp.card_id
     CROSS JOIN LATERAL jsonb_array_elements(c.photos) photo
     WHERE $2 <> '' AND cp.point_type = 'email' AND cp.normalized_value = $2
       AND photo->>'url' LIKE 'https://%' AND NOT COALESCE((photo->>'default')::boolean, false)
