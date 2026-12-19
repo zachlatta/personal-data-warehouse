@@ -246,10 +246,12 @@ func valueKey(kind string, value string) string {
 	case "emails":
 		return strings.ToLower(text)
 	case "phones":
-		// The merge rule's key, so a number in another country with the same
-		// last ten digits is not mistaken for one the card already holds (and
-		// left behind when its card is deleted). A short code keeps its digits.
-		if key := contactmerge.PhoneKey(text); key != "" {
+		// Lossless: a number in another country with the same last ten digits,
+		// and the same line with a different extension or none, are different
+		// values, so neither is taken for one the card already holds (and left
+		// behind when its card is deleted) or removed with it. A short code
+		// keeps its digits.
+		if key := contactmerge.DialKey(text); key != "" {
 			return key
 		}
 		return nonDigitRE.ReplaceAllString(text, "")

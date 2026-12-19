@@ -73,35 +73,52 @@ func EmailKey(value string) string {
 	return text
 }
 
-// PhoneKey is a phone number's identity: its digits with a country code, or ""
-// when fewer than MinPhoneDigits remain. A bare ten-digit number is North
-// American and gains a leading 1; a number written with an explicit "+" names
-// its own country, so "+44 20 7946 0018" and "+1 207 946 0018" never match.
-// Everything from a post-dial marker on (the "," and ";" pauses, "#", "*", and
-// ext/x/p/w before more digits) is dialled after the call connects, so an
-// extension is never read as part of the subscriber's number.
+// PhoneKey is a phone number's subscriber identity, the lookup key: its digits
+// with a country code, or "" when fewer than MinPhoneDigits remain. A bare
+// ten-digit number is North American and gains a leading 1; a number written
+// with an explicit "+" names its own country, so "+44 20 7946 0018" and
+// "+1 207 946 0018" never match. Everything from a post-dial marker on (the ","
+// and ";" pauses, "#", "*", and ext/x/p/w before more digits) is dialled after
+// the call connects, so it is never read as part of the subscriber's number.
 //
 // It computes the same key as marts_contacts.contact_points.normalized_value
 // (warehouse.ContactPhoneKey and contact_phone_key_sql, pinned by
 // tests/fixtures/contact_phone_keys.json on the contact-points branch); the
 // cases in contactmerge_test.go are that fixture's. A number written without a
 // country code in any other national format keeps its digits as written, so it
-// matches only the same spelling: a destructive merge refuses evidence it
-// cannot place rather than guessing a country.
+// matches only the same spelling.
+//
+// PhoneKey drops extensions, so it finds a line but must not decide whether a
+// card already holds a value or is the same person: DialKey does that.
 func PhoneKey(value string) string {
+	subscriber, _ := splitDial(value)
+	return subscriber
+}
+
+// DialKey is a phone value's lossless identity: the subscriber key plus its
+// post-dial sequence, so "802-555-0100", "802-555-0100 x0123" and
+// "802-555-0100 x0456" are three values while "(802) 555-0100 ext. 0123" and
+// "+1 802 555 0100 x0123" are one. It is what a card stores, what a merge copies
+// and removes, and what counts as a shared phone: a main line and an extension
+// on it, or two extensions on one office line, reach different people. ""
+// when the number has fewer than MinPhoneDigits.
+func DialKey(value string) string {
+	subscriber, tail := splitDial(value)
+	if subscriber == "" || tail == "" {
+		return subscriber
+	}
+	return subscriber + "/" + tail
+}
+
+var postDialFiller = regexp.MustCompile(`[\s.()\-]+`)
+
+// splitDial returns the subscriber key and the canonical post-dial sequence
+// (lowercased, spacing and punctuation dropped, ext spelled x).
+func splitDial(value string) (string, string) {
 	explicitCountry, seenDigit, letterFree := false, false, false
 	var digits strings.Builder
-	key := func() string {
-		text := digits.String()
-		if !explicitCountry && len(text) == 10 {
-			text = "1" + text
-		}
-		if len(text) < MinPhoneDigits {
-			return ""
-		}
-		return text
-	}
-	for i := 0; i < len(value); i++ {
+	cut := len(value)
+	for i := 0; i < len(value) && cut == len(value); i++ {
 		c := value[i]
 		switch {
 		case c >= '0' && c <= '9':
@@ -112,15 +129,26 @@ func PhoneKey(value string) string {
 				explicitCountry = true
 			}
 		case c == ',' || c == ';' || c == '#' || c == '*':
-			return key()
+			cut = i
 		case isASCIILetter(c):
 			if letterFree && postDialWordAt(value[i:]) {
-				return key()
+				cut = i
 			}
 			letterFree = false
 		}
 	}
-	return key()
+	text := digits.String()
+	if !explicitCountry && len(text) == 10 {
+		text = "1" + text
+	}
+	if len(text) < MinPhoneDigits {
+		return "", ""
+	}
+	tail := strings.ToLower(value[cut:])
+	if strings.HasPrefix(tail, "ext") {
+		tail = "x" + strings.TrimPrefix(strings.TrimPrefix(tail, "ext"), ".")
+	}
+	return text, postDialFiller.ReplaceAllString(tail, "")
 }
 
 func isASCIILetter(c byte) bool {
@@ -210,10 +238,10 @@ func Shared(keep, other Card) Evidence {
 			evidence.Emails = append(evidence.Emails, strings.TrimSpace(value))
 		}
 	}
-	phones := keySet(keep.Phones, PhoneKey)
+	phones := keySet(keep.Phones, DialKey)
 	seen = map[string]bool{}
 	for _, value := range other.Phones {
-		if key := PhoneKey(value); key != "" && phones[key] && !seen[key] {
+		if key := DialKey(value); key != "" && phones[key] && !seen[key] {
 			seen[key] = true
 			evidence.Phones = append(evidence.Phones, strings.TrimSpace(value))
 		}
@@ -337,7 +365,7 @@ func evidenceChange(cardID string, recorded map[string]Evidence, live Evidence) 
 		return fmt.Sprintf("no shared email or phone was recorded for card %s when the merge was proposed; propose the merge again", cardID)
 	}
 	emails := keySet(live.Emails, EmailKey)
-	phones := keySet(live.Phones, PhoneKey)
+	phones := keySet(live.Phones, DialKey)
 	var gone []string
 	for _, value := range before.Emails {
 		if !emails[EmailKey(value)] {
@@ -345,7 +373,7 @@ func evidenceChange(cardID string, recorded map[string]Evidence, live Evidence) 
 		}
 	}
 	for _, value := range before.Phones {
-		if !phones[PhoneKey(value)] {
+		if !phones[DialKey(value)] {
 			gone = append(gone, "phone "+value)
 		}
 	}

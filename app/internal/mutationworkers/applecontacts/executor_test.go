@@ -397,6 +397,72 @@ func TestMergeCopiesAForeignNumberThatSharesOnlyItsLastTenDigits(t *testing.T) {
 	}
 }
 
+func TestMergeCopiesAnExtensionTheKeptCardOnlyHasTheMainLineOf(t *testing.T) {
+	// The kept card has the office's main line; the deleted card holds the
+	// only copy of an extension on it, and one the kept card already has in
+	// another spelling.
+	runner := &fakeRunner{results: []string{
+		fakeCard{id: keep, first: "Test", emails: []pair{{"", "test.person@example.com"}},
+			phones: []pair{{"_$!<Work>!$_", "802-555-0100"}, {"", "802-555-0100 x0456"}}}.dump(),
+		fakeCard{id: other, first: "Test", emails: []pair{{"", "test.person@example.com"}},
+			phones: []pair{{"_$!<Work>!$_", "802-555-0100 x0123"}, {"", "(802) 555-0100 ext. 0456"}, {"", "+1 802 555 0100"}}}.dump(),
+		keep + FieldSeparator + "Test",
+	}}
+	result := NewExecutor(runner.run).Execute(mutation(MergeContactsOperation, map[string]any{
+		"keep_card_id": keep, "merge_card_ids": []any{other},
+		"evidence": evidence(other, []any{"test.person@example.com"}, []any{}),
+	}))
+	write := runner.scripts[2]
+	if result.Status != queue.StatusSucceeded ||
+		!strings.Contains(write, `make new phone at end of phones of p with properties {label:"work", value:"802-555-0100 x0123"}`) {
+		t.Fatalf("result %+v write:\n%s", result, write)
+	}
+	if strings.Count(write, "make new phone") != 1 {
+		t.Fatalf("only the extension the kept card lacks is new:\n%s", write)
+	}
+	if !reflect.DeepEqual(result.ResultJSON["added"].(map[string][]string)["phones"], []string{"802-555-0100 x0123"}) {
+		t.Fatalf("added %v", result.ResultJSON["added"])
+	}
+}
+
+func TestRemovingAnExtensionRemovesOnlyThatExtension(t *testing.T) {
+	runner := &fakeRunner{results: []string{
+		fakeCard{id: keep, first: "Test", phones: []pair{{"", "802-555-0100"}, {"", "802-555-0100 x0123"}, {"", "802-555-0100 x0456"}}}.dump(),
+		keep + FieldSeparator + "Test",
+	}}
+	result := NewExecutor(runner.run).Execute(mutation(UpdateContactOperation, map[string]any{
+		"card_id": keep, "remove": map[string]any{"phones": []any{"(802) 555-0100 ext. 0123"}},
+	}))
+	write := runner.scripts[1]
+	if result.Status != queue.StatusSucceeded ||
+		!strings.Contains(write, `delete (every phone of p whose value is "802-555-0100 x0123")`) ||
+		strings.Count(write, "delete (every phone") != 1 {
+		t.Fatalf("result %+v write:\n%s", result, write)
+	}
+	if !reflect.DeepEqual(result.ResultJSON["removed"].(map[string][]string)["phones"], []string{"802-555-0100 x0123"}) {
+		t.Fatalf("removed %v", result.ResultJSON["removed"])
+	}
+}
+
+func TestMergeIsBlockedWhenTheCardsShareOnlyAnOfficeLine(t *testing.T) {
+	for _, phones := range [][2]string{
+		{"802-555-0100", "802-555-0100 x0123"},
+		{"802-555-0100 x0123", "802-555-0100 x0456"},
+	} {
+		runner := &fakeRunner{results: []string{
+			fakeCard{id: keep, first: "Test", last: "Person", phones: []pair{{"", phones[0]}}}.dump(),
+			fakeCard{id: other, first: "Test", last: "Person", phones: []pair{{"", phones[1]}}}.dump(),
+		}}
+		result := NewExecutor(runner.run).Execute(mutation(MergeContactsOperation, map[string]any{
+			"keep_card_id": keep, "merge_card_ids": []any{other},
+			"evidence": evidence(other, []any{}, []any{phones[1]}),
+		}))
+		if result.Status != queue.StatusFailedTerminal || !strings.Contains(result.Error, "matching name is not evidence") || len(runner.scripts) != 2 {
+			t.Fatalf("%v: result %+v scripts %d", phones, result, len(runner.scripts))
+		}
+	}
+}
+
 func TestMergeNeverDeletesACardThatOnlySharesAName(t *testing.T) {
 	runner := &fakeRunner{results: []string{
 		fakeCard{id: keep, first: "Test", last: "Person", emails: []pair{{"", "test.person@example.com"}}}.dump(),

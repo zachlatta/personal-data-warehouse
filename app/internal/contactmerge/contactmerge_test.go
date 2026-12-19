@@ -118,8 +118,55 @@ func TestPostDialDigitsAreNeverAnotherSubscribersNumber(t *testing.T) {
 			t.Errorf("%q must not match 802-555-0199", spelling)
 		}
 	}
-	// The subscriber itself still matches through its extension.
-	if check := Evaluate(card(keepID, "T", "P", nil, []string{"802-555-0100 x12"}), []Card{card(otherID, "T", "P", nil, []string{"+1 (802) 555-0100"})}, nil, nil); !check.OK() {
+}
+
+func TestDialKeyKeepsTheExtensionThatPhoneKeyDrops(t *testing.T) {
+	for _, c := range []struct{ input, phone, dial string }{
+		{"802-555-0100", "18025550100", "18025550100"},
+		{"+1 (802) 555-0100", "18025550100", "18025550100"},
+		{"802-555-0100 x0123", "18025550100", "18025550100/x0123"},
+		{"(802) 555-0100 ext. 0123", "18025550100", "18025550100/x0123"},
+		{"+1 802 555 0100 EXT 0123", "18025550100", "18025550100/x0123"},
+		{"802-555-0100 x0456", "18025550100", "18025550100/x0456"},
+		{"802-555-0100;0123", "18025550100", "18025550100/;0123"},
+		{"802-555-0100,,0123#", "18025550100", "18025550100/,,0123#"},
+		{"+44 20 7946 0018 ext 4", "442079460018", "442079460018/x4"},
+		{"1234", "", ""},
+	} {
+		if got := PhoneKey(c.input); got != c.phone {
+			t.Errorf("PhoneKey(%q) = %q, want %q", c.input, got, c.phone)
+		}
+		if got := DialKey(c.input); got != c.dial {
+			t.Errorf("DialKey(%q) = %q, want %q", c.input, got, c.dial)
+		}
+	}
+}
+
+func TestExtensionsOnOneOfficeLineAreNotEvidence(t *testing.T) {
+	// A main line and an extension on it, or two extensions, reach different
+	// people at one office; none of them alone lets a merge delete a card.
+	for _, pair := range [][2]string{
+		{"802-555-0100", "802-555-0100 x0123"},
+		{"802-555-0100 x0123", "802-555-0100"},
+		{"802-555-0100 x0123", "802-555-0100 x0456"},
+		{"802-555-0100;0123", "802-555-0100;0456"},
+	} {
+		check := Evaluate(card(keepID, "T", "P", nil, []string{pair[0]}), []Card{card(otherID, "T", "P", nil, []string{pair[1]})}, nil, nil)
+		if check.OK() || !strings.Contains(check.Problems[0], "matching name is not evidence") {
+			t.Errorf("%q vs %q: problems = %v", pair[0], pair[1], check.Problems)
+		}
+	}
+	// The same extension, however it is spelled, is the same value.
+	check := Evaluate(card(keepID, "T", "P", nil, []string{"(802) 555-0100 ext. 0123"}), []Card{card(otherID, "T", "P", nil, []string{"+1 802 555 0100 x0123"})}, nil, nil)
+	if !check.OK() || strings.Join(check.Cards[0].Shared.Phones, ",") != "+1 802 555 0100 x0123" {
+		t.Fatalf("check = %+v", check)
+	}
+	// Recorded evidence on an extension no longer holds once that extension
+	// is gone, even though the main line is still on both cards.
+	recorded := map[string]Evidence{otherID: {CardID: otherID, Phones: []string{"802-555-0100 x0123"}}}
+	keep := card(keepID, "T", "P", nil, []string{"802-555-0100", "802-555-0100 x0123"})
+	other := card(otherID, "T", "P", nil, []string{"802-555-0100"})
+	if check := Evaluate(keep, []Card{other}, nil, recorded); check.OK() || !strings.Contains(strings.Join(check.Problems, " "), "phone 802-555-0100 x0123 is no longer on both cards") {
 		t.Fatalf("problems = %v", check.Problems)
 	}
 }
