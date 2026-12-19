@@ -31,3 +31,25 @@ func TestContactPhoneKeyMatchesTheViewOnEverySharedCase(t *testing.T) {
 		}
 	}
 }
+
+// TestContactPhonePartsReturnsTheDroppedPostDialText pins the text
+// ContactPhoneKey drops, which the merge rule keeps so an extension is a value
+// of its own.
+func TestContactPhonePartsReturnsTheDroppedPostDialText(t *testing.T) {
+	for _, c := range []struct{ input, key, postDial string }{
+		{"(555) 555-0100", "15555550100", ""},
+		{"555.555.0100 ext. 12", "15555550100", "ext. 12"},
+		{"555-555-0100 x12", "15555550100", "x12"},
+		{"(555) 555-0100,,,1,1,5555550199#,1", "15555550100", ",,,1,1,5555550199#,1"},
+		{"+44 7700 900123 ext 4", "447700900123", "ext 4"},
+		{"Sample", "", ""},
+	} {
+		key, postDial := ContactPhoneParts(c.input)
+		if key != c.key || postDial != c.postDial {
+			t.Errorf("ContactPhoneParts(%q) = %q, %q; want %q, %q", c.input, key, postDial, c.key, c.postDial)
+		}
+		if got := ContactPhoneKey(c.input); got != c.key {
+			t.Errorf("ContactPhoneKey(%q) = %q, want %q", c.input, got, c.key)
+		}
+	}
+}

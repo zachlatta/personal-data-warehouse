@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
 // ScalarKeys are the single-valued fields, in display order.
@@ -73,18 +75,16 @@ func EmailKey(value string) string {
 	return text
 }
 
-// PhoneKey is a phone number's subscriber identity, the lookup key: its digits
-// with a country code, or "" when fewer than MinPhoneDigits remain. A bare
-// ten-digit number is North American and gains a leading 1; a number written
-// with an explicit "+" names its own country, so "+44 20 7946 0018" and
-// "+1 207 946 0018" never match. Everything from a post-dial marker on (the ","
-// and ";" pauses, "#", "*", and ext/x/p/w before more digits) is dialled after
-// the call connects, so it is never read as part of the subscriber's number.
-//
-// marts_contacts.contact_points.normalized_value does not compute this key yet:
-// it keeps every digit, post-dial ones included, and does not honour an
-// explicit "+". A number written without a country code in any other national
-// format keeps its digits as written, so it matches only the same spelling.
+// PhoneKey is a phone number's subscriber identity, the lookup key:
+// warehouse.ContactPhoneKey, the key marts_contacts.contact_points.normalized_value
+// holds, or "" when it has fewer than MinPhoneDigits. That key is all digits
+// with a country code (a bare ten-digit number is North American and gains a
+// leading 1; a number written with an explicit "+" names its own country, so
+// "+44 20 7946 0018" and "+1 207 946 0018" never match), and everything from a
+// post-dial marker on (the "," and ";" pauses, "#", "*", and ext/x/p/w before
+// more digits) is dialled after the call connects, so it is never read as part
+// of the subscriber's number. The view keeps short codes; evidence does not,
+// because many people share one.
 //
 // PhoneKey drops extensions, so it finds a line but must not decide whether a
 // card already holds a value or is the same person: DialKey does that.
@@ -113,65 +113,15 @@ var postDialFiller = regexp.MustCompile(`[\s.()\-]+`)
 // splitDial returns the subscriber key and the canonical post-dial sequence
 // (lowercased, spacing and punctuation dropped, ext spelled x).
 func splitDial(value string) (string, string) {
-	explicitCountry, seenDigit, letterFree := false, false, false
-	var digits strings.Builder
-	cut := len(value)
-	for i := 0; i < len(value) && cut == len(value); i++ {
-		c := value[i]
-		switch {
-		case c >= '0' && c <= '9':
-			digits.WriteByte(c)
-			seenDigit, letterFree = true, true
-		case !seenDigit:
-			if c == '+' {
-				explicitCountry = true
-			}
-		case c == ',' || c == ';' || c == '#' || c == '*':
-			cut = i
-		case isASCIILetter(c):
-			if letterFree && postDialWordAt(value[i:]) {
-				cut = i
-			}
-			letterFree = false
-		}
-	}
-	text := digits.String()
-	if !explicitCountry && len(text) == 10 {
-		text = "1" + text
-	}
+	text, tail := warehouse.ContactPhoneParts(value)
 	if len(text) < MinPhoneDigits {
 		return "", ""
 	}
-	tail := strings.ToLower(value[cut:])
+	tail = strings.ToLower(tail)
 	if strings.HasPrefix(tail, "ext") {
 		tail = "x" + strings.TrimPrefix(strings.TrimPrefix(tail, "ext"), ".")
 	}
 	return text, postDialFiller.ReplaceAllString(tail, "")
-}
-
-func isASCIILetter(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-}
-
-// postDialWordAt reports whether rest starts with ext, ext., x, p or w (any
-// case) followed, past any punctuation or space, by a digit.
-func postDialWordAt(rest string) bool {
-	lower := strings.ToLower(rest)
-	for _, word := range []string{"ext.", "ext", "x", "p", "w"} {
-		if !strings.HasPrefix(lower, word) {
-			continue
-		}
-		for j := len(word); j < len(rest); j++ {
-			c := rest[j]
-			if c >= '0' && c <= '9' {
-				return true
-			}
-			if isASCIILetter(c) {
-				break
-			}
-		}
-	}
-	return false
 }
 
 func textKey(value string) string {

@@ -14,6 +14,16 @@ import "strings"
 // answer, which is what keeps message lookups and review previews agreeing
 // with the view.
 func ContactPhoneKey(value string) string {
+	key, _ := ContactPhoneParts(value)
+	return key
+}
+
+// ContactPhoneParts splits a phone value into its ContactPhoneKey and the
+// post-dial text it dropped: value from the first post-dial marker on, exactly
+// as written ("" when there is none). The Apple Contacts merge rule
+// (contactmerge.DialKey) keeps that text so an extension stays a value of its
+// own, while every lookup keys on the number alone.
+func ContactPhoneParts(value string) (key, postDial string) {
 	explicitCountry := false
 	seenDigit := false
 	// letterFree is true while the text since the last digit holds no ASCII
@@ -34,15 +44,15 @@ func ContactPhoneKey(value string) string {
 			}
 			continue
 		case c == ',' || c == ';' || c == '#' || c == '*':
-			return phoneKeyFromDigits(digits.String(), explicitCountry)
+			return phoneKeyFromDigits(digits.String(), explicitCountry), value[i:]
 		case isASCIILetter(c):
 			if letterFree && postDialWordAt(value[i:]) {
-				return phoneKeyFromDigits(digits.String(), explicitCountry)
+				return phoneKeyFromDigits(digits.String(), explicitCountry), value[i:]
 			}
 			letterFree = false
 		}
 	}
-	return phoneKeyFromDigits(digits.String(), explicitCountry)
+	return phoneKeyFromDigits(digits.String(), explicitCountry), ""
 }
 
 func phoneKeyFromDigits(digits string, explicitCountry bool) string {

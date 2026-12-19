@@ -731,11 +731,11 @@ and it is applied three times with the same code:
 - **Proposal** (`PostgresStore.enrichAppleContactsMerges`, over `base_apple_contacts.cards`):
   every named card must be in the warehouse, and every card to delete must share an email
   (case-insensitive) or a phone with the kept card. Phones have two keys.
-  `contactmerge.PhoneKey` is the subscriber lookup key (stricter than
-  `marts_contacts.contact_points.normalized_value`, which keeps every digit): all digits
-  with a country code (a bare ten-digit number gains a North American 1; an explicit `+`
-  keeps its own), at least seven, and nothing after a post-dial marker (`,` `;` `#` `*`,
-  ext/x/p/w). `contactmerge.DialKey` adds the post-dial sequence back (spacing dropped,
+  `contactmerge.PhoneKey` is the subscriber lookup key: `warehouse.ContactPhoneKey`, the
+  `marts_contacts.contact_points.normalized_value` key (all digits with a country code, a
+  bare ten-digit number gaining a North American 1 and an explicit `+` keeping its own, and
+  nothing after a post-dial marker: `,` `;` `#` `*`, ext/x/p/w), except that a key under
+  seven digits is never evidence. `contactmerge.DialKey` adds the post-dial sequence back (spacing dropped,
   `ext` spelled `x`) and is the one that decides: a shared phone, and what the executor
   copies, dedupes and removes. So `+44 20 7946 0018` never matches `+1 207 946 0018`, a
   conference code after a pause is never someone else's number, and a main line, the same

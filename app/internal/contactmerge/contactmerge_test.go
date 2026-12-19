@@ -1,6 +1,8 @@
 package contactmerge
 
 import (
+	"encoding/json"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -70,6 +72,36 @@ func TestPhoneKeyCases(t *testing.T) {
 	} {
 		if got := PhoneKey(c.input); got != c.want {
 			t.Errorf("%s: PhoneKey(%q) = %q, want %q", c.name, c.input, got, c.want)
+		}
+	}
+}
+
+// TestPhoneKeyIsTheContactPointsKeyWithShortCodesDropped runs the shared
+// fixture marts_contacts.contact_points and warehouse.ContactPhoneKey are held
+// to: PhoneKey gives the view's key, except that a key under MinPhoneDigits is
+// never evidence.
+func TestPhoneKeyIsTheContactPointsKeyWithShortCodesDropped(t *testing.T) {
+	data, err := os.ReadFile("../../../tests/fixtures/contact_phone_keys.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Cases []struct {
+			Name     string
+			Input    string
+			Expected string
+		}
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil || len(fixture.Cases) == 0 {
+		t.Fatalf("invalid shared fixture: %v", err)
+	}
+	for _, c := range fixture.Cases {
+		want := c.Expected
+		if len(want) < MinPhoneDigits {
+			want = ""
+		}
+		if got := PhoneKey(c.Input); got != want {
+			t.Errorf("%s: PhoneKey(%q) = %q, want %q", c.Name, c.Input, got, want)
 		}
 	}
 }
