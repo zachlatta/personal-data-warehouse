@@ -7,6 +7,12 @@ import { mutations } from "./api.js";
 import { h, clear, frag, button, link, confirmDialog, formatWhen, fmtFull } from "./ui.js";
 import * as V from "./mutation_view.js";
 import {
+  details,
+  dl,
+  errorText,
+  mutationHead,
+  pill,
+  pre,
   renderGmailThread,
   renderGmailEmail,
   renderSlackSendMessage,
@@ -24,20 +30,7 @@ function requestPath(id) { return LIST_PATH + "/requests/" + encodeURIComponent(
 const cache = new RequestCache();
 function mutationsChanged() { cache.invalidate(); document.dispatchEvent(new CustomEvent("pdw:mutations-changed")); }
 
-// An "unauthorized" error is handled globally (the token gate opens); showing
-// it inline would only duplicate the gate.
-function errorText(err) {
-  if (!err) return "";
-  if (err.message === "unauthorized") return "";
-  return err.message || String(err);
-}
-
 // --- shared bits ---------------------------------------------------------------
-
-function pill(status) {
-  const label = (status || "unknown").replace(/_/g, " ");
-  return h("span", "mpill s-" + (status || "unknown"), label.charAt(0).toUpperCase() + label.slice(1));
-}
 
 function policyBadgeNode(request) {
   const badge = V.policyBadge(request);
@@ -47,40 +40,11 @@ function policyBadgeNode(request) {
   return node;
 }
 
-function pre(value) { return h("pre", "blob", typeof value === "string" ? value : V.prettyJSON(value)); }
-
-function details(summaryText, cls, open) {
-  const node = h("details", cls);
-  node.appendChild(h("summary", "", summaryText));
-  if (open) node.open = true;
-  return node;
-}
-
-function dl(pairs) {
-  const node = h("dl", "mdl");
-  for (const [k, v] of pairs) {
-    if (v === undefined || v === null || v === "") continue;
-    node.appendChild(h("dt", "", k));
-    node.appendChild(h("dd", "", v));
-  }
-  return node;
-}
-
 function codeList(container, fields) {
   fields.forEach((field, index) => {
     if (index > 0) container.appendChild(document.createTextNode(", "));
     container.appendChild(h("code", "", field));
   });
-}
-
-function mutationHead(eyebrow, title, statusText) {
-  const head = h("div", "mhead");
-  const left = h("div");
-  left.appendChild(h("div", "eyebrow", eyebrow));
-  left.appendChild(h("h3", "", title));
-  head.appendChild(left);
-  head.appendChild(pill(statusText));
-  return head;
 }
 
 // --- gmail threads --------------------------------------------------------------

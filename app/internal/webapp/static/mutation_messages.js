@@ -26,7 +26,9 @@ export function isOutgoingMessageMutation(mutation) {
   );
 }
 
-function errorText(err) {
+// An "unauthorized" error is handled globally (the token gate opens); showing
+// it inline would only duplicate the gate.
+export function errorText(err) {
   if (!err) return "";
   if (err.message === "unauthorized") return "";
   return err.message || String(err);
@@ -36,16 +38,16 @@ function notifyLayout(actions) {
   if (actions && typeof actions.onLayoutChange === "function") actions.onLayoutChange();
 }
 
-function pill(status) {
+export function pill(status) {
   const label = (status || "unknown").replace(/_/g, " ");
   return h("span", "mpill s-" + (status || "unknown"), label.charAt(0).toUpperCase() + label.slice(1));
 }
 
-function pre(value) {
+export function pre(value) {
   return h("pre", "blob", typeof value === "string" ? value : V.prettyJSON(value));
 }
 
-function details(summaryText, cls, open, onToggle) {
+export function details(summaryText, cls, open, onToggle) {
   const node = h("details", cls);
   node.appendChild(h("summary", "", summaryText));
   if (open) node.open = true;
@@ -53,7 +55,7 @@ function details(summaryText, cls, open, onToggle) {
   return node;
 }
 
-function dl(pairs) {
+export function dl(pairs) {
   const node = h("dl", "mdl");
   for (const [k, v] of pairs) {
     if (v === undefined || v === null || v === "") continue;
@@ -63,7 +65,7 @@ function dl(pairs) {
   return node;
 }
 
-function mutationHead(eyebrow, title, statusText) {
+export function mutationHead(eyebrow, title, statusText) {
   const head = h("div", "mhead");
   const left = h("div");
   left.appendChild(h("div", "eyebrow", eyebrow));

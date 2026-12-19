@@ -432,7 +432,7 @@ capability.
   ["app"]`), read-only, MCP-only, and answering only the token (or, for a request without
   one, the client name) that proposed the request. It stops polling when that tool answers
   "no mutation request".
-- **Inline approve and reject** (`app/internal/mutations/review_inline.go`,
+- **Inline review, editing, approve and reject** (`app/internal/mutations/review_inline.go`,
   `review_inline.html`, under `/mutation-review/inline/`). The view frames a presigned page from
   PDW's own origin for the one request. Third-party partitioned cookies do not hold reliably in
   embedded host webviews, so the inline review surface uses short-lived presigned URLs instead of
@@ -446,12 +446,23 @@ capability.
     serves CORS headers, and returns 403 (`state: "expired"`) for missing, tampered, cross-request,
     or expired links. Print proposal PDFs on the inline card carry their own short-lived
     presigned URLs verified under the separate `pdw/object-download/v1` subkey.
-  - Approve and reject are form POSTs carrying `exp` and `sig` in the form body (no cookies, no
-    `Authorization` header). Each POST checks `Origin: null` (a sandboxed frame) or PDW's own
-    origin, echoes it for CORS, and re-verifies `(requestID, exp, sig)` in constant time. The
-    frame requires two clicks (approve, then confirm); the actor recorded is `app:inline`. The
-    `Origin` check and two-click step guard browser cross-origin requests and accidental clicks,
-    not non-browser HTTP clients that already hold `(exp, sig)`.
+  - Approve, reject and message edits (`.../mutations/<id>/update-email`,
+    `update-slack-message`, `update-text-message`, the JSON edit in a `payload` form field) are
+    form POSTs carrying `exp` and `sig` in the form body (no cookies, no `Authorization`
+    header). Each POST checks `Origin: null` (a sandboxed frame) or PDW's own origin, echoes it
+    for CORS, and re-verifies `(requestID, exp, sig)` in constant time. Edits and approve carry
+    the request `expected_revision` the frame rendered and answer 409 (`conflict: true`) when
+    the request changed elsewhere; Save & Approve saves pending edits, then approves at the
+    bumped revision. The frame requires two clicks (approve, then confirm); the actor recorded
+    is `app:inline`. The `Origin` check and two-click step guard browser cross-origin requests
+    and accidental clicks, not non-browser HTTP clients that already hold `(exp, sig)`.
+  - **One renderer for both surfaces.** Gmail, Slack and text-message sends (with their reply
+    thread or recent conversation) render through `app/internal/webapp/static/mutation_messages.js`
+    in both the SPA and the inline frame (`compact` caps visible history). The frame inlines
+    those ES modules plus `app.css`'s tokens and `mutations.css` under its CSP nonce via
+    `webapp.InlineMutationReviewBundle` (`inline_bundle.go`), which rewrites single-line
+    `import`/`export` statements only, so keep those modules' imports on one line;
+    `TestInlineMutationReviewBundleExecutesInNode` fails otherwise.
   - **Security boundary.** Because the MCP App view talks to PDW through the proposing agent's
     MCP session and `mcpapps.VisibilityApp` (`_meta.ui.visibility: ["app"]`) is host-enforced
     metadata rather than server-enforced, presigned inline approval relies on the MCP host hiding
