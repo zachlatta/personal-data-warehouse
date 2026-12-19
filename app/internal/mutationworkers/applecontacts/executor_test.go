@@ -380,6 +380,23 @@ func TestMergeContactsUnionsTheListsOntoTheKeptCardAndDeletesTheRest(t *testing.
 	}
 }
 
+func TestMergeCopiesAForeignNumberThatSharesOnlyItsLastTenDigits(t *testing.T) {
+	// +44 20 7946 0018 and +1 207 946 0018 end in the same ten digits but are
+	// different lines; the second must be copied before its card is deleted.
+	runner := &fakeRunner{results: []string{
+		fakeCard{id: keep, first: "Test", emails: []pair{{"", "test.person@example.com"}}, phones: []pair{{"", "+44 20 7946 0018"}}}.dump(),
+		fakeCard{id: other, first: "Test", emails: []pair{{"", "test.person@example.com"}}, phones: []pair{{"", "+1 207 946 0018"}}}.dump(),
+		keep + FieldSeparator + "Test",
+	}}
+	result := NewExecutor(runner.run).Execute(mutation(MergeContactsOperation, map[string]any{
+		"keep_card_id": keep, "merge_card_ids": []any{other},
+		"evidence": evidence(other, []any{"test.person@example.com"}, []any{}),
+	}))
+	if result.Status != queue.StatusSucceeded || !strings.Contains(runner.scripts[2], `make new phone at end of phones of p with properties {value:"+1 207 946 0018"}`) {
+		t.Fatalf("result %+v write:\n%s", result, runner.scripts[2])
+	}
+}
+
 func TestMergeNeverDeletesACardThatOnlySharesAName(t *testing.T) {
 	runner := &fakeRunner{results: []string{
 		fakeCard{id: keep, first: "Test", last: "Person", emails: []pair{{"", "test.person@example.com"}}}.dump(),

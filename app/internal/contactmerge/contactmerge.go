@@ -41,7 +41,6 @@ var scalarLabels = map[string]string{
 const MinPhoneDigits = 7
 
 var (
-	nonDigit    = regexp.MustCompile(`\D`)
 	nonAlnum    = regexp.MustCompile(`[^\p{L}\p{N}]+`)
 	whitespaces = regexp.MustCompile(`\s+`)
 )
@@ -74,17 +73,79 @@ func EmailKey(value string) string {
 	return text
 }
 
-// PhoneKey compares phone numbers by their last ten digits, so "+1 (802)
-// 555-0100" and "8025550100" match; "" for fewer than MinPhoneDigits digits.
+// PhoneKey is a phone number's identity: its digits with a country code, or ""
+// when fewer than MinPhoneDigits remain. A bare ten-digit number is North
+// American and gains a leading 1; a number written with an explicit "+" names
+// its own country, so "+44 20 7946 0018" and "+1 207 946 0018" never match.
+// Everything from a post-dial marker on (the "," and ";" pauses, "#", "*", and
+// ext/x/p/w before more digits) is dialled after the call connects, so an
+// extension is never read as part of the subscriber's number.
+//
+// It computes the same key as marts_contacts.contact_points.normalized_value
+// (warehouse.ContactPhoneKey and contact_phone_key_sql, pinned by
+// tests/fixtures/contact_phone_keys.json on the contact-points branch); the
+// cases in contactmerge_test.go are that fixture's. A number written without a
+// country code in any other national format keeps its digits as written, so it
+// matches only the same spelling: a destructive merge refuses evidence it
+// cannot place rather than guessing a country.
 func PhoneKey(value string) string {
-	digits := nonDigit.ReplaceAllString(value, "")
-	if len(digits) < MinPhoneDigits {
-		return ""
+	explicitCountry, seenDigit, letterFree := false, false, false
+	var digits strings.Builder
+	key := func() string {
+		text := digits.String()
+		if !explicitCountry && len(text) == 10 {
+			text = "1" + text
+		}
+		if len(text) < MinPhoneDigits {
+			return ""
+		}
+		return text
 	}
-	if len(digits) > 10 {
-		return digits[len(digits)-10:]
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		switch {
+		case c >= '0' && c <= '9':
+			digits.WriteByte(c)
+			seenDigit, letterFree = true, true
+		case !seenDigit:
+			if c == '+' {
+				explicitCountry = true
+			}
+		case c == ',' || c == ';' || c == '#' || c == '*':
+			return key()
+		case isASCIILetter(c):
+			if letterFree && postDialWordAt(value[i:]) {
+				return key()
+			}
+			letterFree = false
+		}
 	}
-	return digits
+	return key()
+}
+
+func isASCIILetter(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+// postDialWordAt reports whether rest starts with ext, ext., x, p or w (any
+// case) followed, past any punctuation or space, by a digit.
+func postDialWordAt(rest string) bool {
+	lower := strings.ToLower(rest)
+	for _, word := range []string{"ext.", "ext", "x", "p", "w"} {
+		if !strings.HasPrefix(lower, word) {
+			continue
+		}
+		for j := len(word); j < len(rest); j++ {
+			c := rest[j]
+			if c >= '0' && c <= '9' {
+				return true
+			}
+			if isASCIILetter(c) {
+				break
+			}
+		}
+	}
+	return false
 }
 
 func textKey(value string) string {

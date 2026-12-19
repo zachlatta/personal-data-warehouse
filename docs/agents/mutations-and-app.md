@@ -730,7 +730,11 @@ and it is applied three times with the same code:
 
 - **Proposal** (`PostgresStore.enrichAppleContactsMerges`, over `base_apple_contacts.cards`):
   every named card must be in the warehouse, and every card to delete must share an email
-  (case-insensitive) or a phone (last ten digits, at least seven) with the kept card. A card
+  (case-insensitive) or a phone with the kept card. The phone key (`contactmerge.PhoneKey`)
+  is the contact-points key: all digits with a country code (a bare ten-digit number gains
+  a North American 1; an explicit `+` keeps its own), at least seven, and nothing after a
+  post-dial marker (`,` `;` `#` `*`, ext/x/p/w). So `+44 20 7946 0018` never matches
+  `+1 207 946 0018`, and a conference code after a pause is never someone else's number. A card
   that also holds data the executor cannot copy (an address, a birthday or other date, a
   related name, a social profile, an instant-message account, or a photo) that the kept card
   lacks is refused with the reason and the way out: copy it onto the kept card or remove it in

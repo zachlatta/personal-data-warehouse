@@ -40,6 +40,90 @@ func TestASharedEmailOrPhoneIsEvidenceWhateverItsSpelling(t *testing.T) {
 	}
 }
 
+// TestPhoneKeyMatchesTheContactPointsKey runs the cases of
+// tests/fixtures/contact_phone_keys.json (the contact-points phone key) with
+// one difference: a key under MinPhoneDigits is "" here, because a short code
+// is never evidence. Synthetic 555 and documentation numbers only.
+func TestPhoneKeyMatchesTheContactPointsKey(t *testing.T) {
+	for _, c := range []struct{ name, input, want string }{
+		{"formatted_us", "+1 (555) 555-0100", "15555550100"},
+		{"bare_ten_digits_is_nanp", "5555550100", "15555550100"},
+		{"formatted_ten_digits_is_nanp", "(555) 555-0100", "15555550100"},
+		{"uri_with_plus", "tel:+15555550100", "15555550100"},
+		{"international_twelve_digits", "+447700900123", "447700900123"},
+		{"explicit_international_ten_digits", "+4930123456", "4930123456"},
+		{"explicit_international_ten_digits_formatted", "+49 30 123456", "4930123456"},
+		{"semicolon_extension", "(555) 555-0100;123", "15555550100"},
+		{"comma_pause", "5555550100,123", "15555550100"},
+		{"conference_dial_string", "(555) 555-0100,,,1,1,5555550199#,1", "15555550100"},
+		{"eleven_digits_with_dial_string", "15555550100,,,5555550199#,1", "15555550100"},
+		{"hash_suffix", "+1 555 555 0100 #12", "15555550100"},
+		{"star_suffix", "555-555-0100*9", "15555550100"},
+		{"ext_word", "555.555.0100 ext. 12", "15555550100"},
+		{"ext_upper", "555-555-0100 EXT 12", "15555550100"},
+		{"x_extension", "555-555-0100 x12", "15555550100"},
+		{"pause_p", "5555550100p123", "15555550100"},
+		{"wait_w", "5555550100W123", "15555550100"},
+		{"international_with_extension", "+44 7700 900123 ext 4", "447700900123"},
+		{"short_code", "72975", ""},
+		{"star_short_code", "*86", ""},
+		{"no_digits", "Test", ""},
+	} {
+		if got := PhoneKey(c.input); got != c.want {
+			t.Errorf("%s: PhoneKey(%q) = %q, want %q", c.name, c.input, got, c.want)
+		}
+	}
+}
+
+func TestPhonesInDifferentCountriesWithTheSameLastTenDigitsAreNotEvidence(t *testing.T) {
+	// The last ten digits of both are 2079460018; the full numbers are a
+	// London line and a Maine line.
+	keep := card(keepID, "Test", "Person", nil, []string{"+44 20 7946 0018"})
+	other := card(otherID, "Test", "Person", nil, []string{"+1 207 946 0018"})
+	if PhoneKey("+44 20 7946 0018") == PhoneKey("+1 207 946 0018") {
+		t.Fatal("different explicit country codes must give different keys")
+	}
+	check := Evaluate(keep, []Card{other}, nil, nil)
+	if check.OK() || !strings.Contains(check.Problems[0], "matching name is not evidence") {
+		t.Fatalf("problems = %v", check.Problems)
+	}
+	// The same North American number, written with and without its +1, is.
+	same := card(otherID, "Test", "Person", nil, []string{"(207) 946-0018"})
+	if check := Evaluate(card(keepID, "Test", "Person", nil, []string{"+1 207 946 0018"}), []Card{same}, nil, nil); !check.OK() {
+		t.Fatalf("problems = %v", check.Problems)
+	}
+	// A number recorded at proposal time must still match in full at execution.
+	recorded := map[string]Evidence{otherID: {CardID: otherID, Phones: []string{"+1 207 946 0018"}}}
+	changed := card(otherID, "Test", "Person", []string{"test.person@example.com"}, []string{"+44 20 7946 0018"})
+	keepBoth := card(keepID, "Test", "Person", []string{"test.person@example.com"}, []string{"+44 20 7946 0018"})
+	if check := Evaluate(keepBoth, []Card{changed}, nil, recorded); check.OK() || !strings.Contains(check.Problems[0], "phone +1 207 946 0018") {
+		t.Fatalf("problems = %v", check.Problems)
+	}
+}
+
+func TestPostDialDigitsAreNeverAnotherSubscribersNumber(t *testing.T) {
+	// The kept card dials a conference bridge whose access code is another
+	// person's number; that person's card must not match it.
+	keep := card(keepID, "Test", "Person", nil, []string{"+1 802 555 0100,,8025550199#"})
+	other := card(otherID, "Test", "Person", nil, []string{"802-555-0199"})
+	if check := Evaluate(keep, []Card{other}, nil, nil); check.OK() {
+		t.Fatal("digits after a pause are not part of the number")
+	}
+	for _, spelling := range []string{"802-555-0100 x0199", "802.555.0100 ext. 0199", "(802) 555-0100;0199", "8025550100p0199", "8025550100w0199", "+1 802 555 0100 #0199", "802-555-0100*0199"} {
+		if got := PhoneKey(spelling); got != "18025550100" {
+			t.Errorf("PhoneKey(%q) = %q, want the subscriber 18025550100", spelling, got)
+		}
+		check := Evaluate(card(keepID, "T", "P", nil, []string{spelling}), []Card{card(otherID, "T", "P", nil, []string{"802-555-0199"})}, nil, nil)
+		if check.OK() {
+			t.Errorf("%q must not match 802-555-0199", spelling)
+		}
+	}
+	// The subscriber itself still matches through its extension.
+	if check := Evaluate(card(keepID, "T", "P", nil, []string{"802-555-0100 x12"}), []Card{card(otherID, "T", "P", nil, []string{"+1 (802) 555-0100"})}, nil, nil); !check.OK() {
+		t.Fatalf("problems = %v", check.Problems)
+	}
+}
+
 func TestAShortNumberIsNotEvidence(t *testing.T) {
 	keep := card(keepID, "Test", "Person", nil, []string{"x1234"})
 	other := card(otherID, "Test", "Person", nil, []string{"1234"})
