@@ -40,6 +40,104 @@ class Element {
 
 function countNodes(el) { return el.children.reduce((n, c) => n + 1 + countNodes(c), 0); }
 
+// Minimal HTML DOMParser for the Node mock host so the inline review frame runs
+// mutation_view.js's real DOMParser + sanitizeNodeTree allow-list sanitizer.
+const VOID_TAGS = new Set(["br", "hr", "img", "col", "input", "meta", "link", "base", "embed", "source"]);
+const decodeEntities = (s) => s
+  .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+  .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)))
+  .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+const escapeAttr = (s) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+const escapeText = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+class ParsedNode {
+  constructor(nodeType) { this.nodeType = nodeType; this.childNodes = []; this.parentNode = null; }
+  get firstChild() { return this.childNodes[0] || null; }
+  get nextSibling() {
+    if (!this.parentNode) return null;
+    const i = this.parentNode.childNodes.indexOf(this);
+    return i >= 0 ? this.parentNode.childNodes[i + 1] || null : null;
+  }
+  appendChild(n) {
+    if (n.parentNode) n.parentNode.removeChild(n);
+    n.parentNode = this; this.childNodes.push(n); return n;
+  }
+  insertBefore(n, ref) {
+    if (n.parentNode) n.parentNode.removeChild(n);
+    n.parentNode = this;
+    const i = ref ? this.childNodes.indexOf(ref) : -1;
+    if (i < 0) this.childNodes.push(n); else this.childNodes.splice(i, 0, n);
+    return n;
+  }
+  removeChild(n) {
+    const i = this.childNodes.indexOf(n);
+    if (i >= 0) { this.childNodes.splice(i, 1); n.parentNode = null; }
+    return n;
+  }
+}
+class ParsedText extends ParsedNode { constructor(data) { super(3); this.data = data; } }
+class ParsedComment extends ParsedNode { constructor(data) { super(8); this.data = data; } }
+class ParsedElement extends ParsedNode {
+  constructor(tag) { super(1); this.tagName = tag.toUpperCase(); this._attrs = new Map(); }
+  get attributes() { return Array.from(this._attrs, ([name, value]) => ({ name, value })); }
+  setAttribute(name, value) { this._attrs.set(name.toLowerCase(), String(value)); }
+  removeAttribute(name) { this._attrs.delete(name.toLowerCase()); }
+  get innerHTML() {
+    return this.childNodes.map((c) => {
+      if (c.nodeType === 3) return escapeText(c.data);
+      if (c.nodeType === 8) return `<!--${c.data}-->`;
+      const tag = c.tagName.toLowerCase();
+      const attrs = Array.from(c._attrs, ([k, v]) => ` ${k}="${escapeAttr(v)}"`).join("");
+      return VOID_TAGS.has(tag) ? `<${tag}${attrs}>` : `<${tag}${attrs}>${c.innerHTML}</${tag}>`;
+    }).join("");
+  }
+}
+
+class MockDOMParser {
+  parseFromString(raw) {
+    const body = new ParsedElement("body");
+    const stack = [body];
+    let i = 0;
+    while (i < raw.length) {
+      const lt = raw.indexOf("<", i);
+      if (lt < 0) { stack[stack.length - 1].appendChild(new ParsedText(decodeEntities(raw.slice(i)))); break; }
+      if (lt > i) stack[stack.length - 1].appendChild(new ParsedText(decodeEntities(raw.slice(i, lt))));
+      if (raw.startsWith("<!--", lt)) {
+        const end = raw.indexOf("-->", lt + 4);
+        stack[stack.length - 1].appendChild(new ParsedComment(raw.slice(lt + 4, end < 0 ? raw.length : end)));
+        i = end < 0 ? raw.length : end + 3;
+        continue;
+      }
+      let j = lt + 1, q = "";
+      while (j < raw.length) {
+        const ch = raw[j];
+        if (q) { if (ch === q) q = ""; } else if (ch === '"' || ch === "'") q = ch; else if (ch === ">") break;
+        j += 1;
+      }
+      if (j >= raw.length) { stack[stack.length - 1].appendChild(new ParsedText(raw.slice(lt))); break; }
+      const rawTag = raw.slice(lt + 1, j);
+      i = j + 1;
+      const m = /^\s*(\/)?\s*([a-zA-Z][a-zA-Z0-9:-]*)([\s\S]*)$/.exec(rawTag);
+      if (!m) { stack[stack.length - 1].appendChild(new ParsedText(`<${rawTag}>`)); continue; }
+      const closing = Boolean(m[1]), tag = m[2].toLowerCase(), rest = m[3] || "";
+      if (closing) {
+        for (let k = stack.length - 1; k > 0; k--) {
+          if (stack[k].tagName.toLowerCase() === tag) { stack.length = k; break; }
+        }
+        continue;
+      }
+      const el = new ParsedElement(tag);
+      const attrRe = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+)))?/g;
+      let am;
+      while ((am = attrRe.exec(rest)) !== null) el.setAttribute(am[1], decodeEntities(am[2] ?? am[3] ?? am[4] ?? ""));
+      stack[stack.length - 1].appendChild(el);
+      const selfClose = /\/\s*$/.test(rest) || VOID_TAGS.has(tag);
+      if (!selfClose && raw.toLowerCase().indexOf(`</${tag}`, i) >= 0) stack.push(el);
+    }
+    return { body };
+  }
+}
+
 // options.timeScale multiplies every timer the view sets (0.01 runs a 5 s
 // poll in 50 ms); options.globals adds globals (fetch, location, ...).
 export function mount(html, options = {}) {
@@ -64,6 +162,7 @@ export function mount(html, options = {}) {
   };
   const sandbox = {
     document,
+    DOMParser: MockDOMParser,
     console,
     URL,
     Promise,

@@ -662,22 +662,12 @@ function sanitizeNodeTree(parent, { stripClass = false } = {}) {
   }
 }
 
-function fallbackSanitizeHTML(raw) {
-  return raw
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "")
-    .replace(/\s+on[a-z0-9_-]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/(\s+(?:href|src)\s*=\s*)"\s*javascript:[^"]*"/gi, '$1"#"')
-    .replace(/(\s+(?:href|src)\s*=\s*)'\s*javascript:[^']*'/gi, "$1'#'")
-    .trim();
-}
-
 // sanitizeEmailEditorHTML parses HTML into an inert DOM document (DOMParser)
 // with a strict element/attribute allow-list so executable markup never runs
 // and visible text (including "once = 5", "only=yes", etc.) is never altered.
 export function sanitizeEmailEditorHTML(value) {
   const raw = str(value);
   if (!raw.trim()) return "";
-  if (typeof DOMParser !== "function") return fallbackSanitizeHTML(raw);
   const doc = new DOMParser().parseFromString(raw, "text/html");
   sanitizeNodeTree(doc.body, { stripClass: false });
   return doc.body.innerHTML.trim();
@@ -688,7 +678,6 @@ export function sanitizeEmailEditorHTML(value) {
 export function sanitizePastedHTML(value) {
   const raw = str(value);
   if (!raw.trim()) return "";
-  if (typeof DOMParser !== "function") return fallbackSanitizeHTML(raw);
   const doc = new DOMParser().parseFromString(raw, "text/html");
   sanitizeNodeTree(doc.body, { stripClass: true });
   return doc.body.innerHTML.trim();
