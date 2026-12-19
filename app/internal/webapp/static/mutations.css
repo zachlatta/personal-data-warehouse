@@ -543,17 +543,29 @@ table.policy-diff th { font-weight: 500; color: var(--text-2); }
 .mut.compact .delivery { gap: 14px; margin-bottom: 8px; }
 .mut.compact .cfields { gap: 6px; }
 .mut.compact .cfield { grid-template-columns: 58px 1fr; gap: 8px; }
-.mut.compact .editor { min-height: 110px; padding: 9px 11px; font-size: 13.5px; }
-.mut.compact .cactions { margin-top: 8px; flex-wrap: wrap; }
-.mut.compact .reply-context { margin-top: 6px; }
+.mut.compact .editor { min-height: 84px; padding: 8px 10px; font-size: 13.5px; }
+.mut.compact .cactions { margin-top: 8px; flex-wrap: wrap; gap: 6px; }
+.mut.compact .reply-context { margin-top: 0; }
+.mut.compact .reply-context > .eyebrow { margin-top: 0; }
+.mut.compact .gthread-inline { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
+.mut.compact .gthread-inline .gexpanded { border-top: 0; padding: 8px 10px; }
+.mut.compact .gexp-subject { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.mut.compact .gexp-subject .gmeta { margin-top: 0; }
+.mut.compact .gmessages { gap: 5px; margin-top: 6px; }
+.mut.compact summary.gmsg-sum { padding: 7px 9px; gap: 8px; }
+.mut.compact summary.gmsg-sum .avatar { width: 24px; height: 24px; font-size: 11px; }
+.mut.compact .gmsg-preview { font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.mut.compact .gmsg-latest .gmsg-preview { -webkit-line-clamp: 3; color: var(--text); }
+.mut.compact .gmsg-expand-hint { display: inline-block; margin-top: 2px; font-size: 11.5px; font-weight: 500; color: var(--accent-text); }
+.mut.compact details.gmsg[open] .gmsg-expand-hint { display: none; }
 .mut.compact summary.grow { padding: 8px 10px; font-size: 12.5px; }
 .mut.compact .gexpanded { padding: 8px 10px 10px; }
-.mut.compact .gmsg-body { padding: 0 10px 10px 42px; }
+.mut.compact .gmsg-body { padding: 0 10px 10px 40px; }
 
 @media (max-width: 480px) {
   .mut.compact { padding: 10px; }
-  .mut.compact .cfield { grid-template-columns: 1fr; gap: 3px; }
+  .mut.compact .cfield { grid-template-columns: 52px 1fr; gap: 6px; }
   .mut.compact .gmsg-body { padding: 0 8px 8px; }
-  .mut.compact .slack-compose-text { min-height: 88px; font-size: 14px; }
-  .mut.compact .cactions button { flex: 1; min-height: 36px; }
+  .mut.compact .slack-compose-text { min-height: 76px; font-size: 14px; }
+  .mut.compact .cactions button { flex: 1 1 auto; min-height: 34px; font-size: 12.5px; padding: 0 10px; }
 }

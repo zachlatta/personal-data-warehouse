@@ -531,7 +531,8 @@ if (!m.Messages.isOutgoingMessageMutation({ provider: "gmail", operation: "gmail
 if (!m.Messages.isOutgoingMessageMutation({ provider: "android_messages", operation: "android_messages.send_message" })) throw new Error("sms not outgoing");
 if (m.Messages.isOutgoingMessageMutation({ provider: "gmail", operation: "gmail.archive_threads" })) throw new Error("archive should not be outgoing");
 `
-	cmd := exec.Command(node, "-e", check)
+	cmd := exec.Command(node)
+	cmd.Stdin = strings.NewReader(check)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("bundle failed in node: %v\n%s", err, out)
 	}

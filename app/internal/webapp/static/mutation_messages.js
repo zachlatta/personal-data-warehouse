@@ -121,13 +121,13 @@ export function slackOpenLink(link, name, onOpenLink) {
 
 // --- gmail thread & message rendering ---------------------------------------
 
-export function renderGmailMessage(message, open, { onLayoutChange = null } = {}) {
+export function renderGmailMessage(message, open, { compact = false, latest = false, onLayoutChange = null } = {}) {
   const from = V.gmailMessageSender(message);
   const to = V.stringSlice(message.to_addresses).join(", ");
   const cc = V.stringSlice(message.cc_addresses).join(", ");
-  let preview = V.truncateRunes(V.trimStr(message.preview_text), 900);
-  if (!preview) preview = V.truncateRunes(V.trimStr(message.snippet), 900);
-  const node = h("details", "gmsg");
+  let preview = V.truncateRunes(V.trimStr(message.preview_text), compact ? 280 : 900);
+  if (!preview) preview = V.truncateRunes(V.trimStr(message.snippet), compact ? 280 : 900);
+  const node = h("details", "gmsg" + (compact && latest ? " gmsg-latest" : ""));
   if (open) node.open = true;
   if (onLayoutChange) node.addEventListener("toggle", onLayoutChange);
   const summary = h("summary", "gmsg-sum");
@@ -136,16 +136,19 @@ export function renderGmailMessage(message, open, { onLayoutChange = null } = {}
   const header = h("div", "gmsg-head");
   const who = h("div");
   who.appendChild(h("strong", "", from));
-  if (to) who.appendChild(h("span", "gto", "to " + to));
-  if (cc) who.appendChild(h("span", "gto", "cc " + cc));
+  if (to && !compact) who.appendChild(h("span", "gto", "to " + to));
+  if (cc && !compact) who.appendChild(h("span", "gto", "cc " + cc));
   header.appendChild(who);
-  header.appendChild(h("time", "", V.formatGmailFullTime(message.internal_date)));
+  header.appendChild(h("time", "", compact ? V.formatGmailCompactTime(message.internal_date) : V.formatGmailFullTime(message.internal_date)));
   main.appendChild(header);
   if (preview) main.appendChild(h("p", "gmsg-preview", preview));
+  const rawBody = V.trimStr(message.body_html);
+  if (compact && rawBody) {
+    main.appendChild(h("span", "gmsg-expand-hint", "Show full message"));
+  }
   summary.appendChild(main);
   node.appendChild(summary);
 
-  const rawBody = V.trimStr(message.body_html);
   if (rawBody) {
     // email.reply_threads messages arrive with quoted_html already split off;
     // preview.threads messages carry the whole thing and are split here.
@@ -170,22 +173,25 @@ export function renderGmailMessage(message, open, { onLayoutChange = null } = {}
 
 export function renderGmailThread(thread, { open = false, afterMessages = null, compact = false, maxRecentMessages = 0, onLayoutChange = null } = {}) {
   const t = V.gmailThreadSummary(thread);
-  const node = h("details", "gthread");
-  if (open) node.open = true;
-  if (onLayoutChange) node.addEventListener("toggle", onLayoutChange);
-  const summary = h("summary", "grow");
-  const sender = h("span", "gsender", t.senderName);
-  if (t.messageCount > 1) sender.appendChild(h("span", "gcount", " " + t.messageCount));
-  summary.appendChild(sender);
-  const labels = h("span", "glabels");
-  t.labels.forEach((label) => labels.appendChild(h("span", "glabel", label)));
-  summary.appendChild(labels);
-  const subject = h("span", "gsubject");
-  subject.appendChild(h("strong", "", t.subject));
-  if (t.latestPreview) subject.appendChild(h("span", "gprev", " - " + t.latestPreview));
-  summary.appendChild(subject);
-  summary.appendChild(h("span", "gdate", V.formatGmailCompactTime(t.latestAt)));
-  node.appendChild(summary);
+  const flatCompact = compact && open;
+  const node = flatCompact ? h("div", "gthread gthread-inline") : h("details", "gthread");
+  if (!flatCompact) {
+    if (open) node.open = true;
+    if (onLayoutChange) node.addEventListener("toggle", onLayoutChange);
+    const summary = h("summary", "grow");
+    const sender = h("span", "gsender", t.senderName);
+    if (t.messageCount > 1) sender.appendChild(h("span", "gcount", " " + t.messageCount));
+    summary.appendChild(sender);
+    const labels = h("span", "glabels");
+    t.labels.forEach((label) => labels.appendChild(h("span", "glabel", label)));
+    summary.appendChild(labels);
+    const subject = h("span", "gsubject");
+    subject.appendChild(h("strong", "", t.subject));
+    if (t.latestPreview) subject.appendChild(h("span", "gprev", " - " + t.latestPreview));
+    summary.appendChild(subject);
+    summary.appendChild(h("span", "gdate", V.formatGmailCompactTime(t.latestAt)));
+    node.appendChild(summary);
+  }
 
   const expanded = h("div", "gexpanded");
   const subjectHead = h("div", "gexp-subject");
@@ -211,10 +217,12 @@ export function renderGmailThread(thread, { open = false, afterMessages = null, 
     }
     t.messages.forEach((message, index) => {
       const isRecent = index >= hiddenCount;
-      const shouldOpen = compact
-        ? index === t.messages.length - 1
-        : V.gmailMessageOpen(message, index, t.messages, t.unread);
-      const msgNode = renderGmailMessage(message, shouldOpen, { onLayoutChange });
+      const isLatest = index === t.messages.length - 1;
+      // In compact inline mode, keep message HTML frames collapsed behind
+      // "Show full message" so the initial frame stays compact on mobile;
+      // the full-page review keeps unread/latest messages expanded.
+      const shouldOpen = compact ? false : V.gmailMessageOpen(message, index, t.messages, t.unread);
+      const msgNode = renderGmailMessage(message, shouldOpen, { compact, latest: isLatest, onLayoutChange });
       if (!isRecent) {
         msgNode.hidden = true;
         earlierNodes.push(msgNode);
@@ -542,8 +550,8 @@ function renderComposer(request, mutation, variant, deliveryMode, hasVariants, a
   }
 
   const buttons = h("div", "cactions");
-  const primary = button(hasVariants ? "Use this version" : "Save email changes", "primary", () => submit(null));
-  const draft = button("Save as draft instead", "", () => submit("draft"));
+  const primary = button(hasVariants ? "Use this version" : (compact ? "Save changes" : "Save email changes"), "primary", () => submit(null));
+  const draft = button(compact ? "Save as draft" : "Save as draft instead", "", () => submit("draft"));
   const revert = button("Revert", "subtle", () => {
     state.deliveryMode = baseline.deliveryMode;
     for (const [val, radio] of Object.entries(modeRadios)) radio.checked = val === baseline.deliveryMode;
@@ -644,8 +652,8 @@ export function renderGmailEmail(request, mutation, actions = {}) {
   const threads = V.mapSlice(email.reply_threads);
   const pending = request.status === "pending_review" && mutation.status === "pending_review";
   const article = h("article", "mut email" + (compact ? " compact" : ""));
-  article.appendChild(mutationHead("Gmail Email", V.gmailEmailTitle(deliveryMode), mutation.status));
   if (!compact) {
+    article.appendChild(mutationHead("Gmail Email", V.gmailEmailTitle(deliveryMode), mutation.status));
     article.appendChild(h("p", "mmeta m", mutation.operation + " for " + mutation.account));
     article.appendChild(h("p", "mreason", V.gmailEmailActionText(deliveryMode)));
   }
