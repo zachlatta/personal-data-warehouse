@@ -22,15 +22,15 @@ import (
 // live status) instead of a bare request id.
 //
 // The security boundary is the one the review queue already has: agents
-// propose and withdraw, only Zach's reviewer sessions approve, deny or edit.
-// The view runs inside the agent's own MCP session, so every tool it can call
-// is a tool the agent's token can call; it is therefore given exactly one,
-// the read-only ReviewStatusToolName, and decides nothing. Approve and reject
-// happen in a frame PDW serves from its own origin, under the reviewer's own
-// sign-in there (review_inline.go), or on the full review page the view opens
-// with ui/open-link. Feedback typed into the view goes back to the agent as a
-// user message (ui/message), which can make the agent propose a replacement
-// but can never make anything run.
+// propose and withdraw; approve and reject happen in a presigned frame PDW
+// serves from its own origin (review_inline.go), or on the full review page
+// the view opens with ui/open-link. The view itself is given exactly one tool,
+// the read-only, app-only ReviewStatusToolName, which mints a short-lived
+// presigned URL for that request's inline frame (scoped to one request id and
+// expiry under a dedicated HKDF subkey) so inline review works in sandboxed
+// host webviews without third-party cookies. Feedback typed into the view goes
+// back to the agent as a user message (ui/message), which can make the agent
+// propose a replacement but can never make anything run.
 const (
 	// ReviewAppURI is the view propose_mutation names in _meta.ui.resourceUri.
 	ReviewAppURI = "ui://pdw/mutation-review"
@@ -86,7 +86,7 @@ func (s *Service) ReviewAppResource() mcpapps.Resource {
 			URI:         ReviewAppURI,
 			Name:        "mutation-review",
 			Title:       "Mutation review",
-			Description: "Inline view of a proposed PDW mutation request: what it changes, its live review status, and approve or reject for a signed-in reviewer (or a link to PDW's review page).",
+			Description: "Inline view of a proposed PDW mutation request: what it changes, its live review status, and presigned approve or reject controls (or a link to PDW's review page).",
 			MIMEType:    mcpapps.MIMEType,
 			Meta:        meta,
 		},
@@ -118,6 +118,7 @@ type ReviewStatus struct {
 	Terminal      bool                   `json:"terminal"`
 	Revision      int64                  `json:"revision"`
 	ReviewURL     string                 `json:"review_url"`
+	InlineURL     string                 `json:"inline_url,omitempty"`
 	RequestedBy   string                 `json:"requested_by,omitempty"`
 	CreatedAt     string                 `json:"created_at,omitempty"`
 	UpdatedAt     string                 `json:"updated_at,omitempty"`
@@ -193,6 +194,9 @@ func (s *Service) reviewStatusFor(request Request) ReviewStatus {
 		Error:         clip(request.Error, 600),
 		MutationCount: request.MutationCount,
 		Mutations:     []ReviewStatusMutation{},
+	}
+	if request.Status == StatusPendingReview {
+		out.InlineURL = s.inlineReviewURL(request.ID)
 	}
 	for _, m := range request.Mutations {
 		out.Mutations = append(out.Mutations, ReviewStatusMutation{

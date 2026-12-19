@@ -106,7 +106,7 @@
     <textarea id="feedback" placeholder="What should change? The agent can propose a corrected request."></textarea>
     <div class="actions"><button id="send" type="button">Send feedback</button><span class="note" id="sent"></span></div>
   </details>
-  <div class="note">Approving and rejecting happen only in PDW, signed in as you: in PDW's own frame above or on its review page. The agent cannot approve through this view.</div>
+  <div class="note">Approving and rejecting happen only in PDW: in the presigned frame above or on its review page. The agent cannot approve through this view.</div>
 </main>
 <script>
 (function () {
@@ -122,7 +122,7 @@
   var host = window.parent;
   var nextId = 1;
   var pending = {};
-  var state = { input: null, requestId: "", reviewURL: "", status: null, terminal: false, gone: false, pollStarted: 0, timer: 0, frame: null, frameTimer: 0 };
+  var state = { input: null, requestId: "", reviewURL: "", inlineURL: "", inlineRefreshed: false, status: null, terminal: false, gone: false, pollStarted: 0, timer: 0, frame: null, frameTimer: 0 };
   var $ = function (id) { return document.getElementById(id); };
 
   // --- JSON-RPC 2.0 over postMessage (the MCP Apps bridge) ---
@@ -324,7 +324,6 @@
     $("feedback-box").hidden = !state.requestId;
     reportSize();
     if (state.requestId) { state.pollStarted = Date.now(); poll(); }
-    if (state.requestId && data.status === "pending_review") mountInline();
   }
 
   function safeURL(raw) {
@@ -346,6 +345,8 @@
     text("error", status.error || "");
     var reviewURL = safeURL(status.review_url);
     if (reviewURL) { state.reviewURL = reviewURL; $("open").disabled = false; }
+    var inlineURL = safeInlineURL(status.inline_url);
+    if (inlineURL) state.inlineURL = inlineURL;
     text("updated", "Updated " + new Date().toLocaleTimeString());
     if (status.status === "pending_review") mountInline();
     else if (state.frame && status.terminal) unmountInline("");
@@ -376,8 +377,18 @@
     });
   }
 
-  // --- inline approve/reject: PDW's own frame (review_inline.go) ---
+  // --- inline approve/reject: PDW's own presigned frame (review_inline.go) ---
   function inlineNote(message) { text("inline-note", message); reportSize(); }
+  function safeInlineURL(raw) {
+    if (typeof raw !== "string" || !PDW_ORIGIN || !state.requestId) return "";
+    try {
+      var u = new URL(raw);
+      if ((u.protocol !== "https:" && u.protocol !== "http:") || u.origin !== PDW_ORIGIN) return "";
+      if (u.pathname !== INLINE_PATH + encodeURIComponent(state.requestId)) return "";
+      if (!u.searchParams.get("exp") || !u.searchParams.get("sig")) return "";
+      return u.toString();
+    } catch (e) { return ""; }
+  }
   function mountInline() {
     if (state.frame || !state.requestId || state.terminal) return;
     $("inline").hidden = false;
@@ -385,9 +396,13 @@
       inlineNote("Inline approval needs PDW's public URL. Use Open review in PDW; this view updates when you decide there.");
       return;
     }
+    if (!state.inlineURL) {
+      inlineNote("Inline approval is unavailable. Use Open review in PDW; this view updates when you decide there.");
+      return;
+    }
     var frame = document.createElement("iframe");
     frame.setAttribute("title", "Approve or reject in PDW");
-    frame.setAttribute("src", PDW_ORIGIN + INLINE_PATH + encodeURIComponent(state.requestId));
+    frame.setAttribute("src", state.inlineURL);
     frame.setAttribute("referrerpolicy", "no-referrer");
     state.frame = frame;
     $("inline-frame").appendChild(frame);
@@ -433,12 +448,21 @@
           request("ui/open-link", { url: pdfURL }).catch(function (e) { setError("Could not open the PDF: " + e.message); });
         }
         return;
-      case "signed_out":
-        inlineNote("Sign in once with your PDW reviewer token to decide here, or use Open review in PDW.");
-        break;
-      case "blocked":
-        unmountInline("This app keeps no sign-in for PDW (third-party cookies are blocked). Use Open review in PDW; this view updates when you decide there.");
+      case "expired":
+        state.inlineURL = "";
+        if (!state.inlineRefreshed) {
+          state.inlineRefreshed = true;
+          unmountInline("Refreshing inline review link…");
+          state.pollStarted = Date.now();
+          poll();
+          return;
+        }
+        unmountInline("This inline review link expired. Click Refresh status or use Open review in PDW.");
         return;
+      case "ready":
+        state.inlineRefreshed = false;
+        inlineNote("");
+        break;
       case "decided":
         inlineNote("");
         state.pollStarted = Date.now();

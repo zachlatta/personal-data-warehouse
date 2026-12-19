@@ -12,6 +12,7 @@ const (
 	purposeOAuthToken     = "pdw/oauth-token/v1"
 	purposeOAuthGrant     = "pdw/oauth-grant/v1"
 	purposeObjectDownload = "pdw/object-download/v1"
+	purposeInlineReview   = "pdw/inline-review/v1"
 	purposeKeyID          = "pdw/key-id/v1"
 )
 
@@ -24,7 +25,7 @@ type rootKey struct {
 
 func newRootKey(secret []byte) rootKey {
 	k := rootKey{secret: secret, sub: map[string][]byte{}}
-	for _, purpose := range []string{purposeOAuthToken, purposeOAuthGrant, purposeObjectDownload} {
+	for _, purpose := range []string{purposeOAuthToken, purposeOAuthGrant, purposeObjectDownload, purposeInlineReview} {
 		k.sub[purpose] = derive(secret, purpose, 32)
 	}
 	k.id = base64.RawURLEncoding.EncodeToString(derive(secret, purposeKeyID, 6))

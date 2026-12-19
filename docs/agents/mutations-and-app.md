@@ -433,28 +433,26 @@ capability.
   one, the client name) that proposed the request. It stops polling when that tool answers
   "no mutation request".
 - **Inline approve and reject** (`app/internal/mutations/review_inline.go`,
-  `review_inline.html`, under `/mutation-review/inline/`). The view frames a page from PDW's own
-  origin for the one request. The host's sandbox is inherited, so that frame may have an opaque
-  origin and no access to the web app's `localStorage` token. So:
-  - The reviewer signs in once in the frame with a reviewer-scope token or the master secret
-    (what the web app's token gate takes). Agent, full, issuer and MCP OAuth tokens are refused
-    (`CanReview`). The credential is kept in an HttpOnly, Secure, `SameSite=None`, Partitioned
-    cookie scoped to `/mutation-review/inline/`. Partitioning keeps it to the top-level site the
-    reviewer signed in from (the T3 Code window), so another website has no cookie to send.
-    Every request re-authenticates it, so revoking the token ends the session.
-  - Approve and reject are form POSTs that need the cookie plus a CSRF token: an HMAC of the
-    request id keyed by the credential. The token is written only into the frame page's HTML,
-    which is never served with CORS headers. The POSTs accept only `Origin: null` (a sandboxed
-    frame) or PDW's own origin, and echo it with `Access-Control-Allow-Credentials` so the frame
-    can read the answer. An `Authorization` header is ignored on this surface. Approve takes two
-    clicks (approve, then confirm); the actor recorded is `app:inline`.
-  - Fallbacks: no base URL means no frame. A browser that keeps no third-party cookie (the
-    sign-in answers 200 but the next load has no cookie, read as `blocked`) and a frame the host
-    never loads (8 s) both leave the review link. Polling then still shows a decision made on the
-    review page.
-  - Inside the same host, another MCP App view (a connected server's, below) could frame this
-    page and try to trick a click. The confirm step raises that bar; the trust note below is
-    the rest of the answer.
+  `review_inline.html`, under `/mutation-review/inline/`). The view frames a presigned page from
+  PDW's own origin for the one request. Third-party partitioned cookies do not hold reliably in
+  embedded host webviews, so the inline review surface uses short-lived presigned URLs instead of
+  cookies or logins:
+  - When `mutation_review_status` answers for a `pending_review` request, PDW mints a presigned
+    `inline_url` carrying `?exp=<unix>&sig=<kid>.<mac>`, signed with HMAC-SHA256 under a
+    dedicated HKDF subkey (`pdw/inline-review/v1`, separate from object-download and OAuth keys,
+    keyed by key id for secret rotation) and valid for 24 hours. `propose_mutation` never returns
+    the presigned URL; only the app-only `mutation_review_status` tool does.
+  - GET verifies `(requestID, exp, sig)` in constant time before reading the request, never
+    serves CORS headers, and returns 403 (`state: "expired"`) for missing, tampered, cross-request,
+    or expired links. Print proposal PDFs on the inline card carry their own short-lived
+    presigned URLs verified under the separate `pdw/object-download/v1` subkey.
+  - Approve and reject are two-click form POSTs carrying `exp` and `sig` in the form body (no
+    cookies, no `Authorization` header). Each POST checks `Origin: null` (a sandboxed frame) or
+    PDW's own origin, echoes it for CORS, and re-verifies `(requestID, exp, sig)` in constant
+    time. Approve takes two clicks (approve, then confirm); the actor recorded is `app:inline`.
+  - Fallbacks: no base URL (or no valid presigned `inline_url`) means no frame; an expired link
+    triggers one automatic status refresh to mint a fresh URL; a frame the host never loads (8 s)
+    falls back to the review link. Polling still shows a decision made on the review page.
 - **Proxied views** (`app/internal/mcpproxy/apps.go`): discovery keeps each upstream tool's
   `_meta` and the upstream's `ui://` resources. A tool with a view or app visibility is listed on
   MCP under `<connection>__<tool>`, beside `connections`/`connection_call`, because a host renders
@@ -470,12 +468,12 @@ capability.
     can call any MCP tool that session can (`query`, `connection_call`, `propose_mutation`, ...).
     It can also reach any domain its upstream lists in `_meta.ui.csp.connectDomains`. Proxied
     views are on for every connection by an explicit decision (Zach, 2026-12-06): connecting an
-    MCP server that serves views trusts that server with session-level warehouse access. No view
-    can decide a mutation request (above).
+    MCP server that serves views trusts that server with session-level warehouse access. No MCP
+    tool decides a mutation request.
 - Tests drive both kinds of view, and the inline frame's own script, through a mock host in
   Node (`app/internal/mcpapps/mcpappstest`). `testdata/schemas/mcp_tool_meta.json` pins every
-  tool's `_meta`. `TestInlineApprovalUsesOnlyTheReviewersOwnCredential`
-  (`app/internal/server/mcp_apps_test.go`) runs the sign-in, CSRF and revocation rules on
+  tool's `_meta`. `TestInlineApprovalUsesPresignedSignatureEndToEnd`
+  (`app/internal/server/mcp_apps_test.go`) runs the presigned inline review flow end to end on
   PDW's real auth.
 
 ## Google Drive reviewed writes

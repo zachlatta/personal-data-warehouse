@@ -28,9 +28,9 @@ import (
 // on for every connection by an explicit decision (Zach, 2026-12-06):
 // connecting an MCP server that serves views trusts that server with
 // session-level warehouse access. What no view can do is decide a mutation
-// request: no MCP tool approves, rejects or runs one, and the inline approve
-// frame (mutations/review_inline.go) authenticates only the reviewer's own
-// cookie and a CSRF token no view can read.
+// request through MCP: no MCP tool approves, rejects or runs one, and the
+// inline approve frame (mutations/review_inline.go) requires a valid presigned
+// HMAC signature scoped to that request id plus two-click confirmation.
 const toolPrefixShim = `<script data-pdw-mcp-app-shim>(function(){` +
 	`var prefix=%s,host=window.parent;if(!host||host===window)return;` +
 	`function rename(m){if(!m||typeof m!=="object"||m.method!=="tools/call"||!m.params||typeof m.params.name!=="string"||m.params.name.indexOf(prefix)===0)return m;` +

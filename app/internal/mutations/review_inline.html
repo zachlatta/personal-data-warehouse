@@ -20,9 +20,7 @@
   button.approve { background: #16a34a; border-color: #16a34a; color: #fff; }
   button.reject { color: #dc2626; border-color: #dc2626; }
   button:disabled { opacity: .5; cursor: default; }
-  input, textarea { font: inherit; font-size: 12px; padding: 5px 8px; border-radius: 6px; border: 1px solid rgba(127,127,127,.45); background: Canvas; color: CanvasText; }
-  input { flex: 1; min-width: 12em; }
-  textarea { width: 100%; box-sizing: border-box; min-height: 44px; }
+  textarea { font: inherit; font-size: 12px; padding: 5px 8px; border-radius: 6px; border: 1px solid rgba(127,127,127,.45); background: Canvas; color: CanvasText; width: 100%; box-sizing: border-box; min-height: 44px; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -37,8 +35,8 @@
     title: {{.Title}},
     status: {{.Status}},
     mutations: {{.Mutations}},
-    csrf: {{.CSRF}},
-    signedInAs: {{.SignedInAs}},
+    exp: {{.Exp}},
+    sig: {{.Sig}},
     pending: {{.Pending}},
     documents: {{.Documents}}
   };
@@ -60,38 +58,12 @@
   }
   function clear() { while (box.firstChild) box.removeChild(box.firstChild); }
   function post(path, fields) {
-    return fetch(path, { method: "POST", credentials: "include", body: new URLSearchParams(fields) }).then(function (response) {
+    return fetch(path, { method: "POST", body: new URLSearchParams(fields) }).then(function (response) {
       return response.json().catch(function () { return {}; }).then(function (body) {
         if (!response.ok) throw new Error(body.error || ("HTTP " + response.status));
         return body;
       });
     });
-  }
-
-  function renderSignIn(message) {
-    clear();
-    box.appendChild(el("div", null, "Sign in to PDW here to approve or reject inline."));
-    var row = el("div", { className: "row" });
-    var input = el("input", { type: "password", autocomplete: "current-password", placeholder: "Reviewer token", "aria-label": "Reviewer token" });
-    var button = el("button", { type: "button" }, "Sign in");
-    row.appendChild(input); row.appendChild(button);
-    box.appendChild(row);
-    var error = el("div", { className: "error" }, message || "");
-    error.hidden = !message;
-    box.appendChild(error);
-    box.appendChild(el("div", { className: "note" }, "Use the token you sign in to PDW's web app with. Agent tokens are refused. It is kept in an HttpOnly cookie for this app only."));
-    button.addEventListener("click", function () {
-      var token = input.value.trim();
-      if (!token) return;
-      button.disabled = true;
-      post(base + "/session", { token: token }).then(function () {
-        location.replace(location.pathname + "?after_sign_in=1");
-      }).catch(function (e) {
-        button.disabled = false;
-        renderSignIn(e.message);
-      });
-    });
-    tell("signed_out");
   }
 
   function appendDocuments(container) {
@@ -130,7 +102,6 @@
         appendDocuments(docRow);
         box.appendChild(docRow);
       }
-      appendSignOut();
       tell("decided", { status: PAGE.status });
       return;
     }
@@ -168,7 +139,7 @@
     confirmButton.addEventListener("click", function () {
       confirmButton.disabled = true; cancel.disabled = true;
       confirmButton.textContent = action === "approve" ? "Approving…" : "Rejecting…";
-      var fields = { csrf: PAGE.csrf };
+      var fields = { exp: PAGE.exp, sig: PAGE.sig };
       if (action === "reject") fields.reason = reason.value.trim();
       post(base + "/requests/" + encodeURIComponent(PAGE.requestId) + "/" + action, fields).then(function (body) {
         PAGE.status = body.status || (action === "approve" ? "approved" : "rejected");
@@ -178,32 +149,18 @@
         renderReady(e.message);
       });
     });
-    appendSignOut();
     tell("ready", { status: PAGE.status });
-  }
-
-  function appendSignOut() {
-    var row = el("div", { className: "row note" });
-    row.appendChild(el("span", null, "Signed in to PDW" + (PAGE.signedInAs ? " as " + PAGE.signedInAs : "")));
-    var out = el("button", { type: "button" }, "Sign out");
-    out.addEventListener("click", function () {
-      post(base + "/session/sign-out", {}).then(function () { location.replace(location.pathname); });
-    });
-    row.appendChild(out);
-    box.appendChild(row);
   }
 
   switch (PAGE.state) {
     case "ready": renderReady(); break;
-    case "blocked":
-      box.appendChild(el("div", null, "This app's browser did not keep PDW's sign-in (it blocks third-party cookies here). Use Open review in PDW instead."));
-      tell("blocked");
-      break;
     case "not_found":
       box.appendChild(el("div", null, "PDW has no request " + PAGE.requestId + "."));
       tell("not_found");
       break;
-    default: renderSignIn();
+    default:
+      box.appendChild(el("div", null, "This inline review link has expired or is invalid. Refresh status or use Open review in PDW."));
+      tell("expired");
   }
 })();
 </script>

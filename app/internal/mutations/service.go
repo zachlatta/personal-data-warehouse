@@ -23,6 +23,7 @@ type Service struct {
 	store          Store
 	cfg            Config
 	printDocSigner PrintDocumentSigner
+	inlineSigner   InlineReviewSigner
 }
 
 // SetPrintDocumentSigner attaches the HMAC signer used to mint short-lived
@@ -32,6 +33,15 @@ func (s *Service) SetPrintDocumentSigner(signer PrintDocumentSigner) {
 		return
 	}
 	s.printDocSigner = signer
+}
+
+// SetInlineReviewSigner attaches the HMAC signer used to mint and verify
+// presigned MCP App inline review URLs.
+func (s *Service) SetInlineReviewSigner(signer InlineReviewSigner) {
+	if s == nil {
+		return
+	}
+	s.inlineSigner = signer
 }
 
 func (s *Service) now() time.Time {

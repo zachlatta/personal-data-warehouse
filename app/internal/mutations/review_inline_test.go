@@ -18,36 +18,23 @@ import (
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mcpapps/mcpappstest"
 )
 
-// fakeCredentials stands in for auth.Service.AuthenticateCredential.
-func fakeCredentials(_ *http.Request, credential string) (auth.Principal, error) {
-	_, token, _ := strings.Cut(credential, ":")
-	switch token {
-	case "reviewer-token":
-		return auth.Principal{Scope: auth.ScopeReviewer, TokenID: "rev", ClientName: "inline-review"}, nil
-	case "master-secret":
-		return auth.Principal{Scope: auth.ScopeRoot, ClientName: "web"}, nil
-	case "agent-token":
-		return auth.Principal{Scope: auth.ScopeAgent, TokenID: "agt", ClientName: "agent"}, nil
-	case "full-token":
-		return auth.Principal{Scope: auth.ScopeFull, TokenID: "full", ClientName: "host-cli"}, nil
-	}
-	return auth.Principal{}, auth.ErrUnknownToken
-}
-
-func newInlineServer(t *testing.T, requests ...Request) (*httptest.Server, *apiFakeStore) {
+func newInlineServer(t *testing.T, now func() time.Time, requests ...Request) (*httptest.Server, *apiFakeStore, *auth.Service) {
 	t.Helper()
 	store := newAPIFakeStore(requests...)
-	service := NewService(store, Config{BaseURL: "https://pdw.example.test"})
+	signer := auth.NewService([]byte("test-inline-review-secret"), now)
+	service := NewService(store, Config{BaseURL: "https://pdw.example.test", Now: now})
+	service.SetPrintDocumentSigner(signer)
+	service.SetInlineReviewSigner(signer)
 	mux := http.NewServeMux()
-	service.RegisterInlineReview(mux, fakeCredentials)
+	service.RegisterInlineReview(mux)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	return srv, store
+	return srv, store, signer
 }
 
 type inlineCall struct {
-	method, path, origin, cookie, bearer string
-	form                                 url.Values
+	method, path, origin, bearer string
+	form                         url.Values
 }
 
 func (c inlineCall) do(t *testing.T, srv *httptest.Server) (*http.Response, string) {
@@ -64,9 +51,6 @@ func (c inlineCall) do(t *testing.T, srv *httptest.Server) (*http.Response, stri
 	}
 	if c.origin != "" {
 		req.Header.Set("Origin", c.origin)
-	}
-	if c.cookie != "" {
-		req.AddCookie(&http.Cookie{Name: InlineReviewCookie, Value: c.cookie})
 	}
 	if c.bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+c.bearer)
@@ -88,120 +72,120 @@ func (c inlineCall) do(t *testing.T, srv *httptest.Server) (*http.Response, stri
 	return resp, raw.String()
 }
 
-func cookieFor(credential string) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(credential))
+func signedInlineQuery(signer *auth.Service, requestID string, exp time.Time) (expRaw, sig, query string) {
+	expRaw = strconv.FormatInt(exp.Unix(), 10)
+	sig = signer.SignInlineReview(requestID, exp)
+	query = "?exp=" + url.QueryEscape(expRaw) + "&sig=" + url.QueryEscape(sig)
+	return expRaw, sig, query
 }
 
-var csrfPattern = regexp.MustCompile(`csrf: "([^"]*)"`)
+var (
+	inlineExpPattern = regexp.MustCompile(`exp: "([^"]*)"`)
+	inlineSigPattern = regexp.MustCompile(`sig: "([^"]*)"`)
+)
 
-func pageCSRF(t *testing.T, html string) string {
+func pageExpSig(t *testing.T, html string) (string, string) {
 	t.Helper()
-	match := csrfPattern.FindStringSubmatch(html)
-	if match == nil {
-		t.Fatalf("no csrf field in page:\n%s", html)
+	expMatch := inlineExpPattern.FindStringSubmatch(html)
+	sigMatch := inlineSigPattern.FindStringSubmatch(html)
+	if expMatch == nil || sigMatch == nil {
+		t.Fatalf("missing exp/sig fields in page:\n%s", html)
 	}
-	return match[1]
+	return expMatch[1], sigMatch[1]
 }
 
-func TestInlineSignInTakesOnlyAReviewerCredential(t *testing.T) {
-	srv, _ := newInlineServer(t)
-	path := InlineReviewPath + "/session"
-	for _, c := range []struct {
-		token  string
-		status int
-	}{
-		{"agent-token", http.StatusForbidden},
-		{"x:agent-token", http.StatusForbidden},
-		{"full-token", http.StatusForbidden},
-		{"nope", http.StatusUnauthorized},
-		{"", http.StatusBadRequest},
+func TestInlineLegacySessionRoutesAreRemoved(t *testing.T) {
+	now := func() time.Time { return time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC) }
+	srv, _, _ := newInlineServer(t, now)
+	for _, path := range []string{InlineReviewPath + "/session", InlineReviewPath + "/session/sign-out"} {
+		resp, _ := inlineCall{method: http.MethodPost, path: path, origin: "null", form: url.Values{"token": {"anything"}}}.do(t, srv)
+		if resp.StatusCode != http.StatusNotFound || len(resp.Cookies()) != 0 {
+			t.Fatalf("%s: got %d cookies=%v, want 404 with no cookies", path, resp.StatusCode, resp.Cookies())
+		}
+	}
+}
+
+func TestInlinePageRequiresValidPresignedSignature(t *testing.T) {
+	currentTime := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time { return currentTime }
+	srv, _, signer := newInlineServer(t, now, reviewAppRequest())
+	basePath := InlineReviewPath + "/requests/req-1"
+	exp := currentTime.Add(time.Hour)
+	expRaw, sig, query := signedInlineQuery(signer, "req-1", exp)
+	otherSig := signer.SignInlineReview("req-2", exp)
+	objSig := signer.SignObjectDownload("req-1", "", exp)
+
+	// Missing, tampered, wrong-request, cross-purpose, or bearer-only GETs
+	// are refused with 403 and never leak request details or signatures.
+	for name, c := range map[string]inlineCall{
+		"no signature":       {method: http.MethodGet, path: basePath},
+		"bearer ignored":     {method: http.MethodGet, path: basePath, bearer: "x:master-secret"},
+		"tampered sig":       {method: http.MethodGet, path: basePath + query + "x"},
+		"wrong request sig":  {method: http.MethodGet, path: basePath + "?exp=" + expRaw + "&sig=" + url.QueryEscape(otherSig)},
+		"object sig refused": {method: http.MethodGet, path: basePath + "?exp=" + expRaw + "&sig=" + url.QueryEscape(objSig)},
+		"bad exp":            {method: http.MethodGet, path: basePath + "?exp=nope&sig=" + url.QueryEscape(sig)},
 	} {
-		resp, body := inlineCall{method: http.MethodPost, path: path, origin: "null", form: url.Values{"token": {c.token}}}.do(t, srv)
-		if resp.StatusCode != c.status || len(resp.Cookies()) != 0 {
-			t.Fatalf("%q: %d %s cookies=%v", c.token, resp.StatusCode, body, resp.Cookies())
+		resp, html := c.do(t, srv)
+		gotExp, gotSig := pageExpSig(t, html)
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(html, `state: "expired"`) || gotExp != "" || gotSig != "" || strings.Contains(html, "Reply to the venue") {
+			t.Fatalf("%s: status=%d exp=%q sig=%q\n%s", name, resp.StatusCode, gotExp, gotSig, html)
+		}
+		if resp.Header.Get("Access-Control-Allow-Origin") != "" {
+			t.Fatalf("%s: page must never be CORS-readable", name)
 		}
 	}
-	resp, body := inlineCall{method: http.MethodPost, path: path, origin: "null", form: url.Values{"token": {"reviewer-token"}}}.do(t, srv)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("reviewer sign-in: %d %s", resp.StatusCode, body)
-	}
-	set := resp.Header.Get("Set-Cookie")
-	for _, attr := range []string{InlineReviewCookie + "=" + cookieFor("inline-review:reviewer-token"), "Path=/mutation-review/inline/", "HttpOnly", "Secure", "SameSite=None", "Partitioned"} {
-		if !strings.Contains(set, attr) {
-			t.Fatalf("cookie lacks %s: %s", attr, set)
-		}
-	}
-	if resp.Header.Get("Access-Control-Allow-Origin") != "null" || resp.Header.Get("Access-Control-Allow-Credentials") != "true" {
-		t.Fatalf("a sandboxed frame cannot read the answer: %v", resp.Header)
-	}
-	// From any other site, refused before the credential is looked at.
-	for _, origin := range []string{"", "https://evil.example"} {
-		resp, _ := inlineCall{method: http.MethodPost, path: path, origin: origin, form: url.Values{"token": {"reviewer-token"}}}.do(t, srv)
-		if resp.StatusCode != http.StatusForbidden || len(resp.Cookies()) != 0 {
-			t.Fatalf("origin %q signed in: %d", origin, resp.StatusCode)
-		}
-	}
-}
 
-func TestInlinePageCarriesCSRFOnlyForASignedInReviewer(t *testing.T) {
-	srv, _ := newInlineServer(t, reviewAppRequest())
-	path := InlineReviewPath + "/requests/req-1"
-
-	resp, html := inlineCall{method: http.MethodGet, path: path}.do(t, srv)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(html, `state: "signed_out"`) || pageCSRF(t, html) != "" || strings.Contains(html, "Reply to the venue") {
-		t.Fatalf("signed out page: %d\n%s", resp.StatusCode, html)
+	// Valid signature renders ready state with exp/sig embedded and strict headers.
+	resp, html := inlineCall{method: http.MethodGet, path: basePath + query}.do(t, srv)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(html, `state: "ready"`) || !regexp.MustCompile(`pending:\s*true`).MatchString(html) || !strings.Contains(html, "Reply to the venue") {
+		t.Fatalf("ready page: status=%d\n%s", resp.StatusCode, html)
 	}
-	if resp.Header.Get("Access-Control-Allow-Origin") != "" {
-		t.Fatal("the page must never be CORS-readable")
+	gotExp, gotSig := pageExpSig(t, html)
+	if gotExp != expRaw || gotSig != sig {
+		t.Fatalf("page exp/sig = (%q, %q), want (%q, %q)", gotExp, gotSig, expRaw, sig)
 	}
 	csp := resp.Header.Get("Content-Security-Policy")
 	if !strings.Contains(csp, "connect-src https://pdw.example.test;") || !strings.Contains(csp, "default-src 'none'") || resp.Header.Get("Cache-Control") != "no-store" {
 		t.Fatalf("headers: %v", resp.Header)
 	}
-	if _, html := (inlineCall{method: http.MethodGet, path: path + "?after_sign_in=1"}).do(t, srv); !strings.Contains(html, `state: "blocked"`) {
-		t.Fatalf("a sign-in the browser did not keep reads as blocked:\n%s", html)
+	if resp.Header.Get("Access-Control-Allow-Origin") != "" {
+		t.Fatal("the signed page must never be CORS-readable")
 	}
-	// An agent's credential, in the cookie or the header, is signed out.
-	for _, c := range []inlineCall{{cookie: cookieFor("x:agent-token")}, {bearer: "x:master-secret"}, {cookie: "not base64!"}} {
-		c.method, c.path = http.MethodGet, path
-		if _, html := c.do(t, srv); !strings.Contains(html, `state: "signed_out"`) {
-			t.Fatalf("%+v is not signed out", c)
-		}
+	if len(resp.Cookies()) != 0 {
+		t.Fatalf("inline page must not set cookies: %v", resp.Cookies())
 	}
 
-	resp, html = inlineCall{method: http.MethodGet, path: path, cookie: cookieFor("inline-review:reviewer-token")}.do(t, srv)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(html, `state: "ready"`) || !regexp.MustCompile(`pending:\s*true`).MatchString(html) || !strings.Contains(html, "Reply to the venue") {
-		t.Fatalf("ready page:\n%s", html)
-	}
-	if got, want := pageCSRF(t, html), inlineCSRF(cookieFor("inline-review:reviewer-token"), "req-1"); got != want || got == "" {
-		t.Fatalf("csrf %q want %q", got, want)
-	}
-	if resp.Header.Get("Access-Control-Allow-Origin") != "" {
-		t.Fatal("the signed-in page must never be CORS-readable")
+	// Expired signature is refused.
+	currentTime = exp.Add(time.Second)
+	resp, html = inlineCall{method: http.MethodGet, path: basePath + query}.do(t, srv)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(html, `state: "expired"`) || strings.Contains(html, "Reply to the venue") {
+		t.Fatalf("expired page: status=%d\n%s", resp.StatusCode, html)
 	}
 }
 
-func TestInlineApproveAndRejectNeedTheReviewerCookieAndCSRF(t *testing.T) {
+func TestInlineApproveAndRejectNeedValidPresignedSignature(t *testing.T) {
+	currentTime := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time { return currentTime }
 	other := reviewAppRequest()
 	other.ID = "req-2"
-	srv, store := newInlineServer(t, reviewAppRequest(), other)
-	reviewer := cookieFor("inline-review:reviewer-token")
-	csrf := inlineCSRF(reviewer, "req-1")
+	srv, store, signer := newInlineServer(t, now, reviewAppRequest(), other)
+	exp := currentTime.Add(time.Hour)
+	exp1, sig1, _ := signedInlineQuery(signer, "req-1", exp)
+	exp2, sig2, _ := signedInlineQuery(signer, "req-2", exp)
+	objSig := signer.SignObjectDownload("req-1", "", exp)
 	approve := InlineReviewPath + "/requests/req-1/approve"
 
 	for name, c := range map[string]struct {
 		call   inlineCall
 		status int
 	}{
-		"no auth":                 {inlineCall{origin: "null", form: url.Values{"csrf": {csrf}}}, http.StatusUnauthorized},
-		"agent bearer, no cookie": {inlineCall{origin: "null", bearer: "x:agent-token", form: url.Values{"csrf": {csrf}}}, http.StatusUnauthorized},
-		"reviewer bearer header":  {inlineCall{origin: "null", bearer: "x:reviewer-token", form: url.Values{"csrf": {csrf}}}, http.StatusUnauthorized},
-		"agent token in cookie":   {inlineCall{origin: "null", cookie: cookieFor("x:agent-token"), form: url.Values{"csrf": {inlineCSRF(cookieFor("x:agent-token"), "req-1")}}}, http.StatusForbidden},
-		"full token in cookie":    {inlineCall{origin: "null", cookie: cookieFor("x:full-token"), form: url.Values{"csrf": {inlineCSRF(cookieFor("x:full-token"), "req-1")}}}, http.StatusForbidden},
-		"no csrf":                 {inlineCall{origin: "null", cookie: reviewer, form: url.Values{}}, http.StatusForbidden},
-		"another request's csrf":  {inlineCall{origin: "null", cookie: reviewer, form: url.Values{"csrf": {inlineCSRF(reviewer, "req-2")}}}, http.StatusForbidden},
-		"foreign origin":          {inlineCall{origin: "https://evil.example", cookie: reviewer, form: url.Values{"csrf": {csrf}}}, http.StatusForbidden},
-		"no origin":               {inlineCall{cookie: reviewer, form: url.Values{"csrf": {csrf}}}, http.StatusForbidden},
+		"no signature":       {inlineCall{origin: "null", form: url.Values{}}, http.StatusForbidden},
+		"bearer ignored":     {inlineCall{origin: "null", bearer: "x:master-secret", form: url.Values{}}, http.StatusForbidden},
+		"tampered sig":       {inlineCall{origin: "null", form: url.Values{"exp": {exp1}, "sig": {sig1 + "x"}}}, http.StatusForbidden},
+		"another request":    {inlineCall{origin: "null", form: url.Values{"exp": {exp2}, "sig": {sig2}}}, http.StatusForbidden},
+		"object sig refused": {inlineCall{origin: "null", form: url.Values{"exp": {exp1}, "sig": {objSig}}}, http.StatusForbidden},
+		"foreign origin":     {inlineCall{origin: "https://evil.example", form: url.Values{"exp": {exp1}, "sig": {sig1}}}, http.StatusForbidden},
+		"no origin":          {inlineCall{form: url.Values{"exp": {exp1}, "sig": {sig1}}}, http.StatusForbidden},
 	} {
 		c.call.method, c.call.path = http.MethodPost, approve
 		resp, body := c.call.do(t, srv)
@@ -210,10 +194,10 @@ func TestInlineApproveAndRejectNeedTheReviewerCookieAndCSRF(t *testing.T) {
 		}
 	}
 	if len(store.approved) != 0 {
-		t.Fatalf("approved without a reviewer: %v", store.approved)
+		t.Fatalf("approved without valid signature: %v", store.approved)
 	}
 
-	resp, body := inlineCall{method: http.MethodPost, path: approve, origin: "null", cookie: reviewer, form: url.Values{"csrf": {csrf}}}.do(t, srv)
+	resp, body := inlineCall{method: http.MethodPost, path: approve, origin: "null", form: url.Values{"exp": {exp1}, "sig": {sig1}}}.do(t, srv)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"status":"approved"`) || resp.Header.Get("Access-Control-Allow-Origin") != "null" {
 		t.Fatalf("approve: %d %s %v", resp.StatusCode, body, resp.Header)
 	}
@@ -221,32 +205,33 @@ func TestInlineApproveAndRejectNeedTheReviewerCookieAndCSRF(t *testing.T) {
 		t.Fatalf("approved %v by %v", store.approved, store.actors)
 	}
 	// A second approve is a state conflict, not a repeat.
-	if resp, _ := (inlineCall{method: http.MethodPost, path: approve, origin: "null", cookie: reviewer, form: url.Values{"csrf": {csrf}}}).do(t, srv); resp.StatusCode != http.StatusConflict {
+	if resp, _ := (inlineCall{method: http.MethodPost, path: approve, origin: "null", form: url.Values{"exp": {exp1}, "sig": {sig1}}}).do(t, srv); resp.StatusCode != http.StatusConflict {
 		t.Fatalf("second approve: %d", resp.StatusCode)
 	}
 
-	// Reject, from PDW's own origin (a host that frames without a sandbox),
-	// by the master secret, with the reviewer's reason.
-	master := cookieFor("web:master-secret")
-	resp, body = inlineCall{method: http.MethodPost, path: InlineReviewPath + "/requests/req-2/reject", origin: "https://pdw.example.test", cookie: master, form: url.Values{"csrf": {inlineCSRF(master, "req-2")}, "reason": {"wrong recipient"}}}.do(t, srv)
+	// Reject from PDW's own origin with a reason.
+	resp, body = inlineCall{method: http.MethodPost, path: InlineReviewPath + "/requests/req-2/reject", origin: "https://pdw.example.test", form: url.Values{"exp": {exp2}, "sig": {sig2}, "reason": {"wrong recipient"}}}.do(t, srv)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"status":"rejected"`) || store.rejected["req-2"] != "wrong recipient" || resp.Header.Get("Access-Control-Allow-Origin") != "https://pdw.example.test" {
 		t.Fatalf("reject: %d %s %v", resp.StatusCode, body, store.rejected)
 	}
 
-	// Signing out clears the cookie.
-	resp, _ = inlineCall{method: http.MethodPost, path: InlineReviewPath + "/session/sign-out", origin: "null", cookie: reviewer}.do(t, srv)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Set-Cookie"), "Max-Age=0") {
-		t.Fatalf("sign-out: %d %v", resp.StatusCode, resp.Header)
+	// Expired signature on POST is refused.
+	currentTime = exp.Add(time.Second)
+	resp, _ = inlineCall{method: http.MethodPost, path: approve, origin: "null", form: url.Values{"exp": {exp1}, "sig": {sig1}}}.do(t, srv)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expired POST: got %d, want 403", resp.StatusCode)
 	}
 }
 
-// The frame's own script in a mock host: a signed-in reviewer approves in
-// two steps (approve, then confirm), the POST carries the page's CSRF token
-// and nothing else that authorizes it, and the parent view hears "decided".
+// The frame's own script in a mock host: approves in two steps (approve, then
+// confirm), POSTs {exp, sig} without cookies or Authorization headers, and
+// tells the parent view "decided".
 func TestInlineFrameApprovesInTwoStepsAndTellsTheView(t *testing.T) {
-	srv, _ := newInlineServer(t, reviewAppRequest())
-	_, html := inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-1", cookie: cookieFor("inline-review:reviewer-token")}.do(t, srv)
-	data, _ := json.Marshal(map[string]any{"csrf": pageCSRF(t, html)})
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	srv, _, signer := newInlineServer(t, func() time.Time { return now }, reviewAppRequest())
+	expRaw, sig, query := signedInlineQuery(signer, "req-1", now.Add(time.Hour))
+	_, html := inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-1" + query}.do(t, srv)
+	data, _ := json.Marshal(map[string]any{"exp": expRaw, "sig": sig})
 	mcpappstest.Run(t, html, data, `
 const posts = [];
 const f = mount(html, { globals: {
@@ -266,9 +251,9 @@ confirm.click();
 if (!confirm.disabled) fail("the confirm button stayed enabled while submitting");
 const decided = await f.next((m) => m.state === "decided", "decided");
 if (decided.status !== "approved") fail("decided " + JSON.stringify(decided));
-if (posts.length !== 1 || posts[0].path !== "/mutation-review/inline/requests/req-1/approve" || posts[0].init.credentials !== "include") fail("posts " + JSON.stringify(posts));
+if (posts.length !== 1 || posts[0].path !== "/mutation-review/inline/requests/req-1/approve" || posts[0].init.credentials) fail("posts " + JSON.stringify(posts));
 const sent = new URLSearchParams(posts[0].body);
-if (sent.get("csrf") !== data.csrf || [...sent.keys()].length !== 1) fail("body " + posts[0].body);
+if (sent.get("exp") !== data.exp || sent.get("sig") !== data.sig || [...sent.keys()].length !== 2) fail("body " + posts[0].body);
 if (posts[0].init.headers) fail("the frame sent headers of its own");
 `)
 }
@@ -311,38 +296,26 @@ func samplePrintRequest(id, status string) (Request, []byte) {
 	}, pdf
 }
 
-func newInlineServerWithSigner(t *testing.T, now func() time.Time, requests ...Request) (*httptest.Server, *apiFakeStore, *auth.Service) {
-	t.Helper()
-	store := newAPIFakeStore(requests...)
-	signer := auth.NewService([]byte("test-inline-pdf-secret"), now)
-	service := NewService(store, Config{BaseURL: "https://pdw.example.test", Now: now})
-	service.SetPrintDocumentSigner(signer)
-	mux := http.NewServeMux()
-	service.RegisterInlineReview(mux, fakeCredentials)
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	return srv, store, signer
-}
-
-func TestInlinePageIncludesPrintDocumentLinkOnlyWhenSignedIn(t *testing.T) {
+func TestInlinePageIncludesPrintDocumentLinkOnlyWhenSigned(t *testing.T) {
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	req, _ := samplePrintRequest("req-print", StatusPendingReview)
-	srv, _, _ := newInlineServerWithSigner(t, func() time.Time { return now }, req)
+	srv, _, signer := newInlineServer(t, func() time.Time { return now }, req)
 	path := InlineReviewPath + "/requests/req-print"
 
-	// Signed out: never leaks the filename or signed URL.
-	_, signedOutHTML := inlineCall{method: http.MethodGet, path: path}.do(t, srv)
-	if strings.Contains(signedOutHTML, "reading.pdf") || strings.Contains(signedOutHTML, "/pdf") {
-		t.Fatalf("signed-out page leaked print document:\n%s", signedOutHTML)
+	// Unsigned: never leaks the filename or signed URL.
+	resp, unsignedHTML := inlineCall{method: http.MethodGet, path: path}.do(t, srv)
+	if resp.StatusCode != http.StatusForbidden || strings.Contains(unsignedHTML, "reading.pdf") || strings.Contains(unsignedHTML, "/pdf") {
+		t.Fatalf("unsigned page leaked print document: status=%d\n%s", resp.StatusCode, unsignedHTML)
 	}
 
-	// Signed in: includes a signed inline PDF link.
-	_, readyHTML := inlineCall{method: http.MethodGet, path: path, cookie: cookieFor("inline-review:reviewer-token")}.do(t, srv)
+	// Signed: includes a signed inline PDF link.
+	_, _, query := signedInlineQuery(signer, "req-print", now.Add(time.Hour))
+	_, readyHTML := inlineCall{method: http.MethodGet, path: path + query}.do(t, srv)
 	if !strings.Contains(readyHTML, "reading.pdf") {
-		t.Fatalf("signed-in page missing print document filename:\n%s", readyHTML)
+		t.Fatalf("signed page missing print document filename:\n%s", readyHTML)
 	}
 	if !strings.Contains(readyHTML, InlineReviewPath+"/requests/req-print/mutations/mut-print-1/pdf?exp=") || !strings.Contains(readyHTML, `\u0026sig=`) {
-		t.Fatalf("signed-in page missing signed PDF URL:\n%s", readyHTML)
+		t.Fatalf("signed page missing signed PDF URL:\n%s", readyHTML)
 	}
 }
 
@@ -354,14 +327,16 @@ func TestInlinePrintDocumentEndpointSecurityAndHeaders(t *testing.T) {
 	emailReq := reviewAppRequest()
 	emailReq.Mutations[0].ID = "mut-email-1"
 
-	srv, _, signer := newInlineServerWithSigner(t, now, pendingReq, approvedReq, emailReq)
+	srv, _, signer := newInlineServer(t, now, pendingReq, approvedReq, emailReq)
 	pdfPath := InlineReviewPath + "/requests/req-print/mutations/mut-print-1/pdf"
-	reviewer := cookieFor("inline-review:reviewer-token")
 
 	// Signed URL works without any cookie (external browser from T3).
 	exp := currentTime.Add(time.Hour)
-	sig := signer.SignObjectDownload(printDocumentSignPrefix+"req-print", "mut-print-1", exp)
-	signedPath := pdfPath + "?exp=" + url.QueryEscape(strconv.FormatInt(exp.Unix(), 10)) + "&sig=" + url.QueryEscape(sig)
+	signPDF := func(reqID, mutID string) string {
+		sig := signer.SignObjectDownload(printDocumentSignPrefix+reqID, mutID, exp)
+		return InlineReviewPath + "/requests/" + reqID + "/mutations/" + mutID + "/pdf?exp=" + url.QueryEscape(strconv.FormatInt(exp.Unix(), 10)) + "&sig=" + url.QueryEscape(sig)
+	}
+	signedPath := signPDF("req-print", "mut-print-1")
 
 	resp, body := inlineCall{method: http.MethodGet, path: signedPath}.do(t, srv)
 	if resp.StatusCode != http.StatusOK || body != string(pdfBytes) {
@@ -392,32 +367,27 @@ func TestInlinePrintDocumentEndpointSecurityAndHeaders(t *testing.T) {
 		t.Fatalf("signed HEAD: status=%d body=%q ct=%q", resp.StatusCode, body, resp.Header.Get("Content-Type"))
 	}
 
-	// Reviewer cookie also works without query signature.
-	resp, body = inlineCall{method: http.MethodGet, path: pdfPath, cookie: reviewer}.do(t, srv)
-	if resp.StatusCode != http.StatusOK || body != string(pdfBytes) {
-		t.Fatalf("cookie GET: status=%d len=%d", resp.StatusCode, len(body))
-	}
-
-	// Already-approved print request is still viewable.
-	resp, body = inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-approved/mutations/mut-print-1/pdf", cookie: reviewer}.do(t, srv)
+	// Already-approved print request is still viewable with a valid signature.
+	resp, body = inlineCall{method: http.MethodGet, path: signPDF("req-approved", "mut-print-1")}.do(t, srv)
 	if resp.StatusCode != http.StatusOK || body != string(pdfBytes) {
 		t.Fatalf("approved GET: status=%d", resp.StatusCode)
 	}
 
-	// Security failures: auth, non-reviewer, tampered/replayed/expired sig, non-print mutation, missing, bad method.
+	// Security failures: unsigned, bearer ignored, tampered/replayed/cross-purpose/expired sig, non-print mutation, missing, bad method.
+	inlineSig := signer.SignInlineReview("req-print", exp)
+	sig := signer.SignObjectDownload(printDocumentSignPrefix+"req-print", "mut-print-1", exp)
 	for name, tc := range map[string]struct {
 		call   inlineCall
 		status int
 	}{
-		"no auth":               {inlineCall{method: http.MethodGet, path: pdfPath}, http.StatusUnauthorized},
-		"bearer header ignored": {inlineCall{method: http.MethodGet, path: pdfPath, bearer: "x:master-secret"}, http.StatusUnauthorized},
-		"agent cookie":          {inlineCall{method: http.MethodGet, path: pdfPath, cookie: cookieFor("x:agent-token")}, http.StatusForbidden},
-		"full cookie":           {inlineCall{method: http.MethodGet, path: pdfPath, cookie: cookieFor("x:full-token")}, http.StatusForbidden},
+		"no signature":          {inlineCall{method: http.MethodGet, path: pdfPath}, http.StatusForbidden},
+		"bearer header ignored": {inlineCall{method: http.MethodGet, path: pdfPath, bearer: "x:master-secret"}, http.StatusForbidden},
+		"inline sig refused":    {inlineCall{method: http.MethodGet, path: pdfPath + "?exp=" + strconv.FormatInt(exp.Unix(), 10) + "&sig=" + url.QueryEscape(inlineSig)}, http.StatusForbidden},
 		"tampered sig":          {inlineCall{method: http.MethodGet, path: signedPath + "x"}, http.StatusForbidden},
 		"replayed on other req": {inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-approved/mutations/mut-print-1/pdf?exp=" + strconv.FormatInt(exp.Unix(), 10) + "&sig=" + url.QueryEscape(sig)}, http.StatusForbidden},
-		"non-print mutation":    {inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-1/mutations/mut-email-1/pdf", cookie: reviewer}, http.StatusNotFound},
-		"missing request":       {inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/nope/mutations/mut-print-1/pdf", cookie: reviewer}, http.StatusNotFound},
-		"missing mutation":      {inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-print/mutations/nope/pdf", cookie: reviewer}, http.StatusNotFound},
+		"non-print mutation":    {inlineCall{method: http.MethodGet, path: signPDF("req-1", "mut-email-1")}, http.StatusNotFound},
+		"missing request":       {inlineCall{method: http.MethodGet, path: signPDF("nope", "mut-print-1")}, http.StatusNotFound},
+		"missing mutation":      {inlineCall{method: http.MethodGet, path: signPDF("req-print", "nope")}, http.StatusNotFound},
 		"POST refused":          {inlineCall{method: http.MethodPost, path: signedPath, origin: "null"}, http.StatusMethodNotAllowed},
 	} {
 		resp, body := tc.call.do(t, srv)
@@ -437,8 +407,9 @@ func TestInlinePrintDocumentEndpointSecurityAndHeaders(t *testing.T) {
 func TestInlineFrameRendersOpenPDFLinkNextToApproveAndReject(t *testing.T) {
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	req, _ := samplePrintRequest("req-print", StatusPendingReview)
-	srv, _, _ := newInlineServerWithSigner(t, func() time.Time { return now }, req)
-	_, html := inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-print", cookie: cookieFor("inline-review:reviewer-token")}.do(t, srv)
+	srv, _, signer := newInlineServer(t, func() time.Time { return now }, req)
+	_, _, query := signedInlineQuery(signer, "req-print", now.Add(time.Hour))
+	_, html := inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-print" + query}.do(t, srv)
 	mcpappstest.Run(t, html, []byte("{}"), `
 const f = mount(html, { globals: {
   location: { pathname: "/mutation-review/inline/requests/req-print", replace() {} },
@@ -492,11 +463,16 @@ func TestInlineFrameRendersPrintLinksForDecidedAndMultiDocRequests(t *testing.T)
 	missingBytesReq, _ := samplePrintRequest("req-missing", StatusPendingReview)
 	delete(missingBytesReq.Mutations[0].Payload, "data_base64")
 
-	srv, _, _ := newInlineServerWithSigner(t, func() time.Time { return now }, approvedReq, multiReq, corruptReq, missingBytesReq)
-	reviewer := cookieFor("inline-review:reviewer-token")
+	srv, _, signer := newInlineServer(t, func() time.Time { return now }, approvedReq, multiReq, corruptReq, missingBytesReq)
+	exp := now.Add(time.Hour)
+	signPDF := func(reqID, mutID string) string {
+		sig := signer.SignObjectDownload(printDocumentSignPrefix+reqID, mutID, exp)
+		return InlineReviewPath + "/requests/" + reqID + "/mutations/" + mutID + "/pdf?exp=" + url.QueryEscape(strconv.FormatInt(exp.Unix(), 10)) + "&sig=" + url.QueryEscape(sig)
+	}
 
 	// Decided print request still renders an Open PDF link.
-	_, approvedHTML := inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-approved", cookie: reviewer}.do(t, srv)
+	_, _, approvedQuery := signedInlineQuery(signer, "req-approved", exp)
+	_, approvedHTML := inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-approved" + approvedQuery}.do(t, srv)
 	mcpappstest.Run(t, approvedHTML, []byte("{}"), `
 const f = mount(html, { globals: {
   location: { pathname: "/mutation-review/inline/requests/req-approved", replace() {} },
@@ -511,7 +487,8 @@ if (!link || !/Open PDF/.test(link.textContent)) fail("decided print request mis
 `)
 
 	// Multi-document print request labels each link with its filename.
-	_, multiHTML := inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-multi", cookie: reviewer}.do(t, srv)
+	_, _, multiQuery := signedInlineQuery(signer, "req-multi", exp)
+	_, multiHTML := inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-multi" + multiQuery}.do(t, srv)
 	mcpappstest.Run(t, multiHTML, []byte("{}"), `
 const f = mount(html, { globals: {
   location: { pathname: "/mutation-review/inline/requests/req-multi", replace() {} },
@@ -527,10 +504,10 @@ if (links.length !== 2 || !/reading\.pdf/.test(links[0]) || !/appendix\.pdf/.tes
 `)
 
 	// Corrupt hash -> 500; missing bytes -> 404.
-	if resp, _ := (inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-corrupt/mutations/mut-print-1/pdf", cookie: reviewer}).do(t, srv); resp.StatusCode != http.StatusInternalServerError {
+	if resp, _ := (inlineCall{method: http.MethodGet, path: signPDF("req-corrupt", "mut-print-1")}).do(t, srv); resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("corrupt pdf status = %d, want 500", resp.StatusCode)
 	}
-	if resp, _ := (inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-missing/mutations/mut-print-1/pdf", cookie: reviewer}).do(t, srv); resp.StatusCode != http.StatusNotFound {
+	if resp, _ := (inlineCall{method: http.MethodGet, path: signPDF("req-missing", "mut-print-1")}).do(t, srv); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("missing pdf status = %d, want 404", resp.StatusCode)
 	}
 }

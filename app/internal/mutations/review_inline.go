@@ -1,101 +1,80 @@
 package mutations
 
 import (
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	_ "embed"
+	"encoding/base64"
 	"errors"
 	"html/template"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
-
-	"github.com/zachlatta/personal-data-warehouse/app/internal/auth"
 )
 
 // Inline approve and reject inside the MCP App view (review_app.go).
 //
-// The view is mounted by the host (T3 Code) in an opaque-origin sandboxed
-// iframe, and everything it can reach -- its HTML from resources/read, the
-// tools it calls -- goes through the agent's own MCP session. So nothing the
-// view holds may authorize a decision. The human's credential has to come
-// from the human, and the decision has to happen in a document the agent
-// cannot read or script:
+// The view is mounted by the host (T3 Code, etc.) in an opaque-origin
+// sandboxed iframe. Third-party partitioned cookies do not hold reliably in
+// embedded host webviews, so the inline review surface uses short-lived
+// presigned URLs instead of cookies or logins:
 //
-//   - The view embeds this page from PDW's own origin (the view's
-//     _meta.ui.csp.frameDomains names exactly that origin). Nested frames
-//     inherit the host's sandbox, so it too may have an opaque origin; it
-//     never relies on PDW's localStorage or on 'self'.
-//   - The reviewer signs in here once, with a reviewer-scope token or the
-//     master secret (what the web app's token gate takes). Agent, full,
-//     issuer and OAuth-connector tokens are refused (CanReview). The
-//     credential goes into an HttpOnly, Secure, SameSite=None, Partitioned
-//     cookie: it is sent only to PDW, never readable by script, and -- being
-//     partitioned -- exists only under the top-level site the reviewer signed
-//     in from (the T3 Code window), so another website that frames this page
-//     or posts to it has no cookie to send. The cookie is re-authenticated on
-//     every request, so revoking the token ends the session.
-//   - Approve and reject are POSTs that need, besides the cookie, a CSRF
-//     token derived from the credential and the request id. It is written
-//     only into this page's HTML, which is never served with CORS headers,
-//     so neither the view, another MCP App view nor any other page can read
-//     it. A cross-site POST also has to come from Origin "null" (a sandboxed
-//     frame) or PDW's own origin.
-//   - An MCP or Authorization-header credential is ignored here: only the
-//     cookie counts. No MCP tool approves, rejects or runs anything, and none
-//     mints this cookie.
-//
-// Where the browser keeps no third-party cookie (Safari, a hardened profile)
-// or PDW has no public base URL, the view falls back to opening the full
-// review page (ui/open-link) and keeps polling the request's status.
+//   - When the view calls the app-only mutation_review_status tool, PDW mints
+//     a presigned inline_url for that one request ID with an HMAC-SHA256
+//     signature derived from a dedicated HKDF subkey (pdw/inline-review/v1)
+//     and a bounded expiry (inlineReviewLinkTTL).
+//   - The view embeds that presigned URL from PDW's own origin (named in
+//     _meta.ui.csp.frameDomains). GET verifies (requestID, exp, sig) in
+//     constant time before reading the request, and never serves CORS headers.
+//   - Approve and reject are two-click form POSTs carrying the verified
+//     (exp, sig) pair in the POST body (no cookies, no Authorization header).
+//     Each POST checks Origin ("null" for a sandboxed frame or PDW's own
+//     origin) and re-verifies (requestID, exp, sig) in constant time.
+//   - Print proposal PDFs on the inline card carry their own short-lived
+//     presigned URLs (printDocumentInlineURL) verified under the separate
+//     object-download subkey.
+//   - Where PDW has no public base URL or the host refuses the frame, the view
+//     falls back to opening the full review page (ui/open-link) and keeps
+//     polling the request's status.
 
 const (
 	// InlineReviewPath is the inline approval surface the view frames.
 	InlineReviewPath = ReviewPath + "/inline"
-	// InlineReviewCookie holds the reviewer's credential for it.
-	InlineReviewCookie = "pdw_inline_review"
-	// inlineReviewClientName is the client name a bare pasted token gets.
-	inlineReviewClientName = "inline-review"
 	// inlineReviewActor is recorded as who approved or rejected.
-	inlineReviewActor     = apiReviewerActorPrefix + "inline"
-	inlineReviewCookieAge = 30 * 24 * time.Hour
+	inlineReviewActor = apiReviewerActorPrefix + "inline"
+	// inlineReviewLinkTTL bounds how long one presigned inline review URL is valid.
+	inlineReviewLinkTTL = 24 * time.Hour
 )
 
-// CredentialAuthenticator resolves a "<client>:<token>" credential the way
-// the static bearer does (auth.Service.AuthenticateCredential).
-type CredentialAuthenticator func(r *http.Request, credential string) (auth.Principal, error)
+// InlineReviewSigner signs and verifies short-lived presigned URLs for the
+// MCP App inline review frame (*auth.Service implements it).
+type InlineReviewSigner interface {
+	SignInlineReview(requestID string, exp time.Time) string
+	VerifyInlineReview(requestID, expRaw, sig string) error
+}
 
 //go:embed review_inline.html
 var reviewInlineHTML string
 
 var reviewInlineTemplate = template.Must(template.New("inline").Parse(reviewInlineHTML))
 
-// RegisterInlineReview mounts the inline approval surface. It needs PDW's
-// public base URL: without one the view never frames it.
-func (s *Service) RegisterInlineReview(mux *http.ServeMux, authenticate CredentialAuthenticator) {
-	if s == nil || authenticate == nil {
+// RegisterInlineReview mounts the presigned inline approval surface.
+func (s *Service) RegisterInlineReview(mux *http.ServeMux) {
+	if s == nil {
 		return
 	}
-	h := &inlineReview{service: s, authenticate: authenticate}
-	mux.Handle(InlineReviewPath+"/", h)
+	mux.Handle(InlineReviewPath+"/", &inlineReview{service: s})
 }
 
 type inlineReview struct {
-	service      *Service
-	authenticate CredentialAuthenticator
+	service *Service
 }
 
 func (h *inlineReview) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, InlineReviewPath+"/")
 	parts := strings.Split(rest, "/")
 	switch {
-	case rest == "session" && r.Method == http.MethodPost:
-		h.signIn(w, r)
-	case rest == "session/sign-out" && r.Method == http.MethodPost:
-		h.signOut(w, r)
 	case len(parts) == 2 && parts[0] == "requests" && parts[1] != "" && r.Method == http.MethodGet:
 		h.page(w, r, parts[1])
 	case len(parts) == 3 && parts[0] == "requests" && parts[1] != "" && (parts[2] == "approve" || parts[2] == "reject") && r.Method == http.MethodPost:
@@ -107,29 +86,25 @@ func (h *inlineReview) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// reviewer is the cookie's principal when it may decide mutation requests.
-// credential is the raw cookie value, the CSRF key.
-func (h *inlineReview) reviewer(r *http.Request) (principal auth.Principal, credential string, signedIn bool) {
-	cookie, err := r.Cookie(InlineReviewCookie)
-	if err != nil || cookie.Value == "" {
-		return auth.Principal{}, "", false
+// inlineReviewURL returns a short-lived presigned URL for one request's inline
+// review frame, or "" when no public base URL or signer is configured.
+func (s *Service) inlineReviewURL(requestID string) string {
+	origin := s.origin()
+	if origin == "" || s.inlineSigner == nil || requestID == "" {
+		return ""
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(cookie.Value)
-	if err != nil {
-		return auth.Principal{}, "", false
-	}
-	principal, err = h.authenticate(r, string(raw))
-	if err != nil || !principal.CanReview() {
-		return auth.Principal{}, "", false
-	}
-	return principal, cookie.Value, true
+	exp := s.now().Add(inlineReviewLinkTTL)
+	sig := s.inlineSigner.SignInlineReview(requestID, exp)
+	return origin + InlineReviewPath + "/requests/" + url.PathEscape(requestID) +
+		"?exp=" + strconv.FormatInt(exp.Unix(), 10) +
+		"&sig=" + url.QueryEscape(sig)
 }
 
-// inlineCSRF binds a decision to the signed-in credential and one request.
-func inlineCSRF(credential, requestID string) string {
-	mac := hmac.New(sha256.New, []byte(credential))
-	mac.Write([]byte("pdw-inline-review-csrf\x00" + requestID))
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+func (h *inlineReview) verifySignature(requestID, expRaw, sig string) bool {
+	if h.service == nil || h.service.inlineSigner == nil {
+		return false
+	}
+	return h.service.inlineSigner.VerifyInlineReview(requestID, expRaw, sig) == nil
 }
 
 // origin is PDW's public origin (scheme://host), "" without a base URL.
@@ -143,8 +118,7 @@ func (s *Service) origin() string {
 
 // allowedOrigin admits a POST from a sandboxed frame (Origin "null") or from
 // PDW itself, and echoes it for CORS so the frame can read the answer. The
-// GET page is never served with CORS headers: its CSRF token stays unreadable
-// to every other document.
+// GET page is never served with CORS headers.
 func (h *inlineReview) allowedOrigin(w http.ResponseWriter, r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin != "null" && (origin == "" || origin != h.service.origin()) {
@@ -152,81 +126,20 @@ func (h *inlineReview) allowedOrigin(w http.ResponseWriter, r *http.Request) boo
 		return false
 	}
 	w.Header().Set("Access-Control-Allow-Origin", origin)
-	w.Header().Set("Access-Control-Allow-Credentials", "true")
 	w.Header().Add("Vary", "Origin")
 	return true
-}
-
-func (h *inlineReview) signIn(w http.ResponseWriter, r *http.Request) {
-	if !h.allowedOrigin(w, r) {
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		inlineJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid form"})
-		return
-	}
-	credential := strings.TrimSpace(r.PostForm.Get("token"))
-	if credential == "" {
-		inlineJSON(w, http.StatusBadRequest, map[string]any{"error": "paste a reviewer token"})
-		return
-	}
-	if !strings.Contains(credential, ":") {
-		credential = inlineReviewClientName + ":" + credential
-	}
-	principal, err := h.authenticate(r, credential)
-	if err != nil {
-		inlineJSON(w, http.StatusUnauthorized, map[string]any{"error": "that token was not accepted"})
-		return
-	}
-	if !principal.CanReview() {
-		inlineJSON(w, http.StatusForbidden, map[string]any{"error": "only a reviewer token can approve here; agent tokens never can"})
-		return
-	}
-	http.SetCookie(w, inlineCookie(base64.RawURLEncoding.EncodeToString([]byte(credential)), int(inlineReviewCookieAge.Seconds())))
-	inlineJSON(w, http.StatusOK, map[string]any{"signed_in": true})
-}
-
-func (h *inlineReview) signOut(w http.ResponseWriter, r *http.Request) {
-	if !h.allowedOrigin(w, r) {
-		return
-	}
-	http.SetCookie(w, inlineCookie("", -1))
-	inlineJSON(w, http.StatusOK, map[string]any{"signed_in": false})
-}
-
-func inlineCookie(value string, maxAge int) *http.Cookie {
-	return &http.Cookie{
-		Name:        InlineReviewCookie,
-		Value:       value,
-		Path:        InlineReviewPath + "/",
-		MaxAge:      maxAge,
-		Secure:      true,
-		HttpOnly:    true,
-		SameSite:    http.SameSiteNoneMode,
-		Partitioned: true,
-	}
 }
 
 func (h *inlineReview) decide(w http.ResponseWriter, r *http.Request, requestID, action string) {
 	if !h.allowedOrigin(w, r) {
 		return
 	}
-	_, credential, signedIn := h.reviewer(r)
-	if !signedIn {
-		if _, err := r.Cookie(InlineReviewCookie); err != nil {
-			inlineJSON(w, http.StatusUnauthorized, map[string]any{"error": "sign in to PDW here first"})
-			return
-		}
-		inlineJSON(w, http.StatusForbidden, map[string]any{"error": reviewerOnlyMessage})
-		return
-	}
 	if err := r.ParseForm(); err != nil {
 		inlineJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid form"})
 		return
 	}
-	want := inlineCSRF(credential, requestID)
-	if !hmac.Equal([]byte(r.PostForm.Get("csrf")), []byte(want)) {
-		inlineJSON(w, http.StatusForbidden, map[string]any{"error": "this approval did not come from PDW's review frame; reload it"})
+	if !h.verifySignature(requestID, r.PostForm.Get("exp"), r.PostForm.Get("sig")) {
+		inlineJSON(w, http.StatusForbidden, map[string]any{"error": "this inline review link is invalid or expired; refresh status or open review in PDW"})
 		return
 	}
 	var (
@@ -261,17 +174,17 @@ type inlinePrintDocument struct {
 }
 
 type inlinePage struct {
-	Nonce      string
-	Origin     string
-	State      string
-	RequestID  string
-	Title      string
-	Status     string
-	Mutations  int
-	CSRF       string
-	SignedInAs string
-	Pending    bool
-	Documents  []inlinePrintDocument
+	Nonce     string
+	Origin    string
+	State     string
+	RequestID string
+	Title     string
+	Status    string
+	Mutations int
+	Exp       string
+	Sig       string
+	Pending   bool
+	Documents []inlinePrintDocument
 }
 
 func (h *inlineReview) printDocument(w http.ResponseWriter, r *http.Request, requestID, mutationID string) {
@@ -280,22 +193,9 @@ func (h *inlineReview) printDocument(w http.ResponseWriter, r *http.Request, req
 		return
 	}
 	query := r.URL.Query()
-	expRaw, sig := query.Get("exp"), query.Get("sig")
-	if expRaw != "" || sig != "" {
-		if h.service.printDocSigner == nil || h.service.printDocSigner.VerifyObjectDownload(printDocumentSignPrefix+requestID, mutationID, expRaw, sig) != nil {
-			http.Error(w, "invalid or expired link", http.StatusForbidden)
-			return
-		}
-	} else {
-		_, _, signedIn := h.reviewer(r)
-		if !signedIn {
-			if _, err := r.Cookie(InlineReviewCookie); err != nil {
-				http.Error(w, "sign in to PDW here first", http.StatusUnauthorized)
-				return
-			}
-			http.Error(w, reviewerOnlyMessage, http.StatusForbidden)
-			return
-		}
+	if h.service.printDocSigner == nil || h.service.printDocSigner.VerifyObjectDownload(printDocumentSignPrefix+requestID, mutationID, query.Get("exp"), query.Get("sig")) != nil {
+		http.Error(w, "invalid or expired link", http.StatusForbidden)
+		return
 	}
 	doc, err := h.service.getPrintDocument(r.Context(), requestID, mutationID)
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrPrintDocumentMissing) {
@@ -320,35 +220,33 @@ func (h *inlineReview) page(w http.ResponseWriter, r *http.Request, requestID st
 		return
 	}
 	data := inlinePage{Nonce: base64.RawStdEncoding.EncodeToString(nonce), Origin: h.service.origin(), RequestID: requestID}
-	principal, credential, signedIn := h.reviewer(r)
-	switch {
-	case !signedIn && r.URL.Query().Get("after_sign_in") == "1":
-		// The sign-in answered 200 with a cookie this browser then did not
-		// send: it keeps no third-party cookies here.
-		data.State = "blocked"
-	case !signedIn:
-		data.State = "signed_out"
-	default:
+	query := r.URL.Query()
+	expRaw, sig := query.Get("exp"), query.Get("sig")
+	httpStatus := http.StatusOK
+	if !h.verifySignature(requestID, expRaw, sig) {
+		data.State = "expired"
+		httpStatus = http.StatusForbidden
+	} else {
 		request, err := h.service.store.GetRequest(r.Context(), requestID, MutationPage{Limit: 1})
 		if err != nil {
 			data.State = "not_found"
-			break
-		}
-		data.State = "ready"
-		data.Title = request.Title
-		data.Status = request.Status
-		data.Mutations = request.MutationCount
-		data.Pending = request.Status == StatusPendingReview
-		data.CSRF = inlineCSRF(credential, requestID)
-		data.SignedInAs = principal.ClientName
-		if refs := h.service.listPrintDocumentRefs(r.Context(), request); len(refs) > 0 {
-			data.Documents = make([]inlinePrintDocument, 0, len(refs))
-			for _, ref := range refs {
-				data.Documents = append(data.Documents, inlinePrintDocument{
-					ID:       ref.MutationID,
-					Filename: ref.Filename,
-					URL:      h.service.printDocumentInlineURL(request.ID, ref.MutationID),
-				})
+		} else {
+			data.State = "ready"
+			data.Title = request.Title
+			data.Status = request.Status
+			data.Mutations = request.MutationCount
+			data.Pending = request.Status == StatusPendingReview
+			data.Exp = expRaw
+			data.Sig = sig
+			if refs := h.service.listPrintDocumentRefs(r.Context(), request); len(refs) > 0 {
+				data.Documents = make([]inlinePrintDocument, 0, len(refs))
+				for _, ref := range refs {
+					data.Documents = append(data.Documents, inlinePrintDocument{
+						ID:       ref.MutationID,
+						Filename: ref.Filename,
+						URL:      h.service.printDocumentInlineURL(request.ID, ref.MutationID),
+					})
+				}
 			}
 		}
 	}
@@ -361,6 +259,7 @@ func (h *inlineReview) page(w http.ResponseWriter, r *http.Request, requestID st
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(httpStatus)
 	if err := reviewInlineTemplate.Execute(w, data); err != nil {
 		http.Error(w, "could not render", http.StatusInternalServerError)
 	}

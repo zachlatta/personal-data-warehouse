@@ -302,31 +302,47 @@ const frame = () => v.document.getElementById("inline-frame").children[0];
 const note = () => v.document.getElementById("inline-note");
 `
 
-// Inline approve: the view frames PDW's own origin for this request only,
-// sizes the frame from its messages, and on the frame's "decided" polls the
-// status at once and removes the frame once the request has run.
+// Inline approve: the view frames PDW's presigned URL for this request only,
+// sizes the frame from its messages, refreshes once on an expired link, and on
+// the frame's "decided" polls the status at once and removes the frame once the
+// request has run.
 func TestReviewAppFramesPDWForInlineApproval(t *testing.T) {
-	service := NewService(newAPIFakeStore(reviewAppRequest()), Config{BaseURL: "https://pdw.example.test"})
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	signer := auth.NewService([]byte("test-app-secret"), func() time.Time { return now })
+	service := NewService(newAPIFakeStore(reviewAppRequest()), Config{BaseURL: "https://pdw.example.test", Now: func() time.Time { return now }})
+	service.SetInlineReviewSigner(signer)
 	status, _ := service.ReviewStatus(agentContext("tok-a", "agent-a"), ReviewStatusInput{RequestID: "req-1"})
+	if !strings.HasPrefix(status.InlineURL, "https://pdw.example.test/mutation-review/inline/requests/req-1?exp=") || !strings.Contains(status.InlineURL, "&sig=") {
+		t.Fatalf("inline_url = %q", status.InlineURL)
+	}
+	refreshed := status
+	refreshed.InlineURL = "https://pdw.example.test/mutation-review/inline/requests/req-1?exp=9999999999&sig=kid.fresh"
 	done := status
-	done.Status, done.Terminal = "succeeded", true
-	data, _ := json.Marshal(map[string]any{"pending": status, "done": done})
+	done.Status, done.Terminal, done.InlineURL = "succeeded", true, ""
+	data, _ := json.Marshal(map[string]any{"pending": status, "refreshed": refreshed, "done": done})
 	mcpappstest.Run(t, ReviewAppHTML("https://pdw.example.test"), data, reviewAppScenarioPrelude+`
 const first = await v.next((m) => m.method === "tools/call", "first poll");
 v.respond(first.id, { content: [{ type: "text", text: JSON.stringify(data.pending) }] });
 await v.settle();
 const f = frame();
 if (!f || f.tagName !== "IFRAME") fail("no frame");
-if (f.getAttribute("src") !== "https://pdw.example.test/mutation-review/inline/requests/req-1") fail("frame src " + f.getAttribute("src"));
+if (f.getAttribute("src") !== data.pending.inline_url) fail("frame src " + f.getAttribute("src"));
 if (v.document.getElementById("inline").hidden) fail("inline section hidden");
 f.contentWindow = { name: "pdw-frame" };
 // A message from some other window claiming to be PDW is ignored.
 v.deliverFrom({ name: "impostor" }, { source: "pdw-inline-review", requestId: "req-1", state: "decided", height: 999 });
 v.deliverFrom(f.contentWindow, { source: "pdw-inline-review", requestId: "other", state: "decided", height: 999 });
-v.deliverFrom(f.contentWindow, { source: "pdw-inline-review", requestId: "req-1", state: "signed_out", height: 150 });
+v.deliverFrom(f.contentWindow, { source: "pdw-inline-review", requestId: "req-1", state: "ready", height: 150 });
 if (f.style.height !== "150px") fail("frame height " + f.style.height);
-if (!/Sign in once/.test(note().textContent)) fail("signed-out note: " + note().textContent);
-v.deliverFrom(f.contentWindow, { source: "pdw-inline-review", requestId: "req-1", state: "decided", height: 90 });
+// An expired link refreshes status once and mounts the fresh presigned URL.
+v.deliverFrom(f.contentWindow, { source: "pdw-inline-review", requestId: "req-1", state: "expired", height: 60 });
+const refreshPoll = await v.next((m) => m.method === "tools/call", "refresh after expired");
+v.respond(refreshPoll.id, { content: [{ type: "text", text: JSON.stringify(data.refreshed) }] });
+await v.settle();
+const f2 = frame();
+if (!f2 || f2.getAttribute("src") !== data.refreshed.inline_url) fail("did not remount with fresh url: " + (f2 && f2.getAttribute("src")));
+f2.contentWindow = { name: "pdw-frame-2" };
+v.deliverFrom(f2.contentWindow, { source: "pdw-inline-review", requestId: "req-1", state: "decided", height: 90 });
 const after = await v.next((m) => m.method === "tools/call", "poll after the decision");
 v.respond(after.id, { content: [{ type: "text", text: JSON.stringify(data.done) }] });
 await v.settle();
@@ -335,12 +351,17 @@ if (v.document.getElementById("status").textContent !== "succeeded") fail("statu
 `)
 }
 
-// Fallbacks: no public base URL frames nothing; a browser that keeps no
-// third-party cookie, or a frame the host never loads, leaves the review
-// link -- and polling still shows the decision made there.
+// Fallbacks: no public base URL or no valid presigned inline_url frames
+// nothing; a frame the host never loads times out to the review link -- and
+// polling still shows the decision made there.
 func TestReviewAppFallsBackToTheReviewLink(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	signer := auth.NewService([]byte("test-app-secret"), func() time.Time { return now })
 	service := NewService(newAPIFakeStore(reviewAppRequest()), Config{})
 	status, _ := service.ReviewStatus(agentContext("tok-a", "agent-a"), ReviewStatusInput{RequestID: "req-1"})
+	if status.InlineURL != "" {
+		t.Fatalf("inline_url without base url = %q", status.InlineURL)
+	}
 	data, _ := json.Marshal(map[string]any{"pending": status})
 	mcpappstest.Run(t, ReviewAppHTML(""), data, reviewAppScenarioPrelude+`
 const poll = await v.next((m) => m.method === "tools/call", "poll");
@@ -352,22 +373,30 @@ v.document.getElementById("open").click();
 const link = await v.next((m) => m.method === "ui/open-link", "open-link");
 if (link.params.url !== "https://pdw.example.test/mutation-review/requests/req-1") fail("link " + link.params.url);
 `)
-	mcpappstest.Run(t, ReviewAppHTML("https://pdw.example.test"), data, reviewAppScenarioPrelude+`
-await v.settle();
-const f = frame();
-f.contentWindow = {};
-v.deliverFrom(f.contentWindow, { source: "pdw-inline-review", requestId: "req-1", state: "blocked", height: 60 });
-if (frame()) fail("kept a frame that cannot sign in");
-if (!/third-party cookies/.test(note().textContent)) fail("blocked note: " + note().textContent);
 
-// A frame that never answers (the host refused it) times out to the link.
-const w = mount(html, { timeScale: 0.01 });
-const winit = await w.next((m) => m.method === "ui/initialize", "init");
-w.respond(winit.id, {});
-w.notify("ui/notifications/tool-result", { content: [{ type: "text", text: JSON.stringify({ request_id: "req-1", approval_url: "https://pdw.example.test/mutation-review/requests/req-1", status: "pending_review" }) }] });
+	// Unsafe or missing inline_url is never framed.
+	badStatus := status
+	badStatus.InlineURL = "https://evil.example/mutation-review/inline/requests/req-1?exp=1&sig=s"
+	badData, _ := json.Marshal(map[string]any{"pending": badStatus})
+	mcpappstest.Run(t, ReviewAppHTML("https://pdw.example.test"), badData, reviewAppScenarioPrelude+`
+const poll = await v.next((m) => m.method === "tools/call", "poll");
+v.respond(poll.id, { content: [{ type: "text", text: JSON.stringify(data.pending) }] });
+await v.settle();
+if (frame()) fail("framed an untrusted inline_url");
+if (!/unavailable/.test(note().textContent)) fail("unavailable note: " + note().textContent);
+`)
+
+	// A frame that never answers (the host refused it) times out to the link.
+	signedSvc := NewService(newAPIFakeStore(reviewAppRequest()), Config{BaseURL: "https://pdw.example.test", Now: func() time.Time { return now }})
+	signedSvc.SetInlineReviewSigner(signer)
+	signedStatus, _ := signedSvc.ReviewStatus(agentContext("tok-a", "agent-a"), ReviewStatusInput{RequestID: "req-1"})
+	signedData, _ := json.Marshal(map[string]any{"pending": signedStatus})
+	mcpappstest.Run(t, ReviewAppHTML("https://pdw.example.test"), signedData, reviewAppScenarioPrelude+`
+const poll = await v.next((m) => m.method === "tools/call", "poll");
+v.respond(poll.id, { content: [{ type: "text", text: JSON.stringify(data.pending) }] });
 await new Promise((r) => setTimeout(r, 150));
-if (w.document.getElementById("inline-frame").children.length) fail("a silent frame was kept");
-if (!/could not load/.test(w.document.getElementById("inline-note").textContent)) fail("timeout note");
+if (frame()) fail("a silent frame was kept");
+if (!/could not load/.test(note().textContent)) fail("timeout note: " + note().textContent);
 `)
 }
 
@@ -388,7 +417,10 @@ if (more.length) fail("kept polling a missing request: " + more.length);
 // only forwards URLs on PDW's own origin whose path is a single mutation's
 // /pdf endpoint for the active request.
 func TestReviewAppOpensValidatedInlinePDFLink(t *testing.T) {
-	service := NewService(newAPIFakeStore(reviewAppRequest()), Config{BaseURL: "https://pdw.example.test"})
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	signer := auth.NewService([]byte("test-app-secret"), func() time.Time { return now })
+	service := NewService(newAPIFakeStore(reviewAppRequest()), Config{BaseURL: "https://pdw.example.test", Now: func() time.Time { return now }})
+	service.SetInlineReviewSigner(signer)
 	status, _ := service.ReviewStatus(agentContext("tok-a", "agent-a"), ReviewStatusInput{RequestID: "req-1"})
 	data, _ := json.Marshal(map[string]any{"pending": status})
 	mcpappstest.Run(t, ReviewAppHTML("https://pdw.example.test"), data, reviewAppScenarioPrelude+`

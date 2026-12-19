@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -331,35 +332,14 @@ if (link.params.url !== "https://pdw.example.test/mutation-review/requests/req-a
 `)
 }
 
-func mintToken(t *testing.T, srv *httptest.Server, scope string) (secret, id string) {
-	t.Helper()
-	status, body := apiRequest(t, srv, http.MethodPost, "/api/auth/tokens", "admin:"+muxAPITestSecret, `{"client_name":"`+scope+`-client","scope":"`+scope+`","ttl":"2h"}`)
-	if status != http.StatusCreated {
-		t.Fatalf("mint %s: %d %s", scope, status, body)
-	}
-	var minted struct {
-		Token string `json:"token"`
-		Info  struct {
-			ID string `json:"id"`
-		} `json:"info"`
-	}
-	if err := json.Unmarshal([]byte(body), &minted); err != nil {
-		t.Fatal(err)
-	}
-	return minted.Token, minted.Info.ID
-}
-
 // inlinePost posts a form to the inline review surface the way PDW's frame
-// does from a sandboxed iframe: Origin null, the cookie, no Authorization
+// does from a sandboxed iframe: Origin null, no cookies, no Authorization
 // unless a test adds one.
-func inlinePost(t *testing.T, srv *httptest.Server, path, cookie, bearer string, form url.Values) (int, string, *http.Response) {
+func inlinePost(t *testing.T, srv *httptest.Server, path, bearer string, form url.Values) (int, string, *http.Response) {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Origin", "null")
-	if cookie != "" {
-		req.AddCookie(&http.Cookie{Name: mutations.InlineReviewCookie, Value: cookie})
-	}
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
@@ -372,28 +352,28 @@ func inlinePost(t *testing.T, srv *httptest.Server, path, cookie, bearer string,
 	return resp.StatusCode, string(raw), resp
 }
 
-func inlinePage(t *testing.T, srv *httptest.Server, requestID, cookie string) string {
+func inlineGet(t *testing.T, srv *httptest.Server, pathAndQuery string) (int, string) {
 	t.Helper()
-	req, _ := http.NewRequest(http.MethodGet, srv.URL+mutations.InlineReviewPath+"/requests/"+requestID, nil)
-	if cookie != "" {
-		req.AddCookie(&http.Cookie{Name: mutations.InlineReviewCookie, Value: cookie})
-	}
-	resp, err := srv.Client().Do(req)
+	resp, err := srv.Client().Get(srv.URL + pathAndQuery)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
-	return string(raw)
+	return resp.StatusCode, string(raw)
 }
 
-var inlineCSRFPattern = regexp.MustCompile(`csrf: "([^"]*)"`)
+var (
+	inlineExpPattern = regexp.MustCompile(`exp: "([^"]*)"`)
+	inlineSigPattern = regexp.MustCompile(`sig: "([^"]*)"`)
+)
 
-// Inline approve end to end on PDW's real auth: only a reviewer credential
-// signs in (agent, full and MCP OAuth tokens are refused), the decision needs
-// that cookie plus the page's CSRF token, an Authorization header counts for
-// nothing, and revoking the reviewer token ends the inline session.
-func TestInlineApprovalUsesOnlyTheReviewersOwnCredential(t *testing.T) {
+// Inline approve end to end on PDW's real /mcp and /mutation-review/inline/:
+// mutation_review_status returns a presigned inline_url for the pending
+// request, no cookies or sign-in are needed, unsigned/tampered/bearer-only
+// requests and legacy session routes are refused, and approving updates the
+// request status visible to the view.
+func TestInlineApprovalUsesPresignedSignatureEndToEnd(t *testing.T) {
 	store := &appsMutationStore{requests: map[string]mutations.Request{}}
 	srv := newMCPAppsTestServer(t, store)
 	agentOAuth := oauthAccessToken(t, srv)
@@ -411,67 +391,74 @@ func TestInlineApprovalUsesOnlyTheReviewersOwnCredential(t *testing.T) {
 		"title": "Archive old mail", "reason": "inbox zero",
 		"mutations": []any{map[string]any{"type": "gmail.archive_threads", "account": "zach@example.test", "thread_ids": []any{"t1"}}},
 	}}))
-	if !strings.Contains(proposed, "req-apps") {
-		t.Fatalf("propose: %s", proposed)
+	if !strings.Contains(proposed, "req-apps") || strings.Contains(proposed, "sig=") {
+		t.Fatalf("propose should not include presigned inline sig: %s", proposed)
 	}
 
-	agent, _ := mintToken(t, srv, "agent")
-	full, _ := mintToken(t, srv, "full")
-	reviewer, reviewerID := mintToken(t, srv, "reviewer")
-	signIn := mutations.InlineReviewPath + "/session"
-	for name, token := range map[string]string{"agent": agent, "full": full, "mcp oauth": agentOAuth, "garbage": "nope"} {
-		status, body, resp := inlinePost(t, srv, signIn, "", "", url.Values{"token": {token}})
-		if (status != http.StatusUnauthorized && status != http.StatusForbidden) || len(resp.Cookies()) != 0 {
-			t.Fatalf("%s token signed in: %d %s", name, status, body)
-		}
+	statusText, isError := toolResultText(t, mcpRPC(t, srv, agentOAuth, "tools/call", map[string]any{"name": mutations.ReviewStatusToolName, "arguments": map[string]any{"request_id": "req-apps"}}))
+	if isError {
+		t.Fatalf("status: %s", statusText)
 	}
-	status, body, resp := inlinePost(t, srv, signIn, "", "", url.Values{"token": {reviewer}})
-	if status != http.StatusOK || len(resp.Cookies()) != 1 {
-		t.Fatalf("reviewer sign-in: %d %s", status, body)
+	var status struct {
+		InlineURL string `json:"inline_url"`
 	}
-	cookie := resp.Cookies()[0].Value
+	if err := json.Unmarshal([]byte(statusText), &status); err != nil || status.InlineURL == "" {
+		t.Fatalf("missing inline_url in status: %s", statusText)
+	}
+	parsedInline, err := url.Parse(status.InlineURL)
+	if err != nil {
+		t.Fatalf("parse inline_url %q: %v", status.InlineURL, err)
+	}
 
-	page := inlinePage(t, srv, "req-apps", cookie)
-	match := inlineCSRFPattern.FindStringSubmatch(page)
-	if match == nil || match[1] == "" {
-		t.Fatalf("no csrf for the signed-in reviewer:\n%s", page)
+	// Legacy session routes are gone.
+	if code, _, _ := inlinePost(t, srv, mutations.InlineReviewPath+"/session", "", url.Values{"token": {muxAPITestSecret}}); code != http.StatusNotFound {
+		t.Fatalf("legacy /session returned %d, want 404", code)
 	}
-	csrf := match[1]
+
+	// Unsigned inline page is refused.
+	if code, body := inlineGet(t, srv, mutations.InlineReviewPath+"/requests/req-apps"); code != http.StatusForbidden || strings.Contains(body, "Archive old mail") {
+		t.Fatalf("unsigned inline page: %d %s", code, body)
+	}
+
+	// Presigned inline page loads without any cookie or login.
+	code, page := inlineGet(t, srv, parsedInline.RequestURI())
+	if code != http.StatusOK || !strings.Contains(page, `state: "ready"`) || !strings.Contains(page, "Archive old mail") {
+		t.Fatalf("presigned inline page: %d\n%s", code, page)
+	}
+	expMatch := inlineExpPattern.FindStringSubmatch(page)
+	sigMatch := inlineSigPattern.FindStringSubmatch(page)
+	if expMatch == nil || sigMatch == nil || expMatch[1] == "" || sigMatch[1] == "" {
+		t.Fatalf("no exp/sig in inline page:\n%s", page)
+	}
+	expVal, sigVal := expMatch[1], sigMatch[1]
+
 	approve := mutations.InlineReviewPath + "/requests/req-apps/approve"
-	for name, c := range map[string]struct{ cookie, bearer string }{
-		"agent bearer":   {"", "agent-client:" + agent},
-		"master bearer":  {"", "admin:" + muxAPITestSecret},
-		"oauth bearer":   {"", agentOAuth},
-		"nothing at all": {"", ""},
+	for name, c := range map[string]struct {
+		bearer string
+		form   url.Values
+	}{
+		"master bearer, no sig": {"admin:" + muxAPITestSecret, url.Values{}},
+		"oauth bearer, no sig":  {agentOAuth, url.Values{}},
+		"nothing at all":        {"", url.Values{}},
+		"tampered sig":          {"", url.Values{"exp": {expVal}, "sig": {sigVal + "x"}}},
 	} {
-		if status, body, _ := inlinePost(t, srv, approve, c.cookie, c.bearer, url.Values{"csrf": {csrf}}); status != http.StatusUnauthorized {
+		if status, body, _ := inlinePost(t, srv, approve, c.bearer, c.form); status != http.StatusForbidden {
 			t.Fatalf("%s approved: %d %s", name, status, body)
 		}
 	}
-	if status, _, _ := inlinePost(t, srv, approve, cookie, "", url.Values{}); status != http.StatusForbidden {
-		t.Fatalf("approve without csrf: %d", status)
-	}
 	if len(store.decisions) != 0 {
-		t.Fatalf("decided without the reviewer: %v", store.decisions)
-	}
-	status, body, _ = inlinePost(t, srv, approve, cookie, "", url.Values{"csrf": {csrf}})
-	if status != http.StatusOK || !strings.Contains(body, `"status":"approved"`) || len(store.decisions) != 1 || store.decisions[0] != "approve req-apps by app:inline" {
-		t.Fatalf("approve: %d %s %v", status, body, store.decisions)
-	}
-	// The view's status poll sees it.
-	if text, _ := toolResultText(t, mcpRPC(t, srv, agentOAuth, "tools/call", map[string]any{"name": mutations.ReviewStatusToolName, "arguments": map[string]any{"request_id": "req-apps"}})); !strings.Contains(text, `"status": "approved"`) {
-		t.Fatalf("status after approve: %s", text)
+		t.Fatalf("decided without valid signature: %v", store.decisions)
 	}
 
-	// Revoking the reviewer token ends the inline session at once.
-	if status, body := apiRequest(t, srv, http.MethodDelete, "/api/auth/tokens/"+reviewerID, "admin:"+muxAPITestSecret, ""); status >= 300 {
-		t.Fatalf("revoke: %d %s", status, body)
+	code, body, _ := inlinePost(t, srv, approve, "", url.Values{"exp": {expVal}, "sig": {sigVal}})
+	if code != http.StatusOK || !strings.Contains(body, `"status":"approved"`) || len(store.decisions) != 1 || store.decisions[0] != "approve req-apps by app:inline" {
+		t.Fatalf("approve: %d %s %v", code, body, store.decisions)
 	}
-	if page := inlinePage(t, srv, "req-apps", cookie); !strings.Contains(page, `state: "signed_out"`) {
-		t.Fatal("a revoked reviewer token still signs the frame in")
-	}
-	if status, _, _ := inlinePost(t, srv, mutations.InlineReviewPath+"/requests/req-apps/reject", cookie, "", url.Values{"csrf": {csrf}}); status != http.StatusForbidden {
-		t.Fatalf("revoked cookie rejected: %d", status)
+	// The view's status poll sees it and no longer mints an inline_url for the
+	// non-pending request.
+	afterText, _ := toolResultText(t, mcpRPC(t, srv, agentOAuth, "tools/call", map[string]any{"name": mutations.ReviewStatusToolName, "arguments": map[string]any{"request_id": "req-apps"}}))
+	if !strings.Contains(afterText, `"status": "approved"`) || strings.Contains(afterText, `"inline_url"`) {
+		t.Fatalf("status after approve: %s", afterText)
 	}
 }
 
@@ -482,10 +469,12 @@ func TestInlineReviewPrintDocumentSignedURLEndToEnd(t *testing.T) {
 	store := &appsMutationStore{
 		requests: map[string]mutations.Request{
 			"req-print-e2e": {
-				ID:            "req-print-e2e",
-				Status:        mutations.StatusPendingReview,
-				Title:         "Print test packet",
-				MutationCount: 1,
+				ID:                 "req-print-e2e",
+				Status:             mutations.StatusPendingReview,
+				Title:              "Print test packet",
+				RequestedBy:        "mcp-oauth",
+				RequestedByTokenID: "",
+				MutationCount:      1,
 				Mutations: []mutations.Mutation{{
 					ID:        "mut-print-e2e",
 					RequestID: "req-print-e2e",
@@ -507,15 +496,18 @@ func TestInlineReviewPrintDocumentSignedURLEndToEnd(t *testing.T) {
 			},
 		},
 	}
-	srv := newMCPAppsTestServer(t, store)
+	authSvc := pdwauth.NewService([]byte(muxAPITestSecret), time.Now)
+	cfg := config.Config{Addr: ":0", BaseURL: "http://example.test", SecretToken: muxAPITestSecret, MaxRows: 100, MaxFieldChars: 1000}
+	mutationSvc := mutations.NewService(store, mutations.Config{BaseURL: "https://pdw.example.test", GmailAccounts: []string{"zach@example.test"}})
+	srv := httptest.NewServer(NewMux(cfg, authSvc, fakeRunner{results: map[string]query.RawResult{}}, mutationSvc))
+	t.Cleanup(srv.Close)
 
-	reviewer, _ := mintToken(t, srv, "reviewer")
-	status, body, resp := inlinePost(t, srv, mutations.InlineReviewPath+"/session", "", "", url.Values{"token": {reviewer}})
-	if status != http.StatusOK || len(resp.Cookies()) != 1 {
-		t.Fatalf("reviewer sign-in: %d %s", status, body)
+	exp := time.Now().Add(time.Hour)
+	sig := authSvc.SignInlineReview("req-print-e2e", exp)
+	code, page := inlineGet(t, srv, mutations.InlineReviewPath+"/requests/req-print-e2e?exp="+url.QueryEscape(strconv.FormatInt(exp.Unix(), 10))+"&sig="+url.QueryEscape(sig))
+	if code != http.StatusOK {
+		t.Fatalf("inline print page status=%d\n%s", code, page)
 	}
-	cookie := resp.Cookies()[0].Value
-	page := inlinePage(t, srv, "req-print-e2e", cookie)
 	urlMatch := regexp.MustCompile(`"url":"([^"]+)"`).FindStringSubmatch(page)
 	if urlMatch == nil {
 		t.Fatalf("no signed PDF url in inline page:\n%s", page)
