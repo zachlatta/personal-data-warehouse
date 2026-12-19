@@ -60,7 +60,11 @@
   function post(path, fields) {
     return fetch(path, { method: "POST", body: new URLSearchParams(fields) }).then(function (response) {
       return response.json().catch(function () { return {}; }).then(function (body) {
-        if (!response.ok) throw new Error(body.error || ("HTTP " + response.status));
+        if (!response.ok) {
+          var err = new Error(body.error || ("HTTP " + response.status));
+          err.status = response.status;
+          throw err;
+        }
         return body;
       });
     });
@@ -146,6 +150,9 @@
         PAGE.pending = false;
         renderReady(action === "approve" ? "Approved. It runs shortly." : "Rejected.");
       }).catch(function (e) {
+        if (e && e.status === 403) {
+          tell("expired");
+        }
         renderReady(e.message);
       });
     });

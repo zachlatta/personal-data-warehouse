@@ -21,16 +21,20 @@ import (
 // propose_mutation call inline (service, account, action, target, payload,
 // live status) instead of a bare request id.
 //
-// The security boundary is the one the review queue already has: agents
-// propose and withdraw; approve and reject happen in a presigned frame PDW
-// serves from its own origin (review_inline.go), or on the full review page
-// the view opens with ui/open-link. The view itself is given exactly one tool,
-// the read-only, app-only ReviewStatusToolName, which mints a short-lived
-// presigned URL for that request's inline frame (scoped to one request id and
-// expiry under a dedicated HKDF subkey) so inline review works in sandboxed
-// host webviews without third-party cookies. Feedback typed into the view goes
-// back to the agent as a user message (ui/message), which can make the agent
-// propose a replacement but can never make anything run.
+// Security boundary: agents propose and withdraw; no MCP tool approves,
+// rejects, or executes a mutation directly. Inline approve and reject happen
+// in a presigned frame PDW serves from its own origin (review_inline.go), or
+// on the full review page the view opens with ui/open-link. The view calls the
+// read-only, app-only ReviewStatusToolName, which mints a 10-minute presigned
+// URL for that request's inline frame (scoped to one request id and expiry
+// under a dedicated HKDF subkey) so inline review works in sandboxed host
+// webviews without third-party cookies. Because the view runs in the proposing
+// agent's MCP session and _meta.ui.visibility: ["app"] is host-enforced
+// metadata rather than server-enforced, presigned inline approval relies on
+// the MCP host hiding app-only tools from the model rather than
+// cryptographically preventing the proposing MCP session (or a proxied view in
+// that session) from self-approving. Feedback typed into the view goes back to
+// the agent as a user message (ui/message).
 const (
 	// ReviewAppURI is the view propose_mutation names in _meta.ui.resourceUri.
 	ReviewAppURI = "ui://pdw/mutation-review"

@@ -3,6 +3,8 @@ package mutations
 import (
 	"context"
 	"encoding/json"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -192,8 +194,9 @@ func TestReviewAppResourceIsAnInertMCPAppDocument(t *testing.T) {
 			t.Errorf("the view does not speak %s", want)
 		}
 	}
-	// Self-contained: no external script, stylesheet, image or fetch.
-	for _, banned := range []string{"<script src", "<link", "<img", "fetch(", "XMLHttpRequest", "innerHTML", "eval("} {
+	// Self-contained: no external script, stylesheet, image or fetch, and no
+	// inaccurate security claim about what the agent can do.
+	for _, banned := range []string{"<script src", "<link", "<img", "fetch(", "XMLHttpRequest", "innerHTML", "eval(", "The agent cannot approve through this view"} {
 		if strings.Contains(html, banned) {
 			t.Errorf("the view uses %s", banned)
 		}
@@ -314,6 +317,13 @@ func TestReviewAppFramesPDWForInlineApproval(t *testing.T) {
 	status, _ := service.ReviewStatus(agentContext("tok-a", "agent-a"), ReviewStatusInput{RequestID: "req-1"})
 	if !strings.HasPrefix(status.InlineURL, "https://pdw.example.test/mutation-review/inline/requests/req-1?exp=") || !strings.Contains(status.InlineURL, "&sig=") {
 		t.Fatalf("inline_url = %q", status.InlineURL)
+	}
+	parsedInline, err := url.Parse(status.InlineURL)
+	if err != nil {
+		t.Fatalf("parse inline_url: %v", err)
+	}
+	if gotExp, wantExp := parsedInline.Query().Get("exp"), strconv.FormatInt(now.Add(10*time.Minute).Unix(), 10); gotExp != wantExp {
+		t.Fatalf("inline_url exp = %q, want %q (10m TTL)", gotExp, wantExp)
 	}
 	refreshed := status
 	refreshed.InlineURL = "https://pdw.example.test/mutation-review/inline/requests/req-1?exp=9999999999&sig=kid.fresh"
@@ -453,5 +463,44 @@ if (v.sent.some((m) => m.method === "ui/open-link")) fail("forwarded invalid ope
 v.deliverFrom(f.contentWindow, { source: "pdw-inline-review", requestId: "req-1", state: "open_link", url: validURL });
 const opened = await v.next((m) => m.method === "ui/open-link", "ui/open-link");
 if (opened.params.url !== validURL) fail("opened url=" + opened.params.url);
+`)
+}
+
+// While the view stays open and polling, it proactively rotates the inline
+// iframe before the 10-minute signature expires, without interrupting a user
+// who is in the middle of confirming an action.
+func TestReviewAppProactivelyRefreshesInlineFrameBeforeExpiry(t *testing.T) {
+	now := time.Now().UTC()
+	service := NewService(newAPIFakeStore(reviewAppRequest()), Config{BaseURL: "https://pdw.example.test", Now: func() time.Time { return now }})
+	baseStatus, _ := service.ReviewStatus(agentContext("tok-a", "agent-a"), ReviewStatusInput{RequestID: "req-1"})
+
+	nearExpiry := baseStatus
+	nearExpiry.InlineURL = "https://pdw.example.test/mutation-review/inline/requests/req-1?exp=" + strconv.FormatInt(now.Add(60*time.Second).Unix(), 10) + "&sig=kid.near"
+	fresher := baseStatus
+	fresher.InlineURL = "https://pdw.example.test/mutation-review/inline/requests/req-1?exp=" + strconv.FormatInt(now.Add(10*time.Minute).Unix(), 10) + "&sig=kid.fresh"
+
+	data, _ := json.Marshal(map[string]any{"near": nearExpiry, "fresh": fresher})
+	mcpappstest.Run(t, ReviewAppHTML("https://pdw.example.test"), data, reviewAppScenarioPrelude+`
+const first = await v.next((m) => m.method === "tools/call", "first poll");
+v.respond(first.id, { content: [{ type: "text", text: JSON.stringify(data.near) }] });
+await v.settle();
+const f = frame();
+if (!f || f.getAttribute("src") !== data.near.inline_url) fail("initial src " + (f && f.getAttribute("src")));
+f.contentWindow = { name: "pdw-frame" };
+v.deliverFrom(f.contentWindow, { source: "pdw-inline-review", requestId: "req-1", state: "ready", height: 120 });
+
+// While confirming, a poll must not yank the frame out from under the user.
+v.deliverFrom(f.contentWindow, { source: "pdw-inline-review", requestId: "req-1", state: "confirming", height: 140 });
+const whileConfirming = await v.next((m) => m.method === "tools/call", "poll while confirming");
+v.respond(whileConfirming.id, { content: [{ type: "text", text: JSON.stringify(data.fresh) }] });
+await v.settle();
+if (f.getAttribute("src") !== data.near.inline_url) fail("rotated while confirming: " + f.getAttribute("src"));
+
+// Once back to ready, the next poll proactively rotates to the fresh URL.
+v.deliverFrom(f.contentWindow, { source: "pdw-inline-review", requestId: "req-1", state: "ready", height: 120 });
+const afterReady = await v.next((m) => m.method === "tools/call", "poll after ready");
+v.respond(afterReady.id, { content: [{ type: "text", text: JSON.stringify(data.fresh) }] });
+await v.settle();
+if (f.getAttribute("src") !== data.fresh.inline_url) fail("did not proactively refresh: " + f.getAttribute("src"));
 `)
 }

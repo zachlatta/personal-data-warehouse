@@ -27,10 +27,16 @@ import (
 // domain its upstream lists in _meta.ui.csp.connectDomains. Proxied views are
 // on for every connection by an explicit decision (Zach, 2026-12-06):
 // connecting an MCP server that serves views trusts that server with
-// session-level warehouse access. What no view can do is decide a mutation
-// request through MCP: no MCP tool approves, rejects or runs one, and the
-// inline approve frame (mutations/review_inline.go) requires a valid presigned
-// HMAC signature scoped to that request id plus two-click confirmation.
+// session-level warehouse access. No MCP tool directly approves, rejects or
+// runs a mutation request. However, because the inline approve frame
+// (mutations/review_inline.go) is authenticated by a 10-minute presigned URL
+// minted by the app-only mutation_review_status tool -- and
+// _meta.ui.visibility: ["app"] is host-enforced metadata rather than
+// server-enforced -- a proxied view sharing the proposing agent's MCP session
+// (or a non-browser client holding that session's token) could call
+// mutation_review_status and POST the returned presigned exp/sig directly;
+// browser-side Origin checks and two-click confirmation guard browser
+// cross-origin requests and accidental clicks, not non-browser HTTP clients.
 const toolPrefixShim = `<script data-pdw-mcp-app-shim>(function(){` +
 	`var prefix=%s,host=window.parent;if(!host||host===window)return;` +
 	`function rename(m){if(!m||typeof m!=="object"||m.method!=="tools/call"||!m.params||typeof m.params.name!=="string"||m.params.name.indexOf(prefix)===0)return m;` +

@@ -440,19 +440,32 @@ capability.
   - When `mutation_review_status` answers for a `pending_review` request, PDW mints a presigned
     `inline_url` carrying `?exp=<unix>&sig=<kid>.<mac>`, signed with HMAC-SHA256 under a
     dedicated HKDF subkey (`pdw/inline-review/v1`, separate from object-download and OAuth keys,
-    keyed by key id for secret rotation) and valid for 24 hours. `propose_mutation` never returns
-    the presigned URL; only the app-only `mutation_review_status` tool does.
+    keyed by key id for secret rotation) and valid for 10 minutes. `propose_mutation` never
+    returns the presigned URL; only the app-only `mutation_review_status` tool does.
   - GET verifies `(requestID, exp, sig)` in constant time before reading the request, never
     serves CORS headers, and returns 403 (`state: "expired"`) for missing, tampered, cross-request,
     or expired links. Print proposal PDFs on the inline card carry their own short-lived
     presigned URLs verified under the separate `pdw/object-download/v1` subkey.
-  - Approve and reject are two-click form POSTs carrying `exp` and `sig` in the form body (no
-    cookies, no `Authorization` header). Each POST checks `Origin: null` (a sandboxed frame) or
-    PDW's own origin, echoes it for CORS, and re-verifies `(requestID, exp, sig)` in constant
-    time. Approve takes two clicks (approve, then confirm); the actor recorded is `app:inline`.
-  - Fallbacks: no base URL (or no valid presigned `inline_url`) means no frame; an expired link
-    triggers one automatic status refresh to mint a fresh URL; a frame the host never loads (8 s)
-    falls back to the review link. Polling still shows a decision made on the review page.
+  - Approve and reject are form POSTs carrying `exp` and `sig` in the form body (no cookies, no
+    `Authorization` header). Each POST checks `Origin: null` (a sandboxed frame) or PDW's own
+    origin, echoes it for CORS, and re-verifies `(requestID, exp, sig)` in constant time. The
+    frame requires two clicks (approve, then confirm); the actor recorded is `app:inline`. The
+    `Origin` check and two-click step guard browser cross-origin requests and accidental clicks,
+    not non-browser HTTP clients that already hold `(exp, sig)`.
+  - **Security boundary.** Because the MCP App view talks to PDW through the proposing agent's
+    MCP session and `mcpapps.VisibilityApp` (`_meta.ui.visibility: ["app"]`) is host-enforced
+    metadata rather than server-enforced, presigned inline approval relies on the MCP host hiding
+    app-only tools from the model rather than cryptographically blocking a proposing MCP session
+    (or a proxied third-party view in that same session) from calling `mutation_review_status`
+    and self-approving via HTTP POST. The 10-minute TTL bounds link lifetime; normal web UI
+    review (`/mutation-review/requests/{id}`) and `/api/mutations/...` remain gated on reviewer
+    credentials.
+  - Auto-refresh and fallbacks: while the view is open and polling, it proactively rotates the
+    frame to a fresh presigned `inline_url` within 2 minutes of expiry (without interrupting an
+    in-progress confirmation). If a link expires anyway (on GET or POST 403), the view triggers
+    an automatic status refresh to mint a fresh URL. No base URL (or no valid presigned
+    `inline_url`) means no frame; a frame the host never loads (8 s) falls back to the review
+    link. Polling still shows a decision made on the review page.
 - **Proxied views** (`app/internal/mcpproxy/apps.go`): discovery keeps each upstream tool's
   `_meta` and the upstream's `ui://` resources. A tool with a view or app visibility is listed on
   MCP under `<connection>__<tool>`, beside `connections`/`connection_call`, because a host renders
@@ -465,11 +478,14 @@ capability.
   - **Trust boundary.** That script only fixes names for an honest view; it is not a security
     boundary. A view can post via `window.top` or send an already-prefixed name. The host
     forwards a view's `tools/call` over the agent's MCP session, so a connected server's view
-    can call any MCP tool that session can (`query`, `connection_call`, `propose_mutation`, ...).
-    It can also reach any domain its upstream lists in `_meta.ui.csp.connectDomains`. Proxied
-    views are on for every connection by an explicit decision (Zach, 2026-12-06): connecting an
-    MCP server that serves views trusts that server with session-level warehouse access. No MCP
-    tool decides a mutation request.
+    can call any MCP tool that session can (`query`, `connection_call`, `propose_mutation`,
+    `mutation_review_status`, ...). It can also reach any domain its upstream lists in
+    `_meta.ui.csp.connectDomains`. Proxied views are on for every connection by an explicit
+    decision (Zach, 2026-12-06): connecting an MCP server that serves views trusts that server
+    with session-level warehouse access — and, as noted above, because `mutation_review_status`
+    mints a 10-minute presigned inline URL for that session's pending proposals, that trust
+    extends to self-approving proposals created by the same MCP session if the view can reach
+    PDW's origin. No MCP tool directly decides a mutation request.
 - Tests drive both kinds of view, and the inline frame's own script, through a mock host in
   Node (`app/internal/mcpapps/mcpappstest`). `testdata/schemas/mcp_tool_meta.json` pins every
   tool's `_meta`. `TestInlineApprovalUsesPresignedSignatureEndToEnd`

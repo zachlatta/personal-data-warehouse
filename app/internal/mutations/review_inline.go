@@ -23,14 +23,23 @@ import (
 //   - When the view calls the app-only mutation_review_status tool, PDW mints
 //     a presigned inline_url for that one request ID with an HMAC-SHA256
 //     signature derived from a dedicated HKDF subkey (pdw/inline-review/v1)
-//     and a bounded expiry (inlineReviewLinkTTL).
+//     and a 10-minute expiry (inlineReviewLinkTTL). The view proactively
+//     refreshes the frame before expiry while open.
 //   - The view embeds that presigned URL from PDW's own origin (named in
 //     _meta.ui.csp.frameDomains). GET verifies (requestID, exp, sig) in
 //     constant time before reading the request, and never serves CORS headers.
 //   - Approve and reject are two-click form POSTs carrying the verified
 //     (exp, sig) pair in the POST body (no cookies, no Authorization header).
 //     Each POST checks Origin ("null" for a sandboxed frame or PDW's own
-//     origin) and re-verifies (requestID, exp, sig) in constant time.
+//     origin) and re-verifies (requestID, exp, sig) in constant time. Those
+//     checks guard browser cross-origin requests and accidental clicks, not
+//     non-browser HTTP clients that already hold (exp, sig).
+//   - Security boundary: mutation_review_status is app-only
+//     (_meta.ui.visibility: ["app"]), which is host-enforced metadata rather
+//     than server-enforced. Presigned inline approval therefore relies on the
+//     MCP host hiding app-only tools from the model rather than
+//     cryptographically preventing the proposing MCP session (or a proxied
+//     view in that session) from self-approving.
 //   - Print proposal PDFs on the inline card carry their own short-lived
 //     presigned URLs (printDocumentInlineURL) verified under the separate
 //     object-download subkey.
@@ -44,7 +53,7 @@ const (
 	// inlineReviewActor is recorded as who approved or rejected.
 	inlineReviewActor = apiReviewerActorPrefix + "inline"
 	// inlineReviewLinkTTL bounds how long one presigned inline review URL is valid.
-	inlineReviewLinkTTL = 24 * time.Hour
+	inlineReviewLinkTTL = 10 * time.Minute
 )
 
 // InlineReviewSigner signs and verifies short-lived presigned URLs for the

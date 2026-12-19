@@ -255,6 +255,21 @@ if (posts.length !== 1 || posts[0].path !== "/mutation-review/inline/requests/re
 const sent = new URLSearchParams(posts[0].body);
 if (sent.get("exp") !== data.exp || sent.get("sig") !== data.sig || [...sent.keys()].length !== 2) fail("body " + posts[0].body);
 if (posts[0].init.headers) fail("the frame sent headers of its own");
+
+// A 403 on POST (expired signature) tells the parent view "expired" so it can
+// auto-refresh the presigned URL.
+const expiredFrame = mount(html, { globals: {
+  location: { pathname: "/mutation-review/inline/requests/req-1", replace() {} },
+  URLSearchParams,
+  fetch: async () => ({ ok: false, status: 403, json: async () => ({ error: "link expired" }) }),
+} });
+const ebox = expiredFrame.document.getElementById("box");
+const findIn = (root, label) => { const walk = (n) => n.textContent === label && n.tagName === "BUTTON" ? n : n.children.map(walk).find(Boolean); return walk(root); };
+await expiredFrame.next((m) => m.source === "pdw-inline-review" && m.state === "ready", "ready");
+findIn(ebox, "Approve").click();
+findIn(ebox, "Confirm approve: it runs").click();
+const expiredMsg = await expiredFrame.next((m) => m.source === "pdw-inline-review" && m.state === "expired", "expired after 403");
+if (expiredMsg.requestId !== "req-1") fail("expired msg " + JSON.stringify(expiredMsg));
 `)
 }
 
