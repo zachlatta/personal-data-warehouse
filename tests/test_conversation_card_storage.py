@@ -7,24 +7,32 @@ from pathlib import Path
 import pytest
 
 from personal_data_warehouse.credential_redaction import marker
-from personal_data_warehouse.postgres import PostgresWarehouse, _AI_EVENT_TABLE_BY_SOURCE
+from personal_data_warehouse.postgres import _AI_EVENT_TABLE_BY_SOURCE
 from personal_data_warehouse.agent_sessions_drive_ingest import claude_code_event_row
 from personal_data_warehouse.schema import AGENT_SESSION_EVENT_COLUMNS
 from personal_data_warehouse.scrub_conversation_cards import scrub
 from personal_data_warehouse.scrub_conversation_jsonl import scrub_jsonl
 from personal_data_warehouse.scrub_conversation_objects import scrub_objects
 from personal_data_warehouse.card_redaction import redact_row
-from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.local_test_runtime import provisions_template
+from tests.conftest import cleanup_test_warehouse, open_test_warehouse
+
+
+@provisions_template
+def _provision_conversations(wh):
+    wh.ensure_agent_sessions_tables()
+    wh.ensure_timeline_tables()
+    wh.ensure_search_index_tables()
 
 
 @pytest.fixture
 def warehouse():
-    wh = PostgresWarehouse(os.environ['POSTGRES_DATABASE_URL'], schema=make_test_schema())
-    wh.ensure_agent_sessions_tables()
-    wh.ensure_timeline_tables()
-    wh.ensure_search_index_tables()
-    yield wh
-    cleanup_test_warehouse(wh)
+    wh = open_test_warehouse(os.environ["POSTGRES_DATABASE_URL"])
+    try:
+        _provision_conversations(wh)
+        yield wh
+    finally:
+        cleanup_test_warehouse(wh)
 
 
 def event():

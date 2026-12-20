@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from personal_data_warehouse.postgres import POSTGRES_INDEXES, PostgresWarehouse
-from tests.conftest import cleanup_test_warehouse, make_test_schema
+from personal_data_warehouse.postgres import POSTGRES_INDEXES
+from tests.conftest import cleanup_test_warehouse, open_test_warehouse, provision_timeline
 
 
 pytestmark = pytest.mark.local_integration
@@ -24,9 +24,9 @@ def test_the_slack_notification_image_lookup_is_served_by_an_index() -> None:
 
 @pytest.fixture
 def warehouse():
-    wh = PostgresWarehouse(os.environ["POSTGRES_DATABASE_URL"], schema=make_test_schema())
+    wh = open_test_warehouse(os.environ["POSTGRES_DATABASE_URL"])
     try:
-        wh.ensure_timeline_tables()
+        provision_timeline(wh)
         yield wh
     finally:
         cleanup_test_warehouse(wh)

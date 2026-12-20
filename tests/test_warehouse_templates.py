@@ -20,13 +20,16 @@ from personal_data_warehouse.postgres import (
     search_chunk_vectors_lock_key,
 )
 from personal_data_warehouse.relations import ALL_CANONICAL_SCHEMAS, physical_schema_name
+from tests.conftest import provision_timeline
 from tests.local_test_runtime import DisposableDatabases
 from tests.test_agent_usage import _provision_agent_usage
 from tests.test_collation_health import _provision_pipeline_health
+from tests.test_conversation_card_storage import _provision_conversations
 from tests.test_google_drive_source_sync import _ensure_all_table_groups as _gdrive_sync_ensure_all
 from tests.test_google_drive_source_warehouse import _ensure_all_table_groups as _gdrive_wh_ensure_all
 from tests.test_pipeline_health import _provision_every_table
 from tests.test_postgres_warehouse import _ensure_all_table_groups as _pg_wh_ensure_all
+from tests.test_schema_reorg_contract import _provision_everything
 from tests.test_search_index import _provision as _search_index_provision
 from tests.test_timeline import _ensure_all_source_tables
 from tests.test_whoop_private_warehouse import _provision_whoop_private
@@ -155,6 +158,9 @@ def _catalog(url: str, namespace: str) -> dict[str, object]:
         (_provision_pipeline_health, "gw9007", 20),
         (_provision_agent_usage, "gw9008", 20),
         (_provision_whoop_private, "gw9009", 10),
+        (_provision_everything, "gw9010", 500),
+        (_provision_conversations, "gw9011", 20),
+        (provision_timeline, "gw9012", 20),
     ],
     ids=[
         "_ensure_all_source_tables",
@@ -166,6 +172,9 @@ def _catalog(url: str, namespace: str) -> dict[str, object]:
         "test_collation_health._provision_pipeline_health",
         "test_agent_usage._provision_agent_usage",
         "test_whoop_private_warehouse._provision_whoop_private",
+        "_provision_everything",
+        "_provision_conversations",
+        "provision_timeline",
     ],
 )
 def test_a_cloned_template_is_exactly_what_its_helper_builds(provision, worker, min_relations) -> None:

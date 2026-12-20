@@ -1022,14 +1022,17 @@ def test_connections_collector_filters_client_backends_and_detects_53300_burst(w
 
     warehouse.ensure_pipeline_health_tables()
     collector = CollationHealthCollector(warehouse)
-    # Only client backends are counted (background processes like checkpointer/walwriter excluded).
-    client_count = warehouse._query_dicts(
-        "SELECT count(*) AS n FROM pg_stat_activity WHERE backend_type = 'client backend'"
-    )[0]["n"]
-    total_count = warehouse._query_dicts(
-        "SELECT count(*) AS n FROM pg_stat_activity"
-    )[0]["n"]
-    finding = collector._connections_finding()
+    # PostgreSQL holds one pg_stat_activity snapshot per transaction.
+    # Other workers can open or close connections between these reads.
+    with warehouse._connection:
+        # Only client backends are counted (background processes like checkpointer/walwriter excluded).
+        client_count = warehouse._query_dicts(
+            "SELECT count(*) AS n FROM pg_stat_activity WHERE backend_type = 'client backend'"
+        )[0]["n"]
+        total_count = warehouse._query_dicts(
+            "SELECT count(*) AS n FROM pg_stat_activity"
+        )[0]["n"]
+        finding = collector._connections_finding()
     assert f"{client_count}/" in finding.detail
     if total_count > client_count:
         assert not finding.detail.startswith(f"{total_count}/")

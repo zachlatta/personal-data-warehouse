@@ -397,6 +397,15 @@ def schedule_key(nodeid: str, *, requires_postgres: bool, durations: Mapping[str
     return -float(durations.get(nodeid, default))
 
 
+def worksteal_order(items: list, workers: int) -> list:
+    """Stripe longest-first items across xdist's contiguous initial queues.
+
+    Worksteal gives the *last* workers one extra item when the division
+    is uneven. Put the short slices first to match those boundaries.
+    """
+    return [item for start in range(workers - 1, -1, -1) for item in items[start::workers]]
+
+
 def direct_postgres_url(
     url: str,
     container: str,
@@ -1004,6 +1013,11 @@ def _snapshot_template_baseline(url: str) -> tuple[_TemplateBaseline, int]:
 
 
 def _slot_catalog_is_clean(cursor, slot: "_WarmSlot") -> bool:
+    # Most discarded slots gained tables or indexes. Reject those before
+    # computing xmin ages across all catalogs. Equal counts prove nothing.
+    cursor.execute("SELECT count(*) FROM pg_catalog.pg_class")
+    if cursor.fetchone()[0] != slot.baseline.catalog_counts["pg_class"]:
+        return False
     state = _catalog_state(cursor, slot.xid_floor)
     if set(state) != set(slot.baseline.catalog_counts):
         return False
@@ -1419,9 +1433,16 @@ class DisposableDatabases:
         name = f"{self._clone_prefix}s{self._slot_counter}"
         self._execute(f"CREATE DATABASE {{}} TEMPLATE {{}} STRATEGY {CLONE_STRATEGY}", name, template)
         url = self._url(name)
-        baseline, floor = _snapshot_template_baseline(url)
-        cached = self._baselines.setdefault(template, baseline)
-        slot = _WarmSlot(name=name, url=url, template=template, baseline=cached, xid_floor=floor)
+        baseline = self._baselines.get(template)
+        if baseline is None:
+            baseline, floor = _snapshot_template_baseline(url)
+            self._baselines[template] = baseline
+        else:
+            # Clones share the template's immutable contents. Only the xid
+            # boundary is new, and transaction IDs are cluster-wide.
+            with self._admin.cursor() as cursor:
+                floor = _next_xid(cursor)
+        slot = _WarmSlot(name=name, url=url, template=template, baseline=baseline, xid_floor=floor)
         self._warm_slots[template] = slot
         self._slot_by_url[url] = slot
         return url
@@ -1619,6 +1640,12 @@ def _persistent_postgres_args(*, persistent: bool) -> list[str]:
             "min_wal_size=32MB",
             "-c",
             "autovacuum=off",
+            # No replication or recovery on this disposable cluster. Avoid
+            # logging bulk loads and new relations for standby servers.
+            "-c",
+            "wal_level=minimal",
+            "-c",
+            "max_wal_senders=0",
             "-c",
             "jit=off",
             "-c",

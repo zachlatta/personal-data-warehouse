@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from http.server import ThreadingHTTPServer
 import json
 import threading
 from urllib import error, request
@@ -21,7 +22,10 @@ REAL_TOKEN = "real-app-secret-token-at-least-32-chars"
 
 
 @pytest.fixture
-def fake_app() -> Callable[..., StubWarehouseApp]:
+def fake_app(monkeypatch) -> Callable[..., StubWarehouseApp]:
+    # Both loopback servers wait up to half a second for shutdown by default.
+    serve = ThreadingHTTPServer.serve_forever
+    monkeypatch.setattr(ThreadingHTTPServer, "serve_forever", lambda self: serve(self, poll_interval=0.01))
     created: list[StubWarehouseApp] = []
 
     def factory(**kwargs) -> StubWarehouseApp:

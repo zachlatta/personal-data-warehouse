@@ -15,6 +15,7 @@ and refused if it already holds the warehouse.
 - **Persistent (default outside CI).** One container per user, `pdw-test-pg-<uid>`, with its
   data directory on a 3 GiB tmpfs and `autovacuum` off, reused by every later run. Its
   cgroup cap is the tmpfs size plus 1 GiB, because tmpfs pages count against the cgroup.
+  This disposable cluster uses minimal WAL and no replication senders.
   A container whose image or flags differ (its `pdw.test.config_hash` label) is replaced,
   but only when no live run is using it; otherwise the new run falls back to its own
   ephemeral container. At 1 GiB of tmpfs, `-n 16` filled the volume (ENOSPC, a crashed
@@ -55,7 +56,14 @@ its fresh build. Do not decorate a helper whose result depends on anything but i
 
 ## Warm slots
 
-A Postgres test does not get a fresh clone. Each worker keeps up to two warm databases (one
+On the first clone of each template a worker records its catalog counts, seeded row hashes
+and sequence values. Subsequent clones from that same template reuse this baseline and
+take a new transaction ID boundary after creation.
+Fixtures using `open_test_warehouse` reuse the initial schemas, grants and comments
+only for the first namespace in the cloned database. Fresh databases, additional
+namespaces and configured URLs still run the constructor setup.
+
+A Postgres test normally reuses a clone. Each worker keeps up to two warm databases (one
 per template it last used) and resets one after each test to what a fresh clone holds:
 
 1. end every other backend and wait for each to exit (temporary objects go with them);
@@ -89,7 +97,11 @@ create-and-grant branch still runs every run.
 `-n auto` is half the idle CPUs (sampled from `/proc/stat`), capped at 12
 (`PDW_PYTEST_MAX_WORKERS`), at half of MemAvailable and at the number of explicit `::` node
 IDs. One or two explicit node IDs run in this process, without xdist. `-n 0` for `--pdb`.
-Tests run longest-first from the last run's durations in `.pytest_cache`.
+Tests run longest-first from the last run's durations in `.pytest_cache`. The default
+work-stealing scheduler divides the list into contiguous queues, so the runner interleaves
+the sorted items across those queues. Each worker starts with one of the longest tests.
+A fixture that calls a template provisioner marks its tests as database integrations even
+when the fixture reads the URL directly.
 
 Go: `tests/test_go_suite.py` runs `go test ./...` with the per-run Postgres and pytest
 variables scrubbed, so Go's own test cache hits. The `go test -run` wrappers run binaries

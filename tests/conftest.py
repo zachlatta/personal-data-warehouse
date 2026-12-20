@@ -22,6 +22,7 @@ from tests.local_test_runtime import (
     busy_cpus_now,
     callable_requires_postgres,
     direct_postgres_url,
+    provisions_template,
     schedule_key,
     set_active_database,
     subscription_tests_enabled,
@@ -30,6 +31,7 @@ from tests.local_test_runtime import (
     template_provisioner,
     use_worker_database,
     warehouse_database_name,
+    worksteal_order,
 )
 
 if TYPE_CHECKING:
@@ -215,10 +217,16 @@ def _item_requires_postgres(item: pytest.Item) -> bool:
         return False
     return any(
         fixture_def.argname != "_reap_leaked_test_schemas"
-        and callable_requires_postgres(fixture_def.func)
+        and (callable_requires_postgres(fixture_def.func) or template_provisioner(fixture_def.func) is not None)
         for fixture_defs in fixture_info.name2fixturedefs.values()
         for fixture_def in fixture_defs
     )
+
+
+def pytest_configure_node(node) -> None:
+    # xdist resets the worker's own --dist to "no".
+    if node.config.option.dist == "worksteal":
+        node.workerinput["pdw_worksteal_workers"] = node.workerinput["workercount"]
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
@@ -250,6 +258,9 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             durations=durations,
         )
     )
+    workers = getattr(config, "workerinput", {}).get("pdw_worksteal_workers", 1)
+    if workers > 1:
+        items[:] = worksteal_order(items, workers)
 
 
 _DURATIONS_CACHE_KEY = "pdw/test-durations"
@@ -282,6 +293,12 @@ _TEST_SCHEMA_TIMESTAMP = re.compile(r"^pdw_test_(\d{14})_")
 _TEST_SCHEMA_MAX_AGE = timedelta(hours=12)
 
 
+@provisions_template
+def provision_timeline(warehouse: PostgresWarehouse) -> None:
+    """Shared starting schema for feed and notification fixtures."""
+    warehouse.ensure_timeline_tables()
+
+
 def make_test_schema(label: str = "") -> str:
     active = active_database()
     if active is not None and not active.fresh_db and not label and not active.namespace_taken:
@@ -293,6 +310,21 @@ def make_test_schema(label: str = "") -> str:
     stamp = datetime.now(tz=UTC).strftime("%Y%m%d%H%M%S")
     suffix = f"{label}_" if label else ""
     return f"pdw_test_{stamp}_{suffix}{uuid.uuid4().hex}"
+
+
+def open_test_warehouse(url: str) -> PostgresWarehouse:
+    """The first warehouse in a clone already has schemas, grants and comments."""
+    from psycopg2.extensions import parse_dsn
+    from personal_data_warehouse.postgres import PostgresWarehouse
+
+    schema = make_test_schema()
+    active = active_database()
+    initialized = (
+        active is not None
+        and schema == active.namespace
+        and parse_dsn(url).get("dbname") == active.name
+    )
+    return PostgresWarehouse(url, schema=schema, initialize=not initialized)
 
 
 def cleanup_test_warehouse(warehouse: PostgresWarehouse) -> None:

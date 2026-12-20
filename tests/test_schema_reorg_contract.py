@@ -27,7 +27,8 @@ from pathlib import Path
 import pytest
 from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.local_test_runtime import provisions_template
+from tests.conftest import cleanup_test_warehouse, make_test_schema, open_test_warehouse
 
 from personal_data_warehouse.postgres import POSTGRES_TABLES, PostgresWarehouse
 from personal_data_warehouse.relations import (
@@ -60,14 +61,14 @@ def _postgres_url() -> str:
 
 @pytest.fixture()
 def warehouse():
-    namespace = make_test_schema("reorg")
-    wh = PostgresWarehouse(_postgres_url(), schema=namespace)
+    wh = open_test_warehouse(_postgres_url())
     try:
         yield wh
     finally:
         cleanup_test_warehouse(wh)
 
 
+@provisions_template
 def _provision_everything(wh: PostgresWarehouse) -> None:
     wh.ensure_tables()
     wh.ensure_calendar_tables()

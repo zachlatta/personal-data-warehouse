@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.test_schema_reorg_contract import _provision_everything
 
 from personal_data_warehouse.pipeline_health import (
@@ -23,7 +23,7 @@ from personal_data_warehouse.pipeline_health import (
     PipelineHealthCollector,
     worst_detector_status,
 )
-from personal_data_warehouse.postgres import POSTGRES_TABLES, PostgresWarehouse, _default_sql, _postgres_type
+from personal_data_warehouse.postgres import POSTGRES_TABLES, _default_sql, _postgres_type
 from personal_data_warehouse.relations import CATALOG, relation
 from personal_data_warehouse.source_sla import (
     LAPTOP_DEVICES,
@@ -48,7 +48,7 @@ def _postgres_url() -> str:
 
 @pytest.fixture()
 def warehouse():
-    wh = PostgresWarehouse(_postgres_url(), schema=make_test_schema())
+    wh = open_test_warehouse(_postgres_url())
     try:
         yield wh
     finally:

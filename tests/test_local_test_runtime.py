@@ -1076,6 +1076,8 @@ def test_persistent_postgres_reuses_healthy_matching_container_and_recreates_on_
     # tmpfs pages are charged to the cgroup: the cap covers them plus Postgres.
     assert run_cmd[run_cmd.index("--memory") + 1] == "4096m"
     assert "autovacuum=off" in run_cmd
+    assert "wal_level=minimal" in run_cmd
+    assert "max_wal_senders=0" in run_cmd
     # The run is named, and the name is handed to workers.
     assert re.fullmatch(r"[0-9a-f]{8}", env1["PDW_TEST_RUN_ID"])
     rt1.close()
@@ -1585,3 +1587,61 @@ def test_a_reset_truncates_tables_that_reference_a_dirty_one_and_reclones_if_one
         databases.release_slot(fourth)
     finally:
         databases.close()
+
+
+@pytest.mark.parametrize("size,workers", [(13, 4), (12, 4), (3, 5), (0, 2), (5, 1)])
+def test_worksteal_starts_the_longest_items_on_distinct_workers(size, workers):
+    from tests.local_test_runtime import worksteal_order
+
+    # xdist hands each worker floor(remaining items / remaining workers).
+    pending = worksteal_order(list(range(size)), workers)
+    starts = []
+    assert sorted(pending) == list(range(size))
+    for remaining in range(workers, 0, -1):
+        count = len(pending) // remaining
+        chunk, pending = pending[:count], pending[count:]
+        assert chunk == sorted(chunk)
+        if chunk:
+            starts.append(chunk[0])
+    assert sorted(starts) == list(range(min(workers, size)))
+
+
+def test_reclone_reuses_template_snapshot_but_takes_a_new_xid_floor(monkeypatch):
+    from unittest.mock import MagicMock
+    from tests import local_test_runtime as runtime
+
+    monkeypatch.setenv("PDW_TEST_WARM_SLOTS", "1")
+    databases = DisposableDatabases(MagicMock(), "postgresql://localhost/test", "gw1", "ns")
+    baseline = runtime._TemplateBaseline({}, {}, {})
+    snapshot = MagicMock(return_value=(baseline, 10))
+    monkeypatch.setattr(runtime, "_snapshot_template_baseline", snapshot)
+    monkeypatch.setattr(runtime, "_next_xid", lambda cursor: 20)
+    first = databases.acquire_slot("template")
+    databases._discard_slot(databases._slot_by_url[first])
+    second = databases.acquire_slot("template")
+    assert second != first
+    snapshot.assert_called_once_with(first)
+    assert databases._slot_by_url[second].xid_floor == 20
+
+
+def test_only_the_cloned_warehouse_can_skip_constructor_ddl(monkeypatch):
+    from unittest.mock import patch
+    from tests import conftest
+    from tests.local_test_runtime import ActiveDatabase
+
+    url = "postgresql://localhost/owned"
+    active = ActiveDatabase(name="owned", namespace="pdw_test_tmpl_example", provisioner=None)
+    monkeypatch.setattr(conftest, "active_database", lambda: active)
+    with patch("personal_data_warehouse.postgres.PostgresWarehouse") as constructor:
+        conftest.open_test_warehouse(url)
+        constructor.assert_called_once_with(url, schema=active.namespace, initialize=False)
+        conftest.open_test_warehouse(url)
+        assert constructor.call_args.kwargs["initialize"]
+        assert constructor.call_args.kwargs["schema"] != active.namespace
+        active.namespace_taken = False
+        conftest.open_test_warehouse("postgresql://localhost/another")
+        assert constructor.call_args.kwargs["initialize"]
+        active.namespace_taken = False
+        active.fresh_db = True
+        conftest.open_test_warehouse(url)
+        assert constructor.call_args.kwargs["initialize"]
