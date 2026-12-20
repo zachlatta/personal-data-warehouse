@@ -421,19 +421,23 @@ echo "$$" > "$lock_file"
 echo "$$" > "$FAKE_DIR/pdw.pid"
 sleep 60 &
 echo "$!" > "$FAKE_DIR/child_term.pid"
-sh -c "trap '' TERM; exec sleep 60" &
+sh -c 'trap "" TERM; : > "$FAKE_DIR/stubborn_ready"; exec sleep 60' &
 echo "$!" > "$FAKE_DIR/child_stubborn.pid"
 cleanup() {
-  trap - TERM
+  # The runner sweeps children again after signalling the parent. Its
+  # pkill can otherwise terminate the cleanup sleep or rm itself.
+  trap '' TERM
   sleep 0.2
   rm -f "$lock_file"
   echo "pdw_exited" >> "$events_file"
   exit 143
 }
 trap cleanup TERM
-: > "$FAKE_DIR/ready"
+while [ ! -f "$FAKE_DIR/stubborn_ready" ]; do sleep 0.01; done
 sleep 60 &
-wait $!
+child=$!
+: > "$FAKE_DIR/ready"
+wait "$child"
 """
 
 
