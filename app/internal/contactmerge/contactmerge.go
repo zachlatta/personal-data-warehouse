@@ -96,7 +96,7 @@ func EmailKey(value string) string {
 // holds, or "" when it has fewer than MinPhoneDigits. That key is all digits
 // with a country code (a bare ten-digit number is North American and gains a
 // leading 1; a number written with an explicit "+" names its own country, so
-// "+44 20 7946 0018" and "+1 207 946 0018" never match), and everything from a
+// "+44 7700 900123" and "+1 770 090 0123" never match), and everything from a
 // post-dial marker on (the "," and ";" pauses, "#", "*", and ext/x/p/w before
 // more digits) is dialled after the call connects, so it is never read as part
 // of the subscriber's number. The view keeps short codes; evidence does not,

@@ -107,11 +107,11 @@ func TestPhoneKeyIsTheContactPointsKeyWithShortCodesDropped(t *testing.T) {
 }
 
 func TestPhonesInDifferentCountriesWithTheSameLastTenDigitsAreNotEvidence(t *testing.T) {
-	// The last ten digits of both are 2079460018; the full numbers are a
-	// London line and a Maine line.
-	keep := card(keepID, "Test", "Person", nil, []string{"+44 20 7946 0018"})
-	other := card(otherID, "Test", "Person", nil, []string{"+1 207 946 0018"})
-	if PhoneKey("+44 20 7946 0018") == PhoneKey("+1 207 946 0018") {
+	// The last ten digits of both are 7700900123; the full numbers are an Ofcom
+	// drama mobile and a North American number no exchange can hold (0xx).
+	keep := card(keepID, "Test", "Person", nil, []string{"+44 7700 900123"})
+	other := card(otherID, "Test", "Person", nil, []string{"+1 770 090 0123"})
+	if PhoneKey("+44 7700 900123") == PhoneKey("+1 770 090 0123") {
 		t.Fatal("different explicit country codes must give different keys")
 	}
 	check := Evaluate(keep, []Card{other}, nil, nil)
@@ -119,15 +119,15 @@ func TestPhonesInDifferentCountriesWithTheSameLastTenDigitsAreNotEvidence(t *tes
 		t.Fatalf("problems = %v", check.Problems)
 	}
 	// The same North American number, written with and without its +1, is.
-	same := card(otherID, "Test", "Person", nil, []string{"(207) 946-0018"})
-	if check := Evaluate(card(keepID, "Test", "Person", nil, []string{"+1 207 946 0018"}), []Card{same}, nil, nil); !check.OK() {
+	same := card(otherID, "Test", "Person", nil, []string{"(770) 090-0123"})
+	if check := Evaluate(card(keepID, "Test", "Person", nil, []string{"+1 770 090 0123"}), []Card{same}, nil, nil); !check.OK() {
 		t.Fatalf("problems = %v", check.Problems)
 	}
 	// A number recorded at proposal time must still match in full at execution.
-	recorded := map[string]Evidence{otherID: {CardID: otherID, Phones: []string{"+1 207 946 0018"}}}
-	changed := card(otherID, "Test", "Person", []string{"test.person@example.com"}, []string{"+44 20 7946 0018"})
-	keepBoth := card(keepID, "Test", "Person", []string{"test.person@example.com"}, []string{"+44 20 7946 0018"})
-	if check := Evaluate(keepBoth, []Card{changed}, nil, recorded); check.OK() || !strings.Contains(check.Problems[0], "phone +1 207 946 0018") {
+	recorded := map[string]Evidence{otherID: {CardID: otherID, Phones: []string{"+1 770 090 0123"}}}
+	changed := card(otherID, "Test", "Person", []string{"test.person@example.com"}, []string{"+44 7700 900123"})
+	keepBoth := card(keepID, "Test", "Person", []string{"test.person@example.com"}, []string{"+44 7700 900123"})
+	if check := Evaluate(keepBoth, []Card{changed}, nil, recorded); check.OK() || !strings.Contains(check.Problems[0], "phone +1 770 090 0123") {
 		t.Fatalf("problems = %v", check.Problems)
 	}
 }

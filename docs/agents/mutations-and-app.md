@@ -737,7 +737,7 @@ and it is applied three times with the same code:
   nothing after a post-dial marker: `,` `;` `#` `*`, ext/x/p/w), except that a key under
   seven digits is never evidence. `contactmerge.DialKey` adds the post-dial sequence back (spacing dropped,
   `ext` spelled `x`) and is the one that decides: a shared phone, and what the executor
-  copies, dedupes and removes. So `+44 20 7946 0018` never matches `+1 207 946 0018`, a
+  copies, dedupes and removes. So `+44 7700 900123` never matches `+1 770 090 0123`, a
   conference code after a pause is never someone else's number, and a main line, the same
   line `x0123` and `x0456` are three values: none is evidence for another, a merge copies
   an extension the kept card lacks, and removing one extension leaves the others. A card
