@@ -133,6 +133,14 @@ func (s *PostgresStore) ensureTablesNow(ctx context.Context) error {
 			return err
 		}
 	}
+	if _, err := s.db.ExecContext(ctx, approvalTokenSecretsSchemaCreateStatement); err != nil {
+		return err
+	}
+	for _, statement := range approvalTokenSchemaStatements {
+		if _, err := execContext(ctx, s.db, statement); err != nil {
+			return err
+		}
+	}
 	if _, err := s.db.ExecContext(ctx, "CREATE SCHEMA IF NOT EXISTS "+warehouse.QuoteIdent(warehouse.SchemaOf("notification_events"))); err != nil {
 		return err
 	}
@@ -789,64 +797,17 @@ func (s *PostgresStore) RemoveMutation(ctx context.Context, requestID string, mu
 			_ = tx.Rollback()
 		}
 	}()
-	requestStatus, err := requestStatusForUpdate(ctx, tx, requestID)
+	if _, err := requestStatusForUpdate(ctx, tx, requestID); err != nil {
+		return Mutation{}, err
+	}
+	mutation, err := writeRemoval(ctx, tx, requestID, mutationID, humanActor(actor), time.Now().UTC())
 	if err != nil {
-		return Mutation{}, err
-	}
-	if requestStatus != "pending_review" {
-		return Mutation{}, fmt.Errorf("cannot remove mutation from request with status %s", requestStatus)
-	}
-	mutation, err := mutationForUpdate(ctx, tx, requestID, mutationID)
-	if err != nil {
-		return Mutation{}, err
-	}
-	if mutation.Status != "pending_review" {
-		return Mutation{}, fmt.Errorf("cannot remove mutation with status %s", mutation.Status)
-	}
-	pendingIDs, err := pendingMutationIDsForUpdate(ctx, tx, requestID)
-	if err != nil {
-		return Mutation{}, err
-	}
-	remaining := 0
-	for _, id := range pendingIDs {
-		if id != mutationID {
-			remaining++
-		}
-	}
-	if remaining == 0 {
-		return Mutation{}, errors.New("cannot remove every pending mutation from a request; deny the request instead")
-	}
-	now := time.Now().UTC()
-	if _, err := execContext(ctx, tx, `
-		UPDATE @upstream_mutations
-		   SET status = 'rejected',
-		       error = $1,
-		       updated_at = $2
-		 WHERE id = $3
-	`, removalError, now, mutationID); err != nil {
-		return Mutation{}, err
-	}
-	if _, err := execContext(ctx, tx, `
-		UPDATE @upstream_mutation_requests
-		   SET revision = revision + 1,
-		       updated_at = $1
-		 WHERE id = $2
-	`, now, requestID); err != nil {
-		return Mutation{}, err
-	}
-	if err := appendMutationEvent(ctx, tx, mutationID, "removed", "human", actor, map[string]any{"request_id": requestID}); err != nil {
-		return Mutation{}, err
-	}
-	if err := appendRequestEvent(ctx, tx, requestID, "mutation_removed", "human", actor, map[string]any{"mutation_id": mutationID}); err != nil {
 		return Mutation{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return Mutation{}, err
 	}
 	committed = true
-	mutation.Status = "rejected"
-	mutation.Error = removalError
-	mutation.UpdatedAt = now
 	return mutation, nil
 }
 
@@ -874,51 +835,17 @@ func (s *PostgresStore) RestoreMutation(ctx context.Context, requestID string, m
 			_ = tx.Rollback()
 		}
 	}()
-	requestStatus, err := requestStatusForUpdate(ctx, tx, requestID)
+	if _, err := requestStatusForUpdate(ctx, tx, requestID); err != nil {
+		return Mutation{}, err
+	}
+	mutation, err := writeRestore(ctx, tx, requestID, mutationID, humanActor(actor), time.Now().UTC())
 	if err != nil {
-		return Mutation{}, err
-	}
-	if requestStatus != "pending_review" {
-		return Mutation{}, fmt.Errorf("cannot restore mutation to request with status %s", requestStatus)
-	}
-	mutation, err := mutationForUpdate(ctx, tx, requestID, mutationID)
-	if err != nil {
-		return Mutation{}, err
-	}
-	if mutation.Status != "rejected" || mutation.Error != removalError {
-		return Mutation{}, fmt.Errorf("cannot restore mutation with status %s: only a mutation removed during review can be restored", mutation.Status)
-	}
-	now := time.Now().UTC()
-	if _, err := execContext(ctx, tx, `
-		UPDATE @upstream_mutations
-		   SET status = 'pending_review',
-		       error = '',
-		       updated_at = $1
-		 WHERE id = $2
-	`, now, mutationID); err != nil {
-		return Mutation{}, err
-	}
-	if _, err := execContext(ctx, tx, `
-		UPDATE @upstream_mutation_requests
-		   SET revision = revision + 1,
-		       updated_at = $1
-		 WHERE id = $2
-	`, now, requestID); err != nil {
-		return Mutation{}, err
-	}
-	if err := appendMutationEvent(ctx, tx, mutationID, "restored", "human", actor, map[string]any{"request_id": requestID}); err != nil {
-		return Mutation{}, err
-	}
-	if err := appendRequestEvent(ctx, tx, requestID, "mutation_restored", "human", actor, map[string]any{"mutation_id": mutationID}); err != nil {
 		return Mutation{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return Mutation{}, err
 	}
 	committed = true
-	mutation.Status = "pending_review"
-	mutation.Error = ""
-	mutation.UpdatedAt = now
 	return mutation, nil
 }
 
@@ -945,53 +872,16 @@ func (s *PostgresStore) ApproveRequest(ctx context.Context, id string, actor str
 	if err != nil {
 		return Request{}, err
 	}
-	if status != "pending_review" {
-		return Request{}, fmt.Errorf("cannot approve request with status %s", status)
-	}
 	pendingIDs, err := pendingMutationIDsForUpdate(ctx, tx, id)
 	if err != nil {
 		return Request{}, err
 	}
-	if len(pendingIDs) == 0 {
-		return Request{}, errors.New("cannot approve a request without pending mutations")
-	}
 	now := time.Now().UTC()
-	if _, err := execContext(ctx, tx, `
-		UPDATE @upstream_mutation_requests
-		   SET status = 'approved', approved_by = $1, approved_at = $2, updated_at = $3
-		 WHERE id = $4
-	`, actor, now, now, id); err != nil {
-		return Request{}, err
-	}
-	if _, err := execContext(ctx, tx, `
-		UPDATE @upstream_mutations
-		   SET status = 'approved', approved_by = $1, approved_at = $2, updated_at = $3
-		 WHERE request_id = $4 AND status = 'pending_review'
-	`, actor, now, now, id); err != nil {
-		return Request{}, err
-	}
-	for _, mutationID := range pendingIDs {
-		if err := appendMutationEvent(ctx, tx, mutationID, "approved", "human", actor, map[string]any{"request_id": id}); err != nil {
-			return Request{}, err
-		}
-	}
-	if err := appendRequestEvent(ctx, tx, id, "approved", "human", actor, map[string]any{"approved_mutation_ids": pendingIDs}); err != nil {
+	if err := writeApproval(ctx, tx, id, status, pendingIDs, humanActor(actor), now); err != nil {
 		return Request{}, err
 	}
 	// A policy change applies in this transaction: nothing claims it.
 	if err := applyPolicyChanges(ctx, tx, id, actor, false, now); err != nil {
-		return Request{}, err
-	}
-	// PostgreSQL delivers NOTIFY only after this transaction commits, so a
-	// worker can never wake up before the approved rows are visible. A rolled
-	// back approval emits nothing.
-	if _, err := execContext(
-		ctx,
-		tx,
-		upstreamMutationApprovalNotificationStatement,
-		UpstreamMutationNotificationChannel,
-		id,
-	); err != nil {
 		return Request{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1024,34 +914,11 @@ func (s *PostgresStore) RejectRequest(ctx context.Context, id string, actor stri
 	if err != nil {
 		return Request{}, err
 	}
-	if status != "pending_review" {
-		return Request{}, fmt.Errorf("cannot reject request with status %s", status)
-	}
 	pendingIDs, err := pendingMutationIDsForUpdate(ctx, tx, id)
 	if err != nil {
 		return Request{}, err
 	}
-	now := time.Now().UTC()
-	if _, err := execContext(ctx, tx, `
-		UPDATE @upstream_mutation_requests
-		   SET status = 'rejected', error = $1, updated_at = $2
-		 WHERE id = $3
-	`, reason, now, id); err != nil {
-		return Request{}, err
-	}
-	if _, err := execContext(ctx, tx, `
-		UPDATE @upstream_mutations
-		   SET status = 'rejected', error = $1, updated_at = $2
-		 WHERE request_id = $3 AND status = 'pending_review'
-	`, reason, now, id); err != nil {
-		return Request{}, err
-	}
-	for _, mutationID := range pendingIDs {
-		if err := appendMutationEvent(ctx, tx, mutationID, "rejected", "human", actor, map[string]any{"request_id": id, "reason": reason}); err != nil {
-			return Request{}, err
-		}
-	}
-	if err := appendRequestEvent(ctx, tx, id, "rejected", "human", actor, map[string]any{"reason": reason}); err != nil {
+	if err := writeRejection(ctx, tx, id, status, pendingIDs, humanActor(actor), reason, time.Now().UTC()); err != nil {
 		return Request{}, err
 	}
 	if err := tx.Commit(); err != nil {

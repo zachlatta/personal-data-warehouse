@@ -131,12 +131,12 @@ func TestAgentScopeReachesOnlyTheToolsAPI(t *testing.T) {
 	svc.SetTokenAuthenticator(&fakeTokens{principals: map[string]Principal{
 		"pdw_ffff_agent": {Scope: ScopeAgent, TokenID: "ffff", ClientName: "cowork"},
 	}})
-	for _, path := range []string{"/api/tools", "/api/tools/sql"} {
+	for _, path := range []string{"/api/tools", "/api/tools/sql", "/api/approval-token-requests", "/api/approval-token-requests/abc/claim"} {
 		if rec, _, _ := serveStatic(t, svc, path, "Bearer cowork:pdw_ffff_agent"); rec.Code != http.StatusOK {
 			t.Fatalf("%s: status = %d", path, rec.Code)
 		}
 	}
-	for _, path := range []string{"/api/mutation-requests/abc/approve", "/api/auth/tokens", "/api/connections", "/api/tools-evil", "/api/timeline"} {
+	for _, path := range []string{"/api/mutation-requests/abc/approve", "/api/auth/tokens", "/api/connections", "/api/tools-evil", "/api/timeline", "/api/approval-token-requests-evil", "/api/approval-token", "/api/mutations/approval-tokens"} {
 		rec, _, ran := serveStatic(t, svc, path, "Bearer cowork:pdw_ffff_agent")
 		if ran || rec.Code != http.StatusForbidden {
 			t.Fatalf("%s: status = %d ran = %v", path, rec.Code, ran)
@@ -228,5 +228,42 @@ func TestFeedShelfScopeReachesOnlyTheShelfsThreeCalls(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), "/api/feed/article") {
 			t.Fatalf("%s: body should name the allowed surface: %q", path, rec.Body.String())
 		}
+	}
+}
+
+func TestApprovalTokenRequestsAreRefusedToNarrowScopes(t *testing.T) {
+	for _, scope := range []Scope{ScopeIssuer, ScopeFeedShelf, ScopeOAuthQuery} {
+		p := Principal{Scope: scope}
+		for _, path := range []string{ApprovalTokenRequestsPath, ApprovalTokenRequestsPath + "/abc/claim"} {
+			if p.Allows(path) {
+				t.Fatalf("%s reaches %s", scope, path)
+			}
+		}
+	}
+	for _, scope := range []Scope{ScopeRoot, ScopeFull, ScopeReviewer, ScopeAgent} {
+		if !(Principal{Scope: scope}).Allows(ApprovalTokenRequestsPath) {
+			t.Fatalf("%s cannot ask for an approval token", scope)
+		}
+	}
+}
+
+func TestTheStaticBearerNeverAcceptsAnApprovalToken(t *testing.T) {
+	svc := newStaticBearerService(testMaster)
+	tokens := &fakeTokens{principals: map[string]Principal{}}
+	raw := ApprovalTokenPrefix + "abcdefghijklmnop_" + strings.Repeat("a", 64)
+	claim := ApprovalClaimPrefix + "abcdefghijklmnop_" + strings.Repeat("a", 64)
+	// Even a token store that (wrongly) recognised one is never asked.
+	tokens.principals[raw] = Principal{Scope: ScopeFull, TokenID: "x"}
+	svc.SetTokenAuthenticator(tokens)
+	for _, path := range []string{"/api/tools", "/api/tools/sql", "/api/mutations/requests/r/approve", "/api/auth/tokens", "/api/tokens/children", "/api/external-feeds", ApprovalTokenRequestsPath} {
+		for _, credential := range []string{raw, claim} {
+			rec, _, ran := serveStatic(t, svc, path, "Bearer agent:"+credential)
+			if ran || rec.Code != http.StatusUnauthorized {
+				t.Fatalf("%s with %s: status = %d ran = %v", path, credential[:6], rec.Code, ran)
+			}
+		}
+	}
+	if tokens.calls != 0 {
+		t.Fatalf("the token store was consulted %d times", tokens.calls)
 	}
 }

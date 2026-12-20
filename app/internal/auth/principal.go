@@ -69,8 +69,22 @@ var workflowPrincipalPattern = regexp.MustCompile(`^workflow:[a-z0-9][a-z0-9._-]
 // "workflow:<id>", lower case, no wildcard.
 func ValidWorkflowPrincipal(s string) bool { return workflowPrincipalPattern.MatchString(s) }
 
-// agentToolsPath is the whole surface an agent-scoped token reaches.
+// agentToolsPath is the warehouse tools API an agent-scoped token reaches.
 const agentToolsPath = "/api/tools"
+
+// ApprovalTokenRequestsPath is where an agent asks Zach for a temporary
+// mutation approval token and claims it (mutations/approval_tokens.go). An
+// agent-scoped token reaches it beside the tools API.
+const ApprovalTokenRequestsPath = "/api/approval-token-requests"
+
+// ApprovalTokenPrefix starts a temporary mutation approval token, and
+// ApprovalClaimPrefix its claim secret. The static bearer accepts neither:
+// an approval token authenticates only on its own surface
+// (/api/approval-token), so it reaches no SQL, search, tool or review route.
+const (
+	ApprovalTokenPrefix = "pdwat_"
+	ApprovalClaimPrefix = "pdwac_"
+)
 
 // Principal is the authenticated caller of a static-bearer request.
 type Principal struct {
@@ -94,7 +108,8 @@ func (p Principal) Allows(path string) bool {
 	case ScopeRoot, ScopeFull, ScopeReviewer:
 		return true
 	case ScopeAgent:
-		return path == agentToolsPath || strings.HasPrefix(path, agentToolsPath+"/")
+		return path == agentToolsPath || strings.HasPrefix(path, agentToolsPath+"/") ||
+			path == ApprovalTokenRequestsPath || strings.HasPrefix(path, ApprovalTokenRequestsPath+"/")
 	case ScopeIssuer:
 		return path == IssuerChildrenPath || strings.HasPrefix(path, IssuerChildrenPath+"/")
 	case ScopeFeedShelf:

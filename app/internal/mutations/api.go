@@ -28,6 +28,8 @@ func (s *Service) APIHandler(requireAuth func(http.Handler) http.Handler) http.H
 	mux.Handle(APIPath+"/requests/", requireAuth(http.HandlerFunc(s.apiRequestRoute)))
 	mux.Handle(PolicyAPIPath, requireAuth(http.HandlerFunc(s.apiPolicies)))
 	mux.Handle(PolicyAPIPath+"/", requireAuth(http.HandlerFunc(s.apiPolicies)))
+	mux.Handle(ApprovalTokensAdminPath, requireAuth(http.HandlerFunc(s.apiApprovalTokensAdmin)))
+	mux.Handle(ApprovalTokensAdminPath+"/", requireAuth(http.HandlerFunc(s.apiApprovalTokensAdmin)))
 	return mux
 }
 
@@ -301,10 +303,20 @@ func apiMutationPage(r *http.Request) (MutationPage, error) {
 }
 
 func (s *Service) apiWriteRequestPage(w http.ResponseWriter, r *http.Request, requestID string, page MutationPage) {
-	request, err := s.store.GetRequest(r.Context(), requestID, page)
+	item, err := s.requestPageItem(r, requestID, page)
 	if err != nil {
 		apiStoreError(w, err)
 		return
+	}
+	apiJSON(w, http.StatusOK, map[string]any{"request": item})
+}
+
+// requestPageItem is one request with a page of its mutations, as the review
+// API returns it.
+func (s *Service) requestPageItem(r *http.Request, requestID string, page MutationPage) (map[string]any, error) {
+	request, err := s.store.GetRequest(r.Context(), requestID, page)
+	if err != nil {
+		return nil, err
 	}
 	item := s.requestJSON(request, true)
 	s.attachPrintDocumentURLs(item, request)
@@ -318,7 +330,7 @@ func (s *Service) apiWriteRequestPage(w http.ResponseWriter, r *http.Request, re
 		"total":       request.MutationCount,
 		"next_offset": nextOffset,
 	}
-	apiJSON(w, http.StatusOK, map[string]any{"request": item})
+	return item, nil
 }
 
 func (s *Service) attachPrintDocumentURLs(item map[string]any, request Request) {

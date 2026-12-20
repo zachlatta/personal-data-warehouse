@@ -191,7 +191,7 @@ func (s *PostgresStore) ClaimApproved(ctx context.Context, limit int, claimedBy 
 		args = append(args, included)
 	}
 	n := len(args)
-	args = append(args, limit, claimedBy, now, now, RetryBackoffBase.Seconds(), RetryBackoffMax.Seconds())
+	args = append(args, limit, now, RetryBackoffBase.Seconds(), RetryBackoffMax.Seconds())
 	// A failed_retryable row waits out RetryBackoff(attempt_count) from its
 	// failure (updated_at) before it is claimable again.
 	// Approve now, run later (mutations/schedule.go): a step is not claimed
@@ -203,36 +203,22 @@ func (s *PostgresStore) ClaimApproved(ctx context.Context, limit int, claimedBy 
 			  AND approved_by NOT LIKE 'policy:%'`
 	providerFilter += fmt.Sprintf(`
 			  AND not_before <= $%d::timestamptz
-			  AND (not_after <= '1970-01-01 00:00:00+00'::timestamptz OR not_after >= $%d::timestamptz)`, n+3, n+3)
-	statement := fmt.Sprintf(`
-		WITH candidates AS (
-			SELECT id
-			FROM @upstream_mutations
-			WHERE status = ANY($1)
-			  %s
-			  AND (
-			      status <> 'failed_retryable'
-			      OR updated_at <= $%d::timestamptz - make_interval(secs => LEAST(
-			          $%d::double precision,
-			          $%d::double precision * power(2, LEAST(GREATEST(attempt_count, 1), 20) - 1)
-			      ))
-			  )
-			ORDER BY approved_at ASC, created_at ASC, id ASC
-			FOR UPDATE SKIP LOCKED
-			LIMIT $%d
-		)
-		UPDATE @upstream_mutations AS mutation
-		   SET status = 'executing',
-		       claimed_by = $%d,
-		       claimed_at = $%d,
-		       updated_at = $%d,
-		       attempt_count = attempt_count + 1
-		  FROM candidates
-		 WHERE mutation.id = candidates.id
-		RETURNING mutation.id, mutation.request_id, mutation.provider, mutation.operation,
-		          mutation.account, mutation.status, mutation.attempt_count, mutation.payload_json::text,
-		          mutation.approved_at
-	`, providerFilter, n+3, n+6, n+5, n+1, n+2, n+3, n+4)
+			  AND (not_after <= '1970-01-01 00:00:00+00'::timestamptz OR not_after >= $%d::timestamptz)`, n+2, n+2)
+	selectCandidates := fmt.Sprintf(`
+		SELECT id, request_id, approved_by
+		FROM @upstream_mutations
+		WHERE status = ANY($1)
+		  %s
+		  AND (
+		      status <> 'failed_retryable'
+		      OR updated_at <= $%d::timestamptz - make_interval(secs => LEAST(
+		          $%d::double precision,
+		          $%d::double precision * power(2, LEAST(GREATEST(attempt_count, 1), 20) - 1)
+		      ))
+		  )
+		ORDER BY approved_at ASC, created_at ASC, id ASC
+		FOR UPDATE SKIP LOCKED
+		LIMIT $%d`, providerFilter, n+2, n+4, n+3, n+1)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -241,16 +227,55 @@ func (s *PostgresStore) ClaimApproved(ctx context.Context, limit int, claimedBy 
 	if err := s.expireScheduled(ctx, tx, included, claimedBy, now); err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, expand(statement), args...)
+	candidates, err := selectClaimCandidates(ctx, tx, selectCandidates, args)
+	if err != nil {
+		return nil, err
+	}
+	// Claim-time revocation check (the cloud worker's twin,
+	// upstream_mutation_policy.py): a request an approval token approved is
+	// claimed only while that token is unrevoked, read under the token's
+	// advisory lock, so a revoke committed first always wins.
+	revoked, err := revokedApprovalTokens(ctx, tx, candidates)
+	if err != nil {
+		return nil, err
+	}
+	bounced := map[string]string{}
+	var keep []string
+	for _, c := range candidates {
+		if reason, ok := revoked[strings.TrimPrefix(c.approvedBy, approvalTokenActorPrefix)]; ok && strings.HasPrefix(c.approvedBy, approvalTokenActorPrefix) {
+			bounced[c.requestID] = reason
+			continue
+		}
+		if _, ok := bounced[c.requestID]; ok {
+			continue
+		}
+		keep = append(keep, c.id)
+	}
+	if err := s.sendApprovalTokenRequestsBack(ctx, tx, bounced, now); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, expand(`
+		UPDATE @upstream_mutations AS mutation
+		   SET status = 'executing',
+		       claimed_by = $2,
+		       claimed_at = $3,
+		       updated_at = $3,
+		       attempt_count = attempt_count + 1
+		 WHERE mutation.id = ANY($1)
+		RETURNING mutation.id, mutation.request_id, mutation.provider, mutation.operation,
+		          mutation.account, mutation.status, mutation.attempt_count, mutation.payload_json::text,
+		          mutation.approved_at, mutation.created_at`), keep, claimedBy, now)
 	if err != nil {
 		return nil, err
 	}
 	var claimed []Mutation
+	createdAt := map[string]time.Time{}
 	for rows.Next() {
 		var m Mutation
 		var payload string
 		var approvedAt sql.NullTime
-		if err := rows.Scan(&m.ID, &m.RequestID, &m.Provider, &m.Operation, &m.Account, &m.Status, &m.AttemptCount, &payload, &approvedAt); err != nil {
+		var created time.Time
+		if err := rows.Scan(&m.ID, &m.RequestID, &m.Provider, &m.Operation, &m.Account, &m.Status, &m.AttemptCount, &payload, &approvedAt, &created); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -258,12 +283,24 @@ func (s *PostgresStore) ClaimApproved(ctx context.Context, limit int, claimedBy 
 		if approvedAt.Valid && approvedAt.Time.After(Epoch) {
 			m.ApprovedAt = approvedAt.Time
 		}
+		createdAt[m.ID] = created
 		claimed = append(claimed, m)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	// UPDATE ... RETURNING comes back in heap order, not the claim order.
+	sort.SliceStable(claimed, func(i, j int) bool {
+		a, b := claimed[i], claimed[j]
+		if !a.ApprovedAt.Equal(b.ApprovedAt) {
+			return a.ApprovedAt.Before(b.ApprovedAt)
+		}
+		if !createdAt[a.ID].Equal(createdAt[b.ID]) {
+			return createdAt[a.ID].Before(createdAt[b.ID])
+		}
+		return a.ID < b.ID
+	})
 	requestIDs := map[string]bool{}
 	for _, m := range claimed {
 		if err := appendEvent(ctx, tx, m.ID, "claimed", "dagster", claimedBy, map[string]any{"attempt_count": m.AttemptCount}, now); err != nil {
@@ -280,6 +317,130 @@ func (s *PostgresStore) ClaimApproved(ctx context.Context, limit int, claimedBy 
 		return nil, err
 	}
 	return claimed, nil
+}
+
+// approvalTokenActorPrefix starts approved_by on a mutation a temporary
+// approval token approved (mutations.ApprovalTokenActorPrefix), and
+// approvalTokenLockPrefix names that token's advisory lock, the one every
+// writer of the token row takes.
+const (
+	approvalTokenActorPrefix = mutations.ApprovalTokenActorPrefix
+	approvalTokenLockPrefix  = "pdw_approval_token:"
+)
+
+type claimCandidate struct{ id, requestID, approvedBy string }
+
+func selectClaimCandidates(ctx context.Context, tx *sql.Tx, statement string, args []any) ([]claimCandidate, error) {
+	rows, err := tx.QueryContext(ctx, expand(statement), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []claimCandidate
+	for rows.Next() {
+		var c claimCandidate
+		if err := rows.Scan(&c.id, &c.requestID, &c.approvedBy); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// revokedApprovalTokens takes the advisory lock of every approval token the
+// candidates name, in sorted order, and returns the revoked (or missing)
+// ones with the reason their requests go back to review.
+func revokedApprovalTokens(ctx context.Context, tx *sql.Tx, candidates []claimCandidate) (map[string]string, error) {
+	seen := map[string]bool{}
+	var ids []string
+	for _, c := range candidates {
+		if id, ok := strings.CutPrefix(c.approvedBy, approvalTokenActorPrefix); ok && id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	out := map[string]string{}
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, approvalTokenLockPrefix+id); err != nil {
+			return nil, err
+		}
+	}
+	for _, id := range ids {
+		var revokedAt time.Time
+		var prefix string
+		err := tx.QueryRowContext(ctx, expand(`SELECT revoked_at, token_prefix FROM @mutation_approval_tokens WHERE id = $1`), id).Scan(&revokedAt, &prefix)
+		if errors.Is(err, sql.ErrNoRows) {
+			out[id] = "approval token " + mutations.ApprovalTokenPrefix + id + " was revoked before execution"
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if revokedAt.After(Epoch) {
+			if prefix == "" {
+				prefix = mutations.ApprovalTokenPrefix + id
+			}
+			out[id] = "approval token " + prefix + " was revoked before execution"
+		}
+	}
+	return out, nil
+}
+
+// sendApprovalTokenRequestsBack returns each request to Zach's review: its
+// still-approved mutations go back to pending_review, approved_by is
+// cleared, and the reason is the request's error and an event.
+func (s *PostgresStore) sendApprovalTokenRequestsBack(ctx context.Context, tx *sql.Tx, reasons map[string]string, now time.Time) error {
+	ids := make([]string, 0, len(reasons))
+	for id := range reasons {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, requestID := range ids {
+		reason := reasons[requestID]
+		rows, err := tx.QueryContext(ctx, expand(`
+			UPDATE @upstream_mutations
+			   SET status = 'pending_review', approved_by = '', approved_at = '1970-01-01 00:00:00+00'::timestamptz, updated_at = $2
+			 WHERE request_id = $1 AND status IN ('approved', 'failed_retryable')
+			RETURNING id`), requestID, now)
+		if err != nil {
+			return err
+		}
+		var moved []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			moved = append(moved, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		sort.Strings(moved)
+		if _, err := tx.ExecContext(ctx, expand(`
+			UPDATE @upstream_mutation_requests
+			   SET status = 'pending_review', approved_by = '', approved_at = '1970-01-01 00:00:00+00'::timestamptz,
+			       error = $2, updated_at = $3
+			 WHERE id = $1`), requestID, reason, now); err != nil {
+			return err
+		}
+		for _, id := range moved {
+			if err := appendEvent(ctx, tx, id, "approval_token_revoked", "dagster", "pdw-approval-token-check", map[string]any{"reason": reason}, now); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, expand(`
+			INSERT INTO @upstream_mutation_request_events (request_id, event_index, event_type, actor_type, actor_id, event_json, created_at)
+			SELECT $1, COALESCE(max(event_index) + 1, 0), 'approval_token_revoked', 'dagster', 'pdw-approval-token-check', $2::jsonb, $3
+			FROM @upstream_mutation_request_events WHERE request_id = $1`),
+			requestID, jsonString(map[string]any{"reason": reason, "mutation_ids": moved}), now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // expireScheduled fails every claimable row of these providers whose

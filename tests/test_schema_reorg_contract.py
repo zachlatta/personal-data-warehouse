@@ -339,7 +339,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # +1 ops: ops.screen_self_audit, one row per channel per daily run.
         # +1 ops: ops.ai_conversation_session_rollup_state, the version of the
         # last full build of derived_ai_conversations.sessions.
-        "ops": 58,  # outgoing feed projection and script-run telemetry
+        # +3 ops: temporary mutation approval tokens, every attempt one made,
+        # and refused authentications (app/internal/mutations/approval_tokens.go).
+        "ops": 61,  # outgoing feed projection and script-run telemetry
         # +1 private: push_devices, the iOS app's registered push tokens.
         # +1 private: private.search_benchmark_labels, the benchmark's labels kept
         # where a lost gitignored directory cannot take them (C8's stated gap).
@@ -348,7 +350,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # +2 private: private.answer_benchmark_questions and _results, C16's
         # real questions, gold answers and the agent's graded answers.
         # +1 private: private.priority_benchmark_labels, the C2 label mirror.
-        "private": 19,  # encrypted MCP connections, 1Password connections, HN session
+        # +1 private: private.mutation_approval_token_secrets, the hashed claim
+        # secrets and approval tokens.
+        "private": 20,  # encrypted MCP connections, 1Password connections, HN session
         # +2 internal: the row-trigger functions that keep
         # derived_search.chunk_vectors in step with chunks and embeddings.
         # +2 internal: the Feed tab's card-versioning trigger and the guard
@@ -500,6 +504,9 @@ def test_query_access_policy_matches_the_layer_contract() -> None:
         "mutation_policy_grants",
         "mutation_policy_evaluations",
         "mutation_policy_settings",
+        "mutation_approval_tokens",
+        "mutation_approval_token_uses",
+        "mutation_approval_token_inline_attempts",
         "agent_runs",
         "agent_run_events",
         "agent_run_tool_calls",

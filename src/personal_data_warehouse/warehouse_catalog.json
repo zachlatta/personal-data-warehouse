@@ -3791,6 +3791,50 @@
       "secret": false
     },
     {
+      "id": "mutation_approval_tokens",
+      "kind": "table",
+      "layer": "ops",
+      "domain": "ops",
+      "schema": "ops",
+      "name": "mutation_approval_tokens",
+      "discoverable": false,
+      "query_access": "app_only",
+      "secret": false
+    },
+    {
+      "id": "mutation_approval_token_uses",
+      "kind": "table",
+      "layer": "ops",
+      "domain": "ops",
+      "schema": "ops",
+      "name": "mutation_approval_token_uses",
+      "discoverable": false,
+      "query_access": "app_only",
+      "secret": false
+    },
+    {
+      "id": "mutation_approval_token_inline_attempts",
+      "kind": "table",
+      "layer": "ops",
+      "domain": "ops",
+      "schema": "ops",
+      "name": "mutation_approval_token_inline_attempts",
+      "discoverable": false,
+      "query_access": "app_only",
+      "secret": false
+    },
+    {
+      "id": "mutation_approval_token_secrets",
+      "kind": "table",
+      "layer": "private",
+      "domain": "private",
+      "schema": "private",
+      "name": "mutation_approval_token_secrets",
+      "discoverable": false,
+      "query_access": "denied",
+      "secret": true
+    },
+    {
       "id": "search_benchmark_labels",
       "kind": "table",
       "layer": "private",

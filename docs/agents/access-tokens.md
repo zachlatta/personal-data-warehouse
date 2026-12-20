@@ -78,6 +78,65 @@ request (`GET`) stays open to `full`. Issue the phone's token with
 The test that holds this is `TestOnlyAReviewerPrincipalReachesAReviewRoute`
 (`app/internal/mutations/api_test.go`): add a new review route to its list.
 
+## Temporary approval tokens (`pdwat_`)
+
+An agent that needs to decide mutation requests for a while (an inbox triage run, a
+calendar cleanup) asks Zach for a **temporary approval token** instead of holding a
+reviewer token or the master secret. The code is `app/internal/mutations/approval_tokens.go`
+(model and checks), `approval_token_store.go` and `approval_token_api.go`.
+
+1. **Ask.** `POST /api/approval-token-requests` (static bearer; `agent`, `full`, `reviewer`
+   or root) with a strict body: `scope` (`request` + `request_id`, `operations`,
+   `providers` or `all_standard`), optional `accounts`, `proposer_token_ids`,
+   `proposer_principals`, `exclude_self`, caps (`max_approvals`, `max_mutations`,
+   `max_mutations_per_request`; 0 = none), `actions` (`approve`, `reject`, `trim`,
+   `cancel`, `supersede`), `ttl` (1m to 30d, default 1h) and a `reason`. The answer
+   (201) carries a claim secret `pdwac_<id>_<secret>`, shown once; Zach's phone gets an
+   alert routed to `/approval-tokens/<id>`. The request lapses after 24 hours.
+2. **Review.** `GET/POST /api/mutations/approval-tokens[/<id>[/approve|deny|revoke]]`,
+   root or `reviewer` only. An approval may narrow anything asked (scope, lists, caps,
+   actions, TTL), never widen it.
+3. **Claim.** `POST /api/approval-token-requests/<id>/claim {"claim_secret": ...}` from the
+   same token that asked: 202 while pending, 403 when denied or a wrong secret or
+   requester, 409 when already claimed, lapsed, expired or revoked, and 200 once with
+   the token `pdwat_<id>_<secret>`.
+4. **Use.** Only on `/api/approval-token` (`GET` status, `GET /requests` with `eligible`
+   and `ineligible_reasons`, `POST /requests/<id>/approve|reject|cancel|supersede`,
+   `POST /requests/<id>/mutations/<mid>/remove|restore`, `POST /revoke`), sent as
+   `Authorization: Bearer <client>:pdwat_...`. The static bearer refuses `pdwat_` and
+   `pdwac_` with 401 on every other route, MCP included. `PDW_APPROVAL_TOKENS_ENABLED=0`
+   refuses every token call with 403 and leaves review alone.
+
+**Delegation tiers** (`delegation.go`, `DelegationTierFor`). *Forbidden* (the 1Password
+credential, a policy change, and every door lock, garage and payment category) is refused
+when asked, granted or used. *Explicit opt-in* (sending mail, Slack and texts, Drive
+sharing, deleting a filter, label or event, purging a timelapse moment, and any
+operation not yet classified) is never covered by `providers` or `all_standard`, and is
+granted only when Zach's approval names it in `operations` with `confirmed_high_risk:
+true`; approving "as asked" drops it. Everything else is *standard*.
+`TestEveryKnownOperationHasAnExplicitDelegationTier` fails a new operation type that has
+no tier.
+
+**Every decision is checked under the locks** a human review takes, in one order:
+the request's mutations, the request, the token's advisory lock
+(`pdw_approval_token:<id>`), the token row. The token must be active; the action
+granted; `expected_revision`, when sent, current (409); the proposer filters met
+(`exclude_self` fails closed on a request with no proposing token); every mutation the
+request still carries inside the grant, so a mixed batch is refused whole; no pending
+step scheduled after the token expires; and the caps not passed. An approval writes
+`approved_by = approval-token:<id>` and actor type `approval_token`, never `human`, with
+the token id, prefix, client and the reviewer who granted it on every event. Every
+attempt, allowed or refused, is a row of `ops.mutation_approval_token_uses`; a refused
+authentication of a real token is a row of `ops.mutation_approval_token_inline_attempts`.
+Only SHA-256 hashes of the claim secret and the token exist, in
+`private.mutation_approval_token_secrets`.
+
+**A revoke wins over a queued run.** Both workers (the cloud worker in
+`postgres.py`/`upstream_mutation_policy.py`, the device queue in
+`mutationworkers/queue`) take the token's advisory lock before claiming a mutation it
+approved, and send a request whose token is revoked (or gone) back to `pending_review`
+with "approval token `pdwat_<id>` was revoked before execution".
+
 ## Workflow identities and `requested_by_token_id`
 
 The `<client>` half of `Bearer <client>:<token>` is chosen by the caller, so it says

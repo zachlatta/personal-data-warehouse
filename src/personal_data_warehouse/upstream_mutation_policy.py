@@ -80,6 +80,41 @@ def lock_policy_state(query: Callable[[str, Any], list[dict[str, Any]]], policy_
         query("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0)) AS locked", (POLICY_LOCK_PREFIX + key,))
 
 
+# A mutation a temporary approval token approved carries
+# ``approved_by = approval-token:<id>`` (app/internal/mutations/approval_tokens.go).
+# The claim takes the token's advisory lock (the same key every writer of the
+# token row takes in Go, approvalTokenLockPrefix) and reads revoked_at under it,
+# so a revoke committed before the claim always sends the request back to review.
+APPROVAL_TOKEN_ACTOR_PREFIX = "approval-token:"
+APPROVAL_TOKEN_LOCK_PREFIX = "pdw_approval_token:"
+APPROVAL_TOKEN_PREFIX = "pdwat_"
+
+
+def parse_approval_token_actor(approved_by: str) -> str | None:
+    """``approval-token:<id>`` -> id; None for anything else."""
+    value = str(approved_by or "")
+    if not value.startswith(APPROVAL_TOKEN_ACTOR_PREFIX):
+        return None
+    token_id = value[len(APPROVAL_TOKEN_ACTOR_PREFIX):]
+    return token_id or None
+
+
+def revoked_approval_tokens(query: Callable[[str, Any], list[dict[str, Any]]], token_ids: list[str]) -> dict[str, str]:
+    """Lock each token (sorted) and return the revoked or missing ones, with the
+    reason their requests go back to review."""
+    ids = sorted(set(token_ids))
+    for token_id in ids:
+        query("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0)) AS locked", (APPROVAL_TOKEN_LOCK_PREFIX + token_id,))
+    revoked: dict[str, str] = {}
+    for token_id in ids:
+        rows = query("SELECT revoked_at, token_prefix FROM @mutation_approval_tokens WHERE id = %s", (token_id,))
+        if rows and rows[0]["revoked_at"] <= _EPOCH:
+            continue
+        prefix = str(rows[0]["token_prefix"] or "") if rows else ""
+        revoked[token_id] = f"approval token {prefix or APPROVAL_TOKEN_PREFIX + token_id} was revoked before execution"
+    return revoked
+
+
 def parse_policy_actor(approved_by: str) -> tuple[str, int] | None:
     """``policy:<id>@<version>`` -> (id, version); None for anything else."""
     value = str(approved_by or "")

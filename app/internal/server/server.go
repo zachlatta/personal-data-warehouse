@@ -270,6 +270,10 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 		// The review surface: one JSON API behind the static bearer, read by
 		// the web SPA (below) and the iOS app alike.
 		mutationSvc.RegisterAPI(mux, authSvc.RequireStaticBearer())
+		// Temporary approval tokens: an agent asks and claims behind the
+		// static bearer; the token decides only on its own surface, which
+		// the static bearer never authenticates (mutations/approval_tokens.go).
+		mutationSvc.RegisterApprovalTokenRoutes(mux, authSvc.RequireStaticBearer())
 		// Inline approve/reject inside the MCP App view: a PDW-origin frame
 		// authenticated by a short-lived HMAC-signed URL (mutations/review_inline.go).
 		mutationSvc.RegisterInlineReview(mux)
@@ -319,6 +323,14 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 			}
 			mutationSvc.SetRequestWithdrawn(func(_ context.Context, request mutations.Request) {
 				notifier.NotifyAsync(mutationWithdrawnNotification(request))
+			})
+			mutationSvc.SetApprovalTokenHooks(mutations.ApprovalTokenHooks{
+				Requested: func(_ context.Context, token mutations.ApprovalToken) {
+					notifier.NotifyAsync(approvalTokenRequestedNotification(token))
+				},
+				Approved: func(_ context.Context, token mutations.ApprovalToken, request mutations.Request) {
+					notifier.NotifyAsync(approvalTokenApprovedNotification(token, request))
+				},
 			})
 		}
 		logger.Info("push notification endpoints enabled", "register", push.RegisterPath, "expo_access_token", cfg.ExpoAccessToken != "")
@@ -957,6 +969,42 @@ func logRequests(logger *slog.Logger, next http.Handler) http.Handler {
 		}
 		logger.InfoContext(r.Context(), "HTTP request completed", "method", r.Method, "path", r.URL.Path, "status", status, "bytes", rec.bytes, "duration", time.Since(started), "client", pdwauth.ClientNameFromContext(r.Context()))
 	})
+}
+
+// approvalTokenRequestedNotification asks Zach to review an agent's request
+// for a temporary approval token. It carries no action category: granting
+// one is decided on the review screen, never from a lock-screen button.
+func approvalTokenRequestedNotification(token mutations.ApprovalToken) push.Notification {
+	body := token.Reason
+	const maxBody = 180
+	if len(body) > maxBody {
+		body = body[:maxBody-1] + "…"
+	}
+	title := "Approval token requested (" + token.RequestedSpec.Scope + ")"
+	if token.HasHighRiskRequest() {
+		title = "High-risk approval token requested (" + token.RequestedSpec.Scope + ")"
+	}
+	return push.Notification{
+		Title:             title,
+		Body:              body,
+		Route:             mutations.ApprovalTokenReviewRoute + token.ID,
+		ThreadID:          "approval-tokens",
+		InterruptionLevel: push.InterruptionTimeSensitive,
+		Data:              map[string]any{"approval_token_id": token.ID, "kind": "approval_token_request"},
+	}
+}
+
+// approvalTokenApprovedNotification is the quiet alert that an approval
+// token approved a request on Zach's behalf.
+func approvalTokenApprovedNotification(token mutations.ApprovalToken, request mutations.Request) push.Notification {
+	return push.Notification{
+		Title:             "Approved by " + token.TokenPrefix + ": " + request.Title,
+		Body:              "An approval token approved this request for you.",
+		Route:             "/mutations/" + request.ID,
+		ThreadID:          "mutations",
+		InterruptionLevel: push.InterruptionPassive,
+		Data:              map[string]any{"request_id": request.ID, "approval_token_id": token.ID, "kind": "approval_token_approved"},
+	}
 }
 
 // mutationWithdrawnNotification replaces the review alert for a request an

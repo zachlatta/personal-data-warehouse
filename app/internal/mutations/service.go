@@ -24,6 +24,9 @@ type Service struct {
 	cfg            Config
 	printDocSigner PrintDocumentSigner
 	inlineSigner   InlineReviewSigner
+	// approvalTokenHooks are the push alerts for approval tokens
+	// (approval_token_api.go); nil hooks send nothing.
+	approvalTokenHooks ApprovalTokenHooks
 }
 
 // SetPrintDocumentSigner attaches the HMAC signer used to mint short-lived

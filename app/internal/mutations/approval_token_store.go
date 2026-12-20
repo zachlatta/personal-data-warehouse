@@ -1,0 +1,816 @@
+package mutations
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
+)
+
+// The approval token tables. The secrets table is private (never granted to
+// the query role); the token, use and attempt tables are ops, app-only. The
+// Python ensure path (ensure_mutation_approval_token_tables in postgres.py)
+// declares the same DDL; tests/test_mutation_approval_tokens.py holds them
+// equal.
+var approvalTokenSchemaStatements = []string{
+	`CREATE TABLE IF NOT EXISTS @mutation_approval_token_secrets (
+		token_id text PRIMARY KEY,
+		claim_secret_sha256 text NOT NULL DEFAULT '',
+		token_sha256 text NOT NULL DEFAULT '',
+		updated_at timestamptz NOT NULL DEFAULT now()
+	)`,
+	`CREATE TABLE IF NOT EXISTS @mutation_approval_tokens (
+		id text PRIMARY KEY,
+		status text NOT NULL,
+		requested_by_client text NOT NULL DEFAULT '',
+		requested_by_token_id text NOT NULL DEFAULT '',
+		requested_by_principal text NOT NULL DEFAULT '',
+		reason text NOT NULL DEFAULT '',
+		requested_scope text NOT NULL,
+		requested_spec_json jsonb NOT NULL DEFAULT '{}'::jsonb,
+		requested_actions_json jsonb NOT NULL DEFAULT '[]'::jsonb,
+		requested_ttl_seconds bigint NOT NULL,
+		request_expires_at timestamptz NOT NULL,
+		granted_scope text NOT NULL DEFAULT '',
+		granted_spec_json jsonb NOT NULL DEFAULT '{}'::jsonb,
+		granted_actions_json jsonb NOT NULL DEFAULT '[]'::jsonb,
+		granted_ttl_seconds bigint NOT NULL DEFAULT 0,
+		confirmed_high_risk boolean NOT NULL DEFAULT false,
+		decided_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
+		decided_by text NOT NULL DEFAULT '',
+		decided_via text NOT NULL DEFAULT '',
+		decision_note text NOT NULL DEFAULT '',
+		expires_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
+		claimed_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
+		token_prefix text NOT NULL DEFAULT '',
+		revoked_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
+		revoked_by text NOT NULL DEFAULT '',
+		revoke_reason text NOT NULL DEFAULT '',
+		use_count bigint NOT NULL DEFAULT 0,
+		approvals_used bigint NOT NULL DEFAULT 0,
+		mutations_used bigint NOT NULL DEFAULT 0,
+		last_used_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
+		created_at timestamptz NOT NULL DEFAULT now(),
+		updated_at timestamptz NOT NULL DEFAULT now()
+	)`,
+	`CREATE INDEX IF NOT EXISTS mutation_approval_tokens_status_idx ON @mutation_approval_tokens (status, created_at DESC)`,
+	`CREATE TABLE IF NOT EXISTS @mutation_approval_token_uses (
+		id text PRIMARY KEY,
+		token_id text NOT NULL,
+		request_id text NOT NULL DEFAULT '',
+		mutation_id text NOT NULL DEFAULT '',
+		action text NOT NULL,
+		allowed boolean NOT NULL,
+		refusal_reason text NOT NULL DEFAULT '',
+		client_name text NOT NULL DEFAULT '',
+		mutation_count integer NOT NULL DEFAULT 0,
+		created_at timestamptz NOT NULL DEFAULT now()
+	)`,
+	`CREATE INDEX IF NOT EXISTS mutation_approval_token_uses_token_idx ON @mutation_approval_token_uses (token_id, created_at DESC)`,
+	`CREATE INDEX IF NOT EXISTS mutation_approval_token_uses_request_idx ON @mutation_approval_token_uses (request_id, created_at DESC) WHERE request_id <> ''`,
+	`CREATE TABLE IF NOT EXISTS @mutation_approval_token_inline_attempts (
+		id text PRIMARY KEY,
+		token_id text NOT NULL,
+		outcome text NOT NULL,
+		detail text NOT NULL DEFAULT '',
+		created_at timestamptz NOT NULL DEFAULT now()
+	)`,
+	`CREATE INDEX IF NOT EXISTS mutation_approval_token_inline_attempts_token_idx ON @mutation_approval_token_inline_attempts (token_id, created_at DESC)`,
+}
+
+// approvalTokenSecretsSchemaCreateStatement creates the private schema the
+// secrets live in, named by the catalog.
+var approvalTokenSecretsSchemaCreateStatement = "CREATE SCHEMA IF NOT EXISTS " +
+	warehouse.QuoteIdent(warehouse.SchemaOf("mutation_approval_token_secrets"))
+
+const approvalTokenColumns = `id, status, requested_by_client, requested_by_token_id, requested_by_principal, reason,
+	requested_spec_json, requested_actions_json, requested_ttl_seconds, request_expires_at,
+	granted_spec_json, granted_actions_json, granted_ttl_seconds, confirmed_high_risk,
+	decided_at, decided_by, decided_via, decision_note, expires_at, claimed_at, token_prefix,
+	revoked_at, revoked_by, revoke_reason, use_count, approvals_used, mutations_used, last_used_at,
+	created_at, updated_at`
+
+func scanApprovalToken(row scanner) (ApprovalToken, error) {
+	var t ApprovalToken
+	var reqSpec, reqActions, grantSpec, grantActions []byte
+	var reqTTL, grantTTL int64
+	err := row.Scan(&t.ID, &t.Status, &t.RequestedByClient, &t.RequestedByTokenID, &t.RequestedByPrincipal, &t.Reason,
+		&reqSpec, &reqActions, &reqTTL, &t.RequestExpiresAt,
+		&grantSpec, &grantActions, &grantTTL, &t.ConfirmedHighRisk,
+		&t.DecidedAt, &t.DecidedBy, &t.DecidedVia, &t.DecisionNote, &t.ExpiresAt, &t.ClaimedAt, &t.TokenPrefix,
+		&t.RevokedAt, &t.RevokedBy, &t.RevokeReason, &t.UseCount, &t.ApprovalsUsed, &t.MutationsUsed, &t.LastUsedAt,
+		&t.CreatedAt, &t.UpdatedAt)
+	if err != nil {
+		return t, err
+	}
+	// An unreadable grant reaches nothing: the zero spec has no scope.
+	_ = json.Unmarshal(reqSpec, &t.RequestedSpec)
+	_ = json.Unmarshal(reqActions, &t.RequestedActions)
+	_ = json.Unmarshal(grantSpec, &t.GrantedSpec)
+	_ = json.Unmarshal(grantActions, &t.GrantedActions)
+	t.RequestedTTL = time.Duration(reqTTL) * time.Second
+	t.GrantedTTL = time.Duration(grantTTL) * time.Second
+	return t, nil
+}
+
+func mustJSON(v any) string {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return "null"
+	}
+	return string(data)
+}
+
+// lockApprovalToken takes the token's advisory lock: every writer of a
+// token row, and the workers' claim-time revocation check, take it.
+func lockApprovalToken(ctx context.Context, tx *sql.Tx, tokenID string) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, approvalTokenLockPrefix+tokenID)
+	return err
+}
+
+func approvalTokenForUpdate(ctx context.Context, tx *sql.Tx, id string) (ApprovalToken, error) {
+	t, err := scanApprovalToken(queryRowContext(ctx, tx, `SELECT `+approvalTokenColumns+` FROM @mutation_approval_tokens WHERE id = $1 FOR UPDATE`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return t, ErrApprovalTokenNotFound
+	}
+	return t, err
+}
+
+// ErrApprovalTokenNotFound is an id naming no token.
+var ErrApprovalTokenNotFound = errors.New("approval token not found")
+
+// newApprovalTokenRow is what an agent's request stores.
+type newApprovalTokenRow struct {
+	Client, TokenID, Principal, Reason string
+	Spec                               ApprovalTokenSpec
+	Actions                            []string
+	TTL                                time.Duration
+}
+
+func (s *PostgresStore) beginApprovalTx(ctx context.Context) (*sql.Tx, error) {
+	if err := s.EnsureTables(ctx); err != nil {
+		return nil, err
+	}
+	return s.db.BeginTx(ctx, nil)
+}
+
+// requestTargetOf reads the operations of a request.
+func requestTargetOf(ctx context.Context, q sqlQueryer, requestID string) (requestTarget, error) {
+	rows, err := queryContext(ctx, q, `
+		SELECT request.id, mutation.operation, mutation.provider
+		FROM @upstream_mutation_requests AS request
+		LEFT JOIN @upstream_mutations AS mutation ON mutation.request_id = request.id
+		WHERE request.id = $1`, requestID)
+	if err != nil {
+		return requestTarget{}, err
+	}
+	defer rows.Close()
+	t := requestTarget{Operations: map[string]string{}}
+	for rows.Next() {
+		var id string
+		var op, provider sql.NullString
+		if err := rows.Scan(&id, &op, &provider); err != nil {
+			return requestTarget{}, err
+		}
+		t.Exists = true
+		if op.Valid {
+			t.Operations[op.String] = provider.String
+		}
+	}
+	return t, rows.Err()
+}
+
+// CreateApprovalTokenRequest stores a pending request and returns it with
+// its claim secret (pdwac_<id>_<secret>), which is shown once.
+func (s *PostgresStore) CreateApprovalTokenRequest(ctx context.Context, in newApprovalTokenRow, now time.Time) (ApprovalToken, string, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	if in.Spec.Scope == ApprovalScopeRequest {
+		if err := s.EnsureTables(ctx); err != nil {
+			return ApprovalToken{}, "", err
+		}
+		target, err := requestTargetOf(ctx, s.db, in.Spec.RequestID)
+		if err != nil {
+			return ApprovalToken{}, "", err
+		}
+		if !target.Exists {
+			return ApprovalToken{}, "", badApprovalInput("no mutation request %s", in.Spec.RequestID)
+		}
+		for op := range target.Operations {
+			if DelegationTierFor(op) == DelegationForbidden {
+				return ApprovalToken{}, "", badApprovalInput("request %s contains %s, which is never delegable to an approval token", in.Spec.RequestID, op)
+			}
+		}
+	}
+	id, err := newApprovalTokenID()
+	if err != nil {
+		return ApprovalToken{}, "", err
+	}
+	secret, err := newApprovalSecret()
+	if err != nil {
+		return ApprovalToken{}, "", err
+	}
+	tx, err := s.beginApprovalTx(ctx)
+	if err != nil {
+		return ApprovalToken{}, "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := execContext(ctx, tx, `
+		INSERT INTO @mutation_approval_tokens (id, status, requested_by_client, requested_by_token_id, requested_by_principal, reason,
+			requested_scope, requested_spec_json, requested_actions_json, requested_ttl_seconds, request_expires_at, created_at, updated_at)
+		VALUES ($1, 'pending', $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11, $11)`,
+		id, in.Client, in.TokenID, in.Principal, in.Reason, in.Spec.Scope, mustJSON(in.Spec), mustJSON(in.Actions),
+		int64(in.TTL/time.Second), now.Add(approvalTokenRequestWindow), now); err != nil {
+		return ApprovalToken{}, "", err
+	}
+	if _, err := execContext(ctx, tx, `
+		INSERT INTO @mutation_approval_token_secrets (token_id, claim_secret_sha256, updated_at) VALUES ($1, $2, $3)`,
+		id, hashApprovalSecret(secret), now); err != nil {
+		return ApprovalToken{}, "", err
+	}
+	token, err := approvalTokenForUpdate(ctx, tx, id)
+	if err != nil {
+		return ApprovalToken{}, "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return ApprovalToken{}, "", err
+	}
+	return token, ApprovalClaimPrefix + id + "_" + secret, nil
+}
+
+// GetApprovalToken reads one token.
+func (s *PostgresStore) GetApprovalToken(ctx context.Context, id string) (ApprovalToken, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	if err := s.EnsureTables(ctx); err != nil {
+		return ApprovalToken{}, err
+	}
+	t, err := scanApprovalToken(queryRowContext(ctx, s.db, `SELECT `+approvalTokenColumns+` FROM @mutation_approval_tokens WHERE id = $1`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return t, ErrApprovalTokenNotFound
+	}
+	return t, err
+}
+
+// ListApprovalTokens lists tokens newest first, optionally by stored status.
+func (s *PostgresStore) ListApprovalTokens(ctx context.Context, statuses []string, limit int) ([]ApprovalToken, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	if err := s.EnsureTables(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := queryContext(ctx, s.db, `SELECT `+approvalTokenColumns+` FROM @mutation_approval_tokens
+		WHERE cardinality($1::text[]) = 0 OR status = ANY($1)
+		ORDER BY created_at DESC, id DESC LIMIT $2`, nonNilStrings(statuses), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ApprovalToken
+	for rows.Next() {
+		t, err := scanApprovalToken(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// ApprovalTokenUse is one row of ops.mutation_approval_token_uses.
+type ApprovalTokenUse struct {
+	ID            string    `json:"id"`
+	TokenID       string    `json:"token_id"`
+	RequestID     string    `json:"request_id"`
+	MutationID    string    `json:"mutation_id"`
+	Action        string    `json:"action"`
+	Allowed       bool      `json:"allowed"`
+	RefusalReason string    `json:"refusal_reason"`
+	ClientName    string    `json:"client_name"`
+	MutationCount int       `json:"mutation_count"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+// ApprovalTokenUses lists a token's newest attempts.
+func (s *PostgresStore) ApprovalTokenUses(ctx context.Context, tokenID string, limit int) ([]ApprovalTokenUse, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	rows, err := queryContext(ctx, s.db, `
+		SELECT id, token_id, request_id, mutation_id, action, allowed, refusal_reason, client_name, mutation_count, created_at
+		FROM @mutation_approval_token_uses WHERE token_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2`, tokenID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ApprovalTokenUse{}
+	for rows.Next() {
+		var u ApprovalTokenUse
+		if err := rows.Scan(&u.ID, &u.TokenID, &u.RequestID, &u.MutationID, &u.Action, &u.Allowed, &u.RefusalReason, &u.ClientName, &u.MutationCount, &u.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// CountUnclaimedApprovedTokens counts approved tokens nobody has claimed.
+func (s *PostgresStore) CountUnclaimedApprovedTokens(ctx context.Context, now time.Time) (int, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	var n int
+	err := queryRowContext(ctx, s.db, `SELECT count(*) FROM @mutation_approval_tokens WHERE status = 'approved' AND expires_at > $1`, now).Scan(&n)
+	return n, err
+}
+
+// decideApprovalToken runs fn on the locked token (advisory lock, then the
+// row FOR UPDATE) and commits.
+func (s *PostgresStore) decideApprovalToken(ctx context.Context, id string, fn func(*sql.Tx, ApprovalToken) error) (ApprovalToken, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	tx, err := s.beginApprovalTx(ctx)
+	if err != nil {
+		return ApprovalToken{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := lockApprovalToken(ctx, tx, id); err != nil {
+		return ApprovalToken{}, err
+	}
+	token, err := approvalTokenForUpdate(ctx, tx, id)
+	if err != nil {
+		return ApprovalToken{}, err
+	}
+	if err := fn(tx, token); err != nil {
+		return ApprovalToken{}, err
+	}
+	token, err = approvalTokenForUpdate(ctx, tx, id)
+	if err != nil {
+		return ApprovalToken{}, err
+	}
+	return token, tx.Commit()
+}
+
+func approvalTokenConflict(format string, args ...any) error {
+	return &ApprovalTokenInputError{Status: http.StatusConflict, Message: fmt.Sprintf(format, args...)}
+}
+
+// ApproveApprovalToken grants a pending request, narrowed by in.
+func (s *PostgresStore) ApproveApprovalToken(ctx context.Context, id string, in ApprovalTokenDecisionInput, decidedBy string, now time.Time) (ApprovalToken, error) {
+	return s.decideApprovalToken(ctx, id, func(tx *sql.Tx, token ApprovalToken) error {
+		if status := token.EffectiveStatus(now); status != ApprovalTokenPending {
+			return approvalTokenConflict("approval token request %s is %s, not pending", id, status)
+		}
+		spec, actions, ttl, confirmed, err := narrowApprovalGrant(token, in, func(requestID string) (requestTarget, error) {
+			return requestTargetOf(ctx, tx, requestID)
+		})
+		if err != nil {
+			return err
+		}
+		via := strings.TrimSpace(in.DecidedVia)
+		if via == "" {
+			via = "api"
+		}
+		_, err = execContext(ctx, tx, `
+			UPDATE @mutation_approval_tokens
+			   SET status = 'approved', granted_scope = $2, granted_spec_json = $3::jsonb, granted_actions_json = $4::jsonb,
+			       granted_ttl_seconds = $5, confirmed_high_risk = $6, decided_at = $7, decided_by = $8, decided_via = $9,
+			       decision_note = $10, expires_at = $11, updated_at = $7
+			 WHERE id = $1`,
+			id, spec.Scope, mustJSON(spec), mustJSON(actions), int64(ttl/time.Second), confirmed, now, decidedBy, via,
+			strings.TrimSpace(in.Note), now.Add(ttl))
+		return err
+	})
+}
+
+// DenyApprovalToken refuses a pending request.
+func (s *PostgresStore) DenyApprovalToken(ctx context.Context, id, decidedBy, via, note string, now time.Time) (ApprovalToken, error) {
+	return s.decideApprovalToken(ctx, id, func(tx *sql.Tx, token ApprovalToken) error {
+		if status := token.EffectiveStatus(now); status != ApprovalTokenPending && status != ApprovalTokenRequestExpired {
+			return approvalTokenConflict("approval token request %s is %s, not pending", id, status)
+		}
+		if via == "" {
+			via = "api"
+		}
+		if _, err := execContext(ctx, tx, `
+			UPDATE @mutation_approval_tokens SET status = 'denied', decided_at = $2, decided_by = $3, decided_via = $4, decision_note = $5, updated_at = $2
+			 WHERE id = $1`, id, now, decidedBy, via, note); err != nil {
+			return err
+		}
+		_, err := execContext(ctx, tx, `UPDATE @mutation_approval_token_secrets SET claim_secret_sha256 = '', updated_at = $2 WHERE token_id = $1`, id, now)
+		return err
+	})
+}
+
+// RevokeApprovalToken ends a token at once, whatever its status. A worker
+// that has not yet claimed what it approved sends that request back to
+// review.
+func (s *PostgresStore) RevokeApprovalToken(ctx context.Context, id, by, reason string, now time.Time) (ApprovalToken, error) {
+	return s.decideApprovalToken(ctx, id, func(tx *sql.Tx, token ApprovalToken) error {
+		if isSet(token.RevokedAt) {
+			return approvalTokenConflict("approval token %s was already revoked", id)
+		}
+		if _, err := execContext(ctx, tx, `
+			UPDATE @mutation_approval_tokens SET status = 'revoked', revoked_at = $2, revoked_by = $3, revoke_reason = $4, updated_at = $2
+			 WHERE id = $1`, id, now, by, reason); err != nil {
+			return err
+		}
+		_, err := execContext(ctx, tx, `UPDATE @mutation_approval_token_secrets SET claim_secret_sha256 = '', updated_at = $2 WHERE token_id = $1`, id, now)
+		return err
+	})
+}
+
+// ApprovalTokenClaimer is who claims: the authenticated requester.
+type ApprovalTokenClaimer struct {
+	TokenID string
+	IsRoot  bool
+}
+
+// ClaimApprovalToken exchanges the claim secret for the approval token, once.
+// A pending request answers ApprovalTokenPendingError (202).
+func (s *PostgresStore) ClaimApprovalToken(ctx context.Context, id, claimSecret string, claimer ApprovalTokenClaimer, now time.Time) (ApprovalToken, string, error) {
+	var raw string
+	token, err := s.decideApprovalToken(ctx, id, func(tx *sql.Tx, token ApprovalToken) error {
+		if token.RequestedByTokenID != "" {
+			if claimer.TokenID != token.RequestedByTokenID {
+				return &ApprovalTokenInputError{Status: http.StatusForbidden, Message: "only the token that asked for this approval token can claim it"}
+			}
+		} else if !claimer.IsRoot {
+			return &ApprovalTokenInputError{Status: http.StatusForbidden, Message: "only the master secret, which asked for this approval token, can claim it"}
+		}
+		switch token.EffectiveStatus(now) {
+		case ApprovalTokenRevoked:
+			return approvalTokenConflict("approval token %s was revoked", id)
+		case ApprovalTokenActive:
+			return approvalTokenConflict("approval token %s was already claimed", id)
+		case ApprovalTokenDenied:
+			return &ApprovalTokenInputError{Status: http.StatusForbidden, Message: "Zach denied this approval token request"}
+		case ApprovalTokenRequestExpired:
+			return approvalTokenConflict("approval token request %s expired before Zach decided it", id)
+		case ApprovalTokenExpired:
+			if token.Status == ApprovalTokenActive {
+				return approvalTokenConflict("approval token %s was already claimed", id)
+			}
+			return approvalTokenConflict("approval token %s expired before it was claimed", id)
+		}
+		var stored string
+		if err := queryRowContext(ctx, tx, `SELECT claim_secret_sha256 FROM @mutation_approval_token_secrets WHERE token_id = $1 FOR UPDATE`, id).Scan(&stored); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		secretID, secret, ok := parseApprovalCredential(claimSecret, ApprovalClaimPrefix)
+		if !ok || secretID != id || !approvalSecretMatches(stored, secret) {
+			return &ApprovalTokenInputError{Status: http.StatusForbidden, Message: "wrong claim secret"}
+		}
+		if token.Status == ApprovalTokenPending {
+			return ErrApprovalTokenPending
+		}
+		tokenSecret, err := newApprovalSecret()
+		if err != nil {
+			return err
+		}
+		prefix := ApprovalTokenPrefix + id
+		if _, err := execContext(ctx, tx, `
+			UPDATE @mutation_approval_token_secrets SET claim_secret_sha256 = '', token_sha256 = $2, updated_at = $3 WHERE token_id = $1`,
+			id, hashApprovalSecret(tokenSecret), now); err != nil {
+			return err
+		}
+		if _, err := execContext(ctx, tx, `
+			UPDATE @mutation_approval_tokens SET status = 'active', claimed_at = $2, token_prefix = $3, updated_at = $2 WHERE id = $1`,
+			id, now, prefix); err != nil {
+			return err
+		}
+		raw = prefix + "_" + tokenSecret
+		return nil
+	})
+	if errors.Is(err, ErrApprovalTokenPending) {
+		t, gerr := s.GetApprovalToken(ctx, id)
+		if gerr != nil {
+			return ApprovalToken{}, "", gerr
+		}
+		return t, "", ErrApprovalTokenPending
+	}
+	return token, raw, err
+}
+
+// ErrApprovalTokenPending: Zach has not decided yet; ask again later.
+var ErrApprovalTokenPending = errors.New("approval token request is still waiting for Zach")
+
+// ApprovalTokenAuthError is a credential the token surface refuses.
+type ApprovalTokenAuthError struct {
+	Status  int
+	TokenID string // set when the credential named a real token
+	Outcome string
+	Message string
+}
+
+func (e *ApprovalTokenAuthError) Error() string { return e.Message }
+
+// AuthenticateApprovalToken resolves pdwat_<id>_<secret> to its active
+// token. A refusal naming a real token is recorded as an attempt.
+func (s *PostgresStore) AuthenticateApprovalToken(ctx context.Context, raw string, now time.Time) (ApprovalToken, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	if err := s.EnsureTables(ctx); err != nil {
+		return ApprovalToken{}, err
+	}
+	id, secret, ok := parseApprovalCredential(raw, ApprovalTokenPrefix)
+	if !ok {
+		return ApprovalToken{}, &ApprovalTokenAuthError{Status: http.StatusUnauthorized, Outcome: "malformed", Message: errApprovalTokenUnknown.Error()}
+	}
+	var stored string
+	err := queryRowContext(ctx, s.db, `SELECT token_sha256 FROM @mutation_approval_token_secrets WHERE token_id = $1`, id).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ApprovalToken{}, &ApprovalTokenAuthError{Status: http.StatusUnauthorized, Outcome: "unknown", Message: errApprovalTokenUnknown.Error()}
+	}
+	if err != nil {
+		return ApprovalToken{}, err
+	}
+	if !approvalSecretMatches(stored, secret) {
+		return ApprovalToken{}, &ApprovalTokenAuthError{Status: http.StatusUnauthorized, TokenID: id, Outcome: "bad_secret", Message: errApprovalTokenUnknown.Error()}
+	}
+	token, err := s.GetApprovalToken(ctx, id)
+	if err != nil {
+		return ApprovalToken{}, err
+	}
+	if status := token.EffectiveStatus(now); status != ApprovalTokenActive {
+		return token, &ApprovalTokenAuthError{Status: http.StatusUnauthorized, TokenID: id, Outcome: status, Message: "approval token " + token.TokenPrefix + " is " + status}
+	}
+	return token, nil
+}
+
+// RecordApprovalTokenAttempt stores a refused authentication of a real
+// token: a leaked-token probe, a use after revoke, the kill switch.
+func (s *PostgresStore) RecordApprovalTokenAttempt(ctx context.Context, tokenID, outcome, detail string, now time.Time) error {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	id, err := randomID("ata")
+	if err != nil {
+		return err
+	}
+	_, err = execContext(ctx, s.db, `
+		INSERT INTO @mutation_approval_token_inline_attempts (id, token_id, outcome, detail, created_at) VALUES ($1, $2, $3, $4, $5)`,
+		id, tokenID, outcome, detail, now)
+	return err
+}
+
+// loadRequestFacts reads requests and their mutations for eligibility.
+func loadRequestFacts(ctx context.Context, q sqlQueryer, ids []string, lock bool) (map[string]requestFacts, error) {
+	suffix := ""
+	if lock {
+		suffix = " FOR UPDATE"
+	}
+	out := map[string]requestFacts{}
+	rows, err := queryContext(ctx, q, `
+		SELECT id, status, revision, requested_by_token_id, requested_by_principal
+		FROM @upstream_mutation_requests WHERE id = ANY($1) ORDER BY id`+suffix, ids)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var f requestFacts
+		if err := rows.Scan(&f.ID, &f.Status, &f.Revision, &f.RequestedByTokenID, &f.RequestedByPrincipal); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out[f.ID] = f
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	mrows, err := queryContext(ctx, q, `
+		SELECT request_id, id, provider, operation, account, status, error, not_before
+		FROM @upstream_mutations WHERE request_id = ANY($1) ORDER BY request_id, request_index, id`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer mrows.Close()
+	for mrows.Next() {
+		var requestID string
+		var m mutationFact
+		if err := mrows.Scan(&requestID, &m.ID, &m.Provider, &m.Operation, &m.Account, &m.Status, &m.Error, &m.NotBefore); err != nil {
+			return nil, err
+		}
+		f := out[requestID]
+		f.Mutations = append(f.Mutations, m)
+		out[requestID] = f
+	}
+	return out, mrows.Err()
+}
+
+// RequestEligibility annotates requests with whether token may act on them.
+func (s *PostgresStore) RequestEligibility(ctx context.Context, token ApprovalToken, ids []string, now time.Time) (map[string][]string, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	facts, err := loadRequestFacts(ctx, s.db, ids, false)
+	if err != nil {
+		return nil, err
+	}
+	action := ""
+	if slices.Contains(token.GrantedActions, ApprovalActionApprove) {
+		action = ApprovalActionApprove
+	}
+	out := map[string][]string{}
+	for _, id := range ids {
+		f, ok := facts[id]
+		if !ok {
+			out[id] = []string{"no such request"}
+			continue
+		}
+		out[id] = nonNilStrings(approvalTokenRefusals(token, f, action, "", now))
+	}
+	return out, nil
+}
+
+// Token surface actions (the trim action's two halves are remove and
+// restore).
+const (
+	approvalUseApprove   = "approve"
+	approvalUseReject    = "reject"
+	approvalUseRemove    = "remove"
+	approvalUseRestore   = "restore"
+	approvalUseCancel    = "cancel"
+	approvalUseSupersede = "supersede"
+)
+
+func grantActionFor(use string) string {
+	switch use {
+	case approvalUseRemove, approvalUseRestore:
+		return ApprovalActionTrim
+	}
+	return use
+}
+
+// ApprovalTokenActionInput is one decision a token takes.
+type ApprovalTokenActionInput struct {
+	Action           string
+	RequestID        string
+	MutationID       string
+	ExpectedRevision *int64
+	Reason           string
+	SupersededBy     string
+	ClientName       string
+}
+
+// ApprovalTokenActionResult is what a decision did.
+type ApprovalTokenActionResult struct {
+	Token    ApprovalToken
+	Mutation Mutation
+	Approved int
+}
+
+// UseApprovalToken takes one decision under the one lock order: the
+// request's mutations, the request, the token's advisory lock, the token
+// row. Every check is repeated under those locks, and every attempt,
+// allowed or refused, leaves a row of mutation_approval_token_uses.
+func (s *PostgresStore) UseApprovalToken(ctx context.Context, tokenID string, in ApprovalTokenActionInput, now time.Time) (ApprovalTokenActionResult, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	tx, err := s.beginApprovalTx(ctx)
+	if err != nil {
+		return ApprovalTokenActionResult{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := lockRequestMutations(ctx, tx, in.RequestID); err != nil {
+		return ApprovalTokenActionResult{}, err
+	}
+	facts, err := loadRequestFacts(ctx, tx, []string{in.RequestID}, true)
+	if err != nil {
+		return ApprovalTokenActionResult{}, err
+	}
+	if err := lockApprovalToken(ctx, tx, tokenID); err != nil {
+		return ApprovalTokenActionResult{}, err
+	}
+	token, err := approvalTokenForUpdate(ctx, tx, tokenID)
+	if err != nil {
+		return ApprovalTokenActionResult{}, err
+	}
+	refuse := func(status int, reasons []string) (ApprovalTokenActionResult, error) {
+		if err := recordApprovalTokenUse(ctx, tx, token.ID, in, false, strings.Join(reasons, "; "), 0, now); err != nil {
+			return ApprovalTokenActionResult{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return ApprovalTokenActionResult{}, err
+		}
+		return ApprovalTokenActionResult{}, &ApprovalTokenRefusal{Status: status, Reasons: reasons}
+	}
+	switch in.Action {
+	case approvalUseApprove, approvalUseRemove, approvalUseRestore:
+	case approvalUseReject, approvalUseCancel:
+		if strings.TrimSpace(in.Reason) == "" {
+			return refuse(http.StatusBadRequest, []string{in.Action + " needs a reason"})
+		}
+	case approvalUseSupersede:
+		if err := validateSupersedeInput(in.RequestID, in.SupersededBy); err != nil {
+			return refuse(http.StatusBadRequest, []string{err.Error()})
+		}
+	default:
+		return refuse(http.StatusBadRequest, []string{"unknown action " + in.Action})
+	}
+	f, ok := facts[in.RequestID]
+	if !ok {
+		return refuse(http.StatusNotFound, []string{"no mutation request " + in.RequestID})
+	}
+	restoreID := ""
+	if in.Action == approvalUseRestore {
+		restoreID = in.MutationID
+	}
+	if reasons := approvalTokenRefusals(token, f, grantActionFor(in.Action), restoreID, now); len(reasons) > 0 {
+		return refuse(http.StatusForbidden, reasons)
+	}
+	if in.ExpectedRevision != nil && *in.ExpectedRevision != f.Revision {
+		return refuse(http.StatusConflict, []string{fmt.Sprintf("request %s is at revision %d, not the expected %d; read it again", f.ID, f.Revision, *in.ExpectedRevision)})
+	}
+	actor := reviewActor{
+		Type: ApprovalTokenActorType,
+		ID:   ApprovalTokenActorPrefix + token.ID,
+		Meta: map[string]any{"approval_token": map[string]any{
+			"token_id":     token.ID,
+			"token_prefix": token.TokenPrefix,
+			"client_name":  in.ClientName,
+			"decided_by":   token.DecidedBy,
+		}},
+	}
+	// The write runs under a savepoint, so a state conflict ("not pending")
+	// still commits its refused use row.
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT approval_token_action`); err != nil {
+		return ApprovalTokenActionResult{}, err
+	}
+	var result ApprovalTokenActionResult
+	pending := f.pending()
+	pendingIDs := make([]string, 0, len(pending))
+	for _, m := range pending {
+		pendingIDs = append(pendingIDs, m.ID)
+	}
+	var writeErr error
+	switch in.Action {
+	case approvalUseApprove:
+		writeErr = writeApproval(ctx, tx, f.ID, f.Status, pendingIDs, actor, now)
+		result.Approved = len(pendingIDs)
+	case approvalUseReject:
+		writeErr = writeRejection(ctx, tx, f.ID, f.Status, pendingIDs, actor, in.Reason, now)
+	case approvalUseRemove:
+		result.Mutation, writeErr = writeRemoval(ctx, tx, f.ID, in.MutationID, actor, now)
+	case approvalUseRestore:
+		result.Mutation, writeErr = writeRestore(ctx, tx, f.ID, in.MutationID, actor, now)
+	case approvalUseCancel:
+		locked := make([]lockedMutationStatus, 0, len(f.Mutations))
+		for _, m := range f.Mutations {
+			locked = append(locked, lockedMutationStatus{id: m.ID, status: m.Status})
+		}
+		writeErr = writeCancel(ctx, tx, f.ID, f.Status, locked, actor, in.Reason, now)
+	case approvalUseSupersede:
+		writeErr = writeSupersede(ctx, tx, f.ID, f.Status, in.SupersededBy, actor, now)
+	default:
+		writeErr = fmt.Errorf("unknown action %s", in.Action)
+	}
+	if writeErr != nil {
+		if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT approval_token_action`); err != nil {
+			return ApprovalTokenActionResult{}, err
+		}
+		status := http.StatusConflict
+		if errors.Is(writeErr, ErrNotFound) {
+			status = http.StatusNotFound
+		}
+		return refuse(status, []string{writeErr.Error()})
+	}
+	approvals := 0
+	if in.Action == approvalUseApprove {
+		approvals = 1
+	}
+	if _, err := execContext(ctx, tx, `
+		UPDATE @mutation_approval_tokens
+		   SET use_count = use_count + 1, approvals_used = approvals_used + $2, mutations_used = mutations_used + $3,
+		       last_used_at = $4, updated_at = $4
+		 WHERE id = $1`, token.ID, approvals, result.Approved, now); err != nil {
+		return ApprovalTokenActionResult{}, err
+	}
+	count := result.Approved
+	if in.MutationID != "" {
+		count = 1
+	}
+	if err := recordApprovalTokenUse(ctx, tx, token.ID, in, true, "", count, now); err != nil {
+		return ApprovalTokenActionResult{}, err
+	}
+	if result.Token, err = approvalTokenForUpdate(ctx, tx, token.ID); err != nil {
+		return ApprovalTokenActionResult{}, err
+	}
+	return result, tx.Commit()
+}
+
+func recordApprovalTokenUse(ctx context.Context, tx *sql.Tx, tokenID string, in ApprovalTokenActionInput, allowed bool, reason string, count int, now time.Time) error {
+	id, err := randomID("atu")
+	if err != nil {
+		return err
+	}
+	_, err = execContext(ctx, tx, `
+		INSERT INTO @mutation_approval_token_uses (id, token_id, request_id, mutation_id, action, allowed, refusal_reason, client_name, mutation_count, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		id, tokenID, in.RequestID, in.MutationID, in.Action, allowed, reason, in.ClientName, count, now)
+	return err
+}

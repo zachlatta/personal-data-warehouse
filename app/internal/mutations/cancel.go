@@ -3,7 +3,6 @@ package mutations
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -60,10 +59,9 @@ func (s *PostgresStore) CancelRequest(ctx context.Context, id string, input Canc
 	if err != nil {
 		return Request{}, err
 	}
-	type mutationRow struct{ id, status string }
-	var locked []mutationRow
+	var locked []lockedMutationStatus
 	for rows.Next() {
-		var row mutationRow
+		var row lockedMutationStatus
 		if err := rows.Scan(&row.id, &row.status); err != nil {
 			rows.Close()
 			return Request{}, err
@@ -85,67 +83,11 @@ func (s *PostgresStore) CancelRequest(ctx context.Context, id string, input Canc
 	if input.ProposerTokenID != "" && (tokenID == "" || tokenID != input.ProposerTokenID) {
 		return Request{}, &RequestStateError{RequestID: id, Status: status, Message: "only the token that proposed this request (or Zach) can cancel it"}
 	}
-	var waiting []string
-	running := false
-	for _, row := range locked {
-		switch row.status {
-		case "approved", "failed_retryable":
-			waiting = append(waiting, row.id)
-		case "executing":
-			running = true
-		}
-	}
-	if running {
-		return Request{}, &RequestStateError{RequestID: id, Status: status, Message: "a mutation in this request is running now and cannot be recalled; Undo it after it finishes"}
-	}
-	if len(waiting) == 0 {
-		return Request{}, &RequestStateError{RequestID: id, Status: status, Message: fmt.Sprintf("request %s has nothing waiting to run (status %s); a pending request is withdrawn or denied, not cancelled", id, status)}
-	}
-	now := time.Now().UTC()
-	reason := strings.TrimSpace(input.Reason)
-	if _, err := execContext(ctx, tx, `
-		UPDATE @upstream_mutations SET status = 'cancelled', error = $2, updated_at = $3
-		WHERE id = ANY($1)
-	`, waiting, "cancelled by "+input.Actor+": "+reason, now); err != nil {
-		return Request{}, err
-	}
-	actorType := "human"
+	actor := humanActor(input.Actor)
 	if input.ProposerTokenID != "" {
-		actorType = "agent"
+		actor.Type = "agent"
 	}
-	for _, mutationID := range waiting {
-		if err := appendMutationEvent(ctx, tx, mutationID, "cancelled", actorType, input.Actor, map[string]any{"request_id": id, "reason": reason}); err != nil {
-			return Request{}, err
-		}
-	}
-	if err := appendRequestEvent(ctx, tx, id, "cancelled", actorType, input.Actor, map[string]any{"cancelled_mutation_ids": waiting, "reason": reason}); err != nil {
-		return Request{}, err
-	}
-	// What the request is now, by the ladder every rollup uses
-	// (DeriveRequestStatus): cancelled when nothing in it ran, otherwise
-	// the outcome of the steps that did.
-	statusRows, err := queryContext(ctx, tx, `SELECT id, status FROM @upstream_mutations WHERE request_id = $1 ORDER BY request_index`, id)
-	if err != nil {
-		return Request{}, err
-	}
-	var statuses []string
-	byID := map[string]any{}
-	for statusRows.Next() {
-		var mutationID, mutationStatus string
-		if err := statusRows.Scan(&mutationID, &mutationStatus); err != nil {
-			statusRows.Close()
-			return Request{}, err
-		}
-		statuses = append(statuses, mutationStatus)
-		byID[mutationID] = mutationStatus
-	}
-	statusRows.Close()
-	result, _ := json.Marshal(map[string]any{"mutation_statuses": byID})
-	if _, err := execContext(ctx, tx, `
-		UPDATE @upstream_mutation_requests
-		   SET status = $2, result_json = COALESCE(result_json, '{}'::jsonb) || $3::jsonb, error = $4, updated_at = $5
-		 WHERE id = $1
-	`, id, DeriveRequestStatus(statuses, status), string(result), "cancelled: "+reason, now); err != nil {
+	if err := writeCancel(ctx, tx, id, status, locked, actor, input.Reason, time.Now().UTC()); err != nil {
 		return Request{}, err
 	}
 	if err := tx.Commit(); err != nil {

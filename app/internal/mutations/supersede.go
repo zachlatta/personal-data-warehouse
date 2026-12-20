@@ -3,7 +3,6 @@ package mutations
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 )
@@ -51,30 +50,7 @@ func (s *PostgresStore) SupersedeRequest(ctx context.Context, id string, superse
 	if err != nil {
 		return Request{}, err
 	}
-	if !requestIsSupersedable(status) {
-		return Request{}, fmt.Errorf("request %s is %s; only a request that can no longer run can be superseded", id, status)
-	}
-	// A dangling pointer would be worse than no pointer, so the replacement has
-	// to exist before the link is written.
-	if _, err := requestStatusForUpdate(ctx, tx, supersededBy); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return Request{}, fmt.Errorf("superseding request %s does not exist", supersededBy)
-		}
-		return Request{}, err
-	}
-
-	now := time.Now().UTC()
-	if _, err := execContext(ctx, tx, `
-		UPDATE @upstream_mutation_requests
-		SET superseded_by_request_id = $2, revision = revision + 1, updated_at = $3
-		WHERE id = $1
-	`, id, supersededBy, now); err != nil {
-		return Request{}, err
-	}
-	if err := appendRequestEvent(ctx, tx, id, "superseded", "human", actor, map[string]any{
-		"superseded_by":   supersededBy,
-		"status_at_close": status,
-	}); err != nil {
+	if err := writeSupersede(ctx, tx, id, status, supersededBy, humanActor(actor), time.Now().UTC()); err != nil {
 		return Request{}, err
 	}
 	if err := tx.Commit(); err != nil {

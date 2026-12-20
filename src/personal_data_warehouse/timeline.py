@@ -5547,6 +5547,10 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
     "mutation_policy_grants": _state("which workflow token may use which mutation policy"),
     "mutation_policy_evaluations": _state("each policy decision on a mutation request; detail under the request's event"),
     "mutation_policy_settings": _state("the auto-approval kill switch"),
+    "mutation_approval_tokens": _state("temporary mutation approval tokens: an agent's request, Zach's grant, usage counters; not synced source events"),
+    "mutation_approval_token_uses": _state("every attempt an approval token made, allowed or refused; the decisions themselves land on the mutation request events"),
+    "mutation_approval_token_inline_attempts": _state("refused authentications of an approval token (bad secret, revoked, expired, kill switch)"),
+    "mutation_approval_token_secrets": _state("SHA-256 hashes of approval token claim secrets and tokens; never queryable"),
     # Search surfaces
     "search_schema_state": _state("search_text DDL signature cache"),
     "search_chunks": _state("derived retrieval chunks behind timeline.search_hybrid()"),
@@ -5622,6 +5626,10 @@ RAW_DDL_TABLES: tuple[str, ...] = (
     "mutation_policy_grants",
     "mutation_policy_evaluations",
     "mutation_policy_settings",
+    "mutation_approval_tokens",
+    "mutation_approval_token_uses",
+    "mutation_approval_token_inline_attempts",
+    "mutation_approval_token_secrets",
     # The Feed tab (feed.py): written by the Go app, declared in raw DDL.
     "feed_items", "feed_events", "feed_item_versions",
     "search_schema_state",

@@ -598,3 +598,70 @@ func TestIntegrationADeviceRequestWithACancelledStepFinishes(t *testing.T) {
 		t.Fatalf("request status %q, want succeeded", status)
 	}
 }
+
+// A request an approval token approved is claimed only while the token is
+// unrevoked: a revoke committed before the claim sends the request back to
+// Zach's review (the cloud worker's twin, upstream_mutation_policy.py).
+func TestIntegrationADeviceWorkerBouncesARequestWhoseApprovalTokenWasRevoked(t *testing.T) {
+	app, worker := testStores(t)
+	ctx := context.Background()
+	asToken := func(label string, revoked bool) (mutations.Request, string) {
+		request := approvedRequest(t, app, label, mutations.MutationInput{Type: mutations.AppleNotesCreateNoteOperation, Body: "hello", Folder: "PDW Agent"})
+		tokenID := fmt.Sprintf("tok%013d", time.Now().UnixNano()%1e13)
+		revokedAt := "1970-01-01 00:00:00+00"
+		if revoked {
+			revokedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		}
+		if _, err := worker.db.ExecContext(ctx, expand(`
+			INSERT INTO @mutation_approval_tokens (id, status, requested_scope, requested_ttl_seconds, request_expires_at, token_prefix, revoked_at, expires_at)
+			VALUES ($1, 'active', 'all_standard', 3600, now() + interval '1 day', 'pdwat_' || $1, $2::timestamptz, now() + interval '1 hour')`), tokenID, revokedAt); err != nil {
+			t.Fatal(err)
+		}
+		for _, table := range []string{"@upstream_mutations", "@upstream_mutation_requests"} {
+			column := "request_id"
+			if table == "@upstream_mutation_requests" {
+				column = "id"
+			}
+			if _, err := worker.db.ExecContext(ctx, expand(`UPDATE `+table+` SET approved_by = $1 WHERE `+column+` = $2`), mutations.ApprovalTokenActorPrefix+tokenID, request.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return request, tokenID
+	}
+	revokedRequest, revokedToken := asToken("revoked", true)
+	liveRequest, _ := asToken("live", false)
+	claimed, err := worker.ClaimApproved(ctx, 500, "mac:test:apple_notes_mutation_worker", []string{"apple_notes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawLive := false
+	for _, m := range claimed {
+		if m.RequestID == revokedRequest.ID {
+			t.Fatal("the device queue claimed a row a revoked approval token approved")
+		}
+		if m.RequestID == liveRequest.ID {
+			sawLive = true
+		}
+	}
+	if !sawLive {
+		t.Fatal("the device queue did not claim a row a live approval token approved")
+	}
+	status, _ := requestStatus(t, worker, revokedRequest.ID)
+	if status != "pending_review" {
+		t.Fatalf("revoked request status %q, want pending_review", status)
+	}
+	var approvedBy, requestError string
+	if err := worker.db.QueryRowContext(ctx, expand(`SELECT approved_by, error FROM @upstream_mutation_requests WHERE id = $1`), revokedRequest.ID).Scan(&approvedBy, &requestError); err != nil {
+		t.Fatal(err)
+	}
+	if approvedBy != "" || requestError != "approval token pdwat_"+revokedToken+" was revoked before execution" {
+		t.Fatalf("approved_by %q error %q", approvedBy, requestError)
+	}
+	var mutationStatus string
+	if err := worker.db.QueryRowContext(ctx, expand(`SELECT status FROM @upstream_mutations WHERE request_id = $1`), revokedRequest.ID).Scan(&mutationStatus); err != nil {
+		t.Fatal(err)
+	}
+	if mutationStatus != "pending_review" {
+		t.Fatalf("revoked mutation status %q", mutationStatus)
+	}
+}

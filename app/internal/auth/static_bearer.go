@@ -84,7 +84,7 @@ func (s *Service) RequireStaticBearer() func(http.Handler) http.Handler {
 					http.Error(w, "this token's scope (issuer) reaches only "+IssuerChildrenPath+", to mint, list and revoke its own agent tokens", http.StatusForbidden)
 					return
 				}
-				http.Error(w, "this token's scope ("+string(principal.Scope)+") reaches only "+agentToolsPath+", the warehouse tools API the pdw CLI uses", http.StatusForbidden)
+				http.Error(w, "this token's scope ("+string(principal.Scope)+") reaches only "+agentToolsPath+", the warehouse tools API the pdw CLI uses, and "+ApprovalTokenRequestsPath, http.StatusForbidden)
 				return
 			}
 			if !hasClientNameHolder(r.Context()) {
@@ -111,6 +111,10 @@ func (s *Service) RequireStaticBearer() func(http.Handler) http.Handler {
 // Anything else goes to the issued-token store. A non-zero status is the
 // response to send, with a client-safe reason.
 func (s *Service) authenticateStatic(r *http.Request, name, token string) (Principal, int, string) {
+	if strings.HasPrefix(token, ApprovalTokenPrefix) || strings.HasPrefix(token, ApprovalClaimPrefix) {
+		s.logger.WarnContext(r.Context(), "approval token refused on the static bearer", "client", name, "path", r.URL.Path)
+		return Principal{}, http.StatusUnauthorized, "an approval token authenticates only on /api/approval-token; it is not a bearer token for any other route"
+	}
 	for i, key := range s.keys.keys {
 		if subtle.ConstantTimeCompare([]byte(token), key.secret) == 1 {
 			if i > 0 {

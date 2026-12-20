@@ -245,6 +245,8 @@ from personal_data_warehouse.schema import (
 from personal_data_warehouse.chatgpt_backend import token_expiry_warning
 from personal_data_warehouse.upstream_mutation_policy import (
     lock_policy_state,
+    parse_approval_token_actor,
+    revoked_approval_tokens,
     parse_policy_actor,
     policy_recheck_failure,
 )
@@ -11631,6 +11633,99 @@ class PostgresWarehouse:
         ):
             self._apply_catalog_grant(logical)
         self.ensure_app_access_token_tables()
+        self.ensure_mutation_approval_token_tables()
+
+    def ensure_mutation_approval_token_tables(self) -> None:
+        """Temporary mutation approval tokens (app/internal/mutations/approval_tokens.go).
+
+        The Go app owns every read and write; this is the twin of its
+        idempotent DDL (approvalTokenSchemaStatements), held equal by
+        tests/test_mutation_approval_tokens.py. Only SHA-256 hashes of the claim
+        secret and the token are stored, in the private secrets table; the ops
+        tables carry no secret. The epoch in decided_at, expires_at, claimed_at,
+        revoked_at and last_used_at means "not yet".
+        """
+        for sql in (
+            """
+            CREATE TABLE IF NOT EXISTS @mutation_approval_token_secrets (
+                token_id text PRIMARY KEY,
+                claim_secret_sha256 text NOT NULL DEFAULT '',
+                token_sha256 text NOT NULL DEFAULT '',
+                updated_at timestamptz NOT NULL DEFAULT now()
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS @mutation_approval_tokens (
+                id text PRIMARY KEY,
+                status text NOT NULL,
+                requested_by_client text NOT NULL DEFAULT '',
+                requested_by_token_id text NOT NULL DEFAULT '',
+                requested_by_principal text NOT NULL DEFAULT '',
+                reason text NOT NULL DEFAULT '',
+                requested_scope text NOT NULL,
+                requested_spec_json jsonb NOT NULL DEFAULT '{}'::jsonb,
+                requested_actions_json jsonb NOT NULL DEFAULT '[]'::jsonb,
+                requested_ttl_seconds bigint NOT NULL,
+                request_expires_at timestamptz NOT NULL,
+                granted_scope text NOT NULL DEFAULT '',
+                granted_spec_json jsonb NOT NULL DEFAULT '{}'::jsonb,
+                granted_actions_json jsonb NOT NULL DEFAULT '[]'::jsonb,
+                granted_ttl_seconds bigint NOT NULL DEFAULT 0,
+                confirmed_high_risk boolean NOT NULL DEFAULT false,
+                decided_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
+                decided_by text NOT NULL DEFAULT '',
+                decided_via text NOT NULL DEFAULT '',
+                decision_note text NOT NULL DEFAULT '',
+                expires_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
+                claimed_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
+                token_prefix text NOT NULL DEFAULT '',
+                revoked_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
+                revoked_by text NOT NULL DEFAULT '',
+                revoke_reason text NOT NULL DEFAULT '',
+                use_count bigint NOT NULL DEFAULT 0,
+                approvals_used bigint NOT NULL DEFAULT 0,
+                mutations_used bigint NOT NULL DEFAULT 0,
+                last_used_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                updated_at timestamptz NOT NULL DEFAULT now()
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS mutation_approval_tokens_status_idx ON @mutation_approval_tokens (status, created_at DESC)",
+            """
+            CREATE TABLE IF NOT EXISTS @mutation_approval_token_uses (
+                id text PRIMARY KEY,
+                token_id text NOT NULL,
+                request_id text NOT NULL DEFAULT '',
+                mutation_id text NOT NULL DEFAULT '',
+                action text NOT NULL,
+                allowed boolean NOT NULL,
+                refusal_reason text NOT NULL DEFAULT '',
+                client_name text NOT NULL DEFAULT '',
+                mutation_count integer NOT NULL DEFAULT 0,
+                created_at timestamptz NOT NULL DEFAULT now()
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS mutation_approval_token_uses_token_idx ON @mutation_approval_token_uses (token_id, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS mutation_approval_token_uses_request_idx ON @mutation_approval_token_uses (request_id, created_at DESC) WHERE request_id <> ''",
+            """
+            CREATE TABLE IF NOT EXISTS @mutation_approval_token_inline_attempts (
+                id text PRIMARY KEY,
+                token_id text NOT NULL,
+                outcome text NOT NULL,
+                detail text NOT NULL DEFAULT '',
+                created_at timestamptz NOT NULL DEFAULT now()
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS mutation_approval_token_inline_attempts_token_idx ON @mutation_approval_token_inline_attempts (token_id, created_at DESC)",
+        ):
+            self._command(sql)
+        for logical in (
+            "mutation_approval_tokens",
+            "mutation_approval_token_uses",
+            "mutation_approval_token_inline_attempts",
+            "mutation_approval_token_secrets",
+        ):
+            self._apply_catalog_grant(logical)
 
     def ensure_app_access_token_tables(self) -> None:
         """Issued bearer tokens beside PDW_SECRET_TOKEN, and cli_authorize codes.
@@ -11974,10 +12069,23 @@ class PostgresWarehouse:
             ]
             if policy_ids:
                 lock_policy_state(self._query_dicts, policy_ids)
+            # Then each approval token the candidates name (sorted): a request
+            # a revoked token approved goes back to review, never runs.
+            token_ids = [
+                token_id
+                for candidate in candidates
+                if (token_id := parse_approval_token_actor(str(candidate.get("approved_by") or "")))
+            ]
+            revoked_tokens = revoked_approval_tokens(self._query_dicts, token_ids) if token_ids else {}
+            token_sent_back: dict[str, str] = {}
             rows: list[dict[str, Any]] = []
             for candidate in candidates:
                 request_id = str(candidate.get("request_id") or "")
-                if request_id in sent_back:
+                if request_id in sent_back or request_id in token_sent_back:
+                    continue
+                token_id = parse_approval_token_actor(str(candidate.get("approved_by") or ""))
+                if token_id is not None and token_id in revoked_tokens:
+                    token_sent_back[request_id] = revoked_tokens[token_id]
                     continue
                 reason = policy_recheck_failure(
                     self._query_dicts, candidate, now=now, relation_exists=self._relation_exists
@@ -12005,11 +12113,19 @@ class PostgresWarehouse:
                 )
             if sent_back:
                 self._send_policy_requests_back_to_review(sent_back, now=now)
+            if token_sent_back:
+                self._send_policy_requests_back_to_review(
+                    token_sent_back,
+                    now=now,
+                    event_type="approval_token_revoked",
+                    actor_type="dagster",
+                    actor_id="pdw-approval-token-check",
+                )
             self._command("COMMIT")
         except BaseException:
             self._command("ROLLBACK")
             raise
-        for request_id in sorted(sent_back):
+        for request_id in sorted({*sent_back, *token_sent_back}):
             self._refresh_upstream_mutation_request_status(request_id)
         for row in expired:
             self._append_upstream_mutation_event(
@@ -13180,11 +13296,20 @@ class PostgresWarehouse:
                 return False
         return True
 
-    def _send_policy_requests_back_to_review(self, reasons: dict[str, str], *, now: datetime) -> None:
-        """Return policy-approved requests to Zach's review (inside the claim
-        transaction): every still-approved mutation goes back to
-        pending_review, approved_by is cleared, and the reason is the request's
-        error and a policy_recheck_failed event, which the app reports."""
+    def _send_policy_requests_back_to_review(
+        self,
+        reasons: dict[str, str],
+        *,
+        now: datetime,
+        event_type: str = "policy_recheck_failed",
+        actor_type: str = "policy",
+        actor_id: str = "pdw-policy-engine",
+    ) -> None:
+        """Return policy- or approval-token-approved requests to Zach's review
+        (inside the claim transaction): every still-approved mutation goes back
+        to pending_review, approved_by is cleared, and the reason is the
+        request's error and an event (policy_recheck_failed, or
+        approval_token_revoked), which the app reports."""
         for request_id, reason in reasons.items():
             moved = self._query_dicts(
                 """
@@ -13208,9 +13333,9 @@ class PostgresWarehouse:
             for row in moved:
                 self._append_upstream_mutation_event(
                     str(row["id"]),
-                    event_type="policy_recheck_failed",
-                    actor_type="policy",
-                    actor_id="pdw-policy-engine",
+                    event_type=event_type,
+                    actor_type=actor_type,
+                    actor_id=actor_id,
                     event_json={"reason": reason},
                 )
             self._command(
@@ -13218,11 +13343,19 @@ class PostgresWarehouse:
                 INSERT INTO @upstream_mutation_request_events (
                     request_id, event_index, event_type, actor_type, actor_id, event_json, created_at
                 )
-                SELECT %s, COALESCE(max(event_index) + 1, 0), 'policy_recheck_failed', 'policy', 'pdw-policy-engine', %s, %s
+                SELECT %s, COALESCE(max(event_index) + 1, 0), %s, %s, %s, %s, %s
                 FROM @upstream_mutation_request_events
                 WHERE request_id = %s
                 """,
-                (request_id, _jsonb_param({"reason": reason, "mutation_ids": [str(row["id"]) for row in moved]}), now, request_id),
+                (
+                    request_id,
+                    event_type,
+                    actor_type,
+                    actor_id,
+                    _jsonb_param({"reason": reason, "mutation_ids": [str(row["id"]) for row in moved]}),
+                    now,
+                    request_id,
+                ),
             )
 
     def _append_upstream_mutation_event(
