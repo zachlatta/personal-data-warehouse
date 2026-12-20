@@ -34,6 +34,7 @@ Development practices:
   `-n 0` for `--pdb`; one or two explicit node IDs run in-process). `bin/pytest-fast` runs only
   the tests whose recorded inputs changed (`--full` rebuilds its map); it is the inner loop,
   not the gate. Detail, env vars and measurements: [docs/agents/test-runner.md](docs/agents/test-runner.md).
+  The suite ignores ambient proxy variables (`HTTP(S)_PROXY` and kin); never unset them by hand.
 * **The Go app deploys before the Python ensure path migrates a view.** A Go query that reads a
   new `marts_*` column returns 500 ("column ... does not exist") until the next ensure run
   rebuilds the view, about a minute after the push on 2026-10-20 (the Feed `saved` column).

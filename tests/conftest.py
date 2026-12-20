@@ -38,6 +38,26 @@ if TYPE_CHECKING:
 
 _SUBSCRIPTION_TESTS_ENABLED = pytest.StashKey[bool]()
 
+PROXY_ENVIRONMENT_VARIABLES = tuple(
+    spelling
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "GRPC_PROXY")
+    for spelling in (name, name.lower())
+)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _ignore_ambient_proxies():
+    """Run every test, and every subprocess it starts, without the caller's proxy.
+
+    Sandboxed agents set HTTP(S)_PROXY for their own egress; left in place it made
+    httplib2 refuse local test servers. Runs in each xdist worker; a test that
+    needs a proxy sets it with monkeypatch.
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        for name in PROXY_ENVIRONMENT_VARIABLES:
+            patch.delenv(name, raising=False)
+        yield
+
 
 @pytest.fixture
 def query_login(monkeypatch):
