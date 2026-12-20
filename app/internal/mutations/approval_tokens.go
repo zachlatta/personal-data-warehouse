@@ -598,6 +598,17 @@ func narrowApprovalGrant(token ApprovalToken, in ApprovalTokenDecisionInput, tar
 		}
 		g.Operations = named
 	}
+	// Narrowed from a broader scope to operations, a grant names only what
+	// the asked scope reached: standard operations. An explicit opt-in or
+	// unclassified operation is grantable only when the agent itself asked
+	// for it by name (operations scope, or a request target).
+	if g.Scope == ApprovalScopeOperations && req.Scope != ApprovalScopeOperations {
+		for _, op := range g.Operations {
+			if req.Scope != ApprovalScopeAllStandard || !specReaches(req, op, "") {
+				return g, nil, 0, false, badApprovalInput("operation %s is outside the requested %s scope; an approval may narrow what was asked, not add to it", op, req.Scope)
+			}
+		}
+	}
 	if in.Providers != nil {
 		named := normalizedList(in.Providers)
 		if req.Scope == ApprovalScopeProviders && !subsetOf(named, req.Providers) {

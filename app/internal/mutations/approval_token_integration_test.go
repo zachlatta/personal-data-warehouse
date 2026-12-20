@@ -438,6 +438,27 @@ func TestApprovalTokenExplicitOptInNeedsNamingAndConfirmation(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatal(status, body)
 	}
+	// Narrowing a broader request to operations never adds an opt-in or
+	// unclassified operation, confirmed or not.
+	for _, wide := range []map[string]any{
+		baseRequest(map[string]any{"scope": "all_standard", "operations": nil}),
+		baseRequest(map[string]any{"scope": "providers", "operations": nil, "providers": []string{"gmail"}}),
+	} {
+		ask = wide
+		for _, named := range [][]string{{GmailSendEmailOperation}, {"unknown.thing"}, {GmailArchiveOperation, GmailSendEmailOperation}} {
+			id = request()
+			status, body := e.call(http.MethodPost, ApprovalTokensAdminPath+"/"+id+"/approve", reviewer, map[string]any{"scope": "operations", "operations": named, "confirmed_high_risk": true})
+			if status != http.StatusBadRequest {
+				t.Fatalf("%s narrowed to operations %v: %d %v", wide["scope"], named, status, body)
+			}
+		}
+	}
+	// A standard operation is still a valid narrowing of all_standard.
+	ask = baseRequest(map[string]any{"scope": "all_standard", "operations": nil})
+	id = request()
+	if status, body := e.call(http.MethodPost, ApprovalTokensAdminPath+"/"+id+"/approve", reviewer, map[string]any{"scope": "operations", "operations": []string{GmailArchiveOperation}}); status != http.StatusOK {
+		t.Fatalf("all_standard narrowed to a standard operation: %d %v", status, body)
+	}
 	// Providers and all_standard never cover an opt-in operation.
 	_, raw := e.grant(baseRequest(map[string]any{"scope": "all_standard", "operations": nil}), nil)
 	optIn := e.seed("p", "", seedMutation{op: GmailSendEmailOperation, provider: "gmail"})
