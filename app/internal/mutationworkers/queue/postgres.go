@@ -325,7 +325,7 @@ func (s *PostgresStore) ClaimApproved(ctx context.Context, limit int, claimedBy 
 // writer of the token row takes.
 const (
 	approvalTokenActorPrefix = mutations.ApprovalTokenActorPrefix
-	approvalTokenLockPrefix  = "pdw_approval_token:"
+	approvalTokenLockPrefix  = mutations.ApprovalTokenLockPrefix
 )
 
 type claimCandidate struct{ id, requestID, approvedBy string }

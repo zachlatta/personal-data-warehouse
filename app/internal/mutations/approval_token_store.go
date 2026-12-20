@@ -131,7 +131,7 @@ func mustJSON(v any) string {
 // lockApprovalToken takes the token's advisory lock: every writer of a
 // token row, and the workers' claim-time revocation check, take it.
 func lockApprovalToken(ctx context.Context, tx *sql.Tx, tokenID string) error {
-	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, approvalTokenLockPrefix+tokenID)
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, ApprovalTokenLockPrefix+tokenID)
 	return err
 }
 
@@ -755,9 +755,9 @@ func (s *PostgresStore) UseApprovalToken(ctx context.Context, tokenID string, in
 	case approvalUseReject:
 		writeErr = writeRejection(ctx, tx, f.ID, f.Status, pendingIDs, actor, in.Reason, now)
 	case approvalUseRemove:
-		result.Mutation, writeErr = writeRemoval(ctx, tx, f.ID, in.MutationID, actor, now)
+		result.Mutation, writeErr = writeRemoval(ctx, tx, f.ID, f.Status, in.MutationID, actor, now)
 	case approvalUseRestore:
-		result.Mutation, writeErr = writeRestore(ctx, tx, f.ID, in.MutationID, actor, now)
+		result.Mutation, writeErr = writeRestore(ctx, tx, f.ID, f.Status, in.MutationID, actor, now)
 	case approvalUseCancel:
 		locked := make([]lockedMutationStatus, 0, len(f.Mutations))
 		for _, m := range f.Mutations {

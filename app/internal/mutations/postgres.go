@@ -797,10 +797,11 @@ func (s *PostgresStore) RemoveMutation(ctx context.Context, requestID string, mu
 			_ = tx.Rollback()
 		}
 	}()
-	if _, err := requestStatusForUpdate(ctx, tx, requestID); err != nil {
+	requestStatus, err := requestStatusForUpdate(ctx, tx, requestID)
+	if err != nil {
 		return Mutation{}, err
 	}
-	mutation, err := writeRemoval(ctx, tx, requestID, mutationID, humanActor(actor), time.Now().UTC())
+	mutation, err := writeRemoval(ctx, tx, requestID, requestStatus, mutationID, humanActor(actor), time.Now().UTC())
 	if err != nil {
 		return Mutation{}, err
 	}
@@ -835,10 +836,11 @@ func (s *PostgresStore) RestoreMutation(ctx context.Context, requestID string, m
 			_ = tx.Rollback()
 		}
 	}()
-	if _, err := requestStatusForUpdate(ctx, tx, requestID); err != nil {
+	requestStatus, err := requestStatusForUpdate(ctx, tx, requestID)
+	if err != nil {
 		return Mutation{}, err
 	}
-	mutation, err := writeRestore(ctx, tx, requestID, mutationID, humanActor(actor), time.Now().UTC())
+	mutation, err := writeRestore(ctx, tx, requestID, requestStatus, mutationID, humanActor(actor), time.Now().UTC())
 	if err != nil {
 		return Mutation{}, err
 	}

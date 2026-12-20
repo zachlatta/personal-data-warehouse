@@ -105,14 +105,7 @@ func writeRejection(ctx context.Context, tx *sql.Tx, id, status string, pendingI
 }
 
 // writeRemoval drops one pending mutation from a locked pending request.
-func writeRemoval(ctx context.Context, tx *sql.Tx, requestID, mutationID string, actor reviewActor, now time.Time) (Mutation, error) {
-	var requestStatus string
-	if err := queryRowContext(ctx, tx, `SELECT status FROM @upstream_mutation_requests WHERE id = $1`, requestID).Scan(&requestStatus); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return Mutation{}, ErrNotFound
-		}
-		return Mutation{}, err
-	}
+func writeRemoval(ctx context.Context, tx *sql.Tx, requestID, requestStatus, mutationID string, actor reviewActor, now time.Time) (Mutation, error) {
 	if requestStatus != "pending_review" {
 		return Mutation{}, fmt.Errorf("cannot remove mutation from request with status %s", requestStatus)
 	}
@@ -167,14 +160,7 @@ func writeRemoval(ctx context.Context, tx *sql.Tx, requestID, mutationID string,
 
 // writeRestore puts a mutation removed during review back into its locked
 // pending request.
-func writeRestore(ctx context.Context, tx *sql.Tx, requestID, mutationID string, actor reviewActor, now time.Time) (Mutation, error) {
-	var requestStatus string
-	if err := queryRowContext(ctx, tx, `SELECT status FROM @upstream_mutation_requests WHERE id = $1`, requestID).Scan(&requestStatus); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return Mutation{}, ErrNotFound
-		}
-		return Mutation{}, err
-	}
+func writeRestore(ctx context.Context, tx *sql.Tx, requestID, requestStatus, mutationID string, actor reviewActor, now time.Time) (Mutation, error) {
 	if requestStatus != "pending_review" {
 		return Mutation{}, fmt.Errorf("cannot restore mutation to request with status %s", requestStatus)
 	}

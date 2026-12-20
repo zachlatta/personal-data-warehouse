@@ -83,7 +83,7 @@ def lock_policy_state(query: Callable[[str, Any], list[dict[str, Any]]], policy_
 # A mutation a temporary approval token approved carries
 # ``approved_by = approval-token:<id>`` (app/internal/mutations/approval_tokens.go).
 # The claim takes the token's advisory lock (the same key every writer of the
-# token row takes in Go, approvalTokenLockPrefix) and reads revoked_at under it,
+# token row takes in Go, mutations.ApprovalTokenLockPrefix) and reads revoked_at under it,
 # so a revoke committed before the claim always sends the request back to review.
 APPROVAL_TOKEN_ACTOR_PREFIX = "approval-token:"
 APPROVAL_TOKEN_LOCK_PREFIX = "pdw_approval_token:"

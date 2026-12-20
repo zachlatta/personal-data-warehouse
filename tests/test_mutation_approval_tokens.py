@@ -55,9 +55,9 @@ def test_python_declares_exactly_the_go_approval_token_ddl() -> None:
 
 def test_the_go_and_python_lock_and_actor_spellings_agree() -> None:
     go = (ROOT / "app/internal/mutations/approval_tokens.go").read_text()
-    assert f'approvalTokenLockPrefix = "{APPROVAL_TOKEN_LOCK_PREFIX}"' in go
+    assert f'ApprovalTokenLockPrefix = "{APPROVAL_TOKEN_LOCK_PREFIX}"' in go
     queue = (ROOT / "app/internal/mutationworkers/queue/postgres.go").read_text()
-    assert f'approvalTokenLockPrefix  = "{APPROVAL_TOKEN_LOCK_PREFIX}"' in queue
+    assert "approvalTokenLockPrefix  = mutations.ApprovalTokenLockPrefix" in queue
     assert parse_approval_token_actor("approval-token:abc") == "abc"
     assert parse_approval_token_actor("approval-token:") is None
     assert parse_approval_token_actor("app:phone") is None

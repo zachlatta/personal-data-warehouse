@@ -73,10 +73,11 @@ const (
 	// every action on the token surface. Review is unaffected.
 	ApprovalTokensEnabledEnv = "PDW_APPROVAL_TOKENS_ENABLED"
 
-	// approvalTokenLockPrefix names the per-token advisory lock every writer
+	// ApprovalTokenLockPrefix names the per-token advisory lock every writer
 	// of a token row takes, and the workers take before claiming what it
-	// approved (upstream_mutation_policy.py APPROVAL_TOKEN_LOCK_PREFIX).
-	approvalTokenLockPrefix = "pdw_approval_token:"
+	// approved (mutationworkers/queue, and upstream_mutation_policy.py
+	// APPROVAL_TOKEN_LOCK_PREFIX).
+	ApprovalTokenLockPrefix = "pdw_approval_token:"
 
 	approvalTokenRequestWindow = 24 * time.Hour
 	approvalTokenMinTTL        = time.Minute
