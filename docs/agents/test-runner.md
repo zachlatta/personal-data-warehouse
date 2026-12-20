@@ -97,6 +97,12 @@ compiled once into `.pytest_cache/pdw-go-bins/`, keyed by a content hash of all 
 (embedded scripts, wasm, js and plist files included), the Go toolchain and its build
 environment (`tests/go_test_runner.py`).
 
+Proxies: a session fixture in `tests/conftest.py` removes `HTTP_PROXY`, `HTTPS_PROXY`,
+`ALL_PROXY`, `NO_PROXY` and `GRPC_PROXY` (both spellings) in every worker, so tests and the
+programs they start never see the caller's proxy; a test that needs one sets it with
+`monkeypatch`. `pytest_configure` (the owned Postgres start) runs before the fixture and still
+sees them. `tests/test_proxy_hermeticity.py` holds it.
+
 ## Measured (mew-dev, 24 vCPUs, 2026-11-30)
 
 Interleaved with the previous runner at matched host load (1-minute load 9-14), median of 3:
