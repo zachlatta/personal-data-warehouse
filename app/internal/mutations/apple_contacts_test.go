@@ -295,3 +295,34 @@ func TestTheReviewReappliesTheRuleAgainstTheRecordedEvidence(t *testing.T) {
 		t.Fatalf("a merge proposed before evidence was recorded must say it will stop, got %v", check)
 	}
 }
+
+func TestAWarehouseCardCarriesNamePartsAndPronunciationsIntoTheMergeCheck(t *testing.T) {
+	keep := syntheticCardRow(testKeepCard, "Test", "Person", `[{"value":"test.person@example.com"}]`, "[]")
+	keep.NameSuffix = "Jr."
+	other := syntheticCardRow(testMergeCard, "Test", "Person", `[{"value":"test.person@example.com"}]`, "[]")
+	other.NamePrefix, other.NameSuffix, other.MaidenName = "Dr.", "III", "Example"
+	other.PhoneticGivenName, other.PhoneticMiddleName, other.PhoneticFamilyName = "TEST", "KYOO", "PUR-sun"
+	merge := other.card().Merge
+	for key, want := range map[string]string{
+		"name_prefix": "Dr.", "name_suffix": "III", "maiden_name": "Example",
+		"phonetic_given_name": "TEST", "phonetic_middle_name": "KYOO", "phonetic_family_name": "PUR-sun",
+	} {
+		if merge.Scalars[key] != want {
+			t.Fatalf("%s = %q, want %q", key, merge.Scalars[key], want)
+		}
+	}
+	cards := map[string]appleContactsCard{testKeepCard: keep.card(), testMergeCard: other.card()}
+	payload := map[string]any{"keep_card_id": testKeepCard, "merge_card_ids": []any{testMergeCard}}
+	check, err := appleContactsMergeCheck(payload, cards, nil)
+	if err != nil || !check.OK() || len(check.Cards[0].Conflicts) != 1 || check.Cards[0].Conflicts[0].Label() != "name suffix" ||
+		check.Fill["phonetic_family_name"] != "PUR-sun" {
+		t.Fatalf("check %+v err %v", check, err)
+	}
+
+	other.PhoneticOrganization = "EG-zam-pul"
+	cards[testMergeCard] = other.card()
+	check, err = appleContactsMergeCheck(payload, cards, nil)
+	if err != nil || check.OK() || !strings.Contains(strings.Join(check.Problems, " "), "phonetic organization") {
+		t.Fatalf("a phonetic organization nothing can copy must block, got %+v err %v", check, err)
+	}
+}

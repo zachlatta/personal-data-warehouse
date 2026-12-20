@@ -62,6 +62,24 @@ var ScalarFields = []Field{
 	{"department", "department"},
 }
 
+// NameDetailFields are the name parts and pronunciations a proposal cannot set
+// but a merge must not lose. The read dump emits them last in the card header,
+// after the photo flag, and a merge fills or keeps them like ScalarFields.
+// "title" is Contacts' name prefix (Dr.), not the job title.
+var NameDetailFields = []Field{
+	{"name_prefix", "title"},
+	{"name_suffix", "suffix"},
+	{"maiden_name", "maiden name"},
+	{"phonetic_given_name", "phonetic first name"},
+	{"phonetic_middle_name", "phonetic middle name"},
+	{"phonetic_family_name", "phonetic last name"},
+}
+
+// allScalarFields is every single-valued field the executor reads and writes.
+func allScalarFields() []Field {
+	return append(append([]Field{}, ScalarFields...), NameDetailFields...)
+}
+
 // ListFields are the list fields, mapped to the AppleScript element class.
 var ListFields = []Field{{"emails", "email"}, {"phones", "phone"}, {"urls", "url"}}
 
@@ -114,7 +132,7 @@ type Card struct {
 // Map renders the card as result_json.previous_card(s) records it.
 func (c Card) Map() map[string]any {
 	out := map[string]any{"card_id": c.CardID, "note": c.Note, "birthday": c.Birthday, "has_photo": c.HasPhoto}
-	for _, field := range ScalarFields {
+	for _, field := range allScalarFields() {
 		out[field.Key] = c.Scalars[field.Key]
 	}
 	keys := make([]string, 0, len(ListFields)+len(KeptOnlyFields))
@@ -195,7 +213,7 @@ func ParseCardDump(raw string) (Card, error) {
 		card.CardID = head[1]
 	}
 	// card, id, the scalar fields in ScalarFields order, the note, the
-	// birthday, and whether the card has a photo.
+	// birthday, whether the card has a photo, then NameDetailFields.
 	for index, field := range ScalarFields {
 		if len(head) > 2+index {
 			card.Scalars[field.Key] = scalar(head[2+index])
@@ -212,6 +230,12 @@ func ParseCardDump(raw string) (Card, error) {
 	}
 	if len(head) > tail+2 {
 		card.HasPhoto = strings.TrimSpace(head[tail+2]) == "1"
+	}
+	for index, field := range NameDetailFields {
+		card.Scalars[field.Key] = ""
+		if len(head) > tail+3+index {
+			card.Scalars[field.Key] = scalar(head[tail+3+index])
+		}
 	}
 	kinds := map[string]string{}
 	for _, field := range ListFields {
@@ -302,6 +326,10 @@ func readScript(cardID string) string {
 	for _, field := range ScalarFields {
 		scalarReads = append(scalarReads, fmt.Sprintf("my txt(%s of p)", field.Property))
 	}
+	detailReads := make([]string, 0, len(NameDetailFields))
+	for _, field := range NameDetailFields {
+		detailReads = append(detailReads, fmt.Sprintf(" & us & my txt(%s of p)", field.Property))
+	}
 	listReads := make([]string, 0, len(ListFields)+len(KeptOnlyFields))
 	for _, field := range ListFields {
 		listReads = append(listReads, fmt.Sprintf(`repeat with e in %s of p
@@ -325,12 +353,12 @@ func readScript(cardID string) string {
 	    set p to person id %s
 	    set hasPhoto to "0"
 	    if image of p is not missing value then set hasPhoto to "1"
-	    set out to "card" & us & (id of p) & us & %s & us & my txt(note of p) & us & my txt(birth date of p) & us & hasPhoto
+	    set out to "card" & us & (id of p) & us & %s & us & my txt(note of p) & us & my txt(birth date of p) & us & hasPhoto%s
 	    %s
 	    return out
 	  end tell
 	end timeout
-	`, applescript.InScriptTimeoutSeconds, applescript.String(cardID), strings.Join(scalarReads, " & us & "), strings.Join(listReads, "\n"))
+	`, applescript.InScriptTimeoutSeconds, applescript.String(cardID), strings.Join(scalarReads, " & us & "), strings.Join(detailReads, ""), strings.Join(listReads, "\n"))
 }
 
 // changes is the "contact" half of a payload, or the merge union: what to
@@ -706,7 +734,7 @@ func (e *Executor) merge(payload map[string]any) (queue.Result, error) {
 	// card still shares the email or phone the proposal recorded, and deleting
 	// it loses nothing the merge cannot copy. A blocked merge writes nothing.
 	scalarOverrides := map[string]string{}
-	for _, field := range ScalarFields {
+	for _, field := range allScalarFields() {
 		scalarOverrides[field.Key] = stringValue(overrides[field.Key])
 	}
 	mergeCards := make([]contactmerge.Card, 0, len(others))
@@ -836,7 +864,7 @@ func makeLine(target string, field Field, entry Entry) string {
 // `append_note` appends.
 func applyChanges(target string, current Card, contact changes, remove map[string]any) ([]string, map[string][]string, map[string][]string, bool) {
 	var lines []string
-	for _, field := range ScalarFields {
+	for _, field := range allScalarFields() {
 		value := strings.TrimSpace(contact.Scalars[field.Key])
 		if value != "" && value != strings.TrimSpace(current.Scalars[field.Key]) {
 			lines = append(lines, fmt.Sprintf("set %s of %s to %s", field.Property, target, applescript.String(value)))

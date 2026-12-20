@@ -742,8 +742,9 @@ and it is applied three times with the same code:
   line `x0123` and `x0456` are three values: none is evidence for another, a merge copies
   an extension the kept card lacks, and removing one extension leaves the others. A card
   that also holds data the executor cannot copy (an address, a birthday or other date, a
-  related name, a social profile, an instant-message account, or a photo) that the kept card
-  lacks is refused with the reason and the way out: copy it onto the kept card or remove it in
+  related name, a social profile, an instant-message account, a photo, or a phonetic
+  organization, which Contacts' AppleScript dictionary has no property for, so only the
+  warehouse's `raw_json` `ZPHONETICORGANIZATION` sees it) that the kept card lacks is refused with the reason and the way out: copy it onto the kept card or remove it in
   Contacts, or keep that card instead. Both cards having a photo is refused too, because a
   card holds one and nothing can tell whether they match. The shared values are stored in
   the payload as `evidence`.
@@ -754,14 +755,22 @@ and it is applied three times with the same code:
   shares, what it spells differently, and why the merge will stop.
 - **Execution** (`applecontacts.Executor.merge`, over Contacts.app): before writing, the
   executor reads every card, including addresses, custom dates, related names, social
-  profiles, instant messages, the birthday and whether it has a photo, and applies the rule
+  profiles, instant messages, the birthday, whether it has a photo, and the name parts and
+  pronunciations (`title`, `suffix`, `maiden name`, `phonetic first/middle/last name`), and
+  applies the rule
   against the recorded `evidence`. A value the proposal relied on that has left either card,
   a merge with no recorded evidence (one proposed before the rule existed), or anything it
   would lose fails the mutation `failed_terminal` with the reason and writes nothing.
 
-A name or job field the deleted card spells differently from the kept card (after overrides)
-is not lost: the merge appends `Merged card: last name: …; organization: …` to the kept
-card's note. Tests use synthetic cards only (`contactmerge_test.go`, `executor_test.go`,
+The single-valued fields are the name (first, middle, last, nickname), its parts (name
+prefix, which Contacts calls `title`; suffix; maiden name), its pronunciation (phonetic first,
+middle and last name) and the job (organization, job title, department). The warehouse reads
+the parts and pronunciations from `base_apple_contacts.cards.raw_json` (`ZTITLE`, `ZSUFFIX`,
+`ZMAIDENNAME`, `ZPHONETICFIRSTNAME`, `ZPHONETICMIDDLENAME`, `ZPHONETICLASTNAME`). One empty on
+the kept card is filled from the deleted card. One the deleted card spells differently from
+the kept card (after overrides) is not lost: the merge appends `Merged card: last name: …;
+name suffix: …; phonetic last name: …` to the kept card's note, and the review lists it as a
+conflict. Tests use synthetic cards only (`contactmerge_test.go`, `executor_test.go`,
 `tests/test_apple_contacts_merge_rule.py`); never test a merge against a real card.
 
 **A card an earlier merge deleted is redirected, not failed.** Two requests proposed from

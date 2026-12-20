@@ -3042,6 +3042,9 @@ func (s *PostgresStore) loadAppleContactsCards(ctx context.Context, ids []string
 		SELECT card.card_id, COALESCE(card.display_name, ''),
 		       COALESCE(card.given_name, ''), COALESCE(card.family_name, ''),
 		       COALESCE(card.raw_json->>'ZMIDDLENAME', ''), COALESCE(card.raw_json->>'ZDEPARTMENT', ''),
+		       COALESCE(card.raw_json->>'ZTITLE', ''), COALESCE(card.raw_json->>'ZSUFFIX', ''), COALESCE(card.raw_json->>'ZMAIDENNAME', ''),
+		       COALESCE(card.raw_json->>'ZPHONETICFIRSTNAME', ''), COALESCE(card.raw_json->>'ZPHONETICMIDDLENAME', ''),
+		       COALESCE(card.raw_json->>'ZPHONETICLASTNAME', ''), COALESCE(card.raw_json->>'ZPHONETICORGANIZATION', ''),
 		       COALESCE(card.organization, ''), COALESCE(card.job_title, ''),
 		       COALESCE(card.emails::text, '[]'), COALESCE(card.phones::text, '[]'), COALESCE(card.urls::text, '[]'),
 		       COALESCE(card.addresses::text, '[]'), COALESCE(card.nicknames::text, '[]'),
@@ -3060,6 +3063,8 @@ func (s *PostgresStore) loadAppleContactsCards(ctx context.Context, ids []string
 		var row appleContactsCardRow
 		var updatedAt sql.NullTime
 		if err := rows.Scan(&row.CardID, &row.DisplayName, &row.GivenName, &row.FamilyName, &row.MiddleName, &row.Department,
+			&row.NamePrefix, &row.NameSuffix, &row.MaidenName, &row.PhoneticGivenName, &row.PhoneticMiddleName,
+			&row.PhoneticFamilyName, &row.PhoneticOrganization,
 			&row.Organization, &row.JobTitle, &row.Emails, &row.Phones, &row.URLs, &row.Addresses, &row.Nicknames,
 			&row.Dates, &row.Photos, &row.Notes, &updatedAt); err != nil {
 			return nil, err

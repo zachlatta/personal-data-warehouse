@@ -273,6 +273,8 @@ type fakeCard struct {
 	id, first, last, org, title, note, birthday string
 	photo                                       bool
 	emails, phones, urls, addresses, dates      []pair
+	// details holds NameDetailFields values by key.
+	details map[string]string
 }
 
 func (c fakeCard) dump() string {
@@ -280,7 +282,11 @@ func (c fakeCard) dump() string {
 	if c.photo {
 		photo = "1"
 	}
-	records := []string{strings.Join([]string{"card", c.id, c.first, c.last, "", "", c.org, c.title, "", c.note, c.birthday, photo}, FieldSeparator)}
+	head := []string{"card", c.id, c.first, c.last, "", "", c.org, c.title, "", c.note, c.birthday, photo}
+	for _, field := range NameDetailFields {
+		head = append(head, c.details[field.Key])
+	}
+	records := []string{strings.Join(head, FieldSeparator)}
 	for _, list := range []struct {
 		kind    string
 		entries []pair
@@ -330,6 +336,71 @@ func TestReadScriptReadsWhatAMergeCannotCopy(t *testing.T) {
 	}
 	if m := card.Map(); m["has_photo"] != true || m["birthday"] != "Saturday, January 1, 2000" || len(m["addresses"].([]map[string]any)) != 1 {
 		t.Fatalf("map %v", m)
+	}
+}
+
+func TestTheReadScriptAndDumpCarryNamePartsAndPronunciations(t *testing.T) {
+	script := readScript(keep)
+	if !strings.Contains(script, `& us & hasPhoto & us & my txt(title of p) & us & my txt(suffix of p) & us & my txt(maiden name of p) & us & my txt(phonetic first name of p) & us & my txt(phonetic middle name of p) & us & my txt(phonetic last name of p)`) {
+		t.Fatalf("read script:\n%s", script)
+	}
+	details := map[string]string{
+		"name_prefix": "Dr.", "name_suffix": "III", "maiden_name": "Example",
+		"phonetic_given_name": "TEST", "phonetic_middle_name": "KYOO", "phonetic_family_name": "PUR-sun",
+	}
+	card, err := ParseCardDump(fakeCard{id: keep, first: "Test", details: details}.dump())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := card.Map()
+	for key, value := range details {
+		if card.Scalars[key] != value || m[key] != value {
+			t.Fatalf("%s: scalars %v map %v", key, card.Scalars, m)
+		}
+	}
+	// A dump from before these fields existed reads them as empty.
+	old, _ := ParseCardDump(dump(keep, "Test", "Person", "", "", "", nil, nil, nil))
+	if old.Scalars["phonetic_given_name"] != "" || old.Scalars["name_suffix"] != "" {
+		t.Fatalf("scalars %v", old.Scalars)
+	}
+}
+
+func TestMergeFillsNamePartsAndKeepsDifferingOnesInTheNote(t *testing.T) {
+	runner := &fakeRunner{results: []string{
+		fakeCard{id: keep, first: "Test", last: "Person", emails: []pair{{"", "test.person@example.com"}},
+			details: map[string]string{"name_suffix": "Jr.", "maiden_name": "Sample"}}.dump(),
+		fakeCard{id: other, first: "Test", last: "Person", emails: []pair{{"", "test.person@example.com"}},
+			details: map[string]string{"name_prefix": "Dr.", "name_suffix": "III", "maiden_name": "Example",
+				"phonetic_given_name": "TEST", "phonetic_family_name": "PUR-sun"}}.dump(),
+		keep + FieldSeparator + "Test Person",
+	}}
+	result := NewExecutor(runner.run).Execute(mutation(MergeContactsOperation, map[string]any{
+		"keep_card_id": keep, "merge_card_ids": []any{other},
+		"evidence": evidence(other, []any{"test.person@example.com"}, []any{}),
+	}))
+	write := runner.scripts[2]
+	if result.Status != queue.StatusSucceeded {
+		t.Fatalf("result %+v", result)
+	}
+	for _, want := range []string{
+		`set title of p to "Dr."`,
+		`set phonetic first name of p to "TEST"`,
+		`set phonetic last name of p to "PUR-sun"`,
+		`set note of p to "Merged card: name suffix: III; maiden name: Example"`,
+		`delete person id "` + other + `"`,
+	} {
+		if !strings.Contains(write, want) {
+			t.Fatalf("write lacks %q:\n%s", want, write)
+		}
+	}
+	for _, unwanted := range []string{"set suffix of p", "set maiden name of p"} {
+		if strings.Contains(write, unwanted) {
+			t.Fatalf("the kept card's own value stays: %q in\n%s", unwanted, write)
+		}
+	}
+	previous := result.ResultJSON["previous_cards"].([]map[string]any)
+	if previous[1]["phonetic_family_name"] != "PUR-sun" || previous[1]["name_prefix"] != "Dr." {
+		t.Fatalf("previous_cards %v", previous)
 	}
 }
 

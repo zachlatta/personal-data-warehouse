@@ -328,3 +328,56 @@ func TestEvidenceRoundTripsThroughThePayload(t *testing.T) {
 		t.Fatal("no evidence key reads as none recorded")
 	}
 }
+
+func TestNamePartsAndPronunciationsAreFilledOrKeptInTheNote(t *testing.T) {
+	keep := card(keepID, "Test", "Person", []string{"test.person@example.com"}, nil)
+	keep.Scalars["name_suffix"] = "Jr."
+	keep.Scalars["phonetic_family_name"] = "PUR-sun"
+	other := card(otherID, "Test", "Person", []string{"test.person@example.com"}, nil)
+	for key, value := range map[string]string{
+		"name_prefix": "Dr.", "name_suffix": "III", "maiden_name": "Example",
+		"phonetic_given_name": "TEST", "phonetic_middle_name": "KYOO", "phonetic_family_name": "pur-SAHN",
+	} {
+		other.Scalars[key] = value
+	}
+	check := Evaluate(keep, []Card{other}, nil, nil)
+	if !check.OK() {
+		t.Fatalf("problems = %v", check.Problems)
+	}
+	wantFill := map[string]string{"name_prefix": "Dr.", "maiden_name": "Example", "phonetic_given_name": "TEST", "phonetic_middle_name": "KYOO"}
+	if len(check.Fill) != len(wantFill) {
+		t.Fatalf("fill = %v, want %v", check.Fill, wantFill)
+	}
+	for key, value := range wantFill {
+		if check.Fill[key] != value {
+			t.Fatalf("fill = %v, want %v", check.Fill, wantFill)
+		}
+	}
+	want := []Conflict{
+		{Field: "name_suffix", Kept: "Jr.", Other: "III"},
+		{Field: "phonetic_family_name", Kept: "PUR-sun", Other: "pur-SAHN"},
+	}
+	if len(check.Cards[0].Conflicts) != 2 || check.Cards[0].Conflicts[0] != want[0] || check.Cards[0].Conflicts[1] != want[1] {
+		t.Fatalf("conflicts = %+v", check.Cards[0].Conflicts)
+	}
+	if note := PreservedNote(check.Cards[0].Conflicts); note != "Merged card: name suffix: III; phonetic last name: pur-SAHN" {
+		t.Fatalf("note = %q", note)
+	}
+	if m := check.Cards[0].Map(); len(m["conflicts"].([]map[string]any)) != 2 || m["conflicts"].([]map[string]any)[1]["label"] != "phonetic last name" {
+		t.Fatalf("review shape = %v", m)
+	}
+}
+
+func TestAPhoneticOrganizationNothingCanWriteBlocksTheDeletion(t *testing.T) {
+	keep := card(keepID, "Test", "Person", []string{"test.person@example.com"}, nil)
+	other := card(otherID, "Test", "Person", []string{"test.person@example.com"}, nil)
+	other.PhoneticOrganization = "EG-zam-pul"
+	check := Evaluate(keep, []Card{other}, nil, nil)
+	if check.OK() || !strings.Contains(check.Problems[0], "would lose its phonetic organization") {
+		t.Fatalf("problems = %v", check.Problems)
+	}
+	keep.PhoneticOrganization = "eg-ZAM-pul"
+	if check := Evaluate(keep, []Card{other}, nil, nil); !check.OK() {
+		t.Fatalf("the same phonetic organization on both cards loses nothing: %v", check.Problems)
+	}
+}

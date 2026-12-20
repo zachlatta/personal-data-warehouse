@@ -11,10 +11,11 @@
 //   - The evidence recorded at proposal time must still hold when the merge
 //     runs. A value that has since left either card stops the merge.
 //   - Nothing unique is lost. Emails, phones, URLs and the note are copied onto
-//     the kept card; a name or job field that differs from the kept card's is
-//     kept in the kept card's note. Data the executor cannot copy (addresses,
-//     dates, related names, social profiles, instant messages, a photo) blocks
-//     the deletion and says why.
+//     the kept card; an empty name, name-part, pronunciation or job field on the
+//     kept card is filled from the deleted card, and one that differs from the
+//     kept card's is kept in the kept card's note. Data the executor cannot copy
+//     (addresses, dates, related names, social profiles, instant messages, a
+//     photo, a phonetic organization) blocks the deletion and says why.
 package contactmerge
 
 import (
@@ -25,17 +26,29 @@ import (
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
-// ScalarKeys are the single-valued fields, in display order.
-var ScalarKeys = []string{"given_name", "family_name", "middle_name", "nickname", "organization", "job_title", "department"}
+// ScalarKeys are the single-valued fields a merge fills or keeps in the note,
+// in display order: the name, its parts and pronunciation, and the job.
+// name_prefix is Contacts' "title" (a prefix such as Dr.), not the job title.
+var ScalarKeys = []string{
+	"name_prefix", "given_name", "middle_name", "family_name", "name_suffix", "maiden_name", "nickname",
+	"phonetic_given_name", "phonetic_middle_name", "phonetic_family_name",
+	"organization", "job_title", "department",
+}
 
 var scalarLabels = map[string]string{
-	"given_name":   "first name",
-	"family_name":  "last name",
-	"middle_name":  "middle name",
-	"nickname":     "nickname",
-	"organization": "organization",
-	"job_title":    "job title",
-	"department":   "department",
+	"name_prefix":          "name prefix",
+	"given_name":           "first name",
+	"middle_name":          "middle name",
+	"family_name":          "last name",
+	"name_suffix":          "name suffix",
+	"maiden_name":          "maiden name",
+	"nickname":             "nickname",
+	"phonetic_given_name":  "phonetic first name",
+	"phonetic_middle_name": "phonetic middle name",
+	"phonetic_family_name": "phonetic last name",
+	"organization":         "organization",
+	"job_title":            "job title",
+	"department":           "department",
 }
 
 // MinPhoneDigits is the shortest number that counts as evidence; shorter
@@ -64,6 +77,9 @@ type Card struct {
 	SocialProfiles  []string
 	InstantMessages []string
 	HasPhoto        bool
+	// PhoneticOrganization has no AppleScript property, so only the warehouse
+	// sees it and nothing can write it.
+	PhoneticOrganization string
 }
 
 // EmailKey compares emails case-insensitively; "" for a value that is not one.
@@ -364,6 +380,9 @@ func Losses(keep, other Card) []string {
 	count(other.RelatedNames, keep.RelatedNames, "related name", "related names")
 	count(other.SocialProfiles, keep.SocialProfiles, "social profile", "social profiles")
 	count(other.InstantMessages, keep.InstantMessages, "instant message account", "instant message accounts")
+	if phonetic := strings.TrimSpace(other.PhoneticOrganization); phonetic != "" && scalarKey(phonetic) != scalarKey(keep.PhoneticOrganization) {
+		out = append(out, "phonetic organization")
+	}
 	if other.HasPhoto {
 		out = append(out, "photo")
 	}

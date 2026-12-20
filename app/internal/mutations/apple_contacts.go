@@ -337,6 +337,12 @@ type appleContactsCardRow struct {
 	CardID, DisplayName, GivenName, FamilyName, MiddleName, Department string
 	Organization, JobTitle, Notes, UpdatedAt                           string
 	Emails, Phones, URLs, Addresses, Nicknames, Dates, Photos          string
+	// From raw_json (ZTITLE, ZSUFFIX, ZMAIDENNAME, ZPHONETIC*): the name parts
+	// and pronunciations a merge must fill or keep in the note, and the
+	// phonetic organization it can neither read on the Mac nor write.
+	NamePrefix, NameSuffix, MaidenName                        string
+	PhoneticGivenName, PhoneticMiddleName, PhoneticFamilyName string
+	PhoneticOrganization                                      string
 }
 
 // appleContactsCard is a warehouse card twice over: Display is what the
@@ -423,15 +429,19 @@ func (row appleContactsCardRow) card() appleContactsCard {
 			Scalars: map[string]string{
 				"given_name": row.GivenName, "family_name": row.FamilyName, "middle_name": row.MiddleName,
 				"nickname": nickname, "organization": row.Organization, "job_title": row.JobTitle, "department": row.Department,
+				"name_prefix": row.NamePrefix, "name_suffix": row.NameSuffix, "maiden_name": row.MaidenName,
+				"phonetic_given_name": row.PhoneticGivenName, "phonetic_middle_name": row.PhoneticMiddleName,
+				"phonetic_family_name": row.PhoneticFamilyName,
 			},
-			Emails:         joined(emails, "value"),
-			Phones:         joined(phones, "value"),
-			Addresses:      addresses,
-			Birthday:       birthday,
-			Dates:          joined(dates["events"], "date"),
-			RelatedNames:   joined(dates["related_names"], "value"),
-			SocialProfiles: joined(dates["social_profiles"], "service", "username", "url"),
-			HasPhoto:       hasPhoto,
+			PhoneticOrganization: row.PhoneticOrganization,
+			Emails:               joined(emails, "value"),
+			Phones:               joined(phones, "value"),
+			Addresses:            addresses,
+			Birthday:             birthday,
+			Dates:                joined(dates["events"], "date"),
+			RelatedNames:         joined(dates["related_names"], "value"),
+			SocialProfiles:       joined(dates["social_profiles"], "service", "username", "url"),
+			HasPhoto:             hasPhoto,
 		},
 	}
 }

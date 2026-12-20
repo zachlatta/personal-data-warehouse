@@ -56,9 +56,25 @@ func TestAppleContactsMergeRuleAtProposalAndReview(t *testing.T) {
 		})
 	}
 
+	// The name parts and pronunciations come from raw_json, as the uploader
+	// stores them: the kept card's suffix differs from the merged card's, and
+	// the card with a phonetic organization cannot be merged at all.
+	const phoneticOrg = "00000000-0000-4000-8000-0000000000A5:ABPerson"
+	seed(phoneticOrg, "Test", "Person", `[{"value":"test.person@example.com"}]`, "[]", "[]", "[]")
+	for cardID, raw := range map[string]string{
+		kept:        `{"ZSUFFIX":"Jr."}`,
+		sharesOne:   `{"ZSUFFIX":"III","ZPHONETICFIRSTNAME":"TEST","ZPHONETICLASTNAME":"PUR-sun","ZTITLE":"Dr.","ZMAIDENNAME":"Example","ZPHONETICMIDDLENAME":"KYOO"}`,
+		phoneticOrg: `{"ZPHONETICORGANIZATION":"EG-zam-pul"}`,
+	} {
+		if _, err := execContext(ctx, store.db, `UPDATE @apple_contact_cards SET raw_json = $2::jsonb WHERE card_id = $1`, cardID, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	for merge, want := range map[string]string{
-		sameName: "matching name is not evidence",
-		hasPlace: "would lose its 1 address and photo",
+		phoneticOrg: "would lose its phonetic organization",
+		sameName:    "matching name is not evidence",
+		hasPlace:    "would lose its 1 address and photo",
 		"00000000-0000-4000-8000-0000000000FF:ABPerson": "does not hold",
 	} {
 		if _, err := propose(merge); err == nil || !strings.Contains(err.Error(), want) {
@@ -85,7 +101,11 @@ func TestAppleContactsMergeRuleAtProposalAndReview(t *testing.T) {
 		t.Fatalf("merge_check at review = %v", check)
 	}
 	conflicts := mapSliceFromAny(cards[0]["conflicts"])
-	if len(conflicts) != 1 || conflicts[0]["other"] != "Persona" {
+	labels := []string{}
+	for _, conflict := range conflicts {
+		labels = append(labels, stringFromAny(conflict["label"])+"="+stringFromAny(conflict["other"]))
+	}
+	if strings.Join(labels, ",") != "last name=Persona,name suffix=III" {
 		t.Fatalf("merge_check at review = %v", check)
 	}
 
