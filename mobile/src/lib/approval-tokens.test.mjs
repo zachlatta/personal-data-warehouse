@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   APPROVAL_TOKEN_ACTOR_PREFIX,
+  NARROWING_DRAWER_DEFAULT_OPEN,
   PROPOSER_FILTER_HINT,
   approvalChoiceLabel,
   approvalConstraintChips,
@@ -328,7 +329,7 @@ test('requested operations including high-risk start pre-checked with Risk Banne
   assert.equal(draftHasHighRisk(draft, choices), true);
   assert.deepEqual(buildApprovalDecision(pending, draft, choices), {
     ok: true,
-    input: { operations: ['gmail.archive_threads', 'gmail.send_email'], confirmed_high_risk: true },
+    input: { operations: ['gmail.archive_threads', 'gmail.send_email'], high_risk_operations: [], confirmed_high_risk: true },
   });
 
   // Unchecking gmail.send_email hides Risk Banner and drops confirmed_high_risk.
@@ -336,8 +337,60 @@ test('requested operations including high-risk start pre-checked with Risk Banne
   assert.equal(draftHasHighRisk(draft, choices), false);
   assert.deepEqual(buildApprovalDecision(pending, draft, choices), {
     ok: true,
-    input: { operations: ['gmail.archive_threads'] },
+    input: { operations: ['gmail.archive_threads'], high_risk_operations: [] },
   });
+});
+
+test('mixed explicit opt-in and escalatable op explicitly sends high_risk_operations: [] when payload toggle is unchecked', () => {
+  const pending = token({
+    requested: {
+      spec: spec({ operations: ['gmail.send_email', 'calendar.create_event'] }),
+      high_risk: ['gmail.send_email'],
+    },
+  });
+  const choices = approvalOperationChoices(pending, TIERS);
+  const draft = initialApprovalDraft(pending, choices);
+  assert.deepEqual(draftHighRiskItems(draft, choices).map((i) => i.operation), ['gmail.send_email']);
+  assert.deepEqual(buildApprovalDecision(pending, draft, choices), {
+    ok: true,
+    input: {
+      operations: ['calendar.create_event', 'gmail.send_email'],
+      high_risk_operations: [],
+      confirmed_high_risk: true,
+    },
+  });
+
+  // Unchecking a requested payload toggle while keeping gmail.send_email checked also sends high_risk_operations: [].
+  const asked = token({
+    requested: {
+      spec: spec({ operations: ['gmail.send_email', 'calendar.create_event'] }),
+      high_risk: ['calendar.create_event', 'gmail.send_email'],
+      high_risk_operations: ['calendar.create_event'],
+    },
+  });
+  const askedChoices = approvalOperationChoices(asked, TIERS);
+  const cal = askedChoices.find((c) => c.operation === 'calendar.create_event');
+  const narrowed = toggleDraftHighRiskPayload(initialApprovalDraft(asked, askedChoices), cal);
+  assert.deepEqual(buildApprovalDecision(asked, narrowed, askedChoices), {
+    ok: true,
+    input: {
+      operations: ['calendar.create_event', 'gmail.send_email'],
+      high_risk_operations: [],
+      confirmed_high_risk: true,
+    },
+  });
+});
+
+test('narrowing drawer starts collapsed by default on the initial draft', () => {
+  assert.equal(NARROWING_DRAWER_DEFAULT_OPEN, false);
+  for (const pending of [
+    token(),
+    token({ requested: { spec: spec({ operations: ['gmail.send_email'] }), high_risk: ['gmail.send_email'] } }),
+    token({ requested: { spec: spec({ scope: 'providers', providers: ['gmail'] }) } }),
+  ]) {
+    const choices = approvalOperationChoices(pending, TIERS);
+    assert.equal(initialApprovalDraft(pending, choices).narrowOpen, false);
+  }
 });
 
 test('escalatable standard operations expose escalation_description and emit high_risk_operations cleanly', () => {
@@ -384,7 +437,7 @@ test('escalatable standard operations expose escalation_description and emit hig
   assert.equal(draftHasHighRisk(draft, choices), false);
   assert.deepEqual(buildApprovalDecision(pending, draft, choices), {
     ok: true,
-    input: { operations: ['gmail.archive_threads', 'google_drive.create_folder'] },
+    input: { operations: ['gmail.archive_threads', 'google_drive.create_folder'], high_risk_operations: [] },
   });
 });
 
@@ -405,7 +458,7 @@ test('auto_approve and exclude_self are mutually exclusive in the draft model', 
   assert.equal(draft.actions.includes('auto_approve'), false);
   assert.deepEqual(buildApprovalDecision(pending, draft, choices), {
     ok: true,
-    input: { operations: ['gmail.archive_threads'], actions: ['approve'], exclude_self: true },
+    input: { operations: ['gmail.archive_threads'], high_risk_operations: [], actions: ['approve'], exclude_self: true },
   });
 
   draft = toggleDraftAction(draft, 'auto_approve');
@@ -413,7 +466,7 @@ test('auto_approve and exclude_self are mutually exclusive in the draft model', 
   assert.equal(draft.excludeSelf, false);
   assert.deepEqual(buildApprovalDecision(pending, draft, choices), {
     ok: true,
-    input: { operations: ['gmail.archive_threads'] },
+    input: { operations: ['gmail.archive_threads'], high_risk_operations: [] },
   });
 
   // Manually forcing both returns a validation error.
@@ -488,7 +541,7 @@ test('approving as asked sends the standard operations and nothing it does not n
   assert.equal(draftIsModified(pending, draft, choices), false);
   assert.deepEqual(buildApprovalDecision(pending, draft, choices), {
     ok: true,
-    input: { operations: ['gmail.archive_threads', 'gmail.label_threads'] },
+    input: { operations: ['gmail.archive_threads', 'gmail.label_threads'], high_risk_operations: [] },
   });
   draft.ttl = '15m';
   assert.equal(draftIsModified(pending, draft, choices), true);
@@ -503,13 +556,13 @@ test('a request cannot be approved with zero operations checked', () => {
 
 test('an operation the agent never asked for cannot be smuggled into the grant', () => {
   const result = approve(token(), (d) => d.operations.push('gmail.delete_label'));
-  assert.deepEqual(result, { ok: true, input: { operations: ['gmail.archive_threads', 'gmail.label_threads'] } });
+  assert.deepEqual(result, { ok: true, input: { operations: ['gmail.archive_threads', 'gmail.label_threads'], high_risk_operations: [] } });
 });
 
 test('actions narrow to a non-empty subset of what was asked', () => {
   assert.deepEqual(approve(token(), (d) => { d.actions = ['approve']; }), {
     ok: true,
-    input: { operations: ['gmail.archive_threads', 'gmail.label_threads'], actions: ['approve'] },
+    input: { operations: ['gmail.archive_threads', 'gmail.label_threads'], high_risk_operations: [], actions: ['approve'] },
   });
   const none = approve(token(), (d) => { d.actions = []; });
   assert.equal(none.ok, false);
@@ -530,6 +583,7 @@ test('caps may tighten what was asked, never loosen or drop it', () => {
   }
   assert.deepEqual(approve(token(), (d) => { d.maxMutations = '50'; d.maxMutationsPerRequest = ' 10 '; }).input, {
     operations: ['gmail.archive_threads', 'gmail.label_threads'],
+    high_risk_operations: [],
     max_mutations: 50,
     max_mutations_per_request: 10,
   });
@@ -569,6 +623,7 @@ test('exclude_self may be added and never dropped', () => {
 test('a shorter ttl and a note ride along', () => {
   assert.deepEqual(approve(token(), (d) => { d.ttl = '15m'; d.note = '  only this morning  '; }).input, {
     operations: ['gmail.archive_threads', 'gmail.label_threads'],
+    high_risk_operations: [],
     ttl: '15m',
     note: 'only this morning',
   });

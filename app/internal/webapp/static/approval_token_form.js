@@ -115,13 +115,14 @@ export function renderApprovalForm(detail, options = {}) {
 
   // --- 2. Collapsed "Narrow / customize" disclosure ---------------------------
   const drawer = h("details", "atf-narrow");
+  drawer.open = !!form.narrowOpen;
   const drawerSummary = h("summary", "atf-narrow-summary");
   drawerSummary.appendChild(h("span", "", "Narrow or customize scope, caps, TTL"));
   const modifiedBadge = h("span", "atf-modified-badge", "modified");
   modifiedBadge.hidden = true;
   drawerSummary.appendChild(modifiedBadge);
   drawer.appendChild(drawerSummary);
-  drawer.addEventListener("toggle", () => { if (onChange) onChange(); });
+  drawer.addEventListener("toggle", () => { form.narrowOpen = !!drawer.open; if (onChange) onChange(); });
 
   const drawerBody = h("div", "atf-narrow-body");
 

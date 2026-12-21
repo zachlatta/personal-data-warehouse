@@ -22,6 +22,7 @@ import type {
 export const APPROVAL_TOKEN_ACTOR_PREFIX = 'approval-token:';
 export const HIGH_RISK_LABEL = 'External / Destructive — opt-in required';
 export const AUTO_APPROVE_SUMMARY = "Auto-approves this agent's own matching proposals without further review";
+export const NARROWING_DRAWER_DEFAULT_OPEN = false;
 
 export type ApprovalTokenSection = 'pending' | 'active' | 'history';
 
@@ -255,6 +256,7 @@ export function approvalOperationChoices(
 }
 
 export type ApprovalDraft = {
+  narrowOpen: boolean;
   operations: string[];
   highRiskOperations: string[];
   actions: ApprovalTokenAction[];
@@ -279,6 +281,7 @@ const capText = (value: number) => (value > 0 ? String(value) : '');
 export function initialApprovalDraft(token: Pick<ApprovalToken, 'requested'>, choices: ApprovalOperationChoice[]): ApprovalDraft {
   const spec = token.requested.spec;
   return {
+    narrowOpen: NARROWING_DRAWER_DEFAULT_OPEN,
     operations: choices.filter((c) => c.defaultSelected).map((c) => c.operation),
     highRiskOperations: choices.filter((c) => c.escalatable && c.highRiskPayloadRequested).map((c) => c.operation),
     actions: [...token.requested.actions],
@@ -452,11 +455,10 @@ export function buildApprovalDecision(
     const selected = choices.filter((c) => picked.has(c.operation));
     if (!selected.length) return { ok: false, error: 'Pick at least one operation to grant.' };
     input.operations = selected.map((c) => c.operation).sort();
-    const highRiskOps = selected
+    input.high_risk_operations = selected
       .filter((c) => c.escalatable && !c.highRiskPayloadLocked && escalatedPicked.has(c.operation))
       .map((c) => c.operation)
       .sort();
-    if (highRiskOps.length) input.high_risk_operations = highRiskOps;
   } else if (spec.scope === 'request') {
     const missing = choices.filter((c) => c.highRisk && !picked.has(c.operation)).map((c) => c.operation);
     if (missing.length) {

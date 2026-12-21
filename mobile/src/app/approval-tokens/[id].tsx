@@ -307,7 +307,7 @@ function ApprovalControls({
   onDeny: () => void;
 }) {
   const theme = useTheme();
-  const [narrowOpen, setNarrowOpen] = useState(false);
+  const [narrowOpen, setNarrowOpen] = useState(draft.narrowOpen);
   const spec = token.requested.spec;
   const set = (patch: Partial<ApprovalDraft>) => onChange({ ...draft, ...patch });
   const toggle = <T extends string>(list: T[], value: T): T[] => (list.includes(value) ? list.filter((v) => v !== value) : [...list, value]);

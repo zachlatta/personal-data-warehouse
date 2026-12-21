@@ -772,14 +772,19 @@ func narrowApprovalGrant(token ApprovalToken, in ApprovalTokenDecisionInput, tar
 		}
 	}
 	// A standard operation's escalated payloads are granted only when the
-	// approval names it (in high_risk_operations, or in operations) and
-	// confirms the risk, and only for an operation the agent itself asked
-	// for by name.
+	// approval names it (in high_risk_operations, or — when
+	// high_risk_operations is omitted — in operations) and confirms the risk,
+	// and only for an operation the agent itself asked for by name. When
+	// high_risk_operations is explicitly provided (including an empty []),
+	// ONLY the operations it names escalate so an explicit opt-in operation
+	// in the same grant never silently escalates a standard operation whose
+	// payload toggle was left unchecked.
 	escalationNamed := map[string]bool{}
-	for op := range named {
-		escalationNamed[op] = true
-	}
-	if len(in.HighRiskOperations) > 0 {
+	if in.HighRiskOperations == nil {
+		for op := range named {
+			escalationNamed[op] = true
+		}
+	} else if len(in.HighRiskOperations) > 0 {
 		if g.Scope != ApprovalScopeOperations || req.Scope != ApprovalScopeOperations {
 			return g, nil, 0, false, badApprovalInput("high_risk_operations is only for a token the agent asked for with scope operations")
 		}

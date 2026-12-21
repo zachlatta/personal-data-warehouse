@@ -18,6 +18,7 @@ export const TIER_OPT_IN = "explicit_opt_in";
 export const TIER_FORBIDDEN = "forbidden";
 export const HIGH_RISK_LABEL = "External / Destructive — opt-in required";
 export const AUTO_APPROVE_SUMMARY = "Auto-approves this agent's own matching proposals without further review";
+export const NARROWING_DRAWER_DEFAULT_OPEN = false;
 export const APPROVAL_TOKENS_PATH = "/approval-tokens";
 
 function str(value) { return value === null || value === undefined ? "" : String(value); }
@@ -226,6 +227,7 @@ export function approvalFormModel(detail) {
     : list(spec.high_risk_operations);
   const form = {
     scope, items: [], itemKind: "operations", targetMissing: false,
+    narrowOpen: NARROWING_DRAWER_DEFAULT_OPEN,
     actions: APPROVAL_ACTIONS.filter((a) => list(requested.actions).includes(a)).map((action) => ({ action, checked: true })),
     accounts: list(spec.accounts).join(", "),
     proposerTokenIds: list(spec.proposer_token_ids).join(", "),
@@ -418,7 +420,7 @@ export function approvalPayload(form, detail, via) {
   } else if (form.scope === "operations") {
     if (!checked.length) return { error: "Check at least one operation, or deny." };
     body.operations = sorted(checked);
-    if (escalatedChecked.length) body.high_risk_operations = sorted(escalatedChecked);
+    body.high_risk_operations = sorted(escalatedChecked);
   } else if (form.scope === "all_standard") {
     if (!checked.length) return { error: "Check at least one operation, or deny." };
     if (checked.length < items.length) { body.scope = "operations"; body.operations = sorted(checked); }

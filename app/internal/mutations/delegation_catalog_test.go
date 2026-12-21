@@ -166,4 +166,69 @@ func TestHighRiskOperationsAreAskedByNameAndGrantedOnlyWhenConfirmed(t *testing.
 	if _, _, _, _, err := narrowApprovalGrant(root, ApprovalTokenDecisionInput{}, noTarget); err == nil {
 		t.Error("granted auto_approve to a master-secret ask")
 	}
+
+	// Mixed opt-in + escalatable standard op: when high_risk_operations is
+	// explicitly [] alongside confirmed_high_risk: true (e.g. approving
+	// gmail.send_email while leaving calendar.create_event's payload toggle
+	// unchecked), only the explicit opt-in op is confirmed and
+	// calendar.create_event stays standard-only.
+	mixedSpec, mixedActions, mixedTTL, _, err := parseApprovalTokenRequest(ApprovalTokenRequestInput{
+		Reason: "send invite and create private hold",
+		ApprovalTokenSpecInput: ApprovalTokenSpecInput{
+			Scope:      str(ApprovalScopeOperations),
+			Operations: []string{GmailSendEmailOperation, CalendarCreateEventOperation},
+			Actions:    []string{ApprovalActionApprove},
+		},
+	})
+	if err != nil {
+		t.Fatalf("mixed ask: %v", err)
+	}
+	mixedToken := ApprovalToken{RequestedByTokenID: "agent_a", RequestedSpec: mixedSpec, RequestedActions: mixedActions, RequestedTTL: mixedTTL}
+	g, _, _, confirmed, err := narrowApprovalGrant(mixedToken, ApprovalTokenDecisionInput{
+		ApprovalTokenSpecInput: ApprovalTokenSpecInput{
+			Operations:         []string{CalendarCreateEventOperation, GmailSendEmailOperation},
+			HighRiskOperations: []string{},
+		},
+		ConfirmedHighRisk: true,
+	}, noTarget)
+	if err != nil || !confirmed || len(g.HighRiskOperations) != 0 ||
+		!slices.Equal(g.Operations, []string{CalendarCreateEventOperation, GmailSendEmailOperation}) {
+		t.Fatalf("mixed with empty high_risk_operations: %+v confirmed=%v err=%v", g, confirmed, err)
+	}
+
+	// Unchecking a requested payload toggle while keeping an explicit opt-in
+	// op checked also drops the escalation cleanly.
+	mixedAskedSpec, _, _, _, err := parseApprovalTokenRequest(ApprovalTokenRequestInput{
+		Reason: "send email and optionally email attendees",
+		ApprovalTokenSpecInput: ApprovalTokenSpecInput{
+			Scope:              str(ApprovalScopeOperations),
+			Operations:         []string{GmailSendEmailOperation, CalendarCreateEventOperation, GoogleDriveCreateFolderOperation},
+			HighRiskOperations: []string{CalendarCreateEventOperation, GoogleDriveCreateFolderOperation},
+			Actions:            []string{ApprovalActionApprove},
+		},
+	})
+	if err != nil {
+		t.Fatalf("mixed asked: %v", err)
+	}
+	mixedAskedToken := ApprovalToken{RequestedByTokenID: "agent_a", RequestedSpec: mixedAskedSpec, RequestedActions: mixedActions, RequestedTTL: mixedTTL}
+	g, _, _, confirmed, err = narrowApprovalGrant(mixedAskedToken, ApprovalTokenDecisionInput{
+		ApprovalTokenSpecInput: ApprovalTokenSpecInput{
+			Operations:         []string{CalendarCreateEventOperation, GmailSendEmailOperation, GoogleDriveCreateFolderOperation},
+			HighRiskOperations: []string{CalendarCreateEventOperation},
+		},
+		ConfirmedHighRisk: true,
+	}, noTarget)
+	if err != nil || !confirmed || !slices.Equal(g.HighRiskOperations, []string{CalendarCreateEventOperation}) {
+		t.Fatalf("mixed with narrowed high_risk_operations: %+v confirmed=%v err=%v", g, confirmed, err)
+	}
+	g, _, _, confirmed, err = narrowApprovalGrant(mixedAskedToken, ApprovalTokenDecisionInput{
+		ApprovalTokenSpecInput: ApprovalTokenSpecInput{
+			Operations:         []string{CalendarCreateEventOperation, GmailSendEmailOperation, GoogleDriveCreateFolderOperation},
+			HighRiskOperations: []string{},
+		},
+		ConfirmedHighRisk: true,
+	}, noTarget)
+	if err != nil || !confirmed || len(g.HighRiskOperations) != 0 {
+		t.Fatalf("mixed with all payload toggles unchecked: %+v confirmed=%v err=%v", g, confirmed, err)
+	}
 }
