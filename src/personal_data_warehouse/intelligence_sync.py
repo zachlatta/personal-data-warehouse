@@ -44,15 +44,6 @@ PASEO_FALLBACK_GRACE_SECONDS = 300
 #: transitions (queued -> running -> succeeded) are always captured.
 TURN_SYNC_OVERLAP_SECONDS = 600
 
-#: Maps Intelligence provider names to PDW AI-conversation source slugs.
-INTELLIGENCE_PROVIDER_TO_PDW_SOURCE: dict[str, str] = {
-    "claude": "claude_code",
-    "codex": "codex",
-    "antigravity": "argon",
-    "pi": "pi",
-    "muse": "muse_code",
-}
-
 
 class IntelligenceError(RuntimeError):
     """Intelligence returned an unusable response."""

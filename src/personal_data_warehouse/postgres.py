@@ -10828,7 +10828,10 @@ class PostgresWarehouse:
         # adapter reads exists, every timeline sync run fails on that adapter.
         self.ensure_resideo_tables()
         self.ensure_comma_tables()
-        self.ensure_intelligence_tables()
+        # Tables only: ensure_intelligence_tables also replaces the
+        # ai_conversations views, a catalog write this five-minute path must
+        # not repeat (the agent ingest and the Intelligence sync build them).
+        self._ensure_table_group(list(_INTELLIGENCE_TABLES))
         # The agent_session adapter reads the stored per-session roll-up. A
         # deploy's first timeline sync can run before the agent ingest does,
         # and a backfill over an empty roll-up would finish having walked
@@ -25425,90 +25428,71 @@ class PostgresWarehouse:
         # sessions parse /intelligence/bots/<uuid> from cwd, while V2 container
         # sessions (cwd=/work/... or session_id LIKE 'intelligence-run-%') match
         # against container bot_turns by turn id or (host, provider, window).
-        has_bots = self._relation_exists("intelligence_bots")
-        has_turns = self._relation_exists("intelligence_bot_turns")
-        if has_bots and has_turns:
-            cte_sql = f"""
-            WITH bots_by_id AS MATERIALIZED (
-                SELECT DISTINCT ON (bot_id) bot_id, slug
-                FROM @intelligence_bots
-                ORDER BY bot_id, updated_at DESC, ingested_at DESC
-            ),
-            container_turns AS MATERIALIZED (
-                SELECT
-                    t.turn_id,
-                    t.bot_id,
-                    NULLIF(b.slug, '') AS bot_slug,
-                    t.host,
-                    CASE lower(t.provider)
-                        WHEN 'claude' THEN 'claude_code'
-                        WHEN 'codex' THEN 'codex'
-                        WHEN 'antigravity' THEN 'argon'
-                        WHEN 'pi' THEN 'pi'
-                        WHEN 'muse' THEN 'muse_code'
-                        ELSE ''
-                    END AS expected_source,
-                    COALESCE(NULLIF(t.started_at, {_EPOCH_SQL}), NULLIF(t.created_at, {_EPOCH_SQL})) AS win_start,
-                    COALESCE(NULLIF(t.finished_at, {_EPOCH_SQL}), NULLIF(t.started_at, {_EPOCH_SQL}), NULLIF(t.created_at, {_EPOCH_SQL})) AS win_end
-                FROM @intelligence_bot_turns t
-                LEFT JOIN bots_by_id b ON b.bot_id = t.bot_id
-                WHERE t.runtime = 'container' OR t.container_id <> ''
-            )
-            """
-            join_sql = f"""
-            LEFT JOIN bots_by_id b
-              ON b.bot_id = substring(r.cwd FROM '/intelligence/bots/([0-9a-f-]{{36}})')
-            LEFT JOIN LATERAL (
-                SELECT ct.bot_id, ct.bot_slug
-                FROM container_turns ct
-                WHERE substring(r.cwd FROM '/intelligence/bots/([0-9a-f-]{{36}})') IS NULL
-                  AND (
-                      r.cwd = '/work/bot'
-                      OR r.cwd LIKE '/work/bot/%'
-                      OR r.session_id LIKE 'intelligence-run-%'
+        cte_sql = f"""
+        WITH bots_by_id AS MATERIALIZED (
+            SELECT DISTINCT ON (bot_id) bot_id, slug
+            FROM @intelligence_bots
+            ORDER BY bot_id, updated_at DESC, ingested_at DESC
+        ),
+        container_turns AS MATERIALIZED (
+            SELECT
+                t.turn_id,
+                t.bot_id,
+                NULLIF(b.slug, '') AS bot_slug,
+                t.host,
+                CASE lower(t.provider)
+                    WHEN 'claude' THEN 'claude_code'
+                    WHEN 'codex' THEN 'codex'
+                    WHEN 'antigravity' THEN 'argon'
+                    WHEN 'pi' THEN 'pi'
+                    WHEN 'muse' THEN 'muse_code'
+                    ELSE ''
+                END AS expected_source,
+                COALESCE(NULLIF(t.started_at, {_EPOCH_SQL}), NULLIF(t.created_at, {_EPOCH_SQL})) AS win_start,
+                COALESCE(NULLIF(t.finished_at, {_EPOCH_SQL}), NULLIF(t.started_at, {_EPOCH_SQL}), NULLIF(t.created_at, {_EPOCH_SQL})) AS win_end
+            FROM @intelligence_bot_turns t
+            LEFT JOIN bots_by_id b ON b.bot_id = t.bot_id
+            WHERE t.runtime = 'container' OR t.container_id <> ''
+        )
+        """
+        join_sql = f"""
+        LEFT JOIN bots_by_id b
+          ON b.bot_id = substring(r.cwd FROM '/intelligence/bots/([0-9a-f-]{{36}})')
+        LEFT JOIN LATERAL (
+            SELECT ct.bot_id, ct.bot_slug
+            FROM container_turns ct
+            WHERE substring(r.cwd FROM '/intelligence/bots/([0-9a-f-]{{36}})') IS NULL
+              AND (
+                  r.cwd = '/work/bot'
+                  OR r.cwd LIKE '/work/bot/%'
+                  OR r.session_id LIKE 'intelligence-run-%'
+              )
+              AND (
+                  r.session_id LIKE 'intelligence-run-' || ct.turn_id || '-%'
+                  OR (
+                      r.source <> 'intelligence'
+                      AND (r.cwd = '/work/bot' OR r.cwd LIKE '/work/bot/%')
+                      AND (ct.host = '' OR r.device = '' OR r.device = ct.host)
+                      AND (ct.expected_source = '' OR r.source = ct.expected_source)
+                      AND ct.win_start IS NOT NULL
+                      AND r.started_at > {_EPOCH_SQL}
+                      AND r.ended_at > {_EPOCH_SQL}
+                      AND r.started_at <= ct.win_end + interval '60 seconds'
+                      AND r.ended_at >= ct.win_start - interval '60 seconds'
                   )
-                  AND (
-                      r.session_id LIKE 'intelligence-run-' || ct.turn_id || '-%'
-                      OR (
-                          r.source <> 'intelligence'
-                          AND (r.cwd = '/work/bot' OR r.cwd LIKE '/work/bot/%')
-                          AND (ct.host = '' OR r.device = '' OR r.device = ct.host)
-                          AND (ct.expected_source = '' OR r.source = ct.expected_source)
-                          AND ct.win_start IS NOT NULL
-                          AND r.started_at > {_EPOCH_SQL}
-                          AND r.ended_at > {_EPOCH_SQL}
-                          AND r.started_at <= ct.win_end + interval '60 seconds'
-                          AND r.ended_at >= ct.win_start - interval '60 seconds'
-                      )
-                  )
-                ORDER BY
-                    CASE WHEN r.session_id LIKE 'intelligence-run-' || ct.turn_id || '-%' THEN 0 ELSE 1 END ASC,
-                    (
-                        ABS(EXTRACT(EPOCH FROM (r.started_at - COALESCE(ct.win_start, r.started_at))))
-                        + ABS(EXTRACT(EPOCH FROM (r.ended_at - COALESCE(ct.win_end, r.ended_at))))
-                    ) ASC NULLS LAST,
-                    ct.turn_id ASC
-                LIMIT 1
-            ) cbot ON TRUE
-            """
-            bot_id_expr = "COALESCE(NULLIF(substring(r.cwd FROM '/intelligence/bots/([0-9a-f-]{36})'), ''), cbot.bot_id) AS bot_id"
-            bot_slug_expr = "COALESCE(NULLIF(b.slug, ''), cbot.bot_slug) AS bot_slug"
-        elif has_bots:
-            cte_sql = """
-            WITH bots_by_id AS MATERIALIZED (
-                SELECT DISTINCT ON (bot_id) bot_id, slug
-                FROM @intelligence_bots
-                ORDER BY bot_id, updated_at DESC, ingested_at DESC
-            )
-            """
-            join_sql = "LEFT JOIN bots_by_id b ON b.bot_id = substring(r.cwd FROM '/intelligence/bots/([0-9a-f-]{36})')"
-            bot_id_expr = "NULLIF(substring(r.cwd FROM '/intelligence/bots/([0-9a-f-]{36})'), '') AS bot_id"
-            bot_slug_expr = "NULLIF(b.slug, '') AS bot_slug"
-        else:
-            cte_sql = ""
-            join_sql = ""
-            bot_id_expr = "NULLIF(substring(r.cwd FROM '/intelligence/bots/([0-9a-f-]{36})'), '') AS bot_id"
-            bot_slug_expr = "NULL::text AS bot_slug"
+              )
+            ORDER BY
+                CASE WHEN r.session_id LIKE 'intelligence-run-' || ct.turn_id || '-%' THEN 0 ELSE 1 END ASC,
+                (
+                    ABS(EXTRACT(EPOCH FROM (r.started_at - COALESCE(ct.win_start, r.started_at))))
+                    + ABS(EXTRACT(EPOCH FROM (r.ended_at - COALESCE(ct.win_end, r.ended_at))))
+                ) ASC NULLS LAST,
+                ct.turn_id ASC
+            LIMIT 1
+        ) cbot ON TRUE
+        """
+        bot_id_expr = "COALESCE(NULLIF(substring(r.cwd FROM '/intelligence/bots/([0-9a-f-]{36})'), ''), cbot.bot_id) AS bot_id"
+        bot_slug_expr = "COALESCE(NULLIF(b.slug, ''), cbot.bot_slug) AS bot_slug"
 
         self._ensure_view(
             "clean_agent_sessions",
