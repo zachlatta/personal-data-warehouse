@@ -1578,3 +1578,57 @@ def test_argon_email_run_harness_openers_classify_background_while_delivery_and_
     assert actual["argon|continue-bare|0"] == "background"
     assert actual["argon|interactive-sess"] == "self"
     assert actual["argon|interactive-sess|0"] == "self"
+
+
+def test_an_intelligence_run_export_is_guest_evidence_never_zachs_own_words(warehouse):
+    """An Antigravity session copied out of an Intelligence V2 run's container
+    is the guest agent's own account. Nothing in it is Zach's act, not even a
+    turn that reads like his request or delivers his email, while the same
+    words in a native session he ran stay self."""
+    from personal_data_warehouse.agent_sessions_drive_ingest import argon_record_row
+
+    _ensure_all_source_tables(warehouse)
+    run = "0a0a0a0a-1111-4222-8333-444444444444"
+    native = "5e55e55e-aaaa-4bbb-8ccc-dddddddddddd"
+    export = f"intelligence-run-{run}-{native}"
+    delivery = (
+        "A new email in this run's thread, from Zach Latta <control@example.test>:\n\n"
+        "From: Zach Latta <control@example.test>\nActually book Tuesday instead.\n---\n"
+        "Gmail message 4f5e6d in thread 1d2e3f, in the mailbox that received it."
+    )
+    turns = [
+        "<USER_REQUEST>\nhelp me refactor the fictional parser module in this repo\n</USER_REQUEST>",
+        f"<USER_REQUEST>\n{delivery}\n</USER_REQUEST>",
+    ]
+    rows = []
+    for session_id, session in (
+        (native, {}),
+        (export, {"origin": "intelligence_run", "intelligence_run_id": run, "native_session_id": native}),
+    ):
+        for step, content in enumerate(turns):
+            line = {
+                "step_index": step,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": (_NOW + timedelta(seconds=step)).isoformat(),
+                "content": content,
+            }
+            row = argon_record_row(
+                line, session_id=session_id, account="a", device="d", seq=step, ingested_at=_NOW, session=session
+            )
+            assert row is not None
+            rows.append(row)
+    warehouse.insert_agent_session_events(rows)
+    _run_agent_adapters(warehouse)
+    actual = _agent_priorities(warehouse)
+    assert actual[f"argon|{native}"] == "self"
+    assert actual[f"argon|{native}|0"] == "self"
+    assert actual[f"argon|{native}|1"] == "self"
+    assert actual[f"argon|{export}"] == "background"
+    assert actual[f"argon|{export}|0"] == "background"
+    assert actual[f"argon|{export}|1"] == "background"
+    [(flag,)] = warehouse._query(
+        "SELECT metadata->>'zach_email' FROM @timeline_events WHERE event_id = %s", (f"argon|{export}|1",)
+    )
+    assert flag == "false"

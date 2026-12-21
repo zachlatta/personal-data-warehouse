@@ -81,6 +81,9 @@ type Runner struct {
 	// restarted watcher does not issue thousands of per-file SQLite SELECTs.
 	progress  map[string]FileProgress
 	argonMeta argonMetaCache
+	// checkedArgonRunExports: the export root's problem, if any, is logged
+	// once per process, so a refused root is not a silently empty source.
+	checkedArgonRunExports bool
 	// titles is each session's title as last shipped, keyed by titleKey;
 	// loaded once from state, then kept current by commitTitle.
 	titles map[string]string
@@ -255,6 +258,12 @@ func (r *Runner) Sync() (Summary, error) {
 		}
 	}
 	r.pass = map[string]fileSignature{}
+	if !r.checkedArgonRunExports && strings.TrimSpace(r.Dirs.ArgonRunExports) != "" {
+		r.checkedArgonRunExports = true
+		if err := ArgonRunExportRootProblem(r.Dirs.ArgonRunExports); err != nil {
+			r.Logger.Warningf("Skipping the Argon run export root: %v", err)
+		}
+	}
 	files := Discover(r.Dirs)
 	r.observeNewest(files)
 	if !r.SkipUnchanged {
@@ -344,14 +353,23 @@ func (r *Runner) readFile(file SessionFile, batch *pendingBatch, remaining int, 
 		r.caughtUp(key, sig)
 		return fileResult{}, true, nil
 	}
-	if file.Tool == ArgonTool {
+	if file.Tool == ArgonTool && file.runExportRoot == "" {
+		// A run export carries only what discovery read from its name.
 		file.Session = r.argonMeta.sessionMeta(file.Path, file.SessionID)
 	}
-	handle, err := os.Open(file.Path)
+	handle, err := openSessionFile(file)
 	if err != nil {
 		return fileResult{}, false, nil
 	}
 	defer handle.Close()
+	if file.runExportRoot != "" && startOffset > 0 && !endsLineAt(handle, startOffset) {
+		// A checkpoint renames a fresh copy into place. A copy of the same
+		// append-only stream still ends a line where the last pass stopped;
+		// one that does not is a different stream, so it is replayed from its
+		// start and the warehouse keeps one row per session and step.
+		r.Logger.Warningf("Argon run export %s changed before the shipped offset %d; replaying it from the start", file.SessionID, startOffset)
+		startOffset, startLine = 0, 0
+	}
 	if _, err := handle.Seek(startOffset, 0); err != nil {
 		return fileResult{}, false, nil
 	}
@@ -468,6 +486,13 @@ func parseLine(raw []byte) (parsed map[string]any, blank bool) {
 		return nil, false
 	}
 	return parsed, false
+}
+
+// endsLineAt reports whether the byte just before offset is a newline.
+func endsLineAt(handle *os.File, offset int64) bool {
+	var b [1]byte
+	n, err := handle.ReadAt(b[:], offset-1)
+	return n == 1 && err == nil && b[0] == '\n'
 }
 
 func readFull(handle *os.File, data []byte) (int, error) {

@@ -128,7 +128,10 @@ rows extract `<USER_REQUEST>` without the harness preamble. `PLANNER_RESPONSE` r
 assistant replies, tool calls (`run_command`, `view_file`, ...) and token usage; `GENERIC`
 rows are `tool_result` outputs; `CHECKPOINT` rows are `subtype = 'compaction'` summaries.
 Subagent sessions are `is_sidechain = 1` and `entrypoint = 'subagent'`, with the parent
-session id in `parent_uuid`.
+session id in `parent_uuid`. A session copied out of an Intelligence V2 run has
+`session_id = 'intelligence-run-<run id>-<agy session id>'` and `entrypoint =
+'intelligence_run'`: the guest agent's own account, never Zach's words (`background`), with
+no title or cwd.
 
 ## Pairing tool calls with results
 

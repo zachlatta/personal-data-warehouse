@@ -123,8 +123,12 @@ class AgentSessionsDriveIngestRunner:
             for record in records
             if record.get("record_type") != MUSE_FILE_RECORD_TYPE and not _is_session_title_record(record)
         ]
+        normalized = [record_to_event_row(record, ingested_at=ingested_at) for record in event_records]
+        rejected = sum(row is None for row in normalized)
+        if rejected:
+            self._logger.warning("Dropped %s malformed agent-session records", rejected)
         event_rows = dedupe_rows(
-            [record_to_event_row(record, ingested_at=ingested_at) for record in event_records],
+            [row for row in normalized if row is not None],
             ("source", "session_id", "event_uuid"),
         )
         if event_rows:
@@ -291,7 +295,9 @@ def record_exported_at(record: Mapping[str, Any]) -> datetime:
 # --- normalization ----------------------------------------------------------
 
 
-def record_to_event_row(record: Mapping[str, Any], *, ingested_at: datetime) -> dict[str, Any]:
+def record_to_event_row(record: Mapping[str, Any], *, ingested_at: datetime) -> dict[str, Any] | None:
+    """One stored event row for an uploaded line, or None for a record a
+    source's builder rejects (an Argon run export that is not one)."""
     payload = record.get("record")
     payload = payload if isinstance(payload, Mapping) else {}
     tool = str(payload.get("tool") or _tool_from_record_type(record))
@@ -371,6 +377,9 @@ def session_title_updates(records: Iterable[Mapping[str, Any]]) -> dict[tuple[st
         source = str(payload.get("tool") or record_type[: -len(SESSION_TITLE_RECORD_SUFFIX)])
         session_id = str(payload.get("session_id", "") or "")
         title = str(payload.get("title", "") or "").strip()
+        if source in (ARGON_SOURCE, "antigravity") and argon_run_session_ids(session_id) is not None:
+            # A run export's only metadata is its name (argon_record_row).
+            continue
         if source and session_id and title:
             titles[(source, session_id)] = title
     return titles
@@ -1461,6 +1470,75 @@ _ARGON_METADATA_TAG_RE = re.compile(
 )
 
 
+# Intelligence's V2 runner copies each run's agy transcript to
+# <transcripts>/.intelligence/antigravity-sessions/intelligence-run-<run>-<uuid>/
+# and the uploader ships that whole directory name as the session id, with
+# ``session = {origin, intelligence_run_id, native_session_id}``. The
+# transcript is the guest agent's own account: it proves neither who wrote its
+# prompts nor which agent ran, so its rows are filed as a guest run
+# (``entrypoint = 'intelligence_run'``, ``is_sidechain = 1``: no line in it is
+# the owner's own conversation) and take no title, cwd or parent from
+# ``session``. A record that claims that origin under any other name, or
+# whose evidence disagrees with its name, is dropped.
+ARGON_RUN_ORIGIN = "intelligence_run"
+ARGON_RUN_ENTRYPOINT = "intelligence_run"
+_LOWER_UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+_ARGON_RUN_SESSION_RE = re.compile(rf"intelligence-run-({_LOWER_UUID})-({_LOWER_UUID})")
+
+
+def argon_run_session_ids(session_id: str) -> tuple[str, str] | None:
+    """``(run_id, native_session_id)`` of a run export's session id, else None."""
+    match = _ARGON_RUN_SESSION_RE.fullmatch(session_id)
+    return (match.group(1), match.group(2)) if match else None
+
+
+def _argon_run_export_is_malformed(session_id: str, session: Mapping[str, Any]) -> bool:
+    ids = argon_run_session_ids(session_id)
+    claimed = "origin" in session or "intelligence_run_id" in session or "native_session_id" in session
+    if not claimed:
+        return False
+    if ids is None or session.get("origin") != ARGON_RUN_ORIGIN:
+        return True
+    return (session.get("intelligence_run_id"), session.get("native_session_id")) != ids
+
+
+def argon_record_row(
+    line: Mapping[str, Any],
+    *,
+    session_id: str,
+    account: str,
+    device: str,
+    seq: int,
+    ingested_at: datetime,
+    session: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """An Argon line as a row: native, a guest run export, or None when malformed."""
+    if _argon_run_export_is_malformed(session_id, session):
+        return None
+    if argon_run_session_ids(session_id) is None:
+        return argon_event_row(
+            line,
+            session_id=session_id,
+            account=account,
+            device=device,
+            seq=seq,
+            ingested_at=ingested_at,
+            session=session,
+        )
+    row = argon_event_row(
+        line,
+        session_id=session_id,
+        account=account,
+        device=device,
+        seq=seq,
+        ingested_at=ingested_at,
+        session={},
+    )
+    row["entrypoint"] = ARGON_RUN_ENTRYPOINT
+    row["is_sidechain"] = 1
+    return row
+
+
 def argon_event_row(
     line: Mapping[str, Any],
     *,
@@ -1699,8 +1777,8 @@ _SESSION_AWARE_ROW_BUILDERS: dict[str, Callable[..., dict[str, Any]]] = {
     "codex": codex_event_row,
     "muse": muse_event_row,
     MUSE_CODE_SOURCE: muse_code_event_row,
-    ARGON_SOURCE: argon_event_row,
-    "antigravity": argon_event_row,
+    ARGON_SOURCE: argon_record_row,
+    "antigravity": argon_record_row,
 }
 
 

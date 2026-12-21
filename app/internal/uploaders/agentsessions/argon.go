@@ -102,6 +102,12 @@ func discoverArgon(root string) []SessionFile {
 			continue
 		}
 		sessionID := entry.Name()
+		if isArgonRunExportName(sessionID) {
+			// A run export's name is a run export's session id; only the
+			// export root (argonruns.go) reads it, so it is never one
+			// native session overwriting another.
+			continue
+		}
 		path := filepath.Join(root, sessionID, ".system_generated", "logs", argonTranscriptName)
 		info, err := os.Lstat(path)
 		if err != nil || !info.Mode().IsRegular() {

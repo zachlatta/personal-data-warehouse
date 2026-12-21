@@ -57,6 +57,10 @@ type SessionFile struct {
 	// is not Path: a Codex rollout keeps the live path Codex first wrote it
 	// at, so compressing or archiving it moves no progress.
 	progressKey string
+	// runExportRoot is the Argon run export root a run export was found
+	// under; such a transcript is opened only through argonruns.go's
+	// no-follow walk, and never looked up in agy's own metadata.
+	runExportRoot string
 
 	sig fileSignature
 }
@@ -84,6 +88,10 @@ type Dirs struct {
 	MuseCodeSessions string
 	// ArgonSessions is Google Antigravity CLI's brain directory.
 	ArgonSessions string
+	// ArgonRunExports is Intelligence's V2 run export root
+	// (<transcripts>/.intelligence/antigravity-sessions; see argonruns.go).
+	// Opt-in: empty unless set, and empty whenever ArgonSessions is.
+	ArgonRunExports string
 	// MuseAgents is a Muse VM's ~/agents directory. Never read from the
 	// environment: only `pdw ingest muse` sets it.
 	MuseAgents string
@@ -104,6 +112,11 @@ func DirsFromEnv(getenv common.Getenv) Dirs {
 	}
 	openClawSessions := resolve("AGENT_SESSIONS_OPENCLAW_SESSIONS_DIR", "~/.openclaw/agents/main/sessions")
 	codexSessions := resolve("AGENT_SESSIONS_CODEX_SESSIONS_DIR", "~/.codex/sessions")
+	argonSessions := resolve("AGENT_SESSIONS_ARGON_SESSIONS_DIR", "~/.gemini/antigravity-cli/brain")
+	argonRunExports := ""
+	if argonSessions != "" {
+		argonRunExports = resolve("AGENT_SESSIONS_ARGON_RUN_EXPORTS_DIR", "")
+	}
 	return Dirs{
 		OpenClawStore:         resolve("AGENT_SESSIONS_OPENCLAW_STORE_PATH", defaultOpenClawStore(openClawSessions)),
 		ClaudeProjects:        resolve("AGENT_SESSIONS_CLAUDE_PROJECTS_DIR", "~/.claude/projects"),
@@ -112,7 +125,8 @@ func DirsFromEnv(getenv common.Getenv) Dirs {
 		OpenClawSessions:      openClawSessions,
 		PiSessions:            resolve("AGENT_SESSIONS_PI_SESSIONS_DIR", "~/.pi/agent/sessions"),
 		MuseCodeSessions:      resolve("AGENT_SESSIONS_MUSE_CODE_SESSIONS_DIR", defaultMuseCodeSessions(getenv)),
-		ArgonSessions:         resolve("AGENT_SESSIONS_ARGON_SESSIONS_DIR", "~/.gemini/antigravity-cli/brain"),
+		ArgonSessions:         argonSessions,
+		ArgonRunExports:       argonRunExports,
 	}
 }
 
@@ -150,6 +164,7 @@ func Discover(dirs Dirs) []SessionFile {
 	files = append(files, discoverPi(dirs.PiSessions)...)
 	files = append(files, discoverMuseCode(dirs.MuseCodeSessions)...)
 	files = append(files, discoverArgon(dirs.ArgonSessions)...)
+	files = append(files, discoverArgonRunExports(dirs.ArgonRunExports)...)
 	files = append(files, discoverMuse(dirs.MuseAgents)...)
 	sort.Slice(files, func(i, j int) bool {
 		if files[i].Tool != files[j].Tool {

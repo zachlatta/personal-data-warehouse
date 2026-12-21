@@ -1337,6 +1337,173 @@ def test_argon_malformed_shapes_degrade_to_meta_rows() -> None:
         assert row["event_uuid"] == f"{ARGON_SESSION}#3"
 
 
+# --- Argon: Intelligence V2 run exports (synthetic values only) ---------------
+
+_RUN_A = "0a0a0a0a-1111-4222-8333-444444444444"
+_RUN_B = "0b0b0b0b-1111-4222-8333-444444444444"
+_NATIVE = "5e55e55e-aaaa-4bbb-8ccc-dddddddddddd"
+
+
+def _run_session_id(run: str, native: str = _NATIVE) -> str:
+    return f"intelligence-run-{run}-{native}"
+
+
+def _run_session(run: str, native: str = _NATIVE, **extra: object) -> dict:
+    return {"origin": "intelligence_run", "intelligence_run_id": run, "native_session_id": native, **extra}
+
+
+def _run_record(line: dict, *, session_id: str, session: dict | None, seq: int = 0) -> dict:
+    record = {"tool": "argon", "session_id": session_id, "seq": seq, "line": line}
+    if session is not None:
+        record["session"] = session
+    return envelope(record, tool="argon")
+
+
+_GUEST_PROMPT = _argon_step(
+    "USER_INPUT",
+    step_index=0,
+    source="USER_EXPLICIT",
+    content=(
+        "<USER_REQUEST>\nYou are the Builder for a synthetic task.\n</USER_REQUEST>\n"
+        "<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to "
+        "Gemini 4 Argon (High). No need to comment.\n</USER_SETTINGS_CHANGE>"
+    ),
+)
+
+
+def test_argon_run_export_rows_are_run_qualified_guest_rows_without_borrowed_metadata() -> None:
+    # A session that claims a title, cwd and parent (as a native one would
+    # carry) gets none of them: an export's only metadata is its name.
+    session = _run_session(_RUN_A, title="Native Title", cwd="/native/repo", parent_session_id="p-1", model="x")
+    row = record_to_event_row(
+        _run_record(_GUEST_PROMPT, session_id=_run_session_id(_RUN_A), session=session),
+        ingested_at=INGESTED_AT,
+    )
+    assert row is not None
+    assert row["source"] == "argon"
+    assert row["session_id"] == _run_session_id(_RUN_A)
+    assert row["event_uuid"] == f"{_run_session_id(_RUN_A)}#0"
+    # Guest evidence: never the owner's words, never a trusted agent identity.
+    assert (row["entrypoint"], row["is_sidechain"]) == ("intelligence_run", 1)
+    assert (row["session_title"], row["cwd"], row["parent_uuid"]) == ("", "", "")
+    # The transcript's own model label survives.
+    assert row["model"] == "Gemini 4 Argon (High)"
+    assert (row["role"], row["text"]) == ("user", "You are the Builder for a synthetic task.")
+
+
+def test_argon_run_export_usage_is_kept_as_the_native_row_keeps_it() -> None:
+    step = _argon_step(
+        "PLANNER_RESPONSE",
+        step_index=7,
+        content="Done.",
+        thinking="Check the export contract.",
+        input_tokens=2000,
+        cache_read_tokens=1500,
+        output_tokens=120,
+        thinking_tokens=80,
+    )
+    native = record_to_event_row(
+        envelope({"tool": "argon", "session_id": _NATIVE, "seq": 7, "line": step}, tool="argon"),
+        ingested_at=INGESTED_AT,
+    )
+    export = record_to_event_row(
+        _run_record(step, session_id=_run_session_id(_RUN_A), session=_run_session(_RUN_A), seq=7),
+        ingested_at=INGESTED_AT,
+    )
+    assert native is not None and export is not None
+    columns = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens")
+    assert tuple(export[c] for c in columns) == tuple(native[c] for c in columns) == (2000, 120, 1500, 0)
+    # Reasoning is neither added to output nor dropped: the line keeps it.
+    assert json.loads(export["raw_json"])["thinking_tokens"] == 80
+    assert export["raw_json"] == native["raw_json"]
+    assert native["event_uuid"] != export["event_uuid"]
+
+
+def test_argon_two_runs_and_a_native_session_sharing_a_uuid_are_three_sessions() -> None:
+    warehouse = FakeWarehouse()
+    records = [
+        envelope({"tool": "argon", "session_id": _NATIVE, "seq": 0, "line": _GUEST_PROMPT}, tool="argon"),
+        _run_record(_GUEST_PROMPT, session_id=_run_session_id(_RUN_A), session=_run_session(_RUN_A)),
+        _run_record(_GUEST_PROMPT, session_id=_run_session_id(_RUN_B), session=_run_session(_RUN_B)),
+        # A replay of run A's step after a checkpoint or restart.
+        _run_record(_GUEST_PROMPT, session_id=_run_session_id(_RUN_A), session=_run_session(_RUN_A)),
+    ]
+    batch = {"schema_version": 1, "source": "agent_sessions", "batch_file": {}, "records": records}
+    summary = AgentSessionsDriveIngestRunner(
+        warehouse=warehouse, batch_source=lambda: [batch], logger=FakeLogger(), now=lambda: INGESTED_AT
+    ).sync()
+    assert summary.events_written == 3
+    assert sorted((e["session_id"], e["event_uuid"]) for e in warehouse.events) == sorted(
+        [
+            (_NATIVE, f"{_NATIVE}#0"),
+            (_run_session_id(_RUN_A), f"{_run_session_id(_RUN_A)}#0"),
+            (_run_session_id(_RUN_B), f"{_run_session_id(_RUN_B)}#0"),
+        ]
+    )
+    native = next(e for e in warehouse.events if e["session_id"] == _NATIVE)
+    assert (native["entrypoint"], native["is_sidechain"]) == ("", 0)
+
+
+def test_argon_session_named_like_a_run_export_is_a_guest_session_even_unmarked() -> None:
+    row = record_to_event_row(
+        _run_record(_GUEST_PROMPT, session_id=_run_session_id(_RUN_A), session={"title": "T", "cwd": "/c"}),
+        ingested_at=INGESTED_AT,
+    )
+    assert row is not None
+    assert (row["entrypoint"], row["is_sidechain"], row["session_title"], row["cwd"]) == ("intelligence_run", 1, "", "")
+
+
+def test_argon_malformed_run_export_records_are_rejected() -> None:
+    bad = [
+        # Claims to be an export under a name that is not one.
+        (_NATIVE, _run_session(_RUN_A)),
+        ("intelligence-run-" + _RUN_A.upper() + "-" + _NATIVE, _run_session(_RUN_A)),
+        (_run_session_id(_RUN_A) + "-x", _run_session(_RUN_A)),
+        # Its evidence disagrees with its name.
+        (_run_session_id(_RUN_A), _run_session(_RUN_B)),
+        (_run_session_id(_RUN_A), _run_session(_RUN_A, native="6e66e66e-aaaa-4bbb-8ccc-dddddddddddd")),
+        (_run_session_id(_RUN_A), {"origin": "intelligence_run"}),
+        # Something else claiming a provenance this source does not have.
+        (_run_session_id(_RUN_A), {**_run_session(_RUN_A), "origin": "other"}),
+    ]
+    for session_id, session in bad:
+        assert record_to_event_row(
+            _run_record(_GUEST_PROMPT, session_id=session_id, session=session), ingested_at=INGESTED_AT
+        ) is None, (session_id, session)
+    warehouse = FakeWarehouse()
+    batch = {
+        "schema_version": 1,
+        "source": "agent_sessions",
+        "batch_file": {},
+        "records": [_run_record(_GUEST_PROMPT, session_id=s, session=m) for s, m in bad]
+        + [_run_record(_GUEST_PROMPT, session_id=_run_session_id(_RUN_A), session=_run_session(_RUN_A))],
+    }
+    summary = AgentSessionsDriveIngestRunner(
+        warehouse=warehouse, batch_source=lambda: [batch], logger=FakeLogger(), now=lambda: INGESTED_AT
+    ).sync()
+    assert summary.events_written == 1
+    assert [e["session_id"] for e in warehouse.events] == [_run_session_id(_RUN_A)]
+
+
+def test_argon_run_export_sessions_take_no_title_record() -> None:
+    warehouse = FakeWarehouse()
+    title = envelope(
+        {"tool": "argon", "session_id": _run_session_id(_RUN_A), "title": "Borrowed"},
+        tool="argon",
+        record_type="argon_session_title",
+    )
+    native_title = envelope(
+        {"tool": "argon", "session_id": _NATIVE, "title": "Native"},
+        tool="argon",
+        record_type="argon_session_title",
+    )
+    batch = {"schema_version": 1, "source": "agent_sessions", "batch_file": {}, "records": [title, native_title]}
+    AgentSessionsDriveIngestRunner(
+        warehouse=warehouse, batch_source=lambda: [batch], logger=FakeLogger(), now=lambda: INGESTED_AT
+    ).sync()
+    assert warehouse.titles[0][0] == {("argon", _NATIVE): "Native"}
+
+
 def test_muse_rows_for_the_manifest_fixture_match_the_manifest_event_count() -> None:
     """`pdw ingest muse` publishes a session manifest whose event_count is the
     number of base_muse.events rows the warehouse keeps for a transcript.

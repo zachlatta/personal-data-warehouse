@@ -173,7 +173,7 @@ func tailBytes(file SessionFile) ([]byte, int64) {
 		}
 		return data[start:], start
 	}
-	handle, err := os.Open(file.Path)
+	handle, err := openSessionFile(file)
 	if err != nil {
 		return nil, 0
 	}

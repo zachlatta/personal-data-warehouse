@@ -4287,7 +4287,7 @@ def _agent_session_adapter() -> TimelineAdapter:
         WHEN s.source IN ('chatgpt', 'claude_desktop') THEN {TIMELINE_PRIORITY_SELF}
         WHEN s.source = 'claude_code' AND s.session_id LIKE 'agent-%%'
           THEN {TIMELINE_PRIORITY_BACKGROUND}
-        WHEN s.entrypoint IN ('subagent', 'codex_exec', 'zrl-claw')
+        WHEN s.entrypoint IN ('subagent', 'codex_exec', 'zrl-claw', 'intelligence_run')
           THEN {TIMELINE_PRIORITY_BACKGROUND}
         WHEN s.user_event_count = 0 OR s.non_sidechain_count = 0 OR fp.text IS NULL
           THEN {TIMELINE_PRIORITY_BACKGROUND}
@@ -4495,8 +4495,12 @@ _AGENT_DELIVERED_TURN = f"""(
 # screen_self_audit matches an email send frame against.
 _ZACH_SYNCED_MAIL_DOMAINS = ("zachlatta.com", "hackclub.com")
 _AGENT_ZACH_EMAIL_SENDER = "substring(e.text FROM '\nFrom: Zach Latta <([^>\n]+)>')"
+# An Intelligence V2 run's copied transcript (entrypoint 'intelligence_run',
+# agent_sessions_drive_ingest.argon_record_row) is the guest agent's own
+# account: an email it quotes is not evidence that Zach delivered it.
 _AGENT_DELIVERS_ZACH_EMAIL = (
-    "(e.role = 'user' AND e.text ~ 'Gmail message [0-9a-f]+ in thread [0-9a-f]+' "
+    "(e.role = 'user' AND e.entrypoint <> 'intelligence_run' "
+    "AND e.text ~ 'Gmail message [0-9a-f]+ in thread [0-9a-f]+' "
     f"AND NOT ({_agent_opening('e')} ~* {_AGENT_EMAIL_RUN_HARNESS_PATTERN}) "
     f"AND {_AGENT_ZACH_EMAIL_SENDER} !~* "
     f"'@({'|'.join(d.replace('.', '[.]') for d in _ZACH_SYNCED_MAIL_DOMAINS)})$')"

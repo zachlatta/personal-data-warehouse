@@ -25,6 +25,11 @@ zstd-compressed rollouts included), ~/.openclaw/agents/main/sessions,
 ~/.gemini/antigravity-cli/brain (AGENT_SESSIONS_*_DIR override each; set one
 empty to disable that tool on this host), coalesces new lines into gzipped JSONL
 batches and posts them to the app's /ingest/agent-sessions/batch endpoint.
+AGENT_SESSIONS_ARGON_RUN_EXPORTS_DIR (unset by default; an absolute path) also
+reads Intelligence V2 runs' Argon copies there, only
+intelligence-run-<run>-<session>/.system_generated/logs/transcript_full.jsonl,
+private to this user and reached without a symlink; blanking the Argon root
+disables it too.
 
 FLAGS
   --mode MODE              incremental (default; resume from the state file) or full.
