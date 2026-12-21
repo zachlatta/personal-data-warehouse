@@ -312,6 +312,7 @@ MART_VIEW_TRIGGER_INPUTS: dict[str, tuple[str, ...]] = {
         "muse_code_events",
         "argon_events",
         "muse_events",
+        "intelligence_events",
     ),
 }
 
@@ -1558,6 +1559,29 @@ PIPELINES: tuple[Pipeline, ...] = (
         detector=SOURCE_UPSTREAM_HEALTH_VIEW,
     ),
     _source(
+        "intelligence",
+        "Intelligence Bots",
+        cadence="every 5 min",
+        transport=(
+            "Dagster intelligence_sync → Intelligence /api/sql (bots, bot_turns, bot_messages,"
+            " and transcript_entries for container or missing-file bot turns)"
+        ),
+        data=7 * DAY,
+        run=HOUR,
+        basis=(
+            "bots run scheduled routines and answer chat turns every week; run health is"
+            " ops.intelligence_sync_state stamped every 5 minutes, and C11 compares newest"
+            " upstream bot_turns.created_at against base_intelligence.bot_turns"
+        ),
+        state=StateSource(
+            table="intelligence_sync_state",
+            updated_column="updated_at",
+            status_column="status",
+            error_column="error",
+        ),
+        detector=SOURCE_UPSTREAM_HEALTH_VIEW,
+    ),
+    _source(
         "hacker_news",
         "Hacker News",
         cadence="every 30 min",
@@ -2372,6 +2396,11 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
     "github_comments": _data("github", "synced_at", "created_at"),
     "github_events": _data("github", "synced_at", "created_at"),
     "github_sync_state": _state("github", "updated_at"),
+    "intelligence_bots": _support("intelligence", "ingested_at", note="bot metadata snapshot"),
+    "intelligence_bot_turns": _data("intelligence", "ingested_at", "created_at"),
+    "intelligence_bot_messages": _data("intelligence", "ingested_at", "created_at"),
+    "intelligence_events": _data("intelligence", "ingested_at", "occurred_at"),
+    "intelligence_sync_state": _state("intelligence", "updated_at"),
     "hacker_news_items": _data("hacker_news", "synced_at", "posted_at"),
     "hacker_news_user_items": _data("hacker_news", "synced_at"),
     "x_posts": _data("x", "synced_at", "created_at"),

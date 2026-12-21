@@ -88,16 +88,26 @@ ORDER BY seq DESC LIMIT 5;
 - `marts_ai_conversations.sessions` — one row per session: `source`, `session_id`,
   `account`, `device`, `title`, `cwd`, `git_branch`, `git_commit`, `repo_url`, `model`,
   `cli_version`, `entrypoint`, `first_prompt`, `started_at`, `ended_at`, `event_count`,
-  token sums. `first_prompt` and `title` are the cheapest way to skim many sessions.
+  token sums, plus `bot_id` and `bot_slug` when the session belongs to an Intelligence bot.
+  `first_prompt` and `title` are the cheapest way to skim many sessions.
   It reads a stored roll-up kept current on every ingest, so a broad scan is cheap;
   prefer it to grouping `marts_ai_conversations.events` yourself.
+- `marts_ai_conversations.bot_turns` — one row per Intelligence bot execution turn
+  (`bot_turn_id`, `bot_id`, `bot_slug`, `thread_id`, `routine_id`, `turn_kind`, `model`,
+  `runtime`, `host`, `agent_id`, `container_id`) joined to its matched PDW session
+  (`session_source`, `session_id`, `match_method`, `has_pdw_session`). Use this when a
+  warm Paseo session spans multiple bot turns.
+- `marts_ai_conversations.bot_session_coverage` — per-bot count of `bot_turns` vs
+  matched PDW sessions, flagging any finished turn older than 2 hours without a session.
 - `marts_ai_conversations.events` — one row per turn or tool call: `seq`, `occurred_at`,
   `role`, `event_type`, `subtype`, `text`, `tool_name`, `tool_input_json`,
   `tool_result_json`, `is_sidechain`, `raw_json`, per-event token counts.
 - `base_claude_code.events`, `base_codex.events`, `base_claude_desktop.events`,
   `base_chatgpt.events`, `base_openclaw.events`, `base_pi.events`, `base_muse_code.events`,
-  `base_argon.events`, `base_muse.events` —
-  the raw per-provider streams the mart unions.
+  `base_argon.events`, `base_muse.events`, `base_intelligence.events` —
+  the raw per-provider streams the mart unions (`base_intelligence.bots`,
+  `base_intelligence.bot_turns`, `base_intelligence.bot_messages` hold the Intelligence
+  bot metadata and thread messages).
 
 `entrypoint` separates interactive from automated work: `cli` and `codex-tui` are Zach at
 a keyboard; `codex_exec` and OpenClaw's entrypoints are scheduled or fleet-driven.

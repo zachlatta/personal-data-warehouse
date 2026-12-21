@@ -191,6 +191,14 @@
       "comment": "Faithful GitHub data: Zach's acts and their threads."
     },
     {
+      "name": "base_intelligence",
+      "layer": "base",
+      "domain": "intelligence",
+      "discoverable": true,
+      "query_access": "public",
+      "comment": "Intelligence bots, turns, messages and transcripts."
+    },
+    {
       "name": "base_gmail",
       "layer": "base",
       "domain": "gmail",
@@ -2308,6 +2316,30 @@
       "comment": "Per-session roll-up; read marts_ai_conversations.sessions."
     },
     {
+      "id": "ai_conversation_bot_turns",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "ai_conversations",
+      "schema": "marts_ai_conversations",
+      "name": "bot_turns",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "One row per Intelligence bot turn joined to its bot metadata and PDW session."
+    },
+    {
+      "id": "ai_conversation_bot_session_coverage",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "ai_conversations",
+      "schema": "marts_ai_conversations",
+      "name": "bot_session_coverage",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Per-bot PDW transcript coverage and turns missing sessions past 2 hours."
+    },
+    {
       "id": "photo_files",
       "kind": "view",
       "layer": "marts",
@@ -4117,6 +4149,61 @@
       "domain": "ops",
       "schema": "ops",
       "name": "github_sync_state",
+      "discoverable": false,
+      "query_access": "denied",
+      "secret": false
+    },
+    {
+      "id": "intelligence_bots",
+      "kind": "table",
+      "layer": "base",
+      "domain": "intelligence",
+      "schema": "base_intelligence",
+      "name": "bots",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false
+    },
+    {
+      "id": "intelligence_bot_turns",
+      "kind": "table",
+      "layer": "base",
+      "domain": "intelligence",
+      "schema": "base_intelligence",
+      "name": "bot_turns",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false
+    },
+    {
+      "id": "intelligence_bot_messages",
+      "kind": "table",
+      "layer": "base",
+      "domain": "intelligence",
+      "schema": "base_intelligence",
+      "name": "bot_messages",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false
+    },
+    {
+      "id": "intelligence_events",
+      "kind": "table",
+      "layer": "base",
+      "domain": "intelligence",
+      "schema": "base_intelligence",
+      "name": "events",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false
+    },
+    {
+      "id": "intelligence_sync_state",
+      "kind": "table",
+      "layer": "ops",
+      "domain": "ops",
+      "schema": "ops",
+      "name": "intelligence_sync_state",
       "discoverable": false,
       "query_access": "denied",
       "secret": false

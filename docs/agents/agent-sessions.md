@@ -213,11 +213,19 @@ Muse files) are still bounded by it; a file that needs more than a minute belong
 resumable path, not on a longer proxy timeout.
 
 Agent-session SQL starting points are the source-owned raw event tables
-`base_claude_code.events`, `base_codex.events`, `base_openclaw.events`, `base_pi.events`, `base_muse_code.events`, `base_argon.events`, `base_claude_desktop.events`, and
-`base_chatgpt.events` (one row per transcript/conversation line; `device` tags the machine where
+`base_claude_code.events`, `base_codex.events`, `base_openclaw.events`, `base_pi.events`, `base_muse_code.events`, `base_argon.events`, `base_claude_desktop.events`,
+`base_chatgpt.events`, `base_muse.events`, and `base_intelligence.events` (one row per transcript/conversation line; `device` tags the machine where
 applicable). Cross-source querying uses `marts_ai_conversations.events`, and per-session roll-ups
-(counts, token sums, title, cwd/git, first prompt) use `marts_ai_conversations.sessions`. Free-text
-content is available through `timeline.search_text()` with `source = 'agent_session'`. (Not to be
+(counts, token sums, title, cwd/git, first prompt, `bot_id`/`bot_slug`) use `marts_ai_conversations.sessions`.
+Intelligence bot metadata, turns, and thread messages are synced incrementally by the Dagster
+`intelligence_sync` asset (`INTELLIGENCE_BASE_URL`, `INTELLIGENCE_API_KEY`, `INTELLIGENCE_ACCOUNT`)
+into `base_intelligence.bots`, `base_intelligence.bot_turns`, `base_intelligence.bot_messages`, and
+`base_intelligence.events` (for V2 container bot turns and any finished V1 Paseo turn without a
+host-disk session), all redacted through `card_redaction.redact_row`. Use
+`marts_ai_conversations.bot_turns` to join bot turns to PDW sessions and
+`marts_ai_conversations.bot_session_coverage` to check per-bot transcript lag. Free-text
+content is available through `timeline.search_text()` with `source = 'agent_session'` (and
+`source = 'intelligence'` for bot thread messages). (Not to be
 confused with `ops.ai_processing_agent_runs` / `ops.ai_processing_agent_run_events`, which log the
 warehouse's own internal enrichment agent.)
 

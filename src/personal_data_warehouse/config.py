@@ -99,6 +99,9 @@ DEFAULT_GITHUB_POLL_INTERVAL_SECONDS = 900
 DEFAULT_GITHUB_MAX_REQUESTS_PER_RUN = 1500
 DEFAULT_GITHUB_MAX_RUN_SECONDS = 600
 DEFAULT_GITHUB_REQUEST_TIMEOUT_SECONDS = 30
+DEFAULT_INTELLIGENCE_POLL_INTERVAL_SECONDS = 300
+DEFAULT_INTELLIGENCE_PAGE_SIZE = 1000
+DEFAULT_INTELLIGENCE_REQUEST_TIMEOUT_SECONDS = 30
 DEFAULT_WHOOP_BASE_URL = "https://api.prod.whoop.com/developer"
 DEFAULT_WHOOP_AUTH_URL = "https://api.prod.whoop.com/oauth/oauth2/auth"
 DEFAULT_WHOOP_TOKEN_URL = "https://api.prod.whoop.com/oauth/oauth2/token"
@@ -534,6 +537,25 @@ class GitHubConfig:
 
 
 @dataclass(frozen=True)
+class IntelligenceConfig:
+    """The Intelligence bot metadata and transcript poller.
+
+    Reads ``bots``, ``bot_turns``, ``bot_messages``, and ``transcript_entries``
+    from the Intelligence ``/api/sql`` endpoint using a host key or read-only
+    Bearer token (``INTELLIGENCE_API_KEY``).
+    """
+
+    account: str
+    base_url: str
+    api_key: str = field(repr=False)
+    poll_interval_seconds: int = DEFAULT_INTELLIGENCE_POLL_INTERVAL_SECONDS
+    page_size: int = DEFAULT_INTELLIGENCE_PAGE_SIZE
+    request_timeout_seconds: int = DEFAULT_INTELLIGENCE_REQUEST_TIMEOUT_SECONDS
+    verify_tls: bool = True
+    enabled: bool = True
+
+
+@dataclass(frozen=True)
 class ResideoConfig:
     """The thermostat poller and worker. The credential is in private.resideo_oauth_tokens."""
 
@@ -757,6 +779,7 @@ class Settings:
     mutation_staging: S3Connection | None = None
     comma: "CommaConfig | None" = None
     github: GitHubConfig | None = None
+    intelligence: IntelligenceConfig | None = None
     google_drive_source: GoogleDriveSourceConfig | None = None
     plaid: PlaidConfig | None = None
     simplefin: SimpleFINConfig | None = None
@@ -928,6 +951,7 @@ def load_settings(
     require_whoop_private: bool = False,
     require_hacker_news: bool = False,
     require_github: bool = False,
+    require_intelligence: bool = False,
     require_google_drive_source: bool = False,
     require_plaid: bool = False,
     require_simplefin: bool = False,
@@ -2125,6 +2149,47 @@ def load_settings(
             **gh_values,
         )
 
+    intelligence_base_url = (os.getenv("INTELLIGENCE_BASE_URL") or "").strip().rstrip("/")
+    intelligence_api_key = (os.getenv("INTELLIGENCE_API_KEY") or "").strip()
+    intelligence_account = (
+        os.getenv("INTELLIGENCE_ACCOUNT") or default_voice_memos_account or ""
+    ).strip()
+    intelligence: IntelligenceConfig | None = None
+    if require_intelligence or intelligence_base_url or intelligence_api_key or os.getenv("INTELLIGENCE_ENABLED"):
+        if not intelligence_base_url:
+            raise ValueError("INTELLIGENCE_BASE_URL must be set for Intelligence sync")
+        if not intelligence_api_key:
+            raise ValueError("INTELLIGENCE_API_KEY must be set for Intelligence sync")
+        if not intelligence_account:
+            raise ValueError("INTELLIGENCE_ACCOUNT must be set for Intelligence sync")
+        intel_ints = {
+            "poll_interval_seconds": (
+                "INTELLIGENCE_POLL_INTERVAL_SECONDS",
+                DEFAULT_INTELLIGENCE_POLL_INTERVAL_SECONDS,
+                60,
+            ),
+            "page_size": ("INTELLIGENCE_PAGE_SIZE", DEFAULT_INTELLIGENCE_PAGE_SIZE, 10),
+            "request_timeout_seconds": (
+                "INTELLIGENCE_REQUEST_TIMEOUT_SECONDS",
+                DEFAULT_INTELLIGENCE_REQUEST_TIMEOUT_SECONDS,
+                1,
+            ),
+        }
+        intel_values: dict[str, int] = {}
+        for field_name, (env_name, default, minimum) in intel_ints.items():
+            value = int(os.getenv(env_name, str(default)))
+            if value < minimum:
+                raise ValueError(f"{env_name} must be at least {minimum}")
+            intel_values[field_name] = value
+        intelligence = IntelligenceConfig(
+            account=intelligence_account,
+            base_url=intelligence_base_url,
+            api_key=intelligence_api_key,
+            verify_tls=_parse_bool_env(os.getenv("INTELLIGENCE_VERIFY_TLS"), True),
+            enabled=os.getenv("INTELLIGENCE_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"},
+            **intel_values,
+        )
+
     whoop_private_account = (
         os.getenv("WHOOP_PRIVATE_ACCOUNT") or whoop_account or default_voice_memos_account
     ).strip()
@@ -2594,6 +2659,7 @@ def load_settings(
         resideo=resideo,
         comma=comma,
         github=github,
+        intelligence=intelligence,
         google_drive_source=google_drive_source,
         plaid=plaid,
         simplefin=simplefin,

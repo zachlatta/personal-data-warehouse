@@ -1743,6 +1743,74 @@ def _seed_github(wh) -> None:
                                     "created_at": _gh_ts(1), "public": True, "payload": {}}, now=_NOW),
         ]
     )
+    wh.insert_intelligence_bots(
+        [
+            {
+                "account": "zach@example.com",
+                "bot_id": "11111111-1111-4111-8111-111111111111",
+                "slug": "ops-bot",
+                "name": "Ops Bot",
+                "role": "Operations helper",
+                "is_primary": 0,
+                "template": "blank",
+                "status": "active",
+                "runtime": "paseo",
+                "host": "dev-host",
+                "repo": "",
+                "repo_url": "",
+                "provider": "claude",
+                "model": "claude-sonnet-5-5",
+                "thinking": "",
+                "bg_provider": "claude",
+                "bg_model": "claude-sonnet-5-5",
+                "bg_thinking": "",
+                "notify_policy": "important",
+                "created_by": "account:owner",
+                "created_at": _NOW - timedelta(hours=5),
+                "updated_at": _NOW - timedelta(hours=5),
+                "deleted_at": _EPOCH_TS,
+                "raw_json": "{}",
+                "ingested_at": _NOW,
+                "sync_version": 1,
+            }
+        ]
+    )
+    wh.insert_intelligence_bot_messages(
+        [
+            {
+                "account": "zach@example.com",
+                "message_id": 101,
+                "bot_id": "11111111-1111-4111-8111-111111111111",
+                "thread_id": "22222222-2222-4222-8222-222222222222",
+                "turn_id": "33333333-3333-4333-8333-333333333333",
+                "role": "user",
+                "origin_class": "owner",
+                "author": "account:owner",
+                "body": "Check the nightly build status",
+                "created_at": _NOW - timedelta(hours=2),
+                "steered_at": _EPOCH_TS,
+                "raw_json": "{}",
+                "ingested_at": _NOW,
+                "sync_version": 1,
+            },
+            {
+                "account": "zach@example.com",
+                "message_id": 102,
+                "bot_id": "11111111-1111-4111-8111-111111111111",
+                "thread_id": "22222222-2222-4222-8222-222222222222",
+                "turn_id": "33333333-3333-4333-8333-333333333333",
+                "role": "bot",
+                "origin_class": "bot",
+                "author": "turn:33333333-3333-4333-8333-333333333333",
+                "body": "All nightly builds are green.",
+                "created_at": _NOW - timedelta(hours=1, minutes=59),
+                "steered_at": _EPOCH_TS,
+                "raw_json": "{}",
+                "ingested_at": _NOW,
+                "sync_version": 1,
+            },
+        ]
+    )
     # Browser history: two real page views of one page 2h apart, a redirect
     # hop, a revisit inside 30 minutes, a reload and one web search. Only the
     # two page views and the search are timeline events.
@@ -1948,6 +2016,7 @@ EXPECTED_SEEDED_PRIORITIES = {
     "github_issue": "noise",
     "github_comment": "self",
     "github_event": "self",
+    "intelligence_bot_message": "self",
     "browser_visit": "self",
     "browser_search": "self",
     # The oldest seeded notification is the one-to-one message.
@@ -2013,6 +2082,7 @@ EXPECTED_SEEDED_EVENTS = {
     "github_comment": 4,
     # Only the star: a push duplicates commit search.
     "github_event": 1,
+    "intelligence_bot_message": 2,
     # Visits 1 and 6 of one page; 2 (redirect), 3 (revisit within 30 min) and
     # 4 (reload) stay in base_browser_history only.
     "browser_visit": 2,

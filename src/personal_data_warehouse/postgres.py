@@ -119,6 +119,10 @@ from personal_data_warehouse.schema import (
     GITHUB_EVENT_COLUMNS,
     GITHUB_ISSUE_COLUMNS,
     GITHUB_SYNC_STATE_COLUMNS,
+    INTELLIGENCE_BOT_COLUMNS,
+    INTELLIGENCE_BOT_MESSAGE_COLUMNS,
+    INTELLIGENCE_BOT_TURN_COLUMNS,
+    INTELLIGENCE_SYNC_STATE_COLUMNS,
     HACKER_NEWS_ITEM_COLUMNS,
     BROWSER_HISTORY_VISIT_COLUMNS,
     X_FOLLOWER_COLUMNS,
@@ -600,6 +604,7 @@ SEARCH_SOURCE_DEFS: tuple[tuple[str, tuple[str, ...], str], ...] = (
         ("github_commit", "github_issue", "github_comment", "github_event"),
         "COALESCE(t.metadata->>'subtype', t.kind)",
     ),
+    ("intelligence", ("intelligence_bot_message",), "t.kind"),
     # Page views and web searches from the Mac's browsers; the subsource is
     # the browser (chrome / brave / safari).
     (
@@ -1731,6 +1736,11 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
     "github_comments": TableSpec(GITHUB_COMMENT_COLUMNS, ("account", "comment_kind", "comment_id")),
     "github_events": TableSpec(GITHUB_EVENT_COLUMNS, ("account", "event_id")),
     "github_sync_state": TableSpec(GITHUB_SYNC_STATE_COLUMNS, ("account", "stream"), "updated_at"),
+    "intelligence_bots": TableSpec(INTELLIGENCE_BOT_COLUMNS, ("account", "bot_id")),
+    "intelligence_bot_turns": TableSpec(INTELLIGENCE_BOT_TURN_COLUMNS, ("account", "turn_id")),
+    "intelligence_bot_messages": TableSpec(INTELLIGENCE_BOT_MESSAGE_COLUMNS, ("account", "message_id")),
+    "intelligence_events": TableSpec(AGENT_SESSION_EVENT_COLUMNS, ("source", "session_id", "event_uuid")),
+    "intelligence_sync_state": TableSpec(INTELLIGENCE_SYNC_STATE_COLUMNS, ("account",), "updated_at"),
     # Owner-managed gateway configuration, encrypted by the Go app.
     # status, status_changed_at and last_error are written by the app in plain
     # text beside the sealed payload (never a credential: last_error is the
@@ -1900,6 +1910,7 @@ _AI_CONVERSATION_EVENT_TABLES = (
     "muse_code_events",
     "argon_events",
     "muse_events",
+    "intelligence_events",
 )
 
 
@@ -2913,6 +2924,61 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "CREATE INDEX IF NOT EXISTS github_events_created_idx ON @github_events (account, created_at DESC)",
     ),
     IndexSpec(
+        "intelligence_bots_ingested_idx",
+        "intelligence_bots",
+        "CREATE INDEX IF NOT EXISTS intelligence_bots_ingested_idx ON @intelligence_bots (ingested_at DESC)",
+    ),
+    IndexSpec(
+        "intelligence_bots_slug_idx",
+        "intelligence_bots",
+        "CREATE INDEX IF NOT EXISTS intelligence_bots_slug_idx ON @intelligence_bots (slug)",
+    ),
+    IndexSpec(
+        "intelligence_bot_turns_ingested_idx",
+        "intelligence_bot_turns",
+        "CREATE INDEX IF NOT EXISTS intelligence_bot_turns_ingested_idx ON @intelligence_bot_turns (ingested_at DESC)",
+    ),
+    IndexSpec(
+        "intelligence_bot_turns_created_idx",
+        "intelligence_bot_turns",
+        "CREATE INDEX IF NOT EXISTS intelligence_bot_turns_created_idx ON @intelligence_bot_turns (created_at DESC)",
+    ),
+    IndexSpec(
+        "intelligence_bot_turns_bot_started_idx",
+        "intelligence_bot_turns",
+        "CREATE INDEX IF NOT EXISTS intelligence_bot_turns_bot_started_idx ON @intelligence_bot_turns (bot_id, started_at DESC)",
+    ),
+    IndexSpec(
+        "intelligence_bot_turns_agent_idx",
+        "intelligence_bot_turns",
+        "CREATE INDEX IF NOT EXISTS intelligence_bot_turns_agent_idx ON @intelligence_bot_turns (agent_id) WHERE agent_id <> ''",
+    ),
+    IndexSpec(
+        "intelligence_bot_turns_container_idx",
+        "intelligence_bot_turns",
+        "CREATE INDEX IF NOT EXISTS intelligence_bot_turns_container_idx ON @intelligence_bot_turns (container_id) WHERE container_id <> ''",
+    ),
+    IndexSpec(
+        "intelligence_bot_messages_ingested_idx",
+        "intelligence_bot_messages",
+        "CREATE INDEX IF NOT EXISTS intelligence_bot_messages_ingested_idx ON @intelligence_bot_messages (ingested_at DESC)",
+    ),
+    IndexSpec(
+        "intelligence_bot_messages_created_idx",
+        "intelligence_bot_messages",
+        "CREATE INDEX IF NOT EXISTS intelligence_bot_messages_created_idx ON @intelligence_bot_messages (created_at DESC)",
+    ),
+    IndexSpec(
+        "intelligence_bot_messages_bot_created_idx",
+        "intelligence_bot_messages",
+        "CREATE INDEX IF NOT EXISTS intelligence_bot_messages_bot_created_idx ON @intelligence_bot_messages (bot_id, created_at DESC)",
+    ),
+    IndexSpec(
+        "intelligence_bot_messages_turn_idx",
+        "intelligence_bot_messages",
+        "CREATE INDEX IF NOT EXISTS intelligence_bot_messages_turn_idx ON @intelligence_bot_messages (turn_id) WHERE turn_id <> ''",
+    ),
+    IndexSpec(
         "whoop_private_cycles_synced_idx",
         "whoop_private_cycles",
         "CREATE INDEX IF NOT EXISTS whoop_private_cycles_synced_idx ON @whoop_private_cycles (synced_at)",
@@ -3820,6 +3886,7 @@ POSTGRES_INSERT_PAGE_SIZES = {
     "muse_code_events": 500,
     "argon_events": 500,
     "muse_events": 500,
+    "intelligence_events": 500,
     # Text files ride inline, up to the uploader's inline cap each.
     "muse_files": 50,
     "plaid_accounts": 500,
@@ -4118,6 +4185,23 @@ INTEGER_COLUMNS_BY_TABLE = {
     "openwhoop_strap_events": {"value"},
     # The call log provider's integers; generic names, so typed per table.
     "android_voicemails_voicemails": {"call_log_id", "presentation", "is_new", "transcription_state"},
+    "intelligence_bots": {"is_primary"},
+    "intelligence_bot_turns": {
+        "trigger_message_id",
+        "replied",
+        "notify_count",
+        "isolated_session",
+        "reused_agent",
+        "transcript_seq",
+    },
+    "intelligence_bot_messages": {"message_id"},
+    "intelligence_sync_state": {
+        "messages_last_id",
+        "bots_seen",
+        "turns_seen",
+        "messages_seen",
+        "events_seen",
+    },
 }
 
 #: The only TableSpec columns that are NULL rather than the 0/epoch sentinel
@@ -4148,6 +4232,14 @@ TIMESTAMP_COLUMNS = {
     "last_ingested_at",
     "opening_prompt_occurred_at",
     "refreshed_at",
+    # base_intelligence.* and ops.intelligence_sync_state
+    "running_at",
+    "finished_at",
+    "settled_at",
+    "steered_at",
+    "bots_updated_at",
+    "turns_updated_at",
+    "transcripts_synced_at",
     # ops.google_calendar_sync_state: the last full resync the runner ran itself
     "resynced_at",
     # ops.screen_self_audit
@@ -5376,6 +5468,14 @@ _GITHUB_TABLES = (
     "github_sync_state",
 )
 
+_INTELLIGENCE_TABLES = (
+    "intelligence_bots",
+    "intelligence_bot_turns",
+    "intelligence_bot_messages",
+    "intelligence_events",
+    "intelligence_sync_state",
+)
+
 _WHATSAPP_TABLES = (
     "whatsapp_chats",
     "whatsapp_chat_participants",
@@ -5408,6 +5508,7 @@ _AI_EVENT_TABLE_BY_SOURCE = {
     "muse_code": "muse_code_events",
     "argon": "argon_events",
     "muse": "muse_events",
+    "intelligence": "intelligence_events",
 }
 
 
@@ -8620,11 +8721,14 @@ class PostgresWarehouse:
     def ensure_agent_sessions_tables(self) -> None:
         self._ensure_table_group(_AI_CONVERSATION_EVENT_TABLES)
         self._ensure_table_group(["muse_files"])
+        self._ensure_table_group(list(_INTELLIGENCE_TABLES))
         self.ensure_chatgpt_tables()
         self.ensure_claude_desktop_tables()
         self._ensure_ai_conversation_events_view()
         self._ensure_ai_conversation_session_rollups()
         self._ensure_clean_agent_sessions_view()
+        self._ensure_ai_conversation_bot_turns_view()
+        self._ensure_ai_conversation_bot_session_coverage_view()
         self._ensure_search_views_if_possible()
 
     def ensure_pipeline_health_tables(self) -> None:
@@ -10713,6 +10817,7 @@ class PostgresWarehouse:
         # adapter reads exists, every timeline sync run fails on that adapter.
         self.ensure_resideo_tables()
         self.ensure_comma_tables()
+        self.ensure_intelligence_tables()
         # The agent_session adapter reads the stored per-session roll-up. A
         # deploy's first timeline sync can run before the agent ingest does,
         # and a backfill over an empty roll-up would finish having walked
@@ -16090,6 +16195,112 @@ class PostgresWarehouse:
     def save_github_sync_state(self, row: Mapping[str, Any]) -> None:
         full = {c: row.get(c, _default_python_value(c, table="github_sync_state")) for c in GITHUB_SYNC_STATE_COLUMNS}
         self._insert_rows("github_sync_state", [full], GITHUB_SYNC_STATE_COLUMNS)
+
+    def ensure_intelligence_tables(self) -> None:
+        """Provision the Intelligence bot source and its AI-conversation marts."""
+        self._ensure_table_group(list(_INTELLIGENCE_TABLES))
+        if all(self._relation_exists(table) for table in _AI_CONVERSATION_EVENT_TABLES):
+            self._ensure_ai_conversation_events_view()
+            self._ensure_ai_conversation_session_rollups()
+            self._ensure_clean_agent_sessions_view()
+            self._ensure_ai_conversation_bot_turns_view()
+            self._ensure_ai_conversation_bot_session_coverage_view()
+
+    def insert_intelligence_bots(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        self._insert_rows("intelligence_bots", [dict(r) for r in rows], INTELLIGENCE_BOT_COLUMNS)
+
+    def insert_intelligence_bot_turns(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        self._insert_rows("intelligence_bot_turns", [dict(r) for r in rows], INTELLIGENCE_BOT_TURN_COLUMNS)
+
+    def insert_intelligence_bot_messages(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        self._insert_rows("intelligence_bot_messages", [dict(r) for r in rows], INTELLIGENCE_BOT_MESSAGE_COLUMNS)
+
+    def load_intelligence_sync_state(self, *, account: str) -> dict[str, Any]:
+        columns = INTELLIGENCE_SYNC_STATE_COLUMNS
+        rows = self._query(
+            f"SELECT {', '.join(_identifier(c) for c in columns)} FROM @intelligence_sync_state WHERE account = %s",
+            (account,),
+        )
+        if not rows:
+            return {}
+        return dict(zip(columns, rows[0], strict=True))
+
+    def save_intelligence_sync_state(self, row: Mapping[str, Any]) -> None:
+        full = {
+            c: row.get(c, _default_python_value(c, table="intelligence_sync_state"))
+            for c in INTELLIGENCE_SYNC_STATE_COLUMNS
+        }
+        self._insert_rows("intelligence_sync_state", [full], INTELLIGENCE_SYNC_STATE_COLUMNS)
+
+    def load_intelligence_bot_slugs(self, *, account: str) -> dict[str, str]:
+        rows = self._query(
+            "SELECT bot_id, slug FROM @intelligence_bots WHERE account = %s",
+            (account,),
+        )
+        return {str(r[0]): str(r[1]) for r in rows}
+
+    def max_intelligence_event_seq(self, *, session_id: str) -> int:
+        rows = self._query(
+            "SELECT COALESCE(max(seq), -1) FROM @intelligence_events WHERE source = 'intelligence' AND session_id = %s",
+            (session_id,),
+        )
+        return int(rows[0][0]) if rows and rows[0][0] is not None else -1
+
+    def load_intelligence_turns_needing_transcripts(
+        self, *, account: str, paseo_grace_before: datetime
+    ) -> list[dict[str, Any]]:
+        """Turns whose transcripts should be imported from Intelligence ``transcript_entries``.
+
+        Returns:
+        - Every container turn (``runtime = 'container'`` or ``container_id <> ''``)
+          that has an ``agent_id`` and no non-intelligence host-disk session in
+          ``derived_ai_conversations.sessions``.
+        - Any finished Paseo turn older than ``paseo_grace_before`` that has an
+          ``agent_id`` and no matching session in ``marts_ai_conversations.bot_turns``.
+        """
+        if not self._relation_exists("ai_conversation_bot_turns"):
+            return self._query_dicts(
+                """
+                SELECT turn_id, bot_id, kind, runtime, host, agent_id, container_id,
+                       provider, model, status, created_at, started_at, finished_at
+                FROM @intelligence_bot_turns
+                WHERE account = %s
+                  AND agent_id <> ''
+                  AND (
+                      runtime = 'container'
+                      OR container_id <> ''
+                      OR (status IN ('succeeded', 'failed', 'canceled')
+                          AND finished_at > '1970-01-01 00:00:00+00'::timestamptz
+                          AND finished_at <= %s)
+                  )
+                ORDER BY created_at DESC
+                """,
+                (account, paseo_grace_before),
+            )
+        return self._query_dicts(
+            """
+            SELECT t.turn_id, t.bot_id, t.kind, t.runtime, t.host, t.agent_id, t.container_id,
+                   t.provider, t.model, t.status, t.created_at, t.started_at, t.finished_at
+            FROM @intelligence_bot_turns t
+            LEFT JOIN @ai_conversation_bot_turns bt ON bt.bot_turn_id = t.turn_id
+            WHERE t.account = %s
+              AND t.agent_id <> ''
+              AND (
+                  (
+                      (t.runtime = 'container' OR t.container_id <> '')
+                      AND COALESCE(bt.match_method, 'unmatched') IN ('unmatched', 'direct_intelligence')
+                  )
+                  OR (
+                      t.status IN ('succeeded', 'failed', 'canceled')
+                      AND t.finished_at > '1970-01-01 00:00:00+00'::timestamptz
+                      AND t.finished_at <= %s
+                      AND COALESCE(bt.match_method, 'unmatched') IN ('unmatched', 'direct_intelligence')
+                  )
+              )
+            ORDER BY t.created_at DESC
+            """,
+            (account, paseo_grace_before),
+        )
 
     def load_slack_session(self, *, account: str, session_key: str = "default") -> dict[str, Any]:
         """The stored Slack client session, or an empty dict when none is published.
@@ -25198,35 +25409,327 @@ class PostgresWarehouse:
         # (derived_ai_conversations.sessions), which the event tables' triggers
         # recompute per touched session. It keeps the columns and NULL
         # semantics the live GROUP BY had: a header field no event carried is
-        # NULL, and so is a session with no real event time.
+        # NULL, and so is a session with no real event time. Bot sessions are
+        # tagged with bot_id (parsed from /intelligence/bots/<uuid> in cwd)
+        # and bot_slug (from base_intelligence.bots).
+        bot_join_cte = ""
+        bot_slug_expr = "NULL::text AS bot_slug"
+        if self._relation_exists("intelligence_bots"):
+            bot_join_cte = """
+            WITH bots_by_id AS (
+                SELECT DISTINCT ON (bot_id) bot_id, slug
+                FROM @intelligence_bots
+                ORDER BY bot_id, updated_at DESC, ingested_at DESC
+            )
+            """
+            bot_slug_expr = "NULLIF(b.slug, '') AS bot_slug"
+        bot_join_sql = (
+            "LEFT JOIN bots_by_id b ON b.bot_id = substring(r.cwd FROM '/intelligence/bots/([0-9a-f-]{36})')"
+            if bot_join_cte
+            else ""
+        )
         self._ensure_view(
             "clean_agent_sessions",
             f"""
             CREATE OR REPLACE VIEW @clean_agent_sessions AS
+            {bot_join_cte}
             SELECT
-                source,
-                session_id,
+                r.source,
+                r.session_id,
+                r.account,
+                r.device,
+                NULLIF(r.title, '') AS title,
+                NULLIF(r.cwd, '') AS cwd,
+                NULLIF(r.git_branch, '') AS git_branch,
+                NULLIF(r.git_commit, '') AS git_commit,
+                NULLIF(r.repo_url, '') AS repo_url,
+                NULLIF(r.model, '') AS model,
+                NULLIF(r.cli_version, '') AS cli_version,
+                NULLIF(r.entrypoint, '') AS entrypoint,
+                NULLIF(r.first_prompt, '') AS first_prompt,
+                NULLIF(r.started_at, {_EPOCH_SQL}) AS started_at,
+                NULLIF(r.ended_at, {_EPOCH_SQL}) AS ended_at,
+                r.event_count,
+                r.user_event_count,
+                r.assistant_event_count,
+                r.input_tokens,
+                r.output_tokens,
+                r.cache_read_tokens,
+                r.cache_creation_tokens,
+                NULLIF(substring(r.cwd FROM '/intelligence/bots/([0-9a-f-]{{36}})'), '') AS bot_id,
+                {bot_slug_expr}
+            FROM @ai_conversation_session_rollups r
+            {bot_join_sql}
+            """
+        )
+
+    def _ensure_ai_conversation_bot_turns_view(self) -> None:
+        """One row per Intelligence bot turn joined to its bot metadata and best PDW session.
+
+        Every exposed timestamp translates the 1970-01-01 epoch sentinel to
+        NULL, matching marts_ai_conversations.sessions. Matches direct
+        ``base_intelligence.events`` sessions first, then V2 container exports,
+        then V1 Paseo sessions by ``/intelligence/bots/<bot_id>`` cwd, host,
+        provider and overlapping time window.
+        """
+        if not all(
+            self._relation_exists(t)
+            for t in ("intelligence_bots", "intelligence_bot_turns", "ai_conversation_session_rollups")
+        ):
+            return
+        self._ensure_view(
+            "ai_conversation_bot_turns",
+            f"""
+            CREATE OR REPLACE VIEW @ai_conversation_bot_turns AS
+            WITH bots_by_id AS (
+                SELECT DISTINCT ON (account, bot_id)
+                    account,
+                    bot_id,
+                    slug,
+                    name,
+                    status,
+                    runtime
+                FROM @intelligence_bots
+                ORDER BY account, bot_id, updated_at DESC, ingested_at DESC
+            ),
+            turns AS (
+                SELECT
+                    t.account,
+                    t.turn_id AS bot_turn_id,
+                    t.bot_id,
+                    NULLIF(b.slug, '') AS bot_slug,
+                    NULLIF(b.name, '') AS bot_name,
+                    NULLIF(b.status, '') AS bot_status,
+                    NULLIF(b.runtime, '') AS bot_runtime,
+                    NULLIF(t.thread_id, '') AS thread_id,
+                    NULLIF(t.routine_id, '') AS routine_id,
+                    NULLIF(t.kind, '') AS turn_kind,
+                    NULLIF(t.model_class, '') AS model_class,
+                    NULLIF(t.status, '') AS status,
+                    NULLIF(t.outcome, '') AS outcome,
+                    t.replied,
+                    NULLIF(t.runtime, '') AS runtime,
+                    NULLIF(t.host, '') AS host,
+                    NULLIF(t.agent_id, '') AS agent_id,
+                    NULLIF(t.workspace_id, '') AS workspace_id,
+                    NULLIF(t.container_id, '') AS container_id,
+                    NULLIF(t.provider, '') AS provider,
+                    NULLIF(t.model, '') AS model,
+                    NULLIF(t.thinking, '') AS thinking,
+                    t.reused_agent,
+                    t.isolated_session,
+                    NULLIF(t.created_at, {_EPOCH_SQL}) AS created_at,
+                    NULLIF(t.started_at, {_EPOCH_SQL}) AS started_at,
+                    NULLIF(t.running_at, {_EPOCH_SQL}) AS running_at,
+                    NULLIF(t.finished_at, {_EPOCH_SQL}) AS finished_at,
+                    NULLIF(t.settled_at, {_EPOCH_SQL}) AS settled_at,
+                    COALESCE(NULLIF(t.started_at, {_EPOCH_SQL}), NULLIF(t.created_at, {_EPOCH_SQL})) AS win_start,
+                    COALESCE(NULLIF(t.finished_at, {_EPOCH_SQL}), NULLIF(t.started_at, {_EPOCH_SQL}), NULLIF(t.created_at, {_EPOCH_SQL})) AS win_end,
+                    CASE lower(t.provider)
+                        WHEN 'claude' THEN 'claude_code'
+                        WHEN 'codex' THEN 'codex'
+                        WHEN 'antigravity' THEN 'argon'
+                        WHEN 'pi' THEN 'pi'
+                        WHEN 'muse' THEN 'muse_code'
+                        ELSE ''
+                    END AS expected_source
+                FROM @intelligence_bot_turns t
+                LEFT JOIN bots_by_id b
+                  ON b.account = t.account AND b.bot_id = t.bot_id
+            )
+            SELECT
+                t.account,
+                t.bot_turn_id,
+                t.bot_id,
+                t.bot_slug,
+                t.bot_name,
+                t.bot_status,
+                t.bot_runtime,
+                t.thread_id,
+                t.routine_id,
+                t.turn_kind,
+                t.model_class,
+                t.status,
+                t.outcome,
+                t.replied,
+                t.runtime,
+                t.host,
+                t.agent_id,
+                t.workspace_id,
+                t.container_id,
+                t.provider,
+                t.model,
+                t.thinking,
+                t.reused_agent,
+                t.isolated_session,
+                t.created_at,
+                t.started_at,
+                t.running_at,
+                t.finished_at,
+                t.settled_at,
+                m.session_source,
+                m.session_id,
+                m.session_started_at,
+                m.session_ended_at,
+                m.session_event_count,
+                COALESCE(m.match_method, 'unmatched') AS match_method,
+                CASE WHEN m.session_id IS NOT NULL THEN 1::bigint ELSE 0::bigint END AS has_pdw_session
+            FROM turns t
+            LEFT JOIN LATERAL (
+                SELECT
+                    s.source AS session_source,
+                    s.session_id,
+                    NULLIF(s.started_at, {_EPOCH_SQL}) AS session_started_at,
+                    NULLIF(s.ended_at, {_EPOCH_SQL}) AS session_ended_at,
+                    s.event_count AS session_event_count,
+                    CASE
+                        WHEN s.source = 'intelligence' THEN 'direct_intelligence'
+                        WHEN s.session_id LIKE 'intelligence-run-' || t.bot_turn_id || '-%' THEN 'container_export'
+                        ELSE 'paseo_cwd_window'
+                    END AS match_method
+                FROM @ai_conversation_session_rollups s
+                WHERE
+                    (
+                        s.source = 'intelligence'
+                        AND (
+                            s.session_id = 'bot-turn-' || t.bot_turn_id
+                            OR (
+                                t.agent_id IS NOT NULL
+                                AND (
+                                    s.session_id = 'bot-agent-' || COALESCE(t.host, '') || '-' || t.agent_id
+                                    OR s.session_id = 'bot-agent-' || t.agent_id
+                                )
+                            )
+                        )
+                    )
+                    OR (
+                        s.session_id LIKE 'intelligence-run-' || t.bot_turn_id || '-%'
+                    )
+                    OR (
+                        s.source <> 'intelligence'
+                        AND substring(s.cwd FROM '/intelligence/bots/([0-9a-f-]{{36}})') = t.bot_id
+                        AND (t.host IS NULL OR s.device = '' OR s.device = t.host)
+                        AND (t.expected_source = '' OR s.source = t.expected_source)
+                        AND t.win_start IS NOT NULL
+                        AND s.started_at > {_EPOCH_SQL}
+                        AND s.ended_at > {_EPOCH_SQL}
+                        AND s.started_at <= t.win_end + interval '60 seconds'
+                        AND s.ended_at >= t.win_start - interval '60 seconds'
+                    )
+                ORDER BY
+                    -- Prefer host-disk native transcripts over intelligence fallback when both exist.
+                    CASE
+                        WHEN s.session_id LIKE 'intelligence-run-' || t.bot_turn_id || '-%' THEN 0
+                        WHEN s.source <> 'intelligence' THEN 1
+                        ELSE 2
+                    END ASC,
+                    -- Prefer a session that strictly contains win_start (within 15s clock slack).
+                    CASE
+                        WHEN t.win_start IS NOT NULL
+                         AND s.started_at <= t.win_start + interval '15 seconds'
+                         AND s.ended_at >= t.win_start - interval '15 seconds'
+                        THEN 0
+                        ELSE 1
+                    END ASC,
+                    -- Largest overlap with the turn window.
+                    EXTRACT(EPOCH FROM (
+                        LEAST(s.ended_at, COALESCE(t.win_end, s.ended_at))
+                        - GREATEST(s.started_at, COALESCE(t.win_start, s.started_at))
+                    )) DESC NULLS LAST,
+                    ABS(EXTRACT(EPOCH FROM (s.started_at - COALESCE(t.win_start, s.started_at)))) ASC NULLS LAST,
+                    s.session_id ASC
+                LIMIT 1
+            ) m ON TRUE
+            """
+        )
+
+    def _ensure_ai_conversation_bot_session_coverage_view(self) -> None:
+        """Per-bot PDW transcript coverage and 2-hour missing-session alert view."""
+        if not all(
+            self._relation_exists(t)
+            for t in ("intelligence_bots", "ai_conversation_bot_turns")
+        ):
+            return
+        self._ensure_view(
+            "ai_conversation_bot_session_coverage",
+            """
+            CREATE OR REPLACE VIEW @ai_conversation_bot_session_coverage AS
+            WITH bots_by_id AS (
+                SELECT DISTINCT ON (account, bot_id)
+                    account,
+                    bot_id,
+                    NULLIF(slug, '') AS bot_slug,
+                    NULLIF(name, '') AS bot_name,
+                    NULLIF(status, '') AS bot_status,
+                    NULLIF(runtime, '') AS bot_runtime
+                FROM @intelligence_bots
+                ORDER BY account, bot_id, updated_at DESC, ingested_at DESC
+            ),
+            agg AS (
+                SELECT
+                    b.account,
+                    b.bot_id,
+                    b.bot_slug,
+                    b.bot_name,
+                    b.bot_status,
+                    b.bot_runtime,
+                    COUNT(bt.bot_turn_id)::bigint AS total_turns,
+                    COUNT(bt.bot_turn_id) FILTER (
+                        WHERE bt.status IN ('succeeded', 'failed', 'canceled')
+                          AND bt.finished_at IS NOT NULL
+                    )::bigint AS finished_turns,
+                    COUNT(bt.bot_turn_id) FILTER (
+                        WHERE bt.has_pdw_session = 1
+                    )::bigint AS matched_turns,
+                    COUNT(bt.bot_turn_id) FILTER (
+                        WHERE bt.has_pdw_session = 0
+                    )::bigint AS unmatched_turns,
+                    COUNT(bt.bot_turn_id) FILTER (
+                        WHERE bt.status IN ('succeeded', 'failed', 'canceled')
+                          AND bt.finished_at IS NOT NULL
+                          AND bt.finished_at <= now() - interval '2 hours'
+                          AND bt.has_pdw_session = 0
+                    )::bigint AS unmatched_finished_older_than_2h,
+                    COUNT(DISTINCT concat_ws('|', bt.session_source, bt.session_id)) FILTER (
+                        WHERE bt.session_id IS NOT NULL
+                    )::bigint AS distinct_pdw_sessions,
+                    MAX(bt.created_at) AS newest_turn_at,
+                    MAX(bt.created_at) FILTER (WHERE bt.has_pdw_session = 1) AS newest_matched_turn_at,
+                    MIN(bt.finished_at) FILTER (
+                        WHERE bt.status IN ('succeeded', 'failed', 'canceled')
+                          AND bt.finished_at IS NOT NULL
+                          AND bt.has_pdw_session = 0
+                    ) AS oldest_unmatched_finished_at
+                FROM bots_by_id b
+                LEFT JOIN @ai_conversation_bot_turns bt
+                  ON bt.account = b.account AND bt.bot_id = b.bot_id
+                GROUP BY b.account, b.bot_id, b.bot_slug, b.bot_name, b.bot_status, b.bot_runtime
+            )
+            SELECT
                 account,
-                device,
-                NULLIF(title, '') AS title,
-                NULLIF(cwd, '') AS cwd,
-                NULLIF(git_branch, '') AS git_branch,
-                NULLIF(git_commit, '') AS git_commit,
-                NULLIF(repo_url, '') AS repo_url,
-                NULLIF(model, '') AS model,
-                NULLIF(cli_version, '') AS cli_version,
-                NULLIF(entrypoint, '') AS entrypoint,
-                NULLIF(first_prompt, '') AS first_prompt,
-                NULLIF(started_at, {_EPOCH_SQL}) AS started_at,
-                NULLIF(ended_at, {_EPOCH_SQL}) AS ended_at,
-                event_count,
-                user_event_count,
-                assistant_event_count,
-                input_tokens,
-                output_tokens,
-                cache_read_tokens,
-                cache_creation_tokens
-            FROM @ai_conversation_session_rollups
+                bot_id,
+                bot_slug,
+                bot_name,
+                bot_status,
+                bot_runtime,
+                total_turns,
+                finished_turns,
+                matched_turns,
+                unmatched_turns,
+                unmatched_finished_older_than_2h,
+                distinct_pdw_sessions,
+                CASE
+                    WHEN total_turns = 0 THEN NULL::numeric
+                    ELSE round((matched_turns::numeric * 100.0) / total_turns::numeric, 1)
+                END AS coverage_pct,
+                newest_turn_at,
+                newest_matched_turn_at,
+                oldest_unmatched_finished_at,
+                CASE
+                    WHEN unmatched_finished_older_than_2h > 0 THEN 'failing'
+                    ELSE 'ok'
+                END AS status
+            FROM agg
             """
         )
 
@@ -25888,6 +26391,9 @@ NOOP_UPSERT_GUARD_EXCLUDED_COLUMNS_BY_TABLE: dict[str, tuple[str, ...]] = {
     "github_issues": ("synced_at", "sync_version"),
     "github_comments": ("synced_at", "sync_version"),
     "github_events": ("synced_at", "sync_version"),
+    "intelligence_bots": ("ingested_at", "sync_version"),
+    "intelligence_bot_turns": ("ingested_at", "sync_version"),
+    "intelligence_bot_messages": ("ingested_at", "sync_version"),
     "slack_messages": ("synced_at", "sync_version"),
     "slack_files": ("synced_at", "sync_version"),
     # Every Drive run re-snapshots all folders (mutation destinations); an

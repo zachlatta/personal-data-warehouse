@@ -307,8 +307,14 @@ func TestOverviewGuidanceStaysWithinBudget(t *testing.T) {
 	// ("Who holds each email/phone."), 71 bytes; the contacts schema line and
 	// marts_contacts.contacts ("One row per card.") gave back 9: 11394. 11394
 	// is those two lines and no more.
-	if guidance > 11394 {
-		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11394)", guidance)
+	//
+	// Intelligence bot ingest added base_intelligence ("Intelligence bots,
+	// turns, messages and transcripts."), marts_ai_conversations.bot_turns
+	// ("One row per Intelligence bot turn joined to its bot metadata and PDW
+	// session.") and marts_ai_conversations.bot_session_coverage ("Per-bot PDW
+	// transcript coverage and turns missing sessions past 2 hours."): 11556.
+	if guidance > 11556 {
+		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11556)", guidance)
 	}
 	if guidance < 3000 {
 		t.Fatalf("catalog guidance renders only %d bytes; it is not reaching the caller", guidance)

@@ -3775,6 +3775,113 @@ GITHUB_SYNC_STATE_COLUMNS = (
 )
 
 
+# --- Intelligence bots ------------------------------------------------------
+#
+# Metadata, execution turns, chat messages and fallback/container transcripts
+# synced incrementally from Intelligence's read-only /api/sql endpoint.
+INTELLIGENCE_BOT_COLUMNS = (
+    "account",
+    "bot_id",
+    "slug",
+    "name",
+    "role",
+    "is_primary",
+    "template",
+    "status",
+    "runtime",
+    "host",
+    "repo",
+    "repo_url",
+    "provider",
+    "model",
+    "thinking",
+    "bg_provider",
+    "bg_model",
+    "bg_thinking",
+    "notify_policy",
+    "created_by",
+    "created_at",
+    "updated_at",
+    "deleted_at",
+    "raw_json",
+    "ingested_at",
+    "sync_version",
+)
+
+INTELLIGENCE_BOT_TURN_COLUMNS = (
+    "account",
+    "turn_id",
+    "bot_id",
+    "thread_id",
+    "kind",
+    "model_class",
+    "trigger_message_id",
+    "routine_id",
+    "status",
+    "outcome",
+    "replied",
+    "notify_count",
+    "host",
+    "agent_id",
+    "workspace_id",
+    "runtime",
+    "provider",
+    "model",
+    "thinking",
+    "isolated_session",
+    "reused_agent",
+    "transcript_seq",
+    "container_id",
+    "summary",
+    "error",
+    "gate_summary",
+    "created_by",
+    "created_at",
+    "started_at",
+    "running_at",
+    "finished_at",
+    "settled_at",
+    "raw_json",
+    "ingested_at",
+    "sync_version",
+)
+
+INTELLIGENCE_BOT_MESSAGE_COLUMNS = (
+    "account",
+    "message_id",
+    "bot_id",
+    "thread_id",
+    "turn_id",
+    "role",
+    "origin_class",
+    "author",
+    "body",
+    "created_at",
+    "steered_at",
+    "raw_json",
+    "ingested_at",
+    "sync_version",
+)
+
+INTELLIGENCE_SYNC_STATE_COLUMNS = (
+    "account",
+    "bots_updated_at",
+    "turns_updated_at",
+    "messages_last_id",
+    "transcripts_synced_at",
+    "last_sync_type",
+    "status",
+    "error",
+    "bots_seen",
+    "turns_seen",
+    "messages_seen",
+    "events_seen",
+    "last_success_at",
+    "updated_at",
+    "sync_version",
+)
+
+
 # --- Browser history --------------------------------------------------------
 #
 # One row per visit from a Mac's Chrome, Brave and Safari history databases

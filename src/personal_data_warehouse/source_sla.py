@@ -229,6 +229,17 @@ SOURCE_UPSTREAM_CHECKS: tuple[UpstreamCheck, ...] = (
         observation_interval=HOUR,
     ),
     UpstreamCheck(
+        pipeline="intelligence",
+        scope="account",
+        evidence=(
+            "newest bot_turns.created_at from Intelligence /api/sql, recorded every sync run (5 min)"
+        ),
+        pdw_newest_sql="""(SELECT max(t.created_at) FROM @intelligence_bot_turns t
+            WHERE t.account = o.scope)""",
+        tolerance=30 * MINUTE,
+        observation_interval=HOUR,
+    ),
+    UpstreamCheck(
         pipeline="chatgpt",
         scope="account",
         evidence=(
@@ -406,6 +417,7 @@ SOURCE_UPSTREAM_INPUT_TABLES: tuple[str, ...] = (
     "whoop_cycles",
     "whoop_private_cycles",
     "github_events",
+    "intelligence_bot_turns",
     "chatgpt_conversation_sync",
     "claude_desktop_events",
     "alice_voice_recordings",

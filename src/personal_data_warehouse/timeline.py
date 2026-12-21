@@ -3365,6 +3365,41 @@ _GITHUB_EVENT = _simple_adapter(
     priority=f"CASE WHEN lower(t.actor_login) = lower(t.account) THEN {TIMELINE_PRIORITY_SELF} ELSE {TIMELINE_PRIORITY_NOISE} END",
 )
 
+_INTELLIGENCE_BOT_MESSAGE = _simple_adapter(
+    name="intelligence_bot_message",
+    source_table="intelligence_bot_messages",
+    source="intelligence",
+    kind="bot_message",
+    from_sql=(
+        "@intelligence_bot_messages t "
+        "LEFT JOIN @intelligence_bots b "
+        "ON b.account = t.account AND b.bot_id = t.bot_id"
+    ),
+    event_id="concat_ws('|', t.account, t.message_id::text)",
+    event_ts=_real_ts("t.created_at", "t.ingested_at"),
+    ingest_ts="t.ingested_at",
+    actor="COALESCE(NULLIF(t.author, ''), NULLIF(b.slug, ''), t.role)",
+    title=(
+        "CASE WHEN t.role = 'user' "
+        "THEN concat('Message to ', COALESCE(NULLIF(b.slug, ''), t.bot_id)) "
+        "ELSE concat(COALESCE(NULLIF(b.slug, ''), t.bot_id), ' reply') END"
+    ),
+    snippet=_snippet("t.body"),
+    context="concat_ws('|', 'intelligence_bot', COALESCE(NULLIF(b.slug, ''), t.bot_id), t.thread_id)",
+    source_pk="jsonb_build_object('account', t.account, 'message_id', t.message_id)",
+    metadata=(
+        "jsonb_build_object("
+        "'bot_id', t.bot_id, 'bot_slug', COALESCE(b.slug, ''), "
+        "'thread_id', t.thread_id, 'turn_id', t.turn_id, "
+        "'role', t.role, 'origin_class', t.origin_class)"
+    ),
+    search_text=_search_concat("COALESCE(b.slug, '')", "COALESCE(b.name, '')", "t.body"),
+    priority=(
+        f"CASE WHEN t.role = 'user' AND t.origin_class = 'owner' "
+        f"THEN {TIMELINE_PRIORITY_SELF} ELSE {TIMELINE_PRIORITY_BACKGROUND} END"
+    ),
+)
+
 _MUTATION = _simple_adapter(
     name="mutation",
     source_table="upstream_mutations",
@@ -4693,6 +4728,7 @@ TIMELINE_ADAPTERS: tuple[TimelineAdapter, ...] = (
     _GITHUB_ISSUE,
     _GITHUB_COMMENT,
     _GITHUB_EVENT,
+    _INTELLIGENCE_BOT_MESSAGE,
     _BROWSER_VISIT,
     _BROWSER_SEARCH,
     _ANDROID_MESSAGE,
@@ -4913,6 +4949,7 @@ TIMELINE_CONTEXT_GENERIC_ADAPTERS: frozenset[str] = frozenset(
         "slack_file",
         "agent_session",
         "agent_session_turn",
+        "intelligence_bot_message",
         "apple_note_revision",
         "voice_memo",
         "calendar_event",
@@ -5259,6 +5296,14 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
     "muse_code_events": _events("one session roll-up row plus one row per user/assistant turn"),
     "argon_events": _events("one session roll-up row plus one row per user/assistant turn"),
     "muse_events": _events("one session roll-up row plus one row per user/assistant turn"),
+    "intelligence_events": _events("one session roll-up row plus one row per user/assistant turn for container and fallback bot transcripts"),
+    "intelligence_bots": _entity("bot metadata dimension joined into intelligence_bot_messages and marts_ai_conversations"),
+    "intelligence_bot_turns": _detail(
+        "intelligence_bot_messages",
+        "bot execution turns; reach from intelligence_bot_messages via turn_id or through marts_ai_conversations.bot_turns",
+    ),
+    "intelligence_bot_messages": _events("one row per Intelligence bot thread message (owner prompt or bot reply)"),
+    "intelligence_sync_state": _state("incremental watermarks and heartbeat for Intelligence bot sync"),
     "muse_files": _events("one row per Muse workspace file at its latest content"),
     "ai_conversation_session_rollups": _detail(
         "claude_code_events",

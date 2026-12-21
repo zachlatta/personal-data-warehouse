@@ -214,7 +214,8 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # undecoded frames and its wrist, battery and link events.
         # +1 base: base_android_voicemails.voicemails, the phone dialer's
         # visual voicemails.
-        "base": 117,
+        # +4 base: base_intelligence.bots/.bot_turns/.bot_messages/.events.
+        "base": 121,
         # +1 derived / +1 marts: derived_slack.file_fingerprints and its
         # marts_slack.image_fingerprints read view (Slack image identification).
         # +5 derived: derived_search.chunk_vectors and its four adapter
@@ -302,7 +303,8 @@ def test_catalog_object_counts_match_the_target_map() -> None:
             # Weekly Plan's daily progress and WHOOP's end-of-week verdict.
             # +2 marts: marts_contacts.people/.person_points, the lookup that
             # groups cards across the address books by email/phone, never name.
-            "marts": 90,  # daily script pilot usage
+            # +2 marts: marts_ai_conversations.bot_turns/.bot_session_coverage.
+            "marts": 92,  # daily script pilot usage
         # +1 timeline: timeline.context(ref, before, after), the search-hit
         # neighborhood reader. +3 timeline: the semantic, literal, and fusion
         # helpers that let the app execute hybrid retrieval legs concurrently.
@@ -341,7 +343,8 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # last full build of derived_ai_conversations.sessions.
         # +3 ops: temporary mutation approval tokens, every attempt one made,
         # and refused authentications (app/internal/mutations/approval_tokens.go).
-        "ops": 61,  # outgoing feed projection and script-run telemetry
+        # +1 ops: ops.intelligence_sync_state.
+        "ops": 62,  # outgoing feed projection and script-run telemetry
         # +1 private: push_devices, the iOS app's registered push tokens.
         # +1 private: private.search_benchmark_labels, the benchmark's labels kept
         # where a lost gitignored directory cannot take them (C8's stated gap).

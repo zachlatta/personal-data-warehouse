@@ -314,6 +314,7 @@ var timelineFilterCatalog = []timelineFilterCatalogEntry{
 	{source: "github", kind: "issue"},
 	{source: "github", kind: "comment"},
 	{source: "github", kind: "activity"},
+	{source: "intelligence", kind: "bot_message"},
 	{source: "browser_history", kind: "visit"},
 	{source: "browser_history", kind: "search"},
 	{source: "android_notifications", kind: "notification"},
@@ -339,6 +340,7 @@ var timelineFilterCatalog = []timelineFilterCatalogEntry{
 	{source: "muse_code", kind: "agent_session"},
 	{source: "argon", kind: "agent_session"},
 	{source: "muse", kind: "agent_session"},
+	{source: "intelligence", kind: "agent_session"},
 	{source: "chatgpt", kind: "agent_turn"},
 	{source: "claude_code", kind: "agent_turn"},
 	{source: "claude_desktop", kind: "agent_turn"},
@@ -348,6 +350,7 @@ var timelineFilterCatalog = []timelineFilterCatalogEntry{
 	{source: "muse_code", kind: "agent_turn"},
 	{source: "argon", kind: "agent_turn"},
 	{source: "muse", kind: "agent_turn"},
+	{source: "intelligence", kind: "agent_turn"},
 }
 
 // Timeline priority tiers (the timeline_priority enum labels), highest
