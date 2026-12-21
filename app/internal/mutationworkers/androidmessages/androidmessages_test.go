@@ -195,8 +195,8 @@ func seedBugle(t *testing.T) string {
 		}
 		partID++
 	}
-	insertMedia := func(id, conversation, status int, at int64, contentType, text string) {
-		if _, err := db.Exec(`INSERT INTO messages VALUES (?, ?, 3, ?, ?, ?, 0)`, id, conversation, status, at, at); err != nil {
+	insertMediaProtocol := func(id, conversation, protocol, status int, at int64, contentType, text string) {
+		if _, err := db.Exec(`INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, 0)`, id, conversation, protocol, status, at, at); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.Exec(`INSERT INTO parts VALUES (?, ?, ?, '')`, partID, id, contentType); err != nil {
@@ -216,10 +216,26 @@ func seedBugle(t *testing.T) string {
 	insert(4, 1, 2, ms+180_000, "hi\n")      // the send
 	insert(5, 3, 1, ms+240_000, " see you ") // keyed through participants
 	insert(6, 4, 1, ms+300_000, "hi")        // the three-person group
-	insertMedia(7, 1, 2, ms+360_000, "video/mp4", "watch this")
-	insertMedia(8, 1, 2, ms+420_000, "image/jpeg", "")
-	insertMedia(9, 1, 2, ms+480_000, "application/pdf", "")
-	insertMedia(10, 2, 1, ms+540_000, "video/mp4", "group clip")
+	// Single-row MMS captioned video (protocol 1 = mms).
+	insertMediaProtocol(7, 1, 1, 2, ms+360_000, "video/mp4", "mms caption")
+	// Captionless RCS photo (in conv 3, participant-keyed) and PDF (in conv 1).
+	insertMediaProtocol(8, 3, 3, 2, ms+420_000, "image/jpeg", "")
+	insertMediaProtocol(9, 1, 3, 2, ms+480_000, "application/pdf", "")
+	// Split-row RCS captioned video in 1:1 (caption row 25ms before media row).
+	insert(10, 1, 2, ms+540_000, "watch this")
+	insertMediaProtocol(11, 1, 3, 2, ms+540_025, "video/mp4", "")
+	// Split-row RCS captioned video in group (caption row 20ms before media row).
+	insert(12, 2, 1, ms+600_000, "group clip")
+	insertMediaProtocol(13, 2, 3, 1, ms+600_020, "video/mp4", "")
+	// Split-row RCS captioned photo where caption row lands 20ms after media row.
+	insertMediaProtocol(14, 1, 3, 2, ms+660_000, "image/png", "")
+	insert(15, 1, 2, ms+660_020, "after caption")
+	// Out-of-window caption (30s before media row): must NOT pair.
+	insert(16, 1, 2, ms+720_000, "too early caption")
+	insertMediaProtocol(17, 1, 3, 2, ms+750_000, "audio/mp4", "")
+	// Incoming text 20ms before outgoing media row: must NOT pair as outgoing caption.
+	insert(18, 3, 100, ms+780_000, "incoming text")
+	insertMediaProtocol(19, 3, 3, 2, ms+780_020, "video/mp4", "")
 	return path
 }
 
@@ -246,25 +262,47 @@ func TestBugleFindSentMatchesOnlyTheOneToOneOutgoingCopy(t *testing.T) {
 func TestBugleFindSentMatchesMediaWithAndWithoutCaption(t *testing.T) {
 	bugle := BugleDB{Path: seedBugle(t)}
 
-	// Video + caption in 1:1 (also matches transcoded video/quicktime -> video/mp4).
-	sent, found, err := bugle.FindSent([]string{"+13105550123"}, "watch this", "video/quicktime", approved)
-	if err != nil || !found || sent.BugleID != 7 {
-		t.Fatalf("video+caption FindSent = %+v %v %v", sent, found, err)
+	// Split-row RCS video + caption in 1:1 (caption 25ms before media row;
+	// also matches transcoded video/quicktime -> video/mp4).
+	rcsSplit, found, err := bugle.FindSent([]string{"+13105550123"}, "watch this", "video/quicktime", approved)
+	if err != nil || !found || rcsSplit.BugleID != 11 || rcsSplit.Protocol != "rcs" {
+		t.Fatalf("split-row RCS video+caption FindSent = %+v %v %v", rcsSplit, found, err)
 	}
+
+	// Split-row RCS photo + caption where caption lands 20ms after media row.
+	afterSplit, found, err := bugle.FindSent([]string{"+13105550123"}, "after caption", "image/jpeg", approved)
+	if err != nil || !found || afterSplit.BugleID != 14 || afterSplit.Protocol != "rcs" {
+		t.Fatalf("split-row RCS caption-after-media FindSent = %+v %v %v", afterSplit, found, err)
+	}
+
+	// Single-row MMS video + caption in 1:1.
+	mmsSingle, found, err := bugle.FindSent([]string{"+13105550123"}, "mms caption", "video/mp4", approved)
+	if err != nil || !found || mmsSingle.BugleID != 7 || mmsSingle.Protocol != "mms" {
+		t.Fatalf("single-row MMS video+caption FindSent = %+v %v %v", mmsSingle, found, err)
+	}
+
+	// Non-matching caption must NOT match any media row.
 	if _, found, _ := bugle.FindSent([]string{"+13105550123"}, "wrong caption", "video/mp4", approved); found {
 		t.Fatal("wrong caption must not match")
 	}
 
-	// Photo-only (no caption) matches image/png via image/* family, and does NOT match if caption requested.
-	photo, found, err := bugle.FindSent([]string{"+13105550123"}, "", "image/png", approved)
-	if err != nil || !found || photo.BugleID != 8 {
-		t.Fatalf("photo-only FindSent = %+v %v %v", photo, found, err)
+	// Out-of-window caption (30s before media row) must NOT pair.
+	if _, found, _ := bugle.FindSent([]string{"+13105550123"}, "too early caption", "audio/mp4", approved); found {
+		t.Fatal("out-of-window caption must not match")
 	}
-	if _, found, _ := bugle.FindSent([]string{"+13105550123"}, "watch this", "image/jpeg", approved); found {
-		t.Fatal("photo-only must not match a caption query")
+
+	// Incoming text row near an outgoing media row must NOT satisfy a captioned send.
+	if _, found, _ := bugle.FindSent([]string{"+13105550199"}, "incoming text", "video/mp4", approved); found {
+		t.Fatal("incoming text row must not pair as an outgoing caption")
 	}
-	if _, found, _ := bugle.FindSent([]string{"+13105550123"}, "", "video/mp4", approved); found {
-		t.Fatal("captioned video must not match a captionless video query")
+
+	// Captionless RCS photo matches image/png via image/* family, and does NOT match an unrelated caption.
+	photo, found, err := bugle.FindSent([]string{"+13105550199"}, "", "image/png", approved)
+	if err != nil || !found || photo.BugleID != 8 || photo.Protocol != "rcs" {
+		t.Fatalf("captionless RCS photo FindSent = %+v %v %v", photo, found, err)
+	}
+	if _, found, _ := bugle.FindSent([]string{"+13105550199"}, "watch this", "image/jpeg", approved); found {
+		t.Fatal("captionless photo must not match a captioned query")
 	}
 
 	// Non-image/video/audio types require exact MIME match.
@@ -276,10 +314,10 @@ func TestBugleFindSentMatchesMediaWithAndWithoutCaption(t *testing.T) {
 		t.Fatal("application/zip must not match application/pdf")
 	}
 
-	// Group video + caption.
+	// Split-row RCS group video + caption.
 	grp, found, err := bugle.FindSent([]string{"+13105550199", "+13105550123"}, "group clip", "video/mp4", approved)
-	if err != nil || !found || grp.BugleID != 10 {
-		t.Fatalf("group video FindSent = %+v %v %v", grp, found, err)
+	if err != nil || !found || grp.BugleID != 13 || grp.Protocol != "rcs" {
+		t.Fatalf("split-row RCS group video FindSent = %+v %v %v", grp, found, err)
 	}
 }
 

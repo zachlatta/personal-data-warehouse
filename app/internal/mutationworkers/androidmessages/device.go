@@ -640,6 +640,13 @@ func mediaContentTypeFamily(contentType string) string {
 	}
 }
 
+// rcsSplitCaptionWindowMS bounds how far apart the caption row and media row
+// of a split-row RCS captioned send may be in bugle_db. Over RCS, Google
+// Messages writes the caption as its own outgoing text row followed ~16-31 ms
+// later by the media row; 5 seconds gives ample headroom without pairing
+// unrelated messages.
+const rcsSplitCaptionWindowMS int64 = 5_000
+
 const findSentMediaBase = `
 SELECT
   m._id,
@@ -743,14 +750,45 @@ func (b BugleDB) FindSent(recipients []string, text string, contentType string, 
 `, ctPos, famPos, famPos)
 		if trimmedText != "" {
 			textPos := len(args) + 1
-			args = append(args, trimmedText)
+			winPos := len(args) + 2
+			args = append(args, trimmedText, rcsSplitCaptionWindowMS)
+			// Match either single-row captioned media (MMS: text + media parts
+			// on the same message row) or split-row captioned media (RCS:
+			// Google Messages writes the caption as its own outgoing text row
+			// and the attachment as a separate media-only row within a few
+			// milliseconds in the same conversation).
 			fmt.Fprintf(&sb, `
-  AND EXISTS (
-    SELECT 1 FROM parts pt
-    WHERE pt.message_id = m._id
-      AND trim(COALESCE(pt.text, ''), ' ' || char(9) || char(10) || char(13)) = ?%d
+  AND (
+    EXISTS (
+      SELECT 1 FROM parts pt
+      WHERE pt.message_id = m._id
+        AND trim(COALESCE(pt.text, ''), ' ' || char(9) || char(10) || char(13)) = ?%d
+    )
+    OR (
+      NOT EXISTS (
+        SELECT 1 FROM parts pt
+        WHERE pt.message_id = m._id
+          AND trim(COALESCE(pt.text, ''), ' ' || char(9) || char(10) || char(13)) <> ''
+      )
+      AND EXISTS (
+        SELECT 1 FROM messages mt
+        JOIN parts pt ON pt.message_id = mt._id
+        WHERE mt.conversation_id = m.conversation_id
+          AND mt._id <> m._id
+          AND mt.received_timestamp >= ?1
+          AND mt.message_status >= 0 AND mt.message_status < 100
+          AND abs(mt.received_timestamp - m.received_timestamp) <= ?%d
+          AND trim(COALESCE(pt.text, ''), ' ' || char(9) || char(10) || char(13)) = ?%d
+          AND NOT EXISTS (
+            SELECT 1 FROM parts ptm
+            WHERE ptm.message_id = mt._id
+              AND COALESCE(ptm.content_type, '') <> ''
+              AND lower(ptm.content_type) NOT LIKE 'text/plain%%'
+          )
+      )
+    )
   )
-`, textPos)
+`, textPos, winPos, textPos)
 		} else {
 			sb.WriteString(`
   AND NOT EXISTS (
