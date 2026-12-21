@@ -338,6 +338,160 @@ export async function updateTextMessageMutation(config: AppConfig, requestId: st
   return body.mutation;
 }
 
+// --- temporary mutation approval tokens -------------------------------------
+//
+// An agent asks for a short-lived, scoped credential that decides mutation
+// requests on Zach's behalf; he approves (narrowing it), denies or revokes it
+// here with the phone's own reviewer token. The wire shapes are
+// ApprovalToken.JSON and the admin handler in
+// app/internal/mutations/approval_tokens.go and approval_token_api.go.
+
+export type ApprovalTokenScope = 'request' | 'operations' | 'providers' | 'all_standard';
+export type ApprovalTokenAction = 'approve' | 'reject' | 'trim' | 'cancel' | 'supersede';
+export type ApprovalTokenStatus = 'pending' | 'denied' | 'approved' | 'active' | 'revoked';
+export type ApprovalTokenEffectiveStatus = ApprovalTokenStatus | 'request_expired' | 'expired';
+
+// What a token reaches. A zero cap means no cap.
+export type ApprovalTokenSpec = {
+  scope: ApprovalTokenScope;
+  request_id?: string;
+  operations?: string[];
+  providers?: string[];
+  accounts?: string[];
+  proposer_token_ids?: string[];
+  proposer_principals?: string[];
+  exclude_self?: boolean;
+  max_approvals: number;
+  max_mutations: number;
+  max_mutations_per_request: number;
+};
+
+export type ApprovalToken = {
+  id: string;
+  status: ApprovalTokenStatus;
+  // The stored status read against the clock.
+  effective_status: ApprovalTokenEffectiveStatus;
+  active: boolean;
+  exhausted: boolean;
+  requested_by_client: string;
+  requested_by_token_id: string;
+  requested_by_principal: string;
+  reason: string;
+  // high_risk lists the explicit opt-in operations (external communication,
+  // sharing, destruction); null when there are none.
+  requested: { spec: ApprovalTokenSpec; actions: ApprovalTokenAction[]; ttl_seconds: number; high_risk: string[] | null };
+  request_expires_at: string | null;
+  granted: { spec: ApprovalTokenSpec; actions: ApprovalTokenAction[]; ttl_seconds: number; confirmed_high_risk: boolean; high_risk: string[] | null };
+  decided_at: string | null;
+  decided_by: string;
+  decided_via: string;
+  decision_note: string;
+  expires_at: string | null;
+  claimed_at: string | null;
+  token_prefix: string;
+  revoked_at: string | null;
+  revoked_by: string;
+  revoke_reason: string;
+  use_count: number;
+  approvals_used: number;
+  mutations_used: number;
+  last_used_at: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+};
+
+// One attempt the token made, allowed or refused.
+export type ApprovalTokenUse = {
+  id: string;
+  token_id: string;
+  request_id: string;
+  mutation_id: string;
+  action: string;
+  allowed: boolean;
+  refusal_reason: string;
+  client_name: string;
+  mutation_count: number;
+  created_at: string;
+};
+
+export type DelegationTier = 'forbidden' | 'explicit_opt_in' | 'standard';
+
+export type ApprovalTokenDetail = {
+  approval_token: ApprovalToken;
+  uses: ApprovalTokenUse[];
+  unclaimed_approved_count: number;
+  delegation_tiers: { operation: string; tier: DelegationTier }[];
+};
+
+// Zach's approval: every field left out keeps what the agent asked for; a
+// field sent may only narrow it. An explicit opt-in operation is granted only
+// when operations names it and confirmed_high_risk is true.
+export type ApprovalTokenDecisionInput = {
+  scope?: ApprovalTokenScope;
+  request_id?: string;
+  operations?: string[];
+  providers?: string[];
+  accounts?: string[];
+  proposer_token_ids?: string[];
+  proposer_principals?: string[];
+  exclude_self?: boolean;
+  max_approvals?: number;
+  max_mutations?: number;
+  max_mutations_per_request?: number;
+  actions?: ApprovalTokenAction[];
+  ttl?: string;
+  note?: string;
+  confirmed_high_risk?: boolean;
+  decided_via?: string;
+};
+
+const approvalTokensPath = '/api/mutations/approval-tokens';
+const approvalTokenPath = (id: string, action?: string) =>
+  `${approvalTokensPath}/${encodeURIComponent(id)}${action ? `/${action}` : ''}`;
+
+export async function listApprovalTokens(
+  config: AppConfig,
+  options: { statuses?: ApprovalTokenStatus[]; limit?: number } = {},
+): Promise<ApprovalToken[]> {
+  const query = new URLSearchParams();
+  if (options.statuses?.length) query.set('status', options.statuses.join(','));
+  if (options.limit) query.set('limit', String(options.limit));
+  const suffix = query.toString();
+  const body = await request<{ approval_tokens: ApprovalToken[] | null }>(config, `${approvalTokensPath}${suffix ? `?${suffix}` : ''}`);
+  return body.approval_tokens ?? [];
+}
+
+export async function getApprovalToken(config: AppConfig, id: string): Promise<ApprovalTokenDetail> {
+  const body = await request<ApprovalTokenDetail>(config, approvalTokenPath(id));
+  return { ...body, uses: body.uses ?? [], delegation_tiers: body.delegation_tiers ?? [] };
+}
+
+export async function approveApprovalToken(config: AppConfig, id: string, input: ApprovalTokenDecisionInput = {}): Promise<ApprovalToken> {
+  const body = await request<{ approval_token: ApprovalToken }>(config, approvalTokenPath(id, 'approve'), {
+    method: 'POST',
+    body: JSON.stringify({ ...input, decided_via: 'phone' }),
+  });
+  return body.approval_token;
+}
+
+export async function denyApprovalToken(config: AppConfig, id: string, note?: string): Promise<ApprovalToken> {
+  const trimmed = note?.trim();
+  const body = await request<{ approval_token: ApprovalToken }>(config, approvalTokenPath(id, 'deny'), {
+    method: 'POST',
+    body: JSON.stringify(trimmed ? { note: trimmed, decided_via: 'phone' } : { decided_via: 'phone' }),
+  });
+  return body.approval_token;
+}
+
+export async function revokeApprovalToken(config: AppConfig, id: string, reason?: string): Promise<ApprovalToken> {
+  const trimmed = reason?.trim();
+  const body = await request<{ approval_token: ApprovalToken }>(config, approvalTokenPath(id, 'revoke'), {
+    method: 'POST',
+    body: JSON.stringify(trimmed ? { reason: trimmed } : {}),
+  });
+  return body.approval_token;
+}
+
 // --- push -------------------------------------------------------------------
 
 export type PushDevice = {

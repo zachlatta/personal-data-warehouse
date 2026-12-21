@@ -134,6 +134,9 @@ function Root() {
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="timeline/[adapter]/[eventId]" options={{ title: 'Event', headerBackTitle: 'Timeline' }} />
         <Stack.Screen name="mutations/[id]" options={{ title: 'Review', headerBackTitle: 'Mutations' }} />
+        {/* Push alerts for a token request open /approval-tokens/<id> (data.route). */}
+        <Stack.Screen name="approval-tokens/index" options={{ title: 'Approval tokens', headerBackTitle: 'Review' }} />
+        <Stack.Screen name="approval-tokens/[id]" options={{ title: 'Approval token', headerBackTitle: 'Tokens' }} />
         <Stack.Screen name="feed/[id]" options={{ title: '', headerBackTitle: 'Feed' }} />
         <Stack.Screen name="connections" options={{ title: 'MCP connections', headerBackTitle: 'Settings' }} />
       </Stack.Protected>

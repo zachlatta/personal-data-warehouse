@@ -25,6 +25,8 @@ Keystore or the iOS Keychain (`expo-secure-store`).
 | Timeline (tiers default to `self`, `direct`, `cc`) | `GET /api/timeline`, `GET /api/timeline/item` |
 | Mutations (needs review / past) | `GET /api/mutations/requests[?status=…]` |
 | Review one request: approve, deny, skip an email (and take the skip back), edit an email | `GET /api/mutations/requests/{id}`, `POST …/approve`, `POST …/reject`, `POST …/mutations/{mid}/remove`, `POST …/mutations/{mid}/restore`, `POST …/mutations/{mid}/update-email` |
+| Approval tokens (a row atop Review: waiting / active counts): pending, active and past token requests | `GET /api/mutations/approval-tokens[?status=…&limit=…]` |
+| One approval token (a push alert's `/approval-tokens/<id>` route): narrow and approve, deny, revoke, audit log. High-risk (explicit opt-in) operations start unchecked and need an explicit confirmation; a request a token decided carries an "Approved by temporary token" badge | `GET /api/mutations/approval-tokens/{id}`, `POST …/approve`, `POST …/deny`, `POST …/revoke` |
 | Alerts: the global on/off switch for timeline notifications and the ledger of every one sent (delivered / opened / skipped / failed, paged by `next_cursor`) | `GET /api/notifications[?limit=&before=]`, `POST /api/notifications/settings` |
 | Feed: full-width cards agents push with `pdw feed push`; every impression (dwell, visible fraction), open, read time, like and dismissal is logged (docs/feed.md) | `GET /api/feed`, `POST /api/feed/events` |
 | Settings: push registration, test push, disconnect | `POST /api/push/register`, `POST /api/push/test` |

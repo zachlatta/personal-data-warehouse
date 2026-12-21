@@ -21,6 +21,7 @@ import { TextMessageCard } from '@/components/text-message-review';
 import { UndoBar, useDecidedRequestIds } from '@/components/undo-bar';
 import { StatusPill } from '@/components/status-pill';
 import { approveMutationRequest, cancelMutationRequest, undoMutationRequest, getMutationRequest, listMutationRequests, rejectMutationRequest, removeMutation, restoreMutation, updateEmailMutation, updateSlackMessageMutation, updateTextMessageMutation, type Mutation, type MutationRequest, type UpdateEmailMutationInput, type UpdateSlackMessageMutationInput, type UpdateTextMessageMutationInput } from '@/lib/api';
+import { approvalTokenActorBadge } from '@/lib/approval-tokens';
 import { formatWhen, pretty } from '@/lib/format';
 import {
   MUTATION_PAGE_SIZE,
@@ -220,6 +221,7 @@ function RequestOverview({
   const policy = policyBadge(request);
   const schedule = requestSchedule(request);
   const lifecycle = requestLifecycle(request);
+  const tokenBadge = approvalTokenActorBadge(request.approved_by, request.status);
   const mutations = request.mutations ?? [];
   // An email's source line ("Gmail … thread 1a0e…, 12:35pm ET") says what
   // the reply-to block below already shows, in a form nobody reads.
@@ -295,7 +297,19 @@ function RequestOverview({
           {context.snapshotAt ? `Snapshot ${formatWhen(context.snapshotAt)}` : ''}{context.snapshotAt && context.source ? ' · ' : ''}{context.source}
         </ThemedText>
       ) : null}
-      {request.approved_by ? (
+      {tokenBadge ? (
+        // A delegated decision must never read as Zach's own.
+        <Pressable
+          accessibilityRole="link"
+          accessibilityLabel={tokenBadge.label}
+          onPress={() => router.push({ pathname: '/approval-tokens/[id]', params: { id: tokenBadge.tokenId } })}
+          style={styles.tokenBadge}>
+          <ThemedText type="smallBold" style={styles.tokenBadgeText}>
+            {tokenBadge.label}
+            {request.approved_at ? ` · ${formatWhen(request.approved_at)}` : ''} →
+          </ThemedText>
+        </Pressable>
+      ) : request.approved_by ? (
         <ThemedText type="small" themeColor="textSecondary">
           {request.status === 'rejected' ? 'Denied' : 'Approved'} by {request.approved_by}
           {request.approved_at ? ` · ${formatWhen(request.approved_at)}` : ''}
@@ -939,5 +953,7 @@ const styles = StyleSheet.create({
   input: { borderRadius: 10, paddingHorizontal: Spacing.three, paddingVertical: 12, fontSize: 16 },
   error: { color: '#E5636D' },
   link: { color: '#36A0DA' },
+  tokenBadge: { alignSelf: 'flex-start', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4, backgroundColor: `${Palette.organize}2E` },
+  tokenBadgeText: { color: Palette.organize },
   slackAccent: { color: '#E0A05C', letterSpacing: 0.8 },
 });

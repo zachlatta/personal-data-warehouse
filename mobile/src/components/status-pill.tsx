@@ -13,6 +13,13 @@ export const STATUS_COLORS: Record<string, string> = {
   failed: '#F2838D',
   superseded: '#8A8784',
   withdrawn: '#8A8784',
+  // Approval tokens (src/lib/approval-tokens.ts).
+  pending: '#E0A05C',
+  active: '#4FAFA3',
+  denied: '#8A8784',
+  revoked: '#8A8784',
+  expired: '#8A8784',
+  request_expired: '#8A8784',
 };
 
 export function StatusPill({ status }: { status: string }) {

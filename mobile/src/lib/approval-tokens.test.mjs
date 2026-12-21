@@ -1,0 +1,495 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  APPROVAL_TOKEN_ACTOR_PREFIX,
+  approvalOperationChoices,
+  approvalScopeSummary,
+  approvalTokenActorBadge,
+  approvalTokenBudgets,
+  approvalTokenCounts,
+  approvalTokenIsHighRisk,
+  approvalTokenSection,
+  approvalTokenTimeLabel,
+  approvalTokenUseSummary,
+  buildApprovalDecision,
+  delegationTierFor,
+  formatDuration,
+  groupApprovalTokens,
+  initialApprovalDraft,
+  ttlChoices,
+} from './approval-tokens.ts';
+import {
+  approveApprovalToken,
+  denyApprovalToken,
+  getApprovalToken,
+  listApprovalTokens,
+  revokeApprovalToken,
+} from './api.ts';
+
+const NOW = new Date('2026-12-20T12:00:00Z');
+
+const TIERS = [
+  { operation: 'gmail.archive_threads', tier: 'standard' },
+  { operation: 'gmail.label_threads', tier: 'standard' },
+  { operation: 'gmail.send_email', tier: 'explicit_opt_in' },
+  { operation: 'slack.send_message', tier: 'explicit_opt_in' },
+];
+
+function spec(overrides = {}) {
+  return { scope: 'operations', max_approvals: 0, max_mutations: 0, max_mutations_per_request: 0, ...overrides };
+}
+
+function token(overrides = {}) {
+  const { requested, granted, ...rest } = overrides;
+  return {
+    id: 'abcdefgh23456789',
+    status: 'pending',
+    effective_status: 'pending',
+    active: false,
+    exhausted: false,
+    requested_by_client: 'agent-alpha',
+    requested_by_token_id: 'tok_example',
+    requested_by_principal: 'workflow:example',
+    reason: 'Archive the newsletters from this week',
+    requested: {
+      spec: spec({ operations: ['gmail.archive_threads', 'gmail.label_threads'] }),
+      actions: ['approve', 'reject'],
+      ttl_seconds: 3600,
+      high_risk: null,
+      ...requested,
+    },
+    request_expires_at: '2026-12-21T11:00:00Z',
+    granted: { spec: spec({ scope: '' }), actions: [], ttl_seconds: 0, confirmed_high_risk: false, high_risk: null, ...granted },
+    decided_at: null,
+    decided_by: '',
+    decided_via: '',
+    decision_note: '',
+    expires_at: null,
+    claimed_at: null,
+    token_prefix: '',
+    revoked_at: null,
+    revoked_by: '',
+    revoke_reason: '',
+    use_count: 0,
+    approvals_used: 0,
+    mutations_used: 0,
+    last_used_at: null,
+    created_at: '2026-12-20T11:00:00Z',
+    updated_at: '2026-12-20T11:00:00Z',
+    ...rest,
+  };
+}
+
+// --- grouping and counts -----------------------------------------------------
+
+test('every effective status lands in exactly one section', () => {
+  assert.equal(approvalTokenSection('pending'), 'pending');
+  assert.equal(approvalTokenSection('approved'), 'active');
+  assert.equal(approvalTokenSection('active'), 'active');
+  for (const status of ['expired', 'denied', 'revoked', 'request_expired', 'something_new']) {
+    assert.equal(approvalTokenSection(status), 'history', status);
+  }
+});
+
+test('tokens group by the effective status, not the stored one, and keep the server order', () => {
+  const tokens = [
+    token({ id: 'p1' }),
+    token({ id: 'lapsed', status: 'pending', effective_status: 'request_expired' }),
+    token({ id: 'a1', status: 'active', effective_status: 'active', active: true }),
+    token({ id: 'unclaimed', status: 'approved', effective_status: 'approved' }),
+    token({ id: 'old', status: 'active', effective_status: 'expired' }),
+    token({ id: 'd1', status: 'denied', effective_status: 'denied' }),
+    token({ id: 'r1', status: 'revoked', effective_status: 'revoked' }),
+    token({ id: 'p2' }),
+  ];
+  const groups = groupApprovalTokens(tokens);
+  assert.deepEqual(groups.pending.map((t) => t.id), ['p1', 'p2']);
+  assert.deepEqual(groups.active.map((t) => t.id), ['a1', 'unclaimed']);
+  assert.deepEqual(groups.history.map((t) => t.id), ['lapsed', 'old', 'd1', 'r1']);
+  assert.deepEqual(approvalTokenCounts(tokens), { pending: 2, active: 2 });
+});
+
+test('an empty or missing list counts zero', () => {
+  assert.deepEqual(groupApprovalTokens([]), { pending: [], active: [], history: [] });
+  assert.deepEqual(approvalTokenCounts([]), { pending: 0, active: 0 });
+});
+
+// --- formatting ---------------------------------------------------------------
+
+test('durations read in the largest units that matter', () => {
+  assert.equal(formatDuration(0), 'less than a minute');
+  assert.equal(formatDuration(59), 'less than a minute');
+  assert.equal(formatDuration(60), '1m');
+  assert.equal(formatDuration(45 * 60), '45m');
+  assert.equal(formatDuration(3600), '1h');
+  assert.equal(formatDuration(5400), '1h 30m');
+  assert.equal(formatDuration(86400), '1d');
+  assert.equal(formatDuration(86400 + 4 * 3600 + 59), '1d 4h');
+  assert.equal(formatDuration(30 * 86400), '30d');
+  assert.equal(formatDuration(-5), 'less than a minute');
+});
+
+test('the time label says what the clock means for each status', () => {
+  assert.equal(approvalTokenTimeLabel(token(), NOW), 'Request lapses in 23h');
+  assert.equal(
+    approvalTokenTimeLabel(token({ status: 'active', effective_status: 'active', expires_at: '2026-12-20T12:42:00Z' }), NOW),
+    'Expires in 42m',
+  );
+  assert.equal(
+    approvalTokenTimeLabel(token({ status: 'approved', effective_status: 'approved', expires_at: '2026-12-20T13:00:00Z' }), NOW),
+    'Expires in 1h · not claimed yet',
+  );
+  assert.equal(approvalTokenTimeLabel(token({ effective_status: 'expired' }), NOW), 'Expired');
+  assert.equal(approvalTokenTimeLabel(token({ effective_status: 'request_expired' }), NOW), 'Request lapsed');
+  assert.equal(approvalTokenTimeLabel(token({ effective_status: 'denied' }), NOW), 'Denied');
+  assert.equal(approvalTokenTimeLabel(token({ effective_status: 'revoked' }), NOW), 'Revoked');
+  // A pending row read a moment after its window closed still says lapsed.
+  assert.equal(approvalTokenTimeLabel(token({ request_expires_at: '2026-12-20T11:59:00Z' }), NOW), 'Request lapsed');
+});
+
+test('the scope summary names what the token reaches', () => {
+  assert.equal(approvalScopeSummary(spec({ scope: 'request', request_id: 'req_1' })), 'Request req_1');
+  assert.equal(
+    approvalScopeSummary(spec({ operations: ['gmail.archive_threads', 'gmail.send_email'] })),
+    'Operations: gmail.archive_threads, gmail.send_email',
+  );
+  assert.equal(approvalScopeSummary(spec({ scope: 'providers', providers: ['gmail', 'slack'] })), 'Providers: gmail, slack');
+  assert.equal(approvalScopeSummary(spec({ scope: 'all_standard' })), 'All standard operations');
+  assert.equal(
+    approvalScopeSummary(spec({ scope: 'all_standard', accounts: ['alice@example.com'], exclude_self: true })),
+    'All standard operations · accounts alice@example.com · not its own proposals',
+  );
+  assert.equal(
+    approvalScopeSummary(spec({ scope: 'all_standard', proposer_principals: ['workflow:example'] })),
+    'All standard operations · proposed by workflow:example',
+  );
+  assert.equal(approvalScopeSummary(spec({ scope: '' })), 'No scope');
+});
+
+test('budgets show what a granted token has used against its caps', () => {
+  const active = token({
+    status: 'active',
+    effective_status: 'active',
+    granted: { spec: spec({ max_approvals: 3, max_mutations: 0, max_mutations_per_request: 25 }), actions: ['approve'], ttl_seconds: 3600 },
+    approvals_used: 1,
+    mutations_used: 4,
+  });
+  assert.deepEqual(approvalTokenBudgets(active), ['Approvals 1 / 3', 'Mutations 4 · no cap', 'At most 25 per request']);
+});
+
+test('a pending token shows the caps it asks for', () => {
+  const pending = token({ requested: { spec: spec({ max_approvals: 5, max_mutations: 100, operations: ['gmail.archive_threads'] }) } });
+  assert.deepEqual(approvalTokenBudgets(pending), ['Up to 5 approvals', 'Up to 100 mutations']);
+  assert.deepEqual(approvalTokenBudgets(token()), ['No approval cap', 'No mutation cap']);
+});
+
+test('a high-risk request is one that asks for an explicit opt-in operation', () => {
+  assert.equal(approvalTokenIsHighRisk(token()), false);
+  assert.equal(approvalTokenIsHighRisk(token({ requested: { high_risk: [] } })), false);
+  assert.equal(approvalTokenIsHighRisk(token({ requested: { high_risk: ['gmail.send_email'] } })), true);
+});
+
+test('a use reads as what the token did, and why it was refused', () => {
+  assert.equal(
+    approvalTokenUseSummary({ action: 'approve', allowed: true, refusal_reason: '', mutation_count: 3 }),
+    'approve · 3 mutations',
+  );
+  assert.equal(approvalTokenUseSummary({ action: 'reject', allowed: true, refusal_reason: '', mutation_count: 1 }), 'reject · 1 mutation');
+  assert.equal(approvalTokenUseSummary({ action: 'cancel', allowed: true, refusal_reason: '', mutation_count: 0 }), 'cancel');
+  assert.equal(
+    approvalTokenUseSummary({ action: 'approve', allowed: false, refusal_reason: 'outside the granted scope', mutation_count: 0 }),
+    'approve refused: outside the granted scope',
+  );
+  assert.equal(approvalTokenUseSummary({ action: 'expired', allowed: false, refusal_reason: '', mutation_count: 0 }), 'expired refused');
+});
+
+// --- the actor badge ------------------------------------------------------------
+
+test('a request a token approved carries an unmistakable badge naming the token', () => {
+  assert.equal(APPROVAL_TOKEN_ACTOR_PREFIX, 'approval-token:');
+  assert.deepEqual(approvalTokenActorBadge('approval-token:abcdefgh23456789'), {
+    tokenId: 'abcdefgh23456789',
+    label: 'Approved by temporary token abcdefgh23456789',
+  });
+  assert.deepEqual(approvalTokenActorBadge('approval-token:abc', 'rejected'), {
+    tokenId: 'abc',
+    label: 'Denied by temporary token abc',
+  });
+});
+
+test('a human or policy approval has no token badge', () => {
+  for (const value of ['', 'api-reviewer:phone', 'policy:inbox-cleanup', 'approval-token:', 'approval-token:  ', ' approval-token:abc', null, undefined]) {
+    assert.equal(approvalTokenActorBadge(value), null, String(value));
+  }
+});
+
+// --- tiers and operation choices --------------------------------------------------
+
+test('an operation the catalog does not classify is treated as explicit opt-in, as the server does', () => {
+  assert.equal(delegationTierFor('gmail.archive_threads', TIERS), 'standard');
+  assert.equal(delegationTierFor('gmail.send_email', TIERS), 'explicit_opt_in');
+  assert.equal(delegationTierFor('brand_new.operation', TIERS), 'explicit_opt_in');
+  assert.equal(delegationTierFor('gmail.archive_threads', []), 'explicit_opt_in');
+});
+
+test('standard operations start checked; high-risk ones start unchecked', () => {
+  const pending = token({
+    requested: {
+      spec: spec({ operations: ['gmail.archive_threads', 'gmail.send_email'] }),
+      high_risk: ['gmail.send_email'],
+    },
+  });
+  assert.deepEqual(approvalOperationChoices(pending, TIERS), [
+    { operation: 'gmail.archive_threads', highRisk: false, defaultSelected: true, locked: false },
+    { operation: 'gmail.send_email', highRisk: true, defaultSelected: false, locked: false },
+  ]);
+  const draft = initialApprovalDraft(pending, approvalOperationChoices(pending, TIERS));
+  assert.deepEqual(draft.operations, ['gmail.archive_threads']);
+  assert.equal(draft.confirmedHighRisk, false);
+});
+
+test('the server high_risk list wins even when the catalog is missing', () => {
+  const pending = token({ requested: { spec: spec({ operations: ['slack.send_message'] }), high_risk: ['slack.send_message'] } });
+  assert.deepEqual(approvalOperationChoices(pending, []), [
+    { operation: 'slack.send_message', highRisk: true, defaultSelected: false, locked: false },
+  ]);
+});
+
+test('a request-scoped token lists its target request operations: standard ones locked in, high-risk ones to opt into', () => {
+  const pending = token({ requested: { spec: spec({ scope: 'request', request_id: 'req_1' }) } });
+  assert.deepEqual(approvalOperationChoices(pending, TIERS, ['gmail.send_email', 'gmail.archive_threads', 'gmail.archive_threads']), [
+    { operation: 'gmail.archive_threads', highRisk: false, defaultSelected: true, locked: true },
+    { operation: 'gmail.send_email', highRisk: true, defaultSelected: false, locked: false },
+  ]);
+});
+
+test('provider and all-standard scopes have no operation checkboxes', () => {
+  assert.deepEqual(approvalOperationChoices(token({ requested: { spec: spec({ scope: 'providers', providers: ['gmail'] }) } }), TIERS), []);
+  assert.deepEqual(approvalOperationChoices(token({ requested: { spec: spec({ scope: 'all_standard' }) } }), TIERS, ['gmail.archive_threads']), []);
+});
+
+test('ttl choices only ever shorten the requested ttl', () => {
+  assert.deepEqual(ttlChoices(3600).map((c) => c.ttl), [null, '15m']);
+  assert.equal(ttlChoices(3600)[0].label, 'As asked (1h)');
+  assert.deepEqual(ttlChoices(7 * 86400).map((c) => c.ttl), [null, '15m', '1h', '4h', '1d']);
+  assert.deepEqual(ttlChoices(60).map((c) => c.ttl), [null]);
+});
+
+// --- building the approval ---------------------------------------------------------
+
+function approve(pending, edit = () => {}, target) {
+  const choices = approvalOperationChoices(pending, TIERS, target);
+  const draft = initialApprovalDraft(pending, choices);
+  edit(draft);
+  return buildApprovalDecision(pending, draft, choices);
+}
+
+test('approving as asked sends the standard operations and nothing it does not need', () => {
+  assert.deepEqual(approve(token()), {
+    ok: true,
+    input: { operations: ['gmail.archive_threads', 'gmail.label_threads'] },
+  });
+});
+
+test('a high-risk operation is left out of the grant unless it is checked', () => {
+  const pending = token({
+    requested: { spec: spec({ operations: ['gmail.archive_threads', 'gmail.send_email'] }), high_risk: ['gmail.send_email'] },
+  });
+  assert.deepEqual(approve(pending), { ok: true, input: { operations: ['gmail.archive_threads'] } });
+});
+
+test('a checked high-risk operation needs the explicit confirmation', () => {
+  const pending = token({
+    requested: { spec: spec({ operations: ['gmail.archive_threads', 'gmail.send_email'] }), high_risk: ['gmail.send_email'] },
+  });
+  const unconfirmed = approve(pending, (d) => d.operations.push('gmail.send_email'));
+  assert.equal(unconfirmed.ok, false);
+  assert.match(unconfirmed.error, /confirm/i);
+  assert.deepEqual(
+    approve(pending, (d) => {
+      d.operations.push('gmail.send_email');
+      d.confirmedHighRisk = true;
+    }),
+    { ok: true, input: { operations: ['gmail.archive_threads', 'gmail.send_email'], confirmed_high_risk: true } },
+  );
+});
+
+test('the confirmation alone grants nothing high-risk', () => {
+  const pending = token({
+    requested: { spec: spec({ operations: ['gmail.archive_threads', 'gmail.send_email'] }), high_risk: ['gmail.send_email'] },
+  });
+  assert.deepEqual(approve(pending, (d) => { d.confirmedHighRisk = true; }), { ok: true, input: { operations: ['gmail.archive_threads'] } });
+});
+
+test('a request made only of high-risk operations cannot be approved with none checked', () => {
+  const pending = token({ requested: { spec: spec({ operations: ['gmail.send_email'] }), high_risk: ['gmail.send_email'] } });
+  const result = approve(pending);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /at least one operation/i);
+});
+
+test('an operation the agent never asked for cannot be smuggled into the grant', () => {
+  const result = approve(token(), (d) => d.operations.push('gmail.delete_label'));
+  assert.deepEqual(result, { ok: true, input: { operations: ['gmail.archive_threads', 'gmail.label_threads'] } });
+});
+
+test('a request-scoped approval names only the confirmed high-risk operations of the target', () => {
+  const pending = token({ requested: { spec: spec({ scope: 'request', request_id: 'req_1' }) } });
+  const target = ['gmail.archive_threads', 'gmail.send_email'];
+  const blocked = approve(pending, (d) => d.operations.push('gmail.send_email'), target);
+  assert.equal(blocked.ok, false);
+  assert.deepEqual(
+    approve(pending, (d) => { d.operations.push('gmail.send_email'); d.confirmedHighRisk = true; }, target),
+    { ok: true, input: { operations: ['gmail.send_email'], confirmed_high_risk: true } },
+  );
+  // Nothing high-risk checked: the server decides the target as asked.
+  assert.deepEqual(approve(pending, () => {}, target), { ok: true, input: {} });
+  // Locked standard operations cannot be unchecked into a narrower request grant.
+  assert.deepEqual(approve(pending, (d) => { d.operations = []; }, target), { ok: true, input: {} });
+});
+
+test('actions narrow to a non-empty subset of what was asked', () => {
+  assert.deepEqual(approve(token(), (d) => { d.actions = ['approve']; }), {
+    ok: true,
+    input: { operations: ['gmail.archive_threads', 'gmail.label_threads'], actions: ['approve'] },
+  });
+  const none = approve(token(), (d) => { d.actions = []; });
+  assert.equal(none.ok, false);
+  assert.match(none.error, /action/i);
+  assert.deepEqual(approve(token(), (d) => { d.actions = ['approve', 'reject', 'supersede']; }).input.actions, undefined);
+});
+
+test('caps may tighten what was asked, never loosen or drop it', () => {
+  const capped = token({ requested: { spec: spec({ operations: ['gmail.archive_threads'], max_approvals: 5 }) } });
+  assert.equal(initialApprovalDraft(capped, []).maxApprovals, '5');
+  assert.equal(initialApprovalDraft(token(), []).maxApprovals, '');
+  assert.deepEqual(approve(capped, (d) => { d.maxApprovals = '2'; }).input.max_approvals, 2);
+  assert.equal(approve(capped, (d) => { d.maxApprovals = '5'; }).input.max_approvals, undefined);
+  for (const bad of ['6', '0', '', '-1', '2.5', 'two']) {
+    const result = approve(capped, (d) => { d.maxApprovals = bad; });
+    assert.equal(result.ok, false, bad);
+    assert.match(result.error, /approvals/i);
+  }
+  // No cap was asked: one may be added, and blank or 0 keeps none.
+  assert.deepEqual(approve(token(), (d) => { d.maxMutations = '50'; d.maxMutationsPerRequest = ' 10 '; }).input, {
+    operations: ['gmail.archive_threads', 'gmail.label_threads'],
+    max_mutations: 50,
+    max_mutations_per_request: 10,
+  });
+  assert.equal(approve(token(), (d) => { d.maxMutations = '0'; }).input.max_mutations, undefined);
+});
+
+test('accounts narrow to a non-empty subset, or may be added when none were asked', () => {
+  const scoped = token({ requested: { spec: spec({ operations: ['gmail.archive_threads'], accounts: ['alice@example.com', 'bob@example.com'] }) } });
+  assert.deepEqual(initialApprovalDraft(scoped, []).accounts, ['alice@example.com', 'bob@example.com']);
+  assert.deepEqual(approve(scoped, (d) => { d.accounts = ['bob@example.com']; }).input.accounts, ['bob@example.com']);
+  assert.equal(approve(scoped).input.accounts, undefined);
+  const dropped = approve(scoped, (d) => { d.accounts = []; });
+  assert.equal(dropped.ok, false);
+  assert.match(dropped.error, /account/i);
+  assert.deepEqual(
+    approve(token(), (d) => { d.extraAccounts = 'alice@example.com, , bob@example.com, alice@example.com'; }).input.accounts,
+    ['alice@example.com', 'bob@example.com'],
+  );
+});
+
+test('providers narrow to a non-empty subset of what was asked', () => {
+  const providers = token({ requested: { spec: spec({ scope: 'providers', providers: ['gmail', 'slack'] }) } });
+  assert.deepEqual(approve(providers), { ok: true, input: {} });
+  assert.deepEqual(approve(providers, (d) => { d.providers = ['slack']; }), { ok: true, input: { providers: ['slack'] } });
+  assert.equal(approve(providers, (d) => { d.providers = []; }).ok, false);
+  assert.deepEqual(approve(providers, (d) => { d.providers = ['slack', 'calendar']; }), { ok: true, input: { providers: ['slack'] } });
+});
+
+test('exclude_self may be added and never dropped', () => {
+  assert.equal(approve(token(), (d) => { d.excludeSelf = true; }).input.exclude_self, true);
+  const asked = token({ requested: { spec: spec({ operations: ['gmail.archive_threads'], exclude_self: true }) } });
+  assert.equal(initialApprovalDraft(asked, []).excludeSelf, true);
+  assert.equal(approve(asked).input.exclude_self, undefined);
+  assert.equal(approve(asked, (d) => { d.excludeSelf = false; }).input.exclude_self, undefined);
+});
+
+test('a shorter ttl and a note ride along', () => {
+  assert.deepEqual(approve(token(), (d) => { d.ttl = '15m'; d.note = '  only this morning  '; }).input, {
+    operations: ['gmail.archive_threads', 'gmail.label_threads'],
+    ttl: '15m',
+    note: 'only this morning',
+  });
+  assert.equal(approve(token(), (d) => { d.note = '   '; }).input.note, undefined);
+});
+
+// --- the API client -------------------------------------------------------------------
+
+const CONFIG = { baseUrl: 'https://pdw.example.com', clientName: 'phone', token: 'reviewer-secret' };
+
+async function withFetch(reply, run) {
+  const calls = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init, body: init.body ? JSON.parse(init.body) : undefined, headers: new Headers(init.headers) });
+    return new Response(JSON.stringify(reply), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  try {
+    const result = await run();
+    return { result, calls };
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+test('list reads the review surface with the reviewer bearer and optional filters', async () => {
+  const { result, calls } = await withFetch({ approval_tokens: [token()] }, () => listApprovalTokens(CONFIG));
+  assert.equal(result.length, 1);
+  assert.equal(calls[0].url, 'https://pdw.example.com/api/mutations/approval-tokens');
+  assert.equal(calls[0].headers.get('Authorization'), 'Bearer phone:reviewer-secret');
+  assert.equal(calls[0].headers.get('X-PDW-Client'), 'phone');
+  const filtered = await withFetch({ approval_tokens: null }, () => listApprovalTokens(CONFIG, { statuses: ['pending', 'active'], limit: 20 }));
+  assert.deepEqual(filtered.result, []);
+  assert.equal(filtered.calls[0].url, 'https://pdw.example.com/api/mutations/approval-tokens?status=pending%2Cactive&limit=20');
+});
+
+test('get reads one token with its uses and the delegation tiers', async () => {
+  const { result, calls } = await withFetch(
+    { approval_token: token(), uses: null, unclaimed_approved_count: 2, delegation_tiers: TIERS },
+    () => getApprovalToken(CONFIG, 'a/b'),
+  );
+  assert.equal(calls[0].url, 'https://pdw.example.com/api/mutations/approval-tokens/a%2Fb');
+  assert.deepEqual(result.uses, []);
+  assert.equal(result.unclaimed_approved_count, 2);
+  assert.equal(result.delegation_tiers.length, 4);
+});
+
+test('approve and deny say they were decided on the phone', async () => {
+  const approved = await withFetch({ approval_token: token({ status: 'approved' }) }, () =>
+    approveApprovalToken(CONFIG, 'tok1', { operations: ['gmail.archive_threads'], decided_via: 'web' }),
+  );
+  assert.equal(approved.calls[0].url, 'https://pdw.example.com/api/mutations/approval-tokens/tok1/approve');
+  assert.equal(approved.calls[0].init.method, 'POST');
+  assert.deepEqual(approved.calls[0].body, { operations: ['gmail.archive_threads'], decided_via: 'phone' });
+  assert.equal(approved.result.status, 'approved');
+
+  const denied = await withFetch({ approval_token: token({ status: 'denied' }) }, () => denyApprovalToken(CONFIG, 'tok1', '  too broad '));
+  assert.equal(denied.calls[0].url, 'https://pdw.example.com/api/mutations/approval-tokens/tok1/deny');
+  assert.deepEqual(denied.calls[0].body, { note: 'too broad', decided_via: 'phone' });
+  const bare = await withFetch({ approval_token: token({ status: 'denied' }) }, () => denyApprovalToken(CONFIG, 'tok1'));
+  assert.deepEqual(bare.calls[0].body, { decided_via: 'phone' });
+});
+
+test('revoke posts the optional reason', async () => {
+  const revoked = await withFetch({ approval_token: token({ status: 'revoked' }) }, () => revokeApprovalToken(CONFIG, 'tok1', 'done with it'));
+  assert.equal(revoked.calls[0].url, 'https://pdw.example.com/api/mutations/approval-tokens/tok1/revoke');
+  assert.deepEqual(revoked.calls[0].body, { reason: 'done with it' });
+  const bare = await withFetch({ approval_token: token({ status: 'revoked' }) }, () => revokeApprovalToken(CONFIG, 'tok1', ' '));
+  assert.deepEqual(bare.calls[0].body, {});
+});
+
+test('a refusal surfaces the server error', async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ error: 'max_approvals may narrow the requested 5, not widen it' }), { status: 400 });
+  try {
+    await assert.rejects(() => approveApprovalToken(CONFIG, 'tok1', { max_approvals: 9 }), /may narrow the requested 5/);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

@@ -4,16 +4,18 @@ import { AppState, Pressable, RefreshControl, SectionList, StyleSheet } from 're
 
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
+import { ApprovalTokensRow } from '@/components/approval-tokens-row';
 import { InboxRow } from '@/components/inbox-row';
 import { PolicySwitches } from '@/components/policy-switches';
 import { STATUS_COLORS } from '@/components/status-pill';
 import { UndoBar, useDecidedRequestIds } from '@/components/undo-bar';
-import { Spacing } from '@/constants/theme';
+import { Palette, Spacing } from '@/constants/theme';
 import { connectFeedLogger } from '@/features/feed/engagement';
 import { ReviewToFeedDoor } from '@/features/feed/review-door-card';
 import { useLiveRefresh } from '@/hooks/use-live-refresh';
 import { useTheme } from '@/hooks/use-theme';
-import { getMutationRequest, listMutationRequests, type MutationRequest } from '@/lib/api';
+import { getMutationRequest, listApprovalTokens, listMutationRequests, type MutationRequest } from '@/lib/api';
+import { approvalTokenActorBadge, approvalTokenCounts } from '@/lib/approval-tokens';
 import type { AppConfig } from '@/lib/config';
 import { peekMutationRequests, rememberMutationRequests, subscribeMutationRequests } from '@/lib/mutation-cache';
 import { prefetchMutationRequest, prefetchPendingRequests } from '@/lib/review-prefetch';
@@ -44,6 +46,19 @@ export default function MutationsScreen() {
   const [known, setKnown] = useState(() => peekMutationRequests() !== null);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Temporary approval tokens waiting on Zach and active now; null until the
+  // first read lands, or when the server does not offer them.
+  const [tokenCounts, setTokenCounts] = useState<{ pending: number; active: number } | null>(null);
+
+  // The token counts ride the list's own refresh, but never hold it up or
+  // fail it: a failed read keeps the last counts.
+  const loadTokenCounts = useCallback(async () => {
+    try {
+      setTokenCounts(approvalTokenCounts(await listApprovalTokens(config, { statuses: ['pending', 'approved', 'active'], limit: 100 })));
+    } catch {
+      // Keep what is on screen.
+    }
+  }, [config]);
 
   // silent: the lifecycle's re-read (focus, resume, once a minute) keeps the
   // rows on screen with no spinner, and a failure leaves them without a
@@ -51,6 +66,7 @@ export default function MutationsScreen() {
   const load = useCallback(
     async (silent = false) => {
       if (!silent) setRefreshing(true);
+      void loadTokenCounts();
       try {
         const list = rememberMutationRequests(await listMutationRequests(config));
         setRequests(list);
@@ -63,7 +79,7 @@ export default function MutationsScreen() {
         if (!silent) setRefreshing(false);
       }
     },
-    [config],
+    [config, loadTokenCounts],
   );
 
   // Opening the app, coming back to it, or returning to this tab shows what
@@ -146,6 +162,7 @@ export default function MutationsScreen() {
       <SectionList
         contentContainerStyle={{ paddingBottom: tabSpace }}
         sections={sections}
+        ListHeaderComponent={tokenCounts ? <ApprovalTokensRow counts={tokenCounts} onPress={() => router.push('/approval-tokens')} /> : null}
         ListFooterComponent={<PolicySwitches config={config} />}
         keyExtractor={(item) => item.id}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pull} />}
@@ -179,6 +196,7 @@ export default function MutationsScreen() {
               { text: item.status.replace(/_/g, ' '), color: STATUS_COLORS[item.status] },
               { text: `${item.mutation_count} mutation${item.mutation_count === 1 ? '' : 's'}` },
               ...policyListLabel(item),
+              ...tokenListLabel(item),
             ]}
             onPressIn={() => prefetchRequest(config, item.id)}
             onPress={() => {
@@ -211,4 +229,9 @@ function policyListLabel(request: MutationRequest): { text: string }[] {
   const badge = policyBadge(request);
   if (!badge || (badge.decision !== 'would_approve' && badge.decision !== 'approved')) return [];
   return [{ text: badge.decision === 'approved' ? 'auto-approved' : 'would auto-approve' }];
+}
+
+// A request a temporary approval token decided says so on its row.
+function tokenListLabel(request: MutationRequest): { text: string; color: string }[] {
+  return approvalTokenActorBadge(request.approved_by) ? [{ text: 'via temporary token', color: Palette.organize }] : [];
 }

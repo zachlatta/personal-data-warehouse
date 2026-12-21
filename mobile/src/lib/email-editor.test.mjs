@@ -283,6 +283,7 @@ test('real EmailRichEditor component reverts to builtHtml (not live initialHtml 
 
 test('real MutationReview screen flushes live email editor HTML on Approve before deciding', async () => {
   const mutationReview = require('./mutation-review.ts');
+  const approvalTokens = require('./approval-tokens.ts');
   const makeRequest = () => ({
     id: 'req-1',
     title: 'Send email',
@@ -369,6 +370,7 @@ test('real MutationReview screen flushes live email editor HTML on Approve befor
       },
       '@/lib/format': { formatWhen: () => '', pretty: (v) => JSON.stringify(v) },
       '@/lib/mutation-review': mutationReview,
+      '@/lib/approval-tokens': approvalTokens,
       '@/lib/mutation-cache': {
         peekMutationRequest: () => req,
         peekReviewQueue: () => [req],
