@@ -135,13 +135,14 @@ func (s *Service) origin() string {
 	return parsed.Scheme + "://" + parsed.Host
 }
 
-// allowedOrigin admits a POST from a sandboxed frame (Origin "null") or from
-// PDW itself, and echoes it for CORS so the frame can read the answer. The
-// GET page is never served with CORS headers: its signed parameters stay
+// allowInlineOrigin admits a POST to an inline frame (this mutation review
+// one, or the approval token one) from a sandboxed frame (Origin "null") or
+// from PDW itself, and echoes it for CORS so the frame can read the answer.
+// The GET page is never served with CORS headers: its signed parameters stay
 // unreadable to every other document.
-func (h *inlineReview) allowedOrigin(w http.ResponseWriter, r *http.Request) bool {
+func allowInlineOrigin(w http.ResponseWriter, r *http.Request, pdwOrigin string) bool {
 	origin := r.Header.Get("Origin")
-	if origin != "null" && (origin == "" || origin != h.service.origin()) {
+	if origin != "null" && (origin == "" || origin != pdwOrigin) {
 		inlineJSON(w, http.StatusForbidden, map[string]any{"error": "cross-origin request refused"})
 		return false
 	}
@@ -151,7 +152,7 @@ func (h *inlineReview) allowedOrigin(w http.ResponseWriter, r *http.Request) boo
 }
 
 func (h *inlineReview) requireAuthorizedPost(w http.ResponseWriter, r *http.Request, requestID string, maxBytes int64) bool {
-	if !h.allowedOrigin(w, r) {
+	if !allowInlineOrigin(w, r, h.service.origin()) {
 		return false
 	}
 	if maxBytes > 0 {

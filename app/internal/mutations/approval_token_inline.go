@@ -197,13 +197,9 @@ func (h *approvalTokenInline) page(w http.ResponseWriter, r *http.Request, token
 // decide is the secret form: Origin, signature, lockout, then the master
 // secret, then the same store decision the review API makes.
 func (h *approvalTokenInline) decide(w http.ResponseWriter, r *http.Request, tokenID, action string) {
-	origin := r.Header.Get("Origin")
-	if origin != "null" && (origin == "" || origin != h.service.origin()) {
-		inlineJSON(w, http.StatusForbidden, map[string]any{"error": "cross-origin request refused"})
+	if !allowInlineOrigin(w, r, h.service.origin()) {
 		return
 	}
-	w.Header().Set("Access-Control-Allow-Origin", origin)
-	w.Header().Add("Vary", "Origin")
 	if r.URL.Query().Has("secret") {
 		inlineJSON(w, http.StatusBadRequest, map[string]any{"error": "the secret goes in the form body, never the URL"})
 		return
@@ -270,7 +266,8 @@ func (h *approvalTokenInline) decide(w http.ResponseWriter, r *http.Request, tok
 }
 
 // decodeStrictBytes decodes one JSON object refusing unknown fields; an
-// empty payload is an empty object.
+// empty payload is an empty object. decodeStrictJSON reads a request body
+// into it.
 func decodeStrictBytes(raw string, into any) error {
 	if raw == "" {
 		return nil

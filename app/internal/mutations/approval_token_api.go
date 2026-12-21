@@ -3,7 +3,6 @@ package mutations
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -98,15 +97,7 @@ func decodeStrictJSON(r *http.Request, into any, optional bool) error {
 		}
 		return errors.New("a JSON body is required")
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(into); err != nil {
-		return err
-	}
-	if dec.More() {
-		return errors.New("one JSON object expected")
-	}
-	return nil
+	return decodeStrictBytes(string(raw), into)
 }
 
 // apiApprovalTokenError maps the token errors to their status.
