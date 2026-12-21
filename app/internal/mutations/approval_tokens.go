@@ -218,12 +218,6 @@ func (t ApprovalToken) Exhausted() bool {
 		(g.MaxMutations > 0 && t.MutationsUsed >= g.MaxMutations)
 }
 
-// HasHighRiskRequest reports whether the agent asked for an explicit opt-in
-// operation, which the review should flag.
-func (t ApprovalToken) HasHighRiskRequest() bool {
-	return len(explicitOptInOperations(t.RequestedSpec.Operations)) > 0
-}
-
 func explicitOptInOperations(ops []string) []string {
 	var out []string
 	for _, op := range ops {
