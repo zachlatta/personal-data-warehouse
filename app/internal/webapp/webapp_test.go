@@ -537,3 +537,49 @@ if (m.Messages.isOutgoingMessageMutation({ provider: "gmail", operation: "gmail.
 		t.Fatalf("bundle failed in node: %v\n%s", err, out)
 	}
 }
+
+// Approval tokens live under Review: the shell serves /approval-tokens and
+// a token's page (the route a token request's push alert opens), preloads the
+// view's modules, and routes it with the Review tab highlighted.
+func TestApprovalTokenPagesServeTheShellUnderReview(t *testing.T) {
+	srv := newServer(t)
+	for _, path := range []string{"/approval-tokens", "/approval-tokens/", "/approval-tokens/abcdefgh23456712"} {
+		resp, body := get(t, srv.URL+path)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(body, `id="nav"`) {
+			t.Fatalf("GET %s = %d, not the SPA shell", path, resp.StatusCode)
+		}
+		for _, module := range []string{"approval_tokens.js", "approval_token_view.js", "approval_token_form.js"} {
+			if !strings.Contains(body, `rel="modulepreload" href="/app/`+module+`?v=`) {
+				t.Fatalf("the shell does not preload %s", module)
+			}
+		}
+	}
+	_, shell := get(t, srv.URL+"/timeline")
+	if strings.Contains(shell, `href="/approval-tokens"`) {
+		t.Fatal("approval tokens is a Review sub-page, not a header tab")
+	}
+	_, app := get(t, srv.URL+"/app/app.js")
+	if !regexp.MustCompile(`approval-tokens[^\n]*view: approvalTokensView, nav: "mutation-review"`).MatchString(app) {
+		t.Fatal("app.js does not route /approval-tokens to its view under the Review tab")
+	}
+}
+
+// The approval token inline frame runs the SPA's own modules: the bundle
+// carries the form and the rules it shares with /approval-tokens.
+func TestInlineApprovalTokenBundleCarriesTheSharedModules(t *testing.T) {
+	css, js, err := InlineApprovalTokenBundle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"global.PDWApprovalToken", "approvalFormModel", "renderApprovalForm", "HIGH_RISK_LABEL"} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("bundle lacks %s", want)
+		}
+	}
+	if regexp.MustCompile(`(?m)^\s*(import|export)\s`).MatchString(js) {
+		t.Fatal("bundle still has ES module syntax")
+	}
+	if !strings.Contains(css, ".atf-risk-badge") {
+		t.Fatal("bundle CSS lacks the approval form styles")
+	}
+}

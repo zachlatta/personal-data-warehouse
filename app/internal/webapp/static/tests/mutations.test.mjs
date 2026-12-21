@@ -1086,3 +1086,16 @@ test("isOutgoingMessageMutation covers Slack, Gmail, and SMS sends", async () =>
   assert.equal(isOutgoingMessageMutation({ provider: "gmail", operation: "gmail.archive_threads" }), false);
   assert.equal(isOutgoingMessageMutation({ provider: "slack", operation: "slack.mark_conversation_read" }), false);
 });
+
+// --- delegated approvals --------------------------------------------------------
+
+import { approvalTokenBadge } from "../approval_token_view.js";
+
+test("a request approved by a temporary token carries a badge linking to the token", () => {
+  const badge = approvalTokenBadge({ id: "req-1", status: "approved", approved_by: "approval-token:qrstuvwx23456712" });
+  assert.equal(badge.label, "Approved by temporary token qrstuvwx");
+  assert.equal(badge.href, "/approval-tokens/qrstuvwx23456712");
+  // Zach's own approval and a policy's never read as delegated.
+  assert.equal(approvalTokenBadge({ approved_by: "app:web" }), null);
+  assert.equal(approvalTokenBadge({ approved_by: "policy:inbox-archive" }), null);
+});

@@ -329,6 +329,94 @@ func (s *PostgresStore) CountUnclaimedApprovedTokens(ctx context.Context, now ti
 	return n, err
 }
 
+// CountUnclaimedApprovedRequestsForToken counts the requests this token
+// approved that no worker has claimed yet: exactly what revoking it now
+// sends back to review.
+func (s *PostgresStore) CountUnclaimedApprovedRequestsForToken(ctx context.Context, tokenID string) (int, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	if err := s.EnsureTables(ctx); err != nil {
+		return 0, err
+	}
+	var n int
+	err := queryRowContext(ctx, s.db, `SELECT count(*) FROM @upstream_mutation_requests WHERE status = 'approved' AND approved_by = $1`,
+		ApprovalTokenActorPrefix+tokenID).Scan(&n)
+	return n, err
+}
+
+// ApprovalTokenIDsWithPrefix lists up to two token ids starting with prefix
+// (lower-case base32, already validated by the caller), so a lookup can tell
+// a unique prefix from an ambiguous one.
+func (s *PostgresStore) ApprovalTokenIDsWithPrefix(ctx context.Context, prefix string) ([]string, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	if err := s.EnsureTables(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := queryContext(ctx, s.db, `SELECT id FROM @mutation_approval_tokens WHERE starts_with(id, $1) ORDER BY id LIMIT 2`, prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// ApprovalTokenTargetOperation is one operation of the request a
+// request-scoped token names, with its delegation tier, so the review can
+// show (and require opting in to) what approving the token would reach.
+type ApprovalTokenTargetOperation struct {
+	Operation string         `json:"operation"`
+	Provider  string         `json:"provider"`
+	Tier      DelegationTier `json:"tier"`
+}
+
+// ApprovalTokenTarget reads the operations of a request a token names.
+// exists is false when the request does not exist.
+func (s *PostgresStore) ApprovalTokenTarget(ctx context.Context, requestID string) ([]ApprovalTokenTargetOperation, bool, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	if err := s.EnsureTables(ctx); err != nil {
+		return nil, false, err
+	}
+	target, err := requestTargetOf(ctx, s.db, requestID)
+	if err != nil {
+		return nil, false, err
+	}
+	out := make([]ApprovalTokenTargetOperation, 0, len(target.Operations))
+	for op, provider := range target.Operations {
+		out = append(out, ApprovalTokenTargetOperation{Operation: op, Provider: provider, Tier: DelegationTierFor(op)})
+	}
+	slices.SortFunc(out, func(a, b ApprovalTokenTargetOperation) int { return strings.Compare(a.Operation, b.Operation) })
+	return out, target.Exists, nil
+}
+
+// approvalTokenInlineSecretRefused is the attempts-table outcome of a wrong
+// PDW_SECRET_TOKEN typed into the inline approval frame.
+const approvalTokenInlineSecretRefused = "inline_secret_refused"
+
+// CountInlineSecretFailures counts wrong secrets typed into a token
+// request's inline frame; at approvalTokenInlineSecretMaxFailures the frame
+// stops accepting the secret for that request.
+func (s *PostgresStore) CountInlineSecretFailures(ctx context.Context, tokenID string) (int, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	if err := s.EnsureTables(ctx); err != nil {
+		return 0, err
+	}
+	var n int
+	err := queryRowContext(ctx, s.db, `SELECT count(*) FROM @mutation_approval_token_inline_attempts WHERE token_id = $1 AND outcome = $2`,
+		tokenID, approvalTokenInlineSecretRefused).Scan(&n)
+	return n, err
+}
+
 // decideApprovalToken runs fn on the locked token (advisory lock, then the
 // row FOR UPDATE) and commits.
 func (s *PostgresStore) decideApprovalToken(ctx context.Context, id string, fn func(*sql.Tx, ApprovalToken) error) (ApprovalToken, error) {

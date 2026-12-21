@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Approval token request</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --pdw-bg: var(--background, #ffffff);
+    --pdw-fg: var(--foreground, #18181b);
+    --pdw-card: var(--card, #ffffff);
+    --pdw-card-fg: var(--card-foreground, var(--pdw-fg));
+    --pdw-muted: var(--muted, #f4f4f5);
+    --pdw-muted-fg: var(--muted-foreground, #71717a);
+    --pdw-border: var(--border, #e4e4e7);
+    --pdw-primary: var(--primary, #18181b);
+    --pdw-primary-fg: var(--primary-foreground, #fafafa);
+    --pdw-destructive: var(--destructive, #dc2626);
+    --pdw-radius: var(--radius, 0.5rem);
+  }
+  :root[data-theme="dark"] {
+    --pdw-bg: var(--background, #09090b);
+    --pdw-fg: var(--foreground, #fafafa);
+    --pdw-card: var(--card, #18181b);
+    --pdw-muted: var(--muted, #27272a);
+    --pdw-muted-fg: var(--muted-foreground, #a1a1aa);
+    --pdw-border: var(--border, #3f3f46);
+    --pdw-primary: var(--primary, #fafafa);
+    --pdw-primary-fg: var(--primary-foreground, #18181b);
+    --pdw-destructive: var(--destructive, #f87171);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: transparent; }
+  body {
+    font: 13px/1.45 var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif);
+    color: var(--pdw-fg);
+  }
+  .card {
+    background: var(--pdw-card); color: var(--pdw-card-fg);
+    border: 1px solid var(--pdw-border); border-radius: var(--pdw-radius);
+    padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;
+  }
+  header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  h1 { font-size: 14px; font-weight: 600; margin: 0; overflow-wrap: anywhere; }
+  .sub { color: var(--pdw-muted-fg); font-size: 12px; overflow-wrap: anywhere; }
+  .badge {
+    flex: none; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+    background: var(--pdw-muted); color: var(--pdw-fg); white-space: nowrap;
+  }
+  .badge[data-tone="good"] { background: color-mix(in srgb, #16a34a 18%, transparent); }
+  .badge[data-tone="bad"] { background: color-mix(in srgb, var(--pdw-destructive) 20%, transparent); color: var(--pdw-destructive); }
+  .badge[data-tone="wait"] { background: color-mix(in srgb, #d97706 20%, transparent); }
+  ul.mutations { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  li.mutation { border: 1px solid var(--pdw-border); border-radius: calc(var(--pdw-radius) - 2px); padding: 8px 10px; }
+  .row { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .type { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; font-weight: 600; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 6px 0 0; font-size: 12px; }
+  dt { color: var(--pdw-muted-fg); }
+  dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 8.5em; overflow: auto; }
+  .error { color: var(--pdw-destructive); font-size: 12px; overflow-wrap: anywhere; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button {
+    font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+    border-radius: calc(var(--pdw-radius) - 2px); padding: 6px 12px;
+    border: 1px solid var(--pdw-border); background: transparent; color: var(--pdw-fg);
+  }
+  button.primary { background: var(--pdw-primary); color: var(--pdw-primary-fg); border-color: var(--pdw-primary); }
+  button:disabled { opacity: .5; cursor: default; }
+  textarea {
+    width: 100%; min-height: 56px; resize: vertical; font: inherit; font-size: 12px;
+    color: var(--pdw-fg); background: var(--pdw-bg);
+    border: 1px solid var(--pdw-border); border-radius: calc(var(--pdw-radius) - 2px); padding: 6px 8px;
+  }
+  .note { color: var(--pdw-muted-fg); font-size: 11px; }
+  .inline { border-top: 1px solid var(--pdw-border); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .inline iframe { width: 100%; border: 0; height: 120px; background: transparent; color-scheme: normal; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main class="card" id="app" aria-live="polite">
+  <header>
+    <div>
+      <h1 id="title">Approval token request</h1>
+      <div class="sub" id="subtitle">Waiting for the request…</div>
+    </div>
+    <span class="badge" id="status">loading</span>
+  </header>
+  <div class="sub" id="reason" hidden></div>
+  <dl id="facts"></dl>
+  <div class="error" id="highrisk" hidden></div>
+  <div class="error" id="error" hidden></div>
+  <section class="inline" id="inline" hidden>
+    <div class="sub">Review the request</div>
+    <div id="inline-frame"></div>
+    <div class="note" id="inline-note" hidden></div>
+  </section>
+  <div class="actions">
+    <button class="primary" id="open" type="button" disabled>Open in PDW to approve</button>
+    <button id="refresh" type="button" disabled>Refresh status</button>
+    <span class="note" id="updated"></span>
+  </div>
+  <div class="note">Only Zach decides: the frame above shows the request, and approving needs his PDW session in this browser or the PDW secret. The agent cannot approve its own request from here.</div>
+</main>
+<script>
+(function () {
+  "use strict";
+  var PROTOCOL_VERSION = "2026-01-26";
+  var PDW_ORIGIN = "__PDW_ORIGIN__";
+  var INLINE_PATH = "/inline-review/approval-tokens/";
+  var STATUS_TOOL = "approval_token_review_status";
+  var INLINE_TIMEOUT_MS = 8000;
+  var INLINE_REFRESH_LEAD_S = 120;
+  var POLL_MS = 5000;
+  var POLL_LIMIT_MS = 30 * 60 * 1000;
+  var host = window.parent;
+  var nextId = 1;
+  var pending = {};
+  var state = { id: "", reviewURL: "", embedExp: 0, needsDecision: false, terminal: false, gone: false, pollStarted: 0, timer: 0, frame: null, frameTimer: 0, refreshedOnce: false };
+  var $ = function (id) { return document.getElementById(id); };
+
+  function send(message) { host.postMessage(message, "*"); }
+  function request(method, params) {
+    var id = nextId++;
+    return new Promise(function (resolve, reject) {
+      pending[id] = { resolve: resolve, reject: reject };
+      send({ jsonrpc: "2.0", id: id, method: method, params: params || {} });
+    });
+  }
+  function notify(method, params) { send({ jsonrpc: "2.0", method: method, params: params || {} }); }
+
+  window.addEventListener("message", function (event) {
+    if (state.frame && event.source === state.frame.contentWindow) { onFrameMessage(event.data); return; }
+    if (event.source !== host) return;
+    var msg = event.data;
+    if (!msg || msg.jsonrpc !== "2.0") return;
+    if (msg.id !== undefined && msg.method === undefined) {
+      var waiter = pending[msg.id];
+      if (!waiter) return;
+      delete pending[msg.id];
+      if (msg.error) waiter.reject(new Error(msg.error.message || "request failed")); else waiter.resolve(msg.result);
+      return;
+    }
+    switch (msg.method) {
+      case "ui/notifications/tool-input":
+        var args = msg.params && msg.params.arguments;
+        if (args && typeof args.id === "string") text("subtitle", "Request " + args.id);
+        break;
+      case "ui/notifications/tool-result":
+        onToolResult(msg.params);
+        break;
+      case "ui/notifications/host-context-changed":
+        applyHostContext(msg.params);
+        break;
+      case "ui/resource-teardown":
+        stopPolling();
+        if (msg.id !== undefined) send({ jsonrpc: "2.0", id: msg.id, result: {} });
+        break;
+      case "ping":
+        if (msg.id !== undefined) send({ jsonrpc: "2.0", id: msg.id, result: {} });
+        break;
+      default:
+        if (msg.id !== undefined) send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "method not found" } });
+    }
+  });
+
+  function applyHostContext(ctx) {
+    if (!ctx) return;
+    if (ctx.theme === "light" || ctx.theme === "dark") document.documentElement.setAttribute("data-theme", ctx.theme);
+    var vars = ctx.styles && ctx.styles.variables;
+    if (vars && typeof vars === "object") {
+      Object.keys(vars).forEach(function (name) {
+        if (/^--[A-Za-z0-9-]+$/.test(name) && typeof vars[name] === "string") document.documentElement.style.setProperty(name, vars[name]);
+      });
+    }
+  }
+  var lastHeight = 0;
+  function reportSize() {
+    var height = Math.ceil(document.documentElement.getBoundingClientRect().height);
+    if (height === lastHeight) return;
+    lastHeight = height;
+    notify("ui/notifications/size-changed", { width: Math.ceil(document.documentElement.scrollWidth), height: height });
+  }
+  if (typeof ResizeObserver === "function") new ResizeObserver(reportSize).observe(document.documentElement);
+
+  function text(id, value) { var el = $(id); el.textContent = value || ""; el.hidden = !value; }
+  function setError(message) { text("error", message); reportSize(); }
+  function tone(status) {
+    if (status === "approved" || status === "active") return "good";
+    if (status === "denied" || status === "revoked") return "bad";
+    if (status === "pending") return "wait";
+    return "";
+  }
+  function setStatus(status) {
+    var badge = $("status");
+    badge.textContent = (status || "unknown").replace(/_/g, " ");
+    badge.setAttribute("data-tone", tone(status));
+  }
+  function safeURL(raw) {
+    if (typeof raw !== "string") return "";
+    try { var u = new URL(raw); return u.protocol === "https:" || u.protocol === "http:" ? u.href : ""; } catch (e) { return ""; }
+  }
+  function safeEmbedURL(raw) {
+    if (typeof raw !== "string" || !PDW_ORIGIN || !state.id) return null;
+    try {
+      var u = new URL(raw);
+      if ((u.protocol !== "https:" && u.protocol !== "http:") || u.origin !== PDW_ORIGIN) return null;
+      if (u.pathname !== INLINE_PATH + encodeURIComponent(state.id)) return null;
+      var exp = Number(u.searchParams.get("exp"));
+      if (!Number.isFinite(exp) || exp <= 0 || !u.searchParams.get("sig")) return null;
+      return { url: u.toString(), exp: exp };
+    } catch (e) { return null; }
+  }
+  function parseResult(result) {
+    if (!result) return null;
+    if (result.structuredContent && typeof result.structuredContent === "object") return result.structuredContent;
+    var blocks = result.content || [];
+    for (var i = 0; i < blocks.length; i++) {
+      if (blocks[i] && blocks[i].type === "text") {
+        try { return JSON.parse(blocks[i].text); } catch (e) { return { error: blocks[i].text }; }
+      }
+    }
+    return null;
+  }
+  function renderFacts(view) {
+    var dl = $("facts");
+    while (dl.firstChild) dl.removeChild(dl.firstChild);
+    [["Scope", view.scope], ["Actions", (view.actions || []).join(", ")],
+     ["Request expires", view.request_expires_at], ["Token expires", view.expires_at]].forEach(function (pair) {
+      if (!pair[1]) return;
+      var dt = document.createElement("dt"); dt.textContent = pair[0];
+      var dd = document.createElement("dd"); dd.textContent = pair[1];
+      dl.appendChild(dt); dl.appendChild(dd);
+    });
+  }
+
+  function apply(view) {
+    state.id = view.id || state.id;
+    state.needsDecision = !!view.needs_decision;
+    state.terminal = !!view.terminal;
+    setStatus(view.status);
+    text("title", (view.requested_by_client || "An agent") + " asks for an approval token");
+    text("subtitle", "Request " + state.id);
+    text("reason", view.reason || "");
+    renderFacts(view);
+    text("highrisk", (view.high_risk || []).length ? "Asks for high-risk operations: " + view.high_risk.join(", ") : "");
+    var reviewURL = safeURL(view.review_url);
+    if (reviewURL) { state.reviewURL = reviewURL; $("open").disabled = false; }
+    $("refresh").disabled = !state.id;
+    text("error", "");
+    var embed = safeEmbedURL(view.embed_url);
+    if (state.needsDecision) {
+      if (!state.frame) mountInline(embed);
+      else if (embed && embed.exp > state.embedExp && Date.now() / 1000 >= state.embedExp - INLINE_REFRESH_LEAD_S) refreshFrame(embed);
+    } else if (state.frame) {
+      unmountInline("");
+    }
+    text("updated", "Updated " + new Date().toLocaleTimeString());
+    reportSize();
+  }
+
+  function onToolResult(result) {
+    var data = parseResult(result);
+    if (!data) return;
+    if (result.isError || data.error) {
+      setStatus("unavailable");
+      setError(typeof data.error === "string" ? data.error : "The request could not be read.");
+      return;
+    }
+    apply(data);
+    if (state.needsDecision) { state.pollStarted = Date.now(); poll(); }
+  }
+
+  function refresh() {
+    if (!state.id) return Promise.resolve();
+    return request("tools/call", { name: STATUS_TOOL, arguments: { id: state.id } }).then(function (result) {
+      var data = parseResult(result);
+      if (!data || result.isError || data.error) {
+        var message = (data && data.error) || "status unavailable";
+        if (/no approval token request/.test(message)) state.gone = true;
+        throw new Error(message);
+      }
+      apply(data);
+    });
+  }
+  function stopPolling() { if (state.timer) { clearTimeout(state.timer); state.timer = 0; } }
+  function poll() {
+    stopPolling();
+    refresh().catch(function (e) { text("updated", "Status refresh failed: " + e.message); reportSize(); }).then(function () {
+      if (!state.needsDecision || state.gone || Date.now() - state.pollStarted > POLL_LIMIT_MS) return;
+      state.timer = setTimeout(poll, document.hidden ? POLL_MS * 4 : POLL_MS);
+    });
+  }
+
+  function inlineNote(message) { text("inline-note", message); reportSize(); }
+  function startFrameTimer() {
+    if (state.frameTimer) clearTimeout(state.frameTimer);
+    state.frameTimer = setTimeout(function () {
+      unmountInline("PDW could not load here. Use Open in PDW to approve; this view updates when you decide there.");
+    }, INLINE_TIMEOUT_MS);
+  }
+  function refreshFrame(info) {
+    if (!state.frame || !info) return;
+    state.embedExp = info.exp;
+    state.frame.setAttribute("src", info.url);
+    startFrameTimer();
+  }
+  function mountInline(info) {
+    $("inline").hidden = false;
+    if (!PDW_ORIGIN || !info) {
+      inlineNote("Use Open in PDW to approve; this view updates when you decide there.");
+      return;
+    }
+    var frame = document.createElement("iframe");
+    frame.setAttribute("title", "Approval token request in PDW");
+    frame.setAttribute("src", info.url);
+    frame.setAttribute("referrerpolicy", "no-referrer");
+    state.frame = frame;
+    state.embedExp = info.exp;
+    $("inline-frame").appendChild(frame);
+    startFrameTimer();
+    reportSize();
+  }
+  function unmountInline(message) {
+    if (state.frameTimer) { clearTimeout(state.frameTimer); state.frameTimer = 0; }
+    if (state.frame && state.frame.parentNode) state.frame.parentNode.removeChild(state.frame);
+    state.frame = null;
+    state.embedExp = 0;
+    if (message) { $("inline").hidden = false; inlineNote(message); } else { $("inline").hidden = true; }
+    reportSize();
+  }
+  function onFrameMessage(data) {
+    if (!data || data.source !== "pdw-inline-approval-token" || data.tokenId !== state.id) return;
+    if (state.frameTimer) { clearTimeout(state.frameTimer); state.frameTimer = 0; }
+    if (typeof data.height === "number" && data.height > 0 && state.frame) state.frame.style.height = Math.min(Math.max(data.height, 40), 1600) + "px";
+    switch (data.state) {
+      case "open_link":
+        if (state.reviewURL && data.url === state.reviewURL) {
+          request("ui/open-link", { url: state.reviewURL }).catch(function (e) { setError("Could not open PDW: " + e.message); });
+        }
+        return;
+      case "expired":
+        if (!state.refreshedOnce) { state.refreshedOnce = true; unmountInline("Refreshing the link…"); state.pollStarted = Date.now(); poll(); return; }
+        unmountInline("This link expired. Click Refresh status or use Open in PDW to approve.");
+        return;
+      case "decided":
+        state.pollStarted = Date.now();
+        poll();
+        break;
+      case "not_found":
+        unmountInline("");
+        return;
+      case "ready":
+        state.refreshedOnce = false;
+        break;
+    }
+    inlineNote("");
+  }
+
+  $("open").addEventListener("click", function () {
+    if (!state.reviewURL) return;
+    request("ui/open-link", { url: state.reviewURL }).catch(function (e) { setError("Could not open PDW: " + e.message); });
+    if (state.needsDecision) { state.pollStarted = Date.now(); poll(); }
+  });
+  $("refresh").addEventListener("click", function () { state.refreshedOnce = false; state.pollStarted = Date.now(); poll(); });
+
+  request("ui/initialize", {
+    protocolVersion: PROTOCOL_VERSION,
+    appInfo: { name: "pdw-approval-token-review", version: "1" },
+    appCapabilities: {}
+  }).then(function (result) {
+    applyHostContext(result && result.hostContext);
+    notify("ui/notifications/initialized", {});
+    reportSize();
+  }).catch(function () { reportSize(); });
+})();
+</script>
+</body>
+</html>

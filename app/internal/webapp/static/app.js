@@ -7,6 +7,7 @@ import { el, clear } from "./ui.js";
 import * as timelineView from "./timeline.js";
 import * as searchView from "./search.js";
 import * as mutationsView from "./mutations.js";
+import * as approvalTokensView from "./approval_tokens.js";
 import { closeDrawer } from "./inspector.js";
 
 import * as notificationsView from "./notifications.js";
@@ -25,6 +26,8 @@ const ROUTES = [
   { pattern: /^\/timeline(?:\/([^/]+)\/(.+))?\/?$/, view: timelineView, nav: "timeline", params: (m) => ({ adapter: m[1] ? decodeURIComponent(m[1]) : "", eventId: m[2] ? decodeURIComponent(m[2]) : "" }) },
   { pattern: /^\/search\/?$/, view: searchView, nav: "search", params: () => ({}) },
   { pattern: /^\/mutation-review(?:\/requests\/([^/]+))?\/?$/, view: mutationsView, nav: "mutation-review", params: (m) => ({ id: m[1] ? decodeURIComponent(m[1]) : "" }) },
+  // Approval tokens live under the Review tab beside mutation requests.
+  { pattern: /^\/approval-tokens(?:\/([^/]+))?\/?$/, view: approvalTokensView, nav: "mutation-review", params: (m) => ({ id: m[1] ? decodeURIComponent(m[1]) : "" }) },
 ];
 
 let current = { path: "", cleanup: null, view: null };

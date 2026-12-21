@@ -1,0 +1,13 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "description": "the approval token request id (or a unique prefix of at least 4 characters) that POST /api/approval-token-requests returned",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,340 @@
+// Pure decisions for the approval token review (approval_tokens.js in the
+// SPA, and the MCP App inline frame, which inlines this module through
+// webapp.InlineApprovalTokenBundle). No DOM here, so node --test covers it.
+//
+// The rules mirror app/internal/mutations/approval_tokens.go: an approval
+// may narrow what an agent asked for, never widen it, and an explicit opt-in
+// (high-risk) operation is granted only when Zach names it and confirms the
+// risk. The server enforces every one of them; this module only makes the
+// form start safe (high-risk unchecked) and build a body the server accepts.
+
+export const APPROVAL_TOKEN_ACTOR_PREFIX = "approval-token:";
+export const APPROVAL_ACTIONS = ["approve", "reject", "trim", "cancel", "supersede"];
+export const TTL_PRESETS = ["15m", "1h", "4h", "24h", "7d"];
+export const TIER_STANDARD = "standard";
+export const TIER_OPT_IN = "explicit_opt_in";
+export const TIER_FORBIDDEN = "forbidden";
+export const HIGH_RISK_LABEL = "External / Destructive — opt-in required";
+export const APPROVAL_TOKENS_PATH = "/approval-tokens";
+
+function str(value) { return value === null || value === undefined ? "" : String(value); }
+function list(value) { return Array.isArray(value) ? value.map(str).filter(Boolean) : []; }
+function map(value) { return value && typeof value === "object" && !Array.isArray(value) ? value : {}; }
+
+export function approvalTokenPath(id) { return APPROVAL_TOKENS_PATH + "/" + encodeURIComponent(str(id)); }
+export function shortTokenId(id) { return str(id).slice(0, 8); }
+
+// --- delegated approvals on a mutation request --------------------------------
+
+export function isApprovalTokenActor(approvedBy) { return str(approvedBy).startsWith(APPROVAL_TOKEN_ACTOR_PREFIX); }
+
+// approvalTokenBadge is what marks a request a temporary token approved
+// (approved_by "approval-token:<id>"), so a delegated approval never reads
+// like Zach's own or a policy's. Null for every other approver.
+export function approvalTokenBadge(request) {
+  const approvedBy = str(request && request.approved_by).trim();
+  if (!isApprovalTokenActor(approvedBy)) return null;
+  const id = approvedBy.slice(APPROVAL_TOKEN_ACTOR_PREFIX.length).trim();
+  if (!id) return null;
+  return { id, shortId: shortTokenId(id), label: "Approved by temporary token " + shortTokenId(id), href: approvalTokenPath(id) };
+}
+
+// --- the list -------------------------------------------------------------------
+
+export function effectiveStatus(token) { return str(token && (token.effective_status || token.status)); }
+
+// groupApprovalTokens splits the list into what waits on Zach, what can act
+// now, and what is over (request expired, denied, expired, revoked).
+export function groupApprovalTokens(tokens) {
+  const pending = []; const active = []; const history = [];
+  for (const token of tokens || []) {
+    const status = effectiveStatus(token);
+    if (status === "pending") pending.push(token);
+    else if (status === "approved" || status === "active") active.push(token);
+    else history.push(token);
+  }
+  return { pending, active, history };
+}
+
+export function pendingCount(tokens) { return groupApprovalTokens(tokens).pending.length; }
+
+export function statusTone(status) {
+  return {
+    pending: "wait", approved: "info", active: "ok",
+    request_expired: "muted", expired: "muted", denied: "bad", revoked: "bad",
+  }[str(status)] || "muted";
+}
+
+// formatTTL renders seconds the way the API takes a ttl: 15m, 4h, 7d.
+export function formatTTL(seconds) {
+  const n = Math.floor(Number(seconds) || 0);
+  if (n <= 0) return "";
+  if (n % 86400 === 0) return n / 86400 + "d";
+  if (n % 3600 === 0) return n / 3600 + "h";
+  if (n % 60 === 0) return n / 60 + "m";
+  return n + "s";
+}
+
+// remainingText is how long a timestamp is away: "42m left", "expired".
+export function remainingText(at, now) {
+  const end = Date.parse(str(at));
+  if (!Number.isFinite(end)) return "";
+  const nowMs = now instanceof Date ? now.getTime() : (typeof now === "number" ? now : Date.now());
+  const left = Math.floor((end - nowMs) / 1000);
+  if (left <= 0) return "expired";
+  if (left < 60) return left + "s left";
+  if (left < 3600) return Math.floor(left / 60) + "m left";
+  if (left < 86400) {
+    const hours = Math.floor(left / 3600); const minutes = Math.floor((left % 3600) / 60);
+    return hours + "h" + (minutes ? " " + minutes + "m" : "") + " left";
+  }
+  const days = Math.floor(left / 86400); const hours = Math.floor((left % 86400) / 3600);
+  return days + "d" + (hours ? " " + hours + "h" : "") + " left";
+}
+
+// usageProgress is the token's caps as used/max lines; a 0 max is no cap.
+export function usageProgress(token) {
+  const spec = map(map(token && token.granted).spec);
+  const line = (label, used, max) => {
+    const u = Math.max(0, Number(used) || 0); const m = Math.max(0, Number(max) || 0);
+    return { label, used: u, max: m, text: u + " / " + (m ? m : "∞") + " " + label, ratio: m ? Math.min(1, u / m) : 0 };
+  };
+  return [line("approvals", token && token.approvals_used, spec.max_approvals), line("mutations", token && token.mutations_used, spec.max_mutations)];
+}
+
+// scopeSummary says in one line what a spec reaches.
+export function scopeSummary(spec) {
+  const s = map(spec);
+  let out;
+  switch (str(s.scope)) {
+    case "request": out = "request " + str(s.request_id); break;
+    case "operations": out = list(s.operations).join(", ") || "no operations"; break;
+    case "providers": out = "standard operations of " + (list(s.providers).join(", ") || "no providers"); break;
+    case "all_standard": out = "every standard operation"; break;
+    default: out = str(s.scope) || "nothing";
+  }
+  const extra = [];
+  if (list(s.accounts).length) extra.push("accounts " + list(s.accounts).join(", "));
+  if (list(s.proposer_token_ids).length) extra.push("proposed by tokens " + list(s.proposer_token_ids).join(", "));
+  if (list(s.proposer_principals).length) extra.push("proposed by " + list(s.proposer_principals).join(", "));
+  if (s.exclude_self) extra.push("not its own requester's proposals");
+  return extra.length ? out + " · " + extra.join(" · ") : out;
+}
+
+export function capsSummary(spec) {
+  const s = map(spec);
+  const parts = [];
+  if (Number(s.max_approvals) > 0) parts.push("≤ " + s.max_approvals + " approvals");
+  if (Number(s.max_mutations) > 0) parts.push("≤ " + s.max_mutations + " mutations");
+  if (Number(s.max_mutations_per_request) > 0) parts.push("≤ " + s.max_mutations_per_request + " per request");
+  return parts.join(" · ") || "no caps";
+}
+
+export function requesterText(token) {
+  const t = map(token);
+  return [str(t.requested_by_client), t.requested_by_token_id ? "token " + t.requested_by_token_id : "", str(t.requested_by_principal)].filter(Boolean).join(" · ");
+}
+
+// --- the approval form --------------------------------------------------------
+
+export function tierFor(operation, tiers) {
+  for (const entry of tiers || []) if (entry && entry.operation === operation) return str(entry.tier);
+  // Like DelegationTierFor: an operation PDW has not classified is opt-in.
+  return TIER_OPT_IN;
+}
+
+export function isHighRiskTier(tier) { return tier === TIER_OPT_IN; }
+
+function item(key, tier, opts = {}) {
+  const highRisk = isHighRiskTier(tier);
+  return {
+    key, label: opts.label || key, tier, highRisk,
+    // Every high-risk operation starts unchecked: Zach opts in by hand.
+    checked: opts.checked !== undefined ? opts.checked : !highRisk,
+    locked: !!opts.locked,
+    badge: highRisk ? HIGH_RISK_LABEL : "",
+  };
+}
+
+// approvalFormModel is the narrowing form's starting state for a pending
+// request, from GET /api/mutations/approval-tokens/<id>.
+export function approvalFormModel(detail) {
+  const d = map(detail);
+  const token = map(d.approval_token);
+  const requested = map(token.requested);
+  const spec = map(requested.spec);
+  const tiers = Array.isArray(d.delegation_tiers) ? d.delegation_tiers : [];
+  const scope = str(spec.scope);
+  const form = {
+    scope, items: [], itemKind: "operations", targetMissing: false,
+    actions: APPROVAL_ACTIONS.filter((a) => list(requested.actions).includes(a)).map((action) => ({ action, checked: true })),
+    accounts: list(spec.accounts).join(", "),
+    proposerTokenIds: list(spec.proposer_token_ids).join(", "),
+    proposerPrincipals: list(spec.proposer_principals).join(", "),
+    excludeSelf: !!spec.exclude_self, excludeSelfLocked: !!spec.exclude_self,
+    maxApprovals: num(spec.max_approvals), maxMutations: num(spec.max_mutations), maxMutationsPerRequest: num(spec.max_mutations_per_request),
+    ttl: formatTTL(requested.ttl_seconds), confirmedHighRisk: false, note: "",
+  };
+  if (scope === "operations") {
+    form.items = list(spec.operations).map((op) => item(op, tierFor(op, tiers)));
+  } else if (scope === "all_standard") {
+    form.items = tiers.filter((t) => t && t.tier === TIER_STANDARD).map((t) => item(str(t.operation), TIER_STANDARD));
+  } else if (scope === "providers") {
+    form.itemKind = "providers";
+    form.items = list(spec.providers).map((p) => item(p, TIER_STANDARD, { label: p + " (standard operations)" }));
+  } else if (scope === "request") {
+    form.itemKind = "request";
+    const target = map(d.target_request);
+    form.targetMissing = target.exists === false;
+    // Standard operations of the named request come with it; only a
+    // high-risk one needs Zach's opt-in.
+    form.items = (Array.isArray(target.operations) ? target.operations : []).map((op) => {
+      const tier = str(op && op.tier) || tierFor(str(op && op.operation), tiers);
+      return item(str(op && op.operation), tier, isHighRiskTier(tier) ? {} : { locked: true, checked: true });
+    });
+  }
+  return form;
+}
+
+function num(value) { const n = Number(value); return Number.isFinite(n) && n > 0 ? String(n) : ""; }
+
+export function parseList(text) {
+  const seen = new Set(); const out = [];
+  for (const part of str(text).split(/[,\s]+/)) {
+    const v = part.trim();
+    if (v && !seen.has(v)) { seen.add(v); out.push(v); }
+  }
+  return out;
+}
+
+// formNeedsHighRiskConfirmation: some high-risk operation is checked, so the
+// approval must carry confirmed_high_risk.
+export function formNeedsHighRiskConfirmation(form) {
+  return (form.items || []).some((i) => i.highRisk && i.checked);
+}
+
+function sameList(a, b) { return a.length === b.length && a.every((v, i) => v === b[i]); }
+function sorted(values) { return [...values].sort(); }
+
+function capOverride(name, raw, requested, body) {
+  const text = str(raw).trim();
+  const req = Number(requested) || 0;
+  if (text === "") return undefined; // blank keeps what was asked
+  const n = Number(text);
+  if (!Number.isInteger(n) || n < 0) return name + " must be a whole number";
+  if (n === req) return undefined;
+  if (req > 0 && (n === 0 || n > req)) return name + " may narrow the requested " + req + ", not widen it";
+  body[name] = n;
+  return undefined;
+}
+
+// approvalPayload turns the form into the body of POST .../approve, or an
+// error to show. It sends only what narrows the request, plus the opt-ins.
+export function approvalPayload(form, detail, via) {
+  const d = map(detail);
+  const token = map(d.approval_token);
+  const requested = map(token.requested);
+  const spec = map(requested.spec);
+  const body = { decided_via: via || "web" };
+  const items = form.items || [];
+  const checked = items.filter((i) => i.checked).map((i) => i.key);
+  const highRiskChecked = items.filter((i) => i.highRisk && i.checked);
+
+  if (form.scope === "request") {
+    if (form.targetMissing) return { error: "The request this token names no longer exists; deny it." };
+    const missing = items.filter((i) => i.highRisk && !i.checked).map((i) => i.key);
+    if (missing.length) return { error: "The request contains " + missing.join(", ") + ": check it and confirm the risk to approve, or deny." };
+    if (highRiskChecked.length) body.operations = sorted(highRiskChecked.map((i) => i.key));
+  } else if (form.scope === "operations") {
+    if (!checked.length) return { error: "Check at least one operation, or deny." };
+    body.operations = sorted(checked);
+  } else if (form.scope === "all_standard") {
+    if (!checked.length) return { error: "Check at least one operation, or deny." };
+    if (checked.length < items.length) { body.scope = "operations"; body.operations = sorted(checked); }
+  } else if (form.scope === "providers") {
+    if (!checked.length) return { error: "Check at least one provider, or deny." };
+    if (checked.length < items.length) body.providers = sorted(checked);
+  }
+  if (highRiskChecked.length) {
+    if (!form.confirmedHighRisk) return { error: "Confirm the risk of " + highRiskChecked.map((i) => i.key).join(", ") + " to grant it." };
+    body.confirmed_high_risk = true;
+  }
+
+  const actions = (form.actions || []).filter((a) => a.checked).map((a) => a.action);
+  if (!actions.length) return { error: "Check at least one action, or deny." };
+  if (!sameList(sorted(actions), sorted(list(requested.actions)))) body.actions = sorted(actions);
+
+  for (const [key, text, requestedList] of [
+    ["accounts", form.accounts, list(spec.accounts)],
+    ["proposer_token_ids", form.proposerTokenIds, list(spec.proposer_token_ids)],
+    ["proposer_principals", form.proposerPrincipals, list(spec.proposer_principals)],
+  ]) {
+    const values = sorted(parseList(text));
+    if (!values.length) {
+      if (requestedList.length) return { error: key.replace(/_/g, " ") + " may narrow what was asked, not drop it" };
+      continue;
+    }
+    if (!sameList(values, sorted(requestedList))) {
+      if (requestedList.length && !values.every((v) => requestedList.includes(v))) return { error: key.replace(/_/g, " ") + " may narrow the requested " + requestedList.join(", ") + ", not widen it" };
+      body[key] = values;
+    }
+  }
+  if (form.excludeSelf && !spec.exclude_self) body.exclude_self = true;
+  for (const [name, raw, req] of [
+    ["max_approvals", form.maxApprovals, spec.max_approvals],
+    ["max_mutations", form.maxMutations, spec.max_mutations],
+    ["max_mutations_per_request", form.maxMutationsPerRequest, spec.max_mutations_per_request],
+  ]) {
+    const err = capOverride(name, raw, req, body);
+    if (err) return { error: err };
+  }
+  const ttl = str(form.ttl).trim();
+  if (ttl && ttl !== formatTTL(requested.ttl_seconds)) {
+    const seconds = ttlSeconds(ttl);
+    if (!seconds) return { error: "TTL must look like 30m, 2h or 7d" };
+    if (seconds > Number(requested.ttl_seconds || 0)) return { error: "TTL may shorten the requested " + formatTTL(requested.ttl_seconds) + ", not lengthen it" };
+    body.ttl = ttl;
+  }
+  const note = str(form.note).trim();
+  if (note) body.note = note;
+  return { body };
+}
+
+export function denyPayload(note, via) {
+  const body = { decided_via: via || "web" };
+  const text = str(note).trim();
+  if (text) body.note = text;
+  return body;
+}
+
+// ttlSeconds parses what the API's parseApprovalTTL takes (whole days, or
+// a Go duration in h/m/s), 0 when it cannot.
+export function ttlSeconds(text) {
+  const raw = str(text).trim();
+  let m = /^(\d+)d$/.exec(raw);
+  if (m) return Number(m[1]) * 86400;
+  if (!/^(\d+(\.\d+)?(h|m|s))+$/.test(raw)) return 0;
+  let total = 0;
+  for (const part of raw.matchAll(/(\d+(?:\.\d+)?)(h|m|s)/g)) total += Number(part[1]) * { h: 3600, m: 60, s: 1 }[part[2]];
+  return Math.floor(total);
+}
+
+// ttlChoices is the TTL selector: the presets no longer than what was asked,
+// plus the asked TTL itself.
+export function ttlChoices(requestedSeconds) {
+  const max = Number(requestedSeconds) || 0;
+  const out = TTL_PRESETS.filter((p) => !max || ttlSeconds(p) <= max);
+  const asked = formatTTL(max);
+  if (asked && !out.includes(asked)) out.push(asked);
+  return out.sort((a, b) => ttlSeconds(a) - ttlSeconds(b));
+}
+
+// --- the audit log ---------------------------------------------------------------
+
+export function auditRows(uses) {
+  return (Array.isArray(uses) ? uses : []).map((u) => ({
+    at: str(u.created_at), action: str(u.action), requestId: str(u.request_id), mutationId: str(u.mutation_id),
+    requestHref: u.request_id ? "/mutation-review/requests/" + encodeURIComponent(str(u.request_id)) : "",
+    allowed: !!u.allowed, outcome: u.allowed ? "allowed" : "refused", reason: str(u.refusal_reason), client: str(u.client_name),
+  }));
+}

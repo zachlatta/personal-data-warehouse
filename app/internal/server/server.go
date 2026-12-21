@@ -175,12 +175,13 @@ func NewMCPServerWithMutations(runner query.Runner, opts query.Options, mutation
 }
 
 // nativeAppResources are PDW's own MCP Apps views: the mutation review view
-// propose_mutation names, when the mutation service is configured.
+// propose_mutation names and the approval token view show_approval_token
+// names, when the mutation service is configured.
 func nativeAppResources(mutationSvc *mutations.Service) []mcpapps.Resource {
 	if mutationSvc == nil {
 		return nil
 	}
-	return []mcpapps.Resource{mutationSvc.ReviewAppResource()}
+	return []mcpapps.Resource{mutationSvc.ReviewAppResource(), mutationSvc.ApprovalTokenAppResource()}
 }
 
 // buildRegistry constructs the shared query.Service and assembles the
@@ -266,6 +267,7 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 		if authSvc != nil {
 			mutationSvc.SetPrintDocumentSigner(authSvc)
 			mutationSvc.SetInlineReviewSigner(authSvc)
+			mutationSvc.SetApprovalTokenInlineSigner(authSvc)
 		}
 		// The review surface: one JSON API behind the static bearer, read by
 		// the web SPA (below) and the iOS app alike.
@@ -277,6 +279,9 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 		// Inline approve/reject inside the MCP App view: a PDW-origin frame
 		// authenticated by a short-lived HMAC-signed URL (mutations/review_inline.go).
 		mutationSvc.RegisterInlineReview(mux)
+		// An approval token request's inline frame: a presigned URL shows it;
+		// deciding needs Zach's own credential (mutations/approval_token_inline.go).
+		mutationSvc.RegisterApprovalTokenInline(mux)
 	}
 	// The browser UI is a static single-page app over the JSON API. It is
 	// mounted unconditionally: the shell is inert without a token, and a view

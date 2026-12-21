@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Approval token request in PDW</title>
+<style nonce="{{.Nonce}}">
+{{.SharedCSS}}
+  html, body { height: auto; min-height: 0; margin: 0; padding: 0; background: transparent; color: var(--text); }
+  body { font: 13px/1.45 var(--font); overflow-x: hidden; }
+  .box { display: flex; flex-direction: column; gap: 10px; padding: 2px; max-width: 100%; }
+  .note { color: var(--text-3); font-size: 12px; }
+  .ok-msg { color: var(--ok); font-weight: 600; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  a.open-link {
+    display: inline-flex; align-items: center; justify-content: center; font: 600 13px/1 var(--font);
+    color: var(--on-accent); background: var(--accent); border-radius: var(--radius-sm); padding: 0 14px; min-height: 34px; text-decoration: none;
+  }
+  details.secret { border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 10px; }
+  details.secret summary { cursor: pointer; color: var(--text-2); font-size: 12.5px; }
+</style>
+</head>
+<body>
+<div class="box" id="box"></div>
+<script nonce="{{.Nonce}}">
+{{.SharedJS}}
+</script>
+<script nonce="{{.Nonce}}">
+(function () {
+  "use strict";
+  var PAGE = {
+    state: {{.State}},
+    tokenId: {{.TokenID}},
+    exp: {{.Exp}},
+    sig: {{.Sig}},
+    reviewURL: {{.ReviewURL}},
+    locked: {{.Locked}},
+    attempts: {{.Attempts}},
+    detail: {{.Detail}}
+  };
+  var TOKEN_KEY = "pdw_timeline_token";
+  var API = "/api/mutations/approval-tokens/";
+  var INLINE = "/inline-review/approval-tokens/";
+  var B = window.PDWApprovalToken || {};
+  var UI = B.UI, T = B.T, Form = B.Form;
+  var h = UI.h, button = UI.button;
+  var box = document.getElementById("box");
+
+  function height() {
+    try { return Math.ceil(document.documentElement.getBoundingClientRect().height); } catch (e) { return 0; }
+  }
+  function tell(msg) {
+    msg.source = "pdw-inline-approval-token";
+    msg.tokenId = PAGE.tokenId;
+    msg.height = height();
+    try { window.parent.postMessage(msg, "*"); } catch (e) { /* no parent */ }
+  }
+  // The SPA's unlocked bearer, when this browser has one and the frame can
+  // read it (same origin, not partitioned away). Never sent anywhere but
+  // PDW's own review API.
+  function storedToken() {
+    try { return (window.localStorage && window.localStorage.getItem(TOKEN_KEY)) || ""; } catch (e) { return ""; }
+  }
+  function clear() { while (box.firstChild) box.removeChild(box.firstChild); }
+
+  function openLink() {
+    var a = h("a", "open-link", "Open in PDW to approve");
+    a.setAttribute("href", PAGE.reviewURL);
+    a.setAttribute("target", "_blank");
+    a.setAttribute("rel", "noopener noreferrer");
+    a.addEventListener("click", function (ev) {
+      // Inside an MCP App the host opens links (ui/open-link).
+      if (window.parent && window.parent !== window) {
+        if (ev && ev.preventDefault) ev.preventDefault();
+        tell({ state: "open_link", url: PAGE.reviewURL });
+      }
+    });
+    return a;
+  }
+
+  function done(token) {
+    var status = T.effectiveStatus(token) || "decided";
+    clear();
+    box.appendChild(h("p", "ok-msg", status === "denied" ? "Denied." : "Approved: the agent can claim its token now."));
+    box.appendChild(openLink());
+    tell({ state: "decided", status: status });
+  }
+
+  function header(token) {
+    var head = h("div", "");
+    var title = h("strong", "", (token.requested_by_client || "An agent") + " asks for a temporary approval token");
+    head.appendChild(title);
+    head.appendChild(h("div", "note", T.requesterText(token)));
+    if (token.reason) head.appendChild(h("p", "mreason", token.reason));
+    var requested = token.requested || {};
+    head.appendChild(h("div", "note", "Asked for " + T.scopeSummary(requested.spec) + " · " + (requested.actions || []).join(", ") +
+      " · " + T.capsSummary(requested.spec) + " · TTL " + T.formatTTL(requested.ttl_seconds) +
+      " · request " + T.remainingText(token.request_expires_at)));
+    return head;
+  }
+
+  function render() {
+    clear();
+    if (PAGE.state === "expired") {
+      box.appendChild(h("p", "note", "This inline link expired."));
+      box.appendChild(openLink());
+      tell({ state: "expired" });
+      return;
+    }
+    if (PAGE.state !== "ready" || !PAGE.detail) {
+      box.appendChild(h("p", "note", "No such approval token request."));
+      tell({ state: "not_found" });
+      return;
+    }
+    var token = PAGE.detail.approval_token || {};
+    var status = T.effectiveStatus(token);
+    box.appendChild(header(token));
+    if (status !== "pending") {
+      box.appendChild(h("p", "note", "This request is " + status.replace(/_/g, " ") + "."));
+      box.appendChild(openLink());
+      tell({ state: "decided", status: status });
+      return;
+    }
+    var view = Form.renderApprovalForm(PAGE.detail, { via: "inline" });
+    box.appendChild(view.node);
+    var bearer = storedToken();
+    if (bearer) bearerDecision(view, bearer); else secretDecision(view, "");
+    tell({ state: "ready" });
+  }
+
+  // Zach already unlocked PDW in this browser: decide with that session.
+  function bearerDecision(view, bearer) {
+    var bar = h("div", "at-actions");
+    var busy = false;
+    function send(action, body) {
+      if (busy) return;
+      busy = true;
+      view.setError("");
+      fetch(API + encodeURIComponent(PAGE.tokenId) + "/" + action, {
+        method: "POST",
+        headers: { "Authorization": "Bearer web-inline:" + bearer, "X-PDW-Client": "web-inline", "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      }).then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (data) {
+          busy = false;
+          if (res.status === 401 || res.status === 403) {
+            if (bar.parentNode) bar.parentNode.removeChild(bar);
+            secretDecision(view, "Your stored PDW login was refused here.");
+            return;
+          }
+          if (!res.ok) { view.setError((data && data.error) || ("HTTP " + res.status)); tell({ state: "resized" }); return; }
+          done(data.approval_token || {});
+        });
+      }).catch(function (e) { busy = false; view.setError(e.message || "could not reach PDW"); });
+    }
+    bar.appendChild(button("Approve", "primary approve", function () {
+      var out = view.readApproval();
+      if (out.error) { view.setError(out.error); tell({ state: "resized" }); return; }
+      send("approve", out.body);
+    }));
+    bar.appendChild(button("Deny", "danger", function () { send("deny", view.readDeny()); }));
+    bar.appendChild(h("span", "note", "Signed in to PDW in this browser."));
+    box.appendChild(bar);
+  }
+
+  // No session here: send Zach to PDW, or let him type PDW_SECRET_TOKEN.
+  function secretDecision(view, why) {
+    var wrap = h("div", "");
+    if (why) wrap.appendChild(h("p", "note", why));
+    var primary = h("div", "row");
+    primary.appendChild(openLink());
+    wrap.appendChild(primary);
+    var more = h("details", "secret");
+    more.appendChild(h("summary", "", "Or approve here with PDW secret"));
+    if (PAGE.locked) {
+      more.appendChild(h("p", "bad", "Too many wrong secrets: open the request in PDW to decide it."));
+      wrap.appendChild(more);
+      box.appendChild(wrap);
+      return;
+    }
+    var secret = h("input", "atf-text");
+    secret.type = "password";
+    secret.setAttribute("autocomplete", "off");
+    secret.placeholder = "PDW_SECRET_TOKEN";
+    more.appendChild(secret);
+    var left = h("p", "note", "Locks after " + PAGE.attempts + " more wrong attempt" + (PAGE.attempts === 1 ? "" : "s") + ".");
+    var bar = h("div", "at-actions");
+    var busy = false;
+    function send(action, body) {
+      if (busy) return;
+      var value = secret.value || "";
+      if (!value) { view.setError("Type the PDW secret, or open the request in PDW."); return; }
+      busy = true;
+      view.setError("");
+      var form = new URLSearchParams();
+      form.set("exp", PAGE.exp);
+      form.set("sig", PAGE.sig);
+      form.set("secret", value);
+      form.set("payload", JSON.stringify(body));
+      fetch(INLINE + encodeURIComponent(PAGE.tokenId) + "/" + action, { method: "POST", body: form }).then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (data) {
+          busy = false;
+          secret.value = "";
+          if (res.ok) { done(data.approval_token || {}); return; }
+          if (data && data.expired) { tell({ state: "expired" }); }
+          if (data && data.locked) { PAGE.locked = true; }
+          if (data && typeof data.attempts_left === "number") left.textContent = "Locks after " + data.attempts_left + " more wrong attempt" + (data.attempts_left === 1 ? "" : "s") + ".";
+          view.setError((data && data.error) || ("HTTP " + res.status));
+          tell({ state: "resized" });
+        });
+      }).catch(function (e) { busy = false; view.setError(e.message || "could not reach PDW"); });
+    }
+    bar.appendChild(button("Approve", "primary approve", function () {
+      var out = view.readApproval();
+      if (out.error) { view.setError(out.error); tell({ state: "resized" }); return; }
+      send("approve", out.body);
+    }));
+    bar.appendChild(button("Deny", "danger", function () { send("deny", view.readDeny()); }));
+    more.appendChild(bar);
+    more.appendChild(left);
+    wrap.appendChild(more);
+    box.appendChild(wrap);
+  }
+
+  render();
+})();
+</script>
+</body>
+</html>

@@ -136,6 +136,38 @@ export const mutations = {
   },
 };
 
+// --- temporary approval tokens (Zach's review of agents' token requests) ----
+
+const APPROVAL_TOKENS = "/api/mutations/approval-tokens";
+function approvalTokenPath(id, action) {
+  return APPROVAL_TOKENS + "/" + encodeURIComponent(id) + (action ? "/" + action : "");
+}
+
+export const approvalTokens = {
+  // options: { statuses: [...stored statuses], limit }
+  async list(options = {}) {
+    const params = {};
+    if (options.statuses && options.statuses.length) params.status = options.statuses.join(",");
+    if (options.limit) params.limit = options.limit;
+    const body = await request(APPROVAL_TOKENS, { params });
+    return (body && body.approval_tokens) || [];
+  },
+  // { approval_token, uses, unclaimed_approved_count, unclaimed_approved_requests_count, delegation_tiers, target_request }
+  get(id) { return request(approvalTokenPath(id)); },
+  // body: the narrowing overrides (approval_token_view.js approvalPayload).
+  async approve(id, body) {
+    return (await request(approvalTokenPath(id, "approve"), { method: "POST", body: { ...(body || {}), decided_via: "web" } })).approval_token;
+  },
+  async deny(id, note) {
+    const body = { decided_via: "web" };
+    if (note) body.note = note;
+    return (await request(approvalTokenPath(id, "deny"), { method: "POST", body })).approval_token;
+  },
+  async revoke(id, reason) {
+    return (await request(approvalTokenPath(id, "revoke"), { method: "POST", body: { reason: reason || "" } })).approval_token;
+  },
+};
+
 // --- search (the app's hybrid search tool, POST /api/tools/search) ----------
 
 export const search = {

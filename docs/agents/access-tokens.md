@@ -154,7 +154,37 @@ Only SHA-256 hashes of the claim secret and the token exist, in
 `postgres.py`/`upstream_mutation_policy.py`, the device queue in
 `mutationworkers/queue`) take the token's advisory lock before claiming a mutation it
 approved, and send a request whose token is revoked (or gone) back to `pending_review`
-with "approval token `pdwat_<id>` was revoked before execution".
+with "approval token `pdwat_<id>` was revoked before execution". `GET
+/api/mutations/approval-tokens/<id>` says how many requests that is:
+`unclaimed_approved_requests_count` counts this token's approvals (`approved_by =
+approval-token:<id>`) still `approved`, beside the global `unclaimed_approved_count` of
+approved tokens nobody has claimed. A request-scoped token's detail also carries
+`target_request` (the named request's operations and their tiers), so the review can ask
+for the opt-in a high-risk operation in it needs.
+
+**Where Zach decides.** The web app's Review tab has a sub-nav, *Requests* | *Approval
+tokens* (`/approval-tokens`, `/approval-tokens/<id>`; `approval_tokens.js`), on the SPA's
+unlocked bearer, so no second password. A pending request opens a narrowing form
+(`approval_token_form.js`, rules in `approval_token_view.js`) whose high-risk operations
+start unchecked and need a separate confirmation; a live token shows its usage, its
+audit log and a Revoke button. A mutation request a token approved carries an
+"Approved by temporary token" badge linking to it.
+
+**Inline, in an MCP Apps host.** `show_approval_token {"id": "<id or unique prefix>"}`
+(MCP, the requesting token only, read-only) answers `status`, `needs_decision`,
+`review_url` and, only while pending, a 10-minute `embed_url`
+(`/inline-review/approval-tokens/<id>?exp=&sig=`, HMAC under its own HKDF purpose
+`pdw/inline-approval-token/v1`, so no mutation inline-review signature verifies there or
+the reverse). The view `ui://pdw/approval-token-review` frames it and refreshes through
+the app-only `approval_token_review_status`. **The presigned link only shows the
+request; it never decides it**, so the agent that asked cannot approve itself with it.
+In the frame (PDW's origin) a browser already unlocked in PDW decides with its stored
+bearer (`Authorization: Bearer web-inline:<token>`, `decided_via: "inline"`, no password);
+otherwise the frame offers *Open in PDW to approve* and, folded away, a form that posts
+`PDW_SECRET_TOKEN` with the signed `exp`/`sig` (Origin `null` or PDW's; the secret only
+in the body, compared in constant time, never stored). Five wrong secrets for one
+request (`inline_secret_refused` rows of `ops.mutation_approval_token_inline_attempts`)
+lock that form; PDW's own review page still works.
 
 ## Workflow identities and `requested_by_token_id`
 

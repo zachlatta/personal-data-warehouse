@@ -34,6 +34,8 @@ var mcpSnapshotTools = []string{
 	"propose_mutation_help",
 	"withdraw_mutation",
 	"mutation_review_status",
+	"show_approval_token",
+	"approval_token_review_status",
 }
 
 func TestMCPToolInputSchemasMatchGolden(t *testing.T) {

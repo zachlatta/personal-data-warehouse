@@ -28,6 +28,11 @@ const AssetPrefix = "/app/"
 // path beneath it, returns the same shell and the JS router takes over.
 var Routes = []string{"/timeline", "/mutation-review", "/search", "/notifications", "/connections", "/feed", "/external-feeds"}
 
+// SubRoutes are SPA pages reached from a top-level page's own sub-nav rather
+// than a header tab: approval tokens sit under Review beside its requests,
+// and an approval token request's push alert opens /approval-tokens/<id>.
+var SubRoutes = []string{"/approval-tokens"}
+
 // ReviewPath is the review UI's root, kept stable because approval URLs
 // returned to agents and pushed to the phone point under it.
 const ReviewPath = "/mutation-review"
@@ -66,7 +71,7 @@ func New() (http.Handler, error) {
 func Register(mux *http.ServeMux, h http.Handler) {
 	mux.HandleFunc(AssetLinksPath, serveAssetLinks)
 	mux.Handle(AssetPrefix, h)
-	for _, route := range Routes {
+	for _, route := range append(append([]string{}, Routes...), SubRoutes...) {
 		mux.Handle(route, h)
 		mux.Handle(route+"/", h)
 	}

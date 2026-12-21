@@ -30,6 +30,10 @@ type approvalTokenStore interface {
 	ListApprovalTokens(ctx context.Context, statuses []string, limit int) ([]ApprovalToken, error)
 	ApprovalTokenUses(ctx context.Context, tokenID string, limit int) ([]ApprovalTokenUse, error)
 	CountUnclaimedApprovedTokens(ctx context.Context, now time.Time) (int, error)
+	CountUnclaimedApprovedRequestsForToken(ctx context.Context, tokenID string) (int, error)
+	ApprovalTokenTarget(ctx context.Context, requestID string) ([]ApprovalTokenTargetOperation, bool, error)
+	CountInlineSecretFailures(ctx context.Context, tokenID string) (int, error)
+	ApprovalTokenIDsWithPrefix(ctx context.Context, prefix string) ([]string, error)
 	ApproveApprovalToken(ctx context.Context, id string, in ApprovalTokenDecisionInput, decidedBy string, now time.Time) (ApprovalToken, error)
 	DenyApprovalToken(ctx context.Context, id, decidedBy, via, note string, now time.Time) (ApprovalToken, error)
 	RevokeApprovalToken(ctx context.Context, id, by, reason string, now time.Time) (ApprovalToken, error)
@@ -269,27 +273,12 @@ func (s *Service) apiApprovalTokensAdmin(w http.ResponseWriter, r *http.Request)
 	id := parts[0]
 	switch {
 	case len(parts) == 1 && r.Method == http.MethodGet:
-		token, err := store.GetApprovalToken(r.Context(), id)
+		detail, err := approvalTokenDetail(r.Context(), store, id, now)
 		if err != nil {
 			apiApprovalTokenError(w, err)
 			return
 		}
-		uses, err := store.ApprovalTokenUses(r.Context(), id, 50)
-		if err != nil {
-			apiError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		unclaimed, err := store.CountUnclaimedApprovedTokens(r.Context(), now)
-		if err != nil {
-			apiError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		apiJSON(w, http.StatusOK, map[string]any{
-			"approval_token":           token.JSON(now),
-			"uses":                     uses,
-			"unclaimed_approved_count": unclaimed,
-			"delegation_tiers":         DelegationCatalog(),
-		})
+		apiJSON(w, http.StatusOK, detail)
 	case len(parts) == 2 && parts[1] == "approve" && r.Method == http.MethodPost:
 		var in ApprovalTokenDecisionInput
 		if err := decodeStrictJSON(r, &in, true); err != nil {
@@ -334,6 +323,48 @@ func (s *Service) apiApprovalTokensAdmin(w http.ResponseWriter, r *http.Request)
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// approvalTokenDetail is the review's read of one token: the token, its
+// audit log, the delegation tiers the narrowing form offers, the operations
+// of the request a request-scoped token names, and two counts. The global
+// unclaimed_approved_count is approved tokens nobody has claimed;
+// unclaimed_approved_requests_count is the requests this token approved
+// that no worker has claimed yet, which revoking it now sends back to
+// review.
+func approvalTokenDetail(ctx context.Context, store approvalTokenStore, id string, now time.Time) (map[string]any, error) {
+	token, err := store.GetApprovalToken(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	uses, err := store.ApprovalTokenUses(ctx, id, 50)
+	if err != nil {
+		return nil, err
+	}
+	unclaimed, err := store.CountUnclaimedApprovedTokens(ctx, now)
+	if err != nil {
+		return nil, err
+	}
+	unclaimedRequests, err := store.CountUnclaimedApprovedRequestsForToken(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	detail := map[string]any{
+		"approval_token":                    token.JSON(now),
+		"uses":                              uses,
+		"unclaimed_approved_count":          unclaimed,
+		"unclaimed_approved_requests_count": unclaimedRequests,
+		"delegation_tiers":                  DelegationCatalog(),
+		"target_request":                    nil,
+	}
+	if token.RequestedSpec.Scope == ApprovalScopeRequest {
+		ops, exists, err := store.ApprovalTokenTarget(ctx, token.RequestedSpec.RequestID)
+		if err != nil {
+			return nil, err
+		}
+		detail["target_request"] = map[string]any{"id": token.RequestedSpec.RequestID, "exists": exists, "operations": ops}
+	}
+	return detail, nil
 }
 
 type approvalTokenContextKey struct{}

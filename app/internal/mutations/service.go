@@ -24,6 +24,9 @@ type Service struct {
 	cfg            Config
 	printDocSigner PrintDocumentSigner
 	inlineSigner   InlineReviewSigner
+	// approvalInlineSigner signs the approval token inline frame and checks
+	// the master secret typed into it (approval_token_inline.go).
+	approvalInlineSigner ApprovalTokenInlineSigner
 	// approvalTokenHooks are the push alerts for approval tokens
 	// (approval_token_api.go); nil hooks send nothing.
 	approvalTokenHooks ApprovalTokenHooks

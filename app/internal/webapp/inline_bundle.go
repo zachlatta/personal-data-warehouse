@@ -37,6 +37,47 @@ func InlineMutationReviewBundle() (css string, js string, err error) {
 }
 
 func buildInlineMutationReviewBundle() (string, string, error) {
+	return buildInlineBundle("PDWMutationReview", []inlineModule{
+		{"./format.js", "Format"},
+		{"./ui.js", "UI"},
+		{"./mutation_view.js", "V"},
+		{"./mutation_messages.js", "Messages"},
+	})
+}
+
+var (
+	inlineApprovalTokenOnce sync.Once
+	inlineApprovalTokenCSS  string
+	inlineApprovalTokenJS   string
+	inlineApprovalTokenErr  error
+)
+
+// InlineApprovalTokenBundle returns the shared CSS and JS for the approval
+// token inline frame (/inline-review/approval-tokens/<id>): format.js,
+// ui.js, approval_token_view.js and approval_token_form.js, the same
+// modules the SPA's /approval-tokens view runs, exposed as
+// window.PDWApprovalToken {Format, UI, T, Form}. One source of truth for
+// which operations start unchecked and what body an approval sends.
+func InlineApprovalTokenBundle() (css string, js string, err error) {
+	inlineApprovalTokenOnce.Do(func() {
+		inlineApprovalTokenCSS, inlineApprovalTokenJS, inlineApprovalTokenErr = buildInlineBundle("PDWApprovalToken", []inlineModule{
+			{"./format.js", "Format"},
+			{"./ui.js", "UI"},
+			{"./approval_token_view.js", "T"},
+			{"./approval_token_form.js", "Form"},
+		})
+	})
+	return inlineApprovalTokenCSS, inlineApprovalTokenJS, inlineApprovalTokenErr
+}
+
+// inlineModule is one SPA module in an inline bundle, in dependency order,
+// and the name the bundle's global exposes it under.
+type inlineModule struct {
+	path string
+	name string
+}
+
+func buildInlineBundle(global string, modules []inlineModule) (string, string, error) {
 	read := func(name string) (string, error) {
 		raw, err := fs.ReadFile(staticFS, "static/"+name)
 		if err != nil {
@@ -58,35 +99,24 @@ func buildInlineMutationReviewBundle() (string, string, error) {
 	}
 	css := closeStylePattern.ReplaceAllString(appCSS+"\n"+mutationsCSS, `<\/style`)
 
-	formatSrc, err := read("format.js")
-	if err != nil {
-		return "", "", err
-	}
-	uiSrc, err := read("ui.js")
-	if err != nil {
-		return "", "", err
-	}
-	viewSrc, err := read("mutation_view.js")
-	if err != nil {
-		return "", "", err
-	}
-	messagesSrc, err := read("mutation_messages.js")
-	if err != nil {
-		return "", "", err
-	}
-
 	var js strings.Builder
 	js.WriteString("(function(global){\n\"use strict\";\n")
 	js.WriteString("var __mods = {};\n")
-	js.WriteString("__mods[\"./format.js\"] = " + wrapModuleIIFE(formatSrc) + ";\n")
-	js.WriteString("__mods[\"./ui.js\"] = " + wrapModuleIIFE(uiSrc) + ";\n")
-	js.WriteString("__mods[\"./mutation_view.js\"] = " + wrapModuleIIFE(viewSrc) + ";\n")
-	js.WriteString("__mods[\"./mutation_messages.js\"] = " + wrapModuleIIFE(messagesSrc) + ";\n")
-	js.WriteString("global.PDWMutationReview = {\n")
-	js.WriteString("  Format: __mods[\"./format.js\"],\n")
-	js.WriteString("  UI: __mods[\"./ui.js\"],\n")
-	js.WriteString("  V: __mods[\"./mutation_view.js\"],\n")
-	js.WriteString("  Messages: __mods[\"./mutation_messages.js\"]\n")
+	for _, m := range modules {
+		src, err := read(strings.TrimPrefix(m.path, "./"))
+		if err != nil {
+			return "", "", err
+		}
+		js.WriteString("__mods[" + fmt.Sprintf("%q", m.path) + "] = " + wrapModuleIIFE(src) + ";\n")
+	}
+	js.WriteString("global." + global + " = {\n")
+	for i, m := range modules {
+		sep := ","
+		if i == len(modules)-1 {
+			sep = ""
+		}
+		js.WriteString("  " + m.name + ": __mods[" + fmt.Sprintf("%q", m.path) + "]" + sep + "\n")
+	}
 	js.WriteString("};\n")
 	js.WriteString("})(typeof window !== \"undefined\" ? window : globalThis);\n")
 

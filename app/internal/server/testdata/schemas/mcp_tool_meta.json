@@ -1,4 +1,12 @@
 {
+  "approval_token_review_status": {
+    "ui": {
+      "resourceUri": "ui://pdw/approval-token-review",
+      "visibility": [
+        "app"
+      ]
+    }
+  },
   "mutation_review_status": {
     "ui": {
       "resourceUri": "ui://pdw/mutation-review",
@@ -10,6 +18,11 @@
   "propose_mutation": {
     "ui": {
       "resourceUri": "ui://pdw/mutation-review"
+    }
+  },
+  "show_approval_token": {
+    "ui": {
+      "resourceUri": "ui://pdw/approval-token-review"
     }
   }
 }

@@ -106,3 +106,55 @@ func TestInlineReviewSignatureSurvivesKeyRotation(t *testing.T) {
 		t.Fatal("signature verified after old key was retired")
 	}
 }
+
+func TestInlineApprovalTokenSignatureIsDomainSeparatedFromInlineReview(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	svc := NewService([]byte("test-secret"), func() time.Time { return now })
+	exp := now.Add(time.Hour)
+	expRaw := strconv.FormatInt(exp.Unix(), 10)
+
+	tokenSig := svc.SignInlineApprovalToken("tok-1", exp)
+	if err := svc.VerifyInlineApprovalToken("tok-1", expRaw, tokenSig); err != nil {
+		t.Fatalf("valid approval token signature failed: %v", err)
+	}
+	if err := svc.VerifyInlineApprovalToken("tok-2", expRaw, tokenSig); err == nil {
+		t.Fatal("approval token signature verified for another token")
+	}
+	reviewSig := svc.SignInlineReview("tok-1", exp)
+	if reviewSig == tokenSig {
+		t.Fatal("the two inline purposes produced the same signature")
+	}
+	if err := svc.VerifyInlineApprovalToken("tok-1", expRaw, reviewSig); err == nil {
+		t.Fatal("a mutation inline review signature verified as an approval token one")
+	}
+	if err := svc.VerifyInlineReview("tok-1", expRaw, tokenSig); err == nil {
+		t.Fatal("an approval token inline signature verified as a mutation inline review one")
+	}
+	if err := svc.VerifyObjectDownload("tok-1", "", expRaw, tokenSig); err == nil {
+		t.Fatal("an approval token inline signature verified as an object download")
+	}
+	now = exp.Add(time.Second)
+	if err := svc.VerifyInlineApprovalToken("tok-1", expRaw, tokenSig); err == nil {
+		t.Fatal("expired approval token signature verified")
+	}
+}
+
+func TestInlineApprovalTokenSubkeyDiffersFromInlineReviewSubkey(t *testing.T) {
+	k := NewKeyring([]byte("test-secret")).current()
+	a, b := k.sub[purposeInlineApprovalToken], k.sub[purposeInlineReview]
+	if len(a) != 32 || len(b) != 32 || string(a) == string(b) {
+		t.Fatal("the inline approval token purpose must have its own 32-byte subkey")
+	}
+}
+
+func TestMatchesMasterSecretTakesOnlyTheCurrentSecret(t *testing.T) {
+	during := NewServiceWithKeyring(NewKeyring([]byte("new-secret"), []byte("old-secret")), time.Now)
+	if !during.MatchesMasterSecret("new-secret") {
+		t.Fatal("current secret refused")
+	}
+	for _, wrong := range []string{"old-secret", "", "new-secre", "new-secret "} {
+		if during.MatchesMasterSecret(wrong) {
+			t.Fatalf("%q matched the master secret", wrong)
+		}
+	}
+}

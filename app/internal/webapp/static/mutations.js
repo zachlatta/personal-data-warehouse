@@ -21,6 +21,8 @@ import {
   slackOpenLink,
 } from "./mutation_messages.js";
 import { RequestCache } from "./request_cache.js";
+import { approvalTokenBadge } from "./approval_token_view.js";
+import { renderReviewSubnav } from "./approval_tokens.js";
 
 const LIST_PATH = "/mutation-review";
 function requestPath(id) { return LIST_PATH + "/requests/" + encodeURIComponent(id); }
@@ -31,6 +33,16 @@ const cache = new RequestCache();
 function mutationsChanged() { cache.invalidate(); document.dispatchEvent(new CustomEvent("pdw:mutations-changed")); }
 
 // --- shared bits ---------------------------------------------------------------
+
+// A request a temporary approval token approved says so, with a link to the
+// token, so a delegated approval never reads like Zach's own or a policy's.
+function approvalTokenBadgeNode(request) {
+  const badge = approvalTokenBadge(request);
+  if (!badge) return null;
+  const node = link(badge.href, badge.label, "policy-badge policy-warn approval-token-badge");
+  node.title = "approved_by approval-token:" + badge.id;
+  return node;
+}
 
 function policyBadgeNode(request) {
   const badge = V.policyBadge(request);
@@ -757,6 +769,8 @@ function renderRequestTable(title, requests, emptyText) {
     if (request.reason) td.appendChild(h("div", "m", request.reason));
     const badge = policyBadgeNode(request);
     if (badge) td.appendChild(badge);
+    const tokenBadge = approvalTokenBadgeNode(request);
+    if (tokenBadge) td.appendChild(tokenBadge);
     tr.appendChild(td);
     tr.appendChild(h("td", "num", V.requestMutationCount(request)));
     const created = h("td", "m", formatWhen(request.created_at)); created.title = fmtFull(request.created_at);
@@ -776,10 +790,12 @@ async function renderList(root, ctx, alive) {
     const { pending, past } = V.splitRequestsForList(requests);
     ctx.setStats(pending.length + " pending · " + past.length + " past" + (refreshing ? " · refreshing…" : ""));
     clear(root);
+    root.appendChild(subnav);
     root.appendChild(renderRequestTable("Pending review", pending, "No requests are waiting for review."));
     root.appendChild(renderRequestTable("Past requests", past, "No approved or denied requests yet."));
     root.appendChild(policyPanel);
   }
+  const subnav = renderReviewSubnav("requests");
   // Automatic approvals: the kill switch and each policy's mode.
   const policyPanel = h("section", "rsect policy-panel");
   renderPolicyPanel(policyPanel);
@@ -857,6 +873,12 @@ function renderRequestHeader(request) {
   main.appendChild(eyebrow);
   main.appendChild(h("h1", "", request.title || request.id));
   if (request.reason) main.appendChild(h("p", "mreason", request.reason));
+  const tokenBadge = approvalTokenBadgeNode(request);
+  if (tokenBadge) {
+    const line = h("p", "policy-line");
+    line.appendChild(tokenBadge);
+    main.appendChild(line);
+  }
   const badge = policyBadgeNode(request);
   if (badge) {
     const line = h("p", "policy-line");

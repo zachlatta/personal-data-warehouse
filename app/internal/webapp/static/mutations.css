@@ -569,3 +569,33 @@ table.policy-diff th { font-weight: 500; color: var(--text-2); }
   .mut.compact .slack-compose-text { min-height: 76px; font-size: 14px; }
   .mut.compact .cactions button { flex: 1 1 auto; min-height: 34px; font-size: 12.5px; padding: 0 10px; }
 }
+
+/* ---- approval tokens (approval_tokens.js, approval_token_form.js; also the MCP App inline frame) ---- */
+.review-subnav { display: flex; gap: 6px; margin-bottom: 14px; border-bottom: 1px solid var(--border); }
+.review-subnav a { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; font-size: 13px; font-weight: 500; color: var(--text-2); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.review-subnav a:hover { color: var(--text); }
+.review-subnav a.on { color: var(--text); border-bottom-color: var(--text); }
+.review-subnav .count { font: 600 11px/1 var(--font); padding: 2px 6px; border-radius: 999px; color: var(--warn); background: var(--warn-soft); }
+.approval-token-badge { text-decoration: none; }
+.mpill.at-wait { color: var(--warn); background: var(--warn-soft); }
+.mpill.at-info { color: var(--accent-text); background: var(--accent-soft); }
+.mpill.at-ok { color: var(--ok); background: var(--ok-soft); }
+.mpill.at-bad { color: var(--danger); background: var(--danger-soft); }
+.mpill.at-muted { color: var(--text-3); background: var(--surface-3); }
+.atf-risk-badge { display: inline-flex; margin-left: 6px; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--danger); background: var(--danger-soft); }
+.at-usage { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
+.at-usage-row { display: flex; align-items: center; gap: 8px; }
+.at-bar { display: inline-block; width: 80px; height: 6px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
+.at-bar-fill { display: block; height: 100%; background: var(--accent); }
+.at-warn { color: var(--warn); background: var(--warn-soft); padding: 8px 10px; border-radius: var(--radius); font-size: 13px; }
+.at-revoke, .at-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.atf { display: flex; flex-direction: column; gap: 10px; }
+.atf-group { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 12px; margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.atf-group legend { font-size: 12px; font-weight: 600; color: var(--text-2); padding: 0 4px; }
+.atf-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+.atf-check { display: flex; align-items: center; gap: 6px; font-size: 13px; flex-wrap: wrap; }
+.atf-high-risk { color: var(--danger); }
+.atf-confirm { margin-top: 6px; padding: 6px 8px; border-radius: var(--radius-sm); background: var(--danger-soft); color: var(--danger); font-weight: 500; }
+.atf-field { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--text-2); }
+.atf-text, .atf-note { font: 13px var(--font); padding: 4px 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
+.atf-note { min-height: 52px; resize: vertical; width: 100%; }

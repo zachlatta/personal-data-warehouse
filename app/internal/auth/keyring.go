@@ -13,7 +13,11 @@ const (
 	purposeOAuthGrant     = "pdw/oauth-grant/v1"
 	purposeObjectDownload = "pdw/object-download/v1"
 	purposeInlineReview   = "pdw/inline-review/v1"
-	purposeKeyID          = "pdw/key-id/v1"
+	// purposeInlineApprovalToken signs the MCP App inline review frame of an
+	// approval token request: a separate subkey, so a mutation inline review
+	// signature never verifies as an approval token one, or the reverse.
+	purposeInlineApprovalToken = "pdw/inline-approval-token/v1"
+	purposeKeyID               = "pdw/key-id/v1"
 )
 
 // rootKey is one master secret and the values derived from it.
@@ -25,7 +29,7 @@ type rootKey struct {
 
 func newRootKey(secret []byte) rootKey {
 	k := rootKey{secret: secret, sub: map[string][]byte{}}
-	for _, purpose := range []string{purposeOAuthToken, purposeOAuthGrant, purposeObjectDownload, purposeInlineReview} {
+	for _, purpose := range []string{purposeOAuthToken, purposeOAuthGrant, purposeObjectDownload, purposeInlineReview, purposeInlineApprovalToken} {
 		k.sub[purpose] = derive(secret, purpose, 32)
 	}
 	k.id = base64.RawURLEncoding.EncodeToString(derive(secret, purposeKeyID, 6))
