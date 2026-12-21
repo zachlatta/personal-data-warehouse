@@ -522,13 +522,10 @@ func (s *Service) apiApprovalTokenSurface(w http.ResponseWriter, r *http.Request
 			return
 		}
 		if !standing.InScope() {
-			apiJSON(w, http.StatusForbidden, map[string]any{
-				"error":   "request " + parts[1] + " is outside this approval token's scope: " + strings.Join(standing.OutOfScope, "; "),
-				"reasons": standing.OutOfScope,
-			})
+			apiError(w, http.StatusForbidden, "request is outside this approval token's scope")
 			return
 		}
-		item, err := s.requestPageItem(r, parts[1], page)
+		item, err := s.approvalTokenRequestPageItem(r, caller.token, parts[1], page)
 		if err != nil {
 			apiStoreError(w, err)
 			return
@@ -652,7 +649,7 @@ func (s *Service) apiApprovalTokenAct(w http.ResponseWriter, r *http.Request, st
 		apiJSON(w, http.StatusOK, map[string]any{"mutation": mutationJSON(result.Mutation), "approval_token": result.Token.JSON(now)})
 		return
 	}
-	item, err := s.requestPageItem(r, in.RequestID, MutationPage{Limit: apiDefaultMutationPage})
+	item, err := s.approvalTokenRequestPageItem(r, result.Token, in.RequestID, MutationPage{Limit: apiDefaultMutationPage})
 	if err != nil {
 		apiStoreError(w, err)
 		return
@@ -665,4 +662,38 @@ func (s *Service) apiApprovalTokenAct(w http.ResponseWriter, r *http.Request, st
 		}
 	}
 	apiJSON(w, http.StatusOK, map[string]any{"request": item, "approval_token": result.Token.JSON(now)})
+}
+
+// approvalTokenRequestPageItem builds one request page for the approval token
+// surface, omitting any mutation outside the token's grant (for instance, a
+// forbidden or out-of-scope step a reviewer removed before the request became
+// in scope) so its payload, preview, result and email view never reach the
+// token.
+func (s *Service) approvalTokenRequestPageItem(r *http.Request, token ApprovalToken, requestID string, page MutationPage) (map[string]any, error) {
+	request, err := s.store.GetRequest(r.Context(), requestID, page)
+	if err != nil {
+		return nil, err
+	}
+	rawLen := len(request.Mutations)
+	visible := make([]Mutation, 0, rawLen)
+	for _, m := range request.Mutations {
+		if !mutationInGrantScope(token, m) {
+			continue
+		}
+		visible = append(visible, m)
+	}
+	request.Mutations = visible
+	item := s.requestJSON(request, true)
+	s.attachPrintDocumentURLs(item, request)
+	var nextOffset any
+	if next := page.Offset + rawLen; rawLen > 0 && next < request.MutationCount {
+		nextOffset = next
+	}
+	item["mutations_page"] = map[string]any{
+		"offset":      page.Offset,
+		"limit":       page.Limit,
+		"total":       request.MutationCount,
+		"next_offset": nextOffset,
+	}
+	return item, nil
 }

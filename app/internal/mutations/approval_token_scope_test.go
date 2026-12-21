@@ -34,8 +34,9 @@ func (e *approvalEnv) listed(raw, query string) map[string]bool {
 }
 
 // A token reads only the requests inside its grant: one scoped to a request
-// or to a provider never lists, and is refused (403, saying why) reading,
-// a credential request, a message to send, or a request on another account.
+// or to a provider never lists, and is refused (403, without revealing
+// out-of-scope mutation details) reading, a credential request, a message to
+// send, or a request on another account.
 func TestApprovalTokenReadsOnlyRequestsInsideItsScope(t *testing.T) {
 	e := newApprovalEnv(t)
 	proposer := "proposer_" + randomSuffix(t)
@@ -67,8 +68,14 @@ func TestApprovalTokenReadsOnlyRequestsInsideItsScope(t *testing.T) {
 	}{{oneRequest, append([]string{sibling}, outside...)}, {gmailOnly, outside}} {
 		for _, id := range c.ids {
 			status, body := e.call(http.MethodGet, ApprovalTokenPath+"/requests/"+id, caller{raw: c.raw}, nil)
-			if status != http.StatusForbidden || !strings.Contains(body["error"].(string), "outside this approval token's scope") || body["request"] != nil {
+			if status != http.StatusForbidden || body["error"] != "request is outside this approval token's scope" || body["reasons"] != nil || body["request"] != nil {
 				t.Fatalf("reading %s: %d %v", id, status, body)
+			}
+			wire, _ := json.Marshal(body)
+			for _, secret := range []string{OnePasswordGetCredentialOperation, SlackSendMessageOperation, "bob@example.com", id + "_m"} {
+				if strings.Contains(string(wire), secret) {
+					t.Fatalf("403 for %s leaked out-of-scope metadata %q: %s", id, secret, wire)
+				}
 			}
 		}
 	}
@@ -98,6 +105,114 @@ func TestApprovalTokenReadsOnlyRequestsInsideItsScope(t *testing.T) {
 	}
 	if approved := e.listed(oneRequest, "&status=approved"); !hasKey(approved, mine) || len(approved) != 1 {
 		t.Fatalf("the request token's approved list: %v", approved)
+	}
+}
+
+// A mixed request becomes in scope once a reviewer removes its forbidden or
+// out-of-scope mutations, but the approval token surface must never return any
+// payload, preview, result or email view of those removed mutations.
+func TestApprovalTokenOmitsRemovedOutOfScopeMutations(t *testing.T) {
+	e := newApprovalEnv(t)
+	proposer := "proposer_" + randomSuffix(t)
+	reqID := e.seed(proposer, "",
+		archive,
+		seedMutation{
+			op:       OnePasswordGetCredentialOperation,
+			provider: OnePasswordProvider,
+			payload:  map[string]any{"item": "secret-vault-item-xyz", "vault": "private-vault-xyz"},
+		},
+		seedMutation{
+			op:       GmailSendEmailOperation,
+			provider: "gmail",
+			payload: map[string]any{
+				"to":        []any{"alice@example.com"},
+				"subject":   "confidential-subject-xyz",
+				"body_text": "confidential-body-xyz",
+			},
+		},
+	)
+	credID := reqID + "_mb"
+	sendID := reqID + "_mc"
+	if _, err := execContext(context.Background(), e.store.db, `
+		UPDATE @upstream_mutations
+		   SET preview_json = '{"summary":"sensitive-preview-xyz"}'::jsonb,
+		       result_json = '{"token":"sensitive-result-xyz"}'::jsonb
+		 WHERE id = ANY($1)`, []string{credID, sendID}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, gmailOnly := e.grant(map[string]any{
+		"scope":      "operations",
+		"operations": []string{GmailArchiveOperation},
+		"actions":    []string{"approve"},
+		"ttl":        "1h",
+		"reason":     "archive only",
+	}, nil)
+
+	// Before removal, the mixed request is out of scope and returns a generic 403.
+	status, body := e.call(http.MethodGet, ApprovalTokenPath+"/requests/"+reqID, caller{raw: gmailOnly}, nil)
+	if status != http.StatusForbidden || body["error"] != "request is outside this approval token's scope" || body["reasons"] != nil {
+		t.Fatalf("mixed request before removal: %d %v", status, body)
+	}
+
+	// Reviewer removes the forbidden credential and out-of-scope send_email steps.
+	for _, mid := range []string{credID, sendID} {
+		status, body := e.call(http.MethodPost, "/api/mutations/requests/"+reqID+"/mutations/"+mid+"/remove", reviewer, nil)
+		if status != http.StatusOK {
+			t.Fatalf("remove %s: %d %v", mid, status, body)
+		}
+	}
+
+	assertNoRemovedLeak := func(label string, body map[string]any) {
+		t.Helper()
+		req := body["request"].(map[string]any)
+		muts := req["mutations"].([]any)
+		if len(muts) != 1 || muts[0].(map[string]any)["id"] != reqID+"_ma" {
+			t.Fatalf("%s: want only the in-scope archive mutation, got %v", label, muts)
+		}
+		if req["mutation_count"] != float64(3) || req["pending_mutation_count"] != float64(1) {
+			t.Fatalf("%s: counts = total %v pending %v, want 3 / 1", label, req["mutation_count"], req["pending_mutation_count"])
+		}
+		wire, _ := json.Marshal(body)
+		for _, forbidden := range []string{
+			credID, sendID,
+			OnePasswordGetCredentialOperation, GmailSendEmailOperation,
+			"secret-vault-item-xyz", "private-vault-xyz",
+			"alice@example.com", "confidential-subject-xyz", "confidential-body-xyz",
+			"sensitive-preview-xyz", "sensitive-result-xyz",
+		} {
+			if strings.Contains(string(wire), forbidden) {
+				t.Fatalf("%s leaked removed out-of-scope detail %q: %s", label, forbidden, wire)
+			}
+		}
+	}
+
+	// GET returns 200 with only the remaining in-scope mutation.
+	status, body = e.call(http.MethodGet, ApprovalTokenPath+"/requests/"+reqID, caller{raw: gmailOnly}, nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET after removal: %d %v", status, body)
+	}
+	assertNoRemovedLeak("GET after removal", body)
+
+	// POST approve also omits the removed out-of-scope mutations from its response.
+	status, body = e.approveWith(gmailOnly, reqID, nil)
+	if status != http.StatusOK {
+		t.Fatalf("POST approve after removal: %d %v", status, body)
+	}
+	req := body["request"].(map[string]any)
+	muts := req["mutations"].([]any)
+	if len(muts) != 1 || muts[0].(map[string]any)["id"] != reqID+"_ma" {
+		t.Fatalf("POST approve: want only the in-scope archive mutation, got %v", muts)
+	}
+	wire, _ := json.Marshal(body)
+	for _, forbidden := range []string{
+		credID, sendID,
+		OnePasswordGetCredentialOperation, GmailSendEmailOperation,
+		"secret-vault-item-xyz", "confidential-subject-xyz", "sensitive-preview-xyz", "sensitive-result-xyz",
+	} {
+		if strings.Contains(string(wire), forbidden) {
+			t.Fatalf("POST approve leaked removed out-of-scope detail %q: %s", forbidden, wire)
+		}
 	}
 }
 

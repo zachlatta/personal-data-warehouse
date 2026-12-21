@@ -69,9 +69,10 @@ func (s *Service) SetApprovalTokenInlineSigner(signer ApprovalTokenInlineSigner)
 
 // InlineFrameAncestorsEnv optionally pins which documents may frame the
 // approval token frame (a CSP frame-ancestors source list, for example
-// "'self' https://claude.ai"). Unset, MCP Apps hosts may frame it from
-// wherever they render, and the frame's own two-step confirmation is the
-// clickjacking defense.
+// "'self' https://claude.ai"). When unset, MCP Apps hosts may frame it from
+// wherever they render: standard grants approve in one click with the
+// browser's unlocked bearer, while high-risk grants require the frame's
+// two-step inline confirmation.
 const InlineFrameAncestorsEnv = "PDW_INLINE_FRAME_ANCESTORS"
 
 // inlineFrameAncestors reads InlineFrameAncestorsEnv, dropping anything

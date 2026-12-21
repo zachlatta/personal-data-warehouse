@@ -132,8 +132,9 @@ The code is `app/internal/mutations/approval_tokens.go` (model and checks),
    requests inside its grant**: `GET /requests` lists only those (its request, its
    operations or providers, accounts, proposer filters, `exclude_self`, and never a
    forbidden or unconfirmed explicit opt-in mutation), judging the newest 500 of the asked
-   statuses, and `GET /requests/<id>` answers 403 with the reasons for any other, before
-   reading it. An in-scope request stays readable once decided or over budget;
+   statuses, and `GET /requests/<id>` answers 403 without revealing out-of-scope mutation
+   details for any other, before reading it, and omits any removed out-of-scope mutations
+   from an in-scope request. An in-scope request stays readable once decided or over budget;
    `?eligible=true|false` splits the in-scope set into what the token can act on now and
    what it cannot (not pending, over a cap).
 5. **Auto-approve.** In `CreateRequest`, after the policy evaluation, a request still in

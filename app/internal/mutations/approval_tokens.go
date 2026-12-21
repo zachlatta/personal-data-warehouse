@@ -1019,6 +1019,20 @@ func proposedBySelf(token ApprovalToken, f requestFacts) bool {
 		(requesterParent != "" && requesterParent == proposer)
 }
 
+// mutationInGrantScope reports whether token's grant covers m.
+func mutationInGrantScope(token ApprovalToken, m Mutation) bool {
+	return grantMutationRefusal(token, mutationFact{
+		ID:        m.ID,
+		Provider:  m.Provider,
+		Operation: m.Operation,
+		Account:   m.Account,
+		Status:    m.Status,
+		Error:     m.Error,
+		NotBefore: m.NotBefore,
+		Payload:   m.Payload,
+	}) == ""
+}
+
 // grantMutationRefusal is why the grant does not reach one mutation, or "".
 // The tier is the mutation's own (DelegationTierForMutation): a standard
 // operation whose payload mails, shares or deletes is explicit opt-in.
