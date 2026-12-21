@@ -563,3 +563,410 @@ def test_sync_joins_v1_paseo_warm_sessions_ingests_v2_container_and_flags_2h_gap
     }
     assert msg_priorities["owner@example.com|10"] == "self"
     assert msg_priorities["owner@example.com|11"] == "background"
+
+
+def test_container_claude_and_codex_host_copy_sessions_match_and_tag_without_transcript_entries(
+    warehouse,
+) -> None:
+    """M1: V2 container Claude/Codex transcripts copied to host disk (cwd=/work/bot, plain UUID)
+    must match bot_turns, tag marts_ai_conversations.sessions, and satisfy coverage even when
+    Intelligence transcript_entries has no rows for the container daemon.
+    """
+    _provision(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    c1_start = now - timedelta(hours=3)
+    c1_end = c1_start + timedelta(minutes=2)
+    c2_start = now - timedelta(hours=2, minutes=30)
+    c2_end = c2_start + timedelta(minutes=3)
+    other_start = now - timedelta(hours=6)
+    other_end = other_start + timedelta(minutes=5)
+
+    claude_uuid = "99991111-1111-4111-8111-111111111111"
+    codex_uuid = "99992222-2222-4222-8222-222222222222"
+    workflow_uuid = "99993333-3333-4333-8333-333333333333"
+    turn_claude = "ffff1111-1111-4111-8111-111111111111"
+    turn_codex = "ffff2222-2222-4222-8222-222222222222"
+
+    warehouse.insert_agent_session_events(
+        [
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id=claude_uuid,
+                event_uuid="cc-1",
+                account="owner@example.com",
+                device="worker-1",
+                seq=1,
+                occurred_at=c1_start + timedelta(seconds=3),
+                role="user",
+                event_type="user",
+                subtype="message",
+                cwd="/work/bot",
+                model="claude-sonnet-5-5",
+                entrypoint="sdk-cli",
+                text="Run scheduled container check",
+                ingested_at=now,
+                sync_version=1,
+            ),
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id=claude_uuid,
+                event_uuid="cc-2",
+                account="owner@example.com",
+                device="worker-1",
+                seq=2,
+                occurred_at=c1_end - timedelta(seconds=2),
+                role="assistant",
+                event_type="assistant",
+                subtype="message",
+                cwd="/work/bot",
+                model="claude-sonnet-5-5",
+                entrypoint="sdk-cli",
+                text="Container check complete",
+                ingested_at=now,
+                sync_version=1,
+            ),
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="codex",
+                session_id=codex_uuid,
+                event_uuid="cx-1",
+                account="owner@example.com",
+                device="worker-1",
+                seq=1,
+                occurred_at=c2_start + timedelta(seconds=2),
+                role="user",
+                event_type="user",
+                subtype="message",
+                cwd="/work/bot",
+                model="gpt-5-codex",
+                entrypoint="codex_exec",
+                text="Inspect repository state",
+                ingested_at=now,
+                sync_version=1,
+            ),
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="codex",
+                session_id=codex_uuid,
+                event_uuid="cx-2",
+                account="owner@example.com",
+                device="worker-1",
+                seq=2,
+                occurred_at=c2_end - timedelta(seconds=1),
+                role="assistant",
+                event_type="assistant",
+                subtype="message",
+                cwd="/work/bot",
+                model="gpt-5-codex",
+                entrypoint="codex_exec",
+                text="State verified",
+                ingested_at=now,
+                sync_version=1,
+            ),
+            # Unrelated non-bot V2 workflow container session: must NOT be tagged.
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id=workflow_uuid,
+                event_uuid="wf-1",
+                account="owner@example.com",
+                device="worker-1",
+                seq=1,
+                occurred_at=other_start,
+                role="user",
+                event_type="user",
+                subtype="message",
+                cwd="/work/desk",
+                model="claude-sonnet-5-5",
+                entrypoint="sdk-cli",
+                text="Unrelated workflow task",
+                ingested_at=now,
+                sync_version=1,
+            ),
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id=workflow_uuid,
+                event_uuid="wf-2",
+                account="owner@example.com",
+                device="worker-1",
+                seq=2,
+                occurred_at=other_end,
+                role="assistant",
+                event_type="assistant",
+                subtype="message",
+                cwd="/work/desk",
+                model="claude-sonnet-5-5",
+                entrypoint="sdk-cli",
+                text="Done",
+                ingested_at=now,
+                sync_version=1,
+            ),
+        ]
+    )
+
+    client = FakeIntelligenceSqlClient(
+        bots=[
+            {
+                "id": _BOT_B_ID,
+                "slug": "demo-bot",
+                "name": "Demo Container Bot",
+                "role": "Container bot",
+                "is_primary": False,
+                "template": "blank",
+                "status": "active",
+                "runtime": "container",
+                "host": "worker-1",
+                "provider": "claude",
+                "model": "claude-sonnet-5-5",
+                "created_at": other_start.isoformat(),
+                "updated_at": now.isoformat(),
+            }
+        ],
+        turns=[
+            {
+                "id": turn_claude,
+                "bot_id": _BOT_B_ID,
+                "thread_id": _THREAD_A,
+                "kind": "routine",
+                "model_class": "background",
+                "status": "succeeded",
+                "outcome": "done",
+                "host": "worker-1",
+                "agent_id": "container-daemon-agent-1",
+                "runtime": "container",
+                "container_id": "ir-ffff11111111-g1",
+                "provider": "claude",
+                "model": "claude-sonnet-5-5",
+                "created_at": c1_start.isoformat(),
+                "started_at": c1_start.isoformat(),
+                "finished_at": c1_end.isoformat(),
+            },
+            {
+                "id": turn_codex,
+                "bot_id": _BOT_B_ID,
+                "thread_id": _THREAD_A,
+                "kind": "message",
+                "model_class": "foreground",
+                "status": "succeeded",
+                "outcome": "replied",
+                "host": "worker-1",
+                "agent_id": "container-daemon-agent-2",
+                "runtime": "container",
+                "container_id": "ir-ffff22222222-g1",
+                "provider": "codex",
+                "model": "gpt-5-codex",
+                "created_at": c2_start.isoformat(),
+                "started_at": c2_start.isoformat(),
+                "finished_at": c2_end.isoformat(),
+            },
+        ],
+        transcript_entries=[],
+    )
+
+    summary = IntelligenceSyncRunner(warehouse=warehouse, client=client, account="owner@example.com").sync(now=now)
+    assert summary.events_written == 0
+
+    turns = {
+        r["bot_turn_id"]: r
+        for r in warehouse._query_dicts("SELECT * FROM @ai_conversation_bot_turns")
+    }
+    assert turns[turn_claude]["session_source"] == "claude_code"
+    assert turns[turn_claude]["session_id"] == claude_uuid
+    assert turns[turn_claude]["match_method"] == "container_export"
+    assert turns[turn_claude]["has_pdw_session"] == 1
+
+    assert turns[turn_codex]["session_source"] == "codex"
+    assert turns[turn_codex]["session_id"] == codex_uuid
+    assert turns[turn_codex]["match_method"] == "container_export"
+    assert turns[turn_codex]["has_pdw_session"] == 1
+
+    sessions = {
+        (r["source"], r["session_id"]): r
+        for r in warehouse._query_dicts("SELECT source, session_id, bot_id, bot_slug FROM @clean_agent_sessions")
+    }
+    assert sessions[("claude_code", claude_uuid)]["bot_id"] == _BOT_B_ID
+    assert sessions[("claude_code", claude_uuid)]["bot_slug"] == "demo-bot"
+    assert sessions[("codex", codex_uuid)]["bot_id"] == _BOT_B_ID
+    assert sessions[("codex", codex_uuid)]["bot_slug"] == "demo-bot"
+    assert sessions[("claude_code", workflow_uuid)]["bot_id"] is None
+    assert sessions[("claude_code", workflow_uuid)]["bot_slug"] is None
+
+    cov = warehouse._query_dicts("SELECT * FROM @ai_conversation_bot_session_coverage WHERE bot_slug = 'demo-bot'")[0]
+    assert cov["matched_turns"] == 2
+    assert cov["unmatched_finished_older_than_2h"] == 0
+    assert cov["status"] == "ok"
+
+
+def test_overlapping_v1_agents_match_one_to_one_without_duplicate_session_claims(warehouse) -> None:
+    """M2: Two warm V1 Paseo agents of the same bot overlapping in time must each map 1:1
+    to their own PDW session so all of an agent's turns land on one session and no session
+    is claimed by two agents.
+    """
+    _provision(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    t0 = now - timedelta(hours=1)
+
+    # Session A: [t0, t0+10m]; Session B: [t0+2m, t0+12m] (8-minute overlap, same bot/host/provider)
+    warehouse.insert_agent_session_events(
+        [
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="sess-overlap-a",
+                event_uuid="oa-1",
+                account="owner@example.com",
+                device="dev-host",
+                seq=1,
+                occurred_at=t0 + timedelta(seconds=1),
+                role="user",
+                event_type="user",
+                subtype="message",
+                cwd=f"/home/dev/.local/share/intelligence/bots/{_BOT_A_ID}",
+                text="Agent A turn 1",
+                ingested_at=now,
+                sync_version=1,
+            ),
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="sess-overlap-a",
+                event_uuid="oa-2",
+                account="owner@example.com",
+                device="dev-host",
+                seq=2,
+                occurred_at=t0 + timedelta(minutes=10) - timedelta(seconds=1),
+                role="assistant",
+                event_type="assistant",
+                subtype="message",
+                cwd=f"/home/dev/.local/share/intelligence/bots/{_BOT_A_ID}",
+                text="Agent A turn 2 done",
+                ingested_at=now,
+                sync_version=1,
+            ),
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="sess-overlap-b",
+                event_uuid="ob-1",
+                account="owner@example.com",
+                device="dev-host",
+                seq=1,
+                occurred_at=t0 + timedelta(minutes=2, seconds=1),
+                role="user",
+                event_type="user",
+                subtype="message",
+                cwd=f"/home/dev/.local/share/intelligence/bots/{_BOT_A_ID}",
+                text="Agent B turn 1",
+                ingested_at=now,
+                sync_version=1,
+            ),
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="sess-overlap-b",
+                event_uuid="ob-2",
+                account="owner@example.com",
+                device="dev-host",
+                seq=2,
+                occurred_at=t0 + timedelta(minutes=12) - timedelta(seconds=1),
+                role="assistant",
+                event_type="assistant",
+                subtype="message",
+                cwd=f"/home/dev/.local/share/intelligence/bots/{_BOT_A_ID}",
+                text="Agent B turn 2 done",
+                ingested_at=now,
+                sync_version=1,
+            ),
+        ]
+    )
+
+    client = FakeIntelligenceSqlClient(
+        bots=[
+            {
+                "id": _BOT_A_ID,
+                "slug": "ops-bot",
+                "name": "Ops Bot",
+                "status": "active",
+                "runtime": "paseo",
+                "host": "dev-host",
+                "provider": "claude",
+                "created_at": t0.isoformat(),
+                "updated_at": now.isoformat(),
+            }
+        ],
+        turns=[
+            {
+                "id": "aa111111-1111-4111-8111-111111111111",
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "kind": "message",
+                "status": "succeeded",
+                "host": "dev-host",
+                "agent_id": "paseo-agent-alpha",
+                "runtime": "paseo",
+                "provider": "claude",
+                "created_at": t0.isoformat(),
+                "started_at": t0.isoformat(),
+                "finished_at": (t0 + timedelta(minutes=1)).isoformat(),
+            },
+            {
+                "id": "aa222222-2222-4222-8222-222222222222",
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "kind": "routine",
+                "status": "succeeded",
+                "host": "dev-host",
+                "agent_id": "paseo-agent-alpha",
+                "runtime": "paseo",
+                "provider": "claude",
+                "reused_agent": True,
+                "created_at": (t0 + timedelta(minutes=9)).isoformat(),
+                "started_at": (t0 + timedelta(minutes=9)).isoformat(),
+                "finished_at": (t0 + timedelta(minutes=10)).isoformat(),
+            },
+            {
+                "id": "bb111111-1111-4111-8111-111111111111",
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "kind": "message",
+                "status": "succeeded",
+                "host": "dev-host",
+                "agent_id": "paseo-agent-beta",
+                "runtime": "paseo",
+                "provider": "claude",
+                "created_at": (t0 + timedelta(minutes=2)).isoformat(),
+                "started_at": (t0 + timedelta(minutes=2)).isoformat(),
+                "finished_at": (t0 + timedelta(minutes=3)).isoformat(),
+            },
+            {
+                "id": "bb222222-2222-4222-8222-222222222222",
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "kind": "routine",
+                "status": "succeeded",
+                "host": "dev-host",
+                "agent_id": "paseo-agent-beta",
+                "runtime": "paseo",
+                "provider": "claude",
+                "reused_agent": True,
+                "created_at": (t0 + timedelta(minutes=11)).isoformat(),
+                "started_at": (t0 + timedelta(minutes=11)).isoformat(),
+                "finished_at": (t0 + timedelta(minutes=12)).isoformat(),
+            },
+        ],
+    )
+
+    IntelligenceSyncRunner(warehouse=warehouse, client=client, account="owner@example.com").sync(now=now)
+    rows = {
+        r["bot_turn_id"]: r
+        for r in warehouse._query_dicts("SELECT bot_turn_id, agent_id, session_id, match_method FROM @ai_conversation_bot_turns")
+    }
+    assert rows["aa111111-1111-4111-8111-111111111111"]["session_id"] == "sess-overlap-a"
+    assert rows["aa222222-2222-4222-8222-222222222222"]["session_id"] == "sess-overlap-a"
+    assert rows["bb111111-1111-4111-8111-111111111111"]["session_id"] == "sess-overlap-b"
+    assert rows["bb222222-2222-4222-8222-222222222222"]["session_id"] == "sess-overlap-b"
+    assert len({r["session_id"] for r in rows.values()}) == 2
+
