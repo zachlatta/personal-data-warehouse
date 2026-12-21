@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/cliclient"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/cliconfig"
 )
 
 const approvalTokenUsage = `usage: pdw approval-token <command> [flags]
@@ -164,16 +165,14 @@ func runApprovalToken(args []string, stdin io.Reader, stdout, stderr io.Writer, 
 
 // --- configuration, files and the token -----------------------------------
 
-// approvalTokenDir is $XDG_CONFIG_HOME/pdw/approval-tokens, beside the
-// login's config.json.
+// approvalTokenDir is approval-tokens/ beside the login's config.json, so it
+// follows cliconfig's XDG/HOME resolution ($XDG_CONFIG_HOME/pdw/...).
 func approvalTokenDir(getenv func(string) string) (string, error) {
-	if x := getenv("XDG_CONFIG_HOME"); x != "" {
-		return filepath.Join(x, "pdw", "approval-tokens"), nil
+	cfgPath, err := cliconfig.Path(getenv)
+	if err != nil {
+		return "", fmt.Errorf("cannot find the approval token directory: %w", err)
 	}
-	if h := getenv("HOME"); h != "" {
-		return filepath.Join(h, ".config", "pdw", "approval-tokens"), nil
-	}
-	return "", errors.New("cannot find the approval token directory: neither XDG_CONFIG_HOME nor HOME is set")
+	return filepath.Join(filepath.Dir(cfgPath), "approval-tokens"), nil
 }
 
 func ensurePrivateDir(dir string) error {
