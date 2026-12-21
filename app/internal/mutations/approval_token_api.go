@@ -149,6 +149,10 @@ func apiApprovalTokenError(w http.ResponseWriter, err error) {
 	case errors.As(err, &input):
 		apiError(w, input.Status, input.Message)
 	case errors.As(err, &refusal):
+		if refusal.OutOfScope {
+			apiError(w, refusal.Status, approvalTokenOutOfScopeMessage)
+			return
+		}
 		apiJSON(w, refusal.Status, map[string]any{"error": refusal.Error(), "reasons": refusal.Reasons})
 	case errors.As(err, &authErr):
 		apiError(w, authErr.Status, authErr.Message)
@@ -522,7 +526,7 @@ func (s *Service) apiApprovalTokenSurface(w http.ResponseWriter, r *http.Request
 			return
 		}
 		if !standing.InScope() {
-			apiError(w, http.StatusForbidden, "request is outside this approval token's scope")
+			apiError(w, http.StatusForbidden, approvalTokenOutOfScopeMessage)
 			return
 		}
 		item, err := s.approvalTokenRequestPageItem(r, caller.token, parts[1], page)

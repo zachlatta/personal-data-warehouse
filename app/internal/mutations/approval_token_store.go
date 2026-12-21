@@ -1167,41 +1167,42 @@ func (s *PostgresStore) UseApprovalToken(ctx context.Context, tokenID string, in
 	if token, err = withIssuerChain(ctx, tx, token, facts); err != nil {
 		return ApprovalTokenActionResult{}, err
 	}
-	refuse := func(status int, reasons []string) (ApprovalTokenActionResult, error) {
+	refuse := func(status int, reasons []string, outOfScope bool) (ApprovalTokenActionResult, error) {
 		if err := recordApprovalTokenUse(ctx, tx, token.ID, in, false, strings.Join(reasons, "; "), 0, now); err != nil {
 			return ApprovalTokenActionResult{}, err
 		}
 		if err := tx.Commit(); err != nil {
 			return ApprovalTokenActionResult{}, err
 		}
-		return ApprovalTokenActionResult{}, &ApprovalTokenRefusal{Status: status, Reasons: reasons}
+		return ApprovalTokenActionResult{}, &ApprovalTokenRefusal{Status: status, Reasons: reasons, OutOfScope: outOfScope}
 	}
 	switch in.Action {
 	case approvalUseApprove, approvalUseRemove, approvalUseRestore:
 	case approvalUseReject, approvalUseCancel:
 		if strings.TrimSpace(in.Reason) == "" {
-			return refuse(http.StatusBadRequest, []string{in.Action + " needs a reason"})
+			return refuse(http.StatusBadRequest, []string{in.Action + " needs a reason"}, false)
 		}
 	case approvalUseSupersede:
 		if err := validateSupersedeInput(in.RequestID, in.SupersededBy); err != nil {
-			return refuse(http.StatusBadRequest, []string{err.Error()})
+			return refuse(http.StatusBadRequest, []string{err.Error()}, false)
 		}
 	default:
-		return refuse(http.StatusBadRequest, []string{"unknown action " + in.Action})
+		return refuse(http.StatusBadRequest, []string{"unknown action " + in.Action}, false)
 	}
 	f, ok := facts[in.RequestID]
 	if !ok {
-		return refuse(http.StatusNotFound, []string{"no mutation request " + in.RequestID})
+		return refuse(http.StatusNotFound, []string{"no mutation request " + in.RequestID}, false)
 	}
 	restoreID := ""
 	if in.Action == approvalUseRestore {
 		restoreID = in.MutationID
 	}
 	if reasons := approvalTokenRefusals(token, f, grantActionFor(in.Action), restoreID, now); len(reasons) > 0 {
-		return refuse(http.StatusForbidden, reasons)
+		outOfScope := len(approvalTokenScopeRefusals(token, f, restoreID)) > 0
+		return refuse(http.StatusForbidden, reasons, outOfScope)
 	}
 	if in.ExpectedRevision != nil && *in.ExpectedRevision != f.Revision {
-		return refuse(http.StatusConflict, []string{fmt.Sprintf("request %s is at revision %d, not the expected %d; read it again", f.ID, f.Revision, *in.ExpectedRevision)})
+		return refuse(http.StatusConflict, []string{fmt.Sprintf("request %s is at revision %d, not the expected %d; read it again", f.ID, f.Revision, *in.ExpectedRevision)}, false)
 	}
 	actor := approvalTokenActor(token, in.ClientName, false)
 	// The write runs under a savepoint, so a state conflict ("not pending")
@@ -1245,7 +1246,7 @@ func (s *PostgresStore) UseApprovalToken(ctx context.Context, tokenID string, in
 		if errors.Is(writeErr, ErrNotFound) {
 			status = http.StatusNotFound
 		}
-		return refuse(status, []string{writeErr.Error()})
+		return refuse(status, []string{writeErr.Error()}, false)
 	}
 	approvals := 0
 	if in.Action == approvalUseApprove {

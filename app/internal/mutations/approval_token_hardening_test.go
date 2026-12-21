@@ -39,7 +39,7 @@ func TestApprovalTokenJudgesStandardOperationsByPayload(t *testing.T) {
 	e := newApprovalEnv(t)
 
 	// A broad grant never approves an escalated payload.
-	_, raw := e.grant(baseRequest(map[string]any{"scope": "all_standard", "operations": nil}), nil)
+	allStdID, raw := e.grant(baseRequest(map[string]any{"scope": "all_standard", "operations": nil}), nil)
 	for name, m := range map[string]seedMutation{
 		"invite with default send_updates": {op: CalendarCreateEventOperation, provider: CalendarProvider, payload: map[string]any{"event": map[string]any{"attendees": []any{map[string]any{"email": "alice@example.com"}}}}},
 		"invite with send_updates all":     inviteEvent,
@@ -51,8 +51,12 @@ func TestApprovalTokenJudgesStandardOperationsByPayload(t *testing.T) {
 		"contact delete":                   {op: ContactsBatchMutationOperation, provider: "google_people", payload: map[string]any{"operations": []any{map[string]any{"op": "delete"}}}},
 	} {
 		status, body := e.approveWith(raw, e.seed("p", "", m), nil)
-		if status != http.StatusForbidden || !strings.Contains(fmt.Sprint(body["error"]), "explicit opt-in") {
+		if status != http.StatusForbidden || body["error"] != approvalTokenOutOfScopeMessage || body["reasons"] != nil {
 			t.Fatalf("%s through all_standard: %d %v", name, status, body)
+		}
+		uses := e.uses(allStdID)
+		if len(uses) == 0 || !strings.Contains(uses[0].RefusalReason, "explicit opt-in") {
+			t.Fatalf("%s audit refusal = %+v, want explicit opt-in reason", name, uses)
 		}
 	}
 	for name, m := range map[string]seedMutation{"quiet invite": quietEvent, "private folder": privateFolder} {
@@ -177,8 +181,12 @@ func TestApprovalTokenExcludeSelfCoversWorkflowAndIssuer(t *testing.T) {
 		"the issuer itself":       {issuer, ""},
 		"a child of the asker":    {child, ""},
 	} {
-		if status, body := e.approveWith(raw, e.seed(proposer[0], proposer[1], archive), nil); status != http.StatusForbidden || !strings.Contains(fmt.Sprint(body["error"]), "exclude_self") {
+		if status, body := e.approveWith(raw, e.seed(proposer[0], proposer[1], archive), nil); status != http.StatusForbidden || body["error"] != approvalTokenOutOfScopeMessage || body["reasons"] != nil {
 			t.Fatalf("%s: %d %v", name, status, body)
+		}
+		uses := e.uses(id)
+		if len(uses) == 0 || !strings.Contains(uses[0].RefusalReason, "exclude_self") {
+			t.Fatalf("%s audit refusal = %+v, want exclude_self reason", name, uses)
 		}
 	}
 	if status, body := e.approveWith(raw, e.seed("stranger_"+randomSuffix(t), "workflow:other", archive), nil); status != http.StatusOK {

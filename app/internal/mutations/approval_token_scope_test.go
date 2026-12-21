@@ -47,8 +47,8 @@ func TestApprovalTokenReadsOnlyRequestsInsideItsScope(t *testing.T) {
 	elsewhere := e.seed(proposer, "", seedMutation{op: GmailArchiveOperation, provider: "gmail", account: "bob@example.com"})
 	outside := []string{credential, message, elsewhere}
 
-	_, oneRequest := e.grant(map[string]any{"scope": "request", "request_id": mine, "actions": []string{"approve"}, "ttl": "1h", "reason": "approve one"}, nil)
-	_, gmailOnly := e.grant(map[string]any{"scope": "providers", "providers": []string{"gmail"}, "accounts": []string{"zach@example.test"}, "actions": []string{"approve"}, "max_approvals": 1, "ttl": "1h", "reason": "triage"}, nil)
+	_, oneRequest := e.grant(map[string]any{"scope": "request", "request_id": mine, "actions": []string{"approve", "reject"}, "ttl": "1h", "reason": "approve one"}, nil)
+	gmailTokenID, gmailOnly := e.grant(map[string]any{"scope": "providers", "providers": []string{"gmail"}, "accounts": []string{"zach@example.test"}, "actions": []string{"approve", "reject"}, "max_approvals": 1, "ttl": "1h", "reason": "triage"}, nil)
 
 	if listed := e.listed(oneRequest, ""); !listed[mine] || len(listed) != 1 {
 		t.Fatalf("a request-scoped token listed %v", listed)
@@ -67,16 +67,35 @@ func TestApprovalTokenReadsOnlyRequestsInsideItsScope(t *testing.T) {
 		ids []string
 	}{{oneRequest, append([]string{sibling}, outside...)}, {gmailOnly, outside}} {
 		for _, id := range c.ids {
-			status, body := e.call(http.MethodGet, ApprovalTokenPath+"/requests/"+id, caller{raw: c.raw}, nil)
-			if status != http.StatusForbidden || body["error"] != "request is outside this approval token's scope" || body["reasons"] != nil || body["request"] != nil {
-				t.Fatalf("reading %s: %d %v", id, status, body)
-			}
-			wire, _ := json.Marshal(body)
-			for _, secret := range []string{OnePasswordGetCredentialOperation, SlackSendMessageOperation, "bob@example.com", id + "_m"} {
-				if strings.Contains(string(wire), secret) {
-					t.Fatalf("403 for %s leaked out-of-scope metadata %q: %s", id, secret, wire)
+			for _, probe := range []struct {
+				method, path string
+				body         any
+			}{
+				{http.MethodGet, ApprovalTokenPath + "/requests/" + id, nil},
+				{http.MethodPost, ApprovalTokenPath + "/requests/" + id + "/approve", nil},
+				{http.MethodPost, ApprovalTokenPath + "/requests/" + id + "/reject", map[string]any{"reason": "probe"}},
+			} {
+				status, body := e.call(probe.method, probe.path, caller{raw: c.raw}, probe.body)
+				if status != http.StatusForbidden || body["error"] != approvalTokenOutOfScopeMessage || body["reasons"] != nil || body["request"] != nil {
+					t.Fatalf("%s %s: %d %v", probe.method, probe.path, status, body)
+				}
+				wire, _ := json.Marshal(body)
+				for _, secret := range []string{OnePasswordGetCredentialOperation, SlackSendMessageOperation, "bob@example.com", id + "_m"} {
+					if strings.Contains(string(wire), secret) {
+						t.Fatalf("403 for %s %s leaked out-of-scope metadata %q: %s", probe.method, probe.path, secret, wire)
+					}
 				}
 			}
+		}
+	}
+	// The refused POST probes are still audited with the detailed scope reason.
+	uses := e.uses(gmailTokenID)
+	if len(uses) != len(outside)*2 {
+		t.Fatalf("recorded %d refused POST uses, want %d", len(uses), len(outside)*2)
+	}
+	for _, u := range uses {
+		if u.Allowed || u.RefusalReason == "" || u.RefusalReason == approvalTokenOutOfScopeMessage {
+			t.Fatalf("audit row should keep detailed refusal reason: %+v", u)
 		}
 	}
 	if status, _ := e.call(http.MethodGet, ApprovalTokenPath+"/requests/req_missing_"+randomSuffix(t), caller{raw: gmailOnly}, nil); status != http.StatusNotFound {
@@ -141,10 +160,10 @@ func TestApprovalTokenOmitsRemovedOutOfScopeMutations(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, gmailOnly := e.grant(map[string]any{
+	gmailTokenID, gmailOnly := e.grant(map[string]any{
 		"scope":      "operations",
 		"operations": []string{GmailArchiveOperation},
-		"actions":    []string{"approve"},
+		"actions":    []string{"approve", "trim"},
 		"ttl":        "1h",
 		"reason":     "archive only",
 	}, nil)
@@ -193,6 +212,25 @@ func TestApprovalTokenOmitsRemovedOutOfScopeMutations(t *testing.T) {
 		t.Fatalf("GET after removal: %d %v", status, body)
 	}
 	assertNoRemovedLeak("GET after removal", body)
+
+	// POST restore targeting a removed forbidden/out-of-scope mutation returns
+	// the generic 403 with no leaked metadata, while auditing the detailed reason.
+	for _, mid := range []string{credID, sendID} {
+		status, body = e.call(http.MethodPost, ApprovalTokenPath+"/requests/"+reqID+"/mutations/"+mid+"/restore", caller{raw: gmailOnly}, nil)
+		if status != http.StatusForbidden || body["error"] != approvalTokenOutOfScopeMessage || body["reasons"] != nil {
+			t.Fatalf("restore %s: %d %v", mid, status, body)
+		}
+		wire, _ := json.Marshal(body)
+		for _, forbidden := range []string{credID, sendID, OnePasswordGetCredentialOperation, GmailSendEmailOperation} {
+			if strings.Contains(string(wire), forbidden) {
+				t.Fatalf("restore %s leaked out-of-scope metadata %q: %s", mid, forbidden, wire)
+			}
+		}
+	}
+	uses := e.uses(gmailTokenID)
+	if len(uses) < 2 || !strings.Contains(uses[0].RefusalReason, GmailSendEmailOperation) || !strings.Contains(uses[1].RefusalReason, OnePasswordGetCredentialOperation) {
+		t.Fatalf("restore audit rows should keep detailed refusal reasons: %+v", uses)
+	}
 
 	// POST approve also omits the removed out-of-scope mutations from its response.
 	status, body = e.approveWith(gmailOnly, reqID, nil)

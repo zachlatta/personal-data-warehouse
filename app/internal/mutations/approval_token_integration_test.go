@@ -488,7 +488,7 @@ func TestApprovalTokenRefusesMixedBatchesAndRecordsTheRefusal(t *testing.T) {
 	id, raw := e.grant(baseRequest(nil), nil)
 	mixed := e.seed("p", "", archive, seedMutation{op: SlackSendMessageOperation, provider: SlackProvider})
 	status, body := e.approveWith(raw, mixed, nil)
-	if status != http.StatusForbidden || !strings.Contains(body["error"].(string), "slack.send_message") {
+	if status != http.StatusForbidden || body["error"] != approvalTokenOutOfScopeMessage || body["reasons"] != nil {
 		t.Fatalf("mixed batch: %d %v", status, body)
 	}
 	request, err := e.store.GetRequest(context.Background(), mixed, AllMutations)
@@ -499,8 +499,8 @@ func TestApprovalTokenRefusesMixedBatchesAndRecordsTheRefusal(t *testing.T) {
 		t.Fatalf("mixed batch moved to %s", request.Status)
 	}
 	uses := e.uses(id)
-	if len(uses) != 1 || uses[0].Allowed || uses[0].RequestID != mixed || uses[0].RefusalReason == "" {
-		t.Fatalf("refused use not recorded: %+v", uses)
+	if len(uses) != 1 || uses[0].Allowed || uses[0].RequestID != mixed || !strings.Contains(uses[0].RefusalReason, "slack.send_message") {
+		t.Fatalf("refused use not recorded with detailed reason: %+v", uses)
 	}
 	// An account filter, and a forbidden operation smuggled in.
 	_, raw = e.grant(baseRequest(map[string]any{"accounts": []string{"zach@example.test"}}), nil)

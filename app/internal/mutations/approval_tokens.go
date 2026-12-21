@@ -332,12 +332,18 @@ func badApprovalInput(format string, args ...any) error {
 	return &ApprovalTokenInputError{Status: http.StatusBadRequest, Message: fmt.Sprintf(format, args...)}
 }
 
+const approvalTokenOutOfScopeMessage = "request is outside this approval token's scope"
+
 // ApprovalTokenRefusal is a token action refused under the locks; Status is
 // 403 for anything the grant does not allow, 409 for a state or revision
-// conflict, 404 for a request that does not exist.
+// conflict, 404 for a request that does not exist. When OutOfScope is true,
+// the HTTP surface returns approvalTokenOutOfScopeMessage without Reasons so
+// a narrow token cannot probe out-of-scope requests for metadata, while
+// Reasons is still recorded in the token-use audit log.
 type ApprovalTokenRefusal struct {
-	Status  int
-	Reasons []string
+	Status     int
+	Reasons    []string
+	OutOfScope bool
 }
 
 func (e *ApprovalTokenRefusal) Error() string { return strings.Join(e.Reasons, "; ") }
