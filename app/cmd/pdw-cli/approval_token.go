@@ -12,6 +12,7 @@ package main
 // server answered.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -175,11 +176,35 @@ func approvalTokenDir(getenv func(string) string) (string, error) {
 	return filepath.Join(filepath.Dir(cfgPath), "approval-tokens"), nil
 }
 
+// It refuses a symlink at dir (before and after creating it), so a planted
+// link cannot redirect the secrets into a directory someone else reads.
 func ensurePrivateDir(dir string) error {
+	if err := refuseSymlinkDir(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	if err := refuseSymlinkDir(dir); err != nil {
+		return err
+	}
 	return os.Chmod(dir, 0o700)
+}
+
+// refuseSymlinkDir is nil only for a real directory at dir (os.Lstat, so a
+// symlink is never followed).
+func refuseSymlinkDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s is a symlink; refusing to keep approval token secrets there", dir)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	return nil
 }
 
 // writeSecretFile writes content to dir/name, mode 0600, atomically: a
@@ -414,6 +439,31 @@ func derefFlag(p *string) string {
 	return *p
 }
 
+// maxReasonFileBytes bounds --reason @FILE: a reason is a sentence or two,
+// so a bigger file is almost certainly the wrong one.
+const maxReasonFileBytes = 4 << 10
+
+// readReasonFile reads --reason @FILE: at most maxReasonFileBytes of text,
+// never a binary (a NUL byte).
+func readReasonFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("read --reason file: %w", err)
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxReasonFileBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read --reason file: %w", err)
+	}
+	if len(raw) > maxReasonFileBytes {
+		return nil, fmt.Errorf("--reason file %s is larger than %d bytes; a reason is a sentence or two", path, maxReasonFileBytes)
+	}
+	if bytes.IndexByte(raw, 0) >= 0 {
+		return nil, fmt.Errorf("--reason file %s holds binary data (a NUL byte); give a text file", path)
+	}
+	return raw, nil
+}
+
 // readReasonArg reads --reason: literal text, @FILE, or - for stdin.
 func readReasonArg(value string, stdin io.Reader) (string, error) {
 	var text string
@@ -425,9 +475,9 @@ func readReasonArg(value string, stdin io.Reader) (string, error) {
 		}
 		text = string(raw)
 	case strings.HasPrefix(value, "@"):
-		raw, err := os.ReadFile(value[1:])
+		raw, err := readReasonFile(value[1:])
 		if err != nil {
-			return "", fmt.Errorf("read --reason file: %w", err)
+			return "", err
 		}
 		text = string(raw)
 	default:

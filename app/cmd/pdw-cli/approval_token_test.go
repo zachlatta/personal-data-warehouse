@@ -683,3 +683,54 @@ func TestApprovalTokenUsage(t *testing.T) {
 		t.Fatalf("unknown: code=%d stderr=%s", code, errOut)
 	}
 }
+
+func TestEnsurePrivateDirRefusesSymlinks(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "elsewhere")
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "approval-tokens")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensurePrivateDir(link); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("symlinked dir: %v", err)
+	}
+	if _, err := writeSecretFile(link, "x.json", "secret"); err == nil {
+		t.Fatal("wrote a secret through a symlink")
+	}
+	if entries, _ := os.ReadDir(real); len(entries) != 0 {
+		t.Fatalf("secret landed behind the link: %v", entries)
+	}
+	fresh := filepath.Join(base, "fresh")
+	if err := ensurePrivateDir(fresh); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(fresh); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("fresh dir %v %v", info, err)
+	}
+}
+
+func TestReasonFileMustBeSmallText(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, data []byte) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	if got, err := readReasonArg("@"+write("ok.txt", []byte("tidy the inbox\n")), nil); err != nil || got != "tidy the inbox" {
+		t.Fatalf("ok file: %q %v", got, err)
+	}
+	if _, err := readReasonArg("@"+write("big.txt", []byte(strings.Repeat("a", 4097))), nil); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("oversized file: %v", err)
+	}
+	if _, err := readReasonArg("@"+write("exact.txt", []byte(strings.Repeat("a", 4096))), nil); err != nil {
+		t.Fatalf("4 KiB file: %v", err)
+	}
+	if _, err := readReasonArg("@"+write("bin.dat", []byte("reason\x00more")), nil); err == nil || !strings.Contains(err.Error(), "NUL") {
+		t.Fatalf("binary file: %v", err)
+	}
+}
