@@ -20,11 +20,21 @@ def test_large_session_planned_batches_never_scan_delta(warehouse, tmp_path, mon
                        "SELECT 'claude_code','test-session','safe-'||i,i+1,'user','safe' FROM generate_series(1,7060) i")
     from personal_data_warehouse.timeline import TimelineSyncEngine, adapter_by_name
     from personal_data_warehouse.search_index import SearchChunkBuilder
-    engine=TimelineSyncEngine(source_url=warehouse._database_url,source_schema=warehouse._schema,
-                             dest_schema=warehouse._schema,adapters=[adapter_by_name(n) for n in ('agent_session','agent_session_turn')])
-    try: engine.run()
-    finally: engine.close()
-    SearchChunkBuilder(warehouse).run()
+    # The conversations template already contains both destination schemas.
+    # Seed one session in a single page. The repair still uses its normal pages.
+    engine = TimelineSyncEngine(
+        source_url=warehouse._database_url, source_schema=warehouse._schema,
+        dest_schema=warehouse._schema, batch_size=8000,
+        adapters=[adapter_by_name(n) for n in ("agent_session", "agent_session_turn")],
+    )
+    try:
+        engine._connect_provisioned_destination()
+        engine.run()
+    finally:
+        engine.close()
+    seeded = SearchChunkBuilder(warehouse).run(batch_size=8000)
+    assert seeded.processed_events == 7062
+    assert seeded.chunks_written > 0
     path = tmp_path/'plan.json'
     m.write_plan(path, m.discover(warehouse, selector=selector))
     monkeypatch.setattr(m, '_selected_delta', lambda *a, **k: pytest.fail('corpus delta scan in planned window'))

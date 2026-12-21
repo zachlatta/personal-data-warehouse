@@ -87,6 +87,11 @@ def warehouse():
         cleanup_test_warehouse(wh)
 
 
+@provisions_template
+def _provision_slack(warehouse: PostgresWarehouse) -> None:
+    warehouse.ensure_slack_tables()
+
+
 def _physical_relation(warehouse: PostgresWarehouse, logical_name: str):
     return relation(logical_name).with_namespace(warehouse.schema_namespace)
 
@@ -1194,7 +1199,7 @@ def test_dedupe_conflict_rows_leaves_unique_batch_untouched() -> None:
 
 
 def test_postgres_insert_slack_messages_dedupes_duplicate_keys_in_one_batch(warehouse: PostgresWarehouse) -> None:
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     message_datetime = datetime(2026, 5, 19, 12, tzinfo=UTC)
 
     # Two rows with the SAME (account, team_id, conversation_id, message_ts) in a
@@ -1798,7 +1803,7 @@ def test_slack_conversation_upsert_separates_observation_time_from_content_versi
 def test_postgres_slack_message_refetch_is_a_noop_until_content_changes(
     warehouse: PostgresWarehouse,
 ) -> None:
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     occurred_at = datetime(2026, 5, 19, 12, tzinfo=UTC)
     first_sync = occurred_at + timedelta(minutes=1)
     second_sync = occurred_at + timedelta(hours=1)
@@ -1842,7 +1847,7 @@ def test_postgres_slack_message_refetch_is_a_noop_until_content_changes(
 def test_postgres_slack_conversation_refetch_advances_observation_not_content_version(
     warehouse: PostgresWarehouse,
 ) -> None:
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     first_sync = datetime(2026, 5, 19, 12, tzinfo=UTC)
     second_sync = first_sync + timedelta(hours=1)
     changed_sync = first_sync + timedelta(hours=2)
@@ -5833,7 +5838,7 @@ def test_postgres_slack_tables_create_conversation_stats_table(warehouse: Postgr
 def test_postgres_replace_slack_conversation_members_tombstones_missing_members(warehouse: PostgresWarehouse) -> None:
     old_sync = datetime(2026, 5, 18, 12, tzinfo=UTC)
     new_sync = datetime(2026, 5, 19, 12, tzinfo=UTC)
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     warehouse.insert_slack_conversation_members(
         [
             _slack_member_row(conversation_id="G1", user_id="U1", synced_at=old_sync, sync_version=1),
@@ -5876,7 +5881,7 @@ def test_postgres_slack_sync_state_preserves_cursor_ts_when_error_write_has_empt
     first_sync = datetime(2026, 5, 18, 12, tzinfo=UTC)
     error_sync = datetime(2026, 5, 19, 12, tzinfo=UTC)
     key = ("zrl", "T1", "conversation", "C-cursor")
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
 
     warehouse.insert_slack_sync_state(
         account=key[0],
@@ -5912,7 +5917,7 @@ def test_postgres_slack_sync_state_preserves_cursor_ts_when_error_write_has_empt
 def test_postgres_member_sync_candidates_prioritize_never_synced_private_channels(warehouse: PostgresWarehouse) -> None:
     old_sync = datetime(2026, 5, 18, 12, tzinfo=UTC)
     newer_sync = datetime(2026, 5, 19, 12, tzinfo=UTC)
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     warehouse.insert_slack_conversations(
         [
             _slack_conversation_row(
@@ -5981,7 +5986,7 @@ def test_postgres_rebuild_slack_conversation_stats_backfills_live_messages(
 ) -> None:
     older = datetime(2026, 5, 19, 11, tzinfo=UTC)
     newer = datetime(2026, 5, 19, 12, tzinfo=UTC)
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     warehouse.insert_slack_messages(
         [
             _slack_message_row(conversation_id="C1", message_ts="1770000000.000001", message_datetime=older),
@@ -6037,7 +6042,7 @@ def test_postgres_insert_slack_messages_refreshes_conversation_stats(
 ) -> None:
     older = datetime(2026, 5, 19, 11, tzinfo=UTC)
     newer = datetime(2026, 5, 19, 12, tzinfo=UTC)
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
 
     warehouse.insert_slack_messages(
         [
@@ -6058,7 +6063,7 @@ def test_postgres_insert_slack_messages_updates_stats_without_full_conversation_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = datetime(2026, 5, 19, 12, tzinfo=UTC)
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
 
     def fail_full_recompute(keys):
         raise AssertionError(f"unexpected full conversation recompute: {keys}")
@@ -6087,7 +6092,7 @@ def test_postgres_slack_conversation_stats_follow_tombstones_and_ignore_stale_ro
 ) -> None:
     older = datetime(2026, 5, 19, 11, tzinfo=UTC)
     newer = datetime(2026, 5, 19, 12, tzinfo=UTC)
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     live = _slack_message_row(
         conversation_id="C1",
         message_ts="1770000000.000001",
@@ -6120,7 +6125,7 @@ def test_postgres_slack_conversation_loader_uses_stats_for_zero_message_filter(
     warehouse: PostgresWarehouse,
 ) -> None:
     now = datetime(2026, 5, 19, 12, tzinfo=UTC)
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     warehouse.insert_slack_conversations(
         [
             _slack_conversation_row(conversation_id="C-empty", raw_json='{"id":"C-empty"}'),
@@ -6155,7 +6160,7 @@ def test_postgres_public_sweep_offers_hot_channels_then_the_least_recently_polle
     # last spoke — otherwise a busy channel starves the other thirteen thousand.
     # Recency is judged against the database clock, so these anchor on real now.
     now = datetime.now(tz=UTC)
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     warehouse.insert_slack_conversations(
         [
             _slack_conversation_row(
@@ -6250,7 +6255,7 @@ def test_postgres_a_gone_verdict_holds_only_while_the_conversation_is_archived(
     conversations.history normally that day. The verdict was a transient
     channel_not_found that nothing ever retried.
     """
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     warehouse.insert_slack_conversations(
         [
             _slack_conversation_row(
@@ -6311,7 +6316,7 @@ def test_postgres_touch_slack_conversation_sync_state_keeps_the_cursor_and_moves
     # A poll that found nothing must still record that it happened, without
     # claiming history it did not fetch: the cursor, sync type and status are the
     # sweep's input on the next pass and overwriting them would lose progress.
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     warehouse.insert_slack_sync_state(
         account="zrl",
         team_id="T1",
@@ -6409,7 +6414,7 @@ def test_postgres_a_poll_that_answered_clears_a_transient_conversation_error(
     once polled, holding the slack pipeline at attention with
     state_error_rows=19. The cursor and sync type are still preserved.
     """
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     warehouse.insert_slack_sync_state(
         account="zrl",
         team_id="T1",
@@ -6457,7 +6462,7 @@ def test_postgres_public_sweep_retries_a_failed_channel_before_its_rotation_come
     hour, not one every pass.
     """
     now = datetime.now(tz=UTC)
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     channel_ids = ("C-never", "C-polled-long-ago", "C-failed-earlier", "C-failed-just-now", "C-hot-failed")
     warehouse.insert_slack_conversations(
         [
@@ -6521,7 +6526,7 @@ def test_postgres_public_sweep_retries_a_failed_channel_before_its_rotation_come
 def test_postgres_mark_slack_conversation_inactive_excludes_it_from_active_loads(
     warehouse: PostgresWarehouse,
 ) -> None:
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     warehouse.insert_slack_conversations(
         [
             _slack_conversation_row(conversation_id="C-gone", raw_json='{"id":"C-gone"}'),
@@ -6582,7 +6587,7 @@ def test_freshness_sync_end_to_end_archives_gone_channel_in_real_warehouse(
     monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
     monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
     settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     warehouse.insert_slack_conversations(
         [
             _slack_conversation_row(
@@ -6758,7 +6763,7 @@ def test_postgres_slack_thread_parent_refs_resume_from_a_complete_keyset(
 
 
 def test_postgres_slack_thread_parent_refs_since_filters_rows(warehouse: PostgresWarehouse) -> None:
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     warehouse.insert_slack_conversations(
         [_slack_conversation_row(conversation_id="C1", raw_json='{"id":"C1"}')]
     )
@@ -6792,7 +6797,7 @@ def test_postgres_slack_thread_parent_refs_exclude_gone_conversations(
     # Once a conversation is marked inactive (channel_not_found etc.), none of its
     # thread parents should ever be offered up for backfill again — trying them
     # wastes an API call that is guaranteed to fail the exact same way every time.
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     now = datetime(2026, 5, 19, 12, tzinfo=UTC)
     warehouse.insert_slack_conversations(
         [
@@ -6857,7 +6862,7 @@ def test_slack_sync_state_loads_every_non_thread_row_and_only_the_threads_asked_
     which is what S1's freshness and coverage passes decide from -- and the
     thread-replies stage fetches only its current batch's threads.
     """
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     for object_type, object_id in (
         ("conversation", "C1"),
         ("conversation", "D1"),
@@ -6925,7 +6930,7 @@ def test_postgres_slack_thread_parent_refs_skip_gone_but_retry_errors(
     # parent / dead channel — retrying is a guaranteed identical failure) but
     # keeps offering threads whose last attempt was a transient 'error', so
     # they self-heal instead of freezing in the failing count forever.
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     now = datetime(2026, 5, 19, 12, tzinfo=UTC)
     warehouse.insert_slack_conversations(
         [
@@ -6975,7 +6980,7 @@ def test_postgres_slack_conversation_payloads_skip_gone_but_retry_errors(
     # conversation is never retried, a transient error always is. (A live
     # conversation's gone verdict is retried; see
     # test_postgres_a_gone_verdict_holds_only_while_the_conversation_is_archived.)
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     warehouse.insert_slack_conversations(
         [
             _slack_conversation_row(conversation_id=cid, is_archived=1, raw_json=f'{{"id":"{cid}"}}')
@@ -7013,7 +7018,7 @@ def test_postgres_known_slack_conversation_ids_separate_unseen_from_unchanged(
     names but no row exists for is silently dropped -- which is what made a newly
     created group DM wait 13.6 hours for the paged discovery walk on 2026-08-27.
     """
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     warehouse.insert_slack_conversations(
         [_slack_conversation_row(conversation_id="D-known", raw_json='{"id":"D-known"}')]
     )
@@ -7036,7 +7041,7 @@ def test_postgres_known_slack_conversation_ids_separate_unseen_from_unchanged(
 def test_postgres_slack_member_candidates_skip_gone_but_retry_errors(
     warehouse: PostgresWarehouse,
 ) -> None:
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     warehouse.insert_slack_conversations(
         [
             _slack_conversation_row(
@@ -7119,7 +7124,7 @@ def test_postgres_slack_read_state_candidates_use_stats_latest_message_at(
 ) -> None:
     recent = datetime.now(tz=UTC)
     old = datetime(2026, 1, 1, 12, tzinfo=UTC)
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     warehouse.insert_slack_conversations(
         [
             _slack_conversation_row(conversation_id="C-recent", raw_json='{"id":"C-recent","last_read":"0"}'),
@@ -7159,7 +7164,7 @@ def test_postgres_slack_read_state_candidates_rotate_by_last_refresh(
     # first, then those the warehouse thinks are unread (only Zach reading them
     # can change that), oldest refresh first; one already read waits.
     now = datetime.now(tz=UTC)
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     warehouse.insert_slack_conversations(
         [
             # Read up to its newest message: nothing to learn until a new one lands.
@@ -7199,7 +7204,7 @@ def test_postgres_slack_read_state_stamp_is_its_own_sync_state(
 ) -> None:
     # The stamp says when last_read was refreshed. It must not touch the
     # conversation's history cursor, which the freshness schedule reads.
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     _insert_sync_state(warehouse, object_type="conversation", object_id="D1", status="ok")
     stamped_at = datetime(2026, 10, 3, 20, tzinfo=UTC)
 
@@ -7621,7 +7626,7 @@ def test_postgres_apple_notes_revision_history_keeps_latest_state(warehouse: Pos
 def test_postgres_slack_account_state_uses_empty_actor_for_missing_user(warehouse: PostgresWarehouse) -> None:
     now = datetime.now(tz=UTC)
     message_ts = f"{int(now.timestamp())}.000001"
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     warehouse.insert_slack_account_identities(
         [
             _default_row(
@@ -7677,7 +7682,7 @@ def test_postgres_slack_account_state_uses_empty_actor_for_missing_user(warehous
 
 
 def _seed_slack_inbox_scope(warehouse: PostgresWarehouse, *, now: datetime) -> None:
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     warehouse.insert_slack_account_identities(
         [
             _default_row(
@@ -10466,7 +10471,7 @@ def test_slack_conversation_health_catches_a_discovery_walk_that_never_advances(
     mpim legitimately has zero-message days, but a conversation whose metadata
     has not been re-stamped in three months is always a broken walk.
     """
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     now = datetime.now(tz=UTC)
     fresh = now - timedelta(minutes=30)
     ancient = now - timedelta(days=98)
@@ -10521,7 +10526,7 @@ def test_slack_conversation_health_catches_public_channels_discovered_but_never_
     99.2% refreshed and ``ok`` — because it judged discovery only. Listing a
     channel you never read again is not coverage.
     """
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     now = datetime.now(tz=UTC)
     fresh = now - timedelta(minutes=30)
 
@@ -10638,7 +10643,7 @@ def test_slack_conversation_health_judges_dm_landing_latency(
     )
 
     assert SLACK_DM_LANDING_P95_SECONDS < SLACK_DM_LANDING_LATE_P95_SECONDS
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     now = datetime.now(tz=UTC)
     fresh = now - timedelta(minutes=30)
     warehouse.insert_slack_conversations(
@@ -10723,7 +10728,7 @@ def test_slack_conversation_health_reads_late_dms_as_late_and_quiet_dms_as_unkno
     """
     from personal_data_warehouse.postgres import SLACK_DM_LANDING_P95_SECONDS
 
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     now = datetime.now(tz=UTC)
     fresh = now - timedelta(minutes=30)
     warehouse.insert_slack_conversations(
@@ -10771,7 +10776,7 @@ def test_slack_conversation_message_low_water_is_the_oldest_top_level_message(
     than its parent anyway, but a reply-only conversation (all parents
     deleted) must not produce a floor the history call cannot step below.
     """
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     base = datetime(2026, 5, 19, 12, tzinfo=UTC)
     warehouse.insert_slack_conversations(
         [
@@ -10810,7 +10815,7 @@ def test_slack_conversation_health_reports_the_discovery_cursor(
     warehouse: PostgresWarehouse,
 ) -> None:
     """A resumable walk's cursor is the evidence that discovery is advancing."""
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     now = datetime.now(tz=UTC)
     warehouse.insert_slack_conversations(
         [_health_conversation_row("C1", "mpim", synced_at=now - timedelta(minutes=5))]
@@ -10859,7 +10864,7 @@ def test_slack_huddles_view_extracts_participants_and_duration(
     What genuinely is NOT in PDW is what was *said* in a huddle. Absence of a
     decision in the warehouse is therefore never evidence it was not made.
     """
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     now = datetime(2026, 8, 20, 15, 0, tzinfo=UTC)
     payload = {
         "metadata": {"event_type": "slack_system.huddle.started"},
@@ -10934,7 +10939,7 @@ def test_slack_huddles_view_reports_an_unfinished_huddle_as_null_not_the_epoch(
     warehouse: PostgresWarehouse,
 ) -> None:
     """A live huddle has no end. It must read NULL, not 1970 and not a duration."""
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     now = datetime(2026, 8, 20, 15, 0, tzinfo=UTC)
     payload = {
         "room": {
@@ -11004,7 +11009,7 @@ def test_slack_conversation_list_cursor_reset_survives_the_upsert(
     forever, never cycling back to re-stamp older conversations. Completion is
     therefore carried by `status`, which has no preserve rule.
     """
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     now = datetime(2026, 8, 24, 3, 0, tzinfo=UTC)
     common = dict(
         account="zrl",
@@ -11046,7 +11051,7 @@ def test_slack_conversation_health_ignores_archived_conversations(
     the im row at 48.9 days old seconds after its walk finished. A monitor that
     cannot ever go green is a monitor everyone learns to ignore.
     """
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     now = datetime.now(tz=UTC)
     warehouse.insert_slack_conversations(
         [
@@ -11086,7 +11091,7 @@ def test_slack_conversation_health_judges_how_recently_unread_state_was_refreshe
     A conversation already read past its newest message is not judged: only a
     new message can make it unread, and that puts it back in the rotation.
     """
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     now = datetime.now(tz=UTC)
     newest = now - timedelta(hours=1)
     unread = f'{{"last_read":"{(newest - timedelta(days=1)).timestamp():.6f}"}}'
@@ -11158,7 +11163,7 @@ def test_slack_conversation_health_tolerates_a_handful_of_unreachable_stragglers
     The share is what discriminates: those are 99.1% and 99.2%, where the actual
     outage was 200 of 2,597 mpims -- 7.7%.
     """
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     now = datetime.now(tz=UTC)
     rows = [
         _health_conversation_row(f"C_FRESH_{i}", "private_channel", synced_at=now - timedelta(minutes=5))
@@ -11186,7 +11191,7 @@ def test_slack_conversation_health_still_catches_the_page_one_outage_by_share(
     warehouse: PostgresWarehouse,
 ) -> None:
     """The real production shape: one page re-stamped, the rest frozen."""
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     now = datetime.now(tz=UTC)
     rows = [
         _health_conversation_row(f"C_PAGE1_{i}", "mpim", synced_at=now - timedelta(minutes=5))
@@ -11248,7 +11253,7 @@ def test_slack_conversation_health_judges_every_type_on_how_recently_it_was_poll
     and 114 of 2,889 group DMs had been polled in 24 hours while these rows read
     `ok`. Every type is now judged on the share polled within its cycle.
     """
-    warehouse.ensure_slack_tables()
+    _provision_slack(warehouse)
     now = datetime.now(tz=UTC)
     warehouse.insert_slack_conversations(
         [

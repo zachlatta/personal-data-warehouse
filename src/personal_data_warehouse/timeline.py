@@ -5801,14 +5801,19 @@ class TimelineSyncEngine:
             warehouse = PostgresWarehouse(self._dest_url, schema=self._dest_schema)
             warehouse.ensure_timeline_tables()
             warehouse.close()
-            self._dest_conn = psycopg2.connect(
-                self._dest_url,
-                application_name=default_postgres_application_name("timeline-dst"),
-            )
-            self._dest_conn.autocommit = True
-            with self._dest_conn.cursor() as cursor:
-                cursor.execute(_TIMELINE_JIT_OFF_SQL)
-                cursor.execute(self._search_path_sql(self._dest_schema))
+            self._connect_provisioned_destination()
+
+    def _connect_provisioned_destination(self) -> None:
+        from personal_data_warehouse.postgres import default_postgres_application_name
+
+        self._dest_conn = psycopg2.connect(
+            self._dest_url,
+            application_name=default_postgres_application_name("timeline-dst"),
+        )
+        self._dest_conn.autocommit = True
+        with self._dest_conn.cursor() as cursor:
+            cursor.execute(_TIMELINE_JIT_OFF_SQL)
+            cursor.execute(self._search_path_sql(self._dest_schema))
 
     def close(self) -> None:
         for conn in (self._source_conn, self._dest_conn):

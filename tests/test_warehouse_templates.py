@@ -9,6 +9,7 @@ builds from scratch, so this compares the two catalogs object by object.
 from __future__ import annotations
 
 import os
+from functools import lru_cache
 
 import psycopg2
 import pytest
@@ -29,6 +30,7 @@ from tests.test_google_drive_source_sync import _ensure_all_table_groups as _gdr
 from tests.test_google_drive_source_warehouse import _ensure_all_table_groups as _gdrive_wh_ensure_all
 from tests.test_pipeline_health import _provision_every_table
 from tests.test_postgres_warehouse import _ensure_all_table_groups as _pg_wh_ensure_all
+from tests.test_postgres_warehouse import _provision_slack
 from tests.test_schema_reorg_contract import _provision_everything
 from tests.test_search_index import _provision as _search_index_provision
 from tests.test_timeline import _ensure_all_source_tables
@@ -61,7 +63,12 @@ def _catalog(url: str, namespace: str) -> dict[str, object]:
     renames = sorted({**logical, **lock_keys}.items(), key=lambda item: -len(item[0]))
 
     def normalized(value: object) -> str:
-        text = str(value)
+        return normalize_text(str(value))
+
+    # Repeated schema names, column types and ACLs share the same mapping
+    # within this catalog only. Convert lists to text before caching.
+    @lru_cache(maxsize=4096)
+    def normalize_text(text: str) -> str:
         for physical, name in renames:
             text = text.replace(physical, name)
         return text
@@ -161,6 +168,7 @@ def _catalog(url: str, namespace: str) -> dict[str, object]:
         (_provision_everything, "gw9010", 500),
         (_provision_conversations, "gw9011", 20),
         (provision_timeline, "gw9012", 20),
+        (_provision_slack, "gw9013", 20),
     ],
     ids=[
         "_ensure_all_source_tables",
@@ -175,6 +183,7 @@ def _catalog(url: str, namespace: str) -> dict[str, object]:
         "_provision_everything",
         "_provision_conversations",
         "provision_timeline",
+        "_provision_slack",
     ],
 )
 def test_a_cloned_template_is_exactly_what_its_helper_builds(provision, worker, min_relations) -> None:

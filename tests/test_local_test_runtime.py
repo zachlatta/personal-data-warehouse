@@ -870,6 +870,13 @@ def test_tests_are_scheduled_longest_first_from_the_last_runs_durations() -> Non
     assert order == ["a::slow", "a::medium", "c::new_db", "b::fast", "b::new_unit"]
 
 
+def test_cold_go_suite_starts_before_ordinary_database_tests() -> None:
+    go = "tests/test_go_suite.py::test_the_go_suite_passes"
+    database = schedule_key("new_db", requires_postgres=True, durations={})
+    assert schedule_key(go, requires_postgres=False, durations={}) < database
+    assert schedule_key(go, requires_postgres=False, durations={go: 0.2}) == -0.2
+
+
 def _make_full(wh) -> None:
     wh.calls.append("full")
 

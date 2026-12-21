@@ -100,6 +100,8 @@ IDs. One or two explicit node IDs run in this process, without xdist. `-n 0` for
 Tests run longest-first from the last run's durations in `.pytest_cache`. The default
 work-stealing scheduler divides the list into contiguous queues, so the runner interleaves
 the sorted items across those queues. Each worker starts with one of the longest tests.
+Until the first measurement, the Go suite gets a 40-second estimate so a cold build
+starts early. Its measured duration takes precedence on subsequent runs.
 A fixture that calls a template provisioner marks its tests as database integrations even
 when the fixture reads the URL directly.
 

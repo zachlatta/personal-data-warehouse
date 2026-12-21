@@ -4,7 +4,29 @@ from datetime import timedelta
 import pytest
 
 from personal_data_warehouse.timeline import adapter_by_name
-from tests.test_timeline import _NOW, _engine, _ensure_all_source_tables, warehouse
+from tests.test_timeline import _NOW, _engine as _timeline_engine, _ensure_all_source_tables, warehouse
+
+
+def _engine(warehouse, **kwargs):
+    # All priority cases call _ensure_all_source_tables first. Repeating
+    # timeline DDL here would also invalidate the worker's reusable clone.
+    engine = _timeline_engine(warehouse, **kwargs)
+    engine._connect_provisioned_destination()
+    return engine
+
+
+def test_priority_engine_reuses_provisioned_destination(warehouse, monkeypatch):
+    _ensure_all_source_tables(warehouse)
+
+    def redundant_setup(self):
+        pytest.fail("priority tests already provisioned the timeline")
+
+    monkeypatch.setattr(type(warehouse), "ensure_timeline_tables", redundant_setup)
+    engine = _engine(warehouse, adapters=[adapter_by_name("agent_session")])
+    try:
+        engine.run()
+    finally:
+        engine.close()
 
 
 @pytest.mark.parametrize(

@@ -251,6 +251,14 @@ def test_a_busy_token_lock_skips_only_that_tokens_requests(warehouse) -> None:
         assert claimed == {human_request}
         status = warehouse._query("SELECT status FROM @upstream_mutations WHERE request_id = %s", (token_request,))
         assert status == [("approved",)]
+        # Closing the client returns before the backend necessarily releases
+        # its session locks. Wait for PostgreSQL to acknowledge this unlock.
+        with holder.cursor() as cursor:
+            cursor.execute(
+                "SELECT pg_advisory_unlock(hashtextextended(%s, 0))",
+                (APPROVAL_TOKEN_LOCK_PREFIX + token_id,),
+            )
+            assert cursor.fetchone() == (True,)
     finally:
         holder.close()
     assert {row["request_id"] for row in _claim(warehouse)} == {token_request}

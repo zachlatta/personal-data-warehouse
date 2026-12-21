@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from personal_data_warehouse.card_redaction import card_count, redact
 from tests.test_conversation_card_storage import warehouse,event
 
@@ -60,7 +62,23 @@ def test_payment_labels_across_punctuation():
         assert card_count(value)==1
 
 
-def test_payment_labels_through_writer_archive_and_legacy_repair(warehouse,tmp_path,monkeypatch):
+def payment_label_batches():
+    # Keep the original indices for source selection, event IDs and sequence
+    # numbers. Contiguous halves exercise every source in both databases.
+    cases = list(enumerate(payment_label_cases()))
+    middle = len(cases) // 2
+    return cases[:middle], cases[middle:]
+
+
+def test_payment_label_batches_preserve_source_assignment_and_exceed_operator_limit():
+    batches = list(payment_label_batches())
+    assert len(batches) == 2
+    assert all(len(batch) > 500 for batch in batches)
+    assert [case for batch in batches for case in batch] == list(enumerate(payment_label_cases()))
+
+
+@pytest.mark.parametrize("batch", [0, 1])
+def test_payment_labels_through_writer_archive_and_legacy_repair(warehouse,tmp_path,monkeypatch,batch):
     from personal_data_warehouse.postgres import _AI_EVENT_TABLE_BY_SOURCE
     from personal_data_warehouse.schema import AGENT_SESSION_EVENT_COLUMNS
     from personal_data_warehouse.scrub_conversation_cards import discover,scrub,write_plan,read_plan
@@ -71,7 +89,7 @@ def test_payment_labels_through_writer_archive_and_legacy_repair(warehouse,tmp_p
     writer_rows=[]
     expected_by_table={table:{} for _,table in sources}
     legacy_by_table={table:[] for _,table in sources}
-    for i,(value,expected) in enumerate(payment_label_cases()):
+    for i,(value,expected) in payment_label_batches()[batch]:
         source,table=sources[i%len(sources)]
         row=dict(event(),source=source,event_uuid=f'label-{i}',session_id='label-session',seq=2*i+1,
                  text=value,raw_json=json.dumps({'text':value}),tool_input_json=json.dumps({'text':value}),tool_result_json=json.dumps({'text':value}))
@@ -117,6 +135,8 @@ def test_issuer_policy_through_writer_scrub_and_sql_prefilter(warehouse):
     from personal_data_warehouse.card_prefilter import sql_prefilter
     from personal_data_warehouse.scrub_conversation_cards import discover,scrub
     cases=json.loads((Path(__file__).parent/'fixtures/card_issuer_cases.json').read_text())
+    rows = []
+    expected = {table: {} for table in _AI_EVENT_TABLE_BY_SOURCE.values()}
     for i,case in enumerate(cases):
         pan=number(case['prefix'],case['length'])
         value=case.get('before','')+pan+case.get('after','')
@@ -127,10 +147,21 @@ def test_issuer_policy_through_writer_scrub_and_sql_prefilter(warehouse):
         for source,table in _AI_EVENT_TABLE_BY_SOURCE.items():
             row=dict(event(),source=source,event_uuid=f'issuer-{i}',session_id=f'issuer-session-{i}',text=value,
                      raw_json=encoded,tool_input_json=encoded,tool_result_json=encoded)
-            warehouse.insert_agent_session_events([row])
-            stored=warehouse._query(f'SELECT text,raw_json,tool_input_json,tool_result_json FROM @{table} WHERE event_uuid=%s',(row['event_uuid'],))[0]
-            assert not any(card_count(v) for v in stored),case['name']
-            if not case['mask']:assert stored==(value,encoded,encoded,encoded),case['name']
+            rows.append(row)
+            expected[table][row["event_uuid"]] = (case, value, encoded)
+
+    warehouse.insert_agent_session_events(rows)
+    for table, by_id in expected.items():
+        stored = warehouse._query(
+            f"SELECT event_uuid,text,raw_json,tool_input_json,tool_result_json FROM @{table}"
+        )
+        assert len(stored) == len(by_id)
+        assert {row[0] for row in stored} == by_id.keys()
+        for event_uuid, *fields in stored:
+            case, value, encoded = by_id[event_uuid]
+            assert not any(card_count(v) for v in fields), case["name"]
+            if not case["mask"]:
+                assert tuple(fields) == (value, encoded, encoded, encoded), case["name"]
     plan=discover(warehouse,workers=2)
     assert not plan['candidates']
     assert scrub(warehouse,apply=True,plan=plan)==[]
