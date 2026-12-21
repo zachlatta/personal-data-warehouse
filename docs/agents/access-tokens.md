@@ -197,8 +197,9 @@ event created or updated with attendees and `send_updates` other than `none` (em
 a real mutation is judged (a request-scoped grant, a token's decision, the review's
 `target_request` with a `reason`, the push alert). `DelegationReasonForMutation` names
 why, in refusals and review badges. A standard operation's escalated payloads are covered
-only by an `operations` grant whose approval names it, in `high_risk_operations` or in
-`operations`, with `confirmed_high_risk: true` (recorded as the grant's
+only by an `operations` grant whose approval names it, in `high_risk_operations` or (only
+when the approval omits `high_risk_operations`; an explicit list, even `[]`, is the whole
+set) in `operations`, with `confirmed_high_risk: true` (recorded as the grant's
 `high_risk_operations`), for an operation the agent itself asked for. The agent may flag
 the ones it needs with `high_risk_operations` on the ask (`pdw approval-token request
 --allow-high-risk-payload OP`); the token JSON's `requested.high_risk_operations` is what
@@ -254,9 +255,12 @@ for the opt-in a high-risk operation in it needs.
 
 **Where Zach decides.** The web app's Review tab has a sub-nav, *Requests* | *Approval
 tokens* (`/approval-tokens`, `/approval-tokens/<id>`; `approval_tokens.js`), on the SPA's
-unlocked bearer, so no second password. A pending request opens a narrowing form
-(`approval_token_form.js`, rules in `approval_token_view.js`) whose high-risk operations
-start unchecked and need a separate confirmation; a live token shows its usage, its
+unlocked bearer, so no second password. A pending request opens a summary-first card
+(`approval_token_form.js`, rules in `approval_token_view.js`): scope, actions, TTL and
+caps, a risk banner naming every checked high-risk operation and escalated payload, and
+the Approve/Deny buttons, over a collapsed *Narrow or customize* drawer. Everything the
+agent asked for starts checked, so Zach narrows by unchecking; approving with any
+high-risk item still checked sends `confirmed_high_risk: true`. A live token shows its usage, its
 audit log and a Revoke button. A mutation request a token approved carries an
 "Approved by temporary token" badge linking to it.
 
@@ -279,10 +283,11 @@ request, or fifteen across all requests in the last hour (`inline_secret_refused
 `ops.mutation_approval_token_inline_attempts`, each naming the request's requester), lock
 the form before any further comparison, so concurrent guesses cannot race past it; a
 refused-unread attempt is a `locked` row and an accepted one `approved`/`denied`. PDW's
-own review page still works. The stored-bearer path takes two clicks: *Approve* opens a
-summary of the grant (scope, actions, caps, TTL, high-risk operations) and only *Confirm
-approval* sends it, and the review API refuses a `web-inline` (or any `Origin`-carrying)
-decision whose `Origin` is not PDW's own. `PDW_INLINE_FRAME_ANCESTORS`, when set, adds
+own review page still works. On the stored-bearer path *Approve* sends a standard grant in
+one click, so a framing page steering one blind click can approve a standard grant (never a
+high-risk one); with any high-risk item checked, *Approve* opens a summary naming each
+one and only *Confirm approval* sends it. The review API refuses a `web-inline` (or any
+`Origin`-carrying) decision whose `Origin` is not PDW's own. `PDW_INLINE_FRAME_ANCESTORS`, when set, adds
 `frame-ancestors <value>` to the frame's CSP. `show_approval_token` reads only the
 caller's own requests: the issued token or grant that asked, and for a master-secret
 request only the master secret (never a matching client name); an id prefix is matched
