@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 
 import {
   APPROVAL_TOKEN_ACTOR_PREFIX,
+  approvalChoiceLabel,
   approvalOperationChoices,
+  PROPOSER_FILTER_HINT,
   approvalScopeSummary,
   approvalTokenActorBadge,
   approvalTokenBudgets,
@@ -285,6 +287,34 @@ test('a request-scoped token lists its target request operations: standard ones 
     { operation: 'gmail.archive_threads', highRisk: false, defaultSelected: true, locked: true },
     { operation: 'gmail.send_email', highRisk: true, defaultSelected: false, locked: false },
   ]);
+});
+
+test('a request-scoped target whose payload shares or mails is high risk, with the server reason', () => {
+  const pending = token({ requested: { spec: spec({ scope: 'request', request_id: 'req_1' }) } });
+  const reason = 'google_drive.create_folder with initial_permissions shares the folder and requires explicit opt-in';
+  const targetTiers = [
+    { operation: 'google_drive.create_folder', provider: 'google_drive', tier: 'explicit_opt_in', reason },
+    { operation: 'gmail.archive_threads', provider: 'gmail', tier: 'standard' },
+  ];
+  assert.deepEqual(approvalOperationChoices(pending, TIERS, ['google_drive.create_folder', 'gmail.archive_threads'], targetTiers), [
+    { operation: 'gmail.archive_threads', highRisk: false, defaultSelected: true, locked: true },
+    { operation: 'google_drive.create_folder', highRisk: true, defaultSelected: false, locked: false, reason },
+  ]);
+});
+
+test('the operation row names why a payload made it high risk', () => {
+  const pending = token({ requested: { spec: spec({ scope: 'request', request_id: 'req_1' }) } });
+  const reason = 'calendar.create_event with attendees and send_updates other than none emails the attendees and requires explicit opt-in';
+  const [event] = approvalOperationChoices(pending, TIERS, ['calendar.create_event'], [
+    { operation: 'calendar.create_event', provider: 'google_calendar', tier: 'explicit_opt_in', reason },
+  ]);
+  assert.equal(approvalChoiceLabel(event), `calendar.create_event — ${reason}`);
+  assert.equal(approvalChoiceLabel({ operation: 'gmail.send_email' }), 'gmail.send_email');
+});
+
+test('the exclude_self hint points at naming proposers as the stronger control', () => {
+  assert.match(PROPOSER_FILTER_HINT, /proposer_token_ids or proposer_principals/);
+  assert.match(PROPOSER_FILTER_HINT, /stronger separation of duties/);
 });
 
 test('provider and all-standard scopes have no operation checkboxes', () => {

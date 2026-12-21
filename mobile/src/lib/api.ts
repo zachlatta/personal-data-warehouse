@@ -421,7 +421,12 @@ export type ApprovalTokenDetail = {
   uses: ApprovalTokenUse[];
   unclaimed_approved_count: number;
   delegation_tiers: { operation: string; tier: DelegationTier }[];
+  // A request-scoped token's target: its operations at their payload-aware
+  // tier, with why a standard one is explicit opt-in there.
+  target_request?: { id: string; exists: boolean; operations: ApprovalTokenTargetOperation[] } | null;
 };
+
+export type ApprovalTokenTargetOperation = { operation: string; provider: string; tier: DelegationTier; reason?: string };
 
 // Zach's approval: every field left out keeps what the agent asked for; a
 // field sent may only narrow it. An explicit opt-in operation is granted only

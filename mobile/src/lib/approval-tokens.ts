@@ -7,6 +7,7 @@
 // server would refuse, and keeps high-risk operations unchecked by default.
 
 import type {
+  ApprovalTokenTargetOperation,
   ApprovalToken,
   ApprovalTokenAction,
   ApprovalTokenDecisionInput,
@@ -165,7 +166,23 @@ export type ApprovalOperationChoice = {
   // A request-scoped grant decides its whole request: a standard operation
   // there is shown, not chosen.
   locked: boolean;
+  // Why a standard operation is high risk here (its payload mails, shares
+  // or deletes), from the server.
+  reason?: string;
 };
+
+// approvalChoiceLabel is an operation row's text: the operation, and when
+// its payload made a standard operation high risk, why (as the web form
+// shows it), so the phone says what the opt-in is for.
+export function approvalChoiceLabel(choice: Pick<ApprovalOperationChoice, 'operation' | 'reason'>): string {
+  return choice.reason ? `${choice.operation} — ${choice.reason}` : choice.operation;
+}
+
+// PROPOSER_FILTER_HINT is the separation-of-duties note beside exclude_self:
+// it only excludes what the server can tie to the requester, while naming
+// proposers is an allow-list.
+export const PROPOSER_FILTER_HINT =
+  "Exclude self skips proposals by the asking token, its workflow and its issuer's other tokens. When an agent holds more than one credential, naming the proposers (proposer_token_ids or proposer_principals) is the stronger separation of duties.";
 
 // The operations an approval can choose among. An operations scope offers
 // what the agent named; a request scope offers its target request's
@@ -175,6 +192,10 @@ export function approvalOperationChoices(
   token: Pick<ApprovalToken, 'requested'>,
   tiers: { operation: string; tier: DelegationTier }[],
   targetOperations: string[] = [],
+  // The server's per-operation tiers for the target request
+  // (detail.target_request.operations): payload-aware, so a standard
+  // operation that mails, shares or deletes comes back explicit_opt_in.
+  targetTiers: ApprovalTokenTargetOperation[] = [],
 ): ApprovalOperationChoice[] {
   const spec = token.requested.spec;
   let operations: string[];
@@ -182,11 +203,15 @@ export function approvalOperationChoices(
   else if (spec.scope === 'request') operations = [...(spec.operations ?? []), ...targetOperations];
   else return [];
   const asked = new Set(token.requested.high_risk ?? []);
+  const escalated = new Map(targetTiers.filter((t) => t.tier !== 'standard').map((t) => [t.operation, t.reason ?? '']));
   return [...new Set(operations.map((op) => op.trim()).filter(Boolean))]
     .sort()
     .map((operation) => {
-      const highRisk = asked.has(operation) || delegationTierFor(operation, tiers) !== 'standard';
-      return { operation, highRisk, defaultSelected: !highRisk, locked: spec.scope === 'request' && !highRisk };
+      const highRisk = asked.has(operation) || escalated.has(operation) || delegationTierFor(operation, tiers) !== 'standard';
+      const choice: ApprovalOperationChoice = { operation, highRisk, defaultSelected: !highRisk, locked: spec.scope === 'request' && !highRisk };
+      const reason = escalated.get(operation);
+      if (reason) choice.reason = reason;
+      return choice;
     });
 }
 

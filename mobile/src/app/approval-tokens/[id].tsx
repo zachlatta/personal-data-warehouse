@@ -19,7 +19,9 @@ import {
   type ApprovalTokenDetail,
 } from '@/lib/api';
 import {
+  approvalChoiceLabel,
   approvalOperationChoices,
+  PROPOSER_FILTER_HINT,
   approvalScopeSummary,
   approvalTokenBudgets,
   approvalTokenIsGranted,
@@ -77,7 +79,7 @@ function ApprovalTokenReview({ id }: { id: string }) {
             targetError = errorText(e);
           }
         }
-        const choices = approvalOperationChoices(token, detail.delegation_tiers, target);
+        const choices = approvalOperationChoices(token, detail.delegation_tiers, target, detail.target_request?.operations ?? []);
         setLoaded({ detail, choices, targetError });
         // The first read starts the draft and a decision resets it; a focus
         // or a pull keeps what is being edited.
@@ -305,7 +307,7 @@ function ApprovalControls({
           {loaded.choices.map((choice) => (
             <CheckRow
               key={choice.operation}
-              label={choice.operation}
+              label={approvalChoiceLabel(choice)}
               checked={choice.locked || draft.operations.includes(choice.operation)}
               disabled={choice.locked}
               tag={choice.highRisk ? <Tag text="High risk · opt in" color={Palette.danger} /> : choice.locked ? <Tag text="in the request" /> : null}
@@ -367,6 +369,7 @@ function ApprovalControls({
             onValueChange={(value) => set({ excludeSelf: value })}
           />
         </View>
+        <ThemedText type="small" style={{ color: theme.textSecondary }}>{PROPOSER_FILTER_HINT}</ThemedText>
       </Card>
 
       <Card title="Caps (blank = no cap)">
