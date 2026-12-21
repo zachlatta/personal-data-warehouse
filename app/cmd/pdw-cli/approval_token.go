@@ -613,20 +613,20 @@ type approvalGrantView struct {
 }
 
 type approvalTokenView struct {
-	ID                string            `json:"id"`
-	Status            string            `json:"status"`
-	EffectiveStatus   string            `json:"effective_status"`
-	Exhausted         bool              `json:"exhausted"`
-	RequestedByClient string            `json:"requested_by_client"`
-	Reason            string            `json:"reason"`
-	Requested         approvalGrantView `json:"requested"`
-	RequestExpiresAt  *string           `json:"request_expires_at"`
-	Granted           approvalGrantView `json:"granted"`
-	DecidedAt         *string           `json:"decided_at"`
-	DecidedBy         string            `json:"decided_by"`
-	DecisionNote      string            `json:"decision_note"`
-	ExpiresAt         *string           `json:"expires_at"`
-	TokenPrefix       string            `json:"token_prefix"`
+	ID                  string            `json:"id"`
+	Status              string            `json:"status"`
+	EffectiveStatus     string            `json:"effective_status"`
+	Exhausted           bool              `json:"exhausted"`
+	RequestedByClient   string            `json:"requested_by_client"`
+	Reason              string            `json:"reason"`
+	Requested           approvalGrantView `json:"requested"`
+	RequestExpiresAt    *string           `json:"request_expires_at"`
+	Granted             approvalGrantView `json:"granted"`
+	DecidedAt           *string           `json:"decided_at"`
+	DecidedBy           string            `json:"decided_by"`
+	DecisionNote        string            `json:"decision_note"`
+	ExpiresAt           *string           `json:"expires_at"`
+	TokenPrefix         string            `json:"token_prefix"`
 	RevokedAt           *string           `json:"revoked_at"`
 	RevokeReason        string            `json:"revoke_reason"`
 	WithdrawnAt         *string           `json:"withdrawn_at"`

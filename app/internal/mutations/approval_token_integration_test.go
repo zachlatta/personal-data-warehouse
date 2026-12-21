@@ -936,3 +936,51 @@ func TestApprovalTokenConcurrentApproveAndWithdrawRace(t *testing.T) {
 		t.Fatalf("approve vs withdraw race: %v (want one 200 and one 409)", counts)
 	}
 }
+
+func TestApprovalTokenWithdrawnHookFiresOnWithdrawAndPendingReplace(t *testing.T) {
+	e := newApprovalEnv(t)
+	var withdrawn []ApprovalToken
+	e.svc.SetApprovalTokenHooks(ApprovalTokenHooks{
+		Withdrawn: func(_ context.Context, tok ApprovalToken) {
+			withdrawn = append(withdrawn, tok)
+		},
+	})
+
+	// Direct withdraw fires the hook.
+	id1, _ := e.ask(baseRequest(nil))
+	if status, body := e.call(http.MethodPost, ApprovalTokenRequestsPath+"/"+id1+"/withdraw", e.agentCaller(), map[string]any{"reason": "no longer needed"}); status != http.StatusOK {
+		t.Fatalf("withdraw = %d: %v", status, body)
+	}
+	if len(withdrawn) != 1 || withdrawn[0].ID != id1 || withdrawn[0].WithdrawReason != "no longer needed" {
+		t.Fatalf("withdrawn after direct withdraw = %+v", withdrawn)
+	}
+
+	// Replacing a pending ask fires the hook for the replaced token.
+	id2, _ := e.ask(baseRequest(nil))
+	status, body := e.call(http.MethodPost, ApprovalTokenRequestsPath, e.agentCaller(), baseRequest(map[string]any{
+		"replaces_token_id": id2,
+		"replaces_reason":   "need different scope",
+	}))
+	if status != http.StatusCreated {
+		t.Fatalf("replace pending = %d: %v", status, body)
+	}
+	newID := body["id"].(string)
+	if len(withdrawn) != 2 || withdrawn[1].ID != id2 || withdrawn[1].SupersededByTokenID != newID {
+		t.Fatalf("withdrawn after replace pending = %+v", withdrawn)
+	}
+
+	// Replacing an already-denied ask does not fire Withdrawn.
+	id3, _ := e.ask(baseRequest(nil))
+	if status, _ := e.call(http.MethodPost, ApprovalTokensAdminPath+"/"+id3+"/deny", caller{scope: auth.ScopeReviewer}, nil); status != http.StatusOK {
+		t.Fatalf("deny = %d", status)
+	}
+	if status, body := e.call(http.MethodPost, ApprovalTokenRequestsPath, e.agentCaller(), baseRequest(map[string]any{
+		"replaces_token_id": id3,
+		"replaces_reason":   "retry after denial",
+	})); status != http.StatusCreated {
+		t.Fatalf("replace denied = %d: %v", status, body)
+	}
+	if len(withdrawn) != 2 {
+		t.Fatalf("withdrawn fired unexpectedly for denied replacement: %+v", withdrawn)
+	}
+}

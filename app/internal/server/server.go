@@ -333,6 +333,9 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 				Requested: func(_ context.Context, ask mutations.ApprovalTokenAsk) {
 					notifier.NotifyAsync(approvalTokenRequestedNotification(ask))
 				},
+				Withdrawn: func(_ context.Context, token mutations.ApprovalToken) {
+					notifier.NotifyAsync(approvalTokenWithdrawnNotification(token))
+				},
 				Approved: func(_ context.Context, token mutations.ApprovalToken, request mutations.Request) {
 					notifier.NotifyAsync(approvalTokenApprovedNotification(token, request))
 				},
@@ -999,8 +1002,39 @@ func approvalTokenRequestedNotification(ask mutations.ApprovalTokenAsk) push.Not
 		Body:              string(body),
 		Route:             mutations.ApprovalTokenReviewRoute + token.ID,
 		ThreadID:          "approval-tokens",
+		CollapseID:        push.ApprovalTokenCollapseID(token.ID),
 		InterruptionLevel: push.InterruptionTimeSensitive,
 		Data:              map[string]any{"approval_token_id": token.ID, "kind": "approval_token_request"},
+	}
+}
+
+// approvalTokenWithdrawnNotification replaces the review alert for an
+// approval token request an agent withdrew or replaced. It is passive —
+// nothing is waiting on the reader — and carries no action category.
+func approvalTokenWithdrawnNotification(token mutations.ApprovalToken) push.Notification {
+	body := strings.TrimSpace(token.WithdrawReason)
+	if body == "" {
+		body = "The agent withdrew this approval token request."
+	}
+	if token.SupersededByTokenID != "" {
+		body += " Replaced by " + token.SupersededByTokenID + "."
+	}
+	const maxBody = 180
+	runes := []rune(body)
+	if len(runes) > maxBody {
+		body = string(append(runes[:maxBody-1], '…'))
+	}
+	return push.Notification{
+		Title:             "Withdrawn: approval token request (" + token.RequestedSpec.Scope + ")",
+		Body:              body,
+		Route:             mutations.ApprovalTokenReviewRoute + token.ID,
+		ThreadID:          "approval-tokens",
+		CollapseID:        push.ApprovalTokenCollapseID(token.ID),
+		InterruptionLevel: push.InterruptionPassive,
+		Data: map[string]any{
+			"approval_token_id": token.ID,
+			"kind":              "approval_token_withdrawn",
+		},
 	}
 }
 

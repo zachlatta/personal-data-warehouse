@@ -56,6 +56,12 @@ const (
 // request, so a later one replaces an Approve button that no longer applies.
 func MutationCollapseID(requestID string) string { return "mutation-request:" + requestID }
 
+// ApprovalTokenCollapseID is the collapse id of every alert about one
+// approval token request (the review ask and its withdrawal): one alert per
+// request, so withdrawing or replacing it clears the pending ask on the
+// phone.
+func ApprovalTokenCollapseID(tokenID string) string { return "approval-token:" + tokenID }
+
 // Categories lists every category the app registers, in a stable order.
 func Categories() []Category {
 	return []Category{

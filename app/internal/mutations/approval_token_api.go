@@ -46,11 +46,14 @@ type approvalTokenStore interface {
 }
 
 // ApprovalTokenHooks are the push alerts: Requested when an agent asks
-// (Zach has something to review), Approved after a token approves a
-// request, on its surface or by auto_approve as it is proposed (a quiet
-// alert of what was decided for him). Neither may block.
+// (Zach has something to review), Withdrawn when an agent takes back or
+// replaces a pending ask (replaces the pending review alert with a quiet
+// one), and Approved after a token approves a request, on its surface or by
+// auto_approve as it is proposed (a quiet alert of what was decided for
+// him). None may block.
 type ApprovalTokenHooks struct {
 	Requested func(context.Context, ApprovalTokenAsk)
+	Withdrawn func(context.Context, ApprovalToken)
 	Approved  func(context.Context, ApprovalToken, Request)
 }
 
@@ -229,6 +232,14 @@ func (s *Service) apiApprovalTokenRequests(w http.ResponseWriter, r *http.Reques
 			resp["replaced_token_id"] = token.ReplacesTokenID
 			if replaced, rerr := store.GetApprovalToken(r.Context(), token.ReplacesTokenID); rerr == nil {
 				resp["replaced_token_status"] = replaced.EffectiveStatus(now)
+				// Only fire Withdrawn when this request actually withdrew a
+				// pending predecessor (withdrawn_at and updated_at were
+				// stamped together in the same transaction).
+				if replaced.Status == ApprovalTokenWithdrawn && isSet(replaced.WithdrawnAt) && replaced.WithdrawnAt.Equal(replaced.UpdatedAt) {
+					if hook := s.approvalTokenHooks.Withdrawn; hook != nil {
+						hook(context.WithoutCancel(r.Context()), replaced)
+					}
+				}
 			}
 		}
 		apiJSON(w, http.StatusCreated, resp)
@@ -260,6 +271,9 @@ func (s *Service) apiApprovalTokenRequests(w http.ResponseWriter, r *http.Reques
 		if err != nil {
 			apiApprovalTokenError(w, err)
 			return
+		}
+		if hook := s.approvalTokenHooks.Withdrawn; hook != nil {
+			hook(context.WithoutCancel(r.Context()), token)
 		}
 		apiJSON(w, http.StatusOK, map[string]any{"approval_token": token.JSON(now)})
 	case "claim":

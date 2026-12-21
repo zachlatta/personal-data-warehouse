@@ -5557,7 +5557,7 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
     "mutation_policy_settings": _state("the auto-approval kill switch"),
     "mutation_approval_tokens": _state("temporary mutation approval tokens: an agent's request, Zach's grant, usage counters; not synced source events"),
     "mutation_approval_token_uses": _state("every attempt an approval token made, allowed or refused; the decisions themselves land on the mutation request events"),
-    "mutation_approval_token_inline_attempts": _state("refused authentications of an approval token (bad secret, revoked, expired, kill switch)"),
+    "mutation_approval_token_inline_attempts": _state("refused approval token authentications, inline decisions, and request withdrawals/supersessions"),
     "mutation_approval_token_secrets": _state("SHA-256 hashes of approval token claim secrets and tokens; never queryable"),
     # Search surfaces
     "search_schema_state": _state("search_text DDL signature cache"),

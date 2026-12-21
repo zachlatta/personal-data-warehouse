@@ -425,7 +425,7 @@ func approvalTokenWithdrawRefusal(token ApprovalToken, status, verb string) erro
 		}
 		return approvalTokenConflict("approval token request %s is already withdrawn", token.ID)
 	case ApprovalTokenApproved:
-		return approvalTokenConflict("approval token request %s was already approved by Zach and cannot be %s; revoke it instead if it is no longer needed", token.ID, verb)
+		return approvalTokenConflict("approval token request %s was already approved by Zach and cannot be %s; claim and revoke it (or have a reviewer revoke it) if it is no longer needed", token.ID, verb)
 	case ApprovalTokenActive:
 		return approvalTokenConflict("approval token %s was already approved and claimed and cannot be %s; revoke it instead", token.ID, verb)
 	case ApprovalTokenDenied:

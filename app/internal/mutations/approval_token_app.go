@@ -81,19 +81,19 @@ type ShowApprovalTokenInput struct {
 
 // ApprovalTokenView is the read: never a decision, only state.
 type ApprovalTokenView struct {
-	ID                string   `json:"id"`
-	Status            string   `json:"status"`
-	NeedsDecision     bool     `json:"needs_decision"`
-	Terminal          bool     `json:"terminal"`
-	ReviewURL         string   `json:"review_url"`
-	EmbedURL          string   `json:"embed_url,omitempty"`
-	Reason            string   `json:"reason,omitempty"`
-	RequestedByClient string   `json:"requested_by_client,omitempty"`
-	Scope             string   `json:"scope,omitempty"`
-	Actions           []string `json:"actions"`
-	AutoApprove       bool     `json:"auto_approve"`
-	HighRisk          []string `json:"high_risk"`
-	TTLSeconds        int64    `json:"ttl_seconds"`
+	ID                  string   `json:"id"`
+	Status              string   `json:"status"`
+	NeedsDecision       bool     `json:"needs_decision"`
+	Terminal            bool     `json:"terminal"`
+	ReviewURL           string   `json:"review_url"`
+	EmbedURL            string   `json:"embed_url,omitempty"`
+	Reason              string   `json:"reason,omitempty"`
+	RequestedByClient   string   `json:"requested_by_client,omitempty"`
+	Scope               string   `json:"scope,omitempty"`
+	Actions             []string `json:"actions"`
+	AutoApprove         bool     `json:"auto_approve"`
+	HighRisk            []string `json:"high_risk"`
+	TTLSeconds          int64    `json:"ttl_seconds"`
 	RequestExpiresAt    string   `json:"request_expires_at,omitempty"`
 	ExpiresAt           string   `json:"expires_at,omitempty"`
 	WithdrawReason      string   `json:"withdraw_reason,omitempty"`
@@ -164,18 +164,18 @@ func (s *Service) approvalTokenView(token ApprovalToken) ApprovalTokenView {
 	now := s.now().UTC()
 	status := token.EffectiveStatus(now)
 	out := ApprovalTokenView{
-		ID:                token.ID,
-		Status:            status,
-		NeedsDecision:     status == ApprovalTokenPending,
-		Terminal:          terminalApprovalTokenStatuses[status],
-		ReviewURL:         s.approvalTokenReviewURL(token.ID),
-		Reason:            clip(token.Reason, 600),
-		RequestedByClient: token.RequestedByClient,
-		Scope:             token.RequestedSpec.Scope,
-		Actions:           nonNilStrings(token.RequestedActions),
-		AutoApprove:       slices.Contains(token.RequestedActions, ApprovalActionAutoApprove),
-		HighRisk:          nonNilStrings(grantedHighRisk(token.RequestedSpec)),
-		TTLSeconds:        int64(token.RequestedTTL.Seconds()),
+		ID:                  token.ID,
+		Status:              status,
+		NeedsDecision:       status == ApprovalTokenPending,
+		Terminal:            terminalApprovalTokenStatuses[status],
+		ReviewURL:           s.approvalTokenReviewURL(token.ID),
+		Reason:              clip(token.Reason, 600),
+		RequestedByClient:   token.RequestedByClient,
+		Scope:               token.RequestedSpec.Scope,
+		Actions:             nonNilStrings(token.RequestedActions),
+		AutoApprove:         slices.Contains(token.RequestedActions, ApprovalActionAutoApprove),
+		HighRisk:            nonNilStrings(grantedHighRisk(token.RequestedSpec)),
+		TTLSeconds:          int64(token.RequestedTTL.Seconds()),
 		RequestExpiresAt:    formatTime(token.RequestExpiresAt),
 		ExpiresAt:           formatTime(token.ExpiresAt),
 		WithdrawReason:      clip(token.WithdrawReason, 600),

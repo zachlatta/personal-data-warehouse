@@ -54,7 +54,7 @@ COMMANDS
                              [--idle 30d] [--ttl D]" prints a token once; an
                              unused token dies after its idle limit. See
                              "pdw token" for flags.
-  approval-token request|claim|status|list|show|approve|reject|revoke|...
+  approval-token request|withdraw|claim|status|list|show|approve|reject|revoke|...
                              Ask Zach for a temporary, scoped mutation approval
                              token, claim it, and decide requests within its
                              grant. Secrets stay in files, never on screen. See

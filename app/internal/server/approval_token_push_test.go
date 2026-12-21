@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mutations"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/push"
 )
 
 func TestApprovalTokenRequestedNotificationIsAttributedHighRiskAwareAndValidUTF8(t *testing.T) {
@@ -26,8 +27,48 @@ func TestApprovalTokenRequestedNotificationIsAttributedHighRiskAwareAndValidUTF8
 	if !strings.HasPrefix(n.Body, "[agent token agent_abcdef] ") {
 		t.Fatalf("body is not attributed: %q", n.Body)
 	}
+	if n.CollapseID != push.ApprovalTokenCollapseID(token.ID) {
+		t.Fatalf("collapse_id = %q, want %q", n.CollapseID, push.ApprovalTokenCollapseID(token.ID))
+	}
+	if err := n.Validate(); err != nil {
+		t.Fatalf("requested notification invalid: %v", err)
+	}
 	ask.HighRisk = nil
 	if n := approvalTokenRequestedNotification(ask); strings.HasPrefix(n.Title, "High-risk") {
 		t.Fatalf("standard ask titled %q", n.Title)
+	}
+}
+
+func TestApprovalTokenWithdrawnNotificationReplacesPendingAlertQuietly(t *testing.T) {
+	token := mutations.ApprovalToken{
+		ID:                  "abcdefgh23456712",
+		RequestedSpec:       mutations.ApprovalTokenSpec{Scope: mutations.ApprovalScopeOperations},
+		WithdrawReason:      "replaced with longer TTL",
+		SupersededByTokenID: "zzzzzzzz23456712",
+	}
+	reqNotif := approvalTokenRequestedNotification(mutations.ApprovalTokenAsk{Token: token, Requester: "[agent token tok_1]"})
+	wdNotif := approvalTokenWithdrawnNotification(token)
+	if wdNotif.CollapseID == "" || wdNotif.CollapseID != reqNotif.CollapseID {
+		t.Fatalf("collapse_id mismatch: withdrawn=%q requested=%q", wdNotif.CollapseID, reqNotif.CollapseID)
+	}
+	if wdNotif.InterruptionLevel != push.InterruptionPassive {
+		t.Fatalf("interruption_level = %q, want passive", wdNotif.InterruptionLevel)
+	}
+	if wdNotif.Category != "" {
+		t.Fatalf("withdrawn alert must carry no action category, got %q", wdNotif.Category)
+	}
+	if !strings.Contains(wdNotif.Body, "replaced with longer TTL") || !strings.Contains(wdNotif.Body, "Replaced by zzzzzzzz23456712.") {
+		t.Fatalf("body = %q", wdNotif.Body)
+	}
+	if err := wdNotif.Validate(); err != nil {
+		t.Fatalf("withdrawn notification invalid: %v", err)
+	}
+
+	// Long non-ASCII reason is cut on a rune boundary.
+	token.WithdrawReason = strings.Repeat("é", 400)
+	token.SupersededByTokenID = ""
+	cut := approvalTokenWithdrawnNotification(token)
+	if !utf8.ValidString(cut.Body) || utf8.RuneCountInString(cut.Body) > 180 || !strings.HasSuffix(cut.Body, "…") {
+		t.Fatalf("long body is not a valid rune-cut: %q", cut.Body)
 	}
 }

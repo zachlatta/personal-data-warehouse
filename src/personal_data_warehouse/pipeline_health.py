@@ -2536,9 +2536,9 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
     "mutation_policy_grants": _state("upstream_mutations", "updated_at", "per-token grants on mutation policies"),
     "mutation_policy_evaluations": _state("upstream_mutations", "evaluated_at", "policy decisions on proposals and at claim time"),
     "mutation_policy_settings": _state("upstream_mutations", "updated_at", "the auto-approval kill switch"),
-    "mutation_approval_tokens": _state("upstream_mutations", "updated_at", "temporary mutation approval tokens, written by the app on request, decision, claim, use and revoke"),
+    "mutation_approval_tokens": _state("upstream_mutations", "updated_at", "temporary mutation approval tokens, written by the app on request, withdraw, decision, claim, use and revoke"),
     "mutation_approval_token_uses": _state("upstream_mutations", "created_at", "every approval token attempt, allowed or refused"),
-    "mutation_approval_token_inline_attempts": _state("upstream_mutations", "created_at", "refused approval token authentications"),
+    "mutation_approval_token_inline_attempts": _state("upstream_mutations", "created_at", "refused approval token authentications, inline decisions, and request withdrawals/supersessions"),
     "mutation_approval_token_secrets": _state("upstream_mutations", "updated_at", "hashed approval token claim secrets and tokens"),
     # This snapshot itself
     "pipeline_health": _data("pipeline_health", "collected_at"),
