@@ -109,14 +109,16 @@ export function approvalScopeSummary(spec: ApprovalTokenSpec): string {
   return parts.join(' · ');
 }
 
-// A token is decided once Zach approved it; before that its caps are what it
-// asks for and nothing has been used.
-function isGranted(token: ApprovalToken): boolean {
+// A token is granted once Zach approved it, whatever the clock or a revoke did
+// since; before that its caps are what it asks for and nothing has been used.
+export function approvalTokenIsGranted(token: Pick<ApprovalToken, 'status' | 'granted'>): boolean {
   return Boolean(token.granted?.spec?.scope) && token.status !== 'pending' && token.status !== 'denied';
 }
 
-export function approvalTokenBudgets(token: ApprovalToken): string[] {
-  if (!isGranted(token)) {
+// side picks the caps asked for or the ones granted (with what was used);
+// by default, whichever the token has.
+export function approvalTokenBudgets(token: ApprovalToken, side?: 'requested' | 'granted'): string[] {
+  if ((side ?? (approvalTokenIsGranted(token) ? 'granted' : 'requested')) === 'requested') {
     const spec = token.requested.spec;
     const out = [
       spec.max_approvals > 0 ? `Up to ${spec.max_approvals} approvals` : 'No approval cap',

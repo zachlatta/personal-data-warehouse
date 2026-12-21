@@ -13,6 +13,7 @@ import { useTheme } from '@/hooks/use-theme';
 import { listApprovalTokens, type ApprovalToken } from '@/lib/api';
 import {
   approvalScopeSummary,
+  approvalTokenIsGranted,
   approvalTokenIsHighRisk,
   approvalTokenTimeLabel,
   groupApprovalTokens,
@@ -86,7 +87,7 @@ export default function ApprovalTokensScreen() {
           ) : null
         }
         renderItem={({ item }) => {
-          const decided = item.effective_status !== 'pending' && item.effective_status !== 'request_expired' && item.effective_status !== 'denied';
+          const decided = approvalTokenIsGranted(item);
           return (
             <InboxRow
               dot={item.effective_status === 'pending' ? theme.unread : undefined}

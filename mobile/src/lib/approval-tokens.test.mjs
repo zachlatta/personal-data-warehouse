@@ -8,6 +8,7 @@ import {
   approvalTokenActorBadge,
   approvalTokenBudgets,
   approvalTokenCounts,
+  approvalTokenIsGranted,
   approvalTokenIsHighRisk,
   approvalTokenSection,
   approvalTokenTimeLabel,
@@ -182,6 +183,28 @@ test('a pending token shows the caps it asks for', () => {
   const pending = token({ requested: { spec: spec({ max_approvals: 5, max_mutations: 100, operations: ['gmail.archive_threads'] }) } });
   assert.deepEqual(approvalTokenBudgets(pending), ['Up to 5 approvals', 'Up to 100 mutations']);
   assert.deepEqual(approvalTokenBudgets(token()), ['No approval cap', 'No mutation cap']);
+});
+
+test('a granted token can still show the caps it asked for', () => {
+  const active = token({
+    status: 'active',
+    effective_status: 'active',
+    requested: { spec: spec({ max_approvals: 5, operations: ['gmail.archive_threads'] }) },
+    granted: { spec: spec({ max_approvals: 3 }), actions: ['approve'], ttl_seconds: 3600 },
+    approvals_used: 1,
+  });
+  assert.deepEqual(approvalTokenBudgets(active, 'requested'), ['Up to 5 approvals', 'No mutation cap']);
+  assert.deepEqual(approvalTokenBudgets(active, 'granted'), ['Approvals 1 / 3', 'Mutations 0 · no cap']);
+});
+
+test('a token is granted once approved, whatever the clock did since; never while pending or denied', () => {
+  const grant = { spec: spec({ operations: ['gmail.archive_threads'] }), actions: ['approve'], ttl_seconds: 3600 };
+  assert.equal(approvalTokenIsGranted(token()), false);
+  assert.equal(approvalTokenIsGranted(token({ effective_status: 'request_expired' })), false);
+  assert.equal(approvalTokenIsGranted(token({ status: 'denied', effective_status: 'denied', granted: grant })), false);
+  for (const [status, effective] of [['approved', 'approved'], ['active', 'active'], ['active', 'expired'], ['revoked', 'revoked']]) {
+    assert.equal(approvalTokenIsGranted(token({ status, effective_status: effective, granted: grant })), true, `${status}/${effective}`);
+  }
 });
 
 test('a high-risk request is one that asks for an explicit opt-in operation', () => {

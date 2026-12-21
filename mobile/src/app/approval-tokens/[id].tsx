@@ -22,6 +22,7 @@ import {
   approvalOperationChoices,
   approvalScopeSummary,
   approvalTokenBudgets,
+  approvalTokenIsGranted,
   approvalTokenIsHighRisk,
   approvalTokenTimeLabel,
   approvalTokenUseSummary,
@@ -134,7 +135,7 @@ function ApprovalTokenReview({ id }: { id: string }) {
   const token = loaded.detail.approval_token;
   const pending = token.effective_status === 'pending';
   const revocable = token.effective_status === 'approved' || token.effective_status === 'active';
-  const granted = Boolean(token.granted.spec.scope) && token.status !== 'pending' && token.status !== 'denied';
+  const granted = approvalTokenIsGranted(token);
 
   const approve = () => {
     if (!draft) return;
@@ -241,7 +242,7 @@ function ScopeLines({ token, granted }: { token: ApprovalToken; granted: boolean
         {granted ? `Lasts ${formatDuration(side.ttl_seconds)}` : `For ${formatDuration(side.ttl_seconds)}`}
         {granted && token.expires_at ? ` · until ${formatWhen(token.expires_at)}` : ''}
       </ThemedText>
-      {(granted ? approvalTokenBudgets(token) : approvalTokenBudgets({ ...token, status: 'pending' })).map((line) => (
+      {approvalTokenBudgets(token, granted ? 'granted' : 'requested').map((line) => (
         <ThemedText key={line} type="small" themeColor="textSecondary">{line}</ThemedText>
       ))}
       {highRisk.length ? (
