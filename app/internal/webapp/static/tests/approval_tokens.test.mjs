@@ -215,3 +215,17 @@ test("the exclude_self hint names proposers as the stronger separation of duties
   assert.match(T.PROPOSER_FILTER_HINT, /naming the proposers/);
   assert.match(T.PROPOSER_FILTER_HINT, /stronger separation of duties/);
 });
+
+test("an auto_approve ask can be approved as asked, and narrowed to review actions", () => {
+  const d = detail({ scope: "operations", operations: ["gmail.archive_threads"] });
+  d.approval_token.requested.actions = ["auto_approve", "approve"];
+  const form = T.approvalFormModel(d);
+  assert.deepEqual(form.actions.map((a) => a.action).sort(), ["approve", "auto_approve"]);
+  const asked = { decided_via: "web", operations: ["gmail.archive_threads"] };
+  assert.deepEqual(T.approvalPayload(form, d, "web").body, asked);
+  form.actions.find((a) => a.action === "auto_approve").checked = false;
+  assert.deepEqual(T.approvalPayload(form, d, "web").body, { ...asked, actions: ["approve"] });
+  const only = detail({ scope: "operations", operations: ["gmail.archive_threads"] });
+  only.approval_token.requested.actions = ["auto_approve"];
+  assert.deepEqual(T.approvalPayload(T.approvalFormModel(only), only, "web").body, asked);
+});

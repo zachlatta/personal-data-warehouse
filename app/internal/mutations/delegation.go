@@ -111,17 +111,27 @@ var delegationProviders = map[string]bool{
 // KnownDelegationProvider reports whether a providers grant may name p.
 func KnownDelegationProvider(p string) bool { return delegationProviders[p] }
 
-// DelegationCatalogEntry is one operation's tier, for the review surface.
+// DelegationCatalogEntry is one operation's tier, for the review surface
+// and the agent asking for a token: Escalatable marks a standard operation
+// some of whose payloads DelegationTierForMutation escalates to explicit
+// opt-in, and EscalationDescription says which.
 type DelegationCatalogEntry struct {
-	Operation string         `json:"operation"`
-	Tier      DelegationTier `json:"tier"`
+	Operation             string         `json:"operation"`
+	Provider              string         `json:"provider"`
+	Tier                  DelegationTier `json:"tier"`
+	Escalatable           bool           `json:"escalatable"`
+	EscalationDescription string         `json:"escalation_description"`
 }
 
 // DelegationCatalog lists every classified operation, sorted.
 func DelegationCatalog() []DelegationCatalogEntry {
 	out := make([]DelegationCatalogEntry, 0, len(delegationTiers))
 	for op, tier := range delegationTiers {
-		out = append(out, DelegationCatalogEntry{Operation: op, Tier: tier})
+		entry := DelegationCatalogEntry{Operation: op, Provider: operationProvider(op), Tier: tier}
+		if delegationEscalates(op) {
+			entry.Escalatable, entry.EscalationDescription = true, delegationEscalations[op]
+		}
+		out = append(out, entry)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Operation < out[j].Operation })
 	return out
@@ -210,6 +220,18 @@ func payloadListLen(value any) int {
 	return v.Len()
 }
 
+// operationProvider is the provider column an operation's mutations carry.
+func operationProvider(operation string) string {
+	switch {
+	case operation == GooglePeopleContactsOperation, operation == ContactsBatchMutationOperation:
+		return "google_people"
+	case strings.HasPrefix(operation, "calendar."):
+		return CalendarProvider
+	}
+	provider, _, _ := strings.Cut(operation, ".")
+	return provider
+}
+
 // DelegationProviderOf is the provider column a standard operation's
 // mutations carry, so a providers-scoped ask can be narrowed to the
 // operations it reached. "" for anything else.
@@ -217,29 +239,41 @@ func DelegationProviderOf(operation string) string {
 	if DelegationTierFor(operation) != DelegationStandard {
 		return ""
 	}
-	switch {
-	case operation == GooglePeopleContactsOperation, operation == ContactsBatchMutationOperation:
-		return "google_people"
-	case strings.HasPrefix(operation, "calendar."):
-		return CalendarProvider
-	case strings.HasPrefix(operation, "gmail."):
-		return "gmail"
-	}
-	provider, _, _ := strings.Cut(operation, ".")
-	if KnownDelegationProvider(provider) {
+	if provider := operationProvider(operation); KnownDelegationProvider(provider) {
 		return provider
 	}
 	return ""
 }
 
+// delegationEscalations names, for each standard operation
+// DelegationReasonForMutation can escalate, which payloads do it. A parity
+// test holds the two together.
+var delegationEscalations = map[string]string{
+	GoogleDriveCreateFolderOperation: "Sharing via initial_permissions",
+	CalendarCreateEventOperation:     "Emailing attendees (send_updates != none)",
+	CalendarUpdateEventOperation:     "Emailing attendees (send_updates != none)",
+	GmailCreateFilterOperation:       "Auto-trashing or spamming mail",
+	GmailReplaceFilterOperation:      "Auto-trashing or spamming mail",
+	GmailModifyThreadLabelsOperation: "Adding TRASH or SPAM labels",
+	GooglePeopleContactsOperation:    "Deleting contacts",
+	ContactsBatchMutationOperation:   "Deleting contacts",
+}
+
 // delegationEscalates reports whether a standard operation has payloads
 // DelegationReasonForMutation escalates to explicit opt-in.
 func delegationEscalates(operation string) bool {
-	switch operation {
-	case GoogleDriveCreateFolderOperation, CalendarCreateEventOperation, CalendarUpdateEventOperation,
-		GmailCreateFilterOperation, GmailReplaceFilterOperation, GmailModifyThreadLabelsOperation,
-		GooglePeopleContactsOperation, ContactsBatchMutationOperation:
-		return true
+	_, ok := delegationEscalations[operation]
+	return ok && DelegationTierFor(operation) == DelegationStandard
+}
+
+// escalatableOperationNames lists every operation delegationEscalates, sorted.
+func escalatableOperationNames() []string {
+	out := make([]string, 0, len(delegationEscalations))
+	for op := range delegationEscalations {
+		if delegationEscalates(op) {
+			out = append(out, op)
+		}
 	}
-	return false
+	sort.Strings(out)
+	return out
 }

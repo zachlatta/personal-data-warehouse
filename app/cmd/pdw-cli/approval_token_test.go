@@ -134,6 +134,21 @@ func (f *approvalFake) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && path == "/api/approval-token-requests":
 		token := atTokenJSON(atID)
 		token["status"], token["effective_status"] = "pending", "pending"
+		// The ask's actions and escalated payloads come back as asked.
+		requested := token["requested"].(map[string]any)
+		if actions, ok := call.body["actions"].([]any); ok {
+			requested["actions"] = actions
+			for _, a := range actions {
+				if a == "auto_approve" {
+					requested["auto_approve"] = true
+				}
+			}
+		}
+		if high, ok := call.body["high_risk_operations"].([]any); ok {
+			spec := requested["spec"].(map[string]any)
+			spec["high_risk_operations"] = high
+			requested["high_risk"] = append([]any{"gmail.send_email"}, high...)
+		}
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"id": atID, "status": "pending", "claim_secret": atClaim,
 			"review_url": "https://pdw.example.com/approval-tokens/" + atID, "request_expires_at": "2026-12-21T10:00:00Z", "token": token,
@@ -733,4 +748,59 @@ func TestReasonFileMustBeSmallText(t *testing.T) {
 	if _, err := readReasonArg("@"+write("bin.dat", []byte("reason\x00more")), nil); err == nil || !strings.Contains(err.Error(), "NUL") {
 		t.Fatalf("binary file: %v", err)
 	}
+}
+
+func TestApprovalTokenRequestAsksForAutoApproveAndEscalatedPayloads(t *testing.T) {
+	fake := newApprovalFake(t)
+	env := approvalEnv(t, fake.srv.URL)
+	out, errOut, code := runApproval(t, env, "", "request",
+		"--operation", "contacts.batch_mutation,apple_notes.create_note", "--allow-high-risk-payload", "contacts.batch_mutation",
+		"--actions", "auto_approve", "--ttl", "1h", "--reason", "update 15 contacts")
+	if code != 0 {
+		t.Fatalf("request: code=%d stderr=%s", code, errOut)
+	}
+	body := fake.last().body
+	if body["scope"] != "operations" || strings.Join(stringsOf(body["actions"]), ",") != "auto_approve" ||
+		strings.Join(stringsOf(body["high_risk_operations"]), ",") != "contacts.batch_mutation" {
+		t.Fatalf("request body = %v", body)
+	}
+	for _, want := range []string{"auto_approve: once Zach approves and you claim it, each propose_mutation", "approval-token:" + atID, "escalated payloads of contacts.batch_mutation"} {
+		if !strings.Contains(errOut, want) {
+			t.Fatalf("stderr missing %q:\n%s", want, errOut)
+		}
+	}
+	if !strings.Contains(out, "pdw approval-token claim "+atID) {
+		t.Fatalf("stdout = %s", out)
+	}
+
+	// A plain review ask says nothing about either.
+	_, errOut, code = runApproval(t, env, "", "request", "--operation", "gmail.archive", "--actions", "approve", "--reason", "triage")
+	if code != 0 || strings.Contains(errOut, "auto_approve") || strings.Contains(errOut, "escalated payloads") {
+		t.Fatalf("review ask: code=%d stderr=%s", code, errOut)
+	}
+}
+
+func TestApprovalTokenStatusShowsAutoApproveAndEscalatedPayloads(t *testing.T) {
+	var w strings.Builder
+	token := approvalTokenView{ID: atID, EffectiveStatus: "active", DecidedAt: new(string), Granted: approvalGrantView{
+		Spec:        approvalSpecView{Scope: "operations", Operations: []string{"calendar.create_event"}, HighRiskOperations: []string{"calendar.create_event"}},
+		Actions:     []string{"auto_approve"},
+		HighRisk:    []string{"calendar.create_event"},
+		AutoApprove: true,
+	}}
+	printApprovalToken(&w, token)
+	for _, want := range []string{"actions      auto_approve", "auto approve your own proposals inside this grant land approved", "payloads     escalated payloads of calendar.create_event"} {
+		if !strings.Contains(w.String(), want) {
+			t.Fatalf("status missing %q:\n%s", want, w.String())
+		}
+	}
+}
+
+func stringsOf(v any) []string {
+	var out []string
+	items, _ := v.([]any)
+	for _, item := range items {
+		out = append(out, item.(string))
+	}
+	return out
 }

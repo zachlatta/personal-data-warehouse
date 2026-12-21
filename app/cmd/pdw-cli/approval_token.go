@@ -37,22 +37,34 @@ import (
 
 const approvalTokenUsage = `usage: pdw approval-token <command> [flags]
 
-A temporary approval token lets an agent approve, reject, trim, cancel or
-supersede mutation requests inside the scope, caps and TTL Zach granted,
-without the master secret. Ask, wait for Zach, claim, then decide. The claim
-secret and the token are saved under $XDG_CONFIG_HOME/pdw/approval-tokens/
-(mode 0600) and are never printed.
+A temporary approval token works one of two ways, inside the scope, caps and
+TTL Zach granted, without the master secret:
+  auto_approve  for your own scoped task: once claimed, every propose_mutation
+                you make inside the grant lands approved at once; anything
+                outside it, or over its caps, waits for Zach as usual.
+  approve, reject, trim, cancel, supersede
+                for delegated review of requests (usually other agents'):
+                decide each one with the commands below.
+Ask, wait for Zach, claim, then propose or decide. The claim secret and the
+token are saved under $XDG_CONFIG_HOME/pdw/approval-tokens/ (mode 0600) and
+are never printed.
 
 Ask and claim (the configured login):
-  pdw approval-token request --actions approve,reject,trim --reason TEXT|@FILE|-
+  pdw approval-token request --actions auto_approve|approve,reject,trim,... --reason TEXT|@FILE|-
         [--scope request|operations|providers|all_standard]
         [--request ID | --operation OP ... | --provider P ...]
+        [--allow-high-risk-payload OP ...]
         [--account A ...] [--proposer-token ID ...] [--proposer-principal workflow:ID ...]
         [--exclude-self] [--max-approvals N] [--max-mutations N]
         [--max-mutations-per-request N] [--ttl 1h] [--wait 10m] [--output text|json]
         --scope is inferred from --request, --operation or --provider. An
         explicit opt-in operation (sending, sharing, deleting) is granted only
-        when named with --operation and confirmed by Zach.
+        when named with --operation and confirmed by Zach. A standard
+        operation's escalated payloads (a calendar event that emails its
+        attendees, a filter that trashes mail, a contact delete) need
+        --allow-high-risk-payload OP for an OP named with --operation, and
+        Zach's confirmation. auto_approve takes neither --request nor
+        --exclude-self, and needs an agent token, not the master secret.
   pdw approval-token claim ID [--wait 10m] [--output text|json]
         Exit 0 once claimed, 3 while Zach has not decided, 1 when refused.
 
@@ -577,6 +589,7 @@ type approvalSpecView struct {
 	ProposerTokenIDs       []string `json:"proposer_token_ids"`
 	ProposerPrincipals     []string `json:"proposer_principals"`
 	ExcludeSelf            bool     `json:"exclude_self"`
+	HighRiskOperations     []string `json:"high_risk_operations"`
 	MaxApprovals           int64    `json:"max_approvals"`
 	MaxMutations           int64    `json:"max_mutations"`
 	MaxMutationsPerRequest int64    `json:"max_mutations_per_request"`
@@ -588,6 +601,7 @@ type approvalGrantView struct {
 	TTLSeconds        int64            `json:"ttl_seconds"`
 	ConfirmedHighRisk bool             `json:"confirmed_high_risk"`
 	HighRisk          []string         `json:"high_risk"`
+	AutoApprove       bool             `json:"auto_approve"`
 }
 
 type approvalTokenView struct {
@@ -699,6 +713,9 @@ func printApprovalToken(w io.Writer, t approvalTokenView) {
 		fmt.Fprintf(w, "  proposers    %s\n", strings.Join(parts, ", "))
 	}
 	fmt.Fprintf(w, "  actions      %s\n", strings.Join(grant.Actions, ", "))
+	if grant.AutoApprove {
+		fmt.Fprintf(w, "  auto approve your own proposals inside this grant land approved\n")
+	}
 	fmt.Fprintf(w, "  approvals    %s\n", capText(t.ApprovalsUsed, grant.Spec.MaxApprovals))
 	fmt.Fprintf(w, "  mutations    %s\n", capText(t.MutationsUsed, grant.Spec.MaxMutations))
 	if grant.Spec.MaxMutationsPerRequest > 0 {
@@ -706,6 +723,9 @@ func printApprovalToken(w io.Writer, t approvalTokenView) {
 	}
 	if len(grant.HighRisk) > 0 {
 		fmt.Fprintf(w, "  high risk    %s\n", strings.Join(grant.HighRisk, ", "))
+	}
+	if len(grant.Spec.HighRiskOperations) > 0 {
+		fmt.Fprintf(w, "  payloads     escalated payloads of %s\n", strings.Join(grant.Spec.HighRiskOperations, ", "))
 	}
 	if t.EffectiveStatus == "revoked" && t.RevokeReason != "" {
 		fmt.Fprintf(w, "  revoked      %s\n", t.RevokeReason)
@@ -721,13 +741,14 @@ func (c *approvalCommand) request(args []string) int {
 	f := c.flags(false)
 	scope := f.fs.String("scope", "", "request, operations, providers or all_standard")
 	requestID := f.fs.String("request", "", "the one mutation request the token may decide (scope request)")
-	var operations, providers, accounts, proposerTokens, proposerPrincipals, actions stringList
+	var operations, providers, accounts, proposerTokens, proposerPrincipals, actions, highRisk stringList
 	f.fs.Var(&operations, "operation", "an operation the token may decide (repeatable, comma-separated)")
+	f.fs.Var(&highRisk, "allow-high-risk-payload", "an --operation whose escalated payloads (emailing attendees, sharing, trashing, deleting contacts) to ask for too (repeatable, comma-separated)")
 	f.fs.Var(&providers, "provider", "a provider the token may decide (repeatable, comma-separated)")
 	f.fs.Var(&accounts, "account", "limit to these accounts (repeatable, comma-separated)")
 	f.fs.Var(&proposerTokens, "proposer-token", "limit to requests from these access token ids (repeatable)")
 	f.fs.Var(&proposerPrincipals, "proposer-principal", "limit to requests from these workflow principals (repeatable)")
-	f.fs.Var(&actions, "actions", "approve, reject, trim, cancel, supersede (repeatable, comma-separated)")
+	f.fs.Var(&actions, "actions", "auto_approve, or approve, reject, trim, cancel, supersede (repeatable, comma-separated)")
 	excludeSelf := f.fs.Bool("exclude-self", false, "never decide a request the asking token proposed")
 	maxApprovals := f.fs.Int64("max-approvals", 0, "requests it may approve")
 	maxMutations := f.fs.Int64("max-mutations", 0, "mutations it may approve in total")
@@ -739,7 +760,7 @@ func (c *approvalCommand) request(args []string) int {
 		return 2
 	}
 	if len(actions) == 0 {
-		return c.fail(errors.New("--actions is required (approve, reject, trim, cancel, supersede)"))
+		return c.fail(errors.New("--actions is required (auto_approve, or approve, reject, trim, cancel, supersede)"))
 	}
 	reason, err := readReasonArg(*reasonArg, c.stdin)
 	if err != nil {
@@ -768,6 +789,7 @@ func (c *approvalCommand) request(args []string) int {
 	for key, values := range map[string]stringList{
 		"operations": operations, "providers": providers, "accounts": accounts,
 		"proposer_token_ids": proposerTokens, "proposer_principals": proposerPrincipals,
+		"high_risk_operations": highRisk,
 	} {
 		if len(values) > 0 {
 			body[key] = []string(values)
@@ -814,6 +836,12 @@ func (c *approvalCommand) request(args []string) int {
 	}
 	if high := created.Token.Requested.HighRisk; len(high) > 0 {
 		fmt.Fprintf(c.stderr, "pdw approval-token request: warning: %s %s explicit opt-in (sending, sharing or deleting); Zach must name and confirm each, and may grant less\n", strings.Join(high, ", "), pluralIs(len(high)))
+	}
+	if payloads := created.Token.Requested.Spec.HighRiskOperations; len(payloads) > 0 {
+		fmt.Fprintf(c.stderr, "pdw approval-token request: note: you asked for the escalated payloads of %s too; they are covered only if Zach confirms them, and otherwise wait for his review\n", strings.Join(payloads, ", "))
+	}
+	if created.Token.Requested.AutoApprove {
+		fmt.Fprintf(c.stderr, "pdw approval-token request: note: auto_approve: once Zach approves and you claim it, each propose_mutation you make inside this grant lands approved (approved_by approval-token:%s); one outside it, or over its caps, waits for Zach. Nothing to run per request.\n", created.ID)
 	}
 	if *f.output == "json" {
 		out := map[string]any{}

@@ -298,6 +298,10 @@ type Request struct {
 	// Policy is the mutation policy's decision on the request
 	// (context.policy), nil when no policy could touch it.
 	Policy map[string]any
+	// autoApprovedBy is the approval token that approved this request as
+	// CreateRequest stored it (autoApproveWithToken), so the service sends
+	// its quiet alert once; nil on every other read.
+	autoApprovedBy *ApprovalToken
 }
 
 type Mutation struct {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -19,7 +20,9 @@ import (
 // The approval token MCP App: show_approval_token renders an agent's own
 // approval token request inline, with its live status and, while it is
 // pending, a PDW-origin frame (approval_token_inline.go) that shows the
-// request in full.
+// request in full. The same read is on /api/tools, so a shell agent
+// (pdw call show_approval_token) gets the status and the links; only the
+// view's own refresh, approval_token_review_status, is MCP-only.
 //
 // Security boundary: the tool and the frame are read-only. The presigned
 // embed_url only lets the frame display the request; approving or denying
@@ -88,6 +91,7 @@ type ApprovalTokenView struct {
 	RequestedByClient string   `json:"requested_by_client,omitempty"`
 	Scope             string   `json:"scope,omitempty"`
 	Actions           []string `json:"actions"`
+	AutoApprove       bool     `json:"auto_approve"`
 	HighRisk          []string `json:"high_risk"`
 	TTLSeconds        int64    `json:"ttl_seconds"`
 	RequestExpiresAt  string   `json:"request_expires_at,omitempty"`
@@ -166,7 +170,8 @@ func (s *Service) approvalTokenView(token ApprovalToken) ApprovalTokenView {
 		RequestedByClient: token.RequestedByClient,
 		Scope:             token.RequestedSpec.Scope,
 		Actions:           nonNilStrings(token.RequestedActions),
-		HighRisk:          nonNilStrings(explicitOptInOperations(token.RequestedSpec.Operations)),
+		AutoApprove:       slices.Contains(token.RequestedActions, ApprovalActionAutoApprove),
+		HighRisk:          nonNilStrings(grantedHighRisk(token.RequestedSpec)),
 		TTLSeconds:        int64(token.RequestedTTL.Seconds()),
 		RequestExpiresAt:  formatTime(token.RequestExpiresAt),
 		ExpiresAt:         formatTime(token.ExpiresAt),
@@ -183,9 +188,8 @@ func showApprovalTokenTool(service *Service) tool.Tool {
 		TitleStr: "Show Approval Token Request",
 		DescriptionStr: "Show your own temporary mutation approval token request to Zach inline, with its live status. Read-only: it changes nothing and cannot approve, deny or claim. " +
 			"needs_decision is true while Zach has not decided; review_url is where he decides in PDW, and embed_url (only while pending) is a short-lived view of the request for MCP Apps hosts. " +
-			"After Zach approves, claim the token with your claim secret.",
-		SurfacesField: tool.SurfaceMCPOnly,
-		MetaField:     mcpapps.ToolMeta(ApprovalTokenAppURI),
+			"After Zach approves, claim the token with your claim secret. On the CLI: pdw call show_approval_token --data '{\"id\":\"<id>\"}' (pdw approval-token status reads the same).",
+		MetaField: mcpapps.ToolMeta(ApprovalTokenAppURI),
 		Handle: func(ctx context.Context, in ShowApprovalTokenInput) (ApprovalTokenView, error) {
 			view, err := service.ShowApprovalToken(ctx, in)
 			return view, agentFacingError(err)

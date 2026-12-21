@@ -4,7 +4,11 @@ package mutations
 // human-granted credential (pdwat_<id>_<secret>) that lets an agent approve,
 // reject, trim, cancel or supersede proposed mutations on Zach's behalf
 // inside the bounds he granted, without holding PDW_SECRET_TOKEN or a
-// reviewer token.
+// reviewer token. Granted auto_approve instead (or as well), it approves the
+// agent's own proposals as they are made: a propose_mutation from the token
+// that asked for it lands approved when the active token reaches every
+// mutation and has budget left, and waits in review otherwise
+// (autoApproveWithToken).
 //
 // The life of one:
 //
@@ -110,10 +114,13 @@ const (
 	ApprovalActionTrim      = "trim"
 	ApprovalActionCancel    = "cancel"
 	ApprovalActionSupersede = "supersede"
+	// ApprovalActionAutoApprove approves, as it is proposed, a request the
+	// token's own requester proposes (never anyone else's).
+	ApprovalActionAutoApprove = "auto_approve"
 )
 
 var approvalScopes = []string{ApprovalScopeRequest, ApprovalScopeOperations, ApprovalScopeProviders, ApprovalScopeAllStandard}
-var approvalActions = []string{ApprovalActionApprove, ApprovalActionReject, ApprovalActionTrim, ApprovalActionCancel, ApprovalActionSupersede}
+var approvalActions = []string{ApprovalActionApprove, ApprovalActionReject, ApprovalActionTrim, ApprovalActionCancel, ApprovalActionSupersede, ApprovalActionAutoApprove}
 
 const (
 	maxApprovalOperations = 50
@@ -133,9 +140,10 @@ type ApprovalTokenSpec struct {
 	ProposerTokenIDs   []string `json:"proposer_token_ids,omitempty"`
 	ProposerPrincipals []string `json:"proposer_principals,omitempty"`
 	ExcludeSelf        bool     `json:"exclude_self,omitempty"`
-	// HighRiskOperations are the standard operations whose escalated
-	// payloads (DelegationReasonForMutation) Zach confirmed: set only by his
-	// approval, never by an ask.
+	// HighRiskOperations are standard operations whose escalated payloads
+	// (DelegationReasonForMutation) are covered. On an ask, the agent names
+	// the ones it wants (operations scope only); on a grant, the ones Zach
+	// confirmed, which only his approval sets.
 	HighRiskOperations     []string `json:"high_risk_operations,omitempty"`
 	MaxApprovals           int64    `json:"max_approvals"`
 	MaxMutations           int64    `json:"max_mutations"`
@@ -218,6 +226,18 @@ func (t ApprovalToken) Exhausted() bool {
 		(g.MaxMutations > 0 && t.MutationsUsed >= g.MaxMutations)
 }
 
+// escalatableOperations are the standard operations among ops whose
+// escalated payloads a grant could also cover.
+func escalatableOperations(ops []string) []string {
+	var out []string
+	for _, op := range ops {
+		if delegationEscalates(op) {
+			out = append(out, op)
+		}
+	}
+	return out
+}
+
 func explicitOptInOperations(ops []string) []string {
 	var out []string
 	for _, op := range ops {
@@ -252,7 +272,14 @@ func (t ApprovalToken) JSON(now time.Time) map[string]any {
 			"spec":        t.RequestedSpec,
 			"actions":     nonNilStrings(t.RequestedActions),
 			"ttl_seconds": int64(t.RequestedTTL / time.Second),
-			"high_risk":   explicitOptInOperations(t.RequestedSpec.Operations),
+			// high_risk is what the ask needs Zach to confirm: explicit opt-in
+			// operations and the escalated payloads it asked for by name
+			// (high_risk_operations); escalatable_high_risk is every asked
+			// operation whose escalated payloads he could also cover.
+			"high_risk":             grantedHighRisk(t.RequestedSpec),
+			"high_risk_operations":  nonNilStrings(t.RequestedSpec.HighRiskOperations),
+			"escalatable_high_risk": nonNilStrings(escalatableOperations(t.RequestedSpec.Operations)),
+			"auto_approve":          slices.Contains(t.RequestedActions, ApprovalActionAutoApprove),
 		},
 		"request_expires_at": nullableTime(t.RequestExpiresAt),
 		"granted": map[string]any{
@@ -261,6 +288,7 @@ func (t ApprovalToken) JSON(now time.Time) map[string]any {
 			"ttl_seconds":         int64(t.GrantedTTL / time.Second),
 			"confirmed_high_risk": t.ConfirmedHighRisk,
 			"high_risk":           grantedHighRisk(t.GrantedSpec),
+			"auto_approve":        slices.Contains(t.GrantedActions, ApprovalActionAutoApprove),
 		},
 		"decided_at":     nullableTime(t.DecidedAt),
 		"decided_by":     t.DecidedBy,
@@ -413,6 +441,17 @@ func validateApprovalSpec(spec ApprovalTokenSpec) (ApprovalTokenSpec, error) {
 			return spec, badApprovalInput("operation %s is never delegable to an approval token", op)
 		}
 	}
+	if len(spec.HighRiskOperations) > 0 && spec.Scope != ApprovalScopeOperations && spec.Scope != ApprovalScopeRequest {
+		return spec, badApprovalInput("high_risk_operations is only for scope operations")
+	}
+	for _, op := range spec.HighRiskOperations {
+		if !slices.Contains(spec.Operations, op) {
+			return spec, badApprovalInput("high_risk_operations may only name operations in operations, not %s", op)
+		}
+		if !delegationEscalates(op) {
+			return spec, badApprovalInput("%s has no escalated payloads to allow: high_risk_operations names only %s", op, strings.Join(escalatableOperationNames(), ", "))
+		}
+	}
 	for _, p := range spec.Providers {
 		if !KnownDelegationProvider(p) {
 			return spec, badApprovalInput("unknown provider %s", p)
@@ -453,6 +492,10 @@ type ApprovalTokenSpecInput struct {
 	ProposerTokenIDs       []string `json:"proposer_token_ids"`
 	ProposerPrincipals     []string `json:"proposer_principals"`
 	ExcludeSelf            *bool    `json:"exclude_self"`
+	// HighRiskOperations names standard operations (in operations, scope
+	// operations) whose escalated payloads are asked for or, on Zach's
+	// approval with confirmed_high_risk, granted.
+	HighRiskOperations     []string `json:"high_risk_operations"`
 	MaxApprovals           *int64   `json:"max_approvals"`
 	MaxMutations           *int64   `json:"max_mutations"`
 	MaxMutationsPerRequest *int64   `json:"max_mutations_per_request"`
@@ -500,6 +543,7 @@ func parseApprovalTokenRequest(in ApprovalTokenRequestInput) (ApprovalTokenSpec,
 		ProposerTokenIDs:       in.ProposerTokenIDs,
 		ProposerPrincipals:     in.ProposerPrincipals,
 		ExcludeSelf:            in.ExcludeSelf != nil && *in.ExcludeSelf,
+		HighRiskOperations:     in.HighRiskOperations,
 		MaxApprovals:           derefInt(in.MaxApprovals),
 		MaxMutations:           derefInt(in.MaxMutations),
 		MaxMutationsPerRequest: derefInt(in.MaxMutationsPerRequest),
@@ -507,8 +551,14 @@ func parseApprovalTokenRequest(in ApprovalTokenRequestInput) (ApprovalTokenSpec,
 	if err != nil {
 		return ApprovalTokenSpec{}, nil, 0, "", err
 	}
+	if len(spec.HighRiskOperations) > 0 && spec.Scope != ApprovalScopeOperations {
+		return ApprovalTokenSpec{}, nil, 0, "", badApprovalInput("high_risk_operations is only for scope operations")
+	}
 	actions, err := validateApprovalActions(in.Actions)
 	if err != nil {
+		return ApprovalTokenSpec{}, nil, 0, "", err
+	}
+	if err := checkAutoApprove(spec, actions); err != nil {
 		return ApprovalTokenSpec{}, nil, 0, "", err
 	}
 	ttl, err := parseApprovalTTL(derefString(in.TTL))
@@ -520,6 +570,23 @@ func parseApprovalTokenRequest(in ApprovalTokenRequestInput) (ApprovalTokenSpec,
 		return ApprovalTokenSpec{}, nil, 0, "", badApprovalInput("reason is required, at most %d characters", maxApprovalReason)
 	}
 	return spec, actions, ttl, reason, nil
+}
+
+// checkAutoApprove refuses auto_approve where it cannot mean anything safe:
+// beside exclude_self (it approves only the requester's own proposals, which
+// exclude_self forbids) or on a request scope (that request already exists:
+// approve it).
+func checkAutoApprove(spec ApprovalTokenSpec, actions []string) error {
+	if !slices.Contains(actions, ApprovalActionAutoApprove) {
+		return nil
+	}
+	if spec.ExcludeSelf {
+		return badApprovalInput("auto_approve approves only your own proposals, which exclude_self forbids: ask for one or the other")
+	}
+	if spec.Scope == ApprovalScopeRequest {
+		return badApprovalInput("auto_approve is not for scope request: that request already exists, so ask for approve instead")
+	}
+	return nil
 }
 
 func subsetOf(sub, of []string) bool {
@@ -703,6 +770,31 @@ func narrowApprovalGrant(token ApprovalToken, in ApprovalTokenDecisionInput, tar
 			named[op] = true
 		}
 	}
+	// A standard operation's escalated payloads are granted only when the
+	// approval names it (in high_risk_operations, or in operations) and
+	// confirms the risk, and only for an operation the agent itself asked
+	// for by name.
+	escalationNamed := map[string]bool{}
+	for op := range named {
+		escalationNamed[op] = true
+	}
+	if in.HighRiskOperations != nil {
+		if g.Scope != ApprovalScopeOperations || req.Scope != ApprovalScopeOperations {
+			return g, nil, 0, false, badApprovalInput("high_risk_operations is only for a token the agent asked for with scope operations")
+		}
+		if !in.ConfirmedHighRisk {
+			return g, nil, 0, false, badApprovalInput("high_risk_operations needs confirmed_high_risk true")
+		}
+		for _, op := range normalizedList(in.HighRiskOperations) {
+			if !slices.Contains(g.Operations, op) {
+				return g, nil, 0, false, badApprovalInput("high_risk_operations may only name operations this grant names, not %s", op)
+			}
+			if !delegationEscalates(op) {
+				return g, nil, 0, false, badApprovalInput("%s has no escalated payloads to confirm", op)
+			}
+			escalationNamed[op] = true
+		}
+	}
 	confirmed := false
 	var highRisk []string
 	switch g.Scope {
@@ -714,7 +806,7 @@ func narrowApprovalGrant(token ApprovalToken, in ApprovalTokenDecisionInput, tar
 				// A standard operation named and confirmed also covers its
 				// payloads that escalate it (a calendar event that emails
 				// its attendees, a folder created already shared).
-				if req.Scope == ApprovalScopeOperations && named[op] && in.ConfirmedHighRisk && delegationEscalates(op) {
+				if req.Scope == ApprovalScopeOperations && escalationNamed[op] && in.ConfirmedHighRisk && delegationEscalates(op) {
 					confirmed = true
 					highRisk = append(highRisk, op)
 				}
@@ -782,9 +874,15 @@ func narrowApprovalGrant(token ApprovalToken, in ApprovalTokenDecisionInput, tar
 		sort.Strings(acknowledged)
 		g.Operations = acknowledged
 	}
-	g.HighRiskOperations = highRisk
+	g.HighRiskOperations = normalizedList(highRisk)
 	if g.ExcludeSelf && token.RequestedByTokenID == "" {
 		return g, nil, 0, false, badApprovalInput("exclude_self needs an issued agent token: this request was made with the master secret, so there is no requester to exclude")
+	}
+	if err := checkAutoApprove(g, actions); err != nil {
+		return g, nil, 0, false, err
+	}
+	if slices.Contains(actions, ApprovalActionAutoApprove) && token.RequestedByTokenID == "" {
+		return g, nil, 0, false, badApprovalInput("auto_approve needs an issued agent token: this request was made with the master secret, whose proposals no token approves")
 	}
 	g, err = validateApprovalSpec(g)
 	if err != nil {
@@ -840,6 +938,38 @@ func approvalTokenRefusals(token ApprovalToken, f requestFacts, action, restoreI
 	if action != "" && !slices.Contains(token.GrantedActions, action) {
 		reasons = append(reasons, "this token is not granted "+action)
 	}
+	if action == ApprovalActionAutoApprove && (token.RequestedByTokenID == "" || token.RequestedByTokenID != f.RequestedByTokenID) {
+		reasons = append(reasons, "auto_approve covers only proposals made by the token that asked for it")
+	}
+	reasons = append(reasons, approvalTokenScopeRefusals(token, f, restoreID)...)
+	if action == ApprovalActionApprove || action == ApprovalActionAutoApprove {
+		pending := f.pending()
+		for _, m := range pending {
+			if m.NotBefore.After(token.ExpiresAt) {
+				reasons = append(reasons, fmt.Sprintf("mutation %s is scheduled for %s, after this token expires", m.ID, m.NotBefore.UTC().Format(time.RFC3339)))
+			}
+		}
+		n := int64(len(pending))
+		if g.MaxMutationsPerRequest > 0 && n > g.MaxMutationsPerRequest {
+			reasons = append(reasons, fmt.Sprintf("the request has %d pending mutations; this token approves at most %d per request", n, g.MaxMutationsPerRequest))
+		}
+		if g.MaxApprovals > 0 && token.ApprovalsUsed >= g.MaxApprovals {
+			reasons = append(reasons, fmt.Sprintf("this token has used all %d approvals", g.MaxApprovals))
+		}
+		if g.MaxMutations > 0 && token.MutationsUsed+n > g.MaxMutations {
+			reasons = append(reasons, fmt.Sprintf("approving %d more mutations would pass this token's cap of %d (%d used)", n, g.MaxMutations, token.MutationsUsed))
+		}
+	}
+	return reasons
+}
+
+// approvalTokenScopeRefusals is every reason the request lies outside what
+// the grant reaches, whatever the token's state or budget: the request it
+// names, the proposers, exclude_self, and every mutation's tier, operation
+// and account. The token surface shows a token only the requests inside it.
+func approvalTokenScopeRefusals(token ApprovalToken, f requestFacts, restoreID string) []string {
+	var reasons []string
+	g := token.GrantedSpec
 	if g.Scope == ApprovalScopeRequest && f.ID != g.RequestID {
 		reasons = append(reasons, "this token reaches only request "+g.RequestID)
 	}
@@ -860,24 +990,6 @@ func approvalTokenRefusals(token ApprovalToken, f requestFacts, action, restoreI
 		}
 		if reason := grantMutationRefusal(token, m); reason != "" {
 			reasons = append(reasons, reason)
-		}
-	}
-	if action == ApprovalActionApprove {
-		pending := f.pending()
-		for _, m := range pending {
-			if m.NotBefore.After(token.ExpiresAt) {
-				reasons = append(reasons, fmt.Sprintf("mutation %s is scheduled for %s, after this token expires", m.ID, m.NotBefore.UTC().Format(time.RFC3339)))
-			}
-		}
-		n := int64(len(pending))
-		if g.MaxMutationsPerRequest > 0 && n > g.MaxMutationsPerRequest {
-			reasons = append(reasons, fmt.Sprintf("the request has %d pending mutations; this token approves at most %d per request", n, g.MaxMutationsPerRequest))
-		}
-		if g.MaxApprovals > 0 && token.ApprovalsUsed >= g.MaxApprovals {
-			reasons = append(reasons, fmt.Sprintf("this token has used all %d approvals", g.MaxApprovals))
-		}
-		if g.MaxMutations > 0 && token.MutationsUsed+n > g.MaxMutations {
-			reasons = append(reasons, fmt.Sprintf("approving %d more mutations would pass this token's cap of %d (%d used)", n, g.MaxMutations, token.MutationsUsed))
 		}
 	}
 	return reasons

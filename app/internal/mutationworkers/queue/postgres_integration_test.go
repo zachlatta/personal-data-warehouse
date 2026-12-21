@@ -675,6 +675,46 @@ func TestIntegrationADeviceWorkerBouncesARequestWhoseApprovalTokenWasRevoked(t *
 	}
 }
 
+// A request an auto_approve token approved as it was proposed is the same
+// kind of approval as one the token approved on its surface: revoking the
+// token before a worker claims it sends the request back to Zach's review.
+func TestIntegrationARevokedAutoApproveTokenBouncesWhatItApprovedOnProposal(t *testing.T) {
+	app, worker := testStores(t)
+	ctx := context.Background()
+	stamp := fmt.Sprintf("%013d", time.Now().UnixNano()%1e13)
+	tokenID, agent := "tok"+stamp, "agent_auto_"+stamp
+	if _, err := worker.db.ExecContext(ctx, expand(`
+		INSERT INTO @mutation_approval_tokens (id, status, requested_by_token_id, requested_scope, requested_ttl_seconds, request_expires_at,
+			granted_scope, granted_spec_json, granted_actions_json, token_prefix, expires_at, claimed_at)
+		VALUES ($1, 'active', $2, 'operations', 3600, now() + interval '1 day',
+			'operations', $3::jsonb, $4::jsonb, 'pdwat_' || $1, now() + interval '1 hour', now())`),
+		tokenID, agent, `{"scope":"operations","operations":["`+mutations.AppleNotesCreateNoteOperation+`"]}`, `["`+mutations.ApprovalActionAutoApprove+`"]`); err != nil {
+		t.Fatal(err)
+	}
+	request, err := app.CreateRequest(ctx, mutations.CreateRequestInput{
+		Title: t.Name() + " " + stamp, Reason: "integration test", RequestedBy: "codex", RequestedByTokenID: agent,
+		Mutations: []mutations.MutationInput{{Type: mutations.AppleNotesCreateNoteOperation, Account: "zach@example.test", Body: "hello", Folder: "PDW Agent"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if request.Status != "approved" || request.ApprovedBy != mutations.ApprovalTokenActorPrefix+tokenID {
+		t.Fatalf("proposed under an auto_approve token: %s by %q", request.Status, request.ApprovedBy)
+	}
+	if _, err := app.RevokeApprovalToken(ctx, tokenID, "reviewer:test", "done", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if claimedRequests(t, ctx, worker)[request.ID] {
+		t.Fatal("the device queue claimed what a revoked auto_approve token approved")
+	}
+	if status, _ := requestStatus(t, worker, request.ID); status != "pending_review" {
+		t.Fatalf("request status %q, want pending_review", status)
+	}
+	if statuses := mutationStatuses(t, worker, request.ID); len(statuses) != 1 || statuses[0] != "pending_review" {
+		t.Fatalf("mutation statuses %v", statuses)
+	}
+}
+
 // claimedRequests runs one claim pass over apple_notes and reports which
 // requests it claimed a mutation of.
 func claimedRequests(t *testing.T, ctx context.Context, worker *PostgresStore) map[string]bool {

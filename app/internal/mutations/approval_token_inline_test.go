@@ -432,8 +432,10 @@ func TestApprovalTokenDetailCountsThisTokensUnclaimedApprovals(t *testing.T) {
 	if status != http.StatusOK || body["unclaimed_approved_requests_count"] != float64(1) {
 		t.Fatalf("detail: %d %v", status, body["unclaimed_approved_requests_count"])
 	}
-	if _, ok := body["unclaimed_approved_count"]; !ok {
-		t.Fatal("the global count is gone")
+	// Only the per-token count: the global count of unclaimed tokens said
+	// nothing about this one and was dropped.
+	if _, ok := body["unclaimed_approved_count"]; ok {
+		t.Fatal("the global unclaimed_approved_count is back")
 	}
 	// A request claimed by a worker no longer counts.
 	if _, err := execContext(context.Background(), e.store.db, `UPDATE @upstream_mutation_requests SET status = 'executing' WHERE id = $1`, other); err != nil {

@@ -207,27 +207,36 @@ on) or `permanent`. It does not change the
   (a person must check the address book before anything is proposed again).
 - Do not retry one mutation across both surfaces{{if .CLI}} (CLI and MCP){{end}}; check the queue first.
 
-## Deciding requests for Zach: approval tokens
+## Approval tokens: auto_approve your own task, or decide requests
 
-When a task must decide many mutation requests (inbox triage, a calendar cleanup), ask Zach
-for a temporary approval token rather than waiting on each request. {{if .CLI}}The flow:
+Ask Zach for a temporary approval token rather than waiting on each request. Two modes:
+`auto_approve` for your own scoped task (each `propose_mutation` you make inside the grant
+lands approved at once; anything outside it or over its caps waits for Zach), and
+`approve`, `reject`, `trim`, `cancel`, `supersede` to decide requests one by one
+(delegated review, usually of other agents'). {{if .CLI}}The flow:
 
-1. `pdw approval-token request --operation gmail.archive_threads --actions approve,reject
-   --max-approvals 20 --ttl 2h --reason '<what and why>'`. Ask for the narrowest scope that
-   works: one `--request`, named `--operation`s, or a `--provider`; add `--account` and
-   `--exclude-self`. Sending, sharing and deleting are explicit opt-in: only a named
-   `--operation` Zach confirms covers one. It prints a review link for Zach.
+1. `pdw approval-token request --operation gmail.archive_threads --actions auto_approve
+   --max-approvals 30 --ttl 1h --reason '<what and why>'` (or `--actions approve,reject`).
+   Ask for the narrowest scope that works: one `--request` (not with `auto_approve`),
+   named `--operation`s, or a `--provider`; add `--account`, and `--exclude-self` for
+   review only. Sending, sharing and deleting are explicit opt-in: only a named
+   `--operation` Zach confirms covers one; a standard operation's mailing, sharing or
+   deleting payloads need `--allow-high-risk-payload <op>`, also confirmed by Zach. It
+   prints a review link for Zach.
 2. `pdw approval-token claim <id> --wait 15m` (exit 3: still waiting for Zach).
-3. `pdw approval-token list --eligible`, `show <request>`, `approve <request>
-   --expected-revision N`, `reject <request> --reason '...'`, `remove <request> <mutation>`.
+3. `auto_approve`: just `propose_mutation`; the response's `status` says `approved` or
+   `pending_review`. Review: `pdw approval-token list --eligible`, `show <request>`,
+   `approve <request> --expected-revision N`, `reject <request> --reason '...'`,
+   `remove <request> <mutation>`. A token sees only requests inside its grant.
 4. `pdw approval-token revoke` when the task is done.
 
-The claim secret and the token live in `~/.config/pdw/approval-tokens/` (mode 0600) and
-are never printed: do not cat, paste, log or pass them on a command line. A 403 or 409 is
-the grant's edge, not an obstacle: leave that request for Zach.
-{{else}}It needs the `pdw` CLI (`pdw approval-token --help`); MCP has no approval-token tool.
-{{end}}
-## Check status
+`pdw call show_approval_token --data '{"id":"<id>"}'` reads your own ask's status. The
+claim secret and the token live in `~/.config/pdw/approval-tokens/` (mode 0600) and are
+never printed: do not cat, paste, log or pass them on a command line. A 403 or 409 is the
+grant's edge, not an obstacle: leave that request for Zach.
+{{else}}It needs the `pdw` CLI (`pdw approval-token --help`); MCP has only
+`show_approval_token`, the read of your own ask.
+{{end}}## Check status
 
 The request key is `id`; operations link with `request_id`, and their type is `operation`.
 

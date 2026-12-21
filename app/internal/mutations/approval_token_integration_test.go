@@ -19,6 +19,7 @@ import (
 type approvalEnv struct {
 	t     *testing.T
 	store *PostgresStore
+	svc   *Service
 	srv   *httptest.Server
 	agent string // the requesting agent token id
 }
@@ -52,7 +53,7 @@ func newApprovalEnv(t *testing.T) *approvalEnv {
 	svc.RegisterApprovalTokenRoutes(mux, fakeStatic)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	return &approvalEnv{t: t, store: store, srv: srv, agent: "agent_" + randomSuffix(t)}
+	return &approvalEnv{t: t, store: store, svc: svc, srv: srv, agent: "agent_" + randomSuffix(t)}
 }
 
 type caller struct {

@@ -1170,26 +1170,41 @@ moment of one device; a general warehouse-row purge would be its own design.
 
 ## Delegated review: temporary approval tokens
 
-An agent that must decide many requests asks Zach for a scoped, short-lived approval token
-and uses it through `pdw approval-token` (`app/cmd/pdw-cli/approval_token.go`). The grant,
-delegation tiers, locks and audit trail are in
+An agent asks Zach for a scoped, short-lived approval token and uses it through
+`pdw approval-token` (`app/cmd/pdw-cli/approval_token.go`). It works in two modes: the
+`auto_approve` action for the agent's **own scoped task** (once claimed, each of its own
+`propose_mutation` calls inside the grant lands approved in the proposal's transaction;
+outside it, over a cap, or an unconfirmed escalated payload, it waits for Zach), and
+`approve`, `reject`, `trim`, `cancel`, `supersede` for **delegated review** of requests
+already proposed. The grant, delegation tiers, locks and audit trail are in
 [access tokens](access-tokens.md#temporary-approval-tokens-pdwat_); the CLI is:
 
 ```bash
+# Own task: auto_approve (no per-request step).
+pdw approval-token request --operation contacts.batch_mutation --actions auto_approve \
+  --allow-high-risk-payload contacts.batch_mutation --max-approvals 15 --ttl 1h \
+  --reason 'Update 15 contacts from the offsite sign-up sheet'
+# Delegated review.
 pdw approval-token request --operation gmail.archive_threads --actions approve,reject \
   --max-approvals 20 --ttl 2h --reason 'Archive newsletters from the triage run'
 pdw approval-token claim <id> --wait 15m      # exit 3 while Zach has not decided
-pdw approval-token list --eligible            # with each ineligible request's reasons
+pdw approval-token status                     # shows auto approve and escalated payloads
+pdw approval-token list --eligible            # in-scope requests only, with reasons
 pdw approval-token approve <request> --expected-revision 4
 pdw approval-token reject <request> --reason 'duplicate of another request'
 pdw approval-token revoke                     # when the task is done
+pdw call show_approval_token --data '{"id":"<id>"}'  # your own ask's status, read-only
 ```
 
-`request` infers `--scope` from `--request`, `--operation` or `--provider` and warns when
-an explicit opt-in operation is asked. The token surface (`status`, `list`, `show`,
-`approve`, `reject`, `remove`, `restore`, `cancel`, `supersede`, `revoke`) authenticates as
-`<client>:pdwat_...` only, never with the login's bearer; `request`, `claim` and
-`admin list|revoke` use the login.
+`request` infers `--scope` from `--request`, `--operation` or `--provider`, warns when an
+explicit opt-in operation is asked, and notes what `auto_approve` and
+`--allow-high-risk-payload` will and will not cover. `auto_approve` is refused with
+`--request` or `--exclude-self`, and for the master secret. The token surface (`status`,
+`list`, `show`, `approve`, `reject`, `remove`, `restore`, `cancel`, `supersede`, `revoke`)
+authenticates as `<client>:pdwat_...` only, never with the login's bearer, and reads only
+the requests inside its grant (403 for any other); `request`, `claim` and
+`admin list|revoke` use the login. The web and phone review forms show `auto_approve` like
+any other asked action, and narrowing it away leaves a review-only token.
 
 ## Mutation policies (auto-approval)
 

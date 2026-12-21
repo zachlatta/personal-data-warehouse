@@ -347,7 +347,7 @@ export async function updateTextMessageMutation(config: AppConfig, requestId: st
 // app/internal/mutations/approval_tokens.go and approval_token_api.go.
 
 export type ApprovalTokenScope = 'request' | 'operations' | 'providers' | 'all_standard';
-export type ApprovalTokenAction = 'approve' | 'reject' | 'trim' | 'cancel' | 'supersede';
+export type ApprovalTokenAction = 'approve' | 'reject' | 'trim' | 'cancel' | 'supersede' | 'auto_approve';
 export type ApprovalTokenStatus = 'pending' | 'denied' | 'approved' | 'active' | 'revoked';
 export type ApprovalTokenEffectiveStatus = ApprovalTokenStatus | 'request_expired' | 'expired';
 

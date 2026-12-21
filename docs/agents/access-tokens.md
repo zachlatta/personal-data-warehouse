@@ -80,17 +80,31 @@ The test that holds this is `TestOnlyAReviewerPrincipalReachesAReviewRoute`
 
 ## Temporary approval tokens (`pdwat_`)
 
-An agent that needs to decide mutation requests for a while (an inbox triage run, a
-calendar cleanup) asks Zach for a **temporary approval token** instead of holding a
-reviewer token or the master secret. The code is `app/internal/mutations/approval_tokens.go`
-(model and checks), `approval_token_store.go` and `approval_token_api.go`.
+An agent that needs mutations decided for a while asks Zach for a **temporary approval
+token** instead of holding a reviewer token or the master secret. A token works in one of
+two modes (or both):
+
+- **`auto_approve`, for the agent's own scoped task** ("clean up 30 Gmail threads",
+  "update 15 contacts"): once claimed, each `propose_mutation` the *same* token makes
+  inside the grant lands `approved` in the proposal's own transaction. There is no
+  per-request step; anything outside the grant, over its caps, or with an escalated
+  payload Zach did not confirm waits in `pending_review` as usual.
+- **`approve`, `reject`, `trim`, `cancel`, `supersede`, for delegated review** of
+  requests already proposed (usually by other agents), decided one by one on
+  `/api/approval-token`.
+
+The code is `app/internal/mutations/approval_tokens.go` (model and checks),
+`approval_token_store.go` and `approval_token_api.go`.
 
 1. **Ask.** `POST /api/approval-token-requests` (static bearer; `agent`, `full`, `reviewer`
    or root) with a strict body: `scope` (`request` + `request_id`, `operations`,
    `providers` or `all_standard`), optional `accounts`, `proposer_token_ids`,
    `proposer_principals`, `exclude_self`, caps (`max_approvals`, `max_mutations`,
    `max_mutations_per_request`; 0 = none), `actions` (`approve`, `reject`, `trim`,
-   `cancel`, `supersede`), `ttl` (1m to 30d, default 1h) and a `reason`. The answer
+   `cancel`, `supersede`, `auto_approve`), optional `high_risk_operations` (scope
+   `operations` only: standard operations it names whose escalated payloads it also asks
+   for; each must be in `operations` and escalatable, else 400), `ttl` (1m to 30d, default
+   1h) and a `reason`. The answer
    (201) carries a claim secret `pdwac_<id>_<secret>`, shown once; Zach's phone gets an
    alert routed to `/approval-tokens/<id>`, its body opening with the authenticated
    requester (`[workflow:<id>]`, `[agent token <id prefix>]` or `[root]`) and titled
@@ -99,7 +113,10 @@ reviewer token or the master secret. The code is `app/internal/mutations/approva
    request lapses after 24 hours. A requester (its token id; its client name for the
    master secret) may hold 5 pending requests and ask 20 times an hour; past either, 429.
    `exclude_self` needs an issued token: asked (or added on approval) for a master-secret
-   request, it is refused with 400.
+   request, it is refused with 400. So does `auto_approve`, which is also refused (400)
+   beside `exclude_self` (it approves only the requester's own proposals) and on scope
+   `request` (that request already exists: ask for `approve`), on the ask and on the
+   approval alike.
 2. **Review.** `GET/POST /api/mutations/approval-tokens[/<id>[/approve|deny|revoke]]`,
    root or `reviewer` only. An approval may narrow anything asked (scope, lists, caps,
    actions, TTL), never widen it.
@@ -108,10 +125,29 @@ reviewer token or the master secret. The code is `app/internal/mutations/approva
    requester, 409 when already claimed, lapsed, expired or revoked, and 200 once with
    the token `pdwat_<id>_<secret>`.
 4. **Use.** Only on `/api/approval-token` (`GET` status, `GET /requests` with `eligible`
-   and `ineligible_reasons`, `POST /requests/<id>/approve|reject|cancel|supersede`,
+   and `ineligible_reasons`, `GET /requests/<id>`, `POST /requests/<id>/approve|reject|cancel|supersede`,
    `POST /requests/<id>/mutations/<mid>/remove|restore`, `POST /revoke`), sent as
    `Authorization: Bearer <client>:pdwat_...`. The static bearer refuses `pdwat_` and
-   `pdwac_` with 401 on every other route, MCP included.
+   `pdwac_` with 401 on every other route, MCP included. **A token reads only the
+   requests inside its grant**: `GET /requests` lists only those (its request, its
+   operations or providers, accounts, proposer filters, `exclude_self`, and never a
+   forbidden or unconfirmed explicit opt-in mutation), judging the newest 500 of the asked
+   statuses, and `GET /requests/<id>` answers 403 with the reasons for any other, before
+   reading it. An in-scope request stays readable once decided or over budget;
+   `?eligible=true|false` splits the in-scope set into what the token can act on now and
+   what it cannot (not pending, over a cap).
+5. **Auto-approve.** In `CreateRequest`, after the policy evaluation, a request still in
+   `pending_review` with a proposing token (`requested_by_token_id`) is offered to that
+   token's own `active` (claimed) `auto_approve` tokens, oldest first, while the kill
+   switch is on. Each is judged under the one lock order below with exactly a decision's
+   rules (unexpired, unrevoked, every mutation in scope by its payload's tier and on a
+   named account, nothing scheduled past expiry, `max_approvals`, `max_mutations` and
+   `max_mutations_per_request` with room). The first that passes approves it in the same
+   transaction: `approved_by = approval-token:<id>`, actor type `approval_token` with
+   `auto_approved: true` on every event, the counters, an allowed `auto_approve` use row,
+   the workers' `NOTIFY`, and the quiet *approved by a token* push (never the
+   pending-review one). None passing leaves the proposal in review and the call succeeds.
+   An approved-but-unclaimed token never auto-approves.
 
 **The kill switch, `PDW_APPROVAL_TOKENS_ENABLED=0`** (or `false`/`off`), refuses with 403
 everything that creates or exercises authority: asking (`POST /api/approval-token-requests`),
@@ -161,9 +197,18 @@ event created or updated with attendees and `send_updates` other than `none` (em
 a real mutation is judged (a request-scoped grant, a token's decision, the review's
 `target_request` with a `reason`, the push alert). `DelegationReasonForMutation` names
 why, in refusals and review badges. A standard operation's escalated payloads are covered
-only by a grant whose approval names it with `confirmed_high_risk: true` (recorded as
-`high_risk_operations`). A `providers` ask may be narrowed to `operations` naming standard
-operations of an asked provider, never anything else.
+only by an `operations` grant whose approval names it, in `high_risk_operations` or in
+`operations`, with `confirmed_high_risk: true` (recorded as the grant's
+`high_risk_operations`), for an operation the agent itself asked for. The agent may flag
+the ones it needs with `high_risk_operations` on the ask (`pdw approval-token request
+--allow-high-risk-payload OP`); the token JSON's `requested.high_risk_operations` is what
+it flagged and `requested.escalatable_high_risk` every asked operation that could be.
+`DelegationCatalog()` (the review detail's `delegation_tiers`) gives each operation its
+`provider`, `tier`, `escalatable` and `escalation_description`; a test parses
+`DelegationReasonForMutation` so a new escalation cannot ship without them. A grant names
+an operation as stored: `google_people.contacts` proposals are stored as
+`contacts.batch_mutation`. A `providers` ask may be narrowed to `operations` naming
+standard operations of an asked provider, never anything else.
 `TestEveryKnownOperationHasAnExplicitDelegationTier` fails a new operation type that has
 no tier.
 
@@ -202,8 +247,8 @@ the SQL guard refuses them and the unlock functions by name, and the query runne
 `pg_advisory_unlock_all()` on each connection before it returns to the pool. `GET
 /api/mutations/approval-tokens/<id>` says how many requests that is:
 `unclaimed_approved_requests_count` counts this token's approvals (`approved_by =
-approval-token:<id>`) still `approved`, beside the global `unclaimed_approved_count` of
-approved tokens nobody has claimed. A request-scoped token's detail also carries
+approval-token:<id>`), auto-approvals included, still `approved`. A request-scoped token's
+detail also carries
 `target_request` (the named request's operations and their tiers), so the review can ask
 for the opt-in a high-risk operation in it needs.
 
@@ -215,8 +260,9 @@ start unchecked and need a separate confirmation; a live token shows its usage, 
 audit log and a Revoke button. A mutation request a token approved carries an
 "Approved by temporary token" badge linking to it.
 
-**Inline, in an MCP Apps host.** `show_approval_token {"id": "<id or unique prefix>"}`
-(MCP, the requesting token only, read-only) answers `status`, `needs_decision`,
+**Inline, in an MCP Apps host, or from a shell.** `show_approval_token {"id": "<id or
+unique prefix>"}` (MCP and `/api/tools`, so `pdw call show_approval_token --data
+'{"id":"..."}'`; the requesting token only, read-only) answers `status`, `needs_decision`,
 `review_url` and, only while pending, a 10-minute `embed_url`
 (`/inline-review/approval-tokens/<id>?exp=&sig=`, HMAC under its own HKDF purpose
 `pdw/inline-approval-token/v1`, so no mutation inline-review signature verifies there or

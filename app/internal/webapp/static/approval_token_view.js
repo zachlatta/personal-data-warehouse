@@ -9,7 +9,7 @@
 // form start safe (high-risk unchecked) and build a body the server accepts.
 
 export const APPROVAL_TOKEN_ACTOR_PREFIX = "approval-token:";
-export const APPROVAL_ACTIONS = ["approve", "reject", "trim", "cancel", "supersede"];
+export const APPROVAL_ACTIONS = ["approve", "reject", "trim", "cancel", "supersede", "auto_approve"];
 export const TTL_PRESETS = ["15m", "1h", "4h", "24h", "7d"];
 export const TIER_STANDARD = "standard";
 export const TIER_OPT_IN = "explicit_opt_in";

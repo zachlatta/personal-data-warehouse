@@ -346,11 +346,20 @@ func (s *PostgresStore) CreateRequest(ctx context.Context, input CreateRequestIn
 			return Request{}, err
 		}
 	}
+	// Still pending (no policy approved it), the proposer's own active
+	// auto_approve token may: last, after every other lock this transaction
+	// takes, so the token's lock follows the request's as it does everywhere.
+	autoApprovedBy, err := autoApproveWithToken(ctx, tx, requestID, input.RequestedByTokenID, input.RequestedBy, now)
+	if err != nil {
+		return Request{}, fmt.Errorf("auto-approve with an approval token: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return Request{}, err
 	}
 	committed = true
-	return s.GetRequest(ctx, requestID, AllMutations)
+	request, err := s.GetRequest(ctx, requestID, AllMutations)
+	request.autoApprovedBy = autoApprovedBy
+	return request, err
 }
 
 func (s *PostgresStore) ListRequests(ctx context.Context, filter RequestFilter) ([]Request, error) {

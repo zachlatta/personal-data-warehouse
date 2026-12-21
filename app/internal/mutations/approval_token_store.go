@@ -256,6 +256,9 @@ func (s *PostgresStore) CreateApprovalTokenRequest(ctx context.Context, in newAp
 	if in.Spec.ExcludeSelf && in.TokenID == "" {
 		return ApprovalToken{}, "", badApprovalInput("exclude_self needs an issued agent token: a request made with the master secret has no requester to exclude; ask with your agent token, or name proposer_token_ids or proposer_principals instead")
 	}
+	if slices.Contains(in.Actions, ApprovalActionAutoApprove) && in.TokenID == "" {
+		return ApprovalToken{}, "", badApprovalInput("auto_approve needs an issued agent token: it approves the proposals of the token that asked for it, and the master secret is no such token; ask with your agent token")
+	}
 	if in.Spec.Scope == ApprovalScopeRequest {
 		if err := s.EnsureTables(ctx); err != nil {
 			return ApprovalToken{}, "", err
@@ -425,15 +428,6 @@ func (s *PostgresStore) ApprovalTokenUses(ctx context.Context, tokenID string, l
 		out = append(out, u)
 	}
 	return out, rows.Err()
-}
-
-// CountUnclaimedApprovedTokens counts approved tokens nobody has claimed.
-func (s *PostgresStore) CountUnclaimedApprovedTokens(ctx context.Context, now time.Time) (int, error) {
-	ctx, cancel := s.withTimeout(ctx)
-	defer cancel()
-	var n int
-	err := queryRowContext(ctx, s.db, `SELECT count(*) FROM @mutation_approval_tokens WHERE status = 'approved' AND expires_at > $1`, now).Scan(&n)
-	return n, err
 }
 
 // CountUnclaimedApprovedRequestsForToken counts the requests this token
@@ -943,8 +937,22 @@ func loadRequestFacts(ctx context.Context, q sqlQueryer, ids []string, lock bool
 	return out, mrows.Err()
 }
 
-// RequestEligibility annotates requests with whether token may act on them.
-func (s *PostgresStore) RequestEligibility(ctx context.Context, token ApprovalToken, ids []string, now time.Time) (map[string][]string, error) {
+// RequestStanding is where a request stands for one approval token:
+// whether it exists, why it lies outside the grant (OutOfScope; the token
+// may not even read it), and why the token cannot act on it now
+// (Ineligible: its state, the token's, or the budget).
+type RequestStanding struct {
+	Exists     bool
+	OutOfScope []string
+	Ineligible []string
+}
+
+// InScope reports whether the token may read the request.
+func (r RequestStanding) InScope() bool { return r.Exists && len(r.OutOfScope) == 0 }
+
+// RequestStandings judges requests for token: scope first, then (for the
+// action it is granted, approve when it has it) eligibility.
+func (s *PostgresStore) RequestStandings(ctx context.Context, token ApprovalToken, ids []string, now time.Time) (map[string]RequestStanding, error) {
 	ctx, cancel := s.withTimeout(ctx)
 	defer cancel()
 	facts, err := loadRequestFacts(ctx, s.db, ids, false)
@@ -958,16 +966,126 @@ func (s *PostgresStore) RequestEligibility(ctx context.Context, token ApprovalTo
 	if slices.Contains(token.GrantedActions, ApprovalActionApprove) {
 		action = ApprovalActionApprove
 	}
-	out := map[string][]string{}
+	out := map[string]RequestStanding{}
 	for _, id := range ids {
 		f, ok := facts[id]
 		if !ok {
-			out[id] = []string{"no such request"}
+			out[id] = RequestStanding{}
 			continue
 		}
-		out[id] = nonNilStrings(approvalTokenRefusals(token, f, action, "", now))
+		standing := RequestStanding{Exists: true, OutOfScope: approvalTokenScopeRefusals(token, f, "")}
+		if len(standing.OutOfScope) == 0 {
+			standing.Ineligible = nonNilStrings(approvalTokenRefusals(token, f, action, "", now))
+			if f.Status != StatusPendingReview {
+				standing.Ineligible = append(standing.Ineligible, "the request is "+f.Status+", not pending_review")
+			}
+		}
+		out[id] = standing
 	}
 	return out, nil
+}
+
+// approvalTokenActor is who a token's decision is recorded as.
+func approvalTokenActor(token ApprovalToken, clientName string, auto bool) reviewActor {
+	meta := map[string]any{
+		"token_id":     token.ID,
+		"token_prefix": token.TokenPrefix,
+		"client_name":  clientName,
+		"decided_by":   token.DecidedBy,
+	}
+	if auto {
+		meta["auto_approved"] = true
+	}
+	return reviewActor{Type: ApprovalTokenActorType, ID: ApprovalTokenActorPrefix + token.ID, Meta: map[string]any{"approval_token": meta}}
+}
+
+// autoApproveWithToken approves the request CreateRequest just stored with
+// the first of its proposer's active auto_approve tokens (oldest first)
+// that reaches it under exactly UseApprovalToken's rules: every mutation in
+// scope by its payload's tier, on a named account, scheduled before the
+// token expires, and the caps with room. It takes the one lock order (the
+// request's mutations, the request, the token's advisory lock, the token
+// row), stamps approved_by approval-token:<id>, counts the use, records an
+// allowed auto_approve use and wakes the workers. No token matching (or the
+// kill switch off, or no proposing token) leaves the request in review and
+// returns nil.
+func autoApproveWithToken(ctx context.Context, tx *sql.Tx, requestID, proposerTokenID, clientName string, now time.Time) (*ApprovalToken, error) {
+	if proposerTokenID == "" || !ApprovalTokensEnabled() {
+		return nil, nil
+	}
+	rows, err := queryContext(ctx, tx, `
+		SELECT id FROM @mutation_approval_tokens
+		WHERE status = 'active' AND requested_by_token_id = $1 AND expires_at > $2
+		  AND granted_actions_json @> jsonb_build_array($3::text)
+		ORDER BY created_at ASC, id ASC`, proposerTokenID, now, ApprovalActionAutoApprove)
+	if err != nil {
+		return nil, err
+	}
+	var candidates []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		candidates = append(candidates, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil || len(candidates) == 0 {
+		return nil, err
+	}
+	if err := lockRequestMutations(ctx, tx, requestID); err != nil {
+		return nil, err
+	}
+	facts, err := loadRequestFacts(ctx, tx, []string{requestID}, true)
+	if err != nil {
+		return nil, err
+	}
+	f, ok := facts[requestID]
+	if !ok || f.Status != StatusPendingReview {
+		return nil, nil
+	}
+	pendingIDs := []string{}
+	for _, m := range f.pending() {
+		pendingIDs = append(pendingIDs, m.ID)
+	}
+	for _, id := range candidates {
+		if err := lockApprovalToken(ctx, tx, id); err != nil {
+			return nil, err
+		}
+		token, err := approvalTokenForUpdate(ctx, tx, id)
+		if errors.Is(err, ErrApprovalTokenNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if token, err = withIssuerChain(ctx, tx, token, facts); err != nil {
+			return nil, err
+		}
+		if len(approvalTokenRefusals(token, f, ApprovalActionAutoApprove, "", now)) > 0 {
+			continue
+		}
+		if err := writeApproval(ctx, tx, f.ID, f.Status, pendingIDs, approvalTokenActor(token, clientName, true), now); err != nil {
+			return nil, err
+		}
+		if _, err := execContext(ctx, tx, `
+			UPDATE @mutation_approval_tokens
+			   SET use_count = use_count + 1, approvals_used = approvals_used + 1, mutations_used = mutations_used + $2,
+			       last_used_at = $3, updated_at = $3
+			 WHERE id = $1`, token.ID, len(pendingIDs), now); err != nil {
+			return nil, err
+		}
+		use := ApprovalTokenActionInput{Action: ApprovalActionAutoApprove, RequestID: f.ID, ClientName: clientName}
+		if err := recordApprovalTokenUse(ctx, tx, token.ID, use, true, "", len(pendingIDs), now); err != nil {
+			return nil, err
+		}
+		if token, err = approvalTokenForUpdate(ctx, tx, token.ID); err != nil {
+			return nil, err
+		}
+		return &token, nil
+	}
+	return nil, nil
 }
 
 // Token surface actions (the trim action's two halves are remove and
@@ -1078,16 +1196,7 @@ func (s *PostgresStore) UseApprovalToken(ctx context.Context, tokenID string, in
 	if in.ExpectedRevision != nil && *in.ExpectedRevision != f.Revision {
 		return refuse(http.StatusConflict, []string{fmt.Sprintf("request %s is at revision %d, not the expected %d; read it again", f.ID, f.Revision, *in.ExpectedRevision)})
 	}
-	actor := reviewActor{
-		Type: ApprovalTokenActorType,
-		ID:   ApprovalTokenActorPrefix + token.ID,
-		Meta: map[string]any{"approval_token": map[string]any{
-			"token_id":     token.ID,
-			"token_prefix": token.TokenPrefix,
-			"client_name":  in.ClientName,
-			"decided_by":   token.DecidedBy,
-		}},
-	}
+	actor := approvalTokenActor(token, in.ClientName, false)
 	// The write runs under a savepoint, so a state conflict ("not pending")
 	// still commits its refused use row.
 	if _, err := tx.ExecContext(ctx, `SAVEPOINT approval_token_action`); err != nil {

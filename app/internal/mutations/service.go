@@ -292,6 +292,13 @@ func (s *Service) createRequestNotifying(ctx context.Context, input CreateReques
 	if notify && s.cfg.RequestCreated != nil {
 		s.cfg.RequestCreated(ctx, request)
 	}
+	// Approved as it was proposed by the proposer's own approval token: the
+	// quiet alert of what was decided for Zach, as a token's approve sends.
+	if token := request.autoApprovedBy; token != nil {
+		if hook := s.approvalTokenHooks.Approved; hook != nil {
+			hook(context.WithoutCancel(ctx), *token, request)
+		}
+	}
 	response := s.responseForRequest(request)
 	if input.Replaces != nil && request.ReplacesRequestID != "" {
 		// The old request's fate is part of the answer: withdrawn, or linked

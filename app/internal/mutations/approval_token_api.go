@@ -28,7 +28,6 @@ type approvalTokenStore interface {
 	GetApprovalToken(ctx context.Context, id string) (ApprovalToken, error)
 	ListApprovalTokens(ctx context.Context, statuses []string, limit int) ([]ApprovalToken, error)
 	ApprovalTokenUses(ctx context.Context, tokenID string, limit int) ([]ApprovalTokenUse, error)
-	CountUnclaimedApprovedTokens(ctx context.Context, now time.Time) (int, error)
 	CountUnclaimedApprovedRequestsForToken(ctx context.Context, tokenID string) (int, error)
 	ApprovalTokenTarget(ctx context.Context, requestID string) ([]ApprovalTokenTargetOperation, bool, error)
 	CountInlineSecretFailures(ctx context.Context, tokenID string) (int, error)
@@ -41,13 +40,14 @@ type approvalTokenStore interface {
 	ClaimApprovalToken(ctx context.Context, id, claimSecret string, claimer ApprovalTokenClaimer, now time.Time) (ApprovalToken, string, error)
 	AuthenticateApprovalToken(ctx context.Context, raw string, now time.Time) (ApprovalToken, error)
 	RecordApprovalTokenAttempt(ctx context.Context, tokenID, outcome, detail string, now time.Time) error
-	RequestEligibility(ctx context.Context, token ApprovalToken, ids []string, now time.Time) (map[string][]string, error)
+	RequestStandings(ctx context.Context, token ApprovalToken, ids []string, now time.Time) (map[string]RequestStanding, error)
 	UseApprovalToken(ctx context.Context, tokenID string, in ApprovalTokenActionInput, now time.Time) (ApprovalTokenActionResult, error)
 }
 
 // ApprovalTokenHooks are the push alerts: Requested when an agent asks
 // (Zach has something to review), Approved after a token approves a
-// request (a quiet alert of what was decided for him). Neither may block.
+// request, on its surface or by auto_approve as it is proposed (a quiet
+// alert of what was decided for him). Neither may block.
 type ApprovalTokenHooks struct {
 	Requested func(context.Context, ApprovalTokenAsk)
 	Approved  func(context.Context, ApprovalToken, Request)
@@ -64,7 +64,7 @@ type ApprovalTokenAsk struct {
 
 // approvalTokenAskOf builds the alert's view of a new request.
 func approvalTokenAskOf(ctx context.Context, store approvalTokenStore, token ApprovalToken) ApprovalTokenAsk {
-	ask := ApprovalTokenAsk{Token: token, Requester: approvalTokenRequesterLabel(token), HighRisk: explicitOptInOperations(token.RequestedSpec.Operations)}
+	ask := ApprovalTokenAsk{Token: token, Requester: approvalTokenRequesterLabel(token), HighRisk: grantedHighRisk(token.RequestedSpec)}
 	if token.RequestedSpec.Scope == ApprovalScopeRequest {
 		// Unreadable targets alert as high risk: the review shows the rest.
 		ops, _, err := store.ApprovalTokenTarget(ctx, token.RequestedSpec.RequestID)
@@ -389,21 +389,15 @@ func (s *Service) allowWebInlineOrigin(w http.ResponseWriter, r *http.Request) b
 
 // approvalTokenDetail is the review's read of one token: the token, its
 // audit log, the delegation tiers the narrowing form offers, the operations
-// of the request a request-scoped token names, and two counts. The global
-// unclaimed_approved_count is approved tokens nobody has claimed;
-// unclaimed_approved_requests_count is the requests this token approved
-// that no worker has claimed yet, which revoking it now sends back to
-// review.
+// of the request a request-scoped token names, and
+// unclaimed_approved_requests_count, the requests this token approved that
+// no worker has claimed yet, which revoking it now sends back to review.
 func approvalTokenDetail(ctx context.Context, store approvalTokenStore, id string, now time.Time) (map[string]any, error) {
 	token, err := store.GetApprovalToken(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	uses, err := store.ApprovalTokenUses(ctx, id, 50)
-	if err != nil {
-		return nil, err
-	}
-	unclaimed, err := store.CountUnclaimedApprovedTokens(ctx, now)
 	if err != nil {
 		return nil, err
 	}
@@ -414,7 +408,6 @@ func approvalTokenDetail(ctx context.Context, store approvalTokenStore, id strin
 	detail := map[string]any{
 		"approval_token":                    token.JSON(now),
 		"uses":                              uses,
-		"unclaimed_approved_count":          unclaimed,
 		"unclaimed_approved_requests_count": unclaimedRequests,
 		"delegation_tiers":                  DelegationCatalog(),
 		"target_request":                    nil,
@@ -516,18 +509,32 @@ func (s *Service) apiApprovalTokenSurface(w http.ResponseWriter, r *http.Request
 			apiError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		// Scope first, before a byte of the request is read: a request
+		// outside the grant is 403, whatever its state or the budget.
+		standings, err := store.RequestStandings(r.Context(), caller.token, []string{parts[1]}, now)
+		if err != nil {
+			apiError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		standing := standings[parts[1]]
+		if !standing.Exists {
+			apiError(w, http.StatusNotFound, "no mutation request "+parts[1])
+			return
+		}
+		if !standing.InScope() {
+			apiJSON(w, http.StatusForbidden, map[string]any{
+				"error":   "request " + parts[1] + " is outside this approval token's scope: " + strings.Join(standing.OutOfScope, "; "),
+				"reasons": standing.OutOfScope,
+			})
+			return
+		}
 		item, err := s.requestPageItem(r, parts[1], page)
 		if err != nil {
 			apiStoreError(w, err)
 			return
 		}
-		eligibility, err := store.RequestEligibility(r.Context(), caller.token, []string{parts[1]}, now)
-		if err != nil {
-			apiError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		item["eligible"] = len(eligibility[parts[1]]) == 0
-		item["ineligible_reasons"] = eligibility[parts[1]]
+		item["eligible"] = len(standing.Ineligible) == 0
+		item["ineligible_reasons"] = nonNilStrings(standing.Ineligible)
 		apiJSON(w, http.StatusOK, map[string]any{"request": item, "approval_token": caller.token.JSON(now)})
 	case len(parts) == 3 && parts[0] == "requests" && r.Method == http.MethodPost:
 		var body struct {
@@ -595,6 +602,11 @@ func (s *Service) apiApprovalTokenListRequests(w http.ResponseWriter, r *http.Re
 		apiError(w, http.StatusBadRequest, "eligible must be true or false")
 		return
 	}
+	// The token sees only the requests inside its grant, so the newest
+	// apiMaxListLimit of the asked statuses are judged and the first limit
+	// in scope (and matching eligible) are returned.
+	limit := filter.Limit
+	filter.Limit = apiMaxListLimit
 	requests, err := s.store.ListRequests(r.Context(), filter)
 	if err != nil {
 		apiError(w, http.StatusInternalServerError, err.Error())
@@ -604,22 +616,28 @@ func (s *Service) apiApprovalTokenListRequests(w http.ResponseWriter, r *http.Re
 	for _, request := range requests {
 		ids = append(ids, request.ID)
 	}
-	eligibility, err := store.RequestEligibility(r.Context(), caller.token, ids, now)
+	standings, err := store.RequestStandings(r.Context(), caller.token, ids, now)
 	if err != nil {
 		apiError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	items := make([]map[string]any, 0, len(requests))
+	items := make([]map[string]any, 0, limit)
 	for _, request := range requests {
-		reasons := eligibility[request.ID]
-		eligible := len(reasons) == 0
+		standing := standings[request.ID]
+		if !standing.InScope() {
+			continue
+		}
+		eligible := len(standing.Ineligible) == 0
 		if wantEligible != nil && eligible != *wantEligible {
 			continue
 		}
 		item := s.requestJSON(request, false)
 		item["eligible"] = eligible
-		item["ineligible_reasons"] = nonNilStrings(reasons)
+		item["ineligible_reasons"] = nonNilStrings(standing.Ineligible)
 		items = append(items, item)
+		if len(items) == limit {
+			break
+		}
 	}
 	apiJSON(w, http.StatusOK, map[string]any{"requests": items, "approval_token": caller.token.JSON(now)})
 }

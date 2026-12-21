@@ -36,10 +36,11 @@ var apiSnapshotTools = []string{
 	"propose_mutation",
 	"propose_mutation_help",
 	"withdraw_mutation",
+	"show_approval_token",
 }
 
 // mcpOnlyToolNames are exposed on MCP but must NOT appear on the HTTP API.
-var mcpOnlyToolNames = []string{"query", "readme"}
+var mcpOnlyToolNames = []string{"query", "readme", "approval_token_review_status"}
 
 // cliOnlyToolNames are exposed on the HTTP API but must NOT appear on MCP.
 var cliOnlyToolNames = []string{"sql"}
