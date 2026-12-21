@@ -442,7 +442,8 @@ func validateApprovalSpec(spec ApprovalTokenSpec) (ApprovalTokenSpec, error) {
 		}
 	}
 	if len(spec.HighRiskOperations) > 0 && spec.Scope != ApprovalScopeOperations && spec.Scope != ApprovalScopeRequest {
-		return spec, badApprovalInput("high_risk_operations is only for scope operations")
+		// A request grant carries the escalated operations its target holds.
+		return spec, badApprovalInput("high_risk_operations is only for scope operations or request")
 	}
 	for _, op := range spec.HighRiskOperations {
 		if !slices.Contains(spec.Operations, op) {
@@ -484,14 +485,14 @@ func validateApprovalActions(actions []string) ([]string, error) {
 // ApprovalTokenSpecInput is the request body's spec, and the approval's
 // narrowing overrides: a nil field keeps what was asked.
 type ApprovalTokenSpecInput struct {
-	Scope                  *string  `json:"scope"`
-	RequestID              *string  `json:"request_id"`
-	Operations             []string `json:"operations"`
-	Providers              []string `json:"providers"`
-	Accounts               []string `json:"accounts"`
-	ProposerTokenIDs       []string `json:"proposer_token_ids"`
-	ProposerPrincipals     []string `json:"proposer_principals"`
-	ExcludeSelf            *bool    `json:"exclude_self"`
+	Scope              *string  `json:"scope"`
+	RequestID          *string  `json:"request_id"`
+	Operations         []string `json:"operations"`
+	Providers          []string `json:"providers"`
+	Accounts           []string `json:"accounts"`
+	ProposerTokenIDs   []string `json:"proposer_token_ids"`
+	ProposerPrincipals []string `json:"proposer_principals"`
+	ExcludeSelf        *bool    `json:"exclude_self"`
 	// HighRiskOperations names standard operations (in operations, scope
 	// operations) whose escalated payloads are asked for or, on Zach's
 	// approval with confirmed_high_risk, granted.
@@ -778,7 +779,7 @@ func narrowApprovalGrant(token ApprovalToken, in ApprovalTokenDecisionInput, tar
 	for op := range named {
 		escalationNamed[op] = true
 	}
-	if in.HighRiskOperations != nil {
+	if len(in.HighRiskOperations) > 0 {
 		if g.Scope != ApprovalScopeOperations || req.Scope != ApprovalScopeOperations {
 			return g, nil, 0, false, badApprovalInput("high_risk_operations is only for a token the agent asked for with scope operations")
 		}

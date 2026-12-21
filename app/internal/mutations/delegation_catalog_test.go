@@ -135,6 +135,10 @@ func TestHighRiskOperationsAreAskedByNameAndGrantedOnlyWhenConfirmed(t *testing.
 	if g, confirmed, err := grant(ApprovalTokenDecisionInput{}); err != nil || len(g.HighRiskOperations) != 0 || confirmed {
 		t.Fatalf("unconfirmed: %+v %v %v", g, confirmed, err)
 	}
+	// A form that sends an empty list names nothing, so it needs no confirmation.
+	if g, confirmed, err := grant(ApprovalTokenDecisionInput{ApprovalTokenSpecInput: ApprovalTokenSpecInput{HighRiskOperations: []string{}}}); err != nil || len(g.HighRiskOperations) != 0 || confirmed {
+		t.Fatalf("empty list: %+v %v %v", g, confirmed, err)
+	}
 	// Named in high_risk_operations and confirmed: granted.
 	if g, confirmed, err := grant(ApprovalTokenDecisionInput{ApprovalTokenSpecInput: ApprovalTokenSpecInput{HighRiskOperations: []string{CalendarCreateEventOperation}}, ConfirmedHighRisk: true}); err != nil ||
 		!slices.Equal(g.HighRiskOperations, []string{CalendarCreateEventOperation}) || !confirmed {

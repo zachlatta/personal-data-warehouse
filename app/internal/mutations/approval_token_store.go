@@ -1069,11 +1069,7 @@ func autoApproveWithToken(ctx context.Context, tx *sql.Tx, requestID, proposerTo
 		if err := writeApproval(ctx, tx, f.ID, f.Status, pendingIDs, approvalTokenActor(token, clientName, true), now); err != nil {
 			return nil, err
 		}
-		if _, err := execContext(ctx, tx, `
-			UPDATE @mutation_approval_tokens
-			   SET use_count = use_count + 1, approvals_used = approvals_used + 1, mutations_used = mutations_used + $2,
-			       last_used_at = $3, updated_at = $3
-			 WHERE id = $1`, token.ID, len(pendingIDs), now); err != nil {
+		if err := countApprovalTokenUse(ctx, tx, token.ID, 1, len(pendingIDs), now); err != nil {
 			return nil, err
 		}
 		use := ApprovalTokenActionInput{Action: ApprovalActionAutoApprove, RequestID: f.ID, ClientName: clientName}
@@ -1086,6 +1082,17 @@ func autoApproveWithToken(ctx context.Context, tx *sql.Tx, requestID, proposerTo
 		return &token, nil
 	}
 	return nil, nil
+}
+
+// countApprovalTokenUse charges one allowed use to a token: its use count,
+// approvals and mutations against the caps.
+func countApprovalTokenUse(ctx context.Context, tx *sql.Tx, tokenID string, approvals, mutations int, now time.Time) error {
+	_, err := execContext(ctx, tx, `
+		UPDATE @mutation_approval_tokens
+		   SET use_count = use_count + 1, approvals_used = approvals_used + $2, mutations_used = mutations_used + $3,
+		       last_used_at = $4, updated_at = $4
+		 WHERE id = $1`, tokenID, approvals, mutations, now)
+	return err
 }
 
 // Token surface actions (the trim action's two halves are remove and
@@ -1244,11 +1251,7 @@ func (s *PostgresStore) UseApprovalToken(ctx context.Context, tokenID string, in
 	if in.Action == approvalUseApprove {
 		approvals = 1
 	}
-	if _, err := execContext(ctx, tx, `
-		UPDATE @mutation_approval_tokens
-		   SET use_count = use_count + 1, approvals_used = approvals_used + $2, mutations_used = mutations_used + $3,
-		       last_used_at = $4, updated_at = $4
-		 WHERE id = $1`, token.ID, approvals, result.Approved, now); err != nil {
+	if err := countApprovalTokenUse(ctx, tx, token.ID, approvals, result.Approved, now); err != nil {
 		return ApprovalTokenActionResult{}, err
 	}
 	count := result.Approved
