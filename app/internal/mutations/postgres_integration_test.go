@@ -2,6 +2,8 @@ package mutations
 
 import (
 	"context"
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -1123,5 +1125,61 @@ func TestTextReviewPreviewsNameTheCardTheMessagesMartResolves(t *testing.T) {
 	view := mapFromAny(out[0].Preview["mark_read"])
 	if got := stringSliceFromAny(view["chat_names"]); !reflect.DeepEqual(got, []string{"International Card"}) {
 		t.Fatalf("mark-read review names = %#v, want the international card only", view["chat_names"])
+	}
+}
+
+// TestTextMessageAttachmentBytesStayOutOfReviewResponses: the bytes of a
+// proposed photo or video live only in the stored payload and the signed
+// attachment URL, never in a review read or the response to a caption edit.
+func TestTextMessageAttachmentBytesStayOutOfReviewResponses(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	account := fmt.Sprintf("media-%d@example.test", time.Now().UnixNano())
+	encoded := base64.StdEncoding.EncodeToString([]byte("fake-mp4-video-payload"))
+	request, err := store.CreateRequest(ctx, CreateRequestInput{
+		Title: "send a clip " + account, Reason: "integration test", RequestedBy: "test",
+		Mutations: []MutationInput{{
+			Type: AndroidMessagesSendMessageOperation, Account: account, Recipient: "+13105550123", Text: "Look",
+			AttachmentsRaw: []any{map[string]any{"filename": "clip.mp4", "content_type": "video/mp4", "data_base64": encoded}},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("CreateRequest: %v", err)
+	}
+	mutationID := request.Mutations[0].ID
+	noBytes := func(label string, mutation Mutation) {
+		t.Helper()
+		attachments := mapSliceFromAny(mutation.Payload["attachments"])
+		if len(attachments) != 1 || attachments[0]["filename"] != "clip.mp4" {
+			t.Fatalf("%s: attachments = %#v", label, attachments)
+		}
+		if _, leaked := attachments[0]["data_base64"]; leaked {
+			t.Fatalf("%s carries the attachment bytes", label)
+		}
+	}
+	read, err := store.GetRequest(ctx, request.ID, AllMutations)
+	if err != nil {
+		t.Fatalf("GetRequest: %v", err)
+	}
+	noBytes("GetRequest", read.Mutations[0])
+
+	edited, err := store.UpdateTextMessageMutation(ctx, request.ID, mutationID, UpdateTextMessageMutationInput{Text: ""}, "app:web")
+	if err != nil {
+		t.Fatalf("UpdateTextMessageMutation: %v", err)
+	}
+	if edited.Payload["text"] != "" {
+		t.Fatalf("edited text = %#v", edited.Payload["text"])
+	}
+	noBytes("the caption edit response", edited)
+
+	file, err := store.GetTextMessageAttachment(ctx, request.ID, mutationID, 0)
+	if err != nil {
+		t.Fatalf("GetTextMessageAttachment after the edit: %v", err)
+	}
+	if string(file.Data) != "fake-mp4-video-payload" || file.ContentType != "video/mp4" {
+		t.Fatalf("attachment = %q %q", file.ContentType, file.Data)
+	}
+	if _, err := store.GetTextMessageAttachment(ctx, request.ID, mutationID, 1); !errors.Is(err, ErrTextMessageAttachmentMissing) {
+		t.Fatalf("index 1 err = %v, want ErrTextMessageAttachmentMissing", err)
 	}
 }

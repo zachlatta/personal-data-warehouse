@@ -2976,9 +2976,15 @@ func (s *PostgresStore) UpdateSlackMessageMutation(ctx context.Context, requestI
 // pending text (android_messages.send_message), exactly like a Slack edit:
 // approval then sends what is stored, never what was on screen.
 func (s *PostgresStore) UpdateTextMessageMutation(ctx context.Context, requestID string, mutationID string, input UpdateTextMessageMutationInput, actor string) (Mutation, error) {
-	return s.updateMessageText(ctx, requestID, mutationID, actor, isAndroidMessagesSendMutation, func(mutation Mutation) (map[string]any, map[string]any, string, error) {
+	mutation, err := s.updateMessageText(ctx, requestID, mutationID, actor, isAndroidMessagesSendMutation, func(mutation Mutation) (map[string]any, map[string]any, string, error) {
 		return updatedTextMessagePayload(mutation, input)
 	})
+	if err != nil {
+		return Mutation{}, err
+	}
+	// The response goes back to the reviewer: keep the attachment bytes in the
+	// stored payload and out of the edit's JSON, as every review read does.
+	return stripAndroidMessagesAttachmentBytes([]Mutation{mutation})[0], nil
 }
 
 func (s *PostgresStore) updateMessageText(ctx context.Context, requestID string, mutationID string, actor string, editable func(Mutation) bool, apply func(Mutation) (map[string]any, map[string]any, string, error)) (Mutation, error) {

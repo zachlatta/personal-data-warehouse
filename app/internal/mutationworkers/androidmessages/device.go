@@ -518,7 +518,7 @@ func pruneStaleScratchFiles(scratchDir string, cutoff time.Time) {
 }
 
 // amSendMessageArgs constructs the `am startservice` arguments for one text
-// or media send. Exported for unit testing via package-internal tests.
+// or media send.
 func amSendMessageArgs(recipients []string, text string, attachment *StagedAttachment) []string {
 	args := []string{
 		"startservice", "--user", "0",
