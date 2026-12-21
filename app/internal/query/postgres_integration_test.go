@@ -2,11 +2,14 @@ package query
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 func postgresURLForIntegrationTest(t *testing.T) string {
@@ -159,4 +162,89 @@ func TestPostgresRunnerRendersTimestampsByColumnType(t *testing.T) {
 	if row["tz"] != "2026-10-12T18:30:00Z" || row["local"] != "2026-10-12T13:30:00" || row["day"] != "2026-10-12" {
 		t.Fatalf("row = %#v", row)
 	}
+}
+
+// The query login has no EXECUTE on the advisory lock functions (postgres.py
+// ADVISORY_LOCK_FUNCTIONS): a session lock a read took would outlive the
+// read-only transaction's rollback on the pooled connection.
+func TestPostgresRunnerCannotTakeAnAdvisoryLock(t *testing.T) {
+	runner, err := NewPostgresRunner(postgresURLForIntegrationTest(t), 5*time.Second)
+	if err != nil {
+		t.Fatalf("NewPostgresRunner returned error: %v", err)
+	}
+	defer runner.Close()
+	ctx := context.Background()
+	for _, statement := range []string{
+		"SELECT pg_advisory_lock(424242)",
+		"SELECT pg_catalog.pg_try_advisory_lock(424242)",
+		"SELECT pg_advisory_lock_shared(4242, 42)",
+		"SELECT pg_advisory_xact_lock(424242)",
+	} {
+		if _, err := runner.Query(ctx, statement, 1); err == nil || !strings.Contains(err.Error(), "permission denied") {
+			t.Fatalf("%s: want permission denied, got %v", statement, err)
+		}
+	}
+	// The connection is still good for ordinary reads afterwards.
+	for i := 0; i < 20; i++ {
+		if _, err := runner.Query(ctx, "SELECT 1 AS ok", 1); err != nil {
+			t.Fatalf("read %d after a refused lock: %v", i, err)
+		}
+	}
+}
+
+// Whatever a read managed to lock anyway (here through a SECURITY DEFINER
+// function a superuser made, the one route the privilege does not close) is
+// released before its connection goes back to the pool.
+func TestPostgresRunnerReleasesAdvisoryLocksBeforeReturningTheConnection(t *testing.T) {
+	queryURL := postgresURLForIntegrationTest(t)
+	adminURL := strings.TrimSpace(os.Getenv("PDW_TEST_POSTGRES_URL"))
+	if adminURL == "" {
+		t.Skip("PDW_TEST_POSTGRES_URL is not set; the test needs a superuser to make the locking function")
+	}
+	ctx := context.Background()
+	admin, err := sql.Open("pgx", adminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	schema := fmt.Sprintf("pdw_lock_hygiene_%d", time.Now().UnixNano())
+	for _, statement := range []string{
+		`CREATE SCHEMA ` + schema,
+		`CREATE FUNCTION ` + schema + `.take_lock(key bigint) RETURNS boolean LANGUAGE sql SECURITY DEFINER AS 'SELECT pg_catalog.pg_try_advisory_lock(key)'`,
+		`GRANT USAGE ON SCHEMA ` + schema + ` TO pdw_query`,
+	} {
+		if _, err := admin.ExecContext(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	t.Cleanup(func() { _, _ = admin.ExecContext(context.Background(), `DROP SCHEMA `+schema+` CASCADE`) })
+
+	runner, err := NewPostgresRunner(queryURL, 5*time.Second)
+	if err != nil {
+		t.Fatalf("NewPostgresRunner returned error: %v", err)
+	}
+	defer runner.Close()
+	const key = 7310042
+	result, err := runner.Query(ctx, fmt.Sprintf("SELECT %s.take_lock(%d) AS locked", schema, key), 1)
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if len(result.Rows) != 1 || result.Rows[0]["locked"] != true {
+		t.Fatalf("the function did not take the lock: %#v", result.Rows)
+	}
+	var held int
+	if err := admin.QueryRowContext(ctx, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = $1 AND classid = 0 AND granted`, key).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	if held != 0 {
+		t.Fatalf("a returned query connection still holds %d advisory lock(s)", held)
+	}
+	var free bool
+	if err := admin.QueryRowContext(ctx, `SELECT pg_try_advisory_lock($1::bigint)`, key).Scan(&free); err != nil {
+		t.Fatal(err)
+	}
+	if !free {
+		t.Fatal("the lock a read took is still held after the read returned")
+	}
+	_, _ = admin.ExecContext(ctx, `SELECT pg_advisory_unlock($1::bigint)`, key)
 }

@@ -38,6 +38,27 @@ var forbiddenKeywords = map[string]bool{
 	"UPDATE":        true,
 }
 
+// advisoryLockFunctions are refused by name, schema-qualified or quoted
+// (the words come from the code with quoted identifiers kept, strings and
+// comments blanked). A session lock taken by a read survives the read-only
+// transaction's rollback on a pooled connection, so one `pdw sql` call could
+// hold the lock a token revoke or a mutation worker claim needs. The query
+// login also has no EXECUTE on the lock functions (postgres.py,
+// ADVISORY_LOCK_FUNCTIONS); this guard answers before the database does.
+var advisoryLockFunctions = map[string]bool{
+	"PG_ADVISORY_LOCK":                 true,
+	"PG_ADVISORY_LOCK_SHARED":          true,
+	"PG_TRY_ADVISORY_LOCK":             true,
+	"PG_TRY_ADVISORY_LOCK_SHARED":      true,
+	"PG_ADVISORY_XACT_LOCK":            true,
+	"PG_ADVISORY_XACT_LOCK_SHARED":     true,
+	"PG_TRY_ADVISORY_XACT_LOCK":        true,
+	"PG_TRY_ADVISORY_XACT_LOCK_SHARED": true,
+	"PG_ADVISORY_UNLOCK":               true,
+	"PG_ADVISORY_UNLOCK_SHARED":        true,
+	"PG_ADVISORY_UNLOCK_ALL":           true,
+}
+
 // clickHouseCatalogRe matches a read of ClickHouse's system catalog
 // (system.tables, system.columns). Agents still reach for it; without this the
 // SYSTEM keyword guard answered "SYSTEM statements are not allowed", which
@@ -64,6 +85,9 @@ func ValidateReadOnlySQL(sql string) error {
 	for _, word := range strings.FieldsFunc(strings.ToUpper(identifiers), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' }) {
 		if word == "SET_CONFIG" || word == "SET_ROLE" {
 			return fmt.Errorf("query tool is read-only; %s is not allowed", word)
+		}
+		if advisoryLockFunctions[word] {
+			return fmt.Errorf("query tool is read-only; advisory lock functions such as %s are not allowed", strings.ToLower(word))
 		}
 	}
 

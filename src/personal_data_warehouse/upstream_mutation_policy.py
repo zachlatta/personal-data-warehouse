@@ -18,6 +18,7 @@ setpoint change the policy did not make inside its pause window.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import json
 import os
@@ -82,12 +83,20 @@ def lock_policy_state(query: Callable[[str, Any], list[dict[str, Any]]], policy_
 
 # A mutation a temporary approval token approved carries
 # ``approved_by = approval-token:<id>`` (app/internal/mutations/approval_tokens.go).
-# The claim takes the token's advisory lock (the same key every writer of the
+# The claim tries the token's advisory lock (the same key every writer of the
 # token row takes in Go, mutations.ApprovalTokenLockPrefix) and reads revoked_at under it,
 # so a revoke committed before the claim always sends the request back to review.
 APPROVAL_TOKEN_ACTOR_PREFIX = "approval-token:"
 APPROVAL_TOKEN_LOCK_PREFIX = "pdw_approval_token:"
 APPROVAL_TOKEN_PREFIX = "pdwat_"
+# The kill switch, mutations.ApprovalTokensEnabledEnv: 0, false or off also
+# leaves every row a token approved unclaimed (still approved) until it is on.
+APPROVAL_TOKENS_ENABLED_ENV = "PDW_APPROVAL_TOKENS_ENABLED"
+
+
+def approval_tokens_enabled(environ: dict[str, str] | None = None) -> bool:
+    value = (environ if environ is not None else os.environ).get(APPROVAL_TOKENS_ENABLED_ENV, "").strip().lower()
+    return value not in {"0", "false", "off"}
 
 
 def parse_approval_token_actor(approved_by: str) -> str | None:
@@ -99,20 +108,37 @@ def parse_approval_token_actor(approved_by: str) -> str | None:
     return token_id or None
 
 
-def revoked_approval_tokens(query: Callable[[str, Any], list[dict[str, Any]]], token_ids: list[str]) -> dict[str, str]:
-    """Lock each token (sorted) and return the revoked or missing ones, with the
-    reason their requests go back to review."""
-    ids = sorted(set(token_ids))
-    for token_id in ids:
-        query("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0)) AS locked", (APPROVAL_TOKEN_LOCK_PREFIX + token_id,))
+@dataclass(frozen=True)
+class ApprovalTokenCheck:
+    """What a claim learned about the tokens its candidates name: the revoked
+    (or missing) ones with the reason their requests go back to review, and the
+    ones whose lock another transaction holds, left alone for this pass."""
+
+    revoked: dict[str, str]
+    busy: frozenset[str]
+
+
+def check_approval_tokens(query: Callable[[str, Any], list[dict[str, Any]]], token_ids: list[str]) -> ApprovalTokenCheck:
+    """Try each token's lock (sorted) and read revoked_at under the ones held.
+
+    pg_try_advisory_xact_lock never waits: a lock held elsewhere (a revoke in
+    flight, or a session that should not hold it at all) costs that token's
+    requests one pass, never the whole batch (Go: checkApprovalTokens)."""
     revoked: dict[str, str] = {}
-    for token_id in ids:
+    busy: set[str] = set()
+    for token_id in sorted(set(token_ids)):
+        locked = query(
+            "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0)) AS locked", (APPROVAL_TOKEN_LOCK_PREFIX + token_id,)
+        )
+        if not locked[0]["locked"]:
+            busy.add(token_id)
+            continue
         rows = query("SELECT revoked_at, token_prefix FROM @mutation_approval_tokens WHERE id = %s", (token_id,))
         if rows and rows[0]["revoked_at"] <= _EPOCH:
             continue
         prefix = str(rows[0]["token_prefix"] or "") if rows else ""
         revoked[token_id] = f"approval token {prefix or APPROVAL_TOKEN_PREFIX + token_id} was revoked before execution"
-    return revoked
+    return ApprovalTokenCheck(revoked=revoked, busy=frozenset(busy))
 
 
 def parse_policy_actor(approved_by: str) -> tuple[str, int] | None:

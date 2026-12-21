@@ -244,9 +244,11 @@ from personal_data_warehouse.schema import (
 )
 from personal_data_warehouse.chatgpt_backend import token_expiry_warning
 from personal_data_warehouse.upstream_mutation_policy import (
+    APPROVAL_TOKEN_ACTOR_PREFIX,
+    approval_tokens_enabled,
+    check_approval_tokens,
     lock_policy_state,
     parse_approval_token_actor,
-    revoked_approval_tokens,
     parse_policy_actor,
     policy_recheck_failure,
 )
@@ -1035,6 +1037,24 @@ def query_role_setup_lock_key(namespace: str) -> int:
         return QUERY_ROLE_SETUP_LOCK_ID
     digest = hashlib.sha256(namespace.encode("utf-8")).digest()
     return QUERY_ROLE_SETUP_LOCK_ID ^ int.from_bytes(digest[:7], "big")
+
+
+# Every advisory lock function a session could take a lock with. The query
+# role gets no EXECUTE on any of them (PUBLIC's default grant is revoked, the
+# connecting owner keeps an explicit one): a session lock a read-only
+# `pdw sql` call took survives its transaction's rollback on a pooled
+# connection, and could hold the lock a token revoke or a mutation worker
+# claim needs. The unlock functions stay callable; they release only the
+# caller's own locks, and the query runner clears a connection with
+# pg_advisory_unlock_all() before it goes back to the pool. The Go SQL guard
+# (app/internal/query/sql.go, advisoryLockFunctions) refuses them all by name.
+ADVISORY_LOCK_FUNCTIONS: tuple[str, ...] = tuple(
+    f"pg_catalog.pg_{try_}advisory_{xact}lock{shared}({args})"
+    for try_ in ("", "try_")
+    for xact in ("", "xact_")
+    for shared in ("", "_shared")
+    for args in ("bigint", "integer, integer")
+)
 
 
 # The advisory lock above only excludes other privilege sweeps. Ordinary DDL
@@ -6199,6 +6219,17 @@ class PostgresWarehouse:
                          OR has_table_privilege('public', to_regclass(r.name), %(any_privilege)s)
                       )
                 )
+                -- no advisory lock function the role (or PUBLIC) can call,
+                -- where this login is able to revoke it at all
+             OR (
+                    (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)
+                AND EXISTS (
+                        SELECT 1
+                        FROM unnest(%(advisory_lock_functions)s::text[]) AS f(name)
+                        WHERE has_function_privilege(%(role)s, to_regprocedure(f.name), 'EXECUTE')
+                           OR has_function_privilege('public', to_regprocedure(f.name), 'EXECUTE')
+                    )
+                )
             """,
             {
                 "role": self._query_role,
@@ -6209,6 +6240,7 @@ class PostgresWarehouse:
                 "denied_schemas": denied_schemas,
                 "denied_relations": denied_relations,
                 "any_privilege": "SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER",
+                "advisory_lock_functions": list(ADVISORY_LOCK_FUNCTIONS),
             },
         )
 
@@ -6399,6 +6431,29 @@ class PostgresWarehouse:
         if allowlist:
             self._raw_command("; ".join(allowlist))
         self._ensure_query_login_locked()
+        self._revoke_query_role_advisory_locks()
+
+    def _revoke_query_role_advisory_locks(self) -> None:
+        """No advisory lock for the query role (ADVISORY_LOCK_FUNCTIONS).
+
+        Function ACLs are per database, and only a superuser (the owner of
+        pg_catalog's functions) can change them; any other login is left
+        alone rather than half-applied, and the drift probe skips the check
+        for it the same way. The connecting login keeps an explicit grant
+        first, so the warehouse's own writers and workers never lose the
+        locks they take once PUBLIC's default is gone.
+        """
+        if not self._query("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")[0][0]:
+            return
+        functions = ", ".join(ADVISORY_LOCK_FUNCTIONS)
+        grantees = ["PUBLIC", _identifier(self._query_role)]
+        config = self._query_login_config()
+        if config is not None and self._query("SELECT 1 FROM pg_roles WHERE rolname = %s", (config[0],)):
+            grantees.append(_identifier(config[0]))
+        self._raw_command(
+            f"GRANT EXECUTE ON FUNCTION {functions} TO CURRENT_USER; "
+            f"REVOKE EXECUTE ON FUNCTION {functions} FROM {', '.join(grantees)}"
+        )
 
     def _ensure_plaid_finance_mart_views(self) -> None:
         # marts_finance.accounts / marts_finance.transactions are ledger views
@@ -12022,6 +12077,11 @@ class PostgresWarehouse:
             exclude_providers=None,
         )
         now = datetime.now(tz=UTC)
+        # The kill switch (PDW_APPROVAL_TOKENS_ENABLED=0) also stops execution:
+        # what a token approved stays approved, unclaimed, until it is back on.
+        tokens_on = approval_tokens_enabled()
+        token_filter = "" if tokens_on else "AND NOT starts_with(approved_by, %s)"
+        token_params = () if tokens_on else (APPROVAL_TOKEN_ACTOR_PREFIX,)
         # One transaction: pick the rows, re-check every policy-approved one
         # with the policy, grant and kill-switch rows locked FOR SHARE, and
         # claim the rest. A switch-off or revoke committed before this point
@@ -12051,6 +12111,7 @@ class PostgresWarehouse:
                   {provider_filter}
                   -- Approved now, run later: not before its time.
                   AND not_before <= %s
+                  {token_filter}
                 -- Mutations of one request share approved_at and created_at;
                 -- request_index keeps them in the order they were proposed
                 -- (a label is created before the filter that uses it).
@@ -12058,7 +12119,7 @@ class PostgresWarehouse:
                 FOR UPDATE SKIP LOCKED
                 LIMIT %s
                 """,
-                (list(UPSTREAM_MUTATION_CLAIMABLE_STATUSES), *provider_params, now, int(limit)),
+                (list(UPSTREAM_MUTATION_CLAIMABLE_STATUSES), *provider_params, now, *token_params, int(limit)),
             )
             # The same locks every policy writer takes (kill switch, then each
             # policy id, sorted), held to commit: a switch-off, a revoke or a
@@ -12070,13 +12131,14 @@ class PostgresWarehouse:
             if policy_ids:
                 lock_policy_state(self._query_dicts, policy_ids)
             # Then each approval token the candidates name (sorted): a request
-            # a revoked token approved goes back to review, never runs.
+            # a revoked token approved goes back to review, never runs, and one
+            # whose token lock is busy waits for the next pass.
             token_ids = [
                 token_id
                 for candidate in candidates
                 if (token_id := parse_approval_token_actor(str(candidate.get("approved_by") or "")))
             ]
-            revoked_tokens = revoked_approval_tokens(self._query_dicts, token_ids) if token_ids else {}
+            tokens = check_approval_tokens(self._query_dicts, token_ids)
             token_sent_back: dict[str, str] = {}
             rows: list[dict[str, Any]] = []
             for candidate in candidates:
@@ -12084,8 +12146,10 @@ class PostgresWarehouse:
                 if request_id in sent_back or request_id in token_sent_back:
                     continue
                 token_id = parse_approval_token_actor(str(candidate.get("approved_by") or ""))
-                if token_id is not None and token_id in revoked_tokens:
-                    token_sent_back[request_id] = revoked_tokens[token_id]
+                if token_id is not None and token_id in tokens.busy:
+                    continue
+                if token_id is not None and token_id in tokens.revoked:
+                    token_sent_back[request_id] = tokens.revoked[token_id]
                     continue
                 reason = policy_recheck_failure(
                     self._query_dicts, candidate, now=now, relation_exists=self._relation_exists
@@ -12111,10 +12175,11 @@ class PostgresWarehouse:
                         (claimed_by, now, now, str(candidate["id"])),
                     )
                 )
+            bounced: set[str] = set()
             if sent_back:
-                self._send_policy_requests_back_to_review(sent_back, now=now)
+                bounced |= self._send_policy_requests_back_to_review(sent_back, now=now)
             if token_sent_back:
-                self._send_policy_requests_back_to_review(
+                bounced |= self._send_policy_requests_back_to_review(
                     token_sent_back,
                     now=now,
                     event_type="approval_token_revoked",
@@ -12125,7 +12190,7 @@ class PostgresWarehouse:
         except BaseException:
             self._command("ROLLBACK")
             raise
-        for request_id in sorted({*sent_back, *token_sent_back}):
+        for request_id in sorted(bounced):
             self._refresh_upstream_mutation_request_status(request_id)
         for row in expired:
             self._append_upstream_mutation_event(
@@ -13304,13 +13369,26 @@ class PostgresWarehouse:
         event_type: str = "policy_recheck_failed",
         actor_type: str = "policy",
         actor_id: str = "pdw-policy-engine",
-    ) -> None:
+    ) -> set[str]:
         """Return policy- or approval-token-approved requests to Zach's review
         (inside the claim transaction): every still-approved mutation goes back
         to pending_review, approved_by is cleared, and the reason is the
         request's error and an event (policy_recheck_failed, or
-        approval_token_revoked), which the app reports."""
-        for request_id, reason in reasons.items():
+        approval_token_revoked), which the app reports. Returns the requests
+        it sent back.
+
+        The claim locked only a request's claimable rows, but this writes all
+        of them. Cancel and review lock a request's rows in (request_index, id)
+        order, then the request row, so waiting here for a row the claim did
+        not lock (M0, a later step's, while holding M1) deadlocked against them
+        (40P01). Every row is taken first, in that order, NOWAIT, inside a
+        savepoint; a request with any row held is left for the next pass (Go:
+        lockRequestNoWait)."""
+        bounced: set[str] = set()
+        for request_id, reason in sorted(reasons.items()):
+            if not self._lock_upstream_mutation_request_nowait(request_id):
+                continue
+            bounced.add(request_id)
             moved = self._query_dicts(
                 """
                 UPDATE @upstream_mutations
@@ -13357,6 +13435,25 @@ class PostgresWarehouse:
                     request_id,
                 ),
             )
+        return bounced
+
+    def _lock_upstream_mutation_request_nowait(self, request_id: str) -> bool:
+        """Lock every mutation of the request in (request_index, id) order, then
+        the request row, without waiting; False (rolled back to before the
+        attempt) when any of them is held."""
+        self._command("SAVEPOINT upstream_mutation_request_bounce")
+        try:
+            self._command(
+                "SELECT id FROM @upstream_mutations WHERE request_id = %s ORDER BY request_index, id FOR UPDATE NOWAIT",
+                (request_id,),
+            )
+            self._command("SELECT id FROM @upstream_mutation_requests WHERE id = %s FOR UPDATE NOWAIT", (request_id,))
+        except psycopg2.errors.LockNotAvailable:
+            self._command("ROLLBACK TO SAVEPOINT upstream_mutation_request_bounce")
+            self._command("RELEASE SAVEPOINT upstream_mutation_request_bounce")
+            return False
+        self._command("RELEASE SAVEPOINT upstream_mutation_request_bounce")
+        return True
 
     def _append_upstream_mutation_event(
         self,

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mutations"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
@@ -201,6 +202,12 @@ func (s *PostgresStore) ClaimApproved(ctx context.Context, limit int, claimedBy 
 	// way the cloud worker does (upstream_mutation_policy.py).
 	providerFilter += `
 			  AND approved_by NOT LIKE 'policy:%'`
+	// The kill switch (PDW_APPROVAL_TOKENS_ENABLED=0) also stops execution:
+	// what a token approved stays approved, unclaimed, until it is back on.
+	if !mutations.ApprovalTokensEnabled() {
+		providerFilter += `
+			  AND approved_by NOT LIKE '` + approvalTokenActorPrefix + `%'`
+	}
 	providerFilter += fmt.Sprintf(`
 			  AND not_before <= $%d::timestamptz
 			  AND (not_after <= '1970-01-01 00:00:00+00'::timestamptz OR not_after >= $%d::timestamptz)`, n+2, n+2)
@@ -234,19 +241,27 @@ func (s *PostgresStore) ClaimApproved(ctx context.Context, limit int, claimedBy 
 	// Claim-time revocation check (the cloud worker's twin,
 	// upstream_mutation_policy.py): a request an approval token approved is
 	// claimed only while that token is unrevoked, read under the token's
-	// advisory lock, so a revoke committed first always wins.
-	revoked, err := revokedApprovalTokens(ctx, tx, candidates)
+	// advisory lock, so a revoke committed first always wins. A token whose
+	// lock is busy is skipped for this pass, never waited on.
+	tokens, err := checkApprovalTokens(ctx, tx, candidates)
 	if err != nil {
 		return nil, err
 	}
 	bounced := map[string]string{}
+	skipped := map[string]bool{}
 	var keep []string
 	for _, c := range candidates {
-		if reason, ok := revoked[strings.TrimPrefix(c.approvedBy, approvalTokenActorPrefix)]; ok && strings.HasPrefix(c.approvedBy, approvalTokenActorPrefix) {
-			bounced[c.requestID] = reason
-			continue
+		if tokenID, ok := strings.CutPrefix(c.approvedBy, approvalTokenActorPrefix); ok {
+			if tokens.busy[tokenID] {
+				skipped[c.requestID] = true
+				continue
+			}
+			if reason, ok := tokens.revoked[tokenID]; ok {
+				bounced[c.requestID] = reason
+				continue
+			}
 		}
-		if _, ok := bounced[c.requestID]; ok {
+		if _, ok := bounced[c.requestID]; ok || skipped[c.requestID] {
 			continue
 		}
 		keep = append(keep, c.id)
@@ -347,10 +362,21 @@ func selectClaimCandidates(ctx context.Context, tx *sql.Tx, statement string, ar
 	return out, rows.Err()
 }
 
-// revokedApprovalTokens takes the advisory lock of every approval token the
-// candidates name, in sorted order, and returns the revoked (or missing)
-// ones with the reason their requests go back to review.
-func revokedApprovalTokens(ctx context.Context, tx *sql.Tx, candidates []claimCandidate) (map[string]string, error) {
+// approvalTokenCheck is what the claim learned about the tokens its
+// candidates name: the revoked (or missing) ones with the reason their
+// requests go back to review, and the ones whose lock another transaction
+// holds, which this pass leaves alone.
+type approvalTokenCheck struct {
+	revoked map[string]string
+	busy    map[string]bool
+}
+
+// checkApprovalTokens tries the advisory lock of every approval token the
+// candidates name, in sorted order, and reads revoked_at under each one it
+// gets. pg_try_advisory_xact_lock never waits: a lock held elsewhere (a
+// revoke in flight, or a session that should not hold it at all) costs that
+// token's requests one pass, never the whole batch.
+func checkApprovalTokens(ctx context.Context, tx *sql.Tx, candidates []claimCandidate) (approvalTokenCheck, error) {
 	seen := map[string]bool{}
 	var ids []string
 	for _, c := range candidates {
@@ -360,28 +386,31 @@ func revokedApprovalTokens(ctx context.Context, tx *sql.Tx, candidates []claimCa
 		}
 	}
 	sort.Strings(ids)
-	out := map[string]string{}
+	out := approvalTokenCheck{revoked: map[string]string{}, busy: map[string]bool{}}
 	for _, id := range ids {
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, approvalTokenLockPrefix+id); err != nil {
-			return nil, err
+		var locked bool
+		if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))`, approvalTokenLockPrefix+id).Scan(&locked); err != nil {
+			return out, err
 		}
-	}
-	for _, id := range ids {
+		if !locked {
+			out.busy[id] = true
+			continue
+		}
 		var revokedAt time.Time
 		var prefix string
 		err := tx.QueryRowContext(ctx, expand(`SELECT revoked_at, token_prefix FROM @mutation_approval_tokens WHERE id = $1`), id).Scan(&revokedAt, &prefix)
 		if errors.Is(err, sql.ErrNoRows) {
-			out[id] = "approval token " + mutations.ApprovalTokenPrefix + id + " was revoked before execution"
+			out.revoked[id] = "approval token " + mutations.ApprovalTokenPrefix + id + " was revoked before execution"
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return out, err
 		}
 		if revokedAt.After(Epoch) {
 			if prefix == "" {
 				prefix = mutations.ApprovalTokenPrefix + id
 			}
-			out[id] = "approval token " + prefix + " was revoked before execution"
+			out.revoked[id] = "approval token " + prefix + " was revoked before execution"
 		}
 	}
 	return out, nil
@@ -390,6 +419,13 @@ func revokedApprovalTokens(ctx context.Context, tx *sql.Tx, candidates []claimCa
 // sendApprovalTokenRequestsBack returns each request to Zach's review: its
 // still-approved mutations go back to pending_review, approved_by is
 // cleared, and the reason is the request's error and an event.
+//
+// The claim locked only the request's claimable rows, but the bounce writes
+// all of them. Cancel and review lock a request's rows in (request_index, id)
+// order and then the request row, so waiting here for a row the claim did
+// not lock (a later step's M0 while holding M1) deadlocked against them
+// (40P01). Every row is taken first, in that order, NOWAIT, inside a
+// savepoint: if any is held, this request is left for the next pass.
 func (s *PostgresStore) sendApprovalTokenRequestsBack(ctx context.Context, tx *sql.Tx, reasons map[string]string, now time.Time) error {
 	ids := make([]string, 0, len(reasons))
 	for id := range reasons {
@@ -398,6 +434,13 @@ func (s *PostgresStore) sendApprovalTokenRequestsBack(ctx context.Context, tx *s
 	sort.Strings(ids)
 	for _, requestID := range ids {
 		reason := reasons[requestID]
+		locked, err := lockRequestNoWait(ctx, tx, requestID)
+		if err != nil {
+			return err
+		}
+		if !locked {
+			continue
+		}
 		rows, err := tx.QueryContext(ctx, expand(`
 			UPDATE @upstream_mutations
 			   SET status = 'pending_review', approved_by = '', approved_at = '1970-01-01 00:00:00+00'::timestamptz, updated_at = $2
@@ -441,6 +484,35 @@ func (s *PostgresStore) sendApprovalTokenRequestsBack(ctx context.Context, tx *s
 		}
 	}
 	return nil
+}
+
+// lockNotAvailable is the SQLSTATE a NOWAIT lock on a held row raises.
+const lockNotAvailable = "55P03"
+
+// lockRequestNoWait locks every mutation of the request in (request_index,
+// id) order, then the request row, without waiting. It reports false, with
+// the transaction rolled back to before the attempt, when any is held.
+func lockRequestNoWait(ctx context.Context, tx *sql.Tx, requestID string) (bool, error) {
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT approval_token_bounce`); err != nil {
+		return false, err
+	}
+	_, err := tx.ExecContext(ctx, expand(`SELECT id FROM @upstream_mutations WHERE request_id = $1 ORDER BY request_index, id FOR UPDATE NOWAIT`), requestID)
+	if err == nil {
+		_, err = tx.ExecContext(ctx, expand(`SELECT id FROM @upstream_mutation_requests WHERE id = $1 FOR UPDATE NOWAIT`), requestID)
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable {
+		if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT approval_token_bounce`); err != nil {
+			return false, err
+		}
+		_, err := tx.ExecContext(ctx, `RELEASE SAVEPOINT approval_token_bounce`)
+		return false, err
+	}
+	if err != nil {
+		return false, err
+	}
+	_, err = tx.ExecContext(ctx, `RELEASE SAVEPOINT approval_token_bounce`)
+	return err == nil, err
 }
 
 // expireScheduled fails every claimable row of these providers whose

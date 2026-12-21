@@ -389,7 +389,7 @@ func (s *Service) RequireApprovalToken(next http.Handler) http.Handler {
 			return
 		}
 		now := s.now().UTC()
-		if !approvalTokensEnabled() {
+		if !ApprovalTokensEnabled() {
 			if id, _, parsed := parseApprovalCredential(raw, ApprovalTokenPrefix); parsed {
 				_ = store.RecordApprovalTokenAttempt(r.Context(), id, "disabled", client+" "+r.Method+" "+r.URL.Path, now)
 			}

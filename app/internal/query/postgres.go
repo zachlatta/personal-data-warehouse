@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -100,13 +101,29 @@ func (r *PostgresRunner) QueryArgs(ctx context.Context, statement string, args [
 	started := time.Now()
 	logger.DebugContext(ctx, "Postgres query dispatch", "sql", statement, "max_rows", maxRows)
 
+	// The read holds one pooled connection for its whole life, so the
+	// connection can be cleaned after the transaction ends and before it goes
+	// back to the pool (releaseQueryConn).
+	var conn *sql.Conn
 	tx, err := beginReadOnlyTxWithRetry(ctx, func(c context.Context) (*sql.Tx, error) {
-		return r.db.BeginTx(c, &sql.TxOptions{ReadOnly: true})
+		cn, err := r.db.Conn(c)
+		if err != nil {
+			return nil, err
+		}
+		tx, err := cn.BeginTx(c, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			_ = cn.Close()
+			return nil, err
+		}
+		conn = cn
+		return tx, nil
 	}, sleepWithContext)
 	if err != nil {
 		logger.ErrorContext(ctx, "Postgres begin read-only tx failed", "error", err, "duration", time.Since(started))
 		return RawResult{}, err
 	}
+	// Deferred first, so it runs after the rollback below.
+	defer releaseQueryConn(conn)
 	defer func() { _ = tx.Rollback() }()
 	if err := checkQuerySession(ctx, tx, r.queryRole); err != nil {
 		logger.ErrorContext(ctx, "unsafe query database login refused", "error", err)
@@ -188,6 +205,27 @@ func (r *PostgresRunner) QueryArgs(ctx context.Context, statement string, args [
 	}
 	logger.DebugContext(ctx, "Postgres query returned", "sql", statement, "rows", len(result.Rows), "columns", len(result.Columns), "duration", time.Since(started))
 	return result, nil
+}
+
+// releaseQueryConn hands a read's connection back to the pool with no
+// advisory lock held. A session-level lock survives the read-only
+// transaction's rollback, and on a pooled connection it would block a token
+// revoke or a mutation worker claim for as long as the connection idles. The
+// query login cannot call the lock functions (postgres.py
+// ADVISORY_LOCK_FUNCTIONS) and the SQL guard refuses them by name, but a
+// function running as its owner still could, so every connection is cleared
+// on the way back. pg_advisory_unlock_all stays callable by the login and
+// releases only this session's own locks. DISCARD ALL would also drop pgx's
+// prepared statement cache. A connection that cannot be cleared is closed,
+// never reused, and the read's own result is unaffected.
+func releaseQueryConn(conn *sql.Conn) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := conn.ExecContext(ctx, `SELECT pg_catalog.pg_advisory_unlock_all()`); err != nil {
+		slog.Default().With("component", "postgres").Warn("query connection discarded: releasing its advisory locks failed", "error", err)
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	}
+	_ = conn.Close()
 }
 
 func isTooManyConnections(err error) bool {

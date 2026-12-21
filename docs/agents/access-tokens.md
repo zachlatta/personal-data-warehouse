@@ -105,7 +105,9 @@ reviewer token or the master secret. The code is `app/internal/mutations/approva
    `POST /requests/<id>/mutations/<mid>/remove|restore`, `POST /revoke`), sent as
    `Authorization: Bearer <client>:pdwat_...`. The static bearer refuses `pdwat_` and
    `pdwac_` with 401 on every other route, MCP included. `PDW_APPROVAL_TOKENS_ENABLED=0`
-   refuses every token call with 403 and leaves review alone.
+   refuses every token call with 403 and leaves review alone; set on a worker (the
+   Dagster deployment or a Mac device worker), it also leaves every row a token approved
+   `approved` and unclaimed until it is back on, while Zach's own approvals run.
 
 **The CLI is `pdw approval-token`** (`app/cmd/pdw-cli/approval_token.go`; examples in
 [mutations-and-app.md](mutations-and-app.md#delegated-review-temporary-approval-tokens)).
@@ -154,7 +156,17 @@ Only SHA-256 hashes of the claim secret and the token exist, in
 `postgres.py`/`upstream_mutation_policy.py`, the device queue in
 `mutationworkers/queue`) take the token's advisory lock before claiming a mutation it
 approved, and send a request whose token is revoked (or gone) back to `pending_review`
-with "approval token `pdwat_<id>` was revoked before execution". `GET
+with "approval token `pdwat_<id>` was revoked before execution". Neither ever waits:
+the lock is `pg_try_advisory_xact_lock`, and a token whose lock is busy only skips that
+token's requests for the pass. The bounce writes every row of the request, including
+steps the claim did not lock (a later `not_before`), so it first locks them all in
+cancel's and review's `(request_index, id)` order with `FOR UPDATE NOWAIT` inside a
+savepoint, and leaves a request with any row held to the next pass instead of
+deadlocking (40P01). The query role cannot take an advisory lock at all: the privilege
+sweep revokes PUBLIC's EXECUTE on every `pg_*advisory*lock*` function
+(`ADVISORY_LOCK_FUNCTIONS`, superuser logins only, the owner keeps an explicit grant),
+the SQL guard refuses them and the unlock functions by name, and the query runner runs
+`pg_advisory_unlock_all()` on each connection before it returns to the pool. `GET
 /api/mutations/approval-tokens/<id>` says how many requests that is:
 `unclaimed_approved_requests_count` counts this token's approvals (`approved_by =
 approval-token:<id>`) still `approved`, beside the global `unclaimed_approved_count` of

@@ -70,7 +70,8 @@ const (
 	ApprovalTokenReviewRoute = "/approval-tokens/"
 
 	// ApprovalTokensEnabledEnv is the kill switch: 0, false or off refuses
-	// every action on the token surface. Review is unaffected.
+	// every action on the token surface, and the workers leave what a token
+	// approved unclaimed until it is on again. Review is unaffected.
 	ApprovalTokensEnabledEnv = "PDW_APPROVAL_TOKENS_ENABLED"
 
 	// ApprovalTokenLockPrefix names the per-token advisory lock every writer
@@ -271,8 +272,10 @@ func (t ApprovalToken) JSON(now time.Time) map[string]any {
 	}
 }
 
-// approvalTokensEnabled reads the kill switch.
-func approvalTokensEnabled() bool {
+// ApprovalTokensEnabled reads the kill switch. Off also stops both workers
+// claiming what a token approved (mutationworkers/queue and
+// upstream_mutation_policy.py approval_tokens_enabled).
+func ApprovalTokensEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(ApprovalTokensEnabledEnv))) {
 	case "0", "false", "off":
 		return false

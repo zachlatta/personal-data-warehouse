@@ -118,3 +118,54 @@ func TestValidateReadOnlySQLAllowsTablesampleSystem(t *testing.T) {
 		t.Fatal("ALTER SYSTEM must stay refused")
 	}
 }
+
+// A session-level advisory lock outlives the read-only transaction's rollback
+// on a pooled connection, so a `pdw sql` read could hold the lock a token
+// revoke or a worker claim needs. The query login has no EXECUTE on the lock
+// functions (postgres.py); the guard refuses them before they reach it.
+func TestValidateReadOnlySQLRejectsAdvisoryLockFunctions(t *testing.T) {
+	for _, sql := range []string{
+		"SELECT pg_advisory_lock(1)",
+		"select PG_ADVISORY_LOCK(1, 2)",
+		"SELECT pg_catalog.pg_advisory_lock_shared(1)",
+		"SELECT pg_catalog . pg_advisory_lock(1)",
+		"SELECT pg_try_advisory_lock(hashtextextended('pdw_approval_token:x', 0))",
+		"SELECT pg_try_advisory_lock_shared(1)",
+		"SELECT pg_advisory_xact_lock(1)",
+		"SELECT pg_advisory_xact_lock_shared(1)",
+		"SELECT pg_try_advisory_xact_lock(1)",
+		"SELECT pg_try_advisory_xact_lock_shared(1)",
+		"SELECT pg_advisory_unlock(1)",
+		"SELECT pg_advisory_unlock_shared(1)",
+		"SELECT pg_advisory_unlock_all()",
+		`SELECT "pg_advisory_lock"(1)`,
+		`SELECT pg_catalog."pg_try_advisory_lock"(1)`,
+		"WITH x AS (SELECT pg_advisory_lock(id) FROM generate_series(1, 2) AS id) SELECT * FROM x",
+		"SELECT pg_advisory_lock /* c */ (1)",
+	} {
+		t.Run(sql, func(t *testing.T) {
+			err := ValidateReadOnlySQL(sql)
+			if err == nil || !strings.Contains(err.Error(), "advisory lock") {
+				t.Fatalf("expected an advisory lock refusal, got %v", err)
+			}
+		})
+	}
+}
+
+func TestValidateReadOnlySQLAllowsAdvisoryLockWordsOutsideCode(t *testing.T) {
+	for _, sql := range []string{
+		"SELECT 'pg_advisory_lock(1)' AS text",
+		"SELECT $$pg_try_advisory_xact_lock$$ AS text",
+		"SELECT 1 -- pg_advisory_lock(1)\n",
+		"SELECT 1 /* pg_advisory_unlock_all() */",
+		"SELECT locktype, objid FROM pg_locks WHERE locktype = 'advisory'",
+		"SELECT pg_advisory_lock_count FROM t",
+		"SELECT * FROM timeline.search_text('pg_advisory_lock', 5)",
+	} {
+		t.Run(sql, func(t *testing.T) {
+			if err := ValidateReadOnlySQL(sql); err != nil {
+				t.Fatalf("ValidateReadOnlySQL returned error: %v", err)
+			}
+		})
+	}
+}

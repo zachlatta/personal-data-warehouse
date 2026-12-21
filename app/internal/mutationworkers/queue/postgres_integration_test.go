@@ -599,6 +599,35 @@ func TestIntegrationADeviceRequestWithACancelledStepFinishes(t *testing.T) {
 	}
 }
 
+// tokenApprovedRequest proposes and approves a request, then marks it (the
+// request and every mutation) as approved by a fresh approval token, revoked
+// or live, and returns the request and the token id.
+func tokenApprovedRequest(t *testing.T, app *mutations.PostgresStore, worker *PostgresStore, label string, revoked bool, inputs ...mutations.MutationInput) (mutations.Request, string) {
+	t.Helper()
+	ctx := context.Background()
+	request := approvedRequest(t, app, label, inputs...)
+	tokenID := fmt.Sprintf("tok%013d", time.Now().UnixNano()%1e13)
+	revokedAt := "1970-01-01 00:00:00+00"
+	if revoked {
+		revokedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	if _, err := worker.db.ExecContext(ctx, expand(`
+		INSERT INTO @mutation_approval_tokens (id, status, requested_scope, requested_ttl_seconds, request_expires_at, token_prefix, revoked_at, expires_at)
+		VALUES ($1, 'active', 'all_standard', 3600, now() + interval '1 day', 'pdwat_' || $1, $2::timestamptz, now() + interval '1 hour')`), tokenID, revokedAt); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"@upstream_mutations", "@upstream_mutation_requests"} {
+		column := "request_id"
+		if table == "@upstream_mutation_requests" {
+			column = "id"
+		}
+		if _, err := worker.db.ExecContext(ctx, expand(`UPDATE `+table+` SET approved_by = $1 WHERE `+column+` = $2`), mutations.ApprovalTokenActorPrefix+tokenID, request.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return request, tokenID
+}
+
 // A request an approval token approved is claimed only while the token is
 // unrevoked: a revoke committed before the claim sends the request back to
 // Zach's review (the cloud worker's twin, upstream_mutation_policy.py).
@@ -606,27 +635,7 @@ func TestIntegrationADeviceWorkerBouncesARequestWhoseApprovalTokenWasRevoked(t *
 	app, worker := testStores(t)
 	ctx := context.Background()
 	asToken := func(label string, revoked bool) (mutations.Request, string) {
-		request := approvedRequest(t, app, label, mutations.MutationInput{Type: mutations.AppleNotesCreateNoteOperation, Body: "hello", Folder: "PDW Agent"})
-		tokenID := fmt.Sprintf("tok%013d", time.Now().UnixNano()%1e13)
-		revokedAt := "1970-01-01 00:00:00+00"
-		if revoked {
-			revokedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		}
-		if _, err := worker.db.ExecContext(ctx, expand(`
-			INSERT INTO @mutation_approval_tokens (id, status, requested_scope, requested_ttl_seconds, request_expires_at, token_prefix, revoked_at, expires_at)
-			VALUES ($1, 'active', 'all_standard', 3600, now() + interval '1 day', 'pdwat_' || $1, $2::timestamptz, now() + interval '1 hour')`), tokenID, revokedAt); err != nil {
-			t.Fatal(err)
-		}
-		for _, table := range []string{"@upstream_mutations", "@upstream_mutation_requests"} {
-			column := "request_id"
-			if table == "@upstream_mutation_requests" {
-				column = "id"
-			}
-			if _, err := worker.db.ExecContext(ctx, expand(`UPDATE `+table+` SET approved_by = $1 WHERE `+column+` = $2`), mutations.ApprovalTokenActorPrefix+tokenID, request.ID); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return request, tokenID
+		return tokenApprovedRequest(t, app, worker, label, revoked, mutations.MutationInput{Type: mutations.AppleNotesCreateNoteOperation, Body: "hello", Folder: "PDW Agent"})
 	}
 	revokedRequest, revokedToken := asToken("revoked", true)
 	liveRequest, _ := asToken("live", false)
@@ -663,5 +672,206 @@ func TestIntegrationADeviceWorkerBouncesARequestWhoseApprovalTokenWasRevoked(t *
 	}
 	if mutationStatus != "pending_review" {
 		t.Fatalf("revoked mutation status %q", mutationStatus)
+	}
+}
+
+// claimedRequests runs one claim pass over apple_notes and reports which
+// requests it claimed a mutation of.
+func claimedRequests(t *testing.T, ctx context.Context, worker *PostgresStore) map[string]bool {
+	t.Helper()
+	claimed, err := worker.ClaimApproved(ctx, 500, "mac:test:apple_notes_mutation_worker", []string{"apple_notes"})
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	out := map[string]bool{}
+	for _, m := range claimed {
+		out[m.RequestID] = true
+	}
+	return out
+}
+
+func mutationStatuses(t *testing.T, worker *PostgresStore, requestID string) []string {
+	t.Helper()
+	rows, err := worker.db.Query(expand(`SELECT status FROM @upstream_mutations WHERE request_id = $1 ORDER BY request_index, id`), requestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var status string
+		if err := rows.Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, status)
+	}
+	return out
+}
+
+// A busy token lock (a revoke or review in flight, or anything else holding
+// it) skips only that token's requests for this pass: the claim never waits
+// on it, so Zach's own approvals in the same batch run at once.
+func TestIntegrationABusyApprovalTokenLockSkipsOnlyThatTokensRequests(t *testing.T) {
+	app, worker := testStores(t)
+	ctx := context.Background()
+	note := mutations.MutationInput{Type: mutations.AppleNotesCreateNoteOperation, Body: "hello", Folder: "PDW Agent"}
+	tokenRequest, tokenID := tokenApprovedRequest(t, app, worker, "busy token", false, note)
+	human := approvedRequest(t, app, "human", note)
+
+	holder, err := worker.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	if _, err := holder.ExecContext(ctx, `SELECT pg_advisory_lock(hashtextextended($1, 0))`, approvalTokenLockPrefix+tokenID); err != nil {
+		t.Fatal(err)
+	}
+	locked := true
+	defer func() {
+		if locked {
+			_, _ = holder.ExecContext(context.Background(), `SELECT pg_advisory_unlock_all()`)
+		}
+	}()
+
+	claimCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	started := time.Now()
+	got := claimedRequests(t, claimCtx, worker)
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("the claim waited %v on a busy token lock", elapsed)
+	}
+	if !got[human.ID] {
+		t.Fatal("a human-approved request was not claimed beside a busy token")
+	}
+	if got[tokenRequest.ID] {
+		t.Fatal("a request was claimed while its token's lock was held")
+	}
+	if statuses := mutationStatuses(t, worker, tokenRequest.ID); len(statuses) != 1 || statuses[0] != "approved" {
+		t.Fatalf("the skipped request's mutations are %v, want still approved", statuses)
+	}
+
+	if _, err := holder.ExecContext(ctx, `SELECT pg_advisory_unlock_all()`); err != nil {
+		t.Fatal(err)
+	}
+	locked = false
+	if got := claimedRequests(t, ctx, worker); !got[tokenRequest.ID] {
+		t.Fatal("the token's request was not claimed once its lock was free")
+	}
+}
+
+// PDW_APPROVAL_TOKENS_ENABLED=0 stops the device worker claiming anything a
+// token approved; the rows stay approved (not bounced) and run once it is
+// back on. Zach's own approvals are unaffected.
+func TestIntegrationTheApprovalTokenKillSwitchLeavesTokenRequestsUnclaimed(t *testing.T) {
+	app, worker := testStores(t)
+	ctx := context.Background()
+	note := mutations.MutationInput{Type: mutations.AppleNotesCreateNoteOperation, Body: "hello", Folder: "PDW Agent"}
+	tokenRequest, _ := tokenApprovedRequest(t, app, worker, "switched off", false, note)
+	human := approvedRequest(t, app, "human", note)
+
+	for _, off := range []string{"0", "false", "OFF"} {
+		t.Setenv(mutations.ApprovalTokensEnabledEnv, off)
+		got := claimedRequests(t, ctx, worker)
+		if got[tokenRequest.ID] {
+			t.Fatalf("%s=%s: the device worker claimed a token-approved request", mutations.ApprovalTokensEnabledEnv, off)
+		}
+		if off == "0" && !got[human.ID] {
+			t.Fatal("the kill switch stopped a human-approved request")
+		}
+	}
+	if statuses := mutationStatuses(t, worker, tokenRequest.ID); len(statuses) != 1 || statuses[0] != "approved" {
+		t.Fatalf("token request mutations %v, want still approved", statuses)
+	}
+	t.Setenv(mutations.ApprovalTokensEnabledEnv, "1")
+	if got := claimedRequests(t, ctx, worker); !got[tokenRequest.ID] {
+		t.Fatal("the token's request was not claimed once the switch was back on")
+	}
+}
+
+// Bouncing a revoked token's request touches every one of its rows, but the
+// claim only locked the claimable ones. Cancel and review lock a request's
+// rows in (request_index, id) order; a worker holding M1 that then waited on
+// M0 deadlocked against a cancel holding M0 and waiting on M1 (40P01). The
+// bounce now takes the whole request NOWAIT and leaves it to the next pass.
+func TestIntegrationBouncingARevokedRequestNeverDeadlocksAgainstACancel(t *testing.T) {
+	app, worker := testStores(t)
+	ctx := context.Background()
+	note := mutations.MutationInput{Type: mutations.AppleNotesCreateNoteOperation, Body: "hello", Folder: "PDW Agent"}
+	request, _ := tokenApprovedRequest(t, app, worker, "two steps", true, note, note)
+	var ids []string
+	rows, err := worker.db.QueryContext(ctx, expand(`SELECT id FROM @upstream_mutations WHERE request_id = $1 ORDER BY request_index, id`), request.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if len(ids) != 2 {
+		t.Fatalf("want two mutations, got %v", ids)
+	}
+	// M0 is not claimable yet, so the claim locks only M1.
+	if _, err := worker.db.ExecContext(ctx, expand(`UPDATE @upstream_mutations SET not_before = now() + interval '1 hour' WHERE id = $1`), ids[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	cancelTx, err := worker.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancelTx.Rollback() //nolint:errcheck
+	if _, err := cancelTx.ExecContext(ctx, expand(`SELECT id FROM @upstream_mutations WHERE id = $1 FOR UPDATE`), ids[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	type result struct {
+		claimed []Mutation
+		err     error
+	}
+	done := make(chan result, 1)
+	claimCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	go func() {
+		claimed, err := worker.ClaimApproved(claimCtx, 500, "mac:test:apple_notes_mutation_worker", []string{"apple_notes"})
+		done <- result{claimed, err}
+	}()
+	var res result
+	finished := false
+	select {
+	case res = <-done:
+		finished = true
+	case <-time.After(500 * time.Millisecond):
+	}
+	// The cancel now asks for M1, in (request_index, id) order.
+	lockCtx, lockCancel := context.WithTimeout(ctx, 10*time.Second)
+	defer lockCancel()
+	_, cancelErr := cancelTx.ExecContext(lockCtx, expand(`SELECT id FROM @upstream_mutations WHERE id = $1 FOR UPDATE`), ids[1])
+	if !finished {
+		res = <-done
+	}
+	for name, err := range map[string]error{"worker": res.err, "cancel": cancelErr} {
+		if err != nil {
+			t.Fatalf("%s failed (a deadlock is 40P01): %v", name, err)
+		}
+	}
+	for _, m := range res.claimed {
+		if m.RequestID == request.ID {
+			t.Fatal("a mutation a revoked token approved was claimed")
+		}
+	}
+	if err := cancelTx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	// With nothing in the way, the next pass sends the whole request back.
+	claimedRequests(t, ctx, worker)
+	if status, _ := requestStatus(t, worker, request.ID); status != "pending_review" {
+		t.Fatalf("request status %q after the retry, want pending_review", status)
+	}
+	if statuses := mutationStatuses(t, worker, request.ID); len(statuses) != 2 || statuses[0] != "pending_review" || statuses[1] != "pending_review" {
+		t.Fatalf("mutations %v, want both pending_review", statuses)
 	}
 }
