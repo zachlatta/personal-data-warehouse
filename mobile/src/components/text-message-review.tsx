@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { StyleSheet, TextInput, View } from 'react-native';
+import { Image, Linking, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { Avatar } from '@/components/avatar';
 import { ComposeMeta } from '@/components/compose-meta';
@@ -60,9 +60,10 @@ export function TextMessageCard({
   useEffect(() => {
     report.current = onPendingChange;
   }, [onPendingChange]);
-  const unsavedText = editable && dirty && text.trim() ? text.trim() : '';
+  const hasAttachments = review.attachments.length > 0;
+  const unsavedText = editable && dirty && (hasAttachments || text.trim()) ? text.trim() : null;
   useEffect(() => {
-    report.current?.(unsavedText ? { text: unsavedText } : null);
+    report.current?.(unsavedText !== null ? { text: unsavedText } : null);
   }, [unsavedText]);
   useEffect(() => {
     const reporter = report;
@@ -71,7 +72,7 @@ export function TextMessageCard({
   const save = async () => {
     if (!onSave) return;
     const trimmed = text.trim();
-    if (!trimmed) { setError('The message cannot be empty.'); return; }
+    if (!trimmed && !hasAttachments) { setError('The message cannot be empty.'); return; }
     if (trimmed.length > TEXT_MAX) { setError(`Texts are at most ${TEXT_MAX} characters.`); return; }
     setError('');
     try {
@@ -139,10 +140,37 @@ export function TextMessageCard({
         <ThemedText type="smallBold" themeColor="textSecondary">
           {review.sent ? 'MESSAGE SENT' : 'YOUR MESSAGE'}{review.edited ? ' · EDITED IN REVIEW' : ''}
         </ThemedText>
+        {review.attachments.length ? (
+          <View style={styles.attachments}>
+            {review.attachments.map((att, idx) => {
+              const isImage = att.contentType.toLowerCase().startsWith('image/') && att.contentType.toLowerCase() !== 'image/svg+xml';
+              const sizeLabel = att.sizeBytes >= 1048576
+                ? `${(att.sizeBytes / 1048576).toFixed(1)} MiB`
+                : att.sizeBytes >= 1024
+                  ? `${(att.sizeBytes / 1024).toFixed(1)} KiB`
+                  : att.sizeBytes > 0 ? `${att.sizeBytes} B` : '';
+              return (
+                <View key={`${att.sha256 || att.filename}-${idx}`} style={[styles.attachmentCard, { backgroundColor: surface }]}>
+                  {isImage && att.url ? (
+                    <Image source={{ uri: att.url }} style={styles.attachmentImage} resizeMode="contain" />
+                  ) : null}
+                  <Pressable disabled={!att.url} onPress={() => { if (att.url) void Linking.openURL(att.url); }}>
+                    <ThemedText type="smallBold" numberOfLines={1}>{att.filename || 'Attachment'}</ThemedText>
+                    <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
+                      {[att.contentType, sizeLabel, att.url ? 'Tap to open' : ''].filter(Boolean).join(' · ')}
+                    </ThemedText>
+                  </Pressable>
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
         {editable ? (
           <>
             <TextInput
-              accessibilityLabel="Message text"
+              accessibilityLabel={hasAttachments ? 'Optional caption' : 'Message text'}
+              placeholder={hasAttachments ? 'Optional caption' : undefined}
+              placeholderTextColor={theme.textSecondary}
               value={text}
               onChangeText={(value) => { setText(value); setSaved(false); }}
               editable={!busy && (focused || !locked)}
@@ -155,7 +183,7 @@ export function TextMessageCard({
               style={[styles.input, { color: theme.text, backgroundColor: surface, borderColor: dirty ? Palette.warning : '#8A878444' }]}
             />
             <ComposeMeta
-              hint={saved && !dirty ? 'Saved. Send sends this text.' : dirty ? 'Edited. Send saves it first.' : 'Tap to edit before sending.'}
+              hint={saved && !dirty ? 'Saved. Send sends this text.' : dirty ? 'Edited. Send saves it first.' : hasAttachments ? 'Optional caption.' : 'Tap to edit before sending.'}
               length={text.length}
               max={TEXT_MAX}
               dirty={dirty}
@@ -164,11 +192,11 @@ export function TextMessageCard({
             />
             {error ? <ThemedText type="small" style={styles.error}>{error}</ThemedText> : null}
           </>
-        ) : (
+        ) : (review.text || !hasAttachments) ? (
           <View style={[styles.bubble, styles.finalBubble, { backgroundColor: surface }]}>
             <ThemedText selectable>{review.text || '(no text)'}</ThemedText>
           </View>
-        )}
+        ) : null}
         {review.sent ? (
           <ThemedText type="small" themeColor="textSecondary">
             {review.sent.alreadySent ? 'Already sent earlier' : 'Sent'}{review.sent.protocol ? ` over ${review.sent.protocol}` : ''}{review.sent.state ? ` (${review.sent.state})` : ''}
@@ -196,6 +224,9 @@ const styles = StyleSheet.create({
   finalBubble: { maxWidth: '100%' },
   when: { fontSize: 11 },
   compose: { gap: Spacing.one },
+  attachments: { gap: Spacing.one },
+  attachmentCard: { borderRadius: 10, padding: 10, borderWidth: StyleSheet.hairlineWidth, borderColor: '#8A878444', gap: 6 },
+  attachmentImage: { width: '100%', height: 220, borderRadius: 8 },
   input: { minHeight: 110, borderRadius: 10, padding: 12, borderWidth: 1, fontSize: 16, lineHeight: 22, textAlignVertical: 'top' },
   error: { color: Palette.danger },
 });

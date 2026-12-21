@@ -100,6 +100,8 @@ func (h *inlineReview) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.editMutation(w, r, parts[1], parts[3], parts[4])
 	case len(parts) == 5 && parts[0] == "requests" && parts[1] != "" && parts[2] == "mutations" && parts[3] != "" && parts[4] == "pdf":
 		h.printDocument(w, r, parts[1], parts[3])
+	case len(parts) == 6 && parts[0] == "requests" && parts[1] != "" && parts[2] == "mutations" && parts[3] != "" && parts[4] == "attachments" && parts[5] != "":
+		h.textMessageAttachment(w, r, parts[1], parts[3], parts[5])
 	default:
 		http.NotFound(w, r)
 	}
@@ -296,6 +298,7 @@ func (h *inlineReview) editMutation(w http.ResponseWriter, r *http.Request, requ
 	if refreshed, err := h.service.store.GetRequest(r.Context(), requestID, MutationPage{Limit: inlineReviewMutationLimit}); err == nil {
 		item := h.service.requestJSON(refreshed, true)
 		h.service.attachPrintDocumentURLs(item, refreshed)
+		h.service.attachTextMessageAttachmentURLs(item, refreshed)
 		response["request"] = item
 		response["revision"] = refreshed.Revision
 	}
@@ -352,6 +355,37 @@ func (h *inlineReview) printDocument(w http.ResponseWriter, r *http.Request, req
 	writePrintDocumentHTTP(w, r, doc)
 }
 
+func (h *inlineReview) textMessageAttachment(w http.ResponseWriter, r *http.Request, requestID, mutationID, indexRaw string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	index, err := strconv.Atoi(indexRaw)
+	if err != nil || index < 0 {
+		http.NotFound(w, r)
+		return
+	}
+	query := r.URL.Query()
+	if h.service.printDocSigner == nil || h.service.printDocSigner.VerifyObjectDownload(textMessageAttachmentSignPrefix+requestID+":"+mutationID, strconv.Itoa(index), query.Get("exp"), query.Get("sig")) != nil {
+		http.Error(w, "invalid or expired link", http.StatusForbidden)
+		return
+	}
+	file, err := h.service.getTextMessageAttachment(r.Context(), requestID, mutationID, index)
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrTextMessageAttachmentMissing) {
+		http.NotFound(w, r)
+		return
+	}
+	if errors.Is(err, ErrTextMessageAttachmentCorrupt) {
+		http.Error(w, "attachment is unavailable", http.StatusInternalServerError)
+		return
+	}
+	if err != nil {
+		http.Error(w, "could not load attachment", http.StatusInternalServerError)
+		return
+	}
+	writeTextMessageAttachmentHTTP(w, r, file)
+}
+
 func (h *inlineReview) page(w http.ResponseWriter, r *http.Request, requestID string) {
 	nonce := make([]byte, 16)
 	if _, err := rand.Read(nonce); err != nil {
@@ -391,6 +425,7 @@ func (h *inlineReview) page(w http.ResponseWriter, r *http.Request, requestID st
 			data.Sig = sig
 			requestItem := h.service.requestJSON(request, true)
 			h.service.attachPrintDocumentURLs(requestItem, request)
+			h.service.attachTextMessageAttachmentURLs(requestItem, request)
 			data.Request = requestItem
 			if refs := h.service.listPrintDocumentRefs(r.Context(), request); len(refs) > 0 {
 				data.Documents = make([]inlinePrintDocument, 0, len(refs))
@@ -408,7 +443,7 @@ func (h *inlineReview) page(w http.ResponseWriter, r *http.Request, requestID st
 	if connect == "" {
 		connect = "'none'"
 	}
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+data.Nonce+"'; style-src 'unsafe-inline'; img-src https: data:; connect-src "+connect+"; form-action 'none'; base-uri 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+data.Nonce+"'; style-src 'unsafe-inline'; img-src https: data:; media-src "+connect+"; connect-src "+connect+"; form-action 'none'; base-uri 'none'")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")

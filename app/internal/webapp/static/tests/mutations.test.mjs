@@ -731,6 +731,26 @@ test("textMessageView flags a group text the warehouse did not check", () => {
   assert.match(view.warnings[0], /not checked/);
 });
 
+test("textMessageView exposes attachments and rejects unsafe attachment URLs", () => {
+  const view = V.textMessageView({
+    provider: "android_messages", operation: "android_messages.send_message",
+    payload: { recipient: "+15550100100", text: "" },
+    preview: { text_message: {
+      recipient: "+15550100100", warnings: [],
+      attachments: [
+        { filename: "clip.mp4", content_type: "video/mp4", size_bytes: 2048, sha256: "abc", url: "https://pdw.example/mutation-review/inline/requests/r1/mutations/m1/attachments/0?exp=1&sig=s" },
+        { filename: "bad.jpg", content_type: "image/jpeg", size_bytes: 10, sha256: "def", url: "javascript:alert(1)" },
+      ],
+    } },
+  });
+  assert.equal(view.attachments.length, 2);
+  assert.equal(view.attachments[0].filename, "clip.mp4");
+  assert.equal(view.attachments[0].contentType, "video/mp4");
+  assert.equal(view.attachments[0].sizeBytes, 2048);
+  assert.equal(view.attachments[0].url, "https://pdw.example/mutation-review/inline/requests/r1/mutations/m1/attachments/0?exp=1&sig=s");
+  assert.equal(view.attachments[1].url, "");
+});
+
 test("appleMessagesMarkReadView names the conversation and lists what is unread", () => {
   const mutation = {
     provider: "apple_messages", operation: "apple_messages.mark_read", account: "you@example.com", status: "pending_review",

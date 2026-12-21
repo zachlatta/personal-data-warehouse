@@ -17,17 +17,19 @@ The phone half of android_messages.send_message, run as root on the Pixel by
 the "pdw mutations android-messages" queue worker over SSH. Not for humans.
 
   send   read a JSON request {mutation_id, recipient | recipients[], text,
-         since} on stdin, send the text through Google Messages (to one number,
-         or to one group conversation with every number in recipients) unless
-         Messages already holds an outgoing copy since "since", and print a
-         JSON result
+         attachments[], since} on stdin, send the text/media through Google
+         Messages (to one number, or to one group conversation with every
+         number in recipients) unless Messages already holds an outgoing copy
+         since "since", and print a JSON result
   find   read-only: print the newest outgoing message matching
-         --recipient and --text since --since (RFC 3339), or nothing;
-         --recipient with several comma-separated numbers looks in the group
-         conversation with exactly those members
+         --recipient, --text, and optional --content-type since --since
+         (RFC 3339), or nothing; --recipient with several comma-separated
+         numbers looks in the group conversation with exactly those members
 
 Flags:
-  --db PATH   Messages' database (default ` + DefaultDatabasePath + `)
+  --db PATH               Messages' database (default ` + DefaultDatabasePath + `)
+  --with-attachments      send: require a binary with attachment support
+  --content-type MIME     find: match a media part of this MIME type (or family)
 `
 
 // RunDevice is the `pdw mutations android-messages-device` entry point.
@@ -43,8 +45,10 @@ func RunDevice(args []string, stdin io.Reader, stdout, stderr io.Writer, _ func(
 	flags := flag.NewFlagSet("android-messages-device "+command, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	dbPath := flags.String("db", DefaultDatabasePath, "Messages' database")
+	_ = flags.Bool("with-attachments", false, "send: require attachment support")
 	recipient := flags.String("recipient", "", "find: the number, or a group's numbers comma-separated")
 	text := flags.String("text", "", "find: the text")
+	contentType := flags.String("content-type", "", "find: media MIME type")
 	since := flags.String("since", "", "find: RFC 3339 start time")
 	if err := flags.Parse(args[1:]); err != nil {
 		return 2
@@ -78,7 +82,7 @@ func RunDevice(args []string, stdin io.Reader, stdout, stderr io.Writer, _ func(
 			fmt.Fprintln(stderr, err)
 			return 2
 		}
-		message, found, err := bugle.FindSent(numbers, *text, start)
+		message, found, err := bugle.FindSent(numbers, *text, *contentType, start)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1

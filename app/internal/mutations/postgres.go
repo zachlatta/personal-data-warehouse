@@ -3392,6 +3392,38 @@ func (s *PostgresStore) GetPrintDocument(ctx context.Context, requestID, mutatio
 	return printDocumentFromPayload(mutationID, payload)
 }
 
+// GetTextMessageAttachment reads and verifies one attachment's stored bytes
+// from an android_messages.send_message mutation without loading other
+// mutations or running enrichments.
+func (s *PostgresStore) GetTextMessageAttachment(ctx context.Context, requestID, mutationID string, index int) (TextMessageAttachmentFile, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	if err := s.EnsureTables(ctx); err != nil {
+		return TextMessageAttachmentFile{}, err
+	}
+	var operation string
+	var payloadRaw []byte
+	err := queryRowContext(ctx, s.db, `
+		SELECT operation, payload_json
+		FROM @upstream_mutations
+		WHERE request_id = $1 AND id = $2
+	`, requestID, mutationID).Scan(&operation, &payloadRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return TextMessageAttachmentFile{}, ErrNotFound
+	}
+	if err != nil {
+		return TextMessageAttachmentFile{}, err
+	}
+	if operation != AndroidMessagesSendMessageOperation {
+		return TextMessageAttachmentFile{}, ErrNotFound
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(payloadRaw, &payload); err != nil {
+		return TextMessageAttachmentFile{}, ErrTextMessageAttachmentCorrupt
+	}
+	return textMessageAttachmentFromPayload(mutationID, payload, index)
+}
+
 // ListPrintDocumentRefs returns the id and filename of every
 // printer.print_document mutation on requestID without loading PDF bytes or
 // running other mutation-type enrichments.

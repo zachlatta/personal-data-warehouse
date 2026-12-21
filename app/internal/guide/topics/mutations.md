@@ -135,18 +135,21 @@ authoritative when this list and it disagree.
   to the surviving card (`redirected_from` in the result), so batching merges and updates
   from one snapshot is safe. Like Notes these run on a Mac and iCloud syncs the change to
   every device.
-- **Texts as Zach:** `android_messages.send_message` sends one text from Google Messages
-  on his Pixel (RCS, or SMS when the recipient has none; Messages decides) to ONE
-  `recipient`: an E.164 phone (`+13105550123`), taken from `marts_contacts.contact_points`
-  or a one-to-one `chat_key` in `base_android_messages.messages` / a handle in
-  `base_apple_messages.handles` — never a number guessed from a name, and confirm the
-  number belongs to the person before proposing. Emails (old iMessage handles) are
-  refused. `text` is plain, at most 4,000 characters. The review shows the number, the
-  contact card(s) it is on, the latest messages with it from either phone, warns on a
-  stranger or a first text, and lets Zach edit the words before he approves. One
-  approval sends one message: the phone checks Messages' database for the same text
-  since approval before sending. `apple_messages.send_message` is retired (he left the
-  iPhone on 2026-10-23).
+- **Texts as Zach:** `android_messages.send_message` sends one text and/or media attachment
+  (photo, video, audio, document) from Google Messages on his Pixel (RCS, or SMS/MMS when
+  the recipient has none; Messages decides) to ONE `recipient`: an E.164 phone
+  (`+13105550123`), taken from `marts_contacts.contact_points` or a one-to-one `chat_key`
+  in `base_android_messages.messages` / a handle in `base_apple_messages.handles` — never a
+  number guessed from a name, and confirm the number belongs to the person before proposing.
+  Emails (old iMessage handles) are refused. `text` is plain, at most 4,000 characters
+  (optional when `attachments` is provided). `attachments` takes 1 file per message
+  (`[{filename, content_type, data_base64}]`, at most 20 MiB decoded; for several files,
+  propose one mutation per file in the same request). The review shows the number, the
+  contact card(s) it is on, any media preview, the latest messages with it from either
+  phone, warns on a stranger or a first text, and lets Zach edit the words before he
+  approves. One approval sends one message: the phone checks Messages' database for the
+  same text/media since approval before sending. `apple_messages.send_message` is retired
+  (he left the iPhone on 2026-10-23).
 - **Group texts (introductions, plans with several people):** the same type with
   `recipients` instead of `recipient`: 2 to 10 E.164 numbers, not Zach's own. One message
   goes to the group conversation with exactly those people, and Messages starts it if

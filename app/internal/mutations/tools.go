@@ -594,14 +594,15 @@ func MutationHelp() MutationHelpDocument {
 			},
 			{
 				Type:        AndroidMessagesSendMessageOperation,
-				Summary:     "Send a text (RCS, or SMS when the recipient has no RCS) as Zach from Google Messages on his Pixel: to one phone number, or to a group conversation with two or more numbers (recipients), which starts the group chat if it does not exist. Executed on the phone, not in the cloud.",
+				Summary:     "Send a text and/or media attachment (photo, video, audio, document) over RCS (or SMS/MMS when the recipient has no RCS) as Zach from Google Messages on his Pixel: to one phone number, or to a group conversation with two or more numbers (recipients), which starts the group chat if it does not exist. Executed on the phone, not in the cloud.",
 				RequiresEnv: "ANDROID_MESSAGES_ACCOUNTS",
 				Fields: []MutationHelpArg{
 					{Name: "type", JSONType: "string", Required: true, Description: "literal " + AndroidMessagesSendMessageOperation},
 					{Name: "account", JSONType: "string", Required: true, Description: "configured Android Messages account label (base_android_messages.messages.account)"},
 					{Name: "recipient", JSONType: "string", Description: "for a one-to-one text: ONE phone number in E.164 form (+13105550123; a bare 10-digit number is read as +1). Take it from marts_contacts.contact_points or the chat_key of a one-to-one base_android_messages conversation, never from a name alone. Email addresses (old iMessage handles) are refused. Give recipient or recipients, not both."},
 					{Name: "recipients", JSONType: "array<string>", Description: "for a group text (an introduction, a plan with several people): a JSON array of 2 to 10 distinct E.164 phone numbers, NOT including Zach's own. One message goes to one group conversation with exactly these people (Messages reuses an existing group with the same members or starts a new one), so every member sees every other member's number and every reply. Never use one-to-one texts to stand in for a group: that is a different message."},
-					{Name: "text", JSONType: "string", Required: true, Description: "the message, plain text, at most 4000 characters"},
+					{Name: "text", JSONType: "string", Required: false, Description: "the message or caption, plain text, at most 4000 characters; required unless attachments is provided"},
+					{Name: "attachments", JSONType: "array<object>", Required: false, Description: "optional media attachment (at most 1 file per message, up to 20 MiB decoded): [{filename, content_type, data_base64}] where filename has no path separators or control chars, content_type is a non-multipart MIME type (e.g. image/jpeg, image/png, video/mp4, video/quicktime, audio/mp4, application/pdf), and data_base64 is canonical standard base64 on one line. To send multiple photos/videos, propose one android_messages.send_message mutation per file in the same request."},
 				},
 				Example: map[string]any{
 					"type":      AndroidMessagesSendMessageOperation,
@@ -609,10 +610,11 @@ func MutationHelp() MutationHelpDocument {
 					"recipient": "+13105550123",
 					"text":      "Running 10 minutes late, sorry!",
 				},
-				ExtraNotes: "Nothing is sent until a human approves the request; the review shows the exact number(s), the contact card(s) each belongs to, and the latest messages exchanged with it on the Pixel or the iPhone before it (for a group: the latest messages in the group with exactly those members), and warns when a number is on no card, has never been texted, or the group does not exist yet. The reviewer can edit the words before approving; approval sends the stored (edited) text; the numbers are not editable. " +
+				ExtraNotes: "Nothing is sent until a human approves the request; the review shows the exact number(s), the contact card(s) each belongs to, any attached media preview/link, and the latest messages exchanged with it on the Pixel or the iPhone before it (for a group: the latest messages in the group with exactly those members), and warns when a number is on no card, has never been texted, or the group does not exist yet. The reviewer can edit the words/caption before approving; approval sends the stored (edited) text and exact snapshotted attachment bytes; the numbers and attachments are not editable. " +
 					"A group text: {\"type\":\"" + AndroidMessagesSendMessageOperation + "\",\"account\":\"you@example.com\",\"recipients\":[\"+13105550123\",\"+13105550199\"],\"text\":\"Meet each other!\"}. " +
-					"Executed by the resident android-messages worker, which asks the Pixel to send through Google Messages' own background send service (no screen, works while the phone is locked), so it normally sends within seconds of approval; Messages picks RCS or SMS/MMS for the conversation itself. " +
-					"One approval sends one message: before every attempt the phone looks in Google Messages' database for an outgoing message with the same text in the conversation with the same number (or with exactly the same group members) since approval, and records an already-sent match as success instead of sending again. " +
+					"A photo or video (caption optional): {\"type\":\"" + AndroidMessagesSendMessageOperation + "\",\"account\":\"you@example.com\",\"recipient\":\"+13105550123\",\"text\":\"Look at this\",\"attachments\":[{\"filename\":\"clip.mp4\",\"content_type\":\"video/mp4\",\"data_base64\":\"...\"}]}. " +
+					"Executed by the resident android-messages worker, which stages any attachment in Google Messages' MediaScratchFileProvider on the Pixel and asks Messages' background send service (no screen, works while locked) to send it; Messages picks RCS or SMS/MMS for the conversation itself. " +
+					"One approval sends one message: before every attempt the phone checks Google Messages' database for an outgoing message matching the text and/or attachment MIME family in the conversation with the same number (or exact group members) since approval, and records an already-sent match as success instead of sending again. " +
 					"The result JSON carries the sent message's protocol (rcs/sms/mms) and status. apple_messages.send_message is retired.",
 			},
 			{

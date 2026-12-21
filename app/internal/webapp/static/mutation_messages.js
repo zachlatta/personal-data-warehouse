@@ -701,7 +701,7 @@ export function renderGmailEmail(request, mutation, actions = {}) {
 
 // --- shared plain-text message composer (Slack & SMS/Android Messages) ------
 
-function renderMessageTextComposer({ request, mutation, baselineText, hint, saveFn, actions, ariaLabel }) {
+function renderMessageTextComposer({ request, mutation, baselineText, hint, saveFn, actions, ariaLabel, allowEmpty = false }) {
   const form = h("form", "slack-compose-form");
   const editor = h("textarea", "slack-compose-text");
   editor.value = baselineText;
@@ -752,7 +752,7 @@ function renderMessageTextComposer({ request, mutation, baselineText, hint, save
   async function save({ reload = true } = {}) {
     errorNode.textContent = "";
     const text = editor.value.trim();
-    if (!text) {
+    if (!text && !allowEmpty) {
       errorNode.textContent = "The message cannot be empty.";
       notifyLayout(actions);
       throw new Error("The message cannot be empty.");
@@ -903,6 +903,12 @@ export function renderSlackSendMessage(request, mutation, actions = {}) {
 
 // --- android_messages / SMS send_message ------------------------------------
 
+function formatAttachmentSize(n) {
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + " MiB";
+  if (n >= 1024) return (n / 1024).toFixed(1) + " KiB";
+  return n + " B";
+}
+
 export function renderTextMessage(request, mutation, actions = {}) {
   const compact = !!actions.compact;
   const view = V.textMessageView(mutation);
@@ -977,17 +983,67 @@ export function renderTextMessage(request, mutation, actions = {}) {
   composeHead.appendChild(h("h4", "", view.sent ? "Message sent" : "Message"));
   if (view.edited) composeHead.appendChild(h("span", "m", "edited in review"));
   compose.appendChild(composeHead);
+  if (view.attachments && view.attachments.length) {
+    const attList = h("div", "text-attachments");
+    for (const att of view.attachments) {
+      const card = h("div", "text-attachment");
+      const ct = (att.contentType || "").toLowerCase();
+      if (att.url) {
+        if (ct.startsWith("image/") && ct !== "image/svg+xml") {
+          const img = h("img", "text-attachment-media");
+          img.src = att.url;
+          img.alt = att.filename || "Attached image";
+          img.style.maxWidth = "100%";
+          img.style.maxHeight = "320px";
+          img.style.borderRadius = "8px";
+          card.appendChild(img);
+        } else if (ct.startsWith("video/")) {
+          const vid = h("video", "text-attachment-media");
+          vid.src = att.url;
+          vid.controls = true;
+          vid.preload = "metadata";
+          vid.style.maxWidth = "100%";
+          vid.style.maxHeight = "320px";
+          vid.style.borderRadius = "8px";
+          card.appendChild(vid);
+        } else if (ct.startsWith("audio/")) {
+          const aud = h("audio", "text-attachment-media");
+          aud.src = att.url;
+          aud.controls = true;
+          aud.preload = "metadata";
+          card.appendChild(aud);
+        }
+      }
+      const metaParts = [att.contentType, att.sizeBytes ? formatAttachmentSize(att.sizeBytes) : ""].filter(Boolean).join(" · ");
+      const label = h("div", "text-attachment-meta");
+      if (att.url) {
+        const link = h("a", "", att.filename || "Attachment");
+        link.href = att.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        label.appendChild(link);
+      } else {
+        label.appendChild(h("strong", "", att.filename || "Attachment"));
+      }
+      if (metaParts) label.appendChild(h("span", "m", " (" + metaParts + ")"));
+      card.appendChild(label);
+      attList.appendChild(card);
+    }
+    compose.appendChild(attList);
+  }
+  const hasAttachments = !!(view.attachments && view.attachments.length);
   if (pending && view.editable && actions.saveTextMessage) {
     compose.appendChild(renderMessageTextComposer({
       request,
       mutation,
       baselineText: view.text,
-      hint: "Plain text.",
+      hint: hasAttachments ? "Optional caption (plain text)." : "Plain text.",
       saveFn: actions.saveTextMessage,
       actions,
-      ariaLabel: "Text message",
+      ariaLabel: hasAttachments ? "Optional caption" : "Text message",
+      allowEmpty: hasAttachments,
     }));
-  } else {
+  } else if (view.text || !hasAttachments) {
     compose.appendChild(pre(view.text));
   }
   article.appendChild(compose);

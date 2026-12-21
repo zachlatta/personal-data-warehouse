@@ -1421,6 +1421,25 @@ test('an unchecked Pixel group text warns and still names it a group', () => {
   assert.equal(review.warnings.length, 1);
 });
 
+test('textMessageReview exposes attachments and rejects unsafe attachment URLs', () => {
+  const review = textMessageReview({
+    provider: 'android_messages', operation: 'android_messages.send_message',
+    payload: { recipient: '+15550100100', text: '' },
+    preview: { text_message: {
+      recipient: '+15550100100', warnings: [],
+      attachments: [
+        { filename: 'clip.mp4', content_type: 'video/mp4', size_bytes: 4096, sha256: 'abc', url: 'https://pdw.example/mutation-review/inline/requests/r1/mutations/m1/attachments/0?exp=1&sig=s' },
+        { filename: 'evil.jpg', content_type: 'image/jpeg', size_bytes: 10, sha256: 'def', url: 'javascript:alert(1)' },
+      ],
+    } },
+  });
+  assert.equal(review.attachments.length, 2);
+  assert.equal(review.attachments[0].filename, 'clip.mp4');
+  assert.equal(review.attachments[0].contentType, 'video/mp4');
+  assert.equal(review.attachments[0].url, 'https://pdw.example/mutation-review/inline/requests/r1/mutations/m1/attachments/0?exp=1&sig=s');
+  assert.equal(review.attachments[1].url, '');
+});
+
 test('policyBadge shows a dry run as would auto-approve and says why a policy did not cover a request', async () => {
   const { policyBadge } = await import('./mutation-review.ts');
   assert.equal(policyBadge({}), null);

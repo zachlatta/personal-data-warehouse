@@ -953,6 +953,42 @@ texts because a group could not be queued.
 - **Check by hand:** `... android-messages-device find --recipient '+1...,+1...' --text
   ... --since ...` reads the group the same way, read-only.
 
+### Media attachments (photos, videos, audio, files)
+
+`android_messages.send_message` accepts an optional `attachments` array (at most 1 file per
+message, up to 20 MiB decoded: `{filename, content_type, data_base64}`), with or without a
+`text` caption, for both one-to-one and group conversations. To send multiple photos or
+videos, propose one `android_messages.send_message` mutation per file in the same request.
+
+- **How the phone stages and sends it.** Read from Google Messages
+  `messages.android_20261203_04_RC03`: `NoConfirmationSmsSendService` passes the intent to
+  its MAPI intent parser, which reads `android.intent.extra.STREAM` (`Uri`) and the intent's
+  MIME type (`-t <content_type>`), and validates the URI against
+  `BugleAttachmentSecurityFilter`. That filter explicitly allows Google Messages' own
+  `MediaScratchFileProvider` (`content://com.google.android.apps.messaging.shared.datamodel.MediaScratchFileProvider/<id>?ext=<ext>`),
+  backed by `/data/data/com.google.android.apps.messaging/cache/mediascratchspace/<id>.<ext>`
+  (path tokens restricted to `[A-Za-z0-9-]`). Before invoking `am startservice`, the Pixel
+  half writes the verified bytes there, matches the directory's UID/GID and SELinux
+  `security.selinux` label, prunes stale `pdw-*` files older than 24 h, and passes `-t
+  <content_type> --eu android.intent.extra.STREAM <uri>` (omitting `EXTRA_TEXT` when there
+  is no caption). Google Messages then sends the media over RCS (or MMS fallback).
+- **Old phone binaries refuse attachments.** When a request carries attachments,
+  `SSHTransport` passes `--with-attachments` to `pdw mutations android-messages-device send`,
+  so a phone binary from before attachment support refuses the unknown flag (`failed_retryable`,
+  nothing sent) instead of silently sending text without the media.
+- **One approval sends one message.** `BugleDB.FindSent` matches outgoing messages in the
+  same conversation since approval that carry a non-text media part matching the MIME type
+  (exact match, or same `image/*` / `video/*` / `audio/*` family to tolerate Messages'
+  transcoding on send) plus the trimmed caption (or the absence of text when captionless).
+  `android-messages-device find --content-type <mime>` checks media sends read-only.
+- **Review.** `hydrateAndroidMessagesPreviews` strips `data_base64` from `payload.attachments`
+  on every read so review JSON and push alerts stay small. `attachTextMessageAttachmentURLs`
+  attaches short-lived HMAC-signed preview URLs
+  (`/mutation-review/inline/requests/{id}/mutations/{id}/attachments/{index}?exp=...&sig=...`),
+  verifying `sha256` on read and serving active types (`text/html`, `image/svg+xml`, etc.) as
+  sandboxed `attachment` downloads. Web, inline MCP App, and mobile reviews render inline
+  media previews and allow editing or clearing the optional caption before approval.
+
 ## Marking texts read (apple_messages.mark_read)
 
 `apple_messages.mark_read` marks one one-to-one conversation read on the Mac that syncs

@@ -36,9 +36,9 @@ const (
 	DefaultDevicePDW = "/data/adb/modules/pdw-android-messages/bin/pdw"
 )
 
-// transportTimeout bounds one SSH round trip: connecting, the duplicate
-// check, the send and the device's own verifyWait.
-var transportTimeout = 2 * time.Minute
+// transportTimeout bounds one SSH round trip: connecting, transferring any
+// media attachment, the duplicate check, the send and the device's verifyWait.
+var transportTimeout = 5 * time.Minute
 
 // Transport runs the device half with this request on stdin and returns
 // what it printed.
@@ -79,12 +79,23 @@ func SSHTransport(getenv func(string) string) Transport {
 	return func(request []byte) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), transportTimeout)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "ssh",
+		args := []string{
 			"-o", "BatchMode=yes",
 			"-o", "ConnectTimeout=20",
 			"-o", "ServerAliveInterval=10",
 			host,
-			devicePDW, "mutations", "android-messages-device", "send")
+			devicePDW, "mutations", "android-messages-device", "send",
+		}
+		// Pass --with-attachments when media is present so a phone binary from
+		// before attachment support refuses the unknown flag instead of
+		// silently sending text without the attachment.
+		var probe struct {
+			Attachments []json.RawMessage `json:"attachments"`
+		}
+		if json.Unmarshal(request, &probe) == nil && len(probe.Attachments) > 0 {
+			args = append(args, "--with-attachments")
+		}
+		cmd := exec.CommandContext(ctx, "ssh", args...)
 		cmd.Stdin = bytes.NewReader(request)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
@@ -156,8 +167,12 @@ func (e *Executor) Execute(mutation queue.Mutation) queue.Result {
 		return queue.Result{Status: queue.StatusFailedTerminal, Error: err.Error() + "; nothing was sent"}
 	}
 	text := stringValue(payload["text"])
-	if strings.TrimSpace(text) == "" {
-		return queue.Result{Status: queue.StatusFailedTerminal, Error: "payload has no text"}
+	attachments, err := payloadAttachments(payload)
+	if err != nil {
+		return queue.Result{Status: queue.StatusFailedTerminal, Error: err.Error() + "; nothing was sent"}
+	}
+	if strings.TrimSpace(text) == "" && len(attachments) == 0 {
+		return queue.Result{Status: queue.StatusFailedTerminal, Error: "payload has no text or attachments"}
 	}
 	if len(e.allowed) > 0 {
 		for _, recipient := range recipients {
@@ -176,7 +191,12 @@ func (e *Executor) Execute(mutation queue.Mutation) queue.Result {
 	// Messages stamps a row with the phone's clock; a minute of slack covers
 	// a phone and a warehouse that disagree slightly.
 	since = since.Add(-time.Minute)
-	deviceRequest := DeviceRequest{MutationID: mutation.ID, Text: text, Since: since.UTC()}
+	deviceRequest := DeviceRequest{
+		MutationID:  mutation.ID,
+		Text:        text,
+		Attachments: attachments,
+		Since:       since.UTC(),
+	}
 	if group {
 		deviceRequest.Recipients = recipients
 	} else {
@@ -207,6 +227,9 @@ func (e *Executor) Execute(mutation queue.Mutation) queue.Result {
 		resultJSON["recipients"] = recipients
 	} else {
 		resultJSON["recipient"] = recipients[0]
+	}
+	if len(attachments) > 0 {
+		resultJSON["attachment_count"] = len(attachments)
 	}
 	if result.Message != nil {
 		resultJSON["bugle_id"] = result.Message.BugleID
@@ -272,4 +295,56 @@ func stringValue(value any) string {
 		return text
 	}
 	return ""
+}
+
+func int64Value(value any) int64 {
+	switch v := value.(type) {
+	case int:
+		return int64(v)
+	case int64:
+		return v
+	case float64:
+		return int64(v)
+	}
+	return 0
+}
+
+func payloadAttachments(payload map[string]any) ([]DeviceAttachment, error) {
+	raw, ok := payload["attachments"]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	var items []map[string]any
+	switch typed := raw.(type) {
+	case []any:
+		for _, item := range typed {
+			m, ok := item.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("payload attachment is not an object")
+			}
+			items = append(items, m)
+		}
+	case []map[string]any:
+		items = typed
+	default:
+		return nil, fmt.Errorf("payload attachments is not a list")
+	}
+	if len(items) > MaxAttachments {
+		return nil, fmt.Errorf("payload carries %d attachments; at most %d supported per message", len(items), MaxAttachments)
+	}
+	out := make([]DeviceAttachment, 0, len(items))
+	for _, item := range items {
+		att := DeviceAttachment{
+			Filename:    stringValue(item["filename"]),
+			ContentType: stringValue(item["content_type"]),
+			DataBase64:  stringValue(item["data_base64"]),
+			SizeBytes:   int64Value(item["size_bytes"]),
+			SHA256:      stringValue(item["sha256"]),
+		}
+		if _, _, err := decodeDeviceAttachment(att); err != nil {
+			return nil, err
+		}
+		out = append(out, att)
+	}
+	return out, nil
 }

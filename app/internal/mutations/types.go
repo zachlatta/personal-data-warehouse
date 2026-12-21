@@ -232,7 +232,10 @@ type MutationInput struct {
 	// value as proposed, so a comma-joined string is refused, not dropped.
 	Recipients    []string
 	RecipientsRaw any
-	Service       string
+	// AttachmentsRaw is the attachments array as proposed on
+	// android_messages.send_message, validated strictly in android_messages.go.
+	AttachmentsRaw any
+	Service        string
 	Chat          string
 	// Raw is the entry as proposed. Types that refuse unknown keys (the Gmail
 	// filter and label types) validate against it.

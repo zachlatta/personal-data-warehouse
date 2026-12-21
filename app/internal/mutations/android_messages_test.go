@@ -1,10 +1,17 @@
 package mutations
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func androidMessagesService(t *testing.T) (*Service, *recordingStore) {
@@ -369,4 +376,206 @@ func TestUpdatedTextMessagePayloadKeepsAGroupsMembers(t *testing.T) {
 	if message["group"] != true || len(stringSliceFromAny(message["recipients"])) != 2 || message["text"] != "Final." {
 		t.Fatalf("preview rebuilt from the payload = %#v", message)
 	}
+}
+
+func TestProposeAndroidMessagesWithVideoAndPhotoAttachments(t *testing.T) {
+	videoBytes := []byte("fake-mp4-video-payload")
+	videoB64 := base64.StdEncoding.EncodeToString(videoBytes)
+	videoSum := sha256.Sum256(videoBytes)
+	videoSHA := hex.EncodeToString(videoSum[:])
+
+	// 1:1 video + caption.
+	mutation, err := proposeOneText(t, map[string]any{
+		"recipient": "+15550100100",
+		"text":      "Check out this clip!  \n",
+		"attachments": []any{map[string]any{
+			"filename":     "clip.mp4",
+			"content_type": "VIDEO/MP4",
+			"data_base64":  videoB64,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("ProposeMutation(video+caption): %v", err)
+	}
+	if mutation.Title != "Text +15550100100 (clip.mp4)" {
+		t.Fatalf("title = %q", mutation.Title)
+	}
+	if mutation.Payload["text"] != "Check out this clip!" {
+		t.Fatalf("payload text = %q", mutation.Payload["text"])
+	}
+	payloadAtts := mapSliceFromAny(mutation.Payload["attachments"])
+	if len(payloadAtts) != 1 || payloadAtts[0]["filename"] != "clip.mp4" ||
+		payloadAtts[0]["content_type"] != "video/mp4" ||
+		payloadAtts[0]["data_base64"] != videoB64 ||
+		payloadAtts[0]["sha256"] != videoSHA ||
+		int64FromAny(payloadAtts[0]["size_bytes"]) != int64(len(videoBytes)) {
+		t.Fatalf("payload attachments = %#v", payloadAtts)
+	}
+	preview := mapFromAny(mutation.Preview["text_message"])
+	previewAtts := mapSliceFromAny(preview["attachments"])
+	if len(previewAtts) != 1 || previewAtts[0]["filename"] != "clip.mp4" || previewAtts[0]["sha256"] != videoSHA {
+		t.Fatalf("preview attachments = %#v", previewAtts)
+	}
+	if _, leaked := previewAtts[0]["data_base64"]; leaked {
+		t.Fatalf("preview must never carry data_base64: %#v", previewAtts[0])
+	}
+	effect := stringFromAny(preview["effect"])
+	if !strings.Contains(effect, "video/mp4") || !strings.Contains(effect, "MMS") {
+		t.Fatalf("effect = %q", effect)
+	}
+
+	// Photo-only (no caption text).
+	photoB64 := base64.StdEncoding.EncodeToString([]byte("fake-jpeg"))
+	photoMut, err := proposeOneText(t, map[string]any{
+		"recipient": "+15550100100",
+		"attachments": []any{map[string]any{
+			"filename":     "photo.jpg",
+			"content_type": "image/jpeg",
+			"data_base64":  photoB64,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("ProposeMutation(photo-only): %v", err)
+	}
+	if photoMut.Payload["text"] != "" {
+		t.Fatalf("photo-only text = %q, want empty", photoMut.Payload["text"])
+	}
+
+	// Group text with attachment.
+	groupMut, err := proposeOneText(t, map[string]any{
+		"recipients": []any{"+15550100100", "+15550100101"},
+		"attachments": []any{map[string]any{
+			"filename":     "clip.mp4",
+			"content_type": "video/mp4",
+			"data_base64":  videoB64,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("ProposeMutation(group+video): %v", err)
+	}
+	if groupMut.Title != "Group text +15550100100, +15550100101 (clip.mp4)" {
+		t.Fatalf("group title = %q", groupMut.Title)
+	}
+
+	// Read-time strip removes data_base64 from payload while keeping metadata.
+	stripped := stripAndroidMessagesAttachmentBytes([]Mutation{{
+		Provider:  AndroidMessagesProvider,
+		Operation: AndroidMessagesSendMessageOperation,
+		Payload:   mutation.Payload,
+		Preview:   mutation.Preview,
+	}})
+	strippedAtts := mapSliceFromAny(stripped[0].Payload["attachments"])
+	if len(strippedAtts) != 1 || strippedAtts[0]["filename"] != "clip.mp4" {
+		t.Fatalf("stripped attachments = %#v", strippedAtts)
+	}
+	if _, leaked := strippedAtts[0]["data_base64"]; leaked {
+		t.Fatalf("stripped payload leaked data_base64: %#v", strippedAtts[0])
+	}
+}
+
+func TestProposeAndroidMessagesRefusesInvalidAttachments(t *testing.T) {
+	validAtt := map[string]any{
+		"filename":     "a.jpg",
+		"content_type": "image/jpeg",
+		"data_base64":  base64.StdEncoding.EncodeToString([]byte("img")),
+	}
+	tooBig := base64.StdEncoding.EncodeToString(make([]byte, androidMessagesMaxAttachmentBytes+1))
+	cases := []struct {
+		name  string
+		entry map[string]any
+		want  string
+	}{
+		{"singular attachment key", map[string]any{"recipient": "+15550100100", "attachment": validAtt}, "use attachments"},
+		{"non-array attachments", map[string]any{"recipient": "+15550100100", "attachments": validAtt}, "must be a JSON array"},
+		{"two attachments", map[string]any{"recipient": "+15550100100", "attachments": []any{validAtt, validAtt}}, "at most 1 file per message"},
+		{"unknown field", map[string]any{"recipient": "+15550100100", "attachments": []any{map[string]any{"filename": "a.jpg", "content_type": "image/jpeg", "data_base64": "YQ==", "url": "https://example.com"}}}, "unknown field"},
+		{"path traversal filename", map[string]any{"recipient": "+15550100100", "attachments": []any{map[string]any{"filename": "../a.jpg", "content_type": "image/jpeg", "data_base64": "YQ=="}}}, "filename"},
+		{"multipart content_type", map[string]any{"recipient": "+15550100100", "attachments": []any{map[string]any{"filename": "a.bin", "content_type": "multipart/mixed", "data_base64": "YQ=="}}}, "content_type"},
+		{"invalid base64", map[string]any{"recipient": "+15550100100", "attachments": []any{map[string]any{"filename": "a.jpg", "content_type": "image/jpeg", "data_base64": "not-base64!"}}}, "invalid standard base64"},
+		{"newline in base64", map[string]any{"recipient": "+15550100100", "attachments": []any{map[string]any{"filename": "a.jpg", "content_type": "image/jpeg", "data_base64": "YQ==\n"}}}, "standard base64"},
+		{"empty data", map[string]any{"recipient": "+15550100100", "attachments": []any{map[string]any{"filename": "a.jpg", "content_type": "image/jpeg", "data_base64": ""}}}, "standard base64"},
+		{"too large", map[string]any{"recipient": "+15550100100", "attachments": []any{map[string]any{"filename": "big.mp4", "content_type": "video/mp4", "data_base64": tooBig}}}, "at most 20 MiB"},
+		{"empty array and no text", map[string]any{"recipient": "+15550100100", "attachments": []any{}}, "must include text"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := proposeOneText(t, tc.entry); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want it to mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestUpdatedTextMessageAllowsClearingCaptionWhenAttachmentPresent(t *testing.T) {
+	att := map[string]any{
+		"filename":     "clip.mp4",
+		"content_type": "video/mp4",
+		"data_base64":  "YQ==",
+		"size_bytes":   1,
+		"sha256":       "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+	}
+	mutation := Mutation{
+		Provider:  AndroidMessagesProvider,
+		Operation: AndroidMessagesSendMessageOperation,
+		Title:     "Text +15550100100 (clip.mp4)",
+		Payload:   map[string]any{"recipient": "+15550100100", "text": "Draft caption", "attachments": []any{att}},
+		Preview:   map[string]any{},
+	}
+	payload, preview, _, err := updatedTextMessagePayload(mutation, UpdateTextMessageMutationInput{Text: ""})
+	if err != nil {
+		t.Fatalf("clearing caption on attachment message failed: %v", err)
+	}
+	if payload["text"] != "" {
+		t.Fatalf("payload text = %q, want empty", payload["text"])
+	}
+	if len(mapSliceFromAny(payload["attachments"])) != 1 {
+		t.Fatalf("payload lost attachments: %#v", payload)
+	}
+	msgPreview := mapFromAny(preview["text_message"])
+	if len(mapSliceFromAny(msgPreview["attachments"])) != 1 {
+		t.Fatalf("preview lost attachments: %#v", msgPreview)
+	}
+}
+
+func TestTextMessageAttachmentFromPayloadAndHTTPHeaders(t *testing.T) {
+	raw := []byte("hello-video")
+	sum := sha256.Sum256(raw)
+	payload := map[string]any{
+		"attachments": []any{map[string]any{
+			"filename":     "demo.mp4",
+			"content_type": "video/mp4",
+			"data_base64":  base64.StdEncoding.EncodeToString(raw),
+			"sha256":       hex.EncodeToString(sum[:]),
+		}},
+	}
+	file, err := textMessageAttachmentFromPayload("m1", payload, 0)
+	if err != nil || !bytes.Equal(file.Data, raw) || file.ContentType != "video/mp4" || file.Filename != "demo.mp4" {
+		t.Fatalf("file = %+v, err = %v", file, err)
+	}
+	if _, err := textMessageAttachmentFromPayload("m1", payload, 1); err != ErrTextMessageAttachmentMissing {
+		t.Fatalf("out of bounds err = %v, want ErrTextMessageAttachmentMissing", err)
+	}
+
+	// Safe media serves inline; active HTML serves as sandboxed attachment.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/test", nil)
+	writeTextMessageAttachmentHTTP(rec, req, file)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "video/mp4" || !strings.HasPrefix(rec.Header().Get("Content-Disposition"), "inline") {
+		t.Fatalf("video headers = %v, code = %d", rec.Header(), rec.Code)
+	}
+
+	recHTML := httptest.NewRecorder()
+	writeTextMessageAttachmentHTTP(recHTML, req, TextMessageAttachmentFile{
+		Filename: "page.html", ContentType: "text/html", Data: []byte("<script>alert(1)</script>"),
+	})
+	if !strings.HasPrefix(recHTML.Header().Get("Content-Disposition"), "attachment") || recHTML.Header().Get("Content-Security-Policy") != "sandbox" {
+		t.Fatalf("html headers = %v", recHTML.Header())
+	}
+
+	// Tampered sha256 is refused.
+	payload["attachments"].([]any)[0].(map[string]any)["sha256"] = strings.Repeat("0", 64)
+	if _, err := textMessageAttachmentFromPayload("m1", payload, 0); err != ErrTextMessageAttachmentCorrupt {
+		t.Fatalf("tampered sha256 err = %v, want ErrTextMessageAttachmentCorrupt", err)
+	}
+	_ = time.Second
 }

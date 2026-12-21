@@ -327,6 +327,7 @@ func (s *Service) requestPageItem(r *http.Request, requestID string, page Mutati
 	}
 	item := s.requestJSON(request, true)
 	s.attachPrintDocumentURLs(item, request)
+	s.attachTextMessageAttachmentURLs(item, request)
 	var nextOffset any
 	if next := page.Offset + read; read > 0 && next < request.MutationCount {
 		nextOffset = next
@@ -356,6 +357,36 @@ func (s *Service) attachPrintDocumentURLs(item map[string]any, request Request) 
 		printPreview := cloneMap(mapFromAny(preview["print_document"]))
 		printPreview["pdf_url"] = s.printDocumentInlineURL(request.ID, m.ID)
 		preview["print_document"] = printPreview
+		rawMutations[i]["preview"] = preview
+	}
+}
+
+func (s *Service) attachTextMessageAttachmentURLs(item map[string]any, request Request) {
+	if s.printDocSigner == nil {
+		return
+	}
+	rawMutations, ok := item["mutations"].([]map[string]any)
+	if !ok {
+		return
+	}
+	for i, m := range request.Mutations {
+		if i >= len(rawMutations) || m.Operation != AndroidMessagesSendMessageOperation {
+			continue
+		}
+		preview := cloneMap(m.Preview)
+		msgPreview := cloneMap(mapFromAny(preview["text_message"]))
+		rawAttachments := mapSliceFromAny(msgPreview["attachments"])
+		if len(rawAttachments) == 0 {
+			continue
+		}
+		withURLs := make([]map[string]any, 0, len(rawAttachments))
+		for idx, att := range rawAttachments {
+			cloned := cloneMap(att)
+			cloned["url"] = s.textMessageAttachmentInlineURL(request.ID, m.ID, idx)
+			withURLs = append(withURLs, cloned)
+		}
+		msgPreview["attachments"] = withURLs
+		preview["text_message"] = msgPreview
 		rawMutations[i]["preview"] = preview
 	}
 }

@@ -108,6 +108,14 @@ export type TextMessageRecent = { at: string; isFromMe: boolean; actor: string; 
 
 export type TextMessageMember = { recipient: string; name: string; hasHistory: boolean };
 
+export type TextMessageAttachment = {
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+  sha256: string;
+  url: string;
+};
+
 export type TextMessageReview = {
   heading: string;
   // A group text goes to one conversation with every member.
@@ -118,6 +126,7 @@ export type TextMessageReview = {
   // The contact name, or a group's members by name (number when unnamed).
   recipientName: string;
   text: string;
+  attachments: TextMessageAttachment[];
   edited: boolean;
   effect: string;
   recent: TextMessageRecent[];
@@ -166,6 +175,21 @@ export function textMessageReview(mutation: MutationLike): TextMessageReview {
   const sent = Number(result.bugle_id) > 0 || result.already_sent === true
     ? { protocol: text(result.protocol).toUpperCase(), alreadySent: result.already_sent === true, state: text(result.state) }
     : null;
+  const rawAttachments = Array.isArray(preview.attachments) && preview.attachments.length
+    ? preview.attachments
+    : (Array.isArray(payload.attachments) ? payload.attachments : []);
+  const attachments: TextMessageAttachment[] = rawAttachments.map((item) => {
+    const att = asRecord(item);
+    const rawUrl = text(att.url);
+    const url = (rawUrl.startsWith('/') && !rawUrl.startsWith('//')) || rawUrl.startsWith('https://') || rawUrl.startsWith('http://') ? rawUrl : '';
+    return {
+      filename: text(att.filename),
+      contentType: text(att.content_type),
+      sizeBytes: Number(att.size_bytes) || 0,
+      sha256: text(att.sha256),
+      url,
+    };
+  }).filter((att) => att.filename || att.contentType);
   const memberNames = members.map((member) => member.name || member.recipient).join(', ');
   return {
     heading: group ? `Group text ${memberNames}` : names.length ? `Text ${names.join(' / ')}` : `Text ${recipient}`,
@@ -174,6 +198,7 @@ export function textMessageReview(mutation: MutationLike): TextMessageReview {
     recipient,
     recipientName: group ? memberNames : names.join(' / '),
     text: text(payload.text) || text(preview.text),
+    attachments,
     edited: preview.edited === true,
     effect: text(preview.effect) || (group
       ? `Sends this text as Zach from Google Messages on his Pixel to one group conversation with ${recipient}, starting the group if it does not exist yet. Everyone in it sees every member's number and every reply. It cannot be unsent once delivered.`

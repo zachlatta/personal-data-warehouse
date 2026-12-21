@@ -1584,6 +1584,14 @@ export function textMessageView(mutation) {
     service: trimStr(message.service),
     text: str(message.text),
   })).reverse();
+  const rawAttachments = mapSlice(preview.attachments).length ? mapSlice(preview.attachments) : mapSlice(payload.attachments);
+  const attachments = rawAttachments.map((att) => ({
+    filename: trimStr(att.filename),
+    contentType: trimStr(att.content_type),
+    sizeBytes: Number(att.size_bytes) || 0,
+    sha256: trimStr(att.sha256),
+    url: safeReviewMediaURL(att.url),
+  })).filter((att) => att.filename || att.contentType);
   const heading = group
     ? "Group text " + members.map((member) => member.name || member.recipient).join(", ")
     : (names.length ? "Text " + names.join(" / ") : "Text " + recipient);
@@ -1596,9 +1604,10 @@ export function textMessageView(mutation) {
     recipient,
     recipientName: names.join(" / "),
     service,
-    serviceLabel: android ? "RCS, or SMS when they have no RCS (Google Messages decides)" : (service === "auto" ? "existing conversation (iMessage if none)" : service),
+    serviceLabel: android ? "RCS, or SMS/MMS when they have no RCS (Google Messages decides)" : (service === "auto" ? "existing conversation (iMessage if none)" : service),
     from: android ? "Google Messages on the Pixel" : "Messages on the Mac",
     text: str(payload.text) || str(preview.text),
+    attachments,
     edited: preview.edited === true,
     recent,
     warnings,
@@ -1742,11 +1751,8 @@ export function gmailSettingsView(mutation) {
   };
 }
 
-export function printDocumentPDFLink(mutation) {
-  if (!mutation || mutation.operation !== "printer.print_document") return "";
-  const preview = asMap(mutation.preview);
-  const doc = asMap(preview.print_document);
-  const raw = trimStr(doc.pdf_url);
+export function safeReviewMediaURL(value) {
+  const raw = trimStr(value);
   if (!raw) return "";
   if (raw.startsWith("/") && !raw.startsWith("//")) return raw;
   try {
@@ -1755,4 +1761,11 @@ export function printDocumentPDFLink(mutation) {
   } catch {
     return "";
   }
+}
+
+export function printDocumentPDFLink(mutation) {
+  if (!mutation || mutation.operation !== "printer.print_document") return "";
+  const preview = asMap(mutation.preview);
+  const doc = asMap(preview.print_document);
+  return safeReviewMediaURL(doc.pdf_url);
 }

@@ -30,12 +30,17 @@
 package androidmessages
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -46,12 +51,27 @@ const (
 	// DefaultDatabasePath is Google Messages' database on the phone.
 	DefaultDatabasePath = "/data/data/com.google.android.apps.messaging/databases/bugle_db"
 
+	// DefaultMediaScratchDir is the cache directory behind Google Messages'
+	// MediaScratchFileProvider, which BugleAttachmentSecurityFilter explicitly
+	// allows for NoConfirmationSmsSendService EXTRA_STREAM attachments.
+	DefaultMediaScratchDir = "/data/data/com.google.android.apps.messaging/cache/mediascratchspace"
+
+	// MediaScratchProviderAuthority is the ContentProvider authority serving
+	// files from DefaultMediaScratchDir.
+	MediaScratchProviderAuthority = "com.google.android.apps.messaging.shared.datamodel.MediaScratchFileProvider"
+
 	// SendService is Messages' background send service. Its intent filter
 	// is RESPOND_VIA_MESSAGE on sms:/smsto:, guarded by
 	// SEND_RESPOND_VIA_MESSAGE, which root holds.
-	SendService      = "com.google.android.apps.messaging/.shared.NoConfirmationSmsSendService"
-	SendAction       = "android.intent.action.RESPOND_VIA_MESSAGE"
-	SendTextExtraKey = "android.intent.extra.TEXT"
+	SendService        = "com.google.android.apps.messaging/.shared.NoConfirmationSmsSendService"
+	SendAction         = "android.intent.action.RESPOND_VIA_MESSAGE"
+	SendTextExtraKey   = "android.intent.extra.TEXT"
+	SendStreamExtraKey = "android.intent.extra.STREAM"
+
+	// MaxAttachmentBytes bounds one staged media attachment (20 MiB decoded).
+	MaxAttachmentBytes = 20 << 20
+	// MaxAttachments bounds attachments per single send intent.
+	MaxAttachments = 1
 )
 
 // Outcomes the device reports. The porygon half maps them onto queue
@@ -72,22 +92,44 @@ const (
 
 var (
 	// verifyWait bounds how long the device waits for Messages to finish a
-	// send. Messages writes the row as it queues the send and updates its
+	// text send. Messages writes the row as it queues the send and updates its
 	// status when the network answers; RCS answers in a second or two.
 	verifyWait = 30 * time.Second
-	verifyPoll = time.Second
+	// verifyWaitMedia bounds verification for media sends (photos/videos),
+	// which upload to RCS/MMS before flipping to sent/delivered.
+	verifyWaitMedia = 60 * time.Second
+	verifyPoll      = time.Second
 )
+
+// DeviceAttachment is one media file (photo, video, audio, document) to send
+// alongside or instead of text.
+type DeviceAttachment struct {
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type"`
+	DataBase64  string `json:"data_base64"`
+	SizeBytes   int64  `json:"size_bytes,omitempty"`
+	SHA256      string `json:"sha256,omitempty"`
+}
+
+// StagedAttachment is a file written into Messages' MediaScratchFileProvider
+// directory and ready to pass via EXTRA_STREAM.
+type StagedAttachment struct {
+	ContentURI  string
+	ContentType string
+	FilePath    string
+}
 
 // DeviceRequest is what the queue worker sends the phone, as JSON on stdin.
 // A one-to-one text names Recipient; a group text names Recipients and
 // leaves Recipient empty, so a phone binary from before group texts refuses
 // it (sending nothing) rather than texting one member.
 type DeviceRequest struct {
-	MutationID string    `json:"mutation_id"`
-	Recipient  string    `json:"recipient"`
-	Recipients []string  `json:"recipients,omitempty"`
-	Text       string    `json:"text"`
-	Since      time.Time `json:"since"`
+	MutationID  string             `json:"mutation_id"`
+	Recipient   string             `json:"recipient"`
+	Recipients  []string           `json:"recipients,omitempty"`
+	Text        string             `json:"text"`
+	Attachments []DeviceAttachment `json:"attachments,omitempty"`
+	Since       time.Time          `json:"since"`
 }
 
 // SentMessage is one outgoing row of bugle_db.
@@ -126,21 +168,26 @@ func outgoingState(status int64) string {
 
 // Bugle is the slice of Messages' database the device reads.
 type Bugle interface {
-	// FindSent returns the newest outgoing message with this text (ignoring
-	// surrounding whitespace), queued at or after since, in the one-to-one
-	// conversation with the number when recipients has one, or in a group
-	// conversation with exactly these members when it has several.
-	FindSent(recipients []string, text string, since time.Time) (SentMessage, bool, error)
+	// FindSent returns the newest outgoing message matching text (ignoring
+	// surrounding whitespace) and optional media contentType, queued at or
+	// after since, in the one-to-one conversation with the number when
+	// recipients has one, or in a group conversation with exactly these
+	// members when it has several.
+	FindSent(recipients []string, text string, contentType string, since time.Time) (SentMessage, bool, error)
 }
 
-// Device sends one text through Google Messages.
+// Device sends one text or media message through Google Messages.
 type Device struct {
 	Bugle Bugle
-	// SendText asks Messages to send to one number or one group; nil uses
-	// the RESPOND_VIA_MESSAGE service through `am`.
-	SendText func(recipients []string, text string) error
-	Now      func() time.Time
-	Sleep    func(time.Duration)
+	// ScratchDir is Messages' MediaScratchFileProvider directory; empty uses
+	// DefaultMediaScratchDir.
+	ScratchDir string
+	// SendMessage asks Messages to send to one number or one group with
+	// optional text and optional staged attachment; nil uses the
+	// RESPOND_VIA_MESSAGE service through `am`.
+	SendMessage func(recipients []string, text string, attachment *StagedAttachment) error
+	Now         func() time.Time
+	Sleep       func(time.Duration)
 }
 
 // Send applies one request. It never panics on bad input: every problem is
@@ -152,42 +199,76 @@ func (d *Device) Send(request DeviceRequest) DeviceResult {
 	if d.Sleep == nil {
 		d.Sleep = time.Sleep
 	}
-	if d.SendText == nil {
-		d.SendText = amSendText
+	if d.SendMessage == nil {
+		d.SendMessage = amSendMessage
 	}
 	recipients, err := requestRecipients(request)
 	if err != nil {
 		return DeviceResult{Outcome: OutcomeRefused, Error: err.Error()}
 	}
+	if len(request.Attachments) > MaxAttachments {
+		return DeviceResult{Outcome: OutcomeRefused, Error: fmt.Sprintf("at most %d attachment per message is supported, got %d", MaxAttachments, len(request.Attachments))}
+	}
 	text := strings.TrimSpace(request.Text)
-	if text == "" {
-		return DeviceResult{Outcome: OutcomeRefused, Error: "the request has no text"}
+	if text == "" && len(request.Attachments) == 0 {
+		return DeviceResult{Outcome: OutcomeRefused, Error: "the request has no text or attachments"}
+	}
+	var contentType string
+	var decodedBytes []byte
+	if len(request.Attachments) == 1 {
+		att := request.Attachments[0]
+		ct, data, err := decodeDeviceAttachment(att)
+		if err != nil {
+			return DeviceResult{Outcome: OutcomeRefused, Error: err.Error()}
+		}
+		contentType = ct
+		decodedBytes = data
 	}
 	since := request.Since
 	if since.IsZero() {
 		since = d.Now().Add(-24 * time.Hour)
 	}
-	if existing, found, err := d.Bugle.FindSent(recipients, text, since); err != nil {
+	if existing, found, err := d.Bugle.FindSent(recipients, text, contentType, since); err != nil {
 		return DeviceResult{Outcome: OutcomeRetry, Error: fmt.Sprintf("could not read Messages' database to check for an earlier send, so nothing was sent: %v", err)}
 	} else if found {
 		return DeviceResult{Outcome: OutcomeAlreadySent, Message: &existing, Verified: true}
 	}
 
+	var staged *StagedAttachment
+	if len(request.Attachments) == 1 {
+		scratchDir := d.ScratchDir
+		if scratchDir == "" {
+			scratchDir = DefaultMediaScratchDir
+		}
+		s, err := stageAttachmentFile(scratchDir, request.MutationID, request.Attachments[0], contentType, decodedBytes, d.Now())
+		if err != nil {
+			return DeviceResult{Outcome: OutcomeRetry, Error: fmt.Sprintf("could not stage attachment for Google Messages, so nothing was sent: %v", err)}
+		}
+		staged = &s
+	}
+
 	started := d.Now()
-	if err := d.SendText(recipients, request.Text); err != nil {
+	if err := d.SendMessage(recipients, request.Text, staged); err != nil {
+		if staged != nil {
+			_ = os.Remove(staged.FilePath)
+		}
 		return DeviceResult{Outcome: OutcomeRetry, Error: fmt.Sprintf("Messages' send service refused the request, so nothing was sent: %v", err)}
 	}
 
-	deadline := started.Add(verifyWait)
+	wait := verifyWait
+	if staged != nil {
+		wait = verifyWaitMedia
+	}
+	deadline := started.Add(wait)
 	var latest *SentMessage
 	for {
-		sent, found, err := d.Bugle.FindSent(recipients, text, started.Add(-time.Minute))
+		sent, found, err := d.Bugle.FindSent(recipients, text, contentType, started.Add(-time.Minute))
 		if err == nil && found {
 			latest = &sent
 			switch sent.State {
 			case "failed":
 				return DeviceResult{Outcome: OutcomeFailed, Message: latest, Verified: true,
-					Error: fmt.Sprintf("Messages marked the text failed (status %d, error %d); open Messages on the Pixel to retry or delete it", sent.Status, sent.ErrorCode)}
+					Error: fmt.Sprintf("Messages marked the message failed (status %d, error %d); open Messages on the Pixel to retry or delete it", sent.Status, sent.ErrorCode)}
 			case "sent", "delivered":
 				return DeviceResult{Outcome: OutcomeSent, Message: latest, Verified: true}
 			}
@@ -199,12 +280,13 @@ func (d *Device) Send(request DeviceRequest) DeviceResult {
 	}
 	if latest != nil {
 		// Queued in Messages, which keeps trying on its own (no signal, the
-		// recipient's RCS is slow). Sending again would make a second copy.
+		// recipient's RCS is slow, or a large video is still uploading).
+		// Sending again would make a second copy.
 		return DeviceResult{Outcome: OutcomeSent, Message: latest, Verified: false,
-			Note: fmt.Sprintf("Messages queued the text but had not finished sending it after %ds; it keeps trying on its own", int(verifyWait.Seconds()))}
+			Note: fmt.Sprintf("Messages queued the message but had not finished sending it after %ds; it keeps trying on its own", int(wait.Seconds()))}
 	}
 	return DeviceResult{Outcome: OutcomeSent, Verified: false,
-		Note: fmt.Sprintf("Messages accepted the send but the text did not appear in its database within %ds", int(verifyWait.Seconds()))}
+		Note: fmt.Sprintf("Messages accepted the send but the message did not appear in its database within %ds", int(wait.Seconds()))}
 }
 
 // requestRecipients is who a request sends to: its one Recipient, or its
@@ -283,19 +365,187 @@ func smstoURI(recipients []string) string {
 	return "smsto:" + strings.Join(recipients, ",")
 }
 
-// amSendText starts Messages' send service as root. The text travels as an
-// argv element, never through a shell.
-func amSendText(recipients []string, text string) error {
+// decodeDeviceAttachment validates and decodes one DeviceAttachment.
+func decodeDeviceAttachment(att DeviceAttachment) (string, []byte, error) {
+	ct := strings.ToLower(strings.TrimSpace(att.ContentType))
+	if ct == "" || !strings.Contains(ct, "/") || strings.ContainsAny(ct, "; \t\r\n") || strings.HasPrefix(ct, "multipart/") {
+		return "", nil, fmt.Errorf("attachment has invalid content_type %q", att.ContentType)
+	}
+	if strings.TrimSpace(att.DataBase64) == "" {
+		return "", nil, errors.New("attachment has no data_base64")
+	}
+	if len(att.DataBase64) > base64.StdEncoding.EncodedLen(MaxAttachmentBytes) {
+		return "", nil, fmt.Errorf("attachment exceeds %d bytes", MaxAttachmentBytes)
+	}
+	data, err := base64.StdEncoding.Strict().DecodeString(att.DataBase64)
+	if err != nil {
+		return "", nil, fmt.Errorf("attachment data_base64 is invalid: %v", err)
+	}
+	if len(data) == 0 {
+		return "", nil, errors.New("attachment is empty")
+	}
+	if len(data) > MaxAttachmentBytes {
+		return "", nil, fmt.Errorf("attachment exceeds %d bytes", MaxAttachmentBytes)
+	}
+	if att.SHA256 != "" {
+		sum := sha256.Sum256(data)
+		if got := hex.EncodeToString(sum[:]); !strings.EqualFold(got, strings.TrimSpace(att.SHA256)) {
+			return "", nil, fmt.Errorf("attachment sha256 mismatch: got %s, want %s", got, att.SHA256)
+		}
+	}
+	return ct, data, nil
+}
+
+var mediaExtensionsByContentType = map[string]string{
+	"image/jpeg":      "jpg",
+	"image/jpg":       "jpg",
+	"image/png":       "png",
+	"image/gif":       "gif",
+	"image/webp":      "webp",
+	"image/heic":      "heic",
+	"image/heif":      "heif",
+	"image/bmp":       "bmp",
+	"video/mp4":       "mp4",
+	"video/3gpp":      "3gp",
+	"video/quicktime": "mov",
+	"video/webm":      "webm",
+	"audio/amr":       "amr",
+	"audio/mp4":       "m4a",
+	"audio/aac":       "aac",
+	"audio/mpeg":      "mp3",
+	"audio/ogg":       "ogg",
+	"audio/wav":       "wav",
+	"audio/x-wav":     "wav",
+	"text/x-vcard":    "vcf",
+	"text/vcard":      "vcf",
+	"application/pdf": "pdf",
+	"application/zip": "zip",
+}
+
+func attachmentExtension(filename, contentType string) string {
+	if ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(filename)), "."); ext != "" && len(ext) <= 10 && isAlnum(ext) {
+		return ext
+	}
+	if ext, ok := mediaExtensionsByContentType[strings.ToLower(strings.TrimSpace(contentType))]; ok {
+		return ext
+	}
+	return "bin"
+}
+
+func isAlnum(s string) bool {
+	for _, r := range s {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')) {
+			return false
+		}
+	}
+	return s != ""
+}
+
+func sanitizeScratchToken(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' {
+			b.WriteRune(r)
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if len(out) > 36 {
+		out = out[:36]
+	}
+	if out == "" {
+		return "msg"
+	}
+	return out
+}
+
+// stageAttachmentFile writes the attachment into Google Messages'
+// MediaScratchFileProvider directory with a path matching Messages' strict
+// [A-Za-z0-9-] validator, matching the directory's UID/GID and SELinux label.
+// Stale pdw-* files older than 24h are pruned best-effort.
+func stageAttachmentFile(scratchDir, mutationID string, att DeviceAttachment, contentType string, data []byte, now time.Time) (StagedAttachment, error) {
+	info, err := os.Stat(scratchDir)
+	if err != nil {
+		return StagedAttachment{}, fmt.Errorf("stat %s: %w", scratchDir, err)
+	}
+	if !info.IsDir() {
+		return StagedAttachment{}, fmt.Errorf("%s is not a directory", scratchDir)
+	}
+	pruneStaleScratchFiles(scratchDir, now.Add(-24*time.Hour))
+
+	var randBytes [6]byte
+	if _, err := rand.Read(randBytes[:]); err != nil {
+		return StagedAttachment{}, err
+	}
+	id := "pdw-" + sanitizeScratchToken(mutationID) + "-" + hex.EncodeToString(randBytes[:])
+	ext := attachmentExtension(att.Filename, contentType)
+	filePath := filepath.Join(scratchDir, id+"."+ext)
+	if err := os.WriteFile(filePath, data, 0o640); err != nil {
+		return StagedAttachment{}, err
+	}
+	if err := matchOwnership(scratchDir, filePath); err != nil {
+		_ = os.Remove(filePath)
+		return StagedAttachment{}, fmt.Errorf("chown %s: %w", filePath, err)
+	}
+	if err := copyFileSecurityContext(scratchDir, filePath); err != nil {
+		_ = os.Remove(filePath)
+		return StagedAttachment{}, fmt.Errorf("selinux context %s: %w", filePath, err)
+	}
+	uri := fmt.Sprintf("content://%s/%s?ext=%s", MediaScratchProviderAuthority, id, ext)
+	return StagedAttachment{
+		ContentURI:  uri,
+		ContentType: contentType,
+		FilePath:    filePath,
+	}, nil
+}
+
+func pruneStaleScratchFiles(scratchDir string, cutoff time.Time) {
+	entries, err := os.ReadDir(scratchDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), "pdw-") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(scratchDir, entry.Name()))
+		}
+	}
+}
+
+// amSendMessageArgs constructs the `am startservice` arguments for one text
+// or media send. Exported for unit testing via package-internal tests.
+func amSendMessageArgs(recipients []string, text string, attachment *StagedAttachment) []string {
+	args := []string{
+		"startservice", "--user", "0",
+		"-a", SendAction,
+		"-d", smstoURI(recipients),
+	}
+	if attachment != nil {
+		args = append(args,
+			"-t", attachment.ContentType,
+			"--eu", SendStreamExtraKey, attachment.ContentURI,
+		)
+	}
+	if strings.TrimSpace(text) != "" {
+		args = append(args, "--es", SendTextExtraKey, text)
+	}
+	args = append(args, "-n", SendService)
+	return args
+}
+
+// amSendMessage starts Messages' send service as root. The text and media URI
+// travel as argv elements, never through a shell.
+func amSendMessage(recipients []string, text string, attachment *StagedAttachment) error {
 	am := "am"
 	if _, err := exec.LookPath(am); err != nil {
 		am = "/system/bin/am"
 	}
-	out, err := exec.Command(am, "startservice", "--user", "0",
-		"-a", SendAction,
-		"-d", smstoURI(recipients),
-		"--es", SendTextExtraKey, text,
-		"-n", SendService,
-	).CombinedOutput()
+	out, err := exec.Command(am, amSendMessageArgs(recipients, text, attachment)...).CombinedOutput()
 	output := strings.TrimSpace(string(out))
 	if err != nil {
 		return fmt.Errorf("%v: %s", err, output)
@@ -373,8 +623,64 @@ WHERE m.received_timestamp >= ?1
 ORDER BY m._id DESC
 LIMIT 1`
 
+// mediaContentTypeFamily returns a LIKE pattern for media families that Google
+// Messages may transcode on send (e.g. image/png -> image/jpeg,
+// video/quicktime -> video/mp4), or "" for types that must match exactly.
+func mediaContentTypeFamily(contentType string) string {
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	switch {
+	case strings.HasPrefix(ct, "image/"):
+		return "image/%"
+	case strings.HasPrefix(ct, "video/"):
+		return "video/%"
+	case strings.HasPrefix(ct, "audio/"):
+		return "audio/%"
+	default:
+		return ""
+	}
+}
+
+const findSentMediaBase = `
+SELECT
+  m._id,
+  COALESCE(m.message_protocol, -1),
+  COALESCE(m.message_status, -1),
+  COALESCE(m.sent_timestamp, 0),
+  COALESCE(m.sms_error_code, 0)
+FROM messages m
+JOIN conversations c ON c._id = m.conversation_id
+WHERE m.received_timestamp >= ?1
+  AND m.message_status >= 0 AND m.message_status < 100
+`
+
+const findSentOneToOneConvFilter = `
+  AND COALESCE(c.rcs_group_id, '') = ''
+  AND c.participant_count <= 1
+  AND (
+    c.participant_normalized_destination = ?2
+    OR EXISTS (
+      SELECT 1 FROM conversation_participants cp
+      JOIN participants pp ON pp._id = cp.participant_id
+      WHERE cp.conversation_id = c._id AND pp.normalized_destination = ?2
+    )
+  )
+`
+
+const findSentGroupConvFilter = `
+  AND (
+    SELECT count(*) FROM conversation_participants cp
+    WHERE cp.conversation_id = c._id
+  ) = ?3
+  AND (
+    SELECT count(DISTINCT pp.normalized_destination) FROM conversation_participants cp
+    JOIN participants pp ON pp._id = cp.participant_id
+    WHERE cp.conversation_id = c._id
+      AND pp.normalized_destination IN (SELECT value FROM json_each(?2))
+  ) = ?3
+`
+
 // FindSent implements Bugle.
-func (b BugleDB) FindSent(recipients []string, text string, since time.Time) (SentMessage, bool, error) {
+func (b BugleDB) FindSent(recipients []string, text string, contentType string, since time.Time) (SentMessage, bool, error) {
 	if len(recipients) == 0 {
 		return SentMessage{}, false, errors.New("no recipients to look for")
 	}
@@ -395,14 +701,67 @@ func (b BugleDB) FindSent(recipients []string, text string, since time.Time) (Se
 		return SentMessage{}, false, err
 	}
 	defer db.Close()
+	trimmedText := strings.TrimSpace(text)
+	ct := strings.ToLower(strings.TrimSpace(contentType))
 	var id, protocol, status, sentMS, errorCode int64
-	query, args := findSentQuery, []any{since.UnixMilli(), recipients[0], strings.TrimSpace(text)}
-	if len(recipients) > 1 {
-		members, err := json.Marshal(recipients)
-		if err != nil {
-			return SentMessage{}, false, err
+	var query string
+	var args []any
+	if ct == "" {
+		query, args = findSentQuery, []any{since.UnixMilli(), recipients[0], trimmedText}
+		if len(recipients) > 1 {
+			members, err := json.Marshal(recipients)
+			if err != nil {
+				return SentMessage{}, false, err
+			}
+			query, args = findSentInGroupQuery, []any{since.UnixMilli(), string(members), trimmedText, len(recipients)}
 		}
-		query, args = findSentInGroupQuery, []any{since.UnixMilli(), string(members), strings.TrimSpace(text), len(recipients)}
+	} else {
+		var sb strings.Builder
+		sb.WriteString(findSentMediaBase)
+		if len(recipients) == 1 {
+			sb.WriteString(findSentOneToOneConvFilter)
+			args = []any{since.UnixMilli(), recipients[0]}
+		} else {
+			members, err := json.Marshal(recipients)
+			if err != nil {
+				return SentMessage{}, false, err
+			}
+			sb.WriteString(findSentGroupConvFilter)
+			args = []any{since.UnixMilli(), string(members), len(recipients)}
+		}
+		ctPos := len(args) + 1
+		famPos := len(args) + 2
+		args = append(args, ct, mediaContentTypeFamily(ct))
+		fmt.Fprintf(&sb, `
+  AND EXISTS (
+    SELECT 1 FROM parts pm
+    WHERE pm.message_id = m._id
+      AND COALESCE(pm.content_type, '') <> ''
+      AND lower(pm.content_type) NOT LIKE 'text/plain%%'
+      AND (lower(pm.content_type) = ?%d OR (?%d <> '' AND lower(pm.content_type) LIKE ?%d))
+  )
+`, ctPos, famPos, famPos)
+		if trimmedText != "" {
+			textPos := len(args) + 1
+			args = append(args, trimmedText)
+			fmt.Fprintf(&sb, `
+  AND EXISTS (
+    SELECT 1 FROM parts pt
+    WHERE pt.message_id = m._id
+      AND trim(COALESCE(pt.text, ''), ' ' || char(9) || char(10) || char(13)) = ?%d
+  )
+`, textPos)
+		} else {
+			sb.WriteString(`
+  AND NOT EXISTS (
+    SELECT 1 FROM parts pt
+    WHERE pt.message_id = m._id
+      AND trim(COALESCE(pt.text, ''), ' ' || char(9) || char(10) || char(13)) <> ''
+  )
+`)
+		}
+		sb.WriteString("ORDER BY m._id DESC\nLIMIT 1")
+		query = sb.String()
 	}
 	err = db.QueryRow(query, args...).Scan(&id, &protocol, &status, &sentMS, &errorCode)
 	if errors.Is(err, sql.ErrNoRows) {

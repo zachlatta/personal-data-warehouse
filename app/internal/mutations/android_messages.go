@@ -1,10 +1,17 @@
 package mutations
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"mime"
+	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -25,6 +32,51 @@ import (
 // text longer than this is almost certainly a document pasted into the wrong
 // tool, and an SMS fallback would split it into dozens of parts.
 const androidMessagesTextLimit = 4000
+
+const (
+	// androidMessagesMaxAttachmentBytes bounds one proposed media attachment
+	// (photo, video, audio, document). Stored inline as base64 in the mutation
+	// payload, stripped on review reads and served over a signed preview URL.
+	androidMessagesMaxAttachmentBytes = 20 << 20
+	// androidMessagesMaxAttachments bounds attachments per single send_message
+	// mutation. Android's `am startservice` carries one EXTRA_STREAM Uri per
+	// intent, so one mutation sends one message with at most one attachment; to
+	// send several files, propose one mutation per file in the same request.
+	androidMessagesMaxAttachments   = 1
+	textMessageAttachmentSignPrefix = "text-message-attachment:"
+)
+
+var (
+	// ErrTextMessageAttachmentMissing is returned when a mutation has no
+	// attachment at the requested index.
+	ErrTextMessageAttachmentMissing = errors.New("text message attachment is missing")
+	// ErrTextMessageAttachmentCorrupt is returned when a stored attachment
+	// cannot be decoded or fails its sha256 check.
+	ErrTextMessageAttachmentCorrupt = errors.New("text message attachment is corrupt")
+)
+
+// TextMessageAttachmentFile is one verified attachment ready to serve to a
+// reviewer.
+type TextMessageAttachmentFile struct {
+	MutationID  string
+	Index       int
+	Filename    string
+	ContentType string
+	Data        []byte
+	SHA256      string
+}
+
+type textMessageAttachmentStore interface {
+	GetTextMessageAttachment(ctx context.Context, requestID, mutationID string, index int) (TextMessageAttachmentFile, error)
+}
+
+type validatedTextAttachment struct {
+	Filename    string
+	ContentType string
+	Encoded     string
+	SizeBytes   int
+	SHA256      string
+}
 
 func isAndroidMessagesSendMutation(mutation Mutation) bool {
 	return mutation.Operation == AndroidMessagesSendMessageOperation
@@ -89,6 +141,81 @@ func isAndroidMessagesGroupInput(mutation MutationInput) bool {
 	return mutation.RecipientsRaw != nil
 }
 
+// parseAndroidMessagesAttachments validates the optional attachments array on
+// an android_messages.send_message proposal.
+func parseAndroidMessagesAttachments(mutation MutationInput) ([]validatedTextAttachment, error) {
+	if mutation.Raw != nil {
+		if _, hasSingular := mutation.Raw["attachment"]; hasSingular {
+			return nil, errors.New("use attachments (a JSON array of {filename, content_type, data_base64}), not attachment")
+		}
+	}
+	if mutation.AttachmentsRaw == nil {
+		return nil, nil
+	}
+	var items []any
+	switch v := mutation.AttachmentsRaw.(type) {
+	case []any:
+		items = v
+	case []map[string]any:
+		for _, item := range v {
+			items = append(items, item)
+		}
+	default:
+		return nil, errors.New("attachments must be a JSON array of {filename, content_type, data_base64}")
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	if len(items) > androidMessagesMaxAttachments {
+		return nil, fmt.Errorf("attachments supports at most %d file per message; to send multiple files, propose one %s mutation per file in the same request", androidMessagesMaxAttachments, AndroidMessagesSendMessageOperation)
+	}
+	out := make([]validatedTextAttachment, 0, len(items))
+	for i, item := range items {
+		a, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("attachment %d must be an object", i+1)
+		}
+		for key := range a {
+			if key != "filename" && key != "content_type" && key != "data_base64" {
+				return nil, fmt.Errorf("attachment %d has unknown field %q", i+1, key)
+			}
+		}
+		name, ok := a["filename"].(string)
+		if !ok || strings.TrimSpace(name) == "" || len(name) > 255 || name == "." || name == ".." ||
+			strings.ContainsAny(name, "/\\") || strings.ContainsFunc(name, func(r rune) bool { return r < 32 || r == 127 }) {
+			return nil, fmt.Errorf("attachment %d needs a filename without paths or control characters (max 255 UTF-8 bytes)", i+1)
+		}
+		ct, ok := a["content_type"].(string)
+		ct = strings.TrimSpace(ct)
+		if !ok || !attachmentContentType.MatchString(ct) || strings.HasPrefix(strings.ToLower(ct), "multipart/") {
+			return nil, fmt.Errorf("attachment %d needs a non-multipart content_type such as image/jpeg or video/mp4 (no parameters)", i+1)
+		}
+		encoded, ok := a["data_base64"].(string)
+		if !ok || encoded == "" || len(encoded) > base64.StdEncoding.EncodedLen(androidMessagesMaxAttachmentBytes) || strings.ContainsAny(encoded, "\r\n") {
+			return nil, fmt.Errorf("attachment %d needs standard base64 data on one line, at most 20 MiB decoded", i+1)
+		}
+		data, err := base64.StdEncoding.Strict().DecodeString(encoded)
+		if err != nil {
+			return nil, fmt.Errorf("attachment %d has invalid standard base64 data", i+1)
+		}
+		if len(data) == 0 {
+			return nil, fmt.Errorf("attachment %d must not be empty", i+1)
+		}
+		if len(data) > androidMessagesMaxAttachmentBytes {
+			return nil, fmt.Errorf("attachment %d must be at most 20 MiB decoded", i+1)
+		}
+		sum := sha256.Sum256(data)
+		out = append(out, validatedTextAttachment{
+			Filename:    strings.TrimSpace(name),
+			ContentType: strings.ToLower(ct),
+			Encoded:     encoded,
+			SizeBytes:   len(data),
+			SHA256:      hex.EncodeToString(sum[:]),
+		})
+	}
+	return out, nil
+}
+
 // validateAndroidMessagesSendMessage rejects at proposal time what the
 // executor could only discover after a human had already approved it.
 func validateAndroidMessagesSendMessage(mutation MutationInput) error {
@@ -105,12 +232,19 @@ func validateAndroidMessagesSendMessage(mutation MutationInput) error {
 	if service := strings.ToLower(strings.TrimSpace(mutation.Service)); service != "" && service != "auto" {
 		return fmt.Errorf("service %q is not supported: Google Messages picks RCS or SMS for the conversation itself", mutation.Service)
 	}
-	return validateTextMessageText(mutation.Text)
+	attachments, err := parseAndroidMessagesAttachments(mutation)
+	if err != nil {
+		return err
+	}
+	return validateTextMessageText(mutation.Text, len(attachments) > 0)
 }
 
-func validateTextMessageText(text string) error {
+func validateTextMessageText(text string, hasAttachments bool) error {
 	if strings.TrimSpace(text) == "" {
-		return errors.New("must include text: the message to send")
+		if hasAttachments {
+			return nil
+		}
+		return errors.New("must include text: the message to send (or attachments)")
 	}
 	if count := utf8.RuneCountInString(text); count > androidMessagesTextLimit {
 		return fmt.Errorf("text is %d characters; at most %d", count, androidMessagesTextLimit)
@@ -119,39 +253,136 @@ func validateTextMessageText(text string) error {
 }
 
 // androidMessagesPayload is what the executor runs: `recipient` for a
-// one-to-one text, `recipients` (never both) for a group text.
+// one-to-one text, `recipients` (never both) for a group text, plus optional
+// `attachments` carrying inline base64 bytes for the local worker.
 func androidMessagesPayload(mutation MutationInput) map[string]any {
 	text := strings.TrimRight(mutation.Text, " \t\r\n")
+	payload := map[string]any{"text": text}
 	if isAndroidMessagesGroupInput(mutation) {
 		members, _ := androidMessagesGroupRecipients(mutation)
 		recipients := make([]any, 0, len(members))
 		for _, member := range members {
 			recipients = append(recipients, member)
 		}
-		return map[string]any{"recipients": recipients, "text": text}
+		payload["recipients"] = recipients
+	} else {
+		recipient, _ := normalizeAndroidMessagesRecipient(mutation.Recipient)
+		payload["recipient"] = recipient
 	}
-	recipient, _ := normalizeAndroidMessagesRecipient(mutation.Recipient)
-	return map[string]any{"recipient": recipient, "text": text}
+	if attachments, err := parseAndroidMessagesAttachments(mutation); err == nil && len(attachments) > 0 {
+		items := make([]any, 0, len(attachments))
+		for _, att := range attachments {
+			items = append(items, map[string]any{
+				"filename":     att.Filename,
+				"content_type": att.ContentType,
+				"data_base64":  att.Encoded,
+				"size_bytes":   att.SizeBytes,
+				"sha256":       att.SHA256,
+			})
+		}
+		payload["attachments"] = items
+	}
+	return payload
 }
 
 func androidMessagesTitle(mutation MutationInput) string {
+	var base string
 	if isAndroidMessagesGroupInput(mutation) {
 		members, err := androidMessagesGroupRecipients(mutation)
 		if err != nil {
 			members = mutation.Recipients
 		}
-		return "Group text " + strings.Join(members, ", ")
+		base = "Group text " + strings.Join(members, ", ")
+	} else {
+		recipient, err := normalizeAndroidMessagesRecipient(mutation.Recipient)
+		if err != nil {
+			recipient = strings.TrimSpace(mutation.Recipient)
+		}
+		base = "Text " + recipient
 	}
-	recipient, err := normalizeAndroidMessagesRecipient(mutation.Recipient)
-	if err != nil {
-		recipient = strings.TrimSpace(mutation.Recipient)
+	if attachments, err := parseAndroidMessagesAttachments(mutation); err == nil && len(attachments) > 0 {
+		return fmt.Sprintf("%s (%s)", base, attachments[0].Filename)
 	}
-	return "Text " + recipient
+	return base
 }
 
 const androidMessagesEffect = "Sends this text as Zach from Google Messages on his Pixel (RCS when the conversation has it, otherwise SMS). It cannot be unsent once delivered."
 
 const androidMessagesGroupEffect = "Sends this text as Zach from Google Messages on his Pixel to one group conversation with every number listed, starting the group if it does not exist yet (an RCS group when every member has RCS, otherwise a group MMS). Everyone in it sees every member's number and every reply. It cannot be unsent once delivered."
+
+func androidMessagesEffectText(group bool, hasText bool, attachments []map[string]any) string {
+	if len(attachments) == 0 {
+		if group {
+			return androidMessagesGroupEffect
+		}
+		return androidMessagesEffect
+	}
+	att := attachments[0]
+	label := stringFromAny(att["content_type"])
+	if size := int64FromAny(att["size_bytes"]); size > 0 {
+		label = fmt.Sprintf("%s, %s", label, formatAttachmentBytes(size))
+	}
+	what := fmt.Sprintf("this attachment (%s)", label)
+	if hasText {
+		what = fmt.Sprintf("this text and attachment (%s)", label)
+	}
+	if group {
+		return fmt.Sprintf("Sends %s as Zach from Google Messages on his Pixel to one group conversation with every number listed, starting the group if it does not exist yet (an RCS group when every member has RCS, otherwise a group MMS). Everyone in it sees every member's number and every reply. It cannot be unsent once delivered.", what)
+	}
+	return fmt.Sprintf("Sends %s as Zach from Google Messages on his Pixel (RCS when the conversation has it, otherwise MMS). It cannot be unsent once delivered.", what)
+}
+
+func formatAttachmentBytes(n int64) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
+// attachmentMetadataSlice strips data_base64 from a payload's attachments list
+// so review previews and API responses never carry raw media bytes.
+func attachmentMetadataSlice(raw any) []map[string]any {
+	items := mapSliceFromAny(raw)
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		meta := map[string]any{
+			"filename":     stringFromAny(item["filename"]),
+			"content_type": stringFromAny(item["content_type"]),
+			"size_bytes":   int64FromAny(item["size_bytes"]),
+			"sha256":       stringFromAny(item["sha256"]),
+		}
+		if u := stringFromAny(item["url"]); u != "" {
+			meta["url"] = u
+		}
+		out = append(out, meta)
+	}
+	return out
+}
+
+// stripAndroidMessagesAttachmentBytes removes data_base64 from payload
+// attachments on review reads so megabytes of media never enter GetRequest
+// JSON or push notifications.
+func stripAndroidMessagesAttachmentBytes(mutations []Mutation) []Mutation {
+	for i := range mutations {
+		if !isAndroidMessagesSendMutation(mutations[i]) {
+			continue
+		}
+		if _, ok := mutations[i].Payload["attachments"]; !ok {
+			continue
+		}
+		payload := cloneMap(mutations[i].Payload)
+		payload["attachments"] = attachmentMetadataSlice(payload["attachments"])
+		mutations[i].Payload = payload
+	}
+	return mutations
+}
 
 // androidMessagesGroupMembers is a stored group text's members; nil for a
 // one-to-one text.
@@ -167,33 +398,45 @@ func androidMessagesGroupMembers(payload map[string]any) []string {
 // read (hydrateAndroidMessagesPreviews), because a contact card can change
 // after proposal.
 func androidMessagesPreview(payload map[string]any) map[string]any {
+	text := stringFromAny(payload["text"])
+	attachments := attachmentMetadataSlice(payload["attachments"])
 	if members := androidMessagesGroupMembers(payload); members != nil {
 		recipients := make([]any, 0, len(members))
 		for _, member := range members {
 			recipients = append(recipients, member)
 		}
-		return map[string]any{
+		preview := map[string]any{
 			"recipients":     recipients,
 			"recipient_kind": "phone",
 			"group":          true,
-			"text":           stringFromAny(payload["text"]),
-			"effect":         androidMessagesGroupEffect,
+			"text":           text,
+			"effect":         androidMessagesEffectText(true, strings.TrimSpace(text) != "", attachments),
 		}
+		if len(attachments) > 0 {
+			preview["attachments"] = attachments
+		}
+		return preview
 	}
-	return map[string]any{
+	preview := map[string]any{
 		"recipient":      stringFromAny(payload["recipient"]),
 		"recipient_kind": "phone",
-		"text":           stringFromAny(payload["text"]),
-		"effect":         androidMessagesEffect,
+		"text":           text,
+		"effect":         androidMessagesEffectText(false, strings.TrimSpace(text) != "", attachments),
 	}
+	if len(attachments) > 0 {
+		preview["attachments"] = attachments
+	}
+	return preview
 }
 
 // updatedTextMessagePayload applies a reviewer's edit of a pending text: the
-// words only. The recipient (or a group's members) was validated at proposal
-// time; a wrong recipient is a deny, not a redirect.
+// words only. The recipient (or a group's members) and attachments were
+// validated at proposal time; a wrong recipient or attachment is a deny, not a
+// redirect.
 func updatedTextMessagePayload(mutation Mutation, input UpdateTextMessageMutationInput) (map[string]any, map[string]any, string, error) {
 	text := strings.TrimRight(input.Text, " \t\r\n")
-	if err := validateTextMessageText(text); err != nil {
+	attachments := attachmentMetadataSlice(mutation.Payload["attachments"])
+	if err := validateTextMessageText(text, len(attachments) > 0); err != nil {
 		return nil, nil, "", fmt.Errorf("text message %w", err)
 	}
 	payload := cloneMap(mutation.Payload)
@@ -205,8 +448,75 @@ func updatedTextMessagePayload(mutation Mutation, input UpdateTextMessageMutatio
 	}
 	message["text"] = text
 	message["edited"] = true
+	if len(attachments) > 0 {
+		message["attachments"] = attachments
+		message["effect"] = androidMessagesEffectText(androidMessagesGroupMembers(payload) != nil, strings.TrimSpace(text) != "", attachments)
+	}
 	preview["text_message"] = message
 	return payload, preview, mutation.Title, nil
+}
+
+// textMessageAttachmentFromPayload decodes and verifies one attachment's
+// stored bytes for an android_messages.send_message mutation payload.
+func textMessageAttachmentFromPayload(mutationID string, payload map[string]any, index int) (TextMessageAttachmentFile, error) {
+	items := mapSliceFromAny(payload["attachments"])
+	if index < 0 || index >= len(items) {
+		return TextMessageAttachmentFile{}, ErrTextMessageAttachmentMissing
+	}
+	item := items[index]
+	encoded, _ := item["data_base64"].(string)
+	if strings.TrimSpace(encoded) == "" {
+		return TextMessageAttachmentFile{}, ErrTextMessageAttachmentMissing
+	}
+	data, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(data) == 0 || len(data) > androidMessagesMaxAttachmentBytes {
+		return TextMessageAttachmentFile{}, ErrTextMessageAttachmentCorrupt
+	}
+	sum := sha256.Sum256(data)
+	gotHash := hex.EncodeToString(sum[:])
+	if wantHash, _ := item["sha256"].(string); wantHash != "" && gotHash != wantHash {
+		return TextMessageAttachmentFile{}, ErrTextMessageAttachmentCorrupt
+	}
+	ct := strings.ToLower(strings.TrimSpace(stringFromAny(item["content_type"])))
+	if ct == "" || !attachmentContentType.MatchString(ct) {
+		ct = "application/octet-stream"
+	}
+	filename := strings.TrimSpace(stringFromAny(item["filename"]))
+	if filename == "" || len(filename) > 255 || filename == "." || filename == ".." ||
+		strings.ContainsAny(filename, "/\\") || strings.ContainsFunc(filename, func(r rune) bool { return r < 32 || r == 127 }) {
+		filename = "attachment.bin"
+	}
+	return TextMessageAttachmentFile{
+		MutationID:  mutationID,
+		Index:       index,
+		Filename:    filename,
+		ContentType: ct,
+		Data:        data,
+		SHA256:      gotHash,
+	}, nil
+}
+
+func isActiveContentType(ct string) bool {
+	switch strings.ToLower(strings.TrimSpace(ct)) {
+	case "text/html", "application/xhtml+xml", "image/svg+xml", "application/javascript", "text/javascript":
+		return true
+	}
+	return false
+}
+
+func writeTextMessageAttachmentHTTP(w http.ResponseWriter, r *http.Request, file TextMessageAttachmentFile) {
+	disposition := "inline"
+	if isActiveContentType(file.ContentType) {
+		disposition = "attachment"
+		w.Header().Set("Content-Security-Policy", "sandbox")
+	}
+	w.Header().Set("Content-Type", file.ContentType)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": file.Filename}))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Length", strconv.Itoa(len(file.Data)))
+	http.ServeContent(w, r, file.Filename, time.Time{}, bytes.NewReader(file.Data))
 }
 
 type textMessageTarget struct {
@@ -271,6 +581,7 @@ const textMessageRecentLimit = 6
 // after proposal. Failure is non-fatal; the review then shows the bare
 // numbers, flagged as unchecked.
 func (s *PostgresStore) hydrateAndroidMessagesPreviews(ctx context.Context, mutations []Mutation) []Mutation {
+	mutations = stripAndroidMessagesAttachmentBytes(mutations)
 	if s == nil || s.db == nil {
 		return mutations
 	}

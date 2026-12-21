@@ -1,9 +1,15 @@
 package androidmessages
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -15,19 +21,21 @@ import (
 // fakeBugle returns found rows in order (then the last repeats); a zero
 // BugleID is "not found".
 type fakeBugle struct {
-	rows   []SentMessage
-	calls  int
-	err    error
-	sinces []time.Time
-	texts  []string
-	asked  [][]string
+	rows         []SentMessage
+	calls        int
+	err          error
+	sinces       []time.Time
+	texts        []string
+	contentTypes []string
+	asked        [][]string
 }
 
-func (f *fakeBugle) FindSent(recipients []string, text string, since time.Time) (SentMessage, bool, error) {
+func (f *fakeBugle) FindSent(recipients []string, text string, contentType string, since time.Time) (SentMessage, bool, error) {
 	f.calls++
 	f.asked = append(f.asked, recipients)
 	f.sinces = append(f.sinces, since)
 	f.texts = append(f.texts, text)
+	f.contentTypes = append(f.contentTypes, contentType)
 	if f.err != nil {
 		return SentMessage{}, false, f.err
 	}
@@ -39,17 +47,21 @@ func (f *fakeBugle) FindSent(recipients []string, text string, since time.Time) 
 }
 
 type deviceHarness struct {
-	bugle   *fakeBugle
-	sends   []string
-	sendErr error
+	bugle      *fakeBugle
+	scratchDir string
+	sends      []string
+	staged     []*StagedAttachment
+	sendErr    error
 }
 
 func (h *deviceHarness) device() *Device {
 	clock := time.Date(2026, 10, 24, 22, 0, 0, 0, time.UTC)
 	return &Device{
-		Bugle: h.bugle,
-		SendText: func(recipients []string, text string) error {
+		Bugle:      h.bugle,
+		ScratchDir: h.scratchDir,
+		SendMessage: func(recipients []string, text string, attachment *StagedAttachment) error {
 			h.sends = append(h.sends, strings.Join(recipients, ",")+"|"+text)
+			h.staged = append(h.staged, attachment)
 			return h.sendErr
 		},
 		Now:   func() time.Time { return clock },
@@ -160,7 +172,7 @@ func seedBugle(t *testing.T) string {
 		`CREATE TABLE participants (_id INTEGER PRIMARY KEY, normalized_destination TEXT)`,
 		`CREATE TABLE conversation_participants (conversation_id INT, participant_id INT)`,
 		`CREATE TABLE messages (_id INTEGER PRIMARY KEY, conversation_id INT, message_protocol INT, message_status INT, sent_timestamp INT, received_timestamp INT, sms_error_code INT)`,
-		`CREATE TABLE parts (_id INTEGER PRIMARY KEY, message_id INT, text TEXT)`,
+		`CREATE TABLE parts (_id INTEGER PRIMARY KEY, message_id INT, content_type TEXT, text TEXT)`,
 		`INSERT INTO participants VALUES (1, '+13105550123'), (2, '+13105550199'), (3, '+13105550100')`,
 		// 1: one-to-one with +13105550123; 2: a group with them in it; 3: a
 		// one-to-one keyed only through its participant row; 4: a group MMS
@@ -173,12 +185,29 @@ func seedBugle(t *testing.T) string {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
+	partID := 1
 	insert := func(id, conversation, status int, at int64, text string) {
 		if _, err := db.Exec(`INSERT INTO messages VALUES (?, ?, 3, ?, ?, ?, 0)`, id, conversation, status, at, at); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec(`INSERT INTO parts VALUES (?, ?, ?)`, id, id, text); err != nil {
+		if _, err := db.Exec(`INSERT INTO parts VALUES (?, ?, 'text/plain', ?)`, partID, id, text); err != nil {
 			t.Fatal(err)
+		}
+		partID++
+	}
+	insertMedia := func(id, conversation, status int, at int64, contentType, text string) {
+		if _, err := db.Exec(`INSERT INTO messages VALUES (?, ?, 3, ?, ?, ?, 0)`, id, conversation, status, at, at); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO parts VALUES (?, ?, ?, '')`, partID, id, contentType); err != nil {
+			t.Fatal(err)
+		}
+		partID++
+		if text != "" {
+			if _, err := db.Exec(`INSERT INTO parts VALUES (?, ?, 'text/plain', ?)`, partID, id, text); err != nil {
+				t.Fatal(err)
+			}
+			partID++
 		}
 	}
 	insert(1, 1, 2, ms-48*3600*1000, "hi")   // before the window
@@ -187,43 +216,87 @@ func seedBugle(t *testing.T) string {
 	insert(4, 1, 2, ms+180_000, "hi\n")      // the send
 	insert(5, 3, 1, ms+240_000, " see you ") // keyed through participants
 	insert(6, 4, 1, ms+300_000, "hi")        // the three-person group
+	insertMedia(7, 1, 2, ms+360_000, "video/mp4", "watch this")
+	insertMedia(8, 1, 2, ms+420_000, "image/jpeg", "")
+	insertMedia(9, 1, 2, ms+480_000, "application/pdf", "")
+	insertMedia(10, 2, 1, ms+540_000, "video/mp4", "group clip")
 	return path
 }
 
 func TestBugleFindSentMatchesOnlyTheOneToOneOutgoingCopy(t *testing.T) {
 	bugle := BugleDB{Path: seedBugle(t)}
-	sent, found, err := bugle.FindSent([]string{"+13105550123"}, "hi", approved)
+	sent, found, err := bugle.FindSent([]string{"+13105550123"}, "hi", "", approved)
 	if err != nil || !found || sent.BugleID != 4 || sent.State != "delivered" || sent.Protocol != "rcs" {
 		t.Fatalf("FindSent = %+v %v %v", sent, found, err)
 	}
-	if other, found, _ := bugle.FindSent([]string{"+13105550199"}, "see you", approved); !found || other.BugleID != 5 || other.State != "sent" {
+	if other, found, _ := bugle.FindSent([]string{"+13105550199"}, "see you", "", approved); !found || other.BugleID != 5 || other.State != "sent" {
 		t.Fatalf("participant-keyed FindSent = %+v %v", other, found)
 	}
-	if _, found, _ := bugle.FindSent([]string{"+13105550123"}, "something else", approved); found {
+	if _, found, _ := bugle.FindSent([]string{"+13105550123"}, "something else", "", approved); found {
 		t.Fatal("different text must not match")
 	}
-	if _, found, _ := bugle.FindSent([]string{"+13105550123"}, "hi", approved.Add(5*time.Minute)); found {
+	if _, found, _ := bugle.FindSent([]string{"+13105550123"}, "hi", "", approved.Add(5*time.Minute)); found {
 		t.Fatal("a send before the window must not match")
 	}
-	if _, found, _ := bugle.FindSent([]string{"+13105550199"}, "hi", approved); found {
+	if _, found, _ := bugle.FindSent([]string{"+13105550199"}, "hi", "", approved); found {
 		t.Fatal("a group message must not count as a one-to-one send")
+	}
+}
+
+func TestBugleFindSentMatchesMediaWithAndWithoutCaption(t *testing.T) {
+	bugle := BugleDB{Path: seedBugle(t)}
+
+	// Video + caption in 1:1 (also matches transcoded video/quicktime -> video/mp4).
+	sent, found, err := bugle.FindSent([]string{"+13105550123"}, "watch this", "video/quicktime", approved)
+	if err != nil || !found || sent.BugleID != 7 {
+		t.Fatalf("video+caption FindSent = %+v %v %v", sent, found, err)
+	}
+	if _, found, _ := bugle.FindSent([]string{"+13105550123"}, "wrong caption", "video/mp4", approved); found {
+		t.Fatal("wrong caption must not match")
+	}
+
+	// Photo-only (no caption) matches image/png via image/* family, and does NOT match if caption requested.
+	photo, found, err := bugle.FindSent([]string{"+13105550123"}, "", "image/png", approved)
+	if err != nil || !found || photo.BugleID != 8 {
+		t.Fatalf("photo-only FindSent = %+v %v %v", photo, found, err)
+	}
+	if _, found, _ := bugle.FindSent([]string{"+13105550123"}, "watch this", "image/jpeg", approved); found {
+		t.Fatal("photo-only must not match a caption query")
+	}
+	if _, found, _ := bugle.FindSent([]string{"+13105550123"}, "", "video/mp4", approved); found {
+		t.Fatal("captioned video must not match a captionless video query")
+	}
+
+	// Non-image/video/audio types require exact MIME match.
+	pdf, found, err := bugle.FindSent([]string{"+13105550123"}, "", "application/pdf", approved)
+	if err != nil || !found || pdf.BugleID != 9 {
+		t.Fatalf("pdf FindSent = %+v %v %v", pdf, found, err)
+	}
+	if _, found, _ := bugle.FindSent([]string{"+13105550123"}, "", "application/zip", approved); found {
+		t.Fatal("application/zip must not match application/pdf")
+	}
+
+	// Group video + caption.
+	grp, found, err := bugle.FindSent([]string{"+13105550199", "+13105550123"}, "group clip", "video/mp4", approved)
+	if err != nil || !found || grp.BugleID != 10 {
+		t.Fatalf("group video FindSent = %+v %v %v", grp, found, err)
 	}
 }
 
 func TestBugleFindSentMatchesAGroupByItsExactMembers(t *testing.T) {
 	bugle := BugleDB{Path: seedBugle(t)}
-	sent, found, err := bugle.FindSent([]string{"+13105550199", "+13105550123"}, "hi", approved)
+	sent, found, err := bugle.FindSent([]string{"+13105550199", "+13105550123"}, "hi", "", approved)
 	if err != nil || !found || sent.BugleID != 3 {
 		t.Fatalf("two-member group FindSent = %+v %v %v; want the RCS group's copy in any member order", sent, found, err)
 	}
-	three, found, err := bugle.FindSent([]string{"+13105550100", "+13105550123", "+13105550199"}, "hi", approved)
+	three, found, err := bugle.FindSent([]string{"+13105550100", "+13105550123", "+13105550199"}, "hi", "", approved)
 	if err != nil || !found || three.BugleID != 6 || three.State != "sent" {
 		t.Fatalf("three-member group FindSent = %+v %v %v", three, found, err)
 	}
-	if _, found, _ := bugle.FindSent([]string{"+13105550123", "+13105550100"}, "hi", approved); found {
+	if _, found, _ := bugle.FindSent([]string{"+13105550123", "+13105550100"}, "hi", "", approved); found {
 		t.Fatal("a group with an extra member must not count as this group's send")
 	}
-	if _, found, _ := bugle.FindSent([]string{"+13105550123", "+13105550199"}, "hi", approved.Add(3*time.Minute)); found {
+	if _, found, _ := bugle.FindSent([]string{"+13105550123", "+13105550199"}, "hi", "", approved.Add(3*time.Minute)); found {
 		t.Fatal("a group send before the window must not match")
 	}
 }
@@ -238,7 +311,7 @@ func TestBugleRefusesADatabaseMessagesHasNotOpened(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
-	if _, _, err := (BugleDB{Path: path}).FindSent([]string{"+13105550123"}, "hi", approved); err == nil || !strings.Contains(err.Error(), "-wal") {
+	if _, _, err := (BugleDB{Path: path}).FindSent([]string{"+13105550123"}, "hi", "", approved); err == nil || !strings.Contains(err.Error(), "-wal") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -425,5 +498,166 @@ func TestTheAllowlistCoversEveryGroupMember(t *testing.T) {
 	}
 	if got := executor.Execute(groupMutation([]any{"+13105550123", "+13105550199"}, "hi")); got.Status != queue.StatusSucceeded {
 		t.Fatalf("an allowed group: result = %+v", got)
+	}
+}
+
+func TestDeviceStagesAndSendsVideoAttachment(t *testing.T) {
+	scratch := t.TempDir()
+	// Seed one stale pdw-* file to confirm pruning.
+	stale := filepath.Join(scratch, "pdw-old-file.mp4")
+	if err := os.WriteFile(stale, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
+	_ = os.Chtimes(stale, oldTime, oldTime)
+
+	videoBytes := []byte("fake-mp4-bytes")
+	sum := sha256.Sum256(videoBytes)
+	req := DeviceRequest{
+		MutationID: "mut_123",
+		Recipient:  "+15550100100",
+		Text:       "Check this out",
+		Attachments: []DeviceAttachment{{
+			Filename:    "clip.mp4",
+			ContentType: "video/mp4",
+			DataBase64:  base64.StdEncoding.EncodeToString(videoBytes),
+			SHA256:      hex.EncodeToString(sum[:]),
+		}},
+		Since: approved,
+	}
+	sent := SentMessage{BugleID: 42, Protocol: "rcs", Status: 2, State: "delivered"}
+	h := &deviceHarness{bugle: &fakeBugle{rows: []SentMessage{{}, sent}}, scratchDir: scratch}
+	result := h.device().Send(req)
+	if result.Outcome != OutcomeSent || !result.Verified || result.Message.BugleID != 42 {
+		t.Fatalf("result = %+v", result)
+	}
+	if len(h.staged) != 1 || h.staged[0] == nil {
+		t.Fatalf("expected one staged attachment, got %#v", h.staged)
+	}
+	st := h.staged[0]
+	if !strings.HasPrefix(st.ContentURI, "content://"+MediaScratchProviderAuthority+"/pdw-") || !strings.HasSuffix(st.ContentURI, "?ext=mp4") {
+		t.Fatalf("unexpected ContentURI = %q", st.ContentURI)
+	}
+	gotBytes, err := os.ReadFile(st.FilePath)
+	if err != nil || !bytes.Equal(gotBytes, videoBytes) {
+		t.Fatalf("staged file bytes mismatch: err=%v len=%d", err, len(gotBytes))
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale scratch file should have been pruned")
+	}
+	if len(h.bugle.contentTypes) < 2 || h.bugle.contentTypes[0] != "video/mp4" {
+		t.Fatalf("FindSent contentTypes = %q", h.bugle.contentTypes)
+	}
+}
+
+func TestDeviceSendsPhotoOnlyWithoutCaption(t *testing.T) {
+	scratch := t.TempDir()
+	imgBytes := []byte("fake-jpeg")
+	req := DeviceRequest{
+		MutationID: "mut-img",
+		Recipient:  "+15550100100",
+		Attachments: []DeviceAttachment{{
+			Filename:    "pic.jpg",
+			ContentType: "image/jpeg",
+			DataBase64:  base64.StdEncoding.EncodeToString(imgBytes),
+		}},
+		Since: approved,
+	}
+	sent := SentMessage{BugleID: 43, Protocol: "rcs", Status: 1, State: "sent"}
+	h := &deviceHarness{bugle: &fakeBugle{rows: []SentMessage{{}, sent}}, scratchDir: scratch}
+	result := h.device().Send(req)
+	if result.Outcome != OutcomeSent || !result.Verified {
+		t.Fatalf("result = %+v", result)
+	}
+	if len(h.staged) != 1 || h.staged[0] == nil || h.staged[0].ContentType != "image/jpeg" {
+		t.Fatalf("staged = %#v", h.staged)
+	}
+}
+
+func TestAmSendMessageArgs(t *testing.T) {
+	// Text only.
+	gotText := amSendMessageArgs([]string{"+15550100100"}, "hello", nil)
+	wantText := []string{
+		"startservice", "--user", "0",
+		"-a", SendAction,
+		"-d", "smsto:+15550100100",
+		"--es", SendTextExtraKey, "hello",
+		"-n", SendService,
+	}
+	if !reflect.DeepEqual(gotText, wantText) {
+		t.Fatalf("text-only args = %#v, want %#v", gotText, wantText)
+	}
+
+	// Video + caption.
+	att := &StagedAttachment{
+		ContentURI:  "content://com.google.android.apps.messaging.shared.datamodel.MediaScratchFileProvider/pdw-1?ext=mp4",
+		ContentType: "video/mp4",
+	}
+	gotBoth := amSendMessageArgs([]string{"+15550100100", "+15550100101"}, "look", att)
+	wantBoth := []string{
+		"startservice", "--user", "0",
+		"-a", SendAction,
+		"-d", "smsto:+15550100100,+15550100101",
+		"-t", "video/mp4",
+		"--eu", SendStreamExtraKey, att.ContentURI,
+		"--es", SendTextExtraKey, "look",
+		"-n", SendService,
+	}
+	if !reflect.DeepEqual(gotBoth, wantBoth) {
+		t.Fatalf("video+caption args = %#v, want %#v", gotBoth, wantBoth)
+	}
+
+	// Attachment only (no caption) omits EXTRA_TEXT.
+	gotOnly := amSendMessageArgs([]string{"+15550100100"}, "", att)
+	wantOnly := []string{
+		"startservice", "--user", "0",
+		"-a", SendAction,
+		"-d", "smsto:+15550100100",
+		"-t", "video/mp4",
+		"--eu", SendStreamExtraKey, att.ContentURI,
+		"-n", SendService,
+	}
+	if !reflect.DeepEqual(gotOnly, wantOnly) {
+		t.Fatalf("attachment-only args = %#v, want %#v", gotOnly, wantOnly)
+	}
+}
+
+func TestExecutorSendsAttachmentAndValidatesHash(t *testing.T) {
+	raw := []byte("video-bytes")
+	sum := sha256.Sum256(raw)
+	b64 := base64.StdEncoding.EncodeToString(raw)
+	hash := hex.EncodeToString(sum[:])
+
+	var requests []DeviceRequest
+	msg := &SentMessage{BugleID: 99, Protocol: "rcs", Status: 2, State: "delivered"}
+	m := queue.Mutation{
+		ID: "m-vid", Provider: Provider, Operation: SendMessageOperation, Account: "you@example.com",
+		ApprovedAt: approved,
+		Payload: map[string]any{
+			"recipient": "+15550100100",
+			"text":      "",
+			"attachments": []any{map[string]any{
+				"filename":     "clip.mp4",
+				"content_type": "video/mp4",
+				"data_base64":  b64,
+				"size_bytes":   len(raw),
+				"sha256":       hash,
+			}},
+		},
+	}
+	got := NewExecutor(fakeTransport(DeviceResult{Outcome: OutcomeSent, Message: msg, Verified: true}, nil, &requests)).Execute(m)
+	if got.Status != queue.StatusSucceeded || got.ResultJSON["attachment_count"] != 1 {
+		t.Fatalf("result = %+v", got)
+	}
+	if len(requests) != 1 || len(requests[0].Attachments) != 1 || requests[0].Attachments[0].ContentType != "video/mp4" {
+		t.Fatalf("requests = %+v", requests)
+	}
+
+	// Corrupted sha256 fails terminal before contacting the phone.
+	var badRequests []DeviceRequest
+	m.Payload["attachments"].([]any)[0].(map[string]any)["sha256"] = strings.Repeat("0", 64)
+	bad := NewExecutor(fakeTransport(DeviceResult{Outcome: OutcomeSent}, nil, &badRequests)).Execute(m)
+	if bad.Status != queue.StatusFailedTerminal || len(badRequests) != 0 {
+		t.Fatalf("bad hash result = %+v, requests = %d", bad, len(badRequests))
 	}
 }

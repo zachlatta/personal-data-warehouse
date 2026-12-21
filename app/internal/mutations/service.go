@@ -85,6 +85,33 @@ func (s *Service) getPrintDocument(ctx context.Context, requestID, mutationID st
 	return store.GetPrintDocument(ctx, requestID, mutationID)
 }
 
+// textMessageAttachmentInlineURL returns the short-lived presigned URL that
+// serves one attachment of an android_messages.send_message proposal for
+// review.
+func (s *Service) textMessageAttachmentInlineURL(requestID, mutationID string, index int) string {
+	path := InlineReviewPath + "/requests/" + url.PathEscape(requestID) + "/mutations/" + url.PathEscape(mutationID) + "/attachments/" + strconv.Itoa(index)
+	if origin := s.origin(); origin != "" {
+		path = origin + path
+	}
+	if s.printDocSigner == nil {
+		return path
+	}
+	exp := s.now().Add(printDocumentLinkTTL)
+	sig := s.printDocSigner.SignObjectDownload(textMessageAttachmentSignPrefix+requestID+":"+mutationID, strconv.Itoa(index), exp)
+	return path + "?exp=" + strconv.FormatInt(exp.Unix(), 10) + "&sig=" + url.QueryEscape(sig)
+}
+
+func (s *Service) getTextMessageAttachment(ctx context.Context, requestID, mutationID string, index int) (TextMessageAttachmentFile, error) {
+	if s == nil || s.store == nil {
+		return TextMessageAttachmentFile{}, errors.New("mutation store is not configured")
+	}
+	store, ok := s.store.(textMessageAttachmentStore)
+	if !ok {
+		return TextMessageAttachmentFile{}, errors.New("serving a text message attachment needs the Postgres store")
+	}
+	return store.GetTextMessageAttachment(ctx, requestID, mutationID, index)
+}
+
 func (s *Service) listPrintDocumentRefs(ctx context.Context, request Request) []PrintDocumentRef {
 	if s == nil || s.store == nil {
 		return nil
@@ -711,6 +738,7 @@ func mutationInputFromMap(raw map[string]any, index int) (MutationInput, error) 
 		Recipient:          strings.TrimSpace(stringFromAny(raw["recipient"])),
 		Recipients:         stringSliceFromAny(raw["recipients"]),
 		RecipientsRaw:      raw["recipients"],
+		AttachmentsRaw:     raw["attachments"],
 		Service:            strings.TrimSpace(stringFromAny(raw["service"])),
 		Chat:               strings.TrimSpace(stringFromAny(raw["chat"])),
 		Raw:                cloneMap(raw),
