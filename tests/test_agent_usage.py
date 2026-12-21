@@ -478,6 +478,65 @@ def test_scheduled_sweeps_are_left_out_of_the_first_move_counts_and_counted(
     assert float(row["right_start_rate"]) == round(1 / 6, 3)
 
 
+def test_intelligence_scheduled_task_runs_and_their_helpers_are_left_out_of_the_first_move_counts(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """Intelligence 'Scheduled task' workflow runs open with their own
+    envelope in a fresh wf-scheduled-task-* worktree. Both the run and helpers
+    started in that worktree within 3 hours are counted in scheduled_sessions
+    and left out of the C3 first-move counts; a later session in the same
+    worktree, a human question, and an orchestrated worker elsewhere stay graded."""
+    _provision_agent_usage(warehouse)
+    now = datetime.now(tz=UTC)
+    worktree = "/home/z/.paseo/worktrees/ab12cd34/wf-scheduled-task-fictional-watch-0123456789ab"
+    rows: list[dict] = []
+    rows += _session(
+        "intel-run",
+        "You run a scheduled task: one step, started by an Intelligence schedule, unattended. "
+        "Input: check the fictional watch.",
+        _SQL_FIRST,
+        when=now - timedelta(hours=5),
+        cwd=worktree,
+    )
+    rows += _session(
+        "intel-helper",
+        "You are a research helper for one run of a fictional curation job.",
+        _SQL_FIRST,
+        when=now - timedelta(hours=4, minutes=50),
+        cwd=worktree,
+    )
+    rows += _session(
+        "intel-later",
+        "what did the fictional watch find yesterday?",
+        _SQL_FIRST,
+        when=now - timedelta(hours=1),
+        cwd=worktree,
+    )
+    rows += _session(
+        "human",
+        "how did the freight bill break down last month?",
+        _SQL_FIRST,
+        when=now - timedelta(hours=5),
+    )
+    rows += _session(
+        "worker",
+        "You are a research helper. Find the fictional lease renewal date.",
+        _SEARCH_FIRST,
+        when=now - timedelta(hours=6),
+    )
+    warehouse.insert_agent_session_events(rows)
+
+    [a] = [s for s in AgentUsageCollector(warehouse, window_days=14).run() if s.source == "all"]
+    assert a.pdw_sessions == 5
+    assert a.scheduled_sessions == 2
+    assert (a.first_search, a.first_schema, a.first_sql, a.first_invented) == (1, 0, 2, 0)
+
+    row = {r["source"]: r for r in warehouse._query_dicts("SELECT * FROM @marts_agent_usage")}["all"]
+    assert int(row["scheduled_sessions"]) == 2
+    assert float(row["search_first_rate"]) == round(1 / 3, 3)
+    assert float(row["right_start_rate"]) == round(1 / 3, 3)
+
+
 def test_agent_usage_view_judges_against_the_targets(warehouse: PostgresWarehouse) -> None:
     warehouse.ensure_pipeline_health_tables()
     now = datetime.now(tz=UTC)

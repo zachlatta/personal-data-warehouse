@@ -4055,10 +4055,12 @@ def _agent_scheduled_prompt(alias: str) -> str:
 
 # The opening of a run a schedule started: the recurring-agent-tasks
 # skill's "Recurring desk task" template, a Paseo schedule's own declaration
-# (including its titled `(Paseo schedule "...")` header), a scheduled
+# (including its titled `(Paseo schedule "...")` header), an Intelligence
+# "Scheduled task" workflow run envelope (since 2026-12-15), a scheduled
 # follow-up agent, or a titled desk watch with its work item and state.json.
 _AGENT_SCHEDULE_RUN_OPENING = (
-    "'^\\s*(recurring (desk )?task\\M|you are one run of this paseo schedule\\M)"
+    "'^\\s*(recurring (desk )?task\\M|you are one run of this paseo schedule\\M"
+    "|you run a scheduled task\\M[^.]{0,80}\\mintelligence schedule\\M)"
     "|\\(paseo schedule \"[^\"]{1,80}\"'"
 )
 
@@ -4085,7 +4087,9 @@ def _agent_interval_prompt(alias: str) -> str:
 
 def agent_schedule_run_sql(alias: str) -> str:
     """True when a session's opening prompt (``alias``, a row of
-    ai_conversation_events) is a run a schedule started.
+    ai_conversation_events) is a run a schedule started — Paseo schedules,
+    recurring desk tasks, or Intelligence "Scheduled task" workflow runs
+    (which replaced Paseo schedules on 2026-12-15).
 
     For ``marts_ops.agent_usage``: a scheduled sweep opens at the mart it
     watches by design, so contract C3's first-move rates leave it out (Zach,
