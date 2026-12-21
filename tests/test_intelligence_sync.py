@@ -970,3 +970,115 @@ def test_overlapping_v1_agents_match_one_to_one_without_duplicate_session_claims
     assert rows["bb222222-2222-4222-8222-222222222222"]["session_id"] == "sess-overlap-b"
     assert len({r["session_id"] for r in rows.values()}) == 2
 
+
+def test_overlapping_work_desk_workflow_session_is_never_claimed_by_container_bot_turn(
+    warehouse,
+) -> None:
+    """M5: A /work/desk workflow session running at the exact same time on the same host
+    and provider as a container bot turn must NEVER be tagged as a bot session or claimed
+    by the container bot turn when no /work/bot session exists.
+    """
+    _provision(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    turn_start = now - timedelta(hours=3)
+    turn_end = turn_start + timedelta(minutes=3)
+    workflow_uuid = "88881111-1111-4111-8111-111111111111"
+    missing_bot_turn = "88882222-2222-4222-8222-222222222222"
+
+    # Seed an unrelated /work/desk workflow session at the EXACT same window/host/provider.
+    warehouse.insert_agent_session_events(
+        [
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id=workflow_uuid,
+                event_uuid="wd-1",
+                account="owner@example.com",
+                device="worker-1",
+                seq=1,
+                occurred_at=turn_start + timedelta(seconds=1),
+                role="user",
+                event_type="user",
+                subtype="message",
+                cwd="/work/desk",
+                model="claude-sonnet-5-5",
+                entrypoint="sdk-cli",
+                text="Workflow task in /work/desk",
+                ingested_at=now,
+                sync_version=1,
+            ),
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id=workflow_uuid,
+                event_uuid="wd-2",
+                account="owner@example.com",
+                device="worker-1",
+                seq=2,
+                occurred_at=turn_end - timedelta(seconds=1),
+                role="assistant",
+                event_type="assistant",
+                subtype="message",
+                cwd="/work/desk",
+                model="claude-sonnet-5-5",
+                entrypoint="sdk-cli",
+                text="Workflow task finished",
+                ingested_at=now,
+                sync_version=1,
+            ),
+        ]
+    )
+
+    client = FakeIntelligenceSqlClient(
+        bots=[
+            {
+                "id": _BOT_B_ID,
+                "slug": "demo-bot",
+                "name": "Demo Container Bot",
+                "status": "active",
+                "runtime": "container",
+                "host": "worker-1",
+                "provider": "claude",
+                "created_at": turn_start.isoformat(),
+                "updated_at": now.isoformat(),
+            }
+        ],
+        turns=[
+            {
+                "id": missing_bot_turn,
+                "bot_id": _BOT_B_ID,
+                "thread_id": _THREAD_A,
+                "kind": "routine",
+                "status": "succeeded",
+                "host": "worker-1",
+                "agent_id": "container-daemon-missing",
+                "runtime": "container",
+                "container_id": "ir-888822222222-g1",
+                "provider": "claude",
+                "model": "claude-sonnet-5-5",
+                "created_at": turn_start.isoformat(),
+                "started_at": turn_start.isoformat(),
+                "finished_at": turn_end.isoformat(),
+            }
+        ],
+        transcript_entries=[],
+    )
+
+    IntelligenceSyncRunner(warehouse=warehouse, client=client, account="owner@example.com").sync(now=now)
+
+    wf_sess = warehouse._query_dicts(
+        "SELECT bot_id, bot_slug FROM @clean_agent_sessions WHERE session_id = %s",
+        (workflow_uuid,),
+    )[0]
+    assert wf_sess["bot_id"] is None
+    assert wf_sess["bot_slug"] is None
+
+    bt = warehouse._query_dicts(
+        "SELECT session_id, match_method, has_pdw_session FROM @ai_conversation_bot_turns WHERE bot_turn_id = %s",
+        (missing_bot_turn,),
+    )[0]
+    assert bt["session_id"] is None
+    assert bt["match_method"] == "unmatched"
+    assert bt["has_pdw_session"] == 0
+
+

@@ -3556,8 +3556,8 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "ON @ai_conversation_session_rollups (source, device, started_at DESC) "
         "WHERE source = 'intelligence' "
         "OR cwd LIKE '%/intelligence/bots/%' "
-        "OR cwd LIKE '/work/%' "
-        "OR cwd = '/work' "
+        "OR cwd = '/work/bot' "
+        "OR cwd LIKE '/work/bot/%' "
         "OR session_id LIKE 'intelligence-run-%'",
     ),
     # The shared enrichment table is only ~100k rows but ~0.5 GB of extracted
@@ -25463,10 +25463,15 @@ class PostgresWarehouse:
                 FROM container_turns ct
                 WHERE substring(r.cwd FROM '/intelligence/bots/([0-9a-f-]{{36}})') IS NULL
                   AND (
+                      r.cwd = '/work/bot'
+                      OR r.cwd LIKE '/work/bot/%'
+                      OR r.session_id LIKE 'intelligence-run-%'
+                  )
+                  AND (
                       r.session_id LIKE 'intelligence-run-' || ct.turn_id || '-%'
                       OR (
                           r.source <> 'intelligence'
-                          AND (r.cwd = '/work' OR r.cwd LIKE '/work/%')
+                          AND (r.cwd = '/work/bot' OR r.cwd LIKE '/work/bot/%')
                           AND (ct.host = '' OR r.device = '' OR r.device = ct.host)
                           AND (ct.expected_source = '' OR r.source = ct.expected_source)
                           AND ct.win_start IS NOT NULL
@@ -25589,7 +25594,6 @@ class PostgresWarehouse:
                     s.device,
                     s.cwd,
                     substring(s.cwd FROM '/intelligence/bots/([0-9a-f-]{{36}})') AS cwd_bot_id,
-                    (s.cwd = '/work' OR s.cwd LIKE '/work/%') AS is_container_work_cwd,
                     (s.cwd = '/work/bot' OR s.cwd LIKE '/work/bot/%') AS is_work_bot_cwd,
                     s.started_at,
                     s.ended_at,
@@ -25599,8 +25603,8 @@ class PostgresWarehouse:
                 FROM @ai_conversation_session_rollups s
                 WHERE s.source = 'intelligence'
                    OR s.cwd LIKE '%/intelligence/bots/%'
-                   OR s.cwd LIKE '/work/%'
-                   OR s.cwd = '/work'
+                   OR s.cwd = '/work/bot'
+                   OR s.cwd LIKE '/work/bot/%'
                    OR s.session_id LIKE 'intelligence-run-%'
             ),
             turns AS MATERIALIZED (
@@ -25829,7 +25833,7 @@ class PostgresWarehouse:
                               s.session_id LIKE 'intelligence-run-' || t.bot_turn_id || '-%'
                               OR (
                                   s.source <> 'intelligence'
-                                  AND s.is_container_work_cwd
+                                  AND s.is_work_bot_cwd
                                   AND (t.host IS NULL OR s.device = '' OR s.device = t.host)
                                   AND (t.expected_source = '' OR s.source = t.expected_source)
                                   AND t.win_start IS NOT NULL
