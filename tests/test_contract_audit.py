@@ -246,6 +246,17 @@ def test_c6_real_traffic_thresholds(monkeypatch, overrides, expected):
     assert "lexical" in evidence
 
 
+def test_c6_real_traffic_names_the_literal_leg_cut_share(monkeypatch):
+    # The mart's status reads attention on the cut share alone; the evidence
+    # has to say so, or a yellow C6 has no visible cause.
+    rows = _real_traffic_rows(status="attention", hybrid_requests=900,
+                              exact_cut_requests=300, exact_cut_share="0.33333333333333333333")
+    monkeypatch.setattr(contract_audit, "pdw_sql", lambda *args: rows)
+    status, evidence = contract_audit._real_traffic_latency()
+    assert status == contract_audit.YELLOW
+    assert "literal leg cut=300/900" in evidence
+
+
 @pytest.mark.parametrize("rows", [None, [], _real_traffic_rows()[:1]])
 def test_c6_missing_real_traffic_is_yellow(monkeypatch, rows):
     monkeypatch.setattr(contract_audit, "pdw_sql", lambda *args: rows)

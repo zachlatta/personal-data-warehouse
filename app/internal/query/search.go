@@ -578,6 +578,7 @@ func (s *Service) runHybridSearch(
 	since any,
 	priorities any,
 ) (RawResult, hybridTimings, string, string, error) {
+	searchStarted := time.Now()
 	type embedResult struct {
 		vector   []float64
 		err      error
@@ -618,13 +619,16 @@ func (s *Service) runHybridSearch(
 	legCtx, cancelLegs := context.WithCancel(ctx)
 	defer cancelLegs()
 	// The literal leg runs on its own context so it can be cut: once the
-	// lexical and semantic legs have answered, it gets exactLegGrace more and
-	// is then cancelled (pgx sends the server a cancel request), and the
-	// search is fused from the two legs that answered. Measured 2026-10-27, a
-	// needle whose trigrams are everywhere kept that leg busy 15-37s while the
-	// other two had answered in 1-3s; it was the slowest leg of 21 of the 49
-	// real searches over 10s that day. A rare identifier, the case the leg
-	// exists for, answers in milliseconds and is never cut.
+	// lexical and semantic legs have answered, it runs on until the later of
+	// exactLegGrace past their answer and exactLegDeadline past the start of
+	// the search, and is then cancelled (pgx sends the server a cancel
+	// request), and the search is fused from the two legs that answered.
+	// Measured 2026-10-27, a needle whose trigrams are everywhere kept that leg
+	// busy 15-37s while the other two had answered in 1-3s; it was the slowest
+	// leg of 21 of the 49 real searches over 10s that day. A rare identifier,
+	// the case the leg exists for, answers in milliseconds and is never cut,
+	// and the deadline keeps a phrase whose scan needs a second or so from
+	// being cut while most of C6's two seconds are still unspent.
 	exactCtx, cancelExact := context.WithCancel(legCtx)
 	defer cancelExact()
 	othersDone := make(chan struct{})
@@ -638,7 +642,7 @@ func (s *Service) runHybridSearch(
 		case <-legCtx.Done():
 			return
 		}
-		grace := time.NewTimer(s.exactLegGrace)
+		grace := time.NewTimer(max(s.exactLegGrace, s.exactLegDeadline-time.Since(searchStarted)))
 		defer grace.Stop()
 		select {
 		case <-grace.C:
@@ -768,8 +772,9 @@ type hybridLegResult struct {
 // broken function, a dead connection -- is still the search's error, as is
 // every leg timing out, because then there is nothing left to answer with.
 // searchExactLegCutNote tells the caller the literal leg was left out because
-// it outran the other legs by exactLegGrace, so an identifier that BM25 and
-// the embedding cannot see still has a way to be found.
+// it ran past both exactLegGrace after the other legs and exactLegDeadline
+// after the search started, so an identifier that BM25 and the embedding
+// cannot see still has a way to be found.
 const searchExactLegCutNote = "the hybrid literal (exact substring) leg ran long after the other legs answered and was left out; " +
 	"for an identifier, address or exact phrase, search again in exact mode"
 

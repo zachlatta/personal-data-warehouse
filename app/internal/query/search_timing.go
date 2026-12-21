@@ -28,6 +28,17 @@ const slowSearchThreshold = 2 * time.Second
 // over C6's two-second target.
 const exactLegGrace = 350 * time.Millisecond
 
+// exactLegDeadline is how long after a hybrid search starts its literal leg may
+// run, however early the other legs answered; the grace above is the floor
+// past their answer. C6's target is 2,000ms and the fuse after the legs took
+// p90 162ms (p50 80ms) over the week to 2026-12-21, so 1,500ms leaves the
+// fused answer inside it. Over 2026-11-25..12-10, when the grace was 750ms and
+// few legs were cut, 88% of the literal legs that answered did so within
+// 1,500ms (81% within 1,200ms, 74% within 1,000ms). With the grace alone, 1,160
+// of 3,575 real hybrid searches in the week to 2026-12-21 cut the leg, 1,020
+// of them before the others' answer plus the grace reached 1,500ms.
+const exactLegDeadline = 1500 * time.Millisecond
+
 // hybridTimings is where a hybrid search spent its wall clock. Embedding
 // overlaps with the lexical and exact legs, and semantic starts as soon as the
 // vector returns, so wall time is roughly max(embed+semantic, lexical, exact)+fuse;
@@ -39,7 +50,7 @@ type hybridTimings struct {
 	Semantic time.Duration
 	Fuse     time.Duration
 	// DegradedLegs names the legs the fused answer went without: "exact"
-	// when the literal leg was cut after exactLegGrace, or any leg that hit
+	// when the literal leg was cut at its grace or deadline, or any leg that hit
 	// the statement timeout.
 	DegradedLegs []string
 }

@@ -2890,7 +2890,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Real search latency. Rolling 24h/7d traffic excluding benchmark and contract-audit clients, including failures; p50/p90 target 2000 ms. Slowest-leg and saturation mixes count requests over 2 s using each request's host pressure. idle_slow_share divides idle slow requests by all slow requests; attention at 10% with at least five. Fewer than 20 requests reads no_data; missing pressure is unmeasured."
+      "comment": "Real search latency. Rolling 24h/7d traffic excluding benchmark and contract-audit clients, including failures; p50/p90 target 2000 ms. Slowest-leg and saturation mixes count requests over 2 s using each request's host pressure. idle_slow_share divides idle slow requests by all slow requests; attention at 10% with at least five. exact_cut_share is hybrid requests whose literal leg was cut (degraded_legs) over hybrid_requests; attention at 15% with at least 20. Fewer than 20 requests reads no_data; missing pressure is unmeasured."
     },
     {
       "id": "marts_search_benchmark",

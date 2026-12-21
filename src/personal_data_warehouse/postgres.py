@@ -1849,6 +1849,13 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
 #: need seven days; thirty leaves room for a daily trend.
 SEARCH_REQUEST_TIMING_RETENTION_DAYS = 30
 
+#: marts_ops.search_request_latency reads attention when at least this share of
+#: a window's hybrid searches went without the literal leg, given enough of
+#: them to mean something. Before 2026-12-11 about 5% a day were cut; after the
+#: grace was tightened, 30-40% were.
+EXACT_CUT_SHARE_ATTENTION = 0.15
+EXACT_CUT_MIN_HYBRID_REQUESTS = 20
+
 PIPELINE_HEALTH_SNAPSHOT_TABLES = (
     "pipeline_health",
     "pipeline_table_freshness",
@@ -9717,6 +9724,9 @@ class PostgresWarehouse:
         # C6: read-time windows over recorded real traffic. The timestamp index
         # bounds the shared scan to seven days. Errors remain latency samples;
         # synthetic probes never get to improve (or worsen) the traffic grade.
+        # exact_cut_share is the hybrid searches whose literal leg was cut
+        # (degraded_legs names exact) over all hybrid searches: a cut keeps a
+        # search fast by dropping literal matches, so latency alone hid it.
         self._ensure_view(
             "marts_search_request_latency",
             f"""
@@ -9726,6 +9736,8 @@ class PostgresWarehouse:
                        ('rolling_7d', interval '7 days')
             ), traffic AS MATERIALIZED (
                 SELECT occurred_at, duration_ms, status, slowest_leg, error_sqlstate,
+                       mode = 'hybrid' AS hybrid,
+                       'exact' = ANY(string_to_array(degraded_legs, ',')) AS exact_cut,
                        CASE
                            WHEN io_pressure_full_avg10 < 0 OR cpu_pressure_some_avg10 < 0
                              OR load_1m < 0 OR cpu_count < 0 THEN 'unmeasured'
@@ -9747,7 +9759,9 @@ class PostgresWarehouse:
                        percentile_cont(0.5) WITHIN GROUP (ORDER BY t.duration_ms) AS p50_ms,
                        percentile_cont(0.9) WITHIN GROUP (ORDER BY t.duration_ms) AS p90_ms,
                        count(*) FILTER (WHERE t.duration_ms > 2000) AS slow_requests,
-                       count(*) FILTER (WHERE t.duration_ms > 2000 AND t.saturation = 'idle') AS idle_slow_requests
+                       count(*) FILTER (WHERE t.duration_ms > 2000 AND t.saturation = 'idle') AS idle_slow_requests,
+                       count(*) FILTER (WHERE t.hybrid) AS hybrid_requests,
+                       count(*) FILTER (WHERE t.hybrid AND t.exact_cut) AS exact_cut_requests
                 FROM windows w LEFT JOIN windowed t USING ("window")
                 GROUP BY w."window"
             ), saturation_counts AS (
@@ -9763,6 +9777,7 @@ class PostgresWarehouse:
                 SELECT m.*,
                        slow_requests::numeric / NULLIF(requests, 0) AS share_over_2s,
                        idle_slow_requests::numeric / NULLIF(slow_requests, 0) AS idle_slow_share,
+                       exact_cut_requests::numeric / NULLIF(hybrid_requests, 0) AS exact_cut_share,
                        COALESCE((SELECT jsonb_object_agg(saturation, n) FROM saturation_counts s
                                  WHERE s."window" = m."window"), '{{}}'::jsonb) AS saturation_mix,
                        COALESCE((SELECT jsonb_object_agg(leg, n) FROM leg_counts l
@@ -9775,7 +9790,9 @@ class PostgresWarehouse:
                        WHEN requests < 20 THEN 'no_data'
                        WHEN p50_ms > {LATENCY_P50_TARGET_MS}
                          OR p90_ms > {LATENCY_P90_TARGET_MS}
-                         OR (idle_slow_requests >= 5 AND idle_slow_share >= 0.10) THEN 'attention'
+                         OR (idle_slow_requests >= 5 AND idle_slow_share >= 0.10)
+                         OR (hybrid_requests >= {EXACT_CUT_MIN_HYBRID_REQUESTS}
+                             AND exact_cut_share >= {EXACT_CUT_SHARE_ATTENTION}) THEN 'attention'
                        ELSE 'ok'
                    END AS status
             FROM rated

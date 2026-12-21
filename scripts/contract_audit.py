@@ -324,8 +324,12 @@ def _real_traffic_latency() -> tuple[str, str]:
     rows = pdw_sql(
         "real search latency and host pressure",
         'SELECT "window", status, requests, errors, p50_ms, p90_ms, share_over_2s, '
-        "slow_requests, idle_slow_requests, idle_slow_share, saturation_mix, slowest_leg_mix "
-        "FROM marts_ops.search_request_latency "
+        "slow_requests, idle_slow_requests, idle_slow_share, saturation_mix, slowest_leg_mix, "
+        # Through to_jsonb: NULL, not an error, before the view gains the columns.
+        "to_jsonb(l) ->> 'hybrid_requests' AS hybrid_requests, "
+        "to_jsonb(l) ->> 'exact_cut_requests' AS exact_cut_requests, "
+        "to_jsonb(l) ->> 'exact_cut_share' AS exact_cut_share "
+        "FROM marts_ops.search_request_latency l "
         "WHERE \"window\" IN ('rolling_24h', 'rolling_7d') ORDER BY \"window\" LIMIT 2",
     )
     by_window = {row.get("window"): row for row in rows or []}
@@ -363,7 +367,9 @@ def _real_traffic_latency() -> tuple[str, str]:
             f"share over 2s={row.get('share_over_2s')}, "
             f"idle slow={row.get('idle_slow_requests')}/{row.get('slow_requests')} "
             f"(share {row.get('idle_slow_share')}); per-search host pressure among slow searches: "
-            f"{row.get('saturation_mix')}; slowest legs: {row.get('slowest_leg_mix')}"
+            f"{row.get('saturation_mix')}; slowest legs: {row.get('slowest_leg_mix')}; "
+            f"literal leg cut={row.get('exact_cut_requests')}/{row.get('hybrid_requests')} "
+            f"hybrid (share {row.get('exact_cut_share')}, attention at 0.15)"
         )
     return worst(statuses), "; ".join(evidence)
 

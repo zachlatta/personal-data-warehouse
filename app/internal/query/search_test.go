@@ -554,6 +554,8 @@ func TestSearchHybridExactLegGraceWaitsForEmbeddingAndSemantic(t *testing.T) {
 	}
 	svc := NewService(runner, Options{SearchEmbedder: embedder})
 	svc.exactLegGrace = 50 * time.Millisecond
+	// No deadline: only the grace past the other legs can cut here.
+	svc.exactLegDeadline = 0
 
 	resp := svc.Search(context.Background(), SearchRequest{Query: "offer letter"})
 	if resp.Error != "" {
@@ -1237,6 +1239,8 @@ func TestSearchHybridCutsTheLiteralLegOnceTheOtherLegsHaveAnswered(t *testing.T)
 	recorder := &capturingRecorder{}
 	svc := NewService(runner, Options{SearchEmbedder: &fakeEmbedder{model: "m", vector: []float64{1}}, TimingRecorder: recorder})
 	svc.exactLegGrace = 50 * time.Millisecond
+	// The other legs answer after the deadline, so the grace is what cuts.
+	svc.exactLegDeadline = 5 * time.Millisecond
 
 	started := time.Now()
 	resp := svc.Search(context.Background(), SearchRequest{Query: "zach@hackclub.com Zach Latta"})
@@ -1266,6 +1270,97 @@ func TestSearchHybridCutsTheLiteralLegOnceTheOtherLegsHaveAnswered(t *testing.T)
 		t.Fatalf("a cut literal leg contributes no refs: %#v", fuse[0][4])
 	}
 	if len(recorder.timings) != 1 || recorder.timings[0].DegradedLegs != "exact" || recorder.timings[0].Status != "ok" {
+		t.Fatalf("timings = %#v", recorder.timings)
+	}
+}
+
+// The grace alone cut every literal scan longer than the other legs plus
+// 350ms: from 2026-12-11 that was 30-40% of real hybrid searches, among them
+// short phrases with a few hundred matching chunks whose scan needs ~1.2s, while
+// most of C6's two seconds were still unspent. When the other legs answer early,
+// the literal leg runs on to its deadline from the start of the search.
+func TestSearchHybridLetsTheLiteralLegRunToItsDeadlineWhenTheOtherLegsAnswerEarly(t *testing.T) {
+	runner := &fakeSearchRunner{
+		fakeRunner: fakeRunner{results: hybridProbeResult(true)},
+		argsResults: map[string]RawResult{
+			searchHybridLexicalSQL:  searchRefRows("gmail_email:a|m1"),
+			searchHybridSemanticSQL: semanticHits(),
+			searchHybridExactSQL:    searchRefRows("gmail_email:a|m2"),
+			searchHybridFuseSQL:     searchHit(),
+		},
+		// Scaled from production: others at 100ms, literal at 900ms, grace
+		// 350ms, deadline 1500ms.
+		delays: map[string]time.Duration{
+			searchHybridLexicalSQL:  10 * time.Millisecond,
+			searchHybridSemanticSQL: 10 * time.Millisecond,
+			searchHybridExactSQL:    90 * time.Millisecond,
+		},
+	}
+	recorder := &capturingRecorder{}
+	svc := NewService(runner, Options{SearchEmbedder: &fakeEmbedder{model: "m", vector: []float64{1}}, TimingRecorder: recorder})
+	svc.exactLegGrace = 35 * time.Millisecond
+	svc.exactLegDeadline = 300 * time.Millisecond
+
+	resp := svc.Search(context.Background(), SearchRequest{Query: "flight confirmation"})
+	if resp.Error != "" || resp.FallbackReason != "" {
+		t.Fatalf("error = %q fallback = %q", resp.Error, resp.FallbackReason)
+	}
+	fuse := runner.callsFor(searchHybridFuseSQL)
+	if len(fuse) != 1 {
+		t.Fatalf("fuse calls = %#v", fuse)
+	}
+	if refs, ok := fuse[0][4].([]string); !ok || len(refs) != 1 {
+		t.Fatalf("the literal refs are fused: %#v", fuse[0][4])
+	}
+	if len(runner.cancelled) != 0 {
+		t.Fatalf("nothing should be cancelled: %#v", runner.cancelled)
+	}
+	if len(recorder.timings) != 1 || recorder.timings[0].DegradedLegs != "" {
+		t.Fatalf("timings = %#v", recorder.timings)
+	}
+}
+
+// The deadline is still a cut: a needle whose scan runs for seconds must not
+// push a hybrid search past C6's two seconds, however early the others answered.
+func TestSearchHybridStillCutsTheLiteralLegAtItsDeadline(t *testing.T) {
+	runner := &fakeSearchRunner{
+		fakeRunner: fakeRunner{results: hybridProbeResult(true)},
+		argsResults: map[string]RawResult{
+			searchHybridLexicalSQL:  searchRefRows("gmail_email:a|m1"),
+			searchHybridSemanticSQL: semanticHits(),
+			searchHybridExactSQL:    searchRefRows("gmail_email:a|m2"),
+			searchHybridFuseSQL:     searchHit(),
+		},
+		delays: map[string]time.Duration{
+			searchHybridLexicalSQL:  10 * time.Millisecond,
+			searchHybridSemanticSQL: 10 * time.Millisecond,
+			searchHybridExactSQL:    time.Minute,
+		},
+	}
+	recorder := &capturingRecorder{}
+	svc := NewService(runner, Options{SearchEmbedder: &fakeEmbedder{model: "m", vector: []float64{1}}, TimingRecorder: recorder})
+	svc.exactLegGrace = 35 * time.Millisecond
+	svc.exactLegDeadline = 300 * time.Millisecond
+
+	started := time.Now()
+	resp := svc.Search(context.Background(), SearchRequest{Query: "the"})
+	elapsed := time.Since(started)
+	if elapsed < 300*time.Millisecond {
+		t.Fatalf("the literal leg was cut at %s, before its deadline", elapsed)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("search waited %s for the literal leg", elapsed)
+	}
+	if resp.Error != "" {
+		t.Fatalf("a cut literal leg must not fail the search: %s", resp.Error)
+	}
+	if !strings.Contains(resp.FallbackReason, searchExactLegCutNote) {
+		t.Fatalf("fallback = %q", resp.FallbackReason)
+	}
+	if !slices.Contains(runner.cancelled, searchHybridExactSQL) {
+		t.Fatalf("the literal statement was not cancelled: %#v", runner.cancelled)
+	}
+	if len(recorder.timings) != 1 || recorder.timings[0].DegradedLegs != "exact" {
 		t.Fatalf("timings = %#v", recorder.timings)
 	}
 }
@@ -1326,6 +1421,8 @@ func TestSearchHybridNeverCutsTheLiteralLegWhileAnotherLegIsStillRunning(t *test
 	}
 	svc := NewService(runner, Options{SearchEmbedder: &fakeEmbedder{model: "m", vector: []float64{1}}})
 	svc.exactLegGrace = 20 * time.Millisecond
+	// No deadline: only the grace past the other legs can cut here.
+	svc.exactLegDeadline = 0
 
 	resp := svc.Search(context.Background(), SearchRequest{Query: "INV-4831"})
 	if resp.Error != "" || resp.FallbackReason != "" {

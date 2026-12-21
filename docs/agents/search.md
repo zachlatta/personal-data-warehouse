@@ -566,6 +566,13 @@ load >= CPU count, and `idle` otherwise. The I/O condition takes precedence over
 Fewer than 20 requests reads `no_data`; otherwise `status` is `attention` when p50 >2000 ms,
 p90 >`LATENCY_P90_TARGET_MS` (2000 ms, chosen 2026-10-26), or at least five slow searches
 used an idle host and those searches are >=10% of all slow searches (`idle_slow_share`).
+It is also `attention` when at least 20 of the window's requests were hybrid and at least 15%
+of those went without the literal leg: `hybrid_requests`, `exact_cut_requests` (hybrid
+requests whose `degraded_legs` names `exact`, alone or beside another leg) and
+`exact_cut_share`, NULL with no hybrid requests. A cut keeps a search fast by dropping
+literal matches, so latency alone could not show it: the share went from about 5% to 30-40%
+on 2026-12-11 with nothing reading it. `/pipelines` and the C6 audit evidence show it; they
+read the columns through `to_jsonb` because the app deploys before the view gains them.
 With no requests the percentiles and shares are NULL; with no slow requests the mixes are
 empty and `idle_slow_share` is NULL. The writer's health remains the separate
 `search_requests` pipeline heartbeat, so a quiet window is distinguishable from a broken
@@ -622,12 +629,24 @@ leg in most of the rest.
   chunks' ctids once (same 5,000-match cap) and the two ranking statements read only those
   rows by ctid. It runs under the scoped planner hints `search_text_exact` uses, because the
   trigram estimate (871 rows) kept it serial: 2.9 s on 4 workers against 8.5 s serial.
-- *The app cuts the literal leg once the others have answered.* `runHybridSearch` gives it
-  `exactLegGrace` (350 ms since 2026-12-11, 750 ms before) after the lexical and semantic legs both return, then cancels its
+- *The app cuts the literal leg once the others have answered.* `runHybridSearch` lets it run
+  until the later of `exactLegGrace` (350 ms since 2026-12-11, 750 ms before) after the
+  lexical and semantic legs both return and `exactLegDeadline` (1,500 ms since 2026-12-21)
+  after the search started, then cancels its
   statement and fuses the two answering legs; the response's `fallback_reason` says the
   literal leg was left out and to search again in exact mode, and the timing row records
   `degraded_legs = 'exact'`. A rare identifier, the case the leg exists for, answers in
-  milliseconds and is never cut. **The cut lives in the app only:** an agent calling
+  milliseconds and is never cut. The grace alone, measured from when the others answer,
+  cut 30-40% of real hybrid searches a day after 2026-12-11 (about 5% before): 1,160 of
+  3,575 in the week to 2026-12-21, with the others answering at p50 428 ms. Short phrases
+  with a few hundred matching chunks, whose scan needs ~1.2 s, were cut every time while
+  most of the two seconds were unspent. The deadline was chosen from that table: over
+  2026-11-25..12-10, under the 750 ms grace, 88% of the literal legs that answered did so
+  within 1,500 ms (81% within 1,200 ms), and the fuse after the legs is p90 162 ms, so a
+  leg cut at the deadline still answers inside 2 s. Replaying the week with every cut leg
+  running to the deadline leaves p90 at 2,445-2,448 ms and moves the real-traffic p50 from
+  861 ms to at most 1,259 ms (1,071 ms at a 1,000 ms deadline): that is the price of the
+  literal matches, and it is an upper bound, since a leg that answers sooner stops sooner. **The cut lives in the app only:** an agent calling
   `timeline.search_hybrid()` or `timeline.search_hybrid_exact()` in SQL gets the single
   recheck but no time limit, so a common needle there can still take several seconds.
 - *Voice-memo enrichment evicted the search indexes.* Its Slack identity-hint lookup

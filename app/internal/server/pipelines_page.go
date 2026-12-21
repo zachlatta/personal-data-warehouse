@@ -755,13 +755,18 @@ const pipelinesPageHTML = `<!doctype html>
       (b.status === "no_data" ? "Insufficient data: fewer than 20 requests. " : "") +
       "Slowest leg: " + mix(b.slowest_leg_mix) + ". Per-search host pressure: " + mix(b.saturation_mix) +
       ". Both mixes count only searches over 2s. Idle host: " + rows(b.idle_slow_requests) + " (" + pct(b.idle_slow_share) +
-      " of searches over 2s); attention at 10% with at least 5 idle slow searches. Benchmark and audit probes excluded.";
+      " of searches over 2s); attention at 10% with at least 5 idle slow searches. " +
+      (b.hybrid_requests === null || b.hybrid_requests === undefined ? "" :
+        "Hybrid literal leg cut: " + rows(b.exact_cut_requests) + " of " + rows(b.hybrid_requests) + " hybrid searches (" + pct(b.exact_cut_share) +
+        "); attention at 15% with at least 20. ") +
+      "Benchmark and audit probes excluded.";
     return healthRow(b, "Real searches · " + windowName,
       rows(b.requests) + " requests · " + rows(b.errors) + " errors",
       [
         ["p90", seconds(b.p90_ms), "target 2s", false],
         ["p50", seconds(b.p50_ms), "target 2s", true],
-        ["over 2s", pct(b.share_over_2s), rows(b.slow_requests) + " slow searches", true]
+        ["over 2s", pct(b.share_over_2s), rows(b.slow_requests) + " slow searches", true],
+        ["literal leg cut", pct(b.exact_cut_share), rows(b.exact_cut_requests) + " of " + rows(b.hybrid_requests) + " hybrid searches went without exact-substring matches", true]
       ], detail);
   }
 

@@ -201,10 +201,16 @@ FROM ` + warehouse.SQLRelation("marts_search_benchmark") + `
 ORDER BY mode`
 
 // Contract C6: rolling real searches, excluding benchmark and audit probes.
+// The literal-leg cut columns are read through to_jsonb so they are NULL, not a
+// "column does not exist" error that empties the section, on a view the
+// Python ensure path has not rebuilt yet: the app deploys first.
 var pipelineSearchLatencySQL = `
 SELECT "window", status, requests, errors, p50_ms, p90_ms, share_over_2s,
-       slow_requests, idle_slow_requests, idle_slow_share, saturation_mix, slowest_leg_mix
-FROM ` + warehouse.SQLRelation("marts_search_request_latency") + `
+       slow_requests, idle_slow_requests, idle_slow_share, saturation_mix, slowest_leg_mix,
+       (to_jsonb(l) ->> 'hybrid_requests')::bigint AS hybrid_requests,
+       (to_jsonb(l) ->> 'exact_cut_requests')::bigint AS exact_cut_requests,
+       (to_jsonb(l) ->> 'exact_cut_share')::numeric AS exact_cut_share
+FROM ` + warehouse.SQLRelation("marts_search_request_latency") + ` l
 ORDER BY "window"`
 
 var pipelineSearchHealthSQL = `

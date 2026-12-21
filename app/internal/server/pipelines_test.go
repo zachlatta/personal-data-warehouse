@@ -671,6 +671,17 @@ func TestPipelinesAPIReportsRealSearchLatency(t *testing.T) {
 	}
 }
 
+// The literal-leg cut share can turn the latency row to attention on its own,
+// so the page reads it -- through to_jsonb, because the app deploys before the
+// ensure path adds the column and a named missing column would empty the section.
+func TestPipelinesSearchLatencyReadsTheLiteralLegCutShareToleratingAnOlderView(t *testing.T) {
+	for _, col := range []string{"exact_cut_requests", "exact_cut_share", "hybrid_requests"} {
+		if !strings.Contains(pipelineSearchLatencySQL, "->> '"+col+"'") {
+			t.Errorf("search latency SQL must read %s through to_jsonb: %s", col, pipelineSearchLatencySQL)
+		}
+	}
+}
+
 func TestPipelinesAPIKeepsOtherRowsWhenSearchLatencyViewIsMissing(t *testing.T) {
 	runner := newPipelinesTestRunner()
 	runner.argErrs = map[string]error{
@@ -688,7 +699,7 @@ func TestPipelinesAPIKeepsOtherRowsWhenSearchLatencyViewIsMissing(t *testing.T) 
 }
 
 func TestPipelinesPageExplainsRealTrafficLatency(t *testing.T) {
-	for _, text := range []string{"Real searches · ", "fewer than 20 requests", "p50 and p90 targets: 2s", "of searches over 2s", "state.search_latency", "Slowest leg", "host pressure"} {
+	for _, text := range []string{"Real searches · ", "fewer than 20 requests", "p50 and p90 targets: 2s", "of searches over 2s", "state.search_latency", "Slowest leg", "host pressure", "literal leg cut", "attention at 15%"} {
 		if !strings.Contains(pipelinesPageHTML, text) {
 			t.Errorf("real-traffic latency page is missing %q", text)
 		}

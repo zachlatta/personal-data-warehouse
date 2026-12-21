@@ -118,3 +118,58 @@ def test_errors_by_sqlstate_groups_failed_searches_by_sqlstate(warehouse):
     row = read(warehouse)['rolling_24h']
     assert row['errors'] == 6
     assert row['errors_by_sqlstate'] == {'53300': 3, '57014': 2, 'other': 1}
+
+
+def test_search_request_latency_reports_the_literal_leg_cut_share(warehouse):
+    # From 2026-12-11 the hybrid literal leg was cut on 30-40% of real searches
+    # a day and nothing read degraded_legs; the cut share is now its own number.
+    warehouse.ensure_pipeline_health_tables()
+    seed(warehouse, [800] * 14, mode='hybrid')
+    seed(warehouse, [800] * 4, mode='hybrid', degraded_legs='exact', client='web')
+    seed(warehouse, [800] * 1, mode='hybrid', degraded_legs='semantic,exact', client='cli')
+    seed(warehouse, [800] * 1, mode='hybrid', degraded_legs='exact,lexical', client='ios')
+    seed(warehouse, [800] * 2, mode='hybrid', degraded_legs='semantic', client='phone')
+    # Not hybrid, or not real traffic: neither numerator nor denominator.
+    seed(warehouse, [800] * 10, mode='exact', client='exact')
+    seed(warehouse, [800] * 10, mode='keyword', degraded_legs='exact', client='keyword')
+    seed(warehouse, [800] * 50, mode='hybrid', degraded_legs='exact', client='search-benchmark')
+    seed(warehouse, [800] * 50, mode='hybrid', degraded_legs='exact', client='contract-audit')
+    for row in read(warehouse).values():
+        assert row['requests'] == 42
+        assert row['hybrid_requests'] == 22
+        assert row['exact_cut_requests'] == 6
+        assert float(row['exact_cut_share']) == pytest.approx(6 / 22)
+        assert row['p50_ms'] == 800 and row['p90_ms'] == 800
+        assert row['status'] == 'attention'
+
+
+@pytest.mark.parametrize('kept,cut,status', [
+    (17, 3, 'attention'),   # exactly 15% of 20
+    (18, 3, 'ok'),          # 14.3%
+    (16, 3, 'ok'),          # 15.8%, but only 19 hybrid requests
+    (0, 19, 'ok'),          # every one cut, still only 19
+    (0, 20, 'attention'),
+])
+def test_literal_leg_cut_share_needs_twenty_hybrid_requests_and_fifteen_percent(
+        warehouse, kept, cut, status):
+    warehouse.ensure_pipeline_health_tables()
+    seed(warehouse, [800] * 30, mode='keyword')  # enough traffic that status is graded
+    seed(warehouse, [800] * kept, mode='hybrid', client='web')
+    seed(warehouse, [800] * cut, mode='hybrid', degraded_legs='exact', client='cli')
+    row = read(warehouse)['rolling_24h']
+    assert row['hybrid_requests'] == kept + cut
+    assert row['exact_cut_requests'] == cut
+    assert row['status'] == status
+
+
+def test_literal_leg_cut_share_is_null_without_hybrid_traffic(warehouse):
+    warehouse.ensure_pipeline_health_tables()
+    for row in read(warehouse).values():
+        assert row['hybrid_requests'] == 0
+        assert row['exact_cut_requests'] == 0
+        assert row['exact_cut_share'] is None
+    seed(warehouse, [800] * 25, mode='keyword')
+    row = read(warehouse)['rolling_24h']
+    assert row['hybrid_requests'] == row['exact_cut_requests'] == 0
+    assert row['exact_cut_share'] is None
+    assert row['status'] == 'ok'
