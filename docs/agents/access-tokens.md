@@ -92,7 +92,14 @@ reviewer token or the master secret. The code is `app/internal/mutations/approva
    `max_mutations_per_request`; 0 = none), `actions` (`approve`, `reject`, `trim`,
    `cancel`, `supersede`), `ttl` (1m to 30d, default 1h) and a `reason`. The answer
    (201) carries a claim secret `pdwac_<id>_<secret>`, shown once; Zach's phone gets an
-   alert routed to `/approval-tokens/<id>`. The request lapses after 24 hours.
+   alert routed to `/approval-tokens/<id>`, its body opening with the authenticated
+   requester (`[workflow:<id>]`, `[agent token <id prefix>]` or `[root]`) and titled
+   *High-risk* when the ask names an explicit opt-in operation or, for a request-scoped
+   ask, when any mutation of the target request is explicit opt-in by payload. The
+   request lapses after 24 hours. A requester (its token id; its client name for the
+   master secret) may hold 5 pending requests and ask 20 times an hour; past either, 429.
+   `exclude_self` needs an issued token: asked (or added on approval) for a master-secret
+   request, it is refused with 400.
 2. **Review.** `GET/POST /api/mutations/approval-tokens[/<id>[/approve|deny|revoke]]`,
    root or `reviewer` only. An approval may narrow anything asked (scope, lists, caps,
    actions, TTL), never widen it.
@@ -104,10 +111,19 @@ reviewer token or the master secret. The code is `app/internal/mutations/approva
    and `ineligible_reasons`, `POST /requests/<id>/approve|reject|cancel|supersede`,
    `POST /requests/<id>/mutations/<mid>/remove|restore`, `POST /revoke`), sent as
    `Authorization: Bearer <client>:pdwat_...`. The static bearer refuses `pdwat_` and
-   `pdwac_` with 401 on every other route, MCP included. `PDW_APPROVAL_TOKENS_ENABLED=0`
-   refuses every token call with 403 and leaves review alone; set on a worker (the
-   Dagster deployment or a Mac device worker), it also leaves every row a token approved
-   `approved` and unclaimed until it is back on, while Zach's own approvals run.
+   `pdwac_` with 401 on every other route, MCP included.
+
+**The kill switch, `PDW_APPROVAL_TOKENS_ENABLED=0`** (or `false`/`off`), refuses with 403
+everything that creates or exercises authority: asking (`POST /api/approval-token-requests`),
+claiming (`.../<id>/claim`), approving (`POST /api/mutations/approval-tokens/<id>/approve`
+and the inline frame's `POST /inline-review/approval-tokens/<id>/approve`), and every
+`/api/approval-token/*` call. It leaves Zach's incident tools working: `GET
+/api/mutations/approval-tokens[/<id>]`, `.../deny`, `.../revoke` and the inline frame's
+deny. A refused `/api/approval-token` call writes an attempt row (`disabled`) only when its
+id names a real token, so made-up ids write nothing. Set on a worker (the Dagster
+deployment or a Mac device worker), it also leaves every row a token approved `approved`
+and unclaimed until it is back on, while Zach's own approvals run; revoking is what sends
+a token's approvals back to review (see below).
 
 **The CLI is `pdw approval-token`** (`app/cmd/pdw-cli/approval_token.go`; examples in
 [mutations-and-app.md](mutations-and-app.md#delegated-review-temporary-approval-tokens)).
@@ -127,22 +143,39 @@ Its security rules:
   (`/api/mutations/approval-tokens`, reviewer or root) send the login's bearer. `claim`
   must run under the same login that asked.
 - **`revoke` deletes the local `.token`** once the server has revoked it.
+- **The secrets directory is never a symlink** (`os.Lstat`, checked before and after it is
+  created), and `--reason @FILE` takes at most 4 KiB of text with no NUL byte.
 
-**Delegation tiers** (`delegation.go`, `DelegationTierFor`). *Forbidden* (the 1Password
+**Delegation tiers** (`delegation.go`, `DelegationTierFor`, and per mutation
+`DelegationTierForMutation`). *Forbidden* (the 1Password
 credential, a policy change, and every door lock, garage and payment category) is refused
 when asked, granted or used. *Explicit opt-in* (sending mail, Slack and texts, Drive
 sharing, deleting a filter, label or event, purging a timelapse moment, and any
 operation not yet classified) is never covered by `providers` or `all_standard`, and is
 granted only when Zach's approval names it in `operations` with `confirmed_high_risk:
-true`; approving "as asked" drops it. Everything else is *standard*.
+true`; approving "as asked" drops it. Everything else is *standard*, **unless its payload
+mails, shares or deletes**: a Drive folder created with `initial_permissions`, a calendar
+event created or updated with attendees and `send_updates` other than `none` (empty means
+`all`), a Gmail filter with `action.trash` or adding `TRASH`/`SPAM`, labels adding
+`TRASH`/`SPAM`, and a contacts batch with a `delete` op are judged explicit opt-in wherever
+a real mutation is judged (a request-scoped grant, a token's decision, the review's
+`target_request` with a `reason`, the push alert). `DelegationReasonForMutation` names
+why, in refusals and review badges. A standard operation's escalated payloads are covered
+only by a grant whose approval names it with `confirmed_high_risk: true` (recorded as
+`high_risk_operations`). A `providers` ask may be narrowed to `operations` naming standard
+operations of an asked provider, never anything else.
 `TestEveryKnownOperationHasAnExplicitDelegationTier` fails a new operation type that has
 no tier.
 
 **Every decision is checked under the locks** a human review takes, in one order:
-the request's mutations, the request, the token's advisory lock
+the request's mutations, the request (a supersede locks both requests, in id order, first),
+the token's advisory lock
 (`pdw_approval_token:<id>`), the token row. The token must be active; the action
 granted; `expected_revision`, when sent, current (409); the proposer filters met
-(`exclude_self` fails closed on a request with no proposing token); every mutation the
+(`exclude_self` refuses a request with no proposing token, one from the token that
+asked, one from the same workflow principal, and one from the same issuer chain in
+`private.app_access_tokens.parent_token_id`; naming `proposer_token_ids` or
+`proposer_principals` is the stronger control when an agent holds several credentials); every mutation the
 request still carries inside the grant, so a mixed batch is refused whole; no pending
 step scheduled after the token expires; and the caps not passed. An approval writes
 `approved_by = approval-token:<id>` and actor type `approval_token`, never `human`, with
@@ -194,9 +227,20 @@ In the frame (PDW's origin) a browser already unlocked in PDW decides with its s
 bearer (`Authorization: Bearer web-inline:<token>`, `decided_via: "inline"`, no password);
 otherwise the frame offers *Open in PDW to approve* and, folded away, a form that posts
 `PDW_SECRET_TOKEN` with the signed `exp`/`sig` (Origin `null` or PDW's; the secret only
-in the body, compared in constant time, never stored). Five wrong secrets for one
-request (`inline_secret_refused` rows of `ops.mutation_approval_token_inline_attempts`)
-lock that form; PDW's own review page still works.
+in the body, compared in constant time, never stored). Every typed secret is judged under
+one global advisory lock (`pdw_approval_token_inline_secret`): five wrong secrets for one
+request, or fifteen across all requests in the last hour (`inline_secret_refused` rows of
+`ops.mutation_approval_token_inline_attempts`, each naming the request's requester), lock
+the form before any further comparison, so concurrent guesses cannot race past it; a
+refused-unread attempt is a `locked` row and an accepted one `approved`/`denied`. PDW's
+own review page still works. The stored-bearer path takes two clicks: *Approve* opens a
+summary of the grant (scope, actions, caps, TTL, high-risk operations) and only *Confirm
+approval* sends it, and the review API refuses a `web-inline` (or any `Origin`-carrying)
+decision whose `Origin` is not PDW's own. `PDW_INLINE_FRAME_ANCESTORS`, when set, adds
+`frame-ancestors <value>` to the frame's CSP. `show_approval_token` reads only the
+caller's own requests: the issued token or grant that asked, and for a master-secret
+request only the master secret (never a matching client name); an id prefix is matched
+only among the caller's requests.
 
 ## Workflow identities and `requested_by_token_id`
 

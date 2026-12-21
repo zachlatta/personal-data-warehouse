@@ -120,6 +120,7 @@ export function renderApprovalForm(detail, options = {}) {
   if (form.excludeSelfLocked) excludeSelf.disabled = true;
   excludeSelf.addEventListener("change", () => { form.excludeSelf = !!excludeSelf.checked; });
   narrow.appendChild(labelled(excludeSelf, "Exclude its own requester's proposals"));
+  narrow.appendChild(h("p", "note atf-hint", T.PROPOSER_FILTER_HINT));
   node.appendChild(narrow);
 
   const note = h("textarea", "atf-note");

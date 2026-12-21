@@ -196,3 +196,22 @@ test("scopeSummary, capsSummary, requesterText and auditRows read the wire shape
     allowed: false, outcome: "refused", reason: "outside scope", client: "codex",
   });
 });
+
+test("a standard operation whose payload shares is opt-in in a request target, labelled with why", () => {
+  const reason = "google_drive.create_folder with initial_permissions shares the folder and requires explicit opt-in";
+  const d = detail({ scope: "request", request_id: "req_2" }, { target: {
+    id: "req_2", exists: true,
+    operations: [{ operation: "google_drive.create_folder", provider: "google_drive", tier: "explicit_opt_in", reason }],
+  } });
+  const form = T.approvalFormModel(d);
+  const [folder] = form.items;
+  assert.equal(folder.highRisk, true);
+  assert.equal(folder.checked, false);
+  assert.equal(folder.reason, reason);
+  assert.match(folder.label, /initial_permissions shares the folder/);
+});
+
+test("the exclude_self hint names proposers as the stronger separation of duties", () => {
+  assert.match(T.PROPOSER_FILTER_HINT, /naming the proposers/);
+  assert.match(T.PROPOSER_FILTER_HINT, /stronger separation of duties/);
+});

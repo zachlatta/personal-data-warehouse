@@ -145,10 +145,15 @@ export function tierFor(operation, tiers) {
 
 export function isHighRiskTier(tier) { return tier === TIER_OPT_IN; }
 
+// PROPOSER_FILTER_HINT is the separation-of-duties note beside
+// exclude_self: it only excludes what the server can tie to the requester,
+// while naming proposers is an allow-list.
+export const PROPOSER_FILTER_HINT = "Exclude self skips proposals by the asking token, its workflow and its issuer's other tokens. When an agent holds more than one credential, naming the proposers (proposer tokens or workflows) is the stronger separation of duties.";
+
 function item(key, tier, opts = {}) {
   const highRisk = isHighRiskTier(tier);
   return {
-    key, label: opts.label || key, tier, highRisk,
+    key, label: opts.label || key, tier, highRisk, reason: opts.reason || "",
     // Every high-risk operation starts unchecked: Zach opts in by hand.
     checked: opts.checked !== undefined ? opts.checked : !highRisk,
     locked: !!opts.locked,
@@ -190,7 +195,11 @@ export function approvalFormModel(detail) {
     // high-risk one needs Zach's opt-in.
     form.items = (Array.isArray(target.operations) ? target.operations : []).map((op) => {
       const tier = str(op && op.tier) || tierFor(str(op && op.operation), tiers);
-      return item(str(op && op.operation), tier, isHighRiskTier(tier) ? {} : { locked: true, checked: true });
+      // A standard operation whose payload mails, shares or deletes comes
+      // back explicit_opt_in with the reason, shown beside its badge.
+      const reason = str(op && op.reason);
+      const label = reason ? str(op && op.operation) + " — " + reason : "";
+      return item(str(op && op.operation), tier, isHighRiskTier(tier) ? { label, reason } : { locked: true, checked: true });
     });
   }
   return form;
