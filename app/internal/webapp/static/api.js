@@ -152,7 +152,7 @@ export const approvalTokens = {
     const body = await request(APPROVAL_TOKENS, { params });
     return (body && body.approval_tokens) || [];
   },
-  // { approval_token, uses, unclaimed_approved_count, unclaimed_approved_requests_count, delegation_tiers, target_request }
+  // { approval_token, uses, unclaimed_approved_requests_count, delegation_tiers, target_request }
   get(id) { return request(approvalTokenPath(id)); },
   // body: the narrowing overrides (approval_token_view.js approvalPayload).
   async approve(id, body) {

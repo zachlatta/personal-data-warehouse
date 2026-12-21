@@ -419,7 +419,9 @@ export type DelegationTier = 'forbidden' | 'explicit_opt_in' | 'standard';
 export type ApprovalTokenDetail = {
   approval_token: ApprovalToken;
   uses: ApprovalTokenUse[];
-  unclaimed_approved_count: number;
+  // This token's approvals no worker has claimed yet: what revoking it now
+  // sends back to review.
+  unclaimed_approved_requests_count: number;
   delegation_tiers: { operation: string; tier: DelegationTier }[];
   // A request-scoped token's target: its operations at their payload-aware
   // tier, with why a standard one is explicit opt-in there.

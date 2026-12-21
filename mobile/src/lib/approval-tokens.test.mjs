@@ -504,12 +504,12 @@ test('list reads the review surface with the reviewer bearer and optional filter
 
 test('get reads one token with its uses and the delegation tiers', async () => {
   const { result, calls } = await withFetch(
-    { approval_token: token(), uses: null, unclaimed_approved_count: 2, delegation_tiers: TIERS },
+    { approval_token: token(), uses: null, unclaimed_approved_requests_count: 2, delegation_tiers: TIERS },
     () => getApprovalToken(CONFIG, 'a/b'),
   );
   assert.equal(calls[0].url, 'https://pdw.example.com/api/mutations/approval-tokens/a%2Fb');
   assert.deepEqual(result.uses, []);
-  assert.equal(result.unclaimed_approved_count, 2);
+  assert.equal(result.unclaimed_approved_requests_count, 2);
   assert.equal(result.delegation_tiers.length, 4);
 });
 
