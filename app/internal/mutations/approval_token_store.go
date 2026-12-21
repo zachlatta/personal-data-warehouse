@@ -161,30 +161,101 @@ func (s *PostgresStore) beginApprovalTx(ctx context.Context) (*sql.Tx, error) {
 	return s.db.BeginTx(ctx, nil)
 }
 
-// requestTargetOf reads the operations of a request.
+// requestTargetOf reads the mutations of a request, with their payloads.
 func requestTargetOf(ctx context.Context, q sqlQueryer, requestID string) (requestTarget, error) {
 	rows, err := queryContext(ctx, q, `
-		SELECT request.id, mutation.operation, mutation.provider
+		SELECT request.id, mutation.operation, mutation.provider, mutation.payload_json::text
 		FROM @upstream_mutation_requests AS request
 		LEFT JOIN @upstream_mutations AS mutation ON mutation.request_id = request.id
-		WHERE request.id = $1`, requestID)
+		WHERE request.id = $1
+		ORDER BY mutation.request_index, mutation.id`, requestID)
 	if err != nil {
 		return requestTarget{}, err
 	}
 	defer rows.Close()
-	t := requestTarget{Operations: map[string]string{}}
+	var t requestTarget
 	for rows.Next() {
 		var id string
-		var op, provider sql.NullString
-		if err := rows.Scan(&id, &op, &provider); err != nil {
+		var op, provider, payload sql.NullString
+		if err := rows.Scan(&id, &op, &provider, &payload); err != nil {
 			return requestTarget{}, err
 		}
 		t.Exists = true
 		if op.Valid {
-			t.Operations[op.String] = provider.String
+			t.Mutations = append(t.Mutations, targetMutation{Operation: op.String, Provider: provider.String, Payload: decodePayload(payload.String)})
 		}
 	}
 	return t, rows.Err()
+}
+
+// decodePayload reads a stored payload; an unreadable one is empty, which
+// never escalates a tier but is still judged by its operation's tier.
+func decodePayload(raw string) map[string]any {
+	out := map[string]any{}
+	if raw != "" {
+		_ = json.Unmarshal([]byte(raw), &out)
+	}
+	return out
+}
+
+// sqlReader both queries and reads one row: *sql.DB and *sql.Tx.
+type sqlReader interface {
+	sqlQueryer
+	sqlQueryRower
+}
+
+// accessTokenParents maps issued access token ids to the issuer that minted
+// them (private.app_access_tokens.parent_token_id), for exclude_self. A
+// database without the access token table (a store opened only for
+// mutations) has no issuers.
+func accessTokenParents(ctx context.Context, q sqlReader, ids []string) (map[string]string, error) {
+	out := map[string]string{}
+	ids = normalizedList(ids)
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var present bool
+	if err := queryRowContext(ctx, q, `SELECT to_regclass($1) IS NOT NULL`, warehouse.SQLRelation("app_access_tokens")).Scan(&present); err != nil {
+		return nil, err
+	}
+	if !present {
+		return out, nil
+	}
+	rows, err := queryContext(ctx, q, `SELECT id, parent_token_id FROM @app_access_tokens WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, parent string
+		if err := rows.Scan(&id, &parent); err != nil {
+			return nil, err
+		}
+		out[id] = parent
+	}
+	return out, rows.Err()
+}
+
+// withIssuerChain fills in the issuers exclude_self compares: the token's
+// requester's and each request's proposer's.
+func withIssuerChain(ctx context.Context, q sqlReader, token ApprovalToken, facts map[string]requestFacts) (ApprovalToken, error) {
+	if !token.GrantedSpec.ExcludeSelf {
+		return token, nil
+	}
+	ids := []string{token.RequestedByTokenID}
+	for _, f := range facts {
+		ids = append(ids, f.RequestedByTokenID)
+	}
+	parents, err := accessTokenParents(ctx, q, ids)
+	if err != nil {
+		return token, err
+	}
+	token.RequesterParentTokenID = parents[token.RequestedByTokenID]
+	for id, f := range facts {
+		f.ProposerParentTokenID = parents[f.RequestedByTokenID]
+		facts[id] = f
+	}
+	return token, nil
 }
 
 // CreateApprovalTokenRequest stores a pending request and returns it with
@@ -192,6 +263,9 @@ func requestTargetOf(ctx context.Context, q sqlQueryer, requestID string) (reque
 func (s *PostgresStore) CreateApprovalTokenRequest(ctx context.Context, in newApprovalTokenRow, now time.Time) (ApprovalToken, string, error) {
 	ctx, cancel := s.withTimeout(ctx)
 	defer cancel()
+	if in.Spec.ExcludeSelf && in.TokenID == "" {
+		return ApprovalToken{}, "", badApprovalInput("exclude_self needs an issued agent token: a request made with the master secret has no requester to exclude; ask with your agent token, or name proposer_token_ids or proposer_principals instead")
+	}
 	if in.Spec.Scope == ApprovalScopeRequest {
 		if err := s.EnsureTables(ctx); err != nil {
 			return ApprovalToken{}, "", err
@@ -203,9 +277,9 @@ func (s *PostgresStore) CreateApprovalTokenRequest(ctx context.Context, in newAp
 		if !target.Exists {
 			return ApprovalToken{}, "", badApprovalInput("no mutation request %s", in.Spec.RequestID)
 		}
-		for op := range target.Operations {
-			if DelegationTierFor(op) == DelegationForbidden {
-				return ApprovalToken{}, "", badApprovalInput("request %s contains %s, which is never delegable to an approval token", in.Spec.RequestID, op)
+		for _, m := range target.Mutations {
+			if m.tier() == DelegationForbidden {
+				return ApprovalToken{}, "", badApprovalInput("request %s contains %s, which is never delegable to an approval token", in.Spec.RequestID, m.Operation)
 			}
 		}
 	}
@@ -222,6 +296,9 @@ func (s *PostgresStore) CreateApprovalTokenRequest(ctx context.Context, in newAp
 		return ApprovalToken{}, "", err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := checkApprovalTokenAskRate(ctx, tx, in, now); err != nil {
+		return ApprovalToken{}, "", err
+	}
 	if _, err := execContext(ctx, tx, `
 		INSERT INTO @mutation_approval_tokens (id, status, requested_by_client, requested_by_token_id, requested_by_principal, reason,
 			requested_scope, requested_spec_json, requested_actions_json, requested_ttl_seconds, request_expires_at, created_at, updated_at)
@@ -243,6 +320,46 @@ func (s *PostgresStore) CreateApprovalTokenRequest(ctx context.Context, in newAp
 		return ApprovalToken{}, "", err
 	}
 	return token, ApprovalClaimPrefix + id + "_" + secret, nil
+}
+
+// Ask rate limits, per requester: its token id, or its client name for the
+// master secret.
+const (
+	approvalTokenMaxPendingAsks = 5
+	approvalTokenMaxHourlyAsks  = 20
+	approvalTokenAskLockPrefix  = "pdw_approval_token_ask:"
+)
+
+// checkApprovalTokenAskRate refuses (429) a requester already holding
+// approvalTokenMaxPendingAsks undecided requests, or that asked
+// approvalTokenMaxHourlyAsks times in the last hour. A per-requester
+// advisory lock serializes the count with the insert that follows it.
+func checkApprovalTokenAskRate(ctx context.Context, tx *sql.Tx, in newApprovalTokenRow, now time.Time) error {
+	column, key := "requested_by_token_id", in.TokenID
+	if key == "" {
+		column, key = "requested_by_client", in.Client
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, approvalTokenAskLockPrefix+column+":"+key); err != nil {
+		return err
+	}
+	tokenFilter := ""
+	if column == "requested_by_client" {
+		tokenFilter = " AND requested_by_token_id = ''"
+	}
+	var pending, hourly int
+	if err := queryRowContext(ctx, tx, `
+		SELECT count(*) FILTER (WHERE status = 'pending' AND request_expires_at > $2),
+		       count(*) FILTER (WHERE created_at > $3)
+		FROM @mutation_approval_tokens WHERE `+column+` = $1`+tokenFilter, key, now, now.Add(-time.Hour)).Scan(&pending, &hourly); err != nil {
+		return err
+	}
+	switch {
+	case pending >= approvalTokenMaxPendingAsks:
+		return &ApprovalTokenInputError{Status: http.StatusTooManyRequests, Message: fmt.Sprintf("you already have %d approval token requests waiting for Zach; wait for a decision (or let one lapse) before asking again", pending)}
+	case hourly >= approvalTokenMaxHourlyAsks:
+		return &ApprovalTokenInputError{Status: http.StatusTooManyRequests, Message: fmt.Sprintf("at most %d approval token requests an hour; try again later", approvalTokenMaxHourlyAsks)}
+	}
+	return nil
 }
 
 // GetApprovalToken reads one token.
@@ -344,16 +461,42 @@ func (s *PostgresStore) CountUnclaimedApprovedRequestsForToken(ctx context.Conte
 	return n, err
 }
 
-// ApprovalTokenIDsWithPrefix lists up to two token ids starting with prefix
-// (lower-case base32, already validated by the caller), so a lookup can tell
-// a unique prefix from an ambiguous one.
-func (s *PostgresStore) ApprovalTokenIDsWithPrefix(ctx context.Context, prefix string) ([]string, error) {
+// ApprovalTokenOwner is who may read a token request: the issued token (or
+// OAuth grant) that asked, or the master secret for a request it made.
+type ApprovalTokenOwner struct {
+	TokenID string
+	Root    bool
+}
+
+// owns reports whether owner asked for token: a recorded requester token
+// must match exactly; a request the master secret made is readable only by
+// the master secret. A self-declared client name never decides it.
+func (o ApprovalTokenOwner) owns(token ApprovalToken) bool {
+	if token.RequestedByTokenID != "" {
+		return o.TokenID != "" && o.TokenID == token.RequestedByTokenID
+	}
+	return o.Root
+}
+
+// ApprovalTokenIDsWithPrefix lists up to two ids of owner's token requests
+// starting with prefix (lower-case base32, already validated by the
+// caller), so a lookup can tell a unique prefix from an ambiguous one. Only
+// owner's requests are ever matched, so a prefix says nothing about anyone
+// else's.
+func (s *PostgresStore) ApprovalTokenIDsWithPrefix(ctx context.Context, prefix string, owner ApprovalTokenOwner) ([]string, error) {
 	ctx, cancel := s.withTimeout(ctx)
 	defer cancel()
 	if err := s.EnsureTables(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := queryContext(ctx, s.db, `SELECT id FROM @mutation_approval_tokens WHERE starts_with(id, $1) ORDER BY id LIMIT 2`, prefix)
+	if owner.TokenID == "" && !owner.Root {
+		return nil, nil
+	}
+	rows, err := queryContext(ctx, s.db, `
+		SELECT id FROM @mutation_approval_tokens
+		WHERE starts_with(id, $1)
+		  AND ((requested_by_token_id <> '' AND requested_by_token_id = $2) OR (requested_by_token_id = '' AND $3))
+		ORDER BY id LIMIT 2`, prefix, owner.TokenID, owner.Root)
 	if err != nil {
 		return nil, err
 	}
@@ -376,6 +519,9 @@ type ApprovalTokenTargetOperation struct {
 	Operation string         `json:"operation"`
 	Provider  string         `json:"provider"`
 	Tier      DelegationTier `json:"tier"`
+	// Reason says why a standard operation is explicit opt-in here: one of
+	// its mutations mails, shares or deletes (DelegationReasonForMutation).
+	Reason string `json:"reason,omitempty"`
 }
 
 // ApprovalTokenTarget reads the operations of a request a token names.
@@ -390,12 +536,29 @@ func (s *PostgresStore) ApprovalTokenTarget(ctx context.Context, requestID strin
 	if err != nil {
 		return nil, false, err
 	}
-	out := make([]ApprovalTokenTargetOperation, 0, len(target.Operations))
-	for op, provider := range target.Operations {
-		out = append(out, ApprovalTokenTargetOperation{Operation: op, Provider: provider, Tier: DelegationTierFor(op)})
+	return approvalTokenTargetOperations(target), target.Exists, nil
+}
+
+// approvalTokenTargetOperations is one entry per operation of a target, at
+// the most guarded tier any of its mutations reaches.
+func approvalTokenTargetOperations(target requestTarget) []ApprovalTokenTargetOperation {
+	rank := map[DelegationTier]int{DelegationStandard: 0, DelegationExplicitOptIn: 1, DelegationForbidden: 2}
+	byOp := map[string]int{}
+	out := []ApprovalTokenTargetOperation{}
+	for _, m := range target.Mutations {
+		entry := ApprovalTokenTargetOperation{Operation: m.Operation, Provider: m.Provider, Tier: m.tier(), Reason: DelegationReasonForMutation(m.Operation, m.Payload)}
+		i, seen := byOp[m.Operation]
+		if !seen {
+			byOp[m.Operation] = len(out)
+			out = append(out, entry)
+			continue
+		}
+		if rank[entry.Tier] > rank[out[i].Tier] {
+			out[i] = entry
+		}
 	}
 	slices.SortFunc(out, func(a, b ApprovalTokenTargetOperation) int { return strings.Compare(a.Operation, b.Operation) })
-	return out, target.Exists, nil
+	return out
 }
 
 // approvalTokenInlineSecretRefused is the attempts-table outcome of a wrong
@@ -415,6 +578,104 @@ func (s *PostgresStore) CountInlineSecretFailures(ctx context.Context, tokenID s
 	err := queryRowContext(ctx, s.db, `SELECT count(*) FROM @mutation_approval_token_inline_attempts WHERE token_id = $1 AND outcome = $2`,
 		tokenID, approvalTokenInlineSecretRefused).Scan(&n)
 	return n, err
+}
+
+// The inline secret limits: per token request, and across every request in
+// the last hour, so 15 wrong guesses anywhere lock every frame's secret
+// form (the PDW review is unaffected).
+const (
+	approvalTokenInlineGlobalMaxFailures = 15
+	approvalTokenInlineGlobalWindow      = time.Hour
+	approvalTokenInlineSecretLock        = "pdw_approval_token_inline_secret"
+)
+
+// InlineSecretCheck is one checked secret: whether it matched, and the
+// failure counts it was judged against (after recording it).
+type InlineSecretCheck struct {
+	// Compared is false when a lockout refused the secret unread.
+	Compared       bool
+	Matched        bool
+	Locked         bool
+	GlobalLocked   bool
+	TokenFailures  int
+	GlobalFailures int
+}
+
+// CountGlobalInlineSecretFailures counts wrong secrets typed into any
+// inline frame in the last hour.
+func (s *PostgresStore) CountGlobalInlineSecretFailures(ctx context.Context, now time.Time) (int, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	if err := s.EnsureTables(ctx); err != nil {
+		return 0, err
+	}
+	return countGlobalInlineSecretFailures(ctx, s.db, now)
+}
+
+func countGlobalInlineSecretFailures(ctx context.Context, q sqlQueryRower, now time.Time) (int, error) {
+	var n int
+	err := queryRowContext(ctx, q, `SELECT count(*) FROM @mutation_approval_token_inline_attempts WHERE outcome = $1 AND created_at > $2 AND created_at <= $3`,
+		approvalTokenInlineSecretRefused, now.Add(-approvalTokenInlineGlobalWindow), now).Scan(&n)
+	return n, err
+}
+
+// CheckInlineSecret judges one secret typed into a token request's frame
+// under a single global advisory lock: the per-request and global lockouts
+// are read, match runs only when neither applies, and the outcome
+// (inline_secret_refused or locked; an accepted secret is recorded by
+// RecordApprovalTokenAttempt once its decision lands) commits before the
+// lock is released. So any number of concurrent guesses compares at most
+// approvalTokenInlineSecretMaxFailures times per request and
+// approvalTokenInlineGlobalMaxFailures times an hour overall.
+func (s *PostgresStore) CheckInlineSecret(ctx context.Context, tokenID, detail string, match func() bool, now time.Time) (InlineSecretCheck, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	tx, err := s.beginApprovalTx(ctx)
+	if err != nil {
+		return InlineSecretCheck{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, approvalTokenInlineSecretLock); err != nil {
+		return InlineSecretCheck{}, err
+	}
+	var check InlineSecretCheck
+	if err := queryRowContext(ctx, tx, `SELECT count(*) FROM @mutation_approval_token_inline_attempts WHERE token_id = $1 AND outcome = $2`,
+		tokenID, approvalTokenInlineSecretRefused).Scan(&check.TokenFailures); err != nil {
+		return InlineSecretCheck{}, err
+	}
+	if check.GlobalFailures, err = countGlobalInlineSecretFailures(ctx, tx, now); err != nil {
+		return InlineSecretCheck{}, err
+	}
+	record := func(outcome string) error {
+		id, err := randomID("ata")
+		if err != nil {
+			return err
+		}
+		_, err = execContext(ctx, tx, `
+			INSERT INTO @mutation_approval_token_inline_attempts (id, token_id, outcome, detail, created_at) VALUES ($1, $2, $3, $4, $5)`,
+			id, tokenID, outcome, detail, now)
+		return err
+	}
+	check.Locked = check.TokenFailures >= approvalTokenInlineSecretMaxFailures
+	check.GlobalLocked = check.GlobalFailures >= approvalTokenInlineGlobalMaxFailures
+	switch {
+	case check.Locked || check.GlobalLocked:
+		if err := record("locked"); err != nil {
+			return InlineSecretCheck{}, err
+		}
+	case match():
+		check.Compared, check.Matched = true, true
+	default:
+		check.Compared = true
+		if err := record(approvalTokenInlineSecretRefused); err != nil {
+			return InlineSecretCheck{}, err
+		}
+		check.TokenFailures++
+		check.GlobalFailures++
+		check.Locked = check.TokenFailures >= approvalTokenInlineSecretMaxFailures
+		check.GlobalLocked = check.GlobalFailures >= approvalTokenInlineGlobalMaxFailures
+	}
+	return check, tx.Commit()
 }
 
 // decideApprovalToken runs fn on the locked token (advisory lock, then the
@@ -672,18 +933,19 @@ func loadRequestFacts(ctx context.Context, q sqlQueryer, ids []string, lock bool
 		return nil, err
 	}
 	mrows, err := queryContext(ctx, q, `
-		SELECT request_id, id, provider, operation, account, status, error, not_before
+		SELECT request_id, id, provider, operation, account, status, error, not_before, payload_json::text
 		FROM @upstream_mutations WHERE request_id = ANY($1) ORDER BY request_id, request_index, id`, ids)
 	if err != nil {
 		return nil, err
 	}
 	defer mrows.Close()
 	for mrows.Next() {
-		var requestID string
+		var requestID, payload string
 		var m mutationFact
-		if err := mrows.Scan(&requestID, &m.ID, &m.Provider, &m.Operation, &m.Account, &m.Status, &m.Error, &m.NotBefore); err != nil {
+		if err := mrows.Scan(&requestID, &m.ID, &m.Provider, &m.Operation, &m.Account, &m.Status, &m.Error, &m.NotBefore, &payload); err != nil {
 			return nil, err
 		}
+		m.Payload = decodePayload(payload)
 		f := out[requestID]
 		f.Mutations = append(f.Mutations, m)
 		out[requestID] = f
@@ -697,6 +959,9 @@ func (s *PostgresStore) RequestEligibility(ctx context.Context, token ApprovalTo
 	defer cancel()
 	facts, err := loadRequestFacts(ctx, s.db, ids, false)
 	if err != nil {
+		return nil, err
+	}
+	if token, err = withIssuerChain(ctx, s.db, token, facts); err != nil {
 		return nil, err
 	}
 	action := ""
@@ -753,8 +1018,8 @@ type ApprovalTokenActionResult struct {
 }
 
 // UseApprovalToken takes one decision under the one lock order: the
-// request's mutations, the request, the token's advisory lock, the token
-// row. Every check is repeated under those locks, and every attempt,
+// request's mutations, the request (for a supersede, both requests in id
+// order: lockSupersedePair), the token's advisory lock, the token row. Every check is repeated under those locks, and every attempt,
 // allowed or refused, leaves a row of mutation_approval_token_uses.
 func (s *PostgresStore) UseApprovalToken(ctx context.Context, tokenID string, in ApprovalTokenActionInput, now time.Time) (ApprovalTokenActionResult, error) {
 	ctx, cancel := s.withTimeout(ctx)
@@ -764,7 +1029,13 @@ func (s *PostgresStore) UseApprovalToken(ctx context.Context, tokenID string, in
 		return ApprovalTokenActionResult{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := lockRequestMutations(ctx, tx, in.RequestID); err != nil {
+	// A supersede locks both requests, in id order, before the token's
+	// advisory lock; every other action locks its one request first.
+	if in.Action == approvalUseSupersede && strings.TrimSpace(in.SupersededBy) != "" {
+		if err := lockSupersedePair(ctx, tx, in.RequestID, strings.TrimSpace(in.SupersededBy)); err != nil {
+			return ApprovalTokenActionResult{}, err
+		}
+	} else if err := lockRequestMutations(ctx, tx, in.RequestID); err != nil {
 		return ApprovalTokenActionResult{}, err
 	}
 	facts, err := loadRequestFacts(ctx, tx, []string{in.RequestID}, true)
@@ -776,6 +1047,9 @@ func (s *PostgresStore) UseApprovalToken(ctx context.Context, tokenID string, in
 	}
 	token, err := approvalTokenForUpdate(ctx, tx, tokenID)
 	if err != nil {
+		return ApprovalTokenActionResult{}, err
+	}
+	if token, err = withIssuerChain(ctx, tx, token, facts); err != nil {
 		return ApprovalTokenActionResult{}, err
 	}
 	refuse := func(status int, reasons []string) (ApprovalTokenActionResult, error) {

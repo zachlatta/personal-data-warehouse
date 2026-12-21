@@ -32,7 +32,9 @@ type approvalTokenStore interface {
 	CountUnclaimedApprovedRequestsForToken(ctx context.Context, tokenID string) (int, error)
 	ApprovalTokenTarget(ctx context.Context, requestID string) ([]ApprovalTokenTargetOperation, bool, error)
 	CountInlineSecretFailures(ctx context.Context, tokenID string) (int, error)
-	ApprovalTokenIDsWithPrefix(ctx context.Context, prefix string) ([]string, error)
+	CountGlobalInlineSecretFailures(ctx context.Context, now time.Time) (int, error)
+	CheckInlineSecret(ctx context.Context, tokenID, detail string, match func() bool, now time.Time) (InlineSecretCheck, error)
+	ApprovalTokenIDsWithPrefix(ctx context.Context, prefix string, owner ApprovalTokenOwner) ([]string, error)
 	ApproveApprovalToken(ctx context.Context, id string, in ApprovalTokenDecisionInput, decidedBy string, now time.Time) (ApprovalToken, error)
 	DenyApprovalToken(ctx context.Context, id, decidedBy, via, note string, now time.Time) (ApprovalToken, error)
 	RevokeApprovalToken(ctx context.Context, id, by, reason string, now time.Time) (ApprovalToken, error)
@@ -47,8 +49,46 @@ type approvalTokenStore interface {
 // (Zach has something to review), Approved after a token approves a
 // request (a quiet alert of what was decided for him). Neither may block.
 type ApprovalTokenHooks struct {
-	Requested func(context.Context, ApprovalToken)
+	Requested func(context.Context, ApprovalTokenAsk)
 	Approved  func(context.Context, ApprovalToken, Request)
+}
+
+// ApprovalTokenAsk is a new request as its alert shows it: the token, the
+// authenticated requester, and whether it reaches an explicit opt-in
+// operation, judged by payload for a request-scoped ask.
+type ApprovalTokenAsk struct {
+	Token     ApprovalToken
+	Requester string // approvalTokenRequesterLabel: [workflow:<id>], [agent token <id>] or [root]
+	HighRisk  []string
+}
+
+// approvalTokenAskOf builds the alert's view of a new request.
+func approvalTokenAskOf(ctx context.Context, store approvalTokenStore, token ApprovalToken) ApprovalTokenAsk {
+	ask := ApprovalTokenAsk{Token: token, Requester: approvalTokenRequesterLabel(token), HighRisk: explicitOptInOperations(token.RequestedSpec.Operations)}
+	if token.RequestedSpec.Scope == ApprovalScopeRequest {
+		// Unreadable targets alert as high risk: the review shows the rest.
+		ops, _, err := store.ApprovalTokenTarget(ctx, token.RequestedSpec.RequestID)
+		if err != nil {
+			ask.HighRisk = append(ask.HighRisk, "request "+token.RequestedSpec.RequestID)
+		}
+		for _, op := range ops {
+			if op.Tier != DelegationStandard {
+				ask.HighRisk = append(ask.HighRisk, op.Operation)
+			}
+		}
+	}
+	ask.HighRisk = normalizedList(ask.HighRisk)
+	return ask
+}
+
+// approvalTokensDisabled answers 403 when the kill switch is off. Reading,
+// denying and revoking stay open so Zach can work an incident.
+func approvalTokensDisabled(w http.ResponseWriter) bool {
+	if ApprovalTokensEnabled() {
+		return false
+	}
+	apiError(w, http.StatusForbidden, "approval tokens are switched off ("+ApprovalTokensEnabledEnv+"=0): no token can be asked for, claimed, approved or used; list, deny and revoke still work")
+	return true
 }
 
 // SetApprovalTokenHooks installs the push alerts.
@@ -136,6 +176,9 @@ func (s *Service) apiApprovalTokenRequests(w http.ResponseWriter, r *http.Reques
 		apiError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	if approvalTokensDisabled(w) {
+		return
+	}
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, ApprovalTokenRequestsPath), "/")
 	now := s.now().UTC()
 	if rest == "" {
@@ -158,7 +201,8 @@ func (s *Service) apiApprovalTokenRequests(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if hook := s.approvalTokenHooks.Requested; hook != nil {
-			hook(context.WithoutCancel(r.Context()), token)
+			ctx := context.WithoutCancel(r.Context())
+			hook(ctx, approvalTokenAskOf(ctx, store, token))
 		}
 		apiJSON(w, http.StatusCreated, map[string]any{
 			"id":                 token.ID,
@@ -220,6 +264,9 @@ func (s *Service) apiApprovalTokensAdmin(w http.ResponseWriter, r *http.Request)
 	}
 	now := s.now().UTC()
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, ApprovalTokensAdminPath), "/")
+	if r.Method == http.MethodPost && !s.allowWebInlineOrigin(w, r) {
+		return
+	}
 	actor := apiReviewerActorPrefix + strings.TrimSpace(r.Header.Get("X-PDW-Client"))
 	if actor == apiReviewerActorPrefix {
 		actor = apiReviewerActorPrefix + auth.ClientNameFromContext(r.Context())
@@ -271,6 +318,9 @@ func (s *Service) apiApprovalTokensAdmin(w http.ResponseWriter, r *http.Request)
 		}
 		apiJSON(w, http.StatusOK, detail)
 	case len(parts) == 2 && parts[1] == "approve" && r.Method == http.MethodPost:
+		if approvalTokensDisabled(w) {
+			return
+		}
 		var in ApprovalTokenDecisionInput
 		if err := decodeStrictJSON(r, &in, true); err != nil {
 			apiError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
@@ -314,6 +364,27 @@ func (s *Service) apiApprovalTokensAdmin(w http.ResponseWriter, r *http.Request)
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// allowWebInlineOrigin pins a decision sent from the inline frame (X-PDW-Client
+// web-inline, or any browser request carrying Origin) to PDW's own origin:
+// never "null", never another site. The phone and the CLI send no Origin.
+func (s *Service) allowWebInlineOrigin(w http.ResponseWriter, r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	inline := strings.EqualFold(strings.TrimSpace(r.Header.Get("X-PDW-Client")), "web-inline")
+	if !inline && origin == "" {
+		return true
+	}
+	pdw := s.origin()
+	if pdw != "" && origin == pdw {
+		return true
+	}
+	// Without a configured public URL, PDW's origin is the host it answered on.
+	if parsed, err := url.Parse(origin); pdw == "" && origin != "null" && err == nil && parsed.Host != "" && parsed.Host == r.Host {
+		return true
+	}
+	apiError(w, http.StatusForbidden, "a browser decision must come from PDW's own origin")
+	return false
 }
 
 // approvalTokenDetail is the review's read of one token: the token, its
@@ -390,10 +461,13 @@ func (s *Service) RequireApprovalToken(next http.Handler) http.Handler {
 		}
 		now := s.now().UTC()
 		if !ApprovalTokensEnabled() {
+			// Only a real token's attempt is kept: a made-up id writes nothing.
 			if id, _, parsed := parseApprovalCredential(raw, ApprovalTokenPrefix); parsed {
-				_ = store.RecordApprovalTokenAttempt(r.Context(), id, "disabled", client+" "+r.Method+" "+r.URL.Path, now)
+				if _, err := store.GetApprovalToken(r.Context(), id); err == nil {
+					_ = store.RecordApprovalTokenAttempt(r.Context(), id, "disabled", client+" "+r.Method+" "+r.URL.Path, now)
+				}
 			}
-			apiError(w, http.StatusForbidden, "approval tokens are switched off ("+ApprovalTokensEnabledEnv+"=0)")
+			approvalTokensDisabled(w)
 			return
 		}
 		token, err := store.AuthenticateApprovalToken(r.Context(), raw, now)

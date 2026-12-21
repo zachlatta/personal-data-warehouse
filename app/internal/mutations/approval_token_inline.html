@@ -154,14 +154,58 @@
         });
       }).catch(function (e) { busy = false; view.setError(e.message || "could not reach PDW"); });
     }
+    // Two steps: a stored login means one click could decide, so Approve
+    // only opens a summary of what would be granted, and a separate
+    // Confirm approval button sends it. A single blind click (a framing
+    // page steering the pointer) never approves.
+    var confirmPanel = null;
+    function closeConfirm() {
+      if (confirmPanel && confirmPanel.parentNode) confirmPanel.parentNode.removeChild(confirmPanel);
+      confirmPanel = null;
+    }
     bar.appendChild(button("Approve", "primary approve", function () {
       var out = view.readApproval();
       if (out.error) { view.setError(out.error); tell({ state: "resized" }); return; }
-      send("approve", out.body);
+      closeConfirm();
+      confirmPanel = confirmSummary(out.body);
+      confirmPanel.appendChild(button("Confirm approval", "primary approve", function () {
+        var body = out.body;
+        closeConfirm();
+        send("approve", body);
+      }));
+      confirmPanel.appendChild(button("Cancel", "", function () { closeConfirm(); tell({ state: "resized" }); }));
+      box.appendChild(confirmPanel);
+      tell({ state: "confirm" });
     }));
-    bar.appendChild(button("Deny", "danger", function () { send("deny", view.readDeny()); }));
+    bar.appendChild(button("Deny", "danger", function () { closeConfirm(); send("deny", view.readDeny()); }));
     bar.appendChild(h("span", "note", "Signed in to PDW in this browser."));
     box.appendChild(bar);
+  }
+
+  // confirmSummary is what approving would grant: the asked spec with the
+  // form's narrowing applied, its TTL, and every high-risk operation.
+  function confirmSummary(body) {
+    var token = PAGE.detail.approval_token || {};
+    var requested = token.requested || {};
+    var spec = {};
+    var key;
+    for (key in (requested.spec || {})) spec[key] = requested.spec[key];
+    for (key in (body || {})) if (key !== "note" && key !== "decided_via" && key !== "confirmed_high_risk" && key !== "actions" && key !== "ttl") spec[key] = body[key];
+    var ttl = (body && body.ttl) || T.formatTTL(requested.ttl_seconds);
+    var actions = (body && body.actions) || requested.actions || [];
+    var high = [];
+    var tiers = {};
+    (PAGE.detail.delegation_tiers || []).forEach(function (e) { tiers[e.operation] = e.tier; });
+    var target = PAGE.detail.target_request;
+    if (target && target.operations) target.operations.forEach(function (o) { if (o.tier !== "standard") high.push(o.operation + (o.reason ? " (" + o.reason + ")" : "")); });
+    (spec.operations || []).forEach(function (op) { if (tiers[op] !== "standard" && high.indexOf(op) < 0) high.push(op); });
+    var panel = h("div", "at-confirm");
+    panel.setAttribute("role", "alertdialog");
+    panel.appendChild(h("strong", "", "Confirm this approval"));
+    panel.appendChild(h("div", "note", "Grants " + T.scopeSummary(spec) + " · " + actions.join(", ") + " · " + T.capsSummary(spec) + " · TTL " + ttl));
+    if (high.length) panel.appendChild(h("p", "bad", "High risk: " + high.join(", ") + (body && body.confirmed_high_risk ? " (confirmed)" : " (not granted unless confirmed)")));
+    else panel.appendChild(h("div", "note", "No high-risk operations."));
+    return panel;
   }
 
   // No session here: send Zach to PDW, or let him type PDW_SECRET_TOKEN.

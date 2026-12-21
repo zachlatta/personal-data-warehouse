@@ -125,14 +125,18 @@ const (
 
 // ApprovalTokenSpec is what a token reaches. A zero cap means no cap.
 type ApprovalTokenSpec struct {
-	Scope                  string   `json:"scope"`
-	RequestID              string   `json:"request_id,omitempty"`
-	Operations             []string `json:"operations,omitempty"`
-	Providers              []string `json:"providers,omitempty"`
-	Accounts               []string `json:"accounts,omitempty"`
-	ProposerTokenIDs       []string `json:"proposer_token_ids,omitempty"`
-	ProposerPrincipals     []string `json:"proposer_principals,omitempty"`
-	ExcludeSelf            bool     `json:"exclude_self,omitempty"`
+	Scope              string   `json:"scope"`
+	RequestID          string   `json:"request_id,omitempty"`
+	Operations         []string `json:"operations,omitempty"`
+	Providers          []string `json:"providers,omitempty"`
+	Accounts           []string `json:"accounts,omitempty"`
+	ProposerTokenIDs   []string `json:"proposer_token_ids,omitempty"`
+	ProposerPrincipals []string `json:"proposer_principals,omitempty"`
+	ExcludeSelf        bool     `json:"exclude_self,omitempty"`
+	// HighRiskOperations are the standard operations whose escalated
+	// payloads (DelegationReasonForMutation) Zach confirmed: set only by his
+	// approval, never by an ask.
+	HighRiskOperations     []string `json:"high_risk_operations,omitempty"`
 	MaxApprovals           int64    `json:"max_approvals"`
 	MaxMutations           int64    `json:"max_mutations"`
 	MaxMutationsPerRequest int64    `json:"max_mutations_per_request"`
@@ -170,6 +174,10 @@ type ApprovalToken struct {
 	LastUsedAt           time.Time
 	CreatedAt            time.Time
 	UpdatedAt            time.Time
+	// RequesterParentTokenID is the issuer of RequestedByTokenID, read from
+	// private.app_access_tokens when a decision checks exclude_self; never
+	// stored on the token row.
+	RequesterParentTokenID string
 }
 
 func isSet(t time.Time) bool { return !t.IsZero() && t.Unix() > 0 }
@@ -226,6 +234,13 @@ func explicitOptInOperations(ops []string) []string {
 	return out
 }
 
+// grantedHighRisk is every operation a grant confirmed as high risk: the
+// explicit opt-in operations it names and the standard ones whose escalated
+// payloads it covers.
+func grantedHighRisk(g ApprovalTokenSpec) []string {
+	return normalizedList(append(explicitOptInOperations(g.Operations), g.HighRiskOperations...))
+}
+
 // JSON is the wire shape of a token (never a secret).
 func (t ApprovalToken) JSON(now time.Time) map[string]any {
 	effective := t.EffectiveStatus(now)
@@ -251,7 +266,7 @@ func (t ApprovalToken) JSON(now time.Time) map[string]any {
 			"actions":             nonNilStrings(t.GrantedActions),
 			"ttl_seconds":         int64(t.GrantedTTL / time.Second),
 			"confirmed_high_risk": t.ConfirmedHighRisk,
-			"high_risk":           explicitOptInOperations(t.GrantedSpec.Operations),
+			"high_risk":           grantedHighRisk(t.GrantedSpec),
 		},
 		"decided_at":     nullableTime(t.DecidedAt),
 		"decided_by":     t.DecidedBy,
@@ -356,6 +371,7 @@ func validateApprovalSpec(spec ApprovalTokenSpec) (ApprovalTokenSpec, error) {
 	spec.Accounts = normalizedList(spec.Accounts)
 	spec.ProposerTokenIDs = normalizedList(spec.ProposerTokenIDs)
 	spec.ProposerPrincipals = normalizedList(spec.ProposerPrincipals)
+	spec.HighRiskOperations = normalizedList(spec.HighRiskOperations)
 	if !slices.Contains(approvalScopes, spec.Scope) {
 		return spec, badApprovalInput("scope must be one of %s", strings.Join(approvalScopes, ", "))
 	}
@@ -562,11 +578,22 @@ func specReaches(spec ApprovalTokenSpec, operation, provider string) bool {
 	return false
 }
 
-// requestTarget is what a request-scoped grant would decide: the
-// operations (and their providers) of the named request.
+// requestTarget is what a request-scoped grant would decide: the mutations
+// of the named request, each with its payload, so its tier is the payload's
+// (DelegationTierForMutation), not only the operation's.
 type requestTarget struct {
-	Exists     bool
-	Operations map[string]string // operation -> provider
+	Exists    bool
+	Mutations []targetMutation
+}
+
+type targetMutation struct {
+	Operation string
+	Provider  string
+	Payload   map[string]any
+}
+
+func (m targetMutation) tier() DelegationTier {
+	return DelegationTierForMutation(m.Operation, m.Payload)
 }
 
 // narrowApprovalGrant turns Zach's approval into the grant: the request as
@@ -579,7 +606,8 @@ func narrowApprovalGrant(token ApprovalToken, in ApprovalTokenDecisionInput, tar
 		scope := strings.TrimSpace(*in.Scope)
 		ok := scope == req.Scope ||
 			scope == ApprovalScopeRequest ||
-			(req.Scope == ApprovalScopeAllStandard && (scope == ApprovalScopeProviders || scope == ApprovalScopeOperations))
+			(req.Scope == ApprovalScopeAllStandard && (scope == ApprovalScopeProviders || scope == ApprovalScopeOperations)) ||
+			(req.Scope == ApprovalScopeProviders && scope == ApprovalScopeOperations)
 		if !ok {
 			return g, nil, 0, false, badApprovalInput("scope %s does not narrow the requested scope %s", scope, req.Scope)
 		}
@@ -603,12 +631,21 @@ func narrowApprovalGrant(token ApprovalToken, in ApprovalTokenDecisionInput, tar
 		g.Operations = named
 	}
 	// Narrowed from a broader scope to operations, a grant names only what
-	// the asked scope reached: standard operations. An explicit opt-in or
-	// unclassified operation is grantable only when the agent itself asked
-	// for it by name (operations scope, or a request target).
+	// the asked scope reached: standard operations (of an asked provider,
+	// for a providers ask). An explicit opt-in or unclassified operation is
+	// grantable only when the agent itself asked for it by name (operations
+	// scope, or a request target).
 	if g.Scope == ApprovalScopeOperations && req.Scope != ApprovalScopeOperations {
 		for _, op := range g.Operations {
-			if req.Scope != ApprovalScopeAllStandard || !specReaches(req, op, "") {
+			reached := false
+			switch req.Scope {
+			case ApprovalScopeAllStandard:
+				reached = specReaches(req, op, "")
+			case ApprovalScopeProviders:
+				provider := DelegationProviderOf(op)
+				reached = provider != "" && specReaches(req, op, provider)
+			}
+			if !reached {
 				return g, nil, 0, false, badApprovalInput("operation %s is outside the requested %s scope; an approval may narrow what was asked, not add to it", op, req.Scope)
 			}
 		}
@@ -673,12 +710,20 @@ func narrowApprovalGrant(token ApprovalToken, in ApprovalTokenDecisionInput, tar
 		}
 	}
 	confirmed := false
+	var highRisk []string
 	switch g.Scope {
 	case ApprovalScopeOperations:
 		var kept []string
 		for _, op := range g.Operations {
 			if DelegationTierFor(op) != DelegationExplicitOptIn {
 				kept = append(kept, op)
+				// A standard operation named and confirmed also covers its
+				// payloads that escalate it (a calendar event that emails
+				// its attendees, a folder created already shared).
+				if req.Scope == ApprovalScopeOperations && named[op] && in.ConfirmedHighRisk && delegationEscalates(op) {
+					confirmed = true
+					highRisk = append(highRisk, op)
+				}
 				continue
 			}
 			switch {
@@ -702,35 +747,50 @@ func narrowApprovalGrant(token ApprovalToken, in ApprovalTokenDecisionInput, tar
 			return g, nil, 0, false, badApprovalInput("no mutation request %s", g.RequestID)
 		}
 		var acknowledged []string
-		for op := range t.Operations {
-			switch DelegationTierFor(op) {
+		for _, m := range t.Mutations {
+			op := m.Operation
+			switch m.tier() {
 			case DelegationForbidden:
 				return g, nil, 0, false, badApprovalInput("request %s contains %s, which is never delegable", g.RequestID, op)
 			case DelegationExplicitOptIn:
 				if !named[op] || !in.ConfirmedHighRisk {
-					return g, nil, 0, false, badApprovalInput("request %s contains %s, an explicit opt-in operation: name it in operations with confirmed_high_risk true to grant it", g.RequestID, op)
+					why := DelegationReasonForMutation(op, m.Payload)
+					if why == "" {
+						why = op + " is an explicit opt-in operation"
+					}
+					return g, nil, 0, false, badApprovalInput("request %s contains %s (%s): name it in operations with confirmed_high_risk true to grant it", g.RequestID, op, why)
 				}
-				acknowledged = append(acknowledged, op)
+				if !slices.Contains(acknowledged, op) {
+					acknowledged = append(acknowledged, op)
+				}
+				if DelegationTierFor(op) == DelegationStandard {
+					highRisk = append(highRisk, op)
+				}
 				confirmed = true
 			case DelegationStandard:
 			}
 		}
 		// A narrowed-to-request grant reaches only what the asked scope did.
 		if req.Scope != ApprovalScopeRequest {
-			for op, provider := range t.Operations {
-				if DelegationTierFor(op) == DelegationExplicitOptIn {
+			for _, m := range t.Mutations {
+				op := m.Operation
+				if m.tier() == DelegationExplicitOptIn {
 					if !slices.Contains(req.Operations, op) {
 						return g, nil, 0, false, badApprovalInput("request %s contains %s, which the agent did not ask for", g.RequestID, op)
 					}
 					continue
 				}
-				if !specReaches(req, op, provider) {
+				if !specReaches(req, op, m.Provider) {
 					return g, nil, 0, false, badApprovalInput("request %s contains %s, outside the requested scope", g.RequestID, op)
 				}
 			}
 		}
 		sort.Strings(acknowledged)
 		g.Operations = acknowledged
+	}
+	g.HighRiskOperations = highRisk
+	if g.ExcludeSelf && token.RequestedByTokenID == "" {
+		return g, nil, 0, false, badApprovalInput("exclude_self needs an issued agent token: this request was made with the master secret, so there is no requester to exclude")
 	}
 	g, err = validateApprovalSpec(g)
 	if err != nil {
@@ -746,7 +806,10 @@ type requestFacts struct {
 	Revision             int64
 	RequestedByTokenID   string
 	RequestedByPrincipal string
-	Mutations            []mutationFact
+	// ProposerParentTokenID is the issuer that minted the proposing token
+	// (private.app_access_tokens.parent_token_id), "" when none.
+	ProposerParentTokenID string
+	Mutations             []mutationFact
 }
 
 type mutationFact struct {
@@ -757,6 +820,7 @@ type mutationFact struct {
 	Status    string
 	Error     string
 	NotBefore time.Time
+	Payload   map[string]any
 }
 
 func (f requestFacts) pending() []mutationFact {
@@ -791,8 +855,8 @@ func approvalTokenRefusals(token ApprovalToken, f requestFacts, action, restoreI
 	if len(g.ProposerPrincipals) > 0 && !slices.Contains(g.ProposerPrincipals, f.RequestedByPrincipal) {
 		reasons = append(reasons, "the request was not proposed by a workflow this grant names")
 	}
-	if g.ExcludeSelf && (f.RequestedByTokenID == "" || f.RequestedByTokenID == token.RequestedByTokenID) {
-		reasons = append(reasons, "exclude_self: this token may not decide a request its own requester proposed (or one with no proposing token)")
+	if g.ExcludeSelf && proposedBySelf(token, f) {
+		reasons = append(reasons, "exclude_self: this token may not decide a request proposed by its own requester, the same workflow, a token from the same issuer, or no proposing token at all")
 	}
 	// Every mutation the request still carries, so a batch cannot smuggle an
 	// out-of-scope mutation in beside in-scope ones.
@@ -825,14 +889,39 @@ func approvalTokenRefusals(token ApprovalToken, f requestFacts, action, restoreI
 	return reasons
 }
 
+// proposedBySelf is exclude_self's test: the request has no proposing
+// token (fail closed), or was proposed by the token that asked for this
+// approval token, by the same workflow principal, or by a token in the same
+// issuer chain (one minted the other, or one issuer minted both).
+// RequesterParentTokenID is filled in by the store.
+func proposedBySelf(token ApprovalToken, f requestFacts) bool {
+	proposer, requester := f.RequestedByTokenID, token.RequestedByTokenID
+	if proposer == "" || requester == "" || proposer == requester {
+		return true
+	}
+	if token.RequestedByPrincipal != "" && f.RequestedByPrincipal == token.RequestedByPrincipal {
+		return true
+	}
+	proposerParent, requesterParent := f.ProposerParentTokenID, token.RequesterParentTokenID
+	return (proposerParent != "" && (proposerParent == requester || proposerParent == requesterParent)) ||
+		(requesterParent != "" && requesterParent == proposer)
+}
+
 // grantMutationRefusal is why the grant does not reach one mutation, or "".
+// The tier is the mutation's own (DelegationTierForMutation): a standard
+// operation whose payload mails, shares or deletes is explicit opt-in.
 func grantMutationRefusal(token ApprovalToken, m mutationFact) string {
 	g := token.GrantedSpec
-	switch DelegationTierFor(m.Operation) {
+	switch DelegationTierForMutation(m.Operation, m.Payload) {
 	case DelegationForbidden:
 		return fmt.Sprintf("mutation %s is %s, which is never delegable", m.ID, m.Operation)
 	case DelegationExplicitOptIn:
-		if (g.Scope != ApprovalScopeOperations && g.Scope != ApprovalScopeRequest) || !token.ConfirmedHighRisk || !slices.Contains(g.Operations, m.Operation) {
+		escalated := DelegationTierFor(m.Operation) == DelegationStandard
+		if (g.Scope != ApprovalScopeOperations && g.Scope != ApprovalScopeRequest) || !token.ConfirmedHighRisk ||
+			!slices.Contains(g.Operations, m.Operation) || (escalated && !slices.Contains(g.HighRiskOperations, m.Operation)) {
+			if why := DelegationReasonForMutation(m.Operation, m.Payload); why != "" {
+				return fmt.Sprintf("mutation %s: %s, which this grant does not confirm", m.ID, why)
+			}
 			return fmt.Sprintf("mutation %s is %s, an explicit opt-in operation this grant does not name", m.ID, m.Operation)
 		}
 	case DelegationStandard:
@@ -891,3 +980,20 @@ func parseApprovalCredential(raw, prefix string) (string, string, bool) {
 
 // errApprovalTokenUnknown is a credential naming no token.
 var errApprovalTokenUnknown = errors.New("invalid approval token")
+
+// approvalTokenRequesterLabel names who asked for a token, from the
+// authenticated identity recorded with the request (never its free text):
+// [workflow:<id>], [agent token <id prefix>] or [root].
+func approvalTokenRequesterLabel(t ApprovalToken) string {
+	switch {
+	case t.RequestedByPrincipal != "":
+		return "[" + t.RequestedByPrincipal + "]"
+	case t.RequestedByTokenID != "":
+		id := t.RequestedByTokenID
+		if r := []rune(id); len(r) > 12 {
+			id = string(r[:12])
+		}
+		return "[agent token " + id + "]"
+	}
+	return "[root]"
+}

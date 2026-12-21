@@ -269,6 +269,24 @@ func writeCancel(ctx context.Context, tx *sql.Tx, id, status string, locked []lo
 }
 
 // writeSupersede links a locked dead request to the request that replaced it.
+// lockSupersedePair locks a request and its replacement (each one's
+// mutations, then its row) in ascending id order, before any other lock a
+// supersede takes, so two supersedes naming the same pair in opposite
+// directions, or a supersede beside an approval token's decision, never
+// wait on each other in a cycle. A missing request is left to the caller.
+func lockSupersedePair(ctx context.Context, tx *sql.Tx, id, supersededBy string) error {
+	ids := normalizedList([]string{id, supersededBy})
+	for _, rid := range ids {
+		if err := lockRequestMutations(ctx, tx, rid); err != nil {
+			return err
+		}
+		if _, err := execContext(ctx, tx, `SELECT id FROM @upstream_mutation_requests WHERE id = $1 FOR UPDATE`, rid); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func writeSupersede(ctx context.Context, tx *sql.Tx, id, status, supersededBy string, actor reviewActor, now time.Time) error {
 	if !requestIsSupersedable(status) {
 		return fmt.Errorf("request %s is %s; only a request that can no longer run can be superseded", id, status)

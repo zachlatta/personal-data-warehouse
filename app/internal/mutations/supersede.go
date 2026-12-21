@@ -46,6 +46,9 @@ func (s *PostgresStore) SupersedeRequest(ctx context.Context, id string, superse
 		}
 	}()
 
+	if err := lockSupersedePair(ctx, tx, id, supersededBy); err != nil {
+		return Request{}, err
+	}
 	status, err := requestStatusForUpdate(ctx, tx, id)
 	if err != nil {
 		return Request{}, err

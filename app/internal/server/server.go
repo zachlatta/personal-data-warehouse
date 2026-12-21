@@ -330,8 +330,8 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 				notifier.NotifyAsync(mutationWithdrawnNotification(request))
 			})
 			mutationSvc.SetApprovalTokenHooks(mutations.ApprovalTokenHooks{
-				Requested: func(_ context.Context, token mutations.ApprovalToken) {
-					notifier.NotifyAsync(approvalTokenRequestedNotification(token))
+				Requested: func(_ context.Context, ask mutations.ApprovalTokenAsk) {
+					notifier.NotifyAsync(approvalTokenRequestedNotification(ask))
 				},
 				Approved: func(_ context.Context, token mutations.ApprovalToken, request mutations.Request) {
 					notifier.NotifyAsync(approvalTokenApprovedNotification(token, request))
@@ -979,19 +979,24 @@ func logRequests(logger *slog.Logger, next http.Handler) http.Handler {
 // approvalTokenRequestedNotification asks Zach to review an agent's request
 // for a temporary approval token. It carries no action category: granting
 // one is decided on the review screen, never from a lock-screen button.
-func approvalTokenRequestedNotification(token mutations.ApprovalToken) push.Notification {
-	body := token.Reason
+// The body opens with the authenticated requester (never the agent's free
+// text alone), and is cut on a rune boundary so it stays valid UTF-8. A
+// request-scoped ask is high risk when its target request's mutations are,
+// judged by payload.
+func approvalTokenRequestedNotification(ask mutations.ApprovalTokenAsk) push.Notification {
+	token := ask.Token
 	const maxBody = 180
+	body := []rune(ask.Requester + " " + token.Reason)
 	if len(body) > maxBody {
-		body = body[:maxBody-1] + "…"
+		body = append(body[:maxBody-1], '…')
 	}
 	title := "Approval token requested (" + token.RequestedSpec.Scope + ")"
-	if token.HasHighRiskRequest() {
+	if len(ask.HighRisk) > 0 {
 		title = "High-risk approval token requested (" + token.RequestedSpec.Scope + ")"
 	}
 	return push.Notification{
 		Title:             title,
-		Body:              body,
+		Body:              string(body),
 		Route:             mutations.ApprovalTokenReviewRoute + token.ID,
 		ThreadID:          "approval-tokens",
 		InterruptionLevel: push.InterruptionTimeSensitive,

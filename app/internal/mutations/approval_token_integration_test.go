@@ -30,7 +30,11 @@ func fakeStatic(next http.Handler) http.Handler {
 			http.Error(w, "missing bearer token", http.StatusUnauthorized)
 			return
 		}
-		p := auth.Principal{Scope: scope, TokenID: r.Header.Get("X-Test-Token"), ClientName: "test-client"}
+		client := r.Header.Get("X-Test-Client")
+		if client == "" {
+			client = "test-client"
+		}
+		p := auth.Principal{Scope: scope, TokenID: r.Header.Get("X-Test-Token"), ClientName: client, ParentPrincipal: r.Header.Get("X-Test-Principal")}
 		if !p.Allows(r.URL.Path) {
 			http.Error(w, "scope denied", http.StatusForbidden)
 			return
@@ -52,9 +56,10 @@ func newApprovalEnv(t *testing.T) *approvalEnv {
 }
 
 type caller struct {
-	scope auth.Scope
-	token string
-	raw   string // an approval token: sent as the bearer instead
+	scope     auth.Scope
+	token     string
+	raw       string // an approval token: sent as the bearer instead
+	principal string // the workflow principal the token carries
 }
 
 func (e *approvalEnv) call(method, path string, who caller, body any) (int, map[string]any) {
@@ -78,6 +83,9 @@ func (e *approvalEnv) call(method, path string, who caller, body any) (int, map[
 	} else if who.scope != "" {
 		req.Header.Set("X-Test-Scope", string(who.scope))
 		req.Header.Set("X-Test-Token", who.token)
+		if who.principal != "" {
+			req.Header.Set("X-Test-Principal", who.principal)
+		}
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -96,6 +104,7 @@ var reviewer = caller{scope: auth.ScopeReviewer, token: "reviewer-phone"}
 type seedMutation struct {
 	op, provider, account string
 	notBefore             time.Time
+	payload               map[string]any
 }
 
 // seed inserts a pending request proposed by proposer (a token id) directly.
@@ -113,14 +122,17 @@ func (e *approvalEnv) seed(proposer, principal string, mutations ...seedMutation
 		if account == "" {
 			account = "zach@example.test"
 		}
+		if m.payload == nil {
+			m.payload = map[string]any{}
+		}
 		notBefore := m.notBefore
 		if notBefore.IsZero() {
 			notBefore = time.Unix(0, 0)
 		}
 		if _, err := execContext(ctx, e.store.db, `
-			INSERT INTO @upstream_mutations (id, request_id, request_index, provider, operation, account, status, title, idempotency_key, not_before)
-			VALUES ($1, $2, $3, $4, $5, $6, 'pending_review', 'm', $1, $7)`,
-			id+"_m"+string(rune('a'+i)), id, i, m.provider, m.op, account, notBefore); err != nil {
+			INSERT INTO @upstream_mutations (id, request_id, request_index, provider, operation, account, status, title, idempotency_key, not_before, payload_json)
+			VALUES ($1, $2, $3, $4, $5, $6, 'pending_review', 'm', $1, $7, $8::jsonb)`,
+			id+"_m"+string(rune('a'+i)), id, i, m.provider, m.op, account, notBefore, mustJSON(m.payload)); err != nil {
 			e.t.Fatal(err)
 		}
 	}
@@ -383,7 +395,10 @@ func TestApprovalTokenRequestValidation(t *testing.T) {
 func TestApprovalTokenExplicitOptInNeedsNamingAndConfirmation(t *testing.T) {
 	e := newApprovalEnv(t)
 	ask := baseRequest(map[string]any{"operations": []string{GmailArchiveOperation, GmailSendEmailOperation}})
+	// Each ask comes from a fresh agent: refused approvals leave requests
+	// pending, and one agent may hold only five.
 	request := func() string {
+		e.agent = "agent_" + randomSuffix(t)
 		status, body := e.call(http.MethodPost, ApprovalTokenRequestsPath, e.agentCaller(), ask)
 		if status != http.StatusCreated {
 			t.Fatal(status, body)

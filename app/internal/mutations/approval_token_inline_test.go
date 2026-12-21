@@ -41,6 +41,9 @@ func newInlineApprovalEnv(t *testing.T) *inlineApprovalEnv {
 	svc.RegisterApprovalTokenInline(mux)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
+	// Wrong secrets count toward a global hourly lockout across every frame;
+	// clear this test's so the next test starts unlocked.
+	t.Cleanup(func() { clearInlineSecretFailures(t, store) })
 	return &inlineApprovalEnv{t: t, store: store, svc: svc, auth: authSvc, srv: srv, agent: "agent_" + randomSuffix(t)}
 }
 
@@ -59,6 +62,13 @@ func (e *inlineApprovalEnv) request(spec ApprovalTokenSpec) string {
 		e.t.Fatal(err)
 	}
 	return token.ID
+}
+
+func clearInlineSecretFailures(t *testing.T, store *PostgresStore) {
+	t.Helper()
+	if _, err := execContext(context.Background(), store.db, `DELETE FROM @mutation_approval_token_inline_attempts WHERE outcome IN ($1, 'locked')`, approvalTokenInlineSecretRefused); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (e *inlineApprovalEnv) agentCtx() context.Context {
@@ -227,6 +237,8 @@ func TestApprovalTokenInlineLinkAloneCannotDecide(t *testing.T) {
 		}},
 		"the secret with a trailing byte": {"null", func(_, exp, sig string) url.Values { return inlineForm(exp, sig, inlineTestSecret+" ", approve) }},
 	} {
+		// A fresh requester per case: one agent may hold only five pending asks.
+		e.agent = "agent_" + randomSuffix(t)
 		caseID := e.request(archiveAndSend)
 		cexp, csig := e.signed(caseID)
 		for _, action := range []string{"approve", "deny"} {
@@ -305,10 +317,18 @@ func TestApprovalTokenInlineSecretLocksAfterFiveWrongAttempts(t *testing.T) {
 func TestWebInlineBearerDecidesThroughTheReviewAPI(t *testing.T) {
 	e := newInlineApprovalEnv(t)
 	id := e.request(ApprovalTokenSpec{Scope: ApprovalScopeOperations, Operations: []string{GmailArchiveOperation}})
-	call := func(bearer string, body string) int {
+	call := func(bearer string, body string, origin ...string) int {
 		req, _ := http.NewRequest(http.MethodPost, e.srv.URL+ApprovalTokensAdminPath+"/"+id+"/approve", strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+bearer)
 		req.Header.Set("X-PDW-Client", "web-inline")
+		req.Header.Set("Origin", "https://pdw.example.test")
+		if len(origin) > 0 {
+			if origin[0] == "" {
+				req.Header.Del("Origin")
+			} else {
+				req.Header.Set("Origin", origin[0])
+			}
+		}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -318,6 +338,16 @@ func TestWebInlineBearerDecidesThroughTheReviewAPI(t *testing.T) {
 	}
 	if got := call("web-inline:not-the-secret", `{"decided_via":"inline"}`); got != http.StatusUnauthorized {
 		t.Fatalf("wrong bearer: %d", got)
+	}
+	// The right bearer from anywhere but PDW's own origin is refused: a
+	// sandboxed ("null"), foreign or missing Origin.
+	for _, origin := range []string{"null", "https://evil.example", ""} {
+		if got := call("web-inline:"+inlineTestSecret, `{"decided_via":"inline"}`, origin); got != http.StatusForbidden {
+			t.Fatalf("web-inline from origin %q: %d", origin, got)
+		}
+	}
+	if token := e.token(id); token.Status != ApprovalTokenPending {
+		t.Fatalf("decided from a foreign origin: %s", token.Status)
 	}
 	if got := call("web-inline:"+inlineTestSecret, `{"decided_via":"inline"}`); got != http.StatusOK {
 		t.Fatalf("stored bearer: %d", got)
@@ -359,6 +389,10 @@ if (!ops["gmail.archive_threads"].checked) fail("the standard operation starts u
 if (!box.textContent.includes("External / Destructive — opt-in required")) fail("no high-risk badge");
 if (box.textContent.includes("Or approve here with PDW secret")) fail("asked for the secret while unlocked");
 byText(box, "BUTTON", "Approve").click();
+await f.next((m) => m.state === "confirm", "confirm");
+if (posts.length) fail("one click approved without confirmation");
+if (!box.textContent.includes("Confirm this approval") || !box.textContent.includes("TTL")) fail("no confirmation summary: " + box.textContent);
+byText(box, "BUTTON", "Confirm approval").click();
 const decided = await f.next((m) => m.state === "decided", "decided");
 if (decided.status !== "approved") fail("decided " + JSON.stringify(decided));
 if (posts.length !== 1 || posts[0].path !== "/api/mutations/approval-tokens/" + data.id + "/approve") fail("posts " + JSON.stringify(posts));

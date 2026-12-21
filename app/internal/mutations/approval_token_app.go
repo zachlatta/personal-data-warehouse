@@ -11,6 +11,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/zachlatta/personal-data-warehouse/app/internal/auth"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mcpapps"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/tool"
 )
@@ -101,8 +102,9 @@ var terminalApprovalTokenStatuses = map[string]bool{
 var approvalTokenIDPrefixPattern = regexp.MustCompile(`^[a-z2-7]{4,16}$`)
 
 // ShowApprovalToken reads a token request for its requester. Only the
-// token (or, for the master secret, the client name) that asked may read
-// it: another agent's requests are not found.
+// token that asked (or, for a request the master secret made, the master
+// secret) may read it: anyone else's requests are not found, and a prefix
+// is matched only against the caller's own requests.
 func (s *Service) ShowApprovalToken(ctx context.Context, in ShowApprovalTokenInput) (ApprovalTokenView, error) {
 	store, ok := s.approvalTokens()
 	if !ok {
@@ -116,7 +118,8 @@ func (s *Service) ShowApprovalToken(ctx context.Context, in ShowApprovalTokenInp
 	if !approvalTokenIDPrefixPattern.MatchString(raw) {
 		return ApprovalTokenView{}, notFound
 	}
-	ids, err := store.ApprovalTokenIDsWithPrefix(ctx, raw)
+	owner := approvalTokenOwnerOf(ctx)
+	ids, err := store.ApprovalTokenIDsWithPrefix(ctx, raw, owner)
 	if err != nil {
 		return ApprovalTokenView{}, err
 	}
@@ -133,19 +136,21 @@ func (s *Service) ShowApprovalToken(ctx context.Context, in ShowApprovalTokenInp
 	if err != nil {
 		return ApprovalTokenView{}, err
 	}
-	if !requestedByCaller(ctx, token) {
+	if !owner.owns(token) {
 		return ApprovalTokenView{}, notFound
 	}
 	return s.approvalTokenView(token), nil
 }
 
-// requestedByCaller binds the read to who asked: the token id when the
-// request recorded one, else the client name.
-func requestedByCaller(ctx context.Context, token ApprovalToken) bool {
-	if token.RequestedByTokenID != "" {
-		return token.RequestedByTokenID == requestTokenID(ctx)
+// approvalTokenOwnerOf binds the read to the authenticated caller: its
+// token id, or the master secret itself (ScopeRoot). The client name a
+// caller sends is never an identity here.
+func approvalTokenOwnerOf(ctx context.Context) ApprovalTokenOwner {
+	principal, ok := auth.PrincipalFromContext(ctx)
+	if !ok {
+		return ApprovalTokenOwner{}
 	}
-	return token.RequestedByClient == requestActor(ctx)
+	return ApprovalTokenOwner{TokenID: principal.TokenID, Root: principal.Scope == auth.ScopeRoot && principal.TokenID == ""}
 }
 
 func (s *Service) approvalTokenView(token ApprovalToken) ApprovalTokenView {

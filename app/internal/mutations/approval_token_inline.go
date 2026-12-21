@@ -10,6 +10,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -64,6 +65,23 @@ func (s *Service) SetApprovalTokenInlineSigner(signer ApprovalTokenInlineSigner)
 		return
 	}
 	s.approvalInlineSigner = signer
+}
+
+// InlineFrameAncestorsEnv optionally pins which documents may frame the
+// approval token frame (a CSP frame-ancestors source list, for example
+// "'self' https://claude.ai"). Unset, MCP Apps hosts may frame it from
+// wherever they render, and the frame's own two-step confirmation is the
+// clickjacking defense.
+const InlineFrameAncestorsEnv = "PDW_INLINE_FRAME_ANCESTORS"
+
+// inlineFrameAncestors reads InlineFrameAncestorsEnv, dropping anything
+// that could end the directive.
+func inlineFrameAncestors() string {
+	value := strings.TrimSpace(os.Getenv(InlineFrameAncestorsEnv))
+	if strings.ContainsAny(value, ";,\r\n") {
+		return ""
+	}
+	return value
 }
 
 //go:embed approval_token_inline.html
@@ -165,9 +183,14 @@ func (h *approvalTokenInline) page(w http.ResponseWriter, r *http.Request, token
 			data.State = "not_found"
 			break
 		}
+		global, err := store.CountGlobalInlineSecretFailures(r.Context(), now)
+		if err != nil {
+			data.State = "not_found"
+			break
+		}
 		data.State = "ready"
 		data.Exp, data.Sig = expRaw, sig
-		data.Locked = failures >= approvalTokenInlineSecretMaxFailures
+		data.Locked = failures >= approvalTokenInlineSecretMaxFailures || global >= approvalTokenInlineGlobalMaxFailures
 		data.Attempts = max(0, approvalTokenInlineSecretMaxFailures-failures)
 		// The frame shows the request, not the audit log or other counts.
 		data.Detail = map[string]any{
@@ -180,7 +203,11 @@ func (h *approvalTokenInline) page(w http.ResponseWriter, r *http.Request, token
 	if connect == "" {
 		connect = "'self'"
 	}
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+data.Nonce+"'; style-src 'unsafe-inline'; img-src data:; connect-src "+connect+"; form-action 'none'; base-uri 'none'")
+	csp := "default-src 'none'; script-src 'nonce-" + data.Nonce + "'; style-src 'unsafe-inline'; img-src data:; connect-src " + connect + "; form-action 'none'; base-uri 'none'"
+	if ancestors := inlineFrameAncestors(); ancestors != "" {
+		csp += "; frame-ancestors " + ancestors
+	}
+	w.Header().Set("Content-Security-Policy", csp)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
@@ -218,27 +245,38 @@ func (h *approvalTokenInline) decide(w http.ResponseWriter, r *http.Request, tok
 		inlineJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "approval tokens need the Postgres store"})
 		return
 	}
-	now := h.service.now().UTC()
-	failures, err := store.CountInlineSecretFailures(r.Context(), tokenID)
-	if err != nil {
-		inlineJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not check attempts"})
+	if action == "approve" && !ApprovalTokensEnabled() {
+		inlineJSON(w, http.StatusForbidden, map[string]any{"error": "approval tokens are switched off (" + ApprovalTokensEnabledEnv + "=0): nothing can be approved, only denied or revoked"})
 		return
 	}
-	if failures >= approvalTokenInlineSecretMaxFailures {
+	now := h.service.now().UTC()
+	token, err := store.GetApprovalToken(r.Context(), tokenID)
+	if err != nil {
+		apiApprovalTokenError(w, err)
+		return
+	}
+	detail := "inline " + action + "; asked by " + approvalTokenRequesterLabel(token)
+	secret := r.PostForm.Get("secret")
+	check, err := store.CheckInlineSecret(r.Context(), tokenID, detail, func() bool {
+		return h.service.approvalInlineSigner.MatchesMasterSecret(secret)
+	}, now)
+	if err != nil {
+		inlineJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not check the secret"})
+		return
+	}
+	switch {
+	case !check.Compared && check.Locked:
 		inlineJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too many wrong secrets: open the request in PDW to decide it", "locked": true})
 		return
-	}
-	if !h.service.approvalInlineSigner.MatchesMasterSecret(r.PostForm.Get("secret")) {
-		if err := store.RecordApprovalTokenAttempt(r.Context(), tokenID, approvalTokenInlineSecretRefused, "inline "+action, now); err != nil {
-			inlineJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not record the attempt"})
-			return
-		}
-		left := approvalTokenInlineSecretMaxFailures - failures - 1
-		inlineJSON(w, http.StatusForbidden, map[string]any{"error": "wrong PDW secret", "attempts_left": left, "locked": left <= 0})
+	case !check.Compared:
+		inlineJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too many wrong secrets across PDW's inline frames in the last hour: open the request in PDW to decide it", "locked": true})
+		return
+	case !check.Matched:
+		left := max(0, approvalTokenInlineSecretMaxFailures-check.TokenFailures)
+		inlineJSON(w, http.StatusForbidden, map[string]any{"error": "wrong PDW secret", "attempts_left": left, "locked": check.Locked || check.GlobalLocked})
 		return
 	}
 	payload := strings.TrimSpace(r.PostForm.Get("payload"))
-	var token ApprovalToken
 	if action == "approve" {
 		var in ApprovalTokenDecisionInput
 		if err := decodeStrictBytes(payload, &in); err != nil {
@@ -262,6 +300,11 @@ func (h *approvalTokenInline) decide(w http.ResponseWriter, r *http.Request, tok
 		apiApprovalTokenError(w, err)
 		return
 	}
+	outcome := ApprovalTokenApproved
+	if action != "approve" {
+		outcome = ApprovalTokenDenied
+	}
+	_ = store.RecordApprovalTokenAttempt(r.Context(), tokenID, outcome, detail, now)
 	inlineJSON(w, http.StatusOK, map[string]any{"approval_token": token.JSON(now)})
 }
 

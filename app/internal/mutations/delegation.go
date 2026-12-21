@@ -15,7 +15,11 @@ package mutations
 //     this tier, so a type added later fails closed.
 //   - standard: covered by any grant whose scope reaches it.
 
-import "sort"
+import (
+	"reflect"
+	"sort"
+	"strings"
+)
 
 // DelegationTier is how far an approval token may decide an operation.
 type DelegationTier string
@@ -121,4 +125,121 @@ func DelegationCatalog() []DelegationCatalogEntry {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Operation < out[j].Operation })
 	return out
+}
+
+// DelegationTierForMutation is the tier of one real mutation: its
+// operation's tier, escalated from standard to explicit_opt_in when the
+// payload reaches outside Zach's own data (DelegationReasonForMutation says
+// how). A forbidden or explicit opt-in operation never moves.
+func DelegationTierForMutation(operation string, payload map[string]any) DelegationTier {
+	tier := DelegationTierFor(operation)
+	if tier == DelegationStandard && DelegationReasonForMutation(operation, payload) != "" {
+		return DelegationExplicitOptIn
+	}
+	return tier
+}
+
+// DelegationReasonForMutation explains why a standard operation's payload
+// makes it explicit opt-in (external communication, sharing or
+// destruction), or "" when it stays standard. Refusals and review badges
+// show it.
+func DelegationReasonForMutation(operation string, payload map[string]any) string {
+	if DelegationTierFor(operation) != DelegationStandard {
+		return ""
+	}
+	switch operation {
+	case GoogleDriveCreateFolderOperation:
+		if payloadListLen(payload["initial_permissions"]) > 0 {
+			return operation + " with initial_permissions shares the folder and requires explicit opt-in"
+		}
+	case CalendarCreateEventOperation, CalendarUpdateEventOperation:
+		attendees := payloadListLen(payload["attendees"]) +
+			payloadListLen(mapFromAny(payload["event"])["attendees"]) +
+			payloadListLen(mapFromAny(payload["patch"])["attendees"])
+		// An empty send_updates is stored and executed as "all".
+		if attendees > 0 && strings.TrimSpace(stringFromAny(payload["send_updates"])) != "none" {
+			return operation + " with attendees and send_updates other than none emails the attendees and requires explicit opt-in"
+		}
+	case GmailCreateFilterOperation, GmailReplaceFilterOperation:
+		action := mapFromAny(payload["action"])
+		if boolFromAny(action["trash"]) {
+			return operation + " with action.trash deletes matching mail and requires explicit opt-in"
+		}
+		for _, field := range []string{"add_labels", "add_label_ids", "create_and_add_labels"} {
+			if label := destructiveGmailLabel(action[field]); label != "" {
+				return operation + " adding " + label + " deletes or hides matching mail and requires explicit opt-in"
+			}
+		}
+	case GmailModifyThreadLabelsOperation:
+		for _, field := range []string{"add_labels", "create_and_add_labels"} {
+			if label := destructiveGmailLabel(payload[field]); label != "" {
+				return operation + " adding " + label + " deletes or hides the thread and requires explicit opt-in"
+			}
+		}
+	case GooglePeopleContactsOperation, ContactsBatchMutationOperation:
+		for _, op := range mapSliceFromAny(payload["operations"]) {
+			if canonicalContactOp(strings.ToLower(strings.TrimSpace(stringFromAny(op["op"])))) == "delete_contact" {
+				return operation + " with a delete operation removes a contact and requires explicit opt-in"
+			}
+		}
+	}
+	return ""
+}
+
+// destructiveGmailLabel names TRASH or SPAM in a label list, any case.
+func destructiveGmailLabel(value any) string {
+	for _, label := range stringSliceFromAny(value) {
+		switch upper := strings.ToUpper(strings.TrimSpace(label)); upper {
+		case "TRASH", "SPAM":
+			return upper
+		}
+	}
+	return ""
+}
+
+// payloadListLen is the length of a payload array of any element type (a
+// decoded []any or an in-memory typed slice), 0 for anything else.
+func payloadListLen(value any) int {
+	if value == nil {
+		return 0
+	}
+	v := reflect.ValueOf(value)
+	if v.Kind() != reflect.Slice && v.Kind() != reflect.Array {
+		return 0
+	}
+	return v.Len()
+}
+
+// DelegationProviderOf is the provider column a standard operation's
+// mutations carry, so a providers-scoped ask can be narrowed to the
+// operations it reached. "" for anything else.
+func DelegationProviderOf(operation string) string {
+	if DelegationTierFor(operation) != DelegationStandard {
+		return ""
+	}
+	switch {
+	case operation == GooglePeopleContactsOperation, operation == ContactsBatchMutationOperation:
+		return "google_people"
+	case strings.HasPrefix(operation, "calendar."):
+		return CalendarProvider
+	case strings.HasPrefix(operation, "gmail."):
+		return "gmail"
+	}
+	provider, _, _ := strings.Cut(operation, ".")
+	if KnownDelegationProvider(provider) {
+		return provider
+	}
+	return ""
+}
+
+// delegationEscalates reports whether a standard operation has payloads
+// DelegationReasonForMutation escalates to explicit opt-in.
+func delegationEscalates(operation string) bool {
+	switch operation {
+	case GoogleDriveCreateFolderOperation, CalendarCreateEventOperation, CalendarUpdateEventOperation,
+		GmailCreateFilterOperation, GmailReplaceFilterOperation, GmailModifyThreadLabelsOperation,
+		GooglePeopleContactsOperation, ContactsBatchMutationOperation:
+		return true
+	}
+	return false
 }
