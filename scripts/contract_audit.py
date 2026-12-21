@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Sequence
 
 from personal_data_warehouse.agent_usage import AGENT_TOP_FAILURES, SQL_ERROR_SESSION_CEILING
+from personal_data_warehouse.postgres import EXACT_CUT_SHARE_ATTENTION
 from personal_data_warehouse.search_benchmark import (
     ATTENTION_PRIORITIES,
     CONTRACT_AUDIT_CLIENT,
@@ -369,7 +370,7 @@ def _real_traffic_latency() -> tuple[str, str]:
             f"(share {row.get('idle_slow_share')}); per-search host pressure among slow searches: "
             f"{row.get('saturation_mix')}; slowest legs: {row.get('slowest_leg_mix')}; "
             f"literal leg cut={row.get('exact_cut_requests')}/{row.get('hybrid_requests')} "
-            f"hybrid (share {row.get('exact_cut_share')}, attention at 0.15)"
+            f"hybrid (share {row.get('exact_cut_share')}, attention at {EXACT_CUT_SHARE_ATTENTION})"
         )
     return worst(statuses), "; ".join(evidence)
 

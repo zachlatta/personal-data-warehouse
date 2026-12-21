@@ -646,7 +646,8 @@ leg in most of the rest.
   leg cut at the deadline still answers inside 2 s. Replaying the week with every cut leg
   running to the deadline leaves p90 at 2,445-2,448 ms and moves the real-traffic p50 from
   861 ms to at most 1,259 ms (1,071 ms at a 1,000 ms deadline): that is the price of the
-  literal matches, and it is an upper bound, since a leg that answers sooner stops sooner. **The cut lives in the app only:** an agent calling
+  literal matches, and it is an upper bound, since a leg that answers sooner stops sooner.
+  **The cut lives in the app only:** an agent calling
   `timeline.search_hybrid()` or `timeline.search_hybrid_exact()` in SQL gets the single
   recheck but no time limit, so a common needle there can still take several seconds.
 - *Voice-memo enrichment evicted the search indexes.* Its Slack identity-hint lookup
