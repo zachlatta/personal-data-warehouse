@@ -1773,7 +1773,7 @@ _EVENT_ROW_BUILDERS: dict[str, Callable[..., dict[str, Any]]] = {
 # Builders that also take the per-transcript ``session`` metadata the uploader
 # read from outside the line itself (Muse: the session kind; Muse Code and
 # Argon: a subagent's parent, workspace cwd, and title).
-_SESSION_AWARE_ROW_BUILDERS: dict[str, Callable[..., dict[str, Any]]] = {
+_SESSION_AWARE_ROW_BUILDERS: dict[str, Callable[..., dict[str, Any] | None]] = {
     "codex": codex_event_row,
     "muse": muse_event_row,
     MUSE_CODE_SOURCE: muse_code_event_row,
