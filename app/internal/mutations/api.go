@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -303,7 +304,7 @@ func apiMutationPage(r *http.Request) (MutationPage, error) {
 }
 
 func (s *Service) apiWriteRequestPage(w http.ResponseWriter, r *http.Request, requestID string, page MutationPage) {
-	item, err := s.requestPageItem(r, requestID, page)
+	item, err := s.requestPageItem(r, requestID, page, nil)
 	if err != nil {
 		apiStoreError(w, err)
 		return
@@ -312,16 +313,22 @@ func (s *Service) apiWriteRequestPage(w http.ResponseWriter, r *http.Request, re
 }
 
 // requestPageItem is one request with a page of its mutations, as the review
-// API returns it.
-func (s *Service) requestPageItem(r *http.Request, requestID string, page MutationPage) (map[string]any, error) {
+// API returns it. A non-nil keep drops the mutations it refuses from the page
+// (the approval token surface hides what lies outside a token's grant); the
+// page's offsets and the request's counts still describe the whole request.
+func (s *Service) requestPageItem(r *http.Request, requestID string, page MutationPage, keep func(Mutation) bool) (map[string]any, error) {
 	request, err := s.store.GetRequest(r.Context(), requestID, page)
 	if err != nil {
 		return nil, err
 	}
+	read := len(request.Mutations)
+	if keep != nil {
+		request.Mutations = slices.DeleteFunc(request.Mutations, func(m Mutation) bool { return !keep(m) })
+	}
 	item := s.requestJSON(request, true)
 	s.attachPrintDocumentURLs(item, request)
 	var nextOffset any
-	if next := page.Offset + len(request.Mutations); len(request.Mutations) > 0 && next < request.MutationCount {
+	if next := page.Offset + read; read > 0 && next < request.MutationCount {
 		nextOffset = next
 	}
 	item["mutations_page"] = map[string]any{

@@ -1025,6 +1025,14 @@ func proposedBySelf(token ApprovalToken, f requestFacts) bool {
 		(requesterParent != "" && requesterParent == proposer)
 }
 
+// grantScopeFilter keeps the mutations token's grant covers, so the token
+// surface never returns the payload, preview, result or email view of one it
+// does not (a forbidden or out-of-scope step a reviewer removed before the
+// request came into scope).
+func grantScopeFilter(token ApprovalToken) func(Mutation) bool {
+	return func(m Mutation) bool { return mutationInGrantScope(token, m) }
+}
+
 // mutationInGrantScope reports whether token's grant covers m.
 func mutationInGrantScope(token ApprovalToken, m Mutation) bool {
 	return grantMutationRefusal(token, mutationFact{

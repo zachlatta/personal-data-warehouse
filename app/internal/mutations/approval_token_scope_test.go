@@ -170,7 +170,7 @@ func TestApprovalTokenOmitsRemovedOutOfScopeMutations(t *testing.T) {
 
 	// Before removal, the mixed request is out of scope and returns a generic 403.
 	status, body := e.call(http.MethodGet, ApprovalTokenPath+"/requests/"+reqID, caller{raw: gmailOnly}, nil)
-	if status != http.StatusForbidden || body["error"] != "request is outside this approval token's scope" || body["reasons"] != nil {
+	if status != http.StatusForbidden || body["error"] != approvalTokenOutOfScopeMessage || body["reasons"] != nil {
 		t.Fatalf("mixed request before removal: %d %v", status, body)
 	}
 
