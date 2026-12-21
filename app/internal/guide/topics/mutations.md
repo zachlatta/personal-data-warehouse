@@ -222,7 +222,10 @@ lands approved at once; anything outside it or over its caps waits for Zach), an
    review only. Sending, sharing and deleting are explicit opt-in: only a named
    `--operation` Zach confirms covers one; a standard operation's mailing, sharing or
    deleting payloads need `--allow-high-risk-payload <op>`, also confirmed by Zach. It
-   prints a review link for Zach.
+   prints a review link for Zach. To replace a pending ask (e.g. a different TTL or
+   scope), pass `--replaces <old-id> --replaces-reason '<why>'` so the old ask is
+   withdrawn atomically; to take a pending ask back with no replacement, run
+   `pdw approval-token withdraw <id> --reason '<why>'`.
 2. `pdw approval-token claim <id> --wait 15m` (exit 3: still waiting for Zach).
 3. `auto_approve`: just `propose_mutation`; the response's `status` says `approved` or
    `pending_review`. Review: `pdw approval-token list --eligible`, `show <request>`,

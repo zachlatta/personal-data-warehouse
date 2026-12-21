@@ -83,6 +83,8 @@ export function approvalTokenTimeLabel(token: ApprovalToken, now: Date = new Dat
       return 'Request lapsed';
     case 'denied':
       return 'Denied';
+    case 'withdrawn':
+      return 'Withdrawn';
     case 'revoked':
       return 'Revoked';
   }
@@ -131,7 +133,7 @@ export function approvalConstraintChips(spec: ApprovalTokenSpec): string[] {
 // A token is granted once Zach approved it, whatever the clock or a revoke did
 // since; before that its caps are what it asks for and nothing has been used.
 export function approvalTokenIsGranted(token: Pick<ApprovalToken, 'status' | 'granted'>): boolean {
-  return Boolean(token.granted?.spec?.scope) && token.status !== 'pending' && token.status !== 'denied';
+  return Boolean(token.granted?.spec?.scope) && token.status !== 'pending' && token.status !== 'denied' && token.status !== 'withdrawn';
 }
 
 // side picks the caps asked for or the ones granted (with what was used);

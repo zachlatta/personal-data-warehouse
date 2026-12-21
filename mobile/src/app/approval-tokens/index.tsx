@@ -61,7 +61,7 @@ export default function ApprovalTokensScreen() {
   const sections = [
     { key: 'pending', title: groups.pending.length ? `Waiting for you (${groups.pending.length})` : 'Waiting for you', data: groups.pending, empty: 'No agent is asking for a token.' },
     { key: 'active', title: 'Active', data: groups.active, empty: 'No token can decide requests right now.' },
-    { key: 'history', title: 'History', data: groups.history, empty: 'No expired, denied or revoked tokens yet.' },
+    { key: 'history', title: 'History', data: groups.history, empty: 'No expired, denied, withdrawn or revoked tokens yet.' },
   ];
   const now = new Date();
 

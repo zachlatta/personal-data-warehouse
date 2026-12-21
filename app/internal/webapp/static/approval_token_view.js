@@ -50,7 +50,7 @@ export function effectiveStatus(token) { return str(token && (token.effective_st
 export function isGrantedToken(token) {
   const t = map(token);
   const g = map(map(t.granted).spec);
-  return Boolean(str(g.scope)) && str(t.status) !== "pending" && str(t.status) !== "denied";
+  return Boolean(str(g.scope)) && str(t.status) !== "pending" && str(t.status) !== "denied" && str(t.status) !== "withdrawn";
 }
 
 export function tokenHasAutoApprove(token) {
@@ -65,7 +65,7 @@ export function tokenHasHighRisk(token) {
 }
 
 // groupApprovalTokens splits the list into what waits on Zach, what can act
-// now, and what is over (request expired, denied, expired, revoked).
+// now, and what is over (request expired, denied, withdrawn, expired, revoked).
 export function groupApprovalTokens(tokens) {
   const pending = []; const active = []; const history = [];
   for (const token of tokens || []) {
@@ -82,7 +82,7 @@ export function pendingCount(tokens) { return groupApprovalTokens(tokens).pendin
 export function statusTone(status) {
   return {
     pending: "wait", approved: "info", active: "ok",
-    request_expired: "muted", expired: "muted", denied: "bad", revoked: "bad",
+    request_expired: "muted", expired: "muted", withdrawn: "muted", denied: "bad", revoked: "bad",
   }[str(status)] || "muted";
 }
 

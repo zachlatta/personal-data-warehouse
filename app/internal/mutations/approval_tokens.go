@@ -92,11 +92,12 @@ const (
 
 // Approval token statuses (the stored column).
 const (
-	ApprovalTokenPending  = "pending"
-	ApprovalTokenDenied   = "denied"
-	ApprovalTokenApproved = "approved"
-	ApprovalTokenActive   = "active"
-	ApprovalTokenRevoked  = "revoked"
+	ApprovalTokenPending   = "pending"
+	ApprovalTokenDenied    = "denied"
+	ApprovalTokenWithdrawn = "withdrawn"
+	ApprovalTokenApproved  = "approved"
+	ApprovalTokenActive    = "active"
+	ApprovalTokenRevoked   = "revoked"
 )
 
 // Scopes: what requests a token reaches.
@@ -176,6 +177,11 @@ type ApprovalToken struct {
 	RevokedAt            time.Time
 	RevokedBy            string
 	RevokeReason         string
+	WithdrawnAt          time.Time
+	WithdrawnBy          string
+	WithdrawReason       string
+	ReplacesTokenID      string
+	SupersededByTokenID  string
 	UseCount             int64
 	ApprovalsUsed        int64
 	MutationsUsed        int64
@@ -197,10 +203,13 @@ const (
 )
 
 // EffectiveStatus is the status the clock gives the row: pending,
-// request_expired, denied, approved, active, expired or revoked.
+// request_expired, denied, withdrawn, approved, active, expired or revoked.
 func (t ApprovalToken) EffectiveStatus(now time.Time) string {
 	if t.Status == ApprovalTokenRevoked || isSet(t.RevokedAt) {
 		return ApprovalTokenRevoked
+	}
+	if t.Status == ApprovalTokenWithdrawn || isSet(t.WithdrawnAt) {
+		return ApprovalTokenWithdrawn
 	}
 	switch t.Status {
 	case ApprovalTokenDenied:
@@ -297,10 +306,15 @@ func (t ApprovalToken) JSON(now time.Time) map[string]any {
 		"expires_at":     nullableTime(t.ExpiresAt),
 		"claimed_at":     nullableTime(t.ClaimedAt),
 		"token_prefix":   t.TokenPrefix,
-		"revoked_at":     nullableTime(t.RevokedAt),
-		"revoked_by":     t.RevokedBy,
-		"revoke_reason":  t.RevokeReason,
-		"use_count":      t.UseCount,
+		"revoked_at":             nullableTime(t.RevokedAt),
+		"revoked_by":             t.RevokedBy,
+		"revoke_reason":          t.RevokeReason,
+		"withdrawn_at":           nullableTime(t.WithdrawnAt),
+		"withdrawn_by":           t.WithdrawnBy,
+		"withdraw_reason":        t.WithdrawReason,
+		"replaces_token_id":      t.ReplacesTokenID,
+		"superseded_by_token_id": t.SupersededByTokenID,
+		"use_count":              t.UseCount,
 		"approvals_used": t.ApprovalsUsed,
 		"mutations_used": t.MutationsUsed,
 		"last_used_at":   nullableTime(t.LastUsedAt),
@@ -513,7 +527,51 @@ type ApprovalTokenSpecInput struct {
 // ApprovalTokenRequestInput is POST /api/approval-token-requests.
 type ApprovalTokenRequestInput struct {
 	ApprovalTokenSpecInput
-	Reason string `json:"reason"`
+	Reason          string `json:"reason"`
+	ReplacesTokenID string `json:"replaces_token_id"`
+	ReplacesReason  string `json:"replaces_reason"`
+}
+
+// ApprovalTokenWithdrawInput is POST /api/approval-token-requests/{id}/withdraw.
+type ApprovalTokenWithdrawInput struct {
+	Reason            string `json:"reason"`
+	ReplacedByTokenID string `json:"replaced_by_token_id"`
+	Actor             string `json:"-"`
+}
+
+func validateApprovalTokenReplacement(replacesID, replacesReason string) (string, string, error) {
+	replacesID = strings.TrimSpace(replacesID)
+	replacesReason = strings.TrimSpace(replacesReason)
+	if replacesID == "" {
+		if replacesReason != "" {
+			return "", "", badApprovalInput("replaces_reason is only allowed with replaces_token_id")
+		}
+		return "", "", nil
+	}
+	if replacesReason == "" || len([]rune(replacesReason)) > maxApprovalReason {
+		return "", "", badApprovalInput("replaces_reason is required with replaces_token_id, at most %d characters", maxApprovalReason)
+	}
+	return replacesID, replacesReason, nil
+}
+
+func validateApprovalTokenWithdraw(id string, in ApprovalTokenWithdrawInput) (ApprovalTokenWithdrawInput, error) {
+	id = strings.TrimSpace(id)
+	in.Reason = strings.TrimSpace(in.Reason)
+	in.ReplacedByTokenID = strings.TrimSpace(in.ReplacedByTokenID)
+	in.Actor = strings.TrimSpace(in.Actor)
+	if id == "" {
+		return in, badApprovalInput("withdraw needs the approval token request id")
+	}
+	if in.Reason == "" || len([]rune(in.Reason)) > maxApprovalReason {
+		return in, badApprovalInput("reason is required, at most %d characters", maxApprovalReason)
+	}
+	if in.ReplacedByTokenID != "" && in.ReplacedByTokenID == id {
+		return in, badApprovalInput("an approval token request cannot be replaced by itself")
+	}
+	if in.Actor == "" {
+		in.Actor = "agent"
+	}
+	return in, nil
 }
 
 // ApprovalTokenDecisionInput is Zach's approval, with optional narrowing.

@@ -348,7 +348,7 @@ export async function updateTextMessageMutation(config: AppConfig, requestId: st
 
 export type ApprovalTokenScope = 'request' | 'operations' | 'providers' | 'all_standard';
 export type ApprovalTokenAction = 'approve' | 'reject' | 'trim' | 'cancel' | 'supersede' | 'auto_approve';
-export type ApprovalTokenStatus = 'pending' | 'denied' | 'approved' | 'active' | 'revoked';
+export type ApprovalTokenStatus = 'pending' | 'denied' | 'withdrawn' | 'approved' | 'active' | 'revoked';
 export type ApprovalTokenEffectiveStatus = ApprovalTokenStatus | 'request_expired' | 'expired';
 
 // What a token reaches. A zero cap means no cap.
@@ -408,6 +408,11 @@ export type ApprovalToken = {
   revoked_at: string | null;
   revoked_by: string;
   revoke_reason: string;
+  withdrawn_at?: string | null;
+  withdrawn_by?: string;
+  withdraw_reason?: string;
+  replaces_token_id?: string;
+  superseded_by_token_id?: string;
   use_count: number;
   approvals_used: number;
   mutations_used: number;

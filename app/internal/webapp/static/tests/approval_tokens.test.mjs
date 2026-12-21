@@ -59,11 +59,14 @@ test("groupApprovalTokens splits pending, live and history by effective status",
     { id: "e", status: "active", effective_status: "expired" },
     { id: "f", status: "denied", effective_status: "denied" },
     { id: "g", status: "revoked", effective_status: "revoked" },
+    { id: "h", status: "withdrawn", effective_status: "withdrawn" },
   ]);
   assert.deepEqual(groups.pending.map((t) => t.id), ["a"]);
   assert.deepEqual(groups.active.map((t) => t.id), ["c", "d"]);
-  assert.deepEqual(groups.history.map((t) => t.id), ["b", "e", "f", "g"]);
-  assert.equal(T.pendingCount([{ effective_status: "pending" }, { effective_status: "active" }]), 1);
+  assert.deepEqual(groups.history.map((t) => t.id), ["b", "e", "f", "g", "h"]);
+  assert.equal(T.statusTone("withdrawn"), "muted");
+  assert.equal(T.isGrantedToken({ status: "withdrawn", granted: { spec: { scope: "operations" } } }), false);
+  assert.equal(T.pendingCount([{ effective_status: "pending" }, { effective_status: "withdrawn" }, { effective_status: "active" }]), 1);
 });
 
 test("formatTTL and ttlSeconds round-trip the API's ttl spellings", () => {

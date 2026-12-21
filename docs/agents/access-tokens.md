@@ -116,15 +116,28 @@ The code is `app/internal/mutations/approval_tokens.go` (model and checks),
    request, it is refused with 400. So does `auto_approve`, which is also refused (400)
    beside `exclude_self` (it approves only the requester's own proposals) and on scope
    `request` (that request already exists: ask for `approve`), on the ask and on the
-   approval alike.
-2. **Review.** `GET/POST /api/mutations/approval-tokens[/<id>[/approve|deny|revoke]]`,
+   approval alike. To replace an earlier request in the same transaction, pass
+   `replaces_token_id` and `replaces_reason` (same requester only): a still-pending
+   earlier request is withdrawn and its claim secret cleared (freeing its pending slot),
+   a closed one (`denied`, `withdrawn`, `revoked`, `expired`, `request_expired`) is
+   linked as superseded, and an `approved` or `active` token is refused with 409 so
+   nothing is duplicated.
+2. **Withdraw.** `POST /api/approval-token-requests/<id>/withdraw {"reason": ...,
+   "replaced_by_token_id"?: ...}` from the same requester that asked: moves a still-pending
+   request to terminal `withdrawn`, clears its claim secret, records the withdrawal in
+   `ops.mutation_approval_token_inline_attempts`, and optionally links it both ways to a
+   live replacement request (`superseded_by_token_id` / `replaces_token_id`). Only pending
+   requests can be withdrawn (409 otherwise); wrong requester is 403; reason is required
+   (400). Stays open when `PDW_APPROVAL_TOKENS_ENABLED=0` since it removes a pending ask
+   rather than creating or exercising authority.
+3. **Review.** `GET/POST /api/mutations/approval-tokens[/<id>[/approve|deny|revoke]]`,
    root or `reviewer` only. An approval may narrow anything asked (scope, lists, caps,
    actions, TTL), never widen it.
-3. **Claim.** `POST /api/approval-token-requests/<id>/claim {"claim_secret": ...}` from the
+4. **Claim.** `POST /api/approval-token-requests/<id>/claim {"claim_secret": ...}` from the
    same token that asked: 202 while pending, 403 when denied or a wrong secret or
-   requester, 409 when already claimed, lapsed, expired or revoked, and 200 once with
+   requester, 409 when already claimed, withdrawn, lapsed, expired or revoked, and 200 once with
    the token `pdwat_<id>_<secret>`.
-4. **Use.** Only on `/api/approval-token` (`GET` status, `GET /requests` with `eligible`
+5. **Use.** Only on `/api/approval-token` (`GET` status, `GET /requests` with `eligible`
    and `ineligible_reasons`, `GET /requests/<id>`, `POST /requests/<id>/approve|reject|cancel|supersede`,
    `POST /requests/<id>/mutations/<mid>/remove|restore`, `POST /revoke`), sent as
    `Authorization: Bearer <client>:pdwat_...`. The static bearer refuses `pdwat_` and
@@ -140,7 +153,7 @@ The code is `app/internal/mutations/approval_tokens.go` (model and checks),
    and stays readable once decided or over budget;
    `?eligible=true|false` splits the in-scope set into what the token can act on now and
    what it cannot (not pending, over a cap).
-5. **Auto-approve.** In `CreateRequest`, after the policy evaluation, a request still in
+6. **Auto-approve.** In `CreateRequest`, after the policy evaluation, a request still in
    `pending_review` with a proposing token (`requested_by_token_id`) is offered to that
    token's own `active` (claimed) `auto_approve` tokens, oldest first, while the kill
    switch is on. Each is judged under the one lock order below with exactly a decision's
@@ -182,6 +195,8 @@ Its security rules:
   needs no master secret; `request`, `claim` and `admin list|revoke`
   (`/api/mutations/approval-tokens`, reviewer or root) send the login's bearer. `claim`
   must run under the same login that asked.
+- **`withdraw` and `request --replaces` delete the local `.claim`** once the server has
+  withdrawn the old request.
 - **`revoke` deletes the local `.token`** once the server has revoked it.
 - **The secrets directory is never a symlink** (`os.Lstat`, checked before and after it is
   created), and `--reason @FILE` takes at most 4 KiB of text with no NUL byte.

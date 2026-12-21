@@ -149,10 +149,25 @@ func (f *approvalFake) serve(w http.ResponseWriter, r *http.Request) {
 			spec["high_risk_operations"] = high
 			requested["high_risk"] = append([]any{"gmail.send_email"}, high...)
 		}
-		writeJSON(w, http.StatusCreated, map[string]any{
+		resp := map[string]any{
 			"id": atID, "status": "pending", "claim_secret": atClaim,
 			"review_url": "https://pdw.example.com/approval-tokens/" + atID, "request_expires_at": "2026-12-21T10:00:00Z", "token": token,
-		})
+		}
+		if replaces, ok := call.body["replaces_token_id"].(string); ok && replaces != "" {
+			token["replaces_token_id"] = replaces
+			resp["replaced_token_id"] = replaces
+			resp["replaced_token_status"] = "withdrawn"
+		}
+		writeJSON(w, http.StatusCreated, resp)
+	case r.Method == http.MethodPost && strings.HasPrefix(path, "/api/approval-token-requests/") && strings.HasSuffix(path, "/withdraw"):
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/api/approval-token-requests/"), "/withdraw")
+		token := atTokenJSON(id)
+		token["status"], token["effective_status"] = "withdrawn", "withdrawn"
+		token["withdraw_reason"] = call.body["reason"]
+		if by, ok := call.body["replaced_by_token_id"].(string); ok && by != "" {
+			token["superseded_by_token_id"] = by
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"approval_token": token})
 	case r.Method == http.MethodPost && path == "/api/approval-token-requests/"+atID+"/claim":
 		if call.body["claim_secret"] != atClaim {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "wrong claim secret"})
@@ -803,4 +818,69 @@ func stringsOf(v any) []string {
 		out = append(out, item.(string))
 	}
 	return out
+}
+
+func TestApprovalTokenWithdrawRemovesClaimAndValidatesReason(t *testing.T) {
+	fake := newApprovalFake(t)
+	env := approvalEnv(t, fake.srv.URL)
+	dir := filepath.Join(env["XDG_CONFIG_HOME"], "pdw", "approval-tokens")
+	claimPath, err := writeSecretFile(dir, atID+approvalClaimFileExt, atClaim)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing --reason fails locally before calling the server.
+	_, errOut, code := runApproval(t, env, "", "withdraw", atID)
+	if code != 2 || !strings.Contains(errOut, "--reason is required") {
+		t.Fatalf("missing reason: code=%d stderr=%s", code, errOut)
+	}
+
+	// Withdraw by unique prefix with --replaced-by deletes local .claim file.
+	out, errOut, code := runApproval(t, env, "", "withdraw", atID[:8], "--reason", "replaced by longer TTL", "--replaced-by", atOtherID)
+	if code != 0 {
+		t.Fatalf("withdraw: code=%d stderr=%s", code, errOut)
+	}
+	call := fake.last()
+	if call.path != "/api/approval-token-requests/"+atID+"/withdraw" || call.body["reason"] != "replaced by longer TTL" || call.body["replaced_by_token_id"] != atOtherID {
+		t.Fatalf("withdraw call = %+v", call)
+	}
+	if _, err := os.Stat(claimPath); !os.IsNotExist(err) {
+		t.Fatalf("expected %s removed, stat err = %v", claimPath, err)
+	}
+	if !strings.Contains(out, "Withdrew approval token request "+atID) {
+		t.Fatalf("stdout = %s", out)
+	}
+}
+
+func TestApprovalTokenRequestReplacesSendsFieldsAndCleansOldClaim(t *testing.T) {
+	fake := newApprovalFake(t)
+	env := approvalEnv(t, fake.srv.URL)
+	dir := filepath.Join(env["XDG_CONFIG_HOME"], "pdw", "approval-tokens")
+	oldClaimPath, err := writeSecretFile(dir, atOtherID+approvalClaimFileExt, "pdwac_"+atOtherID+"_0000")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// --replaces without --replaces-reason is refused locally.
+	_, errOut, code := runApproval(t, env, "", "request", "--operation", "gmail.archive", "--actions", "auto_approve", "--ttl", "30d", "--reason", "longer TTL", "--replaces", atOtherID)
+	if code != 2 || !strings.Contains(errOut, "--replaces-reason is required") {
+		t.Fatalf("missing replaces-reason: code=%d stderr=%s", code, errOut)
+	}
+
+	out, errOut, code := runApproval(t, env, "", "request",
+		"--operation", "gmail.archive", "--actions", "auto_approve", "--ttl", "30d", "--reason", "longer TTL",
+		"--replaces", atOtherID, "--replaces-reason", "superseding 14d ask with 30d")
+	if code != 0 {
+		t.Fatalf("request --replaces: code=%d stderr=%s", code, errOut)
+	}
+	body := fake.last().body
+	if body["replaces_token_id"] != atOtherID || body["replaces_reason"] != "superseding 14d ask with 30d" {
+		t.Fatalf("request body = %v", body)
+	}
+	if _, err := os.Stat(oldClaimPath); !os.IsNotExist(err) {
+		t.Fatalf("expected old claim %s removed, stat err = %v", oldClaimPath, err)
+	}
+	if !strings.Contains(out, "Replaced approval token request "+atOtherID+" (now withdrawn).") {
+		t.Fatalf("stdout = %s", out)
+	}
 }

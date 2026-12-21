@@ -11754,6 +11754,11 @@ class PostgresWarehouse:
                 revoked_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
                 revoked_by text NOT NULL DEFAULT '',
                 revoke_reason text NOT NULL DEFAULT '',
+                withdrawn_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
+                withdrawn_by text NOT NULL DEFAULT '',
+                withdraw_reason text NOT NULL DEFAULT '',
+                replaces_token_id text NOT NULL DEFAULT '',
+                superseded_by_token_id text NOT NULL DEFAULT '',
                 use_count bigint NOT NULL DEFAULT 0,
                 approvals_used bigint NOT NULL DEFAULT 0,
                 mutations_used bigint NOT NULL DEFAULT 0,
@@ -11762,6 +11767,11 @@ class PostgresWarehouse:
                 updated_at timestamptz NOT NULL DEFAULT now()
             )
             """,
+            "ALTER TABLE @mutation_approval_tokens ADD COLUMN IF NOT EXISTS withdrawn_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz",
+            "ALTER TABLE @mutation_approval_tokens ADD COLUMN IF NOT EXISTS withdrawn_by text NOT NULL DEFAULT ''",
+            "ALTER TABLE @mutation_approval_tokens ADD COLUMN IF NOT EXISTS withdraw_reason text NOT NULL DEFAULT ''",
+            "ALTER TABLE @mutation_approval_tokens ADD COLUMN IF NOT EXISTS replaces_token_id text NOT NULL DEFAULT ''",
+            "ALTER TABLE @mutation_approval_tokens ADD COLUMN IF NOT EXISTS superseded_by_token_id text NOT NULL DEFAULT ''",
             "CREATE INDEX IF NOT EXISTS mutation_approval_tokens_status_idx ON @mutation_approval_tokens (status, created_at DESC)",
             """
             CREATE TABLE IF NOT EXISTS @mutation_approval_token_uses (

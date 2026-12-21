@@ -53,6 +53,11 @@ var approvalTokenSchemaStatements = []string{
 		revoked_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
 		revoked_by text NOT NULL DEFAULT '',
 		revoke_reason text NOT NULL DEFAULT '',
+		withdrawn_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
+		withdrawn_by text NOT NULL DEFAULT '',
+		withdraw_reason text NOT NULL DEFAULT '',
+		replaces_token_id text NOT NULL DEFAULT '',
+		superseded_by_token_id text NOT NULL DEFAULT '',
 		use_count bigint NOT NULL DEFAULT 0,
 		approvals_used bigint NOT NULL DEFAULT 0,
 		mutations_used bigint NOT NULL DEFAULT 0,
@@ -60,6 +65,11 @@ var approvalTokenSchemaStatements = []string{
 		created_at timestamptz NOT NULL DEFAULT now(),
 		updated_at timestamptz NOT NULL DEFAULT now()
 	)`,
+	`ALTER TABLE @mutation_approval_tokens ADD COLUMN IF NOT EXISTS withdrawn_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz`,
+	`ALTER TABLE @mutation_approval_tokens ADD COLUMN IF NOT EXISTS withdrawn_by text NOT NULL DEFAULT ''`,
+	`ALTER TABLE @mutation_approval_tokens ADD COLUMN IF NOT EXISTS withdraw_reason text NOT NULL DEFAULT ''`,
+	`ALTER TABLE @mutation_approval_tokens ADD COLUMN IF NOT EXISTS replaces_token_id text NOT NULL DEFAULT ''`,
+	`ALTER TABLE @mutation_approval_tokens ADD COLUMN IF NOT EXISTS superseded_by_token_id text NOT NULL DEFAULT ''`,
 	`CREATE INDEX IF NOT EXISTS mutation_approval_tokens_status_idx ON @mutation_approval_tokens (status, created_at DESC)`,
 	`CREATE TABLE IF NOT EXISTS @mutation_approval_token_uses (
 		id text PRIMARY KEY,
@@ -94,7 +104,8 @@ const approvalTokenColumns = `id, status, requested_by_client, requested_by_toke
 	requested_spec_json, requested_actions_json, requested_ttl_seconds, request_expires_at,
 	granted_spec_json, granted_actions_json, granted_ttl_seconds, confirmed_high_risk,
 	decided_at, decided_by, decided_via, decision_note, expires_at, claimed_at, token_prefix,
-	revoked_at, revoked_by, revoke_reason, use_count, approvals_used, mutations_used, last_used_at,
+	revoked_at, revoked_by, revoke_reason, withdrawn_at, withdrawn_by, withdraw_reason,
+	replaces_token_id, superseded_by_token_id, use_count, approvals_used, mutations_used, last_used_at,
 	created_at, updated_at`
 
 func scanApprovalToken(row scanner) (ApprovalToken, error) {
@@ -105,7 +116,8 @@ func scanApprovalToken(row scanner) (ApprovalToken, error) {
 		&reqSpec, &reqActions, &reqTTL, &t.RequestExpiresAt,
 		&grantSpec, &grantActions, &grantTTL, &t.ConfirmedHighRisk,
 		&t.DecidedAt, &t.DecidedBy, &t.DecidedVia, &t.DecisionNote, &t.ExpiresAt, &t.ClaimedAt, &t.TokenPrefix,
-		&t.RevokedAt, &t.RevokedBy, &t.RevokeReason, &t.UseCount, &t.ApprovalsUsed, &t.MutationsUsed, &t.LastUsedAt,
+		&t.RevokedAt, &t.RevokedBy, &t.RevokeReason, &t.WithdrawnAt, &t.WithdrawnBy, &t.WithdrawReason,
+		&t.ReplacesTokenID, &t.SupersededByTokenID, &t.UseCount, &t.ApprovalsUsed, &t.MutationsUsed, &t.LastUsedAt,
 		&t.CreatedAt, &t.UpdatedAt)
 	if err != nil {
 		return t, err
@@ -149,6 +161,8 @@ var ErrApprovalTokenNotFound = errors.New("approval token not found")
 // newApprovalTokenRow is what an agent's request stores.
 type newApprovalTokenRow struct {
 	Client, TokenID, Principal, Reason string
+	IsRoot                             bool
+	ReplacesTokenID, ReplacesReason    string
 	Spec                               ApprovalTokenSpec
 	Actions                            []string
 	TTL                                time.Duration
@@ -276,6 +290,10 @@ func (s *PostgresStore) CreateApprovalTokenRequest(ctx context.Context, in newAp
 			}
 		}
 	}
+	replacesID, replacesReason, err := validateApprovalTokenReplacement(in.ReplacesTokenID, in.ReplacesReason)
+	if err != nil {
+		return ApprovalToken{}, "", err
+	}
 	id, err := newApprovalTokenID()
 	if err != nil {
 		return ApprovalToken{}, "", err
@@ -289,15 +307,27 @@ func (s *PostgresStore) CreateApprovalTokenRequest(ctx context.Context, in newAp
 		return ApprovalToken{}, "", err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := checkApprovalTokenAskRate(ctx, tx, in, now); err != nil {
+	// Take the per-requester ask lock first, then (if replacing) lock and close
+	// the old token before counting pending asks so replacing one of 5 pending
+	// requests succeeds without hitting the pending cap.
+	if err := lockApprovalTokenAskRate(ctx, tx, in); err != nil {
+		return ApprovalToken{}, "", err
+	}
+	if replacesID != "" {
+		owner := ApprovalTokenOwner{TokenID: in.TokenID, Root: in.IsRoot || in.TokenID == ""}
+		if err := applyApprovalTokenReplacement(ctx, tx, id, replacesID, replacesReason, in.Client, owner, now); err != nil {
+			return ApprovalToken{}, "", err
+		}
+	}
+	if err := checkApprovalTokenAskRateLocked(ctx, tx, in, now); err != nil {
 		return ApprovalToken{}, "", err
 	}
 	if _, err := execContext(ctx, tx, `
 		INSERT INTO @mutation_approval_tokens (id, status, requested_by_client, requested_by_token_id, requested_by_principal, reason,
-			requested_scope, requested_spec_json, requested_actions_json, requested_ttl_seconds, request_expires_at, created_at, updated_at)
-		VALUES ($1, 'pending', $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11, $11)`,
+			requested_scope, requested_spec_json, requested_actions_json, requested_ttl_seconds, request_expires_at, replaces_token_id, created_at, updated_at)
+		VALUES ($1, 'pending', $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11, $12, $12)`,
 		id, in.Client, in.TokenID, in.Principal, in.Reason, in.Spec.Scope, mustJSON(in.Spec), mustJSON(in.Actions),
-		int64(in.TTL/time.Second), now.Add(approvalTokenRequestWindow), now); err != nil {
+		int64(in.TTL/time.Second), now.Add(approvalTokenRequestWindow), replacesID, now); err != nil {
 		return ApprovalToken{}, "", err
 	}
 	if _, err := execContext(ctx, tx, `
@@ -323,17 +353,25 @@ const (
 	approvalTokenAskLockPrefix  = "pdw_approval_token_ask:"
 )
 
-// checkApprovalTokenAskRate refuses (429) a requester already holding
-// approvalTokenMaxPendingAsks undecided requests, or that asked
-// approvalTokenMaxHourlyAsks times in the last hour. A per-requester
-// advisory lock serializes the count with the insert that follows it.
-func checkApprovalTokenAskRate(ctx context.Context, tx *sql.Tx, in newApprovalTokenRow, now time.Time) error {
+// lockApprovalTokenAskRate serializes a requester's pending/hourly count with
+// the insert that follows it.
+func lockApprovalTokenAskRate(ctx context.Context, tx *sql.Tx, in newApprovalTokenRow) error {
 	column, key := "requested_by_token_id", in.TokenID
 	if key == "" {
 		column, key = "requested_by_client", in.Client
 	}
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, approvalTokenAskLockPrefix+column+":"+key); err != nil {
-		return err
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, approvalTokenAskLockPrefix+column+":"+key)
+	return err
+}
+
+// checkApprovalTokenAskRateLocked refuses (429) a requester already holding
+// approvalTokenMaxPendingAsks undecided requests, or that asked
+// approvalTokenMaxHourlyAsks times in the last hour. Caller holds
+// lockApprovalTokenAskRate.
+func checkApprovalTokenAskRateLocked(ctx context.Context, tx *sql.Tx, in newApprovalTokenRow, now time.Time) error {
+	column, key := "requested_by_token_id", in.TokenID
+	if key == "" {
+		column, key = "requested_by_client", in.Client
 	}
 	tokenFilter := ""
 	if column == "requested_by_client" {
@@ -348,11 +386,200 @@ func checkApprovalTokenAskRate(ctx context.Context, tx *sql.Tx, in newApprovalTo
 	}
 	switch {
 	case pending >= approvalTokenMaxPendingAsks:
-		return &ApprovalTokenInputError{Status: http.StatusTooManyRequests, Message: fmt.Sprintf("you already have %d approval token requests waiting for Zach; wait for a decision (or let one lapse) before asking again", pending)}
+		return &ApprovalTokenInputError{Status: http.StatusTooManyRequests, Message: fmt.Sprintf("you already have %d approval token requests waiting for Zach; wait for a decision (or withdraw one) before asking again", pending)}
 	case hourly >= approvalTokenMaxHourlyAsks:
 		return &ApprovalTokenInputError{Status: http.StatusTooManyRequests, Message: fmt.Sprintf("at most %d approval token requests an hour; try again later", approvalTokenMaxHourlyAsks)}
 	}
 	return nil
+}
+
+func recordApprovalTokenAttemptTx(ctx context.Context, tx *sql.Tx, tokenID, outcome, detail string, now time.Time) error {
+	id, err := randomID("ata")
+	if err != nil {
+		return err
+	}
+	_, err = execContext(ctx, tx, `
+		INSERT INTO @mutation_approval_token_inline_attempts (id, token_id, outcome, detail, created_at) VALUES ($1, $2, $3, $4, $5)`,
+		id, tokenID, outcome, detail, now)
+	return err
+}
+
+func checkApprovalTokenOwnership(token ApprovalToken, owner ApprovalTokenOwner, verb string) error {
+	if token.RequestedByTokenID != "" {
+		if owner.TokenID != token.RequestedByTokenID {
+			return &ApprovalTokenInputError{Status: http.StatusForbidden, Message: fmt.Sprintf("only the token that asked for this approval token can %s it", verb)}
+		}
+		return nil
+	}
+	if !owner.Root {
+		return &ApprovalTokenInputError{Status: http.StatusForbidden, Message: fmt.Sprintf("only the master secret, which asked for this approval token, can %s it", verb)}
+	}
+	return nil
+}
+
+func approvalTokenWithdrawRefusal(token ApprovalToken, status, verb string) error {
+	switch status {
+	case ApprovalTokenWithdrawn:
+		if token.SupersededByTokenID != "" {
+			return approvalTokenConflict("approval token request %s is already withdrawn and replaced by %s", token.ID, token.SupersededByTokenID)
+		}
+		return approvalTokenConflict("approval token request %s is already withdrawn", token.ID)
+	case ApprovalTokenApproved:
+		return approvalTokenConflict("approval token request %s was already approved by Zach and cannot be %s; revoke it instead if it is no longer needed", token.ID, verb)
+	case ApprovalTokenActive:
+		return approvalTokenConflict("approval token %s was already approved and claimed and cannot be %s; revoke it instead", token.ID, verb)
+	case ApprovalTokenDenied:
+		return approvalTokenConflict("approval token request %s was denied by Zach and stays as the record of that decision, so it cannot be %s", token.ID, verb)
+	case ApprovalTokenRevoked:
+		return approvalTokenConflict("approval token %s was revoked and cannot be %s", token.ID, verb)
+	case ApprovalTokenRequestExpired:
+		return approvalTokenConflict("approval token request %s already expired before Zach decided it", token.ID)
+	case ApprovalTokenExpired:
+		return approvalTokenConflict("approval token %s already expired", token.ID)
+	default:
+		return approvalTokenConflict("approval token request %s is %s; only a pending request can be %s", token.ID, status, verb)
+	}
+}
+
+func withdrawPendingApprovalTokenTx(ctx context.Context, tx *sql.Tx, token ApprovalToken, actor, reason, replacedBy string, now time.Time) error {
+	if actor == "" {
+		actor = "agent"
+	}
+	if _, err := execContext(ctx, tx, `
+		UPDATE @mutation_approval_tokens
+		   SET status = $1,
+		       withdrawn_at = $2,
+		       withdrawn_by = $3,
+		       withdraw_reason = $4,
+		       superseded_by_token_id = CASE WHEN $5 <> '' THEN $5 ELSE superseded_by_token_id END,
+		       updated_at = $2
+		 WHERE id = $6`,
+		ApprovalTokenWithdrawn, now, actor, reason, replacedBy, token.ID); err != nil {
+		return err
+	}
+	if _, err := execContext(ctx, tx, `UPDATE @mutation_approval_token_secrets SET claim_secret_sha256 = '', updated_at = $2 WHERE token_id = $1`, token.ID, now); err != nil {
+		return err
+	}
+	detail := "withdrawn by " + actor + ": " + reason
+	if replacedBy != "" {
+		detail += " (replaced by " + replacedBy + ")"
+	}
+	return recordApprovalTokenAttemptTx(ctx, tx, token.ID, ApprovalTokenWithdrawn, detail, now)
+}
+
+func applyApprovalTokenReplacement(ctx context.Context, tx *sql.Tx, newID, oldID, reason, actor string, owner ApprovalTokenOwner, now time.Time) error {
+	if oldID == newID {
+		return badApprovalInput("an approval token request cannot replace itself")
+	}
+	if err := lockApprovalToken(ctx, tx, oldID); err != nil {
+		return err
+	}
+	old, err := approvalTokenForUpdate(ctx, tx, oldID)
+	if errors.Is(err, ErrApprovalTokenNotFound) {
+		return badApprovalInput("replaces_token_id %s does not exist", oldID)
+	}
+	if err != nil {
+		return err
+	}
+	if err := checkApprovalTokenOwnership(old, owner, "replace"); err != nil {
+		return err
+	}
+	status := old.EffectiveStatus(now)
+	switch status {
+	case ApprovalTokenPending:
+		return withdrawPendingApprovalTokenTx(ctx, tx, old, actor, reason, newID, now)
+	case ApprovalTokenDenied, ApprovalTokenRequestExpired, ApprovalTokenWithdrawn, ApprovalTokenRevoked, ApprovalTokenExpired:
+		if old.SupersededByTokenID != "" {
+			return approvalTokenConflict("approval token request %s is already replaced by %s; replace that one instead", old.ID, old.SupersededByTokenID)
+		}
+		if _, err := execContext(ctx, tx, `
+			UPDATE @mutation_approval_tokens
+			   SET superseded_by_token_id = $2, updated_at = $3
+			 WHERE id = $1`, old.ID, newID, now); err != nil {
+			return err
+		}
+		if actor == "" {
+			actor = "agent"
+		}
+		detail := fmt.Sprintf("superseded by %s (by %s, was %s): %s", newID, actor, status, reason)
+		return recordApprovalTokenAttemptTx(ctx, tx, old.ID, "superseded", detail, now)
+	default:
+		return approvalTokenWithdrawRefusal(old, status, "replaced")
+	}
+}
+
+// WithdrawApprovalToken takes a pending approval token request back on the
+// requester's behalf, clearing its claim secret and recording the withdrawal
+// in the audit log. Optionally links it to a live replacement request.
+func (s *PostgresStore) WithdrawApprovalToken(ctx context.Context, id string, in ApprovalTokenWithdrawInput, owner ApprovalTokenOwner, now time.Time) (ApprovalToken, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	id = strings.TrimSpace(id)
+	in, err := validateApprovalTokenWithdraw(id, in)
+	if err != nil {
+		return ApprovalToken{}, err
+	}
+	tx, err := s.beginApprovalTx(ctx)
+	if err != nil {
+		return ApprovalToken{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Lock in id order whenever two token rows are touched so concurrent
+	// withdrawals or approvals never deadlock.
+	lockIDs := []string{id}
+	if in.ReplacedByTokenID != "" {
+		lockIDs = append(lockIDs, in.ReplacedByTokenID)
+		slices.Sort(lockIDs)
+	}
+	locked := make(map[string]ApprovalToken, len(lockIDs))
+	for _, lockID := range lockIDs {
+		if err := lockApprovalToken(ctx, tx, lockID); err != nil {
+			return ApprovalToken{}, err
+		}
+		t, err := approvalTokenForUpdate(ctx, tx, lockID)
+		if err != nil {
+			if errors.Is(err, ErrApprovalTokenNotFound) && lockID == in.ReplacedByTokenID {
+				return ApprovalToken{}, badApprovalInput("replacement approval token request %s does not exist", lockID)
+			}
+			return ApprovalToken{}, err
+		}
+		locked[lockID] = t
+	}
+	token := locked[id]
+	if err := checkApprovalTokenOwnership(token, owner, "withdraw"); err != nil {
+		return ApprovalToken{}, err
+	}
+	if status := token.EffectiveStatus(now); status != ApprovalTokenPending {
+		return ApprovalToken{}, approvalTokenWithdrawRefusal(token, status, "withdrawn")
+	}
+	if in.ReplacedByTokenID != "" {
+		replacement := locked[in.ReplacedByTokenID]
+		if err := checkApprovalTokenOwnership(replacement, owner, "link as a replacement"); err != nil {
+			return ApprovalToken{}, err
+		}
+		switch replStatus := replacement.EffectiveStatus(now); replStatus {
+		case ApprovalTokenPending, ApprovalTokenApproved, ApprovalTokenActive:
+		default:
+			return ApprovalToken{}, approvalTokenConflict("replacement approval token request %s is %s, so it cannot stand in for anything", replacement.ID, replStatus)
+		}
+	}
+	if err := withdrawPendingApprovalTokenTx(ctx, tx, token, in.Actor, in.Reason, in.ReplacedByTokenID, now); err != nil {
+		return ApprovalToken{}, err
+	}
+	if in.ReplacedByTokenID != "" {
+		if _, err := execContext(ctx, tx, `
+			UPDATE @mutation_approval_tokens
+			   SET replaces_token_id = $1, updated_at = $2
+			 WHERE id = $3 AND replaces_token_id = ''`, token.ID, now, in.ReplacedByTokenID); err != nil {
+			return ApprovalToken{}, err
+		}
+	}
+	updated, err := approvalTokenForUpdate(ctx, tx, id)
+	if err != nil {
+		return ApprovalToken{}, err
+	}
+	return updated, tx.Commit()
 }
 
 // GetApprovalToken reads one token.
@@ -748,6 +975,9 @@ func (s *PostgresStore) RevokeApprovalToken(ctx context.Context, id, by, reason 
 		if isSet(token.RevokedAt) {
 			return approvalTokenConflict("approval token %s was already revoked", id)
 		}
+		if token.EffectiveStatus(now) == ApprovalTokenWithdrawn {
+			return approvalTokenConflict("approval token request %s was withdrawn", id)
+		}
 		if _, err := execContext(ctx, tx, `
 			UPDATE @mutation_approval_tokens SET status = 'revoked', revoked_at = $2, revoked_by = $3, revoke_reason = $4, updated_at = $2
 			 WHERE id = $1`, id, now, by, reason); err != nil {
@@ -779,6 +1009,8 @@ func (s *PostgresStore) ClaimApprovalToken(ctx context.Context, id, claimSecret 
 		switch token.EffectiveStatus(now) {
 		case ApprovalTokenRevoked:
 			return approvalTokenConflict("approval token %s was revoked", id)
+		case ApprovalTokenWithdrawn:
+			return approvalTokenConflict("approval token request %s was withdrawn", id)
 		case ApprovalTokenActive:
 			return approvalTokenConflict("approval token %s was already claimed", id)
 		case ApprovalTokenDenied:

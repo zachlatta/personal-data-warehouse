@@ -156,7 +156,7 @@ function activeTable(tokens, rerender) {
 function historyTable(tokens) {
   const sect = h("section", "rsect");
   sect.appendChild(h("h2", "", "History"));
-  if (!tokens.length) { sect.appendChild(h("p", "m", "Nothing expired, denied or revoked yet.")); return sect; }
+  if (!tokens.length) { sect.appendChild(h("p", "m", "Nothing expired, denied, withdrawn or revoked yet.")); return sect; }
   const table = h("table", "rtable at-table");
   const head = h("tr");
   ["Status", "Requester", "Scope", "Updated"].forEach((t) => head.appendChild(h("th", "", t)));
@@ -167,7 +167,11 @@ function historyTable(tokens) {
     const st = h("td"); st.appendChild(statusPill(token)); tr.appendChild(st);
     const who = h("td", "rtitle");
     who.appendChild(link(T.approvalTokenPath(token.id), token.requested_by_client || token.id));
-    if (token.reason) who.appendChild(h("div", "m", token.reason));
+    if (T.effectiveStatus(token) === "withdrawn" && token.withdraw_reason) {
+      who.appendChild(h("div", "m", "Withdrawn: " + token.withdraw_reason));
+    } else if (token.reason) {
+      who.appendChild(h("div", "m", token.reason));
+    }
     tr.appendChild(who);
     const granted = (token.granted || {}).spec || {};
     const scope = h("td");
@@ -269,6 +273,9 @@ function headerSection(token) {
     ["Token expires", token.expires_at ? formatWhen(token.expires_at) + " (" + T.remainingText(token.expires_at) + ")" : ""],
     ["Decided", token.decided_at ? formatWhen(token.decided_at) + " by " + (token.decided_by || "?") + (token.decided_via ? " via " + token.decided_via : "") : ""],
     ["Note", token.decision_note],
+    ["Withdrawn", token.withdrawn_at ? formatWhen(token.withdrawn_at) + " by " + (token.withdrawn_by || "?") + (token.withdraw_reason ? ": " + token.withdraw_reason : "") : ""],
+    ["Replaces", token.replaces_token_id ? link(T.approvalTokenPath(token.replaces_token_id), token.replaces_token_id) : ""],
+    ["Replaced by", token.superseded_by_token_id ? link(T.approvalTokenPath(token.superseded_by_token_id), token.superseded_by_token_id) : ""],
     ["Revoked", token.revoked_at ? formatWhen(token.revoked_at) + " by " + (token.revoked_by || "?") + (token.revoke_reason ? ": " + token.revoke_reason : "") : ""],
   ]));
   sect.appendChild(main);

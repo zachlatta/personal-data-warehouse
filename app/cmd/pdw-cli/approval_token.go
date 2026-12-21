@@ -49,14 +49,15 @@ Ask, wait for Zach, claim, then propose or decide. The claim secret and the
 token are saved under $XDG_CONFIG_HOME/pdw/approval-tokens/ (mode 0600) and
 are never printed.
 
-Ask and claim (the configured login):
+Ask, withdraw and claim (the configured login):
   pdw approval-token request --actions auto_approve|approve,reject,trim,... --reason TEXT|@FILE|-
         [--scope request|operations|providers|all_standard]
         [--request ID | --operation OP ... | --provider P ...]
         [--allow-high-risk-payload OP ...]
         [--account A ...] [--proposer-token ID ...] [--proposer-principal workflow:ID ...]
         [--exclude-self] [--max-approvals N] [--max-mutations N]
-        [--max-mutations-per-request N] [--ttl 1h] [--wait 10m] [--output text|json]
+        [--max-mutations-per-request N] [--ttl 1h]
+        [--replaces OLD_ID --replaces-reason TEXT|@FILE|-] [--wait 10m] [--output text|json]
         --scope is inferred from --request, --operation or --provider. An
         explicit opt-in operation (sending, sharing, deleting) is granted only
         when named with --operation and confirmed by Zach. A standard
@@ -65,6 +66,11 @@ Ask and claim (the configured login):
         --allow-high-risk-payload OP for an OP named with --operation, and
         Zach's confirmation. auto_approve takes neither --request nor
         --exclude-self, and needs an agent token, not the master secret.
+        --replaces withdraws a still-pending earlier request in the same
+        transaction (or links a closed one) so Zach never reviews both.
+  pdw approval-token withdraw ID --reason TEXT|@FILE|- [--replaced-by NEW_ID] [--output text|json]
+        Takes back a pending request on the requester's behalf and removes its
+        local .claim file.
   pdw approval-token claim ID [--wait 10m] [--output text|json]
         Exit 0 once claimed, 3 while Zach has not decided, 1 when refused.
 
@@ -146,6 +152,8 @@ func runApprovalToken(args []string, stdin io.Reader, stdout, stderr io.Writer, 
 	switch sub {
 	case "request":
 		return cmd.request(rest)
+	case "withdraw":
+		return cmd.withdraw(rest)
 	case "claim":
 		return cmd.claim(rest)
 	case "status":
@@ -619,10 +627,15 @@ type approvalTokenView struct {
 	DecisionNote      string            `json:"decision_note"`
 	ExpiresAt         *string           `json:"expires_at"`
 	TokenPrefix       string            `json:"token_prefix"`
-	RevokedAt         *string           `json:"revoked_at"`
-	RevokeReason      string            `json:"revoke_reason"`
-	ApprovalsUsed     int64             `json:"approvals_used"`
-	MutationsUsed     int64             `json:"mutations_used"`
+	RevokedAt           *string           `json:"revoked_at"`
+	RevokeReason        string            `json:"revoke_reason"`
+	WithdrawnAt         *string           `json:"withdrawn_at"`
+	WithdrawnBy         string            `json:"withdrawn_by"`
+	WithdrawReason      string            `json:"withdraw_reason"`
+	ReplacesTokenID     string            `json:"replaces_token_id"`
+	SupersededByTokenID string            `json:"superseded_by_token_id"`
+	ApprovalsUsed       int64             `json:"approvals_used"`
+	MutationsUsed       int64             `json:"mutations_used"`
 }
 
 type approvalRequestView struct {
@@ -730,6 +743,15 @@ func printApprovalToken(w io.Writer, t approvalTokenView) {
 	if t.EffectiveStatus == "revoked" && t.RevokeReason != "" {
 		fmt.Fprintf(w, "  revoked      %s\n", t.RevokeReason)
 	}
+	if t.EffectiveStatus == "withdrawn" && t.WithdrawReason != "" {
+		fmt.Fprintf(w, "  withdrawn    %s\n", t.WithdrawReason)
+	}
+	if t.ReplacesTokenID != "" {
+		fmt.Fprintf(w, "  replaces     %s\n", t.ReplacesTokenID)
+	}
+	if t.SupersededByTokenID != "" {
+		fmt.Fprintf(w, "  replaced by  %s\n", t.SupersededByTokenID)
+	}
 	if t.DecisionNote != "" {
 		fmt.Fprintf(w, "  note         %s\n", t.DecisionNote)
 	}
@@ -755,6 +777,8 @@ func (c *approvalCommand) request(args []string) int {
 	maxPerRequest := f.fs.Int64("max-mutations-per-request", 0, "largest request it may approve")
 	ttl := f.fs.String("ttl", "1h", "how long the token lives once approved (1m to 30d)")
 	reasonArg := f.fs.String("reason", "", "why: text, @FILE, or - for stdin")
+	replacesArg := f.fs.String("replaces", "", "id (or saved prefix) of an earlier approval token request this replaces")
+	replacesReasonArg := f.fs.String("replaces-reason", "", "why the earlier request is being replaced (required with --replaces): text, @FILE, or -")
 	waitArg := f.fs.String("wait", "", "then wait this long for Zach and claim it")
 	if _, ok := c.parse(f, args, 0); !ok {
 		return 2
@@ -765,6 +789,22 @@ func (c *approvalCommand) request(args []string) int {
 	reason, err := readReasonArg(*reasonArg, c.stdin)
 	if err != nil {
 		return c.fail(err)
+	}
+	var replacesID, replacesReason string
+	if strings.TrimSpace(*replacesArg) != "" {
+		replacesID, err = c.resolveRequestID(*replacesArg)
+		if err != nil {
+			return c.fail(err)
+		}
+		if strings.TrimSpace(*replacesReasonArg) == "" {
+			return c.fail(errors.New("--replaces-reason is required with --replaces (text, @FILE or - for stdin)"))
+		}
+		replacesReason, err = readReasonArg(*replacesReasonArg, c.stdin)
+		if err != nil {
+			return c.fail(err)
+		}
+	} else if strings.TrimSpace(*replacesReasonArg) != "" {
+		return c.fail(errors.New("--replaces-reason requires --replaces"))
 	}
 	wait, err := parseWaitDuration(*waitArg)
 	if err != nil {
@@ -783,6 +823,10 @@ func (c *approvalCommand) request(args []string) int {
 		}
 	}
 	body := map[string]any{"scope": *scope, "actions": []string(actions), "ttl": *ttl, "reason": reason}
+	if replacesID != "" {
+		body["replaces_token_id"] = replacesID
+		body["replaces_reason"] = replacesReason
+	}
 	if *requestID != "" {
 		body["request_id"] = *requestID
 	}
@@ -816,11 +860,13 @@ func (c *approvalCommand) request(args []string) int {
 		return c.apiFail(err, false)
 	}
 	var created struct {
-		ID               string            `json:"id"`
-		ClaimSecret      string            `json:"claim_secret"`
-		ReviewURL        string            `json:"review_url"`
-		RequestExpiresAt *string           `json:"request_expires_at"`
-		Token            approvalTokenView `json:"token"`
+		ID                  string            `json:"id"`
+		ClaimSecret         string            `json:"claim_secret"`
+		ReviewURL           string            `json:"review_url"`
+		RequestExpiresAt    *string           `json:"request_expires_at"`
+		ReplacedTokenID     string            `json:"replaced_token_id"`
+		ReplacedTokenStatus string            `json:"replaced_token_status"`
+		Token               approvalTokenView `json:"token"`
 	}
 	if !c.decode(raw, &created) {
 		return 1
@@ -833,6 +879,13 @@ func (c *approvalCommand) request(args []string) int {
 	if err != nil {
 		fmt.Fprintf(c.stderr, "pdw approval-token request: save the claim secret for %s: %v (the request stands; it cannot be claimed without the secret)\n", created.ID, err)
 		return 1
+	}
+	removedReplacedClaim := ""
+	if created.ReplacedTokenID != "" && approvalTokenIDPattern.MatchString(created.ReplacedTokenID) {
+		oldClaimPath := filepath.Join(c.dir, created.ReplacedTokenID+approvalClaimFileExt)
+		if rmErr := os.Remove(oldClaimPath); rmErr == nil {
+			removedReplacedClaim = oldClaimPath
+		}
 	}
 	if high := created.Token.Requested.HighRisk; len(high) > 0 {
 		fmt.Fprintf(c.stderr, "pdw approval-token request: warning: %s %s explicit opt-in (sending, sharing or deleting); Zach must name and confirm each, and may grant less\n", strings.Join(high, ", "), pluralIs(len(high)))
@@ -850,11 +903,20 @@ func (c *approvalCommand) request(args []string) int {
 		}
 		delete(out, "claim_secret")
 		out["claim_file"] = claimPath
+		if removedReplacedClaim != "" {
+			out["removed_replaced_claim_file"] = removedReplacedClaim
+		}
 		if code := c.printJSON(out); code != 0 || wait == 0 {
 			return code
 		}
 	} else {
 		fmt.Fprintf(c.stdout, "Asked Zach for approval token %s (pending; he has until %s to decide).\n", created.ID, timeOr(created.RequestExpiresAt, "the request window ends"))
+		if created.ReplacedTokenID != "" {
+			fmt.Fprintf(c.stdout, "Replaced approval token request %s (now %s).\n", created.ReplacedTokenID, created.ReplacedTokenStatus)
+			if removedReplacedClaim != "" {
+				fmt.Fprintf(c.stdout, "Removed %s.\n", removedReplacedClaim)
+			}
+		}
 		fmt.Fprintf(c.stdout, "Review: %s\n", created.ReviewURL)
 		fmt.Fprintf(c.stdout, "Claim secret saved to %s (mode 0600).\n", claimPath)
 		if wait == 0 {
@@ -873,6 +935,83 @@ func pluralIs(n int) string {
 		return "is"
 	}
 	return "are"
+}
+
+// resolveRequestID accepts a full 16-char token id directly (even when its
+// local .claim file is absent) or resolves a unique prefix against saved
+// .claim files.
+func (c *approvalCommand) resolveRequestID(raw string) (string, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if approvalTokenIDPattern.MatchString(trimmed) {
+		return trimmed, nil
+	}
+	return matchSavedID(c.dir, approvalClaimFileExt, trimmed, "claim secret")
+}
+
+func (c *approvalCommand) withdraw(args []string) int {
+	f := c.flags(false)
+	reasonArg := f.fs.String("reason", "", "why the request no longer stands: text, @FILE, or - for stdin")
+	replacedByArg := f.fs.String("replaced-by", "", "optional id of the approval token request that replaces this one")
+	positionals, ok := c.parse(f, args, 1)
+	if !ok {
+		return 2
+	}
+	id, err := c.resolveRequestID(positionals[0])
+	if err != nil {
+		return c.fail(err)
+	}
+	reason, err := readReasonArg(*reasonArg, c.stdin)
+	if err != nil {
+		return c.fail(err)
+	}
+	body := map[string]any{"reason": reason}
+	if strings.TrimSpace(*replacedByArg) != "" {
+		replacedBy, err := c.resolveRequestID(*replacedByArg)
+		if err != nil {
+			return c.fail(err)
+		}
+		body["replaced_by_token_id"] = replacedBy
+	}
+	client, err := c.staticClient()
+	if err != nil {
+		return c.fail(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), approvalCallTimeout)
+	defer cancel()
+	path := approvalTokenRequestsPath + "/" + url.PathEscape(id) + "/withdraw"
+	raw, err := client.Request(ctx, http.MethodPost, path, body)
+	if err != nil {
+		return c.apiFail(err, false)
+	}
+	var resp struct {
+		Token approvalTokenView `json:"approval_token"`
+	}
+	if !c.decode(raw, &resp) {
+		return 1
+	}
+	removed := ""
+	if approvalTokenIDPattern.MatchString(resp.Token.ID) {
+		claimPath := filepath.Join(c.dir, resp.Token.ID+approvalClaimFileExt)
+		switch rmErr := os.Remove(claimPath); {
+		case rmErr == nil:
+			removed = claimPath
+		case !errors.Is(rmErr, fs.ErrNotExist):
+			fmt.Fprintf(c.stderr, "pdw approval-token withdraw: remove %s: %v\n", claimPath, rmErr)
+		}
+	}
+	if *f.output == "json" {
+		out := map[string]any{}
+		if !c.decode(raw, &out) {
+			return 1
+		}
+		out["removed_claim_file"] = removed
+		return c.printJSON(out)
+	}
+	fmt.Fprintf(c.stdout, "Withdrew approval token request %s.\n", resp.Token.ID)
+	if removed != "" {
+		fmt.Fprintf(c.stdout, "Removed %s.\n", removed)
+	}
+	return 0
 }
 
 func (c *approvalCommand) claim(args []string) int {
@@ -1301,7 +1440,7 @@ func (c *approvalCommand) revoke(args []string) int {
 
 func (c *approvalCommand) adminList(args []string) int {
 	f := c.flags(false)
-	statuses := f.fs.String("status", "", "pending, approved, active, denied or revoked, comma-separated")
+	statuses := f.fs.String("status", "", "pending, approved, active, denied, withdrawn or revoked, comma-separated")
 	limit := f.fs.Int("limit", 0, "most tokens to list")
 	if _, ok := c.parse(f, args, 0); !ok {
 		return 2

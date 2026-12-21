@@ -277,6 +277,9 @@ function DecisionLines({ token }: { token: ApprovalToken }) {
   const lines = [
     token.decided_at ? `${token.status === 'denied' ? 'Denied' : 'Approved'} ${formatWhen(token.decided_at)}${token.decided_by ? ` by ${token.decided_by}` : ''}${token.decided_via ? ` via ${token.decided_via}` : ''}` : '',
     token.decision_note ? `Note: ${token.decision_note}` : '',
+    token.withdrawn_at ? `Withdrawn ${formatWhen(token.withdrawn_at)}${token.withdrawn_by ? ` by ${token.withdrawn_by}` : ''}${token.withdraw_reason ? ` · ${token.withdraw_reason}` : ''}` : '',
+    token.replaces_token_id ? `Replaces ${token.replaces_token_id}` : '',
+    token.superseded_by_token_id ? `Replaced by ${token.superseded_by_token_id}` : '',
     token.claimed_at ? `Claimed ${formatWhen(token.claimed_at)}${token.token_prefix ? ` · ${token.token_prefix}…` : ''}` : '',
     token.last_used_at ? `Last used ${formatWhen(token.last_used_at)}` : '',
     token.revoked_at ? `Revoked ${formatWhen(token.revoked_at)}${token.revoked_by ? ` by ${token.revoked_by}` : ''}${token.revoke_reason ? ` · ${token.revoke_reason}` : ''}` : '',

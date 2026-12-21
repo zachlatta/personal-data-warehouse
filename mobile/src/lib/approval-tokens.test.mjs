@@ -40,6 +40,15 @@ import {
   revokeApprovalToken,
 } from './api.ts';
 
+test('groupApprovalTokens puts withdrawn in history and renders its label', () => {
+  const w = token({ id: 'w1', status: 'withdrawn', effective_status: 'withdrawn' });
+  const groups = groupApprovalTokens([token({ id: 'p1' }), w]);
+  assert.deepEqual(groups.pending.map((t) => t.id), ['p1']);
+  assert.deepEqual(groups.history.map((t) => t.id), ['w1']);
+  assert.equal(approvalTokenTimeLabel(w, NOW), 'Withdrawn');
+  assert.equal(approvalTokenIsGranted(w), false);
+});
+
 const NOW = new Date('2026-12-20T12:00:00Z');
 
 const TIERS = [

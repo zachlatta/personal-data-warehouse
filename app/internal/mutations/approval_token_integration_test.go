@@ -142,6 +142,16 @@ func (e *approvalEnv) seed(proposer, principal string, mutations ...seedMutation
 
 var archive = seedMutation{op: GmailArchiveOperation, provider: "gmail"}
 
+// ask requests a pending approval token and returns its id and claim secret.
+func (e *approvalEnv) ask(request map[string]any) (string, string) {
+	e.t.Helper()
+	status, body := e.call(http.MethodPost, ApprovalTokenRequestsPath, e.agentCaller(), request)
+	if status != http.StatusCreated {
+		e.t.Fatalf("request token: %d %v", status, body)
+	}
+	return body["id"].(string), body["claim_secret"].(string)
+}
+
 // grant asks for a token, has the reviewer approve it with approval, and
 // claims it; it returns the token id and the raw token.
 func (e *approvalEnv) grant(request, approval map[string]any) (string, string) {
@@ -728,5 +738,201 @@ func TestApprovalTokenConcurrentApprovalsRespectMaxApprovals(t *testing.T) {
 	}
 	if token.ApprovalsUsed != 1 || len(e.uses(id)) != n {
 		t.Fatalf("approvals_used %d uses %d", token.ApprovalsUsed, len(e.uses(id)))
+	}
+}
+
+func TestApprovalTokenWithdrawLifecycleAndAuth(t *testing.T) {
+	e := newApprovalEnv(t)
+	id, claim := e.ask(baseRequest(nil))
+
+	// Reason is required.
+	if status, _ := e.call(http.MethodPost, ApprovalTokenRequestsPath+"/"+id+"/withdraw", e.agentCaller(), map[string]any{"reason": "   "}); status != http.StatusBadRequest {
+		t.Fatalf("empty reason withdraw = %d, want 400", status)
+	}
+	// Self-replacement is refused.
+	if status, _ := e.call(http.MethodPost, ApprovalTokenRequestsPath+"/"+id+"/withdraw", e.agentCaller(), map[string]any{"reason": "dup", "replaced_by_token_id": id}); status != http.StatusBadRequest {
+		t.Fatalf("self-replace withdraw = %d, want 400", status)
+	}
+	// Another agent token cannot withdraw it.
+	other := caller{scope: auth.ScopeAgent, token: "other_" + randomSuffix(t)}
+	if status, _ := e.call(http.MethodPost, ApprovalTokenRequestsPath+"/"+id+"/withdraw", other, map[string]any{"reason": "not mine"}); status != http.StatusForbidden {
+		t.Fatalf("other agent withdraw = %d, want 403", status)
+	}
+	// Master secret cannot withdraw an agent token's ask.
+	if status, _ := e.call(http.MethodPost, ApprovalTokenRequestsPath+"/"+id+"/withdraw", caller{scope: auth.ScopeRoot}, map[string]any{"reason": "root"}); status != http.StatusForbidden {
+		t.Fatalf("root withdraw of agent ask = %d, want 403", status)
+	}
+
+	// Withdrawing succeeds even when the kill switch is off.
+	t.Setenv(ApprovalTokensEnabledEnv, "0")
+	status, body := e.call(http.MethodPost, ApprovalTokenRequestsPath+"/"+id+"/withdraw", e.agentCaller(), map[string]any{"reason": "no longer needed"})
+	if status != http.StatusOK {
+		t.Fatalf("withdraw with kill switch off = %d: %v", status, body)
+	}
+	t.Setenv(ApprovalTokensEnabledEnv, "1")
+	tokJSON := body["approval_token"].(map[string]any)
+	if tokJSON["status"] != ApprovalTokenWithdrawn || tokJSON["effective_status"] != ApprovalTokenWithdrawn || tokJSON["withdraw_reason"] != "no longer needed" || tokJSON["withdrawn_by"] != "test-client" {
+		t.Fatalf("withdrawn token json = %v", tokJSON)
+	}
+
+	// Audit trail recorded in inline_attempts and claim secret cleared.
+	var attempts int
+	if err := queryRowContext(context.Background(), e.store.db, `SELECT count(*) FROM @mutation_approval_token_inline_attempts WHERE token_id = $1 AND outcome = 'withdrawn' AND detail LIKE '%no longer needed%'`, id).Scan(&attempts); err != nil || attempts != 1 {
+		t.Fatalf("withdraw audit rows = %d err=%v", attempts, err)
+	}
+	var secretHash string
+	if err := queryRowContext(context.Background(), e.store.db, `SELECT claim_secret_sha256 FROM @mutation_approval_token_secrets WHERE token_id = $1`, id).Scan(&secretHash); err != nil || secretHash != "" {
+		t.Fatalf("claim_secret_sha256 = %q err=%v", secretHash, err)
+	}
+
+	// Withdrawn is terminal: re-withdraw, claim, approve, deny, and revoke are all 409.
+	if status, _ := e.call(http.MethodPost, ApprovalTokenRequestsPath+"/"+id+"/withdraw", e.agentCaller(), map[string]any{"reason": "again"}); status != http.StatusConflict {
+		t.Fatalf("second withdraw = %d, want 409", status)
+	}
+	if status, _ := e.call(http.MethodPost, ApprovalTokenRequestsPath+"/"+id+"/claim", e.agentCaller(), map[string]any{"claim_secret": claim}); status != http.StatusConflict {
+		t.Fatalf("claim withdrawn = %d, want 409", status)
+	}
+	if status, _ := e.call(http.MethodPost, ApprovalTokensAdminPath+"/"+id+"/approve", caller{scope: auth.ScopeReviewer}, nil); status != http.StatusConflict {
+		t.Fatalf("approve withdrawn = %d, want 409", status)
+	}
+	if status, _ := e.call(http.MethodPost, ApprovalTokensAdminPath+"/"+id+"/deny", caller{scope: auth.ScopeReviewer}, nil); status != http.StatusConflict {
+		t.Fatalf("deny withdrawn = %d, want 409", status)
+	}
+	if status, _ := e.call(http.MethodPost, ApprovalTokensAdminPath+"/"+id+"/revoke", caller{scope: auth.ScopeReviewer}, nil); status != http.StatusConflict {
+		t.Fatalf("revoke withdrawn = %d, want 409", status)
+	}
+
+	// show_approval_token reports withdrawn as terminal with no embed_url.
+	agentCtx := auth.WithPrincipal(context.Background(), auth.Principal{Scope: auth.ScopeAgent, TokenID: e.agent, ClientName: "test-client"})
+	view, err := e.svc.ShowApprovalToken(agentCtx, ShowApprovalTokenInput{ID: id})
+	if err != nil {
+		t.Fatalf("ShowApprovalToken: %v", err)
+	}
+	if view.Status != ApprovalTokenWithdrawn || view.NeedsDecision || !view.Terminal || view.EmbedURL != "" || view.WithdrawReason != "no longer needed" {
+		t.Fatalf("ShowApprovalToken withdrawn view = %+v", view)
+	}
+}
+
+func TestApprovalTokenWithdrawRefusesNonPendingStatuses(t *testing.T) {
+	e := newApprovalEnv(t)
+
+	// Approved (unclaimed) cannot be withdrawn.
+	approvedID, _ := e.ask(baseRequest(nil))
+	if status, _ := e.call(http.MethodPost, ApprovalTokensAdminPath+"/"+approvedID+"/approve", caller{scope: auth.ScopeReviewer}, nil); status != http.StatusOK {
+		t.Fatalf("approve = %d", status)
+	}
+	if status, _ := e.call(http.MethodPost, ApprovalTokenRequestsPath+"/"+approvedID+"/withdraw", e.agentCaller(), map[string]any{"reason": "too late"}); status != http.StatusConflict {
+		t.Fatalf("withdraw approved = %d, want 409", status)
+	}
+
+	// Denied cannot be withdrawn.
+	deniedID, _ := e.ask(baseRequest(nil))
+	if status, _ := e.call(http.MethodPost, ApprovalTokensAdminPath+"/"+deniedID+"/deny", caller{scope: auth.ScopeReviewer}, map[string]any{"note": "nope"}); status != http.StatusOK {
+		t.Fatalf("deny = %d", status)
+	}
+	if status, _ := e.call(http.MethodPost, ApprovalTokenRequestsPath+"/"+deniedID+"/withdraw", e.agentCaller(), map[string]any{"reason": "too late"}); status != http.StatusConflict {
+		t.Fatalf("withdraw denied = %d, want 409", status)
+	}
+}
+
+func TestApprovalTokenRequestReplacesPendingAndFreesPendingCap(t *testing.T) {
+	e := newApprovalEnv(t)
+
+	// Fill all 5 pending slots.
+	ids := make([]string, approvalTokenMaxPendingAsks)
+	for i := range ids {
+		ids[i], _ = e.ask(baseRequest(map[string]any{"ttl": "14d", "reason": "initial ask"}))
+	}
+	// A 6th plain ask hits 429.
+	if status, _ := e.call(http.MethodPost, ApprovalTokenRequestsPath, e.agentCaller(), baseRequest(nil)); status != http.StatusTooManyRequests {
+		t.Fatalf("6th pending ask = %d, want 429", status)
+	}
+
+	// Replacing one of the 5 pending asks withdraws it atomically and succeeds!
+	req := baseRequest(map[string]any{
+		"ttl":               "30d",
+		"reason":            "longer TTL requested",
+		"replaces_token_id": ids[0],
+		"replaces_reason":   "need 30d TTL instead of 14d",
+	})
+	status, body := e.call(http.MethodPost, ApprovalTokenRequestsPath, e.agentCaller(), req)
+	if status != http.StatusCreated {
+		t.Fatalf("replace ask = %d: %v", status, body)
+	}
+	newID := body["id"].(string)
+	if body["replaced_token_id"] != ids[0] || body["replaced_token_status"] != ApprovalTokenWithdrawn {
+		t.Fatalf("replace response = %v", body)
+	}
+	oldTok, err := e.store.GetApprovalToken(context.Background(), ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if oldTok.Status != ApprovalTokenWithdrawn || oldTok.SupersededByTokenID != newID || oldTok.WithdrawReason != "need 30d TTL instead of 14d" {
+		t.Fatalf("old token = %+v", oldTok)
+	}
+	newTok, err := e.store.GetApprovalToken(context.Background(), newID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newTok.ReplacesTokenID != ids[0] {
+		t.Fatalf("new token replaces_token_id = %q, want %q", newTok.ReplacesTokenID, ids[0])
+	}
+
+	// Replacing an already-superseded token is 409.
+	if status, _ := e.call(http.MethodPost, ApprovalTokenRequestsPath, e.agentCaller(), baseRequest(map[string]any{
+		"replaces_token_id": ids[0],
+		"replaces_reason":   "again",
+	})); status != http.StatusConflict {
+		t.Fatalf("replace already superseded = %d, want 409", status)
+	}
+
+	// Replacing an approved token is refused with 409 and creates nothing.
+	if status, _ := e.call(http.MethodPost, ApprovalTokensAdminPath+"/"+ids[1]+"/approve", caller{scope: auth.ScopeReviewer}, nil); status != http.StatusOK {
+		t.Fatalf("approve = %d", status)
+	}
+	if status, _ := e.call(http.MethodPost, ApprovalTokenRequestsPath, e.agentCaller(), baseRequest(map[string]any{
+		"replaces_token_id": ids[1],
+		"replaces_reason":   "want different scope",
+	})); status != http.StatusConflict {
+		t.Fatalf("replace approved = %d, want 409", status)
+	}
+
+	// Replacing a denied token links it as superseded without changing its denied status.
+	if status, _ := e.call(http.MethodPost, ApprovalTokensAdminPath+"/"+ids[2]+"/deny", caller{scope: auth.ScopeReviewer}, nil); status != http.StatusOK {
+		t.Fatalf("deny = %d", status)
+	}
+	status, body = e.call(http.MethodPost, ApprovalTokenRequestsPath, e.agentCaller(), baseRequest(map[string]any{
+		"replaces_token_id": ids[2],
+		"replaces_reason":   "narrowed scope after denial",
+	}))
+	if status != http.StatusCreated || body["replaced_token_status"] != ApprovalTokenDenied {
+		t.Fatalf("replace denied = %d: %v", status, body)
+	}
+}
+
+func TestApprovalTokenConcurrentApproveAndWithdrawRace(t *testing.T) {
+	e := newApprovalEnv(t)
+	id, _ := e.ask(baseRequest(nil))
+	results := make(chan int, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		s, _ := e.call(http.MethodPost, ApprovalTokensAdminPath+"/"+id+"/approve", caller{scope: auth.ScopeReviewer}, nil)
+		results <- s
+	}()
+	go func() {
+		defer wg.Done()
+		s, _ := e.call(http.MethodPost, ApprovalTokenRequestsPath+"/"+id+"/withdraw", e.agentCaller(), map[string]any{"reason": "race"})
+		results <- s
+	}()
+	wg.Wait()
+	close(results)
+	counts := map[int]int{}
+	for s := range results {
+		counts[s]++
+	}
+	if counts[http.StatusOK] != 1 || counts[http.StatusConflict] != 1 {
+		t.Fatalf("approve vs withdraw race: %v (want one 200 and one 409)", counts)
 	}
 }

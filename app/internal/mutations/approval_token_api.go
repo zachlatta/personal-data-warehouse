@@ -37,6 +37,7 @@ type approvalTokenStore interface {
 	ApproveApprovalToken(ctx context.Context, id string, in ApprovalTokenDecisionInput, decidedBy string, now time.Time) (ApprovalToken, error)
 	DenyApprovalToken(ctx context.Context, id, decidedBy, via, note string, now time.Time) (ApprovalToken, error)
 	RevokeApprovalToken(ctx context.Context, id, by, reason string, now time.Time) (ApprovalToken, error)
+	WithdrawApprovalToken(ctx context.Context, id string, in ApprovalTokenWithdrawInput, owner ApprovalTokenOwner, now time.Time) (ApprovalToken, error)
 	ClaimApprovalToken(ctx context.Context, id, claimSecret string, claimer ApprovalTokenClaimer, now time.Time) (ApprovalToken, string, error)
 	AuthenticateApprovalToken(ctx context.Context, raw string, now time.Time) (ApprovalToken, error)
 	RecordApprovalTokenAttempt(ctx context.Context, tokenID, outcome, detail string, now time.Time) error
@@ -163,8 +164,9 @@ func apiApprovalTokenError(w http.ResponseWriter, err error) {
 	}
 }
 
-// apiApprovalTokenRequests serves POST /api/approval-token-requests and
-// POST /api/approval-token-requests/{id}/claim.
+// apiApprovalTokenRequests serves POST /api/approval-token-requests,
+// POST /api/approval-token-requests/{id}/claim and
+// POST /api/approval-token-requests/{id}/withdraw.
 func (s *Service) apiApprovalTokenRequests(w http.ResponseWriter, r *http.Request) {
 	store, ok := s.approvalTokens()
 	if !ok {
@@ -180,12 +182,12 @@ func (s *Service) apiApprovalTokenRequests(w http.ResponseWriter, r *http.Reques
 		apiError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if approvalTokensDisabled(w) {
-		return
-	}
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, ApprovalTokenRequestsPath), "/")
 	now := s.now().UTC()
 	if rest == "" {
+		if approvalTokensDisabled(w) {
+			return
+		}
 		var in ApprovalTokenRequestInput
 		if err := decodeStrictJSON(r, &in, false); err != nil {
 			apiError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
@@ -196,9 +198,16 @@ func (s *Service) apiApprovalTokenRequests(w http.ResponseWriter, r *http.Reques
 			apiApprovalTokenError(w, err)
 			return
 		}
+		replacesID, replacesReason, err := validateApprovalTokenReplacement(in.ReplacesTokenID, in.ReplacesReason)
+		if err != nil {
+			apiApprovalTokenError(w, err)
+			return
+		}
 		token, claimSecret, err := store.CreateApprovalTokenRequest(r.Context(), newApprovalTokenRow{
 			Client: principal.ClientName, TokenID: principal.TokenID, Principal: principal.ParentPrincipal,
-			Reason: reason, Spec: spec, Actions: actions, TTL: ttl,
+			IsRoot: principal.Scope == auth.ScopeRoot && principal.TokenID == "",
+			Reason: reason, ReplacesTokenID: replacesID, ReplacesReason: replacesReason,
+			Spec: spec, Actions: actions, TTL: ttl,
 		}, now)
 		if err != nil {
 			apiApprovalTokenError(w, err)
@@ -208,51 +217,88 @@ func (s *Service) apiApprovalTokenRequests(w http.ResponseWriter, r *http.Reques
 			ctx := context.WithoutCancel(r.Context())
 			hook(ctx, approvalTokenAskOf(ctx, store, token))
 		}
-		apiJSON(w, http.StatusCreated, map[string]any{
+		resp := map[string]any{
 			"id":                 token.ID,
 			"status":             ApprovalTokenPending,
 			"claim_secret":       claimSecret,
 			"review_url":         s.approvalTokenReviewURL(token.ID),
 			"request_expires_at": nullableTime(token.RequestExpiresAt),
 			"token":              token.JSON(now),
-		})
+		}
+		if token.ReplacesTokenID != "" {
+			resp["replaced_token_id"] = token.ReplacesTokenID
+			if replaced, rerr := store.GetApprovalToken(r.Context(), token.ReplacesTokenID); rerr == nil {
+				resp["replaced_token_status"] = replaced.EffectiveStatus(now)
+			}
+		}
+		apiJSON(w, http.StatusCreated, resp)
 		return
 	}
 	parts := strings.Split(rest, "/")
-	if len(parts) != 2 || parts[1] != "claim" {
+	if len(parts) != 2 {
 		http.NotFound(w, r)
 		return
 	}
-	var body struct {
-		ClaimSecret string `json:"claim_secret"`
-	}
-	if err := decodeStrictJSON(r, &body, false); err != nil {
-		apiError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
-		return
-	}
-	claimer := ApprovalTokenClaimer{TokenID: principal.TokenID, IsRoot: principal.Scope == auth.ScopeRoot}
-	token, raw, err := store.ClaimApprovalToken(r.Context(), parts[0], body.ClaimSecret, claimer, now)
-	if errors.Is(err, ErrApprovalTokenPending) {
-		apiJSON(w, http.StatusAccepted, map[string]any{
-			"id":                 token.ID,
-			"status":             ApprovalTokenPending,
-			"request_expires_at": nullableTime(token.RequestExpiresAt),
-			"review_url":         s.approvalTokenReviewURL(token.ID),
+	switch parts[1] {
+	case "withdraw":
+		// Withdrawing removes a pending ask rather than creating or exercising
+		// authority, so it stays open even when the kill switch is off.
+		var body struct {
+			Reason            string `json:"reason"`
+			ReplacedByTokenID string `json:"replaced_by_token_id"`
+		}
+		if err := decodeStrictJSON(r, &body, false); err != nil {
+			apiError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+			return
+		}
+		owner := ApprovalTokenOwner{TokenID: principal.TokenID, Root: principal.Scope == auth.ScopeRoot && principal.TokenID == ""}
+		token, err := store.WithdrawApprovalToken(r.Context(), parts[0], ApprovalTokenWithdrawInput{
+			Reason:            body.Reason,
+			ReplacedByTokenID: body.ReplacedByTokenID,
+			Actor:             principal.ClientName,
+		}, owner, now)
+		if err != nil {
+			apiApprovalTokenError(w, err)
+			return
+		}
+		apiJSON(w, http.StatusOK, map[string]any{"approval_token": token.JSON(now)})
+	case "claim":
+		if approvalTokensDisabled(w) {
+			return
+		}
+		var body struct {
+			ClaimSecret string `json:"claim_secret"`
+		}
+		if err := decodeStrictJSON(r, &body, false); err != nil {
+			apiError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+			return
+		}
+		claimer := ApprovalTokenClaimer{TokenID: principal.TokenID, IsRoot: principal.Scope == auth.ScopeRoot}
+		token, raw, err := store.ClaimApprovalToken(r.Context(), parts[0], body.ClaimSecret, claimer, now)
+		if errors.Is(err, ErrApprovalTokenPending) {
+			apiJSON(w, http.StatusAccepted, map[string]any{
+				"id":                 token.ID,
+				"status":             ApprovalTokenPending,
+				"request_expires_at": nullableTime(token.RequestExpiresAt),
+				"review_url":         s.approvalTokenReviewURL(token.ID),
+			})
+			return
+		}
+		if err != nil {
+			apiApprovalTokenError(w, err)
+			return
+		}
+		apiJSON(w, http.StatusOK, map[string]any{
+			"token":        raw,
+			"token_prefix": token.TokenPrefix,
+			"id":           token.ID,
+			"status":       ApprovalTokenActive,
+			"expires_at":   nullableTime(token.ExpiresAt),
+			"grant":        token.JSON(now),
 		})
-		return
+	default:
+		http.NotFound(w, r)
 	}
-	if err != nil {
-		apiApprovalTokenError(w, err)
-		return
-	}
-	apiJSON(w, http.StatusOK, map[string]any{
-		"token":        raw,
-		"token_prefix": token.TokenPrefix,
-		"id":           token.ID,
-		"status":       ApprovalTokenActive,
-		"expires_at":   nullableTime(token.ExpiresAt),
-		"grant":        token.JSON(now),
-	})
 }
 
 // apiApprovalTokensAdmin is Zach's review of token requests.

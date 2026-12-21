@@ -94,13 +94,16 @@ type ApprovalTokenView struct {
 	AutoApprove       bool     `json:"auto_approve"`
 	HighRisk          []string `json:"high_risk"`
 	TTLSeconds        int64    `json:"ttl_seconds"`
-	RequestExpiresAt  string   `json:"request_expires_at,omitempty"`
-	ExpiresAt         string   `json:"expires_at,omitempty"`
+	RequestExpiresAt    string   `json:"request_expires_at,omitempty"`
+	ExpiresAt           string   `json:"expires_at,omitempty"`
+	WithdrawReason      string   `json:"withdraw_reason,omitempty"`
+	ReplacesTokenID     string   `json:"replaces_token_id,omitempty"`
+	SupersededByTokenID string   `json:"superseded_by_token_id,omitempty"`
 }
 
 // terminalApprovalTokenStatuses end the view's polling.
 var terminalApprovalTokenStatuses = map[string]bool{
-	ApprovalTokenDenied: true, ApprovalTokenRequestExpired: true, ApprovalTokenExpired: true, ApprovalTokenRevoked: true,
+	ApprovalTokenDenied: true, ApprovalTokenWithdrawn: true, ApprovalTokenRequestExpired: true, ApprovalTokenExpired: true, ApprovalTokenRevoked: true,
 }
 
 var approvalTokenIDPrefixPattern = regexp.MustCompile(`^[a-z2-7]{4,16}$`)
@@ -173,8 +176,11 @@ func (s *Service) approvalTokenView(token ApprovalToken) ApprovalTokenView {
 		AutoApprove:       slices.Contains(token.RequestedActions, ApprovalActionAutoApprove),
 		HighRisk:          nonNilStrings(grantedHighRisk(token.RequestedSpec)),
 		TTLSeconds:        int64(token.RequestedTTL.Seconds()),
-		RequestExpiresAt:  formatTime(token.RequestExpiresAt),
-		ExpiresAt:         formatTime(token.ExpiresAt),
+		RequestExpiresAt:    formatTime(token.RequestExpiresAt),
+		ExpiresAt:           formatTime(token.ExpiresAt),
+		WithdrawReason:      clip(token.WithdrawReason, 600),
+		ReplacesTokenID:     token.ReplacesTokenID,
+		SupersededByTokenID: token.SupersededByTokenID,
 	}
 	if out.NeedsDecision {
 		out.EmbedURL = s.approvalTokenInlineURL(token.ID)

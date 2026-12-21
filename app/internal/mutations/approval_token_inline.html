@@ -112,7 +112,9 @@
     var status = T.effectiveStatus(token);
     if (status !== "pending") {
       box.appendChild(decidedHeader(token));
-      box.appendChild(h("p", "note", "This request is " + status.replace(/_/g, " ") + "."));
+      var statusMsg = "This request is " + status.replace(/_/g, " ") + ".";
+      if (status === "withdrawn" && token.withdraw_reason) statusMsg += " " + token.withdraw_reason;
+      box.appendChild(h("p", "note", statusMsg));
       box.appendChild(openLink());
       tell({ state: "decided", status: status });
       return;
