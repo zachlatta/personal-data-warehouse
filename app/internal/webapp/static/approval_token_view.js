@@ -4,17 +4,20 @@
 //
 // The rules mirror app/internal/mutations/approval_tokens.go: an approval
 // may narrow what an agent asked for, never widen it, and an explicit opt-in
-// (high-risk) operation is granted only when Zach names it and confirms the
-// risk. The server enforces every one of them; this module only makes the
-// form start safe (high-risk unchecked) and build a body the server accepts.
+// (high-risk) operation or escalated payload is granted only when Zach names
+// it and confirms the risk. The server enforces every one of them; this
+// module pre-checks what the agent asked for so Zach can narrow by
+// unchecking, surfaces any checked high-risk items in the Risk Banner, and
+// builds a body the server accepts.
 
 export const APPROVAL_TOKEN_ACTOR_PREFIX = "approval-token:";
-export const APPROVAL_ACTIONS = ["approve", "reject", "trim", "cancel", "supersede", "auto_approve"];
+export const APPROVAL_ACTIONS = ["auto_approve", "approve", "reject", "trim", "cancel", "supersede"];
 export const TTL_PRESETS = ["15m", "1h", "4h", "24h", "7d"];
 export const TIER_STANDARD = "standard";
 export const TIER_OPT_IN = "explicit_opt_in";
 export const TIER_FORBIDDEN = "forbidden";
 export const HIGH_RISK_LABEL = "External / Destructive — opt-in required";
+export const AUTO_APPROVE_SUMMARY = "Auto-approves this agent's own matching proposals without further review";
 export const APPROVAL_TOKENS_PATH = "/approval-tokens";
 
 function str(value) { return value === null || value === undefined ? "" : String(value); }
@@ -42,6 +45,23 @@ export function approvalTokenBadge(request) {
 // --- the list -------------------------------------------------------------------
 
 export function effectiveStatus(token) { return str(token && (token.effective_status || token.status)); }
+
+export function isGrantedToken(token) {
+  const t = map(token);
+  const g = map(map(t.granted).spec);
+  return Boolean(str(g.scope)) && str(t.status) !== "pending" && str(t.status) !== "denied";
+}
+
+export function tokenHasAutoApprove(token) {
+  const t = map(token);
+  const side = isGrantedToken(t) ? map(t.granted) : map(t.requested);
+  return Boolean(side.auto_approve) || list(side.actions).includes("auto_approve");
+}
+
+export function tokenHasHighRisk(token) {
+  const t = map(token);
+  return list(map(t.requested).high_risk).length > 0 || list(map(t.granted).high_risk).length > 0;
+}
 
 // groupApprovalTokens splits the list into what waits on Zach, what can act
 // now, and what is over (request expired, denied, expired, revoked).
@@ -130,6 +150,21 @@ export function capsSummary(spec) {
   return parts.join(" · ") || "no caps";
 }
 
+// constraintChips summarizes any non-default constraints in a spec for the
+// compact chip row on the primary review card.
+export function constraintChips(spec) {
+  const s = map(spec);
+  const chips = [];
+  if (Number(s.max_approvals) > 0) chips.push("max " + s.max_approvals + (Number(s.max_approvals) === 1 ? " approval" : " approvals"));
+  if (Number(s.max_mutations) > 0) chips.push("max " + s.max_mutations + (Number(s.max_mutations) === 1 ? " mutation" : " mutations"));
+  if (Number(s.max_mutations_per_request) > 0) chips.push("max " + s.max_mutations_per_request + " per request");
+  for (const account of list(s.accounts)) chips.push("account: " + account);
+  for (const id of list(s.proposer_token_ids)) chips.push("proposer token: " + id);
+  for (const principal of list(s.proposer_principals)) chips.push("proposer: " + principal);
+  if (s.exclude_self) chips.push("exclude self");
+  return chips;
+}
+
 export function requesterText(token) {
   const t = map(token);
   return [str(t.requested_by_client), t.requested_by_token_id ? "token " + t.requested_by_token_id : "", str(t.requested_by_principal)].filter(Boolean).join(" · ");
@@ -137,8 +172,14 @@ export function requesterText(token) {
 
 // --- the approval form --------------------------------------------------------
 
+export function tierEntryFor(operation, tiers) {
+  for (const entry of tiers || []) if (entry && entry.operation === operation) return entry;
+  return null;
+}
+
 export function tierFor(operation, tiers) {
-  for (const entry of tiers || []) if (entry && entry.operation === operation) return str(entry.tier);
+  const entry = tierEntryFor(operation, tiers);
+  if (entry) return str(entry.tier);
   // Like DelegationTierFor: an operation PDW has not classified is opt-in.
   return TIER_OPT_IN;
 }
@@ -152,12 +193,22 @@ export const PROPOSER_FILTER_HINT = "Exclude self skips proposals by the asking 
 
 function item(key, tier, opts = {}) {
   const highRisk = isHighRiskTier(tier);
+  const escalatable = !highRisk && Boolean(opts.escalatable);
   return {
-    key, label: opts.label || key, tier, highRisk, reason: opts.reason || "",
-    // Every high-risk operation starts unchecked: Zach opts in by hand.
-    checked: opts.checked !== undefined ? opts.checked : !highRisk,
+    key,
+    label: opts.label || key,
+    tier,
+    highRisk,
+    reason: opts.reason || "",
+    // Everything the agent asked for starts checked so Zach narrows by unchecking.
+    checked: opts.checked !== undefined ? !!opts.checked : true,
     locked: !!opts.locked,
     badge: highRisk ? HIGH_RISK_LABEL : "",
+    escalatable,
+    escalationDescription: str(opts.escalationDescription),
+    highRiskPayloadRequested: escalatable && Boolean(opts.highRiskPayloadRequested),
+    highRiskPayloadChecked: escalatable && Boolean(opts.highRiskPayloadChecked),
+    highRiskPayloadLocked: escalatable && Boolean(opts.highRiskPayloadLocked),
   };
 }
 
@@ -170,6 +221,9 @@ export function approvalFormModel(detail) {
   const spec = map(requested.spec);
   const tiers = Array.isArray(d.delegation_tiers) ? d.delegation_tiers : [];
   const scope = str(spec.scope);
+  const requestedHighRiskOps = list(requested.high_risk_operations).length
+    ? list(requested.high_risk_operations)
+    : list(spec.high_risk_operations);
   const form = {
     scope, items: [], itemKind: "operations", targetMissing: false,
     actions: APPROVAL_ACTIONS.filter((a) => list(requested.actions).includes(a)).map((action) => ({ action, checked: true })),
@@ -178,28 +232,48 @@ export function approvalFormModel(detail) {
     proposerPrincipals: list(spec.proposer_principals).join(", "),
     excludeSelf: !!spec.exclude_self, excludeSelfLocked: !!spec.exclude_self,
     maxApprovals: num(spec.max_approvals), maxMutations: num(spec.max_mutations), maxMutationsPerRequest: num(spec.max_mutations_per_request),
-    ttl: formatTTL(requested.ttl_seconds), confirmedHighRisk: false, note: "",
+    ttl: formatTTL(requested.ttl_seconds), note: "",
   };
   if (scope === "operations") {
-    form.items = list(spec.operations).map((op) => item(op, tierFor(op, tiers)));
+    form.items = list(spec.operations).map((op) => {
+      const entry = tierEntryFor(op, tiers);
+      const tier = entry ? str(entry.tier) : TIER_OPT_IN;
+      const escalatable = !isHighRiskTier(tier) && Boolean(entry && entry.escalatable);
+      const askedPayload = escalatable && requestedHighRiskOps.includes(op);
+      return item(op, tier, {
+        checked: true,
+        escalatable,
+        escalationDescription: entry ? entry.escalation_description : "",
+        highRiskPayloadRequested: askedPayload,
+        highRiskPayloadChecked: askedPayload,
+        highRiskPayloadLocked: false,
+      });
+    });
   } else if (scope === "all_standard") {
-    form.items = tiers.filter((t) => t && t.tier === TIER_STANDARD).map((t) => item(str(t.operation), TIER_STANDARD));
+    form.items = tiers.filter((t) => t && t.tier === TIER_STANDARD).map((t) => item(str(t.operation), TIER_STANDARD, {
+      checked: true,
+      escalatable: Boolean(t.escalatable),
+      escalationDescription: t.escalation_description,
+      highRiskPayloadRequested: false,
+      highRiskPayloadChecked: false,
+      highRiskPayloadLocked: true,
+    }));
   } else if (scope === "providers") {
     form.itemKind = "providers";
-    form.items = list(spec.providers).map((p) => item(p, TIER_STANDARD, { label: p + " (standard operations)" }));
+    form.items = list(spec.providers).map((p) => item(p, TIER_STANDARD, { label: p + " (standard operations)", checked: true }));
   } else if (scope === "request") {
     form.itemKind = "request";
     const target = map(d.target_request);
     form.targetMissing = target.exists === false;
-    // Standard operations of the named request come with it; only a
-    // high-risk one needs Zach's opt-in.
     form.items = (Array.isArray(target.operations) ? target.operations : []).map((op) => {
-      const tier = str(op && op.tier) || tierFor(str(op && op.operation), tiers);
-      // A standard operation whose payload mails, shares or deletes comes
-      // back explicit_opt_in with the reason, shown beside its badge.
+      const opName = str(op && op.operation);
+      const entry = tierEntryFor(opName, tiers);
+      const tier = str(op && op.tier) || (entry ? str(entry.tier) : TIER_OPT_IN);
       const reason = str(op && op.reason);
-      const label = reason ? str(op && op.operation) + " — " + reason : "";
-      return item(str(op && op.operation), tier, isHighRiskTier(tier) ? { label, reason } : { locked: true, checked: true });
+      const label = reason ? opName + " — " + reason : opName;
+      return item(opName, tier, isHighRiskTier(tier)
+        ? { label, reason, checked: true, escalationDescription: entry ? entry.escalation_description : "" }
+        : { locked: true, checked: true });
     });
   }
   return form;
@@ -216,10 +290,96 @@ export function parseList(text) {
   return out;
 }
 
-// formNeedsHighRiskConfirmation: some high-risk operation is checked, so the
-// approval must carry confirmed_high_risk.
+// formHighRiskItems lists every currently checked high-risk operation or
+// escalated payload toggle, with the reason shown in the Risk Banner.
+export function formHighRiskItems(form) {
+  const out = [];
+  for (const i of (form && form.items) || []) {
+    if (!i || !i.checked) continue;
+    if (i.highRisk) {
+      out.push({ key: i.key, label: i.key, why: i.reason || i.escalationDescription || HIGH_RISK_LABEL, kind: "explicit_opt_in" });
+    } else if (i.escalatable && i.highRiskPayloadChecked) {
+      out.push({ key: i.key, label: i.key, why: i.escalationDescription || "Escalated high-risk payload", kind: "escalated_payload" });
+    }
+  }
+  return out;
+}
+
+// formNeedsHighRiskConfirmation: true whenever any high-risk operation or
+// escalated payload toggle is checked, so the Risk Banner is shown and
+// approving sends confirmed_high_risk: true.
 export function formNeedsHighRiskConfirmation(form) {
-  return (form.items || []).some((i) => i.highRisk && i.checked);
+  return formHighRiskItems(form).length > 0;
+}
+
+export function isAutoApproveChecked(form) {
+  return ((form && form.actions) || []).some((a) => a.action === "auto_approve" && a.checked);
+}
+
+// Mutual exclusion: checking auto_approve unchecks exclude_self; checking
+// exclude_self unchecks auto_approve.
+export function setFormAction(form, action, checked) {
+  const entry = ((form && form.actions) || []).find((a) => a.action === action);
+  if (!entry) return;
+  if (action === "auto_approve" && checked && form.excludeSelfLocked) {
+    entry.checked = false;
+    return;
+  }
+  entry.checked = !!checked;
+  if (action === "auto_approve" && entry.checked) {
+    form.excludeSelf = false;
+  }
+}
+
+export function setFormExcludeSelf(form, checked) {
+  if (form.excludeSelfLocked && !checked) {
+    form.excludeSelf = true;
+    return;
+  }
+  form.excludeSelf = !!checked;
+  if (form.excludeSelf) {
+    const auto = ((form && form.actions) || []).find((a) => a.action === "auto_approve");
+    if (auto) auto.checked = false;
+  }
+}
+
+export function setFormItemChecked(form, key, checked) {
+  const entry = ((form && form.items) || []).find((i) => i.key === key);
+  if (!entry || entry.locked) return;
+  entry.checked = !!checked;
+  if (!entry.checked && entry.escalatable) {
+    entry.highRiskPayloadChecked = false;
+  }
+}
+
+export function setFormHighRiskPayload(form, key, checked) {
+  const entry = ((form && form.items) || []).find((i) => i.key === key);
+  if (!entry || !entry.escalatable || entry.highRiskPayloadLocked || !entry.checked) return;
+  entry.highRiskPayloadChecked = !!checked;
+}
+
+// formIsModified reports whether Zach has changed anything from the initial
+// ask, so the collapsed narrowing drawer can show a subtle indicator.
+export function formIsModified(form, detail) {
+  const initial = approvalFormModel(detail);
+  if (form.items.length !== initial.items.length) return true;
+  for (let i = 0; i < form.items.length; i += 1) {
+    const a = form.items[i]; const b = initial.items[i];
+    if (a.checked !== b.checked || a.highRiskPayloadChecked !== b.highRiskPayloadChecked) return true;
+  }
+  for (let i = 0; i < form.actions.length; i += 1) {
+    if (form.actions[i].checked !== initial.actions[i].checked) return true;
+  }
+  if (form.excludeSelf !== initial.excludeSelf) return true;
+  if (str(form.maxApprovals).trim() !== initial.maxApprovals) return true;
+  if (str(form.maxMutations).trim() !== initial.maxMutations) return true;
+  if (str(form.maxMutationsPerRequest).trim() !== initial.maxMutationsPerRequest) return true;
+  if (str(form.ttl).trim() !== initial.ttl) return true;
+  if (!sameList(sorted(parseList(form.accounts)), sorted(parseList(initial.accounts)))) return true;
+  if (!sameList(sorted(parseList(form.proposerTokenIds)), sorted(parseList(initial.proposerTokenIds)))) return true;
+  if (!sameList(sorted(parseList(form.proposerPrincipals)), sorted(parseList(initial.proposerPrincipals)))) return true;
+  if (str(form.note).trim() !== "") return true;
+  return false;
 }
 
 function sameList(a, b) { return a.length === b.length && a.every((v, i) => v === b[i]); }
@@ -248,15 +408,17 @@ export function approvalPayload(form, detail, via) {
   const items = form.items || [];
   const checked = items.filter((i) => i.checked).map((i) => i.key);
   const highRiskChecked = items.filter((i) => i.highRisk && i.checked);
+  const escalatedChecked = items.filter((i) => i.checked && i.escalatable && i.highRiskPayloadChecked).map((i) => i.key);
 
   if (form.scope === "request") {
     if (form.targetMissing) return { error: "The request this token names no longer exists; deny it." };
     const missing = items.filter((i) => i.highRisk && !i.checked).map((i) => i.key);
-    if (missing.length) return { error: "The request contains " + missing.join(", ") + ": check it and confirm the risk to approve, or deny." };
+    if (missing.length) return { error: "The request contains " + missing.join(", ") + ": check it to approve, or deny." };
     if (highRiskChecked.length) body.operations = sorted(highRiskChecked.map((i) => i.key));
   } else if (form.scope === "operations") {
     if (!checked.length) return { error: "Check at least one operation, or deny." };
     body.operations = sorted(checked);
+    if (escalatedChecked.length) body.high_risk_operations = sorted(escalatedChecked);
   } else if (form.scope === "all_standard") {
     if (!checked.length) return { error: "Check at least one operation, or deny." };
     if (checked.length < items.length) { body.scope = "operations"; body.operations = sorted(checked); }
@@ -264,13 +426,15 @@ export function approvalPayload(form, detail, via) {
     if (!checked.length) return { error: "Check at least one provider, or deny." };
     if (checked.length < items.length) body.providers = sorted(checked);
   }
-  if (highRiskChecked.length) {
-    if (!form.confirmedHighRisk) return { error: "Confirm the risk of " + highRiskChecked.map((i) => i.key).join(", ") + " to grant it." };
+  if (formNeedsHighRiskConfirmation(form)) {
     body.confirmed_high_risk = true;
   }
 
   const actions = (form.actions || []).filter((a) => a.checked).map((a) => a.action);
   if (!actions.length) return { error: "Check at least one action, or deny." };
+  if (actions.includes("auto_approve") && form.excludeSelf) {
+    return { error: "auto_approve and exclude_self cannot both be enabled." };
+  }
   if (!sameList(sorted(actions), sorted(list(requested.actions)))) body.actions = sorted(actions);
 
   for (const [key, text, requestedList] of [

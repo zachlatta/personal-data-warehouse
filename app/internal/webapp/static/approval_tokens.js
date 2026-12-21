@@ -3,13 +3,14 @@
 // agent asks for a temporary, scoped approval token; Zach approves it
 // (narrowing it as he likes), denies it, or revokes it later. It uses the
 // SPA's unlocked bearer like every other view: no second password prompt.
-// Every rule lives in approval_token_view.js; the narrowing form in
-// approval_token_form.js is shared with the MCP App inline frame.
+// Every rule lives in approval_token_view.js; the summary-first form and
+// collapsed narrowing drawer in approval_token_form.js are shared with the
+// MCP App inline frame.
 import { approvalTokens } from "./api.js";
 import { h, clear, button, link, confirmDialog, formatWhen, fmtFull } from "./ui.js";
 import * as T from "./approval_token_view.js";
 import { renderApprovalForm } from "./approval_token_form.js";
-import { errorText, pill } from "./mutation_messages.js";
+import { errorText } from "./mutation_messages.js";
 
 function changed() { document.dispatchEvent(new CustomEvent("pdw:approval-tokens-changed")); }
 
@@ -39,10 +40,19 @@ function statusPill(token) {
   return h("span", "mpill at-" + T.statusTone(status), status.replace(/_/g, " "));
 }
 
-function riskPill(ops) {
-  const node = h("span", "atf-risk-badge", "high risk: " + ops.join(", "));
-  node.title = T.HIGH_RISK_LABEL;
-  return node;
+function tokenBadges(token) {
+  const wrap = h("div", "at-badges");
+  if (T.tokenHasAutoApprove(token)) {
+    const b = h("span", "at-badge at-badge-auto", "auto-approve");
+    b.title = T.AUTO_APPROVE_SUMMARY;
+    wrap.appendChild(b);
+  }
+  if (T.tokenHasHighRisk(token)) {
+    const b = h("span", "at-badge at-badge-risk", "high-risk");
+    b.title = T.HIGH_RISK_LABEL;
+    wrap.appendChild(b);
+  }
+  return wrap.childNodes.length ? wrap : null;
 }
 
 function when(at) {
@@ -90,8 +100,8 @@ function pendingTable(tokens) {
     const requested = token.requested || {};
     asked.appendChild(h("div", "", T.scopeSummary(requested.spec)));
     asked.appendChild(h("div", "m", (requested.actions || []).join(", ") + " · TTL " + T.formatTTL(requested.ttl_seconds)));
-    const highRisk = requested.high_risk || [];
-    if (highRisk.length) asked.appendChild(riskPill(highRisk));
+    const badges = tokenBadges(token);
+    if (badges) asked.appendChild(badges);
     tr.appendChild(asked);
     const at = h("td", "m");
     at.appendChild(when(token.created_at));
@@ -125,6 +135,8 @@ function activeTable(tokens, rerender) {
     const scope = h("td");
     scope.appendChild(h("div", "", T.scopeSummary((token.granted || {}).spec)));
     scope.appendChild(h("div", "m", ((token.granted || {}).actions || []).join(", ")));
+    const badges = tokenBadges(token);
+    if (badges) scope.appendChild(badges);
     tr.appendChild(scope);
     const usage = h("td"); usage.appendChild(usageNode(token)); tr.appendChild(usage);
     const act = h("td");
@@ -158,7 +170,11 @@ function historyTable(tokens) {
     if (token.reason) who.appendChild(h("div", "m", token.reason));
     tr.appendChild(who);
     const granted = (token.granted || {}).spec || {};
-    tr.appendChild(h("td", "", T.scopeSummary(granted.scope ? granted : (token.requested || {}).spec)));
+    const scope = h("td");
+    scope.appendChild(h("div", "", T.scopeSummary(granted.scope ? granted : (token.requested || {}).spec)));
+    const badges = tokenBadges(token);
+    if (badges) scope.appendChild(badges);
+    tr.appendChild(scope);
     const at = h("td", "m"); at.appendChild(when(token.updated_at)); tr.appendChild(at);
     tbody.appendChild(tr);
   }
@@ -240,6 +256,8 @@ function headerSection(token) {
   const eyebrow = h("div", "review-hero-eyebrow");
   eyebrow.appendChild(h("span", "", "Approval token"));
   eyebrow.appendChild(statusPill(token));
+  const badges = tokenBadges(token);
+  if (badges) eyebrow.appendChild(badges);
   main.appendChild(eyebrow);
   main.appendChild(h("h1", "", (token.requested_by_client || "An agent") + " asks to approve on your behalf"));
   if (token.reason) main.appendChild(h("p", "mreason", token.reason));
@@ -266,8 +284,8 @@ function requestedSection(token) {
     ["Actions", (requested.actions || []).join(", ")],
     ["Caps", T.capsSummary(requested.spec)],
     ["TTL", T.formatTTL(requested.ttl_seconds)],
+    ["High risk", (requested.high_risk || []).length ? requested.high_risk.join(", ") : ""],
   ]));
-  if ((requested.high_risk || []).length) sect.appendChild(riskPill(requested.high_risk));
   return sect;
 }
 
@@ -309,9 +327,7 @@ function grantedSection(token, detail, rerender) {
 
 function decisionSection(token, detail, rerender) {
   const sect = h("section", "rsect at-decide");
-  sect.appendChild(h("h2", "", "Decide"));
   const view = renderApprovalForm(detail, { via: "web" });
-  sect.appendChild(view.node);
   const bar = h("div", "at-actions");
   let busy = false;
   const run = (fn) => async () => {
@@ -327,7 +343,8 @@ function decisionSection(token, detail, rerender) {
   bar.appendChild(button("Deny", "danger", run(async () => {
     await approvalTokens.deny(token.id, view.readDeny().note || "");
   })));
-  sect.appendChild(bar);
+  view.actionsSlot.appendChild(bar);
+  sect.appendChild(view.node);
   return sect;
 }
 
@@ -353,9 +370,12 @@ async function renderDetail(root, ctx, id, alive) {
   ctx.setStats(status.replace(/_/g, " "));
   clear(body);
   body.appendChild(headerSection(token));
-  body.appendChild(requestedSection(token));
-  if (status === "pending") body.appendChild(decisionSection(token, detail, rerender));
-  else if ((token.granted || {}).spec && (token.granted.spec.scope || "")) body.appendChild(grantedSection(token, detail, rerender));
+  if (status === "pending") {
+    body.appendChild(decisionSection(token, detail, rerender));
+  } else {
+    if ((token.granted || {}).spec && (token.granted.spec.scope || "")) body.appendChild(grantedSection(token, detail, rerender));
+    body.appendChild(requestedSection(token));
+  }
   body.appendChild(auditSection(detail.uses));
 }
 
@@ -375,4 +395,3 @@ export function mount(container, ctx) {
     cleanup() { generation += 1; },
   };
 }
-

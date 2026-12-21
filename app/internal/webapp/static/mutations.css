@@ -583,19 +583,48 @@ table.policy-diff th { font-weight: 500; color: var(--text-2); }
 .mpill.at-bad { color: var(--danger); background: var(--danger-soft); }
 .mpill.at-muted { color: var(--text-3); background: var(--surface-3); }
 .atf-risk-badge { display: inline-flex; margin-left: 6px; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--danger); background: var(--danger-soft); }
+.at-badges { display: inline-flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 4px; }
+.at-badge { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 18px; white-space: nowrap; }
+.at-badge-auto { color: var(--accent-text); background: var(--accent-soft); }
+.at-badge-risk { color: var(--danger); background: var(--danger-soft); }
 .at-usage { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
 .at-usage-row { display: flex; align-items: center; gap: 8px; }
 .at-bar { display: inline-block; width: 80px; height: 6px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
 .at-bar-fill { display: block; height: 100%; background: var(--accent); }
-.at-warn { color: var(--warn); background: var(--warn-soft); padding: 8px 10px; border-radius: var(--radius); font-size: 13px; }
+.at-warn { color: var(--warn); background: var(--warn-soft); border: 1px solid var(--warn-border, var(--border)); padding: 8px 10px; border-radius: var(--radius); font-size: 13px; margin: 8px 0; }
 .at-revoke, .at-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
 .atf { display: flex; flex-direction: column; gap: 10px; }
+.atf-card { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 14px 16px; background: var(--surface); box-shadow: var(--shadow); }
+.atf-req-head { display: flex; flex-direction: column; gap: 2px; }
+.atf-req-title { font-size: 14px; font-weight: 600; color: var(--text); }
+.atf-summary { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.atf-summary-row { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 8px; align-items: baseline; }
+.atf-summary-label { color: var(--text-3); font-size: 12px; font-weight: 500; }
+.atf-summary-value { color: var(--text); word-break: break-word; }
+.atf-auto-callout { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 500; color: var(--text); }
+.atf-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+.atf-chip { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; color: var(--text-2); background: var(--surface-3); }
+.atf-risk-banner { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--danger-border, var(--danger)); border-radius: var(--radius); background: var(--danger-soft); color: var(--danger); font-size: 13px; }
+.atf-risk-title { font-weight: 600; font-size: 13px; }
+.atf-risk-list { margin: 0 0 0 18px; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.atf-risk-hint { font-size: 12px; color: var(--text-2); }
+.atf-actions-slot .at-actions { margin-top: 2px; }
+details.atf-narrow { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); padding: 8px 12px; }
+summary.atf-narrow-summary { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; font-weight: 500; color: var(--text-2); user-select: none; }
+summary.atf-narrow-summary:hover { color: var(--text); }
+.atf-modified-badge { padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--warn); background: var(--warn-soft); }
+.atf-narrow-body { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
 .atf-group { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 12px; margin: 0; display: flex; flex-direction: column; gap: 4px; }
 .atf-group legend { font-size: 12px; font-weight: 600; color: var(--text-2); padding: 0 4px; }
 .atf-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+.atf-exclude-wrap { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 2px; }
 .atf-check { display: flex; align-items: center; gap: 6px; font-size: 13px; flex-wrap: wrap; }
+.atf-subcheck { margin: 0 0 4px 22px; display: flex; flex-direction: column; gap: 2px; }
+.atf-escalate-check { font-size: 12.5px; color: var(--text-2); }
+.atf-subcheck-note, .atf-mutex-note { margin: 0 0 0 22px; font-size: 11.5px; }
 .atf-high-risk { color: var(--danger); }
 .atf-confirm { margin-top: 6px; padding: 6px 8px; border-radius: var(--radius-sm); background: var(--danger-soft); color: var(--danger); font-weight: 500; }
+.at-confirm { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--danger-border, var(--danger)); border-radius: var(--radius); background: var(--danger-soft); }
 .atf-field { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--text-2); }
 .atf-text, .atf-note { font: 13px var(--font); padding: 4px 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
 .atf-note { min-height: 52px; resize: vertical; width: 100%; }

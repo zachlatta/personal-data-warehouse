@@ -3,20 +3,45 @@ import assert from "node:assert/strict";
 import * as T from "../approval_token_view.js";
 
 const TIERS = [
-  { operation: "gmail.archive_threads", tier: "standard" },
-  { operation: "gmail.modify_thread_labels", tier: "standard" },
-  { operation: "gmail.send_email", tier: "explicit_opt_in" },
-  { operation: "google_drive.add_permission", tier: "explicit_opt_in" },
-  { operation: "onepassword.get_credential", tier: "forbidden" },
+  { operation: "gmail.archive_threads", tier: "standard", escalatable: false, escalation_description: "" },
+  {
+    operation: "gmail.modify_thread_labels",
+    tier: "standard",
+    escalatable: true,
+    escalation_description: "Moving threads to Trash or Spam",
+  },
+  {
+    operation: "calendar.create_event",
+    tier: "standard",
+    escalatable: true,
+    escalation_description: "Emailing attendees (send_updates != none)",
+  },
+  {
+    operation: "google_drive.create_folder",
+    tier: "standard",
+    escalatable: true,
+    escalation_description: "Sharing the folder on creation (initial_permissions)",
+  },
+  { operation: "gmail.send_email", tier: "explicit_opt_in", escalatable: false, escalation_description: "" },
+  { operation: "google_drive.add_permission", tier: "explicit_opt_in", escalatable: false, escalation_description: "" },
+  { operation: "onepassword.get_credential", tier: "forbidden", escalatable: false, escalation_description: "" },
 ];
 
 function detail(spec, extra = {}) {
+  const reqExtra = extra.requested || {};
   return {
     approval_token: {
       id: "abcdefgh23456712", status: "pending", effective_status: "pending",
       requested_by_client: "codex", requested_by_token_id: "tok_alice", requested_by_principal: "workflow:inbox",
       reason: "Clean up the inbox for bob@example.com",
-      requested: { spec: { max_approvals: 0, max_mutations: 0, max_mutations_per_request: 0, ...spec }, actions: ["approve", "reject"], ttl_seconds: 3600, high_risk: [] },
+      requested: {
+        spec: { max_approvals: 0, max_mutations: 0, max_mutations_per_request: 0, ...spec },
+        actions: ["approve", "reject"],
+        ttl_seconds: 3600,
+        high_risk: [],
+        high_risk_operations: [],
+        ...reqExtra,
+      },
       ...extra.token,
     },
     delegation_tiers: TIERS,
@@ -65,36 +90,104 @@ test("remainingText and usageProgress describe a live token", () => {
   assert.equal(usage[1].text, "7 / ∞ mutations");
 });
 
-test("high-risk operations start unchecked and need a confirmation", () => {
+test("requested operations including high-risk start pre-checked with Risk Banner active, and unchecking drops confirmed_high_risk", () => {
   const d = detail({ scope: "operations", operations: ["gmail.archive_threads", "gmail.send_email"] });
   const form = T.approvalFormModel(d);
   const byKey = Object.fromEntries(form.items.map((i) => [i.key, i]));
   assert.equal(byKey["gmail.archive_threads"].checked, true);
-  assert.equal(byKey["gmail.send_email"].checked, false, "an explicit opt-in operation must start unchecked");
+  assert.equal(byKey["gmail.send_email"].checked, true, "requested explicit opt-in operation starts pre-checked");
   assert.equal(byKey["gmail.send_email"].highRisk, true);
   assert.equal(byKey["gmail.send_email"].badge, T.HIGH_RISK_LABEL);
-  assert.equal(T.formNeedsHighRiskConfirmation(form), false);
-
-  // Approving as shown grants only the standard operation.
-  assert.deepEqual(T.approvalPayload(form, d, "web").body, { decided_via: "web", operations: ["gmail.archive_threads"] });
-
-  // Checking the high-risk one without confirming is refused here.
-  byKey["gmail.send_email"].checked = true;
   assert.equal(T.formNeedsHighRiskConfirmation(form), true);
-  assert.match(T.approvalPayload(form, d, "web").error, /Confirm the risk of gmail.send_email/);
-  form.confirmedHighRisk = true;
+  assert.deepEqual(T.formHighRiskItems(form).map((i) => i.key), ["gmail.send_email"]);
+
+  // Approving as shown emits confirmed_high_risk: true.
   assert.deepEqual(T.approvalPayload(form, d, "inline").body, {
     decided_via: "inline", operations: ["gmail.archive_threads", "gmail.send_email"], confirmed_high_risk: true,
   });
+
+  // Unchecking the high-risk op hides the Risk Banner and drops confirmed_high_risk.
+  T.setFormItemChecked(form, "gmail.send_email", false);
+  assert.equal(T.formNeedsHighRiskConfirmation(form), false);
+  assert.deepEqual(T.formHighRiskItems(form), []);
+  assert.deepEqual(T.approvalPayload(form, d, "web").body, {
+    decided_via: "web", operations: ["gmail.archive_threads"],
+  });
 });
 
-test("an unclassified operation is treated as high risk", () => {
+test("an unclassified operation is treated as high risk and starts checked as asked", () => {
   assert.equal(T.tierFor("future.unknown_op", TIERS), "explicit_opt_in");
   const form = T.approvalFormModel(detail({ scope: "operations", operations: ["future.unknown_op"] }));
-  assert.equal(form.items[0].checked, false);
+  assert.equal(form.items[0].highRisk, true);
+  assert.equal(form.items[0].checked, true);
+  assert.equal(T.formNeedsHighRiskConfirmation(form), true);
 });
 
-test("a request-scoped token needs an opt-in for each high-risk operation in the request", () => {
+test("escalatable standard operations expose escalation_description and emit high_risk_operations cleanly", () => {
+  // Requested with calendar.create_event in high_risk_operations, google_drive.create_folder standard-only.
+  const d = detail(
+    { scope: "operations", operations: ["calendar.create_event", "google_drive.create_folder", "gmail.archive_threads"] },
+    { requested: { high_risk_operations: ["calendar.create_event"] } },
+  );
+  const form = T.approvalFormModel(d);
+  const cal = form.items.find((i) => i.key === "calendar.create_event");
+  const drive = form.items.find((i) => i.key === "google_drive.create_folder");
+  const archive = form.items.find((i) => i.key === "gmail.archive_threads");
+
+  assert.equal(cal.escalatable, true);
+  assert.equal(cal.escalationDescription, "Emailing attendees (send_updates != none)");
+  assert.equal(cal.highRiskPayloadRequested, true);
+  assert.equal(cal.highRiskPayloadChecked, true);
+
+  assert.equal(drive.escalatable, true);
+  assert.equal(drive.escalationDescription, "Sharing the folder on creation (initial_permissions)");
+  assert.equal(drive.highRiskPayloadRequested, false);
+  assert.equal(drive.highRiskPayloadChecked, false);
+
+  assert.equal(archive.escalatable, false);
+
+  // Risk banner lists calendar.create_event with its escalation_description.
+  assert.equal(T.formNeedsHighRiskConfirmation(form), true);
+  assert.deepEqual(T.formHighRiskItems(form), [
+    { key: "calendar.create_event", label: "calendar.create_event", why: "Emailing attendees (send_updates != none)", kind: "escalated_payload" },
+  ]);
+  assert.deepEqual(T.approvalPayload(form, d, "web").body, {
+    decided_via: "web",
+    operations: ["calendar.create_event", "gmail.archive_threads", "google_drive.create_folder"],
+    high_risk_operations: ["calendar.create_event"],
+    confirmed_high_risk: true,
+  });
+
+  // Checking google_drive.create_folder's escalated payload adds it to high_risk_operations.
+  T.setFormHighRiskPayload(form, "google_drive.create_folder", true);
+  assert.deepEqual(T.approvalPayload(form, d, "web").body.high_risk_operations, [
+    "calendar.create_event",
+    "google_drive.create_folder",
+  ]);
+
+  // Unchecking the parent operation clears its escalated payload toggle too.
+  T.setFormItemChecked(form, "calendar.create_event", false);
+  assert.equal(cal.highRiskPayloadChecked, false);
+  T.setFormHighRiskPayload(form, "google_drive.create_folder", false);
+  assert.equal(T.formNeedsHighRiskConfirmation(form), false);
+  assert.deepEqual(T.approvalPayload(form, d, "web").body, {
+    decided_via: "web",
+    operations: ["gmail.archive_threads", "google_drive.create_folder"],
+  });
+});
+
+test("escalatable toggles are locked off for all_standard scope", () => {
+  const d = detail({ scope: "all_standard" });
+  const form = T.approvalFormModel(d);
+  const cal = form.items.find((i) => i.key === "calendar.create_event");
+  assert.equal(cal.escalatable, true);
+  assert.equal(cal.highRiskPayloadLocked, true);
+  assert.equal(cal.highRiskPayloadChecked, false);
+  T.setFormHighRiskPayload(form, "calendar.create_event", true);
+  assert.equal(cal.highRiskPayloadChecked, false);
+});
+
+test("a request-scoped token starts with high-risk operations checked and Risk Banner active", () => {
   const d = detail({ scope: "request", request_id: "req_1" }, { target: {
     id: "req_1", exists: true,
     operations: [{ operation: "gmail.archive_threads", provider: "gmail", tier: "standard" }, { operation: "gmail.send_email", provider: "gmail", tier: "explicit_opt_in" }],
@@ -103,12 +196,13 @@ test("a request-scoped token needs an opt-in for each high-risk operation in the
   const [archive, send] = form.items;
   assert.equal(archive.locked, true);
   assert.equal(archive.checked, true);
-  assert.equal(send.checked, false);
-  assert.match(T.approvalPayload(form, d).error, /contains gmail.send_email/);
-  send.checked = true;
-  assert.match(T.approvalPayload(form, d).error, /Confirm the risk/);
-  form.confirmedHighRisk = true;
+  assert.equal(send.checked, true);
+  assert.equal(T.formNeedsHighRiskConfirmation(form), true);
   assert.deepEqual(T.approvalPayload(form, d).body, { decided_via: "web", operations: ["gmail.send_email"], confirmed_high_risk: true });
+
+  // Unchecking the high-risk op on a request-scoped grant blocks approval (must deny or re-check).
+  T.setFormItemChecked(form, "gmail.send_email", false);
+  assert.match(T.approvalPayload(form, d).error, /contains gmail.send_email/);
 
   const standardOnly = detail({ scope: "request", request_id: "req_2" }, { target: { id: "req_2", exists: true, operations: [{ operation: "gmail.archive_threads", provider: "gmail", tier: "standard" }] } });
   assert.deepEqual(T.approvalPayload(T.approvalFormModel(standardOnly), standardOnly).body, { decided_via: "web" });
@@ -119,12 +213,21 @@ test("a request-scoped token needs an opt-in for each high-risk operation in the
 test("all_standard narrows to operations only when some are unchecked", () => {
   const d = detail({ scope: "all_standard" });
   const form = T.approvalFormModel(d);
-  assert.deepEqual(form.items.map((i) => i.key), ["gmail.archive_threads", "gmail.modify_thread_labels"]);
+  assert.deepEqual(form.items.map((i) => i.key), [
+    "gmail.archive_threads",
+    "gmail.modify_thread_labels",
+    "calendar.create_event",
+    "google_drive.create_folder",
+  ]);
   assert.ok(form.items.every((i) => i.checked && !i.highRisk));
   assert.deepEqual(T.approvalPayload(form, d).body, { decided_via: "web" });
   form.items[1].checked = false;
-  assert.deepEqual(T.approvalPayload(form, d).body, { decided_via: "web", scope: "operations", operations: ["gmail.archive_threads"] });
-  form.items[0].checked = false;
+  assert.deepEqual(T.approvalPayload(form, d).body, {
+    decided_via: "web",
+    scope: "operations",
+    operations: ["calendar.create_event", "gmail.archive_threads", "google_drive.create_folder"],
+  });
+  form.items.forEach((i) => { i.checked = false; });
   assert.match(T.approvalPayload(form, d).error, /at least one operation/);
 });
 
@@ -136,11 +239,42 @@ test("providers narrow to a subset", () => {
   assert.deepEqual(T.approvalPayload(form, d).body, { decided_via: "web", providers: ["gmail"] });
 });
 
+test("auto_approve and exclude_self are mutually exclusive in the form model", () => {
+  const d = detail(
+    { scope: "operations", operations: ["gmail.archive_threads"] },
+    { requested: { actions: ["auto_approve", "approve"] } },
+  );
+  const form = T.approvalFormModel(d);
+  assert.equal(T.isAutoApproveChecked(form), true);
+  assert.equal(form.excludeSelf, false);
+
+  // Enabling exclude_self unchecks auto_approve.
+  T.setFormExcludeSelf(form, true);
+  assert.equal(form.excludeSelf, true);
+  assert.equal(T.isAutoApproveChecked(form), false);
+  assert.deepEqual(T.approvalPayload(form, d, "web").body, {
+    decided_via: "web", operations: ["gmail.archive_threads"], actions: ["approve"], exclude_self: true,
+  });
+
+  // Re-enabling auto_approve unchecks exclude_self.
+  T.setFormAction(form, "auto_approve", true);
+  assert.equal(T.isAutoApproveChecked(form), true);
+  assert.equal(form.excludeSelf, false);
+  assert.deepEqual(T.approvalPayload(form, d, "web").body, {
+    decided_via: "web", operations: ["gmail.archive_threads"],
+  });
+
+  // Manually forcing both reports an error.
+  form.excludeSelf = true;
+  assert.match(T.approvalPayload(form, d, "web").error, /auto_approve and exclude_self/);
+});
+
 test("the narrowing payload sends only what narrows, and refuses widening", () => {
   const d = detail({ scope: "operations", operations: ["gmail.archive_threads"], accounts: ["alice@example.com", "bob@example.com"], max_approvals: 10 });
   const form = T.approvalFormModel(d);
   assert.equal(form.ttl, "1h");
   assert.equal(form.maxApprovals, "10");
+  assert.equal(T.formIsModified(form, d), false);
   form.actions.find((a) => a.action === "reject").checked = false;
   form.accounts = "bob@example.com";
   form.proposerPrincipals = "workflow:inbox";
@@ -149,6 +283,7 @@ test("the narrowing payload sends only what narrows, and refuses widening", () =
   form.maxMutationsPerRequest = "25";
   form.ttl = "15m";
   form.note = "  only bob's mail  ";
+  assert.equal(T.formIsModified(form, d), true);
   assert.deepEqual(T.approvalPayload(form, d, "web").body, {
     decided_via: "web", operations: ["gmail.archive_threads"], actions: ["approve"],
     accounts: ["bob@example.com"], proposer_principals: ["workflow:inbox"], exclude_self: true,
@@ -185,6 +320,29 @@ test("approvalTokenBadge marks only a temporary token's approval", () => {
   }
 });
 
+test("constraintChips, tokenHasAutoApprove, and tokenHasHighRisk summarize badges cleanly", () => {
+  assert.deepEqual(T.constraintChips({
+    max_approvals: 10, max_mutations: 50, max_mutations_per_request: 5,
+    accounts: ["alice@example.com"], proposer_principals: ["workflow:inbox"], exclude_self: true,
+  }), [
+    "max 10 approvals",
+    "max 50 mutations",
+    "max 5 per request",
+    "account: alice@example.com",
+    "proposer: workflow:inbox",
+    "exclude self",
+  ]);
+  assert.deepEqual(T.constraintChips({}), []);
+
+  assert.equal(T.tokenHasAutoApprove({ status: "pending", requested: { actions: ["auto_approve"] } }), true);
+  assert.equal(T.tokenHasAutoApprove({ status: "active", granted: { spec: { scope: "operations" }, actions: ["approve"] }, requested: { actions: ["auto_approve", "approve"] } }), false);
+  assert.equal(T.tokenHasAutoApprove({ status: "active", granted: { spec: { scope: "operations" }, actions: ["auto_approve"] } }), true);
+
+  assert.equal(T.tokenHasHighRisk({ requested: { high_risk: ["gmail.send_email"] }, granted: { high_risk: [] } }), true);
+  assert.equal(T.tokenHasHighRisk({ requested: { high_risk: [] }, granted: { high_risk: ["calendar.create_event"] } }), true);
+  assert.equal(T.tokenHasHighRisk({ requested: { high_risk: [] }, granted: { high_risk: [] } }), false);
+});
+
 test("scopeSummary, capsSummary, requesterText and auditRows read the wire shape", () => {
   assert.equal(T.scopeSummary({ scope: "providers", providers: ["gmail"], accounts: ["alice@example.com"], exclude_self: true }),
     "standard operations of gmail · accounts alice@example.com · not its own requester's proposals");
@@ -206,9 +364,12 @@ test("a standard operation whose payload shares is opt-in in a request target, l
   const form = T.approvalFormModel(d);
   const [folder] = form.items;
   assert.equal(folder.highRisk, true);
-  assert.equal(folder.checked, false);
+  assert.equal(folder.checked, true);
   assert.equal(folder.reason, reason);
   assert.match(folder.label, /initial_permissions shares the folder/);
+  assert.deepEqual(T.formHighRiskItems(form), [
+    { key: "google_drive.create_folder", label: "google_drive.create_folder", why: reason, kind: "explicit_opt_in" },
+  ]);
 });
 
 test("the exclude_self hint names proposers as the stronger separation of duties", () => {
@@ -223,7 +384,7 @@ test("an auto_approve ask can be approved as asked, and narrowed to review actio
   assert.deepEqual(form.actions.map((a) => a.action).sort(), ["approve", "auto_approve"]);
   const asked = { decided_via: "web", operations: ["gmail.archive_threads"] };
   assert.deepEqual(T.approvalPayload(form, d, "web").body, asked);
-  form.actions.find((a) => a.action === "auto_approve").checked = false;
+  T.setFormAction(form, "auto_approve", false);
   assert.deepEqual(T.approvalPayload(form, d, "web").body, { ...asked, actions: ["approve"] });
   const only = detail({ scope: "operations", operations: ["gmail.archive_threads"] });
   only.approval_token.requested.actions = ["auto_approve"];

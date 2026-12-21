@@ -2,22 +2,26 @@
 // tokens, kept free of React Native so it is testable. The rules mirror the
 // server's narrowApprovalGrant (app/internal/mutations/approval_tokens.go): an
 // approval may only narrow what the agent asked for, and an explicit opt-in
-// (high-risk) operation is granted only when it is named and confirmed. The
-// server enforces all of it; this keeps the screen from offering what the
-// server would refuse, and keeps high-risk operations unchecked by default.
+// (high-risk) operation or escalated payload is granted only when it is named
+// and confirmed. The server enforces all of it; this pre-checks what the agent
+// asked for so Zach narrows by unchecking, surfaces any checked high-risk
+// items in the Risk Banner, and builds a body the server accepts.
 
 import type {
-  ApprovalTokenTargetOperation,
   ApprovalToken,
   ApprovalTokenAction,
   ApprovalTokenDecisionInput,
   ApprovalTokenSpec,
+  ApprovalTokenTargetOperation,
   ApprovalTokenUse,
   DelegationTier,
+  DelegationTierEntry,
 } from './api.ts';
 
 // approved_by on a request a token decided (ApprovalTokenActorPrefix).
 export const APPROVAL_TOKEN_ACTOR_PREFIX = 'approval-token:';
+export const HIGH_RISK_LABEL = 'External / Destructive — opt-in required';
+export const AUTO_APPROVE_SUMMARY = "Auto-approves this agent's own matching proposals without further review";
 
 export type ApprovalTokenSection = 'pending' | 'active' | 'history';
 
@@ -110,6 +114,19 @@ export function approvalScopeSummary(spec: ApprovalTokenSpec): string {
   return parts.join(' · ');
 }
 
+// Compact chip strings for any non-default constraints in a spec.
+export function approvalConstraintChips(spec: ApprovalTokenSpec): string[] {
+  const chips: string[] = [];
+  if (spec.max_approvals > 0) chips.push(`max ${spec.max_approvals} ${spec.max_approvals === 1 ? 'approval' : 'approvals'}`);
+  if (spec.max_mutations > 0) chips.push(`max ${spec.max_mutations} ${spec.max_mutations === 1 ? 'mutation' : 'mutations'}`);
+  if (spec.max_mutations_per_request > 0) chips.push(`max ${spec.max_mutations_per_request} per request`);
+  for (const account of spec.accounts ?? []) chips.push(`account: ${account}`);
+  for (const id of spec.proposer_token_ids ?? []) chips.push(`proposer token: ${id}`);
+  for (const principal of spec.proposer_principals ?? []) chips.push(`proposer: ${principal}`);
+  if (spec.exclude_self) chips.push('exclude self');
+  return chips;
+}
+
 // A token is granted once Zach approved it, whatever the clock or a revoke did
 // since; before that its caps are what it asks for and nothing has been used.
 export function approvalTokenIsGranted(token: Pick<ApprovalToken, 'status' | 'granted'>): boolean {
@@ -135,8 +152,13 @@ export function approvalTokenBudgets(token: ApprovalToken, side?: 'requested' | 
   return out;
 }
 
-export function approvalTokenIsHighRisk(token: Pick<ApprovalToken, 'requested'>): boolean {
-  return (token.requested.high_risk?.length ?? 0) > 0;
+export function approvalTokenIsHighRisk(token: Pick<ApprovalToken, 'requested'> & { granted?: Pick<ApprovalToken['granted'], 'high_risk'> }): boolean {
+  return (token.requested.high_risk?.length ?? 0) > 0 || (token.granted?.high_risk?.length ?? 0) > 0;
+}
+
+export function approvalTokenHasAutoApprove(token: Pick<ApprovalToken, 'status' | 'requested' | 'granted'>): boolean {
+  const side = approvalTokenIsGranted(token) ? token.granted : token.requested;
+  return Boolean(side.auto_approve) || (side.actions ?? []).includes('auto_approve');
 }
 
 export function approvalTokenUseSummary(use: Pick<ApprovalTokenUse, 'action' | 'allowed' | 'refusal_reason' | 'mutation_count'>): string {
@@ -155,7 +177,7 @@ export function approvalTokenActorBadge(approvedBy: string | null | undefined, s
 }
 
 // DelegationTierFor: an operation PDW has not classified is explicit opt-in.
-export function delegationTierFor(operation: string, tiers: { operation: string; tier: DelegationTier }[]): DelegationTier {
+export function delegationTierFor(operation: string, tiers: DelegationTierEntry[]): DelegationTier {
   return tiers.find((entry) => entry.operation === operation)?.tier ?? 'explicit_opt_in';
 }
 
@@ -169,6 +191,11 @@ export type ApprovalOperationChoice = {
   // Why a standard operation is high risk here (its payload mails, shares
   // or deletes), from the server.
   reason?: string;
+  // Standard operation whose payloads can escalate to explicit opt-in.
+  escalatable: boolean;
+  escalationDescription?: string;
+  highRiskPayloadRequested: boolean;
+  highRiskPayloadLocked: boolean;
 };
 
 // approvalChoiceLabel is an operation row's text: the operation, and when
@@ -184,17 +211,14 @@ export function approvalChoiceLabel(choice: Pick<ApprovalOperationChoice, 'opera
 export const PROPOSER_FILTER_HINT =
   "Exclude self skips proposals by the asking token, its workflow and its issuer's other tokens. When an agent holds more than one credential, naming the proposers (proposer_token_ids or proposer_principals) is the stronger separation of duties.";
 
-// The operations an approval can choose among. An operations scope offers
-// what the agent named; a request scope offers its target request's
-// operations (targetOperations, read by the screen); a providers or
-// all-standard scope names no operations.
+// The operations an approval can choose among. Every asked operation starts
+// pre-checked so Zach narrows by unchecking; escalatable standard operations
+// carry their escalation_description and whether high_risk_operations asked
+// for them.
 export function approvalOperationChoices(
   token: Pick<ApprovalToken, 'requested'>,
-  tiers: { operation: string; tier: DelegationTier }[],
+  tiers: DelegationTierEntry[],
   targetOperations: string[] = [],
-  // The server's per-operation tiers for the target request
-  // (detail.target_request.operations): payload-aware, so a standard
-  // operation that mails, shares or deletes comes back explicit_opt_in.
   targetTiers: ApprovalTokenTargetOperation[] = [],
 ): ApprovalOperationChoice[] {
   const spec = token.requested.spec;
@@ -202,28 +226,45 @@ export function approvalOperationChoices(
   if (spec.scope === 'operations') operations = spec.operations ?? [];
   else if (spec.scope === 'request') operations = [...(spec.operations ?? []), ...targetOperations];
   else return [];
-  const asked = new Set(token.requested.high_risk ?? []);
+  const requestedHighRiskOps = new Set(
+    (token.requested.high_risk_operations?.length ? token.requested.high_risk_operations : spec.high_risk_operations) ?? [],
+  );
   const escalated = new Map(targetTiers.filter((t) => t.tier !== 'standard').map((t) => [t.operation, t.reason ?? '']));
   return [...new Set(operations.map((op) => op.trim()).filter(Boolean))]
     .sort()
     .map((operation) => {
-      const highRisk = asked.has(operation) || escalated.has(operation) || delegationTierFor(operation, tiers) !== 'standard';
-      const choice: ApprovalOperationChoice = { operation, highRisk, defaultSelected: !highRisk, locked: spec.scope === 'request' && !highRisk };
+      const entry = tiers.find((t) => t.operation === operation);
+      const tier = entry?.tier ?? 'explicit_opt_in';
+      const isEscalatedTarget = escalated.has(operation);
+      const highRisk = isEscalatedTarget || tier !== 'standard';
+      const escalatable = !highRisk && Boolean(entry?.escalatable);
+      const choice: ApprovalOperationChoice = {
+        operation,
+        highRisk,
+        defaultSelected: true,
+        locked: spec.scope === 'request' && !highRisk,
+        escalatable,
+        highRiskPayloadRequested: escalatable && requestedHighRiskOps.has(operation),
+        highRiskPayloadLocked: spec.scope !== 'operations',
+      };
       const reason = escalated.get(operation);
       if (reason) choice.reason = reason;
+      if (entry?.escalation_description) choice.escalationDescription = entry.escalation_description;
       return choice;
     });
 }
 
 export type ApprovalDraft = {
   operations: string[];
-  confirmedHighRisk: boolean;
+  highRiskOperations: string[];
   actions: ApprovalTokenAction[];
   providers: string[];
   // A subset of the accounts asked for, when the agent named any.
   accounts: string[];
   // Comma-separated accounts to limit an any-account request to.
   extraAccounts: string;
+  proposerTokenIds: string;
+  proposerPrincipals: string;
   excludeSelf: boolean;
   maxApprovals: string;
   maxMutations: string;
@@ -239,11 +280,13 @@ export function initialApprovalDraft(token: Pick<ApprovalToken, 'requested'>, ch
   const spec = token.requested.spec;
   return {
     operations: choices.filter((c) => c.defaultSelected).map((c) => c.operation),
-    confirmedHighRisk: false,
+    highRiskOperations: choices.filter((c) => c.escalatable && c.highRiskPayloadRequested).map((c) => c.operation),
     actions: [...token.requested.actions],
     providers: [...(spec.providers ?? [])],
     accounts: [...(spec.accounts ?? [])],
     extraAccounts: '',
+    proposerTokenIds: (spec.proposer_token_ids ?? []).join(', '),
+    proposerPrincipals: (spec.proposer_principals ?? []).join(', '),
     excludeSelf: Boolean(spec.exclude_self),
     maxApprovals: capText(spec.max_approvals),
     maxMutations: capText(spec.max_mutations),
@@ -251,6 +294,108 @@ export function initialApprovalDraft(token: Pick<ApprovalToken, 'requested'>, ch
     ttl: null,
     note: '',
   };
+}
+
+export type HighRiskBannerItem = {
+  operation: string;
+  why: string;
+  kind: 'explicit_opt_in' | 'escalated_payload';
+};
+
+export function draftHighRiskItems(draft: ApprovalDraft, choices: ApprovalOperationChoice[]): HighRiskBannerItem[] {
+  const picked = new Set(draft.operations);
+  const escalated = new Set(draft.highRiskOperations);
+  const out: HighRiskBannerItem[] = [];
+  for (const choice of choices) {
+    if (!picked.has(choice.operation)) continue;
+    if (choice.highRisk) {
+      out.push({
+        operation: choice.operation,
+        why: choice.reason || choice.escalationDescription || HIGH_RISK_LABEL,
+        kind: 'explicit_opt_in',
+      });
+    } else if (choice.escalatable && escalated.has(choice.operation)) {
+      out.push({
+        operation: choice.operation,
+        why: choice.escalationDescription || 'Escalated high-risk payload',
+        kind: 'escalated_payload',
+      });
+    }
+  }
+  return out;
+}
+
+export function draftHasHighRisk(draft: ApprovalDraft, choices: ApprovalOperationChoice[]): boolean {
+  return draftHighRiskItems(draft, choices).length > 0;
+}
+
+export function toggleDraftOperation(draft: ApprovalDraft, choice: ApprovalOperationChoice): ApprovalDraft {
+  if (choice.locked) return draft;
+  const exists = draft.operations.includes(choice.operation);
+  if (exists) {
+    return {
+      ...draft,
+      operations: draft.operations.filter((op) => op !== choice.operation),
+      highRiskOperations: draft.highRiskOperations.filter((op) => op !== choice.operation),
+    };
+  }
+  return { ...draft, operations: [...draft.operations, choice.operation] };
+}
+
+export function toggleDraftHighRiskPayload(draft: ApprovalDraft, choice: ApprovalOperationChoice): ApprovalDraft {
+  if (!choice.escalatable || choice.highRiskPayloadLocked || !draft.operations.includes(choice.operation)) return draft;
+  const exists = draft.highRiskOperations.includes(choice.operation);
+  return {
+    ...draft,
+    highRiskOperations: exists
+      ? draft.highRiskOperations.filter((op) => op !== choice.operation)
+      : [...draft.highRiskOperations, choice.operation],
+  };
+}
+
+// Mutual exclusion: enabling auto_approve unchecks excludeSelf; enabling
+// excludeSelf removes auto_approve.
+export function toggleDraftAction(draft: ApprovalDraft, action: ApprovalTokenAction, excludeSelfLocked = false): ApprovalDraft {
+  const exists = draft.actions.includes(action);
+  if (exists) {
+    return { ...draft, actions: draft.actions.filter((a) => a !== action) };
+  }
+  if (action === 'auto_approve') {
+    if (excludeSelfLocked) return draft;
+    return { ...draft, actions: [...draft.actions, action], excludeSelf: false };
+  }
+  return { ...draft, actions: [...draft.actions, action] };
+}
+
+export function setDraftExcludeSelf(draft: ApprovalDraft, value: boolean, excludeSelfLocked = false): ApprovalDraft {
+  const next = excludeSelfLocked ? true : value;
+  if (next) {
+    return { ...draft, excludeSelf: true, actions: draft.actions.filter((a) => a !== 'auto_approve') };
+  }
+  return { ...draft, excludeSelf: false };
+}
+
+const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((v) => b.includes(v));
+const uniqueSorted = (values: string[]) => [...new Set(values.map((v) => v.trim()).filter(Boolean))].sort();
+
+export function draftIsModified(token: Pick<ApprovalToken, 'requested'>, draft: ApprovalDraft, choices: ApprovalOperationChoice[]): boolean {
+  const initial = initialApprovalDraft(token, choices);
+  return (
+    !sameSet(draft.operations, initial.operations) ||
+    !sameSet(draft.highRiskOperations, initial.highRiskOperations) ||
+    !sameSet(draft.actions, initial.actions) ||
+    !sameSet(draft.providers, initial.providers) ||
+    !sameSet(draft.accounts, initial.accounts) ||
+    draft.extraAccounts.trim() !== '' ||
+    !sameSet(uniqueSorted(draft.proposerTokenIds.split(',')), uniqueSorted(initial.proposerTokenIds.split(','))) ||
+    !sameSet(uniqueSorted(draft.proposerPrincipals.split(',')), uniqueSorted(initial.proposerPrincipals.split(','))) ||
+    draft.excludeSelf !== initial.excludeSelf ||
+    draft.maxApprovals.trim() !== initial.maxApprovals ||
+    draft.maxMutations.trim() !== initial.maxMutations ||
+    draft.maxMutationsPerRequest.trim() !== initial.maxMutationsPerRequest ||
+    draft.ttl !== null ||
+    draft.note.trim() !== ''
+  );
 }
 
 const TTL_OPTIONS: { ttl: string; seconds: number }[] = [
@@ -288,13 +433,11 @@ function narrowCap(name: keyof typeof CAP_LABELS, requested: number, text: strin
   return { value };
 }
 
-const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((v) => b.includes(v));
-const uniqueSorted = (values: string[]) => [...new Set(values.map((v) => v.trim()).filter(Boolean))].sort();
-
 export type ApprovalDecisionResult = { ok: true; input: ApprovalTokenDecisionInput } | { ok: false; error: string };
 
 // Turns the screen's draft into the approval body: only what narrows the
-// request is sent, so everything left alone keeps what the agent asked for.
+// request is sent, plus the opt-ins (operations, high_risk_operations,
+// confirmed_high_risk).
 export function buildApprovalDecision(
   token: Pick<ApprovalToken, 'requested'>,
   draft: ApprovalDraft,
@@ -303,32 +446,39 @@ export function buildApprovalDecision(
   const spec = token.requested.spec;
   const input: ApprovalTokenDecisionInput = {};
   const picked = new Set(draft.operations);
-  let highRiskNamed = false;
+  const escalatedPicked = new Set(draft.highRiskOperations);
 
   if (spec.scope === 'operations') {
     const selected = choices.filter((c) => picked.has(c.operation));
     if (!selected.length) return { ok: false, error: 'Pick at least one operation to grant.' };
-    highRiskNamed = selected.some((c) => c.highRisk);
     input.operations = selected.map((c) => c.operation).sort();
+    const highRiskOps = selected
+      .filter((c) => c.escalatable && !c.highRiskPayloadLocked && escalatedPicked.has(c.operation))
+      .map((c) => c.operation)
+      .sort();
+    if (highRiskOps.length) input.high_risk_operations = highRiskOps;
   } else if (spec.scope === 'request') {
-    const named = choices.filter((c) => c.highRisk && picked.has(c.operation)).map((c) => c.operation).sort();
-    if (named.length) {
-      highRiskNamed = true;
-      input.operations = named;
+    const missing = choices.filter((c) => c.highRisk && !picked.has(c.operation)).map((c) => c.operation);
+    if (missing.length) {
+      return { ok: false, error: `The request contains ${missing.join(', ')}: check it to approve, or deny.` };
     }
+    const named = choices.filter((c) => c.highRisk && picked.has(c.operation)).map((c) => c.operation).sort();
+    if (named.length) input.operations = named;
   } else if (spec.scope === 'providers') {
     const asked = spec.providers ?? [];
     const providers = uniqueSorted(draft.providers).filter((p) => asked.includes(p));
     if (!providers.length) return { ok: false, error: 'Pick at least one provider to grant.' };
     if (!sameSet(providers, asked)) input.providers = providers;
   }
-  if (highRiskNamed) {
-    if (!draft.confirmedHighRisk) return { ok: false, error: 'Confirm the high-risk operations, or uncheck them.' };
+  if (draftHasHighRisk(draft, choices)) {
     input.confirmed_high_risk = true;
   }
 
   const actions = uniqueSorted(draft.actions).filter((a) => token.requested.actions.includes(a as ApprovalTokenAction)) as ApprovalTokenAction[];
   if (!actions.length) return { ok: false, error: 'Pick at least one action the token may take.' };
+  if (actions.includes('auto_approve') && draft.excludeSelf) {
+    return { ok: false, error: 'auto_approve and exclude_self cannot both be enabled.' };
+  }
   if (!sameSet(actions, token.requested.actions)) input.actions = actions;
 
   const askedAccounts = spec.accounts ?? [];
@@ -339,6 +489,23 @@ export function buildApprovalDecision(
   } else {
     const accounts = uniqueSorted(draft.extraAccounts.split(','));
     if (accounts.length) input.accounts = accounts;
+  }
+
+  for (const [key, raw, askedList] of [
+    ['proposer_token_ids', draft.proposerTokenIds, spec.proposer_token_ids ?? []],
+    ['proposer_principals', draft.proposerPrincipals, spec.proposer_principals ?? []],
+  ] as const) {
+    const values = uniqueSorted(raw.split(','));
+    if (!values.length) {
+      if (askedList.length) return { ok: false, error: `${key.replace(/_/g, ' ')} may narrow what was asked, not drop it.` };
+      continue;
+    }
+    if (!sameSet(values, askedList)) {
+      if (askedList.length && !values.every((v) => askedList.includes(v))) {
+        return { ok: false, error: `${key.replace(/_/g, ' ')} may narrow the requested ${askedList.join(', ')}, not widen it.` };
+      }
+      input[key] = values;
+    }
   }
 
   if (draft.excludeSelf && !spec.exclude_self) input.exclude_self = true;

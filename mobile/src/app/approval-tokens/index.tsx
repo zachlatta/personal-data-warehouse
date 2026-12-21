@@ -13,6 +13,7 @@ import { useTheme } from '@/hooks/use-theme';
 import { listApprovalTokens, type ApprovalToken } from '@/lib/api';
 import {
   approvalScopeSummary,
+  approvalTokenHasAutoApprove,
   approvalTokenIsGranted,
   approvalTokenIsHighRisk,
   approvalTokenTimeLabel,
@@ -98,7 +99,8 @@ export default function ApprovalTokensScreen() {
               labels={[
                 { text: item.effective_status.replace(/_/g, ' '), color: STATUS_COLORS[item.effective_status] },
                 { text: approvalTokenTimeLabel(item, now) },
-                ...(approvalTokenIsHighRisk(item) ? [{ text: 'high risk', color: Palette.danger }] : []),
+                ...(approvalTokenHasAutoApprove(item) ? [{ text: 'auto-approve', color: theme.accent }] : []),
+                ...(approvalTokenIsHighRisk(item) ? [{ text: 'high-risk', color: Palette.danger }] : []),
               ]}
               onPress={() => router.push({ pathname: '/approval-tokens/[id]', params: { id: item.id } })}
             />

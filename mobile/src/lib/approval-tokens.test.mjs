@@ -3,13 +3,15 @@ import assert from 'node:assert/strict';
 
 import {
   APPROVAL_TOKEN_ACTOR_PREFIX,
-  approvalChoiceLabel,
-  approvalOperationChoices,
   PROPOSER_FILTER_HINT,
+  approvalChoiceLabel,
+  approvalConstraintChips,
+  approvalOperationChoices,
   approvalScopeSummary,
   approvalTokenActorBadge,
   approvalTokenBudgets,
   approvalTokenCounts,
+  approvalTokenHasAutoApprove,
   approvalTokenIsGranted,
   approvalTokenIsHighRisk,
   approvalTokenSection,
@@ -17,9 +19,16 @@ import {
   approvalTokenUseSummary,
   buildApprovalDecision,
   delegationTierFor,
+  draftHasHighRisk,
+  draftHighRiskItems,
+  draftIsModified,
   formatDuration,
   groupApprovalTokens,
   initialApprovalDraft,
+  setDraftExcludeSelf,
+  toggleDraftAction,
+  toggleDraftHighRiskPayload,
+  toggleDraftOperation,
   ttlChoices,
 } from './approval-tokens.ts';
 import {
@@ -33,10 +42,22 @@ import {
 const NOW = new Date('2026-12-20T12:00:00Z');
 
 const TIERS = [
-  { operation: 'gmail.archive_threads', tier: 'standard' },
-  { operation: 'gmail.label_threads', tier: 'standard' },
-  { operation: 'gmail.send_email', tier: 'explicit_opt_in' },
-  { operation: 'slack.send_message', tier: 'explicit_opt_in' },
+  { operation: 'gmail.archive_threads', tier: 'standard', escalatable: false, escalation_description: '' },
+  { operation: 'gmail.label_threads', tier: 'standard', escalatable: false, escalation_description: '' },
+  {
+    operation: 'calendar.create_event',
+    tier: 'standard',
+    escalatable: true,
+    escalation_description: 'Emailing attendees (send_updates != none)',
+  },
+  {
+    operation: 'google_drive.create_folder',
+    tier: 'standard',
+    escalatable: true,
+    escalation_description: 'Sharing the folder on creation (initial_permissions)',
+  },
+  { operation: 'gmail.send_email', tier: 'explicit_opt_in', escalatable: false, escalation_description: '' },
+  { operation: 'slack.send_message', tier: 'explicit_opt_in', escalatable: false, escalation_description: '' },
 ];
 
 function spec(overrides = {}) {
@@ -60,6 +81,7 @@ function token(overrides = {}) {
       actions: ['approve', 'reject'],
       ttl_seconds: 3600,
       high_risk: null,
+      high_risk_operations: null,
       ...requested,
     },
     request_expires_at: '2026-12-21T11:00:00Z',
@@ -147,7 +169,6 @@ test('the time label says what the clock means for each status', () => {
   assert.equal(approvalTokenTimeLabel(token({ effective_status: 'request_expired' }), NOW), 'Request lapsed');
   assert.equal(approvalTokenTimeLabel(token({ effective_status: 'denied' }), NOW), 'Denied');
   assert.equal(approvalTokenTimeLabel(token({ effective_status: 'revoked' }), NOW), 'Revoked');
-  // A pending row read a moment after its window closed still says lapsed.
   assert.equal(approvalTokenTimeLabel(token({ request_expires_at: '2026-12-20T11:59:00Z' }), NOW), 'Request lapsed');
 });
 
@@ -168,6 +189,41 @@ test('the scope summary names what the token reaches', () => {
     'All standard operations · proposed by workflow:example',
   );
   assert.equal(approvalScopeSummary(spec({ scope: '' })), 'No scope');
+});
+
+test('approvalConstraintChips and badges summarize non-default constraints, auto_approve, and high_risk', () => {
+  assert.deepEqual(
+    approvalConstraintChips(spec({ max_approvals: 10, accounts: ['alice@example.com'], exclude_self: true })),
+    ['max 10 approvals', 'account: alice@example.com', 'exclude self'],
+  );
+  assert.deepEqual(approvalConstraintChips(spec()), []);
+
+  assert.equal(approvalTokenHasAutoApprove(token({ requested: { actions: ['auto_approve'] } })), true);
+  assert.equal(approvalTokenHasAutoApprove(token()), false);
+  assert.equal(
+    approvalTokenHasAutoApprove(
+      token({
+        status: 'active',
+        requested: { actions: ['auto_approve', 'approve'] },
+        granted: { spec: spec({ operations: ['gmail.archive_threads'] }), actions: ['approve'] },
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    approvalTokenHasAutoApprove(
+      token({
+        status: 'active',
+        granted: { spec: spec({ operations: ['gmail.archive_threads'] }), actions: ['auto_approve'] },
+      }),
+    ),
+    true,
+  );
+
+  assert.equal(approvalTokenIsHighRisk(token()), false);
+  assert.equal(approvalTokenIsHighRisk(token({ requested: { high_risk: [] } })), false);
+  assert.equal(approvalTokenIsHighRisk(token({ requested: { high_risk: ['gmail.send_email'] } })), true);
+  assert.equal(approvalTokenIsHighRisk(token({ granted: { high_risk: ['calendar.create_event'] } })), true);
 });
 
 test('budgets show what a granted token has used against its caps', () => {
@@ -207,12 +263,6 @@ test('a token is granted once approved, whatever the clock did since; never whil
   for (const [status, effective] of [['approved', 'approved'], ['active', 'active'], ['active', 'expired'], ['revoked', 'revoked']]) {
     assert.equal(approvalTokenIsGranted(token({ status, effective_status: effective, granted: grant })), true, `${status}/${effective}`);
   }
-});
-
-test('a high-risk request is one that asks for an explicit opt-in operation', () => {
-  assert.equal(approvalTokenIsHighRisk(token()), false);
-  assert.equal(approvalTokenIsHighRisk(token({ requested: { high_risk: [] } })), false);
-  assert.equal(approvalTokenIsHighRisk(token({ requested: { high_risk: ['gmail.send_email'] } })), true);
 });
 
 test('a use reads as what the token did, and why it was refused', () => {
@@ -258,35 +308,136 @@ test('an operation the catalog does not classify is treated as explicit opt-in, 
   assert.equal(delegationTierFor('gmail.archive_threads', []), 'explicit_opt_in');
 });
 
-test('standard operations start checked; high-risk ones start unchecked', () => {
+test('requested operations including high-risk start pre-checked with Risk Banner active, and unchecking drops confirmed_high_risk', () => {
   const pending = token({
     requested: {
       spec: spec({ operations: ['gmail.archive_threads', 'gmail.send_email'] }),
       high_risk: ['gmail.send_email'],
     },
   });
-  assert.deepEqual(approvalOperationChoices(pending, TIERS), [
-    { operation: 'gmail.archive_threads', highRisk: false, defaultSelected: true, locked: false },
-    { operation: 'gmail.send_email', highRisk: true, defaultSelected: false, locked: false },
-  ]);
-  const draft = initialApprovalDraft(pending, approvalOperationChoices(pending, TIERS));
-  assert.deepEqual(draft.operations, ['gmail.archive_threads']);
-  assert.equal(draft.confirmedHighRisk, false);
+  const choices = approvalOperationChoices(pending, TIERS);
+  assert.deepEqual(
+    choices.map((c) => ({ operation: c.operation, highRisk: c.highRisk, defaultSelected: c.defaultSelected })),
+    [
+      { operation: 'gmail.archive_threads', highRisk: false, defaultSelected: true },
+      { operation: 'gmail.send_email', highRisk: true, defaultSelected: true },
+    ],
+  );
+  let draft = initialApprovalDraft(pending, choices);
+  assert.deepEqual(draft.operations, ['gmail.archive_threads', 'gmail.send_email']);
+  assert.equal(draftHasHighRisk(draft, choices), true);
+  assert.deepEqual(buildApprovalDecision(pending, draft, choices), {
+    ok: true,
+    input: { operations: ['gmail.archive_threads', 'gmail.send_email'], confirmed_high_risk: true },
+  });
+
+  // Unchecking gmail.send_email hides Risk Banner and drops confirmed_high_risk.
+  draft = toggleDraftOperation(draft, choices[1]);
+  assert.equal(draftHasHighRisk(draft, choices), false);
+  assert.deepEqual(buildApprovalDecision(pending, draft, choices), {
+    ok: true,
+    input: { operations: ['gmail.archive_threads'] },
+  });
 });
 
-test('the server high_risk list wins even when the catalog is missing', () => {
-  const pending = token({ requested: { spec: spec({ operations: ['slack.send_message'] }), high_risk: ['slack.send_message'] } });
-  assert.deepEqual(approvalOperationChoices(pending, []), [
-    { operation: 'slack.send_message', highRisk: true, defaultSelected: false, locked: false },
+test('escalatable standard operations expose escalation_description and emit high_risk_operations cleanly', () => {
+  const pending = token({
+    requested: {
+      spec: spec({ operations: ['calendar.create_event', 'google_drive.create_folder', 'gmail.archive_threads'] }),
+      high_risk: ['calendar.create_event'],
+      high_risk_operations: ['calendar.create_event'],
+    },
+  });
+  const choices = approvalOperationChoices(pending, TIERS);
+  const cal = choices.find((c) => c.operation === 'calendar.create_event');
+  const drive = choices.find((c) => c.operation === 'google_drive.create_folder');
+  assert.equal(cal.escalatable, true);
+  assert.equal(cal.escalationDescription, 'Emailing attendees (send_updates != none)');
+  assert.equal(cal.highRiskPayloadRequested, true);
+  assert.equal(drive.escalatable, true);
+  assert.equal(drive.highRiskPayloadRequested, false);
+
+  let draft = initialApprovalDraft(pending, choices);
+  assert.deepEqual(draft.highRiskOperations, ['calendar.create_event']);
+  assert.deepEqual(draftHighRiskItems(draft, choices), [
+    { operation: 'calendar.create_event', why: 'Emailing attendees (send_updates != none)', kind: 'escalated_payload' },
   ]);
+  assert.deepEqual(buildApprovalDecision(pending, draft, choices), {
+    ok: true,
+    input: {
+      operations: ['calendar.create_event', 'gmail.archive_threads', 'google_drive.create_folder'],
+      high_risk_operations: ['calendar.create_event'],
+      confirmed_high_risk: true,
+    },
+  });
+
+  // Enabling google_drive.create_folder escalated payload adds it.
+  draft = toggleDraftHighRiskPayload(draft, drive);
+  assert.deepEqual(buildApprovalDecision(pending, draft, choices).input.high_risk_operations, [
+    'calendar.create_event',
+    'google_drive.create_folder',
+  ]);
+
+  // Unchecking parent op clears its escalated payload toggle too.
+  draft = toggleDraftOperation(draft, cal);
+  draft = toggleDraftHighRiskPayload(draft, drive);
+  assert.equal(draftHasHighRisk(draft, choices), false);
+  assert.deepEqual(buildApprovalDecision(pending, draft, choices), {
+    ok: true,
+    input: { operations: ['gmail.archive_threads', 'google_drive.create_folder'] },
+  });
 });
 
-test('a request-scoped token lists its target request operations: standard ones locked in, high-risk ones to opt into', () => {
+test('auto_approve and exclude_self are mutually exclusive in the draft model', () => {
+  const pending = token({
+    requested: {
+      spec: spec({ operations: ['gmail.archive_threads'] }),
+      actions: ['auto_approve', 'approve'],
+    },
+  });
+  const choices = approvalOperationChoices(pending, TIERS);
+  let draft = initialApprovalDraft(pending, choices);
+  assert.equal(draft.actions.includes('auto_approve'), true);
+  assert.equal(draft.excludeSelf, false);
+
+  draft = setDraftExcludeSelf(draft, true);
+  assert.equal(draft.excludeSelf, true);
+  assert.equal(draft.actions.includes('auto_approve'), false);
+  assert.deepEqual(buildApprovalDecision(pending, draft, choices), {
+    ok: true,
+    input: { operations: ['gmail.archive_threads'], actions: ['approve'], exclude_self: true },
+  });
+
+  draft = toggleDraftAction(draft, 'auto_approve');
+  assert.equal(draft.actions.includes('auto_approve'), true);
+  assert.equal(draft.excludeSelf, false);
+  assert.deepEqual(buildApprovalDecision(pending, draft, choices), {
+    ok: true,
+    input: { operations: ['gmail.archive_threads'] },
+  });
+
+  // Manually forcing both returns a validation error.
+  const both = { ...draft, excludeSelf: true };
+  const err = buildApprovalDecision(pending, both, choices);
+  assert.equal(err.ok, false);
+  assert.match(err.error, /auto_approve and exclude_self/);
+});
+
+test('a request-scoped token starts with high-risk operations checked and Risk Banner active', () => {
   const pending = token({ requested: { spec: spec({ scope: 'request', request_id: 'req_1' }) } });
-  assert.deepEqual(approvalOperationChoices(pending, TIERS, ['gmail.send_email', 'gmail.archive_threads', 'gmail.archive_threads']), [
-    { operation: 'gmail.archive_threads', highRisk: false, defaultSelected: true, locked: true },
-    { operation: 'gmail.send_email', highRisk: true, defaultSelected: false, locked: false },
-  ]);
+  const target = ['gmail.archive_threads', 'gmail.send_email'];
+  const choices = approvalOperationChoices(pending, TIERS, target);
+  const draft = initialApprovalDraft(pending, choices);
+  assert.equal(draftHasHighRisk(draft, choices), true);
+  assert.deepEqual(buildApprovalDecision(pending, draft, choices), {
+    ok: true,
+    input: { operations: ['gmail.send_email'], confirmed_high_risk: true },
+  });
+
+  const unchecked = toggleDraftOperation(draft, choices[1]);
+  const blocked = buildApprovalDecision(pending, unchecked, choices);
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error, /contains gmail.send_email/);
 });
 
 test('a request-scoped target whose payload shares or mails is high risk, with the server reason', () => {
@@ -296,20 +447,12 @@ test('a request-scoped target whose payload shares or mails is high risk, with t
     { operation: 'google_drive.create_folder', provider: 'google_drive', tier: 'explicit_opt_in', reason },
     { operation: 'gmail.archive_threads', provider: 'gmail', tier: 'standard' },
   ];
-  assert.deepEqual(approvalOperationChoices(pending, TIERS, ['google_drive.create_folder', 'gmail.archive_threads'], targetTiers), [
-    { operation: 'gmail.archive_threads', highRisk: false, defaultSelected: true, locked: true },
-    { operation: 'google_drive.create_folder', highRisk: true, defaultSelected: false, locked: false, reason },
-  ]);
-});
-
-test('the operation row names why a payload made it high risk', () => {
-  const pending = token({ requested: { spec: spec({ scope: 'request', request_id: 'req_1' }) } });
-  const reason = 'calendar.create_event with attendees and send_updates other than none emails the attendees and requires explicit opt-in';
-  const [event] = approvalOperationChoices(pending, TIERS, ['calendar.create_event'], [
-    { operation: 'calendar.create_event', provider: 'google_calendar', tier: 'explicit_opt_in', reason },
-  ]);
-  assert.equal(approvalChoiceLabel(event), `calendar.create_event — ${reason}`);
-  assert.equal(approvalChoiceLabel({ operation: 'gmail.send_email' }), 'gmail.send_email');
+  const choices = approvalOperationChoices(pending, TIERS, ['google_drive.create_folder', 'gmail.archive_threads'], targetTiers);
+  const folder = choices.find((c) => c.operation === 'google_drive.create_folder');
+  assert.equal(folder.highRisk, true);
+  assert.equal(folder.defaultSelected, true);
+  assert.equal(folder.reason, reason);
+  assert.equal(approvalChoiceLabel(folder), `google_drive.create_folder — ${reason}`);
 });
 
 test('the exclude_self hint points at naming proposers as the stronger control', () => {
@@ -339,45 +482,21 @@ function approve(pending, edit = () => {}, target) {
 }
 
 test('approving as asked sends the standard operations and nothing it does not need', () => {
-  assert.deepEqual(approve(token()), {
+  const pending = token();
+  const choices = approvalOperationChoices(pending, TIERS);
+  const draft = initialApprovalDraft(pending, choices);
+  assert.equal(draftIsModified(pending, draft, choices), false);
+  assert.deepEqual(buildApprovalDecision(pending, draft, choices), {
     ok: true,
     input: { operations: ['gmail.archive_threads', 'gmail.label_threads'] },
   });
+  draft.ttl = '15m';
+  assert.equal(draftIsModified(pending, draft, choices), true);
 });
 
-test('a high-risk operation is left out of the grant unless it is checked', () => {
-  const pending = token({
-    requested: { spec: spec({ operations: ['gmail.archive_threads', 'gmail.send_email'] }), high_risk: ['gmail.send_email'] },
-  });
-  assert.deepEqual(approve(pending), { ok: true, input: { operations: ['gmail.archive_threads'] } });
-});
-
-test('a checked high-risk operation needs the explicit confirmation', () => {
-  const pending = token({
-    requested: { spec: spec({ operations: ['gmail.archive_threads', 'gmail.send_email'] }), high_risk: ['gmail.send_email'] },
-  });
-  const unconfirmed = approve(pending, (d) => d.operations.push('gmail.send_email'));
-  assert.equal(unconfirmed.ok, false);
-  assert.match(unconfirmed.error, /confirm/i);
-  assert.deepEqual(
-    approve(pending, (d) => {
-      d.operations.push('gmail.send_email');
-      d.confirmedHighRisk = true;
-    }),
-    { ok: true, input: { operations: ['gmail.archive_threads', 'gmail.send_email'], confirmed_high_risk: true } },
-  );
-});
-
-test('the confirmation alone grants nothing high-risk', () => {
-  const pending = token({
-    requested: { spec: spec({ operations: ['gmail.archive_threads', 'gmail.send_email'] }), high_risk: ['gmail.send_email'] },
-  });
-  assert.deepEqual(approve(pending, (d) => { d.confirmedHighRisk = true; }), { ok: true, input: { operations: ['gmail.archive_threads'] } });
-});
-
-test('a request made only of high-risk operations cannot be approved with none checked', () => {
+test('a request cannot be approved with zero operations checked', () => {
   const pending = token({ requested: { spec: spec({ operations: ['gmail.send_email'] }), high_risk: ['gmail.send_email'] } });
-  const result = approve(pending);
+  const result = approve(pending, (d) => { d.operations = []; });
   assert.equal(result.ok, false);
   assert.match(result.error, /at least one operation/i);
 });
@@ -385,21 +504,6 @@ test('a request made only of high-risk operations cannot be approved with none c
 test('an operation the agent never asked for cannot be smuggled into the grant', () => {
   const result = approve(token(), (d) => d.operations.push('gmail.delete_label'));
   assert.deepEqual(result, { ok: true, input: { operations: ['gmail.archive_threads', 'gmail.label_threads'] } });
-});
-
-test('a request-scoped approval names only the confirmed high-risk operations of the target', () => {
-  const pending = token({ requested: { spec: spec({ scope: 'request', request_id: 'req_1' }) } });
-  const target = ['gmail.archive_threads', 'gmail.send_email'];
-  const blocked = approve(pending, (d) => d.operations.push('gmail.send_email'), target);
-  assert.equal(blocked.ok, false);
-  assert.deepEqual(
-    approve(pending, (d) => { d.operations.push('gmail.send_email'); d.confirmedHighRisk = true; }, target),
-    { ok: true, input: { operations: ['gmail.send_email'], confirmed_high_risk: true } },
-  );
-  // Nothing high-risk checked: the server decides the target as asked.
-  assert.deepEqual(approve(pending, () => {}, target), { ok: true, input: {} });
-  // Locked standard operations cannot be unchecked into a narrower request grant.
-  assert.deepEqual(approve(pending, (d) => { d.operations = []; }, target), { ok: true, input: {} });
 });
 
 test('actions narrow to a non-empty subset of what was asked', () => {
@@ -424,7 +528,6 @@ test('caps may tighten what was asked, never loosen or drop it', () => {
     assert.equal(result.ok, false, bad);
     assert.match(result.error, /approvals/i);
   }
-  // No cap was asked: one may be added, and blank or 0 keeps none.
   assert.deepEqual(approve(token(), (d) => { d.maxMutations = '50'; d.maxMutationsPerRequest = ' 10 '; }).input, {
     operations: ['gmail.archive_threads', 'gmail.label_threads'],
     max_mutations: 50,
@@ -510,7 +613,7 @@ test('get reads one token with its uses and the delegation tiers', async () => {
   assert.equal(calls[0].url, 'https://pdw.example.com/api/mutations/approval-tokens/a%2Fb');
   assert.deepEqual(result.uses, []);
   assert.equal(result.unclaimed_approved_requests_count, 2);
-  assert.equal(result.delegation_tiers.length, 4);
+  assert.equal(result.delegation_tiers.length, 6);
 });
 
 test('approve and deny say they were decided on the phone', async () => {

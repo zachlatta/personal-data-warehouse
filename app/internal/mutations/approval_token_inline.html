@@ -17,7 +17,7 @@
     display: inline-flex; align-items: center; justify-content: center; font: 600 13px/1 var(--font);
     color: var(--on-accent); background: var(--accent); border-radius: var(--radius-sm); padding: 0 14px; min-height: 34px; text-decoration: none;
   }
-  details.secret { border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 10px; }
+  details.secret { border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 10px; margin-top: 6px; }
   details.secret summary { cursor: pointer; color: var(--text-2); font-size: 12.5px; }
 </style>
 </head>
@@ -87,16 +87,11 @@
     tell({ state: "decided", status: status });
   }
 
-  function header(token) {
+  function decidedHeader(token) {
     var head = h("div", "");
-    var title = h("strong", "", (token.requested_by_client || "An agent") + " asks for a temporary approval token");
-    head.appendChild(title);
+    head.appendChild(h("strong", "", (token.requested_by_client || "An agent") + " asks for a temporary approval token"));
     head.appendChild(h("div", "note", T.requesterText(token)));
     if (token.reason) head.appendChild(h("p", "mreason", token.reason));
-    var requested = token.requested || {};
-    head.appendChild(h("div", "note", "Asked for " + T.scopeSummary(requested.spec) + " · " + (requested.actions || []).join(", ") +
-      " · " + T.capsSummary(requested.spec) + " · TTL " + T.formatTTL(requested.ttl_seconds) +
-      " · request " + T.remainingText(token.request_expires_at)));
     return head;
   }
 
@@ -115,14 +110,18 @@
     }
     var token = PAGE.detail.approval_token || {};
     var status = T.effectiveStatus(token);
-    box.appendChild(header(token));
     if (status !== "pending") {
+      box.appendChild(decidedHeader(token));
       box.appendChild(h("p", "note", "This request is " + status.replace(/_/g, " ") + "."));
       box.appendChild(openLink());
       tell({ state: "decided", status: status });
       return;
     }
-    var view = Form.renderApprovalForm(PAGE.detail, { via: "inline" });
+    var view = Form.renderApprovalForm(PAGE.detail, {
+      via: "inline",
+      showRequester: true,
+      onChange: function () { tell({ state: "resized" }); }
+    });
     box.appendChild(view.node);
     var bearer = storedToken();
     if (bearer) bearerDecision(view, bearer); else secretDecision(view, "");
@@ -130,7 +129,10 @@
   }
 
   // Zach already unlocked PDW in this browser: decide with that session.
+  // Standard grants approve in one click; high-risk grants keep a crisp
+  // inline confirmation step naming the exact high-risk items first.
   function bearerDecision(view, bearer) {
+    var slot = view.actionsSlot;
     var bar = h("div", "at-actions");
     var busy = false;
     function send(action, body) {
@@ -146,6 +148,7 @@
           busy = false;
           if (res.status === 401 || res.status === 403) {
             if (bar.parentNode) bar.parentNode.removeChild(bar);
+            closeConfirm();
             secretDecision(view, "Your stored PDW login was refused here.");
             return;
           }
@@ -154,10 +157,6 @@
         });
       }).catch(function (e) { busy = false; view.setError(e.message || "could not reach PDW"); });
     }
-    // Two steps: a stored login means one click could decide, so Approve
-    // only opens a summary of what would be granted, and a separate
-    // Confirm approval button sends it. A single blind click (a framing
-    // page steering the pointer) never approves.
     var confirmPanel = null;
     function closeConfirm() {
       if (confirmPanel && confirmPanel.parentNode) confirmPanel.parentNode.removeChild(confirmPanel);
@@ -167,24 +166,30 @@
       var out = view.readApproval();
       if (out.error) { view.setError(out.error); tell({ state: "resized" }); return; }
       closeConfirm();
-      confirmPanel = confirmSummary(out.body);
-      confirmPanel.appendChild(button("Confirm approval", "primary approve", function () {
+      if (!out.body.confirmed_high_risk) {
+        send("approve", out.body);
+        return;
+      }
+      confirmPanel = confirmSummary(out.body, T.formHighRiskItems(view.form));
+      var confirmBar = h("div", "at-actions");
+      confirmBar.appendChild(button("Confirm approval", "primary approve", function () {
         var body = out.body;
         closeConfirm();
         send("approve", body);
       }));
-      confirmPanel.appendChild(button("Cancel", "", function () { closeConfirm(); tell({ state: "resized" }); }));
-      box.appendChild(confirmPanel);
+      confirmBar.appendChild(button("Cancel", "", function () { closeConfirm(); tell({ state: "resized" }); }));
+      confirmPanel.appendChild(confirmBar);
+      slot.appendChild(confirmPanel);
       tell({ state: "confirm" });
     }));
     bar.appendChild(button("Deny", "danger", function () { closeConfirm(); send("deny", view.readDeny()); }));
     bar.appendChild(h("span", "note", "Signed in to PDW in this browser."));
-    box.appendChild(bar);
+    slot.appendChild(bar);
   }
 
-  // confirmSummary is what approving would grant: the asked spec with the
-  // form's narrowing applied, its TTL, and every high-risk operation.
-  function confirmSummary(body) {
+  // confirmSummary lists the exact high-risk items (explicit opt-in ops and
+  // escalated payloads) that approving will grant.
+  function confirmSummary(body, highRiskItems) {
     var token = PAGE.detail.approval_token || {};
     var requested = token.requested || {};
     var spec = {};
@@ -193,23 +198,24 @@
     for (key in (body || {})) if (key !== "note" && key !== "decided_via" && key !== "confirmed_high_risk" && key !== "actions" && key !== "ttl") spec[key] = body[key];
     var ttl = (body && body.ttl) || T.formatTTL(requested.ttl_seconds);
     var actions = (body && body.actions) || requested.actions || [];
-    var high = [];
-    var tiers = {};
-    (PAGE.detail.delegation_tiers || []).forEach(function (e) { tiers[e.operation] = e.tier; });
-    var target = PAGE.detail.target_request;
-    if (target && target.operations) target.operations.forEach(function (o) { if (o.tier !== "standard") high.push(o.operation + (o.reason ? " (" + o.reason + ")" : "")); });
-    (spec.operations || []).forEach(function (op) { if (tiers[op] !== "standard" && high.indexOf(op) < 0) high.push(op); });
     var panel = h("div", "at-confirm");
     panel.setAttribute("role", "alertdialog");
-    panel.appendChild(h("strong", "", "Confirm this approval"));
+    panel.appendChild(h("strong", "", "Confirm high-risk approval"));
     panel.appendChild(h("div", "note", "Grants " + T.scopeSummary(spec) + " · " + actions.join(", ") + " · " + T.capsSummary(spec) + " · TTL " + ttl));
-    if (high.length) panel.appendChild(h("p", "bad", "High risk: " + high.join(", ") + (body && body.confirmed_high_risk ? " (confirmed)" : " (not granted unless confirmed)")));
-    else panel.appendChild(h("div", "note", "No high-risk operations."));
+    var list = h("ul", "atf-risk-list");
+    (highRiskItems || []).forEach(function (item) {
+      var li = h("li");
+      li.appendChild(h("strong", "", item.label));
+      li.appendChild(document.createTextNode(" — " + item.why));
+      list.appendChild(li);
+    });
+    panel.appendChild(list);
     return panel;
   }
 
   // No session here: send Zach to PDW, or let him type PDW_SECRET_TOKEN.
   function secretDecision(view, why) {
+    var slot = view.actionsSlot;
     var wrap = h("div", "");
     if (why) wrap.appendChild(h("p", "note", why));
     var primary = h("div", "row");
@@ -220,7 +226,7 @@
     if (PAGE.locked) {
       more.appendChild(h("p", "bad", "Too many wrong secrets: open the request in PDW to decide it."));
       wrap.appendChild(more);
-      box.appendChild(wrap);
+      slot.appendChild(wrap);
       return;
     }
     var secret = h("input", "atf-text");
@@ -264,7 +270,7 @@
     more.appendChild(bar);
     more.appendChild(left);
     wrap.appendChild(more);
-    box.appendChild(wrap);
+    slot.appendChild(wrap);
   }
 
   render();

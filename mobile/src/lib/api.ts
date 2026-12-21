@@ -361,6 +361,7 @@ export type ApprovalTokenSpec = {
   proposer_token_ids?: string[];
   proposer_principals?: string[];
   exclude_self?: boolean;
+  high_risk_operations?: string[];
   max_approvals: number;
   max_mutations: number;
   max_mutations_per_request: number;
@@ -378,10 +379,25 @@ export type ApprovalToken = {
   requested_by_principal: string;
   reason: string;
   // high_risk lists the explicit opt-in operations (external communication,
-  // sharing, destruction); null when there are none.
-  requested: { spec: ApprovalTokenSpec; actions: ApprovalTokenAction[]; ttl_seconds: number; high_risk: string[] | null };
+  // sharing, destruction) and requested escalated payloads; null when none.
+  requested: {
+    spec: ApprovalTokenSpec;
+    actions: ApprovalTokenAction[];
+    ttl_seconds: number;
+    high_risk: string[] | null;
+    high_risk_operations?: string[] | null;
+    escalatable_high_risk?: string[] | null;
+    auto_approve?: boolean;
+  };
   request_expires_at: string | null;
-  granted: { spec: ApprovalTokenSpec; actions: ApprovalTokenAction[]; ttl_seconds: number; confirmed_high_risk: boolean; high_risk: string[] | null };
+  granted: {
+    spec: ApprovalTokenSpec;
+    actions: ApprovalTokenAction[];
+    ttl_seconds: number;
+    confirmed_high_risk: boolean;
+    high_risk: string[] | null;
+    auto_approve?: boolean;
+  };
   decided_at: string | null;
   decided_by: string;
   decided_via: string;
@@ -416,13 +432,21 @@ export type ApprovalTokenUse = {
 
 export type DelegationTier = 'forbidden' | 'explicit_opt_in' | 'standard';
 
+export type DelegationTierEntry = {
+  operation: string;
+  provider?: string;
+  tier: DelegationTier;
+  escalatable?: boolean;
+  escalation_description?: string;
+};
+
 export type ApprovalTokenDetail = {
   approval_token: ApprovalToken;
   uses: ApprovalTokenUse[];
   // This token's approvals no worker has claimed yet: what revoking it now
   // sends back to review.
   unclaimed_approved_requests_count: number;
-  delegation_tiers: { operation: string; tier: DelegationTier }[];
+  delegation_tiers: DelegationTierEntry[];
   // A request-scoped token's target: its operations at their payload-aware
   // tier, with why a standard one is explicit opt-in there.
   target_request?: { id: string; exists: boolean; operations: ApprovalTokenTargetOperation[] } | null;
@@ -431,12 +455,13 @@ export type ApprovalTokenDetail = {
 export type ApprovalTokenTargetOperation = { operation: string; provider: string; tier: DelegationTier; reason?: string };
 
 // Zach's approval: every field left out keeps what the agent asked for; a
-// field sent may only narrow it. An explicit opt-in operation is granted only
-// when operations names it and confirmed_high_risk is true.
+// field sent may only narrow it. An explicit opt-in operation or escalated
+// payload is granted only when named and confirmed_high_risk is true.
 export type ApprovalTokenDecisionInput = {
   scope?: ApprovalTokenScope;
   request_id?: string;
   operations?: string[];
+  high_risk_operations?: string[];
   providers?: string[];
   accounts?: string[];
   proposer_token_ids?: string[];

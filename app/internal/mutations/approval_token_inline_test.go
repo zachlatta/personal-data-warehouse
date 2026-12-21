@@ -357,9 +357,11 @@ func TestWebInlineBearerDecidesThroughTheReviewAPI(t *testing.T) {
 	}
 }
 
-// The frame's own script, in a mock host: high-risk operations start
-// unchecked, and a browser already unlocked in PDW decides with its stored
-// bearer, no password; without one it offers PDW first and the secret second.
+// The frame's own script, in a mock host: requested operations (including
+// high-risk) start pre-checked with the narrowing drawer collapsed; an
+// unlocked browser approves standard grants in one click, keeps an inline
+// confirmation step for high-risk grants, and without a stored bearer offers
+// PDW first and the secret fallback second.
 func TestApprovalTokenInlineFrameDefaultsAndDecisionPaths(t *testing.T) {
 	e := newInlineApprovalEnv(t)
 	id := e.request(archiveAndSend)
@@ -377,30 +379,55 @@ function frame(stored, posts) {
   } });
 }
 
-// Unlocked browser: Approve posts to the review API with the stored bearer.
+// 1. Unlocked browser with high-risk op checked: drawer starts collapsed,
+// Risk Banner is visible, Approve opens inline confirmation, Confirm posts
+// confirmed_high_risk: true.
 const posts = [];
 const f = frame("zach-root-secret", posts);
 const box = f.document.getElementById("box");
 await f.next((m) => m.source === "pdw-inline-approval-token" && m.state === "ready", "ready");
+const drawer = walk(box, (n) => n.tagName === "DETAILS" && (n.className || "").includes("atf-narrow"))[0];
+if (!drawer) fail("no narrowing drawer");
+if (drawer.open) fail("narrowing drawer starts open");
 const ops = Object.fromEntries(walk(box, (n) => n.tagName === "INPUT" && n.getAttribute("data-op")).map((n) => [n.getAttribute("data-op"), n]));
-if (ops["gmail.send_email"].checked) fail("the high-risk operation starts checked");
+if (!ops["gmail.send_email"].checked) fail("requested high-risk op should start pre-checked");
 if (ops["gmail.send_email"].getAttribute("data-high-risk") !== "true") fail("the high-risk operation is not marked");
 if (!ops["gmail.archive_threads"].checked) fail("the standard operation starts unchecked");
-if (!box.textContent.includes("External / Destructive — opt-in required")) fail("no high-risk badge");
+const banner = walk(box, (n) => (n.className || "").includes("atf-risk-banner"))[0];
+if (!banner || banner.hidden) fail("risk banner should be visible while high-risk op is checked");
+if (!box.textContent.includes("High-risk permissions included")) fail("no risk banner heading");
 if (box.textContent.includes("Or approve here with PDW secret")) fail("asked for the secret while unlocked");
 byText(box, "BUTTON", "Approve").click();
 await f.next((m) => m.state === "confirm", "confirm");
-if (posts.length) fail("one click approved without confirmation");
-if (!box.textContent.includes("Confirm this approval") || !box.textContent.includes("TTL")) fail("no confirmation summary: " + box.textContent);
+if (posts.length) fail("one click approved high-risk without confirmation");
+if (!box.textContent.includes("Confirm high-risk approval") || !box.textContent.includes("gmail.send_email")) fail("no confirmation summary: " + box.textContent);
 byText(box, "BUTTON", "Confirm approval").click();
 const decided = await f.next((m) => m.state === "decided", "decided");
 if (decided.status !== "approved") fail("decided " + JSON.stringify(decided));
 if (posts.length !== 1 || posts[0].path !== "/api/mutations/approval-tokens/" + data.id + "/approve") fail("posts " + JSON.stringify(posts));
 if (posts[0].init.headers.Authorization !== "Bearer web-inline:zach-root-secret") fail("auth " + posts[0].init.headers.Authorization);
 const body = JSON.parse(posts[0].init.body);
-if (body.decided_via !== "inline" || JSON.stringify(body.operations) !== '["gmail.archive_threads"]' || body.confirmed_high_risk) fail("body " + posts[0].init.body);
+if (body.decided_via !== "inline" || JSON.stringify(body.operations) !== '["gmail.archive_threads","gmail.send_email"]' || body.confirmed_high_risk !== true) fail("body " + posts[0].init.body);
 
-// No stored session: PDW link first, secret form second, posting form fields.
+// 2. Unlocked browser after unchecking high-risk op (standard grant): Risk
+// Banner hides and Approve submits directly in ONE click (no double-confirm).
+const stdPosts = [];
+const s = frame("zach-root-secret", stdPosts);
+const sbox = s.document.getElementById("box");
+await s.next((m) => m.state === "ready", "std ready");
+const sops = Object.fromEntries(walk(sbox, (n) => n.tagName === "INPUT" && n.getAttribute("data-op")).map((n) => [n.getAttribute("data-op"), n]));
+sops["gmail.send_email"].checked = false;
+for (const fn of sops["gmail.send_email"].listeners.change || []) fn({ type: "change", target: sops["gmail.send_email"] });
+const sbanner = walk(sbox, (n) => (n.className || "").includes("atf-risk-banner"))[0];
+if (!sbanner || !sbanner.hidden) fail("risk banner should hide when high-risk op is unchecked");
+byText(sbox, "BUTTON", "Approve").click();
+const sdecided = await s.next((m) => m.state === "decided", "std decided");
+if (sdecided.status !== "approved") fail("std decided " + JSON.stringify(sdecided));
+if (stdPosts.length !== 1) fail("standard grant did not submit in one click: " + JSON.stringify(stdPosts));
+const sbody = JSON.parse(stdPosts[0].init.body);
+if (sbody.decided_via !== "inline" || JSON.stringify(sbody.operations) !== '["gmail.archive_threads"]' || sbody.confirmed_high_risk) fail("std body " + stdPosts[0].init.body);
+
+// 3. No stored session: PDW link first, secret form second, posting form fields.
 const sposts = [];
 const g = frame("", sposts);
 const gbox = g.document.getElementById("box");
