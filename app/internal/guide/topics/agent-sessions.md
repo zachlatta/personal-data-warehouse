@@ -131,7 +131,7 @@ Subagent sessions are `is_sidechain = 1` and `entrypoint = 'subagent'`, with the
 session id in `parent_uuid`. A session copied out of an Intelligence V2 run has
 `session_id = 'intelligence-run-<run id>-<agy session id>'` and `entrypoint =
 'intelligence_run'`: the guest agent's own account, never Zach's words (`background`), with
-no title or cwd.
+no title, cwd or parent taken from a native session.
 
 ## Pairing tool calls with results
 
