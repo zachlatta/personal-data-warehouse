@@ -182,20 +182,10 @@ func requestTargetOf(ctx context.Context, q sqlQueryer, requestID string) (reque
 		}
 		t.Exists = true
 		if op.Valid {
-			t.Mutations = append(t.Mutations, targetMutation{Operation: op.String, Provider: provider.String, Payload: decodePayload(payload.String)})
+			t.Mutations = append(t.Mutations, targetMutation{Operation: op.String, Provider: provider.String, Payload: decodeJSONMap([]byte(payload.String))})
 		}
 	}
 	return t, rows.Err()
-}
-
-// decodePayload reads a stored payload; an unreadable one is empty, which
-// never escalates a tier but is still judged by its operation's tier.
-func decodePayload(raw string) map[string]any {
-	out := map[string]any{}
-	if raw != "" {
-		_ = json.Unmarshal([]byte(raw), &out)
-	}
-	return out
 }
 
 // sqlReader both queries and reads one row: *sql.DB and *sql.Tx.
@@ -945,7 +935,7 @@ func loadRequestFacts(ctx context.Context, q sqlQueryer, ids []string, lock bool
 		if err := mrows.Scan(&requestID, &m.ID, &m.Provider, &m.Operation, &m.Account, &m.Status, &m.Error, &m.NotBefore, &payload); err != nil {
 			return nil, err
 		}
-		m.Payload = decodePayload(payload)
+		m.Payload = decodeJSONMap([]byte(payload))
 		f := out[requestID]
 		f.Mutations = append(f.Mutations, m)
 		out[requestID] = f

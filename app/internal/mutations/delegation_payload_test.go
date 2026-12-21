@@ -14,7 +14,7 @@ func decoded(t *testing.T, payload map[string]any) map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return decodePayload(string(raw))
+	return decodeJSONMap(raw)
 }
 
 func TestDelegationTierForMutationEscalatesExternalAndDestructivePayloads(t *testing.T) {
