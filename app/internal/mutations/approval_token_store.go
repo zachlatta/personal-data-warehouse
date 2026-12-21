@@ -314,7 +314,7 @@ func (s *PostgresStore) CreateApprovalTokenRequest(ctx context.Context, in newAp
 		return ApprovalToken{}, "", err
 	}
 	if replacesID != "" {
-		owner := ApprovalTokenOwner{TokenID: in.TokenID, Root: in.IsRoot || in.TokenID == ""}
+		owner := ApprovalTokenOwner{TokenID: in.TokenID, Root: in.IsRoot}
 		if err := applyApprovalTokenReplacement(ctx, tx, id, replacesID, replacesReason, in.Client, owner, now); err != nil {
 			return ApprovalToken{}, "", err
 		}
@@ -405,16 +405,13 @@ func recordApprovalTokenAttemptTx(ctx context.Context, tx *sql.Tx, tokenID, outc
 }
 
 func checkApprovalTokenOwnership(token ApprovalToken, owner ApprovalTokenOwner, verb string) error {
-	if token.RequestedByTokenID != "" {
-		if owner.TokenID != token.RequestedByTokenID {
-			return &ApprovalTokenInputError{Status: http.StatusForbidden, Message: fmt.Sprintf("only the token that asked for this approval token can %s it", verb)}
-		}
+	if owner.owns(token) {
 		return nil
 	}
-	if !owner.Root {
-		return &ApprovalTokenInputError{Status: http.StatusForbidden, Message: fmt.Sprintf("only the master secret, which asked for this approval token, can %s it", verb)}
+	if token.RequestedByTokenID != "" {
+		return &ApprovalTokenInputError{Status: http.StatusForbidden, Message: fmt.Sprintf("only the token that asked for this approval token can %s it", verb)}
 	}
-	return nil
+	return &ApprovalTokenInputError{Status: http.StatusForbidden, Message: fmt.Sprintf("only the master secret, which asked for this approval token, can %s it", verb)}
 }
 
 func approvalTokenWithdrawRefusal(token ApprovalToken, status, verb string) error {

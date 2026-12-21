@@ -984,3 +984,22 @@ func TestApprovalTokenWithdrawnHookFiresOnWithdrawAndPendingReplace(t *testing.T
 		t.Fatalf("withdrawn fired unexpectedly for denied replacement: %+v", withdrawn)
 	}
 }
+
+func TestApprovalTokenReplaceOfAMasterSecretAskNeedsTheMasterSecret(t *testing.T) {
+	e := newApprovalEnv(t)
+	root := caller{scope: auth.ScopeRoot}
+	status, body := e.call(http.MethodPost, ApprovalTokenRequestsPath, root, baseRequest(nil))
+	if status != http.StatusCreated {
+		t.Fatalf("root ask = %d: %v", status, body)
+	}
+	id := body["id"].(string)
+	replace := baseRequest(map[string]any{"replaces_token_id": id, "replaces_reason": "narrower scope"})
+
+	// A caller with no token id that is not the master secret owns nothing.
+	if status, body := e.call(http.MethodPost, ApprovalTokenRequestsPath, caller{scope: auth.ScopeFull}, replace); status != http.StatusForbidden {
+		t.Fatalf("full-scope replace of a master-secret ask = %d: %v, want 403", status, body)
+	}
+	if status, body := e.call(http.MethodPost, ApprovalTokenRequestsPath, root, replace); status != http.StatusCreated || body["replaced_token_status"] != ApprovalTokenWithdrawn {
+		t.Fatalf("root replace of its own ask = %d: %v", status, body)
+	}
+}
