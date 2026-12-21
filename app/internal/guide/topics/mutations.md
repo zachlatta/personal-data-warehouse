@@ -207,6 +207,26 @@ on) or `permanent`. It does not change the
   (a person must check the address book before anything is proposed again).
 - Do not retry one mutation across both surfaces{{if .CLI}} (CLI and MCP){{end}}; check the queue first.
 
+## Deciding requests for Zach: approval tokens
+
+When a task must decide many mutation requests (inbox triage, a calendar cleanup), ask Zach
+for a temporary approval token rather than waiting on each request. {{if .CLI}}The flow:
+
+1. `pdw approval-token request --operation gmail.archive_threads --actions approve,reject
+   --max-approvals 20 --ttl 2h --reason '<what and why>'`. Ask for the narrowest scope that
+   works: one `--request`, named `--operation`s, or a `--provider`; add `--account` and
+   `--exclude-self`. Sending, sharing and deleting are explicit opt-in: only a named
+   `--operation` Zach confirms covers one. It prints a review link for Zach.
+2. `pdw approval-token claim <id> --wait 15m` (exit 3: still waiting for Zach).
+3. `pdw approval-token list --eligible`, `show <request>`, `approve <request>
+   --expected-revision N`, `reject <request> --reason '...'`, `remove <request> <mutation>`.
+4. `pdw approval-token revoke` when the task is done.
+
+The claim secret and the token live in `~/.config/pdw/approval-tokens/` (mode 0600) and
+are never printed: do not cat, paste, log or pass them on a command line. A 403 or 409 is
+the grant's edge, not an obstacle: leave that request for Zach.
+{{else}}It needs the `pdw` CLI (`pdw approval-token --help`); MCP has no approval-token tool.
+{{end}}
 ## Check status
 
 The request key is `id`; operations link with `request_id`, and their type is `operation`.

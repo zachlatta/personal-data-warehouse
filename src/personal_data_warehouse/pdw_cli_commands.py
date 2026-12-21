@@ -20,6 +20,8 @@ PDW_CLI_READ_SUBCOMMANDS: tuple[str, ...] = (
 PDW_CLI_ADMIN_SUBCOMMANDS: tuple[str, ...] = (
     "readme", "help",
     "ingest", "login", "logout", "config", "token", "version", "update",
+    # Asks for, claims and uses a temporary mutation approval token.
+    "approval-token",
     "chatgpt", "slack", "whoop", "hn", "heartbeat", "mutations",
     # Writes to the Feed tab (docs/feed.md), not a question to the warehouse.
     "feed",

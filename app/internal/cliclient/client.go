@@ -223,17 +223,24 @@ func timeoutAdvice(tool string) string {
 // surface (the token API) and returns the raw response body. body, when not
 // nil, is sent as JSON.
 func (c *Client) Request(ctx context.Context, method, path string, body any) ([]byte, error) {
+	_, raw, err := c.RequestStatus(ctx, method, path, body)
+	return raw, err
+}
+
+// RequestStatus is Request that also returns the 2xx status, for an API
+// whose 200 and 202 mean different things (claiming an approval token).
+func (c *Client) RequestStatus(ctx context.Context, method, path string, body any) (int, []byte, error) {
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
 		if err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 		reader = bytes.NewReader(encoded)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -241,17 +248,17 @@ func (c *Client) Request(ctx context.Context, method, path string, body any) ([]
 	c.authorize(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, transportError(req, err)
+		return 0, nil, transportError(req, err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return resp.StatusCode, nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, decodeAPIError(resp.StatusCode, raw)
+		return resp.StatusCode, nil, decodeAPIError(resp.StatusCode, raw)
 	}
-	return raw, nil
+	return resp.StatusCode, raw, nil
 }
 
 // BootstrapGrant is what redeeming a cli_authorize code returns.

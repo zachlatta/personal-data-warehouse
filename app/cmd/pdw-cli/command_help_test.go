@@ -13,9 +13,10 @@ import (
 // --help` had before it got its own help.
 func TestCommandsWithTheirOwnHelpPrintIt(t *testing.T) {
 	for cmd, want := range map[string]string{
-		"search":  "pdw search - hybrid search",
-		"context": "pdw context - the conversation around a search hit",
-		"token":   "usage: pdw token",
+		"search":         "pdw search - hybrid search",
+		"context":        "pdw context - the conversation around a search hit",
+		"token":          "usage: pdw token",
+		"approval-token": "usage: pdw approval-token",
 	} {
 		out, _, code := runCLI(t, "http://127.0.0.1:1", "", cmd, "--help")
 		if code != 0 || !strings.HasPrefix(out, want) {

@@ -54,6 +54,11 @@ COMMANDS
                              [--idle 30d] [--ttl D]" prints a token once; an
                              unused token dies after its idle limit. See
                              "pdw token" for flags.
+  approval-token request|claim|status|list|show|approve|reject|revoke|...
+                             Ask Zach for a temporary, scoped mutation approval
+                             token, claim it, and decide requests within its
+                             grant. Secrets stay in files, never on screen. See
+                             "pdw approval-token --help".
   notifications mute|unmute|mutes
                              Mute one source's phone alerts until a set time
                              ("mute slack --until 2027-01-04T09:00:00-05:00"
@@ -364,6 +369,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	if cmd == "config" {
 		return runConfig(rest, stdout, stderr, getenv)
 	}
+	// approval-token resolves its own credential: the token surface takes
+	// "<client>:pdwat_..." and needs no master secret, while request, claim
+	// and admin use the login's.
+	if cmd == "approval-token" {
+		return runApprovalToken(rest, stdin, stdout, stderr, getenv, *baseURL, *clientName, *token)
+	}
 
 	resolved, err := resolveConfig(*baseURL, *clientName, *token, getenv)
 	if err != nil {
@@ -413,7 +424,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 // unknown command prints cannot drift from what the binary accepts.
 var knownCommands = []string{
 	"search", "context", "sql", "columns", "schema", "readme", "run", "list", "describe", "call",
-	"feed", "notifications", "token", "login", "logout", "config", "version", "update",
+	"feed", "notifications", "token", "approval-token", "login", "logout", "config", "version", "update",
 	"ingest", "mutations", "heartbeat", "chatgpt", "whoop", "hn", "slack",
 }
 
@@ -1630,11 +1641,12 @@ func isVersionFlag(args []string) bool {
 // are answered by the global usage. (The local commands -- ingest, chatgpt,
 // slack, ... -- are dispatched before the help check and print their own.)
 var commandHelp = map[string]string{
-	"search":        searchUsage,
-	"context":       contextUsage,
-	"token":         tokenUsage,
-	"notifications": notificationsUsage,
-	"feed":          feedUsage,
+	"search":         searchUsage,
+	"context":        contextUsage,
+	"token":          tokenUsage,
+	"approval-token": approvalTokenUsage,
+	"notifications":  notificationsUsage,
+	"feed":           feedUsage,
 }
 
 // hasHelpArg reports whether a help flag appears before a "--" terminator.

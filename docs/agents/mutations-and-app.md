@@ -1168,6 +1168,29 @@ moment of one device; a general warehouse-row purge would be its own design.
   isolated database through `TestScreenTimelapsePurgeProposalReviewApproval`), and
   `app/internal/mutations/screen_timelapse_purge_test.go` for validation.
 
+## Delegated review: temporary approval tokens
+
+An agent that must decide many requests asks Zach for a scoped, short-lived approval token
+and uses it through `pdw approval-token` (`app/cmd/pdw-cli/approval_token.go`). The grant,
+delegation tiers, locks and audit trail are in
+[access tokens](access-tokens.md#temporary-approval-tokens-pdwat_); the CLI is:
+
+```bash
+pdw approval-token request --operation gmail.archive_threads --actions approve,reject \
+  --max-approvals 20 --ttl 2h --reason 'Archive newsletters from the triage run'
+pdw approval-token claim <id> --wait 15m      # exit 3 while Zach has not decided
+pdw approval-token list --eligible            # with each ineligible request's reasons
+pdw approval-token approve <request> --expected-revision 4
+pdw approval-token reject <request> --reason 'duplicate of another request'
+pdw approval-token revoke                     # when the task is done
+```
+
+`request` infers `--scope` from `--request`, `--operation` or `--provider` and warns when
+an explicit opt-in operation is asked. The token surface (`status`, `list`, `show`,
+`approve`, `reject`, `remove`, `restore`, `cancel`, `supersede`, `revoke`) authenticates as
+`<client>:pdwat_...` only, never with the login's bearer; `request`, `claim` and
+`admin list|revoke` use the login.
+
 ## Mutation policies (auto-approval)
 
 A **policy** is a named, versioned rule for one mutation type that only Zach can create,

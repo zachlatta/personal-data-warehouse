@@ -107,6 +107,25 @@ reviewer token or the master secret. The code is `app/internal/mutations/approva
    `pdwac_` with 401 on every other route, MCP included. `PDW_APPROVAL_TOKENS_ENABLED=0`
    refuses every token call with 403 and leaves review alone.
 
+**The CLI is `pdw approval-token`** (`app/cmd/pdw-cli/approval_token.go`; examples in
+[mutations-and-app.md](mutations-and-app.md#delegated-review-temporary-approval-tokens)).
+Its security rules:
+
+- **Neither secret is ever printed.** `request` saves the claim secret to
+  `$XDG_CONFIG_HOME/pdw/approval-tokens/<id>.claim` (default `~/.config/pdw/...`;
+  directory 0700, file 0600, written atomically); `claim` writes `<id>.token` the same way
+  and deletes the `.claim`. `--output json` drops `claim_secret` and `token` and names the
+  file instead. A 409 or a denial deletes the `.claim` (it can never be claimed); a 403 for
+  the wrong caller or secret keeps it.
+- **The token is picked in one order:** `PDW_APPROVAL_TOKEN`, `--token-file PATH`,
+  `--token ID` (a saved id or a unique prefix), then the only saved `.token`. With none or
+  several saved and no choice made, the command refuses and lists the saved ids.
+- **Two credentials, never mixed.** The token surface sends `Bearer <client>:pdwat_...` and
+  needs no master secret; `request`, `claim` and `admin list|revoke`
+  (`/api/mutations/approval-tokens`, reviewer or root) send the login's bearer. `claim`
+  must run under the same login that asked.
+- **`revoke` deletes the local `.token`** once the server has revoked it.
+
 **Delegation tiers** (`delegation.go`, `DelegationTierFor`). *Forbidden* (the 1Password
 credential, a policy change, and every door lock, garage and payment category) is refused
 when asked, granted or used. *Explicit opt-in* (sending mail, Slack and texts, Drive
