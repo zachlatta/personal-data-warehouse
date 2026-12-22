@@ -250,6 +250,21 @@ func (s *PostgresStore) ClaimApproved(ctx context.Context, limit int, claimedBy 
 	bounced := map[string]string{}
 	skipped := map[string]bool{}
 	guardFailed := map[string]struct{ requestID, reason string }{}
+	// Lock all distinct recipients of token-approved automatic text candidates
+	// in sorted order before evaluating per-mutation guards (matches proposal
+	// lock order and avoids deadlocks).
+	var textPayloads []map[string]any
+	for _, c := range candidates {
+		if strings.HasPrefix(c.approvedBy, approvalTokenActorPrefix) && c.operation == mutations.AndroidMessagesSendMessageOperation {
+			textPayloads = append(textPayloads, decodeJSONMap(c.payloadJSON))
+		}
+	}
+	if len(textPayloads) > 0 {
+		if err := mutations.LockAutomaticTextRecipients(ctx, tx, textPayloads); err != nil {
+			return nil, err
+		}
+	}
+	claimedTextCounts := map[string]int{}
 	var keep []string
 	for _, c := range candidates {
 		isTokenApproved := false
@@ -269,10 +284,11 @@ func (s *PostgresStore) ClaimApproved(ctx context.Context, limit int, claimedBy 
 		}
 		// Claim-time re-check for token-approved automatic texts (Decision 9):
 		// scheduled/queued automatic texts must re-verify stop, unread reply,
-		// feed freshness, and hourly rate cap right before sending. Texts Zach
-		// approved by hand (isTokenApproved == false) are never touched.
+		// feed freshness, and hourly rate cap (including texts already accepted
+		// in this batch) right before sending. Texts Zach approved by hand
+		// (isTokenApproved == false) are never touched.
 		if isTokenApproved && c.operation == mutations.AndroidMessagesSendMessageOperation {
-			reasons, err := mutations.CheckAutomaticTextClaimGuards(ctx, tx, c.id, c.requestID, c.operation, decodeJSONMap(c.payloadJSON), now)
+			recipients, reasons, err := mutations.CheckAutomaticTextClaimGuards(ctx, tx, c.id, c.requestID, c.operation, decodeJSONMap(c.payloadJSON), claimedTextCounts, now)
 			if err != nil {
 				return nil, err
 			}
@@ -282,6 +298,9 @@ func (s *PostgresStore) ClaimApproved(ctx context.Context, limit int, claimedBy 
 					reason:    "automatic text refused at send time: " + strings.Join(reasons, "; "),
 				}
 				continue
+			}
+			for _, r := range recipients {
+				claimedTextCounts[r]++
 			}
 		}
 		keep = append(keep, c.id)

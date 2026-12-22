@@ -1086,9 +1086,13 @@ func approvalTokenScopeRefusals(token ApprovalToken, f requestFacts, restoreID s
 	if len(g.ProposerPrincipals) > 0 && !slices.Contains(g.ProposerPrincipals, f.RequestedByPrincipal) {
 		reasons = append(reasons, "the request was not proposed by a principal this grant names")
 	}
-	if token.RequestedByPrincipal != "" && len(g.ProposerPrincipals) == 0 && len(g.ProposerTokenIDs) == 0 && !g.ExcludeSelf && g.Scope != ApprovalScopeRequest {
+	if strings.HasPrefix(token.RequestedByPrincipal, auth.BotPrincipalPrefix) && len(g.ProposerPrincipals) == 0 && g.Scope != ApprovalScopeRequest {
 		if f.RequestedByPrincipal != token.RequestedByPrincipal {
 			reasons = append(reasons, fmt.Sprintf("this token is bound to %s and may not decide another bot's request unless proposer_principals names it", token.RequestedByPrincipal))
+		}
+	} else if token.RequestedByPrincipal != "" && len(g.ProposerPrincipals) == 0 && len(g.ProposerTokenIDs) == 0 && !g.ExcludeSelf && g.Scope != ApprovalScopeRequest {
+		if f.RequestedByPrincipal != token.RequestedByPrincipal {
+			reasons = append(reasons, fmt.Sprintf("this token is bound to %s and may not decide another principal's request unless proposer_principals names it", token.RequestedByPrincipal))
 		}
 	}
 	if g.ExcludeSelf && proposedBySelf(token, f) {

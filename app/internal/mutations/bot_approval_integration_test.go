@@ -625,7 +625,7 @@ func TestMeetsGateHardening(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reasons, err := CheckAutomaticTextClaimGuards(context.Background(), tx, schedResp.MutationIDs[0], schedResp.RequestID, AndroidMessagesSendMessageOperation, map[string]any{"recipient": m3Phone, "text": "scheduled text"}, now)
+	_, reasons, err := CheckAutomaticTextClaimGuards(context.Background(), tx, schedResp.MutationIDs[0], schedResp.RequestID, AndroidMessagesSendMessageOperation, map[string]any{"recipient": m3Phone, "text": "scheduled text"}, nil, now)
 	_ = tx.Rollback()
 	if err != nil || len(reasons) == 0 || !strings.Contains(strings.Join(reasons, "; "), "blocked for all bots") {
 		t.Fatalf("M3: claim-time guard must block after later stop: reasons=%v err=%v", reasons, err)
@@ -651,6 +651,34 @@ func TestMeetsGateHardening(t *testing.T) {
 	})
 	if code, body := e.call("POST", ApprovalTokenPath+"/requests/"+botBReq.RequestID+"/approve", caller{raw: rawAppToken}, map[string]any{}); code != http.StatusForbidden {
 		t.Fatalf("M4: botA's approve token must not approve botB's request: %d %v", code, body)
+	}
+	// M4 (pass 2): even with exclude_self: true or proposer_token_ids naming botB's
+	// token, a bot:-bound token must NOT approve botB's request unless
+	// proposer_principals explicitly names botB.
+	for name, extra := range map[string]map[string]any{
+		"exclude_self":       {"exclude_self": true},
+		"proposer_token_ids": {"proposer_token_ids": []string{botB.token}},
+	} {
+		reqBody := map[string]any{
+			"scope": "operations", "operations": []string{AndroidMessagesSendMessageOperation},
+			"actions": []string{ApprovalActionApprove}, "ttl": "1h", "reason": "m4 " + name,
+			"constraints": map[string]any{AndroidMessagesSendMessageOperation: map[string]any{"recipient": []string{m4Phone}}},
+		}
+		for k, v := range extra {
+			reqBody[k] = v
+		}
+		code, askedX := e.call("POST", ApprovalTokenRequestsPath, botA, reqBody)
+		if code != http.StatusCreated {
+			t.Fatalf("M4 %s ask: %d %v", name, code, askedX)
+		}
+		xID := askedX["id"].(string)
+		if code, body := e.call("POST", ApprovalTokensAdminPath+"/"+xID+"/approve", reviewer, confirmTexts); code != http.StatusOK {
+			t.Fatalf("M4 %s approve: %d %v", name, code, body)
+		}
+		_, claimedX := e.call("POST", ApprovalTokenRequestsPath+"/"+xID+"/claim", botA, map[string]any{"claim_secret": askedX["claim_secret"]})
+		if code, body := e.call("POST", ApprovalTokenPath+"/requests/"+botBReq.RequestID+"/approve", caller{raw: claimedX["token"].(string)}, map[string]any{}); code != http.StatusForbidden {
+			t.Fatalf("M4 (%s): botA's token must not approve botB's request without proposer_principals: %d %v", name, code, body)
+		}
 	}
 	// Delegated review token explicitly naming botB still checks stop clearance against botB, not botA.
 	seedAndroidMessage(t, e.store, "m4_stop", m4Phone, "stop", false, false, now.Add(-2*time.Minute))

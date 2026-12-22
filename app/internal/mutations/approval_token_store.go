@@ -1450,7 +1450,7 @@ func autoApproveWithToken(ctx context.Context, tx *sql.Tx, requestID, proposerTo
 			refusals = append(refusals, AutoApproveRefusal{ApprovalTokenID: token.ID, Reasons: reasons})
 			continue
 		}
-		guardReasons, stopBlocks, err := automaticTextGuardRefusals(ctx, tx, f, f.RequestedByPrincipal, "", now)
+		guardReasons, stopBlocks, err := automaticTextGuardRefusals(ctx, tx, f, f.RequestedByPrincipal, "", nil, now)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1609,7 +1609,7 @@ func (s *PostgresStore) UseApprovalToken(ctx context.Context, tokenID string, in
 	if in.Action == approvalUseApprove {
 		// Always check per-principal stop clearance against the proposing bot,
 		// never the approving token's own principal.
-		guardReasons, _, err := automaticTextGuardRefusals(ctx, tx, f, f.RequestedByPrincipal, "", now)
+		guardReasons, _, err := automaticTextGuardRefusals(ctx, tx, f, f.RequestedByPrincipal, "", nil, now)
 		if err != nil {
 			return ApprovalTokenActionResult{}, err
 		}

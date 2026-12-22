@@ -202,17 +202,51 @@ func mutationTextRecipients(payload map[string]any) ([]string, error) {
 	return out, nil
 }
 
+// LockAutomaticTextRecipients locks every distinct recipient across payloads
+// in sorted order so a multi-mutation claim batch takes per-recipient locks in
+// the same deterministic order as proposal-time approval.
+func LockAutomaticTextRecipients(ctx context.Context, tx *sql.Tx, payloads []map[string]any) error {
+	seen := map[string]bool{}
+	var recipients []string
+	for _, payload := range payloads {
+		rs, err := mutationTextRecipients(payload)
+		if err != nil {
+			continue
+		}
+		for _, r := range rs {
+			if !seen[r] {
+				seen[r] = true
+				recipients = append(recipients, r)
+			}
+		}
+	}
+	slices.Sort(recipients)
+	for _, r := range recipients {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, automaticTextRecipientLockPrefix+r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // CheckAutomaticTextClaimGuards re-checks every automatic-text safety rule at
 // worker claim time for a token-approved android_messages.send_message
-// mutation. Hand-approved texts must never call this.
-func CheckAutomaticTextClaimGuards(ctx context.Context, tx *sql.Tx, mutationID, requestID, operation string, payload map[string]any, now time.Time) ([]string, error) {
+// mutation, accounting for inBatchCounts (automatic texts already accepted for
+// claim in this ClaimApproved pass per recipient). Returns the mutation's
+// normalized recipients and any refusal reasons. Hand-approved texts must
+// never call this.
+func CheckAutomaticTextClaimGuards(ctx context.Context, tx *sql.Tx, mutationID, requestID, operation string, payload map[string]any, inBatchCounts map[string]int, now time.Time) ([]string, []string, error) {
 	if operation != AndroidMessagesSendMessageOperation {
-		return nil, nil
+		return nil, nil, nil
+	}
+	recipients, rerr := mutationTextRecipients(payload)
+	if rerr != nil {
+		return nil, []string{fmt.Sprintf("mutation %s has unreadable text recipients: %v", mutationID, rerr)}, nil
 	}
 	var principal string
 	err := queryRowContext(ctx, tx, `SELECT requested_by_principal FROM @upstream_mutation_requests WHERE id = $1`, requestID).Scan(&principal)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
+		return nil, nil, err
 	}
 	f := requestFacts{
 		ID:                   requestID,
@@ -224,8 +258,8 @@ func CheckAutomaticTextClaimGuards(ctx context.Context, tx *sql.Tx, mutationID, 
 			Payload:   payload,
 		}},
 	}
-	reasons, _, err := automaticTextGuardRefusals(ctx, tx, f, principal, mutationID, now)
-	return reasons, err
+	reasons, _, err := automaticTextGuardRefusals(ctx, tx, f, principal, mutationID, inBatchCounts, now)
+	return recipients, reasons, err
 }
 
 // automaticTextGuardRefusals checks every automatic-text safety rule for the
@@ -233,8 +267,9 @@ func CheckAutomaticTextClaimGuards(ctx context.Context, tx *sql.Tx, mutationID, 
 // request + approval-token transaction locks. callerPrincipal is the proposing
 // bot's verified principal ("bot:<id>" / "workflow:<id>") if any, used to
 // check per-principal stop clearances. excludeMutationID, when set (claim-time
-// re-check), excludes that mutation from the hourly rate count.
-func automaticTextGuardRefusals(ctx context.Context, tx *sql.Tx, f requestFacts, callerPrincipal, excludeMutationID string, now time.Time) ([]string, []AutomaticTextBlock, error) {
+// re-check), excludes that mutation from the hourly rate count; inBatchCounts
+// adds any texts already accepted in the current ClaimApproved pass.
+func automaticTextGuardRefusals(ctx context.Context, tx *sql.Tx, f requestFacts, callerPrincipal, excludeMutationID string, inBatchCounts map[string]int, now time.Time) ([]string, []AutomaticTextBlock, error) {
 	type textItem struct {
 		mutation   mutationFact
 		recipients []string
@@ -337,7 +372,7 @@ func automaticTextGuardRefusals(ctx context.Context, tx *sql.Tx, f requestFacts,
 
 	// 4. Fleet-wide rate cap: at most 2 automatic texts per hour per recipient.
 	for _, r := range recipients {
-		rateReason, err := checkRecipientHourlyRateCap(ctx, tx, f.ID, excludeMutationID, r, recipientCounts[r], now)
+		rateReason, err := checkRecipientHourlyRateCap(ctx, tx, f.ID, excludeMutationID, r, recipientCounts[r]+inBatchCounts[r], now)
 		if err != nil {
 			return nil, nil, err
 		}
