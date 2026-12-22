@@ -256,7 +256,8 @@ need**: an ask with no constraint tells Zach it reaches ANY recipient.
 | `gmail.send_email` | `recipient` | the address (never the display name) of every to, cc and bcc of the message and of every variant, selected or not |
 | `slack.send_message` | `conversation` or `user` (one of them) | the ID the payload names; one naming the other kind is refused, a user's DM channel included |
 | `google_drive.add_permission` | `file`, `grantee` | the file ID; the email of a `user` or `group` share (a `domain` or `anyone` share never passes `grantee`) |
-| `calendar.create_event`, `calendar.update_event` | `attendee` | every attendee, when `send_updates` is not `none`; an update that emails without naming attendees is refused, since it reaches people the payload does not show |
+| `calendar.create_event` | `attendee` | every attendee, when `send_updates` is not `none` |
+| `calendar.update_event` | `attendee` | none can be read: Google also emails guests already on the event, those the update drops included, and the payload does not name them. So any constraint here allows only updates with `send_updates: none`, whatever it lists, and the review says "emailing nobody" |
 
 `constrainedOperations` (`approval_constraints.go`) is the only place a dimension is
 declared. Validation, enforcement, the plain-words lines, the CLI's answer and the forms
@@ -287,16 +288,16 @@ behind the values.
 **What was approved is what runs.** A payload, or the selected email variant, can be
 edited only while its request is `pending_review`, under the same request lock a token
 decides under: an edit before the decision is judged by it, and one after it is refused. A
-request a revoke sends back to review needs a fresh decision. One limit is outside the
-payload: a calendar update that drops attendees from the list may have Google email them.
+request a revoke sends back to review needs a fresh decision.
 
-**Rolling deploys and rollback need no step.** A build that predates constraints ignores
+**Rolling deploys need no step; while rolled back, do not approve constrained asks.** A build that predates constraints ignores
 the field, so the stored spec of a constrained token carries the scope
 `constrained:<scope>`, which such a build does not know: there the token reaches nothing
 and the ask cannot be approved as asked (400). It works again once the newer build is
 back. The API and the `requested_scope`/`granted_scope` columns show the plain scope. One
-path stays open on an old build: a raw approval call that narrows a constrained ask to
-`scope: request` grants that one request without its constraints. No form offers it.
+path is why not to approve one while rolled back: on an old build, a raw approval call that
+narrows a constrained ask to `scope: request` grants that one request without its
+constraints. No form offers it.
 
 **Every decision is checked under the locks** a human review takes, in one order:
 the request's mutations, the request (a supersede locks both requests, in id order, first),

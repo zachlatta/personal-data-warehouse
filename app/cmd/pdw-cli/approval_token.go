@@ -71,7 +71,8 @@ Ask, withdraw and claim (the configured login):
           --allow gmail.send_email:recipient=user@example.com
           --allow slack.send_message:conversation=C0123456789  (or user=U...)
           --allow google_drive.add_permission:file=ID  (and grantee=EMAIL)
-          --allow calendar.create_event:attendee=EMAIL  (or update_event)
+          --allow calendar.create_event:attendee=EMAIL
+        A limited calendar.update_event emails nobody: it needs send_updates none.
         Every target of a mutation must be listed (each member of a group, and
         to, cc and bcc of every email variant), or it waits for Zach.
         auto_approve takes neither --request nor

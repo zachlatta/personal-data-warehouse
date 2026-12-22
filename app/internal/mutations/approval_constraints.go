@@ -67,6 +67,10 @@ type constrainedOperation struct {
 	// None is the line of an operation whose escalated payloads the grant
 	// does not confirm, so it reaches no target.
 	None string
+	// Limited is the whole line under any constraint, for an operation whose
+	// payload cannot show everyone it reaches: a constraint then refuses
+	// every payload that reaches anybody. "" lists the allowed values.
+	Limited string
 	// Exclusive marks dimensions that are alternatives: a payload names one
 	// of them, so constraining two would allow nothing.
 	Exclusive  bool
@@ -90,13 +94,11 @@ func (o constrainedOperation) dimensionNames() string {
 	return strings.Join(names, ", ")
 }
 
-func eventAttendeeOperation(action, unlimited, none string, update bool) constrainedOperation {
-	return constrainedOperation{Action: action, Any: unlimited, None: none, Dimensions: []targetDimension{{
+func eventAttendeeOperation(action, unlimited, none, limited string, targets func(map[string]any) ([]string, bool, error)) constrainedOperation {
+	return constrainedOperation{Action: action, Any: unlimited, None: none, Limited: limited, Dimensions: []targetDimension{{
 		Name: "attendee", Label: "Attendee", Only: "emailing only", Format: constraintFormatEmail, Example: "user@example.com",
 		normalize: normalizeConstraintEmail,
-		targets: func(payload map[string]any) ([]string, bool, error) {
-			return calendarAttendeeTargets(payload, update)
-		},
+		targets:   targets,
 	}}}
 }
 
@@ -169,8 +171,9 @@ var constrainedOperations = map[string]constrainedOperation{
 			},
 		},
 	},
-	CalendarCreateEventOperation: eventAttendeeOperation("Create calendar events", "Create calendar events that email ANY attendee", "Create calendar events, emailing nobody", false),
-	CalendarUpdateEventOperation: eventAttendeeOperation("Update calendar events", "Update calendar events, emailing ANY attendee", "Update calendar events, emailing nobody", true),
+	CalendarCreateEventOperation: eventAttendeeOperation("Create calendar events", "Create calendar events that email ANY attendee", "Create calendar events, emailing nobody", "", newEventAttendeeTargets),
+	CalendarUpdateEventOperation: eventAttendeeOperation("Update calendar events", "Update calendar events, emailing ANY attendee", "Update calendar events, emailing nobody",
+		"Update calendar events, emailing nobody (an update can email guests outside any allowlist)", updatedEventAttendeeTargets),
 }
 
 // unconstrainedOptIn lists the explicit opt-in operations that deliberately
@@ -326,28 +329,41 @@ func driveGranteeTargets(payload map[string]any) ([]string, bool, error) {
 	return []string{email}, true, err
 }
 
-// calendarAttendeeTargets is everyone the event emails: its attendees unless
-// send_updates is none. An update that emails without naming attendees
-// reaches whoever is already on the event, which the payload cannot show, so
-// it is an error.
-func calendarAttendeeTargets(payload map[string]any, update bool) ([]string, bool, error) {
+// calendarEmails says whether an event payload emails anyone: every
+// send_updates but none, the empty one included.
+func calendarEmails(payload map[string]any) (bool, error) {
 	raw := ""
 	if value := payload["send_updates"]; value != nil {
 		text, ok := value.(string)
 		if !ok {
-			return nil, true, errors.New("send_updates cannot be read")
+			return false, errors.New("send_updates cannot be read")
 		}
 		raw = text
 	}
 	mode, err := normalizeCalendarSendUpdates(raw)
-	if err != nil {
-		return nil, true, err
+	return mode != "none", err
+}
+
+// updatedEventAttendeeTargets refuses every update that emails. Google also
+// emails the guests already on the event, those the update drops included,
+// and the payload does not name them: a listed attendee proves nothing.
+func updatedEventAttendeeTargets(payload map[string]any) ([]string, bool, error) {
+	emails, err := calendarEmails(payload)
+	if err != nil || !emails {
+		return nil, err != nil, err
 	}
-	if mode == "none" {
-		return nil, false, nil
+	return nil, true, errors.New("an update can email guests already on the event, whom the payload does not name; use send_updates none")
+}
+
+// newEventAttendeeTargets is everyone a new event emails: its attendees
+// unless send_updates is none.
+func newEventAttendeeTargets(payload map[string]any) ([]string, bool, error) {
+	emails, err := calendarEmails(payload)
+	if err != nil || !emails {
+		return nil, err != nil, err
 	}
 	var out []string
-	for _, holder := range []any{payload, payload["event"], payload["patch"]} {
+	for _, holder := range []any{payload, payload["event"]} {
 		object, ok := holder.(map[string]any)
 		if !ok {
 			if holder == nil {
@@ -367,13 +383,7 @@ func calendarAttendeeTargets(payload map[string]any, update bool) ([]string, boo
 			out = append(out, email)
 		}
 	}
-	if len(out) == 0 {
-		if update {
-			return nil, true, errors.New("the update emails the event's existing attendees, whom the payload does not name")
-		}
-		return nil, false, nil
-	}
-	return out, true, nil
+	return out, len(out) > 0, nil
 }
 
 // normalizeApprovalConstraints checks constraints against the registry and
@@ -571,6 +581,8 @@ func ApprovalTargetLines(spec ApprovalTokenSpec) []ApprovalTargetLine {
 		case len(dims) == 0:
 		case !highRisk && spec.Scope == ApprovalScopeOperations:
 			out = append(out, ApprovalTargetLine{Operation: op, Kind: targetLineNone, Text: declared.None})
+		case declared.Limited != "":
+			out = append(out, ApprovalTargetLine{Operation: op, Kind: targetLineNone, Text: declared.Limited})
 		default:
 			out = append(out, ApprovalTargetLine{Operation: op, Kind: targetLineOnly, Text: declared.line(dims)})
 		}
@@ -597,6 +609,7 @@ type DelegationTargets struct {
 	Action     string                `json:"action"`
 	Any        string                `json:"any"`
 	None       string                `json:"none,omitempty"`
+	Limited    string                `json:"limited,omitempty"`
 	Exclusive  bool                  `json:"exclusive,omitempty"`
 	Dimensions []DelegationDimension `json:"dimensions"`
 }
@@ -617,7 +630,7 @@ func delegationTargets(operation string) *DelegationTargets {
 	if !ok {
 		return nil
 	}
-	out := &DelegationTargets{Action: declared.Action, Any: declared.Any, None: declared.None, Exclusive: declared.Exclusive}
+	out := &DelegationTargets{Action: declared.Action, Any: declared.Any, None: declared.None, Limited: declared.Limited, Exclusive: declared.Exclusive}
 	for _, d := range declared.Dimensions {
 		out.Dimensions = append(out.Dimensions, DelegationDimension{Name: d.Name, Label: d.Label, Only: d.Only, Open: d.Open, Format: d.Format, Example: d.Example})
 	}

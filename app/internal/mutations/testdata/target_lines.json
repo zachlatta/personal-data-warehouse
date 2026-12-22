@@ -71,6 +71,7 @@
         "action": "Update calendar events",
         "any": "Update calendar events, emailing ANY attendee",
         "none": "Update calendar events, emailing nobody",
+        "limited": "Update calendar events, emailing nobody (an update can email guests outside any allowlist)",
         "dimensions": [
           {
             "name": "attendee",
@@ -550,6 +551,35 @@
           "operation": "calendar.update_event",
           "kind": "none",
           "text": "Update calendar events, emailing nobody"
+        }
+      ]
+    },
+    {
+      "name": "a limited event update emails nobody at all",
+      "spec": {
+        "scope": "operations",
+        "operations": [
+          "calendar.update_event"
+        ],
+        "high_risk_operations": [
+          "calendar.update_event"
+        ],
+        "constraints": {
+          "calendar.update_event": {
+            "attendee": [
+              "user@example.com"
+            ]
+          }
+        },
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": [
+        {
+          "operation": "calendar.update_event",
+          "kind": "none",
+          "text": "Update calendar events, emailing nobody (an update can email guests outside any allowlist)"
         }
       ]
     },

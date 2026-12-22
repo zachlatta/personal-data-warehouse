@@ -771,3 +771,12 @@ test('a request-scoped token never says ANY and offers no allowlist', () => {
   assert.ok(draftHighRiskItems(draft, choices).every((i) => !i.unlimited && !i.why.includes('ANY')));
   assert.deepEqual(draftLimitChoices(draft, choices), []);
 });
+
+test('limiting an event update says it emails nobody, not only the value typed', () => {
+  const op = 'calendar.update_event';
+  const { choices, draft } = limitDraft({ operations: [op], high_risk_operations: [op] });
+  assert.equal(draftHighRiskItems(draft, choices)[0].why, 'Update calendar events, emailing ANY attendee');
+  const [item] = draftHighRiskItems(setDraftLimit(draft, op, 'attendee', 'user@example.com'), choices);
+  assert.match(item.why, /emailing nobody/);
+  assert.ok(!item.unlimited);
+});

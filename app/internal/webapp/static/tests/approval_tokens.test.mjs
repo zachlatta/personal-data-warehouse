@@ -503,3 +503,13 @@ test("a request-scoped token never says ANY, and shows the limit it was asked wi
   const limited = T.approvalFormModel(limitDetail({ ...spec, constraints: { [TEXTS]: { recipient: ["+15555550199"] } } }, { target }));
   assert.equal(T.formHighRiskItems(limited)[0].why, "Send texts, only to +1 555 555 0199");
 });
+
+test("limiting an event update says it emails nobody, not only the value typed", () => {
+  const op = "calendar.update_event";
+  const form = T.approvalFormModel(limitDetail({ operations: [op], high_risk_operations: [op] }));
+  assert.equal(T.formHighRiskItems(form)[0].why, "Update calendar events, emailing ANY attendee");
+  T.setFormLimit(form, op, "attendee", "user@example.com");
+  const [entry] = T.formHighRiskItems(form);
+  assert.match(entry.why, /emailing nobody/);
+  assert.equal(entry.unlimited, false);
+});

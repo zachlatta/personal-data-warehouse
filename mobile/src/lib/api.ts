@@ -361,6 +361,8 @@ export type DelegationTargets = {
   action: string;
   any: string;
   none?: string;
+  // The whole line under any limit, when a limit means it reaches nobody.
+  limited?: string;
   // The dimensions are alternatives: only one may be limited.
   exclusive?: boolean;
   dimensions: { name: string; label: string; only: string; open?: string; format: string; example: string }[];

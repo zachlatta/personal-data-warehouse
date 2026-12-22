@@ -182,7 +182,8 @@ export function displayTargetValue(format, value, names) {
   return who.length ? shown + " (" + who.join(" / ") + ")" : shown;
 }
 
-// targetLine is one operation's line: limits is dimension -> values.
+// targetLine is one operation's line: limits is dimension -> values. An
+// operation with a limited line reaches nobody under any limit.
 export function targetLine(targets, limits, names) {
   const t = map(targets);
   const parts = [str(t.action)];
@@ -194,6 +195,7 @@ export function targetLine(targets, limits, names) {
       parts.push(str(d.only) + " " + values.map((v) => displayTargetValue(d.format, v, names)).join(", "));
     } else if (d.open) parts.push(str(d.open));
   }
+  if (limited && t.limited) return { kind: "none", text: str(t.limited) };
   return limited ? { kind: "only", text: parts.join(", ") } : { kind: "any", text: str(t.any) };
 }
 

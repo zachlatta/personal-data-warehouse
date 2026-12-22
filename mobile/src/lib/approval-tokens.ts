@@ -147,6 +147,7 @@ function targetLine(targets: DelegationTargets, limits: Record<string, string[]>
       parts.push(`${d.only} ${values.map((v) => displayTargetValue(d.format, v, names)).join(', ')}`);
     } else if (d.open) parts.push(d.open);
   }
+  if (limited && targets.limited) return { kind: 'none', text: targets.limited };
   return limited ? { kind: 'only', text: parts.join(', ') } : { kind: 'any', text: targets.any };
 }
 

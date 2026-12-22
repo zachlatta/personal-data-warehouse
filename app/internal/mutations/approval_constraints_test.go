@@ -122,8 +122,12 @@ func TestConstraintsAllowOnlyListedTargets(t *testing.T) {
 		{"attendee without an email", limit(CalendarCreateEventOperation, "attendee", user), CalendarCreateEventOperation, map[string]any{"event": map[string]any{"attendees": list(map[string]any{"displayName": "Someone"})}}, "no email"},
 		{"attendees not a list", limit(CalendarCreateEventOperation, "attendee", user), CalendarCreateEventOperation, map[string]any{"event": map[string]any{"attendees": user}}, "not a list"},
 		{"unknown send_updates", limit(CalendarCreateEventOperation, "attendee", user), CalendarCreateEventOperation, map[string]any{"send_updates": "some", "event": map[string]any{}}, "send_updates"},
-		{"update inviting the attendee", limit(CalendarUpdateEventOperation, "attendee", user), CalendarUpdateEventOperation, map[string]any{"send_updates": "all", "patch": map[string]any{"attendees": guests(user)}}, ""},
-		{"update emailing whoever is on it", limit(CalendarUpdateEventOperation, "attendee", user), CalendarUpdateEventOperation, map[string]any{"send_updates": "all", "patch": map[string]any{"summary": "Moved"}}, "existing attendees"},
+		// The event may hold guests this list drops, and Google emails them.
+		{"update dropping unseen guests", limit(CalendarUpdateEventOperation, "attendee", user), CalendarUpdateEventOperation, map[string]any{"send_updates": "all", "patch": map[string]any{"attendees": guests(user)}}, "already on the event"},
+		{"update dropping unseen outside guests", limit(CalendarUpdateEventOperation, "attendee", user), CalendarUpdateEventOperation, map[string]any{"send_updates": "externalOnly", "expected_etag": "e", "patch": map[string]any{"attendees": guests(user)}}, "already on the event"},
+		{"update with the default send_updates", limit(CalendarUpdateEventOperation, "attendee", user), CalendarUpdateEventOperation, map[string]any{"patch": map[string]any{"attendees": guests(user)}}, "already on the event"},
+		{"update with an unreadable send_updates", limit(CalendarUpdateEventOperation, "attendee", user), CalendarUpdateEventOperation, map[string]any{"send_updates": 1.0, "patch": map[string]any{}}, "send_updates"},
+		{"update emailing whoever is on it", limit(CalendarUpdateEventOperation, "attendee", user), CalendarUpdateEventOperation, map[string]any{"send_updates": "all", "patch": map[string]any{"summary": "Moved"}}, "already on the event"},
 		{"quiet update", limit(CalendarUpdateEventOperation, "attendee", user), CalendarUpdateEventOperation, map[string]any{"send_updates": "none", "patch": map[string]any{"summary": "Moved"}}, ""},
 
 		// Everything else.
