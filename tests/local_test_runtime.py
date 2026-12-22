@@ -396,7 +396,7 @@ def schedule_key(nodeid: str, *, requires_postgres: bool, durations: Mapping[str
     default = _UNMEASURED_POSTGRES_TEST_SECONDS if requires_postgres else _UNMEASURED_UNIT_TEST_SECONDS
     # A clean checkout can spend 40 seconds compiling and running all Go
     # packages. Give it an early worker until we have an actual measurement.
-    if nodeid.startswith("tests/test_go_suite.py::"):
+    if nodeid == "tests/test_go_suite.py::test_the_go_suite_passes":
         default = 40.0
     return -float(durations.get(nodeid, default))
 

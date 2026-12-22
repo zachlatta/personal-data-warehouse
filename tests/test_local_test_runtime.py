@@ -875,6 +875,9 @@ def test_cold_go_suite_starts_before_ordinary_database_tests() -> None:
     database = schedule_key("new_db", requires_postgres=True, durations={})
     assert schedule_key(go, requires_postgres=False, durations={}) < database
     assert schedule_key(go, requires_postgres=False, durations={go: 0.2}) == -0.2
+    # Only the test that runs the whole suite is slow, not its neighbours.
+    neighbour = "tests/test_go_suite.py::test_another"
+    assert schedule_key(neighbour, requires_postgres=False, durations={}) > database
 
 
 def _make_full(wh) -> None:
