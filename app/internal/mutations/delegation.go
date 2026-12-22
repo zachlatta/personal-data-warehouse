@@ -121,13 +121,16 @@ type DelegationCatalogEntry struct {
 	Tier                  DelegationTier `json:"tier"`
 	Escalatable           bool           `json:"escalatable"`
 	EscalationDescription string         `json:"escalation_description"`
+	// Targets is what a grant may limit the operation to
+	// (approval_constraints.go), nil when it declares nothing.
+	Targets *DelegationTargets `json:"targets,omitempty"`
 }
 
 // DelegationCatalog lists every classified operation, sorted.
 func DelegationCatalog() []DelegationCatalogEntry {
 	out := make([]DelegationCatalogEntry, 0, len(delegationTiers))
 	for op, tier := range delegationTiers {
-		entry := DelegationCatalogEntry{Operation: op, Provider: operationProvider(op), Tier: tier}
+		entry := DelegationCatalogEntry{Operation: op, Provider: operationProvider(op), Tier: tier, Targets: delegationTargets(op)}
 		if delegationEscalates(op) {
 			entry.Escalatable, entry.EscalationDescription = true, delegationEscalations[op]
 		}

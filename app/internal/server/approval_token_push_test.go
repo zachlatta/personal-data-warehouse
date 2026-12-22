@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -36,6 +37,30 @@ func TestApprovalTokenRequestedNotificationIsAttributedHighRiskAwareAndValidUTF8
 	ask.HighRisk = nil
 	if n := approvalTokenRequestedNotification(ask); strings.HasPrefix(n.Title, "High-risk") {
 		t.Fatalf("standard ask titled %q", n.Title)
+	}
+}
+
+func TestApprovalTokenRequestedNotificationStatesTheExactScope(t *testing.T) {
+	const texts, mail = mutations.AndroidMessagesSendMessageOperation, mutations.GmailSendEmailOperation
+	ask := mutations.ApprovalTokenAsk{Requester: "[agent token tok_1]", HighRisk: []string{texts}, Token: mutations.ApprovalToken{
+		ID: "abcdefgh23456712", Reason: strings.Repeat("because ", 60),
+		RequestedSpec: mutations.ApprovalTokenSpec{
+			Scope: mutations.ApprovalScopeOperations, Operations: []string{texts},
+			Constraints: mutations.ApprovalConstraints{texts: {"recipient": {"+15555550123"}}},
+		},
+	}}
+	if n := approvalTokenRequestedNotification(ask); !strings.HasPrefix(n.Body, "[agent token tok_1] Send texts, only to +1 555 555 0123. because") || utf8.RuneCountInString(n.Body) > 180 {
+		t.Fatalf("limited: %q", n.Body)
+	}
+	// An unlimited operation leads, however long the allowlist beside it.
+	var many []string
+	for i := range 40 {
+		many = append(many, fmt.Sprintf("+155555501%02d", i))
+	}
+	ask.Token.RequestedSpec.Operations = []string{texts, mail}
+	ask.Token.RequestedSpec.Constraints[texts]["recipient"] = many
+	if n := approvalTokenRequestedNotification(ask); !strings.HasPrefix(n.Body, "[agent token tok_1] Send email to ANY recipient. Send texts, only to +1 555") || !strings.HasSuffix(n.Body, "…") {
+		t.Fatalf("unlimited beside limited: %q", n.Body)
 	}
 }
 

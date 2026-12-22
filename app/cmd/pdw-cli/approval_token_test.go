@@ -144,6 +144,11 @@ func (f *approvalFake) serve(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		if _, limited := call.body["constraints"]; limited {
+			requested["target_lines"] = []any{map[string]any{"kind": "only", "text": "Send email, only to user@example.com"}}
+		} else {
+			requested["target_lines"] = []any{map[string]any{"kind": "any", "text": "Send email to ANY recipient"}}
+		}
 		if high, ok := call.body["high_risk_operations"].([]any); ok {
 			spec := requested["spec"].(map[string]any)
 			spec["high_risk_operations"] = high
@@ -808,6 +813,55 @@ func TestApprovalTokenStatusShowsAutoApproveAndEscalatedPayloads(t *testing.T) {
 		if !strings.Contains(w.String(), want) {
 			t.Fatalf("status missing %q:\n%s", want, w.String())
 		}
+	}
+}
+
+func TestApprovalTokenRequestLimitsTargets(t *testing.T) {
+	fake := newApprovalFake(t)
+	env := approvalEnv(t, fake.srv.URL)
+	ask := []string{"request", "--operation", "gmail.send_email", "--actions", "auto_approve", "--reason", "one person"}
+	_, errOut, code := runApproval(t, env, "", append(ask,
+		"--allow", "gmail.send_email:recipient=user@example.com", "--allow", "gmail.send_email:recipient=Last, First <a=b@example.com>",
+		"--allow", "slack.send_message:conversation=C0123456789")...)
+	if code != 0 {
+		t.Fatalf("request: code=%d stderr=%s", code, errOut)
+	}
+	got, _ := json.Marshal(fake.last().body["constraints"])
+	want, _ := json.Marshal(map[string]any{
+		"gmail.send_email":   map[string]any{"recipient": []string{"user@example.com", "Last, First <a=b@example.com>"}},
+		"slack.send_message": map[string]any{"conversation": []string{"C0123456789"}},
+	})
+	if string(got) != string(want) {
+		t.Fatalf("constraints = %s, want %s", got, want)
+	}
+	if strings.Contains(errOut, "ANY recipient") {
+		t.Fatalf("a limited ask was warned about: %s", errOut)
+	}
+
+	_, errOut, code = runApproval(t, env, "", ask...)
+	if _, sent := fake.last().body["constraints"]; code != 0 || sent || !strings.Contains(errOut, "Send email to ANY recipient") || !strings.Contains(errOut, "--allow") {
+		t.Fatalf("an unlimited ask: code=%d sent=%v stderr=%s", code, sent, errOut)
+	}
+
+	calls := len(fake.calls)
+	for _, bad := range []string{"gmail.send_email", "gmail.send_email=user@example.com", "gmail.send_email:recipient", "gmail.send_email:recipient=", ":recipient=x", "gmail.send_email:=x"} {
+		if _, errOut, code := runApproval(t, env, "", append(ask, "--allow", bad)...); code != 2 || !strings.Contains(errOut, "OPERATION:DIMENSION=VALUE") {
+			t.Fatalf("--allow %q: code=%d stderr=%q", bad, code, errOut)
+		}
+	}
+	if len(fake.calls) != calls {
+		t.Fatal("a malformed --allow reached the server")
+	}
+}
+
+func TestApprovalTokenStatusShowsItsTargets(t *testing.T) {
+	var w strings.Builder
+	printApprovalToken(&w, approvalTokenView{ID: atID, EffectiveStatus: "active", DecidedAt: new(string), Granted: approvalGrantView{
+		Spec:        approvalSpecView{Scope: "operations", Operations: []string{"android_messages.send_message"}},
+		TargetLines: []approvalTargetLine{{Kind: "only", Text: "Send texts, only to +1 555 555 0123"}},
+	}})
+	if !strings.Contains(w.String(), "targets      Send texts, only to +1 555 555 0123\n") {
+		t.Fatalf("status:\n%s", w.String())
 	}
 }
 

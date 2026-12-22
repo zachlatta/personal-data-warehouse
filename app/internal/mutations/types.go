@@ -305,6 +305,16 @@ type Request struct {
 	// CreateRequest stored it (autoApproveWithToken), so the service sends
 	// its quiet alert once; nil on every other read.
 	autoApprovedBy *ApprovalToken
+	// autoApproveRefusals is why each of the proposer's active auto_approve
+	// tokens left this request in review, set beside autoApprovedBy.
+	autoApproveRefusals []AutoApproveRefusal
+}
+
+// AutoApproveRefusal is why one of the proposer's own auto_approve tokens
+// did not approve what it just proposed.
+type AutoApproveRefusal struct {
+	ApprovalTokenID string   `json:"approval_token_id"`
+	Reasons         []string `json:"reasons"`
 }
 
 type Mutation struct {

@@ -989,7 +989,13 @@ func logRequests(logger *slog.Logger, next http.Handler) http.Handler {
 func approvalTokenRequestedNotification(ask mutations.ApprovalTokenAsk) push.Notification {
 	token := ask.Token
 	const maxBody = 180
-	body := []rune(ask.Requester + " " + token.Reason)
+	// Who or what it reaches comes before the agent's own words, unlimited
+	// operations first, so a cut never hides an "ANY recipient".
+	parts := []string{ask.Requester}
+	for _, line := range mutations.ApprovalTargetLines(token.RequestedSpec) {
+		parts = append(parts, line.Text+".")
+	}
+	body := []rune(strings.Join(append(parts, token.Reason), " "))
 	if len(body) > maxBody {
 		body = append(body[:maxBody-1], '…')
 	}

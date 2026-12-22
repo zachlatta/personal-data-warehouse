@@ -351,6 +351,21 @@ export type ApprovalTokenAction = 'approve' | 'reject' | 'trim' | 'cancel' | 'su
 export type ApprovalTokenStatus = 'pending' | 'denied' | 'withdrawn' | 'approved' | 'active' | 'revoked';
 export type ApprovalTokenEffectiveStatus = ApprovalTokenStatus | 'request_expired' | 'expired';
 
+export type ApprovalConstraints = Record<string, Record<string, string[]>>;
+
+// Who or what one operation of a token reaches, in the server's words.
+export type ApprovalTargetLine = { operation: string; kind: 'any' | 'only' | 'none'; text: string };
+
+// What an operation can be limited to (DelegationTargets).
+export type DelegationTargets = {
+  action: string;
+  any: string;
+  none?: string;
+  // The dimensions are alternatives: only one may be limited.
+  exclusive?: boolean;
+  dimensions: { name: string; label: string; only: string; open?: string; format: string; example: string }[];
+};
+
 // What a token reaches. A zero cap means no cap.
 export type ApprovalTokenSpec = {
   scope: ApprovalTokenScope;
@@ -362,6 +377,8 @@ export type ApprovalTokenSpec = {
   proposer_principals?: string[];
   exclude_self?: boolean;
   high_risk_operations?: string[];
+  // Which targets an operation may touch: operation -> dimension -> values.
+  constraints?: ApprovalConstraints;
   max_approvals: number;
   max_mutations: number;
   max_mutations_per_request: number;
@@ -388,6 +405,7 @@ export type ApprovalToken = {
     high_risk_operations?: string[] | null;
     escalatable_high_risk?: string[] | null;
     auto_approve?: boolean;
+    target_lines?: ApprovalTargetLine[];
   };
   request_expires_at: string | null;
   granted: {
@@ -397,6 +415,7 @@ export type ApprovalToken = {
     confirmed_high_risk: boolean;
     high_risk: string[] | null;
     auto_approve?: boolean;
+    target_lines?: ApprovalTargetLine[];
   };
   decided_at: string | null;
   decided_by: string;
@@ -443,6 +462,7 @@ export type DelegationTierEntry = {
   tier: DelegationTier;
   escalatable?: boolean;
   escalation_description?: string;
+  targets?: DelegationTargets;
 };
 
 export type ApprovalTokenDetail = {
@@ -452,6 +472,8 @@ export type ApprovalTokenDetail = {
   // sends back to review.
   unclaimed_approved_requests_count: number;
   delegation_tiers: DelegationTierEntry[];
+  // Contact names behind the values the token is limited to.
+  target_names?: Record<string, string[]>;
   // A request-scoped token's target: its operations at their payload-aware
   // tier, with why a standard one is explicit opt-in there.
   target_request?: { id: string; exists: boolean; operations: ApprovalTokenTargetOperation[] } | null;
@@ -472,6 +494,8 @@ export type ApprovalTokenDecisionInput = {
   proposer_token_ids?: string[];
   proposer_principals?: string[];
   exclude_self?: boolean;
+  // Replaces what was asked: each asked limit must still be there, no wider.
+  constraints?: ApprovalConstraints;
   max_approvals?: number;
   max_mutations?: number;
   max_mutations_per_request?: number;

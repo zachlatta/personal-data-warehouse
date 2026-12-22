@@ -226,7 +226,7 @@
   function renderFacts(view) {
     var dl = $("facts");
     while (dl.firstChild) dl.removeChild(dl.firstChild);
-    [["Scope", view.scope], ["Actions", (view.actions || []).join(", ")],
+    [["Scope", view.scope], ["Targets", (view.targets || []).join("\n")], ["Actions", (view.actions || []).join(", ")],
      ["Request expires", view.request_expires_at], ["Token expires", view.expires_at]].forEach(function (pair) {
       if (!pair[1]) return;
       var dt = document.createElement("dt"); dt.textContent = pair[0];
@@ -244,7 +244,7 @@
     text("subtitle", "Request " + state.id);
     text("reason", view.reason || "");
     renderFacts(view);
-    text("highrisk", (view.high_risk || []).length ? "Asks for high-risk operations: " + view.high_risk.join(", ") : "");
+    text("highrisk", (view.high_risk || []).length ? "Asks for high-risk operations: " + view.high_risk.join(", ") + ((view.unlimited_targets || []).length ? ". " + view.unlimited_targets.join(". ") : "") : "");
     var reviewURL = safeURL(view.review_url);
     if (reviewURL) { state.reviewURL = reviewURL; $("open").disabled = false; }
     $("refresh").disabled = !state.id;

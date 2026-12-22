@@ -1220,6 +1220,10 @@ already proposed. The grant, delegation tiers, locks and audit trail are in
 pdw approval-token request --operation contacts.batch_mutation --actions auto_approve \
   --allow-high-risk-payload contacts.batch_mutation --max-approvals 15 --ttl 1h \
   --reason 'Update 15 contacts from the offsite sign-up sheet'
+# Limit a send to the people it is for; repeat --allow for more.
+pdw approval-token request --operation android_messages.send_message --actions auto_approve \
+  --allow android_messages.send_message:recipient=+15555550123 --max-mutations 20 --ttl 1d \
+  --reason 'Text one person the build results'
 # Delegated review.
 pdw approval-token request --operation gmail.archive_threads --actions approve,reject \
   --max-approvals 20 --ttl 2h --reason 'Archive newsletters from the triage run'
@@ -1233,14 +1237,19 @@ pdw call show_approval_token --data '{"id":"<id>"}'  # your own ask's status, re
 ```
 
 `request` infers `--scope` from `--request`, `--operation` or `--provider`, warns when an
-explicit opt-in operation is asked, and notes what `auto_approve` and
-`--allow-high-risk-payload` will and will not cover. `auto_approve` is refused with
+explicit opt-in operation is asked and when one has no `--allow` ("Send texts to ANY
+recipient"), and notes what `auto_approve` and
+`--allow-high-risk-payload` will and will not cover. `--allow OPERATION:DIMENSION=VALUE`
+limits an operation to named targets
+([target constraints](access-tokens.md#target-constraints)); a proposal outside them waits
+for Zach and its `auto_approve_refusals` say why. `auto_approve` is refused with
 `--request` or `--exclude-self`, and for the master secret. The token surface (`status`,
 `list`, `show`, `approve`, `reject`, `remove`, `restore`, `cancel`, `supersede`, `revoke`)
 authenticates as `<client>:pdwat_...` only, never with the login's bearer, and reads only
 the requests inside its grant (403 for any other); `request`, `claim` and
 `admin list|revoke` use the login. The web and phone review forms show `auto_approve` like
-any other asked action, and narrowing it away leaves a review-only token.
+any other asked action, and narrowing it away leaves a review-only token. Both say who or
+what each high-risk operation reaches and let Zach add or shorten the allowlist.
 
 ## Mutation policies (auto-approval)
 

@@ -81,15 +81,19 @@ type ShowApprovalTokenInput struct {
 
 // ApprovalTokenView is the read: never a decision, only state.
 type ApprovalTokenView struct {
-	ID                  string   `json:"id"`
-	Status              string   `json:"status"`
-	NeedsDecision       bool     `json:"needs_decision"`
-	Terminal            bool     `json:"terminal"`
-	ReviewURL           string   `json:"review_url"`
-	EmbedURL            string   `json:"embed_url,omitempty"`
-	Reason              string   `json:"reason,omitempty"`
-	RequestedByClient   string   `json:"requested_by_client,omitempty"`
-	Scope               string   `json:"scope,omitempty"`
+	ID                string `json:"id"`
+	Status            string `json:"status"`
+	NeedsDecision     bool   `json:"needs_decision"`
+	Terminal          bool   `json:"terminal"`
+	ReviewURL         string `json:"review_url"`
+	EmbedURL          string `json:"embed_url,omitempty"`
+	Reason            string `json:"reason,omitempty"`
+	RequestedByClient string `json:"requested_by_client,omitempty"`
+	Scope             string `json:"scope,omitempty"`
+	// Targets says who or what the high-risk and limited operations reach;
+	// UnlimitedTargets is those of them with no limit ("ANY recipient").
+	Targets             []string `json:"targets"`
+	UnlimitedTargets    []string `json:"unlimited_targets"`
 	Actions             []string `json:"actions"`
 	AutoApprove         bool     `json:"auto_approve"`
 	HighRisk            []string `json:"high_risk"`
@@ -172,6 +176,8 @@ func (s *Service) approvalTokenView(token ApprovalToken) ApprovalTokenView {
 		Reason:              clip(token.Reason, 600),
 		RequestedByClient:   token.RequestedByClient,
 		Scope:               token.RequestedSpec.Scope,
+		Targets:             targetLineTexts(token.RequestedSpec, targetLineAny, targetLineOnly, targetLineNone),
+		UnlimitedTargets:    targetLineTexts(token.RequestedSpec, targetLineAny),
 		Actions:             nonNilStrings(token.RequestedActions),
 		AutoApprove:         slices.Contains(token.RequestedActions, ApprovalActionAutoApprove),
 		HighRisk:            nonNilStrings(grantedHighRisk(token.RequestedSpec)),

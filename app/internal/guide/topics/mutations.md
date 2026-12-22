@@ -222,7 +222,11 @@ lands approved at once; anything outside it or over its caps waits for Zach), an
    --max-approvals 30 --ttl 1h --reason '<what and why>'` (or `--actions approve,reject`).
    Ask for the narrowest scope that works: one `--request` (not with `auto_approve`),
    named `--operation`s, or a `--provider`; add `--account`, and `--exclude-self` for
-   review only. Sending, sharing and deleting are explicit opt-in: only a named
+   review only. **Name the target of anything that reaches people:**
+   `--allow android_messages.send_message:recipient=+15555550123` (repeatable; also
+   `gmail.send_email:recipient`, `slack.send_message:conversation` or `:user`,
+   `google_drive.add_permission:file` and `:grantee`, `calendar.create_event:attendee`).
+   Without it Zach is asked for ANY recipient. Sending, sharing and deleting are explicit opt-in: only a named
    `--operation` Zach confirms covers one; a standard operation's mailing, sharing or
    deleting payloads need `--allow-high-risk-payload <op>`, also confirmed by Zach. It
    prints a review link for Zach. To replace a pending ask (e.g. a different TTL or
@@ -231,7 +235,7 @@ lands approved at once; anything outside it or over its caps waits for Zach), an
    `pdw approval-token withdraw <id> --reason '<why>'`.
 2. `pdw approval-token claim <id> --wait 15m` (exit 3: still waiting for Zach).
 3. `auto_approve`: just `propose_mutation`; the response's `status` says `approved` or
-   `pending_review`. Review: `pdw approval-token list --eligible`, `show <request>`,
+   `pending_review`, and `auto_approve_refusals` says why it waits. Review: `pdw approval-token list --eligible`, `show <request>`,
    `approve <request> --expected-revision N`, `reject <request> --reason '...'`,
    `remove <request> <mutation>`. A token sees only requests inside its grant.
 4. `pdw approval-token revoke` when the task is done.

@@ -198,6 +198,7 @@ func (h *approvalTokenInline) page(w http.ResponseWriter, r *http.Request, token
 			"approval_token":   detail["approval_token"],
 			"delegation_tiers": detail["delegation_tiers"],
 			"target_request":   detail["target_request"],
+			"target_names":     detail["target_names"],
 		}
 	}
 	connect := h.service.origin()

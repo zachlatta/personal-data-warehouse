@@ -30,6 +30,7 @@ type approvalTokenStore interface {
 	ApprovalTokenUses(ctx context.Context, tokenID string, limit int) ([]ApprovalTokenUse, error)
 	CountUnclaimedApprovedRequestsForToken(ctx context.Context, tokenID string) (int, error)
 	ApprovalTokenTarget(ctx context.Context, requestID string) ([]ApprovalTokenTargetOperation, bool, error)
+	ApprovalTargetNames(ctx context.Context, specs ...ApprovalTokenSpec) map[string][]string
 	CountInlineSecretFailures(ctx context.Context, tokenID string) (int, error)
 	CountGlobalInlineSecretFailures(ctx context.Context, now time.Time) (int, error)
 	CheckInlineSecret(ctx context.Context, tokenID, detail string, match func() bool, now time.Time) (InlineSecretCheck, error)
@@ -453,7 +454,8 @@ func (s *Service) allowWebInlineOrigin(w http.ResponseWriter, r *http.Request) b
 
 // approvalTokenDetail is the review's read of one token: the token, its
 // audit log, the delegation tiers the narrowing form offers, the operations
-// of the request a request-scoped token names, and
+// of the request a request-scoped token names, the contact names behind the
+// targets it is limited to (target_names), and
 // unclaimed_approved_requests_count, the requests this token approved that
 // no worker has claimed yet, which revoking it now sends back to review.
 func approvalTokenDetail(ctx context.Context, store approvalTokenStore, id string, now time.Time) (map[string]any, error) {
@@ -475,6 +477,7 @@ func approvalTokenDetail(ctx context.Context, store approvalTokenStore, id strin
 		"unclaimed_approved_requests_count": unclaimedRequests,
 		"delegation_tiers":                  DelegationCatalog(),
 		"target_request":                    nil,
+		"target_names":                      store.ApprovalTargetNames(ctx, token.RequestedSpec, token.GrantedSpec),
 	}
 	if token.RequestedSpec.Scope == ApprovalScopeRequest {
 		ops, exists, err := store.ApprovalTokenTarget(ctx, token.RequestedSpec.RequestID)

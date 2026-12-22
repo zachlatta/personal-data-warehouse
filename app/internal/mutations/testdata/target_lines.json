@@ -1,0 +1,622 @@
+{
+  "delegation_tiers": [
+    {
+      "operation": "android_messages.send_message",
+      "provider": "android_messages",
+      "tier": "explicit_opt_in",
+      "escalatable": false,
+      "escalation_description": "",
+      "targets": {
+        "action": "Send texts",
+        "any": "Send texts to ANY recipient",
+        "dimensions": [
+          {
+            "name": "recipient",
+            "label": "Recipient",
+            "only": "only to",
+            "format": "phone",
+            "example": "+15555550123"
+          }
+        ]
+      }
+    },
+    {
+      "operation": "apple_messages.send_message",
+      "provider": "apple_messages",
+      "tier": "explicit_opt_in",
+      "escalatable": false,
+      "escalation_description": "",
+      "targets": {
+        "action": "Send iMessages",
+        "any": "Send iMessages to ANY recipient",
+        "dimensions": [
+          {
+            "name": "recipient",
+            "label": "Recipient",
+            "only": "only to",
+            "format": "phone",
+            "example": "+15555550123"
+          }
+        ]
+      }
+    },
+    {
+      "operation": "calendar.create_event",
+      "provider": "google_calendar",
+      "tier": "standard",
+      "escalatable": true,
+      "escalation_description": "Emailing attendees (send_updates != none)",
+      "targets": {
+        "action": "Create calendar events",
+        "any": "Create calendar events that email ANY attendee",
+        "none": "Create calendar events, emailing nobody",
+        "dimensions": [
+          {
+            "name": "attendee",
+            "label": "Attendee",
+            "only": "emailing only",
+            "format": "email",
+            "example": "user@example.com"
+          }
+        ]
+      }
+    },
+    {
+      "operation": "calendar.update_event",
+      "provider": "google_calendar",
+      "tier": "standard",
+      "escalatable": true,
+      "escalation_description": "Emailing attendees (send_updates != none)",
+      "targets": {
+        "action": "Update calendar events",
+        "any": "Update calendar events, emailing ANY attendee",
+        "none": "Update calendar events, emailing nobody",
+        "dimensions": [
+          {
+            "name": "attendee",
+            "label": "Attendee",
+            "only": "emailing only",
+            "format": "email",
+            "example": "user@example.com"
+          }
+        ]
+      }
+    },
+    {
+      "operation": "gmail.archive_threads",
+      "provider": "gmail",
+      "tier": "standard",
+      "escalatable": false,
+      "escalation_description": ""
+    },
+    {
+      "operation": "gmail.delete_label",
+      "provider": "gmail",
+      "tier": "explicit_opt_in",
+      "escalatable": false,
+      "escalation_description": ""
+    },
+    {
+      "operation": "gmail.send_email",
+      "provider": "gmail",
+      "tier": "explicit_opt_in",
+      "escalatable": false,
+      "escalation_description": "",
+      "targets": {
+        "action": "Send email",
+        "any": "Send email to ANY recipient",
+        "dimensions": [
+          {
+            "name": "recipient",
+            "label": "Recipient",
+            "only": "only to",
+            "format": "email",
+            "example": "user@example.com"
+          }
+        ]
+      }
+    },
+    {
+      "operation": "google_drive.add_permission",
+      "provider": "google_drive",
+      "tier": "explicit_opt_in",
+      "escalatable": false,
+      "escalation_description": "",
+      "targets": {
+        "action": "Share Drive files",
+        "any": "Share ANY Drive file with ANYONE",
+        "dimensions": [
+          {
+            "name": "file",
+            "label": "File ID",
+            "only": "only file",
+            "open": "ANY file",
+            "format": "id",
+            "example": "example-file-id"
+          },
+          {
+            "name": "grantee",
+            "label": "Shared with",
+            "only": "only with",
+            "open": "with ANYONE",
+            "format": "email",
+            "example": "user@example.com"
+          }
+        ]
+      }
+    },
+    {
+      "operation": "slack.send_message",
+      "provider": "slack",
+      "tier": "explicit_opt_in",
+      "escalatable": false,
+      "escalation_description": "",
+      "targets": {
+        "action": "Send Slack messages",
+        "any": "Send Slack messages to ANY channel or person",
+        "exclusive": true,
+        "dimensions": [
+          {
+            "name": "conversation",
+            "label": "Conversation ID",
+            "only": "only in",
+            "format": "id",
+            "example": "C0123456789"
+          },
+          {
+            "name": "user",
+            "label": "User ID",
+            "only": "only to",
+            "format": "id",
+            "example": "U0123456789"
+          }
+        ]
+      }
+    }
+  ],
+  "cases": [
+    {
+      "name": "texts to anyone",
+      "spec": {
+        "scope": "operations",
+        "operations": [
+          "android_messages.send_message"
+        ],
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": [
+        {
+          "operation": "android_messages.send_message",
+          "kind": "any",
+          "text": "Send texts to ANY recipient"
+        }
+      ]
+    },
+    {
+      "name": "texts to one number",
+      "spec": {
+        "scope": "operations",
+        "operations": [
+          "android_messages.send_message"
+        ],
+        "constraints": {
+          "android_messages.send_message": {
+            "recipient": [
+              "+15555550123"
+            ]
+          }
+        },
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": [
+        {
+          "operation": "android_messages.send_message",
+          "kind": "only",
+          "text": "Send texts, only to +1 555 555 0123"
+        }
+      ]
+    },
+    {
+      "name": "two numbers, one not North American",
+      "spec": {
+        "scope": "operations",
+        "operations": [
+          "android_messages.send_message"
+        ],
+        "constraints": {
+          "android_messages.send_message": {
+            "recipient": [
+              "+15555550123",
+              "+445555550123"
+            ]
+          }
+        },
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": [
+        {
+          "operation": "android_messages.send_message",
+          "kind": "only",
+          "text": "Send texts, only to +1 555 555 0123, +445555550123"
+        }
+      ]
+    },
+    {
+      "name": "an iMessage address",
+      "spec": {
+        "scope": "operations",
+        "operations": [
+          "apple_messages.send_message"
+        ],
+        "constraints": {
+          "apple_messages.send_message": {
+            "recipient": [
+              "user@example.com"
+            ]
+          }
+        },
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": [
+        {
+          "operation": "apple_messages.send_message",
+          "kind": "only",
+          "text": "Send iMessages, only to user@example.com"
+        }
+      ]
+    },
+    {
+      "name": "unlimited operations come first",
+      "spec": {
+        "scope": "operations",
+        "operations": [
+          "android_messages.send_message",
+          "gmail.send_email"
+        ],
+        "constraints": {
+          "android_messages.send_message": {
+            "recipient": [
+              "+15555550123"
+            ]
+          }
+        },
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": [
+        {
+          "operation": "gmail.send_email",
+          "kind": "any",
+          "text": "Send email to ANY recipient"
+        },
+        {
+          "operation": "android_messages.send_message",
+          "kind": "only",
+          "text": "Send texts, only to +1 555 555 0123"
+        }
+      ]
+    },
+    {
+      "name": "slack to anyone",
+      "spec": {
+        "scope": "operations",
+        "operations": [
+          "slack.send_message"
+        ],
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": [
+        {
+          "operation": "slack.send_message",
+          "kind": "any",
+          "text": "Send Slack messages to ANY channel or person"
+        }
+      ]
+    },
+    {
+      "name": "slack to a channel",
+      "spec": {
+        "scope": "operations",
+        "operations": [
+          "slack.send_message"
+        ],
+        "constraints": {
+          "slack.send_message": {
+            "conversation": [
+              "C0123456789"
+            ]
+          }
+        },
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": [
+        {
+          "operation": "slack.send_message",
+          "kind": "only",
+          "text": "Send Slack messages, only in C0123456789"
+        }
+      ]
+    },
+    {
+      "name": "slack to a person",
+      "spec": {
+        "scope": "operations",
+        "operations": [
+          "slack.send_message"
+        ],
+        "constraints": {
+          "slack.send_message": {
+            "user": [
+              "U0123456789"
+            ]
+          }
+        },
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": [
+        {
+          "operation": "slack.send_message",
+          "kind": "only",
+          "text": "Send Slack messages, only to U0123456789"
+        }
+      ]
+    },
+    {
+      "name": "drive with no limit",
+      "spec": {
+        "scope": "operations",
+        "operations": [
+          "google_drive.add_permission"
+        ],
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": [
+        {
+          "operation": "google_drive.add_permission",
+          "kind": "any",
+          "text": "Share ANY Drive file with ANYONE"
+        }
+      ]
+    },
+    {
+      "name": "drive, one file",
+      "spec": {
+        "scope": "operations",
+        "operations": [
+          "google_drive.add_permission"
+        ],
+        "constraints": {
+          "google_drive.add_permission": {
+            "file": [
+              "file-1"
+            ]
+          }
+        },
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": [
+        {
+          "operation": "google_drive.add_permission",
+          "kind": "only",
+          "text": "Share Drive files, only file file-1, with ANYONE"
+        }
+      ]
+    },
+    {
+      "name": "drive, one person",
+      "spec": {
+        "scope": "operations",
+        "operations": [
+          "google_drive.add_permission"
+        ],
+        "constraints": {
+          "google_drive.add_permission": {
+            "grantee": [
+              "user@example.com"
+            ]
+          }
+        },
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": [
+        {
+          "operation": "google_drive.add_permission",
+          "kind": "only",
+          "text": "Share Drive files, ANY file, only with user@example.com"
+        }
+      ]
+    },
+    {
+      "name": "drive, both",
+      "spec": {
+        "scope": "operations",
+        "operations": [
+          "google_drive.add_permission"
+        ],
+        "constraints": {
+          "google_drive.add_permission": {
+            "file": [
+              "file-1"
+            ],
+            "grantee": [
+              "user@example.com"
+            ]
+          }
+        },
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": [
+        {
+          "operation": "google_drive.add_permission",
+          "kind": "only",
+          "text": "Share Drive files, only file file-1, only with user@example.com"
+        }
+      ]
+    },
+    {
+      "name": "events that may email anyone",
+      "spec": {
+        "scope": "operations",
+        "operations": [
+          "calendar.create_event"
+        ],
+        "high_risk_operations": [
+          "calendar.create_event"
+        ],
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": [
+        {
+          "operation": "calendar.create_event",
+          "kind": "any",
+          "text": "Create calendar events that email ANY attendee"
+        }
+      ]
+    },
+    {
+      "name": "events that email one attendee",
+      "spec": {
+        "scope": "operations",
+        "operations": [
+          "calendar.create_event"
+        ],
+        "high_risk_operations": [
+          "calendar.create_event"
+        ],
+        "constraints": {
+          "calendar.create_event": {
+            "attendee": [
+              "user@example.com"
+            ]
+          }
+        },
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": [
+        {
+          "operation": "calendar.create_event",
+          "kind": "only",
+          "text": "Create calendar events, emailing only user@example.com"
+        }
+      ]
+    },
+    {
+      "name": "a limit whose emailing payloads are not granted",
+      "spec": {
+        "scope": "operations",
+        "operations": [
+          "calendar.update_event"
+        ],
+        "constraints": {
+          "calendar.update_event": {
+            "attendee": [
+              "user@example.com"
+            ]
+          }
+        },
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": [
+        {
+          "operation": "calendar.update_event",
+          "kind": "none",
+          "text": "Update calendar events, emailing nobody"
+        }
+      ]
+    },
+    {
+      "name": "standard events say nothing",
+      "spec": {
+        "scope": "operations",
+        "operations": [
+          "calendar.create_event"
+        ],
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": []
+    },
+    {
+      "name": "operations without targets say nothing",
+      "spec": {
+        "scope": "operations",
+        "operations": [
+          "gmail.archive_threads",
+          "gmail.delete_label"
+        ],
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": []
+    },
+    {
+      "name": "one request is never any",
+      "spec": {
+        "scope": "request",
+        "request_id": "req_1",
+        "operations": [
+          "android_messages.send_message"
+        ],
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": []
+    },
+    {
+      "name": "one request keeps its limit",
+      "spec": {
+        "scope": "request",
+        "request_id": "req_1",
+        "constraints": {
+          "android_messages.send_message": {
+            "recipient": [
+              "+15555550123"
+            ]
+          }
+        },
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": [
+        {
+          "operation": "android_messages.send_message",
+          "kind": "only",
+          "text": "Send texts, only to +1 555 555 0123"
+        }
+      ]
+    }
+  ]
+}

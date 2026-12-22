@@ -103,6 +103,37 @@ export function renderApprovalForm(detail, options = {}) {
   riskBanner.setAttribute("role", "alert");
   card.appendChild(riskBanner);
 
+  // The allowlists of the high-risk operations included, right under what
+  // they reach: a value typed here changes the banner's words at once.
+  const limitsBox = h("div", "atf-limits");
+  const limitGroups = [];
+  if (form.scope === "operations") {
+    for (const item of form.items) {
+      if (!item.targets) continue;
+      const group = h("fieldset", "atf-group atf-limit");
+      group.appendChild(h("legend", "", "Limit " + item.key));
+      for (const dimension of item.targets.dimensions) {
+        const wrap = h("label", "atf-field");
+        const asked = Boolean((item.askedLimits[dimension.name] || []).length);
+        wrap.appendChild(h("span", "", dimension.label + (asked ? " (asked; you can shorten this list)" : "")));
+        const input = textInput(item.limits[dimension.name], "No limit. Allow only, e.g. " + dimension.example);
+        input.setAttribute("data-limit", item.key + ":" + dimension.name);
+        input.addEventListener("input", () => {
+          T.setFormLimit(form, item.key, dimension.name, input.value);
+          syncRiskBanner();
+          syncModified();
+          if (onChange) onChange();
+        });
+        wrap.appendChild(input);
+        group.appendChild(wrap);
+      }
+      if (item.targets.exclusive) group.appendChild(h("div", "note", "Fill in one of these: a message goes to one or the other."));
+      limitsBox.appendChild(group);
+      limitGroups.push({ item, group });
+    }
+  }
+  card.appendChild(limitsBox);
+
   const errorLine = h("p", "bad atf-error");
   errorLine.hidden = true;
   card.appendChild(errorLine);
@@ -143,11 +174,17 @@ export function renderApprovalForm(detail, options = {}) {
     for (const entry of items) {
       const li = h("li");
       li.appendChild(h("strong", "", entry.label));
-      li.appendChild(document.createTextNode(" — " + entry.why));
+      li.appendChild(document.createTextNode(" — "));
+      li.appendChild(h("span", entry.unlimited ? "atf-any" : "", entry.why));
       ul.appendChild(li);
     }
     riskBanner.appendChild(ul);
-    riskBanner.appendChild(h("div", "atf-risk-hint", "Approving grants these high-risk permissions. Uncheck any in Narrow / customize below to leave them out."));
+    riskBanner.appendChild(h("div", "atf-risk-hint", "Approving grants these high-risk permissions. " + (items.some((entry) => entry.unlimited) ? "Fill in a limit below to allow only named targets, or uncheck" : "Uncheck") + " any in Narrow / customize below to leave them out."));
+  }
+
+  function syncLimits() {
+    const open = T.formLimitItems(form);
+    for (const { item, group } of limitGroups) group.hidden = !open.includes(item);
   }
 
   function syncModified() {
@@ -184,6 +221,7 @@ export function renderApprovalForm(detail, options = {}) {
     syncSubControls();
     syncMutualExclusion();
     syncRiskBanner();
+    syncLimits();
     syncModified();
     if (onChange) onChange();
   }

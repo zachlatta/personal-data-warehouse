@@ -42,6 +42,7 @@ func TestApprovalTokenAppViewFramesWhilePendingAndStopsWhenDecided(t *testing.T)
 		ID: "abcdefgh23456712", Status: ApprovalTokenPending, NeedsDecision: true, ReviewURL: "https://pdw.example.test/approval-tokens/abcdefgh23456712",
 		EmbedURL:          "https://pdw.example.test/inline-review/approval-tokens/abcdefgh23456712?exp=4102444800&sig=kid.mac",
 		RequestedByClient: "codex", Reason: "tidy the inbox", Scope: "operations", Actions: []string{"approve"}, HighRisk: []string{GmailSendEmailOperation},
+		Targets: []string{"Send email to ANY recipient", "Send texts, only to +1 555 555 0123"}, UnlimitedTargets: []string{"Send email to ANY recipient"},
 	})
 	decided, _ := json.Marshal(ApprovalTokenView{ID: "abcdefgh23456712", Status: ApprovalTokenApproved, ReviewURL: "https://pdw.example.test/approval-tokens/abcdefgh23456712", Actions: []string{}, HighRisk: []string{}})
 	data, _ := json.Marshal(map[string]string{"pending": string(pending), "decided": string(decided)})
@@ -54,7 +55,7 @@ if (poll.params.name !== "approval_token_review_status" || poll.params.arguments
 const frameBox = view.document.getElementById("inline-frame");
 if (frameBox.children.length !== 1 || !frameBox.children[0].getAttribute("src").startsWith("https://pdw.example.test/inline-review/approval-tokens/abcdefgh23456712?")) fail("no frame");
 const text = view.document.getElementById("app").textContent;
-for (const want of ["codex asks for an approval token", "tidy the inbox", "gmail.send_email", "pending"]) if (!text.includes(want)) fail("missing " + want);
+for (const want of ["codex asks for an approval token", "tidy the inbox", "gmail.send_email. Send email to ANY recipient", "Send texts, only to +1 555 555 0123", "pending"]) if (!text.includes(want)) fail("missing " + want);
 view.respond(poll.id, { content: [{ type: "text", text: data.decided }] });
 await view.settle();
 if (frameBox.children.length !== 0) fail("the frame stayed after the decision");

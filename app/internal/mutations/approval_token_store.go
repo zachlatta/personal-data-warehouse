@@ -123,9 +123,9 @@ func scanApprovalToken(row scanner) (ApprovalToken, error) {
 		return t, err
 	}
 	// An unreadable grant reaches nothing: the zero spec has no scope.
-	_ = json.Unmarshal(reqSpec, &t.RequestedSpec)
+	t.RequestedSpec = decodeApprovalSpec(reqSpec)
 	_ = json.Unmarshal(reqActions, &t.RequestedActions)
-	_ = json.Unmarshal(grantSpec, &t.GrantedSpec)
+	t.GrantedSpec = decodeApprovalSpec(grantSpec)
 	_ = json.Unmarshal(grantActions, &t.GrantedActions)
 	t.RequestedTTL = time.Duration(reqTTL) * time.Second
 	t.GrantedTTL = time.Duration(grantTTL) * time.Second
@@ -326,7 +326,7 @@ func (s *PostgresStore) CreateApprovalTokenRequest(ctx context.Context, in newAp
 		INSERT INTO @mutation_approval_tokens (id, status, requested_by_client, requested_by_token_id, requested_by_principal, reason,
 			requested_scope, requested_spec_json, requested_actions_json, requested_ttl_seconds, request_expires_at, replaces_token_id, created_at, updated_at)
 		VALUES ($1, 'pending', $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11, $12, $12)`,
-		id, in.Client, in.TokenID, in.Principal, in.Reason, in.Spec.Scope, mustJSON(in.Spec), mustJSON(in.Actions),
+		id, in.Client, in.TokenID, in.Principal, in.Reason, in.Spec.Scope, encodeApprovalSpec(in.Spec), mustJSON(in.Actions),
 		int64(in.TTL/time.Second), now.Add(approvalTokenRequestWindow), replacesID, now); err != nil {
 		return ApprovalToken{}, "", err
 	}
@@ -769,6 +769,54 @@ func approvalTokenTargetOperations(target requestTarget) []ApprovalTokenTargetOp
 	return out
 }
 
+// ApprovalTargetNames names the contacts behind the phone numbers and email
+// addresses specs are limited to, for Zach's review: value -> names. It is
+// one indexed read of the contact points and best-effort: a value with no
+// card, or a failed read, just has no name.
+func (s *PostgresStore) ApprovalTargetNames(ctx context.Context, specs ...ApprovalTokenSpec) map[string][]string {
+	phones, emails := constraintValuesByFormat(specs...)
+	out := map[string][]string{}
+	if len(phones)+len(emails) == 0 {
+		return out
+	}
+	values := map[string][]string{} // point_type:normalized_value -> values
+	var keys []string
+	add := func(pointType, normalized, value string) {
+		key := pointType + ":" + normalized
+		values[key] = append(values[key], value)
+		keys = append(keys, normalized)
+	}
+	for _, phone := range phones {
+		add("phone", warehouse.ContactPhoneKey(phone), phone)
+	}
+	for _, email := range emails {
+		add("email", email, email)
+	}
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	rows, err := queryContext(ctx, s.db, `
+		SELECT DISTINCT point_type, normalized_value, display_name
+		FROM @clean_contact_points
+		WHERE point_type IN ('phone', 'email') AND normalized_value = ANY($1) AND COALESCE(display_name, '') <> ''
+		ORDER BY display_name`, keys)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pointType, normalized, name string
+		if err := rows.Scan(&pointType, &normalized, &name); err != nil {
+			break
+		}
+		for _, value := range values[pointType+":"+normalized] {
+			if len(out[value]) < 3 {
+				out[value] = append(out[value], name)
+			}
+		}
+	}
+	return out
+}
+
 // approvalTokenInlineSecretRefused is the attempts-table outcome of a wrong
 // PDW_SECRET_TOKEN typed into the inline approval frame.
 const approvalTokenInlineSecretRefused = "inline_secret_refused"
@@ -939,7 +987,7 @@ func (s *PostgresStore) ApproveApprovalToken(ctx context.Context, id string, in 
 			       granted_ttl_seconds = $5, confirmed_high_risk = $6, decided_at = $7, decided_by = $8, decided_via = $9,
 			       decision_note = $10, expires_at = $11, updated_at = $7
 			 WHERE id = $1`,
-			id, spec.Scope, mustJSON(spec), mustJSON(actions), int64(ttl/time.Second), confirmed, now, decidedBy, via,
+			id, spec.Scope, encodeApprovalSpec(spec), mustJSON(actions), int64(ttl/time.Second), confirmed, now, decidedBy, via,
 			strings.TrimSpace(in.Note), now.Add(ttl))
 		return err
 	})
@@ -1231,16 +1279,18 @@ func approvalTokenActor(token ApprovalToken, clientName string, auto bool) revie
 // autoApproveWithToken approves the request CreateRequest just stored with
 // the first of its proposer's active auto_approve tokens (oldest first)
 // that reaches it under exactly UseApprovalToken's rules: every mutation in
-// scope by its payload's tier, on a named account, scheduled before the
-// token expires, and the caps with room. It takes the one lock order (the
-// request's mutations, the request, the token's advisory lock, the token
-// row), stamps approved_by approval-token:<id>, counts the use, records an
-// allowed auto_approve use and wakes the workers. No token matching (or the
-// kill switch off, or no proposing token) leaves the request in review and
-// returns nil.
-func autoApproveWithToken(ctx context.Context, tx *sql.Tx, requestID, proposerTokenID, clientName string, now time.Time) (*ApprovalToken, error) {
+// scope by its payload's tier, on a named account and target, scheduled
+// before the token expires, and the caps with room. It takes the one lock
+// order (the request's mutations, the request, the token's advisory lock, the
+// token row), stamps approved_by approval-token:<id>, counts the use, records
+// an allowed auto_approve use and wakes the workers. When no token reaches it
+// the request stays in review: each token records a refused auto_approve use,
+// which spends no budget, and the refusals go back to the proposer, whose own
+// payload they describe. With the kill switch off, or no proposing token,
+// there is nothing to try.
+func autoApproveWithToken(ctx context.Context, tx *sql.Tx, requestID, proposerTokenID, clientName string, now time.Time) (*ApprovalToken, []AutoApproveRefusal, error) {
 	if proposerTokenID == "" || !ApprovalTokensEnabled() {
-		return nil, nil
+		return nil, nil, nil
 	}
 	rows, err := queryContext(ctx, tx, `
 		SELECT id FROM @mutation_approval_tokens
@@ -1248,69 +1298,76 @@ func autoApproveWithToken(ctx context.Context, tx *sql.Tx, requestID, proposerTo
 		  AND granted_actions_json @> jsonb_build_array($3::text)
 		ORDER BY created_at ASC, id ASC`, proposerTokenID, now, ApprovalActionAutoApprove)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var candidates []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
-			return nil, err
+			return nil, nil, err
 		}
 		candidates = append(candidates, id)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil || len(candidates) == 0 {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := lockRequestMutations(ctx, tx, requestID); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	facts, err := loadRequestFacts(ctx, tx, []string{requestID}, true)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	f, ok := facts[requestID]
 	if !ok || f.Status != StatusPendingReview {
-		return nil, nil
+		return nil, nil, nil
 	}
 	pendingIDs := []string{}
 	for _, m := range f.pending() {
 		pendingIDs = append(pendingIDs, m.ID)
 	}
+	use := ApprovalTokenActionInput{Action: ApprovalActionAutoApprove, RequestID: f.ID, ClientName: clientName}
+	var refusals []AutoApproveRefusal
 	for _, id := range candidates {
 		if err := lockApprovalToken(ctx, tx, id); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		token, err := approvalTokenForUpdate(ctx, tx, id)
 		if errors.Is(err, ErrApprovalTokenNotFound) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if token, err = withIssuerChain(ctx, tx, token, facts); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if len(approvalTokenRefusals(token, f, ApprovalActionAutoApprove, "", now)) > 0 {
+		if reasons := approvalTokenRefusals(token, f, ApprovalActionAutoApprove, "", now); len(reasons) > 0 {
+			refusals = append(refusals, AutoApproveRefusal{ApprovalTokenID: token.ID, Reasons: reasons})
 			continue
 		}
 		if err := writeApproval(ctx, tx, f.ID, f.Status, pendingIDs, approvalTokenActor(token, clientName, true), now); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := countApprovalTokenUse(ctx, tx, token.ID, 1, len(pendingIDs), now); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		use := ApprovalTokenActionInput{Action: ApprovalActionAutoApprove, RequestID: f.ID, ClientName: clientName}
 		if err := recordApprovalTokenUse(ctx, tx, token.ID, use, true, "", len(pendingIDs), now); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if token, err = approvalTokenForUpdate(ctx, tx, token.ID); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return &token, nil
+		return &token, nil, nil
 	}
-	return nil, nil
+	for _, refusal := range refusals {
+		if err := recordApprovalTokenUse(ctx, tx, refusal.ApprovalTokenID, use, false, strings.Join(refusal.Reasons, "; "), 0, now); err != nil {
+			return nil, nil, err
+		}
+	}
+	return nil, refusals, nil
 }
 
 // countApprovalTokenUse charges one allowed use to a token: its use count,

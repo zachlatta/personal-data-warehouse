@@ -53,7 +53,7 @@ Ask, withdraw and claim (the configured login):
   pdw approval-token request --actions auto_approve|approve,reject,trim,... --reason TEXT|@FILE|-
         [--scope request|operations|providers|all_standard]
         [--request ID | --operation OP ... | --provider P ...]
-        [--allow-high-risk-payload OP ...]
+        [--allow OP:DIMENSION=VALUE ...] [--allow-high-risk-payload OP ...]
         [--account A ...] [--proposer-token ID ...] [--proposer-principal workflow:ID ...]
         [--exclude-self] [--max-approvals N] [--max-mutations N]
         [--max-mutations-per-request N] [--ttl 1h]
@@ -64,7 +64,17 @@ Ask, withdraw and claim (the configured login):
         operation's escalated payloads (a calendar event that emails its
         attendees, a filter that trashes mail, a contact delete) need
         --allow-high-risk-payload OP for an OP named with --operation, and
-        Zach's confirmation. auto_approve takes neither --request nor
+        Zach's confirmation. --allow limits an --operation to a named target;
+        repeat it for more values. Ask for the narrowest target you need:
+          --allow android_messages.send_message:recipient=+15555550123
+          --allow apple_messages.send_message:recipient=+15555550123
+          --allow gmail.send_email:recipient=user@example.com
+          --allow slack.send_message:conversation=C0123456789  (or user=U...)
+          --allow google_drive.add_permission:file=ID  (and grantee=EMAIL)
+          --allow calendar.create_event:attendee=EMAIL  (or update_event)
+        Every target of a mutation must be listed (each member of a group, and
+        to, cc and bcc of every email variant), or it waits for Zach.
+        auto_approve takes neither --request nor
         --exclude-self, and needs an agent token, not the master secret.
         --replaces withdraws a still-pending earlier request in the same
         transaction (or links a closed one) so Zach never reviews both.
@@ -117,6 +127,27 @@ var (
 // characters. A server-supplied id is checked against it before it names a
 // file.
 var approvalTokenIDPattern = regexp.MustCompile(`^[a-z2-7]{16}$`)
+
+// targetAllowance collects --allow OP:DIMENSION=VALUE into the request's
+// constraints. A value is taken whole, never split on commas. Which
+// operations, dimensions and values exist is the server's to say.
+type targetAllowance map[string]map[string][]string
+
+func (a targetAllowance) String() string { return "" }
+
+func (a targetAllowance) Set(raw string) error {
+	target, value, hasValue := strings.Cut(raw, "=")
+	op, dimension, hasDimension := strings.Cut(target, ":")
+	op, dimension, value = strings.TrimSpace(op), strings.TrimSpace(dimension), strings.TrimSpace(value)
+	if !hasValue || !hasDimension || op == "" || dimension == "" || value == "" {
+		return errors.New("want OPERATION:DIMENSION=VALUE, for example android_messages.send_message:recipient=+15555550123")
+	}
+	if a[op] == nil {
+		a[op] = map[string][]string{}
+	}
+	a[op][dimension] = append(a[op][dimension], value)
+	return nil
+}
 
 // approvalCommand is one parsed invocation's shared state.
 type approvalCommand struct {
@@ -603,13 +634,21 @@ type approvalSpecView struct {
 	MaxMutationsPerRequest int64    `json:"max_mutations_per_request"`
 }
 
+type approvalTargetLine struct {
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
 type approvalGrantView struct {
-	Spec              approvalSpecView `json:"spec"`
-	Actions           []string         `json:"actions"`
-	TTLSeconds        int64            `json:"ttl_seconds"`
-	ConfirmedHighRisk bool             `json:"confirmed_high_risk"`
-	HighRisk          []string         `json:"high_risk"`
-	AutoApprove       bool             `json:"auto_approve"`
+	// TargetLines says who or what each high-risk or limited operation
+	// reaches, unlimited ones ("any") first.
+	TargetLines       []approvalTargetLine `json:"target_lines"`
+	Spec              approvalSpecView     `json:"spec"`
+	Actions           []string             `json:"actions"`
+	TTLSeconds        int64                `json:"ttl_seconds"`
+	ConfirmedHighRisk bool                 `json:"confirmed_high_risk"`
+	HighRisk          []string             `json:"high_risk"`
+	AutoApprove       bool                 `json:"auto_approve"`
 }
 
 type approvalTokenView struct {
@@ -713,6 +752,9 @@ func printApprovalToken(w io.Writer, t approvalTokenView) {
 		fmt.Fprintf(w, "  decide by    %s\n", *t.RequestExpiresAt)
 	}
 	fmt.Fprintf(w, "  %-12s %s\n", label, scopeText(grant.Spec))
+	for _, line := range grant.TargetLines {
+		fmt.Fprintf(w, "  targets      %s\n", line.Text)
+	}
 	if len(grant.Spec.Accounts) > 0 {
 		fmt.Fprintf(w, "  accounts     %s\n", strings.Join(grant.Spec.Accounts, ", "))
 	}
@@ -766,6 +808,8 @@ func (c *approvalCommand) request(args []string) int {
 	var operations, providers, accounts, proposerTokens, proposerPrincipals, actions, highRisk stringList
 	f.fs.Var(&operations, "operation", "an operation the token may decide (repeatable, comma-separated)")
 	f.fs.Var(&highRisk, "allow-high-risk-payload", "an --operation whose escalated payloads (emailing attendees, sharing, trashing, deleting contacts) to ask for too (repeatable, comma-separated)")
+	allow := targetAllowance{}
+	f.fs.Var(allow, "allow", "limit an --operation to a target: OPERATION:DIMENSION=VALUE (repeatable)")
 	f.fs.Var(&providers, "provider", "a provider the token may decide (repeatable, comma-separated)")
 	f.fs.Var(&accounts, "account", "limit to these accounts (repeatable, comma-separated)")
 	f.fs.Var(&proposerTokens, "proposer-token", "limit to requests from these access token ids (repeatable)")
@@ -839,6 +883,9 @@ func (c *approvalCommand) request(args []string) int {
 			body[key] = []string(values)
 		}
 	}
+	if len(allow) > 0 {
+		body["constraints"] = allow
+	}
 	if *excludeSelf {
 		body["exclude_self"] = true
 	}
@@ -889,6 +936,11 @@ func (c *approvalCommand) request(args []string) int {
 	}
 	if high := created.Token.Requested.HighRisk; len(high) > 0 {
 		fmt.Fprintf(c.stderr, "pdw approval-token request: warning: %s %s explicit opt-in (sending, sharing or deleting); Zach must name and confirm each, and may grant less\n", strings.Join(high, ", "), pluralIs(len(high)))
+	}
+	for _, line := range created.Token.Requested.TargetLines {
+		if line.Kind == "any" {
+			fmt.Fprintf(c.stderr, "pdw approval-token request: warning: this asks to: %s. If you know who or what you need, withdraw it and ask again with --allow OP:DIMENSION=VALUE\n", line.Text)
+		}
 	}
 	if payloads := created.Token.Requested.Spec.HighRiskOperations; len(payloads) > 0 {
 		fmt.Fprintf(c.stderr, "pdw approval-token request: note: you asked for the escalated payloads of %s too; they are covered only if Zach confirms them, and otherwise wait for his review\n", strings.Join(payloads, ", "))

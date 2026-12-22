@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import * as T from "../approval_token_view.js";
 
 const TIERS = [
@@ -191,7 +192,7 @@ test("escalatable standard operations expose escalation_description and emit hig
   // Risk banner lists calendar.create_event with its escalation_description.
   assert.equal(T.formNeedsHighRiskConfirmation(form), true);
   assert.deepEqual(T.formHighRiskItems(form), [
-    { key: "calendar.create_event", label: "calendar.create_event", why: "Emailing attendees (send_updates != none)", kind: "escalated_payload" },
+    { key: "calendar.create_event", label: "calendar.create_event", why: "Emailing attendees (send_updates != none)", unlimited: false, kind: "escalated_payload" },
   ]);
   assert.deepEqual(T.approvalPayload(form, d, "web").body, {
     decided_via: "web",
@@ -411,7 +412,7 @@ test("a standard operation whose payload shares is opt-in in a request target, l
   assert.equal(folder.reason, reason);
   assert.match(folder.label, /initial_permissions shares the folder/);
   assert.deepEqual(T.formHighRiskItems(form), [
-    { key: "google_drive.create_folder", label: "google_drive.create_folder", why: reason, kind: "explicit_opt_in" },
+    { key: "google_drive.create_folder", label: "google_drive.create_folder", why: reason, unlimited: false, kind: "explicit_opt_in" },
   ]);
 });
 
@@ -432,4 +433,73 @@ test("an auto_approve ask can be approved as asked, and narrowed to review actio
   const only = detail({ scope: "operations", operations: ["gmail.archive_threads"] });
   only.approval_token.requested.actions = ["auto_approve"];
   assert.deepEqual(T.approvalPayload(T.approvalFormModel(only), only, "web").body, asked);
+});
+
+// The server's own lines (approval_constraints.go) and this form's agree.
+const SHARED = JSON.parse(fs.readFileSync(new URL("../../../mutations/testdata/target_lines.json", import.meta.url), "utf8"));
+
+test("targetLines says who a spec reaches in the server's words", () => {
+  for (const c of SHARED.cases) assert.deepEqual(T.targetLines(c.spec, SHARED.delegation_tiers, {}), c.lines, c.name);
+});
+
+const TEXTS = "android_messages.send_message";
+function limitDetail(spec, extra) {
+  return { ...detail({ scope: "operations", ...spec }, extra), delegation_tiers: SHARED.delegation_tiers, target_names: { "+15555550123": ["Ada Example"] } };
+}
+
+test("a high-risk operation with no constraint says ANY until Zach adds an allowlist", () => {
+  const d = limitDetail({ operations: [TEXTS, "gmail.archive_threads"] });
+  const form = T.approvalFormModel(d);
+  assert.deepEqual(T.formHighRiskItems(form), [{ key: TEXTS, label: TEXTS, why: "Send texts to ANY recipient", unlimited: true, kind: "explicit_opt_in" }]);
+  assert.deepEqual(T.formLimitItems(form).map((i) => i.key), [TEXTS]);
+  assert.equal(T.approvalPayload(form, d).body.constraints, undefined);
+
+  T.setFormLimit(form, TEXTS, "recipient", "+15555550123, +1 555 555 0199");
+  const [entry] = T.formHighRiskItems(form);
+  // The contact's name stands beside the number, never instead of it.
+  assert.equal(entry.why, "Send texts, only to +1 555 555 0123 (Ada Example), +1 555 555 0199");
+  assert.equal(entry.unlimited, false);
+  assert.equal(T.formIsModified(form, d), true);
+  assert.deepEqual(T.approvalPayload(form, d).body.constraints, { [TEXTS]: { recipient: ["+15555550123", "+1 555 555 0199"] } });
+
+  T.setFormItemChecked(form, TEXTS, false);
+  assert.deepEqual(T.formLimitItems(form), []);
+  assert.equal(T.approvalPayload(form, d).body.constraints, undefined);
+});
+
+test("an asked allowlist is kept, can be shortened, and cannot be emptied", () => {
+  const d = limitDetail({
+    operations: [TEXTS, "gmail.send_email"],
+    constraints: { [TEXTS]: { recipient: ["+15555550123", "+15555550199"] }, "gmail.send_email": { recipient: ["user@example.com"] } },
+  });
+  const form = T.approvalFormModel(d);
+  assert.deepEqual(T.formHighRiskItems(form).map((i) => i.unlimited), [false, false]);
+  assert.equal(T.approvalPayload(form, d).body.constraints, undefined, "as asked sends nothing");
+  T.setFormLimit(form, TEXTS, "recipient", "+15555550123");
+  // The other operation's limit goes along: the server replaces the whole.
+  assert.deepEqual(T.approvalPayload(form, d).body.constraints, { [TEXTS]: { recipient: ["+15555550123"] }, "gmail.send_email": { recipient: ["user@example.com"] } });
+  T.setFormLimit(form, TEXTS, "recipient", " , ");
+  assert.match(T.approvalPayload(form, d).error, /android_messages\.send_message recipient was asked for limited to/);
+  T.setFormItemChecked(form, TEXTS, false);
+  assert.equal(T.approvalPayload(form, d).body.constraints, undefined);
+});
+
+test("a calendar allowlist shows only while the emailing payloads are included", () => {
+  const op = "calendar.create_event";
+  const d = limitDetail({ operations: [op], high_risk_operations: [op] });
+  const form = T.approvalFormModel(d);
+  assert.equal(T.formHighRiskItems(form)[0].why, "Create calendar events that email ANY attendee");
+  T.setFormHighRiskPayload(form, op, false);
+  assert.deepEqual(T.formLimitItems(form), []);
+  assert.deepEqual(T.formHighRiskItems(form), []);
+});
+
+test("a request-scoped token never says ANY, and shows the limit it was asked with", () => {
+  const target = { exists: true, operations: [{ operation: TEXTS, tier: "explicit_opt_in" }] };
+  const spec = { scope: "request", request_id: "req_1" };
+  const plain = T.approvalFormModel(limitDetail(spec, { target }));
+  assert.equal(T.formHighRiskItems(plain)[0].why, T.HIGH_RISK_LABEL);
+  assert.deepEqual(T.formLimitItems(plain), []);
+  const limited = T.approvalFormModel(limitDetail({ ...spec, constraints: { [TEXTS]: { recipient: ["+15555550199"] } } }, { target }));
+  assert.equal(T.formHighRiskItems(limited)[0].why, "Send texts, only to +1 555 555 0199");
 });

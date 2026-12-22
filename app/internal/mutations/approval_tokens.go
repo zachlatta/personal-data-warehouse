@@ -145,10 +145,13 @@ type ApprovalTokenSpec struct {
 	// (DelegationReasonForMutation) are covered. On an ask, the agent names
 	// the ones it wants (operations scope only); on a grant, the ones Zach
 	// confirmed, which only his approval sets.
-	HighRiskOperations     []string `json:"high_risk_operations,omitempty"`
-	MaxApprovals           int64    `json:"max_approvals"`
-	MaxMutations           int64    `json:"max_mutations"`
-	MaxMutationsPerRequest int64    `json:"max_mutations_per_request"`
+	HighRiskOperations []string `json:"high_risk_operations,omitempty"`
+	// Constraints limits operations to named targets
+	// (approval_constraints.go). It only restricts what the rest allows.
+	Constraints            ApprovalConstraints `json:"constraints,omitempty"`
+	MaxApprovals           int64               `json:"max_approvals"`
+	MaxMutations           int64               `json:"max_mutations"`
+	MaxMutationsPerRequest int64               `json:"max_mutations_per_request"`
 }
 
 // ApprovalToken is one row of ops.mutation_approval_tokens.
@@ -289,6 +292,9 @@ func (t ApprovalToken) JSON(now time.Time) map[string]any {
 			"high_risk_operations":  nonNilStrings(t.RequestedSpec.HighRiskOperations),
 			"escalatable_high_risk": nonNilStrings(escalatableOperations(t.RequestedSpec.Operations)),
 			"auto_approve":          slices.Contains(t.RequestedActions, ApprovalActionAutoApprove),
+			// target_lines says in plain words who or what each high-risk or
+			// constrained operation reaches.
+			"target_lines": ApprovalTargetLines(t.RequestedSpec),
 		},
 		"request_expires_at": nullableTime(t.RequestExpiresAt),
 		"granted": map[string]any{
@@ -298,6 +304,7 @@ func (t ApprovalToken) JSON(now time.Time) map[string]any {
 			"confirmed_high_risk": t.ConfirmedHighRisk,
 			"high_risk":           grantedHighRisk(t.GrantedSpec),
 			"auto_approve":        slices.Contains(t.GrantedActions, ApprovalActionAutoApprove),
+			"target_lines":        ApprovalTargetLines(t.GrantedSpec),
 		},
 		"decided_at":             nullableTime(t.DecidedAt),
 		"decided_by":             t.DecidedBy,
@@ -483,6 +490,18 @@ func validateApprovalSpec(spec ApprovalTokenSpec) (ApprovalTokenSpec, error) {
 			return spec, badApprovalInput("proposer principal %q is not workflow:<id>", p)
 		}
 	}
+	var err error
+	if spec.Constraints, err = normalizeApprovalConstraints(spec.Constraints); err != nil {
+		return spec, err
+	}
+	if len(spec.Constraints) > 0 && spec.Scope != ApprovalScopeOperations && spec.Scope != ApprovalScopeRequest {
+		return spec, badApprovalInput("constraints is only for scope operations or request: name the operations it limits")
+	}
+	for op := range spec.Constraints {
+		if spec.Scope == ApprovalScopeOperations && !slices.Contains(spec.Operations, op) {
+			return spec, badApprovalInput("constraints may only name operations in operations, not %s", op)
+		}
+	}
 	if spec.MaxApprovals < 0 || spec.MaxMutations < 0 || spec.MaxMutationsPerRequest < 0 {
 		return spec, badApprovalInput("caps must be 0 (none) or more")
 	}
@@ -516,12 +535,15 @@ type ApprovalTokenSpecInput struct {
 	// HighRiskOperations names standard operations (in operations, scope
 	// operations) whose escalated payloads are asked for or, on Zach's
 	// approval with confirmed_high_risk, granted.
-	HighRiskOperations     []string `json:"high_risk_operations"`
-	MaxApprovals           *int64   `json:"max_approvals"`
-	MaxMutations           *int64   `json:"max_mutations"`
-	MaxMutationsPerRequest *int64   `json:"max_mutations_per_request"`
-	Actions                []string `json:"actions"`
-	TTL                    *string  `json:"ttl"`
+	HighRiskOperations []string `json:"high_risk_operations"`
+	// Constraints on an approval replaces what was asked: every asked limit
+	// must still be there, as tight or tighter (narrowConstraints).
+	Constraints            ApprovalConstraints `json:"constraints"`
+	MaxApprovals           *int64              `json:"max_approvals"`
+	MaxMutations           *int64              `json:"max_mutations"`
+	MaxMutationsPerRequest *int64              `json:"max_mutations_per_request"`
+	Actions                []string            `json:"actions"`
+	TTL                    *string             `json:"ttl"`
 }
 
 // ApprovalTokenRequestInput is POST /api/approval-token-requests.
@@ -609,6 +631,7 @@ func parseApprovalTokenRequest(in ApprovalTokenRequestInput) (ApprovalTokenSpec,
 		ProposerPrincipals:     in.ProposerPrincipals,
 		ExcludeSelf:            in.ExcludeSelf != nil && *in.ExcludeSelf,
 		HighRiskOperations:     in.HighRiskOperations,
+		Constraints:            in.Constraints,
 		MaxApprovals:           derefInt(in.MaxApprovals),
 		MaxMutations:           derefInt(in.MaxMutations),
 		MaxMutationsPerRequest: derefInt(in.MaxMutationsPerRequest),
@@ -945,6 +968,14 @@ func narrowApprovalGrant(token ApprovalToken, in ApprovalTokenDecisionInput, tar
 		g.Operations = acknowledged
 	}
 	g.HighRiskOperations = normalizedList(highRisk)
+	// Last, once the granted operations are settled: a grant narrowed to one
+	// request keeps every asked limit, and one narrowed to fewer operations
+	// loses only the limits of those it no longer reaches.
+	if g.Constraints, err = narrowConstraints(req.Constraints, in.Constraints, func(op string) bool {
+		return g.Scope == ApprovalScopeRequest || slices.Contains(g.Operations, op)
+	}); err != nil {
+		return g, nil, 0, false, err
+	}
 	if g.ExcludeSelf && token.RequestedByTokenID == "" {
 		return g, nil, 0, false, badApprovalInput("exclude_self needs an issued agent token: this request was made with the master secret, so there is no requester to exclude")
 	}
@@ -1129,6 +1160,9 @@ func grantMutationRefusal(token ApprovalToken, m mutationFact) string {
 	}
 	if len(g.Accounts) > 0 && !slices.Contains(g.Accounts, m.Account) {
 		return fmt.Sprintf("mutation %s is on account %s, which this grant does not name", m.ID, m.Account)
+	}
+	if why := constraintRefusal(g.Constraints, m.Operation, m.Payload); why != "" {
+		return fmt.Sprintf("mutation %s: %s", m.ID, why)
 	}
 	return ""
 }

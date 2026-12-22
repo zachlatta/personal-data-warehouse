@@ -607,6 +607,8 @@ table.policy-diff th { font-weight: 500; color: var(--text-2); }
 .atf-risk-banner { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--danger-border, var(--danger)); border-radius: var(--radius); background: var(--danger-soft); color: var(--danger); font-size: 13px; }
 .atf-risk-title { font-weight: 600; font-size: 13px; }
 .atf-risk-list { margin: 0 0 0 18px; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.atf-any { font-weight: 700; color: var(--danger); }
+.atf-limits { display: flex; flex-direction: column; gap: 8px; }
 .atf-risk-hint { font-size: 12px; color: var(--text-2); }
 .atf-actions-slot .at-actions { margin-top: 2px; }
 details.atf-narrow { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); padding: 8px 12px; }

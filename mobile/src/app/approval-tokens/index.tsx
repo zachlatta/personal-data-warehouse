@@ -89,13 +89,14 @@ export default function ApprovalTokensScreen() {
         }
         renderItem={({ item }) => {
           const decided = approvalTokenIsGranted(item);
+          const targets = ((decided ? item.granted : item.requested).target_lines ?? []).map((line) => line.text);
           return (
             <InboxRow
               dot={item.effective_status === 'pending' ? theme.unread : undefined}
               sender={item.requested_by_client || item.requested_by_principal || 'unknown agent'}
               time={formatWhen(item.created_at)}
               subject={approvalScopeSummary(decided ? item.granted.spec : item.requested.spec)}
-              preview={item.reason}
+              preview={[...targets, item.reason].filter(Boolean).join(' · ')}
               labels={[
                 { text: item.effective_status.replace(/_/g, ' '), color: STATUS_COLORS[item.effective_status] },
                 { text: approvalTokenTimeLabel(item, now) },

@@ -55,6 +55,15 @@ function tokenBadges(token) {
   return wrap.childNodes.length ? wrap : null;
 }
 
+// targetsNode lists who or what a side of a token reaches; null when it
+// says nothing. Server lines (the list) or, with contact names, T.targetLines.
+function targetsNode(lines) {
+  if (!(lines || []).length) return null;
+  const wrap = h("div", "at-targets");
+  for (const line of lines) wrap.appendChild(h("div", line.kind === "any" ? "atf-any" : "", line.text));
+  return wrap;
+}
+
 function when(at) {
   const node = h("span", "m", formatWhen(at));
   node.title = fmtFull(at);
@@ -99,6 +108,8 @@ function pendingTable(tokens) {
     const asked = h("td");
     const requested = token.requested || {};
     asked.appendChild(h("div", "", T.scopeSummary(requested.spec)));
+    const askedTargets = targetsNode(requested.target_lines);
+    if (askedTargets) asked.appendChild(askedTargets);
     asked.appendChild(h("div", "m", (requested.actions || []).join(", ") + " · TTL " + T.formatTTL(requested.ttl_seconds)));
     const badges = tokenBadges(token);
     if (badges) asked.appendChild(badges);
@@ -134,6 +145,8 @@ function activeTable(tokens, rerender) {
     tr.appendChild(id);
     const scope = h("td");
     scope.appendChild(h("div", "", T.scopeSummary((token.granted || {}).spec)));
+    const grantedTargets = targetsNode((token.granted || {}).target_lines);
+    if (grantedTargets) scope.appendChild(grantedTargets);
     scope.appendChild(h("div", "m", ((token.granted || {}).actions || []).join(", ")));
     const badges = tokenBadges(token);
     if (badges) scope.appendChild(badges);
@@ -282,12 +295,13 @@ function headerSection(token) {
   return sect;
 }
 
-function requestedSection(token) {
+function requestedSection(token, detail) {
   const requested = token.requested || {};
   const sect = h("section", "rsect");
   sect.appendChild(h("h2", "", "Asked for"));
   sect.appendChild(kv([
     ["Scope", T.scopeSummary(requested.spec)],
+    ["Targets", targetsNode(T.targetLines(requested.spec, detail.delegation_tiers, detail.target_names))],
     ["Actions", (requested.actions || []).join(", ")],
     ["Caps", T.capsSummary(requested.spec)],
     ["TTL", T.formatTTL(requested.ttl_seconds)],
@@ -302,6 +316,7 @@ function grantedSection(token, detail, rerender) {
   sect.appendChild(h("h2", "", "Granted"));
   sect.appendChild(kv([
     ["Scope", T.scopeSummary(granted.spec)],
+    ["Targets", targetsNode(T.targetLines(granted.spec, detail.delegation_tiers, detail.target_names))],
     ["Actions", (granted.actions || []).join(", ")],
     ["Caps", T.capsSummary(granted.spec)],
     ["TTL", T.formatTTL(granted.ttl_seconds)],
@@ -381,7 +396,7 @@ async function renderDetail(root, ctx, id, alive) {
     body.appendChild(decisionSection(token, detail, rerender));
   } else {
     if ((token.granted || {}).spec && (token.granted.spec.scope || "")) body.appendChild(grantedSection(token, detail, rerender));
-    body.appendChild(requestedSection(token));
+    body.appendChild(requestedSection(token, detail));
   }
   body.appendChild(auditSection(detail.uses));
 }

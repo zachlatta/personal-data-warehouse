@@ -25,6 +25,7 @@ import {
   approvalConstraintChips,
   approvalOperationChoices,
   approvalScopeSummary,
+  approvalTargetLines,
   approvalTokenBudgets,
   approvalTokenHasAutoApprove,
   approvalTokenIsGranted,
@@ -34,9 +35,11 @@ import {
   buildApprovalDecision,
   draftHighRiskItems,
   draftIsModified,
+  draftLimitChoices,
   formatDuration,
   initialApprovalDraft,
   setDraftExcludeSelf,
+  setDraftLimit,
   toggleDraftAction,
   toggleDraftHighRiskPayload,
   toggleDraftOperation,
@@ -194,11 +197,11 @@ function ApprovalTokenReview({ id }: { id: string }) {
         ) : (
           <>
             <Card title={granted ? 'Granted' : 'Asked for'}>
-              <ScopeLines token={token} granted={granted} />
+              <ScopeLines detail={loaded.detail} granted={granted} />
             </Card>
             {granted ? (
               <Card title="Asked for">
-                <ScopeLines token={token} granted={false} />
+                <ScopeLines detail={loaded.detail} granted={false} />
               </Card>
             ) : null}
           </>
@@ -250,12 +253,16 @@ function ApprovalTokenReview({ id }: { id: string }) {
   );
 }
 
-function ScopeLines({ token, granted }: { token: ApprovalToken; granted: boolean }) {
+function ScopeLines({ detail, granted }: { detail: ApprovalTokenDetail; granted: boolean }) {
+  const token = detail.approval_token;
   const side = granted ? token.granted : token.requested;
   const highRisk = side.high_risk ?? [];
   return (
     <>
       <ThemedText type="small">{approvalScopeSummary(side.spec)}</ThemedText>
+      {approvalTargetLines(side.spec, detail.delegation_tiers, detail.target_names).map((line) => (
+        <ThemedText key={line.operation} type="smallBold" style={line.kind === 'any' ? styles.errorText : undefined}>{line.text}</ThemedText>
+      ))}
       <ThemedText type="small" themeColor="textSecondary">Actions: {side.actions.join(', ') || 'none'}</ThemedText>
       <ThemedText type="small" themeColor="textSecondary">
         {granted ? `Lasts ${formatDuration(side.ttl_seconds)}` : `For ${formatDuration(side.ttl_seconds)}`}
@@ -314,7 +321,8 @@ function ApprovalControls({
   const spec = token.requested.spec;
   const set = (patch: Partial<ApprovalDraft>) => onChange({ ...draft, ...patch });
   const toggle = <T extends string>(list: T[], value: T): T[] => (list.includes(value) ? list.filter((v) => v !== value) : [...list, value]);
-  const highRiskItems = draftHighRiskItems(draft, loaded.choices);
+  const highRiskItems = draftHighRiskItems(draft, loaded.choices, loaded.detail.target_names);
+  const limitChoices = draftLimitChoices(draft, loaded.choices);
   const modified = draftIsModified(token, draft, loaded.choices);
   const hasAutoApprove = token.requested.actions.includes('auto_approve');
   const otherActions = token.requested.actions.filter((a) => a !== 'auto_approve');
@@ -352,15 +360,42 @@ function ApprovalControls({
           <View style={[styles.riskBanner, { borderColor: Palette.danger }]}>
             <ThemedText type="smallBold" style={styles.errorText}>High-risk permissions included</ThemedText>
             {highRiskItems.map((item) => (
-              <ThemedText key={`${item.kind}:${item.operation}`} type="small" style={styles.errorText}>
+              <ThemedText key={`${item.kind}:${item.operation}`} type={item.unlimited ? 'smallBold' : 'small'} style={styles.errorText}>
                 • {item.operation} — {item.why}
               </ThemedText>
             ))}
             <ThemedText type="small" themeColor="textSecondary">
-              Approving grants these high-risk permissions. Uncheck any in Narrow / customize below to leave them out.
+              Approving grants these high-risk permissions.{' '}
+              {highRiskItems.some((item) => item.unlimited) ? 'Fill in a limit below to allow only named targets, or uncheck any' : 'Uncheck any'} in Narrow / customize below to leave them out.
             </ThemedText>
           </View>
         ) : null}
+
+        {limitChoices.map((choice) => (
+          <View key={choice.operation} style={styles.limit}>
+            <ThemedText type="smallBold">Limit {choice.operation}</ThemedText>
+            {choice.targets?.dimensions.map((dimension) => (
+              <View key={dimension.name} style={styles.limit}>
+                <ThemedText type="small" themeColor="textSecondary">
+                  {dimension.label}{choice.askedLimits?.[dimension.name]?.length ? ' (asked; you can shorten this list)' : ''}
+                </ThemedText>
+                <TextInput
+                  accessibilityLabel={`Allowed ${dimension.label} for ${choice.operation}`}
+                  placeholder={`No limit. Allow only, e.g. ${dimension.example}`}
+                  placeholderTextColor={theme.textSecondary}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  value={draft.limits[choice.operation]?.[dimension.name] ?? ''}
+                  onChangeText={(value) => onChange(setDraftLimit(draft, choice.operation, dimension.name, value))}
+                  style={inputStyle}
+                />
+              </View>
+            ))}
+            {choice.targets?.exclusive ? (
+              <ThemedText type="small" themeColor="textSecondary">Fill in one of these: a message goes to one or the other.</ThemedText>
+            ) : null}
+          </View>
+        ))}
 
         <View style={styles.actions}>
           <Pressable accessibilityRole="button" disabled={busy} onPress={onDeny} style={[styles.button, styles.grow, { backgroundColor: theme.backgroundSelected }, busy && styles.disabled]}>
@@ -617,6 +652,7 @@ const styles = StyleSheet.create({
   autoCallout: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two, flexWrap: 'wrap' },
   card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, padding: Spacing.three, gap: Spacing.two },
   riskBanner: { borderWidth: 1, borderRadius: 10, padding: Spacing.two, gap: Spacing.one, backgroundColor: '#E5636D18' },
+  limit: { gap: Spacing.one },
   warnBanner: { borderWidth: 1, borderRadius: 10, padding: Spacing.two, backgroundColor: '#F59E0B18' },
   drawerToggle: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, paddingHorizontal: Spacing.three, paddingVertical: 12 },
   subCheck: { paddingLeft: 26, gap: 2 },

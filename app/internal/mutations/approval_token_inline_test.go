@@ -448,6 +448,43 @@ if (form.get("secret") !== "typed-secret" || !form.get("sig") || !form.get("exp"
 `)
 }
 
+// The frame names who a high-risk operation reaches, and an allowlist typed
+// there is what the confirmation says and what the approval sends.
+func TestApprovalTokenInlineFrameLimitsTargets(t *testing.T) {
+	e := newInlineApprovalEnv(t)
+	id := e.request(ApprovalTokenSpec{Scope: ApprovalScopeOperations, Operations: []string{AndroidMessagesSendMessageOperation}})
+	exp, sig := e.signed(id)
+	_, page := e.get(ApprovalTokenInlinePath + id + "?exp=" + exp + "&sig=" + url.QueryEscape(sig))
+	data, _ := json.Marshal(map[string]any{"id": id})
+	mcpappstest.Run(t, page, data, `
+const walk = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const c of n.children || []) walk(c, pred, out); return out; };
+const byText = (root, tag, label) => walk(root, (n) => n.tagName === tag && n.textContent === label)[0];
+const posts = [];
+const f = mount(html, { globals: {
+  URLSearchParams,
+  localStorage: { getItem: () => "zach-root-secret" },
+  fetch: async (path, init) => { posts.push(init); return { ok: true, status: 200, json: async () => ({ approval_token: { effective_status: "approved" } }) }; },
+} });
+const box = f.document.getElementById("box");
+await f.next((m) => m.state === "ready", "ready");
+const any = walk(box, (n) => n.className === "atf-any")[0];
+if (!any || any.textContent !== "Send texts to ANY recipient") fail("no ANY wording: " + box.textContent);
+const input = walk(box, (n) => n.tagName === "INPUT" && n.getAttribute("data-limit") === "android_messages.send_message:recipient")[0];
+if (!input) fail("no allowlist field");
+input.value = "+15555550123";
+for (const fn of input.listeners.input || []) fn({ type: "input", target: input });
+if (box.textContent.includes("ANY recipient")) fail("still ANY after a limit");
+byText(box, "BUTTON", "Approve").click();
+await f.next((m) => m.state === "confirm", "confirm");
+const panel = walk(box, (n) => n.className === "at-confirm")[0];
+if (!panel.textContent.includes("Send texts, only to +1 555 555 0123")) fail("confirmation: " + panel.textContent);
+byText(box, "BUTTON", "Confirm approval").click();
+await f.next((m) => m.state === "decided", "decided");
+const body = JSON.parse(posts[0].body);
+if (JSON.stringify(body.constraints) !== '{"android_messages.send_message":{"recipient":["+15555550123"]}}' || body.confirmed_high_risk !== true) fail("body " + posts[0].body);
+`)
+}
+
 func TestApprovalTokenDetailCountsThisTokensUnclaimedApprovals(t *testing.T) {
 	e := newApprovalEnv(t)
 	tokenID, raw := e.grant(baseRequest(nil), map[string]any{})

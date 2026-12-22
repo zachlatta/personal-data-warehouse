@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import {
   APPROVAL_TOKEN_ACTOR_PREFIX,
@@ -9,6 +10,7 @@ import {
   approvalConstraintChips,
   approvalOperationChoices,
   approvalScopeSummary,
+  approvalTargetLines,
   approvalTokenActorBadge,
   approvalTokenBudgets,
   approvalTokenCounts,
@@ -23,10 +25,12 @@ import {
   draftHasHighRisk,
   draftHighRiskItems,
   draftIsModified,
+  draftLimitChoices,
   formatDuration,
   groupApprovalTokens,
   initialApprovalDraft,
   setDraftExcludeSelf,
+  setDraftLimit,
   toggleDraftAction,
   toggleDraftHighRiskPayload,
   toggleDraftOperation,
@@ -712,4 +716,58 @@ test('a refusal surfaces the server error', async () => {
   } finally {
     globalThis.fetch = original;
   }
+});
+
+// The server's own lines (approval_constraints.go) and the phone's agree.
+const SHARED = JSON.parse(readFileSync(new URL('../../../app/internal/mutations/testdata/target_lines.json', import.meta.url), 'utf8'));
+const TEXTS = 'android_messages.send_message';
+
+function limitDraft(overrides) {
+  const asked = token({ requested: { spec: spec(overrides), ttl_seconds: 3600, actions: ['approve'], high_risk: [] } });
+  const choices = approvalOperationChoices(asked, SHARED.delegation_tiers);
+  return { asked, choices, draft: initialApprovalDraft(asked, choices) };
+}
+
+test("approvalTargetLines says who a spec reaches in the server's words", () => {
+  for (const c of SHARED.cases) assert.deepEqual(approvalTargetLines(c.spec, SHARED.delegation_tiers), c.lines, c.name);
+});
+
+test('a high-risk operation with no constraint says ANY until Zach adds an allowlist', () => {
+  const { asked, choices, draft } = limitDraft({ operations: [TEXTS] });
+  assert.deepEqual(draftHighRiskItems(draft, choices).map((i) => [i.why, i.unlimited]), [['Send texts to ANY recipient', true]]);
+  assert.deepEqual(draftLimitChoices(draft, choices).map((c) => c.operation), [TEXTS]);
+  assert.equal(buildApprovalDecision(asked, draft, choices).input.constraints, undefined);
+
+  const limited = setDraftLimit(draft, TEXTS, 'recipient', '+15555550123, +1 555 555 0199');
+  const [item] = draftHighRiskItems(limited, choices, { '+15555550123': ['Ada Example'] });
+  assert.equal(item.why, 'Send texts, only to +1 555 555 0123 (Ada Example), +1 555 555 0199');
+  assert.ok(!item.unlimited);
+  assert.equal(draftIsModified(asked, limited, choices), true);
+  assert.deepEqual(buildApprovalDecision(asked, limited, choices).input.constraints, { [TEXTS]: { recipient: ['+15555550123', '+1 555 555 0199'] } });
+  assert.deepEqual(draftLimitChoices(toggleDraftOperation(limited, choices[0]), choices), []);
+});
+
+test('an asked allowlist is kept, can be shortened, and cannot be emptied', () => {
+  const { asked, choices, draft } = limitDraft({
+    operations: [TEXTS, 'gmail.send_email'],
+    constraints: { [TEXTS]: { recipient: ['+15555550123', '+15555550199'] }, 'gmail.send_email': { recipient: ['user@example.com'] } },
+  });
+  assert.equal(buildApprovalDecision(asked, draft, choices).input.constraints, undefined);
+  const shorter = setDraftLimit(draft, TEXTS, 'recipient', '+15555550123');
+  assert.deepEqual(buildApprovalDecision(asked, shorter, choices).input.constraints, {
+    [TEXTS]: { recipient: ['+15555550123'] },
+    'gmail.send_email': { recipient: ['user@example.com'] },
+  });
+  const emptied = buildApprovalDecision(asked, setDraftLimit(draft, TEXTS, 'recipient', ' '), choices);
+  assert.equal(emptied.ok, false);
+  assert.match(emptied.error, /recipient was asked for limited to/);
+});
+
+test('a request-scoped token never says ANY and offers no allowlist', () => {
+  const asked = token({ requested: { spec: spec({ scope: 'request', request_id: 'req_1' }), ttl_seconds: 3600, actions: ['approve'], high_risk: [] } });
+  const target = [{ operation: TEXTS, tier: 'explicit_opt_in' }];
+  const choices = approvalOperationChoices(asked, SHARED.delegation_tiers, [TEXTS], target);
+  const draft = initialApprovalDraft(asked, choices);
+  assert.ok(draftHighRiskItems(draft, choices).every((i) => !i.unlimited && !i.why.includes('ANY')));
+  assert.deepEqual(draftLimitChoices(draft, choices), []);
 });

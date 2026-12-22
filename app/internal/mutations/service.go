@@ -154,6 +154,9 @@ type ProposalResponse struct {
 	// or its unchanged terminal status with the link added.
 	ReplacedRequestID     string `json:"replaced_request_id,omitempty"`
 	ReplacedRequestStatus string `json:"replaced_request_status,omitempty"`
+	// AutoApproveRefusals is why the proposer's own auto_approve tokens did
+	// not approve this request, which waits in review.
+	AutoApproveRefusals []AutoApproveRefusal `json:"auto_approve_refusals,omitempty"`
 }
 
 type ProposeMutationInput struct {
@@ -651,6 +654,8 @@ func (s *Service) responseForRequest(request Request) ProposalResponse {
 		ApprovalURL: s.requestURL(request.ID),
 		Status:      request.Status,
 		Revision:    request.Revision,
+
+		AutoApproveRefusals: request.autoApproveRefusals,
 	}
 }
 

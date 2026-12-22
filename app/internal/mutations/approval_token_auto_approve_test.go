@@ -170,7 +170,9 @@ func TestAutoApproveApprovesTheRequestersOwnProposalAtomically(t *testing.T) {
 	if third := e.propose(e.agent, newNote(t)); third.Status != StatusPendingReview {
 		t.Fatalf("over max_approvals: %s", third.Status)
 	}
-	if token := e.token(id); token.ApprovalsUsed != 2 || token.MutationsUsed != 3 || len(e.uses(id)) != 2 {
+	// Two approvals, and the refusals of the delete and of the proposal over
+	// the cap, which spent nothing.
+	if token := e.token(id); token.UseCount != 2 || token.ApprovalsUsed != 2 || token.MutationsUsed != 3 || len(e.uses(id)) != 4 {
 		t.Fatalf("after the cap: approvals %d uses %d", token.ApprovalsUsed, len(e.uses(id)))
 	}
 	mu.Lock()
@@ -380,7 +382,8 @@ func TestAutoApproveConcurrentProposalsRespectMaxApprovals(t *testing.T) {
 	if counts[statusApprovedForTest] != 1 || counts[StatusPendingReview] != n-1 {
 		t.Fatalf("auto-approve race: %v", counts)
 	}
-	if token := e.token(id); token.ApprovalsUsed != 1 || token.MutationsUsed != 1 || len(e.uses(id)) != 1 {
+	// One approval; every other proposal is on the record as refused.
+	if token := e.token(id); token.ApprovalsUsed != 1 || token.MutationsUsed != 1 || len(e.uses(id)) != n {
 		t.Fatalf("approvals %d mutations %d uses %d", token.ApprovalsUsed, token.MutationsUsed, len(e.uses(id)))
 	}
 }

@@ -103,11 +103,13 @@ The code is `app/internal/mutations/approval_tokens.go` (model and checks),
    `max_mutations_per_request`; 0 = none), `actions` (`approve`, `reject`, `trim`,
    `cancel`, `supersede`, `auto_approve`), optional `high_risk_operations` (scope
    `operations` only: standard operations it names whose escalated payloads it also asks
-   for; each must be in `operations` and escalatable, else 400), `ttl` (1m to 30d, default
+   for; each must be in `operations` and escalatable, else 400), optional `constraints`
+   ([target constraints](#target-constraints)), `ttl` (1m to 30d, default
    1h) and a `reason`. The answer
    (201) carries a claim secret `pdwac_<id>_<secret>`, shown once; Zach's phone gets an
    alert routed to `/approval-tokens/<id>`, its body opening with the authenticated
-   requester (`[workflow:<id>]`, `[agent token <id prefix>]` or `[root]`) and titled
+   requester (`[workflow:<id>]`, `[agent token <id prefix>]` or `[root]`), then who or what
+   it reaches in plain words, anything unlimited first ("Send texts to ANY recipient."), and titled
    *High-risk* when the ask names an explicit opt-in operation or, for a request-scoped
    ask, when any mutation of the target request is explicit opt-in by payload. The
    request lapses after 24 hours. A requester (its token id; its client name for the
@@ -163,7 +165,10 @@ The code is `app/internal/mutations/approval_tokens.go` (model and checks),
    transaction: `approved_by = approval-token:<id>`, actor type `approval_token` with
    `auto_approved: true` on every event, the counters, an allowed `auto_approve` use row,
    the workers' `NOTIFY`, and the quiet *approved by a token* push (never the
-   pending-review one). None passing leaves the proposal in review and the call succeeds.
+   pending-review one). None passing leaves the proposal in review and the call succeeds:
+   the `propose_mutation` answer carries `auto_approve_refusals` (each token's id and
+   reasons; the payload is the proposer's own, so this leaks nothing), and each token
+   records a refused `auto_approve` use, which spends no budget.
    An approved-but-unclaimed token never auto-approves.
 
 **The kill switch, `PDW_APPROVAL_TOKENS_ENABLED=0`** (or `false`/`off`), refuses with 403
@@ -232,6 +237,67 @@ standard operations of an asked provider, never anything else.
 `TestEveryKnownOperationHasAnExplicitDelegationTier` fails a new operation type that has
 no tier.
 
+### Target constraints
+
+`constraints` limits what a token's operations may touch, on the ask and on the grant.
+It is keyed by operation, then by target dimension, and lists the allowed values:
+
+```json
+{"scope": "operations", "operations": ["android_messages.send_message"],
+ "constraints": {"android_messages.send_message": {"recipient": ["+15555550123"]}}}
+```
+
+On the CLI, repeat `--allow OPERATION:DIMENSION=VALUE`. **Ask for the narrowest target you
+need**: an ask with no constraint tells Zach it reaches ANY recipient.
+
+| operation | dimension | the targets it reads from the stored payload |
+| --- | --- | --- |
+| `android_messages.send_message`, `apple_messages.send_message` | `recipient` | the one recipient, or every member of the group |
+| `gmail.send_email` | `recipient` | the address (never the display name) of every to, cc and bcc of the message and of every variant, selected or not |
+| `slack.send_message` | `conversation` or `user` (one of them) | the ID the payload names; one naming the other kind is refused, a user's DM channel included |
+| `google_drive.add_permission` | `file`, `grantee` | the file ID; the email of a `user` or `group` share (a `domain` or `anyone` share never passes `grantee`) |
+| `calendar.create_event`, `calendar.update_event` | `attendee` | every attendee, when `send_updates` is not `none`; an update that emails without naming attendees is refused, since it reaches people the payload does not show |
+
+`constrainedOperations` (`approval_constraints.go`) is the only place a dimension is
+declared. Validation, enforcement, the plain-words lines, the CLI's answer and the forms
+(through `targets` in `DelegationCatalog()`) read it, so a new dimension is one entry plus
+its tests. `TestEveryExplicitOptInOperationDeclaresItsTargetsOrWhyNot` fails an explicit
+opt-in operation that neither declares targets nor is listed in `unconstrainedOptIn` with
+a reason. The rules:
+
+- Dimensions are ANDed, and **every** target must be listed, so one outsider refuses a
+  group text, an email, or a whole batch.
+- Values are compared exactly, after the send path's own normalizing (`(555) 555-0123` is
+  `+15555550123`; email case is ignored). There are no wildcards, patterns or domains.
+- A target that is missing, malformed or unreadable is refused.
+- An unknown operation, dimension or value, or an empty list or object, is a 400. A stored
+  constraint the running code does not understand makes the token reach nothing.
+- A constraint only restricts. Tiers, `confirmed_high_risk`, accounts, caps and expiry
+  apply as before.
+- Zach may add constraints or shorten a list. Widening or dropping an asked one is a 400,
+  also when he narrows the scope; leaving `constraints` out of the approval keeps what was
+  asked. An operation he leaves out takes its constraints with it. `providers` and
+  `all_standard` take none: they never cover an operation that reaches somebody.
+
+`grantMutationRefusal` checks them, so auto-approve, approve, a trim's restore, the list
+and reads all do. `target_lines` (on the token JSON's `requested` and `granted`) says the
+result in plain words, and the review detail's `target_names` adds the contact names
+behind the values.
+
+**What was approved is what runs.** A payload, or the selected email variant, can be
+edited only while its request is `pending_review`, under the same request lock a token
+decides under: an edit before the decision is judged by it, and one after it is refused. A
+request a revoke sends back to review needs a fresh decision. One limit is outside the
+payload: a calendar update that drops attendees from the list may have Google email them.
+
+**Rolling deploys and rollback need no step.** A build that predates constraints ignores
+the field, so the stored spec of a constrained token carries the scope
+`constrained:<scope>`, which such a build does not know: there the token reaches nothing
+and the ask cannot be approved as asked (400). It works again once the newer build is
+back. The API and the `requested_scope`/`granted_scope` columns show the plain scope. One
+path stays open on an old build: a raw approval call that narrows a constrained ask to
+`scope: request` grants that one request without its constraints. No form offers it.
+
 **Every decision is checked under the locks** a human review takes, in one order:
 the request's mutations, the request (a supersede locks both requests, in id order, first),
 the token's advisory lock
@@ -276,7 +342,9 @@ for the opt-in a high-risk operation in it needs.
 tokens* (`/approval-tokens`, `/approval-tokens/<id>`; `approval_tokens.js`), on the SPA's
 unlocked bearer, so no second password. A pending request opens a summary-first card
 (`approval_token_form.js`, rules in `approval_token_view.js`): scope, actions, TTL and
-caps, a risk banner naming every checked high-risk operation and escalated payload, and
+caps, a risk banner naming every checked high-risk operation and escalated payload with who
+or what it reaches ("Send texts, only to +1 555 555 0123", or "Send texts to ANY
+recipient"), an allowlist field per target dimension to limit it before approving, and
 the Approve/Deny buttons, over a collapsed *Narrow or customize* drawer. Everything the
 agent asked for starts checked, so Zach narrows by unchecking; approving with any
 high-risk item still checked sends `confirmed_high_risk: true`. A live token shows its usage, its

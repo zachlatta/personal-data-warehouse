@@ -166,6 +166,61 @@ export function constraintChips(spec) {
   return chips;
 }
 
+// --- target constraints ---------------------------------------------------------
+
+// The lines below say who or what an operation reaches, as the server's
+// ApprovalTargetLines does (testdata/target_lines.json holds them together).
+// They are composed here too so the form follows Zach's edits.
+
+// displayTargetValue spaces a North American number, and puts a contact's
+// name after a value, never instead of it.
+export function displayTargetValue(format, value, names) {
+  const raw = str(value);
+  const m = format === "phone" ? /^\+1(\d{3})(\d{3})(\d{4})$/.exec(raw) : null;
+  const shown = m ? "+1 " + m[1] + " " + m[2] + " " + m[3] : raw;
+  const who = list(map(names)[raw]);
+  return who.length ? shown + " (" + who.join(" / ") + ")" : shown;
+}
+
+// targetLine is one operation's line: limits is dimension -> values.
+export function targetLine(targets, limits, names) {
+  const t = map(targets);
+  const parts = [str(t.action)];
+  let limited = false;
+  for (const d of t.dimensions || []) {
+    const values = list(map(limits)[d.name]);
+    if (values.length) {
+      limited = true;
+      parts.push(str(d.only) + " " + values.map((v) => displayTargetValue(d.format, v, names)).join(", "));
+    } else if (d.open) parts.push(str(d.open));
+  }
+  return limited ? { kind: "only", text: parts.join(", ") } : { kind: "any", text: str(t.any) };
+}
+
+// targetLines is a spec's lines, unlimited operations first.
+export function targetLines(spec, tiers, names) {
+  const s = map(spec);
+  const constraints = map(s.constraints);
+  const out = [];
+  for (const operation of [...new Set([...list(s.operations), ...Object.keys(constraints)])].sort()) {
+    const entry = tierEntryFor(operation, tiers);
+    if (!entry || !entry.targets) continue;
+    const highRisk = isHighRiskTier(entry.tier) || list(s.high_risk_operations).includes(operation);
+    const limited = Object.keys(map(constraints[operation])).length > 0;
+    const named = str(s.scope) === "operations";
+    if (!limited && !(highRisk && named)) continue;
+    if (!highRisk && named) out.push({ operation, kind: "none", text: str(entry.targets.none) });
+    else out.push({ operation, ...targetLine(entry.targets, constraints[operation], names) });
+  }
+  return [...out.filter((l) => l.kind === "any"), ...out.filter((l) => l.kind !== "any")];
+}
+
+// parseTargets splits an allowlist field. Numbers hold spaces, so only
+// commas, semicolons and line breaks separate values.
+export function parseTargets(text) {
+  return [...new Set(str(text).split(/[,;\n]+/).map((v) => v.trim()).filter(Boolean))];
+}
+
 export function requesterText(token) {
   const t = map(token);
   return [str(t.requested_by_client), t.requested_by_token_id ? "token " + t.requested_by_token_id : "", str(t.requested_by_principal)].filter(Boolean).join(" · ");
@@ -210,6 +265,10 @@ function item(key, tier, opts = {}) {
     highRiskPayloadRequested: escalatable && Boolean(opts.highRiskPayloadRequested),
     highRiskPayloadChecked: escalatable && Boolean(opts.highRiskPayloadChecked),
     highRiskPayloadLocked: escalatable && Boolean(opts.highRiskPayloadLocked),
+    // What the operation can be limited to, and each limit's field text.
+    targets: opts.targets || null,
+    askedLimits: map(opts.limits),
+    limits: Object.fromEntries((map(opts.targets).dimensions || []).map((d) => [d.name, list(map(opts.limits)[d.name]).join(", ")])),
   };
 }
 
@@ -226,7 +285,7 @@ export function approvalFormModel(detail) {
     ? list(requested.high_risk_operations)
     : list(spec.high_risk_operations);
   const form = {
-    scope, items: [], itemKind: "operations", targetMissing: false,
+    scope, items: [], itemKind: "operations", targetMissing: false, targetNames: map(d.target_names),
     narrowOpen: NARROWING_DRAWER_DEFAULT_OPEN,
     actions: APPROVAL_ACTIONS.filter((a) => list(requested.actions).includes(a)).map((action) => ({ action, checked: true })),
     accounts: list(spec.accounts).join(", "),
@@ -249,6 +308,8 @@ export function approvalFormModel(detail) {
         highRiskPayloadRequested: askedPayload,
         highRiskPayloadChecked: askedPayload,
         highRiskPayloadLocked: false,
+        targets: entry && entry.targets,
+        limits: map(spec.constraints)[op],
       });
     });
   } else if (scope === "all_standard") {
@@ -274,7 +335,7 @@ export function approvalFormModel(detail) {
       const reason = str(op && op.reason);
       const label = reason ? opName + " — " + reason : opName;
       return item(opName, tier, isHighRiskTier(tier)
-        ? { label, reason, checked: true, escalationDescription: entry ? entry.escalation_description : "" }
+        ? { label, reason, checked: true, escalationDescription: entry ? entry.escalation_description : "", targets: entry && entry.targets, limits: map(spec.constraints)[opName] }
         : { locked: true, checked: true });
     });
   }
@@ -292,16 +353,49 @@ export function parseList(text) {
   return out;
 }
 
+// itemLimits is the allowlist an item's fields hold now.
+function itemLimits(entry) {
+  const out = {};
+  for (const [name, text] of Object.entries(map(entry && entry.limits))) {
+    const values = parseTargets(text);
+    if (values.length) out[name] = values;
+  }
+  return out;
+}
+
+export function setFormLimit(form, key, dimension, text) {
+  const entry = ((form && form.items) || []).find((i) => i.key === key);
+  if (entry && Object.hasOwn(entry.limits, dimension)) entry.limits[dimension] = str(text);
+}
+
+// formLimitItems are the operations whose allowlist Zach can edit now: the
+// checked high-risk ones that reach somebody or something.
+export function formLimitItems(form) {
+  if (!form || form.scope !== "operations") return [];
+  return form.items.filter((i) => i.targets && i.checked && (i.highRisk || i.highRiskPayloadChecked));
+}
+
+// highRiskWhy is the banner's words for a checked item: who or what it
+// reaches when it declares targets, and otherwise why it is high risk. A
+// request-scoped token reaches one existing request, so it is never "ANY".
+function highRiskWhy(form, entry, fallback) {
+  if (!entry.targets) return { why: fallback, unlimited: false };
+  const line = targetLine(entry.targets, itemLimits(entry), form.targetNames);
+  if (line.kind === "any" && form.scope !== "operations") return { why: fallback, unlimited: false };
+  return { why: line.text, unlimited: line.kind === "any" };
+}
+
 // formHighRiskItems lists every currently checked high-risk operation or
-// escalated payload toggle, with the reason shown in the Risk Banner.
+// escalated payload toggle, with what the Risk Banner says about it:
+// unlimited marks one that reaches ANY target.
 export function formHighRiskItems(form) {
   const out = [];
   for (const i of (form && form.items) || []) {
     if (!i || !i.checked) continue;
     if (i.highRisk) {
-      out.push({ key: i.key, label: i.key, why: i.reason || i.escalationDescription || HIGH_RISK_LABEL, kind: "explicit_opt_in" });
+      out.push({ key: i.key, label: i.key, ...highRiskWhy(form, i, i.reason || i.escalationDescription || HIGH_RISK_LABEL), kind: "explicit_opt_in" });
     } else if (i.escalatable && i.highRiskPayloadChecked) {
-      out.push({ key: i.key, label: i.key, why: i.escalationDescription || "Escalated high-risk payload", kind: "escalated_payload" });
+      out.push({ key: i.key, label: i.key, ...highRiskWhy(form, i, i.escalationDescription || "Escalated high-risk payload"), kind: "escalated_payload" });
     }
   }
   return out;
@@ -368,6 +462,7 @@ export function formIsModified(form, detail) {
   for (let i = 0; i < form.items.length; i += 1) {
     const a = form.items[i]; const b = initial.items[i];
     if (a.checked !== b.checked || a.highRiskPayloadChecked !== b.highRiskPayloadChecked) return true;
+    if (!sameLimits(itemLimits(a), itemLimits(b))) return true;
   }
   for (let i = 0; i < form.actions.length; i += 1) {
     if (form.actions[i].checked !== initial.actions[i].checked) return true;
@@ -382,6 +477,29 @@ export function formIsModified(form, detail) {
   if (!sameList(sorted(parseList(form.proposerPrincipals)), sorted(parseList(initial.proposerPrincipals)))) return true;
   if (str(form.note).trim() !== "") return true;
   return false;
+}
+
+function sameLimits(a, b) {
+  const names = [...new Set([...Object.keys(a), ...Object.keys(b)])];
+  return names.every((name) => sameList(sorted(a[name] || []), sorted(b[name] || [])));
+}
+
+// constraintsOverride is the constraints an approval sends: every checked
+// operation's, once any of them differs from what was asked (the server
+// compares normalized values and refuses a wider list).
+function constraintsOverride(items) {
+  const constraints = {};
+  let changed = false;
+  for (const i of items) {
+    if (!i.checked || !i.targets) continue;
+    const limits = itemLimits(i);
+    for (const [name, asked] of Object.entries(i.askedLimits)) {
+      if (list(asked).length && !limits[name]) return { error: i.key + " " + name + " was asked for limited to " + list(asked).join(", ") + ": shorten the list, or uncheck the operation" };
+    }
+    if (!sameLimits(limits, i.askedLimits)) changed = true;
+    if (Object.keys(limits).length) constraints[i.key] = limits;
+  }
+  return changed ? { constraints } : {};
 }
 
 function sameList(a, b) { return a.length === b.length && a.every((v, i) => v === b[i]); }
@@ -421,6 +539,9 @@ export function approvalPayload(form, detail, via) {
     if (!checked.length) return { error: "Check at least one operation, or deny." };
     body.operations = sorted(checked);
     body.high_risk_operations = sorted(escalatedChecked);
+    const limits = constraintsOverride(items);
+    if (limits.error) return { error: limits.error };
+    if (limits.constraints) body.constraints = limits.constraints;
   } else if (form.scope === "all_standard") {
     if (!checked.length) return { error: "Check at least one operation, or deny." };
     if (checked.length < items.length) { body.scope = "operations"; body.operations = sorted(checked); }

@@ -8,6 +8,8 @@
 // items in the Risk Banner, and builds a body the server accepts.
 
 import type {
+  ApprovalConstraints,
+  ApprovalTargetLine,
   ApprovalToken,
   ApprovalTokenAction,
   ApprovalTokenDecisionInput,
@@ -15,6 +17,7 @@ import type {
   ApprovalTokenTargetOperation,
   ApprovalTokenUse,
   DelegationTier,
+  DelegationTargets,
   DelegationTierEntry,
 } from './api.ts';
 
@@ -117,6 +120,58 @@ export function approvalScopeSummary(spec: ApprovalTokenSpec): string {
   return parts.join(' · ');
 }
 
+// --- target constraints ---
+//
+// Who or what an operation reaches, composed as the server's
+// ApprovalTargetLines does so the banner follows Zach's edits;
+// app/internal/mutations/testdata/target_lines.json holds the two together.
+
+export type TargetNames = Record<string, string[]>;
+
+// displayTargetValue spaces a North American number, and puts a contact's
+// name after a value, never instead of it.
+export function displayTargetValue(format: string, value: string, names: TargetNames = {}): string {
+  const m = format === 'phone' ? /^\+1(\d{3})(\d{3})(\d{4})$/.exec(value) : null;
+  const shown = m ? `+1 ${m[1]} ${m[2]} ${m[3]}` : value;
+  const who = names[value] ?? [];
+  return who.length ? `${shown} (${who.join(' / ')})` : shown;
+}
+
+function targetLine(targets: DelegationTargets, limits: Record<string, string[]>, names: TargetNames): Pick<ApprovalTargetLine, 'kind' | 'text'> {
+  const parts = [targets.action];
+  let limited = false;
+  for (const d of targets.dimensions) {
+    const values = limits[d.name] ?? [];
+    if (values.length) {
+      limited = true;
+      parts.push(`${d.only} ${values.map((v) => displayTargetValue(d.format, v, names)).join(', ')}`);
+    } else if (d.open) parts.push(d.open);
+  }
+  return limited ? { kind: 'only', text: parts.join(', ') } : { kind: 'any', text: targets.any };
+}
+
+export function approvalTargetLines(spec: ApprovalTokenSpec, tiers: DelegationTierEntry[], names: TargetNames = {}): ApprovalTargetLine[] {
+  const constraints = spec.constraints ?? {};
+  const named = spec.scope === 'operations';
+  const out: ApprovalTargetLine[] = [];
+  for (const operation of [...new Set([...(spec.operations ?? []), ...Object.keys(constraints)])].sort()) {
+    const entry = tiers.find((t) => t.operation === operation);
+    if (!entry?.targets) continue;
+    const highRisk = entry.tier === 'explicit_opt_in' || (spec.high_risk_operations ?? []).includes(operation);
+    const limits = constraints[operation];
+    if (!limits && !(highRisk && named)) continue;
+    if (!highRisk && named) out.push({ operation, kind: 'none', text: entry.targets.none ?? '' });
+    else out.push({ operation, ...targetLine(entry.targets, limits ?? {}, names) });
+  }
+  return [...out.filter((l) => l.kind === 'any'), ...out.filter((l) => l.kind !== 'any')];
+}
+
+// Numbers hold spaces, so only commas, semicolons and line breaks separate
+// the values of an allowlist field.
+export function parseTargets(text: string): string[] {
+  return [...new Set(text.split(/[,;\n]+/).map((v) => v.trim()).filter(Boolean))];
+}
+
 // Compact chip strings for any non-default constraints in a spec.
 export function approvalConstraintChips(spec: ApprovalTokenSpec): string[] {
   const chips: string[] = [];
@@ -199,6 +254,11 @@ export type ApprovalOperationChoice = {
   escalationDescription?: string;
   highRiskPayloadRequested: boolean;
   highRiskPayloadLocked: boolean;
+  // What the operation can be limited to and what was asked. Only a token
+  // that names its operations can be limited further (limitable).
+  targets?: DelegationTargets;
+  askedLimits?: Record<string, string[]>;
+  limitable?: boolean;
 };
 
 // approvalChoiceLabel is an operation row's text: the operation, and when
@@ -252,6 +312,11 @@ export function approvalOperationChoices(
       };
       const reason = escalated.get(operation);
       if (reason) choice.reason = reason;
+      if (entry?.targets) {
+        choice.targets = entry.targets;
+        choice.askedLimits = spec.constraints?.[operation] ?? {};
+        choice.limitable = spec.scope === 'operations';
+      }
       if (entry?.escalation_description) choice.escalationDescription = entry.escalation_description;
       return choice;
     });
@@ -261,6 +326,8 @@ export type ApprovalDraft = {
   narrowOpen: boolean;
   operations: string[];
   highRiskOperations: string[];
+  // Allowlist field text: operation -> dimension -> comma-separated values.
+  limits: Record<string, Record<string, string>>;
   actions: ApprovalTokenAction[];
   providers: string[];
   // A subset of the accounts asked for, when the agent named any.
@@ -286,6 +353,9 @@ export function initialApprovalDraft(token: Pick<ApprovalToken, 'requested'>, ch
     narrowOpen: NARROWING_DRAWER_DEFAULT_OPEN,
     operations: choices.filter((c) => c.defaultSelected).map((c) => c.operation),
     highRiskOperations: choices.filter((c) => c.escalatable && c.highRiskPayloadRequested).map((c) => c.operation),
+    limits: Object.fromEntries(
+      choices.map((c) => [c.operation, Object.fromEntries((c.targets?.dimensions ?? []).map((d) => [d.name, (c.askedLimits?.[d.name] ?? []).join(', ')]))]),
+    ),
     actions: [...token.requested.actions],
     providers: [...(spec.providers ?? [])],
     accounts: [...(spec.accounts ?? [])],
@@ -305,9 +375,42 @@ export type HighRiskBannerItem = {
   operation: string;
   why: string;
   kind: 'explicit_opt_in' | 'escalated_payload';
+  // It reaches ANY target.
+  unlimited?: boolean;
 };
 
-export function draftHighRiskItems(draft: ApprovalDraft, choices: ApprovalOperationChoice[]): HighRiskBannerItem[] {
+export function setDraftLimit(draft: ApprovalDraft, operation: string, dimension: string, text: string): ApprovalDraft {
+  return { ...draft, limits: { ...draft.limits, [operation]: { ...draft.limits[operation], [dimension]: text } } };
+}
+
+function draftLimits(draft: ApprovalDraft, operation: string): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const [name, text] of Object.entries(draft.limits[operation] ?? {})) {
+    const values = parseTargets(text);
+    if (values.length) out[name] = values;
+  }
+  return out;
+}
+
+// The operations whose allowlist Zach can edit now: the picked high-risk
+// ones that reach somebody or something.
+export function draftLimitChoices(draft: ApprovalDraft, choices: ApprovalOperationChoice[]): ApprovalOperationChoice[] {
+  return choices.filter(
+    (c) => c.targets && c.limitable && draft.operations.includes(c.operation) && (c.highRisk || draft.highRiskOperations.includes(c.operation)),
+  );
+}
+
+// Who or what a picked item reaches when it declares targets, and otherwise
+// why it is high risk. A request-scoped token reaches one existing request,
+// so it is never "ANY".
+function highRiskWhy(draft: ApprovalDraft, choice: ApprovalOperationChoice, fallback: string, names: TargetNames): { why: string; unlimited?: boolean } {
+  if (!choice.targets) return { why: fallback };
+  const line = targetLine(choice.targets, draftLimits(draft, choice.operation), names);
+  if (line.kind === 'any') return choice.limitable ? { why: line.text, unlimited: true } : { why: fallback };
+  return { why: line.text };
+}
+
+export function draftHighRiskItems(draft: ApprovalDraft, choices: ApprovalOperationChoice[], names: TargetNames = {}): HighRiskBannerItem[] {
   const picked = new Set(draft.operations);
   const escalated = new Set(draft.highRiskOperations);
   const out: HighRiskBannerItem[] = [];
@@ -316,13 +419,13 @@ export function draftHighRiskItems(draft: ApprovalDraft, choices: ApprovalOperat
     if (choice.highRisk) {
       out.push({
         operation: choice.operation,
-        why: choice.reason || choice.escalationDescription || HIGH_RISK_LABEL,
+        ...highRiskWhy(draft, choice, choice.reason || choice.escalationDescription || HIGH_RISK_LABEL, names),
         kind: 'explicit_opt_in',
       });
     } else if (choice.escalatable && escalated.has(choice.operation)) {
       out.push({
         operation: choice.operation,
-        why: choice.escalationDescription || 'Escalated high-risk payload',
+        ...highRiskWhy(draft, choice, choice.escalationDescription || 'Escalated high-risk payload', names),
         kind: 'escalated_payload',
       });
     }
@@ -383,11 +486,15 @@ export function setDraftExcludeSelf(draft: ApprovalDraft, value: boolean, exclud
 const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((v) => b.includes(v));
 const uniqueSorted = (values: string[]) => [...new Set(values.map((v) => v.trim()).filter(Boolean))].sort();
 
+const sameLimits = (a: Record<string, string[]>, b: Record<string, string[]>) =>
+  [...new Set([...Object.keys(a), ...Object.keys(b)])].every((name) => sameSet(a[name] ?? [], b[name] ?? []));
+
 export function draftIsModified(token: Pick<ApprovalToken, 'requested'>, draft: ApprovalDraft, choices: ApprovalOperationChoice[]): boolean {
   const initial = initialApprovalDraft(token, choices);
   return (
     !sameSet(draft.operations, initial.operations) ||
     !sameSet(draft.highRiskOperations, initial.highRiskOperations) ||
+    draft.operations.some((op) => !sameLimits(draftLimits(draft, op), draftLimits(initial, op))) ||
     !sameSet(draft.actions, initial.actions) ||
     !sameSet(draft.providers, initial.providers) ||
     !sameSet(draft.accounts, initial.accounts) ||
@@ -461,6 +568,23 @@ export function buildApprovalDecision(
       .filter((c) => c.escalatable && !c.highRiskPayloadLocked && escalatedPicked.has(c.operation))
       .map((c) => c.operation)
       .sort();
+    // The server replaces the constraints as a whole, compares normalized
+    // values and refuses a wider list; as asked, nothing is sent.
+    const constraints: ApprovalConstraints = {};
+    let limitsChanged = false;
+    for (const c of selected) {
+      if (!c.targets) continue;
+      const limits = draftLimits(draft, c.operation);
+      const asked = c.askedLimits ?? {};
+      for (const [name, values] of Object.entries(asked)) {
+        if (values.length && !limits[name]) {
+          return { ok: false, error: `${c.operation} ${name} was asked for limited to ${values.join(', ')}: shorten the list, or uncheck the operation.` };
+        }
+      }
+      if (!sameLimits(limits, asked)) limitsChanged = true;
+      if (Object.keys(limits).length) constraints[c.operation] = limits;
+    }
+    if (limitsChanged) input.constraints = constraints;
   } else if (spec.scope === 'request') {
     const missing = choices.filter((c) => c.highRisk && !picked.has(c.operation)).map((c) => c.operation);
     if (missing.length) {
