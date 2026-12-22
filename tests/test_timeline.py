@@ -3413,8 +3413,11 @@ def test_forwarding_a_newsletter_does_not_make_it_a_conversation(warehouse):
     later, earlier = _NOW + timedelta(hours=1), _NOW - timedelta(hours=1)
     messages = [
         {"id": "forwarded", "from": "Example News <editor@example.org>", "subject": "This week", "headers": newsletter},
-        {"id": "bulk", "from": "Example Org <team@example.org>", "subject": "Our annual report",
-         "headers": {"Precedence": "bulk"}},
+        # A help desk's person answering a case, and a ticket for a sign-up.
+        {"id": "case", "from": "Help desk <case-1@example.org>", "subject": "Your kite case",
+         "body": "You asked us to change the kite on file. Which one should replace it?", "headers": {"Precedence": "bulk"}},
+        {"id": "sign-up", "from": "Organizer <kites@example.org>", "subject": "Your place at the kite evening",
+         "headers": {"Precedence": "bulk", "List-Unsubscribe": "<https://example.com/u>"}},
         # An answer to something Zach wrote, sent through list software.
         {"id": "answer", "from": "Editor <editor@example.org>", "subject": "Re: a question", "headers": newsletter},
         # People, whose mail carries some of the same headers.
@@ -3430,18 +3433,16 @@ def test_forwarding_a_newsletter_does_not_make_it_a_conversation(warehouse):
     ]
     tiers = _gmail_tiers(warehouse, messages)
     assert {key: tier for key, tier in tiers.items() if not key.startswith("zach-")} == {
-        "forwarded": "noise", "bulk": "noise",
+        "forwarded": "noise", "case": "direct", "sign-up": "direct",
         "answer": "direct", "group": "direct", "discussion": "direct", "party": "direct",
     }
 
 
 @pytest.mark.parametrize("opt_out", [
     'Type "unsubscribe" and we will leave you alone.',
-    "Respond with ‘not interested’ and I’ll remove you.",
-    'If it is not relevant, respond "skip".',
-    "Not interested? Send any reply and we will stop.",
-    "To stop these emails, click here <https://example.com/u>.",
-    "Would you like to opt out?",
+    "Say ‘please stop’ and I’ll leave it there.",
+    "Respond with “remove me” and that was the last email.",
+    'If it is not relevant, respond "opt out".',
 ])
 def test_a_sales_sequence_that_scripts_its_own_opt_out_is_noise(warehouse, opt_out):
     body = f"Hi Zach,\n\nWe help teams like yours. Worth a quick call?\n\nSam Seller\nExample Co\n\n{opt_out}"
@@ -3484,6 +3485,45 @@ def test_a_stranger_writing_to_zach_personally_stays_direct(warehouse):
         )
     tiers = _gmail_tiers(warehouse, messages)
     assert {tier for key, tier in tiers.items() if not key.startswith("zach-")} == {"direct"}, tiers
+
+
+@pytest.mark.parametrize("sender", ["student@example.edu", "sam@example-startup.com"])
+@pytest.mark.parametrize("way_out", [
+    'If kites are not for you, reply "pass" and I will not follow up.',
+    'If it is not relevant, respond "pass".',
+    'Say "no thanks" and I will leave it there.',
+    'If this isn\'t a priority, respond "no, thank you".',
+    'Type "skip" and I will close my notebook.',
+    'Reply "not interested" and I won\'t write again.',
+    "Not interested? Send any reply and I will stop.",
+])
+def test_a_polite_way_to_say_no_does_not_make_a_letter_cold(warehouse, sender, way_out):
+    tiers = _gmail_tiers(warehouse, [
+        {"id": "letter", "from": f"Stranger <{sender}>", "subject": "Kite interview",
+         "body": f"Hi Zach,\n\nMay I interview you about kites?\n\n{way_out}"},
+    ])
+    assert tiers == {"letter": "direct"}
+
+
+@pytest.mark.parametrize("answer", [
+    "Thank you for asking about our kites. Which questions can I answer?",
+    "Good to meet you through our friend. When could we talk?",
+    "You asked to see the kite in flight. Does Tuesday work?",
+    "You opened an account with us. How is the first kite?",
+    "You are registered for the kite evening. Doors open at six.",
+])
+@pytest.mark.parametrize("footer", [
+    "To stop these emails, click here <https://example.com/u>.",
+    "Should we stop sending you messages? Unsubscribe <https://example.com/u>.",
+    "Would you like to opt out?",
+])
+def test_an_answer_to_zachs_own_enquiry_stays_direct_whatever_sales_tool_sent_it(warehouse, answer, footer):
+    """The tool's footer and header say how it was sent, not that it was unasked for."""
+    tiers = _gmail_tiers(warehouse, [
+        {"id": "answer", "from": "Rep <rep@example-kites.com>", "subject": "Your kite",
+         "body": f"Hi Zach,\n\n{answer}\n\nRep\n\n{footer}", "headers": {"X-SalesLoft-Example": "1"}},
+    ])
+    assert tiers == {"answer": "direct"}
 
 
 def test_an_x_reread_that_only_moves_engagement_counts_does_not_bump_seq(warehouse):

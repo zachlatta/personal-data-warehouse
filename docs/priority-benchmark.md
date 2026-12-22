@@ -156,16 +156,19 @@ Four more kinds are noise whatever thread they sit in or address they come from:
   teammate stay direct.
 - **A finished signature** from an e-signature service. A request to sign stays direct,
   and any request wording wins over the document's title.
-- **A newsletter**: `Precedence: bulk`, or a `List-Id` with one-click unsubscribe, unless
-  Zach had already written in the thread. His forwarding it is not a conversation with it.
-  One-click alone is not enough: an invitation from a friend can carry it.
-- **Cold outreach that scripts its own opt-out** (a quoted word to send back, or an
-  unsubscribe line in the letter itself) or carries a sales sequencer's header, from a
-  business address Zach has not written to twice.
+- **A newsletter**: a `List-Id` with one-click unsubscribe, unless Zach had already
+  written in the thread. His forwarding it is not a conversation with it. One-click alone
+  is not enough (an invitation from a friend can carry it), nor is `Precedence: bulk`
+  once Zach has written in the thread (a help desk puts it on answers to a case).
+- **Cold outreach that scripts its own opt-out**: a quoted list command to send back
+  ("stop", "unsubscribe", "opt out", "remove me"), from a business address Zach has not
+  written to twice.
 
-Cold outreach without either signal stays `direct` on purpose. A plain pitch and a first
-letter from a stranger look the same to a rule, and losing the letter costs more. "Last note
-from me", and inviting a plain "no", are things real people write.
+All other cold outreach stays `direct` on purpose. A plain pitch and a first letter from a
+stranger look the same to a rule, and losing the letter costs more. Inviting a "no thanks" or
+a "pass" is something real people write. A sales tool's unsubscribe footer or header is no
+signal either: the same tool carries a person's answer to Zach's own enquiry, sign-up,
+registration or introduction.
 
 A quote of Zach's post without an @-mention is people talking about
 him in public: cc on X, in posts and in notifications alike.

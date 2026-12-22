@@ -803,13 +803,13 @@ _GMAIL_ESIGN_COMPLETED = (
     "AND t.snippet !~* '(review and sign|requested your signature|needs your signature|"
     "waiting for you|sent you a document)')"
 )
-# A newsletter declares the list it goes to: Precedence: bulk, or a List-Id with
-# one-click unsubscribe (RFC 8058). One-click alone proves nothing: a friend's
-# party invitation, an event service and Gmail's multi-send all carry it. Lists
-# people talk on have a List-Id without it (Google Groups), or Precedence: list.
+# A newsletter declares the list it goes to and a one-click way off it (List-Id
+# with RFC 8058). One-click alone proves nothing: a friend's party invitation, an
+# event service and Gmail's multi-send all carry it. Nor does Precedence: bulk: a
+# help desk puts it on a person's answer to a case. Lists people talk on have a
+# List-Id without one-click (Google Groups), or Precedence: list.
 _GMAIL_NEWSLETTER = (
-    f"(({_gmail_header('precedence', 'bulk')} "
-    f"  OR ({_gmail_header('list-id')} AND {_gmail_header('list-unsubscribe-post')})) "
+    f"({_gmail_header('list-id')} AND {_gmail_header('list-unsubscribe-post')} "
     f"AND NOT {_gmail_header('precedence', 'list')})"
 )
 # Only what Zach wrote BEFORE a message can make it an answer to him. Forwarding
@@ -822,11 +822,11 @@ _GMAIL_I_POSTED_BEFORE = (
     "          AND g6.from_address ILIKE '%%' || g6.account || '%%')"
 )
 # Cold outreach that says so itself. Most of it cannot be told from a stranger
-# writing to Zach personally, and that stays direct: only a scripted way out (a
-# quoted list command to reply with, or an unsubscribe line) or a sales
-# sequencer's header moves a message. "Last note from me" and "no worries if
-# not" are things people write, so neither counts. Mail from a personal mailbox,
-# and from anyone Zach has written to more than once, never counts either.
+# writing to Zach personally, and that stays direct: only a quoted list command
+# to send back ("stop", "unsubscribe") moves a message. A sales tool's footer or
+# header does not: the same tool sends a person's answer to an enquiry, a
+# sign-up or an introduction. Mail from a personal mailbox, and from anyone Zach
+# has written to more than once, never counts either.
 _GMAIL_PERSONAL_MAILBOX = (
     "t.from_address ~* '@(gmail|googlemail|outlook|hotmail|live|msn|yahoo|ymail|aol|icloud|me|mac|"
     "proton|protonmail|pm|gmx|hey|duck|fastmail|zoho|mail|yandex|qq|163|126)\\.[a-z.]{2,8}>?\\s*$'"
@@ -837,31 +837,24 @@ _GMAIL_OWN_WORDS = (
     "'(-{5,}\\s*(forwarded|original) message|begin forwarded message|\\n\\s*>|"
     "\\mOn\\s[^\\n]{5,120}\\s+[^\\n]{0,80}wrote:).*$', '', 'i')"
 )
-# The words a sequence tells its reader to send back. A bare "no" is not one: a
-# person asking a favour also invites a plain "no".
-_GMAIL_OPT_OUT_WORD = (
-    "[\"“”‘’\\u0027](please stop|stop|no,? (thanks?|thx|thank you)|pass|skip|remove( me)?|"
-    "unsubscribe|not interested|opt out)[.!]?[\"“”‘’\\u0027]"
+# Commands to a mailing list, never a polite refusal: a person asking a favour
+# also invites a "no thanks" or a "pass".
+_GMAIL_LIST_COMMAND = (
+    "[\"“”‘’\\u0027](please stop|stop|unsubscribe( me)?|opt out|remove( me)?)[.!]?[\"“”‘’\\u0027]"
 )
 _GMAIL_SCRIPTED_OPT_OUT = (
     f"({_GMAIL_OWN_WORDS} ~* '"
     # "Type X and we will leave you alone", in any wording.
-    f"\\m(reply|respond|say|write|type)\\M[^.!?\\n]{{0,20}}{_GMAIL_OPT_OUT_WORD},?\\s+(and|to)\\s[^.!?\\n]{{0,40}}"
+    f"\\m(reply|respond|say|write|type)\\M[^.!?\\n]{{0,20}}{_GMAIL_LIST_COMMAND},?\\s+(and|to)\\s[^.!?\\n]{{0,40}}"
     "(stop|won.t|will not|not follow|close|leave|move on|last|remove|opt out)|"
     # "If it is not relevant, respond X."
     "\\mif (this|it)( is|.s)? ?(not|isn.t) (a fit|relevant|for you|a priority)[^.!?\\n]{0,20}"
-    f"\\m(reply|respond|say)\\M[^.!?\\n]{{0,10}}{_GMAIL_OPT_OUT_WORD}|"
-    # "Not interested? Send any reply and we will stop."
-    "\\mnot (relevant|a fit|your area|interested)\\?[^.!?\\n]{0,40}\\mreply\\M[^.!?\\n]{0,40}"
-    "(stop|won.t|close|leave|last)|"
-    # "To stop these emails, click here."
-    "\\mstop (sending you|emailing you|these emails)[^.!?\\n]{0,40}(unsubscribe|opt out|click here)|"
-    "\\mwould you like to opt out\\?')"
+    f"\\m(reply|respond|say)\\M[^.!?\\n]{{0,10}}{_GMAIL_LIST_COMMAND}')"
 )
 _GMAIL_COLD_OUTREACH = (
     f"(NOT {_GMAIL_PERSONAL_MAILBOX} AND NOT {_GMAIL_KNOWN_CORRESPONDENT} "
     "AND t.subject !~* '^\\s*(fwd?|fw):' "
-    f"AND ({_gmail_header('x-salesloft-[a-z-]+')} OR {_GMAIL_SCRIPTED_OPT_OUT}))"
+    f"AND {_GMAIL_SCRIPTED_OPT_OUT})"
 )
 _GMAIL_DIRECT_DEMOTION = (
     f"CASE WHEN {_GMAIL_AUTO_REPLY} THEN 'noise' "
