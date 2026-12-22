@@ -128,6 +128,27 @@ def test_v2_prefixes_inside_long_encoded_payloads_stay_and_are_linear():
     assert time.monotonic() - started < 3
 
 
+def test_only_an_approval_stub_with_its_own_marker_survives_a_second_pass():
+    # Built at test time; failures name the case, never the value.
+    stub = 'pdw' + 'at_' + 'fakeidfakeid2345' + '_'
+    claim_stub = 'pdw' + 'ac_' + 'fakeidfakeid2345' + '_'
+    own = marker('pdw_approval_token', 'x')
+    kept = {'token own marker': stub + own, 'claim own marker': claim_stub + marker('pdw_approval_claim', 'x')}
+    masked = {'claim marker on token stub': stub + marker('pdw_approval_claim', 'x'),
+              'unrelated marker': stub + marker('secret', 'x'), 'marker opening': stub + '[REDACTED:',
+              'malformed marker': stub + own[:-2] + ']', 'stub in a longer value': 'z' + stub + own}
+    for label in ('Authorization: Bearer ', 'token=', 'password: '):
+        for name, tail in kept.items():
+            value = label + tail
+            assert credential_count(value) == 0, (label, name)
+            assert might_contain_credential(value) or redact_credentials(value) == value, (label, name)
+        for name, tail in masked.items():
+            value = label + tail
+            assert credential_count(value) == 1, (label, name)
+            cleaned = redact_credentials(value)
+            assert redact_credentials(cleaned) == cleaned, (label, name)
+
+
 def test_prose_labelled_two_tokens_is_idempotent():
     k1 = expand('<<prose32>>')
     k2 = expand('<<prose43>>')

@@ -847,8 +847,11 @@ not look like a placeholder (`$VAR`, `<token>`, `{…}`, `***`, `...`, `your…`
 approval kinds are the exception: their complete formats are distinctive, so they need
 no label and skip the letter, digit and placeholder-word checks (a random body can
 lack a digit or spell `your`); only a body of one repeated character is a placeholder.
-A `Bearer` or labelled value glued to a marker (`…_[REDACTED:`) is the public part of a
-masked credential and stays, so masking twice changes nothing. Precision wins over recall: a
+A second pass leaves exactly one public stub alone: a `Bearer` or labelled value that is
+precisely a kept `pdwat_<id>_` (or `pdwac_<id>_`) followed by its own well-formed
+`pdw_approval_token` (or `pdw_approval_claim`) marker, so masking twice changes nothing.
+Any other value glued to a marker, an unrelated marker or a bare `[REDACTED:` opening is
+still masked. Precision wins over recall: a
 short or dictionary-word password, or one after a bare `--password ` flag, is not
 masked. The shared corpus `tests/fixtures/credential_redaction_cases.json` pins one
 fixture per shape plus the look-alikes that must stay (secrets are assembled from parts

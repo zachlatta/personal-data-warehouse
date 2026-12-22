@@ -47,8 +47,12 @@ var (
 	// PDW mutation approval tokens and claim secrets: the prefix, a 16-character
 	// lowercase base32 public id, '_' and 64 lowercase hex. The id is kept.
 	credentialPDWApproval = regexp.MustCompile(`pdwa([tc])_[a-z2-7]{16}_([0-9a-f]{64})`)
-	credentialSlack       = regexp.MustCompile(`xox[abcdepr](?:\.xox[a-z])?-[A-Za-z0-9%-]{10,}`)
-	credentialGitHub      = regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}`)
+	// A second pass leaves exactly one public stub alone: an approval
+	// credential's kept prefix and id, followed by its own kind's marker.
+	credentialApprovalStub   = regexp.MustCompile(`^pdwa([tc])_[a-z2-7]{16}_$`)
+	credentialApprovalMarker = regexp.MustCompile(`^\[REDACTED:pdw_approval_(token|claim):[0-9a-f]{6}\]`)
+	credentialSlack          = regexp.MustCompile(`xox[abcdepr](?:\.xox[a-z])?-[A-Za-z0-9%-]{10,}`)
+	credentialGitHub         = regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}`)
 	// Hack Club CDN API keys: the prefix alone is distinctive, so no boundary check,
 	// and 16 hex characters mask a copy cut short (a title or a log truncation).
 	credentialCDN     = regexp.MustCompile(`sk_cdn_[0-9a-f]{16,}`)
@@ -183,9 +187,15 @@ const (
 	credentialIntelligenceBody = 43
 	// 32 bytes leave the last character's two low bits zero (strict decoding).
 	credentialIntelligenceLast = "AEIMQUYcgkosw048"
-	// A value glued to a marker is the public part of a masked credential.
-	credentialMarkerOpen = "[REDACTED:"
 )
+
+// credentialMaskedApprovalStub: s[start:end] is a kept approval stub whose own
+// marker follows it.
+func credentialMaskedApprovalStub(s string, start, end int) bool {
+	stub := credentialApprovalStub.FindStringSubmatch(s[start:end])
+	mark := credentialApprovalMarker.FindStringSubmatch(s[end:])
+	return stub != nil && mark != nil && (mark[1] == "token") == (stub[1] == "t")
+}
 
 var credentialIntelligenceKinds = map[string]string{
 	"irt": "intelligence_run_token", "igt": "intelligence_gateway_token", "isql": "intelligence_sql_token",
@@ -301,7 +311,7 @@ func credentialTextEdits(s string) []cardEdit {
 		}
 	}
 	for _, m := range credentialBearer.FindAllStringSubmatchIndex(s, -1) {
-		if credentialBoundary(s, m[0], "") && credentialSecretValue(s[m[2]:m[3]]) && !strings.HasPrefix(s[m[3]:], credentialMarkerOpen) {
+		if credentialBoundary(s, m[0], "") && credentialSecretValue(s[m[2]:m[3]]) && !credentialMaskedApprovalStub(s, m[2], m[3]) {
 			candidates = append(candidates, credentialCandidate{m[2], m[3], "bearer_token"})
 		}
 	}
@@ -313,7 +323,7 @@ func credentialTextEdits(s string) []cardEdit {
 		label, secret := s[start:m[3]], s[m[4]:m[5]]
 		// A label ending a path component (/etc/passwd:) names a file.
 		if credentialNotSecretLabel(label) || !credentialSecretValue(secret) || start > 0 && s[start-1] == '/' || m[1] < len(s) && s[m[1]] == '(' ||
-			strings.HasPrefix(s[m[1]:], credentialMarkerOpen) {
+			credentialMaskedApprovalStub(s, m[4], m[5]) {
 			continue
 		}
 		kind := "secret"

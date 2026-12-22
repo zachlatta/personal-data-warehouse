@@ -147,6 +147,33 @@ func TestV2PrefixesInsideLongEncodedPayloadsStay(t *testing.T) {
 	}
 }
 
+// Mirrors test_only_an_approval_stub_with_its_own_marker_survives_a_second_pass.
+func TestOnlyAnApprovalStubWithItsOwnMarkerSurvivesASecondPass(t *testing.T) {
+	stub := "pdw" + "at_" + "fakeidfakeid2345" + "_"
+	claimStub := "pdw" + "ac_" + "fakeidfakeid2345" + "_"
+	own := credentialMarker("pdw_approval_token", "x")
+	kept := map[string]string{"token own marker": stub + own, "claim own marker": claimStub + credentialMarker("pdw_approval_claim", "x")}
+	masked := map[string]string{
+		"claim marker on token stub": stub + credentialMarker("pdw_approval_claim", "x"),
+		"unrelated marker":           stub + credentialMarker("secret", "x"), "marker opening": stub + "[REDACTED:",
+		"malformed marker": stub + own[:len(own)-2] + "]", "stub in a longer value": "z" + stub + own,
+	}
+	for _, label := range []string{"Authorization: Bearer ", "token=", "password: "} {
+		for name, tail := range kept {
+			if credentialCount(label+tail) != 0 {
+				t.Errorf("%q %s: a kept stub was masked", label, name)
+			}
+		}
+		for name, tail := range masked {
+			value := label + tail
+			cleaned := redactCredentials(value)
+			if credentialCount(value) != 1 || redactCredentials(cleaned) != cleaned {
+				t.Errorf("%q %s: not masked once", label, name)
+			}
+		}
+	}
+}
+
 // The compressed upload boundary: generated credentials inside tool results
 // are stored with markers only, and lookalikes keep their bytes.
 func TestConversationBatchMasksGeneratedDistinctCredentials(t *testing.T) {

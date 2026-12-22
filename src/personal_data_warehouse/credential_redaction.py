@@ -86,7 +86,10 @@ _IDENTIFIER_WALK = 128
 # A backslash ends a run too: escaped JSON quoted inside non-JSON text.
 _DELIMITERS = frozenset(' \t\n\r\f\v"\'=:,;()[]{}<>|`\\')
 _MARKER_KIND = re.compile(r'\[REDACTED:([a-z_]+):[0-9a-f]{6}\]')
-_MARKER_OPEN = '[REDACTED:'
+# A second pass leaves exactly one public stub alone: an approval credential's
+# kept prefix and id, followed by its own kind's well-formed marker.
+_APPROVAL_STUB = re.compile(r'pdwa([tc])_[a-z2-7]{16}_')
+_APPROVAL_MARKER = re.compile(r'\[REDACTED:pdw_approval_(token|claim):[0-9a-f]{6}\]')
 
 
 # Maintenance scan prefilters: a case-insensitive superset of every rule's
@@ -206,6 +209,13 @@ def _encoded_end(value, end):
     return end == len(value) or value[end] not in _BASE64URL
 
 
+def _masked_approval_stub(value, start, end):
+    """value[start:end] is a kept approval stub whose own marker follows it."""
+    stub = _APPROVAL_STUB.fullmatch(value, start, end)
+    mark = stub and _APPROVAL_MARKER.match(value, end)
+    return bool(mark) and (mark[1] == 'token') == (stub[1] == 't')
+
+
 def _distinct_credential_edits(value):
     """Unlabelled Intelligence V2 and PDW approval credentials, complete formats only."""
     candidates = []
@@ -275,8 +285,7 @@ def _text_edits(value):
                 candidates.append((m.start(), m.end(), 'aws_secret_key'))
     if 'bearer' in lower:
         for m in _BEARER.finditer(value):
-            # A value glued to a marker is the public part of a masked credential.
-            if _boundary(value, m.start()) and _secret_value(m[1]) and not value.startswith(_MARKER_OPEN, m.end(1)):
+            if _boundary(value, m.start()) and _secret_value(m[1]) and not _masked_approval_stub(value, m.start(1), m.end(1)):
                 candidates.append((m.start(1), m.end(1), 'bearer_token'))
     if 'key' in lower or 'pass' in lower or 'secret' in lower or 'token' in lower:
         for m in _LABELLED.finditer(value):
@@ -286,7 +295,7 @@ def _text_edits(value):
             label, secret = value[start:m.end(1)], m[2]
             # A label ending a path component (/etc/passwd:) names a file.
             if (_not_secret_label(label) or not _secret_value(secret) or start > 0 and value[start - 1] == '/' or
-                    m.end() < len(value) and value[m.end()] == '(' or value.startswith(_MARKER_OPEN, m.end())):
+                    m.end() < len(value) and value[m.end()] == '(' or _masked_approval_stub(value, m.start(2), m.end(2))):
                 continue
             candidates.append((m.start(2), m.end(2), 'password' if 'pass' in label.lower() else 'secret'))
         for m in _PROSE_LABEL.finditer(value):
