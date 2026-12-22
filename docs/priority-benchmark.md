@@ -148,21 +148,22 @@ held-message moderation notice are cc. These only demote what would be direct,
 and list or bulk mail in a thread Zach wrote in, and relays (GitHub, Docs), keep
 their tier.
 
-Four more kinds are noise whatever thread they sit in or address they come from:
+Four more kinds that would be direct are noise, the first two even in a thread Zach
+wrote in:
 
 - **A monitoring alert**: the subject opens with an alert state (`[tool] WARNING:`,
   `[FIRING:2]`) and mail software sent it (`X-Auto-Response-Suppress`, `Feedback-ID`,
   `Auto-Submitted`). The address is often a teammate's; the same words typed by the
   teammate stay direct.
-- **A finished signature** from an e-signature service. A request to sign stays direct,
-  and any request wording wins over the document's title.
+- **A finished signature** from an e-signature service. A request to sign keeps its
+  tier, and any request wording wins over the document's title.
 - **A newsletter**: a `List-Id` with one-click unsubscribe, unless Zach had already
   written in the thread. His forwarding it is not a conversation with it. One-click alone
   is not enough (an invitation from a friend can carry it), nor is `Precedence: bulk`
   once Zach has written in the thread (a help desk puts it on answers to a case).
 - **Cold outreach that scripts its own opt-out**: a quoted list command to send back
   ("stop", "unsubscribe", "opt out", "remove me"), from a business address Zach has not
-  written to twice.
+  written to twice, in a thread he has not written in.
 
 All other cold outreach stays `direct` on purpose. A plain pitch and a first letter from a
 stranger look the same to a rule, and losing the letter costs more. Inviting a "no thanks" or

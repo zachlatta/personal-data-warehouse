@@ -1376,7 +1376,9 @@ PIPELINES: tuple[Pipeline, ...] = (
             " hook only runs while the Muse VM is awake: measured 2026-10-25 over"
             " 30 days of ingest, the VM wakes about every 12 hours (~01:30 and"
             " ~13:30 UTC), longest gap 18h outside the 2026-10-24 host outage, so"
-            " a 30-minute run interval read stale for most of every day"
+            " a 30-minute run interval read stale for most of every day. It has"
+            " since slept for a whole day, which the upstream detector allows"
+            " (source_sla.MUSE_VM_OBSERVATION_INTERVAL)"
         ),
         run=12 * HOUR,
         state=_uploader_heartbeat("muse"),

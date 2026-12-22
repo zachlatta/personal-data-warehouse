@@ -758,7 +758,8 @@ def _gmail_header(name: str, value: str = "") -> str:
 # the team's own address. RFC 3834's Auto-Submitted, Precedence and the List-*
 # headers say so where the sender cannot. These only take rows off `direct`
 # (see _GMAIL_DIRECT_DEMOTION): an auto-reply is always machinery; list and bulk
-# mail stay direct in a thread Zach has written in, and so does a relay.
+# mail stay direct in a thread Zach has written in (a newsletter only when he
+# wrote first, see _GMAIL_NEWSLETTER), and so does a relay.
 _GMAIL_AUTO_REPLY = (
     "(t.subject ~* '^(automatic reply|auto(matic)?[ -]?(reply|response)|autoreply|"
     "out of (the )?office|ooo)\\M' "
