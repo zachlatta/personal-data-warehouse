@@ -488,7 +488,8 @@ a verified **principal**, `workflow:<id>` or `bot:<id>` (lower case letters, dig
   incoming message read, (3) `ops.uploader_heartbeats` for `android_messages` must have a
   healthy check-in within 15 minutes (30-day check-in history is stored in
   `ops.uploader_heartbeat_history`), and (4) at most 2 automatic texts per hour per
-  recipient across all bots. Non-bot shared-token sessions and texts without a matching
+  recipient across all bots, measured at approval around each text's own send time
+  (`not_before` if later than now). Non-bot shared-token sessions and texts without a matching
   `auto_approve` token still land in `pending_review` for Zach, and manual approval is never
   blocked.
 

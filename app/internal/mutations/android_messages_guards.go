@@ -416,7 +416,7 @@ func automaticTextGuardRefusals(ctx context.Context, tx *sql.Tx, f requestFacts,
 				if err != nil {
 					return nil, nil, err
 				}
-				if rateReason != "" {
+				if rateReason != "" && !slices.Contains(reasons, rateReason) {
 					reasons = append(reasons, rateReason)
 				}
 			}
@@ -663,7 +663,7 @@ func checkRecipientHourlyRateCap(ctx context.Context, tx *sql.Tx, currentRequest
 		return "", err
 	}
 	if recent+addCount > automaticTextMaxPerHourPerRecipient {
-		return fmt.Sprintf("automatic text rate limit for %s: %d sent or approved in the last hour (limit %d/hour across all bots)",
+		return fmt.Sprintf("automatic text rate limit for %s: %d other(s) sent or approved within an hour of its send time (limit %d/hour across all bots)",
 			recipient, recent, automaticTextMaxPerHourPerRecipient), nil
 	}
 	return "", nil
