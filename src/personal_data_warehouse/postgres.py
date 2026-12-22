@@ -5551,6 +5551,16 @@ _AI_SESSION_ROLLUP_TRIGGER_PREFIX = "ai_conversation_session_rollup"
 _AI_SESSION_ROLLUP_STATE_KEY = "derived_ai_conversations.sessions"
 
 _EPOCH_SQL = "'1970-01-01 00:00:00+00'::timestamptz"
+#: Anchored Turn header emitted by Intelligence's BuildPrompt on its own line:
+#: ``--- Turn <uuid> (bot <slug>, <kind>) ---``.
+_BOT_TURN_HEADER_REGEX_SQL = (
+    r"'(?m)^--- Turn ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) "
+    r"\(bot [^,\r\n]+, [^)\r\n]+\) ---\r?$'"
+)
+#: Antigravity V2 container session id prefix carrying the exact turn UUID.
+_INTELLIGENCE_RUN_TURN_REGEX_SQL = (
+    r"'^intelligence-run-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-'"
+)
 
 
 #: The event columns the roll-up reads. Arms name them rather than SELECT *,
@@ -25470,69 +25480,150 @@ class PostgresWarehouse:
             FROM @intelligence_bot_turns t
             LEFT JOIN bots_by_id b ON b.bot_id = t.bot_id
             WHERE t.runtime = 'container' OR t.container_id <> ''
-        )
-        """
-        # Anchored Turn header emitted by Intelligence's BuildPrompt on its own
-        # line: `--- Turn <uuid> (bot <slug>, <kind>) ---`. Matching only this
-        # line avoids false positives from UUIDs quoted in message authors or
-        # conversation history.
-        turn_header_regex_sql = (
-            r"'(?m)^--- Turn ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) "
-            r"\(bot [^,\r\n]+, [^)\r\n]+\) ---\r?$'"
-        )
-        join_sql = f"""
-        LEFT JOIN bots_by_id b
-          ON b.bot_id = substring(r.cwd FROM '/intelligence/bots/([0-9a-f-]{{36}})')
-        LEFT JOIN LATERAL (
-            SELECT ct.bot_id, ct.bot_slug
-            FROM (
-                SELECT CASE
-                    WHEN substring(r.cwd FROM '/intelligence/bots/([0-9a-f-]{{36}})') IS NULL
-                     AND (r.cwd = '/work/bot' OR r.cwd LIKE '/work/bot/%')
-                    THEN (regexp_match(r.first_prompt, {turn_header_regex_sql}))[1]
-                    ELSE NULL
-                END AS header_turn_id
-            ) rh
-            JOIN container_turns ct ON TRUE
-            WHERE substring(r.cwd FROM '/intelligence/bots/([0-9a-f-]{{36}})') IS NULL
-              AND (
-                  r.cwd = '/work/bot'
-                  OR r.cwd LIKE '/work/bot/%'
-                  OR r.session_id LIKE 'intelligence-run-%'
-              )
-              AND (
-                  r.session_id LIKE 'intelligence-run-' || ct.turn_id || '-%'
-                  OR (
-                      r.source <> 'intelligence'
-                      AND (r.cwd = '/work/bot' OR r.cwd LIKE '/work/bot/%')
-                      AND rh.header_turn_id = ct.turn_id
-                  )
-                  OR (
-                      r.source <> 'intelligence'
-                      AND (r.cwd = '/work/bot' OR r.cwd LIKE '/work/bot/%')
-                      AND rh.header_turn_id IS NULL
-                      AND (ct.host = '' OR r.device = '' OR r.device = ct.host)
-                      AND (ct.expected_source = '' OR r.source = ct.expected_source)
-                      AND ct.win_start IS NOT NULL
-                      AND r.started_at > {_EPOCH_SQL}
-                      AND r.ended_at > {_EPOCH_SQL}
-                      AND r.started_at <= ct.win_end + interval '60 seconds'
-                      AND r.ended_at >= ct.win_start - interval '60 seconds'
-                  )
-              )
-            ORDER BY
+        ),
+        container_sessions AS MATERIALIZED (
+            SELECT
+                s.source,
+                s.session_id,
+                s.device,
+                s.started_at,
+                s.ended_at,
+                (s.cwd = '/work/bot' OR s.cwd LIKE '/work/bot/%') AS is_work_bot_cwd,
+                substring(s.session_id FROM {_INTELLIGENCE_RUN_TURN_REGEX_SQL}) AS run_turn_id,
                 CASE
-                    WHEN r.session_id LIKE 'intelligence-run-' || ct.turn_id || '-%' THEN 0
-                    WHEN rh.header_turn_id = ct.turn_id THEN 1
-                    ELSE 2
-                END ASC,
+                    WHEN s.source <> 'intelligence'
+                     AND (s.cwd = '/work/bot' OR s.cwd LIKE '/work/bot/%')
+                    THEN COALESCE(
+                        ARRAY(
+                            SELECT DISTINCT m[1]
+                            FROM regexp_matches(s.first_prompt, {_BOT_TURN_HEADER_REGEX_SQL}, 'g') AS m
+                        ),
+                        ARRAY[]::text[]
+                    )
+                    ELSE ARRAY[]::text[]
+                END AS header_turn_ids
+            FROM @ai_conversation_session_rollups s
+            WHERE (
+                s.cwd = '/work/bot'
+                OR s.cwd LIKE '/work/bot/%'
+                OR s.session_id LIKE 'intelligence-run-%'
+            )
+              AND substring(s.cwd FROM '/intelligence/bots/([0-9a-f-]{{36}})') IS NULL
+              AND EXISTS (SELECT 1 FROM container_turns)
+        ),
+        container_exact_pairs AS MATERIALIZED (
+            SELECT
+                s.source,
+                s.session_id,
+                ct.turn_id,
+                ct.bot_id,
+                ct.bot_slug,
+                0 AS exact_kind,
+                0 AS header_ambiguity,
+                CASE
+                    WHEN ct.win_start IS NOT NULL AND s.started_at > {_EPOCH_SQL} AND s.ended_at > {_EPOCH_SQL}
+                    THEN ABS(EXTRACT(EPOCH FROM (s.started_at - ct.win_start)))
+                         + ABS(EXTRACT(EPOCH FROM (s.ended_at - ct.win_end)))
+                    ELSE NULL
+                END AS boundary_err,
+                CASE
+                    WHEN ct.win_start IS NOT NULL AND s.started_at > {_EPOCH_SQL} AND s.ended_at > {_EPOCH_SQL}
+                    THEN GREATEST(
+                        0.0,
+                        EXTRACT(EPOCH FROM (LEAST(s.ended_at, ct.win_end) - GREATEST(s.started_at, ct.win_start)))
+                    )
+                    ELSE NULL
+                END AS overlap_sec
+            FROM container_sessions s
+            JOIN container_turns ct
+              ON s.run_turn_id IS NOT NULL AND s.run_turn_id = ct.turn_id
+            UNION ALL
+            SELECT
+                s.source,
+                s.session_id,
+                ct.turn_id,
+                ct.bot_id,
+                ct.bot_slug,
+                1 AS exact_kind,
+                CASE WHEN cardinality(s.header_turn_ids) = 1 THEN 0 ELSE 1 END AS header_ambiguity,
+                CASE
+                    WHEN ct.win_start IS NOT NULL AND s.started_at > {_EPOCH_SQL} AND s.ended_at > {_EPOCH_SQL}
+                    THEN ABS(EXTRACT(EPOCH FROM (s.started_at - ct.win_start)))
+                         + ABS(EXTRACT(EPOCH FROM (s.ended_at - ct.win_end)))
+                    ELSE NULL
+                END AS boundary_err,
+                CASE
+                    WHEN ct.win_start IS NOT NULL AND s.started_at > {_EPOCH_SQL} AND s.ended_at > {_EPOCH_SQL}
+                    THEN GREATEST(
+                        0.0,
+                        EXTRACT(EPOCH FROM (LEAST(s.ended_at, ct.win_end) - GREATEST(s.started_at, ct.win_start)))
+                    )
+                    ELSE NULL
+                END AS overlap_sec
+            FROM container_sessions s
+            CROSS JOIN LATERAL unnest(s.header_turn_ids) AS h(header_turn_id)
+            JOIN container_turns ct ON ct.turn_id = h.header_turn_id
+            WHERE s.source <> 'intelligence'
+              AND s.is_work_bot_cwd
+              AND (s.run_turn_id IS NULL OR s.run_turn_id <> ct.turn_id)
+        ),
+        container_exact_best AS MATERIALIZED (
+            SELECT DISTINCT ON (source, session_id)
+                source,
+                session_id,
+                bot_id,
+                bot_slug
+            FROM container_exact_pairs
+            ORDER BY
+                source,
+                session_id,
+                exact_kind ASC,
+                boundary_err ASC NULLS LAST,
+                overlap_sec DESC NULLS LAST,
+                turn_id ASC
+        ),
+        container_window_best AS MATERIALIZED (
+            SELECT DISTINCT ON (s.source, s.session_id)
+                s.source,
+                s.session_id,
+                ct.bot_id,
+                ct.bot_slug
+            FROM container_sessions s
+            JOIN container_turns ct
+              ON s.source <> 'intelligence'
+             AND s.is_work_bot_cwd
+             AND cardinality(s.header_turn_ids) = 0
+             AND (ct.host = '' OR s.device = '' OR s.device = ct.host)
+             AND (ct.expected_source = '' OR s.source = ct.expected_source)
+             AND ct.win_start IS NOT NULL
+             AND s.started_at > {_EPOCH_SQL}
+             AND s.ended_at > {_EPOCH_SQL}
+             AND s.started_at <= ct.win_end + interval '60 seconds'
+             AND s.ended_at >= ct.win_start - interval '60 seconds'
+            WHERE NOT EXISTS (
+                SELECT 1 FROM container_exact_best m
+                WHERE m.source = s.source AND m.session_id = s.session_id
+            )
+            ORDER BY
+                s.source,
+                s.session_id,
                 (
-                    ABS(EXTRACT(EPOCH FROM (r.started_at - COALESCE(ct.win_start, r.started_at))))
-                    + ABS(EXTRACT(EPOCH FROM (r.ended_at - COALESCE(ct.win_end, r.ended_at))))
+                    ABS(EXTRACT(EPOCH FROM (s.started_at - ct.win_start)))
+                    + ABS(EXTRACT(EPOCH FROM (s.ended_at - ct.win_end)))
                 ) ASC NULLS LAST,
                 ct.turn_id ASC
-            LIMIT 1
-        ) cbot ON TRUE
+        ),
+        container_session_matches AS MATERIALIZED (
+            SELECT source, session_id, bot_id, bot_slug FROM container_exact_best
+            UNION ALL
+            SELECT source, session_id, bot_id, bot_slug FROM container_window_best
+        )
+        """
+        join_sql = """
+        LEFT JOIN bots_by_id b
+          ON b.bot_id = substring(r.cwd FROM '/intelligence/bots/([0-9a-f-]{36})')
+        LEFT JOIN container_session_matches cbot
+          ON cbot.source = r.source AND cbot.session_id = r.session_id
         """
         bot_id_expr = "COALESCE(NULLIF(substring(r.cwd FROM '/intelligence/bots/([0-9a-f-]{36})'), ''), cbot.bot_id) AS bot_id"
         bot_slug_expr = "COALESCE(NULLIF(b.slug, ''), cbot.bot_slug) AS bot_slug"
@@ -25606,10 +25697,6 @@ class PostgresWarehouse:
             for t in ("intelligence_bots", "intelligence_bot_turns", "ai_conversation_session_rollups")
         ):
             return
-        turn_header_regex_sql = (
-            r"'(?m)^--- Turn ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) "
-            r"\(bot [^,\r\n]+, [^)\r\n]+\) ---\r?$'"
-        )
         self._ensure_view(
             "ai_conversation_bot_turns",
             f"""
@@ -25633,7 +25720,18 @@ class PostgresWarehouse:
                     s.cwd,
                     substring(s.cwd FROM '/intelligence/bots/([0-9a-f-]{{36}})') AS cwd_bot_id,
                     (s.cwd = '/work/bot' OR s.cwd LIKE '/work/bot/%') AS is_work_bot_cwd,
-                    (regexp_match(s.first_prompt, {turn_header_regex_sql}))[1] AS header_turn_id,
+                    substring(s.session_id FROM {_INTELLIGENCE_RUN_TURN_REGEX_SQL}) AS run_turn_id,
+                    CASE
+                        WHEN s.source <> 'intelligence'
+                        THEN COALESCE(
+                            ARRAY(
+                                SELECT DISTINCT m[1]
+                                FROM regexp_matches(s.first_prompt, {_BOT_TURN_HEADER_REGEX_SQL}, 'g') AS m
+                            ),
+                            ARRAY[]::text[]
+                        )
+                        ELSE ARRAY[]::text[]
+                    END AS header_turn_ids,
                     s.started_at,
                     s.ended_at,
                     NULLIF(s.started_at, {_EPOCH_SQL}) AS session_started_at,
@@ -25692,44 +25790,7 @@ class PostgresWarehouse:
                 LEFT JOIN bots_by_id b
                   ON b.account = t.account AND b.bot_id = t.bot_id
             ),
-            v1_exact_ranked AS (
-                SELECT
-                    t.account,
-                    COALESCE(t.host, '') AS host_key,
-                    t.agent_id,
-                    s.source AS session_source,
-                    s.session_id,
-                    s.session_started_at,
-                    s.session_ended_at,
-                    s.event_count AS session_event_count,
-                    ROW_NUMBER() OVER (
-                        PARTITION BY t.account, COALESCE(t.host, ''), t.agent_id
-                        ORDER BY t.reused_agent ASC, t.created_at ASC NULLS LAST, s.session_id ASC
-                    ) AS agent_rk,
-                    ROW_NUMBER() OVER (
-                        PARTITION BY s.source, s.session_id
-                        ORDER BY t.reused_agent ASC, t.created_at ASC NULLS LAST, t.agent_id ASC
-                    ) AS sess_rk
-                FROM turns t
-                JOIN bot_sessions s
-                  ON s.source <> 'intelligence'
-                 AND s.header_turn_id IS NOT NULL
-                 AND s.header_turn_id = t.bot_turn_id
-                 AND s.cwd_bot_id = t.bot_id
-                 AND (t.host IS NULL OR s.device = '' OR s.device = t.host)
-                 AND (t.expected_source = '' OR s.source = t.expected_source)
-                WHERE NOT t.is_container_turn
-                  AND t.agent_id IS NOT NULL
-            ),
-            v1_exact_matches AS MATERIALIZED (
-                SELECT
-                    account, host_key, agent_id,
-                    session_source, session_id, session_started_at, session_ended_at, session_event_count,
-                    'paseo_turn_header'::text AS match_method
-                FROM v1_exact_ranked
-                WHERE agent_rk = 1 AND sess_rk = 1
-            ),
-            v1_agents AS MATERIALIZED (
+            v1_all_agents AS MATERIALIZED (
                 SELECT
                     account,
                     bot_id,
@@ -25738,16 +25799,127 @@ class PostgresWarehouse:
                     MAX(expected_source) AS expected_source,
                     MIN(win_start) AS agent_start,
                     MAX(win_end) AS agent_end
+                FROM turns
+                WHERE NOT is_container_turn AND agent_id IS NOT NULL
+                GROUP BY account, bot_id, COALESCE(host, ''), agent_id
+            ),
+            v1_exact_pairs AS MATERIALIZED (
+                SELECT DISTINCT ON (a.account, a.host_key, a.agent_id, s.source, s.session_id)
+                    a.account,
+                    a.host_key,
+                    a.agent_id,
+                    s.source AS session_source,
+                    s.session_id,
+                    s.session_started_at,
+                    s.session_ended_at,
+                    s.event_count AS session_event_count,
+                    CASE WHEN cardinality(s.header_turn_ids) = 1 THEN 0 ELSE 1 END AS header_ambiguity,
+                    CASE
+                        WHEN a.agent_start IS NOT NULL AND s.started_at > {_EPOCH_SQL} AND s.ended_at > {_EPOCH_SQL}
+                        THEN ABS(EXTRACT(EPOCH FROM (s.started_at - a.agent_start)))
+                             + ABS(EXTRACT(EPOCH FROM (s.ended_at - a.agent_end)))
+                        ELSE NULL
+                    END AS boundary_err,
+                    CASE
+                        WHEN a.agent_start IS NOT NULL AND s.started_at > {_EPOCH_SQL} AND s.ended_at > {_EPOCH_SQL}
+                        THEN GREATEST(
+                            0.0,
+                            EXTRACT(EPOCH FROM (LEAST(s.ended_at, a.agent_end) - GREATEST(s.started_at, a.agent_start)))
+                        )
+                        ELSE NULL
+                    END AS overlap_sec
                 FROM turns t
+                JOIN v1_all_agents a
+                  ON a.account = t.account
+                 AND a.host_key = COALESCE(t.host, '')
+                 AND a.agent_id = t.agent_id
+                JOIN (
+                    SELECT s2.*, h.header_turn_id
+                    FROM bot_sessions s2
+                    CROSS JOIN LATERAL unnest(s2.header_turn_ids) AS h(header_turn_id)
+                    WHERE s2.source <> 'intelligence'
+                ) s
+                  ON s.header_turn_id = t.bot_turn_id
+                 AND s.cwd_bot_id = t.bot_id
+                 AND (t.host IS NULL OR s.device = '' OR s.device = t.host)
+                 AND (t.expected_source = '' OR s.source = t.expected_source)
                 WHERE NOT t.is_container_turn
                   AND t.agent_id IS NOT NULL
+                ORDER BY
+                    a.account, a.host_key, a.agent_id, s.source, s.session_id,
+                    t.reused_agent ASC, t.created_at ASC NULLS LAST
+            ),
+            v1_exact_r1_ranked AS (
+                SELECT
+                    p.*,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY p.account, p.host_key, p.agent_id
+                        ORDER BY p.header_ambiguity ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.session_id ASC
+                    ) AS agent_rk,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY p.session_source, p.session_id
+                        ORDER BY p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.agent_id ASC
+                    ) AS sess_rk
+                FROM v1_exact_pairs p
+            ),
+            v1_exact_r1 AS MATERIALIZED (
+                SELECT
+                    account, host_key, agent_id,
+                    session_source, session_id, session_started_at, session_ended_at, session_event_count
+                FROM v1_exact_r1_ranked
+                WHERE agent_rk = 1 AND sess_rk = 1
+            ),
+            v1_exact_r2_ranked AS (
+                SELECT
+                    p.*,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY p.account, p.host_key, p.agent_id
+                        ORDER BY p.header_ambiguity ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.session_id ASC
+                    ) AS agent_rk,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY p.session_source, p.session_id
+                        ORDER BY p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.agent_id ASC
+                    ) AS sess_rk
+                FROM v1_exact_pairs p
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM v1_exact_r1 m
+                    WHERE m.account = p.account AND m.host_key = p.host_key AND m.agent_id = p.agent_id
+                )
                   AND NOT EXISTS (
-                      SELECT 1 FROM v1_exact_matches m
-                      WHERE m.account = t.account
-                        AND m.host_key = COALESCE(t.host, '')
-                        AND m.agent_id = t.agent_id
-                  )
-                GROUP BY account, bot_id, COALESCE(host, ''), agent_id
+                    SELECT 1 FROM v1_exact_r1 m
+                    WHERE m.session_source = p.session_source AND m.session_id = p.session_id
+                )
+            ),
+            v1_exact_matches AS MATERIALIZED (
+                SELECT
+                    account, host_key, agent_id,
+                    session_source, session_id, session_started_at, session_ended_at, session_event_count,
+                    'paseo_turn_header'::text AS match_method
+                FROM v1_exact_r1
+                UNION ALL
+                SELECT
+                    account, host_key, agent_id,
+                    session_source, session_id, session_started_at, session_ended_at, session_event_count,
+                    'paseo_turn_header'::text AS match_method
+                FROM v1_exact_r2_ranked
+                WHERE agent_rk = 1 AND sess_rk = 1
+            ),
+            v1_agents AS MATERIALIZED (
+                SELECT
+                    a.account,
+                    a.bot_id,
+                    a.host_key,
+                    a.agent_id,
+                    a.expected_source,
+                    a.agent_start,
+                    a.agent_end
+                FROM v1_all_agents a
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM v1_exact_matches m
+                    WHERE m.account = a.account
+                      AND m.host_key = a.host_key
+                      AND m.agent_id = a.agent_id
+                )
             ),
             v1_pairs AS MATERIALIZED (
                 SELECT
@@ -25783,9 +25955,9 @@ class PostgresWarehouse:
                      WHERE m.session_source = s.source AND m.session_id = s.session_id
                  )
                  AND (
-                     s.header_turn_id IS NULL
+                     cardinality(s.header_turn_ids) = 0
                      OR NOT EXISTS (
-                         SELECT 1 FROM turns t2 WHERE t2.bot_turn_id = s.header_turn_id
+                         SELECT 1 FROM turns t2 WHERE t2.bot_turn_id = ANY(s.header_turn_ids)
                      )
                  )
             ),
@@ -25849,6 +26021,122 @@ class PostgresWarehouse:
                     'paseo_cwd_window'::text AS match_method
                 FROM v1_r2_ranked
                 WHERE agent_rk = 1 AND sess_rk = 1
+            ),
+            container_exact_pairs AS MATERIALIZED (
+                SELECT
+                    t.bot_turn_id,
+                    s.source AS session_source,
+                    s.session_id,
+                    s.session_started_at,
+                    s.session_ended_at,
+                    s.event_count AS session_event_count,
+                    0 AS exact_kind,
+                    0 AS header_ambiguity,
+                    CASE
+                        WHEN t.win_start IS NOT NULL AND s.started_at > {_EPOCH_SQL} AND s.ended_at > {_EPOCH_SQL}
+                        THEN ABS(EXTRACT(EPOCH FROM (s.started_at - t.win_start)))
+                             + ABS(EXTRACT(EPOCH FROM (s.ended_at - t.win_end)))
+                        ELSE NULL
+                    END AS boundary_err,
+                    CASE
+                        WHEN t.win_start IS NOT NULL AND s.started_at > {_EPOCH_SQL} AND s.ended_at > {_EPOCH_SQL}
+                        THEN GREATEST(
+                            0.0,
+                            EXTRACT(EPOCH FROM (LEAST(s.ended_at, t.win_end) - GREATEST(s.started_at, t.win_start)))
+                        )
+                        ELSE NULL
+                    END AS overlap_sec
+                FROM turns t
+                JOIN bot_sessions s
+                  ON t.is_container_turn
+                 AND s.run_turn_id IS NOT NULL
+                 AND s.run_turn_id = t.bot_turn_id
+                UNION ALL
+                SELECT
+                    t.bot_turn_id,
+                    s.source AS session_source,
+                    s.session_id,
+                    s.session_started_at,
+                    s.session_ended_at,
+                    s.event_count AS session_event_count,
+                    1 AS exact_kind,
+                    CASE WHEN cardinality(s.header_turn_ids) = 1 THEN 0 ELSE 1 END AS header_ambiguity,
+                    CASE
+                        WHEN t.win_start IS NOT NULL AND s.started_at > {_EPOCH_SQL} AND s.ended_at > {_EPOCH_SQL}
+                        THEN ABS(EXTRACT(EPOCH FROM (s.started_at - t.win_start)))
+                             + ABS(EXTRACT(EPOCH FROM (s.ended_at - t.win_end)))
+                        ELSE NULL
+                    END AS boundary_err,
+                    CASE
+                        WHEN t.win_start IS NOT NULL AND s.started_at > {_EPOCH_SQL} AND s.ended_at > {_EPOCH_SQL}
+                        THEN GREATEST(
+                            0.0,
+                            EXTRACT(EPOCH FROM (LEAST(s.ended_at, t.win_end) - GREATEST(s.started_at, t.win_start)))
+                        )
+                        ELSE NULL
+                    END AS overlap_sec
+                FROM turns t
+                JOIN (
+                    SELECT s2.*, h.header_turn_id
+                    FROM bot_sessions s2
+                    CROSS JOIN LATERAL unnest(s2.header_turn_ids) AS h(header_turn_id)
+                    WHERE s2.source <> 'intelligence' AND s2.is_work_bot_cwd
+                ) s
+                  ON t.is_container_turn
+                 AND s.header_turn_id = t.bot_turn_id
+                 AND (s.run_turn_id IS NULL OR s.run_turn_id <> t.bot_turn_id)
+            ),
+            container_exact_r1_ranked AS (
+                SELECT
+                    p.*,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY p.bot_turn_id
+                        ORDER BY p.exact_kind ASC, p.header_ambiguity ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.session_id ASC
+                    ) AS turn_rk,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY p.session_source, p.session_id
+                        ORDER BY p.exact_kind ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.bot_turn_id ASC
+                    ) AS sess_rk
+                FROM container_exact_pairs p
+            ),
+            container_exact_r1 AS MATERIALIZED (
+                SELECT
+                    bot_turn_id, session_source, session_id,
+                    session_started_at, session_ended_at, session_event_count
+                FROM container_exact_r1_ranked
+                WHERE turn_rk = 1 AND sess_rk = 1
+            ),
+            container_exact_r2_ranked AS (
+                SELECT
+                    p.*,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY p.bot_turn_id
+                        ORDER BY p.exact_kind ASC, p.header_ambiguity ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.session_id ASC
+                    ) AS turn_rk,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY p.session_source, p.session_id
+                        ORDER BY p.exact_kind ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.bot_turn_id ASC
+                    ) AS sess_rk
+                FROM container_exact_pairs p
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM container_exact_r1 m WHERE m.bot_turn_id = p.bot_turn_id
+                )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM container_exact_r1 m
+                    WHERE m.session_source = p.session_source AND m.session_id = p.session_id
+                )
+            ),
+            container_exact_matches AS MATERIALIZED (
+                SELECT
+                    bot_turn_id, session_source, session_id,
+                    session_started_at, session_ended_at, session_event_count
+                FROM container_exact_r1
+                UNION ALL
+                SELECT
+                    bot_turn_id, session_source, session_id,
+                    session_started_at, session_ended_at, session_event_count
+                FROM container_exact_r2_ranked
+                WHERE turn_rk = 1 AND sess_rk = 1
             )
             SELECT
                 t.account,
@@ -25880,18 +26168,19 @@ class PostgresWarehouse:
                 t.running_at,
                 t.finished_at,
                 t.settled_at,
-                COALESCE(v1.session_source, fb.session_source) AS session_source,
-                COALESCE(v1.session_id, fb.session_id) AS session_id,
-                COALESCE(v1.session_started_at, fb.session_started_at) AS session_started_at,
-                COALESCE(v1.session_ended_at, fb.session_ended_at) AS session_ended_at,
-                COALESCE(v1.session_event_count, fb.session_event_count) AS session_event_count,
+                COALESCE(v1.session_source, ce.session_source, fb.session_source) AS session_source,
+                COALESCE(v1.session_id, ce.session_id, fb.session_id) AS session_id,
+                COALESCE(v1.session_started_at, ce.session_started_at, fb.session_started_at) AS session_started_at,
+                COALESCE(v1.session_ended_at, ce.session_ended_at, fb.session_ended_at) AS session_ended_at,
+                COALESCE(v1.session_event_count, ce.session_event_count, fb.session_event_count) AS session_event_count,
                 CASE
                     WHEN v1.session_id IS NOT NULL THEN v1.match_method
+                    WHEN ce.session_id IS NOT NULL THEN 'container_export'
                     WHEN fb.session_id IS NOT NULL THEN fb.match_method
                     ELSE 'unmatched'
                 END AS match_method,
                 CASE
-                    WHEN COALESCE(v1.session_id, fb.session_id) IS NOT NULL THEN 1::bigint
+                    WHEN COALESCE(v1.session_id, ce.session_id, fb.session_id) IS NOT NULL THEN 1::bigint
                     ELSE 0::bigint
                 END AS has_pdw_session
             FROM turns t
@@ -25901,6 +26190,9 @@ class PostgresWarehouse:
              AND v1.account = t.account
              AND v1.host_key = COALESCE(t.host, '')
              AND v1.agent_id = t.agent_id
+            LEFT JOIN container_exact_matches ce
+              ON t.is_container_turn
+             AND ce.bot_turn_id = t.bot_turn_id
             LEFT JOIN LATERAL (
                 SELECT
                     s.source AS session_source,
@@ -25914,6 +26206,7 @@ class PostgresWarehouse:
                     END AS match_method
                 FROM bot_sessions s
                 WHERE v1.session_id IS NULL
+                  AND ce.session_id IS NULL
                   AND (
                       (
                           s.source = 'intelligence'
@@ -25930,35 +26223,23 @@ class PostgresWarehouse:
                       )
                       OR (
                           t.is_container_turn
-                          AND (
-                              s.session_id LIKE 'intelligence-run-' || t.bot_turn_id || '-%'
-                              OR (
-                                  s.source <> 'intelligence'
-                                  AND s.is_work_bot_cwd
-                                  AND s.header_turn_id = t.bot_turn_id
-                              )
-                              OR (
-                                  s.source <> 'intelligence'
-                                  AND s.is_work_bot_cwd
-                                  AND s.header_turn_id IS NULL
-                                  AND (t.host IS NULL OR s.device = '' OR s.device = t.host)
-                                  AND (t.expected_source = '' OR s.source = t.expected_source)
-                                  AND t.win_start IS NOT NULL
-                                  AND s.started_at > {_EPOCH_SQL}
-                                  AND s.ended_at > {_EPOCH_SQL}
-                                  AND s.started_at <= t.win_end + interval '60 seconds'
-                                  AND s.ended_at >= t.win_start - interval '60 seconds'
-                              )
-                          )
+                          AND s.source <> 'intelligence'
+                          AND s.is_work_bot_cwd
+                          AND cardinality(s.header_turn_ids) = 0
+                          AND (t.host IS NULL OR s.device = '' OR s.device = t.host)
+                          AND (t.expected_source = '' OR s.source = t.expected_source)
+                          AND t.win_start IS NOT NULL
+                          AND s.started_at > {_EPOCH_SQL}
+                          AND s.ended_at > {_EPOCH_SQL}
+                          AND s.started_at <= t.win_end + interval '60 seconds'
+                          AND s.ended_at >= t.win_start - interval '60 seconds'
                       )
                   )
                 ORDER BY
                     CASE
-                        WHEN s.session_id LIKE 'intelligence-run-' || t.bot_turn_id || '-%' THEN 0
-                        WHEN s.source <> 'intelligence' AND s.is_work_bot_cwd AND s.header_turn_id = t.bot_turn_id THEN 1
-                        WHEN s.source <> 'intelligence' AND s.is_work_bot_cwd THEN 2
-                        WHEN s.source <> 'intelligence' THEN 3
-                        ELSE 4
+                        WHEN s.source <> 'intelligence' AND s.is_work_bot_cwd THEN 0
+                        WHEN s.source <> 'intelligence' THEN 1
+                        ELSE 2
                     END ASC,
                     (
                         ABS(EXTRACT(EPOCH FROM (s.started_at - COALESCE(t.win_start, s.started_at))))
