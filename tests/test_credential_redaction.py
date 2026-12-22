@@ -141,7 +141,7 @@ def test_only_an_approval_stub_with_its_own_marker_survives_a_second_pass():
         for name, tail in kept.items():
             value = label + tail
             assert credential_count(value) == 0, (label, name)
-            assert might_contain_credential(value) or redact_credentials(value) == value, (label, name)
+            assert redact_credentials(value) == value, (label, name)
         for name, tail in masked.items():
             value = label + tail
             assert credential_count(value) == 1, (label, name)

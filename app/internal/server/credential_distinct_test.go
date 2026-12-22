@@ -160,7 +160,7 @@ func TestOnlyAnApprovalStubWithItsOwnMarkerSurvivesASecondPass(t *testing.T) {
 	}
 	for _, label := range []string{"Authorization: Bearer ", "token=", "password: "} {
 		for name, tail := range kept {
-			if credentialCount(label+tail) != 0 {
+			if credentialCount(label+tail) != 0 || redactCredentials(label+tail) != label+tail {
 				t.Errorf("%q %s: a kept stub was masked", label, name)
 			}
 		}
