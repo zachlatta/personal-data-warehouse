@@ -3341,12 +3341,13 @@ def _gmail_tiers(warehouse, messages: list[dict]) -> dict[str, str]:
         headers = [{"name": name, "value": value} for name, value in message.get("headers", {}).items()]
         warehouse._command(
             "INSERT INTO @gmail_messages (account,message_id,thread_id,internal_date,from_address,subject,snippet,"
-            "body_text,label_ids,to_addresses,payload_json,synced_at)"
-            " VALUES ('z@x.test',%s,%s,%s,%s,%s,%s,%s,%s,ARRAY['z@x.test'],%s,%s)",
+            "body_text,label_ids,to_addresses,cc_addresses,payload_json,synced_at)"
+            " VALUES ('z@x.test',%s,%s,%s,%s,%s,%s,%s,%s,ARRAY['z@x.test'],%s,%s,%s)",
             (
                 message["id"], message.get("thread", message["id"]), message.get("at", _NOW), message["from"],
                 message["subject"], message.get("snippet", message.get("body", ""))[:200], message.get("body", ""),
-                message.get("labels", ["CATEGORY_PERSONAL"]), json.dumps({"payload": {"headers": headers}}), _NOW,
+                message.get("labels", ["CATEGORY_PERSONAL"]), message.get("cc", []),
+                json.dumps({"payload": {"headers": headers}}), _NOW,
             ),
         )
     engine = _engine(warehouse, adapters=[adapter_by_name("gmail_email")])
@@ -3382,6 +3383,18 @@ def test_a_monitoring_alert_from_a_teammates_address_is_noise_and_a_teammates_wa
         "firing": "noise", "resolved": "noise", "test": "noise", "grafana": "noise",
         "typed": "direct", "bracketed": "direct", "reply": "direct", "helpdesk": "direct",
     }
+
+
+def test_a_relayed_mention_titled_like_an_alert_stays_direct(warehouse):
+    """GitHub sends for a person: what someone named their issue says nothing
+    about who is reaching Zach. The same title from a monitoring tool is noise."""
+    message = {"subject": "[example/repo] ERROR: kite will not fly (Issue #3)", "snippet": "someone: @zach take a look",
+               "headers": {"Feedback-ID": "1:example", "X-Auto-Response-Suppress": "All"}}
+    tiers = _gmail_tiers(warehouse, [
+        {**message, "id": "mention", "from": "Someone <notifications@github.com>", "cc": ["mention@noreply.github.com"]},
+        {**message, "id": "alert", "from": "Teammate <teammate@example.com>"},
+    ])
+    assert tiers == {"mention": "direct", "alert": "noise"}
 
 
 def test_a_finished_signature_is_noise_and_a_request_to_sign_stays_direct(warehouse):

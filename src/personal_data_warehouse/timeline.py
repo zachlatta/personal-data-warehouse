@@ -859,11 +859,13 @@ _GMAIL_COLD_OUTREACH = (
 )
 _GMAIL_DIRECT_DEMOTION = (
     f"CASE WHEN {_GMAIL_AUTO_REPLY} THEN 'noise' "
-    f"WHEN {_GMAIL_MONITORING_ALERT} OR {_GMAIL_ESIGN_COMPLETED} THEN 'noise' "
-    f"WHEN t.from_address !~* {_GMAIL_RELAY_SENDER_PATTERN} AND {_GMAIL_NEWSLETTER} "
-    f"  AND NOT {_GMAIL_I_POSTED_BEFORE} THEN 'noise' "
+    # A relayed mention can be titled like an alert ("[repo] ERROR: ..."), and
     # GitHub and Docs put list headers on every relay; the relay rules above
     # already decided which of their copies are aimed at him.
+    f"WHEN t.from_address !~* {_GMAIL_RELAY_SENDER_PATTERN} AND {_GMAIL_MONITORING_ALERT} THEN 'noise' "
+    f"WHEN {_GMAIL_ESIGN_COMPLETED} THEN 'noise' "
+    f"WHEN t.from_address !~* {_GMAIL_RELAY_SENDER_PATTERN} AND {_GMAIL_NEWSLETTER} "
+    f"  AND NOT {_GMAIL_I_POSTED_BEFORE} THEN 'noise' "
     f"WHEN {_GMAIL_I_POSTED_IN_THREAD} OR t.from_address ~* {_GMAIL_RELAY_SENDER_PATTERN} THEN 'direct' "
     f"WHEN {_GMAIL_BULK_MAIL} THEN 'noise' "
     f"WHEN {_GMAIL_LIST_OR_SYSTEM_NOTICE} THEN 'cc' "
