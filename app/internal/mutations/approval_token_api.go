@@ -38,6 +38,7 @@ type approvalTokenStore interface {
 	ApproveApprovalToken(ctx context.Context, id string, in ApprovalTokenDecisionInput, decidedBy string, now time.Time) (ApprovalToken, error)
 	DenyApprovalToken(ctx context.Context, id, decidedBy, via, note string, now time.Time) (ApprovalToken, error)
 	RevokeApprovalToken(ctx context.Context, id, by, reason string, now time.Time) (ApprovalToken, error)
+	AssignApprovalTokenPrincipal(ctx context.Context, id, principal, actor string, now time.Time) (ApprovalToken, error)
 	WithdrawApprovalToken(ctx context.Context, id string, in ApprovalTokenWithdrawInput, owner ApprovalTokenOwner, now time.Time) (ApprovalToken, error)
 	ClaimApprovalToken(ctx context.Context, id, claimSecret string, claimer ApprovalTokenClaimer, now time.Time) (ApprovalToken, string, error)
 	AuthenticateApprovalToken(ctx context.Context, raw string, now time.Time) (ApprovalToken, error)
@@ -421,6 +422,20 @@ func (s *Service) apiApprovalTokensAdmin(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		token, err := store.RevokeApprovalToken(r.Context(), id, actor, strings.TrimSpace(body.Reason), now)
+		if err != nil {
+			apiApprovalTokenError(w, err)
+			return
+		}
+		apiJSON(w, http.StatusOK, map[string]any{"approval_token": token.JSON(now)})
+	case len(parts) == 2 && parts[1] == "assign-principal" && r.Method == http.MethodPost:
+		var body struct {
+			Principal string `json:"principal"`
+		}
+		if err := decodeStrictJSON(r, &body, false); err != nil {
+			apiError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+			return
+		}
+		token, err := store.AssignApprovalTokenPrincipal(r.Context(), id, body.Principal, actor, now)
 		if err != nil {
 			apiApprovalTokenError(w, err)
 			return

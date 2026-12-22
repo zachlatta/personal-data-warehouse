@@ -11961,12 +11961,14 @@ class PostgresWarehouse:
             "CREATE INDEX IF NOT EXISTS mutation_approval_token_inline_attempts_token_idx ON @mutation_approval_token_inline_attempts (token_id, created_at DESC)",
             """
             CREATE TABLE IF NOT EXISTS @automatic_text_blocks (
-                recipient text PRIMARY KEY,
+                recipient text NOT NULL,
+                principal text NOT NULL DEFAULT '',
                 stop_message_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
                 stop_message_text text NOT NULL DEFAULT '',
                 cleared_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
                 cleared_by text NOT NULL DEFAULT '',
-                updated_at timestamptz NOT NULL DEFAULT now()
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (recipient, principal)
             )
             """,
         ):

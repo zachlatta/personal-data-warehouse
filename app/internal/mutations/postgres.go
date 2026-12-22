@@ -351,6 +351,21 @@ func (s *PostgresStore) CreateRequest(ctx context.Context, input CreateRequestIn
 	// takes, so the token's lock follows the request's as it does everywhere.
 	autoApprovedBy, refusals, err := autoApproveWithToken(ctx, tx, requestID, input.RequestedByTokenID, input.RequestedByPrincipal, input.RequestedBy, now)
 	if err != nil {
+		var textRefusal *automaticTextRefusalError
+		if errors.As(err, &textRefusal) {
+			// Roll back the proposal so a refused automatic text never sits
+			// in pending_review; persist any newly detected stop block and
+			// audit the refused auto_approve attempt.
+			_ = tx.Rollback()
+			for _, block := range textRefusal.StopBlocks {
+				_ = recordStopBlockTx(ctx, s.db, block)
+			}
+			_ = recordApprovalTokenUse(ctx, s.db, textRefusal.TokenID, ApprovalTokenActionInput{
+				Action:     ApprovalActionAutoApprove,
+				ClientName: input.RequestedBy,
+			}, false, strings.Join(textRefusal.Reasons, "; "), 0, now)
+			return Request{}, invalidProposalInput(textRefusal)
+		}
 		return Request{}, fmt.Errorf("auto-approve with an approval token: %w", err)
 	}
 	if err := tx.Commit(); err != nil {

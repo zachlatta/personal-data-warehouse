@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/zachlatta/personal-data-warehouse/app/internal/auth"
 )
 
 // Automatic text safety guards (Decision 9): enforced ONLY on approval-token
@@ -62,8 +64,12 @@ func isStopTextMessage(body string) bool {
 }
 
 // AutomaticTextBlock is one row of ops.automatic_text_blocks.
+// Principal == "" is the global block/clearance; a non-empty principal
+// ("bot:<id>" or "workflow:<id>") scopes a clearance to that one bot while
+// keeping every other bot blocked.
 type AutomaticTextBlock struct {
 	Recipient       string    `json:"recipient"`
+	Principal       string    `json:"principal"`
 	StopMessageAt   time.Time `json:"stop_message_at"`
 	StopMessageText string    `json:"stop_message_text"`
 	ClearedAt       time.Time `json:"cleared_at"`
@@ -74,12 +80,27 @@ type AutomaticTextBlock struct {
 func (b AutomaticTextBlock) JSON() map[string]any {
 	return map[string]any{
 		"recipient":         b.Recipient,
+		"principal":         b.Principal,
 		"stop_message_at":   nullableTime(b.StopMessageAt),
 		"stop_message_text": b.StopMessageText,
 		"cleared_at":        nullableTime(b.ClearedAt),
 		"cleared_by":        b.ClearedBy,
 		"updated_at":        b.UpdatedAt.UTC().Format(time.RFC3339),
 	}
+}
+
+// automaticTextRefusalError signals that an active auto_approve token matched
+// a text proposal, but an automatic-text safety guard refused it. CreateRequest
+// rolls back the proposal so the text never waits in pending_review, records
+// the refused use, and returns the reason immediately to the bot.
+type automaticTextRefusalError struct {
+	TokenID    string
+	Reasons    []string
+	StopBlocks []AutomaticTextBlock
+}
+
+func (e *automaticTextRefusalError) Error() string {
+	return "automatic text refused: " + strings.Join(e.Reasons, "; ")
 }
 
 func mutationTextRecipients(payload map[string]any) ([]string, error) {
@@ -102,8 +123,10 @@ func mutationTextRecipients(payload map[string]any) ([]string, error) {
 
 // automaticTextGuardRefusals checks every automatic-text safety rule for the
 // pending android_messages.send_message mutations in f. Called under the
-// request + approval-token transaction locks.
-func automaticTextGuardRefusals(ctx context.Context, tx *sql.Tx, f requestFacts, now time.Time) ([]string, error) {
+// request + approval-token transaction locks. callerPrincipal is the verified
+// principal ("bot:<id>" / "workflow:<id>") if any, used to check per-principal
+// stop clearances.
+func automaticTextGuardRefusals(ctx context.Context, tx *sql.Tx, f requestFacts, callerPrincipal string, now time.Time) ([]string, []AutomaticTextBlock, error) {
 	type textItem struct {
 		mutation   mutationFact
 		recipients []string
@@ -118,13 +141,13 @@ func automaticTextGuardRefusals(ctx context.Context, tx *sql.Tx, f requestFacts,
 		}
 		recipients, err := mutationTextRecipients(m.Payload)
 		if err != nil {
-			return []string{fmt.Sprintf("mutation %s has unreadable text recipients: %v", m.ID, err)}, nil
+			return []string{fmt.Sprintf("mutation %s has unreadable text recipients: %v", m.ID, err)}, nil, nil
 		}
 		item := textItem{mutation: m, recipients: recipients}
 		if rawSeen := strings.TrimSpace(stringFromAny(m.Payload["last_seen_message_at"])); rawSeen != "" {
 			parsed, err := time.Parse(time.RFC3339, rawSeen)
 			if err != nil {
-				return []string{fmt.Sprintf("mutation %s has invalid last_seen_message_at %q", m.ID, rawSeen)}, nil
+				return []string{fmt.Sprintf("mutation %s has invalid last_seen_message_at %q", m.ID, rawSeen)}, nil, nil
 			}
 			item.seenAt = parsed.UTC()
 			item.hasSeenAt = true
@@ -135,7 +158,7 @@ func automaticTextGuardRefusals(ctx context.Context, tx *sql.Tx, f requestFacts,
 		}
 	}
 	if len(items) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	recipients := make([]string, 0, len(recipientCounts))
@@ -148,29 +171,33 @@ func automaticTextGuardRefusals(ctx context.Context, tx *sql.Tx, f requestFacts,
 	// automatic texts from different bots cannot race past the 2/hr cap.
 	for _, r := range recipients {
 		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, automaticTextRecipientLockPrefix+r); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
 	var reasons []string
+	var detectedStops []AutomaticTextBlock
 
 	// 1. Text feed freshness (15 min ceiling on android_messages uploader heartbeat).
 	freshnessReason, err := checkTextFeedFreshness(ctx, tx, now)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if freshnessReason != "" {
 		reasons = append(reasons, freshnessReason)
 	}
 
-	// 2. "stop" opt-out block (blocks all bots until Zach clears it).
+	// 2. "stop" opt-out block (blocks all bots unless Zach cleared globally or for this principal).
 	for _, r := range recipients {
-		stopReason, err := checkRecipientStopBlock(ctx, tx, r, now)
+		stopReason, stopBlock, err := checkRecipientStopBlock(ctx, tx, r, callerPrincipal, now)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if stopReason != "" {
 			reasons = append(reasons, stopReason)
+			if stopBlock != nil {
+				detectedStops = append(detectedStops, *stopBlock)
+			}
 		}
 	}
 
@@ -179,7 +206,7 @@ func automaticTextGuardRefusals(ctx context.Context, tx *sql.Tx, f requestFacts,
 		for _, r := range item.recipients {
 			replyReason, err := checkRecipientNewerReply(ctx, tx, r, item.seenAt, item.hasSeenAt)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if replyReason != "" {
 				reasons = append(reasons, replyReason)
@@ -191,14 +218,14 @@ func automaticTextGuardRefusals(ctx context.Context, tx *sql.Tx, f requestFacts,
 	for _, r := range recipients {
 		rateReason, err := checkRecipientHourlyRateCap(ctx, tx, f.ID, r, recipientCounts[r], now)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if rateReason != "" {
 			reasons = append(reasons, rateReason)
 		}
 	}
 
-	return reasons, nil
+	return reasons, detectedStops, nil
 }
 
 func checkTextFeedFreshness(ctx context.Context, tx *sql.Tx, now time.Time) (string, error) {
@@ -221,13 +248,15 @@ func checkTextFeedFreshness(ctx context.Context, tx *sql.Tx, now time.Time) (str
 	return "", nil
 }
 
-func checkRecipientStopBlock(ctx context.Context, tx *sql.Tx, recipient string, now time.Time) (string, error) {
+func checkRecipientStopBlock(ctx context.Context, tx *sql.Tx, recipient, callerPrincipal string, now time.Time) (string, *AutomaticTextBlock, error) {
 	var clearedAt time.Time
-	err := queryRowContext(ctx, tx, `SELECT cleared_at FROM @automatic_text_blocks WHERE recipient = $1`, recipient).Scan(&clearedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		clearedAt = time.Unix(0, 0).UTC()
-	} else if err != nil {
-		return "", err
+	err := queryRowContext(ctx, tx, `
+		SELECT COALESCE(max(cleared_at), '1970-01-01 00:00:00+00'::timestamptz)
+		FROM @automatic_text_blocks
+		WHERE recipient = $1 AND (principal = '' OR ($2 <> '' AND principal = $2))
+	`, recipient, callerPrincipal).Scan(&clearedAt)
+	if err != nil {
+		return "", nil, err
 	}
 	rows, err := queryContext(ctx, tx, `
 		SELECT message_at, body_text
@@ -238,32 +267,44 @@ func checkRecipientStopBlock(ctx context.Context, tx *sql.Tx, recipient string, 
 		LIMIT 50
 	`, recipient, clearedAt)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var at time.Time
 		var body string
 		if err := rows.Scan(&at, &body); err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if isStopTextMessage(body) {
 			rows.Close()
-			if _, err := execContext(ctx, tx, `
-				INSERT INTO @automatic_text_blocks AS b (recipient, stop_message_at, stop_message_text, updated_at)
-				VALUES ($1, $2, $3, $4)
-				ON CONFLICT (recipient) DO UPDATE SET
-					stop_message_at = GREATEST(b.stop_message_at, EXCLUDED.stop_message_at),
-					stop_message_text = CASE WHEN EXCLUDED.stop_message_at >= b.stop_message_at THEN EXCLUDED.stop_message_text ELSE b.stop_message_text END,
-					updated_at = EXCLUDED.updated_at
-			`, recipient, at.UTC(), strings.TrimSpace(body), now); err != nil {
-				return "", err
+			block := AutomaticTextBlock{
+				Recipient:       recipient,
+				Principal:       "",
+				StopMessageAt:   at.UTC(),
+				StopMessageText: strings.TrimSpace(body),
+				UpdatedAt:       now,
+			}
+			if err := recordStopBlockTx(ctx, tx, block); err != nil {
+				return "", nil, err
 			}
 			return fmt.Sprintf("recipient %s texted %q at %s; automatic texts to them are blocked for all bots until Zach clears it",
-				recipient, strings.TrimSpace(body), at.UTC().Format(time.RFC3339)), nil
+				recipient, block.StopMessageText, block.StopMessageAt.Format(time.RFC3339)), &block, nil
 		}
 	}
-	return "", rows.Err()
+	return "", nil, rows.Err()
+}
+
+func recordStopBlockTx(ctx context.Context, exec sqlExecer, block AutomaticTextBlock) error {
+	_, err := execContext(ctx, exec, `
+		INSERT INTO @automatic_text_blocks AS b (recipient, principal, stop_message_at, stop_message_text, updated_at)
+		VALUES ($1, '', $2, $3, $4)
+		ON CONFLICT (recipient, principal) DO UPDATE SET
+			stop_message_at = GREATEST(b.stop_message_at, EXCLUDED.stop_message_at),
+			stop_message_text = CASE WHEN EXCLUDED.stop_message_at >= b.stop_message_at THEN EXCLUDED.stop_message_text ELSE b.stop_message_text END,
+			updated_at = EXCLUDED.updated_at
+	`, block.Recipient, block.StopMessageAt, block.StopMessageText, block.UpdatedAt)
+	return err
 }
 
 func checkRecipientNewerReply(ctx context.Context, tx *sql.Tx, recipient string, seenAt time.Time, hasSeenAt bool) (string, error) {
@@ -336,32 +377,39 @@ func checkRecipientHourlyRateCap(ctx context.Context, tx *sql.Tx, currentRequest
 }
 
 type automaticTextBlockStore interface {
-	ClearAutomaticTextBlock(ctx context.Context, recipient, actor string, now time.Time) (AutomaticTextBlock, error)
+	ClearAutomaticTextBlock(ctx context.Context, recipient, principal, actor string, now time.Time) (AutomaticTextBlock, error)
 	ListAutomaticTextBlocks(ctx context.Context) ([]AutomaticTextBlock, error)
 }
 
 // ClearAutomaticTextBlock records Zach's clearance of a recipient's "stop"
 // block so automatic texts may resume unless the recipient texts stop again.
-func (s *PostgresStore) ClearAutomaticTextBlock(ctx context.Context, recipient, actor string, now time.Time) (AutomaticTextBlock, error) {
+// An empty principal clears globally; a valid principal ("bot:<id>" or
+// "workflow:<id>") clears only for that principal while keeping all other bots
+// blocked.
+func (s *PostgresStore) ClearAutomaticTextBlock(ctx context.Context, recipient, principal, actor string, now time.Time) (AutomaticTextBlock, error) {
 	ctx, cancel := s.withTimeout(ctx)
 	defer cancel()
 	norm, err := normalizeAndroidMessagesRecipient(recipient)
 	if err != nil {
 		return AutomaticTextBlock{}, invalidProposalInput(err)
 	}
+	principal = strings.TrimSpace(principal)
+	if principal != "" && !auth.ValidPrincipal(principal) {
+		return AutomaticTextBlock{}, invalidProposalInput(fmt.Errorf("principal %q must be spelled workflow:<id> or bot:<id>", principal))
+	}
 	if err := s.EnsureTables(ctx); err != nil {
 		return AutomaticTextBlock{}, err
 	}
 	var block AutomaticTextBlock
 	err = queryRowContext(ctx, s.db, `
-		INSERT INTO @automatic_text_blocks (recipient, cleared_at, cleared_by, updated_at)
-		VALUES ($1, $2, $3, $2)
-		ON CONFLICT (recipient) DO UPDATE SET
+		INSERT INTO @automatic_text_blocks (recipient, principal, cleared_at, cleared_by, updated_at)
+		VALUES ($1, $2, $3, $4, $3)
+		ON CONFLICT (recipient, principal) DO UPDATE SET
 			cleared_at = EXCLUDED.cleared_at,
 			cleared_by = EXCLUDED.cleared_by,
 			updated_at = EXCLUDED.updated_at
-		RETURNING recipient, stop_message_at, stop_message_text, cleared_at, cleared_by, updated_at
-	`, norm, now.UTC(), actor).Scan(&block.Recipient, &block.StopMessageAt, &block.StopMessageText, &block.ClearedAt, &block.ClearedBy, &block.UpdatedAt)
+		RETURNING recipient, principal, stop_message_at, stop_message_text, cleared_at, cleared_by, updated_at
+	`, norm, principal, now.UTC(), actor).Scan(&block.Recipient, &block.Principal, &block.StopMessageAt, &block.StopMessageText, &block.ClearedAt, &block.ClearedBy, &block.UpdatedAt)
 	return block, err
 }
 
@@ -373,9 +421,9 @@ func (s *PostgresStore) ListAutomaticTextBlocks(ctx context.Context) ([]Automati
 		return nil, err
 	}
 	rows, err := queryContext(ctx, s.db, `
-		SELECT recipient, stop_message_at, stop_message_text, cleared_at, cleared_by, updated_at
+		SELECT recipient, principal, stop_message_at, stop_message_text, cleared_at, cleared_by, updated_at
 		FROM @automatic_text_blocks
-		ORDER BY updated_at DESC, recipient ASC
+		ORDER BY updated_at DESC, recipient ASC, principal ASC
 	`)
 	if err != nil {
 		return nil, err
@@ -384,7 +432,7 @@ func (s *PostgresStore) ListAutomaticTextBlocks(ctx context.Context) ([]Automati
 	out := []AutomaticTextBlock{}
 	for rows.Next() {
 		var b AutomaticTextBlock
-		if err := rows.Scan(&b.Recipient, &b.StopMessageAt, &b.StopMessageText, &b.ClearedAt, &b.ClearedBy, &b.UpdatedAt); err != nil {
+		if err := rows.Scan(&b.Recipient, &b.Principal, &b.StopMessageAt, &b.StopMessageText, &b.ClearedAt, &b.ClearedBy, &b.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, b)
@@ -420,12 +468,13 @@ func (s *Service) apiTextBlocks(w http.ResponseWriter, r *http.Request) {
 	case rest == "clear" && r.Method == http.MethodPost:
 		var body struct {
 			Recipient string `json:"recipient"`
+			Principal string `json:"principal"`
 		}
 		if err := decodeStrictJSON(r, &body, false); err != nil {
 			apiError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 			return
 		}
-		block, err := store.ClearAutomaticTextBlock(r.Context(), body.Recipient, apiReviewerActorPrefix+requestActor(r.Context()), s.now().UTC())
+		block, err := store.ClearAutomaticTextBlock(r.Context(), body.Recipient, body.Principal, apiReviewerActorPrefix+requestActor(r.Context()), s.now().UTC())
 		if err != nil {
 			var inputErr *proposalInputError
 			if errors.As(err, &inputErr) {

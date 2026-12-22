@@ -146,7 +146,7 @@ func seedThermostatDevice(t *testing.T, store *PostgresStore, deviceID string) {
 	}
 }
 
-func (e *approvalEnv) proposeAs(who caller, mutations ...map[string]any) ProposalResponse {
+func (e *approvalEnv) tryProposeAs(who caller, mutations ...map[string]any) (ProposalResponse, error) {
 	e.t.Helper()
 	ctx := auth.WithPrincipal(context.Background(), auth.Principal{
 		Scope:           who.scope,
@@ -154,11 +154,16 @@ func (e *approvalEnv) proposeAs(who caller, mutations ...map[string]any) Proposa
 		ClientName:      "test-bot",
 		ParentPrincipal: who.principal,
 	})
-	resp, err := e.svc.ProposeMutation(ctx, ProposeMutationInput{
+	return e.svc.ProposeMutation(ctx, ProposeMutationInput{
 		Title:     "Bot proposal " + randomSuffix(e.t),
 		Reason:    "automated step",
 		Mutations: mutations,
 	})
+}
+
+func (e *approvalEnv) proposeAs(who caller, mutations ...map[string]any) ProposalResponse {
+	e.t.Helper()
+	resp, err := e.tryProposeAs(who, mutations...)
 	if err != nil {
 		e.t.Fatalf("ProposeMutation: %v", err)
 	}
@@ -247,6 +252,22 @@ func TestBotPrincipalOwnsAndIsolatesApprovalTokens(t *testing.T) {
 	betaAgain := e.proposeAs(botBetaTurn1, text(allowedPhone))
 	if betaAgain.Status != StatusPendingReview {
 		t.Fatalf("bot:beta must not use legacy token: %+v", betaAgain)
+	}
+
+	// Reviewer binds the legacy approval token to bot:beta via assign-principal;
+	// now bot:beta uses it, and the old shared caller no longer does.
+	if code, body := e.call("POST", ApprovalTokensAdminPath+"/"+legacyID+"/assign-principal", reviewer, map[string]any{"principal": botBetaTurn1.principal}); code != http.StatusOK {
+		t.Fatalf("assign-principal on approval token: %d %v", code, body)
+	}
+	// Reset rate cap for allowedPhone before testing the newly bound token.
+	_, _ = execContext(context.Background(), e.store.db, `DELETE FROM @upstream_mutations WHERE operation = 'android_messages.send_message' AND payload_json->>'recipient' = $1`, allowedPhone)
+	betaBound := e.proposeAs(botBetaTurn1, text(allowedPhone))
+	if betaBound.Status != statusApprovedForTest {
+		t.Fatalf("bot:beta should auto-approve after legacy token bound to it: %+v", betaBound)
+	}
+	sharedAfterBind := e.proposeAs(sharedCaller, text(allowedPhone))
+	if sharedAfterBind.Status != StatusPendingReview {
+		t.Fatalf("shared caller must not use token once bound to bot:beta: %+v", sharedAfterBind)
 	}
 }
 
@@ -411,24 +432,20 @@ func TestAutomaticTextGuardsStopUnreadFreshnessRateCapAndHumanExempt(t *testing.
 	grantFor(botA)
 	grantFor(botB)
 
-	// 1. Stale text feed (>15m) refuses automatic text at once.
+	// 1. Stale text feed (>15m) refuses automatic text AT ONCE (no pending_review row created).
 	seedAndroidHeartbeat(t, e.store, now.Add(-20*time.Minute), true)
-	stale := e.proposeAs(botA, map[string]any{"type": AndroidMessagesSendMessageOperation, "account": "me", "recipient": phone, "text": "hello 1"})
-	if stale.Status != StatusPendingReview || len(stale.AutoApproveRefusals) != 1 ||
-		!strings.Contains(strings.Join(stale.AutoApproveRefusals[0].Reasons, "; "), "check-in") {
-		t.Fatalf("stale feed should refuse: %+v", stale)
+	if _, err := e.tryProposeAs(botA, map[string]any{"type": AndroidMessagesSendMessageOperation, "account": "me", "recipient": phone, "text": "hello 1"}); err == nil || !strings.Contains(err.Error(), "check-in") {
+		t.Fatalf("stale feed should refuse immediately: err=%v", err)
 	}
 
 	// Fresh feed (<15m) restores automatic texts.
 	seedAndroidHeartbeat(t, e.store, now.Add(-2*time.Minute), true)
 
-	// 2. Newer unread reply refuses when last_seen_message_at is omitted, succeeds when named, refuses if newer arrives.
+	// 2. Newer unread reply refuses immediately when last_seen_message_at is omitted, succeeds when named.
 	reply1At := now.Add(-5 * time.Minute).Truncate(time.Second)
 	seedAndroidMessage(t, e.store, "m_reply_1", phone, "when is the game?", false, false, reply1At)
-	unreadRefused := e.proposeAs(botA, map[string]any{"type": AndroidMessagesSendMessageOperation, "account": "me", "recipient": phone, "text": "at 7pm"})
-	if unreadRefused.Status != StatusPendingReview || len(unreadRefused.AutoApproveRefusals) != 1 ||
-		!strings.Contains(strings.Join(unreadRefused.AutoApproveRefusals[0].Reasons, "; "), "newer unread reply") {
-		t.Fatalf("unread reply should refuse: %+v", unreadRefused)
+	if _, err := e.tryProposeAs(botA, map[string]any{"type": AndroidMessagesSendMessageOperation, "account": "me", "recipient": phone, "text": "at 7pm"}); err == nil || !strings.Contains(err.Error(), "newer unread reply") {
+		t.Fatalf("unread reply should refuse immediately: err=%v", err)
 	}
 	// Naming last_seen_message_at allows the reply (counts as 1 of 2/hour).
 	withSeen := e.proposeAs(botA, map[string]any{
@@ -439,7 +456,7 @@ func TestAutomaticTextGuardsStopUnreadFreshnessRateCapAndHumanExempt(t *testing.
 		t.Fatalf("with last_seen_message_at should auto-approve: %+v", withSeen)
 	}
 
-	// 3. Fleet-wide 2/hour/recipient cap across all bots: botB sends #2 (allowed), botA's #3 is refused.
+	// 3. Fleet-wide 2/hour/recipient cap across all bots: botB sends #2 (allowed), botA's #3 is refused immediately.
 	second := e.proposeAs(botB, map[string]any{
 		"type": AndroidMessagesSendMessageOperation, "account": "me", "recipient": phone,
 		"text": "update 2", "last_seen_message_at": reply1At.Format(time.RFC3339),
@@ -447,18 +464,15 @@ func TestAutomaticTextGuardsStopUnreadFreshnessRateCapAndHumanExempt(t *testing.
 	if second.Status != statusApprovedForTest {
 		t.Fatalf("second text in hour should auto-approve: %+v", second)
 	}
-	third := e.proposeAs(botA, map[string]any{
+	if _, err := e.tryProposeAs(botA, map[string]any{
 		"type": AndroidMessagesSendMessageOperation, "account": "me", "recipient": phone,
 		"text": "update 3", "last_seen_message_at": reply1At.Format(time.RFC3339),
-	})
-	if third.Status != StatusPendingReview || len(third.AutoApproveRefusals) != 1 ||
-		!strings.Contains(strings.Join(third.AutoApproveRefusals[0].Reasons, "; "), "rate limit") {
-		t.Fatalf("third text in hour should hit fleet rate cap: %+v", third)
+	}); err == nil || !strings.Contains(err.Error(), "rate limit") {
+		t.Fatalf("third text in hour should hit fleet rate cap immediately: err=%v", err)
 	}
 
 	// 4. "stop" blocks ALL bots until Zach clears it — even on a fresh recipient with 0/hr used.
 	stopPhone := "+15550100199"
-	// Grant botA and botB tokens for stopPhone.
 	for _, who := range []caller{botA, botB} {
 		code, asked := e.call("POST", ApprovalTokenRequestsPath, who, map[string]any{
 			"scope": "operations", "operations": []string{AndroidMessagesSendMessageOperation},
@@ -479,36 +493,46 @@ func TestAutomaticTextGuardsStopUnreadFreshnessRateCapAndHumanExempt(t *testing.
 	seedAndroidMessage(t, e.store, "m_stop_2", stopPhone, "why did you text me?", false, false, afterStopAt)
 
 	for name, who := range map[string]caller{"botA": botA, "botB": botB} {
-		blocked := e.proposeAs(who, map[string]any{
+		if _, err := e.tryProposeAs(who, map[string]any{
 			"type": AndroidMessagesSendMessageOperation, "account": "me", "recipient": stopPhone,
 			"text": "following up", "last_seen_message_at": afterStopAt.Format(time.RFC3339),
-		})
-		if blocked.Status != StatusPendingReview || len(blocked.AutoApproveRefusals) == 0 ||
-			!strings.Contains(strings.Join(blocked.AutoApproveRefusals[len(blocked.AutoApproveRefusals)-1].Reasons, "; "), "blocked for all bots until Zach clears it") {
-			t.Fatalf("%s should be blocked by stop: %+v", name, blocked)
+		}); err == nil || !strings.Contains(err.Error(), "blocked for all bots until Zach clears it") {
+			t.Fatalf("%s should be refused immediately by stop: err=%v", name, err)
 		}
 	}
 
-	// 5. Texts Zach approves by hand are NEVER held (even with stop + stale feed + rate cap).
+	// 5. Texts Zach approves by hand (proposed without a matching auto_approve token)
+	// are NEVER held or refused even with stop + stale feed + rate cap.
 	seedAndroidHeartbeat(t, e.store, now.Add(-2*time.Hour), true)
-	manualReq := e.proposeAs(botA, map[string]any{
+	nonBotCaller := caller{scope: auth.ScopeAgent, token: "tok_human_agent_" + randomSuffix(t)}
+	manualReq := e.proposeAs(nonBotCaller, map[string]any{
 		"type": AndroidMessagesSendMessageOperation, "account": "me", "recipient": stopPhone,
 		"text": "sorry about that, stopping now",
 	})
+	if manualReq.Status != StatusPendingReview {
+		t.Fatalf("non-bot manual text should reach pending_review: %+v", manualReq)
+	}
 	if code, body := e.call("POST", APIPath+"/requests/"+manualReq.RequestID+"/approve", reviewer, map[string]any{}); code != http.StatusOK {
 		t.Fatalf("human approval must never be blocked by automatic text guards: %d %v", code, body)
 	}
 
-	// Clearing the stop block as reviewer re-enables automatic texts once feed is fresh.
+	// 6. Per-principal stop clearance: Zach clears stopPhone ONLY for botA;
+	// botA resumes while botB STAYS BLOCKED.
 	seedAndroidHeartbeat(t, e.store, now.Add(-1*time.Minute), true)
-	if code, body := e.call("POST", TextBlocksAPIPath+"/clear", reviewer, map[string]any{"recipient": stopPhone}); code != http.StatusOK {
-		t.Fatalf("clear text block: %d %v", code, body)
+	if code, body := e.call("POST", TextBlocksAPIPath+"/clear", reviewer, map[string]any{"recipient": stopPhone, "principal": botA.principal}); code != http.StatusOK {
+		t.Fatalf("per-principal clear text block: %d %v", code, body)
 	}
-	resumed := e.proposeAs(botA, map[string]any{
+	resumedA := e.proposeAs(botA, map[string]any{
 		"type": AndroidMessagesSendMessageOperation, "account": "me", "recipient": stopPhone,
-		"text": "resumed after Zach cleared", "last_seen_message_at": afterStopAt.Format(time.RFC3339),
+		"text": "resumed for botA", "last_seen_message_at": afterStopAt.Format(time.RFC3339),
 	})
-	if resumed.Status != statusApprovedForTest {
-		t.Fatalf("after Zach clears stop block, automatic text should succeed: %+v", resumed)
+	if resumedA.Status != statusApprovedForTest {
+		t.Fatalf("botA should resume after per-principal clearance: %+v", resumedA)
+	}
+	if _, err := e.tryProposeAs(botB, map[string]any{
+		"type": AndroidMessagesSendMessageOperation, "account": "me", "recipient": stopPhone,
+		"text": "botB still blocked", "last_seen_message_at": afterStopAt.Format(time.RFC3339),
+	}); err == nil || !strings.Contains(err.Error(), "blocked for all bots until Zach clears it") {
+		t.Fatalf("botB must stay blocked when only botA was cleared: err=%v", err)
 	}
 }

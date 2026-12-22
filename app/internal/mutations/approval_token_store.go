@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zachlatta/personal-data-warehouse/app/internal/auth"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
@@ -94,12 +95,14 @@ var approvalTokenSchemaStatements = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS mutation_approval_token_inline_attempts_token_idx ON @mutation_approval_token_inline_attempts (token_id, created_at DESC)`,
 	`CREATE TABLE IF NOT EXISTS @automatic_text_blocks (
-		recipient text PRIMARY KEY,
+		recipient text NOT NULL,
+		principal text NOT NULL DEFAULT '',
 		stop_message_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
 		stop_message_text text NOT NULL DEFAULT '',
 		cleared_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
 		cleared_by text NOT NULL DEFAULT '',
-		updated_at timestamptz NOT NULL DEFAULT now()
+		updated_at timestamptz NOT NULL DEFAULT now(),
+		PRIMARY KEY (recipient, principal)
 	)`,
 }
 
@@ -1055,6 +1058,34 @@ func (s *PostgresStore) RevokeApprovalToken(ctx context.Context, id, by, reason 
 	})
 }
 
+// AssignApprovalTokenPrincipal binds a pre-principal approval token
+// (requested_by_principal == '') to a verified principal (workflow:<id> or
+// bot:<id>) on a reviewer's authority so only that bot can use/claim it.
+// Idempotent when already bound to the same principal; refuses to overwrite a
+// different principal.
+func (s *PostgresStore) AssignApprovalTokenPrincipal(ctx context.Context, id, principal, actor string, now time.Time) (ApprovalToken, error) {
+	principal = strings.TrimSpace(principal)
+	if !auth.ValidPrincipal(principal) {
+		return ApprovalToken{}, badApprovalInput("principal %q must be spelled workflow:<id> or bot:<id>", principal)
+	}
+	return s.decideApprovalToken(ctx, id, func(tx *sql.Tx, token ApprovalToken) error {
+		if token.RequestedByPrincipal != "" && token.RequestedByPrincipal != principal {
+			return approvalTokenConflict("approval token %s is already bound to %s", id, token.RequestedByPrincipal)
+		}
+		if token.RequestedByPrincipal == "" {
+			if _, err := execContext(ctx, tx, `
+				UPDATE @mutation_approval_tokens SET requested_by_principal = $2, updated_at = $3 WHERE id = $1`,
+				id, principal, now); err != nil {
+				return err
+			}
+			if err := recordApprovalTokenAttemptTx(ctx, tx, id, "principal_assigned", fmt.Sprintf("bound to %s by %s", principal, actor), now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // ApprovalTokenClaimer is who claims: the authenticated requester.
 type ApprovalTokenClaimer struct {
 	TokenID   string
@@ -1385,13 +1416,16 @@ func autoApproveWithToken(ctx context.Context, tx *sql.Tx, requestID, proposerTo
 			refusals = append(refusals, AutoApproveRefusal{ApprovalTokenID: token.ID, Reasons: reasons})
 			continue
 		}
-		guardReasons, err := automaticTextGuardRefusals(ctx, tx, f, now)
+		callerPrincipal := token.RequestedByPrincipal
+		if callerPrincipal == "" {
+			callerPrincipal = f.RequestedByPrincipal
+		}
+		guardReasons, stopBlocks, err := automaticTextGuardRefusals(ctx, tx, f, callerPrincipal, now)
 		if err != nil {
 			return nil, nil, err
 		}
 		if len(guardReasons) > 0 {
-			refusals = append(refusals, AutoApproveRefusal{ApprovalTokenID: token.ID, Reasons: guardReasons})
-			continue
+			return nil, nil, &automaticTextRefusalError{TokenID: token.ID, Reasons: guardReasons, StopBlocks: stopBlocks}
 		}
 		if err := writeApproval(ctx, tx, f.ID, f.Status, pendingIDs, approvalTokenActor(token, clientName, true), now); err != nil {
 			return nil, nil, err
@@ -1536,7 +1570,11 @@ func (s *PostgresStore) UseApprovalToken(ctx context.Context, tokenID string, in
 		return refuse(http.StatusConflict, []string{fmt.Sprintf("request %s is at revision %d, not the expected %d; read it again", f.ID, f.Revision, *in.ExpectedRevision)}, false)
 	}
 	if in.Action == approvalUseApprove {
-		guardReasons, err := automaticTextGuardRefusals(ctx, tx, f, now)
+		callerPrincipal := token.RequestedByPrincipal
+		if callerPrincipal == "" {
+			callerPrincipal = f.RequestedByPrincipal
+		}
+		guardReasons, _, err := automaticTextGuardRefusals(ctx, tx, f, callerPrincipal, now)
 		if err != nil {
 			return ApprovalTokenActionResult{}, err
 		}
@@ -1608,12 +1646,12 @@ func (s *PostgresStore) UseApprovalToken(ctx context.Context, tokenID string, in
 	return result, tx.Commit()
 }
 
-func recordApprovalTokenUse(ctx context.Context, tx *sql.Tx, tokenID string, in ApprovalTokenActionInput, allowed bool, reason string, count int, now time.Time) error {
+func recordApprovalTokenUse(ctx context.Context, exec sqlExecer, tokenID string, in ApprovalTokenActionInput, allowed bool, reason string, count int, now time.Time) error {
 	id, err := randomID("atu")
 	if err != nil {
 		return err
 	}
-	_, err = execContext(ctx, tx, `
+	_, err = execContext(ctx, exec, `
 		INSERT INTO @mutation_approval_token_uses (id, token_id, request_id, mutation_id, action, allowed, refusal_reason, client_name, mutation_count, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
 		id, tokenID, in.RequestID, in.MutationID, in.Action, allowed, reason, in.ClientName, count, now)

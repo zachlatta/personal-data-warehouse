@@ -464,17 +464,20 @@ a verified **principal**, `workflow:<id>` or `bot:<id>` (lower case letters, dig
   while another bot (or a legacy shared token with an empty principal) never can.
 - Legacy tokens and requests with an empty `requested_by_principal` keep their existing
   token-ID matching and never cross over into principal-bound tokens or requests. A
-  reviewer may bind a pre-principal request to one verified principal via
-  `POST /api/mutations/requests/<id>/assign-principal` (`{"principal": "bot:<id>"}`).
+  reviewer may bind a pre-principal request or approval token to one verified principal via
+  `POST /api/mutations/requests/<id>/assign-principal` or
+  `POST /api/mutations/approval-tokens/<id>/assign-principal` (`{"principal": "bot:<id>"}`).
 - Automatic texts (`android_messages.send_message` approved by a temporary approval token,
   never texts Zach approves by hand) also enforce four server-side safety guards at
-  approval time and refuse at once with the reason: (1) a standalone "stop"/opt-out text
-  from the recipient blocks all bots until Zach clears it (`POST /api/mutations/text-blocks/clear`),
-  (2) a newer unread reply refuses unless `last_seen_message_at` names the latest incoming
-  message read, (3) `ops.uploader_heartbeats` for `android_messages` must have a healthy
-  check-in within 15 minutes (30-day check-in history is stored in
-  `ops.uploader_heartbeat_history`), and (4) at most 2 automatic texts per hour per
-  recipient across all bots.
+  approval time and refuse at once with the reason (never left waiting in `pending_review`):
+  (1) a standalone "stop"/opt-out text from the recipient blocks all bots until Zach clears
+  it (`POST /api/mutations/text-blocks/clear`, optionally scoped to one `"principal"` while
+  keeping other bots blocked), (2) a newer unread reply refuses unless `last_seen_message_at`
+  names the latest incoming message read, (3) `ops.uploader_heartbeats` for
+  `android_messages` must have a healthy check-in within 15 minutes (30-day check-in history
+  is stored in `ops.uploader_heartbeat_history`), and (4) at most 2 automatic texts per hour
+  per recipient across all bots. Non-bot proposals and texts without a matching `auto_approve`
+  token still land in `pending_review` for Zach, and manual approval is never blocked.
 
 Only an issuer's child carries a principal, as `parent_principal`, and only:
 
