@@ -5557,10 +5557,36 @@ _BOT_TURN_HEADER_REGEX_SQL = (
     r"'(?m)^--- Turn ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) "
     r"\(bot [^,\r\n]+, [^)\r\n]+\) ---\r?$'"
 )
+#: Anchored Turn header immediately followed by one of Intelligence BuildPrompt's
+#: turn-body intro lines (distinguishing the session's real header from quoted
+#: header lines in chat history or user messages).
+_BOT_TURN_REAL_HEADER_REGEX_SQL = (
+    r"'(?m)^--- Turn ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) "
+    r"\(bot [^,\r\n]+, [^)\r\n]+\) ---\r?\n\r?\n"
+    r"(?:New messages in your thread:|Routine \"[^\r\n]+\" fired\.|## Active Goal \(|"
+    r"## Goal Audit Round \(|This is a heartbeat:|This one-time job is late:|"
+    r"This turn could not start for )'"
+)
 #: Antigravity V2 container session id prefix carrying the exact turn UUID.
 _INTELLIGENCE_RUN_TURN_REGEX_SQL = (
     r"'^intelligence-run-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-'"
 )
+
+
+def _bot_turn_header_ids_sql(prompt_expr: str) -> str:
+    """SQL expression extracting the session's real Turn header UUID(s) from ``first_prompt``.
+
+    Prefers headers followed by a BuildPrompt turn-body intro line so bare
+    ``--- Turn ... ---`` lines quoted in history or messages are ignored; falls
+    back to bare anchored header lines only when no BuildPrompt-body header is
+    present.
+    """
+    return (
+        f"COALESCE("
+        f"NULLIF(ARRAY(SELECT DISTINCT m[1] FROM regexp_matches({prompt_expr}, {_BOT_TURN_REAL_HEADER_REGEX_SQL}, 'g') AS m), ARRAY[]::text[]), "
+        f"ARRAY(SELECT DISTINCT m[1] FROM regexp_matches({prompt_expr}, {_BOT_TURN_HEADER_REGEX_SQL}, 'g') AS m), "
+        f"ARRAY[]::text[])"
+    )
 
 
 #: The event columns the roll-up reads. Arms name them rather than SELECT *,
@@ -25493,13 +25519,7 @@ class PostgresWarehouse:
                 CASE
                     WHEN s.source <> 'intelligence'
                      AND (s.cwd = '/work/bot' OR s.cwd LIKE '/work/bot/%')
-                    THEN COALESCE(
-                        ARRAY(
-                            SELECT DISTINCT m[1]
-                            FROM regexp_matches(s.first_prompt, {_BOT_TURN_HEADER_REGEX_SQL}, 'g') AS m
-                        ),
-                        ARRAY[]::text[]
-                    )
+                    THEN {_bot_turn_header_ids_sql("s.first_prompt")}
                     ELSE ARRAY[]::text[]
                 END AS header_turn_ids
             FROM @ai_conversation_session_rollups s
@@ -25519,7 +25539,6 @@ class PostgresWarehouse:
                 ct.bot_id,
                 ct.bot_slug,
                 0 AS exact_kind,
-                0 AS header_ambiguity,
                 CASE
                     WHEN ct.win_start IS NOT NULL AND s.started_at > {_EPOCH_SQL} AND s.ended_at > {_EPOCH_SQL}
                     THEN ABS(EXTRACT(EPOCH FROM (s.started_at - ct.win_start)))
@@ -25545,7 +25564,6 @@ class PostgresWarehouse:
                 ct.bot_id,
                 ct.bot_slug,
                 1 AS exact_kind,
-                CASE WHEN cardinality(s.header_turn_ids) = 1 THEN 0 ELSE 1 END AS header_ambiguity,
                 CASE
                     WHEN ct.win_start IS NOT NULL AND s.started_at > {_EPOCH_SQL} AND s.ended_at > {_EPOCH_SQL}
                     THEN ABS(EXTRACT(EPOCH FROM (s.started_at - ct.win_start)))
@@ -25723,13 +25741,7 @@ class PostgresWarehouse:
                     substring(s.session_id FROM {_INTELLIGENCE_RUN_TURN_REGEX_SQL}) AS run_turn_id,
                     CASE
                         WHEN s.source <> 'intelligence'
-                        THEN COALESCE(
-                            ARRAY(
-                                SELECT DISTINCT m[1]
-                                FROM regexp_matches(s.first_prompt, {_BOT_TURN_HEADER_REGEX_SQL}, 'g') AS m
-                            ),
-                            ARRAY[]::text[]
-                        )
+                        THEN {_bot_turn_header_ids_sql("s.first_prompt")}
                         ELSE ARRAY[]::text[]
                     END AS header_turn_ids,
                     s.started_at,
@@ -25813,7 +25825,6 @@ class PostgresWarehouse:
                     s.session_started_at,
                     s.session_ended_at,
                     s.event_count AS session_event_count,
-                    CASE WHEN cardinality(s.header_turn_ids) = 1 THEN 0 ELSE 1 END AS header_ambiguity,
                     CASE
                         WHEN a.agent_start IS NOT NULL AND s.started_at > {_EPOCH_SQL} AND s.ended_at > {_EPOCH_SQL}
                         THEN ABS(EXTRACT(EPOCH FROM (s.started_at - a.agent_start)))
@@ -25858,14 +25869,9 @@ class PostgresWarehouse:
                     ) AS agent_rk,
                     ROW_NUMBER() OVER (
                         PARTITION BY p.session_source, p.session_id
-                        ORDER BY CASE WHEN p.agent_cand_cnt = 1 THEN 0 ELSE 1 END ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.agent_id ASC
+                        ORDER BY p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.agent_id ASC
                     ) AS sess_rk
-                FROM (
-                    SELECT
-                        ep.*,
-                        COUNT(*) OVER (PARTITION BY ep.account, ep.host_key, ep.agent_id) AS agent_cand_cnt
-                    FROM v1_exact_pairs ep
-                ) p
+                FROM v1_exact_pairs p
             ),
             v1_exact_r1 AS MATERIALIZED (
                 SELECT
@@ -25883,22 +25889,17 @@ class PostgresWarehouse:
                     ) AS agent_rk,
                     ROW_NUMBER() OVER (
                         PARTITION BY p.session_source, p.session_id
-                        ORDER BY CASE WHEN p.agent_cand_cnt = 1 THEN 0 ELSE 1 END ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.agent_id ASC
+                        ORDER BY p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.agent_id ASC
                     ) AS sess_rk
-                FROM (
-                    SELECT
-                        ep.*,
-                        COUNT(*) OVER (PARTITION BY ep.account, ep.host_key, ep.agent_id) AS agent_cand_cnt
-                    FROM v1_exact_pairs ep
-                    WHERE NOT EXISTS (
-                        SELECT 1 FROM v1_exact_r1 m
-                        WHERE m.account = ep.account AND m.host_key = ep.host_key AND m.agent_id = ep.agent_id
-                    )
-                      AND NOT EXISTS (
-                        SELECT 1 FROM v1_exact_r1 m
-                        WHERE m.session_source = ep.session_source AND m.session_id = ep.session_id
-                    )
-                ) p
+                FROM v1_exact_pairs p
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM v1_exact_r1 m
+                    WHERE m.account = p.account AND m.host_key = p.host_key AND m.agent_id = p.agent_id
+                )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM v1_exact_r1 m
+                    WHERE m.session_source = p.session_source AND m.session_id = p.session_id
+                )
             ),
             v1_exact_matches AS MATERIALIZED (
                 SELECT
@@ -26041,7 +26042,6 @@ class PostgresWarehouse:
                     s.session_ended_at,
                     s.event_count AS session_event_count,
                     0 AS exact_kind,
-                    0 AS header_ambiguity,
                     CASE
                         WHEN t.win_start IS NOT NULL AND s.started_at > {_EPOCH_SQL} AND s.ended_at > {_EPOCH_SQL}
                         THEN ABS(EXTRACT(EPOCH FROM (s.started_at - t.win_start)))
@@ -26070,7 +26070,6 @@ class PostgresWarehouse:
                     s.session_ended_at,
                     s.event_count AS session_event_count,
                     1 AS exact_kind,
-                    CASE WHEN cardinality(s.header_turn_ids) = 1 THEN 0 ELSE 1 END AS header_ambiguity,
                     CASE
                         WHEN t.win_start IS NOT NULL AND s.started_at > {_EPOCH_SQL} AND s.ended_at > {_EPOCH_SQL}
                         THEN ABS(EXTRACT(EPOCH FROM (s.started_at - t.win_start)))
@@ -26105,14 +26104,9 @@ class PostgresWarehouse:
                     ) AS turn_rk,
                     ROW_NUMBER() OVER (
                         PARTITION BY p.session_source, p.session_id
-                        ORDER BY p.exact_kind ASC, CASE WHEN p.turn_cand_cnt = 1 THEN 0 ELSE 1 END ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.bot_turn_id ASC
+                        ORDER BY p.exact_kind ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.bot_turn_id ASC
                     ) AS sess_rk
-                FROM (
-                    SELECT
-                        ep.*,
-                        COUNT(*) OVER (PARTITION BY ep.bot_turn_id) AS turn_cand_cnt
-                    FROM container_exact_pairs ep
-                ) p
+                FROM container_exact_pairs p
             ),
             container_exact_r1 AS MATERIALIZED (
                 SELECT
@@ -26130,21 +26124,16 @@ class PostgresWarehouse:
                     ) AS turn_rk,
                     ROW_NUMBER() OVER (
                         PARTITION BY p.session_source, p.session_id
-                        ORDER BY p.exact_kind ASC, CASE WHEN p.turn_cand_cnt = 1 THEN 0 ELSE 1 END ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.bot_turn_id ASC
+                        ORDER BY p.exact_kind ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.bot_turn_id ASC
                     ) AS sess_rk
-                FROM (
-                    SELECT
-                        ep.*,
-                        COUNT(*) OVER (PARTITION BY ep.bot_turn_id) AS turn_cand_cnt
-                    FROM container_exact_pairs ep
-                    WHERE NOT EXISTS (
-                        SELECT 1 FROM container_exact_r1 m WHERE m.bot_turn_id = ep.bot_turn_id
-                    )
-                      AND NOT EXISTS (
-                        SELECT 1 FROM container_exact_r1 m
-                        WHERE m.session_source = ep.session_source AND m.session_id = ep.session_id
-                    )
-                ) p
+                FROM container_exact_pairs p
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM container_exact_r1 m WHERE m.bot_turn_id = p.bot_turn_id
+                )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM container_exact_r1 m
+                    WHERE m.session_source = p.session_source AND m.session_id = p.session_id
+                )
             ),
             container_exact_matches AS MATERIALIZED (
                 SELECT
