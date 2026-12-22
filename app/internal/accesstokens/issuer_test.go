@@ -471,11 +471,16 @@ func TestIssuerMintsAndValidatesBotChildTokens(t *testing.T) {
 		body string
 		code int
 	}{
-		"not allowed":        {botBody(func(b map[string]any) { b["parent_principal"] = "bot:beta"; b["labels"].(map[string]any)["bot_id"] = "beta" }), http.StatusForbidden},
-		"bot_id mismatch":    {botBody(func(b map[string]any) { b["labels"].(map[string]any)["bot_id"] = "beta" }), http.StatusBadRequest},
-		"workflow on bot":    {botBody(func(b map[string]any) { b["parent_principal"] = "workflow:heating" }), http.StatusBadRequest},
-		"run labels on bot":  {botBody(func(b map[string]any) { b["labels"] = map[string]any{"run_id": "r1", "workflow_id": "heating", "host": "h"} }), http.StatusBadRequest},
-		"bot labels on run":  {childJSON(t, func(b map[string]any) { b["labels"] = map[string]any{"bot_id": "alpha", "turn_id": "t1", "host": "h"} }), http.StatusBadRequest},
+		"not allowed": {botBody(func(b map[string]any) {
+			b["parent_principal"] = "bot:beta"
+			b["labels"].(map[string]any)["bot_id"] = "beta"
+		}), http.StatusForbidden},
+		"bot_id mismatch": {botBody(func(b map[string]any) { b["labels"].(map[string]any)["bot_id"] = "beta" }), http.StatusBadRequest},
+		"workflow on bot": {botBody(func(b map[string]any) { b["parent_principal"] = "workflow:heating" }), http.StatusBadRequest},
+		"run labels on bot": {botBody(func(b map[string]any) {
+			b["labels"] = map[string]any{"run_id": "r1", "workflow_id": "heating", "host": "h"}
+		}), http.StatusBadRequest},
+		"bot labels on run":    {childJSON(t, func(b map[string]any) { b["labels"] = map[string]any{"bot_id": "alpha", "turn_id": "t1", "host": "h"} }), http.StatusBadRequest},
 		"bot principal on run": {childJSON(t, func(b map[string]any) { b["parent_principal"] = "bot:alpha" }), http.StatusBadRequest},
 	} {
 		rec := do(t, h, http.MethodPost, pdwauth.IssuerChildrenPath, "rotom:"+issuer, tc.body)

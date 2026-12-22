@@ -240,7 +240,7 @@ type MutationInput struct {
 	// incoming text the bot read before drafting an automatic text reply.
 	LastSeenMessageAt string
 	Service           string
-	Chat           string
+	Chat              string
 	// Raw is the entry as proposed. Types that refuse unknown keys (the Gmail
 	// filter and label types) validate against it.
 	Raw      map[string]any

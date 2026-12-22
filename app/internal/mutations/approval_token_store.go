@@ -1058,31 +1058,65 @@ func (s *PostgresStore) RevokeApprovalToken(ctx context.Context, id, by, reason 
 	})
 }
 
-// AssignApprovalTokenPrincipal binds a pre-principal approval token
-// (requested_by_principal == '') to a verified principal (workflow:<id> or
-// bot:<id>) on a reviewer's authority so only that bot can use/claim it.
-// Idempotent when already bound to the same principal; refuses to overwrite a
-// different principal.
-func (s *PostgresStore) AssignApprovalTokenPrincipal(ctx context.Context, id, principal, actor string, now time.Time) (ApprovalToken, error) {
-	principal = strings.TrimSpace(principal)
+// AssignPrincipalInput is a reviewer's bind, rebind (force), or unbind (clear)
+// of requested_by_principal on a request or approval token.
+type AssignPrincipalInput struct {
+	Principal string `json:"principal"`
+	Force     bool   `json:"force"`
+	Clear     bool   `json:"clear"`
+}
+
+func validateAssignPrincipalInput(in AssignPrincipalInput) (string, error) {
+	principal := strings.TrimSpace(in.Principal)
+	if in.Clear {
+		if principal != "" {
+			return "", errors.New("clear cannot be combined with a non-empty principal")
+		}
+		return "", nil
+	}
 	if !auth.ValidPrincipal(principal) {
-		return ApprovalToken{}, badApprovalInput("principal %q must be spelled workflow:<id> or bot:<id>", principal)
+		return "", fmt.Errorf("principal %q must be spelled workflow:<id> or bot:<id>", principal)
+	}
+	return principal, nil
+}
+
+// AssignApprovalTokenPrincipal binds, rebinds (force), or unbinds (clear) an
+// approval token's requested_by_principal on a reviewer's authority, recording
+// the prior and new principal in the audit log.
+func (s *PostgresStore) AssignApprovalTokenPrincipal(ctx context.Context, id string, in AssignPrincipalInput, actor string, now time.Time) (ApprovalToken, error) {
+	principal, err := validateAssignPrincipalInput(in)
+	if err != nil {
+		return ApprovalToken{}, badApprovalInput("%s", err.Error())
 	}
 	return s.decideApprovalToken(ctx, id, func(tx *sql.Tx, token ApprovalToken) error {
-		if token.RequestedByPrincipal != "" && token.RequestedByPrincipal != principal {
-			return approvalTokenConflict("approval token %s is already bound to %s", id, token.RequestedByPrincipal)
-		}
-		if token.RequestedByPrincipal == "" {
+		prev := token.RequestedByPrincipal
+		if in.Clear {
+			if prev == "" {
+				return nil
+			}
 			if _, err := execContext(ctx, tx, `
-				UPDATE @mutation_approval_tokens SET requested_by_principal = $2, updated_at = $3 WHERE id = $1`,
-				id, principal, now); err != nil {
+				UPDATE @mutation_approval_tokens SET requested_by_principal = '', updated_at = $2 WHERE id = $1`,
+				id, now); err != nil {
 				return err
 			}
-			if err := recordApprovalTokenAttemptTx(ctx, tx, id, "principal_assigned", fmt.Sprintf("bound to %s by %s", principal, actor), now); err != nil {
-				return err
-			}
+			return recordApprovalTokenAttemptTx(ctx, tx, id, "principal_cleared", fmt.Sprintf("cleared %s by %s", prev, actor), now)
 		}
-		return nil
+		if prev != "" && prev != principal && !in.Force {
+			return approvalTokenConflict("approval token %s is already bound to %s (pass force: true to rebind)", id, prev)
+		}
+		if prev == principal {
+			return nil
+		}
+		if _, err := execContext(ctx, tx, `
+			UPDATE @mutation_approval_tokens SET requested_by_principal = $2, updated_at = $3 WHERE id = $1`,
+			id, principal, now); err != nil {
+			return err
+		}
+		outcome, detail := "principal_assigned", fmt.Sprintf("bound to %s by %s", principal, actor)
+		if prev != "" {
+			outcome, detail = "principal_reassigned", fmt.Sprintf("rebound %s -> %s by %s", prev, principal, actor)
+		}
+		return recordApprovalTokenAttemptTx(ctx, tx, id, outcome, detail, now)
 	})
 }
 
@@ -1416,15 +1450,18 @@ func autoApproveWithToken(ctx context.Context, tx *sql.Tx, requestID, proposerTo
 			refusals = append(refusals, AutoApproveRefusal{ApprovalTokenID: token.ID, Reasons: reasons})
 			continue
 		}
-		callerPrincipal := token.RequestedByPrincipal
-		if callerPrincipal == "" {
-			callerPrincipal = f.RequestedByPrincipal
-		}
-		guardReasons, stopBlocks, err := automaticTextGuardRefusals(ctx, tx, f, callerPrincipal, now)
+		guardReasons, stopBlocks, err := automaticTextGuardRefusals(ctx, tx, f, f.RequestedByPrincipal, "", now)
 		if err != nil {
 			return nil, nil, err
 		}
 		if len(guardReasons) > 0 {
+			if proposerPrincipal == "" {
+				// Non-bot / shared-token caller without verified bot identity:
+				// do not auto-approve, and let the proposal land in pending_review
+				// for Zach rather than hard-refusing it.
+				refusals = append(refusals, AutoApproveRefusal{ApprovalTokenID: token.ID, Reasons: guardReasons})
+				continue
+			}
 			return nil, nil, &automaticTextRefusalError{TokenID: token.ID, Reasons: guardReasons, StopBlocks: stopBlocks}
 		}
 		if err := writeApproval(ctx, tx, f.ID, f.Status, pendingIDs, approvalTokenActor(token, clientName, true), now); err != nil {
@@ -1570,11 +1607,9 @@ func (s *PostgresStore) UseApprovalToken(ctx context.Context, tokenID string, in
 		return refuse(http.StatusConflict, []string{fmt.Sprintf("request %s is at revision %d, not the expected %d; read it again", f.ID, f.Revision, *in.ExpectedRevision)}, false)
 	}
 	if in.Action == approvalUseApprove {
-		callerPrincipal := token.RequestedByPrincipal
-		if callerPrincipal == "" {
-			callerPrincipal = f.RequestedByPrincipal
-		}
-		guardReasons, _, err := automaticTextGuardRefusals(ctx, tx, f, callerPrincipal, now)
+		// Always check per-principal stop clearance against the proposing bot,
+		// never the approving token's own principal.
+		guardReasons, _, err := automaticTextGuardRefusals(ctx, tx, f, f.RequestedByPrincipal, "", now)
 		if err != nil {
 			return ApprovalTokenActionResult{}, err
 		}

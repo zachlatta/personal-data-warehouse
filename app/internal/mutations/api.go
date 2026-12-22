@@ -173,14 +173,12 @@ func (s *Service) apiRequestRoute(w http.ResponseWriter, r *http.Request) {
 		}
 		s.apiWriteRequestPage(w, r, requestID, page)
 	case len(parts) == 2 && parts[1] == "assign-principal" && r.Method == http.MethodPost:
-		var body struct {
-			Principal string `json:"principal"`
-		}
+		var body AssignPrincipalInput
 		if err := decodeStrictJSON(r, &body, false); err != nil {
 			apiError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 			return
 		}
-		if _, err := s.AssignRequestPrincipal(r.Context(), requestID, body.Principal, actor); err != nil {
+		if _, err := s.AssignRequestPrincipal(r.Context(), requestID, body, actor); err != nil {
 			var inputErr *proposalInputError
 			var stateErr *RequestStateError
 			switch {

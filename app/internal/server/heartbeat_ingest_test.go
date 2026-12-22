@@ -258,4 +258,26 @@ func TestUploaderHeartbeatStoreStreakIntegration(t *testing.T) {
 	if newest.Unix() != 0 || ran.UTC().Format(time.RFC3339) != call.RanAt || rows != 1 {
 		t.Fatalf("empty call inventory = %v, ran_at = %v, device rows = %d", newest, ran, rows)
 	}
+	// 30-day check-in history records each heartbeat and prunes rows older than 30 days.
+	var histCount int
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM `+store.historyRelation+` WHERE pipeline = 'android_call_recordings'`).Scan(&histCount); err != nil || histCount != 2 {
+		t.Fatalf("history count = %d (err=%v), want 2", histCount, err)
+	}
+	oldAt := time.Now().UTC().Add(-35 * 24 * time.Hour)
+	if _, err := store.db.ExecContext(ctx, `
+		INSERT INTO `+store.historyRelation+` (pipeline, device, ran_at, status, exit_code, duration_seconds, recorded_at, sync_version)
+		VALUES ('android_messages', 'example-phone', $1, 'ok', 0, 1, $1, 1)
+	`, oldAt); err != nil {
+		t.Fatal(err)
+	}
+	store.ensureMu.Lock()
+	store.lastPrune = time.Time{}
+	store.ensureMu.Unlock()
+	if _, err := store.upsert(ctx, uploaderHeartbeat{Pipeline: "android_messages", Device: "example-phone", RanAt: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+		t.Fatal(err)
+	}
+	var oldRemaining int
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM `+store.historyRelation+` WHERE pipeline = 'android_messages' AND recorded_at < now() - interval '30 days'`).Scan(&oldRemaining); err != nil || oldRemaining != 0 {
+		t.Fatalf("old history rows remaining = %d (err=%v), want 0", oldRemaining, err)
+	}
 }

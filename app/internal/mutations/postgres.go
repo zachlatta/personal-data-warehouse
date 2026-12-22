@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -358,12 +359,16 @@ func (s *PostgresStore) CreateRequest(ctx context.Context, input CreateRequestIn
 			// audit the refused auto_approve attempt.
 			_ = tx.Rollback()
 			for _, block := range textRefusal.StopBlocks {
-				_ = recordStopBlockTx(ctx, s.db, block)
+				if berr := recordStopBlockTx(ctx, s.db, block); berr != nil {
+					slog.Default().WarnContext(ctx, "failed to persist automatic text stop block", "recipient", block.Recipient, "error", berr)
+				}
 			}
-			_ = recordApprovalTokenUse(ctx, s.db, textRefusal.TokenID, ApprovalTokenActionInput{
+			if uerr := recordApprovalTokenUse(ctx, s.db, textRefusal.TokenID, ApprovalTokenActionInput{
 				Action:     ApprovalActionAutoApprove,
 				ClientName: input.RequestedBy,
-			}, false, strings.Join(textRefusal.Reasons, "; "), 0, now)
+			}, false, strings.Join(textRefusal.Reasons, "; "), 0, now); uerr != nil {
+				slog.Default().WarnContext(ctx, "failed to record refused automatic text approval token use", "token_id", textRefusal.TokenID, "error", uerr)
+			}
 			return Request{}, invalidProposalInput(textRefusal)
 		}
 		return Request{}, fmt.Errorf("auto-approve with an approval token: %w", err)

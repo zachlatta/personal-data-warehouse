@@ -212,7 +212,7 @@ func (s *PostgresStore) ClaimApproved(ctx context.Context, limit int, claimedBy 
 			  AND not_before <= $%d::timestamptz
 			  AND (not_after <= '1970-01-01 00:00:00+00'::timestamptz OR not_after >= $%d::timestamptz)`, n+2, n+2)
 	selectCandidates := fmt.Sprintf(`
-		SELECT id, request_id, approved_by
+		SELECT id, request_id, approved_by, operation, payload_json::text
 		FROM @upstream_mutations
 		WHERE status = ANY($1)
 		  %s
@@ -249,9 +249,12 @@ func (s *PostgresStore) ClaimApproved(ctx context.Context, limit int, claimedBy 
 	}
 	bounced := map[string]string{}
 	skipped := map[string]bool{}
+	guardFailed := map[string]struct{ requestID, reason string }{}
 	var keep []string
 	for _, c := range candidates {
+		isTokenApproved := false
 		if tokenID, ok := strings.CutPrefix(c.approvedBy, approvalTokenActorPrefix); ok {
+			isTokenApproved = true
 			if tokens.busy[tokenID] {
 				skipped[c.requestID] = true
 				continue
@@ -264,10 +267,49 @@ func (s *PostgresStore) ClaimApproved(ctx context.Context, limit int, claimedBy 
 		if _, ok := bounced[c.requestID]; ok || skipped[c.requestID] {
 			continue
 		}
+		// Claim-time re-check for token-approved automatic texts (Decision 9):
+		// scheduled/queued automatic texts must re-verify stop, unread reply,
+		// feed freshness, and hourly rate cap right before sending. Texts Zach
+		// approved by hand (isTokenApproved == false) are never touched.
+		if isTokenApproved && c.operation == mutations.AndroidMessagesSendMessageOperation {
+			reasons, err := mutations.CheckAutomaticTextClaimGuards(ctx, tx, c.id, c.requestID, c.operation, decodeJSONMap(c.payloadJSON), now)
+			if err != nil {
+				return nil, err
+			}
+			if len(reasons) > 0 {
+				guardFailed[c.id] = struct{ requestID, reason string }{
+					requestID: c.requestID,
+					reason:    "automatic text refused at send time: " + strings.Join(reasons, "; "),
+				}
+				continue
+			}
+		}
 		keep = append(keep, c.id)
 	}
 	if err := s.sendApprovalTokenRequestsBack(ctx, tx, bounced, now); err != nil {
 		return nil, err
+	}
+	if len(guardFailed) > 0 {
+		failedRequestIDs := map[string]bool{}
+		for mutID, info := range guardFailed {
+			if _, err := tx.ExecContext(ctx, expand(`
+				UPDATE @upstream_mutations
+				   SET status = 'failed_terminal', error = $2, updated_at = $3
+				 WHERE id = $1`), mutID, info.reason, now); err != nil {
+				return nil, err
+			}
+			if err := appendEvent(ctx, tx, mutID, "failed_terminal", "dagster", claimedBy, map[string]any{
+				"error": info.reason,
+			}, now); err != nil {
+				return nil, err
+			}
+			if info.requestID != "" {
+				failedRequestIDs[info.requestID] = true
+			}
+		}
+		if err := s.refreshRequests(ctx, tx, failedRequestIDs); err != nil {
+			return nil, err
+		}
 	}
 	rows, err := tx.QueryContext(ctx, expand(`
 		UPDATE @upstream_mutations AS mutation
@@ -343,7 +385,7 @@ const (
 	approvalTokenLockPrefix  = mutations.ApprovalTokenLockPrefix
 )
 
-type claimCandidate struct{ id, requestID, approvedBy string }
+type claimCandidate struct{ id, requestID, approvedBy, operation, payloadJSON string }
 
 func selectClaimCandidates(ctx context.Context, tx *sql.Tx, statement string, args []any) ([]claimCandidate, error) {
 	rows, err := tx.QueryContext(ctx, expand(statement), args...)
@@ -354,7 +396,7 @@ func selectClaimCandidates(ctx context.Context, tx *sql.Tx, statement string, ar
 	var out []claimCandidate
 	for rows.Next() {
 		var c claimCandidate
-		if err := rows.Scan(&c.id, &c.requestID, &c.approvedBy); err != nil {
+		if err := rows.Scan(&c.id, &c.requestID, &c.approvedBy, &c.operation, &c.payloadJSON); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

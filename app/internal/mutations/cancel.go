@@ -42,20 +42,18 @@ type cancelStore interface {
 }
 
 type assignPrincipalStore interface {
-	AssignRequestPrincipal(ctx context.Context, id, principal, actor string) (Request, error)
+	AssignRequestPrincipal(ctx context.Context, id string, in AssignPrincipalInput, actor string) (Request, error)
 }
 
-// AssignRequestPrincipal binds a pre-principal request (requested_by_principal
-// == '') to a verified principal (workflow:<id> or bot:<id>) on a reviewer's
-// authority so that principal can cancel or withdraw it without granting
-// access to other callers on a shared token. Idempotent when already bound to
-// the same principal; refuses to overwrite a different principal.
-func (s *PostgresStore) AssignRequestPrincipal(ctx context.Context, id, principal, actor string) (Request, error) {
+// AssignRequestPrincipal binds, rebinds (force), or unbinds (clear) a
+// request's requested_by_principal on a reviewer's authority, recording prior
+// and new principal in the request event log.
+func (s *PostgresStore) AssignRequestPrincipal(ctx context.Context, id string, in AssignPrincipalInput, actor string) (Request, error) {
 	ctx, cancel := s.withTimeout(ctx)
 	defer cancel()
-	principal = strings.TrimSpace(principal)
-	if !auth.ValidPrincipal(principal) {
-		return Request{}, invalidProposalInput(fmt.Errorf("principal %q must be spelled workflow:<id> or bot:<id>", principal))
+	principal, err := validateAssignPrincipalInput(in)
+	if err != nil {
+		return Request{}, invalidProposalInput(err)
 	}
 	if err := s.EnsureTables(ctx); err != nil {
 		return Request{}, err
@@ -73,18 +71,36 @@ func (s *PostgresStore) AssignRequestPrincipal(ctx context.Context, id, principa
 	if err != nil {
 		return Request{}, err
 	}
-	if existing != "" && existing != principal {
-		return Request{}, &RequestStateError{RequestID: id, Status: status, Message: fmt.Sprintf("request %s is already bound to %s", id, existing)}
-	}
-	if existing == "" {
-		now := time.Now().UTC()
-		if _, err := execContext(ctx, tx, `UPDATE @upstream_mutation_requests SET requested_by_principal = $2, updated_at = $3 WHERE id = $1`, id, principal, now); err != nil {
-			return Request{}, err
+	now := time.Now().UTC()
+	if in.Clear {
+		if existing != "" {
+			if _, err := execContext(ctx, tx, `UPDATE @upstream_mutation_requests SET requested_by_principal = '', updated_at = $2 WHERE id = $1`, id, now); err != nil {
+				return Request{}, err
+			}
+			if err := appendRequestEvent(ctx, tx, id, "principal_cleared", "human", actor, map[string]any{
+				"previous_principal": existing,
+			}); err != nil {
+				return Request{}, err
+			}
 		}
-		if err := appendRequestEvent(ctx, tx, id, "principal_assigned", "human", actor, map[string]any{
-			"requested_by_principal": principal,
-		}); err != nil {
-			return Request{}, err
+	} else {
+		if existing != "" && existing != principal && !in.Force {
+			return Request{}, &RequestStateError{RequestID: id, Status: status, Message: fmt.Sprintf("request %s is already bound to %s (pass force: true to rebind)", id, existing)}
+		}
+		if existing != principal {
+			if _, err := execContext(ctx, tx, `UPDATE @upstream_mutation_requests SET requested_by_principal = $2, updated_at = $3 WHERE id = $1`, id, principal, now); err != nil {
+				return Request{}, err
+			}
+			eventType := "principal_assigned"
+			if existing != "" {
+				eventType = "principal_reassigned"
+			}
+			if err := appendRequestEvent(ctx, tx, id, eventType, "human", actor, map[string]any{
+				"previous_principal":     existing,
+				"requested_by_principal": principal,
+			}); err != nil {
+				return Request{}, err
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -93,8 +109,8 @@ func (s *PostgresStore) AssignRequestPrincipal(ctx context.Context, id, principa
 	return s.GetRequest(ctx, id, AllMutations)
 }
 
-// AssignRequestPrincipal binds a request with no principal to principal (reviewer only).
-func (s *Service) AssignRequestPrincipal(ctx context.Context, id, principal, actor string) (Request, error) {
+// AssignRequestPrincipal binds, rebinds, or unbinds a request's principal (reviewer only).
+func (s *Service) AssignRequestPrincipal(ctx context.Context, id string, in AssignPrincipalInput, actor string) (Request, error) {
 	store, ok := s.store.(assignPrincipalStore)
 	if !ok {
 		return Request{}, errors.New("assigning a principal needs the Postgres store")
@@ -102,7 +118,7 @@ func (s *Service) AssignRequestPrincipal(ctx context.Context, id, principal, act
 	if strings.TrimSpace(id) == "" {
 		return Request{}, invalidProposalInput(errors.New("request_id is required"))
 	}
-	request, err := store.AssignRequestPrincipal(ctx, strings.TrimSpace(id), principal, actor)
+	request, err := store.AssignRequestPrincipal(ctx, strings.TrimSpace(id), in, actor)
 	if errors.Is(err, ErrNotFound) {
 		return Request{}, ErrNotFound
 	}

@@ -233,8 +233,12 @@ func validateAndroidMessagesSendMessage(mutation MutationInput) error {
 		return fmt.Errorf("service %q is not supported: Google Messages picks RCS or SMS for the conversation itself", mutation.Service)
 	}
 	if seen := strings.TrimSpace(mutation.LastSeenMessageAt); seen != "" {
-		if _, err := time.Parse(time.RFC3339, seen); err != nil {
+		parsed, err := time.Parse(time.RFC3339Nano, seen)
+		if err != nil {
 			return fmt.Errorf("last_seen_message_at %q must be an RFC3339 timestamp", seen)
+		}
+		if parsed.After(time.Now().UTC().Add(30 * time.Second)) {
+			return fmt.Errorf("last_seen_message_at %q cannot be in the future", seen)
 		}
 	}
 	attachments, err := parseAndroidMessagesAttachments(mutation)
@@ -275,8 +279,8 @@ func androidMessagesPayload(mutation MutationInput) map[string]any {
 		payload["recipient"] = recipient
 	}
 	if seen := strings.TrimSpace(mutation.LastSeenMessageAt); seen != "" {
-		if parsed, err := time.Parse(time.RFC3339, seen); err == nil {
-			payload["last_seen_message_at"] = parsed.UTC().Format(time.RFC3339)
+		if parsed, err := time.Parse(time.RFC3339Nano, seen); err == nil {
+			payload["last_seen_message_at"] = parsed.UTC().Format(time.RFC3339Nano)
 		}
 	}
 	if attachments, err := parseAndroidMessagesAttachments(mutation); err == nil && len(attachments) > 0 {
