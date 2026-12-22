@@ -483,6 +483,64 @@ def test_a_laptop_scope_may_sleep_without_its_detector_going_blind(warehouse):
     assert "crobat" in LAPTOP_DEVICES
 
 
+def test_muse_is_judged_at_its_vms_wake_rate_and_still_goes_blind_when_it_stops(warehouse):
+    """Muse's uploader runs only while its VM is awake, so a day's sleep is not
+    a detector that stopped looking; longer than a day and a margin is."""
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC)
+    for device, asleep in (("napping", 24), ("stopped", 27)):
+        _observe(warehouse, "muse", f"a@x.test/{device}", newest_at=None, observed_at=now - timedelta(hours=asleep))
+    # Awake and looking, but the newest line it named never landed.
+    _observe(warehouse, "muse", "a@x.test/stuck", newest_at=now - timedelta(hours=2), newest_id="s1", observed_at=now)
+    # Muse Code is a CLI on Zach's own hosts, not on Muse's VM.
+    _observe(warehouse, "muse_code", "a@x.test/host-a", newest_at=None, observed_at=now - timedelta(hours=7))
+    rows = _health(warehouse)
+    assert rows[("muse", "a@x.test/napping")]["status"] == "ok"
+    assert rows[("muse", "a@x.test/stopped")]["status"] == "unknown"
+    assert rows[("muse", "a@x.test/stuck")]["status"] == "late"
+    assert rows[("muse_code", "a@x.test/host-a")]["status"] == "unknown"
+
+
+def test_only_the_claude_desktop_account_being_polled_is_checked(warehouse):
+    """The poller watches whichever account's session was pushed last. The
+    account it left kept an observation nobody would ever refresh, which read
+    ``unknown`` for good and coloured the whole pipeline."""
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC)
+    _observe(warehouse, "claude_desktop", "old@x.test", newest_at=None, observed_at=now - timedelta(days=30))
+    _observe(warehouse, "claude_desktop", "new@x.test", newest_at=None, observed_at=now - timedelta(minutes=5))
+    # Every other source watches all its scopes: a silent one stays loud.
+    _observe(warehouse, "gmail", "old@x.test", newest_at=None, observed_at=now - timedelta(days=30))
+    _observe(warehouse, "gmail", "new@x.test", newest_at=None, observed_at=now)
+
+    def statuses(pipeline: str) -> dict[str, str]:
+        return {scope: row["status"] for (name, scope), row in _health(warehouse).items() if name == pipeline}
+
+    assert statuses("claude_desktop") == {"new@x.test": "ok"}
+    assert statuses("gmail") == {"old@x.test": "unknown", "new@x.test": "ok"}
+    # Not checked is not deleted.
+    assert warehouse._query(
+        "SELECT count(*) FROM @source_upstream_observations WHERE pipeline = 'claude_desktop'"
+    )[0][0] == 2
+
+    # The poller stops: the account it polled last goes blind, and the retired
+    # one does not come back in its place.
+    warehouse._command(
+        "UPDATE @source_upstream_observations SET observed_at = %s WHERE pipeline = 'claude_desktop' AND scope = %s",
+        (now - timedelta(hours=2), "new@x.test"),
+    )
+    assert statuses("claude_desktop") == {"new@x.test": "unknown"}
+
+
+def test_the_polled_claude_desktop_account_is_late_when_its_newest_chat_has_not_landed(warehouse):
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC)
+    _observe(warehouse, "claude_desktop", "old@x.test", newest_at=None, observed_at=now - timedelta(days=30))
+    _observe(warehouse, "claude_desktop", "new@x.test", newest_at=now - timedelta(hours=3), newest_id="c1", observed_at=now)
+    rows = {scope: row["status"] for (name, scope), row in _health(warehouse).items() if name == "claude_desktop"}
+    assert rows == {"new@x.test": "late"}
+
+
 def test_a_blind_detector_behind_a_failing_credential_reads_failing(warehouse):
     """An expired session or a denied permission stops the observations, and
     then the detector has nothing to say: until 2026-11-29 that read

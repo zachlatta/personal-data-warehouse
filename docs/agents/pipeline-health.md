@@ -339,7 +339,11 @@ longer than the check's `tolerance` (`SOURCE_UPSTREAM_CHECKS` in `source_sla.py`
 past six times that, and `unknown` once the observation is older than the collector's own
 interval — a detector that stopped looking is not evidence. A laptop's device scope
 (`LAPTOP_DEVICES`, crobat) gets six hours, as argon has, because it observes only while
-awake; servers keep the check's own window. The oldest, not the newest:
+awake; servers keep the check's own window. `muse` gets 26 hours, because its VM can
+sleep for a whole day (`muse_code` runs on Zach's own hosts, not that VM).
+`claude_desktop` checks only the account observed last (`single_scope`), because its poller
+follows whichever session was pushed last; an account it left keeps its row in `ops` and is
+not checked. The oldest, not the newest:
 on a busy source every look names a fresher newest item, so judging the newest read a
 three-day Gmail stall as `ok` (`missing_seconds = 120`). The pipeline_health collector
 carries `pending_since`, the first upstream item PDW did not catch up with, until PDW

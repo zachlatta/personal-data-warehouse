@@ -146,7 +146,28 @@ Machine mail never reaches `direct`: an auto-reply or out-of-office reply
 (`List-Id`), a generated notice (`Auto-Submitted: auto-generated`) and a
 held-message moderation notice are cc. These only demote what would be direct,
 and list or bulk mail in a thread Zach wrote in, and relays (GitHub, Docs), keep
-their tier. A quote of Zach's post without an @-mention is people talking about
+their tier.
+
+Four more kinds are noise whatever thread they sit in or address they come from:
+
+- **A monitoring alert**: the subject opens with an alert state (`[tool] WARNING:`,
+  `[FIRING:2]`) and mail software sent it (`X-Auto-Response-Suppress`, `Feedback-ID`,
+  `Auto-Submitted`). The address is often a teammate's; the same words typed by the
+  teammate stay direct.
+- **A finished signature** from an e-signature service. A request to sign stays direct,
+  and any request wording wins over the document's title.
+- **A newsletter**: `Precedence: bulk`, or a `List-Id` with one-click unsubscribe, unless
+  Zach had already written in the thread. His forwarding it is not a conversation with it.
+  One-click alone is not enough: an invitation from a friend can carry it.
+- **Cold outreach that scripts its own opt-out** (a quoted word to send back, or an
+  unsubscribe line in the letter itself) or carries a sales sequencer's header, from a
+  business address Zach has not written to twice.
+
+Cold outreach without either signal stays `direct` on purpose. A plain pitch and a first
+letter from a stranger look the same to a rule, and losing the letter costs more. "Last note
+from me", and inviting a plain "no", are things real people write.
+
+A quote of Zach's post without an @-mention is people talking about
 him in public: cc on X, in posts and in notifications alike.
 
 Marketplace human messages are direct; buyer offers and app-install requests are

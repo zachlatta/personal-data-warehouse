@@ -776,13 +776,104 @@ _GMAIL_LIST_OR_SYSTEM_NOTICE = (
     f"OR {_gmail_header('precedence', 'list')} "
     f"OR {_gmail_header('auto-submitted', 'auto-(generated|notified)')})"
 )
+# The four kinds below can still read as a person writing, each for its own
+# reason; every rule is about how the mail was made, never who sent it.
+#
+# Mail software stamps these; a person's mail client does not.
+_GMAIL_SENT_BY_SOFTWARE = _gmail_header("x-auto-response-suppress|feedback-id|auto-submitted")
+# A monitoring alert is sent through the team's own mailer under a teammate's
+# address, so the known-correspondent rule took it for the teammate. The subject
+# opens with the alert's state ("[tool] WARNING: ...", "[FIRING:2] ..."). A
+# person can write "[URGENT] ..." too, so the software stamp is required as well.
+_GMAIL_MONITORING_ALERT = (
+    "((t.subject ~ '^\\s*(\\[[^\\]]{1,60}\\]\\s*)*(TEST\\s+)?"
+    "(WARNING|CRITICAL|ALERT|ALERTING|ERROR|FIRING|TRIGGERED|PROBLEM|DOWN|RESOLVED|RECOVERED|RECOVERY)\\s*:' "
+    "  OR t.subject ~* '^\\s*\\[(firing|alerting|triggered|critical|warning|resolved|recovered)(:\\s*\\d+)?\\]') "
+    f"AND {_GMAIL_SENT_BY_SOFTWARE})"
+)
+# An e-signature service reporting that a document is finished. Its request to
+# sign is someone waiting on Zach, so any request wording keeps the mail direct
+# whatever the document is called.
+_GMAIL_ESIGN_COMPLETED = (
+    "(t.from_address ~* '[@.](docusign\\.(net|com)|hellosign\\.com|dropboxsign\\.com|pandadoc\\.(net|com)|"
+    "echosign\\.com|adobesign\\.com|signnow\\.com|signwell\\.com|docuseal\\.com|boldsign\\.com)>?\\s*$' "
+    "AND (t.subject ~* '^\\s*completed:' "
+    "     OR t.snippet ~* '(document|envelope|agreement)s? (has|have) been (completed|signed by (all|everyone))|"
+    "everyone has signed|all parties have (signed|completed)') "
+    "AND t.snippet !~* '(review and sign|requested your signature|needs your signature|"
+    "waiting for you|sent you a document)')"
+)
+# A newsletter declares the list it goes to: Precedence: bulk, or a List-Id with
+# one-click unsubscribe (RFC 8058). One-click alone proves nothing: a friend's
+# party invitation, an event service and Gmail's multi-send all carry it. Lists
+# people talk on have a List-Id without it (Google Groups), or Precedence: list.
+_GMAIL_NEWSLETTER = (
+    f"(({_gmail_header('precedence', 'bulk')} "
+    f"  OR ({_gmail_header('list-id')} AND {_gmail_header('list-unsubscribe-post')})) "
+    f"AND NOT {_gmail_header('precedence', 'list')})"
+)
+# Only what Zach wrote BEFORE a message can make it an answer to him. Forwarding
+# a newsletter also puts his mail in its thread, and that made the newsletter
+# itself read as a conversation of his.
+_GMAIL_I_POSTED_BEFORE = (
+    "EXISTS (SELECT 1 FROM @gmail_messages g6 "
+    "        WHERE g6.account = t.account AND g6.thread_id = t.thread_id "
+    "          AND g6.internal_date < t.internal_date "
+    "          AND g6.from_address ILIKE '%%' || g6.account || '%%')"
+)
+# Cold outreach that says so itself. Most of it cannot be told from a stranger
+# writing to Zach personally, and that stays direct: only a scripted way out (a
+# quoted list command to reply with, or an unsubscribe line) or a sales
+# sequencer's header moves a message. "Last note from me" and "no worries if
+# not" are things people write, so neither counts. Mail from a personal mailbox,
+# and from anyone Zach has written to more than once, never counts either.
+_GMAIL_PERSONAL_MAILBOX = (
+    "t.from_address ~* '@(gmail|googlemail|outlook|hotmail|live|msn|yahoo|ymail|aol|icloud|me|mac|"
+    "proton|protonmail|pm|gmx|hey|duck|fastmail|zoho|mail|yandex|qq|163|126)\\.[a-z.]{2,8}>?\\s*$'"
+)
+# The sender's own words: quoted and forwarded text below them is cut off.
+_GMAIL_OWN_WORDS = (
+    "regexp_replace(COALESCE(NULLIF(t.body_text, ''), t.body_markdown_clean), "
+    "'(-{5,}\\s*(forwarded|original) message|begin forwarded message|\\n\\s*>|"
+    "\\mOn\\s[^\\n]{5,120}\\s+[^\\n]{0,80}wrote:).*$', '', 'i')"
+)
+# The words a sequence tells its reader to send back. A bare "no" is not one: a
+# person asking a favour also invites a plain "no".
+_GMAIL_OPT_OUT_WORD = (
+    "[\"“”‘’\\u0027](please stop|stop|no,? (thanks?|thx|thank you)|pass|skip|remove( me)?|"
+    "unsubscribe|not interested|opt out)[.!]?[\"“”‘’\\u0027]"
+)
+_GMAIL_SCRIPTED_OPT_OUT = (
+    f"({_GMAIL_OWN_WORDS} ~* '"
+    # "Type X and we will leave you alone", in any wording.
+    f"\\m(reply|respond|say|write|type)\\M[^.!?\\n]{{0,20}}{_GMAIL_OPT_OUT_WORD},?\\s+(and|to)\\s[^.!?\\n]{{0,40}}"
+    "(stop|won.t|will not|not follow|close|leave|move on|last|remove|opt out)|"
+    # "If it is not relevant, respond X."
+    "\\mif (this|it)( is|.s)? ?(not|isn.t) (a fit|relevant|for you|a priority)[^.!?\\n]{0,20}"
+    f"\\m(reply|respond|say)\\M[^.!?\\n]{{0,10}}{_GMAIL_OPT_OUT_WORD}|"
+    # "Not interested? Send any reply and we will stop."
+    "\\mnot (relevant|a fit|your area|interested)\\?[^.!?\\n]{0,40}\\mreply\\M[^.!?\\n]{0,40}"
+    "(stop|won.t|close|leave|last)|"
+    # "To stop these emails, click here."
+    "\\mstop (sending you|emailing you|these emails)[^.!?\\n]{0,40}(unsubscribe|opt out|click here)|"
+    "\\mwould you like to opt out\\?')"
+)
+_GMAIL_COLD_OUTREACH = (
+    f"(NOT {_GMAIL_PERSONAL_MAILBOX} AND NOT {_GMAIL_KNOWN_CORRESPONDENT} "
+    "AND t.subject !~* '^\\s*(fwd?|fw):' "
+    f"AND ({_gmail_header('x-salesloft-[a-z-]+')} OR {_GMAIL_SCRIPTED_OPT_OUT}))"
+)
 _GMAIL_DIRECT_DEMOTION = (
     f"CASE WHEN {_GMAIL_AUTO_REPLY} THEN 'noise' "
+    f"WHEN {_GMAIL_MONITORING_ALERT} OR {_GMAIL_ESIGN_COMPLETED} THEN 'noise' "
+    f"WHEN t.from_address !~* {_GMAIL_RELAY_SENDER_PATTERN} AND {_GMAIL_NEWSLETTER} "
+    f"  AND NOT {_GMAIL_I_POSTED_BEFORE} THEN 'noise' "
     # GitHub and Docs put list headers on every relay; the relay rules above
     # already decided which of their copies are aimed at him.
     f"WHEN {_GMAIL_I_POSTED_IN_THREAD} OR t.from_address ~* {_GMAIL_RELAY_SENDER_PATTERN} THEN 'direct' "
     f"WHEN {_GMAIL_BULK_MAIL} THEN 'noise' "
     f"WHEN {_GMAIL_LIST_OR_SYSTEM_NOTICE} THEN 'cc' "
+    f"WHEN {_GMAIL_COLD_OUTREACH} THEN 'noise' "
     "ELSE 'direct' END"
 )
 

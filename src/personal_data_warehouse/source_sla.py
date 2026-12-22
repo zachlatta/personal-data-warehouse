@@ -58,6 +58,12 @@ LAPTOP_DEVICES: tuple[str, ...] = ("crobat",)
 #: How long a laptop scope may go unobserved: six hours, as argon has always had.
 LAPTOP_OBSERVATION_INTERVAL = 6 * HOUR
 
+#: How long Muse may go unobserved. Its uploader runs only while Muse's own VM
+#: is awake, and it can sleep for a whole day: this allows one day and a margin.
+#: Muse Code shares the name, not the VM: it is a CLI on Zach's own hosts and
+#: keeps their interval.
+MUSE_VM_OBSERVATION_INTERVAL = 26 * HOUR
+
 
 @dataclass(frozen=True)
 class UpstreamCheck:
@@ -83,6 +89,11 @@ class UpstreamCheck:
     #: Per-device observation intervals for an ``account/device`` scope, which
     #: override ``observation_interval`` for that device's scope.
     device_observation_intervals: tuple[tuple[str, timedelta], ...] = ()
+    #: The collector watches one scope at a time (one signed-in account), so
+    #: only the scope it observed last is checked. When the account changes, the
+    #: old scope's row stays in ops but is no longer a detector gone blind; if
+    #: the collector stops, the last scope is still the last, and ages out.
+    single_scope: bool = False
 
 
 def _agent_session_check(pipeline: str, *, observation_interval: timedelta = HOUR) -> UpstreamCheck:
@@ -270,6 +281,9 @@ SOURCE_UPSTREAM_CHECKS: tuple[UpstreamCheck, ...] = (
         # Uploaded to the Drive inbox, then the agent-sessions reader.
         tolerance=2 * HOUR,
         observation_interval=HOUR,
+        # The poller reads the newest pushed session and asks claude.ai whose it
+        # is; the credential row's own label can name a different account.
+        single_scope=True,
     ),
     UpstreamCheck(
         pipeline="alice_voice_recordings",
@@ -289,7 +303,7 @@ SOURCE_UPSTREAM_CHECKS: tuple[UpstreamCheck, ...] = (
     _agent_session_check("pi", observation_interval=6 * HOUR),
     _agent_session_check("muse_code", observation_interval=6 * HOUR),
     _agent_session_check("argon", observation_interval=6 * HOUR),
-    _agent_session_check("muse", observation_interval=6 * HOUR),
+    _agent_session_check("muse", observation_interval=MUSE_VM_OBSERVATION_INTERVAL),
     UpstreamCheck(
         pipeline="apple_contacts",
         scope="account",
@@ -479,6 +493,14 @@ def source_upstream_health_view_sql() -> str:
     epoch = "'1970-01-01 00:00:00+00'::timestamptz"
     branches = []
     for check in SOURCE_UPSTREAM_CHECKS:
+        only_latest = (
+            """
+              AND NOT EXISTS (
+                  SELECT 1 FROM @source_upstream_observations later
+                  WHERE later.pipeline = o.pipeline AND later.observed_at > o.observed_at)"""
+            if check.single_scope
+            else ""
+        )
         branches.append(
             f"""
             SELECT o.pipeline, o.scope, o.upstream_newest_at, o.upstream_newest_id,
@@ -488,7 +510,7 @@ def source_upstream_health_view_sql() -> str:
                    {_observation_seconds_sql(check)}::bigint AS expected_observation_seconds,
                    {_seconds(check.landed_slack)}::bigint AS landed_slack_seconds
             FROM @source_upstream_observations o
-            WHERE o.pipeline = '{check.pipeline}'"""
+            WHERE o.pipeline = '{check.pipeline}'{only_latest}"""
         )
     union = "\n            UNION ALL".join(branches)
     return f"""

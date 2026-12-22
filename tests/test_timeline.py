@@ -3334,6 +3334,158 @@ def test_gmail_person_relays_and_specific_requests_are_attention_not_bulk(wareho
                       'z@x.test|install': 'cc', 'z@x.test|promo': 'noise'}
 
 
+def _gmail_tiers(warehouse, messages: list[dict]) -> dict[str, str]:
+    """Each message's tier, all of it addressed to Zach, by message id."""
+    _ensure_all_source_tables(warehouse)
+    for message in messages:
+        headers = [{"name": name, "value": value} for name, value in message.get("headers", {}).items()]
+        warehouse._command(
+            "INSERT INTO @gmail_messages (account,message_id,thread_id,internal_date,from_address,subject,snippet,"
+            "body_text,label_ids,to_addresses,payload_json,synced_at)"
+            " VALUES ('z@x.test',%s,%s,%s,%s,%s,%s,%s,%s,ARRAY['z@x.test'],%s,%s)",
+            (
+                message["id"], message.get("thread", message["id"]), message.get("at", _NOW), message["from"],
+                message["subject"], message.get("snippet", message.get("body", ""))[:200], message.get("body", ""),
+                message.get("labels", ["CATEGORY_PERSONAL"]), json.dumps({"payload": {"headers": headers}}), _NOW,
+            ),
+        )
+    engine = _engine(warehouse, adapters=[adapter_by_name("gmail_email")])
+    try:
+        engine.run()
+    finally:
+        engine.close()
+    rows = warehouse._query("SELECT event_id, priority::text FROM @timeline_events WHERE adapter = 'gmail_email'")
+    return {event_id.removeprefix("z@x.test|"): tier for event_id, tier in rows}
+
+
+def _sent_by_zach(thread: str, *, to: str, at) -> dict:
+    return {"id": f"zach-{thread}-{to}-{at:%H%M}", "thread": thread, "from": "Zach <z@x.test>", "subject": "Fwd: note",
+            "body": f"to {to}", "at": at, "labels": ["SENT"]}
+
+
+def test_a_monitoring_alert_from_a_teammates_address_is_noise_and_a_teammates_warning_is_direct(warehouse):
+    software = {"X-Auto-Response-Suppress": "All", "Feedback-ID": "1:example"}
+    sender = "Teammate <teammate@example.com>"
+    tiers = _gmail_tiers(warehouse, [
+        {"id": "firing", "from": sender, "subject": "[example-tool] WARNING: Kettle is cold", "headers": software},
+        {"id": "resolved", "from": sender, "subject": "[example-tool] RESOLVED: Kettle is cold", "headers": software},
+        {"id": "test", "from": sender, "subject": "[example-tool] TEST WARNING: Kettle is cold", "headers": software},
+        {"id": "grafana", "from": sender, "subject": "[FIRING:2] HighLatency example-service", "headers": software},
+        # The same words from a person's own mail client, a person answering an
+        # alert, and mail software sending something that is not an alert.
+        {"id": "typed", "from": sender, "subject": "WARNING: the oven is still on"},
+        {"id": "bracketed", "from": sender, "subject": "[CRITICAL] can you call me back?"},
+        {"id": "reply", "from": sender, "subject": "Re: [example-tool] WARNING: Kettle is cold", "headers": software},
+        {"id": "helpdesk", "from": sender, "subject": "Your note about the kettle", "headers": software},
+    ])
+    assert tiers == {
+        "firing": "noise", "resolved": "noise", "test": "noise", "grafana": "noise",
+        "typed": "direct", "bracketed": "direct", "reply": "direct", "helpdesk": "direct",
+    }
+
+
+def test_a_finished_signature_is_noise_and_a_request_to_sign_stays_direct(warehouse):
+    asked = "Example Sender sent you a document to review and sign."
+    done = "Your document has been completed View Completed Document"
+    signer = "Example Sender via Docusign <dse_na1@docusign.net>"
+    messages = [
+        {"id": "request", "from": signer, "subject": "Please DocuSign: Example agreement", "body": asked},
+        {"id": "reminder", "from": signer, "subject": "Reminder: Please DocuSign: Example agreement", "body": asked},
+        # Named by whoever sent it: the wording of the request decides.
+        {"id": "odd-title", "from": signer, "subject": "Completed: kite checklist for your signature", "body": asked},
+        {"id": "completed", "from": signer, "subject": "Completed: Please DocuSign: Example agreement", "body": done},
+        {"id": "completed-elsewhere", "from": "Example Docs <docs@pandadoc.net>",
+         "subject": '"Example contract" is done', "body": "Your document has been completed by all participants"},
+        {"id": "person", "from": "Friend <friend@example.com>", "subject": "Completed: the shelf!", "body": done},
+    ]
+    # Zach forwards each one to a colleague, which is what put them at direct.
+    messages += [_sent_by_zach(m["id"], to="colleague@example.com", at=_NOW + timedelta(hours=1)) for m in list(messages)]
+    tiers = _gmail_tiers(warehouse, messages)
+    assert {key: tier for key, tier in tiers.items() if not key.startswith("zach-")} == {
+        "request": "direct", "reminder": "direct", "odd-title": "direct", "person": "direct",
+        "completed": "noise", "completed-elsewhere": "noise",
+    }
+
+
+def test_forwarding_a_newsletter_does_not_make_it_a_conversation(warehouse):
+    one_click = {"List-Unsubscribe": "<https://example.com/u>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}
+    newsletter = {**one_click, "List-Id": "Example News <news.example.com>"}
+    later, earlier = _NOW + timedelta(hours=1), _NOW - timedelta(hours=1)
+    messages = [
+        {"id": "forwarded", "from": "Example News <editor@example.org>", "subject": "This week", "headers": newsletter},
+        {"id": "bulk", "from": "Example Org <team@example.org>", "subject": "Our annual report",
+         "headers": {"Precedence": "bulk"}},
+        # An answer to something Zach wrote, sent through list software.
+        {"id": "answer", "from": "Editor <editor@example.org>", "subject": "Re: a question", "headers": newsletter},
+        # People, whose mail carries some of the same headers.
+        {"id": "group", "from": "Neighbor <neighbor@example.net>", "subject": "Block party?",
+         "headers": {"List-Id": "<street.example.net>", "List-Unsubscribe": "<mailto:leave@example.net>"}},
+        {"id": "discussion", "from": "Maintainer <dev@example.net>", "subject": "Patch review",
+         "headers": {**newsletter, "Precedence": "list"}},
+        {"id": "party", "from": "Friend <friend@invites.example.com>", "subject": "Holiday party", "headers": one_click},
+    ]
+    messages += [
+        _sent_by_zach(m["id"], to="colleague@example.com", at=earlier if m["id"] == "answer" else later)
+        for m in list(messages)
+    ]
+    tiers = _gmail_tiers(warehouse, messages)
+    assert {key: tier for key, tier in tiers.items() if not key.startswith("zach-")} == {
+        "forwarded": "noise", "bulk": "noise",
+        "answer": "direct", "group": "direct", "discussion": "direct", "party": "direct",
+    }
+
+
+@pytest.mark.parametrize("opt_out", [
+    'Type "unsubscribe" and we will leave you alone.',
+    "Respond with ‘not interested’ and I’ll remove you.",
+    'If it is not relevant, respond "skip".',
+    "Not interested? Send any reply and we will stop.",
+    "To stop these emails, click here <https://example.com/u>.",
+    "Would you like to opt out?",
+])
+def test_a_sales_sequence_that_scripts_its_own_opt_out_is_noise(warehouse, opt_out):
+    body = f"Hi Zach,\n\nWe help teams like yours. Worth a quick call?\n\nSam Seller\nExample Co\n\n{opt_out}"
+    tiers = _gmail_tiers(warehouse, [
+        {"id": "pitch", "from": "Sam Seller <sam@example-sales.com>", "subject": "Quick question", "body": body},
+    ])
+    assert tiers == {"pitch": "noise"}
+
+
+def test_a_stranger_writing_to_zach_personally_stays_direct(warehouse):
+    script = 'Type "unsubscribe" and we will leave you alone.'
+    pitch = f"Hi Zach,\n\nWorth a quick call?\n\n{script}"
+    messages = [
+        {"id": "student", "from": "Student <student@example.edu>", "subject": "Question about kites",
+         "body": "Hi Zach, I build kites. Could you look at my drawing?"},
+        # Asking a favour and inviting a plain "no".
+        {"id": "invites-no", "from": "Founder <founder@example-startup.com>", "subject": "A favour",
+         "body": 'Would you look over my drawing?\n\nIf you are busy, say "no" and I will not follow up.'},
+        {"id": "last-note", "from": "Student <student@example.edu>", "subject": "Following up",
+         "body": "Last note from me about the kite. No worries if not!"},
+        # A pitch with nothing scripted cannot be told from a person: direct.
+        {"id": "plain-pitch", "from": "Sam <sam@example-sales.com>", "subject": "Aquariums",
+         "body": "Hi Zach, we install aquariums. Open to a visit?"},
+        {"id": "personal-mailbox", "from": "Sam <sam@gmail.com>", "subject": "Quick question", "body": pitch},
+        {"id": "asks-about-a-pitch", "from": "Colleague <colleague@example.org>", "subject": "Is this real?",
+         "body": f"Have you seen this one?\n\nOn Sat, Jan 1, 2000 at 9:00 AM Sam Seller wrote:\n> {script}"},
+        {"id": "forwards-a-pitch", "from": "Colleague <colleague@example.org>", "subject": "Fwd: Quick question",
+         "body": pitch},
+        # Zach answered, or writes to them: a relationship, however it began.
+        {"id": "answered", "from": "Sam <sam@example-sales.com>", "subject": "Quick question", "body": pitch},
+        _sent_by_zach("answered", to="sam@example-sales.com", at=_NOW + timedelta(hours=1)),
+        {"id": "vendor", "from": "Vendor <vendor@example-vendor.com>", "subject": "Reorder?", "body": pitch},
+    ]
+    _ensure_all_source_tables(warehouse)
+    for hour in (2, 3):
+        warehouse._command(
+            "INSERT INTO @gmail_messages (account,message_id,thread_id,internal_date,from_address,to_addresses,synced_at)"
+            " VALUES ('z@x.test',%s,%s,%s,'z@x.test',ARRAY['vendor@example-vendor.com'],%s)",
+            (f"zach-order-{hour}", f"order-{hour}", _NOW - timedelta(days=hour), _NOW),
+        )
+    tiers = _gmail_tiers(warehouse, messages)
+    assert {tier for key, tier in tiers.items() if not key.startswith("zach-")} == {"direct"}, tiers
+
+
 def test_an_x_reread_that_only_moves_engagement_counts_does_not_bump_seq(warehouse):
     # Every uploader run re-reads the newest page and rewrites those rows with
     # fresh like/view counts. The counts stay in base_x.posts: were they in the
