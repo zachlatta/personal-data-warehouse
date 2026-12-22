@@ -172,7 +172,7 @@ func (s *PostgresStore) WithdrawRequest(ctx context.Context, id string, input Wi
 	if err != nil {
 		return Request{}, err
 	}
-	if lock.RequestedByPrincipal != "" && input.ProposerPrincipal != lock.RequestedByPrincipal {
+	if isBotPrincipal(lock.RequestedByPrincipal) && input.ProposerPrincipal != lock.RequestedByPrincipal {
 		return Request{}, &RequestStateError{RequestID: lock.ID, Status: lock.Status, Revision: lock.Revision, Message: fmt.Sprintf("only %s can withdraw request %s", lock.RequestedByPrincipal, lock.ID)}
 	}
 	if err := checkPendingRevision(lock, input.ExpectedRevision, "withdrawn"); err != nil {
@@ -315,7 +315,7 @@ func applyReplacement(ctx context.Context, tx *sql.Tx, newID string, replacement
 		}
 		return err
 	}
-	if old.RequestedByPrincipal != "" && proposerPrincipal != old.RequestedByPrincipal {
+	if isBotPrincipal(old.RequestedByPrincipal) && proposerPrincipal != old.RequestedByPrincipal {
 		return &RequestStateError{RequestID: old.ID, Status: old.Status, Revision: old.Revision, Message: fmt.Sprintf("only %s can replace request %s", old.RequestedByPrincipal, old.ID)}
 	}
 	if old.SupersededBy == newID {

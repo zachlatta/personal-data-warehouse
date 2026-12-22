@@ -276,6 +276,7 @@ func automaticTextGuardRefusals(ctx context.Context, tx *sql.Tx, f requestFacts,
 		isGroup    bool
 		seenAt     time.Time
 		hasSeenAt  bool
+		sendAt     time.Time
 	}
 	var items []textItem
 	recipientCounts := map[string]int{}
@@ -287,7 +288,11 @@ func automaticTextGuardRefusals(ctx context.Context, tx *sql.Tx, f requestFacts,
 		if err != nil {
 			return []string{fmt.Sprintf("mutation %s has unreadable text recipients: %v", m.ID, err)}, nil, nil
 		}
-		item := textItem{mutation: m, recipients: recipients, isGroup: len(recipients) > 1}
+		sendAt := now
+		if m.NotBefore.After(now) {
+			sendAt = m.NotBefore.UTC()
+		}
+		item := textItem{mutation: m, recipients: recipients, isGroup: len(recipients) > 1, sendAt: sendAt}
 		if rawSeen := strings.TrimSpace(stringFromAny(m.Payload["last_seen_message_at"])); rawSeen != "" {
 			parsed, err := time.Parse(time.RFC3339Nano, rawSeen)
 			if err != nil {
@@ -371,13 +376,50 @@ func automaticTextGuardRefusals(ctx context.Context, tx *sql.Tx, f requestFacts,
 	}
 
 	// 4. Fleet-wide rate cap: at most 2 automatic texts per hour per recipient.
-	for _, r := range recipients {
-		rateReason, err := checkRecipientHourlyRateCap(ctx, tx, f.ID, excludeMutationID, r, recipientCounts[r]+inBatchCounts[r], now)
-		if err != nil {
-			return nil, nil, err
+	// At claim time (excludeMutationID != ""), evaluate against now plus in-batch
+	// counts. At approval time, evaluate each text against the 1-hour window
+	// around its own send time (not_before if in the future, else now) so texts
+	// scheduled far in the future do not block immediate texts.
+	if excludeMutationID != "" {
+		for _, r := range recipients {
+			rateReason, err := checkRecipientHourlyRateCap(ctx, tx, f.ID, excludeMutationID, r, recipientCounts[r]+inBatchCounts[r], now)
+			if err != nil {
+				return nil, nil, err
+			}
+			if rateReason != "" {
+				reasons = append(reasons, rateReason)
+			}
 		}
-		if rateReason != "" {
-			reasons = append(reasons, rateReason)
+	} else {
+		checked := map[string]bool{}
+		for _, item := range items {
+			for _, r := range item.recipients {
+				key := r + "|" + item.sendAt.Format(time.RFC3339Nano)
+				if checked[key] {
+					continue
+				}
+				checked[key] = true
+				inWindow := 0
+				for _, other := range items {
+					if !slices.Contains(other.recipients, r) {
+						continue
+					}
+					diff := other.sendAt.Sub(item.sendAt)
+					if diff < 0 {
+						diff = -diff
+					}
+					if diff < time.Hour {
+						inWindow++
+					}
+				}
+				rateReason, err := checkRecipientHourlyRateCap(ctx, tx, f.ID, "", r, inWindow, item.sendAt)
+				if err != nil {
+					return nil, nil, err
+				}
+				if rateReason != "" {
+					reasons = append(reasons, rateReason)
+				}
+			}
 		}
 	}
 
@@ -583,7 +625,7 @@ func checkGroupNewerReply(ctx context.Context, tx *sql.Tx, recipients []string, 
 	return "", nil
 }
 
-func checkRecipientHourlyRateCap(ctx context.Context, tx *sql.Tx, currentRequestID, excludeMutationID, recipient string, addCount int, now time.Time) (string, error) {
+func checkRecipientHourlyRateCap(ctx context.Context, tx *sql.Tx, currentRequestID, excludeMutationID, recipient string, addCount int, targetTime time.Time) (string, error) {
 	var recent int
 	var err error
 	if excludeMutationID != "" {
@@ -599,21 +641,23 @@ func checkRecipientHourlyRateCap(ctx context.Context, tx *sql.Tx, currentRequest
 			  AND status IN ('executing', 'succeeded', 'observed')
 			  AND (payload_json->>'recipient' = $5
 			       OR (jsonb_typeof(payload_json->'recipients') = 'array' AND payload_json->'recipients' ? $5))
-		`, AndroidMessagesSendMessageOperation, ApprovalTokenActorPrefix, now.Add(-time.Hour), excludeMutationID, recipient).Scan(&recent)
+		`, AndroidMessagesSendMessageOperation, ApprovalTokenActorPrefix, targetTime.Add(-time.Hour), excludeMutationID, recipient).Scan(&recent)
 	} else {
-		// Approval-time check: count token-approved texts approved/claimed/scheduled
-		// in the last hour across all bots, excluding the current request.
+		// Approval-time check: count token-approved texts whose send/claim time
+		// is less than one hour from this text's own targetTime (not_before if
+		// in the future, else now), excluding the current request.
 		err = queryRowContext(ctx, tx, `
 			SELECT count(*)
 			FROM @upstream_mutations
 			WHERE operation = $1
 			  AND starts_with(approved_by, $2)
-			  AND GREATEST(approved_at, claimed_at, not_before) >= $3
-			  AND request_id <> $4
+			  AND GREATEST(approved_at, claimed_at, not_before) > $3
+			  AND GREATEST(approved_at, claimed_at, not_before) < $4
+			  AND request_id <> $5
 			  AND status NOT IN ('pending_review', 'rejected', 'withdrawn', 'cancelled', 'failed_terminal')
-			  AND (payload_json->>'recipient' = $5
-			       OR (jsonb_typeof(payload_json->'recipients') = 'array' AND payload_json->'recipients' ? $5))
-		`, AndroidMessagesSendMessageOperation, ApprovalTokenActorPrefix, now.Add(-time.Hour), currentRequestID, recipient).Scan(&recent)
+			  AND (payload_json->>'recipient' = $6
+			       OR (jsonb_typeof(payload_json->'recipients') = 'array' AND payload_json->'recipients' ? $6))
+		`, AndroidMessagesSendMessageOperation, ApprovalTokenActorPrefix, targetTime.Add(-time.Hour), targetTime.Add(time.Hour), currentRequestID, recipient).Scan(&recent)
 	}
 	if err != nil {
 		return "", err

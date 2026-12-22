@@ -757,3 +757,122 @@ func TestAutomaticTextGuardAndPrincipalEdgeCases(t *testing.T) {
 		t.Fatalf("unbind req: %d %v", code, body)
 	}
 }
+
+func TestScheduledTextHourlyRateCapWindow(t *testing.T) {
+	e := newApprovalEnv(t)
+	now := time.Now().UTC()
+	seedAndroidHeartbeat(t, e.store, now.Add(-1*time.Minute), true)
+
+	phone := "+15550100401"
+	botA := caller{scope: auth.ScopeAgent, token: "tok_sw_" + randomSuffix(t), principal: "bot:sched-" + randomSuffix(t)}
+	code, asked := e.call("POST", ApprovalTokenRequestsPath, botA, map[string]any{
+		"scope": "operations", "operations": []string{AndroidMessagesSendMessageOperation},
+		"actions": []string{ApprovalActionAutoApprove}, "ttl": "30d", "reason": "scheduled texts",
+		"constraints": map[string]any{AndroidMessagesSendMessageOperation: map[string]any{"recipient": []string{phone}}},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("ask: %d %v", code, asked)
+	}
+	id := asked["id"].(string)
+	if code, body := e.call("POST", ApprovalTokensAdminPath+"/"+id+"/approve", reviewer, confirmTexts); code != http.StatusOK {
+		t.Fatalf("approve: %d %v", code, body)
+	}
+	if code, body := e.call("POST", ApprovalTokenRequestsPath+"/"+id+"/claim", botA, map[string]any{"claim_secret": asked["claim_secret"]}); code != http.StatusOK {
+		t.Fatalf("claim: %d %v", code, body)
+	}
+
+	// 1. Two texts scheduled 7 days out, then one text for now -> allowed!
+	nextWeek := now.Add(7 * 24 * time.Hour)
+	for i, offset := range []time.Duration{0, 10 * time.Minute} {
+		resp := e.proposeAs(botA, map[string]any{
+			"type": AndroidMessagesSendMessageOperation, "account": "me", "recipient": phone,
+			"text":       "future " + string(rune('a'+i)),
+			"not_before": nextWeek.Add(offset).Format(time.RFC3339),
+		})
+		if resp.Status != statusApprovedForTest {
+			t.Fatalf("future text %d should auto-approve: %+v", i+1, resp)
+		}
+	}
+	nowResp := e.proposeAs(botA, map[string]any{
+		"type": AndroidMessagesSendMessageOperation, "account": "me", "recipient": phone,
+		"text": "immediate text",
+	})
+	if nowResp.Status != statusApprovedForTest {
+		t.Fatalf("immediate text must NOT be blocked by texts scheduled 7 days out: %+v", nowResp)
+	}
+
+	// 2. Third text scheduled within the same future hour (7d + 20m) -> refused!
+	if _, err := e.tryProposeAs(botA, map[string]any{
+		"type": AndroidMessagesSendMessageOperation, "account": "me", "recipient": phone,
+		"text":       "third in same future hour",
+		"not_before": nextWeek.Add(20 * time.Minute).Format(time.RFC3339),
+	}); err == nil || !strings.Contains(err.Error(), "rate limit") {
+		t.Fatalf("third text in same future hour must be refused: err=%v", err)
+	}
+}
+
+func TestWorkflowPrincipalKeepsExactTokenMatching(t *testing.T) {
+	e := newApprovalEnv(t)
+	now := time.Now().UTC()
+	seedAndroidHeartbeat(t, e.store, now.Add(-1*time.Minute), true)
+
+	phone := "+15550100402"
+	wfPrincipal := "workflow:wf-" + randomSuffix(t)
+	wfRun1 := caller{scope: auth.ScopeAgent, token: "tok_wf1_" + randomSuffix(t), principal: wfPrincipal}
+	wfRun2 := caller{scope: auth.ScopeAgent, token: "tok_wf2_" + randomSuffix(t), principal: wfPrincipal}
+
+	// Run 1 asks for an auto_approve token; Zach approves.
+	code, asked := e.call("POST", ApprovalTokenRequestsPath, wfRun1, map[string]any{
+		"scope": "operations", "operations": []string{AndroidMessagesSendMessageOperation},
+		"actions": []string{ApprovalActionAutoApprove}, "ttl": "1h", "reason": "workflow run 1",
+		"constraints": map[string]any{AndroidMessagesSendMessageOperation: map[string]any{"recipient": []string{phone}}},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("wf ask: %d %v", code, asked)
+	}
+	id := asked["id"].(string)
+	if code, body := e.call("POST", ApprovalTokensAdminPath+"/"+id+"/approve", reviewer, confirmTexts); code != http.StatusOK {
+		t.Fatalf("wf approve: %d %v", code, body)
+	}
+
+	// Run 2 (different token ID, same workflow:<id> principal) CANNOT view or claim run 1's token.
+	if _, err := e.svc.ShowApprovalToken(auth.WithPrincipal(context.Background(), auth.Principal{
+		Scope: auth.ScopeAgent, TokenID: wfRun2.token, ParentPrincipal: wfRun2.principal,
+	}), ShowApprovalTokenInput{ID: id}); err == nil {
+		t.Fatal("workflow run 2 must not see run 1's approval token")
+	}
+	if code, _ := e.call("POST", ApprovalTokenRequestsPath+"/"+id+"/claim", wfRun2, map[string]any{"claim_secret": asked["claim_secret"]}); code != http.StatusForbidden {
+		t.Fatalf("workflow run 2 claimed run 1's token: %d", code)
+	}
+
+	// Run 1 (exact same token ID) CAN claim and auto-approve.
+	if code, body := e.call("POST", ApprovalTokenRequestsPath+"/"+id+"/claim", wfRun1, map[string]any{"claim_secret": asked["claim_secret"]}); code != http.StatusOK {
+		t.Fatalf("wf run 1 claim: %d %v", code, body)
+	}
+	run1Resp := e.proposeAs(wfRun1, map[string]any{
+		"type": AndroidMessagesSendMessageOperation, "account": "me", "recipient": phone, "text": "from run 1",
+	})
+	if run1Resp.Status != statusApprovedForTest {
+		t.Fatalf("wf run 1 should auto-approve with its own token: %+v", run1Resp)
+	}
+
+	// Run 2 (same workflow principal, different token ID) MUST NOT auto-approve with run 1's token.
+	run2Resp := e.proposeAs(wfRun2, map[string]any{
+		"type": AndroidMessagesSendMessageOperation, "account": "me", "recipient": phone, "text": "from run 2",
+	})
+	if run2Resp.Status != StatusPendingReview {
+		t.Fatalf("wf run 2 must NOT auto-approve using run 1's token: %+v", run2Resp)
+	}
+
+	// Run 2 also CANNOT cancel run 1's approved request; run 1 CAN.
+	if _, err := e.svc.CancelMutation(auth.WithPrincipal(context.Background(), auth.Principal{
+		Scope: auth.ScopeAgent, TokenID: wfRun2.token, ParentPrincipal: wfRun2.principal,
+	}), CancelMutationInput{RequestID: run1Resp.RequestID, Reason: "wrong run"}); err == nil {
+		t.Fatal("wf run 2 must not cancel run 1's approved request")
+	}
+	if c, err := e.svc.CancelMutation(auth.WithPrincipal(context.Background(), auth.Principal{
+		Scope: auth.ScopeAgent, TokenID: wfRun1.token, ParentPrincipal: wfRun1.principal,
+	}), CancelMutationInput{RequestID: run1Resp.RequestID, Reason: "run 1 cancel"}); err != nil || c.Status != "cancelled" {
+		t.Fatalf("wf run 1 cancel: %+v err=%v", c, err)
+	}
+}

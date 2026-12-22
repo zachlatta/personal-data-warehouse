@@ -365,12 +365,12 @@ const (
 
 func approvalTokenAskRateKey(in newApprovalTokenRow) (column, key, extraFilter string) {
 	switch {
-	case in.Principal != "":
+	case isBotPrincipal(in.Principal):
 		return "requested_by_principal", in.Principal, ""
 	case in.TokenID != "":
-		return "requested_by_token_id", in.TokenID, " AND requested_by_principal = ''"
+		return "requested_by_token_id", in.TokenID, " AND NOT starts_with(requested_by_principal, 'bot:')"
 	default:
-		return "requested_by_client", in.Client, " AND requested_by_token_id = '' AND requested_by_principal = ''"
+		return "requested_by_client", in.Client, " AND requested_by_token_id = '' AND NOT starts_with(requested_by_principal, 'bot:')"
 	}
 }
 
@@ -419,7 +419,7 @@ func checkApprovalTokenOwnership(token ApprovalToken, owner ApprovalTokenOwner, 
 	if owner.owns(token) {
 		return nil
 	}
-	if token.RequestedByPrincipal != "" {
+	if isBotPrincipal(token.RequestedByPrincipal) {
 		return &ApprovalTokenInputError{Status: http.StatusForbidden, Message: fmt.Sprintf("only %s, which asked for this approval token, can %s it", token.RequestedByPrincipal, verb)}
 	}
 	if token.RequestedByTokenID != "" {
@@ -693,17 +693,18 @@ type ApprovalTokenOwner struct {
 	Root      bool
 }
 
-// owns reports whether owner asked for token: a recorded principal must match
-// exactly (so short-lived per-turn child tokens of the same bot share
-// ownership while other bots never do); otherwise a recorded requester token
-// must match with no principal; a request the master secret made is readable
-// only by the master secret. A self-declared client name never decides it.
+// owns reports whether owner asked for token: a recorded bot:<id> principal
+// must match exactly (so short-lived per-turn child tokens of the same bot
+// share ownership while other bots never do); otherwise (including workflow:<id>
+// runs) a recorded requester token must match exactly with no bot:<id>
+// principal; a request the master secret made is readable only by the master
+// secret. A self-declared client name never decides it.
 func (o ApprovalTokenOwner) owns(token ApprovalToken) bool {
-	if token.RequestedByPrincipal != "" {
+	if isBotPrincipal(token.RequestedByPrincipal) {
 		return o.Principal != "" && o.Principal == token.RequestedByPrincipal
 	}
 	if token.RequestedByTokenID != "" {
-		return o.Principal == "" && o.TokenID != "" && o.TokenID == token.RequestedByTokenID
+		return !isBotPrincipal(o.Principal) && o.TokenID != "" && o.TokenID == token.RequestedByTokenID
 	}
 	return o.Root
 }
@@ -719,15 +720,15 @@ func (s *PostgresStore) ApprovalTokenIDsWithPrefix(ctx context.Context, prefix s
 	if err := s.EnsureTables(ctx); err != nil {
 		return nil, err
 	}
-	if owner.Principal == "" && owner.TokenID == "" && !owner.Root {
+	if !isBotPrincipal(owner.Principal) && owner.TokenID == "" && !owner.Root {
 		return nil, nil
 	}
 	rows, err := queryContext(ctx, s.db, `
 		SELECT id FROM @mutation_approval_tokens
 		WHERE starts_with(id, $1)
-		  AND ((requested_by_principal <> '' AND requested_by_principal = $2)
-		    OR (requested_by_principal = '' AND requested_by_token_id <> '' AND requested_by_token_id = $3 AND $2 = '')
-		    OR (requested_by_principal = '' AND requested_by_token_id = '' AND $4))
+		  AND ((starts_with(requested_by_principal, 'bot:') AND requested_by_principal = $2)
+		    OR (NOT starts_with(requested_by_principal, 'bot:') AND requested_by_token_id <> '' AND requested_by_token_id = $3 AND NOT starts_with($2, 'bot:'))
+		    OR (NOT starts_with(requested_by_principal, 'bot:') AND requested_by_token_id = '' AND $4))
 		ORDER BY id LIMIT 2`, prefix, owner.Principal, owner.TokenID, owner.Root)
 	if err != nil {
 		return nil, err
@@ -1069,12 +1070,12 @@ type ApprovalTokenClaimer struct {
 func (s *PostgresStore) ClaimApprovalToken(ctx context.Context, id, claimSecret string, claimer ApprovalTokenClaimer, now time.Time) (ApprovalToken, string, error) {
 	var raw string
 	token, err := s.decideApprovalToken(ctx, id, func(tx *sql.Tx, token ApprovalToken) error {
-		if token.RequestedByPrincipal != "" {
+		if isBotPrincipal(token.RequestedByPrincipal) {
 			if claimer.Principal == "" || claimer.Principal != token.RequestedByPrincipal {
 				return &ApprovalTokenInputError{Status: http.StatusForbidden, Message: fmt.Sprintf("only %s, which asked for this approval token, can claim it", token.RequestedByPrincipal)}
 			}
 		} else if token.RequestedByTokenID != "" {
-			if claimer.Principal != "" || claimer.TokenID != token.RequestedByTokenID {
+			if isBotPrincipal(claimer.Principal) || claimer.TokenID != token.RequestedByTokenID {
 				return &ApprovalTokenInputError{Status: http.StatusForbidden, Message: "only the token that asked for this approval token can claim it"}
 			}
 		} else if !claimer.IsRoot {
@@ -1323,7 +1324,7 @@ func autoApproveWithToken(ctx context.Context, tx *sql.Tx, requestID, proposerTo
 	}
 	var rows *sql.Rows
 	var err error
-	if proposerPrincipal != "" {
+	if isBotPrincipal(proposerPrincipal) {
 		rows, err = queryContext(ctx, tx, `
 			SELECT id FROM @mutation_approval_tokens
 			WHERE status = 'active' AND requested_by_principal = $1 AND expires_at > $2
@@ -1332,7 +1333,7 @@ func autoApproveWithToken(ctx context.Context, tx *sql.Tx, requestID, proposerTo
 	} else {
 		rows, err = queryContext(ctx, tx, `
 			SELECT id FROM @mutation_approval_tokens
-			WHERE status = 'active' AND requested_by_principal = '' AND requested_by_token_id = $1 AND expires_at > $2
+			WHERE status = 'active' AND NOT starts_with(requested_by_principal, 'bot:') AND requested_by_token_id = $1 AND expires_at > $2
 			  AND granted_actions_json @> jsonb_build_array($3::text)
 			ORDER BY created_at ASC, id ASC`, proposerTokenID, now, ApprovalActionAutoApprove)
 	}
@@ -1392,10 +1393,10 @@ func autoApproveWithToken(ctx context.Context, tx *sql.Tx, requestID, proposerTo
 			return nil, nil, err
 		}
 		if len(guardReasons) > 0 {
-			if proposerPrincipal == "" {
-				// Non-bot / shared-token caller without verified bot identity:
-				// do not auto-approve, and let the proposal land in pending_review
-				// for Zach rather than hard-refusing it.
+			if !isBotPrincipal(proposerPrincipal) {
+				// Non-bot / shared-token / workflow caller without bot:<id>
+				// identity: do not auto-approve, and let the proposal land in
+				// pending_review for Zach rather than hard-refusing it.
 				refusals = append(refusals, AutoApproveRefusal{ApprovalTokenID: token.ID, Reasons: guardReasons})
 				continue
 			}

@@ -461,13 +461,17 @@ per-run or per-turn child token would break. A grant or approval token may inste
 a verified **principal**, `workflow:<id>` or `bot:<id>` (lower case letters, digits, `.`,
 `_`, `-`), asserted by a delegated issuer:
 
-- When a request or approval token carries `requested_by_principal`, ownership
+- When a request or approval token carries a `bot:<id>` principal, ownership
   (`show_approval_token`, `claim`, `withdraw`, `replaces`, `auto_approve`,
   `withdraw_mutation`, and `cancel_mutation`) matches `requested_by_principal`, so later
   turns of the same bot can claim, auto-approve, withdraw, or cancel earlier turns' work,
   while another bot (or a legacy shared token with an empty principal) never can.
-- Legacy tokens and requests with an empty `requested_by_principal` keep their existing
-  token-ID matching and never cross over into principal-bound tokens or requests. A
+- `workflow:<id>` runs keep exact per-run `requested_by_token_id` matching on approval
+  tokens (`show_approval_token`, `claim`, `withdraw`, `auto_approve`) and `cancel_mutation`
+  so one run's approval token never widens to later runs (while `workflow:<id>` still
+  matches mutation policy grants and `proposer_principals`). Legacy tokens and requests
+  with an empty `requested_by_principal` keep their existing token-ID matching and never
+  cross over into `bot:<id>`-bound tokens or requests. A
   reviewer may bind, rebind (`"force": true`), or unbind (`"clear": true`) a request or
   approval token via `POST /api/mutations/requests/<id>/assign-principal` or
   `POST /api/mutations/approval-tokens/<id>/assign-principal` (`{"principal": "bot:<id>"}`),

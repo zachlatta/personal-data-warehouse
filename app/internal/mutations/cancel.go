@@ -85,7 +85,7 @@ func (s *PostgresStore) CancelRequest(ctx context.Context, id string, input Canc
 	}
 	isAgent := input.ProposerTokenID != "" || input.ProposerPrincipal != ""
 	if isAgent {
-		if reqPrincipal != "" {
+		if isBotPrincipal(reqPrincipal) {
 			if input.ProposerPrincipal == "" || input.ProposerPrincipal != reqPrincipal {
 				return Request{}, &RequestStateError{RequestID: id, Status: status, Message: fmt.Sprintf("only %s (or Zach) can cancel this request", reqPrincipal)}
 			}
