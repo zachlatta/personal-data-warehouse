@@ -25854,13 +25854,18 @@ class PostgresWarehouse:
                     p.*,
                     ROW_NUMBER() OVER (
                         PARTITION BY p.account, p.host_key, p.agent_id
-                        ORDER BY p.header_ambiguity ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.session_id ASC
+                        ORDER BY p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.session_id ASC
                     ) AS agent_rk,
                     ROW_NUMBER() OVER (
                         PARTITION BY p.session_source, p.session_id
-                        ORDER BY p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.agent_id ASC
+                        ORDER BY CASE WHEN p.agent_cand_cnt = 1 THEN 0 ELSE 1 END ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.agent_id ASC
                     ) AS sess_rk
-                FROM v1_exact_pairs p
+                FROM (
+                    SELECT
+                        ep.*,
+                        COUNT(*) OVER (PARTITION BY ep.account, ep.host_key, ep.agent_id) AS agent_cand_cnt
+                    FROM v1_exact_pairs ep
+                ) p
             ),
             v1_exact_r1 AS MATERIALIZED (
                 SELECT
@@ -25874,21 +25879,26 @@ class PostgresWarehouse:
                     p.*,
                     ROW_NUMBER() OVER (
                         PARTITION BY p.account, p.host_key, p.agent_id
-                        ORDER BY p.header_ambiguity ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.session_id ASC
+                        ORDER BY p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.session_id ASC
                     ) AS agent_rk,
                     ROW_NUMBER() OVER (
                         PARTITION BY p.session_source, p.session_id
-                        ORDER BY p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.agent_id ASC
+                        ORDER BY CASE WHEN p.agent_cand_cnt = 1 THEN 0 ELSE 1 END ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.agent_id ASC
                     ) AS sess_rk
-                FROM v1_exact_pairs p
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM v1_exact_r1 m
-                    WHERE m.account = p.account AND m.host_key = p.host_key AND m.agent_id = p.agent_id
-                )
-                  AND NOT EXISTS (
-                    SELECT 1 FROM v1_exact_r1 m
-                    WHERE m.session_source = p.session_source AND m.session_id = p.session_id
-                )
+                FROM (
+                    SELECT
+                        ep.*,
+                        COUNT(*) OVER (PARTITION BY ep.account, ep.host_key, ep.agent_id) AS agent_cand_cnt
+                    FROM v1_exact_pairs ep
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM v1_exact_r1 m
+                        WHERE m.account = ep.account AND m.host_key = ep.host_key AND m.agent_id = ep.agent_id
+                    )
+                      AND NOT EXISTS (
+                        SELECT 1 FROM v1_exact_r1 m
+                        WHERE m.session_source = ep.session_source AND m.session_id = ep.session_id
+                    )
+                ) p
             ),
             v1_exact_matches AS MATERIALIZED (
                 SELECT
@@ -26091,13 +26101,18 @@ class PostgresWarehouse:
                     p.*,
                     ROW_NUMBER() OVER (
                         PARTITION BY p.bot_turn_id
-                        ORDER BY p.exact_kind ASC, p.header_ambiguity ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.session_id ASC
+                        ORDER BY p.exact_kind ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.session_id ASC
                     ) AS turn_rk,
                     ROW_NUMBER() OVER (
                         PARTITION BY p.session_source, p.session_id
-                        ORDER BY p.exact_kind ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.bot_turn_id ASC
+                        ORDER BY p.exact_kind ASC, CASE WHEN p.turn_cand_cnt = 1 THEN 0 ELSE 1 END ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.bot_turn_id ASC
                     ) AS sess_rk
-                FROM container_exact_pairs p
+                FROM (
+                    SELECT
+                        ep.*,
+                        COUNT(*) OVER (PARTITION BY ep.bot_turn_id) AS turn_cand_cnt
+                    FROM container_exact_pairs ep
+                ) p
             ),
             container_exact_r1 AS MATERIALIZED (
                 SELECT
@@ -26111,20 +26126,25 @@ class PostgresWarehouse:
                     p.*,
                     ROW_NUMBER() OVER (
                         PARTITION BY p.bot_turn_id
-                        ORDER BY p.exact_kind ASC, p.header_ambiguity ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.session_id ASC
+                        ORDER BY p.exact_kind ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.session_id ASC
                     ) AS turn_rk,
                     ROW_NUMBER() OVER (
                         PARTITION BY p.session_source, p.session_id
-                        ORDER BY p.exact_kind ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.bot_turn_id ASC
+                        ORDER BY p.exact_kind ASC, CASE WHEN p.turn_cand_cnt = 1 THEN 0 ELSE 1 END ASC, p.boundary_err ASC NULLS LAST, p.overlap_sec DESC NULLS LAST, p.bot_turn_id ASC
                     ) AS sess_rk
-                FROM container_exact_pairs p
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM container_exact_r1 m WHERE m.bot_turn_id = p.bot_turn_id
-                )
-                  AND NOT EXISTS (
-                    SELECT 1 FROM container_exact_r1 m
-                    WHERE m.session_source = p.session_source AND m.session_id = p.session_id
-                )
+                FROM (
+                    SELECT
+                        ep.*,
+                        COUNT(*) OVER (PARTITION BY ep.bot_turn_id) AS turn_cand_cnt
+                    FROM container_exact_pairs ep
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM container_exact_r1 m WHERE m.bot_turn_id = ep.bot_turn_id
+                    )
+                      AND NOT EXISTS (
+                        SELECT 1 FROM container_exact_r1 m
+                        WHERE m.session_source = ep.session_source AND m.session_id = ep.session_id
+                    )
+                ) p
             ),
             container_exact_matches AS MATERIALIZED (
                 SELECT
