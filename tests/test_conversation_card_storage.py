@@ -72,6 +72,55 @@ def test_access_token_jsonl_and_object_repair(tmp_path):
         assert _line_matches(line, pool)[1]
 
 
+def _distinct_credentials():
+    from tests.credential_redaction_properties import distinct_corpus
+    seen = {}
+    for value, secret, kind, masked in distinct_corpus():
+        if masked and not value.startswith('{'):
+            seen.setdefault(kind, (value, secret))
+    return [(kind, value, secret) for kind, (value, secret) in sorted(seen.items())]
+
+
+def test_v2_and_approval_credentials_storage_and_legacy_rebuild(warehouse):
+    # Generated at test time in the minting formats; never a stored value.
+    credentials = _distinct_credentials()
+    assert len(credentials) == 7
+    text = ' '.join(value for _, value, _ in credentials)
+    row = dict(event(), text=text, raw_json=json.dumps({'message': {'content': [{'type': 'tool_result', 'content': text}]}}),
+               tool_input_json=json.dumps({'command': 'echo ' + text}), tool_result_json=json.dumps({'stdout': text}))
+    warehouse.insert_agent_session_events([row])
+    stored = json.dumps(warehouse._query_dicts('SELECT * FROM @claude_code_events')[0], default=str)
+    for kind, _, secret in credentials:
+        assert secret not in stored, kind
+        assert marker(kind, secret) in stored, kind
+    legacy = dict(row, event_uuid='legacy-v2-token', seq=2)
+    warehouse._insert_rows('claude_code_events', [legacy], AGENT_SESSION_EVENT_COLUMNS)
+    assert scrub(warehouse)
+    scrub(warehouse, apply=True)
+    assert scrub(warehouse) == []
+    for relation, column in [('ai_conversation_events', 'raw_json'), ('timeline_events', 'search_text')]:
+        rows = warehouse._query_dicts(f'SELECT {column} FROM @{relation}')
+        assert rows
+        for kind, _, secret in credentials:
+            assert all(secret not in r[column] for r in rows), (relation, kind)
+
+
+def test_v2_and_approval_credentials_jsonl_and_object_repair(tmp_path):
+    from personal_data_warehouse.scrub_conversation_objects import _line_matches
+    from personal_data_warehouse.card_prefilter import ConfirmationPool
+    credentials = _distinct_credentials()
+    line = json.dumps({'type': 'user', 'message': {'content': [{'type': 'tool_result',
+                                                                 'content': ' '.join(v for _, v, _ in credentials)}]}}) + '\n'
+    path = tmp_path / 'session.jsonl'
+    path.write_text(line)
+    scrub_jsonl(tmp_path, 'session', apply=True)
+    repaired = path.read_text()
+    for kind, _, secret in credentials:
+        assert secret not in repaired and marker(kind, secret) in repaired, kind
+    with ConfirmationPool(1) as pool:
+        assert _line_matches(line, pool)[1]
+
+
 def test_every_source_writer_masks_all_content(warehouse):
     for source in _AI_EVENT_TABLE_BY_SOURCE:
         row = event()

@@ -24,6 +24,20 @@ _HWS = ' \t\f\v'
 _URL = re.compile(r'(?i)(?:postgres(?:ql)?|mysql|mariadb|rediss?|amqps?|mongodb(?:\+srv)?|https?)://'
                   r'([^ \t\n\r\f\v/@:?#\'"<>\[\]\\]*):([^ \t\n\r\f\v/@?#\'"<>\[\]\\]+)@')
 _PDW = re.compile(r'(pdw_[a-z0-9]{12,24}_)([A-Za-z0-9_-]{30,})')
+# Intelligence V2 credentials: the prefix and exactly 32 random bytes as
+# unpadded URL-safe base64 (43 characters). The run is taken whole, so a
+# prefix inside a longer encoded value never matches a slice of it.
+_INTELLIGENCE = re.compile(r'(irt|igt|isql|iaptc?)_[A-Za-z0-9_-]{43,}')
+_INTELLIGENCE_KINDS = {'irt': 'intelligence_run_token', 'igt': 'intelligence_gateway_token',
+                       'isql': 'intelligence_sql_token', 'iapt': 'intelligence_agent_token',
+                       'iaptc': 'intelligence_agent_claim'}
+_INTELLIGENCE_BODY = 43
+# 32 bytes leave the last character's two low bits zero (strict decoding).
+_INTELLIGENCE_LAST = frozenset('AEIMQUYcgkosw048')
+# PDW mutation approval tokens and claim secrets: the prefix, a 16-character
+# lowercase base32 public id, '_' and 64 lowercase hex. The id is kept.
+_PDW_APPROVAL = re.compile(r'pdwa([tc])_[a-z2-7]{16}_([0-9a-f]{64})')
+_BASE64URL = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-')
 _SLACK = re.compile(r'xox[abcdepr](?:\.xox[a-z])?-[A-Za-z0-9%-]{10,}')
 _GITHUB = re.compile(r'gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}')
 # Hack Club CDN API keys: the prefix alone is distinctive, so no boundary check,
@@ -72,6 +86,7 @@ _IDENTIFIER_WALK = 128
 # A backslash ends a run too: escaped JSON quoted inside non-JSON text.
 _DELIMITERS = frozenset(' \t\n\r\f\v"\'=:,;()[]{}<>|`\\')
 _MARKER_KIND = re.compile(r'\[REDACTED:([a-z_]+):[0-9a-f]{6}\]')
+_MARKER_OPEN = '[REDACTED:'
 
 
 # Maintenance scan prefilters: a case-insensitive superset of every rule's
@@ -80,9 +95,12 @@ _MARKER_KIND = re.compile(r'\[REDACTED:([a-z_]+):[0-9a-f]{6}\]')
 # characters an anchor can contain are kept (tab and printable ASCII except
 # '&', '<', '>' and '?', which Go escapes routinely and no anchor uses). An sk-
 # key's left boundary may be an escape letter or unit. Python confirms each row.
+# Intelligence V2 and PDW approval credentials keep no boundary here: an escape
+# letter can stand before one, and their bodies hold no character JSON escapes.
+_PREFILTER_DISTINCT = r"(irt|igt|isql|iaptc?)_[a-z0-9_-]{43}|pdwa[tc]_[a-z2-7]{16}_[0-9a-f]{64}"
 _PREFILTER_HEAD = (r"pdw_|u00(0[9a-d]|2[0-57-9a-f]|3[0-9abd]|[4-7][0-9a-f]|a0)|xox[abcdepr]|gh[pousr]_|github_pat_|sk_cdn_|"
                    r"(^|[^a-z0-9_-]|[ntrbf]|u00[0-9a-f]{2})sk-[a-z0-9_-]{20}|private key|bearer|"
-                   r"(akia|asia)[a-z0-9]{16}|")
+                   r"(akia|asia)[a-z0-9]{16}|" + _PREFILTER_DISTINCT + r"|")
 SQL_PREFILTER = (
     _PREFILTER_HEAD + r"://[^[:space:]/]*@|" + _LABEL + r"""[[:space:]"'t]*[:=]|""" +
     _PROSE_LABEL_PATTERN +
@@ -94,6 +112,7 @@ _PRE_XOX = re.compile(r'(?i)xox[abcdepr]')
 _PRE_GH = re.compile(r'(?i)gh[pousr]_')
 _PRE_SK = re.compile(r'(?i)(?:^|[^a-z0-9_-]|[ntrbf]|u00[0-9a-f]{2})sk-[a-z0-9_-]{20}')
 _PRE_AWS = re.compile(r'(?i)(?:akia|asia)[a-z0-9]{16}')
+_PRE_DISTINCT = re.compile(r'(?i)' + _PREFILTER_DISTINCT)
 _PRE_URL = re.compile(r'://[^\s/]*@')
 _PRE_LABEL_KV = re.compile(r'(?i)' + _LABEL + r"""[\s"'t]*[:=]""")
 _PRE_PROSE = re.compile(
@@ -118,6 +137,9 @@ def might_contain_credential(value: str) -> bool:
     if 'sk-' in lower and _PRE_SK.search(s):
         return True
     if ('akia' in lower or 'asia' in lower) and _PRE_AWS.search(s):
+        return True
+    if (('irt_' in lower or 'igt_' in lower or 'isql_' in lower or 'iapt' in lower or 'pdwa' in lower) and
+            _PRE_DISTINCT.search(s)):
         return True
     if '://' in s and _PRE_URL.search(s):
         return True
@@ -174,6 +196,32 @@ def _boundary(value, start, extra=''):
     return start == 0 or value[start - 1] not in _WORD and value[start - 1] not in extra
 
 
+def _encoded_start(value, start):
+    """Not inside a longer URL-safe base64 run; a JSON escape letter (\\n) ends one."""
+    return (start == 0 or value[start - 1] not in _BASE64URL or
+            value[start - 1] in 'nrtbf' and start >= 2 and value[start - 2] == '\\')
+
+
+def _encoded_end(value, end):
+    return end == len(value) or value[end] not in _BASE64URL
+
+
+def _distinct_credential_edits(value):
+    """Unlabelled Intelligence V2 and PDW approval credentials, complete formats only."""
+    candidates = []
+    if 'irt_' in value or 'igt_' in value or 'isql_' in value or 'iapt' in value:
+        for m in _INTELLIGENCE.finditer(value):
+            body = m[0][len(m[1]) + 1:]
+            if (len(body) == _INTELLIGENCE_BODY and body[-1] in _INTELLIGENCE_LAST and len(set(body)) > 1 and
+                    _encoded_start(value, m.start())):
+                candidates.append((m.start(), m.end(), _INTELLIGENCE_KINDS[m[1]]))
+    if 'pdwa' in value:
+        for m in _PDW_APPROVAL.finditer(value):
+            if _encoded_start(value, m.start()) and _encoded_end(value, m.end()) and len(set(m[2])) > 1:
+                candidates.append((m.start(2), m.end(2), 'pdw_approval_token' if m[1] == 't' else 'pdw_approval_claim'))
+    return candidates
+
+
 def _text_edits(value):
     candidates = []
     lower = value.lower()
@@ -184,6 +232,7 @@ def _text_edits(value):
             body = value[head.end():end]
             if len(_BASE64_CHAR.findall(body)) >= 64:
                 candidates.append((head.end(), end, 'private_key'))
+    candidates.extend(_distinct_credential_edits(value))
     if '://' in value:
         for m in _URL.finditer(value):
             user, password = m[1], m[2]
@@ -226,7 +275,8 @@ def _text_edits(value):
                 candidates.append((m.start(), m.end(), 'aws_secret_key'))
     if 'bearer' in lower:
         for m in _BEARER.finditer(value):
-            if _boundary(value, m.start()) and _secret_value(m[1]):
+            # A value glued to a marker is the public part of a masked credential.
+            if _boundary(value, m.start()) and _secret_value(m[1]) and not value.startswith(_MARKER_OPEN, m.end(1)):
                 candidates.append((m.start(1), m.end(1), 'bearer_token'))
     if 'key' in lower or 'pass' in lower or 'secret' in lower or 'token' in lower:
         for m in _LABELLED.finditer(value):
@@ -236,7 +286,7 @@ def _text_edits(value):
             label, secret = value[start:m.end(1)], m[2]
             # A label ending a path component (/etc/passwd:) names a file.
             if (_not_secret_label(label) or not _secret_value(secret) or start > 0 and value[start - 1] == '/' or
-                    m.end() < len(value) and value[m.end()] == '('):
+                    m.end() < len(value) and value[m.end()] == '(' or value.startswith(_MARKER_OPEN, m.end())):
                 continue
             candidates.append((m.start(2), m.end(2), 'password' if 'pass' in label.lower() else 'secret'))
         for m in _PROSE_LABEL.finditer(value):

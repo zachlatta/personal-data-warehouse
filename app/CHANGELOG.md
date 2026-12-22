@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Security: conversation storage (the gzip JSONL upload boundary, mirrored by Python ingestion and the maintenance prefilters) now masks unlabelled Intelligence V2 credentials (run roots, gateway tokens, agent approval tokens and claim secrets, read-only SQL tokens) and PDW mutation approval token and claim secrets, matched only in their complete formats. Masking is not revocation; see docs/agents/agent-sessions.md.
+
 - New: `/.well-known/assetlinks.json` names the Android phone app (`com.zachlatta.pdw`) and its signing key, so PDW web links to the timeline, mutation review, search and notifications open in the app (Android App Links) instead of the browser.
 - Breaking (CLI): `pdw update` and the background auto-update read the release through the warehouse app's proxy (`/cli/release/latest`), resolving the app the way every command does (`--base-url` > `PDW_API_URL` > saved config > default). They no longer call GitHub, so a CLI bootstrapped in a sandbox GitHub refuses keeps itself current. `--repo`, `--github-api`, `PDW_REPO` and `PDW_CLI_REPO` are removed.
 - New: the app serves the pdw installer at `/cli/install.sh` and proxies the GitHub release behind it (`/cli/release/latest`, `/cli/release/download/<tag>/<asset>`; only `pdw-cli/v*` tarballs and `SHA256SUMS` pass). `cli_authorize`'s bootstrap and the README install line use it, so installing `pdw` no longer touches `api.github.com`, `github.com` or `raw.githubusercontent.com` -- GitHub's API returned 403 to a Claude Cowork sandbox. `app/install.sh` moved to `app/internal/clirelease/install.sh`; `PDW_REPO` is no longer an installer option.

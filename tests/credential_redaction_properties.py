@@ -4,6 +4,7 @@ Secrets are joined from parts at test time so the public fixture holds no
 token-shaped string. Both languages build the same corpus (pinned by
 ``corpus_sha256``) and must produce exactly the expected masked text.
 """
+import base64
 import hashlib
 import json
 import re
@@ -96,6 +97,49 @@ def corpus():
                 result.append((case['name'], wrap(kind, prefix + raw + suffix, False),
                                wrap(kind, prefix + want + suffix, True)))
     return result
+
+
+DISTINCT_INTELLIGENCE = (('irt_', 'intelligence_run_token'), ('igt_', 'intelligence_gateway_token'),
+                         ('isql_', 'intelligence_sql_token'), ('iapt_', 'intelligence_agent_token'),
+                         ('iaptc_', 'intelligence_agent_claim'))
+DISTINCT_APPROVAL = (('pdwat_', 'pdw_approval_token'), ('pdwac_', 'pdw_approval_claim'))
+
+
+def distinct_corpus():
+    """(input, secret, kind, masked) for generated V2 and approval credentials.
+
+    Each credential is built from LCG bytes in the minting format (32 bytes of
+    unpadded URL-safe base64, or a 10-byte base32 id and 32 bytes of hex), so
+    the shapes are real and no value is stored. ``secret`` is what the marker
+    hashes: the whole V2 credential, or an approval credential's hex part.
+    """
+    config = FIXTURE['distinct']
+    state = config['seed']
+
+    def rand(n):
+        # The high bits: an LCG's low byte repeats every 256 steps.
+        nonlocal state
+        state = (1664525 * state + 1013904223) % 2**32
+        return (state >> 16) % n
+
+    def random_bytes(n):
+        return bytes(rand(256) for _ in range(n))
+
+    kinds = DISTINCT_INTELLIGENCE + DISTINCT_APPROVAL
+    contexts = [(c, True) for c in config['masked']] + [(c, False) for c in config['lookalike']]
+    items = []
+    for _ in range(config['count']):
+        prefix, kind = kinds[rand(len(kinds))]
+        if prefix.startswith('pdwa'):
+            public = base64.b32encode(random_bytes(10)).decode().lower()
+            secret = random_bytes(32).hex()
+            credential = prefix + public + '_' + secret
+        else:
+            credential = prefix + base64.urlsafe_b64encode(random_bytes(32)).decode().rstrip('=')
+            secret = credential
+        context, masked = contexts[rand(len(contexts))]
+        items.append((context.replace('{t}', credential), secret, kind, masked))
+    return items
 
 
 def corpus_digest(items):

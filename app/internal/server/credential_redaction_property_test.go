@@ -31,6 +31,13 @@ type credentialFixture struct {
 		Iterations   int
 		CorpusSHA256 string `json:"corpus_sha256"`
 	}
+	Distinct struct {
+		Seed           uint32
+		Count          int
+		Masked         []string
+		Lookalike      []string
+		RedactedSHA256 string `json:"redacted_sha256"`
+	}
 }
 
 var credentialTemplate = regexp.MustCompile(`<<(?:mask:([a-z_]+):)?([a-z0-9]+)>>`)

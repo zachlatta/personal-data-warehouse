@@ -828,6 +828,8 @@ is dropped, and a credential owns its digits, so no card mask lands inside one):
 | kind | what is masked |
 | --- | --- |
 | `private_key` | the body of a PEM `-----BEGIN … PRIVATE KEY-----` block (headers kept), or of a truncated one; needs 64+ base64 characters |
+| `intelligence_run_token`, `intelligence_gateway_token`, `intelligence_agent_token`, `intelligence_agent_claim`, `intelligence_sql_token` | a whole Intelligence V2 credential, labelled or not: a run (or session) root `irt_`, a gateway bearer `igt_`, an agent approval token `iapt_`, its claim secret `iaptc_` or a read-only SQL token `isql_`, each followed by exactly 43 unpadded URL-safe base64 characters (32 random bytes, so the last is one of `AEIMQUYcgkosw048`), not a run of one repeated character, and standing alone: not preceded by `[A-Za-z0-9_-]` (a JSON escape letter such as `\n` may precede it in cut-off escaped text) and not followed by one, so a prefix inside a longer encoded value, `shirt_size`, a 42- or 44-character run and the bare prefixes stay |
+| `pdw_approval_token`, `pdw_approval_claim` | the 64 lowercase hex secret of a PDW mutation approval token `pdwat_<id>_<secret>` or claim secret `pdwac_<id>_<secret>` (the 16-character lowercase base32 public id is kept, as `token_prefix` shows it); the same standalone boundaries, so a bare `pdwat_<id>` label, a 63- or 65-hex secret, an id outside base32 or a glued copy stays |
 | `url_password` | the password of a `postgres(ql)`, `mysql`, `mariadb`, `redis(s)`, `amqp(s)`, `mongodb(+srv)` or `http(s)` URL's `user:password@`; not a placeholder, not equal to the user, 6+ characters, and not for an RFC 2606 example host (`example.com`, `*.example`) |
 | `pdw_token` | the secret after `pdw_<public-id>_` (the public id is kept) |
 | `slack_token` | a whole `xox[abcdepr]-…` token (also `xoxe.xoxp-…`) of 40+ characters with letters and digits (shorter ones are test or documentation fakes) |
@@ -841,13 +843,38 @@ is dropped, and a credential owns its digits, so no card mask lands inside one):
 
 Every token and labelled value must hold a letter and a digit, be 8+ characters, and
 not look like a placeholder (`$VAR`, `<token>`, `{…}`, `***`, `...`, `your…`,
-`example`, an `ALL_CAPS_ENV_NAME`, a function call). Precision wins over recall: a
+`example`, an `ALL_CAPS_ENV_NAME`, a function call). The Intelligence V2 and PDW
+approval kinds are the exception: their complete formats are distinctive, so they need
+no label and skip the letter, digit and placeholder-word checks (a random body can
+lack a digit or spell `your`); only a body of one repeated character is a placeholder.
+A `Bearer` or labelled value glued to a marker (`…_[REDACTED:`) is the public part of a
+masked credential and stays, so masking twice changes nothing. Precision wins over recall: a
 short or dictionary-word password, or one after a bare `--password ` flag, is not
 masked. The shared corpus `tests/fixtures/credential_redaction_cases.json` pins one
 fixture per shape plus the look-alikes that must stay (secrets are assembled from parts
 at test time, so the public file holds no token-shaped string); Go and Python build the
 same wrapped corpus (plain, JSON, nested JSON, Unicode-escaped) and must produce the
-same masked text. **Masking is not revocation: rotate a leaked secret.**
+same masked text. Its `distinct` section mints Intelligence V2 and approval credentials
+in their real formats from a fixed-seed generator at test time, in every context and
+look-alike it lists, and pins the masked bytes of both languages to one digest; the
+storage, JSONL repair, compressed-upload and both prefilter tests use the same
+generated values. **Masking is not revocation: rotate a leaked secret.**
+
+What a masked marker still asks of you, by kind: `intelligence_run_token` — revoke
+the root in Intelligence or end its run (a run that ends revokes its roots, and revoking
+a root revokes every gateway token derived from it); `intelligence_gateway_token` —
+revoke the root it was derived from, or the host-scoped gateway token itself;
+`intelligence_agent_token` — revoke the agent approval token in Intelligence; `intelligence_agent_claim` — deny the pending
+request, or revoke the token it was claimed for; `intelligence_sql_token` — revoke the
+read-only SQL token; `pdw_approval_token` — revoke the approval token by its kept id;
+`pdw_approval_claim` — deny the pending request, or revoke the token it claimed. A
+marker's six hex characters identify a value across rows, not which credential it
+was; when the kept id or the surrounding turn does not say, revoke every live
+credential of that kind from the time of the turn. Rows written before this
+coverage are not rewritten automatically: the counting report and `--scope
+credentials` scrub below find them when someone runs them. Other Intelligence keys
+(`ibk_`, `imcp_`, `iwfk_`) are not in these kinds; a labelled or `Bearer` copy is still
+masked by the generic rules.
 
 `--scope credentials` selects only credential secrets and masks only those,
 preserving card numbers, security codes and all other bytes. It uses the storage

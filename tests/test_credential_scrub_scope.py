@@ -116,6 +116,24 @@ def test_credential_sql_and_python_prefilters_select_every_masked_fixture_case(w
             assert warehouse._query('SELECT ' + sql_prefilter('%s', scope='credentials'), (value,))[0][0], case['name']
 
 
+def test_credential_sql_and_python_prefilters_select_generated_v2_and_approval_credentials(warehouse):
+    # Every masked shape, plain, Unicode-escaped and nested, must reach the
+    # masker through both prefilters: derived copies and maintenance scans
+    # skip a value the prefilter rejects.
+    from personal_data_warehouse.card_prefilter import sql_prefilter
+    from personal_data_warehouse.credential_redaction import might_contain_credential
+    from tests.credential_redaction_properties import distinct_corpus
+    selector = ScrubSelector('credentials')
+    for index, (value, _, kind, masked) in enumerate(distinct_corpus()):
+        if not masked:
+            continue
+        escaped = '"' + ''.join(r'\u%04x' % ord(c) for c in value) + '"'
+        for sample in (value, json.dumps({'text': value}), escaped, json.dumps({'nested': json.dumps({'text': value})})):
+            assert selector.count(sample) >= 1, (index, kind)
+            assert might_contain_credential(sample), (index, kind)
+            assert warehouse._query('SELECT ' + sql_prefilter('%s', scope='credentials'), (sample,))[0][0], (index, kind)
+
+
 @pytest.mark.parametrize('dirty', ['source', 'timeline', 'chunk'])
 def test_credentials_rebuild_all_database_copies(warehouse, dirty, tmp_path):
     from personal_data_warehouse.scrub_conversation_cards import discover, scrub, write_plan, read_plan

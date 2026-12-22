@@ -206,7 +206,8 @@ Payment card numbers and labelled security codes are masked before conversation
 storage, including raw JSON and uploaded transcript batches. So are credentials:
 database/service URL passwords, Slack `xox…` tokens, GitHub tokens, OpenAI and
 Anthropic `sk-` keys, AWS secret keys next to an access key id, PEM private keys,
-PDW token secrets, `Bearer` tokens, and values labelled `password`, `secret`,
+PDW token and approval-token secrets, Intelligence V2 run, gateway, agent approval,
+claim and read-only SQL tokens (labelled or not), `Bearer` tokens, and values labelled `password`, `secret`,
 `client_secret`, `api_key` or `token`. Each becomes `[REDACTED:<kind>:<hash6>]`, the
 first six hex of its SHA-256, so one leaked value matches across rows of
 `marts_ai_conversations.events` without being stored. Do not put secrets in tool calls or outputs: original host

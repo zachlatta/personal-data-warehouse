@@ -5,9 +5,10 @@ import re
 import pytest
 
 from personal_data_warehouse import card_redaction as cr
-from personal_data_warehouse.credential_redaction import (credential_count, credential_edits, credential_kinds,
+from personal_data_warehouse.credential_redaction import (credential_count, credential_edits, credential_kinds, marker,
                                                           might_contain_credential, redact_credentials)
-from tests.credential_redaction_properties import FIXTURE, MARKER, corpus, corpus_digest, expand
+from tests.credential_redaction_properties import (DISTINCT_APPROVAL, DISTINCT_INTELLIGENCE, FIXTURE, MARKER, corpus,
+                                                   corpus_digest, distinct_corpus, expand)
 
 
 def test_generated_corpus_matches_the_go_corpus():
@@ -45,7 +46,9 @@ def test_kinds_name_each_masked_shape():
             kinds[kind] = kinds.get(kind, 0) + n
     assert set(kinds) == {'url_password', 'slack_token', 'github_token', 'hack_club_cdn_key', 'openai_key',
                           'anthropic_key', 'aws_secret_key', 'private_key', 'pdw_token', 'bearer_token',
-                          'password', 'secret', 'labelled'}
+                          'password', 'secret', 'labelled', 'intelligence_run_token', 'intelligence_gateway_token',
+                          'intelligence_agent_token', 'intelligence_agent_claim', 'intelligence_sql_token',
+                          'pdw_approval_token', 'pdw_approval_claim'}
 
 
 def test_card_and_credential_boundaries_compose():
@@ -82,6 +85,46 @@ def test_long_identifier_runs_are_linear():
     started = time.monotonic()
     for value in (blob, json.dumps({'tool_result': blob}), 'token=' + blob):
         credential_edits(value)
+    assert time.monotonic() - started < 3
+
+
+def test_generated_v2_and_approval_credentials_mask_in_place_identically_to_go():
+    import hashlib
+    items = distinct_corpus()
+    kinds = {kind for _, kind in DISTINCT_INTELLIGENCE + DISTINCT_APPROVAL}
+    assert {kind for _, _, kind, masked in items if masked} == kinds
+    assert {kind for _, _, kind, masked in items if not masked} == kinds
+    assert len({secret for _, secret, _, _ in items}) == len(items)
+    digest = hashlib.sha256()
+    for index, (value, secret, kind, masked) in enumerate(items):
+        cleaned = redact_credentials(value)
+        digest.update(cleaned.encode() + b'\x00')
+        if masked:
+            assert secret not in cleaned and marker(kind, secret) in cleaned, (index, kind)
+            assert credential_count(value) == 1, (index, kind)
+            assert might_contain_credential(value), (index, kind)
+            assert redact_credentials(cleaned) == cleaned, (index, kind)
+        else:
+            assert cleaned == value, (index, kind)
+    assert digest.hexdigest() == FIXTURE['distinct']['redacted_sha256']
+
+
+def test_generated_credentials_mask_the_same_inside_one_long_input():
+    values = [value for value, *_ in distinct_corpus()]
+    assert redact_credentials(' '.join(values)) == ' '.join(redact_credentials(v) for v in values)
+    assert redact_credentials('\n'.join(values * 20)) == '\n'.join(redact_credentials(v) for v in values * 20)
+
+
+def test_v2_prefixes_inside_long_encoded_payloads_stay_and_are_linear():
+    import time
+    # One URL-safe base64 run dense with prefixes, and space-separated runs
+    # one character too long: neither is a complete credential.
+    unit = 'Qx9-irt_' + 'aB3_' * 11 + 'igt_isql_iaptc_pdwat_' + 'abcdefghijklmnop_' + '0a' * 32
+    blob = unit * 500
+    spaced = ' '.join('irt_' + 'aB3_' * 11 for _ in range(2000))
+    started = time.monotonic()
+    for value in (blob, json.dumps({'tool_result': blob}), spaced, 'payload=' + blob):
+        assert redact_credentials(value) == value
     assert time.monotonic() - started < 3
 
 

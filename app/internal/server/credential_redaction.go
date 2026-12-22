@@ -38,10 +38,17 @@ const (
 )
 
 var (
-	credentialURL    = regexp.MustCompile(`(?i)(?:postgres(?:ql)?|mysql|mariadb|rediss?|amqps?|mongodb(?:\+srv)?|https?)://([^ \t\n\r\f\v/@:?#'"<>\[\]\\]*):([^ \t\n\r\f\v/@?#'"<>\[\]\\]+)@`)
-	credentialPDW    = regexp.MustCompile(`(pdw_[a-z0-9]{12,24}_)([A-Za-z0-9_-]{30,})`)
-	credentialSlack  = regexp.MustCompile(`xox[abcdepr](?:\.xox[a-z])?-[A-Za-z0-9%-]{10,}`)
-	credentialGitHub = regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}`)
+	credentialURL = regexp.MustCompile(`(?i)(?:postgres(?:ql)?|mysql|mariadb|rediss?|amqps?|mongodb(?:\+srv)?|https?)://([^ \t\n\r\f\v/@:?#'"<>\[\]\\]*):([^ \t\n\r\f\v/@?#'"<>\[\]\\]+)@`)
+	credentialPDW = regexp.MustCompile(`(pdw_[a-z0-9]{12,24}_)([A-Za-z0-9_-]{30,})`)
+	// Intelligence V2 credentials: the prefix and exactly 32 random bytes as
+	// unpadded URL-safe base64 (43 characters). The run is taken whole, so a
+	// prefix inside a longer encoded value never matches a slice of it.
+	credentialIntelligence = regexp.MustCompile(`(irt|igt|isql|iaptc?)_[A-Za-z0-9_-]{43,}`)
+	// PDW mutation approval tokens and claim secrets: the prefix, a 16-character
+	// lowercase base32 public id, '_' and 64 lowercase hex. The id is kept.
+	credentialPDWApproval = regexp.MustCompile(`pdwa([tc])_[a-z2-7]{16}_([0-9a-f]{64})`)
+	credentialSlack       = regexp.MustCompile(`xox[abcdepr](?:\.xox[a-z])?-[A-Za-z0-9%-]{10,}`)
+	credentialGitHub      = regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}`)
 	// Hack Club CDN API keys: the prefix alone is distinctive, so no boundary check,
 	// and 16 hex characters mask a copy cut short (a title or a log truncation).
 	credentialCDN     = regexp.MustCompile(`sk_cdn_[0-9a-f]{16,}`)
@@ -172,6 +179,55 @@ type credentialCandidate struct {
 	kind       string
 }
 
+const (
+	credentialIntelligenceBody = 43
+	// 32 bytes leave the last character's two low bits zero (strict decoding).
+	credentialIntelligenceLast = "AEIMQUYcgkosw048"
+	// A value glued to a marker is the public part of a masked credential.
+	credentialMarkerOpen = "[REDACTED:"
+)
+
+var credentialIntelligenceKinds = map[string]string{
+	"irt": "intelligence_run_token", "igt": "intelligence_gateway_token", "isql": "intelligence_sql_token",
+	"iapt": "intelligence_agent_token", "iaptc": "intelligence_agent_claim",
+}
+
+func base64URLByte(c byte) bool { return cardWordByte(c) || c == '-' }
+
+// credentialEncodedStart: not inside a longer URL-safe base64 run; a JSON
+// escape letter (\n) ends one.
+func credentialEncodedStart(s string, start int) bool {
+	return start == 0 || !base64URLByte(s[start-1]) ||
+		strings.IndexByte("nrtbf", s[start-1]) >= 0 && start >= 2 && s[start-2] == '\\'
+}
+
+func credentialEncodedEnd(s string, end int) bool { return end == len(s) || !base64URLByte(s[end]) }
+
+func credentialRepeated(s string) bool { return strings.Count(s, s[:1]) == len(s) }
+
+// credentialDistinctEdits: unlabelled Intelligence V2 and PDW approval
+// credentials, complete formats only.
+func credentialDistinctEdits(s string) []credentialCandidate {
+	candidates := []credentialCandidate{}
+	for _, m := range credentialIntelligence.FindAllStringSubmatchIndex(s, -1) {
+		body := s[m[3]+1 : m[1]]
+		if len(body) == credentialIntelligenceBody && strings.IndexByte(credentialIntelligenceLast, body[len(body)-1]) >= 0 &&
+			!credentialRepeated(body) && credentialEncodedStart(s, m[0]) {
+			candidates = append(candidates, credentialCandidate{m[0], m[1], credentialIntelligenceKinds[s[m[2]:m[3]]]})
+		}
+	}
+	for _, m := range credentialPDWApproval.FindAllStringSubmatchIndex(s, -1) {
+		if credentialEncodedStart(s, m[0]) && credentialEncodedEnd(s, m[1]) && !credentialRepeated(s[m[4]:m[5]]) {
+			kind := "pdw_approval_claim"
+			if s[m[2]:m[3]] == "t" {
+				kind = "pdw_approval_token"
+			}
+			candidates = append(candidates, credentialCandidate{m[4], m[5], kind})
+		}
+	}
+	return candidates
+}
+
 func credentialTextEdits(s string) []cardEdit {
 	candidates := []credentialCandidate{}
 	for _, head := range credentialPEMHead.FindAllStringIndex(s, -1) {
@@ -183,6 +239,7 @@ func credentialTextEdits(s string) []cardEdit {
 			candidates = append(candidates, credentialCandidate{head[1], end, "private_key"})
 		}
 	}
+	candidates = append(candidates, credentialDistinctEdits(s)...)
 	for _, m := range credentialURL.FindAllStringSubmatchIndex(s, -1) {
 		user, password := s[m[2]:m[3]], s[m[4]:m[5]]
 		if utf8.RuneCountInString(password) >= 6 && password != user && !credentialPlaceholderValue(password) &&
@@ -244,7 +301,7 @@ func credentialTextEdits(s string) []cardEdit {
 		}
 	}
 	for _, m := range credentialBearer.FindAllStringSubmatchIndex(s, -1) {
-		if credentialBoundary(s, m[0], "") && credentialSecretValue(s[m[2]:m[3]]) {
+		if credentialBoundary(s, m[0], "") && credentialSecretValue(s[m[2]:m[3]]) && !strings.HasPrefix(s[m[3]:], credentialMarkerOpen) {
 			candidates = append(candidates, credentialCandidate{m[2], m[3], "bearer_token"})
 		}
 	}
@@ -255,7 +312,8 @@ func credentialTextEdits(s string) []cardEdit {
 		}
 		label, secret := s[start:m[3]], s[m[4]:m[5]]
 		// A label ending a path component (/etc/passwd:) names a file.
-		if credentialNotSecretLabel(label) || !credentialSecretValue(secret) || start > 0 && s[start-1] == '/' || m[1] < len(s) && s[m[1]] == '(' {
+		if credentialNotSecretLabel(label) || !credentialSecretValue(secret) || start > 0 && s[start-1] == '/' || m[1] < len(s) && s[m[1]] == '(' ||
+			strings.HasPrefix(s[m[1]:], credentialMarkerOpen) {
 			continue
 		}
 		kind := "secret"
