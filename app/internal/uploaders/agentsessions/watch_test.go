@@ -1,11 +1,13 @@
 package agentsessions
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/ingestclient"
@@ -385,64 +387,80 @@ func TestRunWatchBacksOffFromPassOneWhenAlreadyIdle(t *testing.T) {
 	}
 }
 
-// A line landing while the watcher is backed off puts it back at the base interval.
+// A line landing while the watcher is backed off puts it back at the base
+// interval. The bubble's clock moves only while every goroutine sleeps, so each
+// landing time is exact however slow the machine is.
 func TestRunWatchResetsToBaseIntervalAfterBackoffOnActivity(t *testing.T) {
-	env, root := cliEnv(t)
-	app := testfixtures.NewFakeApp(t)
-	cfg := ingestclient.Config{BaseURL: app.URL(), Token: "secret"}
-	transcript := filepath.Join(root, "claude", "project-a", "11111111-2222-3333-4444-555555555555.jsonl")
-	oldTime := time.Now().Add(-20 * time.Minute)
-	if err := os.Chtimes(transcript, oldTime, oldTime); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, errOut := runCLI(t, stateArgs(root), env, cfg); code != 0 {
-		t.Fatalf("seed run failed: code=%d stderr=%q", code, errOut)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			interval    = 2 * time.Second
+			maxInterval = 30 * time.Second
+			idleAfter   = 10 * time.Minute
+		)
+		root := t.TempDir()
+		transcript := filepath.Join(root, "watched.jsonl")
+		// Files get real mtimes, so stamp each write with the bubble's clock.
+		appendLine := func(line string, at time.Time) {
+			t.Helper()
+			f, err := os.OpenFile(transcript, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, writeErr := f.WriteString(line + "\n")
+			if err := errors.Join(writeErr, f.Close(), os.Chtimes(transcript, at, at)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		appendLine(`{"n":1}`, time.Now().Add(-2*idleAfter))
 
-	// max-interval=450ms, interval=20ms: pass 1 sleeps 450ms (backed off).
-	// Append line 1 while backed off; once it lands, immediately append line 2
-	// and assert line 2 lands within 150ms (only possible if interval reset to 20ms).
-	var secondLatency time.Duration
-	doneCh := make(chan struct{})
-	go func() {
-		defer close(doneCh)
-		time.Sleep(50 * time.Millisecond)
-		f, _ := os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0o644)
-		f.WriteString("{\"type\":\"user\",\"n\":10}\n")
-		f.Close()
-		deadline := time.Now().Add(2 * time.Second)
-		for len(app.Calls()) < 2 && time.Now().Before(deadline) {
-			time.Sleep(5 * time.Millisecond)
+		state, err := OpenState(filepath.Join(t.TempDir(), "s.sqlite"), "z@x")
+		if err != nil {
+			t.Fatal(err)
 		}
-		if len(app.Calls()) < 2 {
-			return
+		defer state.Close()
+		uploads := &fakeUploads{}
+		runner := newRunner(t, root, uploads, state)
+		runner.Now = nil // the bubble's clock, as in production
+		if s, err := runner.Sync(); err != nil || s.LinesSelected != 1 {
+			t.Fatalf("seed = %+v, %v", s, err)
 		}
-		// Immediately append another line; watcher must now be at 20ms, not 450ms.
-		tAppend := time.Now()
-		f, _ = os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0o644)
-		f.WriteString("{\"type\":\"user\",\"n\":11}\n")
-		f.Close()
-		deadline = time.Now().Add(2 * time.Second)
-		for len(app.Calls()) < 3 && time.Now().Before(deadline) {
-			time.Sleep(5 * time.Millisecond)
-		}
-		if len(app.Calls()) >= 3 {
-			secondLatency = time.Since(tAppend)
-		}
-	}()
 
-	args := append([]string{"--watch", "1200ms", "--interval", "20ms", "--max-interval", "450ms"}, stateArgs(root)...)
-	code, out, errOut := runCLI(t, args, env, cfg)
-	<-doneCh
-	if code != 0 {
-		t.Fatalf("code=%d stderr=%q out=%q", code, errOut, out)
-	}
-	if len(app.Calls()) < 3 {
-		t.Fatalf("expected 3 upload calls (seed + 2 appends), got %d", len(app.Calls()))
-	}
-	if secondLatency == 0 || secondLatency > 200*time.Millisecond {
-		t.Fatalf("after activity woke a backed-off watcher, next line took %s (want <200ms at 20ms base interval)", secondLatency)
-	}
+		started := time.Now()
+		landed := make(chan time.Duration, 8)
+		runner.Upload = func(gz []byte, exportedAt time.Time) (ingestclient.StoredObject, error) {
+			landed <- time.Since(started)
+			return uploads.upload(gz, exportedAt)
+		}
+		var out, errOut bytes.Buffer
+		code := -1
+		exited := make(chan struct{})
+		go func() {
+			defer close(exited)
+			code = runWatch(runner, 2*time.Minute, interval, maxInterval, idleAfter, &out, &errOut)
+		}()
+		// Also on failure: the bubble's clock stops once the test function returns.
+		defer func() { <-exited }()
+
+		// Pass 1 finds the host idle and backs off, so a line written during
+		// that pause waits for the end of the max interval.
+		time.Sleep(5 * time.Second)
+		appendLine(`{"n":2}`, time.Now())
+		if got := <-landed; got != maxInterval {
+			t.Fatalf("line written while backed off landed at %s, want %s: the watcher was not backed off", got, maxInterval)
+		}
+		// That activity resets the pause: the next line lands one base interval later.
+		synctest.Wait()
+		appendLine(`{"n":3}`, time.Now())
+		if got := <-landed; got != maxInterval+interval {
+			t.Fatalf("after activity woke a backed-off watcher, the next line took %s, want the %s base interval", got-maxInterval, interval)
+		}
+		if <-exited; code != 0 {
+			t.Fatalf("code=%d stderr=%q out=%q", code, errOut.String(), out.String())
+		}
+		if len(uploads.batches) != 3 {
+			t.Fatalf("expected 3 uploads (seed + 2 appends), got %d", len(uploads.batches))
+		}
+	})
 }
 
 // Empty directories back off from pass 1, and far-future mtimes are ignored

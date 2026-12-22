@@ -17,6 +17,7 @@ from dotenv import load_dotenv
 from tests.conftest import cleanup_test_warehouse, make_test_schema, open_test_warehouse
 from tests.local_test_runtime import provisions_template
 
+import personal_data_warehouse.postgres as postgres_module
 from personal_data_warehouse.config import load_settings
 from personal_data_warehouse.slack_sync import SlackApiCallError, SlackSyncRunner
 
@@ -55,7 +56,6 @@ from personal_data_warehouse.postgres import (
     POSTGRES_INDEXES,
     POSTGRES_TABLES,
     SEARCH_SCHEMA_REFRESH_LOCK_ID,
-    SLACK_ACCOUNT_STATE_REFRESH_LOCK_ID,
     SEARCH_TEXT_EXACT_PROBE_CAP,
     SEARCH_TEXT_EXACT_RECENT_ROWS,
     SEARCH_TEXT_LOW_VOLUME_ADAPTERS,
@@ -79,7 +79,11 @@ def _postgres_url() -> str:
 
 
 @pytest.fixture()
-def warehouse():
+def warehouse(monkeypatch: pytest.MonkeyPatch):
+    # A refresh skips itself while any session in the database holds its lock.
+    # Under a configured POSTGRES_DATABASE_URL (as in CI) every xdist worker
+    # shares one database, so give each test's warehouse a lock of its own.
+    monkeypatch.setattr(postgres_module, "SLACK_ACCOUNT_STATE_REFRESH_LOCK_ID", uuid.uuid4().int >> 66)
     wh = open_test_warehouse(_postgres_url())
     try:
         yield wh
@@ -7920,15 +7924,16 @@ def test_postgres_slack_account_state_refresh_skips_while_another_refresh_holds_
     _seed_slack_inbox_scope(warehouse, now=now)
     _seed_slack_dm(warehouse, conversation_id="D1", now=now, synced_at=now)
 
+    lock_id = postgres_module.SLACK_ACCOUNT_STATE_REFRESH_LOCK_ID
     other = psycopg2.connect(_postgres_url())
     other.autocommit = True
     try:
         with other.cursor() as cursor:
-            cursor.execute("SELECT pg_advisory_lock(%s)", (SLACK_ACCOUNT_STATE_REFRESH_LOCK_ID,))
+            cursor.execute("SELECT pg_advisory_lock(%s)", (lock_id,))
             result = warehouse.refresh_slack_account_state_items(account="zrl", team_id="T1", synced_at=now)
             # close() returns before the server has released the session's locks, so
             # release explicitly: the next refresh must not race the backend's exit.
-            cursor.execute("SELECT pg_advisory_unlock(%s)", (SLACK_ACCOUNT_STATE_REFRESH_LOCK_ID,))
+            cursor.execute("SELECT pg_advisory_unlock(%s)", (lock_id,))
             assert cursor.fetchone() == (True,)
     finally:
         other.close()

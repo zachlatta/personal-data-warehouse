@@ -298,6 +298,32 @@ if (!evil.document.getElementById("open").disabled) fail("a javascript: link was
 // initialize, and delivers a pending proposal; it leaves `v` and `frame()`.
 const reviewAppScenarioPrelude = `
 const v = mount(html, { timeScale: 0.01 });
+` + reviewAppScenarioStart
+
+// reviewAppClockPrelude is the same start on a clock only the scenario moves:
+// clock.advance(ms) runs the view's timers that fall due, in order.
+const reviewAppClockPrelude = `
+const clock = {
+  now: 0, nextId: 1, timers: new Map(),
+  setTimeout: (fn, ms) => { clock.timers.set(clock.nextId, { fn, at: clock.now + (ms || 0) }); return clock.nextId++; },
+  clearTimeout: (id) => { clock.timers.delete(id); },
+  async advance(ms) {
+    const end = clock.now + ms;
+    for (;;) {
+      const [due] = [...clock.timers].filter(([, timer]) => timer.at <= end).sort((a, b) => a[1].at - b[1].at || a[0] - b[0]);
+      if (!due) break;
+      clock.timers.delete(due[0]);
+      clock.now = due[1].at;
+      due[1].fn();
+      await v.settle();
+    }
+    clock.now = end;
+  },
+};
+const v = mount(html, { globals: { setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout } });
+` + reviewAppScenarioStart
+
+const reviewAppScenarioStart = `
 const init = await v.next((m) => m.method === "ui/initialize", "ui/initialize");
 v.respond(init.id, { protocolVersion: "2026-01-26", hostContext: { theme: "light" } });
 v.notify("ui/notifications/tool-result", { content: [{ type: "text", text: JSON.stringify({ request_id: "req-1", approval_url: "https://pdw.example.test/mutation-review/requests/req-1", status: "pending_review" }) }] });
@@ -401,10 +427,13 @@ if (!/unavailable/.test(note().textContent)) fail("unavailable note: " + note().
 	signedSvc.SetInlineReviewSigner(signer)
 	signedStatus, _ := signedSvc.ReviewStatus(agentContext("tok-a", "agent-a"), ReviewStatusInput{RequestID: "req-1"})
 	signedData, _ := json.Marshal(map[string]any{"pending": signedStatus})
-	mcpappstest.Run(t, ReviewAppHTML("https://pdw.example.test"), signedData, reviewAppScenarioPrelude+`
+	mcpappstest.Run(t, ReviewAppHTML("https://pdw.example.test"), signedData, reviewAppClockPrelude+`
 const poll = await v.next((m) => m.method === "tools/call", "poll");
 v.respond(poll.id, { content: [{ type: "text", text: JSON.stringify(data.pending) }] });
-await new Promise((r) => setTimeout(r, 150));
+await v.settle();
+await clock.advance(7999);
+if (!frame()) fail("the frame was dropped before its 8 s were up");
+await clock.advance(1);
 if (frame()) fail("a silent frame was kept");
 if (!/could not load/.test(note().textContent)) fail("timeout note: " + note().textContent);
 `)

@@ -13,12 +13,82 @@ from pathlib import Path
 import shutil
 import subprocess
 
+import pytest
+
 APP = Path(__file__).resolve().parents[1] / "app"
+
+# A failure has to say why in the CI log without burying it: each reason, the
+# list of failed tests and the whole report are all capped, in characters.
+MAX_REASON_CHARS = 4_000
+MAX_NAMES_CHARS = 4_000
+MAX_REPORT_CHARS = 24_000
+
+_FAILURE_NAMES = ("--- FAIL", "FAIL", "panic:", "fatal error:")
+_CRASHES = ("panic:", "fatal error:")
+
+
+def _clip(text: str, limit: int) -> str:
+    """At most ``limit`` characters of ``text``: its start and its end."""
+    if len(text) <= limit:
+        return text
+    marker = f"\n... {len(text)} characters in all, middle omitted ...\n"
+    keep = limit - len(marker)
+    head = keep // 2
+    return text[:head] + marker + text[len(text) - (keep - head) :]
+
+
+def _package_reasons(lines: list[str]) -> list[str]:
+    """Why one failed package failed, from its part of `go test` output.
+
+    A test's own output is the indented lines under its "--- FAIL"; a crash runs
+    to the end of the package. With neither (log.Fatal in TestMain, a build
+    error), it is whatever the package printed.
+    """
+    reasons: list[list[str]] = []
+    in_test = False
+    for index, line in enumerate(lines):
+        if line.startswith(_CRASHES):
+            reasons.append(lines[index:])
+            break
+        if line.startswith("--- FAIL"):
+            reasons.append([line])
+            in_test = True
+        elif in_test and (not line or line[0].isspace()):
+            reasons[-1].append(line)
+        else:
+            in_test = False
+    return ["\n".join(reason).rstrip() for reason in reasons or [lines]]
+
+
+def go_failure_report(stdout: str, stderr: str) -> str:
+    """What failed in a `go test` run, then each failure's own output."""
+    names = [line for line in stdout.splitlines() if line.startswith(_FAILURE_NAMES)]
+    reasons: list[str] = []
+    package: list[str] = []
+    for line in stdout.splitlines():
+        if line.startswith(("ok  \t", "?   \t")):
+            package = []
+        elif line.startswith("FAIL\t"):
+            reasons += _package_reasons([*package, line])
+            package = []
+        elif line != "FAIL":
+            package.append(line)
+    if not reasons:
+        reasons.append(stdout)
+    # Build and vet errors go to stderr.
+    reasons.append(stderr)
+    parts = [_clip("\n".join(names), MAX_NAMES_CHARS)]
+    parts += [_clip(reason, MAX_REASON_CHARS) for reason in reasons]
+    return _clip("\n\n".join(part for part in parts if part.strip()), MAX_REPORT_CHARS)
+
+
+def _go() -> str:
+    go = shutil.which("go")
+    assert go, "Go is not on PATH; install the version app/go.mod names, since uv run pytest also runs go test ./..."
+    return go
 
 
 def test_the_go_suite_passes() -> None:
-    go = shutil.which("go")
-    assert go, "Go is not on PATH; install the version app/go.mod names, since uv run pytest also runs go test ./..."
     env = {
         key: value
         for key, value in os.environ.items()
@@ -29,7 +99,100 @@ def test_the_go_suite_passes() -> None:
         )
     }
     result = subprocess.run(
-        [go, "test", "-p", "4", "./..."], cwd=APP, env=env, capture_output=True, text=True, timeout=900, check=False
+        [_go(), "test", "-p", "4", "./..."], cwd=APP, env=env, capture_output=True, text=True, timeout=900, check=False
     )
-    failures = [line for line in result.stdout.splitlines() if line.startswith(("--- FAIL", "FAIL", "panic:"))]
-    assert result.returncode == 0, "\n".join(failures or [result.stdout[-4000:], result.stderr[-4000:]])
+    assert result.returncode == 0, go_failure_report(result.stdout, result.stderr)
+
+
+def test_a_real_go_failure_reports_the_failing_tests_own_output(tmp_path: Path) -> None:
+    (tmp_path / "go.mod").write_text("module example.test/sample\n\ngo 1.26\n")
+    for package, body in {
+        "assertion": 't.Run("sub", func(t *testing.T) { t.Fatalf("got %d\\nwant %d", 1, 2) })',
+        "crash": 'panic("boom")',
+        "passing": 't.Log("quiet")',
+    }.items():
+        (tmp_path / package).mkdir()
+        (tmp_path / package / "sample_test.go").write_text(
+            f'package {package}\n\nimport "testing"\n\nfunc TestSample(t *testing.T) {{\n\t{body}\n}}\n'
+        )
+    (tmp_path / "unbuildable").mkdir()
+    (tmp_path / "unbuildable" / "sample_test.go").write_text(
+        "package unbuildable\n\nfunc broken() { undefinedName() }\n"
+    )
+
+    result = subprocess.run(
+        [_go(), "test", "./..."], cwd=tmp_path, capture_output=True, text=True, timeout=300, check=False
+    )
+    report = go_failure_report(result.stdout, result.stderr)
+
+    assert result.returncode != 0
+    assert "    --- FAIL: TestSample/sub" in report
+    assert "sample_test.go:6: got 1\n            want 2" in report
+    assert "panic: boom" in report
+    assert "undefined: undefinedName" in report
+    assert "example.test/sample/passing" not in report
+
+
+def test_the_report_keeps_each_failing_tests_output_and_drops_the_rest() -> None:
+    stdout = "\n".join(
+        [
+            "ok  \texample.test/one\t0.1s",
+            "noise printed by a passing test",
+            "--- FAIL: TestFirst (0.10s)",
+            "    first_test.go:7: first reason",
+            "        its second line",
+            "more noise",
+            "--- FAIL: TestSecond (0.20s)",
+            "    second_test.go:9: second reason",
+            "FAIL",
+            "FAIL\texample.test/two\t0.3s",
+            "?   \texample.test/three\t[no test files]",
+            "main could not start: no fixture",
+            "FAIL\texample.test/four\t0.1s",
+            "FAIL",
+        ]
+    )
+
+    names, *reasons = go_failure_report(stdout, "").split("\n\n")
+
+    assert names.splitlines() == [
+        "--- FAIL: TestFirst (0.10s)",
+        "--- FAIL: TestSecond (0.20s)",
+        "FAIL",
+        "FAIL\texample.test/two\t0.3s",
+        "FAIL\texample.test/four\t0.1s",
+        "FAIL",
+    ]
+    assert reasons == [
+        "--- FAIL: TestFirst (0.10s)\n    first_test.go:7: first reason\n        its second line",
+        "--- FAIL: TestSecond (0.20s)\n    second_test.go:9: second reason",
+        "main could not start: no fixture\nFAIL\texample.test/four\t0.1s",
+    ]
+
+
+def test_one_long_failure_is_clipped_without_hiding_the_next() -> None:
+    long_output = "\n".join(f"        line {n}" for n in range(10_000))
+    stdout = (
+        f"--- FAIL: TestLong (0.10s)\n    long_test.go:1: starts here\n{long_output}\n        ends here\n"
+        "--- FAIL: TestShort (0.10s)\n    short_test.go:1: short reason\nFAIL\nFAIL\texample.test/one\t0.2s\n"
+    )
+
+    report = go_failure_report(stdout, "")
+
+    assert len(report) < 2 * MAX_REASON_CHARS
+    for kept in ("starts here", "ends here", "middle omitted", "short_test.go:1: short reason"):
+        assert kept in report
+
+
+@pytest.mark.parametrize("stderr", ["", "e" * 1_000_000], ids=["no-stderr", "huge-stderr"])
+def test_the_whole_report_is_bounded_however_much_fails(stderr: str) -> None:
+    stdout = "".join(
+        f"--- FAIL: Test{n} (0.10s)\n    a_test.go:{n}: {'x' * 5_000}\n" for n in range(1_000)
+    )
+
+    report = go_failure_report(stdout + "FAIL\nFAIL\texample.test/one\t0.2s\n", stderr)
+
+    assert len(report) <= MAX_REPORT_CHARS
+    assert report.startswith("--- FAIL: Test0 ")
+    assert "a_test.go:0: x" in report
+    assert len(go_failure_report("", stderr)) <= MAX_REPORT_CHARS
