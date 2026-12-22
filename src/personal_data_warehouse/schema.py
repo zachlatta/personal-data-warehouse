@@ -3868,6 +3868,7 @@ INTELLIGENCE_SYNC_STATE_COLUMNS = (
     "bots_updated_at",
     "turns_updated_at",
     "messages_last_id",
+    "messages_repaired_at",
     "transcripts_synced_at",
     "last_sync_type",
     "status",

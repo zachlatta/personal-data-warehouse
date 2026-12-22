@@ -98,7 +98,8 @@ ORDER BY seq DESC LIMIT 5;
   (`session_source`, `session_id`, `match_method`, `has_pdw_session`). Use this when a
   warm Paseo session spans multiple bot turns.
 - `marts_ai_conversations.bot_session_coverage` — per-bot count of `bot_turns` vs
-  matched PDW sessions, flagging any finished turn older than 2 hours without a session.
+  matched PDW sessions (`never_started_turns` separates failed/canceled turns that never
+  started an agent), flagging any other finished turn older than 2 hours without a session.
 - `marts_ai_conversations.events` — one row per turn or tool call: `seq`, `occurred_at`,
   `role`, `event_type`, `subtype`, `text`, `tool_name`, `tool_input_json`,
   `tool_result_json`, `is_sidechain`, `raw_json`, per-event token counts.

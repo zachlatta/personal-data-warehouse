@@ -16229,6 +16229,23 @@ class PostgresWarehouse:
     def insert_intelligence_bot_messages(self, rows: Sequence[Mapping[str, Any]]) -> None:
         self._insert_rows("intelligence_bot_messages", [dict(r) for r in rows], INTELLIGENCE_BOT_MESSAGE_COLUMNS)
 
+    def load_intelligence_bot_messages_by_ids(
+        self, *, account: str, message_ids: Sequence[int]
+    ) -> dict[int, dict[str, Any]]:
+        """Load stored mutable fields for existing bot messages so resyncs only upsert changed rows."""
+        ids = [int(mid) for mid in message_ids]
+        if not ids:
+            return {}
+        rows = self._query_dicts(
+            """
+            SELECT message_id, bot_id, thread_id, turn_id, role, origin_class, author, body, steered_at
+            FROM @intelligence_bot_messages
+            WHERE account = %s AND message_id = ANY(%s)
+            """,
+            (account, ids),
+        )
+        return {int(r["message_id"]): r for r in rows}
+
     def load_intelligence_sync_state(self, *, account: str) -> dict[str, Any]:
         columns = INTELLIGENCE_SYNC_STATE_COLUMNS
         rows = self._query(
@@ -25455,12 +25472,28 @@ class PostgresWarehouse:
             WHERE t.runtime = 'container' OR t.container_id <> ''
         )
         """
+        # Anchored Turn header emitted by Intelligence's BuildPrompt on its own
+        # line: `--- Turn <uuid> (bot <slug>, <kind>) ---`. Matching only this
+        # line avoids false positives from UUIDs quoted in message authors or
+        # conversation history.
+        turn_header_regex_sql = (
+            r"'(?m)^--- Turn ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) "
+            r"\(bot [^,\r\n]+, [^)\r\n]+\) ---\r?$'"
+        )
         join_sql = f"""
         LEFT JOIN bots_by_id b
           ON b.bot_id = substring(r.cwd FROM '/intelligence/bots/([0-9a-f-]{{36}})')
         LEFT JOIN LATERAL (
             SELECT ct.bot_id, ct.bot_slug
-            FROM container_turns ct
+            FROM (
+                SELECT CASE
+                    WHEN substring(r.cwd FROM '/intelligence/bots/([0-9a-f-]{{36}})') IS NULL
+                     AND (r.cwd = '/work/bot' OR r.cwd LIKE '/work/bot/%')
+                    THEN (regexp_match(r.first_prompt, {turn_header_regex_sql}))[1]
+                    ELSE NULL
+                END AS header_turn_id
+            ) rh
+            JOIN container_turns ct ON TRUE
             WHERE substring(r.cwd FROM '/intelligence/bots/([0-9a-f-]{{36}})') IS NULL
               AND (
                   r.cwd = '/work/bot'
@@ -25472,6 +25505,12 @@ class PostgresWarehouse:
                   OR (
                       r.source <> 'intelligence'
                       AND (r.cwd = '/work/bot' OR r.cwd LIKE '/work/bot/%')
+                      AND rh.header_turn_id = ct.turn_id
+                  )
+                  OR (
+                      r.source <> 'intelligence'
+                      AND (r.cwd = '/work/bot' OR r.cwd LIKE '/work/bot/%')
+                      AND rh.header_turn_id IS NULL
                       AND (ct.host = '' OR r.device = '' OR r.device = ct.host)
                       AND (ct.expected_source = '' OR r.source = ct.expected_source)
                       AND ct.win_start IS NOT NULL
@@ -25482,7 +25521,11 @@ class PostgresWarehouse:
                   )
               )
             ORDER BY
-                CASE WHEN r.session_id LIKE 'intelligence-run-' || ct.turn_id || '-%' THEN 0 ELSE 1 END ASC,
+                CASE
+                    WHEN r.session_id LIKE 'intelligence-run-' || ct.turn_id || '-%' THEN 0
+                    WHEN rh.header_turn_id = ct.turn_id THEN 1
+                    ELSE 2
+                END ASC,
                 (
                     ABS(EXTRACT(EPOCH FROM (r.started_at - COALESCE(ct.win_start, r.started_at))))
                     + ABS(EXTRACT(EPOCH FROM (r.ended_at - COALESCE(ct.win_end, r.ended_at))))
@@ -25542,20 +25585,31 @@ class PostgresWarehouse:
 
         Matching:
         - V1 Paseo turns with an ``agent_id`` are matched **1:1 per
-          ``(account, host, agent_id)``** using each agent's full turn span
-          (``MIN(started_at)``..``MAX(finished_at)``) and two rounds of mutual
-          best-match assignment on boundary error so all turns of one Paseo
-          agent map to one session and no session is claimed by two agents.
+          ``(account, host, agent_id)``**, preferring an exact identity match on
+          the anchored ``--- Turn <uuid> (bot <slug>, <kind>) ---`` header line
+          in ``first_prompt`` (within the same bot, supporting both
+          ``/intelligence/bots/<bot_id>`` and
+          ``/intelligence/bots/<bot_id>/threads/<lane_id>``). Remaining
+          unmatched agents and unclaimed sessions fall back to two rounds of
+          mutual best-match assignment on boundary error over each agent's full
+          turn span (``MIN(started_at)``..``MAX(finished_at)``). All turns of a
+          reused Paseo agent map to its one session, and a session claimed by an
+          exact match is never given to another agent.
         - V2 container turns (``runtime = 'container'`` or ``container_id``)
-          match ``intelligence-run-<turn_id>-*`` (Antigravity), ``/work/...``
-          host-copied transcripts (Claude Code / Codex) by host, provider and
-          window, or ``base_intelligence.events`` (``bot-turn-<turn_id>``).
+          match ``intelligence-run-<turn_id>-*`` (Antigravity), ``/work/bot``
+          host-copied transcripts (Claude Code / Codex) by exact Turn header
+          first and time-window fallback only when no header is present, or
+          ``base_intelligence.events`` (``bot-turn-<turn_id>``).
         """
         if not all(
             self._relation_exists(t)
             for t in ("intelligence_bots", "intelligence_bot_turns", "ai_conversation_session_rollups")
         ):
             return
+        turn_header_regex_sql = (
+            r"'(?m)^--- Turn ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) "
+            r"\(bot [^,\r\n]+, [^)\r\n]+\) ---\r?$'"
+        )
         self._ensure_view(
             "ai_conversation_bot_turns",
             f"""
@@ -25579,6 +25633,7 @@ class PostgresWarehouse:
                     s.cwd,
                     substring(s.cwd FROM '/intelligence/bots/([0-9a-f-]{{36}})') AS cwd_bot_id,
                     (s.cwd = '/work/bot' OR s.cwd LIKE '/work/bot/%') AS is_work_bot_cwd,
+                    (regexp_match(s.first_prompt, {turn_header_regex_sql}))[1] AS header_turn_id,
                     s.started_at,
                     s.ended_at,
                     NULLIF(s.started_at, {_EPOCH_SQL}) AS session_started_at,
@@ -25637,6 +25692,43 @@ class PostgresWarehouse:
                 LEFT JOIN bots_by_id b
                   ON b.account = t.account AND b.bot_id = t.bot_id
             ),
+            v1_exact_ranked AS (
+                SELECT
+                    t.account,
+                    COALESCE(t.host, '') AS host_key,
+                    t.agent_id,
+                    s.source AS session_source,
+                    s.session_id,
+                    s.session_started_at,
+                    s.session_ended_at,
+                    s.event_count AS session_event_count,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY t.account, COALESCE(t.host, ''), t.agent_id
+                        ORDER BY t.reused_agent ASC, t.created_at ASC NULLS LAST, s.session_id ASC
+                    ) AS agent_rk,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY s.source, s.session_id
+                        ORDER BY t.reused_agent ASC, t.created_at ASC NULLS LAST, t.agent_id ASC
+                    ) AS sess_rk
+                FROM turns t
+                JOIN bot_sessions s
+                  ON s.source <> 'intelligence'
+                 AND s.header_turn_id IS NOT NULL
+                 AND s.header_turn_id = t.bot_turn_id
+                 AND s.cwd_bot_id = t.bot_id
+                 AND (t.host IS NULL OR s.device = '' OR s.device = t.host)
+                 AND (t.expected_source = '' OR s.source = t.expected_source)
+                WHERE NOT t.is_container_turn
+                  AND t.agent_id IS NOT NULL
+            ),
+            v1_exact_matches AS MATERIALIZED (
+                SELECT
+                    account, host_key, agent_id,
+                    session_source, session_id, session_started_at, session_ended_at, session_event_count,
+                    'paseo_turn_header'::text AS match_method
+                FROM v1_exact_ranked
+                WHERE agent_rk = 1 AND sess_rk = 1
+            ),
             v1_agents AS MATERIALIZED (
                 SELECT
                     account,
@@ -25646,8 +25738,15 @@ class PostgresWarehouse:
                     MAX(expected_source) AS expected_source,
                     MIN(win_start) AS agent_start,
                     MAX(win_end) AS agent_end
-                FROM turns
-                WHERE NOT is_container_turn AND agent_id IS NOT NULL
+                FROM turns t
+                WHERE NOT t.is_container_turn
+                  AND t.agent_id IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM v1_exact_matches m
+                      WHERE m.account = t.account
+                        AND m.host_key = COALESCE(t.host, '')
+                        AND m.agent_id = t.agent_id
+                  )
                 GROUP BY account, bot_id, COALESCE(host, ''), agent_id
             ),
             v1_pairs AS MATERIALIZED (
@@ -25679,6 +25778,16 @@ class PostgresWarehouse:
                  AND s.ended_at > {_EPOCH_SQL}
                  AND s.started_at <= a.agent_end + interval '60 seconds'
                  AND s.ended_at >= a.agent_start - interval '60 seconds'
+                 AND NOT EXISTS (
+                     SELECT 1 FROM v1_exact_matches m
+                     WHERE m.session_source = s.source AND m.session_id = s.session_id
+                 )
+                 AND (
+                     s.header_turn_id IS NULL
+                     OR NOT EXISTS (
+                         SELECT 1 FROM turns t2 WHERE t2.bot_turn_id = s.header_turn_id
+                     )
+                 )
             ),
             v1_r1_ranked AS (
                 SELECT
@@ -25724,12 +25833,20 @@ class PostgresWarehouse:
             v1_agent_matches AS MATERIALIZED (
                 SELECT
                     account, host_key, agent_id,
-                    session_source, session_id, session_started_at, session_ended_at, session_event_count
+                    session_source, session_id, session_started_at, session_ended_at, session_event_count,
+                    match_method
+                FROM v1_exact_matches
+                UNION ALL
+                SELECT
+                    account, host_key, agent_id,
+                    session_source, session_id, session_started_at, session_ended_at, session_event_count,
+                    'paseo_cwd_window'::text AS match_method
                 FROM v1_matched_r1
                 UNION ALL
                 SELECT
                     account, host_key, agent_id,
-                    session_source, session_id, session_started_at, session_ended_at, session_event_count
+                    session_source, session_id, session_started_at, session_ended_at, session_event_count,
+                    'paseo_cwd_window'::text AS match_method
                 FROM v1_r2_ranked
                 WHERE agent_rk = 1 AND sess_rk = 1
             )
@@ -25769,7 +25886,7 @@ class PostgresWarehouse:
                 COALESCE(v1.session_ended_at, fb.session_ended_at) AS session_ended_at,
                 COALESCE(v1.session_event_count, fb.session_event_count) AS session_event_count,
                 CASE
-                    WHEN v1.session_id IS NOT NULL THEN 'paseo_cwd_window'
+                    WHEN v1.session_id IS NOT NULL THEN v1.match_method
                     WHEN fb.session_id IS NOT NULL THEN fb.match_method
                     ELSE 'unmatched'
                 END AS match_method,
@@ -25818,6 +25935,12 @@ class PostgresWarehouse:
                               OR (
                                   s.source <> 'intelligence'
                                   AND s.is_work_bot_cwd
+                                  AND s.header_turn_id = t.bot_turn_id
+                              )
+                              OR (
+                                  s.source <> 'intelligence'
+                                  AND s.is_work_bot_cwd
+                                  AND s.header_turn_id IS NULL
                                   AND (t.host IS NULL OR s.device = '' OR s.device = t.host)
                                   AND (t.expected_source = '' OR s.source = t.expected_source)
                                   AND t.win_start IS NOT NULL
@@ -25832,9 +25955,10 @@ class PostgresWarehouse:
                 ORDER BY
                     CASE
                         WHEN s.session_id LIKE 'intelligence-run-' || t.bot_turn_id || '-%' THEN 0
-                        WHEN s.source <> 'intelligence' AND s.is_work_bot_cwd THEN 1
-                        WHEN s.source <> 'intelligence' THEN 2
-                        ELSE 3
+                        WHEN s.source <> 'intelligence' AND s.is_work_bot_cwd AND s.header_turn_id = t.bot_turn_id THEN 1
+                        WHEN s.source <> 'intelligence' AND s.is_work_bot_cwd THEN 2
+                        WHEN s.source <> 'intelligence' THEN 3
+                        ELSE 4
                     END ASC,
                     (
                         ABS(EXTRACT(EPOCH FROM (s.started_at - COALESCE(t.win_start, s.started_at))))
@@ -25847,7 +25971,14 @@ class PostgresWarehouse:
         )
 
     def _ensure_ai_conversation_bot_session_coverage_view(self) -> None:
-        """Per-bot PDW transcript coverage and 2-hour missing-session alert view."""
+        """Per-bot PDW transcript coverage and 2-hour missing-session alert view.
+
+        Failed or canceled turns that never started an agent (``agent_id IS NULL``)
+        cannot have a transcript; they are reported in ``never_started_turns`` and
+        excluded from ``unmatched_turns``, ``unmatched_finished_older_than_2h``,
+        and the ``coverage_pct`` denominator. Unexpected ``succeeded`` turns with
+        no ``agent_id`` remain counted as unmatched so they are never hidden.
+        """
         if not all(
             self._relation_exists(t)
             for t in ("intelligence_bots", "ai_conversation_bot_turns")
@@ -25886,13 +26017,20 @@ class PostgresWarehouse:
                     )::bigint AS matched_turns,
                     COUNT(bt.bot_turn_id) FILTER (
                         WHERE bt.has_pdw_session = 0
+                          AND NOT (bt.agent_id IS NULL AND bt.status IN ('failed', 'canceled'))
                     )::bigint AS unmatched_turns,
                     COUNT(bt.bot_turn_id) FILTER (
                         WHERE bt.status IN ('succeeded', 'failed', 'canceled')
                           AND bt.finished_at IS NOT NULL
                           AND bt.finished_at <= now() - interval '2 hours'
                           AND bt.has_pdw_session = 0
+                          AND NOT (bt.agent_id IS NULL AND bt.status IN ('failed', 'canceled'))
                     )::bigint AS unmatched_finished_older_than_2h,
+                    COUNT(bt.bot_turn_id) FILTER (
+                        WHERE bt.has_pdw_session = 0
+                          AND bt.agent_id IS NULL
+                          AND bt.status IN ('failed', 'canceled')
+                    )::bigint AS never_started_turns,
                     COUNT(DISTINCT concat_ws('|', bt.session_source, bt.session_id)) FILTER (
                         WHERE bt.session_id IS NOT NULL
                     )::bigint AS distinct_pdw_sessions,
@@ -25902,6 +26040,7 @@ class PostgresWarehouse:
                         WHERE bt.status IN ('succeeded', 'failed', 'canceled')
                           AND bt.finished_at IS NOT NULL
                           AND bt.has_pdw_session = 0
+                          AND NOT (bt.agent_id IS NULL AND bt.status IN ('failed', 'canceled'))
                     ) AS oldest_unmatched_finished_at
                 FROM bots_by_id b
                 LEFT JOIN @ai_conversation_bot_turns bt
@@ -25922,8 +26061,8 @@ class PostgresWarehouse:
                 unmatched_finished_older_than_2h,
                 distinct_pdw_sessions,
                 CASE
-                    WHEN total_turns = 0 THEN NULL::numeric
-                    ELSE round((matched_turns::numeric * 100.0) / total_turns::numeric, 1)
+                    WHEN (total_turns - never_started_turns) = 0 THEN NULL::numeric
+                    ELSE round((matched_turns::numeric * 100.0) / (total_turns - never_started_turns)::numeric, 1)
                 END AS coverage_pct,
                 newest_turn_at,
                 newest_matched_turn_at,
@@ -25931,7 +26070,8 @@ class PostgresWarehouse:
                 CASE
                     WHEN unmatched_finished_older_than_2h > 0 THEN 'failing'
                     ELSE 'ok'
-                END AS status
+                END AS status,
+                never_started_turns
             FROM agg
             """
         )

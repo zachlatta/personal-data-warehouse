@@ -63,7 +63,6 @@ class FakeIntelligenceSqlClient:
         if "FROM bots" in normalized:
             return self.bots[:limit], len(self.bots) > limit
         if "FROM bot_turns" in normalized:
-            # Handle incremental cursor simply by returning matching rows.
             rows = []
             for t in self.turns:
                 sort_ts = max(
@@ -73,6 +72,11 @@ class FakeIntelligenceSqlClient:
                 row = dict(t)
                 row["sort_ts"] = sort_ts
                 rows.append(row)
+            if "WHERE status IN (" in normalized:
+                statuses = set(re.findall(r"'([^']+)'", normalized.split("WHERE status IN (", 1)[1].split(")", 1)[0]))
+                rows = [r for r in rows if r.get("status") in statuses]
+                rows.sort(key=lambda r: (str(r.get("created_at") or ""), r["id"]))
+                return rows[:limit], len(rows) > limit
             rows.sort(key=lambda r: (r["sort_ts"], r["id"]))
             if "WHERE (" in normalized:
                 # Extract the cursor tuple if present for pagination tests.
@@ -82,9 +86,44 @@ class FakeIntelligenceSqlClient:
                     rows = [r for r in rows if (r["sort_ts"], r["id"]) > (c_ts, c_id)]
             return rows[:limit], len(rows) > limit
         if "FROM bot_messages" in normalized:
-            m = re.search(r"WHERE id > (\d+)", normalized)
-            after_id = int(m.group(1)) if m else 0
-            rows = [r for r in self.messages if int(r["id"]) > after_id]
+            rows = list(self.messages)
+            m_gt = re.search(r"WHERE id > (\d+)(?: AND id <= (\d+))?", normalized)
+            if m_gt:
+                after_id = int(m_gt.group(1))
+                rows = [r for r in rows if int(r["id"]) > after_id]
+                if m_gt.group(2) is not None:
+                    max_id = int(m_gt.group(2))
+                    rows = [r for r in rows if int(r["id"]) <= max_id]
+            elif "WHERE created_at >=" in normalized:
+                m_ts = re.search(r"created_at >= '([^']+)'::timestamptz", normalized)
+                m_after = re.search(r"AND id > (\d+)", normalized)
+                m_le = re.search(r"AND id <= (\d+)", normalized)
+                if m_ts:
+                    cutoff = datetime.fromisoformat(m_ts.group(1).replace("Z", "+00:00"))
+                    rows = [
+                        r
+                        for r in rows
+                        if datetime.fromisoformat(str(r["created_at"]).replace("Z", "+00:00")) >= cutoff
+                    ]
+                if m_after:
+                    rows = [r for r in rows if int(r["id"]) > int(m_after.group(1))]
+                if m_le:
+                    rows = [r for r in rows if int(r["id"]) <= int(m_le.group(1))]
+            elif "turn_id::text IN (" in normalized or "id IN (" in normalized:
+                turn_ids: set[str] = set()
+                msg_ids: set[int] = set()
+                if "turn_id::text IN (" in normalized:
+                    seg = normalized.split("turn_id::text IN (", 1)[1].split(")", 1)[0]
+                    turn_ids = set(re.findall(r"'([^']+)'", seg))
+                if "id IN (" in normalized:
+                    seg = normalized.split("id IN (", 1)[1].split(")", 1)[0]
+                    msg_ids = {int(x) for x in re.findall(r"\d+", seg)}
+                rows = [
+                    r
+                    for r in rows
+                    if (r.get("turn_id") and str(r.get("turn_id")) in turn_ids)
+                    or int(r["id"]) in msg_ids
+                ]
             rows.sort(key=lambda r: int(r["id"]))
             return rows[:limit], len(rows) > limit
         if "FROM transcript_entries" in normalized:
@@ -1080,5 +1119,1049 @@ def test_overlapping_work_desk_workflow_session_is_never_claimed_by_container_bo
     assert bt["session_id"] is None
     assert bt["match_method"] == "unmatched"
     assert bt["has_pdw_session"] == 0
+
+
+def test_overlapping_bot_sessions_match_by_turn_header_even_when_times_favor_wrong_pairing(
+    warehouse,
+) -> None:
+    """Two overlapping sessions of one bot (covering both legacy and per-thread cwd layouts)
+    whose timestamps favor the swapped pairing must still match by the exact Turn header line,
+    and an exact-matched session must not be claimed by a third agent that has no session.
+    """
+    _provision(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    t0 = now - timedelta(hours=1)
+    turn_a = "10101010-1111-4111-8111-111111111111"
+    turn_b = "20202020-2222-4222-8222-222222222222"
+    turn_c = "30303030-3333-4333-8333-333333333333"
+    lane_b = "40404040-4444-4444-8444-444444444444"
+
+    # Session A has turn_a's header, but its timestamps are closer to turn_b (and turn_c).
+    # Session B has turn_b's header (in the new /threads/<lane_id> folder), with timestamps closer to turn_a.
+    warehouse.insert_agent_session_events(
+        [
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="sess-exact-a",
+                event_uuid="ea-1",
+                account="owner@example.com",
+                device="dev-host",
+                seq=1,
+                occurred_at=t0 + timedelta(seconds=20),
+                role="user",
+                event_type="user",
+                subtype="message",
+                cwd=f"/home/dev/.local/share/intelligence/bots/{_BOT_A_ID}",
+                text=f"# You are Bot Alpha\n\n--- Turn {turn_a} (bot bot-alpha, message) ---\n\nHello",
+                ingested_at=now,
+                sync_version=1,
+            ),
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="sess-exact-a",
+                event_uuid="ea-2",
+                account="owner@example.com",
+                device="dev-host",
+                seq=2,
+                occurred_at=t0 + timedelta(seconds=80),
+                role="assistant",
+                event_type="assistant",
+                subtype="message",
+                cwd=f"/home/dev/.local/share/intelligence/bots/{_BOT_A_ID}",
+                text="Done A",
+                ingested_at=now,
+                sync_version=1,
+            ),
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="sess-exact-b",
+                event_uuid="eb-1",
+                account="owner@example.com",
+                device="dev-host",
+                seq=1,
+                occurred_at=t0 + timedelta(seconds=0),
+                role="user",
+                event_type="user",
+                subtype="message",
+                cwd=f"/home/dev/.local/share/intelligence/bots/{_BOT_A_ID}/threads/{lane_b}",
+                text=f"# You are Bot Alpha\n\n--- Turn {turn_b} (bot bot-alpha, routine) ---\n\nCheck status",
+                ingested_at=now,
+                sync_version=1,
+            ),
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="sess-exact-b",
+                event_uuid="eb-2",
+                account="owner@example.com",
+                device="dev-host",
+                seq=2,
+                occurred_at=t0 + timedelta(seconds=60),
+                role="assistant",
+                event_type="assistant",
+                subtype="message",
+                cwd=f"/home/dev/.local/share/intelligence/bots/{_BOT_A_ID}/threads/{lane_b}",
+                text="Done B",
+                ingested_at=now,
+                sync_version=1,
+            ),
+        ]
+    )
+
+    client = FakeIntelligenceSqlClient(
+        bots=[
+            {
+                "id": _BOT_A_ID,
+                "slug": "bot-alpha",
+                "name": "Bot Alpha",
+                "status": "active",
+                "runtime": "paseo",
+                "host": "dev-host",
+                "provider": "claude",
+                "created_at": t0.isoformat(),
+                "updated_at": now.isoformat(),
+            }
+        ],
+        turns=[
+            # Turn A's window [t0, t0+60s] matches Session B's timestamps exactly, NOT Session A's!
+            {
+                "id": turn_a,
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "kind": "message",
+                "status": "succeeded",
+                "host": "dev-host",
+                "agent_id": "ag_exact_a",
+                "runtime": "paseo",
+                "provider": "claude",
+                "created_at": t0.isoformat(),
+                "started_at": t0.isoformat(),
+                "finished_at": (t0 + timedelta(seconds=60)).isoformat(),
+            },
+            # Turn B's window [t0+20s, t0+80s] matches Session A's timestamps exactly, NOT Session B's!
+            {
+                "id": turn_b,
+                "bot_id": _BOT_A_ID,
+                "thread_id": lane_b,
+                "kind": "routine",
+                "status": "succeeded",
+                "host": "dev-host",
+                "agent_id": "ag_exact_b",
+                "runtime": "paseo",
+                "provider": "claude",
+                "created_at": (t0 + timedelta(seconds=20)).isoformat(),
+                "started_at": (t0 + timedelta(seconds=20)).isoformat(),
+                "finished_at": (t0 + timedelta(seconds=80)).isoformat(),
+            },
+            # Turn C has no session of its own and overlaps Session A identically; must NOT steal Session A.
+            {
+                "id": turn_c,
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "kind": "message",
+                "status": "succeeded",
+                "host": "dev-host",
+                "agent_id": "ag_no_session_c",
+                "runtime": "paseo",
+                "provider": "claude",
+                "created_at": (t0 + timedelta(seconds=20)).isoformat(),
+                "started_at": (t0 + timedelta(seconds=20)).isoformat(),
+                "finished_at": (t0 + timedelta(seconds=80)).isoformat(),
+            },
+        ],
+    )
+
+    IntelligenceSyncRunner(warehouse=warehouse, client=client, account="owner@example.com").sync(now=now)
+    rows = {
+        r["bot_turn_id"]: r
+        for r in warehouse._query_dicts("SELECT bot_turn_id, session_id, match_method FROM @ai_conversation_bot_turns")
+    }
+    assert rows[turn_a]["session_id"] == "sess-exact-a"
+    assert rows[turn_a]["match_method"] == "paseo_turn_header"
+    assert rows[turn_b]["session_id"] == "sess-exact-b"
+    assert rows[turn_b]["match_method"] == "paseo_turn_header"
+    assert rows[turn_c]["session_id"] is None
+    assert rows[turn_c]["match_method"] == "unmatched"
+
+    # Both legacy and new /threads/<lane_id> cwds must tag bot_id and bot_slug on sessions.
+    sessions = {
+        r["session_id"]: r
+        for r in warehouse._query_dicts("SELECT session_id, bot_id, bot_slug FROM @clean_agent_sessions")
+    }
+    assert sessions["sess-exact-a"]["bot_id"] == _BOT_A_ID
+    assert sessions["sess-exact-a"]["bot_slug"] == "bot-alpha"
+    assert sessions["sess-exact-b"]["bot_id"] == _BOT_A_ID
+    assert sessions["sess-exact-b"]["bot_slug"] == "bot-alpha"
+
+
+def test_prompt_quoting_another_turn_id_does_not_misattribute_session(warehouse) -> None:
+    """Quoting another turn's UUID in message authors/history or across bots must never
+    create an exact identity match; only the anchored Turn header line for the same bot matches.
+    """
+    _provision(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    t0 = now - timedelta(hours=1)
+    turn_real = "50505050-1111-4111-8111-111111111111"
+    turn_quoted = "60606060-2222-4222-8222-222222222222"
+    turn_other_bot = "70707070-3333-4333-8333-333333333333"
+
+    warehouse.insert_agent_session_events(
+        [
+            # Session for Bot A: quotes turn_quoted in author/body, has turn_real as its real header.
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="sess-quotes-other",
+                event_uuid="qo-1",
+                account="owner@example.com",
+                device="dev-host",
+                seq=1,
+                occurred_at=t0,
+                role="user",
+                event_type="user",
+                subtype="message",
+                cwd=f"/home/dev/.local/share/intelligence/bots/{_BOT_A_ID}",
+                text=(
+                    f"[external_untrusted (turn:{turn_quoted}), 2026-06-01T10:00:00Z]\n"
+                    f"Following up on turn {turn_quoted}.\n\n"
+                    f"--- Turn {turn_real} (bot bot-alpha, message) ---\n\n"
+                    f"Answer the follow-up about {turn_quoted}."
+                ),
+                ingested_at=now,
+                sync_version=1,
+            ),
+            # Session in Bot B's directory whose header has turn_other_bot (belongs to Bot A!) — cross-bot must not match.
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="sess-wrong-bot",
+                event_uuid="wb-1",
+                account="owner@example.com",
+                device="dev-host",
+                seq=1,
+                occurred_at=t0 + timedelta(hours=2),
+                role="user",
+                event_type="user",
+                subtype="message",
+                cwd=f"/home/dev/.local/share/intelligence/bots/{_BOT_B_ID}",
+                text=f"--- Turn {turn_other_bot} (bot bot-beta, message) ---\n\nCross-bot text",
+                ingested_at=now,
+                sync_version=1,
+            ),
+        ]
+    )
+
+    client = FakeIntelligenceSqlClient(
+        bots=[
+            {
+                "id": _BOT_A_ID,
+                "slug": "bot-alpha",
+                "name": "Bot Alpha",
+                "status": "active",
+                "runtime": "paseo",
+                "host": "dev-host",
+                "provider": "claude",
+                "created_at": t0.isoformat(),
+                "updated_at": now.isoformat(),
+            },
+            {
+                "id": _BOT_B_ID,
+                "slug": "bot-beta",
+                "name": "Bot Beta",
+                "status": "active",
+                "runtime": "paseo",
+                "host": "dev-host",
+                "provider": "claude",
+                "created_at": t0.isoformat(),
+                "updated_at": now.isoformat(),
+            },
+        ],
+        turns=[
+            {
+                "id": turn_quoted,
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "kind": "message",
+                "status": "succeeded",
+                "host": "dev-host",
+                "agent_id": "ag_quoted",
+                "runtime": "paseo",
+                "provider": "claude",
+                "created_at": t0.isoformat(),
+                "started_at": t0.isoformat(),
+                "finished_at": (t0 + timedelta(seconds=30)).isoformat(),
+            },
+            {
+                "id": turn_real,
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "kind": "message",
+                "status": "succeeded",
+                "host": "dev-host",
+                "agent_id": "ag_real",
+                "runtime": "paseo",
+                "provider": "claude",
+                "created_at": (t0 + timedelta(minutes=5)).isoformat(),
+                "started_at": (t0 + timedelta(minutes=5)).isoformat(),
+                "finished_at": (t0 + timedelta(minutes=6)).isoformat(),
+            },
+            {
+                "id": turn_other_bot,
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "kind": "message",
+                "status": "succeeded",
+                "host": "dev-host",
+                "agent_id": "ag_other_bot",
+                "runtime": "paseo",
+                "provider": "claude",
+                "created_at": (t0 + timedelta(hours=2)).isoformat(),
+                "started_at": (t0 + timedelta(hours=2)).isoformat(),
+                "finished_at": (t0 + timedelta(hours=2, minutes=1)).isoformat(),
+            },
+        ],
+    )
+
+    IntelligenceSyncRunner(warehouse=warehouse, client=client, account="owner@example.com").sync(now=now)
+    rows = {
+        r["bot_turn_id"]: r
+        for r in warehouse._query_dicts("SELECT bot_turn_id, session_id, match_method FROM @ai_conversation_bot_turns")
+    }
+    assert rows[turn_real]["session_id"] == "sess-quotes-other"
+    assert rows[turn_real]["match_method"] == "paseo_turn_header"
+    assert rows[turn_quoted]["session_id"] is None
+    assert rows[turn_quoted]["match_method"] == "unmatched"
+    assert rows[turn_other_bot]["session_id"] is None
+    assert rows[turn_other_bot]["match_method"] == "unmatched"
+
+
+def test_reused_agent_with_several_turns_and_headerless_fallback_coexist(warehouse) -> None:
+    """All turns of a reused Paseo agent map to its one header-matched session, while a
+    co-running session with no header still falls back to the time window cleanly.
+    """
+    _provision(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    t0 = now - timedelta(hours=1)
+    lane_id = "91919191-1111-4111-8111-111111111111"
+    t_warm_1 = "92929292-1111-4111-8111-111111111111"
+    t_warm_2 = "92929292-2222-4222-8222-222222222222"
+    t_warm_3 = "92929292-3333-4333-8333-333333333333"
+    t_legacy = "93939393-1111-4111-8111-111111111111"
+
+    warehouse.insert_agent_session_events(
+        [
+            # Warm agent session: only the first turn header is in first_prompt.
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="sess-warm",
+                event_uuid="w-1",
+                account="owner@example.com",
+                device="dev-host",
+                seq=1,
+                occurred_at=t0,
+                role="user",
+                event_type="user",
+                subtype="message",
+                cwd=f"/home/dev/.local/share/intelligence/bots/{_BOT_A_ID}/threads/{lane_id}",
+                text=f"--- Turn {t_warm_1} (bot bot-alpha, message) ---\n\nFirst prompt",
+                ingested_at=now,
+                sync_version=1,
+            ),
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="sess-warm",
+                event_uuid="w-2",
+                account="owner@example.com",
+                device="dev-host",
+                seq=2,
+                occurred_at=t0 + timedelta(minutes=15),
+                role="assistant",
+                event_type="assistant",
+                subtype="message",
+                cwd=f"/home/dev/.local/share/intelligence/bots/{_BOT_A_ID}/threads/{lane_id}",
+                text="Third reply",
+                ingested_at=now,
+                sync_version=1,
+            ),
+            # Headerless legacy session overlapping in time.
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="sess-no-header",
+                event_uuid="nh-1",
+                account="owner@example.com",
+                device="dev-host",
+                seq=1,
+                occurred_at=t0 + timedelta(minutes=2),
+                role="user",
+                event_type="user",
+                subtype="message",
+                cwd=f"/home/dev/.local/share/intelligence/bots/{_BOT_A_ID}",
+                text="Legacy prompt without turn header",
+                ingested_at=now,
+                sync_version=1,
+            ),
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="sess-no-header",
+                event_uuid="nh-2",
+                account="owner@example.com",
+                device="dev-host",
+                seq=2,
+                occurred_at=t0 + timedelta(minutes=4),
+                role="assistant",
+                event_type="assistant",
+                subtype="message",
+                cwd=f"/home/dev/.local/share/intelligence/bots/{_BOT_A_ID}",
+                text="Legacy reply",
+                ingested_at=now,
+                sync_version=1,
+            ),
+        ]
+    )
+
+    client = FakeIntelligenceSqlClient(
+        bots=[
+            {
+                "id": _BOT_A_ID,
+                "slug": "bot-alpha",
+                "name": "Bot Alpha",
+                "status": "active",
+                "runtime": "paseo",
+                "host": "dev-host",
+                "provider": "claude",
+                "created_at": t0.isoformat(),
+                "updated_at": now.isoformat(),
+            }
+        ],
+        turns=[
+            {
+                "id": t_warm_1,
+                "bot_id": _BOT_A_ID,
+                "thread_id": lane_id,
+                "kind": "message",
+                "status": "succeeded",
+                "host": "dev-host",
+                "agent_id": "ag_warm",
+                "runtime": "paseo",
+                "provider": "claude",
+                "reused_agent": False,
+                "created_at": t0.isoformat(),
+                "started_at": t0.isoformat(),
+                "finished_at": (t0 + timedelta(minutes=1)).isoformat(),
+            },
+            {
+                "id": t_warm_2,
+                "bot_id": _BOT_A_ID,
+                "thread_id": lane_id,
+                "kind": "message",
+                "status": "succeeded",
+                "host": "dev-host",
+                "agent_id": "ag_warm",
+                "runtime": "paseo",
+                "provider": "claude",
+                "reused_agent": True,
+                "created_at": (t0 + timedelta(minutes=5)).isoformat(),
+                "started_at": (t0 + timedelta(minutes=5)).isoformat(),
+                "finished_at": (t0 + timedelta(minutes=6)).isoformat(),
+            },
+            {
+                "id": t_warm_3,
+                "bot_id": _BOT_A_ID,
+                "thread_id": lane_id,
+                "kind": "message",
+                "status": "succeeded",
+                "host": "dev-host",
+                "agent_id": "ag_warm",
+                "runtime": "paseo",
+                "provider": "claude",
+                "reused_agent": True,
+                "created_at": (t0 + timedelta(minutes=14)).isoformat(),
+                "started_at": (t0 + timedelta(minutes=14)).isoformat(),
+                "finished_at": (t0 + timedelta(minutes=15)).isoformat(),
+            },
+            {
+                "id": t_legacy,
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "kind": "routine",
+                "status": "succeeded",
+                "host": "dev-host",
+                "agent_id": "ag_legacy",
+                "runtime": "paseo",
+                "provider": "claude",
+                "reused_agent": False,
+                "created_at": (t0 + timedelta(minutes=2)).isoformat(),
+                "started_at": (t0 + timedelta(minutes=2)).isoformat(),
+                "finished_at": (t0 + timedelta(minutes=4)).isoformat(),
+            },
+        ],
+    )
+
+    IntelligenceSyncRunner(warehouse=warehouse, client=client, account="owner@example.com").sync(now=now)
+    rows = {
+        r["bot_turn_id"]: r
+        for r in warehouse._query_dicts("SELECT bot_turn_id, session_id, match_method FROM @ai_conversation_bot_turns")
+    }
+    for tid in (t_warm_1, t_warm_2, t_warm_3):
+        assert rows[tid]["session_id"] == "sess-warm"
+        assert rows[tid]["match_method"] == "paseo_turn_header"
+    assert rows[t_legacy]["session_id"] == "sess-no-header"
+    assert rows[t_legacy]["match_method"] == "paseo_cwd_window"
+
+
+def test_overlapping_container_turns_match_by_turn_header_in_both_views(warehouse) -> None:
+    """Two overlapping container bot turns on the same host and provider in /work/bot
+    whose times favor the wrong pairing must still match by Turn header in both
+    marts_ai_conversations.bot_turns and marts_ai_conversations.sessions.
+    """
+    _provision(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    t0 = now - timedelta(hours=1)
+    cturn_a = "c1c1c1c1-1111-4111-8111-111111111111"
+    cturn_b = "c2c2c2c2-2222-4222-8222-222222222222"
+
+    warehouse.insert_agent_session_events(
+        [
+            # Session for Bot A's container turn, timestamps matching Bot B's turn window.
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="csess-a",
+                event_uuid="ca-1",
+                account="owner@example.com",
+                device="worker-1",
+                seq=1,
+                occurred_at=t0 + timedelta(seconds=15),
+                role="user",
+                event_type="user",
+                subtype="message",
+                cwd="/work/bot",
+                text=f"--- Turn {cturn_a} (bot bot-alpha, message) ---\n\nContainer A",
+                ingested_at=now,
+                sync_version=1,
+            ),
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="csess-a",
+                event_uuid="ca-2",
+                account="owner@example.com",
+                device="worker-1",
+                seq=2,
+                occurred_at=t0 + timedelta(seconds=75),
+                role="assistant",
+                event_type="assistant",
+                subtype="message",
+                cwd="/work/bot",
+                text="Reply A",
+                ingested_at=now,
+                sync_version=1,
+            ),
+            # Session for Bot B's container turn, timestamps matching Bot A's turn window.
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="csess-b",
+                event_uuid="cb-1",
+                account="owner@example.com",
+                device="worker-1",
+                seq=1,
+                occurred_at=t0,
+                role="user",
+                event_type="user",
+                subtype="message",
+                cwd="/work/bot",
+                text=f"--- Turn {cturn_b} (bot bot-beta, message) ---\n\nContainer B",
+                ingested_at=now,
+                sync_version=1,
+            ),
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="csess-b",
+                event_uuid="cb-2",
+                account="owner@example.com",
+                device="worker-1",
+                seq=2,
+                occurred_at=t0 + timedelta(seconds=60),
+                role="assistant",
+                event_type="assistant",
+                subtype="message",
+                cwd="/work/bot",
+                text="Reply B",
+                ingested_at=now,
+                sync_version=1,
+            ),
+        ]
+    )
+
+    client = FakeIntelligenceSqlClient(
+        bots=[
+            {
+                "id": _BOT_A_ID,
+                "slug": "bot-alpha",
+                "name": "Bot Alpha",
+                "status": "active",
+                "runtime": "container",
+                "host": "worker-1",
+                "provider": "claude",
+                "created_at": t0.isoformat(),
+                "updated_at": now.isoformat(),
+            },
+            {
+                "id": _BOT_B_ID,
+                "slug": "bot-beta",
+                "name": "Bot Beta",
+                "status": "active",
+                "runtime": "container",
+                "host": "worker-1",
+                "provider": "claude",
+                "created_at": t0.isoformat(),
+                "updated_at": now.isoformat(),
+            },
+        ],
+        turns=[
+            {
+                "id": cturn_a,
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "kind": "message",
+                "status": "succeeded",
+                "host": "worker-1",
+                "agent_id": "container-ag-a",
+                "runtime": "container",
+                "container_id": "ir-c1c1c1c1c1c1-g1",
+                "provider": "claude",
+                "created_at": t0.isoformat(),
+                "started_at": t0.isoformat(),
+                "finished_at": (t0 + timedelta(seconds=60)).isoformat(),
+            },
+            {
+                "id": cturn_b,
+                "bot_id": _BOT_B_ID,
+                "thread_id": _THREAD_A,
+                "kind": "message",
+                "status": "succeeded",
+                "host": "worker-1",
+                "agent_id": "container-ag-b",
+                "runtime": "container",
+                "container_id": "ir-c2c2c2c2c2c2-g1",
+                "provider": "claude",
+                "created_at": (t0 + timedelta(seconds=15)).isoformat(),
+                "started_at": (t0 + timedelta(seconds=15)).isoformat(),
+                "finished_at": (t0 + timedelta(seconds=75)).isoformat(),
+            },
+        ],
+    )
+
+    IntelligenceSyncRunner(warehouse=warehouse, client=client, account="owner@example.com").sync(now=now)
+    turns = {
+        r["bot_turn_id"]: r
+        for r in warehouse._query_dicts("SELECT bot_turn_id, session_id FROM @ai_conversation_bot_turns")
+    }
+    assert turns[cturn_a]["session_id"] == "csess-a"
+    assert turns[cturn_b]["session_id"] == "csess-b"
+
+    sessions = {
+        r["session_id"]: r
+        for r in warehouse._query_dicts("SELECT session_id, bot_id, bot_slug FROM @clean_agent_sessions")
+    }
+    assert sessions["csess-a"]["bot_id"] == _BOT_A_ID
+    assert sessions["csess-a"]["bot_slug"] == "bot-alpha"
+    assert sessions["csess-b"]["bot_id"] == _BOT_B_ID
+    assert sessions["csess-b"]["bot_slug"] == "bot-beta"
+
+
+def test_bot_messages_resyncs_changed_rows_in_window_late_retry_and_one_time_repair(warehouse) -> None:
+    """_sync_bot_messages picks up turn_id and steered_at updates inside the recent window,
+    via a late manual Retry outside the window (through changed turns), and once for
+    already-stale historical rows, updating rows in place without moving messages_last_id
+    backwards and propagating updates to timeline.events. Also verifies _sync_bot_turns
+    picks up a failed turn moved back to queued with cleared timestamps.
+    """
+    _provision(warehouse)
+    now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+    old_ts = now - timedelta(days=10)
+    recent_ts = now - timedelta(hours=2)
+
+    turn_old_failed = "f1f1f1f1-1111-4111-8111-111111111111"
+    turn_late_retry = "f2f2f2f2-2222-4222-8222-222222222222"
+    turn_recent_old = "f3f3f3f3-3333-4333-8333-333333333333"
+    turn_recent_new = "f4f4f4f4-4444-4444-8444-444444444444"
+    turn_stale_hist = "f5f5f5f5-5555-4555-8555-555555555555"
+
+    client = FakeIntelligenceSqlClient(
+        bots=[
+            {
+                "id": _BOT_A_ID,
+                "slug": "bot-alpha",
+                "name": "Bot Alpha",
+                "status": "active",
+                "runtime": "paseo",
+                "host": "dev-host",
+                "provider": "claude",
+                "created_at": old_ts.isoformat(),
+                "updated_at": now.isoformat(),
+            }
+        ],
+        turns=[
+            {
+                "id": turn_old_failed,
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "kind": "message",
+                "status": "failed",
+                "outcome": "failed",
+                "host": "dev-host",
+                "agent_id": "",
+                "runtime": "paseo",
+                "provider": "claude",
+                "created_at": old_ts.isoformat(),
+                "started_at": old_ts.isoformat(),
+                "finished_at": (old_ts + timedelta(seconds=5)).isoformat(),
+            },
+            {
+                "id": turn_recent_old,
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "kind": "message",
+                "status": "failed",
+                "outcome": "failed",
+                "host": "dev-host",
+                "agent_id": "",
+                "runtime": "paseo",
+                "provider": "claude",
+                "created_at": recent_ts.isoformat(),
+                "started_at": recent_ts.isoformat(),
+                "finished_at": (recent_ts + timedelta(seconds=5)).isoformat(),
+            },
+        ],
+        messages=[
+            {
+                "id": 1,
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "turn_id": turn_old_failed,
+                "role": "user",
+                "origin_class": "owner",
+                "author": "account:owner",
+                "body": "Old message for late retry",
+                "created_at": old_ts.isoformat(),
+                "steered_at": None,
+            },
+            {
+                "id": 2,
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "turn_id": turn_recent_old,
+                "role": "user",
+                "origin_class": "owner",
+                "author": "account:owner",
+                "body": "Recent message that moves turn",
+                "created_at": recent_ts.isoformat(),
+                "steered_at": None,
+            },
+            {
+                "id": 3,
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "turn_id": turn_recent_old,
+                "role": "user",
+                "origin_class": "owner",
+                "author": "account:owner",
+                "body": "Recent steered message",
+                "created_at": (recent_ts + timedelta(minutes=1)).isoformat(),
+                "steered_at": None,
+            },
+        ],
+    )
+
+    def _run_timeline() -> None:
+        engine = TimelineSyncEngine(
+            source_url=warehouse._database_url,
+            source_schema=warehouse._schema,
+            dest_schema=warehouse._schema,
+            adapters=(adapter_by_name("intelligence_bot_message"),),
+        )
+        try:
+            engine.run()
+        finally:
+            engine.close()
+
+    runner = IntelligenceSyncRunner(warehouse=warehouse, client=client, account="owner@example.com")
+    runner.sync(now=now)
+    _run_timeline()
+
+    # Mutate upstream:
+    # 1. Recent message 2 moves to turn_recent_new; message 3 gets steered_at.
+    # 2. Old message 1 (10 days old!) moves to new turn_late_retry (late manual Retry).
+    # 3. Old failed turn_old_failed transitions back from failed -> queued with cleared timestamps!
+    now2 = now + timedelta(minutes=5)
+    client.turns[0]["status"] = "queued"
+    client.turns[0]["outcome"] = ""
+    client.turns[0]["started_at"] = None
+    client.turns[0]["finished_at"] = None
+    client.turns[0]["settled_at"] = None
+    client.turns.append(
+        {
+            "id": turn_late_retry,
+            "bot_id": _BOT_A_ID,
+            "thread_id": _THREAD_A,
+            "kind": "goal",
+            "status": "queued",
+            "host": "dev-host",
+            "agent_id": "",
+            "runtime": "paseo",
+            "provider": "claude",
+            "created_at": now2.isoformat(),
+        }
+    )
+    client.messages[0]["turn_id"] = turn_late_retry
+    client.messages[1]["turn_id"] = turn_recent_new
+    client.messages[2]["steered_at"] = now2.isoformat()
+
+    runner.sync(now=now2)
+    _run_timeline()
+
+    msgs = {
+        r["message_id"]: r
+        for r in warehouse._query_dicts("SELECT message_id, turn_id, steered_at FROM @intelligence_bot_messages")
+    }
+    assert len(msgs) == 3  # updated in place, no duplicates
+    assert msgs[1]["turn_id"] == turn_late_retry
+    assert msgs[2]["turn_id"] == turn_recent_new
+    assert msgs[3]["steered_at"] == now2
+
+    # Check failed -> queued turn was picked up despite cleared timestamps.
+    t_row = warehouse._query_dicts(
+        "SELECT status, outcome FROM @intelligence_bot_turns WHERE turn_id = %s",
+        (turn_old_failed,),
+    )[0]
+    assert t_row["status"] == "queued"
+    assert t_row["outcome"] == ""
+
+    # Check messages_last_id never moved backwards.
+    state = warehouse.load_intelligence_sync_state(account="owner@example.com")
+    assert state["messages_last_id"] == 3
+
+    # Check timeline.events reflects updated turn_id.
+    tl_rows = {
+        r["event_id"]: r["metadata"]
+        for r in warehouse._query_dicts(
+            "SELECT event_id, metadata FROM @timeline_events WHERE adapter = 'intelligence_bot_message'"
+        )
+    }
+    assert tl_rows["owner@example.com|1"]["turn_id"] == turn_late_retry
+    assert tl_rows["owner@example.com|2"]["turn_id"] == turn_recent_new
+
+    # Simulate an already-stale historical row (pre-existing state before one-time repair ran).
+    client.messages[0]["turn_id"] = turn_stale_hist
+    warehouse._command(
+        "UPDATE @intelligence_sync_state SET messages_repaired_at = '1970-01-01 00:00:00+00'::timestamptz WHERE account = %s",
+        ("owner@example.com",),
+    )
+    now3 = now2 + timedelta(minutes=5)
+    runner.sync(now=now3)
+    msg1 = warehouse._query_dicts(
+        "SELECT turn_id FROM @intelligence_bot_messages WHERE message_id = 1"
+    )[0]
+    assert msg1["turn_id"] == turn_stale_hist
+    state_after = warehouse.load_intelligence_sync_state(account="owner@example.com")
+    assert state_after["messages_last_id"] == 3
+    assert datetime.fromisoformat(str(state_after["messages_repaired_at"]).replace(" ", "T")) == now3
+
+    # A subsequent sync must NOT re-run the full historical repair scan.
+    queries_before = len(client.queries)
+    runner.sync(now=now3 + timedelta(minutes=5))
+    new_queries = client.queries[queries_before:]
+    assert not any("WHERE id > 0 AND id <= 3" in " ".join(q.split()) for q in new_queries)
+
+
+def test_bot_session_coverage_ignores_never_started_turns_but_flags_real_gaps_and_unexpected_succeeded(
+    warehouse,
+) -> None:
+    """Failed/canceled turns with no agent_id never started and must not fail coverage or
+    lower coverage_pct, while remaining visible in never_started_turns. Finished turns with
+    an agent_id (or succeeded turns with no agent_id) older than 2h must still be failing.
+    """
+    _provision(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    old = now - timedelta(hours=4)
+
+    turn_ok = "d1d1d1d1-1111-4111-8111-111111111111"
+    turn_never_failed = "d2d2d2d2-2222-4222-8222-222222222222"
+    turn_never_canceled = "d3d3d3d3-3333-4333-8333-333333333333"
+    turn_real_gap = "d4d4d4d4-4444-4444-8444-444444444444"
+    turn_unexpected_ok = "d5d5d5d5-5555-4555-8555-555555555555"
+
+    warehouse.insert_agent_session_events(
+        [
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="sess-cov-ok",
+                event_uuid="cov-1",
+                account="owner@example.com",
+                device="dev-host",
+                seq=1,
+                occurred_at=old,
+                role="user",
+                event_type="user",
+                subtype="message",
+                cwd=f"/home/dev/.local/share/intelligence/bots/{_BOT_A_ID}",
+                text=f"--- Turn {turn_ok} (bot bot-alpha, message) ---\n\nHi",
+                ingested_at=now,
+                sync_version=1,
+            ),
+        ]
+    )
+
+    client = FakeIntelligenceSqlClient(
+        bots=[
+            {
+                "id": _BOT_A_ID,
+                "slug": "bot-alpha",
+                "name": "Bot Alpha",
+                "status": "active",
+                "runtime": "paseo",
+                "host": "dev-host",
+                "provider": "claude",
+                "created_at": old.isoformat(),
+                "updated_at": now.isoformat(),
+            },
+            {
+                "id": _BOT_B_ID,
+                "slug": "bot-beta",
+                "name": "Bot Beta",
+                "status": "active",
+                "runtime": "paseo",
+                "host": "dev-host",
+                "provider": "claude",
+                "created_at": old.isoformat(),
+                "updated_at": now.isoformat(),
+            },
+            {
+                "id": _BOT_C_ID,
+                "slug": "bot-gamma",
+                "name": "Bot Gamma",
+                "status": "active",
+                "runtime": "paseo",
+                "host": "dev-host",
+                "provider": "claude",
+                "created_at": old.isoformat(),
+                "updated_at": now.isoformat(),
+            },
+        ],
+        turns=[
+            # Bot A: 1 matched turn + 2 never-started turns (failed & canceled, no agent_id) -> OK, 100%
+            {
+                "id": turn_ok,
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "kind": "message",
+                "status": "succeeded",
+                "host": "dev-host",
+                "agent_id": "ag_cov_ok",
+                "runtime": "paseo",
+                "provider": "claude",
+                "created_at": old.isoformat(),
+                "started_at": old.isoformat(),
+                "finished_at": (old + timedelta(minutes=1)).isoformat(),
+            },
+            {
+                "id": turn_never_failed,
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "kind": "message",
+                "status": "failed",
+                "outcome": "failed",
+                "host": "",
+                "agent_id": "",
+                "runtime": "paseo",
+                "provider": "claude",
+                "created_at": old.isoformat(),
+                "finished_at": (old + timedelta(minutes=1)).isoformat(),
+            },
+            {
+                "id": turn_never_canceled,
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "kind": "routine",
+                "status": "canceled",
+                "outcome": "canceled",
+                "host": "",
+                "agent_id": "",
+                "runtime": "paseo",
+                "provider": "claude",
+                "created_at": old.isoformat(),
+                "finished_at": (old + timedelta(minutes=1)).isoformat(),
+            },
+            # Bot B: 1 finished turn WITH agent_id and no session > 2h old -> FAILING
+            {
+                "id": turn_real_gap,
+                "bot_id": _BOT_B_ID,
+                "thread_id": _THREAD_A,
+                "kind": "message",
+                "status": "failed",
+                "outcome": "failed",
+                "host": "dev-host",
+                "agent_id": "ag_cov_missing",
+                "runtime": "paseo",
+                "provider": "claude",
+                "created_at": old.isoformat(),
+                "started_at": old.isoformat(),
+                "finished_at": (old + timedelta(minutes=1)).isoformat(),
+            },
+            # Bot C: 1 SUCCEEDED turn with NO agent_id > 2h old -> unexpected, must NOT be hidden -> FAILING
+            {
+                "id": turn_unexpected_ok,
+                "bot_id": _BOT_C_ID,
+                "thread_id": _THREAD_A,
+                "kind": "message",
+                "status": "succeeded",
+                "outcome": "replied",
+                "host": "dev-host",
+                "agent_id": "",
+                "runtime": "paseo",
+                "provider": "claude",
+                "created_at": old.isoformat(),
+                "started_at": old.isoformat(),
+                "finished_at": (old + timedelta(minutes=1)).isoformat(),
+            },
+        ],
+    )
+
+    IntelligenceSyncRunner(warehouse=warehouse, client=client, account="owner@example.com").sync(now=now)
+    cov = {
+        r["bot_slug"]: r
+        for r in warehouse._query_dicts("SELECT * FROM @ai_conversation_bot_session_coverage")
+    }
+
+    assert cov["bot-alpha"]["status"] == "ok"
+    assert cov["bot-alpha"]["total_turns"] == 3
+    assert cov["bot-alpha"]["matched_turns"] == 1
+    assert cov["bot-alpha"]["never_started_turns"] == 2
+    assert cov["bot-alpha"]["unmatched_turns"] == 0
+    assert cov["bot-alpha"]["unmatched_finished_older_than_2h"] == 0
+    assert float(cov["bot-alpha"]["coverage_pct"]) == 100.0
+
+    assert cov["bot-beta"]["status"] == "failing"
+    assert cov["bot-beta"]["never_started_turns"] == 0
+    assert cov["bot-beta"]["unmatched_turns"] == 1
+    assert cov["bot-beta"]["unmatched_finished_older_than_2h"] == 1
+    assert float(cov["bot-beta"]["coverage_pct"]) == 0.0
+
+    assert cov["bot-gamma"]["status"] == "failing"
+    assert cov["bot-gamma"]["never_started_turns"] == 0
+    assert cov["bot-gamma"]["unmatched_turns"] == 1
+    assert cov["bot-gamma"]["unmatched_finished_older_than_2h"] == 1
+    assert float(cov["bot-gamma"]["coverage_pct"]) == 0.0
 
 
