@@ -229,7 +229,7 @@ func (s *PostgresStore) CreateRequest(ctx context.Context, input CreateRequestIn
 		// twice). The replacement it names still has to be closed out, and
 		// applyReplacement is a no-op when that already happened.
 		if input.Replaces != nil {
-			if err := s.applyReplacementStandalone(ctx, existing.ID, *input.Replaces, input.RequestedBy); err != nil {
+			if err := s.applyReplacementStandalone(ctx, existing.ID, *input.Replaces, input.RequestedBy, input.RequestedByPrincipal); err != nil {
 				return Request{}, err
 			}
 			return s.GetRequest(ctx, existing.ID, AllMutations)
@@ -342,14 +342,14 @@ func (s *PostgresStore) CreateRequest(ctx context.Context, input CreateRequestIn
 	// the new proposal and the old one's withdrawal are one fact. If the old
 	// request turns out to have been approved, nothing is created.
 	if input.Replaces != nil {
-		if err := applyReplacement(ctx, tx, requestID, *input.Replaces, input.RequestedBy, now); err != nil {
+		if err := applyReplacement(ctx, tx, requestID, *input.Replaces, input.RequestedBy, input.RequestedByPrincipal, now); err != nil {
 			return Request{}, err
 		}
 	}
 	// Still pending (no policy approved it), the proposer's own active
 	// auto_approve token may: last, after every other lock this transaction
 	// takes, so the token's lock follows the request's as it does everywhere.
-	autoApprovedBy, refusals, err := autoApproveWithToken(ctx, tx, requestID, input.RequestedByTokenID, input.RequestedBy, now)
+	autoApprovedBy, refusals, err := autoApproveWithToken(ctx, tx, requestID, input.RequestedByTokenID, input.RequestedByPrincipal, input.RequestedBy, now)
 	if err != nil {
 		return Request{}, fmt.Errorf("auto-approve with an approval token: %w", err)
 	}

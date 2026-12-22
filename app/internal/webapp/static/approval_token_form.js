@@ -334,7 +334,7 @@ export function renderApprovalForm(detail, options = {}) {
   field("Max mutations", textInput(form.maxMutations, "no cap"), (v) => { form.maxMutations = v; });
   field("Max mutations per request", textInput(form.maxMutationsPerRequest, "no cap"), (v) => { form.maxMutationsPerRequest = v; });
   field("Proposer token ids", textInput(form.proposerTokenIds, "comma-separated"), (v) => { form.proposerTokenIds = v; });
-  field("Proposer principals", textInput(form.proposerPrincipals, "workflow:<id>, …"), (v) => { form.proposerPrincipals = v; });
+  field("Proposer principals", textInput(form.proposerPrincipals, "workflow:<id>, bot:<id>, …"), (v) => { form.proposerPrincipals = v; });
 
   const excludeWrap = h("div", "atf-exclude-wrap");
   excludeSelfInput = checkbox(form.excludeSelf);

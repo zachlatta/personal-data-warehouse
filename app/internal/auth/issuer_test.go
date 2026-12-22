@@ -52,12 +52,12 @@ func TestOnlyAnIssuerReachesTheChildrenAPI(t *testing.T) {
 }
 
 func TestWorkflowPrincipalsAreNarrowlySpelled(t *testing.T) {
-	for _, good := range []string{"workflow:heating", "workflow:feed-picks", "workflow:a", "workflow:wf_1.2"} {
+	for _, good := range []string{"workflow:heating", "workflow:feed-picks", "workflow:a", "workflow:wf_1.2", "bot:alpha", "bot:bot-1", "bot:a", "bot:bot_1.2"} {
 		if !ValidWorkflowPrincipal(good) {
 			t.Fatalf("%q should be a valid principal", good)
 		}
 	}
-	for _, bad := range []string{"", "workflow:", "heating", "token:abc", "workflow:Heating", "workflow:a b", "workflow:*", "workflow:../x", "workflow:" + strings.Repeat("a", 129)} {
+	for _, bad := range []string{"", "workflow:", "bot:", "heating", "token:abc", "workflow:Heating", "bot:Alpha", "workflow:a b", "bot:a b", "workflow:*", "bot:*", "workflow:../x", "bot:../x", "workflow:" + strings.Repeat("a", 129), "bot:" + strings.Repeat("a", 129)} {
 		if ValidWorkflowPrincipal(bad) {
 			t.Fatalf("%q must not be a valid principal", bad)
 		}

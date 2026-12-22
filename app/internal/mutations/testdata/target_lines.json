@@ -147,6 +147,33 @@
       }
     },
     {
+      "operation": "resideo.set_thermostat",
+      "provider": "resideo",
+      "tier": "standard",
+      "escalatable": false,
+      "escalation_description": "",
+      "targets": {
+        "action": "Set the thermostat",
+        "any": "Set the thermostat to ANY temperature",
+        "dimensions": [
+          {
+            "name": "device",
+            "label": "Device ID",
+            "only": "only device",
+            "format": "id",
+            "example": "THERMOSTAT01"
+          },
+          {
+            "name": "temperature",
+            "label": "Temperature range (°F)",
+            "only": "temperature",
+            "format": "temp_range",
+            "example": "55-72"
+          }
+        ]
+      }
+    },
+    {
       "operation": "slack.send_message",
       "provider": "slack",
       "tier": "explicit_opt_in",
@@ -645,6 +672,51 @@
           "operation": "android_messages.send_message",
           "kind": "only",
           "text": "Send texts, only to +1 555 555 0123"
+        }
+      ]
+    },
+    {
+      "name": "unconstrained thermostat says any temperature",
+      "spec": {
+        "scope": "operations",
+        "operations": [
+          "resideo.set_thermostat"
+        ],
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": [
+        {
+          "operation": "resideo.set_thermostat",
+          "kind": "any",
+          "text": "Set the thermostat to ANY temperature"
+        }
+      ]
+    },
+    {
+      "name": "constrained thermostat shows temperature range",
+      "spec": {
+        "scope": "operations",
+        "operations": [
+          "resideo.set_thermostat"
+        ],
+        "constraints": {
+          "resideo.set_thermostat": {
+            "temperature": [
+              "55-72"
+            ]
+          }
+        },
+        "max_approvals": 0,
+        "max_mutations": 0,
+        "max_mutations_per_request": 0
+      },
+      "lines": [
+        {
+          "operation": "resideo.set_thermostat",
+          "kind": "only",
+          "text": "Set the thermostat, temperature 55-72°F"
         }
       ]
     }

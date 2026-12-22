@@ -263,7 +263,7 @@ func (s *Service) apiApprovalTokenRequests(w http.ResponseWriter, r *http.Reques
 			apiError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 			return
 		}
-		owner := ApprovalTokenOwner{TokenID: principal.TokenID, Root: principal.Scope == auth.ScopeRoot && principal.TokenID == ""}
+		owner := ApprovalTokenOwner{TokenID: principal.TokenID, Principal: principal.ParentPrincipal, Root: principal.Scope == auth.ScopeRoot && principal.TokenID == ""}
 		token, err := store.WithdrawApprovalToken(r.Context(), parts[0], ApprovalTokenWithdrawInput{
 			Reason:            body.Reason,
 			ReplacedByTokenID: body.ReplacedByTokenID,
@@ -288,7 +288,7 @@ func (s *Service) apiApprovalTokenRequests(w http.ResponseWriter, r *http.Reques
 			apiError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 			return
 		}
-		claimer := ApprovalTokenClaimer{TokenID: principal.TokenID, IsRoot: principal.Scope == auth.ScopeRoot}
+		claimer := ApprovalTokenClaimer{TokenID: principal.TokenID, Principal: principal.ParentPrincipal, IsRoot: principal.Scope == auth.ScopeRoot}
 		token, raw, err := store.ClaimApprovalToken(r.Context(), parts[0], body.ClaimSecret, claimer, now)
 		if errors.Is(err, ErrApprovalTokenPending) {
 			apiJSON(w, http.StatusAccepted, map[string]any{

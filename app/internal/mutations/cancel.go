@@ -30,13 +30,83 @@ type CancelMutationInput struct {
 type CancelInput struct {
 	Actor  string
 	Reason string
-	// ProposerTokenID, when set, limits the cancel to a request that token
-	// proposed; empty means a reviewer is cancelling.
-	ProposerTokenID string
+	// ProposerTokenID and ProposerPrincipal, when set, limit the cancel to a
+	// request that principal (or, when the request has none, that token)
+	// proposed; both empty means a reviewer is cancelling.
+	ProposerTokenID   string
+	ProposerPrincipal string
 }
 
 type cancelStore interface {
 	CancelRequest(ctx context.Context, id string, input CancelInput) (Request, error)
+}
+
+type assignPrincipalStore interface {
+	AssignRequestPrincipal(ctx context.Context, id, principal, actor string) (Request, error)
+}
+
+// AssignRequestPrincipal binds a pre-principal request (requested_by_principal
+// == '') to a verified principal (workflow:<id> or bot:<id>) on a reviewer's
+// authority so that principal can cancel or withdraw it without granting
+// access to other callers on a shared token. Idempotent when already bound to
+// the same principal; refuses to overwrite a different principal.
+func (s *PostgresStore) AssignRequestPrincipal(ctx context.Context, id, principal, actor string) (Request, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	principal = strings.TrimSpace(principal)
+	if !auth.ValidPrincipal(principal) {
+		return Request{}, invalidProposalInput(fmt.Errorf("principal %q must be spelled workflow:<id> or bot:<id>", principal))
+	}
+	if err := s.EnsureTables(ctx); err != nil {
+		return Request{}, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Request{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var status, existing string
+	err = queryRowContext(ctx, tx, `SELECT status, requested_by_principal FROM @upstream_mutation_requests WHERE id = $1 FOR UPDATE`, id).Scan(&status, &existing)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Request{}, ErrNotFound
+	}
+	if err != nil {
+		return Request{}, err
+	}
+	if existing != "" && existing != principal {
+		return Request{}, &RequestStateError{RequestID: id, Status: status, Message: fmt.Sprintf("request %s is already bound to %s", id, existing)}
+	}
+	if existing == "" {
+		now := time.Now().UTC()
+		if _, err := execContext(ctx, tx, `UPDATE @upstream_mutation_requests SET requested_by_principal = $2, updated_at = $3 WHERE id = $1`, id, principal, now); err != nil {
+			return Request{}, err
+		}
+		if err := appendRequestEvent(ctx, tx, id, "principal_assigned", "human", actor, map[string]any{
+			"requested_by_principal": principal,
+		}); err != nil {
+			return Request{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Request{}, err
+	}
+	return s.GetRequest(ctx, id, AllMutations)
+}
+
+// AssignRequestPrincipal binds a request with no principal to principal (reviewer only).
+func (s *Service) AssignRequestPrincipal(ctx context.Context, id, principal, actor string) (Request, error) {
+	store, ok := s.store.(assignPrincipalStore)
+	if !ok {
+		return Request{}, errors.New("assigning a principal needs the Postgres store")
+	}
+	if strings.TrimSpace(id) == "" {
+		return Request{}, invalidProposalInput(errors.New("request_id is required"))
+	}
+	request, err := store.AssignRequestPrincipal(ctx, strings.TrimSpace(id), principal, actor)
+	if errors.Is(err, ErrNotFound) {
+		return Request{}, ErrNotFound
+	}
+	return request, err
 }
 
 func (s *PostgresStore) CancelRequest(ctx context.Context, id string, input CancelInput) (Request, error) {
@@ -72,19 +142,26 @@ func (s *PostgresStore) CancelRequest(ctx context.Context, id string, input Canc
 	if err := rows.Err(); err != nil {
 		return Request{}, err
 	}
-	var status, tokenID string
-	err = queryRowContext(ctx, tx, `SELECT status, requested_by_token_id FROM @upstream_mutation_requests WHERE id = $1 FOR UPDATE`, id).Scan(&status, &tokenID)
+	var status, tokenID, reqPrincipal string
+	err = queryRowContext(ctx, tx, `SELECT status, requested_by_token_id, requested_by_principal FROM @upstream_mutation_requests WHERE id = $1 FOR UPDATE`, id).Scan(&status, &tokenID, &reqPrincipal)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Request{}, ErrNotFound
 	}
 	if err != nil {
 		return Request{}, err
 	}
-	if input.ProposerTokenID != "" && (tokenID == "" || tokenID != input.ProposerTokenID) {
-		return Request{}, &RequestStateError{RequestID: id, Status: status, Message: "only the token that proposed this request (or Zach) can cancel it"}
+	isAgent := input.ProposerTokenID != "" || input.ProposerPrincipal != ""
+	if isAgent {
+		if reqPrincipal != "" {
+			if input.ProposerPrincipal == "" || input.ProposerPrincipal != reqPrincipal {
+				return Request{}, &RequestStateError{RequestID: id, Status: status, Message: fmt.Sprintf("only %s (or Zach) can cancel this request", reqPrincipal)}
+			}
+		} else if tokenID == "" || input.ProposerTokenID == "" || tokenID != input.ProposerTokenID {
+			return Request{}, &RequestStateError{RequestID: id, Status: status, Message: "only the token that proposed this request (or Zach) can cancel it"}
+		}
 	}
 	actor := humanActor(input.Actor)
-	if input.ProposerTokenID != "" {
+	if isAgent {
 		actor.Type = "agent"
 	}
 	if err := writeCancel(ctx, tx, id, status, locked, actor, input.Reason, time.Now().UTC()); err != nil {
@@ -116,13 +193,19 @@ func (s *Service) CancelRequest(ctx context.Context, id string, input CancelInpu
 	return request, err
 }
 
-// CancelMutation is the agent tool: only the proposing token may cancel.
+// CancelMutation is the agent tool: only the proposing principal (or token,
+// for requests without a principal) may cancel.
 func (s *Service) CancelMutation(ctx context.Context, in CancelMutationInput) (WithdrawResponse, error) {
 	principal, ok := auth.PrincipalFromContext(ctx)
-	if !ok || principal.TokenID == "" {
-		return WithdrawResponse{}, invalidProposalInput(errors.New("cancel_mutation needs an issued token: only the token that proposed a request can cancel it"))
+	if !ok || (principal.TokenID == "" && principal.ParentPrincipal == "") {
+		return WithdrawResponse{}, invalidProposalInput(errors.New("cancel_mutation needs an issued token: only the principal or token that proposed a request can cancel it"))
 	}
-	request, err := s.CancelRequest(ctx, in.RequestID, CancelInput{Actor: requestActor(ctx), Reason: in.Reason, ProposerTokenID: principal.TokenID})
+	request, err := s.CancelRequest(ctx, in.RequestID, CancelInput{
+		Actor:             requestActor(ctx),
+		Reason:            in.Reason,
+		ProposerTokenID:   principal.TokenID,
+		ProposerPrincipal: principal.ParentPrincipal,
+	})
 	if err != nil {
 		return WithdrawResponse{}, err
 	}

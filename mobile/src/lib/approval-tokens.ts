@@ -132,7 +132,7 @@ export type TargetNames = Record<string, string[]>;
 // name after a value, never instead of it.
 export function displayTargetValue(format: string, value: string, names: TargetNames = {}): string {
   const m = format === 'phone' ? /^\+1(\d{3})(\d{3})(\d{4})$/.exec(value) : null;
-  const shown = m ? `+1 ${m[1]} ${m[2]} ${m[3]}` : value;
+  const shown = m ? `+1 ${m[1]} ${m[2]} ${m[3]}` : format === 'temp_range' ? `${value}°F` : value;
   const who = names[value] ?? [];
   return who.length ? `${shown} (${who.join(' / ')})` : shown;
 }
@@ -159,9 +159,10 @@ export function approvalTargetLines(spec: ApprovalTokenSpec, tiers: DelegationTi
     const entry = tiers.find((t) => t.operation === operation);
     if (!entry?.targets) continue;
     const highRisk = entry.tier === 'explicit_opt_in' || (spec.high_risk_operations ?? []).includes(operation);
+    const reachesTarget = highRisk || !entry.targets.none;
     const limits = constraints[operation];
-    if (!limits && !(highRisk && named)) continue;
-    if (!highRisk && named) out.push({ operation, kind: 'none', text: entry.targets.none ?? '' });
+    if (!limits && !(reachesTarget && named)) continue;
+    if (!reachesTarget && named) out.push({ operation, kind: 'none', text: entry.targets.none ?? '' });
     else out.push({ operation, ...targetLine(entry.targets, limits ?? {}, names) });
   }
   return [...out.filter((l) => l.kind === 'any'), ...out.filter((l) => l.kind !== 'any')];

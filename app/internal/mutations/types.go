@@ -153,10 +153,11 @@ type RequestReplacement struct {
 // ExpectedRevision (0 = not stated) is required once a reviewer has changed
 // the request, and must match.
 type WithdrawInput struct {
-	Reason           string
-	ReplacedBy       string
-	ExpectedRevision int64
-	Actor            string
+	Reason            string
+	ReplacedBy        string
+	ExpectedRevision  int64
+	Actor             string
+	ProposerPrincipal string
 }
 
 type UpdateGmailEmailMutationInput struct {
@@ -235,7 +236,10 @@ type MutationInput struct {
 	// AttachmentsRaw is the attachments array as proposed on
 	// android_messages.send_message, validated strictly in android_messages.go.
 	AttachmentsRaw any
-	Service        string
+	// LastSeenMessageAt is an optional RFC3339 timestamp naming the latest
+	// incoming text the bot read before drafting an automatic text reply.
+	LastSeenMessageAt string
+	Service           string
 	Chat           string
 	// Raw is the entry as proposed. Types that refuse unknown keys (the Gmail
 	// filter and label types) validate against it.

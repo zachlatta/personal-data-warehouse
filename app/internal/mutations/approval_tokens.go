@@ -486,8 +486,8 @@ func validateApprovalSpec(spec ApprovalTokenSpec) (ApprovalTokenSpec, error) {
 		}
 	}
 	for _, p := range spec.ProposerPrincipals {
-		if !auth.ValidWorkflowPrincipal(p) {
-			return spec, badApprovalInput("proposer principal %q is not workflow:<id>", p)
+		if !auth.ValidPrincipal(p) {
+			return spec, badApprovalInput("proposer principal %q is not workflow:<id> or bot:<id>", p)
 		}
 	}
 	var err error
@@ -1039,8 +1039,14 @@ func approvalTokenRefusals(token ApprovalToken, f requestFacts, action, restoreI
 	if action != "" && !slices.Contains(token.GrantedActions, action) {
 		reasons = append(reasons, "this token is not granted "+action)
 	}
-	if action == ApprovalActionAutoApprove && (token.RequestedByTokenID == "" || token.RequestedByTokenID != f.RequestedByTokenID) {
-		reasons = append(reasons, "auto_approve covers only proposals made by the token that asked for it")
+	if action == ApprovalActionAutoApprove {
+		if token.RequestedByPrincipal != "" {
+			if f.RequestedByPrincipal != token.RequestedByPrincipal {
+				reasons = append(reasons, "auto_approve covers only proposals made by "+token.RequestedByPrincipal)
+			}
+		} else if f.RequestedByPrincipal != "" || token.RequestedByTokenID == "" || token.RequestedByTokenID != f.RequestedByTokenID {
+			reasons = append(reasons, "auto_approve covers only proposals made by the token that asked for it")
+		}
 	}
 	reasons = append(reasons, approvalTokenScopeRefusals(token, f, restoreID)...)
 	if action == ApprovalActionApprove || action == ApprovalActionAutoApprove {
@@ -1078,7 +1084,7 @@ func approvalTokenScopeRefusals(token ApprovalToken, f requestFacts, restoreID s
 		reasons = append(reasons, "the request was not proposed by a token this grant names")
 	}
 	if len(g.ProposerPrincipals) > 0 && !slices.Contains(g.ProposerPrincipals, f.RequestedByPrincipal) {
-		reasons = append(reasons, "the request was not proposed by a workflow this grant names")
+		reasons = append(reasons, "the request was not proposed by a principal this grant names")
 	}
 	if g.ExcludeSelf && proposedBySelf(token, f) {
 		reasons = append(reasons, "exclude_self: this token may not decide a request proposed by its own requester, the same workflow, a token from the same issuer, or no proposing token at all")

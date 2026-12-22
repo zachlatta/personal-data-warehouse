@@ -428,3 +428,66 @@ func TestTargetLinesMatchTheSharedFixture(t *testing.T) {
 		}
 	}
 }
+
+func TestThermostatTemperatureRangeConstraints(t *testing.T) {
+	op := ResideoSetThermostatOperation
+	for _, c := range []struct {
+		name    string
+		limits  ApprovalConstraints
+		payload map[string]any
+		refusal string
+	}{
+		{"heat inside range", limit(op, "temperature", "55-72"), map[string]any{"device_id": "DEV1", "heat_setpoint": 68.0, "hold": "permanent"}, ""},
+		{"heat at lower bound", limit(op, "temperature", "55-72"), map[string]any{"device_id": "DEV1", "heat_setpoint": 55.0, "hold": "permanent"}, ""},
+		{"heat at upper bound", limit(op, "temperature", "55-72"), map[string]any{"device_id": "DEV1", "heat_setpoint": 72.0, "hold": "permanent"}, ""},
+		{"heat below range", limit(op, "temperature", "55-72"), map[string]any{"device_id": "DEV1", "heat_setpoint": 54.5, "hold": "permanent"}, "heat_setpoint 54.5°F is outside 55-72°F"},
+		{"heat above range", limit(op, "temperature", "55-72"), map[string]any{"device_id": "DEV1", "heat_setpoint": 73.0, "hold": "permanent"}, "heat_setpoint 73°F is outside 55-72°F"},
+		{"cool outside range", limit(op, "temperature", "55-72"), map[string]any{"device_id": "DEV1", "cool_setpoint": 78.0, "hold": "permanent"}, "cool_setpoint 78°F is outside 55-72°F"},
+		{"both heat and cool inside", limit(op, "temperature", "55-75"), map[string]any{"device_id": "DEV1", "heat_setpoint": 60.0, "cool_setpoint": 72.0, "hold": "permanent"}, ""},
+		{"heat ok cool above", limit(op, "temperature", "55-72"), map[string]any{"device_id": "DEV1", "heat_setpoint": 60.0, "cool_setpoint": 75.0, "hold": "permanent"}, "cool_setpoint 75°F is outside 55-72°F"},
+		{"missing setpoints", limit(op, "temperature", "55-72"), map[string]any{"device_id": "DEV1", "hold": "permanent"}, "no readable temperature setpoint"},
+		{"device matches", limit(op, "device", "DEV1"), map[string]any{"device_id": "DEV1", "heat_setpoint": 65.0, "hold": "permanent"}, ""},
+		{"device mismatch", limit(op, "device", "DEV1"), map[string]any{"device_id": "DEV2", "heat_setpoint": 65.0, "hold": "permanent"}, "DEV2 is not one"},
+		{"degree suffix normalized", limit(op, "temperature", "55..72°F"), map[string]any{"device_id": "DEV1", "heat_setpoint": 65.0, "hold": "permanent"}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := constraintRefusal(c.limits, op, c.payload)
+			if c.refusal == "" && got != "" {
+				t.Fatalf("unexpected refusal: %s", got)
+			}
+			if c.refusal != "" && !strings.Contains(got, c.refusal) {
+				t.Fatalf("refusal = %q, want %q", got, c.refusal)
+			}
+		})
+	}
+	// Narrowing a temperature range: tighter succeeds, wider or dropped fails.
+	asked, err := normalizeApprovalConstraints(limit(op, "temperature", "55-75"))
+	if err != nil {
+		t.Fatalf("normalize asked: %v", err)
+	}
+	keepAll := func(string) bool { return true }
+	if narrowed, err := narrowConstraints(asked, limit(op, "temperature", "60-72"), keepAll); err != nil || narrowed[op]["temperature"][0] != "60-72" {
+		t.Fatalf("narrowed = %v err = %v", narrowed, err)
+	}
+	for name, wider := range map[string]ApprovalConstraints{
+		"lower min":  limit(op, "temperature", "50-75"),
+		"higher max": limit(op, "temperature", "55-80"),
+		"dropped":    limit(op, "device", "DEV1"),
+	} {
+		if _, err := narrowConstraints(asked, wider, keepAll); err == nil {
+			t.Errorf("%s: widening or dropping a temperature range should fail", name)
+		}
+	}
+	// Multiple ranges or inverted range rejected.
+	for _, bad := range []ApprovalConstraints{
+		limit(op, "temperature", "55-72", "60-70"),
+		limit(op, "temperature", "72-55"),
+		limit(op, "temperature", "30-72"),
+		limit(op, "temperature", "55-100"),
+		limit(op, "temperature", "warm"),
+	} {
+		if _, err := normalizeApprovalConstraints(bad); err == nil {
+			t.Errorf("bad range %v should fail", bad)
+		}
+	}
+}

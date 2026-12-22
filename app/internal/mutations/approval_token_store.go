@@ -93,6 +93,14 @@ var approvalTokenSchemaStatements = []string{
 		created_at timestamptz NOT NULL DEFAULT now()
 	)`,
 	`CREATE INDEX IF NOT EXISTS mutation_approval_token_inline_attempts_token_idx ON @mutation_approval_token_inline_attempts (token_id, created_at DESC)`,
+	`CREATE TABLE IF NOT EXISTS @automatic_text_blocks (
+		recipient text PRIMARY KEY,
+		stop_message_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
+		stop_message_text text NOT NULL DEFAULT '',
+		cleared_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
+		cleared_by text NOT NULL DEFAULT '',
+		updated_at timestamptz NOT NULL DEFAULT now()
+	)`,
 }
 
 // approvalTokenSecretsSchemaCreateStatement creates the private schema the
@@ -314,7 +322,7 @@ func (s *PostgresStore) CreateApprovalTokenRequest(ctx context.Context, in newAp
 		return ApprovalToken{}, "", err
 	}
 	if replacesID != "" {
-		owner := ApprovalTokenOwner{TokenID: in.TokenID, Root: in.IsRoot}
+		owner := ApprovalTokenOwner{TokenID: in.TokenID, Principal: in.Principal, Root: in.IsRoot}
 		if err := applyApprovalTokenReplacement(ctx, tx, id, replacesID, replacesReason, in.Client, owner, now); err != nil {
 			return ApprovalToken{}, "", err
 		}
@@ -353,13 +361,21 @@ const (
 	approvalTokenAskLockPrefix  = "pdw_approval_token_ask:"
 )
 
+func approvalTokenAskRateKey(in newApprovalTokenRow) (column, key, extraFilter string) {
+	switch {
+	case in.Principal != "":
+		return "requested_by_principal", in.Principal, ""
+	case in.TokenID != "":
+		return "requested_by_token_id", in.TokenID, " AND requested_by_principal = ''"
+	default:
+		return "requested_by_client", in.Client, " AND requested_by_token_id = '' AND requested_by_principal = ''"
+	}
+}
+
 // lockApprovalTokenAskRate serializes a requester's pending/hourly count with
 // the insert that follows it.
 func lockApprovalTokenAskRate(ctx context.Context, tx *sql.Tx, in newApprovalTokenRow) error {
-	column, key := "requested_by_token_id", in.TokenID
-	if key == "" {
-		column, key = "requested_by_client", in.Client
-	}
+	column, key, _ := approvalTokenAskRateKey(in)
 	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, approvalTokenAskLockPrefix+column+":"+key)
 	return err
 }
@@ -369,19 +385,12 @@ func lockApprovalTokenAskRate(ctx context.Context, tx *sql.Tx, in newApprovalTok
 // approvalTokenMaxHourlyAsks times in the last hour. Caller holds
 // lockApprovalTokenAskRate.
 func checkApprovalTokenAskRateLocked(ctx context.Context, tx *sql.Tx, in newApprovalTokenRow, now time.Time) error {
-	column, key := "requested_by_token_id", in.TokenID
-	if key == "" {
-		column, key = "requested_by_client", in.Client
-	}
-	tokenFilter := ""
-	if column == "requested_by_client" {
-		tokenFilter = " AND requested_by_token_id = ''"
-	}
+	column, key, extraFilter := approvalTokenAskRateKey(in)
 	var pending, hourly int
 	if err := queryRowContext(ctx, tx, `
 		SELECT count(*) FILTER (WHERE status = 'pending' AND request_expires_at > $2),
 		       count(*) FILTER (WHERE created_at > $3)
-		FROM @mutation_approval_tokens WHERE `+column+` = $1`+tokenFilter, key, now, now.Add(-time.Hour)).Scan(&pending, &hourly); err != nil {
+		FROM @mutation_approval_tokens WHERE `+column+` = $1`+extraFilter, key, now, now.Add(-time.Hour)).Scan(&pending, &hourly); err != nil {
 		return err
 	}
 	switch {
@@ -407,6 +416,9 @@ func recordApprovalTokenAttemptTx(ctx context.Context, tx *sql.Tx, tokenID, outc
 func checkApprovalTokenOwnership(token ApprovalToken, owner ApprovalTokenOwner, verb string) error {
 	if owner.owns(token) {
 		return nil
+	}
+	if token.RequestedByPrincipal != "" {
+		return &ApprovalTokenInputError{Status: http.StatusForbidden, Message: fmt.Sprintf("only %s, which asked for this approval token, can %s it", token.RequestedByPrincipal, verb)}
 	}
 	if token.RequestedByTokenID != "" {
 		return &ApprovalTokenInputError{Status: http.StatusForbidden, Message: fmt.Sprintf("only the token that asked for this approval token can %s it", verb)}
@@ -669,19 +681,27 @@ func (s *PostgresStore) CountUnclaimedApprovedRequestsForToken(ctx context.Conte
 	return n, err
 }
 
-// ApprovalTokenOwner is who may read a token request: the issued token (or
-// OAuth grant) that asked, or the master secret for a request it made.
+// ApprovalTokenOwner is who may read, withdraw or replace a token request:
+// the verified principal (bot:<id> / workflow:<id>) that asked, or for a
+// request without one, the issued token (or OAuth grant) that asked, or the
+// master secret for a request it made.
 type ApprovalTokenOwner struct {
-	TokenID string
-	Root    bool
+	TokenID   string
+	Principal string
+	Root      bool
 }
 
-// owns reports whether owner asked for token: a recorded requester token
-// must match exactly; a request the master secret made is readable only by
-// the master secret. A self-declared client name never decides it.
+// owns reports whether owner asked for token: a recorded principal must match
+// exactly (so short-lived per-turn child tokens of the same bot share
+// ownership while other bots never do); otherwise a recorded requester token
+// must match with no principal; a request the master secret made is readable
+// only by the master secret. A self-declared client name never decides it.
 func (o ApprovalTokenOwner) owns(token ApprovalToken) bool {
+	if token.RequestedByPrincipal != "" {
+		return o.Principal != "" && o.Principal == token.RequestedByPrincipal
+	}
 	if token.RequestedByTokenID != "" {
-		return o.TokenID != "" && o.TokenID == token.RequestedByTokenID
+		return o.Principal == "" && o.TokenID != "" && o.TokenID == token.RequestedByTokenID
 	}
 	return o.Root
 }
@@ -697,14 +717,16 @@ func (s *PostgresStore) ApprovalTokenIDsWithPrefix(ctx context.Context, prefix s
 	if err := s.EnsureTables(ctx); err != nil {
 		return nil, err
 	}
-	if owner.TokenID == "" && !owner.Root {
+	if owner.Principal == "" && owner.TokenID == "" && !owner.Root {
 		return nil, nil
 	}
 	rows, err := queryContext(ctx, s.db, `
 		SELECT id FROM @mutation_approval_tokens
 		WHERE starts_with(id, $1)
-		  AND ((requested_by_token_id <> '' AND requested_by_token_id = $2) OR (requested_by_token_id = '' AND $3))
-		ORDER BY id LIMIT 2`, prefix, owner.TokenID, owner.Root)
+		  AND ((requested_by_principal <> '' AND requested_by_principal = $2)
+		    OR (requested_by_principal = '' AND requested_by_token_id <> '' AND requested_by_token_id = $3 AND $2 = '')
+		    OR (requested_by_principal = '' AND requested_by_token_id = '' AND $4))
+		ORDER BY id LIMIT 2`, prefix, owner.Principal, owner.TokenID, owner.Root)
 	if err != nil {
 		return nil, err
 	}
@@ -1035,8 +1057,9 @@ func (s *PostgresStore) RevokeApprovalToken(ctx context.Context, id, by, reason 
 
 // ApprovalTokenClaimer is who claims: the authenticated requester.
 type ApprovalTokenClaimer struct {
-	TokenID string
-	IsRoot  bool
+	TokenID   string
+	Principal string
+	IsRoot    bool
 }
 
 // ClaimApprovalToken exchanges the claim secret for the approval token, once.
@@ -1044,8 +1067,12 @@ type ApprovalTokenClaimer struct {
 func (s *PostgresStore) ClaimApprovalToken(ctx context.Context, id, claimSecret string, claimer ApprovalTokenClaimer, now time.Time) (ApprovalToken, string, error) {
 	var raw string
 	token, err := s.decideApprovalToken(ctx, id, func(tx *sql.Tx, token ApprovalToken) error {
-		if token.RequestedByTokenID != "" {
-			if claimer.TokenID != token.RequestedByTokenID {
+		if token.RequestedByPrincipal != "" {
+			if claimer.Principal == "" || claimer.Principal != token.RequestedByPrincipal {
+				return &ApprovalTokenInputError{Status: http.StatusForbidden, Message: fmt.Sprintf("only %s, which asked for this approval token, can claim it", token.RequestedByPrincipal)}
+			}
+		} else if token.RequestedByTokenID != "" {
+			if claimer.Principal != "" || claimer.TokenID != token.RequestedByTokenID {
 				return &ApprovalTokenInputError{Status: http.StatusForbidden, Message: "only the token that asked for this approval token can claim it"}
 			}
 		} else if !claimer.IsRoot {
@@ -1288,15 +1315,25 @@ func approvalTokenActor(token ApprovalToken, clientName string, auto bool) revie
 // which spends no budget, and the refusals go back to the proposer, whose own
 // payload they describe. With the kill switch off, or no proposing token,
 // there is nothing to try.
-func autoApproveWithToken(ctx context.Context, tx *sql.Tx, requestID, proposerTokenID, clientName string, now time.Time) (*ApprovalToken, []AutoApproveRefusal, error) {
-	if proposerTokenID == "" || !ApprovalTokensEnabled() {
+func autoApproveWithToken(ctx context.Context, tx *sql.Tx, requestID, proposerTokenID, proposerPrincipal, clientName string, now time.Time) (*ApprovalToken, []AutoApproveRefusal, error) {
+	if (proposerTokenID == "" && proposerPrincipal == "") || !ApprovalTokensEnabled() {
 		return nil, nil, nil
 	}
-	rows, err := queryContext(ctx, tx, `
-		SELECT id FROM @mutation_approval_tokens
-		WHERE status = 'active' AND requested_by_token_id = $1 AND expires_at > $2
-		  AND granted_actions_json @> jsonb_build_array($3::text)
-		ORDER BY created_at ASC, id ASC`, proposerTokenID, now, ApprovalActionAutoApprove)
+	var rows *sql.Rows
+	var err error
+	if proposerPrincipal != "" {
+		rows, err = queryContext(ctx, tx, `
+			SELECT id FROM @mutation_approval_tokens
+			WHERE status = 'active' AND requested_by_principal = $1 AND expires_at > $2
+			  AND granted_actions_json @> jsonb_build_array($3::text)
+			ORDER BY created_at ASC, id ASC`, proposerPrincipal, now, ApprovalActionAutoApprove)
+	} else {
+		rows, err = queryContext(ctx, tx, `
+			SELECT id FROM @mutation_approval_tokens
+			WHERE status = 'active' AND requested_by_principal = '' AND requested_by_token_id = $1 AND expires_at > $2
+			  AND granted_actions_json @> jsonb_build_array($3::text)
+			ORDER BY created_at ASC, id ASC`, proposerTokenID, now, ApprovalActionAutoApprove)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1346,6 +1383,14 @@ func autoApproveWithToken(ctx context.Context, tx *sql.Tx, requestID, proposerTo
 		}
 		if reasons := approvalTokenRefusals(token, f, ApprovalActionAutoApprove, "", now); len(reasons) > 0 {
 			refusals = append(refusals, AutoApproveRefusal{ApprovalTokenID: token.ID, Reasons: reasons})
+			continue
+		}
+		guardReasons, err := automaticTextGuardRefusals(ctx, tx, f, now)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(guardReasons) > 0 {
+			refusals = append(refusals, AutoApproveRefusal{ApprovalTokenID: token.ID, Reasons: guardReasons})
 			continue
 		}
 		if err := writeApproval(ctx, tx, f.ID, f.Status, pendingIDs, approvalTokenActor(token, clientName, true), now); err != nil {
@@ -1489,6 +1534,15 @@ func (s *PostgresStore) UseApprovalToken(ctx context.Context, tokenID string, in
 	}
 	if in.ExpectedRevision != nil && *in.ExpectedRevision != f.Revision {
 		return refuse(http.StatusConflict, []string{fmt.Sprintf("request %s is at revision %d, not the expected %d; read it again", f.ID, f.Revision, *in.ExpectedRevision)}, false)
+	}
+	if in.Action == approvalUseApprove {
+		guardReasons, err := automaticTextGuardRefusals(ctx, tx, f, now)
+		if err != nil {
+			return ApprovalTokenActionResult{}, err
+		}
+		if len(guardReasons) > 0 {
+			return refuse(http.StatusForbidden, guardReasons, false)
+		}
 	}
 	actor := approvalTokenActor(token, in.ClientName, false)
 	// The write runs under a savepoint, so a state conflict ("not pending")

@@ -42,11 +42,12 @@ func (e *RequestStateError) Error() string { return e.Message }
 // approving it serialize: whichever commits second sees the other's status
 // and is refused.
 type requestLock struct {
-	ID           string
-	Status       string
-	Revision     int64
-	SupersededBy string
-	Replaces     string
+	ID                   string
+	Status               string
+	Revision             int64
+	SupersededBy         string
+	Replaces             string
+	RequestedByPrincipal string
 }
 
 func lockRequest(ctx context.Context, tx *sql.Tx, id string) (requestLock, error) {
@@ -56,11 +57,11 @@ func lockRequest(ctx context.Context, tx *sql.Tx, id string) (requestLock, error
 	}
 	var lock requestLock
 	err := queryRowContext(ctx, tx, `
-		SELECT id, status, revision, superseded_by_request_id, replaces_request_id
+		SELECT id, status, revision, superseded_by_request_id, replaces_request_id, requested_by_principal
 		FROM @upstream_mutation_requests
 		WHERE id = $1
 		FOR UPDATE
-	`, id).Scan(&lock.ID, &lock.Status, &lock.Revision, &lock.SupersededBy, &lock.Replaces)
+	`, id).Scan(&lock.ID, &lock.Status, &lock.Revision, &lock.SupersededBy, &lock.Replaces, &lock.RequestedByPrincipal)
 	if errors.Is(err, sql.ErrNoRows) {
 		return requestLock{}, ErrNotFound
 	}
@@ -170,6 +171,9 @@ func (s *PostgresStore) WithdrawRequest(ctx context.Context, id string, input Wi
 	lock, err := lockRequest(ctx, tx, id)
 	if err != nil {
 		return Request{}, err
+	}
+	if lock.RequestedByPrincipal != "" && input.ProposerPrincipal != lock.RequestedByPrincipal {
+		return Request{}, &RequestStateError{RequestID: lock.ID, Status: lock.Status, Revision: lock.Revision, Message: fmt.Sprintf("only %s can withdraw request %s", lock.RequestedByPrincipal, lock.ID)}
 	}
 	if err := checkPendingRevision(lock, input.ExpectedRevision, "withdrawn"); err != nil {
 		return Request{}, err
@@ -299,7 +303,7 @@ func linkReplaces(ctx context.Context, tx *sql.Tx, newID string, old requestLock
 //
 // A replacement that already points at newID is a no-op, so a retried call
 // after a timeout converges instead of failing.
-func applyReplacement(ctx context.Context, tx *sql.Tx, newID string, replacement RequestReplacement, actor string, now time.Time) error {
+func applyReplacement(ctx context.Context, tx *sql.Tx, newID string, replacement RequestReplacement, actor, proposerPrincipal string, now time.Time) error {
 	oldID := strings.TrimSpace(replacement.RequestID)
 	if oldID == newID {
 		return &RequestStateError{RequestID: newID, Status: "", Message: fmt.Sprintf("request %s is the same proposal as %s (identical content), so it cannot replace it; change what is proposed or withdraw it with a reason", newID, oldID)}
@@ -310,6 +314,9 @@ func applyReplacement(ctx context.Context, tx *sql.Tx, newID string, replacement
 			return &RequestStateError{RequestID: oldID, Message: fmt.Sprintf("replaces_request_id %s does not exist", oldID)}
 		}
 		return err
+	}
+	if old.RequestedByPrincipal != "" && proposerPrincipal != old.RequestedByPrincipal {
+		return &RequestStateError{RequestID: old.ID, Status: old.Status, Revision: old.Revision, Message: fmt.Sprintf("only %s can replace request %s", old.RequestedByPrincipal, old.ID)}
 	}
 	if old.SupersededBy == newID {
 		return linkReplaces(ctx, tx, newID, old, replacement.Reason, actor)
@@ -356,7 +363,7 @@ func applyReplacement(ctx context.Context, tx *sql.Tx, newID string, replacement
 // the path where CreateRequest found the proposal already stored (same
 // content, so the same idempotency key) and there is no proposal transaction
 // to ride in.
-func (s *PostgresStore) applyReplacementStandalone(ctx context.Context, newID string, replacement RequestReplacement, actor string) error {
+func (s *PostgresStore) applyReplacementStandalone(ctx context.Context, newID string, replacement RequestReplacement, actor, proposerPrincipal string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -367,7 +374,7 @@ func (s *PostgresStore) applyReplacementStandalone(ctx context.Context, newID st
 			_ = tx.Rollback()
 		}
 	}()
-	if err := applyReplacement(ctx, tx, newID, replacement, actor, time.Now().UTC()); err != nil {
+	if err := applyReplacement(ctx, tx, newID, replacement, actor, proposerPrincipal, time.Now().UTC()); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

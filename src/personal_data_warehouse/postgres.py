@@ -171,6 +171,7 @@ from personal_data_warehouse.schema import (
     COLLATION_HEALTH_COLUMNS,
     PGBACKREST_HEALTH_COLUMNS,
     UPLOADER_HEARTBEAT_COLUMNS,
+    UPLOADER_HEARTBEAT_HISTORY_COLUMNS,
     SOURCE_UPSTREAM_OBSERVATION_COLUMNS,
     SEARCH_REQUEST_TIMING_COLUMNS,
     SEARCH_REQUEST_TIMING_STATE_COLUMNS,
@@ -1816,6 +1817,9 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
     "collation_health": TableSpec(COLLATION_HEALTH_COLUMNS, ("object_id",), "collected_at"),
     "pgbackrest_health": TableSpec(PGBACKREST_HEALTH_COLUMNS, ("stanza",), "collected_at"),
     "uploader_heartbeats": TableSpec(UPLOADER_HEARTBEAT_COLUMNS, ("pipeline", "device")),
+    "uploader_heartbeat_history": TableSpec(
+        UPLOADER_HEARTBEAT_HISTORY_COLUMNS, ("pipeline", "device", "ran_at"), "recorded_at"
+    ),
     # C11: what each source itself says is its newest item, upserted by the
     # collector that looked (and by the app for device uploaders, which
     # creates it with the same DDL because it deploys first).
@@ -1874,6 +1878,7 @@ PIPELINE_HEALTH_SNAPSHOT_TABLES = (
     "search_health",
     "pgbackrest_health",
     "uploader_heartbeats",
+    "uploader_heartbeat_history",
     "source_upstream_observations",
     "timeline_priority_mix",
     "agent_usage",
@@ -11954,6 +11959,16 @@ class PostgresWarehouse:
             )
             """,
             "CREATE INDEX IF NOT EXISTS mutation_approval_token_inline_attempts_token_idx ON @mutation_approval_token_inline_attempts (token_id, created_at DESC)",
+            """
+            CREATE TABLE IF NOT EXISTS @automatic_text_blocks (
+                recipient text PRIMARY KEY,
+                stop_message_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
+                stop_message_text text NOT NULL DEFAULT '',
+                cleared_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
+                cleared_by text NOT NULL DEFAULT '',
+                updated_at timestamptz NOT NULL DEFAULT now()
+            )
+            """,
         ):
             self._command(sql)
         for logical in (
@@ -11961,6 +11976,7 @@ class PostgresWarehouse:
             "mutation_approval_token_uses",
             "mutation_approval_token_inline_attempts",
             "mutation_approval_token_secrets",
+            "automatic_text_blocks",
         ):
             self._apply_catalog_grant(logical)
 

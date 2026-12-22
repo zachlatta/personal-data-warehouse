@@ -68,11 +68,13 @@ type uploaderHeartbeatStore struct {
 	timeout time.Duration
 	// schema/relation default to the catalog's ops.uploader_heartbeats; the
 	// integration test points them at an isolated pdw_test_* schema.
-	schema   string
-	relation string
+	schema          string
+	relation        string
+	historyRelation string
 
-	ensureMu sync.Mutex
-	ensured  bool
+	ensureMu  sync.Mutex
+	ensured   bool
+	lastPrune time.Time
 }
 
 func newUploaderHeartbeatStore(databaseURL string, timeout time.Duration) (*uploaderHeartbeatStore, error) {
@@ -90,10 +92,11 @@ func newUploaderHeartbeatStore(databaseURL string, timeout time.Duration) (*uplo
 		return nil, err
 	}
 	return &uploaderHeartbeatStore{
-		db:       db,
-		timeout:  timeout,
-		schema:   warehouse.SchemaOf("uploader_heartbeats"),
-		relation: warehouse.SQLRelation("uploader_heartbeats"),
+		db:              db,
+		timeout:         timeout,
+		schema:          warehouse.SchemaOf("uploader_heartbeats"),
+		relation:        warehouse.SQLRelation("uploader_heartbeats"),
+		historyRelation: warehouse.SQLRelation("uploader_heartbeat_history"),
 	}, nil
 }
 
@@ -108,8 +111,8 @@ func (s *uploaderHeartbeatStore) Close() error {
 // 0 / epoch-sentinel timestamptz defaults), so whichever side provisions first
 // leaves the same table and the other side's CREATE IF NOT EXISTS is a no-op.
 // The ALTERs bring a table created before the streak columns up to date.
-func uploaderHeartbeatDDL(schema, relation string) []string {
-	return []string{
+func uploaderHeartbeatDDL(schema, relation, historyRelation string) []string {
+	stmts := []string{
 		"CREATE SCHEMA IF NOT EXISTS " + warehouse.QuoteIdent(schema),
 		`CREATE TABLE IF NOT EXISTS ` + relation + ` (
 	pipeline text NOT NULL DEFAULT '',
@@ -130,6 +133,24 @@ func uploaderHeartbeatDDL(schema, relation string) []string {
 		`ALTER TABLE ` + relation + ` ADD COLUMN IF NOT EXISTS consecutive_failures bigint NOT NULL DEFAULT 0`,
 		`ALTER TABLE ` + relation + ` ADD COLUMN IF NOT EXISTS failing_since timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz`,
 	}
+	if historyRelation != "" {
+		stmts = append(stmts,
+			`CREATE TABLE IF NOT EXISTS `+historyRelation+` (
+	pipeline text NOT NULL DEFAULT '',
+	device text NOT NULL DEFAULT '',
+	ran_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
+	status text NOT NULL DEFAULT '',
+	error text NOT NULL DEFAULT '',
+	exit_code bigint NOT NULL DEFAULT 0,
+	duration_seconds bigint NOT NULL DEFAULT 0,
+	recorded_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
+	sync_version bigint NOT NULL DEFAULT 0,
+	PRIMARY KEY (pipeline, device, ran_at)
+)`,
+			`CREATE INDEX IF NOT EXISTS uploader_heartbeat_history_recorded_at_idx ON `+historyRelation+` (recorded_at DESC)`,
+		)
+	}
+	return stmts
 }
 
 // ensure runs the DDL once per process, not once per heartbeat: an ALTER
@@ -141,7 +162,7 @@ func (s *uploaderHeartbeatStore) ensure(ctx context.Context) error {
 	if s.ensured {
 		return nil
 	}
-	for _, statement := range uploaderHeartbeatDDL(s.schema, s.relation) {
+	for _, statement := range uploaderHeartbeatDDL(s.schema, s.relation, s.historyRelation) {
 		if _, err := s.db.ExecContext(ctx, statement); err != nil {
 			return err
 		}
@@ -196,7 +217,36 @@ func (s *uploaderHeartbeatStore) upsert(ctx context.Context, hb uploaderHeartbea
 		// A stale replay: the stored row is newer and was left alone.
 		return uploaderHeartbeatStreak{}, nil
 	}
-	return streak, err
+	if err != nil {
+		return streak, err
+	}
+	if s.historyRelation != "" {
+		now := time.Now().UTC()
+		if _, herr := s.db.ExecContext(ctx, `
+			INSERT INTO `+s.historyRelation+`
+				(pipeline, device, ran_at, status, error, exit_code, duration_seconds, recorded_at, sync_version)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			ON CONFLICT (pipeline, device, ran_at) DO UPDATE SET
+				status = EXCLUDED.status,
+				error = EXCLUDED.error,
+				exit_code = EXCLUDED.exit_code,
+				duration_seconds = EXCLUDED.duration_seconds,
+				recorded_at = EXCLUDED.recorded_at,
+				sync_version = EXCLUDED.sync_version
+		`, hb.Pipeline, hb.Device, ranAt, status, hb.Error, hb.ExitCode, hb.DurationSeconds, now, ranAt.UnixMicro()); herr != nil {
+			return streak, herr
+		}
+		s.ensureMu.Lock()
+		shouldPrune := now.Sub(s.lastPrune) >= time.Hour
+		if shouldPrune {
+			s.lastPrune = now
+		}
+		s.ensureMu.Unlock()
+		if shouldPrune {
+			_, _ = s.db.ExecContext(ctx, `DELETE FROM `+s.historyRelation+` WHERE recorded_at < $1`, now.Add(-30*24*time.Hour))
+		}
+	}
+	return streak, nil
 }
 
 // uploaderFailingNotification is the one push a failure streak earns.

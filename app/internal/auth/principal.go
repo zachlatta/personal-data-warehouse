@@ -59,15 +59,22 @@ var FeedShelfPaths = []string{"/api/tools/feed_list", "/api/feed/article", "/api
 // IssuerChildrenPath is the whole surface an issuer-scoped token reaches.
 const IssuerChildrenPath = "/api/tokens/children"
 
-// WorkflowPrincipalPrefix spells a workflow identity that a mutation policy
-// grant may name and an issuer may assert for a child token.
-const WorkflowPrincipalPrefix = "workflow:"
+// WorkflowPrincipalPrefix and BotPrincipalPrefix spell the verified identities
+// an issuer may assert for a child token (and that mutation policy grants and
+// approval tokens bind to).
+const (
+	WorkflowPrincipalPrefix = "workflow:"
+	BotPrincipalPrefix      = "bot:"
+)
 
-var workflowPrincipalPattern = regexp.MustCompile(`^workflow:[a-z0-9][a-z0-9._-]{0,127}$`)
+var principalPattern = regexp.MustCompile(`^(?:workflow|bot):[a-z0-9][a-z0-9._-]{0,127}$`)
 
-// ValidWorkflowPrincipal reports whether s is a principal PDW understands:
-// "workflow:<id>", lower case, no wildcard.
-func ValidWorkflowPrincipal(s string) bool { return workflowPrincipalPattern.MatchString(s) }
+// ValidPrincipal reports whether s is a principal PDW understands:
+// "workflow:<id>" or "bot:<id>", lower case, no wildcard.
+func ValidPrincipal(s string) bool { return principalPattern.MatchString(s) }
+
+// ValidWorkflowPrincipal is an alias for ValidPrincipal kept for existing callers.
+func ValidWorkflowPrincipal(s string) bool { return ValidPrincipal(s) }
 
 // agentToolsPath is the warehouse tools API an agent-scoped token reaches.
 const agentToolsPath = "/api/tools"

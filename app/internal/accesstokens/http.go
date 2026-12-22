@@ -212,7 +212,7 @@ func (s *Service) serveAdmin(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBytes))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&body); err != nil || body.AllowedPrincipals == nil {
-			http.Error(w, `invalid JSON body: want {"allowed_principals": ["workflow:<id>", ...]}`, http.StatusBadRequest)
+			http.Error(w, `invalid JSON body: want {"allowed_principals": ["workflow:<id>" | "bot:<id>", ...]}`, http.StatusBadRequest)
 			return
 		}
 		token, err := s.SetAllowedPrincipals(r.Context(), id, *body.AllowedPrincipals)

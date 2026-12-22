@@ -23,7 +23,7 @@ docs/agents/access-tokens.md. Managing them needs the master secret: an
 issued token cannot list, mint or revoke tokens.
 
   pdw token list [--output text|json]
-  pdw token create --name CLIENT [--label TEXT] [--idle 30d] [--ttl DURATION | --expires DATE] [--scope full|agent|reviewer|issuer|feed_shelf] [--assert workflow:ID ...]
+  pdw token create --name CLIENT [--label TEXT] [--idle 30d] [--ttl DURATION | --expires DATE] [--scope full|agent|reviewer|issuer|feed_shelf] [--assert workflow:ID|bot:ID ...]
         Print a new token once. It dies after --idle without use (default 30d)
         and, with --ttl or --expires (2027-04-15 or RFC 3339), at a hard
         expiry. An agent-scope token (one workflow's identity, which a
@@ -34,7 +34,7 @@ issued token cannot list, mint or revoke tokens.
         and each --assert names a workflow principal it may give a child. A
         feed_shelf token (the Kindle) reaches only the three calls "pdw feed
         shelf" makes; give it --idle 365d so a Kindle asleep for weeks keeps it.
-  pdw token principals ID [workflow:ID ...]
+  pdw token principals ID [workflow:ID|bot:ID ...]
         Replace the principals an issuer may assert (none clears them). Its
         live children lose a removed principal on their next request.
   pdw token revoke ID

@@ -21,8 +21,10 @@ import (
 // MaxLiveChildren agent tokens living at most MaxChildTTL, and can never
 // become an administrator. See docs/agents/access-tokens.md.
 const (
-	// ChildNamePrefix starts every child's client name.
+	// ChildNamePrefix starts every workflow-run child's client name.
 	ChildNamePrefix = "intelligence-run-"
+	// BotChildNamePrefix starts every bot-turn child's client name.
+	BotChildNamePrefix = "intelligence-bot-"
 	// MaxChildTTL is a child's hard expiry cap, and its default.
 	MaxChildTTL = 24 * time.Hour
 	// MaxChildIdle is a child's idle cap, and its default; MinChildIdle keeps
@@ -37,8 +39,11 @@ const (
 	maxChildrenListed = 1000
 )
 
-// ChildLabels are the labels every child carries, and the only ones.
+// ChildLabels are the labels every workflow-run child carries, and the only ones.
 var ChildLabels = []string{"run_id", "workflow_id", "host"}
+
+// BotChildLabels are the labels every bot-turn child carries, and the only ones.
+var BotChildLabels = []string{"bot_id", "turn_id", "host"}
 
 // ErrChildCap is an issuer at MaxLiveChildren.
 var ErrChildCap = fmt.Errorf("this issuer already has %d live children; revoke some or let them expire", MaxLiveChildren)
@@ -67,8 +72,8 @@ func validatePrincipals(raw []string) ([]string, error) {
 	out := make([]string, 0, len(raw))
 	for _, p := range raw {
 		p = strings.TrimSpace(p)
-		if !pdwauth.ValidWorkflowPrincipal(p) {
-			return nil, fmt.Errorf("%w: %q must be spelled workflow:<id> (lower case letters, digits, '.', '_' or '-')", errInvalidPrincipal, p)
+		if !pdwauth.ValidPrincipal(p) {
+			return nil, fmt.Errorf("%w: %q must be spelled workflow:<id> or bot:<id> (lower case letters, digits, '.', '_' or '-')", errInvalidPrincipal, p)
 		}
 		if !slices.Contains(out, p) {
 			out = append(out, p)
@@ -77,17 +82,17 @@ func validatePrincipals(raw []string) ([]string, error) {
 	return out, nil
 }
 
-func validateChildLabels(labels map[string]string) (map[string]string, error) {
-	out := make(map[string]string, len(ChildLabels))
+func validateChildLabelsFor(labels map[string]string, allowed []string) (map[string]string, error) {
+	out := make(map[string]string, len(allowed))
 	for key := range labels {
-		if !slices.Contains(ChildLabels, key) {
-			return nil, fmt.Errorf("unknown label %q: a child carries exactly %s", key, strings.Join(ChildLabels, ", "))
+		if !slices.Contains(allowed, key) {
+			return nil, fmt.Errorf("unknown label %q: a child carries exactly %s", key, strings.Join(allowed, ", "))
 		}
 	}
-	for _, key := range ChildLabels {
+	for _, key := range allowed {
 		value := strings.TrimSpace(labels[key])
 		if value == "" {
-			return nil, fmt.Errorf("label %s is required: a child carries %s", key, strings.Join(ChildLabels, ", "))
+			return nil, fmt.Errorf("label %s is required: a child carries %s", key, strings.Join(allowed, ", "))
 		}
 		if len(value) > maxLabelLen || strings.IndexFunc(value, unicode.IsControl) >= 0 {
 			return nil, fmt.Errorf("label %s must be at most %d characters with no control characters", key, maxLabelLen)
@@ -105,8 +110,10 @@ func (s *Service) IssueChild(ctx context.Context, issuer pdwauth.Principal, req 
 		return Issued{}, ErrPrincipalNotAllowed
 	}
 	name, ok := pdwauth.ValidateClientName(req.Name)
-	if !ok || !strings.HasPrefix(name, ChildNamePrefix) || len(name) == len(ChildNamePrefix) {
-		return Issued{}, fmt.Errorf("name must start with %q, then the run (at most %d characters, no ':')", ChildNamePrefix, pdwauth.MaxClientNameLen)
+	isWorkflowChild := ok && strings.HasPrefix(name, ChildNamePrefix) && len(name) > len(ChildNamePrefix)
+	isBotChild := ok && strings.HasPrefix(name, BotChildNamePrefix) && len(name) > len(BotChildNamePrefix)
+	if !isWorkflowChild && !isBotChild {
+		return Issued{}, fmt.Errorf("name must start with %q or %q, then the run or turn (at most %d characters, no ':')", ChildNamePrefix, BotChildNamePrefix, pdwauth.MaxClientNameLen)
 	}
 	scope := req.Scope
 	if scope == "" {
@@ -129,16 +136,24 @@ func (s *Service) IssueChild(ctx context.Context, issuer pdwauth.Principal, req 
 	if idle < MinChildIdle || idle > MaxChildIdle {
 		return Issued{}, fmt.Errorf("idle_timeout must be between %s and %s", MinChildIdle, MaxChildIdle)
 	}
-	labels, err := validateChildLabels(req.Labels)
+	allowedLabels := ChildLabels
+	if isBotChild {
+		allowedLabels = BotChildLabels
+	}
+	labels, err := validateChildLabelsFor(req.Labels, allowedLabels)
 	if err != nil {
 		return Issued{}, err
 	}
 	principal := strings.TrimSpace(req.ParentPrincipal)
 	if principal != "" {
-		if !pdwauth.ValidWorkflowPrincipal(principal) {
-			return Issued{}, fmt.Errorf("parent_principal %q must be spelled workflow:<id>", principal)
+		if !pdwauth.ValidPrincipal(principal) {
+			return Issued{}, fmt.Errorf("parent_principal %q must be spelled workflow:<id> or bot:<id>", principal)
 		}
-		if principal != pdwauth.WorkflowPrincipalPrefix+labels["workflow_id"] {
+		if isBotChild {
+			if principal != pdwauth.BotPrincipalPrefix+labels["bot_id"] {
+				return Issued{}, fmt.Errorf("parent_principal %s does not name this turn's bot_id label %q", principal, labels["bot_id"])
+			}
+		} else if principal != pdwauth.WorkflowPrincipalPrefix+labels["workflow_id"] {
 			return Issued{}, fmt.Errorf("parent_principal %s does not name this run's workflow_id label %q", principal, labels["workflow_id"])
 		}
 	}
@@ -181,8 +196,13 @@ func (s *Service) IssueChild(ctx context.Context, issuer pdwauth.Principal, req 
 	if err := s.store.InsertChild(ctx, child, hashSecret(secret), now, check); err != nil {
 		return Issued{}, err
 	}
-	s.logger.InfoContext(ctx, "child access token issued", "token_id", id, "issuer_id", issuer.TokenID, "client", name,
-		"principal", principal, "run_id", labels["run_id"], "workflow_id", labels["workflow_id"], "host", labels["host"], "expires_at", child.ExpiresAt)
+	if isBotChild {
+		s.logger.InfoContext(ctx, "child access token issued", "token_id", id, "issuer_id", issuer.TokenID, "client", name,
+			"principal", principal, "bot_id", labels["bot_id"], "turn_id", labels["turn_id"], "host", labels["host"], "expires_at", child.ExpiresAt)
+	} else {
+		s.logger.InfoContext(ctx, "child access token issued", "token_id", id, "issuer_id", issuer.TokenID, "client", name,
+			"principal", principal, "run_id", labels["run_id"], "workflow_id", labels["workflow_id"], "host", labels["host"], "expires_at", child.ExpiresAt)
+	}
 	return Issued{Token: child, Secret: accessPrefix + id + "_" + secret}, nil
 }
 

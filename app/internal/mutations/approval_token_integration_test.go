@@ -47,6 +47,7 @@ func fakeStatic(next http.Handler) http.Handler {
 func newApprovalEnv(t *testing.T) *approvalEnv {
 	t.Helper()
 	store := testStore(t)
+	seedAndroidHeartbeat(t, store, time.Now().UTC(), true)
 	svc := NewService(store, Config{BaseURL: "https://pdw.example.test"})
 	mux := http.NewServeMux()
 	svc.RegisterAPI(mux, fakeStatic)

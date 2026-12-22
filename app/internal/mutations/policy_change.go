@@ -258,10 +258,10 @@ func grantFromSpec(spec map[string]any) (PolicyGrant, error) {
 		Principal: strings.TrimSpace(stringFromAny(spec["principal"])),
 	}
 	if !policyIDPattern.MatchString(grant.ID) || !policyIDPattern.MatchString(grant.PolicyID) || (grant.TokenID == "") == (grant.Principal == "") {
-		return PolicyGrant{}, errors.New("grant needs id, policy_id and exactly one of token_id (an issued token's id, never a client name) or principal (workflow:<id>, asserted by a delegated issuer)")
+		return PolicyGrant{}, errors.New("grant needs id, policy_id and exactly one of token_id (an issued token's id, never a client name) or principal (workflow:<id> or bot:<id>, asserted by a delegated issuer)")
 	}
-	if grant.Principal != "" && !auth.ValidWorkflowPrincipal(grant.Principal) {
-		return PolicyGrant{}, fmt.Errorf("grant principal %q must be spelled workflow:<id>", grant.Principal)
+	if grant.Principal != "" && !auth.ValidPrincipal(grant.Principal) {
+		return PolicyGrant{}, fmt.Errorf("grant principal %q must be spelled workflow:<id> or bot:<id>", grant.Principal)
 	}
 	expires, err := parseSpecTime(spec["expires_at"], "expires_at")
 	if err != nil {

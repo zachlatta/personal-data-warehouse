@@ -293,6 +293,8 @@ var Objects = []CatalogObject{
 	{ID: "timeline_priority_mix", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "timeline_priority_mix", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "source_upstream_observations", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "source_upstream_observations", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "uploader_heartbeats", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "uploader_heartbeats", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
+	{ID: "uploader_heartbeat_history", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "uploader_heartbeat_history", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
+	{ID: "automatic_text_blocks", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "automatic_text_blocks", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "search_request_timings", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "search_request_timings", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "search_request_timing_state", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "search_request_timing_state", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "pgbackrest_health", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "pgbackrest_health", Discoverable: false, QueryAccess: "app_only", Secret: false, Comment: ""},

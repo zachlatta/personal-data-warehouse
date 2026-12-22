@@ -33,9 +33,10 @@ const maxApprovalConstraintValues = 50
 // Value formats: how a surface prints a dimension's values, and which
 // contact card names one.
 const (
-	constraintFormatPhone = "phone"
-	constraintFormatEmail = "email"
-	constraintFormatID    = "id"
+	constraintFormatPhone     = "phone"
+	constraintFormatEmail     = "email"
+	constraintFormatID        = "id"
+	constraintFormatTempRange = "temp_range"
 )
 
 // targetDimension is one kind of target an operation's payload names.
@@ -174,6 +175,30 @@ var constrainedOperations = map[string]constrainedOperation{
 	CalendarCreateEventOperation: eventAttendeeOperation("Create calendar events", "Create calendar events that email ANY attendee", "Create calendar events, emailing nobody", "", newEventAttendeeTargets),
 	CalendarUpdateEventOperation: eventAttendeeOperation("Update calendar events", "Update calendar events, emailing ANY attendee", "Update calendar events, emailing nobody",
 		"Update calendar events, emailing nobody (an update can email guests outside any allowlist)", updatedEventAttendeeTargets),
+	ResideoSetThermostatOperation: {
+		Action: "Set the thermostat", Any: "Set the thermostat to ANY temperature",
+		Dimensions: []targetDimension{
+			{
+				Name: "device", Label: "Device ID", Only: "only device", Format: constraintFormatID, Example: "THERMOSTAT01",
+				normalize: func(v string) (string, error) {
+					v = strings.TrimSpace(v)
+					if v == "" || len(v) > 128 || strings.ContainsAny(v, " \t\r\n,;") {
+						return "", fmt.Errorf("%q is not a thermostat device ID", v)
+					}
+					return v, nil
+				},
+				targets: func(payload map[string]any) ([]string, bool, error) {
+					id, err := payloadString(payload, "device_id")
+					return []string{id}, true, err
+				},
+			},
+			{
+				Name: "temperature", Label: "Temperature range (°F)", Only: "temperature", Format: constraintFormatTempRange, Example: "55-72",
+				normalize: normalizeThermostatTempRange,
+				targets:   thermostatSetpointTargets,
+			},
+		},
+	},
 }
 
 // unconstrainedOptIn lists the explicit opt-in operations that deliberately
@@ -186,6 +211,81 @@ var unconstrainedOptIn = map[string]string{
 	GmailDeleteLabelOperation:            "deletes Zach's own label; it reaches nobody else",
 	CalendarDeleteEventOperation:         "the payload names the event, not the attendees a deletion would email",
 	ScreenTimelapsePurgeMomentOperation:  "deletes Zach's own recording; it reaches nobody else",
+}
+
+// parseThermostatTempRange parses a temperature range such as "55-72",
+// "55..72" or "55.5-72.5°F" into inclusive bounds in degrees Fahrenheit.
+func parseThermostatTempRange(raw string) (float64, float64, string, error) {
+	cleaned := strings.TrimSpace(raw)
+	cleaned = strings.TrimSuffix(cleaned, "°F")
+	cleaned = strings.TrimSuffix(cleaned, "°f")
+	cleaned = strings.TrimSuffix(cleaned, "°")
+	cleaned = strings.TrimSuffix(cleaned, "F")
+	cleaned = strings.TrimSuffix(cleaned, "f")
+	cleaned = strings.TrimSpace(cleaned)
+	var parts []string
+	switch {
+	case strings.Contains(cleaned, ".."):
+		parts = strings.Split(cleaned, "..")
+	case strings.Contains(cleaned, "–"):
+		parts = strings.Split(cleaned, "–")
+	default:
+		parts = strings.Split(cleaned, "-")
+	}
+	if len(parts) != 2 {
+		return 0, 0, "", fmt.Errorf("%q is not a temperature range (want MIN-MAX, e.g. 55-72)", raw)
+	}
+	lo, err := thermostatDegrees(strings.TrimSpace(parts[0]), "min temperature")
+	if err != nil || lo == nil {
+		return 0, 0, "", fmt.Errorf("%q: %v", raw, err)
+	}
+	hi, err := thermostatDegrees(strings.TrimSpace(parts[1]), "max temperature")
+	if err != nil || hi == nil {
+		return 0, 0, "", fmt.Errorf("%q: %v", raw, err)
+	}
+	if *lo > *hi {
+		return 0, 0, "", fmt.Errorf("%q has min temperature %g above max %g", raw, *lo, *hi)
+	}
+	return *lo, *hi, fmt.Sprintf("%g-%g", *lo, *hi), nil
+}
+
+func normalizeThermostatTempRange(raw string) (string, error) {
+	_, _, canonical, err := parseThermostatTempRange(raw)
+	return canonical, err
+}
+
+func thermostatSetpointTargets(payload map[string]any) ([]string, bool, error) {
+	change, ok := thermostatChangeFromPayload(payload)
+	if !ok || (change.Heat == nil && change.Cool == nil) {
+		return nil, true, errors.New("thermostat payload has no readable temperature setpoint")
+	}
+	var out []string
+	if change.Heat != nil {
+		out = append(out, fmt.Sprintf("%g", *change.Heat))
+	}
+	if change.Cool != nil {
+		out = append(out, fmt.Sprintf("%g", *change.Cool))
+	}
+	return out, true, nil
+}
+
+func thermostatTempRangeRefusal(allowedRange string, payload map[string]any) string {
+	lo, hi, canonical, err := parseThermostatTempRange(allowedRange)
+	if err != nil {
+		return fmt.Sprintf("unreadable temperature range %q: %v", allowedRange, err)
+	}
+	change, ok := thermostatChangeFromPayload(payload)
+	if !ok || (change.Heat == nil && change.Cool == nil) {
+		return "thermostat payload has no readable temperature setpoint"
+	}
+	var outside []string
+	if change.Heat != nil && (*change.Heat < lo || *change.Heat > hi) {
+		outside = append(outside, fmt.Sprintf("heat_setpoint %g°F is outside %s°F", *change.Heat, canonical))
+	}
+	if change.Cool != nil && (*change.Cool < lo || *change.Cool > hi) {
+		outside = append(outside, fmt.Sprintf("cool_setpoint %g°F is outside %s°F", *change.Cool, canonical))
+	}
+	return strings.Join(outside, "; ")
 }
 
 // normalizeConstraintEmail is the lowercased address of one mailbox, without
@@ -418,6 +518,9 @@ func normalizeApprovalConstraints(c ApprovalConstraints) (ApprovalConstraints, e
 			if len(dims[name]) == 0 {
 				return nil, badApprovalInput("constraints for %s %s lists no allowed value", op, name)
 			}
+			if dimension.Format == constraintFormatTempRange && len(dims[name]) > 1 {
+				return nil, badApprovalInput("constraints for %s %s takes one range (MIN-MAX), not %d", op, name, len(dims[name]))
+			}
 			if len(dims[name]) > maxApprovalConstraintValues {
 				return nil, badApprovalInput("constraints for %s %s lists %d values; at most %d", op, name, len(dims[name]), maxApprovalConstraintValues)
 			}
@@ -449,6 +552,16 @@ func constraintRefusal(c ApprovalConstraints, operation string, payload map[stri
 	for _, dimension := range constrainedOperations[operation].Dimensions {
 		allowed, constrained := known[operation][dimension.Name]
 		if !constrained {
+			continue
+		}
+		if dimension.Format == constraintFormatTempRange {
+			if len(allowed) != 1 {
+				reasons = append(reasons, fmt.Sprintf("%s %s constraint must be one range", operation, dimension.Name))
+				continue
+			}
+			if why := thermostatTempRangeRefusal(allowed[0], payload); why != "" {
+				reasons = append(reasons, fmt.Sprintf("%s %s: %s", operation, dimension.Name, why))
+			}
 			continue
 		}
 		targets, applies, err := dimension.targets(payload)
@@ -500,10 +613,20 @@ func narrowConstraints(requested, override ApprovalConstraints, kept func(string
 		return nil, err
 	}
 	for _, op := range slices.Sorted(maps.Keys(asked)) {
+		declared := constrainedOperations[op]
 		for _, name := range slices.Sorted(maps.Keys(asked[op])) {
 			values, ok := granted[op][name]
 			if !ok {
 				return nil, badApprovalInput("constraints: %s was asked for limited to %s %s, and an approval cannot drop that limit", op, name, strings.Join(asked[op][name], ", "))
+			}
+			dimension, _ := declared.dimension(name)
+			if dimension.Format == constraintFormatTempRange {
+				askedLo, askedHi, _, aerr := parseThermostatTempRange(asked[op][name][0])
+				grantedLo, grantedHi, _, gerr := parseThermostatTempRange(values[0])
+				if aerr != nil || gerr != nil || grantedLo < askedLo || grantedHi > askedHi {
+					return nil, badApprovalInput("constraints: %s %s may narrow the requested %s, not widen it", op, name, strings.Join(asked[op][name], ", "))
+				}
+				continue
 			}
 			if !subsetOf(values, asked[op][name]) {
 				return nil, badApprovalInput("constraints: %s %s may narrow the requested %s, not widen it", op, name, strings.Join(asked[op][name], ", "))
@@ -536,6 +659,9 @@ type ApprovalTargetLine struct {
 func displayConstraintValue(format, value string) string {
 	if format == constraintFormatPhone && len(value) == 12 && strings.HasPrefix(value, "+1") {
 		return "+1 " + value[2:5] + " " + value[5:8] + " " + value[8:]
+	}
+	if format == constraintFormatTempRange {
+		return value + "°F"
 	}
 	return value
 }
@@ -575,11 +701,12 @@ func ApprovalTargetLines(spec ApprovalTokenSpec) []ApprovalTargetLine {
 		}
 		dims := spec.Constraints[op]
 		highRisk := DelegationTierFor(op) == DelegationExplicitOptIn || slices.Contains(spec.HighRiskOperations, op)
+		reachesTarget := highRisk || declared.None == ""
 		switch {
-		case len(dims) == 0 && highRisk && spec.Scope == ApprovalScopeOperations:
+		case len(dims) == 0 && reachesTarget && spec.Scope == ApprovalScopeOperations:
 			out = append(out, ApprovalTargetLine{Operation: op, Kind: targetLineAny, Text: declared.Any})
 		case len(dims) == 0:
-		case !highRisk && spec.Scope == ApprovalScopeOperations:
+		case !reachesTarget && spec.Scope == ApprovalScopeOperations:
 			out = append(out, ApprovalTargetLine{Operation: op, Kind: targetLineNone, Text: declared.None})
 		case declared.Limited != "":
 			out = append(out, ApprovalTargetLine{Operation: op, Kind: targetLineNone, Text: declared.Limited})

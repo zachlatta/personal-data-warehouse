@@ -3128,6 +3128,20 @@ UPLOADER_HEARTBEAT_COLUMNS = (
     "sync_version",
 )
 
+# 30-day check-in history for uploader heartbeats, appended by the app on every
+# heartbeat post (app/internal/server/heartbeat_ingest.go) and pruned past 30d.
+UPLOADER_HEARTBEAT_HISTORY_COLUMNS = (
+    "pipeline",
+    "device",
+    "ran_at",
+    "status",
+    "error",
+    "exit_code",
+    "duration_seconds",
+    "recorded_at",
+    "sync_version",
+)
+
 # One row per search the app answered (app/internal/server/search_timings.go),
 # written in the background after the response: how long it took, which
 # retrieval leg was slowest, and how busy the host was at that moment. C6's

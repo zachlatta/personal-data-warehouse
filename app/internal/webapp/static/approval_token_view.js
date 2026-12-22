@@ -177,7 +177,7 @@ export function constraintChips(spec) {
 export function displayTargetValue(format, value, names) {
   const raw = str(value);
   const m = format === "phone" ? /^\+1(\d{3})(\d{3})(\d{4})$/.exec(raw) : null;
-  const shown = m ? "+1 " + m[1] + " " + m[2] + " " + m[3] : raw;
+  const shown = m ? "+1 " + m[1] + " " + m[2] + " " + m[3] : (format === "temp_range" ? raw + "°F" : raw);
   const who = list(map(names)[raw]);
   return who.length ? shown + " (" + who.join(" / ") + ")" : shown;
 }
@@ -208,10 +208,11 @@ export function targetLines(spec, tiers, names) {
     const entry = tierEntryFor(operation, tiers);
     if (!entry || !entry.targets) continue;
     const highRisk = isHighRiskTier(entry.tier) || list(s.high_risk_operations).includes(operation);
+    const reachesTarget = highRisk || !str(entry.targets.none);
     const limited = Object.keys(map(constraints[operation])).length > 0;
     const named = str(s.scope) === "operations";
-    if (!limited && !(highRisk && named)) continue;
-    if (!highRisk && named) out.push({ operation, kind: "none", text: str(entry.targets.none) });
+    if (!limited && !(reachesTarget && named)) continue;
+    if (!reachesTarget && named) out.push({ operation, kind: "none", text: str(entry.targets.none) });
     else out.push({ operation, ...targetLine(entry.targets, constraints[operation], names) });
   }
   return [...out.filter((l) => l.kind === "any"), ...out.filter((l) => l.kind !== "any")];

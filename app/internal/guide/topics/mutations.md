@@ -147,7 +147,12 @@ authoritative when this list and it disagree.
   propose one mutation per file in the same request). The review shows the number, the
   contact card(s) it is on, any media preview, the latest messages with it from either
   phone, warns on a stranger or a first text, and lets Zach edit the words before he
-  approves. One approval sends one message: the phone checks Messages' database for the
+  approves. Automatic texts (approved by a temporary token, never texts Zach approves by
+  hand) also enforce four server guards and refuse at once when triggered: a "stop" opt-out
+  text blocks all bots until Zach clears it, a newer unread reply refuses unless
+  `last_seen_message_at` (RFC 3339) names the latest message you read, the text feed must
+  have checked in within 15 minutes, and at most 2 automatic texts per hour per recipient
+  are allowed across all bots. One approval sends one message: the phone checks Messages' database for the
   same text/media since approval before sending. `apple_messages.send_message` is retired
   (he left the iPhone on 2026-10-23).
 - **Group texts (introductions, plans with several people):** the same type with
@@ -225,7 +230,8 @@ lands approved at once; anything outside it or over its caps waits for Zach), an
    review only. **Name the target of anything that reaches people:**
    `--allow android_messages.send_message:recipient=+15555550123` (repeatable; also
    `gmail.send_email:recipient`, `slack.send_message:conversation` or `:user`,
-   `google_drive.add_permission:file` and `:grantee`, `calendar.create_event:attendee`).
+   `google_drive.add_permission:file` and `:grantee`, `calendar.create_event:attendee`,
+   `resideo.set_thermostat:temperature=55-72` and `:device=DEVICE_ID`).
    Without it Zach is asked for ANY recipient. Sending, sharing and deleting are explicit opt-in: only a named
    `--operation` Zach confirms covers one; a standard operation's mailing, sharing or
    deleting payloads need `--allow-high-risk-payload <op>`, also confirmed by Zach. It

@@ -353,10 +353,11 @@ func (s *Service) WithdrawMutation(ctx context.Context, input WithdrawMutationIn
 	}
 	id := strings.TrimSpace(input.RequestID)
 	withdraw := WithdrawInput{
-		Reason:           strings.TrimSpace(input.Reason),
-		ReplacedBy:       strings.TrimSpace(input.ReplacedByRequestID),
-		ExpectedRevision: input.ExpectedRevision,
-		Actor:            requestActor(ctx),
+		Reason:            strings.TrimSpace(input.Reason),
+		ReplacedBy:        strings.TrimSpace(input.ReplacedByRequestID),
+		ExpectedRevision:  input.ExpectedRevision,
+		Actor:             requestActor(ctx),
+		ProposerPrincipal: requestPrincipal(ctx),
 	}
 	if err := validateWithdrawInput(id, withdraw); err != nil {
 		return WithdrawResponse{}, invalidProposalInput(err)
@@ -744,6 +745,7 @@ func mutationInputFromMap(raw map[string]any, index int) (MutationInput, error) 
 		Recipients:         stringSliceFromAny(raw["recipients"]),
 		RecipientsRaw:      raw["recipients"],
 		AttachmentsRaw:     raw["attachments"],
+		LastSeenMessageAt:  stringFromAny(raw["last_seen_message_at"]),
 		Service:            strings.TrimSpace(stringFromAny(raw["service"])),
 		Chat:               strings.TrimSpace(stringFromAny(raw["chat"])),
 		Raw:                cloneMap(raw),

@@ -202,6 +202,7 @@ func TestUploaderHeartbeatStoreStreakIntegration(t *testing.T) {
 	defer store.Close()
 	store.schema = schema
 	store.relation = warehouse.QuoteIdent(schema) + `."uploader_heartbeats"`
+	store.historyRelation = warehouse.QuoteIdent(schema) + `."uploader_heartbeat_history"`
 	ctx := context.Background()
 	// A table from before the streak columns existed is brought up to date.
 	if _, err := store.db.ExecContext(ctx, `ALTER TABLE `+store.relation+` DROP COLUMN consecutive_failures, DROP COLUMN failing_since`); err != nil {

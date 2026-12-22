@@ -2832,6 +2832,28 @@
       "secret": false
     },
     {
+      "id": "uploader_heartbeat_history",
+      "kind": "table",
+      "layer": "ops",
+      "domain": "ops",
+      "schema": "ops",
+      "name": "uploader_heartbeat_history",
+      "discoverable": false,
+      "query_access": "denied",
+      "secret": false
+    },
+    {
+      "id": "automatic_text_blocks",
+      "kind": "table",
+      "layer": "ops",
+      "domain": "ops",
+      "schema": "ops",
+      "name": "automatic_text_blocks",
+      "discoverable": false,
+      "query_access": "denied",
+      "secret": false
+    },
+    {
       "id": "search_request_timings",
       "kind": "table",
       "layer": "ops",

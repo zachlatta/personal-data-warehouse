@@ -224,6 +224,8 @@ var reviewRoutes = []string{
 	"/requests/req-1/supersede",
 	"/requests/req-1/undo",
 	"/requests/req-1/cancel",
+	"/requests/req-1/assign-principal",
+	"/text-blocks/clear",
 	"/policies/settings",
 	"/policies/heating-winter/mode",
 	"/requests/req-1/mutations/mut-1/update-email",

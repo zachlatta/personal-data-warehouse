@@ -161,7 +161,7 @@ func approvalTokenOwnerOf(ctx context.Context) ApprovalTokenOwner {
 	if !ok {
 		return ApprovalTokenOwner{}
 	}
-	return ApprovalTokenOwner{TokenID: principal.TokenID, Root: principal.Scope == auth.ScopeRoot && principal.TokenID == ""}
+	return ApprovalTokenOwner{TokenID: principal.TokenID, Principal: principal.ParentPrincipal, Root: principal.Scope == auth.ScopeRoot && principal.TokenID == ""}
 }
 
 func (s *Service) approvalTokenView(token ApprovalToken) ApprovalTokenView {

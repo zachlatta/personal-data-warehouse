@@ -49,7 +49,7 @@ def _go_statements() -> list[str]:
 
 def test_python_declares_exactly_the_go_approval_token_ddl() -> None:
     statements = _go_statements()
-    assert len(statements) == 13
+    assert len(statements) == 14
     python = (ROOT / "src/personal_data_warehouse/postgres.py").read_text()
     method = python.split("def ensure_mutation_approval_token_tables(self)", 1)[1].split("\n    def ", 1)[0]
     declared = [_normalize(a or b) for a, b in re.findall(r'"""(.*?)"""|"((?:CREATE|ALTER) [^"]*)"', method, re.S)]

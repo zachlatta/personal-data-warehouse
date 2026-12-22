@@ -54,7 +54,7 @@ Ask, withdraw and claim (the configured login):
         [--scope request|operations|providers|all_standard]
         [--request ID | --operation OP ... | --provider P ...]
         [--allow OP:DIMENSION=VALUE ...] [--allow-high-risk-payload OP ...]
-        [--account A ...] [--proposer-token ID ...] [--proposer-principal workflow:ID ...]
+        [--account A ...] [--proposer-token ID ...] [--proposer-principal workflow:ID|bot:ID ...]
         [--exclude-self] [--max-approvals N] [--max-mutations N]
         [--max-mutations-per-request N] [--ttl 1h]
         [--replaces OLD_ID --replaces-reason TEXT|@FILE|-] [--wait 10m] [--output text|json]
@@ -72,6 +72,7 @@ Ask, withdraw and claim (the configured login):
           --allow slack.send_message:conversation=C0123456789  (or user=U...)
           --allow google_drive.add_permission:file=ID  (and grantee=EMAIL)
           --allow calendar.create_event:attendee=EMAIL
+          --allow resideo.set_thermostat:temperature=55-72  (and device=DEVICE_ID)
         A limited calendar.update_event emails nobody: it needs send_updates none.
         Every target of a mutation must be listed (each member of a group, and
         to, cc and bcc of every email variant), or it waits for Zach.

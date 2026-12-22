@@ -429,3 +429,66 @@ func TestAnIssuerCannotMintAFeedShelfChild(t *testing.T) {
 		t.Fatalf("feed_shelf child: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestIssuerMintsAndValidatesBotChildTokens(t *testing.T) {
+	svc, _, h := newHTTPFixture(t)
+	issuer, info := issueIssuer(t, h, `,"allowed_principals":["bot:alpha","workflow:heating"]`)
+	if strings.Join(info.AllowedPrincipals, ",") != "bot:alpha,workflow:heating" {
+		t.Fatalf("allowed = %v", info.AllowedPrincipals)
+	}
+	botBody := func(edit func(map[string]any)) string {
+		b := map[string]any{
+			"name":             "intelligence-bot-turn-1",
+			"ttl":              "1h",
+			"idle_timeout":     "30m",
+			"parent_principal": "bot:alpha",
+			"labels":           map[string]any{"bot_id": "alpha", "turn_id": "turn-1", "host": "host-a"},
+		}
+		if edit != nil {
+			edit(b)
+		}
+		raw, err := json.Marshal(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	child := mintChild(t, h, issuer, botBody(nil))
+	if child.Info.Principal != "bot:alpha" {
+		t.Fatalf("child principal = %q", child.Info.Principal)
+	}
+	p, err := authenticate(svc, child.Token)
+	if err != nil || p.ParentPrincipal != "bot:alpha" || p.Scope != pdwauth.ScopeAgent {
+		t.Fatalf("auth = %+v %v", p, err)
+	}
+	// Plain bot child without parent_principal is also allowed.
+	plain := mintChild(t, h, issuer, botBody(func(b map[string]any) { delete(b, "parent_principal") }))
+	if plain.Info.Principal != "" {
+		t.Fatalf("plain bot child principal = %q", plain.Info.Principal)
+	}
+	// Reject mismatches and forbidden principals.
+	for name, tc := range map[string]struct {
+		body string
+		code int
+	}{
+		"not allowed":        {botBody(func(b map[string]any) { b["parent_principal"] = "bot:beta"; b["labels"].(map[string]any)["bot_id"] = "beta" }), http.StatusForbidden},
+		"bot_id mismatch":    {botBody(func(b map[string]any) { b["labels"].(map[string]any)["bot_id"] = "beta" }), http.StatusBadRequest},
+		"workflow on bot":    {botBody(func(b map[string]any) { b["parent_principal"] = "workflow:heating" }), http.StatusBadRequest},
+		"run labels on bot":  {botBody(func(b map[string]any) { b["labels"] = map[string]any{"run_id": "r1", "workflow_id": "heating", "host": "h"} }), http.StatusBadRequest},
+		"bot labels on run":  {childJSON(t, func(b map[string]any) { b["labels"] = map[string]any{"bot_id": "alpha", "turn_id": "t1", "host": "h"} }), http.StatusBadRequest},
+		"bot principal on run": {childJSON(t, func(b map[string]any) { b["parent_principal"] = "bot:alpha" }), http.StatusBadRequest},
+	} {
+		rec := do(t, h, http.MethodPost, pdwauth.IssuerChildrenPath, "rotom:"+issuer, tc.body)
+		if rec.Code != tc.code {
+			t.Fatalf("%s: got %d want %d (%s)", name, rec.Code, tc.code, rec.Body.String())
+		}
+	}
+	// Removing bot:alpha from allowed_principals strips it from the live child on next auth.
+	rec := do(t, h, http.MethodPatch, TokensPath+"/"+info.ID, "zach:"+httpMaster, `{"allowed_principals":["workflow:heating"]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch = %d %s", rec.Code, rec.Body.String())
+	}
+	if p, err := authenticate(svc, child.Token); err != nil || p.ParentPrincipal != "" {
+		t.Fatalf("after removing bot principal: %+v %v", p, err)
+	}
+}

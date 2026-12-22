@@ -258,6 +258,7 @@ need**: an ask with no constraint tells Zach it reaches ANY recipient.
 | `google_drive.add_permission` | `file`, `grantee` | the file ID; the email of a `user` or `group` share (a `domain` or `anyone` share never passes `grantee`) |
 | `calendar.create_event` | `attendee` | every attendee, when `send_updates` is not `none` |
 | `calendar.update_event` | `attendee` | none can be read: Google also emails guests already on the event, those the update drops included, and the payload does not name them. So any constraint here allows only updates with `send_updates: none`, whatever it lists, and the review says "emailing nobody" |
+| `resideo.set_thermostat` | `temperature`, `device` | `temperature` takes one inclusive `MIN-MAX` range in °F (e.g. `55-72`, whole or half degrees within `[40, 95]`) and enforces every `heat_setpoint` and `cool_setpoint` in the payload; `device` matches `device_id`. An approval can only narrow a temperature range (`granted.min >= asked.min` and `granted.max <= asked.max`), never widen or drop it |
 
 `constrainedOperations` (`approval_constraints.go`) is the only place a dimension is
 declared. Validation, enforcement, the plain-words lines, the CLI's answer and the forms
@@ -425,9 +426,12 @@ included: it administers through `/api/auth/tokens`.
 
 - scope `agent` only: a `full`, `reviewer`, `issuer`, `feed_shelf` or feed child is 400;
 - `ttl` at most 24 h (the default) and `idle_timeout` between 5 min and 1 h (the default);
-- `name` starts with `intelligence-run-` and has the run after it;
-- `labels` are exactly `run_id`, `workflow_id` and `host`, each non-empty, at most 128
-  characters, no control characters; an unknown body field is 400;
+- `name` starts with `intelligence-run-` (for a workflow run, with `labels` `run_id`,
+  `workflow_id`, `host`, and optional `parent_principal` `workflow:<workflow_id>`) or
+  `intelligence-bot-` (for a bot turn, with `labels` `bot_id`, `turn_id`, `host`, and
+  optional `parent_principal` `bot:<bot_id>`), with no mixing between the two shapes;
+- `labels` are non-empty, at most 128 characters, no control characters; an unknown body
+  field is 400;
 - **child ⊆ issuer:** a child is `agent` scope (it reaches `/api/tools` and cannot mint),
   its expiry may not pass the issuer's, it carries only a principal the issuer may assert,
   and it authenticates only while its issuer does (`childRejection`): an issuer that is
@@ -446,12 +450,33 @@ Children are ordinary rows of `private.app_access_tokens` with `parent_token_id`
 token list` shows them too, labelled `issued by <issuer id>`. Every child is logged by
 id, issuer, run, workflow and host when it is minted; no secret is logged.
 
-### Principals: policy grants that outlive a run's token
+### Principals: policy grants and approval tokens that outlive a turn's token
 
-A mutation policy grant normally names one token id, which a per-run token would break.
-A grant may instead name a **principal**, `workflow:<id>` (lower case letters, digits,
-`.`, `_`, `-`), and then applies to any token carrying that principal. Only an issuer's
-child carries one, as `parent_principal`, and only:
+A mutation policy grant or temporary approval token normally names one token id, which a
+per-run or per-turn child token would break. A grant or approval token may instead bind to
+a verified **principal**, `workflow:<id>` or `bot:<id>` (lower case letters, digits, `.`,
+`_`, `-`), asserted by a delegated issuer:
+
+- When a request or approval token carries `requested_by_principal`, ownership
+  (`show_approval_token`, `claim`, `withdraw`, `replaces`, `auto_approve`,
+  `withdraw_mutation`, and `cancel_mutation`) matches `requested_by_principal`, so later
+  turns of the same bot can claim, auto-approve, withdraw, or cancel earlier turns' work,
+  while another bot (or a legacy shared token with an empty principal) never can.
+- Legacy tokens and requests with an empty `requested_by_principal` keep their existing
+  token-ID matching and never cross over into principal-bound tokens or requests. A
+  reviewer may bind a pre-principal request to one verified principal via
+  `POST /api/mutations/requests/<id>/assign-principal` (`{"principal": "bot:<id>"}`).
+- Automatic texts (`android_messages.send_message` approved by a temporary approval token,
+  never texts Zach approves by hand) also enforce four server-side safety guards at
+  approval time and refuse at once with the reason: (1) a standalone "stop"/opt-out text
+  from the recipient blocks all bots until Zach clears it (`POST /api/mutations/text-blocks/clear`),
+  (2) a newer unread reply refuses unless `last_seen_message_at` names the latest incoming
+  message read, (3) `ops.uploader_heartbeats` for `android_messages` must have a healthy
+  check-in within 15 minutes (30-day check-in history is stored in
+  `ops.uploader_heartbeat_history`), and (4) at most 2 automatic texts per hour per
+  recipient across all bots.
+
+Only an issuer's child carries a principal, as `parent_principal`, and only:
 
 - if Zach allowed that issuer to assert it (`--assert` at creation, or
   `pdw token principals <issuer id> workflow:a workflow:b`, which replaces the list;
