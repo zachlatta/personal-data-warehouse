@@ -5565,7 +5565,7 @@ _BOT_TURN_REAL_HEADER_REGEX_SQL = (
     r"\(bot [^,\r\n]+, [^)\r\n]+\) ---\r?\n\r?\n"
     r"(?:New messages in your thread:|Routine \"[^\r\n]+\" fired\.|## Active Goal \(|"
     r"## Goal Audit Round \(|This is a heartbeat:|This one-time job is late:|"
-    r"This turn could not start for )'"
+    r"This turn could not start for |Earlier messages in your thread that were NOT ANSWERED)'"
 )
 #: Antigravity V2 container session id prefix carrying the exact turn UUID.
 _INTELLIGENCE_RUN_TURN_REGEX_SQL = (

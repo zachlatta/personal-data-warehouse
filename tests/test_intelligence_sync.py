@@ -3276,3 +3276,254 @@ def test_three_overlapping_turns_chain_matches_real_buildprompt_headers(
     assert [rows[tid] for tid in (t1_id, t2_id, t3_id)] == ["s-1", "s-2", "s-3"]
 
 
+_MISSED_NOTE_BODY = (
+    "\n\nEarlier messages in your thread that were NOT ANSWERED, because the turn that had them failed. "
+    "If one is still wanted and nothing since covers it, deal with it in this turn too (first check what may "
+    "already be done):\n\n[owner, 2026-06-01T09:00:00Z]\nearlier\n\n"
+    "New messages in your thread:\n\n[owner, 2026-06-01T10:00:00Z]\nHi\n"
+)
+
+
+@pytest.mark.parametrize("runtime", ["paseo", "container"])
+def test_missed_note_three_overlapping_turns_chain(warehouse, runtime: str) -> None:
+    """When BuildPrompt's missedNote() sits between the real Turn header and 'New messages in
+    your thread:', three overlapping turns quoting earlier bare headers must still match their
+    own sessions (for both Paseo and container).
+    """
+    _provision(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    t0 = now - timedelta(hours=3)
+    m = timedelta(minutes=1)
+    t1_id = "f1000001-1111-4111-8111-111111111111"
+    t2_id = "f1000002-2222-4222-8222-222222222222"
+    t3_id = "f1000003-3333-4333-8333-333333333333"
+    cwd = "/work/bot" if runtime == "container" else f"/home/dev/.local/share/intelligence/bots/{_BOT_A_ID}"
+
+    events = []
+    for k, ids in enumerate([(t1_id,), (t1_id, t2_id), (t1_id, t2_id, t3_id)], 1):
+        prompt = "# Bot\n\n" + "\nq\n".join(f"--- Turn {i} (bot bot-alpha, message) ---" for i in ids) + _MISSED_NOTE_BODY
+        events.extend(
+            [
+                _default_row(
+                    AGENT_SESSION_EVENT_COLUMNS,
+                    source="claude_code",
+                    session_id=f"s-{k}",
+                    event_uuid=f"mn-{k}-1",
+                    account="owner@example.com",
+                    device="dev-host",
+                    seq=1,
+                    occurred_at=t0 + (4 - k) * m,
+                    role="user",
+                    event_type="user",
+                    subtype="message",
+                    cwd=cwd,
+                    text=prompt,
+                    ingested_at=now,
+                    sync_version=1,
+                ),
+                _default_row(
+                    AGENT_SESSION_EVENT_COLUMNS,
+                    source="claude_code",
+                    session_id=f"s-{k}",
+                    event_uuid=f"mn-{k}-2",
+                    account="owner@example.com",
+                    device="dev-host",
+                    seq=2,
+                    occurred_at=t0 + 10 * m,
+                    role="assistant",
+                    event_type="assistant",
+                    subtype="message",
+                    cwd=cwd,
+                    text="ok",
+                    ingested_at=now,
+                    sync_version=1,
+                ),
+            ]
+        )
+    warehouse.insert_agent_session_events(events)
+    client = FakeIntelligenceSqlClient(
+        bots=[
+            {
+                "id": _BOT_A_ID,
+                "slug": "bot-alpha",
+                "name": "Bot Alpha",
+                "status": "active",
+                "runtime": runtime,
+                "host": "dev-host",
+                "provider": "claude",
+                "created_at": t0.isoformat(),
+                "updated_at": now.isoformat(),
+            }
+        ],
+        turns=[
+            {
+                "id": tid,
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "kind": "message",
+                "status": "succeeded",
+                "host": "dev-host",
+                "agent_id": f"ag-{idx}",
+                "runtime": runtime,
+                "container_id": f"ir-f100000{idx}-g1" if runtime == "container" else "",
+                "provider": "claude",
+                "created_at": t0.isoformat(),
+                "started_at": t0.isoformat(),
+                "finished_at": (t0 + 10 * m).isoformat(),
+            }
+            for idx, tid in enumerate((t1_id, t2_id, t3_id), 1)
+        ],
+    )
+    IntelligenceSyncRunner(warehouse=warehouse, client=client, account="owner@example.com").sync(now=now)
+    rows = {
+        r["bot_turn_id"]: r["session_id"]
+        for r in warehouse._query_dicts("SELECT bot_turn_id, session_id FROM @ai_conversation_bot_turns")
+    }
+    assert [rows[tid] for tid in (t1_id, t2_id, t3_id)] == ["s-1", "s-2", "s-3"]
+
+
+@pytest.mark.parametrize("runtime", ["paseo", "container"])
+def test_missed_note_when_history_quotes_earlier_full_prompt(warehouse, runtime: str) -> None:
+    """When turn 2's history quotes turn 1's full prompt (header + 'New messages...') AND
+    turn 2's own real header is followed by BuildPrompt's missedNote(), both turns must
+    still match their own sessions (for both Paseo and container).
+    """
+    _provision(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    t0 = now - timedelta(hours=3)
+    s2 = t0 + timedelta(hours=1)
+    m = timedelta(minutes=1)
+    t1_id = "f2000001-1111-4111-8111-111111111111"
+    t2_id = "f2000002-2222-4222-8222-222222222222"
+    cwd = "/work/bot" if runtime == "container" else f"/home/dev/.local/share/intelligence/bots/{_BOT_A_ID}"
+    new_body = "\n\nNew messages in your thread:\n\n[owner, 2026-06-01T10:00:00Z]\nHi\n"
+    h1 = f"--- Turn {t1_id} (bot bot-alpha, message) ---"
+    h2 = f"--- Turn {t2_id} (bot bot-alpha, message) ---"
+
+    warehouse.insert_agent_session_events(
+        [
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="s-1",
+                event_uuid="mf-1",
+                account="owner@example.com",
+                device="dev-host",
+                seq=1,
+                occurred_at=t0,
+                role="user",
+                event_type="user",
+                subtype="message",
+                cwd=cwd,
+                text="# Bot\n\n" + h1 + new_body,
+                ingested_at=now,
+                sync_version=1,
+            ),
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="s-1",
+                event_uuid="mf-2",
+                account="owner@example.com",
+                device="dev-host",
+                seq=2,
+                occurred_at=t0 + m,
+                role="assistant",
+                event_type="assistant",
+                subtype="message",
+                cwd=cwd,
+                text="ok",
+                ingested_at=now,
+                sync_version=1,
+            ),
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="s-2",
+                event_uuid="mf-3",
+                account="owner@example.com",
+                device="dev-host",
+                seq=1,
+                occurred_at=s2,
+                role="user",
+                event_type="user",
+                subtype="message",
+                cwd=cwd,
+                text="# Bot\n\n" + h1 + new_body + "\n" + h2 + _MISSED_NOTE_BODY,
+                ingested_at=now,
+                sync_version=1,
+            ),
+            _default_row(
+                AGENT_SESSION_EVENT_COLUMNS,
+                source="claude_code",
+                session_id="s-2",
+                event_uuid="mf-4",
+                account="owner@example.com",
+                device="dev-host",
+                seq=2,
+                occurred_at=s2 + m,
+                role="assistant",
+                event_type="assistant",
+                subtype="message",
+                cwd=cwd,
+                text="ok",
+                ingested_at=now,
+                sync_version=1,
+            ),
+        ]
+    )
+    client = FakeIntelligenceSqlClient(
+        bots=[
+            {
+                "id": _BOT_A_ID,
+                "slug": "bot-alpha",
+                "name": "Bot Alpha",
+                "status": "active",
+                "runtime": runtime,
+                "host": "dev-host",
+                "provider": "claude",
+                "created_at": t0.isoformat(),
+                "updated_at": now.isoformat(),
+            }
+        ],
+        turns=[
+            {
+                "id": t1_id,
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "kind": "message",
+                "status": "succeeded",
+                "host": "dev-host",
+                "agent_id": "ag-1",
+                "runtime": runtime,
+                "container_id": "ir-f2000001-g1" if runtime == "container" else "",
+                "provider": "claude",
+                "created_at": t0.isoformat(),
+                "started_at": t0.isoformat(),
+                "finished_at": (t0 + m).isoformat(),
+            },
+            {
+                "id": t2_id,
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "kind": "message",
+                "status": "succeeded",
+                "host": "dev-host",
+                "agent_id": "ag-2",
+                "runtime": runtime,
+                "container_id": "ir-f2000002-g1" if runtime == "container" else "",
+                "provider": "claude",
+                "created_at": s2.isoformat(),
+                "started_at": s2.isoformat(),
+                "finished_at": (s2 + m).isoformat(),
+            },
+        ],
+    )
+    IntelligenceSyncRunner(warehouse=warehouse, client=client, account="owner@example.com").sync(now=now)
+    rows = {
+        r["bot_turn_id"]: r["session_id"]
+        for r in warehouse._query_dicts("SELECT bot_turn_id, session_id FROM @ai_conversation_bot_turns")
+    }
+    assert [rows[t1_id], rows[t2_id]] == ["s-1", "s-2"]
+
+
