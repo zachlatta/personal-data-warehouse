@@ -2569,6 +2569,7 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
     "mutation_approval_token_uses": _state("upstream_mutations", "created_at", "every approval token attempt, allowed or refused"),
     "mutation_approval_token_inline_attempts": _state("upstream_mutations", "created_at", "refused approval token authentications, inline decisions, and request withdrawals/supersessions"),
     "mutation_approval_token_secrets": _state("upstream_mutations", "updated_at", "hashed approval token claim secrets and tokens"),
+    "automatic_text_blocks": _state("upstream_mutations", "updated_at", "per-recipient opt-out stop blocks and reviewer clearances for automatic texts"),
     # This snapshot itself
     "pipeline_health": _data("pipeline_health", "collected_at"),
     "pipeline_table_freshness": _support("pipeline_health", "collected_at"),
@@ -2583,6 +2584,7 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
         note="collation baselines, duplicate-key corroboration, and scheduled amcheck",
     ),
     "uploader_heartbeats": _data("uploader_heartbeats", "updated_at", "ran_at"),
+    "uploader_heartbeat_history": _state("uploader_heartbeats", "recorded_at", "30-day check-in history of uploader heartbeats"),
     # C11 evidence, written by each source's own collector (and the app for
     # device uploaders) and judged live by marts_ops.source_upstream_health,
     # which the pipeline_health collector folds into sla_detector_status.

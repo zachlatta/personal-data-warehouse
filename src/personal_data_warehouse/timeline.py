@@ -5604,6 +5604,7 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
     "mutation_approval_token_uses": _state("every attempt an approval token made, allowed or refused; the decisions themselves land on the mutation request events"),
     "mutation_approval_token_inline_attempts": _state("refused approval token authentications, inline decisions, and request withdrawals/supersessions"),
     "mutation_approval_token_secrets": _state("SHA-256 hashes of approval token claim secrets and tokens; never queryable"),
+    "automatic_text_blocks": _state("per-recipient opt-out stop blocks and reviewer clearances for automatic texts"),
     # Search surfaces
     "search_schema_state": _state("search_text DDL signature cache"),
     "search_chunks": _state("derived retrieval chunks behind timeline.search_hybrid()"),
@@ -5624,6 +5625,7 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
     "collation_health": _state("collation drift baselines and unique-index divergence findings"),
     "pgbackrest_health": _state("backup posture: does a restorable backup exist, is WAL shipping"),
     "uploader_heartbeats": _state("run heartbeats posted by the remote-device uploaders"),
+    "uploader_heartbeat_history": _state("30-day check-in history of remote-device uploader heartbeats"),
     "source_upstream_observations": _state(
         "what each source itself reports as its newest item (C11), judged in"
         " marts_ops.source_upstream_health"
@@ -5683,6 +5685,7 @@ RAW_DDL_TABLES: tuple[str, ...] = (
     "mutation_approval_token_uses",
     "mutation_approval_token_inline_attempts",
     "mutation_approval_token_secrets",
+    "automatic_text_blocks",
     # The Feed tab (feed.py): written by the Go app, declared in raw DDL.
     "feed_items", "feed_events", "feed_item_versions",
     "search_schema_state",

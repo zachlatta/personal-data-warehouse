@@ -344,7 +344,10 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # +3 ops: temporary mutation approval tokens, every attempt one made,
         # and refused authentications (app/internal/mutations/approval_tokens.go).
         # +1 ops: ops.intelligence_sync_state.
-        "ops": 62,  # outgoing feed projection and script-run telemetry
+        # +2 ops: ops.automatic_text_blocks (opt-out stop blocks and reviewer
+        # clearances for automatic texts) and ops.uploader_heartbeat_history
+        # (30-day check-in history for remote-device uploader heartbeats).
+        "ops": 64,  # outgoing feed projection and script-run telemetry
         # +1 private: push_devices, the iOS app's registered push tokens.
         # +1 private: private.search_benchmark_labels, the benchmark's labels kept
         # where a lost gitignored directory cannot take them (C8's stated gap).
