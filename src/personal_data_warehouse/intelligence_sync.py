@@ -20,7 +20,7 @@ secrets become ``[REDACTED:<kind>:<hash6>]`` before hitting Postgres.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import json
@@ -60,6 +60,15 @@ _BOT_MESSAGE_MUTABLE_FIELDS = (
     "body",
     "steered_at",
 )
+
+_BOT_TURN_SELECT_COLUMNS = """
+    id::text AS id, bot_id::text AS bot_id, thread_id::text AS thread_id,
+    kind, model_class, trigger_message_id, routine_id::text AS routine_id,
+    status, outcome, replied, notify_count, host, agent_id, workspace_id,
+    runtime, provider, model, thinking, isolated_session, reused_agent,
+    transcript_seq, container_id, summary, error, gate_summary,
+    created_by, created_at, started_at, running_at, finished_at, settled_at
+"""
 
 
 class IntelligenceError(RuntimeError):
@@ -495,9 +504,8 @@ class IntelligenceSyncRunner:
             if max_turn_ts < turns_since:
                 max_turn_ts = turns_since
             max_msg_id = max(messages_last_id, max_msg_id)
-            next_messages_repaired_at = (
-                run_now if (needs_message_repair or messages_repaired_at <= EPOCH) else messages_repaired_at
-            )
+            # A first sync reads every message, so it needs no later repair either.
+            next_messages_repaired_at = run_now if messages_repaired_at <= EPOCH else messages_repaired_at
 
             self._warehouse.save_intelligence_sync_state(
                 {
@@ -609,12 +617,7 @@ class IntelligenceSyncRunner:
                     f"> ({ts_lit}::timestamptz, {id_lit})"
                 )
             sql = f"""
-                SELECT id::text AS id, bot_id::text AS bot_id, thread_id::text AS thread_id,
-                       kind, model_class, trigger_message_id, routine_id::text AS routine_id,
-                       status, outcome, replied, notify_count, host, agent_id, workspace_id,
-                       runtime, provider, model, thinking, isolated_session, reused_agent,
-                       transcript_seq, container_id, summary, error, gate_summary,
-                       created_by, created_at, started_at, running_at, finished_at, settled_at,
+                SELECT {_BOT_TURN_SELECT_COLUMNS},
                        GREATEST(created_at, COALESCE(started_at, created_at),
                                 COALESCE(finished_at, created_at), COALESCE(settled_at, created_at)) AS sort_ts
                 FROM bot_turns
@@ -643,29 +646,59 @@ class IntelligenceSyncRunner:
         # requeued for retry clears started_at/finished_at/settled_at, dropping
         # its sort_ts back to created_at (which can be older than turns_updated_at).
         if since > EPOCH:
-            active_sql = """
-                SELECT id::text AS id, bot_id::text AS bot_id, thread_id::text AS thread_id,
-                       kind, model_class, trigger_message_id, routine_id::text AS routine_id,
-                       status, outcome, replied, notify_count, host, agent_id, workspace_id,
-                       runtime, provider, model, thinking, isolated_session, reused_agent,
-                       transcript_seq, container_id, summary, error, gate_summary,
-                       created_by, created_at, started_at, running_at, finished_at, settled_at
-                FROM bot_turns
-                WHERE status IN ('queued', 'starting', 'running')
-                ORDER BY created_at ASC, id ASC
-            """
-            active_rows, _ = self._client.query(active_sql, limit=self._page_size)
-            active_batch = [
-                normalize_bot_turn_row(r, account=self._account, now=now, sync_version=sync_version)
-                for r in active_rows
-                if r.get("id") and _as_str(r.get("id")) not in seen_by_id
-            ]
-            if active_batch:
-                self._warehouse.insert_intelligence_bot_turns(active_batch)
-                for item in active_batch:
-                    seen_by_id[item["turn_id"]] = item
+            active_cursor = ""
+            while True:
+                sql = f"""
+                    SELECT {_BOT_TURN_SELECT_COLUMNS}
+                    FROM bot_turns
+                    WHERE status IN ('queued', 'starting', 'running')
+                      AND id::text > {_sql_quote(active_cursor)}
+                    ORDER BY id::text ASC
+                """
+                rows, truncated = self._client.query(sql, limit=self._page_size)
+                if not rows:
+                    break
+                batch = [
+                    normalize_bot_turn_row(r, account=self._account, now=now, sync_version=sync_version)
+                    for r in rows
+                    if r.get("id") and _as_str(r.get("id")) not in seen_by_id
+                ]
+                if batch:
+                    self._warehouse.insert_intelligence_bot_turns(batch)
+                    for item in batch:
+                        seen_by_id[item["turn_id"]] = item
+                active_cursor = _as_str(rows[-1].get("id"))
+                if not truncated and len(rows) < self._page_size:
+                    break
 
         return list(seen_by_id.values())
+
+    def _read_bot_messages(
+        self, *, now: datetime, sync_version: int, after_id: int = 0, condition: str = ""
+    ) -> Iterator[list[dict[str, Any]]]:
+        """Page through upstream bot_messages in id order, yielding normalized batches."""
+        extra = f" AND {condition}" if condition else ""
+        cursor_id = after_id
+        while True:
+            sql = f"""
+                SELECT id, bot_id::text AS bot_id, thread_id::text AS thread_id,
+                       turn_id::text AS turn_id, role, origin_class, author, body,
+                       created_at, steered_at
+                FROM bot_messages
+                WHERE id > {cursor_id}{extra}
+                ORDER BY id ASC
+            """
+            rows, truncated = self._client.query(sql, limit=self._page_size)
+            if not rows:
+                return
+            yield [
+                normalize_bot_message_row(r, account=self._account, now=now, sync_version=sync_version)
+                for r in rows
+                if r.get("id") is not None
+            ]
+            cursor_id = _as_int(rows[-1].get("id"), default=cursor_id)
+            if not truncated and len(rows) < self._page_size:
+                return
 
     def _upsert_changed_bot_messages(
         self, candidates: Sequence[dict[str, Any]]
@@ -713,143 +746,44 @@ class IntelligenceSyncRunner:
         """
         written: list[dict[str, Any]] = []
         floor_id = max(0, last_id)
-        cursor_id = floor_id
         max_seen_id = floor_id
 
         # 1. New messages strictly after last_id.
-        while True:
-            sql = f"""
-                SELECT id, bot_id::text AS bot_id, thread_id::text AS thread_id,
-                       turn_id::text AS turn_id, role, origin_class, author, body,
-                       created_at, steered_at
-                FROM bot_messages
-                WHERE id > {cursor_id}
-                ORDER BY id ASC
-            """
-            rows, truncated = self._client.query(sql, limit=self._page_size)
-            if not rows:
-                break
-            batch = [
-                normalize_bot_message_row(r, account=self._account, now=now, sync_version=sync_version)
-                for r in rows
-                if r.get("id") is not None
-            ]
+        for batch in self._read_bot_messages(now=now, sync_version=sync_version, after_id=floor_id):
             if batch:
                 self._warehouse.insert_intelligence_bot_messages(batch)
                 written.extend(batch)
-            cursor_id = _as_int(rows[-1].get("id"), default=cursor_id)
-            max_seen_id = max(max_seen_id, cursor_id)
-            if not truncated and len(rows) < self._page_size:
-                break
+                max_seen_id = max(max_seen_id, batch[-1]["message_id"])
 
         if floor_id <= 0:
             return written, max_seen_id
 
         # 2. Re-read existing messages (id <= floor_id) to catch turn_id / steered_at updates.
-        candidates_by_id: dict[int, dict[str, Any]] = {}
+        already_synced = f"id <= {floor_id}"
         if run_one_time_repair:
-            repair_cursor = 0
-            while True:
-                sql = f"""
-                    SELECT id, bot_id::text AS bot_id, thread_id::text AS thread_id,
-                           turn_id::text AS turn_id, role, origin_class, author, body,
-                           created_at, steered_at
-                    FROM bot_messages
-                    WHERE id > {repair_cursor} AND id <= {floor_id}
-                    ORDER BY id ASC
-                """
-                rows, truncated = self._client.query(sql, limit=self._page_size)
-                if not rows:
-                    break
-                for r in rows:
-                    if r.get("id") is not None:
-                        item = normalize_bot_message_row(
-                            r, account=self._account, now=now, sync_version=sync_version
-                        )
-                        candidates_by_id[int(item["message_id"])] = item
-                repair_cursor = _as_int(rows[-1].get("id"), default=repair_cursor)
-                if not truncated and len(rows) < self._page_size:
-                    break
+            conditions = [already_synced]
         else:
             # 2a. Bounded recent lookback window (covers 24h automatic retries + steering).
             cutoff_lit = _sql_quote((now - timedelta(hours=MESSAGE_RESYNC_LOOKBACK_HOURS)).isoformat())
-            win_cursor = 0
-            while True:
-                sql = f"""
-                    SELECT id, bot_id::text AS bot_id, thread_id::text AS thread_id,
-                           turn_id::text AS turn_id, role, origin_class, author, body,
-                           created_at, steered_at
-                    FROM bot_messages
-                    WHERE created_at >= {cutoff_lit}::timestamptz
-                      AND id > {win_cursor} AND id <= {floor_id}
-                    ORDER BY id ASC
-                """
-                rows, truncated = self._client.query(sql, limit=self._page_size)
-                if not rows:
-                    break
-                for r in rows:
-                    if r.get("id") is not None:
-                        item = normalize_bot_message_row(
-                            r, account=self._account, now=now, sync_version=sync_version
-                        )
-                        candidates_by_id[int(item["message_id"])] = item
-                win_cursor = _as_int(rows[-1].get("id"), default=win_cursor)
-                if not truncated and len(rows) < self._page_size:
-                    break
-
+            conditions = [f"{already_synced} AND created_at >= {cutoff_lit}::timestamptz"]
             # 2b. Messages linked to turns that changed in this sync (covers late manual Retry).
-            changed_turn_ids = sorted(
-                {_as_str(t.get("turn_id")) for t in changed_turns if _as_str(t.get("turn_id"))}
-            )
-            changed_trigger_ids = sorted(
-                {
-                    int(t["trigger_message_id"])
-                    for t in changed_turns
-                    if _as_int(t.get("trigger_message_id")) > 0
-                    and _as_int(t.get("trigger_message_id")) <= floor_id
-                }
-            )
-            for idx in range(0, len(changed_turn_ids), _CHANGED_TURN_ID_CHUNK_SIZE):
-                chunk = changed_turn_ids[idx : idx + _CHANGED_TURN_ID_CHUNK_SIZE]
-                in_list = ", ".join(_sql_quote(tid) for tid in chunk)
-                sql = f"""
-                    SELECT id, bot_id::text AS bot_id, thread_id::text AS thread_id,
-                           turn_id::text AS turn_id, role, origin_class, author, body,
-                           created_at, steered_at
-                    FROM bot_messages
-                    WHERE turn_id::text IN ({in_list})
-                    ORDER BY id ASC
-                """
-                rows, _ = self._client.query(sql, limit=self._page_size)
-                for r in rows:
-                    if r.get("id") is not None and _as_int(r.get("id")) <= floor_id:
-                        item = normalize_bot_message_row(
-                            r, account=self._account, now=now, sync_version=sync_version
-                        )
-                        candidates_by_id[int(item["message_id"])] = item
-            for idx in range(0, len(changed_trigger_ids), _CHANGED_TURN_ID_CHUNK_SIZE):
-                chunk = changed_trigger_ids[idx : idx + _CHANGED_TURN_ID_CHUNK_SIZE]
-                in_list = ", ".join(str(mid) for mid in chunk)
-                sql = f"""
-                    SELECT id, bot_id::text AS bot_id, thread_id::text AS thread_id,
-                           turn_id::text AS turn_id, role, origin_class, author, body,
-                           created_at, steered_at
-                    FROM bot_messages
-                    WHERE id IN ({in_list})
-                    ORDER BY id ASC
-                """
-                rows, _ = self._client.query(sql, limit=self._page_size)
-                for r in rows:
-                    if r.get("id") is not None and _as_int(r.get("id")) <= floor_id:
-                        item = normalize_bot_message_row(
-                            r, account=self._account, now=now, sync_version=sync_version
-                        )
-                        candidates_by_id[int(item["message_id"])] = item
+            turn_ids = sorted({_as_str(t.get("turn_id")) for t in changed_turns} - {""})
+            trigger_ids = sorted({_as_int(t.get("trigger_message_id")) for t in changed_turns} - {0})
+            for column, literals in (
+                ("turn_id::text", [_sql_quote(tid) for tid in turn_ids]),
+                ("id", [str(mid) for mid in trigger_ids]),
+            ):
+                for idx in range(0, len(literals), _CHANGED_TURN_ID_CHUNK_SIZE):
+                    in_list = ", ".join(literals[idx : idx + _CHANGED_TURN_ID_CHUNK_SIZE])
+                    conditions.append(f"{already_synced} AND {column} IN ({in_list})")
 
-        if candidates_by_id:
-            updated = self._upsert_changed_bot_messages(list(candidates_by_id.values()))
-            written.extend(updated)
-
+        candidates_by_id = {
+            item["message_id"]: item
+            for condition in conditions
+            for batch in self._read_bot_messages(now=now, sync_version=sync_version, condition=condition)
+            for item in batch
+        }
+        written.extend(self._upsert_changed_bot_messages(list(candidates_by_id.values())))
         return written, max_seen_id
 
     def _sync_missing_transcripts(

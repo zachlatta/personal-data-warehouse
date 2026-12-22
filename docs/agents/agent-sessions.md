@@ -229,6 +229,31 @@ content is available through `timeline.search_text()` with `source = 'agent_sess
 confused with `ops.ai_processing_agent_runs` / `ops.ai_processing_agent_run_events`, which log the
 warehouse's own internal enrichment agent.)
 
+**A bot turn finds its session by the turn id in the prompt, then by time.** Intelligence
+opens each prompt with `--- Turn <turn uuid> (bot <slug>, <kind>) ---`, and
+`marts_ai_conversations.bot_turns` pairs a turn with the session of the same bot whose
+`first_prompt` carries that header (`match_method = 'paseo_turn_header'`). Several threads of
+one bot can run at once, so time alone can swap two sessions. Prompts also quote other turns'
+headers, so the real one is the header followed by an opening line Intelligence's
+`BuildPrompt` writes; a bare header counts only when no such header exists.
+**A new `BuildPrompt` opening line has to be added to `_BOT_TURN_REAL_HEADER_REGEX_SQL`**
+(`postgres.py`), or a quoted header can win. Sessions that name no known turn fall back to
+closest start and end times (`paseo_cwd_window`). Container turns use the run id in the
+session id, then the same header, then time (all `container_export`), and
+`marts_ai_conversations.sessions` tags container sessions with the same rules.
+
+**Turns and messages already synced are read again**, because upstream has no `updated_at`
+on messages and a retry can move a message to another turn or put a failed turn back to
+queued. Each sync re-reads every queued, starting or running turn, the last 48 hours of
+messages, and the messages of every turn it just read. Only rows that differ are written.
+`ops.intelligence_sync_state.messages_repaired_at` records the one full re-read of older
+messages; setting it to the epoch makes the next sync do it again.
+
+`marts_ai_conversations.bot_session_coverage` counts failed or canceled turns with no
+`agent_id` in `never_started_turns`: no agent ran, so no transcript can exist, and they are
+left out of the alarm and `coverage_pct`. A succeeded turn with no `agent_id` still counts
+as missing.
+
 ### The stored session roll-up: `derived_ai_conversations.sessions`
 
 **`marts_ai_conversations.sessions` reads a stored table, not the events.** Until

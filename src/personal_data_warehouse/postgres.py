@@ -4250,6 +4250,7 @@ TIMESTAMP_COLUMNS = {
     "steered_at",
     "bots_updated_at",
     "turns_updated_at",
+    "messages_repaired_at",
     "transcripts_synced_at",
     # ops.google_calendar_sync_state: the last full resync the runner ran itself
     "resynced_at",
@@ -5584,8 +5585,7 @@ def _bot_turn_header_ids_sql(prompt_expr: str) -> str:
     return (
         f"COALESCE("
         f"NULLIF(ARRAY(SELECT DISTINCT m[1] FROM regexp_matches({prompt_expr}, {_BOT_TURN_REAL_HEADER_REGEX_SQL}, 'g') AS m), ARRAY[]::text[]), "
-        f"ARRAY(SELECT DISTINCT m[1] FROM regexp_matches({prompt_expr}, {_BOT_TURN_HEADER_REGEX_SQL}, 'g') AS m), "
-        f"ARRAY[]::text[])"
+        f"ARRAY(SELECT DISTINCT m[1] FROM regexp_matches({prompt_expr}, {_BOT_TURN_HEADER_REGEX_SQL}, 'g') AS m))"
     )
 
 
@@ -25480,7 +25480,8 @@ class PostgresWarehouse:
         # tagged with bot_id and bot_slug: V1 Paseo and intelligence fallback
         # sessions parse /intelligence/bots/<uuid> from cwd, while V2 container
         # sessions (cwd=/work/... or session_id LIKE 'intelligence-run-%') match
-        # against container bot_turns by turn id or (host, provider, window).
+        # against container bot_turns by turn id (session id or Turn header),
+        # then by (host, provider, window) when the session names no turn.
         cte_sql = f"""
         WITH bots_by_id AS MATERIALIZED (
             SELECT DISTINCT ON (bot_id) bot_id, slug

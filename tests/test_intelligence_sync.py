@@ -75,7 +75,9 @@ class FakeIntelligenceSqlClient:
             if "WHERE status IN (" in normalized:
                 statuses = set(re.findall(r"'([^']+)'", normalized.split("WHERE status IN (", 1)[1].split(")", 1)[0]))
                 rows = [r for r in rows if r.get("status") in statuses]
-                rows.sort(key=lambda r: (str(r.get("created_at") or ""), r["id"]))
+                if m := re.search(r"id::text > '([^']*)'", normalized):
+                    rows = [r for r in rows if r["id"] > m.group(1)]
+                rows.sort(key=lambda r: r["id"])
                 return rows[:limit], len(rows) > limit
             rows.sort(key=lambda r: (r["sort_ts"], r["id"]))
             if "WHERE (" in normalized:
@@ -87,43 +89,19 @@ class FakeIntelligenceSqlClient:
             return rows[:limit], len(rows) > limit
         if "FROM bot_messages" in normalized:
             rows = list(self.messages)
-            m_gt = re.search(r"WHERE id > (\d+)(?: AND id <= (\d+))?", normalized)
-            if m_gt:
-                after_id = int(m_gt.group(1))
-                rows = [r for r in rows if int(r["id"]) > after_id]
-                if m_gt.group(2) is not None:
-                    max_id = int(m_gt.group(2))
-                    rows = [r for r in rows if int(r["id"]) <= max_id]
-            elif "WHERE created_at >=" in normalized:
-                m_ts = re.search(r"created_at >= '([^']+)'::timestamptz", normalized)
-                m_after = re.search(r"AND id > (\d+)", normalized)
-                m_le = re.search(r"AND id <= (\d+)", normalized)
-                if m_ts:
-                    cutoff = datetime.fromisoformat(m_ts.group(1).replace("Z", "+00:00"))
-                    rows = [
-                        r
-                        for r in rows
-                        if datetime.fromisoformat(str(r["created_at"]).replace("Z", "+00:00")) >= cutoff
-                    ]
-                if m_after:
-                    rows = [r for r in rows if int(r["id"]) > int(m_after.group(1))]
-                if m_le:
-                    rows = [r for r in rows if int(r["id"]) <= int(m_le.group(1))]
-            elif "turn_id::text IN (" in normalized or "id IN (" in normalized:
-                turn_ids: set[str] = set()
-                msg_ids: set[int] = set()
-                if "turn_id::text IN (" in normalized:
-                    seg = normalized.split("turn_id::text IN (", 1)[1].split(")", 1)[0]
-                    turn_ids = set(re.findall(r"'([^']+)'", seg))
-                if "id IN (" in normalized:
-                    seg = normalized.split("id IN (", 1)[1].split(")", 1)[0]
-                    msg_ids = {int(x) for x in re.findall(r"\d+", seg)}
-                rows = [
-                    r
-                    for r in rows
-                    if (r.get("turn_id") and str(r.get("turn_id")) in turn_ids)
-                    or int(r["id"]) in msg_ids
-                ]
+            if m := re.search(r"\bid > (\d+)", normalized):
+                rows = [r for r in rows if int(r["id"]) > int(m.group(1))]
+            if m := re.search(r"\bid <= (\d+)", normalized):
+                rows = [r for r in rows if int(r["id"]) <= int(m.group(1))]
+            if m := re.search(r"created_at >= '([^']+)'::timestamptz", normalized):
+                cutoff = datetime.fromisoformat(m.group(1))
+                rows = [r for r in rows if datetime.fromisoformat(str(r["created_at"])) >= cutoff]
+            if m := re.search(r"turn_id::text IN \(([^)]*)\)", normalized):
+                turn_ids = set(re.findall(r"'([^']+)'", m.group(1)))
+                rows = [r for r in rows if r.get("turn_id") in turn_ids]
+            if m := re.search(r"\bid IN \(([^)]*)\)", normalized):
+                msg_ids = {int(x) for x in re.findall(r"\d+", m.group(1))}
+                rows = [r for r in rows if int(r["id"]) in msg_ids]
             rows.sort(key=lambda r: int(r["id"]))
             return rows[:limit], len(rows) > limit
         if "FROM transcript_entries" in normalized:
@@ -1968,20 +1946,90 @@ def test_bot_messages_resyncs_changed_rows_in_window_late_retry_and_one_time_rep
         ("owner@example.com",),
     )
     now3 = now2 + timedelta(minutes=5)
+    repair_scan = "WHERE id > 0 AND id <= 3 ORDER BY"
+    queries_before = len(client.queries)
     runner.sync(now=now3)
+    assert any(repair_scan in " ".join(q.split()) for q in client.queries[queries_before:])
     msg1 = warehouse._query_dicts(
         "SELECT turn_id FROM @intelligence_bot_messages WHERE message_id = 1"
     )[0]
     assert msg1["turn_id"] == turn_stale_hist
     state_after = warehouse.load_intelligence_sync_state(account="owner@example.com")
     assert state_after["messages_last_id"] == 3
-    assert datetime.fromisoformat(str(state_after["messages_repaired_at"]).replace(" ", "T")) == now3
+    assert state_after["messages_repaired_at"] == now3
 
     # A subsequent sync must NOT re-run the full historical repair scan.
     queries_before = len(client.queries)
     runner.sync(now=now3 + timedelta(minutes=5))
     new_queries = client.queries[queries_before:]
-    assert not any("WHERE id > 0 AND id <= 3" in " ".join(q.split()) for q in new_queries)
+    assert not any(repair_scan in " ".join(q.split()) for q in new_queries)
+
+
+def test_resync_pages_past_one_page_of_active_turns_and_changed_turn_messages(warehouse) -> None:
+    """Every re-read follows the page limit to the end: more active turns, or more
+    messages on one changed turn, than fit in a page are all picked up.
+    """
+    _provision(warehouse)
+    now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+    old_ts = now - timedelta(days=10)
+    page_size = 10
+    count = page_size * 2 + 3
+    turn_ids = [f"f6f6f6f6-0000-4000-8000-{n:012d}" for n in range(count)]
+    retry_turn = "f7f7f7f7-7777-4777-8777-777777777777"
+    turn = {
+        "bot_id": _BOT_A_ID,
+        "thread_id": _THREAD_A,
+        "kind": "message",
+        "host": "dev-host",
+        "agent_id": "",
+        "runtime": "paseo",
+        "provider": "claude",
+    }
+    client = FakeIntelligenceSqlClient(
+        bots=[{"id": _BOT_A_ID, "slug": "bot-alpha", "updated_at": now.isoformat()}],
+        turns=[
+            {
+                **turn,
+                "id": turn_id,
+                "status": "failed",
+                "created_at": old_ts.isoformat(),
+                "finished_at": (now - timedelta(hours=1)).isoformat(),
+            }
+            for turn_id in turn_ids
+        ],
+        messages=[
+            {
+                "id": n + 1,
+                "bot_id": _BOT_A_ID,
+                "thread_id": _THREAD_A,
+                "turn_id": turn_ids[0],
+                "role": "user",
+                "body": f"Message {n}",
+                "created_at": old_ts.isoformat(),
+            }
+            for n in range(count)
+        ],
+    )
+    runner = IntelligenceSyncRunner(
+        warehouse=warehouse, client=client, account="owner@example.com", page_size=page_size
+    )
+    runner.sync(now=now)
+
+    # Every old turn is requeued, and every old message moves to one new turn.
+    now2 = now + timedelta(minutes=5)
+    for row in client.turns:
+        row.update(status="queued", finished_at=None)
+    client.turns.append({**turn, "id": retry_turn, "status": "queued", "created_at": now2.isoformat()})
+    for row in client.messages:
+        row["turn_id"] = retry_turn
+    runner.sync(now=now2)
+
+    turns = warehouse._query_dicts("SELECT turn_id, status FROM @intelligence_bot_turns")
+    assert len(turns) == count + 1
+    assert {r["status"] for r in turns} == {"queued"}
+    messages = warehouse._query_dicts("SELECT turn_id FROM @intelligence_bot_messages")
+    assert len(messages) == count
+    assert {r["turn_id"] for r in messages} == {retry_turn}
 
 
 def test_bot_session_coverage_ignores_never_started_turns_but_flags_real_gaps_and_unexpected_succeeded(
