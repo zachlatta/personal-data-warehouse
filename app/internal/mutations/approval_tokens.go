@@ -1230,7 +1230,7 @@ var errApprovalTokenUnknown = errors.New("invalid approval token")
 
 // approvalTokenRequesterLabel names who asked for a token, from the
 // authenticated identity recorded with the request (never its free text):
-// [workflow:<id>], [agent token <id prefix>] or [root].
+// [workflow:<id>], [bot:<id>], [agent token <id prefix>] or [root].
 func approvalTokenRequesterLabel(t ApprovalToken) string {
 	switch {
 	case t.RequestedByPrincipal != "":

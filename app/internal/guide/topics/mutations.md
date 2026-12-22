@@ -8,7 +8,7 @@ A workflow whose own token holds a grant on a mutation policy (Zach's rule, e.g.
 policy) may get `status: approved` straight back from `propose_mutation`: PDW approved it
 inside the policy and it runs within seconds. Anything outside the policy waits for Zach as
 usual, with the reason in the request's `policy`. Policies bind to the token id (or to a
-`workflow:<id>` principal an issuer stamped on a per-run token), never to the client name you send.
+`workflow:<id>` or `bot:<id>` principal an issuer stamped on a per-run or per-turn token), never to the client name you send.
 Prefer this path for any change to Zach's Gmail (mail, labels and filters), Google Drive, Calendar, Google or Apple Contacts, Slack
 (a message sent as him, or his read state), Apple Notes, or a text message (RCS/SMS from his Pixel); use a direct connector only for
 something PDW has no mutation type for, and say why. Deleting a screen capture from the warehouse is a mutation too
@@ -152,9 +152,10 @@ authoritative when this list and it disagree.
   queueing: a "stop" opt-out text blocks all bots until Zach clears it (globally or for one
   bot), a newer unread reply refuses unless `last_seen_message_at` (RFC 3339) names the
   latest message you read, the text feed must have checked in within 15 minutes, and at most
-  2 automatic texts per hour per recipient are allowed across all bots. One approval sends one message: the phone checks Messages' database for the
-  same text/media since approval before sending. `apple_messages.send_message` is retired
-  (he left the iPhone on 2026-10-23).
+  2 automatic texts per hour per recipient are allowed across all bots. One approval sends
+  one message: the phone checks Messages' database for the same text/media since approval
+  before sending. `apple_messages.send_message` is retired (he left the iPhone on
+  2026-10-23).
 - **Group texts (introductions, plans with several people):** the same type with
   `recipients` instead of `recipient`: 2 to 10 E.164 numbers, not Zach's own. One message
   goes to the group conversation with exactly those people, and Messages starts it if
@@ -202,7 +203,7 @@ on) or `permanent`. It does not change the
   `{"kind": "not_home", "within_minutes": 120}` (skipped, never run, when recent phone
   location is at home or missing); other types refuse a precondition. Zach approves a plan once; each step
   runs at its time. To drop an approved plan that no longer stands, {{if .CLI}}`pdw call cancel_mutation --data '{"request_id": "...", "reason": "..."}'`{{else}}`cancel_mutation` with `request_id` and `reason`{{end}}
-  (only the token that proposed it), then propose the new one.
+  (only the bot, workflow or token that proposed it), then propose the new one.
 - **Status lives in the warehouse.** The request's state, result and error are in
   `ops.upstream_mutation_operations` (readable by the query role for exactly this), and
   every proposal is a `mutation_requests` event on the timeline (search scope `mutations`).

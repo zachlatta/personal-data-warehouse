@@ -162,15 +162,16 @@ type Policy struct {
 // Actor is approved_by for a mutation this version approved.
 func (p Policy) Actor() string { return fmt.Sprintf("%s%s@%d", PolicyActorPrefix, p.ID, p.Version) }
 
-// PolicyGrant gives one token, or every token carrying one workflow
+// PolicyGrant gives one token, or every token carrying one
 // principal, the right to use one policy until it expires. Exactly one of
 // TokenID and Principal is set.
 type PolicyGrant struct {
 	ID       string
 	PolicyID string
 	TokenID  string
-	// Principal ("workflow:<id>") names the tokens a delegated issuer mints
-	// for that workflow's runs, so the grant outlives each run's token.
+	// Principal ("workflow:<id>" or "bot:<id>") names the tokens a delegated
+	// issuer mints for that workflow's runs or bot's turns, so the grant
+	// outlives each one's token.
 	Principal string
 	Label     string
 	ExpiresAt time.Time

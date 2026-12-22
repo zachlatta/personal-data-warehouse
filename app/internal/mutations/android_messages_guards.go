@@ -15,7 +15,7 @@ import (
 	"github.com/zachlatta/personal-data-warehouse/app/internal/auth"
 )
 
-// Automatic text safety guards (Decision 9): enforced ONLY on approval-token
+// Automatic text safety guards: enforced ONLY on approval-token
 // paths (autoApproveWithToken, UseApprovalToken approve, and claim-time
 // re-check for token-approved texts), NEVER on texts Zach approves by hand.
 //

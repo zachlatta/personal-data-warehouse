@@ -73,9 +73,6 @@ var principalPattern = regexp.MustCompile(`^(?:workflow|bot):[a-z0-9][a-z0-9._-]
 // "workflow:<id>" or "bot:<id>", lower case, no wildcard.
 func ValidPrincipal(s string) bool { return principalPattern.MatchString(s) }
 
-// ValidWorkflowPrincipal is an alias for ValidPrincipal kept for existing callers.
-func ValidWorkflowPrincipal(s string) bool { return ValidPrincipal(s) }
-
 // agentToolsPath is the warehouse tools API an agent-scoped token reaches.
 const agentToolsPath = "/api/tools"
 
@@ -100,8 +97,8 @@ type Principal struct {
 	ClientName string // the name the caller sent in "<client>:<token>"
 	// ParentTokenID is the issuer that minted this token; empty otherwise.
 	ParentTokenID string
-	// ParentPrincipal is the workflow identity the issuer asserted for this
-	// token ("workflow:<id>"), set only while the issuer is still allowed to
+	// ParentPrincipal is the workflow or bot identity the issuer asserted for
+	// this token ("workflow:<id>" or "bot:<id>"), set only while the issuer is still allowed to
 	// assert it. Mutation policy grants naming it apply to this token.
 	ParentPrincipal string
 }

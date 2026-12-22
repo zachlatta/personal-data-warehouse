@@ -263,6 +263,17 @@ func TestUploaderHeartbeatStoreStreakIntegration(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM `+store.historyRelation+` WHERE pipeline = 'android_call_recordings'`).Scan(&histCount); err != nil || histCount != 2 {
 		t.Fatalf("history count = %d (err=%v), want 2", histCount, err)
 	}
+	// A history write that fails leaves the heartbeat row and its streak alone.
+	good := store.historyRelation
+	store.historyRelation = warehouse.QuoteIdent(schema) + `."no_such_history"`
+	if _, err := store.upsert(ctx, uploaderHeartbeat{Pipeline: "history_atomic", Device: "example-phone", RanAt: time.Now().UTC().Format(time.RFC3339), ExitCode: 1}); err == nil {
+		t.Fatal("a failed history write must fail the heartbeat")
+	}
+	store.historyRelation = good
+	var atomicRows int
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM `+store.relation+` WHERE pipeline = 'history_atomic'`).Scan(&atomicRows); err != nil || atomicRows != 0 {
+		t.Fatalf("heartbeat rows after a failed history write = %d (err=%v), want 0", atomicRows, err)
+	}
 	oldAt := time.Now().UTC().Add(-35 * 24 * time.Hour)
 	if _, err := store.db.ExecContext(ctx, `
 		INSERT INTO `+store.historyRelation+` (pipeline, device, ran_at, status, exit_code, duration_seconds, recorded_at, sync_version)

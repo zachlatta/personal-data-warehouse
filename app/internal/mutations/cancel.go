@@ -13,12 +13,13 @@ import (
 
 // Cancel stops an approved request whose remaining mutations have not been
 // claimed yet: each still-waiting mutation ends cancelled and never runs. A
-// reviewer can cancel any request (the review's Cancel); the token that
-// proposed a request can cancel that request (the cancel_mutation tool), since
-// cancelling only ever stops something. A trip plan whose dates moved is
+// reviewer can cancel any request (the review's Cancel); the
+// principal (or, for a request without one, the token) that proposed a request
+// can cancel that request (the cancel_mutation tool), since cancelling only
+// ever stops something. A trip plan whose dates moved is
 // cancelled and proposed again.
 
-const cancelMutationDescription = "Cancel an approved mutation request before it runs: every mutation in it that is still waiting (a scheduled step whose not_before has not come, or one not yet picked up) ends cancelled and never runs. Only the token that proposed the request can cancel it this way, and only while none of its mutations is running. Requires a reason. Use it when a scheduled plan no longer stands (a trip was cancelled or moved), then propose the new plan. A pending request is withdrawn with withdraw_mutation instead."
+const cancelMutationDescription = "Cancel an approved mutation request before it runs: every mutation in it that is still waiting (a scheduled step whose not_before has not come, or one not yet picked up) ends cancelled and never runs. Only the bot, workflow or token that proposed the request can cancel it this way, and only while none of its mutations is running. Requires a reason. Use it when a scheduled plan no longer stands (a trip was cancelled or moved), then propose the new plan. A pending request is withdrawn with withdraw_mutation instead."
 
 // CancelMutationInput is the cancel_mutation tool's input.
 type CancelMutationInput struct {
@@ -39,90 +40,6 @@ type CancelInput struct {
 
 type cancelStore interface {
 	CancelRequest(ctx context.Context, id string, input CancelInput) (Request, error)
-}
-
-type assignPrincipalStore interface {
-	AssignRequestPrincipal(ctx context.Context, id string, in AssignPrincipalInput, actor string) (Request, error)
-}
-
-// AssignRequestPrincipal binds, rebinds (force), or unbinds (clear) a
-// request's requested_by_principal on a reviewer's authority, recording prior
-// and new principal in the request event log.
-func (s *PostgresStore) AssignRequestPrincipal(ctx context.Context, id string, in AssignPrincipalInput, actor string) (Request, error) {
-	ctx, cancel := s.withTimeout(ctx)
-	defer cancel()
-	principal, err := validateAssignPrincipalInput(in)
-	if err != nil {
-		return Request{}, invalidProposalInput(err)
-	}
-	if err := s.EnsureTables(ctx); err != nil {
-		return Request{}, err
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Request{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	var status, existing string
-	err = queryRowContext(ctx, tx, `SELECT status, requested_by_principal FROM @upstream_mutation_requests WHERE id = $1 FOR UPDATE`, id).Scan(&status, &existing)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Request{}, ErrNotFound
-	}
-	if err != nil {
-		return Request{}, err
-	}
-	now := time.Now().UTC()
-	if in.Clear {
-		if existing != "" {
-			if _, err := execContext(ctx, tx, `UPDATE @upstream_mutation_requests SET requested_by_principal = '', updated_at = $2 WHERE id = $1`, id, now); err != nil {
-				return Request{}, err
-			}
-			if err := appendRequestEvent(ctx, tx, id, "principal_cleared", "human", actor, map[string]any{
-				"previous_principal": existing,
-			}); err != nil {
-				return Request{}, err
-			}
-		}
-	} else {
-		if existing != "" && existing != principal && !in.Force {
-			return Request{}, &RequestStateError{RequestID: id, Status: status, Message: fmt.Sprintf("request %s is already bound to %s (pass force: true to rebind)", id, existing)}
-		}
-		if existing != principal {
-			if _, err := execContext(ctx, tx, `UPDATE @upstream_mutation_requests SET requested_by_principal = $2, updated_at = $3 WHERE id = $1`, id, principal, now); err != nil {
-				return Request{}, err
-			}
-			eventType := "principal_assigned"
-			if existing != "" {
-				eventType = "principal_reassigned"
-			}
-			if err := appendRequestEvent(ctx, tx, id, eventType, "human", actor, map[string]any{
-				"previous_principal":     existing,
-				"requested_by_principal": principal,
-			}); err != nil {
-				return Request{}, err
-			}
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return Request{}, err
-	}
-	return s.GetRequest(ctx, id, AllMutations)
-}
-
-// AssignRequestPrincipal binds, rebinds, or unbinds a request's principal (reviewer only).
-func (s *Service) AssignRequestPrincipal(ctx context.Context, id string, in AssignPrincipalInput, actor string) (Request, error) {
-	store, ok := s.store.(assignPrincipalStore)
-	if !ok {
-		return Request{}, errors.New("assigning a principal needs the Postgres store")
-	}
-	if strings.TrimSpace(id) == "" {
-		return Request{}, invalidProposalInput(errors.New("request_id is required"))
-	}
-	request, err := store.AssignRequestPrincipal(ctx, strings.TrimSpace(id), in, actor)
-	if errors.Is(err, ErrNotFound) {
-		return Request{}, ErrNotFound
-	}
-	return request, err
 }
 
 func (s *PostgresStore) CancelRequest(ctx context.Context, id string, input CancelInput) (Request, error) {
@@ -189,8 +106,8 @@ func (s *PostgresStore) CancelRequest(ctx context.Context, id string, input Canc
 	return s.GetRequest(ctx, id, AllMutations)
 }
 
-// CancelRequest cancels as a reviewer (actor) or, with proposerTokenID, as
-// the token that proposed the request.
+// CancelRequest cancels as a reviewer (actor) or, with a proposer token or
+// principal, as the proposer of the request.
 func (s *Service) CancelRequest(ctx context.Context, id string, input CancelInput) (Request, error) {
 	store, ok := s.store.(cancelStore)
 	if !ok {

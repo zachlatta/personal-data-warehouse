@@ -64,7 +64,7 @@ type ApprovalTokenHooks struct {
 // operation, judged by payload for a request-scoped ask.
 type ApprovalTokenAsk struct {
 	Token     ApprovalToken
-	Requester string // approvalTokenRequesterLabel: [workflow:<id>], [agent token <id>] or [root]
+	Requester string // approvalTokenRequesterLabel: [workflow:<id>], [bot:<id>], [agent token <id>] or [root]
 	HighRisk  []string
 }
 

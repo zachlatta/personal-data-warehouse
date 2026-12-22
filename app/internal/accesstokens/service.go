@@ -180,8 +180,8 @@ type IssueRequest struct {
 	TTL         time.Duration
 	ExpiresAt   time.Time // absolute deadline; takes precedence over TTL
 	CreatedBy   string
-	// AllowedPrincipals, for an issuer only, are the workflow principals
-	// ("workflow:<id>") it may assert for its children.
+	// AllowedPrincipals, for an issuer only, are the principals
+	// ("workflow:<id>" or "bot:<id>") it may assert for its children.
 	AllowedPrincipals []string
 }
 

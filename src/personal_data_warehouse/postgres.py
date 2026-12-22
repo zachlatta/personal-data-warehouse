@@ -2655,6 +2655,13 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "x_post_engagements",
         "CREATE INDEX IF NOT EXISTS x_post_engagements_kind_occurred_idx ON @x_post_engagements (account, engagement_type, occurred_at DESC)",
     ),
+    # The app prunes check-in history by recorded_at and creates the same index
+    # (app/internal/server/heartbeat_ingest.go).
+    IndexSpec(
+        "uploader_heartbeat_history_recorded_at_idx",
+        "uploader_heartbeat_history",
+        "CREATE INDEX IF NOT EXISTS uploader_heartbeat_history_recorded_at_idx ON @uploader_heartbeat_history (recorded_at DESC)",
+    ),
     # Android messages. synced_at leads for the freshness probe and the
     # timeline adapter's incremental pass; message_at serves its backfill and
     # the messages mart.

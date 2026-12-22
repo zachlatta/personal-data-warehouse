@@ -282,7 +282,7 @@ func (s *PostgresStore) ClaimApproved(ctx context.Context, limit int, claimedBy 
 		if _, ok := bounced[c.requestID]; ok || skipped[c.requestID] {
 			continue
 		}
-		// Claim-time re-check for token-approved automatic texts (Decision 9):
+		// Claim-time re-check for token-approved automatic texts:
 		// scheduled/queued automatic texts must re-verify stop, unread reply,
 		// feed freshness, and hourly rate cap (including texts already accepted
 		// in this batch) right before sending. Texts Zach approved by hand

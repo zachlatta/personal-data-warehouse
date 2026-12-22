@@ -546,7 +546,7 @@ function ApprovalControls({
             />
             <TextInput
               accessibilityLabel="Proposer principals"
-              placeholder="Proposer principals (workflow:<id>, …)"
+              placeholder="Proposer principals (workflow:<id>, bot:<id>, …)"
               placeholderTextColor={theme.textSecondary}
               autoCapitalize="none"
               autoCorrect={false}

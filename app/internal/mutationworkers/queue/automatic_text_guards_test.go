@@ -10,8 +10,8 @@ import (
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mutations"
 )
 
-// TestClaimApprovedEnforcesAutomaticTextGuardsInBatch verifies M3 through the
-// real ClaimApproved path:
+// TestClaimApprovedEnforcesAutomaticTextGuardsInBatch drives the real
+// ClaimApproved path:
 //  1. 4 queued token-approved automatic texts to one recipient in one claim
 //     batch -> only 2 are claimed, 2 end failed_terminal with rate-cap reason.
 //  2. A queued token-approved automatic text after the recipient sends "STOP"
@@ -138,7 +138,7 @@ func TestClaimApprovedEnforcesAutomaticTextGuardsInBatch(t *testing.T) {
 		}
 	}
 	if claimedForBatch != 2 {
-		t.Fatalf("M3 batch: claimed %d of 4 texts for %s, want 2", claimedForBatch, batchPhone)
+		t.Fatalf("batch: claimed %d of 4 texts for %s, want 2", claimedForBatch, batchPhone)
 	}
 	failedRate := 0
 	for _, req := range batchReqs {
@@ -148,13 +148,13 @@ func TestClaimApprovedEnforcesAutomaticTextGuardsInBatch(t *testing.T) {
 		}
 		if got.Mutations[0].Status == "failed_terminal" {
 			if !strings.Contains(got.Mutations[0].Error, "rate limit") {
-				t.Fatalf("M3 batch: failed_terminal error = %q, want rate limit", got.Mutations[0].Error)
+				t.Fatalf("batch: failed_terminal error = %q, want rate limit", got.Mutations[0].Error)
 			}
 			failedRate++
 		}
 	}
 	if failedRate != 2 {
-		t.Fatalf("M3 batch: failed_terminal count = %d, want 2", failedRate)
+		t.Fatalf("batch: failed_terminal count = %d, want 2", failedRate)
 	}
 
 	// (b) Queued token-approved text after recipient sends "STOP" -> 0 claimed, failed_terminal.
@@ -178,16 +178,16 @@ func TestClaimApprovedEnforcesAutomaticTextGuardsInBatch(t *testing.T) {
 		claimedIDs[m.RequestID] = true
 	}
 	if claimedIDs[stopReq.ID] {
-		t.Fatalf("M3 stop: token-approved text %s must NOT be claimed after STOP", stopReq.ID)
+		t.Fatalf("stop: token-approved text %s must NOT be claimed after STOP", stopReq.ID)
 	}
 	if !claimedIDs[handReq.ID] {
-		t.Fatalf("M3 hand: hand-approved text %s MUST still be claimed despite STOP", handReq.ID)
+		t.Fatalf("hand: hand-approved text %s MUST still be claimed despite STOP", handReq.ID)
 	}
 	gotStop, err := app.GetRequest(ctx, stopReq.ID, mutations.AllMutations)
 	if err != nil {
 		t.Fatalf("GetRequest stopReq: %v", err)
 	}
 	if gotStop.Mutations[0].Status != "failed_terminal" || !strings.Contains(gotStop.Mutations[0].Error, "blocked for all bots") {
-		t.Fatalf("M3 stop: got status=%q error=%q, want failed_terminal with stop reason", gotStop.Mutations[0].Status, gotStop.Mutations[0].Error)
+		t.Fatalf("stop: got status=%q error=%q, want failed_terminal with stop reason", gotStop.Mutations[0].Status, gotStop.Mutations[0].Error)
 	}
 }

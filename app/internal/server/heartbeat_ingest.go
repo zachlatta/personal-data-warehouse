@@ -112,7 +112,7 @@ func (s *uploaderHeartbeatStore) Close() error {
 // leaves the same table and the other side's CREATE IF NOT EXISTS is a no-op.
 // The ALTERs bring a table created before the streak columns up to date.
 func uploaderHeartbeatDDL(schema, relation, historyRelation string) []string {
-	stmts := []string{
+	return []string{
 		"CREATE SCHEMA IF NOT EXISTS " + warehouse.QuoteIdent(schema),
 		`CREATE TABLE IF NOT EXISTS ` + relation + ` (
 	pipeline text NOT NULL DEFAULT '',
@@ -132,10 +132,7 @@ func uploaderHeartbeatDDL(schema, relation, historyRelation string) []string {
 		`ALTER TABLE ` + relation + ` ADD COLUMN IF NOT EXISTS newest_finished_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'`,
 		`ALTER TABLE ` + relation + ` ADD COLUMN IF NOT EXISTS consecutive_failures bigint NOT NULL DEFAULT 0`,
 		`ALTER TABLE ` + relation + ` ADD COLUMN IF NOT EXISTS failing_since timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz`,
-	}
-	if historyRelation != "" {
-		stmts = append(stmts,
-			`CREATE TABLE IF NOT EXISTS `+historyRelation+` (
+		`CREATE TABLE IF NOT EXISTS ` + historyRelation + ` (
 	pipeline text NOT NULL DEFAULT '',
 	device text NOT NULL DEFAULT '',
 	ran_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
@@ -147,10 +144,8 @@ func uploaderHeartbeatDDL(schema, relation, historyRelation string) []string {
 	sync_version bigint NOT NULL DEFAULT 0,
 	PRIMARY KEY (pipeline, device, ran_at)
 )`,
-			`CREATE INDEX IF NOT EXISTS uploader_heartbeat_history_recorded_at_idx ON `+historyRelation+` (recorded_at DESC)`,
-		)
+		`CREATE INDEX IF NOT EXISTS uploader_heartbeat_history_recorded_at_idx ON ` + historyRelation + ` (recorded_at DESC)`,
 	}
-	return stmts
 }
 
 // ensure runs the DDL once per process, not once per heartbeat: an ALTER
@@ -186,8 +181,15 @@ func (s *uploaderHeartbeatStore) upsert(ctx context.Context, hb uploaderHeartbea
 	// The streak is computed in the upsert itself, against the stored row, so
 	// two devices or a replayed post cannot race it. A post older than the
 	// stored one (sync_version) changes nothing and reads the stored streak.
+	// The history row commits with it, so a failed history write never loses
+	// the streak the failing-uploader push is counted from.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return uploaderHeartbeatStreak{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
 	var streak uploaderHeartbeatStreak
-	err = s.db.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		INSERT INTO `+s.relation+` AS hb
 			(pipeline, device, ran_at, status, error, exit_code, duration_seconds, newest_finished_at,
 			 consecutive_failures, failing_since, updated_at, sync_version)
@@ -220,33 +222,40 @@ func (s *uploaderHeartbeatStore) upsert(ctx context.Context, hb uploaderHeartbea
 	if err != nil {
 		return streak, err
 	}
-	if s.historyRelation != "" {
-		now := time.Now().UTC()
-		if _, herr := s.db.ExecContext(ctx, `
-			INSERT INTO `+s.historyRelation+`
-				(pipeline, device, ran_at, status, error, exit_code, duration_seconds, recorded_at, sync_version)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-			ON CONFLICT (pipeline, device, ran_at) DO UPDATE SET
-				status = EXCLUDED.status,
-				error = EXCLUDED.error,
-				exit_code = EXCLUDED.exit_code,
-				duration_seconds = EXCLUDED.duration_seconds,
-				recorded_at = EXCLUDED.recorded_at,
-				sync_version = EXCLUDED.sync_version
-		`, hb.Pipeline, hb.Device, ranAt, status, hb.Error, hb.ExitCode, hb.DurationSeconds, now, ranAt.UnixMicro()); herr != nil {
-			return streak, herr
-		}
-		s.ensureMu.Lock()
-		shouldPrune := now.Sub(s.lastPrune) >= time.Hour
-		if shouldPrune {
-			s.lastPrune = now
-		}
-		s.ensureMu.Unlock()
-		if shouldPrune {
-			_, _ = s.db.ExecContext(ctx, `DELETE FROM `+s.historyRelation+` WHERE recorded_at < $1`, now.Add(-30*24*time.Hour))
-		}
+	now := time.Now().UTC()
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO `+s.historyRelation+`
+			(pipeline, device, ran_at, status, error, exit_code, duration_seconds, recorded_at, sync_version)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		ON CONFLICT (pipeline, device, ran_at) DO UPDATE SET
+			status = EXCLUDED.status,
+			error = EXCLUDED.error,
+			exit_code = EXCLUDED.exit_code,
+			duration_seconds = EXCLUDED.duration_seconds,
+			recorded_at = EXCLUDED.recorded_at,
+			sync_version = EXCLUDED.sync_version
+	`, hb.Pipeline, hb.Device, ranAt, status, hb.Error, hb.ExitCode, hb.DurationSeconds, now, ranAt.UnixMicro()); err != nil {
+		return uploaderHeartbeatStreak{}, err
 	}
+	if err := tx.Commit(); err != nil {
+		return uploaderHeartbeatStreak{}, err
+	}
+	s.pruneHistory(ctx, now)
 	return streak, nil
+}
+
+// pruneHistory drops check-ins older than 30 days, at most once an hour per
+// process. Best effort: the next hour's pass catches what this one missed.
+func (s *uploaderHeartbeatStore) pruneHistory(ctx context.Context, now time.Time) {
+	s.ensureMu.Lock()
+	due := now.Sub(s.lastPrune) >= time.Hour
+	if due {
+		s.lastPrune = now
+	}
+	s.ensureMu.Unlock()
+	if due {
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM `+s.historyRelation+` WHERE recorded_at < $1`, now.Add(-30*24*time.Hour))
+	}
 }
 
 // uploaderFailingNotification is the one push a failure streak earns.

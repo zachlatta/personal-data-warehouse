@@ -108,7 +108,7 @@ The code is `app/internal/mutations/approval_tokens.go` (model and checks),
    1h) and a `reason`. The answer
    (201) carries a claim secret `pdwac_<id>_<secret>`, shown once; Zach's phone gets an
    alert routed to `/approval-tokens/<id>`, its body opening with the authenticated
-   requester (`[workflow:<id>]`, `[agent token <id prefix>]` or `[root]`), then who or what
+   requester (`[workflow:<id>]`, `[bot:<id>]`, `[agent token <id prefix>]` or `[root]`), then who or what
    it reaches in plain words, anything unlimited first ("Send texts to ANY recipient."), and titled
    *High-risk* when the ask names an explicit opt-in operation or, for a request-scoped
    ask, when any mutation of the target request is explicit opt-in by payload. The
@@ -270,7 +270,8 @@ a reason. The rules:
 - Dimensions are ANDed, and **every** target must be listed, so one outsider refuses a
   group text, an email, or a whole batch.
 - Values are compared exactly, after the send path's own normalizing (`(555) 555-0123` is
-  `+15555550123`; email case is ignored). There are no wildcards, patterns or domains.
+  `+15555550123`; email case is ignored). There are no wildcards, patterns or domains. The thermostat's
+  `temperature` is the one range.
 - A target that is missing, malformed or unreadable is refused.
 - An unknown operation, dimension or value, or an empty list or object, is a 400. A stored
   constraint the running code does not understand makes the token reach nothing.
@@ -308,8 +309,10 @@ granted; `expected_revision`, when sent, current (409); the proposer filters met
 (`exclude_self` refuses a request with no proposing token, one from the token that
 asked, one from the same workflow principal, and one from the same issuer chain in
 `private.app_access_tokens.parent_token_id`; naming `proposer_token_ids` or
-`proposer_principals` is the stronger control when an agent holds several credentials); every mutation the
-request still carries inside the grant, so a mixed batch is refused whole; no pending
+`proposer_principals` is the stronger control when an agent holds several credentials; a
+token bound to a `bot:` principal decides another bot's requests only when
+`proposer_principals` names that bot, whatever `proposer_token_ids` or `exclude_self`
+say, unless its scope is that one request); every mutation the request still carries inside the grant, so a mixed batch is refused whole; no pending
 step scheduled after the token expires; and the caps not passed. An approval writes
 `approved_by = approval-token:<id>` and actor type `approval_token`, never `human`, with
 the token id, prefix, client and the reviewer who granted it on every event. Every
@@ -322,9 +325,10 @@ Only SHA-256 hashes of the claim secret and the token exist, in
 `postgres.py`/`upstream_mutation_policy.py`, the device queue in
 `mutationworkers/queue`) take the token's advisory lock before claiming a mutation it
 approved, and send a request whose token is revoked (or gone) back to `pending_review`
-with "approval token `pdwat_<id>` was revoked before execution". Neither ever waits:
-the lock is `pg_try_advisory_xact_lock`, and a token whose lock is busy only skips that
-token's requests for the pass. The bounce writes every row of the request, including
+with "approval token `pdwat_<id>` was revoked before execution". Neither ever waits
+for a token's lock: it is `pg_try_advisory_xact_lock`, and a token whose lock is busy only skips that
+token's requests for the pass. (The device queue does wait, briefly, for the per-recipient locks
+of automatic texts, taken in sorted order.) The bounce writes every row of the request, including
 steps the claim did not lock (a later `not_before`), so it first locks them all in
 cancel's and review's `(request_index, id)` order with `FOR UPDATE NOWAIT` inside a
 savepoint, and leaves a request with any row held to the next pass instead of

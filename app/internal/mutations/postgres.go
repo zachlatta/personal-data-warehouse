@@ -360,7 +360,7 @@ func (s *PostgresStore) CreateRequest(ctx context.Context, input CreateRequestIn
 			_ = tx.Rollback()
 			for _, block := range textRefusal.StopBlocks {
 				if berr := recordStopBlockTx(ctx, s.db, block); berr != nil {
-					slog.Default().WarnContext(ctx, "failed to persist automatic text stop block", "recipient", block.Recipient, "error", berr)
+					slog.Default().WarnContext(ctx, "failed to persist automatic text stop block", "error", berr)
 				}
 			}
 			if uerr := recordApprovalTokenUse(ctx, s.db, textRefusal.TokenID, ApprovalTokenActionInput{

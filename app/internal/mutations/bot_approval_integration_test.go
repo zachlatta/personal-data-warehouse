@@ -541,12 +541,12 @@ func TestAutomaticTextGuardsStopUnreadFreshnessRateCapAndHumanExempt(t *testing.
 	}
 }
 
-// TestMeetsGateHardening covers M1 (stop past 50 later messages), M2 (sub-second
-// last_seen_message_at + future timestamp rejection), M3 (claim-time guard
-// re-check), M4 (approve-mode bot isolation & proposing-bot stop clearance),
-// M5 (group stop & group reply), M7 (shared-token non-bot lands in review),
-// and M8 (audited rebind & unbind).
-func TestMeetsGateHardening(t *testing.T) {
+// TestAutomaticTextGuardAndPrincipalEdgeCases covers a stop older than many
+// later messages, sub-second and future last_seen_message_at, the claim-time
+// re-check, approve-mode bot isolation and the proposing bot's stop clearance,
+// a stop in a group chat, a non-bot caller landing in review, and audited
+// rebind and unbind.
+func TestAutomaticTextGuardAndPrincipalEdgeCases(t *testing.T) {
 	e := newApprovalEnv(t)
 	now := time.Now().UTC()
 	seedAndroidHeartbeat(t, e.store, now.Add(-1*time.Minute), true)
@@ -574,7 +574,7 @@ func TestMeetsGateHardening(t *testing.T) {
 		return id
 	}
 
-	// M1: Stop is remembered past 60 later ordinary messages.
+	// Stop is remembered past 60 later ordinary messages.
 	m1Phone := "+15550100201"
 	grantAuto(botA, m1Phone)
 	stopAt := now.Add(-90 * time.Minute)
@@ -588,10 +588,10 @@ func TestMeetsGateHardening(t *testing.T) {
 		"type": AndroidMessagesSendMessageOperation, "account": "me", "recipient": m1Phone,
 		"text": "after 60 messages", "last_seen_message_at": latestAt.Format(time.RFC3339Nano),
 	}); err == nil || !strings.Contains(err.Error(), "blocked for all bots") {
-		t.Fatalf("M1: stop must still block after 60 later messages: err=%v", err)
+		t.Fatalf("stop must still block after 60 later messages: err=%v", err)
 	}
 
-	// M2: Sub-second last_seen_message_at exact match succeeds; future timestamp rejected.
+	// Sub-second last_seen_message_at exact match succeeds; future timestamp rejected.
 	m2Phone := "+15550100202"
 	grantAuto(botA, m2Phone)
 	subSecAt := now.Add(-3 * time.Minute).Truncate(time.Second).Add(456789 * time.Microsecond)
@@ -600,17 +600,17 @@ func TestMeetsGateHardening(t *testing.T) {
 		"type": AndroidMessagesSendMessageOperation, "account": "me", "recipient": m2Phone,
 		"text": "future bypass", "last_seen_message_at": "2099-01-01T00:00:00Z",
 	}); err == nil || !strings.Contains(err.Error(), "future") {
-		t.Fatalf("M2: future last_seen_message_at must be rejected: err=%v", err)
+		t.Fatalf("future last_seen_message_at must be rejected: err=%v", err)
 	}
 	exactResp := e.proposeAs(botA, map[string]any{
 		"type": AndroidMessagesSendMessageOperation, "account": "me", "recipient": m2Phone,
 		"text": "exact sub-second", "last_seen_message_at": subSecAt.Format(time.RFC3339Nano),
 	})
 	if exactResp.Status != statusApprovedForTest {
-		t.Fatalf("M2: exact sub-second last_seen_message_at should succeed: %+v", exactResp)
+		t.Fatalf("exact sub-second last_seen_message_at should succeed: %+v", exactResp)
 	}
 
-	// M3: Scheduled/queued token-approved text fails claim-time guard when recipient later says STOP.
+	// Scheduled/queued token-approved text fails claim-time guard when recipient later says STOP.
 	m3Phone := "+15550100203"
 	grantAuto(botA, m3Phone)
 	schedResp := e.proposeAs(botA, map[string]any{
@@ -618,7 +618,7 @@ func TestMeetsGateHardening(t *testing.T) {
 		"text": "scheduled text", "not_before": now.Add(5 * time.Minute).Format(time.RFC3339),
 	})
 	if schedResp.Status != statusApprovedForTest {
-		t.Fatalf("M3: scheduled text should auto-approve before stop: %+v", schedResp)
+		t.Fatalf("scheduled text should auto-approve before stop: %+v", schedResp)
 	}
 	seedAndroidMessage(t, e.store, "m3_later_stop", m3Phone, "STOP 🛑", false, false, now.Add(-10*time.Second))
 	tx, err := e.store.db.BeginTx(context.Background(), nil)
@@ -628,10 +628,10 @@ func TestMeetsGateHardening(t *testing.T) {
 	_, reasons, err := CheckAutomaticTextClaimGuards(context.Background(), tx, schedResp.MutationIDs[0], schedResp.RequestID, AndroidMessagesSendMessageOperation, map[string]any{"recipient": m3Phone, "text": "scheduled text"}, nil, now)
 	_ = tx.Rollback()
 	if err != nil || len(reasons) == 0 || !strings.Contains(strings.Join(reasons, "; "), "blocked for all bots") {
-		t.Fatalf("M3: claim-time guard must block after later stop: reasons=%v err=%v", reasons, err)
+		t.Fatalf("claim-time guard must block after later stop: reasons=%v err=%v", reasons, err)
 	}
 
-	// M4: botA's approve-mode token cannot approve botB's text unless proposer_principals names botB;
+	// botA's approve-mode token cannot approve botB's text unless proposer_principals names botB;
 	// and even when named, a stop cleared only for botA still blocks botB's text.
 	m4Phone := "+15550100204"
 	code, askedApprove := e.call("POST", ApprovalTokenRequestsPath, botA, map[string]any{
@@ -640,7 +640,7 @@ func TestMeetsGateHardening(t *testing.T) {
 		"constraints": map[string]any{AndroidMessagesSendMessageOperation: map[string]any{"recipient": []string{m4Phone}}},
 	})
 	if code != http.StatusCreated {
-		t.Fatalf("M4 ask: %d %v", code, askedApprove)
+		t.Fatalf("ask: %d %v", code, askedApprove)
 	}
 	appID := askedApprove["id"].(string)
 	e.call("POST", ApprovalTokensAdminPath+"/"+appID+"/approve", reviewer, confirmTexts)
@@ -650,9 +650,9 @@ func TestMeetsGateHardening(t *testing.T) {
 		"type": AndroidMessagesSendMessageOperation, "account": "me", "recipient": m4Phone, "text": "from botB",
 	})
 	if code, body := e.call("POST", ApprovalTokenPath+"/requests/"+botBReq.RequestID+"/approve", caller{raw: rawAppToken}, map[string]any{}); code != http.StatusForbidden {
-		t.Fatalf("M4: botA's approve token must not approve botB's request: %d %v", code, body)
+		t.Fatalf("botA's approve token must not approve botB's request: %d %v", code, body)
 	}
-	// M4 (pass 2): even with exclude_self: true or proposer_token_ids naming botB's
+	// Even with exclude_self: true or proposer_token_ids naming botB's
 	// token, a bot:-bound token must NOT approve botB's request unless
 	// proposer_principals explicitly names botB.
 	for name, extra := range map[string]map[string]any{
@@ -661,7 +661,7 @@ func TestMeetsGateHardening(t *testing.T) {
 	} {
 		reqBody := map[string]any{
 			"scope": "operations", "operations": []string{AndroidMessagesSendMessageOperation},
-			"actions": []string{ApprovalActionApprove}, "ttl": "1h", "reason": "m4 " + name,
+			"actions": []string{ApprovalActionApprove}, "ttl": "1h", "reason": "review " + name,
 			"constraints": map[string]any{AndroidMessagesSendMessageOperation: map[string]any{"recipient": []string{m4Phone}}},
 		}
 		for k, v := range extra {
@@ -669,15 +669,15 @@ func TestMeetsGateHardening(t *testing.T) {
 		}
 		code, askedX := e.call("POST", ApprovalTokenRequestsPath, botA, reqBody)
 		if code != http.StatusCreated {
-			t.Fatalf("M4 %s ask: %d %v", name, code, askedX)
+			t.Fatalf("%s ask: %d %v", name, code, askedX)
 		}
 		xID := askedX["id"].(string)
 		if code, body := e.call("POST", ApprovalTokensAdminPath+"/"+xID+"/approve", reviewer, confirmTexts); code != http.StatusOK {
-			t.Fatalf("M4 %s approve: %d %v", name, code, body)
+			t.Fatalf("%s approve: %d %v", name, code, body)
 		}
 		_, claimedX := e.call("POST", ApprovalTokenRequestsPath+"/"+xID+"/claim", botA, map[string]any{"claim_secret": askedX["claim_secret"]})
 		if code, body := e.call("POST", ApprovalTokenPath+"/requests/"+botBReq.RequestID+"/approve", caller{raw: claimedX["token"].(string)}, map[string]any{}); code != http.StatusForbidden {
-			t.Fatalf("M4 (%s): botA's token must not approve botB's request without proposer_principals: %d %v", name, code, body)
+			t.Fatalf("%s: botA's token must not approve botB's request without proposer_principals: %d %v", name, code, body)
 		}
 	}
 	// Delegated review token explicitly naming botB still checks stop clearance against botB, not botA.
@@ -690,32 +690,32 @@ func TestMeetsGateHardening(t *testing.T) {
 		"constraints":         map[string]any{AndroidMessagesSendMessageOperation: map[string]any{"recipient": []string{m4Phone}}},
 	})
 	if code != http.StatusCreated {
-		t.Fatalf("M4 delegated ask: %d %v", code, askedDel)
+		t.Fatalf("delegated ask: %d %v", code, askedDel)
 	}
 	delID := askedDel["id"].(string)
 	e.call("POST", ApprovalTokensAdminPath+"/"+delID+"/approve", reviewer, confirmTexts)
 	_, claimedDel := e.call("POST", ApprovalTokenRequestsPath+"/"+delID+"/claim", botA, map[string]any{"claim_secret": askedDel["claim_secret"]})
 	if code, body := e.call("POST", ApprovalTokenPath+"/requests/"+botBReq.RequestID+"/approve", caller{raw: claimedDel["token"].(string)}, map[string]any{}); code != http.StatusForbidden {
-		t.Fatalf("M4: stop cleared for botA only must still block botB's text: %d %v", code, body)
+		t.Fatalf("stop cleared for botA only must still block botB's text: %d %v", code, body)
 	}
 
-	// M5: STOP in a group chat blocks subsequent group text to that sender.
+	// STOP in a group chat blocks subsequent group text to that sender.
 	m5Phone1, m5Phone2 := "+15550100205", "+15550100206"
 	grantAuto(botA, m5Phone1, m5Phone2)
 	if _, err := execContext(context.Background(), e.store.db, `
 		INSERT INTO @android_messages (account, device, message_key, chat_key, is_group, is_from_me, sender_address, is_read, is_reaction, is_hidden, body_text, message_at, synced_at)
 		VALUES ('me', 'test-phone', 'm5_grp_stop', 'rcs-group:g1', 1, 0, $1, 0, 0, 0, 'STOP', $2, $2)
 	`, m5Phone1, now.Add(-2*time.Minute)); err != nil {
-		t.Fatalf("M5 seed group stop: %v", err)
+		t.Fatalf("seed group stop: %v", err)
 	}
 	if _, err := e.tryProposeAs(botA, map[string]any{
 		"type": AndroidMessagesSendMessageOperation, "account": "me", "recipients": []any{m5Phone1, m5Phone2},
 		"text": "group follow up",
 	}); err == nil || !strings.Contains(err.Error(), "blocked for all bots") {
-		t.Fatalf("M5: group STOP must block group text: err=%v", err)
+		t.Fatalf("group STOP must block group text: err=%v", err)
 	}
 
-	// M7: Shared-token non-bot caller with an unbound token for a stopped recipient
+	// Shared-token non-bot caller with an unbound token for a stopped recipient
 	// lands in pending_review instead of hard refusal.
 	m7Phone := "+15550100207"
 	unboundID := grantAuto(shared, m7Phone)
@@ -724,36 +724,36 @@ func TestMeetsGateHardening(t *testing.T) {
 		"type": AndroidMessagesSendMessageOperation, "account": "me", "recipient": m7Phone, "text": "manual ask on shared token",
 	})
 	if sharedResp.Status != StatusPendingReview || len(sharedResp.AutoApproveRefusals) == 0 {
-		t.Fatalf("M7: non-bot shared-token caller must land in pending_review (not hard refuse): %+v", sharedResp)
+		t.Fatalf("non-bot shared-token caller must land in pending_review (not hard refuse): %+v", sharedResp)
 	}
 
-	// M8: Audited bind, rebind (force: true), and unbind (clear: true) on approval token and request.
+	// Audited bind, rebind (force: true), and unbind (clear: true) on approval token and request.
 	if code, body := e.call("POST", ApprovalTokensAdminPath+"/"+unboundID+"/assign-principal", reviewer, map[string]any{"principal": botA.principal}); code != http.StatusOK {
-		t.Fatalf("M8 bind token: %d %v", code, body)
+		t.Fatalf("bind token: %d %v", code, body)
 	}
 	if code, _ := e.call("POST", ApprovalTokensAdminPath+"/"+unboundID+"/assign-principal", reviewer, map[string]any{"principal": botB.principal}); code != http.StatusConflict {
-		t.Fatalf("M8 rebind without force must conflict: %d", code)
+		t.Fatalf("rebind without force must conflict: %d", code)
 	}
 	if code, body := e.call("POST", ApprovalTokensAdminPath+"/"+unboundID+"/assign-principal", reviewer, map[string]any{"principal": botB.principal, "force": true}); code != http.StatusOK {
-		t.Fatalf("M8 force rebind token: %d %v", code, body)
+		t.Fatalf("force rebind token: %d %v", code, body)
 	}
 	if code, body := e.call("POST", ApprovalTokensAdminPath+"/"+unboundID+"/assign-principal", reviewer, map[string]any{"clear": true}); code != http.StatusOK {
-		t.Fatalf("M8 unbind token: %d %v", code, body)
+		t.Fatalf("unbind token: %d %v", code, body)
 	}
 	if got := e.token(unboundID); got.RequestedByPrincipal != "" {
-		t.Fatalf("M8 unbound token principal = %q, want empty", got.RequestedByPrincipal)
+		t.Fatalf("unbound token principal = %q, want empty", got.RequestedByPrincipal)
 	}
 	// Same bind / force-rebind / clear on a request.
 	if code, body := e.call("POST", APIPath+"/requests/"+sharedResp.RequestID+"/assign-principal", reviewer, map[string]any{"principal": botA.principal}); code != http.StatusOK {
-		t.Fatalf("M8 bind req: %d %v", code, body)
+		t.Fatalf("bind req: %d %v", code, body)
 	}
 	if code, _ := e.call("POST", APIPath+"/requests/"+sharedResp.RequestID+"/assign-principal", reviewer, map[string]any{"principal": botB.principal}); code != http.StatusConflict {
-		t.Fatalf("M8 rebind req without force must conflict: %d", code)
+		t.Fatalf("rebind req without force must conflict: %d", code)
 	}
 	if code, body := e.call("POST", APIPath+"/requests/"+sharedResp.RequestID+"/assign-principal", reviewer, map[string]any{"principal": botB.principal, "force": true}); code != http.StatusOK {
-		t.Fatalf("M8 force rebind req: %d %v", code, body)
+		t.Fatalf("force rebind req: %d %v", code, body)
 	}
 	if code, body := e.call("POST", APIPath+"/requests/"+sharedResp.RequestID+"/assign-principal", reviewer, map[string]any{"clear": true}); code != http.StatusOK {
-		t.Fatalf("M8 unbind req: %d %v", code, body)
+		t.Fatalf("unbind req: %d %v", code, body)
 	}
 }
