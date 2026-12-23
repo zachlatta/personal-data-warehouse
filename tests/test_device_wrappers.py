@@ -900,11 +900,18 @@ def test_a_reader_that_dies_at_once_is_retried_every_five_seconds_with_bounded_l
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
+
+    def size(log: Path) -> int:
+        try:
+            return log.stat().st_size
+        except FileNotFoundError:  # moved aside, and not written again yet
+            return 0
+
     largest = 0
     try:
         deadline = time.monotonic() + 40
         while time.monotonic() < deadline:
-            largest = max([largest, *(log.stat().st_size for log in (state / "logs").iterdir())])
+            largest = max([largest, *(size(log) for log in (state / "logs").iterdir())])
             if trace.exists() and trace.read_text().count("sleep 5\n") >= 200:
                 break
             time.sleep(0.05)
@@ -919,9 +926,10 @@ def test_a_reader_that_dies_at_once_is_retried_every_five_seconds_with_bounded_l
         # One start, one five-second wait, and so on: never two starts in a row.
         assert set(steps[::2]) == {"tail android-notifications tail-system-log"}
         assert set(steps[1::2]) == {"sleep 5"}
-    # Each log is moved aside at the cap and only one old copy is kept.
-    assert sorted(p.name for p in (state / "logs").iterdir()) == [
-        "service.log", "service.log.1", "system-log-tail.log", "system-log-tail.log.1"
-    ]
+    # Each log is moved aside at the cap and only one old copy is kept. The
+    # kill can land before a log just moved aside is written again.
+    kept = {"service.log.1", "system-log-tail.log.1"}
+    names = {p.name for p in (state / "logs").iterdir()}
+    assert kept <= names <= kept | {"service.log", "system-log-tail.log"}
     # Over the cap by at most what is written between two looks at the size.
     assert largest < cap + 32 * 1024
