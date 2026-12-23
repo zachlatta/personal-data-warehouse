@@ -535,6 +535,31 @@ capability.
   (`app/internal/server/mcp_apps_test.go`) runs the presigned inline review flow end to end on
   PDW's real auth.
 
+## Page security headers
+
+Every page a person opens (`/`, the web app's routes, `/pipelines`, `/oauth/authorize`) calls
+`pageheaders.Set` (`app/internal/pageheaders`) with the sources it loads, and gets a
+Content-Security-Policy that refuses everything else, `X-Frame-Options: DENY` with
+`frame-ancestors 'none'`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
+A new page calls it too. `PDW_PAGE_SECURITY_HEADERS=0` on the app deployment, then a restart,
+takes all of them off.
+
+- **The two pages shown inside cards never call it**: `/mutation-review/inline/requests/<id>` and
+  `/inline-review/approval-tokens/<id>`. A chat app's sandboxed frame has no origin to allow, so
+  any framing rule breaks the card.
+  `TestTheInlineApprovalPagesKeepExactlyTheirOwnHeaders` pins their whole header set.
+- **A `srcdoc` frame is held to the page's policy as well as its own.** The web app's policy has to
+  allow what an email body, a Feed article and a lone video show: inline styles, and pictures and
+  video from anywhere. The article reader's one script is allowed by its hash, which
+  `webapp.go` computes from `READER_SCRIPT` in `feed_card.js`, so that text stays constant. The
+  bundle carries the same string, and the browser test runs the reader from the bundle.
+- **`/oauth/authorize` states no `form-action`.** Chrome applies it to the redirect that answers
+  the form, which goes to the connector's own site.
+- `TestPagesWorkUnderTheirPolicyInABrowser` drives every page on two hostnames in a real Chromium
+  and fails on anything the browser refuses. `TestTheReviewCardOpensInAChatAppInABrowser` and
+  `TestTheApprovalTokenCardOpensInAChatAppInABrowser` open each card in a sandboxed frame at
+  desktop and phone sizes. A page that loads something new fails the first until its policy names it.
+
 ## 1Password credential approvals
 
 `onepassword.get_credential` (`app/internal/mutations/onepassword.go`,

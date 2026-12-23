@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Example Chat</title></head>
+<body>
+<iframe src="/view" title="card" sandbox="allow-scripts allow-forms" style="width:100%;height:900px;border:0"></iframe>
+<script>
+const data = __DATA__;
+const view = document.querySelector("iframe").contentWindow;
+const tool = (text) => ({ content: [{ type: "text", text }] });
+addEventListener("message", (event) => {
+  if (event.source !== view || !event.data) return;
+  const { id, method } = event.data;
+  const answer = (result) => view.postMessage({ jsonrpc: "2.0", id, result }, "*");
+  if (method === "ui/initialize") answer({ protocolVersion: "2026-01-26", hostContext: { theme: "light" } });
+  else if (method === "ui/notifications/initialized") view.postMessage({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: tool(data.result) }, "*");
+  else if (method === "tools/call") answer(tool(data.status));
+  else if (id !== undefined) answer({});
+});
+</script>
+</body>
+</html>

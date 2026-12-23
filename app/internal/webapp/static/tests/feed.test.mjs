@@ -1095,6 +1095,7 @@ function runArticleScript() {
   const listeners = {};
   const sent = [];
   const page = {
+    currentScript: { nonce: "abc" },
     addEventListener(type, fn) { listeners[type] = fn; },
     getElementById() { return { getBoundingClientRect: () => ({ height: 10 }) }; },
     querySelectorAll() { return []; },

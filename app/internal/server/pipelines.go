@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zachlatta/personal-data-warehouse/app/internal/pageheaders"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
@@ -373,7 +374,18 @@ func isMissingRelation(err error) bool {
 
 func (s *pipelineService) registerRoutes(mux *http.ServeMux, requireAuth func(http.Handler) http.Handler) {
 	mux.Handle("/api/pipelines", requireAuth(http.HandlerFunc(s.handlePipelines)))
+	_, script, _ := strings.Cut(pipelinesPageHTML, "<script>")
+	script, _, _ = strings.Cut(script, "</script>")
+	sources := []string{
+		// The page's one inline script, by hash.
+		"script-src " + pageheaders.ScriptHash(script),
+		"style-src 'self'",
+		"img-src 'self' data:",
+		"connect-src 'self'",
+		"form-action 'none'",
+	}
 	mux.HandleFunc(pipelinesPagePath, func(w http.ResponseWriter, r *http.Request) {
+		pageheaders.Set(w, sources...)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		// Same reasoning as the timeline shell: tiny, frequently iterated, and
 		// useless if a browser serves a stale copy.

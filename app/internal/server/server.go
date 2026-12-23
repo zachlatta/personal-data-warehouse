@@ -29,6 +29,7 @@ import (
 	"github.com/zachlatta/personal-data-warehouse/app/internal/notifications"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/objectstore"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/onepassword"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/pageheaders"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/push"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/query"
@@ -397,6 +398,7 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 			http.NotFound(w, r)
 			return
 		}
+		pageheaders.Set(w, "img-src 'self'") // the favicon
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		body := "Personal Data Warehouse app\nMCP endpoint: /mcp\nHTTP API: /api/tools\nWeb app: /timeline, /search, " + webapp.ReviewPath + "\nPipeline freshness: " + pipelinesPagePath + "\nGit SHA: " + buildinfo.GitSHA() + "\n"
 		_, _ = w.Write([]byte(body))
@@ -405,6 +407,9 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 		w.WriteHeader(http.StatusNoContent)
 	})
 
+	if !pageheaders.Enabled() {
+		logger.Warn("page security headers are off", "env", pageheaders.EnabledEnv)
+	}
 	for _, deprecated := range cfg.DeprecatedEnvVars {
 		logger.Warn("ignoring deprecated environment variable", "variable", deprecated)
 	}

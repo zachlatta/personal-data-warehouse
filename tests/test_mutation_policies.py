@@ -81,7 +81,7 @@ def test_every_go_postgres_test_in_the_mutation_packages_runs() -> None:
         cursor.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(database)))
     try:
         url = make_dsn(os.environ["POSTGRES_DATABASE_URL"], dbname=database)
-        env = {**os.environ, "PDW_TEST_POSTGRES_URL": url}
+        env = {**os.environ, "PDW_TEST_POSTGRES_URL": url, "PDW_REQUIRE_BROWSER": "1"}
         passed = 0
         # A CI machine is this run's alone, so link them side by side there; the
         # tests themselves share one database and run in turn.

@@ -21,6 +21,8 @@ import (
 
 	mcpauth "github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
+
+	"github.com/zachlatta/personal-data-warehouse/app/internal/pageheaders"
 )
 
 type Service struct {
@@ -295,9 +297,14 @@ func (s *Service) jwks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) authorize(w http.ResponseWriter, r *http.Request) {
+	// No form-action, on purpose: Chrome holds the redirect that answers the
+	// form to it, and that goes to the connector's own address, so any value
+	// tight enough to matter stops the connector from being authorized.
+	pageheaders.Set(w, "style-src 'self'", "img-src 'self' data:")
 	switch r.Method {
 	case http.MethodGet:
 		s.logger.DebugContext(r.Context(), "authorization page requested")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if err := authorizePage.Execute(w, r.URL.Query()); err != nil {
 			s.logger.ErrorContext(r.Context(), "authorization page render failed", "error", err)
 		}
