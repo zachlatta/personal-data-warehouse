@@ -34,6 +34,9 @@ count, newest line timestamp, size, mtime; no transcript text) as
 base_muse.files paths .pdw/session-manifest/<0-f>.json, so the warehouse can
 check every transcript landed. Nothing is written on the VM.
 
+A run that finds no transcripts after an earlier run shipped some still syncs
+the workspace, keeps the manifest, and exits 1 with what is on disk instead.
+
 FLAGS
   --home DIR          The Muse home (default $MUSE_HOME, else /home/hatch).
   --mode MODE         incremental (default) or full (re-send everything).
@@ -126,6 +129,9 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	guard := common.UploadGuard(env, "MUSE", cfg.BaseURL)
 
 	transcripts := agentsessions.Summary{}
+	// missing is set when this run found no transcripts and an earlier one
+	// did. The workspace still syncs; the run then fails with it.
+	var missing error
 	if !*noTranscripts {
 		state, err := agentsessions.OpenState(filepath.Join(states, "muse-transcripts-state.sqlite"), account)
 		if err != nil {
@@ -146,6 +152,10 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 			Observe:           client.PostSourceObservation,
 		}
 		transcripts, err = runner.Sync()
+		shipped := map[string]agentsessions.FileProgress{}
+		if err == nil && transcripts.FilesSeen == 0 {
+			shipped, err = state.LoadAll()
+		}
 		state.Close()
 		if err != nil {
 			var blocked *agentsessions.ErrUploadBlocked
@@ -155,6 +165,9 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 			}
 			fmt.Fprintf(stderr, "pdw ingest muse: transcripts: %v\n", err)
 			return common.ExitFailure
+		}
+		if len(shipped) > 0 {
+			missing = transcriptsMissingError(root, len(shipped))
 		}
 	}
 
@@ -173,6 +186,16 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		if manifestErr != nil {
 			logger.Warningf("Muse session manifest skipped this run: %v", manifestErr)
 			manifest = nil
+		} else if len(manifest) == 0 && missing == nil {
+			held, err := state.HoldsManifest()
+			if err != nil {
+				state.Close()
+				fmt.Fprintf(stderr, "pdw ingest muse: %v\n", err)
+				return common.ExitFailure
+			}
+			if held {
+				missing = transcriptsMissingError(root, 0)
+			}
 		}
 		ws := &Workspace{
 			Home:        root,
@@ -189,7 +212,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 			MaxBlobBytes:         client.EffectiveMaxUploadBytes(),
 			Generated:            manifest,
 			GeneratedMinInterval: DefaultManifestInterval,
-			KeepGenerated:        manifestErr != nil,
+			KeepGenerated:        manifestErr != nil || missing != nil,
 		}
 		workspace, err = ws.Sync()
 		state.Close()
@@ -202,5 +225,11 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	fmt.Fprintf(stdout, "Muse upload complete: transcripts=%d lines=%d batches=%d; files seen=%d changed=%d blobs=%d deleted=%d too_large=%d batches=%d\n",
 		transcripts.FilesSeen, transcripts.LinesSelected, transcripts.BatchesUploaded,
 		workspace.FilesSeen, workspace.FilesChanged, workspace.FilesBlob, workspace.FilesDeleted, workspace.FilesTooLarge, workspace.BatchesUploaded)
+	if missing != nil {
+		// Last, because the hook sends the output's last line as the
+		// heartbeat's error.
+		fmt.Fprintf(stderr, "pdw ingest muse: %v\n", missing)
+		return common.ExitFailure
+	}
 	return 0
 }

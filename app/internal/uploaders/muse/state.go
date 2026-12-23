@@ -1,6 +1,7 @@
 package muse
 
 import (
+	"strings"
 	"time"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/agentsessions"
@@ -96,6 +97,20 @@ func (s *WorkspaceState) Record(path string, size, mtimeNS int64, sha string, at
 func (s *WorkspaceState) Forget(path string) error {
 	_, err := s.db.DB.Exec("DELETE FROM workspace_files WHERE path = ?", path)
 	return err
+}
+
+// HoldsManifest reports whether the warehouse holds any session manifest shard.
+func (s *WorkspaceState) HoldsManifest() (bool, error) {
+	known, err := s.All()
+	if err != nil {
+		return false, err
+	}
+	for path := range known {
+		if strings.HasPrefix(path, ManifestDir+"/") {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // ManifestCache is the session manifest's per-transcript cache in this state

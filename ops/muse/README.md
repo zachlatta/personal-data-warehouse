@@ -29,7 +29,9 @@ survives a VM restart, so everything lives there):
 A first run backfills everything and can take a few minutes; run
 `~/hooks/scripts/pdw-ingest.sh` by hand once to watch it. Its log is
 `~/.local/state/pdw/muse-upload.run.log`, and `marts_ops.pipeline_health` has the
-`muse` row.
+`muse` row. If that row is `failing` with "no readable transcripts", Muse moved
+them, or no longer keeps them on the disk: the error (whole in the run log, 500 characters in
+`ops.uploader_heartbeats.error`) lists the file layouts found on the disk.
 
 ## Updating the hook
 

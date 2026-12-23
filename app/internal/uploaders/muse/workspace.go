@@ -69,8 +69,9 @@ type Workspace struct {
 	// after its last upload before it is sent again; 0 sends every change.
 	GeneratedMinInterval time.Duration
 	// KeepGenerated leaves every generated path the warehouse already holds
-	// as it is: set when this run could not build Generated, so a failure is
-	// not mistaken for every shard having gone.
+	// as it is: set when this run could not build Generated or found no
+	// transcripts to build it from, so a failure is not mistaken for every
+	// shard having gone.
 	KeepGenerated bool
 }
 

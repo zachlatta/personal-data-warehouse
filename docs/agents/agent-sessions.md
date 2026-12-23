@@ -725,7 +725,17 @@ never enters), and the only VM-side change is new rows in the uploader's existin
 each transcript's count by size and mtime so an unchanged transcript is not read again
 (`manifestCacheRuleVersion` in `state.go` names the counting rule; bump it with the rule and
 the next run drops that table alone and recounts). A run that cannot build the manifest logs
-a warning and syncs the workspace without it, leaving the shards already uploaded in place. A
+a warning and syncs the workspace without it, leaving the shards already uploaded in place.
+**A run that finds no transcripts after an earlier run shipped some fails** (`missing.go`):
+Muse prunes old transcripts from its disk, so a falling count is normal, but an active Muse has
+always had some. None at all means it moved them, stopped writing them, now deletes them before
+they can be uploaded, or made them unreadable. The workspace still syncs and the shards stay, and the
+run exits 1, so the `muse` row reads `failing` with the reason in
+`ops.uploader_heartbeats.error`. Because nothing can log in to the VM, that error also names
+what is on the disk now (a missing, empty or symlinked `~/agents`, the commonest file layouts
+under it, and any `.jsonl` elsewhere in the home, ids replaced by `<id>`). It repeats every
+run until transcripts are found again. The count in it is every transcript ever shipped, not how
+many just vanished. If it names a new layout, teach `discoverMuse` and `MuseManifest` that. A
 shard whose JSON would pass the 1 MiB inline cap is split by the next character of the
 session id (`0a.json`, `0b.json`, ...), so the files under `.pdw/session-manifest/` together
 are the manifest whatever their names. The `muse_file` timeline adapter skips `.pdw/` paths:

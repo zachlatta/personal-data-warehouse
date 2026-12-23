@@ -20,7 +20,7 @@ import (
 func museHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
-	id := "9f2189a3-3d40-4253-b3c3-f6342cd83882"
+	id := "9a000000-0000-4000-8000-000000000001"
 	write(t, home, "agents/agent-"+id+"/sessions/"+id+".jsonl", []byte(
 		`{"type":"session_header","version":1,"session_id":"`+id+`","created_at":"2026-09-27T20:39:30Z"}`+"\n"+
 			`{"type":"item","seq":0,"source":"runtime","item":{"type":"message","role":"user","text":"hi Muse"},"created_at":"2026-09-27T21:00:00Z"}`+"\n"))
@@ -97,7 +97,7 @@ func TestRunShipsTranscriptsAndWorkspaceThroughTheApp(t *testing.T) {
 	// The manifest says what the warehouse should now hold for the session.
 	manifest := files[2]["record"].(map[string]any)
 	text := manifest["content_text"].(string)
-	want := `{"format":"pdw.muse.session_manifest.v1","shard":"9","sessions":[{"session_id":"9f2189a3-3d40-4253-b3c3-f6342cd83882","agent_id":"9f2189a3-3d40-4253-b3c3-f6342cd83882","event_count":2,"last_timestamp":"2026-09-27T21:00:00Z",`
+	want := `{"format":"pdw.muse.session_manifest.v1","shard":"9","sessions":[{"session_id":"9a000000-0000-4000-8000-000000000001","agent_id":"9a000000-0000-4000-8000-000000000001","event_count":2,"last_timestamp":"2026-09-27T21:00:00Z",`
 	if !strings.HasPrefix(text, want) || manifest["is_text"] != true || manifest["mime_type"] != "application/json" {
 		t.Fatalf("manifest record = %v", manifest)
 	}
