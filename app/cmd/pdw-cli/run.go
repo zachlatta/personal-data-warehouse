@@ -176,8 +176,9 @@ AUTO-UPDATE
   Every invocation also kicks off a throttled background self-update (at most
   once every 5 minutes) so the binary stays current without running "update"
   by hand. It runs detached and never blocks or fails the command; the new
-  binary is picked up on the next invocation. Set PDW_NO_AUTO_UPDATE=1 to
-  disable it.
+  binary is picked up on the next invocation. A release that does not start on
+  this machine is refused and the working binary stays; "update --check" says
+  why. Set PDW_NO_AUTO_UPDATE=1 to disable it.
 
 CONFIGURATION
   Values resolve in this order: --flag > environment > config file > default.

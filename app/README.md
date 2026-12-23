@@ -613,12 +613,35 @@ Releases are produced automatically by `.github/workflows/pdw-cli-release.yml`:
 ```bash
 pdw version        # prints the build version baked in via -ldflags
 pdw update --check # report whether a newer release exists
-pdw update         # download, verify SHA256, atomically replace this binary
+pdw update         # download, verify SHA256, try it once, atomically replace this binary
 pdw update --force # reinstall even if already on the latest version
 ```
 
 The test suite drives it end to end by pointing `--base-url` at the real
 proxy in front of a fake GitHub.
+
+#### The trial run
+
+The checksum proves the download, not that the program starts. So before the
+rename, the updater runs the new file itself, once, as `<temp file> version`. It
+must exit 0 within 20 seconds, and the first line it prints must be the release's
+version. If not, the installed binary is not touched, the temp file is removed,
+and `pdw update` says why and exits 1. **The first line of `pdw version` is
+therefore a contract**: a release that prints anything else there is refused by
+every device.
+
+- The trial cannot start an update or touch settings. `version` is answered
+  before pdw reads its config, its stamp or the network, and the run gets an
+  environment with no home, URL or token. It has its own process group, which is
+  killed as a whole at the time limit.
+- The temp file sits beside the target, so it has the mount, owner and security
+  label the installed file will have. If the system will not run it there, the
+  installed binary decides. If that one does run (a rule about file names), the
+  new binary is tried under the real name and the old file is put back when it
+  fails. If that one cannot run there either (a `noexec` mount), nothing working
+  is at risk: the release is installed, with a warning that it was not tried.
+- **The updater that is already installed does the update.** The first update to
+  a release that has this check is made by the older updater, without it.
 
 #### Background auto-update
 
@@ -627,10 +650,21 @@ throttled background self-update. On each run `pdw` checks a stamp file next to
 its config (`$XDG_CONFIG_HOME/pdw/auto-update.json`); if more than five minutes
 have passed since the last attempt, it records a fresh stamp and spawns a
 detached copy of itself running the hidden `__auto-update` worker, which does
-the same download-verify-replace as `pdw update`. The foreground command never
+the same download-verify-try-replace as `pdw update`. The foreground command never
 blocks on it and never fails because of it — the refreshed binary is simply
 picked up on the next invocation. The five-minute debounce means a burst of
 calls (e.g. an agent firing many queries) costs at most one release check.
+
+A release this machine refused (damaged download or failed trial) is noted in
+`update-refused.json` beside the stamp. The worker tries that release again after
+1, 2, 4 and 8 hours, then leaves it alone; the next release is tried at the next
+check, and `pdw update` always tries. `pdw update --check` prints the reason on
+the device. The worker also posts it to `/ingest/heartbeat` as pipeline
+`pdw_update`, device `<host>:<path of the binary>`, at each attempt and then once
+a day, and posts a success when the device recovers. That makes the
+`uploader_heartbeats` row of `marts_ops.pipeline_health` (and `/pipelines`) read
+`failing`, with the reason in `last_error`. The sixth report in a row, on the
+second day, also sends the push alert every failing uploader sends.
 
 Auto-update is skipped for local `dev` builds (so a hand-built binary is never
 clobbered), for the `update`/`version`/`help` commands, and whenever

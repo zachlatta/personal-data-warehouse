@@ -104,7 +104,7 @@ func TestUpdateReplacesBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	newBinary := []byte("NEW REAL BINARY BYTES")
+	newBinary := releaseScript("v1.0.0")
 	api := newReleaseStub(t, "v1.0.0", newBinary, "")
 
 	var stdout, stderr bytes.Buffer
@@ -164,7 +164,7 @@ func TestUpdateForceReplacesEvenWhenCurrent(t *testing.T) {
 	if err := os.WriteFile(target, []byte("OLD"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	newBinary := []byte("FORCE REINSTALLED")
+	newBinary := releaseScript("v1.0.0")
 	api := newReleaseStub(t, "v1.0.0", newBinary, "")
 	var stdout, stderr bytes.Buffer
 	code := run(
@@ -266,14 +266,14 @@ func TestUpdateUsesTheConfiguredWarehouseURL(t *testing.T) {
 	if err := os.WriteFile(target, []byte("OLD"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	api := newReleaseStub(t, "v0.3.0", []byte("FROM ENV URL"), "")
+	api := newReleaseStub(t, "v0.3.0", releaseScript("v0.3.0"), "")
 	env := map[string]string{"HOME": t.TempDir(), "PDW_API_URL": api.URL + "/"}
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"update", "--target", target}, strings.NewReader(""), &stdout, &stderr, func(k string) string { return env[k] })
 	if code != 0 {
 		t.Fatalf("exit = %d, stderr=%s", code, stderr.String())
 	}
-	if got, _ := os.ReadFile(target); string(got) != "FROM ENV URL" {
+	if got, _ := os.ReadFile(target); string(got) != string(releaseScript("v0.3.0")) {
 		t.Fatalf("target = %q", got)
 	}
 }

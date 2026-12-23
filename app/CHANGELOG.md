@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New (CLI): `pdw update` and the background auto-update run a new binary once (`version`, 20 s limit) before it replaces the working one, and refuse a release that does not start or reports another version. The old binary stays as it was. A refused release is retried four more times over 15 hours, shows in `pdw update --check`, and is reported to `/pipelines`. The first update to this version is still made by the updater already installed, without the check.
 - Security: conversation storage (the gzip JSONL upload boundary, mirrored by Python ingestion and the maintenance prefilters) now masks unlabelled Intelligence V2 credentials (run roots, gateway tokens, agent approval tokens and claim secrets, read-only SQL tokens) and PDW mutation approval token and claim secrets, matched only in their complete formats. Masking is not revocation; see docs/agents/agent-sessions.md.
 
 - New: `/.well-known/assetlinks.json` names the Android phone app (`com.zachlatta.pdw`) and its signing key, so PDW web links to the timeline, mutation review, search and notifications open in the app (Android App Links) instead of the browser.

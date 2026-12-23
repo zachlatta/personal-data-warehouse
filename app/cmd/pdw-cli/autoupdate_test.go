@@ -235,7 +235,7 @@ func TestRunDispatchesAutoUpdateWorker(t *testing.T) {
 	if err := os.WriteFile(target, []byte("OLD"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	newBinary := []byte("NEW BACKGROUND BINARY")
+	newBinary := releaseScript("v1.0.0")
 	api := newReleaseStub(t, "v1.0.0", newBinary, "")
 
 	var stdout, stderr bytes.Buffer

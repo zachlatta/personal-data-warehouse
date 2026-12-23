@@ -81,6 +81,13 @@ stopped run is `stale`. Pinned by `test_a_quiet_contact_book_reads_quiet_and_kee
 `test_a_broken_contact_sync_stays_actionable` and
 `test_a_contact_sync_that_stopped_running_reads_stale_not_quiet` (`tests/test_source_sla.py`).
 
+**A device that refuses a `pdw` release shows on the `uploader_heartbeats` row.** The
+background updater is detached and silent, so it posts a refusal as pipeline `pdw_update` in
+`ops.uploader_heartbeats`, and that row reads `failing` with the reason in `last_error`
+(`test_a_device_that_refuses_a_pdw_release_fails_the_heartbeat_row`). The device repeats it
+daily while it still refuses, so a report over three days old is a retired device and stops
+counting. See [the trial run](../../app/README.md#the-trial-run).
+
 The rule both cases point at: **a loose data SLA is only honest when something else is
 tight.** Loosening one without a heartbeat is how `manual_finance` (`data=None`) made its own
 pipeline stopping in March 2026 "by construction not a detectable event".

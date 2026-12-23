@@ -49,6 +49,11 @@ release binaries with a stable identity **in the release workflow**:
   mew-dev (moved from porygon 2026-10-24). If the key is ever lost, generate a new one (openssl self-signed cert with the
   `codeSigning` EKU), update both secrets, and expect one re-toggle per Mac.
 
+The updater runs each new binary once from a temp file beside the installed one before it
+replaces it ([app/README.md](../../app/README.md#the-trial-run)). It installs the released
+bytes unchanged, so the signature and the grant are the same as before, and `pdw version`
+reads nothing that macOS protects, so the trial asks for no permission.
+
 This covers every grant now, because every device-side job runs through the one signed
 binary: the uploaders (`pdw ingest <source>`), the Notes/Contacts mutation workers
 (`pdw mutations <provider>`), the browser-session publishers (`pdw slack|chatgpt|whoop|hn

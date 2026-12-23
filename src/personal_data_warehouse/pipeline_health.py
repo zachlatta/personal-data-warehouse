@@ -52,7 +52,7 @@ import logging
 import time
 from collections.abc import Iterable, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -559,6 +559,16 @@ def _uploader_heartbeat(pipeline_id: str) -> StateSource:
         scope_column="pipeline",
         scope_value=pipeline_id,
     )
+
+
+#: The ops.uploader_heartbeats pipeline each device's `pdw` posts under when it
+#: refuses to install a release (app/cmd/pdw-cli/update_refusal.go), one row per
+#: installed binary. It posts nothing while updates work.
+UPDATER_HEARTBEAT_PIPELINE = "pdw_update"
+
+#: A device repeats the report daily while it still refuses, so a row this old
+#: is a device that is gone, not one that is stuck.
+UPDATER_REFUSAL_WINDOW = timedelta(days=3)
 
 
 def _source(
@@ -2171,8 +2181,10 @@ PIPELINES: tuple[Pipeline, ...] = (
         expected_run_interval=None,
         note=(
             "one row per (pipeline, device); each uploader pipeline reads its own"
-            " rows as its run heartbeat, this row says whether ANY device is reporting"
+            " rows as its run heartbeat, this row says whether ANY device is reporting,"
+            " and fails while a device's pdw refuses to install a release"
         ),
+        state=replace(_uploader_heartbeat(UPDATER_HEARTBEAT_PIPELINE), error_window=UPDATER_REFUSAL_WINDOW),
     ),
     Pipeline(
         # Separate from pipeline_health on purpose: this one costs a sequential

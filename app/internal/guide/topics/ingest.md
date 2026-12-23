@@ -63,7 +63,8 @@ one-shot grant), not a hung binary.
   redacted.
 - The binary self-updates in the background at most every five minutes. Leave that on.
   `pdw version` and `pdw update --check` are the first thing to run when the CLI behaves
-  oddly.
+  oddly. A release that does not start on a machine is refused there: `--check` says why, and
+  the `uploader_heartbeats` row of `marts_ops.pipeline_health` reads `failing`.
 - Uploaders write through the app, not to storage directly, so a device never holds the
   storage credential. Large files route over Tailscale directly to the app host when
   `PDW_INGEST_TAILSCALE_HOST` names it, lifting the public edge's 100 MiB body cap.

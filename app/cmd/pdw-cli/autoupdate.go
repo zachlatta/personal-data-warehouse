@@ -127,19 +127,24 @@ func readAutoUpdateStamp(path string) (time.Time, bool) {
 	return st.LastAttempt, true
 }
 
-// writeAutoUpdateStamp records the attempt time, creating the config directory
-// if needed. It writes atomically (temp + rename) so a concurrent reader never
-// sees a half-written file that would fail to parse and defeat the debounce.
+// writeAutoUpdateStamp records the attempt time.
 func writeAutoUpdateStamp(path string, t time.Time) error {
+	return writeJSONFile(path, autoUpdateState{LastAttempt: t})
+}
+
+// writeJSONFile writes v to path, creating the config directory if needed. It
+// writes atomically (temp + rename) so a concurrent reader never sees a
+// half-written file that would fail to parse and defeat the debounce.
+func writeJSONFile(path string, v any) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	body, err := json.Marshal(autoUpdateState{LastAttempt: t})
+	body, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".auto-update.json.*")
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
 	if err != nil {
 		return err
 	}
@@ -183,13 +188,14 @@ func spawnBackgroundUpdate() error {
 	return cmd.Process.Release()
 }
 
-// runAutoUpdateWorker is the hidden background command. It reuses the same
-// machinery as `pdw update` but stays silent — output is irrelevant in a
-// detached process, and any failure is simply retried after the next debounce
-// window. Args and the root --base-url are forwarded so tests can point it at
-// a fake app.
+// runAutoUpdateWorker is the hidden background command: `pdw update` with its
+// output discarded, because nobody reads a detached process. A failure is
+// retried after the next debounce window, except that a release this machine
+// refused is retried slowly and reported to the warehouse (update_refusal.go).
+// Args and the root --base-url are forwarded so tests can point it at a fake
+// app.
 func runAutoUpdateWorker(args []string, getenv func(string) string, flagBase string) int {
-	return runUpdate(args, io.Discard, io.Discard, getenv, flagBase)
+	return update(args, io.Discard, io.Discard, getenv, flagBase, true)
 }
 
 // truthyEnv reports whether an env value means "on" (1/true/yes/on,

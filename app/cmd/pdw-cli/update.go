@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -24,6 +25,13 @@ func runVersion(args []string, stdout, stderr io.Writer) int {
 // warehouse app's release proxy (--base-url > PDW_API_URL > saved config >
 // the default app), never from GitHub directly.
 func runUpdate(args []string, stdout, stderr io.Writer, getenv func(string) string, flagBase string) int {
+	return update(args, stdout, stderr, getenv, flagBase, false)
+}
+
+// update is `pdw update` and, with background set, the auto-update worker. Both
+// remember a release this machine refused; only the worker waits before it
+// tries that release again, and only the worker reports to the warehouse.
+func update(args []string, stdout, stderr io.Writer, getenv func(string) string, flagBase string, background bool) int {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	check := fs.Bool("check", false, "only report whether an update is available")
@@ -68,9 +76,17 @@ func runUpdate(args []string, stdout, stderr io.Writer, getenv func(string) stri
 		return 1
 	}
 
+	refusals := newRefusalStore(getenv)
+	refusal, haveRefusal := refusals.load()
+	refusedThis := haveRefusal && refusal.Version == rel.Version
+	reporter := updateReporter{getenv: getenv, flagBase: flagBase, target: resolvedTarget}
+
 	if *check {
 		if newer {
 			fmt.Fprintf(stdout, "update available: %s -> %s\n", version, rel.Version)
+			if refusedThis {
+				fmt.Fprintln(stdout, refusal.describe())
+			}
 		} else {
 			fmt.Fprintf(stdout, "already up to date (%s)\n", rel.Version)
 		}
@@ -78,18 +94,43 @@ func runUpdate(args []string, stdout, stderr io.Writer, getenv func(string) stri
 	}
 
 	if !newer && !*force {
+		if background {
+			refusals.settle(reporter, nowFunc())
+		}
 		fmt.Fprintf(stdout, "already up to date (%s)\n", rel.Version)
 		return 0
 	}
 
+	if background && refusedThis && !refusal.due(nowFunc()) {
+		refusals.reportRefusal(reporter, nowFunc())
+		return 0
+	}
+
 	binary, err := client.FetchBinary(ctx, rel, selfupdate.CurrentOS(), selfupdate.CurrentArch())
+	var warning string
+	if err == nil {
+		warning, err = selfupdate.ApplyUpdate(resolvedTarget, binary, rel.Version)
+	}
+	var refused *selfupdate.RefusedError
+	if errors.As(err, &refused) {
+		fmt.Fprintf(stderr, "pdw update: %v; %s is unchanged\n", err, resolvedTarget)
+		if err := refusals.record(refused, rel.Version, nowFunc()); err != nil {
+			fmt.Fprintln(stderr, "pdw update: could not note the refusal:", err)
+		}
+		if background {
+			refusals.reportRefusal(reporter, nowFunc())
+		}
+		return 1
+	}
 	if err != nil {
 		fmt.Fprintln(stderr, "pdw update:", err)
 		return 1
 	}
-	if err := selfupdate.ApplyUpdate(resolvedTarget, binary); err != nil {
-		fmt.Fprintln(stderr, "pdw update:", err)
-		return 1
+	if warning != "" {
+		fmt.Fprintln(stderr, "pdw update:", warning)
+	}
+	if background {
+		refusals.settle(reporter, nowFunc())
 	}
 	fmt.Fprintf(stdout, "updated %s to %s\n", resolvedTarget, rel.Version)
 	return 0

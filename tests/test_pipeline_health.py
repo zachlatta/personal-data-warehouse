@@ -38,6 +38,7 @@ from personal_data_warehouse.pipeline_health import (
     STALE_MULTIPLIER,
     TABLE_PIPELINES,
     TABLE_ROLES,
+    UPDATER_HEARTBEAT_PIPELINE,
     PipelineHealthCollector,
     mart_view_ids,
     pipeline,
@@ -834,6 +835,45 @@ def test_uploader_heartbeats_give_each_uploader_pipeline_its_own_run_status(ware
     assert rows["codex"]["state_rows"] == 0
     assert rows["codex"]["run_status"] in ("no_data", "unmonitored")
     assert rows["uploader_heartbeats"]["status"] == "ok"
+
+
+def test_a_device_that_refuses_a_pdw_release_fails_the_heartbeat_row(warehouse):
+    """The background updater is detached and silent; this row is where its refusal shows.
+
+    It clears when the device installs a release, and a device that stopped
+    repeating its daily report is gone rather than stuck.
+    """
+    _provision_every_table(warehouse)
+    now = datetime.now(tz=UTC)
+
+    def row_after(status: str, error: str, ran_at: datetime):
+        warehouse._command(
+            """
+            INSERT INTO @uploader_heartbeats
+                (pipeline, device, ran_at, status, error, exit_code, updated_at, sync_version)
+            VALUES ('pdw_update', 'phone:/example/bin/pdw', %s, %s, %s, 1, now(), 1),
+                   ('apple_notes', 'laptop', now(), 'ok', '', 0, now(), 1)
+            ON CONFLICT (pipeline, device) DO UPDATE
+                SET ran_at = EXCLUDED.ran_at, status = EXCLUDED.status, error = EXCLUDED.error
+            """,
+            (ran_at, status, error),
+        )
+        PipelineHealthCollector(warehouse).run()
+        return warehouse._query_dicts(
+            "SELECT status, last_error FROM @marts_pipeline_health WHERE pipeline = 'uploader_heartbeats'"
+        )[0]
+
+    refusal = "this machine refused v0.0.2-test: exited with status 7"
+    assert row_after("error", refusal, now) == {"status": "failing", "last_error": refusal}
+    assert row_after("error", refusal, now - timedelta(days=4))["status"] == "ok"
+    assert row_after("ok", "", now)["status"] == "ok"
+
+
+def test_the_updater_posts_under_the_pipeline_the_health_row_reads():
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parent.parent / "app/cmd/pdw-cli/update_refusal.go"
+    assert f'updateHeartbeatPipeline = "{UPDATER_HEARTBEAT_PIPELINE}"' in source.read_text(encoding="utf-8")
 
 
 def test_slack_users_reads_late_without_a_finished_users_walk(warehouse):

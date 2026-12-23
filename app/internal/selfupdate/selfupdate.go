@@ -1,9 +1,10 @@
 // Package selfupdate fetches pdw-cli release artifacts through the warehouse
 // app's proxy of the GitHub release (internal/clirelease), verifies them
-// against the published SHA256SUMS, and atomically replaces the running
-// binary. It never talks to GitHub itself: GitHub's API refuses many
-// datacenter and agent-sandbox IPs, and a bootstrapped CLI runs on exactly
-// those. The release artifact layout it expects:
+// against the published SHA256SUMS, runs the new binary once (trial.go), and
+// only then atomically replaces the running one. It never talks to GitHub
+// itself: GitHub's API refuses many datacenter and agent-sandbox IPs, and a
+// bootstrapped CLI runs on exactly those. The release artifact layout it
+// expects:
 //
 //	pdw-cli_<version>_<goos>_<goarch>.tar.gz   (contains a single "pdw-cli" file)
 //	SHA256SUMS                                 (lines of "<hex>  <filename>")
@@ -20,8 +21,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -175,12 +178,12 @@ func (c *Client) FetchBinary(ctx context.Context, rel Release, goos, goarch stri
 	}
 	got := sha256.Sum256(tarball)
 	if !strings.EqualFold(hex.EncodeToString(got[:]), wantHex) {
-		return nil, fmt.Errorf("checksum mismatch for %s: got %s want %s", platformAsset.Name, hex.EncodeToString(got[:]), wantHex)
+		return nil, &RefusedError{Version: rel.Version, Reason: fmt.Sprintf("checksum mismatch for %s: got %s want %s", platformAsset.Name, hex.EncodeToString(got[:]), wantHex)}
 	}
 
 	bin, err := extractBinary(tarball)
 	if err != nil {
-		return nil, fmt.Errorf("extract %s: %w", binaryName, err)
+		return nil, &RefusedError{Version: rel.Version, Reason: fmt.Sprintf("extract %s: %v", binaryName, err)}
 	}
 	return bin, nil
 }
@@ -243,41 +246,114 @@ func extractBinary(tgz []byte) ([]byte, error) {
 	}
 }
 
-// ApplyUpdate writes newBinary next to targetPath, sets it executable, then
-// atomically renames it into place. The os.Rename(2) call replaces the file
-// even while the current process is running it (POSIX keeps the open inode
-// alive until the running process exits).
-func ApplyUpdate(targetPath string, newBinary []byte) error {
+// ApplyUpdate writes newBinary next to targetPath, runs it once there
+// (tryBinary), and renames it into place only if it starts and reports
+// releaseVersion. Otherwise it returns a *RefusedError and the file at
+// targetPath is the one that was there before. The os.Rename(2) call replaces
+// the file even while the current process is running it (POSIX keeps the open
+// inode alive until the running process exits).
+//
+// The bytes installed are exactly newBinary's, so a darwin build keeps the
+// code signature that its Full Disk Access grant is tied to.
+//
+// warning is non-empty when the binary was installed without having been run.
+func ApplyUpdate(targetPath string, newBinary []byte, releaseVersion string) (warning string, err error) {
 	if strings.TrimSpace(targetPath) == "" {
-		return fmt.Errorf("target path is required")
+		return "", fmt.Errorf("target path is required")
 	}
 	if len(newBinary) == 0 {
-		return fmt.Errorf("new binary is empty")
+		return "", fmt.Errorf("new binary is empty")
 	}
-	dir := filepath.Dir(targetPath)
+	// The trial runs in another directory, so a relative path would not do.
+	targetPath, err = filepath.Abs(targetPath)
+	if err != nil {
+		return "", fmt.Errorf("resolve target: %w", err)
+	}
+	tmpPath, err := writeTemp(filepath.Dir(targetPath), newBinary)
+	if err != nil {
+		return "", err
+	}
+	// Once renamed into place there is nothing left here to remove.
+	defer func() { _ = os.Remove(tmpPath) }()
+
+	// Tags are "pdw-cli/v1.2.3"; the binary prints "v1.2.3".
+	version := releaseVersion[strings.LastIndex(releaseVersion, "/")+1:]
+	err = tryBinary(tmpPath, version)
+	if errors.Is(err, fs.ErrPermission) {
+		return applyWithoutTemp(tmpPath, targetPath, version, err)
+	}
+	if err != nil {
+		return "", &RefusedError{Version: version, Reason: err.Error()}
+	}
+	return "", rename(tmpPath, targetPath)
+}
+
+// applyWithoutTemp installs where the system will not run the temp file. The
+// check must not pin such a device to its old version forever, and must not
+// hand it a binary that cannot run either, so what is there now decides:
+//
+//   - The installed binary cannot run there (a noexec mount), or there is none:
+//     nothing working is at risk, so install, and warn that it was not tried.
+//   - The installed binary does run: the rule may be about file names, so give
+//     the new binary the real name, try it there, and put the old file back if
+//     it fails. A hard link keeps the old file itself, so what comes back is
+//     the same file, and each step is one atomic rename.
+func applyWithoutTemp(tmpPath, targetPath, version string, denied error) (string, error) {
+	installed := tryBinary(targetPath, version)
+	if errors.Is(installed, fs.ErrPermission) || errors.Is(installed, fs.ErrNotExist) {
+		if err := rename(tmpPath, targetPath); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("installed without trying it first: programs cannot be run from %s", filepath.Dir(targetPath)), nil
+	}
+	backup := tmpPath + ".old"
+	if err := os.Link(targetPath, backup); err != nil {
+		return "", &RefusedError{Version: version, Reason: fmt.Sprintf("%v, and the old binary could not be kept aside to try it in place: %v", denied, err)}
+	}
+	if err := rename(tmpPath, targetPath); err != nil {
+		_ = os.Remove(backup)
+		return "", err
+	}
+	if err := tryBinary(targetPath, version); err != nil {
+		if restoreErr := os.Rename(backup, targetPath); restoreErr != nil {
+			return "", fmt.Errorf("release %s does not work (%w) and the old binary could not be put back; it is at %s: %w", version, err, backup, restoreErr)
+		}
+		return "", &RefusedError{Version: version, Reason: err.Error()}
+	}
+	_ = os.Remove(backup)
+	return "", nil
+}
+
+// writeTemp writes an executable file to dir and flushes it to disk, so the
+// bytes that pass the trial are the bytes a power cut leaves behind.
+func writeTemp(dir string, contents []byte) (string, error) {
 	tmp, err := os.CreateTemp(dir, ".pdw-cli.update.*")
 	if err != nil {
-		return fmt.Errorf("create temp: %w", err)
+		return "", fmt.Errorf("create temp: %w", err)
 	}
-	tmpPath := tmp.Name()
-	cleanup := func() { _ = os.Remove(tmpPath) }
-	if _, err := tmp.Write(newBinary); err != nil {
-		tmp.Close()
-		cleanup()
-		return fmt.Errorf("write temp: %w", err)
+	fail := func(step string, err error) (string, error) {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+		return "", fmt.Errorf("%s temp: %w", step, err)
+	}
+	if _, err := tmp.Write(contents); err != nil {
+		return fail("write", err)
 	}
 	if err := tmp.Chmod(0o755); err != nil {
-		tmp.Close()
-		cleanup()
-		return fmt.Errorf("chmod temp: %w", err)
+		return fail("chmod", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fail("sync", err)
 	}
 	if err := tmp.Close(); err != nil {
-		cleanup()
-		return fmt.Errorf("close temp: %w", err)
+		return fail("close", err)
 	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		cleanup()
-		return fmt.Errorf("rename %s -> %s: %w", tmpPath, targetPath, err)
+	return tmp.Name(), nil
+}
+
+func rename(from, to string) error {
+	if err := os.Rename(from, to); err != nil {
+		return fmt.Errorf("rename %s -> %s: %w", from, to, err)
 	}
 	return nil
 }

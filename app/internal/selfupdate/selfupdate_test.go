@@ -276,14 +276,15 @@ func TestApplyUpdateReplacesFileAtomically(t *testing.T) {
 	if err := os.WriteFile(current, []byte("OLD"), 0o755); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	if err := selfupdate.ApplyUpdate(current, []byte("NEW BINARY")); err != nil {
-		t.Fatalf("ApplyUpdate: %v", err)
+	newBinary := "#!/bin/sh\necho v1.0.0-test\n"
+	if warning, err := selfupdate.ApplyUpdate(current, []byte(newBinary), "pdw-cli/v1.0.0-test"); err != nil || warning != "" {
+		t.Fatalf("ApplyUpdate: %v, warning %q", err, warning)
 	}
 	got, err := os.ReadFile(current)
 	if err != nil {
 		t.Fatalf("read replaced: %v", err)
 	}
-	if string(got) != "NEW BINARY" {
+	if string(got) != newBinary {
 		t.Fatalf("contents = %q", got)
 	}
 	st, err := os.Stat(current)
@@ -303,13 +304,13 @@ func TestApplyUpdateReplacesFileAtomically(t *testing.T) {
 }
 
 func TestApplyUpdateRefusesEmptyPath(t *testing.T) {
-	if err := selfupdate.ApplyUpdate("", []byte("x")); err == nil {
+	if _, err := selfupdate.ApplyUpdate("", []byte("x"), "v1.0.0-test"); err == nil {
 		t.Fatal("expected error")
 	}
 }
 
 func TestApplyUpdateRefusesEmptyBinary(t *testing.T) {
-	if err := selfupdate.ApplyUpdate(filepath.Join(t.TempDir(), "pdw-cli"), nil); err == nil {
+	if _, err := selfupdate.ApplyUpdate(filepath.Join(t.TempDir(), "pdw-cli"), nil, "v1.0.0-test"); err == nil {
 		t.Fatal("expected error")
 	}
 }
