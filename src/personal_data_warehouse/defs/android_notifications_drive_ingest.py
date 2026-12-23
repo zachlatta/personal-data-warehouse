@@ -86,6 +86,7 @@ def android_notifications_drive_ingest(context) -> MaterializeResult:
             "batches_seen": MetadataValue.int(summary.batches_seen if summary else 0),
             "events_written": MetadataValue.int(summary.events_written if summary else 0),
             "files_promoted": MetadataValue.int(summary.files_promoted if summary else 0),
+            "unknown_shapes": MetadataValue.int(summary.unknown_shapes if summary else 0),
         }
     )
 

@@ -10,12 +10,15 @@ phone re-sent after a crash lands once.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import islice
+import time
 from typing import Any
 
+from personal_data_warehouse.android_system_log import reread_system_log_record
 from personal_data_warehouse.browser_history_drive_ingest import (
     batch_records,
     int_value,
@@ -71,6 +74,9 @@ _INT_FIELDS = (
     "exposure_ms",
     "action_index",
 )
+#: The run heartbeat's row beside the phone's own, so /pipelines names a line
+#: shape nobody has taught the readers.
+READER_HEARTBEAT_DEVICE = "system-log-reader"
 _LIST_FIELDS = ("text_lines", "messages", "people", "actions")
 
 
@@ -79,6 +85,8 @@ class AndroidNotificationsDriveIngestSummary:
     batches_seen: int
     events_written: int
     files_promoted: int
+    #: System-log rows of this run kept as their line only (``unknown_shape``).
+    unknown_shapes: int = 0
 
 
 class AndroidNotificationsDriveIngestRunner:
@@ -102,6 +110,8 @@ class AndroidNotificationsDriveIngestRunner:
         batches = 0
         written = 0
         promoted = 0
+        unknown: Counter[str] = Counter()
+        started = time.monotonic()
         source = iter(self._batch_source())
         if self._max_batches:
             source = islice(source, self._max_batches)
@@ -118,6 +128,9 @@ class AndroidNotificationsDriveIngestRunner:
             rows = list(by_key.values())
             self._warehouse.insert_android_notification_events(rows)
             written += len(rows)
+            unknown.update(
+                str(row["raw_json"].get("log_tag", "")) for row in rows if row["raw_json"].get("unknown_shape")
+            )
             if self._object_store is not None:
                 batch_file = nested_mapping(batch, "batch_file")
                 target_key = library_storage_key(str(batch_file.get("storage_key", "")))
@@ -127,8 +140,36 @@ class AndroidNotificationsDriveIngestRunner:
         self._logger.info(
             "Ingested %s Android notification batches and %s event rows", batches, written
         )
+        if unknown:
+            self._logger.warning(
+                "System-log lines of a shape the reader does not know, kept as log_line only: %s",
+                ", ".join(f"{tag} x{count}" for tag, count in sorted(unknown.items())),
+            )
+        if batches:
+            self._record_reader_heartbeat(time.monotonic() - started)
         return AndroidNotificationsDriveIngestSummary(
-            batches_seen=batches, events_written=written, files_promoted=promoted
+            batches_seen=batches,
+            events_written=written,
+            files_promoted=promoted,
+            unknown_shapes=sum(unknown.values()),
+        )
+
+    def _record_reader_heartbeat(self, seconds: float) -> None:
+        """Read red on /pipelines for a day after a line of an unknown shape."""
+        tags = self._warehouse.android_system_log_unknown_shapes(since_hours=24)
+        self._warehouse.record_run_heartbeat(
+            pipeline=SOURCE,
+            device=READER_HEARTBEAT_DEVICE,
+            ran_at=datetime.now(tz=UTC),
+            ok=not tags,
+            error=(
+                "Android logged a shape the reader does not know, so these rows hold only log_line "
+                "(teach systemlog.go and android_system_log.py): "
+                + ", ".join(f"{tag} x{count}" for tag, count in tags)
+                if tags
+                else ""
+            ),
+            duration_seconds=seconds,
         )
 
 
@@ -165,8 +206,9 @@ def has_batch_payloads(*, object_store: ObjectStore, stage: str = "inbox") -> bo
 def record_to_event_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
     """Map one listener event to a row. The listener's names are the columns,
     except for its epoch-millisecond times and the few renamed below; the
-    whole event is kept as raw_json."""
-    record = nested_mapping(envelope, "record")
+    whole event is kept as raw_json. The system log's alert and adjusted lines
+    are read here again (android_system_log.py), whatever the phone made of them."""
+    record = reread_system_log_record(nested_mapping(envelope, "record"))
     exported_at = parse_datetime(envelope.get("exported_at"))
     row: dict[str, Any] = {
         "account": str(envelope.get("account", "")),

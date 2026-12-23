@@ -49,6 +49,12 @@ class FakeWarehouse:
     def insert_android_notification_events(self, rows) -> None:
         self.events.extend(rows)
 
+    def android_system_log_unknown_shapes(self, *, since_hours: int) -> list[tuple[str, int]]:
+        return []
+
+    def record_run_heartbeat(self, **_run) -> None:
+        pass
+
 
 class FakeObjectStore:
     backend = "google_drive"

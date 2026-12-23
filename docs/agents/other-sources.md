@@ -335,19 +335,54 @@ lands in `base_android_notifications.events`, from 2026-10-24.
   per line into `/data/misc_ce/0/pdw-android-notifications/system-log-spool` with
   `event_source` `system_log` and id `syslog-<sha of the line>`: `visibility` (on screen
   `visible` 1 / off 0), `expansion` (`expanded`, `user_action` 1 when Zach did it), `clicked`,
-  `action_clicked` (`action_index` into the notification's `actions`), `alert` (`buzz`, `beep`,
-  `blink`, `politeness`, `mute_reason`), `canceled` (reason plus lifespan and exposure),
+  `action_clicked` (`action_index` into the notification's `actions`), `alert` (what the phone
+  did for a post; fields below), `canceled` (reason plus lifespan and exposure),
   `heads_up`, `autogrouped`/`unautogrouped`, `adjusted` (the assistant changed it),
   `cancel_prevented`, `summary_converted`, and the phone around them: `shade_opened`
   (`items`), `shade_closed`, `screen` (`screen_state`), `status_bar` (`keyguard_showing`).
   Keyed rows carry `notification_key` (Android's `user|package|id|tag|uid`, the listener's key)
   and the timings `lifespan_ms`, `freshness_ms`, `exposure_ms`, `notification_rank` as columns.
   A silent re-alert with the same state (a timer re-posting every second) and a repeated
-  screen or status-bar state are dropped; a real alert is always kept. The buffer is a 256 KiB
+  screen or status-bar state are dropped; a real alert (buzz, beep or blink) is always kept,
+  and a restart forgets the last state, so it can keep one repeat more. The buffer is a 256 KiB
   ring that a chatty app fills in about an hour, which is why it is tailed, not dumped; a
   restart resumes from `system-log.cursor`, and a re-read line gets the same id. Tags checked
-  against `/system/etc/event-log-tags` on Android 17; `sysui_multi_action` (MetricsLogger
-  numbers) is not decoded.
+  against `/system/etc/event-log-tags` on Android 17 (again on 2026-12-23);
+  `sysui_multi_action` (MetricsLogger numbers) is not decoded. `pdw` updates itself on the
+  phone, and the tail exits within a minute of its binary being replaced so that the service
+  starts the new one: every CLI release restarts it. (Tails older than `listener_version` 2
+  never did, and kept running a deleted binary.)
+- **What an `alert` says** (in `raw_json`): `buzz` it vibrated, `beep` it made a sound,
+  `blink` it lit the light (each 1 or 0); `politeness` how far Android was quieting an app
+  that alerts often (0 is not at all); `mute_reason` why it neither buzzed nor beeped, 0 when
+  nothing muted it; and, since an Android update on 2026-11-20, `notification_light_reason`
+  and `priority_light_reason`, by their names why each light did or did not come on (what
+  their numbers stand for has not been looked up). Reasons are Android's own codes, as logged.
+- **Lines are read by their whole shape.** The key's tag is the app's and may hold commas and
+  pipes, so a line is matched from the front: the key (which ends at its uid, or at the
+  `|user|package|g:<section>` Android adds when it groups a notification itself), then one of
+  the lists of values known for that tag, and nothing more. A line of any other shape is kept
+  with `log_line` and `raw_json.unknown_shape` only, none of its values named, and the
+  `android_notifications` row of `marts_ops.pipeline_health` reads `failing` with the tag's name
+  until a day after the last such line. To teach a new shape, take the names from the phone's
+  `/system/etc/event-log-tags` and add them to `systemlog.go`, `android_system_log.py` and
+  `tests/fixtures/android_system_log_lines.json`, which both readers' tests share. The ingest
+  reads every `alert` and `adjusted` line again from `log_line`, so an old tail's batch, or an
+  old batch replayed, lands right.
+- **`alert` rows were wrong from 2026-11-20T07:11Z.** The tail counted values from the right,
+  so when Android added the two light reasons every value moved two names over
+  (`politeness` was stored as `beep`, `mute_reason` as `blink`, `priority_light_reason` as
+  `mute_reason`), and `buzz` and `beep` ended up only on the end of the key, `,<buzz>,<beep>`,
+  so the key joined no other row. `adjusted` rows whose `new_value` holds a comma (a list of replies) had part of
+  it in the key, from 2026-10-24. `android_system_log_correction.py` reads the stored rows'
+  `log_line` again and fixes the fields, the key and the key's columns; it is started by hand
+  (dry run by default, `--apply` to write, `--restore --apply` to undo), and a row it changed
+  has `raw_json.before_correction` with the old values. Until a row has been corrected, trust
+  its `log_line`. What no correction can bring back: until the phone ran a fixed tail, the
+  repeat filter compared the shifted values, so a vibration or sound that repeated the same
+  notification's last one, value for value, was dropped on the phone and never sent. Counts of
+  vibrations and sounds from 2026-11-20 until the first `alert` row with `listener_version` 2
+  are a minimum; from that row on they are complete.
 - **The uploader.** `pdw ingest android-notifications`, run as root by the
   `pdw-android-notifications` Magisk service (`ops/android/pdw-android-notifications/service.sh`,
   wrapper `bin/android-notifications-upload-android`, deployed with the APK by the sysadmin

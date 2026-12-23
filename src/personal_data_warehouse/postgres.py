@@ -15481,6 +15481,19 @@ class PostgresWarehouse:
             ANDROID_NOTIFICATION_EVENT_COLUMNS,
         )
 
+    def android_system_log_unknown_shapes(self, *, since_hours: int) -> list[tuple[str, int]]:
+        """(log tag, rows) of recent system-log lines no reader could name the values of."""
+        return self._query(
+            """
+            SELECT raw_json->>'log_tag', count(*)::bigint
+            FROM @android_notification_events
+            WHERE event_at >= now() - make_interval(hours => %s)
+              AND event_source = 'system_log' AND raw_json @> '{"unknown_shape": true}'
+            GROUP BY 1 ORDER BY 1
+            """,
+            (since_hours,),
+        )
+
     def ensure_scans_tables(self) -> None:
         """Provision base_scans.documents and the files mart that reads it."""
         self._ensure_table_group(list(_SCANS_TABLES))

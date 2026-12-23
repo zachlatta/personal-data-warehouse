@@ -260,7 +260,13 @@ changed), `removed` (with `removal_reason_name`: `click` is a tap, `cancel` a sw
 `event_source` `system_log` are what happened on screen, keyed by `notification_key`:
 `visibility`, `expansion`, `clicked`, `action_clicked`, `alert`, `canceled`, `heads_up`, plus
 `shade_opened`/`shade_closed`, `screen`, `status_bar`; `exposure_ms` is time seen, details in
-`raw_json`. `interruption_filter` is Do Not Disturb. Columns:
+`raw_json`. An `alert`'s `raw_json` has `buzz` (vibrated), `beep` (made a sound), `blink`
+(1.0 or 0.0), `mute_reason` (Android's code for why it was silent, 0 when it was not muted),
+`politeness`, and from 2026-11-20 `notification_light_reason` and `priority_light_reason`. Alerts from
+2026-11-20 were misread until December 2026 and corrected from `raw_json.log_line`; a corrected row
+has `raw_json.before_correction`. An `alert` whose `notification_key` ends `,<n>,<n>` is not corrected
+yet: read its `log_line`. Repeated vibrations and sounds the phone dropped before the first `alert`
+with `listener_version` 2 cannot be recovered, so counts for that period are a minimum. `interruption_filter` is Do Not Disturb. Columns:
 `package_name`, `app_label`, `title`, `text`, `big_text`, `messages` (jsonb thread:
 sender, text), `category` (`msg`, `email`, `call`, …), `channel_name`, `is_ongoing`,
 `posted_at`, `notification_key` (one notification across its events). Timeline source

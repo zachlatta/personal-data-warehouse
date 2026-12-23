@@ -18,6 +18,7 @@ package androidnotifications
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -31,6 +32,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/common"
@@ -38,42 +40,110 @@ import (
 
 // SystemLogVersion is stamped on every system-log event as listener_version's
 // counterpart, so a change in what the tail records can be told apart later.
-const SystemLogVersion = 1
+// Version 2 (2026-12) reads each line by its whole shape and exits when its
+// binary is replaced; version 1 counted fields from the right and misread every
+// seven-value notification_alert.
+const SystemLogVersion = 2
 
-// systemLogTag is one event-log tag the tail records: its event_type and the
-// names of the fields after the notification key (nil when the payload has
-// no key; then fields are the whole payload).
+// fieldKind is what one logged value may look like.
+type fieldKind string
+
+const (
+	number fieldKind = `(-?[0-9]+)`
+	word   fieldKind = `([a-z][a-z0-9_]*)`
+	// text holds no comma; freeText may (an assistant's list of replies).
+	text     fieldKind = `([^,]*)`
+	freeText fieldKind = `(.*)`
+)
+
+type systemLogField struct {
+	name string
+	kind fieldKind
+}
+
+func numbers(names ...string) []systemLogField {
+	fields := make([]systemLogField, len(names))
+	for i, name := range names {
+		fields[i] = systemLogField{name, number}
+	}
+	return fields
+}
+
+// notificationKey is StatusBarNotification's key, user|package|id|tag|uid,
+// which ends in |user|package|g:<section> more when Android grouped the
+// notification itself. The tag is the app's and may hold commas and pipes, so a
+// line cannot be split on commas: the key ends where its uid (or that group)
+// does.
+const notificationKey = `(-?[0-9]+\|[^|]*\|-?[0-9]+\|.*?\|[0-9]+(?:\|-?[0-9]+\|[^|,]*\|g:[^|,]*)?)`
+
+// systemLogShape is one way Android writes a tag: the fields after the key,
+// and the pattern the whole payload must match.
+type systemLogShape struct {
+	fields  []systemLogField
+	pattern *regexp.Regexp
+}
+
+// systemLogTag is one event-log tag the tail records: its event_type, whether
+// its payload starts with the notification key, and every shape it is known to
+// have.
 type systemLogTag struct {
 	eventType string
 	keyed     bool
-	fields    []string
+	shapes    []systemLogShape
+}
+
+func newSystemLogTag(eventType string, keyed bool, shapes ...[]systemLogField) systemLogTag {
+	tag := systemLogTag{eventType: eventType, keyed: keyed}
+	for _, fields := range shapes {
+		var parts []string
+		if keyed {
+			parts = append(parts, notificationKey)
+		}
+		for _, field := range fields {
+			parts = append(parts, string(field.kind))
+		}
+		tag.shapes = append(tag.shapes, systemLogShape{fields, regexp.MustCompile("^" + strings.Join(parts, ",") + "$")})
+	}
+	return tag
+}
+
+func keyedTag(eventType string, shapes ...[]systemLogField) systemLogTag {
+	return newSystemLogTag(eventType, true, shapes...)
+}
+
+func phoneTag(eventType string, fields []systemLogField) systemLogTag {
+	return newSystemLogTag(eventType, false, fields)
 }
 
 // systemLogTags are frameworks/base EventLogTags, checked against the Pixel's
-// /system/etc/event-log-tags on Android 17 (2026-10-24).
+// /system/etc/event-log-tags on Android 17 (2026-10-24, and 2026-12-23 on build
+// CP4A.261205.008.B2). notification_alert gained its two light reasons with an
+// Android update on 2026-11-20. tests/fixtures/android_system_log_lines.json
+// holds lines of each alert and adjusted shape; the ingest
+// (android_system_log.py) reads those two tags by the same rules.
 var systemLogTags = map[string]systemLogTag{
-	"notification_visibility":        {"visibility", true, []string{"visible", "lifespan_ms", "freshness_ms", "exposure_ms", "rank"}},
-	"notification_expansion":         {"expansion", true, []string{"user_action", "expanded", "lifespan_ms", "freshness_ms", "exposure_ms"}},
-	"notification_clicked":           {"clicked", true, []string{"lifespan_ms", "freshness_ms", "exposure_ms", "rank", "count"}},
-	"notification_action_clicked":    {"action_clicked", true, []string{"pending_intent_id", "pending_intent", "action_index", "lifespan_ms", "freshness_ms", "exposure_ms", "rank", "count"}},
-	"notification_alert":             {"alert", true, []string{"buzz", "beep", "blink", "politeness", "mute_reason"}},
-	"notification_canceled":          {"canceled", true, []string{"removal_reason", "lifespan_ms", "freshness_ms", "exposure_ms", "rank", "count", "canceled_by_listener"}},
-	"notification_autogrouped":       {"autogrouped", true, nil},
-	"notification_unautogrouped":     {"unautogrouped", true, nil},
-	"notification_adjusted":          {"adjusted", true, []string{"adjustment_type", "new_value"}},
-	"notification_cancel_prevented":  {"cancel_prevented", true, nil},
-	"notification_summary_converted": {"summary_converted", true, nil},
-	"sysui_heads_up_status":          {"heads_up", true, []string{"visible"}},
-	"notification_panel_revealed":    {"shade_opened", false, []string{"items"}},
-	"notification_panel_hidden":      {"shade_closed", false, nil},
-	"screen_toggled":                 {"screen", false, []string{"screen_state"}},
-	"sysui_status_bar_state":         {"status_bar", false, []string{"status_bar_state", "keyguard_showing", "keyguard_occluded", "bouncer_showing", "secure", "currently_insecure"}},
-}
-
-// systemLogTextFields stay strings; every other field is an integer.
-var systemLogTextFields = map[string]bool{
-	"pending_intent_id": true, "pending_intent": true, "canceled_by_listener": true,
-	"adjustment_type": true, "new_value": true,
+	"notification_visibility": keyedTag("visibility", numbers("visible", "lifespan_ms", "freshness_ms", "exposure_ms", "rank")),
+	"notification_expansion":  keyedTag("expansion", numbers("user_action", "expanded", "lifespan_ms", "freshness_ms", "exposure_ms")),
+	"notification_clicked":    keyedTag("clicked", numbers("lifespan_ms", "freshness_ms", "exposure_ms", "rank", "count")),
+	"notification_action_clicked": keyedTag("action_clicked", append(
+		[]systemLogField{{"pending_intent_id", text}, {"pending_intent", freeText}},
+		numbers("action_index", "lifespan_ms", "freshness_ms", "exposure_ms", "rank", "count")...)),
+	"notification_alert": keyedTag("alert",
+		numbers("buzz", "beep", "blink", "politeness", "mute_reason"),
+		numbers("buzz", "beep", "blink", "politeness", "mute_reason", "notification_light_reason", "priority_light_reason")),
+	"notification_canceled": keyedTag("canceled", append(
+		numbers("removal_reason", "lifespan_ms", "freshness_ms", "exposure_ms", "rank", "count"),
+		systemLogField{"canceled_by_listener", text})),
+	"notification_autogrouped":       keyedTag("autogrouped", nil),
+	"notification_unautogrouped":     keyedTag("unautogrouped", nil),
+	"notification_adjusted":          keyedTag("adjusted", []systemLogField{{"adjustment_type", word}, {"new_value", freeText}}),
+	"notification_cancel_prevented":  keyedTag("cancel_prevented", nil),
+	"notification_summary_converted": keyedTag("summary_converted", nil),
+	"sysui_heads_up_status":          keyedTag("heads_up", numbers("visible")),
+	"notification_panel_revealed":    phoneTag("shade_opened", numbers("items")),
+	"notification_panel_hidden":      phoneTag("shade_closed", nil),
+	"screen_toggled":                 phoneTag("screen", numbers("screen_state")),
+	"sysui_status_bar_state":         phoneTag("status_bar", numbers("status_bar_state", "keyguard_showing", "keyguard_occluded", "bouncer_showing", "secure", "currently_insecure")),
 }
 
 // `logcat -v epoch,uid`: seconds.millis, uid, pid, tid, priority, tag: payload.
@@ -104,47 +174,15 @@ func parseSystemLogLine(line string) map[string]any {
 	}
 	payload := strings.TrimSpace(m[7])
 	payload = strings.TrimSuffix(strings.TrimPrefix(payload, "["), "]")
-	parts := []string{}
-	if payload != "" {
-		parts = strings.Split(payload, ",")
+	values, ok := tag.read(payload)
+	if !ok {
+		// A shape Android did not have when this was written: keep the line,
+		// say so, and store no value under a name that may not be its own.
+		event["unknown_shape"] = true
+		return event
 	}
-	if tag.keyed {
-		// The key (user|package|id|tag|uid) comes first and its tag may hold
-		// commas: it is everything before the fixed trailing fields.
-		if len(parts) < len(tag.fields)+1 {
-			return event
-		}
-		cut := len(parts) - len(tag.fields)
-		key := strings.Join(parts[:cut], ",")
-		parts = parts[cut:]
-		event["notification_key"] = key
-		if pieces := strings.Split(key, "|"); len(pieces) >= 5 {
-			event["user_id"], _ = strconv.Atoi(pieces[0])
-			event["package_name"] = pieces[1]
-			event["notification_id"], _ = strconv.Atoi(pieces[2])
-			if t := strings.Join(pieces[3:len(pieces)-1], "|"); t != "null" {
-				event["tag"] = t
-			}
-		}
-	}
-	for i, name := range tag.fields {
-		if i >= len(parts) {
-			break
-		}
-		value := strings.TrimSpace(parts[i])
-		if systemLogTextFields[name] {
-			if value == "NULL" {
-				value = ""
-			}
-			event[name] = value
-			continue
-		}
-		n, err := strconv.ParseInt(value, 10, 64)
-		if err != nil {
-			event[name] = value
-			continue
-		}
-		event[name] = n
+	for name, value := range values {
+		event[name] = value
 	}
 	if tag.eventType == "canceled" {
 		if reason, ok := event["removal_reason"].(int64); ok {
@@ -154,10 +192,56 @@ func parseSystemLogLine(line string) map[string]any {
 	return event
 }
 
+// read names a payload's values by the shape it matches, or reports that it
+// matches none.
+func (tag systemLogTag) read(payload string) (map[string]any, bool) {
+	for _, shape := range tag.shapes {
+		found := shape.pattern.FindStringSubmatch(payload)
+		if found == nil {
+			continue
+		}
+		found = found[1:]
+		values := map[string]any{}
+		if tag.keyed {
+			readNotificationKey(values, found[0])
+			found = found[1:]
+		}
+		for i, field := range shape.fields {
+			if field.kind == number {
+				n, err := strconv.ParseInt(found[i], 10, 64)
+				if err != nil {
+					return nil, false
+				}
+				values[field.name] = n
+				continue
+			}
+			value := strings.TrimSpace(found[i])
+			if value == "NULL" {
+				value = ""
+			}
+			values[field.name] = value
+		}
+		return values, true
+	}
+	return nil, false
+}
+
+func readNotificationKey(values map[string]any, key string) {
+	pieces := strings.Split(key, "|")
+	values["notification_key"] = key
+	values["user_id"], _ = strconv.Atoi(pieces[0])
+	values["package_name"] = pieces[1]
+	values["notification_id"], _ = strconv.Atoi(pieces[2])
+	if t := strings.Join(pieces[3:len(pieces)-1], "|"); t != "null" {
+		values["tag"] = t
+	}
+}
+
 // systemLogFilter drops repeats that carry nothing new. A notification that
 // re-posts every second (a parking timer) logs an "alert" each time even when
 // it makes no sound; the status bar and screen log the same state again when
-// nothing changed. A real alert (buzz, beep or blink) is always kept.
+// nothing changed. A real alert (buzz, beep or blink) is always kept, and so is
+// a line of an unknown shape, whose values nobody can compare.
 type systemLogFilter struct {
 	last map[string]string
 }
@@ -166,6 +250,9 @@ func (f *systemLogFilter) keep(event map[string]any) bool {
 	if f.last == nil {
 		f.last = map[string]string{}
 	}
+	if event["unknown_shape"] == true {
+		return true
+	}
 	var key, state string
 	switch event["event_type"] {
 	case "alert":
@@ -173,7 +260,8 @@ func (f *systemLogFilter) keep(event map[string]any) bool {
 			return true
 		}
 		key = "alert|" + fmt.Sprint(event["notification_key"])
-		state = fmt.Sprint(event["politeness"], ",", event["mute_reason"])
+		state = fmt.Sprint(event["politeness"], ",", event["mute_reason"], ",",
+			event["notification_light_reason"], ",", event["priority_light_reason"])
 	case "status_bar":
 		key = "status_bar"
 		state = fmt.Sprint(event["status_bar_state"], event["keyguard_showing"], event["keyguard_occluded"], event["bouncer_showing"])
@@ -226,6 +314,7 @@ type Tail struct {
 func (t *Tail) Consume(r io.Reader) (int, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	scanner.Split(wholeLines)
 	written := 0
 	for scanner.Scan() {
 		event := parseSystemLogLine(scanner.Text())
@@ -245,6 +334,17 @@ func (t *Tail) Consume(r io.Reader) (int, error) {
 		}
 	}
 	return written, scanner.Err()
+}
+
+// wholeLines is bufio.ScanLines without a last line that has no newline. When
+// logcat is killed that line may be cut short, and a cut line would be stored
+// under its own id beside the whole one; the cursor is still before it, so the
+// next tail reads it whole.
+func wholeLines(data []byte, atEOF bool) (int, []byte, error) {
+	if atEOF && bytes.IndexByte(data, '\n') < 0 {
+		return len(data), nil, nil
+	}
+	return bufio.ScanLines(data, atEOF)
 }
 
 func writeFileAtomic(path string, data []byte) error {
@@ -296,20 +396,68 @@ DIR, which ` + "`pdw ingest android-notifications --system-log-spool-dir DIR`" +
   expansion       expanded (expanded=1) or collapsed, by Zach (user_action=1)
   clicked         tapped
   action_clicked  an action button pressed (action_index into its actions)
-  alert           buzzed, beeped or blinked, or was muted (mute_reason)
+  alert           buzzed, beeped or blinked, or was muted (mute_reason), and
+                  why its light did or did not come on
   canceled        removed, with Android's reason and its lifespan and exposure
   heads_up        a heads-up peek shown (visible=1) or gone
   autogrouped, unautogrouped, adjusted, cancel_prevented, summary_converted
   shade_opened, shade_closed, screen, status_bar   (the phone around them)
 
 Restarts resume from the cursor file (default: next to DIR); a re-read line
-gets the same event id, so nothing is stored twice.
+gets the same event id, so nothing is stored twice. When its own binary is
+replaced (pdw updates itself) it exits 0 within a minute, so the supervisor
+starts the new one. A line whose shape it does not know is kept whole in
+log_line with unknown_shape set and none of its values named.
 
 FLAGS
   --spool-dir DIR      Where events are written (required).
   --cursor-file PATH   The last recorded line's time (default DIR/../system-log.cursor).
   --logcat PATH        The logcat binary (default logcat).
 `
+
+// executableFiles is the file this process runs and the path it was started
+// from, which stop being the same file when pdw updates itself. A variable for
+// the tests.
+var executableFiles = func() (os.FileInfo, string, error) {
+	path, err := os.Executable()
+	if err != nil {
+		return nil, "", err
+	}
+	// The running file, even when the one at path is already another.
+	running, err := os.Stat("/proc/self/exe")
+	if err != nil {
+		running, err = os.Stat(path)
+	}
+	return running, path, err
+}
+
+// binaryCheckInterval is how often the tail looks for a new binary.
+var binaryCheckInterval = time.Minute
+
+// binaryReplaced reports whether path now holds another file than the running
+// one. A missing file is not a replacement: there is nothing to start instead.
+func binaryReplaced(running os.FileInfo, path string) bool {
+	now, err := os.Stat(path)
+	return err == nil && !os.SameFile(running, now)
+}
+
+// stopWhenReplaced calls stop once this process's binary has been replaced, and
+// returns when that happens or done closes.
+func stopWhenReplaced(done <-chan struct{}, running os.FileInfo, path string, stop func()) {
+	ticker := time.NewTicker(binaryCheckInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			if binaryReplaced(running, path) {
+				stop()
+				return
+			}
+		}
+	}
+}
 
 // RunTail is the tail-system-log entry point.
 func RunTail(args []string, stdout, stderr io.Writer) int {
@@ -347,13 +495,31 @@ func RunTail(args []string, stdout, stderr io.Writer) int {
 	}
 	logger.Infof("Following the events log from %s", common.FirstNonEmpty(cursor, "the start of the buffer"))
 	started := time.Now()
+	// The tail outlives many releases: without this it ran a deleted binary for
+	// weeks. Ending logcat ends Consume; what it had not read stays in Android's
+	// buffer, after the cursor, for the next tail.
+	var replaced atomic.Bool
+	done := make(chan struct{})
+	if running, path, err := executableFiles(); err != nil {
+		logger.Warningf("Cannot tell when pdw is updated, so this tail will not restart for it: %v", err)
+	} else {
+		go stopWhenReplaced(done, running, path, func() {
+			replaced.Store(true)
+			_ = cmd.Process.Kill()
+		})
+	}
 	tail := &Tail{SpoolDir: *spoolDir, CursorFile: *cursorFile, Logger: logger}
 	written, err := tail.Consume(out)
+	close(done)
 	waitErr := cmd.Wait()
 	logger.Infof("logcat ended after %s; %d events written", time.Since(started).Round(time.Second), written)
 	if err != nil {
 		fmt.Fprintf(stderr, "pdw ingest android-notifications tail-system-log: %v\n", err)
 		return common.ExitFailure
+	}
+	if replaced.Load() {
+		logger.Infof("pdw was replaced by another version; exiting so it starts")
+		return 0
 	}
 	if waitErr != nil {
 		fmt.Fprintf(stderr, "pdw ingest android-notifications tail-system-log: logcat: %v\n", waitErr)

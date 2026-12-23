@@ -1,0 +1,251 @@
+[
+  {
+    "name": "alert with five values",
+    "line": "         1795800000.001  1000  1408  1408 I notification_alert: [0|com.example.chat|7|null|10123,1,1,0,0,0]",
+    "fields": {
+      "notification_key": "0|com.example.chat|7|null|10123",
+      "package_name": "com.example.chat",
+      "notification_id": 7,
+      "user_id": 0,
+      "buzz": 1,
+      "beep": 1,
+      "blink": 0,
+      "politeness": 0,
+      "mute_reason": 0
+    },
+    "unknown_shape": false
+  },
+  {
+    "name": "alert with seven values, a vibration",
+    "line": "         1795800000.002  1000  1408  1408 I notification_alert: [0|com.example.chat|7|null|10123,1,0,0,0,0,1,201]",
+    "fields": {
+      "notification_key": "0|com.example.chat|7|null|10123",
+      "package_name": "com.example.chat",
+      "notification_id": 7,
+      "user_id": 0,
+      "buzz": 1,
+      "beep": 0,
+      "blink": 0,
+      "politeness": 0,
+      "mute_reason": 0,
+      "notification_light_reason": 1,
+      "priority_light_reason": 201
+    },
+    "unknown_shape": false
+  },
+  {
+    "name": "alert with seven values, muted",
+    "line": "         1795800000.003  1000  1408  1408 I notification_alert: [0|com.example.chat|7|null|10123,0,0,0,0,6,1,201]",
+    "fields": {
+      "notification_key": "0|com.example.chat|7|null|10123",
+      "package_name": "com.example.chat",
+      "notification_id": 7,
+      "user_id": 0,
+      "buzz": 0,
+      "beep": 0,
+      "blink": 0,
+      "politeness": 0,
+      "mute_reason": 6,
+      "notification_light_reason": 1,
+      "priority_light_reason": 201
+    },
+    "unknown_shape": false
+  },
+  {
+    "name": "five values, key with commas in its tag",
+    "line": "         1795800000.004  1000  1408  1408 I notification_alert: [0|com.example.search|-5|card,3,1|10200,0,1,0,0,0]",
+    "fields": {
+      "notification_key": "0|com.example.search|-5|card,3,1|10200",
+      "package_name": "com.example.search",
+      "notification_id": -5,
+      "user_id": 0,
+      "tag": "card,3,1",
+      "buzz": 0,
+      "beep": 1,
+      "blink": 0,
+      "politeness": 0,
+      "mute_reason": 0
+    },
+    "unknown_shape": false
+  },
+  {
+    "name": "seven values, key with commas in its tag",
+    "line": "         1795800000.005  1000  1408  1408 I notification_alert: [0|com.example.search|-5|card,3,1|10200,1,0,0,1,0,1,201]",
+    "fields": {
+      "notification_key": "0|com.example.search|-5|card,3,1|10200",
+      "package_name": "com.example.search",
+      "notification_id": -5,
+      "user_id": 0,
+      "tag": "card,3,1",
+      "buzz": 1,
+      "beep": 0,
+      "blink": 0,
+      "politeness": 1,
+      "mute_reason": 0,
+      "notification_light_reason": 1,
+      "priority_light_reason": 201
+    },
+    "unknown_shape": false
+  },
+  {
+    "name": "seven values, key with pipes and commas in its tag",
+    "line": "         1795800000.006  1000  1408  1408 I notification_alert: [0|com.example.sync|4|a|12,1|b|10200,0,0,0,0,5,1,201]",
+    "fields": {
+      "notification_key": "0|com.example.sync|4|a|12,1|b|10200",
+      "package_name": "com.example.sync",
+      "notification_id": 4,
+      "user_id": 0,
+      "tag": "a|12,1|b",
+      "buzz": 0,
+      "beep": 0,
+      "blink": 0,
+      "politeness": 0,
+      "mute_reason": 5,
+      "notification_light_reason": 1,
+      "priority_light_reason": 201
+    },
+    "unknown_shape": false
+  },
+  {
+    "name": "seven values, an auto-grouped summary's longer key",
+    "line": "         1795800000.007  1000  1408  1408 I notification_alert: [0|com.example.mail|2147483647|x|10300|0|com.example.mail|g:Aggregate_AlertingSection,0,0,0,0,512,1,201]",
+    "fields": {
+      "notification_key": "0|com.example.mail|2147483647|x|10300|0|com.example.mail|g:Aggregate_AlertingSection",
+      "package_name": "com.example.mail",
+      "notification_id": 2147483647,
+      "user_id": 0,
+      "tag": "x|10300|0|com.example.mail",
+      "buzz": 0,
+      "beep": 0,
+      "blink": 0,
+      "politeness": 0,
+      "mute_reason": 512,
+      "notification_light_reason": 1,
+      "priority_light_reason": 201
+    },
+    "unknown_shape": false
+  },
+  {
+    "name": "alert with six values",
+    "line": "         1795800000.008  1000  1408  1408 I notification_alert: [0|com.example.chat|7|null|10123,1,0,0,0,0,1]",
+    "fields": {},
+    "unknown_shape": true
+  },
+  {
+    "name": "alert with eight values",
+    "line": "         1795800000.009  1000  1408  1408 I notification_alert: [0|com.example.chat|7|null|10123,1,0,0,0,0,1,201,3]",
+    "fields": {},
+    "unknown_shape": true
+  },
+  {
+    "name": "alert with a value that is not a number",
+    "line": "         1795800000.010  1000  1408  1408 I notification_alert: [0|com.example.chat|7|null|10123,1,0,0,0,0,1,high]",
+    "fields": {},
+    "unknown_shape": true
+  },
+  {
+    "name": "alert without a key",
+    "line": "         1795800000.011  1000  1408  1408 I notification_alert: [1,0,0,0,0,1,201]",
+    "fields": {},
+    "unknown_shape": true
+  },
+  {
+    "name": "adjusted with one value",
+    "line": "         1795800000.012  1000  1408  1408 I notification_adjusted: [0|com.example.chat|7|null|10123,dynamic_bundle,example.promotions]",
+    "fields": {
+      "notification_key": "0|com.example.chat|7|null|10123",
+      "package_name": "com.example.chat",
+      "notification_id": 7,
+      "user_id": 0,
+      "adjustment_type": "dynamic_bundle",
+      "new_value": "example.promotions"
+    },
+    "unknown_shape": false
+  },
+  {
+    "name": "adjusted with a list value",
+    "line": "         1795800000.013  1000  1408  1408 I notification_adjusted: [0|com.example.chat|7|null|10123,key_text_replies,[Yes,Sure,Sounds good]]",
+    "fields": {
+      "notification_key": "0|com.example.chat|7|null|10123",
+      "package_name": "com.example.chat",
+      "notification_id": 7,
+      "user_id": 0,
+      "adjustment_type": "key_text_replies",
+      "new_value": "[Yes,Sure,Sounds good]"
+    },
+    "unknown_shape": false
+  },
+  {
+    "name": "adjusted with commas in both the key and the value",
+    "line": "         1795800000.014  1000  1408  1408 I notification_adjusted: [0|com.example.search|-5|card,3,1|10200,key_text_replies,[Yes,Sure]]",
+    "fields": {
+      "notification_key": "0|com.example.search|-5|card,3,1|10200",
+      "package_name": "com.example.search",
+      "notification_id": -5,
+      "user_id": 0,
+      "tag": "card,3,1",
+      "adjustment_type": "key_text_replies",
+      "new_value": "[Yes,Sure]"
+    },
+    "unknown_shape": false
+  },
+  {
+    "name": "adjusted with a sentence, commas and a pipe in the value",
+    "line": "         1795800000.015  1000  1408  1408 I notification_adjusted: [0|com.example.chat|7|null|10123,key_summarization,Lunch, then a walk | bring water, please]",
+    "fields": {
+      "notification_key": "0|com.example.chat|7|null|10123",
+      "package_name": "com.example.chat",
+      "notification_id": 7,
+      "user_id": 0,
+      "adjustment_type": "key_summarization",
+      "new_value": "Lunch, then a walk | bring water, please"
+    },
+    "unknown_shape": false
+  },
+  {
+    "name": "adjusted to a group key",
+    "line": "         1795800000.016  1000  1408  1408 I notification_adjusted: [0|com.example.chat|7|null|10123,key_group_key,0|com.example.chat|g:Aggregate_SilentSection]",
+    "fields": {
+      "notification_key": "0|com.example.chat|7|null|10123",
+      "package_name": "com.example.chat",
+      "notification_id": 7,
+      "user_id": 0,
+      "adjustment_type": "key_group_key",
+      "new_value": "0|com.example.chat|g:Aggregate_SilentSection"
+    },
+    "unknown_shape": false
+  },
+  {
+    "name": "adjusted, an auto-grouped summary's longer key",
+    "line": "         1795800000.017  1000  1408  1408 I notification_adjusted: [0|com.example.mail|2147483647|x|10300|0|com.example.mail|g:Aggregate_AlertingSection,key_type,2]",
+    "fields": {
+      "notification_key": "0|com.example.mail|2147483647|x|10300|0|com.example.mail|g:Aggregate_AlertingSection",
+      "package_name": "com.example.mail",
+      "notification_id": 2147483647,
+      "user_id": 0,
+      "tag": "x|10300|0|com.example.mail",
+      "adjustment_type": "key_type",
+      "new_value": "2"
+    },
+    "unknown_shape": false
+  },
+  {
+    "name": "adjusted to nothing",
+    "line": "         1795800000.018  1000  1408  1408 I notification_adjusted: [0|com.example.chat|7|null|10123,key_group_key,NULL]",
+    "fields": {
+      "notification_key": "0|com.example.chat|7|null|10123",
+      "package_name": "com.example.chat",
+      "notification_id": 7,
+      "user_id": 0,
+      "adjustment_type": "key_group_key",
+      "new_value": ""
+    },
+    "unknown_shape": false
+  },
+  {
+    "name": "adjusted without a value",
+    "line": "         1795800000.019  1000  1408  1408 I notification_adjusted: [0|com.example.chat|7|null|10123,key_type]",
+    "fields": {},
+    "unknown_shape": true
+  }
+]
