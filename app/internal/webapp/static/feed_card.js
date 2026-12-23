@@ -278,6 +278,39 @@ export function readerColors(palette) {
   return out;
 }
 
+// The reader frame's one script. A srcdoc frame is held to this page's own CSP as
+// well as its own, and webapp.go allows exactly this text there, by its hash: keep
+// it constant (the nonce comes from the tag) with no backslash and no ${}.
+const READER_SCRIPT = `
+(function () {
+  var nonce = document.currentScript.nonce;
+  var post = function (m) { m.nonce = nonce; parent.postMessage(m, "*"); };
+  var onLink = function (e) {
+    var a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+    if (!a || (e.type === "auxclick" && e.button !== 1)) return;
+    // A srcdoc frame resolves "#x" against the parent's url, so following it would
+    // load the app in here. The server strips the ids these point at: go nowhere.
+    e.preventDefault();
+    if ((a.getAttribute("href") || "").charAt(0) === "#") return;
+    post({ type: "link", url: a.href });
+  };
+  document.addEventListener("click", onLink, true);
+  document.addEventListener("auxclick", onLink, true);
+  // A click in here takes the keyboard from the page.
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape") post({ type: "key", key: "Escape" }); });
+  var root = document.getElementById("root");
+  var last = 0;
+  var report = function () {
+    var h = Math.ceil(root.getBoundingClientRect().height);
+    if (h !== last) { last = h; post({ type: "height", height: h }); }
+  };
+  if (window.ResizeObserver) new ResizeObserver(report).observe(root);
+  document.querySelectorAll("img").forEach(function (img) { img.addEventListener("load", report); img.addEventListener("error", function () { img.style.display = "none"; report(); }); });
+  window.addEventListener("load", report);
+  report();
+})();
+`;
+
 // The reader's document: the phone's article.ts in this page's colors, sandboxed
 // by feed.js with no same-origin, so nothing in it can reach the token in
 // localStorage. Only this page's own script runs (a nonce'd CSP); the server
@@ -311,32 +344,5 @@ table { display: block; overflow-x: auto; border-collapse: collapse; font-size: 
 td, th { border: 1px solid ${c.border}; padding: 6px 8px; }
 hr { border: 0; border-top: 1px solid ${c.border}; margin: 1.5em 0; }
 </style></head><body><div id="root">${lead}${article.html}</div>
-<script nonce="${nonce}">
-(function () {
-  var post = function (m) { m.nonce = ${JSON.stringify(nonce)}; parent.postMessage(m, "*"); };
-  var onLink = function (e) {
-    var a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
-    if (!a || (e.type === "auxclick" && e.button !== 1)) return;
-    // A srcdoc frame resolves "#x" against the parent's url, so following it would
-    // load the app in here. The server strips the ids these point at: go nowhere.
-    e.preventDefault();
-    if ((a.getAttribute("href") || "").charAt(0) === "#") return;
-    post({ type: "link", url: a.href });
-  };
-  document.addEventListener("click", onLink, true);
-  document.addEventListener("auxclick", onLink, true);
-  // A click in here takes the keyboard from the page.
-  document.addEventListener("keydown", function (e) { if (e.key === "Escape") post({ type: "key", key: "Escape" }); });
-  var root = document.getElementById("root");
-  var last = 0;
-  var report = function () {
-    var h = Math.ceil(root.getBoundingClientRect().height);
-    if (h !== last) { last = h; post({ type: "height", height: h }); }
-  };
-  if (window.ResizeObserver) new ResizeObserver(report).observe(root);
-  document.querySelectorAll("img").forEach(function (img) { img.addEventListener("load", report); img.addEventListener("error", function () { img.style.display = "none"; report(); }); });
-  window.addEventListener("load", report);
-  report();
-})();
-</script></body></html>`;
+<script nonce="${nonce}">${READER_SCRIPT}</script></body></html>`;
 }

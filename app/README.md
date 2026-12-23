@@ -38,7 +38,12 @@ PDW_INGEST_APPLE_MESSAGES_FOLDER_ID=<optional-source-folder-id>
 PDW_INGEST_WHATSAPP_FOLDER_ID=<optional-source-folder-id>
 PDW_INGEST_VOICE_MEMOS_FOLDER_ID=<optional-source-folder-id>
 PDW_INGEST_APPLE_NOTES_FOLDER_ID=<optional-source-folder-id>
+PDW_PAGE_SECURITY_HEADERS=on
 ```
+
+`PDW_PAGE_SECURITY_HEADERS=0` (or `false`/`off`/`no`) and a restart take the browser security
+headers off every page, if a policy ever breaks one. See
+[Page security headers](../docs/agents/mutations-and-app.md#page-security-headers).
 
 `MCP_MAX_FIELD_CHARS` bounds text previews and other descriptive tool fields;
 the MCP `query` result itself is returned without per-field truncation, up to

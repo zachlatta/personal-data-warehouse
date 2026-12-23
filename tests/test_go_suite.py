@@ -132,6 +132,8 @@ def test_the_go_suite_passes(share: int) -> None:
             or key.startswith("PYTEST_")
         )
     }
+    # A missing browser fails the browser tests here instead of skipping them.
+    env["PDW_REQUIRE_BROWSER"] = "1"
     listed = subprocess.run(
         [_go(), "list", "./..."], cwd=APP, env=env, capture_output=True, text=True, timeout=300, check=False
     )

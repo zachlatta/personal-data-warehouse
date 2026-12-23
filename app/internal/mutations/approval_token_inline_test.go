@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/auth"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/browsertest"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mcpapps/mcpappstest"
 )
 
@@ -512,5 +513,32 @@ func TestApprovalTokenDetailCountsThisTokensUnclaimedApprovals(t *testing.T) {
 	otherID, _ := e.grant(baseRequest(nil), map[string]any{})
 	if _, body := e.call(http.MethodGet, ApprovalTokensAdminPath+"/"+otherID, reviewer, nil); body["unclaimed_approved_requests_count"] != float64(0) {
 		t.Fatalf("other token: %v", body["unclaimed_approved_requests_count"])
+	}
+}
+
+// The approval token card opens in a chat app, on a desktop and on a phone,
+// inside a sandboxed frame with no origin of its own. Nothing is decided.
+func TestTheApprovalTokenCardOpensInAChatAppInABrowser(t *testing.T) {
+	e := newInlineApprovalEnv(t)
+	id := e.request(ApprovalTokenSpec{Scope: ApprovalScopeOperations, Operations: []string{GmailArchiveOperation}})
+	const origin = "https://pdw.example.test"
+	exp, sig := e.signed(id)
+	status, _ := json.Marshal(map[string]any{
+		"id": id, "status": ApprovalTokenPending, "needs_decision": true, "requested_by_client": "test-client", "scope": ApprovalScopeOperations,
+		"embed_url": origin + ApprovalTokenInlinePath + id + "?exp=" + exp + "&sig=" + url.QueryEscape(sig),
+	})
+	page := browsertest.Open(t, map[string]http.Handler{
+		"pdw.example.test": e.srv.Config.Handler,
+		"chat.example.com": browsertest.CardHost(ApprovalTokenAppHTML(origin), origin, string(status), string(status)),
+	})
+	for _, screen := range [][2]int{{1280, 900}, {390, 844}} {
+		page.Resize(screen[0], screen[1])
+		page.Goto("https://chat.example.com/")
+		page.WaitForFrame("the request in PDW's own frame", `location.pathname.startsWith("`+ApprovalTokenInlinePath+`") && self.origin === "null" && document.body.innerText.includes("tidy the inbox") && [...document.querySelectorAll("a, button")].some((b) => /approve/i.test(b.textContent) && b.offsetWidth > 0 && b.getBoundingClientRect().right <= innerWidth)`)
+		page.WaitForFrame("the card hearing from the frame", `!!document.getElementById("inline-frame")?.querySelector("iframe")?.style.height`)
+		page.NoProblems("the card at " + strconv.Itoa(screen[0]) + " pixels")
+	}
+	if status := e.token(id).Status; status != ApprovalTokenPending {
+		t.Fatalf("opening the card decided: %s", status)
 	}
 }
