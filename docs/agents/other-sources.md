@@ -373,7 +373,8 @@ lands in `base_android_notifications.events`, from 2026-10-24.
   so when Android added the two light reasons every value moved two names over
   (`politeness` was stored as `beep`, `mute_reason` as `blink`, `priority_light_reason` as
   `mute_reason`), and `buzz` and `beep` ended up only on the end of the key, `,<buzz>,<beep>`,
-  so the key joined no other row. `adjusted` rows whose `new_value` holds a comma (a list of replies) had part of
+  so the key joined no other row. `adjusted` rows whose `new_value` holds a comma (a list of
+  replies) had part of
   it in the key, from 2026-10-24. `android_system_log_correction.py` reads the stored rows'
   `log_line` again and fixes the fields, the key and the key's columns; it is started by hand
   (dry run by default, `--apply` to write, `--restore --apply` to undo), and a row it changed

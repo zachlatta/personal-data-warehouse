@@ -260,13 +260,7 @@ changed), `removed` (with `removal_reason_name`: `click` is a tap, `cancel` a sw
 `event_source` `system_log` are what happened on screen, keyed by `notification_key`:
 `visibility`, `expansion`, `clicked`, `action_clicked`, `alert`, `canceled`, `heads_up`, plus
 `shade_opened`/`shade_closed`, `screen`, `status_bar`; `exposure_ms` is time seen, details in
-`raw_json`. An `alert`'s `raw_json` has `buzz` (vibrated), `beep` (made a sound), `blink`
-(1.0 or 0.0), `mute_reason` (Android's code for why it was silent, 0 when it was not muted),
-`politeness`, and from 2026-11-20 `notification_light_reason` and `priority_light_reason`. Alerts from
-2026-11-20 were misread until December 2026 and corrected from `raw_json.log_line`; a corrected row
-has `raw_json.before_correction`. An `alert` whose `notification_key` ends `,<n>,<n>` is not corrected
-yet: read its `log_line`. Repeated vibrations and sounds the phone dropped before the first `alert`
-with `listener_version` 2 cannot be recovered, so counts for that period are a minimum. `interruption_filter` is Do Not Disturb. Columns:
+`raw_json`. `interruption_filter` is Do Not Disturb. Columns:
 `package_name`, `app_label`, `title`, `text`, `big_text`, `messages` (jsonb thread:
 sender, text), `category` (`msg`, `email`, `call`, …), `channel_name`, `is_ongoing`,
 `posted_at`, `notification_key` (one notification across its events). Timeline source
@@ -276,6 +270,15 @@ ongoing and the PDW and Intelligence apps' own alerts `background`, the rest, in
 from short codes, toll-free numbers and HCB's receipt bot, `noise`); kind `opened` is a tap and `notification_action` a button,
 expansion, swipe or snooze, both `self`. Texts themselves are
 `base_android_messages`. Android redacts one-time codes and other sensitive notifications for this listener.
+
+An `alert` row's values are JSON numbers: `(raw_json->>'buzz')::numeric = 1` vibrated, `'beep'` made a
+sound, `'blink'` lit the light; `'mute_reason'` is Android's code for why it was silent (0: not muted),
+`'politeness'` how far it was quieting a busy app, and from 2026-11-20 there are
+`'notification_light_reason'` and `'priority_light_reason'`. Alert rows from 2026-11-20 into December 2026
+were stored with these shifted and are corrected from `raw_json->>'log_line'` (a corrected row has
+`raw_json->'before_correction'`); one whose `notification_key` still ends `,<n>,<n>` is not corrected yet.
+Repeated buzzes and beeps the phone dropped in that period, until the first alert with
+`raw_json->>'listener_version'` 2, cannot be recovered: those counts are a minimum.
 
 ## Screen time (Android)
 
