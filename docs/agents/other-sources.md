@@ -351,7 +351,15 @@ lands in `base_android_notifications.events`, from 2026-10-24.
   `sysui_multi_action` (MetricsLogger numbers) is not decoded. `pdw` updates itself on the
   phone, and the tail exits within a minute of its binary being replaced so that the service
   starts the new one: every CLI release restarts it. (Tails older than `listener_version` 2
-  never did, and kept running a deleted binary.)
+  never did, and kept running a deleted binary.) A reader that exits at once is started again
+  every 5 seconds for as long as it takes; its log and the service's are each moved aside at
+  256 KiB with one old copy kept.
+- **A silent reader is named.** The tail has no heartbeat, and the uploader and the listener
+  keep the source green without it, so `pipeline_health.py` judges `system_log` rows alone:
+  none for 5 hours (`ANDROID_SYSTEM_LOG_SILENT_AFTER`; the longest quiet stretch from
+  2026-11-01 to 2026-12-23 was 3.5) while the uploader's heartbeat is current makes the
+  `android_notifications` row `failing`, with the reader in `last_error`. A phone that is off
+  reads as its uploader being `late` instead.
 - **What an `alert` says** (in `raw_json`): `buzz` it vibrated, `beep` it made a sound,
   `blink` it lit the light (each 1 or 0); `politeness` how far Android was quieting an app
   that alerts often (0 is not at all); `mute_reason` why it neither buzzed nor beeped, 0 when
@@ -392,7 +400,8 @@ lands in `base_android_notifications.events`, from 2026-10-24.
   as the floor. A run sends the spool oldest first in batches of 500 to
   `/ingest/android-notifications/batch` and deletes each file once its batch is stored, so the
   spool is the ledger; a file that is not an event goes to `spool/rejected/`. The heartbeat is
-  `android_notifications` in `ops.uploader_heartbeats`. State (pdw config with the master
+  `android_notifications` in `ops.uploader_heartbeats` (its `system-log-reader` row is the
+  ingest's own, for lines of an unknown shape). State (pdw config with the master
   secret, `.env`, lock, logs) is in credential-encrypted `/data/misc_ce/0/pdw-android-notifications`.
 - **The warehouse.** `android_notifications_drive_inbox_sensor` /
   `android_notifications_drive_ingest` promote batches into the table, upserting by

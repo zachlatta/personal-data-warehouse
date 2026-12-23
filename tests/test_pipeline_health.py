@@ -3624,3 +3624,107 @@ def test_location_recent_upload_does_not_hide_old_measurement(warehouse):
     )[0]
     assert row["data_status"] == "ok"
     assert row["event_status"] == "stale"
+
+
+def _seed_android_phone(
+    warehouse,
+    *,
+    reader_ago: timedelta,
+    listener_ago: timedelta = timedelta(minutes=5),
+    uploader_ago: timedelta = timedelta(minutes=2),
+    uploader_status: str = "ok",
+    ingest_error: str = "",
+) -> None:
+    """The phone's two writers, its uploader's heartbeat, and the ingest's own."""
+    now = datetime.now(tz=UTC)
+    for source, ago in (("system_log", reader_ago), ("listener", listener_ago)):
+        warehouse._command(
+            "INSERT INTO @android_notification_events"
+            " (account, device, event_id, event_type, event_source, event_at, posted_at, synced_at)"
+            " VALUES ('owner@example.test', 'testphone', %s, 'x', %s, %s, %s, %s)",
+            (source, source, now - ago, now - ago, now - ago),
+        )
+    ingest_ago = min(reader_ago, listener_ago)
+    for device, ago, status, error in (
+        # The wrapper's heartbeat names the host, which need not be the events' device.
+        ("localhost", uploader_ago, uploader_status, "" if uploader_status == "ok" else "upload refused"),
+        ("system-log-reader", ingest_ago, "error" if ingest_error else "ok", ingest_error),
+    ):
+        warehouse._command(
+            "INSERT INTO @uploader_heartbeats"
+            " (pipeline, device, ran_at, status, error, exit_code, duration_seconds, updated_at, sync_version)"
+            " VALUES ('android_notifications', %s, %s, %s, %s, 0, 2, %s, 1)",
+            (device, now - ago, status, error, now - ago),
+        )
+
+
+def _android_notifications_health(warehouse) -> dict:
+    PipelineHealthCollector(warehouse).run_all()
+    return warehouse._query_dicts(
+        "SELECT status, data_status, run_status, last_error"
+        " FROM @marts_pipeline_health WHERE pipeline = 'android_notifications'"
+    )[0]
+
+
+def test_a_system_log_reader_silent_for_six_hours_is_failing_while_the_listener_still_writes(warehouse):
+    _provision_every_table(warehouse)
+    _seed_android_phone(warehouse, reader_ago=timedelta(hours=6))
+    row = _android_notifications_health(warehouse)
+    # Everything the row judged before is green: only the reader's own rows tell.
+    assert (row["data_status"], row["run_status"]) == ("ok", "ok")
+    assert row["status"] == "failing"
+    assert "system-log reader" in row["last_error"] and "6.0 h" in row["last_error"]
+
+
+def test_a_silent_reader_reads_red_within_six_hours_even_between_two_collections(warehouse):
+    from personal_data_warehouse.pipeline_health import ANDROID_SYSTEM_LOG_SILENT_AFTER
+
+    assert ANDROID_SYSTEM_LOG_SILENT_AFTER + timedelta(minutes=30) <= timedelta(hours=6)
+    _provision_every_table(warehouse)
+    _seed_android_phone(warehouse, reader_ago=timedelta(hours=5, minutes=30))
+    assert _android_notifications_health(warehouse)["status"] == "failing"
+
+
+def test_a_four_hour_quiet_night_is_ok(warehouse):
+    _provision_every_table(warehouse)
+    _seed_android_phone(warehouse, reader_ago=timedelta(hours=4), listener_ago=timedelta(hours=4))
+    row = _android_notifications_health(warehouse)
+    assert (row["status"], row["last_error"]) == ("ok", None)
+
+
+def test_a_phone_that_is_off_reads_as_its_uploader_late_and_then_is_given_one_collection_to_catch_up(warehouse):
+    _provision_every_table(warehouse)
+    off = timedelta(hours=7)
+    _seed_android_phone(warehouse, reader_ago=off, listener_ago=off, uploader_ago=off)
+    row = _android_notifications_health(warehouse)
+    assert (row["status"], row["run_status"]) == ("stale", "stale")
+    assert "reader" not in (row["last_error"] or "")
+    # Back on: the heartbeat arrives a minute before what the reader wrote does.
+    warehouse._command("UPDATE @uploader_heartbeats SET ran_at = now() WHERE device = 'localhost'")
+    assert _android_notifications_health(warehouse)["status"] == "ok"
+    # Still nothing by the next collection: now it is the reader.
+    row = _android_notifications_health(warehouse)
+    assert row["status"] == "failing" and "system-log reader" in row["last_error"]
+
+
+def test_a_late_or_failing_uploader_is_not_blamed_on_the_reader(warehouse):
+    _provision_every_table(warehouse)
+    _seed_android_phone(
+        warehouse, reader_ago=timedelta(hours=6), listener_ago=timedelta(hours=6), uploader_ago=timedelta(minutes=70)
+    )
+    row = _android_notifications_health(warehouse)
+    assert (row["status"], row["run_status"]) == ("late", "late") and row["last_error"] is None
+    warehouse._command(
+        "UPDATE @uploader_heartbeats SET ran_at = now(), status = 'error', error = 'upload refused'"
+        " WHERE device = 'localhost'"
+    )
+    for _ in range(2):
+        row = _android_notifications_health(warehouse)
+    assert (row["status"], row["last_error"]) == ("failing", "upload refused")
+
+
+def test_a_silent_reader_is_named_beside_an_unknown_line_shape(warehouse):
+    _provision_every_table(warehouse)
+    _seed_android_phone(warehouse, reader_ago=timedelta(hours=6), ingest_error="unknown shape")
+    row = _android_notifications_health(warehouse)
+    assert "system-log reader" in row["last_error"] and "unknown shape" in row["last_error"]

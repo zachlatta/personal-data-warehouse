@@ -58,6 +58,7 @@ from typing import Any
 
 import psycopg2
 
+from personal_data_warehouse.android_notifications_drive_ingest import READER_HEARTBEAT_DEVICE
 from personal_data_warehouse.relations import (
     CANONICAL_RELATIONS,
     CATALOG,
@@ -601,6 +602,15 @@ MINUTE = timedelta(minutes=1)
 #: an evening reads late, a LaunchAgent that stopped firing reads stale.
 UPLOADER_RUN_INTERVAL = 30 * MINUTE
 
+#: The phone's system-log reader (`pdw ingest android-notifications
+#: tail-system-log`) has no heartbeat of its own: the uploader's says the phone
+#: runs, and the pipeline's data age counts the notification listener's rows too.
+#: So its own rows are judged alone. A phone in use logs a screen, shade or
+#: notification state all day; the longest quiet stretch from 2026-11-01 to
+#: 2026-12-23 was 3.5 hours, at night. Five hours and a ten-minute collector put
+#: a dead reader on /pipelines within six.
+ANDROID_SYSTEM_LOG_SILENT_AFTER = 5 * HOUR
+
 #: Per-device freshness thresholds for screen_timelapse:
 #: 1. An Android device with interactive usage events in base_android_screen_time.events
 #:    within the last 6 hours must have a screen timelapse frame within 6 hours,
@@ -1080,9 +1090,15 @@ PIPELINES: tuple[Pipeline, ...] = (
             " least (the first capture on 2026-10-24 found 13 already showing),"
             " so a day without one is the phone off or the listener disconnected."
             " The run heartbeat is the tight detector: it fails when the phone"
-            " cannot reach the app"
+            " cannot reach the app. The system-log reader's rows are judged alone:"
+            " none for 5 hours while the uploader runs reads failing (the longest"
+            " quiet stretch from 2026-11-01 to 2026-12-23 was 3.5 h)"
         ),
-        note="run heartbeat posted by bin/android-notifications-upload-android on the phone",
+        note=(
+            "run heartbeat posted by bin/android-notifications-upload-android on the phone;"
+            " the `system-log-reader` heartbeat is the ingest's own, red for a day after"
+            " a log line of an unknown shape"
+        ),
         run=UPLOADER_RUN_INTERVAL,
         state=_uploader_heartbeat("android_notifications"),
         exemption=(
@@ -3379,6 +3395,8 @@ class PipelineHealthCollector:
         )
         if entry.id == "screen_timelapse":
             self._apply_screen_timelapse_device_freshness(snapshot)
+        if entry.id == "android_notifications":
+            self._apply_android_system_log_silence(snapshot)
         return snapshot
 
     def _advance_source_upstream_pending(self) -> None:
@@ -3526,6 +3544,55 @@ class PipelineHealthCollector:
             if not snapshot.last_error:
                 snapshot.last_error = detail
                 snapshot.last_error_at = now
+
+    def _apply_android_system_log_silence(self, snapshot: PipelineSnapshot) -> None:
+        """Fail android_notifications when the phone's system-log reader goes silent.
+
+        Only while the uploader is current and working: a phone that is off, or
+        one whose uploads fail, says so itself, and its reader cannot be judged.
+        The first collection after the uploader comes back is skipped as well,
+        because its heartbeat arrives a minute or two before the rows it sent.
+        """
+        now = self._now()
+        uploader_late = UPLOADER_RUN_INTERVAL * LATE_MULTIPLIER
+        try:
+            [row] = self._warehouse._query_dicts(
+                """
+                SELECT
+                    (SELECT max(event_at) FROM @android_notification_events
+                     WHERE event_source = 'system_log' AND event_at <= now()) AS newest_event_at,
+                    EXISTS (SELECT 1 FROM @uploader_heartbeats
+                            WHERE pipeline = %(pipeline)s AND device <> %(ingest)s
+                              AND status = 'ok' AND ran_at >= %(current)s) AS uploader_ok,
+                    EXISTS (SELECT 1 FROM @pipeline_health
+                            WHERE pipeline = %(pipeline)s
+                              AND last_run_at < collected_at - %(late)s) AS uploader_was_late
+                """,
+                {
+                    "pipeline": snapshot.pipeline,
+                    "ingest": READER_HEARTBEAT_DEVICE,
+                    "current": now - uploader_late,
+                    "late": uploader_late,
+                },
+            )
+        except psycopg2.Error as error:
+            logger.warning("android system-log reader check failed: %s", error)
+            return
+        newest = _real(row["newest_event_at"])
+        if newest is None or not row["uploader_ok"] or row["uploader_was_late"]:
+            return
+        silent = now - newest
+        if silent <= ANDROID_SYSTEM_LOG_SILENT_AFTER:
+            return
+        problem = (
+            f"the phone's system-log reader (pdw ingest android-notifications tail-system-log) has sent "
+            f"nothing for {silent / HOUR:.1f} h (last row {newest:%Y-%m-%d %H:%M} UTC) while the uploader "
+            f"runs; see logs/system-log-tail.log on the phone"
+        )
+        snapshot.state_error_rows += 1
+        snapshot.state_rows = max(snapshot.state_rows, snapshot.state_error_rows)
+        snapshot.last_error = "; ".join(filter(None, [problem, snapshot.last_error]))[:500]
+        snapshot.last_error_at = now
 
     def _state_aggregate(self, entry: Pipeline) -> dict[str, Any]:
         """Read one pipeline's heartbeat and failure counts from its state table.

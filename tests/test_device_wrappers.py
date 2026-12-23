@@ -849,3 +849,79 @@ def test_linux_device_runtime_restarts_a_running_service_whose_unit_changed(tmp_
     assert result.returncode == 0, result.stderr
     assert "--user restart personal-data-warehouse-agent-sessions-upload.service" in calls.read_text()
     assert "enable" not in calls.read_text()
+
+
+@pytest.mark.parametrize("pdw", ["exits at once", "cannot run at all"])
+def test_a_reader_that_dies_at_once_is_retried_every_five_seconds_with_bounded_logs(tmp_path, pdw) -> None:
+    """The whole notification service, run against a pdw that never survives.
+
+    `sleep` records what it was asked for and returns at once, so hundreds of
+    restarts pass in seconds. Both logs start just under their 256 KiB cap.
+    """
+    root = tmp_path / "phone"
+    state = root / "data/misc_ce/0/pdw-android-notifications"
+    module = root / "module"
+    stubs = tmp_path / "stubs"
+    for directory in (state / "logs", module / "bin", stubs, root / "data/data/com.zachlatta.pdw.notifications"):
+        directory.mkdir(parents=True)
+    trace = tmp_path / "trace"
+    service = (NOTIFICATIONS_MODULE / "service.sh").read_text()
+    assert "/data/" in service and "/sys/power/" in service
+    (module / "service.sh").write_text(
+        service.replace("/data/", f"{root}/data/").replace("/sys/power/", f"{root}/power-")
+    )
+
+    def script(path: Path, body: str) -> None:
+        path.write_text("#!/bin/sh\n" + body)
+        path.chmod(0o755)
+
+    script(stubs / "getprop", "echo 1\n")
+    script(stubs / "cmd", "exit 0\n")
+    script(stubs / "settings", "exit 0\n")
+    script(stubs / "timeout", 'shift; exec "$@"\n')
+    script(stubs / "sleep", f'echo "sleep $1" >> {trace}\nexec /bin/sleep 0.002\n')
+    script(module / "bin/android-notifications-upload-android", "exit 1\n")
+    noise = "x" * 4000
+    if pdw == "exits at once":
+        script(module / "bin/pdw", f'echo "tail $2 $3" >> {trace}\necho {noise}\nexit 1\n')
+    else:
+        # Executable by its mode, but nothing the kernel or the shell can run.
+        (module / "bin/pdw").write_bytes(b"\x7fELF" + b"\0" * 60)
+        (module / "bin/pdw").chmod(0o755)
+    cap = 262144
+    tail_log, service_log = state / "logs/system-log-tail.log", state / "logs/service.log"
+    for log in (tail_log, service_log):
+        log.write_text("y" * (cap - 200) + "\n")
+
+    process = subprocess.Popen(
+        ["/bin/sh", str(module / "service.sh")],
+        env={"PATH": f"{stubs}:/usr/bin:/bin"},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    largest = 0
+    try:
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            largest = max([largest, *(log.stat().st_size for log in (state / "logs").iterdir())])
+            if trace.exists() and trace.read_text().count("sleep 5\n") >= 200:
+                break
+            time.sleep(0.05)
+        assert process.poll() is None, "the supervisor gave up"
+    finally:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+
+    steps = [line for line in trace.read_text().splitlines() if line.startswith("tail") or line == "sleep 5"]
+    assert steps.count("sleep 5") >= 200, "it stopped trying"
+    if pdw == "exits at once":
+        # One start, one five-second wait, and so on: never two starts in a row.
+        assert set(steps[::2]) == {"tail android-notifications tail-system-log"}
+        assert set(steps[1::2]) == {"sleep 5"}
+    # Each log is moved aside at the cap and only one old copy is kept.
+    assert sorted(p.name for p in (state / "logs").iterdir()) == [
+        "service.log", "service.log.1", "system-log-tail.log", "system-log-tail.log.1"
+    ]
+    # Over the cap by at most what is written between two looks at the size.
+    assert largest < cap + 32 * 1024

@@ -243,6 +243,11 @@ Intermittent devices (`SCREEN_TIMELAPSE_INTERMITTENT_DEVICES = ('kindle',)`) are
 the 4-day silence rule so going unread for days or weeks does not turn `screen_timelapse` to
 `attention`.
 
+The same idea covers one device's two writers: `_apply_android_system_log_silence` fails
+`android_notifications` when the phone's system-log reader sends nothing for 5 hours while the
+uploader runs, although the notification listener's rows keep the source fresh
+([Android notifications](other-sources.md#android-notifications)).
+
 Quick check without the UI:
 
 ```bash
