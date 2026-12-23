@@ -391,7 +391,10 @@ func TestSyncBoxesACardNumberAndWithholdsTheScreenTheBoxMisses(t *testing.T) {
 			t.Fatalf("log %q missing %q", log, want)
 		}
 	}
-	if strings.Contains(log, "4111") || strings.Contains(log, "1111") {
+	// Every line names a path under t.TempDir(), whose random number can itself
+	// contain "1111". Only that folder's exact path is taken out.
+	digits := strings.ReplaceAll(log, mac, "")
+	if strings.Contains(digits, "4111") || strings.Contains(digits, "1111") {
 		t.Fatalf("the log carries the digits: %s", log)
 	}
 	// Judged once: the withheld screen is recorded and never retried.
