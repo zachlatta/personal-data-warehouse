@@ -191,13 +191,6 @@ class FakeWhoopPrivateWarehouse:
         self.documents.extend(rows)
         self.document_batches.append(list(rows))
 
-    def whoop_private_document_keys(self, *, account, kinds):
-        return {
-            (str(row["kind"]), str(row["doc_key"]))
-            for row in self.stored_documents
-            if row["account"] == account and row["kind"] in set(kinds)
-        }
-
     def whoop_private_earliest_cycle_day(self, *, account):
         return self.earliest_cycle_day
 
@@ -227,7 +220,12 @@ class FakeWhoopPrivateWarehouse:
         return set(self.coach_conversation_ids)
 
     def whoop_private_document_collected_at(self, *, account, kind):
-        return dict(self.document_synced_at.get(kind, {}))
+        stored = {
+            row["doc_key"]: row.get("synced_at", NOW)
+            for row in self.stored_documents
+            if row["account"] == account and row["kind"] == kind
+        }
+        return stored | self.document_synced_at.get(kind, {})
 
     def insert_whoop_private_sync_state(self, **row):
         self.state_rows.append(row)

@@ -35,7 +35,7 @@ from personal_data_warehouse.postgres import (
     _postgres_type,
 )
 from personal_data_warehouse.relations import CATALOG, relation
-from personal_data_warehouse.whoop_private_sync import WHOOP_PRIVATE_COLLECTIONS
+from personal_data_warehouse.whoop_private_sync import WHOOP_PRIVATE_COLLECTIONS, sleep_to_row
 from personal_data_warehouse.schema import (
     WHOOP_PRIVATE_CYCLE_COLUMNS,
     WHOOP_PRIVATE_DOCUMENT_COLUMNS,
@@ -851,6 +851,126 @@ def test_sync_state_round_trips_per_collection(warehouse: PostgresWarehouse) -> 
     # The fingerprint is what lets the schedule skip a KNOWN-dead credential
     # without skipping a repaired one.
     assert journal["credential_sha256"] == "deadbeef"
+
+
+def _seed_state_from_before_the_mark(warehouse: PostgresWarehouse, *, now: datetime) -> None:
+    """State rows as an older release wrote them: walked, and with no mark."""
+    for collection in WHOOP_PRIVATE_COLLECTIONS:
+        warehouse.insert_whoop_private_sync_state(
+            account=ACCOUNT,
+            collection=collection,
+            watermark_updated_at=now - timedelta(days=300),
+            last_sync_type="incremental",
+            status="ok",
+            error="",
+            updated_at=now,
+        )
+
+
+def _insert_heart_rate(warehouse: PostgresWarehouse, *moments: datetime) -> None:
+    warehouse.insert_whoop_private_heart_rate_samples(
+        [
+            {
+                "account": ACCOUNT,
+                "sample_at": moment,
+                "heart_rate": 60,
+                "step_seconds": 6,
+                "raw_json": {},
+                "synced_at": moment,
+                "sync_version": 1,
+            }
+            for moment in moments
+        ]
+    )
+
+
+def _covered_until(warehouse: PostgresWarehouse) -> dict[str, datetime]:
+    state = warehouse.load_whoop_private_sync_state()
+    return {collection: row["covered_until"] for (_account, collection), row in state.items()}
+
+
+def test_an_older_database_starts_its_mark_where_the_stored_readings_break_off(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """A hole left before the mark existed is found in the data, once.
+
+    The runs after such an outage already recorded success, so their own time
+    says nothing. The last heart-rate reading before a gap of a day or more does.
+    """
+    _provision_whoop_private(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    last_before_the_hole = now - timedelta(days=20)
+    _insert_heart_rate(
+        warehouse,
+        # A hole older than the search is history the first walk already asked for.
+        now - timedelta(days=200),
+        *(now - timedelta(days=60) + timedelta(hours=9 * step) for step in range(1, 106)),  # charger-length gaps
+        last_before_the_hole,
+        *(now - timedelta(hours=9 * step) for step in range(1, 11)),
+    )
+    _seed_state_from_before_the_mark(warehouse, now=now)
+
+    warehouse.ensure_whoop_private_tables()
+
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    covered = _covered_until(warehouse)
+    windowed = {"cycles", "sleep_events", "heart_rate", "journal"}
+    assert {name for name, value in covered.items() if value == last_before_the_hole} == windowed
+    assert {value for name, value in covered.items() if name not in windowed} == {epoch}
+
+    # Once only: a mark the sync has moved is never put back.
+    warehouse.insert_whoop_private_sync_state(
+        account=ACCOUNT,
+        collection="cycles",
+        watermark_updated_at=now - timedelta(days=300),
+        last_sync_type="incremental",
+        status="ok",
+        error="",
+        updated_at=now,
+        covered_until=now,
+    )
+    warehouse.ensure_whoop_private_tables()
+    assert _covered_until(warehouse)["cycles"] == now
+
+
+def test_an_older_database_without_a_hole_starts_its_mark_at_the_newest_reading(
+    warehouse: PostgresWarehouse,
+) -> None:
+    _provision_whoop_private(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    _insert_heart_rate(warehouse, *(now - timedelta(hours=9 * step) for step in range(1, 11)))
+    _seed_state_from_before_the_mark(warehouse, now=now)
+
+    warehouse.ensure_whoop_private_tables()
+
+    assert _covered_until(warehouse)["heart_rate"] == now - timedelta(hours=9)
+
+
+def test_stored_sleeps_are_listed_by_the_window_they_start_in(warehouse: PostgresWarehouse) -> None:
+    _provision_whoop_private(warehouse)
+    start = datetime(2026, 8, 10, 3, tzinfo=UTC)
+    warehouse.insert_whoop_private_sleeps(
+        [
+            {
+                **sleep_to_row(
+                    account=account,
+                    payload={"activity_id": activity_id, "during": f"['{at.isoformat()}','')"},
+                    synced_at=start,
+                )
+            }
+            for account, activity_id, at in (
+                (ACCOUNT, "before", start - timedelta(seconds=1)),
+                (ACCOUNT, "later", start + timedelta(days=1)),
+                (ACCOUNT, "first", start),
+                (ACCOUNT, "at-the-end", start + timedelta(days=2)),
+                ("other@example.com", "someone-elses", start),
+            )
+        ]
+    )
+
+    assert warehouse.whoop_private_sleep_ids(
+        account=ACCOUNT, start=start, end=start + timedelta(days=2)
+    ) == ["later", "first"]
 
 
 def test_publishing_a_session_stores_it_and_fingerprints_the_refresh_token(

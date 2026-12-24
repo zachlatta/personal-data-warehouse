@@ -4424,6 +4424,7 @@ TIMESTAMP_COLUMNS = {
     "watermark_ingest_ts",
     "last_run_at",
     "watermark_updated_at",
+    "covered_until",
     "linked_at",
     "consent_expiration_time",
     "posted_at",
@@ -7803,6 +7804,48 @@ class PostgresWarehouse:
             )
             self._command(f"DELETE FROM @whoop_private_documents o WHERE o.kind = '{kind}' AND {old_key}")
 
+    def _seed_whoop_private_covered_until(self) -> None:
+        """Give a database from before ``covered_until`` its starting mark.
+
+        Runs since an outage may have recorded success without going back for
+        it, so the state rows cannot say where the stored data breaks off. The
+        heart rate can: it is continuous, and one browser session feeds every
+        collection. The mark is the last reading before the first gap of a day
+        or more in the last sixty days, or the newest reading when there is no
+        such gap. Shorter gaps are a strap on its charger.
+
+        One statement, so every collection starts from the same evidence before
+        any of them begins to fill the gap.
+        """
+        pending = (
+            "s.covered_until = %(epoch)s AND s.watermark_updated_at > %(epoch)s "
+            "AND s.collection = ANY(%(collections)s)"
+        )
+        params = {
+            "epoch": datetime.fromtimestamp(0, tz=UTC),
+            "collections": ["cycles", "sleep_events", "heart_rate", "journal"],
+        }
+        if not self._query(f"SELECT 1 FROM @whoop_private_sync_state s WHERE {pending} LIMIT 1", params):
+            return
+        self._command(
+            f"""
+            UPDATE @whoop_private_sync_state s SET covered_until = reading.covered_until
+            FROM (
+                SELECT account, min(sample_at) AS covered_until
+                FROM (
+                    SELECT account, sample_at,
+                           lead(sample_at) OVER (PARTITION BY account ORDER BY sample_at) AS next_at
+                    FROM @whoop_private_heart_rate_samples
+                    WHERE sample_at >= now() - interval '60 days'
+                ) samples
+                WHERE next_at IS NULL OR next_at - sample_at >= interval '1 day'
+                GROUP BY account
+            ) reading
+            WHERE reading.account = s.account AND {pending}
+            """,
+            params,
+        )
+
     def ensure_whoop_private_tables(self) -> None:
         """Provision the WHOOP private (app) API source.
 
@@ -7822,6 +7865,7 @@ class PostgresWarehouse:
         )
         self._command("ALTER TABLE @whoop_private_sessions ALTER COLUMN status SET DEFAULT 'ok'")
         self._rekey_whoop_private_snapshot_documents()
+        self._seed_whoop_private_covered_until()
         # Retired 2026-08-26: continuous heart rate is collected at the same
         # six-second grain this table held, for every hour rather than only
         # inside a workout, so it was an exact second copy of those readings.
@@ -14863,6 +14907,9 @@ class PostgresWarehouse:
         try:
             self._insert_rows("whoop_private_documents", rows, WHOOP_PRIVATE_DOCUMENT_COLUMNS)
             for account, doc_key, sample_rows in parsed_by_doc:
+                # An answer without a readable graph never wipes stored samples.
+                if not sample_rows:
+                    continue
                 self._replace_whoop_private_stress_samples_in_transaction(account, doc_key, sample_rows)
             self._command("COMMIT")
         except Exception:
@@ -15045,28 +15092,25 @@ class PostgresWarehouse:
     def whoop_private_document_collected_at(
         self, *, account: str, kind: str
     ) -> dict[str, datetime]:
-        """When each stored document of one kind was last fetched, by doc_key."""
+        """When each stored document of one kind was last fetched, by doc_key.
+
+        For the day-keyed kinds this IS the backfill's cursor -- there is no
+        watermark to repair, so an interrupted backfill resumes by itself.
+        """
         rows = self._query(
             "SELECT doc_key, synced_at FROM @whoop_private_documents WHERE account = %s AND kind = %s",
             (account, kind),
         )
         return {str(row[0]): row[1] for row in rows}
 
-    def whoop_private_document_keys(self, *, account: str, kinds: Sequence[str]) -> set[tuple[str, str]]:
-        """Which (kind, doc_key) documents are already stored.
-
-        This IS the document backfill's cursor -- there is no watermark to
-        repair, so an interrupted backfill resumes by itself. Reads only the
-        two key columns, which the primary key covers.
-        """
-        if not kinds:
-            return set()
+    def whoop_private_sleep_ids(self, *, account: str, start: datetime, end: datetime) -> list[str]:
+        """Stored sleeps that start in ``[start, end)``, newest first."""
         rows = self._query(
-            "SELECT kind, doc_key FROM @whoop_private_documents "
-            "WHERE account = %s AND kind = ANY(%s)",
-            (account, list(kinds)),
+            "SELECT activity_id FROM @whoop_private_sleeps "
+            "WHERE account = %s AND start_at >= %s AND start_at < %s ORDER BY start_at DESC",
+            (account, start, end),
         )
-        return {(str(row[0]), str(row[1])) for row in rows}
+        return [str(row[0]) for row in rows]
 
     def whoop_private_workouts_without_document(
         self, *, account: str, kind: str, limit: int
@@ -15151,6 +15195,7 @@ class PostgresWarehouse:
         updated_at: datetime,
         credential_sha256: str = "",
         collection_signature: str = "",
+        covered_until: datetime = datetime.fromtimestamp(0, tz=UTC),
     ) -> None:
         self._insert(
             "whoop_private_sync_state",
@@ -15166,6 +15211,7 @@ class PostgresWarehouse:
                     int(_ensure_utc(updated_at).timestamp() * 1_000_000),
                     credential_sha256,
                     collection_signature,
+                    covered_until,
                 )
             ],
             WHOOP_PRIVATE_SYNC_STATE_COLUMNS,
