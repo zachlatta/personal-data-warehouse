@@ -24,6 +24,7 @@ import uuid
 from typing import Any
 from urllib.parse import urlsplit
 
+from personal_data_warehouse.credential_redaction import might_contain_credential, redact_credentials
 from personal_data_warehouse.pdw_cli_commands import PDW_CLI_READ_SUBCOMMANDS
 from personal_data_warehouse.agent_tool_proxy import (
     DEFAULT_AGENT_TOOL_ALLOWLIST,
@@ -110,7 +111,7 @@ _SECRET_ASSIGNMENT_RE = re.compile(
         ["']?\s*[:=]\s*
     )
     (?P<quote>["']?)
-    (?P<bare_secret>[^\s,"';}\]]+)
+    (?P<bare_secret>\[REDACTED[^\]\s]*\]|[^\s,"';}\]]+)
     (?P=quote)
     """,
     re.IGNORECASE | re.VERBOSE,
@@ -121,7 +122,7 @@ _AUTHORIZATION_RE = re.compile(
         \bauthorization["']?\s*[:=]\s*["']?
         (?:(?:bearer|basic)\s+)?
     )
-    (?P<secret>[^\s,"';}\]]+)
+    (?P<secret>\[REDACTED[^\]\s]*\]|[^\s,"';}\]]+)
     """,
     re.IGNORECASE | re.VERBOSE,
 )
@@ -981,6 +982,22 @@ def agent_events_from_streams(*, stdout: str, stderr: str, created_at: datetime)
     return events
 
 
+def _mask_log_text(value: str) -> str:
+    """Mask tax IDs and credentials in text bound for the ``ops.ai_processing_agent_run*`` log.
+
+    For the logged copy only: the enrichment that ran the agent stores its
+    reading from ``AgentRunResult.final_output_json``, which stays as it is.
+    Run this on the whole value, before anything shortens it or replaces parts
+    of it: half a number, or one whose label is gone, no longer looks like one.
+    JSON stays valid JSON.
+    """
+    return redact_credentials(value) if might_contain_credential(value) else value
+
+
+def _masked_log_json(payload: Any) -> str:
+    return _mask_log_text(json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str))
+
+
 def agent_run_row(result: AgentRunResult) -> dict[str, Any]:
     return {
         "run_id": result.run_id,
@@ -991,7 +1008,7 @@ def agent_run_row(result: AgentRunResult) -> dict[str, Any]:
         "prompt_version": result.prompt_version,
         "status": result.status,
         "input_sha256": result.input_sha256,
-        "final_output_json": json.dumps(result.final_output_json, sort_keys=True, separators=(",", ":"), default=str),
+        "final_output_json": _masked_log_json(result.final_output_json),
         "error": _bounded_agent_diagnostic(result.error, MAX_AGENT_RUN_ERROR_CHARS),
         "exit_code": result.exit_code,
         "started_at": result.started_at,
@@ -1033,20 +1050,21 @@ def _serialized_agent_event_json(
     """Return a redacted, valid, bounded JSON representation for durable storage.
 
     Container stdout/stderr is an untrusted diagnostic boundary: a provider or
-    tool can echo an environment assignment or authorization header. Structured
+    tool can echo an environment assignment or authorization header. Tax IDs
+    and credentials are masked in the whole payload, structured
     secret fields are removed deterministically, recognizable secrets embedded
     in strings are masked best-effort, and oversized payloads become an explicit
     envelope that retains the event type plus a bounded preview.
     """
 
-    sanitized = _redact_agent_diagnostic_value(payload)
+    sanitized = _redact_agent_diagnostic_value(json.loads(_masked_log_json(payload)))
     serialized = json.dumps(sanitized, sort_keys=True, separators=(",", ":"), default=str)
     if len(serialized) <= MAX_AGENT_RUN_EVENT_JSON_CHARS:
         return serialized
 
     envelope: dict[str, Any] = {
         "_pdw_event_type": _truncate_with_marker(
-            _redact_recognizable_credentials(event_type),
+            _redact_recognizable_credentials(_mask_log_text(event_type)),
             256,
         ),
         "_pdw_original_chars": len(serialized),
@@ -1123,7 +1141,7 @@ def _redact_recognizable_credentials(value: str) -> str:
 
 
 def _bounded_agent_diagnostic(value: str, max_chars: int) -> str:
-    return _truncate_with_marker(_redact_recognizable_credentials(str(value)), max_chars)
+    return _truncate_with_marker(_redact_recognizable_credentials(_mask_log_text(str(value))), max_chars)
 
 
 def _truncate_with_marker(value: str, max_chars: int) -> str:
@@ -1196,9 +1214,10 @@ def agent_run_tool_call_rows(result: AgentRunResult) -> list[dict[str, Any]]:
                 "run_id": result.run_id,
                 "event_index": event_index,
                 "tool_name": extract_tool_name(call),
-                "arguments_json": json.dumps(arguments, sort_keys=True, separators=(",", ":"), default=str),
-                "result_json": json.dumps(extract_tool_result(output), sort_keys=True, separators=(",", ":"), default=str),
-                "error": str(output.get("error") or ("tool_result is_error" if output.get("is_error") else "")),
+                "arguments_json": _masked_log_json(arguments),
+                "result_json": _masked_log_json(extract_tool_result(output)),
+                "error": _mask_log_text(
+                    str(output.get("error") or ("tool_result is_error" if output.get("is_error") else ""))),
                 "started_at": event.created_at,
                 "completed_at": completed_event.created_at,
                 "sync_version": sync_version,
@@ -1380,10 +1399,10 @@ def _last_structured_failure_text(events: Sequence[AgentRunEvent]) -> str:
         ):
             text = _structured_diagnostic_text(value)
             if text:
-                return text[-1000:]
+                return _mask_log_text(text)[-1000:]
         text = event.text.strip()
         if text:
-            return text[-1000:]
+            return _mask_log_text(text)[-1000:]
     return ""
 
 
@@ -1405,7 +1424,7 @@ def _last_failure_diagnostic(events: Sequence[AgentRunEvent]) -> str:
         if not text:
             continue
         if event.stream == "stderr" or "error" in event.event_type.lower() or "Error:" in text or "ERROR" in text:
-            return text[-1000:]
+            return _mask_log_text(text)[-1000:]
     return ""
 
 

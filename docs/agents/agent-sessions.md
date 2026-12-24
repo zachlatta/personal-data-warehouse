@@ -230,7 +230,10 @@ wiped. Use
 content is available through `timeline.search_text()` with `source = 'agent_session'` (and
 `source = 'intelligence'` for bot thread messages and [Channels](#intelligence-channels)). (Not to be
 confused with `ops.ai_processing_agent_runs` / `ops.ai_processing_agent_run_events`, which log the
-warehouse's own internal enrichment agent.)
+warehouse's own internal enrichment agent. Its rows are built only by `agent_run_row`,
+`agent_run_event_rows` and `agent_run_tool_call_rows` in `agent_runner.py`, which mask tax IDs and
+credentials with `credential_redaction` in the logged copy, before it is shortened. The reading an
+enrichment stores comes from `AgentRunResult.final_output_json` in memory and is not masked.)
 
 **A bot turn finds its session by the turn id in the prompt, then by time.** Intelligence
 opens each prompt with `--- Turn <turn uuid> (bot <slug>, <kind>) ---`, and
