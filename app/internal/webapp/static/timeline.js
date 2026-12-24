@@ -244,6 +244,7 @@ export function mount(container, ctx) {
       state.dead = true;
       observer.disconnect();
       clearInterval(state.sourcesTimer);
+      closeDrawer();
     },
   };
 }

@@ -1,6 +1,8 @@
 package webapp
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"io"
 	"io/fs"
@@ -9,8 +11,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -56,51 +60,123 @@ func TestEveryRouteServesTheShellWithoutAuth(t *testing.T) {
 		if resp.Header.Get("Cache-Control") != "no-store" {
 			t.Fatalf("%s: the shell must not be cached, got %q", route, resp.Header.Get("Cache-Control"))
 		}
-		if !strings.Contains(body, `<div id="app"`) || strings.Contains(body, "__ASSET_VERSION__") {
+		if !strings.Contains(body, `<div id="app"`) || strings.Contains(body, "__ASSETS__") {
 			t.Fatalf("%s: shell not rendered: %q", route, body[:min(len(body), 200)])
 		}
 	}
 }
 
-// The shell must reference only assets that exist, with the version stamp,
-// so a deploy never serves a page whose script 404s.
-func TestShellReferencesVersionedEmbeddedAssets(t *testing.T) {
-	srv := newServer(t)
-	_, shell := get(t, srv.URL+"/timeline")
-	sub, _ := fs.Sub(staticFS, "static")
-	version, _ := assetVersion(sub)
-	found := 0
-	for _, line := range strings.Split(shell, "\n") {
-		for _, attr := range []string{`src="`, `href="`} {
-			idx := strings.Index(line, attr+AssetPrefix)
-			if idx < 0 {
-				continue
-			}
-			ref := line[idx+len(attr):]
-			ref = ref[:strings.Index(ref, `"`)]
-			if !strings.HasSuffix(ref, "?v="+version) {
-				t.Fatalf("asset %q is not versioned with %q", ref, version)
-			}
-			resp, _ := get(t, srv.URL+ref)
-			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("asset %q: got %d", ref, resp.StatusCode)
-			}
-			if resp.Header.Get("Cache-Control") != "public, max-age=31536000, immutable" {
-				t.Fatalf("versioned asset %q must be cached hard, got %q", ref, resp.Header.Get("Cache-Control"))
-			}
-			found++
+var shellAsset = regexp.MustCompile(`(?:src|href)="(/app/[^"]+)"`)
+
+// shellAssets is what a page's shell asks for: every address once, in order.
+func shellAssets(t *testing.T, shell string) []string {
+	t.Helper()
+	var found []string
+	for _, m := range shellAsset.FindAllStringSubmatch(shell, -1) {
+		if !slices.Contains(found, m[1]) {
+			found = append(found, m[1])
 		}
 	}
-	if found < 2 {
-		t.Fatalf("shell references %d assets; expected the script and the stylesheet", found)
+	return found
+}
+
+// Every script a page runs is named in its shell, exists, is cached until its
+// content changes and is asked for under that one address: a module that
+// imports another by a name the shell did not use downloads it twice, uncached.
+func TestShellNamesEveryScriptThePageRunsOnce(t *testing.T) {
+	srv := newServer(t)
+	imported := regexp.MustCompile(`(?:import|from)\s*"(\./[^"]+)"`)
+	for _, route := range slices.Concat(Routes, SubRoutes) {
+		_, shell := get(t, srv.URL+route)
+		assets := shellAssets(t, shell)
+		if len(assets) < 4 {
+			t.Fatalf("%s names %d assets; expected two stylesheets and its scripts", route, len(assets))
+		}
+		for _, asset := range assets {
+			resp, body := get(t, srv.URL+asset)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("%s: %s: got %d", route, asset, resp.StatusCode)
+			}
+			if got := resp.Header.Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+				t.Fatalf("%s: %s must be cached hard, got %q", route, asset, got)
+			}
+			if !strings.HasSuffix(asset, ".js") {
+				continue
+			}
+			for _, m := range imported.FindAllStringSubmatch(body, -1) {
+				if address := path.Join(path.Dir(asset), m[1]); !slices.Contains(assets, address) {
+					t.Errorf("%s: %s imports %s, which the shell does not preload", route, asset, address)
+				}
+			}
+		}
 	}
-	// Unversioned requests must revalidate rather than pin a stale copy.
-	resp, _ := get(t, srv.URL+AssetPrefix+"app.js")
-	if resp.StatusCode != http.StatusOK || resp.Header.Get("Cache-Control") != "no-cache" {
-		t.Fatalf("unversioned asset: %d %q", resp.StatusCode, resp.Header.Get("Cache-Control"))
+}
+
+// A page does not wait for another page's code.
+func TestAPagePreloadsOnlyItsOwnView(t *testing.T) {
+	srv := newServer(t)
+	for route, others := range map[string][]string{
+		"/mutation-review/requests/req-1": {"feed-", "timeline-", "approval_tokens-", "search-", "connections-"},
+		"/timeline":                       {"mutations-", "feed-", "approval_tokens-"},
+	} {
+		_, shell := get(t, srv.URL+route)
+		for _, asset := range shellAssets(t, shell) {
+			for _, other := range others {
+				if strings.HasPrefix(path.Base(asset), other) && strings.HasSuffix(asset, ".js") {
+					t.Errorf("%s waits for %s", route, asset)
+				}
+			}
+		}
 	}
-	if resp, _ := get(t, srv.URL+AssetPrefix+"index.html"); resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("the raw shell must not be served as an asset, got %d", resp.StatusCode)
+}
+
+// A mutation request opened from an alert on a poor connection (50 KB/s, 400 ms
+// a round trip) shows within three seconds only while everything before it
+// stays this small. Measured gzipped; Cloudflare's compression is a little worse.
+func TestAMutationRequestOpensWithinItsByteBudget(t *testing.T) {
+	const budget = 60 << 10
+	srv := newServer(t)
+	page := srv.URL + "/mutation-review/requests/req-1"
+	_, shell := get(t, page)
+	total := 0
+	for _, address := range append([]string{page}, prefixed(srv.URL, shellAssets(t, shell))...) {
+		_, body := get(t, address)
+		var packed bytes.Buffer
+		zw := gzip.NewWriter(&packed)
+		_, _ = io.WriteString(zw, body)
+		_ = zw.Close()
+		t.Logf("%7d %s", packed.Len(), strings.TrimPrefix(address, srv.URL))
+		total += packed.Len()
+	}
+	if total > budget {
+		t.Fatalf("a mutation request needs %d bytes before it can show, over its budget of %d", total, budget)
+	}
+}
+
+func prefixed(prefix string, items []string) []string {
+	out := make([]string, len(items))
+	for i, item := range items {
+		out[i] = prefix + item
+	}
+	return out
+}
+
+// The embedded files keep fixed addresses that other pages, the service worker
+// and alerts link, so those must revalidate. A bundle a deploy replaced is gone,
+// and no cache on the way may remember that.
+func TestUnhashedAndMissingAssetsAreNotPinned(t *testing.T) {
+	srv := newServer(t)
+	for _, name := range []string{"app.css", "notification-sw.js"} {
+		resp, _ := get(t, srv.URL+AssetPrefix+name)
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("Cache-Control") != "no-cache" {
+			t.Errorf("%s: %d %q", name, resp.StatusCode, resp.Header.Get("Cache-Control"))
+		}
+	}
+	for _, name := range []string{"mutations-GONE1234.js", "index.html", ""} {
+		resp, _ := get(t, srv.URL+AssetPrefix+name)
+		if resp.StatusCode != http.StatusNotFound || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Errorf("%q: %d %q, want an uncached 404", name, resp.StatusCode, resp.Header.Get("Cache-Control"))
+		}
 	}
 }
 
@@ -548,10 +624,8 @@ func TestApprovalTokenPagesServeTheShellUnderReview(t *testing.T) {
 		if resp.StatusCode != http.StatusOK || !strings.Contains(body, `id="nav"`) {
 			t.Fatalf("GET %s = %d, not the SPA shell", path, resp.StatusCode)
 		}
-		for _, module := range []string{"approval_tokens.js", "approval_token_view.js", "approval_token_form.js"} {
-			if !strings.Contains(body, `rel="modulepreload" href="/app/`+module+`?v=`) {
-				t.Fatalf("the shell does not preload %s", module)
-			}
+		if !strings.Contains(body, `rel="modulepreload" href="/app/approval_tokens-`) {
+			t.Fatal("the shell does not preload the approval token pages")
 		}
 	}
 	_, shell := get(t, srv.URL+"/timeline")
@@ -559,7 +633,7 @@ func TestApprovalTokenPagesServeTheShellUnderReview(t *testing.T) {
 		t.Fatal("approval tokens is a Review sub-page, not a header tab")
 	}
 	_, app := get(t, srv.URL+"/app/app.js")
-	if !regexp.MustCompile(`approval-tokens[^\n]*view: approvalTokensView, nav: "mutation-review"`).MatchString(app) {
+	if !regexp.MustCompile(`approval-tokens[^\n]*import\("\./approval_tokens\.js"\), nav: "mutation-review"`).MatchString(app) {
 		t.Fatal("app.js does not route /approval-tokens to its view under the Review tab")
 	}
 }

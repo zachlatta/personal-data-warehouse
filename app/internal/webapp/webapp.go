@@ -6,22 +6,25 @@
 package webapp
 
 import (
-	"crypto/sha256"
+	"bytes"
 	"embed"
-	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"path"
-	"sort"
+	"slices"
 	"strings"
+	"time"
 )
 
 //go:embed static
 var staticFS embed.FS
 
-// AssetPrefix is where the SPA's JS/CSS are served from. Assets are
-// referenced with a content-hash query string so they can be cached hard
-// while the shell itself is never cached.
+// AssetPrefix is where the SPA's JS/CSS are served from. The shell names the
+// bundles (bundle.go), whose names carry a content hash so they can be cached
+// hard while the shell itself is never cached. The embedded files are served
+// there under their own names too: /pipelines and the consent page link
+// app.css, and the service worker and the alert icons keep fixed addresses.
 const AssetPrefix = "/app/"
 
 // Routes are the browser paths the SPA owns; every one of them, and every
@@ -33,24 +36,33 @@ var Routes = []string{"/timeline", "/mutation-review", "/search", "/notification
 // and an approval token request's push alert opens /approval-tokens/<id>.
 var SubRoutes = []string{"/approval-tokens"}
 
+// views is the source file app.js loads for each route, so that a page's shell
+// can preload exactly the code the page runs.
+var views = map[string]string{
+	"/timeline": "timeline.js", "/mutation-review": "mutations.js", "/search": "search.js",
+	"/notifications": "notifications.js", "/connections": "connections.js", "/feed": "feed.js",
+	"/external-feeds": "external_feeds.js", "/approval-tokens": "approval_tokens.js",
+}
+
 // ReviewPath is the review UI's root, kept stable because approval URLs
 // returned to agents and pushed to the phone point under it.
 const ReviewPath = "/mutation-review"
 
 type handler struct {
-	assets  http.Handler
-	shell   []byte
-	version string
+	assets http.Handler
+	shells map[string][]byte // by route
+	bundle *bundle
+	static fs.FS
 }
 
-// New builds the SPA handler. It reads the embedded shell once, stamps the
-// asset version into it, and serves everything from memory.
+// New builds the SPA handler: the bundles and one shell per route, all made
+// once and served from memory.
 func New() (http.Handler, error) {
 	sub, err := fs.Sub(staticFS, "static")
 	if err != nil {
 		return nil, err
 	}
-	version, err := assetVersion(sub)
+	built, err := embeddedBundle()
 	if err != nil {
 		return nil, err
 	}
@@ -58,12 +70,16 @@ func New() (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	shell = []byte(strings.ReplaceAll(string(shell), "__ASSET_VERSION__", version))
-	return &handler{
-		assets:  http.StripPrefix(AssetPrefix, http.FileServer(http.FS(sub))),
-		shell:   shell,
-		version: version,
-	}, nil
+	h := &handler{shells: map[string][]byte{}, bundle: built, static: sub}
+	h.assets = http.StripPrefix(AssetPrefix, http.FileServer(http.FS(sub)))
+	for _, route := range slices.Concat(Routes, SubRoutes) {
+		tags, err := built.tags("app.js", views[route])
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", route, err)
+		}
+		h.shells[route] = []byte(strings.Replace(string(shell), "__ASSETS__", tags, 1))
+	}
+	return h, nil
 }
 
 // Register mounts the shell on every SPA route, the assets on AssetPrefix,
@@ -71,7 +87,7 @@ func New() (http.Handler, error) {
 func Register(mux *http.ServeMux, h http.Handler) {
 	mux.HandleFunc(AssetLinksPath, serveAssetLinks)
 	mux.Handle(AssetPrefix, h)
-	for _, route := range append(append([]string{}, Routes...), SubRoutes...) {
+	for _, route := range slices.Concat(Routes, SubRoutes) {
 		mux.Handle(route, h)
 		mux.Handle(route+"/", h)
 	}
@@ -79,17 +95,20 @@ func Register(mux *http.ServeMux, h http.Handler) {
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, AssetPrefix) {
-		if r.URL.Path == AssetPrefix || path.Base(r.URL.Path) == "index.html" {
+		name := strings.TrimPrefix(r.URL.Path, AssetPrefix)
+		if content, ok := h.bundle.files[name]; ok {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(content))
+			return
+		}
+		if _, err := fs.Stat(h.static, name); err != nil || path.Base(name) == "index.html" || name == "" {
+			// Often a bundle from before or after a deploy. Say so to every
+			// cache on the way, or its absence outlives the deploy.
+			w.Header().Set("Cache-Control", "no-store")
 			http.NotFound(w, r)
 			return
 		}
-		// Assets are addressed by content hash, so a stale cache is impossible
-		// and a long max-age is safe; an unversioned request must revalidate.
-		if r.URL.Query().Get("v") == h.version {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		} else {
-			w.Header().Set("Cache-Control", "no-cache")
-		}
+		w.Header().Set("Cache-Control", "no-cache")
 		h.assets.ServeHTTP(w, r)
 		return
 	}
@@ -100,34 +119,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// The shell is tiny and iterated on; never let a browser cache a stale copy.
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(h.shell)
+	_, _ = w.Write(h.shells[routeOf(r.URL.Path)])
 }
 
-// assetVersion hashes every embedded asset so the version changes whenever
-// any of them does.
-func assetVersion(files fs.FS) (string, error) {
-	var names []string
-	err := fs.WalkDir(files, ".", func(name string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !entry.IsDir() && name != "index.html" {
-			names = append(names, name)
-		}
-		return nil
-	})
-	if err != nil {
-		return "", err
-	}
-	sort.Strings(names)
-	sum := sha256.New()
-	for _, name := range names {
-		data, err := fs.ReadFile(files, name)
-		if err != nil {
-			return "", err
-		}
-		sum.Write([]byte(name))
-		sum.Write(data)
-	}
-	return hex.EncodeToString(sum.Sum(nil))[:12], nil
+// routeOf is the route a path belongs to: its first segment.
+func routeOf(urlPath string) string {
+	first, _, _ := strings.Cut(strings.TrimPrefix(urlPath, "/"), "/")
+	return "/" + first
 }

@@ -9,31 +9,12 @@
 import { approvalTokens } from "./api.js";
 import { h, clear, button, link, confirmDialog, formatWhen, fmtFull } from "./ui.js";
 import * as T from "./approval_token_view.js";
+import { APPROVAL_TOKENS_PATH, approvalTokenPath, shortTokenId } from "./approval_token_link.js";
+import { renderReviewSubnav } from "./review_subnav.js";
 import { renderApprovalForm } from "./approval_token_form.js";
 import { errorText } from "./mutation_messages.js";
 
 function changed() { document.dispatchEvent(new CustomEvent("pdw:approval-tokens-changed")); }
-
-// --- the Review sub-nav, shared with mutations.js ------------------------------
-
-// renderReviewSubnav is the Requests | Approval tokens bar inside Review;
-// the tokens tab carries a count of requests waiting on Zach.
-export function renderReviewSubnav(active) {
-  const nav = h("nav", "review-subnav");
-  const requests = link("/mutation-review", "Requests", active === "requests" ? "on" : "");
-  const tokens = link(T.APPROVAL_TOKENS_PATH, "Approval tokens", active === "tokens" ? "on" : "");
-  const badge = h("span", "count");
-  badge.hidden = true;
-  tokens.appendChild(badge);
-  nav.appendChild(requests);
-  nav.appendChild(tokens);
-  approvalTokens.list({ statuses: ["pending"], limit: 100 }).then((list) => {
-    const n = T.pendingCount(list);
-    badge.textContent = String(n);
-    badge.hidden = n === 0;
-  }).catch(() => { /* the badge is best-effort */ });
-  return nav;
-}
 
 function statusPill(token) {
   const status = T.effectiveStatus(token);
@@ -101,7 +82,7 @@ function pendingTable(tokens) {
   for (const token of tokens) {
     const tr = h("tr");
     const who = h("td", "rtitle");
-    who.appendChild(link(T.approvalTokenPath(token.id), token.requested_by_client || token.id));
+    who.appendChild(link(approvalTokenPath(token.id), token.requested_by_client || token.id));
     who.appendChild(h("div", "m", T.requesterText(token)));
     tr.appendChild(who);
     tr.appendChild(h("td", "", token.reason || ""));
@@ -136,7 +117,7 @@ function activeTable(tokens, rerender) {
   for (const token of tokens) {
     const tr = h("tr");
     const id = h("td", "rtitle");
-    id.appendChild(link(T.approvalTokenPath(token.id), token.token_prefix || T.shortTokenId(token.id)));
+    id.appendChild(link(approvalTokenPath(token.id), token.token_prefix || shortTokenId(token.id)));
     const status = h("div", "m");
     status.appendChild(statusPill(token));
     status.appendChild(document.createTextNode(" " + T.remainingText(token.expires_at)));
@@ -179,7 +160,7 @@ function historyTable(tokens) {
     const tr = h("tr");
     const st = h("td"); st.appendChild(statusPill(token)); tr.appendChild(st);
     const who = h("td", "rtitle");
-    who.appendChild(link(T.approvalTokenPath(token.id), token.requested_by_client || token.id));
+    who.appendChild(link(approvalTokenPath(token.id), token.requested_by_client || token.id));
     if (T.effectiveStatus(token) === "withdrawn" && token.withdraw_reason) {
       who.appendChild(h("div", "m", "Withdrawn: " + token.withdraw_reason));
     } else if (token.reason) {
@@ -287,8 +268,8 @@ function headerSection(token) {
     ["Decided", token.decided_at ? formatWhen(token.decided_at) + " by " + (token.decided_by || "?") + (token.decided_via ? " via " + token.decided_via : "") : ""],
     ["Note", token.decision_note],
     ["Withdrawn", token.withdrawn_at ? formatWhen(token.withdrawn_at) + " by " + (token.withdrawn_by || "?") + (token.withdraw_reason ? ": " + token.withdraw_reason : "") : ""],
-    ["Replaces", token.replaces_token_id ? link(T.approvalTokenPath(token.replaces_token_id), token.replaces_token_id) : ""],
-    ["Replaced by", token.superseded_by_token_id ? link(T.approvalTokenPath(token.superseded_by_token_id), token.superseded_by_token_id) : ""],
+    ["Replaces", token.replaces_token_id ? link(approvalTokenPath(token.replaces_token_id), token.replaces_token_id) : ""],
+    ["Replaced by", token.superseded_by_token_id ? link(approvalTokenPath(token.superseded_by_token_id), token.superseded_by_token_id) : ""],
     ["Revoked", token.revoked_at ? formatWhen(token.revoked_at) + " by " + (token.revoked_by || "?") + (token.revoke_reason ? ": " + token.revoke_reason : "") : ""],
   ]));
   sect.appendChild(main);
@@ -376,7 +357,7 @@ async function renderDetail(root, ctx, id, alive) {
   ctx.setControls(button("Refresh", "", rerender));
   clear(root);
   root.appendChild(renderReviewSubnav("tokens"));
-  root.appendChild(link(T.APPROVAL_TOKENS_PATH, "← All approval tokens", "back"));
+  root.appendChild(link(APPROVAL_TOKENS_PATH, "← All approval tokens", "back"));
   const body = h("div");
   body.appendChild(h("p", "m", "loading…"));
   root.appendChild(body);

@@ -21,8 +21,8 @@ import {
   slackOpenLink,
 } from "./mutation_messages.js";
 import { RequestCache } from "./request_cache.js";
-import { approvalTokenBadge } from "./approval_token_view.js";
-import { renderReviewSubnav } from "./approval_tokens.js";
+import { approvalTokenBadge } from "./approval_token_link.js";
+import { renderReviewSubnav } from "./review_subnav.js";
 
 const LIST_PATH = "/mutation-review";
 function requestPath(id) { return LIST_PATH + "/requests/" + encodeURIComponent(id); }

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import * as T from "../approval_token_view.js";
+import { approvalTokenBadge } from "../approval_token_link.js";
 
 const TIERS = [
   { operation: "gmail.archive_threads", tier: "standard", escalatable: false, escalation_description: "" },
@@ -356,11 +357,11 @@ test("denyPayload carries the note and the surface", () => {
 });
 
 test("approvalTokenBadge marks only a temporary token's approval", () => {
-  assert.deepEqual(T.approvalTokenBadge({ approved_by: "approval-token:abcdefgh23456712" }), {
+  assert.deepEqual(approvalTokenBadge({ approved_by: "approval-token:abcdefgh23456712" }), {
     id: "abcdefgh23456712", shortId: "abcdefgh", label: "Approved by temporary token abcdefgh", href: "/approval-tokens/abcdefgh23456712",
   });
   for (const approvedBy of ["app:web", "policy:inbox-archive", "", undefined, "approval-token:"]) {
-    assert.equal(T.approvalTokenBadge({ approved_by: approvedBy }), null, String(approvedBy));
+    assert.equal(approvalTokenBadge({ approved_by: approvedBy }), null, String(approvedBy));
   }
 });
 

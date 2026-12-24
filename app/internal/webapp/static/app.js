@@ -3,34 +3,25 @@
 // cleanup function; ctx gives it the route params, navigation, and the topbar
 // slots (controls, stats, subtitle) so views never reach into the shell's DOM.
 import { adoptTokenFromLocation, getToken, setToken, probe, mutations } from "./api.js";
-import { el, clear } from "./ui.js";
-import * as timelineView from "./timeline.js";
-import * as searchView from "./search.js";
-import * as mutationsView from "./mutations.js";
-import * as approvalTokensView from "./approval_tokens.js";
-import { closeDrawer } from "./inspector.js";
+import { el, h, clear } from "./ui.js";
 
-import * as notificationsView from "./notifications.js";
-
-import * as connectionsView from "./connections.js";
-
-import * as feedView from "./feed.js";
-
-import * as externalFeedsView from "./external_feeds.js";
-
+// Each view's code is a bundle of its own, fetched when a page needs it. The
+// shell preloads the one its page opens on (views in webapp.go).
 const ROUTES = [
-  { pattern: /^\/external-feeds\/?$/, view: externalFeedsView, nav: "external-feeds", params: () => ({}) },
-  { pattern: /^\/feed\/?$/, view: feedView, nav: "feed", params: () => ({}) },
-  { pattern: /^\/connections\/?$/, view: connectionsView, nav: "connections", params: () => ({}) },
-  { pattern: /^\/notifications\/?$/, view: notificationsView, nav: "notifications", params: () => ({}) },
-  { pattern: /^\/timeline(?:\/([^/]+)\/(.+))?\/?$/, view: timelineView, nav: "timeline", params: (m) => ({ adapter: m[1] ? decodeURIComponent(m[1]) : "", eventId: m[2] ? decodeURIComponent(m[2]) : "" }) },
-  { pattern: /^\/search\/?$/, view: searchView, nav: "search", params: () => ({}) },
-  { pattern: /^\/mutation-review(?:\/requests\/([^/]+))?\/?$/, view: mutationsView, nav: "mutation-review", params: (m) => ({ id: m[1] ? decodeURIComponent(m[1]) : "" }) },
+  { pattern: /^\/external-feeds\/?$/, load: () => import("./external_feeds.js"), nav: "external-feeds", params: () => ({}) },
+  { pattern: /^\/feed\/?$/, load: () => import("./feed.js"), nav: "feed", params: () => ({}) },
+  { pattern: /^\/connections\/?$/, load: () => import("./connections.js"), nav: "connections", params: () => ({}) },
+  { pattern: /^\/notifications\/?$/, load: () => import("./notifications.js"), nav: "notifications", params: () => ({}) },
+  { pattern: /^\/timeline(?:\/([^/]+)\/(.+))?\/?$/, load: () => import("./timeline.js"), nav: "timeline", params: (m) => ({ adapter: m[1] ? decodeURIComponent(m[1]) : "", eventId: m[2] ? decodeURIComponent(m[2]) : "" }) },
+  { pattern: /^\/search\/?$/, load: () => import("./search.js"), nav: "search", params: () => ({}) },
+  { pattern: /^\/mutation-review(?:\/requests\/([^/]+))?\/?$/, load: () => import("./mutations.js"), nav: "mutation-review", params: (m) => ({ id: m[1] ? decodeURIComponent(m[1]) : "" }) },
   // Approval tokens live under the Review tab beside mutation requests.
-  { pattern: /^\/approval-tokens(?:\/([^/]+))?\/?$/, view: approvalTokensView, nav: "mutation-review", params: (m) => ({ id: m[1] ? decodeURIComponent(m[1]) : "" }) },
+  { pattern: /^\/approval-tokens(?:\/([^/]+))?\/?$/, load: () => import("./approval_tokens.js"), nav: "mutation-review", params: (m) => ({ id: m[1] ? decodeURIComponent(m[1]) : "" }) },
 ];
 
-let current = { path: "", cleanup: null, view: null };
+const NOTHING = { route: null, cleanup: null, update: null };
+let current = NOTHING;
+let renders = 0;
 
 function navigate(path, { replace = false } = {}) {
   if (replace) history.replaceState(null, "", path); else history.pushState(null, "", path);
@@ -45,7 +36,8 @@ function matchRoute(path) {
   return null;
 }
 
-function render() {
+async function render() {
+  const mine = ++renders;
   const path = location.pathname;
   const match = matchRoute(path);
   if (!match) { navigate("/timeline", { replace: true }); return; }
@@ -53,12 +45,18 @@ function render() {
   document.querySelectorAll("#nav a[data-nav]").forEach((a) => a.classList.toggle("on", a.getAttribute("data-nav") === route.nav));
   // A route change inside the same view (opening an item, a request) is the
   // view's own business: hand it the new params instead of remounting.
-  if (current.view === route.view && current.update) {
+  if (current.route === route && current.update) {
     current.update(params);
     return;
   }
+  let view;
+  try { view = await route.load(); } catch (e) {
+    console.error(e);
+    if (mine === renders) viewFailed();
+    return;
+  }
+  if (mine !== renders) return; // the reader has moved on
   if (current.cleanup) { try { current.cleanup(); } catch (e) { console.error(e); } }
-  closeDrawer();
   clear(el("view")); clear(el("topctl")); clear(el("stats"));
   el("subtitle").textContent = route.nav.replace(/-/g, " ");
   const ctx = {
@@ -68,8 +66,16 @@ function render() {
     setStats(node) { const s = clear(el("stats")); if (node) s.appendChild(typeof node === "string" ? document.createTextNode(node) : node); },
     setSubtitle(text) { el("subtitle").textContent = text; },
   };
-  const result = route.view.mount(el("view"), ctx) || {};
-  current = { view: route.view, cleanup: result.cleanup || null, update: result.update || null };
+  const result = view.mount(el("view"), ctx) || {};
+  current = { route, cleanup: result.cleanup || null, update: result.update || null };
+}
+
+// A deploy replaces the bundles, so a tab from before it cannot fetch another
+// view; the page itself, asked for again, names the new ones. A page that never
+// got its first view says so instead, or it would reload for ever.
+function viewFailed() {
+  if (current.route) { location.reload(); return; }
+  clear(el("view")).appendChild(h("p", "bad", "Could not load this page. Reload to try again."));
 }
 
 // --- token gate --------------------------------------------------------------
@@ -93,7 +99,7 @@ el("gateform").addEventListener("submit", async (ev) => {
   }
   closeGate();
   if (current.cleanup) { try { current.cleanup(); } catch (e) { console.error(e); } }
-  current = { path: "", cleanup: null, view: null };
+  current = NOTHING;
   render();
   refreshPendingCount();
 });

@@ -10,7 +10,6 @@
 // unchecking, surfaces any checked high-risk items in the Risk Banner, and
 // builds a body the server accepts.
 
-export const APPROVAL_TOKEN_ACTOR_PREFIX = "approval-token:";
 export const APPROVAL_ACTIONS = ["auto_approve", "approve", "reject", "trim", "cancel", "supersede"];
 export const TTL_PRESETS = ["15m", "1h", "4h", "24h", "7d"];
 export const TIER_STANDARD = "standard";
@@ -19,29 +18,10 @@ export const TIER_FORBIDDEN = "forbidden";
 export const HIGH_RISK_LABEL = "External / Destructive — opt-in required";
 export const AUTO_APPROVE_SUMMARY = "Auto-approves this agent's own matching proposals without further review";
 export const NARROWING_DRAWER_DEFAULT_OPEN = false;
-export const APPROVAL_TOKENS_PATH = "/approval-tokens";
 
 function str(value) { return value === null || value === undefined ? "" : String(value); }
 function list(value) { return Array.isArray(value) ? value.map(str).filter(Boolean) : []; }
 function map(value) { return value && typeof value === "object" && !Array.isArray(value) ? value : {}; }
-
-export function approvalTokenPath(id) { return APPROVAL_TOKENS_PATH + "/" + encodeURIComponent(str(id)); }
-export function shortTokenId(id) { return str(id).slice(0, 8); }
-
-// --- delegated approvals on a mutation request --------------------------------
-
-export function isApprovalTokenActor(approvedBy) { return str(approvedBy).startsWith(APPROVAL_TOKEN_ACTOR_PREFIX); }
-
-// approvalTokenBadge is what marks a request a temporary token approved
-// (approved_by "approval-token:<id>"), so a delegated approval never reads
-// like Zach's own or a policy's. Null for every other approver.
-export function approvalTokenBadge(request) {
-  const approvedBy = str(request && request.approved_by).trim();
-  if (!isApprovalTokenActor(approvedBy)) return null;
-  const id = approvedBy.slice(APPROVAL_TOKEN_ACTOR_PREFIX.length).trim();
-  if (!id) return null;
-  return { id, shortId: shortTokenId(id), label: "Approved by temporary token " + shortTokenId(id), href: approvalTokenPath(id) };
-}
 
 // --- the list -------------------------------------------------------------------
 

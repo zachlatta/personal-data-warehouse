@@ -1109,7 +1109,7 @@ test("isOutgoingMessageMutation covers Slack, Gmail, and SMS sends", async () =>
 
 // --- delegated approvals --------------------------------------------------------
 
-import { approvalTokenBadge } from "../approval_token_view.js";
+import { approvalTokenBadge } from "../approval_token_link.js";
 
 test("a request approved by a temporary token carries a badge linking to the token", () => {
   const badge = approvalTokenBadge({ id: "req-1", status: "approved", approved_by: "approval-token:qrstuvwx23456712" });

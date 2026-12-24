@@ -143,7 +143,7 @@ func TestTimelinePageIsServedWithoutAuth(t *testing.T) {
 	if !strings.Contains(resp.Header.Get("Content-Type"), "text/html") {
 		t.Fatalf("timeline page content type = %q", resp.Header.Get("Content-Type"))
 	}
-	if !strings.Contains(string(body), `<div id="app"`) || !strings.Contains(string(body), "/app/app.js") {
+	if !strings.Contains(string(body), `<div id="app"`) || !strings.Contains(string(body), "/app/app-") {
 		t.Fatalf("timeline page is not the SPA shell: %q", body[:min(len(body), 200)])
 	}
 	_, inspector := timelineGET(t, srv, "/app/inspector.js", false)

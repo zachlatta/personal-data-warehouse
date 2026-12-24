@@ -261,8 +261,16 @@ CLI uses:
   a handful of observed requests carried the bulk). The list query does not read
   the columns at all; `GET …/requests/<id>` still returns both. The web review
   keeps an in-tab `RequestCache` so the list and a request already read paint from
-  memory while the fetch confirms them, and the shell `modulepreload`s the module
-  graph so the SPA's imports are one round trip rather than one per depth.
+  memory while the fetch confirms them.
+- **The web app is served as bundles, one per view** (`app/internal/webapp/bundle.go`, built
+  in memory when the app starts). `static/*.js` and `*.css` stay plain source with no build
+  step of their own; esbuild minifies them and `app.js` loads a view with `import()`. Each
+  page's shell preloads exactly the files its view runs, by content-hashed names cached for
+  good. Until 2026-12-24 the shell preloaded `api.js?v=…` while the modules imported
+  `./api.js`, so every script was downloaded twice, the second time uncached and one import
+  depth after another: 290 KB and 8 s before a request showed at 50 KB/s with 400 ms delay.
+  A new view needs a line in `views` (`webapp.go`) and one in `ROUTES` (`app.js`).
+  `TestAMutationRequestOpensWithinItsByteBudget` caps what a request waits for.
 
 **Every timeline row carries its deep link, and the detail carries the conversation.**
 `GET /api/timeline`, `/api/timeline/item` and `/api/timeline/item/context` attach
