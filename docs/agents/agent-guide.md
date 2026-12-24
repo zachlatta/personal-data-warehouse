@@ -95,8 +95,8 @@ their transcripts (`marts_ai_conversations.events`) and writes two things:
   `pdw sql` at a line start without running it). `pdw list` and `pdw describe <connection>__<tool>`
   are connection calls, like MCP `connections`. Tool help (`pdw describe <tool>`,
   `pdw call --help`, MCP `readme`, `propose_mutation_help`) and writes (`propose_mutation`,
-  `withdraw_mutation`, `notify`, `cli_authorize`, Feed push/update/remove/restore/rank/save)
-  are admin calls. Reads stay reads: `get_mutation` and the Feed reads (list, get, history,
+  `withdraw_mutation`, `record_browser_change`, `notify`, `cli_authorize`, Feed
+  push/update/remove/restore/rank/save) are admin calls. Reads stay reads: `get_mutation` and the Feed reads (list, get, history,
   stats, events, on both surfaces) are `other_read`, so opening on one is not search-first.
   The correction raises the search-first share and also the SQL-error share, because the
   removed sessions had made no SQL errors.

@@ -1215,9 +1215,12 @@ It is a record, not an approval: its own append-only table, with no status or ap
 which the mutation worker (it claims only from `ops.upstream_mutation_operations`) never reads.
 `recorded_by` comes from the authenticated call, not from the input.
 
-- **Enforced** by the tool, and the shapes again by the table's CHECK: a bare hostname, one short
-  line of text, no markup, links or runs of six digits, a permission reference unless the kind is
-  `none`, no future times. The tool also refuses known credential shapes and card numbers.
+- **Enforced** by the tool: a bare hostname, one short line of text, no markup, links or runs of
+  six digits, a permission reference unless the kind is `none`, no future times, no known
+  credential shape or card number.
+- **Enforced again by the table's CHECK**, for any writer: the lengths, one line, no `<`, `>` or
+  `://`, a known permission kind and its reference. Digits, credentials and times are the tool's
+  alone.
 - **Not enforced, the agent's to follow**: recording at all, a true action and permission claim,
   the right session id, and leaving out short codes, personal details and copied sentences.
 
