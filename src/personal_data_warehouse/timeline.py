@@ -139,10 +139,12 @@ TIMELINE_NORMALIZED_COLUMNS = (
     "priority",
 )
 
+# The logical table every stored AI conversation is read from.
+AI_CONVERSATION_SOURCE_TABLE = "ai_conversation_events"
+
 # The text columns an agent-transcript adapter masks after its SQL cut them,
 # with the character cap that cut each (None: never cut). The scrub's rebuild
 # checks exactly these columns.
-AI_CONVERSATION_SOURCE_TABLE = "ai_conversation_events"
 TIMELINE_MASKED_COLUMNS = {
     "title": TIMELINE_TITLE_CHARS,
     "snippet": TIMELINE_SNIPPET_CHARS,
@@ -4558,7 +4560,7 @@ def _agent_session_adapter() -> TimelineAdapter:
     """
     return TimelineAdapter(
         name="agent_session",
-        source_table="ai_conversation_events",
+        source_table=AI_CONVERSATION_SOURCE_TABLE,
         source="agent_sessions",
         kind="agent_session",
         backfill_sql=backfill_sql,
@@ -4773,7 +4775,7 @@ def _agent_session_turn_adapter() -> TimelineAdapter:
     """
     return TimelineAdapter(
         name="agent_session_turn",
-        source_table="ai_conversation_events",
+        source_table=AI_CONVERSATION_SOURCE_TABLE,
         source="agent_sessions",
         kind="agent_turn",
         backfill_sql=backfill_sql,

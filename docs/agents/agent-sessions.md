@@ -905,7 +905,8 @@ generated values. **Masking is not revocation: rotate a leaked secret.**
 ### US personal tax IDs
 
 `us_tax_id` and `onepassword_share_link` apply to **AI conversations only**: the
-agent-session writers and upload batches, and the agent rows of `timeline.events`
+agent-session writers and upload batches, the synced Intelligence bot rows (masked when
+written; no scrub reads `base_intelligence.bot_messages`), and the agent rows of `timeline.events`
 and `derived_search.chunks`. Mail, messages, files, attachments, contacts and money
 tables keep these numbers, so callers for other sources pass `conversation=False`,
 and every scrub and count below selects conversation tables only.
@@ -1226,13 +1227,18 @@ replaced atomically with the same number of lines, mode and modification time. N
 uploaded again by a normal sync; after a lost uploader state both are, masked. A session
 file on a host that was offline is **not** cleaned by any database or archive step: if
 that host's uploader state is lost it sends its old text again, and only the storage
-rules above stand between that text and the warehouse. Inspect filenames only, never print matching transcript lines. From
-the landed checkout on that host, repeat for every affected session/root:
+rules above stand between that text and the warehouse. Inspect filenames only, never print
+matching transcript lines. From the landed checkout on that host, repeat for every affected
+session/root:
 
 ```sh
 uv run python -m personal_data_warehouse.scrub_conversation_jsonl --scope credentials --root "$TRANSCRIPT_ROOT" --session "$SESSION_ID" --apply
 uv run python -m personal_data_warehouse.scrub_conversation_jsonl --scope credentials --root "$TRANSCRIPT_ROOT" --session "$SESSION_ID"
 ```
+
+A host that keeps no checkout (do not clone one there) runs the same module from a wheel:
+`uv build --wheel --out-dir <new dir>` in the landed checkout, copy the wheel over, and
+replace `uv run python` with `uv run --no-project --isolated --with <wheel> python`.
 
 Require zero matches and an actual matching file for each session. Credential JSONL
 commands exit nonzero if a secret remains; apply rereads before returning success.
