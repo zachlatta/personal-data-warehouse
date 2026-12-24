@@ -12,7 +12,7 @@ import logging
 import os
 import re
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 import psycopg2
 from psycopg2 import Binary
@@ -551,6 +551,75 @@ SEARCH_TEXT_EXACT_PROBE_CAP = 2000
 # whose newest matches are all among them (a common name, a word) has its
 # answer there. 50ms for 'Hack Club'; 94ms wasted on a needle with no match.
 SEARCH_TEXT_EXACT_RECENT_ROWS = 5000
+
+
+class SearchTrigramShard(NamedTuple):
+    """One partial trigram index over a slice of timeline.events.
+
+    ``adapter`` is None for the shard of every adapter without its own, so a
+    new adapter lands there and no predicate moves when the registry does.
+    """
+
+    index_name: str
+    adapter: str | None
+    shard: int = 0
+    shards: int = 1
+
+    def predicate(self, prefix: str) -> str:
+        """The index predicate, repeated word for word by the scan.
+
+        One expression compared with `<`, because the planner has no statistics
+        on it and then assumes a third of the table, which gives every shard's
+        scan the workers a large scan needs. Written as `adapter = '...'` it
+        expected a few rows and ran a Gmail-only search in one process; `mod(...)
+        = k` would assume 1 row in 200. It also keeps the adapter out of reach
+        of timeline_events_pkey, which the planner would otherwise read as well.
+        The 30-bit mask keeps the sum inside int4.
+
+        Rewording it needs new index names: an existing shard is never rebuilt,
+        and a scan cannot use one whose predicate reads differently.
+        """
+        if self.adapter is None:
+            return f"(CASE WHEN {prefix}adapter IN ({SEARCH_TEXT_EXACT_TRGM_OWN_ADAPTERS_SQL}) THEN 1 ELSE 0 END) < 1"
+        return (
+            f"(CASE WHEN {prefix}adapter = '{self.adapter}' "
+            f"THEN mod((hashtext({prefix}event_id) & 1073741823) + {self.shard}, {self.shards}) ELSE 1 END) < 1"
+        )
+
+    def in_scope(self, adapters_sql: str) -> str:
+        """SQL: can a search over these adapters match a row of this shard?"""
+        if self.adapter is None:
+            return f"NOT {adapters_sql} <@ ARRAY[{SEARCH_TEXT_EXACT_TRGM_OWN_ADAPTERS_SQL}]"
+        return f"'{self.adapter}' = ANY ({adapters_sql})"
+
+
+# The probe's trigram index, split so several processes read it (contract C6).
+# PostgreSQL scans one GIN index in one process and reads its pages one at a
+# time, and nothing splits that scan. Measured on production 2026-12-23, cold:
+# a two-word needle read 6,000-12,000 pages of the 14 GB index in 2.0-5.0 s of
+# a 5.2-8.5 s exact search while the eight workers of the plan waited for it.
+#
+# Slack and Gmail hold 51% and 37% of the text the index covers (sampled the
+# same day), so three Slack shards, two Gmail shards and one for the rest are
+# six scans of similar size. Splitting by adapter first also means a search
+# scoped to one source reads only that source's shards.
+SEARCH_TEXT_EXACT_TRGM_OWN_ADAPTERS: tuple[tuple[str, str, int], ...] = (
+    ("slack", "slack_message", 3),
+    ("gmail", "gmail_email", 2),
+)
+SEARCH_TEXT_EXACT_TRGM_OWN_ADAPTERS_SQL = ", ".join(
+    f"'{adapter}'" for _, adapter, _ in SEARCH_TEXT_EXACT_TRGM_OWN_ADAPTERS
+)
+SEARCH_TEXT_EXACT_TRGM_SHARDS: tuple[SearchTrigramShard, ...] = (
+    *(
+        SearchTrigramShard(
+            f"timeline_events_search_text_trgm_{label}_shard{shard}_idx", adapter, shard, shards
+        )
+        for label, adapter, shards in SEARCH_TEXT_EXACT_TRGM_OWN_ADAPTERS
+        for shard in range(shards)
+    ),
+    SearchTrigramShard("timeline_events_search_text_trgm_rest_idx", None),
+)
 # The declarative source map both search functions are generated from: one
 # entry per coarse source token as (token, timeline adapters, subsource
 # expression). Keeping this the single source of truth guarantees ranked and
@@ -3394,6 +3463,21 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "timeline_events",
         "CREATE INDEX IF NOT EXISTS timeline_events_search_text_trgm_idx ON @timeline_events USING gin (search_text public.gin_trgm_ops)",
         requires_pg_trgm=True,
+    ),
+    # The same index in shards, which search_text_exact() probes side by side
+    # once all of them are valid (SEARCH_TEXT_EXACT_TRGM_SHARDS). The whole one
+    # above stays: it serves the probe until then, and any query that filters
+    # timeline.events.search_text itself, which no partial index can answer.
+    *(
+        IndexSpec(
+            shard.index_name,
+            "timeline_events",
+            f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {shard.index_name} "
+            "ON @timeline_events USING gin (search_text public.gin_trgm_ops) "
+            f"WHERE {shard.predicate('')}",
+            requires_pg_trgm=True,
+        )
+        for shard in SEARCH_TEXT_EXACT_TRGM_SHARDS
     ),
     # Partial trigram indexes for the two recommended priority scopes
     # (attention = self/direct/cc, ~4.0% of rows; agent_work = self/background,
@@ -20725,6 +20809,14 @@ class PostgresWarehouse:
                 SEARCH_TEXT_ATTENTION_PRIORITIES_SQL,
                 timeline_context_branch_sql(),
                 ",".join(self._SEARCH_PRIORITY_TOKENS),
+                str(SEARCH_TEXT_EXACT_PROBE_CAP),
+                str(SEARCH_TEXT_EXACT_RECENT_ROWS),
+                repr(SEARCH_TEXT_EXACT_TRGM_SHARDS),
+                # repr() has the shard's fields and not the SQL they turn into.
+                *(
+                    f"{shard.in_scope('scope_adapters')} {shard.predicate('t.')}"
+                    for shard in SEARCH_TEXT_EXACT_TRGM_SHARDS
+                ),
                 str(SEARCH_HYBRID_RRF_K),
                 str(SEARCH_HYBRID_SEMANTIC_WEIGHT),
                 str(SEARCH_HYBRID_CANDIDATE_MULTIPLIER),
@@ -21040,8 +21132,8 @@ class PostgresWarehouse:
         # broad searches cannot starve low-volume sources. All branches read the
         # same timeline_events_search_text_bm25_idx index and differ only in the
         # adapter filter and source label they return. search_text_exact() is a
-        # single ILIKE scan over the same document served by
-        # timeline_events_search_text_trgm_idx, ordered by recency.
+        # regex match over the same document, newest first, served by the time
+        # indexes and the trigram indexes (SEARCH_TEXT_EXACT_TRGM_SHARDS).
 
         def adapter_filter(adapters: tuple[str, ...]) -> str:
             if len(adapters) == 1:
@@ -21070,9 +21162,11 @@ class PostgresWarehouse:
                     f"THEN left(t.search_text, {SEARCH_TEXT_SCORE_SCAN_CHARS}) "
                     "ELSE t.search_text END)"
                 )
+                # The size test comes first: it is free, and it keeps a document
+                # of ordinary size from being scored twice.
                 score_expr = (
-                    f"(CASE WHEN ({scored_text} <@> to_bm25query(%1$L, '{index_name}')) = 0 "
-                    f"AND octet_length(t.search_text) > {SEARCH_TEXT_SCORE_SCAN_CHARS} "
+                    f"(CASE WHEN octet_length(t.search_text) > {SEARCH_TEXT_SCORE_SCAN_CHARS} "
+                    f"AND ({scored_text} <@> to_bm25query(%1$L, '{index_name}')) = 0 "
                     f"THEN (-1e-9)::real "
                     f"ELSE ({scored_text} <@> to_bm25query(%1$L, '{index_name}'))::real END)"
                 )
@@ -22017,7 +22111,10 @@ class PostgresWarehouse:
                         -- big to score whole: its prefix can miss a match the
                         -- index saw, and it is kept, ranked after every scored
                         -- candidate, rather than silently dropped.
-                        broad_scored AS (
+                        -- MATERIALIZED so each candidate is scored once: inlined,
+                        -- every later use of the score ran the operator again
+                        -- (1,058 ms against 331 ms on production 2026-12-23).
+                        broad_scored AS MATERIALIZED (
                             SELECT c.adapter, c.event_id, c.source,
                                    """ + broad_candidate_score_sql + r""" AS score,
                                    """ + broad_candidate_prefix_scored_sql + r""" AS prefix_scored,
@@ -22221,7 +22318,17 @@ class PostgresWarehouse:
                 -- the probe cap and the scan walks the time index instead.
                 matched tid[];
                 match_clause text;
-                stage2_priority_literal text := '';
+                recent_rows bigint;
+                recent_cutoff timestamptz;
+                recent_scope text := 'true';
+                -- One index predicate per trigram index the probe scans; ''
+                -- is the whole index.
+                probe_scopes text[] := ARRAY[''];
+                -- Read here, before the planner hints below: under them this
+                -- catalog lookup starts parallel workers of its own.
+                trgm_shards_ready boolean := """
+            + pool_indexes_ready(tuple(shard.index_name for shard in SEARCH_TEXT_EXACT_TRGM_SHARDS))
+            + r""";
             BEGIN
                 IF length(needle) < 3 THEN
                     RAISE EXCEPTION 'search_text_exact: query must be at least 3 characters'
@@ -22367,17 +22474,26 @@ class PostgresWarehouse:
                 -- (2026-10-26, an Amazon order number; '53845' took 108s).
                 --
                 -- 1. The newest rows in scope. A needle that fills per_source
-                -- from them has its answer: every other match is older. Bound
-                -- the index walk BEFORE filtering priorities (or walk
-                -- timeline_events_source_time_idx when sources is set) so a
+                -- from them has its answer: every other match is older. The
+                -- slice is bounded BEFORE the other filters, through the
+                -- index of the scope it has (source, priority or time), so a
                 -- narrow scope never walks 64M timeline rows looking for 5,000
                 -- matching rows.
+                --
+                -- The slice is found in the index alone and read by a bitmap
+                -- heap scan over its time range: PostgreSQL reads ahead for
+                -- that, and never for an index walk. As a walk, these rows
+                -- were one chain of up to ~1,800 random reads, 0.8-1.6 s cold
+                -- on production 2026-12-23.
                 IF sources IS NOT NULL THEN
+                    recent_scope := format(
+                        't.source = ANY (%L::text[])', coalesce(scope_timeline_sources, '{}'::text[])
+                    );
                     recent_slice_sql := format($s$
-                        SELECT e.ctid, e.adapter, e.occurred_at, e.search_text, e.metadata, e.priority
+                        SELECT e.occurred_at
                         FROM unnest(%L::text[]) AS s(source)
                         CROSS JOIN LATERAL (
-                            SELECT t.ctid, t.adapter, t.occurred_at, t.search_text, t.metadata, t.priority
+                            SELECT t.occurred_at
                             FROM @timeline_events t
                             WHERE t.source = s.source
                               AND ($2 IS NULL OR t.occurred_at >= $2)
@@ -22392,11 +22508,12 @@ class PostgresWarehouse:
             + str(SEARCH_TEXT_EXACT_RECENT_ROWS)
             + r""");
                 ELSIF priorities IS NOT NULL THEN
+                    recent_scope := $s$t.priority = ANY ($3::@timeline_priority[])$s$;
                     recent_slice_sql := format($s$
-                        SELECT e.ctid, e.adapter, e.occurred_at, e.search_text, e.metadata, e.priority
+                        SELECT e.occurred_at
                         FROM unnest($3::@timeline_priority[]) AS p(priority)
                         CROSS JOIN LATERAL (
-                            SELECT t.ctid, t.adapter, t.occurred_at, t.search_text, t.metadata, t.priority
+                            SELECT t.occurred_at
                             FROM @timeline_events t
                             WHERE t.priority = p.priority
                               AND ($2 IS NULL OR t.occurred_at >= $2)
@@ -22412,7 +22529,7 @@ class PostgresWarehouse:
             + r""");
                 ELSE
                     recent_slice_sql := format($s$
-                        SELECT t.ctid, t.adapter, t.occurred_at, t.search_text, t.metadata, t.priority
+                        SELECT t.occurred_at
                         FROM @timeline_events t
                         WHERE ($2 IS NULL OR t.occurred_at >= $2)
                         ORDER BY t.occurred_at DESC
@@ -22421,40 +22538,56 @@ class PostgresWarehouse:
             + str(SEARCH_TEXT_EXACT_RECENT_ROWS)
             + r""");
                 END IF;
-                EXECUTE format($lit$
-                    SELECT array_agg(w.ctid) FROM (
-                        SELECT r.ctid FROM (
-                            SELECT t.ctid, t.occurred_at, t.search_text
-                            FROM (%2$s) t
-                            WHERE t.search_text != ''
+                EXECUTE format(
+                    'SELECT count(*), min(o.occurred_at) FROM (%s) o', recent_slice_sql
+                )
+                INTO recent_rows, recent_cutoff
+                USING sources, since, priorities;
+                -- Stages 1 and 2 are bitmap scans: seq and plain index scans
+                -- are off. The operator cost makes the planner pay for the
+                -- regex, which is the real cost (multi-megabyte documents):
+                -- otherwise it keeps a LIMIT plan serial (8.9s against 2.3s
+                -- on 4 workers).
+                saved_parallel_tuple_cost := current_setting('parallel_tuple_cost');
+                saved_cpu_operator_cost := current_setting('cpu_operator_cost');
+                saved_enable_indexscan := current_setting('enable_indexscan');
+                saved_enable_seqscan := current_setting('enable_seqscan');
+                PERFORM set_config('parallel_tuple_cost', '0', true);
+                PERFORM set_config('cpu_operator_cost', '1', true);
+                PERFORM set_config('enable_indexscan', 'off', true);
+                PERFORM set_config('enable_seqscan', 'off', true);
+                IF recent_rows > 0 THEN
+                    -- texticregexeq() is ~* as a function, which no index
+                    -- matches: this scan must read its time range, not the
+                    -- trigram index. A full slice stops short of its oldest
+                    -- timestamp, so a batch import that put a million rows at
+                    -- that one instant is left to the next stage; every row
+                    -- left out is still no newer than every row read.
+                    EXECUTE format($lit$
+                        SELECT array_agg(w.ctid) FROM (
+                            SELECT t.ctid
+                            FROM @timeline_events t
+                            WHERE %2$s
+                              AND t.occurred_at %3$s $7
+                              AND t.search_text != ''
                               AND """
             + exact_one_shot(exact_table_scope_filters)
             + r"""
-                            OFFSET 0
-                        ) r
-                        WHERE r.search_text ~* %1$L
-                        ORDER BY r.occurred_at DESC
-                        LIMIT $4
-                    ) w
-                $lit$, needle_regex, recent_slice_sql)
-                INTO matched
-                USING sources, since, priorities, per_source, matched, scope_adapters;
+                              AND pg_catalog.texticregexeq(t.search_text, %1$L)
+                            ORDER BY t.occurred_at DESC
+                            LIMIT $4
+                        ) w
+                    $lit$, needle_regex, recent_scope,
+                           CASE WHEN recent_rows >= """
+            + str(SEARCH_TEXT_EXACT_RECENT_ROWS)
+            + r""" THEN '>' ELSE '>=' END)
+                    INTO matched
+                    USING sources, since, priorities, per_source, matched, scope_adapters, recent_cutoff;
+                END IF;
                 IF coalesce(cardinality(matched), 0) < per_source THEN
                     -- 2. The probe: every match up to the probe cap, unordered,
-                    -- from the trigram index. Seq and plain index scans are
-                    -- off, so it is the trigram bitmap. The operator cost
-                    -- makes the planner pay for the ~* recheck, which is
-                    -- the real cost (multi-megabyte documents): otherwise it
-                    -- keeps a LIMIT plan serial (8.9s against 2.3s on 4
-                    -- workers).
-                    saved_parallel_tuple_cost := current_setting('parallel_tuple_cost');
-                    saved_cpu_operator_cost := current_setting('cpu_operator_cost');
-                    saved_enable_indexscan := current_setting('enable_indexscan');
-                    saved_enable_seqscan := current_setting('enable_seqscan');
-                    PERFORM set_config('parallel_tuple_cost', '0', true);
-                    PERFORM set_config('cpu_operator_cost', '1', true);
-                    PERFORM set_config('enable_indexscan', 'off', true);
-                    PERFORM set_config('enable_seqscan', 'off', true);
+                    -- from the trigram indexes.
+                    --
                     -- Add the literal tier predicate when the requested
                     -- priorities fit inside one of the partial trigram indexes
                     -- (attention or agent_work). The planner requires a literal
@@ -22464,20 +22597,33 @@ class PostgresWarehouse:
                     IF priorities IS NOT NULL AND priorities <@ ARRAY["""
             + SEARCH_TEXT_ATTENTION_PRIORITIES_SQL
             + r"""] THEN
-                        stage2_priority_literal := $p$ AND t.priority IN ("""
+                        probe_scopes := ARRAY[$p$ AND t.priority IN ("""
             + SEARCH_TEXT_ATTENTION_PRIORITIES_SQL
-            + r""")$p$;
+            + r""")$p$];
                     ELSIF priorities IS NOT NULL AND priorities <@ ARRAY["""
             + SEARCH_TEXT_AGENT_WORK_PRIORITIES_SQL
             + r"""] THEN
-                        stage2_priority_literal := $p$ AND t.priority IN ("""
+                        probe_scopes := ARRAY[$p$ AND t.priority IN ("""
             + SEARCH_TEXT_AGENT_WORK_PRIORITIES_SQL
-            + r""")$p$;
-                    ELSE
-                        stage2_priority_literal := '';
+            + r""")$p$];
+                    -- Otherwise one branch per shard of the whole index that
+                    -- the sources can match, scanned side by side. Only once
+                    -- every shard is valid: they are CONCURRENTLY builds a
+                    -- deploy may not have finished, and the ones that exist
+                    -- hold only part of the corpus.
+                    ELSIF trgm_shards_ready THEN
+                        probe_scopes := array_remove(ARRAY[
+                            """
+            + ",\n                            ".join(
+                f"CASE WHEN scope_adapters IS NULL OR {shard.in_scope('scope_adapters')} "
+                f"THEN $p$ AND {shard.predicate('t.')}$p$ END"
+                for shard in SEARCH_TEXT_EXACT_TRGM_SHARDS
+            )
+            + r"""
+                        ]::text[], NULL);
                     END IF;
-                    EXECUTE format($lit$
-                        SELECT array_agg(m.ctid) FROM (
+                    EXECUTE (
+                        SELECT 'SELECT array_agg(m.ctid) FROM (' || string_agg(format($lit$
                             SELECT t.ctid
                             FROM @timeline_events t
                             WHERE t.search_text ~* %1$L
@@ -22485,18 +22631,18 @@ class PostgresWarehouse:
                               AND """
             + exact_one_shot(exact_table_scope_filters)
             + r"""
-                            LIMIT $4
-                        ) m
-                    $lit$, needle_regex, stage2_priority_literal)
+                        $lit$, needle_regex, scope.predicate), ' UNION ALL ') || ' LIMIT $4) m'
+                        FROM unnest(probe_scopes) AS scope(predicate)
+                    )
                     INTO matched
                     USING sources, since, priorities, """
             + str(SEARCH_TEXT_EXACT_PROBE_CAP + 1)
             + r""", matched, scope_adapters;
-                    PERFORM set_config('parallel_tuple_cost', saved_parallel_tuple_cost, true);
-                    PERFORM set_config('cpu_operator_cost', saved_cpu_operator_cost, true);
-                    PERFORM set_config('enable_indexscan', saved_enable_indexscan, true);
-                    PERFORM set_config('enable_seqscan', saved_enable_seqscan, true);
                 END IF;
+                PERFORM set_config('parallel_tuple_cost', saved_parallel_tuple_cost, true);
+                PERFORM set_config('cpu_operator_cost', saved_cpu_operator_cost, true);
+                PERFORM set_config('enable_indexscan', saved_enable_indexscan, true);
+                PERFORM set_config('enable_seqscan', saved_enable_seqscan, true);
                 IF matched IS NULL THEN
                     PERFORM set_config('parallel_setup_cost', saved_parallel_setup_cost, true);
                     PERFORM set_config('min_parallel_table_scan_size', saved_min_parallel_scan, true);
