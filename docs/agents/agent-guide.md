@@ -130,16 +130,23 @@ differently (an integer flag used as a boolean, JSON held as text, a regex repea
 token there, and runs the result through the same read-only validator, login and timeout.
 The rules that keep it from answering a different question:
 
-- **Same fact only.** A name is replaced when it differs from a real column by underscores or
-  a plural, when it is `id` and the relation has one key, or when `column_synonyms` in
+- **Same fact only.** A name is replaced when it differs from a real column only by
+  underscores, when it is `id` and the relation has one key, or when `column_synonyms` in
   `warehouse_catalog.json` says the two hold the same fact. An empty list there marks a name
   that looks alike and is a different fact (Slack's `user_name`): it is refused with a hint.
-  Close spelling alone is never enough. `tests/test_sql_corrections.py` holds every synonym to
+  Close spelling alone is never enough, and a plural is not the same name: `errors` is how
+  many there were, not the `error`. `tests/test_sql_corrections.py` holds every synonym to
   the live schema, and refuses one for a column that really exists.
-- **One reading only.** A name that could mean columns of two relations in scope is refused.
-- **Never silent.** The rows come back only to a caller that shows the correction: the MCP
-  `query` tool, and `pdw sql` in CSV, which prints a `NOTE:` with the corrected statement on
-  stderr before and after the rows. JSON output, `2>/dev/null`, `pdw run` and older CLIs could
+- **One reading only.** Refused: a name that fits two relations in scope, or that the SELECT
+  defines itself (`thread_ts AS ts ... WHERE ts`); a relation whose name two layers or two
+  sources of the domain share (`finance.transactions`), or whose schema only shares letters
+  with a real one (`base_ai`, `base_gmail`); and a regex repeat whose atom is not plain, such as
+  one in an `E''` string or after `\u0041`.
+- **Never silent.** The rows come back only to a caller that shows the correction. The MCP
+  `query` tool returns `corrections` (each change) and `corrected_sql` ahead of the rows.
+  `pdw sql` in CSV prints a `NOTE:` on stderr before the rows, with the changes and the
+  corrected SQL, and a second one after them with the changes alone. A CLI newer than its
+  server drops the request for corrections and runs the statement as sent. JSON output, `2>/dev/null`, `pdw run` and older CLIs could
   drop it, so they get the original error, with the corrected statement (checked with
   `EXPLAIN`, not run) in the message.
 

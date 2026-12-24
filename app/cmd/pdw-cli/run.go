@@ -514,10 +514,11 @@ type sqlCommandInput struct {
 }
 
 type sqlCommandResponse struct {
-	Corrections []string        `json:"corrections"`
-	Rows        json.RawMessage `json:"rows"`
-	Error       string          `json:"error"`
-	Hint        string          `json:"hint"`
+	Corrections  []string        `json:"corrections"`
+	CorrectedSQL string          `json:"corrected_sql"`
+	Rows         json.RawMessage `json:"rows"`
+	Error        string          `json:"error"`
+	Hint         string          `json:"hint"`
 }
 
 func runSQL(client *cliclient.Client, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -554,13 +555,9 @@ func runSQL(client *cliclient.Client, args []string, stdin io.Reader, stdout, st
 	if code != 0 {
 		return code
 	}
-	input, err := json.Marshal(sqlCommandInput{
+	request := sqlCommandInput{
 		Question: question, SQL: sql, Format: format,
 		AllowCorrections: format == "csv" && !writesToNull(stderr),
-	})
-	if err != nil {
-		fmt.Fprintln(stderr, "pdw sql:", err)
-		return 1
 	}
 	ctx := context.Background()
 	cancel := func() {}
@@ -569,7 +566,13 @@ func runSQL(client *cliclient.Client, args []string, stdin io.Reader, stdout, st
 	}
 	defer cancel()
 
-	out, err := client.CallTool(ctx, "sql", input)
+	out, err := callSQL(ctx, client, request)
+	if request.AllowCorrections && rejectsField(err, "allow_corrections") {
+		// A server older than this CLI refuses the field before running
+		// anything, so the statement is asked again as it always was.
+		request.AllowCorrections = false
+		out, err = callSQL(ctx, client, request)
+	}
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			fmt.Fprintf(stderr, "pdw sql: no response after %s (the server itself stops statements after its own budget); narrow the query, or rerun with --no-timeout if you are waiting on a large result download\n", defaultSQLTimeout)
@@ -594,7 +597,7 @@ func runSQL(client *cliclient.Client, args []string, stdin io.Reader, stdout, st
 	}
 	_ = formatSpecified
 	if len(payload.Corrections) > 0 {
-		fmt.Fprintf(stderr, "pdw sql: NOTE: your statement was corrected and run: %s. The rows answer the corrected statement.\n", strings.Join(payload.Corrections, "; "))
+		fmt.Fprintf(stderr, "pdw sql: NOTE: your statement was corrected and run: %s. The rows answer this SQL:\n%s\n", strings.Join(payload.Corrections, "; "), payload.CorrectedSQL)
 	}
 	code = printSQLRows(payload.Rows, format, stdout)
 	if payload.Hint != "" && format == "csv" {
@@ -609,6 +612,21 @@ func runSQL(client *cliclient.Client, args []string, stdin io.Reader, stdout, st
 		fmt.Fprintf(stderr, "pdw sql: NOTE: the rows above answer a corrected statement: %s.\n", strings.Join(payload.Corrections, "; "))
 	}
 	return code
+}
+
+func callSQL(ctx context.Context, client *cliclient.Client, request sqlCommandInput) (json.RawMessage, error) {
+	input, err := json.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+	return client.CallTool(ctx, "sql", input)
+}
+
+// rejectsField reports whether the server refused a call for an input field it
+// does not have.
+func rejectsField(err error, field string) bool {
+	var apiErr *cliclient.APIError
+	return errors.As(err, &apiErr) && apiErr.Code == "invalid_input" && strings.Contains(apiErr.Message, fmt.Sprintf("unknown field %q", field))
 }
 
 // writesToNull reports whether w is /dev/null, where a note would be lost.

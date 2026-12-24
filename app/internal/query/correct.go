@@ -24,9 +24,9 @@ import (
 //   - Only the token at the position Postgres reports is touched, never a
 //     string or a comment, and only once the relation it belongs to is certain.
 //   - A column is replaced only by one holding the same fact (the catalog's
-//     column_synonyms, `id` for the relation's own key, or the same name with
-//     the underscores or the plural moved). A name with two possible meanings
-//     keeps its error and hint.
+//     column_synonyms, `id` for the relation's own key, or the same letters
+//     with the underscores moved). A name with two possible meanings, or one
+//     the statement defines itself, keeps its error and hint.
 //   - The corrected statement goes through the same read-only validator, login,
 //     role and timeout as any other.
 //   - Rows are returned only to a caller that shows the correction beside them
@@ -52,7 +52,8 @@ const (
 
 type sqlToken struct {
 	kind sqlTokenKind
-	// text is the lower-cased word, the unquoted identifier, or the symbol.
+	// text is the lower-cased word, the unquoted identifier, the symbol, or a
+	// string as written.
 	text       string
 	start, end int
 	// parent is the index of the "(" this token sits in, or -1. A "(" and its
@@ -88,7 +89,7 @@ func tokenizeSQL(sql string) []sqlToken {
 		case c == '\'':
 			escapes := i > 0 && (sql[i-1] == 'E' || sql[i-1] == 'e') && (i < 2 || !isIdentByte(sql[i-2]))
 			end := skipQuoted(sql, i, '\'', escapes)
-			add(tokenString, "", i, end)
+			add(tokenString, sql[i:end], i, end)
 			i = end
 		case c == '"':
 			end := skipQuoted(sql, i, '"', false)
@@ -101,7 +102,7 @@ func tokenizeSQL(sql string) []sqlToken {
 				if at := strings.Index(sql[i+len(tag):], tag); at >= 0 {
 					end = i + 2*len(tag) + at
 				}
-				add(tokenString, "", i, end)
+				add(tokenString, sql[i:end], i, end)
 				i = end
 				continue
 			}
@@ -239,6 +240,67 @@ func selectScope(tokens []sqlToken, i int) (items []fromItem, outer int, ok bool
 	}
 }
 
+// definesName reports whether the SELECT around token i, or one enclosing it,
+// names an output column name: `thread_ts AS ts ... WHERE ts` asks about the
+// thread, whatever else the relation has. A subquery in a FROM list or a CTE
+// cannot be asking for the output of the SELECT that reads it.
+func definesName(tokens []sqlToken, i int, name string) bool {
+	for i >= 0 {
+		group := tokens[i].parent
+		if slices.Contains(outputNames(tokens, group), name) {
+			return true
+		}
+		if group > 0 && tokens[group-1].is("from", "join", "as", "materialized", "lateral") {
+			return false
+		}
+		i = group
+	}
+	return false
+}
+
+// notBeforeAlias are the words that can stand before a column in a select
+// list, where the end of an expression would make the next name its alias.
+var notBeforeAlias = []string{"select", "distinct", "all", "and", "or", "not", "is", "in", "like", "ilike", "between", "similar", "to", "when", "then", "else", "case", "from", "collate", "interval"}
+
+// outputNames lists the aliases in the select lists directly inside a group,
+// with AS or without it.
+func outputNames(tokens []sqlToken, group int) []string {
+	names := []string{}
+	inList, previous := false, -1
+	for j, token := range tokens {
+		if token.parent != group {
+			continue
+		}
+		switch {
+		case token.is("select"):
+			inList = true
+		case token.is("from", "union", "intersect", "except", "where") && !(previous >= 0 && tokens[previous].is("distinct")):
+			inList = false
+		case inList && token.isName() && previous >= 0 && endsExpression(tokens, previous):
+			names = append(names, token.text)
+		}
+		previous = j
+	}
+	return names
+}
+
+// endsExpression reports whether a name after token i is an alias.
+func endsExpression(tokens []sqlToken, i int) bool {
+	token := tokens[i]
+	if token.is("as") {
+		return true
+	}
+	if token.is(")") {
+		// DISTINCT ON (...) is followed by the first column, not an alias.
+		open := i - 1
+		for open >= 0 && (!tokens[open].is("(") || tokens[open].parent != token.parent) {
+			open--
+		}
+		return open < 2 || !tokens[open-1].is("on") || !tokens[open-2].is("distinct")
+	}
+	return token.is("]") || (token.kind != tokenSymbol && !token.is(notBeforeAlias...))
+}
+
 func fromItems(tokens []sqlToken, members []int) []fromItem {
 	items := []fromItem{}
 	inFrom, expectItem := false, false
@@ -331,15 +393,20 @@ func (c *sqlCorrector) relationColumns(ctx context.Context, ref tableRef) []stri
 }
 
 var (
-	missingColumnRe      = regexp.MustCompile(`^column (?:"([^"]+)"|(\S+)) does not exist$`)
-	missingRelationRe    = regexp.MustCompile(`^relation "([^"]+)" does not exist$`)
-	integerAsBooleanRe   = regexp.MustCompile(`^argument of .+ must be type boolean, not type (?:bigint|integer|smallint)$`)
-	booleanInIntegerRe   = regexp.MustCompile(`^(?:COALESCE|CASE) types (?:bigint|integer|smallint) and boolean cannot be matched$`)
-	integerEqBooleanRe   = regexp.MustCompile(`^operator does not exist: (?:bigint|integer|smallint) (?:=|<>) boolean$`)
-	textJSONOperatorRe   = regexp.MustCompile(`^operator does not exist: text (?:->>?|#>>?) \w+$`)
-	jsonbTextOperatorRe  = regexp.MustCompile(`^operator does not exist: jsonb !?(?:~~\*?|~\*?) \w+$`)
-	regexRepeatMessage   = "invalid repetition count"
-	regexRepeatCountRe   = regexp.MustCompile(`^\{(\d+)(,(\d*))?\}`)
+	missingColumnRe     = regexp.MustCompile(`^column (?:"([^"]+)"|(\S+)) does not exist$`)
+	missingRelationRe   = regexp.MustCompile(`^relation "([^"]+)" does not exist$`)
+	integerAsBooleanRe  = regexp.MustCompile(`^argument of .+ must be type boolean, not type (?:bigint|integer|smallint)$`)
+	booleanInIntegerRe  = regexp.MustCompile(`^(?:COALESCE|CASE) types (?:bigint|integer|smallint) and boolean cannot be matched$`)
+	integerEqBooleanRe  = regexp.MustCompile(`^operator does not exist: (?:bigint|integer|smallint) (?:=|<>) boolean$`)
+	textJSONOperatorRe  = regexp.MustCompile(`^operator does not exist: text (?:->>?|#>>?) \w+$`)
+	jsonbTextOperatorRe = regexp.MustCompile(`^operator does not exist: jsonb !?(?:~~\*?|~\*?) \w+$`)
+	regexRepeatMessage  = "invalid repetition count"
+	regexRepeatCountRe  = regexp.MustCompile(`^\{(\d+)(,(\d*))?\}`)
+	// regexPlainFlagsRe is a flags argument that leaves the pattern's syntax
+	// alone; x, q, b and e do not.
+	regexPlainFlagsRe = regexp.MustCompile(`^'[cgimnpstw]*'$`)
+	// regexModeRe is a pattern that opens by changing its own syntax.
+	regexModeRe          = regexp.MustCompile(`^(?:'|\$\w*\$)(?:\*\*\*|\(\?[a-z]*[xqbe])`)
 	booleanLiteralNumber = map[string]string{"true": "1", "false": "0"}
 )
 
@@ -400,6 +467,9 @@ func (c *sqlCorrector) columnEdit(ctx context.Context, tokens []sqlToken, at int
 	}
 	last := tokens[chain.last]
 	replace := func(ref tableRef, qualifier string, candidates []string) (sqlEdit, bool) {
+		if len(candidates) > 1 && readAsText(tokens, chain) {
+			return sqlEdit{}, false
+		}
 		column := candidates[min(c.variant, len(candidates)-1)]
 		return sqlEdit{
 			start: last.start, end: last.end, text: qualifier + column,
@@ -428,6 +498,9 @@ func (c *sqlCorrector) columnEdit(ctx context.Context, tokens []sqlToken, at int
 		return sqlEdit{}, false
 	}
 
+	if definesName(tokens, at, missing) {
+		return sqlEdit{}, false
+	}
 	// An unqualified name belongs to this SELECT's own relations, all of them
 	// known, and to exactly one of them.
 	items, _, ok := selectScope(tokens, at)
@@ -461,9 +534,20 @@ func (c *sqlCorrector) columnEdit(ctx context.Context, tokens []sqlToken, at int
 	return replace(items[owner].ref, qualifier, candidates)
 }
 
+// readAsText reports a name cast to text. One instant stored as two types
+// (Slack's message_datetime and message_ts) reads differently there.
+func readAsText(tokens []sqlToken, chain nameChain) bool {
+	next := chain.last + 1
+	if next+1 >= len(tokens) || !tokens[next+1].is("text", "varchar", "char", "character") {
+		return false
+	}
+	return tokens[next].is("::") || (tokens[next].is("as") && chain.first >= 2 && tokens[chain.first-1].is("(") && tokens[chain.first-2].is("cast"))
+}
+
 // columnSynonyms names the columns of ref that hold the fact a missing name
 // asks for: the catalog's column_synonyms, the relation's own key for a bare
-// `id`, or the one column spelled the same but for underscores or a plural.
+// `id`, or the one column spelled the same but for underscores. A plural is not
+// the same name: it is as often the count of the thing (error, errors).
 func columnSynonyms(ref tableRef, missing string, columns []string) []string {
 	missing = strings.ToLower(missing)
 	if len(columns) == 0 || slices.Contains(columns, missing) {
@@ -491,8 +575,7 @@ func columnSynonyms(ref tableRef, missing string, columns []string) []string {
 	}
 	flat := strings.ReplaceAll(missing, "_", "")
 	for _, column := range columns {
-		have := strings.ReplaceAll(strings.ToLower(column), "_", "")
-		if have == flat || have == flat+"s" || have == flat+"es" || have+"s" == flat || have+"es" == flat {
+		if strings.ReplaceAll(strings.ToLower(column), "_", "") == flat {
 			out = append(out, column)
 		}
 	}
@@ -516,42 +599,67 @@ func relationEdit(tokens []sqlToken, at int, message string) (sqlEdit, bool) {
 }
 
 // sameRelation names the one readable relation a wrong relation name can only
-// mean: a rename the catalog or tableRemaps records, or the single relation of
-// that name in the same domain (gmail.messages, marts_slack.messages). "" when
-// there is none, or more than one.
+// mean: a rename the catalog or tableRemaps records, or the relation of that
+// name in the same domain (gmail.messages, marts_slack.messages). "" when there
+// is none, or when a second relation of that domain has the same name, in
+// another layer or another source.
 func sameRelation(name string) string {
-	readable := map[string]bool{}
-	var sameName []string
 	schema, relation, qualified := strings.Cut(name, ".")
+	readable := []tableRef{}
 	for _, obj := range warehouse.Objects {
-		if !obj.IsRelation() || obj.QueryAccess == "denied" || (!obj.Discoverable && obj.QueryAccess != "app_only") {
-			continue
+		if obj.IsRelation() && obj.QueryAccess != "denied" && (obj.Discoverable || obj.QueryAccess == "app_only") {
+			readable = append(readable, tableRef{Schema: obj.Schema, Name: obj.Name})
 		}
-		full := obj.Schema + "." + obj.Name
-		readable[full] = true
-		if qualified && obj.Name == relation && sameSchemaDomain(schema, obj.Schema) {
-			sameName = append(sameName, full)
+	}
+	// only is the target when no other relation of its name shares its domain,
+	// and it is not every source's where one source's was asked for.
+	only := func(target tableRef) string {
+		if qualified && strings.HasSuffix(schemaOrDomain(schema), "_"+schemaOrDomain(target.Schema)) {
+			return ""
 		}
+		for _, other := range readable {
+			if other.Name == target.Name && other.Schema != target.Schema &&
+				(sameDomain(other.Schema, target.Schema) || (qualified && sameDomain(other.Schema, schema))) {
+				return ""
+			}
+		}
+		return target.DisplayName()
 	}
 	candidates := []string{name}
 	if qualified {
-		candidates = append(candidates, strings.TrimPrefix(schema, "base_")+"_"+relation, relation)
-		if schema != "ops" {
+		candidates = append(candidates, strings.TrimPrefix(schema, "base_")+"_"+relation)
+		if schema == "ops" {
 			// The bare name alone says which relation only inside ops.
-			candidates = candidates[:2]
+			candidates = append(candidates, relation)
 		}
 	}
 	for _, candidate := range candidates {
 		// A remap can explain itself after the name: "ops.x (one row per ...)".
 		target, _, _ := strings.Cut(tableRemaps[candidate], " ")
-		if readable[target] {
-			return target
+		if n := slices.IndexFunc(readable, func(ref tableRef) bool { return ref.DisplayName() == target }); n >= 0 {
+			return only(readable[n])
 		}
 	}
-	if len(sameName) == 1 {
-		return sameName[0]
+	for _, ref := range readable {
+		if qualified && ref.Name == relation && sameDomain(ref.Schema, schema) {
+			return only(ref)
+		}
 	}
 	return ""
+}
+
+// sameDomain reports whether two schemas are one domain in different layers.
+// Nothing looser holds: marts_photos has every source's photos and
+// base_android_photos one source's, so neither answers for the other.
+func sameDomain(a, b string) bool { return schemaOrDomain(a) == schemaOrDomain(b) }
+
+// schemaOrDomain is a schema without its layer: finance for marts_finance, and
+// for a bare finance.
+func schemaOrDomain(schema string) string {
+	if domain := schemaDomain(schema); domain != "" {
+		return domain
+	}
+	return schema
 }
 
 // booleanEdit gives an integer 0/1 flag the boolean reading the statement
@@ -639,7 +747,7 @@ func regexRepeatEdits(sql string, tokens []sqlToken) []sqlEdit {
 		if token.kind != tokenString || !isRegexArgument(tokens, i) {
 			continue
 		}
-		if split, ok := splitRegexRepeats(sql[token.start:token.end]); ok {
+		if split, ok := splitRegexRepeats(token.text); ok && !regexModeRe.MatchString(token.text) {
 			edits = append(edits, sqlEdit{start: token.start, end: token.end, text: split,
 				note: "a regex repeat past 255 -> the same repeat in parts (Postgres' limit is 255)"})
 		}
@@ -647,21 +755,65 @@ func regexRepeatEdits(sql string, tokens []sqlToken) []sqlEdit {
 	return edits
 }
 
-// isRegexArgument reports whether a string is a pattern: the right side of a
-// regex operator, or an argument of regexp_*() or substring(x from 'pattern').
+// isRegexArgument reports whether a string is the whole of a pattern written
+// plainly: the right side of a regex operator, or the pattern argument of
+// regexp_*() or substring(). A string with its own escapes (the E and U& forms),
+// or one joined to another, says something its text does not, so it is not.
 func isRegexArgument(tokens []sqlToken, i int) bool {
-	if i > 0 && tokens[i-1].is("e") && tokens[i-1].end == tokens[i].start {
-		i--
+	if i == 0 || (i+1 < len(tokens) && (tokens[i+1].is("||") || tokens[i+1].kind == tokenString)) {
+		return false
 	}
-	if i > 0 && tokens[i-1].is("~", "~*", "!~", "!~*") {
+	previous := tokens[i-1]
+	if previous.is("~", "~*", "!~", "!~*") {
 		return true
 	}
 	open := tokens[i].parent
-	if open <= 0 {
+	if open <= 0 || i+1 >= len(tokens) || !tokens[open-1].isName() {
 		return false
 	}
-	function := tokens[open-1]
-	return function.isName() && (strings.HasPrefix(function.text, "regexp_") || (function.text == "substring" && tokens[i-1].is("from", ",")))
+	function := tokens[open-1].text
+	if function == "substring" && previous.is("from") {
+		return tokens[i+1].is(")")
+	}
+	if !previous.is(",") || !tokens[i+1].is(",", ")") {
+		return false
+	}
+	// Every one of these takes the pattern second and its flags last.
+	flags := 2
+	switch {
+	case function == "substring":
+	case function == "regexp_replace":
+		flags = 3
+	case !strings.HasPrefix(function, "regexp_"):
+		return false
+	}
+	argument := 0
+	for j := open + 1; j < len(tokens) && tokens[j].start < tokens[i].start; j++ {
+		if tokens[j].parent == open && tokens[j].is(",") {
+			argument++
+		}
+	}
+	if argument != 1 {
+		return false
+	}
+	for j, end := i+1, closingBracket(tokens, open); j < len(tokens) && tokens[j].start < end; j++ {
+		if tokens[j].parent == open && tokens[j].is(",") {
+			argument++
+		} else if argument >= flags && (tokens[j].isName() || (tokens[j].kind == tokenString && !regexPlainFlagsRe.MatchString(tokens[j].text))) {
+			return false
+		}
+	}
+	return true
+}
+
+// closingBracket is the offset of the ")" that closes the "(" at open.
+func closingBracket(tokens []sqlToken, open int) int {
+	for j := open + 1; j < len(tokens); j++ {
+		if tokens[j].is(")") && tokens[j].parent == tokens[open].parent {
+			return tokens[j].start
+		}
+	}
+	return tokens[len(tokens)-1].end
 }
 
 // maxSplitRepeat bounds a repeat worth splitting; a larger one is a mistake.
@@ -669,7 +821,8 @@ const maxSplitRepeat = 5000
 
 // splitRegexRepeats rewrites x{m,n} with a bound past 255 as x{..}x{..} with
 // the same total, which matches exactly the same strings. Only a single-
-// character atom is split: a group would renumber its captures.
+// character atom is split: a group would renumber its captures, and an escape
+// that names a character by number has an end this does not work out.
 func splitRegexRepeats(pattern string) (string, bool) {
 	var out strings.Builder
 	changed := false
@@ -677,10 +830,10 @@ func splitRegexRepeats(pattern string) (string, bool) {
 	for i := 0; i < len(pattern); {
 		repeat := regexRepeatCountRe.FindStringSubmatch(pattern[i:])
 		if repeat == nil || atom == "" {
-			end := regexAtomEnd(pattern, i)
-			atom = pattern[i:end]
-			if strings.Contains("(){}|*+?^$'", atom) {
-				atom = ""
+			end, repeatable := regexAtomEnd(pattern, i)
+			atom = ""
+			if repeatable {
+				atom = pattern[i:end]
 			}
 			out.WriteString(pattern[i:end])
 			i = end
@@ -728,12 +881,30 @@ func splitRegexRepeats(pattern string) (string, bool) {
 	return out.String(), changed
 }
 
-// regexAtomEnd is the end of the atom at i: an escape, a bracket expression,
-// or one character.
-func regexAtomEnd(pattern string, i int) int {
+// regexAtomEnd is the end of the atom at i: an escape, a bracket expression, or
+// one character. repeatable is false for anything but an atom that matches one
+// character: syntax, an assertion, a back reference, or an escape that spells a
+// character out (\u0041, \x41, \101, \cA), which is read to the end of its word.
+func regexAtomEnd(pattern string, i int) (end int, repeatable bool) {
 	switch pattern[i] {
 	case '\\':
-		return min(i+2, len(pattern))
+		if i+1 >= len(pattern) {
+			return len(pattern), false
+		}
+		escaped := pattern[i+1]
+		switch {
+		case strings.IndexByte("dswDSWnrtfv", escaped) >= 0:
+			return i + 2, true
+		case strings.IndexByte("mMyYAZ", escaped) >= 0:
+			return i + 2, false
+		case isIdentByte(escaped):
+			for end = i + 2; end < len(pattern) && isIdentByte(pattern[end]); end++ {
+			}
+			return end, false
+		}
+		// Before any other character, a backslash is that character itself.
+		_, size := firstRune(pattern[i+1:])
+		return i + 1 + size, escaped != '\''
 	case '[':
 		j := i + 1
 		if j < len(pattern) && pattern[j] == '^' {
@@ -743,19 +914,19 @@ func regexAtomEnd(pattern string, i int) int {
 			switch {
 			case pattern[j] == '\\':
 				j++
-			case strings.HasPrefix(pattern[j:], "[:"):
-				if end := strings.Index(pattern[j:], ":]"); end > 0 {
-					j += end + 1
+			case pattern[j] == '[' && j+1 < len(pattern) && strings.IndexByte(":.=", pattern[j+1]) >= 0:
+				if end := strings.Index(pattern[j+2:], pattern[j+1:j+2]+"]"); end >= 0 {
+					j += end + 3
 				}
 			case pattern[j] == ']' && !first:
-				return j + 1
+				return j + 1, true
 			}
 			j++
 		}
-		return len(pattern)
+		return len(pattern), false
 	}
 	_, size := firstRune(pattern[i:])
-	return i + size
+	return i + size, !strings.Contains("(){}|*+?^$'", pattern[i:i+size])
 }
 
 func firstRune(s string) (rune, int) {

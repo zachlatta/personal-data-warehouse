@@ -251,10 +251,18 @@ func rankByDomain(refs []tableRef, schema string) []tableRef {
 }
 
 // sameSchemaDomain reports whether two layered schemas cover one domain, one
-// domain name containing the other: marts_calendar ~ base_google_calendar.
+// domain's words holding all of the other's: marts_calendar ~
+// base_google_calendar, but not base_ai ~ base_gmail.
 func sameSchemaDomain(a, b string) bool {
 	da, db := schemaDomain(a), schemaDomain(b)
-	return da != "" && db != "" && (strings.Contains(da, db) || strings.Contains(db, da))
+	if da == "" || db == "" {
+		return false
+	}
+	long, short := strings.Split(da, "_"), strings.Split(db, "_")
+	if len(long) < len(short) {
+		long, short = short, long
+	}
+	return !slices.ContainsFunc(short, func(word string) bool { return !slices.Contains(long, word) })
 }
 
 // schemaDomain strips the layer prefix: base_google_calendar -> google_calendar.

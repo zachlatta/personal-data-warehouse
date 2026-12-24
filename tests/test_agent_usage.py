@@ -1254,7 +1254,7 @@ def test_the_daily_figure_adds_up_to_the_window_and_keeps_older_days(warehouse: 
     failed = "pdw sql: ERROR: column x does not exist (SQLSTATE 42703)"
     corrected = (
         "pdw sql: NOTE: your statement was corrected and run: ts -> message_datetime (base_slack.messages). "
-        "The rows answer the corrected statement.\nmessage_datetime\n2026-01-01"
+        "The rows answer this SQL:\nSELECT message_datetime FROM base_slack.messages\nmessage_datetime\n2026-01-01"
     )
     warehouse.insert_agent_session_events(
         [

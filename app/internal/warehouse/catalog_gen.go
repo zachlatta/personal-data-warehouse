@@ -681,6 +681,7 @@ var ColumnSynonyms = map[string]map[string][]string{
 		"transaction_date": {},
 	},
 	"base_gmail.messages": {
+		"cc_address":  {"cc_addresses"},
 		"cc_emails":   {"cc_addresses"},
 		"date_utc":    {"internal_date"},
 		"from_email":  {"from_address"},
@@ -689,6 +690,7 @@ var ColumnSynonyms = map[string]map[string][]string{
 		"received_at": {"internal_date"},
 		"sent_at":     {},
 		"timestamp":   {"internal_date"},
+		"to_address":  {"to_addresses"},
 		"to_email":    {"to_addresses"},
 		"to_emails":   {"to_addresses"},
 		"ts":          {"internal_date"},

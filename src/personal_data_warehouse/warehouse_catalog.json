@@ -5296,6 +5296,8 @@
       "from_email": ["from_address"],
       "to_email": ["to_addresses"],
       "to_emails": ["to_addresses"],
+      "to_address": ["to_addresses"],
+      "cc_address": ["cc_addresses"],
       "cc_emails": ["cc_addresses"]
     },
     "apple_messages": {

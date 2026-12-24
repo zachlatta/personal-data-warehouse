@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
 type plainRunner struct{ db *sql.DB }
@@ -63,6 +66,7 @@ func TestCorrectionsAgainstPostgres(t *testing.T) {
 		"SELECT 1 FROM base_slack.messages WHERE coalesce(is_deleted, false)":                                                     "SELECT 1 FROM base_slack.messages WHERE (coalesce(is_deleted, 0) <> 0)",
 		"SELECT raw_json->'profile'->>'title' FROM base_slack.users":                                                              "SELECT raw_json::jsonb->'profile'->>'title' FROM base_slack.users",
 		"SELECT 1 FROM ops.mutation_requests WHERE context_json ILIKE '%x%'":                                                      "SELECT 1 FROM ops.upstream_mutation_requests WHERE context_json::text ILIKE '%x%'",
+		"SELECT regexp_replace('see a{300}', 'a{0,300}', 'b{300}')":                                                               "SELECT regexp_replace('see a{300}', 'a{0,255}a{0,45}', 'b{300}')",
 		"SELECT regexp_match('ab', 'a.{0,300}')":                                                                                  "SELECT regexp_match('ab', 'a.{0,255}.{0,45}')",
 	} {
 		resp := svc.ExecuteFullCorrected(context.Background(), "q", asked, "csv")
@@ -86,7 +90,43 @@ func TestCorrectionsAgainstPostgres(t *testing.T) {
 		}
 	}
 
+	// The split pattern has to find what the long one describes. Go's engine
+	// takes the long repeat as it stands, so it says what that is.
+	for _, c := range []struct{ pattern, unit, before, after string }{
+		{`^\d{0,300}$`, "7", "", ""},
+		{`a.{0,300}b`, "x", "ca", "bc"},
+		{`a[^b]{10,600}b`, "é", "a", "b"},
+		{`\w{300}`, "w", "- ", " -"},
+		{`x{300,400}`, "x", "y", "y"},
+		{`[\s\S]{260,}`, "\n", "", ""},
+		{`<.{0,300}?>`, "z", "<", ">>"},
+		{`(k{0,300})(k*)!`, "k", "", "!"},
+		{`\.{0,300}\{`, ".", "q", "{"},
+	} {
+		long := regexp.MustCompile(c.pattern)
+		for _, n := range []int{0, 1, 10, 254, 255, 256, 259, 260, 299, 300, 301, 400, 401, 600, 601} {
+			text := c.before + strings.Repeat(c.unit, n) + c.after
+			want := "none"
+			if found := long.FindStringSubmatch(text); found != nil {
+				want = strings.Join(found[min(1, len(found)-1):], "|")
+			}
+			asked := "SELECT coalesce(array_to_string(regexp_match(" + warehouse.SQLString(text) + ", '" + c.pattern + "'), '|'), 'none') = " + warehouse.SQLString(want) + " AS same"
+			if resp := svc.ExecuteFullCorrected(context.Background(), "q", asked, "csv"); resp.Rows != "same\ntrue" || len(resp.Corrections) != 1 {
+				t.Errorf("%s on %d characters: %v %s", c.pattern, n, resp.Rows, resp.Error)
+			}
+		}
+	}
+
 	for _, refused := range []string{
+		// Each of these once ran as a statement with another answer.
+		`SELECT repeat('7',280) ~ E'^\\d{0,300}$'`,
+		`SELECT repeat('A',280) ~ '^\u0041{0,300}$'`,
+		`SELECT repeat('A',280) ~ '^\x41{0,300}$'`,
+		"SELECT to_timestamp(nullif(edited_ts,'')::float) AS ts FROM base_slack.messages WHERE ts > now() - interval '1 day'",
+		"SELECT thread_ts AS ts FROM base_slack.messages WHERE ts <> ''",
+		"SELECT 1 FROM base_slack.messages WHERE ts::text LIKE '17%'",
+		"SELECT 1 FROM base_ai.messages",
+		"SELECT 1 FROM finance.transactions",
 		"SELECT body FROM timeline.events",
 		"SELECT nonsense FROM base_slack.messages",
 		"WITH m AS (SELECT text FROM base_slack.messages) SELECT ts FROM m",

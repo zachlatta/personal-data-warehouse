@@ -146,8 +146,42 @@ func TestSQLSaysWhatTheServerCorrected(t *testing.T) {
 	if strings.Count(errOut, "pdw sql: NOTE: ") != 2 || strings.Count(errOut, "ts -> message_datetime (base_slack.messages)") != 2 {
 		t.Fatalf("stderr = %q", errOut)
 	}
+	if !strings.Contains(errOut, "The rows answer this SQL:\nSELECT message_datetime FROM base_slack.messages\n") {
+		t.Fatalf("the guide says to check the SQL the note prints: %q", errOut)
+	}
 	if strings.Contains(errOut, "ERROR") {
 		t.Fatalf("a statement that ran must not read as an error: %q", errOut)
+	}
+}
+
+// A CLI newer than its server still runs SQL: the server refuses the field it
+// does not know, and the statement goes again without it, once.
+func TestSQLRunsAgainstAServerWithoutCorrections(t *testing.T) {
+	var bodies []string
+	refuse := `unknown field "allow_corrections" for tool sql; valid fields are question, sql, format`
+	var srv *stubServer
+	handler := func(w http.ResponseWriter, _ *http.Request) {
+		bodies = append(bodies, string(srv.lastBody))
+		if strings.Contains(string(srv.lastBody), "allow_corrections") {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": "invalid_input", "message": refuse}})
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":{"sql":"SELECT 1","format":"csv","rows":"n\n1","total_rows":1}}`)
+	}
+	srv = newStubServer(t, handler)
+	out, errOut, code := runCLI(t, srv.URL, "", "sql", "-q", "why", "SELECT 1")
+	if code != 0 || out != "n\n1\n" || errOut != "" {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+	if len(bodies) != 2 || strings.Contains(bodies[1], "allow_corrections") {
+		t.Fatalf("requests = %q", bodies)
+	}
+
+	// Any other refusal is reported, not retried.
+	bodies, refuse = nil, `unknown field "format" for tool sql`
+	if _, errOut, code := runCLI(t, srv.URL, "", "sql", "-q", "why", "SELECT 1"); code == 0 || len(bodies) != 1 || !strings.Contains(errOut, refuse) {
+		t.Fatalf("code=%d requests=%d stderr=%q", code, len(bodies), errOut)
 	}
 }
 

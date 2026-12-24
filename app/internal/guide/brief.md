@@ -19,7 +19,7 @@ including this page.
 
 Never open with schema discovery or `ILIKE` a raw `base_*` body column (times out);
 after 42703/42P01 read the server's hint instead of guessing.
-A `NOTE: … corrected` means the rows answer the SQL it prints: check it.
+{{if .CLI}}A `NOTE: … corrected` means the rows answer the SQL it prints: check it.{{else}}A result with `corrected_sql` answers that SQL, not the one you sent: check it.{{end}}
 Bulk lookups (dozens of ids): one {{if .CLI}}`pdw sql` (`WHERE x = ANY(ARRAY[...])`) or `pdw run`; ≤4 calls in flight.{{else}}`query` (`WHERE x = ANY(ARRAY[...])`) or `run`; ≤4 calls in flight.{{end}}
 
 {{if .CLI -}}
