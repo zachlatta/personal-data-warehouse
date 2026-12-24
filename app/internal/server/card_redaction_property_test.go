@@ -4,11 +4,34 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
+
+	"golang.org/x/sync/errgroup"
 )
+
+// propertyChecks runs a property test's checks on every CPU. The generator
+// stays sequential, so the corpus and its digest do not depend on scheduling.
+type propertyChecks struct{ group errgroup.Group }
+
+func newPropertyChecks() *propertyChecks {
+	checks := &propertyChecks{}
+	checks.group.SetLimit(runtime.GOMAXPROCS(0))
+	return checks
+}
+
+func (c *propertyChecks) add(check func() error) { c.group.Go(check) }
+
+func (c *propertyChecks) wait(t *testing.T) {
+	t.Helper()
+	if err := c.group.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // Independent generator; the same unsigned LCG, fixture configuration and
 // construction order in tests/card_redaction_properties.py produce this corpus.
@@ -93,6 +116,7 @@ func TestGeneratedNumericProseAndInsertedCardProperties(t *testing.T) {
 	if config.Iterations < 20000 {
 		t.Fatal("property corpus must include thousands of cases")
 	}
+	checks := newPropertyChecks()
 	for i := 0; i < config.Iterations; i++ {
 		area := fmt.Sprint(200 + rand(700))
 		exchange := fmt.Sprint(200 + rand(700))
@@ -137,9 +161,12 @@ func TestGeneratedNumericProseAndInsertedCardProperties(t *testing.T) {
 		joiner := []string{" ", "; ", "\n", " | ", "\t"}[rand(5)]
 		safe := strings.Join(tokens, joiner)
 		fmt.Fprintf(digest, "preserve-%d\x00%s\x00%s\n", i, safe, safe)
-		if redactCardText(safe, false) != safe {
-			t.Fatalf("numeric prose changed at case %d", i)
-		}
+		checks.add(func() error {
+			if redactCardText(safe, false) != safe {
+				return fmt.Errorf("numeric prose changed at case %d", i)
+			}
+			return nil
+		})
 		f := formats[i%len(formats)]
 		context := config.PrecedingContexts[(i/len(formats))%len(config.PrecedingContexts)]
 		contextLine := line
@@ -180,9 +207,12 @@ func TestGeneratedNumericProseAndInsertedCardProperties(t *testing.T) {
 			}
 		}
 		fmt.Fprintf(digest, "insert-%d\x00%s\x00%s\n", i, value, want)
-		if redactCardText(value, false) != want {
-			t.Fatalf("inserted card or surrounding prose changed at case %d, grouping %v, variant %s", i, f.groups, f.variant)
-		}
+		checks.add(func() error {
+			if redactCardText(value, false) != want {
+				return fmt.Errorf("inserted card or surrounding prose changed at case %d, grouping %v, variant %s", i, f.groups, f.variant)
+			}
+			return nil
+		})
 	}
 	for i, a := range config.PermutationTokens {
 		for j, b := range config.PermutationTokens {
@@ -193,14 +223,20 @@ func TestGeneratedNumericProseAndInsertedCardProperties(t *testing.T) {
 				for n, sep := range config.PermutationJoiners {
 					value := strings.Join([]string{a, b, c}, sep)
 					fmt.Fprintf(digest, "permutation-preserve-%d-%d-%d-%d\x00%s\x00%s\n", i, j, k, n, value, value)
-					if redactCardText(value, false) != value {
-						t.Fatal("numeric permutation changed")
-					}
+					checks.add(func() error {
+						if redactCardText(value, false) != value {
+							return errors.New("numeric permutation changed")
+						}
+						return nil
+					})
 					input, want := "4111111111111111 | "+value, "[card ****1111] | "+value
 					fmt.Fprintf(digest, "permutation-insert-%d-%d-%d-%d\x00%s\x00%s\n", i, j, k, n, input, want)
-					if redactCardText(input, false) != want {
-						t.Fatal("PAN-adjacent numeric permutation changed")
-					}
+					checks.add(func() error {
+						if redactCardText(input, false) != want {
+							return errors.New("PAN-adjacent numeric permutation changed")
+						}
+						return nil
+					})
 				}
 			}
 		}
@@ -228,16 +264,23 @@ func TestGeneratedNumericProseAndInsertedCardProperties(t *testing.T) {
 		depth, mixed, slash := 1+i%3, (i/6)%2 == 1, (i/3)%2 == 1
 		value, want := propertyEncodedDocument(grouped, "[card ****"+pan[len(pan)-4:]+"]", depth, mixed, slash)
 		fmt.Fprintf(digest, "encoded-insert-%d\x00%s\x00%s\n", i, value, want)
-		got := redactCardText(value, false)
-		if got != want || cardCount(value) != 1 || cardCount(got) != 0 {
-			t.Fatalf("encoded card failed at case %d", i)
-		}
-		value, want = propertyEncodedDocument("4111111111111112", "", depth, mixed, slash)
-		fmt.Fprintf(digest, "encoded-preserve-%d\x00%s\x00%s\n", i, value, want)
-		if redactCardText(value, false) != want || cardCount(value) != 0 {
-			t.Fatalf("encoded non-card changed at case %d", i)
-		}
+		checks.add(func() error {
+			got := redactCardText(value, false)
+			if got != want || cardCount(value) != 1 || cardCount(got) != 0 {
+				return fmt.Errorf("encoded card failed at case %d", i)
+			}
+			return nil
+		})
+		preserved, wantPreserved := propertyEncodedDocument("4111111111111112", "", depth, mixed, slash)
+		fmt.Fprintf(digest, "encoded-preserve-%d\x00%s\x00%s\n", i, preserved, wantPreserved)
+		checks.add(func() error {
+			if redactCardText(preserved, false) != wantPreserved || cardCount(preserved) != 0 {
+				return fmt.Errorf("encoded non-card changed at case %d", i)
+			}
+			return nil
+		})
 	}
+	checks.wait(t)
 	if fmt.Sprintf("%x", digest.Sum(nil)) != config.CorpusSHA256 {
 		t.Fatal("property corpus differs from the shared fixed-seed corpus")
 	}

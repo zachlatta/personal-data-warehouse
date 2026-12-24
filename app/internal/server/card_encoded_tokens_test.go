@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -50,6 +51,7 @@ func TestRandomEncodedTokensArePreserved(t *testing.T) {
 	if config.Iterations < 5000 {
 		t.Fatal("too few encoded property cases")
 	}
+	checks := newPropertyChecks()
 	for i := 0; i < config.Iterations; i++ {
 		pan := number(config.Lengths[i%len(config.Lengths)])
 		left, right, label := text(), text(), config.Labels[i%len(config.Labels)]
@@ -77,28 +79,32 @@ func TestRandomEncodedTokensArePreserved(t *testing.T) {
 		if err != nil || codec.EncodeToString(decoded) != value {
 			t.Fatalf("invalid encoded generator at %d", i)
 		}
-		if redactCardText(value, false) != value || cardCount(value) != 0 {
-			t.Fatalf("encoded token changed at %d", i)
-		}
-		body, _ := json.Marshal(map[string]string{"text": value, "actual": actual})
-		cleaned, err := redactConversationBatch(conversationTestBatch(string(body)), 100000)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r, err := gzip.NewReader(bytes.NewReader(cleaned))
-		if err != nil {
-			t.Fatal(err)
-		}
-		out, err := io.ReadAll(r)
-		r.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		var got map[string]string
-		if json.Unmarshal(out, &got) != nil || got["text"] != value || got["actual"] == actual {
-			t.Fatalf("batch field isolation failed at %d", i)
-		}
+		checks.add(func() error {
+			if redactCardText(value, false) != value || cardCount(value) != 0 {
+				return fmt.Errorf("encoded token changed at %d", i)
+			}
+			body, _ := json.Marshal(map[string]string{"text": value, "actual": actual})
+			cleaned, err := redactConversationBatch(conversationTestBatch(string(body)), 100000)
+			if err != nil {
+				return err
+			}
+			r, err := gzip.NewReader(bytes.NewReader(cleaned))
+			if err != nil {
+				return err
+			}
+			out, err := io.ReadAll(r)
+			r.Close()
+			if err != nil {
+				return err
+			}
+			var got map[string]string
+			if json.Unmarshal(out, &got) != nil || got["text"] != value || got["actual"] == actual {
+				return fmt.Errorf("batch field isolation failed at %d", i)
+			}
+			return nil
+		})
 	}
+	checks.wait(t)
 }
 
 func TestMenuCompatibilityRequiresWholeTokenOrRealField(t *testing.T) {
