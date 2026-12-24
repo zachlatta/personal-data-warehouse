@@ -10,11 +10,11 @@ import (
 	"testing"
 )
 
-const briefSearchBody = `{"data":{"query":"mini magazine","mode":"hybrid","priority_scope":"all","selected_priorities":[],"returned_priority_counts":{"direct":1},"total_rows":1,"rows":[{"source":"slack","priority":"direct","occurred_at":"2026-09-09T17:55:53.337969Z","who":"pat","title":"","text":"DM with pat pat: Hi Zach. Do you know when the mini-magazines are arriving in the warehouse? Specifically, some US leaders have club fairs happening soon and I would love to send them materials to help recruit members. It is kind of time sensitive since they happen at the beginning of the school year.","ref":"slack_message:zrl|T0266FRGM|D07HLL4GZ4L|1788976553.337969"}]}}`
+const briefSearchBody = `{"data":{"query":"sample poster","mode":"hybrid","priority_scope":"all","selected_priorities":[],"returned_priority_counts":{"direct":1},"total_rows":1,"rows":[{"source":"slack","priority":"direct","occurred_at":"2026-01-02T17:55:00Z","who":"pat","title":"","text":"DM with pat pat: Hi Zach. This is an invented message about a sample poster, written only for this test. It has to run well past the length of one brief line, so it repeats itself: an invented message about a sample poster, written only for this test. The last words appear only in the full layout: purple lighthouse.","ref":"slack_message:zrl|T0266FRGM|D0EXAMPLE01|1700000000.000100"}]}}`
 
 func TestSearchDefaultsToOneLinePerHit(t *testing.T) {
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, briefSearchBody) })
-	out, errOut, code := runCLI(t, srv.URL, "", "search", "mini", "magazine")
+	out, errOut, code := runCLI(t, srv.URL, "", "search", "sample", "poster")
 	if code != 0 || errOut != "" {
 		t.Fatalf("code=%d stderr=%q", code, errOut)
 	}
@@ -32,24 +32,24 @@ func TestSearchDefaultsToOneLinePerHit(t *testing.T) {
 			hit, ref = line, lines[i+1]
 		}
 	}
-	if !strings.HasPrefix(hit, "1. slack · direct · 2026-09-09 17:55 · pat — DM with pat pat: Hi Zach.") {
+	if !strings.HasPrefix(hit, "1. slack · direct · 2026-01-02 17:55 · pat — DM with pat pat: Hi Zach.") {
 		t.Fatalf("brief line = %q", hit)
 	}
 	if len(hit) > 260 {
 		t.Fatalf("brief line is %d chars; the preview must be bounded: %q", len(hit), hit)
 	}
-	if strings.TrimSpace(ref) != "ref: slack_message:zrl|T0266FRGM|D07HLL4GZ4L|1788976553.337969" {
+	if strings.TrimSpace(ref) != "ref: slack_message:zrl|T0266FRGM|D0EXAMPLE01|1700000000.000100" {
 		t.Fatalf("ref line = %q", ref)
 	}
-	if strings.Contains(out, "school year") {
+	if strings.Contains(out, "purple lighthouse") {
 		t.Fatal("the default output printed the long preview")
 	}
 }
 
 func TestSearchFullFlagPrintsTheLongPreview(t *testing.T) {
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, briefSearchBody) })
-	out, _, code := runCLI(t, srv.URL, "", "search", "--full", "mini", "magazine")
-	if code != 0 || !strings.Contains(out, "school year") {
+	out, _, code := runCLI(t, srv.URL, "", "search", "--full", "sample", "poster")
+	if code != 0 || !strings.Contains(out, "purple lighthouse") {
 		t.Fatalf("--full should print the long preview: %s", out)
 	}
 }
@@ -57,11 +57,11 @@ func TestSearchFullFlagPrintsTheLongPreview(t *testing.T) {
 func TestSearchRejectsUnknownFlagsAnywhereAndAcceptsLimit(t *testing.T) {
 	hit := false
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) { hit = true; _, _ = io.WriteString(w, briefSearchBody) })
-	_, errOut, code := runCLI(t, srv.URL, "", "search", "Howden", "--limitt", "15")
+	_, errOut, code := runCLI(t, srv.URL, "", "search", "Acme", "--limitt", "15")
 	if code != 2 || hit || !strings.Contains(errOut, "unknown flag --limitt") {
 		t.Fatalf("a trailing unknown flag must be refused, not searched for: code=%d hit=%v stderr=%s", code, hit, errOut)
 	}
-	_, errOut, code = runCLI(t, srv.URL, "", "search", "Howden", "--limit", "15")
+	_, errOut, code = runCLI(t, srv.URL, "", "search", "Acme", "--limit", "15")
 	if code != 0 {
 		t.Fatalf("--limit should alias -n: %s", errOut)
 	}
@@ -70,14 +70,14 @@ func TestSearchRejectsUnknownFlagsAnywhereAndAcceptsLimit(t *testing.T) {
 		MaxResults int    `json:"max_results"`
 	}
 	_ = json.Unmarshal(srv.lastBody, &input)
-	if input.Query != "Howden" || input.MaxResults != 15 {
+	if input.Query != "Acme" || input.MaxResults != 15 {
 		t.Fatalf("input = %#v", input)
 	}
 }
 
 func TestContextCommandNamesColumnsAndPrintsOneLinePerEvent(t *testing.T) {
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"data":{"ref":"slack_message:zrl|T|C|1.0","before":2,"after":3,"total_rows":2,"rows":[{"adapter":"slack_message","event_id":"zrl|T|C|1.0","priority":"direct","occurred_at":"2026-08-13T15:38:16.040079Z","actor":"sam","title":"","snippet":"fallout postcards? magazines and t-shirt?"},{"adapter":"slack_message","event_id":"zrl|T|C|2.0","priority":"direct","occurred_at":"2026-08-13T15:41:08Z","actor":"lee","title":"","snippet":"are these the mini magazines perhaps?"}]}}`)
+		_, _ = io.WriteString(w, `{"data":{"ref":"slack_message:zrl|T|C|1.0","before":2,"after":3,"total_rows":2,"rows":[{"adapter":"slack_message","event_id":"zrl|T|C|1.0","priority":"direct","occurred_at":"2026-01-02T15:38:00Z","actor":"sam","title":"","snippet":"is the blue sample ready?"},{"adapter":"slack_message","event_id":"zrl|T|C|2.0","priority":"direct","occurred_at":"2026-01-02T15:41:00Z","actor":"lee","title":"","snippet":"yes, the blue sample is ready"}]}}`)
 	})
 	out, errOut, code := runCLI(t, srv.URL, "", "context", "slack_message:zrl|T|C|1.0", "--before", "2", "-a", "3")
 	if code != 0 || errOut != "" {
@@ -97,7 +97,7 @@ func TestContextCommandNamesColumnsAndPrintsOneLinePerEvent(t *testing.T) {
 	if input.Ref != "slack_message:zrl|T|C|1.0" || input.Before != 2 || input.After != 3 {
 		t.Fatalf("input = %#v", input)
 	}
-	want := "Context: slack_message:zrl|T|C|1.0 (2 before, 3 after) — 2 events\n2026-08-13 15:38 · direct · sam — fallout postcards? magazines and t-shirt?\n2026-08-13 15:41 · direct · lee — are these the mini magazines perhaps?\n"
+	want := "Context: slack_message:zrl|T|C|1.0 (2 before, 3 after) — 2 events\n2026-01-02 15:38 · direct · sam — is the blue sample ready?\n2026-01-02 15:41 · direct · lee — yes, the blue sample is ready\n"
 	if out != want {
 		t.Fatalf("out = %q\nwant %q", out, want)
 	}

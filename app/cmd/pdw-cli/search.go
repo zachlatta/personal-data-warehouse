@@ -225,7 +225,7 @@ func runSearch(client *cliclient.Client, args []string, stdout, stderr io.Writer
 //
 // A flag the command does not define is an ERROR wherever it appears. It used
 // to be folded into the query when it came after the terms: `pdw search
-// "Howden" --limit 15` searched for the string "Howden --limit 15", the header
+// "Acme" --limit 15` searched for the string "Acme --limit 15", the header
 // said so, and two sessions ran three polluted searches each without noticing.
 func searchFlagsFirst(fs *flag.FlagSet, args []string) ([]string, error) {
 	return flagsFirst(fs, args, "search")

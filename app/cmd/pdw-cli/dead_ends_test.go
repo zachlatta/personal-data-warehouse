@@ -18,14 +18,14 @@ func TestUnknownFlagNamesTheFlagThatWorks(t *testing.T) {
 		want string
 	}{
 		// --query: 5 calls in 5 sessions; the query is the positional argument.
-		{[]string{"search", "--query", "Howden"}, "pdw search [flags] '<words>'"},
-		{[]string{"search", "--table", "base_gmail.messages", "Howden"}, "--source"},
+		{[]string{"search", "--query", "Acme"}, "pdw search [flags] '<words>'"},
+		{[]string{"search", "--table", "base_gmail.messages", "Acme"}, "--source"},
 		// --after: 7 sessions in the week to 2026-11-23. Only --since exists (C9).
-		{[]string{"search", "--after", "2026-11-01", "Howden"}, "use --since"},
-		{[]string{"search", "--from", "7d", "Howden"}, "--since"},
-		{[]string{"search", "--start", "2026-11-01", "Howden"}, "--since"},
+		{[]string{"search", "--after", "2026-11-01", "Acme"}, "use --since"},
+		{[]string{"search", "--from", "7d", "Acme"}, "--since"},
+		{[]string{"search", "--start", "2026-11-01", "Acme"}, "--since"},
 		// A near-miss spelling is answered with the closest real flag.
-		{[]string{"search", "Howden", "--priorty", "self"}, "--priority"},
+		{[]string{"search", "Acme", "--priorty", "self"}, "--priority"},
 	} {
 		hit = false
 		_, errOut, code := runCLI(t, srv.URL, "", tc.args...)
