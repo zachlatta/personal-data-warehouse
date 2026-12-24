@@ -1,0 +1,10 @@
+# The checks a V2 Intelligence run's gates need at its commit: those AGENTS.md asks for before a
+# change is done. The runner runs them on a scratch checkout, with environment.yaml's settings.
+checks:
+  - name: go-lint
+    run: scripts/go_lint.sh
+    timeout: 60m
+  - name: test
+    run: uv run --frozen pytest -q -rs
+    timeout: 2h
+    heavy: true
