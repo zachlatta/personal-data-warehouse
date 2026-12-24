@@ -1340,18 +1340,25 @@ def _github_json(path: str) -> dict | None:
 
 
 def latest_github_suite_run() -> tuple[float, str, str] | None:
-    """(seconds, commit, finished) of the test step in main's newest green run."""
+    """(seconds, commit, finished) of the tests in main's newest green run.
+
+    The suite runs in parts on separate machines, so its time is from the first
+    part's start to the last part's end; one part's own time says nothing.
+    """
     runs = _github_json(f"workflows/{SUITE_WORKFLOW}/runs?branch=main&status=success&per_page=1")
     if not runs or not runs.get("workflow_runs"):
         return None
     run = runs["workflow_runs"][0]
     jobs = _github_json(f"runs/{run['id']}/jobs?per_page=100")
-    for job in (jobs or {}).get("jobs", []):
-        for step in job.get("steps") or []:
-            if step["name"] == SUITE_STEP and step.get("started_at") and step.get("completed_at"):
-                took = datetime.fromisoformat(step["completed_at"]) - datetime.fromisoformat(step["started_at"])
-                return took.total_seconds(), str(run["head_sha"])[:8], str(step["completed_at"])
-    return None
+    parts = [
+        step for job in (jobs or {}).get("jobs", []) for step in job.get("steps") or [] if step["name"] == SUITE_STEP
+    ]
+    if not parts or not all(step.get("started_at") and step.get("completed_at") for step in parts):
+        return None
+    started = min(datetime.fromisoformat(step["started_at"]) for step in parts)
+    finished = max((step["completed_at"] for step in parts), key=datetime.fromisoformat)
+    took = datetime.fromisoformat(finished) - started
+    return took.total_seconds(), str(run["head_sha"])[:8], str(finished)
 
 
 def c31_fast_test_suite() -> Verdict:

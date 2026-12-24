@@ -19,7 +19,7 @@ Development practices:
   For a count or a known status table, SQL first is right (still check columns first).
   Pass this rule to every worker.
 * Before finishing a change, run `uv run pytest`, the canonical full local verification command
-  and the gate (CI runs it too). With no `POSTGRES_DATABASE_URL` it provisions the
+  and the gate (GitHub runs it as 17 parts behind one job, `Contract suites`; `tests/ci_parts.py`). With no `POSTGRES_DATABASE_URL` it provisions the
   extension-complete warehouse Postgres itself; an explicitly configured test URL is reused
   (refused if it already holds the warehouse). It builds/reuses the managed agent image (tag
   hashes only what the image bakes in; one build per tag under an flock; see the README) and

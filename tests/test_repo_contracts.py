@@ -49,6 +49,8 @@ from personal_data_warehouse.timeline import (
     TIMELINE_TABLE_COVERAGE,
 )
 
+from tests import ci_parts
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 AGENTS_MD = REPO_ROOT / "AGENTS.md"
 # Per-source and incident detail moved out of AGENTS.md on 2026-10-01 (C12):
@@ -180,49 +182,37 @@ def test_ci_runs_the_go_strictness_wall() -> None:
 
 
 def test_ci_runs_the_database_backed_contract_suites() -> None:
-    """CI must run the whole suite, or explicitly name every contract suite.
+    """CI runs the whole suite, in parts, and one job fails unless all of it ran.
 
-    Naming a curated list was the earlier gate, back when two pre-existing
-    failures kept the tree from running green on a fresh database. Both are
-    fixed, so the workflow now runs everything — which is strictly stronger,
-    because a contract suite nobody remembered to add to the list is exactly
-    the one that rots. Accept either shape so the guardrail keeps meaning
-    something if the tree ever has to be narrowed again.
+    There is no list of suites to forget one from: `tests/ci_parts.py` puts every
+    test file in the checkout in a part, and the gate compares what the parts
+    collected with what they finished. What is left to check here is that the
+    workflow starts every part, that a part cannot fail quietly, and that the
+    gate runs whatever happened to the parts.
     """
-    workflow = _workflow(PYTHON_TESTS_WORKFLOW)
-    steps = workflow["jobs"]["contracts"]["steps"]
-    pytest_runs = [
-        str(step.get("run") or "").strip()
-        for step in steps
-        if "pytest" in str(step.get("run") or "")
-    ]
-    assert pytest_runs, "the contracts job does not run pytest"
+    jobs = _workflow(PYTHON_TESTS_WORKFLOW)["jobs"]
+    tests, gate = jobs["tests"], jobs["contracts"]
 
-    # Strip shell comment lines inside `run:` blocks so a comment mentioning a
-    # flag or suite cannot satisfy the check if the actual command omits it.
-    command_lines = [
-        line.strip()
-        for run in pytest_runs
-        for line in run.splitlines()
-        if line.strip() and not line.strip().startswith("#")
-    ]
-    assert any("--durations=20" in line for line in command_lines), (
-        "CI's pytest command must pass --durations=20 so slowdowns show early"
-    )
-    runs_everything = any(
-        line in {"uv run pytest -q -rs --durations=20", "uv run pytest -q -rs", "uv run pytest -q"}
-        for line in command_lines
-    )
-    if runs_everything:
-        return
-    command_text = "\n".join(command_lines)
-    for suite in (
-        "tests/test_timeline.py",
-        "tests/test_pipeline_health.py",
-        "tests/test_schema_reorg_contract.py",
-        "tests/test_repo_contracts.py",
-    ):
-        assert suite in command_text, f"{suite} is not run by the Python CI workflow"
+    assert tests["strategy"]["matrix"] == {"part": ci_parts.part_names()}
+    assert tests["strategy"]["fail-fast"] is False, "one failed part would cancel the others' tests"
+    for job in (tests, gate):
+        for scope in (job, *job["steps"]):
+            assert "continue-on-error" not in scope, "a failure must stay a failure"
+    assert "if" not in tests
+
+    [suite] = [step for step in tests["steps"] if step.get("name") == "Test suite"]
+    assert "if" not in suite
+    assert suite["run"] == (
+        "uv run pytest -q -rs --durations=20 --part=${{ matrix.part }} --part-report=part-reports"
+    ), "the parts run the plain suite command: no selection, and --durations=20 so slowdowns show early"
+
+    assert gate["needs"] == "tests" and gate["if"] == "always()"
+    commands = {step["run"]: step.get("if") for step in gate["steps"] if "run" in step}
+    # `result` is `success` only if every part succeeded: not failure, cancelled or skipped.
+    assert commands == {
+        'test "${{ needs.tests.result }}" = success': None,
+        "python3 tests/ci_parts.py gate part-reports": "always()",
+    }
 
 
 # ---------------------------------------------------------------------------

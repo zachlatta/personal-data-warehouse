@@ -12,6 +12,11 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      save_caches:
+        description: Also save the caches later runs of this branch start from
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -83,116 +88,223 @@ jobs:
       - name: Mutation worker model
         run: uv run python -m tests.formal.mutation_worker_model
 
-  contracts:
-    name: Contract suites
+  # The WHOLE tree, against a real Postgres with the real search extensions,
+  # split over machines (tests/ci_parts.py plans who runs what and proves in
+  # the gate below that every collected test ran exactly once). One free runner
+  # has 4 CPUs and the suite needs about 20 CPU-minutes.
+  tests:
+    name: Tests (${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      # A failure must not hide what the other parts would have found.
+      fail-fast: false
+      matrix:
+        part:
+          - python-1
+          - python-2
+          - python-3
+          - python-4
+          - python-5
+          - python-6
+          - python-7
+          - python-8
+          - python-9
+          - python-10
+          - python-11
+          - python-12
+          - go-1
+          - go-2
+          - gosuite-1
+          - gosuite-2
+          - image
     env:
       # The warehouse's own Postgres image, published by
       # .github/workflows/postgres-pgbackrest-image.yml. Leaving
       # POSTGRES_DATABASE_URL unset lets PostgresTestRuntime own the throwaway
-      # container on tmpfs (fsync, synchronous_commit, full_page_writes,
-      # autovacuum and jit off; wal_level=minimal) and enables per-worker
-      # databases, cluster-shared schema templates, warm slots, and direct
-      # container IP connections — the same fast path local runs use. Keeping
-      # the container persistent for the job lifetime also keeps
-      # `docker logs pdw-postgres` available on failure.
+      # container on tmpfs, with schema templates and warm slots: the same fast
+      # path local runs use. Persistent, so `docker logs pdw-postgres` still
+      # answers after a failure.
       PDW_POSTGRES_IMAGE: ghcr.io/zachlatta/personal-data-warehouse-postgres-pgbackrest:latest
       PDW_TEST_PG_PERSISTENT: "1"
       PDW_TEST_PG_CONTAINER: pdw-postgres
       # max_connections: accesstokens' TestPostgresStoreEnforcesTheIssuersChildLimits
       # mints 220 children concurrently through an unbounded database/sql pool.
       PDW_TEST_PG_MAX_CONNECTIONS: "400"
+      # The setup script synced the environment from the lock file.
+      UV_NO_SYNC: "1"
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      # poppler-utils supplies pdftoppm, which the attachment/manual-finance
-      # extraction path shells out to for image-only PDFs. Without it
-      # render_pdf_pages raises a bare RuntimeError instead of the domain
-      # AttachmentPreparationError and the enrichment tests fail. Install the
-      # binary rather than softening the exception: in production a missing
-      # pdftoppm is a broken deployment, and it must stay loud rather than be
-      # mistaken for a permanently unreadable document and dropped by the
-      # retry cap.
-      - name: Install PDF rendering tools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils
-
-      # Pre-pull before pytest so image download time is visible separately from
-      # the test step; PostgresTestRuntime starts pdw-postgres and verifies the
-      # search extensions (vector, pg_trgm, pg_textsearch) before tests run.
-      - name: Pull warehouse Postgres image
-        run: docker pull "$PDW_POSTGRES_IMAGE"
-
-      # tests/test_go_suite.py runs go test ./... inside the suite.
-      - uses: actions/setup-go@v6
+      # uv, its Python and the installed dependencies with their bytecode, saved
+      # by the `caches` job below. A miss installs them the ordinary way.
+      - name: Restore the Python environment
+        id: python-env
+        uses: actions/cache/restore@v4
         with:
-          go-version-file: app/go.mod
-          cache-dependency-path: app/go.sum
+          path: |
+            ~/.local/bin/uv
+            ~/.local/share/uv/python
+            .venv
+          key: test-python-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml', '.python-version') }}
 
       - name: Install uv
+        if: steps.python-env.outputs.cache-hit != 'true'
         uses: astral-sh/setup-uv@v6
+
+      # Compiled packages and modules only: the suite passes -count=1 in CI, so
+      # no Go test is ever skipped because an earlier run passed it.
+      - name: Restore the Go build cache
+        if: startsWith(matrix.part, 'go')
+        uses: actions/cache/restore@v4
         with:
-          enable-cache: true
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: test-go-${{ runner.os }}-${{ hashFiles('app/**') }}
+          restore-keys: test-go-${{ runner.os }}-
 
-      - name: Sync dependencies
-        run: uv sync --frozen
-
-      # Cache the content-addressed managed agent Docker image built by
-      # tests/test_agent_runner_live.py (keyed on default_agent_docker_image(),
-      # which hashes the Dockerfile, entrypoint, and CLI inputs). A cache miss
-      # builds and tests the image fresh; a hit avoids a ~2-minute rebuild.
-      - name: Compute agent image tag
-        id: agent-image
-        run: |
-          tag=$(uv run python -c 'from personal_data_warehouse.agent_runner import default_agent_docker_image; print(default_agent_docker_image())')
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
-          echo "safe=${tag//[:\/]/_}" >> "$GITHUB_OUTPUT"
-
-      - name: Cache agent Docker image
-        id: agent-image-cache
-        uses: actions/cache@v4
+      # Docker's cache client needs these two; only actions are given them.
+      - name: Let the image build read the layer cache
+        if: matrix.part == 'image'
+        uses: actions/github-script@v8
         with:
-          path: ~/.cache/pdw-agent-image
-          key: pdw-agent-image-${{ runner.os }}-${{ steps.agent-image.outputs.tag }}
+          script: |
+            for (const name of ['ACTIONS_RESULTS_URL', 'ACTIONS_RUNTIME_TOKEN']) core.exportVariable(name, process.env[name] || '')
 
-      - name: Load cached agent Docker image
-        if: steps.agent-image-cache.outputs.cache-hit == 'true'
-        run: |
-          set -euo pipefail
-          archive="$HOME/.cache/pdw-agent-image/${{ steps.agent-image.outputs.safe }}.tar.zst"
-          if [ -f "$archive" ]; then
-            if ! zstd -dc "$archive" | docker load; then
-              echo "::warning::Failed to load cached agent Docker image ($archive); tests will rebuild it."
-            fi
-          fi
+      - name: Set up this part
+        run: scripts/ci_test_setup.sh "${{ matrix.part }}"
 
-      # The WHOLE tree, against a real Postgres with the real search
-      # extensions. Run everything rather than a curated list: a contract nobody
-      # thought to put on the list is exactly the one that rots. `--durations=20`
-      # (alongside conftest's worker-count summary) keeps regressions visible in
-      # every run log.
       - name: Test suite
-        run: uv run pytest -q -rs --durations=20
+        run: uv run pytest -q -rs --durations=20 --part=${{ matrix.part }} --part-report=part-reports
 
-      - name: Save built agent Docker image to cache
-        if: success() && steps.agent-image-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          tag="${{ steps.agent-image.outputs.tag }}"
-          if docker image inspect "$tag" >/dev/null 2>&1; then
-            cache_dir="$HOME/.cache/pdw-agent-image"
-            archive="$cache_dir/${{ steps.agent-image.outputs.safe }}.tar.zst"
-            tmp="$(mktemp "$HOME/pdw-agent-image.XXXXXX.tar.zst")"
-            trap 'rm -f "$tmp"' EXIT
-            mkdir -p "$cache_dir"
-            if docker save "$tag" | zstd -T0 -3 -f -o "$tmp"; then
-              mv -f "$tmp" "$archive"
-            else
-              echo "::warning::Failed to save agent Docker image ($tag) to cache; continuing without caching."
-            fi
-          fi
+      - name: Upload the part's report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.part }}
+          path: part-reports
+          if-no-files-found: error
+          overwrite: true # a re-run of a failed part replaces its report
 
       - name: Postgres logs on failure
         if: failure()
         run: docker logs pdw-postgres || true
+
+  # The suite's one overall result. It runs whatever happened to the parts, and
+  # fails if any part failed, was cancelled, was skipped or lost a test.
+  contracts:
+    name: Contract suites
+    needs: tests
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Every part succeeded
+        run: test "${{ needs.tests.result }}" = success
+
+      - name: Check out repository
+        if: always()
+        uses: actions/checkout@v6
+
+      - name: Download the parts' reports
+        if: always()
+        uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          path: part-reports
+
+      - name: Every test ran exactly once
+        if: always()
+        run: python3 tests/ci_parts.py gate part-reports
+
+  # What later runs start from. Nothing waits for these, and a failure here says
+  # nothing about the suite. A run on main serves every branch. They start last:
+  # the account runs about twenty machines at once, and three more beside the
+  # tests kept four parts waiting 40 s for one.
+  caches:
+    name: Save ${{ matrix.cache }} cache
+    needs: contracts
+    if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || inputs.save_caches) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        cache: [python, go, image]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Look for the Python environment
+        id: python-env
+        if: matrix.cache == 'python'
+        uses: actions/cache/restore@v4
+        with:
+          lookup-only: true
+          path: |
+            ~/.local/bin/uv
+            ~/.local/share/uv/python
+            .venv
+          key: test-python-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml', '.python-version') }}
+
+      - name: Install uv
+        if: matrix.cache == 'python' && steps.python-env.outputs.cache-hit != 'true'
+        uses: astral-sh/setup-uv@v6
+
+      - name: Build the Python environment
+        if: matrix.cache == 'python' && steps.python-env.outputs.cache-hit != 'true'
+        run: |
+          UV_PYTHON_PREFERENCE=only-managed uv sync --frozen --compile-bytecode
+          install -D "$(command -v uv)" ~/.local/bin/uv
+
+      - name: Save the Python environment
+        if: matrix.cache == 'python' && steps.python-env.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.local/bin/uv
+            ~/.local/share/uv/python
+            .venv
+          key: ${{ steps.python-env.outputs.cache-primary-key }}
+
+      - name: Look for the Go build cache
+        id: go-cache
+        if: matrix.cache == 'go'
+        uses: actions/cache/restore@v4
+        with:
+          lookup-only: true
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: test-go-${{ runner.os }}-${{ hashFiles('app/**') }}
+
+      # From nothing, so the cache holds what this tree needs and no more.
+      - name: Compile the Go suite
+        if: matrix.cache == 'go' && steps.go-cache.outputs.cache-hit != 'true'
+        working-directory: app
+        run: |
+          go test -count=1 -run '^$' ./... > /dev/null
+          find ~/go/pkg/mod/cache/download -name '*.zip' -delete
+
+      - name: Save the Go build cache
+        if: matrix.cache == 'go' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+      - name: Let the image build use the layer cache
+        if: matrix.cache == 'image'
+        uses: actions/github-script@v8
+        with:
+          script: |
+            for (const name of ['ACTIONS_RESULTS_URL', 'ACTIONS_RUNTIME_TOKEN']) core.exportVariable(name, process.env[name] || '')
+
+      - name: Save the agent image's layers
+        if: matrix.cache == 'image'
+        run: scripts/ci_agent_image.sh save

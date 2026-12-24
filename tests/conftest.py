@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
@@ -10,6 +11,7 @@ from typing import TYPE_CHECKING
 import pytest
 from dotenv import load_dotenv
 
+from tests import ci_parts
 from tests.local_test_runtime import (
     OWNED_POSTGRES_URL_ENV,
     ActiveDatabase,
@@ -41,6 +43,7 @@ if TYPE_CHECKING:
 _SUBSCRIPTION_TESTS_ENABLED = pytest.StashKey[bool]()
 _XDIST_WORKERS = pytest.StashKey[int]()
 _POSTGRES_MODE = pytest.StashKey[str]()
+_PART_PLAN = pytest.StashKey[ci_parts.PartPlan]()
 
 PROXY_ENVIRONMENT_VARIABLES = tuple(
     spelling
@@ -92,10 +95,23 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=False,
         help="Skip disposable Postgres and all local Docker/subscription integration tests.",
     )
+    parser.addoption(
+        "--part",
+        choices=ci_parts.part_names(),
+        help="Run only this part of the suite (CI runs every part, one per machine; tests/ci_parts.py).",
+    )
+    parser.addoption(
+        "--part-report",
+        metavar="DIR",
+        help="With --part: write part-<name>.json, what this part collected, chose and finished.",
+    )
 
 
 def pytest_configure(config: pytest.Config) -> None:
     load_dotenv()
+    part = config.getoption("--part")
+    if part:
+        config.stash[_PART_PLAN] = ci_parts.PartPlan(part)
     unit_only = bool(config.getoption("--unit-only"))
     try:
         enabled = subscription_tests_enabled(os.environ)
@@ -259,7 +275,54 @@ def pytest_configure_node(node) -> None:
         node.workerinput["pdw_worksteal_workers"] = workercount
 
 
+def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
+    """Another part's file is never imported: collecting the whole suite costs
+    each worker several seconds."""
+    plan = config.stash.get(_PART_PLAN, None)
+    if plan is None or collection_path.suffix != ".py" or collection_path.name == "conftest.py":
+        return None
+    relpath = collection_path.relative_to(config.rootpath).as_posix()
+    return None if plan.owns_file(relpath) else True
+
+
+# What this part collected and chose, sent by each worker to the controller,
+# which writes the report.
+_PART_COLLECTED: set[str] = set()
+_PART_CHOSEN: set[str] = set()
+
+
+def _keep_this_parts_tests(config: pytest.Config, items: list[pytest.Item]) -> None:
+    plan = config.stash.get(_PART_PLAN, None)
+    if plan is None:
+        return
+    _PART_COLLECTED.update(item.nodeid for item in items)
+    chosen = plan.chosen(item.nodeid for item in items)
+    _PART_CHOSEN.update(chosen)
+    dropped = [item for item in items if item.nodeid not in chosen]
+    if dropped:
+        config.hook.pytest_deselected(items=dropped)
+        items[:] = [item for item in items if item.nodeid in chosen]
+
+
+def pytest_testnodedown(node, error) -> None:
+    output = getattr(node, "workeroutput", {})
+    _PART_COLLECTED.update(output.get("pdw_part_collected", ()))
+    _PART_CHOSEN.update(output.get("pdw_part_chosen", ()))
+
+
+def _write_part_report(config: pytest.Config) -> None:
+    directory = config.getoption("--part-report")
+    part = config.getoption("--part")
+    if not directory or not part:
+        return
+    path = Path(directory)
+    path.mkdir(parents=True, exist_ok=True)
+    payload = ci_parts.report_payload(part, _PART_COLLECTED, _PART_CHOSEN, _RUN_OUTCOMES, _RUN_DURATIONS)
+    (path / f"part-{part}.json").write_text(json.dumps(payload), encoding="utf-8")
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    _keep_this_parts_tests(config, items)
     unit_only = bool(config.getoption("--unit-only"))
     subscription_enabled = config.stash[_SUBSCRIPTION_TESTS_ENABLED]
     unit_only_skip = pytest.mark.skip(reason="--unit-only explicitly disables local integration tests")
@@ -280,7 +343,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     # them at 137s. Every worker reads the same cache file and the sort is
     # stable, so each still collects the identical order xdist requires.
     cache = getattr(config, "cache", None)  # absent under -p no:cacheprovider
-    durations = cache.get(_DURATIONS_CACHE_KEY, {}) if cache is not None else {}
+    durations = dict(ci_parts.load_weights()["tests"])  # a fresh checkout has no last run
+    durations.update(cache.get(_DURATIONS_CACHE_KEY, {}) if cache is not None else {})
     items.sort(
         key=lambda item: schedule_key(
             item.nodeid,
@@ -297,14 +361,26 @@ _DURATIONS_CACHE_KEY = "pdw/test-durations"
 # This run's per-test seconds (setup + call + teardown), filled on the xdist
 # controller or in a serial run; workers skip it so one process writes the cache.
 _RUN_DURATIONS: dict[str, float] = {}
+# Each test's verdict, only once it is over: a test whose worker died has none.
+_RUN_OUTCOMES: dict[str, str] = {}
 
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
     if not os.environ.get("PYTEST_XDIST_WORKER"):
         _RUN_DURATIONS[report.nodeid] = _RUN_DURATIONS.get(report.nodeid, 0.0) + float(report.duration)
+        if report.failed or (report.when == "teardown" and report.nodeid not in _RUN_OUTCOMES):
+            _RUN_OUTCOMES[report.nodeid] = "failed" if report.failed else "passed"
+        elif report.skipped:
+            _RUN_OUTCOMES.setdefault(report.nodeid, "skipped")
 
 
 def pytest_sessionfinish(session: pytest.Session) -> None:
+    if os.environ.get("PYTEST_XDIST_WORKER"):
+        output = session.config.workeroutput
+        output["pdw_part_collected"] = sorted(_PART_COLLECTED)
+        output["pdw_part_chosen"] = sorted(_PART_CHOSEN)
+    else:
+        _write_part_report(session.config)
     cache = getattr(session.config, "cache", None)
     if os.environ.get("PYTEST_XDIST_WORKER") or cache is None or not _RUN_DURATIONS:
         return

@@ -1186,6 +1186,24 @@ def test_c31_times_the_test_step_of_the_newest_run(monkeypatch) -> None:
     assert contract_audit.latest_github_suite_run() is None
 
 
+def test_c31_times_a_split_suite_from_its_first_part_to_its_last(monkeypatch) -> None:
+    def part(name: str, started: str, completed: str | None) -> dict:
+        return {"name": name, "steps": [{"name": "Test suite", "started_at": started, "completed_at": completed}]}
+
+    jobs = [
+        part("Tests (python-1)", "2026-12-01T00:00:10Z", "2026-12-01T00:00:30Z"),
+        part("Tests (image)", "2026-12-01T00:00:40Z", "2026-12-01T00:00:50Z"),
+        part("Tests (go-1)", "2026-12-01T00:00:05Z", "2026-12-01T00:00:35Z"),
+    ]
+    pages = {"runs?": {"workflow_runs": [{"id": 7, "head_sha": "abc12345def"}]}, "runs/7/jobs": {"jobs": jobs}}
+    monkeypatch.setattr(contract_audit, "_github_json",
+                        lambda path: next(page for part, page in pages.items() if part in path))
+    assert contract_audit.latest_github_suite_run() == (45.0, "abc12345", "2026-12-01T00:00:50Z")
+
+    jobs.append(part("Tests (go-2)", "2026-12-01T00:00:05Z", None))
+    assert contract_audit.latest_github_suite_run() is None, "a part without a time leaves the suite's time unknown"
+
+
 def test_c31_step_name_is_the_workflows() -> None:
     path = contract_audit.REPO_ROOT / ".github/workflows" / contract_audit.SUITE_WORKFLOW
     jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].values()
