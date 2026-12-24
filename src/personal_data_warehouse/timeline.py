@@ -5631,6 +5631,7 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
         "one event per WHOOP Coach chat message; Zach's own words are self, the coach's background"
     ),
     "whoop_private_sync_state": _state("per-collection private-API scan watermark"),
+    "whoop_private_unserved_days": _state("days an outage catch-up asked WHOOP for and got nothing for"),
     "mcp_connections": _state("encrypted MCP proxy connection configuration and OAuth credentials; not synced source events"),
     "onepassword_connections": _state("encrypted 1Password Service Account connection configuration; not synced source events"),
     "app_access_tokens": _state("hashed bearer tokens issued beside PDW_SECRET_TOKEN and single-use cli_authorize codes; not synced source events"),

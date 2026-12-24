@@ -1049,6 +1049,16 @@ class WhoopPrivateSyncRunner:
                     config.cycles_page_limit,
                 )
             written += self._write_cycle_records(account=account, records=records, synced_at=synced_at)
+            if window.sync_type == "catch_up":
+                cycle_starts = [parse_pg_range(_mapping(record.get("cycle")).get("during"))[0] for record in records]
+                night_starts = [
+                    parse_pg_range(sleep.get("during"))[0]
+                    for record in records
+                    for sleep in _sequence(record.get("sleeps"))
+                    if not _bool_int(sleep.get("is_nap"))
+                ]
+                self._record_unserved_days("cycles", account, window, cycle_starts, synced_at)
+                self._record_unserved_days("sleeps", account, window, night_starts, synced_at)
         # Newest first, so a bounded follow-up collection spends its budget on
         # what was asked about most recently.
         self._workout_windows.sort(key=lambda item: item[1], reverse=True)
@@ -1191,6 +1201,7 @@ class WhoopPrivateSyncRunner:
         )
         written = 0
         for window in plan.windows:
+            served: set[datetime] = set()
             for slice_ in chunk_window(window, chunk):
                 payload = client.heart_rate(
                     user_id=identity.user_id,
@@ -1208,6 +1219,7 @@ class WhoopPrivateSyncRunner:
                     )
                     if slice_.start <= row["sample_at"] < slice_.end
                 ]
+                served.update(row["sample_at"] for row in rows)
                 if rows:
                     self._warehouse.replace_whoop_private_heart_rate_samples(
                         account=config.account,
@@ -1216,6 +1228,8 @@ class WhoopPrivateSyncRunner:
                         rows=rows,
                     )
                     written += len(rows)
+            if window.sync_type == "catch_up":
+                self._record_unserved_days("heart_rate", config.account, window, served, synced_at)
         self._covered_until["heart_rate"] = plan.covered_until
         return written, plan.sync_type, plan.next_cursor
 
@@ -1695,6 +1709,24 @@ class WhoopPrivateSyncRunner:
         return written, "snapshot", synced_at
 
     # -- plumbing ------------------------------------------------------
+
+    def _record_unserved_days(
+        self, kind: str, account: str, window: SyncWindow, served_at: Iterable[datetime], synced_at: datetime
+    ) -> None:
+        """Say which UTC days of a catch-up step WHOOP answered with nothing.
+
+        A step is read once, so this is the only record that the day was asked
+        for, and the health check stops reporting such a day as a gap. The day
+        the step ends in is the next step's to judge, once all of it is read. A
+        day whose earlier hours are stored is present, whatever is recorded.
+        """
+        served = {moment.astimezone(UTC).date() for moment in served_at}
+        last_day = window.end.astimezone(UTC).date()
+        asked = {date.fromisoformat(day) for day in local_days([window], timedelta(0))} - {last_day}
+        if asked - served:
+            self._warehouse.record_whoop_private_unserved_days(
+                account=account, kind=kind, days=sorted(asked - served), asked_at=synced_at
+            )
 
     def _plan(
         self,

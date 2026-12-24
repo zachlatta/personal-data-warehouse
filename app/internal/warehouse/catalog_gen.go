@@ -352,6 +352,7 @@ var Objects = []CatalogObject{
 	{ID: "alice_voice_recordings_sync_state", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "alice_voice_recordings_sync_state", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "whoop_sync_state", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "whoop_sync_state", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "whoop_private_sync_state", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "whoop_private_sync_state", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
+	{ID: "whoop_private_unserved_days", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "whoop_private_unserved_days", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "plaid_sync_state", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "plaid_sync_state", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "simplefin_sync_state", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "simplefin_sync_state", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "slack_sync_state", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "slack_sync_state", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},

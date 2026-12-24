@@ -432,6 +432,140 @@ def test_an_older_observation_never_overwrites_a_newer_one(warehouse):
     assert _health(warehouse)[("gmail", "a@x.test")]["upstream_newest_id"] == "new"
 
 
+def _seed_whoop_days(wh, *, now, public=range(1, 41), private=None, heart_rate=None, sleeps=None, state="SCORED"):
+    """One cycle, night and heart-rate reading a day in both WHOOP feeds; ages in days before ``now``."""
+    private = public if private is None else private
+    start = {age: now - timedelta(days=age, minutes=5) for age in (0, *public)}
+    for age in (0, *public):
+        wh._command(
+            "INSERT INTO @whoop_cycles (account, cycle_id, start_at, score_state) VALUES ('w@x.test', %s, %s, %s)",
+            (str(age), start[age], state),
+        )
+        wh._command(
+            "INSERT INTO @whoop_sleeps (account, sleep_id, start_at, score_state) VALUES ('w@x.test', %s, %s, %s)",
+            (str(age), start[age], state),
+        )
+    for table, id_column, time_column, ages in (
+        ("whoop_private_cycles", "cycle_id", "start_at", private),
+        ("whoop_private_sleeps", "activity_id", "start_at", private if sleeps is None else sleeps),
+        ("whoop_private_heart_rate_samples", None, "sample_at", private if heart_rate is None else heart_rate),
+    ):
+        for age in (0, *ages):
+            columns = f"account, {id_column}, {time_column}" if id_column else f"account, {time_column}"
+            values = ("w@x.test", str(age), start[age]) if id_column else ("w@x.test", start[age])
+            marks = ", ".join(["%s"] * len(values))
+            wh._command(f"INSERT INTO @{table} ({columns}) VALUES ({marks})", values)
+    _observe(wh, "whoop_private", "w@x.test", newest_at=start[0], observed_at=now)
+
+    def day(age: int) -> str:
+        return start[age].date().isoformat()
+
+    return day
+
+
+def _whoop_private(wh) -> dict:
+    return _health(wh)[("whoop_private", "w@x.test")]
+
+
+def test_a_hole_behind_a_fresh_newest_row_is_reported_by_day(warehouse):
+    """The newest cycle landed, so newest-against-newest reads ok over a hole of any length."""
+    _provision_everything(warehouse)
+    present = [age for age in range(1, 41) if not 10 <= age <= 15]
+    day = _seed_whoop_days(
+        warehouse,
+        now=datetime.now(tz=UTC),
+        private=present,
+        heart_rate=[age for age in present if age != 20],
+        sleeps=[age for age in present if age != 9],
+    )
+
+    row = _whoop_private(warehouse)
+    assert (row["status"], row["landed"]) == ("failing", 1)
+    assert row["status_reason"] == (
+        "days the public WHOOP feed has and base_whoop_private does not:"
+        f" cycles {day(15)} to {day(10)};"
+        f" heart_rate {day(20)}, {day(15)} to {day(10)};"
+        f" sleeps {day(15)} to {day(9)}"
+    )
+
+    # The pipeline's own row on /pipelines carries the verdict and the days.
+    PipelineHealthCollector(warehouse).run()
+    [health] = warehouse._query_dicts(
+        "SELECT sla_detector_status, sla_detector_reason FROM @marts_pipeline_health"
+        " WHERE pipeline = 'whoop_private'"
+    )
+    assert health["sla_detector_status"] == "failing"
+    assert f"cycles {day(15)} to {day(10)}" in health["sla_detector_reason"]
+
+
+def test_a_full_window_of_whoop_days_is_ok(warehouse):
+    _provision_everything(warehouse)
+    _seed_whoop_days(warehouse, now=datetime.now(tz=UTC))
+    row = _whoop_private(warehouse)
+    assert (row["status"], row["status_reason"]) == ("ok", None)
+
+
+def test_a_day_without_strap_data_in_either_feed_is_not_a_gap(warehouse):
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC)
+    worn = [age for age in range(1, 41) if not 10 <= age <= 15]
+    _seed_whoop_days(warehouse, now=now, public=worn)
+    # A day WHOOP opened a cycle for and could not score had no strap data either.
+    warehouse._command(
+        "INSERT INTO @whoop_cycles (account, cycle_id, start_at, score_state)"
+        " VALUES ('w@x.test', 'unscored', %s, 'UNSCORABLE')",
+        (now - timedelta(days=12),),
+    )
+    # The private feed never carried every nap, and a nap is not a night.
+    warehouse._command(
+        "INSERT INTO @whoop_sleeps (account, sleep_id, start_at, nap, score_state)"
+        " VALUES ('w@x.test', 'nap', %s, 1, 'SCORED')",
+        (now - timedelta(days=13),),
+    )
+    row = _whoop_private(warehouse)
+    assert (row["status"], row["status_reason"]) == ("ok", None)
+
+
+def test_whoop_days_still_landing_or_older_than_the_window_are_not_gaps(warehouse):
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC)
+    _seed_whoop_days(warehouse, now=now, public=range(1, 71), private=range(1, 60))
+    # A cycle that opened hours ago on a day the private feed has not reached.
+    warehouse._command("DELETE FROM @whoop_private_sleeps WHERE activity_id = '0'")
+    warehouse._command("DELETE FROM @whoop_private_heart_rate_samples WHERE sample_at > %s", (now - timedelta(hours=1),))
+    row = _whoop_private(warehouse)
+    assert (row["status"], row["status_reason"]) == ("ok", None)
+
+
+def test_a_day_whoop_no_longer_serves_is_recorded_and_does_not_alarm(warehouse):
+    """The catch-up asked WHOOP for the day again and got nothing: said, not alarmed."""
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC)
+    present = [age for age in range(1, 41) if age not in (10, 11)]
+    day = _seed_whoop_days(warehouse, now=now, heart_rate=present)
+    warehouse.record_whoop_private_unserved_days(
+        account="w@x.test", kind="heart_rate", days=[(now - timedelta(days=11, minutes=5)).date()], asked_at=now
+    )
+
+    # One of the two days is still unexplained.
+    row = _whoop_private(warehouse)
+    assert row["status"] == "failing"
+    assert row["status_reason"] == (
+        f"days the public WHOOP feed has and base_whoop_private does not: heart_rate {day(10)};"
+        f" WHOOP served nothing for these when asked again (ops.whoop_private_unserved_days): heart_rate {day(11)}"
+    )
+
+    warehouse.record_whoop_private_unserved_days(
+        account="w@x.test", kind="heart_rate", days=[(now - timedelta(days=10, minutes=5)).date()], asked_at=now
+    )
+    row = _whoop_private(warehouse)
+    assert row["status"] == "ok"
+    assert row["status_reason"] == (
+        "WHOOP served nothing for these when asked again (ops.whoop_private_unserved_days):"
+        f" heart_rate {day(11)} to {day(10)}"
+    )
+
+
 def test_the_collector_writes_each_sources_detector_verdict_or_exemption(warehouse):
     _provision_everything(warehouse)
     now = datetime.now(tz=UTC)

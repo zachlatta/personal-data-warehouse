@@ -9,7 +9,7 @@ from the dark days is stored.
 from __future__ import annotations
 
 from collections import Counter
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -123,6 +123,14 @@ class SimulatedWhoop(FakeWhoopPrivateClient):
 
 class StatefulWarehouse(FakeWhoopPrivateWarehouse):
     """The fake warehouse, with what one run wrote visible to the next."""
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        #: kind -> the days WHOOP was asked for again and had nothing for.
+        self.unserved_days: dict[str, set[date]] = {}
+
+    def record_whoop_private_unserved_days(self, *, account, kind, days, asked_at):
+        self.unserved_days.setdefault(kind, set()).update(days)
 
     def insert_whoop_private_sync_state(self, **row):
         super().insert_whoop_private_sync_state(**row)
@@ -412,3 +420,31 @@ def test_a_step_never_leaves_a_remainder_too_short_to_look_like_an_outage() -> N
         )
         remainder = NOW - plan.covered_until
         assert remainder == timedelta(0) or remainder > timedelta(hours=1)
+
+
+def test_a_catch_up_records_the_days_whoop_served_nothing_for(monkeypatch) -> None:
+    """What the health check reads to tell a lost day from one nobody asked for."""
+    strap_off = (DARK + timedelta(days=4), DARK + timedelta(days=9))
+    account = Account(monkeypatch, strap_off=strap_off)
+    account.tick(DARK)
+    assert account.warehouse.unserved_days == {}, "a run with nothing to catch up records nothing"
+
+    account.ticks(NOW, 2)
+
+    # Worn until noon on the first day and from noon on the last.
+    first = strap_off[0].date()
+    between = {first + timedelta(days=days) for days in range(1, 5)}
+    recorded = account.warehouse.unserved_days
+    assert recorded["heart_rate"] == between
+    # That last day's cycle would have opened at 04:00, with the strap still off.
+    assert recorded["cycles"] == recorded["sleeps"] == between | {strap_off[1].date()}
+
+
+def test_a_catch_up_that_failed_records_no_lost_day(monkeypatch) -> None:
+    account = Account(monkeypatch, strap_off=(DARK + DAY, NOW - DAY))
+    account.tick(DARK)
+    account.whoop.failures["heart_rate"] = (20, WhoopPrivateRateLimitedError(retry_after=42))
+
+    account.tick(NOW)
+
+    assert "heart_rate" not in account.warehouse.unserved_days

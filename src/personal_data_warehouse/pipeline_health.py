@@ -2489,6 +2489,9 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
         note="WHOOP Coach chat history; quiet whenever Zach does not open the coach",
     ),
     "whoop_private_sync_state": _state("whoop_private", "updated_at"),
+    "whoop_private_unserved_days": _state(
+        "whoop_private", "asked_at", "days WHOOP had nothing for when a catch-up asked again"
+    ),
     "whoop_private_sessions": _state(
         "whoop_private", "updated_at", "rotating browser-session credential (24h access, 30d refresh)"
     ),
