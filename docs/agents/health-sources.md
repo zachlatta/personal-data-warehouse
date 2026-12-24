@@ -237,6 +237,17 @@ reading before the first gap of a day or more in the last sixty days, or the new
 WHOOP serves no past copy of: `health_tab`, `strength_prs`, `weekly_plan` and
 `achievements` have no row for those days.
 
+**A hole is reported by day, not only by the newest row.** The `whoop_private` row of
+`marts_ops.source_upstream_health` also compares the last sixty days with the public feed:
+every UTC day with a scored cycle in `base_whoop.cycles` needs a private cycle and heart
+rate, and every night in `base_whoop.sleeps` a private night (naps are left out, because the
+private feed never carried them all). A missing day reads `failing` once it is a day old, and
+`status_reason` names the kind and the days. A day with the strap off has no scored cycle in
+the public feed either, so it is not a gap. A day WHOOP answered with nothing when the
+catch-up asked again is recorded in `ops.whoop_private_unserved_days` (account, kind, day,
+`asked_at`): it no longer colours the status and stays named in `status_reason`. Any other
+gap stops being reported when it leaves the sixty days.
+
 **Only tables with no public equivalent reach `timeline.events`**, all under source
 `whoop_private`. They are the journal (`whoop_private_journal`, priority `self`, because
 Zach opened the app and answered the question himself) and the weekly Healthspan update

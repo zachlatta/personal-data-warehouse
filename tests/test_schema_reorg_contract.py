@@ -352,7 +352,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # clearances for automatic texts) and ops.uploader_heartbeat_history
         # (30-day check-in history for remote-device uploader heartbeats).
         # +1 ops: ops.agent_usage_daily, agent_usage by the day a session started.
-        "ops": 65,  # outgoing feed projection and script-run telemetry
+        # +1 ops: ops.whoop_private_unserved_days, the days WHOOP had nothing for
+        # when an outage catch-up asked again.
+        "ops": 66,  # outgoing feed projection and script-run telemetry
         # +1 private: push_devices, the iOS app's registered push tokens.
         # +1 private: private.search_benchmark_labels, the benchmark's labels kept
         # where a lost gitignored directory cannot take them (C8's stated gap).

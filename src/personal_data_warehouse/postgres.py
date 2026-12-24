@@ -245,6 +245,7 @@ from personal_data_warehouse.schema import (
     WHOOP_PRIVATE_SPORT_COLUMNS,
     WHOOP_PRIVATE_STRESS_SAMPLE_COLUMNS,
     WHOOP_PRIVATE_SYNC_STATE_COLUMNS,
+    WHOOP_PRIVATE_UNSERVED_DAY_COLUMNS,
     WHOOP_PRIVATE_WORKOUT_COLUMNS,
     WHOOP_PROFILE_COLUMNS,
     WHOOP_RECOVERY_COLUMNS,
@@ -1621,6 +1622,10 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
     "whoop_private_sync_state": TableSpec(
         WHOOP_PRIVATE_SYNC_STATE_COLUMNS,
         ("account", "collection"),
+    ),
+    "whoop_private_unserved_days": TableSpec(
+        WHOOP_PRIVATE_UNSERVED_DAY_COLUMNS,
+        ("account", "kind", "day"),
     ),
     # Browser history: one row per visit, keyed by the browser's own ids.
     "browser_history_visits": TableSpec(
@@ -4502,6 +4507,7 @@ TIMESTAMP_COLUMNS = {
     "last_run_at",
     "watermark_updated_at",
     "covered_until",
+    "asked_at",
     "linked_at",
     "consent_expiration_time",
     "posted_at",
@@ -5466,6 +5472,7 @@ _WHOOP_PRIVATE_TABLES = (
     "whoop_private_lab_results",
     "whoop_private_coach_messages",
     "whoop_private_sync_state",
+    "whoop_private_unserved_days",
     "whoop_private_sessions",
 )
 
@@ -15267,6 +15274,25 @@ class PostgresWarehouse:
             f"SELECT {', '.join(_identifier(column) for column in columns)} FROM @whoop_private_sync_state"
         )
         return {(str(row[0]), str(row[1])): dict(zip(columns, row, strict=True)) for row in rows}
+
+    def record_whoop_private_unserved_days(
+        self, *, account: str, kind: str, days: Iterable[date], asked_at: datetime
+    ) -> None:
+        """Remember the days WHOOP was asked for again and answered with nothing."""
+        self._insert_rows(
+            "whoop_private_unserved_days",
+            [
+                {
+                    "account": account,
+                    "kind": kind,
+                    "day": day,
+                    "asked_at": asked_at,
+                    "sync_version": int(_ensure_utc(asked_at).timestamp() * 1_000_000),
+                }
+                for day in days
+            ],
+            WHOOP_PRIVATE_UNSERVED_DAY_COLUMNS,
+        )
 
     def insert_whoop_private_sync_state(
         self,

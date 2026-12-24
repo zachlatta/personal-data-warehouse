@@ -2445,6 +2445,17 @@ WHOOP_PRIVATE_SYNC_STATE_COLUMNS = (
     "covered_until",
 )
 
+# Days a catch-up asked WHOOP for again and got nothing for: one row per kind
+# (cycles, sleeps, heart_rate) and UTC day. It tells a day that is lost from one
+# nobody asked for, which marts_ops.source_upstream_health reports as a gap.
+WHOOP_PRIVATE_UNSERVED_DAY_COLUMNS = (
+    "account",
+    "kind",
+    "day",
+    "asked_at",
+    "sync_version",
+)
+
 #: The captured browser session. This tuple is the Python half of a table the
 #: app also writes: ``app/internal/whoopsession/store.go`` creates the
 #: idempotent twin so the very first ``pdw whoop publish-session`` succeeds

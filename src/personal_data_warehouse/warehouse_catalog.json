@@ -3583,6 +3583,17 @@
       "secret": false
     },
     {
+      "id": "whoop_private_unserved_days",
+      "kind": "table",
+      "layer": "ops",
+      "domain": "ops",
+      "schema": "ops",
+      "name": "whoop_private_unserved_days",
+      "discoverable": false,
+      "query_access": "denied",
+      "secret": false
+    },
+    {
       "id": "plaid_sync_state",
       "kind": "table",
       "layer": "ops",

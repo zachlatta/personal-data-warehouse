@@ -360,6 +360,12 @@ comparison is one indexed lookup. On 2026-11-11 the Calendar API's `updated` mat
 `max(updated_at)` exactly on both calendars and the Gmail API's newest message matched
 `max(internal_date)` to the second on both mailboxes.
 
+**Newest against newest cannot see a hole behind a fresh row.** Where a second source
+witnesses the same days, a check also compares day by day over a bounded window
+(`UpstreamCheck.missing_days_sql`): any missing day reads `failing`, whatever the newest
+item says, and `status_reason` names the days. `whoop_private` against the public WHOOP feed
+is the one that does ([health sources](health-sources.md)).
+
 **A laptop that is asleep is `away`, not `unknown`.** One sleeping laptop used to turn every
 pipeline it shares with servers `unknown` while the servers went on reporting. A laptop's
 scope past its interval now reads `away`, with `away_since` and `status_reason`, and

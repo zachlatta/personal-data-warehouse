@@ -20,7 +20,9 @@ awake it is ``away`` instead (``LAPTOP_DEVICES``).
 
 Comparing the newest item rather than a count keeps every check one indexed
 lookup: the view runs live, on the ten-minute ``pipeline_health`` collection
-and on every ``/pipelines`` load.
+and on every ``/pipelines`` load. What it cannot see is a hole behind a newest
+item that landed, so a source with a second witness of the same days also
+compares day by day over a bounded window (``UpstreamCheck.missing_days_sql``).
 """
 
 from __future__ import annotations
@@ -90,6 +92,10 @@ LAPTOP_WAKE_GAP = HOUR
 MUSE_VM_OBSERVATION_INTERVAL = 26 * HOUR
 
 
+def _seconds(value: timedelta) -> int:
+    return int(value.total_seconds())
+
+
 @dataclass(frozen=True)
 class UpstreamCheck:
     """How one source's newest upstream item is matched against ``base_*``."""
@@ -122,6 +128,13 @@ class UpstreamCheck:
     #: How often a device's uploader for this source runs. Read only for a
     #: scope on a laptop, to say how soon after waking it must have looked.
     uploader_interval: timedelta = 5 * MINUTE
+    #: SQL for the days inside a bounded recent window that another witness of
+    #: observation ``o``'s scope has and PDW does not, as the words to report,
+    #: or NULL when there are none. Any such day reads ``failing``.
+    missing_days_sql: str = "NULL::text"
+    #: SQL for the missing days that are explained, as words, or NULL. They are
+    #: named in ``status_reason`` and do not colour the status.
+    explained_days_sql: str = "NULL::text"
 
     @property
     def laptop_grace(self) -> timedelta:
@@ -150,6 +163,72 @@ def _agent_session_check(pipeline: str, *, observation_interval: timedelta = HOU
             (device, max(observation_interval, LAPTOP_OBSERVATION_INTERVAL)) for device in LAPTOP_DEVICES
         ),
     )
+
+
+#: How far back the private WHOOP feed is compared with the public one, day by
+#: day. The same sixty days a database without a mark is searched for a hole.
+WHOOP_DAYS_WINDOW = timedelta(days=60)
+
+#: A day is compared once its cycle is this old: the feeds land minutes apart,
+#: and the strap may hand over its heart rate hours late.
+WHOOP_DAYS_SETTLE = timedelta(days=1)
+
+
+def _whoop_private_missing_days_sql(*, unserved: bool) -> str:
+    """Days the public WHOOP feed has and the private one does not, in words.
+
+    A day (the UTC date a cycle or night starts on) counts only when the public
+    feed has a scored cycle or night for it, so a day with the strap off is
+    absent from both and is no gap. Naps are left out: the private feed never
+    carried them all. ``unserved`` picks the missing days WHOOP was asked for
+    again and had nothing for, or the rest.
+    """
+    window = (
+        f"BETWEEN now() - make_interval(secs => {_seconds(WHOOP_DAYS_WINDOW)})"
+        f" AND now() - make_interval(secs => {_seconds(WHOOP_DAYS_SETTLE)})"
+    )
+    day_start = "(expected.day::timestamp AT TIME ZONE 'UTC')"
+    next_day = "((expected.day + 1)::timestamp AT TIME ZONE 'UTC')"
+    return f"""(SELECT string_agg(kinds.kind || ' ' || kinds.days, '; ' ORDER BY kinds.kind) FROM (
+            SELECT spans.kind, string_agg(
+                       CASE WHEN spans.first_day = spans.last_day THEN spans.first_day::text
+                            ELSE spans.first_day || ' to ' || spans.last_day END,
+                       ', ' ORDER BY spans.first_day) AS days
+            FROM (
+                SELECT gap.kind, min(gap.day) AS first_day, max(gap.day) AS last_day
+                FROM (
+                    SELECT expected.kind, expected.day,
+                           expected.day - (row_number() OVER (
+                               PARTITION BY expected.kind ORDER BY expected.day))::int AS span
+                    FROM (
+                        SELECT k.kind, (c.start_at AT TIME ZONE 'UTC')::date AS day
+                        FROM @whoop_cycles c CROSS JOIN (VALUES ('cycles'), ('heart_rate')) AS k(kind)
+                        WHERE c.account = o.scope AND c.score_state = 'SCORED' AND c.start_at {window}
+                        UNION
+                        SELECT 'sleeps', (s.start_at AT TIME ZONE 'UTC')::date
+                        FROM @whoop_sleeps s
+                        WHERE s.account = o.scope AND s.score_state = 'SCORED' AND s.nap = 0
+                          AND s.start_at {window}
+                    ) expected
+                    WHERE NOT CASE expected.kind
+                        WHEN 'cycles' THEN EXISTS (
+                            SELECT 1 FROM @whoop_private_cycles p WHERE p.account = o.scope
+                              AND p.start_at >= {day_start} AND p.start_at < {next_day})
+                        WHEN 'sleeps' THEN EXISTS (
+                            SELECT 1 FROM @whoop_private_sleeps p WHERE p.account = o.scope AND p.is_nap = 0
+                              AND p.start_at >= {day_start} AND p.start_at < {next_day})
+                        ELSE EXISTS (
+                            SELECT 1 FROM @whoop_private_heart_rate_samples p WHERE p.account = o.scope
+                              AND p.sample_at >= {day_start} AND p.sample_at < {next_day})
+                        END
+                      AND {"" if unserved else "NOT "}EXISTS (
+                        SELECT 1 FROM @whoop_private_unserved_days u
+                        WHERE u.account = o.scope AND u.kind = expected.kind AND u.day = expected.day)
+                ) gap
+                GROUP BY gap.kind, gap.span
+            ) spans
+            GROUP BY spans.kind
+        ) kinds)"""
 
 
 SOURCE_UPSTREAM_CHECKS: tuple[UpstreamCheck, ...] = (
@@ -261,6 +340,14 @@ SOURCE_UPSTREAM_CHECKS: tuple[UpstreamCheck, ...] = (
         pdw_newest_sql="""(SELECT max(c.start_at) FROM @whoop_private_cycles c WHERE c.account = o.scope)""",
         tolerance=2 * HOUR,
         observation_interval=2 * HOUR,
+        missing_days_sql=(
+            "'days the public WHOOP feed has and base_whoop_private does not: ' || "
+            + _whoop_private_missing_days_sql(unserved=False)
+        ),
+        explained_days_sql=(
+            "'WHOOP served nothing for these when asked again (ops.whoop_private_unserved_days): ' || "
+            + _whoop_private_missing_days_sql(unserved=True)
+        ),
     ),
     UpstreamCheck(
         pipeline="github",
@@ -463,7 +550,11 @@ SOURCE_UPSTREAM_INPUT_TABLES: tuple[str, ...] = (
     "contact_cards",
     "comma_routes",
     "whoop_cycles",
+    "whoop_sleeps",
     "whoop_private_cycles",
+    "whoop_private_sleeps",
+    "whoop_private_heart_rate_samples",
+    "whoop_private_unserved_days",
     "github_events",
     "intelligence_bot_turns",
     "chatgpt_conversation_sync",
@@ -497,10 +588,6 @@ def upstream_check(pipeline: str) -> UpstreamCheck:
         if check.pipeline == pipeline:
             return check
     raise KeyError(pipeline)
-
-
-def _seconds(value: timedelta) -> int:
-    return int(value.total_seconds())
 
 
 def landed_slack_seconds_sql(pipeline_column: str) -> str:
@@ -572,7 +659,9 @@ def source_upstream_health_view_sql() -> str:
                    {_observation_seconds_sql(check)}::bigint AS expected_observation_seconds,
                    {_seconds(check.landed_slack)}::bigint AS landed_slack_seconds,
                    {_laptop_sql(check)} AS laptop,
-                   {_seconds(check.laptop_grace)}::bigint AS grace_seconds
+                   {_seconds(check.laptop_grace)}::bigint AS grace_seconds,
+                   {check.missing_days_sql} AS missing_days,
+                   {check.explained_days_sql} AS explained_days
             FROM @source_upstream_observations o
             WHERE o.pipeline = '{check.pipeline}'{only_latest}"""
         )
@@ -596,7 +685,7 @@ def source_upstream_health_view_sql() -> str:
                 NULLIF(pending_since, {epoch}) AS carried_pending_since,
                 NULLIF(detail, '') AS detail,
                 tolerance_seconds, expected_observation_seconds, landed_slack_seconds, laptop,
-                grace_seconds
+                grace_seconds, missing_days, explained_days
             FROM observed
         ),
         measured AS (
@@ -704,6 +793,9 @@ def source_upstream_health_view_sql() -> str:
             SELECT
                 woken.*,
                 CASE
+                    -- Both ends are in PDW, so this needs no recent look at
+                    -- the source and outranks a newest item that landed.
+                    WHEN missing_days IS NOT NULL THEN 'failing'
                     WHEN blind AND NOT (laptop IS NOT NULL AND COALESCE(late_when_last_seen, false)) THEN
                         CASE WHEN laptop IS NOT NULL AND NOT awake
                               AND now() - observed_at <= {max_away} THEN 'away'
@@ -736,7 +828,7 @@ def source_upstream_health_view_sql() -> str:
             detail,
             -- Appended, so CREATE OR REPLACE keeps the columns above.
             CASE WHEN status = 'away' THEN observed_at END AS away_since,
-            CASE
+            NULLIF(concat_ws('; ', missing_days, CASE
                 WHEN NOT blind THEN NULL
                 WHEN observed_at IS NULL THEN 'never observed'
                 WHEN status = 'away' THEN
@@ -762,7 +854,7 @@ def source_upstream_health_view_sql() -> str:
                 ELSE 'not observed since ' || {_utc_sql("observed_at")}
                     || ', past the ' || round(expected_observation_seconds / 3600.0, 1)::float8
                     || ' hours allowed'
-            END AS status_reason
+            END, explained_days), '') AS status_reason
         FROM classified
     """
 
