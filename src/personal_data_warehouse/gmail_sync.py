@@ -6,6 +6,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 import base64
+import email
+import email.generator
+import email.message
+import email.policy
 import fcntl
 import hashlib
 import json
@@ -56,6 +60,11 @@ GMAIL_ATTACHMENT_STORAGE_METADATA_KIND = "gmail_attachment_metadata"
 GMAIL_ATTACHMENT_STORAGE_PREFIX = "gmail-attachments"
 GMAIL_ATTACHMENT_STORAGE_STAGE = "library"
 GMAIL_ATTACHMENT_STORAGE_MAX_EXTENSION_LEN = 16
+#: Why a part has no stored file when it never had one: a multipart part only
+#: wraps other parts (each its own row), and an empty part is empty in the
+#: original email. Both are final, so the backfill does not ask again.
+GMAIL_CONTAINER_PART_STATUS = "container_part"
+GMAIL_EMPTY_PART_STATUS = "empty_part"
 T = TypeVar("T")
 
 
@@ -1545,6 +1554,10 @@ def attachment_part_to_row(
     else:
         try:
             content = attachment_content_bytes(service=service, message_id=message_id, part=part)
+            if not content and mime_type.startswith("message/"):
+                content = embedded_message_bytes(
+                    service=service, message_id=message_id, part_id=str(part.get("partId", ""))
+                )
         except Exception as exc:
             content = b""
             extraction = AttachmentTextExtraction(
@@ -1555,6 +1568,11 @@ def attachment_part_to_row(
         else:
             if not content:
                 extraction = AttachmentTextExtraction(text="", status="no_content")
+                storage_status = (
+                    GMAIL_CONTAINER_PART_STATUS
+                    if mime_type.startswith("multipart/")
+                    else GMAIL_EMPTY_PART_STATUS
+                )
             elif len(content) > max_bytes:
                 extraction = AttachmentTextExtraction(
                     text="",
@@ -1690,6 +1708,48 @@ def fetch_attachment_bytes(*, service, message_id: str, attachment_id: str) -> b
         .execute()
     )
     return decode_base64url_bytes(response.get("data"))
+
+
+def embedded_message_bytes(*, service, message_id: str, part_id: str) -> bytes:
+    """The bytes of an email forwarded inside this one (a ``message/*`` part).
+
+    Gmail returns such a part with size 0 and no attachment id, only its parsed
+    children, so the original is read from the raw MIME. Empty when the raw
+    email holds nothing there either.
+    """
+    response = execute_gmail_request(
+        lambda: service.users().messages().get(userId="me", id=message_id, format="raw").execute()
+    )
+    raw = email.message_from_bytes(decode_base64url_bytes(response.get("raw")), policy=email.policy.compat32)
+    part = mime_part_by_gmail_id(raw, part_id)
+    if part is None or part.get_content_maintype() != "message" or not part.is_multipart():
+        return b""
+    return b"\r\n".join(_message_bytes(inner) for inner in part.get_payload())
+
+
+def mime_part_by_gmail_id(message: email.message.Message, part_id: str) -> email.message.Message | None:
+    """Resolve Gmail's dotted ``partId`` ("0.1") in a parsed email.
+
+    Gmail numbers children from 0 and gives an embedded multipart email's own
+    parts the numbers directly below the ``message/*`` part.
+    """
+    current = message
+    for index in part_id.split(".") if part_id else []:
+        children = current.get_payload() if current.is_multipart() else []
+        if current.get_content_maintype() == "message" and len(children) == 1 and children[0].is_multipart():
+            children = children[0].get_payload()
+        if not index.isdigit() or int(index) >= len(children):
+            return None
+        current = children[int(index)]
+    return current
+
+
+def _message_bytes(message: email.message.Message) -> bytes:
+    buffer = BytesIO()
+    email.generator.BytesGenerator(
+        buffer, mangle_from_=False, maxheaderlen=0, policy=email.policy.compat32.clone(linesep="\r\n")
+    ).flatten(message)
+    return buffer.getvalue()
 
 
 def extract_attachment_text(

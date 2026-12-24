@@ -14613,9 +14613,9 @@ class PostgresWarehouse:
                   WHERE pending.account = gm.account
                     AND pending.message_id = gm.message_id
                     AND pending.is_deleted = 0
-                    AND pending.size > 0
-                    AND pending.size <= %s
-                    AND pending.storage_status <> 'stored'
+                    AND ((pending.size > 0 AND pending.size <= %s AND pending.storage_status <> 'stored')
+                         -- No file and no reason why; one more pass settles it.
+                         OR (pending.size = 0 AND pending.storage_status = ''))
               ))"""
             params.append(int(storage_max_bytes))
         params.append(int(limit))

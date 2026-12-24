@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from email import message_from_bytes
 import hashlib
 import http.server
 from io import BytesIO
@@ -47,6 +48,7 @@ from personal_data_warehouse.gmail_sync import (
     history_message_ids,
     message_body_to_markdown,
     message_to_row,
+    mime_part_by_gmail_id,
     strip_quoted_history,
 )
 
@@ -718,6 +720,119 @@ def test_attachment_part_to_row_uploads_blob_to_object_store() -> None:
     assert call["app_properties"]["gmail_account"] == "zach@example.com"
     assert call["app_properties"]["gmail_message_id"] == "gmail-id"
     assert call["app_properties"]["gmail_part_id"] == "2"
+
+
+class FakeRawGmailService:
+    """Serves one message in format=raw; any other call fails."""
+
+    def __init__(self, raw: bytes) -> None:
+        self.raw = raw
+        self.formats: list[str] = []
+
+    def users(self):
+        return self
+
+    def messages(self):
+        return self
+
+    def get(self, *, userId: str, id: str, format: str):
+        self.formats.append(format)
+        return self
+
+    def execute(self):
+        return {"raw": _gmail_data(self.raw)}
+
+
+_INNER_EMAIL = (
+    b"From: sender@example.com\r\n"
+    b"Subject: A subject line that is long enough that a generator would fold it onto a second line\r\n"
+    b'Content-Type: multipart/mixed; boundary="inner"\r\n\r\n'
+    b"--inner\r\nContent-Type: text/plain\r\n\r\nFrom the start of a line\r\n"
+    b"--inner\r\nContent-Type: text/csv\r\n\r\na,b\r\n--inner--\r\n"
+)
+_FORWARDING_EMAIL = (
+    b"From: zach@example.com\r\nMIME-Version: 1.0\r\n"
+    b'Content-Type: multipart/mixed; boundary="outer"\r\n\r\n'
+    b"--outer\r\nContent-Type: text/plain\r\n\r\nsee below\r\n"
+    b"--outer\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment\r\n\r\n"
+    + _INNER_EMAIL
+    + b"\r\n--outer--\r\n"
+)
+
+
+def _part_without_bytes(*, part_id: str, mime_type: str) -> dict:
+    return {
+        "id": "gmail-id",
+        "threadId": "thread-id",
+        "historyId": "42",
+        "internalDate": "1713875400000",
+        "payload": {
+            "parts": [
+                {
+                    "partId": part_id,
+                    "filename": "",
+                    "mimeType": mime_type,
+                    "headers": [{"name": "Content-Disposition", "value": "inline"}],
+                    "body": {"size": 0},
+                }
+            ]
+        },
+    }
+
+
+def _row_for_part_without_bytes(service, object_store, *, part_id: str, mime_type: str) -> dict:
+    [row] = attachment_rows_for_message(
+        account="zach@example.com",
+        service=service,
+        message=_part_without_bytes(part_id=part_id, mime_type=mime_type),
+        synced_at=datetime(2026, 4, 23, tzinfo=UTC),
+        existing_keys=set(),
+        max_bytes=10_000,
+        text_max_chars=100,
+        object_store=object_store,
+    )
+    return row
+
+
+def test_an_email_forwarded_inside_another_is_stored_from_the_raw_message() -> None:
+    service, object_store = FakeRawGmailService(_FORWARDING_EMAIL), FakeObjectStore()
+
+    row = _row_for_part_without_bytes(service, object_store, part_id="1", mime_type="message/rfc822")
+
+    assert service.formats == ["raw"]
+    assert object_store.put_calls[0]["content"] == _INNER_EMAIL
+    assert row["storage_status"] == "stored"
+    assert row["content_sha256"] == hashlib.sha256(_INNER_EMAIL).hexdigest()
+    assert row["size"] == len(_INNER_EMAIL)
+
+
+@pytest.mark.parametrize(
+    ("mime_type", "status"),
+    [("text/plain", "empty_part"), ("text/calendar", "empty_part"), ("multipart/signed", "container_part")],
+)
+def test_a_part_that_never_had_a_file_records_why_without_asking_gmail(mime_type, status) -> None:
+    service, object_store = FakeRawGmailService(b""), FakeObjectStore()
+
+    row = _row_for_part_without_bytes(service, object_store, part_id="1", mime_type=mime_type)
+
+    assert (row["storage_status"], row["content_sha256"], service.formats) == (status, "", [])
+    assert object_store.put_calls == []
+
+
+def test_a_forwarded_email_the_raw_message_does_not_hold_is_an_empty_part() -> None:
+    row = _row_for_part_without_bytes(
+        FakeRawGmailService(_FORWARDING_EMAIL), FakeObjectStore(), part_id="7", mime_type="message/rfc822"
+    )
+
+    assert row["storage_status"] == "empty_part"
+
+
+def test_mime_part_by_gmail_id_steps_into_a_forwarded_email() -> None:
+    message = message_from_bytes(_FORWARDING_EMAIL)
+
+    assert mime_part_by_gmail_id(message, "") is message
+    assert mime_part_by_gmail_id(message, "1.1").get_content_type() == "text/csv"
+    assert mime_part_by_gmail_id(message, "1.5") is None
 
 
 def test_attachment_part_to_row_records_upload_error() -> None:

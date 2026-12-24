@@ -1303,6 +1303,13 @@ def test_postgres_backfill_candidates_include_storage_pending(warehouse: Postgre
     insert_message("m_toolarge")
     mark_enriched("m_toolarge")
     insert_attachment("m_toolarge", size=10 * 1024 * 1024, storage_status="")
+    # No bytes and no reason recorded -> one more pass; a recorded reason is final.
+    insert_message("m_unexplained")
+    mark_enriched("m_unexplained")
+    insert_attachment("m_unexplained", size=0, storage_status="")
+    insert_message("m_empty")
+    mark_enriched("m_empty")
+    insert_attachment("m_empty", size=0, storage_status="empty_part")
     # Brand-new message, never backfilled -> normal candidate either way.
     insert_message("m_new")
 
@@ -1321,7 +1328,7 @@ def test_postgres_backfill_candidates_include_storage_pending(warehouse: Postgre
     )
     # Storage-pending history is reclaimed without dropping normal AI candidates,
     # and already-stored / too-large attachments stay excluded.
-    assert {message["id"] for message in with_storage} == {"m_new", "m_pending"}
+    assert {message["id"] for message in with_storage} == {"m_new", "m_pending", "m_unexplained"}
 
 
 def test_postgres_attachment_enrichment_candidates_select_stored_images(warehouse: PostgresWarehouse) -> None:
