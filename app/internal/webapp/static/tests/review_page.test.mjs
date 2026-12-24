@@ -67,3 +67,22 @@ test("a read that failed ahead of the page is reported on it", async () => {
   await view.ready;
   assert.match(container.textContent, /example outage/);
 });
+
+test("a request that cannot be drawn in full offers no way to approve it", async () => {
+  const whole = open({ params: { id: "req-1" }, ahead: Promise.resolve(pendingEvent) });
+  await whole.view.ready;
+  assert.deepEqual(whole.buttons(), ["Approve 1", "Deny"]);
+  assert.match(whole.container.textContent, /guest-one@example\.com.*guest-two@example\.com/);
+
+  const errors = console.error;
+  console.error = () => {};
+  try {
+    const broken = { ...pendingEvent, id: "req-3", get context() { throw new Error("example fault"); } };
+    const { container, view, buttons } = open({ params: { id: "req-3" }, ahead: Promise.resolve(broken) });
+    await view.ready;
+    assert.deepEqual(buttons(), []);
+    assert.match(container.textContent, /could not be shown in full.*example fault/);
+  } finally {
+    console.error = errors;
+  }
+});

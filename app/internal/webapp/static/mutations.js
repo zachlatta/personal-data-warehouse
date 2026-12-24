@@ -1088,7 +1088,18 @@ async function renderDetail(root, ctx, id, alive, ahead = null) {
   const peeked = cache.peek(id);
   const cachedOffset = peeked && peeked.mutations_page ? peeked.mutations_page.offset : 0;
   const cached = peeked && cachedOffset === query.offset ? peeked : null;
-  if (cached) paintDetail(root, ctx, cached, actions, true); else clear(root).appendChild(h("p", "m", "loading…"));
+  if (cached) paint(cached, true); else clear(root).appendChild(h("p", "m", "loading…"));
+  function paint(shown, refreshing) {
+    try {
+      paintDetail(root, ctx, shown, actions, refreshing);
+    } catch (err) {
+      console.error(err);
+      clear(root).appendChild(frag(
+        link(LIST_PATH, "← All requests", "back"),
+        h("p", "bad", "This request could not be shown in full, so it cannot be decided here: " + errorText(err)),
+      ));
+    }
+  }
   let request;
   try { request = await (ahead || mutations.get(id, query)); } catch (err) {
     if (!alive()) return;
@@ -1098,8 +1109,7 @@ async function renderDetail(root, ctx, id, alive, ahead = null) {
     root.appendChild(h("p", "bad", errorText(err) || "could not load request"));
     return;
   }
-  if (!alive()) return;
-  paintDetail(root, ctx, cache.remember(request), actions, false);
+  if (alive()) paint(cache.remember(request), false);
 }
 
 // The pager under and over a page of mutations: previous, where this page
@@ -1122,9 +1132,6 @@ function paintDetail(root, ctx, request, actions, refreshing) {
   const list = Array.isArray(request.mutations) ? request.mutations : [];
   const total = V.requestMutationCount(request);
   ctx.setStats(total + " mutation" + V.plural(total) + " · " + V.requestListStatus(request) + (refreshing ? " · refreshing…" : ""));
-  clear(root);
-  root.appendChild(link(LIST_PATH, "← All requests", "back"));
-  root.appendChild(renderRequestHeader(request));
   const pendingSaves = new Map();
   let decision = null;
   const pageActions = {
@@ -1159,15 +1166,12 @@ function paintDetail(root, ctx, request, actions, refreshing) {
       return [...pendingSaves.values()];
     },
   };
-  decision = renderDecisionDock(request, pageActions);
-  if (decision) root.appendChild(decision);
-  const context = renderContext(request.context);
-  if (context) root.appendChild(context);
-  const pagerTop = renderPager(request);
-  if (pagerTop) root.appendChild(pagerTop);
+  // The whole page is built before any of it shows, and the decision last: a
+  // request that cannot be drawn in full must never offer Approve.
+  const content = frag(renderContext(request.context), renderPager(request));
   const slackBatch = list.length > 1 && list.every((mutation) => V.isSlackMarkReadMutation(mutation));
   if (slackBatch) {
-    root.appendChild(renderSlackBatch(request, list));
+    content.appendChild(renderSlackBatch(request, list));
   } else {
     const sect = h("section", "rsect");
     sect.appendChild(h("h2", "", "Mutations"));
@@ -1177,10 +1181,12 @@ function paintDetail(root, ctx, request, actions, refreshing) {
       else if (item.kind === "contact") sect.appendChild(renderContactGroup(item));
       else sect.appendChild(renderMutation(request, item.mutation, pageActions));
     }
-    root.appendChild(sect);
+    content.appendChild(sect);
   }
-  const pagerBottom = renderPager(request);
-  if (pagerBottom) root.appendChild(pagerBottom);
+  content.appendChild(frag(renderPager(request)));
+  const header = renderRequestHeader(request);
+  decision = renderDecisionDock(request, pageActions);
+  clear(root).appendChild(frag(link(LIST_PATH, "← All requests", "back"), header, decision, content));
   // A new request or a new page starts at its top; a repaint of the same
   // page (a refresh, a dropped thread) keeps the reader where they were.
   const shown = request.id + ":" + V.mutationPageView(request).page;
