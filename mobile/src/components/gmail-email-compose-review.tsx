@@ -10,9 +10,10 @@ import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { useReviewDraftState } from '@/hooks/use-review-draft-state';
-import type { Mutation, UpdateEmailMutationInput } from '@/lib/api';
+import { getEmailAttachment, type Mutation, type UpdateEmailMutationInput } from '@/lib/api';
 import { emailEditorResetKey, stripTrailingEmptyBlocksHtml } from '@/lib/email-editor';
 import { cleanSnippet, formatWhen } from '@/lib/format';
+import { useConfig } from '@/lib/session';
 import {
   emailSignatureSummary,
   splitIncomingEmailText,
@@ -169,6 +170,7 @@ export function GmailEmailComposeCard({
   alone?: boolean;
   locked?: boolean;
 }) {
+  const config = useConfig();
   const theme = useTheme();
   const review = useMemo(() => gmailEmailReview(mutation), [mutation]);
   const baselineSignature = `${review.deliveryMode}|${review.selectedVariantId}|${JSON.stringify(review.variants.map(gmailEmailEditsFor))}`;
@@ -341,7 +343,7 @@ export function GmailEmailComposeCard({
         />
         {variant.attachments.length > 0 ? (
           <View style={[styles.signature, { borderTopColor: theme.backgroundSelected }]}>
-            <EmailAttachments key={variant.id} attachments={variant.attachments} />
+            <EmailAttachments key={variant.id} attachments={variant.attachments} read={(index) => getEmailAttachment(config, mutation.request_id, mutation.id, variant.id, index)} />
           </View>
         ) : null}
         {variant.signatureText || variant.signatureHTML ? (

@@ -1,16 +1,17 @@
 import type { AppConfig } from './config';
 
 import type { AndroidChat } from './android-chat.ts';
+import type { GmailEmailAttachment } from './mutation-review';
 import { requestJson } from './request.ts';
 export { ApiError } from './request.ts';
 
-async function request<T>(config: AppConfig, path: string, init: RequestInit = {}): Promise<T> {
+async function request<T>(config: AppConfig, path: string, init: RequestInit = {}, timeoutMs?: number): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${config.clientName}:${config.token}`);
   headers.set('Accept', 'application/json');
   headers.set('X-PDW-Client', config.clientName);
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
-  return requestJson<T>(`${config.baseUrl}${path}`, { ...init, headers });
+  return requestJson<T>(`${config.baseUrl}${path}`, { ...init, headers }, timeoutMs);
 }
 
 // --- timeline ---------------------------------------------------------------
@@ -204,17 +205,33 @@ export async function listMutationRequests(config: AppConfig, statuses?: Mutatio
   return body.requests;
 }
 
+// A review names an email's files and their sizes; the bytes, which the JSON
+// would repeat several times over, wait for getEmailAttachment.
+const LEAN = 'omit=attachment_data';
+
 // A request is read a page of mutations at a time (the server's default is
 // the first page); an inbox cleanup of a thousand threads read whole never
 // finished loading.
 export async function getMutationRequest(config: AppConfig, id: string, page?: { offset: number; limit: number }): Promise<MutationRequest> {
-  const query = page ? `?offset=${page.offset}&limit=${page.limit}` : '';
-  const body = await request<{ request: MutationRequest }>(config, `/api/mutations/requests/${encodeURIComponent(id)}${query}`);
+  const query = page ? `&offset=${page.offset}&limit=${page.limit}` : '';
+  const body = await request<{ request: MutationRequest }>(config, `/api/mutations/requests/${encodeURIComponent(id)}?${LEAN}${query}`);
   return body.request;
 }
 
+// One file of an email, read when the reviewer opens it. variantId is "" for
+// an email with one version. A file can take far longer than a screen may.
+export async function getEmailAttachment(config: AppConfig, requestId: string, mutationId: string, variantId: string, index: number): Promise<GmailEmailAttachment> {
+  const body = await request<{ attachment: GmailEmailAttachment }>(
+    config,
+    `/api/mutations/requests/${encodeURIComponent(requestId)}/mutations/${encodeURIComponent(mutationId)}/email-attachment?variant=${encodeURIComponent(variantId)}&index=${index}`,
+    {},
+    300_000,
+  );
+  return body.attachment;
+}
+
 export async function approveMutationRequest(config: AppConfig, id: string): Promise<MutationRequest> {
-  const body = await request<{ request: MutationRequest }>(config, `/api/mutations/requests/${encodeURIComponent(id)}/approve`, {
+  const body = await request<{ request: MutationRequest }>(config, `/api/mutations/requests/${encodeURIComponent(id)}/approve?${LEAN}`, {
     method: 'POST',
   });
   return body.request;
@@ -249,7 +266,7 @@ export async function setAutoApprove(config: AppConfig, enabled: boolean): Promi
 
 // Cancel an approved request before it runs: what has not run never will.
 export async function cancelMutationRequest(config: AppConfig, id: string, reason: string): Promise<MutationRequest> {
-  const body = await request<{ request: MutationRequest }>(config, `/api/mutations/requests/${encodeURIComponent(id)}/cancel`, {
+  const body = await request<{ request: MutationRequest }>(config, `/api/mutations/requests/${encodeURIComponent(id)}/cancel?${LEAN}`, {
     method: 'POST',
     body: JSON.stringify({ reason }),
   });
@@ -260,14 +277,14 @@ export async function cancelMutationRequest(config: AppConfig, id: string, reaso
 // inverse from the device state the worker recorded and approves it as this
 // reviewer. The answer is the new request.
 export async function undoMutationRequest(config: AppConfig, id: string): Promise<MutationRequest> {
-  const body = await request<{ request: MutationRequest }>(config, `/api/mutations/requests/${encodeURIComponent(id)}/undo`, {
+  const body = await request<{ request: MutationRequest }>(config, `/api/mutations/requests/${encodeURIComponent(id)}/undo?${LEAN}`, {
     method: 'POST',
   });
   return body.request;
 }
 
 export async function rejectMutationRequest(config: AppConfig, id: string, reason: string): Promise<MutationRequest> {
-  const body = await request<{ request: MutationRequest }>(config, `/api/mutations/requests/${encodeURIComponent(id)}/reject`, {
+  const body = await request<{ request: MutationRequest }>(config, `/api/mutations/requests/${encodeURIComponent(id)}/reject?${LEAN}`, {
     method: 'POST',
     body: JSON.stringify({ reason }),
   });
@@ -277,7 +294,7 @@ export async function rejectMutationRequest(config: AppConfig, id: string, reaso
 export async function removeMutation(config: AppConfig, requestId: string, mutationId: string): Promise<Mutation> {
   const body = await request<{ mutation: Mutation }>(
     config,
-    `/api/mutations/requests/${encodeURIComponent(requestId)}/mutations/${encodeURIComponent(mutationId)}/remove`,
+    `/api/mutations/requests/${encodeURIComponent(requestId)}/mutations/${encodeURIComponent(mutationId)}/remove?${LEAN}`,
     { method: 'POST' },
   );
   return body.mutation;
@@ -287,7 +304,7 @@ export async function removeMutation(config: AppConfig, requestId: string, mutat
 export async function restoreMutation(config: AppConfig, requestId: string, mutationId: string): Promise<Mutation> {
   const body = await request<{ mutation: Mutation }>(
     config,
-    `/api/mutations/requests/${encodeURIComponent(requestId)}/mutations/${encodeURIComponent(mutationId)}/restore`,
+    `/api/mutations/requests/${encodeURIComponent(requestId)}/mutations/${encodeURIComponent(mutationId)}/restore?${LEAN}`,
     { method: 'POST' },
   );
   return body.mutation;
@@ -306,7 +323,7 @@ export type UpdateEmailMutationInput = {
 export async function updateEmailMutation(config: AppConfig, requestId: string, mutationId: string, input: UpdateEmailMutationInput): Promise<Mutation> {
   const body = await request<{ mutation: Mutation }>(
     config,
-    `/api/mutations/requests/${encodeURIComponent(requestId)}/mutations/${encodeURIComponent(mutationId)}/update-email`,
+    `/api/mutations/requests/${encodeURIComponent(requestId)}/mutations/${encodeURIComponent(mutationId)}/update-email?${LEAN}`,
     { method: 'POST', body: JSON.stringify(input) },
   );
   return body.mutation;

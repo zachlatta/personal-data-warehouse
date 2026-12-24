@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { attachmentPreviewKind, attachmentFilename, prepareAttachment } from './email-attachment.ts';
+import { attachmentBytes, attachmentPreviewKind, attachmentFilename, prepareAttachment } from './email-attachment.ts';
 
 test('only passive formats are previewed; PDF preview is iOS-only', () => {
   assert.equal(attachmentPreviewKind('application/pdf', 'ios'), 'pdf');
@@ -27,6 +27,15 @@ test('preparation writes exact bytes and cleanup owns only this preview', () => 
   assert.deepEqual(calls, [['invoice.pdf', 'AAH/']]);
   prepared.dispose();
   assert.equal(calls.at(-1), 'removed');
+});
+
+test('a file is read when it is opened, and refused when it is not the one shown', async () => {
+  const shown = { filename: 'invoice.pdf', content_type: 'application/pdf', size_bytes: 3 };
+  assert.equal(await attachmentBytes(shown, async () => ({ ...shown, data_base64: 'AAH/' })), 'AAH/');
+  await assert.rejects(attachmentBytes(shown, async () => ({ ...shown, data_base64: 'YQ==' })), /changed since/);
+  await assert.rejects(attachmentBytes(shown, async () => ({ filename: 'other.pdf', data_base64: 'AAH/' })), /changed since/);
+  const carried = { filename: 'a.txt', content_type: 'text/plain', data_base64: 'YQ==' };
+  assert.equal(await attachmentBytes(carried, async () => assert.fail('already here')), 'YQ==');
 });
 
 test('failed writes clean up and propagate an actionable error', () => {

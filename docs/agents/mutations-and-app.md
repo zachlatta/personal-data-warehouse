@@ -278,8 +278,9 @@ CLI uses:
   An email stores them inline and its JSON repeats them in the payload, the preview and the
   email view. `?omit=attachment_data` gives each file's `size_bytes` instead, and
   `GET …/mutations/<id>/email-attachment?variant=&index=` answers one file when the reviewer
-  opens it; `thread_text` also drops the plain text of thread messages that have HTML. Without
-  `omit` the answer is whole, for installed phone apps and the inline frame. An edit that
+  opens it; `thread_text` also drops the plain text of thread messages that have HTML. The web
+  page asks for both, the phone app (which shows a thread as text) for the first. Without
+  `omit` the answer is whole, for older phone builds and the inline frame. An edit that
   leaves the files alone sends no `attachments` key, and the server keeps the stored ones; one
   that changes the list first reads the files it keeps, and is refused if they are not the
   ones on the page.

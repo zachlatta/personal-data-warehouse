@@ -9,10 +9,11 @@ import { WebView } from 'react-native-webview';
 import { ThemedText } from '@/components/themed-text';
 import { useModalInsets } from '@/hooks/use-modal-insets';
 import { useTheme } from '@/hooks/use-theme';
-import { attachmentPreviewKind, prepareAttachment } from '@/lib/email-attachment';
+import { attachmentBytes, attachmentPreviewKind, prepareAttachment } from '@/lib/email-attachment';
 import type { GmailEmailAttachment } from '@/lib/mutation-review';
 
-type ViewerProps = { attachment: GmailEmailAttachment; onClose: () => void };
+type ReadAttachment = (index: number) => Promise<GmailEmailAttachment>;
+type ViewerProps = { attachment: GmailEmailAttachment; read: () => Promise<GmailEmailAttachment>; onClose: () => void };
 
 // The Modal is its own window, so it carries its own SafeAreaProvider: without
 // it the header sat under the status bar.
@@ -27,7 +28,7 @@ function AttachmentViewer(props: ViewerProps) {
   );
 }
 
-function AttachmentViewerScreen({ attachment, onClose, sharing, setSharing }: ViewerProps & { sharing: boolean; setSharing: (sharing: boolean) => void }) {
+function AttachmentViewerScreen({ attachment, read, onClose, sharing, setSharing }: ViewerProps & { sharing: boolean; setSharing: (sharing: boolean) => void }) {
   const theme = useTheme();
   const insets = useModalInsets();
   const [file, setFile] = useState<{ uri: string; previewUri: string; text?: string }>();
@@ -37,9 +38,12 @@ function AttachmentViewerScreen({ attachment, onClose, sharing, setSharing }: Vi
   useEffect(() => {
     const directory = new Directory(Paths.cache, `email-review-${Date.now()}-${Math.random().toString(36).slice(2)}`);
     let prepared: ReturnType<typeof prepareAttachment> | undefined;
-    const frame = requestAnimationFrame(() => {
+    let closed = false;
+    const frame = requestAnimationFrame(async () => {
       try {
-        prepared = prepareAttachment(attachment, {
+        const data = await attachmentBytes(attachment, read);
+        if (closed) return;
+        prepared = prepareAttachment({ filename: attachment.filename, data_base64: data }, {
           write(filename, base64) {
             directory.create();
             const target = new File(directory, filename);
@@ -54,18 +58,18 @@ function AttachmentViewerScreen({ attachment, onClose, sharing, setSharing }: Vi
         setFile({ uri: target.uri, previewUri: target.uri });
         let previewUri = target.uri;
         if (kind === 'pdf') {
-          if (!attachment.data_base64.startsWith('JVBERi0')) throw new Error('This file is not a valid PDF. Use Share / Save to open it in another app.');
+          if (!data.startsWith('JVBERi0')) throw new Error('This file is not a valid PDF. Use Share / Save to open it in another app.');
           const pdf = new File(directory, 'preview.pdf');
           if (pdf.uri !== target.uri) target.copy(pdf);
           previewUri = pdf.uri;
         }
         setFile({ uri: target.uri, previewUri, text: kind === 'text' ? target.textSync() : undefined });
       } catch (e) {
-        setError(e instanceof Error ? e.message : 'Could not open attachment.');
+        if (!closed) setError(e instanceof Error ? e.message : 'Could not open attachment.');
       }
     });
-    return () => { cancelAnimationFrame(frame); prepared?.dispose(); };
-  }, [attachment, kind]);
+    return () => { closed = true; cancelAnimationFrame(frame); prepared?.dispose(); };
+  }, [attachment, read, kind]);
 
   const share = async () => {
     if (!file || sharing) return;
@@ -106,18 +110,18 @@ function AttachmentViewerScreen({ attachment, onClose, sharing, setSharing }: Vi
   );
 }
 
-export function EmailAttachments({ attachments }: { attachments: GmailEmailAttachment[] }) {
-  const [selected, setSelected] = useState<GmailEmailAttachment>();
+export function EmailAttachments({ attachments, read }: { attachments: GmailEmailAttachment[]; read: ReadAttachment }) {
+  const [selected, setSelected] = useState<{ attachment: GmailEmailAttachment; read: () => Promise<GmailEmailAttachment> }>();
   return <View style={styles.list}>
     <ThemedText type="smallBold">Attachments ({attachments.length})</ThemedText>
     {attachments.map((attachment, index) => <Pressable
       key={index} accessibilityRole="button" accessibilityLabel={`View attachment ${attachment.filename}`}
-      onPress={() => setSelected(attachment)} style={styles.attachment}>
+      onPress={() => setSelected({ attachment, read: () => read(index) })} style={styles.attachment}>
       <ThemedText type="smallBold" style={styles.link}>{attachment.filename || 'Attachment'}</ThemedText>
       <ThemedText type="small" themeColor="textSecondary">{attachment.content_type} · Tap to view</ThemedText>
     </Pressable>)}
     <ThemedText type="small" themeColor="textSecondary">Email edits keep these files. Use the web review to change attachments.</ThemedText>
-    {selected ? <AttachmentViewer attachment={selected} onClose={() => setSelected(undefined)} /> : null}
+    {selected ? <AttachmentViewer {...selected} onClose={() => setSelected(undefined)} /> : null}
   </View>;
 }
 

@@ -1735,7 +1735,9 @@ export function isGmailSendEmailMutation(mutation: MutationLike): boolean {
   return text(mutation.provider) === 'gmail' && text(mutation.operation) === 'gmail.send_email';
 }
 
-export type GmailEmailAttachment = { filename: string; content_type: string; data_base64: string };
+// data_base64 comes with the file itself (getEmailAttachment), or from a server
+// that does not leave it out of the review.
+export type GmailEmailAttachment = { filename: string; content_type: string; size_bytes?: number; data_base64?: string };
 
 export type GmailEmailVariant = {
   attachments: GmailEmailAttachment[];
@@ -1818,7 +1820,7 @@ function gmailEmailVariant(raw: Record<string, unknown>, fallback: { id: string;
     id: text(raw.id) || fallback.id,
     title: text(raw.title) || fallback.title,
     selected: typeof raw.selected === 'boolean' ? raw.selected : fallback.selected,
-    attachments: records(raw.attachments).map((a) => ({ filename: text(a.filename), content_type: text(a.content_type), data_base64: text(a.data_base64) })),
+    attachments: records(raw.attachments).map((a) => ({ filename: text(a.filename), content_type: text(a.content_type), ...(typeof a.data_base64 === 'string' ? { data_base64: a.data_base64 } : { size_bytes: Number(a.size_bytes) || 0 }) })),
     from: text(raw.from),
     to: list(raw.to),
     cc: list(raw.cc),

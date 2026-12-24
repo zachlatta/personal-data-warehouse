@@ -990,6 +990,9 @@ test('email review exposes attachments without losing them on a body edit', () =
   const review = gmailEmailReview({ provider: 'gmail', operation: 'gmail.send_email',
     email: { message: { to: ['a@example.test'], subject: 'Files', body_text: 'Attached', attachments: [attachment] } } });
   assert.deepEqual(review.variants[0].attachments, [attachment]);
+  const { data_base64: _, ...named } = attachment;
+  const lean = gmailEmailReview({ provider: 'gmail', operation: 'gmail.send_email', email: { message: { attachments: [{ ...named, size_bytes: 5 }] } } });
+  assert.deepEqual(lean.variants[0].attachments, [{ ...named, size_bytes: 5 }]);
   const input = gmailEmailUpdateInput(review.variants[0], { to: 'a@example.test', cc: '', bcc: '', subject: 'Edited', editorHTML: '<p>Edited</p>', bodyEdited: true }, 'draft');
   // Omit attachment edits on mobile: the server preserves the selected variant's bytes.
   assert.equal(Object.hasOwn(input.message, 'attachments'), false);
