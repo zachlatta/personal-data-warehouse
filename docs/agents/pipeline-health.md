@@ -158,6 +158,7 @@ config read again, or posts a heartbeat without sourcing the lib, and
 | 3b — priority tiers | `marts_ops.timeline_priority_mix` | how each source's last seven days split across the five tiers; an `unclassified` row is `failing` |
 | 3c — agent usage | `marts_ops.agent_usage` | are agents starting at the timeline and scoping by tier (C3), measured daily from their own sessions |
 | 3c — agent usage by day | `marts_ops.agent_usage_daily` | the same counts per UTC day a session began, so a fix shows before the 14-day window turns over |
+| 3c — browser changes | `marts_ops.browser_change_health` | did each agent browser session of the last seven days record what it changed and the permission behind it; read live, not a snapshot ([detail](mutations-and-app.md#account-changes-made-in-a-browser)) |
 | 3d — search benchmark | `marts_ops.search_benchmark` + `search_benchmark_history` | weekly p50/p90 search latency and labeled MRR through the search tool, with retained trend (C8) |
 | 3d — real search latency | `marts_ops.search_request_latency` | rolling 24-hour and 7-day real-traffic p50/p90, errors, slow legs, per-search saturation and the hybrid literal-leg cut share (C6) |
 | 3e — search internals | `marts_ops.search_health` | chunk/vector convergence, orphan completeness, BM25 integrity, and shared-buffer residency |
