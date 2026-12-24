@@ -63,7 +63,7 @@ cover related files together. They include integration tests and use the usual w
 | slack | `uv run pytest tests/test_slack_*.py` |
 | source-sla | `uv run pytest tests/test_source_sla.py` |
 | tax-ids | `uv run pytest tests/test_tax_id_scrub.py` |
-| test-runner | `uv run pytest tests/test_{warehouse_templates,local_test_runtime,incremental,ci_parts,go_test_runner,proxy_hermeticity}.py` |
+| test-runner | `uv run pytest tests/test_{warehouse_templates,local_test_runtime,outside_postgres,incremental,ci_parts,go_test_runner,proxy_hermeticity}.py` |
 | timeline | `uv run pytest tests/test_{timeline,timeline_defs,timeline_fast_lane*,timeline_priority_contract}.py` |
 | timeline-priority-automation | `uv run pytest tests/test_timeline_priority_automation.py` |
 | uploader-runs | `uv run pytest tests/test_{uploader_run_failure_health,upload_heartbeat*,call_recordings_heartbeat}.py` |
@@ -108,6 +108,28 @@ every `pdw_r<run>_*` database.
 - half-built staging databases (`pdw_tb_*`; builders hold the collector's advisory lock
   shared, so none is mid-build);
 - every `pdw_r<run>_*` database whose run lock nobody holds (a crashed run).
+
+## A host without Docker
+
+Two settings, both explicit; nothing detects a container.
+
+- **`PDW_TEST_POSTGRES_SERVER_URL=postgresql://user:password@host:5432/pdw`** runs the suite on a
+  throwaway server somebody else started from the warehouse image, exactly as on the persistent
+  container: a run id and lock per pytest, a database per worker, templates, warm slots and the
+  collector. Several pytests can share the server. It takes precedence over
+  `POSTGRES_DATABASE_URL`, and the user must be a superuser. The run looks in every database on
+  the server first and refuses one that holds the warehouse, because it creates and drops
+  databases across all of it. All runs on one server must share `/tmp/pdw-test-pg-locks` (or
+  `PDW_TEST_PG_LOCK_DIR`): the collector drops the databases of a run whose lock it finds free,
+  so never point two machines or two containers with their own `/tmp` at one server.
+- **`PDW_TEST_DOCKER=0`** skips the tests marked `docker_agent` (the agent image's, in
+  `tests/test_agent_runner_live.py`). The two there that need a model login have their own
+  switch, `RUN_LIVE_AGENT_TESTS=0`. Without the setting a missing Docker fails.
+  `tests/test_outside_postgres.py` keeps it out of the GitHub workflows, where those tests run.
+
+`PDW_TEST_RUN_ID` and `PDW_TEST_OWNED_POSTGRES_URL` are how a run tells its workers its name and
+server: never set them. A preset run id is dropped, because nobody holds its lock: until it was,
+the collector's own test took the suite for a crashed run and dropped the databases it was using.
 
 ## Templates
 
