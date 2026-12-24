@@ -1287,8 +1287,11 @@ command takes `--scope tax-id --seed-row` too, and needs `POSTGRES_DATABASE_URL`
 the seed.
 
 Order: database, count, archive, every host's JSONL, count again. A batch or transcript
-left unmasked can bring an unlabelled plain copy back. Old row versions stay in the table
-files until `VACUUM`, and in backups until they expire.
+left unmasked can bring an unlabelled plain copy back. Then `VACUUM` the changed tables. No
+query can read an old row version after that, but its bytes can stay in free page space
+until something overwrites them (measured: a long, out-of-line value does), and a physical
+backup copies whole pages. Only a rewrite (`VACUUM FULL`, which locks the table) removes
+them for certain. Backups taken before the masking keep the value until they expire.
 
 One-session card repairs first confirm the original checkpoint's global MVCC
 delta while writers remain live. A transient fence is captured before that
