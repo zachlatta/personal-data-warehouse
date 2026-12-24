@@ -854,12 +854,15 @@ are still described when they land) and write one row per frame and prompt versi
 from the accessibility tree, the screenshot, or both. The agent reads the tree first and opens
 the screenshot only when the tree does not say what is on screen: on the first samples a Mac
 tree named the DataGrip query and its error, while the Pixel's tree of an open Superhuman email
-held the buttons and the sender but none of the email. A frame without a tree whose bytes match
-a frame already read reuses that answer (`is_reused`), so an asleep iPhone's identical black
-frame costs one run, not one a minute. A tree that lands after its frame was read, or a new
-`SCREEN_DESCRIPTION_PROMPT_VERSION`, reads the frame again (re-encoding an already-described
-frame's image bytes does not); the older answer stays in the table and in the mart until the
-new one completes. Model and effort: the fleet model at `low` effort unless
+held the buttons and the sender but none of the email. A frame whose screenshot and tree bytes
+both match a frame already read reuses that answer (`is_reused`), so an asleep iPhone's
+identical black frame costs one run, not one a minute; the same black screenshot under a
+different tree is read on its own. A described frame is never paid for twice: neither a tree
+that lands later, re-encoded image bytes, nor a new `SCREEN_DESCRIPTION_PROMPT_VERSION` reads
+it again. To re-read on purpose, run `ScreenTimelapseEnrichmentRunner` with
+`force_prompt_version=True`; the older answer stays in the mart until the new one completes.
+Before paying, a worker takes a claim in `ops.ai_processing_claims`; a run that finished before
+a crash is recovered from `ops.ai_processing_agent_runs` instead of being bought again. Model and effort: the fleet model at `low` effort unless
 `SCREEN_TIMELAPSE_ENRICHMENT_MODEL` / `SCREEN_TIMELAPSE_ENRICHMENT_REASONING_EFFORT` say
 otherwise; `SCREEN_TIMELAPSE_ENRICHMENT_ENABLED=0` pauses it. To backfill history, raise the
 lookback.

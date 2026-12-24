@@ -1795,6 +1795,8 @@ The sync creates and maintains:
 - `marts_messages.apple_messages`: Apple Messages enriched with contact-backed sender identity
 - `ops.ai_processing_agent_runs`, `ops.ai_processing_agent_run_events`,
   `ops.ai_processing_agent_run_tool_calls`: containerized Codex/Claude run audit logs
+- `ops.ai_processing_claims`: one lease per (content checksum, task, prompt version), taken before
+  a paid attachment, photo or screen run so that no two workers buy the same answer
 - `base_slack.account_identities`: authenticated Slack user identity for each synced Slack account/team
 - `base_plaid.items`, `base_plaid.accounts`, `base_plaid.transactions`, `base_plaid.investment_securities`,
   `base_plaid.investment_holdings`, `base_plaid.investment_transactions`, and `base_plaid.liabilities`: raw,

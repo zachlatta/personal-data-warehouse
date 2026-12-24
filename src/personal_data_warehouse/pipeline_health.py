@@ -2660,6 +2660,7 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
     "agent_runs": _data("enrichment_agent", "started_at", "started_at"),
     "agent_run_events": _support("enrichment_agent", "created_at"),
     "agent_run_tool_calls": _support("enrichment_agent", "started_at"),
+    "agent_claims": _support("enrichment_agent", "claimed_at"),
 }
 
 

@@ -258,7 +258,11 @@ def test_a_purge_deletes_the_moment_everywhere_and_records_ids_not_content(wareh
     _sync_timeline(warehouse)
     assert _events(warehouse) == ["laptop|2026-10-25T14:04:00Z"]
     candidates = load_screen_description_candidates(
-        warehouse, prompt_version="v3", since=datetime(2026, 1, 1, tzinfo=UTC), limit=None
+        warehouse,
+        prompt_version="v3",
+        since=datetime(2026, 1, 1, tzinfo=UTC),
+        limit=None,
+        force_prompt_version=True,
     )
     assert [(c["captured_at"], c["display_index"]) for c in candidates] == [(NEIGHBOUR, 1)]
 

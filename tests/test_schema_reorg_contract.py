@@ -357,7 +357,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # when an outage catch-up asked again.
         # +1 ops: ops.upstream_mutation_browser_changes, account changes agents
         # made in a browser (app/internal/mutations/browser_changes.go).
-        "ops": 67,  # outgoing feed projection and script-run telemetry
+        # +1 ops: ops.ai_processing_claims, durable per-(checksum, task, prompt_version)
+        # claim leases so no identical file is paid for twice.
+        "ops": 68,  # outgoing feed projection and script-run telemetry
         # +1 private: push_devices, the iOS app's registered push tokens.
         # +1 private: private.search_benchmark_labels, the benchmark's labels kept
         # where a lost gitignored directory cannot take them (C8's stated gap).
@@ -527,6 +529,7 @@ def test_query_access_policy_matches_the_layer_contract() -> None:
         "agent_runs",
         "agent_run_events",
         "agent_run_tool_calls",
+        "agent_claims",
     }
     assert {obj.id for obj in CATALOG.objects if obj.query_access == "execute_only"} == {
         "utf8_byte_prefix",

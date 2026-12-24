@@ -58,6 +58,7 @@ from personal_data_warehouse.schema import (
     GOOGLE_RECORDER_RECORDING_COLUMNS,
     ANDROID_CALL_RECORDINGS_RECORDING_COLUMNS,
     ANDROID_VOICEMAILS_COLUMNS,
+    AGENT_CLAIM_COLUMNS,
     AGENT_RUN_COLUMNS,
     AGENT_RUN_EVENT_COLUMNS,
     AGENT_RUN_TOOL_CALL_COLUMNS,
@@ -1497,6 +1498,7 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
     "agent_runs": TableSpec(AGENT_RUN_COLUMNS, ("run_id",)),
     "agent_run_events": TableSpec(AGENT_RUN_EVENT_COLUMNS, ("run_id", "event_index")),
     "agent_run_tool_calls": TableSpec(AGENT_RUN_TOOL_CALL_COLUMNS, ("run_id", "event_index", "tool_name")),
+    "agent_claims": TableSpec(AGENT_CLAIM_COLUMNS, ("content_sha256", "task_type", "prompt_version")),
     "slack_teams": TableSpec(SLACK_TEAM_COLUMNS, ("account", "team_id")),
     "slack_account_identities": TableSpec(SLACK_ACCOUNT_IDENTITY_COLUMNS, ("account", "team_id")),
     "slack_users": TableSpec(SLACK_USER_COLUMNS, ("account", "team_id", "user_id")),
@@ -2338,6 +2340,11 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "agent_runs",
         "CREATE INDEX CONCURRENTLY IF NOT EXISTS ai_processing_agent_runs_task_status_subject_idx "
         "ON @agent_runs (task_type, status, subject_id)",
+    ),
+    IndexSpec(
+        "ai_processing_claims_task_subject_idx",
+        "agent_claims",
+        "CREATE INDEX IF NOT EXISTS ai_processing_claims_task_subject_idx ON @agent_claims (task_type, subject_id)",
     ),
     IndexSpec(
         "ai_processing_agent_run_events_created_idx",
@@ -4471,6 +4478,8 @@ TIMESTAMP_COLUMNS = {
     "exported_at",
     "requested_at",
     "completed_at",
+    "claimed_at",
+    "expires_at",
     "created_at",
     "started_at",
     "latest_activity_at",
@@ -5615,6 +5624,7 @@ _PHOTO_TABLES = tuple(PHOTO_SOURCE_RELATIONS.values()) + (
     "agent_runs",
     "agent_run_events",
     "agent_run_tool_calls",
+    "agent_claims",
 )
 
 _AI_EVENT_TABLE_BY_SOURCE = {
@@ -7746,6 +7756,7 @@ class PostgresWarehouse:
                 "agent_runs",
                 "agent_run_events",
                 "agent_run_tool_calls",
+                "agent_claims",
             ]
         )
 
@@ -7762,6 +7773,7 @@ class PostgresWarehouse:
                 "agent_runs",
                 "agent_run_events",
                 "agent_run_tool_calls",
+                "agent_claims",
             ]
         )
         if backfill_content_hashes:
@@ -12053,7 +12065,7 @@ class PostgresWarehouse:
         )
 
     def ensure_agent_tables(self) -> None:
-        self._ensure_table_group(["agent_runs", "agent_run_events", "agent_run_tool_calls"])
+        self._ensure_table_group(["agent_runs", "agent_run_events", "agent_run_tool_calls", "agent_claims"])
         self._ensure_search_views_if_possible()
 
     def ensure_slack_tables(self) -> None:
@@ -18603,6 +18615,283 @@ class PostgresWarehouse:
 
     def insert_agent_run_tool_calls(self, rows: list[dict[str, Any]]) -> None:
         self._insert_rows("agent_run_tool_calls", rows, AGENT_RUN_TOOL_CALL_COLUMNS)
+
+    def claim_ai_processing(
+        self,
+        *,
+        content_sha256: str,
+        task_type: str,
+        prompt_version: str,
+        run_id: str,
+        subject_id: str,
+        claimed_at: datetime,
+        lease_seconds: int,
+    ) -> dict[str, Any]:
+        """Atomically claim a paid AI processing run for (content_sha256, task_type, prompt_version).
+
+        At most one worker can hold an active or completed claim for a given key.
+        Failed claims and expired in_progress leases (from crashed or restarted
+        workers) are reclaimed cleanly; completed claims and live in_progress
+        leases are never overwritten.
+        """
+        expires_at = claimed_at + timedelta(seconds=max(1, int(lease_seconds)))
+        sync_version = int(claimed_at.timestamp() * 1000)
+        rows = self._query_dicts(
+            """
+            WITH existing AS (
+                SELECT run_id, status
+                FROM @agent_claims
+                WHERE content_sha256 = %s
+                  AND task_type = %s
+                  AND prompt_version = %s
+            ),
+            claimed AS (
+                INSERT INTO @agent_claims AS c (
+                    content_sha256,
+                    task_type,
+                    prompt_version,
+                    status,
+                    run_id,
+                    subject_id,
+                    claimed_at,
+                    expires_at,
+                    completed_at,
+                    error,
+                    sync_version
+                ) VALUES (
+                    %s, %s, %s, 'in_progress', %s,
+                    %s, %s, %s, TIMESTAMPTZ '1970-01-01 00:00:00+00', '', %s
+                )
+                ON CONFLICT (content_sha256, task_type, prompt_version) DO UPDATE SET
+                    status = 'in_progress',
+                    run_id = EXCLUDED.run_id,
+                    subject_id = EXCLUDED.subject_id,
+                    claimed_at = EXCLUDED.claimed_at,
+                    expires_at = EXCLUDED.expires_at,
+                    completed_at = TIMESTAMPTZ '1970-01-01 00:00:00+00',
+                    error = '',
+                    sync_version = EXCLUDED.sync_version
+                WHERE c.status = 'failed'
+                   OR (c.status = 'in_progress' AND c.expires_at <= EXCLUDED.claimed_at)
+                RETURNING
+                    content_sha256,
+                    task_type,
+                    prompt_version,
+                    status,
+                    run_id,
+                    subject_id,
+                    claimed_at,
+                    expires_at,
+                    completed_at,
+                    error,
+                    sync_version
+            )
+            SELECT
+                c.*,
+                COALESCE(e.run_id, '') AS prior_run_id,
+                COALESCE(e.status, '') AS prior_status
+            FROM claimed c
+            LEFT JOIN existing e ON TRUE
+            """,
+            (
+                content_sha256,
+                task_type,
+                prompt_version,
+                content_sha256,
+                task_type,
+                prompt_version,
+                run_id,
+                subject_id,
+                claimed_at,
+                expires_at,
+                sync_version,
+            ),
+        )
+        if rows:
+            row = dict(rows[0])
+            prior_run_id = str(row.pop("prior_run_id", "") or "")
+            prior_status = str(row.pop("prior_status", "") or "")
+            return {
+                "acquired": True,
+                "claim": row,
+                "prior_run_id": prior_run_id,
+                "prior_status": prior_status,
+            }
+        existing = self._query_dicts(
+            """
+            SELECT
+                content_sha256,
+                task_type,
+                prompt_version,
+                status,
+                run_id,
+                subject_id,
+                claimed_at,
+                expires_at,
+                completed_at,
+                error,
+                sync_version
+            FROM @agent_claims
+            WHERE content_sha256 = %s
+              AND task_type = %s
+              AND prompt_version = %s
+            LIMIT 1
+            """,
+            (content_sha256, task_type, prompt_version),
+        )
+        return {
+            "acquired": False,
+            "claim": dict(existing[0]) if existing else None,
+            "prior_run_id": "",
+            "prior_status": "",
+        }
+
+    def complete_ai_processing_claim(
+        self,
+        *,
+        content_sha256: str,
+        task_type: str,
+        prompt_version: str,
+        run_id: str,
+        completed_at: datetime,
+    ) -> None:
+        sync_version = int(completed_at.timestamp() * 1000)
+        self._command(
+            """
+            UPDATE @agent_claims
+            SET status = 'completed',
+                run_id = %s,
+                completed_at = %s,
+                error = '',
+                sync_version = %s
+            WHERE content_sha256 = %s
+              AND task_type = %s
+              AND prompt_version = %s
+            """,
+            (run_id, completed_at, sync_version, content_sha256, task_type, prompt_version),
+        )
+
+    def fail_ai_processing_claim(
+        self,
+        *,
+        content_sha256: str,
+        task_type: str,
+        prompt_version: str,
+        run_id: str,
+        error: str,
+        updated_at: datetime,
+    ) -> None:
+        sync_version = int(updated_at.timestamp() * 1000)
+        self._command(
+            """
+            UPDATE @agent_claims
+            SET status = 'failed',
+                error = %s,
+                sync_version = %s
+            WHERE content_sha256 = %s
+              AND task_type = %s
+              AND prompt_version = %s
+              AND status = 'in_progress'
+              AND run_id = %s
+            """,
+            (error[:2000], sync_version, content_sha256, task_type, prompt_version, run_id),
+        )
+
+    def load_completed_agent_run(self, run_id: str) -> dict[str, Any] | None:
+        if not run_id:
+            return None
+        rows = self._query_dicts(
+            """
+            SELECT
+                run_id,
+                provider,
+                model,
+                task_type,
+                subject_id,
+                prompt_version,
+                status,
+                input_sha256,
+                final_output_json,
+                started_at,
+                completed_at
+            FROM @agent_runs
+            WHERE run_id = %s
+              AND status = 'completed'
+            LIMIT 1
+            """,
+            (run_id,),
+        )
+        return dict(rows[0]) if rows else None
+
+    def load_completed_agent_run_for_subject(
+        self,
+        *,
+        task_type: str,
+        subject_id: str,
+        prompt_version: str,
+    ) -> dict[str, Any] | None:
+        """Return the latest completed agent run for one (task_type, subject_id, prompt_version).
+
+        Rides the (task_type, status, subject_id) index on ops.ai_processing_agent_runs.
+        Used to recover paid results when a worker crashes before persisting its
+        domain row even if a composite claim key changed (e.g. a late-arriving
+        accessibility tree on the same screen frame).
+        """
+        if not subject_id:
+            return None
+        rows = self._query_dicts(
+            """
+            SELECT
+                run_id,
+                provider,
+                model,
+                task_type,
+                subject_id,
+                prompt_version,
+                status,
+                input_sha256,
+                final_output_json,
+                started_at,
+                completed_at
+            FROM @agent_runs
+            WHERE task_type = %s
+              AND status = 'completed'
+              AND subject_id = %s
+              AND prompt_version = %s
+            ORDER BY completed_at DESC
+            LIMIT 1
+            """,
+            (task_type, subject_id, prompt_version),
+        )
+        return dict(rows[0]) if rows else None
+
+    def has_active_ai_processing_claim_for_subject(
+        self,
+        *,
+        task_type: str,
+        prompt_version: str,
+        subject_id: str,
+        now: datetime,
+        exclude_content_sha256: str = "",
+    ) -> bool:
+        """Return True if another live in_progress claim holds this subject_id."""
+        if not subject_id:
+            return False
+        rows = self._query(
+            """
+            SELECT 1
+            FROM @agent_claims
+            WHERE task_type = %s
+              AND prompt_version = %s
+              AND subject_id = %s
+              AND status = 'in_progress'
+              AND expires_at > %s
+              AND content_sha256 <> %s
+            LIMIT 1
+            """,
+            (task_type, prompt_version, subject_id, now, exclude_content_sha256),
+        )
+        return bool(rows)
 
     def load_untranscribed_voice_recordings(self, *, provider: str, limit: int) -> list[dict[str, Any]]:
         """Recordings from EVERY voice source that still need transcription.

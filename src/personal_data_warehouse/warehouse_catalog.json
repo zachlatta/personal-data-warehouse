@@ -3811,6 +3811,17 @@
       }
     },
     {
+      "id": "agent_claims",
+      "kind": "table",
+      "layer": "ops",
+      "domain": "ops",
+      "schema": "ops",
+      "name": "ai_processing_claims",
+      "discoverable": false,
+      "query_access": "app_only",
+      "secret": false
+    },
+    {
       "id": "upstream_mutation_requests",
       "kind": "table",
       "layer": "ops",

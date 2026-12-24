@@ -371,6 +371,7 @@ var Objects = []CatalogObject{
 	{ID: "agent_runs", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "ai_processing_agent_runs", Discoverable: false, QueryAccess: "app_only", Secret: false, Comment: ""},
 	{ID: "agent_run_events", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "ai_processing_agent_run_events", Discoverable: false, QueryAccess: "app_only", Secret: false, Comment: ""},
 	{ID: "agent_run_tool_calls", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "ai_processing_agent_run_tool_calls", Discoverable: false, QueryAccess: "app_only", Secret: false, Comment: ""},
+	{ID: "agent_claims", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "ai_processing_claims", Discoverable: false, QueryAccess: "app_only", Secret: false, Comment: ""},
 	{ID: "upstream_mutation_requests", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "upstream_mutation_requests", Discoverable: false, QueryAccess: "app_only", Secret: false, Comment: ""},
 	{ID: "upstream_mutations", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "upstream_mutation_operations", Discoverable: false, QueryAccess: "app_only", Secret: false, Comment: ""},
 	{ID: "upstream_mutation_events", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "upstream_mutation_operation_events", Discoverable: false, QueryAccess: "app_only", Secret: false, Comment: ""},

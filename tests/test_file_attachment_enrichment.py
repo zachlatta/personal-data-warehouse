@@ -19,6 +19,7 @@ from personal_data_warehouse.file_attachment_enrichment import (
     GMAIL_SOURCE,
     IMAGE_EXTENSIONS,
     IMAGE_MIME_TYPES,
+    PHOTOS_SOURCE,
     WHATSAPP_SOURCE,
     AttachmentPreparationError,
     FileAttachmentEnrichmentRunner,
@@ -62,6 +63,9 @@ class FakeWarehouse:
         self.agent_runs: list[dict] = []
         self.agent_run_events: list[dict] = []
         self.agent_run_tool_calls: list[dict] = []
+        self.completed_claims: list[dict] = []
+        self.failed_claims: list[dict] = []
+        self.prior_run: dict | None = None
 
     def ensure_file_attachment_enrichment_tables(self) -> None:
         pass
@@ -84,6 +88,19 @@ class FakeWarehouse:
 
     def insert_agent_run_tool_calls(self, rows) -> None:
         self.agent_run_tool_calls.extend(rows)
+
+    # Claims always succeed here; tests/test_ai_processing_claims.py covers them on Postgres.
+    def claim_ai_processing(self, **_kwargs) -> dict:
+        return {"acquired": True, "claim": {}, "prior_run_id": "", "prior_status": ""}
+
+    def complete_ai_processing_claim(self, **kwargs) -> None:
+        self.completed_claims.append(kwargs)
+
+    def fail_ai_processing_claim(self, **kwargs) -> None:
+        self.failed_claims.append(kwargs)
+
+    def load_completed_agent_run_for_subject(self, **_kwargs) -> dict | None:
+        return self.prior_run
 
 
 class FakeObjectStore:
@@ -187,6 +204,28 @@ def test_sync_logs_summary_line_with_counts() -> None:
         "Gmail attachment enrichment: saw 1 attachments, enriched 1, "
         "not useful 0, failed 0" in logger.infos
     )
+
+
+def test_a_recovered_answer_is_stored_exactly_like_a_paid_one() -> None:
+    # A photo's answer is masked before it is stored; one recovered from an
+    # earlier completed run takes the same path and is not paid for again.
+    card = "4111 1111 1111 1111"
+    output = {**useful_output(), "visible_text": [f"Card {card}"]}
+    content = png_bytes()
+
+    paid = FakeWarehouse([(*candidate_row(content)[:10], "photo-1")])
+    make_runner(paid, FakeAgent(output), FakeObjectStore(content), source=PHOTOS_SOURCE).sync(limit=10)
+
+    recovered = FakeWarehouse(paid.candidate_rows)
+    recovered.prior_run = {**paid.agent_runs[0], "final_output_json": json.dumps(output)}
+    agent = FakeAgent(output)
+    summary = make_runner(recovered, agent, FakeObjectStore(content), source=PHOTOS_SOURCE).sync(limit=10)
+
+    assert summary.attachments_enriched == 1
+    assert agent.requests == []
+    assert card not in recovered.enrichment_rows[0]["text"]
+    assert recovered.enrichment_rows[0]["text"] == paid.enrichment_rows[0]["text"]
+    assert recovered.completed_claims[0]["run_id"] == paid.agent_runs[0]["run_id"]
 
 
 def test_sync_logs_summary_line_when_idle() -> None:

@@ -5881,6 +5881,7 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
     "agent_run_tool_calls": _detail(
         "agent_runs", "tool-call trace read as part of the enrichment run"
     ),
+    "agent_claims": _state("per-(checksum, task, prompt_version) enrichment claim lease"),
     # Slack
     "slack_messages": _events(),
     "slack_files": _events("file shares; may exist without a synced message"),

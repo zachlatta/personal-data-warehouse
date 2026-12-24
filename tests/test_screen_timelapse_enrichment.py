@@ -370,21 +370,257 @@ def test_a_reencoded_image_for_an_already_described_frame_is_not_redescribed(war
     assert len(agent.requests) == 1
 
 
-def test_a_tree_that_lands_after_its_frame_was_described_is_read_again(warehouse) -> None:
+def test_a_tree_that_lands_after_its_frame_was_described_does_not_pay_twice(warehouse) -> None:
     at = NOW - timedelta(minutes=10)
-    _screenshot(warehouse, "crobat", at, sha="sha-mail", file_id="fid-mail")
+    _screenshot(warehouse, "workstation-a", at, sha="sha-mail", file_id="fid-mail")
     store = FakeStore({"fid-mail": MAIL, "fid-tree": MAC_TREE})
     agent = FakeAgent()
     _runner(warehouse, store, agent).sync(limit=10)
     assert _mart(warehouse)[0]["evidence"] == "screenshot"
 
-    _tree(warehouse, "crobat", at, sha="sha-tree", file_id="fid-tree")
+    # A late-arriving accessibility tree must not pay for a second agent run on
+    # an already-described frame.
+    _tree(warehouse, "workstation-a", at, sha="sha-tree", file_id="fid-tree")
+    second = _runner(warehouse, store, agent).sync(limit=10)
+
+    assert second.frames_seen == 0
+    assert len(agent.requests) == 1
+    (row,) = _mart(warehouse)
+    assert row["evidence"] == "screenshot"
+
+
+def test_a_tree_that_arrives_after_batch_load_is_used_on_the_single_paid_run(warehouse) -> None:
+    at_first = NOW - timedelta(minutes=5)
+    at_second = NOW - timedelta(minutes=10)
+    _screenshot(warehouse, "workstation-a", at_first, sha="sha-first", file_id="fid-first")
+    _screenshot(warehouse, "workstation-a", at_second, sha="sha-second", file_id="fid-second")
+    store = FakeStore({"fid-first": MAIL, "fid-second": MAIL, "fid-tree": MAC_TREE})
+
+    class TreeLandingAgent(FakeAgent):
+        def run(self, request: AgentRunRequest) -> AgentRunResult:
+            if len(self.requests) == 0:
+                # While the first frame is running, the second frame's tree lands.
+                _tree(warehouse, "workstation-a", at_second, sha="sha-tree", file_id="fid-tree")
+            return super().run(request)
+
+    agent = TreeLandingAgent()
     _runner(warehouse, store, agent).sync(limit=10)
 
     assert len(agent.requests) == 2
+    assert "accessibility_tree.json" in agent.requests[1].input_files
+    # A subsequent run has nothing left to re-read.
+    follow_up = _runner(warehouse, store, agent).sync(limit=10)
+    assert follow_up.frames_seen == 0
+    assert len(agent.requests) == 2
+
+
+def test_claim_recovers_after_crash_between_paid_run_and_saved_description(warehouse) -> None:
+    at = NOW - timedelta(minutes=8)
+    _screenshot(warehouse, "workstation-a", at, sha="sha-crash", file_id="fid-crash", mime="image/heic")
+    store = FakeStore({"fid-crash": MAIL})
+    agent = FakeAgent()
+
+    # Simulate a worker crash after the paid run and claim completion, before the
+    # description row is written (e.g. deploy restart or preview upload failure).
+    original_insert = warehouse.insert_screen_timelapse_descriptions
+    fail_once = {"done": False}
+
+    def crash_on_first_save(rows):
+        if not fail_once["done"]:
+            fail_once["done"] = True
+            raise RuntimeError("simulated restart before description insert")
+        return original_insert(rows)
+
+    warehouse.insert_screen_timelapse_descriptions = crash_on_first_save
+    try:
+        first = _runner(warehouse, store, agent).sync(limit=10)
+    finally:
+        warehouse.insert_screen_timelapse_descriptions = original_insert
+
+    assert first.frames_failed == 1
+    assert len(agent.requests) == 1
+
+    # Retry recovers the completed paid run from the durable claim without
+    # calling the agent a second time.
+    second = _runner(warehouse, store, agent, at=NOW + timedelta(seconds=30)).sync(limit=10)
+    assert second.frames_described == 1
+    assert second.frames_reused == 1
+    assert len(agent.requests) == 1
     (row,) = _mart(warehouse)
-    assert row["evidence"] == "accessibility_tree"
-    assert row["accessibility_tree_storage_file_id"] == "fid-tree"
+    assert row["summary"] == "A conversation in Messages."
+
+
+def test_live_claim_blocks_concurrent_worker_and_expired_claim_is_reclaimed(warehouse) -> None:
+    from personal_data_warehouse.screen_timelapse_enrichment import screen_description_claim_checksum
+
+    at = NOW - timedelta(minutes=8)
+    _screenshot(warehouse, "workstation-a", at, sha="sha-lease", file_id="fid-lease")
+    store = FakeStore({"fid-lease": MAIL})
+    agent = FakeAgent()
+    claim_key = screen_description_claim_checksum(content_sha256="sha-lease", tree_sha256="")
+
+    warehouse.ensure_agent_tables()
+    acquired = warehouse.claim_ai_processing(
+        content_sha256=claim_key,
+        task_type=SCREEN_DESCRIPTION_TASK_TYPE,
+        prompt_version=SCREEN_DESCRIPTION_PROMPT_VERSION,
+        run_id="agent-crashed-worker",
+        subject_id="workstation-a/t/1",
+        claimed_at=NOW,
+        lease_seconds=600,
+    )
+    assert acquired["acquired"] is True
+
+    # While the lease is live, another worker skips without paying or recording an error.
+    during = _runner(warehouse, store, agent, at=NOW + timedelta(seconds=120), claim_lease_seconds=600).sync(limit=10)
+    assert during.frames_described == 0
+    assert during.frames_failed == 0
+    assert agent.requests == []
+
+    # Once the lease expires (crashed worker), a later worker reclaims and finishes cleanly.
+    after = _runner(warehouse, store, agent, at=NOW + timedelta(seconds=601), claim_lease_seconds=600).sync(limit=10)
+    assert after.frames_described == 1
+    assert len(agent.requests) == 1
+
+
+def test_expired_claim_with_completed_agent_run_recovers_without_paying_twice(warehouse) -> None:
+    from personal_data_warehouse.screen_timelapse_enrichment import screen_description_claim_checksum
+
+    at = NOW - timedelta(minutes=8)
+    _screenshot(warehouse, "workstation-a", at, sha="sha-half-crash", file_id="fid-half-crash")
+    store = FakeStore({"fid-half-crash": MAIL})
+    agent = FakeAgent()
+    claim_key = screen_description_claim_checksum(content_sha256="sha-half-crash", tree_sha256="")
+
+    warehouse.ensure_agent_tables()
+    warehouse.claim_ai_processing(
+        content_sha256=claim_key,
+        task_type=SCREEN_DESCRIPTION_TASK_TYPE,
+        prompt_version=SCREEN_DESCRIPTION_PROMPT_VERSION,
+        run_id="agent-completed-before-crash",
+        subject_id="workstation-a/t/1",
+        claimed_at=NOW,
+        lease_seconds=60,
+    )
+    warehouse.insert_agent_runs(
+        [
+            {
+                "run_id": "agent-completed-before-crash",
+                "provider": "codex",
+                "model": "fake-model",
+                "task_type": SCREEN_DESCRIPTION_TASK_TYPE,
+                "subject_id": "workstation-a/t/1",
+                "prompt_version": SCREEN_DESCRIPTION_PROMPT_VERSION,
+                "status": "completed",
+                "input_sha256": "input-sha",
+                "final_output_json": json.dumps(
+                    {
+                        "screen_state": "active",
+                        "evidence": "screenshot",
+                        "app": "Notes",
+                        "window_title": "Draft",
+                        "summary": "Editing notes.",
+                        "screen_text": "hello",
+                        "uncertainties": [],
+                    }
+                ),
+                "error": "",
+                "exit_code": 0,
+                "started_at": NOW,
+                "completed_at": NOW + timedelta(seconds=10),
+                "sync_version": 1,
+            }
+        ]
+    )
+
+    recovered = _runner(warehouse, store, agent, at=NOW + timedelta(seconds=61)).sync(limit=10)
+    assert recovered.frames_described == 1
+    assert recovered.frames_reused == 1
+    assert agent.requests == []
+    (row,) = _mart(warehouse)
+    assert row["app"] == "Notes"
+
+
+def test_identical_screenshot_with_distinct_accessibility_trees_still_runs_each_tree(warehouse) -> None:
+    # A secure phone screen reuses identical black screenshot bytes across
+    # distinct active accessibility trees (e.g. different calls/apps).
+    at1 = NOW - timedelta(minutes=10)
+    at2 = NOW - timedelta(minutes=9)
+    _screenshot(warehouse, "phone-a", at1, sha="sha-black-secure", file_id="fid-1")
+    _tree(warehouse, "phone-a", at1, sha="sha-tree-1", file_id="fid-tree-1", text='{"frontmost_app":{"name":"Mail"}}')
+    _screenshot(warehouse, "phone-a", at2, sha="sha-black-secure", file_id="fid-2")
+    _tree(warehouse, "phone-a", at2, sha="sha-tree-2", file_id="fid-tree-2", text='{"frontmost_app":{"name":"Calendar"}}')
+    store = FakeStore({"fid-1": MAIL, "fid-2": MAIL})
+    agent = FakeAgent()
+
+    summary = _runner(warehouse, store, agent).sync(limit=10)
+    assert summary.frames_described == 2
+    assert len(agent.requests) == 2
+
+
+def test_crash_after_paid_run_then_late_tree_recovers_without_paying_twice(warehouse) -> None:
+    # Regression for M3: worker 1 crashes after recording the completed agent run
+    # (before saving the description row), then the accessibility tree lands
+    # before retry (changing the composite screenshot+tree claim checksum).
+    at = NOW - timedelta(minutes=8)
+    _screenshot(warehouse, "workstation-a", at, sha="sha-crash-late-tree", file_id="fid-crash")
+    store = FakeStore({"fid-crash": MAIL, "fid-tree": MAC_TREE})
+    agent = FakeAgent()
+
+    original_insert = warehouse.insert_screen_timelapse_descriptions
+
+    def crash_on_save(rows):
+        raise RuntimeError("simulated restart before description insert")
+
+    warehouse.insert_screen_timelapse_descriptions = crash_on_save
+    try:
+        first = _runner(warehouse, store, agent).sync(limit=10)
+    finally:
+        warehouse.insert_screen_timelapse_descriptions = original_insert
+
+    assert first.frames_failed == 1
+    assert len(agent.requests) == 1
+
+    # Late accessibility tree arrives before the retry.
+    _tree(warehouse, "workstation-a", at, sha="sha-tree", file_id="fid-tree")
+    second = _runner(warehouse, store, agent, at=NOW + timedelta(minutes=5)).sync(limit=10)
+
+    assert second.frames_described == 1
+    assert second.frames_reused == 1
+    assert len(agent.requests) == 1
+    completed = warehouse._query_dicts(
+        "SELECT subject_id, count(*) AS n FROM @agent_runs WHERE status = 'completed' GROUP BY 1"
+    )
+    assert completed == [{"subject_id": f"workstation-a/{at.isoformat()}/1", "n": 1}]
+    (row,) = _mart(warehouse)
+    assert row["evidence"] == "screenshot"
+
+
+def test_live_claim_on_frame_blocks_concurrent_worker_even_if_tree_arrives(warehouse) -> None:
+    from personal_data_warehouse.screen_timelapse_enrichment import screen_description_claim_checksum
+
+    at = NOW - timedelta(minutes=8)
+    subject_id = f"workstation-a/{at.isoformat()}/1"
+    _screenshot(warehouse, "workstation-a", at, sha="sha-race", file_id="fid-race")
+    store = FakeStore({"fid-race": MAIL, "fid-tree": MAC_TREE})
+    agent = FakeAgent()
+
+    warehouse.ensure_agent_tables()
+    warehouse.claim_ai_processing(
+        content_sha256=screen_description_claim_checksum(content_sha256="sha-race", tree_sha256=""),
+        task_type=SCREEN_DESCRIPTION_TASK_TYPE,
+        prompt_version=SCREEN_DESCRIPTION_PROMPT_VERSION,
+        run_id="agent-live-worker",
+        subject_id=subject_id,
+        claimed_at=NOW,
+        lease_seconds=600,
+    )
+    # Tree arrives while worker 1 is still running; worker 2 must not start a duplicate run.
+    _tree(warehouse, "workstation-a", at, sha="sha-tree", file_id="fid-tree")
+    during = _runner(warehouse, store, agent, at=NOW + timedelta(seconds=60)).sync(limit=10)
+    assert during.frames_described == 0
+    assert during.frames_failed == 0
+    assert agent.requests == []
 
 
 def test_a_failure_is_retried_up_to_the_cap_and_never_reaches_the_mart(warehouse) -> None:
@@ -401,19 +637,40 @@ def test_a_failure_is_retried_up_to_the_cap_and_never_reaches_the_mart(warehouse
     assert _mart(warehouse) == []
 
 
-def test_a_new_prompt_version_reads_every_frame_again_and_keeps_the_old_answer_until_then(warehouse) -> None:
-    _screenshot(warehouse, "crobat", NOW - timedelta(minutes=5), sha="sha-mail", file_id="fid-mail")
+def test_a_new_prompt_version_skips_completed_frames_unless_forced(warehouse) -> None:
+    _screenshot(warehouse, "workstation-a", NOW - timedelta(minutes=5), sha="sha-mail", file_id="fid-mail")
     store = FakeStore({"fid-mail": MAIL})
     _runner(warehouse, store, FakeAgent()).sync(limit=10)
 
     later = NOW + timedelta(minutes=1)
+    # By default, bumping prompt_version does NOT re-read already completed frames.
+    skipped_agent = FakeAgent()
+    skipped = _runner(
+        warehouse, store, skipped_agent, at=later, prompt_version="screen-description-test-v2"
+    ).sync(limit=10)
+    assert skipped.frames_seen == 0
+    assert skipped_agent.requests == []
+
+    # An explicit force_prompt_version backfill re-reads and keeps the old answer until it succeeds.
     _runner(
-        warehouse, store, FakeAgent(fail=True), at=later, prompt_version="screen-description-test-v2"
+        warehouse,
+        store,
+        FakeAgent(fail=True),
+        at=later,
+        prompt_version="screen-description-test-v2",
+        force_prompt_version=True,
     ).sync(limit=10)
     (row,) = _mart(warehouse)
     assert row["prompt_version"] == SCREEN_DESCRIPTION_PROMPT_VERSION
 
-    _runner(warehouse, store, FakeAgent(), at=later, prompt_version="screen-description-test-v2").sync(limit=10)
+    _runner(
+        warehouse,
+        store,
+        FakeAgent(),
+        at=later,
+        prompt_version="screen-description-test-v2",
+        force_prompt_version=True,
+    ).sync(limit=10)
     (row,) = _mart(warehouse)
     assert row["prompt_version"] == "screen-description-test-v2"
 

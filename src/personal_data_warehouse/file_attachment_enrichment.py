@@ -66,6 +66,9 @@ DEFAULT_ATTACHMENT_ENRICHMENT_MAX_ERROR_ATTEMPTS = 3
 # window lets those attachments re-enter the candidate pool once the stale
 # failures age out. Set the window to 0 to count every historical error.
 DEFAULT_ATTACHMENT_ENRICHMENT_ERROR_WINDOW_DAYS = 14
+# How long one worker holds a paid run's claim before another may take it over:
+# the default agent timeout (1800 s) plus five minutes to store the answer.
+DEFAULT_AI_CLAIM_LEASE_SECONDS = 2100
 
 STATUS_OK = "agent_ok"
 STATUS_NOT_USEFUL = "agent_not_useful"
@@ -389,6 +392,7 @@ class FileAttachmentEnrichmentRunner:
         text_max_chars: int = 20_000,
         max_error_attempts: int = DEFAULT_ATTACHMENT_ENRICHMENT_MAX_ERROR_ATTEMPTS,
         error_window_days: int = DEFAULT_ATTACHMENT_ENRICHMENT_ERROR_WINDOW_DAYS,
+        claim_lease_seconds: int = DEFAULT_AI_CLAIM_LEASE_SECONDS,
         now: Callable[[], datetime] | None = None,
         context_builder: Callable[[Any, Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
         retry_terminal: bool = False,
@@ -404,6 +408,7 @@ class FileAttachmentEnrichmentRunner:
         self._text_max_chars = text_max_chars
         self._max_error_attempts = max_error_attempts
         self._error_window_days = error_window_days
+        self._claim_lease_seconds = claim_lease_seconds
         # One-run escape hatch: re-drive blobs previously retired as
         # unreadable/unsupported, for use right after the preparation pipeline
         # learns a new format. Off by default so terminal really means terminal.
@@ -444,7 +449,7 @@ class FileAttachmentEnrichmentRunner:
                 self._logger.info(
                     "[%s/%s] enriching %s %s", index, len(candidates), self._source.label, label
                 )
-                status = self._enrich_candidate(candidate)
+                status = self._sync_candidate_with_claim(candidate)
             except AttachmentUnsupportedError as exc:
                 # Positively identified as a format the vision pass does not
                 # handle. Terminal and distinct from "corrupt", so coverage
@@ -471,6 +476,8 @@ class FileAttachmentEnrichmentRunner:
                 failed += 1
                 self._record_failure(candidate, error=str(exc), status=STATUS_ERROR)
                 self._logger.warning("[%s/%s] failed %s: %s", index, len(candidates), label, exc)
+                continue
+            if status is None:
                 continue
             if status == STATUS_OK:
                 enriched += 1
@@ -538,7 +545,17 @@ class FileAttachmentEnrichmentRunner:
         issues = validate_attachment_vision_result(output)
         if issues:
             raise RuntimeError("agent output failed validation: " + "; ".join(issues[:5]))
+        return self._store_output(candidate, output=output, prompt=prompt, result=result)
 
+    def _store_output(
+        self,
+        candidate: Mapping[str, Any],
+        *,
+        output: Mapping[str, Any],
+        prompt: str,
+        result: AgentRunResult,
+    ) -> str:
+        """Redact, cap and store one valid answer, whether just paid for or recovered."""
         text = attachment_enrichment_text(output)
         if text and self._source.redact_sensitive_text:
             from personal_data_warehouse.card_redaction import redact
@@ -634,6 +651,159 @@ class FileAttachmentEnrichmentRunner:
             store = self._object_store_factory(account)
             self._object_stores[account] = store
         return store
+
+    def _find_completed_attachment_run(
+        self,
+        *,
+        content_sha256: str,
+        run_id: str = "",
+    ) -> dict[str, Any] | None:
+        if run_id:
+            found = self._warehouse.load_completed_agent_run(run_id)
+            if found is not None:
+                return found
+        return self._warehouse.load_completed_agent_run_for_subject(
+            task_type=self._source.task_type,
+            subject_id=content_sha256,
+            prompt_version=self._prompt_version,
+        )
+
+    @staticmethod
+    def _parse_valid_attachment_output(
+        completed_run: Mapping[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        if not completed_run:
+            return None
+        raw_output = completed_run.get("final_output_json") or ""
+        try:
+            output = json.loads(raw_output) if isinstance(raw_output, str) else dict(raw_output)
+        except Exception:  # noqa: BLE001
+            return None
+        if not isinstance(output, dict) or validate_attachment_vision_result(output):
+            return None
+        return output
+
+    def _recover_completed_attachment_run(
+        self,
+        candidate: Mapping[str, Any],
+        *,
+        completed_run: Mapping[str, Any] | None,
+    ) -> str | None:
+        output = self._parse_valid_attachment_output(completed_run)
+        if output is None:
+            return None
+        recovered_result = AgentRunResult(
+            run_id=str(completed_run["run_id"]),
+            provider=str(completed_run.get("provider") or self._provider),
+            model=str(completed_run.get("model") or self._model),
+            task_type=str(completed_run.get("task_type") or self._source.task_type),
+            subject_id=str(completed_run.get("subject_id") or candidate.get("content_sha256", "")),
+            prompt_version=str(completed_run.get("prompt_version") or self._prompt_version),
+            input_sha256=str(completed_run.get("input_sha256") or ""),
+            status="completed",
+            final_output_json=output,
+            error="",
+            exit_code=0,
+            started_at=completed_run.get("started_at") or self._now(),
+            completed_at=completed_run.get("completed_at") or self._now(),
+            events=[],
+        )
+        return self._store_output(candidate, output=output, prompt="", result=recovered_result)
+
+    def _sync_candidate_with_claim(self, candidate: Mapping[str, Any]) -> str | None:
+        content_sha256 = str(candidate.get("content_sha256", ""))
+        claim_token = f"claim-{hashlib.sha256(f'{content_sha256}:{self._now().isoformat()}'.encode()).hexdigest()[:24]}"
+        claim_result = self._warehouse.claim_ai_processing(
+            content_sha256=content_sha256,
+            task_type=self._source.task_type,
+            prompt_version=self._prompt_version,
+            run_id=claim_token,
+            subject_id=content_sha256,
+            claimed_at=self._now(),
+            lease_seconds=self._claim_lease_seconds,
+        )
+        if not claim_result["acquired"]:
+            existing = claim_result.get("claim") or {}
+            if existing.get("status") == "completed":
+                completed_run = self._find_completed_attachment_run(
+                    content_sha256=content_sha256,
+                    run_id=str(existing.get("run_id") or ""),
+                )
+                recovered = self._recover_completed_attachment_run(
+                    candidate,
+                    completed_run=completed_run,
+                )
+                if recovered is not None:
+                    self._logger.info(
+                        "recovered completed %s enrichment from claim %s",
+                        self._source.label,
+                        content_sha256[:12],
+                    )
+                    return recovered
+            self._logger.info(
+                "skipping %s %s: active or completed claim exists (%s)",
+                self._source.label,
+                content_sha256[:12],
+                existing.get("status") or "unknown",
+            )
+            return None
+
+        prior_completed = self._find_completed_attachment_run(
+            content_sha256=content_sha256,
+            run_id=str(claim_result.get("prior_run_id") or ""),
+        )
+        if prior_completed is not None:
+            recovered = self._recover_completed_attachment_run(
+                candidate,
+                completed_run=prior_completed,
+            )
+            if recovered is not None:
+                self._warehouse.complete_ai_processing_claim(
+                    content_sha256=content_sha256,
+                    task_type=self._source.task_type,
+                    prompt_version=self._prompt_version,
+                    run_id=str(prior_completed["run_id"]),
+                    completed_at=self._now(),
+                )
+                self._logger.info(
+                    "recovered completed %s enrichment from prior run %s",
+                    self._source.label,
+                    prior_completed["run_id"],
+                )
+                return recovered
+
+        try:
+            status = self._enrich_candidate(candidate)
+        except Exception as exc:
+            completed_run = self._find_completed_attachment_run(content_sha256=content_sha256)
+            if self._parse_valid_attachment_output(completed_run) is not None:
+                self._warehouse.complete_ai_processing_claim(
+                    content_sha256=content_sha256,
+                    task_type=self._source.task_type,
+                    prompt_version=self._prompt_version,
+                    run_id=str(completed_run["run_id"]),
+                    completed_at=completed_run.get("completed_at") or self._now(),
+                )
+            else:
+                self._warehouse.fail_ai_processing_claim(
+                    content_sha256=content_sha256,
+                    task_type=self._source.task_type,
+                    prompt_version=self._prompt_version,
+                    run_id=claim_token,
+                    error=str(exc),
+                    updated_at=self._now(),
+                )
+            raise
+
+        completed_run = self._find_completed_attachment_run(content_sha256=content_sha256)
+        self._warehouse.complete_ai_processing_claim(
+            content_sha256=content_sha256,
+            task_type=self._source.task_type,
+            prompt_version=self._prompt_version,
+            run_id=str(completed_run["run_id"]) if completed_run else claim_token,
+            completed_at=self._now(),
+        )
+        return status
 
 
 def _error_window_clause(

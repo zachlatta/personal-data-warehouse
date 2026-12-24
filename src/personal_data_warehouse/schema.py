@@ -1572,6 +1572,20 @@ AGENT_RUN_TOOL_CALL_COLUMNS = (
     "sync_version",
 )
 
+AGENT_CLAIM_COLUMNS = (
+    "content_sha256",
+    "task_type",
+    "prompt_version",
+    "status",
+    "run_id",
+    "subject_id",
+    "claimed_at",
+    "expires_at",
+    "completed_at",
+    "error",
+    "sync_version",
+)
+
 # AI conversation logs (Claude Code, Codex, OpenClaw, Claude Desktop, ChatGPT).
 # One row per raw transcript/conversation event; source-owned physical tables
 # share this row shape. derived_ai_conversations.sessions (below) is the stored
