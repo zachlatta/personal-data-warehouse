@@ -17,8 +17,8 @@ from personal_data_warehouse.agent_sessions_drive_ingest import (
 )
 
 INGESTED_AT = datetime(2026, 9, 28, 22, tzinfo=UTC)
-MAIN = "9f2189a3-3d40-4253-b3c3-f6342cd83882"
-SUB = "cca278e9-4051-462d-9586-55ebbffefb89"
+MAIN = "9f210000-0000-4000-8000-000000000011"
+SUB = "cca20000-0000-4000-8000-000000000012"
 CHAT_SESSION = {"kind": "chat", "opening_source": "runtime", "requester_agent_id": "", "model": "muse-spark"}
 SUB_SESSION = {"kind": "subagent", "opening_source": "runtime", "requester_agent_id": MAIN, "model": "muse-spark"}
 

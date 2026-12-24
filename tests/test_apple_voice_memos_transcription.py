@@ -79,7 +79,7 @@ class FakeWarehouse:
         self.recordings = [
             {
                 "account": "zach@example.com",
-                "recording_id": "20260427 100004-40DC0200",
+                "recording_id": "20250201 110000-AAAA0002",
                 "filename": "memo.m4a",
                 "content_type": "audio/mp4",
                 "content_sha256": "audio-hash",
@@ -376,7 +376,7 @@ def test_transcription_runner_writes_run_and_segments() -> None:
         {
             "source": "apple_voice_memos",
             "account": "zach@example.com",
-            "recording_id": "20260427 100004-40DC0200",
+            "recording_id": "20250201 110000-AAAA0002",
             "provider": "assemblyai",
             "provider_transcript_id": "tx1",
         }

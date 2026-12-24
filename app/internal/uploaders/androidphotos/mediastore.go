@@ -37,7 +37,7 @@ var mediaProjection = []string{
 // MediaItem is one image or video MediaStore lists in a gallery folder.
 type MediaItem struct {
 	MediaID            int64
-	RelativePath       string // e.g. DCIM/Camera/PXL_20261107_221546101.jpg: the native id
+	RelativePath       string // e.g. DCIM/Camera/PXL_20250203_151617101.jpg: the native id
 	Filename           string
 	MimeType           string
 	IsVideo            bool

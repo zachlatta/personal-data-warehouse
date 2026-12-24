@@ -24,7 +24,7 @@ from personal_data_warehouse.postgres import PostgresWarehouse
 NOW = datetime(2026, 11, 8, 15, 0, tzinfo=UTC)
 USER = "00aa11bb22cc33dd"
 DONGLE = "feedfacecafe0001"
-START_MS = int(datetime(2026, 11, 8, 13, 53, 34, tzinfo=UTC).timestamp() * 1000)
+START_MS = int(datetime(2026, 11, 8, 12, 34, 56, tzinfo=UTC).timestamp() * 1000)
 
 
 def jwt(exp: datetime) -> str:
@@ -37,7 +37,7 @@ def jwt(exp: datetime) -> str:
 TOKEN = jwt(NOW + timedelta(days=90))
 
 
-def api_route(*, name="00000131--5a0a6a29f3", start_ms=START_MS, minutes=26, distance=19.4727, lat=40.01):
+def api_route(*, name="00000001--00aa11bb22", start_ms=START_MS, minutes=26, distance=20.5, lat=40.01):
     end_ms = start_ms + minutes * 60_000
     return {
         "fullname": f"{DONGLE}|{name}",
@@ -45,7 +45,7 @@ def api_route(*, name="00000131--5a0a6a29f3", start_ms=START_MS, minutes=26, dis
         "user_id": USER,
         "start_time_utc_millis": start_ms,
         "end_time_utc_millis": end_ms,
-        "start_time": "2026-11-08T13:53:34",
+        "start_time": "2026-11-08T12:34:56",
         "distance": distance,
         "start_lat": lat,
         "start_lng": -75.2,
@@ -246,10 +246,10 @@ def test_a_device_with_no_known_location_reads_as_none():
 
 def test_a_route_row_takes_utc_times_miles_and_drops_the_share_signature():
     row = route_row(api_route(), account=USER, synced_at=NOW)
-    assert row["route_name"] == "00000131--5a0a6a29f3"
-    assert row["start_at"] == datetime(2026, 11, 8, 13, 53, 34, tzinfo=UTC)
+    assert row["route_name"] == "00000001--00aa11bb22"
+    assert row["start_at"] == datetime(2026, 11, 8, 12, 34, 56, tzinfo=UTC)
     assert row["end_at"] == row["start_at"] + timedelta(minutes=26)
-    assert row["distance_miles"] == 19.4727
+    assert row["distance_miles"] == 20.5
     assert row["segment_count"] == 27
     assert row["has_gps"] == 1
     raw = row["raw_json"]
@@ -446,9 +446,9 @@ def test_every_processed_segment_lands_its_track_with_absolute_times():
     assert summary.track_points_written == 9
     assert [(row["segment_number"], row["point_count"]) for row in warehouse.segments] == [(0, 3), (1, 3), (2, 3)]
     first = warehouse.points[0]
-    assert first["route_name"] == "00000131--5a0a6a29f3"
+    assert first["route_name"] == "00000001--00aa11bb22"
     assert first["offset_seconds"] == 0
-    assert first["recorded_at"] == datetime(2026, 11, 8, 13, 53, 34, tzinfo=UTC)
+    assert first["recorded_at"] == datetime(2026, 11, 8, 12, 34, 56, tzinfo=UTC)
     assert (first["latitude"], first["longitude"], first["speed_mps"]) == (40.0, -75.0, 10.0)
     later = warehouse.points[4]
     assert later["recorded_at"] == first["recorded_at"] + timedelta(seconds=61)
@@ -523,7 +523,7 @@ def test_the_track_round_trips_and_a_rerun_does_not_duplicate_it(warehouse) -> N
         "FROM @comma_route_points ORDER BY recorded_at"
     )
     assert len(points) == 6
-    assert tuple(points[3]) == (1, 60, datetime(2026, 11, 8, 13, 54, 34, tzinfo=UTC), 40.01, 10.0, 0.0)
+    assert tuple(points[3]) == (1, 60, datetime(2026, 11, 8, 12, 35, 56, tzinfo=UTC), 40.01, 10.0, 0.0)
     segments = warehouse._query(
         "SELECT segment_number, point_count, distance_miles FROM @comma_route_segments ORDER BY segment_number"
     )

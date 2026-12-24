@@ -141,7 +141,7 @@ NDJSON = (
     '{"file_id":"F_TESTPOSTER","name":"11x17.png","distance":3,'
     '"uploader_user_id":"U_TESTUPLOADER","uploader_display_name":"Poster Designer",'
     '"uploader_name":"designer","conversation_id":"D_TESTDM","conversation_name":"",'
-    '"conversation_kind":"im","created_at":"2026-08-11T18:37:54Z","size":20055308,'
+    '"conversation_kind":"im","created_at":"2025-01-15T10:00:00Z","size":20055308,'
     '"mimetype":"image/png","permalink":"","account":"zrl","team_id":"T_TESTTEAM"}\n'
 )
 
@@ -164,7 +164,7 @@ def test_format_matches_leads_with_who_sent_it():
     assert "Poster Designer" in output
     assert "U_TESTUPLOADER" in output
     assert "D_TESTDM" in output
-    assert "2026-08-11" in output
+    assert "2025-01-15" in output
     assert "3" in output
 
 

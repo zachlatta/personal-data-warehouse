@@ -421,7 +421,7 @@ def _seed_voice_memos(wh: PostgresWarehouse) -> None:
                 account="zach",
                 recording_id="pixel-1",
                 device="pichu",
-                title="Oct 23 at 5:56 PM",
+                title="Jan 15 at 1:23 PM",
                 recorded_at=TS,
                 duration_seconds=4.35,
                 location_name="Springfield Park",
@@ -593,7 +593,7 @@ def test_voice_memo_mart_carries_a_pixel_recording_like_any_other(
         for row in _dicts(warehouse, "marts_voice_memos_recordings")
         if row["source"] == "google_recorder"
     )
-    assert pixel["title"] == "Oct 23 at 5:56 PM"
+    assert pixel["title"] == "Jan 15 at 1:23 PM"
     assert pixel["recorded_at"] == TS
     # Recorder stores milliseconds; the mart keeps the fraction.
     assert float(pixel["duration_seconds"]) == 4.35
@@ -1942,7 +1942,7 @@ def test_slack_image_fingerprints_view_reports_a_sentinel_created_at_as_null(
             team_id="T1",
             file_id=file_id,
             conversation_id="D1",
-            message_ts="1786473484.611059",
+            message_ts="1786000000.000100",
             name=f"{file_id}.png",
             mimetype="image/png",
             raw_json="{}",

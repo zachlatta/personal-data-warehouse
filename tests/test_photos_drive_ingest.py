@@ -145,10 +145,10 @@ def test_the_pixels_envelopes_route_to_their_own_table_at_the_right_instant() ->
     (screenshots, videos); both must land at the instant MediaStore recorded."""
     pixel = {**envelope(), "source": "android_photos"}
     assert photo_source_table(pixel) == "android_photos_files"
-    with_offset = {**pixel, "file": {**pixel["file"], "captured_at": "2026-11-07T17:15:46.101", "capture_tz_offset": "-05:00"}}
-    without = {**pixel, "file": {**pixel["file"], "captured_at": "2026-11-07T22:15:46.101", "capture_tz_offset": ""}}
+    with_offset = {**pixel, "file": {**pixel["file"], "captured_at": "2025-02-03T10:16:17.101", "capture_tz_offset": "-05:00"}}
+    without = {**pixel, "file": {**pixel["file"], "captured_at": "2025-02-03T15:16:17.101", "capture_tz_offset": ""}}
     ingested_at = datetime(2026, 11, 8, tzinfo=UTC)
-    expected = datetime(2026, 11, 7, 22, 15, 46, 101000, tzinfo=UTC)
+    expected = datetime(2025, 2, 3, 15, 16, 17, 101000, tzinfo=UTC)
     assert metadata_to_row(with_offset, ingested_at=ingested_at)["captured_at"] == expected
     assert metadata_to_row(without, ingested_at=ingested_at)["captured_at"] == expected
 

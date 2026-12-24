@@ -199,7 +199,7 @@ EXAMPLES
   pdw describe sql
   pdw search 'runway burn rate months cash remaining'
   pdw search --priority self,direct 'budget approval'
-  pdw context 'gmail_email:zach@example.com|18c5f2a67f2cc844'   # the thread around a hit
+  pdw context 'gmail_email:zach@example.com|1111aaaa2222bbbb'   # the thread around a hit
   pdw search --source gmail,slack --since 2026-08-01 'budget approval'
   pdw search --mode exact --output json 'admin/api-keys'
   pdw columns base_gmail.messages         # every column + type, before writing SQL

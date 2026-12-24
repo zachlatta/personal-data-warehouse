@@ -51,9 +51,9 @@ func withFilenameLocation(t *testing.T, name string) {
 func TestRecordedAtComesFromTheStoresAbsoluteDate(t *testing.T) {
 	withFilenameLocation(t, "UTC") // a wrong zone, to prove ZDATE wins over the filename
 	root := t.TempDir()
-	writeRecordings(t, root, "20261015 205541-03A81A2D.m4a")
-	actual := time.Date(2026, 10, 16, 0, 55, 41, 558_818_000, time.UTC)
-	createCloudRecordingsDBWithDates(t, root, []any{"20261015 205541-03A81A2D.m4a", zdate(actual), 16.25, 16.25})
+	writeRecordings(t, root, "20250610 203040-AAAA0004.m4a")
+	actual := time.Date(2025, 6, 11, 0, 30, 40, 500_000_000, time.UTC)
+	createCloudRecordingsDBWithDates(t, root, []any{"20250610 203040-AAAA0004.m4a", zdate(actual), 16.25, 16.25})
 
 	candidates, err := ScanCandidates(root, DefaultExtensions)
 	if err != nil {
@@ -73,15 +73,15 @@ func TestRecordedAtComesFromTheStoresAbsoluteDate(t *testing.T) {
 func TestRecordedAtFallsBackToTheFilenameReadInTheMacsZone(t *testing.T) {
 	withFilenameLocation(t, "America/New_York")
 	root := t.TempDir()
-	writeRecordings(t, root, "20261015 205541-03A81A2D.m4a", "20260115 090000-AAAA1111.m4a")
+	writeRecordings(t, root, "20250610 203040-AAAA0004.m4a", "20260115 090000-AAAA1111.m4a")
 
 	candidates, err := ScanCandidates(root, DefaultExtensions)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]time.Time{
-		"20261015 205541-03A81A2D": time.Date(2026, 10, 16, 0, 55, 41, 0, time.UTC), // EDT, UTC-4
-		"20260115 090000-AAAA1111": time.Date(2026, 1, 15, 14, 0, 0, 0, time.UTC),   // EST, UTC-5
+		"20250610 203040-AAAA0004": time.Date(2025, 6, 11, 0, 30, 40, 0, time.UTC), // EDT, UTC-4
+		"20260115 090000-AAAA1111": time.Date(2026, 1, 15, 14, 0, 0, 0, time.UTC),  // EST, UTC-5
 	}
 	for _, c := range candidates {
 		if !c.RecordedAt.Equal(want[c.RecordingID]) {
@@ -93,8 +93,8 @@ func TestRecordedAtFallsBackToTheFilenameReadInTheMacsZone(t *testing.T) {
 func TestAStoreWithoutZDATEStillLoadsDurations(t *testing.T) {
 	withFilenameLocation(t, "UTC")
 	root := t.TempDir()
-	writeRecordings(t, root, "20260427 100004-40DC0200.m4a")
-	createCloudRecordingsDB(t, root, []any{"U1", "20260427 100004-40DC0200.m4a", "New Recording 3", 4100, 12.5, 12.5})
+	writeRecordings(t, root, "20250201 110000-AAAA0002.m4a")
+	createCloudRecordingsDB(t, root, []any{"U1", "20250201 110000-AAAA0002.m4a", "New Recording 3", 4100, 12.5, 12.5})
 
 	candidates, err := ScanCandidates(root, DefaultExtensions)
 	if err != nil {
@@ -103,7 +103,7 @@ func TestAStoreWithoutZDATEStillLoadsDurations(t *testing.T) {
 	if candidates[0].Duration == nil || *candidates[0].Duration != 12.5 {
 		t.Fatalf("durations = %+v", candidates[0])
 	}
-	if !candidates[0].RecordedAt.Equal(time.Date(2026, 4, 27, 10, 0, 4, 0, time.UTC)) {
+	if !candidates[0].RecordedAt.Equal(time.Date(2025, 2, 1, 11, 0, 0, 0, time.UTC)) {
 		t.Fatalf("recorded_at = %s", candidates[0].RecordedAt)
 	}
 }
@@ -114,9 +114,9 @@ func TestAStoreWithoutZDATEStillLoadsDurations(t *testing.T) {
 func TestACompleteMemoWithAStaleRecordedAtResendsOnlyItsMetadata(t *testing.T) {
 	withFilenameLocation(t, "UTC")
 	root := t.TempDir()
-	name := "20261015 205541-03A81A2D.m4a"
+	name := "20250610 203040-AAAA0004.m4a"
 	writeRecordings(t, root, name)
-	actual := time.Date(2026, 10, 16, 0, 55, 41, 0, time.UTC)
+	actual := time.Date(2025, 6, 11, 0, 30, 40, 0, time.UTC)
 	createCloudRecordingsDBWithDates(t, root, []any{name, zdate(actual), 16.0, 16.0})
 	old := time.Now().Add(-time.Hour)
 	os.Chtimes(filepath.Join(root, name), old, old)
@@ -125,7 +125,7 @@ func TestACompleteMemoWithAStaleRecordedAtResendsOnlyItsMetadata(t *testing.T) {
 	state := EmptyState("zach@example.com", root)
 	state.MarkSuccess(candidates[0], "stored-sha", true, true, testNow)
 	entry, _ := state.EntryFor(candidates[0])
-	entry.RecordedAt = "2026-10-15T20:55:41+00:00" // what the filename-as-UTC parse stored
+	entry.RecordedAt = "2025-06-10T20:30:40+00:00" // what the filename-as-UTC parse stored
 	state.Entries[name] = entry
 
 	client := &fakeUploader{}
@@ -142,14 +142,14 @@ func TestACompleteMemoWithAStaleRecordedAtResendsOnlyItsMetadata(t *testing.T) {
 		t.Fatalf("metadata posts = %d, want 1", len(client.metadata))
 	}
 	recording := client.metadata[0]["recording"].(map[string]any)
-	if recording["recorded_at"] != "2026-10-16T00:55:41+00:00" || recording["content_sha256"] != "stored-sha" {
+	if recording["recorded_at"] != "2025-06-11T00:30:40+00:00" || recording["content_sha256"] != "stored-sha" {
 		t.Fatalf("corrected sidecar = %+v", recording)
 	}
 	if summary.MetadataUploaded != 1 || summary.RecordingsUploaded != 0 {
 		t.Fatalf("summary = %+v", summary)
 	}
 	entry, _ = state.EntryFor(candidates[0])
-	if entry.RecordedAt != "2026-10-16T00:55:41+00:00" || !entry.Complete() || entry.ContentSHA256 != "stored-sha" {
+	if entry.RecordedAt != "2025-06-11T00:30:40+00:00" || !entry.Complete() || entry.ContentSHA256 != "stored-sha" {
 		t.Fatalf("state after correction = %+v", entry)
 	}
 
@@ -167,7 +167,7 @@ func TestACompleteMemoWithAStaleRecordedAtResendsOnlyItsMetadata(t *testing.T) {
 func TestANewUploadRecordsItsRecordedAtInTheState(t *testing.T) {
 	withFilenameLocation(t, "UTC")
 	root := t.TempDir()
-	name := "20261015 205541-03A81A2D.m4a"
+	name := "20250610 203040-AAAA0004.m4a"
 	writeRecordings(t, root, name)
 	old := time.Now().Add(-time.Hour)
 	os.Chtimes(filepath.Join(root, name), old, old)
@@ -179,7 +179,7 @@ func TestANewUploadRecordsItsRecordedAtInTheState(t *testing.T) {
 	}
 	candidates, _ := ScanCandidates(root, DefaultExtensions)
 	entry, _ := state.EntryFor(candidates[0])
-	if entry.RecordedAt != "2026-10-15T20:55:41+00:00" {
+	if entry.RecordedAt != "2025-06-10T20:30:40+00:00" {
 		t.Fatalf("state recorded_at = %q", entry.RecordedAt)
 	}
 	out := filepath.Join(t.TempDir(), "state.json")

@@ -343,14 +343,14 @@ func TestVoiceMemoAudioStreamsInChunksThroughAResumableSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, err := client.UploadVoiceMemoAudio(path, "2026-09-30T10:23:29", ".qta", "audio/quicktime", sha)
+	stored, err := client.UploadVoiceMemoAudio(path, "2025-01-15T10:00:00", ".qta", "audio/quicktime", sha)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if stored.StorageFileID != "drive-memo" || stored.StorageKey != "apple-voice-memos/inbox/k" {
 		t.Fatalf("stored = %+v", stored)
 	}
-	wantStart := map[string]any{"recorded_at": "2026-09-30T10:23:29", "extension": ".qta", "content_type": "audio/quicktime", "content_sha256": sha, "size_bytes": float64(23)}
+	wantStart := map[string]any{"recorded_at": "2025-01-15T10:00:00", "extension": ".qta", "content_type": "audio/quicktime", "content_sha256": sha, "size_bytes": float64(23)}
 	if fmt.Sprint(start) != fmt.Sprint(wantStart) {
 		t.Fatalf("start request = %v, want %v", start, wantStart)
 	}

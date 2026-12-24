@@ -98,9 +98,9 @@ class FakeObjectStore:
 
 
 INGESTED_AT = datetime(2026, 6, 14, 18, tzinfo=UTC)
-CLAUDE_SESSION = "bd51eaa0-f030-4b13-96d9-37c8c1bda53d"
-CODEX_SESSION = "019ec722-5a03-7980-bd45-f34ba5bd9502"
-OPENCLAW_SESSION = "ebf9f4b8-4f8e-442c-84a7-d5015f64fdb7"
+CLAUDE_SESSION = "bd510000-0000-4000-8000-000000000001"
+CODEX_SESSION = "019ec722-0000-7000-8000-000000000002"
+OPENCLAW_SESSION = "ebf90000-0000-4000-8000-000000000003"
 
 
 def envelope(record: dict, *, tool: str, record_type: str | None = None) -> dict:
@@ -534,7 +534,7 @@ def test_openclaw_session_header_row() -> None:
     line = {
         "type": "session",
         "version": 3,
-        "id": "466d43a9-22cf-40dd-b31b-a2e0e44d63e8",
+        "id": "466d0000-0000-4000-8000-000000000004",
         "timestamp": "2026-06-20T04:25:43.832Z",
         "cwd": "/home/zrl",
     }
@@ -548,7 +548,7 @@ def test_openclaw_session_header_row() -> None:
 def test_openclaw_user_message_row() -> None:
     line = {
         "type": "message",
-        "id": "a1b7592a-ce52-4b4d-a72c-fff42c17ff4c",
+        "id": "a1b70000-0000-4000-8000-000000000005",
         "parentId": None,
         "timestamp": "2026-06-20T04:25:43.832Z",
         "message": {"role": "user", "content": "run the hook"},
@@ -557,14 +557,14 @@ def test_openclaw_user_message_row() -> None:
     assert row["role"] == "user"
     assert row["subtype"] == "message"
     assert row["text"] == "run the hook"
-    assert row["event_uuid"] == "a1b7592a-ce52-4b4d-a72c-fff42c17ff4c"
+    assert row["event_uuid"] == "a1b70000-0000-4000-8000-000000000005"
 
 
 def test_openclaw_assistant_toolcall_and_tokens_row() -> None:
     line = {
         "type": "message",
-        "id": "b3a13e24-0578-443a-a076-3503a2e8b649",
-        "parentId": "a1b7592a-ce52-4b4d-a72c-fff42c17ff4c",
+        "id": "b3a10000-0000-4000-8000-000000000006",
+        "parentId": "a1b70000-0000-4000-8000-000000000005",
         "timestamp": "2026-06-20T04:26:02.135Z",
         "message": {
             "role": "assistant",
@@ -595,8 +595,8 @@ def test_openclaw_assistant_toolcall_and_tokens_row() -> None:
 def test_openclaw_tool_result_row() -> None:
     line = {
         "type": "message",
-        "id": "55a2de34-e73f-4611-81e0-12f5af79f33d",
-        "parentId": "b3a13e24-0578-443a-a076-3503a2e8b649",
+        "id": "55a20000-0000-4000-8000-000000000007",
+        "parentId": "b3a10000-0000-4000-8000-000000000006",
         "timestamp": "2026-06-20T04:26:02.137Z",
         "message": {
             "role": "toolResult",
@@ -816,7 +816,7 @@ def test_runner_stops_when_a_legacy_row_cannot_be_renormalized() -> None:
 # conversational content rides payload_type 'runtime.session' run events and
 # 'runtime.user_intent.accepted'. Fixtures below follow the 1.4.7 shapes.
 
-MUSE_CODE_SESSION = "01a13804-ba3b-7ec0-9308-cb2d86d27ed3"
+MUSE_CODE_SESSION = "01a13804-0000-7000-8000-000000000008"
 # 1791941196347462 epoch microseconds.
 _MUSE_CODE_AT = datetime(2026, 10, 14, 1, 26, 36, 347462, tzinfo=UTC)
 
@@ -1093,7 +1093,7 @@ def test_muse_code_recorded_at_survives_the_uploaders_float_round_trip() -> None
 # Each line is {step_index, source, type, status, created_at, ...}. Fixtures
 # below follow the agy 1.3.4 shapes verified on 2026-10-13.
 
-ARGON_SESSION = "d45f2004-492f-4a80-b387-74acbcae9a78"
+ARGON_SESSION = "d45f0000-0000-4000-8000-000000000009"
 _ARGON_AT = datetime(2026, 10, 14, 2, 49, 46, 513447, tzinfo=UTC)
 
 

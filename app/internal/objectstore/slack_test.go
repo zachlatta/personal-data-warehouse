@@ -255,7 +255,7 @@ func TestIsSlackFileID(t *testing.T) {
 		"fid":                               false,
 		"f0123abcdef":                       false, // lowercase
 		"U0123ABCDEF":                       false, // user id
-		"1D_16sD1JLzhtGAIbGXKy3mr33G5mC5yW": false, // Drive file id
+		"1EXAMPLEdriveFileId00000000000001": false, // Drive file id
 		"FAKEDRIVEFILEID0123456789012345":   false, // too long to be a Slack id
 	}
 	for id, want := range cases {
@@ -335,7 +335,7 @@ func TestWithSlackFilesRoutesSlackFileIDsToSlack(t *testing.T) {
 		t.Fatalf("expected slack store hit only: slack %v primary %v", slack.lastRef, primary.lastRef)
 	}
 
-	data, err = store.GetObject(context.Background(), StoredObject{StorageFileID: "1D_16sD1JLzhtGAIbGXKy3mr33G5mC5yW"})
+	data, err = store.GetObject(context.Background(), StoredObject{StorageFileID: "1EXAMPLEdriveFileId00000000000001"})
 	if err != nil || string(data) != "drive" {
 		t.Fatalf("drive route: data %q err %v", data, err)
 	}

@@ -392,10 +392,10 @@ def test_runner_merges_the_pixels_copy_of_an_iphone_photo_and_keeps_its_own_shot
     )
     _seed_file(
         warehouse, table="android_photos_files", source="android_photos",
-        native_id="DCIM/Camera/PXL_20261107_221546101.jpg", sha=_sha(pixel_shot), blob_id="b-pixel",
-        mime="image/jpeg", filename="PXL_20261107_221546101.jpg", camera=("Google", "Pixel 11 Pro"),
+        native_id="DCIM/Camera/PXL_20250203_151617101.jpg", sha=_sha(pixel_shot), blob_id="b-pixel",
+        mime="image/jpeg", filename="PXL_20250203_151617101.jpg", camera=("Google", "Pixel 11 Pro"),
         captured_at=_TS + timedelta(days=150),
-        record={"android_record": {"relative_path": "DCIM/Camera/PXL_20261107_221546101.jpg",
+        record={"android_record": {"relative_path": "DCIM/Camera/PXL_20250203_151617101.jpg",
                                    "latitude": 12.5, "longitude": -45.25}},
         ingested_at=_TS + timedelta(seconds=2),
     )
@@ -418,7 +418,7 @@ def test_runner_merges_the_pixels_copy_of_an_iphone_photo_and_keeps_its_own_shot
     assert merged["best_file_sha256"] == _sha(original)
     pixel = warehouse._query_dicts(
         "SELECT * FROM @photo_assets WHERE photo_id = %s",
-        (by_native["DCIM/Camera/PXL_20261107_221546101.jpg"]["photo_id"],),
+        (by_native["DCIM/Camera/PXL_20250203_151617101.jpg"]["photo_id"],),
     )[0]
     assert pixel["camera_model"] == "Pixel 11 Pro"
     assert (pixel["latitude"], pixel["longitude"]) == (12.5, -45.25)

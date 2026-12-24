@@ -618,7 +618,7 @@ func TestIngestVoiceMemosAudioAndMetadataKeys(t *testing.T) {
 // read as UTC, 4-5 h early) must land, or the correction is silently dropped
 // as a duplicate of the wrong one.
 func TestVoiceMemoMetadataDedupsByAudioAndRecordedAt(t *testing.T) {
-	at := time.Date(2026, 10, 16, 0, 55, 41, 558818000, time.UTC)
+	at := time.Date(2025, 6, 11, 0, 30, 40, 500000000, time.UTC)
 	same := voiceMemoMetadataDedupSHA("abc", at)
 	if same != voiceMemoMetadataDedupSHA("abc", at.In(time.FixedZone("EDT", -4*3600))) {
 		t.Fatal("the same instant in another zone must dedup")
@@ -642,7 +642,7 @@ func TestVoiceMemoMetadataNotifiesTheLandingWorker(t *testing.T) {
 	}
 	meta := []byte(`{"schema_version":1}`)
 	target := signedIngestTarget("/ingest/voice-memos/metadata", meta, url.Values{
-		"recorded_at":          {"2026-10-16T00:55:41+00:00"},
+		"recorded_at":          {"2025-06-11T00:30:40+00:00"},
 		"audio_content_sha256": {"abc"},
 	})
 	if rec := postIngest(t, svc, target, meta); rec.Code != http.StatusOK {
@@ -674,7 +674,7 @@ func TestAFailedLandingNotificationDoesNotFailTheUpload(t *testing.T) {
 	svc.notify = func(context.Context, string, string) error { return errors.New("database down") }
 	meta := []byte(`{"schema_version":1}`)
 	target := signedIngestTarget("/ingest/voice-memos/metadata", meta, url.Values{
-		"recorded_at":          {"2026-10-16T00:55:41+00:00"},
+		"recorded_at":          {"2025-06-11T00:30:40+00:00"},
 		"audio_content_sha256": {"abc"},
 	})
 	if rec := postIngest(t, svc, target, meta); rec.Code != http.StatusOK {
@@ -696,7 +696,7 @@ func TestIngestGoogleRecorderAudioAndMetadataKeys(t *testing.T) {
 	audio := []byte("pixel-audio")
 	audioSHA := sha256Hex(audio)
 	startBody, _ := json.Marshal(map[string]any{
-		"recorded_at":    "2026-10-23T21:56:24.803Z",
+		"recorded_at":    "2025-01-15T18:23:45.500Z",
 		"extension":      ".m4a",
 		"content_type":   "audio/mp4",
 		"content_sha256": audioSHA,
@@ -708,7 +708,7 @@ func TestIngestGoogleRecorderAudioAndMetadataKeys(t *testing.T) {
 		t.Fatalf("audio start status = %d, body %q", rec.Code, rec.Body.String())
 	}
 	put := stores["google_recorder"].lastResumable
-	wantAudioKey := "google-recorder/inbox/2026/10/2026-10-23-" + audioSHA + ".m4a"
+	wantAudioKey := "google-recorder/inbox/2025/01/2025-01-15-" + audioSHA + ".m4a"
 	if put.ObjectKey != wantAudioKey || put.Kind != "google_recorder_audio" || put.ContentType != "audio/mp4" {
 		t.Fatalf("audio put = %+v", put)
 	}
@@ -719,7 +719,7 @@ func TestIngestGoogleRecorderAudioAndMetadataKeys(t *testing.T) {
 	meta := []byte(`{"schema_version":1,"source":"google_recorder"}`)
 	dedup := strings.Repeat("d", 64)
 	target = signedIngestTarget("/ingest/google-recorder/metadata", meta, url.Values{
-		"recorded_at":           {"2026-10-23T21:56:24.803Z"},
+		"recorded_at":           {"2025-01-15T18:23:45.500Z"},
 		"audio_content_sha256":  {audioSHA},
 		"metadata_dedup_sha256": {dedup},
 	})
@@ -727,7 +727,7 @@ func TestIngestGoogleRecorderAudioAndMetadataKeys(t *testing.T) {
 		t.Fatalf("metadata status = %d, body %q", rec.Code, rec.Body.String())
 	}
 	pj := stores["google_recorder"].lastJSON
-	wantMetaKey := "google-recorder/inbox/2026/10/2026-10-23-" + audioSHA + ".json"
+	wantMetaKey := "google-recorder/inbox/2025/01/2025-01-15-" + audioSHA + ".json"
 	if pj.ObjectKey != wantMetaKey || pj.Kind != "google_recorder_metadata" {
 		t.Fatalf("metadata put = %+v", pj)
 	}
@@ -742,10 +742,10 @@ func TestIngestGoogleRecorderAudioAndMetadataKeys(t *testing.T) {
 	}
 
 	for name, params := range map[string]url.Values{
-		"no dedup sha": {"recorded_at": {"2026-10-23T21:56:24Z"}, "audio_content_sha256": {audioSHA}},
-		"bad dedup sha": {"recorded_at": {"2026-10-23T21:56:24Z"}, "audio_content_sha256": {audioSHA},
+		"no dedup sha": {"recorded_at": {"2025-01-15T18:23:45Z"}, "audio_content_sha256": {audioSHA}},
+		"bad dedup sha": {"recorded_at": {"2025-01-15T18:23:45Z"}, "audio_content_sha256": {audioSHA},
 			"metadata_dedup_sha256": {"../x"}},
-		"no audio sha": {"recorded_at": {"2026-10-23T21:56:24Z"}, "metadata_dedup_sha256": {dedup}},
+		"no audio sha": {"recorded_at": {"2025-01-15T18:23:45Z"}, "metadata_dedup_sha256": {dedup}},
 	} {
 		bad := signedIngestTarget("/ingest/google-recorder/metadata", meta, params)
 		if rec := postIngest(t, svc, bad, meta); rec.Code != http.StatusBadRequest {

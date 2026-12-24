@@ -76,16 +76,16 @@ class FakeObjectStore:
 
 def sidecar(**recording_overrides) -> dict[str, object]:
     recording = {
-        "recording_id": "0e3f45d8-690c-4e95-b145-01a0312704cf",
-        "title": "Oct 23 at 5:56 PM",
-        "recorded_at": "2026-10-23T21:56:24.803Z",
+        "recording_id": "0e3f0000-0000-4000-8000-000000000014",
+        "title": "Jan 15 at 1:23 PM",
+        "recorded_at": "2025-01-15T18:23:45.500Z",
         "duration_seconds": 4.35,
-        "filename": "0e3f45d8-690c-4e95-b145-01a0312704cf.m4a",
+        "filename": "0e3f0000-0000-4000-8000-000000000014.m4a",
         "extension": ".m4a",
         "content_type": "audio/mp4",
         "size_bytes": 29742,
         "content_sha256": AUDIO_SHA,
-        "file_modified_at": "2026-10-23T21:56:30Z",
+        "file_modified_at": "2025-01-15T18:23:50Z",
         "location": {"name": "Springfield Park", "latitude": 40.01, "longitude": -75.02},
         "recording_state": 3,
     }
@@ -95,7 +95,7 @@ def sidecar(**recording_overrides) -> dict[str, object]:
         "source": "google_recorder",
         "account": "zach@example.com",
         "device": "pichu",
-        "uploaded_at": "2026-10-23T21:56:40Z",
+        "uploaded_at": "2025-01-15T18:24:00Z",
         "recording": recording,
     }
 
@@ -113,8 +113,8 @@ def listing(file_id: str, key: str) -> ObjectListing:
     )
 
 
-INBOX_AUDIO_KEY = f"google-recorder/inbox/2026/10/2026-10-23-{AUDIO_SHA}.m4a"
-INBOX_SIDECAR_KEY = f"google-recorder/inbox/2026/10/2026-10-23-{AUDIO_SHA}.json"
+INBOX_AUDIO_KEY = f"google-recorder/inbox/2025/01/2025-01-15-{AUDIO_SHA}.m4a"
+INBOX_SIDECAR_KEY = f"google-recorder/inbox/2025/01/2025-01-15-{AUDIO_SHA}.json"
 
 
 def test_inbox_sidecars_are_paired_with_their_audio_by_content_sha() -> None:
@@ -181,7 +181,7 @@ def test_a_sync_writes_library_rows_then_promotes_both_objects() -> None:
         metadata_source=lambda: iter_metadata_payloads(object_store=store),
         object_store=store,
         logger=FakeLogger(),
-        now=lambda: datetime(2026, 10, 23, 22, 0, tzinfo=UTC),
+        now=lambda: datetime(2025, 1, 15, 22, 0, tzinfo=UTC),
     ).sync()
 
     assert warehouse.ensured

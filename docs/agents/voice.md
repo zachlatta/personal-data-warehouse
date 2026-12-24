@@ -65,7 +65,7 @@ its newest short transcribed memo. Before 2026-11-29 a quiet Apple library had n
 pipeline's detector read `unknown`.
 
 **`recorded_at` is the store's ZDATE, not the filename.** The filename stamp
-(`20261015 205541-…`) is the recording device's wall clock in an unrecorded zone, and until
+(`20250610 203040-…`) is the recording device's wall clock in an unrecorded zone, and until
 2026-10-16 the uploader parsed it as UTC, so every Apple memo was stored 4-5 hours early (231
 of 262 calendar matches started ~4 h after the stored time; the file reached the Mac 4 h plus
 the memo's length after it). Calendar matching survived only because enrichment searched both

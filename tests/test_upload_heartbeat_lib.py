@@ -329,8 +329,8 @@ def _run_log(tmp_path: Path) -> Path:
         "error: an older run's failure\n"
         "[2026-09-30T17:00:30-04:00] finished Voice Memos upload exit_code=1 duration_seconds=30\n"
         "[2026-09-30T18:25:37-04:00] starting Voice Memos upload\n"
-        "Failed to upload 20260930 102329-2DAE4BC0.qta: /ingest/voice-memos/audio: HTTP 504\n"
-        "error: 20260930 102329-2DAE4BC0.qta has failed 38 consecutive run(s) since 2026-09-30T17:24:05+00:00: HTTP 504\n"
+        "Failed to upload 20250115 100000-AAAA0005.qta: /ingest/voice-memos/audio: HTTP 504\n"
+        "error: 20250115 100000-AAAA0005.qta has failed 38 consecutive run(s) since 2025-01-15T15:10:05+00:00: HTTP 504\n"
     )
     return log
 
@@ -338,7 +338,7 @@ def _run_log(tmp_path: Path) -> Path:
 def test_run_error_is_this_runs_last_error_line(tmp_path: Path):
     out = _run(f'pdw_run_error "{_run_log(tmp_path)}"')
     assert out.strip() == (
-        "20260930 102329-2DAE4BC0.qta has failed 38 consecutive run(s) since 2026-09-30T17:24:05+00:00: HTTP 504"
+        "20250115 100000-AAAA0005.qta has failed 38 consecutive run(s) since 2025-01-15T15:10:05+00:00: HTTP 504"
     )
 
 
@@ -379,7 +379,7 @@ def test_post_heartbeat_carries_the_runs_error_so_pipeline_health_can_name_it(tm
         env={"PDW_BIN": str(fake_pdw), "FAKE_PDW_LOG": str(argv_log)},
     )
     argv = argv_log.read_text().split("\n")
-    assert argv[argv.index("--error") + 1].startswith("20260930 102329-2DAE4BC0.qta has failed 38 consecutive run(s)")
+    assert argv[argv.index("--error") + 1].startswith("20250115 100000-AAAA0005.qta has failed 38 consecutive run(s)")
     # A successful run sends no error, whatever the log holds.
     _run(
         f'pdw_post_heartbeat "apple_voice_memos" "2026-09-30T18:33:45-04:00" 0 20 "{run_log}"',

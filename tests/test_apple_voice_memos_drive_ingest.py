@@ -80,17 +80,17 @@ def metadata_payload() -> dict[str, object]:
         "account": "zach@example.com",
         "uploaded_at": "2026-04-27T12:00:00+00:00",
         "recording": {
-            "recording_id": "20260325 145019-DAAC9394",
+            "recording_id": "20250115 100000-AAAA0001",
             "title": "The Flying Pig Bookstore 6",
-            "original_path": "/Users/zrl/VoiceMemos/20260325 145019-DAAC9394.qta",
-            "filename": "20260325 145019-DAAC9394.qta",
+            "original_path": "/Users/zrl/VoiceMemos/20250115 100000-AAAA0001.qta",
+            "filename": "20250115 100000-AAAA0001.qta",
             "extension": ".qta",
             "content_type": "audio/quicktime",
             "size_bytes": 123,
             "content_sha256": "abc123",
-            "file_created_at": "2026-03-25T18:50:19+00:00",
-            "file_modified_at": "2026-03-25T19:05:00+00:00",
-            "recorded_at": "2026-03-25T18:50:19+00:00",
+            "file_created_at": "2025-01-15T15:00:00+00:00",
+            "file_modified_at": "2025-01-15T15:15:00+00:00",
+            "recorded_at": "2025-01-15T15:00:00+00:00",
         },
     }
 
@@ -101,13 +101,13 @@ def decorated_metadata_payload() -> dict[str, object]:
         {
             "audio_file": {
                 "storage_backend": "google_drive",
-                "storage_key": "apple-voice-memos/inbox/2026/03/2026-03-25-abc123.qta",
+                "storage_key": "apple-voice-memos/inbox/2025/01/2025-01-15-abc123.qta",
                 "storage_file_id": "drive-file-id",
                 "storage_url": "https://drive/audio",
             },
             "metadata_file": {
                 "storage_backend": "google_drive",
-                "storage_key": "apple-voice-memos/inbox/2026/03/2026-03-25-abc123.json",
+                "storage_key": "apple-voice-memos/inbox/2025/01/2025-01-15-abc123.json",
                 "storage_file_id": "drive-metadata-file-id",
                 "storage_url": "https://drive/metadata",
                 "content_sha256": "metadata-sha",
@@ -126,7 +126,7 @@ def metadata_listing() -> ObjectListing:
             "storage_url": "https://drive/metadata",
         },
         app_properties={"content_sha256": "metadata-sha"},
-        filename="2026-03-25-abc123.json",
+        filename="2025-01-15-abc123.json",
     )
 
 
@@ -139,7 +139,7 @@ def audio_listing() -> ObjectListing:
             "storage_url": "https://drive/audio",
         },
         app_properties={"content_sha256": "abc123"},
-        filename="2026-03-25-abc123.qta",
+        filename="2025-01-15-abc123.qta",
     )
 
 
@@ -151,9 +151,9 @@ def test_attach_storage_context_derives_keys_from_listings() -> None:
         audio_listing=audio_listing(),
     )
 
-    assert payload["audio_file"]["storage_key"] == "apple-voice-memos/inbox/2026/03/2026-03-25-abc123.qta"
+    assert payload["audio_file"]["storage_key"] == "apple-voice-memos/inbox/2025/01/2025-01-15-abc123.qta"
     assert payload["audio_file"]["storage_file_id"] == "drive-file-id"
-    assert payload["metadata_file"]["storage_key"] == "apple-voice-memos/inbox/2026/03/2026-03-25-abc123.json"
+    assert payload["metadata_file"]["storage_key"] == "apple-voice-memos/inbox/2025/01/2025-01-15-abc123.json"
     assert payload["metadata_file"]["content_sha256"] == "metadata-sha"
     assert "audio_file" not in clean_metadata_payload(payload)
     assert "metadata_file" not in clean_metadata_payload(payload)
@@ -163,21 +163,21 @@ def test_metadata_to_row_maps_metadata_to_row() -> None:
     row = metadata_to_row(decorated_metadata_payload(), ingested_at=datetime(2026, 4, 27, 13, tzinfo=UTC))
 
     assert row["account"] == "zach@example.com"
-    assert row["recording_id"] == "20260325 145019-DAAC9394"
+    assert row["recording_id"] == "20250115 100000-AAAA0001"
     assert row["content_sha256"] == "abc123"
     assert row["storage_backend"] == "google_drive"
     assert row["storage_file_id"] == "drive-file-id"
-    assert row["metadata_storage_key"] == "apple-voice-memos/inbox/2026/03/2026-03-25-abc123.json"
+    assert row["metadata_storage_key"] == "apple-voice-memos/inbox/2025/01/2025-01-15-abc123.json"
     assert row["metadata_storage_file_id"] == "drive-metadata-file-id"
-    assert row["recorded_at"] == datetime(2026, 3, 25, 18, 50, 19, tzinfo=UTC)
+    assert row["recorded_at"] == datetime(2025, 1, 15, 15, 0, 0, tzinfo=UTC)
     assert "audio_file" not in row["raw_metadata_json"]
 
 
 def test_library_metadata_payload_rewrites_inbox_storage_keys() -> None:
     payload = library_metadata_payload(decorated_metadata_payload())
 
-    assert payload["audio_file"]["storage_key"] == "apple-voice-memos/library/2026/03/2026-03-25-abc123.qta"
-    assert payload["metadata_file"]["storage_key"] == "apple-voice-memos/library/2026/03/2026-03-25-abc123.json"
+    assert payload["audio_file"]["storage_key"] == "apple-voice-memos/library/2025/01/2025-01-15-abc123.qta"
+    assert payload["metadata_file"]["storage_key"] == "apple-voice-memos/library/2025/01/2025-01-15-abc123.json"
     assert payload["metadata_file"]["content_sha256"] == "metadata-sha"
 
 
@@ -192,9 +192,9 @@ def test_iter_metadata_payloads_reads_through_object_store() -> None:
 
     assert len(payloads) == 1
     payload = payloads[0]
-    assert payload["audio_file"]["storage_key"] == "apple-voice-memos/inbox/2026/03/2026-03-25-abc123.qta"
+    assert payload["audio_file"]["storage_key"] == "apple-voice-memos/inbox/2025/01/2025-01-15-abc123.qta"
     assert payload["audio_file"]["storage_file_id"] == "drive-file-id"
-    assert payload["metadata_file"]["storage_key"] == "apple-voice-memos/inbox/2026/03/2026-03-25-abc123.json"
+    assert payload["metadata_file"]["storage_key"] == "apple-voice-memos/inbox/2025/01/2025-01-15-abc123.json"
     assert payload["metadata_file"]["content_sha256"] == "metadata-sha"
 
 
@@ -220,11 +220,11 @@ def test_drive_ingest_runner_writes_rows_and_promotes_via_object_store() -> None
     assert summary.rows_written == 1
     assert summary.recordings_promoted == 1
     # Rows record post-promotion (library) keys.
-    assert warehouse.rows[0]["storage_key"] == "apple-voice-memos/library/2026/03/2026-03-25-abc123.qta"
+    assert warehouse.rows[0]["storage_key"] == "apple-voice-memos/library/2025/01/2025-01-15-abc123.qta"
     # Both audio + metadata blobs moved to their library keys.
     assert store.moved == [
-        ("drive-file-id", "apple-voice-memos/library/2026/03/2026-03-25-abc123.qta"),
-        ("drive-metadata-file-id", "apple-voice-memos/library/2026/03/2026-03-25-abc123.json"),
+        ("drive-file-id", "apple-voice-memos/library/2025/01/2025-01-15-abc123.qta"),
+        ("drive-metadata-file-id", "apple-voice-memos/library/2025/01/2025-01-15-abc123.json"),
     ]
 
 
@@ -239,7 +239,7 @@ def test_drive_ingest_runner_without_object_store_keeps_inbox_keys() -> None:
     ).sync()
 
     assert summary.recordings_promoted == 0
-    assert warehouse.rows[0]["storage_key"] == "apple-voice-memos/inbox/2026/03/2026-03-25-abc123.qta"
+    assert warehouse.rows[0]["storage_key"] == "apple-voice-memos/inbox/2025/01/2025-01-15-abc123.qta"
 
 
 class LibraryAudioObjectStore(FakeObjectStore):
@@ -260,7 +260,7 @@ def test_a_corrected_sidecar_finds_audio_already_in_the_library() -> None:
     inbox; failing to find it there would fail the whole ingest run.
     """
     corrected = metadata_payload()
-    corrected["recording"]["recorded_at"] = "2026-03-25T22:50:19+00:00"
+    corrected["recording"]["recorded_at"] = "2025-01-15T19:00:00+00:00"
     store = LibraryAudioObjectStore(
         metadata_listings=[metadata_listing()],
         audio_listing=audio_listing(),
@@ -277,9 +277,9 @@ def test_a_corrected_sidecar_finds_audio_already_in_the_library() -> None:
     ).sync()
 
     assert summary.rows_written == 1
-    assert warehouse.rows[0]["recorded_at"] == datetime(2026, 3, 25, 22, 50, 19, tzinfo=UTC)
+    assert warehouse.rows[0]["recorded_at"] == datetime(2025, 1, 15, 19, 0, 0, tzinfo=UTC)
     assert warehouse.rows[0]["storage_file_id"] == "drive-file-id"
-    assert ("drive-file-id", "apple-voice-memos/library/2026/03/2026-03-25-abc123.qta") in store.moved
+    assert ("drive-file-id", "apple-voice-memos/library/2025/01/2025-01-15-abc123.qta") in store.moved
 
 
 def test_a_renamed_memos_sidecar_updates_the_recording_the_warehouse_already_holds() -> None:
@@ -293,8 +293,8 @@ def test_a_renamed_memos_sidecar_updates_the_recording_the_warehouse_already_hol
     already holds updates that recording.
     """
     renamed = decorated_metadata_payload()
-    renamed["recording"]["recording_id"] = "20260325 155019-DAAC9394"
-    warehouse = FakeWarehouse(existing_ids={("zach@example.com", "abc123"): ["20260325 145019-DAAC9394"]})
+    renamed["recording"]["recording_id"] = "20250115 110000-AAAA0001"
+    warehouse = FakeWarehouse(existing_ids={("zach@example.com", "abc123"): ["20250115 100000-AAAA0001"]})
 
     VoiceMemosDriveIngestRunner(
         warehouse=warehouse,
@@ -303,12 +303,12 @@ def test_a_renamed_memos_sidecar_updates_the_recording_the_warehouse_already_hol
         now=lambda: datetime(2026, 10, 16, 13, tzinfo=UTC),
     ).sync()
 
-    assert warehouse.rows[0]["recording_id"] == "20260325 145019-DAAC9394"
+    assert warehouse.rows[0]["recording_id"] == "20250115 100000-AAAA0001"
 
 
 def test_a_sidecar_naming_one_of_its_audios_recordings_keeps_its_own_id() -> None:
     warehouse = FakeWarehouse(
-        existing_ids={("zach@example.com", "abc123"): ["20260325 145019", "20260325 145019-DAAC9394"]}
+        existing_ids={("zach@example.com", "abc123"): ["20250115 100000", "20250115 100000-AAAA0001"]}
     )
     VoiceMemosDriveIngestRunner(
         warehouse=warehouse,
@@ -316,7 +316,7 @@ def test_a_sidecar_naming_one_of_its_audios_recordings_keeps_its_own_id() -> Non
         logger=FakeLogger(),
         now=lambda: datetime(2026, 10, 16, 13, tzinfo=UTC),
     ).sync()
-    assert warehouse.rows[0]["recording_id"] == "20260325 145019-DAAC9394"
+    assert warehouse.rows[0]["recording_id"] == "20250115 100000-AAAA0001"
 
 
 def test_empty_audio_is_never_an_identity() -> None:
@@ -330,4 +330,4 @@ def test_empty_audio_is_never_an_identity() -> None:
         logger=FakeLogger(),
         now=lambda: datetime(2026, 10, 16, 13, tzinfo=UTC),
     ).sync()
-    assert warehouse.rows[0]["recording_id"] == "20260325 145019-DAAC9394"
+    assert warehouse.rows[0]["recording_id"] == "20250115 100000-AAAA0001"

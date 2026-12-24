@@ -22,8 +22,8 @@ func TestDrillSQLNamesTheRealRelationAndKeyOfAHit(t *testing.T) {
 		{
 			name:        "slack, pk as json text",
 			sourceTable: "slack_messages",
-			sourcePK:    `{"account": "zrl", "team_id": "T1", "message_ts": "1745522055.827709", "conversation_id": "D01"}`,
-			want:        drillWant("base_slack.messages", "", "t.account = 'zrl' AND t.conversation_id = 'D01' AND t.message_ts = '1745522055.827709' AND t.team_id = 'T1'"),
+			sourcePK:    `{"account": "zrl", "team_id": "T1", "message_ts": "1700000000.000300", "conversation_id": "D01"}`,
+			want:        drillWant("base_slack.messages", "", "t.account = 'zrl' AND t.conversation_id = 'D01' AND t.message_ts = '1700000000.000300' AND t.team_id = 'T1'"),
 		},
 		{
 			name:        "agent turn reads the mart, quotes escaped",

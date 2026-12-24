@@ -87,19 +87,19 @@ func androidOf(link *timelineDeepLink) *deeplink.AndroidChat {
 
 func TestTimelineDeepLinkSlackMessagePermalink(t *testing.T) {
 	link := linkFor(t, "slack_message", "slack_messages",
-		`{"account":"zrl","team_id":"T0266FRGM","conversation_id":"D06CU09AX52","message_ts":"1787777184.214849"}`,
-		`{"thread_ts":"1787777184.214849"}`)
+		`{"account":"zrl","team_id":"T0266FRGM","conversation_id":"D0EXAMPLE02","message_ts":"1700000000.000200"}`,
+		`{"thread_ts":"1700000000.000200"}`)
 	if link == nil {
 		t.Fatal("expected a Slack deep link")
 	}
-	if link.URL != "https://hackclub.slack.com/archives/D06CU09AX52/p1787777184214849" {
+	if link.URL != "https://hackclub.slack.com/archives/D0EXAMPLE02/p1700000000000200" {
 		t.Fatalf("url = %q", link.URL)
 	}
 	if link.Label != "Slack" {
 		t.Fatalf("label = %q", link.Label)
 	}
 	// The native scheme opens the message directly in the desktop/mobile app.
-	if link.AppURL != "slack://channel?team=T0266FRGM&id=D06CU09AX52&message=1787777184.214849" {
+	if link.AppURL != "slack://channel?team=T0266FRGM&id=D0EXAMPLE02&message=1700000000.000200" {
 		t.Fatalf("app url = %q", link.AppURL)
 	}
 }
@@ -209,14 +209,14 @@ func TestTimelineDeepLinkMutationOpensItsRequest(t *testing.T) {
 
 func TestTimelineDeepLinkAppleNotesUsesTheNotesScheme(t *testing.T) {
 	link := linkFor(t, "apple_note_revision", "apple_note_revisions",
-		`{"account":"z","note_id":"ACEA58DB-8A62-4117-ABB7-47DEF297D005","revision_id":"r"}`, `{}`)
+		`{"account":"z","note_id":"ACEA0000-0000-4000-8000-000000000001","revision_id":"r"}`, `{}`)
 	if link == nil {
 		t.Fatal("expected a Notes link")
 	}
-	if link.URL != "applenotes://showNote?identifier=ACEA58DB-8A62-4117-ABB7-47DEF297D005" {
+	if link.URL != "applenotes://showNote?identifier=ACEA0000-0000-4000-8000-000000000001" {
 		t.Fatalf("url = %q", link.URL)
 	}
-	if link.AppURL != "mobilenotes://showNote?identifier=ACEA58DB-8A62-4117-ABB7-47DEF297D005" {
+	if link.AppURL != "mobilenotes://showNote?identifier=ACEA0000-0000-4000-8000-000000000001" {
 		t.Fatalf("app url = %q", link.AppURL)
 	}
 }

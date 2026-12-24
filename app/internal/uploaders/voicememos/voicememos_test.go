@@ -120,12 +120,12 @@ func TestContentTypeAndRecordedAt(t *testing.T) {
 	if ContentTypeForExtension(".mp3") != "audio/mpeg" {
 		t.Fatalf("mp3 = %s", ContentTypeForExtension(".mp3"))
 	}
-	at, ok := RecordedAtFromFilename("20260430 110736-8BB8E57D", time.UTC)
-	if !ok || !at.Equal(time.Date(2026, 4, 30, 11, 7, 36, 0, time.UTC)) {
+	at, ok := RecordedAtFromFilename("20250602 102030-AAAA0003", time.UTC)
+	if !ok || !at.Equal(time.Date(2025, 6, 2, 10, 20, 30, 0, time.UTC)) {
 		t.Fatalf("recorded at = %v %v", at, ok)
 	}
 	eastern, _ := time.LoadLocation("America/New_York")
-	if at, _ := RecordedAtFromFilename("20260430 110736-8BB8E57D", eastern); !at.Equal(time.Date(2026, 4, 30, 15, 7, 36, 0, time.UTC)) {
+	if at, _ := RecordedAtFromFilename("20250602 102030-AAAA0003", eastern); !at.Equal(time.Date(2025, 6, 2, 14, 20, 30, 0, time.UTC)) {
 		t.Fatalf("an EDT wall clock = %v", at)
 	}
 	if _, ok := RecordedAtFromFilename("badname", time.UTC); ok {
@@ -141,7 +141,7 @@ func TestPartialMaterialization(t *testing.T) {
 	}{
 		{nil, nil, false},
 		{f(10), nil, false},
-		{f(9349.66), f(6228.63), true},
+		{f(900.50), f(600.25), true},
 		{f(30), f(0), true},
 		{f(12.5), f(12.5), false},
 		{f(20), f(16), false},
@@ -168,7 +168,7 @@ func TestStateRoundTripsThePythonFile(t *testing.T) {
 	}
 	json.Unmarshal(original, &raw)
 	state := LoadState(filepath.Join("testdata", "state.json"), "z@x", raw.RecordingsPath)
-	entry, ok := state.Entries["20260325 145019-DAAC9394.qta"]
+	entry, ok := state.Entries["20250115 100000-AAAA0001.qta"]
 	if !ok || !entry.Complete() || entry.ContentSHA256 != "abc" || entry.SizeBytes != 16 || entry.MtimeNS != 1789348224770870204 {
 		t.Fatalf("entry = %+v", entry)
 	}
@@ -190,7 +190,7 @@ func TestStateRoundTripsThePythonFile(t *testing.T) {
 
 func TestStateMarksAndMatches(t *testing.T) {
 	root := t.TempDir()
-	path := filepath.Join(root, "20260427 100004-40DC0200.m4a")
+	path := filepath.Join(root, "20250201 110000-AAAA0002.m4a")
 	os.WriteFile(path, []byte("audio"), 0o644)
 	candidates, _ := ScanCandidates(root, []string{".m4a"})
 	c := candidates[0]
@@ -312,7 +312,7 @@ func newRunner(root string, client Uploader, state *State) *Runner {
 
 func TestIncrementalRunUploadsAudioThenMetadataAndRecordsState(t *testing.T) {
 	root := t.TempDir()
-	writeRecordings(t, root, "20260427 100004-40DC0200.m4a", "20260325 145019-DAAC9394.qta", "notes.txt")
+	writeRecordings(t, root, "20250201 110000-AAAA0002.m4a", "20250115 100000-AAAA0001.qta", "notes.txt")
 	client := &fakeUploader{}
 	state := EmptyState("zach@example.com", root)
 	runner := newRunner(root, client, state)
@@ -323,12 +323,12 @@ func TestIncrementalRunUploadsAudioThenMetadataAndRecordsState(t *testing.T) {
 	if summary.RecordingsSeen != 2 || summary.RecordingsSelected != 2 || summary.RecordingsUploaded != 2 || summary.MetadataUploaded != 2 || summary.RecordingsSkipped != 0 {
 		t.Fatalf("summary = %+v", summary)
 	}
-	if len(client.audio) != 2 || client.audio[0]["recorded_at"] != "2026-03-25T14:50:19+00:00" || client.audio[0]["extension"] != ".qta" || client.audio[0]["content_type"] != "audio/quicktime" {
+	if len(client.audio) != 2 || client.audio[0]["recorded_at"] != "2025-01-15T10:00:00+00:00" || client.audio[0]["extension"] != ".qta" || client.audio[0]["content_type"] != "audio/quicktime" {
 		t.Fatalf("audio uploads = %v", client.audio)
 	}
 	payload := client.metadata[0]
 	recording := payload["recording"].(map[string]any)
-	if payload["source"] != "apple_voice_memos" || payload["uploaded_at"] != "2026-05-21T12:00:00+00:00" || recording["recording_id"] != "20260325 145019-DAAC9394" || recording["content_sha256"] != client.audio[0]["sha"] {
+	if payload["source"] != "apple_voice_memos" || payload["uploaded_at"] != "2026-05-21T12:00:00+00:00" || recording["recording_id"] != "20250115 100000-AAAA0001" || recording["content_sha256"] != client.audio[0]["sha"] {
 		t.Fatalf("metadata = %v", payload)
 	}
 	if _, present := recording["duration_seconds"]; present {
@@ -358,8 +358,8 @@ func TestIncrementalRunUploadsAudioThenMetadataAndRecordsState(t *testing.T) {
 
 func TestIncrementalRunDefersPartialAndRecentFilesButNeverALargeOne(t *testing.T) {
 	root := t.TempDir()
-	writeRecordings(t, root, "20260430 110736-8BB8E57D.qta", "20260427 100004-40DC0200.m4a", "20260101 000000-BIGBIG00.m4a")
-	createCloudRecordingsDB(t, root, []any{"U1", "20260430 110736-8BB8E57D.qta", "New Recording 1", 4100, 9349.66, 6228.63})
+	writeRecordings(t, root, "20250602 102030-AAAA0003.qta", "20250201 110000-AAAA0002.m4a", "20260101 000000-BIGBIG00.m4a")
+	createCloudRecordingsDB(t, root, []any{"U1", "20250602 102030-AAAA0003.qta", "New Recording 1", 4100, 900.50, 600.25})
 	if err := os.WriteFile(filepath.Join(root, "20260101 000000-BIGBIG00.m4a"), bytes.Repeat([]byte("x"), 100), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -367,13 +367,13 @@ func TestIncrementalRunDefersPartialAndRecentFilesButNeverALargeOne(t *testing.T
 	// mtime: the partial and large files must be old enough to reach their
 	// own rules.
 	old := time.Now().Add(-time.Hour)
-	for _, name := range []string{"20260430 110736-8BB8E57D.qta", "20260101 000000-BIGBIG00.m4a"} {
+	for _, name := range []string{"20250602 102030-AAAA0003.qta", "20260101 000000-BIGBIG00.m4a"} {
 		if err := os.Chtimes(filepath.Join(root, name), old, old); err != nil {
 			t.Fatal(err)
 		}
 	}
 	recent := time.Now()
-	os.Chtimes(filepath.Join(root, "20260427 100004-40DC0200.m4a"), recent, recent)
+	os.Chtimes(filepath.Join(root, "20250201 110000-AAAA0002.m4a"), recent, recent)
 	client := &fakeUploader{}
 	logger := &common.RecordingLogger{}
 	runner := newRunner(root, client, EmptyState("zach@example.com", root))
@@ -390,7 +390,7 @@ func TestIncrementalRunDefersPartialAndRecentFilesButNeverALargeOne(t *testing.T
 		t.Fatalf("summary = %+v", summary)
 	}
 	lines := strings.Join(logger.Lines(), "\n")
-	if !strings.Contains(lines, "Deferring 20260430 110736-8BB8E57D.qta because Voice Memos reports 9349.66s total but only 6228.63s local audio") {
+	if !strings.Contains(lines, "Deferring 20250602 102030-AAAA0003.qta because Voice Memos reports 900.50s total but only 600.25s local audio") {
 		t.Fatalf("partial warning missing: %s", lines)
 	}
 	if strings.Contains(lines, "ceiling") {
@@ -403,7 +403,7 @@ func TestIncrementalRunDefersPartialAndRecentFilesButNeverALargeOne(t *testing.T
 
 func TestIncrementalRunDefersWhenTheNetworkGuardBlocks(t *testing.T) {
 	root := t.TempDir()
-	writeRecordings(t, root, "20260427 100004-40DC0200.m4a")
+	writeRecordings(t, root, "20250201 110000-AAAA0002.m4a")
 	client := &fakeUploader{}
 	runner := newRunner(root, client, EmptyState("zach@example.com", root))
 	runner.BeforeUploadCheck = func() string { return "blocked Wi-Fi SSID: United Wi-Fi" }
@@ -590,8 +590,8 @@ func newFakeApp(t *testing.T) (*httptest.Server, *[]recorded) {
 func TestWirePayloadsMatchThePythonUploader(t *testing.T) {
 	server, requests := newFakeApp(t)
 	root := t.TempDir()
-	writeRecordings(t, root, "20260427 100004-40DC0200.m4a")
-	createCloudRecordingsDB(t, root, []any{"U1", "20260427 100004-40DC0200.m4a", "New Recording 3", 4100, 12.5, 12.5})
+	writeRecordings(t, root, "20250201 110000-AAAA0002.m4a")
+	createCloudRecordingsDB(t, root, []any{"U1", "20250201 110000-AAAA0002.m4a", "New Recording 3", 4100, 12.5, 12.5})
 	client, err := ingestclient.New(server.URL, "secret", ingestclient.WithSleep(func(time.Duration) {}))
 	if err != nil {
 		t.Fatal(err)
@@ -604,23 +604,23 @@ func TestWirePayloadsMatchThePythonUploader(t *testing.T) {
 		t.Fatalf("requests = %d", len(*requests))
 	}
 	start, chunk, metadata := (*requests)[0], (*requests)[1], (*requests)[2]
-	audioBody := "audio-20260427 100004-40DC0200.m4a"
+	audioBody := "audio-20250201 110000-AAAA0002.m4a"
 	audioSHA := common.BytesSHA256([]byte(audioBody))
-	wantStart := `{"content_sha256":"` + audioSHA + `","content_type":"audio/mp4","extension":".m4a","recorded_at":"2026-04-27T10:00:04+00:00","size_bytes":34}`
+	wantStart := `{"content_sha256":"` + audioSHA + `","content_type":"audio/mp4","extension":".m4a","recorded_at":"2025-02-01T11:00:00+00:00","size_bytes":34}`
 	if start.Path != "/ingest/voice-memos/audio/resumable" || string(start.Body) != wantStart || start.Query["sig"] == "" {
 		t.Fatalf("audio start request = %+v", start)
 	}
 	if chunk.Path != "/drive-session" || string(chunk.Body) != audioBody {
 		t.Fatalf("audio chunk = %+v", chunk)
 	}
-	if metadata.Path != "/ingest/voice-memos/metadata" || metadata.Query["audio_content_sha256"] != audioSHA || metadata.Query["recorded_at"] != "2026-04-27T10:00:04+00:00" {
+	if metadata.Path != "/ingest/voice-memos/metadata" || metadata.Query["audio_content_sha256"] != audioSHA || metadata.Query["recorded_at"] != "2025-02-01T11:00:00+00:00" {
 		t.Fatalf("metadata request = %+v", metadata)
 	}
 	want := `{"account":"zach@example.com","recording":{"content_sha256":"` + audioSHA + `","content_type":"audio/mp4","duration_seconds":12.5,"extension":".m4a","file_created_at":"`
 	if !strings.HasPrefix(string(metadata.Body), want) {
 		t.Fatalf("metadata body = %s", metadata.Body)
 	}
-	if !strings.HasSuffix(string(metadata.Body), `"local_duration_seconds":12.5,"original_path":"`+filepath.Join(root, "20260427 100004-40DC0200.m4a")+`","recorded_at":"2026-04-27T10:00:04+00:00","recording_id":"20260427 100004-40DC0200","size_bytes":34,"title":"20260427 100004-40DC0200"},"schema_version":1,"source":"apple_voice_memos","uploaded_at":"2026-05-21T12:00:00+00:00"}`) {
+	if !strings.HasSuffix(string(metadata.Body), `"local_duration_seconds":12.5,"original_path":"`+filepath.Join(root, "20250201 110000-AAAA0002.m4a")+`","recorded_at":"2025-02-01T11:00:00+00:00","recording_id":"20250201 110000-AAAA0002","size_bytes":34,"title":"20250201 110000-AAAA0002"},"schema_version":1,"source":"apple_voice_memos","uploaded_at":"2026-05-21T12:00:00+00:00"}`) {
 		t.Fatalf("metadata body = %s", metadata.Body)
 	}
 }
@@ -790,16 +790,16 @@ func TestBuildRenamePlan(t *testing.T) {
 func TestResolveEffectiveTitlesPrefersStemThenSHA(t *testing.T) {
 	items := []LocalRecordingTitle{
 		local("A", "20260101 090000-AAAA1111", "New Recording 3", 4100),
-		local("B", "20260430 140736-BBBB2222", "Some Park", 4100),
+		local("B", "20260310 130000-BBBB2222", "Some Park", 4100),
 		local("C", "20260501 090000-CCCC3333", "New Recording 9", 4100),
 	}
 	titles := EnrichedTitles{
-		ByRecordingID:   map[string]string{"20260101 090000-AAAA1111": "Quarterly planning discussion", "20260430 110736-BBBB2222": "Park walk debrief"},
+		ByRecordingID:   map[string]string{"20260101 090000-AAAA1111": "Quarterly planning discussion", "20260310 100000-BBBB2222": "Park walk debrief"},
 		ByContentSHA256: map[string]string{"aaa111": "Should lose to the stem match", "bbb222": "Park walk debrief"},
 	}
-	shaByFilename := map[string]string{"20260101 090000-AAAA1111.qta": "aaa111", "20260430 140736-BBBB2222.qta": "bbb222"}
+	shaByFilename := map[string]string{"20260101 090000-AAAA1111.qta": "aaa111", "20260310 130000-BBBB2222.qta": "bbb222"}
 	got := ResolveEffectiveTitles(items, titles, shaByFilename)
-	want := map[string]string{"20260101 090000-AAAA1111": "Quarterly planning discussion", "20260430 140736-BBBB2222": "Park walk debrief"}
+	want := map[string]string{"20260101 090000-AAAA1111": "Quarterly planning discussion", "20260310 130000-BBBB2222": "Park walk debrief"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("effective = %v", got)
 	}
@@ -1139,9 +1139,9 @@ func TestRunExitCodes(t *testing.T) {
 	server, requests := newFakeApp(t)
 	cfg := ingestclient.Config{BaseURL: server.URL, Token: "secret"}
 	root := t.TempDir()
-	writeRecordings(t, root, "20260427 100004-40DC0200.m4a")
+	writeRecordings(t, root, "20250201 110000-AAAA0002.m4a")
 	old := time.Now().Add(-time.Hour)
-	os.Chtimes(filepath.Join(root, "20260427 100004-40DC0200.m4a"), old, old)
+	os.Chtimes(filepath.Join(root, "20250201 110000-AAAA0002.m4a"), old, old)
 	work := t.TempDir()
 	env := map[string]string{"VOICE_MEMOS_ACCOUNT": "zach@example.com", "VOICE_MEMOS_RECORDINGS_PATH": root, "PDW_INGEST_PROJECT_DIR": work}
 	stateFile := filepath.Join(work, "state.json")
@@ -1168,7 +1168,7 @@ func TestRunExitCodes(t *testing.T) {
 	if code != 0 || errOut != "" {
 		t.Fatalf("happy path: %d %q %q", code, out, errOut)
 	}
-	if !strings.Contains(out, "Voice Memos upload complete: seen=1 selected=1 uploaded=1 skipped=0 deferred=0 metadata=1") || !strings.Contains(out, "[1/1] upload 20260427 100004-40DC0200.m4a") {
+	if !strings.Contains(out, "Voice Memos upload complete: seen=1 selected=1 uploaded=1 skipped=0 deferred=0 metadata=1") || !strings.Contains(out, "[1/1] upload 20250201 110000-AAAA0002.m4a") {
 		t.Fatalf("stdout = %q", out)
 	}
 	// audio session start + one Drive chunk + metadata
@@ -1176,7 +1176,7 @@ func TestRunExitCodes(t *testing.T) {
 		t.Fatalf("requests = %d", len(*requests))
 	}
 	state := LoadState(stateFile, "zach@example.com", root)
-	if !state.Entries["20260427 100004-40DC0200.m4a"].Complete() {
+	if !state.Entries["20250201 110000-AAAA0002.m4a"].Complete() {
 		t.Fatalf("state = %+v", state.Entries)
 	}
 
@@ -1233,11 +1233,11 @@ func TestWritebackRunnerMatchesDriftedFilenamesBySHA(t *testing.T) {
 	// warehouse can know a memo only under an older stem; the audio sha from
 	// the upload state still identifies it.
 	root := t.TempDir()
-	createCloudRecordingsDB(t, root, []any{"A", "20260430 140736-AAAA1111.qta", "Some Park", 4100, nil, nil})
-	q := &fakeQuery{rows: []map[string]any{{"recording_id": "20260430 110736-AAAA1111", "content_sha256": "aaa111", "title": "Park walk debrief"}}}
+	createCloudRecordingsDB(t, root, []any{"A", "20260310 130000-AAAA1111.qta", "Some Park", 4100, nil, nil})
+	q := &fakeQuery{rows: []map[string]any{{"recording_id": "20260310 100000-AAAA1111", "content_sha256": "aaa111", "title": "Park walk debrief"}}}
 	writer := &fakeWriter{}
 	runner := &WritebackRunner{RecordingsPath: root, Account: "zach@example.com", Query: q.query, Logger: &common.RecordingLogger{}, Writer: writer.write,
-		SHAByFilename: map[string]string{"20260430 140736-AAAA1111.qta": "aaa111"}}
+		SHAByFilename: map[string]string{"20260310 130000-AAAA1111.qta": "aaa111"}}
 	summary, err := runner.Run()
 	if err != nil || summary.Planned != 1 || summary.Renamed != 1 {
 		t.Fatalf("summary = %+v err %v", summary, err)
@@ -1261,11 +1261,11 @@ func TestRunWritebackFollowsTheUploadUnlessKilled(t *testing.T) {
 	server, requests := newFakeApp(t)
 	cfg := ingestclient.Config{BaseURL: server.URL, Token: "secret"}
 	root := t.TempDir()
-	writeRecordings(t, root, "20260427 100004-40DC0200.m4a")
+	writeRecordings(t, root, "20250201 110000-AAAA0002.m4a")
 	old := time.Now().Add(-time.Hour)
-	os.Chtimes(filepath.Join(root, "20260427 100004-40DC0200.m4a"), old, old)
-	createCloudRecordingsDB(t, root, []any{"U1", "20260427 100004-40DC0200.m4a", "New Recording 3", 4100, nil, nil})
-	fakeSQLRows = []map[string]any{{"recording_id": "20260427 100004-40DC0200", "content_sha256": "x", "title": "Quarterly planning discussion"}}
+	os.Chtimes(filepath.Join(root, "20250201 110000-AAAA0002.m4a"), old, old)
+	createCloudRecordingsDB(t, root, []any{"U1", "20250201 110000-AAAA0002.m4a", "New Recording 3", 4100, nil, nil})
+	fakeSQLRows = []map[string]any{{"recording_id": "20250201 110000-AAAA0002", "content_sha256": "x", "title": "Quarterly planning discussion"}}
 	t.Cleanup(func() { fakeSQLRows = nil })
 	work := t.TempDir()
 	env := map[string]string{"VOICE_MEMOS_ACCOUNT": "zach@example.com", "VOICE_MEMOS_RECORDINGS_PATH": root, "PDW_INGEST_PROJECT_DIR": work, "PDW_CLIENT_NAME": "custom"}
@@ -1277,7 +1277,7 @@ func TestRunWritebackFollowsTheUploadUnlessKilled(t *testing.T) {
 	if code != 0 || errOut != "" {
 		t.Fatalf("run: %d %q %q", code, out, errOut)
 	}
-	if !strings.Contains(out, "Voice Memos upload complete: seen=1 selected=1 uploaded=1") || !strings.Contains(out, "Voice Memos write-back complete: local=1 auto_named=1 titles=1 planned=1 renamed=0 skipped=0 (dry run)") || !strings.Contains(out, "[dry-run] would rename 20260427 100004-40DC0200: 'New Recording 3' -> 'Quarterly planning discussion'") {
+	if !strings.Contains(out, "Voice Memos upload complete: seen=1 selected=1 uploaded=1") || !strings.Contains(out, "Voice Memos write-back complete: local=1 auto_named=1 titles=1 planned=1 renamed=0 skipped=0 (dry run)") || !strings.Contains(out, "[dry-run] would rename 20250201 110000-AAAA0002: 'New Recording 3' -> 'Quarterly planning discussion'") {
 		t.Fatalf("stdout = %q", out)
 	}
 	var sqlCalls []recorded
@@ -1325,7 +1325,7 @@ func TestRunFullModeIgnoresTheMinimumFileAge(t *testing.T) {
 	server, _ := newFakeApp(t)
 	cfg := ingestclient.Config{BaseURL: server.URL, Token: "secret"}
 	root := t.TempDir()
-	writeRecordings(t, root, "20260427 100004-40DC0200.m4a") // just written: younger than the 120s gate below
+	writeRecordings(t, root, "20250201 110000-AAAA0002.m4a") // just written: younger than the 120s gate below
 	work := t.TempDir()
 	env := map[string]string{"VOICE_MEMOS_ACCOUNT": "zach@example.com", "VOICE_MEMOS_RECORDINGS_PATH": root, "PDW_INGEST_PROJECT_DIR": work}
 	base := []string{"--state-file", filepath.Join(work, "state.json"), "--lock-file", filepath.Join(work, "state.lock"), "--no-writeback"}

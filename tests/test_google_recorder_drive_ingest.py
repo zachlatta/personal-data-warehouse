@@ -32,17 +32,17 @@ def test_a_sidecar_maps_to_one_row_with_the_recorders_own_fields() -> None:
         "storage_url": "https://drive/meta-id",
         "content_sha256": "meta-sha",
     }
-    ingested_at = datetime(2026, 10, 23, 22, 0, tzinfo=UTC)
+    ingested_at = datetime(2025, 1, 15, 22, 0, tzinfo=UTC)
 
     row = metadata_to_row(payload, ingested_at=ingested_at)
 
     assert set(row) == set(GOOGLE_RECORDER_RECORDING_COLUMNS)
     assert row["account"] == "zach@example.com"
-    assert row["recording_id"] == "0e3f45d8-690c-4e95-b145-01a0312704cf"
+    assert row["recording_id"] == "0e3f0000-0000-4000-8000-000000000014"
     assert row["device"] == "pichu"
-    assert row["title"] == "Oct 23 at 5:56 PM"
+    assert row["title"] == "Jan 15 at 1:23 PM"
     # Recorder's created_time is epoch milliseconds in UTC: no zone guessing.
-    assert row["recorded_at"] == datetime(2026, 10, 23, 21, 56, 24, 803000, tzinfo=UTC)
+    assert row["recorded_at"] == datetime(2025, 1, 15, 18, 23, 45, 500000, tzinfo=UTC)
     assert row["duration_seconds"] == 4.35
     assert row["location_name"] == "Springfield Park"
     assert row["content_sha256"] == AUDIO_SHA
@@ -64,9 +64,9 @@ def test_the_newest_sidecar_wins_when_two_describe_one_recording() -> None:
     Both can sit in the inbox at once, so the row's version is the sidecar's
     own upload time rather than the ingest run's, which both would share.
     """
-    older = metadata_to_row(sidecar(title="Oct 23 at 5:56 PM"), ingested_at=datetime(2026, 10, 24, tzinfo=UTC))
+    older = metadata_to_row(sidecar(title="Jan 15 at 1:23 PM"), ingested_at=datetime(2026, 10, 24, tzinfo=UTC))
     newer_payload = sidecar(title="Grocery list")
-    newer_payload["uploaded_at"] = "2026-10-23T22:10:00Z"
+    newer_payload["uploaded_at"] = "2025-01-15T22:10:00Z"
     newer = metadata_to_row(newer_payload, ingested_at=datetime(2026, 10, 24, tzinfo=UTC))
     assert newer["sync_version"] > older["sync_version"]
 

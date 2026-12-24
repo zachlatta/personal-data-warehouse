@@ -903,7 +903,7 @@ def test_history_sync_records_extract_chats_messages_and_pushnames() -> None:
 
 def _group_info() -> "N.GroupInfo":
     return N.GroupInfo(
-        JID=N.JID(User="120363274447440808", Server="g.us"),
+        JID=N.JID(User="120363000000000001", Server="g.us"),
         OwnerJID=N.JID(User="15550000001", Server="s.whatsapp.net"),
         GroupName=N.GroupName(Name="Founders Group"),
         GroupTopic=N.GroupTopic(Topic="intros & deals"),
@@ -931,7 +931,7 @@ def test_chat_payload_from_group_info_extracts_subject_and_metadata() -> None:
     chat = chat_payload_from_group_info(_group_info())
 
     assert chat is not None
-    assert chat["chat_id"] == "120363274447440808@g.us"
+    assert chat["chat_id"] == "120363000000000001@g.us"
     assert chat["name"] == "Founders Group"
     assert chat["chat_type"] == "group"
     assert chat["last_message_at"] == datetime.fromtimestamp(0, tz=UTC).isoformat()
@@ -954,7 +954,7 @@ def test_participant_payloads_from_group_info_capture_roles() -> None:
     assert participants[0]["is_admin"] is False
     assert participants[1]["is_admin"] is True
     assert participants[2]["phone_jid"] == "15550000003@s.whatsapp.net"
-    assert all(p["chat_id"] == "120363274447440808@g.us" for p in participants)
+    assert all(p["chat_id"] == "120363000000000001@g.us" for p in participants)
 
 
 def test_group_info_without_jid_is_skipped() -> None:

@@ -48,7 +48,7 @@ func TestSourceObservationIngestStoresASignedObservation(t *testing.T) {
 	body, _ := json.Marshal(sourceObservation{
 		Pipeline:         " apple_messages ",
 		Scope:            " zach@example.com ",
-		UpstreamNewestAt: "2026-11-08T20:04:04.6808Z",
+		UpstreamNewestAt: "2025-01-15T12:34:56.7808Z",
 		UpstreamNewestID: "p:0/ABC",
 		Detail:           "chat.db newest message",
 		ObservedAt:       "2026-11-11T12:00:00Z",

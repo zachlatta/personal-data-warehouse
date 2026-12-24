@@ -61,7 +61,7 @@ func newFixture(t *testing.T) *fixture {
 		}
 	}
 	t.Cleanup(func() { db.Close() })
-	return &fixture{t: t, dir: dir, db: db, now: time.Date(2026, 10, 23, 22, 0, 0, 0, time.UTC), logs: &common.RecordingLogger{}}
+	return &fixture{t: t, dir: dir, db: db, now: time.Date(2025, 1, 15, 22, 0, 0, 0, time.UTC), logs: &common.RecordingLogger{}}
 }
 
 type recordingRow struct {
@@ -173,8 +173,8 @@ func (f *fixture) state() *State {
 
 func TestReadRecordingsReadsRowsThatLiveOnlyInTheWAL(t *testing.T) {
 	f := newFixture(t)
-	created := time.Date(2026, 10, 23, 21, 56, 24, 803_000_000, time.UTC)
-	f.add(recordingRow{uuid: "0e3f45d8", title: "Oct 23 at 5:56 PM", created: created, durationMS: 4350,
+	created := time.Date(2025, 1, 15, 18, 23, 45, 500_000_000, time.UTC)
+	f.add(recordingRow{uuid: "0e3f0000", title: "Jan 15 at 1:23 PM", created: created, durationMS: 4350,
 		locName: "Springfield Park", lat: ptr(40.01), lng: ptr(-75.02), audio: "pcm"})
 	if _, err := os.Stat(filepath.Join(f.dir, "databases", "recording_database-wal")); err != nil {
 		t.Fatalf("fixture must keep its rows in the WAL: %v", err)
@@ -188,7 +188,7 @@ func TestReadRecordingsReadsRowsThatLiveOnlyInTheWAL(t *testing.T) {
 		t.Fatalf("recordings = %+v", recordings)
 	}
 	r := recordings[0]
-	if r.UUID != "0e3f45d8" || r.Account != "zach@example.com" || r.Title != "Oct 23 at 5:56 PM" {
+	if r.UUID != "0e3f0000" || r.Account != "zach@example.com" || r.Title != "Jan 15 at 1:23 PM" {
 		t.Fatalf("recording = %+v", r)
 	}
 	// created_time is epoch milliseconds in UTC: no zone, no filename stamp.
@@ -200,7 +200,7 @@ func TestReadRecordingsReadsRowsThatLiveOnlyInTheWAL(t *testing.T) {
 	}
 	// Recorder stores the absolute path inside its own sandbox; the file is
 	// found under the configured data directory instead.
-	if r.Path != filepath.Join(f.dir, "files", "recordings", "0e3f45d8.m4a") || r.SizeBytes != 3 {
+	if r.Path != filepath.Join(f.dir, "files", "recordings", "0e3f0000.m4a") || r.SizeBytes != 3 {
 		t.Fatalf("path = %q size %d", r.Path, r.SizeBytes)
 	}
 }
@@ -286,8 +286,8 @@ func TestReadRecordingsNeverWritesBesideTheLiveDatabase(t *testing.T) {
 
 func TestASyncSendsAFinishedRecordingAndItsSidecar(t *testing.T) {
 	f := newFixture(t)
-	created := time.Date(2026, 10, 23, 21, 56, 24, 803_000_000, time.UTC)
-	f.add(recordingRow{uuid: "0e3f45d8", title: "Oct 23 at 5:56 PM", created: created, durationMS: 4350,
+	created := time.Date(2025, 1, 15, 18, 23, 45, 500_000_000, time.UTC)
+	f.add(recordingRow{uuid: "0e3f0000", title: "Jan 15 at 1:23 PM", created: created, durationMS: 4350,
 		locName: "Springfield Park", lat: ptr(40.01), lng: ptr(-75.02), audio: "pcm"})
 	client := &fakeUploader{}
 
@@ -306,7 +306,7 @@ func TestASyncSendsAFinishedRecordingAndItsSidecar(t *testing.T) {
 		t.Fatalf("payload = %v", payload)
 	}
 	recording := payload["recording"].(map[string]any)
-	if recording["recording_id"] != "0e3f45d8" || recording["title"] != "Oct 23 at 5:56 PM" ||
+	if recording["recording_id"] != "0e3f0000" || recording["title"] != "Jan 15 at 1:23 PM" ||
 		recording["recorded_at"] != common.ISOFormat(created) || recording["duration_seconds"] != 4.35 ||
 		recording["content_type"] != "audio/mp4" || recording["extension"] != ".m4a" ||
 		recording["content_sha256"] != client.audio[0] || recording["size_bytes"] != int64(3) {
@@ -341,7 +341,7 @@ func TestASecondSyncSendsNothingNew(t *testing.T) {
 
 func TestARenameSendsOnlyANewSidecar(t *testing.T) {
 	f := newFixture(t)
-	f.add(recordingRow{uuid: "u1", title: "Oct 23 at 5:56 PM", created: f.now.Add(-time.Hour), durationMS: 1000, audio: "a"})
+	f.add(recordingRow{uuid: "u1", title: "Jan 15 at 1:23 PM", created: f.now.Add(-time.Hour), durationMS: 1000, audio: "a"})
 	state := f.state()
 	if _, err := f.runner(&fakeUploader{}, state).Sync(); err != nil {
 		t.Fatal(err)
@@ -455,11 +455,11 @@ func TestTheDedupShaIgnoresOnlyTheUploadTime(t *testing.T) {
 		return map[string]any{"source": "google_recorder", "uploaded_at": uploadedAt,
 			"recording": map[string]any{"recording_id": "u1", "title": title}}
 	}
-	a := MetadataDedupSHA256(payload("t", "2026-10-23T22:00:00+00:00"))
+	a := MetadataDedupSHA256(payload("t", "2025-01-15T22:00:00+00:00"))
 	if a != MetadataDedupSHA256(payload("t", "2026-10-24T09:00:00+00:00")) {
 		t.Fatal("a re-send must dedup")
 	}
-	if a == MetadataDedupSHA256(payload("renamed", "2026-10-23T22:00:00+00:00")) || len(a) != 64 {
+	if a == MetadataDedupSHA256(payload("renamed", "2025-01-15T22:00:00+00:00")) || len(a) != 64 {
 		t.Fatalf("dedup = %q", a)
 	}
 	// And the payload itself still carries its upload time.

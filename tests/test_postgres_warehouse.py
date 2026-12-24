@@ -1902,7 +1902,7 @@ def test_postgres_whatsapp_chat_name_survives_later_blank_history_row(warehouse:
     def chat_row(*, name: str, sync_version: int) -> dict:
         return {
             "account": "zach@example.test",
-            "chat_id": "120363274447440808@g.us",
+            "chat_id": "120363000000000001@g.us",
             "name": name,
             "chat_type": "group",
             "is_archived": 0,
@@ -1917,7 +1917,7 @@ def test_postgres_whatsapp_chat_name_survives_later_blank_history_row(warehouse:
     warehouse.insert_whatsapp_chats([chat_row(name="", sync_version=2)])
 
     rows = warehouse._query(
-        "SELECT name FROM @whatsapp_chats WHERE chat_id = '120363274447440808@g.us'"
+        "SELECT name FROM @whatsapp_chats WHERE chat_id = '120363000000000001@g.us'"
     )
     assert [row[0] for row in rows] == ["Founders Group"]
 
@@ -1929,7 +1929,7 @@ def test_postgres_whatsapp_chat_participants_roundtrip(warehouse: PostgresWareho
         [
             {
                 "account": "zach@example.test",
-                "chat_id": "120363274447440808@g.us",
+                "chat_id": "120363000000000001@g.us",
                 "participant_jid": "15550000001@s.whatsapp.net",
                 "phone_jid": "",
                 "lid_jid": "",
@@ -1945,7 +1945,7 @@ def test_postgres_whatsapp_chat_participants_roundtrip(warehouse: PostgresWareho
 
     rows = warehouse._query(
         "SELECT display_name, is_admin FROM @whatsapp_chat_participants "
-        "WHERE chat_id = '120363274447440808@g.us'"
+        "WHERE chat_id = '120363000000000001@g.us'"
     )
     assert rows == [("Alice", 1)]
 
@@ -10892,9 +10892,9 @@ def test_slack_huddles_view_extracts_participants_and_duration(
                 "account": "zrl",
                 "team_id": "T1",
                 "conversation_id": "C1",
-                "message_ts": "1787530888.415919",
+                "message_ts": "1787530888.000100",
                 "message_datetime": now,
-                "thread_ts": "1787530888.415919",
+                "thread_ts": "1787530888.000100",
                 "parent_message_ts": "",
                 "user_id": "UZACH",
                 "bot_id": "",

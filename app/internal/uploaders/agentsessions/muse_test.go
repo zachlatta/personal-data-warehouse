@@ -7,9 +7,9 @@ import (
 )
 
 const (
-	museMain = "9f2189a3-3d40-4253-b3c3-f6342cd83882"
-	museSub  = "cca278e9-4051-462d-9586-55ebbffefb89"
-	museLoop = "df5e19bd-b381-4544-a43b-5bdcedc7510c"
+	museMain = "9f210000-0000-4000-8000-000000000011"
+	museSub  = "cca20000-0000-4000-8000-000000000012"
+	museLoop = "df5e0000-0000-4000-8000-000000000013"
 )
 
 // writeMuseSession lays out one Muse agent the way the VM does:

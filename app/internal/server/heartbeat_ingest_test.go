@@ -145,8 +145,8 @@ func TestHeartbeatIngestAlertsOnceWhenAnUploaderKeepsFailing(t *testing.T) {
 	svc.notify = func(n push.Notification) { sent = append(sent, n) }
 	post := func(exitCode int64) {
 		body, _ := json.Marshal(uploaderHeartbeat{
-			Pipeline: "apple_voice_memos", Device: "porygon", RanAt: "2026-09-30T18:00:00Z", ExitCode: exitCode,
-			Error: "20260930 102329-2DAE4BC0.qta has failed 6 consecutive run(s) since 2026-09-30T17:24:00+00:00: HTTP 504",
+			Pipeline: "apple_voice_memos", Device: "host-a", RanAt: "2026-09-30T18:00:00Z", ExitCode: exitCode,
+			Error: "20250115 100000-AAAA0005.qta has failed 6 consecutive run(s) since 2025-01-15T15:10:00+00:00: HTTP 504",
 		})
 		if rec := postHeartbeat(t, svc, signedIngestTarget(uploaderHeartbeatEndpoint, body, url.Values{}), body); rec.Code != http.StatusOK {
 			t.Fatalf("status = %d", rec.Code)
@@ -166,8 +166,8 @@ func TestHeartbeatIngestAlertsOnceWhenAnUploaderKeepsFailing(t *testing.T) {
 	if err := n.Validate(); err != nil {
 		t.Fatalf("notification invalid: %v", err)
 	}
-	if n.Title != "Uploader failing: apple_voice_memos" || !strings.Contains(n.Subtitle, "6 runs in a row on porygon") ||
-		!strings.Contains(n.Body, "2DAE4BC0.qta") || n.CollapseID != "uploader-failing:apple_voice_memos:porygon" {
+	if n.Title != "Uploader failing: apple_voice_memos" || !strings.Contains(n.Subtitle, "6 runs in a row on host-a") ||
+		!strings.Contains(n.Body, "AAAA0005.qta") || n.CollapseID != "uploader-failing:apple_voice_memos:host-a" {
 		t.Fatalf("notification = %+v", n)
 	}
 	post(1)

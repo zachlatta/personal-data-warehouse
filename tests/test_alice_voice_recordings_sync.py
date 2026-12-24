@@ -118,17 +118,17 @@ def upload_request() -> dict[str, object]:
 
 def api_recording() -> dict[str, object]:
     return {
-        "id": 264444,
+        "id": 100001,
         "guid": "alice-guid-1",
-        "title": "Challenger",
-        "duration_in_secs": 3461,
-        "media_file_name": "Challenger.mp3",
+        "title": "Example recording",
+        "duration_in_secs": 1800,
+        "media_file_name": "Example recording.mp3",
         "mp3_download_url": "https://aliceapp.ai/recordings/alice-guid-1/download_media_file",
         "_pdw_recording_page_url": "https://aliceapp.ai/recordings/alice-guid-1",
         "is_transcript_ready?": True,
         "is_media_file_ready?": True,
-        "created_at": "2026-04-27T15:53:37.391Z",
-        "updated_at": "2026-04-27T15:55:17.763Z",
+        "created_at": "2025-01-15T10:00:00.000Z",
+        "updated_at": "2025-01-15T10:02:00.000Z",
     }
 
 
@@ -293,8 +293,8 @@ def test_alice_import_uses_recordings_history_shape() -> None:
     assert summary.recordings_uploaded == 1
     payload = store.json_files[0]["payload"]
     assert payload["recording"]["recording_id"] == "alice-guid-1"
-    assert payload["recording"]["title"] == "Challenger"
-    assert payload["alice"]["duration_in_secs"] == 3461
+    assert payload["recording"]["title"] == "Example recording"
+    assert payload["alice"]["duration_in_secs"] == 1800
     assert payload["alice"]["transcript_ready"] is True
 
 

@@ -14,7 +14,7 @@ import (
 // it in the same run, instead of leaving it for the next five-minute tick.
 func TestARunWaitsOutTheSettleForAJustArrivedMemo(t *testing.T) {
 	root := t.TempDir()
-	name := "20261015 205541-03A81A2D.m4a"
+	name := "20250610 203040-AAAA0004.m4a"
 	writeRecordings(t, root, name)
 	clock := testNow
 	modified := clock.Add(-2 * time.Second)
@@ -43,7 +43,7 @@ func TestARunWaitsOutTheSettleForAJustArrivedMemo(t *testing.T) {
 
 func TestARunDoesNotWaitForAFileStillBeingWrittenPastTheSettleBudget(t *testing.T) {
 	root := t.TempDir()
-	name := "20261015 205541-03A81A2D.m4a"
+	name := "20250610 203040-AAAA0004.m4a"
 	writeRecordings(t, root, name)
 	clock := testNow
 	os.Chtimes(filepath.Join(root, name), clock, clock)

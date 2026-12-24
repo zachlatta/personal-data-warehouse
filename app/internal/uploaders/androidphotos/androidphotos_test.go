@@ -19,7 +19,7 @@ import (
 
 // --- MediaStore ------------------------------------------------------------
 
-const mediaRow = "Row: %d _id=%d, datetaken=%s, date_added=1794089746, date_modified=1794089749, mime_type=%s, media_type=%d, _size=7555900, width=6128, height=8160, orientation=0, duration=%s, is_favorite=%d, owner_package_name=%s, generation_modified=12714, _data=%s"
+const mediaRow = "Row: %d _id=%d, datetaken=%s, date_added=1738595777, date_modified=1738595780, mime_type=%s, media_type=%d, _size=7555900, width=6128, height=8160, orientation=0, duration=%s, is_favorite=%d, owner_package_name=%s, generation_modified=12714, _data=%s"
 
 func row(n, id int, taken, mime string, mediaType int, duration string, favorite int, owner, data string) string {
 	return fmt.Sprintf(mediaRow, n, id, taken, mime, mediaType, duration, favorite, owner, data)
@@ -27,7 +27,7 @@ func row(n, id int, taken, mime string, mediaType int, duration string, favorite
 
 func TestParseMediaRowsReadsEveryColumnAndKeepsAPathWithCommasWhole(t *testing.T) {
 	out := strings.Join([]string{
-		row(0, 1622, "1794089746101", "image/jpeg", 1, "NULL", 1, "com.google.android.GoogleCamera", "/storage/emulated/0/DCIM/Camera/PXL_20261107_221546101.jpg"),
+		row(0, 1622, "1738595777101", "image/jpeg", 1, "NULL", 1, "com.google.android.GoogleCamera", "/storage/emulated/0/DCIM/Camera/PXL_20250203_151617101.jpg"),
 		row(1, 1700, "1794000000000", "video/mp4", 3, "61000", 0, "NULL", "/storage/emulated/0/Movies/Trip, day 2, final=yes.mp4"),
 		"",
 	}, "\n")
@@ -39,15 +39,15 @@ func TestParseMediaRowsReadsEveryColumnAndKeepsAPathWithCommasWhole(t *testing.T
 		t.Fatalf("items = %d, want 2", len(items))
 	}
 	photo := items[0]
-	if photo.RelativePath != "DCIM/Camera/PXL_20261107_221546101.jpg" || photo.Filename != "PXL_20261107_221546101.jpg" {
+	if photo.RelativePath != "DCIM/Camera/PXL_20250203_151617101.jpg" || photo.Filename != "PXL_20250203_151617101.jpg" {
 		t.Fatalf("path = %q / %q", photo.RelativePath, photo.Filename)
 	}
-	if !photo.TakenAt.Equal(time.UnixMilli(1794089746101)) || photo.TakenAtFromAdded {
+	if !photo.TakenAt.Equal(time.UnixMilli(1738595777101)) || photo.TakenAtFromAdded {
 		t.Fatalf("taken = %s (from added %v)", photo.TakenAt, photo.TakenAtFromAdded)
 	}
 	if photo.MediaID != 1622 || photo.MimeType != "image/jpeg" || photo.IsVideo || photo.SizeBytes != 7555900 ||
 		photo.Width != 6128 || photo.Height != 8160 || !photo.IsFavorite || photo.OwnerPackage != "com.google.android.GoogleCamera" ||
-		photo.GenerationModified != 12714 || !photo.ModifiedAt.Equal(time.Unix(1794089749, 0)) {
+		photo.GenerationModified != 12714 || !photo.ModifiedAt.Equal(time.Unix(1738595780, 0)) {
 		t.Fatalf("photo = %+v", photo)
 	}
 	video := items[1]
@@ -61,7 +61,7 @@ func TestParseMediaRowsFallsBackToDateAddedWithoutATakenTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !items[0].TakenAt.Equal(time.Unix(1794089746, 0)) || !items[0].TakenAtFromAdded {
+	if !items[0].TakenAt.Equal(time.Unix(1738595777, 0)) || !items[0].TakenAtFromAdded {
 		t.Fatalf("taken = %s from added %v", items[0].TakenAt, items[0].TakenAtFromAdded)
 	}
 }
@@ -69,7 +69,7 @@ func TestParseMediaRowsFallsBackToDateAddedWithoutATakenTime(t *testing.T) {
 func TestParseMediaRowsSkipsOtherVolumesAndHiddenFiles(t *testing.T) {
 	out := strings.Join([]string{
 		row(0, 1, "1", "image/jpeg", 1, "NULL", 0, "x", "/storage/1234-ABCD/DCIM/Camera/a.jpg"),
-		row(1, 2, "1", "image/jpeg", 1, "NULL", 0, "x", "/storage/emulated/0/DCIM/Camera/.pending-1794089746-PXL.jpg"),
+		row(1, 2, "1", "image/jpeg", 1, "NULL", 0, "x", "/storage/emulated/0/DCIM/Camera/.pending-1738595777-PXL.jpg"),
 	}, "\n")
 	items, err := ParseMediaRows(out)
 	if err != nil {
@@ -229,17 +229,17 @@ func TestReadJPEGExifIsEmptyForAFileWithoutExif(t *testing.T) {
 }
 
 func TestCaptureTimeIsTheLocalWallClockWithTheCamerasOffsetElseUTC(t *testing.T) {
-	taken := time.UnixMilli(1794089746101).UTC() // 2026-11-07T22:15:46.101Z
+	taken := time.UnixMilli(1738595777101).UTC() // 2025-02-03T15:16:17.101Z
 	at, offset := CaptureTime(taken, "-05:00")
-	if at != "2026-11-07T17:15:46.101" || offset != "-05:00" {
+	if at != "2025-02-03T10:16:17.101" || offset != "-05:00" {
 		t.Fatalf("with offset: %q %q", at, offset)
 	}
 	at, offset = CaptureTime(taken, "")
-	if at != "2026-11-07T22:15:46.101" || offset != "" {
+	if at != "2025-02-03T15:16:17.101" || offset != "" {
 		t.Fatalf("without offset: %q %q", at, offset)
 	}
 	at, offset = CaptureTime(taken, "garbage")
-	if at != "2026-11-07T22:15:46.101" || offset != "" {
+	if at != "2025-02-03T15:16:17.101" || offset != "" {
 		t.Fatalf("bad offset: %q %q", at, offset)
 	}
 }
@@ -324,10 +324,10 @@ func openState(t *testing.T) *State {
 
 func TestSyncSendsNewestFirstWithTheSharedPhotoEnvelope(t *testing.T) {
 	lib := newLibrary(t)
-	older := time.Date(2026, 11, 5, 16, 42, 53, 0, time.UTC)
-	newer := time.UnixMilli(1794089746101).UTC()
-	lib.add("Pictures/Screenshots/Screenshot_20261105.png", "image/png", older, []byte("png bytes"))
-	lib.add("DCIM/Camera/PXL_20261107_221546101.jpg", "image/jpeg", newer, pixelJPEG(t, true))
+	older := time.Date(2025, 2, 1, 12, 34, 56, 0, time.UTC)
+	newer := time.UnixMilli(1738595777101).UTC()
+	lib.add("Pictures/Screenshots/Screenshot_20250201.png", "image/png", older, []byte("png bytes"))
+	lib.add("DCIM/Camera/PXL_20250203_151617101.jpg", "image/jpeg", newer, pixelJPEG(t, true))
 	client := &fakeUploader{}
 	summary, err := lib.runner(t, client, openState(t)).Sync()
 	if err != nil {
@@ -336,30 +336,30 @@ func TestSyncSendsNewestFirstWithTheSharedPhotoEnvelope(t *testing.T) {
 	if summary.Seen != 2 || summary.Uploaded != 2 {
 		t.Fatalf("summary = %+v", summary)
 	}
-	if !strings.HasSuffix(client.files[0].path, "PXL_20261107_221546101.jpg") || client.files[0].extension != ".jpg" ||
-		client.files[0].contentType != "image/jpeg" || client.files[0].capturedAt != "2026-11-07T17:15:46.101" {
+	if !strings.HasSuffix(client.files[0].path, "PXL_20250203_151617101.jpg") || client.files[0].extension != ".jpg" ||
+		client.files[0].contentType != "image/jpeg" || client.files[0].capturedAt != "2025-02-03T10:16:17.101" {
 		t.Fatalf("first file = %+v", client.files[0])
 	}
 	envelope := client.envelopes[0].payload
 	file := envelope["file"].(map[string]any)
 	if envelope["source"] != "android_photos" || envelope["account"] != "zach@example.com" ||
-		file["native_id"] != "DCIM/Camera/PXL_20261107_221546101.jpg" || file["role"] != "original" ||
-		file["captured_at"] != "2026-11-07T17:15:46.101" || file["capture_tz_offset"] != "-05:00" ||
+		file["native_id"] != "DCIM/Camera/PXL_20250203_151617101.jpg" || file["role"] != "original" ||
+		file["captured_at"] != "2025-02-03T10:16:17.101" || file["capture_tz_offset"] != "-05:00" ||
 		file["camera_make"] != "Google" || file["camera_model"] != "Pixel 11 Pro" || file["content_sha256"] != client.files[0].sha {
 		t.Fatalf("envelope = %+v", envelope)
 	}
 	record := envelope["android_record"].(map[string]any)
-	if record["device"] != "pichu" || record["relative_path"] != "DCIM/Camera/PXL_20261107_221546101.jpg" ||
+	if record["device"] != "pichu" || record["relative_path"] != "DCIM/Camera/PXL_20250203_151617101.jpg" ||
 		record["owner_package_name"] != "com.google.android.GoogleCamera" || record["latitude"] == nil || record["longitude"] == nil {
 		t.Fatalf("record = %+v", record)
 	}
-	wantDedup := photos.ProvenanceDedupSHA256("android_photos", "zach@example.com", "DCIM/Camera/PXL_20261107_221546101.jpg", "original", client.files[0].sha)
+	wantDedup := photos.ProvenanceDedupSHA256("android_photos", "zach@example.com", "DCIM/Camera/PXL_20250203_151617101.jpg", "original", client.files[0].sha)
 	if client.envelopes[0].dedup != wantDedup {
 		t.Fatalf("dedup = %s, want %s", client.envelopes[0].dedup, wantDedup)
 	}
 	// The screenshot has no EXIF: UTC wall clock, no offset, no camera.
 	shot := client.envelopes[1].payload["file"].(map[string]any)
-	if shot["captured_at"] != "2026-11-05T16:42:53.000" || shot["capture_tz_offset"] != "" || shot["camera_make"] != "" {
+	if shot["captured_at"] != "2025-02-01T12:34:56.000" || shot["capture_tz_offset"] != "" || shot["camera_make"] != "" {
 		t.Fatalf("screenshot = %+v", shot)
 	}
 	if _, ok := client.envelopes[1].payload["android_record"].(map[string]any)["latitude"]; ok {
@@ -478,7 +478,7 @@ func TestRunDryRunListsWithoutSendingOrRecording(t *testing.T) {
 	saved := queryMediaStore
 	t.Cleanup(func() { queryMediaStore = saved })
 	queryMediaStore = func() (string, error) {
-		return row(0, 1, "1794089746101", "image/jpeg", 1, "NULL", 0, "com.google.android.GoogleCamera", PrimaryVolumePath+"DCIM/Camera/PXL_1.jpg"), nil
+		return row(0, 1, "1738595777101", "image/jpeg", 1, "NULL", 0, "com.google.android.GoogleCamera", PrimaryVolumePath+"DCIM/Camera/PXL_1.jpg"), nil
 	}
 	stateFile := filepath.Join(t.TempDir(), "state.sqlite")
 	var stdout, stderr bytes.Buffer

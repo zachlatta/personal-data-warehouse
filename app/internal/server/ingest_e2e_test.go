@@ -352,11 +352,11 @@ func e2eCases() []e2eCase {
 		{
 			name: "google-recorder/metadata", endpoint: "/ingest/google-recorder/metadata", body: meta,
 			extra: url.Values{
-				"recorded_at":           {"2026-10-23T21:56:24.803Z"},
+				"recorded_at":           {"2025-01-15T18:23:45.500Z"},
 				"audio_content_sha256":  {audioSHA},
 				"metadata_dedup_sha256": {recorderDedupSHA},
 			},
-			wantName: "2026-10-23-" + audioSHA + ".json", wantMime: "application/json",
+			wantName: "2025-01-15-" + audioSHA + ".json", wantMime: "application/json",
 			// The store files a sidecar's dedup sha under its one historical
 			// property name, whatever the source.
 			wantProps: map[string]string{"pdw_kind": "google_recorder_metadata", "pdw_source": "google_recorder", "audio_content_sha256": recorderDedupSHA},
@@ -364,11 +364,11 @@ func e2eCases() []e2eCase {
 		{
 			name: "android-call-recordings/metadata", endpoint: "/ingest/android-call-recordings/metadata", body: meta,
 			extra: url.Values{
-				"recorded_at":           {"2026-10-23T21:56:24.803Z"},
+				"recorded_at":           {"2025-01-15T18:23:45.500Z"},
 				"audio_content_sha256":  {audioSHA},
 				"metadata_dedup_sha256": {recorderDedupSHA},
 			},
-			wantName: "2026-10-23-" + audioSHA + ".json", wantMime: "application/json",
+			wantName: "2025-01-15-" + audioSHA + ".json", wantMime: "application/json",
 			// The store files a sidecar's dedup sha under its one historical
 			// property name, whatever the source.
 			wantProps: map[string]string{"pdw_kind": "android_call_recordings_metadata", "pdw_source": "android_call_recordings", "audio_content_sha256": recorderDedupSHA},
@@ -647,16 +647,16 @@ func TestIngestEndToEndGoClient(t *testing.T) {
 			return client.UploadVoiceMemoMetadata(map[string]any{"schema_version": 1}, "2025-07-15T09:00:00", audioSHA)
 		}},
 		{"google-recorder/audio", func() (ingestclient.StoredObject, error) {
-			return client.UploadGoogleRecorderAudio(audioPath, "2026-10-23T21:56:24.803Z", ".m4a", "audio/mp4", audioSHA)
+			return client.UploadGoogleRecorderAudio(audioPath, "2025-01-15T18:23:45.500Z", ".m4a", "audio/mp4", audioSHA)
 		}},
 		{"google-recorder/metadata", func() (ingestclient.StoredObject, error) {
-			return client.UploadGoogleRecorderMetadata(map[string]any{"schema_version": 1}, "2026-10-23T21:56:24.803Z", audioSHA, recorderDedupSHA)
+			return client.UploadGoogleRecorderMetadata(map[string]any{"schema_version": 1}, "2025-01-15T18:23:45.500Z", audioSHA, recorderDedupSHA)
 		}},
 		{"android-call-recordings/audio", func() (ingestclient.StoredObject, error) {
-			return client.UploadAndroidCallRecordingsAudio(audioPath, "2026-10-23T21:56:24.803Z", ".oga", "audio/ogg", audioSHA)
+			return client.UploadAndroidCallRecordingsAudio(audioPath, "2025-01-15T18:23:45.500Z", ".oga", "audio/ogg", audioSHA)
 		}},
 		{"android-call-recordings/metadata", func() (ingestclient.StoredObject, error) {
-			return client.UploadAndroidCallRecordingsMetadata(map[string]any{"schema_version": 1}, "2026-10-23T21:56:24.803Z", audioSHA, recorderDedupSHA)
+			return client.UploadAndroidCallRecordingsMetadata(map[string]any{"schema_version": 1}, "2025-01-15T18:23:45.500Z", audioSHA, recorderDedupSHA)
 		}},
 		{"android-voicemails/audio", func() (ingestclient.StoredObject, error) {
 			return client.UploadAndroidVoicemailsAudio(audioPath, "2024-01-02T03:04:05Z", ".amr", "audio/amr", audioSHA)
@@ -696,8 +696,8 @@ func TestIngestEndToEndGoClient(t *testing.T) {
 	}{
 		"photos/file":                   {"2026-06-01-" + photoSHA + ".heic", "photo_file", photo},
 		"voice-memos/audio":             {"2025-07-15-" + audioSHA + ".m4a", "voice_memo_audio", audio},
-		"google-recorder/audio":         {"2026-10-23-" + audioSHA + ".m4a", "google_recorder_audio", audio},
-		"android-call-recordings/audio": {"2026-10-23-" + audioSHA + ".oga", "android_call_recordings_audio", audio},
+		"google-recorder/audio":         {"2025-01-15-" + audioSHA + ".m4a", "google_recorder_audio", audio},
+		"android-call-recordings/audio": {"2025-01-15-" + audioSHA + ".oga", "android_call_recordings_audio", audio},
 		"android-voicemails/audio":      {"2024-01-02-" + audioSHA + ".amr", "android_voicemails_audio", audio},
 		// Dated by the scanning computer's own day, not UTC's.
 		"scans/document": {"2026-11-01-" + scanSHA + ".pdf", "scan_document", scanPDF},

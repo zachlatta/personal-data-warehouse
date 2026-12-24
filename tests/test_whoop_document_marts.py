@@ -22,7 +22,7 @@ STRENGTH_LOG = {
     "activity_id": "lift-1",
     "weightlifting_workout_id": "wl-1",
     "name": "Lower Body Strength 30",
-    "during": "['2026-07-29T23:08:00.319Z','2026-07-29T23:22:31.940Z')",
+    "during": "['2025-01-15T10:08:00.319Z','2025-01-15T10:22:31.940Z')",
     "total_effective_volume_kg": 2000.0,
     "scaled_msk_strain_score": 3.8,
     "total_strain_score": 7.9,
@@ -34,7 +34,7 @@ STRENGTH_LOG = {
                         {
                             "weight_kg": 80.0,
                             "number_of_reps": 8,
-                            "during": "['2026-07-29T23:08:12.879Z','2026-07-29T23:16:27.522Z')",
+                            "during": "['2025-01-15T10:08:12.879Z','2025-01-15T10:16:27.522Z')",
                             "msk_total_volume_kg": 640.0,
                             "time_in_seconds": None,
                             "complete": True,
@@ -42,7 +42,7 @@ STRENGTH_LOG = {
                         {
                             "weight_kg": 85.0,
                             "number_of_reps": 6,
-                            "during": "['2026-07-29T23:17:09.908Z','2026-07-29T23:18:12.824Z')",
+                            "during": "['2025-01-15T10:17:09.908Z','2025-01-15T10:18:12.824Z')",
                             "msk_total_volume_kg": 510.0,
                             "time_in_seconds": None,
                             "complete": False,
@@ -205,8 +205,8 @@ def test_strength_sets_are_one_row_per_set_with_the_exercise_and_workout(warehou
     assert first["weight_kg"] == pytest.approx(80.0)
     assert first["weight_lb"] == pytest.approx(176.4)
     assert first["volume_kg"] == pytest.approx(640.0)
-    assert first["set_start_at"] == datetime(2026, 7, 29, 23, 8, 12, 879000, tzinfo=UTC)
-    assert first["workout_start_at"] == datetime(2026, 7, 29, 23, 8, 0, 319000, tzinfo=UTC)
+    assert first["set_start_at"] == datetime(2025, 1, 15, 10, 8, 12, 879000, tzinfo=UTC)
+    assert first["workout_start_at"] == datetime(2025, 1, 15, 10, 8, 0, 319000, tzinfo=UTC)
     assert first["is_complete"] == 1 and second["is_complete"] == 0
     assert first["workout_muscular_strain"] == pytest.approx(3.8)
 

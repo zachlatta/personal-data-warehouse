@@ -57,7 +57,7 @@ def file_row(**overrides) -> dict:
         "team_id": "T_TESTTEAM",
         "file_id": "F_TESTPOSTER",
         "conversation_id": "D_TESTDM",
-        "message_ts": "1786473484.611059",
+        "message_ts": "1786000000.000100",
         "user_id": "U_TESTUPLOADER",
         "created_at": NOW - timedelta(days=7),
         "name": "11x17.png",

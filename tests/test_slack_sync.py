@@ -2423,7 +2423,7 @@ def test_runner_partial_sync_with_empty_window_does_not_clear_cursor(monkeypatch
     warehouse = FakeWarehouse(
         states={
             ("zrl", "T1", "conversation", "C_STALE"): {
-                "cursor_ts": "1778687074.782329",
+                "cursor_ts": "1778000000.000100",
                 "last_sync_type": "partial",
                 "status": "ok",
             }

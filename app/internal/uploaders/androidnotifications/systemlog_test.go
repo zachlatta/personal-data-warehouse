@@ -10,21 +10,21 @@ import (
 // Lines in the Pixel's own format (`logcat -b events -v epoch,uid`), with
 // made-up packages.
 const sampleSystemLog = `--------- beginning of events
-         1792866656.539  1000  1408  1408 I notification_canceled: [0|com.example.mail|-1989189029|summary-a,b@example.test|10338,2,194816,194816,0,0,11,NULL]
-         1792866656.573  1000  1408  5340 I notification_visibility: [0|com.example.park|1|null|10383,1,347179,223,0,2]
-         1792866657.001  1000  1408  1408 I notification_clicked: [0|com.example.chat|7|null|10123,5000,4000,3000,1,4]
-         1792866657.101  1000  1408  1408 I notification_action_clicked: [0|com.example.chat|7|null|10123,123abc,PendingIntent{9f: PendingIntentRecord{1 com.example.chat broadcastIntent}},1,5000,4000,3000,1,4]
-         1792866657.201  1000  1408  1408 I notification_expansion: [0|com.example.chat|7|null|10123,1,1,5100,4100,3100]
-         1792866658.000  1000  1408  1408 I notification_alert: [0|com.example.park|1|null|10383,0,0,0,0,32]
-         1792866659.000  1000  1408  1408 I notification_alert: [0|com.example.park|1|null|10383,0,0,0,0,32]
-         1792866659.500  1000  1408  1408 I notification_alert: [0|com.example.chat|8|null|10123,1,1,0,0,0]
-         1792866660.000  1000  1408  1408 I notification_enqueue: [10383,26192,com.example.park,1,NULL,0,Notification(channel=x),1,1]
-         1792866661.000  1000  1408  1408 I screen_toggled: 1
-         1792866662.000  1000  1408  1408 I screen_toggled: 1
-         1792866663.000 10292  2036  2036 I sysui_status_bar_state: [1,1,0,0,1,0]
-         1792866664.000 10292  2036  2036 I sysui_heads_up_status: [0|com.example.chat|8|null|10123,1]
-         1792866665.000  1000  1408  1408 I notification_panel_revealed: 3
-         1792866666.000  1000  1408  1408 I notification_panel_hidden: 
+         1735690056.539  1000  1408  1408 I notification_canceled: [0|com.example.mail|-1000000001|summary-a,b@example.test|10338,2,194816,194816,0,0,11,NULL]
+         1735690056.573  1000  1408  5340 I notification_visibility: [0|com.example.park|1|null|10383,1,347179,223,0,2]
+         1735690057.001  1000  1408  1408 I notification_clicked: [0|com.example.chat|7|null|10123,5000,4000,3000,1,4]
+         1735690057.101  1000  1408  1408 I notification_action_clicked: [0|com.example.chat|7|null|10123,123abc,PendingIntent{9f: PendingIntentRecord{1 com.example.chat broadcastIntent}},1,5000,4000,3000,1,4]
+         1735690057.201  1000  1408  1408 I notification_expansion: [0|com.example.chat|7|null|10123,1,1,5100,4100,3100]
+         1735690058.000  1000  1408  1408 I notification_alert: [0|com.example.park|1|null|10383,0,0,0,0,32]
+         1735690059.000  1000  1408  1408 I notification_alert: [0|com.example.park|1|null|10383,0,0,0,0,32]
+         1735690059.500  1000  1408  1408 I notification_alert: [0|com.example.chat|8|null|10123,1,1,0,0,0]
+         1735690060.000  1000  1408  1408 I notification_enqueue: [10383,26192,com.example.park,1,NULL,0,Notification(channel=x),1,1]
+         1735690061.000  1000  1408  1408 I screen_toggled: 1
+         1735690062.000  1000  1408  1408 I screen_toggled: 1
+         1735690063.000 10292  2036  2036 I sysui_status_bar_state: [1,1,0,0,1,0]
+         1735690064.000 10292  2036  2036 I sysui_heads_up_status: [0|com.example.chat|8|null|10123,1]
+         1735690065.000  1000  1408  1408 I notification_panel_revealed: 3
+         1735690066.000  1000  1408  1408 I notification_panel_hidden: 
 `
 
 func TestTailSpoolsEachNotificationStateOnceWithItsFields(t *testing.T) {
@@ -56,11 +56,11 @@ func TestTailSpoolsEachNotificationStateOnceWithItsFields(t *testing.T) {
 		events[event["event_type"].(string)] = event
 	}
 	canceled := events["canceled"]
-	if canceled["notification_key"] != "0|com.example.mail|-1989189029|summary-a,b@example.test|10338" ||
+	if canceled["notification_key"] != "0|com.example.mail|-1000000001|summary-a,b@example.test|10338" ||
 		canceled["package_name"] != "com.example.mail" || canceled["tag"] != "summary-a,b@example.test" ||
 		canceled["removal_reason"] != float64(2) || canceled["removal_reason_name"] != "cancel" ||
 		canceled["lifespan_ms"] != float64(194816) || canceled["canceled_by_listener"] != "" ||
-		canceled["event_at_ms"] != float64(1792866656539) {
+		canceled["event_at_ms"] != float64(1735690056539) {
 		t.Fatalf("canceled = %v", canceled)
 	}
 	if v := events["visibility"]; v["visible"] != float64(1) || v["exposure_ms"] != float64(0) || v["rank"] != float64(2) {
@@ -89,7 +89,7 @@ func TestTailSpoolsEachNotificationStateOnceWithItsFields(t *testing.T) {
 		t.Fatalf("heads_up = %v", h)
 	}
 	raw, _ := os.ReadFile(cursor)
-	if strings.TrimSpace(string(raw)) != "1792866666.000" {
+	if strings.TrimSpace(string(raw)) != "1735690066.000" {
 		t.Fatalf("cursor = %q", raw)
 	}
 
@@ -105,8 +105,8 @@ func TestTailSpoolsEachNotificationStateOnceWithItsFields(t *testing.T) {
 }
 
 func TestLogcatArgsResumeFromTheCursor(t *testing.T) {
-	args := strings.Join(logcatArgs("1792866666.000"), " ")
-	if !strings.HasPrefix(args, "-b events -v epoch,uid -T 1792866666.000 -s ") || !strings.Contains(args, " notification_clicked ") {
+	args := strings.Join(logcatArgs("1735690066.000"), " ")
+	if !strings.HasPrefix(args, "-b events -v epoch,uid -T 1735690066.000 -s ") || !strings.Contains(args, " notification_clicked ") {
 		t.Fatalf("args = %s", args)
 	}
 	if strings.Contains(strings.Join(logcatArgs(""), " "), "-T") {

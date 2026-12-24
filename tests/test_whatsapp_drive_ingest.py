@@ -89,7 +89,7 @@ class FakeObjectStore:
 
 
 CHAT_JID = "15551234567@s.whatsapp.net"
-GROUP_JID = "120363274447440808@g.us"
+GROUP_JID = "120363000000000001@g.us"
 
 
 def decorated_batch_payload() -> dict[str, object]:
