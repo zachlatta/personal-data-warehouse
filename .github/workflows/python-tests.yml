@@ -159,9 +159,12 @@ jobs:
       - name: Load cached agent Docker image
         if: steps.agent-image-cache.outputs.cache-hit == 'true'
         run: |
+          set -euo pipefail
           archive="$HOME/.cache/pdw-agent-image/${{ steps.agent-image.outputs.safe }}.tar.zst"
           if [ -f "$archive" ]; then
-            zstd -dc "$archive" | docker load
+            if ! zstd -dc "$archive" | docker load; then
+              echo "::warning::Failed to load cached agent Docker image ($archive); tests will rebuild it."
+            fi
           fi
 
       # The WHOLE tree, against a real Postgres with the real search
@@ -175,9 +178,19 @@ jobs:
       - name: Save built agent Docker image to cache
         if: success() && steps.agent-image-cache.outputs.cache-hit != 'true'
         run: |
-          if docker image inspect "${{ steps.agent-image.outputs.tag }}" >/dev/null 2>&1; then
-            mkdir -p "$HOME/.cache/pdw-agent-image"
-            docker save "${{ steps.agent-image.outputs.tag }}" | zstd -T0 -3 -o "$HOME/.cache/pdw-agent-image/${{ steps.agent-image.outputs.safe }}.tar.zst"
+          set -euo pipefail
+          tag="${{ steps.agent-image.outputs.tag }}"
+          if docker image inspect "$tag" >/dev/null 2>&1; then
+            cache_dir="$HOME/.cache/pdw-agent-image"
+            archive="$cache_dir/${{ steps.agent-image.outputs.safe }}.tar.zst"
+            tmp="$(mktemp "$HOME/pdw-agent-image.XXXXXX.tar.zst")"
+            trap 'rm -f "$tmp"' EXIT
+            mkdir -p "$cache_dir"
+            if docker save "$tag" | zstd -T0 -3 -f -o "$tmp"; then
+              mv -f "$tmp" "$archive"
+            else
+              echo "::warning::Failed to save agent Docker image ($tag) to cache; continuing without caching."
+            fi
           fi
 
       - name: Postgres logs on failure
