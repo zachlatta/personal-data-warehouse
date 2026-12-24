@@ -133,6 +133,9 @@ row is titled for the loop (`Muse self-improvement run`, `Muse subagent`, ...). 
 session id in `parent_uuid`. `subtype = 'compaction'` rows carry Muse's own running
 summary of a long chat. Its reasoning is kept in `raw_json` only. The agent's memory,
 goal pages and generated files are `base_muse.files` (topic `sources`).
+Since 2026-12-22 no Muse transcripts arrive. The main chat's messages still do, about a day late,
+from a copy Muse makes (`entrypoint = 'conversation_copy'`, its own session, no tool calls); its
+feed, self-improvement and scheduled sessions do not, so their absence is not evidence.
 
 **Muse Code** (source `muse_code`) is the Muse models' local coding CLI, a different tool
 from Muse. A user row is what Zach typed, without the harness instructions. A tool row

@@ -35,7 +35,9 @@ base_muse.files paths .pdw/session-manifest/<0-f>.json, so the warehouse can
 check every transcript landed. Nothing is written on the VM.
 
 A run that finds no transcripts after an earlier run shipped some still syncs
-the workspace, keeps the manifest, and exits 1 with what is on disk instead.
+the workspace, keeps the manifest, and exits 1 with what is on disk instead. It
+also publishes the names, sizes and times of the files under the home, ids
+replaced and credentials left out, as .pdw/home-inventory.json.
 
 FLAGS
   --home DIR          The Muse home (default $MUSE_HOME, else /home/hatch).
@@ -195,6 +197,13 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 			}
 			if held {
 				missing = transcriptsMissingError(root, 0)
+			}
+		}
+		if missing != nil {
+			if inventory, err := homeInventoryFile(root); err != nil {
+				logger.Warningf("Muse home inventory skipped this run: %v", err)
+			} else {
+				manifest = append(manifest, inventory)
 			}
 		}
 		ws := &Workspace{

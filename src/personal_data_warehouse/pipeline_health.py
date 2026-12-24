@@ -59,6 +59,7 @@ from typing import Any
 import psycopg2
 
 from personal_data_warehouse.android_notifications_drive_ingest import READER_HEARTBEAT_DEVICE
+from personal_data_warehouse.muse_conversation import MUSE_COPY_ENTRYPOINT
 from personal_data_warehouse.relations import (
     CANONICAL_RELATIONS,
     CATALOG,
@@ -610,6 +611,14 @@ UPLOADER_RUN_INTERVAL = 30 * MINUTE
 #: 2026-12-23 was 3.5 hours, at night. Five hours and a ten-minute collector put
 #: a dead reader on /pipelines within six.
 ANDROID_SYSTEM_LOG_SILENT_AFTER = 5 * HOUR
+
+#: How `pdw ingest muse` starts its error when the VM has no transcripts
+#: (app/internal/uploaders/muse/missing.go).
+MUSE_TRANSCRIPTS_MISSING = "no readable transcripts at agents/*/sessions/*.jsonl"
+
+#: Muse writes a chat copy about once a day (every day from 2026-12-16 to
+#: 2026-12-24). Two days without one and the partial source has stopped too.
+MUSE_COPY_STOPPED_AFTER = 2 * DAY
 
 #: Per-device freshness thresholds for screen_timelapse:
 #: 1. An Android device with interactive usage events in base_android_screen_time.events
@@ -3423,6 +3432,8 @@ class PipelineHealthCollector:
             self._apply_screen_timelapse_device_freshness(snapshot)
         if entry.id == "android_notifications":
             self._apply_android_system_log_silence(snapshot)
+        if entry.id == "muse":
+            self._apply_muse_partial_source(snapshot)
         return snapshot
 
     def _advance_source_upstream_pending(self) -> None:
@@ -3629,6 +3640,47 @@ class PipelineHealthCollector:
         snapshot.state_rows = max(snapshot.state_rows, snapshot.state_error_rows)
         snapshot.last_error = "; ".join(filter(None, [problem, snapshot.last_error]))[:500]
         snapshot.last_error_at = now
+
+    def _apply_muse_partial_source(self, snapshot: PipelineSnapshot) -> None:
+        """Tell "only part of Muse arrives" (attention) from "nothing does" (failing).
+
+        Without transcripts every uploader run fails. While Muse's daily copy of
+        its chat still arrives, some of the source does, and the row says which
+        part is missing; it is never ``ok``. Once the copies stop, the failure
+        stands. Any other uploader error is left alone.
+        """
+        if MUSE_TRANSCRIPTS_MISSING not in snapshot.last_error or not snapshot.state_error_rows:
+            return
+        now = self._now()
+        try:
+            # A copy's own time, not when PDW wrote its rows: a backfill is not
+            # an arrival. Muse deletes copies, so the rows made from one count too.
+            [row] = self._warehouse._query_dicts(
+                """
+                SELECT GREATEST(
+                    (SELECT max(NULLIF(raw_json::jsonb->>'copied_at', '')::timestamptz) FROM @muse_events
+                     WHERE entrypoint = %(copy)s AND ingested_at >= %(since)s),
+                    (SELECT max(modified_at) FROM @muse_files
+                     WHERE is_deleted = 0 AND modified_at >= %(since)s
+                       AND path ~ '(^|/)hidden_files/[^/]+/conversation[.]md$')
+                ) AS newest_copy_at
+                """,
+                {"copy": MUSE_COPY_ENTRYPOINT, "since": now - MUSE_COPY_STOPPED_AFTER},
+            )
+        except psycopg2.Error as error:
+            logger.warning("muse partial source check failed: %s", error)
+            return
+        newest = _real(row["newest_copy_at"])
+        if newest is None or now - newest > MUSE_COPY_STOPPED_AFTER:
+            problem = f"no chat copy in the last {MUSE_COPY_STOPPED_AFTER / HOUR:.0f} h either, so no Muse session arrives"
+        else:
+            problem = (
+                f"partial: only the messages in Muse's daily chat copy arrive (last copy {newest:%Y-%m-%d %H:%M} UTC);"
+                " tool calls and the feed, self-improvement and scheduled sessions do not"
+            )
+            snapshot.state_attention_rows += snapshot.state_error_rows
+            snapshot.state_error_rows = 0
+        snapshot.last_error = f"{problem}; {snapshot.last_error}"[:500]
 
     def _state_aggregate(self, entry: Pipeline) -> dict[str, Any]:
         """Read one pipeline's heartbeat and failure counts from its state table.

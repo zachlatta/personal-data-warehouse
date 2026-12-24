@@ -21,7 +21,9 @@ Three transports feed the same row schema:
   runs there, tails ``~/agents/*/sessions/*.jsonl`` into ``muse_event``
   envelopes (``base_muse.events``) and snapshots the agent's persistent
   workspace (memory, goals, feed, generated files) into ``muse_file``
-  envelopes (``base_muse.files``) through this same inbox.
+  envelopes (``base_muse.files``) through this same inbox. The chat copies in
+  that workspace (``hidden_files/<run>/conversation.md``) become
+  ``base_muse.events`` rows for the messages no transcript has.
 * ChatGPT (the consumer product) is polled server-side from its backend API,
   which returns each conversation as a node-tree. ``chatgpt_conversation_to_event_rows``
   linearizes that tree into ``base_chatgpt.events`` rows; see
@@ -50,6 +52,13 @@ import threading
 from typing import Any
 
 from personal_data_warehouse.apple_voice_memos_drive_ingest import parse_datetime
+from personal_data_warehouse.muse_conversation import (
+    MUSE_COPY_ENTRYPOINT,
+    TRANSCRIPT_LAG,
+    is_conversation_copy,
+    messages_not_held,
+    parse_conversation_copy,
+)
 from personal_data_warehouse.objectstore import ObjectListing, ObjectStore
 from personal_data_warehouse.schema import LEGACY_CODEX_TOOL_SUBTYPES
 
@@ -139,6 +148,11 @@ class AgentSessionsDriveIngestRunner:
         )
         if file_rows:
             self._warehouse.insert_muse_files(file_rows)
+        # After the events, so a transcript that lands in the same run wins. From
+        # every record, not file_rows: Muse can write and delete a copy between runs.
+        copied_rows = muse_copied_event_rows(self._warehouse, file_records, ingested_at=ingested_at)
+        if copied_rows:
+            self._warehouse.insert_agent_session_events(copied_rows)
         # After the events: a title names every row of its session, including
         # rows this same run just wrote.
         titles = session_title_updates(title_records)
@@ -160,14 +174,14 @@ class AgentSessionsDriveIngestRunner:
             "Ingested %s agent-session batches, %s events, %s Muse workspace files, "
             "%s session titles; renormalized %s legacy Codex tool rows",
             len(batches),
-            len(event_rows),
+            len(event_rows) + len(copied_rows),
             len(file_rows),
             titles_set,
             renormalized,
         )
         return AgentSessionsDriveIngestSummary(
             batches_seen=len(batches),
-            events_written=len(event_rows),
+            events_written=len(event_rows) + len(copied_rows),
             files_promoted=promoted,
             files_written=len(file_rows),
             codex_rows_renormalized=renormalized,
@@ -1189,6 +1203,61 @@ def muse_file_row(record: Mapping[str, Any], *, ingested_at: datetime) -> dict[s
         "ingested_at": ingested_at,
         "sync_version": sync_version(ingested_at),
     }
+
+
+def muse_copied_event_rows(
+    warehouse, file_records: Iterable[Mapping[str, Any]], *, ingested_at: datetime
+) -> list[dict[str, Any]]:
+    """``base_muse.events`` rows for the chat messages only a copy has.
+
+    ``file_records`` are ``muse_file`` envelopes, oldest first. A message keeps
+    its key in every copy, so tomorrow's copy rewrites today's row; one a stored
+    transcript already has is left out. See ``muse_conversation``.
+    """
+    rows = []
+    for record in file_records:
+        payload = nested_mapping(record, "record")
+        path = str(payload.get("path", ""))
+        if payload.get("deleted") or not is_conversation_copy(path):
+            continue
+        messages = parse_conversation_copy(str(payload.get("content_text", "")))
+        if not messages:
+            continue
+        account = str(record.get("account", ""))
+        held = warehouse.muse_transcript_rows_between(
+            account=account,
+            start=min(message.at for message in messages),
+            end=max(message.at for message in messages) + TRANSCRIPT_LAG,
+        )
+        for message in messages_not_held(messages, held):
+            line = {
+                "type": MUSE_COPY_ENTRYPOINT,
+                "chat_id": message.chat_id,
+                "message_id": message.message_id,
+                "label": message.label,
+                "truncated": message.truncated,
+                "path": path,
+                "copied_at": str(payload.get("modified_at", "")),
+            }
+            row = _base_row(
+                source="muse",
+                session_id=message.chat_id,
+                account=account,
+                device=str(record.get("device", "")),
+                seq=message.seq,
+                line=line,
+                event_uuid=f"{message.chat_id}#copy-{message.message_id}",
+                occurred_at=message.at,
+                ingested_at=ingested_at,
+            )
+            row["role"] = message.label if message.label in ("user", "assistant") else "system"
+            row["event_type"] = "message"
+            row["subtype"] = "message_truncated" if message.truncated else "message"
+            row["entrypoint"] = MUSE_COPY_ENTRYPOINT
+            row["session_title"] = f"Muse {message.chat_title} (partial copy)"
+            row["text"] = message.text
+            rows.append(row)
+    return dedupe_rows(rows, ("source", "session_id", "event_uuid"))
 
 
 def pi_event_row(

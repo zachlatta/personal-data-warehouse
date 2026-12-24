@@ -810,6 +810,43 @@ renames it over `~/.local/bin/pdw` from a staging directory beside it. The hook 
 copy on the VM (`~/hooks/scripts/pdw-ingest.sh`) that this update does not touch; a hook
 change still needs Muse to copy it again (`ops/muse/README.md`).
 
+**Since 2026-12-22 the VM has had no transcripts, and the main chat's daily copy stands in.**
+Muse still runs and `~/agents` still exists, empty; why is not known. About once a day (every
+day from 2026-12-16 to 12-24) a background job writes
+`workspace/proactivity/hidden_files/<run>/conversation.md`: a summary of the older part of the
+chat, then its recent messages, each with a UTC time and a message id. `self_improvement` jobs
+write the same file at times. Muse deletes each copy within about a day, which blanks its
+`base_muse.files` row, so the ingest reads every copy as it arrives
+(`muse_copied_event_rows`, parsed by `muse_conversation.py`) into `base_muse.events`:
+
+- `session_id` is the chat's id, not the old transcript's session id; `entrypoint` is
+  `conversation_copy` and the title ends in `(partial copy)`. `raw_json` has the message id, the
+  copy's path and time.
+- `event_uuid` is built from the message id and `seq` from its time and id, so later copies
+  rewrite the same rows. `[source:N]` renumbers between copies and is not used.
+- A message a transcript already holds is left out: a chat transcript that wrote anything
+  within 30 s after it (measured over 111 messages, 8.4 s at most), or the same words from a
+  background session that posted into the chat. If transcripts return, rows already copied stay,
+  under their own session.
+- Text Muse cut is `subtype = 'message_truncated'`. The summary is not stored as a message.
+
+**What this leaves out:** tool calls and results, reasoning, and every feed, self-improvement,
+scheduled-task and subagent session. A side chat lands only if a job copies it. The full record
+of a chat is behind Muse's own `chat.read_messages` tool, which nothing outside Muse can call.
+
+Health says so: without transcripts each uploader run still fails, and `muse` in
+`marts_ops.pipeline_health` reads `attention` ("partial: ...") while copies arrive and `failing`
+once none has for two days (`_apply_muse_partial_source`). `sla_detector_status` stays `failing`,
+because no transcript is observed. Meanwhile the uploader publishes
+`.pdw/home-inventory.json` in `base_muse.files` (`inventory.go`): every file layout under the
+Muse home with counts, sizes and newest times, ids replaced, no content, credential stores and
+names left out. Read it to see whether sessions moved to another directory, extension or
+database; if they did, teach `discoverMuse` that.
+
+`python -m personal_data_warehouse.muse_conversation_backfill` stores what the copies still in
+`base_muse.files` hold (and saved ones, with `--files`). It prints counts and writes only with
+`--apply`.
+
 What PDW does **not** get: Muse's Postgres (feed, goals, ideas, device and health tables)
 is reachable only through the agent's own read-only `muse.db` tool, not from a shell, and
 its phone data (contacts, calendar, health, media library) was empty for this account on
