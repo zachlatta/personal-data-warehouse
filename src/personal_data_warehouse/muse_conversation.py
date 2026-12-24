@@ -68,7 +68,11 @@ def is_conversation_copy(path: str) -> bool:
 
 
 def parse_conversation_copy(content: str) -> list[CopiedMessage]:
-    """Every message in one copy. The summary above them is not a message."""
+    """Every message in one copy. The summary above them is not a message.
+
+    One with an impossible time is skipped, never raised: the ingest of every
+    other tool runs in the same batch. ``conversation_copy_problem`` counts it.
+    """
     content = content.replace("\r\n", "\n")
     chats = list(_CHAT.finditer(content))
     messages = list(_MESSAGE.finditer(content))
@@ -76,7 +80,8 @@ def parse_conversation_copy(content: str) -> list[CopiedMessage]:
     parsed = []
     for match in messages:
         chat = next((c for c in reversed(chats) if c.start() < match.start()), None)
-        if chat is None:
+        at = _time(match["at"])
+        if chat is None or at is None:
             continue
         end = next((start for start in starts if start > match.start()), len(content))
         text = _unquote(content[match.end() : end].strip("\n"))
@@ -87,12 +92,22 @@ def parse_conversation_copy(content: str) -> list[CopiedMessage]:
                 chat_title=chat["title"].rpartition(" · ")[2].strip(),
                 message_id=match["id"],
                 label=match["label"].removesuffix(" [NEW]").strip(),
-                at=datetime.fromisoformat(match["at"]).astimezone(UTC),
+                at=at,
                 text=text,
                 truncated=_TRUNCATED.search(text) is not None,
             )
         )
     return parsed
+
+
+def _time(value: str) -> datetime | None:
+    """None for a time that cannot be (month 13), or too late to look for a transcript after."""
+    try:
+        at = datetime.fromisoformat(value).astimezone(UTC)
+        at + TRANSCRIPT_LAG
+    except (ValueError, OverflowError):
+        return None
+    return at
 
 
 def conversation_copy_problem(content: str, messages: Sequence[CopiedMessage]) -> str:
