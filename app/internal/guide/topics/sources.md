@@ -371,6 +371,9 @@ Channels, where Zach and the bots talk by topic, is `marts_ai_conversations.bot_
 `base_intelligence.comms_channels`, `comms_topics`, `comms_messages`, `comms_reactions`,
 `comms_reads` and `bot_comms_settings`. A post's reference is only what its sender claimed.
 
+`base_intelligence.devboxes` is one row per burst dev box, from creation to wipe; its sessions
+carry `device = host_name`.
+
 Search scope `agent_session` (and `intelligence` for bot thread messages and Channels) with
 priorities `self,background`. Topic `agent-sessions`.
 
