@@ -8970,6 +8970,7 @@ class PostgresWarehouse:
                     NULLIF(collected_at, {epoch}) AS collected_at,
                     NULLIF(sla_detector, '') AS sla_detector,
                     NULLIF(sla_detector_status, '') AS sla_detector_status,
+                    NULLIF(sla_detector_reason, '') AS sla_detector_reason,
                     NULLIF(sla_exemption, '') AS sla_exemption,
                     freshness_quiet_when_upstream_agrees
                 FROM @pipeline_health
@@ -9125,7 +9126,10 @@ class PostgresWarehouse:
                             secs => {COLLECTOR_STALE_SECONDS}) THEN 'unknown'
                     ELSE sla_detector_status
                 END AS sla_detector_status,
-                sla_exemption
+                sla_exemption,
+                -- Which rows decided it, and which laptop it was judged without.
+                CASE WHEN now() - collected_at <= make_interval(secs => {COLLECTOR_STALE_SECONDS})
+                    THEN sla_detector_reason END AS sla_detector_reason
             FROM classified
             """,
         )

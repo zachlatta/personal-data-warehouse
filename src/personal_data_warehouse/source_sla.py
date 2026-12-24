@@ -15,7 +15,8 @@ what it fetched. ``marts_ops.source_upstream_health`` then asks, per
 existed upstream? A newest item missing past the source's tolerance is
 ``late`` (``failing`` past six times it); an observation older than the
 collector's own cadence allows is ``unknown``, because a detector that stopped
-looking is not evidence of health.
+looking is not evidence of health. On a laptop that shows no sign of being
+awake it is ``away`` instead (``LAPTOP_DEVICES``).
 
 Comparing the newest item rather than a count keeps every check one indexed
 lookup: the view runs live, on the ten-minute ``pipeline_health`` collection
@@ -58,6 +59,30 @@ LAPTOP_DEVICES: tuple[str, ...] = ("crobat",)
 #: How long a laptop scope may go unobserved: six hours, as argon has always had.
 LAPTOP_OBSERVATION_INTERVAL = 6 * HOUR
 
+#: Past its interval a laptop's scope reads ``away``: nothing is observed from
+#: it, and the pipeline is judged on its other hosts. This is how long that may
+#: last before the scope reads ``unknown`` again and colours the pipeline. It
+#: sits above the longest real stretch in which every kind of evidence from the
+#: laptop (screenshots, agent sessions, browsing) was quiet at once, measured
+#: over seven months before it was set, and it is the same four days
+#: screen_timelapse gives a silent device. Measure again before moving it.
+LAPTOP_MAX_AWAY = timedelta(days=4)
+
+#: ``away`` is only for a laptop that is not awake. Every uploader heartbeat and
+#: screenshot after a scope's last look is a sign of life, and from the first
+#: one the scope's own uploader has one run of its own schedule plus this long,
+#: by the clock, to look again (``UpstreamCheck.laptop_grace``: 15 minutes for
+#: agent sessions). Still silent after that, it is a fault and reads ``unknown``.
+LAPTOP_WAKE_MARGIN = 10 * MINUTE
+
+#: The one exception: most long sleeps contain a wake of a few minutes with the
+#: lid closed, in which some uploader may run and another not. A wake that ended
+#: inside the grace, and has been quiet for this long since, was one of those,
+#: and the laptop is asleep again. Signs closer together than this are one wake.
+#: An awake laptop cannot hide behind it: its uploaders run every 5 to 15
+#: minutes and its screenshots every minute.
+LAPTOP_WAKE_GAP = HOUR
+
 #: How long Muse may go unobserved. Its uploader runs only while Muse's own VM
 #: is awake, and it can sleep for a whole day: this allows one day and a margin.
 #: Muse Code shares the name, not the VM: it is a CLI on Zach's own hosts and
@@ -94,6 +119,13 @@ class UpstreamCheck:
     #: old scope's row stays in ops but is no longer a detector gone blind; if
     #: the collector stops, the last scope is still the last, and ages out.
     single_scope: bool = False
+    #: How often a device's uploader for this source runs. Read only for a
+    #: scope on a laptop, to say how soon after waking it must have looked.
+    uploader_interval: timedelta = 5 * MINUTE
+
+    @property
+    def laptop_grace(self) -> timedelta:
+        return self.uploader_interval + LAPTOP_WAKE_MARGIN
 
 
 def _agent_session_check(pipeline: str, *, observation_interval: timedelta = HOUR) -> UpstreamCheck:
@@ -333,6 +365,7 @@ SOURCE_UPSTREAM_CHECKS: tuple[UpstreamCheck, ...] = (
               AND v.device = substr(o.scope, length(split_part(o.scope, '/', 1)) + 2))""",
         tolerance=HOUR,
         observation_interval=2 * HOUR,
+        uploader_interval=15 * MINUTE,
     ),
     UpstreamCheck(
         pipeline="x",
@@ -348,6 +381,7 @@ SOURCE_UPSTREAM_CHECKS: tuple[UpstreamCheck, ...] = (
         # Uploaded every 30 minutes, then the Drive reader.
         tolerance=2 * HOUR,
         observation_interval=4 * HOUR,
+        uploader_interval=30 * MINUTE,
     ),
     UpstreamCheck(
         pipeline="android_photos",
@@ -450,6 +484,11 @@ SOURCE_UPSTREAM_INPUT_TABLES: tuple[str, ...] = (
     "android_messages",
     "android_screen_time_events",
     "openwhoop_hr_samples",
+    # Not compared with anything: signs that a laptop is awake, and which host
+    # looks at a source whose scope names no device.
+    "uploader_heartbeats",
+    "uploader_heartbeat_history",
+    "screen_timelapse_screenshots",
 )
 
 
@@ -481,11 +520,34 @@ def _observation_seconds_sql(check: UpstreamCheck) -> str:
     default = _seconds(check.observation_interval)
     if not check.device_observation_intervals:
         return str(default)
-    device = "substr(o.scope, length(split_part(o.scope, '/', 1)) + 2)"
     arms = " ".join(
         f"WHEN '{name}' THEN {_seconds(interval)}" for name, interval in check.device_observation_intervals
     )
-    return f"(CASE {device} {arms} ELSE {default} END)"
+    return f"(CASE {_SCOPE_DEVICE_SQL} {arms} ELSE {default} END)"
+
+
+#: The device of an ``account/device`` scope, for observation ``o``.
+_SCOPE_DEVICE_SQL = "substr(o.scope, length(split_part(o.scope, '/', 1)) + 2)"
+
+_LAPTOPS_SQL = ", ".join(f"'{device}'" for device in LAPTOP_DEVICES)
+
+
+def _laptop_sql(check: UpstreamCheck) -> str:
+    """The laptop observation ``o`` is made on, or NULL when a host that never sleeps can make it.
+
+    A scope that names no device (X, watched per account) belongs to the host
+    whose uploader posts the pipeline's heartbeats, and to a laptop only if
+    every host that did so lately is one.
+    """
+    if check.scope == "account/device":
+        return f"(CASE WHEN {_SCOPE_DEVICE_SQL} IN ({_LAPTOPS_SQL}) THEN {_SCOPE_DEVICE_SQL} END)"
+    return f"""(SELECT max(b.device) FROM @uploader_heartbeats b
+            WHERE b.pipeline = '{check.pipeline}' AND b.ran_at > now() - interval '30 days'
+            HAVING bool_and(b.device IN ({_LAPTOPS_SQL})))"""
+
+
+def _utc_sql(at: str) -> str:
+    return f"to_char({at} AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"')"
 
 
 def source_upstream_health_view_sql() -> str:
@@ -508,11 +570,16 @@ def source_upstream_health_view_sql() -> str:
                    {check.pdw_newest_sql} AS pdw_newest_at,
                    {_seconds(check.tolerance)}::bigint AS tolerance_seconds,
                    {_observation_seconds_sql(check)}::bigint AS expected_observation_seconds,
-                   {_seconds(check.landed_slack)}::bigint AS landed_slack_seconds
+                   {_seconds(check.landed_slack)}::bigint AS landed_slack_seconds,
+                   {_laptop_sql(check)} AS laptop,
+                   {_seconds(check.laptop_grace)}::bigint AS grace_seconds
             FROM @source_upstream_observations o
             WHERE o.pipeline = '{check.pipeline}'{only_latest}"""
         )
     union = "\n            UNION ALL".join(branches)
+    gap = f"make_interval(secs => {_seconds(LAPTOP_WAKE_GAP)})"
+    max_away = f"make_interval(secs => {_seconds(LAPTOP_MAX_AWAY)})"
+    max_away_words = f"{LAPTOP_MAX_AWAY.days} days"
     return f"""
         CREATE OR REPLACE VIEW @marts_ops_source_upstream_health AS
         WITH observed AS ({union}
@@ -528,7 +595,8 @@ def source_upstream_health_view_sql() -> str:
                 NULLIF(observed_at, {epoch}) AS observed_at,
                 NULLIF(pending_since, {epoch}) AS carried_pending_since,
                 NULLIF(detail, '') AS detail,
-                tolerance_seconds, expected_observation_seconds, landed_slack_seconds
+                tolerance_seconds, expected_observation_seconds, landed_slack_seconds, laptop,
+                grace_seconds
             FROM observed
         ),
         measured AS (
@@ -559,21 +627,100 @@ def source_upstream_health_view_sql() -> str:
                     ELSE upstream_newest_at
                 END AS pending_since
             FROM measured
+        ),
+        looked AS (
+            SELECT
+                pending.*,
+                observed_at IS NULL
+                  OR now() - observed_at > make_interval(secs => expected_observation_seconds)
+                    AS blind,
+                -- An item that was already late at the last look is not
+                -- explained by the lid closing after it.
+                NOT landed AND observed_at - pending_since
+                    > make_interval(secs => tolerance_seconds) AS late_when_last_seen,
+                GREATEST(observed_at + make_interval(secs => grace_seconds), now() - {max_away}) AS signs_after
+            FROM pending
+        ),
+        woken AS (
+            -- Only for a laptop past its interval: has it been awake since this
+            -- scope's last look, for longer than the uploader needs to look
+            -- again? Signs of life at most {_seconds(LAPTOP_WAKE_GAP)} s apart are one wake. A wake counts
+            -- by the clock from its first sign, until now unless it is over.
+            -- Signs within the grace of the last look belong to that look: the
+            -- laptop stayed up for a moment before the lid closed.
+            SELECT
+                looked.*,
+                GREATEST(wakes.seen_at, others.seen_at) AS seen_at,
+                COALESCE(wakes.awake_since, others.seen_at) AS awake_since,
+                wakes.woke_at,
+                wakes.awake_since IS NOT NULL
+                  -- Another uploader was seen, and no run history says when that
+                  -- wake began: evidence enough, with nothing to measure from.
+                  OR COALESCE(others.seen_at > wakes.seen_at + {gap}, others.seen_at IS NOT NULL) AS awake
+            FROM looked
+            LEFT JOIN LATERAL (
+                SELECT max(wake.ended_at) AS seen_at,
+                       max(wake.started_at) FILTER (WHERE now() - wake.ended_at <= {gap}) AS woke_at,
+                       min(wake.started_at) FILTER (
+                           WHERE CASE WHEN now() - wake.ended_at <= {gap} THEN now() ELSE wake.ended_at END
+                                 - wake.started_at > make_interval(secs => looked.grace_seconds)
+                       ) AS awake_since
+                FROM (
+                    SELECT min(numbered.at) AS started_at, max(numbered.at) AS ended_at
+                    FROM (
+                        SELECT opened.at, count(*) FILTER (WHERE opened.opens) OVER (ORDER BY opened.at) AS wake
+                        FROM (
+                            SELECT moments.at,
+                                   COALESCE(moments.at - lag(moments.at) OVER (ORDER BY moments.at) > {gap}, true)
+                                       AS opens
+                            FROM (
+                                SELECT h.ran_at AS at FROM @uploader_heartbeat_history h
+                                WHERE h.device = looked.laptop AND h.ran_at <= now()
+                                  AND h.ran_at > looked.signs_after
+                                  -- Stored after it ran: the indexed way into a month of runs.
+                                  AND h.recorded_at > looked.signs_after
+                                UNION
+                                SELECT s.captured_at FROM @screen_timelapse_screenshots s
+                                WHERE s.device = looked.laptop AND s.captured_at <= now()
+                                  AND s.captured_at > looked.signs_after
+                            ) moments
+                        ) opened
+                    ) numbered
+                    GROUP BY numbered.wake
+                ) wake
+            ) wakes ON looked.blind AND looked.laptop IS NOT NULL
+            LEFT JOIN LATERAL (
+                SELECT max(other.at) AS seen_at
+                FROM (
+                    SELECT o.observed_at AS at FROM @source_upstream_observations o
+                    WHERE {_SCOPE_DEVICE_SQL} = looked.laptop
+                    UNION ALL
+                    SELECT b.ran_at FROM @uploader_heartbeats b WHERE b.device = looked.laptop
+                ) other
+                WHERE other.at > looked.signs_after AND other.at <= now()
+            ) others ON looked.blind AND looked.laptop IS NOT NULL
+        ),
+        classified AS (
+            SELECT
+                woken.*,
+                CASE
+                    WHEN blind AND NOT (laptop IS NOT NULL AND COALESCE(late_when_last_seen, false)) THEN
+                        CASE WHEN laptop IS NOT NULL AND NOT awake
+                              AND now() - observed_at <= {max_away} THEN 'away'
+                             ELSE 'unknown' END
+                    WHEN landed THEN 'ok'
+                    WHEN now() - pending_since > make_interval(
+                            secs => tolerance_seconds * {FAILING_MULTIPLIER}) THEN 'failing'
+                    WHEN now() - pending_since > make_interval(secs => tolerance_seconds)
+                        THEN 'late'
+                    ELSE 'ok'
+                END AS status
+            FROM woken
         )
         SELECT
             pipeline,
             scope,
-            CASE
-                WHEN observed_at IS NULL
-                  OR now() - observed_at > make_interval(secs => expected_observation_seconds)
-                    THEN 'unknown'
-                WHEN landed THEN 'ok'
-                WHEN now() - pending_since > make_interval(
-                        secs => tolerance_seconds * {FAILING_MULTIPLIER}) THEN 'failing'
-                WHEN now() - pending_since > make_interval(secs => tolerance_seconds)
-                    THEN 'late'
-                ELSE 'ok'
-            END AS status,
+            status,
             landed::int AS landed,
             upstream_newest_at,
             upstream_newest_id,
@@ -586,8 +733,37 @@ def source_upstream_health_view_sql() -> str:
             observed_at,
             (EXTRACT(EPOCH FROM now() - observed_at))::bigint AS observation_age_seconds,
             expected_observation_seconds,
-            detail
-        FROM pending
+            detail,
+            -- Appended, so CREATE OR REPLACE keeps the columns above.
+            CASE WHEN status = 'away' THEN observed_at END AS away_since,
+            CASE
+                WHEN NOT blind THEN NULL
+                WHEN observed_at IS NULL THEN 'never observed'
+                WHEN status = 'away' THEN
+                    'laptop ' || laptop || ' away since ' || {_utc_sql("observed_at")}
+                    || CASE
+                        WHEN now() - woke_at <= make_interval(secs => grace_seconds) THEN
+                            '; it woke at ' || {_utc_sql("woke_at")} || ' and this uploader has '
+                            || grace_seconds / 60 || ' minutes from then to report'
+                        WHEN seen_at IS NOT NULL THEN
+                            '; it woke only briefly since, last at ' || {_utc_sql("seen_at")}
+                        ELSE '' END
+                    || '; flagged after {max_away_words}'
+                WHEN laptop IS NOT NULL AND awake THEN
+                    'laptop ' || laptop || ' was awake at ' || {_utc_sql("awake_since")}
+                    || ' (last sign of life ' || {_utc_sql("seen_at")}
+                    || ') but this uploader has been silent since ' || {_utc_sql("observed_at")}
+                WHEN laptop IS NOT NULL AND status = 'unknown' THEN
+                    'laptop ' || laptop || ' has not reported since ' || {_utc_sql("observed_at")}
+                    || ', longer than the {max_away_words} a laptop may be away'
+                WHEN laptop IS NOT NULL THEN
+                    'the oldest missing item was already late when laptop ' || laptop
+                    || ' was last observed at ' || {_utc_sql("observed_at")}
+                ELSE 'not observed since ' || {_utc_sql("observed_at")}
+                    || ', past the ' || round(expected_observation_seconds / 3600.0, 1)::float8
+                    || ' hours allowed'
+            END AS status_reason
+        FROM classified
     """
 
 

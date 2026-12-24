@@ -131,16 +131,20 @@ ORDER BY status, institution_name`
 // with what landed in base_*, plus every source's stated SLA and its detector
 // verdict or the reason it has none. Both are read through optionalRows: the
 // app deploys before the Python ensure path creates the view and the columns.
+// The reasons are read through to_jsonb because this app deploys before the
+// Python ensure path adds their columns; until then they are null, not a 500.
 var pipelineSourceUpstreamHealthSQL = `
 SELECT pipeline, scope, status, landed, upstream_newest_at, upstream_newest_id,
        pdw_newest_at, missing_seconds, tolerance_seconds, observed_at,
-       observation_age_seconds, expected_observation_seconds, detail
-FROM ` + warehouse.SQLRelation("marts_ops_source_upstream_health") + `
+       observation_age_seconds, expected_observation_seconds, detail,
+       to_jsonb(h) ->> 'status_reason' AS status_reason
+FROM ` + warehouse.SQLRelation("marts_ops_source_upstream_health") + ` h
 ORDER BY pipeline, scope`
 
 var pipelineSourceSLASQL = `
-SELECT pipeline, label, data_basis, sla_detector, sla_detector_status AS status, sla_exemption
-FROM ` + warehouse.SQLRelation("marts_pipeline_health") + `
+SELECT pipeline, label, data_basis, sla_detector, sla_detector_status AS status, sla_exemption,
+       to_jsonb(h) ->> 'sla_detector_reason' AS status_reason
+FROM ` + warehouse.SQLRelation("marts_pipeline_health") + ` h
 WHERE kind = 'source'
 ORDER BY pipeline`
 

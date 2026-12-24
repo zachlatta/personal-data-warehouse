@@ -303,13 +303,14 @@ Every `kind="source"` entry in `PIPELINES` now carries three things, enforced by
 The collector reads each detector view once per collection (filtered to the pipeline by its
 `pipeline` or `source` column, `DETECTOR_SCOPE_COLUMNS`) and writes its worst row into
 `marts_ops.pipeline_health.sla_detector_status`; a detector with no row for the pipeline is
-`unknown`, because silence is not health. An `unknown` detector whose pipeline's own state
-reports an error or an `action_required` credential at the same time reads `failing`
-(`blind_detector_status`): an expired session or a denied macOS permission stops the
-observations themselves, and on 2026-11-29 `unknown` hid a 6-week browser history gap (Full
-Disk Access refused) and a 10-day ChatGPT gap (session expired) beside a laptop that was
-merely asleep. It does **not** colour `status` — that stays C7's claim about the pipeline;
-C11 grades `sla_detector_status` (`scripts/contract_audit.py`).
+`unknown`, because silence is not health. An `unknown` or `away` detector whose pipeline's
+own state reports an error or an `action_required` credential at the same time reads
+`failing` (`blind_detector_status`): an expired session or a denied macOS permission stops
+the observations themselves, and on 2026-11-29 `unknown` hid a 6-week browser history gap
+(Full Disk Access refused) and a 10-day ChatGPT gap (session expired) beside a laptop that
+was merely asleep. `sla_detector_reason` carries the deciding rows' own reasons. It does
+**not** colour `status` — that stays C7's claim about the pipeline; C11 grades
+`sla_detector_status` (`scripts/contract_audit.py`).
 
 **`marts_ops.source_upstream_health`** is the detector for every source below. Each
 collector, or device uploader through `POST /ingest/source-observation`, records what the
@@ -344,18 +345,48 @@ longer than the check's `tolerance` (`SOURCE_UPSTREAM_CHECKS` in `source_sla.py`
 past six times that, and `unknown` once the observation is older than the collector's own
 interval — a detector that stopped looking is not evidence. A laptop's device scope
 (`LAPTOP_DEVICES`, crobat) gets six hours, as argon has, because it observes only while
-awake; servers keep the check's own window. `muse` gets 26 hours, because its VM can
-sleep for a whole day (`muse_code` runs on Zach's own hosts, not that VM).
-`claude_desktop` checks only the account observed last (`single_scope`), because its poller
-follows whichever session was pushed last; an account it left keeps its row in `ops` and is
-not checked. The oldest, not the newest:
-on a busy source every look names a fresher newest item, so judging the newest read a
-three-day Gmail stall as `ok` (`missing_seconds = 120`). The pipeline_health collector
-carries `pending_since`, the first upstream item PDW did not catch up with, until PDW
-passes it (`advance_source_upstream_pending`); writers never set it, and the app's DDL for
-the table is checked line by line against a golden file the Python TableSpec generates. Each comparison is one indexed lookup. On 2026-11-11
-the Calendar API's `updated` matched `max(updated_at)` exactly on both calendars and the
-Gmail API's newest message matched `max(internal_date)` to the second on both mailboxes.
+awake; servers keep the check's own window. Past it a laptop reads `away`, below. `muse`
+gets 26 hours, because its VM can sleep for a whole day (`muse_code` runs on Zach's own
+hosts, not that VM). `claude_desktop` checks only the account observed last
+(`single_scope`), because its poller follows whichever session was pushed last; an account
+it left keeps its row in `ops` and is not checked. The oldest, not the newest: on a busy
+source every look names a fresher newest item, so judging the newest read a three-day Gmail
+stall as `ok` (`missing_seconds = 120`). The pipeline_health collector carries
+`pending_since`, the first upstream item PDW did not catch up with, until PDW passes it
+(`advance_source_upstream_pending`); writers never set it, and the app's DDL for the table
+is checked line by line against a golden file the Python TableSpec generates. Each
+comparison is one indexed lookup. On 2026-11-11 the Calendar API's `updated` matched
+`max(updated_at)` exactly on both calendars and the Gmail API's newest message matched
+`max(internal_date)` to the second on both mailboxes.
+
+**A laptop that is asleep is `away`, not `unknown`.** One sleeping laptop used to turn every
+pipeline it shares with servers `unknown` while the servers went on reporting. A laptop's
+scope past its interval now reads `away`, with `away_since` and `status_reason`, and
+`worst_detector_status` leaves it out while the pipeline has any other row. `away` is never
+healthy: a pipeline with only `away` rows reads `away` itself and its `sla_detector_reason`
+opens with "nothing is being observed". A scope that names no device (`x`, per account) is a
+laptop's only when every host with a heartbeat for that pipeline in the last 30 days is one;
+wherever a server feeds it, its silence stays `unknown`.
+Four things keep `away` from hiding a fault, all in `source_upstream_health_view_sql`:
+
+- **Never back.** Past `LAPTOP_MAX_AWAY`, four days, the scope reads `unknown` and colours the
+  pipeline. The limit is above the longest real stretch in which all of the laptop's evidence
+  was quiet at once. Measure it with screenshots, agent sessions and browsing together:
+  each tool alone has gaps of several days while the laptop was in use.
+- **Awake but silent.** Every uploader heartbeat (`ops.uploader_heartbeat_history`) and
+  screenshot after the scope's last look is a sign of life. From the first one the scope's own
+  uploader has one run of its schedule plus ten minutes, by the clock, to look again
+  (`UpstreamCheck.laptop_grace`: 15 minutes for agent sessions, 25 for browser history). After
+  that the scope reads `unknown`, however few signs followed, and names when the laptop woke
+  and its last sign. With no history to say when it woke, one other uploader seen later than
+  that is enough. The one exception is a wake that ended inside the grace and has been quiet
+  for an hour since (`LAPTOP_WAKE_GAP`): most long sleeps contain one, with the lid closed, in
+  which one uploader runs and another does not. An awake laptop cannot pass for one, because
+  its uploaders run every 5 to 15 minutes and its screenshots every minute.
+- **Already late.** An item past its tolerance when the laptop last looked stays `late` or
+  `failing`.
+- **Already failing.** An uploader whose last heartbeat was an error fails the pipeline's own
+  `status`, and an `away` verdict beside it reads `failing` (`blind_detector_status`).
 
 Adding a source-side check for another source: record an observation from the collector
 (Python: `source_sla.record_upstream_observation`; a device uploader: `POST

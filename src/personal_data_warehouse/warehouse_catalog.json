@@ -3088,7 +3088,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Source vs PDW. C11: per (pipeline, scope), the source's own newest item against the newest in base_*; status ok, late, failing, unknown (not observed lately)."
+      "comment": "Source vs PDW. C11: per (pipeline, scope), the source's own newest item against the newest in base_*; status ok, late, failing, unknown (not observed lately), away (laptop asleep; status_reason)."
     },
     {
       "id": "marts_ops_voice_memo_landing_health",

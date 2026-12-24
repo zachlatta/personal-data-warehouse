@@ -2722,6 +2722,8 @@ class PipelineSnapshot:
     #: or the stated reason there is none.
     sla_detector: str = ""
     sla_detector_status: str = ""
+    #: Why, in the detector's own words, where it gives a reason.
+    sla_detector_reason: str = ""
     sla_exemption: str = ""
     #: 1 when the pipeline declares ``quiet_when_upstream_agrees``.
     freshness_quiet_when_upstream_agrees: int = 0
@@ -2816,7 +2818,7 @@ class PipelineHealthCollector:
         self._warehouse = warehouse
         self._now = now or (lambda: datetime.now(tz=UTC))
         #: Each detector view is read once per collection, then filtered.
-        self._detector_rows: dict[str, list[tuple[str, str]]] | None = None
+        self._detector_rows: dict[str, list[tuple[str, str, str]]] | None = None
 
     # -- collection --------------------------------------------------------
 
@@ -3340,6 +3342,7 @@ class PipelineHealthCollector:
         data_tables = [table for table in tables if table.role == "data"]
         state_tables = [table for table in tables if table.role == "state"]
         state = self._state_aggregate(entry)
+        detector_status, detector_reason = self._detector_verdict(entry)
         # Event time is only judgeable where a data table actually declares an
         # event column. Where none does (the freshness collector's own snapshot,
         # the Slack fingerprint link table), the expectation is recorded as
@@ -3387,10 +3390,11 @@ class PipelineHealthCollector:
             last_error_at=_real(state.get("last_error_at")),
             sla_detector=_detector_relation(entry.detector),
             sla_detector_status=blind_detector_status(
-                self._detector_status(entry),
+                detector_status,
                 state_error_rows=int(state.get("error_rows", 0) or 0),
                 state_attention_rows=int(state.get("attention_rows", 0) or 0),
             ),
+            sla_detector_reason=detector_reason,
             sla_exemption=entry.sla_exemption,
             freshness_quiet_when_upstream_agrees=1 if entry.quiet_when_upstream_agrees else 0,
         )
@@ -3409,8 +3413,8 @@ class PipelineHealthCollector:
             # table; until then there is nothing to carry.
             logger.warning("source upstream pending advance failed: %s", error)
 
-    def _detector_status(self, entry: Pipeline) -> str:
-        """The worst status the pipeline's own C11 detector reports right now.
+    def _detector_verdict(self, entry: Pipeline) -> tuple[str, str]:
+        """The worst status the pipeline's own C11 detector reports right now, and why.
 
         A detector view with a ``pipeline`` or ``source`` column is shared by
         several sources and is read for this pipeline's rows only. No rows, or
@@ -3418,31 +3422,41 @@ class PipelineHealthCollector:
         nothing is not evidence of health.
         """
         if not entry.detector:
-            return ""
+            return "", ""
         if self._detector_rows is None:
             self._detector_rows = {}
         if entry.detector not in self._detector_rows:
             scope = DETECTOR_SCOPE_COLUMNS.get(entry.detector)
             select = f"{scope}::text AS scope" if scope else "''::text AS scope"
+            # Only the upstream view gives a reason per row; to_jsonb reads it
+            # where it exists and NULL everywhere else.
+            row_json = "to_jsonb(detector)"
             # Already inside collect()'s probe budget: nesting it would reset
             # statement_timeout to the default for every probe after this one.
             try:
                 rows = self._warehouse._query_dicts(
-                    f"SELECT {select}, status::text AS status FROM @{entry.detector}"
+                    f"SELECT {select}, status::text AS status,"
+                    f" {row_json} ->> 'scope' AS part, {row_json} ->> 'status_reason' AS reason"
+                    f" FROM @{entry.detector} AS detector"
                 )
             except psycopg2.Error as error:
                 logger.warning("source detector %s unreadable: %s", entry.detector, error)
                 rows = []
             self._detector_rows[entry.detector] = [
-                (str(row["scope"] or ""), str(row["status"] or "unknown")) for row in rows
+                (
+                    str(row["scope"] or ""),
+                    str(row["status"] or "unknown"),
+                    f"{row['part']}: {row['reason']}" if row["reason"] else "",
+                )
+                for row in rows
             ]
         scope = DETECTOR_SCOPE_COLUMNS.get(entry.detector)
-        statuses = [
-            status
-            for row_scope, status in self._detector_rows[entry.detector]
+        verdicts = [
+            (status, reason)
+            for row_scope, status, reason in self._detector_rows[entry.detector]
             if not scope or row_scope == entry.id
         ]
-        return worst_detector_status(statuses)
+        return worst_detector_status(status for status, _reason in verdicts), fold_detector_reasons(verdicts)
 
     def _apply_screen_timelapse_device_freshness(self, snapshot: PipelineSnapshot) -> None:
         """Flag screen_timelapse attention when one active device stops delivering frames.
@@ -3709,7 +3723,14 @@ DETECTOR_STATUS_SEVERITY: tuple[str, ...] = (
     "attention",
     "unknown",
     "unmeasured",
+    # Every host of the pipeline is a laptop that is asleep or offline.
+    "away",
 )
+
+#: A laptop's scope while the laptop is not awake (source_sla.LAPTOP_MAX_AWAY).
+#: It says nothing about the source either way, so a pipeline with other hosts
+#: is judged on those; one with none reads ``away`` itself. Never healthy.
+DETECTOR_AWAY_STATUS = "away"
 DETECTOR_HEALTHY_STATUSES: frozenset[str] = frozenset({"ok", "quiet"})
 
 
@@ -3724,8 +3745,10 @@ def blind_detector_status(detector_status: str, *, state_error_rows: int, state_
     action-required credential at the same time, the reason the detector
     cannot see is known, and it is a failure. A detector still seeing keeps
     its own verdict: an imminent expiry while the poller still polls is not.
+    ``away`` sees as little as ``unknown``, so an uploader that was failing when
+    the laptop went to sleep stays a failure.
     """
-    if detector_status == "unknown" and (state_error_rows > 0 or state_attention_rows > 0):
+    if detector_status in ("unknown", DETECTOR_AWAY_STATUS) and (state_error_rows > 0 or state_attention_rows > 0):
         return "failing"
     return detector_status
 
@@ -3739,8 +3762,12 @@ def _detector_relation(detector: str) -> str:
 
 
 def worst_detector_status(statuses: Iterable[str]) -> str:
-    """Fold a detector view's per-row statuses into the pipeline's one word."""
+    """Fold a detector view's per-row statuses into the pipeline's one word.
+
+    An ``away`` row is left out while any other host was observed.
+    """
     seen = [status for status in statuses if status]
+    seen = [status for status in seen if status != DETECTOR_AWAY_STATUS] or seen
     if not seen:
         return "unknown"
 
@@ -3752,6 +3779,22 @@ def worst_detector_status(statuses: Iterable[str]) -> str:
         return len(DETECTOR_STATUS_SEVERITY)
 
     return min(seen, key=rank)
+
+
+def fold_detector_reasons(verdicts: Sequence[tuple[str, str]]) -> str:
+    """Why the pipeline's detector reads as it does: the rows that decided it.
+
+    A pipeline judged without an away laptop says so, and one with no host left
+    says that nothing is being observed.
+    """
+    worst = worst_detector_status(status for status, _reason in verdicts)
+    deciding = "; ".join(sorted(reason for status, reason in verdicts if status == worst and reason))
+    away = "; ".join(sorted(reason for status, reason in verdicts if status == DETECTOR_AWAY_STATUS and reason))
+    if worst == DETECTOR_AWAY_STATUS:
+        return _one_line(f"nothing is being observed, every host is away: {deciding}")[:500]
+    if away:
+        away = f"judged on its other hosts: {away}"
+    return _one_line("; ".join(part for part in (deciding, away) if part))[:500]
 
 
 def _worst_probe_status(statuses: Iterable[str]) -> str:

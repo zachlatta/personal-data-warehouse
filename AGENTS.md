@@ -150,7 +150,8 @@ that, not from this prose.
   `~/dev/zachlatta/sysadmin` (`backup-health.md`, `slowking/`).
 - **C11 — a source's own SLA is stated and detected, not inferred from the pipeline being
   green.** Each source row of `marts_ops.pipeline_health` states its SLA (`data_basis`) and
-  names its detector (`sla_detector`, verdict in `sla_detector_status`):
+  names its detector (`sla_detector`, verdict in `sla_detector_status`; a sleeping laptop's
+  row is `away` and the pipeline is judged on its other hosts):
   `marts_ops.source_upstream_health` compares what the provider or the device's own store
   reports as newest with `base_*`, judged on the oldest item PDW has not caught up with, for
   every server poller and device uploader; Slack, Plaid, SimpleFIN, voice landing and BCR

@@ -465,6 +465,19 @@ def test_c11_grades_an_unknown_detector_yellow(monkeypatch) -> None:
     assert "gmail:marts_ops.source_upstream_health=unknown" in verdict.evidence
 
 
+def test_c11_names_a_pipeline_whose_only_host_is_an_away_laptop(monkeypatch) -> None:
+    from scripts import contract_audit
+
+    _fake_c11_sql(monkeypatch, [], slas=[
+        _c11_sla_row("gmail", detector="marts_ops.source_upstream_health", status="ok"),
+        _c11_sla_row("x", detector="marts_ops.source_upstream_health", status="away"),
+    ])
+    verdict = contract_audit.c11_source_slas()
+    # Nothing is being observed: not a fault, and not health.
+    assert verdict.status == contract_audit.YELLOW
+    assert "x:marts_ops.source_upstream_health=away" in verdict.evidence
+
+
 def test_c11_is_green_with_every_source_detected_or_structurally_exempt(monkeypatch) -> None:
     from scripts import contract_audit
 

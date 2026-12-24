@@ -88,13 +88,13 @@ const pipelinesPageHTML = `<!doctype html>
   // Worst first: the point of the page is the exceptions, so this order drives
   // both the tiles and the sort inside every group.
   var SEVERITY = [
-    "failing", "stale", "attention", "late", "unknown",
+    "failing", "stale", "attention", "late", "unknown", "away",
     "backfilling", "no_data", "unmeasured", "unmonitored", "exempt", "quiet", "manual", "paused", "ok"
   ];
   var COLORS = {
     ok: "var(--ok)", late: "var(--warn)", stale: "var(--danger)", failing: "var(--danger)",
     attention: "var(--orange)", manual: "var(--info)", quiet: "var(--info)", no_data: "var(--text-3)",
-    paused: "var(--info)", unknown: "var(--violet)", backfilling: "var(--info)",
+    paused: "var(--info)", unknown: "var(--violet)", away: "var(--violet)", backfilling: "var(--info)",
     unmeasured: "var(--text-3)", unmonitored: "var(--text-3)", exempt: "var(--text-3)"
   };
   var KINDS = [
@@ -113,7 +113,8 @@ const pipelinesPageHTML = `<!doctype html>
     quiet: "past its usual gap: for a usage-driven source, Zach not using it; for a contact book, nobody editing a contact while its upstream check agrees and its run is current. The run heartbeat and upstream check are the detectors",
     paused: "intentionally paused — enable the experiment on the notifications page",
     no_data: "nothing has ever arrived",
-    unknown: "the freshness snapshot itself is stale — check the pipeline_health asset",
+    unknown: "the freshness snapshot itself is stale — check the pipeline_health asset; on a source check, nobody has looked at the source for longer than allowed, and the row says why",
+    away: "a laptop asleep or offline, for no longer than one may be: nothing is being observed from it. A pipeline reads away only when it has no other host",
     backfilling: "still working through its historical backlog",
     unmeasured: "we did not look — the probe was too expensive to afford, which is not the same claim as no data",
     unmonitored: "nothing declares an expectation here, so there is nothing to be late against",
@@ -890,8 +891,8 @@ const pipelinesPageHTML = `<!doctype html>
         ["gap", missing,
           "late once the source's newest item has been missing for " + ago(Number(o.tolerance_seconds)), false],
         ["looked", o.observed_at ? ago(ageOf(o.observed_at)) + " ago" : "never",
-          "unknown once older than " + ago(Number(o.expected_observation_seconds)) + ": a detector that stopped looking is not evidence of health", true]
-      ], o.detail || "");
+          "unknown once older than " + ago(Number(o.expected_observation_seconds)) + ": a detector that stopped looking is not evidence of health. A laptop reads away instead while nothing says it is awake", true]
+      ], o.status_reason || o.detail || "");
   }
 
   function sourceSLANode(p) {
@@ -899,7 +900,7 @@ const pipelinesPageHTML = `<!doctype html>
       [
         ["detector", p.sla_detector || "none", p.sla_detector ? "compares PDW with the source itself" : "exempt", false]
       ],
-      p.sla_detector ? "SLA: " + (p.data_basis || "unstated") : "exempt: " + (p.sla_exemption || "no reason recorded") +
+      p.sla_detector ? (p.status_reason ? p.status_reason + " · " : "") + "SLA: " + (p.data_basis || "unstated") : "exempt: " + (p.sla_exemption || "no reason recorded") +
         " · SLA: " + (p.data_basis || "unstated"));
   }
 

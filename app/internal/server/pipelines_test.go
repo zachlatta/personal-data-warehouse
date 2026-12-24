@@ -798,6 +798,25 @@ func TestPipelinesAPIReturnsSourceSLAsAndToleratesTheirAbsence(t *testing.T) {
 	}
 }
 
+// A sleeping laptop's rows read `away`. The page must rank, colour and explain
+// the word, and show the reason; and the app, which deploys before the Python
+// ensure path adds the reason columns, must not name them as columns.
+func TestPipelinesPageExplainsAnAwayLaptop(t *testing.T) {
+	for _, needle := range []string{`"unknown", "away"`, "away: \"var(--", "away: \"a laptop asleep", "o.status_reason ||", "p.status_reason ?"} {
+		if !strings.Contains(pipelinesPageHTML, needle) {
+			t.Fatalf("pipelines page is missing %q", needle)
+		}
+	}
+	for sql, read := range map[string]string{
+		pipelineSourceUpstreamHealthSQL: "to_jsonb(h) ->> 'status_reason'",
+		pipelineSourceSLASQL:            "to_jsonb(h) ->> 'sla_detector_reason'",
+	} {
+		if !strings.Contains(sql, read) {
+			t.Fatalf("the reason must tolerate a view without it: %s", sql)
+		}
+	}
+}
+
 func TestPipelinesPageExplainsAnExemptSource(t *testing.T) {
 	for _, needle := range []string{"exempt: \"", "marts_ops.source_upstream_health", "sla_exemption"} {
 		if !strings.Contains(pipelinesPageHTML, needle) {

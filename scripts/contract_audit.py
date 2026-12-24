@@ -770,6 +770,9 @@ def c11_source_slas() -> Verdict:
     # An exemption says why no comparison with the source can exist; which
     # sources may claim one is pinned by tests/test_source_sla.py.
     exempt = [r["pipeline"] for r in slas if not r.get("sla_detector") and (r.get("sla_exemption") or "").strip()]
+    # `away` (every host of the pipeline is a laptop asleep) stays named here: it
+    # is no fault, but nothing is being observed, so it is not green either. A
+    # pipeline with another host is already judged without the laptop.
     bad = [f"{r['pipeline']}:{r['sla_detector']}={r.get('sla_detector_status') or 'unknown'}"
            for r in detected if (r.get("sla_detector_status") or "unknown") not in ("ok", "quiet")]
     bad += [f"pipeline:{r['pipeline']}={r['status']}" for r in pipelines]

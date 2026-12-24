@@ -25,7 +25,7 @@ SELECT pipeline, status, last_write_at, last_error
 FROM marts_ops.pipeline_health WHERE status NOT IN ('ok','manual') ORDER BY status;
 
 -- every source's stated SLA and its detector's verdict, or why it has none
-SELECT pipeline, data_basis, sla_detector, sla_detector_status, sla_exemption
+SELECT pipeline, data_basis, sla_detector, sla_detector_status, sla_detector_reason, sla_exemption
 FROM marts_ops.pipeline_health WHERE kind = 'source' ORDER BY sla_detector_status NULLS LAST;
 
 SELECT view_schema, view_name, status, stalest_pipeline, stalest_pipeline_at
@@ -44,6 +44,12 @@ FROM marts_ops.mart_view_health WHERE status <> 'ok' ORDER BY status;
   refresh token, an expired ChatGPT or Claude Desktop session, a Plaid Item needing
   re-consent). It stays until a real success clears it, so an unchanged row is an active
   incident.
+- `away` (`sla_detector_status`, and a row of `marts_ops.source_upstream_health`) is a
+  laptop asleep or offline since `away_since`, for four days at most. Its pipeline is judged
+  on its other hosts; a pipeline that itself reads `away` has none, so nothing is being
+  observed: neither a fault nor health, and its newest items may still be on the laptop.
+  Past four days, or once the laptop has woken and this uploader has missed its next run
+  (15 to 40 minutes), it reads `unknown`. `sla_detector_reason` / `status_reason` say which.
 - Some sources are legitimately quiet for weeks (voice memos, contacts); their run
   heartbeat is the detector, and a `late` data age alone is not an outage. Usage-driven
   sources (pi, muse_code, argon, Alice) read `data_status = 'quiet'` past their usual gap

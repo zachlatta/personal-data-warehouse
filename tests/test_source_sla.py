@@ -19,14 +19,19 @@ from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.test_schema_reorg_contract import _provision_everything
 
 from personal_data_warehouse.pipeline_health import (
+    DETECTOR_HEALTHY_STATUSES,
     PIPELINES,
     PipelineHealthCollector,
+    blind_detector_status,
     worst_detector_status,
 )
 from personal_data_warehouse.postgres import POSTGRES_TABLES, _default_sql, _postgres_type
 from personal_data_warehouse.relations import CATALOG, relation
 from personal_data_warehouse.source_sla import (
     LAPTOP_DEVICES,
+    LAPTOP_MAX_AWAY,
+    LAPTOP_OBSERVATION_INTERVAL,
+    LAPTOP_WAKE_GAP,
     SOURCE_UPSTREAM_CHECKS,
     SOURCE_UPSTREAM_HEALTH_VIEW,
     source_upstream_health_view_sql,
@@ -481,6 +486,350 @@ def test_a_laptop_scope_may_sleep_without_its_detector_going_blind(warehouse):
         assert server["status"] == "unknown", pipeline
         assert server["expected_observation_seconds"] == 3_600
     assert "crobat" in LAPTOP_DEVICES
+
+
+# --- a sleeping laptop is away, not unknown -----------------------------------------
+#
+# One laptop past its six hours used to turn every pipeline it shares with
+# servers `unknown`, while the servers went on reporting. Now its own row
+# reads `away`, since when, and the pipeline is judged on its other hosts. The
+# tests below move the evidence into the past instead of waiting.
+
+LAPTOP = LAPTOP_DEVICES[0]
+SERVER = "server-a"
+
+
+def _signs(wh, pipeline: str, device: str, *moments: datetime, status: str = "ok") -> None:
+    """The heartbeats one uploader posted at each moment, as the app stores them."""
+    for moment in moments:
+        wh._command(
+            """
+            INSERT INTO @uploader_heartbeat_history
+                (pipeline, device, ran_at, status, error, exit_code, duration_seconds, recorded_at, sync_version)
+            VALUES (%s, %s, %s, %s, '', 0, 1, %s, 1)
+            """,
+            (pipeline, device, moment, status, moment),
+        )
+    wh._command(
+        """
+        INSERT INTO @uploader_heartbeats
+            (pipeline, device, ran_at, status, error, exit_code, duration_seconds, updated_at, sync_version)
+        VALUES (%s, %s, %s, %s, '', 0, 1, %s, 1)
+        ON CONFLICT (pipeline, device) DO UPDATE SET ran_at = EXCLUDED.ran_at, status = EXCLUDED.status
+        """,
+        (pipeline, device, max(moments), status, max(moments)),
+    )
+
+
+def _every(minutes: int, *, start: datetime, end: datetime) -> list[datetime]:
+    count = int((end - start).total_seconds() // (minutes * 60))
+    return [start + timedelta(minutes=minutes * step) for step in range(count + 1)]
+
+
+def _verdict(wh, pipeline: str) -> tuple[str, str]:
+    """The pipeline's own detector word and reason, after a collection."""
+    PipelineHealthCollector(wh).run()
+    row = wh._query_dicts(
+        "SELECT sla_detector_status, sla_detector_reason FROM @marts_pipeline_health WHERE pipeline = %s",
+        (pipeline,),
+    )[0]
+    return row["sla_detector_status"], row["sla_detector_reason"]
+
+
+def test_a_sleeping_laptop_is_away_and_the_pipeline_is_judged_on_its_other_hosts(warehouse):
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    asleep_at = now - timedelta(hours=30)
+    for pipeline in ("claude_code", "codex", "pi", "argon"):
+        _observe(warehouse, pipeline, f"a@x.test/{LAPTOP}", newest_at=None, observed_at=asleep_at)
+        _observe(warehouse, pipeline, f"a@x.test/{SERVER}", newest_at=None, observed_at=now)
+    # The laptop's last minutes awake are not a sign that it is awake now.
+    _signs(warehouse, "screen_timelapse", LAPTOP, asleep_at - timedelta(minutes=20), asleep_at + timedelta(minutes=10))
+    rows = _health(warehouse)
+    since = f"{asleep_at:%Y-%m-%d %H:%M} UTC"
+    for pipeline in ("claude_code", "codex", "pi", "argon"):
+        laptop = rows[(pipeline, f"a@x.test/{LAPTOP}")]
+        assert (laptop["status"], laptop["away_since"]) == ("away", asleep_at), pipeline
+        assert LAPTOP in laptop["status_reason"] and since in laptop["status_reason"]
+        assert "4 days" in laptop["status_reason"]
+        server = rows[(pipeline, f"a@x.test/{SERVER}")]
+        assert (server["status"], server["away_since"], server["status_reason"]) == ("ok", None, None)
+    status, reason = _verdict(warehouse, "claude_code")
+    assert status == "ok"
+    # Judged without the laptop, and saying so.
+    assert LAPTOP in reason and since in reason and "other hosts" in reason
+
+    # A server that has a real problem is not covered by the laptop's absence.
+    _observe(warehouse, "codex", f"a@x.test/{SERVER}", newest_at=now - timedelta(hours=3),
+             newest_id="s1", observed_at=now + timedelta(seconds=1))
+    assert _verdict(warehouse, "codex")[0] == "late"
+
+
+def test_a_laptop_that_is_back_is_judged_like_any_host(warehouse):
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    scope = f"a@x.test/{LAPTOP}"
+    asleep_at = now - timedelta(hours=10)
+    _observe(warehouse, "claude_code", scope, newest_at=None, observed_at=asleep_at)
+    assert _health(warehouse)[("claude_code", scope)]["status"] == "away"
+
+    # Awake for a minute: another uploader ran first, and this one, which runs
+    # every five minutes, has not had its turn.
+    woke_at = now - timedelta(minutes=1)
+    _signs(warehouse, "screen_timelapse", LAPTOP, woke_at)
+    row = _health(warehouse)[("claude_code", scope)]
+    assert row["status"] == "away"
+    assert f"woke at {woke_at:%Y-%m-%d %H:%M} UTC" in row["status_reason"]
+    assert "15 minutes" in row["status_reason"]
+
+    # Back: its own look returns, and nothing about the absence is left behind.
+    _observe(warehouse, "claude_code", scope, newest_at=None, observed_at=now)
+    row = _health(warehouse)[("claude_code", scope)]
+    assert (row["status"], row["away_since"], row["status_reason"]) == ("ok", None, None)
+    assert _verdict(warehouse, "claude_code") == ("ok", None)
+
+    # Back, but what it now says it holds never arrives.
+    _observe(warehouse, "claude_code", scope, newest_at=now - timedelta(hours=2), newest_id="s1",
+             observed_at=now + timedelta(seconds=1))
+    assert _health(warehouse)[("claude_code", scope)]["status"] == "late"
+
+
+def test_a_laptop_that_never_comes_back_is_flagged_past_the_longest_absence_allowed(warehouse):
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    scope = f"a@x.test/{LAPTOP}"
+    _observe(warehouse, "claude_code", f"a@x.test/{SERVER}", newest_at=None, observed_at=now)
+    _observe(warehouse, "claude_code", scope, newest_at=None,
+             observed_at=now - LAPTOP_MAX_AWAY + timedelta(minutes=5))
+    assert _health(warehouse)[("claude_code", scope)]["status"] == "away"
+
+    gone_at = now - LAPTOP_MAX_AWAY - timedelta(minutes=5)
+    warehouse._command("UPDATE @source_upstream_observations SET observed_at = %s WHERE scope = %s", (gone_at, scope))
+    row = _health(warehouse)[("claude_code", scope)]
+    assert (row["status"], row["away_since"]) == ("unknown", None)
+    since = f"{gone_at:%Y-%m-%d %H:%M} UTC"
+    assert LAPTOP in row["status_reason"] and since in row["status_reason"]
+    assert "longer than the 4 days" in row["status_reason"]
+    # The healthy server no longer covers for it.
+    status, reason = _verdict(warehouse, "claude_code")
+    assert status == "unknown"
+    assert since in reason and "longer than the 4 days" in reason
+
+
+@pytest.mark.parametrize("evidence", ["another uploader", "one sparse uploader", "screenshots", "another observation", "one heartbeat"])
+def test_an_awake_laptop_with_a_silent_uploader_is_not_away(warehouse, evidence):
+    """Any other sign of life says the lid is open, so the silence is a fault."""
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    scope = f"a@x.test/{LAPTOP}"
+    _observe(warehouse, "claude_code", f"a@x.test/{SERVER}", newest_at=None, observed_at=now)
+    _observe(warehouse, "claude_code", scope, newest_at=None, observed_at=now - timedelta(hours=24))
+    if evidence == "another uploader":
+        _signs(warehouse, "codex", LAPTOP, *_every(5, start=now - timedelta(minutes=20), end=now))
+    elif evidence == "one sparse uploader":
+        # Two signs, further apart than any schedule on the laptop.
+        _signs(warehouse, "screen_timelapse", LAPTOP, now - timedelta(minutes=45), now)
+    elif evidence == "screenshots":
+        for moment in _every(1, start=now - timedelta(minutes=20), end=now):
+            warehouse._command(
+                "INSERT INTO @screen_timelapse_screenshots (device, captured_at, display_index)"
+                " VALUES (%s, %s, 1)", (LAPTOP, moment))
+    elif evidence == "another observation":
+        _observe(warehouse, "codex", scope, newest_at=None, observed_at=now)
+    else:
+        warehouse._command(
+            "INSERT INTO @uploader_heartbeats (pipeline, device, ran_at, status, updated_at, sync_version)"
+            " VALUES ('screen_timelapse', %s, %s, 'ok', %s, 1)", (LAPTOP, now, now))
+    row = _health(warehouse)[("claude_code", scope)]
+    assert (row["status"], row["away_since"]) == ("unknown", None)
+    assert "awake" in row["status_reason"] and f"{now:%Y-%m-%d %H:%M} UTC" in row["status_reason"]
+    status, reason = _verdict(warehouse, "claude_code")
+    assert status == "unknown"
+    assert "awake" in reason
+
+
+def _signs_only(wh, pipeline: str, *moments: datetime) -> None:
+    """Replace every sign of life the laptop has shown with these."""
+    wh._command("DELETE FROM @uploader_heartbeat_history WHERE device = %s", (LAPTOP,))
+    wh._command("DELETE FROM @uploader_heartbeats WHERE device = %s", (LAPTOP,))
+    _signs(wh, pipeline, LAPTOP, *moments)
+
+
+@pytest.mark.parametrize(
+    ("pipeline", "grace_minutes"), [("claude_code", 15), ("argon", 15), ("browser_history", 25)]
+)
+def test_a_silent_uploader_is_flagged_by_the_clock_once_its_own_turn_has_passed(warehouse, pipeline, grace_minutes):
+    """The grace runs from the first sign of life, however few follow it."""
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC)
+    scope = f"a@x.test/{LAPTOP}"
+    _observe(warehouse, pipeline, scope, newest_at=None, observed_at=now - timedelta(hours=26))
+    inside, past = timedelta(minutes=grace_minutes - 1), timedelta(minutes=grace_minutes + 1)
+    for woke_at, later, expected in (
+        (now - inside, (), "away"),
+        (now - inside, (now,), "away"),
+        (now - past, (), "unknown"),
+        (now - past, (now,), "unknown"),
+    ):
+        _signs_only(warehouse, "screen_timelapse", woke_at, *later)
+        row = _health(warehouse)[(pipeline, scope)]
+        assert row["status"] == expected, (woke_at, later)
+        assert f"{woke_at:%Y-%m-%d %H:%M} UTC" in row["status_reason"]
+
+
+@pytest.mark.parametrize("gap_minutes", [21, 30, 45, 59])
+def test_sparse_signs_flag_a_silent_uploader_as_fast_as_dense_ones(warehouse, gap_minutes):
+    """Signs further apart than twenty minutes once counted for two minutes
+    each, which hid a silent uploader for hours."""
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC)
+    scope = f"a@x.test/{LAPTOP}"
+    _observe(warehouse, "claude_code", scope, newest_at=None, observed_at=now - timedelta(hours=26))
+    woke_at = now - timedelta(hours=5)
+    signs = _every(gap_minutes, start=woke_at, end=now)
+    # The state as it was at each moment: every sign and the look moved back.
+    for minutes, expected in ((14, "away"), (16, "unknown"), (gap_minutes + 1, "unknown"), (150, "unknown"), (290, "unknown")):
+        ago = now - (woke_at + timedelta(minutes=minutes))
+        _signs_only(warehouse, "screen_timelapse", *(at + ago for at in signs if at + ago <= now))
+        row = _health(warehouse)[("claude_code", scope)]
+        assert row["status"] == expected, minutes
+
+
+def test_only_a_wake_that_was_brief_and_is_over_leaves_the_laptop_away(warehouse):
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC)
+    scope = f"a@x.test/{LAPTOP}"
+    _observe(warehouse, "claude_code", scope, newest_at=None, observed_at=now - timedelta(hours=26))
+
+    def status() -> str:
+        return _health(warehouse)[("claude_code", scope)]["status"]
+
+    # Two wakes of a few minutes in the night, hours ago.
+    night = [now - timedelta(hours=h, minutes=m) for h in (20, 15) for m in (4, 0)]
+    _signs_only(warehouse, "screen_timelapse", *night)
+    row = _health(warehouse)[("claude_code", scope)]
+    assert row["status"] == "away"
+    assert "briefly" in row["status_reason"]
+    # The same wake while it may still be going on is given no such benefit.
+    _signs_only(warehouse, "screen_timelapse", *night, now - timedelta(minutes=50))
+    assert status() == "unknown"
+    _signs_only(warehouse, "screen_timelapse", *night, now - LAPTOP_WAKE_GAP - timedelta(minutes=1))
+    assert status() == "away"
+    # Nor does an old brief wake explain another uploader that looked just now.
+    _observe(warehouse, "codex", scope, newest_at=None, observed_at=now)
+    assert status() == "unknown"
+    warehouse._command("DELETE FROM @source_upstream_observations WHERE pipeline = 'codex'")
+    # A wake that outlasted the grace stays a fault after the lid closes again,
+    # until this uploader looks.
+    long_wake = _every(5, start=now - timedelta(hours=9), end=now - timedelta(hours=8, minutes=40))
+    _signs_only(warehouse, "screen_timelapse", *night, *long_wake)
+    assert status() == "unknown"
+    _observe(warehouse, "claude_code", scope, newest_at=None, observed_at=now - timedelta(hours=8, minutes=39))
+    assert status() == "away"
+
+
+def test_signs_of_life_from_another_device_do_not_wake_the_laptop(warehouse):
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    scope = f"a@x.test/{LAPTOP}"
+    _observe(warehouse, "claude_code", scope, newest_at=None, observed_at=now - timedelta(hours=24))
+    _observe(warehouse, "claude_code", f"a@x.test/{SERVER}", newest_at=None, observed_at=now)
+    _signs(warehouse, "claude_code", SERVER, *_every(5, start=now - timedelta(hours=3), end=now))
+    # Nor does a clock running ahead.
+    _signs(warehouse, "screen_timelapse", LAPTOP, *_every(5, start=now + timedelta(hours=1), end=now + timedelta(hours=3)))
+    assert _health(warehouse)[("claude_code", scope)]["status"] == "away"
+
+
+def test_a_server_is_never_away(warehouse):
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    silent_at = now - timedelta(hours=2)
+    _observe(warehouse, "claude_code", f"a@x.test/{SERVER}", newest_at=None, observed_at=silent_at)
+    _observe(warehouse, "claude_code", f"a@x.test/{LAPTOP}", newest_at=None, observed_at=now)
+    _observe(warehouse, "gmail", "a@x.test", newest_at=None, observed_at=silent_at)
+    rows = _health(warehouse)
+    for key in (("claude_code", f"a@x.test/{SERVER}"), ("gmail", "a@x.test")):
+        assert (rows[key]["status"], rows[key]["away_since"]) == ("unknown", None)
+        assert f"{silent_at:%Y-%m-%d %H:%M} UTC" in rows[key]["status_reason"]
+    status, reason = _verdict(warehouse, "claude_code")
+    assert status == "unknown"
+    assert SERVER in reason
+
+
+def test_an_item_the_laptop_was_already_failing_to_land_stays_late_while_it_sleeps(warehouse):
+    """The laptop looked, for hours, at an item that never arrived. Closing the
+    lid does not explain that."""
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    scope = f"a@x.test/{LAPTOP}"
+    _observe(warehouse, "claude_code", scope, newest_at=now - timedelta(hours=15), newest_id="s1",
+             observed_at=now - timedelta(hours=10))
+    # Written minutes before the lid closed: the sleep explains this one.
+    _observe(warehouse, "codex", scope, newest_at=now - timedelta(hours=10, minutes=5), newest_id="s2",
+             observed_at=now - timedelta(hours=10))
+    rows = _health(warehouse)
+    assert rows[("claude_code", scope)]["status"] == "failing"
+    assert "already" in rows[("claude_code", scope)]["status_reason"]
+    assert rows[("codex", scope)]["status"] == "away"
+
+
+def test_a_pipeline_only_the_laptop_feeds_says_nothing_is_being_observed(warehouse):
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    asleep_at = now - timedelta(hours=30)
+    _observe(warehouse, "argon", f"a@x.test/{LAPTOP}", newest_at=None, observed_at=asleep_at)
+    status, reason = _verdict(warehouse, "argon")
+    assert status == "away"
+    assert status not in DETECTOR_HEALTHY_STATUSES
+    assert "nothing is being observed" in reason.lower()
+    assert f"{asleep_at:%Y-%m-%d %H:%M} UTC" in reason
+
+    # An uploader that was failing when the lid closed is a known fault.
+    _signs(warehouse, "argon", LAPTOP, asleep_at, status="error")
+    assert _verdict(warehouse, "argon")[0] == "failing"
+
+
+def test_a_scope_without_a_device_belongs_to_the_laptop_only_if_no_other_host_feeds_it(warehouse):
+    """X is observed per account; the heartbeats name the host that looks, which
+    may be a laptop or not."""
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    asleep_at = now - timedelta(hours=12)
+    for pipeline in ("x", "apple_notes"):
+        _observe(warehouse, pipeline, "a@x.test", newest_at=None, observed_at=asleep_at)
+    # Nobody said who looks: silence stays loud.
+    assert _health(warehouse)[("x", "a@x.test")]["status"] == "unknown"
+    _signs(warehouse, "x", LAPTOP, asleep_at)
+    _signs(warehouse, "apple_notes", SERVER, asleep_at)
+    rows = _health(warehouse)
+    assert rows[("x", "a@x.test")]["status"] == "away"
+    assert rows[("apple_notes", "a@x.test")]["status"] == "unknown"
+    assert "nothing is being observed" in _verdict(warehouse, "x")[1].lower()
+    _signs(warehouse, "x", SERVER, asleep_at)
+    assert _health(warehouse)[("x", "a@x.test")]["status"] == "unknown"
+
+
+def test_away_is_left_out_of_the_fold_but_never_reads_as_health():
+    assert worst_detector_status(["away", "ok"]) == "ok"
+    assert worst_detector_status(["away", "quiet"]) == "quiet"
+    assert worst_detector_status(["ok", "away", "late"]) == "late"
+    assert worst_detector_status(["unknown", "away"]) == "unknown"
+    assert worst_detector_status(["away", "away"]) == "away"
+    assert "away" not in DETECTOR_HEALTHY_STATUSES
+    assert blind_detector_status("away", state_error_rows=1, state_attention_rows=0) == "failing"
+    assert blind_detector_status("away", state_error_rows=0, state_attention_rows=0) == "away"
+
+
+def test_a_laptop_may_be_away_longer_than_it_may_go_unobserved():
+    assert LAPTOP_MAX_AWAY > LAPTOP_OBSERVATION_INTERVAL
+    # A laptop that wakes is given one run of the silent uploader's own schedule.
+    assert upstream_check("claude_code").laptop_grace == timedelta(minutes=15)
+    assert upstream_check("browser_history").laptop_grace == timedelta(minutes=25)
+    for check in SOURCE_UPSTREAM_CHECKS:
+        assert check.laptop_grace < LAPTOP_WAKE_GAP, check.pipeline
+    for check in SOURCE_UPSTREAM_CHECKS:
+        for device, interval in check.device_observation_intervals:
+            assert device in LAPTOP_DEVICES and interval < LAPTOP_MAX_AWAY, check.pipeline
 
 
 def test_muse_is_judged_at_its_vms_wake_rate_and_still_goes_blind_when_it_stops(warehouse):

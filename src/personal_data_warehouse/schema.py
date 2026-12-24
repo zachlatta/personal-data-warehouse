@@ -2739,6 +2739,7 @@ PIPELINE_HEALTH_COLUMNS = (
     # no such comparison can exist) the stated reason why.
     "sla_detector",
     "sla_detector_status",
+    "sla_detector_reason",
     "sla_exemption",
     # 1 when data and event age past the interval read 'quiet' only while the
     # source's own detector (sla_detector_status) agrees and the run is current:
