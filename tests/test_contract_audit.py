@@ -1367,6 +1367,19 @@ def test_c37_reads_the_cards_editors_from_the_card(monkeypatch, tmp_path: Path) 
     assert contract_audit.c37_every_kind_in_an_app().status == contract_audit.YELLOW
 
 
+def test_c34_reads_its_permanent_hosts_from_the_runbook(monkeypatch, tmp_path: Path) -> None:
+    """Four hosts do development work; rewording the runbook must not drop one."""
+    hosts = contract_audit.permanent_hosts()
+    assert len(hosts) == 4, hosts
+    public = contract_audit.AGENTS_MD.read_text(encoding="utf-8")
+    assert all(f"`{host}`" in public for host in hosts)
+    monkeypatch.setattr(contract_audit, "AGENT_HOSTS_DOC", tmp_path / "hosts.md")
+    (tmp_path / "hosts.md").write_text("no host is named here\n", encoding="utf-8")
+    monkeypatch.setattr(contract_audit, "pdw_sql", lambda intent, sql, **_: [
+        {"pipeline": "codex", "device": "host-a", "status": "ok", "landed": 1}])
+    assert contract_audit.c34_agent_sessions().status == contract_audit.YELLOW
+
+
 def test_the_audit_holds_at_most_two_database_connections(monkeypatch) -> None:
     held, most, lock = 0, 0, threading.Lock()
 
