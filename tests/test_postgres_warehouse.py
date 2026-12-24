@@ -1688,7 +1688,7 @@ def test_postgres_whatsapp_media_enrichment_candidates_select_downloaded_blobs(
     # Already agent-enriched under this identity -> excluded.
     insert_media("m5", sha="wa-done", filename="done.png", mime_type="image/png")
     insert_enrichment("wa-done", ai_provider=provider, ai_prompt_version=version, status="agent_ok")
-    # Enriched only under the Gmail identity (different prompt_version) -> still a candidate.
+    # Enriched under an earlier prompt version or another source -> NOT paid for twice by default.
     insert_media("m6", sha="wa-other-source", filename="shared.png", mime_type="image/png")
     insert_enrichment("wa-other-source", ai_provider=provider, ai_prompt_version="gmail-attachment-agent-v1", status="agent_ok")
 
@@ -1705,15 +1705,25 @@ def test_postgres_whatsapp_media_enrichment_candidates_select_downloaded_blobs(
         prompt_version=version,
         limit=10,
     )
-    assert {candidate["content_sha256"] for candidate in candidates} == {"wa-image", "wa-pdf", "wa-other-source"}
+    assert {candidate["content_sha256"] for candidate in candidates} == {"wa-image", "wa-pdf"}
     by_sha = {candidate["content_sha256"]: candidate for candidate in candidates}
     assert by_sha["wa-image"]["storage_file_id"] == "drive-wa-image"
     # size_bytes is projected through the shared "size" candidate column.
     assert by_sha["wa-image"]["size"] == 2048
 
+    # Explicit force_prompt_version still allows deliberate prompt-version backfills.
+    forced = load_file_enrichment_candidates(
+        warehouse,
+        source=WHATSAPP_SOURCE,
+        provider=provider,
+        prompt_version=version,
+        limit=10,
+        force_prompt_version=True,
+    )
+    assert {candidate["content_sha256"] for candidate in forced} == {"wa-image", "wa-pdf", "wa-other-source"}
+
     insert_enrichment("wa-image", ai_provider=provider, ai_prompt_version=version, status="agent_ok")
     insert_enrichment("wa-pdf", ai_provider=provider, ai_prompt_version=version, status="agent_not_useful")
-    insert_enrichment("wa-other-source", ai_provider=provider, ai_prompt_version=version, status="agent_ok")
     assert not has_file_enrichment_candidate(
         warehouse,
         source=WHATSAPP_SOURCE,

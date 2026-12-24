@@ -720,22 +720,26 @@ class ReceiptEnrichmentRunner:
         return claimed
 
     def _record_agent_result(self, result) -> None:
-        """Persist the agent run and its diagnostic stream.
+        """Persist the agent run, diagnostic stream, and tool-call trace.
 
-        Every other agent-backed enrichment records its runs there; receipts
-        silently didn't, leaving weeks of decisions invisible to the shared
-        agent-run failure monitoring. Receipt decisions keep their own audit
-        trail in derived_finance.transaction_receipts, while failed calls have
-        no decision row and need the shared event table to retain their bounded
-        stdout/stderr evidence.
+        Every other agent-backed enrichment records its runs and tool calls
+        there; receipts previously omitted tool-call rows, making PDW lookups
+        invisible in ops.ai_processing_agent_run_tool_calls.
         """
-        from personal_data_warehouse.agent_runner import agent_run_event_rows, agent_run_row
+        from personal_data_warehouse.agent_runner import (
+            agent_run_event_rows,
+            agent_run_row,
+            agent_run_tool_call_rows,
+        )
 
         self._warehouse.ensure_agent_tables()
         self._warehouse.insert_agent_runs([agent_run_row(result)])
         event_rows = agent_run_event_rows(result)
         if event_rows:
             self._warehouse.insert_agent_run_events(event_rows)
+        tool_call_rows = agent_run_tool_call_rows(result)
+        if tool_call_rows:
+            self._warehouse.insert_agent_run_tool_calls(tool_call_rows)
 
     def _known_evidence(self, result: Mapping[str, Any]) -> set[tuple[str, str]]:
         known: set[tuple[str, str]] = set()

@@ -497,6 +497,22 @@ def test_candidate_completion_and_failure_identity_ignore_model() -> None:
     assert "ai_model = %s" not in sql
 
 
+def test_a_new_prompt_version_does_not_reprocess_finished_audio() -> None:
+    warehouse = FakeWarehouse([])
+    load_audio_enrichment_candidates(
+        warehouse,
+        source=APPLE_MESSAGES_AUDIO_SOURCE,
+        provider="agent_codex",
+        prompt_version="audio-test-v2",
+        limit=5,
+    )
+    sql, params = warehouse.queries[0]
+    assert "done.ai_prompt_version <> ''" in sql
+    assert "done.ai_prompt_version = " not in sql
+    # Only the failed-run cap is still scoped to the current prompt version.
+    assert params.count("audio-test-v2") == 1
+
+
 def test_candidate_query_retry_cap_counts_transcription_stage_failures() -> None:
     # A transcription-stage failure (AssemblyAI upload/transcribe error) never
     # reaches self._agent.run(), so it can never be counted by an agent_runs-based

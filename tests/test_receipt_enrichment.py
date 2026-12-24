@@ -317,6 +317,9 @@ def test_failed_receipt_run_persists_its_diagnostic_events_once() -> None:
         def insert_agent_run_events(self, rows) -> None:
             self.agent_run_event_batches.append(list(rows))
 
+        def insert_agent_run_tool_calls(self, rows) -> None:
+            pass
+
         def insert_receipt_transaction_receipts(self, rows) -> None:
             self.receipt_rows.extend(rows)
 

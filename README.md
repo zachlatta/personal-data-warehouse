@@ -1557,17 +1557,19 @@ JSON, and stores a canonical transcript, calendar match, participants, summary, 
 evidence, and raw structured result JSON. The agent container receives only the
 per-run prompt, schema, and deterministic local CLI helpers, not production API keys.
 
-By default enrichment processes all completed transcripts from the last twelve weeks that do not
-already have the current enrichment prompt version. Set `VOICE_MEMOS_ENRICHMENT_BATCH_SIZE` to a
+By default enrichment processes all completed transcripts from the last twelve weeks that have no
+finished enrichment. Set `VOICE_MEMOS_ENRICHMENT_BATCH_SIZE` to a
 positive number to cap a run; the default `0` means no cap. If a recording does not match a calendar
 event, the enrichment still produces a title, recording-based time range, summary, action items,
 and transcript. For long recordings, the model returns metadata and speaker/term evidence,
 then the pipeline assembles the detailed speaker-labeled transcript locally from diarized segments
 to avoid large model responses timing out.
 
-Agent enrichment completion is keyed by provider and prompt version, not model. Changing
-`AGENT_MODEL` affects new work without reprocessing the historical corpus; intentionally
-re-enriching existing content requires a prompt-version change.
+Neither a new `AGENT_MODEL` nor a new prompt version reprocesses finished work: a recording,
+attachment or photo that a provider has already enriched stays as it is, and the change applies
+to new items. Re-enriching on purpose is explicit: `VOICE_MEMOS_ENRICHMENT_FORCE_PROMPT_VERSION=1`
+for recordings, `force_prompt_version=True` on `FileAttachmentEnrichmentRunner` for attachments
+and photos.
 
 Run enrichment:
 
@@ -1843,7 +1845,9 @@ Attachments that cannot be extracted still get metadata rows with `text_extracti
 `file_attachment_enrichments` is the renamed, source-agnostic successor to
 `gmail_attachment_enrichments`: the same agent-vision pipeline now also enriches downloaded
 WhatsApp image/PDF media (the `whatsapp_media_enrichment` asset), keyed by `content_sha256`
-under each source's own `task_type`/`prompt_version`. See `file_attachment_enrichment.py`.
+under each source's own `task_type`/`prompt_version`. A file finished under any prompt version or
+source is not read again. The agent can look up names and the parent message with the read-only
+`pdw` CLI. See `file_attachment_enrichment.py`.
 
 ## Pipeline Freshness and Health
 

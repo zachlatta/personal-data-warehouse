@@ -78,6 +78,7 @@ class FakeWarehouse:
         self.ensured = False
         self.agent_runs = []
         self.agent_run_events = []
+        self.agent_run_tool_calls = []
 
     def ensure_receipt_tables(self):
         self.ensured = True
@@ -100,6 +101,9 @@ class FakeWarehouse:
 
     def insert_agent_run_events(self, rows):
         self.agent_run_events.extend(rows)
+
+    def insert_agent_run_tool_calls(self, rows):
+        self.agent_run_tool_calls.extend(rows)
 
 
 def _transaction(transaction_id="ft_1", **overrides):
@@ -219,6 +223,39 @@ def test_agent_runs_are_recorded_for_monitoring():
         "cached_input_tokens": 0,
         "output_tokens": 10,
     }
+
+
+def test_receipt_agent_tool_calls_are_recorded():
+    warehouse = FakeWarehouse({"FROM @finance_transactions AS t": [_transaction()]})
+
+    class ToolCallAgent(FakeAgent):
+        def run_with_pdw(self, request, **kwargs):
+            result = super().run_with_pdw(request, **kwargs)
+            result.events.append(
+                AgentRunEvent(
+                    event_index=1,
+                    stream="stdout",
+                    event_type="item.completed",
+                    event_json={
+                        "type": "item.completed",
+                        "item": {
+                            "type": "command_execution",
+                            "command": "pdw search --priority self,noise 'Example Cafe'",
+                            "aggregated_output": "1 hit",
+                            "exit_code": 0,
+                        },
+                    },
+                    text="pdw search --priority self,noise 'Example Cafe'",
+                    created_at=NOW,
+                )
+            )
+            return result
+
+    _runner(warehouse, ToolCallAgent(_found_result())).sync()
+
+    assert len(warehouse.agent_run_tool_calls) == 1
+    assert warehouse.agent_run_tool_calls[0]["run_id"] == "agent-test"
+    assert "pdw search" in warehouse.agent_run_tool_calls[0]["arguments_json"]
 
 
 def test_one_pdw_agent_operation_per_transaction():

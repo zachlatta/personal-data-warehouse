@@ -43,11 +43,12 @@ def test_photo_enrichment_source_targets_canonical_renditions() -> None:
     # task_type + prompt_version and a photo-tuned instructions block.
     assert PHOTOS_SOURCE.table == "photo_canonical_renditions"
     assert PHOTOS_SOURCE.task_type == "photo_enrichment"
-    assert PHOTOS_SOURCE.prompt_version == "photo-agent-v2"
+    assert PHOTOS_SOURCE.prompt_version == "photo-agent-v3"
     assert PHOTOS_SOURCE.order_column == "capture_ts"
     assert not PHOTOS_SOURCE.pdf_requires_prior_extraction
     assert "personal photo" in PHOTOS_SOURCE.vision_instructions
     assert "capture_context" in PHOTOS_SOURCE.vision_instructions
+    assert "`pdw`" in PHOTOS_SOURCE.vision_instructions
     assert PHOTOS_SOURCE.extra_columns == ("photo_id",)
 
 

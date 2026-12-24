@@ -435,7 +435,7 @@ def _audio_candidate_query(source: AudioEnrichmentSource, *, projection: str, ta
               FROM {ENRICHMENT_TABLE} done
               WHERE done.content_sha256 = a.{sha}
                 AND done.ai_provider = %s
-                AND done.ai_prompt_version = %s
+                AND done.ai_prompt_version <> ''
                 AND done.text_extraction_status = ANY(%s)
           )
         {tail}
@@ -459,7 +459,6 @@ def _audio_candidate_params(
         list(AUDIO_MIME_LIKE_PATTERNS),
         [f"%{extension}" for extension in AUDIO_EXTENSIONS],
         provider,
-        prompt_version,
         list(COMPLETED_STATUSES),
     ]
 
@@ -475,7 +474,7 @@ def load_audio_enrichment_candidates(
     error_window_days: int = DEFAULT_AUDIO_ENRICHMENT_ERROR_WINDOW_DAYS,
 ) -> list[dict[str, Any]]:
     """Audio attachments stored in the object store that have no completed
-    transcription+cleanup enrichment for this provider/prompt identity."""
+    transcription+cleanup enrichment yet, under any prompt version."""
     error_window_sql, error_window_params = _error_window_clause(error_window_days, column="updated_at")
     columns = (
         "account",

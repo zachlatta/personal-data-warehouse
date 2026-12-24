@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 from io import BytesIO
@@ -250,13 +250,29 @@ class FileEnrichmentSource:
     redact_sensitive_text: bool = False
 
 
+_ATTACHMENT_CONTEXT_COLUMNS = ("source", "parent_id", "attachment_id", "occurred_at")
+
+# Per-source timeline.events parent-event mapping (source_table, source_pk JSONB
+# key matching marts_files.attachments.parent_id, and ±days window around
+# occurred_at so queries ride the (source, occurred_at DESC, seq DESC) index).
+ATTACHMENT_TIMELINE_PARENT_LOOKUP: Mapping[str, tuple[str, str, int]] = {
+    "gmail": ("gmail_messages", "message_id", 2),
+    "whatsapp": ("whatsapp_messages", "message_id", 2),
+    "apple_messages": ("apple_messages", "message_id", 2),
+    "apple_notes": ("apple_note_revisions", "note_id", 7),
+    "scans": ("scan_documents", "scan_id", 2),
+}
+
+
 GMAIL_SOURCE = FileEnrichmentSource(
     name="gmail",
     label="Gmail attachment",
     # Kept stable so this source's historical agent_runs still count toward the
     # per-attachment error budget after the generalization rename.
     task_type="gmail_attachment_enrichment",
-    prompt_version="gmail-attachment-agent-v1",
+    # v2: adds attachment_context + read-only pdw CLI lookups for new items
+    # (force_prompt_version defaults False so historical items are never rerun).
+    prompt_version="gmail-attachment-agent-v2",
     # Candidates come from the conformed mart, never the raw table (C5): the
     # descriptor only says WHICH source's rows this prompt/task_type covers.
     table="marts_files_attachments",
@@ -264,13 +280,14 @@ GMAIL_SOURCE = FileEnrichmentSource(
     size_column="size_bytes",
     order_column="occurred_at",
     pdf_requires_prior_extraction=True,
+    extra_columns=_ATTACHMENT_CONTEXT_COLUMNS,
 )
 
 WHATSAPP_SOURCE = FileEnrichmentSource(
     name="whatsapp",
     label="WhatsApp media attachment",
     task_type="whatsapp_media_enrichment",
-    prompt_version="whatsapp-media-agent-v1",
+    prompt_version="whatsapp-media-agent-v2",
     table="marts_files_attachments",
     # is_stored is the mart's conformed "bytes are in the object store" flag;
     # metadata-only history rows (WhatsApp is_missing=1) carry no bytes to enrich.
@@ -278,13 +295,14 @@ WHATSAPP_SOURCE = FileEnrichmentSource(
     size_column="size_bytes",
     order_column="occurred_at",
     pdf_requires_prior_extraction=False,
+    extra_columns=_ATTACHMENT_CONTEXT_COLUMNS,
 )
 
 APPLE_MESSAGES_SOURCE = FileEnrichmentSource(
     name="apple_messages",
     label="iMessage attachment",
     task_type="apple_messages_attachment_enrichment",
-    prompt_version="apple-messages-attachment-agent-v1",
+    prompt_version="apple-messages-attachment-agent-v2",
     table="marts_files_attachments",
     stored_predicate="a.source = 'apple_messages' AND a.is_stored = 1",
     size_column="size_bytes",
@@ -292,13 +310,14 @@ APPLE_MESSAGES_SOURCE = FileEnrichmentSource(
     # No deterministic PDF text-extraction stage exists for iMessage, same as
     # WhatsApp, so any PDF is directly eligible.
     pdf_requires_prior_extraction=False,
+    extra_columns=_ATTACHMENT_CONTEXT_COLUMNS,
 )
 
 APPLE_NOTES_SOURCE = FileEnrichmentSource(
     name="apple_notes",
     label="Apple Notes attachment",
     task_type="apple_notes_attachment_enrichment",
-    prompt_version="apple-notes-attachment-agent-v1",
+    prompt_version="apple-notes-attachment-agent-v2",
     table="marts_files_attachments",
     stored_predicate="a.source = 'apple_notes' AND a.is_stored = 1",
     size_column="size_bytes",
@@ -307,6 +326,7 @@ APPLE_NOTES_SOURCE = FileEnrichmentSource(
     # formats are handled by AttachmentTextExtractionRunner; PDFs go directly
     # through the vision/document path just like iMessage attachments.
     pdf_requires_prior_extraction=False,
+    extra_columns=_ATTACHMENT_CONTEXT_COLUMNS,
 )
 
 # Documents scanned from the scanner's panel. The scan is its own event, so
@@ -317,20 +337,32 @@ SCANS_SOURCE = FileEnrichmentSource(
     name="scans",
     label="scanned paper document",
     task_type="scan_enrichment",
-    prompt_version="scan-agent-v1",
+    prompt_version="scan-agent-v2",
     table="marts_files_attachments",
     stored_predicate="a.source = 'scans' AND a.is_stored = 1",
     size_column="size_bytes",
     order_column="occurred_at",
     # A scan is an image-only PDF: there is no text layer to extract first.
     pdf_requires_prior_extraction=False,
+    extra_columns=_ATTACHMENT_CONTEXT_COLUMNS,
 )
 
 def photo_vision_instructions() -> str:
     """Personal-photo emphasis: the goal is finding the photo again later
     ("the whiteboard in Vermont", "dinner with the red bicycle"), not document
     extraction."""
-    return """Describe this personal photo so its owner can find it again by search.
+    pdw_block = (
+        "\n\nThe `pdw` CLI is on PATH and authenticated to a read-only personal data warehouse. "
+        "Your prompt already includes `capture_context` (time, GPS, nearby calendar events). "
+        "Only when `capture_context` has no clear event match AND the image shows a specific place, "
+        "venue, whiteboard, slide, sign, document, or screenshot where checking PDW would clarify "
+        "an event, location, organization, or exact spelling of a visible name, run 1-2 quick "
+        "`pdw search --priority self,direct,cc '<term>'` or bounded `timeline.events` lookups around "
+        "`captured_at_utc`. Skip `pdw` for self-explanatory scenes or when `capture_context` already "
+        "grounds the photo. Never guess people's identities from attendee lists or weak clues."
+    )
+    return (
+        """Describe this personal photo so its owner can find it again by search.
 
 Look at the image first. Lead with a specific one-sentence summary of the scene: who/what is pictured, doing what, where (e.g. "Two people cooking pasta in a small home kitchen at night"). Then capture: the setting and location cues (indoor/outdoor, urban/nature, storefront names, street signs, landmarks, skylines, license-plate regions), the number of people and coarse descriptions (adult/child, clothing colors — do NOT guess identities), the main objects, animals, food, vehicles, or products, and the activity or occasion if evident (birthday, hike, concert, whiteboard session, screenshot).
 
@@ -339,6 +371,8 @@ Extract ALL readable text anywhere in the image into visible_text exactly as pri
 Set document_type to a short scene category: "photo: <category>" (e.g. "photo: outdoor landscape", "photo: group at dinner", "photo: whiteboard", "photo: screenshot", "photo: document"). Nearly every real photo is_useful=true; use false only for fully black/blank/corrupted frames. Do not infer anything from the filename. Do not invent details. Keep at most 12 visible_text chunks, 10 entities, 12 search_keywords, and 5 uncertainties.
 
 When the prompt includes capture_context, use it to GROUND the description, never to override what you see. It may carry the local capture time and weekday (say "evening"/"Saturday afternoon" style language when the light and scene agree), GPS coordinates (if you recognize the region from coordinates, you may name the city/area at the confidence the coordinates support — put it in entities and search_keywords, e.g. "Vermont", "Lake Champlain area"), and calendar_events_near_capture — the owner's calendar entries around the moment the photo was taken. If exactly one calendar event plausibly matches the scene (time overlaps and the visuals are consistent with the event's title/location), treat the photo as taken AT that event: name the event in the summary and add its title and location to entities and search_keywords. If several events could match, pick none and mention the ambiguity in uncertainties. If the visuals contradict the calendar (an indoor meeting on the calendar but a beach in the photo), ignore the event and note the mismatch in uncertainties. Never invent an event, and never name people from attendee lists or context — describe only who is visible."""
+        + pdw_block
+    )
 
 
 # One enrichable still per LOGICAL photo (the identity layer's 1280px JPEG
@@ -348,9 +382,10 @@ PHOTOS_SOURCE = FileEnrichmentSource(
     name="photos",
     label="personal photo",
     task_type="photo_enrichment",
-    # v2: capture_context (local time, GPS, nearby calendar events) grounds
-    # the caption — bumping the version re-enriches earlier context-free rows.
-    prompt_version="photo-agent-v2",
+    # v3: keeps capture_context (local time, GPS, nearby calendar events) and
+    # adds read-only pdw CLI lookups for new items only (force_prompt_version
+    # defaults False so historical v2 rows are not reprocessed).
+    prompt_version="photo-agent-v3",
     table="photo_canonical_renditions",
     stored_predicate="a.content_sha256 <> '' AND a.storage_file_id <> ''",
     size_column="size_bytes",
@@ -396,6 +431,7 @@ class FileAttachmentEnrichmentRunner:
         now: Callable[[], datetime] | None = None,
         context_builder: Callable[[Any, Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
         retry_terminal: bool = False,
+        force_prompt_version: bool = False,
     ) -> None:
         self._source = source
         self._warehouse = warehouse
@@ -413,6 +449,9 @@ class FileAttachmentEnrichmentRunner:
         # unreadable/unsupported, for use right after the preparation pipeline
         # learns a new format. Off by default so terminal really means terminal.
         self._retry_terminal = retry_terminal
+        # Off by default so bumping prompt_version only applies to new items
+        # and never triggers a corpus-wide backfill.
+        self._force_prompt_version = force_prompt_version
         self._now = now or (lambda: datetime.now(tz=UTC))
         # Optional (warehouse, candidate) -> mapping hook: sources that know
         # more than the blob (photos: capture time, GPS, nearby calendar
@@ -438,6 +477,7 @@ class FileAttachmentEnrichmentRunner:
             max_error_attempts=self._max_error_attempts,
             error_window_days=self._error_window_days,
             retry_terminal=self._retry_terminal,
+            force_prompt_version=self._force_prompt_version,
         )
         enriched = 0
         not_useful = 0
@@ -537,7 +577,9 @@ class FileAttachmentEnrichmentRunner:
             model=self._model,
             input_files={image_name: image},
         )
-        result = self._agent.run(request)
+        # The agent gets the read-only `pdw` CLI through the per-run proxy, to
+        # ground names, events and the parent message against the warehouse.
+        result = self._agent.run_with_pdw(request)
         self._record_agent_result(result)
         if result.status != "completed":
             raise RuntimeError(result.error or f"agent run {result.run_id} failed")
@@ -823,7 +865,13 @@ def _error_window_clause(
     return "", []
 
 
-def _candidate_query(source: FileEnrichmentSource, *, projection: str, tail: str) -> str:
+def _candidate_query(
+    source: FileEnrichmentSource,
+    *,
+    projection: str,
+    tail: str,
+    force_prompt_version: bool = False,
+) -> str:
     """Build a candidate-selection query for ``source``.
 
     ``projection`` is the SELECT list of the inner per-attachment scan and
@@ -831,6 +879,11 @@ def _candidate_query(source: FileEnrichmentSource, *, projection: str, tail: str
     ``LIMIT 1`` existence probe). Image/PDF eligibility, the stored predicate,
     the attempt-budget join, and the not-yet-enriched guard are identical across
     sources; only the table, column names, and PDF rule vary.
+
+    By default (``force_prompt_version=False``), any prior completed agent
+    enrichment for the same bytes under the same provider satisfies completion
+    so bumping ``prompt_version`` only applies to new items and never triggers
+    a backfill over historical items.
     """
     sha = source.sha_column
     filename = source.filename_column
@@ -841,6 +894,11 @@ def _candidate_query(source: FileEnrichmentSource, *, projection: str, tail: str
         pdf_clause = f"({pdf_is_match} AND COALESCE(det.text_extraction_status, '') = ANY(%s))"
     else:
         pdf_clause = pdf_is_match
+    done_prompt_clause = (
+        "AND done.ai_prompt_version = %s"
+        if force_prompt_version
+        else "AND done.ai_prompt_version <> ''"
+    )
     return f"""
         WITH failed_runs AS (
             SELECT subject_id, count(*) AS error_attempts
@@ -874,7 +932,7 @@ def _candidate_query(source: FileEnrichmentSource, *, projection: str, tail: str
               FROM {ENRICHMENT_TABLE} done
               WHERE done.content_sha256 = a.{sha}
                 AND done.ai_provider = %s
-                AND done.ai_prompt_version = %s
+                {done_prompt_clause}
                 AND done.text_extraction_status = ANY(%s)
           )
           {{terminal_exclusion_sql}}
@@ -883,7 +941,12 @@ def _candidate_query(source: FileEnrichmentSource, *, projection: str, tail: str
 
 
 def _terminal_exclusion_clause(
-    sha_column: str, *, provider: str, prompt_version: str, retry_terminal: bool
+    sha_column: str,
+    *,
+    provider: str,
+    prompt_version: str,
+    retry_terminal: bool,
+    force_prompt_version: bool = False,
 ) -> tuple[str, list[Any]]:
     """SQL + params retiring attachments with a terminal classification.
 
@@ -900,16 +963,28 @@ def _terminal_exclusion_clause(
     """
     if retry_terminal:
         return "", []
+    if force_prompt_version:
+        return (
+            f"""AND NOT EXISTS (
+                  SELECT 1
+                  FROM {ENRICHMENT_TABLE} terminal
+                  WHERE terminal.content_sha256 = a.{sha_column}
+                    AND terminal.ai_provider = %s
+                    AND terminal.ai_prompt_version = %s
+                    AND terminal.text_extraction_status = ANY(%s)
+              )""",
+            [provider, prompt_version, list(TERMINAL_STATUSES)],
+        )
     return (
         f"""AND NOT EXISTS (
               SELECT 1
               FROM {ENRICHMENT_TABLE} terminal
               WHERE terminal.content_sha256 = a.{sha_column}
                 AND terminal.ai_provider = %s
-                AND terminal.ai_prompt_version = %s
+                AND terminal.ai_prompt_version <> ''
                 AND terminal.text_extraction_status = ANY(%s)
           )""",
-        [provider, prompt_version, list(TERMINAL_STATUSES)],
+        [provider, list(TERMINAL_STATUSES)],
     )
 
 
@@ -921,6 +996,7 @@ def _candidate_params(
     max_error_attempts: int,
     error_window_params: list[Any],
     terminal_params: list[Any],
+    force_prompt_version: bool = False,
 ) -> list[Any]:
     params: list[Any] = [
         source.task_type,
@@ -933,7 +1009,10 @@ def _candidate_params(
     if source.pdf_requires_prior_extraction:
         params.append(list(PDF_VISION_SOURCE_STATUSES))
     params.append(list(AMBIGUOUS_MIME_TYPES))
-    params.extend([provider, prompt_version, list(COMPLETED_STATUSES)])
+    if force_prompt_version:
+        params.extend([provider, prompt_version, list(COMPLETED_STATUSES)])
+    else:
+        params.extend([provider, list(COMPLETED_STATUSES)])
     params.extend(terminal_params)
     return params
 
@@ -948,15 +1027,17 @@ def load_file_enrichment_candidates(
     max_error_attempts: int = DEFAULT_ATTACHMENT_ENRICHMENT_MAX_ERROR_ATTEMPTS,
     error_window_days: int = DEFAULT_ATTACHMENT_ENRICHMENT_ERROR_WINDOW_DAYS,
     retry_terminal: bool = False,
+    force_prompt_version: bool = False,
 ) -> list[dict[str, Any]]:
     """Image (or scanned-PDF) attachments stored in the object store that have
-    no completed agent enrichment for this provider/prompt identity."""
+    no completed agent enrichment yet."""
     error_window_sql, error_window_params = _error_window_clause(error_window_days)
     terminal_exclusion_sql, terminal_params = _terminal_exclusion_clause(
         source.sha_column,
         provider=provider,
         prompt_version=prompt_version,
         retry_terminal=retry_terminal,
+        force_prompt_version=force_prompt_version,
     )
     columns = (
         "account",
@@ -988,6 +1069,7 @@ def load_file_enrichment_candidates(
         source,
         projection=projection,
         tail=f"ORDER BY a.{source.sha_column}, a.{source.order_column} DESC",
+        force_prompt_version=force_prompt_version,
     ).format(error_window_sql=error_window_sql, terminal_exclusion_sql=terminal_exclusion_sql)
     params = _candidate_params(
         source,
@@ -996,6 +1078,7 @@ def load_file_enrichment_candidates(
         max_error_attempts=max_error_attempts,
         error_window_params=error_window_params,
         terminal_params=terminal_params,
+        force_prompt_version=force_prompt_version,
     )
     if limit_sql:
         params.append(int(limit))
@@ -1022,6 +1105,7 @@ def has_file_enrichment_candidate(
     max_error_attempts: int = DEFAULT_ATTACHMENT_ENRICHMENT_MAX_ERROR_ATTEMPTS,
     error_window_days: int = DEFAULT_ATTACHMENT_ENRICHMENT_ERROR_WINDOW_DAYS,
     retry_terminal: bool = False,
+    force_prompt_version: bool = False,
 ) -> bool:
     """Return whether at least one stored attachment needs agent enrichment."""
     error_window_sql, error_window_params = _error_window_clause(error_window_days)
@@ -1030,11 +1114,13 @@ def has_file_enrichment_candidate(
         provider=provider,
         prompt_version=prompt_version,
         retry_terminal=retry_terminal,
+        force_prompt_version=force_prompt_version,
     )
     query = _candidate_query(
         source,
         projection="SELECT 1",
         tail="LIMIT 1",
+        force_prompt_version=force_prompt_version,
     ).format(error_window_sql=error_window_sql, terminal_exclusion_sql=terminal_exclusion_sql)
     params = _candidate_params(
         source,
@@ -1043,6 +1129,7 @@ def has_file_enrichment_candidate(
         max_error_attempts=max_error_attempts,
         error_window_params=error_window_params,
         terminal_params=terminal_params,
+        force_prompt_version=force_prompt_version,
     )
     rows = warehouse._query(query, tuple(params))
     return bool(rows)
@@ -1180,8 +1267,74 @@ def attachment_vision_schema() -> dict[str, Any]:
     }
 
 
+def _parse_utc_timestamp(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        ts = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    elif isinstance(value, str) and value.strip():
+        raw = value.strip()
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        try:
+            ts = datetime.fromisoformat(raw)
+        except ValueError:
+            return None
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=UTC)
+    else:
+        return None
+    if ts <= datetime(1970, 1, 2, tzinfo=UTC):
+        return None
+    return ts.astimezone(UTC)
+
+
+def attachment_parent_timeline_lookup_sql(candidate: Mapping[str, Any]) -> str:
+    """Build a valid, time-bounded `timeline.events` JSONB lookup for one attachment's parent.
+
+    `timeline.events.source_pk` is `jsonb`, not text, so each source uses its
+    exact `source_table` and JSONB key (`source_pk->>'message_id'`, `note_id`,
+    or `scan_id`) plus a time bound around `occurred_at` when available so the
+    query rides the `(source, occurred_at DESC, seq DESC)` index.
+    """
+    source = str(candidate.get("source") or "").strip()
+    parent_id = str(candidate.get("parent_id") or "").strip()
+    spec = ATTACHMENT_TIMELINE_PARENT_LOOKUP.get(source)
+    if spec is None or not parent_id:
+        return ""
+    source_table, pk_key, window_days = spec
+    escaped_parent_id = parent_id.replace("'", "''")
+    clauses = [
+        f"source = '{source}'",
+        f"source_table = '{source_table}'",
+        f"source_pk->>'{pk_key}' = '{escaped_parent_id}'",
+    ]
+    occurred = _parse_utc_timestamp(candidate.get("occurred_at"))
+    if occurred is not None:
+        start = (occurred - timedelta(days=window_days)).isoformat()
+        end = (occurred + timedelta(days=window_days)).isoformat()
+        clauses.append(f"occurred_at BETWEEN TIMESTAMPTZ '{start}' AND TIMESTAMPTZ '{end}'")
+    where_sql = " AND ".join(clauses)
+    return (
+        "SELECT adapter, event_id, occurred_at, actor, title, snippet, context, source_table, source_pk "
+        f"FROM timeline.events WHERE {where_sql} ORDER BY occurred_at DESC LIMIT 5"
+    )
+
+
 def attachment_vision_instructions(source_label: str) -> str:
-    return f"""Extract searchable metadata from this real {source_label} image.
+    pdw_block = (
+        "\n\nThe `pdw` CLI is on PATH and authenticated to a read-only personal data warehouse. "
+        "After viewing the image, if this is a real document, screenshot, letter, flyer, chart, or photo "
+        "(not a decorative icon, tracking pixel, or simple brand logo) AND either `attachment_context` "
+        "identifies a parent email/message/note or the image contains names, organizations, places, or "
+        "events whose spelling or context would benefit from grounding, run 1-2 quick read-only `pdw` "
+        "lookups: run `attachment_context.parent_lookup_sql` with `pdw sql` to read the parent event "
+        "(note that `timeline.events.source_pk` is `jsonb`, queried via `source_pk->>'<key>'` with a "
+        "time bound on `occurred_at`, never `source_pk = '<id>'`), or run "
+        "`pdw search --priority self,direct,cc '<term>'` for visible names, projects, or events. "
+        "Skip `pdw` for blank/decorative images or simple logos. Use PDW only to ground context and "
+        "verify spellings — never invent details or override what is visibly printed in the image."
+    )
+    return (
+        f"""Extract searchable metadata from this real {source_label} image.
 
 Look at the image first: extract titles, headings, bullets, labels, legends, names, dates, orgs, brands, numbers, and calls to action before writing a caption. For charts, include axis labels, legends, and visible values. For logos and wordmarks, inspect every text region, including small text at the bottom or edges, and include the full visible phrase rather than only the largest words. For photos, briefly describe people, setting, activity, and objects, and extract readable signs/posters/slides.
 
@@ -1192,6 +1345,32 @@ Never claim the image is a placeholder or app interface unless a literal placeho
 Keep the output concise: prefer at most 12 visible_text chunks, 10 entities, 10 search_keywords, and 5 uncertainties, while still preserving all important names, titles, dates, numbers, and readable sign/poster text.
 
 Use false for is_useful only for blank/decorative/tracking images or literal placeholders with no useful visible text. Do not invent details."""
+        + pdw_block
+    )
+
+
+def _attachment_context_payload(candidate: Mapping[str, Any]) -> dict[str, Any] | None:
+    source = str(candidate.get("source") or "").strip()
+    parent_id = str(candidate.get("parent_id") or "").strip()
+    attachment_id = str(candidate.get("attachment_id") or "").strip()
+    occurred_at = candidate.get("occurred_at")
+    occurred_at_utc = (
+        occurred_at.astimezone(UTC).isoformat()
+        if isinstance(occurred_at, datetime)
+        else str(occurred_at or "").strip()
+    )
+    if not any((source, parent_id, attachment_id, occurred_at_utc)):
+        return None
+    payload: dict[str, Any] = {
+        "source": source,
+        "parent_id": parent_id,
+        "attachment_id": attachment_id,
+        "occurred_at_utc": occurred_at_utc,
+    }
+    lookup_sql = attachment_parent_timeline_lookup_sql(candidate)
+    if lookup_sql:
+        payload["parent_lookup_sql"] = lookup_sql
+    return payload
 
 
 def attachment_vision_prompt(
@@ -1209,6 +1388,16 @@ def attachment_vision_prompt(
     # guess the expansion and drop the "inputs/" segment, opening a nonexistent
     # "<workdir>/attachment.jpg". A concrete relative path needs no expansion.
     relative_image_path = f"{DEFAULT_AGENT_INPUTS_DIR_NAME}/{image_name}"
+    attachment_context = _attachment_context_payload(candidate)
+    has_parent_lookup = "parent_lookup_sql" in (attachment_context or {})
+    runtime_notes = [
+        "You are running as a one-off CLI agent inside an isolated Docker container.",
+        "You MUST actually view the image before producing output; never answer from the filename alone.",
+        "The final answer must be valid JSON matching final_output_contract.schema.",
+        "The read-only `pdw` CLI is available on PATH for targeted warehouse context lookups "
+        + ("(e.g. `pdw sql` with `attachment_context.parent_lookup_sql` or " if has_parent_lookup else "(e.g. ")
+        + "`pdw search --priority self,direct,cc '<term>'`).",
+    ]
     payload = {
         "task": f"Extract searchable metadata from one {source_label} image.",
         "image": {
@@ -1229,11 +1418,8 @@ def attachment_vision_prompt(
             "schema": attachment_vision_schema(),
         },
         **({"capture_context": dict(context)} if context else {}),
-        "agent_runtime_notes": [
-            "You are running as a one-off CLI agent inside an isolated Docker container.",
-            "You MUST actually view the image before producing output; never answer from the filename alone.",
-            "The final answer must be valid JSON matching final_output_contract.schema.",
-        ],
+        **({"attachment_context": attachment_context} if attachment_context else {}),
+        "agent_runtime_notes": runtime_notes,
     }
     return json.dumps(payload, sort_keys=True)
 

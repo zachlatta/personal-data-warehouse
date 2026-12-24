@@ -285,15 +285,15 @@ def test_photo_canonical_renditions_feed_the_enrichment_candidate_query(warehous
     # context builder can join back to the asset.
     assert found[0]["photo_id"] == "ph1"
 
-    # A completed enrichment for the thumbnail sha removes the candidate: one
-    # vision pass per logical photo.
+    # A completed enrichment from an earlier prompt version also removes the
+    # candidate so bumping prompt_version only applies to new photos.
     warehouse._command(
         """
         INSERT INTO @file_attachment_enrichments (content_sha256, ai_provider, ai_model,
                                                  ai_prompt_version, text, text_extraction_status, updated_at)
-        VALUES ('sha-thumb', 'agent_codex', 'm', %s, 'caption', 'agent_ok', %s)
+        VALUES ('sha-thumb', 'agent_codex', 'm', 'photo-agent-v2', 'caption', 'agent_ok', %s)
         """,
-        (PHOTOS_SOURCE.prompt_version, _TS),
+        (_TS,),
     )
     assert candidates() == []
 

@@ -119,9 +119,9 @@ class FakeAgent:
         self.status = status
         self.error = error
         self.requests: list[AgentRunRequest] = []
+        self.pdw_requests: list[AgentRunRequest] = []
 
-    def run(self, request: AgentRunRequest) -> AgentRunResult:
-        self.requests.append(request)
+    def _make_result(self, request: AgentRunRequest) -> AgentRunResult:
         now = datetime(2026, 6, 11, 12, 0, tzinfo=UTC)
         return AgentRunResult(
             run_id=request.run_id,
@@ -140,6 +140,15 @@ class FakeAgent:
             events=[],
         )
 
+    def run(self, request: AgentRunRequest) -> AgentRunResult:
+        self.requests.append(request)
+        return self._make_result(request)
+
+    def run_with_pdw(self, request: AgentRunRequest, **_kwargs) -> AgentRunResult:
+        self.requests.append(request)
+        self.pdw_requests.append(request)
+        return self._make_result(request)
+
 
 def png_bytes(size: tuple[int, int] = (32, 32)) -> bytes:
     output = BytesIO()
@@ -153,9 +162,18 @@ def heic_bytes(size: tuple[int, int] = (32, 32)) -> bytes:
     return output.getvalue()
 
 
-def candidate_row(content: bytes, *, filename: str = "logo.png", mime_type: str = "image/png") -> tuple:
+def candidate_row(
+    content: bytes,
+    *,
+    filename: str = "logo.png",
+    mime_type: str = "image/png",
+    source: str = "gmail",
+    parent_id: str = "msg-1",
+    attachment_id: str = "att-1",
+    occurred_at: datetime | None = None,
+) -> tuple:
     return (
-        "zach@example.com",
+        "user@example.com",
         hashlib.sha256(content).hexdigest(),
         filename,
         mime_type,
@@ -165,6 +183,10 @@ def candidate_row(content: bytes, *, filename: str = "logo.png", mime_type: str 
         "drive-file-id",
         "https://drive.example/x",
         "unsupported",
+        source,
+        parent_id,
+        attachment_id,
+        occurred_at or datetime(2026, 6, 11, 12, 0, tzinfo=UTC),
     )
 
 
@@ -289,21 +311,22 @@ def test_runner_uses_source_identity_for_whatsapp_media() -> None:
     summary = make_runner(warehouse, agent, FakeObjectStore(content), source=WHATSAPP_SOURCE).sync(limit=10)
 
     assert summary.attachments_enriched == 1
+    assert len(agent.pdw_requests) == 1
     request = agent.requests[0]
     # The WhatsApp source carries its own task_type + prompt_version so its agent
     # runs and enrichment rows are scoped independently from Gmail's.
     assert request.task_type == WHATSAPP_SOURCE.task_type == "whatsapp_media_enrichment"
-    assert request.prompt_version == WHATSAPP_SOURCE.prompt_version == "whatsapp-media-agent-v1"
+    assert request.prompt_version == WHATSAPP_SOURCE.prompt_version == "whatsapp-media-agent-v2"
     assert warehouse.agent_runs[0]["task_type"] == "whatsapp_media_enrichment"
     row = warehouse.enrichment_rows[0]
-    assert row["ai_prompt_version"] == "whatsapp-media-agent-v1"
+    assert row["ai_prompt_version"] == "whatsapp-media-agent-v2"
     assert "WhatsApp media attachment" in row["ai_prompt"]
     assert "SPACEX" in row["text"]
 
 
 def test_runner_uses_source_identity_for_apple_messages() -> None:
     content = png_bytes()
-    warehouse = FakeWarehouse([candidate_row(content)])
+    warehouse = FakeWarehouse([candidate_row(content, source="apple_messages")])
     agent = FakeAgent(useful_output())
 
     summary = make_runner(
@@ -311,14 +334,15 @@ def test_runner_uses_source_identity_for_apple_messages() -> None:
     ).sync(limit=10)
 
     assert summary.attachments_enriched == 1
+    assert len(agent.pdw_requests) == 1
     request = agent.requests[0]
     # The Apple Messages source carries its own task_type + prompt_version so its
     # agent runs and enrichment rows are scoped independently from Gmail/WhatsApp.
     assert request.task_type == APPLE_MESSAGES_SOURCE.task_type == "apple_messages_attachment_enrichment"
-    assert request.prompt_version == APPLE_MESSAGES_SOURCE.prompt_version == "apple-messages-attachment-agent-v1"
+    assert request.prompt_version == APPLE_MESSAGES_SOURCE.prompt_version == "apple-messages-attachment-agent-v2"
     assert warehouse.agent_runs[0]["task_type"] == "apple_messages_attachment_enrichment"
     row = warehouse.enrichment_rows[0]
-    assert row["ai_prompt_version"] == "apple-messages-attachment-agent-v1"
+    assert row["ai_prompt_version"] == "apple-messages-attachment-agent-v2"
     assert "iMessage attachment" in row["ai_prompt"]
     assert "SPACEX" in row["text"]
 
@@ -573,8 +597,9 @@ def test_candidate_completion_identity_ignores_model() -> None:
 )
 @pytest.mark.parametrize("error_window_days", [14, 0])
 @pytest.mark.parametrize("retry_terminal", [False, True])
+@pytest.mark.parametrize("force_prompt_version", [False, True])
 def test_candidate_query_placeholder_count_matches_params(
-    source, error_window_days, retry_terminal
+    source, error_window_days, retry_terminal, force_prompt_version
 ) -> None:
     # Guards against parameter/placeholder drift across the several %s groups
     # (cap CTE, eligibility, completed-exclusion, terminal-exclusion, window,
@@ -588,9 +613,15 @@ def test_candidate_query_placeholder_count_matches_params(
         limit=5,
         error_window_days=error_window_days,
         retry_terminal=retry_terminal,
+        force_prompt_version=force_prompt_version,
     )
     sql, params = warehouse.queries[0]
     assert sql.count("%s") == len(params)
+    if force_prompt_version:
+        assert "done.ai_prompt_version = %s" in sql
+    else:
+        assert "done.ai_prompt_version <> ''" in sql
+        assert "done.ai_prompt_version = %s" not in sql
 
 
 @pytest.mark.parametrize(
@@ -692,6 +723,40 @@ def test_attachment_vision_prompt_points_agent_at_input_file() -> None:
     assert payload["image"]["original_filename"] == "logo.png"
     assert payload["final_output_contract"]["schema"] == attachment_vision_schema()
     assert "view_image" in payload["image"]["how_to_view"]
+    assert "pdw" in payload["instructions"]
+
+
+def test_attachment_vision_prompt_includes_attachment_context_and_pdw_guidance() -> None:
+    prompt = attachment_vision_prompt(
+        image_name="attachment.jpg",
+        candidate={
+            "filename": "flyer.png",
+            "mime_type": "image/png",
+            "source": "gmail",
+            "parent_id": "msg-123",
+            "attachment_id": "att-456",
+            "occurred_at": datetime(2026, 6, 11, 15, 30, tzinfo=UTC),
+        },
+        source_label="Gmail attachment",
+    )
+    payload = json.loads(prompt)
+    ctx = payload["attachment_context"]
+    assert ctx["source"] == "gmail"
+    assert ctx["parent_id"] == "msg-123"
+    assert ctx["attachment_id"] == "att-456"
+    assert ctx["occurred_at_utc"] == "2026-06-11T15:30:00+00:00"
+    assert "source_table = 'gmail_messages'" in ctx["parent_lookup_sql"]
+    assert "source_pk->>'message_id' = 'msg-123'" in ctx["parent_lookup_sql"]
+    assert "occurred_at BETWEEN TIMESTAMPTZ" in ctx["parent_lookup_sql"]
+    assert "source_pk = '" not in ctx["parent_lookup_sql"]
+    assert "source_pk->>" in payload["instructions"]
+    assert any("parent_lookup_sql" in note for note in payload["agent_runtime_notes"])
+
+    # A photo has no parent event, so its notes must not point at a missing field.
+    photo = json.loads(attachment_vision_prompt(image_name="attachment.jpg", candidate={"filename": "p.jpg"}))
+    assert "attachment_context" not in photo
+    assert any("pdw search" in note for note in photo["agent_runtime_notes"])
+    assert not any("parent_lookup_sql" in note for note in photo["agent_runtime_notes"])
 
 
 def test_validate_attachment_vision_result_flags_bad_shapes() -> None:
@@ -741,3 +806,153 @@ def test_attachment_storage_ref_uses_storage_columns() -> None:
         "storage_file_id": "f",
         "storage_url": "u",
     }
+
+
+def test_attachment_parent_timeline_lookup_sql_executes_against_timeline_events_for_every_source() -> None:
+    from personal_data_warehouse.file_attachment_enrichment import (
+        ATTACHMENT_TIMELINE_PARENT_LOOKUP,
+        SCANS_SOURCE,
+    )
+    from personal_data_warehouse.postgres import PostgresWarehouse
+    from tests.conftest import cleanup_test_warehouse, make_test_schema
+    from tests.test_marts_layering import _postgres_url
+
+    ts = datetime(2026, 6, 11, 15, 30, tzinfo=UTC)
+    wh = PostgresWarehouse(_postgres_url(), schema=make_test_schema("att_parent_sql"))
+    try:
+        wh.ensure_timeline_tables()
+        seeded = [
+            (
+                GMAIL_SOURCE,
+                "gmail_email",
+                "user@example.com|msg-g-1",
+                "gmail",
+                "email",
+                "gmail_messages",
+                {"account": "user@example.com", "message_id": "msg-g-1"},
+                "msg-g-1",
+                "sender@example.com",
+                "Q3 Budget Flyer",
+            ),
+            (
+                WHATSAPP_SOURCE,
+                "whatsapp_message",
+                "user@example.com|chat-1|msg-w-1",
+                "whatsapp",
+                "message",
+                "whatsapp_messages",
+                {"account": "user@example.com", "chat_id": "chat-1", "message_id": "msg-w-1"},
+                "msg-w-1",
+                "Alex Example",
+                "Dinner photo",
+            ),
+            (
+                APPLE_MESSAGES_SOURCE,
+                "apple_message",
+                "user@example.com|msg-im-1",
+                "apple_messages",
+                "message",
+                "apple_messages",
+                {"account": "user@example.com", "message_id": "msg-im-1"},
+                "msg-im-1",
+                "Jordan Example",
+                "Reservation screenshot",
+            ),
+            (
+                APPLE_NOTES_SOURCE,
+                "apple_note_revision",
+                "user@example.com|note-1|rev-1",
+                "apple_notes",
+                "note_edit",
+                "apple_note_revisions",
+                {"account": "user@example.com", "note_id": "note-1", "revision_id": "rev-1"},
+                "note-1",
+                "me",
+                "Trip checklist",
+            ),
+            (
+                SCANS_SOURCE,
+                "scan_document",
+                "user@example.com|scan-1",
+                "scans",
+                "scan",
+                "scan_documents",
+                {"account": "user@example.com", "scan_id": "scan-1"},
+                "scan-1",
+                "me",
+                "Color scan, 1 page",
+            ),
+        ]
+        assert {row[3] for row in seeded} == set(ATTACHMENT_TIMELINE_PARENT_LOOKUP)
+
+        for _, adapter, event_id, source, kind, source_table, source_pk, _, actor, title in seeded:
+            wh._command(
+                """
+                INSERT INTO @timeline_events (
+                    adapter, event_id, source, kind, priority, occurred_at, end_ts,
+                    actor, title, snippet, context, source_table, source_pk,
+                    metadata, ingest_ts, first_seen_at, updated_at, search_text
+                ) VALUES (
+                    %s, %s, %s, %s, 'direct', %s, %s,
+                    %s, %s, %s, 'ctx', %s, %s::jsonb,
+                    '{}'::jsonb, %s, %s, %s, %s
+                )
+                """,
+                (
+                    adapter,
+                    event_id,
+                    source,
+                    kind,
+                    ts,
+                    ts,
+                    actor,
+                    title,
+                    f"snippet for {title}",
+                    source_table,
+                    json.dumps(source_pk),
+                    ts,
+                    ts,
+                    ts,
+                    title,
+                ),
+            )
+
+        for src_desc, adapter, event_id, source, _, source_table, source_pk, parent_id, actor, title in seeded:
+            prompt = attachment_vision_prompt(
+                image_name="attachment.jpg",
+                candidate={
+                    "filename": "item.png",
+                    "mime_type": "image/png",
+                    "source": source,
+                    "parent_id": parent_id,
+                    "attachment_id": f"att-{parent_id}",
+                    "occurred_at": ts,
+                },
+                source_label=src_desc.label,
+            )
+            payload = json.loads(prompt)
+            sql = payload["attachment_context"]["parent_lookup_sql"]
+            assert "FROM timeline.events" in sql
+            # Execute the exact taught SQL against the seeded Postgres timeline_events table.
+            executable_sql = sql.replace("FROM timeline.events", "FROM @timeline_events", 1)
+            rows = wh._query_dicts(executable_sql)
+            assert len(rows) == 1, f"{source}: {sql}"
+            assert rows[0]["adapter"] == adapter
+            assert rows[0]["event_id"] == event_id
+            assert rows[0]["actor"] == actor
+            assert rows[0]["title"] == title
+            assert rows[0]["source_table"] == source_table
+            assert rows[0]["source_pk"] == source_pk
+    finally:
+        cleanup_test_warehouse(wh)
+
+
+def test_attachment_parent_timeline_lookup_sql_handles_quotes_and_missing_timestamp() -> None:
+    from personal_data_warehouse.file_attachment_enrichment import attachment_parent_timeline_lookup_sql
+
+    sql = attachment_parent_timeline_lookup_sql(
+        {"source": "gmail", "parent_id": "msg-'quoted'", "occurred_at": None}
+    )
+    assert "source_pk->>'message_id' = 'msg-''quoted'''" in sql
+    assert "occurred_at BETWEEN" not in sql
+    assert attachment_parent_timeline_lookup_sql({"source": "unknown", "parent_id": "x"}) == ""

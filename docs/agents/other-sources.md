@@ -113,7 +113,8 @@ are: the `whatsapp_media_enrichment` asset (`defs/whatsapp_media_enrichment.py`)
 vision pipeline, and upserts the structured text into the shared `file_attachment_enrichments`
 table — the renamed, source-agnostic successor to `gmail_attachment_enrichments` that both Gmail
 and WhatsApp write to (keyed by `content_sha256` + `ai_provider`/`ai_model`/`ai_prompt_version`,
-each source under its own `task_type`/`prompt_version`). The runner, image prep, agent prompt,
+each source under its own `task_type`/`prompt_version`; bytes already finished under any prompt
+version or source are not read again unless the runner gets `force_prompt_version=True`). The runner, image prep, agent prompt,
 and candidate query all live in `file_attachment_enrichment.py`; each source is a
 `FileEnrichmentSource` descriptor. That enrichment text is folded into the parent WhatsApp
 message's timeline search document and surfaced by `search_text()` under `source = 'whatsapp'`.
