@@ -340,7 +340,7 @@ func (s *Service) executeFull(
 			s.logger.InfoContext(ctx, "sql corrected", "question", question, "sql", sql, "error", err, "corrected_sql", corrected.sql, "corrections", corrected.notes)
 			resp.Hint = s.sqlUsageHint(ctx, corrected.sql)
 		} else {
-			resp.Error = s.queryErrorMessage(ctx, err.Error(), sql) + s.correctionErrorSuffix(ctx, corrected)
+			resp.Error = s.queryErrorMessage(ctx, err.Error(), sql) + s.correctionErrorSuffix(ctx, sql, corrected)
 		}
 	}
 	if resp.Error != "" {
@@ -711,6 +711,49 @@ func csvValue(value any) string {
 // that scales is answering each miss with the columns that do exist instead of
 // sending the caller back to the catalog.
 func (s *Service) queryErrorMessage(ctx context.Context, message, sql string) string {
+	return s.queryErrorMessageSkippingColumns(ctx, message, sql, nil)
+}
+
+var missingColumnInErrorRe = regexp.MustCompile(`column (?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_$.]*)) does not exist`)
+
+func missingColumnFromError(message string) (qualifier, column string) {
+	match := missingColumnInErrorRe.FindStringSubmatch(message)
+	if match == nil {
+		col := strings.ToLower(quotedIdentifier(message))
+		if idx := strings.LastIndex(col, "."); idx >= 0 {
+			return col[:idx], col[idx+1:]
+		}
+		return "", col
+	}
+	raw := strings.ToLower(match[1] + match[2])
+	if idx := strings.LastIndex(raw, "."); idx >= 0 {
+		return raw[:idx], raw[idx+1:]
+	}
+	return "", raw
+}
+
+// relationsForAlias returns the known relations bound to alias anywhere in sql.
+func relationsForAlias(sql, alias string) []tableRef {
+	if alias == "" {
+		return nil
+	}
+	tokens := tokenizeSQL(sql)
+	byGroup := map[int][]int{}
+	for j, token := range tokens {
+		byGroup[token.parent] = append(byGroup[token.parent], j)
+	}
+	var refs []tableRef
+	for _, members := range byGroup {
+		for _, item := range fromItems(tokens, members) {
+			if item.known && item.alias == alias && !slices.Contains(refs, item.ref) {
+				refs = append(refs, item.ref)
+			}
+		}
+	}
+	return refs
+}
+
+func (s *Service) queryErrorMessageSkippingColumns(ctx context.Context, message, sql string, alreadyListed []tableRef) string {
 	out := queryErrorWithHint(message, sql)
 	if !strings.Contains(message, "42703") {
 		return out
@@ -719,37 +762,52 @@ func (s *Service) queryErrorMessage(ctx context.Context, message, sql string) st
 	if len(refs) == 0 || len(refs) > maxHintRelations {
 		return out
 	}
-	missing := strings.ToLower(quotedIdentifier(message))
-	if idx := strings.LastIndex(missing, "."); idx >= 0 {
-		missing = missing[idx+1:]
-	}
+	qualifier, missing := missingColumnFromError(message)
+	hintRefs := relationsForAlias(sql, qualifier)
 	parts := make([]string, 0, len(refs))
 	similar := make([]string, 0, 4)
+	addSimilar := func(candidate string) {
+		if !slices.Contains(similar, candidate) {
+			similar = append(similar, candidate)
+		}
+	}
 	for _, ref := range refs {
 		columns := s.relationColumnNames(ctx, ref)
 		if len(columns) == 0 {
 			continue
 		}
-		for _, column := range similarColumns(missing, columns) {
-			similar = append(similar, ref.DisplayName()+"."+column)
-		}
-		if strings.EqualFold(missing, "id") {
-			if column := relationKeyColumn(ref.Name, columns); column != "" {
-				similar = append(similar, ref.DisplayName()+"."+column)
+		if len(hintRefs) == 0 || slices.Contains(hintRefs, ref) {
+			if listed, ok := listedSynonyms(ref, missing); ok {
+				for _, col := range listed {
+					if slices.Contains(columns, col) {
+						addSimilar(ref.DisplayName() + "." + col)
+					}
+				}
+			} else if syn := columnSynonyms(ref, missing, columns); len(syn) > 0 {
+				for _, col := range syn {
+					addSimilar(ref.DisplayName() + "." + col)
+				}
+			} else {
+				for _, column := range similarColumns(missing, columns) {
+					addSimilar(ref.DisplayName() + "." + column)
+				}
 			}
 		}
-		if len(columns) > maxHintColumns {
-			columns = append(columns[:maxHintColumns:maxHintColumns], "...")
+		if !slices.Contains(alreadyListed, ref) {
+			displayCols := columns
+			if len(displayCols) > maxHintColumns {
+				displayCols = append(append([]string(nil), displayCols[:maxHintColumns]...), "...")
+			}
+			parts = append(parts, fmt.Sprintf("columns on %s: %s", ref.DisplayName(), strings.Join(displayCols, ", ")))
 		}
-		parts = append(parts, fmt.Sprintf("columns on %s: %s", ref.DisplayName(), strings.Join(columns, ", ")))
-	}
-	if len(parts) == 0 {
-		return out
 	}
 	if len(similar) > 0 {
 		out += " (did you mean " + strings.Join(similar, " / ") + "?)"
 	}
-	return out + " (" + strings.Join(parts, "; ") + ")"
+	if len(parts) > 0 {
+		out += " (" + strings.Join(parts, "; ") + ")"
+	}
+	return out
 }
 
 // relationKeyColumn is the <singular>_id column a relation is keyed by
@@ -773,6 +831,47 @@ func relationKeyColumn(relation string, columns []string) string {
 	return ""
 }
 
+type columnKind int
+
+const (
+	columnKindOther columnKind = iota
+	columnKindID
+	columnKindTime
+	columnKindBool
+)
+
+// columnSemanticKind classifies a column name by its standard warehouse naming
+// convention so similarColumns does not suggest a timestamp for an id
+// (message_id -> message_at), a boolean for a timestamp (sent_at -> is_sent),
+// or an id for a name or type (event_type -> event_id, user_name -> user_id).
+func columnSemanticKind(name string) columnKind {
+	if strings.HasPrefix(name, "is_") || strings.HasPrefix(name, "has_") {
+		return columnKindBool
+	}
+	if name == "id" || name == "uuid" || name == "key" ||
+		strings.HasSuffix(name, "_id") || strings.HasSuffix(name, "_uuid") || strings.HasSuffix(name, "_jid") || strings.HasSuffix(name, "_key") {
+		return columnKindID
+	}
+	if name == "ts" || name == "timestamp" || name == "time" || name == "date" || name == "datetime" ||
+		strings.HasSuffix(name, "_at") || strings.HasSuffix(name, "_ts") || strings.HasSuffix(name, "_time") ||
+		strings.HasSuffix(name, "_date") || strings.HasSuffix(name, "_datetime") {
+		return columnKindTime
+	}
+	return columnKindOther
+}
+
+func compatibleColumnKinds(missingKind, colKind columnKind, want, have map[string]bool) bool {
+	if missingKind == colKind {
+		return true
+	}
+	// A bare flag guess like `deleted` matches `is_deleted`, while a timestamp
+	// (`sent_at`) or multi-word name never matches an `is_*` flag.
+	if missingKind == columnKindOther && colKind == columnKindBool {
+		return len(want) > 0 && len(want) == len(have) && wordsSubset(want, have)
+	}
+	return false
+}
+
 // similarColumns names the real columns that share the missing name's words:
 // one is the other with a word added or dropped (operation_type -> operation,
 // value -> point_value, account_name -> account and name), or the same words
@@ -785,7 +884,8 @@ func similarColumns(missing string, columns []string) []string {
 	if missing == "" {
 		return nil
 	}
-	want := columnWords(missing)
+	missingKind := columnSemanticKind(missing)
+	want := columnStemWords(missing, missingKind)
 	flat := strings.ReplaceAll(missing, "_", "")
 	out := make([]string, 0, 4)
 	for _, column := range columns {
@@ -793,8 +893,18 @@ func similarColumns(missing string, columns []string) []string {
 		if lower == missing || lower == "..." {
 			continue
 		}
-		have := columnWords(lower)
-		if strings.ReplaceAll(lower, "_", "") == flat || wordsSubset(have, want) || wordsSubset(want, have) {
+		colKind := columnSemanticKind(lower)
+		have := columnStemWords(lower, colKind)
+		flatMatch := strings.ReplaceAll(lower, "_", "") == flat
+		// For ID and time guesses, never add extra qualifier words (e.g.,
+		// message_id -> rcs_message_id or last_backup_at -> last_clean_backup_at),
+		// which point at a narrower, different fact.
+		wordsMatch := wordsSubset(have, want)
+		if missingKind != columnKindID && missingKind != columnKindTime {
+			wordsMatch = wordsMatch || wordsSubset(want, have)
+		}
+		wordMatch := compatibleColumnKinds(missingKind, colKind, want, have) && wordsMatch
+		if flatMatch || wordMatch {
 			out = append(out, column)
 			if len(out) == 4 {
 				break
@@ -802,6 +912,41 @@ func similarColumns(missing string, columns []string) []string {
 		}
 	}
 	return out
+}
+
+// columnStemWords returns the meaningful words of a column name with its
+// semantic kind affixes stripped, so created_at matches created_time and
+// message_id matches message_key without cross-kind false positives.
+func columnStemWords(name string, kind columnKind) map[string]bool {
+	parts := strings.Split(name, "_")
+	if len(parts) > 0 {
+		switch kind {
+		case columnKindBool:
+			if parts[0] == "is" || parts[0] == "has" {
+				parts = parts[1:]
+			}
+		case columnKindID:
+			switch parts[len(parts)-1] {
+			case "id", "uuid", "jid", "key":
+				parts = parts[:len(parts)-1]
+			}
+		case columnKindTime:
+			switch parts[len(parts)-1] {
+			case "at", "ts", "time", "date", "datetime":
+				parts = parts[:len(parts)-1]
+			}
+		case columnKindOther:
+		}
+	}
+	words := map[string]bool{}
+	for _, word := range parts {
+		switch word {
+		case "", "id", "at", "is", "json":
+			continue
+		}
+		words[word] = true
+	}
+	return words
 }
 
 // columnWords drops the generic suffix words that would make nearly every
@@ -1061,6 +1206,7 @@ var columnRemaps = map[string]string{
 	// marts_ops.pipeline_health's most guessed column. It has no equivalent: a
 	// run's time says nothing of its success.
 	"last_success_at": "no health view has last_success_at: marts_ops.pipeline_health.last_write_at is when data last landed, last_run_at when the pipeline last ran (whatever the result), and status with last_error / last_error_at says whether it is well",
+	"last_backup_at":  "marts_ops.pgbackrest_health records backup times per type in last_full_at, last_diff_at, and last_incr_at (last_clean_backup_at is only the newest backup without corrupt pages)",
 	// The week to 2026-10-10: operation_type in six sessions, content_text in five.
 	"operation_type": "ops.upstream_mutation_operations names the operation in operation (e.g. gmail.send_email) and the system in provider",
 	"content_text": "a Google Drive document's text is derived_documents.google_drive_file_texts.text (join on account, file_id), an agent turn's is marts_ai_conversations.events.text, " +

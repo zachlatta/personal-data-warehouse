@@ -5344,7 +5344,177 @@
       "turn_index": [],
       "event_index": ["seq"],
       "body": ["text"],
-      "content": ["text"]
+      "body_text": ["text"],
+      "content": ["text"],
+      "provider": ["source"],
+      "host": ["device"],
+      "tool_input": ["tool_input_json"],
+      "tool_result": ["tool_result_json"]
+    },
+    "argon_events": {
+      "ts": ["occurred_at"],
+      "timestamp": ["occurred_at"],
+      "event_at": ["occurred_at"],
+      "event_ts": ["occurred_at"],
+      "created_at": ["occurred_at"],
+      "turn_index": [],
+      "event_index": ["seq"],
+      "body": ["text"],
+      "body_text": ["text"],
+      "content": ["text"],
+      "provider": ["source"],
+      "host": ["device"],
+      "tool_input": ["tool_input_json"],
+      "tool_result": ["tool_result_json"]
+    },
+    "chatgpt_events": {
+      "ts": ["occurred_at"],
+      "timestamp": ["occurred_at"],
+      "event_at": ["occurred_at"],
+      "event_ts": ["occurred_at"],
+      "created_at": ["occurred_at"],
+      "turn_index": [],
+      "event_index": ["seq"],
+      "body": ["text"],
+      "body_text": ["text"],
+      "content": ["text"],
+      "provider": ["source"],
+      "host": ["device"],
+      "tool_input": ["tool_input_json"],
+      "tool_result": ["tool_result_json"]
+    },
+    "claude_code_events": {
+      "ts": ["occurred_at"],
+      "timestamp": ["occurred_at"],
+      "event_at": ["occurred_at"],
+      "event_ts": ["occurred_at"],
+      "created_at": ["occurred_at"],
+      "turn_index": [],
+      "event_index": ["seq"],
+      "body": ["text"],
+      "body_text": ["text"],
+      "content": ["text"],
+      "provider": ["source"],
+      "host": ["device"],
+      "tool_input": ["tool_input_json"],
+      "tool_result": ["tool_result_json"]
+    },
+    "claude_desktop_events": {
+      "ts": ["occurred_at"],
+      "timestamp": ["occurred_at"],
+      "event_at": ["occurred_at"],
+      "event_ts": ["occurred_at"],
+      "created_at": ["occurred_at"],
+      "turn_index": [],
+      "event_index": ["seq"],
+      "body": ["text"],
+      "body_text": ["text"],
+      "content": ["text"],
+      "provider": ["source"],
+      "host": ["device"],
+      "tool_input": ["tool_input_json"],
+      "tool_result": ["tool_result_json"]
+    },
+    "codex_events": {
+      "ts": ["occurred_at"],
+      "timestamp": ["occurred_at"],
+      "event_at": ["occurred_at"],
+      "event_ts": ["occurred_at"],
+      "created_at": ["occurred_at"],
+      "turn_index": [],
+      "event_index": ["seq"],
+      "body": ["text"],
+      "body_text": ["text"],
+      "content": ["text"],
+      "provider": ["source"],
+      "host": ["device"],
+      "tool_input": ["tool_input_json"],
+      "tool_result": ["tool_result_json"]
+    },
+    "intelligence_events": {
+      "ts": ["occurred_at"],
+      "timestamp": ["occurred_at"],
+      "event_at": ["occurred_at"],
+      "event_ts": ["occurred_at"],
+      "created_at": ["occurred_at"],
+      "turn_index": [],
+      "event_index": ["seq"],
+      "body": ["text"],
+      "body_text": ["text"],
+      "content": ["text"],
+      "provider": ["source"],
+      "host": ["device"],
+      "tool_input": ["tool_input_json"],
+      "tool_result": ["tool_result_json"]
+    },
+    "muse_code_events": {
+      "ts": ["occurred_at"],
+      "timestamp": ["occurred_at"],
+      "event_at": ["occurred_at"],
+      "event_ts": ["occurred_at"],
+      "created_at": ["occurred_at"],
+      "turn_index": [],
+      "event_index": ["seq"],
+      "body": ["text"],
+      "body_text": ["text"],
+      "content": ["text"],
+      "provider": ["source"],
+      "host": ["device"],
+      "tool_input": ["tool_input_json"],
+      "tool_result": ["tool_result_json"]
+    },
+    "muse_events": {
+      "ts": ["occurred_at"],
+      "timestamp": ["occurred_at"],
+      "event_at": ["occurred_at"],
+      "event_ts": ["occurred_at"],
+      "created_at": ["occurred_at"],
+      "turn_index": [],
+      "event_index": ["seq"],
+      "body": ["text"],
+      "body_text": ["text"],
+      "content": ["text"],
+      "provider": ["source"],
+      "host": ["device"],
+      "tool_input": ["tool_input_json"],
+      "tool_result": ["tool_result_json"]
+    },
+    "openclaw_events": {
+      "ts": ["occurred_at"],
+      "timestamp": ["occurred_at"],
+      "event_at": ["occurred_at"],
+      "event_ts": ["occurred_at"],
+      "created_at": ["occurred_at"],
+      "turn_index": [],
+      "event_index": ["seq"],
+      "body": ["text"],
+      "body_text": ["text"],
+      "content": ["text"],
+      "provider": ["source"],
+      "host": ["device"],
+      "tool_input": ["tool_input_json"],
+      "tool_result": ["tool_result_json"]
+    },
+    "pi_events": {
+      "ts": ["occurred_at"],
+      "timestamp": ["occurred_at"],
+      "event_at": ["occurred_at"],
+      "event_ts": ["occurred_at"],
+      "created_at": ["occurred_at"],
+      "turn_index": [],
+      "event_index": ["seq"],
+      "body": ["text"],
+      "body_text": ["text"],
+      "content": ["text"],
+      "provider": ["source"],
+      "host": ["device"],
+      "tool_input": ["tool_input_json"],
+      "tool_result": ["tool_result_json"]
+    },
+    "clean_agent_sessions": {
+      "provider": ["source"],
+      "host": ["device"],
+      "last_event_at": ["ended_at"]
     },
     "timeline_events": {
       "ts": ["occurred_at"],
@@ -5359,7 +5529,14 @@
       "ts": ["recorded_at"],
       "timestamp": ["recorded_at"],
       "occurred_at": ["recorded_at"],
-      "transcript_text": []
+      "transcript_text": [],
+      "participants": ["participants_json"]
+    },
+    "plaid_transactions": {
+      "authorized_date": ["authorized_at"]
+    },
+    "google_drive_files": {
+      "created_at": ["created_time"]
     },
     "finance_transactions": {
       "merchant_name": ["merchant"],
@@ -5400,13 +5577,40 @@
       "error_message": ["error"]
     },
     "intelligence_bot_messages": {
-      "id": ["message_id"]
+      "id": ["message_id"],
+      "origin": ["origin_class"],
+      "text": ["body"]
+    },
+    "mutation_approval_tokens": {
+      "token_id": ["id"],
+      "client": ["requested_by_client"]
     },
     "screen_timelapse_screenshots": {
       "filename": ["source_filename"]
     },
     "marts_pipeline_health": {
-      "pipeline_name": []
+      "pipeline_name": [],
+      "last_success_at": [],
+      "newest_event_status": ["event_status"]
+    },
+    "marts_ops_source_upstream_health": {
+      "source": ["pipeline"],
+      "upstream_observed_at": ["observed_at"]
+    },
+    "marts_agent_usage": {
+      "agent": ["source"]
+    },
+    "marts_agent_usage_daily": {
+      "agent": ["source"]
+    },
+    "marts_ops_mcp_connection_health": {
+      "name": ["connection"]
+    },
+    "marts_pgbackrest_health": {
+      "last_backup_at": []
+    },
+    "marts_timeline_adapter_health": {
+      "lag_seconds": ["ingest_lag_seconds"]
     }
   }
 }

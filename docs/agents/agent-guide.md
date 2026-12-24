@@ -131,12 +131,14 @@ token there, and runs the result through the same read-only validator, login and
 The rules that keep it from answering a different question:
 
 - **Same fact only.** A name is replaced when it differs from a real column only by
-  underscores, when it is `id` and the relation has one key, or when `column_synonyms` in
+  underscores, when it is `id` and the relation has one key, when `synced_at` and
+  `ingested_at` stand in for one another (no relation has both), or when `column_synonyms` in
   `warehouse_catalog.json` says the two hold the same fact. An empty list there marks a name
   that looks alike and is a different fact (Slack's `user_name`): it is refused with a hint.
   Close spelling alone is never enough, and a plural is not the same name: `errors` is how
   many there were, not the `error`. `tests/test_sql_corrections.py` holds every synonym to
-  the live schema, and refuses one for a column that really exists.
+  the live schema, keeps every base AI-conversation events table in sync with
+  `marts_ai_conversations.events`, and refuses a synonym for a column that really exists.
 - **One reading only.** Refused: a name that fits two relations in scope, or that the SELECT
   defines itself (`thread_ts AS ts ... WHERE ts`); a relation whose name two layers or two
   sources of the domain share (finance has two `transactions`), or whose schema only shares letters

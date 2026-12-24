@@ -59,13 +59,20 @@ func missingColumn(sql, ref string, occurrence int) error {
 }
 
 var correctionColumns = map[string][]string{
-	"base_slack.messages":            {"account", "conversation_id", "message_ts", "message_datetime", "user_id", "username", "text", "is_deleted", "raw_json", "synced_at"},
-	"base_slack.users":               {"user_id", "name", "is_deleted", "raw_json"},
-	"base_slack.conversations":       {"conversation_id", "name", "created_at"},
-	"timeline.events":                {"occurred_at", "priority", "snippet", "search_text"},
-	"ops.upstream_mutation_requests": {"id", "status", "title"},
-	"marts_ops.pipeline_health":      {"pipeline", "status", "last_write_at", "last_run_at"},
-	"marts_messages.messages":        {"source", "message_id", "message_at", "sender", "body_text"},
+	"base_slack.messages":              {"account", "conversation_id", "message_ts", "message_datetime", "user_id", "username", "text", "is_deleted", "raw_json", "synced_at"},
+	"base_slack.users":                 {"user_id", "name", "is_deleted", "raw_json"},
+	"base_slack.conversations":         {"conversation_id", "name", "created_at"},
+	"timeline.events":                  {"occurred_at", "priority", "snippet", "search_text"},
+	"ops.upstream_mutation_requests":   {"id", "status", "title", "superseded_by_request_id", "replaces_request_id"},
+	"marts_ops.pipeline_health":        {"pipeline", "status", "last_write_at", "last_run_at"},
+	"marts_messages.messages":          {"source", "message_id", "message_at", "sender", "body_text"},
+	"base_intelligence.bot_messages":   {"account", "message_id", "bot_id", "origin_class", "body", "created_at", "ingested_at"},
+	"base_claude_code.events":          {"source", "session_id", "event_uuid", "device", "seq", "occurred_at", "text", "ingested_at"},
+	"base_argon.events":                {"source", "session_id", "event_uuid", "device", "seq", "occurred_at", "text", "ingested_at"},
+	"base_gmail.messages":              {"account", "message_id", "internal_date", "from_address", "subject", "synced_at"},
+	"marts_ops.source_upstream_health": {"pipeline", "scope", "status", "observed_at"},
+	"marts_ops.agent_usage":            {"source", "sessions", "search_first_rate"},
+	"marts_ops.mcp_connection_health":  {"connection", "status", "status_changed_at"},
 }
 
 func newCorrectionService(fails map[string]error) (*Service, *schemaRunner) {
@@ -338,6 +345,125 @@ func TestAnAmbiguousNameSaysHowToWriteIt(t *testing.T) {
 	} {
 		if got := queryErrorWithHint(message, "SELECT 1"); !strings.HasPrefix(got, message) || !strings.Contains(got, want) {
 			t.Errorf("%s\n lacks %q", got, want)
+		}
+	}
+}
+
+func TestBaseAIConversationEventTablesCorrectEventTSAcrossUnion(t *testing.T) {
+	asked := "SELECT 'a' AS src, min(event_ts) AS lo FROM base_claude_code.events UNION ALL SELECT 'b', min(event_ts) FROM base_argon.events"
+	step1 := strings.Replace(asked, "min(event_ts)", "min(occurred_at)", 1)
+	want := strings.ReplaceAll(asked, "min(event_ts)", "min(occurred_at)")
+	svc, _ := newCorrectionService(map[string]error{
+		asked: missingColumn(asked, "event_ts", 1),
+		step1: missingColumn(step1, "event_ts", 1),
+	})
+	resp := svc.ExecuteFullCorrected(context.Background(), "range", asked, "csv")
+	if resp.Error != "" || resp.CorrectedSQL != want {
+		t.Fatalf("got %q (err %q), want %q", resp.CorrectedSQL, resp.Error, want)
+	}
+}
+
+func TestUnionOutputAliasInOneArmDoesNotBlockOtherArm(t *testing.T) {
+	asked := "SELECT occurred_at AS ts FROM base_claude_code.events UNION ALL SELECT ts FROM base_argon.events"
+	want := "SELECT occurred_at AS ts FROM base_claude_code.events UNION ALL SELECT occurred_at FROM base_argon.events"
+	svc, _ := newCorrectionService(map[string]error{
+		asked: pgErrorAt(asked, "42703", `column "ts" does not exist`, "ts FROM base_argon", 1),
+	})
+	resp := svc.ExecuteFullCorrected(context.Background(), "union alias", asked, "csv")
+	if resp.Error != "" || resp.CorrectedSQL != want {
+		t.Fatalf("got %q (err %q), want %q", resp.CorrectedSQL, resp.Error, want)
+	}
+}
+
+func TestBotMessagesIDOriginAndTextAllCorrect(t *testing.T) {
+	asked := "SELECT id, origin, text FROM base_intelligence.bot_messages WHERE id = 1"
+	step1 := strings.Replace(asked, "SELECT id", "SELECT message_id", 1)
+	step2 := strings.Replace(step1, "origin", "origin_class", 1)
+	step3 := strings.Replace(step2, "text", "body", 1)
+	want := strings.Replace(step3, "WHERE id", "WHERE message_id", 1)
+	svc, _ := newCorrectionService(map[string]error{
+		asked: missingColumn(asked, "id", 1),
+		step1: missingColumn(step1, "origin", 1),
+		step2: missingColumn(step2, "text", 1),
+		step3: pgErrorAt(step3, "42703", `column "id" does not exist`, "id = 1", 1),
+	})
+	resp := svc.ExecuteFullCorrected(context.Background(), "bot msgs", asked, "csv")
+	if resp.Error != "" || resp.CorrectedSQL != want {
+		t.Fatalf("got %q (err %q), want %q", resp.CorrectedSQL, resp.Error, want)
+	}
+}
+
+func TestPartialCorrectionNamesOuterSynonymAndAvoidsDuplicateColumnList(t *testing.T) {
+	asked := "SELECT id, nonexistent FROM base_intelligence.bot_messages"
+	step := strings.Replace(asked, "id", "message_id", 1)
+	svc, _ := newCorrectionService(map[string]error{
+		asked: missingColumn(asked, "id", 1),
+		step:  missingColumn(step, "nonexistent", 1),
+	})
+	resp := svc.ExecuteFullCorrected(context.Background(), "bot msgs", asked, "csv")
+	if !strings.Contains(resp.Error, "did you mean base_intelligence.bot_messages.message_id?") {
+		t.Fatalf("outer error should name listed synonym message_id: %s", resp.Error)
+	}
+	if !strings.Contains(resp.Error, "id -> message_id") || !strings.Contains(resp.Error, `column "nonexistent" does not exist`) {
+		t.Fatalf("error should report both the partial correction and remaining miss: %s", resp.Error)
+	}
+	if strings.Count(resp.Error, "columns on base_intelligence.bot_messages:") != 1 {
+		t.Fatalf("column list should appear once, not twice: %s", resp.Error)
+	}
+}
+
+func TestSyncedAtAndIngestedAtInterchangeWhenOnlyOneExists(t *testing.T) {
+	for _, c := range []struct{ asked, missing, want string }{
+		{
+			"SELECT max(ingested_at) FROM base_gmail.messages",
+			"ingested_at",
+			"SELECT max(synced_at) FROM base_gmail.messages",
+		},
+		{
+			"SELECT max(synced_at) FROM base_claude_code.events",
+			"synced_at",
+			"SELECT max(ingested_at) FROM base_claude_code.events",
+		},
+	} {
+		svc, _ := newCorrectionService(map[string]error{c.asked: missingColumn(c.asked, c.missing, 1)})
+		if resp := svc.ExecuteFullCorrected(context.Background(), "q", c.asked, "csv"); resp.Error != "" || resp.CorrectedSQL != c.want {
+			t.Errorf("%s: got %q (err %q), want %q", c.asked, resp.CorrectedSQL, resp.Error, c.want)
+		}
+	}
+	// Ambiguous across two joined tables that both have synced_at: refused.
+	ambig := "SELECT ingested_at FROM base_slack.messages m JOIN base_gmail.messages g ON g.subject = m.text"
+	svc, _ := newCorrectionService(map[string]error{ambig: missingColumn(ambig, "ingested_at", 1)})
+	if resp := svc.ExecuteFullCorrected(context.Background(), "q", ambig, "csv"); resp.CorrectedSQL != "" {
+		t.Fatalf("ambiguous synced_at join was corrected to %q", resp.CorrectedSQL)
+	}
+}
+
+func TestNewSameFactSynonymsCorrect(t *testing.T) {
+	for _, c := range []struct{ asked, code, msg, needle, want string }{
+		{
+			"SELECT source, status FROM marts_ops.source_upstream_health",
+			"42703", `column "source" does not exist`, "source",
+			"SELECT pipeline, status FROM marts_ops.source_upstream_health",
+		},
+		{
+			"SELECT agent, sessions FROM marts_ops.agent_usage",
+			"42703", `column "agent" does not exist`, "agent",
+			"SELECT source, sessions FROM marts_ops.agent_usage",
+		},
+		{
+			"SELECT name, status FROM marts_ops.mcp_connection_health",
+			"42703", `column "name" does not exist`, "name",
+			"SELECT connection, status FROM marts_ops.mcp_connection_health",
+		},
+		{
+			"SELECT s.body_text FROM timeline.search_text('needle', 10) s",
+			"42703", "column s.body_text does not exist", "s.body_text",
+			"SELECT s.text FROM timeline.search_text('needle', 10) s",
+		},
+	} {
+		svc, _ := newCorrectionService(map[string]error{c.asked: pgErrorAt(c.asked, c.code, c.msg, c.needle, 1)})
+		if resp := svc.ExecuteFullCorrected(context.Background(), "q", c.asked, "csv"); resp.Error != "" || resp.CorrectedSQL != c.want {
+			t.Errorf("%s: got %q (err %q), want %q", c.asked, resp.CorrectedSQL, resp.Error, c.want)
 		}
 	}
 }
