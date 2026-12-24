@@ -6,13 +6,206 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
+
+	"github.com/zachlatta/personal-data-warehouse/app/internal/push"
 )
+
+// alertChannelID returns the Android notification channel id an alert renders
+// into, matching PdwNotifications (mobile/plugins/with-messaging-notifications.js).
+func alertChannelID(a Alert) string {
+	if a.Android != nil {
+		if ch := strings.TrimSpace(a.Android.ChannelID); ch != "" {
+			return ch
+		}
+		return push.AndroidMessagesChannelID
+	}
+	if a.AndroidAlert != nil {
+		if ch := strings.TrimSpace(a.AndroidAlert.ChannelID); ch != "" {
+			return ch
+		}
+		return push.AndroidChannelID
+	}
+	return push.AndroidChannelID
+}
+
+// observableChannel reports whether a channel is a per-source timeline channel
+// that may be detected as turned off on an Android phone from phone-listener
+// evidence. General alerts and approvals (default, mutations) are never
+// auto-suppressed by observation.
+func observableChannel(channelID string) bool {
+	switch channelID {
+	case push.AndroidMessagesChannelID,
+		push.AndroidSlackChannelID,
+		push.AndroidWhatsAppChannelID,
+		push.AndroidMailChannelID,
+		push.AndroidCalendarChannelID:
+		return true
+	default:
+		return false
+	}
+}
+
+// channelDisabled reports whether an Android delivery targets a notification
+// channel that is turned off on the recipient's phone. It returns
+// "channel_disabled" when explicitly reported by the phone app on registration
+// (push_devices.disabled_channels), "channel_inferred_off" when proven off by
+// recent phone-listener evidence while the listener was actively recording
+// around each missed send, or "" when enabled.
+func (s *Service) channelDisabled(ctx context.Context, d Delivery) (string, error) {
+	if d.Transport != "expo" || !isAndroid(d.Endpoint) {
+		return "", nil
+	}
+	channel := alertChannelID(d.Alert)
+	var ep struct{ Token string }
+	if json.Unmarshal(d.Endpoint, &ep) != nil || ep.Token == "" {
+		return "", nil
+	}
+	var disabledRaw string
+	var channelsUpdatedAt time.Time
+	err := s.DB.QueryRowContext(ctx, s.q(`
+		SELECT COALESCE(to_jsonb(p)->>'disabled_channels',''),
+		       COALESCE(NULLIF(to_jsonb(p)->>'channels_updated_at','')::timestamptz, 'epoch'::timestamptz)
+		FROM @push_devices p WHERE p.expo_push_token=$1`), ep.Token).Scan(&disabledRaw, &channelsUpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if push.HasDisabledChannel(disabledRaw, channel) {
+		return "channel_disabled", nil
+	}
+	if !observableChannel(channel) {
+		return "", nil
+	}
+	phone, known, err := s.phoneOf(ctx, d.DeviceID)
+	if err != nil || !known {
+		return "", nil
+	}
+	if s.channelObservedDisabled(ctx, d.DeviceID, phone, channel, channelsUpdatedAt) {
+		return "channel_inferred_off", nil
+	}
+	return "", nil
+}
+
+func (s *Service) channelObservedDisabled(ctx context.Context, deviceID string, phone listenerPhone, channel string, since time.Time) bool {
+	if !observableChannel(channel) {
+		return false
+	}
+	wctx, cancel := context.WithTimeout(ctx, s.witnessTimeout())
+	defer cancel()
+	var disabled bool
+	if err := s.DB.QueryRowContext(wctx, s.q(channelObservedDisabledSQL), deviceID, phone.account, phone.device, channel, since.UTC()).Scan(&disabled); err != nil {
+		slog.Warn("channel disabled observation failed; sending", "channel", channel, "error", err)
+		return false
+	}
+	return disabled
+}
+
+// channelObservedDisabledSQL infers that a per-source Android channel is turned
+// off on a known phone when the app has not yet reported disabled_channels:
+//   - at least 2 of the newest 3 settled provider_accepted sends to that
+//     channel within the last 7 days (after channels_updated_at) never appeared
+//     on the phone;
+//   - for EACH of those missed sends, the phone's notification listener is
+//     proven actively recording around that send (a posted notification from
+//     any app within 15 minutes before AND within 15 minutes after it), so a
+//     listener outage followed by recovery cannot trip the detector;
+//   - no PDW notification appeared on that channel since the oldest of those
+//     sends, and another PDW channel posted on the same phone after the newest
+//     (proving PDW's own push path is live); and
+//   - the 7-day look-back acts as an automatic expiry so an inferred-off state
+//     cannot stick indefinitely without either fresh confirmation or explicit
+//     device-reported disabled_channels. Re-enabling the channel in the app
+//     advances channels_updated_at to reset the check immediately.
+const channelObservedDisabledSQL = `WITH watermark AS MATERIALIZED (
+ SELECT LEAST(
+   now() - interval '15 minutes',
+   COALESCE((SELECT max(synced_at) FROM @android_notification_events WHERE account=$2 AND device=$3), 'epoch'::timestamptz) - interval '2 minutes',
+   COALESCE((SELECT max(event_at) FROM @android_notification_events WHERE account=$2 AND device=$3), 'epoch'::timestamptz) - interval '2 minutes'
+ ) AS cutoff_at
+),
+recent AS MATERIALIZED (
+ SELECT d.id, d.accepted_at
+ FROM @notification_deliveries d
+ CROSS JOIN watermark w
+ WHERE d.device_id = $1
+   AND d.status = 'provider_accepted'
+   AND d.endpoint->>'platform' = 'android'
+   AND d.accepted_at > $5
+   AND d.accepted_at >= now() - interval '7 days'
+   AND d.accepted_at < w.cutoff_at
+   AND COALESCE(
+         NULLIF(d.payload->'android_style'->>'channel_id', ''),
+         NULLIF(d.payload->'android_alert_style'->>'channel_id', ''),
+         CASE WHEN d.payload ? 'android_style' THEN 'messages' ELSE 'default' END
+       ) = $4
+ ORDER BY d.accepted_at DESC
+ LIMIT 3
+),
+scored AS MATERIALIZED (
+ SELECT r.id, r.accepted_at,
+        EXISTS (
+          SELECT 1 FROM @android_notification_events e
+          WHERE e.account = $2 AND e.device = $3
+            AND e.event_type = 'posted'
+            AND e.event_at >= r.accepted_at - interval '15 minutes'
+            AND e.event_at <= r.accepted_at
+        )
+        AND EXISTS (
+          SELECT 1 FROM @android_notification_events e
+          WHERE e.account = $2 AND e.device = $3
+            AND e.event_type = 'posted'
+            AND e.event_at > r.accepted_at
+            AND e.event_at <= r.accepted_at + interval '15 minutes'
+        ) AS listener_live
+ FROM recent r
+),
+stats AS MATERIALIZED (
+ SELECT count(*) FILTER (WHERE listener_live) AS live_cnt,
+        min(accepted_at) FILTER (WHERE listener_live) AS oldest_at,
+        max(accepted_at) FILTER (WHERE listener_live) AS newest_at
+ FROM scored
+)
+SELECT s.live_cnt >= 2
+   AND NOT EXISTS (
+     SELECT 1 FROM @android_notification_events e
+     WHERE e.account = $2 AND e.device = $3
+       AND e.package_name = 'com.zachlatta.pdw'
+       AND e.event_type IN ('posted', 'active')
+       AND e.channel_id = $4
+       AND e.event_at >= s.oldest_at - interval '10 seconds'
+   )
+   AND NOT EXISTS (
+     SELECT 1 FROM scored r
+     JOIN @android_notification_events e
+       ON e.account = $2 AND e.device = $3
+      AND e.package_name = 'com.zachlatta.pdw'
+      AND e.event_type IN ('posted', 'active')
+      AND e.event_at >= r.accepted_at - interval '10 seconds'
+      AND e.event_at < r.accepted_at + interval '12 hours'
+      AND e.raw_json->'extras'->>'pdw.delivery_id' = r.id
+   )
+   AND EXISTS (
+     SELECT 1 FROM @android_notification_events e
+     WHERE e.account = $2 AND e.device = $3
+       AND e.package_name = 'com.zachlatta.pdw'
+       AND e.event_type IN ('posted', 'active')
+       AND e.event_at > s.newest_at
+   )
+FROM stats s`
 
 // Check the authoritative source immediately before EACH send, not the stale
 // timeline snapshot. Missing evidence is not evidence of a read. Query errors
 // stop this attempt; they must never turn into an unchecked send.
 func (s *Service) suppressionReason(ctx context.Context, d Delivery) (string, error) {
+	if reason, err := s.channelDisabled(ctx, d); err != nil {
+		return "", err
+	} else if reason != "" {
+		return reason, nil
+	}
 	var source, raw string
 	if err := s.DB.QueryRowContext(ctx, s.q(`SELECT COALESCE(payload->>'source',''),COALESCE(payload->>'source_pk','{}') FROM @notification_events WHERE id=$1`), d.NotificationID).Scan(&source, &raw); err != nil {
 		return "", err
@@ -81,10 +274,14 @@ var errWitnessUnchecked = errors.New("phone_witness_unchecked")
 // from when it landed, if that was earlier or the event has no time), before
 // it is sent, so the source's own app can post its notification and the
 // phone's listener can upload it before the witness check runs. A delivery
-// PDW fans out later than this is not held at all. It must stay under the
-// pending threshold in marts_notification_health (notifications.py), which
-// reads a delivery still pending after two minutes as stuck.
+// PDW fans out later than this is not held at all.
 const PhoneWitnessHold = 90 * time.Second
+
+// CalendarWitnessHold is the longer hold for calendar invitations: a mail app's
+// invitation email and the phone listener's upload can lag several minutes
+// behind calendar sync. Both holds must stay under the pending cap in
+// marts_notification_health (notifications.py).
+const CalendarWitnessHold = 4 * time.Minute
 
 // phoneWitnessAnchor is the moment the hold and the witness window count
 // from: the event, or when it landed if the event is dated later (a calendar
@@ -146,8 +343,10 @@ const listMarker = `'^[•◦▪·*>-]+ *'`
 // phoneWitness is true when another app on the recipient's own Android phone
 // (never another phone) already posted a notification for this event, from
 // base_android_notifications: any package but PDW's own, no group summaries,
-// posted from two minutes before the event until phoneWitnessWindow after it.
-// It is the same event when the notification
+// posted from two minutes before the event (ten minutes for calendar, because
+// calendar sync polls on a five-minute schedule while mail push arrives in
+// seconds) until phoneWitnessWindow after it. It is the same event when the
+// notification
 //
 //   - is a MessagingStyle one carrying a message at the event's millisecond
 //     (chat apps stamp each message with its send time) whose sender is the
@@ -159,14 +358,19 @@ const listMarker = `'^[•◦▪·*>-]+ *'`
 //   - was posted after the event, names the actor in its title and opens its
 //     text like the snippet (at least 10 characters), MessagingStyle or not;
 //   - shows the alert's title (an email's subject) and the alert's text
-//     opening, at least 10 characters of it; or
+//     opening, at least 10 characters of it;
 //   - shows the alert's title (at least 8 characters) and nothing else, the
 //     way a mail app posts a message it has no preview for (or with the
 //     subject cut short, keeping at least 20 characters), under a title that
 //     names the sender: the actor's address, or a word of three or more
 //     characters from its local part ("Alice Example" for
 //     alice.example@...). A bare subject from no named sender is not proof
-//     it is the same email, and neither is a subject above another body.
+//     it is the same email, and neither is a subject above another body; or
+//   - for a calendar invite, shows "Invitation: <title>" (or "Updated
+//     invitation: <title>") either from the organizer or, for a non-trivial
+//     title (at least 8 characters), with the structured " @ " date suffix
+//     ("Invitation: <title> @ ...") used by calendar invite emails even when
+//     the organizer's email handle is initials rather than their display name.
 //
 // Which app it was is deliberately not checked: what counts is that the phone
 // already told Zach, so a source whose app does not notify (or is muted, or
@@ -174,6 +378,7 @@ const listMarker = `'^[•◦▪·*>-]+ *'`
 // evidence (listener down, phone unknown) means the alert is sent.
 var phoneWitness = `WITH n AS MATERIALIZED (
  SELECT event_ts, ` + phoneWitnessAnchor + ` AS anchor,
+   lower(btrim(COALESCE(payload->>'source',''))) AS source,
    lower(btrim(COALESCE(payload->>'actor',''))) AS actor,
    ARRAY(SELECT t FROM regexp_split_to_table(split_part(lower(btrim(COALESCE(payload->>'actor',''))),'@',1),'[^[:alnum:]]+') t WHERE length(t)>=3) AS actor_names,
    ` + witnessText(`payload->>'title'`) + ` AS title,
@@ -183,7 +388,7 @@ var phoneWitness = `WITH n AS MATERIALIZED (
 SELECT EXISTS (
  SELECT 1 FROM n
  JOIN @android_notification_events e ON e.account=$2 AND e.device=$3
-   AND e.event_at >= n.anchor - interval '2 minutes'
+   AND e.event_at >= CASE WHEN n.source='calendar' THEN n.anchor - interval '10 minutes' ELSE n.anchor - interval '2 minutes' END
    AND e.event_at < n.anchor + ` + phoneWitnessWindow + `
  CROSS JOIN LATERAL (SELECT ` + witnessText("e.title") + ` AS title, ` + witnessText("e.text") + ` AS text, ` + witnessText("e.big_text") + ` AS big_text) w
  WHERE e.event_type IN ('posted','active') AND e.is_group_summary=0
@@ -208,6 +413,14 @@ SELECT EXISTS (
        AND (w.text=n.title OR (length(w.text)>=20 AND left(n.title,length(w.text))=w.text))
        AND w.big_text IN ('',w.text,n.title)
        AND (strpos(w.title,n.actor)>0 OR EXISTS (SELECT 1 FROM unnest(n.actor_names) a WHERE strpos(w.title,a)>0)))
+     OR (n.source='calendar' AND length(n.title)>=4
+       AND (strpos(w.text, 'invitation: '||n.title)>0 OR strpos(w.big_text, 'invitation: '||n.title)>0)
+       AND (
+         n.actor=''
+         OR strpos(w.title,n.actor)>0
+         OR EXISTS (SELECT 1 FROM unnest(n.actor_names) a WHERE strpos(w.title,a)>0)
+         OR (length(n.title)>=8 AND (strpos(w.text, 'invitation: '||n.title||' @')>0 OR strpos(w.big_text, 'invitation: '||n.title||' @')>0))
+       ))
    ))`
 
 // sourceSuppression is Zach's own read or reply in the source, which holds on

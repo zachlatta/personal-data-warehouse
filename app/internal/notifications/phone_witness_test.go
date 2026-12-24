@@ -255,18 +255,36 @@ func TestPostgresNotificationsPhoneWitness(t *testing.T) {
 	expectFrom("chat-plain-other-sender", "slack", plainAt, "grace", "", "Is the venue booked for Friday?", sent)
 	expectFrom("chat-plain-short", "slack", plainAt, "frank", "", "Is", sent)
 
+	// A mail app's calendar invitation email ("Invitation: <title> @ ...")
+	// covers the calendar invite so re-enabling PDW's calendar channel skips
+	// invites the mail app already showed, including when mail push arrived
+	// up to 10 minutes before the 5-minute calendar sync landed, or when the
+	// organizer's email handle is initials rather than their display name
+	// (guarded by length >= 8 and the structured " @ " date suffix).
+	calAt := "timestamptz '2026-11-02 13:00:00+00'"
+	phone("com.example.mail", calAt+" + interval '25 seconds'", "Alex Example", "Invitation: Quarterly Sync @ Thu Jan 7, 2027 3:30pm - 4:30pm (EST)", "Invitation: Quarterly Sync @ Thu Jan 7, 2027 3:30pm - 4:30pm (EST)", nil, 0)
+	phone("com.example.mail", calAt+" + interval '25 seconds'", "Alex Example", "Invitation: Sync", "Invitation: Sync", nil, 0)
+	phone("com.example.mail", calAt+" - interval '5 minutes'", "Dana Example", "Invitation: Planning Review @ Fri Jan 8, 2027 2pm - 3pm (EST)", "Invitation: Planning Review @ Fri Jan 8, 2027 2pm - 3pm (EST)", nil, 0)
+	phone("com.example.mail", calAt+" - interval '15 minutes'", "Dana Example", "Invitation: Too Early Review @ Fri Jan 8, 2027 1pm - 2pm (EST)", "Invitation: Too Early Review @ Fri Jan 8, 2027 1pm - 2pm (EST)", nil, 0)
+	expectFrom("cal-invite-shown", "calendar", calAt, "alex@example.com", "Quarterly Sync", "", skipped)
+	expectFrom("cal-invite-initials-handle", "calendar", calAt, "ae@example.com", "Quarterly Sync", "", skipped)
+	expectFrom("cal-invite-short-other-organizer", "calendar", calAt, "bob@example.org", "Sync", "", sent)
+	expectFrom("cal-invite-earlier-mail", "calendar", calAt, "dana@example.com", "Planning Review", "", skipped)
+	expectFrom("cal-invite-outside-lookback", "calendar", calAt, "dana@example.com", "Too Early Review", "", sent)
+	expectFrom("cal-invite-no-mail", "calendar", calAt, "alex@example.com", "Unemailed Meeting", "", sent)
+
 	// Nothing on the phone: Android still gets the alert, after its hold.
 	expect("unwitnessed", "whatsapp", "now() - interval '1 hour'", "", "anyone there?", sent)
 
 	// The hold: a fresh Android delivery waits for the phone's own app to
 	// post and upload; a calendar event dated in the future holds from when
-	// it landed, not until the meeting; iOS goes at once.
-	// hold fans an event out and returns how long each device's delivery
+	// it landed for CalendarWitnessHold; iOS goes at once.
+	// holdFor fans an event out and returns how long each device's delivery
 	// waits, by token.
-	hold := func(name, eventTS string) map[string]time.Duration {
+	holdFor := func(name, source, eventTS string) map[string]time.Duration {
 		t.Helper()
-		raw, _ := json.Marshal(map[string]any{"source": "gmail", "source_pk": "{}", "actor": "", "title": "", "snippet": ""})
-		exec(`INSERT INTO @notification_events(adapter,event_id,source,priority,event_ts,landed_at,payload) VALUES ('test',$1,'gmail','direct',`+eventTS+`,now(),$2)`, name, raw)
+		raw, _ := json.Marshal(map[string]any{"source": source, "source_pk": "{}", "actor": "", "title": "", "snippet": ""})
+		exec(`INSERT INTO @notification_events(adapter,event_id,source,priority,event_ts,landed_at,payload) VALUES ('test',$1,$2,'direct',`+eventTS+`,now(),$3)`, name, source, raw)
 		if ok, e := s.fanout(ctx); e != nil || !ok {
 			t.Fatalf("fanout: %v %v", ok, e)
 		}
@@ -289,18 +307,20 @@ func TestPostgresNotificationsPhoneWitness(t *testing.T) {
 	near := func(got, want time.Duration) bool { return got > want-5*time.Second && got < want+5*time.Second }
 	// Only a device whose phone is known waits: there is nothing to wait
 	// for on an iPhone, or on an Android build whose phone PDW has not seen.
-	expectHold := func(name, eventTS string, want time.Duration) {
+	expectHold := func(name, source, eventTS string, want time.Duration) {
 		t.Helper()
-		w := hold(name, eventTS)
+		w := holdFor(name, source, eventTS)
 		if !near(w[pixel], want) || !near(w[tablet], want) || !near(w[oldBuild], 0) || !near(w[iphone], 0) {
 			t.Fatalf("%s: waits %v, want %s on the known phones and none elsewhere", name, w, want)
 		}
 	}
-	expectHold("hold-fresh", "now() - interval '30 seconds'", PhoneWitnessHold-30*time.Second)
-	// A calendar invite carries the meeting's start: it holds from when it landed.
-	expectHold("hold-future", "now() + interval '3 days'", PhoneWitnessHold)
-	expectHold("hold-old", "now() - interval '1 hour'", 0)
-	expectHold("hold-unknown-time", "'epoch'", PhoneWitnessHold)
+	expectHold("hold-fresh", "gmail", "now() - interval '30 seconds'", PhoneWitnessHold-30*time.Second)
+	// A calendar invite carries the meeting's start: it holds from when it
+	// landed for the longer CalendarWitnessHold so mail + upload can arrive.
+	expectHold("hold-future-gmail", "gmail", "now() + interval '3 days'", PhoneWitnessHold)
+	expectHold("hold-future-calendar", "calendar", "now() + interval '3 days'", CalendarWitnessHold)
+	expectHold("hold-old", "gmail", "now() - interval '1 hour'", 0)
+	expectHold("hold-unknown-time", "gmail", "'epoch'", PhoneWitnessHold)
 	// Held deliveries are not sent early.
 	before := len(sender.sent)
 	if err := s.Tick(ctx); err != nil {
@@ -368,5 +388,179 @@ func TestPostgresNotificationsPhoneWitness(t *testing.T) {
 	s.status(w, httptest.NewRequest("GET", "/api/notifications", nil))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"suppressed_notified":1`) {
 		t.Fatalf("already-notified skips missing from the status API: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// Disabled Android notification channels (explicitly reported by the phone app
+// or proven off from phone-listener history while other PDW channels keep
+// posting) are suppressed server-side as `channel_disabled` instead of sending
+// into OS silence. iOS and enabled channels stay unaffected, and re-enabling a
+// channel via registration clears observed-off suppression immediately.
+func TestPostgresNotificationsDisabledChannels(t *testing.T) {
+	url := os.Getenv("PDW_NOTIFICATION_TEST_URL")
+	if url == "" {
+		t.Skip("run through tests/test_timeline_notifications.py for managed Postgres")
+	}
+	ctx := context.Background()
+	sender := &fakeSender{result: Result{Status: "accepted", TicketID: "chan-ticket"}, receipt: Result{Status: "provider_accepted"}}
+	render := func(row map[string]any) Alert {
+		source, _ := row["source"].(string)
+		switch source {
+		case "android_messages", "apple_messages":
+			return Alert{Title: "Messages", Android: &AndroidStyle{ChannelID: "messages", ConversationID: "c1", SenderName: "Sender", SenderKey: "s1", EventID: "e1"}}
+		case "slack":
+			return Alert{Title: "Slack", Android: &AndroidStyle{ChannelID: "slack", ConversationID: "c2", SenderName: "Sender", SenderKey: "s2", EventID: "e2"}}
+		case "gmail":
+			return Alert{Title: "Mail", AndroidAlert: &AndroidAlertStyle{ChannelID: "mail"}}
+		case "calendar":
+			return Alert{Title: "Calendar", AndroidAlert: &AndroidAlertStyle{ChannelID: "calendar"}}
+		default:
+			return Alert{Title: "General", AndroidAlert: &AndroidAlertStyle{ChannelID: "default"}}
+		}
+	}
+	s, err := newWithExpansion(url, []byte("test-secret"), sender, render, notificationTestExpansion(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.DB.ExecContext(ctx, s.q(q), args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clean := func() {
+		exec("TRUNCATE @notification_deliveries, @notification_events, @push_devices, @android_notification_events")
+	}
+	clean()
+	defer clean()
+	exec("UPDATE @notification_state SET enabled=1 WHERE id='timeline'")
+
+	const pixel, iphone = "ExponentPushToken[pixel-ch]", "ExponentPushToken[iphone-ch]"
+	exec(`INSERT INTO @push_devices (expo_push_token, platform, disabled_channels) VALUES ($1,'android','mail'), ($2,'ios','')`, pixel, iphone)
+
+	verdicts := func(name, source string) map[string]string {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{"source": source, "source_pk": "{}", "actor": "Sender", "title": "Hello", "snippet": "Body"})
+		exec(`INSERT INTO @notification_events(adapter,event_id,source,priority,event_ts,landed_at,payload) VALUES ('test',$1,$2,'direct',now()-interval '1 hour',now()-interval '1 hour',$3)`, name, source, raw)
+		if err := s.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := s.DB.QueryContext(ctx, s.q(`SELECT d.endpoint->>'token', d.status||':'||d.error FROM @notification_deliveries d JOIN @notification_events e ON e.id=d.notification_id WHERE e.event_id=$1`), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		got := map[string]string{}
+		for rows.Next() {
+			var token, verdict string
+			if err := rows.Scan(&token, &verdict); err != nil {
+				t.Fatal(err)
+			}
+			got[token] = verdict
+		}
+		return got
+	}
+
+	// 1. Explicitly disabled channel ("mail") is suppressed on Android immediately;
+	// iOS and enabled channels ("slack") still send.
+	if got := verdicts("explicit-mail", "gmail"); got[pixel] != "suppressed:channel_disabled" || got[iphone] != "accepted:" {
+		t.Fatalf("explicit disabled channel misbehaved: %v", got)
+	}
+	if got := verdicts("enabled-slack", "slack"); got[pixel] != "accepted:" || got[iphone] != "accepted:" {
+		t.Fatalf("enabled slack channel was suppressed: %v", got)
+	}
+
+	// 2. Link the Android push device to listener phone ("phone-a") via an earlier
+	// stamped delivery.
+	pixelDevID := deviceID("expo:" + pixel)
+	exec(`INSERT INTO @android_notification_events (account,device,event_id,event_type,event_at,posted_at,synced_at,package_name,channel_id,title,text,raw_json)
+ VALUES ('me','phone-a','link-slack','posted',now()-interval '4 hours',now()-interval '4 hours',now(),'com.zachlatta.pdw','slack','Slack','hi',
+         jsonb_build_object('extras',jsonb_build_object('pdw.delivery_id',(SELECT id FROM @notification_deliveries WHERE device_id=$1 AND status='accepted' LIMIT 1))))`, pixelDevID)
+
+	// 2a. Listener-outage-then-recovery guard: two Slack sends go unrecorded
+	// during a listener outage (no posted events on the phone around those
+	// sends), then the listener recovers and records a PDW default alert.
+	// Observed-off MUST NOT suppress Slack.
+	for i, age := range []string{"120 minutes", "105 minutes"} {
+		nid := fmt.Sprintf("slack-outage-%d", i)
+		did := fmt.Sprintf("slack-outage-deliv-%d", i)
+		exec(`INSERT INTO @notification_events(id,adapter,event_id,source,priority,event_ts,landed_at,payload,status) VALUES ($1,'test',$1,'slack','direct',now()-interval '`+age+`',now()-interval '`+age+`','{"source":"slack"}','fanned_out')`, nid)
+		exec(`INSERT INTO @notification_deliveries(id,notification_id,device_id,transport,endpoint,payload,status,accepted_at)
+ VALUES ($1,$2,$3,'expo','{"token":"`+pixel+`","platform":"android"}'::jsonb,'{"android_style":{"channel_id":"slack"}}'::jsonb,'provider_accepted',now()-interval '`+age+`')`, did, nid, pixelDevID)
+	}
+	exec(`INSERT INTO @android_notification_events (account,device,event_id,event_type,event_at,posted_at,synced_at,package_name,channel_id,title,text,raw_json)
+ VALUES ('me','phone-a','pdw-after-outage','posted',now()-interval '5 minutes',now()-interval '5 minutes',now(),'com.zachlatta.pdw','default','Alerts','recovered','{}'::jsonb)`)
+	if got := verdicts("slack-after-listener-recovery", "slack"); got[pixel] != "accepted:" {
+		t.Fatalf("listener outage followed by recovery falsely suppressed slack: %v", got)
+	}
+
+	// 2b. True off-channel detection: two settled calendar sends never appeared
+	// on the phone while the listener WAS actively recording posted events both
+	// before and after each send, and another PDW channel posted afterward.
+	for i, age := range []string{"90 minutes", "45 minutes"} {
+		nid := fmt.Sprintf("cal-seed-%d", i)
+		did := fmt.Sprintf("cal-deliv-%d", i)
+		exec(`INSERT INTO @notification_events(id,adapter,event_id,source,priority,event_ts,landed_at,payload,status) VALUES ($1,'test',$1,'calendar','direct',now()-interval '`+age+`',now()-interval '`+age+`','{"source":"calendar"}','fanned_out')`, nid)
+		exec(`INSERT INTO @notification_deliveries(id,notification_id,device_id,transport,endpoint,payload,status,accepted_at)
+ VALUES ($1,$2,$3,'expo','{"token":"`+pixel+`","platform":"android"}'::jsonb,'{"android_alert_style":{"channel_id":"calendar"}}'::jsonb,'provider_accepted',now()-interval '`+age+`')`, did, nid, pixelDevID)
+		exec(`INSERT INTO @android_notification_events (account,device,event_id,event_type,event_at,posted_at,synced_at,package_name,channel_id,title,text,raw_json)
+ VALUES ('me','phone-a',$1,'posted',now()-interval '`+age+`'-interval '2 minutes',now()-interval '`+age+`'-interval '2 minutes',now(),'com.example.other','general','Other','before','{}'::jsonb),
+        ('me','phone-a',$2,'posted',now()-interval '`+age+`'+interval '2 minutes',now()-interval '`+age+`'+interval '2 minutes',now(),'com.example.other','general','Other','after','{}'::jsonb)`, fmt.Sprintf("live-pre-%d", i), fmt.Sprintf("live-post-%d", i))
+	}
+	if got := verdicts("cal-observed-off", "calendar"); got[pixel] != "suppressed:channel_inferred_off" || got[iphone] != "accepted:" {
+		t.Fatalf("observed-off did not suppress calendar as channel_inferred_off on Android: %v", got)
+	}
+
+	// 2c. 7-day expiry: an inferred-off channel whose missed sends are older
+	// than 7 days expires and allows a probe send rather than sticking forever.
+	for i, age := range []string{"9 days", "8 days"} {
+		nid := fmt.Sprintf("msg-old-%d", i)
+		did := fmt.Sprintf("msg-old-deliv-%d", i)
+		exec(`INSERT INTO @notification_events(id,adapter,event_id,source,priority,event_ts,landed_at,payload,status) VALUES ($1,'test',$1,'android_messages','direct',now()-interval '`+age+`',now()-interval '`+age+`','{"source":"android_messages"}','fanned_out')`, nid)
+		exec(`INSERT INTO @notification_deliveries(id,notification_id,device_id,transport,endpoint,payload,status,accepted_at)
+ VALUES ($1,$2,$3,'expo','{"token":"`+pixel+`","platform":"android"}'::jsonb,'{"android_style":{"channel_id":"messages"}}'::jsonb,'provider_accepted',now()-interval '`+age+`')`, did, nid, pixelDevID)
+		exec(`INSERT INTO @android_notification_events (account,device,event_id,event_type,event_at,posted_at,synced_at,package_name,channel_id,title,text,raw_json)
+ VALUES ('me','phone-a',$1,'posted',now()-interval '`+age+`'-interval '2 minutes',now()-interval '`+age+`'-interval '2 minutes',now(),'com.example.other','general','Other','before','{}'::jsonb),
+        ('me','phone-a',$2,'posted',now()-interval '`+age+`'+interval '2 minutes',now()-interval '`+age+`'+interval '2 minutes',now(),'com.example.other','general','Other','after','{}'::jsonb)`, fmt.Sprintf("old-pre-%d", i), fmt.Sprintf("old-post-%d", i))
+	}
+	if got := verdicts("msg-expired-probe", "android_messages"); got[pixel] != "accepted:" {
+		t.Fatalf("stale >7d observed-off did not expire for probe: %v", got)
+	}
+
+	// 3. The default channel is NEVER auto-suppressed by observation.
+	for i, age := range []string{"80 minutes", "40 minutes"} {
+		nid := fmt.Sprintf("def-seed-%d", i)
+		did := fmt.Sprintf("def-deliv-%d", i)
+		exec(`INSERT INTO @notification_events(id,adapter,event_id,source,priority,event_ts,landed_at,payload,status) VALUES ($1,'test',$1,'scans','direct',now()-interval '`+age+`',now()-interval '`+age+`','{"source":"scans"}','fanned_out')`, nid)
+		exec(`INSERT INTO @notification_deliveries(id,notification_id,device_id,transport,endpoint,payload,status,accepted_at)
+ VALUES ($1,$2,$3,'expo','{"token":"`+pixel+`","platform":"android"}'::jsonb,'{"android_alert_style":{"channel_id":"default"}}'::jsonb,'provider_accepted',now()-interval '`+age+`')`, did, nid, pixelDevID)
+		exec(`INSERT INTO @android_notification_events (account,device,event_id,event_type,event_at,posted_at,synced_at,package_name,channel_id,title,text,raw_json)
+ VALUES ('me','phone-a',$1,'posted',now()-interval '`+age+`'-interval '2 minutes',now()-interval '`+age+`'-interval '2 minutes',now(),'com.example.other','general','Other','before','{}'::jsonb),
+        ('me','phone-a',$2,'posted',now()-interval '`+age+`'+interval '2 minutes',now()-interval '`+age+`'+interval '2 minutes',now(),'com.example.other','general','Other','after','{}'::jsonb)`, fmt.Sprintf("def-pre-%d", i), fmt.Sprintf("def-post-%d", i))
+	}
+	if got := verdicts("default-never-auto-off", "scans"); got[pixel] != "accepted:" {
+		t.Fatalf("default channel must never be auto-suppressed: %v", got)
+	}
+
+	// 4. Re-enabling calendar via registration advances channels_updated_at and
+	// immediately resumes sending without being blocked by pre-enable misses.
+	exec(`UPDATE @push_devices SET disabled_channels='mail', channels_updated_at=now() WHERE expo_push_token=$1`, pixel)
+	if got := verdicts("cal-reenabled", "calendar"); got[pixel] != "accepted:" {
+		t.Fatalf("re-enabled calendar channel remained suppressed: %v", got)
+	}
+
+	// 5. Status and devices APIs expose suppressed_channel (for both explicit
+	// channel_disabled and channel_inferred_off) and disabled_channels.
+	w := httptest.NewRecorder()
+	s.status(w, httptest.NewRequest("GET", "/api/notifications", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"suppressed_channel":1`) {
+		t.Fatalf("suppressed_channel missing from status API: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	s.listDevices(w, httptest.NewRequest("GET", "/api/notifications/devices", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"disabled_channels":["mail"]`) {
+		t.Fatalf("disabled_channels missing from devices API: %d %s", w.Code, w.Body.String())
 	}
 }

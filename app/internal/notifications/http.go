@@ -128,6 +128,7 @@ func (s *Service) status(w http.ResponseWriter, r *http.Request) {
  (SELECT count(*) FROM @notification_deliveries d WHERE d.notification_id=n.id AND d.status='suppressed' AND d.error='already_read'),
  (SELECT count(*) FROM @notification_deliveries d WHERE d.notification_id=n.id AND d.status='suppressed' AND d.error='already_replied'),
  (SELECT count(*) FROM @notification_deliveries d WHERE d.notification_id=n.id AND d.status='suppressed' AND d.error='already_notified'),
+ (SELECT count(*) FROM @notification_deliveries d WHERE d.notification_id=n.id AND d.status='suppressed' AND d.error IN ('channel_disabled','channel_inferred_off')),
  (SELECT count(*) FROM @notification_deliveries d WHERE d.notification_id=n.id AND d.status='suppressed' AND d.error IN ('device_dormant','device_stopped'))
  FROM @notification_events n WHERE n.adapter <> '`+MutationAdapter+`' AND ($1::timestamptz IS NULL OR (n.created_at, n.id) < ($1, $2)) ORDER BY n.created_at DESC, n.id DESC LIMIT $3`), nullableTime(page.before), page.beforeID, page.limit+1)
 	if err != nil {
@@ -142,9 +143,9 @@ func (s *Service) status(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var id, source, priority, actor, title, body, state string
 		var created time.Time
-		var devices, accepted, opened, failed, suppressedRead, suppressedReplied, suppressedNotified, suppressedDevice int
+		var devices, accepted, opened, failed, suppressedRead, suppressedReplied, suppressedNotified, suppressedChannel, suppressedDevice int
 		var payload []byte
-		if rows.Scan(&id, &source, &priority, &created, &actor, &title, &body, &state, &payload, &devices, &accepted, &opened, &failed, &suppressedRead, &suppressedReplied, &suppressedNotified, &suppressedDevice) != nil {
+		if rows.Scan(&id, &source, &priority, &created, &actor, &title, &body, &state, &payload, &devices, &accepted, &opened, &failed, &suppressedRead, &suppressedReplied, &suppressedNotified, &suppressedChannel, &suppressedDevice) != nil {
 			unavailable(w)
 			return
 		}
@@ -158,7 +159,7 @@ func (s *Service) status(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(payload, &snapshot)
 		preview, _ := snapshot["presentation"].(map[string]any)
 
-		events = append(events, map[string]any{"preview": preview, "id": id, "source": source, "priority": priority, "created_at": created.UTC().Format(time.RFC3339Nano), "actor": actor, "title": title, "body": body, "status": state, "devices": devices, "accepted": accepted, "opened": opened, "failed": failed, "suppressed_read": suppressedRead, "suppressed_replied": suppressedReplied, "suppressed_notified": suppressedNotified, "suppressed_device": suppressedDevice})
+		events = append(events, map[string]any{"preview": preview, "id": id, "source": source, "priority": priority, "created_at": created.UTC().Format(time.RFC3339Nano), "actor": actor, "title": title, "body": body, "status": state, "devices": devices, "accepted": accepted, "opened": opened, "failed": failed, "suppressed_read": suppressedRead, "suppressed_replied": suppressedReplied, "suppressed_notified": suppressedNotified, "suppressed_channel": suppressedChannel, "suppressed_device": suppressedDevice})
 	}
 	if rows.Err() != nil {
 		unavailable(w)

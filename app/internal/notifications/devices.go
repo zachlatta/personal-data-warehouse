@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+
+	"github.com/zachlatta/personal-data-warehouse/app/internal/push"
 )
 
 // DeviceDormancyDays is the inactivity window for this single-account app.
@@ -16,10 +18,11 @@ const devicesSQL = `WITH registry AS (
  SELECT encode(sha256(convert_to('expo:'||expo_push_token,'UTF8')),'hex') AS id,
  'expo' AS transport, device_name, platform, app_version, status, registered_at,
  GREATEST(registered_at, p.last_active_at) AS active_at,
- last_sent_at AS sent_at FROM @push_devices p
+ last_sent_at AS sent_at,
+ COALESCE(to_jsonb(p)->>'disabled_channels','') AS disabled_channels FROM @push_devices p
  UNION ALL
  SELECT encode(sha256(convert_to('web:'||id,'UTF8')),'hex'), 'web', device_name,
- 'browser', '', status, registered_at, updated_at, 'epoch'::timestamptz FROM @web_push_devices
+ 'browser', '', status, registered_at, updated_at, 'epoch'::timestamptz, '' FROM @web_push_devices
 ), devices AS (
  SELECT r.*, GREATEST(active_at,COALESCE(a.opened_at,'epoch')) AS last_activity_at,
  NULLIF(a.opened_at,'epoch') AS last_open,
@@ -110,7 +113,7 @@ func (s *Service) changeDevice(ctx context.Context, id, status string) error {
 }
 
 func (s *Service) listDevices(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.DB.QueryContext(r.Context(), s.q(devicesSQL+`SELECT id,transport,device_name,platform,app_version,status,registered_at,last_open,last_sent FROM devices ORDER BY registered_at,id`))
+	rows, err := s.DB.QueryContext(r.Context(), s.q(devicesSQL+`SELECT id,transport,device_name,platform,app_version,status,registered_at,last_open,last_sent,disabled_channels FROM devices ORDER BY registered_at,id`))
 	if err != nil {
 		unavailable(w)
 		return
@@ -118,13 +121,13 @@ func (s *Service) listDevices(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	out := []map[string]any{}
 	for rows.Next() {
-		var id, transport, name, platform, version, status string
+		var id, transport, name, platform, version, status, disabledChannels string
 		var registered, opened, sent any
-		if rows.Scan(&id, &transport, &name, &platform, &version, &status, &registered, &opened, &sent) != nil {
+		if rows.Scan(&id, &transport, &name, &platform, &version, &status, &registered, &opened, &sent, &disabledChannels) != nil {
 			unavailable(w)
 			return
 		}
-		out = append(out, map[string]any{"id": id, "transport": transport, "device_name": name, "platform": platform, "app_version": version, "status": status, "registered_at": registered, "last_open": opened, "last_sent": sent})
+		out = append(out, map[string]any{"id": id, "transport": transport, "device_name": name, "platform": platform, "app_version": version, "status": status, "registered_at": registered, "last_open": opened, "last_sent": sent, "disabled_channels": push.ParseDisabledChannels(disabledChannels)})
 	}
 	if rows.Err() != nil {
 		unavailable(w)

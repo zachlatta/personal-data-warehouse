@@ -358,7 +358,8 @@ see `mobile/README.md`.
 
 - **PDW does not repeat what another app on the phone already showed (2026-11-11).** An
   Android delivery to a device whose phone is known waits 90 s from the event
-  (`PhoneWitnessHold`) and is then skipped as
+  (`PhoneWitnessHold`; four minutes for a calendar invite, `CalendarWitnessHold`) and is
+  then skipped as
   `already_notified` when `base_android_notifications.events` holds another app's
   notification for the same event (posted up to ten minutes after it): a MessagingStyle
   message at the event's millisecond from the same sender or with the same opening text, or
