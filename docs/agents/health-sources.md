@@ -161,7 +161,9 @@ the warehouse can reconstruct) and `health_tab` (one current row under
 kind — those two plus `stress` and `sleep_deep_dive` — is walked backwards to the
 account's first cycle, bounded by `WHOOP_PRIVATE_DOCUMENTS_BACKFILL_DAYS_PER_RUN`;
 **the documents table is the cursor**, so an interrupted backfill resumes with no
-watermark to repair. That budget is set by bytes, not by the rate limit: a recent
+watermark to repair. A stored day counts once it is settled, meaning last fetched on or
+after its final day in the `WHOOP_PRIVATE_DOCUMENTS_LOOKBACK_DAYS` window; the days an
+outage froze half-finished are read once more. That budget is set by bytes, not by the rate limit: a recent
 `stress` day is ~1.7 MB and `sleep_deep_dive` ~935 KB, against ~5 KB and 326 bytes for
 the other two, so lower it (not the kind list) if the pull ever needs to be lighter. Those
 are *wire* bytes and they overstate the disk by ~13x: the walk finished 2026-08-24 at the
@@ -214,6 +216,26 @@ member has no heart rate before they had a WHOOP. Left at the configured floor
 the walk spends ten years of runs asking for windows that cannot contain a
 reading — production had reached 2025-02-03 for an account whose first cycle is
 2025-10-23.
+
+**After an outage, each collection goes back for what it missed.** A regular run reads only
+the last hours or days, so an outage longer than that used to leave a permanent hole.
+`ops.whoop_private_sync_state.covered_until` is how far forward a collection has been read
+(`watermark_updated_at` is the other end, how far back the history walk has come). Only a
+run that read its whole window moves it; a failed, rejected or rate-limited run keeps the
+old value. When it is more than an hour old (`WHOOP_PRIVATE_OUTAGE_AFTER`), the run also
+reads a catch-up step (`plan_catch_up`): from the mark less the normal lookback, oldest
+first, at most one backfill budget a run (twelve days of heart rate, fourteen of cycles,
+seven of journal). A run that dies repeats at most its own step. Each step is read once,
+empty or not, so days with the strap off are not asked for again. A run inside the hour
+makes no extra request. Sleep events follow the cycles' mark, because a hypnogram can only
+be asked for a sleep that is stored. Per-workout documents need no mark: they are asked
+for every stored workout that has none.
+
+A database from before the column gets its mark once, from the data: the last heart-rate
+reading before the first gap of a day or more in the last sixty days, or the newest reading
+(`_seed_whoop_private_covered_until`). **What an outage does lose** is the snapshot kinds
+WHOOP serves no past copy of: `health_tab`, `strength_prs`, `weekly_plan` and
+`achievements` have no row for those days.
 
 **Only tables with no public equivalent reach `timeline.events`**, all under source
 `whoop_private`. They are the journal (`whoop_private_journal`, priority `self`, because

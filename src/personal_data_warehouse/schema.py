@@ -2438,6 +2438,11 @@ WHOOP_PRIVATE_SYNC_STATE_COLUMNS = (
     # rows the walk is finished with. Same contract as timeline adapter_signature.
     # Appended, never inserted: the writer below positions its values by index.
     "collection_signature",
+    # Everything up to here has been read. watermark_updated_at is the other end:
+    # how far BACK the history walk has come. Only a run that read its whole
+    # window moves this one, so after an outage it still names the last good run.
+    # The epoch for a collection that has no window (snapshots, table cursors).
+    "covered_until",
 )
 
 #: The captured browser session. This tuple is the Python half of a table the

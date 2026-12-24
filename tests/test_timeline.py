@@ -2443,6 +2443,39 @@ def test_backfill_normalizes_every_source(warehouse):
     assert {(r["adapter"], r["event_id"]): r["seq"] for r in rows_after} == seqs_before
 
 
+def test_a_whoop_journal_day_that_lands_weeks_late_still_reaches_the_timeline(warehouse):
+    """Incremental sync follows when the row was written, not the day it is about."""
+    _ensure_all_source_tables(warehouse)
+
+    def answer(day, written):
+        warehouse._command(
+            """
+            INSERT INTO @whoop_private_journal_entries (account, day, question_id, question_text,
+                                                       answer, synced_at)
+            VALUES ('z@x.test', %s, '62', 'Did you nap?', 'true', %s)
+            """,
+            (day, written),
+        )
+
+    late_day = _NOW.date() - timedelta(days=20)
+    answer(_NOW.date(), _NOW)
+    engine = _engine(warehouse, adapters=[adapter_by_name("whoop_private_journal")])
+    try:
+        engine.run()
+        answer(late_day, _NOW + timedelta(minutes=15))
+        stats = engine.run()
+    finally:
+        engine.close()
+
+    assert stats[0].backfill_rows == 0
+    assert stats[0].incremental_rows == 1
+    rows = warehouse._query_dicts("SELECT occurred_at, priority FROM @timeline_events ORDER BY occurred_at")
+    assert [(row["occurred_at"].date(), row["priority"]) for row in rows] == [
+        (late_day, "self"),
+        (_NOW.date(), "self"),
+    ]
+
+
 def test_priority_classifies_self_direct_mention_bulk_and_cron(warehouse):
     _ensure_all_source_tables(warehouse)
     _seed_sources(warehouse)

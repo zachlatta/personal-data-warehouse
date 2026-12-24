@@ -372,6 +372,31 @@ def test_insert_document_materializes_and_replaces_stress_samples_and_mart_view(
     assert len(_dicts(warehouse, "marts_health_stress_samples")) == 2
 
 
+def test_an_empty_stress_answer_does_not_wipe_stored_samples(warehouse: PostgresWarehouse) -> None:
+    warehouse.ensure_whoop_private_tables()
+    for payload in (
+        _stress_doc(
+            anchor_iso="2026-11-28T20:02:00Z",
+            segments=[[(0.100, "3:01 PM", "0.5", "LOW"), (0.101, "3:02 PM", "1.9", "MEDIUM")]],
+        ),
+        {"extended24_hour_graph": None},
+    ):
+        warehouse.insert_whoop_private_documents(
+            [
+                document_to_row(
+                    account=ACCOUNT,
+                    kind="stress",
+                    doc_key="2026-11-28",
+                    payload=payload,
+                    collected_at=datetime(2026, 11, 28, 0, 0, tzinfo=UTC),
+                    synced_at=SYNCED_AT,
+                )
+            ]
+        )
+
+    assert len(_dicts(warehouse, "marts_health_stress_samples")) == 2
+
+
 def test_backfill_is_idempotent_and_rebuilds_from_stored_documents(
     warehouse: PostgresWarehouse,
 ) -> None:

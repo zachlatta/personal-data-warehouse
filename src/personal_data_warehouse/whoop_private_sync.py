@@ -116,6 +116,10 @@ WHOOP_PRIVATE_COACH_RECENT_CONVERSATIONS = 5
 #: Chat-history pages: every page is the history from its offset to the END,
 #: so page one is normally everything. This only bounds a misbehaving cursor.
 WHOOP_PRIVATE_COACH_MAX_PAGES = 20
+#: A schedule gap longer than this is an outage, and the next run goes back for
+#: it. Below it (the */15 schedule, a slow deploy) the regular lookback is
+#: overlap enough, and a run makes no extra request.
+WHOOP_PRIVATE_OUTAGE_AFTER = timedelta(hours=1)
 
 WHOOP_PRIVATE_STATUS_OK = "ok"
 WHOOP_PRIVATE_STATUS_FAILED = "failed"
@@ -159,6 +163,8 @@ class SyncPlan:
     next_cursor: datetime
     sync_type: str
     backfill_complete: bool
+    #: Everything up to here is read once this plan's windows are.
+    covered_until: datetime
 
 
 @dataclass
@@ -253,6 +259,32 @@ def session_from_row(row: Any, *, account: str) -> WhoopPrivateSession | None:
 # ------------------------------------------------------------------ windows --
 
 
+def plan_catch_up(
+    *, covered_until: datetime, now: datetime, lookback: timedelta, span: timedelta
+) -> tuple[SyncWindow | None, datetime]:
+    """What an outage left unread before the recency window, one bounded step at a time.
+
+    ``covered_until`` is the last instant a collection was read up to. When that
+    is an outage ago, the step starts one ``lookback`` before it, exactly as the
+    run that never happened would have, and moves oldest first towards the
+    recency window ``[now - lookback, now]``, which every run reads anyway.
+
+    Returns the step, or None, and the mark to store once the run has read it.
+    Each step is read once whatever it held, so days with the strap off are not
+    asked for again.
+    """
+    if covered_until <= EPOCH_UTC or now - covered_until <= WHOOP_PRIVATE_OUTAGE_AFTER:
+        return None, max(now, covered_until)
+    start = covered_until - lookback
+    end = now - lookback
+    stop = start + span
+    # The last step also takes a remainder too short for the next run to tell
+    # from an ordinary schedule gap.
+    if stop + WHOOP_PRIVATE_OUTAGE_AFTER >= end:
+        return SyncWindow(start, end, "catch_up"), now
+    return SyncWindow(start, stop, "catch_up"), stop + lookback
+
+
 def plan_windows(
     *,
     cursor: datetime,
@@ -260,6 +292,7 @@ def plan_windows(
     floor: datetime,
     backfill_span: timedelta,
     lookback: timedelta,
+    covered_until: datetime = EPOCH_UTC,
 ) -> SyncPlan:
     """Bounded, newest-first, resumable.
 
@@ -267,6 +300,9 @@ def plan_windows(
     run walks one ``backfill_span`` further back and stores where it stopped.
     The recency window is emitted alongside it (WHOOP rescores a night hours
     after it ends), and suppressed when the backfill slice already covers it.
+
+    ``covered_until`` is the other end, how far FORWARD the collection has been
+    read; see ``plan_catch_up`` for the third window it adds after an outage.
     """
     started_empty = cursor <= EPOCH_UTC
     if started_empty or cursor > now:
@@ -283,6 +319,12 @@ def plan_windows(
     if not any(window.start <= recent_start and window.end >= now for window in windows):
         windows.append(SyncWindow(recent_start, now, "incremental"))
 
+    catch_up, next_covered = plan_catch_up(
+        covered_until=covered_until, now=now, lookback=lookback, span=backfill_span
+    )
+    if catch_up is not None:
+        windows.append(catch_up)
+
     windows.sort(key=lambda window: window.end, reverse=True)
     sync_type = "full" if started_empty else ("backfill" if backfilling else "incremental")
     return SyncPlan(
@@ -290,6 +332,7 @@ def plan_windows(
         next_cursor=next_cursor,
         sync_type=sync_type,
         backfill_complete=not backfilling,
+        covered_until=next_covered,
     )
 
 
@@ -771,6 +814,9 @@ class WhoopPrivateSyncRunner:
         self._credential_sha256 = ""
         self._sleep_ids: list[str] = []
         self._workout_windows: list[tuple[str, datetime, datetime]] = []
+        #: Each collection's stored covered_until. A collection sets its own
+        #: once its windows are read, so every other way out keeps the old mark.
+        self._covered_until: dict[str, datetime] = {}
 
     # -- entry point ---------------------------------------------------
 
@@ -794,6 +840,10 @@ class WhoopPrivateSyncRunner:
             keep_collections=WHOOP_PRIVATE_COLLECTIONS,
         )
         state_by_key = self._warehouse.load_whoop_private_sync_state() or {}
+        self._covered_until = {
+            collection: state_datetime(state_by_key.get((account, collection)), "covered_until")
+            for collection in WHOOP_PRIVATE_COLLECTIONS
+        }
 
         session = self._load_session(config)
         if session is None:
@@ -969,6 +1019,7 @@ class WhoopPrivateSyncRunner:
 
     def _sync_cycles(self, *, config, client, identity, state, synced_at, signature=""):
         plan = self._plan(
+            collection="cycles",
             state=state,
             config=config,
             now=synced_at,
@@ -1001,6 +1052,7 @@ class WhoopPrivateSyncRunner:
         # Newest first, so a bounded follow-up collection spends its budget on
         # what was asked about most recently.
         self._workout_windows.sort(key=lambda item: item[1], reverse=True)
+        self._covered_until["cycles"] = plan.covered_until
         return written, plan.sync_type, plan.next_cursor
 
     def _observe_newest_cycle(self, *, config, client, identity, now: datetime) -> None:
@@ -1066,9 +1118,25 @@ class WhoopPrivateSyncRunner:
         return len(cycles) + len(sleeps) + len(recoveries) + len(workouts)
 
     def _sync_sleep_events(self, *, config, client, identity, state, synced_at, signature=""):
+        """The hypnogram of every sleep this run pulled, and of any an outage left without.
+
+        Its mark follows the cycles' mark, never the clock: a sleep that has
+        not been stored yet cannot be asked about, so it is not covered.
+        """
+        catch_up, covered_until = plan_catch_up(
+            covered_until=self._covered_until["sleep_events"],
+            now=self._covered_until["cycles"],
+            lookback=timedelta(days=config.incremental_lookback_days),
+            span=timedelta(days=config.backfill_window_days),
+        )
+        activity_ids = _unique(self._sleep_ids)[: config.max_sleep_event_requests]
+        if catch_up is not None:
+            activity_ids += self._warehouse.whoop_private_sleep_ids(
+                account=config.account, start=catch_up.start, end=catch_up.end
+            )
         written = 0
         rows: list[dict[str, Any]] = []
-        for activity_id in _unique(self._sleep_ids)[: config.max_sleep_event_requests]:
+        for activity_id in _unique(activity_ids):
             payload = client.sleep_events(activity_id=activity_id)
             rows.extend(
                 sleep_event_rows(
@@ -1081,6 +1149,7 @@ class WhoopPrivateSyncRunner:
         if rows:
             self._warehouse.insert_whoop_private_sleep_events(rows)
             written = len(rows)
+        self._covered_until["sleep_events"] = covered_until
         return written, "follows_cycles", self._cycles_watermark(state, synced_at)
 
     def _sync_heart_rate(self, *, config, client, identity, state, synced_at, signature=""):
@@ -1111,6 +1180,7 @@ class WhoopPrivateSyncRunner:
         """
         chunk = timedelta(hours=config.heart_rate_chunk_hours)
         plan = self._plan(
+            collection="heart_rate",
             state=state,
             config=config,
             now=synced_at,
@@ -1146,6 +1216,7 @@ class WhoopPrivateSyncRunner:
                         rows=rows,
                     )
                     written += len(rows)
+        self._covered_until["heart_rate"] = plan.covered_until
         return written, plan.sync_type, plan.next_cursor
 
     def _heart_rate_floor(self, config: WhoopPrivateConfig) -> datetime | None:
@@ -1165,6 +1236,7 @@ class WhoopPrivateSyncRunner:
 
     def _sync_journal(self, *, config, client, identity, state, synced_at, signature=""):
         plan = self._plan(
+            collection="journal",
             state=state,
             config=config,
             now=synced_at,
@@ -1173,7 +1245,14 @@ class WhoopPrivateSyncRunner:
             signature=signature,
         )
         offset = parse_timezone_offset(identity.timezone_offset)
-        days = local_days(plan.windows, offset)[: config.journal_days_per_run + 1]
+        catch_up = [window for window in plan.windows if window.sync_type == "catch_up"]
+        regular = [window for window in plan.windows if window.sync_type != "catch_up"]
+        days = _unique(
+            [
+                *local_days(regular, offset)[: config.journal_days_per_run + 1],
+                *local_days(catch_up, offset),
+            ]
+        )
         rows: list[dict[str, Any]] = []
         for day in days:
             payload = client.journal_entries(day=day)
@@ -1184,6 +1263,7 @@ class WhoopPrivateSyncRunner:
             )
         if rows:
             self._warehouse.insert_whoop_private_journal_entries(rows)
+        self._covered_until["journal"] = plan.covered_until
         return len(rows), plan.sync_type, plan.next_cursor
 
     def _sync_sports(self, *, config, client, identity, state, synced_at, signature=""):
@@ -1229,13 +1309,16 @@ class WhoopPrivateSyncRunner:
         }[kind]()
 
     def _document_backfill_days(
-        self, *, config, warehouse, recent: list[str], today: date
+        self, *, config, warehouse, recent: list[str], today: date, offset: timedelta
     ) -> tuple[list[str], set[tuple[str, str]]]:
-        """Historic days still missing a document, newest first and bounded.
+        """Historic days still missing a settled document, newest first and bounded.
 
         The documents table is the cursor: a day is skipped once it is stored,
         so an interrupted backfill resumes with no watermark to repair, and a
         day WHOOP has no data for is stored once (empty) and never re-asked.
+        Stored means settled: last fetched no earlier than the day's final turn
+        in the recent window. An outage freezes the days that were still in
+        that window half-finished, and each of those is read once more.
         """
         budget = max(0, config.documents_backfill_days_per_run)
         if budget == 0:
@@ -1245,20 +1328,26 @@ class WhoopPrivateSyncRunner:
             # Cycles sync first and had nothing, so there is no floor. Not a
             # reason to guess one.
             return [], set()
-        stored = warehouse.whoop_private_document_keys(
-            account=config.account, kinds=self.BACKFILL_DOCUMENT_KINDS
-        )
+        settles_after = timedelta(days=len(recent) - 1)
+        settled = {
+            (kind, day)
+            for kind in self.BACKFILL_DOCUMENT_KINDS
+            for day, fetched_at in warehouse.whoop_private_document_collected_at(
+                account=config.account, kind=kind
+            ).items()
+            if local_day(fetched_at, offset) >= _date(day) + settles_after
+        }
         recent_days = set(recent)
         wanted: list[str] = []
         day = today - timedelta(days=1)
         while day >= floor and len(wanted) < budget:
             key = day.isoformat()
             if key not in recent_days and not all(
-                (kind, key) in stored for kind in self.BACKFILL_DOCUMENT_KINDS
+                (kind, key) in settled for kind in self.BACKFILL_DOCUMENT_KINDS
             ):
                 wanted.append(key)
             day -= timedelta(days=1)
-        return wanted, stored
+        return wanted, settled
 
     #: Per-workout document kinds, each asked once per workout and swept by the
     #: same rule: ``cardio_details`` is the GPS route, ``strength_workout`` the
@@ -1357,8 +1446,8 @@ class WhoopPrivateSyncRunner:
                 synced_at=synced_at,
             )
         )
-        backfill, stored_keys = self._document_backfill_days(
-            config=config, warehouse=self._warehouse, recent=recent, today=today
+        backfill, settled = self._document_backfill_days(
+            config=config, warehouse=self._warehouse, recent=recent, today=today, offset=offset
         )
         if backfill:
             self._logger.info(
@@ -1380,7 +1469,7 @@ class WhoopPrivateSyncRunner:
                 # changes. A historic day fetches only what it is missing, so a
                 # half-filled day does not spend the run's budget restating
                 # itself.
-                if day not in recent_days and (kind, day) in stored_keys:
+                if day not in recent_days and (kind, day) in settled:
                     continue
                 day_rows.append(
                     document_to_row(
@@ -1610,6 +1699,7 @@ class WhoopPrivateSyncRunner:
     def _plan(
         self,
         *,
+        collection: str,
         state,
         config: WhoopPrivateConfig,
         now: datetime,
@@ -1633,13 +1723,24 @@ class WhoopPrivateSyncRunner:
             cursor = EPOCH_UTC
         else:
             cursor = state_datetime(state, "watermark_updated_at")
-        return plan_windows(
+        plan = plan_windows(
             cursor=cursor,
             now=now,
             floor=configured_floor,
             backfill_span=backfill_span,
             lookback=lookback,
+            covered_until=self._covered_until[collection],
         )
+        for window in plan.windows:
+            if window.sync_type == "catch_up":
+                self._logger.info(
+                    "whoop_private %s: catching up %s..%s, last covered %s",
+                    collection,
+                    window.start,
+                    window.end,
+                    self._covered_until[collection],
+                )
+        return plan
 
     def _cycles_watermark(self, state, synced_at: datetime) -> datetime:
         watermark = state_datetime(state, "watermark_updated_at")
@@ -1692,6 +1793,7 @@ class WhoopPrivateSyncRunner:
 
     def _insert_state(self, **row) -> None:
         row.setdefault("credential_sha256", self._credential_sha256)
+        row.setdefault("covered_until", self._covered_until[row["collection"]])
         _call_supported(self._warehouse.insert_whoop_private_sync_state, **row)
 
     def _record_all(self, *, account, state_by_key, status, error, updated_at) -> None:
