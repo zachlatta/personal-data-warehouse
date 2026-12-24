@@ -205,32 +205,40 @@ var fromListEnd = []string{"where", "group", "order", "having", "limit", "offset
 
 var notAnAlias = append([]string{"on", "using", "join", "inner", "left", "right", "full", "cross", "natural", "as", "tablesample", "with", "lateral"}, fromListEnd...)
 
+// armMembers returns the tokens in group that belong to the same
+// UNION/INTERSECT/EXCEPT arm as token pos.
+func armMembers(tokens []sqlToken, group, pos int) []int {
+	members := []int{}
+	for j := range tokens {
+		if tokens[j].parent == group {
+			members = append(members, j)
+		}
+	}
+	at := slices.Index(members, pos)
+	if at < 0 {
+		return members
+	}
+	from, to := 0, len(members)
+	for k, j := range members {
+		if tokens[j].is("union", "intersect", "except") {
+			if k < at {
+				from = k + 1
+			} else if k > at {
+				to = k
+				break
+			}
+		}
+	}
+	return members[from:to]
+}
+
 // selectScope returns the FROM items of the innermost SELECT around token i
 // and the "(" to continue outward from (-1 at the top). ok is false when no
 // SELECT encloses the token.
 func selectScope(tokens []sqlToken, i int) (items []fromItem, outer int, ok bool) {
 	for {
 		group := tokens[i].parent
-		members := []int{}
-		for j := range tokens {
-			if tokens[j].parent == group {
-				members = append(members, j)
-			}
-		}
-		// One arm of a UNION is one scope.
-		at := slices.Index(members, i)
-		from, to := 0, len(members)
-		for k, j := range members {
-			if tokens[j].is("union", "intersect", "except") {
-				if k < at {
-					from = k + 1
-				} else if k > at {
-					to = k
-					break
-				}
-			}
-		}
-		members = members[from:to]
+		members := armMembers(tokens, group, i)
 		if slices.ContainsFunc(members, func(j int) bool { return tokens[j].is("select") }) {
 			return fromItems(tokens, members), group, true
 		}
@@ -248,7 +256,7 @@ func selectScope(tokens []sqlToken, i int) (items []fromItem, outer int, ok bool
 func definesName(tokens []sqlToken, i int, name string) bool {
 	for i >= 0 {
 		group := tokens[i].parent
-		if slices.Contains(outputNames(tokens, group), name) {
+		if slices.Contains(outputNames(tokens, group, i), name) {
 			return true
 		}
 		if group > 0 && tokens[group-1].is("from", "join", "as", "materialized", "lateral") {
@@ -263,15 +271,13 @@ func definesName(tokens []sqlToken, i int, name string) bool {
 // list, where the end of an expression would make the next name its alias.
 var notBeforeAlias = []string{"select", "distinct", "all", "and", "or", "not", "is", "in", "like", "ilike", "between", "similar", "to", "when", "then", "else", "case", "from", "collate", "interval"}
 
-// outputNames lists the aliases in the select lists directly inside a group,
-// with AS or without it.
-func outputNames(tokens []sqlToken, group int) []string {
+// outputNames lists the aliases in the select list of the UNION arm around
+// token pos inside group, with AS or without it.
+func outputNames(tokens []sqlToken, group, pos int) []string {
 	names := []string{}
 	inList, previous := false, -1
-	for j, token := range tokens {
-		if token.parent != group {
-			continue
-		}
+	for _, j := range armMembers(tokens, group, pos) {
+		token := tokens[j]
 		switch {
 		case token.is("select"):
 			inList = true
@@ -377,7 +383,8 @@ type sqlCorrector struct {
 // are not a catalog relation's.
 var searchHitSynonyms = map[string][]string{
 	"actor": {"who"}, "sender": {"who"},
-	"event_ts": {"occurred_at"}, "event_time": {"occurred_at"}, "event_at": {"occurred_at"},
+	"body_text": {"text"},
+	"event_ts":  {"occurred_at"}, "event_time": {"occurred_at"}, "event_at": {"occurred_at"},
 	"timestamp": {"occurred_at"}, "ts": {"occurred_at"},
 }
 
@@ -588,6 +595,14 @@ func columnSynonyms(ref tableRef, missing string, columns []string) []string {
 			return []string{key}
 		}
 		return nil
+	}
+	// Every warehouse relation with a write timestamp names it either synced_at
+	// or ingested_at, never both (enforced by test_sql_corrections.py).
+	if missing == "ingested_at" && slices.Contains(columns, "synced_at") {
+		return []string{"synced_at"}
+	}
+	if missing == "synced_at" && slices.Contains(columns, "ingested_at") {
+		return []string{"ingested_at"}
 	}
 	flat := strings.ReplaceAll(missing, "_", "")
 	for _, column := range columns {
@@ -1029,13 +1044,13 @@ func isTypeMismatch(err error) bool {
 
 // correctionErrorSuffix tells a caller that got no rows what the correction
 // found: the statement to send instead, or what still failed after it.
-func (s *Service) correctionErrorSuffix(ctx context.Context, corrected correctedRun) string {
+func (s *Service) correctionErrorSuffix(ctx context.Context, originalSQL string, corrected correctedRun) string {
 	if len(corrected.notes) == 0 {
 		return ""
 	}
 	changes := strings.Join(corrected.notes, "; ")
 	if corrected.err != nil {
-		return fmt.Sprintf(" (also corrected and retried with %s; that still failed: %s)", changes, s.queryErrorMessage(ctx, corrected.err.Error(), corrected.sql))
+		return fmt.Sprintf(" (also corrected and retried with %s; that still failed: %s)", changes, s.queryErrorMessageSkippingColumns(ctx, corrected.err.Error(), corrected.sql, relationsInSQL(originalSQL)))
 	}
 	if len(corrected.sql) > maxCorrectedSQLInError {
 		return fmt.Sprintf(" (corrected with %s, the statement is valid; it was not run.)", changes)

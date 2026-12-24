@@ -350,8 +350,20 @@ func TestUndefinedColumnErrorNamesColumnsThatShareItsWords(t *testing.T) {
 		{"operation_type", []string{"id", "provider", "operation", "status"}, []string{"operation"}, []string{"status"}},
 		{"account_name", []string{"account_id", "account", "name", "kind"}, []string{"account", "name"}, []string{"kind"}},
 		{"value", []string{"display_name", "point_type", "point_value", "normalized_value"}, []string{"point_value", "normalized_value"}, []string{"point_type"}},
-		{"user_name", []string{"user_id", "username", "text"}, []string{"username"}, []string{"text"}},
+		{"user_name", []string{"user_id", "username", "text"}, []string{"username"}, []string{"text", "user_id"}},
 		{"check_name", []string{"component", "status"}, nil, []string{"component", "status"}},
+		// Semantic kinds never cross: timestamps vs booleans, ids vs timestamps, names/types vs ids.
+		{"sent_at", []string{"is_sent", "message_at", "body_text"}, nil, []string{"is_sent"}},
+		{"message_id", []string{"message_key", "rcs_message_id", "reacted_message_key", "message_at", "message_kind", "body_text"}, []string{"message_key"}, []string{"rcs_message_id", "reacted_message_key", "message_at", "message_kind"}},
+		{"event_at", []string{"event_id", "event_uuid", "event_type", "occurred_at"}, nil, []string{"event_id", "event_uuid", "event_type"}},
+		{"event_type", []string{"event_id", "kind", "source"}, nil, []string{"event_id"}},
+		{"conversation_name", []string{"conversation_id", "text"}, nil, []string{"conversation_id"}},
+		{"turn_index", []string{"turn_id", "seq"}, nil, []string{"turn_id"}},
+		{"newest_event_status", []string{"status", "event_status", "newest_event_at"}, []string{"status", "event_status"}, []string{"newest_event_at"}},
+		{"last_backup_at", []string{"last_backup_label", "last_backup_type", "last_clean_backup_label", "last_clean_backup_at"}, nil, []string{"last_backup_label", "last_backup_type", "last_clean_backup_label", "last_clean_backup_at"}},
+		{"deleted", []string{"is_deleted", "deleted_reason"}, []string{"is_deleted"}, nil},
+		{"created_at", []string{"created_time", "modified_time"}, []string{"created_time"}, []string{"modified_time"}},
+		{"chat_jid", []string{"chat_id", "chat_name"}, []string{"chat_id"}, []string{"chat_name"}},
 	} {
 		got := similarColumns(c.missing, c.columns)
 		joined := "," + strings.Join(got, ",") + ","
@@ -386,6 +398,104 @@ func TestUndefinedColumnErrorLeadsWithTheSimilarColumns(t *testing.T) {
 	resp := svc.ExecuteFull(context.Background(), "mutation kinds", sql, "csv")
 	if !strings.Contains(resp.Error, `did you mean ops.upstream_mutation_operations.operation`) {
 		t.Fatalf("error should name the similar column, got: %s", resp.Error)
+	}
+}
+
+func TestDidYouMeanUsesListedSynonymsAndScopesQualifiedAliases(t *testing.T) {
+	// Listed synonym (request_id -> id) must win over word-overlap columns
+	// like superseded_by_request_id.
+	reqSQL := "SELECT request_id FROM ops.upstream_mutation_requests LIMIT 1"
+	runner := fakeRunner{
+		results: map[string]RawResult{
+			describeColumnsSQL("ops", "upstream_mutation_requests"): {
+				Columns: []string{"name", "type"},
+				Rows: []map[string]any{
+					{"name": "id", "type": "text"},
+					{"name": "superseded_by_request_id", "type": "text"},
+					{"name": "replaces_request_id", "type": "text"},
+				},
+			},
+			describeColumnsSQL("base_slack", "messages"): {
+				Columns: []string{"name", "type"},
+				Rows: []map[string]any{
+					{"name": "user_id", "type": "text"},
+					{"name": "username", "type": "text"},
+					{"name": "text", "type": "text"},
+				},
+			},
+			describeColumnsSQL("marts_ops", "notifications"): {
+				Columns: []string{"name", "type"},
+				Rows: []map[string]any{
+					{"name": "id", "type": "text"},
+					{"name": "event_id", "type": "text"},
+				},
+			},
+			describeColumnsSQL("base_android_messages", "messages"): {
+				Columns: []string{"name", "type"},
+				Rows: []map[string]any{
+					{"name": "message_key", "type": "text"},
+					{"name": "rcs_message_id", "type": "text"},
+					{"name": "message_at", "type": "timestamp with time zone"},
+				},
+			},
+			describeColumnsSQL("marts_ops", "pgbackrest_health"): {
+				Columns: []string{"name", "type"},
+				Rows: []map[string]any{
+					{"name": "last_full_at", "type": "timestamp with time zone"},
+					{"name": "last_diff_at", "type": "timestamp with time zone"},
+					{"name": "last_incr_at", "type": "timestamp with time zone"},
+					{"name": "last_clean_backup_at", "type": "timestamp with time zone"},
+				},
+			},
+		},
+		errs: map[string]error{
+			reqSQL: errors.New(`ERROR: column "request_id" does not exist (SQLSTATE 42703)`),
+			"SELECT user_name FROM base_slack.messages LIMIT 1":                                                errors.New(`ERROR: column "user_name" does not exist (SQLSTATE 42703)`),
+			"SELECT n.message_id FROM marts_ops.notifications n JOIN base_android_messages.messages m ON true": errors.New(`ERROR: column n.message_id does not exist (SQLSTATE 42703)`),
+			"SELECT m.message_id FROM base_android_messages.messages m LIMIT 1":                                errors.New(`ERROR: column m.message_id does not exist (SQLSTATE 42703)`),
+			"SELECT last_backup_at FROM marts_ops.pgbackrest_health LIMIT 1":                                   errors.New(`ERROR: column "last_backup_at" does not exist (SQLSTATE 42703)`),
+		},
+	}
+	svc := NewService(runner, Options{MaxRows: 5, MaxFieldChars: 200})
+
+	resp := svc.ExecuteFull(context.Background(), "req", reqSQL, "json")
+	if !strings.Contains(resp.Error, "did you mean ops.upstream_mutation_requests.id?") {
+		t.Fatalf("expected listed synonym id, got: %s", resp.Error)
+	}
+	if strings.Contains(resp.Error, "did you mean ops.upstream_mutation_requests.superseded_by_request_id") {
+		t.Fatalf("should not suggest unrelated *_request_id columns when listed synonym exists: %s", resp.Error)
+	}
+
+	// Explicitly refused synonym (user_name: []) gets its explanatory hint, not a
+	// contradictory did-you-mean suggestion.
+	resp = svc.ExecuteFull(context.Background(), "user", "SELECT user_name FROM base_slack.messages LIMIT 1", "csv")
+	if strings.Contains(resp.Error, "did you mean") {
+		t.Fatalf("refused look-alike should not emit did you mean: %s", resp.Error)
+	}
+
+	// Qualified n.message_id must not suggest columns from joined table m.
+	resp = svc.ExecuteFull(context.Background(), "join", "SELECT n.message_id FROM marts_ops.notifications n JOIN base_android_messages.messages m ON true", "csv")
+	if strings.Contains(resp.Error, "did you mean base_android_messages.messages") {
+		t.Fatalf("qualified n.message_id should not suggest columns from m: %s", resp.Error)
+	}
+
+	// base_android_messages.messages.message_id must suggest message_key, not rcs_message_id.
+	resp = svc.ExecuteFull(context.Background(), "android msg", "SELECT m.message_id FROM base_android_messages.messages m LIMIT 1", "csv")
+	if !strings.Contains(resp.Error, "did you mean base_android_messages.messages.message_key?") {
+		t.Fatalf("expected message_key suggestion, got: %s", resp.Error)
+	}
+	if strings.Contains(resp.Error, "did you mean base_android_messages.messages.rcs_message_id") {
+		t.Fatalf("should not suggest protocol-specific rcs_message_id: %s", resp.Error)
+	}
+
+	// pgbackrest_health.last_backup_at must stay an error, never suggest last_clean_backup_at,
+	// and point at last_full_at / last_diff_at / last_incr_at.
+	resp = svc.ExecuteFull(context.Background(), "backups", "SELECT last_backup_at FROM marts_ops.pgbackrest_health LIMIT 1", "csv")
+	if strings.Contains(resp.Error, "did you mean") {
+		t.Fatalf("last_backup_at should not suggest last_clean_backup_at: %s", resp.Error)
+	}
+	if !strings.Contains(resp.Error, "last_full_at") || !strings.Contains(resp.Error, "last_diff_at") || !strings.Contains(resp.Error, "last_incr_at") {
+		t.Fatalf("last_backup_at hint should name per-type backup timestamps: %s", resp.Error)
 	}
 }
 

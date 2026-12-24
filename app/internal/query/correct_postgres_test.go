@@ -58,17 +58,21 @@ func TestCorrectionsAgainstPostgres(t *testing.T) {
 	svc := NewService(plainRunner{db}, Options{})
 
 	for asked, want := range map[string]string{
-		"SELECT count(*) FILTER (WHERE ts > now() - interval '30 days') n, max(ts) FROM base_slack.messages WHERE user_id = 'U1'": "SELECT count(*) FILTER (WHERE message_datetime > now() - interval '30 days') n, max(message_datetime) FROM base_slack.messages WHERE user_id = 'U1'",
-		"SELECT max(x) FROM (SELECT to_timestamp(ts::double precision) x FROM base_slack.messages) t":                             "SELECT max(x) FROM (SELECT to_timestamp(message_ts::double precision) x FROM base_slack.messages) t",
-		"SELECT u.name, (SELECT max(m.ts) FROM base_slack.messages m WHERE m.user_id = u.id) FROM base_slack.users u":             "SELECT u.name, (SELECT max(m.message_datetime) FROM base_slack.messages m WHERE m.user_id = u.user_id) FROM base_slack.users u",
-		"SELECT max(_synced_at) FROM base_slack.messages":                                                                         "SELECT max(synced_at) FROM base_slack.messages",
-		"SELECT 1 FROM base_slack.messages WHERE NOT is_deleted AND coalesce(is_thread_reply, false) = false":                     "SELECT 1 FROM base_slack.messages WHERE NOT (is_deleted <> 0) AND coalesce(is_thread_reply, 0) = 0",
-		"SELECT 1 FROM base_slack.messages WHERE is_deleted IS NOT TRUE":                                                          "SELECT 1 FROM base_slack.messages WHERE (is_deleted <> 0) IS NOT TRUE",
-		"SELECT 1 FROM base_slack.messages WHERE coalesce(is_deleted, false)":                                                     "SELECT 1 FROM base_slack.messages WHERE (coalesce(is_deleted, 0) <> 0)",
-		"SELECT raw_json->'profile'->>'title' FROM base_slack.users":                                                              "SELECT raw_json::jsonb->'profile'->>'title' FROM base_slack.users",
-		"SELECT 1 FROM ops.mutation_requests WHERE context_json ILIKE '%x%'":                                                      "SELECT 1 FROM ops.upstream_mutation_requests WHERE context_json::text ILIKE '%x%'",
-		"SELECT regexp_replace('see a{300}', 'a{0,300}', 'b{300}')":                                                               "SELECT regexp_replace('see a{300}', 'a{0,255}a{0,45}', 'b{300}')",
-		"SELECT regexp_match('ab', 'a.{0,300}')":                                                                                  "SELECT regexp_match('ab', 'a.{0,255}.{0,45}')",
+		"SELECT count(*) FILTER (WHERE ts > now() - interval '30 days') n, max(ts) FROM base_slack.messages WHERE user_id = 'U1'":        "SELECT count(*) FILTER (WHERE message_datetime > now() - interval '30 days') n, max(message_datetime) FROM base_slack.messages WHERE user_id = 'U1'",
+		"SELECT max(x) FROM (SELECT to_timestamp(ts::double precision) x FROM base_slack.messages) t":                                    "SELECT max(x) FROM (SELECT to_timestamp(message_ts::double precision) x FROM base_slack.messages) t",
+		"SELECT u.name, (SELECT max(m.ts) FROM base_slack.messages m WHERE m.user_id = u.id) FROM base_slack.users u":                    "SELECT u.name, (SELECT max(m.message_datetime) FROM base_slack.messages m WHERE m.user_id = u.user_id) FROM base_slack.users u",
+		"SELECT max(_synced_at) FROM base_slack.messages":                                                                                "SELECT max(synced_at) FROM base_slack.messages",
+		"SELECT 1 FROM base_slack.messages WHERE NOT is_deleted AND coalesce(is_thread_reply, false) = false":                            "SELECT 1 FROM base_slack.messages WHERE NOT (is_deleted <> 0) AND coalesce(is_thread_reply, 0) = 0",
+		"SELECT 1 FROM base_slack.messages WHERE is_deleted IS NOT TRUE":                                                                 "SELECT 1 FROM base_slack.messages WHERE (is_deleted <> 0) IS NOT TRUE",
+		"SELECT 1 FROM base_slack.messages WHERE coalesce(is_deleted, false)":                                                            "SELECT 1 FROM base_slack.messages WHERE (coalesce(is_deleted, 0) <> 0)",
+		"SELECT raw_json->'profile'->>'title' FROM base_slack.users":                                                                     "SELECT raw_json::jsonb->'profile'->>'title' FROM base_slack.users",
+		"SELECT 1 FROM ops.mutation_requests WHERE context_json ILIKE '%x%'":                                                             "SELECT 1 FROM ops.upstream_mutation_requests WHERE context_json::text ILIKE '%x%'",
+		"SELECT regexp_replace('see a{300}', 'a{0,300}', 'b{300}')":                                                                      "SELECT regexp_replace('see a{300}', 'a{0,255}a{0,45}', 'b{300}')",
+		"SELECT regexp_match('ab', 'a.{0,300}')":                                                                                         "SELECT regexp_match('ab', 'a.{0,255}.{0,45}')",
+		"SELECT 'a' AS src, min(event_ts) AS lo FROM base_claude_code.events UNION ALL SELECT 'b', min(event_ts) FROM base_argon.events": "SELECT 'a' AS src, min(occurred_at) AS lo FROM base_claude_code.events UNION ALL SELECT 'b', min(occurred_at) FROM base_argon.events",
+		"SELECT id, origin, text FROM base_intelligence.bot_messages WHERE id = 1":                                                       "SELECT message_id, origin_class, body FROM base_intelligence.bot_messages WHERE message_id = 1",
+		"SELECT max(ingested_at) FROM base_slack.messages":                                                                               "SELECT max(synced_at) FROM base_slack.messages",
+		"SELECT max(synced_at) FROM base_claude_code.events":                                                                             "SELECT max(ingested_at) FROM base_claude_code.events",
 	} {
 		resp := svc.ExecuteFullCorrected(context.Background(), "q", asked, "csv")
 		if resp.Error != "" || resp.CorrectedSQL != want || len(resp.Corrections) == 0 {

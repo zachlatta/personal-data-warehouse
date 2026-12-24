@@ -46,6 +46,8 @@ def test_every_column_synonym_is_a_wrong_name_for_a_real_column(warehouse: Postg
         ("whatsapp_messages", "sent_at", "message_at is the edit or deletion time on an edited or deleted message"),
         ("marts_voice_memos_recordings", "transcript_text", "transcript is the enriched text; transcript_text is the provider's own"),
         ("marts_pipeline_health", "pipeline_name", "it could be the id (pipeline) or the display name (label)"),
+        ("marts_pipeline_health", "last_success_at", "last_write_at is last data write and last_run_at is last run; neither means last success"),
+        ("marts_pgbackrest_health", "last_backup_at", "last_clean_backup_at is only the newest backup without corrupt pages; newest backup time is per type (last_full_at, last_diff_at, last_incr_at)"),
         ("finance_transactions", "transaction_date", "posted_at is the posting date; the sources keep the purchase date"),
         ("marts_finance_transactions", "transaction_date", "posted_at is the posting date"),
         ("ai_conversation_events", "turn_index", "seq counts tool rows as well as turns"),
@@ -54,6 +56,48 @@ def test_every_column_synonym_is_a_wrong_name_for_a_real_column(warehouse: Postg
 )
 def test_a_name_for_a_different_fact_is_refused_not_corrected(logical_id: str, wrong: str, why: str) -> None:
     assert CATALOG.column_synonyms[logical_id][wrong] == (), why
+
+
+def test_every_base_ai_conversation_events_table_shares_marts_synonyms() -> None:
+    expected = CATALOG.column_synonyms["ai_conversation_events"]
+    base_event_ids = sorted(
+        obj.id
+        for obj in CATALOG.objects
+        if obj.layer == "base"
+        and obj.name == "events"
+        and obj.domain in {
+            "argon",
+            "chatgpt",
+            "claude_code",
+            "claude_desktop",
+            "codex",
+            "intelligence",
+            "muse",
+            "muse_code",
+            "openclaw",
+            "pi",
+        }
+    )
+    assert len(base_event_ids) == 10
+    for logical_id in base_event_ids:
+        assert CATALOG.column_synonyms.get(logical_id) == expected, (
+            f"{logical_id} must carry the same column_synonyms as ai_conversation_events"
+        )
+
+
+def test_no_warehouse_relation_has_both_synced_at_and_ingested_at(warehouse: PostgresWarehouse) -> None:  # noqa: F811
+    _provision_everything(warehouse)
+    rows = warehouse._query(
+        """
+        SELECT table_schema, table_name
+        FROM information_schema.columns
+        WHERE column_name IN ('synced_at', 'ingested_at')
+          AND table_schema NOT IN ('pg_catalog', 'information_schema')
+        GROUP BY table_schema, table_name
+        HAVING count(DISTINCT column_name) > 1
+        """
+    )
+    assert rows == [], f"relations with both synced_at and ingested_at would make the interchange rule ambiguous: {rows}"
 
 
 @pytest.mark.local_integration
@@ -75,6 +119,8 @@ def test_go_corrects_real_postgres_errors() -> None:
         url = make_dsn(os.environ["POSTGRES_DATABASE_URL"], dbname=database)
         wh = PostgresWarehouse(url)
         wh.ensure_slack_tables()
+        wh.ensure_agent_sessions_tables()
+        wh.ensure_intelligence_tables()
         wh.ensure_upstream_mutation_tables()
         wh.ensure_timeline_tables()
         result = run_go_test(

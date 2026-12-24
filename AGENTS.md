@@ -12,7 +12,12 @@ Development practices:
   goes over SSH from mew-dev.
 * We use TDD for this repo and follow good code practices
 * When asked to refactor or change existing code flows, please plan to completely replace the old legacy flow with the new requested flow - including ripping out any and all legacy code
-* When querying the database, you can use the pdw CLI
+* **Querying PDW (`pdw`):** Before the first `pdw sql` on a table, run
+  `pdw columns <schema.table>` and read the output, then write the query — never in the
+  same shell command or parallel batch. Never guess a table or column name; find tables
+  with `pdw schema <prefix>`. To find something by its words, start with `pdw search`.
+  For a count or a known status table, SQL first is right (still check columns first).
+  Pass this rule to every worker.
 * Before finishing a change, run `uv run pytest`, the canonical full local verification command
   and the gate (CI runs it too). With no `POSTGRES_DATABASE_URL` it provisions the
   extension-complete warehouse Postgres itself; an explicitly configured test URL is reused
