@@ -3636,12 +3636,12 @@ def test_blanket_freshness_polls_each_conversation_when_it_is_due(monkeypatch):
             # warm (3 days) -- due every 10 minutes
             ("zrl", "T1", "conversation", "D_WARM_FRESH"): state("D_WARM_FRESH", t - 3 * day, 5),
             ("zrl", "T1", "conversation", "D_WARM_DUE"): state("D_WARM_DUE", t - 3 * day, 20),
-            # cool (60 days) -- due every two hours
-            ("zrl", "T1", "conversation", "G_COOL_FRESH"): state("G_COOL_FRESH", t - 60 * day, 90),
-            ("zrl", "T1", "conversation", "G_COOL_DUE"): state("G_COOL_DUE", t - 60 * day, 150),
-            # cold (two years) -- due every twelve hours
-            ("zrl", "T1", "conversation", "D_COLD_FRESH"): state("D_COLD_FRESH", t - 700 * day, 7 * 60),
-            ("zrl", "T1", "conversation", "D_COLD_DUE"): state("D_COLD_DUE", t - 700 * day, 13 * 60),
+            # cool (60 days) -- due every four hours
+            ("zrl", "T1", "conversation", "G_COOL_FRESH"): state("G_COOL_FRESH", t - 60 * day, 180),
+            ("zrl", "T1", "conversation", "G_COOL_DUE"): state("G_COOL_DUE", t - 60 * day, 270),
+            # cold (two years) -- due every twenty hours
+            ("zrl", "T1", "conversation", "D_COLD_FRESH"): state("D_COLD_FRESH", t - 700 * day, 10 * 60),
+            ("zrl", "T1", "conversation", "D_COLD_DUE"): state("D_COLD_DUE", t - 700 * day, 21 * 60),
         }
     )
     warehouse.conversation_payloads = [
@@ -3771,7 +3771,7 @@ def test_freshness_polls_due_dms_and_group_dms_before_any_channel(monkeypatch):
             ("zrl", "T1", "conversation", "G_PRIVATE_HOT"): state("G_PRIVATE_HOT", t - 60, 5),
             # A warm DM due a minute ago and a cool group DM due five.
             ("zrl", "T1", "conversation", "D_WARM_DUE"): state("D_WARM_DUE", t - 3 * day, 11),
-            ("zrl", "T1", "conversation", "G_COOL_DUE"): state("G_COOL_DUE", t - 60 * day, 125),
+            ("zrl", "T1", "conversation", "G_COOL_DUE"): state("G_COOL_DUE", t - 60 * day, 245),
             # A non-member public channel, hot: last.
             ("zrl", "T1", "conversation", "C_CHATTER"): state("C_CHATTER", t - 60, 60),
         }
@@ -3825,7 +3825,7 @@ def _scheduler_runner(settings, warehouse, client, now):
     )
 
 
-def test_freshness_polls_a_never_written_dm_on_first_contact_and_otherwise_every_six_hours(monkeypatch):
+def test_freshness_polls_a_never_written_dm_on_first_contact_and_otherwise_every_twenty_hours(monkeypatch):
     """A DM that never held a message is quiet until someone writes in it.
 
     Measured 2026-11-11: 2,198 of ~6,800 DMs and group DMs had never held a
@@ -3838,7 +3838,7 @@ def test_freshness_polls_a_never_written_dm_on_first_contact_and_otherwise_every
     after it in 12 (7 of the 8 from other people), while it never moved for an
     untouched one. So a never-written conversation listed with `updated` at or
     after its last poll is polled at once, ahead of everything; the rest are due
-    every six hours. One never polled is due at once.
+    every twenty hours. One never polled is due at once.
     """
     monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
     monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
@@ -3856,10 +3856,10 @@ def test_freshness_polls_a_never_written_dm_on_first_contact_and_otherwise_every
 
     warehouse = FakeWarehouse(
         states={
-            # Opened 200 days ago, `updated` yesterday (a profile edit), polled 3h ago.
-            ("zrl", "T1", "conversation", "D_EMPTY_QUIET"): empty_state("D_EMPTY_QUIET", 180),
-            # The same, polled 7h ago: due on the six-hour interval.
-            ("zrl", "T1", "conversation", "G_EMPTY_DUE"): empty_state("G_EMPTY_DUE", 7 * 60),
+            # Opened 200 days ago, `updated` yesterday (a profile edit), polled 10h ago.
+            ("zrl", "T1", "conversation", "D_EMPTY_QUIET"): empty_state("D_EMPTY_QUIET", 10 * 60),
+            # The same, polled 21h ago: due on the twenty-hour backstop interval.
+            ("zrl", "T1", "conversation", "G_EMPTY_DUE"): empty_state("G_EMPTY_DUE", 21 * 60),
             # Polled 20 minutes ago; Slack lists it as updated 5 minutes ago.
             ("zrl", "T1", "conversation", "D_FIRST_CONTACT"): empty_state("D_FIRST_CONTACT", 20),
         }
@@ -3902,13 +3902,10 @@ def test_freshness_polls_a_never_written_dm_on_first_contact_and_otherwise_every
 
 
 def test_freshness_polls_channels_on_their_own_slower_intervals(monkeypatch):
-    """Channels Zach is in share what due DMs leave of a pass, so they are asked
-    for less: a private or member public channel active within two weeks is due
-    every thirty minutes, not ten, and a member public channel active in the last
-    two hours is no longer every pass. A hot private channel still is. Measured
-    2026-11-11, DMs and group DMs need ~187 of the ~250 polls a pass makes; on
-    the DM intervals channels Zach is in asked for ~110 more and warm private
-    channels went p50 58 / max 106 minutes between polls."""
+    """Warm private channels and active member public channels poll every ten
+    minutes, quieter warm member public channels stay on thirty minutes, and
+    member public channels are never polled every pass. A hot private channel
+    still is."""
     monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
     monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
     settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
@@ -3925,10 +3922,12 @@ def test_freshness_polls_channels_on_their_own_slower_intervals(monkeypatch):
     warehouse = FakeWarehouse(
         states={
             ("zrl", "T1", "conversation", "G_PRIVATE_HOT"): state("G_PRIVATE_HOT", t - 60, 5),
-            ("zrl", "T1", "conversation", "G_PRIVATE_WARM_FRESH"): state("G_PRIVATE_WARM_FRESH", t - 86_400, 20),
-            ("zrl", "T1", "conversation", "G_PRIVATE_WARM_DUE"): state("G_PRIVATE_WARM_DUE", t - 86_400, 31),
-            ("zrl", "T1", "conversation", "C_MINE_HOT_FRESH"): state("C_MINE_HOT_FRESH", t - 60, 10),
-            ("zrl", "T1", "conversation", "C_MINE_HOT_DUE"): state("C_MINE_HOT_DUE", t - 60, 29),
+            ("zrl", "T1", "conversation", "G_PRIVATE_WARM_FRESH"): state("G_PRIVATE_WARM_FRESH", t - 86_400, 5),
+            ("zrl", "T1", "conversation", "G_PRIVATE_WARM_DUE"): state("G_PRIVATE_WARM_DUE", t - 86_400, 11),
+            ("zrl", "T1", "conversation", "C_MINE_HOT_FRESH"): state("C_MINE_HOT_FRESH", t - 60, 5),
+            ("zrl", "T1", "conversation", "C_MINE_HOT_DUE"): state("C_MINE_HOT_DUE", t - 60, 9),
+            ("zrl", "T1", "conversation", "C_MINE_WARM_FRESH"): state("C_MINE_WARM_FRESH", t - 86_400, 15),
+            ("zrl", "T1", "conversation", "C_MINE_WARM_DUE"): state("C_MINE_WARM_DUE", t - 86_400, 29),
         }
     )
     warehouse.conversation_payloads = [
@@ -3937,19 +3936,21 @@ def test_freshness_polls_channels_on_their_own_slower_intervals(monkeypatch):
         {"id": "G_PRIVATE_WARM_DUE", "name": "ops", "is_channel": True, "is_private": True, "is_member": True},
         {"id": "C_MINE_HOT_FRESH", "name": "mine", "is_channel": True, "is_member": True},
         {"id": "C_MINE_HOT_DUE", "name": "mine-too", "is_channel": True, "is_member": True},
+        {"id": "C_MINE_WARM_FRESH", "name": "mine-warm-fresh", "is_channel": True, "is_member": True},
+        {"id": "C_MINE_WARM_DUE", "name": "mine-warm-due", "is_channel": True, "is_member": True},
     ]
     empty = {"ok": True, "messages": [], "response_metadata": {}}
     client = FakeSlackClient(
         {
             "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club"}],
             "team.info": [{"ok": True, "team": {"id": "T1", "name": "Hack Club"}}],
-            "conversations.history": [empty] * 3,
+            "conversations.history": [empty] * 4,
         }
     )
     SlackSyncRunner(
         settings=settings, warehouse=warehouse, logger=NullLogger(),
         client_factory=lambda account: client, now=lambda: now,
-        history_window=timedelta(hours=4), freshness_warm_window=timedelta(days=14),
+        history_window=timedelta(hours=4), freshness_warm_window=timedelta(days=30),
         freshness_window_by_type={
             "im": timedelta(hours=4), "mpim": timedelta(hours=4),
             "private_channel": timedelta(hours=3), "public_channel": timedelta(hours=2),
@@ -3959,9 +3960,10 @@ def test_freshness_polls_channels_on_their_own_slower_intervals(monkeypatch):
     ).sync_all()
 
     polled = [params["channel"] for method, params in client.calls if method == "conversations.history"]
-    # The hot private channel every pass; the warm one due a minute ago; the
-    # member channel due within the half-tick tolerance.
-    assert polled == ["G_PRIVATE_HOT", "G_PRIVATE_WARM_DUE", "C_MINE_HOT_DUE"]
+    # The hot private channel every pass; the warm private channel and active
+    # member public channel at ten minutes (within half-tick tolerance); the
+    # quieter warm member public channel at thirty minutes.
+    assert polled == ["G_PRIVATE_HOT", "G_PRIVATE_WARM_DUE", "C_MINE_HOT_DUE", "C_MINE_WARM_DUE"]
 
 
 def test_freshness_polls_a_conversation_due_before_the_next_pass_would_reach_it(monkeypatch):
@@ -4088,10 +4090,10 @@ def test_freshness_schedules_member_public_channels_with_dms_not_behind_the_publ
 def test_freshness_due_intervals_fit_the_oauth_token_and_can_be_tightened(monkeypatch):
     from personal_data_warehouse.defs import slack_sync as slack_sync_defs
 
-    # Warm is ten minutes so a DM waking after hours or days of quiet lands
+    # Warm is ten minutes so a DM waking inside the 30-day warm window lands
     # inside the fifteen-minute target: one interval of waiting plus the pass
     # that fetches it and lands it on the timeline (~3.5 minutes).
-    assert SLACK_FRESHNESS_DUE_INTERVALS == (timedelta(minutes=10), timedelta(hours=2), timedelta(hours=12))
+    assert SLACK_FRESHNESS_DUE_INTERVALS == (timedelta(minutes=10), timedelta(hours=4), timedelta(hours=20))
     monkeypatch.delenv("SLACK_ASSET_FRESHNESS_DUE_MINUTES", raising=False)
     assert slack_sync_defs._freshness_due_intervals() == SLACK_FRESHNESS_DUE_INTERVALS
     monkeypatch.setenv("SLACK_ASSET_FRESHNESS_DUE_MINUTES", "15,60,360")
@@ -4101,6 +4103,59 @@ def test_freshness_due_intervals_fit_the_oauth_token_and_can_be_tightened(monkey
     monkeypatch.setenv("SLACK_ASSET_FRESHNESS_DUE_MINUTES", "15,60")
     with pytest.raises(ValueError):
         slack_sync_defs._freshness_due_intervals()
+
+
+def test_freshness_keeps_20_day_quiet_dms_in_the_ten_minute_warm_tier(monkeypatch):
+    """A DM quiet for 20 days stays in the 30-day warm tier (10m poll) instead
+    of dropping into the 4h cool tier."""
+    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
+    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
+    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
+    now = datetime.fromtimestamp(1_790_000_000, tz=UTC)
+    t = 1_790_000_000
+    day = 86_400
+
+    def state(conversation_id, cursor, polled_minutes_ago):
+        return {
+            "account": "zrl", "team_id": "T1", "object_type": "conversation",
+            "object_id": conversation_id, "cursor_ts": f"{cursor:.6f}", "last_sync_type": "partial",
+            "status": "ok", "error": "", "updated_at": now - timedelta(minutes=polled_minutes_ago),
+        }
+
+    warehouse = FakeWarehouse(
+        states={
+            # Quiet 20 days: still warm (due every 10m).
+            ("zrl", "T1", "conversation", "D_20D_DUE"): state("D_20D_DUE", t - 20 * day, 11),
+            # Quiet 45 days: cool (due every 4h, not due at 11m).
+            ("zrl", "T1", "conversation", "D_45D_FRESH"): state("D_45D_FRESH", t - 45 * day, 11),
+            # Quiet 45 days: cool, polled 4h10m ago -> due.
+            ("zrl", "T1", "conversation", "D_45D_DUE"): state("D_45D_DUE", t - 45 * day, 250),
+        }
+    )
+    warehouse.conversation_payloads = [
+        {"id": "D_20D_DUE", "user": "U1", "is_im": True},
+        {"id": "D_45D_FRESH", "user": "U2", "is_im": True},
+        {"id": "D_45D_DUE", "user": "U3", "is_im": True},
+    ]
+    empty = {"ok": True, "messages": [], "response_metadata": {}}
+    client = FakeSlackClient(
+        {
+            "auth.test": [{"ok": True, "team_id": "T1", "team": "Example"}],
+            "team.info": [{"ok": True, "team": {"id": "T1", "name": "Example"}}],
+            "conversations.history": [empty] * 2,
+        }
+    )
+    SlackSyncRunner(
+        settings=settings, warehouse=warehouse, logger=NullLogger(),
+        client_factory=lambda account: client, now=lambda: now,
+        history_window=timedelta(hours=4),
+        freshness_warm_window=timedelta(days=30),
+        sync_users=False, sync_members=False, use_existing_conversations=True,
+        freshness_priority=True, sync_thread_replies=False, sleep=lambda seconds: None,
+    ).sync_all()
+
+    polled = [params["channel"] for method, params in client.calls if method == "conversations.history"]
+    assert polled == ["D_45D_DUE", "D_20D_DUE"]
 
 
 def test_member_channel_first_seen_by_freshness_is_backfilled_below_its_floor_by_coverage(monkeypatch):

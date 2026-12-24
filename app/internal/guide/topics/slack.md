@@ -39,11 +39,14 @@ people talking about him in public are `cc`.
 
 - Everything Zach participates in — DMs, group DMs, private channels, his active member
   channels — is **polled**. A DM or group DM active in the last four hours every five
-  minutes, within two weeks every ten minutes, within a year every two hours, older every
-  twelve hours. A brand-new one is found by listing within five minutes, and so is the
-  first message in one that was never written in (Slack moves its `updated`). Channels he
-  is in go after DMs: within two weeks every thirty minutes (a private channel active in
-  the last three hours every five). A DM that wakes after months of quiet can take hours
+  minutes, within 30 days every ten minutes, within a year every four hours, older every
+  twenty hours. A brand-new one is found by listing within five minutes, and so is the
+  first message in one that was never written in (Slack moves its `updated`; unmarked ones
+  fall back to the twenty-hour backstop). Channels he is in go after DMs: warm private
+  channels (within 30 days) and active member public channels (within their freshness
+  window) every ten minutes (a private channel active in the last three hours every five),
+  quieter warm member public channels every thirty minutes, cool channels every four hours,
+  older every twenty. A DM that wakes after more than 30 days of quiet can take hours
   to land. DM landing latency
   is judged in `marts_ops.slack_conversation_health` (`landing_p95_seconds`); a wake-up
   landing inside its tier's interval is counted in `landing_wakeups_excluded_24h` instead.

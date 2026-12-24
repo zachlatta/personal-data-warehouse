@@ -3418,10 +3418,10 @@ def test_slack_dm_landing_leaves_out_quiet_dms_waking_inside_their_poll_interval
     conversations = {
         "D_WARM": "im",  # quiet 3 days, woke 2h ago, then a hot reply: judged
         "D_WARM_WOKE": "im",  # quiet 3 days, wake landing inside 10m + margin
-        "D_WOKE": "im",  # quiet 16 days, two-message wake landing inside 2h
-        "D_COLD": "im",  # quiet 400 days, wake landing inside 12h
+        "D_WOKE": "im",  # quiet 45 days, two-message wake landing inside 4h
+        "D_COLD": "im",  # quiet 400 days, wake landing inside 20h
         "D_ANSWERED": "im",  # a wake, then a reply written after it landed
-        "G_OVERDUE": "mpim",  # quiet 16 days, landed 5h later: past its tier
+        "G_OVERDUE": "mpim",  # quiet 45 days, landed 5h later: past its 4h tier
         "G_WARM_SLOW": "mpim",  # quiet 3 days, landed 40m later: past 10m + margin
         # No earlier message, in a conversation opened in January: a first
         # contact. Always judged, never a wake-up -- someone reaching Zach for
@@ -3436,10 +3436,10 @@ def test_slack_dm_landing_leaves_out_quiet_dms_waking_inside_their_poll_interval
     written = {
         "D_WARM": [timedelta(days=3), timedelta(hours=2), timedelta(minutes=3)],
         "D_WARM_WOKE": [timedelta(days=3), timedelta(minutes=20)],
-        "D_WOKE": [timedelta(days=16), timedelta(minutes=90), timedelta(minutes=80)],
+        "D_WOKE": [timedelta(days=45), timedelta(minutes=90), timedelta(minutes=80)],
         "D_COLD": [timedelta(days=400), timedelta(hours=6)],
-        "D_ANSWERED": [timedelta(days=16), timedelta(hours=4), timedelta(minutes=20)],
-        "G_OVERDUE": [timedelta(days=16), timedelta(hours=5)],
+        "D_ANSWERED": [timedelta(days=45), timedelta(hours=4), timedelta(minutes=20)],
+        "G_OVERDUE": [timedelta(days=45), timedelta(hours=5)],
         "G_WARM_SLOW": [timedelta(days=3), timedelta(minutes=40)],
         "G_NEW": [timedelta(hours=2)],
     }
