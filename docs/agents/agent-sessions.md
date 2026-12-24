@@ -784,7 +784,8 @@ write the same file at times. Muse deletes each copy within about a day, which b
   within 30 s after it (measured over 111 messages, 8.4 s at most), or the same words from a
   background session that posted into the chat. If transcripts return, rows already copied stay,
   under their own session.
-- Text Muse cut is `subtype = 'message_truncated'`. The summary is not stored as a message.
+- Text Muse cut is `subtype = 'message_truncated'`; it never replaces a whole text already
+  stored, and a whole text replaces it. The summary is not stored as a message.
 
 **What this leaves out:** tool calls and results, reasoning, and every feed, self-improvement,
 scheduled-task and subagent session. A side chat lands only if a job copies it. The full record
@@ -792,7 +793,8 @@ of a chat is behind Muse's own `chat.read_messages` tool, which nothing outside 
 
 Health says so: without transcripts each uploader run still fails, and `muse` in
 `marts_ops.pipeline_health` reads `attention` ("partial: ...") while copies arrive and `failing`
-once none has for two days (`_apply_muse_partial_source`). `sla_detector_status` stays `failing`,
+once none has for two days, or when PDW cannot read every message of the newest one
+(`_apply_muse_partial_source`; the ingest logs a warning too). `sla_detector_status` stays `failing`,
 because no transcript is observed. Meanwhile the uploader publishes
 `.pdw/home-inventory.json` in `base_muse.files` (`inventory.go`): every file layout under the
 Muse home with counts, sizes and newest times, ids replaced, no content, credential stores and

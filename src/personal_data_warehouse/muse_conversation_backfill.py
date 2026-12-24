@@ -14,11 +14,14 @@ import argparse
 from collections.abc import Sequence
 from datetime import UTC, datetime
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
 from personal_data_warehouse.agent_sessions_drive_ingest import muse_copied_event_rows
 from personal_data_warehouse.muse_conversation import is_conversation_copy, parse_conversation_copy
+
+logger = logging.getLogger(__name__)
 
 
 def backfill(warehouse, *, saved: Sequence[dict[str, Any]] = (), apply: bool = False) -> dict[str, int]:
@@ -39,7 +42,7 @@ def backfill(warehouse, *, saved: Sequence[dict[str, Any]] = (), apply: bool = F
         records.extend(_record(row, account, device) for account, device in owners)
     records = [record for record in records if is_conversation_copy(record["record"]["path"])]
     records.sort(key=lambda record: record["record"]["modified_at"])
-    rows = muse_copied_event_rows(warehouse, records, ingested_at=datetime.now(tz=UTC))
+    rows = muse_copied_event_rows(warehouse, records, ingested_at=datetime.now(tz=UTC), logger=logger)
     if apply and rows:
         warehouse.insert_agent_session_events(rows)
     found = {

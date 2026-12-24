@@ -55,6 +55,7 @@ from personal_data_warehouse.apple_voice_memos_drive_ingest import parse_datetim
 from personal_data_warehouse.muse_conversation import (
     MUSE_COPY_ENTRYPOINT,
     TRANSCRIPT_LAG,
+    conversation_copy_problem,
     is_conversation_copy,
     messages_not_held,
     parse_conversation_copy,
@@ -150,7 +151,9 @@ class AgentSessionsDriveIngestRunner:
             self._warehouse.insert_muse_files(file_rows)
         # After the events, so a transcript that lands in the same run wins. From
         # every record, not file_rows: Muse can write and delete a copy between runs.
-        copied_rows = muse_copied_event_rows(self._warehouse, file_records, ingested_at=ingested_at)
+        copied_rows = muse_copied_event_rows(
+            self._warehouse, file_records, ingested_at=ingested_at, logger=self._logger
+        )
         if copied_rows:
             self._warehouse.insert_agent_session_events(copied_rows)
         # After the events: a title names every row of its session, including
@@ -1206,21 +1209,26 @@ def muse_file_row(record: Mapping[str, Any], *, ingested_at: datetime) -> dict[s
 
 
 def muse_copied_event_rows(
-    warehouse, file_records: Iterable[Mapping[str, Any]], *, ingested_at: datetime
+    warehouse, file_records: Iterable[Mapping[str, Any]], *, ingested_at: datetime, logger
 ) -> list[dict[str, Any]]:
     """``base_muse.events`` rows for the chat messages only a copy has.
 
     ``file_records`` are ``muse_file`` envelopes, oldest first. A message keeps
     its key in every copy, so tomorrow's copy rewrites today's row; one a stored
-    transcript already has is left out. See ``muse_conversation``.
+    transcript already has is left out, and so is a cut text whose whole text
+    is known. See ``muse_conversation``.
     """
-    rows = []
+    by_uuid: dict[str, dict[str, Any]] = {}
     for record in file_records:
         payload = nested_mapping(record, "record")
         path = str(payload.get("path", ""))
         if payload.get("deleted") or not is_conversation_copy(path):
             continue
-        messages = parse_conversation_copy(str(payload.get("content_text", "")))
+        content = str(payload.get("content_text", ""))
+        messages = parse_conversation_copy(content)
+        problem = conversation_copy_problem(content, messages)
+        if problem:
+            logger.warning("Muse chat copy %s: %s", path, problem)
         if not messages:
             continue
         account = str(record.get("account", ""))
@@ -1238,6 +1246,7 @@ def muse_copied_event_rows(
                 "truncated": message.truncated,
                 "path": path,
                 "copied_at": str(payload.get("modified_at", "")),
+                "copy_problem": problem,
             }
             row = _base_row(
                 source="muse",
@@ -1256,8 +1265,14 @@ def muse_copied_event_rows(
             row["entrypoint"] = MUSE_COPY_ENTRYPOINT
             row["session_title"] = f"Muse {message.chat_title} (partial copy)"
             row["text"] = message.text
-            rows.append(row)
-    return dedupe_rows(rows, ("source", "session_id", "event_uuid"))
+            if message.truncated and by_uuid.get(row["event_uuid"], row)["subtype"] == "message":
+                continue
+            by_uuid[row["event_uuid"]] = row
+    cut = [uuid for uuid, row in by_uuid.items() if row["subtype"] == "message_truncated"]
+    if cut:
+        for uuid in warehouse.muse_whole_copied_messages(cut):
+            del by_uuid[uuid]
+    return list(by_uuid.values())
 
 
 def pi_event_row(

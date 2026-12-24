@@ -93,9 +93,13 @@ def warehouse():
 
 
 class _Logger:
+    def __init__(self) -> None:
+        self.warnings: list[str] = []
+
     def info(self, *args) -> None: ...
 
-    def warning(self, *args) -> None: ...
+    def warning(self, message, *args) -> None:
+        self.warnings.append(message % args)
 
 
 def _file(content: str, *, path: str = PATH, deleted: bool = False, at: datetime = NOON) -> dict:
@@ -136,11 +140,11 @@ def _event(session: str, seq: int, at: datetime, role: str, text: str, *, source
     }
 
 
-def _ingest(warehouse, *records: dict, now: datetime | None = None):
+def _ingest(warehouse, *records: dict, now: datetime | None = None, logger: _Logger | None = None):
     return AgentSessionsDriveIngestRunner(
         warehouse=warehouse,
         batch_source=lambda: [{"records": list(records)}],
-        logger=_Logger(),
+        logger=logger or _Logger(),
         now=(lambda: now) if now else None,
     ).sync()
 
@@ -203,6 +207,28 @@ def test_copied_turns_reach_the_timeline_with_zachs_words_as_self(warehouse) -> 
     ]
 
 
+WHOLE = _message(3, "assistant", NOON, "a", "A long reply about kites and wind.")
+CUT = _message(4, "assistant", NOON, "a", "A long rep...[truncated 20 chars; content_sha256=00ff]")
+
+
+@pytest.mark.parametrize("order", [(WHOLE, CUT), (CUT, WHOLE), (WHOLE, CUT, CUT), (CUT, WHOLE, CUT)])
+@pytest.mark.parametrize("how", ["one run", "separate runs", "backfill"])
+def test_a_cut_text_never_replaces_the_whole_one(warehouse, order, how) -> None:
+    times = [NOON + timedelta(days=day) for day in range(1, len(order) + 1)]
+    copies = [_file(_copy(message), at=at) for message, at in zip(order, times, strict=True)]
+    if how == "one run":
+        _ingest(warehouse, *copies)
+    elif how == "separate runs":
+        for copy in copies:
+            _ingest(warehouse, copy)
+    else:
+        _ingest(warehouse, _file("", deleted=True))  # names the account and device
+        for copy in copies:
+            backfill(warehouse, saved=[copy["record"]], apply=True)
+    [row] = _copied(warehouse)
+    assert (row["text"], row["subtype"]) == ("A long reply about kites and wind.", "message")
+
+
 def test_backfill_previews_then_writes_once(warehouse) -> None:
     _ingest(warehouse, _file(_copy(ASKED)))
     warehouse._command("DELETE FROM @muse_events")
@@ -246,8 +272,8 @@ MISSING = f"pdw ingest muse: {MUSE_TRANSCRIPTS_MISSING}, but earlier runs shippe
     ("copied_ago", "error", "status", "says"),
     [
         (timedelta(hours=20), MISSING, "attention", "partial: only the messages in Muse's daily chat copy"),
-        (MUSE_COPY_STOPPED_AFTER + timedelta(hours=1), MISSING, "failing", "no chat copy in the last 48 h"),
-        (None, MISSING, "failing", "no chat copy in the last 48 h"),
+        (MUSE_COPY_STOPPED_AFTER + timedelta(hours=1), MISSING, "failing", "no readable chat copy in the last 48 h"),
+        (None, MISSING, "failing", "no readable chat copy in the last 48 h"),
         (timedelta(hours=20), "pdw ingest muse: http 401", "failing", "http 401"),
     ],
 )
@@ -258,6 +284,50 @@ def test_a_partial_source_is_never_ok_and_turns_red_when_it_stops(warehouse, cop
     row = _muse_health(warehouse, copied_ago=copied_ago, error=error)
     assert row["status"] == status
     assert row["last_error"].startswith(says) or says in row["last_error"]
+
+
+UNREADABLE = _copy(ASKED, ANSWERED).replace("message_id:", "msg:")
+PARTLY_READABLE = _copy(ASKED, ANSWERED.replace("message_id:", "msg:"))
+
+
+@pytest.mark.parametrize(
+    ("content", "says"),
+    [
+        (UNREADABLE, "no message in it could be read"),
+        ("# Main chat\n", "no message in it could be read"),
+        (PARTLY_READABLE, "1 of its 2 messages could not be read"),
+    ],
+)
+def test_a_copy_that_cannot_be_read_is_failing_and_logged(warehouse, content, says) -> None:
+    from tests.test_pipeline_health import _provision_every_table
+
+    _provision_every_table(warehouse)
+    now, logger = datetime.now(tz=UTC), _Logger()
+    # Yesterday's copy was fine, which must not hide today's.
+    good = PATH.replace("1790000000000", "1780000000000")
+    _ingest(warehouse, _file(_copy(HANDED), path=good, at=now - timedelta(hours=25)), now=now)
+    _ingest(warehouse, _file(content, at=now - timedelta(hours=1)), now=now, logger=logger)
+    assert [warning.endswith(says) for warning in logger.warnings] == [True]
+    row = _muse_health(warehouse, copied_ago=None, error=MISSING)
+    assert (row["status"], says in row["last_error"]) == ("failing", True)
+
+
+def test_a_copy_whose_messages_are_all_held_still_counts(warehouse) -> None:
+    from tests.test_pipeline_health import _provision_every_table
+
+    _provision_every_table(warehouse)
+    now, logger = datetime.now(tz=UTC), _Logger()
+    _ingest(
+        warehouse,
+        _event("chat", 0, NOON, "user", "how high can a kite fly?"),
+        _file(_copy(ASKED), at=now - timedelta(hours=1)),
+        now=now,
+        logger=logger,
+    )
+    assert _copied(warehouse) == [] and logger.warnings == []
+    row = _muse_health(warehouse, copied_ago=None, error=MISSING)
+    assert row["status"] == "attention"
+    assert row["last_error"].startswith("partial:")
 
 
 def test_the_health_rule_matches_the_uploaders_error() -> None:

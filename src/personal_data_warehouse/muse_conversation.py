@@ -13,7 +13,7 @@ This module only parses. ``agent_sessions_drive_ingest`` turns the messages into
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import hashlib
@@ -37,6 +37,7 @@ _MESSAGE = re.compile(
     r"(?P<at>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) \(UTC\) · message_id: `(?P<id>[^`\n]+)`$",
     re.M,
 )
+_HEADING = re.compile(r"^## \[source:", re.M)
 _TRUNCATED = re.compile(r"\[(?:\.\.\.|…)?\s*truncated\b[^\]\n]*\]?|(?:\.\.\.|…)\s*\(truncated\)", re.I)
 
 
@@ -92,6 +93,20 @@ def parse_conversation_copy(content: str) -> list[CopiedMessage]:
             )
         )
     return parsed
+
+
+def conversation_copy_problem(content: str, messages: Sequence[CopiedMessage]) -> str:
+    """Why a copy was not fully read, or "" when every message in it was.
+
+    Muse can change the format without notice, and a copy PDW cannot read must
+    not pass for one with nothing new.
+    """
+    headings = len(_HEADING.findall(content))
+    if not messages:
+        return "no message in it could be read"
+    if headings > len(messages):
+        return f"{headings - len(messages)} of its {headings} messages could not be read"
+    return ""
 
 
 def _unquote(body: str) -> str:
