@@ -5531,6 +5531,28 @@ _OPENWHOOP_TABLES = (
 #: of marts_health until someone has checked it against WHOOP's own series.
 OPENWHOOP_VALID_HR_SOURCES = ("ble",)
 
+#: Byte 1 of a WHOOP 5.0 history record is its layout version. 18 is the
+#: once-a-second sensor record; a firmware update that changes the layout
+#: should change this number, and an unknown one is not decoded.
+WHOOP5_SENSOR_RECORD_VERSION = 18
+
+
+def _payload_float4_sql(offset: int) -> str:
+    """SQL for the little-endian float32 at ``offset`` of the bytea ``r.p``.
+
+    Postgres has no bytea-to-float cast, so this rebuilds the IEEE 754 value.
+    NULL for NaN, infinity and anything of 64 or more, which neither a +-16 g
+    sensor's reading nor the change between two of them reaches; a subnormal is 0.
+    """
+    b0, b1, b2, b3 = (f"get_byte(r.p, {offset + i})" for i in range(4))
+    exponent = f"((({b3} & 127) << 1) | ({b2} >> 7))"
+    mantissa = f"((({b2} & 127) << 16) | ({b1} << 8) | {b0})"
+    return (
+        f"(CASE WHEN {exponent} = 0 THEN 0 WHEN {exponent} > 132 THEN NULL ELSE "
+        f"(1 - 2 * ({b3} >> 7)) * (1 + {mantissa} / 8388608.0::double precision) "
+        f"* power(2::double precision, {exponent} - 127) END)::real"
+    )
+
 # One row per real bucket. The uploader's usage_key hashes the exact bucket
 # start, and Android has moved the start of its historical buckets by up to
 # about 2 s between exports, so one bucket is stored once per start it has had.
@@ -8048,6 +8070,8 @@ class PostgresWarehouse:
                 # .workout_heart_rate_samples read the phone's 1 Hz series too;
                 # its table otherwise appears only with the first phone batch.
                 "openwhoop_hr_samples",
+                # marts_health.strap_sensor_samples decodes the strap's records.
+                "openwhoop_raw_ble_frames",
             ]
         )
         epoch = "TIMESTAMPTZ '1970-01-01 00:00:00+00'"
@@ -8338,6 +8362,49 @@ class PostgresWarehouse:
             CROSS JOIN LATERAL unnest(o.rr_intervals_ms)
                 WITH ORDINALITY AS r(rr_ms, beat_index)
             WHERE o.source IN ({openwhoop_valid})
+            """,
+        )
+        self._ensure_view(
+            "marts_health_strap_sensor_samples",
+            f"""
+            CREATE OR REPLACE VIEW @marts_health_strap_sensor_samples AS
+            -- One row per second the strap recorded, decoded from its version
+            -- {WHOOP5_SENSOR_RECORD_VERSION} history record. Only fields checked against WHOOP's own
+            -- numbers are here; docs/agents/health-sources.md maps the rest.
+            -- A record the strap sent twice is one row. sample_at is exposed
+            -- raw so a time range reaches openwhoop_raw_ble_frames_decode_idx.
+            SELECT DISTINCT ON (f.account, f.device, f.strap_time)
+                f.account,
+                f.device,
+                f.strap_time AS sample_at,
+                {_payload_float4_sql(37)} AS accel_x_g,
+                {_payload_float4_sql(41)} AS accel_y_g,
+                {_payload_float4_sql(45)} AS accel_z_g,
+                {_payload_float4_sql(33)} AS movement,
+                -- Signed hundredths of a degree; -5000 is "no reading".
+                NULLIF(
+                    (get_byte(r.p, 65) | (get_byte(r.p, 66) << 8))
+                        - CASE WHEN get_byte(r.p, 66) > 127 THEN 65536 ELSE 0 END,
+                    -5000
+                ) / 100.0::double precision AS skin_temp_celsius,
+                -- Every other value of this byte is a status code.
+                CASE WHEN get_byte(r.p, 74) BETWEEN 70 AND 100
+                     THEN get_byte(r.p, 74)::bigint END AS spo2_percentage,
+                (get_byte(r.p, 49) | (get_byte(r.p, 50) << 8))::bigint AS step_counter,
+                ((get_byte(r.p, 2) >> 1) & 1)::bigint AS on_battery_pack
+            FROM @openwhoop_raw_ble_frames f
+            -- get_byte raises past the end of a payload, and Postgres may run
+            -- a reader's filter before this view's own. Nested CASE is the
+            -- ordering it guarantees: any other shape becomes NULL first.
+            CROSS JOIN LATERAL (
+                SELECT CASE WHEN octet_length(f.payload) = 112 THEN
+                    CASE WHEN get_byte(f.payload, 0) = 47
+                          AND get_byte(f.payload, 1) = {WHOOP5_SENSOR_RECORD_VERSION}
+                         THEN f.payload END
+                END AS p
+            ) r
+            WHERE f.parsed_as = 'historical' AND r.p IS NOT NULL
+            ORDER BY f.account, f.device, f.strap_time, f.received_at, f.phone_row_id
             """,
         )
         self._ensure_healthspan_marts_views()

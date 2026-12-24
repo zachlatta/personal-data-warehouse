@@ -326,8 +326,12 @@ func TestOverviewGuidanceStaysWithinBudget(t *testing.T) {
 	//
 	// Notification coverage added marts_ops.notification_coverage
 	// ("Coverage."): 11699. 11699 is that one line and no more.
-	if guidance > 11699 {
-		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11699)", guidance)
+	//
+	// The strap's decoded sensor records added marts_health.strap_sensor_samples
+	// ("Per-second motion, skin temperature, SpO2."), and base_openwhoop.raw_ble_frames
+	// now reads "Raw strap frames.": 11742. 11742 is those two lines and no more.
+	if guidance > 11742 {
+		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11742)", guidance)
 	}
 	if guidance < 3000 {
 		t.Fatalf("catalog guidance renders only %d bytes; it is not reaching the caller", guidance)

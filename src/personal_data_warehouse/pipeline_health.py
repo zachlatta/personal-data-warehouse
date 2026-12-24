@@ -2367,7 +2367,7 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
         "openwhoop",
         "synced_at",
         "received_at",
-        note="undecoded strap frames (~110k a day) sent with the samples; the hr_samples row carries the pipeline's freshness",
+        note="raw strap frames (~110k a day) sent with the samples; the hr_samples row carries the pipeline's freshness",
     ),
     "openwhoop_strap_events": _support(
         "openwhoop", "synced_at", "event_at", note="wrist, battery and link events, a few a day"

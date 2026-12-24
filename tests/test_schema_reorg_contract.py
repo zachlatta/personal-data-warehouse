@@ -312,7 +312,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
             # +1 marts: marts_ops.browser_change_health, one row per browser session.
             # +1 marts: marts_ops.notification_coverage, off-channel Android
             # skips and per-source alert coverage (companion to notification_health).
-            "marts": 97,  # daily script pilot usage
+            # +1 marts: marts_health.strap_sensor_samples, the strap's motion, skin
+            # temperature and SpO2 per second.
+            "marts": 98,  # daily script pilot usage
         # +1 timeline: timeline.context(ref, before, after), the search-hit
         # neighborhood reader. +3 timeline: the semantic, literal, and fusion
         # helpers that let the app execute hybrid retrieval legs concurrently.

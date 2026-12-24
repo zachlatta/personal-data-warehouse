@@ -4710,8 +4710,9 @@ OPENWHOOP_ACTIVITY_COLUMNS = (
 # value means the event has no number (only battery has one). Either as 0 or
 # the epoch would read as a real reading.
 #
-# One row per strap frame the app did not turn into heart rate, undecoded:
-# payload is the frame's inner payload bytes as the strap sent them (the app's
+# One row per strap frame the app did not turn into heart rate, as raw bytes
+# (marts_health.strap_sensor_samples decodes the sensor records): payload is
+# the frame's inner payload bytes as the strap sent them (the app's
 # payloadHex). The phone prunes these after 14 days; PDW is the long-term copy.
 OPENWHOOP_RAW_BLE_FRAME_COLUMNS = (
     "account",
