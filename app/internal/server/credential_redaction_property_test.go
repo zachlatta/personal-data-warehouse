@@ -8,10 +8,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Mirrors tests/credential_redaction_properties.py: the same fixture, LCG,
@@ -40,6 +43,13 @@ type credentialFixture struct {
 		Wrappers       []string
 		RedactedSHA256 string `json:"redacted_sha256"`
 	}
+	WideGaps struct {
+		Seed   uint32
+		Gaps   orderedGaps
+		Stay   orderedGaps
+		Masked []string
+		Alone  []string
+	} `json:"wide_gaps"`
 	Distinct struct {
 		Seed           uint32
 		Count          int
@@ -47,6 +57,37 @@ type credentialFixture struct {
 		Lookalike      []string
 		RedactedSHA256 string `json:"redacted_sha256"`
 	}
+}
+
+// orderedGaps keeps the fixture's order, which the generated digits follow.
+type orderedGaps []struct{ name, text string }
+
+func (g *orderedGaps) UnmarshalJSON(data []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if _, err := decoder.Token(); err != nil {
+		return err
+	}
+	for decoder.More() {
+		name, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		var units [][2]any
+		if err := decoder.Decode(&units); err != nil {
+			return err
+		}
+		text := ""
+		for _, unit := range units {
+			separator, isText := unit[0].(string)
+			count, isNumber := unit[1].(float64)
+			if !isText || !isNumber {
+				return fmt.Errorf("gap %v is not [separator, count]", name)
+			}
+			text += strings.Repeat(separator, int(count))
+		}
+		*g = append(*g, struct{ name, text string }{fmt.Sprint(name), text})
+	}
+	return nil
 }
 
 var credentialTemplate = regexp.MustCompile(`<<(?:mask:([a-z_]+):)?([a-z0-9]+)>>`)
@@ -254,6 +295,108 @@ func TestGeneratedConversationTextMasksIdenticallyToPythonAndOnlyOnce(t *testing
 	}
 	if got := hex.EncodeToString(digest.Sum(nil)); got != fixture.Conversation.RedactedSHA256 {
 		t.Fatalf("masked text digest %s differs from the shared fixture", got)
+	}
+}
+
+// Mirrors wide_gap_corpus() in tests/credential_redaction_properties.py.
+func (f credentialFixture) wideGapCorpus() []credentialCorpusItem {
+	config := f.WideGaps
+	state := config.Seed
+	digits := func(n int) string {
+		out := make([]byte, n)
+		for i := range out {
+			state = 1664525*state + 1013904223
+			out[i] = byte('1' + (state>>16)%5)
+		}
+		return string(out)
+	}
+	items := []credentialCorpusItem{}
+	for kind, gaps := range []orderedGaps{config.Gaps, config.Stay} {
+		for _, first := range gaps {
+			for _, second := range config.Gaps {
+				for i, context := range slices.Concat(config.Masked, config.Alone) {
+					number := digits(3) + first.text + digits(2) + second.text + digits(4)
+					input := strings.ReplaceAll(context, "{n}", number)
+					expected := input
+					if kind == 0 && i < len(config.Masked) {
+						expected = strings.ReplaceAll(context, "{n}", taxIDMarker)
+					}
+					items = append(items, credentialCorpusItem{first.name + " / " + second.name + ": " + context, input, expected})
+				}
+			}
+		}
+	}
+	return items
+}
+
+func TestDigitGroupsFarApartNeedALabelAndNothingElse(t *testing.T) {
+	masked := 0
+	for _, item := range loadCredentialFixture(t).wideGapCorpus() {
+		value, expected := item.input, item.expected
+		for range 3 {
+			if got := redactCredentials(value); got != expected {
+				t.Fatalf("%s: got %q want %q", item.name, got, expected)
+			}
+			if redactCredentials(expected) != expected {
+				t.Fatalf("%s: not idempotent", item.name)
+			}
+			if value != expected {
+				masked++
+			}
+			value, expected = `{"text":`+testJSONQuote(value)+`}`, `{"text":`+testJSONQuote(expected)+`}`
+		}
+	}
+	if masked < 5000 {
+		t.Fatalf("only %d masked", masked)
+	}
+}
+
+func TestAFieldHoldingOnlyANumberFarApartIsNamedByItsKey(t *testing.T) {
+	for _, gap := range loadCredentialFixture(t).WideGaps.Gaps {
+		number := testJSONQuote("512" + gap.text + "34" + gap.text + "5678")
+		if got := redactCredentials(`{"ssn":` + number + `}`); got != `{"ssn":"`+taxIDMarker+`"}` {
+			t.Errorf("%s: got %q", gap.name, got)
+		}
+		if other := `{"total":` + number + `}`; redactCredentials(other) != other {
+			t.Errorf("%s: masked without a label", gap.name)
+		}
+	}
+}
+
+// The mirror of WORST_CASES in tests/test_credential_redaction.py.
+func TestLongRunsOfSeparatorsAndDigitsAreLinear(t *testing.T) {
+	gap := strings.Repeat(" ", 199)
+	for name, build := range map[string]func(n int) string{
+		"spaces":                          func(n int) string { return "512" + strings.Repeat(" ", n) },
+		"a group, then spaces":            func(n int) string { return "512 34" + strings.Repeat(" ", n) + "x" },
+		"groups between long gaps":        func(n int) string { return strings.Repeat("512"+gap, n/202) },
+		"two groups between long gaps":    func(n int) string { return strings.Repeat("512"+gap+"34"+gap, n/403) },
+		"single digits between long gaps": func(n int) string { return strings.Repeat("5"+gap, n/200) },
+		"single digits":                   func(n int) string { return strings.Repeat("5 ", n/2) },
+		"one digit run":                   func(n int) string { return strings.Repeat("5", n) },
+		"numbers under a label":           func(n int) string { return strings.Repeat("512   34   5678 ", n/16) },
+		"line breaks":                     func(n int) string { return "512" + strings.Repeat("\n", n) + "34" },
+		"encoded spaces":                  func(n int) string { return "512" + strings.Repeat("%20", n/3) },
+		"encoded twice":                   func(n int) string { return "512" + strings.Repeat("%2520", n/5) + "34" },
+		"encoded percent signs":           func(n int) string { return "512" + strings.Repeat("%25", n/3) },
+		"encoded no-break spaces":         func(n int) string { return "512" + strings.Repeat("%C2%A0", n/6) + "x" },
+		"escaped spaces":                  func(n int) string { return "512" + strings.Repeat(`\u0020`, n/6) },
+		"escaped tabs":                    func(n int) string { return "512" + strings.Repeat(`\t`, n/2) },
+	} {
+		seconds := func(n int) float64 {
+			value, best := "SSN "+build(n), math.Inf(1)
+			for range 3 {
+				started := time.Now()
+				textTaxIDEdits(value, nil)
+				best = min(best, time.Since(started).Seconds())
+			}
+			return best
+		}
+		small, large := seconds(40_000), seconds(320_000)
+		// Eight times the text: about 8 times the work, 64 if any part were quadratic.
+		if large > 1 || large > 24*max(small, 0.004) {
+			t.Errorf("%s: %.4fs, then %.4fs for eight times the text", name, small, large)
+		}
 	}
 }
 

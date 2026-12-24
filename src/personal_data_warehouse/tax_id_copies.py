@@ -15,9 +15,9 @@ command counts a copy that comes back months later. Seeds taken only from
 conversation rows can no longer be read once those rows are masked.
 
 What a copy is: the nine digits in order, whatever separates them (nothing,
-spaces, dashes, dots, slashes, underscores, line ends, their JSON or URL
-escapes, up to four between two digits), with no further digit touching either
-end. A value split by letters, misread by OCR, inside an image or encoded
+any run of spaces, dashes, '+', dots, slashes, backslashes, underscores, line ends
+and their JSON or URL escapes between two digits), with no further digit touching
+either end. A value split by letters, misread by OCR, inside an image or encoded
 (base64, compressed) is not found.
 
     python -m personal_data_warehouse.tax_id_copies --seed-row 'file_attachment_enrichments:{...}'
@@ -39,18 +39,27 @@ import sys
 import time
 
 from personal_data_warehouse import card_redaction as _cr
-from personal_data_warehouse.credential_redaction import TAX_ID_MARKER, _blank_unit, _tax_id_candidates
+from personal_data_warehouse.credential_redaction import TAX_ID_MARKER, _tax_id_candidates
 
 # Private originals the value may be read from. Never written by any scrub.
 ORIGINAL_TABLES = ('file_attachment_enrichments', 'apple_messages')
 SCOPE = 'tax-id'
-_UNIT = re.compile(r'%(?:25)*[0-9a-fA-F]{2}|\\+u[0-9a-fA-F]{4}')
-_BARE_UNIT = re.compile(r'%(?:25)*[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}')
-_GAP = r'(?:[\s_./+\-\u00a0\u2010-\u2015\u2212\u200b]|\\+[nrt]|\x01\x02+){0,4}'
-# The same separators once backslashes are gone, as a PostgreSQL pattern
-# (\u0025 is '%', which a query with parameters would read as a placeholder).
-_SQL_GAP = (r'([[:space:]_./+\u00a0\u2010-\u2015\u2212\u200b-]|[nrt]|\u0025(25)*2[0dD]|'
-            r'u00(20|2[dD]|[aA]0|0[aAdD9])|u20(1[0-5]|0[bB])|u2212){0,4}')
+# Whatever may stand between two digits, as written (the first class) or escaped.
+_CLASS = r'_./+\u00a0\u2000-\u200b\u2010-\u2015\u2028\u2029\u202f\u205f\u2212\u3000-'
+_PERCENT_GAP = r'(?:2[0dDeEfF]|5[fF]|09|0[aAcCdD]|[cC]2%(?:25)*[aA]0)'
+_UNICODE_GAP = r'(?:00(?:09|0[aAcCdD]|2[0dDeEfF]|5[fF]|[aA]0)|20(?:0[0-9aAbB]|1[0-5]|2[89fF]|5[fF])|2212|3000)'
+_UNIT = re.compile(r'(%(?:25)*' + _PERCENT_GAP + r'|\\+u' + _UNICODE_GAP + r')|%(?:25)*[0-9a-fA-F]{2}|\\+u[0-9a-fA-F]{4}')
+# The same once backslashes are gone: '\n' is 'n', and a JSON-escaped '%' 'u0025'.
+_BARE_PERCENT = r'(?:%|u0025)(?:25)*'
+_BARE_UNIT = re.compile('(' + _BARE_PERCENT + _PERCENT_GAP + '|u' + _UNICODE_GAP + ')|' + _BARE_PERCENT +
+                        '[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}')
+# No character has two readings, and '*+' keeps what it took: linear at any length.
+_GAP = r'(?:[\s\\' + _CLASS + r']|(?<=\\)[nrtf]|\x01\x02+)*+'
+_BARE_GAP = r'(?:[\snrtf' + _CLASS + r']|\x01\x02+)*+'
+# The bare forms as a PostgreSQL pattern (\u0025 is '%', which a query with
+# parameters would read as a placeholder).
+_SQL_GAP = (r'([[:space:]nrtf' + _CLASS + ']|' +
+            (_BARE_PERCENT + _PERCENT_GAP + '|u' + _UNICODE_GAP).replace('%', r'\u0025').replace('(?:', '(') + ')*')
 SQL_PREFILTER = '[0-9](' + _SQL_GAP + '[0-9]){8}|u003[0-9]'
 # One maximal chain of digits and separators, with the start of an escape
 # that touches it, so that escape's own digits are not read as the number's.
@@ -58,12 +67,7 @@ _SQL_CHAIN = r'[\u0025u]?[0-9](?:' + _SQL_GAP.replace('(', '(?:') + '[0-9]){8,}'
 
 
 def _blank(match):
-    if match[0][0] == '%':
-        return _blank_unit(match)
-    if match[0][-4:].lower() in ('0020', '002d', '00a0', '000a', '000d', '0009', '2010', '2011', '2012', '2013', '2014',
-                                 '2015', '2212', '200b'):
-        return '\x01' + '\x02' * (len(match[0]) - 1)
-    return '\x03' * len(match[0])
+    return '\x01' + '\x02' * (len(match[0]) - 1) if match[1] else '\x03' * len(match[0])
 
 
 def _pattern(digits):
@@ -71,14 +75,23 @@ def _pattern(digits):
 
 
 def _bare_pattern(digits):
-    """``_pattern`` for text whose backslashes were removed (``\\n`` is ``n``)."""
-    return re.compile('(?<![0-9])' + _GAP.replace('[nrt]', '').replace('(?:[', '(?:[nrt', 1).join(digits) + '(?![0-9])')
+    """``_pattern`` for text whose backslashes were removed."""
+    return re.compile('(?<![0-9])' + _BARE_GAP.join(digits) + '(?![0-9])')
+
+
+# Any escape but a digit's. Dropped before the search: the hex digits in a long
+# run of them would each start a search of their own.
+_ENCODED = re.compile(r'%(?:25)*+(?!3[0-9])[0-9a-fA-F]{2}|\\u(?!003[0-9])[0-9a-fA-F]{4}')
 
 
 def might_hold(value: str, digits: str) -> bool:
     """Cheap superset gate for ``copy_edits``: any separators, digits escaped or not."""
-    gap = r'(?:%(?:25)*[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|[nrt]|[^0-9A-Za-z]){0,4}'
-    return bool(re.search(gap.join(f'(?:{d}|u003{d}|%(?:25)*3{d})' for d in digits), value.replace('\\', '')))
+    if 'u0025' in value:
+        value = value.replace('\\u0025', '%')
+    if '%' in value or '\\u' in value:
+        value = _ENCODED.sub(' ', value)
+    gap = r'(?:[^0-9A-Za-z]|[nrtf]|u(?!003[0-9])[0-9a-fA-F]{4})*+'
+    return bool(re.search(gap.join(f'(?:{d}|u003{d})' for d in digits), value.replace('\\', '')))
 
 
 def _text_spans(value, pattern):

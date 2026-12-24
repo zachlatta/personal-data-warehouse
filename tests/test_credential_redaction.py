@@ -6,10 +6,11 @@ import pytest
 
 from personal_data_warehouse import card_redaction as cr
 from personal_data_warehouse.credential_redaction import (credential_count, credential_edits, credential_kinds, marker,
-                                                          might_contain_credential, redact_credentials)
+                                                          might_contain_conversation_kind, might_contain_credential,
+                                                          redact_credentials)
 from tests.credential_redaction_properties import (DISTINCT_APPROVAL, DISTINCT_INTELLIGENCE, FIXTURE, MARKER,
                                                    conversation_corpus, corpus, corpus_digest, distinct_corpus, expand,
-                                                   secret)
+                                                   secret, wide_gap_corpus)
 
 
 def test_generated_corpus_matches_the_go_corpus():
@@ -187,6 +188,41 @@ def test_generated_conversation_text_masks_identically_to_go_and_only_once():
     assert digest.hexdigest() == FIXTURE['conversation']['redacted_sha256']
 
 
+def test_digit_groups_far_apart_need_a_label_and_nothing_else():
+    masked = 0
+    for name, value, expected in wide_gap_corpus():
+        # As plain text, as a JSON string, and as JSON inside JSON.
+        for _ in range(3):
+            assert redact_credentials(value) == expected, name
+            assert redact_credentials(expected) == expected, name
+            assert credential_count(value) == (value != expected), name
+            assert value == expected or might_contain_credential(value) and might_contain_conversation_kind(value), name
+            assert redact_credentials(value, conversation=False) == value, name
+            masked += value != expected
+            value, expected = json.dumps({'text': value}), json.dumps({'text': expected})
+    assert masked > 5000
+
+
+def test_a_field_holding_only_a_number_far_apart_is_named_by_its_key():
+    for name, value, expected in wide_gap_corpus():
+        if value[0].isdigit() and value[-1].isdigit():
+            wide = name.split(' / ')[0] in FIXTURE['wide_gaps']['gaps']
+            for ascii_only in (True, False):
+                field = json.dumps({'ssn': value, 'n': 1}, ensure_ascii=ascii_only)
+                assert json.loads(redact_credentials(field)) == {'ssn': '[REDACTED:us_tax_id]' if wide else value, 'n': 1}, name
+                assert redact_credentials(json.dumps({'total': value})) == json.dumps({'total': value}), name
+
+
+def test_masking_a_number_far_apart_never_moves_another_into_reach():
+    gaps = [''.join(unit * count for unit, count in gap) for gap in FIXTURE['wide_gaps']['gaps'].values()]
+    for gap in gaps:
+        for between in (gap.join(('512', '34', '5678')), gap.join(('000', '34', '5678'))):
+            for padding in range(340, 402, 7):
+                value = 'SSN ' + 'x' * padding + ' ' + between + ' ' + secret('taxspace')
+                once = redact_credentials(value)
+                assert redact_credentials(once) == once, (gap, padding)
+
+
 def test_a_tax_id_marker_carries_no_hash_and_a_share_link_marker_does():
     assert marker('us_tax_id', secret('taxrun')) == marker('us_tax_id', secret('itin')) == '[REDACTED:us_tax_id]'
     cleaned = redact_credentials('https://share.1password.com/s#' + secret('sharesecret'))
@@ -254,3 +290,43 @@ def test_number_heavy_text_beside_labels_is_linear():
     for value in (table, json.dumps({'text': table}), json.dumps(['SSN'] + ['%09d' % n for n in range(20000)])):
         credential_edits(value)
     assert time.monotonic() - started < 12
+
+
+# Input that makes a careless pattern read the same characters again and again:
+# long gaps that never end in a number, and units with more than one reading.
+WORST_CASES = {
+    'spaces': lambda n: 'SSN 512' + ' ' * n,
+    'a group, then spaces': lambda n: 'SSN 512 34' + ' ' * n + 'x',
+    'groups between long gaps': lambda n: 'SSN ' + ('512' + ' ' * 199) * (n // 202),
+    'two groups between long gaps': lambda n: 'SSN ' + ('512' + ' ' * 199 + '34' + ' ' * 199) * (n // 403),
+    'single digits between long gaps': lambda n: 'SSN ' + ('5' + ' ' * 199) * (n // 200),
+    'single digits': lambda n: 'SSN ' + '5 ' * (n // 2),
+    'one digit run': lambda n: 'SSN ' + '5' * n,
+    'numbers under a label': lambda n: 'SSN ' + '512   34   5678 ' * (n // 16),
+    'line breaks': lambda n: 'SSN 512' + '\n' * n + '34',
+    'encoded spaces': lambda n: 'SSN 512' + '%20' * (n // 3),
+    'encoded twice': lambda n: 'SSN 512' + '%2520' * (n // 5) + '34',
+    'encoded percent signs': lambda n: 'SSN 512' + '%25' * (n // 3),
+    'encoded no-break spaces': lambda n: 'SSN 512' + '%C2%A0' * (n // 6) + 'x',
+    'encoded digits': lambda n: 'SSN 512' + '%35' * (n // 3),
+    'escaped spaces': lambda n: 'SSN 512' + r'\u0020' * (n // 6),
+    'escaped digits': lambda n: 'SSN 512' + r'\u0035' * (n // 6),
+    'escaped percent signs': lambda n: 'SSN 512' + r'\u002520' * (n // 8),
+    'escaped tabs': lambda n: 'SSN 512' + r'\t' * (n // 2),
+}
+
+
+@pytest.mark.parametrize('name', WORST_CASES)
+def test_long_runs_of_separators_and_digits_are_linear(name):
+    import time
+
+    def seconds(size):
+        value = WORST_CASES[name](size)
+        started = time.process_time()
+        credential_edits(value)
+        might_contain_conversation_kind(value)
+        return time.process_time() - started
+
+    small, large = (min(seconds(n) for _ in range(3)) for n in (40_000, 320_000))
+    # Eight times the text: about 8 times the work, 64 if any part were quadratic.
+    assert large < 1 and large < 24 * max(small, 0.004), (small, large)

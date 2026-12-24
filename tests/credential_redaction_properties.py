@@ -187,6 +187,36 @@ def conversation_corpus():
     return items
 
 
+def wide_gap_corpus():
+    """(name, text, expected) for tax IDs whose groups stand far apart: every pair of gaps in every context."""
+    config = FIXTURE['wide_gaps']
+    state = config['seed']
+
+    def number():
+        """Three groups of an issuable number (no zero, area under 666)."""
+        nonlocal state
+        digits = []
+        for _ in range(9):
+            state = (1664525 * state + 1013904223) % 2**32
+            digits.append(str(1 + (state >> 16) % 5))
+        return ''.join(digits[:3]), ''.join(digits[3:5]), ''.join(digits[5:])
+
+    def build(gap):
+        return ''.join(unit * count for unit, count in gap)
+
+    items = []
+    for kind in ('gaps', 'stay'):
+        for first, a in config[kind].items():
+            for second, b in config['gaps'].items():
+                for context in config['masked'] + config['alone']:
+                    x, y, z = number()
+                    masked = kind == 'gaps' and context in config['masked']
+                    text = context.replace('{n}', x + build(a) + y + build(b) + z)
+                    items.append((first + ' / ' + second + ': ' + context, text,
+                                  context.replace('{n}', '[REDACTED:us_tax_id]') if masked else text))
+    return items
+
+
 def corpus_digest(items):
     digest = hashlib.sha256()
     for _, value, _ in items:

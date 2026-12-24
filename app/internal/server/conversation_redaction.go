@@ -36,11 +36,21 @@ const (
 	taxIDRunReach          = 200
 	taxIDFieldReach        = 100
 	taxIDNumericFieldReach = 20
-	taxIDFieldMax          = 80
+
+	// Separators between groups: a short gap, and the longest one in text taken
+	// from a form, where the groups can stand far apart. A field may hold two of
+	// the longest, each character a six-character escape, and the digits.
+	taxIDGapMax   = 3
+	taxIDFarMax   = 200
+	taxIDFieldMax = 12*taxIDFarMax + 11
 
 	taxIDLabelSpace = `(?:[ \t\r\n_+\x{00a0}-]|%(?:25)*20|\\+[nrt]){0,4}`
 	// Stands for a byte another rule masks, or an escape beside a number.
 	taxIDBlank = 0x03
+	// An escaped separator becomes one gap: this byte ('\n' for a line break),
+	// then taxIDGapRest up to its length.
+	taxIDGapByte = 0x01
+	taxIDGapRest = 0x02
 
 	// What a number can be named directly in front, and is then no tax ID.
 	taxIDNames = `account|acct|case|confirmation|fax|invoice|isbn(?:[ -]?1[03])?|licen[sc]e|order|phone|policy|ref|reference|routing|rtn|serial|ticket|tracking`
@@ -74,7 +84,7 @@ var (
 	taxIDExamples = []string{"123" + "45" + "6789", "987" + "65" + "432", "078" + "05" + "1120", "219" + "09" + "9999"}
 	// The first group names a personal number. The others also head company
 	// numbers or prose, so nine digits in a row, the shape every other ID has,
-	// does not accept them.
+	// and groups far apart, the shape of a table's columns, do not accept them.
 	taxIDLabel = regexp.MustCompile(`(?i)(ssns?|itins?|social` + taxIDLabelSpace + `security` + taxIDLabelSpace + `(?:numbers?|num|nbr|no|#)|tax` +
 		taxIDLabelSpace + `payer(?:['\x{2019}]?s)?` + taxIDLabelSpace + `(?:identification|ident|id)|(?-i:TINs?))|` +
 		`social` + taxIDLabelSpace + `security|tax` + taxIDLabelSpace + `(?:identification|id)|w-?9`)
@@ -146,7 +156,11 @@ const (
 	taxIDRun    taxIDShape = iota // nine digits in a row
 	taxIDDashed                   // 3-2-4 with single dashes
 	taxIDSpaced                   // any other separators, or digit by digit
+	taxIDFar                      // 3-2-4 with a longer gap or a line break
 )
+
+// anyLabel: the shape accepts a label that also heads company numbers.
+func (shape taxIDShape) anyLabel() bool { return shape == taxIDDashed || shape == taxIDSpaced }
 
 type taxIDNumber struct {
 	start, end int
@@ -169,51 +183,99 @@ func hexAt(s string, start, n int) bool {
 	return true
 }
 
+// taxIDPercentHex returns where the hex pair of the URL escape at s[start] (a
+// '%', encoded again or not) starts, or -1 when none follows.
+func taxIDPercentHex(s string, start int) int {
+	end := start + 1
+	for strings.HasPrefix(s[end:], "25") {
+		end += 2
+	}
+	if hexAt(s, end, 2) {
+		return end
+	}
+	if end > start+1 { // '%25' alone is an encoded '%'
+		return end - 2
+	}
+	return -1
+}
+
+// taxIDPercentUnit reads the URL escape at s[start]: its end (start when there is
+// none) and the byte that stands for it.
+func taxIDPercentUnit(s string, start int) (int, byte) {
+	pair := taxIDPercentHex(s, start)
+	if pair < 0 {
+		return start, 0
+	}
+	end := pair + 2
+	switch strings.ToLower(s[pair:end]) {
+	case "20", "2d", "09":
+		return end, taxIDGapByte
+	case "0a", "0d":
+		return end, '\n'
+	case "c2": // the first byte of a no-break space, %C2%A0
+		if end < len(s) && s[end] == '%' {
+			if next := taxIDPercentHex(s, end); next >= 0 && strings.EqualFold(s[next:next+2], "a0") {
+				return next + 2, taxIDGapByte
+			}
+		}
+	}
+	return end, taxIDBlank
+}
+
+// taxIDUnicodeUnit is the byte that stands for a \uXXXX escape.
+func taxIDUnicodeUnit(code string) byte {
+	c, _ := strconv.ParseUint(code, 16, 16)
+	switch {
+	case c == '\n' || c == '\r':
+		return '\n'
+	case taxIDSeparator(rune(c)) && c != '+':
+		return taxIDGapByte
+	}
+	return taxIDBlank
+}
+
+// taxIDSeparator: a character that may stand between two groups on one line.
+func taxIDSeparator(c rune) bool {
+	return c == ' ' || c == '\t' || c == '+' || c == '-' || c == 0xa0 || c >= 0x2010 && c <= 0x2015 || c == 0x2212
+}
+
 // taxIDBlankUnits overwrites escapes in place, so their own hex digits never
-// join a number: a separator's escape (%20, %2D, encoded again or not) becomes
-// one gap (0x01 and 0x02s), any other 0x03s.
+// join a number: a separator's escape becomes one gap, any other 0x03s.
 func taxIDBlankUnits(s string) string {
 	if !strings.ContainsAny(s, `%\`) {
 		return s
 	}
 	out := []byte(s)
 	for i := 0; i < len(s); {
+		end, first := i, byte(0)
 		switch s[i] {
 		case '%':
-			end := i + 1
-			for strings.HasPrefix(s[end:], "25") {
-				end += 2
+			end, first = taxIDPercentUnit(s, i)
+		case '\\':
+			slashes := i
+			for slashes < len(s) && s[slashes] == '\\' {
+				slashes++
 			}
-			if hexAt(s, end, 2) {
-				end += 2
-			} else if end == i+1 {
-				i++
+			if slashes == len(s) || s[slashes] != 'u' || !hexAt(s, slashes+1, 4) {
+				i = slashes
 				continue
 			}
-			filler, rest := byte(taxIDBlank), byte(taxIDBlank)
-			if last := s[end-2 : end]; last == "20" || last == "2d" || last == "2D" {
-				filler, rest = 0x01, 0x02
-			}
-			out[i] = filler
-			for j := i + 1; j < end; j++ {
-				out[j] = rest
-			}
-			i = end
-		case '\\':
-			end := i
-			for end < len(s) && s[end] == '\\' {
-				end++
-			}
-			if end < len(s) && s[end] == 'u' && hexAt(s, end+1, 4) {
-				end += 5
-				for j := i; j < end; j++ {
-					out[j] = taxIDBlank
-				}
-			}
-			i = end
-		default:
-			i++
+			end = slashes + 5
+			first = taxIDUnicodeUnit(s[slashes+1 : end])
 		}
+		if end == i {
+			i++
+			continue
+		}
+		rest := byte(taxIDGapRest)
+		if first == taxIDBlank {
+			rest = taxIDBlank
+		}
+		out[i] = first
+		for j := i + 1; j < end; j++ {
+			out[j] = rest
+		}
+		i = end
 	}
 	return string(out)
 }
@@ -225,24 +287,41 @@ func digitRunEnd(s string, i int) int {
 	return i
 }
 
-// taxIDGapEnd skips one to three separators; it returns start when there are none.
-func taxIDGapEnd(s string, start int) int {
-	end := start
-	for units := 0; units < 3 && end < len(s); units++ {
-		c, width := utf8.DecodeRuneInString(s[end:])
-		switch {
-		case c == 0x01 && end+1 < len(s) && s[end+1] == 0x02:
-			end++
-			for end < len(s) && s[end] == 0x02 {
-				end++
-			}
-		case c == ' ' || c == '\t' || c == '+' || c == '-' || c == 0xa0 || c >= 0x2010 && c <= 0x2015 || c == 0x2212:
-			end += width
-		default:
-			return end
-		}
+func skipByte(s string, i int, c byte) int {
+	for i < len(s) && s[i] == c {
+		i++
 	}
-	return end
+	return i
+}
+
+// taxIDGapEnd skips the separators from start: at most limit of them, and line
+// breaks and the escapes \n, \r and \t only where far is allowed. It returns
+// start when there are none, and whether the gap is a short one.
+func taxIDGapEnd(s string, start, limit int) (end int, short bool) {
+	short = true
+	units := 0
+	for end = start; units < limit && end < len(s); units++ {
+		c, width := utf8.DecodeRuneInString(s[end:])
+		next := end + width
+		switch {
+		case c == taxIDGapByte && next < len(s) && s[next] == taxIDGapRest:
+			next = skipByte(s, next, taxIDGapRest)
+		case taxIDSeparator(c):
+		case limit > taxIDGapMax && (c == '\n' || c == '\r'):
+			next, short = skipByte(s, next, taxIDGapRest), false
+		case limit > taxIDGapMax && c == '\\':
+			next = skipByte(s, next, '\\')
+			if next == len(s) || s[next] != 'n' && s[next] != 'r' && s[next] != 't' {
+				return end, short && units <= taxIDGapMax
+			}
+			next++
+			short = false
+		default:
+			return end, short && units <= taxIDGapMax
+		}
+		end = next
+	}
+	return end, short && units <= taxIDGapMax
 }
 
 // taxIDCandidates finds every number that could be issued. A longer row of
@@ -264,14 +343,20 @@ func taxIDCandidates(s string) []taxIDNumber {
 		case 9:
 			add(i, end, text[i:end], taxIDRun)
 		case 3:
-			group := taxIDGapEnd(text, end)
+			group, shortBefore := taxIDGapEnd(text, end, taxIDFarMax)
 			groupEnd := digitRunEnd(text, group)
-			serial := taxIDGapEnd(text, groupEnd)
+			if group == end || groupEnd-group != 2 {
+				break
+			}
+			serial, shortAfter := taxIDGapEnd(text, groupEnd, taxIDFarMax)
 			serialEnd := digitRunEnd(text, serial)
-			if group > end && groupEnd-group == 2 && serial > groupEnd && serialEnd-serial == 4 {
+			if serial > groupEnd && serialEnd-serial == 4 {
 				shape := taxIDSpaced
-				if text[end:group] == "-" && text[groupEnd:serial] == "-" {
+				switch {
+				case text[end:group] == "-" && text[groupEnd:serial] == "-":
 					shape = taxIDDashed
+				case !shortBefore || !shortAfter:
+					shape = taxIDFar
 				}
 				add(i, serialEnd, text[i:end]+text[group:groupEnd]+text[serial:serialEnd], shape)
 				end = serialEnd
@@ -279,7 +364,7 @@ func taxIDCandidates(s string) []taxIDNumber {
 		case 1:
 			digits := []byte{text[i]}
 			for {
-				next := taxIDGapEnd(text, end)
+				next, _ := taxIDGapEnd(text, end, taxIDGapMax)
 				if next == end || digitRunEnd(text, next) != next+1 {
 					break
 				}
@@ -394,20 +479,21 @@ type taxIDTouch struct{ front, behind bool }
 // taxIDNear maps each number a label reaches to the ends a label touches.
 //
 // The distance counts characters a reader would: digits, separators, quotes,
-// markers and the spans being masked are zero, so masking one value never
-// moves another into or out of reach and a second pass decides as the first.
+// markers, the numbers and the spans being masked are zero, so masking one value
+// never moves another into or out of reach and a second pass decides as the first.
 func taxIDNear(s string, masked [][2]int, numbers []taxIDNumber, labels []taxIDLabelSpan, reaches []int) map[int]taxIDTouch {
 	points := []int{}
-	for _, n := range numbers {
-		points = append(points, n.start, n.end)
-	}
-	for _, l := range labels {
-		points = append(points, l.start, l.end)
-	}
 	inside := map[int]int{}
 	for _, m := range masked {
 		points = append(points, m[0], m[1])
 		inside[m[0]] = m[1]
+	}
+	for _, n := range numbers {
+		points = append(points, n.start, n.end)
+		inside[n.start] = n.end
+	}
+	for _, l := range labels {
+		points = append(points, l.start, l.end)
 	}
 	sort.Ints(points)
 	counted := make(map[int]int, len(points))
@@ -426,14 +512,14 @@ func taxIDNear(s string, masked [][2]int, numbers []taxIDNumber, labels []taxIDL
 		found, touch := false, taxIDTouch{}
 		for j := split - 1; j >= 0 && counted[n.start]-counted[labels[j].end] <= reaches[i]; j-- {
 			touch.front = touch.front || labels[j].end >= n.start-width
-			if labels[j].strong || n.shape != taxIDRun {
+			if labels[j].strong || n.shape.anyLabel() {
 				found = true
 				break
 			}
 		}
 		for j := split; j < len(labels) && counted[labels[j].start]-counted[n.end] <= reaches[i]; j++ {
 			touch.behind = touch.behind || labels[j].start == n.end
-			if labels[j].strong || n.shape != taxIDRun {
+			if labels[j].strong || n.shape.anyLabel() {
 				found = true
 				break
 			}
