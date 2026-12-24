@@ -5,7 +5,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 import argparse
 import base64
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import fcntl
 import hashlib
 import json
@@ -15,12 +15,14 @@ from pathlib import Path
 import re
 import signal
 import socket
+import stat
 import subprocess
 import tempfile
 import threading
 import time
 import uuid
 from typing import Any
+from urllib.parse import urlsplit
 
 from personal_data_warehouse.pdw_cli_commands import PDW_CLI_READ_SUBCOMMANDS
 from personal_data_warehouse.agent_tool_proxy import (
@@ -45,6 +47,7 @@ _STARTUP_CREDENTIALS_SWEEP_LOCK = threading.Lock()
 _STARTUP_CREDENTIALS_SWEEP_DONE = False
 DEFAULT_AGENT_CONTAINER_AUTH_DIR = "/agent-auth"
 DEFAULT_AGENT_CONTAINER_CREDENTIALS_DIR = "/agent-credentials"
+DEFAULT_AGENT_CONTAINER_GATEWAY_TOKEN_FILE = "/run/agent-gateway/token"
 DEFAULT_AGENT_CONTAINER_RUNS_DIR = "/agent-runs"
 DEFAULT_AGENT_CONTAINER_CODEX_HOME = "/tmp/agent-codex-home"
 DEFAULT_AGENT_CONTAINER_CODEX_SQLITE_HOME = "/tmp/agent-codex-sqlite"
@@ -156,6 +159,109 @@ _SENSITIVE_EVENT_KEYS = frozenset(
 )
 
 
+class AgentGatewayTokenError(ValueError):
+    """The gateway token file is missing, badly placed or not a token."""
+
+
+# What the URL is allowed to hold also keeps it inert inside Codex's quoted TOML override.
+_GATEWAY_BASE_URL_RE = re.compile(r"https?://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/[A-Za-z0-9._~/-]*)?")
+# One line of printable ASCII, without the characters JSON escapes, so the exact
+# text is what would appear in an event and is what gets redacted.
+_GATEWAY_TOKEN_RE = re.compile(rb"[!#-\[\]-~]{16,4096}")
+
+
+@dataclass(frozen=True)
+class AgentGatewayConfig:
+    """A model gateway that holds the provider login, reached with a token from a 0600 file.
+
+    No production setting creates one: only the live agent tests do
+    (`tests/local_test_runtime.py`).
+    """
+
+    base_url: str
+    token_file: Path
+
+    def __post_init__(self) -> None:
+        if not _GATEWAY_BASE_URL_RE.fullmatch(self.base_url):
+            raise ValueError("the gateway address must be a plain https URL with no login, query or fragment")
+        parts = urlsplit(self.base_url)
+        if parts.scheme != "https" and parts.hostname != DEFAULT_AGENT_TOOL_PROXY_PUBLIC_HOST:
+            raise ValueError("the gateway address must use https (http only reaches a stub on this Docker host)")
+
+
+class _GatewayTokenGuard:
+    """Removes the gateway token from everything a run returns or saves.
+
+    Codex keeps the token out of the commands the model runs, but those
+    commands can still read the mounted file. This is the backstop, and it
+    records each exposure so the run fails. It holds the token so that no
+    traceback prints it as a function argument or local. Empty in login mode,
+    where it changes nothing.
+    """
+
+    def __init__(self, token: bytes = b"") -> None:
+        self._token = token
+        self.exposed_in: list[str] = []
+
+    @classmethod
+    def from_file(cls, path: Path) -> _GatewayTokenGuard:
+        where = f"gateway token file {path}"
+        try:
+            # O_NONBLOCK so a FIFO is refused below rather than waited on.
+            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError as error:
+            raise AgentGatewayTokenError(f"{where} cannot be opened: {error.strerror}") from None
+        try:
+            status = os.fstat(descriptor)
+            mode = stat.S_IMODE(status.st_mode)
+            if not stat.S_ISREG(status.st_mode):
+                raise AgentGatewayTokenError(f"{where} is not a regular file")
+            if mode != 0o600:
+                raise AgentGatewayTokenError(f"{where} has mode {mode:04o}; it must be 0600")
+            if status.st_uid != os.getuid():
+                raise AgentGatewayTokenError(f"{where} must be owned by the user running the agent")
+            guard = cls(os.read(descriptor, 8192).removesuffix(b"\n"))
+        finally:
+            os.close(descriptor)
+        if not _GATEWAY_TOKEN_RE.fullmatch(guard._token):
+            raise AgentGatewayTokenError(f"{where} must hold one line: the token and nothing else")
+        return guard
+
+    def clean_text(self, value: str, *, where: str) -> str:
+        if not self._token or self._token.decode() not in value:
+            return value
+        self.exposed_in.append(where)
+        return value.replace(self._token.decode(), _REDACTED)
+
+    def clean_run_dir(self, run_dir: Path) -> bool:
+        """Redact saved run files in place; True when any held the token."""
+        found = False
+        if self._token:
+            for path in sorted(run_dir.rglob("*")):
+                if path.is_symlink() or not path.is_file():
+                    continue
+                content = path.read_bytes()
+                if self._token in content:
+                    path.write_bytes(content.replace(self._token, _REDACTED.encode()))
+                    self.exposed_in.append(str(path.relative_to(run_dir)))
+                    found = True
+        return found
+
+    def error(self) -> str:
+        if not self.exposed_in:
+            return ""
+        return f"agent run exposed the gateway token (redacted) in: {', '.join(self.exposed_in)}; replace the token"
+
+
+def agent_gateway_token_error(gateway: AgentGatewayConfig) -> str:
+    """What is wrong with the token file, or "" when a run could use it."""
+    try:
+        _GatewayTokenGuard.from_file(gateway.token_file)
+    except AgentGatewayTokenError as error:
+        return str(error)
+    return ""
+
+
 @dataclass(frozen=True)
 class AgentContainerConfig:
     image: str
@@ -173,6 +279,7 @@ class AgentContainerConfig:
     tool_proxy_bind_host: str = "0.0.0.0"
     tool_proxy_public_host: str = "host.docker.internal"
     max_prompt_chars: int = DEFAULT_AGENT_MAX_PROMPT_CHARS
+    gateway: AgentGatewayConfig | None = None
 
     @property
     def normalized_provider(self) -> str:
@@ -322,6 +429,10 @@ class ContainerAgentRunner:
         provider = (request.provider or self._config.normalized_provider).strip().lower()
         if provider not in {"codex", "claude"}:
             raise ValueError("agent provider must be codex or claude")
+        gateway = self._config.gateway
+        if gateway is not None and provider != "codex":
+            raise ValueError("the agent gateway only serves codex")
+        token_guard = _GatewayTokenGuard.from_file(gateway.token_file) if gateway is not None else _GatewayTokenGuard()
         configured_model = request.model if request.model is not None else self._config.model
         model = configured_model.strip() or default_agent_model(provider)
         prompt_too_large = agent_prompt_size_error(request.prompt, self._config.max_prompt_chars)
@@ -347,7 +458,8 @@ class ContainerAgentRunner:
         self._ensure_startup_credentials_volume_sweep()
         run_dir = self._prepare_run_dir(request)
         self._sync_run_dir_to_volume(request.run_id, run_dir)
-        credentials_volume = agent_credentials_volume_name(request.run_id)
+        # The gateway holds and refreshes the login, so there is none to stage, lock or save.
+        credentials_volume = agent_credentials_volume_name(request.run_id) if gateway is None else None
         command = self.docker_command(
             request=request,
             provider=provider,
@@ -358,14 +470,20 @@ class ContainerAgentRunner:
         events: list[AgentRunEvent] = []
         error = ""
         exit_code = 0
-        auth_lock_exclusive = self._auth_lock_must_be_exclusive(provider)
-        with provider_auth_lock(provider, exclusive=auth_lock_exclusive):
+        auth_lock_exclusive = credentials_volume is not None and self._auth_lock_must_be_exclusive(provider)
+        auth_lock = (
+            provider_auth_lock(provider, exclusive=auth_lock_exclusive)
+            if credentials_volume is not None
+            else nullcontext()
+        )
+        with auth_lock:
             container_running = False
             try:
-                self._prepare_credentials_volume(
-                    provider=provider,
-                    credentials_volume=credentials_volume,
-                )
+                if credentials_volume is not None:
+                    self._prepare_credentials_volume(
+                        provider=provider,
+                        credentials_volume=credentials_volume,
+                    )
                 try:
                     container_running = True
                     completed = self._runner(
@@ -380,8 +498,8 @@ class ContainerAgentRunner:
                     completed_at = datetime.now(tz=UTC)
                     events.extend(
                         agent_events_from_streams(
-                            stdout=completed.stdout or "",
-                            stderr=completed.stderr or "",
+                            stdout=token_guard.clean_text(completed.stdout or "", where="stdout"),
+                            stderr=token_guard.clean_text(completed.stderr or "", where="stderr"),
                             created_at=completed_at,
                         )
                     )
@@ -395,12 +513,12 @@ class ContainerAgentRunner:
                     stderr = exc.stderr if isinstance(exc.stderr, str) else ""
                     events.extend(
                         agent_events_from_streams(
-                            stdout=stdout,
-                            stderr=stderr,
+                            stdout=token_guard.clean_text(stdout, where="stdout"),
+                            stderr=token_guard.clean_text(stderr, where="stderr"),
                             created_at=completed_at,
                         )
                     )
-                if auth_lock_exclusive:
+                if credentials_volume is not None and auth_lock_exclusive:
                     self._persist_credentials_volume(
                         provider=provider,
                         credentials_volume=credentials_volume,
@@ -411,9 +529,13 @@ class ContainerAgentRunner:
                 with _shield_cleanup_signals():
                     if container_running:
                         self._stop_agent_container(request.run_id)
-                    self._remove_credentials_volume(credentials_volume, run_id=request.run_id)
+                    if credentials_volume is not None:
+                        self._remove_credentials_volume(credentials_volume, run_id=request.run_id)
 
         self._sync_run_dir_from_volume(request.run_id, run_dir)
+        if token_guard.clean_run_dir(run_dir):
+            self._sync_run_dir_to_volume(request.run_id, run_dir)
+        error = token_guard.error() or error
         final_output, final_error = load_agent_final_output(run_dir=run_dir, provider=provider, events=events)
         if exit_code != 0 and not error:
             error = agent_exit_error(exit_code=exit_code, events=events)
@@ -723,12 +845,11 @@ class ContainerAgentRunner:
         request: AgentRunRequest,
         provider: str,
         model: str,
-        credentials_volume: str,
+        credentials_volume: str | None,
     ) -> list[str]:
         name = agent_container_name(request.run_id)
         container_run_dir = f"{DEFAULT_AGENT_CONTAINER_RUNS_DIR}/{request.run_id}"
-        credential_path = provider_credential_relative_path(provider)
-        container_credential_path = f"{DEFAULT_AGENT_CONTAINER_CREDENTIALS_DIR}/{credential_path}"
+        user, access_mount, access_env = self._model_access(provider=provider, credentials_volume=credentials_volume)
         env = [
             "--env",
             f"AGENT_PROVIDER={provider}",
@@ -756,10 +877,7 @@ class ContainerAgentRunner:
             f"PDW_TOOL_HELP={container_run_dir}/{DEFAULT_AGENT_TOOLS_DIR_NAME}/pdw-tool-help",
             "--env",
             f"PDW_VALIDATE_JSON={container_run_dir}/{DEFAULT_AGENT_TOOLS_DIR_NAME}/pdw-validate-json",
-            "--env",
-            f"AGENT_AUTH_SOURCE={container_credential_path}",
-            "--env",
-            f"AGENT_AUTH_OUTPUT={container_credential_path}",
+            *(part for item in access_env for part in ("--env", item)),
             "--env",
             f"CODEX_HOME={DEFAULT_AGENT_CONTAINER_CODEX_HOME}",
             "--env",
@@ -777,6 +895,7 @@ class ContainerAgentRunner:
             "--rm",
             "--name",
             name,
+            *user,
             "--workdir",
             container_run_dir,
             "--network",
@@ -801,15 +920,36 @@ class ContainerAgentRunner:
             "--tmpfs",
             "/tmp/agent-home:rw,nosuid,size=512m",
             "--mount",
-            (
-                f"type=volume,src={credentials_volume},"
-                f"dst={DEFAULT_AGENT_CONTAINER_CREDENTIALS_DIR}"
-            ),
+            access_mount,
             "--mount",
             f"type=volume,src={self._config.runs_volume},dst={DEFAULT_AGENT_CONTAINER_RUNS_DIR}",
             *env,
             self._config.image,
         ]
+
+    def _model_access(self, *, provider: str, credentials_volume: str | None) -> tuple[list[str], str, list[str]]:
+        """The `docker run` user flags, mount and environment that let the agent reach its model."""
+        gateway = self._config.gateway
+        if gateway is None:
+            credential = f"{DEFAULT_AGENT_CONTAINER_CREDENTIALS_DIR}/{provider_credential_relative_path(provider)}"
+            return (
+                [],
+                f"type=volume,src={credentials_volume},dst={DEFAULT_AGENT_CONTAINER_CREDENTIALS_DIR}",
+                [f"AGENT_AUTH_SOURCE={credential}", f"AGENT_AUTH_OUTPUT={credential}"],
+            )
+        token_file = gateway.token_file.absolute()
+        if "," in str(token_file):
+            raise AgentGatewayTokenError("the gateway token file path cannot contain a comma")
+        return (
+            # The token file is this user's 0600 file, and root without
+            # capabilities (--cap-drop ALL) cannot read another user's.
+            ["--user", f"{os.getuid()}:{os.getgid()}"],
+            f"type=bind,src={token_file},dst={DEFAULT_AGENT_CONTAINER_GATEWAY_TOKEN_FILE},readonly",
+            [
+                f"AGENT_GATEWAY_BASE_URL={gateway.base_url}",
+                f"AGENT_GATEWAY_TOKEN_FILE={DEFAULT_AGENT_CONTAINER_GATEWAY_TOKEN_FILE}",
+            ],
+        )
 
 
 def agent_events_from_streams(*, stdout: str, stderr: str, created_at: datetime) -> list[AgentRunEvent]:

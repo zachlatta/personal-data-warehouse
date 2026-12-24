@@ -18,7 +18,8 @@ Development practices:
   extension-complete warehouse Postgres itself; an explicitly configured test URL is reused
   (refused if it already holds the warehouse). It builds/reuses the managed agent image (tag
   hashes only what the image bakes in; one build per tag under an flock; see the README) and
-  runs the subscription smokes when logged in (skipped when the login is missing or expired;
+  runs the subscription smokes when logged in (or through a [model gateway](docs/agents/test-runner.md#the-live-agent-tests);
+  skipped when the login is missing or expired;
   `uv run personal-data-warehouse-agent-auth login codex` or `claude`, then
   `uv run pytest tests/test_agent_runner_live.py -k subscription`). `uv run pytest --unit-only`
   is an explicit faster iteration, never final verification; missing environment variables

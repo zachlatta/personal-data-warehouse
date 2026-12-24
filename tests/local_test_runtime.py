@@ -7,7 +7,7 @@ infrastructure and must never become part of the warehouse runtime.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import fcntl
 import functools
 import hashlib
@@ -22,15 +22,18 @@ import time
 from urllib.parse import urlsplit, urlunsplit
 import uuid
 
+from dotenv import dotenv_values
 import psycopg2
 import psycopg2.sql
 import pytest
 
 from personal_data_warehouse.agent_runner import (
     AgentContainerConfig,
+    AgentGatewayConfig,
     AgentRunRequest,
     AgentRunResult,
     ContainerAgentRunner,
+    agent_gateway_token_error,
     auth_docker_command,
 )
 from personal_data_warehouse.relations import physical_schema_names
@@ -176,6 +179,78 @@ def preflight_subscription_auth(
         raise SubscriptionAuthUnavailableError(login_message)
 
 
+# The live agent tests reach their model through a gateway when these are set.
+# They name a private address and a credential's path, so they live outside the
+# repository: in the environment, or in a per-user file every worktree shares.
+GATEWAY_BASE_URL_ENV = "PDW_TEST_AGENT_GATEWAY_BASE_URL"
+GATEWAY_TOKEN_FILE_ENV = "PDW_TEST_AGENT_GATEWAY_TOKEN_FILE"
+# Codex waits for the network without limit, and production's half hour per test
+# would hold a whole suite on a gateway outage.
+GATEWAY_RUN_TIMEOUT_SECONDS = 300
+GATEWAY_SETTINGS_FILE = Path("~/.config/pdw/live-agent-gateway.env")
+
+
+def live_agent_gateway(
+    env: Mapping[str, str],
+    *,
+    settings_file: Path = GATEWAY_SETTINGS_FILE,
+) -> AgentGatewayConfig | None:
+    """The gateway the live tests use, or None when nobody configured one.
+
+    With no token set this raises the error that skips, naming what is missing.
+    Once a token is there, anything wrong raises the error that fails.
+    """
+    saved = dotenv_values(settings_file.expanduser(), interpolate=False)
+    base_url, token_path = (
+        (env.get(name) or saved.get(name) or "").strip() for name in (GATEWAY_BASE_URL_ENV, GATEWAY_TOKEN_FILE_ENV)
+    )
+    if not base_url and not token_path:
+        return None
+    token_file = Path(token_path).expanduser()
+    missing = [] if base_url else [f"{GATEWAY_BASE_URL_ENV} is not set"]
+    if not token_path:
+        raise SubscriptionAuthUnavailableError(f"No agent gateway token: {GATEWAY_TOKEN_FILE_ENV} is not set")
+    if not os.path.lexists(token_file):
+        missing.insert(0, f"{GATEWAY_TOKEN_FILE_ENV} names {token_file}, which does not exist")
+        raise SubscriptionAuthUnavailableError(f"No agent gateway token: {'; '.join(missing)}")
+    if missing:
+        raise LocalTestStartupError(f"An agent gateway token is set but {missing[0]}")
+    try:
+        gateway = AgentGatewayConfig(base_url=base_url, token_file=token_file)
+    except ValueError as error:
+        raise LocalTestStartupError(f"{GATEWAY_BASE_URL_ENV}: {error}") from None
+    problem = agent_gateway_token_error(gateway)
+    if problem:
+        raise LocalTestStartupError(problem)
+    return gateway
+
+
+def prepare_subscription_agent(
+    config: AgentContainerConfig,
+    env: Mapping[str, str],
+    *,
+    settings_file: Path = GATEWAY_SETTINGS_FILE,
+    runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+) -> AgentContainerConfig:
+    """Point the live tests at the gateway when one is configured, else check the login."""
+    if config.normalized_provider != "codex":
+        # The gateway serves Codex only.
+        preflight_subscription_auth(config, runner=runner)
+        return config
+    gateway = live_agent_gateway(env, settings_file=settings_file)
+    if gateway is not None:
+        timeout_seconds = min(config.timeout_seconds, GATEWAY_RUN_TIMEOUT_SECONDS)
+        return replace(config, gateway=gateway, timeout_seconds=timeout_seconds)
+    try:
+        preflight_subscription_auth(config, runner=runner)
+    except SubscriptionAuthUnavailableError as error:
+        raise SubscriptionAuthUnavailableError(
+            f"{error}; or use a model gateway: set {GATEWAY_BASE_URL_ENV} and {GATEWAY_TOKEN_FILE_ENV} "
+            f"in the environment or {settings_file}"
+        ) from None
+    return config
+
+
 def subscription_auth_failure_reason(
     config: AgentContainerConfig,
     result: AgentRunResult,
@@ -200,7 +275,13 @@ def run_subscription_smoke(
     runner_factory: Callable[[AgentContainerConfig], object] = ContainerAgentRunner,
     expired_cache: MutableMapping[tuple[str, str], str] = _SUBSCRIPTION_AUTH_EXPIRED_REASONS,
 ) -> AgentRunResult:
-    """Run a subscription smoke test, skipping if the provider login has expired."""
+    """Run a subscription smoke test, skipping if the provider login has expired.
+
+    A gateway run never skips: the gateway holds the login, so its failure is the
+    test's failure.
+    """
+    if config.gateway is not None:
+        return runner_factory(config).run(request)
     cache_key = (config.auth_volume, config.normalized_provider)
     cached_reason = expired_cache.get(cache_key)
     if cached_reason is not None:

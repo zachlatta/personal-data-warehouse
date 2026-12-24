@@ -15,6 +15,8 @@ final_message_path="${AGENT_FINAL_MESSAGE_PATH:-/agent-runs/final.md}"
 tools_dir="${AGENT_TOOLS_DIR:-}"
 auth_source="${AGENT_AUTH_SOURCE:-}"
 auth_output="${AGENT_AUTH_OUTPUT:-}"
+gateway_base_url="${AGENT_GATEWAY_BASE_URL:-}"
+gateway_token_file="${AGENT_GATEWAY_TOKEN_FILE:-}"
 codex_home="${CODEX_HOME:-/tmp/agent-codex-home}"
 codex_sqlite_home="${CODEX_SQLITE_HOME:-/tmp/agent-codex-sqlite}"
 claude_config_dir="${CLAUDE_CONFIG_DIR:-/tmp/agent-claude-config}"
@@ -32,11 +34,29 @@ if [ ! -f "$schema_path" ]; then
   echo "AGENT_SCHEMA_PATH does not exist: $schema_path" >&2
   exit 2
 fi
-if [ -z "$auth_source" ] || [ ! -s "$auth_source" ]; then
+login_mode=1
+if [ -n "$gateway_base_url" ] || [ -n "$gateway_token_file" ]; then
+  # A model gateway holds the login (live tests only; see agent_runner.py).
+  login_mode=0
+  if [ "$provider" != "codex" ]; then
+    echo "The agent gateway only serves codex" >&2
+    exit 2
+  fi
+  if [ -z "$gateway_base_url" ] || [ -z "$gateway_token_file" ]; then
+    echo "The agent gateway needs AGENT_GATEWAY_BASE_URL and AGENT_GATEWAY_TOKEN_FILE" >&2
+    exit 2
+  fi
+  if [ -L "$gateway_token_file" ] || [ ! -f "$gateway_token_file" ] || [ ! -s "$gateway_token_file" ] \
+    || [ ! -r "$gateway_token_file" ] || [ "$(stat -c %a "$gateway_token_file")" != "600" ]; then
+    echo "AGENT_GATEWAY_TOKEN_FILE must be a readable, non-empty regular file with mode 600" >&2
+    exit 2
+  fi
+fi
+if [ "$login_mode" -eq 1 ] && { [ -z "$auth_source" ] || [ ! -s "$auth_source" ]; }; then
   echo "AGENT_AUTH_SOURCE does not contain a provider credential" >&2
   exit 2
 fi
-if [ -z "$auth_output" ]; then
+if [ "$login_mode" -eq 1 ] && [ -z "$auth_output" ]; then
   echo "AGENT_AUTH_OUTPUT is not set" >&2
   exit 2
 fi
@@ -82,8 +102,11 @@ copy_refreshed_auth_from_home() {
   mv "$auth_output_tmp" "$auth_output"
 }
 
-copy_auth_to_home
-auth_copy_pending=1
+auth_copy_pending=0
+if [ "$login_mode" -eq 1 ]; then
+  copy_auth_to_home
+  auth_copy_pending=1
+fi
 provider_pid=""
 
 copy_auth_on_exit() {
@@ -108,16 +131,32 @@ trap 'terminate_provider 143' TERM
 case "$provider" in
   codex)
     model="${model:-gpt-6.1-sol}"
-    codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -c shell_environment_policy.inherit=all -c model_reasoning_effort="$reasoning_effort" --model "$model" --output-last-message "$final_message_path" --output-schema "$schema_path" - < "$prompt_path" &
+    if [ "$login_mode" -eq 0 ]; then
+      # Codex reads the token from its environment and withholds it from the
+      # commands the model runs, whose output becomes run events.
+      set -- \
+        -c 'shell_environment_policy.exclude=["AGENT_GATEWAY_TOKEN"]' \
+        -c 'model_provider="gateway"' \
+        -c 'model_providers.gateway.name="gateway"' \
+        -c "model_providers.gateway.base_url=\"$gateway_base_url\"" \
+        -c 'model_providers.gateway.wire_api="responses"' \
+        -c 'model_providers.gateway.env_key="AGENT_GATEWAY_TOKEN"'
+      AGENT_GATEWAY_TOKEN="$(cat "$gateway_token_file")"
+      export AGENT_GATEWAY_TOKEN
+    fi
+    codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -c shell_environment_policy.inherit=all -c model_reasoning_effort="$reasoning_effort" "$@" --model "$model" --output-last-message "$final_message_path" --output-schema "$schema_path" - < "$prompt_path" &
     provider_pid=$!
+    unset AGENT_GATEWAY_TOKEN
     set +e
     wait "$provider_pid"
     provider_status=$?
     set -e
     provider_pid=""
     trap - HUP INT TERM
-    copy_refreshed_auth_from_home
-    auth_copy_pending=0
+    if [ "$login_mode" -eq 1 ]; then
+      copy_refreshed_auth_from_home
+      auth_copy_pending=0
+    fi
     trap - EXIT
     if [ "$provider_status" -ne 0 ]; then
       exit "$provider_status"

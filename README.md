@@ -180,6 +180,9 @@ uv run personal-data-warehouse-agent-auth login codex
 uv run pytest tests/test_agent_runner_live.py -k subscription
 ```
 
+The Codex smokes can instead use a model gateway that holds the login, so the test
+host needs none: see [the live agent tests](docs/agents/test-runner.md#the-live-agent-tests).
+
 For a deliberately faster iteration that excludes Postgres and Docker/agent
 integrations, run `uv run pytest --unit-only`. Missing environment variables are
 never an implicit opt-out. A production database URL is neither necessary nor
@@ -1746,8 +1749,9 @@ the managed image, verifies both agent CLIs and Docker isolation, exercises the 
 path and allowlist, and locally runs two real subscription-backed agent canaries when the durable
 auth volume has a valid login (skipping them with the login command when the login is missing or
 expired; run `uv run personal-data-warehouse-agent-auth login codex` and
-`uv run pytest tests/test_agent_runner_live.py -k subscription` to run them on purpose). Generic CI
-runs the four hermetic Docker integrations but leaves the subscription canaries off unless
+`uv run pytest tests/test_agent_runner_live.py -k subscription` to run them on purpose), or through a
+[model gateway](docs/agents/test-runner.md#the-live-agent-tests) when one is configured. Generic CI
+runs the hermetic Docker integrations, including the gateway path against a stub, but leaves the subscription canaries off unless
 `RUN_LIVE_AGENT_TESTS=1` is explicit. A local `RUN_LIVE_AGENT_TESTS=0` is an intentional, reported
 opt-out; `uv run pytest --unit-only` is the explicit opt-out from every local integration.
 
