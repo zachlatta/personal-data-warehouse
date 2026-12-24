@@ -15,8 +15,9 @@ Run from a machine with `pdw` logged in:
     uv run python scripts/contract_audit.py --json     # machine-readable
 
 Repo-side checks (registry exemptions, test names) read this checkout; live
-checks go through `pdw sql --output json` against the read-only query role (C31
-reads GitHub's public API), so nothing here can write.
+checks go through `pdw sql --output json` against the read-only query role (C31, C33
+and C36 also read GitHub's public API), so nothing here can write. At most two
+database calls run at a time.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ import re
 import statistics
 import subprocess
 import sys
+import threading
 import urllib.request
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -77,12 +79,17 @@ class Verdict:
     evidence: str
 
 
+#: The audit reads the production database on at most this many connections.
+_DATABASE_SLOTS = threading.BoundedSemaphore(2)
+
+
 def pdw_sql(intent: str, sql: str, *, timeout: float = 75.0) -> list[dict] | None:
     try:
-        completed = subprocess.run(
-            ["pdw", "sql", "--output", "json", "-q", intent, sql],
-            capture_output=True, text=True, timeout=timeout,
-        )
+        with _DATABASE_SLOTS:
+            completed = subprocess.run(
+                ["pdw", "sql", "--output", "json", "-q", intent, sql],
+                capture_output=True, text=True, timeout=timeout,
+            )
     except (OSError, subprocess.TimeoutExpired):
         return None
     if completed.returncode != 0:
@@ -1170,10 +1177,29 @@ def _distinct_credentials(text: str) -> set[str]:
     return set(credential_kinds(text)) - _LABEL_KINDS
 
 
-def c27_public_repo(root: Path = REPO_ROOT) -> Verdict:
-    """Scan the current files and the week's commits. Names files and kinds of
-    credential, never a value."""
-    title = "nothing private is in the public repo"
+@dataclass(frozen=True)
+class RepoScan:
+    files: int
+    commits: int
+    #: "name (kinds)" of what is not a test's own made-up value.
+    leaks: tuple[str, ...]
+    fakes: tuple[str, ...]
+
+
+_REPO_SCANS: dict[Path, RepoScan | None] = {}
+_REPO_SCAN_LOCK = threading.Lock()
+
+
+def repo_credentials(root: Path = REPO_ROOT) -> RepoScan | None:
+    """Credentials in the current files and the week's commits, scanned once per
+    run. Names files and kinds of credential, never a value."""
+    with _REPO_SCAN_LOCK:
+        if root not in _REPO_SCANS:
+            _REPO_SCANS[root] = _scan_repo(root)
+        return _REPO_SCANS[root]
+
+
+def _scan_repo(root: Path) -> RepoScan | None:
     try:
         tracked = subprocess.run(["git", "-C", str(root), "ls-files", "-z"],
                                  capture_output=True, text=True, check=True, timeout=30).stdout.split("\0")
@@ -1182,7 +1208,7 @@ def c27_public_repo(root: Path = REPO_ROOT) -> Verdict:
              "--format=%x00%B%x00"],
             capture_output=True, text=True, errors="replace", check=True, timeout=60).stdout
     except (OSError, subprocess.SubprocessError):
-        return _unavailable("C27", title, "the repository's files and commits through git")
+        return None
     found: dict[str, set[str]] = defaultdict(set)
     files = 0
     for name in filter(None, tracked):
@@ -1209,10 +1235,19 @@ def c27_public_repo(root: Path = REPO_ROOT) -> Verdict:
     hits = {name: kinds for name, kinds in found.items() if kinds}
     fakes = sorted(name for name in hits if _TEST_FILE.search(name.removesuffix(" in this week's commits")))
     leaks = [f"{name} ({', '.join(sorted(kinds))})" for name, kinds in sorted(hits.items()) if name not in fakes]
+    return RepoScan(files, len(messages), tuple(leaks), tuple(fakes))
+
+
+def c27_public_repo(root: Path = REPO_ROOT) -> Verdict:
+    title = "nothing private is in the public repo"
+    scan = repo_credentials(root)
+    if scan is None:
+        return _unavailable("C27", title, "the repository's files and commits through git")
     return _graded(
-        "C27", title, [RED if leaks else GREEN],
-        f"scanned {files} files and {len(messages)} commits from the last 7 days for credentials: "
-        f"{leaks or 'none'}; credential-shaped test values (read these by hand): {fakes or 'none'}",
+        "C27", title, [RED if scan.leaks else GREEN],
+        f"scanned {scan.files} files and {scan.commits} commits from the last 7 days for credentials: "
+        f"{list(scan.leaks) or 'none'}; credential-shaped test values (read these by hand): "
+        f"{list(scan.fakes) or 'none'}",
         "a recorded reading of the files and commits for other people's names and personal data, which no "
         "pattern can tell from invented ones",
     )
@@ -1422,6 +1457,245 @@ def c32_enrichment() -> Verdict:
     )
 
 
+def latest_main_suite_result() -> tuple[str, str] | None:
+    """(conclusion, commit) of main's newest finished suite run. A run a newer
+    push cancelled says nothing, so it is passed over."""
+    runs = _github_json(f"workflows/{SUITE_WORKFLOW}/runs?branch=main&status=completed&per_page=20")
+    for run in (runs or {}).get("workflow_runs", []):
+        if run.get("conclusion") in ("success", "failure", "timed_out", "startup_failure"):
+            return str(run["conclusion"]), str(run["head_sha"])[:8]
+    return None
+
+
+#: The tests that hold a token to its own host, in both languages that send one.
+TOKEN_HOST_GUARDS = (
+    "test_fetcher_blocks_disallowed_metadata_or_url_with_zero_requests",
+    "test_redirect_response_is_blocked_and_never_followed",
+    "TestSlackFileStoreBlocksExternalAndDisallowedURLsWithZeroDownloadRequests",
+    "TestSlackFileStoreBlocksRedirectResponsesWithoutFollowing",
+    "TestSlackFileStoreHTTPClientNeverFollowsRedirects",
+)
+
+
+def c33_tokens_never_leak() -> Verdict:
+    """Reads counts, sources, file names and kinds of token, never a value."""
+    title = "session tokens never leak"
+    lost = sorted(set(TOKEN_HOST_GUARDS) - defined_test_names())
+    suite = latest_main_suite_result()
+    scan = repo_credentials()
+    # A whole Slack token is a leak wherever it landed. A marker is a token that
+    # was masked as it was stored: it had already been printed somewhere.
+    rows = pdw_sql("tokens in the week's events", r"""
+        SELECT source,
+               count(*) FILTER (WHERE search_text ~ 'xox[abcdeprs](\.xox[a-z])?-[A-Za-z0-9%-]{36,}') AS whole,
+               count(*) FILTER (WHERE search_text ~
+                   '\[REDACTED:(slack|github|pdw|pdw_approval|intelligence_[a-z]+)_token:[0-9a-f]{6}\]') AS masked,
+               count(*) FILTER (WHERE search_text ~ '\[REDACTED:bearer_token:[0-9a-f]{6}\]') AS bearer
+        FROM timeline.events
+        WHERE occurred_at > now() - interval '7 days'
+          AND (search_text LIKE '%xox%' OR search_text LIKE '%[REDACTED:%')
+        GROUP BY source ORDER BY source""")
+    if rows is None or scan is None:
+        return _unavailable("C33", title, "timeline.events, or the repository through git")
+    whole = {r["source"]: _n(r, "whole") for r in rows if _n(r, "whole")}
+    masked = {r["source"]: _n(r, "masked") for r in rows if _n(r, "masked")}
+    statuses = [
+        RED if lost or whole or scan.leaks else GREEN,
+        YELLOW if masked or suite is None or suite[0] != "success" else GREEN,
+    ]
+    ran = f"{suite[0]} at {suite[1]}" if suite else "unreadable"
+    return _graded(
+        "C33", title, statuses,
+        f"{len(TOKEN_HOST_GUARDS) - len(lost)} of {len(TOKEN_HOST_GUARDS)} tests that a Slack token goes only to "
+        f"Slack's file host exist (gone: {lost or 'none'}), newest finished suite run on main: {ran}; last 7 days of "
+        f"events: whole Slack tokens {whole or 'none'}, known tokens printed and masked {masked or 'none'}, "
+        f"other bearer values masked {sum(_n(r, 'bearer') for r in rows)}; credentials in the repository: "
+        f"{list(scan.leaks) or 'none'}",
+        "a test for every other token that it goes only to its own host, whether a masked bearer value was a live "
+        "token, and a reading of the server logs and of what each provider received",
+    )
+
+
+#: The coding agents whose sessions must arrive, by pipeline. Muse's stored
+#: sessions are kept; new ones are not required.
+AGENT_PROVIDERS = ("claude_code", "codex", "pi", "argon")
+KEPT_AGENT_PROVIDERS = ("muse", "muse_code")
+#: A temporary dev box is named for the day it was made: <name>-YYYYMMDD-<hex>.
+_TEMPORARY_BOX = re.compile(r"-20\d{6}-[0-9a-f]{6,}$")
+
+
+def c34_agent_sessions() -> Verdict:
+    title = "agent sessions are synced from every coding agent on every host"
+    listed = ", ".join(f"'{provider}'" for provider in AGENT_PROVIDERS)
+    scopes = pdw_sql("agent transcripts per host", f"""
+        SELECT pipeline, substr(scope, length(split_part(scope, '/', 1)) + 2) AS device, status, landed
+        FROM marts_ops.source_upstream_health WHERE pipeline IN ({listed}) ORDER BY pipeline, scope""")
+    # A second witness of what exists: where Intelligence says its bots ran.
+    turns = pdw_sql("agents that ran per host", """
+        SELECT coalesce(host, 'no host') AS host, coalesce(provider, 'no provider') AS provider, count(*) AS turns,
+               count(*) FILTER (WHERE has_pdw_session = 1) AS arrived
+        FROM marts_ai_conversations.bot_turns
+        WHERE agent_id IS NOT NULL AND finished_at BETWEEN now() - interval '7 days' AND now() - interval '2 hours'
+        GROUP BY 1, 2 ORDER BY 1, 2""")
+    kept = pdw_sql("kept agent sessions", """
+        SELECT source, count(*) AS sessions FROM derived_ai_conversations.sessions
+        WHERE source IN ('muse', 'muse_code') GROUP BY source""")
+    if not scopes or turns is None or kept is None:
+        return _unavailable("C34", title, "marts_ops.source_upstream_health, marts_ai_conversations.bot_turns or "
+                            "derived_ai_conversations.sessions")
+    statuses, bad = [GREEN], []
+    for provider in AGENT_PROVIDERS:
+        if not any(r["pipeline"] == provider for r in scopes):
+            statuses.append(RED)
+            bad.append(f"{provider} from no host")
+    boxes = {r["device"] for r in scopes if _TEMPORARY_BOX.search(str(r["device"]))}
+    for r in scopes:
+        status = str(r["status"])
+        # Nothing looks at a wiped box again, so `unknown` is right for it. What
+        # counts is whether the newest event it reported had landed.
+        if r["device"] in boxes and status == "unknown":
+            grade, status = (GREEN, "ok") if _n(r, "landed") else (RED, "gone before its newest session landed")
+        else:
+            # `away` is a sleeping laptop, `unknown` a host that stopped reporting.
+            grade = {"ok": GREEN, "away": GREEN, "failing": RED}.get(status, YELLOW)
+        statuses.append(grade)
+        if grade != GREEN:
+            bad.append(f"{r['pipeline']} on {r['device']}={status}")
+    for r in turns:
+        if not _n(r, "arrived"):
+            statuses.append(RED)
+            bad.append(f"{r['provider']} on {r['host']}: {_n(r, 'turns')} bot turns ran, no session arrived")
+    held = {r["source"]: _n(r, "sessions") for r in kept}
+    gone = [source for source in KEPT_AGENT_PROVIDERS if not held.get(source)]
+    if gone:
+        statuses.append(RED)
+        bad.append(f"kept sessions gone: {gone}")
+    hosts = sorted({str(r["device"]) for r in scopes} - boxes)
+    return _graded(
+        "C34", title, statuses,
+        f"{len(AGENT_PROVIDERS)} coding agents ({', '.join(AGENT_PROVIDERS)}) on {len(hosts)} hosts ({', '.join(hosts)}) "
+        f"and {len(boxes)} temporary boxes ({', '.join(sorted(boxes)) or 'none'}); bots ran on "
+        f"{sorted({str(r['host']) for r in turns}) or 'no host'} in 7 days; missing or late: {bad or 'none'}; "
+        f"kept from Muse: {held or 'none'}",
+        "a list of the hosts, temporary boxes and coding agents that exist (one that never uploaded, and that no bot "
+        "ran on, is in no table), and each wiped box's own sessions to compare with PDW",
+    )
+
+
+def c35_bot_logs() -> Verdict:
+    title = "every bot turn's transcript and metadata lands within 2 hours"
+    # A failed or canceled turn with no agent never started one, so it has no
+    # transcript. Its metadata still has to be here.
+    bots = pdw_sql("finished bot turns without a transcript or metadata", """
+        SELECT coalesce(t.bot_slug, 'no slug: ' || t.bot_id) AS bot, count(*) AS finished,
+               count(*) FILTER (WHERE t.agent_id IS NULL AND t.status IN ('failed', 'canceled')) AS never_started,
+               count(*) FILTER (WHERE coalesce(t.session_event_count, 0) = 0
+                   AND NOT (t.agent_id IS NULL AND t.status IN ('failed', 'canceled'))) AS no_transcript,
+               count(*) FILTER (WHERE t.bot_slug IS NULL
+                   OR (raw.trigger_message_id <> 0 AND NOT EXISTS (
+                       SELECT 1 FROM base_intelligence.bot_messages m
+                       WHERE m.account = raw.account AND m.message_id = raw.trigger_message_id))
+                   OR (t.replied = 1
+                       AND NOT EXISTS (SELECT 1 FROM base_intelligence.bot_messages m WHERE m.turn_id = raw.turn_id)
+                       AND NOT EXISTS (SELECT 1 FROM base_intelligence.comms_messages m WHERE m.turn_id = raw.turn_id))
+               ) AS no_metadata
+        FROM marts_ai_conversations.bot_turns t
+        JOIN base_intelligence.bot_turns raw ON raw.account = t.account AND raw.turn_id = t.bot_turn_id
+        WHERE t.finished_at BETWEEN now() - interval '7 days' AND now() - interval '2 hours'
+        GROUP BY 1 ORDER BY 1""")
+    # Two witnesses of a turn PDW never received: a message that names it, and
+    # the newest turn Intelligence itself reports.
+    orphans = pdw_sql("messages of turns PDW does not hold", """
+        SELECT count(DISTINCT m.turn_id) AS turns
+        FROM (SELECT turn_id, created_at FROM base_intelligence.bot_messages
+              UNION ALL SELECT turn_id, created_at FROM base_intelligence.comms_messages) m
+        WHERE m.turn_id <> '' AND m.created_at BETWEEN now() - interval '7 days' AND now() - interval '2 hours'
+          AND NOT EXISTS (SELECT 1 FROM base_intelligence.bot_turns t WHERE t.turn_id = m.turn_id)""")
+    newest = pdw_sql("newest bot turn against Intelligence", """
+        SELECT status FROM marts_ops.source_upstream_health WHERE pipeline = 'intelligence'""")
+    if not bots or not orphans or newest is None:
+        return _unavailable("C35", title, "a finished bot turn in marts_ai_conversations.bot_turns, "
+                            "base_intelligence or marts_ops.source_upstream_health")
+    bad = [f"{r['bot']}: {_n(r, 'no_transcript')} without a transcript, {_n(r, 'no_metadata')} without metadata"
+           for r in bots if _n(r, "no_transcript") or _n(r, "no_metadata")]
+    seen = sorted({str(r["status"]) for r in newest}) or ["unknown"]
+    statuses = [RED if bad or _n(orphans[0], "turns") else GREEN]
+    statuses += [GREEN if status == "ok" else RED if status == "failing" else YELLOW for status in seen]
+    return _graded(
+        "C35", title, statuses,
+        f"{sum(_n(r, 'finished') for r in bots)} turns of {len(bots)} bots finished in the last 7 days and over 2 hours "
+        f"ago; missing: {bad or 'none'}; {sum(_n(r, 'never_started') for r in bots)} never started an agent, so have no "
+        f"transcript; {_n(orphans[0], 'turns')} turns known only from their messages; newest turn against "
+        f"Intelligence: {', '.join(seen)}",
+        "turns PDW never received (it compares only the newest one with Intelligence, whose own list of turns no "
+        "readable surface holds)",
+    )
+
+
+def c36_starts_on_any_machine() -> Verdict:
+    title = "the repo starts on any machine with everything an agent needs"
+    suite = latest_main_suite_result()
+    if suite is None:
+        return _unavailable("C36", title, f"the newest finished {SUITE_WORKFLOW} run from GitHub")
+    return _graded(
+        "C36", title, [GREEN if suite[0] == "success" else YELLOW],
+        f"GitHub's newest finished full suite on main, on a new machine each time: {suite[0]} at {suite[1]}",
+        "a recorded start on a fresh machine with no manual steps, then the full suite (GitHub's machine is prepared "
+        "by the workflow's own setup steps, which a new checkout does not have)",
+    )
+
+
+#: The in-chat card's editors (review_inline.go), by the kinds of request each edits.
+IN_CHAT_EDITORS = {
+    "update-email": ("gmail.send_email",),
+    "update-slack-message": ("slack.send_message",),
+    "update-text-message": ("android_messages.send_message", "apple_messages.send_message"),
+}
+IN_CHAT_REVIEW = REPO_ROOT / "app/internal/mutations/review_inline.go"
+
+
+def c37_every_kind_in_an_app() -> Verdict:
+    title = "every kind of request can be reviewed, edited and decided in an MCP app"
+    rows = pdw_sql("kinds of request", """
+        SELECT o.operation, count(DISTINCT o.request_id) AS requests,
+               count(DISTINCT e.request_id) AS decided_in_chat
+        FROM ops.upstream_mutation_operations o
+        LEFT JOIN ops.upstream_mutation_request_events e
+            ON e.request_id = o.request_id AND e.event_type IN ('approved', 'rejected') AND e.actor_id = 'app:inline'
+        WHERE o.created_at > now() - interval '30 days'
+        GROUP BY o.operation ORDER BY o.operation""")
+    if not rows:
+        return _unavailable("C37", title, "the month's requests in ops.upstream_mutation_operations")
+    source = IN_CHAT_REVIEW.read_text(encoding="utf-8")
+    editable = {kind for action, kinds in IN_CHAT_EDITORS.items() if f'case "{action}":' in source for kind in kinds}
+    fixed = [r["operation"] for r in rows if r["operation"] not in editable]
+    used = [r["operation"] for r in rows if _n(r, "decided_in_chat")]
+    return _graded(
+        "C37", title, [YELLOW if fixed else GREEN],
+        f"{len(rows)} kinds requested in 30 days; no editor in the app: {fixed or 'none'}; approved or rejected there "
+        f"at least once: {used or 'none'}",
+        "a recorded check that opens one request of each kind in an agent session",
+    )
+
+
+def c38_requests_show_in_chat() -> Verdict:
+    title = "every request that needs approval shows as an MCP app in the chat"
+    rows = pdw_sql("where requests were decided", """
+        SELECT count(*) AS decided, count(*) FILTER (WHERE actor_id = 'app:inline') AS in_chat
+        FROM ops.upstream_mutation_request_events
+        WHERE event_type IN ('approved', 'rejected') AND actor_type = 'human'
+          AND created_at > now() - interval '7 days'""")
+    if not rows:
+        return _unavailable("C38", title, "ops.upstream_mutation_request_events")
+    decided, in_chat = _n(rows[0], "decided"), _n(rows[0], "in_chat")
+    return _graded(
+        "C38", title, [YELLOW if decided and not in_chat else GREEN],
+        f"{in_chat} of {decided} decisions a person made in 7 days were made in a chat, the rest on the phone or web page",
+        "a recorded check that opens a real waiting request in Bots chat on the web and the phone, including one that "
+        "another bot or agent filed, and uses its buttons",
+    )
+
+
 #: What S4, S5 and S6 are made of, by pipeline id.
 MAIL_PIPELINES = ("gmail", "google_calendar", "google_contacts", "apple_contacts")
 PHONE_PIPELINES = ("android_messages", "android_call_recordings", "android_voicemails", "apple_messages", "whatsapp")
@@ -1513,8 +1787,10 @@ CHECKS = [c1_timeline_coverage, c2_priority_tiers, c3_agents_start_at_timeline, 
           c5_layering, c6_performance, c7_pipeline_health, c8_search_quality, c9_one_way, c10_backups,
           c11_source_slas, c12_future_developers, c23_permission, c24_reviewable_requests,
           c25_approved_happens_once, c26_phone_alerts, c27_public_repo, c28_screen_captures, c29_archive,
-          c30_everything_through_pdw, c31_fast_test_suite, c32_enrichment, s1_slack, s2_voice, s3_finance,
-          s4_mail_calendar_contacts, s5_texts_calls_voicemails, s6_photos]
+          c30_everything_through_pdw, c31_fast_test_suite, c32_enrichment, c33_tokens_never_leak,
+          c34_agent_sessions, c35_bot_logs, c36_starts_on_any_machine, c37_every_kind_in_an_app,
+          c38_requests_show_in_chat, s1_slack, s2_voice, s3_finance, s4_mail_calendar_contacts,
+          s5_texts_calls_voicemails, s6_photos]
 
 
 def main(argv: list[str] | None = None) -> int:

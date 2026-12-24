@@ -29,14 +29,7 @@ Development practices:
   `uv run pytest tests/test_agent_runner_live.py -k subscription`). `uv run pytest --unit-only`
   is an explicit faster iteration, never final verification; missing environment variables
   never opt tests out, and no production database URL is needed.
-  Outside CI (and in GitHub CI via `PDW_TEST_PG_PERSISTENT=1`) the owned Postgres is a
-  persistent tmpfs container (`pdw-test-pg-<uid>`, fsync off); plain `CI` or
-  `PDW_TEST_PG_EPHEMERAL=1` gives an ephemeral on-disk one per run.
-  Templates are built once per cluster, keyed by a hash of every file under `src/` and the
-  helper's test modules, and collected when stale; each Postgres test runs in a per-worker warm
-  database reset by TRUNCATE, re-cloned after any catalog change, and
-  `tests/test_warehouse_templates.py` proves each clone is its helper's fresh build. Do not
-  decorate a `@provisions_template` helper whose result depends on anything but its warehouse.
+  Do not decorate a `@provisions_template` helper whose result depends on anything but its warehouse.
   The suite runs under `pytest-xdist` (`-n auto`: half the idle CPUs locally, 1 per CPU under
   `CI`, capped at 12 and by RAM; `-n 0` for `--pdb`; one or two explicit node IDs run
   in-process). `bin/pytest-fast` runs only
@@ -112,7 +105,7 @@ that, not from this prose.
   `test_no_enrichment_runner_reads_a_raw_source_table_unaccounted_for` (every raw read
   is listed with a reason, and a stale exemption fails), and
   `test_enrichment_passes_enforce_content_addressed_deduplication`.
-- **C6 — PDW responds fast, and a response over two seconds uses the whole host before
+- **C6 — PDW responds fast (median under 2 s), and a response over two seconds uses the whole host before
   anyone optimizes further.** CPU, RAM, GPU and disk: an unparallelized plan on an idle
   28-vCPU host is not a query that needs a cleverer algorithm. *Held up by* the per-request
   timings every search logs and stores in `ops.search_request_timings`, the `slow search` warning (CPU/IO pressure, load,
@@ -137,8 +130,9 @@ that, not from this prose.
   (`docs/search-benchmark.md`), and `src/personal_data_warehouse/search_benchmark.py`.
 - **C9 — one obvious way to do a thing, on both surfaces.** One hybrid search, one SQL
   entry point per surface, one schema-discovery call, one way to read a hit's
-  conversation (the `context` tool / `pdw context`). *Held up by* `tool.Surface`, the
-  one composition entry point (`run` / `pdw run`) over those same reads, and the
+  conversation (the `context` tool / `pdw context`). Reads use SQL wherever that
+  makes sense; a dedicated read command only where it is truly needed. *Held up by*
+  `tool.Surface`, the one composition entry point (`run` / `pdw run`) over those same reads, and the
   `runCall` fence that refuses `pdw call sql|query|search|context|schema_overview|describe_table|run`
   with the real command, and `app/cmd/pdw-cli/usage_test.go`.
 - **C10 — the database is healthy, backed up, and a restore has actually been performed.**
@@ -173,7 +167,7 @@ that, not from this prose.
   in any section, exists), `test_agents_md_fits_one_sitting` (a byte cap on this file), and
   `test_every_stated_contract_has_a_living_audit_check`.
 
-The rest are Zach's of 2026-12-24 (C13-C22 stay unused; C16 and C17 were withdrawn). Several
+The rest are Zach's, stated from 2026-12-24 (C13-C22 stay unused; C16 and C17 were withdrawn). Several
 have a part nothing readable measures: the audit reads "not graded" there and names it.
 `tests/test_contract_audit_sql.py` runs their queries on a seeded warehouse.
 
@@ -195,6 +189,22 @@ have a part nothing readable measures: the audit reads "not graded" there and na
   *Held up by* the time of GitHub's latest run.
 - **C32 — AI enrichment is done by agents using PDW context, not fixed rules, and the same content
   is never paid for twice.** *Held up by* C5's deduplication test and the week's paid runs.
+- **C33 — session tokens never leak, anywhere.** A token goes only to its own service's host, never to
+  a URL that came from data. *Held up by*
+  `test_redirect_response_is_blocked_and_never_followed`,
+  `TestSlackFileStoreBlocksExternalAndDisallowedURLsWithZeroDownloadRequests` and a token scan.
+- **C34 — agent sessions sync from every coding agent (Claude Code, Codex, Pi, Antigravity) on every
+  development host**, and from a temporary dev box before it is wiped. Muse's stored sessions are
+  kept; new ones need not sync. *Held up by* `marts_ops.source_upstream_health` and where bots ran.
+- **C35 — every Intelligence bot turn, on every bot and runtime, lands within 2 hours**: its
+  transcript, and turn and message metadata by bot slug and turn ID. *Held up by*
+  `marts_ai_conversations.bot_turns` over the last 7 days, per bot.
+- **C36 — this repo starts on any machine with everything an agent needs**, with no manual steps.
+  *Held up by* GitHub's full suite run on a new machine; the rest is not graded.
+- **C37 — every kind of request can be reviewed, edited, and approved or denied in an MCP app** in the
+  agent session. *Held up by* the in-chat card's editors against the kinds requested.
+- **C38 — every request that needs his approval shows as an MCP app in the chat**, with no link to
+  open, in Bots chat too and whoever filed it. *Held up by* where decisions were made; not graded.
 
 Six source groups carry a contract of their own, because each is where "the pipeline is green"
 and "the data is right" have come apart:
@@ -234,6 +244,7 @@ Read the file for the area you are changing before you change it.
 | area | file |
 | --- | --- |
 | search, hybrid retrieval, landing latency, the performance contract and its incidents | [docs/agents/search.md](docs/agents/search.md) |
+| absent timestamps (the epoch, not NULL) and migrating an old-layout database | [docs/agents/warehouse-schema.md](docs/agents/warehouse-schema.md) |
 | pipeline freshness and health, collation drift and index corruption | [docs/agents/pipeline-health.md](docs/agents/pipeline-health.md) |
 | Slack: polling, discovery, coverage, huddles, sending, file bytes | [docs/agents/slack.md](docs/agents/slack.md) |
 | voice recordings, the Voice Memos uploader and the Pixel's Google Recorder uploader | [docs/agents/voice.md](docs/agents/voice.md) |
@@ -316,55 +327,16 @@ rejects it. There is no rewriter and no compatibility view — that is deliberat
 bare-identifier rewriter could not tell the `search_text` column from the `search_text()`
 function, and a stale unqualified copy silently returned zero rows for 16 days.
 
-### Migrating an old-layout database
-
-`uv run python -m personal_data_warehouse.schema_upgrade --apply` is the one-shot upgrader
-(preflight-only by default). It relocates tables with `ALTER ... SET SCHEMA` so large heaps
-keep their filenode, rebuilds the marts/search layer from code, and validates the result. It
-is deliberately not part of any `ensure_*` path: fresh provisioning only ever creates the
-target layout.
-
 ### Absence is the epoch, not NULL
 
-Warehouse columns are overwhelmingly `NOT NULL`, and the `TableSpec` layer in `postgres.py`
-gives timestamps a sentinel default. So "hasn't happened yet" and "never happened" are
-stored as **`1970-01-01 00:00:00+00`**, not as `NULL`. Because the default is applied at
-that shared layer, every source inherits the same representation — this is a warehouse-wide
-convention, not a per-source quirk.
-
-The symptom you will hit before you understand the cause: `base_whoop.cycles.end_at` holds
-the epoch for the cycle still in progress, so `ORDER BY end_at DESC` ranks the *currently
-running* cycle as the oldest row in the table. Measured 2026-08-23, the same shape is
-everywhere — in the most recent 20,000 `base_apple_messages.messages` rows, `date_read` is
-the sentinel 8,220 times and `date_delivered` 16,616 times, with **zero** NULLs in either;
-all 18,284 of `base_whatsapp.messages.edited_at`'s absent values are the sentinel too. That
-is 41% and 83% of recent messages, so `MIN(date_read)`, `ORDER BY date_read`, and any
-"unread" predicate are wrong by default, not in some edge case.
-
-**The `marts_*` read view is the sanctioned place to translate it back**, with
-`NULLIF(col, '1970-01-01 00:00:00+00'::timestamptz)`. `marts_ops.pipeline_health` already
-does exactly this for `last_write_at`, `newest_event_at`, `last_run_at`, `last_error_at`
-and `collected_at`. A view that relies on this should say so in a comment, so the next
-reader does not rediscover the convention through a mis-sorted query.
-
-Two rules follow, and the second is the one that bites:
-
-- **Translate every exposed timestamp column, or none.** Since the sources are internally
-  consistent, a view that `NULLIF`s `date_read` but forgets `date_delivered` does not
-  inherit an inconsistency — it *manufactures* one, and every downstream `ORDER BY`,
-  `MIN()`, `COALESCE` and `IS NULL` then disagrees depending on which column was asked.
-- **Test it per column.** Seed a row carrying the sentinel, read it back through the view,
-  and assert `NULL`. `test_health_mart_reports_a_running_cycle_as_null_not_the_epoch`
-  (`tests/test_marts_layering.py`) is the shape to copy; it is cheap to repeat once per
-  exposed timestamp.
-
-**The declared exceptions** are `NULLABLE_COLUMNS_BY_TABLE` in `postgres.py`, each with its
-reason: `base_openwhoop.raw_ble_frames.strap_time` and `base_openwhoop.strap_events.value`
-are NULL when absent, because the epoch or 0 would read as a real strap time or battery level.
-
-Booleans are the sibling trap: they are `bigint` 0/1 here, not `boolean` (`is_from_me = 1`,
-never `= true`). A conforming view over several sources should make the conformed column's
-type explicit rather than mixing a bigint from one source with a bool from another.
+Columns are `NOT NULL`: "never happened" is stored as **`1970-01-01 00:00:00+00`**, in every source,
+so `ORDER BY`, `MIN()` and `IS NULL` over a `base_*` timestamp are wrong by default. **The `marts_*`
+read view translates it back** with `NULLIF(col, '1970-01-01 00:00:00+00'::timestamptz)`: every
+exposed timestamp column or none, with a test per column
+(`test_health_mart_reports_a_running_cycle_as_null_not_the_epoch` is the shape to copy). The declared
+exceptions are `NULLABLE_COLUMNS_BY_TABLE` in `postgres.py`. Booleans are `bigint` 0/1
+(`is_from_me = 1`, never `= true`). Why, and how it goes wrong:
+[warehouse-schema.md](docs/agents/warehouse-schema.md#absence-is-the-epoch-not-null).
 
 ## Timeline priority tiers
 
@@ -445,28 +417,14 @@ steady state; if a query returns `unclassified` rows, an adapter's classificatio
 and the answer to whatever was asked is wrong rather than merely incomplete. The tiers themselves are heuristics and are
 expected to be tuned; the sentinel is not.
 
-**Changing a high-volume adapter's classification SQL is not a cheap edit.** `priority` is
-part of the normalized content, so it participates in the content guard (`seq` bumps when it
-changes) and it is part of `adapter_signature` in `ops.timeline_sync_state`. Changing the SQL
-changes the signature, which resets that adapter's backfill and re-walks **every row it
-owns** — slack alone is 46.8M rows, and a past re-walk grew `timeline.events` to 93 GB before
-it settled. Batch the change with any other adapter edit you were going to make, expect the
-table to bloat while it runs, and plan the vacuum. **The re-walk also writes WAL faster
-than the archiver can ship it**: measured 2026-08-26, the slack/gmail re-walk generated
-~19 GB/h against pgBackRest pushing ~2 GB/h to the HDD-backed Garage, so the unarchived
-backlog grew ~15 GB/h and `pg_wal` passed 62 GB. Throttle it by setting
-`TIMELINE_SYNC_BACKFILL_BUDGET_SECONDS` (seconds of each 5-minute run the backfill may
-use; unset = the whole 240s budget, `0` = pause the re-walk) on the Dagster deployment
-until `pg_stat_archiver` catches up, then unset it. Incremental sync is never throttled
-by it, so the timeline stays current while history waits. There is no fallback tier: every adapter
-must declare a priority expression, and a NULL or unknown result fails that adapter before
-the batch is written. The error is persisted in `ops.timeline_sync_state` and surfaces as
-`failing` in `marts_ops.timeline_adapter_health`. The fail-loud engine rollout deliberately
-preserves the legacy generated SQL only for signature calculation, so removing the old
-`COALESCE(..., 'cc')` wrapper itself does **not** reset all adapter backfills; changing an
-adapter's actual classification expression still resets that adapter normally. The one
-exception is `targeted_rewalk_from_signatures`: a change proven to move only some stored rows
-re-walks just those, from the exact listed signature.
+**Changing a high-volume adapter's classification SQL is not a cheap edit.** `priority` is part of
+`adapter_signature` in `ops.timeline_sync_state`, so the change re-walks **every row the adapter
+owns** (or, with `targeted_rewalk_from_signatures`, only the rows proven to move), bloats the
+table and writes WAL faster than the archiver ships it. Batch such edits, and read
+[the re-walk playbook](docs/agents/search.md#what-a-classification-change-costs) first
+(`TIMELINE_SYNC_BACKFILL_BUDGET_SECONDS` throttles it). There is no fallback tier: a NULL or unknown
+result fails the adapter before the batch is written, and it reads `failing` in
+`marts_ops.timeline_adapter_health`.
 
 ## Adding a warehouse source
 

@@ -82,7 +82,7 @@ Four things here are load-bearing and each was paid for:
 column also keys the semantic chunk windows in `derived_search.chunks`, so all 65 group DMs
 are still embedded as one hourly conversation. Fixing it is an adapter edit that re-walks
 every Slack row — batch it with the next one, and read
-[Timeline priority tiers](../../AGENTS.md#timeline-priority-tiers) for the WAL/vacuum playbook first.
+[What a classification change costs](#what-a-classification-change-costs) first.
 
 A **broad** (unscoped) `search_text` call does not fan out per source: it pools candidates
 from two index-ordered BM25 scans — the global index for the high-volume adapters, a partial
@@ -1189,6 +1189,31 @@ flush actually shipped something. The remaining floor for WhatsApp and iMessage 
 Drive inbox sensor's 60-second minimum interval plus one Dagster run start; for Slack DMs it
 is the freshness cron itself. Expected after all of it: WhatsApp and iMessage ~1-2 min,
 Slack DMs ~3 min, Gmail ~3 min. Re-measure with the query above rather than quoting these.
+
+## What a classification change costs
+
+**Changing a high-volume adapter's classification SQL is not a cheap edit.** `priority` is
+part of the normalized content, so it participates in the content guard (`seq` bumps when it
+changes) and it is part of `adapter_signature` in `ops.timeline_sync_state`. Changing the SQL
+changes the signature, which resets that adapter's backfill and re-walks **every row it
+owns** — slack alone is 46.8M rows, and a past re-walk grew `timeline.events` to 93 GB before
+it settled. Batch the change with any other adapter edit you were going to make, expect the
+table to bloat while it runs, and plan the vacuum. **The re-walk also writes WAL faster
+than the archiver can ship it**: measured 2026-08-26, the slack/gmail re-walk generated
+~19 GB/h against pgBackRest pushing ~2 GB/h to the HDD-backed Garage, so the unarchived
+backlog grew ~15 GB/h and `pg_wal` passed 62 GB. Throttle it by setting
+`TIMELINE_SYNC_BACKFILL_BUDGET_SECONDS` (seconds of each 5-minute run the backfill may
+use; unset = the whole 240s budget, `0` = pause the re-walk) on the Dagster deployment
+until `pg_stat_archiver` catches up, then unset it. Incremental sync is never throttled
+by it, so the timeline stays current while history waits. There is no fallback tier: every adapter
+must declare a priority expression, and a NULL or unknown result fails that adapter before
+the batch is written. The error is persisted in `ops.timeline_sync_state` and surfaces as
+`failing` in `marts_ops.timeline_adapter_health`. The fail-loud engine rollout deliberately
+preserves the legacy generated SQL only for signature calculation, so removing the old
+`COALESCE(..., 'cc')` wrapper itself does **not** reset all adapter backfills; changing an
+adapter's actual classification expression still resets that adapter normally. The one
+exception is `targeted_rewalk_from_signatures`: a change proven to move only some stored rows
+re-walks just those, from the exact listed signature.
 
 ## Timeline priority tier history
 
