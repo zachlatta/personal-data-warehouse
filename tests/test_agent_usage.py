@@ -163,8 +163,7 @@ def test_codex_item_completed_pairs_its_input_and_output_from_the_same_row(
     permanently zero for Codex and could associate an unrelated call's output.
     """
 
-    warehouse.ensure_agent_sessions_tables()
-    warehouse.ensure_pipeline_health_tables()
+    _provision_agent_usage(warehouse)
     raw = (
         '{"payload":{"item":{'
         '"command":["/bin/zsh","-lc","pdw search budget"],'
@@ -196,8 +195,7 @@ def test_codex_item_completed_pairs_its_input_and_output_from_the_same_row(
 def test_codex_item_completed_is_not_double_counted_with_its_call_row(
     warehouse: PostgresWarehouse,
 ) -> None:
-    warehouse.ensure_agent_sessions_tables()
-    warehouse.ensure_pipeline_health_tables()
+    _provision_agent_usage(warehouse)
     warehouse.insert_agent_session_events(
         [
             _event(
@@ -241,8 +239,7 @@ def test_codex_output_and_prose_that_name_pdw_are_not_pdw_calls(
     nothing.
     """
 
-    warehouse.ensure_agent_sessions_tables()
-    warehouse.ensure_pipeline_health_tables()
+    _provision_agent_usage(warehouse)
     printed = (
         '{"payload":{"item":{'
         '"aggregated_output":"# Guide\\npdw sql -q x \\"SELECT 1\\"\\npdw readme full` is the long form",'
@@ -271,8 +268,7 @@ def test_tool_discovery_and_actions_are_not_where_a_question_starts(
     same thing the MCP `connections` tool does; tool help, the MCP readme and
     reviewed writes act rather than ask. None of them is a session's opener."""
 
-    warehouse.ensure_agent_sessions_tables()
-    warehouse.ensure_pipeline_health_tables()
+    _provision_agent_usage(warehouse)
     mcp = "mcp__claude_ai_Personal_Data_Warehouse__"
     warehouse.insert_agent_session_events(
         [
@@ -303,8 +299,7 @@ def test_feed_and_mutation_reads_stay_reads(warehouse: PostgresWarehouse) -> Non
     reading the Feed or a mutation's status asked PDW something, so it is a
     PDW session whose opener was not a search."""
 
-    warehouse.ensure_agent_sessions_tables()
-    warehouse.ensure_pipeline_health_tables()
+    _provision_agent_usage(warehouse)
     mcp = "mcp__claude_ai_Personal_Data_Warehouse__"
     warehouse.insert_agent_session_events(
         [
@@ -333,8 +328,7 @@ def test_sql_over_the_timeline_is_a_timeline_start(warehouse: PostgresWarehouse)
     on the event stream or its search functions counts with search; SQL that
     never names the timeline is still `first_sql`."""
 
-    warehouse.ensure_agent_sessions_tables()
-    warehouse.ensure_pipeline_health_tables()
+    _provision_agent_usage(warehouse)
     mcp = "mcp__claude_ai_Personal_Data_Warehouse__query"
     warehouse.insert_agent_session_events(
         [
@@ -372,8 +366,7 @@ def test_sessions_whose_first_need_is_an_aggregate_leave_the_search_first_denomi
     aggregate. A lookup is still a SQL-first session, and an aggregate over
     the timeline is already a timeline start."""
 
-    warehouse.ensure_agent_sessions_tables()
-    warehouse.ensure_pipeline_health_tables()
+    _provision_agent_usage(warehouse)
     mcp = "mcp__claude_ai_Personal_Data_Warehouse__query"
     sql = 'pdw sql -q x \\"{}\\"'
     warehouse.insert_agent_session_events(
@@ -902,8 +895,7 @@ def test_a_sql_error_needs_a_sqlstate_not_the_digits(warehouse: PostgresWarehous
     42804 (`NOT is_deleted` on an integer flag) was 42 real error sessions the
     metric did not count at all.
     """
-    warehouse.ensure_agent_sessions_tables()
-    warehouse.ensure_pipeline_health_tables()
+    _provision_agent_usage(warehouse)
     warehouse.insert_agent_session_events(
         [
             _event("data", 1, tool="Bash", inp='{"command":"pdw sql \\"SELECT amount FROM marts_finance.transactions\\""}'),
@@ -927,8 +919,7 @@ def test_top_failures_rank_each_week_and_flag_a_shape_left_unfixed(warehouse: Po
     """
     from personal_data_warehouse.agent_usage import AgentFailureShapeCollector
 
-    warehouse.ensure_agent_sessions_tables()
-    warehouse.ensure_pipeline_health_tables()
+    _provision_agent_usage(warehouse)
     now = datetime.now(tz=UTC)
     this_monday = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
     # Midday on this week's Monday is in the future on a Monday morning; any
@@ -1005,8 +996,7 @@ def test_an_upstream_call_with_an_unknown_argument_is_a_ranked_failure_shape(war
         "call_input", "", 'airtable__list_schema unknown field "base_id"'
     )
 
-    warehouse.ensure_agent_sessions_tables()
-    warehouse.ensure_pipeline_health_tables()
+    _provision_agent_usage(warehouse)
     mcp_error = json.dumps({
         "isError": True,
         "content": [{"type": "text", "text": json.dumps({
@@ -1066,8 +1056,7 @@ def test_mcp_own_error_flag_not_a_quoted_result(warehouse):
     assert failure_shape('sql', '', payload)[1] == '2201B'
     quoted = json.dumps({'rows':[{'isError':True,'text':error}]})
     assert failure_shape('sql', '', quoted) is None
-    warehouse.ensure_agent_sessions_tables()
-    warehouse.ensure_pipeline_health_tables()
+    _provision_agent_usage(warehouse)
     for session,result in [('real',payload),('quoted',quoted)]:
         warehouse.insert_agent_session_events([_event(session,1,tool='mcp__personal_data_warehouse__query',inp='{}'), _event(session,2,res=result)])
     assert {s.source:s for s in AgentUsageCollector(warehouse).collect()}['all'].sql_error_sessions == 1
@@ -1075,8 +1064,7 @@ def test_mcp_own_error_flag_not_a_quoted_result(warehouse):
 
 def test_claude_result_envelope_preserves_real_errors(warehouse):
     import json
-    warehouse.ensure_agent_sessions_tables()
-    warehouse.ensure_pipeline_health_tables()
+    _provision_agent_usage(warehouse)
     error = "Exit code 1\npdw sql: ERROR: invalid repetition count(s) (SQLSTATE 2201B)"
     warehouse.insert_agent_session_events([_event("wrapped",1,tool="Bash",inp='{"command":"pdw sql x"}'), _event("wrapped",2,res=json.dumps({"content":[{"content":error}]}))])
     assert {s.source:s for s in AgentUsageCollector(warehouse).collect()}["all"].sql_error_sessions == 1
@@ -1087,8 +1075,7 @@ def test_shell_opening_quote_is_a_command_position(warehouse):
     import json
     command = 'bash -c "pdw design"'
     assert failure_shape('invented', command, '')[2] == 'pdw design'
-    warehouse.ensure_agent_sessions_tables()
-    warehouse.ensure_pipeline_health_tables()
+    _provision_agent_usage(warehouse)
     warehouse.insert_agent_session_events([_event('shell-quote',1,tool='Bash',inp=json.dumps({'command':command}))])
     assert {s.source:s for s in AgentUsageCollector(warehouse).collect()}['all'].invented_calls == 1
 
@@ -1115,8 +1102,7 @@ def test_a_codex_sql_error_is_read_from_the_items_own_output(warehouse: Postgres
     it: Codex read 0 SQL-error sessions until 2026-11-29 although some of its
     SQL calls carried a SQLSTATE.
     """
-    warehouse.ensure_agent_sessions_tables()
-    warehouse.ensure_pipeline_health_tables()
+    _provision_agent_usage(warehouse)
     error = 'pdw sql: ERROR: column "start_time" does not exist (SQLSTATE 42703)\n'
     warehouse.insert_agent_session_events([
         _event("codex-err", 1, source="codex", subtype="item_completed", event_type="event_msg",
@@ -1135,8 +1121,7 @@ def test_a_codex_code_mode_wrapper_is_not_a_read_of_its_own(warehouse: PostgresW
     its commands produce, with a token_usage_record row between them. Codex read
     0 first-SQL sessions until 2026-11-29 because these empty wrappers came first.
     """
-    warehouse.ensure_agent_sessions_tables()
-    warehouse.ensure_pipeline_health_tables()
+    _provision_agent_usage(warehouse)
     script = (
         'const cmds=["pdw sql \\"SELECT status FROM marts_ops.agent_usage\\""];\n'
         "for (const c of cmds) text(await tools.exec_command({cmd: c}));"
@@ -1155,8 +1140,7 @@ def test_a_codex_code_mode_wrapper_is_not_a_read_of_its_own(warehouse: PostgresW
 
 def test_a_code_mode_wrapper_with_no_shell_rows_is_judged_by_its_script(warehouse: PostgresWarehouse) -> None:
     """With no item_completed rows after it, the script text is the only record."""
-    warehouse.ensure_agent_sessions_tables()
-    warehouse.ensure_pipeline_health_tables()
+    _provision_agent_usage(warehouse)
     script = 'const cmds=["pdw search --priority self lease"];\nfor (const c of cmds) await tools.exec_command({cmd: c});'
     warehouse.insert_agent_session_events([
         _event("codex-alone", 1, source="codex", subtype="tool_use", tool="exec", inp=_codex_exec_input(script)),
@@ -1174,8 +1158,7 @@ def test_an_argon_sql_error_is_read_from_its_content_string(warehouse: PostgresW
     """
     import json
 
-    warehouse.ensure_agent_sessions_tables()
-    warehouse.ensure_pipeline_health_tables()
+    _provision_agent_usage(warehouse)
     command = 'pdw sql "SELECT start_time FROM marts_health.cycles"'
     output = (
         "Created At: 2026-11-28T15:00:02-05:00\nCompleted At: 2026-11-28T15:00:04-05:00\n"
@@ -1203,8 +1186,7 @@ def test_pdw_named_outside_the_command_is_not_a_pdw_call(warehouse: PostgresWare
     """
     import json
 
-    warehouse.ensure_agent_sessions_tables()
-    warehouse.ensure_pipeline_health_tables()
+    _provision_agent_usage(warehouse)
     brief = "You are a checker.\npdw sql is the SQL entry point; search first."
     warehouse.insert_agent_session_events([
         _event("argon-brief", 1, source="argon", subtype="tool_use", tool="run_command",
@@ -1231,8 +1213,7 @@ def test_timeouts_are_counted_apart_from_sql_error_sessions(warehouse: PostgresW
     57014 costs 30-60 s and says the query shape was wrong. Folding both into
     one session rate hid which one was moving.
     """
-    warehouse.ensure_agent_sessions_tables()
-    warehouse.ensure_pipeline_health_tables()
+    _provision_agent_usage(warehouse)
     timeout = "pdw sql: ERROR: canceling statement due to statement timeout (SQLSTATE 57014)"
     guessed = 'pdw sql: ERROR: column "id" does not exist (SQLSTATE 42703)'
     sql = '{"command":"pdw sql \\"SELECT 1 FROM marts_ops.agent_usage\\""}'

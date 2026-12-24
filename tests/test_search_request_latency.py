@@ -5,12 +5,13 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from personal_data_warehouse.postgres import PostgresWarehouse
-from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.conftest import cleanup_test_warehouse, open_test_warehouse
+from tests.test_collation_health import _provision_pipeline_health
 
 
 @pytest.fixture()
 def warehouse():
-    wh = PostgresWarehouse(os.environ['POSTGRES_DATABASE_URL'], schema=make_test_schema())
+    wh = open_test_warehouse(os.environ['POSTGRES_DATABASE_URL'])
     try:
         yield wh
     finally:
@@ -33,7 +34,7 @@ def read(wh):
 
 
 def test_real_latency_october_25_shape_catches_slow_tail_and_excludes_probes(warehouse):
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     # Half are slow, despite a median below target; all slow work used an idle host.
     seed(warehouse, [900] * 51 + [7000] * 49, status='error')
     seed(warehouse, [60000] * 100, client='search-benchmark')
@@ -51,7 +52,7 @@ def test_real_latency_october_25_shape_catches_slow_tail_and_excludes_probes(war
 
 
 def test_latency_windows_always_exist_and_only_count_their_traffic(warehouse):
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     assert {k: r['status'] for k, r in read(warehouse).items()} == {
         'rolling_24h': 'no_data', 'rolling_7d': 'no_data'}
     assert all(r['p50_ms'] is None and r['saturation_mix'] == {} for r in read(warehouse).values())
@@ -75,7 +76,7 @@ def test_latency_windows_always_exist_and_only_count_their_traffic(warehouse):
         'io_pressure_full_avg10', 'cpu_pressure_some_avg10', 'load_1m', 'cpu_count')],
 ])
 def test_slow_search_saturation_uses_each_requests_pressure(warehouse, over, kind):
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     seed(warehouse, [2100] * 20, **over)
     row = read(warehouse)['rolling_24h']
     assert row['saturation_mix'] == {kind: 20}
@@ -89,7 +90,7 @@ def test_slow_search_saturation_uses_each_requests_pressure(warehouse, over, kin
     ([1000] * 17 + [2100] * 3, 'attention'),
 ])
 def test_latency_sample_and_target_boundaries(warehouse, durations, status):
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     seed(warehouse, durations)
     row = read(warehouse)['rolling_24h']
     assert row['status'] == status
@@ -99,7 +100,7 @@ def test_latency_sample_and_target_boundaries(warehouse, durations, status):
 
 @pytest.mark.parametrize('idle,slow,status', [(4, 40, 'ok'), (5, 50, 'attention'), (5, 51, 'ok')])
 def test_idle_slow_share_requires_five_and_ten_percent(warehouse, idle, slow, status):
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     seed(warehouse, [1000] * 1000)
     seed(warehouse, [2100] * idle, client='web')
     seed(warehouse, [2100] * (slow-idle), client='phone', io_pressure_full_avg10=10)
@@ -110,7 +111,7 @@ def test_idle_slow_share_requires_five_and_ten_percent(warehouse, idle, slow, st
 
 
 def test_errors_by_sqlstate_groups_failed_searches_by_sqlstate(warehouse):
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     seed(warehouse, [120] * 10, status='ok')
     seed(warehouse, [1850] * 3, status='error', error_sqlstate='53300', client='cli')
     seed(warehouse, [60000] * 2, status='error', error_sqlstate='57014', client='web')
@@ -123,7 +124,7 @@ def test_errors_by_sqlstate_groups_failed_searches_by_sqlstate(warehouse):
 def test_search_request_latency_reports_the_literal_leg_cut_share(warehouse):
     # From 2026-12-11 the hybrid literal leg was cut on 30-40% of real searches
     # a day and nothing read degraded_legs; the cut share is now its own number.
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     seed(warehouse, [800] * 14, mode='hybrid')
     seed(warehouse, [800] * 4, mode='hybrid', degraded_legs='exact', client='web')
     seed(warehouse, [800] * 1, mode='hybrid', degraded_legs='semantic,exact', client='cli')
@@ -152,7 +153,7 @@ def test_search_request_latency_reports_the_literal_leg_cut_share(warehouse):
 ])
 def test_literal_leg_cut_share_needs_twenty_hybrid_requests_and_fifteen_percent(
         warehouse, kept, cut, status):
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     seed(warehouse, [800] * 30, mode='keyword')  # enough traffic that status is graded
     seed(warehouse, [800] * kept, mode='hybrid', client='web')
     seed(warehouse, [800] * cut, mode='hybrid', degraded_legs='exact', client='cli')
@@ -163,7 +164,7 @@ def test_literal_leg_cut_share_needs_twenty_hybrid_requests_and_fifteen_percent(
 
 
 def test_literal_leg_cut_share_is_null_without_hybrid_traffic(warehouse):
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     for row in read(warehouse).values():
         assert row['hybrid_requests'] == 0
         assert row['exact_cut_requests'] == 0

@@ -29,6 +29,7 @@ from personal_data_warehouse.answer_benchmark import (
 )
 from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.search_benchmark import PrivateOutputError, ResultRow
+from tests.test_collation_health import _provision_pipeline_health
 from tests.test_postgres_warehouse import warehouse  # noqa: F401 - fixture
 
 T0 = datetime(2026, 10, 27, 6, 17, tzinfo=UTC)
@@ -255,7 +256,7 @@ def test_managed_agent_hides_agent_sessions_and_the_questions_copies() -> None:
 
 
 def test_questions_round_trip_through_the_private_table(warehouse: PostgresWarehouse) -> None:
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     one, two = _question(), _question(question_id="q-02", origin_asked_at="")
     now = datetime.now(tz=UTC)
     assert warehouse.publish_answer_benchmark_questions([question_row(q, updated_at=now) for q in (one, two)]) == 2
@@ -268,7 +269,7 @@ def test_questions_round_trip_through_the_private_table(warehouse: PostgresWareh
 
 
 def test_a_run_writes_private_results_and_a_mart_row(warehouse: PostgresWarehouse) -> None:
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     class Agent:
         def ask(self, question):
             return _attempt("Confirmed Sept 3.", [GOLD])
@@ -302,7 +303,7 @@ def _status(warehouse: PostgresWarehouse) -> str:
 
 
 def test_the_mart_reads_no_data_until_a_run_exists(warehouse: PostgresWarehouse) -> None:
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     assert _status(warehouse) == "no_data"
 
 
@@ -324,13 +325,13 @@ def test_the_mart_reads_no_data_until_a_run_exists(warehouse: PostgresWarehouse)
 def test_the_mart_judges_the_latest_run_against_the_targets(
     warehouse: PostgresWarehouse, overrides: dict[str, Any], expected: str
 ) -> None:
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     warehouse.write_answer_benchmark_run(_run(**overrides), collected_at=datetime.now(tz=UTC))
     assert _status(warehouse) == expected
 
 
 def test_the_mart_shows_the_trend_and_goes_stale(warehouse: PostgresWarehouse) -> None:
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     now = datetime.now(tz=UTC)
     warehouse.write_answer_benchmark_run(_run(run_id="a", correct=40, started_at=now - timedelta(days=8)),
                                          collected_at=now - timedelta(days=7))
@@ -356,7 +357,7 @@ def test_warehouse_resolver_reads_timeline_refs() -> None:
 
 
 def test_recorded_path_loads_questions_and_persists_grades(warehouse: PostgresWarehouse) -> None:
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     warehouse.publish_answer_benchmark_questions([
         question_row(q, updated_at=T0) for q in
         (_question(), _question(question_id="q-02"), _question(question_id="q-03", active=False))
@@ -420,7 +421,7 @@ def test_an_interrupted_run_keeps_its_answers_and_the_next_run_grades_only_the_r
     graded, under a run row created at the start; the next run resumes that run,
     asks only the questions it lacks, and completes it.
     """
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     ids = _publish(warehouse, 5)
 
     first = _RecordingAgent(kill_on="q-04")
@@ -450,7 +451,7 @@ def test_an_interrupted_run_keeps_its_answers_and_the_next_run_grades_only_the_r
 
 
 def test_only_a_recent_unfinished_run_of_the_same_model_is_resumed(warehouse: PostgresWarehouse) -> None:
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     ids = _publish(warehouse, 3)
     with pytest.raises(_Killed):
         _recorded(warehouse, _RecordingAgent(kill_on="q-02"))
@@ -482,7 +483,7 @@ def test_only_a_recent_unfinished_run_of_the_same_model_is_resumed(warehouse: Po
 
 def test_an_errored_question_is_asked_again_when_its_run_resumes(warehouse: PostgresWarehouse) -> None:
     """A question that errored as the container went down was not graded."""
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     _publish(warehouse, 3)
 
     class DyingAgent(_RecordingAgent):
@@ -500,7 +501,7 @@ def test_an_errored_question_is_asked_again_when_its_run_resumes(warehouse: Post
 
 
 def test_the_latest_completed_run_ignores_an_unfinished_one(warehouse: PostgresWarehouse) -> None:
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     assert warehouse.latest_completed_answer_benchmark_at() is None
     _publish(warehouse, 2)
     _recorded(warehouse, _RecordingAgent())
