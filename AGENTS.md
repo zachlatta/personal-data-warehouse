@@ -23,15 +23,17 @@ Development practices:
   `uv run pytest tests/test_agent_runner_live.py -k subscription`). `uv run pytest --unit-only`
   is an explicit faster iteration, never final verification; missing environment variables
   never opt tests out, and no production database URL is needed.
-  Outside CI the owned Postgres is one persistent per-user tmpfs container (`pdw-test-pg-<uid>`,
-  fsync off) reused across runs; `CI` or `PDW_TEST_PG_EPHEMERAL=1` gives a throwaway one per run.
+  Outside CI (and in GitHub CI via `PDW_TEST_PG_PERSISTENT=1`) the owned Postgres is a
+  persistent tmpfs container (`pdw-test-pg-<uid>`, fsync off); plain `CI` or
+  `PDW_TEST_PG_EPHEMERAL=1` gives an ephemeral on-disk one per run.
   Templates are built once per cluster, keyed by a hash of every file under `src/` and the
   helper's test modules, and collected when stale; each Postgres test runs in a per-worker warm
   database reset by TRUNCATE, re-cloned after any catalog change, and
   `tests/test_warehouse_templates.py` proves each clone is its helper's fresh build. Do not
   decorate a `@provisions_template` helper whose result depends on anything but its warehouse.
-  The suite runs under `pytest-xdist` (`-n auto`: half the idle CPUs, capped at 12 and by RAM;
-  `-n 0` for `--pdb`; one or two explicit node IDs run in-process). `bin/pytest-fast` runs only
+  The suite runs under `pytest-xdist` (`-n auto`: half the idle CPUs locally, 1 per CPU under
+  `CI`, capped at 12 and by RAM; `-n 0` for `--pdb`; one or two explicit node IDs run
+  in-process). `bin/pytest-fast` runs only
   the tests whose recorded inputs changed (`--full` rebuilds its map); it is the inner loop,
   not the gate. Detail, env vars and measurements: [docs/agents/test-runner.md](docs/agents/test-runner.md).
   The suite ignores ambient proxy variables (`HTTP(S)_PROXY` and kin); never unset them by hand.

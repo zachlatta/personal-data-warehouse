@@ -163,9 +163,10 @@ uv run dg dev
 
 `uv run pytest` is the canonical full local verification command. If
 `POSTGRES_DATABASE_URL` is unset, pytest provisions the extension-complete
-warehouse Postgres image itself: outside CI, one persistent per-user tmpfs
-container reused across runs (its templates are built once and collected when
-stale); under `CI` or with `PDW_TEST_PG_EPHEMERAL=1`, a container per run that is
+warehouse Postgres image itself: outside CI (and in GitHub CI via
+`PDW_TEST_PG_PERSISTENT=1`), a persistent tmpfs container reused across runs
+(its templates are built once and collected when stale); under plain `CI` or
+with `PDW_TEST_PG_EPHEMERAL=1`, an ephemeral on-disk container per run that is
 removed afterward. An explicitly configured test URL is reused. `bin/pytest-fast`
 runs only the tests whose recorded inputs changed, as an inner loop; see
 [docs/agents/test-runner.md](docs/agents/test-runner.md).

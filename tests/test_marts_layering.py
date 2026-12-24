@@ -26,6 +26,7 @@ import pytest
 from dotenv import load_dotenv
 
 from tests.conftest import cleanup_test_warehouse, open_test_warehouse
+from tests.local_test_runtime import active_database
 
 from personal_data_warehouse.postgres import (
     ARRAY_COLUMNS,
@@ -2174,14 +2175,31 @@ def _live_connection():
     return connection
 
 
-def _require_deployed_warehouse() -> None:
-    """These three tests describe a real deployment, not a scratch database.
+def _provision_canonical_warehouse() -> None:
+    """Provision the full warehouse into canonical schemas in a disposable DB."""
+    from tests.test_schema_reorg_contract import _provision_everything
 
-    POSTGRES_DATABASE_URL can point at an empty CI Postgres that has never held
-    a warehouse (every test provisions into its own pdw_test_* namespace), and
-    "no drift" there is vacuous rather than reassuring.
+    wh = PostgresWarehouse(_postgres_url())
+    try:
+        _provision_everything.__wrapped__(wh)
+    finally:
+        wh.close()
+
+
+def _require_deployed_warehouse() -> None:
+    """Verify the canonical schemas exist before running the live drift checks.
+
+    Against a real deployment (``timeline.events`` already present), the checks
+    run read-only without touching the database. Against an empty per-test
+    disposable database (local or CI owned Postgres), provision the full
+    canonical schema so these three checks always run rather than silently
+    skipping everywhere. Only an unowned empty external URL skips, so tests
+    never pollute a shared external database with canonical schemas.
     """
     if _live("SELECT to_regclass('timeline.events') IS NOT NULL")[0][0]:
+        return
+    if active_database() is not None:
+        _provision_canonical_warehouse()
         return
     pytest.skip("no warehouse deployed in the canonical schemas of this database")
 

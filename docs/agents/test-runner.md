@@ -12,17 +12,20 @@ With no `POSTGRES_DATABASE_URL`, the run owns its Postgres (the warehouse image,
 `full_page_writes` off). An explicitly configured URL is used as is, with per-schema cleanup,
 and refused if it already holds the warehouse.
 
-- **Persistent (default outside CI).** One container per user, `pdw-test-pg-<uid>`, with its
-  data directory on a 3 GiB tmpfs and `autovacuum` off, reused by every later run. Its
+- **Persistent (default outside CI; opted into by GitHub CI via `PDW_TEST_PG_PERSISTENT=1`).**
+  One container per user, `pdw-test-pg-<uid>` (overridable via `PDW_TEST_PG_CONTAINER`), with
+  its data directory on a 3 GiB tmpfs (`PDW_TEST_PG_TMPFS_SIZE`), `autovacuum` off, and
+  `max_connections` defaulting to `300` (overridable via `PDW_TEST_PG_MAX_CONNECTIONS`; GitHub
+  CI sets `400` for the concurrent child-token test), reused by every later run. Its
   cgroup cap is the tmpfs size plus 1 GiB, because tmpfs pages count against the cgroup.
   This disposable cluster uses minimal WAL and no replication senders.
   A container whose image or flags differ (its `pdw.test.config_hash` label) is replaced,
   but only when no live run is using it; otherwise the new run falls back to its own
   ephemeral container. At 1 GiB of tmpfs, `-n 16` filled the volume (ENOSPC, a crashed
   postmaster, about 200 errors; 2026-11-29).
-- **Ephemeral.** `CI` set, `PDW_TEST_PG_EPHEMERAL=1` or `PDW_TEST_PG_PERSISTENT=0`: a fresh
-  container per run on disk, removed at the end (the behaviour before 2026-11-30). A
-  persistent start that fails falls back to this.
+- **Ephemeral.** Plain `CI` (without `PDW_TEST_PG_PERSISTENT=1`), `PDW_TEST_PG_EPHEMERAL=1`
+  or `PDW_TEST_PG_PERSISTENT=0`: a fresh container per run on disk, removed at the end (the
+  behaviour before 2026-11-30). A persistent start that fails falls back to this.
 
 Each run gets a run id (`PDW_TEST_RUN_ID`). Its worker databases are `pdw_r<run>_gwN`, and
 it holds an flock on `/tmp/pdw-test-pg-locks/run-<run>.lock` while alive. At close it drops
@@ -94,9 +97,13 @@ create-and-grant branch still runs every run.
 
 ## Workers
 
-`-n auto` is half the idle CPUs (sampled from `/proc/stat`), capped at 12
+Outside CI, `-n auto` is half the idle CPUs (sampled from `/proc/stat`), capped at 12
 (`PDW_PYTEST_MAX_WORKERS`), at half of MemAvailable and at the number of explicit `::` node
-IDs. One or two explicit node IDs run in this process, without xdist. `-n 0` for `--pdb`.
+IDs. Under `CI` (where the runner VM is dedicated to one job), `-n auto` uses 1 worker per CPU
+(ignoring startup `busy_cpus` noise, still bounded by `PDW_PYTEST_MAX_WORKERS`, half of
+MemAvailable and explicit `::` node IDs). One or two explicit node IDs run in this process,
+without xdist. `-n 0` for `--pdb`. Every run logs `pdw test runner: ...` with the active
+worker count and Postgres mode, and GitHub CI passes `--durations=20` so slowdowns show early.
 Tests run longest-first from the last run's durations in `.pytest_cache`. The default
 work-stealing scheduler divides the list into contiguous queues, so the runner interleaves
 the sorted items across those queues. Each worker starts with one of the longest tests.
@@ -129,8 +136,10 @@ Interleaved with the previous runner at matched host load (1-minute load 9-14), 
 
 The sum of per-test durations is still ~1,700 s of CPU, so at `-n 12` the full run is bound
 by that work and by the host's other load. During runs the tmpfs peaked at ~1.5 GB and the
-container at ~1.8 GiB of its 4 GiB cap. With `CI` set and a configured
-`POSTGRES_DATABASE_URL` (the GitHub workflow's mode) none of this machinery is used.
+container at ~1.8 GiB of its 4 GiB cap. The GitHub workflow now leaves `POSTGRES_DATABASE_URL`
+unset and sets `PDW_TEST_PG_PERSISTENT=1` (`PDW_TEST_PG_MAX_CONNECTIONS=400`), so CI uses the
+same owned tmpfs Postgres, templates, and warm slots (and caches the content-addressed agent
+Docker image); only an explicitly configured `POSTGRES_DATABASE_URL` bypasses this machinery.
 
 ## `bin/pytest-fast`
 

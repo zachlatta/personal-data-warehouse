@@ -189,27 +189,40 @@ def test_ci_runs_the_database_backed_contract_suites() -> None:
     the one that rots. Accept either shape so the guardrail keeps meaning
     something if the tree ever has to be narrowed again.
     """
-    text = PYTHON_TESTS_WORKFLOW.read_text()
-    runs_everything = any(
+    workflow = _workflow(PYTHON_TESTS_WORKFLOW)
+    steps = workflow["jobs"]["contracts"]["steps"]
+    pytest_runs = [
+        str(step.get("run") or "").strip()
+        for step in steps
+        if "pytest" in str(step.get("run") or "")
+    ]
+    assert pytest_runs, "the contracts job does not run pytest"
+
+    # Strip shell comment lines inside `run:` blocks so a comment mentioning a
+    # flag or suite cannot satisfy the check if the actual command omits it.
+    command_lines = [
         line.strip()
-        in {
-            "run: uv run pytest -q -rs --durations=20",
-            "run: uv run pytest -q -rs",
-            "run: uv run pytest -q",
-        }
-        or line.strip().startswith("run: uv run pytest -q -rs\n")
-        for line in text.splitlines()
+        for run in pytest_runs
+        for line in run.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert any("--durations=20" in line for line in command_lines), (
+        "CI's pytest command must pass --durations=20 so slowdowns show early"
     )
-    assert "--durations=20" in text, "CI must print the 20 slowest tests so slowdowns show early"
+    runs_everything = any(
+        line in {"uv run pytest -q -rs --durations=20", "uv run pytest -q -rs", "uv run pytest -q"}
+        for line in command_lines
+    )
     if runs_everything:
         return
+    command_text = "\n".join(command_lines)
     for suite in (
         "tests/test_timeline.py",
         "tests/test_pipeline_health.py",
         "tests/test_schema_reorg_contract.py",
         "tests/test_repo_contracts.py",
     ):
-        assert suite in text, f"{suite} is not run by the Python CI workflow"
+        assert suite in command_text, f"{suite} is not run by the Python CI workflow"
 
 
 # ---------------------------------------------------------------------------

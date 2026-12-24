@@ -233,9 +233,27 @@ def _item_requires_postgres(item: pytest.Item) -> bool:
     )
 
 
+def _runner_summary_line(config: pytest.Config) -> str:
+    workers = config.stash.get(_XDIST_WORKERS, 0)
+    mode = config.stash.get(_POSTGRES_MODE, "unknown")
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    worker_label = (
+        f"{workers} xdist worker"
+        if workers == 1
+        else (f"{workers} xdist workers" if workers else "in-process (0 xdist workers)")
+    )
+    return f"pdw test runner: {worker_label}, cpus={cpus}, postgres={mode}"
+
+
 def pytest_configure_node(node) -> None:
     workercount = int(node.workerinput["workercount"])
+    first_node = _XDIST_WORKERS not in node.config.stash
     node.config.stash[_XDIST_WORKERS] = workercount
+    if first_node:
+        reporter = node.config.pluginmanager.get_plugin("terminalreporter")
+        if reporter is not None:
+            reporter.ensure_newline()
+            reporter.write_line(_runner_summary_line(node.config))
     # xdist resets the worker's own --dist to "no".
     if node.config.option.dist == "worksteal":
         node.workerinput["pdw_worksteal_workers"] = workercount
@@ -298,17 +316,7 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
 def pytest_terminal_summary(terminalreporter, exitstatus: int, config: pytest.Config) -> None:
     if os.environ.get("PYTEST_XDIST_WORKER"):
         return
-    workers = config.stash.get(_XDIST_WORKERS, 0)
-    mode = config.stash.get(_POSTGRES_MODE, "unknown")
-    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
-    worker_label = (
-        f"{workers} xdist worker"
-        if workers == 1
-        else (f"{workers} xdist workers" if workers else "in-process (0 xdist workers)")
-    )
-    terminalreporter.write_line(
-        f"pdw test runner: {worker_label}, cpus={cpus}, postgres={mode}"
-    )
+    terminalreporter.write_line(_runner_summary_line(config))
 
 
 # The warehouse tests run against a real (shared) Postgres, one throwaway
