@@ -31,6 +31,9 @@ func TestPostgresProjectionCursor(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Postgres sets a tuple's hint bits only once its commit is flushed, so the
+	// test cluster's synchronous_commit=off would leave them for a later read.
+	exec(`SET synchronous_commit=on`)
 	exec(`CREATE TEMP TABLE feed_source(item_key text PRIMARY KEY,recorded_at timestamptz DEFAULT now(),payload_json text,ready boolean DEFAULT true)`)
 	exec(`INSERT INTO feed_source(item_key,payload_json) VALUES ('b','{"id":"b"}'),('c','{"id":"c"}')`)
 	feed := All()[0]
@@ -84,6 +87,9 @@ func TestPostgresProjectionCursor(t *testing.T) {
 	if sequenceBefore != sequenceAfter {
 		t.Fatal("idle poll allocated sequence values")
 	}
+	// Settle hint bits first: with data checksums on, the first read to set one
+	// after a checkpoint logs WAL, and parallel tests checkpoint this cluster.
+	exec(warehouse.ExpandRelations(`VACUUM @external_feed_items`))
 	// EXPLAIN's WAL accounting isolates this statement from other test workers.
 	var plan []byte
 	if err := store.db.QueryRowContext(ctx, "EXPLAIN (ANALYZE,WAL,FORMAT JSON) "+refreshSQL(feed.SourceSQL), feed.Scope, warehouse.SQLRelation("external_feed_seq")).Scan(&plan); err != nil {
