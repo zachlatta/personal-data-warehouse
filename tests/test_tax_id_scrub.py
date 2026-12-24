@@ -477,6 +477,36 @@ def test_report_counts_both_kinds_and_shows_no_digit(warehouse):
     assert secret not in json.dumps(samples)
 
 
+def test_parallel_report_equals_the_serial_one(warehouse):
+    from personal_data_warehouse.credential_scrub_report import scan
+    store(warehouse, *[row(i, ('SSN ' + FORMS['dashed'] if i % 7 == 0 else 'nothing') + ' x' * 400) for i in range(300)])
+    serial, parallel = (scan(warehouse._database_url, warehouse._schema, tables=('claude_code_events',), examples=9, workers=n)
+                        for n in (1, 2))
+    assert serial[0]['rows_scanned'] == {'claude_code_events': 300} and serial[0]['source_rows_matched'] == {'claude_code_events': 43}
+    for report, _ in (serial, parallel):
+        del report['seconds']
+    assert serial == parallel
+
+
+def test_block_ranges_read_each_row_once_while_rows_move(warehouse, monkeypatch):
+    from personal_data_warehouse import conversation_scan
+    monkeypatch.setattr(conversation_scan, 'RANGE_BLOCKS', 3)
+    store(warehouse, *[row(i, 'x' * 900) for i in range(200)])
+    seen = []
+    with conversation_scan.block_ranges(warehouse, ('claude_code_events', 'codex_events'), name='test') as (snapshot, ranges):
+        assert len(ranges) > 5 and ('codex_events', 0, 1) in ranges
+        for table, start, stop in ranges:
+            # Every row is rewritten into new blocks while the ranges are read.
+            warehouse._command("UPDATE @claude_code_events SET text = text || 'y'")
+            with conversation_scan.range_reader(warehouse._database_url, snapshot, name='test') as reader, reader.cursor() as cursor:
+                cursor.execute(f'SELECT seq FROM {warehouse.sql_relation(table)} WHERE ctid >= %s::tid AND ctid < %s::tid',
+                               (f'({start},0)', f'({stop},0)'))
+                seen += [seq for seq, in cursor.fetchall()]
+                with pytest.raises(Exception, match='read-only'):
+                    cursor.execute(f'DELETE FROM {warehouse.sql_relation(table)}')
+    assert sorted(seen) == list(range(200))
+
+
 def test_controller_fixes_the_scope_and_rows_in_the_plan(tmp_path, monkeypatch):
     from personal_data_warehouse import scrub_conversation_window as m
     calls = []

@@ -34,7 +34,6 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
-import random
 import re
 import sys
 import time
@@ -50,7 +49,8 @@ _BARE_UNIT = re.compile(r'%(?:25)*[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}')
 _GAP = r'(?:[\s_./+\-\u00a0\u2010-\u2015\u2212\u200b]|\\+[nrt]|\x01\x02+){0,4}'
 # The same separators once backslashes are gone, as a PostgreSQL pattern
 # (\u0025 is '%', which a query with parameters would read as a placeholder).
-_SQL_GAP = (r'([[:space:]_./+\u00a0\u2010-\u2015\u2212\u200b-]|[nrt]|\u0025(25)*2[0d]|u00(20|2d|a0|0a|0d|09)|u20(1[0-5]|0b)|u2212){0,4}')
+_SQL_GAP = (r'([[:space:]_./+\u00a0\u2010-\u2015\u2212\u200b-]|[nrt]|\u0025(25)*2[0dD]|'
+            r'u00(20|2[dD]|[aA]0|0[aAdD9])|u20(1[0-5]|0[bB])|u2212){0,4}')
 SQL_PREFILTER = '[0-9](' + _SQL_GAP + '[0-9]){8}|u003[0-9]'
 # One maximal chain of digits and separators, with the start of an escape
 # that touches it, so that escape's own digits are not read as the number's.
@@ -147,50 +147,28 @@ def seed_fingerprint(rows_by_seed) -> list:
               if isinstance(v, (str, dict, list))} for row in rows] for rows in rows_by_seed]
 
 
-def count_copies(warehouse, selector, *, tables, workers=4, connect=None, progress=None):
+def count_copies(warehouse, selector, *, tables, workers=4, progress=None):
     """{'scanned': {table: rows}, 'rows': [{table, source, session, seq, copies}]}.
 
     PostgreSQL returns only chains of digits and separators, compared here in
     memory; the value itself never reaches a query, a log or the output.
     """
-    import psycopg2
-
-    from personal_data_warehouse.postgres import POSTGRES_TABLES, default_postgres_application_name
+    from personal_data_warehouse.conversation_scan import block_ranges, range_reader
 
     pattern = _bare_pattern(selector.seeds[0])
-    jobs = []
-    for table in tables:
-        blocks = warehouse._query("SELECT COALESCE(pg_relation_size(%s::regclass),0)/current_setting('block_size')::int",
-                                  (warehouse.sql_relation(table),))[0][0]
-        toast = warehouse._query("SELECT COALESCE(pg_table_size(%s::regclass),0)/current_setting('block_size')::int",
-                                 (warehouse.sql_relation(table),))[0][0]
-        step = max(1, int(blocks / max(1, toast / 12000)) + 1)
-        jobs += [(table, start, start + step) for start in range(0, max(blocks, 1), step)]
-    random.Random(0).shuffle(jobs)
 
     def scan(job):
-        table, start, stop = job
-        keys = POSTGRES_TABLES[table].primary_key
+        snapshot, (table, start, stop) = job
         derived = table in ('timeline_events', 'search_chunks')
         names = ('source', 'event_id') if derived else ('source', 'session_id', 'seq')
         agent = "adapter IN ('agent_session','agent_session_turn') AND " if derived else ''
-        connection = (connect or (lambda: psycopg2.connect(
-            warehouse._database_url, application_name=default_postgres_application_name('tax-id-count'))))()
-        try:
-            connection.set_session(readonly=True, autocommit=True)
-            with connection.cursor() as cursor:
-                cursor.execute('SET jit = off')
-                cursor.execute('SET max_parallel_workers_per_gather = 0')
-                # A window opened on the last block also reads rows added since.
-                last = stop if stop < limits[table] else 2**32 - 1
-                cursor.execute(warehouse._expand_relations(
-                    f"SELECT {','.join(names)}, chains FROM (SELECT {','.join(dict.fromkeys((*names, *keys)))}, "
-                    f"(SELECT array_agg(m[1]) FROM regexp_matches(translate(to_jsonb(candidate)::text, chr(92), ''), %s, 'gi') m) AS chains "
-                    f"FROM @{table} candidate WHERE {agent}ctid >= %s::tid AND ctid < %s::tid) scanned"),
-                    ('(' + _SQL_CHAIN + ')', f'({start},0)', f'({last},0)'))
-                rows = cursor.fetchall()
-        finally:
-            connection.close()
+        with range_reader(warehouse._database_url, snapshot, name='tax-id-count') as connection, connection.cursor() as cursor:
+            cursor.execute(warehouse._expand_relations(
+                f"SELECT {','.join(names)}, (SELECT array_agg(m[1]) FROM "
+                f"regexp_matches(translate(to_jsonb(candidate)::text, chr(92), ''), %s, 'g') m) "
+                f"FROM @{table} candidate WHERE {agent}ctid >= %s::tid AND ctid < %s::tid"),
+                ('(' + _SQL_CHAIN + ')', f'({start},0)', f'({stop},0)'))
+            rows = cursor.fetchall()
         found = []
         for *identity, chains in rows:
             # Backslashes are gone, so 'u0020' may be an escape or a word's end.
@@ -201,17 +179,15 @@ def count_copies(warehouse, selector, *, tables, workers=4, connect=None, progre
                                   table=table, copies=copies))
         return table, len(rows), found
 
-    limits = Counter()
-    for table, _, stop in jobs:
-        limits[table] = max(limits[table], stop)
     scanned, rows, done = Counter(), [], 0
-    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        for table, n, found in pool.map(scan, jobs):
+    with block_ranges(warehouse, tables, name='tax-id-count') as (snapshot, ranges), \
+            ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        for table, n, found in pool.map(scan, [(snapshot, item) for item in ranges]):
             scanned[table] += n
             rows += found
             done += 1
-            if progress and (done % 100 == 0 or done == len(jobs)):
-                progress(dict(done=done, jobs=len(jobs), rows=sum(scanned.values()), copies_in=len(rows)))
+            if progress and (done % 100 == 0 or done == len(ranges)):
+                progress(dict(done=done, ranges=len(ranges), rows=sum(scanned.values()), rows_with_a_copy=len(rows)))
     return dict(scanned=dict(scanned), rows=sorted(rows, key=lambda r: json.dumps(r, sort_keys=True, default=str)))
 
 

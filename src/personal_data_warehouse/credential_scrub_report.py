@@ -28,16 +28,12 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 import multiprocessing
 
-import psycopg2
-
 from personal_data_warehouse.card_prefilter import default_workers, sql_prefilter
 from personal_data_warehouse.credential_redaction import (SHARE_LINK_KIND, TAX_ID_KIND, _SHARE_PREFIX, credential_edits,
                                                           might_contain_credential)
-from personal_data_warehouse.postgres import POSTGRES_TABLES, PostgresWarehouse, _AI_CONVERSATION_EVENT_TABLES, default_postgres_application_name
+from personal_data_warehouse.postgres import POSTGRES_TABLES, PostgresWarehouse, _AI_CONVERSATION_EVENT_TABLES
 
 DERIVED = ('timeline_events', 'search_chunks')
-SCAN_BATCH_ROWS = 64
-SCAN_BATCH_BYTES = 8 * 1024 * 1024
 # A tax ID's marker has no hash: a few hash characters would narrow down nine digits.
 _KIND = re.compile(r'\[REDACTED:([a-z0-9_]+)(?::[0-9a-f]{6})?\]')
 CONTEXT = 40
@@ -147,107 +143,87 @@ def _scope_sql(table, since, until):
     return (' AND '.join(where) or 'TRUE'), params
 
 
-def scan(database_url, schema, *, tables, since=None, until=None, workers=1, page_size=500, examples=0, progress=None):
+def _scan_range(job):
+    """One block range in one worker process: (table, rows, prefiltered, [(role, session, location, matches)])."""
+    from personal_data_warehouse.conversation_scan import range_reader
+
+    database_url, snapshot, relation, (table, start, stop), since, until = job
+    where, params = _scope_sql(table, since, until)
+    where += ' AND ctid >= %s::tid AND ctid < %s::tid'
+    params += [f'({start},0)', f'({stop},0)']
+    found, prefiltered = [], 0
+    with range_reader(database_url, snapshot, name='credential-scrub') as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(f'SELECT count(*) FROM {relation} candidate WHERE {where}', params)
+            scanned = cursor.fetchone()[0]
+        # A server-side cursor: one row can be tens of megabytes.
+        with connection.cursor(name='rows') as cursor:
+            cursor.itersize = 8
+            cursor.execute(f'SELECT * FROM {relation} candidate WHERE {where} AND '
+                           + sql_prefilter('to_jsonb(candidate)::text', scope='credentials'), params)
+            for values in cursor:
+                prefiltered += 1
+                row = dict(zip((d[0] for d in cursor.description), values))
+                matches = row_matches(row)
+                if matches:
+                    derived = table in DERIVED
+                    found.append(('derived' if derived else (row.get('role') or 'unknown'),
+                                  None if derived else (row['source'], row['session_id']),
+                                  {k: row[k] for k in (*POSTGRES_TABLES[table].primary_key, 'seq') if k in row}, matches))
+    return table, scanned, prefiltered, found
+
+
+def scan(database_url, schema, *, tables, since=None, until=None, workers=1, examples=0, progress=None):
+    """(report, examples). Every table is read once, in one snapshot, by ``workers`` processes."""
+    from personal_data_warehouse.conversation_scan import block_ranges
+
     warehouse = PostgresWarehouse(database_url, schema=schema, initialize=False)
     warehouse._connection.set_session(readonly=True, autocommit=True)
-    connection = psycopg2.connect(
-        warehouse._database_url,
-        application_name=default_postgres_application_name("credential-scrub"),
-    )
-    connection.set_session(readonly=True, autocommit=True)
     started = time.monotonic()
-    counts = Counter()
-    rows_with = Counter()
-    scanned = Counter()
-    prefiltered = Counter()
-    drawn = {}
-    distinct = {}
-    link_forms = Counter()
-    matched_rows = Counter()
-    session_rows = {}
-    pool = (ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context('spawn'), max_tasks_per_child=512)
+    counts, rows_with, link_forms, matched_rows = Counter(), Counter(), Counter(), Counter()
+    scanned, prefiltered = Counter(dict.fromkeys(tables, 0)), Counter(dict.fromkeys(tables, 0))
+    drawn, distinct, session_rows = {}, {}, {}
+    pool = (ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context('spawn'), max_tasks_per_child=64)
             if workers > 1 else None)
     try:
-        for table in tables:
-            where, params = _scope_sql(table, since, until)
-            keys = POSTGRES_TABLES[table].primary_key
-            with connection.cursor() as cursor:
-                cursor.execute('SET jit = off')
-                cursor.execute('SET max_parallel_workers_per_gather = %s', (min(workers, 4) if workers > 1 else 0,))
-                if workers > 1:
-                    cursor.execute('SET min_parallel_table_scan_size = 0')
-                    cursor.execute('SET parallel_setup_cost = 0')
-                    cursor.execute('SET parallel_tuple_cost = 0')
-                cursor.execute(warehouse._expand_relations(f'SELECT count(*) FROM @{table} WHERE {where}'), params)
-                scanned[table] = cursor.fetchone()[0]
-                cursor.execute(warehouse._expand_relations(
-                    f'SELECT {",".join(keys)}, octet_length(to_jsonb(candidate)::text) FROM @{table} candidate WHERE {where} AND '
-                    + sql_prefilter('to_jsonb(candidate)::text', scope='credentials')), params)
-                identities = cursor.fetchall()
-            prefiltered[table] = len(identities)
-            max_batch_rows = max(1, min(page_size, SCAN_BATCH_ROWS))
-            done = 0
-            idx = 0
-            while idx < len(identities):
-                batch = []
-                batch_bytes = 0
-                while idx < len(identities):
-                    item = identities[idx]
-                    key = item[:-1]
-                    size = int(item[-1] or 0)
-                    if batch and (len(batch) >= max_batch_rows or batch_bytes + size > SCAN_BATCH_BYTES):
-                        break
-                    batch.append(key)
-                    batch_bytes += size
-                    idx += 1
-                placeholders = ','.join('(' + ','.join('%s' for _ in keys) + ')' for _ in batch)
-                with connection.cursor() as cursor:
-                    cursor.execute(warehouse._expand_relations(
-                        f'SELECT * FROM @{table} WHERE ({",".join(keys)}) IN ({placeholders})'),
-                        tuple(v for key in batch for v in key))
-                    columns = [d[0] for d in cursor.description]
-                    rows = [dict(zip(columns, values)) for values in cursor.fetchall()]
-                chunksize = max(1, min(8, (len(rows) + workers - 1) // workers)) if workers > 1 else 1
-                results = list(pool.map(row_matches, rows, chunksize=chunksize)) if pool and len(rows) > 1 else list(map(row_matches, rows))
-                for row, found in zip(rows, results, strict=True):
-                    if not found:
-                        continue
-                    if table not in DERIVED:
+        with block_ranges(warehouse, tables, name='credential-scrub') as (snapshot, ranges):
+            jobs = [(warehouse._database_url, snapshot, warehouse.sql_relation(item[0]), item, since, until) for item in ranges]
+            for done, (table, n, candidates, found) in enumerate((pool.map if pool else map)(_scan_range, jobs), 1):
+                scanned[table] += n
+                prefiltered[table] += candidates
+                for role, session, location, matches in found:
+                    if session:
                         matched_rows[table] += 1
-                        session_rows.setdefault(table, {})[row['source'], row['session_id']] = 0
-                    role = 'derived' if table in DERIVED else (row.get('role') or 'unknown')
-                    location = {k: row[k] for k in (*keys, 'seq') if k in row}
-                    for n, (column, kind, context, shape, marker, form) in enumerate(found):
+                        session_rows.setdefault(table, {})[session] = 0
+                    for n, (column, kind, context, shape, marker, form) in enumerate(matches):
                         counts[table, role, column, kind] += 1
                         if form:
                             link_forms[form] += 1
                         if kind == TAX_ID_KIND:
                             # Its marker is the same for every number, so each place is its own example.
-                            marker = f"{marker} {hashlib.sha256(repr((table, sorted(location.items()), column, n)).encode()).hexdigest()[:12]}"
+                            place = repr((table, sorted(location.items()), column, n))
+                            marker = f"{marker} {hashlib.sha256(place.encode()).hexdigest()[:12]}"
                         else:
                             distinct.setdefault(kind, set()).add(marker)
                         if examples:
                             _draw(drawn.setdefault((kind, table), {}), marker, examples,
                                   dict(table=table, role=role, column=column, context=context, secret=shape, row=location))
-                    for kind in {f[1] for f in found}:
+                    for kind in {m[1] for m in matches}:
                         rows_with[table, role, kind] += 1
-                done += len(batch)
-                if progress:
-                    progress(dict(table=table, done=done, prefiltered=len(identities)))
-            # Size the backfill: every row of an affected session is regenerated.
-            sessions = sorted(session_rows.get(table, {}))
+                if progress and (done % 100 == 0 or done == len(jobs)):
+                    progress(dict(done=done, ranges=len(jobs), rows=sum(scanned.values()), matches=sum(counts.values())))
+        # Size the backfill: every row of an affected session is regenerated.
+        for table, affected in session_rows.items():
+            sessions = sorted(affected)
             for offset in range(0, len(sessions), 500):
                 batch = sessions[offset:offset + 500]
-                with connection.cursor() as cursor:
-                    cursor.execute(warehouse._expand_relations(
+                for source, session, n in warehouse._query(
                         f'SELECT source, session_id, count(*) FROM @{table} WHERE (source, session_id) IN ('
-                        + ','.join('(%s,%s)' for _ in batch) + ') GROUP BY 1, 2'), tuple(v for key in batch for v in key))
-                    for source, session, n in cursor.fetchall():
-                        session_rows[table][source, session] = n
+                        + ','.join('(%s,%s)' for _ in batch) + ') GROUP BY 1, 2', tuple(v for key in batch for v in key)):
+                    affected[source, session] = n
     finally:
         if pool:
             pool.shutdown(cancel_futures=True)
-        connection.close()
         warehouse.close()
     report = dict(
         scope=dict(since=since, until=until, tables=list(tables)),
