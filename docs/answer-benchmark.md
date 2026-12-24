@@ -1,8 +1,8 @@
-# Answer benchmark (contract C16)
+# Answer benchmark
 
-The other contracts measure the machine: adapters current, search ranking, latency. This
-one measures what they exist for: **does an agent with only PDW give Zach the right
-answer?** It asks a fixed set of real questions Zach asked agents before, each with a gold
+A measurement: C16 was withdrawn as a contract. The contracts measure the
+machine: adapters current, search ranking, latency. This measures what they exist for:
+**does an agent with only PDW give Zach the right answer?** It asks a fixed set of real questions Zach asked agents before, each with a gold
 answer checked at its source, to a fresh agent whose only tool is the `pdw` CLI, and grades
 each on four things:
 
@@ -15,7 +15,7 @@ each on four things:
 
 `marts_ops.answer_benchmark` is one row for the latest run: `ok`, `attention` (below a target,
 a contaminated answer or an errored question), `failing` (under 70% correct, or nothing
-answered), `no_data` (no run in ten days). `scripts/contract_audit.py` grades C16 from it.
+answered), `no_data` (no run in ten days). No contract is graded from it.
 
 ## Privacy
 

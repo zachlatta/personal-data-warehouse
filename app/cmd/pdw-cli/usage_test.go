@@ -244,7 +244,7 @@ func TestUsageExamplesDoNotTeachTheRedundantCallPath(t *testing.T) {
 	}
 }
 
-// The top C17 failure shape in the week to 2026-11-30 was an invented command
+// The top failure shape in the week to 2026-11-30 was an invented command
 // answered with the whole usage text. Relation-listing guesses, `mutate`,
 // `auth` and `start` get a one-line redirect naming the real command.
 func TestInventedListingAndSetupCommandsGetOneLineRedirects(t *testing.T) {

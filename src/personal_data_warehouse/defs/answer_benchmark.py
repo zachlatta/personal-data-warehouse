@@ -20,7 +20,7 @@ from personal_data_warehouse.warehouse import warehouse_from_settings
 ANSWER_BENCHMARK_POSTGRES_LOCK_ID = 8_407_112_990
 #: Evaluated daily; answer_benchmark_due keeps it to the weekly slot unless the
 #: benchmark has fallen behind. Every weekly run from 2026-11-03 to 2026-12-01
-#: failed or was cancelled by a deploy, and a weekly-only schedule left C16
+#: failed or was cancelled by a deploy, and a weekly-only schedule left it
 #: without a result for five weeks.
 ANSWER_BENCHMARK_CRON = "17 6 * * *"
 #: Tuesday, the weekly slot.
@@ -54,7 +54,7 @@ def benchmark_agent_resource(settings) -> AgentResource:
 
 @asset(group_name="search")
 def answer_benchmark(context) -> MaterializeResult:
-    """Grade real questions with the managed agent and persist C16's results."""
+    """Grade real questions with the managed agent and persist the results."""
     settings = load_settings(require_gmail=False, require_agent=True)
     warehouse = warehouse_from_settings(settings)
     try:

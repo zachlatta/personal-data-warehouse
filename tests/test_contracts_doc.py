@@ -87,9 +87,9 @@ def test_every_contract_names_what_holds_it_up() -> None:
     section = _contracts_section(_document())
     contracts = re.findall(r"^- \*\*C(\d+) — ", section, re.M)
     numbers = [int(n) for n in contracts]
-    # C1-C12 are the founding contracts. Later ones keep the number the
-    # 2026-10-27 product vision gave them (C13-C22) and land in any order, so
-    # the list is ascending with gaps rather than contiguous.
+    # C1-C12 are the founding contracts. C13-C22 were the 2026-10-27 product
+    # vision's numbers; two landed and were withdrawn, and none is reused.
+    # Zach's 2026-12-24 contracts start at C23, so the list has a gap.
     assert numbers == sorted(set(numbers)), numbers
     assert set(range(1, 13)) <= set(numbers), numbers
     for block in re.split(r"^- \*\*C\d+ — ", section, flags=re.M)[1:]:

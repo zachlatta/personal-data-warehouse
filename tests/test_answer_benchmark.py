@@ -412,7 +412,7 @@ def _recorded(warehouse: PostgresWarehouse, agent: Any, **overrides: Any):
 def test_an_interrupted_run_keeps_its_answers_and_the_next_run_grades_only_the_rest(
     warehouse: PostgresWarehouse,
 ) -> None:
-    """C16 must survive a deploy.
+    """The benchmark must survive a deploy.
 
     On 2026-11-24 and 2026-12-01 a redeploy cancelled the weekly run at
     question 49 and 23 of 50, and every graded answer was lost because results

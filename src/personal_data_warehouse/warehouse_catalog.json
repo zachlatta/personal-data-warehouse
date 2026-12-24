@@ -2979,7 +2979,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Answer benchmark (C16). Do fresh agents with only PDW answer Zach's real past questions right? Latest completed run: correct and right-source rates, median seconds and PDW calls, contaminated (copied) answers. A run over ten days old reads no_data."
+      "comment": "Answer benchmark. Do fresh agents with only PDW answer Zach's real past questions right? Latest completed run: correct and right-source rates, median seconds and PDW calls, contaminated (copied) answers. A run over ten days old reads no_data."
     },
     {
       "id": "marts_search_benchmark_history",
@@ -3027,7 +3027,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Failure shapes. Failed agent calls to PDW per ISO week by shape (a SQLSTATE and message, a pdw command that does not exist, or kind call_input: a connection call refused for an argument its tool does not take), ranked by sessions; a top-three shape also top three the week before reads failing (contract C17)."
+      "comment": "Failure shapes. Failed agent calls to PDW per ISO week by shape (a SQLSTATE and message, a pdw command that does not exist, or kind call_input: a connection call refused for an argument its tool does not take), ranked by sessions; a top-three shape also top three the week before reads failing."
     },
     {
       "id": "marts_screen_self_audit",

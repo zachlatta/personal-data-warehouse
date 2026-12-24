@@ -122,7 +122,7 @@ that, not from this prose.
   all on `/pipelines`. *Held up by* `PIPELINES` + `TABLE_PIPELINES` and
   `tests/test_pipeline_health.py`, including
   `test_no_pipeline_declares_an_interval_the_collector_cannot_observe`. A source being down
-  and saying so is this contract working; C11/S1–S3 grade the source.
+  and saying so is this contract working; C11/S1–S6 grade the source.
 - **C8 — search is one hybrid path over the timeline, and its quality is measured.** BM25,
   pgvector ANN and a gated literal leg fused by reciprocal rank; embeddings from the
   self-hosted GPU track `timeline.events.seq`. *Held up by* `marts_ops.search_health`
@@ -166,18 +166,30 @@ that, not from this prose.
   linked below. *Held up by* `tests/test_contracts_doc.py` (every test this file names,
   in any section, exists), `test_agents_md_fits_one_sitting` (a byte cap on this file), and
   `test_every_stated_contract_has_a_living_audit_check`.
-- **C16 — an agent with only PDW answers Zach's real questions right.** Past questions with
-  checked gold answers, asked by a fresh agent, graded on answer, cited source, PDW calls and
-  time (90%, median < 60 s, < 6 calls). *Held up by* `marts_ops.answer_benchmark`; see
-  [docs/answer-benchmark.md](docs/answer-benchmark.md).
-- **C17 — agents do not stumble.** SQL-error sessions under 10%, calls to commands that do
-  not exist near zero, and each week's top three failure shapes fixed in the guide or the
-  CLI before the next week. *Held up by* `marts_ops.agent_top_failures` (failed calls by
-  shape per week; a top-three shape left over from the week before reads `failing`) and
-  `test_top_failures_rank_each_week_and_flag_a_shape_left_unfixed`. See
-  [the agent guide doc](docs/agents/agent-guide.md#finding-and-fixing-stumbles).
 
-Three sources carry a contract of their own, because each is where "the pipeline is green"
+The rest are Zach's of 2026-12-24 (C13-C22 stay unused; C16 and C17 were withdrawn). Several
+have a part nothing readable measures: the audit reads "not graded" there and names it.
+
+- **C23 — nothing is sent, changed or deleted in Zach's accounts without his permission**: his
+  approval, or a policy or token he granted. *Held up by* the mutation ledger (`ops.upstream_mutation_*`).
+- **C24 — he sees exactly what he approves or rejects**, on phone and web, fast on a poor
+  connection. *Held up by* `TestEmailEditorAllowListsMatchOnServerWebAndPhone`; not graded.
+- **C25 — what he approves happens, once, in the right thread.** *Held up by* the ledger's outcomes.
+- **C26 — a new direct item alerts his phone once**, looks like its app and opens the right place;
+  nothing read, answered or muted alerts. *Held up by* `marts_ops.notification_health`.
+- **C27 — nothing private is in this public repo**: no secrets, other people's names or personal
+  data, in files or commits. *Held up by* a credential scan and `tests/test_no_agent_output_tracked.py`.
+- **C28 — screen captures keep no incognito tabs or secrets.** *Held up by* the frame readings.
+- **C29 — PDW is an archive: the original app may not exist later.** Each source keeps its full
+  history and original files. *Held up by* the stored-file counts in `marts_files.attachments`.
+- **C30 — everything runs through PDW**: agents sign in only to PDW and reach every connected tool
+  through it. *Held up by* `marts_ops.mcp_connection_health`.
+- **C31 — the entire test suite runs in 30 s or less, ideally 15, without losing coverage.**
+  *Held up by* the time of GitHub's latest run.
+- **C32 — AI enrichment is done by agents using PDW context, not fixed rules, and the same content
+  is never paid for twice.** *Held up by* C5's deduplication test and the week's paid runs.
+
+Six source groups carry a contract of their own, because each is where "the pipeline is green"
 and "the data is right" have come apart:
 
 - **S1 — Slack: every message, DM, group DM, private channel, public channel and thread is
@@ -200,6 +212,10 @@ and "the data is right" have come apart:
   `marts_ops.plaid_item_health`, `marts_ops.simplefin_account_health`,
   `marts_finance.net_worth.staleness`, `marts_finance.position_coverage`, and the
   `receipt_enrichment` heartbeat. See [Finance](docs/agents/finance.md).
+- **S4 — every email, calendar event and contact from all Zach's accounts is synced and current.**
+- **S5 — every text, call and voicemail from the Pixel, iMessage and WhatsApp is synced and current.**
+- **S6 — the full original photos and screenshots from his phones and computers are synced and
+  current.** *S4-S6 held up by* each source's own detector (C11).
 
 Adding a source touches all of these. The step-by-step list, marked by which steps a test
 catches and which fail silently, is [Adding a warehouse source](#adding-a-warehouse-source).
@@ -587,21 +603,9 @@ not in the `docker` group), and the Python env inside the app/Dagster containers
 every project dependency, so a `ModuleNotFoundError` there means you used the wrong
 interpreter, not a broken image.
 
-**A hung run holds a queue slot, and eight slots is one bad deploy away from starving the
-five-minute syncs.** At 14:00Z on 2026-09-09, right after a deploy, seven short jobs
-(gmail, contacts, plaid, drive, `pipeline_health`, slack coverage, whatsapp) started
-together and hung in their step subprocess without logging a line for 3.5 hours, until the
-next deploy cancelled them. `max_concurrent_runs` was 8, so the five-minute Slack freshness
-and timeline syncs were created on schedule and then sat `QUEUED` for up to 46 minutes each
-(create 14:20, start 14:58) — a DM landing-latency spike with every Slack health number
-green, and the second such spike that day after the change-feed episode above. Two things
-now hold it: the frequent jobs carry `dagster/max_runtime` tags well under the global
-four-hour run-monitoring cap (`tests/test_dagster_job_runtime_caps.py`; the cap itself
-stays for the WhatsApp windows and the multi-hour user sync), and the queue allows 12
-concurrent runs on a 28-core host at load 2. Diagnose this shape from the Dagster
-Postgres, not from `marts_ops.*`: `runs.create_timestamp` far behind `to_timestamp(start_time)`
-is a starved queue, and a run whose event log stops at `STEP_WORKER_STARTED` is a hung
-step, not a slow one.
+**A hung run holds a queue slot**, and enough of them starve the five-minute syncs with every
+health number green: how to spot it is in
+[pipeline health](docs/agents/pipeline-health.md#a-hung-run-holds-a-queue-slot).
 
 Coolify management tooling lives in the `sysadmin` repo at `~/dev/zachlatta/sysadmin`:
 

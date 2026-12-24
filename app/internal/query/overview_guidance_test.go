@@ -217,12 +217,12 @@ func TestOverviewGuidanceStaysWithinBudget(t *testing.T) {
 	// events.", "START HERE for screen time."): 10344. 10345 is those three
 	// lines and no more.
 	//
-	// 2026-10-28: contract C17's marts_ops.agent_top_failures, each week's
+	// 2026-10-28: marts_ops.agent_top_failures, each week's
 	// failed agent calls by shape, added one relation line ("Failure
 	// shapes."): 10356. 10360 is that line and no more.
 	//
 	// 2026-10-28: the answer benchmark added the marts_ops.answer_benchmark
-	// line ("Answer benchmark (C16)."): 10386. 10386 is that line and no more.
+	// line ("Answer benchmark."): 10386. 10386 is that line and no more.
 	//
 	// 2026-11-01: scans added the base_scans schema line ("Scans."): 10399.
 	// 10399 is that line and no more.

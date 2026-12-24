@@ -277,8 +277,8 @@ def test_catalog_object_counts_match_the_target_map() -> None:
             # +1 marts: marts_screen_timelapse.active_screens, the frames where
             # a device was in use and what was on them.
             # +1 marts: rolling real-traffic search latency and saturation (C6).
-            # +1 marts: marts_ops.agent_top_failures, failed agent calls by shape (C17).
-            # +1 marts: marts_ops.answer_benchmark, the C16 answer verdict.
+            # +1 marts: marts_ops.agent_top_failures, failed agent calls by shape.
+            # +1 marts: marts_ops.answer_benchmark, the answer verdict.
             # +1 marts: marts_android_screen_time.daily_usage, one row per real
             # Android bucket, because the base table repeats a bucket per upload.
             # +1 marts: marts_ops.source_upstream_health, each source's own
@@ -332,7 +332,7 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # poll ran and succeeded daily.
         # +2 ops: ops.search_request_timings (one row per real search, C6) and
         # ops.search_request_timing_state (its writer's heartbeat).
-        # +1 ops: ops.answer_benchmark_runs, one row of counts per C16 run.
+        # +1 ops: ops.answer_benchmark_runs, one row of counts per run.
         # +1 ops: ops.priority_benchmark_results, the daily C2 measurement.
         # +1 ops: ops.source_upstream_observations, what each source itself
         # says is its newest item (C11).
@@ -355,7 +355,7 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # where a lost gitignored directory cannot take them (C8's stated gap).
         # +1 private: private.app_access_tokens, issued bearer tokens beside the
         # master secret and the single-use cli_authorize codes.
-        # +2 private: private.answer_benchmark_questions and _results, C16's
+        # +2 private: private.answer_benchmark_questions and _results, the
         # real questions, gold answers and the agent's graded answers.
         # +1 private: private.priority_benchmark_labels, the C2 label mirror.
         # +1 private: private.mutation_approval_token_secrets, the hashed claim

@@ -1,6 +1,6 @@
-"""Answer benchmark (contract C16): does an agent with only PDW answer Zach right?
+"""Answer benchmark: does an agent with only PDW answer Zach right?
 
-The other contracts measure the machine -- adapters current, search ranking,
+The contracts measure the machine -- adapters current, search ranking,
 latency. Nothing measured the thing they exist for: whether an agent asked a
 real question gets the right answer. This harness asks a fixed set of real
 questions Zach asked agents before, each with a gold answer checked at its
@@ -67,7 +67,7 @@ EXCLUDED_ADAPTERS = ("agent_session", "agent_session_turn", "muse_file")
 #: One question at a time; a question that takes ten minutes has failed anyway.
 DEFAULT_QUESTION_TIMEOUT_SECONDS = 600
 
-#: C16's proposed targets (vision 2026-10-27, accepted by Zach 2026-10-27).
+#: The measurement's targets (vision 2026-10-27, accepted by Zach 2026-10-27).
 CORRECT_TARGET = 0.90
 MEDIAN_SECONDS_TARGET = 60
 #: "under 6 PDW calls": the median run makes at most five.
@@ -968,7 +968,7 @@ def _run_command(args: argparse.Namespace) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Answer benchmark (contract C16)")
+    parser = argparse.ArgumentParser(description="Answer benchmark")
     sub = parser.add_subparsers(dest="command", required=True)
     for name, text in (
         ("publish", "store the private question file in private.answer_benchmark_questions"),

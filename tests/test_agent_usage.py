@@ -852,7 +852,7 @@ def test_reading_the_conversation_around_a_hit_is_a_read_not_an_invention() -> N
     assert pdw_cli_invocation("pdw context 'gmail_email:z|abc'") == "pdw context"
 
 
-# --- C17: agents do not stumble -------------------------------------------------
+# --- failure shapes: how agents stumble -----------------------------------------
 
 
 def test_a_failure_is_named_by_its_shape_not_its_instance() -> None:
@@ -917,11 +917,11 @@ def test_a_sql_error_needs_a_sqlstate_not_the_digits(warehouse: PostgresWarehous
 
 
 def test_top_failures_rank_each_week_and_flag_a_shape_left_unfixed(warehouse: PostgresWarehouse) -> None:
-    """C17: each week's top three failure shapes are fixed before the next.
+    """The aim: each week's top three failure shapes are fixed before the next.
 
     The collector writes one row per (ISO week, shape) for this week and last;
     the view ranks shapes by sessions within a week and marks a top-three shape
-    that was also top three the week before -- the one thing C17 says must not
+    that was also top three the week before -- the one thing that must not
     happen.
     """
     from personal_data_warehouse.agent_usage import AgentFailureShapeCollector
@@ -983,7 +983,7 @@ def test_top_failures_rank_each_week_and_flag_a_shape_left_unfixed(warehouse: Po
 
 
 def test_an_upstream_call_with_an_unknown_argument_is_a_ranked_failure_shape(warehouse: PostgresWarehouse) -> None:
-    """C17 sees a connection call PDW refused for an argument the tool does not take.
+    """The view ranks a connection call PDW refused for an argument the tool does not take.
 
     `pdw call <connection>__<tool>` and the MCP `connection_call` twin are
     checked against the tool's cached schema; an argument it does not list

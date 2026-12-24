@@ -74,7 +74,7 @@ RIGHT_START_TARGET = 0.6
 SEARCH_FIRST_TARGET = 0.6
 PRIORITY_FILTER_TARGET = 0.4
 SQL_ERROR_SESSION_CEILING = 0.1
-#: Contract C17: each week this many top failure shapes are fixed before the next.
+#: The aim: each week this many top failure shapes are fixed before the next.
 AGENT_TOP_FAILURES = 3
 
 #: Only the call's own CLI error line or MCP error flag qualifies. Quoted
@@ -923,7 +923,7 @@ def _expand_agent_usage_regexes(statement: str) -> str:
 #: Only the call's own error line counts -- a skill or a transcript that QUOTES
 #: the message comes back as a result body, mid-line. In the week of
 #: 2026-11-30, `intelligence__query unknown field "sql"` alone was 100 sessions
-#: and C17 ranked none of it: the view held only SQL errors and invented commands.
+#: and the view ranked none of it: it held only SQL errors and invented commands.
 CLI_CALL_INPUT_ERROR_RE = r"(?:^|\n)(?:STDERR: )?pdw call: invalid_input \(http 400\): (unknown fields? [^\n]*)"
 CALL_INPUT_ERROR_EXPR = (
     "coalesce(CASE WHEN NOT is_mcp THEN substring(result from '{call_input_cli}')"
@@ -933,7 +933,7 @@ CALL_INPUT_ERROR_EXPR = (
 )
 
 
-# Contract C17's evidence: every failed PDW call -- a SQL statement the
+# The failure shapes' evidence: every failed PDW call -- a SQL statement the
 # server answered with a SQLSTATE, a command the CLI does not have, or a
 # connection call refused for an unknown argument (`call_input`) -- since a
 # given instant, with enough of the request and the error to name its shape.
@@ -1116,7 +1116,7 @@ def aggregate_failure_shapes(rows: list[dict[str, Any]]) -> list[AgentFailureSha
 
 
 class AgentFailureShapeCollector:
-    """This week's and last week's failed PDW calls, by shape (contract C17).
+    """This week's and last week's failed PDW calls, by shape.
 
     Each run rewrites both weeks whole from the transcripts, so a late-ingested
     session lands in its week; older weeks stay as history for the view's

@@ -1,4 +1,4 @@
-"""Entry point for the answer benchmark (contract C16)."""
+"""Entry point for the answer benchmark."""
 
 from personal_data_warehouse.answer_benchmark import main
 

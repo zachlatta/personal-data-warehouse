@@ -1,4 +1,4 @@
-"""The pilot has a public-safe telemetry surface and no C16 bypass."""
+"""The pilot has a public-safe telemetry surface and no answer-benchmark bypass."""
 from personal_data_warehouse.postgres import POSTGRES_TABLES, _postgres_type
 from personal_data_warehouse.relations import relation
 
