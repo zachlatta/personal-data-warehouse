@@ -632,6 +632,16 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 					logger.Info("MCP connections re-encrypted under the current secret", "connections", resealed)
 				}()
 			}
+			if ctx != nil {
+				go func() {
+					filled, err := store.BackfillPlainStatus(ctx)
+					if err != nil {
+						logger.Error("MCP connection statuses could not be backfilled", "error", err)
+						return
+					}
+					logger.Info("MCP connection statuses backfilled", "connections", filled)
+				}()
+			}
 			proxy = mcpproxy.New(store, baseURL, nil)
 			proxy.OnAuthorizationFailed(func(connection, cause string) {
 				logger.Warn("MCP connection authorization failed", "connection", connection, "cause", cause)

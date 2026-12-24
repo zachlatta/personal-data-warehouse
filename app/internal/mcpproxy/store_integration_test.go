@@ -100,6 +100,27 @@ func TestPostgresStoreIntegration(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `SELECT status FROM `+store.relation+` WHERE name='skills'`).Scan(&plainStatus); err != nil || plainStatus != "disabled" {
 		t.Fatalf("plain status of a disabled connection = %q (%v)", plainStatus, err)
 	}
+	// A row written before the plain status columns existed has none, so the
+	// health view showed a removed connection as an unknown one. The backfill
+	// gives it the status its sealed payload holds, once.
+	if err := store.Update(ctx, "retired", func(c *record) error { *c = record{Name: "retired", Deleted: true, Version: c.Version}; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE `+store.relation+` SET status='' WHERE name='retired'`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := store.BackfillPlainStatus(ctx); err != nil || n != 1 {
+		t.Fatalf("backfill = %d, %v; want 1", n, err)
+	}
+	if err := store.db.QueryRowContext(ctx, `SELECT status FROM `+store.relation+` WHERE name='retired'`).Scan(&plainStatus); err != nil || plainStatus != "deleted" {
+		t.Fatalf("plain status of a removed connection = %q (%v)", plainStatus, err)
+	}
+	if n, err := store.BackfillPlainStatus(ctx); err != nil || n != 0 {
+		t.Fatalf("second backfill = %d, %v; want 0", n, err)
+	}
+	if _, err := store.db.ExecContext(ctx, `DELETE FROM `+store.relation+` WHERE name='retired'`); err != nil {
+		t.Fatal(err)
+	}
 	if rows, err = store.List(ctx); err != nil {
 		t.Fatal(err)
 	}

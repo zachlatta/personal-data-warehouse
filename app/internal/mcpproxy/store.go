@@ -177,10 +177,24 @@ func (s *PostgresStore) ResealUnderCurrentSecret(ctx context.Context) (int, erro
 	if len(s.boxes) < 2 {
 		return 0, nil
 	}
+	return s.rewriteStale(ctx, `payload <> ''`)
+}
+
+// BackfillPlainStatus fills the plain status of rows last written before that
+// column existed. Removed and disabled connections are never polled, so nothing
+// else rewrites them, and marts_ops.mcp_connection_health listed a connection
+// removed long ago as an unknown one. It returns how many it rewrote.
+func (s *PostgresStore) BackfillPlainStatus(ctx context.Context) (int, error) {
+	return s.rewriteStale(ctx, `payload <> '' AND status = ''`)
+}
+
+// rewriteStale passes the rows matching where through update, which rewrites
+// the ones sealed under a previous secret or whose plain status is out of date.
+func (s *PostgresStore) rewriteStale(ctx context.Context, where string) (int, error) {
 	if err := s.ensure(ctx); err != nil {
 		return 0, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT name FROM `+s.relation+` WHERE payload <> '' ORDER BY name`)
+	rows, err := s.db.QueryContext(ctx, `SELECT name FROM `+s.relation+` WHERE `+where+` ORDER BY name`)
 	if err != nil {
 		return 0, err
 	}
@@ -197,17 +211,17 @@ func (s *PostgresStore) ResealUnderCurrentSecret(ctx context.Context) (int, erro
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
-	resealed := 0
+	rewritten := 0
 	for _, name := range names {
 		changed := false
 		if err := s.update(ctx, name, func(*record) error { return nil }, &changed); err != nil {
-			return resealed, fmt.Errorf("reseal %s: %w", name, err)
+			return rewritten, fmt.Errorf("rewrite %s: %w", name, err)
 		}
 		if changed {
-			resealed++
+			rewritten++
 		}
 	}
-	return resealed, nil
+	return rewritten, nil
 }
 
 func (s *PostgresStore) ensure(ctx context.Context) error {
@@ -265,8 +279,8 @@ func (s *PostgresStore) Update(ctx context.Context, id string, fn func(*record) 
 }
 
 // update runs fn on the connection under its row lock and writes it back if
-// fn changed it or it is still sealed under a previous secret. written, when
-// set, reports whether a row was written.
+// fn changed it, it is still sealed under a previous secret, or its plain
+// status is out of date. written, when set, reports whether a row was written.
 func (s *PostgresStore) update(ctx context.Context, id string, fn func(*record) error, written *bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
@@ -281,8 +295,8 @@ func (s *PostgresStore) update(ctx context.Context, id string, fn func(*record) 
 	if _, err = tx.ExecContext(ctx, `INSERT INTO `+s.relation+` (name) VALUES ($1) ON CONFLICT DO NOTHING`, id); err != nil {
 		return err
 	}
-	var payload string
-	if err = tx.QueryRowContext(ctx, `SELECT payload FROM `+s.relation+` WHERE name=$1 FOR UPDATE`, id).Scan(&payload); err != nil {
+	var payload, storedStatus string
+	if err = tx.QueryRowContext(ctx, `SELECT payload,status FROM `+s.relation+` WHERE name=$1 FOR UPDATE`, id).Scan(&payload, &storedStatus); err != nil {
 		return err
 	}
 	c := record{Name: id}
@@ -313,7 +327,7 @@ func (s *PostgresStore) update(ctx context.Context, id string, fn func(*record) 
 		return err
 	}
 	unchanged := bytes.Equal(before, after) && payload != ""
-	if unchanged && sealedCurrent {
+	if unchanged && sealedCurrent && storedStatus == plainStatus(c) {
 		return tx.Commit()
 	}
 	afterConfig, err := json.Marshal(c.configuration())
