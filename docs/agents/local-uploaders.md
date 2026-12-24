@@ -407,10 +407,63 @@ On the phone (`ssh pichu`): logs and heartbeat in `/data/misc_ce/0/pdw-android-p
 a manual run is `sh /data/adb/modules/pdw-android-photos/bin/android-photos-upload-android`,
 and `pdw ingest android-photos --dry-run --account <email>` lists what would be sent.
 
+## Mac screenshots (`mac_screenshots`)
+
+The screenshots a person takes on a Mac, original files, existing ones included. The periodic
+whole-screen captures are another source ([below](#local-screen-timelapse-upload-scheduler)).
+
+- LaunchAgent label: `com.zachlatta.personal-data-warehouse.mac-screenshots-upload`, every 5
+  minutes; plist in `ops/launchd/`; wrapper `bin/mac-screenshots-upload-launchd`; status helper
+  `bin/mac-screenshots-upload-status`
+- Command: `pdw ingest mac-screenshots` (`app/internal/uploaders/macscreenshots`)
+- Logs: `~/Library/Logs/personal-data-warehouse/mac-screenshots-upload.run.log` and `.heartbeat`;
+  the run heartbeat posts as pipeline `mac_screenshots`
+- Permission: the Desktop and iCloud Drive are protected folders, so `~/.local/bin/pdw` needs the
+  Full Disk Access the other uploaders use. A folder it may not read fails the run.
+
+**What it reads.** The folder macOS is set to save screenshots in
+(`defaults read com.apple.screencapture location`), `~/Desktop`, and the Desktop in iCloud Drive,
+those that exist, or exactly the folders in `MAC_SCREENSHOTS_FOLDERS` (comma-separated, in the
+device runtime's `.env`); a named folder that is missing fails the run. Folders inside them are
+not entered. A file counts when it is an image that macOS marked as a screen capture (the mark
+survives a rename) or that is named like one.
+
+**What it sends.** The file unchanged, to `/ingest/photos/screenshot`, then the shared photo
+envelope: `source = mac_screenshots`, native id = `<device>/<path under the home folder>` (two
+Macs name their screenshots alike). `captured_at` is the wall clock in the file's name. The name
+has no zone, so the offset is the quarter hour that fits the file's creation time, or this
+Mac's own zone when the file was copied here later.
+
+**A screenshot that shows a password, a token or a login code is never stored.** The app reads
+the text in each one before it stores a byte, with the check the periodic captures go through
+([what it withholds](#local-screen-timelapse-upload-scheduler)). A refused file stays on the Mac,
+is `withheld: <kinds>` in the run log and the ledger, and is asked about again only when its bytes
+change: crop it or black the secret out, save, and it is sent. Its envelope is not sent.
+
+**Ledger and backlog.** `mac-screenshots-upload-state.sqlite` keeps the answer for each path. A
+run asks about at most 40 files, newest first, so a first run's backlog drains over several runs,
+and stops at the first failed upload. A file iCloud cannot download is skipped, and the run fails
+so `/pipelines` says so.
+
+**Per-Mac freshness.** Every run posts the newest screenshot the app has not refused, with its
+path. `marts_ops.source_upstream_health` has one `mac_screenshots` row per Mac and reads `late`
+when that exact file has not landed.
+
+`pdw ingest mac-screenshots --dry-run` lists what would be sent and records nothing. Install on
+each Mac, from a development checkout, once the runtime's `.env` there has `MAC_SCREENSHOTS_ACCOUNT`
+(or `PHOTOS_ACCOUNT`):
+
+```bash
+bin/sync-mac-device-runtime <mac>
+plist=com.zachlatta.personal-data-warehouse.mac-screenshots-upload.plist
+scp ops/launchd/$plist <mac>:Library/LaunchAgents/
+ssh <mac> "launchctl bootstrap gui/\$(id -u) Library/LaunchAgents/$plist"
+```
+
 ### Adding a photo source (google_photos Takeout import, manual imports, ...)
 
-The photos pipeline is multi-source by construction: Apple Photos and the Pixel
-(`android_photos`, above) both use it.
+The photos pipeline is multi-source by construction: Apple Photos, the Pixel
+(`android_photos`) and the Macs' screenshots (`mac_screenshots`, both above) use it.
 `PHOTO_SOURCE_RELATIONS` in `src/personal_data_warehouse/relations.py` is THE extension point —
 it drives Drive-ingest routing, the identity runner's scan, and the `marts_photos.files` union.
 To add a source:
@@ -724,10 +777,10 @@ bytes).
 
 **A screen that shows a password, a token or a login code is never stored.** The app checks
 every screenshot and every tree before it writes a byte (`app/internal/screenguard`, called
-from `/ingest/screen-timelapse/file`), so no device and no old client can skip it. The check is
-in the app and not on the device because most frames have no recogniser where they are made (a
-phone or a Kindle uploads its own) and a frame may have no tree at all, or a tree of another
-window than the one that shows the secret.
+from `/ingest/screen-timelapse/file` and `/ingest/photos/screenshot`), so no device and no old
+client can skip it. The check is in the app and not on the device because most frames have no
+recogniser where they are made (a phone or a Kindle uploads its own) and a frame may have no tree
+at all, or a tree of another window than the one that shows the secret.
 
 - **What it reads.** A tree's text, and an image's text through `tesseract` (HEIC and AVIF
   through libheif first), which is why `app/Dockerfile` is Debian and not distroless. Both

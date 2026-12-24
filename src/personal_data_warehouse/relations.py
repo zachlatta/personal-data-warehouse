@@ -128,6 +128,8 @@ PHOTO_SOURCE_RELATIONS: dict[str, str] = {
     # The Pixel's gallery (camera, screenshots, saved images), uploaded from
     # the phone itself by `pdw ingest android-photos`.
     "android_photos": "android_photos_files",
+    # The screenshots taken on the Macs, uploaded by `pdw ingest mac-screenshots`.
+    "mac_screenshots": "mac_screenshots_files",
 }
 
 

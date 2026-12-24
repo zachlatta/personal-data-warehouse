@@ -555,6 +555,21 @@ func (c *Client) UploadGoogleRecorderMetadata(payload map[string]any, recordedAt
 
 // --- photos -----------------------------------------------------------------
 
+// UploadScreenshot posts a screenshot's original bytes as a photo file. The app
+// reads it before it stores it; withheld says why it refused, and is empty when
+// the file is stored and its envelope (UploadPhotoMetadata) may follow.
+func (c *Client) UploadScreenshot(content []byte, capturedAt, extension, contentType string) (stored StoredObject, withheld []string, err error) {
+	payload, err := c.signedPostWithHeaders("/ingest/photos/screenshot", content, contentType, map[string]string{
+		"captured_at": capturedAt, "extension": extension, "content_type": contentType,
+	}, map[string]string{
+		WithheldSupportHeader: WithheldSupportValue,
+	})
+	if err != nil {
+		return StoredObject{}, nil, err
+	}
+	return storedObjectFromPayload(payload), withheldReasons(payload), nil
+}
+
 // UploadPhotoMetadata posts a photo's metadata envelope.
 func (c *Client) UploadPhotoMetadata(payload map[string]any, capturedAt, fileContentSHA256, metadataDedupSHA256 string) (StoredObject, error) {
 	return c.postJSON("/ingest/photos/metadata", payload, map[string]string{

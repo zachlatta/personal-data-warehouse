@@ -78,8 +78,9 @@ and state the window and freshness.
   audio attachments and are transcribed through the voice pipeline).
 - `marts_photos.photos` — one row per deduplicated logical photo with its AI caption;
   `marts_photos.files` every rendition; raw in `base_apple_photos.files` (iPhone, to
-  2026-10-23) and `base_android_photos.files` (the Pixel's camera, screenshots and saved
-  images, from the phone). Search scope `photos` (`self`).
+  2026-10-23), `base_android_photos.files` (the Pixel's camera, screenshots and saved
+  images, from the phone) and `base_mac_screenshots.files` (the screenshots taken on the
+  Macs). Search scope `photos` (`self`).
 - `marts_files.attachments` — one conformed row per attachment from Gmail, WhatsApp,
   iMessage, Android texts, Apple Notes and Slack, with `content_sha256`, `is_stored`,
   `not_stored_reason` and the `storage_*` columns; enrichment text in `derived_enrichment.file_attachment_enrichments`.
@@ -321,10 +322,12 @@ page, so search finds a scan by what it says once that pass has run.
 
 ## Screen timelapse (screenshots: what was on a screen)
 
-**Read periodic and phone screenshots through PDW, not over SSH to slowking:**
-- **Phone screenshots** (Pixel screenshots) land in `marts_photos.photos` (raw in
-  `base_android_photos.files`), priority `self`, search scope `photos`. Manual Mac
-  `Screenshot *.png` files are not ingested into PDW.
+**Read screenshots through PDW, not over SSH to slowking:**
+- **Screenshots he took**, on the Pixel (raw in `base_android_photos.files`) and on the
+  Macs (the original `Screenshot *.png`, raw in `base_mac_screenshots.files`, with the
+  computer in `raw_metadata_json->'mac_record'->>'device'`), land in `marts_photos.photos`,
+  priority `self`, search scope `photos`. A Mac screenshot that shows a password, a token or
+  a login code is refused and stays on that Mac: PDW has no row for it.
 - **Periodic whole-screen captures** (about once a minute while unlocked and in use:
   Mac, Pixel, and historical iPhone) land in PDW within minutes.
 

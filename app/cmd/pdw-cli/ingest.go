@@ -20,6 +20,7 @@ import (
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/applenotes"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/browserhistory"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/googlerecorder"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/macscreenshots"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/manualfinance"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/muse"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/openwhoop"
@@ -60,6 +61,7 @@ var ingestSources = map[string]localCommand{
 	"android-location":        androidlocation.Run,
 	"android-photos":          androidphotos.Run,
 	"android-screen-time":     androidscreentime.Run,
+	"mac-screenshots":         macscreenshots.Run,
 	"google-recorder":         googlerecorder.Run,
 	"android-call-recordings": androidcallrecordings.Run,
 	"android-voicemails":      androidvoicemails.Run,
@@ -110,6 +112,7 @@ SOURCES
   android-notifications  Upload the notifications the Pixel receives (run as root on it)
   android-messages Upload the texts (SMS, MMS, RCS) the Pixel sends and receives (run as root on it)
   android-photos   Upload the Pixel's photos and videos: camera, screenshots, saved images (run as root on it)
+  mac-screenshots  Upload the screenshots taken on this Mac, through the app's check for passwords, tokens and login codes
   android-location Collect approximate network location and upload its offline queue (root on Android)
   android-screen-time  Upload an Android device's screen time: app usage, screen and lock events (run as root on it)
   openwhoop        Upload the OpenWhoop app's WHOOP strap data: 1 Hz heart rate, RR intervals (root on the Pixel)

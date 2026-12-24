@@ -139,6 +139,9 @@ type ingestArtifact struct {
 	isJSON       bool
 	skipExisting bool
 	build        func(q url.Values, sha string, now time.Time) (ingestBuildResult, error)
+	// guarded bodies are images of a screen: the screen guard reads each one
+	// first, and one that shows a secret is never stored.
+	guarded bool
 	// notifyChannel, when set, is a Postgres NOTIFY channel told about every
 	// stored object, to wake a resident worker instead of leaving the object
 	// for the next sensor tick.
@@ -193,6 +196,7 @@ type ingestService struct {
 	maxBytes  int64
 	now       func() time.Time
 	logger    *slog.Logger
+	guard     screenImageGuard // checks every guarded artifact; nil refuses them
 	// notify sends a Postgres NOTIFY; nil when the app has no database.
 	notify func(ctx context.Context, channel, payload string) error
 }
@@ -315,6 +319,12 @@ func (svc *ingestService) handler() http.Handler {
 			actualSHA = hex.EncodeToString(sha256Sum(body))
 		}
 		store := svc.stores[artifact.sourceSlug]
+		if artifact.guarded {
+			kinds, err := checkScreenImage(r.Context(), svc.guard, body, built.contentType)
+			if screenRefused(w, r, svc.logger, kinds, err, "endpoint", endpoint) {
+				return
+			}
+		}
 		var stored objectstore.StoredObject
 		if artifact.isJSON {
 			stored, err = store.PutJSON(r.Context(), objectstore.PutJSONInput{
@@ -818,6 +828,31 @@ func ingestArtifacts() []ingestArtifact {
 			},
 		},
 		// --- photos: resumable file session + JSON metadata envelope ----------
+		{
+			// A screenshot, unlike a photo, comes through the app so that the
+			// screen guard reads it before a byte is stored; the resumable
+			// session sends bytes straight to Drive.
+			endpoint:   "/ingest/photos/screenshot",
+			sourceSlug: "photos",
+			kind:       "photo_file",
+			guarded:    true,
+			build: func(q url.Values, sha string, now time.Time) (ingestBuildResult, error) {
+				capturedAt, err := parseTimestamp(q.Get("captured_at"))
+				if err != nil {
+					return ingestBuildResult{}, fmt.Errorf("invalid captured_at: %w", err)
+				}
+				extension, contentType := q.Get("extension"), q.Get("content_type")
+				if !fileExtensionPattern.MatchString(extension) {
+					return ingestBuildResult{}, fmt.Errorf("invalid extension")
+				}
+				if !strings.HasPrefix(contentType, "image/") {
+					return ingestBuildResult{}, fmt.Errorf("content_type must be an image")
+				}
+				key := fmt.Sprintf("photos/inbox/%04d/%02d/%s-%s%s",
+					capturedAt.Year(), int(capturedAt.Month()), capturedAt.Format("2006-01-02"), sha, extension)
+				return ingestBuildResult{objectKey: key, contentType: contentType, appProperties: map[string]string{}}, nil
+			},
+		},
 		{
 			endpoint:   "/ingest/photos/metadata",
 			sourceSlug: "photos",

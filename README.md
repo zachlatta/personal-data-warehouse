@@ -29,6 +29,10 @@ Current ingestion path:
   `pdw ingest android-photos` as root seconds after a shot or screenshot, posting the
   file and a photo envelope to `/ingest/photos/*`; Dagster promotes them into
   `base_android_photos.files`, and photo identity merges them with every other photo source.
+- Mac screenshots use the shared photo path too: a LaunchAgent on each Mac runs
+  `pdw ingest mac-screenshots`, posting each original file to `/ingest/photos/screenshot`,
+  where the app refuses one that shows a password, a token or a login code; Dagster promotes
+  the rest into `base_mac_screenshots.files`.
 - Apple Notes use the same two-stage local Mac path: a LaunchAgent snapshots the local Notes
   SQLite store, posts immutable note revision payloads to the app, and Dagster ingests the
   app-written Drive objects.

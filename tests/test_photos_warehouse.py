@@ -140,6 +140,7 @@ def test_photo_source_registry_shape():
     assert PHOTO_SOURCE_RELATIONS == {
         "apple_photos": "apple_photos_files",
         "android_photos": "android_photos_files",
+        "mac_screenshots": "mac_screenshots_files",
     }
     for source, table in PHOTO_SOURCE_RELATIONS.items():
         spec = POSTGRES_TABLES[table]
@@ -151,6 +152,7 @@ def test_photo_source_registry_shape():
 def test_photo_relations_are_registered():
     assert "base_apple_photos" in BASE_SCHEMAS
     assert "base_android_photos" in BASE_SCHEMAS
+    assert "base_mac_screenshots" in BASE_SCHEMAS
     assert (relation("android_photos_files").schema, relation("android_photos_files").name) == ("base_android_photos", "files")
     assert "derived_photos" in DERIVED_SCHEMAS
     assert (relation("apple_photos_files").schema, relation("apple_photos_files").name) == ("base_apple_photos", "files")

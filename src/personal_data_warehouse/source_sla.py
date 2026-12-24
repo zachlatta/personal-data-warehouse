@@ -498,6 +498,21 @@ SOURCE_UPSTREAM_CHECKS: tuple[UpstreamCheck, ...] = (
         observation_interval=3 * 24 * HOUR,
     ),
     UpstreamCheck(
+        pipeline="mac_screenshots",
+        scope="account/device",
+        evidence=(
+            "the screenshot folders on each Mac: the newest file the app has not refused,"
+            " and its path, every uploader run"
+        ),
+        # The exact file by its native id (device and path): present means it
+        # landed, and then the observation's own time stands in for PDW's.
+        pdw_newest_sql="""(SELECT o.upstream_newest_at FROM @mac_screenshots_files f
+            WHERE f.source = 'mac_screenshots' AND f.account = split_part(o.scope, '/', 1)
+              AND f.source_native_id = o.upstream_newest_id LIMIT 1)""",
+        tolerance=HOUR,
+        observation_interval=2 * HOUR,
+    ),
+    UpstreamCheck(
         pipeline="android_messages",
         scope="account/device",
         evidence="bugle_db on the phone: the newest received_timestamp, every uploader run",
@@ -582,6 +597,7 @@ SOURCE_UPSTREAM_INPUT_TABLES: tuple[str, ...] = (
     "browser_history_visits",
     "x_posts",
     "android_photos_files",
+    "mac_screenshots_files",
     "android_messages",
     "android_screen_time_events",
     "openwhoop_hr_samples",

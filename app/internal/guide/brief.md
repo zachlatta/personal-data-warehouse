@@ -89,7 +89,7 @@ Not commands: `pdw query` (`pdw sql`), `pdw tables`/`pdw schemas` (`pdw schema`)
   A mutation's status: `ops.upstream_mutation_requests.id` (not `request_id`), with `context_json`
   and `result_json`; its operations carry `request_id` and the type in `operation`.
 
-- **Screenshots (through PDW, not SSH):** phone screenshots → {{if .CLI}}`pdw search --source photos`{{else}}`search` `sources: ["photos"]`{{end}} / `marts_photos.photos` (`thumbnail_storage_file_id`); periodic frames (Mac & phone) → {{if .CLI}}`pdw search --source screen_timelapse` (omit `--priority` — frames are `noise`){{else}}`search` `sources: ["screen_timelapse"]` (omit `priorities` — frames are `noise`){{end}} or `marts_screen_timelapse.active_screens` (`preview_storage_file_id`); raw `base_screen_timelapse.screenshots`; view bytes via {{if .CLI}}`pdw call get_object --data '{"storage_file_id":"<id>"}' --save x.png`{{else}}`get_object` `{"storage_file_id":"<id>","inline":true}`{{end}}. (Manual Mac PNGs are not in PDW.)
+- **Screenshots (through PDW, not SSH):** phone & Mac screenshots → {{if .CLI}}`pdw search --source photos`{{else}}`search` `sources: ["photos"]`{{end}} / `marts_photos.photos` (`thumbnail_storage_file_id`); periodic frames (Mac & phone) → {{if .CLI}}`pdw search --source screen_timelapse` (omit `--priority` — frames are `noise`){{else}}`search` `sources: ["screen_timelapse"]` (omit `priorities` — frames are `noise`){{end}} or `marts_screen_timelapse.active_screens` (`preview_storage_file_id`); raw `base_screen_timelapse.screenshots`; view bytes via {{if .CLI}}`pdw call get_object --data '{"storage_file_id":"<id>"}' --save x.png`{{else}}`get_object` `{"storage_file_id":"<id>","inline":true}`{{end}}. Secrets are withheld.
 
 ## Where things live
 

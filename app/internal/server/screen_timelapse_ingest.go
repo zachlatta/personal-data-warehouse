@@ -106,10 +106,14 @@ func (svc *screenTimelapseIngestService) checkScreen(ctx context.Context, kind t
 	if kind == timelapsefiles.AccessibilityTree {
 		return screenguard.ScanTree(body), nil
 	}
-	if svc.guard == nil {
+	return checkScreenImage(ctx, svc.guard, body, mimeType)
+}
+
+func checkScreenImage(ctx context.Context, guard screenImageGuard, body []byte, mimeType string) ([]screenguard.Kind, error) {
+	if guard == nil {
 		return nil, screenguard.ErrUnavailable
 	}
-	return svc.guard.CheckImage(ctx, body, mimeType)
+	return guard.CheckImage(ctx, body, mimeType)
 }
 
 func (svc *screenTimelapseIngestService) handler() http.Handler {

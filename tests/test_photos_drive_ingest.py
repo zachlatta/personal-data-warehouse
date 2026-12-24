@@ -153,6 +153,16 @@ def test_the_pixels_envelopes_route_to_their_own_table_at_the_right_instant() ->
     assert metadata_to_row(without, ingested_at=ingested_at)["captured_at"] == expected
 
 
+def test_a_macs_envelopes_route_to_their_own_table_at_the_right_instant() -> None:
+    """pdw ingest mac-screenshots sends the wall clock in the file's name with the
+    zone the Mac was in."""
+    shot = {**envelope(), "source": "mac_screenshots"}
+    assert photo_source_table(shot) == "mac_screenshots_files"
+    shot = {**shot, "file": {**shot["file"], "captured_at": "2026-05-20T14:41:43", "capture_tz_offset": "-04:00"}}
+    row = metadata_to_row(shot, ingested_at=datetime(2026, 5, 21, tzinfo=UTC))
+    assert row["captured_at"] == datetime(2026, 5, 20, 18, 41, 43, tzinfo=UTC)
+
+
 def test_metadata_to_row_maps_envelope_and_rewrites_library_keys() -> None:
     payload = attach_storage_context(
         envelope(), metadata_listing=_metadata_listing(), file_listing=_file_listing()

@@ -51,6 +51,7 @@ WRAPPERS: dict[str, tuple[str, str | None]] = {
     "browser-history-upload-launchd": ('"$PDW" ingest browser-history --mode incremental', "browser_history"),
     "x-upload-launchd": ('"$PDW" ingest x --mode incremental', "x"),
     "screen-timelapse-upload-launchd": ('"$PDW" ingest screen-timelapse', "screen_timelapse"),
+    "mac-screenshots-upload-launchd": ('"$PDW" ingest mac-screenshots', "mac_screenshots"),
     "screen-timelapse-upload-android": ('"$PDW" ingest screen-timelapse', "screen_timelapse"),
     "apple-notes-upload-launchd": ('"$PDW" ingest apple-notes --mode incremental', "apple_notes"),
     "voice-memos-upload-launchd": ('"$PDW" ingest voice-memos --mode incremental', "apple_voice_memos"),
@@ -77,6 +78,7 @@ LAUNCH_AGENTS: dict[str, tuple[str, bool]] = {
     "browser-history-upload": ("browser-history-upload-launchd", False),
     "x-upload": ("x-upload-launchd", False),
     "screen-timelapse-upload": ("screen-timelapse-upload-launchd", False),
+    "mac-screenshots-upload": ("mac-screenshots-upload-launchd", False),
     "apple-notes-upload": ("apple-notes-upload-launchd", False),
     "voice-memos-upload": ("voice-memos-upload-launchd", False),
     "photos-upload": ("photos-upload-launchd", False),
@@ -156,7 +158,7 @@ def test_uploaders_run_every_five_minutes_and_photos_every_thirty() -> None:
         with (LAUNCHD / f"com.zachlatta.personal-data-warehouse.{label}.plist").open("rb") as handle:
             return plistlib.load(handle)["StartInterval"]
 
-    for label in ("apple-contacts-upload", "apple-messages-upload", "apple-notes-upload", "voice-memos-upload", "screen-timelapse-upload"):
+    for label in ("apple-contacts-upload", "apple-messages-upload", "apple-notes-upload", "voice-memos-upload", "screen-timelapse-upload", "mac-screenshots-upload"):
         assert interval(label) == 300, label
     assert interval("photos-upload") == 1800
     # History lands in the browser's own database continuously; fifteen

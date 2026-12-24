@@ -1101,6 +1101,28 @@ PIPELINES: tuple[Pipeline, ...] = (
         detector=SOURCE_UPSTREAM_HEALTH_VIEW,
     ),
     _source(
+        "mac_screenshots",
+        "Mac screenshots",
+        cadence="uploader every 5 min on each Mac",
+        transport=(
+            "Mac LaunchAgent → pdw ingest mac-screenshots (the screenshot folders)"
+            " → /ingest/photos/screenshot, checked for secrets first → Drive inbox → Dagster"
+        ),
+        data=None,
+        basis=(
+            "no expectation: a screenshot exists only when someone takes one, so a"
+            " quiet month is not an outage. The detector is each Mac's own newest"
+            " screenshot, which must have landed, and the run heartbeat"
+        ),
+        note=(
+            "run heartbeat posted by bin/mac-screenshots-upload-launchd on each Mac; a"
+            " screenshot the app refused (a password, a token, a login code) stays on the Mac"
+        ),
+        run=UPLOADER_RUN_INTERVAL,
+        state=_uploader_heartbeat("mac_screenshots"),
+        detector=SOURCE_UPSTREAM_HEALTH_VIEW,
+    ),
+    _source(
         "android_notifications",
         "Android notifications (Pixel)",
         cadence="uploader within ~30 s of each notification, every 5 min as the floor",
@@ -2379,6 +2401,7 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
     # Photos
     "apple_photos_files": _data("apple_photos", "ingested_at", "captured_at"),
     "android_photos_files": _data("android_photos", "ingested_at", "captured_at"),
+    "mac_screenshots_files": _data("mac_screenshots", "ingested_at", "captured_at"),
     "photo_assets": _data("photo_identity", "updated_at", "capture_ts"),
     "photo_asset_files": _support("photo_identity", "created_at"),
     "media_fingerprints": _support("photo_identity", "created_at", note="perceptual-hash cache"),

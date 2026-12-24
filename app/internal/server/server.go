@@ -504,6 +504,7 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 				logger.Error("screen images will be refused", "error", gerr.Error())
 			}
 		}()
+		ingestSvc.guard = screenGuard
 		mux.Handle(ingestPathPrefix, ingestSvc.handler())
 		logger.Info("client upload ingestion enabled", "endpoints", len(ingestSvc.artifacts))
 		// The screen timelapse writes its row with its bytes, so it needs both

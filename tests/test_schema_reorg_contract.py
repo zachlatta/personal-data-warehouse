@@ -220,7 +220,8 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # +1 base: base_intelligence.devboxes, burst dev box lifecycle (C11).
         # +2 base: base_whoop_private.heart_rate_seconds/.heart_rate_second_hours,
         # WHOOP's one-second heart rate and which hours of it were asked for.
-        "base": 130,
+        # +1 base: base_mac_screenshots.files, the screenshots taken on the Macs.
+        "base": 131,
         # +1 derived / +1 marts: derived_slack.file_fingerprints and its
         # marts_slack.image_fingerprints read view (Slack image identification).
         # +5 derived: derived_search.chunk_vectors and its four adapter

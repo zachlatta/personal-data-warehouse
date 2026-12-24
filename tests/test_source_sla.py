@@ -106,7 +106,7 @@ def test_pollers_and_device_uploaders_compare_with_the_source_not_their_own_hear
         "claude_desktop", "comma", "alice_voice_recordings",
         "claude_code", "codex", "openclaw", "pi", "muse_code", "argon", "muse",
         "apple_contacts", "apple_notes", "browser_history", "x",
-        "android_photos", "android_messages", "android_screen_time", "openwhoop",
+        "android_photos", "android_messages", "android_screen_time", "openwhoop", "mac_screenshots",
     ):
         assert PIPELINES_BY_ID[pipeline].detector == SOURCE_UPSTREAM_HEALTH_VIEW, pipeline
 
@@ -372,6 +372,10 @@ def test_the_device_uploaders_lookups_read_what_landed(warehouse):
         " VALUES ('android_photos', 'a@x.test', 'DCIM/Camera/PXL_1.jpg', 'sha')"
     )
     warehouse._command(
+        "INSERT INTO @mac_screenshots_files (source, account, source_native_id, content_sha256)"
+        " VALUES ('mac_screenshots', 'a@x.test', 'laptop/Desktop/Screenshot 1.png', 'sha')"
+    )
+    warehouse._command(
         "INSERT INTO @apple_contact_cards (source, account, source_kind, address_book_id, card_id, source_updated_at)"
         " VALUES ('apple_contacts', 'a@x.test', 'apple_contacts', 'local', 'c1', %s)",
         (at,),
@@ -384,6 +388,7 @@ def test_the_device_uploaders_lookups_read_what_landed(warehouse):
     for pipeline, scope, newest_id in (
         ("claude_code", "a@x.test/mew-dev", "s1"),
         ("android_photos", "a@x.test", "DCIM/Camera/PXL_1.jpg"),
+        ("mac_screenshots", "a@x.test/laptop", "laptop/Desktop/Screenshot 1.png"),
         ("apple_contacts", "a@x.test", "c1"),
         ("android_screen_time", "a@x.test/pichu", "k1"),
     ):
@@ -391,11 +396,16 @@ def test_the_device_uploaders_lookups_read_what_landed(warehouse):
     # The device holds a session PDW has none of, two hours old: late.
     _observe(warehouse, "codex", "a@x.test/mew-dev", newest_at=now - timedelta(hours=2), newest_id="s9",
              observed_at=now)
+    # Each Mac is its own row: the other one's newest screenshot did not land.
+    _observe(warehouse, "mac_screenshots", "a@x.test/desktop", newest_at=now - timedelta(hours=2),
+             newest_id="desktop/Desktop/Screenshot 1.png", observed_at=now)
     rows = _health(warehouse)
     for key in (("claude_code", "a@x.test/mew-dev"), ("android_photos", "a@x.test"),
+                ("mac_screenshots", "a@x.test/laptop"),
                 ("apple_contacts", "a@x.test"), ("android_screen_time", "a@x.test/pichu")):
         assert (rows[key]["status"], rows[key]["landed"]) == ("ok", 1), key
     assert rows[("codex", "a@x.test/mew-dev")]["status"] == "late"
+    assert rows[("mac_screenshots", "a@x.test/desktop")]["status"] == "late"
 
 
 def test_openwhoop_fails_when_the_phones_samples_have_not_landed_for_two_hours(warehouse):

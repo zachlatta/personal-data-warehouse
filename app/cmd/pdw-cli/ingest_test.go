@@ -64,7 +64,7 @@ func isolatedEnv(t *testing.T, extra map[string]string) func(string) string {
 func TestIngestSourceTableIsExactlyTheNativeUploaders(t *testing.T) {
 	want := []string{
 		"agent-sessions", "android-call-recordings", "android-location", "android-messages", "android-notifications", "android-photos", "android-screen-time", "android-voicemails", "apple-contacts", "apple-messages", "apple-notes",
-		"apple-photos", "browser-history", "google-recorder", "manual-finance", "muse", "openwhoop", "plaid", "scanner", "screen-timelapse", "voice-memos", "x",
+		"apple-photos", "browser-history", "google-recorder", "mac-screenshots", "manual-finance", "muse", "openwhoop", "plaid", "scanner", "screen-timelapse", "voice-memos", "x",
 	}
 	var got []string
 	for name, run := range ingestSources {
@@ -138,7 +138,7 @@ func TestIngestUnknownSourceErrors(t *testing.T) {
 	if !strings.Contains(errOut.String(), "bogus") {
 		t.Fatalf("stderr should name the bad source: %s", errOut.String())
 	}
-	for _, s := range []string{"voice-memos", "apple-notes", "apple-messages", "agent-sessions", "claude-desktop", "plaid", "apple-photos", "manual-finance", "apple-contacts", "browser-history", "screen-timelapse", "google-recorder", "android-notifications", "android-messages", "android-screen-time", "android-location", "android-photos", "x"} {
+	for _, s := range []string{"voice-memos", "apple-notes", "apple-messages", "agent-sessions", "claude-desktop", "plaid", "apple-photos", "manual-finance", "apple-contacts", "browser-history", "screen-timelapse", "google-recorder", "android-notifications", "android-messages", "android-screen-time", "android-location", "android-photos", "mac-screenshots", "x"} {
 		if !strings.Contains(errOut.String(), s) {
 			t.Fatalf("stderr should list valid source %q: %s", s, errOut.String())
 		}

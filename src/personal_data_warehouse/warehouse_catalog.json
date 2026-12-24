@@ -135,6 +135,14 @@
       "comment": "Pixel photos."
     },
     {
+      "name": "base_mac_screenshots",
+      "layer": "base",
+      "domain": "mac_screenshots",
+      "discoverable": true,
+      "query_access": "public",
+      "comment": "Mac screenshots."
+    },
+    {
       "name": "base_apple_photos",
       "layer": "base",
       "domain": "apple_photos",
@@ -1244,6 +1252,18 @@
       "query_access": "public",
       "secret": false,
       "comment": "Pixel photo files. One row per (file path, bytes) the phone uploaded: camera shots, screenshots and saved images, with MediaStore's row and the camera's EXIF in raw_metadata_json->'android_record'. One logical photo per row is in marts_photos.photos."
+    },
+    {
+      "id": "mac_screenshots_files",
+      "kind": "table",
+      "layer": "base",
+      "domain": "mac_screenshots",
+      "schema": "base_mac_screenshots",
+      "name": "files",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Mac screenshot files. One row per (device and path, bytes): the original file of each screenshot taken on a Mac, with the device in raw_metadata_json->'mac_record'. One that showed a password, a token or a login code was refused and is only on the Mac. One logical photo per row is in marts_photos.photos."
     },
     {
       "id": "alice_voice_recordings",

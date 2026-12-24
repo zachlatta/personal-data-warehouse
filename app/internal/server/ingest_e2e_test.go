@@ -222,6 +222,7 @@ func e2eService(t *testing.T, driveURL string) *ingestService {
 	if err != nil || svc == nil {
 		t.Fatalf("newIngestService svc=%v err=%v", svc, err)
 	}
+	svc.guard = &fakeScreenGuard{}
 	return svc
 }
 
@@ -262,6 +263,7 @@ func e2eCases() []e2eCase {
 	financeDedupSHA := sha([]byte("manual|z@x.test|" + statementSHA + "|" + statementSHA))
 	museBlob := []byte("muse-podcast-bytes")
 	museSHA := sha(museBlob)
+	screenshot := []byte("png-bytes")
 	return []e2eCase{
 		{
 			name: "muse/file", endpoint: "/ingest/muse/file", body: museBlob,
@@ -382,6 +384,12 @@ func e2eCases() []e2eCase {
 			},
 			wantName: "2024-01-02-" + audioSHA + ".json", wantMime: "application/json",
 			wantProps: map[string]string{"pdw_kind": "android_voicemails_metadata", "pdw_source": "android_voicemails", "audio_content_sha256": recorderDedupSHA},
+		},
+		{
+			name: "photos/screenshot", endpoint: "/ingest/photos/screenshot", body: screenshot,
+			extra:    url.Values{"captured_at": {"2026-06-01T14:30:00"}, "extension": {".png"}, "content_type": {"image/png"}},
+			wantName: "2026-06-01-" + sha(screenshot) + ".png", wantMime: "image/png",
+			wantProps: map[string]string{"pdw_kind": "photo_file", "pdw_source": "photos"},
 		},
 		{
 			name: "photos/metadata", endpoint: "/ingest/photos/metadata", body: photoMeta,
@@ -635,6 +643,10 @@ func TestIngestEndToEndGoClient(t *testing.T) {
 		}},
 		{"photos/file", func() (ingestclient.StoredObject, error) {
 			return client.UploadPhotoFile(photoPath, "2026-06-01T14:30:00", ".heic", "image/heic", photoSHA)
+		}},
+		{"photos/screenshot", func() (ingestclient.StoredObject, error) {
+			stored, _, err := client.UploadScreenshot([]byte("png-bytes"), "2026-06-01T14:30:00", ".png", "image/png")
+			return stored, err
 		}},
 		{"photos/metadata", func() (ingestclient.StoredObject, error) {
 			return client.UploadPhotoMetadata(map[string]any{"schema_version": 1, "source": "apple_photos"},

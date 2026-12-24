@@ -605,3 +605,22 @@ func TestUploadScreenTimelapseSendsWithheldSupportHeaderAndDoesNotRetry422(t *te
 		t.Fatalf("422 must not be retried, got %d attempts", attempts)
 	}
 }
+
+func TestUploadScreenshotSendsWithheldSupportHeader(t *testing.T) {
+	app := &fakeApp{handler: func(w http.ResponseWriter, r *http.Request, body []byte) bool {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"withheld": true, "reasons": []string{"login code"}})
+		return true
+	}}
+	client, _ := newTestClient(t, app)
+	_, withheld, err := client.UploadScreenshot([]byte("png-bytes"), "2026-05-20T18:41:43", ".png", "image/png")
+	if err != nil {
+		t.Fatalf("withheld screenshot upload returned error: %v", err)
+	}
+	if got := app.last().Headers.Get(WithheldSupportHeader); got != WithheldSupportValue {
+		t.Fatalf("%s = %q, want %q", WithheldSupportHeader, got, WithheldSupportValue)
+	}
+	if len(withheld) != 1 || withheld[0] != "login code" {
+		t.Fatalf("withheld = %v", withheld)
+	}
+}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,7 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zachlatta/personal-data-warehouse/app/internal/ingestclient"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/objectstore"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/screenguard"
 )
 
 // capturingStore records the last PutFile/PutJSON input and returns a canned
@@ -135,8 +138,16 @@ func signedIngestTarget(endpoint string, body []byte, extra url.Values) string {
 
 func postIngest(t *testing.T, svc *ingestService, target string, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
+	return postIngestWithHeaders(t, svc, target, body, nil)
+}
+
+func postIngestWithHeaders(t *testing.T, svc *ingestService, target string, body []byte, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, target, bytesReader(body))
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 	svc.handler().ServeHTTP(rec, req)
 	return rec
 }
@@ -813,6 +824,69 @@ func TestIngestPhotosResumableFileAndMetadataKeys(t *testing.T) {
 	}
 	if string(pj.Payload) != string(meta) {
 		t.Fatalf("metadata payload = %q", pj.Payload)
+	}
+}
+
+// A screenshot joins the photo pipeline through the screen guard: its original
+// bytes are stored where a photo's are, or not at all.
+func TestIngestScreenshotIsStoredOnlyOnceTheGuardClearsIt(t *testing.T) {
+	const endpoint = "/ingest/photos/screenshot"
+	body := []byte("png-bytes")
+	params := url.Values{"captured_at": {"2026-05-20T18:41:43"}, "extension": {".png"}, "content_type": {"image/png"}}
+	post := func(guard screenImageGuard, params url.Values, headers map[string]string) (*httptest.ResponseRecorder, *capturingStore) {
+		svc, stores := ingestTestService()
+		svc.guard = guard
+		return postIngestWithHeaders(t, svc, signedIngestTarget(endpoint, body, params), body, headers), stores["photos"]
+	}
+	rec, store := post(&fakeScreenGuard{}, params, nil)
+	if rec.Code != http.StatusOK || store.lastFile == nil {
+		t.Fatalf("status = %d, %s", rec.Code, rec.Body.String())
+	}
+	if put := store.lastFile; put.ObjectKey != "photos/inbox/2026/05/2026-05-20-"+sha256Hex(body)+".png" ||
+		put.Kind != "photo_file" || put.ContentType != "image/png" || !bytes.Equal(put.Content, body) {
+		t.Fatalf("put = %+v", put)
+	}
+	// New client advertising withheld support receives HTTP 200 with reasons.
+	rec, store = post(&fakeScreenGuard{kinds: []screenguard.Kind{screenguard.LoginCode}}, params, withheldSupportHeaders)
+	if want := `{"reasons":["login code"],"withheld":true}`; rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != want || store.lastFile != nil {
+		t.Fatalf("a secret (new client): status = %d, %s, put = %+v", rec.Code, rec.Body.String(), store.lastFile)
+	}
+	// Old client without withheld support receives non-retryable HTTP 422, nothing stored, no reasons/secrets.
+	for name, headers := range map[string]map[string]string{
+		"missing header":     nil,
+		"unsupported header": {ingestclient.WithheldSupportHeader: "0"},
+	} {
+		rec, store = post(&fakeScreenGuard{kinds: []screenguard.Kind{screenguard.LoginCode}}, params, headers)
+		if rec.Code != http.StatusUnprocessableEntity || store.lastFile != nil {
+			t.Fatalf("%s: status = %d, body = %q, put = %+v", name, rec.Code, rec.Body.String(), store.lastFile)
+		}
+		var resp map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("%s: decode body: %v", name, err)
+		}
+		if _, hasErr := resp["error"].(string); !hasErr {
+			t.Fatalf("%s: missing error field: %v", name, resp)
+		}
+		if _, hasWithheld := resp["withheld"]; hasWithheld {
+			t.Fatalf("%s: 422 must not include withheld: %v", name, resp)
+		}
+		if _, hasReasons := resp["reasons"]; hasReasons || strings.Contains(rec.Body.String(), "login code") {
+			t.Fatalf("%s: 422 must not include reasons: %s", name, rec.Body.String())
+		}
+	}
+	for name, guard := range map[string]screenImageGuard{"no guard": nil, "a failing guard": &fakeScreenGuard{err: errors.New("exec failed")}} {
+		if rec, store = post(guard, params, withheldSupportHeaders); rec.Code != http.StatusServiceUnavailable || store.lastFile != nil {
+			t.Fatalf("%s: status = %d, put = %+v", name, rec.Code, store.lastFile)
+		}
+	}
+	for _, bad := range []url.Values{
+		{"captured_at": {"yesterday"}, "extension": {".png"}, "content_type": {"image/png"}},
+		{"captured_at": {"2026-05-20T18:41:43"}, "extension": {"/../x"}, "content_type": {"image/png"}},
+		{"captured_at": {"2026-05-20T18:41:43"}, "extension": {".mov"}, "content_type": {"video/quicktime"}},
+	} {
+		if rec, store = post(&fakeScreenGuard{}, bad, withheldSupportHeaders); rec.Code != http.StatusBadRequest || store.lastFile != nil {
+			t.Fatalf("%v: status = %d, put = %+v", bad, rec.Code, store.lastFile)
+		}
 	}
 }
 

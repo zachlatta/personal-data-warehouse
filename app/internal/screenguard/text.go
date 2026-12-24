@@ -3,9 +3,10 @@
 // may one that cannot be checked: when the guard is unsure, it withholds.
 //
 // The app runs it on every screen image and accessibility tree before a byte
-// is stored (server/screen_timelapse_ingest.go),
-// so no device and no old client can skip it. The uploader runs the tree half
-// first, on the device, so a moment whose tree shows a secret never leaves it.
+// is stored (server/screen_timelapse_ingest.go and the guarded
+// artifacts of server/ingest.go), so no device and no old client can skip it.
+// The screen timelapse uploader runs the tree half first, on the device, so a
+// moment whose tree shows a secret never leaves it.
 //
 // A verdict names kinds, never text: nothing the screen showed may reach a
 // log, a row or a response.

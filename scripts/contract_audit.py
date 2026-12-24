@@ -1792,7 +1792,7 @@ def c38_requests_show_in_chat() -> Verdict:
 #: What S4, S5 and S6 are made of, by pipeline id.
 MAIL_PIPELINES = ("gmail", "google_calendar", "google_contacts", "apple_contacts")
 PHONE_PIPELINES = ("android_messages", "android_call_recordings", "android_voicemails", "apple_messages", "whatsapp")
-PHOTO_PIPELINES = ("android_photos", "apple_photos", "screen_timelapse")
+PHOTO_PIPELINES = ("android_photos", "apple_photos", "mac_screenshots", "screen_timelapse")
 
 
 def _source_currency(pipelines: Sequence[str]) -> tuple[list[str], str, str] | None:
