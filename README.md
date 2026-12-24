@@ -212,7 +212,6 @@ GMAIL_ATTACHMENT_MAX_BYTES=26214400
 GMAIL_ATTACHMENT_TEXT_MAX_CHARS=1000000
 GMAIL_ATTACHMENT_BACKFILL_BATCH_SIZE=100
 CALENDAR_ACCOUNTS=zach@hackclub.com
-CALENDAR_ZACH_HACKCLUB_COM_CALENDAR_IDS=primary
 CALENDAR_PAGE_SIZE=2500
 CALENDAR_EXPANDED_SYNC_LOOKBACK_DAYS=365
 CALENDAR_EXPANDED_SYNC_LOOKAHEAD_DAYS=365
@@ -248,7 +247,7 @@ Notes:
 - The legacy global `GMAIL_OAUTH_CLIENT_SECRETS_JSON_B64` fallback is only used when the configured Google accounts span one email domain.
 - Sync runtime requires one `GOOGLE_<ACCOUNT_SLUG>_TOKEN_JSON_B64` or legacy `GMAIL_<ACCOUNT_SLUG>_TOKEN_JSON_B64` value per Google account.
 - Google OAuth client secrets and account tokens are env-only; the app does not read or write Google secrets from the filesystem.
-- Calendar sync defaults to the accounts in `GMAIL_ACCOUNTS` and the `primary` calendar unless `CALENDAR_ACCOUNTS` or `CALENDAR_<ACCOUNT_SLUG>_CALENDAR_IDS` are set.
+- Calendar sync defaults to the accounts in `GMAIL_ACCOUNTS` unless `CALENDAR_ACCOUNTS` is set. For each account it syncs `primary` and every other calendar whose `dataOwner` is that account, hidden ones included, found from the calendar list on each run. Calendars shared with or subscribed to by the account are left out; setting `CALENDAR_<ACCOUNT_SLUG>_CALENDAR_IDS` replaces the whole selection with an explicit list.
 - Calendar sync also expands recurring event instances in a rolling window so generated occurrences can be matched directly. The expanded pass runs hourly by default, and immediately after full syncs or recurrence-related changes. Tune it with `CALENDAR_EXPANDED_SYNC_LOOKBACK_DAYS`, `CALENDAR_EXPANDED_SYNC_LOOKAHEAD_DAYS`, and `CALENDAR_EXPANDED_SYNC_INTERVAL_MINUTES`.
 - Contacts sync uses `CONTACT_GOOGLE_ACCOUNTS` and intentionally saved Google Contacts only. It does
   not sync Gmail autocomplete/Other Contacts or Workspace directory contacts in v1.
@@ -994,7 +993,6 @@ GMAIL_ATTACHMENT_MAX_BYTES=26214400
 GMAIL_ATTACHMENT_TEXT_MAX_CHARS=1000000
 GMAIL_ATTACHMENT_BACKFILL_BATCH_SIZE=100
 CALENDAR_ACCOUNTS=zach@hackclub.com
-CALENDAR_ZACH_HACKCLUB_COM_CALENDAR_IDS=primary
 CALENDAR_PAGE_SIZE=2500
 ```
 

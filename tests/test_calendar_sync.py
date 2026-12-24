@@ -56,13 +56,33 @@ class FakeCalendarEventsResource:
 
 
 class FakeCalendarService:
-    def __init__(self, responses, errors=None) -> None:
+    def __init__(self, responses, errors=None, calendar_list_pages=None, calendar_list_error=None) -> None:
         self.responses = list(responses)
         self.errors = list(errors or [])
         self.list_calls = []
+        self.calendar_list_pages = list(calendar_list_pages or [{}])
+        self.calendar_list_error = calendar_list_error
+        self.calendar_list_calls = []
 
     def events(self):
         return FakeCalendarEventsResource(self)
+
+    def calendarList(self):
+        return FakeCalendarListResource(self)
+
+
+class FakeCalendarListResource:
+    def __init__(self, service) -> None:
+        self._service = service
+
+    def list(self, **kwargs):
+        self._service.calendar_list_calls.append(kwargs)
+        page = len(self._service.calendar_list_calls) - 1
+        return FakeCalendarRequest(
+            self._service,
+            response=self._service.calendar_list_pages[page],
+            error=self._service.calendar_list_error,
+        )
 
 
 class FakeCalendarWarehouse:
@@ -111,6 +131,7 @@ def test_load_settings_defaults_calendar_accounts_to_gmail_accounts(monkeypatch)
 
     assert settings.calendar_accounts[0].email_address == "zach@example.com"
     assert settings.calendar_accounts[0].calendar_ids == ("primary",)
+    assert settings.calendar_accounts[0].discover_own
     assert "https://www.googleapis.com/auth/calendar.readonly" in settings.google_scopes
     assert "https://www.googleapis.com/auth/gmail.readonly" in settings.google_scopes
 
@@ -140,6 +161,7 @@ def test_load_settings_accepts_calendar_specific_accounts_and_ids(monkeypatch) -
 
     assert settings.calendar_accounts[0].email_address == "zach@example.com"
     assert settings.calendar_accounts[0].calendar_ids == ("primary", "team@example.com")
+    assert not settings.calendar_accounts[0].discover_own
     assert settings.calendar_page_size == 100
     assert settings.calendar_expanded_sync_lookback_days == 30
     assert settings.calendar_expanded_sync_lookahead_days == 60
@@ -316,6 +338,7 @@ def test_runner_records_the_calendars_own_last_modification_before_writing(monke
     warehouse = FakeCalendarWarehouse(
         state={("zach@example.com", "primary"): {"sync_token": "old-token", "last_sync_type": "full"}}
     )
+    warehouse.newest_updated_at = datetime(2026, 11, 4, 15, 8, 25, tzinfo=UTC)
 
     CalendarSyncRunner(
         settings=settings, warehouse=warehouse, logger=FakeLogger(), service_factory=lambda account: service
@@ -698,3 +721,113 @@ def test_an_event_edited_after_the_token_answered_is_not_a_skip(monkeypatch) -> 
     assert len(service.list_calls) == 2
     # The detector still sees it as not landed yet; the next run lands it.
     assert warehouse.observations[-1]["upstream_newest_at"] == datetime(2026, 11, 29, 17, 31, 30, tzinfo=UTC)
+
+
+def _sync_with_calendar_list(monkeypatch, service, warehouse, *, calendar_ids: str = ""):
+    monkeypatch.setenv("GMAIL_ACCOUNTS", "zach@example.com")
+    if calendar_ids:
+        monkeypatch.setenv("CALENDAR_ZACH_EXAMPLE_COM_CALENDAR_IDS", calendar_ids)
+    settings = load_settings(require_postgres=False, require_gmail=False, require_calendar=True)
+    return CalendarSyncRunner(
+        settings=settings, warehouse=warehouse, logger=FakeLogger(), service_factory=lambda account: service,
+        now=lambda: datetime(2026, 11, 29, 17, 35, tzinfo=UTC),
+    ).sync_all()
+
+
+def _empty_sync(calendars: int) -> list[dict]:
+    """One events page and one expanded-instance page per calendar."""
+    return [{"items": [], "nextSyncToken": "token"}, {"items": []}] * calendars
+
+
+_CALENDAR_LIST_PAGES = [
+    {
+        "items": [
+            {"id": "zach@example.com", "primary": True, "accessRole": "owner"},
+            {"id": "hidden@group.example.com", "accessRole": "owner", "hidden": True, "dataOwner": "zach@example.com"},
+            {"id": "team@group.example.com", "accessRole": "owner", "dataOwner": "colleague@example.com"},
+        ],
+        "nextPageToken": "page-2",
+    },
+    {
+        "items": [
+            {"id": "home@group.example.com", "accessRole": "owner", "dataOwner": "Zach@example.com"},
+            {"id": "feed@import.example.com", "accessRole": "reader"},
+        ]
+    },
+]
+
+
+def test_runner_syncs_every_calendar_the_account_owns_and_no_shared_one(monkeypatch) -> None:
+    service = FakeCalendarService(_empty_sync(3), calendar_list_pages=_CALENDAR_LIST_PAGES)
+
+    summaries = _sync_with_calendar_list(monkeypatch, service, FakeCalendarWarehouse())
+
+    assert [s.calendar_id for s in summaries] == ["primary", "hidden@group.example.com", "home@group.example.com"]
+    assert all(call["showHidden"] is True for call in service.calendar_list_calls)
+    assert service.calendar_list_calls[1]["pageToken"] == "page-2"
+
+
+def test_an_explicit_calendar_list_is_the_whole_selection(monkeypatch) -> None:
+    service = FakeCalendarService(_empty_sync(1), calendar_list_pages=_CALENDAR_LIST_PAGES)
+
+    summaries = _sync_with_calendar_list(monkeypatch, service, FakeCalendarWarehouse(), calendar_ids="primary")
+
+    assert [s.calendar_id for s in summaries] == ["primary"]
+    assert service.calendar_list_calls == []
+
+
+def test_a_refused_calendar_list_still_syncs_the_known_calendars_and_fails_the_run(monkeypatch) -> None:
+    service = FakeCalendarService(_empty_sync(2), calendar_list_error=RuntimeError("list refused"))
+    warehouse = FakeCalendarWarehouse(
+        state={
+            ("zach@example.com", "home@group.example.com"): {"last_sync_type": "full"},
+            ("other@example.com", "elsewhere@group.example.com"): {"last_sync_type": "full"},
+        }
+    )
+
+    with pytest.raises(RuntimeError, match="zach@example.com calendar list: list refused"):
+        _sync_with_calendar_list(monkeypatch, service, warehouse)
+
+    assert [(row["calendar_id"], row["status"]) for row in warehouse.state_rows] == [
+        ("primary", "ok"),
+        ("home@group.example.com", "ok"),
+    ]
+
+
+def test_an_empty_calendar_reports_nothing_to_land(monkeypatch) -> None:
+    """An empty calendar still carries an `updated` stamp; read as a missing event it fails C11 for good."""
+    empty = {"items": [], "updated": "2026-11-29T17:31:29.136Z", "nextSyncToken": "token"}
+    service = FakeCalendarService([empty, empty, {"items": []}])
+    warehouse = FakeCalendarWarehouse()
+
+    [summary] = _sync_with_calendar_list(monkeypatch, service, warehouse)
+
+    assert summary.resync_reason == ""
+    assert warehouse.observations[-1]["upstream_newest_at"] is None
+    assert "the calendar is empty" in warehouse.observations[-1]["detail"]
+
+
+def test_a_calendar_quiet_for_too_long_is_checked_with_a_plain_listing(monkeypatch) -> None:
+    """Google answers 410 to an updatedMin far in the past; the check must not fail the calendar."""
+    old = {"id": "e1", "summary": "Old plan", "updated": "2020-01-01T00:00:00.000Z"}
+    stamped = {"updated": "2026-11-29T17:31:29.136Z"}
+    refused = HttpError(Response({"status": "410"}), b"updatedMinTooLongAgo")
+
+    class QuietCalendarEvents(FakeCalendarEventsResource):
+        def list(self, **kwargs):
+            if "updatedMin" in kwargs:
+                self._service.list_calls.append(kwargs)
+                return FakeCalendarRequest(self._service, error=refused)
+            return super().list(**kwargs)
+
+    service = FakeCalendarService(
+        [{"items": [old], "nextSyncToken": "token", **stamped}, {"items": [old], **stamped}, {"items": []}]
+    )
+    service.events = lambda: QuietCalendarEvents(service)
+    warehouse = FakeCalendarWarehouse()
+
+    [summary] = _sync_with_calendar_list(monkeypatch, service, warehouse)
+
+    assert summary.resync_reason == ""
+    assert "updatedMin" not in service.list_calls[2] and "syncToken" not in service.list_calls[2]
+    assert warehouse.observations[-1]["upstream_newest_at"] == datetime(2020, 1, 1, tzinfo=UTC)

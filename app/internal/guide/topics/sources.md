@@ -38,7 +38,7 @@ and state the window and freshness.
 
 ## Calendar and contacts
 
-- `base_google_calendar.events` — every synced calendar; expanded recurring instances.
+- `base_google_calendar.events` — every calendar Zach owns (not ones shared with him); expanded recurring instances.
 - **Look someone up in `marts_contacts.people`**: every card in the Apple, personal Google and
   work Google books, grouped into `person_id` by email or phone, never by name. One value on
   cards whose names differ links nothing (it is in their `shared_identifiers`); differently

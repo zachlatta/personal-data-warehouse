@@ -71,7 +71,21 @@ class CalendarSyncRunner:
 
         for account in self._settings.calendar_accounts:
             service = self._service_factory(account)
-            for calendar_id in account.calendar_ids:
+            calendar_ids = account.calendar_ids
+            if account.discover_own:
+                try:
+                    calendar_ids += own_secondary_calendar_ids(service=service, account=account.email_address)
+                except Exception as exc:
+                    # The run fails, but the calendars already known still sync.
+                    failures.append(f"{account.email_address} calendar list: {exc}")
+                    calendar_ids += tuple(
+                        sorted(
+                            known
+                            for known_account, known in state_by_key
+                            if known_account == account.email_address and known not in calendar_ids
+                        )
+                    )
+            for calendar_id in calendar_ids:
                 state = state_by_key.get((account.email_address, calendar_id))
                 try:
                     summary = self._sync_calendar(
@@ -254,18 +268,19 @@ class CalendarSyncRunner:
         landed = self._warehouse.load_calendar_newest_updated_at(
             account=account.email_address, calendar_id=calendar_id
         )
-        if landed is None or landed == EPOCH_UTC or stamp - landed <= CALENDAR_STAMP_SLACK:
+        if landed == EPOCH_UTC:
+            landed = None
+        if landed is not None and stamp - landed <= CALENDAR_STAMP_SLACK:
             return []
         newer = [
             event
-            for events in iter_updated_event_pages(
+            for event in list_events_since(
                 service=service,
                 calendar_id=calendar_id,
                 page_size=self._settings.calendar_page_size,
                 updated_min=landed,
             )
-            for event in events
-            if event_updated_at(event) > landed
+            if event_updated_at(event) > (landed or EPOCH_UTC)
         ]
         if newer:
             upstream_newest_at = max(event_updated_at(event) for event in newer)
@@ -273,6 +288,9 @@ class CalendarSyncRunner:
                 f"newest event events.list(updatedMin=PDW's newest) lists; calendar `updated` "
                 f"{stamp.isoformat()} ({summary.sync_type} sync)"
             )
+        elif landed is None:
+            upstream_newest_at = None
+            detail = f"events.list lists no event: the calendar is empty ({summary.sync_type} sync)"
         else:
             upstream_newest_at = landed
             detail = (
@@ -510,6 +528,27 @@ def build_calendar_service(*, account: CalendarAccount, settings: Settings):
     return build("calendar", "v3", credentials=credentials, cache_discovery=False)
 
 
+def own_secondary_calendar_ids(*, service, account: str) -> tuple[str, ...]:
+    """The calendars besides the primary whose data this account owns, hidden ones included.
+
+    ``dataOwner`` decides, not ``accessRole``: a team's calendar can give this
+    account the owner role too. Shared and subscribed calendars stay out.
+    """
+    owned: set[str] = set()
+    page_token: str | None = None
+    while True:
+        list_kwargs: dict[str, Any] = {"showHidden": True, "maxResults": 250}
+        if page_token:
+            list_kwargs["pageToken"] = page_token
+        response = execute_calendar_request(lambda: service.calendarList().list(**list_kwargs).execute())
+        for entry in response.get("items", []):
+            if not entry.get("primary") and str(entry.get("dataOwner", "")).lower() == account.lower():
+                owned.add(str(entry["id"]))
+        page_token = response.get("nextPageToken")
+        if not page_token:
+            return tuple(sorted(owned))
+
+
 def iter_event_pages(
     *,
     service,
@@ -607,6 +646,28 @@ def iter_updated_event_pages(
         page_token = response.get("nextPageToken")
         if not page_token:
             return
+
+
+def list_events_since(
+    *, service, calendar_id: str, page_size: int, updated_min: datetime | None
+) -> list[Mapping[str, Any]]:
+    """Events modified since ``updated_min``, or every event when Google cannot say.
+
+    Google refuses an ``updatedMin`` too far back (HTTP 410), which is every
+    calendar left alone for some weeks. Those, and a calendar PDW holds nothing
+    of, are listed whole, again without the sync token.
+    """
+    if updated_min is not None:
+        try:
+            pages = iter_updated_event_pages(
+                service=service, calendar_id=calendar_id, page_size=page_size, updated_min=updated_min
+            )
+            return [event for events in pages for event in events]
+        except HttpError as exc:
+            if _http_status(exc) != 410:
+                raise
+    pages = iter_event_pages(service=service, calendar_id=calendar_id, page_size=page_size)
+    return [event for events, _ in pages for event in events]
 
 
 def event_updated_at(event: Mapping[str, Any]) -> datetime:

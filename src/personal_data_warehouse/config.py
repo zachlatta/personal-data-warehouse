@@ -276,6 +276,8 @@ class GmailAccount:
 class CalendarAccount:
     email_address: str
     calendar_ids: tuple[str, ...]
+    #: No explicit list was configured: also sync every calendar this account owns.
+    discover_own: bool = False
 
 
 @dataclass(frozen=True)
@@ -987,10 +989,11 @@ def load_settings(
     calendar_accounts = tuple(
         CalendarAccount(
             email_address=email_address,
-            calendar_ids=_parse_csv_env(os.getenv(f"CALENDAR_{env_slug(email_address)}_CALENDAR_IDS"))
-            or ("primary",),
+            calendar_ids=calendar_ids or ("primary",),
+            discover_own=not calendar_ids,
         )
         for email_address in calendar_account_emails
+        for calendar_ids in (_parse_csv_env(os.getenv(f"CALENDAR_{env_slug(email_address)}_CALENDAR_IDS")),)
     )
 
     contact_google_account_emails = _parse_csv_env(os.getenv("CONTACT_GOOGLE_ACCOUNTS"))
