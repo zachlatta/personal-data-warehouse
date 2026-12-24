@@ -88,6 +88,7 @@ def subscription_agent_config(tmp_path_factory):
         pytest.fail(str(error), pytrace=False)
 
 
+@pytest.mark.docker_agent
 def test_live_agent_image_has_clis_and_no_socket(tmp_path) -> None:
     require_docker()
     config = live_agent_config(tmp_path)
@@ -113,6 +114,7 @@ def test_live_agent_image_has_clis_and_no_socket(tmp_path) -> None:
     assert completed.returncode == 0, completed.stderr
 
 
+@pytest.mark.docker_agent
 def test_live_agent_builtin_cli_tools_are_available_on_path(tmp_path) -> None:
     require_docker()
     config = live_agent_config(tmp_path)
@@ -163,6 +165,7 @@ def test_live_agent_builtin_cli_tools_are_available_on_path(tmp_path) -> None:
     assert "ok" in completed.stdout
 
 
+@pytest.mark.docker_agent
 def test_live_agent_pdw_cli_reaches_the_warehouse_through_the_host_proxy(tmp_path) -> None:
     """The image's real `pdw` must work against the per-run proxy end to end.
 
@@ -214,6 +217,7 @@ def test_live_agent_pdw_cli_reaches_the_warehouse_through_the_host_proxy(tmp_pat
     assert "answer\n42" in completed.stdout
 
 
+@pytest.mark.docker_agent
 def test_live_agent_pdw_cli_cannot_reach_blocked_tools(tmp_path) -> None:
     require_docker()
     config = live_agent_config(tmp_path)
@@ -321,6 +325,7 @@ def gateway_run(tmp_path, runs_volume):
     return run
 
 
+@pytest.mark.docker_agent
 def test_live_gateway_run_works_end_to_end_and_never_shows_the_token(gateway_run, caplog) -> None:
     """Host settings, mounted token, entrypoint and the image's own Codex, with no real token.
 
@@ -368,6 +373,7 @@ def test_live_gateway_run_works_end_to_end_and_never_shows_the_token(gateway_run
     assert "pdw-agent-auth" not in left_behind["docker commands"]
 
 
+@pytest.mark.docker_agent
 def test_live_gateway_run_that_reads_the_token_file_is_redacted_and_fails(gateway_run) -> None:
     steal = run_command('tee stolen.txt < "$AGENT_GATEWAY_TOKEN_FILE"')
     with StubModelGateway(
@@ -381,6 +387,7 @@ def test_live_gateway_run_that_reads_the_token_file_is_redacted_and_fails(gatewa
         assert STUB_TOKEN not in text, f"the token is readable in the {where}"
 
 
+@pytest.mark.docker_agent
 @pytest.mark.parametrize(("accepted_token", "status"), [("a-different-token", 200), (STUB_TOKEN, 500)], ids=["401", "500"])
 def test_live_gateway_refusal_is_a_failed_run_and_not_a_skip(gateway_run, accepted_token, status) -> None:
     with StubModelGateway(token=accepted_token, status=status) as gateway:

@@ -19,7 +19,7 @@ import shutil
 import socket
 import subprocess
 import time
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 import uuid
 
 from dotenv import dotenv_values
@@ -42,6 +42,9 @@ DEFAULT_POSTGRES_IMAGE = "ghcr.io/zachlatta/personal-data-warehouse-postgres-pgb
 POSTGRES_EXTENSIONS = frozenset({"vector", "pg_trgm", "pg_textsearch"})
 _UNIT_ONLY_COMMAND = "uv run pytest --unit-only"
 _POSTGRES_URL_MARKER = "POSTGRES_DATABASE_URL"
+# A throwaway Postgres server somebody else started, for hosts without Docker.
+OUTSIDE_SERVER_URL_ENV = "PDW_TEST_POSTGRES_SERVER_URL"
+DOCKER_TESTS_ENV = "PDW_TEST_DOCKER"
 
 
 class LocalTestStartupError(RuntimeError):
@@ -77,7 +80,12 @@ def subscription_auth_login_message(provider: str) -> str:
     )
 
 
-def refuse_live_warehouse(url: str, *, connect: Callable[..., object] = psycopg2.connect) -> None:
+def refuse_live_warehouse(
+    url: str,
+    *,
+    connect: Callable[..., object] = psycopg2.connect,
+    setting: str = _POSTGRES_URL_MARKER,
+) -> None:
     """Refuse a configured test URL whose database already holds the warehouse.
 
     Tests only ever build ``pdw_test_*``-prefixed warehouses, so the managed
@@ -113,10 +121,39 @@ def refuse_live_warehouse(url: str, *, connect: Callable[..., object] = psycopg2
         parts = urlsplit(url)
         where = f"{parts.hostname}:{parts.port or 5432}{parts.path}"
         raise LocalTestStartupError(
-            f"POSTGRES_DATABASE_URL points at a live warehouse ({where}: {populated} has rows). "
-            "Tests never need a production URL: unset POSTGRES_DATABASE_URL (check .env) and "
+            f"{setting} points at a live warehouse ({where}: {populated} has rows). "
+            f"Tests never need a production URL: unset {setting} (check .env) and "
             "`uv run pytest` provisions its own Postgres."
         )
+
+
+# Databases only test runs create; another run may drop one at any moment.
+_SUITE_DATABASE = re.compile(r"pdw_(r[0-9a-f]{4,16}_|tmpl_|tb_|test_|gw\d+)")
+
+
+def refuse_live_server(
+    url: str,
+    *,
+    connect: Callable[..., object] = psycopg2.connect,
+    probe: Callable[..., None] = refuse_live_warehouse,
+) -> None:
+    """Refuse an outside test server that holds the warehouse in any database.
+
+    A run given a server creates and drops databases and changes roles across
+    all of it, so the database the URL names is not enough to look at.
+    """
+    connection = connect(url, connect_timeout=10, options="-c default_transaction_read_only=on")
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY datname")
+            names = [row[0] for row in cursor.fetchall()]
+    finally:
+        connection.close()
+    probe(url, connect=connect, setting=OUTSIDE_SERVER_URL_ENV)
+    for name in names:
+        database_url = urlunsplit(urlsplit(url)._replace(path=f"/{quote(name, safe='')}"))
+        if database_url != url and not _SUITE_DATABASE.match(name):
+            probe(database_url, connect=connect, setting=OUTSIDE_SERVER_URL_ENV)
 
 
 def subscription_tests_enabled(env: Mapping[str, str]) -> bool:
@@ -135,6 +172,15 @@ def subscription_tests_skip_reason(env: Mapping[str, str]) -> str:
     if env.get("RUN_LIVE_AGENT_TESTS") == "0":
         return "RUN_LIVE_AGENT_TESTS=0 explicitly disables subscription-backed agent tests"
     return "subscription-backed agent tests default off under CI; set RUN_LIVE_AGENT_TESTS=1 to enable them"
+
+
+def docker_tests_enabled(env: Mapping[str, str]) -> bool:
+    """Whether the tests marked ``docker_agent`` run. Only an explicit 0 turns them
+    off: a container is never detected, so a missing Docker still fails."""
+    value = env.get(DOCKER_TESTS_ENV, "1")
+    if value not in {"0", "1"}:
+        raise LocalTestStartupError(f"{DOCKER_TESTS_ENV} must be 0 or 1 when set")
+    return value == "1"
 
 
 def preflight_subscription_auth(
@@ -1769,6 +1815,7 @@ class PostgresTestRuntime:
         readiness_timeout_seconds: float = 120,
         unit_only: bool = False,
         probe_configured_url: Callable[[str], None] = refuse_live_warehouse,
+        probe_server_url: Callable[[str], None] = refuse_live_server,
         suite_slots: SuiteSlots | None = None,
         connect: Callable[..., object] | None = None,
         persistent: bool | None = None,
@@ -1778,6 +1825,7 @@ class PostgresTestRuntime:
         self._suite_slots = suite_slots if suite_slots is not None else SuiteSlots.from_env(env)
         self._slot_held = False
         self._probe_configured_url = probe_configured_url
+        self._probe_server_url = probe_server_url
         self._runner = runner
         self._which = which
         self._name_factory = name_factory
@@ -1799,10 +1847,16 @@ class PostgresTestRuntime:
         self._run_lock_fd: int | None = None
         self._collected: list[str] = []
         self._reused_persistent: bool = False
+        self._outside_server: bool = False
+        self._replaced_url: str | None = None
 
     @property
     def owned_container(self) -> str | None:
         return self._owned_container
+
+    @property
+    def outside_server(self) -> bool:
+        return self._outside_server
 
     @property
     def reused_persistent(self) -> bool:
@@ -1823,6 +1877,14 @@ class PostgresTestRuntime:
     def start(self) -> str | None:
         if self._unit_only:
             return None
+        if not self._env.get("PYTEST_XDIST_WORKER"):
+            # Workers inherit their controller's run id. Any other id was preset
+            # by the caller, and nobody holds its lock: the collector would take
+            # this run for a crashed one and drop the databases it is using.
+            self._env.pop(RUN_ID_ENV, None)
+            server_url = self._env.get(OUTSIDE_SERVER_URL_ENV, "").strip()
+            if server_url:
+                return self._use_outside_server(server_url)
         configured_url = self._env.get("POSTGRES_DATABASE_URL", "").strip()
         if configured_url:
             if configured_url != self._env.get(OWNED_POSTGRES_URL_ENV, "").strip():
@@ -1858,6 +1920,39 @@ class PostgresTestRuntime:
         except BaseException:
             self.close()
             raise
+
+    def _use_outside_server(self, url: str) -> str:
+        """Run on a server somebody else started, as on the persistent container.
+
+        Every run that shares the server must share this lock directory: the
+        collector drops the databases of a run whose lock it finds free.
+        """
+        parts = urlsplit(url)
+        if parts.scheme not in {"postgres", "postgresql"} or not parts.hostname or not parts.path.strip("/"):
+            raise LocalTestStartupError(
+                f"{OUTSIDE_SERVER_URL_ENV} must look like postgresql://user:password@host:5432/database"
+            )
+        try:
+            self._probe_server_url(url)
+        except psycopg2.Error as error:
+            raise LocalTestStartupError(f"could not check the server {OUTSIDE_SERVER_URL_ENV} names: {error}") from error
+        self._outside_server = True
+        self._replaced_url = self._env.get("POSTGRES_DATABASE_URL")
+        self._env["POSTGRES_DATABASE_URL"] = self._injected_url = url
+        self._lock_dir.mkdir(mode=0o777, parents=True, exist_ok=True)
+        server = hashlib.sha256(f"{parts.hostname}:{parts.port or 5432}".encode("utf-8")).hexdigest()[:12]
+        fd = os.open(self._lock_dir / f"server-{server}.lock", os.O_RDWR | os.O_CREAT, 0o666)
+        try:
+            # Two runs creating the same extension at once fail each other.
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            self._install_extensions_direct(url)
+            self._begin_run(url)
+        except BaseException:
+            self.close()
+            raise
+        finally:
+            os.close(fd)
+        return url
 
     def _image_digest(self, image: str) -> str:
         inspected = self._run(
@@ -1958,7 +2053,7 @@ class PostgresTestRuntime:
                             self._owned_container = container
                             self._destroy_on_close = False
                             self._reused_persistent = True
-                            self._begin_persistent_run(probe_url)
+                            self._begin_run(probe_url)
                             self._env["POSTGRES_DATABASE_URL"] = base_url
                             self._injected_url = base_url
                             return base_url
@@ -1988,16 +2083,16 @@ class PostgresTestRuntime:
                 tmpfs_size=tmpfs_size,
                 config_hash=config_hash,
             )
-            self._begin_persistent_run(
+            self._begin_run(
                 direct_postgres_url(url, container, runner=self._runner) if self._connect is None else url
             )
             return url
         finally:
             os.close(fd)
 
-    def _begin_persistent_run(self, admin_url: str) -> None:
+    def _begin_run(self, admin_url: str) -> None:
         """Name this run, hold its liveness lock, and collect what dead runs
-        and old code left in the cluster. Called under the container flock."""
+        and old code left in the cluster. Called under the cluster's flock."""
         self._run_id = uuid.uuid4().hex[:8]
         self._run_lock_fd = hold_run_lock(self._lock_dir, self._run_id)
         self._env[RUN_ID_ENV] = self._run_id
@@ -2175,14 +2270,17 @@ class PostgresTestRuntime:
                 )
             except (OSError, subprocess.SubprocessError):
                 pass
-        elif container is not None and run_id and injected_url:
-            # Persistent container stays running; drop any databases left over from this run.
+        elif run_id and injected_url:
+            # The cluster stays running; drop any databases left over from this run.
             self._cleanup_run_databases(self._env.get("POSTGRES_DATABASE_URL") or injected_url, run_id)
         if injected_url is not None and self._env.get("POSTGRES_DATABASE_URL") in {
             injected_url,
             self._env.get(OWNED_POSTGRES_URL_ENV),
         }:
             self._env.pop("POSTGRES_DATABASE_URL", None)
+            if self._replaced_url is not None:
+                self._env["POSTGRES_DATABASE_URL"] = self._replaced_url
+        self._replaced_url = None
         if run_id is not None and self._env.get(RUN_ID_ENV) == run_id:
             self._env.pop(RUN_ID_ENV, None)
         self._injected_url = None
@@ -2369,8 +2467,9 @@ class PostgresTestRuntime:
     ) -> None:
         logs = self._container_logs() if include_logs else ""
         self.close()
+        remedy = f"Check the server {OUTSIDE_SERVER_URL_ENV} names" if self._outside_server else "Start Docker"
         message = (
-            f"Local integration startup failed: {detail}. Start Docker and retry `uv run pytest`, "
+            f"Local integration startup failed: {detail}. {remedy} and retry `uv run pytest`, "
             f"or explicitly run `{_UNIT_ONLY_COMMAND}`."
         )
         if logs:

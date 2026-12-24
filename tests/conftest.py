@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 
 from tests import ci_parts
 from tests.local_test_runtime import (
+    DOCKER_TESTS_ENV,
     OWNED_POSTGRES_URL_ENV,
     ActiveDatabase,
     DisposableDatabases,
@@ -24,6 +25,7 @@ from tests.local_test_runtime import (
     busy_cpus_now,
     callable_requires_postgres,
     direct_postgres_url,
+    docker_tests_enabled,
     provisions_template,
     schedule_key,
     set_active_database,
@@ -41,6 +43,7 @@ if TYPE_CHECKING:
 
 
 _SUBSCRIPTION_TESTS_ENABLED = pytest.StashKey[bool]()
+_DOCKER_TESTS_ENABLED = pytest.StashKey[bool]()
 _XDIST_WORKERS = pytest.StashKey[int]()
 _POSTGRES_MODE = pytest.StashKey[str]()
 _PART_PLAN = pytest.StashKey[ci_parts.PartPlan]()
@@ -116,12 +119,14 @@ def pytest_configure(config: pytest.Config) -> None:
     without_postgres = bool(part) and not ci_parts.needs_postgres(part)
     try:
         enabled = subscription_tests_enabled(os.environ)
+        docker_enabled = docker_tests_enabled(os.environ)
         runtime = PostgresTestRuntime(unit_only=unit_only or without_postgres)
         runtime.start()
     except LocalTestStartupError as error:
         raise pytest.UsageError(str(error)) from error
 
     config.stash[_SUBSCRIPTION_TESTS_ENABLED] = enabled
+    config.stash[_DOCKER_TESTS_ENABLED] = docker_enabled
     config.add_cleanup(runtime.close)
     if runtime.owned_container is not None:
         os.environ["POSTGRES_DATABASE_URL"] = direct_postgres_url(
@@ -129,6 +134,9 @@ def pytest_configure(config: pytest.Config) -> None:
         )
         os.environ[OWNED_POSTGRES_URL_ENV] = os.environ["POSTGRES_DATABASE_URL"]
         config.stash[_POSTGRES_MODE] = "owned-tmpfs" if runtime.uses_tmpfs else "owned-ephemeral"
+    elif runtime.outside_server:
+        os.environ[OWNED_POSTGRES_URL_ENV] = os.environ["POSTGRES_DATABASE_URL"]
+        config.stash[_POSTGRES_MODE] = "outside-server"
     elif unit_only:
         config.stash[_POSTGRES_MODE] = "unit-only"
     elif os.environ.get("POSTGRES_DATABASE_URL"):
@@ -171,9 +179,10 @@ _DISPOSABLE_DATABASES = pytest.StashKey[DisposableDatabases]()
 def _disposable_database(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
     """Run each Postgres test in a warm reusable slot (or fresh clone on fresh_db).
 
-    Only in the run's own cluster: a configured POSTGRES_DATABASE_URL keeps the
-    shared database and per-schema cleanup. The test's warehouse fixtures read
-    the URL from the environment, so they reach the slot unchanged.
+    Only in the run's own cluster or on the server PDW_TEST_POSTGRES_SERVER_URL
+    names: a configured POSTGRES_DATABASE_URL keeps the shared database and
+    per-schema cleanup. The test's warehouse fixtures read the URL from the
+    environment, so they reach the slot unchanged.
     """
     databases = request.config.stash.get(_DISPOSABLE_DATABASES, None)
     if databases is None or request.node.get_closest_marker("local_integration") is None:
@@ -327,6 +336,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     unit_only = bool(config.getoption("--unit-only"))
     subscription_enabled = config.stash[_SUBSCRIPTION_TESTS_ENABLED]
     unit_only_skip = pytest.mark.skip(reason="--unit-only explicitly disables local integration tests")
+    docker_enabled = config.stash[_DOCKER_TESTS_ENABLED]
+    docker_skip = pytest.mark.skip(reason=f"{DOCKER_TESTS_ENV}=0 explicitly disables the tests that need Docker")
     subscription_skip = pytest.mark.skip(reason=subscription_tests_skip_reason(os.environ))
 
     needing_postgres = [item for item in items if _item_requires_postgres(item)]
@@ -343,6 +354,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             item.add_marker(unit_only_skip)
         elif not subscription_enabled and item.get_closest_marker("subscription_agent") is not None:
             item.add_marker(subscription_skip)
+        elif not docker_enabled and item.get_closest_marker("docker_agent") is not None:
+            item.add_marker(docker_skip)
 
     # Hand xdist the longest tests first, by the last run's durations, so the
     # run does not end with one worker finishing a 20 s test alone. Collection

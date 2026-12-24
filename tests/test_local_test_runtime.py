@@ -1454,7 +1454,12 @@ def test_the_collector_drops_a_dead_runs_databases_in_the_real_cluster() -> None
 
     import psycopg2
 
-    from tests.local_test_runtime import DEFAULT_PERSISTENT_LOCK_DIR, collect_stale_templates, hold_run_lock
+    from tests.local_test_runtime import (
+        DEFAULT_PERSISTENT_LOCK_DIR,
+        TEMPLATE_GC_LOCK_KEY,
+        collect_stale_templates,
+        hold_run_lock,
+    )
 
     # The real lock directory: with any other, this run (and every other live
     # run sharing the cluster) would look dead and lose its databases.
@@ -1468,6 +1473,10 @@ def test_the_collector_drops_a_dead_runs_databases_in_the_real_cluster() -> None
     fd = hold_run_lock(lock_dir, live)
     try:
         with conn.cursor() as cursor:
+            # Held from before the databases exist, so another run's collector
+            # on this server cannot drop the dead one first. This session may
+            # take it again.
+            cursor.execute("SELECT pg_advisory_lock(%s)", (TEMPLATE_GC_LOCK_KEY,))
             for name in names:
                 cursor.execute(f'CREATE DATABASE "{name}" TEMPLATE template0')
             # Other workers' template builds hold the lock shared; a startup
