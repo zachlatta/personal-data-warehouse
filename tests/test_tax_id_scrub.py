@@ -41,6 +41,19 @@ FORMS = {
     'line end': PARTS[0] + '\n' + PARTS[1] + '\n' + PARTS[2],
     'URL space': '%20'.join(PARTS),
     'escaped dash': '\\u002d'.join(PARTS),
+    '26 spaces': (' ' * 26).join(PARTS),
+    '300 spaces': (' ' * 300).join(PARTS),
+    'tabs': ('\t' * 6).join(PARTS),
+    'line break and indent': ('\r\n' + ' ' * 11).join(PARTS),
+    'no-break spaces': ('\u00a0' * 10).join(PARTS),
+    'each digit far apart': (' ' * 7).join(DIGITS),
+    'escaped line break': ('\\n' + ' ' * 11).join(PARTS),
+    'escaped no-break spaces': ('\\u00a0' * 10).join(PARTS),
+    'escaped slash': '\\/'.join(PARTS),
+    'URL no-break spaces': ('%C2%A0' * 6).join(PARTS),
+    'URL line break': ('%0D%0A' + '%09' * 6).join(PARTS),
+    'URL slash': '%2F'.join(PARTS),
+    'plus signs': ('+' * 10).join(PARTS),
 }
 SESSION = 'test-session'
 SEED_ROW = 'file_attachment_enrichments:' + json.dumps(
@@ -95,7 +108,8 @@ def test_only_the_whole_value_is_a_copy():
 
 def test_the_cheap_gate_never_hides_a_copy():
     rng = random.Random(20260101)
-    pieces = ['', ' ', '-', '--', '\n', '\\n', '%2D', '%2520', '\\u00a0', '\u2212', '. ', '/', 'x', '1']
+    pieces = [' ' * 40, '\t' * 9, '\r\n    ', '\\t' * 6, '%09%0A', '%C2%A0' * 8, '%25C2%25A0', '\\u00a0' * 8, '\\/', '\\', '+', '%35',
+              '\\u0035', 'u', '', ' ', '-', '--', '\n', '\\n', '%2D', '%2520', '\\u00a0', '\u2212', '. ', '/', 'x', '1']
     hits = 0
     for _ in range(4000):
         value = 'id ' + ''.join(d + (rng.choice(pieces) if rng.random() < .4 else '') for d in DIGITS) + ' end'
@@ -105,6 +119,29 @@ def test_the_cheap_gate_never_hides_a_copy():
             hits += 1
             assert tax_id_copies.might_hold(value, DIGITS)
     assert hits > 200
+
+
+def test_one_value_is_searched_in_linear_time():
+    seconds = {}
+    for name, unit in {'spaces': ' ', 'one digit': DIGITS[0], 'digit and gap': DIGITS[0] + ' ' * 50, 'pairs': DIGITS[:2] + '   ',
+                       'no-break spaces': '%C2%A0', 'percent signs': '%25', 'encoded digits': '%32', 'units': '\\u00a0',
+                       'escaped digits': '\\u0032', 'line ends': '\\n', 'backslash pairs': '\\ '}.items():
+        for size in (40_000, 320_000):
+            value = DIGITS[:3] + unit * (size // len(unit)) + 'x'
+            best = 9
+            for _ in range(3):
+                started = time.process_time()
+                tax_id_copies.might_hold(value, DIGITS)
+                tax_id_copies._edits(value, tax_id_copies._pattern(DIGITS))
+                best = min(best, time.process_time() - started)
+            seconds[name, size] = best
+        # Eight times the text: about 8 times the work, 64 if any part were quadratic.
+        assert seconds[name, 320_000] < 24 * max(seconds[name, 40_000], 0.004), (name, seconds)
+
+
+def test_a_form_that_spreads_the_number_out_can_be_the_seed():
+    text = "Form  a  Employee's social security number    " + FORMS['26 spaces'] + '\n   ' + DIGITS[:4]
+    assert tax_id_copies.shared_value([[{'text': text}], [{'text': FORMS['dashed'] + ' ' + OTHER}]]) == DIGITS
 
 
 def test_sql_prefilter_and_count_see_every_form(warehouse):
@@ -261,7 +298,7 @@ def test_command_lines_plan_apply_verify_and_count(warehouse, tmp_path, monkeypa
 
 def test_archive_batches_by_exact_export_tag(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    archive = MemoryArchive(['card: 4111111111111111', FORMS['mixed'], 'n ' + DIGITS])
+    archive = MemoryArchive(['card: 4111111111111111', FORMS['mixed'], 'n ' + DIGITS, FORMS['line break and indent']])
     listing = archive.list_objects
 
     tag = '2000-01-02T00:00:00.123456+00:00'
@@ -277,11 +314,11 @@ def test_archive_batches_by_exact_export_tag(tmp_path, monkeypatch):
         objects.discover_objects(archive, selector=selector(), scan_scope=dict(scope, exported_at=[tag.replace('02T', '03T')]))
     scope['exported_at'] = [tag]
     plan = objects.discover_objects(archive, selector=selector(), scan_scope=scope)
-    assert plan['counts'] == {'objects': 1, 'lines': 2, 'matches': 2}
+    assert plan['counts'] == {'objects': 1, 'lines': 3, 'matches': 3}
     objects.scrub_objects(archive, apply=True, plan=plan, selector=selector())
     assert set(archive.objects) == {'replacement'}
     clean = gzip.decompress(archive.objects['replacement']).decode()
-    assert clean.count(TAX_ID_MARKER) == 2 and '4111111111111111' in clean and clean.count('\n') == 2 + clean.endswith('\n')
+    assert clean.count(TAX_ID_MARKER) == 3 and '4111111111111111' in clean and clean.count('\n') == 3 + clean.endswith('\n')
     assert objects.discover_objects(archive, selector=selector(), scan_scope=plan['scan_scope'])['counts']['matches'] == 0
     for bad in (['soon'], ['2000-01-02T00:00:00'], []):
         with pytest.raises(ValueError, match='exported_at'):
@@ -294,6 +331,18 @@ TRANSCRIPT = [
     {'sessionId': SESSION, 'n': int(DIGITS), 'nested': json.dumps({'n': int(DIGITS), 'deep': json.dumps({'n': int(DIGITS)})})},
     {'sessionId': SESSION, 'text': 'last'},
 ]
+
+
+def test_a_transcript_of_a_form_keeps_its_length(tmp_path):
+    path = tmp_path / (SESSION + '.jsonl')
+    raw = ''.join(json.dumps({'sessionId': SESSION, 'text': 'a ' + form + ' b', 'deep': json.dumps({'t': form})}, ensure_ascii=ascii) + '\n'
+                  for form in FORMS.values() for ascii in (True, False)).encode()
+    path.write_bytes(raw)
+    assert scrub_jsonl(tmp_path, SESSION, apply=True, selector=selector())['matches'] == 4 * len(FORMS)
+    clean = path.read_bytes()
+    assert [len(line) for line in clean.splitlines()] == [len(line) for line in raw.splitlines()]
+    assert all(set(json.loads(line)['text']) == set('a* b') for line in clean.splitlines())
+    assert scrub_jsonl(tmp_path, SESSION, selector=selector())['matches'] == 0
 
 
 def test_a_live_transcript_is_masked_in_place(tmp_path):
@@ -464,15 +513,17 @@ def test_conversation_prefilter_covers_the_generated_corpus(warehouse):
 
 
 def test_the_conversation_kind_gates_cover_the_generated_corpus(warehouse):
-    from tests.credential_redaction_properties import conversation_corpus
+    from tests.credential_redaction_properties import conversation_corpus, wide_gap_corpus
     kinds = credential_redaction.CONVERSATION_KINDS
-    texts = [form for v in conversation_corpus() for form in (v, json.dumps({'a': json.dumps(v)}))]
+    corpus = conversation_corpus() + [value for _, value, _ in wide_gap_corpus()]
+    texts = [form for v in corpus for form in (v, json.dumps({'a': json.dumps(v)}))]
     values = [v for v in texts if any(credential_redaction.credential_kinds(v)[k] for k in kinds)]
     assert len(values) > 1000
     assert all(map(credential_redaction.might_contain_credential, values))
     assert all(map(credential_redaction.might_contain_conversation_kind, values))
-    missed = warehouse._query('SELECT count(*) FROM unnest(%s::text[]) v WHERE NOT ' + sql_prefilter('v', scope='conversation'), (values,))
-    assert missed[0][0] == 0
+    for scope in ('conversation', 'credentials'):
+        missed = warehouse._query('SELECT count(*) FROM unnest(%s::text[]) v WHERE NOT ' + sql_prefilter('v', scope=scope), (values,))
+        assert missed[0][0] == 0
 
 
 def test_the_conversation_kind_gate_passes_every_escaped_form_and_drops_plain_text():

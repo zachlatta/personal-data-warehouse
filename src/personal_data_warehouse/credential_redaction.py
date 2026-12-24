@@ -115,25 +115,34 @@ _SHARE_MARKED = '[REDACTED:' + SHARE_LINK_KIND + ':'
 _SHARE_MIN = 8
 
 # US personal tax IDs: nine digits in one run, one by one, or grouped 3-2-4
-# with up to three spaces, tabs, dashes, '+' or their URL encodings between
-# the groups. Company numbers (EIN, 2-7) are another shape and stay.
+# with up to three spaces, tabs, dashes, '+' or their escapes between the
+# groups. In text taken from a form the groups can stand far apart: up to 200
+# of those or of line breaks, but only beside a label that names a personal
+# number. Company numbers (EIN, 2-7) are another shape and stay; a form spreads
+# their digits out one by one as well, so that shape stays close together.
 TAX_ID_KIND = 'us_tax_id'
 # Masked in AI conversations only, never in Zach's own mail, files or finance.
 CONVERSATION_KINDS = (TAX_ID_KIND, SHARE_LINK_KIND)
 TAX_ID_MARKER = '[REDACTED:' + TAX_ID_KIND + ']'
 # Escapes are first overwritten in place, one filler per character, so their
 # own hex digits never join a number: a separator's escape becomes one gap.
-_TAX_UNIT = re.compile(r'%(?:25)*[0-9a-fA-F]{2}|\\+u[0-9a-fA-F]{4}')
+_TAX_UNIT = re.compile(r'(?P<gap>%(?:25)*(?:20|2[dD]|09|[cC]2%(?:25)*[aA]0)|\\+u(?:0009|0020|002[dD]|00[aA]0|201[0-5]|2212))|'
+                       r'(?P<line>%(?:25)*0[aAdD]|\\+u000[aAdD])|%(?:25)*[0-9a-fA-F]{2}|\\+u[0-9a-fA-F]{4}')
 _TAX_GAP = r'(?:[ \t\u00a0\u2010-\u2015\u2212+-]|\x01\x02+){1,3}'
-_TAX_NUMBER = re.compile('(?<![0-9])(?:([0-9]{9})|([0-9]{3}' + _TAX_GAP + '[0-9]{2}' + _TAX_GAP + '[0-9]{4})|'
-                         '([0-9](?:' + _TAX_GAP + '[0-9](?![0-9]))+))(?![0-9])')
+# The '+' after each repeat keeps what it took: a long run is read once.
+_TAX_FAR_MAX = 200
+_TAX_FAR = r'(?:[ \t\u00a0\u2010-\u2015\u2212+-]|\x01\x02+|[\r\n]\x02*|\\+[nrt]){1,' + str(_TAX_FAR_MAX) + '}+'
+_TAX_NUMBER = re.compile('(?<![0-9])(?:([0-9]{9})|([0-9]{3}' + _TAX_FAR + '[0-9]{2}' + _TAX_FAR + '[0-9]{4})|'
+                         '([0-9](?:' + _TAX_GAP + '[0-9](?![0-9]))++))(?![0-9])')
+_TAX_CLOSE = re.compile('[0-9]{3}' + _TAX_GAP + '[0-9]{2}' + _TAX_GAP + '[0-9]{4}')
 _TAX_DASHED = re.compile('[0-9]{3}-[0-9]{2}-[0-9]{4}')
 # Numbers everyone uses as an example: counting up, counting down, the range
 # reserved for advertisements, and two printed on historic sample cards.
 _TAX_EXAMPLES = ('123' '45' '6789', '987' '65' '432', '078' '05' '1120', '219' '09' '9999')
 _TAX_WS = r'(?:[ \t\r\n_+\u00a0-]|%(?:25)*20|\\+[nrt]){0,4}'
 # These name a personal number. The others also head company numbers or prose,
-# so nine digits in a row, the shape every other ID has, does not accept them.
+# so nine digits in a row, the shape every other ID has, and groups far apart,
+# the shape of a table's columns, do not accept them.
 _TAX_LABEL = re.compile(
     '(?ai)(?P<strong>ssns?|itins?|social' + _TAX_WS + 'security' + _TAX_WS + '(?:numbers?|num|nbr|no|#)|tax' + _TAX_WS +
     "payer(?:['\u2019]?s)?" + _TAX_WS + '(?:identification|ident|id)|(?-i:TINs?))|'
@@ -142,10 +151,12 @@ _TAX_LABEL_QUICK = ('ssn', 'itin', 'security', 'tax', 'tin', 'w9', 'w-9')
 # How far a label reaches, either way (see _tax_near): on a form it can stand
 # most of a page column away. Nine digits in a row need it closer, and a JSON
 # field holding only the number closer still (a number: its own key).
-_TAX_REACH = {'spaced': 400, 'dashed': 400, 'run': 200}
+_TAX_REACH = {'spaced': 400, 'dashed': 400, 'far': 400, 'run': 200}
+_TAX_ANY_LABEL = ('spaced', 'dashed')
 _TAX_FIELD_REACH = 100
 _TAX_NUMERIC_FIELD_REACH = 20
-_TAX_FIELD_MAX = 80
+# Two of the longest gaps, each character a six-character escape, and the digits.
+_TAX_FIELD_MAX = 12 * _TAX_FAR_MAX + 11
 _TAX_NOT_DIGIT = re.compile('[^0-9]+')
 _TAX_ENCODED_END = re.compile(r'(?:%[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4})\Z')
 _DIGITS = frozenset('0123456789')
@@ -216,15 +227,21 @@ _PRE_TAX_LABEL = re.compile(
     r"(?i)(?:^|[^a-z]|[ntrbf]|(?:u[0-9a-f]{2}|%)[0-9a-f]{2})(?:ssns?|t?itins?|tins?|w-?9|tax(?:[^a-z]|[nrt]|u00a0){0,12}id(?:entification)?)"
     r"(?:[^a-z]|[ntrbf]|u[0-9a-f]{4}|$)|ssns?[]['\":=_ \t]|social(?:[^a-z]|[nrt]|u00a0){0,12}security|tax(?:[^a-z]|[nrt]|u00a0){0,12}payer")
 _PRE_UNIT = re.compile(r'u00([0-9a-fA-F]{2})')
-# Every tax ID shape once backslashes are gone: a tab is 't' then, and a
+# Every tax ID shape once backslashes are gone: a tab is 't' then, a line break
+# 'n' or 'r', and a
 # \uXXXX unit 'uXXXX', a digit or a separator. A unit may end right before it.
 # The first digit is matched before what stands in front of it is checked, so
 # the search skips from digit to digit.
+# The last digit of '%A0' or 'u00a0' is no start.
 _PRE_DIGIT = r'(?:[0-9]|u003[0-9])'
-_PRE_GAP = r'(?:[ \t\u00a0\u2010-\u2015\u2212+-]|t|u[0-9a-fA-F]{4}|(?:%|u0025)(?:25)*[0-9a-fA-F]{2}){1,9}'
+# As long as the rule's longest gap: the hex digits of an escape can look like
+# the start of a number, so an unbounded gap would be read once from each.
+_PRE_PERCENT = r'(?:%|u0025)(?:25)*+'
+_PRE_GAP = (r'(?:[ \t\r\n\u00a0\u2010-\u2015\u2212+-]|[nrt]|' + _PRE_PERCENT + '(?:[cC]2' + _PRE_PERCENT +
+            '[aA]0|[0-9a-fA-F]{2})|u(?!003[0-9])[0-9a-fA-F]{4}){1,' + str(_TAX_FAR_MAX) + '}+')
 _PRE_CUT = re.compile(r'\\+(?=[0-9])')
 _PRE_NINE = re.compile(
-    r'(?s)[0-9u](?:(?<=[0-9])(?:(?<![0-9].)|(?<=u[0-9a-fA-F]{4}.)|(?<=[%5][0-9a-fA-F]{2}.))|(?<=u)003[0-9])(?:' +
+    r'(?s)[0-9u](?:(?<=[0-9])(?:(?<![0-9].)(?<![0-9%][ac-eAC-E].)|(?<=u[0-9a-fA-F]{4}.)|(?<=[%5][0-9a-fA-F]{2}.))|(?<=u)003[0-9])(?:' +
     _PRE_DIGIT + '{8}|' + _PRE_DIGIT + '{2}' + _PRE_GAP + _PRE_DIGIT + '{2}' + _PRE_GAP + _PRE_DIGIT + '{4}|(?:' +
     _PRE_GAP + _PRE_DIGIT + '){8})(?![0-9])')
 _PRE_URL = re.compile(r'://[^\s/]*@')
@@ -389,25 +406,26 @@ def _tax_id_digits(digits):
 
 
 def _blank_unit(match):
-    unit = match[0]
-    if unit[0] == '%' and unit[-2:] in ('20', '2d', '2D'):
-        return '\x01' + '\x02' * (len(unit) - 1)
-    return '\x03' * len(unit)
+    size = len(match[0])
+    if match['gap'] or match['line']:
+        return ('\x01' if match['gap'] else '\n') + '\x02' * (size - 1)
+    return '\x03' * size
 
 
 def _tax_id_candidates(value):
     """(start, end, shape) for every number that could be issued.
 
-    Shapes: ``run`` (nine digits), ``dashed`` (3-2-4 with single dashes) and
+    Shapes: ``run`` (nine digits), ``dashed`` (3-2-4 with single dashes),
     ``spaced`` (any other separators, or digit by digit; a longer row of single
-    digits is a table).
+    digits is a table) and ``far`` (3-2-4 with a longer gap or a line break).
     """
     text = _TAX_UNIT.sub(_blank_unit, value) if '%' in value or '\\' in value else value
     for m in _TAX_NUMBER.finditer(text):
         digits = _TAX_NOT_DIGIT.sub('', m[0])
         if len(digits) == 9 and _tax_id_digits(digits):
             yield (m.start(), m.end(),
-                   'run' if m[1] else 'dashed' if m[2] and _TAX_DASHED.fullmatch(m[2]) else 'spaced')
+                   'run' if m[1] else 'dashed' if m[2] and _TAX_DASHED.fullmatch(m[2]) else
+                   'spaced' if m[3] or _TAX_CLOSE.fullmatch(m[2]) else 'far')
 
 
 def _letter(char):
@@ -473,12 +491,12 @@ def _tax_near(value, masked, numbers, labels, reaches):
     """{number: (label touches its front, its end)} for the numbers a label reaches.
 
     The distance counts characters a reader would: digits, separators, quotes,
-    markers and the spans being masked are zero, so masking one value never
-    moves another into or out of reach and a second pass decides as the first.
+    markers, the numbers and the spans being masked are zero, so masking one value
+    never moves another into or out of reach and a second pass decides as the first.
     """
     points = sorted({p for a, b, _ in numbers for p in (a, b)} | {p for a, b, _ in labels for p in (a, b)} |
                     {p for span in masked for p in span})
-    inside = dict(masked)
+    inside = {**dict(masked), **{a: b for a, b, _ in numbers}}
     counted, total, previous = {}, 0, points[0]
     for point in points:
         if inside.get(previous) != point:
@@ -495,14 +513,14 @@ def _tax_near(value, masked, numbers, labels, reaches):
             if counted[start] - counted[b] > reach:
                 break
             front = front or b >= start - 1
-            if strong or shape != 'run':
+            if strong or shape in _TAX_ANY_LABEL:
                 found = True
                 break
         for a, _, strong in labels[split:]:
             if counted[a] - counted[end] > reach:
                 break
             behind = behind or a == end
-            if strong or shape != 'run':
+            if strong or shape in _TAX_ANY_LABEL:
                 found = True
                 break
         if found:

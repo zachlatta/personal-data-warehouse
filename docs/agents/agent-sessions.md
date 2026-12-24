@@ -998,7 +998,8 @@ tables keep these numbers, so callers for other sources pass `conversation=False
 and every scrub and count below selects conversation tables only.
 
 A number is nine digits in one run, digit by digit, or grouped 3-2-4 with up to three
-spaces, tabs, dashes, `+` or their JSON or URL escapes between the groups; and it must be
+spaces, tabs, dashes, `+` or their JSON or URL escapes between the groups, or up to 200 of
+those or of line breaks where a label names it (text taken from a form); and it must be
 issuable: area `000` and `666` and group or serial zeros are never a Social Security
 number, area `9xx` is one only with an ITIN group. The well-known example numbers stay.
 What makes such a number a tax ID:
@@ -1012,8 +1013,14 @@ What makes such a number a tax ID:
   those words also stand before a person's own number. A tax label within reach (next
   item) masks it all the same. `tel:` in front does not spare it: chat apps link any
   dashed number that way.
-- **Any other grouping** needs a label on either side within 400 counted characters:
+- **Any other grouping** with short gaps needs a label on either side within 400 counted characters:
   `SSN`, `ITIN`, `TIN`, `social security`, `tax ID`, `taxpayer ID`, `W-9`.
+- **Groups far apart** (3-2-4 with more than three separators, or a line break, in a gap)
+  need a label within 400 as well, but one that names a personal number (listed in the next
+  item): columns of a table have this shape too. 200 separators are wider than a printed
+  page's line, so a number split across a form's columns or onto the next indented line is
+  one number, while a longer gap is not. Digits spread out one by one stay limited to
+  three separators: forms print company numbers that way as well.
 - **Nine digits in a row** need one within 200 (farther away they are mostly security,
   document and reference numbers), and only one that names a personal number: `SSN`,
   `ITIN`, `TIN`, `social security number`, `taxpayer identification`. `tax ID`, `W-9`
@@ -1026,7 +1033,7 @@ What makes such a number a tax ID:
 Counted characters leave out digits, separators, quotes, backslashes, URL-encoded spaces and existing markers, so masking
 one number never moves another in or out of reach, and masking twice changes nothing.
 
-Known limits: nine plain digits with no label are **not** masked (nothing tells them from
+Known limits: nine plain digits with no label, and groups far apart with no label, are **not** masked (nothing tells them from
 an order number), nor is a number split by letters, misread by OCR, inside an image, or
 encoded (base64, compressed). Employer numbers (EIN, grouped 2-7) are out of scope. An
 unlabelled dashed 3-2-4 number that is some other identifier is masked unless one of the
@@ -1348,7 +1355,7 @@ the same way, passing it as `--state-dir`.
 
 The rule above cannot see nine plain digits without a label, so a number known to have
 leaked has its own scope. It masks the nine digits **in any form** (plain, one by one, any
-grouping, any mix of up to four separators or their escapes), in exactly the rows named,
+grouping, any run of separators or their escapes between two digits), in exactly the rows named,
 and nothing else; it does not use or need the general rule.
 
 The value is read inside the program from `--seed-row 'logical_table:{primary key}'` and
