@@ -480,13 +480,10 @@ def schedule_key(nodeid: str, *, requires_postgres: bool, durations: Mapping[str
 
     Started late, one 20 s test kept a single worker busy while the other 23
     sat idle for the last ~10 s of a 74 s run. Durations come from the previous
-    run, so a test with no history gets a typical cost for its kind.
+    run, or from ci_part_weights.json before there is one; a test in neither
+    gets a typical cost for its kind.
     """
     default = _UNMEASURED_POSTGRES_TEST_SECONDS if requires_postgres else _UNMEASURED_UNIT_TEST_SECONDS
-    # A clean checkout can spend 40 seconds compiling and running all Go
-    # packages. Give it an early worker until we have an actual measurement.
-    if nodeid.startswith("tests/test_go_suite.py::test_the_go_suite_passes"):
-        default = 40.0
     return -float(durations.get(nodeid, default))
 
 
