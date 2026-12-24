@@ -15,7 +15,9 @@ from decimal import Decimal
 import pytest
 from dotenv import load_dotenv
 
+from personal_data_warehouse.postgres import PostgresWarehouse
 from tests.conftest import cleanup_test_warehouse, open_test_warehouse
+from tests.local_test_runtime import provisions_template
 
 from personal_data_warehouse.finance_ledger import (
     NON_VALUE_OBSERVATION_KINDS,
@@ -45,10 +47,18 @@ def _postgres_url() -> str:
     return url
 
 
+@provisions_template
+def _provision_finance(wh: PostgresWarehouse) -> None:
+    wh.ensure_plaid_tables()
+    wh.ensure_manual_finance_tables()
+    wh.ensure_finance_tables()
+
+
 @pytest.fixture()
 def warehouse():
     wh = open_test_warehouse(_postgres_url())
     try:
+        _provision_finance(wh)
         yield wh
     finally:
         cleanup_test_warehouse(wh)
@@ -102,7 +112,6 @@ def _plaid_item_row(**overrides) -> dict:
 
 
 def _seed_plaid(warehouse, accounts) -> None:
-    warehouse.ensure_plaid_tables()
     warehouse.insert_plaid_items([_plaid_item_row()])
     warehouse.insert_plaid_accounts(accounts)
 
@@ -237,7 +246,6 @@ def _document_row(**overrides) -> dict:
 
 
 def _seed_document(warehouse, *, document=None, extraction=None) -> None:
-    warehouse.ensure_manual_finance_tables()
     warehouse.insert_manual_finance_documents([document or _document_row()])
     warehouse.insert_manual_finance_extractions([extraction or _extraction_row()])
 
@@ -363,7 +371,6 @@ def test_sync_skips_daily_balances_for_action_required_items(warehouse):
     # numbers as fresh daily observations made net worth look current when it
     # was not — a dead item's accounts must simply stop accruing observations
     # until the re-link, so the last honest as_of shows through.
-    warehouse.ensure_plaid_tables()
     warehouse.insert_plaid_items(
         [
             _plaid_item_row(),
@@ -420,7 +427,6 @@ def test_sync_skips_removed_plaid_accounts(warehouse):
 
 def test_has_pending_finance_observations(warehouse):
     _seed_plaid(warehouse, [_plaid_account_row()])
-    warehouse.ensure_finance_tables()
     assert has_pending_finance_observations(warehouse) is True
     FinanceLedgerRunner(warehouse=warehouse).sync()
     assert has_pending_finance_observations(warehouse) is False
@@ -434,7 +440,6 @@ def test_action_required_item_does_not_keep_backlog_sensor_running(warehouse):
     forever, while that rebuild correctly refuses to write the stale balance.
     """
     _seed_plaid(warehouse, [_plaid_account_row()])
-    warehouse.ensure_finance_tables()
     warehouse.insert_plaid_sync_state(
         account="z@x.test",
         item_id="item-1",
@@ -453,7 +458,6 @@ def test_action_required_item_does_not_keep_backlog_sensor_running(warehouse):
 
 def test_rebuild_does_not_retimestamp_unchanged_manual_facts(warehouse):
     """A replay must not turn old document facts into fresh pipeline writes."""
-    warehouse.ensure_plaid_tables()
     _seed_document(
         warehouse,
         extraction=_extraction_row(
@@ -884,7 +888,6 @@ def test_mortgage_statement_founds_account_and_principal_observations(warehouse)
 
 
 def test_multi_entity_valuation_doc_prefers_total_else_first(warehouse):
-    warehouse.ensure_plaid_tables()
     _seed_document(
         warehouse,
         document=_document_row(
@@ -937,7 +940,6 @@ def test_multi_account_positions_report_books_only_the_folders_own_line(warehous
     as a $6,401 fund interest. The folder's own key picks its line; the other
     vehicles' lines belong to their own folders and book nothing here.
     """
-    warehouse.ensure_plaid_tables()
     for folder, sha in (("example-alpha-spv-i-llc", "sha-alpha"), ("example-beta-spv-i-llc", "sha-beta")):
         _seed_document(
             warehouse,
@@ -1014,7 +1016,6 @@ def test_positions_report_naming_only_other_accounts_books_no_valuation(warehous
     """A portfolio-wide report uploaded into a folder whose account it never
     names: its lines are other ledger accounts' and its total is the whole
     portfolio, so the day is refused and counted, not booked."""
-    warehouse.ensure_plaid_tables()
     _seed_document(
         warehouse,
         document=_document_row(content_sha256="sha-beta", source_native_id="sha-beta",
@@ -1246,7 +1247,6 @@ def test_re_resolution_keeps_an_account_the_documents_themselves_founded(warehou
 
 
 def test_valuation_documents_found_asset_accounts(warehouse):
-    warehouse.ensure_plaid_tables()
     _seed_document(
         warehouse,
         document=_document_row(
@@ -2093,7 +2093,6 @@ def test_a_fund_level_document_never_becomes_the_owners_balance(warehouse):
     partnership's members' equity as the investor's asset and put the fund's
     entire portfolio purchase history into his transaction ledger.
     """
-    warehouse.ensure_plaid_tables()
     _seed_document(
         warehouse,
         document=_document_row(
@@ -2128,7 +2127,6 @@ def test_a_document_naming_an_institution_but_no_account_is_withheld(warehouse):
     ``<institution>|``, a bucket. Refusing it understates rather than fabricates -- and it is the
     only guard that works on a corpus extracted before v3.
     """
-    warehouse.ensure_plaid_tables()
     _seed_document(
         warehouse,
         document=_document_row(
@@ -2215,7 +2213,6 @@ def test_tax_basis_capital_is_stored_but_never_summed_into_net_worth(warehouse):
     measure. The fact is still stored -- it is real, and it is what the IRS was
     told -- under its own observation kind.
     """
-    warehouse.ensure_plaid_tables()
     _seed_document(
         warehouse,
         document=_document_row(
@@ -2273,7 +2270,6 @@ def test_unfunded_commitment_is_recorded_and_kept_out_of_net_worth(warehouse):
     calling it, and booking it as debt would make net worth disagree with every
     statement. marts_finance.commitments is where it is answerable.
     """
-    warehouse.ensure_plaid_tables()
     _seed_document(
         warehouse,
         document=_document_row(
@@ -2335,7 +2331,6 @@ def test_a_link_whose_documents_are_gone_is_reconciled_away(warehouse):
     (which only reaches accounts with zero links), and the catch-all account
     lived on with no document claiming it.
     """
-    warehouse.ensure_plaid_tables()
     _seed_document(
         warehouse,
         document=_document_row(
@@ -2406,7 +2401,6 @@ def test_every_non_value_observation_kind_is_excluded_from_net_worth(warehouse):
     is not a current value must be filtered by every reader of a VALUE. The
     SQL list lives in postgres.py and cannot import the Python one; this is
     what keeps them the same list."""
-    warehouse.ensure_finance_tables()
     warehouse.insert_finance_accounts(
         [
             {
@@ -2517,8 +2511,6 @@ def test_a_reference_figure_in_one_document_never_outvotes_the_position_in_anoth
     last-write-wins made the cap the account's value and would have moved net
     worth by 12,500x.
     """
-    warehouse.ensure_plaid_tables()
-    warehouse.ensure_manual_finance_tables()
     warehouse.insert_manual_finance_documents(
         [
             _document_row(
@@ -2599,8 +2591,6 @@ def test_two_documents_disagreeing_about_one_account_day_book_neither(warehouse)
     an angel position with that SAFE's valuation cap. Refusing understates by
     one day; guessing is how a wrong number gets quoted.
     """
-    warehouse.ensure_plaid_tables()
-    warehouse.ensure_manual_finance_tables()
     warehouse.insert_manual_finance_documents(
         [
             _document_row(content_sha256=sha, source_native_id=sha, filename=f"{sha}.pdf",
@@ -2648,7 +2638,6 @@ def test_one_document_restating_a_running_balance_is_not_a_conflict(warehouse):
     itself, not two sources disagreeing, so the refusal must be scoped to
     CROSS-document — otherwise the guard deletes real balance history.
     """
-    warehouse.ensure_plaid_tables()
     _seed_document(
         warehouse,
         document=_document_row(content_sha256="sha-card", source_native_id="sha-card",
@@ -2678,8 +2667,6 @@ def test_a_rounding_difference_between_two_documents_is_not_a_conflict(warehouse
     difference on a 2018 brokerage statement. Refusing that would cost real
     history for nothing.
     """
-    warehouse.ensure_plaid_tables()
-    warehouse.ensure_manual_finance_tables()
     warehouse.insert_manual_finance_documents(
         [
             _document_row(content_sha256=sha, source_native_id=sha, filename=f"{sha}.pdf",
@@ -2739,8 +2726,6 @@ def test_a_counterparty_account_number_never_becomes_the_holders_mask(warehouse)
     documents is wrong — they are the holder's own, correctly scoped — but the
     number belongs to the payee.
     """
-    warehouse.ensure_plaid_tables()
-    warehouse.ensure_manual_finance_tables()
     warehouse.insert_manual_finance_documents(
         [
             _document_row(content_sha256=sha, source_native_id=sha, filename=f"{sha}.pdf",
@@ -2816,7 +2801,6 @@ def test_multi_vehicle_commitments_in_one_document_book_none_of_them(warehouse):
     repeated COMMITMENT is a different obligation. Nothing in the account model
     can say which vehicle this account is, so it books none of them.
     """
-    warehouse.ensure_plaid_tables()
     _seed_document(
         warehouse,
         document=_document_row(content_sha256="sha-positions", source_native_id="sha-positions",
@@ -2858,7 +2842,6 @@ def test_a_single_vehicle_commitment_still_books_and_derives_what_is_owed(wareho
     document that states committed and called but no unfunded must not read as
     'nothing owed' — that is the shape that hid a real five-figure obligation.
     """
-    warehouse.ensure_plaid_tables()
     _seed_document(
         warehouse,
         document=_document_row(content_sha256="sha-call", source_native_id="sha-call",
@@ -2890,7 +2873,6 @@ def test_a_mask_no_longer_corroborated_is_cleared_on_a_later_run(warehouse):
     still presented as the owner's identity after the guard had shipped. A mask
     is a derived decision like an account link: it re-resolves every run.
     """
-    warehouse.ensure_plaid_tables()
     _seed_document(
         warehouse,
         document=_document_row(content_sha256="sha-veh", source_native_id="sha-veh",
@@ -2936,7 +2918,6 @@ def test_a_bare_upload_cannot_corroborate_its_own_mask(warehouse):
     anything. A wire sheet's payee number must not become the account's mask
     just because the upload was bare.
     """
-    warehouse.ensure_plaid_tables()
     _seed_document(
         warehouse,
         document=_document_row(content_sha256="sha-bare", source_native_id="sha-bare",
@@ -2963,7 +2944,6 @@ def test_a_stated_commitment_with_no_call_yet_owes_everything_not_nothing(wareho
     obligation as 'nothing owed' -- the exact reading this column exists to
     stop. Underivable must stay NULL, with the basis saying so.
     """
-    warehouse.ensure_plaid_tables()
     _seed_document(
         warehouse,
         document=_document_row(content_sha256="sha-sub", source_native_id="sha-sub",
@@ -2991,7 +2971,6 @@ def test_a_stated_commitment_with_no_call_yet_owes_everything_not_nothing(wareho
 def test_calling_more_than_committed_owes_zero_not_a_negative(warehouse):
     """An SPV routinely calls slightly more than the subscription (fees), and
     a negative 'still owed' is not a refund."""
-    warehouse.ensure_plaid_tables()
     _seed_document(
         warehouse,
         document=_document_row(content_sha256="sha-spv", source_native_id="sha-spv",
@@ -3016,7 +2995,6 @@ def test_calling_more_than_committed_owes_zero_not_a_negative(warehouse):
 
 @pytest.mark.parametrize('duplicate_manual_claim', [False, True])
 def test_evidence_document_never_books_even_with_confident_extraction(warehouse, duplicate_manual_claim):
-    warehouse.ensure_plaid_tables()
     _seed_document(warehouse, document=_document_row(source='manual_evidence', original_path='2025 Taxes/return.pdf'),
                    extraction=_extraction_row(transactions_json=[{'date': '2026-06-01', 'amount': '-100', 'description': 'Tax payment'}]))
     if duplicate_manual_claim:
@@ -3032,7 +3010,6 @@ def test_evidence_document_never_books_even_with_confident_extraction(warehouse,
 def test_capital_one_alert_replays_then_reconciles_without_double_counting(warehouse, settled_source):
     from tests.test_capital_one_alerts import email
 
-    warehouse.ensure_plaid_tables()
     warehouse.insert_plaid_items([_plaid_item_row(institution_name='Capital One')])
     warehouse.insert_plaid_accounts([_plaid_account_row(type='credit', subtype='credit card', mask='1234')])
     # Real Gmail table and loader; fixture amounts/identities are synthetic.
@@ -3082,7 +3059,6 @@ def test_alert_authorization_removal_settlement_and_refund_lifecycle(warehouse):
     from datetime import timedelta
     from tests.test_capital_one_alerts import email
 
-    warehouse.ensure_plaid_tables()
     warehouse.insert_plaid_items([_plaid_item_row(institution_name='Capital One')])
     warehouse.insert_plaid_accounts([_plaid_account_row(type='credit', subtype='credit card', mask='1234')])
     warehouse.ensure_tables()
@@ -3344,7 +3320,6 @@ def test_simplefin_account_with_too_little_evidence_founds_its_own_account(wareh
 
 
 def test_simplefin_only_institution_books_a_liability_as_the_amount_owed(warehouse):
-    warehouse.ensure_plaid_tables()
     _seed_simplefin(
         warehouse,
         [_simplefin_account_row(account_id="ACT-9", org_name="Card Co", name="Venture X (1002)", balance=-50.00)],
@@ -3361,7 +3336,6 @@ def test_simplefin_only_institution_books_a_liability_as_the_amount_owed(warehou
 
 
 def test_simplefin_balance_is_frozen_while_the_access_url_is_action_required(warehouse):
-    warehouse.ensure_plaid_tables()
     _seed_simplefin(warehouse, [_simplefin_account_row(account_id="ACT-9", org_name="Card Co", name="Checking (1111)")])
     warehouse.insert_simplefin_sync_state(
         account="z@x.test", account_id="", cursor="", status="action_required", error="403", last_synced_at=_TS, updated_at=_TS,
@@ -3377,7 +3351,6 @@ def test_a_bridge_message_naming_one_institution_colours_only_its_accounts(wareh
     """On 2026-10-03 the bridge said "Connection to <mortgage servicer> may
     need attention. Auth required" and both credit cards, current to the
     hour, read `attention` with the mortgage's message."""
-    warehouse.ensure_plaid_tables()
     _seed_simplefin(
         warehouse,
         [
@@ -3402,7 +3375,6 @@ def test_a_bridge_message_naming_one_institution_colours_only_its_accounts(wareh
 
 
 def test_a_bridge_message_naming_no_institution_still_colours_every_account(warehouse):
-    warehouse.ensure_plaid_tables()
     _seed_simplefin(warehouse, [_simplefin_account_row(account_id="ACT-card", org_name="Card Co", name="Venture (1002)")])
     warehouse.insert_simplefin_sync_state(
         account="z@x.test", account_id="", cursor="", status="attention",
@@ -3574,7 +3546,6 @@ def test_reviewed_alert_settles_a_tipped_charge_and_a_review_of_a_hold_retires_i
     import json
     from tests.test_capital_one_alerts import email
 
-    warehouse.ensure_plaid_tables()
     warehouse.insert_plaid_items([_plaid_item_row(institution_name='Capital One')])
     warehouse.insert_plaid_accounts([_plaid_account_row(type='credit', subtype='credit card', mask='1234')])
     warehouse.ensure_tables()

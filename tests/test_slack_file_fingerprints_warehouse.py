@@ -23,7 +23,8 @@ from personal_data_warehouse.slack_file_fingerprints import (
     STATUS_TOO_LARGE,
 )
 from personal_data_warehouse.slack_image_lookup import build_lookup_sql, parse_matches
-from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.conftest import cleanup_test_warehouse, open_test_warehouse
+from tests.local_test_runtime import provisions_template
 
 NOW = datetime(2026, 8, 18, 12, 0, tzinfo=UTC)
 POSTER_DHASH = "f0e1d2c3b4a59687" * 4
@@ -39,13 +40,17 @@ def _postgres_url() -> str:
     return url
 
 
+@provisions_template
+def _provision_slack_fingerprints(wh: PostgresWarehouse) -> None:
+    wh.ensure_slack_tables()
+    wh.ensure_slack_file_fingerprint_tables()
+
+
 @pytest.fixture()
 def warehouse():
-    schema = make_test_schema("slackfp")
-    wh = PostgresWarehouse(_postgres_url(), schema=schema)
+    wh = open_test_warehouse(_postgres_url())
     try:
-        wh.ensure_slack_tables()
-        wh.ensure_slack_file_fingerprint_tables()
+        _provision_slack_fingerprints(wh)
         yield wh
     finally:
         cleanup_test_warehouse(wh)

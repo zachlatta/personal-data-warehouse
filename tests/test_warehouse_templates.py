@@ -26,13 +26,16 @@ from tests.local_test_runtime import DisposableDatabases
 from tests.test_agent_usage import _provision_agent_usage
 from tests.test_collation_health import _provision_pipeline_health
 from tests.test_conversation_card_storage import _provision_conversations
+from tests.test_finance_ledger import _provision_finance
 from tests.test_google_drive_source_sync import _ensure_all_table_groups as _gdrive_sync_ensure_all
 from tests.test_google_drive_source_warehouse import _ensure_all_table_groups as _gdrive_wh_ensure_all
+from tests.test_marts_layering import _provision_health, _provision_messages, _provision_voice_memos
 from tests.test_pipeline_health import _provision_every_table
 from tests.test_postgres_warehouse import _ensure_all_table_groups as _pg_wh_ensure_all
 from tests.test_postgres_warehouse import _provision_slack
 from tests.test_schema_reorg_contract import _provision_everything
 from tests.test_search_index import _provision as _search_index_provision
+from tests.test_slack_file_fingerprints_warehouse import _provision_slack_fingerprints
 from tests.test_timeline import _ensure_all_source_tables
 from tests.test_whoop_private_warehouse import _provision_whoop_private
 
@@ -169,6 +172,11 @@ def _catalog(url: str, namespace: str) -> dict[str, object]:
         (_provision_conversations, "gw9011", 20),
         (provision_timeline, "gw9012", 20),
         (_provision_slack, "gw9013", 20),
+        (_provision_finance, "gw9014", 20),
+        (_provision_voice_memos, "gw9015", 20),
+        (_provision_messages, "gw9016", 20),
+        (_provision_health, "gw9017", 20),
+        (_provision_slack_fingerprints, "gw9018", 20),
     ],
     ids=[
         "_ensure_all_source_tables",
@@ -184,6 +192,11 @@ def _catalog(url: str, namespace: str) -> dict[str, object]:
         "_provision_conversations",
         "provision_timeline",
         "_provision_slack",
+        "_provision_finance",
+        "_provision_voice_memos",
+        "_provision_messages",
+        "_provision_health",
+        "_provision_slack_fingerprints",
     ],
 )
 def test_a_cloned_template_is_exactly_what_its_helper_builds(provision, worker, min_relations) -> None:
