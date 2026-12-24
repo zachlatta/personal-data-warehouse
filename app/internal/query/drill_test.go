@@ -16,8 +16,8 @@ func TestDrillSQLNamesTheRealRelationAndKeyOfAHit(t *testing.T) {
 		{
 			name:        "gmail, pk as decoded jsonb",
 			sourceTable: "gmail_messages",
-			sourcePK:    map[string]any{"account": "zach@hackclub.com", "message_id": "19eae12efa4ca3ca"},
-			want:        drillWant("base_gmail.messages", ",body_text,body_markdown", "t.account = 'zach@hackclub.com' AND t.message_id = '19eae12efa4ca3ca'"),
+			sourcePK:    map[string]any{"account": "zach@hackclub.com", "message_id": "1111aaaa2222bbbb"},
+			want:        drillWant("base_gmail.messages", ",body_text,body_markdown", "t.account = 'zach@hackclub.com' AND t.message_id = '1111aaaa2222bbbb'"),
 		},
 		{
 			name:        "slack, pk as json text",
