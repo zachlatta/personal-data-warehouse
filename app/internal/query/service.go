@@ -340,7 +340,8 @@ func (s *Service) executeFull(
 			s.logger.InfoContext(ctx, "sql corrected", "question", question, "sql", sql, "error", err, "corrected_sql", corrected.sql, "corrections", corrected.notes)
 			resp.Hint = s.sqlUsageHint(ctx, corrected.sql)
 		} else {
-			resp.Error = s.queryErrorMessage(ctx, err.Error(), sql) + s.correctionErrorSuffix(ctx, sql, corrected)
+			resp.Error = s.queryErrorMessage(ctx, err.Error(), sql)
+			resp.Error += s.correctionErrorSuffix(ctx, resp.Error, corrected)
 		}
 	}
 	if resp.Error != "" {
@@ -711,25 +712,23 @@ func csvValue(value any) string {
 // that scales is answering each miss with the columns that do exist instead of
 // sending the caller back to the catalog.
 func (s *Service) queryErrorMessage(ctx context.Context, message, sql string) string {
-	return s.queryErrorMessageSkippingColumns(ctx, message, sql, nil)
+	return s.queryErrorMessageAfter(ctx, "", message, sql)
 }
 
 var missingColumnInErrorRe = regexp.MustCompile(`column (?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_$.]*)) does not exist`)
 
+// missingColumnFromError splits the name an undefined-column error reports into
+// its qualifier ("" when it has none) and the column.
 func missingColumnFromError(message string) (qualifier, column string) {
-	match := missingColumnInErrorRe.FindStringSubmatch(message)
-	if match == nil {
-		col := strings.ToLower(quotedIdentifier(message))
-		if idx := strings.LastIndex(col, "."); idx >= 0 {
-			return col[:idx], col[idx+1:]
-		}
-		return "", col
+	name := quotedIdentifier(message)
+	if match := missingColumnInErrorRe.FindStringSubmatch(message); match != nil {
+		name = match[1] + match[2]
 	}
-	raw := strings.ToLower(match[1] + match[2])
-	if idx := strings.LastIndex(raw, "."); idx >= 0 {
-		return raw[:idx], raw[idx+1:]
+	name = strings.ToLower(name)
+	if idx := strings.LastIndex(name, "."); idx >= 0 {
+		return name[:idx], name[idx+1:]
 	}
-	return "", raw
+	return "", name
 }
 
 // relationsForAlias returns the known relations bound to alias anywhere in sql.
@@ -753,7 +752,10 @@ func relationsForAlias(sql, alias string) []tableRef {
 	return refs
 }
 
-func (s *Service) queryErrorMessageSkippingColumns(ctx context.Context, message, sql string, alreadyListed []tableRef) string {
+// queryErrorMessageAfter is queryErrorMessage for text that follows shown in
+// the same response: a relation whose columns shown already lists is not
+// listed again.
+func (s *Service) queryErrorMessageAfter(ctx context.Context, shown, message, sql string) string {
 	out := queryErrorWithHint(message, sql)
 	if !strings.Contains(message, "42703") {
 		return out
@@ -793,12 +795,12 @@ func (s *Service) queryErrorMessageSkippingColumns(ctx context.Context, message,
 				}
 			}
 		}
-		if !slices.Contains(alreadyListed, ref) {
+		if heading := "columns on " + ref.DisplayName() + ": "; !strings.Contains(shown, heading) {
 			displayCols := columns
 			if len(displayCols) > maxHintColumns {
 				displayCols = append(append([]string(nil), displayCols[:maxHintColumns]...), "...")
 			}
-			parts = append(parts, fmt.Sprintf("columns on %s: %s", ref.DisplayName(), strings.Join(displayCols, ", ")))
+			parts = append(parts, heading+strings.Join(displayCols, ", "))
 		}
 	}
 	if len(similar) > 0 {
@@ -918,35 +920,14 @@ func similarColumns(missing string, columns []string) []string {
 // semantic kind affixes stripped, so created_at matches created_time and
 // message_id matches message_key without cross-kind false positives.
 func columnStemWords(name string, kind columnKind) map[string]bool {
-	parts := strings.Split(name, "_")
-	if len(parts) > 0 {
-		switch kind {
-		case columnKindBool:
-			if parts[0] == "is" || parts[0] == "has" {
-				parts = parts[1:]
-			}
-		case columnKindID:
-			switch parts[len(parts)-1] {
-			case "id", "uuid", "jid", "key":
-				parts = parts[:len(parts)-1]
-			}
-		case columnKindTime:
-			switch parts[len(parts)-1] {
-			case "at", "ts", "time", "date", "datetime":
-				parts = parts[:len(parts)-1]
-			}
-		case columnKindOther:
-		}
+	switch kind {
+	case columnKindBool:
+		_, name, _ = strings.Cut(name, "_")
+	case columnKindID, columnKindTime:
+		name = name[:max(strings.LastIndex(name, "_"), 0)]
+	case columnKindOther:
 	}
-	words := map[string]bool{}
-	for _, word := range parts {
-		switch word {
-		case "", "id", "at", "is", "json":
-			continue
-		}
-		words[word] = true
-	}
-	return words
+	return columnWords(name)
 }
 
 // columnWords drops the generic suffix words that would make nearly every

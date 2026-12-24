@@ -1043,14 +1043,15 @@ func isTypeMismatch(err error) bool {
 }
 
 // correctionErrorSuffix tells a caller that got no rows what the correction
-// found: the statement to send instead, or what still failed after it.
-func (s *Service) correctionErrorSuffix(ctx context.Context, originalSQL string, corrected correctedRun) string {
+// found: the statement to send instead, or what still failed after it. shown is
+// the first error's message, which the suffix follows.
+func (s *Service) correctionErrorSuffix(ctx context.Context, shown string, corrected correctedRun) string {
 	if len(corrected.notes) == 0 {
 		return ""
 	}
 	changes := strings.Join(corrected.notes, "; ")
 	if corrected.err != nil {
-		return fmt.Sprintf(" (also corrected and retried with %s; that still failed: %s)", changes, s.queryErrorMessageSkippingColumns(ctx, corrected.err.Error(), corrected.sql, relationsInSQL(originalSQL)))
+		return fmt.Sprintf(" (also corrected and retried with %s; that still failed: %s)", changes, s.queryErrorMessageAfter(ctx, shown, corrected.err.Error(), corrected.sql))
 	}
 	if len(corrected.sql) > maxCorrectedSQLInError {
 		return fmt.Sprintf(" (corrected with %s, the statement is valid; it was not run.)", changes)
