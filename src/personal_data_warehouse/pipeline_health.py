@@ -2618,6 +2618,7 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
     "priority_benchmark_labels": _support("priority_benchmark", "updated_at", note="private label file mirror"),
     "priority_benchmark_results": _data("priority_benchmark", "collected_at"),
     "agent_usage": _data("agent_usage", "collected_at", "newest_session_at"),
+    "agent_usage_daily": _data("agent_usage", "collected_at", "collected_at"),
     "agent_failure_shapes": _data("agent_usage", "collected_at", "last_failed_at"),
     "search_benchmark_runs": _data("search_benchmark", "collected_at"),
     "search_benchmark_history": _support(

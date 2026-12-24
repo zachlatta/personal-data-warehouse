@@ -1,6 +1,10 @@
 {
   "additionalProperties": false,
   "properties": {
+    "allow_corrections": {
+      "description": "run a corrected statement when one is refused for a name with exactly one meaning; set it only if you show the response's corrections beside the rows",
+      "type": "boolean"
+    },
     "format": {
       "description": "output format: csv (default), json, or ndjson",
       "type": "string"

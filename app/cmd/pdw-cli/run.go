@@ -507,12 +507,17 @@ type sqlCommandInput struct {
 	Question string `json:"question"`
 	SQL      string `json:"sql"`
 	Format   string `json:"format"`
+	// AllowCorrections lets the server run a corrected statement in place of
+	// one refused for a name with exactly one meaning; set only when the note
+	// that says so will be seen.
+	AllowCorrections bool `json:"allow_corrections,omitempty"`
 }
 
 type sqlCommandResponse struct {
-	Rows  json.RawMessage `json:"rows"`
-	Error string          `json:"error"`
-	Hint  string          `json:"hint"`
+	Corrections []string        `json:"corrections"`
+	Rows        json.RawMessage `json:"rows"`
+	Error       string          `json:"error"`
+	Hint        string          `json:"hint"`
 }
 
 func runSQL(client *cliclient.Client, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -549,7 +554,10 @@ func runSQL(client *cliclient.Client, args []string, stdin io.Reader, stdout, st
 	if code != 0 {
 		return code
 	}
-	input, err := json.Marshal(sqlCommandInput{Question: question, SQL: sql, Format: format})
+	input, err := json.Marshal(sqlCommandInput{
+		Question: question, SQL: sql, Format: format,
+		AllowCorrections: format == "csv" && !writesToNull(stderr),
+	})
 	if err != nil {
 		fmt.Fprintln(stderr, "pdw sql:", err)
 		return 1
@@ -585,6 +593,9 @@ func runSQL(client *cliclient.Client, args []string, stdin io.Reader, stdout, st
 		return 1
 	}
 	_ = formatSpecified
+	if len(payload.Corrections) > 0 {
+		fmt.Fprintf(stderr, "pdw sql: NOTE: your statement was corrected and run: %s. The rows answer the corrected statement.\n", strings.Join(payload.Corrections, "; "))
+	}
 	code = printSQLRows(payload.Rows, format, stdout)
 	if payload.Hint != "" && format == "csv" {
 		// Advice about the statement's shape. Only for CSV, and only after the
@@ -593,7 +604,25 @@ func runSQL(client *cliclient.Client, args []string, stdin io.Reader, stdout, st
 		// a real session (the query was then re-run at full cost).
 		fmt.Fprintln(stderr, "pdw sql:", payload.Hint)
 	}
+	if len(payload.Corrections) > 0 {
+		// Again after the rows: a caller piping `2>&1 | tail` never sees the first.
+		fmt.Fprintf(stderr, "pdw sql: NOTE: the rows above answer a corrected statement: %s.\n", strings.Join(payload.Corrections, "; "))
+	}
 	return code
+}
+
+// writesToNull reports whether w is /dev/null, where a note would be lost.
+func writesToNull(w any) bool {
+	file, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	have, err := file.Stat()
+	if err != nil {
+		return false
+	}
+	null, err := os.Stat(os.DevNull)
+	return err == nil && os.SameFile(have, null)
 }
 
 // Copy-pasteable examples embedded in sql error messages so a failed call

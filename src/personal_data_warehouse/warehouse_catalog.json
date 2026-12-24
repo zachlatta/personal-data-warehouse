@@ -2777,6 +2777,17 @@
       "secret": false
     },
     {
+      "id": "agent_usage_daily",
+      "kind": "table",
+      "layer": "ops",
+      "domain": "ops",
+      "schema": "ops",
+      "name": "agent_usage_daily",
+      "discoverable": false,
+      "query_access": "denied",
+      "secret": false
+    },
+    {
       "id": "agent_failure_shapes",
       "kind": "table",
       "layer": "ops",
@@ -2993,6 +3004,18 @@
       "query_access": "public",
       "secret": false,
       "comment": "How agents use PDW, measured daily from request/result pairs over a trailing window, per agent source plus 'all'. Priority telemetry distinguishes successful effective filters, attention-only scopes, scopes including noise/background, empty or all-five no-ops, invalid or failed filters, and bulk-hint retries whose returned mix improved. Rates also cover the graded right start (search, timeline SQL or a schema/columns read first), search-first alone, base-only SQL, and SQL-error sessions; statement timeouts are counted apart in sql_timeouts. Runs a schedule started are counted in scheduled_sessions and left out of the first-move rates. Sessions whose first question is aggregate SQL are counted in aggregate_first and left out of search-first's denominator. Reads attention when the guidance is not landing against the targets; fewer than 10 graded PDW sessions reads no_data."
+    },
+    {
+      "id": "marts_agent_usage_daily",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "ops",
+      "schema": "marts_ops",
+      "name": "agent_usage_daily",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Agent usage by day. The marts_ops.agent_usage grading by the UTC day each session first read PDW, kept past the window: search-first, right-start and SQL-error shares per agent source plus 'all'. sql_corrected_sessions got rows for a statement the server corrected and said so. complete = 0 marks a day still in progress when collected."
     },
     {
       "id": "marts_agent_top_failures",
@@ -5237,5 +5260,151 @@
   ],
   "renamed_timeline_source_tables": {
     "agent_session_events": "ai_conversation_events"
+  },
+  "column_synonyms": {
+    "slack_messages": {
+      "ts": ["message_datetime", "message_ts"],
+      "ts_at": ["message_datetime", "message_ts"],
+      "timestamp": ["message_datetime", "message_ts"],
+      "message_at": ["message_datetime", "message_ts"],
+      "sent_at": ["message_datetime", "message_ts"],
+      "posted_at": ["message_datetime", "message_ts"],
+      "occurred_at": ["message_datetime", "message_ts"],
+      "created_at": ["message_datetime", "message_ts"],
+      "channel_id": ["conversation_id"],
+      "body": ["text"],
+      "body_text": ["text"],
+      "content": ["text"],
+      "user_name": []
+    },
+    "slack_conversations": {
+      "channel_id": ["conversation_id"],
+      "channel_name": ["name"],
+      "conversation_name": ["name"]
+    },
+    "slack_users": {
+      "deleted": ["is_deleted"]
+    },
+    "gmail_messages": {
+      "ts": ["internal_date"],
+      "timestamp": ["internal_date"],
+      "message_at": ["internal_date"],
+      "sent_at": [],
+      "received_at": ["internal_date"],
+      "occurred_at": ["internal_date"],
+      "date_utc": ["internal_date"],
+      "from_email": ["from_address"],
+      "to_email": ["to_addresses"],
+      "to_emails": ["to_addresses"],
+      "cc_emails": ["cc_addresses"]
+    },
+    "apple_messages": {
+      "ts": ["message_at"],
+      "timestamp": ["message_at"],
+      "sent_at": ["message_at"],
+      "occurred_at": ["message_at"],
+      "body": ["body_text"],
+      "text": ["body_text"],
+      "content": ["body_text"]
+    },
+    "whatsapp_messages": {
+      "ts": ["message_at"],
+      "timestamp": ["message_at"],
+      "sent_at": ["message_at"],
+      "occurred_at": ["message_at"],
+      "body": ["body_text"],
+      "text": ["body_text"],
+      "content": ["body_text"]
+    },
+    "android_messages": {
+      "ts": ["message_at"],
+      "timestamp": ["message_at"],
+      "occurred_at": ["message_at"],
+      "body": ["body_text"],
+      "text": ["body_text"],
+      "content": ["body_text"]
+    },
+    "marts_messages_messages": {
+      "ts": ["message_at"],
+      "timestamp": ["message_at"],
+      "sent_at": ["message_at"],
+      "occurred_at": ["message_at"],
+      "body": ["body_text"],
+      "text": ["body_text"],
+      "content": ["body_text"]
+    },
+    "ai_conversation_events": {
+      "ts": ["occurred_at"],
+      "timestamp": ["occurred_at"],
+      "event_at": ["occurred_at"],
+      "event_ts": ["occurred_at"],
+      "created_at": ["occurred_at"],
+      "turn_index": [],
+      "event_index": ["seq"],
+      "body": ["text"],
+      "content": ["text"]
+    },
+    "timeline_events": {
+      "ts": ["occurred_at"],
+      "timestamp": ["occurred_at"],
+      "event_at": ["occurred_at"],
+      "event_ts": ["occurred_at"],
+      "event_time": ["occurred_at"],
+      "tier": ["priority"],
+      "who": ["actor"]
+    },
+    "marts_voice_memos_recordings": {
+      "ts": ["recorded_at"],
+      "timestamp": ["recorded_at"],
+      "occurred_at": ["recorded_at"],
+      "transcript_text": ["transcript"]
+    },
+    "finance_transactions": {
+      "merchant_name": ["merchant"],
+      "posted_date": ["posted_at"],
+      "transaction_date": []
+    },
+    "marts_finance_transactions": {
+      "merchant_name": ["merchant"],
+      "posted_date": ["posted_at"],
+      "transaction_date": []
+    },
+    "calendar_events": {
+      "start_time": ["start_at"],
+      "starts_at": ["start_at"],
+      "end_time": ["end_at"],
+      "ends_at": ["end_at"],
+      "title": ["summary"]
+    },
+    "android_notification_events": {
+      "ts": ["event_at"],
+      "timestamp": ["event_at"],
+      "occurred_at": ["event_at"],
+      "app_name": ["app_label"]
+    },
+    "feed_items": {
+      "deleted_at": []
+    },
+    "feed_events": {
+      "client": ["client_name"]
+    },
+    "upstream_mutation_requests": {
+      "request_id": ["id"],
+      "context": ["context_json"]
+    },
+    "upstream_mutations": {
+      "operation_type": ["operation"],
+      "op_type": ["operation"],
+      "error_message": ["error"]
+    },
+    "intelligence_bot_messages": {
+      "id": ["message_id"]
+    },
+    "screen_timelapse_screenshots": {
+      "filename": ["source_filename"]
+    },
+    "marts_pipeline_health": {
+      "pipeline_name": ["pipeline"]
+    }
   }
 }

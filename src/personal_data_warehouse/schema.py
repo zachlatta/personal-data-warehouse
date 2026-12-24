@@ -3021,6 +3021,8 @@ AGENT_USAGE_COLUMNS = (
     "sql_calls",
     "sql_base_only",
     "sql_error_sessions",
+    # Sessions given rows for a statement the server corrected, and told so.
+    "sql_corrected_sessions",
     "sql_timeouts",
     "invented_calls",
     "admin_calls",
@@ -3028,6 +3030,26 @@ AGENT_USAGE_COLUMNS = (
     # C3 rates like admin_calls, because they are not questions to PDW.
     "connection_calls",
     "newest_session_at",
+    "collected_at",
+)
+
+# The same grading by the UTC day each session first read PDW, kept past the
+# window so a change can be read day by day.
+AGENT_USAGE_DAILY_COLUMNS = (
+    "day",
+    "source",
+    "pdw_sessions",
+    "scheduled_sessions",
+    "aggregate_first",
+    "first_search",
+    "first_schema",
+    "first_sql",
+    "first_invented",
+    "sql_calls",
+    "sql_error_sessions",
+    "sql_corrected_sessions",
+    "sql_timeouts",
+    "invented_calls",
     "collected_at",
 )
 

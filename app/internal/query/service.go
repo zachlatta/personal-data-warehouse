@@ -47,6 +47,10 @@ type RawResult struct {
 type Statement struct {
 	Question string
 	SQL      string
+	// AllowCorrections runs a corrected statement in place of one refused for
+	// a name or type with exactly one meaning (correct.go). Set it only when
+	// the caller is shown the response's Corrections beside the rows.
+	AllowCorrections bool
 }
 
 type statementValidationError struct {
@@ -127,15 +131,20 @@ const FullQueryRowCap = 1_000_000
 // Format). No caching, no per-field truncation — that's the whole point of
 // this surface.
 type FullQueryResponse struct {
-	Question    string   `json:"question"`
-	SQL         string   `json:"sql"`
-	Format      string   `json:"format"`
-	ColumnNames []string `json:"column_names,omitempty"`
-	TotalRows   int      `json:"total_rows"`
-	Truncated   bool     `json:"truncated,omitempty"`
-	Rows        any      `json:"rows,omitempty"`
-	Error       string   `json:"error,omitempty"`
-	Hint        string   `json:"hint,omitempty"`
+	Question string `json:"question"`
+	SQL      string `json:"sql"`
+	// Corrections is set when SQL was refused and the rows answer CorrectedSQL
+	// instead: one entry per change. It precedes the rows so that a reader who
+	// stops early has seen it.
+	Corrections  []string `json:"corrections,omitempty"`
+	CorrectedSQL string   `json:"corrected_sql,omitempty"`
+	Format       string   `json:"format"`
+	ColumnNames  []string `json:"column_names,omitempty"`
+	TotalRows    int      `json:"total_rows"`
+	Truncated    bool     `json:"truncated,omitempty"`
+	Rows         any      `json:"rows,omitempty"`
+	Error        string   `json:"error,omitempty"`
+	Hint         string   `json:"hint,omitempty"`
 }
 
 // FullQueryBatchResponse is the MCP query surface: one bounded, complete
@@ -241,7 +250,7 @@ func normalizeStatements(statements []Statement) ([]Statement, statementValidati
 				HasStatement: true,
 			}
 		}
-		normalized = append(normalized, Statement{Question: question, SQL: sql})
+		normalized = append(normalized, Statement{Question: question, SQL: sql, AllowCorrections: statement.AllowCorrections})
 	}
 	return normalized, statementValidationError{}
 }
@@ -254,7 +263,14 @@ func normalizeStatements(statements []Statement) ([]Statement, statementValidati
 // required so that server logs always carry the caller's intent alongside
 // the SQL, the same way the MCP query tool does.
 func (s *Service) ExecuteFull(ctx context.Context, question, sql, format string) FullQueryResponse {
-	return s.executeFull(ctx, question, sql, format, FullQueryRowCap, true, "full SQL")
+	return s.executeFull(ctx, Statement{Question: question, SQL: sql}, format, FullQueryRowCap, true, "full SQL")
+}
+
+// ExecuteFullCorrected is ExecuteFull for a caller that shows the response's
+// Corrections: a statement refused for a name or type with exactly one meaning
+// is corrected and run (correct.go).
+func (s *Service) ExecuteFullCorrected(ctx context.Context, question, sql, format string) FullQueryResponse {
+	return s.executeFull(ctx, Statement{Question: question, SQL: sql, AllowCorrections: true}, format, FullQueryRowCap, true, "full SQL")
 }
 
 // ExecuteBatchFull is the sole MCP SQL flow. Results are complete (including
@@ -272,8 +288,7 @@ func (s *Service) ExecuteBatchFull(
 	for _, statement := range statements {
 		results = append(results, s.executeFull(
 			ctx,
-			statement.Question,
-			statement.SQL,
+			statement,
 			format,
 			s.opts.MaxRows,
 			false,
@@ -285,13 +300,14 @@ func (s *Service) ExecuteBatchFull(
 
 func (s *Service) executeFull(
 	ctx context.Context,
-	question, sql, format string,
+	statement Statement,
+	format string,
 	rowCap int,
 	truncateAtCap bool,
 	logName string,
 ) FullQueryResponse {
-	question = strings.TrimSpace(question)
-	sql = strings.TrimSpace(sql)
+	question := strings.TrimSpace(statement.Question)
+	sql := strings.TrimSpace(statement.SQL)
 	format = normalizeFormat(format)
 	resp := FullQueryResponse{Question: question, SQL: sql, Format: format}
 	if question == "" {
@@ -313,7 +329,21 @@ func (s *Service) executeFull(
 	resp.Hint = s.sqlUsageHint(ctx, sql)
 	raw, err := s.runner.Query(ctx, sql, rowCap+1)
 	if err != nil {
-		resp.Error = s.queryErrorMessage(ctx, err.Error(), sql)
+		run := func(corrected string) (RawResult, error) { return s.runner.Query(ctx, corrected, rowCap+1) }
+		if !statement.AllowCorrections {
+			run = func(corrected string) (RawResult, error) { return s.checkStatement(ctx, corrected) }
+		}
+		corrected := s.runCorrected(ctx, sql, err, run)
+		if corrected.err == nil && statement.AllowCorrections {
+			resp.Corrections, resp.CorrectedSQL = corrected.notes, corrected.sql
+			raw = corrected.raw
+			s.logger.InfoContext(ctx, "sql corrected", "question", question, "sql", sql, "error", err, "corrected_sql", corrected.sql, "corrections", corrected.notes)
+			resp.Hint = s.sqlUsageHint(ctx, corrected.sql)
+		} else {
+			resp.Error = s.queryErrorMessage(ctx, err.Error(), sql) + s.correctionErrorSuffix(ctx, corrected)
+		}
+	}
+	if resp.Error != "" {
 		s.logger.ErrorContext(ctx, "sql failed", "question", question, "sql", sql, "error", err, "duration", time.Since(started))
 		return resp
 	}
@@ -1027,6 +1057,10 @@ var columnRemaps = map[string]string{
 	// the timeline, copied from the drill SQL a search hit prints.
 	"body_markdown_full": gmailBodyColumnElsewhere,
 	"body_markdown":      gmailBodyColumnElsewhere,
+	"user_name":          "base_slack.messages.username is blank on most messages people write: join base_slack.users ON (account, team_id, user_id) for real_name / display_name",
+	// marts_ops.pipeline_health's most guessed column. It has no equivalent: a
+	// run's time says nothing of its success.
+	"last_success_at": "no health view has last_success_at: marts_ops.pipeline_health.last_write_at is when data last landed, last_run_at when the pipeline last ran (whatever the result), and status with last_error / last_error_at says whether it is well",
 	// The week to 2026-10-10: operation_type in six sessions, content_text in five.
 	"operation_type": "ops.upstream_mutation_operations names the operation in operation (e.g. gmail.send_email) and the system in provider",
 	"content_text": "a Google Drive document's text is derived_documents.google_drive_file_texts.text (join on account, file_id), an agent turn's is marts_ai_conversations.events.text, " +
@@ -1130,6 +1164,23 @@ func schemaErrorHint(message, sql string) string {
 	}
 	if hint := opsPermissionHint(message, sql); hint != "" {
 		return hint
+	}
+	return ambiguousColumnHint(message)
+}
+
+var (
+	ambiguousColumnRe = regexp.MustCompile(`column reference "([^"]+)" is ambiguous`)
+	ambiguousUsingRe  = regexp.MustCompile(`common column name "([^"]+)" appears more than once in left table`)
+)
+
+// ambiguousColumnHint says how to write a name two relations share (SQLSTATE
+// 42702). Only the author knows which one was meant, so it is never corrected.
+func ambiguousColumnHint(message string) string {
+	if match := ambiguousColumnRe.FindStringSubmatch(message); match != nil {
+		return fmt.Sprintf("(hint: more than one relation in this FROM has %[1]s — write the one you mean with its alias, alias.%[1]s.)", match[1])
+	}
+	if match := ambiguousUsingRe.FindStringSubmatch(message); match != nil {
+		return fmt.Sprintf("(hint: USING needs one %[1]s on its left and an earlier ON join left two — write this join as ON a.%[1]s = b.%[1]s.)", match[1])
 	}
 	return ""
 }

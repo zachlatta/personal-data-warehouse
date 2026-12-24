@@ -304,7 +304,8 @@ def test_catalog_object_counts_match_the_target_map() -> None:
             # +2 marts: marts_contacts.people/.person_points, the lookup that
             # groups cards across the address books by email/phone, never name.
             # +2 marts: marts_ai_conversations.bot_turns/.bot_session_coverage.
-            "marts": 92,  # daily script pilot usage
+            # +1 marts: marts_ops.agent_usage_daily, agent_usage by start day.
+            "marts": 93,  # daily script pilot usage
         # +1 timeline: timeline.context(ref, before, after), the search-hit
         # neighborhood reader. +3 timeline: the semantic, literal, and fusion
         # helpers that let the app execute hybrid retrieval legs concurrently.
@@ -347,7 +348,8 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # +2 ops: ops.automatic_text_blocks (opt-out stop blocks and reviewer
         # clearances for automatic texts) and ops.uploader_heartbeat_history
         # (30-day check-in history for remote-device uploader heartbeats).
-        "ops": 64,  # outgoing feed projection and script-run telemetry
+        # +1 ops: ops.agent_usage_daily, agent_usage by the day a session started.
+        "ops": 65,  # outgoing feed projection and script-run telemetry
         # +1 private: push_devices, the iOS app's registered push tokens.
         # +1 private: private.search_benchmark_labels, the benchmark's labels kept
         # where a lost gitignored directory cannot take them (C8's stated gap).

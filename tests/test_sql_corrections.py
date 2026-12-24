@@ -1,0 +1,89 @@
+"""The names the SQL surfaces correct (warehouse_catalog.json column_synonyms).
+
+A synonym is a promise that two names mean one fact, so each is held to the
+live schema, and the Go correction runs here against a real Postgres: it reads
+the position and the wording of the server's own errors.
+"""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from personal_data_warehouse.postgres import PostgresWarehouse
+from personal_data_warehouse.relations import physical_schema_name
+from personal_data_warehouse.warehouse_catalog import CATALOG
+from tests.test_postgres_warehouse import warehouse  # noqa: F401 - fixture
+from tests.test_schema_reorg_contract import _provision_everything
+
+
+def test_every_column_synonym_is_a_wrong_name_for_a_real_column(warehouse: PostgresWarehouse) -> None:  # noqa: F811
+    _provision_everything(warehouse)
+    assert CATALOG.column_synonyms
+    for logical_id, names in CATALOG.column_synonyms.items():
+        obj = CATALOG.object(logical_id)
+        columns = {
+            row[0]
+            for row in warehouse._query(
+                "SELECT column_name FROM information_schema.columns WHERE table_schema = %s AND table_name = %s",
+                (physical_schema_name(obj.schema, namespace=warehouse.schema_namespace), obj.name),
+            )
+        }
+        assert columns, f"{obj.schema}.{obj.name} has no columns"
+        for wrong, real in names.items():
+            assert wrong not in columns, f"{obj.schema}.{obj.name}.{wrong} is a real column, not a synonym"
+            assert set(real) <= columns, f"{obj.schema}.{obj.name}.{wrong} -> {real} names a missing column"
+
+
+@pytest.mark.parametrize(
+    ("logical_id", "wrong", "why"),
+    [
+        ("slack_messages", "user_name", "username is the posting app's name, blank for most people"),
+        ("gmail_messages", "sent_at", "internal_date is when Gmail received the message"),
+        ("finance_transactions", "transaction_date", "posted_at is the posting date; the sources keep the purchase date"),
+        ("marts_finance_transactions", "transaction_date", "posted_at is the posting date"),
+        ("ai_conversation_events", "turn_index", "seq counts tool rows as well as turns"),
+        ("feed_items", "deleted_at", "removed_at is the epoch while live, so deleted_at IS NULL would find nothing"),
+    ],
+)
+def test_a_name_for_a_different_fact_is_refused_not_corrected(logical_id: str, wrong: str, why: str) -> None:
+    assert CATALOG.column_synonyms[logical_id][wrong] == (), why
+
+
+@pytest.mark.local_integration
+def test_go_corrects_real_postgres_errors() -> None:
+    import psycopg2
+    from psycopg2 import sql
+    from psycopg2.extensions import make_dsn
+
+    from tests.conftest import make_test_schema
+    from tests.go_test_runner import run_go_test
+
+    admin = psycopg2.connect(os.environ["POSTGRES_DATABASE_URL"])
+    admin.autocommit = True
+    database = make_test_schema("corrections")
+    with admin.cursor() as cursor:
+        cursor.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(database)))
+    wh = None
+    try:
+        url = make_dsn(os.environ["POSTGRES_DATABASE_URL"], dbname=database)
+        wh = PostgresWarehouse(url)
+        wh.ensure_slack_tables()
+        wh.ensure_upstream_mutation_tables()
+        wh.ensure_timeline_tables()
+        result = run_go_test(
+            "./internal/query",
+            run_pattern="^TestCorrectionsAgainstPostgres$",
+            env={**os.environ, "PDW_CORRECTIONS_TEST_URL": url},
+            verbose=True,
+            timeout=120,
+        )
+        assert result.returncode == 0, result.stdout[-8000:] + result.stderr
+        assert "--- PASS: TestCorrectionsAgainstPostgres" in result.stdout, result.stdout[-8000:]
+    finally:
+        if wh is not None:
+            wh.close()
+        with admin.cursor() as cursor:
+            cursor.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(database)))
+        admin.close()

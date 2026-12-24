@@ -38,7 +38,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, fields
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -81,6 +81,15 @@ AGENT_TOP_FAILURES = 3
 #: CSV transcript cells are data, even when they contain apparent error lines.
 SQL_ERROR_RE = r"(?:^|\n)(?:Exit code [0-9]+\n)?pdw (?:sql|columns|schema): ERROR:"
 SQL_FAILED_PREDICATE = "(regexp_replace(result, '\"([^\"]|\"\")*\"', '', 'g') ~ '{sql_error}' OR (is_mcp AND CASE WHEN pg_input_is_valid(result, 'jsonb') THEN result::jsonb->>'isError' = 'true' ELSE false END))"
+#: What the CLI prints around the rows of a statement the server corrected
+#: (app/cmd/pdw-cli/run.go; a test holds the two together). Such a session made
+#: no SQL error, so it is counted on its own, and a falling error share can be
+#: told apart from agents writing better SQL.
+SQL_CORRECTED_NOTES = ("your statement was corrected and run", "the rows above answer a corrected statement")
+SQL_CORRECTED_PREDICATE = (
+    "(regexp_replace(result, '\"([^\"]|\"\")*\"', '', 'g') ~ '(^|\\n)pdw sql: NOTE: (" + "|".join(SQL_CORRECTED_NOTES) + ")'"
+    " OR (is_mcp AND result ~ '\\\\*\"corrections\\\\*\":[[:space:]]*[[]'))"
+)
 HEREDOC_RE = r'''<<-?[ \t]*["']?([A-Za-z_][A-Za-z0-9_]*)["']?[^\n]*\n.*?\n\1([ \t]*\n|$)'''
 PYTHON_STRING_RE = r'''(^|[^A-Za-z0-9_])python[0-9.]*[ \t]+-c[ \t]+("([^"\\]|\\.)*"|'([^'\\]|\\.)*')'''
 
@@ -264,11 +273,33 @@ class AgentUsageSnapshot:
     sql_calls: int
     sql_base_only: int
     sql_error_sessions: int
+    #: Sessions given rows for a statement the server corrected and said so.
+    sql_corrected_sessions: int
     sql_timeouts: int
     invented_calls: int
     admin_calls: int
     connection_calls: int
     newest_session_at: datetime | None
+
+
+@dataclass(frozen=True)
+class AgentUsageDay:
+    """One source's PDW sessions that started on one UTC day."""
+
+    day: date
+    source: str
+    pdw_sessions: int
+    scheduled_sessions: int
+    aggregate_first: int
+    first_search: int
+    first_schema: int
+    first_sql: int
+    first_invented: int
+    sql_calls: int
+    sql_error_sessions: int
+    sql_corrected_sessions: int
+    sql_timeouts: int
+    invented_calls: int
 
 
 @dataclass(frozen=True)
@@ -754,6 +785,7 @@ first_question AS (
 ),
 per_session AS (
   SELECT source, session_id,
+         (min(occurred_at) AT TIME ZONE 'UTC')::date AS day,
          max(CASE WHEN nth = 1 AND (kind = 'search' OR (kind = 'sql' AND inp ~* '{timeline_sql}'))
                   THEN 1 ELSE 0 END) AS first_search,
          max(CASE WHEN nth = 1 AND kind = 'schema' THEN 1 ELSE 0 END) AS first_schema,
@@ -776,6 +808,7 @@ per_session AS (
                    AND NOT (result ~ 'SQLSTATE 57014' AND result !~ 'SQLSTATE (?!57014)[0-9A-Z]{5}')
                   THEN 1 ELSE 0 END)
              AS sql_error_session,
+         max(CASE WHEN kind = 'sql' AND {sql_corrected} THEN 1 ELSE 0 END) AS sql_corrected_session,
          count(*) FILTER (WHERE kind = 'sql' AND {sql_failed} AND result ~ 'SQLSTATE 57014') AS sql_timeouts,
          count(*) FILTER (WHERE kind = 'invented') AS invented_calls
   FROM reads
@@ -810,8 +843,9 @@ admin AS (
          count(*) FILTER (WHERE kind = 'connection') AS connection_calls
   FROM pdw WHERE kind IN ('admin', 'connection') GROUP BY source, session_id
 ),
-by_source AS (
-  SELECT s.source,
+by_day AS (
+  -- day is NULL for sessions that never read PDW: they count in `sessions`.
+  SELECT s.source, p.day,
          count(*) AS sessions,
          count(p.session_id) AS pdw_sessions,
          count(*) FILTER (WHERE sch.scheduled) AS scheduled_sessions,
@@ -824,6 +858,7 @@ by_source AS (
          coalesce(sum(p.sql_calls), 0) AS sql_calls,
          coalesce(sum(p.sql_base_only), 0) AS sql_base_only,
          coalesce(sum(p.sql_error_session), 0) AS sql_error_sessions,
+         coalesce(sum(p.sql_corrected_session), 0) AS sql_corrected_sessions,
          coalesce(sum(p.sql_timeouts), 0) AS sql_timeouts,
          coalesce(sum(p.invented_calls), 0) AS invented_calls,
          coalesce(sum(a.admin_calls), 0) AS admin_calls,
@@ -833,15 +868,9 @@ by_source AS (
   LEFT JOIN per_session p ON p.source = s.source AND p.session_id = s.session_id
   LEFT JOIN scheduled sch ON sch.source = s.source AND sch.session_id = s.session_id
   LEFT JOIN admin a ON a.source = s.source AND a.session_id = s.session_id
-  GROUP BY s.source
+  GROUP BY s.source, p.day
 )
-SELECT * FROM by_source
-UNION ALL
-SELECT 'all', sum(sessions), sum(pdw_sessions), sum(scheduled_sessions), sum(aggregate_first), sum(first_search), sum(first_schema), sum(first_sql),
-       sum(first_invented), sum(search_calls), sum(sql_calls),
-       sum(sql_base_only), sum(sql_error_sessions), sum(sql_timeouts), sum(invented_calls),
-       sum(admin_calls), sum(connection_calls), max(newest_session_at)
-FROM by_source
+SELECT * FROM by_day ORDER BY source, day
 """
 
 
@@ -859,7 +888,7 @@ ORDER BY source, session_id, seq
 
 def _expand_agent_usage_regexes(statement: str) -> str:
     return (
-        statement.replace("{sql_failed}", SQL_FAILED_PREDICATE).replace("{invoked}", CLI_INVOKED_RE)
+        statement.replace("{sql_failed}", SQL_FAILED_PREDICATE).replace("{sql_corrected}", SQL_CORRECTED_PREDICATE).replace("{invoked}", CLI_INVOKED_RE)
         .replace("{call_input_error}", CALL_INPUT_ERROR_EXPR)
         .replace("{call_input_cli}", CLI_CALL_INPUT_ERROR_RE)
         .replace("{invented}", CLI_INVENTED_RE.replace("'", "''"))
@@ -1112,12 +1141,28 @@ class AgentFailureShapeCollector:
         return shapes
 
 
+#: The counts AGENT_USAGE_SQL returns per (source, day); a window total is their sum.
+_SUMMED = (
+    "sessions", "pdw_sessions", "scheduled_sessions", "aggregate_first", "first_search", "first_schema",
+    "first_sql", "first_invented", "sql_calls", "sql_base_only", "sql_error_sessions",
+    "sql_corrected_sessions", "sql_timeouts", "invented_calls", "admin_calls", "connection_calls",
+)
+
+
+def _totals(rows: list[dict[str, Any]]) -> dict[str, int]:
+    return {name: sum(int(row[name] or 0) for row in rows) for name in _SUMMED}
+
+
 class AgentUsageCollector:
     def __init__(self, warehouse: Any, *, window_days: int = AGENT_USAGE_WINDOW_DAYS) -> None:
         self._warehouse = warehouse
         self._window_days = int(window_days)
 
     def collect(self) -> list[AgentUsageSnapshot]:
+        return self._measure()[0]
+
+    def _measure(self) -> tuple[list[AgentUsageSnapshot], list[AgentUsageDay]]:
+        """The window's snapshot per source, and the same sessions by start day."""
         self._warehouse._raw_command(f"SET statement_timeout = {AGENT_USAGE_STATEMENT_TIMEOUT_MS}")
         try:
             rows = self._warehouse._query_dicts(AGENT_USAGE_SQL, {"days": self._window_days})
@@ -1126,60 +1171,51 @@ class AgentUsageCollector:
             )
         finally:
             self._warehouse._raw_command("SET statement_timeout = DEFAULT")
-        out: list[AgentUsageSnapshot] = []
-        for row in rows:
-            if row.get("sessions") is None:
-                continue
-            source = str(row["source"])
-            scoped_rows = (
-                search_rows
-                if source == "all"
-                else [search_row for search_row in search_rows if str(search_row["source"]) == source]
+        if not rows:
+            return [], []
+        snapshots: list[AgentUsageSnapshot] = []
+        days: list[AgentUsageDay] = []
+        for source in [*sorted({str(row["source"]) for row in rows}), "all"]:
+            own = [row for row in rows if source == "all" or str(row["source"]) == source]
+            search = analyze_search_calls(
+                [row for row in search_rows if source == "all" or str(row["source"]) == source]
             )
-            search = analyze_search_calls(scoped_rows)
-            out.append(
+            snapshots.append(
                 AgentUsageSnapshot(
                     source=source,
                     window_days=self._window_days,
-                    sessions=int(row["sessions"] or 0),
-                    pdw_sessions=int(row["pdw_sessions"] or 0),
-                    scheduled_sessions=int(row["scheduled_sessions"] or 0),
-                    aggregate_first=int(row["aggregate_first"] or 0),
-                    first_search=int(row["first_search"] or 0),
-                    first_schema=int(row["first_schema"] or 0),
-                    first_sql=int(row["first_sql"] or 0),
-                    first_invented=int(row["first_invented"] or 0),
-                    search_calls=search.search_calls,
-                    search_with_priority=search.search_with_priority,
-                    search_attention_only=search.search_attention_only,
-                    search_including_lower_tiers=search.search_including_lower_tiers,
-                    search_noop_priority=search.search_noop_priority,
-                    search_invalid_or_failed_priority=search.search_invalid_or_failed_priority,
-                    bulk_hints_shown=search.bulk_hints_shown,
-                    bulk_hint_scoped_retries=search.bulk_hint_scoped_retries,
-                    bulk_hint_improved_retries=search.bulk_hint_improved_retries,
-                    sql_calls=int(row["sql_calls"] or 0),
-                    sql_base_only=int(row["sql_base_only"] or 0),
-                    sql_error_sessions=int(row["sql_error_sessions"] or 0),
-                    sql_timeouts=int(row["sql_timeouts"] or 0),
-                    invented_calls=int(row["invented_calls"] or 0),
-                    admin_calls=int(row["admin_calls"] or 0),
-                    connection_calls=int(row["connection_calls"] or 0),
-                    newest_session_at=row["newest_session_at"],
+                    **_totals(own),
+                    **asdict(search),
+                    newest_session_at=max(
+                        (row["newest_session_at"] for row in own if row["newest_session_at"]), default=None
+                    ),
                 )
             )
-        return out
+            for day in sorted({row["day"] for row in own if row["day"]}):
+                totals = _totals([row for row in own if row["day"] == day])
+                days.append(
+                    AgentUsageDay(
+                        day=day,
+                        source=source,
+                        **{f.name: totals[f.name] for f in fields(AgentUsageDay) if f.name in totals},
+                    )
+                )
+        return snapshots, days
 
     def run(self) -> list[AgentUsageSnapshot]:
         try:
-            snapshots = self.collect()
+            snapshots, days = self._measure()
         except psycopg2.Error as error:
             logger.warning("agent usage aggregate failed: %s", error)
             raise
-        self._warehouse.write_agent_usage(snapshots, collected_at=self._warehouse_now())
+        now = self._warehouse_now()
+        self._warehouse.write_agent_usage(snapshots, collected_at=now)
+        # The window opens part-way through its first day: write whole days only.
+        since = (now.astimezone(UTC) - timedelta(days=self._window_days)).date() + timedelta(days=1)
+        self._warehouse.write_agent_usage_daily(
+            [day for day in days if day.day >= since], since=since, collected_at=now
+        )
         return snapshots
 
     def _warehouse_now(self) -> datetime:
-        from datetime import UTC
-
         return datetime.now(tz=UTC)

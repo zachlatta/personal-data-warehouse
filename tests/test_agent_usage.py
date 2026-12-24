@@ -549,7 +549,7 @@ def test_agent_usage_view_judges_against_the_targets(warehouse: PostgresWarehous
                     search_noop_priority=3, search_invalid_or_failed_priority=2,
                     bulk_hints_shown=8, bulk_hint_scoped_retries=5,
                     bulk_hint_improved_retries=4,
-                    sql_calls=60, sql_base_only=10, sql_error_sessions=2, sql_timeouts=0, invented_calls=0,
+                    sql_calls=60, sql_base_only=10, sql_error_sessions=2, sql_corrected_sessions=0, sql_timeouts=0, invented_calls=0,
                     admin_calls=4, connection_calls=0, newest_session_at=now)
         base.update(over)
         return AgentUsageSnapshot(**base)
@@ -1243,3 +1243,70 @@ def test_timeouts_are_counted_apart_from_sql_error_sessions(warehouse: PostgresW
     snapshot = {s.source: s for s in AgentUsageCollector(warehouse).collect()}["all"]
     assert snapshot.sql_error_sessions == 1
     assert snapshot.sql_timeouts == 2
+
+
+def test_the_daily_figure_adds_up_to_the_window_and_keeps_older_days(warehouse: PostgresWarehouse) -> None:
+    """One row per day a session started, from the same per-session grading, so
+    a change shows the next day instead of after a whole window turns over."""
+    _provision_agent_usage(warehouse)
+    now = datetime.now(tz=UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    yesterday, before = now - timedelta(days=1), now - timedelta(days=2)
+    failed = "pdw sql: ERROR: column x does not exist (SQLSTATE 42703)"
+    corrected = (
+        "pdw sql: NOTE: your statement was corrected and run: ts -> message_datetime (base_slack.messages). "
+        "The rows answer the corrected statement.\nmessage_datetime\n2026-01-01"
+    )
+    warehouse.insert_agent_session_events(
+        [
+            _event("d1", 1, tool="Bash", inp='{"command":"pdw search lease"}', when=before),
+            _event("d1", 2, res="Search: lease", when=before),
+            # It fails the day after it started: the error belongs to its day.
+            _event("d1", 3, tool="Bash", inp='{"command":"pdw sql \'SELECT x\'"}', when=yesterday),
+            _event("d1", 4, res=failed, when=yesterday),
+            _event("d2", 1, tool="Bash", inp='{"command":"pdw sql \'SELECT ts FROM base_slack.messages\'"}', when=yesterday),
+            _event("d2", 2, res=corrected, when=yesterday),
+            # A row that only quotes the note was not corrected.
+            _event("d3", 1, source="argon", tool="Bash", inp='{"command":"pdw sql \'SELECT text FROM base_slack.messages\'"}', when=yesterday),
+            _event("d3", 2, source="argon", res='text\n"a\n' + corrected + '"', when=yesterday),
+            _event("d4", 1, source="argon", tool="mcp__claude_ai_Personal_Data_Warehouse__query", inp='{"queries":[]}', when=yesterday),
+            _event("d4", 2, source="argon", res=r'{"content":[{"text":"{\"results\":[{\"corrections\":[\"ts -> message_datetime\"]}]}"}]}', when=yesterday),
+            _event("quiet", 1, when=yesterday),
+        ]
+    )
+    snapshots = {s.source: s for s in AgentUsageCollector(warehouse, window_days=14).run()}
+    assert snapshots["all"].sessions == 5
+    assert snapshots["all"].pdw_sessions == 4
+    assert snapshots["all"].sql_error_sessions == 1
+    assert snapshots["all"].sql_corrected_sessions == 2
+
+    def daily() -> dict:
+        rows = warehouse._query_dicts("SELECT * FROM @marts_agent_usage_daily")
+        return {(row["day"], row["source"]): row for row in rows}
+
+    rows = daily()
+    first, second = before.date(), yesterday.date()
+    assert set(rows) == {(first, "all"), (first, "claude_code"), (second, "all"), (second, "claude_code"), (second, "argon")}
+    assert (rows[first, "all"]["pdw_sessions"], rows[first, "all"]["sql_error_sessions"]) == (1, 1)
+    assert float(rows[first, "all"]["search_first_rate"]) == 1.0
+    assert (rows[second, "all"]["pdw_sessions"], rows[second, "all"]["sql_error_sessions"]) == (3, 0)
+    assert float(rows[second, "all"]["sql_error_session_rate"]) == 0.0
+    assert rows[second, "all"]["sql_corrected_sessions"] == 2
+    assert rows[second, "all"]["complete"] == 1
+    for name in ("pdw_sessions", "first_search", "first_sql", "sql_calls", "sql_error_sessions", "sql_corrected_sessions"):
+        assert sum(row[name] for (_, source), row in rows.items() if source == "all") == getattr(snapshots["all"], name)
+
+    # A day that has left the window is history, not rewritten away; the
+    # window's first day is cut by its edge, so it is never written.
+    warehouse._command("UPDATE @agent_usage_daily SET day = day - 30 WHERE day = %s", (first,))
+    AgentUsageCollector(warehouse, window_days=2).run()
+    assert {day for day, _ in daily()} == {first - timedelta(days=30), second}
+
+
+def test_the_correction_note_is_the_one_the_cli_prints() -> None:
+    from pathlib import Path
+
+    from personal_data_warehouse.agent_usage import SQL_CORRECTED_NOTES
+
+    go = (Path(__file__).resolve().parents[1] / "app/cmd/pdw-cli/run.go").read_text()
+    for note in SQL_CORRECTED_NOTES:
+        assert f'"pdw sql: NOTE: {note}' in go

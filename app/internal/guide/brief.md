@@ -4,7 +4,7 @@ One warehouse for everything about Zach: Gmail, Slack, Calendar, Drive, Contacts
 WhatsApp, Notes, Photos, screenshots, voice-memo transcripts, WHOOP health, finances, and every prior AI
 agent session. Any question about Zach's own life starts here. Reads are safe; built-in
 writes need human approval. Relation and column names change often — never trust memory,
-including this page. This is the brief; {{if .CLI}}`pdw readme full`{{else}}`readme` with `{"topic": "full"}`{{end}} is the long form.
+including this page.
 
 ## Workflow: search first, SQL second
 
@@ -19,6 +19,7 @@ including this page. This is the brief; {{if .CLI}}`pdw readme full`{{else}}`rea
 
 Never open with schema discovery or `ILIKE` a raw `base_*` body column (times out);
 after 42703/42P01 read the server's hint instead of guessing.
+A `NOTE: … corrected` means the rows answer the SQL it prints: check it.
 Bulk lookups (dozens of ids): one {{if .CLI}}`pdw sql` (`WHERE x = ANY(ARRAY[...])`) or `pdw run`; ≤4 calls in flight.{{else}}`query` (`WHERE x = ANY(ARRAY[...])`) or `run`; ≤4 calls in flight.{{end}}
 
 {{if .CLI -}}

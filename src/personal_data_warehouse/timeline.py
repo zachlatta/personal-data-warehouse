@@ -5727,6 +5727,7 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
     "priority_benchmark_labels": _state("private priority benchmark labels and required sample sizes"),
     "priority_benchmark_results": _state("aggregate priority benchmark measurements for marts_ops"),
     "agent_usage": _state("how agents use PDW over a trailing window (daily collector snapshot)"),
+    "agent_usage_daily": _state("how agents use PDW by the day each session started (daily collector snapshot)"),
     "agent_failure_shapes": _state("failed agent calls to PDW by shape per ISO week (daily collector snapshot)"),
     "search_benchmark_runs": _state("weekly search benchmark: latency and labeled quality per mode"),
     "search_benchmark_history": _state(

@@ -113,6 +113,8 @@ type sqlInput struct {
 	Question string `json:"question" jsonschema:"concise plain-English question this SQL statement is trying to answer"`
 	SQL      string `json:"sql" jsonschema:"read-only Postgres SQL string to run"`
 	Format   string `json:"format,omitempty" jsonschema:"output format: csv (default), json, or ndjson"`
+	// AllowCorrections is set by a CLI that prints the response's corrections.
+	AllowCorrections bool `json:"allow_corrections,omitempty" jsonschema:"run a corrected statement when one is refused for a name with exactly one meaning; set it only if you show the response's corrections beside the rows"`
 }
 
 // serverInstructions is the only place MCP-side keyword discovery needs to
@@ -142,7 +144,7 @@ const schemaFirstReminder = "Call describe_table for each relation before SQL th
 // 2026-12-02 were not aggregates.
 const searchBeforeSQLReminder = " Open with search for a person, topic, phrase or identifier; SQL goes first only for an aggregate (a count, sum or GROUP BY)."
 
-const queryDescription = "The single MCP SQL entry point. Run read-only Postgres SQL and return each bounded result in full, without cursor helper tools or field truncation." + searchBeforeSQLReminder + " " + schemaFirstReminder + timelinePrioritySQLReminder + " Each SQL statement must be paired with question, a concise plain-English question this SQL statement is trying to answer."
+const queryDescription = "The single MCP SQL entry point. Run read-only Postgres SQL and return each bounded result in full, without cursor helper tools or field truncation." + searchBeforeSQLReminder + " " + schemaFirstReminder + timelinePrioritySQLReminder + " A name with exactly one meaning here (ts for base_slack.messages.message_datetime) is corrected and run: `corrections` and `corrected_sql` then say what the rows answer. Each SQL statement must be paired with question, a concise plain-English question this SQL statement is trying to answer."
 
 var searchDescription = "FIRST tool for any text, topic, person, phrase, or identifier lookup across all synced sources; it searches the cross-source timeline and needs no schema discovery. " +
 	"Query with the FEWEST distinctive words the answering record would contain (\"runway burn rate months cash remaining\", not \"how long our money lasts\"); on a miss drop words. " +
@@ -925,6 +927,8 @@ func queryStatementsFromInput(inputs []queryStatementInput) []query.Statement {
 		statements = append(statements, query.Statement{
 			Question: input.Question,
 			SQL:      input.SQL,
+			// The MCP response carries the corrections before the rows.
+			AllowCorrections: true,
 		})
 	}
 	return statements

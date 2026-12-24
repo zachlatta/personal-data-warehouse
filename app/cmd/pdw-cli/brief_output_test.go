@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -127,6 +129,65 @@ func TestSQLHintOnlyForCSVAndAfterRows(t *testing.T) {
 	out, errOut, code = runCLI(t, srv.URL, "", "sql", "--output", "text", "-q", "why", "SELECT 1")
 	if code != 0 || out != "n\n1\n" || !strings.Contains(errOut, "priority predicate") {
 		t.Fatalf("csv (text alias) should print rows then the hint on stderr: code=%d out=%q stderr=%q", code, out, errOut)
+	}
+}
+
+// Rows for a statement the server corrected are never printed without saying
+// so: on stderr before the rows (a caller piping to head sees it) and after
+// them (tail), and the rows themselves stay clean on stdout.
+func TestSQLSaysWhatTheServerCorrected(t *testing.T) {
+	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"data":{"sql":"SELECT ts FROM base_slack.messages","corrections":["ts -> message_datetime (base_slack.messages)"],"corrected_sql":"SELECT message_datetime FROM base_slack.messages","format":"csv","rows":"message_datetime\n2026-01-01","total_rows":1}}`)
+	})
+	out, errOut, code := runCLI(t, srv.URL, "", "sql", "-q", "why", "SELECT ts FROM base_slack.messages")
+	if code != 0 || out != "message_datetime\n2026-01-01\n" {
+		t.Fatalf("code=%d stdout=%q", code, out)
+	}
+	if strings.Count(errOut, "pdw sql: NOTE: ") != 2 || strings.Count(errOut, "ts -> message_datetime (base_slack.messages)") != 2 {
+		t.Fatalf("stderr = %q", errOut)
+	}
+	if strings.Contains(errOut, "ERROR") {
+		t.Fatalf("a statement that ran must not read as an error: %q", errOut)
+	}
+}
+
+// Corrections are asked for only when they can be shown: a JSON reader gets
+// rows alone, and `2>/dev/null` hides the note.
+func TestSQLAsksForCorrectionsOnlyWhenItCanShowThem(t *testing.T) {
+	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"data":{"sql":"SELECT 1","format":"csv","rows":"n\n1","total_rows":1}}`)
+	})
+	asked := func() bool {
+		var input struct {
+			AllowCorrections bool `json:"allow_corrections"`
+		}
+		if err := json.Unmarshal(srv.lastBody, &input); err != nil {
+			t.Fatal(err)
+		}
+		return input.AllowCorrections
+	}
+	runCLI(t, srv.URL, "", "sql", "-q", "why", "SELECT 1")
+	if !asked() {
+		t.Fatal("csv output must allow corrections")
+	}
+	for _, format := range []string{"json", "nd-json"} {
+		runCLI(t, srv.URL, "", "sql", "--output", format, "-q", "why", "SELECT 1")
+		if asked() {
+			t.Fatalf("%s output cannot carry the note", format)
+		}
+	}
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = null.Close() }()
+	file, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	if !writesToNull(null) || writesToNull(io.Discard) || writesToNull(file) {
+		t.Fatal("writesToNull must recognize /dev/null and nothing else")
 	}
 }
 

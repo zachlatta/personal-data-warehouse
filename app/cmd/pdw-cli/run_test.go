@@ -265,14 +265,15 @@ func TestSQLCommandSQLOnlyPositionalSucceeds(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("expected zero exit for SQL-only positional, got %d (stderr=%s)", code, errOut)
 	}
-	var input map[string]string
+	var input map[string]any
 	if err := json.Unmarshal(srv.lastBody, &input); err != nil {
 		t.Fatalf("body not JSON: %v\n%s", err, srv.lastBody)
 	}
 	if input["sql"] != "SELECT 1 AS n" {
 		t.Fatalf("sql = %q", input["sql"])
 	}
-	if strings.TrimSpace(input["question"]) == "" {
+	question, _ := input["question"].(string)
+	if strings.TrimSpace(question) == "" {
 		t.Fatalf("question must stay populated for server intent logging, got %q", input["question"])
 	}
 	if input["question"] != defaultSQLQuestion {
@@ -291,7 +292,7 @@ func TestSQLCommandQuestionFlagReachesServer(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("%s exit = %d, stderr=%s", flagName, code, errOut)
 		}
-		var input map[string]string
+		var input map[string]any
 		if err := json.Unmarshal(srv.lastBody, &input); err != nil {
 			t.Fatalf("%s body not JSON: %v\n%s", flagName, err, srv.lastBody)
 		}
@@ -315,7 +316,7 @@ func TestSQLCommandAcceptsTheOldPositionalQuestionWithAWarning(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("old positional form should be accepted, exit %d: %s", code, errOut)
 	}
-	var input map[string]string
+	var input map[string]any
 	if err := json.Unmarshal(srv.lastBody, &input); err != nil {
 		t.Fatal(err)
 	}
@@ -846,7 +847,7 @@ func TestSQLCommandReadsSQLFromStdin(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, stderr=%s", code, errOut)
 	}
-	var input map[string]string
+	var input map[string]any
 	if err := json.Unmarshal(srv.lastBody, &input); err != nil {
 		t.Fatalf("body not JSON: %v\n%s", err, srv.lastBody)
 	}
@@ -866,7 +867,7 @@ func TestSQLCommandReadsMultiLineSQLFromStdin(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, stderr=%s", code, errOut)
 	}
-	var input map[string]string
+	var input map[string]any
 	if err := json.Unmarshal(srv.lastBody, &input); err != nil {
 		t.Fatalf("body not JSON: %v\n%s", err, srv.lastBody)
 	}
@@ -887,7 +888,7 @@ func TestSQLCommandReadsSQLFromFile(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, stderr=%s", code, errOut)
 	}
-	var input map[string]string
+	var input map[string]any
 	if err := json.Unmarshal(srv.lastBody, &input); err != nil {
 		t.Fatalf("body not JSON: %v\n%s", err, srv.lastBody)
 	}
@@ -1137,7 +1138,7 @@ func TestSQLCommandTreatsALeadingSQLCommentAsTheStatement(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit = %d, stderr=%s", code, errOut)
 	}
-	var input map[string]string
+	var input map[string]any
 	if err := json.Unmarshal(srv.lastBody, &input); err != nil {
 		t.Fatalf("body not JSON: %v", err)
 	}

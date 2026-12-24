@@ -178,6 +178,7 @@ from personal_data_warehouse.schema import (
     SCREEN_SELF_AUDIT_COLUMNS,
     TIMELINE_PRIORITY_MIX_COLUMNS,
     AGENT_USAGE_COLUMNS,
+    AGENT_USAGE_DAILY_COLUMNS,
     AGENT_FAILURE_SHAPE_COLUMNS,
     SEARCH_BENCHMARK_LABEL_COLUMNS,
     SEARCH_BENCHMARK_HISTORY_COLUMNS,
@@ -1839,6 +1840,7 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
     "timeline_priority_mix": TableSpec(TIMELINE_PRIORITY_MIX_COLUMNS, ("source", "priority"), "collected_at"),
     "screen_self_audit": TableSpec(SCREEN_SELF_AUDIT_COLUMNS, ("measured_at", "channel"), "collected_at"),
     "agent_usage": TableSpec(AGENT_USAGE_COLUMNS, ("source",), "collected_at"),
+    "agent_usage_daily": TableSpec(AGENT_USAGE_DAILY_COLUMNS, ("day", "source"), "collected_at"),
     "agent_failure_shapes": TableSpec(AGENT_FAILURE_SHAPE_COLUMNS, ("week_start", "shape"), "collected_at"),
     "search_benchmark_runs": TableSpec(SEARCH_BENCHMARK_RUN_COLUMNS, ("mode",), "collected_at"),
     "search_benchmark_history": TableSpec(
@@ -1882,6 +1884,7 @@ PIPELINE_HEALTH_SNAPSHOT_TABLES = (
     "source_upstream_observations",
     "timeline_priority_mix",
     "agent_usage",
+    "agent_usage_daily",
     "agent_failure_shapes",
     "search_benchmark_runs",
     "search_benchmark_labels",
@@ -5002,6 +5005,7 @@ INTEGER_COLUMNS = {
     "sql_calls",
     "sql_base_only",
     "sql_error_sessions",
+    "sql_corrected_sessions",
     "sql_timeouts",
     "invented_calls",
     "admin_calls",
@@ -9791,8 +9795,8 @@ class PostgresWarehouse:
                        search_invalid_or_failed_priority, bulk_hints_shown,
                        bulk_hint_scoped_retries, bulk_hint_improved_retries,
                        sql_calls, sql_base_only,
-                       sql_error_sessions, sql_timeouts, invented_calls, admin_calls,
-                       connection_calls,
+                       sql_error_sessions, sql_corrected_sessions, sql_timeouts, invented_calls,
+                       admin_calls, connection_calls,
                        newest_session AS newest_session_at,
                        collected AS collected_at,
                        -- The first-move rates divide the sessions that were not
@@ -9830,6 +9834,25 @@ class PostgresWarehouse:
                    END AS status,
                    (EXTRACT(EPOCH FROM now() - collected_at))::bigint AS snapshot_age_seconds
             FROM rated
+            """,
+        )
+
+        # The same grading by the day a session started. A fortnight's rate
+        # moves by a fourteenth of a change a day; this shows it the next day.
+        self._ensure_view(
+            "marts_agent_usage_daily",
+            f"""
+            CREATE OR REPLACE VIEW @marts_agent_usage_daily AS
+            SELECT day, source, pdw_sessions, scheduled_sessions, aggregate_first,
+                   first_search, first_schema, first_sql, first_invented,
+                   sql_calls, sql_error_sessions, sql_corrected_sessions, sql_timeouts, invented_calls,
+                   CASE WHEN pdw_sessions - scheduled_sessions - aggregate_first > 0 THEN round(first_search::numeric / (pdw_sessions - scheduled_sessions - aggregate_first), 3) END AS search_first_rate,
+                   CASE WHEN pdw_sessions - scheduled_sessions > 0 THEN round((first_search + first_schema)::numeric / (pdw_sessions - scheduled_sessions), 3) END AS right_start_rate,
+                   CASE WHEN pdw_sessions > 0 THEN round(sql_error_sessions::numeric / pdw_sessions, 3) END AS sql_error_session_rate,
+                   -- 0 for the day it was collected on, which was not over yet.
+                   (CASE WHEN day < (collected_at AT TIME ZONE 'UTC')::date THEN 1 ELSE 0 END)::bigint AS complete,
+                   NULLIF(collected_at, {epoch}) AS collected_at
+            FROM @agent_usage_daily
             """,
         )
 
@@ -10700,6 +10723,15 @@ class PostgresWarehouse:
         self._command(
             "DELETE FROM @agent_usage WHERE source <> ALL(%s)",
             ([snapshot.source for snapshot in rows],),
+        )
+
+    def write_agent_usage_daily(self, rows: Sequence[Any], *, since: date, collected_at: datetime) -> None:
+        """Rewrite the days from ``since``; older days are the history."""
+        self._command("DELETE FROM @agent_usage_daily WHERE day >= %s", (since,))
+        self._insert_rows(
+            "agent_usage_daily",
+            [_pipeline_health_row(day, collected_at=collected_at) for day in rows],
+            AGENT_USAGE_DAILY_COLUMNS,
         )
 
     def write_agent_failure_shapes(

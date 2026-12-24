@@ -196,6 +196,19 @@ class WarehouseCatalog:
         self.renamed_timeline_source_tables: dict[str, str] = dict(
             payload.get("renamed_timeline_source_tables", {})
         )
+        #: Wrong column names agents type, per logical id, and the real column
+        #: that holds the SAME fact (more than one when the same instant is
+        #: stored as two types; the first that fits the statement is used). The
+        #: SQL surfaces rerun a statement with these and say so, so a name that
+        #: could mean two things (``body`` on timeline.events: snippet or
+        #: search_text) must not be listed: a hint in service.go answers it. An
+        #: empty list marks a near-identical name that is NOT the same fact
+        #: (Slack's username is blank on most human messages, so it does not
+        #: answer user_name).
+        self.column_synonyms: dict[str, dict[str, tuple[str, ...]]] = {
+            relation: {wrong: tuple(real) for wrong, real in names.items()}
+            for relation, names in payload.get("column_synonyms", {}).items()
+        }
         self._by_id = {obj.id: obj for obj in self.objects}
         self._schema_by_name = {schema.name: schema for schema in self.schemas}
         self.validate()
@@ -361,6 +374,12 @@ class WarehouseCatalog:
                 raise ValueError(f"renamed timeline source_table {legacy!r} is still a live catalog id")
             if current not in seen_ids:
                 raise ValueError(f"renamed timeline source_table maps to unknown id {current!r}")
+        for relation, names in self.column_synonyms.items():
+            if relation not in self._by_id or not self._by_id[relation].is_relation:
+                raise ValueError(f"column_synonyms names unknown relation {relation!r}")
+            for wrong, real in names.items():
+                if wrong in real or wrong != wrong.lower():
+                    raise ValueError(f"column_synonyms {relation}.{wrong} needs a different real column")
 
 
 def expected_schema_name(layer: str, domain: str) -> str:

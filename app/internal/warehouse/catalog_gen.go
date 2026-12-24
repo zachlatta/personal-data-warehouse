@@ -288,6 +288,7 @@ var Objects = []CatalogObject{
 	{ID: "search_benchmark_history", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "search_benchmark_history", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "answer_benchmark_runs", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "answer_benchmark_runs", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "agent_usage", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "agent_usage", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
+	{ID: "agent_usage_daily", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "agent_usage_daily", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "agent_failure_shapes", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "agent_failure_shapes", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "screen_self_audit", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "screen_self_audit", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "timeline_priority_mix", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "timeline_priority_mix", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
@@ -307,6 +308,7 @@ var Objects = []CatalogObject{
 	{ID: "marts_answer_benchmark", Kind: "view", Layer: "marts", Domain: "ops", Schema: "marts_ops", Name: "answer_benchmark", Discoverable: true, QueryAccess: "public", Secret: false, Comment: "Answer benchmark (C16). Do fresh agents with only PDW answer Zach's real past questions right? Latest completed run: correct and right-source rates, median seconds and PDW calls, contaminated (copied) answers. A run over ten days old reads no_data."},
 	{ID: "marts_search_benchmark_history", Kind: "view", Layer: "marts", Domain: "ops", Schema: "marts_ops", Name: "search_benchmark_history", Discoverable: true, QueryAccess: "public", Secret: false, Comment: "Append-only history of every search benchmark measurement. Use this to distinguish a one-off slow run from a sustained latency or MRR regression; marts_ops.search_benchmark remains the latest health verdict."},
 	{ID: "marts_agent_usage", Kind: "view", Layer: "marts", Domain: "ops", Schema: "marts_ops", Name: "agent_usage", Discoverable: true, QueryAccess: "public", Secret: false, Comment: "How agents use PDW, measured daily from request/result pairs over a trailing window, per agent source plus 'all'. Priority telemetry distinguishes successful effective filters, attention-only scopes, scopes including noise/background, empty or all-five no-ops, invalid or failed filters, and bulk-hint retries whose returned mix improved. Rates also cover the graded right start (search, timeline SQL or a schema/columns read first), search-first alone, base-only SQL, and SQL-error sessions; statement timeouts are counted apart in sql_timeouts. Runs a schedule started are counted in scheduled_sessions and left out of the first-move rates. Sessions whose first question is aggregate SQL are counted in aggregate_first and left out of search-first's denominator. Reads attention when the guidance is not landing against the targets; fewer than 10 graded PDW sessions reads no_data."},
+	{ID: "marts_agent_usage_daily", Kind: "view", Layer: "marts", Domain: "ops", Schema: "marts_ops", Name: "agent_usage_daily", Discoverable: true, QueryAccess: "public", Secret: false, Comment: "Agent usage by day. The marts_ops.agent_usage grading by the UTC day each session first read PDW, kept past the window: search-first, right-start and SQL-error shares per agent source plus 'all'. sql_corrected_sessions got rows for a statement the server corrected and said so. complete = 0 marks a day still in progress when collected."},
 	{ID: "marts_agent_top_failures", Kind: "view", Layer: "marts", Domain: "ops", Schema: "marts_ops", Name: "agent_top_failures", Discoverable: true, QueryAccess: "public", Secret: false, Comment: "Failure shapes. Failed agent calls to PDW per ISO week by shape (a SQLSTATE and message, a pdw command that does not exist, or kind call_input: a connection call refused for an argument its tool does not take), ranked by sessions; a top-three shape also top three the week before reads failing (contract C17)."},
 	{ID: "marts_screen_self_audit", Kind: "view", Layer: "marts", Domain: "ops", Schema: "marts_ops", Name: "screen_self_audit", Discoverable: true, QueryAccess: "public", Secret: false, Comment: "Screen vs self. Per channel per daily run (last 30 days; is_latest marks the newest run). follow_through: share of active frames showing Zach composing, replying, sending or posting in a messaging app followed by a self event from that channel within 30 minutes (drafts can be abandoned, so a lower bound on recall); sent_recall is the same over frames that show a finished send, read over recall_window_days (7, 14 or 28: the narrowest holding 5 send frames; recall_sent_frames counts them). screen_coverage: share of the channel's self events with an active screen within 6 minutes. Counts only, no screen text."},
 	{ID: "marts_timeline_priority_mix", Kind: "view", Layer: "marts", Domain: "ops", Schema: "marts_ops", Name: "timeline_priority_mix", Discoverable: true, QueryAccess: "public", Secret: false, Comment: "Seven-day timeline priority mix per source. Counts: events_7d, events_1d, share_7d and newest_event_at per (source, priority). A row whose priority is 'unclassified' is a classification outage and reads failing; a source whose mix collapses into one tier is visible here before anyone notices a search full of newsletters. Snapshot taken by the pipeline_health collector; older than COLLECTOR_STALE_SECONDS reads unknown."},
@@ -620,4 +622,154 @@ var PreviousLocations = map[string]string{
 // the old token until the one-shot upgrade rewrites them.
 var RenamedTimelineSourceTables = map[string]string{
 	"agent_session_events": "ai_conversation_events",
+}
+
+// ColumnSynonyms maps a physical `schema.name` to the wrong column names
+// agents type for it and the real columns holding the same fact, best first.
+// The SQL surfaces correct a statement with these and say so.
+var ColumnSynonyms = map[string]map[string][]string{
+	"marts_ai_conversations.events": {
+		"body":        {"text"},
+		"content":     {"text"},
+		"created_at":  {"occurred_at"},
+		"event_at":    {"occurred_at"},
+		"event_index": {"seq"},
+		"event_ts":    {"occurred_at"},
+		"timestamp":   {"occurred_at"},
+		"ts":          {"occurred_at"},
+		"turn_index":  {},
+	},
+	"base_android_messages.messages": {
+		"body":        {"body_text"},
+		"content":     {"body_text"},
+		"occurred_at": {"message_at"},
+		"text":        {"body_text"},
+		"timestamp":   {"message_at"},
+		"ts":          {"message_at"},
+	},
+	"base_android_notifications.events": {
+		"app_name":    {"app_label"},
+		"occurred_at": {"event_at"},
+		"timestamp":   {"event_at"},
+		"ts":          {"event_at"},
+	},
+	"base_apple_messages.messages": {
+		"body":        {"body_text"},
+		"content":     {"body_text"},
+		"occurred_at": {"message_at"},
+		"sent_at":     {"message_at"},
+		"text":        {"body_text"},
+		"timestamp":   {"message_at"},
+		"ts":          {"message_at"},
+	},
+	"base_google_calendar.events": {
+		"end_time":   {"end_at"},
+		"ends_at":    {"end_at"},
+		"start_time": {"start_at"},
+		"starts_at":  {"start_at"},
+		"title":      {"summary"},
+	},
+	"base_feed.events": {
+		"client": {"client_name"},
+	},
+	"base_feed.items": {
+		"deleted_at": {},
+	},
+	"derived_finance.transactions": {
+		"merchant_name":    {"merchant"},
+		"posted_date":      {"posted_at"},
+		"transaction_date": {},
+	},
+	"base_gmail.messages": {
+		"cc_emails":   {"cc_addresses"},
+		"date_utc":    {"internal_date"},
+		"from_email":  {"from_address"},
+		"message_at":  {"internal_date"},
+		"occurred_at": {"internal_date"},
+		"received_at": {"internal_date"},
+		"sent_at":     {},
+		"timestamp":   {"internal_date"},
+		"to_email":    {"to_addresses"},
+		"to_emails":   {"to_addresses"},
+		"ts":          {"internal_date"},
+	},
+	"base_intelligence.bot_messages": {
+		"id": {"message_id"},
+	},
+	"marts_finance.transactions": {
+		"merchant_name":    {"merchant"},
+		"posted_date":      {"posted_at"},
+		"transaction_date": {},
+	},
+	"marts_messages.messages": {
+		"body":        {"body_text"},
+		"content":     {"body_text"},
+		"occurred_at": {"message_at"},
+		"sent_at":     {"message_at"},
+		"text":        {"body_text"},
+		"timestamp":   {"message_at"},
+		"ts":          {"message_at"},
+	},
+	"marts_ops.pipeline_health": {
+		"pipeline_name": {"pipeline"},
+	},
+	"marts_voice_memos.recordings": {
+		"occurred_at":     {"recorded_at"},
+		"timestamp":       {"recorded_at"},
+		"transcript_text": {"transcript"},
+		"ts":              {"recorded_at"},
+	},
+	"base_screen_timelapse.screenshots": {
+		"filename": {"source_filename"},
+	},
+	"base_slack.conversations": {
+		"channel_id":        {"conversation_id"},
+		"channel_name":      {"name"},
+		"conversation_name": {"name"},
+	},
+	"base_slack.messages": {
+		"body":        {"text"},
+		"body_text":   {"text"},
+		"channel_id":  {"conversation_id"},
+		"content":     {"text"},
+		"created_at":  {"message_datetime", "message_ts"},
+		"message_at":  {"message_datetime", "message_ts"},
+		"occurred_at": {"message_datetime", "message_ts"},
+		"posted_at":   {"message_datetime", "message_ts"},
+		"sent_at":     {"message_datetime", "message_ts"},
+		"timestamp":   {"message_datetime", "message_ts"},
+		"ts":          {"message_datetime", "message_ts"},
+		"ts_at":       {"message_datetime", "message_ts"},
+		"user_name":   {},
+	},
+	"base_slack.users": {
+		"deleted": {"is_deleted"},
+	},
+	"timeline.events": {
+		"event_at":   {"occurred_at"},
+		"event_time": {"occurred_at"},
+		"event_ts":   {"occurred_at"},
+		"tier":       {"priority"},
+		"timestamp":  {"occurred_at"},
+		"ts":         {"occurred_at"},
+		"who":        {"actor"},
+	},
+	"ops.upstream_mutation_requests": {
+		"context":    {"context_json"},
+		"request_id": {"id"},
+	},
+	"ops.upstream_mutation_operations": {
+		"error_message":  {"error"},
+		"op_type":        {"operation"},
+		"operation_type": {"operation"},
+	},
+	"base_whatsapp.messages": {
+		"body":        {"body_text"},
+		"content":     {"body_text"},
+		"occurred_at": {"message_at"},
+		"sent_at":     {"message_at"},
+		"text":        {"body_text"},
+		"timestamp":   {"message_at"},
+		"ts":          {"message_at"},
+	},
 }

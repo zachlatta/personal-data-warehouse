@@ -171,6 +171,19 @@ def render() -> str:
     lines.append("}")
     lines.append("")
 
+    lines.append("// ColumnSynonyms maps a physical `schema.name` to the wrong column names")
+    lines.append("// agents type for it and the real columns holding the same fact, best first.")
+    lines.append("// The SQL surfaces correct a statement with these and say so.")
+    lines.append("var ColumnSynonyms = map[string]map[string][]string{")
+    for logical_id, names in sorted(CATALOG.column_synonyms.items()):
+        obj = CATALOG.object(logical_id)
+        lines.append(f"\t{go_string(f'{obj.schema}.{obj.name}')}: {{")
+        for wrong, real in sorted(names.items()):
+            lines.append(f"\t\t{go_string(wrong)}: {{{', '.join(go_string(column) for column in real)}}},")
+        lines.append("\t},")
+    lines.append("}")
+    lines.append("")
+
     return "\n".join(lines)
 
 
