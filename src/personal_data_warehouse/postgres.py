@@ -8661,8 +8661,11 @@ class PostgresWarehouse:
         )
         snapshot_day = "((d.collected_at AT TIME ZONE 'UTC')::date + 1)"
         label = "split_part(p.point ->> 'primary_contextual_display', ', ', 2)"
+        # 'TUE, OCT 13' or, for a point of another year, 'TUE, NOV 25, 2025'.
+        label_year = "NULLIF(split_part(p.point ->> 'primary_contextual_display', ', ', 3), '')::int"
         point_day = (
-            f"to_date({label} || ' ' || extract(year FROM {snapshot_day})::int, 'MON DD YYYY')"
+            f"to_date({label} || ' ' || "
+            f"COALESCE({label_year}, extract(year FROM {snapshot_day})::int), 'MON DD YYYY')"
         )
         self._ensure_view(
             "marts_health_trend_points",
@@ -8674,7 +8677,7 @@ class PostgresWarehouse:
                     split_part(d.doc_key, ':', 1) AS metric,
                     pl.plot_index::bigint AS plot_index,
                     pl.plot ->> 'type' AS plot_type,
-                    CASE WHEN {point_day} > {snapshot_day}
+                    CASE WHEN {label_year} IS NULL AND {point_day} > {snapshot_day}
                          THEN ({point_day} - interval '1 year')::date
                          ELSE {point_day} END AS day,
                     -- Durations (sleep stress) display as 'H:MM' and read as hours.
@@ -8701,7 +8704,7 @@ class PostgresWarehouse:
                 ) p
                 WHERE d.kind = 'trend'
                   AND jsonb_typeof(p.point) = 'object'
-                  AND p.point ->> 'primary_contextual_display' ~ '^[A-Z]{{3}}, [A-Z]{{3}} [0-9]{{1,2}}$'
+                  AND p.point ->> 'primary_contextual_display' ~ '^[A-Z]{{3}}, [A-Z]{{3}} [0-9]{{1,2}}(, [0-9]{{4}})?$'
             )
             -- Each monthly snapshot repeats six months of points; the newest
             -- snapshot that has a day wins, because WHOOP restates recent days.
@@ -8726,6 +8729,81 @@ class PostgresWarehouse:
             CROSS JOIN LATERAL jsonb_array_elements({arr("d.raw_json -> 'map' -> 'gps_coordinates'")})
                 WITH ORDINALITY AS c(point, point_index)
             WHERE d.kind = 'cardio_details'
+            """,
+        )
+        self._ensure_view(
+            "marts_health_strain_contributors",
+            f"""
+            CREATE OR REPLACE VIEW @marts_health_strain_contributors AS
+            SELECT
+                d.account,
+                {day_key("d.doc_key")} AS day,
+                replace(m.metric ->> 'id', 'CONTRIBUTORS_TILE_', '') AS metric,
+                COALESCE({num("m.metric ->> 'status'")}, {hours("m.metric ->> 'status'")}) AS value,
+                COALESCE({num("m.metric ->> 'status_subtitle'")}, {hours("m.metric ->> 'status_subtitle'")})
+                    AS average_30d,
+                CASE WHEN m.metric ->> 'id' = 'CONTRIBUTORS_TILE_STEPS' THEN 'steps' ELSE 'hours' END AS unit,
+                d.synced_at
+            FROM @whoop_private_documents d
+            CROSS JOIN LATERAL jsonb_array_elements({arr("d.raw_json -> 'sections'")}) AS sec(section)
+            CROSS JOIN LATERAL jsonb_array_elements({arr("sec.section -> 'items'")}) AS i(item)
+            CROSS JOIN LATERAL jsonb_array_elements({arr("i.item -> 'content' -> 'metrics'")}) AS m(metric)
+            WHERE d.kind = 'strain_deep_dive'
+              AND i.item -> 'content' ->> 'id' = 'STRAIN_CONTRIBUTORS_TILE'
+            """,
+        )
+        self._ensure_view(
+            "marts_health_behavior_impact_days",
+            f"""
+            CREATE OR REPLACE VIEW @marts_health_behavior_impact_days AS
+            SELECT
+                d.account,
+                {day_key("d.doc_key")} AS day,
+                i.item ->> 'title_display' AS behavior,
+                i.item ->> 'trend' AS impact,
+                d.synced_at
+            FROM @whoop_private_documents d
+            CROSS JOIN LATERAL jsonb_array_elements(
+                {arr("d.raw_json -> 'impact_summary_card' -> 'content' -> 'items'")}
+            ) AS i(item)
+            WHERE d.kind = 'behavior_impact'
+            """,
+        )
+        self._ensure_view(
+            "marts_health_behavior_impacts",
+            f"""
+            CREATE OR REPLACE VIEW @marts_health_behavior_impacts AS
+            SELECT
+                d.account,
+                {day_key("d.doc_key")} AS snapshot_day,
+                (d.doc_key = max(d.doc_key) OVER (PARTITION BY d.account))::int::bigint AS is_latest,
+                c.card ->> 'impact_uuid' AS impact_id,
+                c.card ->> 'impact_card_title_display' AS behavior,
+                {num("rtrim(c.card ->> 'impact_percentage_display', '%')")} AS recovery_impact_percent,
+                {num("c.card -> 'yes_answer_count' ->> 'answer_count_text_display'")}::bigint AS yes_count,
+                {num("c.card -> 'no_answer_count' ->> 'answer_count_text_display'")}::bigint AS no_count,
+                d.synced_at
+            FROM @whoop_private_documents d
+            CROSS JOIN LATERAL jsonb_array_elements({arr("d.raw_json -> 'tiles'")}) AS t(tile)
+            CROSS JOIN LATERAL jsonb_array_elements({arr("t.tile -> 'content' -> 'impact_cards'")}) AS c(card)
+            WHERE d.kind = 'behavior_impact_summary'
+            """,
+        )
+        self._ensure_view(
+            "marts_health_heart_rate_zones",
+            f"""
+            CREATE OR REPLACE VIEW @marts_health_heart_rate_zones AS
+            SELECT
+                d.account,
+                {day_key("d.doc_key")} AS snapshot_day,
+                (d.doc_key = max(d.doc_key) OVER (PARTITION BY d.account))::int::bigint AS is_latest,
+                {num("replace(z.zone ->> 'id', 'ZONE_', '')")}::bigint AS zone,
+                {num("z.zone ->> 'min'")}::bigint AS min_bpm,
+                {num("z.zone ->> 'max'")}::bigint AS max_bpm,
+                d.synced_at
+            FROM @whoop_private_documents d
+            CROSS JOIN LATERAL jsonb_array_elements({arr("d.raw_json -> 'zones'")}) AS z(zone)
+            WHERE d.kind = 'heart_rate_zones'
             """,
         )
         self._ensure_weekly_plan_views(arr=arr, num=num, day_key=day_key)
@@ -15169,7 +15247,9 @@ class PostgresWarehouse:
         stored = self.get_whoop_private_document(**key)
         if stored is None or document_substance(stored) <= substance:
             return row
-        logging.getLogger(__name__).warning(
+        # Every behavior card empties the day after, so that is not worth a warning.
+        logging.getLogger(__name__).log(
+            logging.DEBUG if row["kind"] == "behavior_impact" else logging.WARNING,
             "whoop_private documents: kept the stored %s document for %s; the new answer held less",
             row["kind"],
             row["doc_key"],
@@ -15371,6 +15451,20 @@ class PostgresWarehouse:
             (account, start, end),
         )
         return [str(row[0]) for row in rows]
+
+    def whoop_naps_without_sleep_events(self, *, account: str, limit: int) -> list[tuple[str, datetime]]:
+        """Scored naps of the public feed with no hypnogram and never asked for one, newest first."""
+        rows = self._query(
+            "SELECT p.sleep_id, p.start_at FROM @whoop_sleeps p "
+            "WHERE p.account = %s AND p.nap = 1 AND p.score_state = 'SCORED' "
+            "AND NOT EXISTS (SELECT 1 FROM @whoop_private_sleep_events e "
+            "WHERE e.account = p.account AND e.activity_id = p.sleep_id) "
+            "AND NOT EXISTS (SELECT 1 FROM @whoop_private_documents d "
+            "WHERE d.account = p.account AND d.kind = 'nap_sleep_events' AND d.doc_key = p.sleep_id) "
+            "ORDER BY p.start_at DESC LIMIT %s",
+            (account, limit),
+        )
+        return [(str(row[0]), row[1].astimezone(UTC)) for row in rows]
 
     def whoop_private_workouts_without_document(
         self, *, account: str, kind: str, limit: int

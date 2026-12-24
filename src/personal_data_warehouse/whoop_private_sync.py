@@ -117,6 +117,10 @@ WHOOP_PRIVATE_COACH_RECENT_CONVERSATIONS = 5
 #: Chat-history pages: every page is the history from its offset to the END,
 #: so page one is normally everything. This only bounds a misbehaving cursor.
 WHOOP_PRIVATE_COACH_MAX_PAGES = 20
+#: Naps whose hypnogram is asked for per run (see _sync_nap_events).
+WHOOP_PRIVATE_NAPS_PER_RUN = 10
+#: A trend chart holds six months of points. Stepping back five overlaps.
+WHOOP_PRIVATE_TREND_STEP_MONTHS = 5
 #: A schedule gap longer than this is an outage, and the next run goes back for
 #: it. Below it (the */15 schedule, a slow deploy) the regular lookback is
 #: overlap enough, and a run makes no extra request.
@@ -800,10 +804,14 @@ def _is_empty_answer(payload: Any) -> bool:
 
 
 def document_substance(row: Mapping[str, Any]) -> int:
-    """How much a document row holds: 0 nothing, 1 a stress day without its graph, 2 a real answer.
+    """How much a document row holds: 0 nothing, 1 a day without its content, 2 a real answer.
 
     A day's stored document is replaced only by one that holds at least as
-    much, so WHOOP answering an old day with nothing cannot erase it. Other
+    much, so WHOOP answering an old day with nothing cannot erase it. Two kinds
+    lose their content but keep their frame: a stress day without its graph,
+    and a behavior card without its behaviors. WHOOP names those on today's
+    card only (checked 2026-12-24), so the lookback's re-read of yesterday
+    erased them every day until then. Other
     kinds always count as real: a workout whose strength log was unlinked, for
     one, properly answers empty.
     """
@@ -818,7 +826,20 @@ def document_substance(row: Mapping[str, Any]) -> int:
             payload, account=row["account"], doc_key=row["doc_key"], synced_at=row["synced_at"]
         )
         return 2 if samples.rows else 1
+    if kind == "behavior_impact":
+        content = _mapping(_mapping(_mapping(payload).get("impact_summary_card")).get("content"))
+        return 2 if _sequence(content.get("items")) else 1
     return 2
+
+
+def months_before(month: str, count: int) -> str:
+    """``("2026-02", 5)`` -> ``"2025-09"``."""
+    index = int(month[:4]) * 12 + int(month[5:7]) - 1 - count
+    return f"{index // 12:04d}-{index % 12 + 1:02d}"
+
+
+def last_day_of_month(month: str) -> date:
+    return _date(f"{months_before(month, -1)}-01") - timedelta(days=1)
 
 
 # ------------------------------------------------------------------ runner --
@@ -1191,8 +1212,42 @@ class WhoopPrivateSyncRunner:
         if rows:
             self._warehouse.insert_whoop_private_sleep_events(rows)
             written = len(rows)
+        written += self._sync_nap_events(config=config, client=client, synced_at=synced_at)
         self._covered_until["sleep_events"] = covered_until
         return written, "follows_cycles", self._cycles_watermark(state, synced_at)
+
+    def _sync_nap_events(self, *, config, client, synced_at) -> int:
+        """The hypnogram of naps only the public feed has.
+
+        The private cycles leave naps out, but sleep-events answers for a
+        public nap id too (checked 2026-12-24). The stored answer
+        (``nap_sleep_events``) is the cursor, so each nap is asked once, even
+        one WHOOP has no stages for.
+        """
+        written = 0
+        for sleep_id, start in self._warehouse.whoop_naps_without_sleep_events(
+            account=config.account, limit=WHOOP_PRIVATE_NAPS_PER_RUN
+        ):
+            payload = client.sleep_events(activity_id=sleep_id)
+            rows = sleep_event_rows(
+                account=config.account, activity_id=sleep_id, payload=payload, synced_at=synced_at
+            )
+            if rows:
+                self._warehouse.insert_whoop_private_sleep_events(rows)
+            self._warehouse.insert_whoop_private_documents(
+                [
+                    document_to_row(
+                        account=config.account,
+                        kind="nap_sleep_events",
+                        doc_key=sleep_id,
+                        payload=payload,
+                        collected_at=start,
+                        synced_at=synced_at,
+                    )
+                ]
+            )
+            written += len(rows) + 1
+        return written
 
     def _sync_heart_rate(self, *, config, client, identity, state, synced_at, signature=""):
         """Every hour of the account's life, at the one grain, chunk by chunk.
@@ -1546,7 +1601,68 @@ class WhoopPrivateSyncRunner:
                 )
         if rows:
             self._warehouse.insert_whoop_private_documents(rows)
-        return written + len(rows), "snapshot", synced_at
+            written += len(rows)
+        # Last, and each stored on its own, so an endpoint WHOOP retires costs
+        # none of the documents above.
+        for metric, month in self._trend_backfill(config=config, today=today):
+            end = last_day_of_month(month)
+            self._warehouse.insert_whoop_private_documents(
+                [
+                    document_to_row(
+                        account=account,
+                        kind="trend",
+                        doc_key=f"{metric}:{month}",
+                        payload=client.trend(metric=metric, end_date=end.isoformat()),
+                        # The chart's own date, not the fetch's:
+                        # marts_health.trend_points infers years from it.
+                        collected_at=datetime(end.year, end.month, end.day, 12, tzinfo=UTC),
+                        synced_at=synced_at,
+                    )
+                ]
+            )
+            written += 1
+        for kind, fetch in (
+            ("behavior_impact_summary", client.behavior_impact_summary),
+            ("heart_rate_zones", client.heart_rate_zones),
+            ("coach_context", client.coach_context),
+        ):
+            self._warehouse.insert_whoop_private_documents(
+                [
+                    document_to_row(
+                        account=account,
+                        kind=kind,
+                        doc_key=recent[0],
+                        payload=fetch(),
+                        collected_at=synced_at,
+                        synced_at=synced_at,
+                    )
+                ]
+            )
+            written += 1
+        return written, "snapshot", synced_at
+
+    def _trend_backfill(self, *, config, today: date) -> list[tuple[str, str]]:
+        """One older monthly chart per metric, until the charts reach the first cycle.
+
+        WHOOP serves a chart as of any past date, but only the current month's
+        was asked for, so everything older than the first stored chart's six
+        months was missing. The documents table is the cursor: each run steps
+        back from the oldest month stored, and a chart is asked for once.
+        """
+        floor = self._warehouse.whoop_private_earliest_cycle_day(account=config.account)
+        if floor is None:
+            return []
+        current = today.isoformat()[:7]
+        oldest = dict.fromkeys(config.trend_metrics, current)
+        for key in self._warehouse.whoop_private_document_collected_at(account=config.account, kind="trend"):
+            metric, _, month = key.partition(":")
+            if metric in oldest and re.fullmatch(r"\d{4}-\d{2}", month):
+                oldest[metric] = min(oldest[metric], month)
+        steps = [
+            (metric, months_before(month, WHOOP_PRIVATE_TREND_STEP_MONTHS)) for metric, month in oldest.items()
+        ]
+        # A chart that starts at or before the first cycle's month is the last one.
+        return [(metric, month) for metric, month in steps if month > floor.isoformat()[:7]]
 
     def _sync_healthspan(self, *, config, client, identity, state, synced_at, signature=""):
         """The current Healthspan week, then history weeks never stored, newest first.

@@ -310,6 +310,26 @@ class WhoopPrivateClient:
         """
         return self.get_json(f"/behavior-impact-service/v1/impact/summary-card/{day}")
 
+    def behavior_impact_summary(self) -> Any:
+        """Every journal behavior's impact on recovery; some carry yes and no counts.
+
+        The page as of now; WHOOP serves no past copy. The day card above only
+        names the few behaviors of yesterday.
+        """
+        return self.get_json("/behavior-impact-service/v1/impact")
+
+    def heart_rate_zones(self) -> Any:
+        """The heart-rate limits of zones 0-5 now in force (they move with max heart rate)."""
+        return self.get_json("/hr-zones-service/v1/bff/zones")
+
+    def coach_context(self) -> Any:
+        """What WHOOP's coach remembers about the member.
+
+        The list only: opening one item (``context-detail/{id}``) marks it as
+        seen, which is a write.
+        """
+        return self.get_json("/context-hub-bff/v1/context-hub/items")
+
     def health_tab(self) -> Any:
         """WHOOP Age, Pace of Aging and the Health Monitor's in-range statuses.
 

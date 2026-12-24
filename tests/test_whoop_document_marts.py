@@ -663,3 +663,143 @@ def test_weekly_plan_hr_falls_back_to_the_elapsed_time_when_the_percent_is_resty
     restyled_elapsed = rows[(date(2026, 11, 5), "HR_ZONES_FOUR_TO_FIVE")]
     assert restyled_elapsed["elapsed_seconds"] is None
     assert restyled_elapsed["progress_seconds"] == pytest.approx(0.64 * 1500)
+
+
+def _strain_day(steps: str, average: str | None, zones: str = "1:30") -> dict:
+    def tile(name: str, title: str, status: str, subtitle: str | None) -> dict:
+        return {"id": f"CONTRIBUTORS_TILE_{name}", "title": title, "status": status, "status_subtitle": subtitle}
+
+    return {
+        "sections": [
+            {
+                "items": [
+                    {
+                        "type": "CONTRIBUTORS_TILE",
+                        "content": {
+                            "id": "STRAIN_CONTRIBUTORS_TILE",
+                            "metrics": [
+                                tile("HR_ZONES_1_3", "HEART RATE ZONES 1-3", zones, "0:45"),
+                                tile("STEPS", "STEPS", steps, average),
+                            ],
+                        },
+                    }
+                ]
+            }
+        ]
+    }
+
+
+def test_strain_contributors_are_numbers_beside_their_thirty_day_average(warehouse: PostgresWarehouse) -> None:
+    warehouse.ensure_whoop_private_tables()
+    warehouse.insert_whoop_private_documents(
+        [
+            _doc("strain_deep_dive", "2026-01-02", _strain_day("12,345", "10,000")),
+            _doc("strain_deep_dive", "2026-01-01", _strain_day("--", None, zones="--")),
+        ]
+    )
+    rows = {(row["day"], row["metric"]): row for row in _dicts(warehouse, "marts_health_strain_contributors")}
+
+    steps = rows[(date(2026, 1, 2), "STEPS")]
+    assert (steps["value"], steps["average_30d"], steps["unit"]) == (12345.0, 10000.0, "steps")
+    zones = rows[(date(2026, 1, 2), "HR_ZONES_1_3")]
+    assert (zones["value"], zones["average_30d"], zones["unit"]) == (1.5, 0.75, "hours")
+    assert rows[(date(2026, 1, 1), "STEPS")]["value"] is None
+
+
+def test_behavior_impacts_and_heart_rate_zones_mark_the_newest_snapshot(warehouse: PostgresWarehouse) -> None:
+    def page(percent: str) -> dict:
+        return {
+            "tiles": [
+                {
+                    "type": "IMPACT_TILE",
+                    "content": {
+                        "impact_cards": [
+                            {
+                                "impact_uuid": "impact-1",
+                                "impact_card_title_display": "Made-up habit",
+                                "impact_percentage_display": percent,
+                                "yes_answer_count": {"answer_count_text_display": "7"},
+                                "no_answer_count": {"answer_count_text_display": "21"},
+                            }
+                        ]
+                    },
+                },
+                {"type": "DIVIDER", "content": None},
+                {
+                    "type": "INSUFFICIENT_IMPACT_TILE",
+                    "content": {"impact_cards": [{"impact_uuid": "impact-2", "impact_card_title_display": "Rare habit"}]},
+                },
+            ]
+        }
+
+    warehouse.ensure_whoop_private_tables()
+    warehouse.insert_whoop_private_documents(
+        [
+            _doc("behavior_impact_summary", "2026-01-01", page("+2%")),
+            _doc("behavior_impact_summary", "2026-01-02", page("-3%")),
+            _doc("heart_rate_zones", "2026-01-02", {"zones": [{"id": "ZONE_1", "min": 90, "max": 110}]}),
+        ]
+    )
+    latest = {
+        row["behavior"]: row
+        for row in _dicts(warehouse, "marts_health_behavior_impacts")
+        if row["is_latest"] == 1
+    }
+
+    habit = latest["Made-up habit"]
+    assert (habit["snapshot_day"], habit["recovery_impact_percent"]) == (date(2026, 1, 2), -3.0)
+    assert (habit["yes_count"], habit["no_count"]) == (7, 21)
+    assert latest["Rare habit"]["recovery_impact_percent"] is None
+    (zone,) = _dicts(warehouse, "marts_health_heart_rate_zones")
+    assert (zone["zone"], zone["min_bpm"], zone["max_bpm"], zone["is_latest"]) == (1, 90, 110, 1)
+
+
+def test_a_behavior_card_keeps_its_behaviors_when_whoop_empties_it_the_next_day(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """WHOOP names the behaviors on today's card only; the lookback re-reads yesterday's."""
+
+    def card(items: list[dict]) -> dict:
+        return {"impact_summary_card": {"content": {"title": "BEHAVIOR INSIGHTS", "items": items}}}
+
+    warehouse.ensure_whoop_private_tables()
+    named = card([{"title_display": "Made-up habit", "trend": "POSITIVE"}])
+    warehouse.insert_whoop_private_documents([_doc("behavior_impact", "2026-01-02", card([]))])
+    warehouse.insert_whoop_private_documents([_doc("behavior_impact", "2026-01-02", named)])
+    warehouse.insert_whoop_private_documents([_doc("behavior_impact", "2026-01-02", card([]))])
+
+    (row,) = _dicts(warehouse, "marts_health_behavior_impact_days")
+    assert (row["day"], row["behavior"], row["impact"]) == (date(2026, 1, 2), "Made-up habit", "POSITIVE")
+
+
+def test_trend_points_from_an_earlier_year_carry_it_in_the_label(warehouse: PostgresWarehouse) -> None:
+    """WHOOP adds the year to a point from another year than today's: 'TUE, NOV 25, 2025'."""
+    warehouse.ensure_whoop_private_tables()
+    warehouse.insert_whoop_private_documents(
+        [
+            _doc(
+                "trend",
+                "VO2_MAX:2026-02",
+                _trend([("TUE, NOV 25, 2025", "41"), ("TUE, FEB 3", "42")]),
+                collected_at=datetime(2026, 2, 28, 12, tzinfo=UTC),
+            )
+        ]
+    )
+    rows = _dicts(warehouse, "marts_health_trend_points", order_by="day")
+    assert [(row["day"], row["value"]) for row in rows] == [(date(2025, 11, 25), 41.0), (date(2026, 2, 3), 42.0)]
+
+
+def test_naps_without_sleep_events_come_from_the_public_feed_once(warehouse: PostgresWarehouse) -> None:
+    warehouse.ensure_whoop_private_tables()
+    warehouse._command(
+        "INSERT INTO @whoop_sleeps (account, sleep_id, nap, score_state, start_at, end_at) VALUES "
+        "('zach', 'nap-new', 1, 'SCORED', '2026-01-03 18:00Z', '2026-01-03 18:30Z'), "
+        "('zach', 'nap-asked', 1, 'SCORED', '2026-01-02 18:00Z', '2026-01-02 18:30Z'), "
+        "('zach', 'nap-pending', 1, 'PENDING_SCORE', '2026-01-04 18:00Z', '2026-01-04 18:30Z'), "
+        "('zach', 'night', 0, 'SCORED', '2026-01-02 03:00Z', '2026-01-02 11:00Z')"
+    )
+    warehouse.insert_whoop_private_documents([_doc("nap_sleep_events", "nap-asked", [])])
+
+    assert warehouse.whoop_naps_without_sleep_events(account=ACCOUNT, limit=5) == [
+        ("nap-new", datetime(2026, 1, 3, 18, tzinfo=UTC))
+    ]

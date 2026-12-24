@@ -60,6 +60,9 @@ Read these screens through their views, not the JSON:
 | `marts_health.strength_sets` | Strength Trainer, one row per set: exercise, muscle groups, reps, `weight_kg`/`weight_lb`, volume, the workout's muscular strain; joins `workouts` on `workout_id` |
 | `marts_health.strength_prs` | personal records per exercise, daily snapshots (`is_latest`) |
 | `marts_health.strain_targets` | Strain Coach target and optimal band per day, in strain units, beside the strain reached |
+| `marts_health.strain_contributors` | per day since the first cycle: `STEPS`, `HR_ZONES_1_3`, `HR_ZONES_4_5`, `STRENGTH_TRAINING_TIME` (hours), each with `average_30d` |
+| `marts_health.behavior_impacts` | WHOOP's impact of each journal behavior on recovery in percent (yes/no counts only where WHOOP shows them), daily snapshots (`is_latest`); `behavior_impact_days` is what it named each day |
+| `marts_health.heart_rate_zones` | the bpm limits of zones 0–5, daily snapshots (`is_latest`) |
 | `marts_health.health_monitor` | per day and vital: value and Zach's own baseline (`baseline_low`/`high`, or `baseline_value` for "near 62"); `status = 'CONCERN_RANGE'` is outside it |
 | `marts_health.stress_days` | Stress Monitor score and hours in low/medium/high stress, per day and scope |
 | `marts_health.stress_samples` | per-minute Stress Monitor readings (`sample_at`, `stress` 0–3, `level` LOW/MEDIUM/HIGH) |
