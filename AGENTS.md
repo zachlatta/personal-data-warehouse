@@ -169,6 +169,7 @@ that, not from this prose.
 
 The rest are Zach's of 2026-12-24 (C13-C22 stay unused; C16 and C17 were withdrawn). Several
 have a part nothing readable measures: the audit reads "not graded" there and names it.
+`tests/test_contract_audit_sql.py` runs their queries on a seeded warehouse.
 
 - **C23 — nothing is sent, changed or deleted in Zach's accounts without his permission**: his
   approval, or a policy or token he granted. *Held up by* the mutation ledger (`ops.upstream_mutation_*`).
