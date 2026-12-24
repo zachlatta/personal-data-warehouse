@@ -1009,35 +1009,53 @@ APPROVED_WAITING_MINUTES = 15
 
 def c25_approved_happens_once() -> Verdict:
     title = "what Zach approves happens, once, in the right thread"
-    # `waiting` starts at the approval or, for a scheduled change, its start time.
+    # `due_at` is the approval or, for a scheduled change, its start time.
+    # `sent_thread` is where the message landed: Gmail's own answer, or the
+    # synced Slack message (the ledger's thread_ts is only what PDW sent, and
+    # judges a reply no synced message shows). A Slack request may name a reply;
+    # PDW posts under its parent and keeps the named one in thread_ts_requested.
     rows = pdw_sql("approved request outcomes", f"""
         WITH o AS (
-            SELECT o.id, o.status, o.operation, o.result_json,
+            SELECT o.id, o.status, o.operation, o.account, o.result_json,
                    o.payload_json, o.payload_json -> 'message' AS message,
                    greatest(o.approved_at, o.not_before) AS due_at
             FROM ops.upstream_mutation_operations o
             WHERE o.approved_at > now() - interval '7 days'
-        ), runs AS (
-            SELECT e.mutation_id, count(*) AS n
+        ), events AS (
+            SELECT e.mutation_id,
+                   count(*) FILTER (WHERE e.event_type = 'executed') AS runs,
+                   max(e.actor_type) FILTER (WHERE e.event_type = 'cancelled') AS cancelled_by
             FROM o JOIN ops.upstream_mutation_operation_events e ON e.mutation_id = o.id
-            WHERE e.event_type = 'executed' GROUP BY 1
+            WHERE e.event_type IN ('executed', 'cancelled') GROUP BY 1
         ), judged AS (
-            SELECT o.*, coalesce(runs.n, 0) AS runs,
+            SELECT o.*, coalesce(events.runs, 0) AS runs,
+                   coalesce(events.cancelled_by, 'nobody named') AS cancelled_by,
                    o.status IN ('succeeded', 'observed') AS done,
                    o.status IN ('failed_terminal', 'failed_retryable', 'blocked_missing_credentials') AS failed,
                    o.status IN ('approved', 'executing') AS open,
+                   o.operation = 'slack.send_message' AND slack.message_ts IS NULL AS unseen,
                    CASE o.operation
                        WHEN 'gmail.send_email' THEN coalesce(message ->> 'reply_to_thread_id', '')
-                       WHEN 'slack.send_message' THEN coalesce(payload_json ->> 'thread_ts', '')
+                       WHEN 'slack.send_message' THEN CASE
+                           WHEN payload_json ->> 'thread_ts' = result_json ->> 'thread_ts_requested'
+                               THEN coalesce(result_json ->> 'thread_ts', '')
+                           ELSE coalesce(payload_json ->> 'thread_ts', '') END
                        ELSE '' END AS asked_thread,
                    CASE o.operation
                        WHEN 'gmail.send_email' THEN result_json ->> 'thread_id'
-                       WHEN 'slack.send_message' THEN result_json ->> 'thread_ts' END AS sent_thread,
+                       WHEN 'slack.send_message' THEN coalesce(slack.thread_ts, result_json ->> 'thread_ts')
+                   END AS sent_thread,
                    -- A reply header with no thread: Gmail files it as a new conversation.
                    o.operation = 'gmail.send_email' AND coalesce(message ->> 'in_reply_to', '') <> ''
                        AND coalesce(message ->> 'reply_to_thread_id', '') = ''
                        AND coalesce(message ->> 'forward_message_id', '') = '' AS threadless_reply
-            FROM o LEFT JOIN runs ON runs.mutation_id = o.id
+            FROM o
+            LEFT JOIN events ON events.mutation_id = o.id
+            LEFT JOIN base_slack.messages slack
+                ON o.operation = 'slack.send_message' AND slack.account = o.account
+               AND slack.team_id = o.result_json ->> 'team_id'
+               AND slack.conversation_id = o.result_json ->> 'conversation_id'
+               AND slack.message_ts = o.result_json ->> 'message_ts'
         )
         SELECT count(*) AS approved,
                count(*) FILTER (WHERE done) AS done,
@@ -1045,23 +1063,37 @@ def c25_approved_happens_once() -> Verdict:
                count(*) FILTER (WHERE runs > 1) AS twice,
                count(*) FILTER (WHERE open AND due_at <= now() - interval '{APPROVED_WAITING_MINUTES} minutes') AS waiting,
                count(*) FILTER (WHERE open AND due_at > now() - interval '{APPROVED_WAITING_MINUTES} minutes') AS scheduled,
-               count(*) FILTER (WHERE status = 'cancelled') AS cancelled,
+               count(*) FILTER (WHERE status = 'cancelled' AND cancelled_by = 'human') AS cancelled_by_person,
+               count(*) FILTER (WHERE status = 'cancelled' AND cancelled_by <> 'human') AS cancelled_by_other,
+               string_agg(DISTINCT operation || ' by ' || cancelled_by, ', ')
+                   FILTER (WHERE status = 'cancelled' AND cancelled_by <> 'human') AS cancelled_what,
                count(*) FILTER (WHERE NOT done AND NOT failed AND NOT open AND status <> 'cancelled') AS other,
                count(*) FILTER (WHERE done AND (asked_thread <> '' OR threadless_reply)) AS replies,
+               count(*) FILTER (WHERE done AND asked_thread <> '' AND unseen) AS unconfirmed,
                count(*) FILTER (WHERE done AND (threadless_reply
                    OR (asked_thread <> '' AND sent_thread IS DISTINCT FROM asked_thread))) AS detached
         FROM judged""")
     if not rows:
-        return _unavailable("C25", title, "ops.upstream_mutation_operations and its events")
+        return _unavailable("C25", title, "ops.upstream_mutation_operations, its events or base_slack.messages")
     r = rows[0]
     evidence = (f"{_n(r, 'approved')} changes approved in 7 days: {_n(r, 'done')} done, {_n(r, 'failed')} failed, "
                 f"{_n(r, 'twice')} ran twice, {_n(r, 'waiting')} waiting over {APPROVED_WAITING_MINUTES} minutes, "
-                f"{_n(r, 'scheduled')} scheduled or just approved, {_n(r, 'cancelled')} cancelled, "
-                f"{_n(r, 'other')} ended another way; {_n(r, 'detached')} of {_n(r, 'replies')} replies left their thread")
+                f"{_n(r, 'scheduled')} scheduled or just approved, {_n(r, 'cancelled_by_person')} cancelled by a person, "
+                f"{_n(r, 'cancelled_by_other')} never happened because something else cancelled them"
+                f"{' (' + str(r['cancelled_what']) + ')' if r.get('cancelled_what') else ''}, "
+                f"{_n(r, 'other')} ended another way; {_n(r, 'detached')} of {_n(r, 'replies')} replies left their thread "
+                f"(by Gmail's answer and the synced Slack message; {_n(r, 'unconfirmed')} Slack replies are not in "
+                f"base_slack, so only by what PDW sent)")
     if not _n(r, "approved"):
         return _graded("C25", title, [], evidence, "an approved change in the last 7 days to judge")
-    broken = any(_n(r, key) for key in ("failed", "twice", "waiting", "detached"))
-    return _graded("C25", title, [RED if broken else YELLOW if _n(r, "other") else GREEN], evidence)
+    if any(_n(r, key) for key in ("failed", "twice", "waiting", "detached")):
+        status = RED
+    elif _n(r, "cancelled_by_other") or _n(r, "other"):
+        status = YELLOW
+    else:
+        status = GREEN
+    return _graded("C25", title, [status], evidence,
+                   "the landed copy of the Slack replies not in base_slack" if _n(r, "unconfirmed") else "")
 
 
 def c26_phone_alerts() -> Verdict:
@@ -1216,25 +1248,46 @@ def c28_screen_captures() -> Verdict:
 
 def c29_archive() -> Verdict:
     title = "each source keeps its full history and its original files"
+    # `no_file` rows are attachments that never had a file of their own:
+    #  - Gmail: a multipart/* container, and a part Gmail reports as 0 bytes. (An
+    #    attached message, message/*, also reports 0 and does have content.)
+    #  - Apple Notes: a table, link, gallery or inline text, which the uploader
+    #    names in `error`. A row per note revision, so judged per attachment;
+    #    older revisions predate that wording, so one revision saying it is enough.
     files = pdw_sql("stored attachment files", """
-        SELECT source, count(*) AS files,
-               count(*) FILTER (WHERE storage_backend NOT IN ('', 'slack') AND storage_file_id <> '') AS stored
-        FROM marts_files.attachments
-        WHERE is_deleted = 0 AND source <> 'slack' GROUP BY source ORDER BY source""")
+        SELECT source, count(*) FILTER (WHERE stored OR NOT no_file) AS files,
+               count(*) FILTER (WHERE stored) AS stored,
+               count(*) FILTER (WHERE NOT stored AND no_file) AS no_file
+        FROM (
+            SELECT source, storage_backend <> '' AND storage_file_id <> '' AS stored,
+                   source = 'gmail' AND (mime_type LIKE 'multipart/%'
+                       OR (size_bytes = 0 AND mime_type NOT LIKE 'message/%')) AS no_file
+            FROM marts_files.attachments
+            WHERE is_deleted = 0 AND source NOT IN ('slack', 'apple_notes')
+            UNION ALL
+            SELECT 'apple_notes', bool_or(storage_backend <> '' AND storage_file_id <> ''),
+                   bool_or(error LIKE '%attachment has no file;%')
+            FROM base_apple_notes.attachments GROUP BY account, note_id, attachment_id
+        ) f GROUP BY source ORDER BY source""")
     # Counting every Slack file through the mart times out; one row whose only
     # copy is Slack's own answers the question.
     slack = pdw_sql("slack file bytes", """
         SELECT source FROM marts_files.attachments
         WHERE source = 'slack' AND is_deleted = 0 AND is_external = 0 AND storage_backend = 'slack' LIMIT 1""")
     if not files or slack is None:
-        return _unavailable("C29", title, "marts_files.attachments")
+        return _unavailable("C29", title, "marts_files.attachments or base_apple_notes.attachments")
     none_kept = [r["source"] for r in files if _n(r, "files") and not _n(r, "stored")]
     none_kept += [r["source"] for r in slack]
-    counts = ", ".join(f"{r['source']} {_n(r, 'stored')}/{_n(r, 'files')}" for r in files)
+    short = [f"{r['source']} lacks {_n(r, 'files') - _n(r, 'stored')} of {_n(r, 'files')}"
+             for r in files if 0 < _n(r, "stored") < _n(r, "files")]
+    whole = [f"{r['source']} {_n(r, 'files')}" for r in files if _n(r, "files") and _n(r, "stored") == _n(r, "files")]
+    no_file = sum(_n(r, "no_file") for r in files)
     return _graded(
-        "C29", title, [RED if none_kept else GREEN],
+        "C29", title, [RED if none_kept else YELLOW if short else GREEN],
         f"sources that keep no copy of their files (only the original app has them): {none_kept or 'none'}; "
-        f"attachments with a stored file: {counts}",
+        f"shortfall, attachments with no stored file: {short or 'none'}; complete: {whole or 'none'}; left out: "
+        f"{no_file} attachments that never had a file (Gmail containers and empty parts, Apple Notes tables, links, "
+        f"galleries and inline text); an Apple Notes attachment is kept when any revision of its note has the file",
         "each source's own oldest item and item count to compare with base_* "
         "(marts_ops.source_upstream_health holds only the newest), and a recorded opening of sample stored files",
     )
@@ -1310,37 +1363,49 @@ def c32_enrichment() -> Verdict:
               WHERE status = 'completed' AND content_sha256 <> '' AND provider_transcript_id <> ''
               GROUP BY content_sha256, provider
               HAVING max(requested_at) > now() - interval '7 days') x""")
-    # These runs' subject is the content's own hash; other tasks' subject is a
-    # record that may rightly be read again when its context changes.
+    # Every query asks for contents paid for this week, then counts all their
+    # payments: content paid for long ago and again this week is a repeat. These
+    # runs' subject is the content's own hash or, for a screen reading, its frame.
     runs = pdw_sql("enrichment runs paid for twice", """
         SELECT task_type, count(*) AS contents, count(*) FILTER (WHERE paid > 1) AS twice
         FROM (SELECT task_type, count(*) AS paid
               FROM ops.ai_processing_agent_runs
-              WHERE status = 'completed' AND started_at > now() - interval '7 days'
-                AND subject_id ~ '^[0-9a-f]{64}$'
-              GROUP BY task_type, subject_id, prompt_version, model) x
+              WHERE status = 'completed'
+                AND (subject_id ~ '^[0-9a-f]{64}$' OR task_type = 'screen_timelapse_description')
+              GROUP BY task_type, subject_id, prompt_version, model
+              HAVING max(started_at) > now() - interval '7 days') x
         GROUP BY task_type ORDER BY task_type""")
-    # A screen reading's subject is the frame, not its bytes; a reading copied
-    # from an identical frame (is_reused) cost nothing.
-    frames = pdw_sql("screen frames paid for twice", """
+    # Two frames can hold identical bytes; a reading copied from the other
+    # (is_reused) cost nothing.
+    frames = pdw_sql("identical screen frames paid for twice", """
         SELECT count(*) AS contents, count(*) FILTER (WHERE paid > 1) AS twice
         FROM (SELECT count(*) AS paid
               FROM derived_screen_timelapse.descriptions
               WHERE status = 'completed' AND is_reused = 0 AND content_sha256 <> ''
-                AND created_at > now() - interval '7 days'
-              GROUP BY content_sha256, prompt_version, model) x""")
-    if not transcripts or not runs or not frames:
+              GROUP BY content_sha256, prompt_version, model
+              HAVING max(created_at) > now() - interval '7 days') x""")
+    # Their subject is a record, not content: a recording, a transaction, a
+    # pair of memos. A second run may be right (its context changed) or waste.
+    skipped = pdw_sql("enrichment tasks not keyed by content", """
+        SELECT task_type, count(*) AS runs FROM ops.ai_processing_agent_runs
+        WHERE status = 'completed' AND started_at > now() - interval '7 days'
+          AND subject_id !~ '^[0-9a-f]{64}$' AND task_type <> 'screen_timelapse_description'
+        GROUP BY task_type ORDER BY task_type""")
+    if not transcripts or not runs or not frames or skipped is None:
         return _unavailable("C32", title, "derived_voice_memos.transcription_runs, ops.ai_processing_agent_runs "
                             "or derived_screen_timelapse.descriptions")
     twice = {r["task_type"]: _n(r, "twice") for r in runs if _n(r, "twice")}
-    for name, row in (("transcription", transcripts[0]), ("screen frames", frames[0])):
+    for name, row in (("transcription", transcripts[0]), ("identical screen frames", frames[0])):
         if _n(row, "twice"):
             twice[name] = _n(row, "twice")
-    contents = _n(transcripts[0], "contents") + _n(frames[0], "contents") + sum(_n(r, "contents") for r in runs)
+    left_out = [f"{r['task_type']} ({_n(r, 'runs')} runs)" for r in skipped]
+    contents = _n(transcripts[0], "contents") + sum(_n(r, "contents") for r in runs)
     return _graded(
         "C32", title, [RED if twice else GREEN],
-        f"{contents} contents transcribed or enriched in 7 days; paid for twice: {twice or 'none'}",
-        "a graded sample of the week's results showing the names are right",
+        f"{contents} contents transcribed or enriched in 7 days; paid for twice: {twice or 'none'}; not judged, "
+        f"because the task is not keyed by content: {left_out or 'none'}",
+        "whether those tasks repeated a payment, a graded sample of the week's results showing the names are right, "
+        "and a check that enrichment is done by agents reading PDW rather than by fixed rules",
     )
 
 
@@ -1418,12 +1483,17 @@ def s6_photos() -> Verdict:
     originals = pdw_sql("photo originals", """
         SELECT count(*) AS files, count(*) FILTER (WHERE storage_file_id = '' OR size_bytes = 0) AS without_bytes
         FROM marts_photos.files WHERE is_deleted = 0 AND role = 'original'""")
-    if current is None or not originals:
-        return _unavailable("S6", title, "marts_ops.pipeline_health or marts_photos.files")
+    screens = pdw_sql("screenshot originals", """
+        SELECT count(*) AS files, count(*) FILTER (WHERE storage_file_id = '' OR size_bytes = 0) AS without_bytes
+        FROM base_screen_timelapse.screenshots""")
+    if current is None or not originals or not screens:
+        return _unavailable("S6", title, "marts_ops.pipeline_health, marts_photos.files or "
+                            "base_screen_timelapse.screenshots")
     statuses, evidence, missing = current
-    lost = _n(originals[0], "without_bytes")
-    return _graded("S6", title, [*statuses, RED if lost else GREEN],
-                   f"{evidence}; {_n(originals[0], 'files')} original photos, {lost} without a stored file", missing)
+    for kind, row in (("photos", originals[0]), ("screenshots", screens[0])):
+        statuses.append(RED if _n(row, "without_bytes") else GREEN if _n(row, "files") else YELLOW)
+        evidence += f"; {_n(row, 'files')} original {kind}, {_n(row, 'without_bytes')} without a stored file"
+    return _graded("S6", title, statuses, evidence, missing)
 
 
 CHECKS = [c1_timeline_coverage, c2_priority_tiers, c3_agents_start_at_timeline, c4_raw_data_queryable,

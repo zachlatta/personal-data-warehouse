@@ -1010,8 +1010,9 @@ def test_c23_traces_every_executed_change_to_a_grant(monkeypatch, untraced: int,
 
 
 def _outcomes(**overrides: int) -> list[dict]:
-    return [{"approved": 12, "done": 12, "failed": 0, "twice": 0, "waiting": 0, "cancelled": 0,
-             "scheduled": 0, "other": 0, "replies": 3, "detached": 0, **overrides}]
+    return [{"approved": 12, "done": 12, "failed": 0, "twice": 0, "waiting": 0, "cancelled_by_person": 0,
+             "cancelled_by_other": 0, "scheduled": 0, "other": 0, "replies": 3, "unconfirmed": 0, "detached": 0,
+             **overrides}]
 
 
 @pytest.mark.parametrize(("overrides", "expected"), [
@@ -1022,6 +1023,9 @@ def _outcomes(**overrides: int) -> list[dict]:
     ({"detached": 1}, "red"),
     ({"done": 11, "waiting": 1}, "red"),
     ({"done": 11, "other": 1}, "yellow"),
+    ({"done": 11, "cancelled_by_person": 1}, "green"),
+    ({"done": 11, "cancelled_by_other": 1}, "yellow"),
+    ({"unconfirmed": 1}, "not graded"),
     # Nothing approved this week proves nothing.
     ({"approved": 0, "done": 0, "replies": 0}, "not graded"),
 ])
@@ -1125,18 +1129,21 @@ def test_c28_looks_for_masks_where_the_masking_happens(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(("remote", "stored", "expected"), [
-    ([], 90, "not graded"),
-    ([{"source": "slack"}], 90, "red"),
+    ([], 100, "not graded"),
+    ([], 99, "yellow"),
+    ([{"source": "slack"}], 100, "red"),
     ([], 0, "red"),
 ])
-def test_c29_is_red_when_a_source_keeps_no_original_files(monkeypatch, remote, stored, expected) -> None:
+def test_c29_grades_every_original_file_not_kept(monkeypatch, remote, stored, expected) -> None:
     monkeypatch.setattr(contract_audit, "pdw_sql", _answers({
-        "stored attachment files": [{"source": "example", "files": 100, "stored": stored}],
+        "stored attachment files": [{"source": "example", "files": 100, "stored": stored, "no_file": 7}],
         "slack file bytes": remote,
     }))
     verdict = contract_audit.c29_archive()
     assert verdict.status == expected
-    assert "example" in verdict.evidence and "oldest" in verdict.evidence
+    assert "example" in verdict.evidence and "oldest" in verdict.evidence and "7 attachments" in verdict.evidence
+    if stored == 99:
+        assert "shortfall, attachments with no stored file: ['example lacks 1 of 100']" in verdict.evidence
 
 
 @pytest.mark.parametrize(("status", "expected"), [
@@ -1188,11 +1195,14 @@ def test_c32_is_red_when_the_same_content_was_paid_for_twice(monkeypatch, transc
         "transcriptions paid for twice": [{"contents": 20, "twice": transcripts}],
         "enrichment runs paid for twice": [
             {"task_type": "example_enrichment", "contents": 30, "twice": agent_runs}],
-        "screen frames paid for twice": [{"contents": 40, "twice": frames}],
+        "identical screen frames paid for twice": [{"contents": 40, "twice": frames}],
+        "enrichment tasks not keyed by content": [{"task_type": "example_review", "runs": 5}],
     }))
     verdict = contract_audit.c32_enrichment()
     assert verdict.status == expected
-    assert "names" in verdict.evidence
+    # What is not judged is said, not left out.
+    for unmeasured in ("example_review", "names", "fixed rules"):
+        assert unmeasured in verdict.evidence
 
 
 def _sources(names: Sequence[str], **overrides: dict) -> list[dict]:
@@ -1241,7 +1251,8 @@ def test_a_source_that_vanished_from_the_health_mart_is_red(monkeypatch, name: s
                  "s6": contract_audit.PHOTO_PIPELINES}[name[:2]]
     monkeypatch.setattr(contract_audit, "pdw_sql", _answers({
         "source currency": _sources(pipelines[1:]), "google accounts observed": GOOGLE_SCOPES,
-        "photo originals": [{"files": 10, "without_bytes": 0}]}))
+        "photo originals": [{"files": 10, "without_bytes": 0}],
+        "screenshot originals": [{"files": 10, "without_bytes": 0}]}))
     verdict = getattr(contract_audit, name)()
     assert verdict.status == contract_audit.RED
     assert pipelines[0] in verdict.evidence
@@ -1255,15 +1266,24 @@ def test_s4_wants_every_google_account_in_all_three_sources(monkeypatch) -> None
     assert "google_contacts" in verdict.evidence
 
 
-@pytest.mark.parametrize(("exempt", "without_bytes", "expected"), [
-    (False, 0, "green"), (True, 0, "not graded"), (False, 1, "red"),
+@pytest.mark.parametrize(("exempt", "photos", "screens", "expected"), [
+    (False, (10, 0), (10, 0), "green"),
+    (True, (10, 0), (10, 0), "not graded"),
+    (False, (10, 1), (10, 0), "red"),
+    (False, (10, 0), (10, 1), "red"),
+    (False, (10, 0), (0, 0), "yellow"),
 ])
-def test_s6_wants_the_originals_and_a_comparison_with_each_device(monkeypatch, exempt, without_bytes, expected) -> None:
+def test_s6_wants_every_photo_and_screenshot_and_a_comparison_with_each_device(
+    monkeypatch, exempt, photos, screens, expected
+) -> None:
     change = {"sla_detector": None, "sla_detector_status": None, "sla_exemption": "no upstream"} if exempt else {}
     monkeypatch.setattr(contract_audit, "pdw_sql", _answers({
         "source currency": _sources(contract_audit.PHOTO_PIPELINES, **{contract_audit.PHOTO_PIPELINES[-1]: change}),
-        "photo originals": [{"files": 10, "without_bytes": without_bytes}]}))
-    assert contract_audit.s6_photos().status == expected
+        "photo originals": [dict(zip(("files", "without_bytes"), photos, strict=True))],
+        "screenshot originals": [dict(zip(("files", "without_bytes"), screens, strict=True))]}))
+    verdict = contract_audit.s6_photos()
+    assert verdict.status == expected
+    assert "original screenshots" in verdict.evidence
 
 
 def test_source_contracts_name_real_pipelines() -> None:
