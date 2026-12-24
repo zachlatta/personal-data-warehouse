@@ -44,21 +44,26 @@ from personal_data_warehouse.credential_redaction import TAX_ID_MARKER, _tax_id_
 # Private originals the value may be read from. Never written by any scrub.
 ORIGINAL_TABLES = ('file_attachment_enrichments', 'apple_messages')
 SCOPE = 'tax-id'
-# Whatever may stand between two digits, as written (the first class) or escaped.
-_CLASS = r'_./+\u00a0\u2000-\u200b\u2010-\u2015\u2028\u2029\u202f\u205f\u2212\u3000-'
-_PERCENT_GAP = r'(?:2[0dDeEfF]|5[fF]|09|0[aAcCdD]|[cC]2%(?:25)*[aA]0)'
-_UNICODE_GAP = r'(?:00(?:09|0[aAcCdD]|2[0dDeEfF]|5[fF]|[aA]0)|20(?:0[0-9aAbB]|1[0-5]|2[89fF]|5[fF])|2212|3000)'
+# Whatever may stand between two digits: white space, dashes and any of '+./\_', as
+# written, as \uXXXX, or URL-encoded (up to U+00A0). Every pattern below holds the same
+# characters, listed one by one because the white space classes of Python and
+# PostgreSQL differ.
+_CLASS = (r'\u0009-\u000d\u001c-\u0020\u002b\u002d-\u002f\u005c\u005f\u0085\u00a0\u1680\u2000-\u200b\u2010-\u2015'
+          r'\u2028\u2029\u202f\u205f\u2212\u3000')
+_ASCII_GAP = '09|0[a-dA-D]|1[c-fC-F]|2[0bBdDeEfF]|5[cCfF]'
+_PERCENT_GAP = '(?:' + _ASCII_GAP + '|[cC]2%(?:25)*(?:85|[aA]0))'
+_UNICODE_GAP = ('(?:00(?:' + _ASCII_GAP + '|85|[aA]0)|1680|20(?:0[0-9aAbB]|1[0-5]|2[89fF]|5[fF])|2212|3000)')
 _UNIT = re.compile(r'(%(?:25)*' + _PERCENT_GAP + r'|\\+u' + _UNICODE_GAP + r')|%(?:25)*[0-9a-fA-F]{2}|\\+u[0-9a-fA-F]{4}')
 # The same once backslashes are gone: '\n' is 'n', and a JSON-escaped '%' 'u0025'.
 _BARE_PERCENT = r'(?:%|u0025)(?:25)*'
 _BARE_UNIT = re.compile('(' + _BARE_PERCENT + _PERCENT_GAP + '|u' + _UNICODE_GAP + ')|' + _BARE_PERCENT +
                         '[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}')
 # No character has two readings, and '*+' keeps what it took: linear at any length.
-_GAP = r'(?:[\s\\' + _CLASS + r']|(?<=\\)[nrtf]|\x01\x02+)*+'
-_BARE_GAP = r'(?:[\snrtf' + _CLASS + r']|\x01\x02+)*+'
+_GAP = '(?:[' + _CLASS + r']|(?<=\\)[nrtf]|\x01\x02+)*+'
+_BARE_GAP = '(?:[nrtf' + _CLASS + r']|\x01\x02+)*+'
 # The bare forms as a PostgreSQL pattern (\u0025 is '%', which a query with
 # parameters would read as a placeholder).
-_SQL_GAP = (r'([[:space:]nrtf' + _CLASS + ']|' +
+_SQL_GAP = ('([nrtf' + _CLASS + ']|' +
             (_BARE_PERCENT + _PERCENT_GAP + '|u' + _UNICODE_GAP).replace('%', r'\u0025').replace('(?:', '(') + ')*')
 SQL_PREFILTER = '[0-9](' + _SQL_GAP + '[0-9]){8}|u003[0-9]'
 # One maximal chain of digits and separators, with the start of an escape
