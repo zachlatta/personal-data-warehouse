@@ -827,6 +827,39 @@ def test_a_forwarded_email_the_raw_message_does_not_hold_is_an_empty_part() -> N
     assert row["storage_status"] == "empty_part"
 
 
+def test_a_delivery_report_is_stored_byte_for_byte() -> None:
+    """It parses into one block per recipient; joining them must not add a line."""
+    report = (
+        b"Reporting-MTA: dns; mx.example.com\r\n\r\n"
+        b"Final-Recipient: rfc822; first@example.com\r\nAction: failed\r\n\r\n"
+        b"Final-Recipient: rfc822; second@example.com\r\nAction: failed\r\n"
+    )
+    raw = (
+        b'MIME-Version: 1.0\r\nContent-Type: multipart/report; boundary="outer"\r\n\r\n'
+        b"--outer\r\nContent-Type: text/plain\r\n\r\nnot delivered\r\n"
+        b"--outer\r\nContent-Type: message/delivery-status\r\n\r\n" + report + b"\r\n--outer--\r\n"
+    )
+    object_store = FakeObjectStore()
+
+    _row_for_part_without_bytes(
+        FakeRawGmailService(raw), object_store, part_id="1", mime_type="message/delivery-status"
+    )
+
+    assert object_store.put_calls[0]["content"] == report
+
+
+def test_a_forwarded_email_over_the_limit_records_its_size() -> None:
+    """Size 0 with no status is what the backfill asks for again, on every run."""
+    inner = b"Subject: big\r\n\r\n" + b"x" * 20_000 + b"\r\n"
+    raw = _FORWARDING_EMAIL.replace(_INNER_EMAIL, inner)
+
+    row = _row_for_part_without_bytes(
+        FakeRawGmailService(raw), FakeObjectStore(), part_id="1", mime_type="message/rfc822"
+    )
+
+    assert (row["text_extraction_status"], row["size"]) == ("too_large", len(inner))
+
+
 def test_mime_part_by_gmail_id_steps_into_a_forwarded_email() -> None:
     message = message_from_bytes(_FORWARDING_EMAIL)
 

@@ -1566,6 +1566,7 @@ def attachment_part_to_row(
                 error=truncate_error(str(exc)),
             )
         else:
+            declared_size = declared_size or len(content)
             if not content:
                 extraction = AttachmentTextExtraction(text="", status="no_content")
                 storage_status = (
@@ -1581,7 +1582,6 @@ def attachment_part_to_row(
                 )
             else:
                 content_sha256 = hashlib.sha256(content).hexdigest()
-                declared_size = declared_size or len(content)
                 if object_store is not None:
                     try:
                         stored = store_attachment_blob(
@@ -1724,7 +1724,9 @@ def embedded_message_bytes(*, service, message_id: str, part_id: str) -> bytes:
     part = mime_part_by_gmail_id(raw, part_id)
     if part is None or part.get_content_maintype() != "message" or not part.is_multipart():
         return b""
-    return b"\r\n".join(_message_bytes(inner) for inner in part.get_payload())
+    # Everything after the part's own headers. The generator rejoins a delivery
+    # report's blocks as they were; writing each one alone adds a blank line.
+    return _message_bytes(part).partition(b"\r\n\r\n")[2]
 
 
 def mime_part_by_gmail_id(message: email.message.Message, part_id: str) -> email.message.Message | None:
