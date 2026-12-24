@@ -88,7 +88,7 @@ class FakeClient:
             "errors": self.errors,
             "accounts": [
                 {
-                    "id": "ACT-1", "name": "Venture X (5520)", "currency": "USD", "balance": "-32.55",
+                    "id": "ACT-1", "name": "Venture X (1002)", "currency": "USD", "balance": "-50.00",
                     "available-balance": "0.00", "balance-date": int((NOW - timedelta(hours=3)).timestamp()),
                     "org": _org(), "transactions": txs,
                     "holdings": [{"id": "H-1", "symbol": "AAPL", "shares": "2.0", "cost_basis": "300.00",
@@ -174,7 +174,7 @@ def test_first_run_walks_the_lookback_in_windows_and_lands_every_row(warehouse):
 
     accounts = warehouse._query_dicts("SELECT account_id, org_name, name, balance, balance_at FROM @simplefin_accounts ORDER BY account_id")
     assert [a["account_id"] for a in accounts] == ["ACT-1", "ACT-2"]
-    assert accounts[0]["org_name"] == "Example Bank" and accounts[0]["balance"] == -32.55
+    assert accounts[0]["org_name"] == "Example Bank" and accounts[0]["balance"] == -50.00
     assert accounts[0]["balance_at"] == NOW - timedelta(hours=3)
     txs = warehouse._query_dicts("SELECT transaction_id, amount, pending, posted_at, payee FROM @simplefin_transactions ORDER BY transaction_id")
     by_id = {t["transaction_id"]: t for t in txs}

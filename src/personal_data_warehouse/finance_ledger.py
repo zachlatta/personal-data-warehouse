@@ -212,7 +212,7 @@ def simplefin_account_mask(name: str, extra: Mapping[str, Any] | None = None) ->
     """The last four digits SimpleFIN's account name (or ``extra``) reveals.
 
     The bridge reports no mask column, but nearly every institution names an
-    account by its last four digits ("Venture X (5520)", "Checking ...4871").
+    account by its last four digits ("Venture X (1002)", "Checking ...1003").
     That is the only identity evidence that can land a SimpleFIN account on
     the ledger account Plaid founded, so it is read here rather than trusted
     to a human map. ``extra`` keys are tried first because a bridge that does
@@ -236,8 +236,8 @@ def simplefin_liability_value(bridge_balance: Decimal, *, plaid_balance: Decimal
 
     The bridge signs from the customer's side (owed = negative), so the owed
     amount is ``-balance`` -- except that it reports a card IN CREDIT as
-    negative too: Capital One Savor carried an 11.54 cash-back credit that
-    Plaid reported as -11.54 while the bridge also said -11.54, and booking
+    negative too: Capital One Savor carried a 12.00 cash-back credit that
+    Plaid reported as -12.00 while the bridge also said -12.00, and booking
     it as owed turned an asset into a debt. The bridge's magnitude is right
     and its direction is not evidence, so where Plaid reports the same
     account (Plaid: positive = owed, negative = credit) Plaid's sign decides.
@@ -1891,7 +1891,7 @@ class FinanceLedgerRunner:
             # account, and the total is its value. A fund administrator's
             # positions report lists several VEHICLES plus a total, and the
             # total is the owner's whole portfolio: booked to the folder's
-            # account it published $16,797 as a $6,562 fund interest
+            # account it published $16,401 as a $6,401 fund interest
             # (2026-04-11). The folder's own key decides which line is this
             # account's; lines naming other ledger accounts are theirs.
             valuation_kind = OBSERVATION_KIND_TAX_BASIS if tax_basis else OBSERVATION_KIND_VALUATION
@@ -2457,11 +2457,11 @@ def _group_primary_mask(
 def _description_names_account_key(description: str, account_key: str) -> bool:
     """Whether a document line names the account an upload folder identifies.
 
-    Only a FOLDER key is a human-given name (`pwv-fund-i-lp`); an
+    Only a FOLDER key is a human-given name (`example-fund-i-lp`); an
     `institution|mask` key and a filename stem are not names anything on a
     page would spell out, so they never match. Every folder token must appear
-    as a whole word: `pwv-fund-i-lp` names "PWV Fund I LP — Net Asset Value"
-    and not "PWV Fund I GP LLC".
+    as a whole word: `example-fund-i-lp` names "Example Fund I LP — Net Asset Value"
+    and not "Example Fund I GP LLC".
     """
     if not account_key or "|" in account_key:
         return False
@@ -2495,8 +2495,8 @@ def _daily_valuations(
     **A line naming this account wins over any total.** A fund administrator's
     positions report lists every vehicle the owner holds plus a totals row,
     and it is uploaded into ONE vehicle's folder. Its total is the owner's
-    whole portfolio: booked as the folder's value it published a $16,797 fund
-    interest that was really $6,562 (2026-04-11). So the entry whose
+    whole portfolio: booked as the folder's value it published a $16,401 fund
+    interest that was really $6,401 (2026-04-11). So the entry whose
     description names the folder's account is that account's value, and when
     the entries name OTHER ledger accounts but never this one the day is
     refused rather than guessed.
@@ -2591,7 +2591,7 @@ def _values_agree(a: Decimal, b: Decimal) -> bool:
     Measured over the whole production corpus 2026-08-28: 904 document claims,
     17 account-days claimed by more than one document, and after the
     unidentified-key guard exactly TWO genuine cross-document disagreements —
-    a $0.00-vs-$0.51 rounding difference on a 2018 brokerage statement, and the
+    a $0.00-vs-$0.50 rounding difference on a 2018 brokerage statement, and the
     12,500x SAFE valuation cap. The tolerance is set to keep the first and
     catch the second, so refusing a conflict costs one 2018 half-dollar.
     """

@@ -3076,7 +3076,7 @@ def test_priority_separates_conversations_automation_and_machinery(warehouse):
         INSERT INTO @finance_transactions (transaction_id, account_id, posted_at, amount,
                                           currency, description, merchant, pending, source,
                                           created_at, sync_version)
-        VALUES ('ft-coffee', 'fa1', %s, -6.42, 'USD', 'VILLAGE WINE AND COFFEE', '', 0,
+        VALUES ('ft-coffee', 'fa1', %s, -6.50, 'USD', 'EXAMPLE CAFE', '', 0,
                 'plaid', %s, %s),
                ('ft-sweep', 'fa1', %s, -3582.92, 'USD',
                 'PURCHASE INTO CORE ACCOUNT FDIC INSURED DEPOSIT', '', 0, 'plaid', %s, %s),

@@ -533,22 +533,22 @@ def test_runner_stores_trade_detail_and_positions(warehouse):
             _trade_entry(
                 date="2020-08-07",
                 description="Bluebox Unsolicited, CUSIP: 333333CC3",
-                amount="1.64",
+                amount="1.62",
                 direction="out",
                 security_name="Bluebox",
                 ticker="BLUE",
                 cusip="333333CC3",
-                quantity="0.079322",
-                price_per_share="20.68",
+                quantity="0.081234",
+                price_per_share="20.00",
                 trade_side="buy",
             )
         ],
-        positions=[_position_entry(date="2020-08-31", security_name="Bluebox", ticker="BLUE", quantity="1.208766")],
+        positions=[_position_entry(date="2020-08-31", security_name="Bluebox", ticker="BLUE", quantity="1.234567")],
     )
     ManualFinanceExtractionRunner(
         warehouse=warehouse,
         agent=FakeAgent(output),
-        object_store_factory=lambda: FakeObjectStore(b"Date,Description,Qty,Price\n2020-08-07,Bluebox,0.079322,20.68\n"),
+        object_store_factory=lambda: FakeObjectStore(b"Date,Description,Qty,Price\n2020-08-07,Bluebox,0.081234,20.00\n"),
         logger=Logger(),
         provider="codex",
         now=lambda: _TS,
@@ -566,7 +566,7 @@ def test_runner_stores_trade_detail_and_positions(warehouse):
         FROM @manual_finance_extractions
         """
     )
-    assert rows == [("BLUE", "0.079322", "20.68", "buy", "BLUE", "1.208766")]
+    assert rows == [("BLUE", "0.081234", "20.00", "buy", "BLUE", "1.234567")]
 
 
 def test_runner_parallel_workers_extract_all_candidates(warehouse):

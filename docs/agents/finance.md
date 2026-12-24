@@ -88,7 +88,7 @@ as its state (`simplefin_sync.py`, Dagster asset `simplefin_finance_sync`, hourl
 **The whole point is that both providers describe the SAME accounts, so the ledger has to
 land them on one logical account each — or net worth doubles.** The bridge reports no
 account type and no mask, so `finance_ledger.py` infers both: the last four digits in the
-account name (`simplefin_account_mask`: "Venture X (5520)", "Checking ...4871") and a
+account name (`simplefin_account_mask`: "Venture X (1002)", "Checking ...1003") and a
 kind/side from name keywords with the balance sign as tiebreak
 (`simplefin_account_kind_side`). Resolution then runs exactly as Plaid's does — owner +
 institution + mask + side against the ledger index, which already holds the Plaid-founded
@@ -104,12 +104,12 @@ balance observation now carries `base_plaid.accounts.synced_at` rather than the 
 (it used to be re-stamped `now()` by every five-minute ledger run). `marts_finance.net_worth`
 takes the newer DAY outright and, on the same day, ranks the bridge's institution-stamped
 balance ahead of Plaid's poll-stamped one (`source_rank` in the view): measured
-2026-09-27, Plaid's Capital One balance read 4.11 at 13:30 while the bridge read 32.55 at
-12:56, and 32.55 was 4.11 plus the two purchases Plaid had not posted yet. **That
+2026-09-27, Plaid's Capital One balance read 10.00 at 13:30 while the bridge read 50.00 at
+12:56, and 50.00 was 10.00 plus the two purchases Plaid had not posted yet. **That
 preference is conditional on the flows**, because the bridge refreshes about once a day
 (around 01:00Z) while Plaid posts through the day: measured 2026-09-29, the bridge's
-01:00 balance read 32.55 with nothing posted after 09-26 while Plaid had posted nine
-purchases dated 09-28 and read 172.53, and net worth quoted 32.55 all day. A bridge
+01:00 balance read 50.00 with nothing posted after 09-26 while Plaid had posted nine
+purchases dated 09-28 and read 200.00, and net worth quoted 50.00 all day. A bridge
 balance whose newest POSTED movement for the account (read from each provider's own
 rows through the account links, UTC days) is older than Plaid's by that day now ranks
 behind Plaid's; with no such evidence the bridge still wins the day. And
@@ -119,8 +119,8 @@ none. Plaid goes first and keeps field precedence. **Signs are opposite and stor
 faithfully**: SimpleFIN `amount` is positive-in (the ledger's convention, no negation),
 Plaid's is positive-out; a SimpleFIN credit-card `balance` is negative when owed, so a
 liability-side observation is booked as `-balance` — **except that the bridge also
-reports a card in CREDIT as negative**: Capital One Savor carried an 11.54 cash-back
-credit that Plaid reported as -11.54 and the bridge as -11.54 too, which booked an asset
+reports a card in CREDIT as negative**: Capital One Savor carried a 12.00 cash-back
+credit that Plaid reported as -12.00 and the bridge as -12.00 too, which booked an asset
 as a debt. The bridge's magnitude is right and its sign is not evidence, so where Plaid
 reports the same account Plaid's sign decides (`simplefin_liability_value`).
 `marts_ops.simplefin_account_health` is the reconciliation surface — `ledger_account_id`,
@@ -303,7 +303,7 @@ alone is insufficient:
   times for a day (a credit-card statement in this corpus does it five times) is the
   document restating itself. Tolerance is measured, not guessed — over the whole corpus
   (904 claims, 17 multi-document account-days) the only other genuine disagreement is a
-  $0.00-vs-$0.51 rounding difference on a 2018 statement, so 1% or $1 keeps it.
+  $0.00-vs-$0.50 rounding difference on a 2018 statement, so 1% or $1 keeps it.
   `observation_conflicts` on the `finance_ledger` asset counts refusals; unlike the
   withholding counters it is **not self-healing** and means a source document needs a human.
 
@@ -479,7 +479,7 @@ Use instead:
     is never orphaned. Statement observations are reconciled to the current corpus for the same
     reason — otherwise a relinked group leaves balances behind on its old account.
   - **Quantity equality tolerates the coarser source's rounding.** Plaid prints crypto share
-    counts to six decimals; on a 0.003183 BTC buy that is 1.4e-4 *relative*, wider than
+    counts to six decimals; on a 0.003271 BTC buy that is 1.4e-4 *relative*, wider than
     `QUANTITY_MATCH_TOLERANCE`, so even in one account five of those buys still would not have
     merged. A quantity now also matches when the finer value rounds exactly to the coarser one,
     bounded to sub-microshare differences so a share count printed without decimals can never

@@ -24,7 +24,7 @@ def email(**overrides):
                 ]
             }
         },
-        "body_text": "About your Venture X Card ending in 1234\nAs requested, we're notifying you that on Sep. 16, 2026, at SP TEST COFFEE, a pending authorization or purchase in the amount of $5.97 was placed or charged on your Venture X Card.",
+        "body_text": "About your Venture X Card ending in 1234\nAs requested, we're notifying you that on Sep. 16, 2026, at SP TEST COFFEE, a pending authorization or purchase in the amount of $6.25 was placed or charged on your Venture X Card.",
         **overrides,
     }
 
@@ -40,7 +40,7 @@ def account(**overrides):
     )
 
 
-def posted(id="posted", amount="-5.97", **overrides):
+def posted(id="posted", amount="-6.25", **overrides):
     return (
         dict(
             transaction_id=id,
@@ -58,7 +58,7 @@ def posted(id="posted", amount="-5.97", **overrides):
 
 def test_parse_purchase():
     alert = parse_purchase_alert(email())
-    assert alert["amount"] == Decimal("-5.97")
+    assert alert["amount"] == Decimal("-6.25")
     assert alert["mask"] == "1234"
     assert alert["posted_at"] == NOW
     assert alert["merchant"] == "SP TEST COFFEE"
@@ -82,7 +82,7 @@ def test_unmatched_alert_is_pending_and_repeatable():
     assert len(rows) == len(links) == 1
     assert rows[0]["pending"] == 1
     assert rows[0]["source"] == "capital_one_alert"
-    assert rows[0]["amount"] == Decimal("-5.97")
+    assert rows[0]["amount"] == Decimal("-6.25")
     assert reconcile_alerts([email()], [account()], [], NOW, 1) == (rows, links)
 
 
@@ -147,7 +147,7 @@ def test_processor_prefix_does_not_prevent_reconciliation():
 
 
 def test_distinct_amounts_at_same_merchant_reconcile_independently():
-    second = email(message_id="mail-2", body_text=email()["body_text"].replace("$5.97", "$6.50"))
+    second = email(message_id="mail-2", body_text=email()["body_text"].replace("$6.25", "$6.50"))
     rows, links = reconcile_alerts([email(), second], [account()], [posted("a"), posted("b", amount="-6.50")], NOW, 1)
     assert rows == []
     assert {link["transaction_id"] for link in links} == {"a", "b"}
@@ -210,7 +210,7 @@ def test_removed_authorization_can_later_match_posted_charge():
 
 
 def test_refund_is_not_used_as_the_purchase_match():
-    bank = [posted(), posted("refund", amount="5.97")]
+    bank = [posted(), posted("refund", amount="6.25")]
     rows, links = reconcile_alerts([email()], [account()], bank, NOW, 1)
     assert rows == []
     assert links[0]["transaction_id"] == "posted"
@@ -276,7 +276,7 @@ def test_two_reviews_cannot_claim_one_posted_row():
 def test_review_cannot_take_a_row_an_exact_match_already_owns():
     other = email(
         message_id="mail-2",
-        body_text=email()["body_text"].replace("$5.97", "$7.00"),
+        body_text=email()["body_text"].replace("$6.25", "$7.00"),
     )
     # mail-2 matches "a" exactly; a review pointing mail-1 at "a" must lose.
     rows, links = reconcile_alerts(

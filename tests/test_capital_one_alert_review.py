@@ -79,7 +79,7 @@ def _seed(warehouse, alerts):
 
 def _alert(message_id, merchant, amount):
     base = email(account="z@x.test", message_id=message_id)
-    return base | {"body_text": base["body_text"].replace("SP TEST COFFEE", merchant).replace("$5.97", f"${amount}")}
+    return base | {"body_text": base["body_text"].replace("SP TEST COFFEE", merchant).replace("$6.25", f"${amount}")}
 
 
 def _runner(warehouse, agent, now):

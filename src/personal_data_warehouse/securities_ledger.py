@@ -47,8 +47,8 @@ TRADE_MATCH_MAX_DAYS = 3
 # relative, not exact.
 QUANTITY_MATCH_TOLERANCE = Decimal("0.0001")
 # The relative rule alone is not enough for a fractional crypto position.
-# Plaid prints crypto quantities to six decimals, so a 0.003183 BTC buy that
-# a statement records as 0.00318255 differs by 1.4e-4 RELATIVE — wider than
+# Plaid prints crypto quantities to six decimals, so a 0.003271 BTC buy that
+# a statement records as 0.00327055 differs by 1.4e-4 RELATIVE — wider than
 # the tolerance above — purely because one source rounded. A quantity also
 # matches, then, when the finer value rounds exactly to the coarser one. That
 # rule is bounded to differences no larger than this, so it can only ever

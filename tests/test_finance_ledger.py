@@ -734,7 +734,7 @@ def test_plaid_investment_transactions_become_signed_ledger_rows(warehouse):
                 investment_transaction_id="itx-3",
                 name="FDIC INTEREST EARNED",
                 subtype="interest",
-                amount=-1.67,
+                amount=-1.50,
             ),
         ]
     )
@@ -746,7 +746,7 @@ def test_plaid_investment_transactions_become_signed_ledger_rows(warehouse):
     # Plaid positive-out flips to ledger negative (outflow); inflow is positive.
     assert rows == [
         ("FDIC PURCHASE INTO CORE ACCOUNT", Decimal("-100"), "plaid", 0),
-        ("FDIC INTEREST EARNED", Decimal("1.67"), "plaid", 0),
+        ("FDIC INTEREST EARNED", Decimal("1.50"), "plaid", 0),
         ("TRANSFERRED FROM VS (Cash)", Decimal("100"), "plaid", 0),
     ]
     links = dict(
@@ -901,9 +901,9 @@ def test_multi_entity_valuation_doc_prefers_total_else_first(warehouse):
             account_name_hint="Fund I LP",
             account_mask="",
             valuations_json=[
-                {"date": "2026-04-11", "value": "5241.59", "description": "SPV A — NAV"},
+                {"date": "2026-04-11", "value": "5100.25", "description": "SPV A — NAV"},
                 {"date": "2026-04-11", "value": "7312.44", "description": "Fund I — NAV"},
-                {"date": "2026-04-11", "value": "4993.98", "description": "SPV B — NAV"},
+                {"date": "2026-04-11", "value": "4900.25", "description": "SPV B — NAV"},
                 {"date": "2026-04-11", "value": "24680.15", "description": "Totals — NAV"},
                 # A same-day set WITHOUT a totals row restates one asset
                 # (estimate + low/high bounds + rental): the primary figure is
@@ -933,12 +933,12 @@ def test_multi_entity_valuation_doc_prefers_total_else_first(warehouse):
 def test_multi_account_positions_report_books_only_the_folders_own_line(warehouse):
     """The live incident (2026-04-11): a fund administrator's positions report
     lists the owner's interest in three vehicles plus a totals row, uploaded
-    into one vehicle's folder. Totals-wins booked the whole $16,797 portfolio
-    as a $6,562 fund interest. The folder's own key picks its line; the other
+    into one vehicle's folder. Totals-wins booked the whole $16,401 portfolio
+    as a $6,401 fund interest. The folder's own key picks its line; the other
     vehicles' lines belong to their own folders and book nothing here.
     """
     warehouse.ensure_plaid_tables()
-    for folder, sha in (("pwv-astranis-spv-i-llc", "sha-astranis"), ("pwv-zoo-spv-i-llc", "sha-zoo")):
+    for folder, sha in (("example-alpha-spv-i-llc", "sha-alpha"), ("example-beta-spv-i-llc", "sha-beta")):
         _seed_document(
             warehouse,
             document=_document_row(content_sha256=sha, source_native_id=sha,
@@ -947,7 +947,7 @@ def test_multi_account_positions_report_books_only_the_folders_own_line(warehous
             extraction=_extraction_row(
                 content_sha256=sha, document_type="subscription_agreement",
                 institution="Fundadmin Co", account_name_hint=folder, account_mask="",
-                commitments_json=[{"date": "2026-01-30", "committed": "5000", "called": "",
+                commitments_json=[{"date": "2026-01-30", "committed": "4000", "called": "",
                                    "unfunded": "", "description": folder}],
             ),
         )
@@ -955,30 +955,30 @@ def test_multi_account_positions_report_books_only_the_folders_own_line(warehous
         warehouse,
         document=_document_row(content_sha256="sha-positions", source_native_id="sha-positions",
                                filename="positions.rtf",
-                               original_path="pwv-fund-i-lp/positions.rtf"),
+                               original_path="example-fund-i-lp/positions.rtf"),
         extraction=_extraction_row(
             content_sha256="sha-positions",
             document_type="fund_positions",
             institution="Fundadmin Co",
-            account_name_hint="PWV Fund I LP",
+            account_name_hint="Example Fund I LP",
             account_mask="",
             valuations_json=[
-                {"date": "2026-04-11", "value": "5241.59", "measure": "position_value",
-                 "description": "PWV Astranis SPV I LLC — Net Asset Value"},
-                {"date": "2026-04-11", "value": "6561.81", "measure": "position_value",
-                 "description": "PWV Fund I LP — Net Asset Value"},
-                {"date": "2026-04-11", "value": "4993.98", "measure": "position_value",
-                 "description": "PWV Zoo SPV I LLC — Net Asset Value"},
-                {"date": "2026-04-11", "value": "16797.38", "measure": "position_value",
+                {"date": "2026-04-11", "value": "5100.25", "measure": "position_value",
+                 "description": "Example Alpha SPV I LLC — Net Asset Value"},
+                {"date": "2026-04-11", "value": "6400.75", "measure": "position_value",
+                 "description": "Example Fund I LP — Net Asset Value"},
+                {"date": "2026-04-11", "value": "4900.25", "measure": "position_value",
+                 "description": "Example Beta SPV I LLC — Net Asset Value"},
+                {"date": "2026-04-11", "value": "16401.25", "measure": "position_value",
                  "description": "Totals — Net Asset Value"},
             ],
             commitments_json=[
-                {"date": "2026-04-11", "committed": "5000.00", "called": "5275.00",
-                 "unfunded": "", "description": "PWV Astranis SPV I LLC"},
-                {"date": "2026-04-11", "committed": "25000.00", "called": "7500.00",
-                 "unfunded": "", "description": "PWV Fund I LP"},
-                {"date": "2026-04-11", "committed": "5000.00", "called": "5150.00",
-                 "unfunded": "", "description": "PWV Zoo SPV I LLC"},
+                {"date": "2026-04-11", "committed": "4000.00", "called": "4100.00",
+                 "unfunded": "", "description": "Example Alpha SPV I LLC"},
+                {"date": "2026-04-11", "committed": "20000.00", "called": "8000.00",
+                 "unfunded": "", "description": "Example Fund I LP"},
+                {"date": "2026-04-11", "committed": "4000.00", "called": "4050.00",
+                 "unfunded": "", "description": "Example Beta SPV I LLC"},
             ],
         ),
     )
@@ -990,21 +990,21 @@ def test_multi_account_positions_report_books_only_the_folders_own_line(warehous
         """
         SELECT o.kind, o.value FROM @finance_observations o
         JOIN @finance_account_links l ON l.account_id = o.account_id
-        WHERE l.source_account_key = 'pwv-fund-i-lp' AND o.as_of = %s ORDER BY o.kind
+        WHERE l.source_account_key = 'example-fund-i-lp' AND o.as_of = %s ORDER BY o.kind
         """,
         (date(2026, 4, 11),),
     )
     assert fund == [
-        ("called_capital", Decimal("7500.00")),
-        ("commitment", Decimal("25000.00")),
-        ("valuation", Decimal("6561.81")),
+        ("called_capital", Decimal("8000.00")),
+        ("commitment", Decimal("20000.00")),
+        ("valuation", Decimal("6400.75")),
     ]
     # The SPV folders are untouched by the Fund I folder's document.
     assert warehouse._query(
         """
         SELECT count(*) FROM @finance_observations o
         JOIN @finance_account_links l ON l.account_id = o.account_id
-        WHERE l.source_account_key <> 'pwv-fund-i-lp' AND o.as_of = %s
+        WHERE l.source_account_key <> 'example-fund-i-lp' AND o.as_of = %s
         """,
         (date(2026, 4, 11),),
     ) == [(0,)]
@@ -1017,14 +1017,14 @@ def test_positions_report_naming_only_other_accounts_books_no_valuation(warehous
     warehouse.ensure_plaid_tables()
     _seed_document(
         warehouse,
-        document=_document_row(content_sha256="sha-zoo", source_native_id="sha-zoo",
+        document=_document_row(content_sha256="sha-beta", source_native_id="sha-beta",
                                filename="subscription.pdf",
-                               original_path="pwv-zoo-spv-i-llc/subscription.pdf"),
+                               original_path="example-beta-spv-i-llc/subscription.pdf"),
         extraction=_extraction_row(
-            content_sha256="sha-zoo", document_type="subscription_agreement",
-            institution="Fundadmin Co", account_name_hint="PWV Zoo SPV I LLC", account_mask="",
-            commitments_json=[{"date": "2026-02-12", "committed": "5000", "called": "",
-                               "unfunded": "", "description": "PWV Zoo SPV I LLC"}],
+            content_sha256="sha-beta", document_type="subscription_agreement",
+            institution="Fundadmin Co", account_name_hint="Example Beta SPV I LLC", account_mask="",
+            commitments_json=[{"date": "2026-02-12", "committed": "4000", "called": "",
+                               "unfunded": "", "description": "Example Beta SPV I LLC"}],
         ),
     )
     _seed_document(
@@ -1039,11 +1039,11 @@ def test_positions_report_naming_only_other_accounts_books_no_valuation(warehous
             account_name_hint="Portfolio",
             account_mask="",
             valuations_json=[
-                {"date": "2026-04-11", "value": "4993.98", "measure": "position_value",
-                 "description": "PWV Zoo SPV I LLC — Net Asset Value"},
-                {"date": "2026-04-11", "value": "6561.81", "measure": "position_value",
+                {"date": "2026-04-11", "value": "4900.25", "measure": "position_value",
+                 "description": "Example Beta SPV I LLC — Net Asset Value"},
+                {"date": "2026-04-11", "value": "6400.75", "measure": "position_value",
                  "description": "Some Other Fund — Net Asset Value"},
-                {"date": "2026-04-11", "value": "11555.79", "measure": "position_value",
+                {"date": "2026-04-11", "value": "11301.00", "measure": "position_value",
                  "description": "Totals — Net Asset Value"},
             ],
         ),
@@ -1059,10 +1059,10 @@ def test_positions_report_naming_only_other_accounts_books_no_valuation(warehous
 @pytest.mark.parametrize(
     ("description", "key", "expected"),
     [
-        ("PWV Fund I LP — Net Asset Value", "pwv-fund-i-lp", True),
-        ("PWV Fund I GP LLC", "pwv-fund-i-lp", False),
-        ("Totals — Net Asset Value", "pwv-fund-i-lp", False),
-        ("Fidelity Brokerage 9513", "fidelity|9513", False),
+        ("Example Fund I LP — Net Asset Value", "example-fund-i-lp", True),
+        ("Example Fund I GP LLC", "example-fund-i-lp", False),
+        ("Totals — Net Asset Value", "example-fund-i-lp", False),
+        ("Fidelity Brokerage 1007", "fidelity|1007", False),
         ("anything", "", False),
     ],
 )
@@ -1644,9 +1644,9 @@ def test_crypto_relink_converges_to_the_same_state_as_a_full_replay(warehouse):
                 name="BTC buy",
                 type="buy",
                 subtype="buy",
-                quantity=0.003183,  # six decimals is all plaid prints
-                price=94225.0,
-                amount=299.922,
+                quantity=0.003271,  # six decimals is all plaid prints
+                price=94773.0,
+                amount=310.002,
                 transaction_at=_TS,
             )
         ]
@@ -1671,9 +1671,9 @@ def test_crypto_relink_converges_to_the_same_state_as_a_full_replay(warehouse):
                     security_name="Bitcoin",
                     ticker="BTC",
                     cusip="",
-                    quantity="0.00318255",
+                    quantity="0.00327055",
                     price_per_share="",
-                    amount="299.92",
+                    amount="310.00",
                 )
             ],
         ),
@@ -1709,7 +1709,7 @@ def test_crypto_relink_converges_to_the_same_state_as_a_full_replay(warehouse):
     lots = warehouse._query(
         "SELECT account_name, ticker, quantity_remaining, status FROM @marts_finance_tax_lots"
     )
-    assert lots == [("Crypto", "BTC", Decimal("0.003183"), "open")]
+    assert lots == [("Crypto", "BTC", Decimal("0.003271"), "open")]
 
     # A correction applied incrementally must converge to exactly the state a
     # fresh replay derives from the complete source corpus. This is the useful
@@ -1924,8 +1924,8 @@ def test_position_coverage_excludes_plaid_cash_securities(warehouse):
             _holding_row(cost_basis=400.0),
             _holding_row(
                 security_id="sec-mm",
-                quantity=4868.02,
-                institution_value=4868.02,
+                quantity=4800.25,
+                institution_value=4800.25,
                 institution_price=1.0,
                 cost_basis=0.0,
             ),
@@ -2152,14 +2152,14 @@ def test_a_document_naming_an_institution_but_no_account_is_withheld(warehouse):
 
 
 def test_net_worth_stays_the_owners_when_an_entity_statement_arrives(warehouse):
-    """The plausibility assertion: one document must not move net worth 13x.
+    """The plausibility assertion: one document must not multiply net worth.
 
-    Zach's take-home is about $118k a year, so a single new PDF adding
-    $6.48M to net worth is not a market move, it is a modelling error. This
-    seeds the real shape -- a personal balance beside a fund's own balance
-    sheet -- and pins that net worth reports the personal one alone.
+    A single new PDF adding millions to a personal net worth is not a market
+    move, it is a modelling error. This seeds that shape -- a personal balance
+    beside a fund's own balance sheet -- and pins that net worth reports the
+    personal one alone.
     """
-    _seed_plaid(warehouse, [_plaid_account_row(current_balance=12636.04)])
+    _seed_plaid(warehouse, [_plaid_account_row(current_balance=12500.25)])
     _seed_document(
         warehouse,
         document=_document_row(
@@ -2202,9 +2202,9 @@ def test_net_worth_stays_the_owners_when_an_entity_statement_arrives(warehouse):
     rows = warehouse._query(
         "SELECT name, value FROM @marts_finance_net_worth ORDER BY value DESC"
     )
-    assert rows == [("Checking", Decimal("12636.04")), ("Example Fund I LP", Decimal("8140"))]
+    assert rows == [("Checking", Decimal("12500.25")), ("Example Fund I LP", Decimal("8140"))]
     (net_worth,) = warehouse._query("SELECT sum(signed_value) FROM @marts_finance_net_worth")[0]
-    assert net_worth == Decimal("20776.04")
+    assert net_worth == Decimal("20640.25")
 
 
 def test_tax_basis_capital_is_stored_but_never_summed_into_net_worth(warehouse):
@@ -2659,22 +2659,22 @@ def test_one_document_restating_a_running_balance_is_not_a_conflict(warehouse):
             institution="Example Card",
             account_mask="4242",
             balances_json=[
-                {"date": "2026-02-01", "balance": "6753.81"},
-                {"date": "2026-02-01", "balance": "3571.31"},
-                {"date": "2026-02-01", "balance": "668.99"},
+                {"date": "2026-02-01", "balance": "6700.25"},
+                {"date": "2026-02-01", "balance": "3500.25"},
+                {"date": "2026-02-01", "balance": "600.25"},
             ],
         ),
     )
     summary = FinanceLedgerRunner(warehouse=warehouse, now=_TS).sync()
     assert summary.observation_conflicts == 0
-    assert warehouse._query("SELECT value FROM @finance_observations") == [(Decimal("668.99"),)]
+    assert warehouse._query("SELECT value FROM @finance_observations") == [(Decimal("600.25"),)]
 
 
 def test_a_rounding_difference_between_two_documents_is_not_a_conflict(warehouse):
     """The tolerance is measured, not guessed.
 
     Over the whole production corpus the only genuine cross-document
-    disagreement other than the two incidents is a $0.00-vs-$0.51 rounding
+    disagreement other than the two incidents is a $0.00-vs-$0.50 rounding
     difference on a 2018 brokerage statement. Refusing that would cost real
     history for nothing.
     """
@@ -2694,12 +2694,12 @@ def test_a_rounding_difference_between_two_documents_is_not_a_conflict(warehouse
                             balances_json=[{"date": "2018-11-30", "balance": "0.00"}]),
             _extraction_row(content_sha256="de2f9358", account_mask="4417",
                             institution="Example Brokerage",
-                            balances_json=[{"date": "2018-11-30", "balance": "0.51"}]),
+                            balances_json=[{"date": "2018-11-30", "balance": "0.50"}]),
         ]
     )
     summary = FinanceLedgerRunner(warehouse=warehouse, now=_TS).sync()
     assert summary.observation_conflicts == 0
-    assert warehouse._query("SELECT value FROM @finance_observations") == [(Decimal("0.51"),)]
+    assert warehouse._query("SELECT value FROM @finance_observations") == [(Decimal("0.50"),)]
 
 
 # --- a payee's account number is not the holder's identity ------------------------
@@ -3049,13 +3049,13 @@ def test_capital_one_alert_replays_then_reconciles_without_double_counting(wareh
     runner = FinanceLedgerRunner(warehouse=warehouse, now=now)
     runner.sync()
     rows = warehouse._query('SELECT amount, pending, source, reconciliation_status FROM @marts_finance_transactions')
-    assert rows == [(Decimal('-5.97'), 1, 'capital_one_alert', 'provisional')]
+    assert rows == [(Decimal('-6.25'), 1, 'capital_one_alert', 'provisional')]
     assert runner.sync().transactions_upserted == 0
     before_balances = warehouse._query('SELECT value FROM @finance_observations ORDER BY as_of')
 
     if settled_source == "plaid":
         warehouse.insert_plaid_transactions([_plaid_transaction_row(
-            amount=5.97, name='TEST COFFEE', merchant_name='Test Coffee', posted_at=now,
+            amount=6.25, name='TEST COFFEE', merchant_name='Test Coffee', posted_at=now,
         )])
     else:
         _seed_document(
@@ -3064,13 +3064,13 @@ def test_capital_one_alert_replays_then_reconciles_without_double_counting(wareh
             extraction=_extraction_row(
                 institution="Capital One", account_mask="1234",
                 transactions_json=[{"date": "2026-09-16", "description": "TEST COFFEE",
-                                    "amount": "5.97", "direction": "out"}],
+                                    "amount": "6.25", "direction": "out"}],
                 balances_json=[],
             ),
         )
     runner.sync()
     assert warehouse._query('SELECT amount, pending, source, reconciliation_status FROM @marts_finance_transactions') == [
-        (Decimal('-5.97'), 0, settled_source, 'posted'),
+        (Decimal('-6.25'), 0, settled_source, 'posted'),
     ]
     assert warehouse._query('SELECT count(DISTINCT transaction_id), count(*) FROM @finance_transaction_links') == [(1, 2)]
     assert warehouse._query('SELECT value FROM @finance_observations ORDER BY as_of') == before_balances
@@ -3097,18 +3097,18 @@ def test_alert_authorization_removal_settlement_and_refund_lifecycle(warehouse):
     runner = FinanceLedgerRunner(warehouse=warehouse, now=now)
     totals = 'SELECT sum(settled_amount), sum(active_pending_amount) FROM @marts_finance_transactions'
     runner.sync()
-    assert warehouse._query(totals) == [(Decimal('0'), Decimal('-5.97'))]
+    assert warehouse._query(totals) == [(Decimal('0'), Decimal('-6.25'))]
     # An outage/missing record alone does not prove the bank cancelled a hold.
     FinanceLedgerRunner(warehouse=warehouse, now=now + timedelta(days=31)).sync()
     assert warehouse._query('SELECT reconciliation_status FROM @marts_finance_transactions') == [('expired_unconfirmed',)]
     assert warehouse._query(totals) == [(0, 0)]
     runner = FinanceLedgerRunner(warehouse=warehouse, now=now + timedelta(days=32))
 
-    pending = _plaid_transaction_row(transaction_id='authorization', amount=5.97,
+    pending = _plaid_transaction_row(transaction_id='authorization', amount=6.25,
         name='TEST COFFEE', merchant_name='Test Coffee', posted_at=now, pending=1)
     warehouse.insert_plaid_transactions([pending])
     runner.sync()
-    assert warehouse._query(totals) == [(0, Decimal('-5.97'))]
+    assert warehouse._query(totals) == [(0, Decimal('-6.25'))]
     warehouse.insert_plaid_transactions([{**pending, 'is_removed': 1}])
     runner.sync()
     assert warehouse._query('SELECT reconciliation_status FROM @marts_finance_transactions') == [('authorization_removed',)]
@@ -3208,9 +3208,9 @@ def _seed_simplefin(warehouse, accounts, transactions=()) -> None:
 @pytest.mark.parametrize(
     ("name", "extra", "expected"),
     [
-        ("Venture X (5520)", {}, "5520"),
-        ("Checking ...4871", {}, "4871"),
-        ("Fidelity Rewards Visa Signature Card 3728", {}, "3728"),
+        ("Venture X (1002)", {}, "1002"),
+        ("Checking ...1003", {}, "1003"),
+        ("Fidelity Rewards Visa Signature Card 1004", {}, "1004"),
         ("360 Checking x1234", {}, "1234"),
         ("Savings", {}, ""),
         ("Savings", {"last4": "9999"}, "9999"),
@@ -3226,9 +3226,9 @@ def test_simplefin_account_mask_is_read_from_the_name(name, extra, expected):
 @pytest.mark.parametrize(
     ("name", "balance", "holdings", "expected"),
     [
-        ("Venture X (5520)", -32.55, False, ("credit", "liability")),
-        ("Checking (4871)", 10.0, False, ("checking", "asset")),
-        ("Brokerage 9513", 10.0, True, ("brokerage", "asset")),
+        ("Venture X (1002)", -50.00, False, ("credit", "liability")),
+        ("Checking (1003)", 10.0, False, ("checking", "asset")),
+        ("Brokerage 1007", 10.0, True, ("brokerage", "asset")),
         ("Roth IRA", 10.0, False, ("ira", "asset")),
         ("Mystery", -5.0, False, ("credit", "liability")),
         ("Mystery", 5.0, False, ("other", "asset")),
@@ -3347,17 +3347,17 @@ def test_simplefin_only_institution_books_a_liability_as_the_amount_owed(warehou
     warehouse.ensure_plaid_tables()
     _seed_simplefin(
         warehouse,
-        [_simplefin_account_row(account_id="ACT-9", org_name="Card Co", name="Venture X (5520)", balance=-32.55)],
-        [_simplefin_transaction_row(account_id="ACT-9", transaction_id="sf-9", amount=-32.55, description="Grocery", payee="Grocery")],
+        [_simplefin_account_row(account_id="ACT-9", org_name="Card Co", name="Venture X (1002)", balance=-50.00)],
+        [_simplefin_transaction_row(account_id="ACT-9", transaction_id="sf-9", amount=-50.00, description="Grocery", payee="Grocery")],
     )
     FinanceLedgerRunner(warehouse=warehouse, now=_TS + timedelta(hours=2)).sync()
     account = warehouse._query_dicts("SELECT account_id, kind, side, mask, institution FROM @finance_accounts")[0]
     assert account["account_id"] == stable_finance_account_id("simplefin", "z@x.test", "ACT-9")
-    assert (account["kind"], account["side"], account["mask"], account["institution"]) == ("credit", "liability", "5520", "Card Co")
+    assert (account["kind"], account["side"], account["mask"], account["institution"]) == ("credit", "liability", "1002", "Card Co")
     net_worth = warehouse._query_dicts("SELECT value, signed_value, source FROM @marts_finance_net_worth")
-    assert net_worth == [{"value": Decimal("32.55"), "signed_value": Decimal("-32.55"), "source": "simplefin"}]
+    assert net_worth == [{"value": Decimal("50.00"), "signed_value": Decimal("-50.00"), "source": "simplefin"}]
     transactions = warehouse._query_dicts("SELECT source, amount, merchant FROM @finance_transactions")
-    assert transactions == [{"source": "simplefin", "amount": Decimal("-32.55"), "merchant": "Grocery"}]
+    assert transactions == [{"source": "simplefin", "amount": Decimal("-50.00"), "merchant": "Grocery"}]
 
 
 def test_simplefin_balance_is_frozen_while_the_access_url_is_action_required(warehouse):
@@ -3381,8 +3381,8 @@ def test_a_bridge_message_naming_one_institution_colours_only_its_accounts(wareh
     _seed_simplefin(
         warehouse,
         [
-            _simplefin_account_row(account_id="ACT-card", org_name="Card Co", name="Venture (5520)"),
-            _simplefin_account_row(account_id="ACT-loan", org_name="Loan Servicing", name="Mortgage (0775)"),
+            _simplefin_account_row(account_id="ACT-card", org_name="Card Co", name="Venture (1002)"),
+            _simplefin_account_row(account_id="ACT-loan", org_name="Loan Servicing", name="Mortgage (1006)"),
         ],
     )
     warehouse.insert_simplefin_sync_state(
@@ -3403,7 +3403,7 @@ def test_a_bridge_message_naming_one_institution_colours_only_its_accounts(wareh
 
 def test_a_bridge_message_naming_no_institution_still_colours_every_account(warehouse):
     warehouse.ensure_plaid_tables()
-    _seed_simplefin(warehouse, [_simplefin_account_row(account_id="ACT-card", org_name="Card Co", name="Venture (5520)")])
+    _seed_simplefin(warehouse, [_simplefin_account_row(account_id="ACT-card", org_name="Card Co", name="Venture (1002)")])
     warehouse.insert_simplefin_sync_state(
         account="z@x.test", account_id="", cursor="", status="attention",
         error="The bridge is degraded", last_synced_at=_TS, updated_at=_TS,
@@ -3452,93 +3452,93 @@ def test_same_day_bridge_balance_outranks_plaid_poll_but_a_newer_day_wins(wareho
 
 def _card(**overrides) -> dict:
     return _plaid_account_row(
-        name="Venture X", official_name="Venture X", mask="5520", type="credit", subtype="credit card", **overrides
+        name="Venture X", official_name="Venture X", mask="1002", type="credit", subtype="credit card", **overrides
     )
 
 
 def test_a_bridge_balance_that_misses_movements_plaid_already_posted_yields_to_plaid(warehouse):
     """The same-day bridge preference is a claim that the bridge is fresher,
     and the transactions say whether it is. Measured 2026-09-29 on Capital One:
-    the bridge refreshed at 01:00 with 32.55 and nothing posted after 09-26;
-    Plaid posted nine purchases dated 09-28 during the day and read 172.53, and
-    net worth kept quoting the bridge's 32.55 all day."""
-    _seed_plaid(warehouse, [_card(current_balance=172.53, synced_at=_TS + timedelta(hours=3))])
+    the bridge refreshed at 01:00 with 50.00 and nothing posted after 09-26;
+    Plaid posted nine purchases dated 09-28 during the day and read 200.00, and
+    net worth kept quoting the bridge's 50.00 all day."""
+    _seed_plaid(warehouse, [_card(current_balance=200.00, synced_at=_TS + timedelta(hours=3))])
     warehouse.insert_plaid_transactions([
-        _plaid_transaction_row(transaction_id="old", amount=17.15, posted_at=_TS - timedelta(days=3)),
-        _plaid_transaction_row(transaction_id="new", amount=139.98, posted_at=_TS - timedelta(days=1)),
+        _plaid_transaction_row(transaction_id="old", amount=20.00, posted_at=_TS - timedelta(days=3)),
+        _plaid_transaction_row(transaction_id="new", amount=150.00, posted_at=_TS - timedelta(days=1)),
     ])
     _seed_simplefin(
         warehouse,
-        [_simplefin_account_row(name="Venture X (5520)", org_name="Acme Bank", balance=-32.55, balance_at=_TS - timedelta(hours=11))],
-        [_simplefin_transaction_row(transaction_id="sf-old", amount=-17.15, posted_at=_TS - timedelta(days=3) + timedelta(hours=12))],
+        [_simplefin_account_row(name="Venture X (1002)", org_name="Acme Bank", balance=-50.00, balance_at=_TS - timedelta(hours=11))],
+        [_simplefin_transaction_row(transaction_id="sf-old", amount=-20.00, posted_at=_TS - timedelta(days=3) + timedelta(hours=12))],
     )
     FinanceLedgerRunner(warehouse=warehouse, now=_TS + timedelta(hours=4)).sync()
     assert warehouse._query_dicts("SELECT value, source FROM @marts_finance_net_worth") == [
-        {"value": Decimal("172.53"), "source": "plaid"}
+        {"value": Decimal("200.00"), "source": "plaid"}
     ]
     assert warehouse._query_dicts("SELECT latest_value, latest_observation_source FROM @marts_finance_accounts") == [
-        {"latest_value": Decimal("172.53"), "latest_observation_source": "plaid"}
+        {"latest_value": Decimal("200.00"), "latest_observation_source": "plaid"}
     ]
     history = warehouse._query_dicts(
         "SELECT liabilities FROM @marts_finance_net_worth_history WHERE day = %s", (_TS.date(),)
     )
-    assert history == [{"liabilities": Decimal("172.53")}]
+    assert history == [{"liabilities": Decimal("200.00")}]
     health = warehouse._query_dicts(
         "SELECT net_worth_value, net_worth_source, plaid_newest_transaction_at FROM @marts_ops_simplefin_account_health"
     )
     assert health == [
-        {"net_worth_value": Decimal("172.53"), "net_worth_source": "plaid", "plaid_newest_transaction_at": _TS - timedelta(days=1)}
+        {"net_worth_value": Decimal("200.00"), "net_worth_source": "plaid", "plaid_newest_transaction_at": _TS - timedelta(days=1)}
     ]
 
 
 def test_a_bridge_balance_that_has_seen_the_newest_movement_still_wins_the_day(warehouse):
     """The case the preference was built for, 2026-09-27: the bridge had two
     purchases Plaid had not posted, so its same-day balance is the fresher one."""
-    _seed_plaid(warehouse, [_card(current_balance=4.11, synced_at=_TS + timedelta(hours=3))])
+    _seed_plaid(warehouse, [_card(current_balance=10.00, synced_at=_TS + timedelta(hours=3))])
     warehouse.insert_plaid_transactions([
         _plaid_transaction_row(transaction_id="old", amount=10.0, posted_at=_TS - timedelta(days=2)),
     ])
     _seed_simplefin(
         warehouse,
-        [_simplefin_account_row(name="Venture X (5520)", balance=-32.55, balance_at=_TS)],
+        [_simplefin_account_row(name="Venture X (1002)", balance=-50.00, balance_at=_TS)],
         [
             _simplefin_transaction_row(transaction_id="sf-old", amount=-10.0, posted_at=_TS - timedelta(days=2)),
-            _simplefin_transaction_row(transaction_id="sf-new", amount=-28.44, posted_at=_TS - timedelta(days=1)),
+            _simplefin_transaction_row(transaction_id="sf-new", amount=-40.00, posted_at=_TS - timedelta(days=1)),
         ],
     )
     FinanceLedgerRunner(warehouse=warehouse, now=_TS + timedelta(hours=4)).sync()
     assert warehouse._query_dicts("SELECT value, source FROM @marts_finance_net_worth") == [
-        {"value": Decimal("32.55"), "source": "simplefin"}
+        {"value": Decimal("50.00"), "source": "simplefin"}
     ]
 
 
 def test_a_card_in_credit_takes_its_direction_from_plaid_not_the_bridge(warehouse):
     """The bridge reports a card's balance as negative whether it is owed or
-    in credit: Capital One Savor carried an 11.54 cash-back credit (Plaid
-    -11.54) and the bridge also said -11.54, which the ledger booked as 11.54
-    OWED -- a 23.08 swing with the wrong sign. The bridge's magnitude is
+    in credit: Capital One Savor carried a 12.00 cash-back credit (Plaid
+    -12.00) and the bridge also said -12.00, which the ledger booked as 12.00
+    OWED -- a 24.00 swing with the wrong sign. The bridge's magnitude is
     right; where Plaid reports the same account, Plaid says which way."""
     _seed_plaid(warehouse, [
-        _plaid_account_row(name="Savor", official_name="Savor", mask="5718", type="credit", subtype="credit card", current_balance=-11.54)
+        _plaid_account_row(name="Savor", official_name="Savor", mask="1005", type="credit", subtype="credit card", current_balance=-12.00)
     ])
-    _seed_simplefin(warehouse, [_simplefin_account_row(name="Savor (5718)", balance=-11.54, balance_at=_TS)])
+    _seed_simplefin(warehouse, [_simplefin_account_row(name="Savor (1005)", balance=-12.00, balance_at=_TS)])
     FinanceLedgerRunner(warehouse=warehouse, now=_TS + timedelta(hours=4)).sync()
     observations = warehouse._query_dicts("SELECT source, value FROM @finance_observations ORDER BY source")
     assert observations == [
-        {"source": "plaid", "value": Decimal("-11.54")},
-        {"source": "simplefin", "value": Decimal("-11.54")},
+        {"source": "plaid", "value": Decimal("-12.00")},
+        {"source": "simplefin", "value": Decimal("-12.00")},
     ]
     assert warehouse._query_dicts("SELECT signed_value FROM @marts_finance_net_worth") == [
-        {"signed_value": Decimal("11.54")}
+        {"signed_value": Decimal("12.00")}
     ]
 
 
 def test_a_card_owed_on_both_feeds_is_still_booked_as_owed(warehouse):
     _seed_plaid(warehouse, [_card(current_balance=40.00)])
-    _seed_simplefin(warehouse, [_simplefin_account_row(name="Venture X (5520)", balance=-32.55, balance_at=_TS)])
+    _seed_simplefin(warehouse, [_simplefin_account_row(name="Venture X (1002)", balance=-50.00, balance_at=_TS)])
     FinanceLedgerRunner(warehouse=warehouse, now=_TS + timedelta(hours=4)).sync()
     assert warehouse._query_dicts("SELECT value FROM @finance_observations WHERE source = 'simplefin'") == [
-        {"value": Decimal("32.55")}
+        {"value": Decimal("50.00")}
     ]
 
 
@@ -3551,7 +3551,7 @@ def test_a_quiet_account_the_bridge_has_no_flows_for_is_not_evidence_the_bridge_
     warehouse.insert_plaid_transactions([
         _plaid_transaction_row(transaction_id="old", amount=40.0, posted_at=_TS - timedelta(days=91)),
     ])
-    _seed_simplefin(warehouse, [_simplefin_account_row(name="Venture X (5520)", balance=-41.00, balance_at=_TS)])
+    _seed_simplefin(warehouse, [_simplefin_account_row(name="Venture X (1002)", balance=-41.00, balance_at=_TS)])
     FinanceLedgerRunner(warehouse=warehouse, now=_TS + timedelta(hours=4)).sync()
     assert warehouse._query_dicts("SELECT value, source FROM @marts_finance_net_worth") == [
         {"value": Decimal("41.00"), "source": "simplefin"}
@@ -3563,7 +3563,7 @@ def test_a_bridge_with_no_flows_is_behind_a_recent_plaid_posting(warehouse):
     warehouse.insert_plaid_transactions([
         _plaid_transaction_row(transaction_id="new", amount=40.0, posted_at=_TS - timedelta(days=1)),
     ])
-    _seed_simplefin(warehouse, [_simplefin_account_row(name="Venture X (5520)", balance=-0.00, balance_at=_TS)])
+    _seed_simplefin(warehouse, [_simplefin_account_row(name="Venture X (1002)", balance=-0.00, balance_at=_TS)])
     FinanceLedgerRunner(warehouse=warehouse, now=_TS + timedelta(hours=4)).sync()
     assert warehouse._query_dicts("SELECT value, source FROM @marts_finance_net_worth") == [
         {"value": Decimal("40.0"), "source": "plaid"}
@@ -3580,7 +3580,7 @@ def test_reviewed_alert_settles_a_tipped_charge_and_a_review_of_a_hold_retires_i
     warehouse.ensure_tables()
     tipped = email(account='z@x.test')
     hold = email(account='z@x.test', message_id='mail-hold',
-                 body_text=tipped['body_text'].replace('$5.97', '$9.99'))
+                 body_text=tipped['body_text'].replace('$6.25', '$9.99'))
     for alert in (tipped, hold):
         warehouse._command(
             """INSERT INTO @gmail_messages (account, message_id, from_address, subject, body_text, payload_json)
@@ -3590,7 +3590,7 @@ def test_reviewed_alert_settles_a_tipped_charge_and_a_review_of_a_hold_retires_i
         )
     now = datetime(2026, 9, 16, 18, tzinfo=UTC)
     # Capital One through Plaid posts without a pending row, so nothing links
-    # the $5.97 authorization to the $7.00 charge with its tip.
+    # the $6.25 authorization to the $7.00 charge with its tip.
     warehouse.insert_plaid_transactions([_plaid_transaction_row(
         transaction_id='tipped', amount=7.00, name='TEST COFFEE ROASTERS', merchant_name='Test Coffee',
         posted_at=now,
@@ -3601,7 +3601,7 @@ def test_reviewed_alert_settles_a_tipped_charge_and_a_review_of_a_hold_retires_i
     assert warehouse._query(status) == [
         (Decimal('-9.99'), 'capital_one_alert', 'needs_review'),
         (Decimal('-7.00'), 'plaid', 'posted'),
-        (Decimal('-5.97'), 'capital_one_alert', 'needs_review'),
+        (Decimal('-6.25'), 'capital_one_alert', 'needs_review'),
     ]
     posted_id = warehouse._query("SELECT transaction_id FROM @marts_finance_transactions WHERE source = 'plaid'")[0][0]
 
@@ -3617,7 +3617,7 @@ def test_reviewed_alert_settles_a_tipped_charge_and_a_review_of_a_hold_retires_i
     # A low-confidence decision is recorded but never applied.
     warehouse.insert_finance_alert_reviews([review('z@x.test|mail-1', 'settled_by', posted_id, 'medium')])
     runner.sync()
-    assert warehouse._query(status)[2] == (Decimal('-5.97'), 'capital_one_alert', 'needs_review')
+    assert warehouse._query(status)[2] == (Decimal('-6.25'), 'capital_one_alert', 'needs_review')
 
     warehouse.insert_finance_alert_reviews([
         review('z@x.test|mail-1', 'settled_by', posted_id),

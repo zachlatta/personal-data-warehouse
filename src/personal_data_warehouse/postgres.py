@@ -6964,17 +6964,17 @@ class PostgresWarehouse:
         # balance carries the bridge's `balance-date`; a Plaid balance carries
         # only the moment Plaid was asked, and Plaid polls every 30 minutes,
         # so on observed_at alone Plaid would win every same-day tie while
-        # its number lagged. Measured 2026-09-27 on Capital One: Plaid 4.11
-        # at 13:30, the bridge 32.55 at 12:56 -- and 32.55 is 4.11 plus the
+        # its number lagged. Measured 2026-09-27 on Capital One: Plaid 10.00
+        # at 13:30, the bridge 50.00 at 12:56 -- and 50.00 is 10.00 plus the
         # two purchases Plaid had not posted yet. A newer DAY still wins
         # outright; this only breaks the same-day tie.
         #
         # The preference is a claim that the bridge is fresher, and the flows
         # say whether it is: the bridge refreshes about once a day, Plaid
         # through the day. Measured 2026-09-29: the bridge's 01:00 balance
-        # read 32.55 with nothing posted after 09-26 while Plaid had posted
-        # nine purchases dated 09-28 and read 172.53, and net worth quoted
-        # 32.55 all day. So a bridge balance that has not seen the newest
+        # read 50.00 with nothing posted after 09-26 while Plaid had posted
+        # nine purchases dated 09-28 and read 200.00, and net worth quoted
+        # 50.00 all day. So a bridge balance that has not seen the newest
         # movement Plaid has POSTED for the account by that day ranks behind
         # Plaid's; with no such evidence the bridge still wins the day.
         source_rank = (

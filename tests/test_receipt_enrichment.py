@@ -33,7 +33,7 @@ TRANSACTION = {
     "institution": "Example Bank",
     "mask": "1234",
     "posted_at": datetime(2026, 7, 25, 12, 0, tzinfo=UTC),
-    "amount": "-30.79",
+    "amount": "-31.25",
     "currency": "USD",
     "merchant": "Example Cafe",
     "description": "EXAMPLE CAFE",
@@ -66,9 +66,9 @@ def _result(**overrides):
             "merchant_location": "Springfield, XX",
             "purchased_at": "2026-07-23",
             "currency": "usd",
-            "total": "30.79",
+            "total": "31.25",
             "subtotal": "29.00",
-            "tax": "0.79",
+            "tax": "1.25",
             "tip": "1.00",
             "amount_charged_to_card": "",
             "card_last4": "1234",
@@ -154,7 +154,7 @@ def test_found_receipt_is_normalized_and_settles_immediately():
     assert row["primary_source"] == SOURCE_PHOTO
     assert row["primary_native_id"] == "ph_1"
     assert row["currency"] == "USD"
-    assert row["total"] == "30.79"
+    assert row["total"] == "31.25"
     assert row["purchased_at"] == "2026-07-23"
     assert row["attempt_count"] == 1
     assert row["settled"] == 1

@@ -251,22 +251,22 @@ def test_document_trade_entry_reads_statement_trade_detail():
         {
             "date": "2020-08-07",
             "description": "Bluebox Unsolicited, CUSIP: 333333CC3",
-            "amount": "1.64",
+            "amount": "1.62",
             "direction": "out",
             "security_name": "Bluebox",
             "ticker": "BLUE",
             "cusip": "333333CC3",
-            "quantity": "0.079322",
-            "price_per_share": "20.68",
+            "quantity": "0.081234",
+            "price_per_share": "20.00",
             "trade_side": "buy",
             "fees": "",
         }
     )
     assert entry is not None
     assert entry["side"] == "buy"
-    assert entry["quantity"] == D("0.079322")
-    assert entry["price"] == D("20.68")
-    assert entry["amount"] == D("1.64")
+    assert entry["quantity"] == D("0.081234")
+    assert entry["price"] == D("20.00")
+    assert entry["amount"] == D("1.62")
     assert entry["identity"].ticker == "BLUE"
 
 
@@ -413,8 +413,8 @@ def test_same_quantity_and_date_with_materially_different_amounts_do_not_merge()
 
 
 def test_split_fill_statement_rows_merge_into_the_single_plaid_trade():
-    """A statement prints one order as partial fills (11 + 0.650089 shares) while
-    Plaid posts the whole 11.650089-share trade as one row a day later. Found in
+    """A statement prints one order as partial fills (11 + 0.250089 shares) while
+    Plaid posts the whole 11.250089-share trade as one row a day later. Found in
     the real corpus 2026-08-21: ten such trades were double-counted, inflating
     the VTI position's lots to exactly 2x the held quantity."""
     plaid = [
@@ -422,8 +422,8 @@ def test_split_fill_statement_rows_merge_into_the_single_plaid_trade():
             source="plaid",
             source_row_key="z|investment|p1",
             trade_date=date(2026, 1, 14),
-            quantity=D("11.650089"),
-            price=D("343.345"),
+            quantity=D("11.250089"),
+            price=D("355.555"),
             amount=D("4000.0"),
         )
     ]
@@ -433,16 +433,16 @@ def test_split_fill_statement_rows_merge_into_the_single_plaid_trade():
             source_row_key="sha-a|4",
             trade_date=date(2026, 1, 13),
             quantity=D("11"),
-            price=D("343.345"),
-            amount=D("3776.80"),
+            price=D("355.555"),
+            amount=D("3911.11"),
         ),
         _trade(
             source="manual_finance",
             source_row_key="sha-a|5",
             trade_date=date(2026, 1, 13),
-            quantity=D("0.650089"),
-            price=D("343.345"),
-            amount=D("223.20"),
+            quantity=D("0.250089"),
+            price=D("355.555"),
+            amount=D("88.89"),
         ),
     ]
     rows, links, merged = dedupe_security_trades(plaid, document)
@@ -463,8 +463,8 @@ def test_split_fill_merges_many_fills_when_the_totals_agree():
             source_row_key="z|investment|p1",
             side="sell",
             trade_date=date(2025, 6, 9),
-            quantity=D("112.0"),
-            amount=D("19540.22"),
+            quantity=D("100.0"),
+            amount=D("20000.00"),
         )
     ]
     document = [
@@ -473,8 +473,8 @@ def test_split_fill_merges_many_fills_when_the_totals_agree():
             source_row_key=f"sha-a|{i}",
             side="sell",
             trade_date=date(2025, 6, 6),
-            quantity=D("28"),
-            amount=D("4885.05"),
+            quantity=D("25"),
+            amount=D("5000.00"),
         )
         for i in range(4)
     ]
@@ -489,8 +489,8 @@ def test_split_fills_do_not_merge_when_the_summed_quantity_disagrees():
             source="plaid",
             source_row_key="z|investment|p1",
             trade_date=date(2026, 1, 14),
-            quantity=D("12.650089"),
-            amount=D("4343.35"),
+            quantity=D("12.250089"),
+            amount=D("4355.55"),
         )
     ]
     document = [
@@ -499,14 +499,14 @@ def test_split_fills_do_not_merge_when_the_summed_quantity_disagrees():
             source_row_key="sha-a|4",
             trade_date=date(2026, 1, 13),
             quantity=D("11"),
-            amount=D("3776.80"),
+            amount=D("3911.11"),
         ),
         _trade(
             source="manual_finance",
             source_row_key="sha-a|5",
             trade_date=date(2026, 1, 13),
-            quantity=D("0.650089"),
-            amount=D("223.20"),
+            quantity=D("0.250089"),
+            amount=D("88.89"),
         ),
     ]
     rows, _links, merged = dedupe_security_trades(plaid, document)
@@ -521,7 +521,7 @@ def test_split_fills_do_not_merge_when_the_summed_amounts_disagree():
             source="plaid",
             source_row_key="z|investment|p1",
             trade_date=date(2026, 1, 14),
-            quantity=D("11.650089"),
+            quantity=D("11.250089"),
             amount=D("4500.00"),
         )
     ]
@@ -531,14 +531,14 @@ def test_split_fills_do_not_merge_when_the_summed_amounts_disagree():
             source_row_key="sha-a|4",
             trade_date=date(2026, 1, 13),
             quantity=D("11"),
-            amount=D("3776.80"),
+            amount=D("3911.11"),
         ),
         _trade(
             source="manual_finance",
             source_row_key="sha-a|5",
             trade_date=date(2026, 1, 13),
-            quantity=D("0.650089"),
-            amount=D("223.20"),
+            quantity=D("0.250089"),
+            amount=D("88.89"),
         ),
     ]
     rows, _links, merged = dedupe_security_trades(plaid, document)
@@ -587,7 +587,7 @@ def test_split_fill_group_skips_plaid_rows_already_absorbed_individually():
             source="plaid",
             source_row_key="z|investment|p1",
             trade_date=date(2026, 1, 14),
-            quantity=D("11.650089"),
+            quantity=D("11.250089"),
             amount=D("4000.0"),
         )
     ]
@@ -596,7 +596,7 @@ def test_split_fill_group_skips_plaid_rows_already_absorbed_individually():
             source="manual_finance",
             source_row_key="sha-a|1",
             trade_date=date(2026, 1, 14),
-            quantity=D("11.650089"),
+            quantity=D("11.250089"),
             amount=D("4000.0"),
         ),
         _trade(
@@ -604,14 +604,14 @@ def test_split_fill_group_skips_plaid_rows_already_absorbed_individually():
             source_row_key="sha-a|4",
             trade_date=date(2026, 1, 13),
             quantity=D("11"),
-            amount=D("3776.80"),
+            amount=D("3911.11"),
         ),
         _trade(
             source="manual_finance",
             source_row_key="sha-a|5",
             trade_date=date(2026, 1, 13),
-            quantity=D("0.650089"),
-            amount=D("223.20"),
+            quantity=D("0.250089"),
+            amount=D("88.89"),
         ),
     ]
     rows, _links, merged = dedupe_security_trades(plaid, document)
@@ -625,7 +625,7 @@ def test_split_fill_dedupe_is_deterministic_under_input_reordering():
             source="plaid",
             source_row_key="z|investment|p1",
             trade_date=date(2026, 1, 14),
-            quantity=D("11.650089"),
+            quantity=D("11.250089"),
             amount=D("4000.0"),
         )
     ]
@@ -635,14 +635,14 @@ def test_split_fill_dedupe_is_deterministic_under_input_reordering():
             source_row_key="sha-a|4",
             trade_date=date(2026, 1, 13),
             quantity=D("11"),
-            amount=D("3776.80"),
+            amount=D("3911.11"),
         ),
         _trade(
             source="manual_finance",
             source_row_key="sha-a|5",
             trade_date=date(2026, 1, 13),
-            quantity=D("0.650089"),
-            amount=D("223.20"),
+            quantity=D("0.250089"),
+            amount=D("88.89"),
         ),
     ]
     first = dedupe_security_trades(plaid, document)
@@ -709,7 +709,7 @@ def test_lot_basis_prefers_the_trade_total_over_rounded_unit_price():
     amount, not displayed price * quantity, is the economic basis.
     """
     equity = {
-        **_trade(quantity=D("0.079322"), price=D("20.68"), amount=D("1.64")),
+        **_trade(quantity=D("0.081234"), price=D("20.00"), amount=D("1.62")),
         "security_key": "equity",
     }
     option = {
@@ -717,8 +717,8 @@ def test_lot_basis_prefers_the_trade_total_over_rounded_unit_price():
         "security_key": "option",
     }
     lots = {lot["security_key"]: lot for lot in build_tax_lots([equity, option])}
-    assert lots["equity"]["cost_basis"] == D("1.64")
-    assert lots["equity"]["cost_per_unit"] == D("1.64") / D("0.079322")
+    assert lots["equity"]["cost_basis"] == D("1.62")
+    assert lots["equity"]["cost_per_unit"] == D("1.62") / D("0.081234")
     assert lots["option"]["cost_basis"] == D("30.00")
     assert lots["option"]["cost_per_unit"] == D("30.00")
 
@@ -843,9 +843,9 @@ def test_a_six_decimal_rounded_crypto_quantity_still_merges():
             source_row_key="z|investment|p1",
             identity=SecurityIdentity(ticker="BTC", cusip="", name="Bitcoin"),
             trade_date=date(2024, 12, 23),
-            quantity=D("0.003183"),
+            quantity=D("0.003271"),
             price=None,
-            amount=D("299.922"),
+            amount=D("310.002"),
         )
     ]
     document = [
@@ -854,9 +854,9 @@ def test_a_six_decimal_rounded_crypto_quantity_still_merges():
             source_row_key="sha-a|4",
             identity=SecurityIdentity(ticker="BTC", cusip="", name="Bitcoin"),
             trade_date=date(2024, 12, 23),
-            quantity=D("0.00318255"),
+            quantity=D("0.00327055"),
             price=None,
-            amount=D("299.92"),
+            amount=D("310.00"),
         )
     ]
     rows, _links, merged = dedupe_security_trades(plaid, document)
