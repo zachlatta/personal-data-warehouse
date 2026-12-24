@@ -94,7 +94,9 @@ func objectDownloadHandler(store objectstore.ObjectStore, driveStores map[string
 			contentType = "application/octet-stream"
 		}
 		w.Header().Set("Content-Type", contentType)
-		w.Header().Set("Cache-Control", "private, no-store")
+		// no-transform: these are stored originals, checked against their
+		// SHA-256. Without it Cloudflare adds its analytics script to HTML.
+		w.Header().Set("Cache-Control", "private, no-store, no-transform")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if filename != "" {
 			w.Header().Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": filename}))

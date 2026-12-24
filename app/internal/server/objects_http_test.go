@@ -141,8 +141,25 @@ func TestObjectDownloadServesContent(t *testing.T) {
 	if got := rec.Header().Get("Content-Length"); got != "4" {
 		t.Fatalf("Content-Length = %q", got)
 	}
-	if got := rec.Header().Get("Cache-Control"); got != "private, no-store" {
+	if got := rec.Header().Get("Cache-Control"); got != "private, no-store, no-transform" {
 		t.Fatalf("Cache-Control = %q", got)
+	}
+}
+
+// Cloudflare adds its analytics script to any HTML it proxies unless the
+// response says no-transform, so a stored HTML original arrived 367 bytes
+// longer than it was stored and failed its checksum.
+func TestObjectDownloadForbidsProxiesFromRewritingHTML(t *testing.T) {
+	page := "<html><body>original</body></html>"
+	store := &fakeObjectStore{
+		meta:    objectstore.ObjectMetadata{StorageFileID: "fid", ContentType: "text/html", SizeBytes: int64(len(page))},
+		content: []byte(page),
+	}
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		rec := serveObjectRequest(t, store, 1024, method, signedObjectPath("fid", objectsTestNow.Add(time.Hour)))
+		if got := rec.Header().Get("Cache-Control"); !strings.Contains(got, "no-transform") {
+			t.Fatalf("%s Cache-Control = %q, want no-transform", method, got)
+		}
 	}
 }
 
