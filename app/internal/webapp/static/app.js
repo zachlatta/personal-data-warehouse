@@ -6,7 +6,8 @@ import { adoptTokenFromLocation, getToken, setToken, probe, mutations } from "./
 import { el, h, clear } from "./ui.js";
 
 // Each view's code is a bundle of its own, fetched when a page needs it. The
-// shell preloads the one its page opens on (views in webapp.go).
+// shell preloads the one its page opens on (views in webapp.go). ahead asks for
+// what the page shows while that code is on its way: ctx.ahead.
 const ROUTES = [
   { pattern: /^\/external-feeds\/?$/, load: () => import("./external_feeds.js"), nav: "external-feeds", params: () => ({}) },
   { pattern: /^\/feed\/?$/, load: () => import("./feed.js"), nav: "feed", params: () => ({}) },
@@ -14,13 +15,21 @@ const ROUTES = [
   { pattern: /^\/notifications\/?$/, load: () => import("./notifications.js"), nav: "notifications", params: () => ({}) },
   { pattern: /^\/timeline(?:\/([^/]+)\/(.+))?\/?$/, load: () => import("./timeline.js"), nav: "timeline", params: (m) => ({ adapter: m[1] ? decodeURIComponent(m[1]) : "", eventId: m[2] ? decodeURIComponent(m[2]) : "" }) },
   { pattern: /^\/search\/?$/, load: () => import("./search.js"), nav: "search", params: () => ({}) },
-  { pattern: /^\/mutation-review(?:\/requests\/([^/]+))?\/?$/, load: () => import("./mutations.js"), nav: "mutation-review", params: (m) => ({ id: m[1] ? decodeURIComponent(m[1]) : "" }) },
+  { pattern: /^\/mutation-review(?:\/requests\/([^/]+))?\/?$/, load: () => import("./mutations.js"), nav: "mutation-review", params: (m) => ({ id: m[1] ? decodeURIComponent(m[1]) : "" }),
+    // A later page of a request's mutations (?page=) is for the view to ask.
+    ahead: ({ id }) => (id && !location.search ? mutations.get(id) : null) },
   // Approval tokens live under the Review tab beside mutation requests.
   { pattern: /^\/approval-tokens(?:\/([^/]+))?\/?$/, load: () => import("./approval_tokens.js"), nav: "mutation-review", params: (m) => ({ id: m[1] ? decodeURIComponent(m[1]) : "" }) },
 ];
 
 const NOTHING = { route: null, cleanup: null, update: null };
 let current = NOTHING;
+// This runs before the stylesheets are in; views measure themselves as they draw.
+// The page's own load event covers one that failed before this could listen.
+const styled = Promise.race([
+  new Promise((done) => (document.readyState === "complete" ? done() : addEventListener("load", done))),
+  Promise.all([...document.querySelectorAll("link[rel=stylesheet]")].map((sheet) => sheet.sheet || new Promise((done) => sheet.addEventListener("load", done)))),
+]);
 let renders = 0;
 
 function navigate(path, { replace = false } = {}) {
@@ -49,8 +58,10 @@ async function render() {
     current.update(params);
     return;
   }
+  const ahead = route.ahead && getToken() ? route.ahead(params) : null;
+  if (ahead) ahead.catch(() => { /* the view reports it */ });
   let view;
-  try { view = await route.load(); } catch (e) {
+  try { [view] = await Promise.all([route.load(), styled]); } catch (e) {
     console.error(e);
     if (mine === renders) viewFailed();
     return;
@@ -61,6 +72,7 @@ async function render() {
   el("subtitle").textContent = route.nav.replace(/-/g, " ");
   const ctx = {
     params,
+    ahead,
     navigate,
     setControls(node) { clear(el("topctl")); if (node) el("topctl").appendChild(node); },
     setStats(node) { const s = clear(el("stats")); if (node) s.appendChild(typeof node === "string" ? document.createTextNode(node) : node); },
@@ -68,6 +80,7 @@ async function render() {
   };
   const result = view.mount(el("view"), ctx) || {};
   current = { route, cleanup: result.cleanup || null, update: result.update || null };
+  await result.ready;
 }
 
 // A deploy replaces the bundles, so a tab from before it cannot fetch another
@@ -100,8 +113,7 @@ el("gateform").addEventListener("submit", async (ev) => {
   closeGate();
   if (current.cleanup) { try { current.cleanup(); } catch (e) { console.error(e); } }
   current = NOTHING;
-  render();
-  refreshPendingCount();
+  render().finally(refreshPendingCount);
 });
 el("lock").addEventListener("click", () => openGate(false));
 document.addEventListener("pdw:unauthorized", () => openGate(true));
@@ -128,6 +140,6 @@ document.addEventListener("click", (ev) => {
 window.addEventListener("popstate", render);
 
 adoptTokenFromLocation();
-render();
-if (!getToken()) openGate(false); else refreshPendingCount();
+render().finally(refreshPendingCount); // after what the page is for
+if (!getToken()) openGate(false);
 setInterval(refreshPendingCount, 60000);

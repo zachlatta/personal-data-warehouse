@@ -77,7 +77,7 @@ func New() (http.Handler, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", route, err)
 		}
-		h.shells[route] = []byte(strings.Replace(string(shell), "__ASSETS__", tags, 1))
+		h.shells[route] = []byte(strings.NewReplacer("__ASSETS__\n", tags, "__APP__", AssetPrefix+built.entry["app.js"]).Replace(string(shell)))
 	}
 	return h, nil
 }

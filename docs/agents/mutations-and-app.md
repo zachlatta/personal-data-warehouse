@@ -271,6 +271,9 @@ CLI uses:
   depth after another: 290 KB and 8 s before a request showed at 50 KB/s with 400 ms delay.
   A new view needs a line in `views` (`webapp.go`) and one in `ROUTES` (`app.js`).
   `TestAMutationRequestOpensWithinItsByteBudget` caps what a request waits for.
+  `app.js` itself is small, so it asks for the request (`ahead` in `ROUTES`) while the
+  review's code is still arriving; the Review tab's pending count waits until the page shows.
+  Its script tag is `async` because a module otherwise waits for the stylesheets.
 
 **Every timeline row carries its deep link, and the detail carries the conversation.**
 `GET /api/timeline`, `/api/timeline/item` and `/api/timeline/item/context` attach

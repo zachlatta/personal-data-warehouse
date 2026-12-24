@@ -60,7 +60,7 @@ func TestEveryRouteServesTheShellWithoutAuth(t *testing.T) {
 		if resp.Header.Get("Cache-Control") != "no-store" {
 			t.Fatalf("%s: the shell must not be cached, got %q", route, resp.Header.Get("Cache-Control"))
 		}
-		if !strings.Contains(body, `<div id="app"`) || strings.Contains(body, "__ASSETS__") {
+		if !strings.Contains(body, `<div id="app"`) || regexp.MustCompile(`__[A-Z]+__`).MatchString(body) {
 			t.Fatalf("%s: shell not rendered: %q", route, body[:min(len(body), 200)])
 		}
 	}

@@ -122,8 +122,8 @@ func (b *bundle) needs(sources ...string) ([]string, error) {
 	return found, nil
 }
 
-// tags is the shell's <head>: the stylesheets, the page's own code in one round
-// trip instead of one per import, and the script that starts it.
+// tags is what the shell's <head> names: the stylesheets, and the page's own
+// code, so that it arrives in one round trip instead of one per import.
 func (b *bundle) tags(app, view string) (string, error) {
 	scripts, err := b.needs(app, view)
 	if err != nil {
@@ -140,6 +140,5 @@ func (b *bundle) tags(app, view string) (string, error) {
 	for _, name := range scripts {
 		fmt.Fprintf(&out, "<link rel=\"modulepreload\" href=\"%s%s\">\n", AssetPrefix, name)
 	}
-	fmt.Fprintf(&out, "<script type=\"module\" src=\"%s%s\"></script>", AssetPrefix, b.entry[app])
 	return out.String(), nil
 }

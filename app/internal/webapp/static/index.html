@@ -53,5 +53,8 @@ __ASSETS__
   </div>
 </div>
 
+<!-- async: a module waits for the stylesheets otherwise, and this one asks for the
+     page's data. It is last because it reads the markup above. -->
+<script type="module" async src="__APP__"></script>
 </body>
 </html>

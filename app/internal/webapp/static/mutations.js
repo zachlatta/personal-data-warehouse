@@ -1076,7 +1076,8 @@ function renderSlackBatch(request, list) {
   return sect;
 }
 
-async function renderDetail(root, ctx, id, alive) {
+// ahead is a read of the request already on its way (app.js), or null.
+async function renderDetail(root, ctx, id, alive, ahead = null) {
   ctx.setSubtitle("mutation review");
   ctx.setControls(link(LIST_PATH, "← All requests"));
   const actions = { reload() { if (alive()) renderDetail(root, ctx, id, alive); } };
@@ -1089,7 +1090,7 @@ async function renderDetail(root, ctx, id, alive) {
   const cached = peeked && cachedOffset === query.offset ? peeked : null;
   if (cached) paintDetail(root, ctx, cached, actions, true); else clear(root).appendChild(h("p", "m", "loading…"));
   let request;
-  try { request = await mutations.get(id, query); } catch (err) {
+  try { request = await (ahead || mutations.get(id, query)); } catch (err) {
     if (!alive()) return;
     if (cached) { ctx.setStats(errorText(err) || "could not refresh"); return; }
     clear(root);
@@ -1193,14 +1194,14 @@ export function mount(container, ctx) {
   // Each render gets its own generation so a slow response from a page the
   // user already left cannot paint over the current one.
   let generation = 0;
-  function render(params) {
+  function render(params, ahead) {
     const mine = ++generation;
     const alive = () => mine === generation;
-    if (params && params.id) renderDetail(root, ctx, params.id, alive);
-    else renderList(root, ctx, alive);
+    if (params && params.id) return renderDetail(root, ctx, params.id, alive, ahead);
+    return renderList(root, ctx, alive);
   }
-  render(ctx.params);
   return {
+    ready: render(ctx.params, ctx.ahead),
     update(params) { render(params); },
     cleanup() { generation += 1; },
   };
