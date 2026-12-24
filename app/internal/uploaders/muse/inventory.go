@@ -28,12 +28,9 @@ const InventoryFormat = "pdw.muse.home_inventory.v1"
 // written most recently come first, so a live session store is never cut.
 const inventoryMaxLayouts = 2000
 
-// inventorySkippedDirs are left out whole: credential stores and caches, Meta's
-// static files, and this uploader's own state.
-var inventorySkippedDirs = map[string]bool{
-	".ssh": true, ".config": true, ".cache": true, ".pki": true, ".gnupg": true,
-	"docs": true, "assets": true, ".local/state/pdw": true,
-}
+// inventorySkippedDirs are left out whole, beside layoutSkippedDirs: Meta's
+// static files and this uploader's own state.
+var inventorySkippedDirs = map[string]bool{"docs": true, "assets": true, ".local/state/pdw": true}
 
 // credentialNameRe errs towards withholding. It leaves "session" alone: that is
 // what the inventory is for.
@@ -80,7 +77,7 @@ func homeInventoryFile(home string) (GeneratedFile, error) {
 			unreadable[layoutShape(rel)] = true
 			return nil
 		}
-		if d.IsDir() && (inventorySkippedDirs[rel] || skippedDirs[rel] || skippedAnywhere[d.Name()]) {
+		if d.IsDir() && (inventorySkippedDirs[rel] || layoutSkippedDirs[rel] || skippedDirs[rel] || skippedAnywhere[d.Name()]) {
 			return filepath.SkipDir
 		}
 		if credentialNameRe.MatchString(d.Name()) {

@@ -774,7 +774,7 @@ a warning and syncs the workspace without it, leaving the shards already uploade
 Muse prunes old transcripts from its disk, so a falling count is normal, but an active Muse has
 always had some. None at all means it moved them, stopped writing them, now deletes them before
 they can be uploaded, or made them unreadable. The workspace still syncs and the shards stay, and the
-run exits 1, so the `muse` row reads `failing` with the reason in
+run exits 1, so the `muse` row reads `failing` (`attention` while chat copies arrive, below) with the reason in
 `ops.uploader_heartbeats.error`. Because nothing can log in to the VM, that error also names
 what is on the disk now (a missing, empty or symlinked `~/agents`, the commonest file layouts
 under it, and any `.jsonl` elsewhere in the home, ids replaced by `<id>`). It repeats every

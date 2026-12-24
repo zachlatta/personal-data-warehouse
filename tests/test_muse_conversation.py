@@ -5,11 +5,12 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 import json
 from pathlib import Path
+import re
 
 import pytest
 
 from personal_data_warehouse.agent_sessions_drive_ingest import AgentSessionsDriveIngestRunner
-from personal_data_warehouse.muse_conversation import is_conversation_copy, parse_conversation_copy
+from personal_data_warehouse.muse_conversation import MUSE_CHAT_ENTRYPOINTS, is_conversation_copy, parse_conversation_copy
 from personal_data_warehouse.muse_conversation_backfill import backfill
 from personal_data_warehouse.pipeline_health import (
     MUSE_COPY_STOPPED_AFTER,
@@ -333,3 +334,9 @@ def test_a_copy_whose_messages_are_all_held_still_counts(warehouse) -> None:
 def test_the_health_rule_matches_the_uploaders_error() -> None:
     source = Path(__file__).parents[1] / "app/internal/uploaders/muse/missing.go"
     assert f'"{MUSE_TRANSCRIPTS_MISSING}, but' in source.read_text()
+
+
+def test_the_chat_entrypoints_match_the_uploaders() -> None:
+    source = (Path(__file__).parents[1] / "app/internal/uploaders/agentsessions/muse.go").read_text()
+    declared = source.split("var museChatSources = map[string]bool{", 1)[1].split("}", 1)[0]
+    assert set(re.findall(r'"([^"]+)":', declared)) == set(MUSE_CHAT_ENTRYPOINTS)
