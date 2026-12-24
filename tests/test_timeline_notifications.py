@@ -594,22 +594,37 @@ def test_an_android_delivery_held_for_the_phone_witness_is_not_stuck(warehouse):
     assert _health_status(wh) == "ok"
 
 
+def test_a_held_calendar_delivery_is_not_stuck(warehouse):
+    wh = warehouse
+    _start_notifications(wh)
+    wh._command(
+        "INSERT INTO @notification_deliveries (id, notification_id, device_id, transport, endpoint, created_at, next_attempt_at) "
+        "VALUES ('held-cal', 'n-cal', 'phone-a', 'expo', '{\"platform\":\"android\"}'::jsonb, now() - interval '239 seconds', now() + interval '1 second')"
+    )
+    assert _health_status(wh) == "ok"
+
+
 def test_the_phone_witness_hold_ends_before_health_calls_a_pending_delivery_stuck():
     """A held delivery is `pending` from fan-out until the hold ends, plus up to one
-    worker tick. If that could pass the health view's pending threshold, every held
-    alert would read as a stuck delivery."""
+    worker tick. If either PhoneWitnessHold or CalendarWitnessHold could pass the
+    health view's pending cap, every held alert would read as a stuck delivery."""
     root = Path(__file__).resolve().parent.parent
     go = (root / "app/internal/notifications/suppression.go").read_text()
     worker = (root / "app/internal/notifications/worker.go").read_text()
     hold = int(re.search(r"const PhoneWitnessHold = (\d+) \* time\.Second", go).group(1))
+    cal_hold = int(re.search(r"const CalendarWitnessHold = (\d+) \* time\.Minute", go).group(1)) * 60
     tick = int(re.search(r"ticker := time\.NewTicker\((\d+) \* time\.Second\)", worker).group(1))
     from personal_data_warehouse.notifications import STATEMENTS
     health = next(s for s in STATEMENTS if "@marts_notification_health" in s)
-    stuck = re.search(
-        r"status IN \('pending','retry','sending'\)\s+AND created_at < now\(\) - interval '(\d+) minutes'", health
+    due_stuck = re.search(
+        r"status = 'pending' AND next_attempt_at < now\(\) - interval '(\d+) minutes'", health
     )
-    assert stuck, "the health view's pending threshold moved; re-pin it here"
-    assert hold + tick < int(stuck.group(1)) * 60
+    cap_stuck = re.search(
+        r"status IN \('pending','retry','sending'\) AND created_at < now\(\) - interval '(\d+) minutes'", health
+    )
+    assert due_stuck and cap_stuck, "the health view's pending threshold moved; re-pin it here"
+    assert hold + tick < int(cap_stuck.group(1)) * 60
+    assert cal_hold + tick < int(cap_stuck.group(1)) * 60
 
 
 @pytest.mark.parametrize(
@@ -647,3 +662,192 @@ def test_the_source_mute_table_is_the_one_the_go_app_creates_at_startup():
     match = re.search(r"const notificationMutesDDL = `([^`]*)`", go)
     assert match, "mutes.go no longer declares notificationMutesDDL"
     assert " ".join(match.group(1).split()) == " ".join(MUTES_TABLE_SQL.split())
+
+
+def test_the_health_view_maps_sources_to_the_channels_the_go_app_uses():
+    from personal_data_warehouse.notifications import SOURCE_CHANNELS
+
+    root = Path(__file__).resolve().parent.parent
+    ids = dict(re.findall(r'(Android\w*ChannelID)\s*=\s*"([^"]+)"', "".join(
+        p.read_text() for p in (root / "app/internal/push").glob("*.go") if not p.name.endswith("_test.go"))))
+    go = (root / "app/internal/server/timeline_notifications.go").read_text()
+    table = re.search(r"var notificationSources = .*?\n}", go, re.S).group(0)
+    channels = {source: ids[name] for source, name in re.findall(r'"(\w+)":\s+\{.*?channel: push\.(\w+)', table)}
+    assert channels, "notificationSources moved; re-pin it here"
+    assert {source: ch for source, ch in channels.items() if ch != "default"} == SOURCE_CHANNELS
+
+
+def test_notification_health_keeps_its_seven_columns_for_rollback_safety(warehouse):
+    """marts_ops.notification_health must keep its exact 7 columns (order and
+    types) so rolling back to an older CREATE OR REPLACE VIEW never fails with
+    `cannot drop columns from view` and stalls the timeline sync."""
+    wh = warehouse
+    cols = wh._query(
+        "SELECT attname::text, format_type(atttypid, atttypmod) "
+        "FROM pg_attribute WHERE attrelid = %s::regclass AND attnum > 0 "
+        "AND NOT attisdropped ORDER BY attnum",
+        (wh.sql_relation("marts_notification_health"),),
+    )
+    assert cols == [
+        ("enabled", "bigint"),
+        ("last_run_at", "timestamp with time zone"),
+        ("error", "text"),
+        ("status", "text"),
+        ("android_accepted_24h", "bigint"),
+        ("android_posted_24h", "bigint"),
+        ("android_missing_24h", "bigint"),
+    ]
+    # Simulate rolling back to a 7-column CREATE OR REPLACE VIEW, then forward.
+    wh._command(
+        "CREATE OR REPLACE VIEW @marts_notification_health AS "
+        "SELECT 0::bigint AS enabled, NULL::timestamptz AS last_run_at, "
+        "''::text AS error, 'paused'::text AS status, "
+        "0::bigint AS android_accepted_24h, 0::bigint AS android_posted_24h, "
+        "0::bigint AS android_missing_24h"
+    )
+    wh.ensure_timeline_tables()
+    assert wh._query("SELECT count(*) FROM @marts_notification_health") == [(1,)]
+    assert wh._query("SELECT count(*) FROM @marts_notification_coverage") == [(1,)]
+
+
+def test_notification_health_excludes_disabled_channels_and_reports_original_app_coverage(warehouse):
+    """When a per-source Android channel is turned off on the phone, deliveries
+    to it must not look like dropped alerts on an enabled channel in
+    marts_ops.notification_health, and marts_ops.notification_coverage must say
+    plainly when the original app covers that source versus when no
+    original-app alerts exist."""
+    wh = warehouse
+    _start_notifications(wh)
+    # Seed an active phone upload watermark plus a PDW default-channel post
+    # AFTER the settled off-channel sends so the phone is proven live.
+    _seed_phone_event(
+        wh,
+        "pdw-default-live",
+        "now() - interval '5 minutes'",
+        synced_sql="now()",
+        package_name="com.zachlatta.pdw",
+        channel_id="default",
+        notification_tag="pdw-alert",
+        title="Scanner",
+        text="Document landed",
+    )
+    _seed_upload(wh, "upload-now")
+
+    # Seed events across four sources:
+    # 1. android_messages (channel 'messages' suppressed as channel_disabled; Google Messages posts)
+    # 2. gmail (channel 'mail' observed off with 2 settled unposted sends; Superhuman posts)
+    # 3. calendar (channel 'calendar' observed off with 2 settled unposted sends; Google Calendar only posts REMINDERS)
+    # 4. slack (channel 'slack' active and posting, plus muted)
+    for event_id, source, status in (
+        ("ev-text-1", "android_messages", "fanned_out"),
+        ("ev-mail-1", "gmail", "fanned_out"),
+        ("ev-mail-2", "gmail", "fanned_out"),
+        ("ev-cal-1", "calendar", "fanned_out"),
+        ("ev-cal-2", "calendar", "fanned_out"),
+        ("ev-slack-1", "slack", "muted"),
+    ):
+        wh._command(
+            "INSERT INTO @notification_events (id, adapter, event_id, source, priority, event_ts, landed_at, payload, status) "
+            "VALUES (%s, 'test', %s, %s, 'direct', now() - interval '2 hours', now() - interval '2 hours', '{}'::jsonb, %s)",
+            (event_id, event_id, source, status),
+        )
+    wh._command(
+        "INSERT INTO @notification_mutes (source, muted_until, reason) VALUES ('slack', now() + interval '5 days', 'break')"
+    )
+    # Suppressed off-channel delivery for android_messages.
+    wh._command(
+        "INSERT INTO @notification_deliveries (id, notification_id, device_id, transport, endpoint, payload, status, error, updated_at) "
+        "VALUES ('d-text-off', 'ev-text-1', 'dev1', 'expo', '{\"platform\":\"android\"}'::jsonb, "
+        "'{\"android_style\":{\"channel_id\":\"messages\"}}'::jsonb, 'suppressed', 'channel_disabled', now() - interval '1 hour')"
+    )
+    # Two settled sends each to mail and calendar that never appeared on the
+    # phone WHILE the listener was actively recording posted events both before
+    # and after each send -> inferred_off (distinct from reported_off).
+    for did, nid, ch in (
+        ("d-mail-1", "ev-mail-1", "mail"),
+        ("d-mail-2", "ev-mail-2", "mail"),
+        ("d-cal-1", "ev-cal-1", "calendar"),
+        ("d-cal-2", "ev-cal-2", "calendar"),
+    ):
+        wh._command(
+            "INSERT INTO @notification_deliveries (id, notification_id, device_id, transport, endpoint, payload, status, accepted_at) "
+            "VALUES (%s, %s, 'dev1', 'expo', '{\"platform\":\"android\"}'::jsonb, %s::jsonb, 'provider_accepted', now() - interval '1 hour')",
+            (did, nid, json.dumps({"android_alert_style": {"channel_id": ch}})),
+        )
+    # Listener-liveness proof around the 1-hour-ago sends (posted before & after).
+    _seed_phone_event(
+        wh, "live-before", "now() - interval '62 minutes'", package_name="com.example.other",
+        channel_id="general", title="Other", text="Before",
+    )
+    _seed_phone_event(
+        wh, "live-after", "now() - interval '58 minutes'", package_name="com.example.other",
+        channel_id="general", title="Other", text="After",
+    )
+    # Original-app phone notifications: Google Messages, Superhuman, and Google Calendar REMINDERS only.
+    _seed_phone_event(
+        wh, "orig-sms", "now() - interval '1 hour'", package_name="com.google.android.apps.messaging",
+        channel_id="bugle_default_channel", title="Sender", text="Hello",
+    )
+    _seed_phone_event(
+        wh, "orig-mail", "now() - interval '1 hour'", package_name="com.superhuman.mail",
+        channel_id="12345_email", title="Sender", text="Subject",
+    )
+    _seed_phone_event(
+        wh, "orig-cal-reminder", "now() - interval '1 hour'", package_name="com.google.android.calendar",
+        channel_id="REMINDERS", title="Meeting", text="10 - 11 AM",
+    )
+
+    health = wh._query_dicts("SELECT * FROM @marts_notification_health")[0]
+    assert health["status"] == "ok", health
+    assert health["android_accepted_24h"] == 0, health
+    assert health["android_missing_24h"] == 0, health
+
+    cov = wh._query_dicts("SELECT * FROM @marts_notification_coverage")[0]
+    assert cov["android_channel_disabled_24h"] == 5, cov
+
+    by_source = {entry["source"]: entry for entry in cov["source_coverage"]}
+    assert by_source["android_messages"]["covered_by"] == "original_app"
+    assert by_source["android_messages"]["pdw_channel_enabled"] is False
+    assert by_source["android_messages"]["pdw_channel_state"] == "reported_off"
+    assert "channel off)" in by_source["android_messages"]["note"]
+    assert "inferred off" not in by_source["android_messages"]["note"]
+
+    assert by_source["gmail"]["covered_by"] == "original_app"
+    assert by_source["gmail"]["pdw_channel_enabled"] is False
+    assert by_source["gmail"]["pdw_channel_state"] == "inferred_off"
+    assert "inferred off" in by_source["gmail"]["note"]
+
+    assert by_source["calendar"]["covered_by"] == "none"
+    assert by_source["calendar"]["pdw_channel_enabled"] is False
+    assert by_source["calendar"]["pdw_channel_state"] == "inferred_off"
+    assert by_source["calendar"]["original_app_events_7d"] == 0
+    assert "inferred off" in by_source["calendar"]["note"]
+
+    assert by_source["slack"]["covered_by"] == "muted"
+    assert by_source["slack"]["pdw_channel_state"] == "enabled"
+    assert by_source["slack"]["muted"] is True
+    assert "android_messages: covered by original app (PDW messages channel off)" in cov["coverage_summary"]
+    assert "calendar: PDW calendar channel inferred off" in cov["coverage_summary"]
+
+    # Listener-outage-then-recovery guard in notification_health: two WhatsApp
+    # sends missed 3 hours ago (when NO phone notifications were posted around
+    # them) must NOT be treated as inferred_off even though PDW posted on
+    # default 5 minutes ago after recovery -> they stay visible in
+    # android_missing_24h and flag attention.
+    for idx, age in ((1, "3 hours 10 minutes"), (2, "3 hours")):
+        wh._command(
+            "INSERT INTO @notification_events (id, adapter, event_id, source, priority, event_ts, landed_at, payload, status) "
+            f"VALUES (%s, 'test', %s, 'whatsapp', 'direct', now() - interval '{age}', now() - interval '{age}', '{{}}'::jsonb, 'fanned_out')",
+            (f"ev-wa-{idx}", f"ev-wa-{idx}"),
+        )
+        wh._command(
+            "INSERT INTO @notification_deliveries (id, notification_id, device_id, transport, endpoint, payload, status, accepted_at) "
+            f"VALUES (%s, %s, 'dev1', 'expo', '{{\"platform\":\"android\"}}'::jsonb, '{{\"android_style\":{{\"channel_id\":\"whatsapp\"}}}}'::jsonb, 'provider_accepted', now() - interval '{age}')",
+            (f"d-wa-{idx}", f"ev-wa-{idx}"),
+        )
+    outage_health = wh._query_dicts("SELECT * FROM @marts_notification_health")[0]
+    assert outage_health["status"] == "attention", outage_health
+    assert outage_health["android_missing_24h"] == 2, outage_health
+    outage_cov = wh._query_dicts("SELECT * FROM @marts_notification_coverage")[0]
+    wa_cov = {entry["source"]: entry for entry in outage_cov["source_coverage"]}["whatsapp"]
+    assert wa_cov["pdw_channel_state"] == "enabled", wa_cov

@@ -207,16 +207,22 @@ build, not an OTA update, and until then that phone gets every alert.
   app posts a message it has no preview for (or with the subject cut short, keeping at
   least 20 characters), under a title naming the sender: the actor's address, or a
   word of three or more characters from its local part. A bare subject from no named
-  sender, or a subject above a different body, is not proof of the same email.
+  sender, or a subject above a different body, is not proof of the same email; or
+- for a calendar invite (`source = 'calendar'`), it shows `"Invitation: <title>"` (or
+  `"Updated invitation: <title>"`) either under a title naming the organizer, or (when
+  the title is at least 8 characters) with the structured `" @ "` date suffix
+  (`"Invitation: <title> @ ..."`), so calendar invite emails still match even when the
+  organizer's email local part is initials rather than their display name.
 
 Both sides are compared lower-cased, with whitespace folded and invisible format
 characters (zero-width spaces, soft hyphens) dropped; chat text also drops a leading
 list bullet.
 
 Any package but PDW's own counts, and group summaries do not. The notification must be
-posted between two minutes before the event and ten minutes after it: a later one that
-repeats the subject and body is another event, also when this alert is retried or
-recovered after it appeared.
+posted between two minutes before the event (ten minutes before `landed_at` for
+calendar invites, because calendar sync polls on a five-minute schedule while mail push
+arrives in seconds) and ten minutes after it: a later one that repeats the subject and
+body is another event, also when this alert is retried or recovered after it appeared.
 
 Which app showed it is deliberately not checked. The question is whether the phone
 already told Zach, not which sources have an app: an app can hold back some of its
@@ -242,14 +248,53 @@ them.
 
 **The hold.** So the other app's notification can be posted and uploaded before the
 check runs, an Android delivery **to a device whose phone is known** is created with
-`next_attempt_at` 90 s after the event
-(`PhoneWitnessHold`), or after it landed when that was earlier or the event has no time (a
-calendar invite carries the meeting's start). A delivery fanned out later than that is not
-held, and neither is a device with no known phone (or whose lookup failed): there is no
-evidence to wait for, so it is sent as soon as it is fanned out. The hold must stay under the two minutes after which
-`marts_ops.notification_health` reads a pending delivery as stuck;
-`test_the_phone_witness_hold_ends_before_health_calls_a_pending_delivery_stuck` pins it.
-A witness that lands after the hold is missed, and the alert is sent.
+`next_attempt_at` 90 s after the event (`PhoneWitnessHold`), or 4 minutes after
+`landed_at` for calendar invitations (`CalendarWitnessHold`, because mail invitation
+alerts and phone notification listener uploads can lag several minutes behind calendar
+sync), or after `landed_at` when that was earlier or the event has no time (a calendar
+invite carries the meeting's start). A delivery fanned out later than that is not held,
+and neither is a device with no known phone (or whose lookup failed): there is no
+evidence to wait for, so it is sent as soon as it is fanned out. Both holds must stay
+under the pending cap in `marts_ops.notification_health` (which flags a pending delivery
+whose `next_attempt_at` passed more than two minutes ago, or any delivery still pending
+after six minutes);
+`test_the_phone_witness_hold_ends_before_health_calls_a_pending_delivery_stuck` pins
+both. A witness that lands after the hold is missed, and the alert is sent.
+
+## Disabled Android notification channels
+
+If a user turns off one of PDW's per-source Android notification channels in OS Settings
+(for example, leaving native apps to handle mail or messages), PDW stops sending to that
+channel instead of pushing into OS silence:
+
+- **Phone-reported off (`error = channel_disabled`).** On Android registration
+  (`POST /api/push/register`), the mobile app inspects its channels via
+  `Notifications.getNotificationChannelsAsync()` and reports any channel with
+  `importance === 0` in `disabled_channels` (stored alongside `channels_updated_at` on
+  `private.push_devices`; older builds that omit the field leave stored state intact,
+  and an explicit empty list clears it). Deliveries targeting a listed channel are
+  suppressed immediately with `status = 'suppressed', error = 'channel_disabled'` and
+  no witness hold.
+- **Listener-inferred off (`error = channel_inferred_off`).** For per-source channels
+  only (`messages`, `mail`, `calendar`, `slack`, `whatsapp` — never `default` or
+  `mutations`), when the app has not yet re-registered a channel toggle, the worker can
+  infer that a channel is off if at least 2 of the newest 3 settled `provider_accepted`
+  sends to that channel within the last 7 days (after `channels_updated_at`) never
+  appeared on the phone, **and** all of these hold:
+  1. **Per-send listener liveness:** for each of those missed sends, the phone's
+     notification listener recorded at least one `posted` notification (from any app)
+     within 15 minutes before AND within 15 minutes after the send — so a listener
+     outage followed by recovery cannot falsely trigger suppression;
+  2. **PDW push-path liveness:** no PDW alert posted on that channel since the oldest
+     live miss, while another PDW channel posted on the same phone after the newest
+     live miss; and
+  3. **7-day expiry:** the look-back is bounded to 7 days, so an inferred-off state
+     cannot stick indefinitely without either fresh confirmation or explicit
+     device-reported `disabled_channels`. Re-opening the PDW app after toggling a
+     channel advances `channels_updated_at` and clears inferred-off immediately.
+
+Both `channel_disabled` and `channel_inferred_off` are intentional skips (counted under
+`suppressed_channel` in `/api/notifications`), not transport failures.
 
 ## Capture, retry and evidence semantics
 
@@ -289,27 +334,38 @@ A witness that lands after the hold is missed, and the alert is sent.
 
 ## Measure and iterate
 
-Use marts_ops.notifications, marts_ops.notification_deliveries, and
-marts_ops.notification_health. Notification instrumentation is explicitly
-classified as state, not another real-world timeline event; it must not create
-a notification feedback loop.
+Use marts_ops.notifications, marts_ops.notification_deliveries,
+marts_ops.notification_health, and marts_ops.notification_coverage. Notification
+instrumentation is explicitly classified as state, not another real-world
+timeline event; it must not create a notification feedback loop.
 
-Start with health:
+Start with health and coverage:
 
 ~~~sql
 SELECT * FROM marts_ops.notification_health;
+SELECT * FROM marts_ops.notification_coverage;
 ~~~
 
-`marts_ops.notification_health` also reconciles the last 24 hours of `provider_accepted`
-Android pushes against `base_android_notifications.events` (`android_accepted_24h`,
-`android_posted_24h`, `android_missing_24h`). To avoid false alarms while the phone is
+`marts_ops.notification_health` keeps its original 7 columns (for rollback-safe
+`CREATE OR REPLACE VIEW`) and reconciles the last 24 hours of `provider_accepted`
+Android pushes **on enabled channels** against `base_android_notifications.events`
+(`android_accepted_24h`, `android_posted_24h`, `android_missing_24h`). Companion view
+`marts_ops.notification_coverage` counts deliveries skipped or dropped on disabled
+channels separately in `android_channel_disabled_24h` and summarizes per-source coverage
+in `coverage_summary` and `source_coverage` (`covered_by`: `pdw`, `original_app`, `muted`,
+or `none`, excluding Google Calendar `REMINDERS` as invitation coverage;
+`pdw_channel_state`: `enabled`, `reported_off`, or `inferred_off` so inferred-off channels
+stay plainly visible and distinct from phone-reported `disabled_channels`). Both views
+mirror the worker's per-send listener-liveness guard and 7-day expiry so a listener outage
+followed by recovery stays visible in `android_missing_24h` and flips `status` to
+`attention` rather than being hidden as disabled. To avoid false alarms while the phone is
 offline or between upload batches, only deliveries accepted more than 15 minutes ago and
 at least 2 minutes before `LEAST(max(synced_at), max(event_at))` on
 `base_android_notifications.events` are evaluated, matching phone events in
 `[accepted_at - 10s, accepted_at + 12h)` (bounded by `event_at >= now() - interval '24 hours 10 seconds'`).
-Chat pushes (`payload ? 'android_style'`) match by `pdw.event_ids` (newline-delimited
+Chat pushes (`payload ? 'android_style'`) match by `pdw.delivery_id`, `pdw.event_ids` (newline-delimited
 string extra), top-level `text`, or `messages[]` element text; non-chat pushes match on
-`channel_id = 'default'` by `title` and `text`. When `android_missing_24h > 0`, `status`
+`channel_id IN ('default', 'mail', 'calendar', 'mutations')` by `pdw.delivery_id` or `title` and `text`. When `android_missing_24h > 0`, `status`
 becomes `attention` and `error` reports how many accepted Android alerts never appeared on
 the phone. (In the 2026-10-28..11-06 audit of 861 chat and 715 non-chat Android pushes,
 66 delayed chat alerts arrived on reconnect, 69 view-matched / 71 exact-timestamp chat

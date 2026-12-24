@@ -775,12 +775,15 @@ const pipelinesPageHTML = `<!doctype html>
     var accepted = Number(n.android_accepted_24h || 0);
     var posted = Number(n.android_posted_24h || 0);
     var missing = Number(n.android_missing_24h || 0);
+    var disabled = Number(n.android_channel_disabled_24h || 0);
+    var androidDetail = rows(missing) + " missing on phone" + (disabled > 0 ? " · " + rows(disabled) + " skipped (channel off)" : "");
+    var detail = n.error || n.coverage_summary || "Delivery/open ledger and controls: /notifications. Provider acceptance is not proof of device display.";
     return healthRow(n, "Timeline notifications", Number(n.enabled) === 1 ? "experiment on" : "experiment paused",
       [
         ["worker", n.last_run_at ? ago(ageOf(n.last_run_at)) + " ago" : "never", "new direct and scan arrivals only; no history replay", false],
-        ["android 24h", rows(posted) + " / " + rows(accepted) + " posted", rows(missing) + " missing on phone", true]
+        ["android 24h", rows(posted) + " / " + rows(accepted) + " posted", androidDetail, true]
       ],
-      n.error || "Delivery/open ledger and controls: /notifications. Provider acceptance is not proof of device display.");
+      detail);
   }
 
   function backupNode(b) {
@@ -1022,7 +1025,7 @@ const pipelinesPageHTML = `<!doctype html>
     node.appendChild(h("br"));
     node.appendChild(document.createTextNode(
       "Everything here is queryable at parity: marts_ops.pipeline_health, marts_ops.table_freshness," +
-      " marts_ops.notification_health, marts_ops.mart_view_health, marts_ops.timeline_adapter_health, marts_ops.search_health, marts_ops.timeline_priority_mix, marts_ops.agent_usage, marts_ops.search_benchmark, marts_ops.search_request_latency," +
+      " marts_ops.notification_health, marts_ops.notification_coverage, marts_ops.mart_view_health, marts_ops.timeline_adapter_health, marts_ops.search_health, marts_ops.timeline_priority_mix, marts_ops.agent_usage, marts_ops.search_benchmark, marts_ops.search_request_latency," +
       " marts_ops.collation_health."));
   }
 

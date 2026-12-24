@@ -33,7 +33,15 @@ const (
 	pipelinesAgentsMaxRows    = 50
 )
 
-var pipelineNotificationHealthSQL = `SELECT enabled,last_run_at,error,status,android_accepted_24h,android_posted_24h,android_missing_24h FROM ` + warehouse.SQLRelation("marts_notification_health")
+var pipelineNotificationHealthSQL = `SELECT enabled,last_run_at,error,status,android_accepted_24h,android_posted_24h,android_missing_24h
+FROM ` + warehouse.SQLRelation("marts_notification_health")
+
+// Off-channel skips and per-source alert coverage live in their own view so
+// marts_ops.notification_health keeps its original 7 columns and stays
+// rollback-safe. Read via optionalRows: Go deploys before Python ensure
+// creates the view.
+var pipelineNotificationCoverageSQL = `SELECT android_channel_disabled_24h,coverage_summary,source_coverage
+FROM ` + warehouse.SQLRelation("marts_notification_coverage")
 
 var pipelineHealthSQL = `
 SELECT pipeline, label, kind, cadence, transport, status, data_status, run_status,
@@ -300,6 +308,14 @@ func (s *pipelineService) handlePipelines(w http.ResponseWriter, r *http.Request
 	sources := s.optionalRows(r, "source upstream health", pipelineSourceUpstreamHealthSQL, pipelinesSourcesMaxRows)
 	sourceSLAs := s.optionalRows(r, "source SLAs", pipelineSourceSLASQL, pipelinesSourcesMaxRows)
 	notifications := s.optionalRows(r, "notification health", pipelineNotificationHealthSQL, 1)
+	notificationCoverage := s.optionalRows(r, "notification coverage", pipelineNotificationCoverageSQL, 1)
+	if len(notifications) > 0 && len(notificationCoverage) > 0 {
+		for _, key := range []string{"android_channel_disabled_24h", "coverage_summary", "source_coverage"} {
+			if val, ok := notificationCoverage[0][key]; ok {
+				notifications[0][key] = val
+			}
+		}
+	}
 	backups := s.optionalRows(r, "backup health", pipelineBackupHealthSQL, pipelinesBackupMaxRows)
 	writeJSON(w, map[string]any{
 		"pipelines":       nonNilRows(pipelines.Rows),

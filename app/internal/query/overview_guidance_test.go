@@ -316,8 +316,11 @@ func TestOverviewGuidanceStaysWithinBudget(t *testing.T) {
 	//
 	// The daily agent-usage figure added marts_ops.agent_usage_daily ("Agent
 	// usage by day."): 11582. 11582 is that one line and no more.
-	if guidance > 11582 {
-		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11582)", guidance)
+	//
+	// Notification coverage added marts_ops.notification_coverage
+	// ("Coverage."): 11598. 11598 is that one line and no more.
+	if guidance > 11598 {
+		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11598)", guidance)
 	}
 	if guidance < 3000 {
 		t.Fatalf("catalog guidance renders only %d bytes; it is not reaching the caller", guidance)

@@ -305,7 +305,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
             # groups cards across the address books by email/phone, never name.
             # +2 marts: marts_ai_conversations.bot_turns/.bot_session_coverage.
             # +1 marts: marts_ops.agent_usage_daily, agent_usage by start day.
-            "marts": 93,  # daily script pilot usage
+            # +1 marts: marts_ops.notification_coverage, off-channel Android
+            # skips and per-source alert coverage (companion to notification_health).
+            "marts": 94,  # daily script pilot usage
         # +1 timeline: timeline.context(ref, before, after), the search-hit
         # neighborhood reader. +3 timeline: the semantic, literal, and fusion
         # helpers that let the app execute hybrid retrieval legs concurrently.
