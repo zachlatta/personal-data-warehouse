@@ -79,7 +79,9 @@ class Verdict:
     evidence: str
 
 
-#: The audit reads the production database on at most this many connections.
+#: At most this many `pdw sql` calls at once, one connection each. C6's live
+#: search probes are outside it: one hybrid search opens several connections, so
+#: a run that must stay within two uses --skip-latency.
 _DATABASE_SLOTS = threading.BoundedSemaphore(2)
 
 
@@ -1477,27 +1479,54 @@ TOKEN_HOST_GUARDS = (
 )
 
 
+#: Whole tokens, by the kinds credential_redaction names: (the literals the
+#: trigram index finds, the shape). Only what a prefix makes distinctive.
+TOKEN_SHAPES: dict[str, tuple[tuple[str, ...], str]] = {
+    "slack": (("xox",), r"xox[abcdeprs](\.xox[a-z])?-[A-Za-z0-9%-]{36,}"),
+    "github": (("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
+               r"(^|[^A-Za-z0-9_-])(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})"),
+    "hack_club_cdn": (("sk_cdn_",), r"sk_cdn_[0-9a-f]{16,}"),
+    "anthropic_or_openai": (("sk-ant-", "sk-proj-"), r"(^|[^A-Za-z0-9_/.-])sk-(ant|proj)-[A-Za-z0-9_-]{20,}"),
+    "pdw": (("pdw_",), r"pdw_[a-z0-9]{12,24}_[A-Za-z0-9_-]{30,}"),
+    "pdw_approval": (("pdwat_", "pdwac_"), r"pdwa[tc]_[a-z2-7]{16}_[0-9a-f]{64}"),
+    "intelligence": (("irt_", "igt_", "isql_", "iapt_", "iaptc_"),
+                     r"(^|[^A-Za-z0-9_-])(irt|igt|isql|iaptc?)_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]([^A-Za-z0-9_-]|$)"),
+    # An access key id alone is public (it is in every signed link): a secret beside it is not.
+    "aws": (("AKIA", "ASIA"), r"""(AKIA|ASIA)[A-Z0-9]{16}(.*[\s"'=:,;()<>|])[A-Za-z0-9/+]{40}($|[\s"'=:,;()<>|\\])"""),
+}
+
+
+def _token_scan_sql() -> str:
+    # Plain ORs, not LIKE ANY: only these let the planner cut the trigram
+    # matches to the week with the time index before it reads a row.
+    literals = [*(text for likes, _ in TOKEN_SHAPES.values() for text in likes), "[REDACTED:"]
+    found = " OR ".join("search_text LIKE '%" + text.replace("_", r"\_") + "%'" for text in literals)
+    shapes = ",\n".join("count(*) FILTER (WHERE search_text ~ '" + shape.replace("'", "''") + f"') AS whole_{kind}"
+                        for kind, (_, shape) in TOKEN_SHAPES.items())
+    return rf"""
+        SELECT source, {shapes},
+               count(*) FILTER (WHERE search_text ~ '\[REDACTED:[a-z_]+_(token|key|claim):[0-9a-f]{{6}}\]'
+                   AND regexp_replace(search_text, '\[REDACTED:(bearer_token|private_key):[0-9a-f]{{6}}\]', '', 'g')
+                       ~ '\[REDACTED:[a-z_]+_(token|key|claim):[0-9a-f]{{6}}\]') AS masked,
+               count(*) FILTER (WHERE search_text ~ '\[REDACTED:bearer_token:[0-9a-f]{{6}}\]') AS bearer
+        FROM timeline.events
+        WHERE occurred_at > now() - interval '7 days' AND ({found})
+        GROUP BY source ORDER BY source"""
+
+
 def c33_tokens_never_leak() -> Verdict:
     """Reads counts, sources, file names and kinds of token, never a value."""
     title = "session tokens never leak"
     lost = sorted(set(TOKEN_HOST_GUARDS) - defined_test_names())
     suite = latest_main_suite_result()
     scan = repo_credentials()
-    # A whole Slack token is a leak wherever it landed. A marker is a token that
-    # was masked as it was stored: it had already been printed somewhere.
-    rows = pdw_sql("tokens in the week's events", r"""
-        SELECT source,
-               count(*) FILTER (WHERE search_text ~ 'xox[abcdeprs](\.xox[a-z])?-[A-Za-z0-9%-]{36,}') AS whole,
-               count(*) FILTER (WHERE search_text ~
-                   '\[REDACTED:(slack|github|pdw|pdw_approval|intelligence_[a-z]+)_token:[0-9a-f]{6}\]') AS masked,
-               count(*) FILTER (WHERE search_text ~ '\[REDACTED:bearer_token:[0-9a-f]{6}\]') AS bearer
-        FROM timeline.events
-        WHERE occurred_at > now() - interval '7 days'
-          AND (search_text LIKE '%xox%' OR search_text LIKE '%[REDACTED:%')
-        GROUP BY source ORDER BY source""")
+    # A whole token is a leak wherever it landed. A marker is a token that was
+    # masked as it was stored: it had already been printed somewhere.
+    rows = pdw_sql("tokens in the week's events", _token_scan_sql())
     if rows is None or scan is None:
         return _unavailable("C33", title, "timeline.events, or the repository through git")
-    whole = {r["source"]: _n(r, "whole") for r in rows if _n(r, "whole")}
+    whole = [f"{kind} in {r['source']}: {_n(r, f'whole_{kind}')}"
+             for r in rows for kind in TOKEN_SHAPES if _n(r, f"whole_{kind}")]
     masked = {r["source"]: _n(r, "masked") for r in rows if _n(r, "masked")}
     statuses = [
         RED if lost or whole or scan.leaks else GREEN,
@@ -1508,11 +1537,13 @@ def c33_tokens_never_leak() -> Verdict:
         "C33", title, statuses,
         f"{len(TOKEN_HOST_GUARDS) - len(lost)} of {len(TOKEN_HOST_GUARDS)} tests that a Slack token goes only to "
         f"Slack's file host exist (gone: {lost or 'none'}), newest finished suite run on main: {ran}; last 7 days of "
-        f"events: whole Slack tokens {whole or 'none'}, known tokens printed and masked {masked or 'none'}, "
+        f"events: whole tokens ({', '.join(TOKEN_SHAPES)}) {whole or 'none'}, known tokens printed and masked {masked or 'none'}, "
         f"other bearer values masked {sum(_n(r, 'bearer') for r in rows)}; credentials in the repository: "
         f"{list(scan.leaks) or 'none'}",
-        "a test for every other token that it goes only to its own host, whether a masked bearer value was a live "
-        "token, and a reading of the server logs and of what each provider received",
+        "a test for every other token that it goes only to its own host; whole tokens with no distinctive prefix in "
+        "the events (a session cookie, a bearer or labelled value, a plain sk- key: a search for these reads too much "
+        "or cannot tell them from text), and private keys and passwords, which this check leaves out; whether a masked "
+        "bearer value was a live token; and a reading of the server logs and of what each provider received",
     )
 
 
@@ -1522,6 +1553,19 @@ AGENT_PROVIDERS = ("claude_code", "codex", "pi", "argon")
 KEPT_AGENT_PROVIDERS = ("muse", "muse_code")
 #: A temporary dev box is named for the day it was made: <name>-YYYYMMDD-<hex>.
 _TEMPORARY_BOX = re.compile(r"-20\d{6}-[0-9a-f]{6,}$")
+
+
+#: The runbook that names every permanent development host with its uploader.
+AGENT_HOSTS_DOC = REPO_ROOT / "docs/agents/agent-sessions.md"
+
+
+def permanent_hosts() -> tuple[str, ...]:
+    """The hosts that do development work, as the uploader runbook names them:
+    the Macs in its opening note, and a section for each Linux host."""
+    text = AGENT_HOSTS_DOC.read_text(encoding="utf-8")
+    macs = re.search(r"LaunchAgent below runs on \S+ Macs \(([^)]+)\)", text)
+    linux = re.findall(r"^### ([a-z][a-z0-9-]*) \((?:Linux dev VM|the hypervisor)\)", text, re.M)
+    return tuple(sorted({*(re.split(r",\s*", macs[1]) if macs else ()), *linux}))
 
 
 def c34_agent_sessions() -> Verdict:
@@ -1548,6 +1592,18 @@ def c34_agent_sessions() -> Verdict:
         if not any(r["pipeline"] == provider for r in scopes):
             statuses.append(RED)
             bad.append(f"{provider} from no host")
+    permanent = permanent_hosts()
+    if not permanent:
+        return _unavailable("C34", title, f"the permanent hosts named in {AGENT_HOSTS_DOC.name}")
+    reported = {(r["pipeline"], r["device"]) for r in scopes}
+    lost = [host for host in permanent if host not in {device for _, device in reported}]
+    if lost:
+        statuses.append(RED)
+        bad.append(f"no coding agent reports from {lost}")
+    # A pair nobody reports is an agent that is not used there or one that is
+    # not synced. Nothing says which, unless a bot ran there (below).
+    silent = [f"{provider} on {host}" for host in permanent if host not in lost
+              for provider in AGENT_PROVIDERS if (provider, host) not in reported]
     boxes = {r["device"] for r in scopes if _TEMPORARY_BOX.search(str(r["device"]))}
     for r in scopes:
         status = str(r["status"])
@@ -1571,14 +1627,16 @@ def c34_agent_sessions() -> Verdict:
         statuses.append(RED)
         bad.append(f"kept sessions gone: {gone}")
     hosts = sorted({str(r["device"]) for r in scopes} - boxes)
+    unknown = f"whether these are used, since no transcript of theirs was ever reported: {', '.join(silent)}; " if silent else ""
     return _graded(
         "C34", title, statuses,
-        f"{len(AGENT_PROVIDERS)} coding agents ({', '.join(AGENT_PROVIDERS)}) on {len(hosts)} hosts ({', '.join(hosts)}) "
+        f"{len(AGENT_PROVIDERS)} coding agents ({', '.join(AGENT_PROVIDERS)}) on {len(hosts)} hosts ({', '.join(hosts)}; "
+        f"{len(permanent) - len(lost)} of {len(permanent)} permanent ones) "
         f"and {len(boxes)} temporary boxes ({', '.join(sorted(boxes)) or 'none'}); bots ran on "
         f"{sorted({str(r['host']) for r in turns}) or 'no host'} in 7 days; missing or late: {bad or 'none'}; "
         f"kept from Muse: {held or 'none'}",
-        "a list of the hosts, temporary boxes and coding agents that exist (one that never uploaded, and that no bot "
-        "ran on, is in no table), and each wiped box's own sessions to compare with PDW",
+        f"{unknown}a list of the temporary boxes and other hosts that exist (one that never uploaded, and that no bot "
+        "ran on, is in no table); and each wiped box's own sessions to compare with PDW",
     )
 
 
@@ -1586,11 +1644,26 @@ def c35_bot_logs() -> Verdict:
     title = "every bot turn's transcript and metadata lands within 2 hours"
     # A failed or canceled turn with no agent never started one, so it has no
     # transcript. Its metadata still has to be here.
+    # A reused agent's turns share one session, so a matched session proves only
+    # that one of them landed. Each turn needs an event of its own: inside its
+    # time, which its agent's neighbouring turns bound, and a reply if it
+    # succeeded. Some agents stamp events to the second, hence date_trunc.
     bots = pdw_sql("finished bot turns without a transcript or metadata", """
+        WITH spans AS (
+            SELECT t.*, date_trunc('second', greatest(started_at, lag(finished_at) OVER agent)) AS opens,
+                   least(finished_at + interval '1 minute', lead(started_at) OVER agent) AS closes
+            FROM marts_ai_conversations.bot_turns t
+            WINDOW agent AS (PARTITION BY account, host, coalesce(agent_id, bot_turn_id) ORDER BY started_at, bot_turn_id)
+        ), turns AS MATERIALIZED (
+            SELECT * FROM spans WHERE finished_at BETWEEN now() - interval '7 days' AND now() - interval '2 hours')
         SELECT coalesce(t.bot_slug, 'no slug: ' || t.bot_id) AS bot, count(*) AS finished,
                count(*) FILTER (WHERE t.agent_id IS NULL AND t.status IN ('failed', 'canceled')) AS never_started,
-               count(*) FILTER (WHERE coalesce(t.session_event_count, 0) = 0
-                   AND NOT (t.agent_id IS NULL AND t.status IN ('failed', 'canceled'))) AS no_transcript,
+               count(*) FILTER (WHERE NOT (t.agent_id IS NULL AND t.status IN ('failed', 'canceled'))
+                   AND NOT EXISTS (
+                       SELECT 1 FROM marts_ai_conversations.events e
+                       WHERE e.source = t.session_source AND e.session_id = t.session_id
+                         AND e.occurred_at BETWEEN t.opens AND t.closes
+                         AND (e.role = 'assistant' OR t.status <> 'succeeded'))) AS no_transcript,
                count(*) FILTER (WHERE t.bot_slug IS NULL
                    OR (raw.trigger_message_id <> 0 AND NOT EXISTS (
                        SELECT 1 FROM base_intelligence.bot_messages m
@@ -1599,9 +1672,7 @@ def c35_bot_logs() -> Verdict:
                        AND NOT EXISTS (SELECT 1 FROM base_intelligence.bot_messages m WHERE m.turn_id = raw.turn_id)
                        AND NOT EXISTS (SELECT 1 FROM base_intelligence.comms_messages m WHERE m.turn_id = raw.turn_id))
                ) AS no_metadata
-        FROM marts_ai_conversations.bot_turns t
-        JOIN base_intelligence.bot_turns raw ON raw.account = t.account AND raw.turn_id = t.bot_turn_id
-        WHERE t.finished_at BETWEEN now() - interval '7 days' AND now() - interval '2 hours'
+        FROM turns t JOIN base_intelligence.bot_turns raw ON raw.account = t.account AND raw.turn_id = t.bot_turn_id
         GROUP BY 1 ORDER BY 1""")
     # Two witnesses of a turn PDW never received: a message that names it, and
     # the newest turn Intelligence itself reports.

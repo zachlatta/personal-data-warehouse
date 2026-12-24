@@ -303,7 +303,10 @@ messages. `tests/test_intelligence_channels.py` runs all of this against a real 
 `scripts/contract_audit.py` reads two witnesses of what exists. For C34, each uploader's own
 report of its newest transcript (`marts_ops.source_upstream_health`, one scope per agent and
 host), and the hosts and agents bot turns ran on. An agent no host reports, or one whose bot
-turns ran on a host without one session arriving, is missing.
+turns ran on a host without one session arriving, is missing. So is a permanent host no agent
+reports from: the audit reads those hosts from this file (the Macs in the note at the top, and
+the Linux sections' headings), so a new one belongs there. An agent no transcript was ever
+reported for on a permanent host is named, because nothing says whether it is used there.
 
 **A wiped temporary box is not a missing host.** A box named `<name>-YYYYMMDD-<hex>` stops
 reporting when it is wiped, so its scope reads `unknown` for good. The audit then asks whether
@@ -312,7 +315,8 @@ stops reporting is not green. A box or host that never uploaded is in no table, 
 says so.
 
 C35 counts, per bot, the turns that finished in the last 7 days and over 2 hours ago without a
-transcript or without metadata (its bot's slug, the message that started it, its reply). Turns
+transcript of their own (an event inside the turn's time, since a reused agent's turns share one
+session) or without metadata (its bot's slug, the message that started it, its reply). Turns
 that never started an agent have no transcript. A turn PDW never received shows only if a message
 names it or it is Intelligence's newest, so C35 is never better than "not graded".
 

@@ -274,23 +274,41 @@ def guarded(audited, monkeypatch):
 
 
 # Built here so this file never holds a token-shaped literal.
-_WHOLE_TOKEN = "-".join(["xo" + "xc", "1" * 12, "a1B2" * 8])
+_WHOLE_TOKENS = {
+    "slack": "-".join(["xo" + "xc", "1" * 12, "a1B2" * 8]),
+    "github": "gh" + "p_" + "a1B2" * 9,
+    "hack_club_cdn": "sk" + "_cdn_" + "a1b2" * 8,
+    "anthropic_or_openai": "sk" + "-ant-" + "a1B2" * 9,
+    "pdw": "pd" + "w_" + "abcd2345abcd2345" + "_" + "a1B2" * 9,
+    "pdw_approval": "pdw" + "at_" + "abcd2345abcd2345" + "_" + "a1b2" * 16,
+    "intelligence": "ir" + "t_" + "a1B2" * 10 + "abA",
+    "aws": "AK" + "IA" + "ABCD2345" * 2 + " with " + "a1B2" * 10,
+}
+
+
+def test_c33_searches_for_every_shape_it_names() -> None:
+    assert set(_WHOLE_TOKENS) == set(contract_audit.TOKEN_SHAPES)
 
 
 @pytest.mark.parametrize(("text", "expected"), [
-    ("an ordinary turn about xoxo and a [REDACTED:password:abc123]", "not graded"),
+    ("an ordinary turn about xoxo, pdw_query, a task-list and a [REDACTED:password:abc123]", "not graded"),
+    # An access key id is in every signed link; it is not a secret.
+    ("a link signed by " + "AK" + "IA" + "ABCD2345" * 2, "not graded"),
     ("a turn that prints [REDACTED:slack_token:abc123]", "yellow"),
     ("a turn that prints [REDACTED:intelligence_run_token:abc123]", "yellow"),
+    ("a turn that prints [REDACTED:anthropic_key:abc123] and [REDACTED:bearer_token:abc123]", "yellow"),
     # A generic label rule also masks ordinary text, so it is counted, not graded.
     ("a turn that prints [REDACTED:bearer_token:abc123]", "not graded"),
-    (f"a turn that prints {_WHOLE_TOKEN}", "red"),
-])
+    *((f"a turn that prints {token}", "red") for token in _WHOLE_TOKENS.values()),
+], ids=["ordinary", "aws-id", "masked", "masked-run", "masked-key", "bearer", *_WHOLE_TOKENS])
 def test_c33_finds_a_token_in_the_weeks_events_without_printing_it(guarded, text: str, expected: str) -> None:
     _event(guarded, "one", text)
     verdict = contract_audit.c33_tokens_never_leak()
     assert verdict.status == expected, verdict.evidence
-    assert _WHOLE_TOKEN not in verdict.evidence
-    assert ("{'claude_code': 1}" in verdict.evidence) == (expected != "not graded")
+    assert not any(token in verdict.evidence for token in _WHOLE_TOKENS.values())
+    kinds = [kind for kind, token in _WHOLE_TOKENS.items() if token in text]
+    assert all(f"{kind} in claude_code: 1" in verdict.evidence for kind in kinds)
+    assert ("{'claude_code': 1}" in verdict.evidence) == (expected == "yellow")
 
 
 BOT, TURN = "00000000-0000-4000-8000-00000000000b", "00000000-0000-4000-8000-000000000001"
@@ -306,21 +324,27 @@ def _transcript_report(wh, provider: str, host: str, *, landed: bool = True, see
 
 
 def _bot_turn(wh, turn: str = TURN, *, session: bool = True, finished: str = "3 hours", host: str = "host-a",
-              status: str = "succeeded", agent: str = "agent-1", **values: Any) -> None:
+              status: str = "succeeded", agent: str = "agent-1", events: tuple[str, ...] = ("user", "assistant"),
+              **values: Any) -> None:
+    """A turn a minute long. Its session, named for its agent, opens with the turn's
+    header; a later turn of the same agent adds its `events` to that session."""
     started = ("sql", f"now() - interval '{finished}' - interval '1 minute'")
     _insert(wh, "intelligence_bot_turns", account="example", turn_id=turn, bot_id=BOT, kind="message", status=status,
             host=host, agent_id=agent, runtime="paseo", provider="claude", created_at=started, started_at=started,
             finished_at=_ago(finished), **values)
-    if session:
-        _insert(wh, "ai_conversation_session_rollups", source="claude_code", session_id=f"session-{turn}",
-                account="a@example.com", device=host, cwd=f"/home/example/intelligence/bots/{BOT}",
-                first_prompt=f"--- Turn {turn} (bot example-bot, message) ---", started_at=started,
-                ended_at=_ago(finished), event_count=3)
+    for index, role in enumerate(events if session else ()):
+        _insert(wh, "claude_code_events", source="claude_code", account="a@example.com", device=host,
+                session_id=f"session-{agent}",
+                event_uuid=f"{turn}-{role}", seq=index, role=role, event_type=role, raw_json="{}",
+                cwd=f"/home/example/intelligence/bots/{BOT}",
+                text=f"--- Turn {turn} (bot example-bot, message) ---" if role == "user" else "example reply",
+                occurred_at=("sql", f"now() - interval '{finished}' - interval '{50 - 10 * index} seconds'"))
 
 
 @pytest.fixture()
-def synced_agents(audited):
+def synced_agents(audited, monkeypatch):
     """Two hosts and every coding agent arriving, a bot turn that did, and Muse's kept sessions."""
+    monkeypatch.setattr(contract_audit, "permanent_hosts", lambda: ("host-a", "host-b"))
     for provider in contract_audit.AGENT_PROVIDERS:
         _transcript_report(audited, provider, "host-a")
     _transcript_report(audited, "claude_code", "host-b")
@@ -335,7 +359,9 @@ def synced_agents(audited):
 def test_c34_names_what_it_compared_and_what_it_cannot_see(synced_agents) -> None:
     verdict = contract_audit.c34_agent_sessions()
     assert verdict.status == contract_audit.NOT_GRADED, verdict.evidence
-    assert "2 hosts (host-a, host-b)" in verdict.evidence and "missing or late: none" in verdict.evidence
+    # Only Claude Code reports from host-b: the other pairs are named, not passed.
+    assert "was ever reported: codex on host-b, pi on host-b, argon on host-b;" in verdict.evidence
+    assert "2 hosts (host-a, host-b; 2 of 2 permanent ones)" in verdict.evidence and "missing or late: none" in verdict.evidence
     assert "never uploaded" in verdict.evidence
 
 
@@ -352,6 +378,9 @@ BOX = "example-box-20260102-0a1b2c"
     (lambda wh: _transcript_report(wh, "codex", "host-c", seen="3 days"), "yellow", "codex on host-c=unknown"),
     (lambda wh: _transcript_report(wh, "codex", "host-c", landed=False), "red", "codex on host-c=failing"),
     (lambda wh: wh._command("DELETE FROM @source_upstream_observations WHERE pipeline = 'pi'"), "red", "pi from no host"),
+    # A permanent host nothing reports from.
+    (lambda wh: wh._command("DELETE FROM @source_upstream_observations WHERE scope LIKE '%/host-b'"), "red",
+     "no coding agent reports from ['host-b']"),
     # A host no uploader reports, found because a bot ran there.
     (lambda wh: _bot_turn(wh, TURN[:-1] + "2", host="host-d", agent="agent-2", session=False), "red",
      "claude on host-d: 1 bot turns ran, no session arrived"),
@@ -382,6 +411,15 @@ SECOND = TURN[:-1] + "2"
     (lambda wh: None, "not graded", "missing: none"),
     (lambda wh: _bot_turn(wh, SECOND, agent="agent-2", session=False), "red",
      "example-bot: 1 without a transcript, 0 without metadata"),
+    # A reused agent's turns share a session, so the first turn's transcript is not the second's.
+    (lambda wh: _bot_turn(wh, SECOND, reused_agent=1, finished="150 minutes"), "not graded", "missing: none"),
+    (lambda wh: _bot_turn(wh, SECOND, reused_agent=1, finished="150 minutes", session=False), "red",
+     "example-bot: 1 without a transcript, 0 without metadata"),
+    # Nor when the second starts as the first ends.
+    (lambda wh: _bot_turn(wh, SECOND, reused_agent=1, finished="179 minutes", session=False), "red",
+     "example-bot: 1 without a transcript, 0 without metadata"),
+    # A prompt with no reply is not a finished turn's transcript.
+    (lambda wh: _bot_turn(wh, SECOND, agent="agent-2", events=("user",)), "red", "1 without a transcript"),
     # Two hours are allowed, and an older week is not this check's.
     (lambda wh: _bot_turn(wh, SECOND, agent="agent-2", session=False, finished="1 hour"), "not graded", "missing: none"),
     (lambda wh: _bot_turn(wh, SECOND, agent="agent-2", session=False, finished="8 days"), "not graded", "missing: none"),
