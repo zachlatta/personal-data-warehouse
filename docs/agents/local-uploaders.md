@@ -467,9 +467,10 @@ a revisit of the same `url_id` in the same profile within 30 minutes of a previo
 `Searched: <term>`. Both are `self` (Zach did it). `context` is the profile's UTC day, so
 `timeline.context()` on a hit shows what else was read around it.
 
-**Full Disk Access.** Chrome and Brave need none; Safari's `History.db` does. If the run log
-shows `Could not open …/Library/Safari/History.db … Grant Full Disk Access`, the Chromium
-profiles were still uploaded and the run exits 1 (so `/pipelines` reads `failing`): grant Full
+**Full Disk Access.** Safari's `History.db` always needs it, and macOS can refuse Chrome's or
+Brave's data folder too (`operation not permitted`). If the run log
+shows `Could not open … Grant Full Disk Access`, the browsers it could read were
+still uploaded and the run exits 1 (so `/pipelines` reads `failing`): grant Full
 Disk Access to `/bin/zsh` and `~/.local/bin/pdw` (System Settings → Privacy & Security →
 Full Disk Access → `+`, ⌘⇧G to type the path), then
 `launchctl kickstart -k gui/$(id -u)/com.zachlatta.personal-data-warehouse.browser-history-upload`.

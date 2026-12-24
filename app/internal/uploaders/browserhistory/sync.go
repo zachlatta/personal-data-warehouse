@@ -130,11 +130,15 @@ func (r *Runner) Sync() (Summary, error) {
 	if browsers == nil {
 		browsers = DefaultBrowsers
 	}
-	profiles, err := DiscoverProfiles(r.Home, browsers)
+	profiles, unreadable, err := DiscoverProfiles(r.Home, browsers)
 	if err != nil {
 		return Summary{}, err
 	}
 	summary := Summary{Profiles: len(profiles)}
+	for _, failure := range unreadable {
+		r.Logger.Warningf("Browser history %v", failure)
+		summary.Failed = append(summary.Failed, failure.Error())
+	}
 	tempDir, err := os.MkdirTemp("", "pdw-browser-history-")
 	if err != nil {
 		return summary, err

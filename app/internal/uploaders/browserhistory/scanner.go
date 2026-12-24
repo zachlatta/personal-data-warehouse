@@ -141,25 +141,26 @@ func ChromiumTransition(raw int64) (name string, redirectHop bool) {
 }
 
 // DiscoverProfiles lists every history database of the given browsers under
-// home. A browser that is not installed contributes nothing.
-func DiscoverProfiles(home string, browsers []Browser) ([]Profile, error) {
-	var profiles []Profile
+// home. A browser that is not installed contributes nothing. One whose data
+// folder cannot be read is an entry in failures, so the others still upload.
+func DiscoverProfiles(home string, browsers []Browser) (profiles []Profile, failures []error, err error) {
 	for _, browser := range browsers {
 		root := filepath.Join(home, browser.Root)
 		switch browser.Engine {
 		case EngineChromium:
 			found, err := chromiumProfiles(browser, root)
 			if err != nil {
-				return nil, err
+				failures = append(failures, fmt.Errorf("%s: %w", browser.Name, err))
+				continue
 			}
 			profiles = append(profiles, found...)
 		case EngineSafari:
 			profiles = append(profiles, safariProfiles(browser, home)...)
 		default:
-			return nil, fmt.Errorf("unknown browser engine %q", browser.Engine)
+			return nil, nil, fmt.Errorf("unknown browser engine %q", browser.Engine)
 		}
 	}
-	return profiles, nil
+	return profiles, failures, nil
 }
 
 func chromiumProfiles(browser Browser, root string) ([]Profile, error) {
@@ -167,6 +168,9 @@ func chromiumProfiles(browser Browser, root string) ([]Profile, error) {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
+		}
+		if errors.Is(err, os.ErrPermission) {
+			return nil, &common.PermissionError{Path: root, Err: err}
 		}
 		return nil, err
 	}

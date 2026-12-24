@@ -156,7 +156,7 @@ func TestSearchTermFromURL(t *testing.T) {
 
 func TestDiscoverProfilesNamesProfilesAndSkipsMachinery(t *testing.T) {
 	home := fakeHome(t)
-	profiles, err := DiscoverProfiles(home, DefaultBrowsers)
+	profiles, _, err := DiscoverProfiles(home, DefaultBrowsers)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestDiscoverProfilesNamesProfilesAndSkipsMachinery(t *testing.T) {
 		t.Fatalf("profiles = %v", got)
 	}
 	// A Mac with none of the browsers is not an error.
-	if profiles, err := DiscoverProfiles(t.TempDir(), DefaultBrowsers); err != nil || len(profiles) != 0 {
+	if profiles, _, err := DiscoverProfiles(t.TempDir(), DefaultBrowsers); err != nil || len(profiles) != 0 {
 		t.Fatalf("empty home = %v %v", profiles, err)
 	}
 }
@@ -378,6 +378,33 @@ func TestUnreadableSafariFailsAfterTheOtherBrowsersUpload(t *testing.T) {
 	}
 	if got := len(byKey(uploadedRecords(app))); got != 8 {
 		t.Fatalf("chromium visits uploaded = %d, want 8", got)
+	}
+}
+
+// macOS can refuse the whole of Chrome's data folder, not only Safari's
+// History.db. That must not stop the other browsers, and the error must say
+// what to grant.
+func TestUnreadableChromeFolderFailsAfterTheOtherBrowsersUpload(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 folder")
+	}
+	env, args, home := cliSetup(t)
+	chrome := filepath.Join(home, "Library/Application Support/Google/Chrome")
+	if err := os.Chmod(chrome, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(chrome, 0o755) })
+	app := testfixtures.NewFakeApp(t)
+	code, out, errOut := runCLI(t, args, env, ingestclient.Config{BaseURL: app.URL(), Token: "secret"})
+	if code != 1 || !strings.Contains(errOut, "Full Disk Access") || !strings.Contains(errOut, "Google/Chrome") || !strings.Contains(out, "failed=1") {
+		t.Fatalf("code=%d out=%q stderr=%q", code, out, errOut)
+	}
+	browsers := map[string]bool{}
+	for key := range byKey(uploadedRecords(app)) {
+		browsers[strings.SplitN(key, "/", 2)[0]] = true
+	}
+	if browsers["chrome"] || !browsers["brave"] || !browsers["safari"] {
+		t.Fatalf("uploaded browsers = %v, want brave and safari only", browsers)
 	}
 }
 
