@@ -3102,6 +3102,18 @@
       "comment": "MCP connections. One row each; failing: reconnect it in Connections, last_error is the cause."
     },
     {
+      "id": "marts_ops_browser_change_health",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "ops",
+      "schema": "marts_ops",
+      "name": "browser_change_health",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Browser changes recorded. One row per agent session that called porygon_cua in the last seven days, or recorded a browser change made in them, against ops.upstream_mutation_browser_changes. attention: finding is no_record, used_after_record (browser calls over 30 minutes after its last record) or permission_gap (a change recorded with permission none or unclear). A session that drove another browser and recorded nothing is not seen."
+    },
+    {
       "id": "marts_ops_plaid_item_health",
       "kind": "view",
       "layer": "marts",

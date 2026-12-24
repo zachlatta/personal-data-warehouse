@@ -239,7 +239,8 @@ queue, so record it, one call per change, right after making it:
 - A record cannot be edited. Record again with a `note` to correct one.
 
 Records are in `ops.upstream_mutation_browser_changes`, beside the mutation tables but never in
-them.
+them. `marts_ops.browser_change_health` has one row per browser session of the last seven days:
+`finding` is `recorded`, `no_change`, `no_record`, `used_after_record` or `permission_gap`.
 
 ## Approval tokens: auto_approve your own task, or decide requests
 

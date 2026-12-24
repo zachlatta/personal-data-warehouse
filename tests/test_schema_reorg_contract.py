@@ -308,7 +308,8 @@ def test_catalog_object_counts_match_the_target_map() -> None:
             # +2 marts: marts_ai_conversations.bot_turns/.bot_session_coverage.
             # +1 marts: marts_ops.agent_usage_daily, agent_usage by start day.
             # +2 marts: marts_ai_conversations.bot_channel_messages/.bot_channel_topics.
-            "marts": 95,  # daily script pilot usage
+            # +1 marts: marts_ops.browser_change_health, one row per browser session.
+            "marts": 96,  # daily script pilot usage
         # +1 timeline: timeline.context(ref, before, after), the search-hit
         # neighborhood reader. +3 timeline: the semantic, literal, and fusion
         # helpers that let the app execute hybrid retrieval legs concurrently.

@@ -320,8 +320,11 @@ func TestOverviewGuidanceStaysWithinBudget(t *testing.T) {
 	// Intelligence Channels added marts_ai_conversations.bot_channel_messages
 	// ("Intelligence Channels posts.") and .bot_channel_topics ("Channels
 	// topics: state, decision."): 11657. 11657 is those two lines and no more.
-	if guidance > 11657 {
-		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11657)", guidance)
+	//
+	// The record of browser account changes added marts_ops.browser_change_health
+	// ("Browser changes recorded."): 11683, the real total.
+	if guidance > 11683 {
+		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11683)", guidance)
 	}
 	if guidance < 3000 {
 		t.Fatalf("catalog guidance renders only %d bytes; it is not reaching the caller", guidance)

@@ -9024,6 +9024,73 @@ class PostgresWarehouse:
             WHERE h.pipeline = 'android_voicemails'
         """)
         self.ensure_source_upstream_health_view_if_possible()
+        self._ensure_browser_change_health_view_if_possible()
+
+    def _ensure_browser_change_health_view_if_possible(self) -> None:
+        """One row per recent agent browser session: did it record what it changed?
+
+        Read live from the transcripts, so nothing sits in the path of a browser
+        call. It counts calls, not mentions: porygon_cua__<tool> followed by its
+        arguments in a shell command, the same call as an argument list in a script,
+        or the MCP tool itself. Code that only quotes such a call counts too: a
+        script is often written in one step and run in the next. It reads the base
+        tables, not marts_ai_conversations.events, so that view can still be rebuilt.
+        """
+        if not all(self._relation_exists(table) for table in _AI_CONVERSATION_EVENT_TABLES):
+            return
+        self.ensure_upstream_mutation_browser_change_table()
+        calls = " UNION ALL ".join(
+            f"""
+                SELECT source, session_id, occurred_at FROM @{table}
+                WHERE occurred_at >= now() - interval '7 days' AND tool_name <> ''
+                  AND (tool_name ~ '(porygon_cua|openai-cua|openai-computer-use)__'
+                       OR (strpos(tool_input_json, 'porygon_cua__') > 0
+                           AND (tool_name ~ 'connection_call$'
+                                OR tool_input_json ~ 'porygon_cua__[a-z_]+([[:space:]]|\\\\+n?)+(--?[a-z]|<)'
+                                OR tool_input_json ~ 'call[\\\\"'', ]+porygon_cua__[a-z_]+[\\\\"'' ]+,')))"""
+            for table in _AI_CONVERSATION_EVENT_TABLES
+        )
+        self._ensure_view(
+            "marts_ops_browser_change_health",
+            f"""
+            CREATE OR REPLACE VIEW @marts_ops_browser_change_health AS
+            WITH calls AS MATERIALIZED ({calls}
+            ), records AS MATERIALIZED (
+                SELECT session_id,
+                       count(*) FILTER (WHERE NOT no_change) AS changes,
+                       count(*) FILTER (WHERE permission_kind IN ('none', 'unclear')
+                                        AND changed_at >= now() - interval '7 days') AS permission_gaps,
+                       max(changed_at) AS last_changed_at,
+                       max(recorded_at) AS last_recorded_at
+                FROM @upstream_mutation_browser_changes
+                GROUP BY session_id
+            ), sessions AS (
+                SELECT c.source, c.session_id, count(*) AS browser_calls,
+                       count(*) FILTER (WHERE c.occurred_at > r.last_recorded_at + interval '30 minutes')
+                           AS calls_after_record,
+                       min(c.occurred_at) AS first_call_at, max(c.occurred_at) AS last_call_at
+                FROM calls c LEFT JOIN records r USING (session_id)
+                GROUP BY c.source, c.session_id
+            ), judged AS (
+                SELECT s.source, session_id, s.first_call_at, s.last_call_at,
+                       COALESCE(s.browser_calls, 0) AS browser_calls,
+                       COALESCE(r.changes, 0) AS changes,
+                       COALESCE(r.permission_gaps, 0) AS permission_gaps,
+                       r.last_changed_at, r.last_recorded_at,
+                       CASE WHEN r.session_id IS NULL THEN 'no_record'
+                            WHEN r.permission_gaps > 0 THEN 'permission_gap'
+                            WHEN s.calls_after_record > 0 THEN 'used_after_record'
+                            WHEN r.changes > 0 THEN 'recorded'
+                            ELSE 'no_change' END AS finding
+                FROM sessions s FULL JOIN records r USING (session_id)
+                WHERE s.session_id IS NOT NULL OR r.last_changed_at >= now() - interval '7 days'
+            )
+            SELECT CASE WHEN finding IN ('recorded', 'no_change') THEN 'ok' ELSE 'attention' END AS status,
+                   finding, source, session_id, first_call_at, last_call_at, browser_calls,
+                   changes, permission_gaps, last_changed_at, last_recorded_at
+            FROM judged
+            """,
+        )
 
     def ensure_source_upstream_health_view_if_possible(self) -> None:
         """C11's detector view, once every base table it compares against exists.

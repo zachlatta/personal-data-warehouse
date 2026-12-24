@@ -1221,6 +1221,12 @@ which the mutation worker (it claims only from `ops.upstream_mutation_operations
 - **Not enforced, the agent's to follow**: recording at all, a true action and permission claim,
   the right session id, and leaving out short codes, personal details and copied sentences.
 
+`marts_ops.browser_change_health` compares the records with the transcripts, live, one row per
+browser session of the last seven days: `no_record`, `used_after_record` (browser calls more than
+30 minutes after the last record) and `permission_gap` read `attention`. It cannot tell a change
+from a look, so a session that changed nothing says so with `no_change`. It sees only transcripts
+that have landed, and a session that drove some other browser appears only if it left a record.
+
 ## Delegated review: temporary approval tokens
 
 An agent asks Zach for a scoped, short-lived approval token and uses it through
