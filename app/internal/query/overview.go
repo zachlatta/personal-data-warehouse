@@ -285,7 +285,7 @@ var overviewPreamble = `--
 --   document; agent-session transcripts are indexed per TURN (kind agent_turn), so a hit lands
 --   on the matching turn — use timeline.context(ref) to page the rest of that session.
 --   search_text_exact additionally matches number-format variants of the needle (thousands
---   separators both ways, phone punctuation stripped), so '1441.52' finds '1,441.52'.
+--   separators both ways, phone punctuation stripped), so '1234.56' finds '1,234.56'.
 --   For meetings: sources => ARRAY['transcript'] covers transcript, action_items, participants,
 --   and summary. Summaries are lossy — before calling a request unanswered, search transcript
 --   text and Slack DMs dated AFTER it; decisions are often made on calls only.

@@ -336,8 +336,8 @@ The default scope is **all tiers**; no priorities filter is applied. `unclassifi
   the same document and hit shape, matched exactly (trigram-indexed, case-insensitive, LIKE
   wildcards treated literally), ordered by recency, with the returned text windowed around the
   first match. Number-format variants of the needle also match (thousands separators both
-  ways, phone punctuation stripped), so `1441.52` finds `1,441.52` and `(415) 516-3303`
-  finds `+14155163303`. Use this instead of post-filtering `search_text()` output with an
+  ways, phone punctuation stripped), so `1234.56` finds `1,234.56` and `(415) 555-0100`
+  finds `+14155550100`. Use this instead of post-filtering `search_text()` output with an
   outer `ILIKE` or scanning raw body columns; needles must be at least 3 characters.
 - Both take the same optional args:
   `(query, max_results, sources => ARRAY['slack','gmail'], since => '2026-03-01',

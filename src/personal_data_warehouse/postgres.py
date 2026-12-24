@@ -22190,7 +22190,7 @@ class PostgresWarehouse:
                 needle text := trim(coalesce(query, ''));
                 -- Machine-token variants. Agents paste amounts/phone numbers in
                 -- whatever formatting the copy source used, then probe format
-                -- variants by hand ('1,441.52' vs '1441.52'). Match a small set
+                -- variants by hand ('1,234.56' vs '1234.56'). Match a small set
                 -- of deterministic variants of the needle in one call instead:
                 -- needle_b strips thousands separators; needle_c inserts them
                 -- (plain >=4-digit numbers) or strips phone punctuation.

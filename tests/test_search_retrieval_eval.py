@@ -66,7 +66,7 @@ def test_extract_cases_keeps_exact_and_drops_unexpanded_variables() -> None:
             "tool_input_json": json.dumps(
                 {
                     "command": (
-                        "SELECT * FROM timeline.search_text_exact('1,441.52', 10); "
+                        "SELECT * FROM timeline.search_text_exact('1,234.56', 10); "
                         "SELECT * FROM timeline.search_text('$q', 10)"
                     )
                 }
@@ -79,7 +79,7 @@ def test_extract_cases_keeps_exact_and_drops_unexpanded_variables() -> None:
 
     cases = extract_cases(records)
 
-    assert [case.query for case in cases] == ["1,441.52"]
+    assert [case.query for case in cases] == ["1,234.56"]
     assert cases[0].mode == "exact"
 
 

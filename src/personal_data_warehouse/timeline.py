@@ -2160,7 +2160,7 @@ def _contact_update_adapter(*, name: str, source_table: str) -> TimelineAdapter:
             "t.display_name", "t.organization", "t.job_title", "t.primary_email", "t.primary_phone",
             "t.notes", "t.emails", "t.phones", "t.addresses", "t.urls", "t.nicknames",
             # Digits-only phone variants: contacts store phones in display
-            # formatting ('+1 (415) 516-3303'), while searches arrive as
+            # formatting ('+1 (415) 555-0100'), while searches arrive as
             # whatever format the copy source used. Appending each number with
             # its punctuation stripped makes any formatting of the same number
             # a literal substring hit (search_text_exact strips the needle the

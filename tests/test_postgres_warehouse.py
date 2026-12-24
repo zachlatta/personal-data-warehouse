@@ -3781,7 +3781,7 @@ def test_search_text_exact_finds_literal_phrases(warehouse: PostgresWarehouse) -
 
 def test_search_text_exact_matches_number_format_variants(warehouse: PostgresWarehouse) -> None:
     # Agents paste machine tokens in whatever format the copy source used and
-    # then probe variants by hand ('1,441.52' AND '1441.52'; full phone AND
+    # then probe variants by hand ('1,234.56' AND '1234.56'; full phone AND
     # fragments — both observed in production sessions). Exact search matches
     # deterministic formatting variants of the needle in one call: thousands
     # separators both ways, and phone punctuation stripped.
@@ -3798,7 +3798,7 @@ def test_search_text_exact_matches_number_format_variants(warehouse: PostgresWar
                 conversation_id="C1",
                 message_ts="100.1",
                 message_datetime=message_datetime,
-                text="invoice total came to 1,441.52 for the venue",
+                text="invoice total came to 1,234.56 for the venue",
             ),
             _slack_message_row(
                 conversation_id="C1",
@@ -3810,24 +3810,24 @@ def test_search_text_exact_matches_number_format_variants(warehouse: PostgresWar
                 conversation_id="C1",
                 message_ts="100.3",
                 message_datetime=message_datetime,
-                text="text me at +14155163303 when you land",
+                text="text me at +14155550100 when you land",
             ),
         ]
     )
     _sync_timeline(warehouse)
 
     # Needle without separators finds the comma-formatted document.
-    rows = warehouse._query("SELECT text FROM @search_text_exact('1441.52', 10)")
-    assert len(rows) == 1 and "1,441.52" in rows[0][0]
+    rows = warehouse._query("SELECT text FROM @search_text_exact('1234.56', 10)")
+    assert len(rows) == 1 and "1,234.56" in rows[0][0]
     # Needle with separators finds the plain document.
     rows = warehouse._query("SELECT text FROM @search_text_exact('2,716.09', 10)")
     assert len(rows) == 1 and "2716.09" in rows[0][0]
     # Phone punctuation in the needle is stripped to a digits-only variant.
-    rows = warehouse._query("SELECT text FROM @search_text_exact('(415) 516-3303', 10)")
-    assert len(rows) == 1 and "+14155163303" in rows[0][0]
+    rows = warehouse._query("SELECT text FROM @search_text_exact('(415) 555-0100', 10)")
+    assert len(rows) == 1 and "+14155550100" in rows[0][0]
     # The verbatim needle still matches exactly.
-    rows = warehouse._query("SELECT text FROM @search_text_exact('1,441.52', 10)")
-    assert len(rows) == 1 and "1,441.52" in rows[0][0]
+    rows = warehouse._query("SELECT text FROM @search_text_exact('1,234.56', 10)")
+    assert len(rows) == 1 and "1,234.56" in rows[0][0]
 
     # Contact cards additionally index digits-only phone variants, so ANY
     # formatting of a stored number matches — not just the app's display form.
@@ -3837,14 +3837,14 @@ def test_search_text_exact_matches_number_format_variants(warehouse: PostgresWar
                 card_id="card-ph",
                 display_name="Phone Fixture",
                 sync_version=1,
-                primary_phone="+1 (415) 516-9999",
-                phones=[{"value": "+1 (415) 516-9999"}],
+                primary_phone="+1 (415) 555-0199",
+                phones=[{"value": "+1 (415) 555-0199"}],
             )
         ]
     )
     _sync_timeline(warehouse)
     rows = warehouse._query(
-        "SELECT text FROM @search_text_exact('415-516-9999', 10, ARRAY['contact'])"
+        "SELECT text FROM @search_text_exact('415-555-0199', 10, ARRAY['contact'])"
     )
     assert len(rows) == 1 and "Phone Fixture" in rows[0][0]
 
@@ -9815,7 +9815,7 @@ def test_search_text_exact_stays_on_a_literal_plan_past_the_fifth_call(
                 message_datetime=message_datetime,
                 text=(
                     padding
-                    + "the path is zq\\w_7%k and a\\b and $1,441.52 and a+b (test) [1] and "
+                    + "the path is zq\\w_7%k and a\\b and $1,234.56 and a+b (test) [1] and "
                     + long_phrase
                     + " for now"
                 ),
@@ -9845,13 +9845,13 @@ def test_search_text_exact_stays_on_a_literal_plan_past_the_fifth_call(
         # Metacharacter needles and long phrases must match literally AND window
         # the preview around the match past SEARCH_TEXT_PREVIEW_CHARS (not fall
         # back to the head of the document because position() saw the escaped regex).
-        for literal_needle in ("zq\\w_7%k", "a\\b", "$1,441.52", "a+b (test) [1]", "[1]", long_phrase):
+        for literal_needle in ("zq\\w_7%k", "a\\b", "$1,234.56", "a+b (test) [1]", "[1]", long_phrase):
             rows = warehouse._query("SELECT text FROM @search_text_exact(%s, 10)", (literal_needle,))
             assert len(rows) == 1 and literal_needle in rows[0][0], (literal_needle, rows)
-        # Variant matching when the needle contains regex metacharacters: '$1441.52'
-        # matches '$1,441.52' via needle_b/needle_c and still windows around '$1,441.52'.
-        rows = warehouse._query("SELECT text FROM @search_text_exact(%s, 10)", ("$1,441.52",))
-        assert len(rows) == 1 and "$1,441.52" in rows[0][0], rows
+        # Variant matching when the needle contains regex metacharacters: '$1234.56'
+        # matches '$1,234.56' via needle_b/needle_c and still windows around '$1,234.56'.
+        rows = warehouse._query("SELECT text FROM @search_text_exact(%s, 10)", ("$1,234.56",))
+        assert len(rows) == 1 and "$1,234.56" in rows[0][0], rows
         rows = warehouse._query(
             "SELECT text FROM @search_text_exact(%s, 10, since => %s, priorities => ARRAY['self','direct','cc','noise','background'])",
             ("zq\\w_7%k", datetime(2026, 5, 1, tzinfo=UTC)),

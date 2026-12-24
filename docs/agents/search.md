@@ -872,7 +872,7 @@ Production, 2026-10-26, across the 1-stage `ILIKE` function (`474aa01`), the ini
 | `meeting`, `sources => ['calendar']` | — | 0.02s | **0.07s** (Stage 3 walk: **3ms**) |
 | `invoice`, `sources => ['gmail']` | — | 0.58s | **1.17s** (Stage 3 walk: **126ms**) |
 | 189-char phrase (unscoped) | >11s | >25s | **1.21s** |
-| `1,441.52` | past 120s | 3.8s | **~1.0s** |
+| `1,234.56` | past 120s | 3.8s | **~1.0s** |
 | `zach@hackclub.com`, 50 hits | 8.0s | 0.05s | **0.05s** |
 | `receipt`, gmail, last 30 days | 2.7s | 0.27s | **0.27s** |
 | no match | 1.8s | 0.7s | **0.5–0.7s** |

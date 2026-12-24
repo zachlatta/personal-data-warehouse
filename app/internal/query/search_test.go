@@ -194,7 +194,7 @@ func TestSearchExactModeRunsSearchTextExact(t *testing.T) {
 	runner := &fakeSearchRunner{argsResults: map[string]RawResult{searchExactSQL: searchHit()}}
 	svc := NewService(runner, Options{})
 
-	resp := svc.Search(context.Background(), SearchRequest{Query: "1441.52", Mode: "exact"})
+	resp := svc.Search(context.Background(), SearchRequest{Query: "1234.56", Mode: "exact"})
 	if resp.Error != "" {
 		t.Fatalf("error: %s", resp.Error)
 	}
