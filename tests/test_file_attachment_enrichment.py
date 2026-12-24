@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 import hashlib
 from io import BytesIO
 import json
+import random
 
 import pillow_heif
 import pytest
@@ -301,6 +302,21 @@ def test_runner_enriches_image_attachment_and_records_agent_run() -> None:
     assert row["ai_source_status"] == "unsupported"
     assert "SPACEX" in row["text"]
     assert "Summary: The SpaceX wordmark in dark blue." in row["text"]
+
+
+def test_the_reading_keeps_a_tax_id_that_the_agent_run_log_masks() -> None:
+    # Zach's own documents stay searchable as they are; only the log copy is masked.
+    number = f"{random.randint(300, 599)}-{random.randint(10, 99)}-{random.randint(1000, 9999)}"
+    content = png_bytes()
+    warehouse = FakeWarehouse([candidate_row(content)])
+    agent = FakeAgent({**useful_output(), "visible_text": [f"SSN {number}"]})
+
+    make_runner(warehouse, agent, FakeObjectStore(content)).sync(limit=10)
+
+    assert f"SSN {number}" in warehouse.enrichment_rows[0]["text"]
+    logged = warehouse.agent_runs[0]["final_output_json"]
+    assert number not in logged
+    assert json.loads(logged)["visible_text"] == ["SSN [REDACTED:us_tax_id]"]
 
 
 def test_runner_uses_source_identity_for_whatsapp_media() -> None:
