@@ -974,7 +974,8 @@ uv run python -m personal_data_warehouse.credential_scrub_report --derived
 
 `--since`/`--until` bound it by `occurred_at`; `--examples <new file>` writes masked,
 truncated contexts with every digit replaced by `X`, and each secret's row, length and
-character classes, for a hand check.
+character classes, for a hand check. `--kind us_tax_id --kind onepassword_share_link` counts
+only the two kinds that belong to conversations, several times faster.
 
 For a credential-only landing, use the checked-in host controller below from the
 landed checkout on mew-dev. It runs a maintenance container on mew-coolify with

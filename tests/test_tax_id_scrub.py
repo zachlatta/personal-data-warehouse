@@ -461,6 +461,28 @@ def test_conversation_prefilter_covers_the_generated_corpus(warehouse):
     assert missed[0][0] == 0
 
 
+def test_the_conversation_kind_gates_cover_the_generated_corpus(warehouse):
+    from tests.credential_redaction_properties import conversation_corpus
+    kinds = credential_redaction.CONVERSATION_KINDS
+    values = [v for v in conversation_corpus() if any(credential_redaction.credential_kinds(v)[k] for k in kinds)]
+    assert len(values) > 500
+    assert all(map(credential_redaction.might_contain_conversation_kind, values))
+    missed = warehouse._query('SELECT count(*) FROM unnest(%s::text[]) v WHERE NOT ' + sql_prefilter('v', scope='conversation'), (values,))
+    assert missed[0][0] == 0
+
+
+def test_a_report_of_chosen_kinds_counts_only_those(warehouse):
+    from personal_data_warehouse.credential_scrub_report import scan
+    slack = 'xoxb-' + '1234567890-' + 'aB3dE5' * 4
+    store(warehouse, row(1, 'SSN ' + FORMS['dashed'] + ' ' + slack), row(2, slack), row(3, 'https://share.1password' + '.com/s#' + 'aB3' * 14))
+    def counts(**options):
+        return scan(warehouse._database_url, warehouse._schema, tables=('claude_code_events',), **options)[0]['by_kind']
+    everything = counts()
+    assert everything.pop('slack_token') == 4
+    assert counts(kinds=credential_redaction.CONVERSATION_KINDS) == everything == {'us_tax_id': 2, 'onepassword_share_link': 2}
+    assert counts(kinds=('us_tax_id',)) == {'us_tax_id': 2}
+
+
 def test_report_counts_both_kinds_and_shows_no_digit(warehouse):
     from personal_data_warehouse.credential_scrub_report import scan
     secret = 'aB3' * 14

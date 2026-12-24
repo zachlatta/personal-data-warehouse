@@ -29,7 +29,8 @@ from concurrent.futures import ProcessPoolExecutor
 import multiprocessing
 
 from personal_data_warehouse.card_prefilter import default_workers, sql_prefilter
-from personal_data_warehouse.credential_redaction import (SHARE_LINK_KIND, TAX_ID_KIND, _SHARE_PREFIX, credential_edits,
+from personal_data_warehouse.credential_redaction import (CONVERSATION_KINDS, SHARE_LINK_KIND, TAX_ID_KIND, _SHARE_PREFIX,
+                                                          credential_edits, might_contain_conversation_kind,
                                                           might_contain_credential)
 from personal_data_warehouse.postgres import POSTGRES_TABLES, PostgresWarehouse, _AI_CONVERSATION_EVENT_TABLES
 
@@ -66,13 +67,14 @@ def _shape(secret):
     return f'len={len(secret)} classes={classes}'
 
 
-def row_matches(row):
+def row_matches(row, kinds=()):
     """[(column, kind, masked context, secret shape, marker, link form)] for one row; no raw values."""
     found = []
+    gate = might_contain_conversation_kind if kinds else might_contain_credential
     for column, value in row.items():
         if isinstance(value, (dict, list)):
             value = json.dumps(value)
-        if not isinstance(value, str) or not might_contain_credential(value):
+        if not isinstance(value, str) or not gate(value):
             continue
         edits = credential_edits(value)
         if not edits:
@@ -90,6 +92,8 @@ def row_matches(row):
             at = start + offset
             offset += len(replacement) - (end - start)
             kind = _KIND.search(replacement)[1]
+            if kinds and kind not in kinds:
+                continue
             reach = TAX_CONTEXT if kind == TAX_ID_KIND else CONTEXT
             context = cleaned[max(0, at - reach):at + len(replacement) + reach]
             found.append((column, kind, _hide_digits(context), _shape(value[start:end]), replacement,
@@ -147,7 +151,7 @@ def _scan_range(job):
     """One block range in one worker process: (table, rows, prefiltered, [(role, session, location, matches)])."""
     from personal_data_warehouse.conversation_scan import range_reader
 
-    database_url, snapshot, relation, (table, start, stop), since, until = job
+    database_url, snapshot, relation, (table, start, stop), since, until, kinds = job
     where, params = _scope_sql(table, since, until)
     where += ' AND ctid >= %s::tid AND ctid < %s::tid'
     params += [f'({start},0)', f'({stop},0)']
@@ -160,11 +164,11 @@ def _scan_range(job):
         with connection.cursor(name='rows') as cursor:
             cursor.itersize = 8
             cursor.execute(f'SELECT * FROM {relation} candidate WHERE {where} AND '
-                           + sql_prefilter('to_jsonb(candidate)::text', scope='credentials'), params)
+                           + sql_prefilter('to_jsonb(candidate)::text', scope='conversation' if kinds else 'credentials'), params)
             for values in cursor:
                 prefiltered += 1
                 row = dict(zip((d[0] for d in cursor.description), values))
-                matches = row_matches(row)
+                matches = row_matches(row, kinds)
                 if matches:
                     derived = table in DERIVED
                     found.append(('derived' if derived else (row.get('role') or 'unknown'),
@@ -173,9 +177,13 @@ def _scan_range(job):
     return table, scanned, prefiltered, found
 
 
-def scan(database_url, schema, *, tables, since=None, until=None, workers=1, examples=0, progress=None):
-    """(report, examples). Every table is read once, in one snapshot, by ``workers`` processes."""
+def scan(database_url, schema, *, tables, since=None, until=None, kinds=(), workers=1, examples=0, progress=None):
+    """(report, examples). Every table is read once, in one snapshot, by ``workers`` processes.
+    ``kinds``, a subset of ``CONVERSATION_KINDS``, counts only those, several times faster."""
     from personal_data_warehouse.conversation_scan import block_ranges
+
+    if not set(kinds) <= set(CONVERSATION_KINDS):
+        raise ValueError('only the conversation kinds can be counted alone')
 
     warehouse = PostgresWarehouse(database_url, schema=schema, initialize=False)
     warehouse._connection.set_session(readonly=True, autocommit=True)
@@ -187,7 +195,7 @@ def scan(database_url, schema, *, tables, since=None, until=None, workers=1, exa
             if workers > 1 else None)
     try:
         with block_ranges(warehouse, tables, name='credential-scrub') as (snapshot, ranges):
-            jobs = [(warehouse._database_url, snapshot, warehouse.sql_relation(item[0]), item, since, until) for item in ranges]
+            jobs = [(warehouse._database_url, snapshot, warehouse.sql_relation(item[0]), item, since, until, tuple(kinds)) for item in ranges]
             for done, (table, n, candidates, found) in enumerate((pool.map if pool else map)(_scan_range, jobs), 1):
                 scanned[table] += n
                 prefiltered[table] += candidates
@@ -226,7 +234,7 @@ def scan(database_url, schema, *, tables, since=None, until=None, workers=1, exa
             pool.shutdown(cancel_futures=True)
         warehouse.close()
     report = dict(
-        scope=dict(since=since, until=until, tables=list(tables)),
+        scope=dict(since=since, until=until, tables=list(tables), kinds=list(kinds) or 'all'),
         rows_scanned=dict(scanned), rows_prefiltered=dict(prefiltered),
         matches=sum(counts.values()),
         source_rows_matched=dict(matched_rows),
@@ -260,6 +268,8 @@ def main():
     parser.add_argument('--table', action='append', choices=(*_AI_CONVERSATION_EVENT_TABLES, *DERIVED),
                         help='repeatable; default every source table')
     parser.add_argument('--derived', action='store_true', help='also count timeline_events and search_chunks agent rows')
+    parser.add_argument('--kind', action='append', choices=CONVERSATION_KINDS, default=[],
+                        help='count only this kind (the two masked in conversations only); repeatable, and several times faster')
     parser.add_argument('--workers', type=int, default=default_workers())
     parser.add_argument('--examples', help='new 0600 file for masked, truncated contexts')
     parser.add_argument('--examples-per-kind', type=int, default=30)
@@ -268,7 +278,7 @@ def main():
     args = parser.parse_args()
     tables = tuple(args.table or _AI_CONVERSATION_EVENT_TABLES) + (DERIVED if args.derived else ())
     report, samples = scan(os.environ[args.database_url_env], args.schema, tables=tables, since=args.since,
-                           until=args.until, workers=max(1, args.workers),
+                           until=args.until, kinds=args.kind, workers=max(1, args.workers),
                            examples=args.examples_per_kind if args.examples else 0,
                            progress=lambda p: print(json.dumps(p), file=__import__('sys').stderr, flush=True))
     if args.examples:

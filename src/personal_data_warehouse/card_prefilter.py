@@ -7,7 +7,8 @@ import re
 import threading
 
 from personal_data_warehouse.card_redaction import CARD_POLICY, card_count, redact_row
-from personal_data_warehouse.credential_redaction import SQL_PREFILTER, credential_count, might_contain_credential
+from personal_data_warehouse.credential_redaction import (CONVERSATION_SQL_PREFILTER, SQL_PREFILTER, credential_count,
+                                                          might_contain_credential)
 from personal_data_warehouse.tax_id_copies import SQL_PREFILTER as TAX_ID_COPY_PREFILTER
 
 DEFAULT_MAX_WORKERS = 4
@@ -34,6 +35,10 @@ def sql_prefilter(expression, *, scope='all'):
     False positives are always confirmed in Python.
     The expression is supplied by code, never by CLI input.
     """
+    if scope == 'conversation':
+        # The two kinds masked in AI conversations only.
+        return (f"(translate(COALESCE(({expression})::text, ''), chr(92), '') ~* "
+                f"'{_sql_literal(CONVERSATION_SQL_PREFILTER)}')")
     if scope == 'credentials':
         # Credential literals survive backslash removal; Unicode escapes leave
         # 'u00'. Python confirmation makes the final decision.

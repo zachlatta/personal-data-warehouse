@@ -118,6 +118,8 @@ _SHARE_MIN = 8
 # with up to three spaces, tabs, dashes, '+' or their URL encodings between
 # the groups. Company numbers (EIN, 2-7) are another shape and stay.
 TAX_ID_KIND = 'us_tax_id'
+# Masked in AI conversations only, never in Zach's own mail, files or finance.
+CONVERSATION_KINDS = (TAX_ID_KIND, SHARE_LINK_KIND)
 TAX_ID_MARKER = '[REDACTED:' + TAX_ID_KIND + ']'
 # Escapes are first overwritten in place, one filler per character, so their
 # own hex digits never join a number: a separator's escape becomes one gap.
@@ -180,6 +182,8 @@ _PREFILTER_CONVERSATION = (
     r"share\.1password\.com|[0-9]{3}-[0-9]{2}-[0-9]{4}|"
     r"(^|[^a-z]|[ntrbf]|(u00|\u0025)[0-9a-f]{2})(ssns?|t?itins?|tins?|w-?9|tax" + _PREFILTER_GAP + r"id(entification)?)([^a-z]|[ntrbf]|u00|$)|"
     r"ssns?[]['\":=_ \t]|social" + _PREFILTER_GAP + r"security|tax" + _PREFILTER_GAP + r"payer")
+# For a count of those two kinds alone; a unit may hide a dash or a letter.
+CONVERSATION_SQL_PREFILTER = r"u00(0[9a-d]|2[0-57-9a-f]|3[0-9abd]|[4-7][0-9a-f]|a0)|" + _PREFILTER_CONVERSATION
 SQL_PREFILTER = (
     _PREFILTER_HEAD + _PREFILTER_CONVERSATION + "|" + r"://[^[:space:]/]*@|" + _LABEL + r"""[[:space:]"'t]*[:=]|""" +
     _PROSE_LABEL_PATTERN +
@@ -204,14 +208,23 @@ _PRE_PROSE = re.compile(
 )
 
 
+def _might_hold_conversation_kind(s, lower):
+    return bool('share.1password.com' in lower or '-' in s and _TAX_DASHED.search(s) or
+                any(label in lower for label in _TAX_LABEL_QUICK) and _PRE_TAX_LABEL.search(s))
+
+
+def might_contain_conversation_kind(value: str) -> bool:
+    """Cheap superset gate for ``CONVERSATION_KINDS`` alone."""
+    s = value.replace('\\', '')
+    lower = s.lower()
+    return _might_hold_conversation_kind(s, lower) or 'u00' in lower and bool(_PRE_U00.search(s))
+
+
 def might_contain_credential(value: str, *, conversation: bool = True) -> bool:
     s = value.replace('\\', '')
     lower = s.lower()
-    if conversation:
-        if 'share.1password.com' in lower or '-' in s and _TAX_DASHED.search(s):
-            return True
-        if any(label in lower for label in _TAX_LABEL_QUICK) and _PRE_TAX_LABEL.search(s):
-            return True
+    if conversation and _might_hold_conversation_kind(s, lower):
+        return True
     if ('pdw_' in lower or 'github_pat_' in lower or 'sk_cdn_' in lower or
             'private key' in lower or 'bearer' in lower):
         return True
