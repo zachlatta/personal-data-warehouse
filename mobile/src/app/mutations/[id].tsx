@@ -41,6 +41,7 @@ import {
   isTextMessageSendMutation,
   mergeMutationPage,
   mutationReviewContext,
+  canDecideRequest,
   pendingApproveLabel,
   policyBadge,
   requestSchedule,
@@ -854,7 +855,7 @@ function MutationReview({ id }: { id: string | undefined }) {
           </ScrollView>
         )}
         {pending && editorExec ? <EmailFormatToolbar onCommand={editorExec} /> : null}
-        {pending ? (
+        {canDecideRequest(request) ? (
           <View
             style={[
               styles.actions,

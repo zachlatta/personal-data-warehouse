@@ -35,6 +35,7 @@ import {
   looksAutomatedSender,
   pendingApproveLabel,
   splitIncomingEmailText,
+  canDecideRequest,
   requestDecision,
   gmailRequestSummary,
   mergeMutationPage,
@@ -1479,4 +1480,13 @@ test('policyChangeReview shows the verdict and the diff of a policy change', asy
   } } });
   assert.equal(review.narrowing, false);
   assert.equal(review.diff[0].verdict, 'widens');
+});
+
+test('a request is decided only once its mutations are on the screen', () => {
+  const header = { id: 'r', status: 'pending_review', mutation_count: 1, partial: true };
+  assert.equal(canDecideRequest(header), false, 'an alert that carried the header alone');
+  assert.equal(canDecideRequest({ ...header, partial: undefined }), false, 'a list row');
+  const whole = { ...header, partial: undefined, mutations: [{ id: 'm', status: 'pending_review' }] };
+  assert.equal(canDecideRequest(whole), true);
+  assert.equal(canDecideRequest({ ...whole, status: 'approved' }), false);
 });

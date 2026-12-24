@@ -274,6 +274,16 @@ CLI uses:
   `app.js` itself is small, so it asks for the request (`ahead` in `ROUTES`) while the
   review's code is still arriving; the Review tab's pending count waits until the page shows.
   Its script tag is `async` because a module otherwise waits for the stylesheets.
+- **The review screens, web and phone, offer a decision only with the request's content.** The
+  web page draws the header, the mutations and the buttons in one step, and says so instead
+  when it cannot draw them (`paintDetail`). The phone screen waits for the mutations: an alert
+  too big to carry them brings the header alone (`partial`), and until the read lands there is
+  nothing to approve (`canDecideRequest`). A long request shows a page of its mutations at a
+  time, and Approve covers all of them, with their number on the button.
+  **The exception is the review alert itself.** Its Approve and Deny buttons
+  (`CategoryMutationReview` in `app/internal/push/categories.go`, handled in
+  `mobile/src/lib/push.ts`) decide without opening the app, over the title and at most 180
+  characters of the reason (`mutationNotification`): no recipients, body or attachments.
 - **A review read leaves an attachment's bytes behind** (`app/internal/mutations/review_omit.go`).
   An email stores them inline and its JSON repeats them in the payload, the preview and the
   email view. `?omit=attachment_data` gives each file's `size_bytes` instead, and

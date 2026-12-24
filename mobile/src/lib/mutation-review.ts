@@ -2174,7 +2174,7 @@ export type RequestDecision = {
   deniedLabel: string;
 };
 
-type RequestLike = { mutations?: MutationLike[]; mutation_count?: number; pending_mutation_count?: number };
+type RequestLike = { status?: string; partial?: boolean; mutations?: MutationLike[]; mutation_count?: number; pending_mutation_count?: number };
 
 // True while only some of a request's mutations have been read.
 function requestIsPartial(request: RequestLike): boolean {
@@ -2218,6 +2218,13 @@ function emailDecision(live: MutationLike[]): RequestDecision {
 }
 
 const GMAIL_DONE: Record<string, string> = { Archive: 'Archived', Unarchive: 'Unarchived', Relabel: 'Relabeled' };
+
+// Whether the screen may offer the decision: only over the mutations
+// themselves. An alert too big to carry them brings the header alone, and on a
+// poor connection that header can stand there for a while.
+export function canDecideRequest(request: RequestLike): boolean {
+  return request.status === 'pending_review' && !request.partial && Array.isArray(request.mutations);
+}
 
 export function requestDecision(request: RequestLike): RequestDecision {
   const mutations = request.mutations ?? [];
