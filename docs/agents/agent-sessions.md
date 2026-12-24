@@ -301,6 +301,24 @@ the owner's posts `self`, bots' and system posts `background`. Its context names
 topic, `timeline.context()` reads the topic by id, and a renamed topic or channel re-emits its
 messages. `tests/test_intelligence_channels.py` runs all of this against a real Postgres upstream.
 
+### How contracts C34 and C35 are graded
+
+`scripts/contract_audit.py` reads two witnesses of what exists. For C34, each uploader's own
+report of its newest transcript (`marts_ops.source_upstream_health`, one scope per agent and
+host), and the hosts and agents bot turns ran on. An agent no host reports, or one whose bot
+turns ran on a host without one session arriving, is missing.
+
+**A wiped temporary box is not a missing host.** A box named `<name>-YYYYMMDD-<hex>` stops
+reporting when it is wiped, so its scope reads `unknown` for good. The audit then asks whether
+the newest event it reported had landed: yes is fine, no is a lost session. Any other host that
+stops reporting is not green. A box or host that never uploaded is in no table, and the audit
+says so.
+
+C35 counts, per bot, the turns that finished in the last 7 days and over 2 hours ago without a
+transcript or without metadata (its bot's slug, the message that started it, its reply). Turns
+that never started an agent have no transcript. A turn PDW never received shows only if a message
+names it or it is Intelligence's newest, so C35 is never better than "not graded".
+
 ### The stored session roll-up: `derived_ai_conversations.sessions`
 
 **`marts_ai_conversations.sessions` reads a stored table, not the events.** Until

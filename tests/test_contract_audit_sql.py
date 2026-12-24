@@ -260,10 +260,169 @@ def test_s6_counts_screenshots_without_a_stored_file(audited, monkeypatch, lost:
     assert verdict.status == (contract_audit.RED if lost else contract_audit.GREEN)
 
 
-def test_every_new_checks_sql_runs_on_an_empty_warehouse(audited) -> None:
+def _event(wh, name: str, text: str, source: str = "claude_code") -> None:
+    _insert(wh, "timeline_events", adapter="agent_session_turn", event_id=name, source=source, priority="background",
+            occurred_at=_ago("1 day"), search_text=text)
+
+
+@pytest.fixture()
+def guarded(audited, monkeypatch):
+    """The suite passed on main and the repository is clean: only the events differ."""
+    monkeypatch.setattr(contract_audit, "latest_main_suite_result", lambda: ("success", "abc12345"))
+    monkeypatch.setattr(contract_audit, "repo_credentials", lambda: contract_audit.RepoScan(1, 1, (), ()))
+    return audited
+
+
+# Built here so this file never holds a token-shaped literal.
+_WHOLE_TOKEN = "-".join(["xo" + "xc", "1" * 12, "a1B2" * 8])
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("an ordinary turn about xoxo and a [REDACTED:password:abc123]", "not graded"),
+    ("a turn that prints [REDACTED:slack_token:abc123]", "yellow"),
+    ("a turn that prints [REDACTED:intelligence_run_token:abc123]", "yellow"),
+    # A generic label rule also masks ordinary text, so it is counted, not graded.
+    ("a turn that prints [REDACTED:bearer_token:abc123]", "not graded"),
+    (f"a turn that prints {_WHOLE_TOKEN}", "red"),
+])
+def test_c33_finds_a_token_in_the_weeks_events_without_printing_it(guarded, text: str, expected: str) -> None:
+    _event(guarded, "one", text)
+    verdict = contract_audit.c33_tokens_never_leak()
+    assert verdict.status == expected, verdict.evidence
+    assert _WHOLE_TOKEN not in verdict.evidence
+    assert ("{'claude_code': 1}" in verdict.evidence) == (expected != "not graded")
+
+
+BOT, TURN = "00000000-0000-4000-8000-00000000000b", "00000000-0000-4000-8000-000000000001"
+
+
+def _transcript_report(wh, provider: str, host: str, *, landed: bool = True, seen: str = "1 minute") -> None:
+    """The uploader on `host` named its newest event, and PDW holds it or does not."""
+    session, account = f"{provider}-{host}", "a@example.com"
+    _insert(wh, "source_upstream_observations", pipeline=provider, scope=f"{account}/{host}",
+            upstream_newest_at=_ago("2 days"), upstream_newest_id=session, observed_at=_ago(seen))
+    _insert(wh, f"{provider}_events", account=account, device=host, session_id=session, event_uuid=session,
+            occurred_at=_ago("2 days" if landed else "3 days"))
+
+
+def _bot_turn(wh, turn: str = TURN, *, session: bool = True, finished: str = "3 hours", host: str = "host-a",
+              status: str = "succeeded", agent: str = "agent-1", **values: Any) -> None:
+    started = ("sql", f"now() - interval '{finished}' - interval '1 minute'")
+    _insert(wh, "intelligence_bot_turns", account="example", turn_id=turn, bot_id=BOT, kind="message", status=status,
+            host=host, agent_id=agent, runtime="paseo", provider="claude", created_at=started, started_at=started,
+            finished_at=_ago(finished), **values)
+    if session:
+        _insert(wh, "ai_conversation_session_rollups", source="claude_code", session_id=f"session-{turn}",
+                account="a@example.com", device=host, cwd=f"/home/example/intelligence/bots/{BOT}",
+                first_prompt=f"--- Turn {turn} (bot example-bot, message) ---", started_at=started,
+                ended_at=_ago(finished), event_count=3)
+
+
+@pytest.fixture()
+def synced_agents(audited):
+    """Two hosts and every coding agent arriving, a bot turn that did, and Muse's kept sessions."""
+    for provider in contract_audit.AGENT_PROVIDERS:
+        _transcript_report(audited, provider, "host-a")
+    _transcript_report(audited, "claude_code", "host-b")
+    _insert(audited, "intelligence_bots", account="example", bot_id=BOT, slug="example-bot")
+    _bot_turn(audited)
+    for source in contract_audit.KEPT_AGENT_PROVIDERS:
+        _insert(audited, "ai_conversation_session_rollups", source=source, session_id=f"kept-{source}",
+                started_at=_ago("90 days"))
+    return audited
+
+
+def test_c34_names_what_it_compared_and_what_it_cannot_see(synced_agents) -> None:
+    verdict = contract_audit.c34_agent_sessions()
+    assert verdict.status == contract_audit.NOT_GRADED, verdict.evidence
+    assert "2 hosts (host-a, host-b)" in verdict.evidence and "missing or late: none" in verdict.evidence
+    assert "never uploaded" in verdict.evidence
+
+
+BOX = "example-box-20260102-0a1b2c"
+
+
+@pytest.mark.parametrize(("change", "expected", "named"), [
+    # Wiped, and everything it reported had landed: not a missing host.
+    (lambda wh: _transcript_report(wh, "codex", BOX, seen="3 days"), "not graded", f"1 temporary boxes ({BOX})"),
+    (lambda wh: _transcript_report(wh, "codex", BOX, seen="3 days", landed=False), "red",
+     f"codex on {BOX}=gone before its newest session landed"),
+    (lambda wh: _transcript_report(wh, "codex", BOX, landed=False), "red", f"codex on {BOX}=failing"),
+    # Any other host that stops reporting is missing until it is explained.
+    (lambda wh: _transcript_report(wh, "codex", "host-c", seen="3 days"), "yellow", "codex on host-c=unknown"),
+    (lambda wh: _transcript_report(wh, "codex", "host-c", landed=False), "red", "codex on host-c=failing"),
+    (lambda wh: wh._command("DELETE FROM @source_upstream_observations WHERE pipeline = 'pi'"), "red", "pi from no host"),
+    # A host no uploader reports, found because a bot ran there.
+    (lambda wh: _bot_turn(wh, TURN[:-1] + "2", host="host-d", agent="agent-2", session=False), "red",
+     "claude on host-d: 1 bot turns ran, no session arrived"),
+    (lambda wh: wh._command("DELETE FROM @ai_conversation_session_rollups WHERE source = 'muse'"), "red",
+     "kept sessions gone: ['muse']"),
+])
+def test_c34_names_each_agent_and_host_that_is_missing(synced_agents, change, expected: str, named: str) -> None:
+    change(synced_agents)
+    verdict = contract_audit.c34_agent_sessions()
+    assert verdict.status == expected, verdict.evidence
+    assert named in verdict.evidence
+
+
+@pytest.fixture()
+def bot_logs(audited):
+    """One bot whose finished turn has its transcript and metadata, and the newest turn landed."""
+    _insert(audited, "intelligence_bots", account="example", bot_id=BOT, slug="example-bot")
+    _bot_turn(audited)
+    _insert(audited, "source_upstream_observations", pipeline="intelligence", scope="example",
+            upstream_newest_at=_ago("4 hours"), observed_at=_ago("1 minute"))
+    return audited
+
+
+SECOND = TURN[:-1] + "2"
+
+
+@pytest.mark.parametrize(("change", "expected", "named"), [
+    (lambda wh: None, "not graded", "missing: none"),
+    (lambda wh: _bot_turn(wh, SECOND, agent="agent-2", session=False), "red",
+     "example-bot: 1 without a transcript, 0 without metadata"),
+    # Two hours are allowed, and an older week is not this check's.
+    (lambda wh: _bot_turn(wh, SECOND, agent="agent-2", session=False, finished="1 hour"), "not graded", "missing: none"),
+    (lambda wh: _bot_turn(wh, SECOND, agent="agent-2", session=False, finished="8 days"), "not graded", "missing: none"),
+    # No agent started, so there is no transcript to miss. A success without one is not that.
+    (lambda wh: _bot_turn(wh, SECOND, agent="", session=False, status="failed"), "not graded", "1 never started an agent"),
+    (lambda wh: _bot_turn(wh, SECOND, agent="", session=False), "red", "1 without a transcript"),
+    (lambda wh: _bot_turn(wh, SECOND, agent="agent-2", trigger_message_id=7), "red", "1 without metadata"),
+    (lambda wh: _bot_turn(wh, SECOND, agent="agent-2", replied=1), "red", "1 without metadata"),
+    (lambda wh: wh._command("DELETE FROM @intelligence_bots"), "red", f"no slug: {BOT}"),
+    # A message names a turn PDW never received.
+    (lambda wh: _insert(wh, "intelligence_bot_messages", account="example", message_id=9, bot_id=BOT, turn_id=SECOND,
+                        created_at=_ago("3 hours")), "red", "1 turns known only from their messages"),
+    (lambda wh: wh._command("UPDATE @source_upstream_observations SET upstream_newest_at = now() - interval '3 hours'"),
+     "red", "newest turn against Intelligence: failing"),
+])
+def test_c35_counts_each_bots_late_turns(bot_logs, change, expected: str, named: str) -> None:
+    change(bot_logs)
+    verdict = contract_audit.c35_bot_logs()
+    assert verdict.status == expected, verdict.evidence
+    assert named in verdict.evidence and "never received" in verdict.evidence
+
+
+@pytest.mark.parametrize(("operation", "actor", "c37", "c38"), [
+    ("slack.send_message", "app:inline", "not graded", "not graded"),
+    ("calendar.create_event", "app:inline", "yellow", "not graded"),
+    ("slack.send_message", "app:web", "not graded", "yellow"),
+])
+def test_c37_and_c38_read_kinds_and_where_they_were_decided(audited, operation, actor, c37, c38) -> None:
+    _change(audited, "one", operation=operation)
+    _insert(audited, "upstream_mutation_request_events", request_id="req-one", event_index=0,
+            event_type="approved", actor_type="human", actor_id=actor)
+    kinds, chat = contract_audit.c37_every_kind_in_an_app(), contract_audit.c38_requests_show_in_chat()
+    assert (kinds.status, chat.status) == (c37, c38), (kinds.evidence, chat.evidence)
+    assert ("no editor in the app: ['calendar.create_event']" in kinds.evidence) == (c37 == "yellow")
+    assert f"{int(actor == 'app:inline')} of 1 decisions" in chat.evidence
+
+
+def test_every_new_checks_sql_runs_on_an_empty_warehouse(guarded) -> None:
     """A renamed column or relation fails here, not as a yellow in production."""
     for check in contract_audit.CHECKS:
         name = check.__name__.split("_")[0]
-        if name in {"c27", "c31"} or not (name in {"s4", "s5", "s6"} or re.fullmatch(r"c(2[3-9]|3\d)", name)):
+        if name in {"c27", "c31", "c36"} or not (name in {"s4", "s5", "s6"} or re.fullmatch(r"c(2[3-9]|3\d)", name)):
             continue
         assert check().status != contract_audit.GREEN, name

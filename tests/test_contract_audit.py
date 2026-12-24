@@ -3,7 +3,10 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import threading
+import time
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -986,6 +989,7 @@ def test_c24_is_not_graded_and_names_what_is_missing() -> None:
 NEW_SQL_CHECKS = (
     "c23_permission", "c25_approved_happens_once", "c26_phone_alerts", "c28_screen_captures",
     "c29_archive", "c30_everything_through_pdw", "c32_enrichment",
+    "c34_agent_sessions", "c35_bot_logs", "c37_every_kind_in_an_app", "c38_requests_show_in_chat",
     "s4_mail_calendar_contacts", "s5_texts_calls_voicemails", "s6_photos",
 )
 
@@ -1311,9 +1315,81 @@ def test_s6_wants_every_photo_and_screenshot_and_a_comparison_with_each_device(
     assert "original screenshots" in verdict.evidence
 
 
+@pytest.fixture()
+def no_leak(monkeypatch):
+    """No token anywhere, and the tests that guard its host passed."""
+    monkeypatch.setattr(contract_audit, "latest_main_suite_result", lambda: ("success", "abc12345"))
+    monkeypatch.setattr(contract_audit, "repo_credentials", lambda: contract_audit.RepoScan(1, 1, (), ()))
+    monkeypatch.setattr(contract_audit, "pdw_sql", lambda intent, sql, **_: [])
+
+
+def test_c33_names_what_nothing_measures(no_leak) -> None:
+    verdict = contract_audit.c33_tokens_never_leak()
+    assert verdict.status == contract_audit.NOT_GRADED, verdict.evidence
+    assert "every other token" in verdict.evidence and "server logs" in verdict.evidence
+
+
+@pytest.mark.parametrize(("name", "value", "expected"), [
+    ("TOKEN_HOST_GUARDS", ("test_a_guard_someone" + "_deleted",), "red"),
+    ("latest_main_suite_result", lambda: ("failure", "abc12345"), "yellow"),
+    ("latest_main_suite_result", lambda: None, "yellow"),
+    ("repo_credentials", lambda: contract_audit.RepoScan(1, 1, ("src/app.py (slack_token)",), ()), "red"),
+    ("repo_credentials", lambda: None, "yellow"),
+    ("pdw_sql", lambda intent, sql, **_: None, "yellow"),
+])
+def test_c33_is_not_clean_when_a_guard_or_a_scan_is_not(no_leak, monkeypatch, name: str, value, expected: str) -> None:
+    monkeypatch.setattr(contract_audit, name, value)
+    verdict = contract_audit.c33_tokens_never_leak()
+    assert verdict.status == expected, verdict.evidence
+
+
+@pytest.mark.parametrize(("conclusions", "expected"), [
+    (["success"], "not graded"), (["failure", "success"], "yellow"), ([], "yellow"),
+    # A run a newer push cancelled says nothing about the suite.
+    (["cancelled", "success"], "not graded"), (["cancelled", "failure"], "yellow"),
+])
+def test_c36_reads_the_newest_finished_suite_on_a_new_machine(monkeypatch, conclusions, expected: str) -> None:
+    monkeypatch.setattr(contract_audit, "_github_json", lambda path: {
+        "workflow_runs": [{"conclusion": c, "head_sha": "abc12345def"} for c in conclusions]})
+    verdict = contract_audit.c36_starts_on_any_machine()
+    assert verdict.status == expected, verdict.evidence
+
+
+def test_c37_reads_the_cards_editors_from_the_card(monkeypatch, tmp_path: Path) -> None:
+    """Every editor named here is one the card has; one it loses is a finding."""
+    source = contract_audit.IN_CHAT_REVIEW.read_text(encoding="utf-8")
+    assert set(re.findall(r'case "(update-[a-z-]+)":', source)) == set(contract_audit.IN_CHAT_EDITORS)
+    monkeypatch.setattr(contract_audit, "pdw_sql", lambda intent, sql, **_: [
+        {"operation": "slack.send_message", "requests": 1, "decided_in_chat": 1}])
+    assert contract_audit.c37_every_kind_in_an_app().status == contract_audit.NOT_GRADED
+    monkeypatch.setattr(contract_audit, "IN_CHAT_REVIEW", tmp_path / "card.go")
+    (tmp_path / "card.go").write_text("package example\n", encoding="utf-8")
+    assert contract_audit.c37_every_kind_in_an_app().status == contract_audit.YELLOW
+
+
+def test_the_audit_holds_at_most_two_database_connections(monkeypatch) -> None:
+    held, most, lock = 0, 0, threading.Lock()
+
+    def run(*args, **kwargs) -> subprocess.CompletedProcess:
+        nonlocal held, most
+        with lock:
+            held += 1
+            most = max(most, held)
+        time.sleep(0.02)
+        with lock:
+            held -= 1
+        return subprocess.CompletedProcess(args, 0, stdout="[]", stderr="")
+
+    monkeypatch.setattr(contract_audit.subprocess, "run", run)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(lambda _: contract_audit.pdw_sql("example", "SELECT 1"), range(12)))
+    assert most == 2
+
+
 def test_source_contracts_name_real_pipelines() -> None:
     from personal_data_warehouse.pipeline_health import PIPELINES
 
     known = {pipeline.id for pipeline in PIPELINES}
-    named = {*contract_audit.MAIL_PIPELINES, *contract_audit.PHONE_PIPELINES, *contract_audit.PHOTO_PIPELINES}
+    named = {*contract_audit.MAIL_PIPELINES, *contract_audit.PHONE_PIPELINES, *contract_audit.PHOTO_PIPELINES,
+             *contract_audit.AGENT_PROVIDERS, *contract_audit.KEPT_AGENT_PROVIDERS}
     assert named <= known, named - known
