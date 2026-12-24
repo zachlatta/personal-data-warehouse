@@ -165,7 +165,7 @@ def count_copies(warehouse, selector, *, tables, workers=4, progress=None):
         with range_reader(warehouse._database_url, snapshot, name='tax-id-count') as connection, connection.cursor() as cursor:
             cursor.execute(warehouse._expand_relations(
                 f"SELECT {','.join(names)}, (SELECT array_agg(m[1]) FROM "
-                f"regexp_matches(translate(to_jsonb(candidate)::text, chr(92), ''), %s, 'g') m) "
+                f"regexp_matches(replace(to_jsonb(candidate)::text, chr(92), ''), %s, 'g') m) "
                 f"FROM @{table} candidate WHERE {agent}ctid >= %s::tid AND ctid < %s::tid"),
                 ('(' + _SQL_CHAIN + ')', f'({start},0)', f'({stop},0)'))
             rows = cursor.fetchall()

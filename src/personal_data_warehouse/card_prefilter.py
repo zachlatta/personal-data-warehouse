@@ -23,7 +23,8 @@ _WINDOW = re.compile(DIGIT_WINDOW)
 def sql_prefilter(expression, *, scope='all'):
     """Parallel-safe SQL expression, requiring no installed function or DDL.
 
-    Remove backslashes; replace each possible Unicode unit by FOUR digits.
+    Remove backslashes (replace(), about twice as fast as translate() here);
+    replace each possible Unicode unit by FOUR digits.
     A bare 'u' can introduce ordinary prose digits, so one sentinel would lose
     up to four literal PAN digits. Four preserves BOTH possible readings: at
     most four literal digits or one decoded character. No possible PAN digit
@@ -37,20 +38,20 @@ def sql_prefilter(expression, *, scope='all'):
     """
     if scope == 'conversation':
         # The two kinds masked in AI conversations only.
-        return (f"(translate(COALESCE(({expression})::text, ''), chr(92), '') ~* "
+        return (f"(replace(COALESCE(({expression})::text, ''), chr(92), '') ~* "
                 f"'{_sql_literal(CONVERSATION_SQL_PREFILTER)}')")
     if scope == 'credentials':
         # Credential literals survive backslash removal; Unicode escapes leave
         # 'u00'. Python confirmation makes the final decision.
-        return (f"(translate(COALESCE(({expression})::text, ''), chr(92), '') ~* "
+        return (f"(replace(COALESCE(({expression})::text, ''), chr(92), '') ~* "
                 f"'{_sql_literal(SQL_PREFILTER)}')")
     if scope == 'tax-id':
         # Nine digits with any separators; the value itself stays out of SQL.
-        return (f"(translate(COALESCE(({expression})::text, ''), chr(92), '') ~* "
+        return (f"(replace(COALESCE(({expression})::text, ''), chr(92), '') ~* "
                 f"'{_sql_literal(TAX_ID_COPY_PREFILTER)}')")
     # Credential literals survive the unit rewrite (no rule needs a 'u'+hex
     # run), and rewritten units already match the four-digit sentinel.
-    return (f"(regexp_replace(translate(COALESCE(({expression})::text, ''), chr(92), ''), "
+    return (f"(regexp_replace(replace(COALESCE(({expression})::text, ''), chr(92), ''), "
             f"'{UNICODE_UNIT}', '{UNIT_DIGITS}', 'g') ~* '({DIGIT_WINDOW}|{UNIT_DIGITS}|{_sql_literal(SQL_PREFILTER)})')")
 
 
