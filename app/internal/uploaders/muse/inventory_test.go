@@ -59,6 +59,7 @@ func TestCredentialNamesAreWithheldAndSessionNamesAreNot(t *testing.T) {
 		"service_account_prod.json", "authorized_keys", "known_hosts", "credentials", "creds.yml", "gcp-key.json", "keys.db",
 		"signing.p8", "prod.env", ".env.local", "_netrc", ".yarnrc.yml", ".s3cfg", ".boto", "vault.kdbx", "kubeconfig", "rclone.conf",
 		"access_key.txt", "client_secret.json", "refresh-token", "login.keytab", "Cookies", ".git-credentials",
+		"hosts.yml", "login.json", ".bash_history", "cert.crt",
 	} {
 		if !credentialNameRe.MatchString(name) {
 			t.Errorf("%q would be published", name)

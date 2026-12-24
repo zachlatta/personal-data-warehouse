@@ -18,6 +18,7 @@ from personal_data_warehouse.pipeline_health import (
     PipelineHealthCollector,
 )
 from tests.conftest import cleanup_test_warehouse, open_test_warehouse
+from tests.test_agent_sessions_drive_ingest import claude_record, envelope
 
 CHAT = "11111111-2222-4333-8444-555555555555"
 ACCOUNT = "owner@example.com"
@@ -308,6 +309,38 @@ def test_a_copy_that_cannot_be_read_is_failing_and_logged(warehouse, content, sa
     good = PATH.replace("1790000000000", "1780000000000")
     _ingest(warehouse, _file(_copy(HANDED), path=good, at=now - timedelta(hours=25)), now=now)
     _ingest(warehouse, _file(content, at=now - timedelta(hours=1)), now=now, logger=logger)
+    assert [warning.endswith(says) for warning in logger.warnings] == [True]
+    row = _muse_health(warehouse, copied_ago=None, error=MISSING)
+    assert (row["status"], says in row["last_error"]) == ("failing", True)
+
+
+@pytest.mark.parametrize(
+    "impossible", ["2026-13-20T12:00:09Z", "2026-02-30T12:00:09Z", "2026-12-20T25:00:09Z", "9999-12-31T23:59:59Z"]
+)
+def test_an_impossible_date_costs_only_its_own_message(warehouse, impossible) -> None:
+    from tests.test_pipeline_health import _provision_every_table
+
+    _provision_every_table(warehouse)
+    now, logger = datetime.now(tz=UTC), _Logger()
+    bad = ANSWERED.replace(f"{NOON + timedelta(seconds=9):%Y-%m-%dT%H:%M:%SZ}", impossible)
+    assert impossible in bad
+    prompt = {
+        "type": "user",
+        "message": {"role": "user", "content": "fold a paper kite"},
+        "uuid": "u1",
+        "timestamp": NOON.isoformat(),
+    }
+    _ingest(
+        warehouse,
+        _file(_copy(ASKED, bad, HANDED), at=now - timedelta(hours=1)),
+        envelope(claude_record(prompt, seq=0), tool="claude_code"),
+        now=now,
+        logger=logger,
+    )
+    [other] = warehouse._query_dicts("SELECT text FROM @claude_code_events")
+    assert other["text"] == "fold a paper kite"
+    assert [row["text"] for row in _copied(warehouse)] == ["how high can a kite fly?", "[HANDOFF] done"]
+    says = "1 of its 3 messages could not be read"
     assert [warning.endswith(says) for warning in logger.warnings] == [True]
     row = _muse_health(warehouse, copied_ago=None, error=MISSING)
     assert (row["status"], says in row["last_error"]) == ("failing", True)

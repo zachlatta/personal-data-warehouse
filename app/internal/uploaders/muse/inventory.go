@@ -39,7 +39,8 @@ var credentialNameRe = regexp.MustCompile(`(?i)` + strings.Join([]string{
 	`oauth|authori[sz]|authenticat|(^|[^a-z])auth([^a-z]|$)`,
 	`(api|private|access|ssh|signing|encryption|host)[-_.]?keys?|(^|[^a-z])keys?(\.|$)|known_hosts`,
 	`id_(rsa|dsa|ecdsa|ed25519)|service[-_.]?account|kubeconfig|rclone`,
-	`\.(pem|key|p8|p12|pfx|jks|ppk|asc|gpg|kdbx|keytab|env)$`,
+	`(^|[^a-z])(logins?([^a-z]|$)|hosts\.ya?ml$)|^\.(bash|zsh|sh|python|node_repl|psql|mysql|sqlite)_history`,
+	`\.(pem|crt|cer|key|p8|p12|pfx|jks|ppk|asc|gpg|kdbx|keytab|env)$`,
 	`^[._](env|netrc|npmrc|yarnrc|pypirc|pgpass|my\.cnf|boto|s3cfg|terraformrc|aws|azure|gcloud|kube|docker|gnupg|ssh|git-credentials)`,
 }, "|"))
 
