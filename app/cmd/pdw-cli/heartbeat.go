@@ -68,6 +68,17 @@ func defaultHeartbeatDevice() string {
 	return short
 }
 
+// resolveHeartbeatConfig is the URL and token a heartbeat is posted with. The
+// wrappers and the background updater run outside any uploader, so this is
+// where the project .env is consulted for what the login config does not hold.
+func resolveHeartbeatConfig(getenv func(string) string, flagBaseURL, flagToken string) ingestclient.Config {
+	cfg := resolveLocalConfig(getenv, flagBaseURL, flagToken)
+	if env, err := common.LoadProjectDotenv(getenv); err == nil {
+		cfg = cfg.WithEnvFallback(env)
+	}
+	return cfg
+}
+
 // runHeartbeat implements `pdw heartbeat`. It posts one record per pipeline
 // and never prints the token.
 func runHeartbeat(args []string, stdout, stderr io.Writer, getenv func(string) string, flagBaseURL, flagToken string) int {
@@ -123,12 +134,7 @@ func runHeartbeat(args []string, stdout, stderr io.Writer, getenv func(string) s
 		*ranAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 
-	// The wrappers run outside any uploader, so this is where the project
-	// .env is consulted for a URL/token the login config does not hold.
-	cfg := resolveLocalConfig(getenv, flagBaseURL, flagToken)
-	if env, err := common.LoadProjectDotenv(getenv); err == nil {
-		cfg = cfg.WithEnvFallback(env)
-	}
+	cfg := resolveHeartbeatConfig(getenv, flagBaseURL, flagToken)
 	if problem := cfg.Problem(); problem != "" {
 		fmt.Fprintf(stderr, "pdw heartbeat: %s\n", problem)
 		return 2

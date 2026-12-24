@@ -132,7 +132,7 @@ type updateReporter struct {
 }
 
 func (u updateReporter) post(exitCode int, text string, now time.Time) error {
-	cfg := resolveLocalConfig(u.getenv, u.flagBase, "")
+	cfg := resolveHeartbeatConfig(u.getenv, u.flagBase, "")
 	if problem := cfg.Problem(); problem != "" {
 		return errors.New(problem)
 	}

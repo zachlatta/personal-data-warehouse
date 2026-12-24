@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zachlatta/personal-data-warehouse/app/internal/cliconfig"
 )
 
 // refusingDevice is one machine running v0.0.1-test beside a warehouse app
@@ -236,6 +238,37 @@ func TestAReportThatDidNotArriveIsSentByTheNextWorker(t *testing.T) {
 	d.worker()
 	d.worker()
 	d.assertHeartbeats(1, 1, 0, 0)
+	if _, err := os.Stat(d.record()); !os.IsNotExist(err) {
+		t.Fatalf("record still there: %v", err)
+	}
+}
+
+// Some devices keep the URL and token only in the uploaders' .env. The report
+// must find them there, as `pdw heartbeat` does.
+func TestADeviceConfiguredOnlyByTheProjectEnvStillReports(t *testing.T) {
+	d := newRefusingDevice(t)
+	project := t.TempDir()
+	dotenv := "PDW_API_URL=" + d.app.URL + "\nPDW_SECRET_TOKEN=" + cliTestToken + "\n"
+	if err := os.WriteFile(filepath.Join(project, ".env"), []byte(dotenv), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The .env is also applied to the process, so put these back afterwards.
+	t.Setenv("PDW_API_URL", "")
+	t.Setenv("PDW_SECRET_TOKEN", "")
+	d.env = map[string]string{"HOME": d.home, "PDW_INGEST_PROJECT_DIR": project}
+	// --base-url would also configure the report, so the release URL is served
+	// through the saved config, which holds no token.
+	saved := filepath.Join(d.home, ".config", "pdw", "config.json")
+	if err := cliconfig.Save(saved, cliconfig.Config{BaseURL: d.app.URL}); err != nil {
+		t.Fatal(err)
+	}
+
+	d.publish("v0.0.2-test", []byte("#!/bin/sh\nexit 1\n"), "")
+	d.worker()
+	d.assertHeartbeats(1)
+	d.publish("v0.0.3-test", releaseScript("v0.0.3-test"), "")
+	d.worker()
+	d.assertHeartbeats(1, 0)
 	if _, err := os.Stat(d.record()); !os.IsNotExist(err) {
 		t.Fatalf("record still there: %v", err)
 	}

@@ -269,7 +269,7 @@ func ApplyUpdate(targetPath string, newBinary []byte, releaseVersion string) (wa
 	if err != nil {
 		return "", fmt.Errorf("resolve target: %w", err)
 	}
-	tmpPath, err := writeTemp(filepath.Dir(targetPath), newBinary)
+	tmpPath, err := writeTemp(filepath.Dir(targetPath), newBinary, 0o755)
 	if err != nil {
 		return "", err
 	}
@@ -288,6 +288,9 @@ func ApplyUpdate(targetPath string, newBinary []byte, releaseVersion string) (wa
 	return "", rename(tmpPath, targetPath)
 }
 
+// linkFile is a variable so tests can play a filesystem without hard links.
+var linkFile = os.Link
+
 // applyWithoutTemp installs where the system will not run the temp file. The
 // check must not pin such a device to its old version forever, and must not
 // hand it a binary that cannot run either, so what is there now decides:
@@ -296,8 +299,7 @@ func ApplyUpdate(targetPath string, newBinary []byte, releaseVersion string) (wa
 //     nothing working is at risk, so install, and warn that it was not tried.
 //   - The installed binary does run: the rule may be about file names, so give
 //     the new binary the real name, try it there, and put the old file back if
-//     it fails. A hard link keeps the old file itself, so what comes back is
-//     the same file, and each step is one atomic rename.
+//     it fails (keepAside). Each step is one atomic rename.
 func applyWithoutTemp(tmpPath, targetPath, version string, denied error) (string, error) {
 	installed := tryBinary(targetPath, version)
 	if errors.Is(installed, fs.ErrPermission) || errors.Is(installed, fs.ErrNotExist) {
@@ -306,8 +308,8 @@ func applyWithoutTemp(tmpPath, targetPath, version string, denied error) (string
 		}
 		return fmt.Sprintf("installed without trying it first: programs cannot be run from %s", filepath.Dir(targetPath)), nil
 	}
-	backup := tmpPath + ".old"
-	if err := os.Link(targetPath, backup); err != nil {
+	backup, err := keepAside(targetPath, tmpPath+".old")
+	if err != nil {
 		return "", &RefusedError{Version: version, Reason: fmt.Sprintf("%v, and the old binary could not be kept aside to try it in place: %v", denied, err)}
 	}
 	if err := rename(tmpPath, targetPath); err != nil {
@@ -324,9 +326,33 @@ func applyWithoutTemp(tmpPath, targetPath, version string, denied error) (string
 	return "", nil
 }
 
-// writeTemp writes an executable file to dir and flushes it to disk, so the
-// bytes that pass the trial are the bytes a power cut leaves behind.
-func writeTemp(dir string, contents []byte) (string, error) {
+// keepAside gives the installed binary a second name beside it and returns that
+// name. A hard link keeps the file itself, so what is put back is the same file.
+// Where there are no hard links, it is a copy with the same bytes and mode:
+// refusing instead would refuse every release to come as well.
+func keepAside(targetPath, backup string) (string, error) {
+	linkErr := linkFile(targetPath, backup)
+	if linkErr == nil {
+		return backup, nil
+	}
+	info, err := os.Stat(targetPath)
+	if err != nil {
+		return "", fmt.Errorf("%w; copy it: %w", linkErr, err)
+	}
+	contents, err := os.ReadFile(targetPath)
+	if err != nil {
+		return "", fmt.Errorf("%w; copy it: %w", linkErr, err)
+	}
+	backup, err = writeTemp(filepath.Dir(targetPath), contents, info.Mode())
+	if err != nil {
+		return "", fmt.Errorf("%w; copy it: %w", linkErr, err)
+	}
+	return backup, nil
+}
+
+// writeTemp writes a file to dir and flushes it to disk, so the bytes that pass
+// the trial, or that are put back, are the bytes a power cut leaves behind.
+func writeTemp(dir string, contents []byte, mode os.FileMode) (string, error) {
 	tmp, err := os.CreateTemp(dir, ".pdw-cli.update.*")
 	if err != nil {
 		return "", fmt.Errorf("create temp: %w", err)
@@ -339,7 +365,7 @@ func writeTemp(dir string, contents []byte) (string, error) {
 	if _, err := tmp.Write(contents); err != nil {
 		return fail("write", err)
 	}
-	if err := tmp.Chmod(0o755); err != nil {
+	if err := tmp.Chmod(mode); err != nil {
 		return fail("chmod", err)
 	}
 	if err := tmp.Sync(); err != nil {

@@ -638,8 +638,10 @@ every device.
   label the installed file will have. If the system will not run it there, the
   installed binary decides. If that one does run (a rule about file names), the
   new binary is tried under the real name and the old file is put back when it
-  fails. If that one cannot run there either (a `noexec` mount), nothing working
-  is at risk: the release is installed, with a warning that it was not tried.
+  fails. The old file is kept aside as a hard link, or as a copy with the same
+  bytes and mode where the filesystem has no hard links. If the installed binary
+  cannot run there either (a `noexec` mount), nothing working is at risk: the
+  release is installed, with a warning that it was not tried.
 - **The updater that is already installed does the update.** The first update to
   a release that has this check is made by the older updater, without it.
 
@@ -664,7 +666,10 @@ the device. The worker also posts it to `/ingest/heartbeat` as pipeline
 a day, and posts a success when the device recovers. That makes the
 `uploader_heartbeats` row of `marts_ops.pipeline_health` (and `/pipelines`) read
 `failing`, with the reason in `last_error`. The sixth report in a row, on the
-second day, also sends the push alert every failing uploader sends.
+second day, also sends the push alert every failing uploader sends. The report
+uses the same URL and token as `pdw heartbeat`, including the uploaders' `.env`.
+Heartbeats are signed with the ingest key, so a machine that holds only an issued
+CLI token cannot post one: there the refusal shows only in `pdw update --check`.
 
 Auto-update is skipped for local `dev` builds (so a hand-built binary is never
 clobbered), for the `update`/`version`/`help` commands, and whenever

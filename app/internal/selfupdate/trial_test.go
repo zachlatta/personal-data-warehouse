@@ -92,6 +92,40 @@ func TestABadReleaseTriedUnderTheRealNameIsTakenBackOut(t *testing.T) {
 	}
 }
 
+// Some filesystems have no hard links. Refusing there would refuse every
+// release to come as well, so the old binary is kept aside as a copy.
+func TestWithoutHardLinksTheOldBinaryIsKeptAsideAsACopy(t *testing.T) {
+	prev := linkFile
+	linkFile = func(from, to string) error {
+		return &os.LinkError{Op: "link", Old: from, New: to, Err: syscall.EPERM}
+	}
+	t.Cleanup(func() { linkFile = prev })
+	denyRunning(t, isTemp)
+
+	t.Run("a good release installs", func(t *testing.T) {
+		target, _ := seedTarget(t, oldScript)
+		warning, err := ApplyUpdate(target, newScript("v1.0.0-test"), "pdw-cli/v1.0.0-test")
+		if err != nil || warning != "" {
+			t.Fatalf("warning = %q, err = %v", warning, err)
+		}
+		onlyFile(t, target, string(newScript("v1.0.0-test")))
+	})
+	t.Run("a bad release is taken back out", func(t *testing.T) {
+		target, _ := seedTarget(t, oldScript)
+		if err := os.Chmod(target, 0o710); err != nil {
+			t.Fatal(err)
+		}
+		_, err := ApplyUpdate(target, []byte("#!/bin/sh\nexit 9\n"), "pdw-cli/v1.0.0-test")
+		var refused *RefusedError
+		if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "exited with status 9") {
+			t.Fatalf("err = %v", err)
+		}
+		if after := onlyFile(t, target, oldScript); after.Mode() != 0o710 {
+			t.Fatalf("mode = %v, want the old file's", after.Mode())
+		}
+	})
+}
+
 // On a noexec mount the installed binary does not run either, so there is
 // nothing to protect and refusing would pin the file to its version forever.
 func TestAPlaceThatRunsNothingInstallsAndSaysItWasNotTried(t *testing.T) {
