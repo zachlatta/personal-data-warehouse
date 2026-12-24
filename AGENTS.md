@@ -464,7 +464,9 @@ the batch is written. The error is persisted in `ops.timeline_sync_state` and su
 `failing` in `marts_ops.timeline_adapter_health`. The fail-loud engine rollout deliberately
 preserves the legacy generated SQL only for signature calculation, so removing the old
 `COALESCE(..., 'cc')` wrapper itself does **not** reset all adapter backfills; changing an
-adapter's actual classification expression still resets that adapter normally.
+adapter's actual classification expression still resets that adapter normally. The one
+exception is `targeted_rewalk_from_signatures`: a change proven to move only some stored rows
+re-walks just those, from the exact listed signature.
 
 ## Adding a warehouse source
 

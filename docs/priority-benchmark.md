@@ -148,7 +148,7 @@ held-message moderation notice are cc. These only demote what would be direct,
 and list or bulk mail in a thread Zach wrote in, and relays (GitHub, Docs), keep
 their tier.
 
-Four more kinds that would be direct are noise, the first two even in a thread Zach
+Ten more kinds that would be direct are noise, the first two even in a thread Zach
 wrote in:
 
 - **A monitoring alert**: the subject opens with an alert state (`[tool] WARNING:`,
@@ -159,8 +159,39 @@ wrote in:
   tier, and any request wording wins over the document's title.
 - **A newsletter**: a `List-Id` with one-click unsubscribe, unless Zach had already
   written in the thread. His forwarding it is not a conversation with it. One-click alone
-  is not enough (an invitation from a friend can carry it), nor is `Precedence: bulk`
-  once Zach has written in the thread (a help desk puts it on answers to a case).
+  is not enough (an invitation from a friend can carry it), nor is bare `Precedence: bulk`
+  (a help desk puts it on answers to a case).
+- **A bulk broadcast**: `Precedence: bulk` or `junk` paired with RFC 8058 one-click
+  unsubscribe (without `Precedence: list`), unless Zach wrote earlier or replied directly
+  to the sender in that thread.
+- **Automated booking and reservation notices**: routine booking, parking, rental, or
+  itinerary confirmations and reminders from a non-personal address that carry an
+  automated delivery signal (transactional/ESP headers, a bulk Gmail category, or a
+  booking role address). A human note with no mailer headers, a landlord or host, a
+  personal mailbox, a thread Zach engaged in, and any canceled, unconfirmed, or
+  payment-due booking stay direct. So does a trip that moved: a schedule or gate change,
+  a delay, or a new departure, arrival, pickup or check-in time. Policy text about what
+  might change ("if your flight is delayed", "times may change") does not count, nor does
+  an amendment that moves no time.
+- **Automated check-in reminders**: travel, rental, or hotel check-in prompts (such as
+  online or mobile check-in notices) delivered by booking or marketing software. Human
+  "just checking in" messages, meeting check-ins, and personal host instructions stay
+  direct.
+- **Automated usage and quota limit notices**: threshold warnings (for example, a
+  percentage of monthly quota reached) delivered via CRM/ESP headers or bulk categories,
+  even under an account representative's name or when forwarded. Impending suspension or
+  payment failures stay direct.
+- **Mass holiday mailings**: standalone holiday greeting subjects paired with a genuine
+  collective-audience signal (such as a group salutation or organizational sign-off) or
+  bulk headers. Personal holiday notes and plain cold pitches stay direct.
+- **Vendor policy notices**: a company telling all its customers that its own subprocessor
+  list, terms, privacy policy or data processing addendum changed. The subject names the
+  document, the text says "we" changed it or when it takes effect, and mass-mail software
+  sent it. A person writing about a contract or a policy stays direct, even from a `legal@`
+  address or through a sales tool: speaking as "I", asking a question, asking him to sign
+  or send something back, attaching a draft, offering a call or writing about "your policy"
+  all count as a person, and so does anyone Zach has written to more than once. A notice he
+  must accept or act on stays direct.
 - **Cold outreach that scripts its own opt-out**: a quoted list command to send back
   ("stop", "unsubscribe", "opt out", "remove me"), from a business address Zach has not
   written to twice, in a thread he has not written in.
@@ -169,7 +200,9 @@ All other cold outreach stays `direct` on purpose. A plain pitch and a first let
 stranger look the same to a rule, and losing the letter costs more. Inviting a "no thanks" or
 a "pass" is something real people write. A sales tool's unsubscribe footer or header is no
 signal either: the same tool carries a person's answer to Zach's own enquiry, sign-up,
-registration or introduction.
+registration or introduction. Mail that needs Zach to act today (requests to sign,
+canceled or unconfirmed bookings, a trip that moved, payment due or failed, impending
+account suspension) stays `direct`.
 
 A quote of Zach's post without an @-mention is people talking about
 him in public: cc on X, in posts and in notifications alike.

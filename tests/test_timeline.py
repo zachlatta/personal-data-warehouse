@@ -3428,12 +3428,12 @@ def _gmail_tiers(warehouse, messages: list[dict]) -> dict[str, str]:
         warehouse._command(
             "INSERT INTO @gmail_messages (account,message_id,thread_id,internal_date,from_address,subject,snippet,"
             "body_text,label_ids,to_addresses,cc_addresses,payload_json,synced_at)"
-            " VALUES ('z@x.test',%s,%s,%s,%s,%s,%s,%s,%s,ARRAY['z@x.test'],%s,%s,%s)",
+            " VALUES ('z@x.test',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (
                 message["id"], message.get("thread", message["id"]), message.get("at", _NOW), message["from"],
                 message["subject"], message.get("snippet", message.get("body", ""))[:200], message.get("body", ""),
-                message.get("labels", ["CATEGORY_PERSONAL"]), message.get("cc", []),
-                json.dumps({"payload": {"headers": headers}}), _NOW,
+                message.get("labels", ["CATEGORY_PERSONAL"]), message.get("to", ["z@x.test"]),
+                message.get("cc", []), json.dumps({"payload": {"headers": headers}}), _NOW,
             ),
         )
     engine = _engine(warehouse, adapters=[adapter_by_name("gmail_email")])
@@ -3623,6 +3623,621 @@ def test_an_answer_to_zachs_own_enquiry_stays_direct_whatever_sales_tool_sent_it
          "body": f"Hi Zach,\n\n{answer}\n\nRep\n\n{footer}", "headers": {"X-SalesLoft-Example": "1"}},
     ])
     assert tiers == {"answer": "direct"}
+
+
+def test_automated_booking_and_checkin_notices_are_noise_while_human_and_urgent_booking_mail_stays_direct(warehouse):
+    """Routine automated booking confirmations, parking reminders and check-in
+    prompts go to noise via general signals; personal notes, hosts/landlords,
+    threads Zach engaged in, and urgent cancellation/payment notices stay direct."""
+    later = _NOW + timedelta(hours=2)
+    earlier = _NOW - timedelta(hours=2)
+    messages = [
+        # Automated parking confirmations & reminders (including policy boilerplate)
+        {"id": "lot-confirm", "from": "garages@example-lots.test",
+         "subject": "North Garage Parking Confirmation",
+         "body": ("Parking pass issued for Lot B.\nReference: KITE9911\n"
+                  "Free cancellation up to 12 hours before arrival."),
+         "headers": {"X-Authentic-SMTP": "9001.1:4001"}},
+        {"id": "lot-reminder", "from": "garages@example-lots.test",
+         "subject": "Reminder: Parking Reservation for East Garage",
+         "body": "Upcoming pass reminder for Saturday morning. Bring your pass code.",
+         "headers": {"X-Authentic-SMTP": "9001.2:4001"}},
+        # Automated travel reminder and forwarded itinerary confirmation
+        {"id": "trip-reminder", "from": "desk@example-trips.test",
+         "subject": "Upcoming glider booking reminder #GLD9021",
+         "body": "Your upcoming trip is three days away. Review pickup instructions online.",
+         "headers": {"X-Mailer": "sendhtml"}},
+        {"id": "flight-confirm-fwd", "from": "bookings@example-carrier.test",
+         "subject": "Your booking confirmation PLANE77",
+         "body": "Ticket issued for reference PLANE77. Manage your itinerary online.",
+         "labels": ["CATEGORY_UPDATES"]},
+        _sent_by_zach("flight-confirm-fwd", to="colleague@example.com", at=later),
+        # Automated check-in reminders (including forwarded CATEGORY_UPDATES)
+        {"id": "car-checkin", "from": "booking@example-vehicles.test",
+         "subject": "Complete online check-in before arrival",
+         "body": "Mobile check-in is ready before arrival; skip the counter at the desk.",
+         "labels": ["CATEGORY_UPDATES"],
+         "headers": {"X-SFMC-Stack": "9", "List-Help": "<https://example-vehicles.test/prefs>"}},
+        _sent_by_zach("car-checkin", to="colleague@example.com", at=later),
+        {"id": "flight-checkin", "from": "checkin@example-carrier.test",
+         "subject": "Online check-in is now open for your trip",
+         "body": "Ready to check in for your flight and save your boarding pass.",
+         "headers": {"X-SES-Outgoing": "2026.02.02-1.2.3.4"}},
+        # MUST STAY DIRECT: urgent exceptions (passive, active, future, payment due)
+        {"id": "canceled-passive", "from": "booking@example-vehicles.test",
+         "subject": "Your booking has been canceled - Ref: PLANE77",
+         "body": "Your kayak reservation has been canceled. Contact our desk for options.",
+         "headers": {"X-SES-Outgoing": "2026.02.02-1.2.3.4"}},
+        {"id": "canceled-active", "from": "booking@example-vehicles.test",
+         "subject": "Booking update for Ref: CAR8811",
+         "body": "Our dispatch team had to cancel your reservation. Please pick another kayak.",
+         "headers": {"X-SES-Outgoing": "2026.02.02-1.2.3.4"}},
+        {"id": "payment-due-cancel", "from": "booking@example-stay.test",
+         "subject": "Reservation reminder: payment due today",
+         "body": "Your stay will be canceled tonight unless you pay the balance.",
+         "headers": {"X-SES-Outgoing": "2026.02.02-1.2.3.4"}},
+        {"id": "payment-deadline-lose", "from": "booking@example-stay.test",
+         "subject": "Booking reminder for Friday",
+         "body": "Please complete payment by 5pm or you will lose your reservation.",
+         "headers": {"X-SES-Outgoing": "2026.02.02-1.2.3.4"}},
+        {"id": "unable-to-confirm", "from": "desk@example-trips.test",
+         "subject": "Kayak booking reference notice #KYK4410",
+         "body": "We regret to inform you that we are unable to confirm your vehicle request.",
+         "headers": {"X-Mailer": "sendhtml"}},
+        {"id": "failed-payment", "from": "billing-desk@example-cover.test",
+         "subject": "Urgent: Update your payment card for account 4012",
+         "body": "Payment declined for your monthly plan. Please update your payment card today.",
+         "labels": ["CATEGORY_UPDATES"],
+         "headers": {"X-SFMC-Stack": "4", "List-Help": "<https://example-cover.test/prefs>"}},
+        _sent_by_zach("failed-payment", to="colleague@example.com", at=later),
+        # MUST STAY DIRECT: real people, lodges, landlords, hosts, engaged threads
+        {"id": "lodge-person", "from": "Robin <robin@example-lodge.test>",
+         "subject": "Cabin reservation confirmation",
+         "body": "Lovely chat about the cabin! Confirmation number: 48213. Let me know if you want extra firewood."},
+        {"id": "landlord-rental", "from": "Pat <pat@example-rentals.test>",
+         "subject": "Kiln rental confirmation",
+         "body": "Arrival date: June 3. I will meet you with the keys at the front porch."},
+        {"id": "person-personal-mb", "from": "sitter@gmail.com",
+         "subject": "Pet Boarding Reservation Confirmation",
+         "body": "We have space next week. Give me a call whenever you want to arrange drop-off."},
+        {"id": "inn-staff-note", "from": "desk@example-inn.test",
+         "subject": "Question about your check-in tonight",
+         "body": "Hi, we have an upstairs corner room open if you prefer a quieter floor."},
+        {"id": "host-door-code", "from": "alex@example-cabin.test",
+         "subject": "Your weekend stay details",
+         "body": "Welcome! The porch keypad code for check-in is 4829."},
+        {"id": "meeting-checkin", "from": "jordan@example-partner.test",
+         "subject": "Rocket club check-in",
+         "body": "Wanted to check in before we wrap up the schedule. Does Thursday work?"},
+        {"id": "thread-i-started", "from": "bookings@example-hall.test",
+         "subject": "Your hall reservation confirmation",
+         "body": "Reference HALL42 is confirmed per your earlier note.",
+         "headers": {"X-SES-Outgoing": "2026.02.02-1.2.3.4"}},
+        _sent_by_zach("thread-i-started", to="bookings@example-hall.test", at=earlier),
+        # Human concierge thread where Zach replied directly back to the sender
+        {"id": "concierge-replied", "from": "agent@concierge.example-card.test",
+         "subject": "Table Reservation Confirmation",
+         "body": "Good speaking with you earlier. They are booked at 7pm; would 8pm work instead?",
+         "labels": ["CATEGORY_UPDATES"]},
+        {"id": "zach-concierge-reply", "thread": "concierge-replied", "from": "Zach <z@x.test>",
+         "subject": "Re: Table Reservation Confirmation", "body": "8pm works great, thank you!",
+         "at": later, "labels": ["SENT"], "to": ["agent@concierge.example-card.test"]},
+    ]
+    tiers = _gmail_tiers(warehouse, messages)
+    assert {k: v for k, v in tiers.items() if not k.startswith("zach-")} == {
+        "lot-confirm": "noise",
+        "lot-reminder": "noise",
+        "trip-reminder": "noise",
+        "flight-confirm-fwd": "noise",
+        "car-checkin": "noise",
+        "flight-checkin": "noise",
+        "canceled-passive": "direct",
+        "canceled-active": "direct",
+        "payment-due-cancel": "direct",
+        "payment-deadline-lose": "direct",
+        "unable-to-confirm": "direct",
+        "failed-payment": "direct",
+        "lodge-person": "direct",
+        "landlord-rental": "direct",
+        "person-personal-mb": "direct",
+        "inn-staff-note": "direct",
+        "host-door-code": "direct",
+        "meeting-checkin": "direct",
+        "thread-i-started": "direct",
+        "concierge-replied": "direct",
+    }
+
+
+def test_a_changed_trip_stays_direct_while_policy_wording_about_changes_is_noise(warehouse):
+    """A booking notice saying a time, gate or schedule changed needs Zach to act,
+    so it stays direct. Text about what might change, how to change it, or an
+    amendment that moves no time leaves the routine notice in noise."""
+    changed = {
+        # (subject, body)
+        "now-departs": ("Your itinerary has been updated",
+                        "Your flight now departs at 6:10 AM instead of 9:45 AM on Friday."),
+        "time-has-changed": ("Booking updated: PLANE77",
+                             "Schedule change: your departure time has changed to 6:10 AM."),
+        "delayed-by": ("Reservation reminder: gate and time change", "Your flight is delayed by 3 hours."),
+        "new-departure-time": ("Schedule change for booking ref PLANE77", "New departure time 6:10 AM."),
+        # One wording each, under a subject that says nothing changed.
+        **{key: ("Your booking confirmation PLANE77", body) for key, body in {
+            "schedule-change": "There has been a schedule change to your glider trip.",
+            "schedule-has-changed": "The glider schedule has changed.",
+            "been-delayed": "Unfortunately the glider has been delayed until 8 PM.",
+            "will-be-delayed": "Glider 77 will be delayed by an hour.",
+            "glider-delayed": "Flight 77 delayed until 8 PM.",
+            "rescheduled": "Your glider was rescheduled for Sunday.",
+            "we-rescheduled": "We've rescheduled your glider ride.",
+            "had-to-reschedule": "The pilot had to reschedule the glider ride.",
+            "arrival-changed": "The arrival time was changed to 7:20 PM.",
+            "pickup-moved": "Your pickup time has been moved to 4 PM.",
+            "pickup-moved-clock": "Your pickup has moved to 4 PM.",
+            "checkin-now": "Your check-in time is now 5 PM.",
+            "checkin-new": "Please note the new check-in time: 5 PM.",
+            "revised-pickup": "Revised pick-up time: 4 PM at the hangar.",
+            "changed-your-time": "The pilot changed your departure time to noon.",
+            "gate-change": "Gate change: walk to B12.",
+            "gate-has-changed": "Your gate has changed to B12.",
+            "new-gate": "The new gate is B12.",
+            "now-leaves": "The glider now leaves at noon.",
+            "now-arrives": "The glider now arrives at noon.",
+            "will-now-depart": "The glider will now depart at noon.",
+            "pickup-changed-clock": "Your pickup changed from 2:30 PM to 4 PM.",
+            "scheduled-time": "Your new scheduled\ndeparture time is noon.",
+            "new-time": "New time: 4 PM at the hangar.",
+            "departure-is-now": "Glider departure is now 6:10 AM.",
+            "will-change-to": "The glider ride will change to 6:10 AM.",
+            "gate-is-now": "Your gate is now B12.",
+            "instead-of": "The glider takes off at 6:10 AM instead of 9:45 AM.",
+            # Policy wording beside a real change does not hide the change.
+            "policy-then-change": "Glider times may change. If the wind is delayed, wait in the hangar.\n"
+                                  "Your glider now departs at noon.",
+            "condition-then-change": "If you still want to fly, your new departure time is noon.",
+            "condition-without-comma": "If you fly with us tomorrow your glider now departs at noon.",
+            "condition-line-then-change": "Fold the kites if needed\nNew departure time 6:10 AM",
+            # "Allow extra time" is advice around a change, not a fare rule.
+            "allow-as-delayed": "Please allow extra time as your glider flight is delayed by 3 hours.",
+            "allow-because-moved": "Please allow extra time because your glider pickup time has changed.",
+            "fare-allows-because": "Your fare allows a free kite swap because your glider is delayed until noon.",
+            "will-notify-because": "We will notify you of a kite swap because your glider is delayed until noon.",
+            # The change named first, or the trip part without the word "time".
+            "change-to-schedule": "There has been a change to your flight schedule, glider friend.",
+            "change-to-schedule-times": "There has been a change to your flight schedule\n"
+                                        "Glider out: 6:10 AM Friday\nGlider back: 9:15 AM Friday",
+            "change-to-time": "There is a change to your departure time from the hangar.",
+            "changes-to-time": "The pilot had to make changes to your pickup time.",
+            "delay-to-flight": "There is a delay to your flight over the kite field.",
+            "flight-delay": "Flight delay: PLANE77 glides out at 8 PM.",
+            "departure-has-changed": "Your glider flight departure has changed.",
+            "checkin-has-changed": "The hangar check-in has changed.",
+            "flight-moved-to": "Your flight has been moved to Saturday with the gliders.",
+            "booking-moved-to": "Your booking has been moved to Saturday with the gliders.",
+        }.items()},
+    }
+    routine = {
+        "amendment": ("Your booking has been updated - Ref: PLANE77",
+                      "We completed the adjustment you requested for your glider rental."),
+        "reference-changed": ("Your booking has been updated - Ref: PLANE77",
+                              "The kite code on your booking has changed."),
+        **{key: ("Your booking confirmation PLANE77", body) for key, body in {
+            "changes-free": "Glider changes are free until Thursday noon.",
+            "times-may": "Glider departure times may change with the wind.",
+            "subject-to-change": "Your departure time and gate are subject to change.",
+            "if-delayed": "The hangar stays open if your glider is delayed.",
+            "if-delayed-wrapped": "The hangar stays open late if your\nglider is delayed by the wind.",
+            "if-list": "If your glider is late, delayed, or rescheduled, visit the hangar.",
+            "in-the-event": "In the event of a schedule change, visit the hangar.",
+            "any-change": "The pilot will text you about any schedule change.",
+            "may-be-delayed": "Gliders may be delayed by wind.",
+            "that-are-delayed": "Kites are lent out for gliders that are delayed.",
+            "is-it-delayed": "Has your glider been delayed? Visit the hangar.",
+            "can-be-rescheduled": "Glider rides can be rescheduled up to noon on Thursday.",
+            "when-changed": "The hangar board shows when your gate has changed.",
+            "pick-new-time": "Open the hangar page to choose a new departure time.",
+            "free-change": "Your ticket has one free time change until Thursday.",
+            "change-is-free": "A schedule change is free until Thursday.",
+            "checkin-time-open": "The check-in time is now open for booking.",
+            "change-fee": "The schedule change fee is two kites.",
+            "plain-times": "Departure time: 9:45 AM. Arrival time: 11:30 AM. Gate: B12.",
+            "gate-code": "Your new gate code for the hangar is 4829.",
+            "changes-to-reservation": "Changes to your reservation: we understand kite plans change.",
+            "need-to-make-changes": "Visit the hangar if you need to make changes to your trip by glider.",
+            "online-changes": "You can make a change to your departure time at the hangar.",
+            "change-costs": "A change to your departure time costs two kites.",
+            "liability-for-delay": "The hangar accepts no liability for delay or lost kites.",
+            "liability-for-flight-delay": "The hangar accepts no liability for flight delay or lost kites.",
+            "delay-cover": "Add flight delay insurance for two kites.",
+            "fare-allows": "Your glider fare allows a schedule change until Thursday.",
+            "allows-changes": "The hangar allows free time changes until Thursday.",
+            "will-notify": "We will notify you of a schedule change by kite.",
+            "not-responsible": "The hangar is not responsible for a schedule change.",
+            "moved-to-account": "Your booking has been moved to your hangar account.",
+        }.items()},
+    }
+    headers = {"X-SES-Outgoing": "2026.02.02-1.2.3.4"}
+    messages = [
+        {"id": key, "from": "desk@example-gliders.test", "subject": subject, "body": body, "headers": headers}
+        for key, (subject, body) in {**changed, **routine}.items()
+    ]
+    # The check-in rule shares the guard.
+    for key, body in {"checkin-delayed": "Your glider is delayed by 2 hours.",
+                      "checkin-routine": "The hangar stays open if your glider is delayed."}.items():
+        messages.append({"id": key, "from": "desk@example-gliders.test", "headers": headers,
+                         "subject": "Online check-in is now open for your trip", "body": body})
+    assert _gmail_tiers(warehouse, messages) == {
+        **dict.fromkeys([*changed, "checkin-delayed"], "direct"),
+        **dict.fromkeys([*routine, "checkin-routine"], "noise"),
+    }
+
+
+def test_automated_usage_limit_and_mass_holiday_mailings_are_noise_while_human_notes_stay_direct(warehouse):
+    """Automated usage-limit notices and mass holiday/bulk mailings go to noise;
+    personal holiday notes, plain pitches, grants, impending suspensions, and
+    direct replies to senders stay direct."""
+    later = _NOW + timedelta(hours=1)
+    one_click = {
+        "List-Unsubscribe": "<https://example-bulk.test/u>",
+        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+    }
+    messages = [
+        # Automated usage limit notice sent under a rep's name via CRM and forwarded
+        {"id": "usage-limit-fwd", "from": "Taylor Rep <taylor@example-pipe.test>",
+         "subject": "Notice: 95% of monthly quota used on ExamplePipe",
+         "body": "Hello, your workspace has reached 95% of its monthly workflow quota.",
+         "labels": ["CATEGORY_UPDATES"],
+         "headers": {"Feedback-ID": "abc:def:ghi:HubSpot", "X-HS-Cid": "cid-456"}},
+        _sent_by_zach("usage-limit-fwd", to="teammate@example.com", at=later),
+        {"id": "quota-alert", "from": "cloud@example-cloud.test",
+         "subject": "Quota alert: 90% of your API limit reached",
+         "body": "Your project has exceeded its monthly API allowance.",
+         "headers": {"X-SES-Outgoing": "2026.02.02-1.2.3.4"}},
+        # Mass holiday mailing with collective audience salutation/sign-off (no bulk headers)
+        {"id": "mass-holiday", "from": "Morgan <morgan@example-guild.test>",
+         "subject": "Happy Holidays from Example Guild",
+         "body": "Dear valued partners,\n\nWarm seasonal wishes from all of us at Example Guild!"},
+        {"id": "mass-holiday-bulk", "from": "Team <team@example-studio.test>",
+         "subject": "Season's Greetings!",
+         "body": "Warmest wishes for the winter season.",
+         "headers": {"List-Unsubscribe": "<https://example-studio.test/unsub>"}},
+        # Forwarded bulk broadcast (Precedence: bulk + One-Click)
+        {"id": "bulk-promo-fwd", "from": "hi@example-card.test",
+         "subject": "Seasonal partner offer ends Friday",
+         "body": "Claim your partner credit before the end of the month.",
+         "labels": ["CATEGORY_PROMOTIONS"],
+         "headers": {**one_click, "Precedence": "bulk"}},
+        _sent_by_zach("bulk-promo-fwd", to="teammate@example.com", at=later),
+        # Regression (Blocker #4): existing List-Id + one-click newsletter stays
+        # noise even when its body mentions a cancellation (never promoted to direct).
+        {"id": "newsletter-mentions-cancel", "from": "digest@example-news.test",
+         "subject": "Weekly theater roundup",
+         "body": "The big show was canceled this week due to weather.",
+         "headers": {**one_click, "List-Id": "Weekly Roundup <news.example-news.test>"}},
+        _sent_by_zach("newsletter-mentions-cancel", to="teammate@example.com", at=later),
+        # MUST STAY DIRECT:
+        {"id": "friend-holiday-place", "from": "Sam <sam@example-friends.test>",
+         "subject": "Happy Holidays from Brattleboro",
+         "body": "Hope the snowpack on Mount Mansfield is holding up — we should ski in January!"},
+        {"id": "personal-holiday", "from": "Colleague <colleague@example-partner.test>",
+         "subject": "Happy Holidays, moonbase pal!",
+         "body": "Hi Zach, hope you get a good rest over the break. Let's catch up in January!"},
+        {"id": "holiday-cold-pitch", "from": "Sales Rep <rep@example-vendor.test>",
+         "subject": "Happy New Year, moonbase pal!",
+         "body": "Hi Zach, we help organizations modernize their directory. Open to a quick call?"},
+        {"id": "grant-dear-friends", "from": "Officer <officer@example-foundation.test>",
+         "subject": "Fellowship award discussion",
+         "body": "Dear Friends, we would like to discuss a fellowship award with your team next week."},
+        {"id": "limit-will-suspend", "from": "cloud@example-cloud.test",
+         "subject": "Usage limit reached",
+         "body": "Service will be suspended today unless you upgrade your plan.",
+         "headers": {"X-SES-Outgoing": "2026.02.02-1.2.3.4"}},
+        {"id": "account-suspended", "from": "trust@example-host.test",
+         "subject": "Account suspended after usage review",
+         "body": "Your account has been suspended due to unusual activity. Please respond today.",
+         "labels": ["CATEGORY_UPDATES"],
+         "headers": {"X-SES-Outgoing": "2026.02.02-1.2.3.4"}},
+        _sent_by_zach("account-suspended", to="teammate@example.com", at=later),
+        {"id": "human-usage-pitch", "from": "Founder <founder@example-metrics.test>",
+         "subject": "Quick idea on API usage",
+         "body": "Hi Zach, saw your open-source project and noticed usage is growing fast. Worth chatting?"},
+    ]
+    tiers = _gmail_tiers(warehouse, messages)
+    assert {k: v for k, v in tiers.items() if not k.startswith("zach-")} == {
+        "usage-limit-fwd": "noise",
+        "quota-alert": "noise",
+        "mass-holiday": "noise",
+        "mass-holiday-bulk": "noise",
+        "bulk-promo-fwd": "noise",
+        "newsletter-mentions-cancel": "noise",
+        "friend-holiday-place": "direct",
+        "personal-holiday": "direct",
+        "holiday-cold-pitch": "direct",
+        "grant-dear-friends": "direct",
+        "limit-will-suspend": "direct",
+        "account-suspended": "direct",
+        "human-usage-pitch": "direct",
+    }
+
+
+def test_vendor_policy_notices_are_noise_while_a_person_writing_about_a_policy_stays_direct(warehouse):
+    """A vendor announcing a change to its own legal documents through mail
+    software goes to noise. A person writing about a contract or a policy stays
+    direct, with or without a sales tool, and so does a notice that needs him."""
+    earlier = _NOW - timedelta(hours=1)
+    mailer = {"Feedback-ID": "example-cloud:1:2:Mailer"}
+    messages = [
+        {"id": "subprocessor", "from": "hello-team@example-cloud.test",
+         "subject": "Changes to the ExampleCloud subprocessor list",
+         "body": ("We are adding a vendor to our list of subprocessors.\nNew entry: Example Queue\n"
+                  "Starts on: March 3\nThe full list lives at https://example-cloud.test/vendors."),
+         "headers": mailer},
+        {"id": "privacy-marketo", "from": "privacy@example-charts.test",
+         "subject": "We've changed our Privacy Notice",
+         "body": "Hi Zach, the short version: shorter sentences and a new section on cookies.",
+         "headers": {"X-MarketoID": "000-EXA-000:1:2"}},
+        {"id": "terms-eloqua", "from": "crew@example-phones.test",
+         "subject": "ExamplePhones: revised Terms of Use and Acceptable Use Policy",
+         "body": "The revised terms take effect on May 9. No action is required from any pilot.",
+         "headers": {"X-elqPod": "0x00"}},
+        {"id": "dpa-ses", "from": "crew@example-mapper.test",
+         "subject": "Upcoming changes to our Data Processing Addendum",
+         "body": "We will be revising our Data Processing Addendum on June 6 for every customer.",
+         "headers": {"X-SES-Outgoing": "2026.02.02-1.2.3.4"}},
+        {"id": "notice-my-link", "from": "crew@example-mapper.test",
+         "subject": "Upcoming changes to our Data Processing Addendum",
+         "body": ("We will be revising our Data Processing Addendum on June 6 for every mapper. "
+                  "Read it at https://example-mapper.test/my/legal. "
+                  "If you have any concerns, write to maps@example-mapper.test."),
+         "headers": mailer},
+        # MUST STAY DIRECT: people, by their own mail client
+        {"id": "person-dpa", "from": "Robin <robin@example-partner.test>",
+         "subject": "Updated data processing agreement",
+         "body": "We have updated our data processing agreement with the clause on student records. Does it work for the robot clubs?"},
+        {"id": "person-legal-desk", "from": "legal@example-partner.test",
+         "subject": "Changes to our moonbase terms of service",
+         "body": "We have changed our terms of service so your clubs can sign up. Tell us if section 4 is a problem."},
+        {"id": "person-question", "from": "Parent <parent@gmail.com>",
+         "subject": "Question on your privacy policy and subprocessors",
+         "body": "Which subprocessors see my kid's address?"},
+        # MUST STAY DIRECT: people whose sales or practice tool stamps their mail
+        {"id": "rep-crm-draft", "from": "Taylor <taylor@example-vendor.test>",
+         "subject": "Updated DPA for the pilot",
+         "body": "Hi Zach, we have updated our DPA with the edits you asked for. The redline is attached.",
+         "headers": {**mailer, "X-HS-Cid": "hs-1"}},
+        {"id": "rep-crm-first-person", "from": "Taylor <taylor@example-vendor.test>",
+         "subject": "Changes to our moonbase terms of service",
+         "body": "I wanted to walk you through it before we change our moonbase terms of service in the fall.",
+         "headers": {**mailer, "X-HS-Cid": "hs-2"}},
+        {"id": "rep-crm-asks", "from": "Taylor <taylor@example-vendor.test>",
+         "subject": "New subprocessor for the pilot",
+         "body": "We are adding a subprocessor to our list for the pilot. Would you be fine with that?",
+         "headers": {**mailer, "X-HS-Cid": "hs-3"}},
+        {"id": "rep-crm-offers-call", "from": "Taylor <taylor@example-vendor.test>",
+         "subject": "Changes to our moonbase terms of service",
+         "body": "We are changing our moonbase terms of service in the fall. Happy to go over it with your team.",
+         "headers": {**mailer, "X-HS-Cid": "hs-4"}},
+        *({"id": f"rep-crm-{key}", "from": "Robin <robin@example-partner.test>",
+           "subject": "Updated DPA for the moonbase",
+           "body": f"Hi Zach, we have updated our moonbase DPA. {ask} Robin", "headers": mailer}
+          for key, ask in {
+              "i-need": "I need the kite page back by Friday.",
+              "i-can": "I can mail the old kite page too.",
+              "call-me": "Call me if section 4 grounds the kites.",
+              "email-me": "Just email me when the kites land.",
+              "tell-me": "Tell me if section 4 grounds the kites.",
+              "please-sign": "Please sign it when the kites land.",
+              "please-review-send": "Please review and\nsend the kite page over.",
+              "please-section-send": "Please read section 4 and send over any kite edits.",
+              "please-return": "Please return it with the kites.",
+              "please-approve": "Please read, then approve the kite page.",
+              "send-back": "Read the kite page and send it back.",
+              "any-thoughts": "It covers your kite pilots now. Any thoughts on the kites?",
+              "any-concerns": "Any concerns about the kite page?",
+          }.items()),
+        {"id": "counsel-his-policy", "from": "Counsel <counsel@example-law.test>",
+         "subject": "Revised privacy policy",
+         "body": "We have revised your privacy policy for the new site. It takes effect when the board approves it.",
+         "headers": mailer},
+        {"id": "known-rep", "from": "rep@example-known.test",
+         "subject": "Changes to our moonbase terms of service",
+         "body": "We are changing our terms of service on July 7.",
+         "headers": mailer},
+        *({"id": f"zach-to-rep-{n}", "from": "Zach <z@x.test>", "subject": f"Pilot note {n}", "at": earlier,
+           "labels": ["SENT"], "to": ["rep@example-known.test"]} for n in (1, 2)),
+        # MUST STAY DIRECT: the notice needs him
+        {"id": "must-accept", "from": "crew@example-host.test",
+         "subject": "We've updated our moonbase Terms of Service",
+         "body": "We have updated our moonbase Terms of Service. You must accept them by tonight to keep access.",
+         "headers": mailer},
+        *({"id": f"must-{key}", "from": "crew@example-host.test",
+           "subject": "We've updated our moonbase Terms of Service",
+           "body": f"We have updated our moonbase Terms of Service. {ask}", "headers": mailer}
+          for key, ask in {
+              "please-accept": "Please accept the moonbase terms by Friday.",
+              "please-agree": "Please agree to the moonbase terms by Friday.",
+              "keep-your": "Tick the moonbase box by Friday to keep your rover.",
+              "lose-access": "Rovers without a tick by June 1 will lose\naccess.",
+              "havent-accepted": "Rovers that haven't accepted by June 1 will be parked.",
+              "not-accepted": "Rovers that have not accepted by June 1 will be parked.",
+          }.items()),
+        {"id": "action-required", "from": "crew@example-host.test",
+         "subject": "Action required: changes to our Terms of Service",
+         "body": "We are changing our Terms of Service this week.", "headers": mailer},
+        {"id": "will-suspend", "from": "crew@example-host.test",
+         "subject": "We've updated our Acceptable Use Policy",
+         "body": "We have updated our Acceptable Use Policy and your account will be suspended on Friday.",
+         "headers": mailer},
+        # MUST STAY DIRECT: "policy" and "agreement" that are not a vendor's own legal page
+        {"id": "insurance", "from": "broker@example-insure.test",
+         "subject": "Update to the club liability policy",
+         "body": "We have updated the liability policy to add the summer event.", "headers": mailer},
+        {"id": "grant", "from": "officer@example-foundation.test",
+         "subject": "Revised grant agreement", "body": "We have revised the grant agreement dates.",
+         "headers": mailer},
+    ]
+    tiers = _gmail_tiers(warehouse, messages)
+    noise = {"subprocessor", "privacy-marketo", "terms-eloqua", "dpa-ses", "notice-my-link"}
+    assert {k: v for k, v in tiers.items() if not k.startswith("zach-")} == {
+        m["id"]: "noise" if m["id"] in noise else "direct"
+        for m in messages if m["from"] != "Zach <z@x.test>"
+    }
+
+
+def test_an_automated_notice_with_list_headers_is_noise_and_other_list_mail_stays_cc(warehouse):
+    """The automated-notice branch is read before the list/system-notice one."""
+    headers = {"List-Id": "<notices.example-lots.test>", "Auto-Submitted": "auto-generated"}
+    tiers = _gmail_tiers(warehouse, [
+        {"id": "booking", "from": "garages@example-lots.test", "subject": "North Garage Parking Confirmation",
+         "body": "Parking pass issued for Lot B.", "headers": headers},
+        {"id": "announcement", "from": "garages@example-lots.test", "subject": "North Garage gets a new roof",
+         "body": "Work starts in spring.", "headers": headers},
+    ])
+    assert tiers == {"booking": "noise", "announcement": "cc"}
+
+
+def test_targeted_direct_rewalk_only_walks_direct_rows_resumes_and_survives_orphans(warehouse):
+    """Upgrading from a listed completed signature re-walks only `direct` rows,
+    resumes across ticks, does not terminate early on an orphaned timeline row,
+    and falls back to full backfill from an unknown signature."""
+    _ensure_all_source_tables(warehouse)
+    adapter = adapter_by_name("gmail_email")
+    old_sig = adapter.targeted_rewalk_from_signatures[0]
+    new_sig = adapter_definition_signature(adapter)
+    assert old_sig != new_sig
+
+    # Seed 3 source emails: human direct, mass holiday (previously direct), noise.
+    rows = [
+        ("m-human", _NOW, "Friend <friend@example.com>", "Dumplings?", "Want to fold dumplings on Sunday?", ["CATEGORY_PERSONAL"], "direct"),
+        ("m-holiday", _NOW - timedelta(hours=2), "Morgan <morgan@example-guild.test>",
+         "Happy Holidays from Example Guild",
+         "Dear valued partners, warm seasonal wishes from all of us at Example Guild!",
+         ["CATEGORY_PERSONAL"], "direct"),
+        ("m-noise", _NOW - timedelta(hours=3), "noreply@example-shop.test", "Sale", "50% off", ["CATEGORY_PROMOTIONS"], "noise"),
+    ]
+    for msg_id, at, sender, subject, body, labels, old_tier in rows:
+        warehouse._command(
+            "INSERT INTO @gmail_messages (account,message_id,thread_id,internal_date,from_address,subject,snippet,"
+            "body_text,label_ids,to_addresses,payload_json,synced_at) "
+            "VALUES ('z@x.test',%s,%s,%s,%s,%s,%s,%s,%s,ARRAY['z@x.test'],'{}',%s)",
+            (msg_id, msg_id, at, sender, subject, body[:200], body, labels, at),
+        )
+        warehouse._command(
+            "INSERT INTO @timeline_events (adapter,event_id,source,kind,priority,occurred_at,source_table,source_pk,ingest_ts) "
+            "VALUES ('gmail_email',%s,'gmail','email',%s,%s,'gmail_messages',%s::jsonb,%s)",
+            (f"z@x.test|{msg_id}", old_tier, at, json.dumps({"account": "z@x.test", "message_id": msg_id}), at),
+        )
+    # Also seed an orphaned `direct` row between m-human and m-holiday (no
+    # corresponding base_gmail.messages row) to prove inner-page completion does
+    # not end the walk early before reaching m-holiday.
+    orphan_at = _NOW - timedelta(hours=1)
+    warehouse._command(
+        "INSERT INTO @timeline_events (adapter,event_id,source,kind,priority,occurred_at,source_table,source_pk,ingest_ts) "
+        "VALUES ('gmail_email','z@x.test|m-orphan','gmail','email','direct',%s,'gmail_messages',%s::jsonb,%s)",
+        (orphan_at, json.dumps({"account": "z@x.test", "message_id": "m-orphan"}), orphan_at),
+    )
+    warehouse._command(
+        "INSERT INTO @timeline_sync_state (adapter,backfill_cursor_event_ts,backfill_cursor_event_id,backfill_done,"
+        "watermark_ingest_ts,watermark_event_id,adapter_signature,last_reconcile_at) "
+        "VALUES ('gmail_email',%s,'',1,%s,'',%s,%s)",
+        (_NOW - timedelta(days=1), _NOW + timedelta(hours=1), old_sig, _NOW),
+    )
+
+    # Tick 1 with batch_size=2 and backfill_max_seconds=0 transitions into
+    # targeted mode and persists targeted:<new_sig>.
+    engine = _engine(warehouse, adapters=[adapter], batch_size=2)
+    try:
+        stats0 = engine.run(backfill_max_seconds=0)
+        assert stats0[0].backfill_rows == 0
+        state0 = warehouse._query_dicts(
+            "SELECT backfill_done, adapter_signature, backfill_rows "
+            "FROM @timeline_sync_state WHERE adapter = 'gmail_email'"
+        )[0]
+        assert state0["backfill_done"] == 0
+        assert state0["adapter_signature"] == f"targeted:{new_sig}"
+
+        # Batch 1 pages [m-human, m-orphan] (len(page)==2 == limit), joins only
+        # 1 source row (m-human), yet MUST NOT mark backfill_done because the
+        # inner page was full.
+        state = engine._load_state(adapter)
+        assert state.targeted_rewalk is True
+        assert engine._run_backfill_batch(adapter, state) == 1
+        assert state.backfill_done is False
+        state1 = warehouse._query_dicts(
+            "SELECT backfill_done, adapter_signature, backfill_rows "
+            "FROM @timeline_sync_state WHERE adapter = 'gmail_email'"
+        )[0]
+        assert state1["backfill_done"] == 0
+        assert state1["adapter_signature"] == f"targeted:{new_sig}"
+        assert state1["backfill_rows"] == 1
+    finally:
+        engine.close()
+
+    # Tick 2 (fresh engine): resumes targeted:<new_sig>, reaches m-holiday,
+    # demotes it to noise, and never touches m-noise.
+    engine2 = _engine(warehouse, adapters=[adapter], batch_size=2)
+    try:
+        stats2 = engine2.run()
+        assert stats2[0].backfill_done is True
+        state2 = warehouse._query_dicts(
+            "SELECT backfill_done, adapter_signature, backfill_rows "
+            "FROM @timeline_sync_state WHERE adapter = 'gmail_email'"
+        )[0]
+        assert state2["backfill_done"] == 1
+        assert state2["adapter_signature"] == new_sig
+        # Only the 2 live direct rows were upserted, never the noise row.
+        assert state2["backfill_rows"] == 2
+    finally:
+        engine2.close()
+
+    tiers = dict(warehouse._query("SELECT event_id, priority::text FROM @timeline_events WHERE adapter = 'gmail_email'"))
+    assert tiers == {
+        "z@x.test|m-human": "direct",
+        "z@x.test|m-orphan": "direct",
+        "z@x.test|m-holiday": "noise",
+        "z@x.test|m-noise": "noise",
+    }
+
+    # Upgrading from an unknown signature must still do a full backfill across all 3 source rows.
+    warehouse._command(
+        "UPDATE @timeline_sync_state SET adapter_signature = 'unknown-old-sig', backfill_rows = 0, backfill_done = 1 "
+        "WHERE adapter = 'gmail_email'"
+    )
+    engine3 = _engine(warehouse, adapters=[adapter])
+    try:
+        stats3 = engine3.run()
+        assert stats3[0].backfill_done is True
+        assert stats3[0].backfill_rows == 3
+    finally:
+        engine3.close()
+
+
+def test_gmail_targeted_rewalk_is_pinned_to_the_change_it_was_proven_for():
+    """Walking only `direct` rows was proven for one step between two signatures.
+
+    If this fails, the gmail SQL changed again. A database still on the listed
+    signature would then skip every non-direct row the new change moves. Replay
+    the stored rows of the other tiers and pin the new signature here, or empty
+    `_GMAIL_DIRECT_ONLY_REWALK_FROM_SIGNATURES` to take the full re-walk.
+    """
+    adapter = adapter_by_name("gmail_email")
+    if adapter.targeted_rewalk_from_signatures:
+        assert adapter_definition_signature(adapter) == (
+            "28060fdb0ddf749c4e0b6c3a1936b1d540b7d74c4a64db04fa8be4dd4da9f3e6"
+        )
+
+
+def test_targeted_rewalk_config_does_not_alter_adapter_signature():
+    from dataclasses import replace
+
+    adapter = adapter_by_name("gmail_email")
+    baseline = adapter_definition_signature(adapter)
+    mutated = replace(
+        adapter,
+        targeted_rewalk_from_signatures=(),
+        targeted_rewalk_page_sql="",
+        targeted_rewalk_sql="",
+    )
+    assert adapter_definition_signature(mutated) == baseline
 
 
 def test_an_x_reread_that_only_moves_engagement_counts_does_not_bump_seq(warehouse):

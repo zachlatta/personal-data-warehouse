@@ -437,3 +437,126 @@ def test_each_independent_precision_sample_must_meet_its_floor(warehouse):
     assert row["accuracy"] > 0.9 and row["self_precision"] > 0.9
     assert row["gold_self_recall"] == 1 and row["precision_sample_count"] == 12
     assert row["status"] == "failing"  # Second independent cohort scores only 1/2.
+
+
+def test_gmail_direct_demotion_synthetic_benchmark_cases(warehouse):
+    """Synthetic labeled benchmark cases for the five automated/bulk noise
+    categories and the must-stay-direct categories, verified through both
+    TimelineSyncEngine and proposed_sql."""
+    from datetime import timedelta
+    from tests.test_timeline import _NOW, _gmail_tiers, _sent_by_zach
+
+    later = _NOW + timedelta(hours=1)
+    cases = [
+        # Five automated/bulk categories -> noise
+        ("bm-parking", "noise", {
+            "id": "bm-parking", "from": "garages@example-lots.test",
+            "subject": "Reminder: Parking Reservation for West Garage",
+            "body": "Parking pass issued for Lot C. Free cancellation up to 12 hours before arrival.",
+            "headers": {"X-Authentic-SMTP": "2001.1:3001"},
+        }),
+        ("bm-checkin", "noise", {
+            "id": "bm-checkin", "from": "booking@example-vehicles.test",
+            "subject": "Complete online check-in before arrival",
+            "body": "Mobile check-in is ready before arrival; skip the counter at the desk.",
+            "labels": ["CATEGORY_UPDATES"],
+            "headers": {"X-SFMC-Stack": "7", "List-Help": "<https://example-vehicles.test/prefs>"},
+        }),
+        ("bm-usage-limit", "noise", {
+            "id": "bm-usage-limit", "from": "Taylor Rep <taylor@example-pipe.test>",
+            "subject": "Notice: 95% of monthly quota used on ExamplePipe",
+            "body": "Hello, your workspace has reached 95% of its monthly workflow quota.",
+            "labels": ["CATEGORY_UPDATES"],
+            "headers": {"Feedback-ID": "x:y:z:HubSpot", "X-HS-Cid": "hs-999"},
+        }),
+        ("bm-mass-holiday", "noise", {
+            "id": "bm-mass-holiday", "from": "Casey Partner <casey@example-guild.test>",
+            "subject": "Happy Holidays from Example Guild",
+            "body": "Dear valued partners,\nWarm seasonal wishes from all of us at Example Guild!",
+        }),
+        ("bm-vendor-subprocessor", "noise", {
+            "id": "bm-vendor-subprocessor", "from": "hello-team@example-cloud.test",
+            "subject": "Changes to the ExampleCloud subprocessor list",
+            "body": "We are adding a vendor to our list of subprocessors. New entry: Example Queue.",
+            "headers": {"Feedback-ID": "example-cloud:1:2:Mailer"},
+        }),
+        ("bm-vendor-terms", "noise", {
+            "id": "bm-vendor-terms", "from": "crew@example-phones.test",
+            "subject": "ExamplePhones: revised Terms of Use and Privacy Notice",
+            "body": "The revised terms take effect on May 9. No action is required from any pilot.",
+            "headers": {"X-SES-Outgoing": "2026.02.02-1.2.3.4"},
+        }),
+        # Must stay direct
+        ("bm-person-contract", "direct", {
+            "id": "bm-person-contract", "from": "Robin <robin@example-partner.test>",
+            "subject": "Updated data processing agreement",
+            "body": "We have updated our data processing agreement with the clause on student records. Does it work for the robot clubs?",
+        }),
+        ("bm-person-policy-crm", "direct", {
+            "id": "bm-person-policy-crm", "from": "Taylor <taylor@example-vendor.test>",
+            "subject": "Changes to our moonbase terms of service",
+            "body": "I wanted to walk you through it before we change our moonbase terms of service in the fall.",
+            "headers": {"Feedback-ID": "x:y:z:HubSpot", "X-HS-Cid": "hs-2"},
+        }),
+        ("bm-sign-request", "direct", {
+            "id": "bm-sign-request", "from": "Sender via DocuSign <dse_na1@docusign.net>",
+            "subject": "Reminder: Please DocuSign: Example Grant Agreement",
+            "body": "Example Sender sent you a document to review and sign.",
+            "labels": ["CATEGORY_UPDATES"],
+            "headers": {"X-SES-Outgoing": "2026.02.02-1.2.3.4"},
+        }),
+        ("bm-cold-pitch", "direct", {
+            "id": "bm-cold-pitch", "from": "Pat <pat@example-agency.test>",
+            "subject": "Quick idea for your workshops",
+            "body": "Hi Zach, we organize hardware workshops for students. Open to a quick chat?",
+        }),
+        ("bm-human-booking", "direct", {
+            "id": "bm-human-booking", "from": "sitter@gmail.com",
+            "subject": "Pet Boarding Reservation Confirmation",
+            "body": "We have space next week. Give me a call whenever you want to arrange drop-off.",
+        }),
+        ("bm-host-landlord", "direct", {
+            "id": "bm-host-landlord", "from": "pat@example-rentals.test",
+            "subject": "Kiln rental confirmation",
+            "body": "Arrival date: June 3. I will meet you with the keys at the front porch.",
+        }),
+        ("bm-canceled-booking", "direct", {
+            "id": "bm-canceled-booking", "from": "booking@example-vehicles.test",
+            "subject": "Booking update for Ref: CAR8811",
+            "body": "Our dispatch team had to cancel your reservation. Please pick another kayak.",
+            "labels": ["CATEGORY_UPDATES"],
+            "headers": {"X-SES-Outgoing": "2026.02.02-1.2.3.4"},
+        }),
+        ("bm-failed-payment", "direct", {
+            "id": "bm-failed-payment", "from": "care@example-cover.test",
+            "subject": "Urgent: Update your payment card for account 4012",
+            "body": "Payment declined for your monthly plan. Please update your payment card today.",
+            "labels": ["CATEGORY_UPDATES"],
+            "headers": {"X-SFMC-Stack": "4", "List-Help": "<https://example-cover.test/prefs>"},
+        }),
+    ]
+    messages = [msg for _, _, msg in cases]
+    # Forward CATEGORY_UPDATES items so each enters _GMAIL_DIRECT_DEMOTION.
+    for msg_id in ("bm-checkin", "bm-usage-limit", "bm-sign-request", "bm-canceled-booking", "bm-failed-payment"):
+        messages.append(_sent_by_zach(msg_id, to="teammate@example.com", at=later))
+
+    tiers = _gmail_tiers(warehouse, messages)
+    for msg_id, expected, _ in cases:
+        assert tiers[msg_id] == expected, f"{msg_id}: expected {expected}, got {tiers[msg_id]}"
+
+    labels = [
+        dict(
+            adapter="gmail_email",
+            event_id=f"z@x.test|{msg_id}",
+            expected=expected,
+            stratum="synthetic_gmail_direct_demotion",
+        )
+        for msg_id, expected, _ in cases
+    ]
+    data = payload(labels)
+    summary = warehouse._query_dicts(
+        proposed_sql(data, output="summary", namespace=warehouse.schema_namespace)
+    )
+    assert len(summary) == 1
+    assert summary[0]["correct"] == len(cases)
+    assert summary[0]["failures"] == 0

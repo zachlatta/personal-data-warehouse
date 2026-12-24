@@ -311,6 +311,15 @@ class TimelineAdapter:
     # screen captures and photos, where a screen may show a card. Not part of
     # `adapter_signature` either.
     mask_cards: bool = False
+    # Optional narrow history re-walk when upgrading from one of these exact
+    # completed signatures: `targeted_rewalk_page_sql` pages only the candidate
+    # `(occurred_at, event_id)` keys the rule change can affect (for example,
+    # rows currently `priority = 'direct'` for direct-only demotions), and
+    # `targeted_rewalk_sql` normalizes those keys. Execution machinery only;
+    # absent from `adapter_signature`.
+    targeted_rewalk_from_signatures: tuple[str, ...] = ()
+    targeted_rewalk_page_sql: str = ""
+    targeted_rewalk_sql: str = ""
 
     @property
     def is_ai_conversation(self) -> bool:
@@ -348,6 +357,10 @@ def _simple_adapter(
     changed_join_sql: str = "",
     changed_join_anchor: str = "",
     signature_changed_join_sql: str | None = None,
+    targeted_rewalk_from_signatures: tuple[str, ...] = (),
+    targeted_rewalk_page_sql: str = "",
+    targeted_rewalk_join_sql: str = "",
+    targeted_rewalk_join_anchor: str = "",
     batch_size: int = TIMELINE_DEFAULT_BATCH_SIZE,
     max_incremental_batches_per_run: int = 0,
     refresh_hours: float = 0.0,
@@ -503,6 +516,25 @@ def _simple_adapter(
         ORDER BY 13 DESC, 1 DESC
         LIMIT %(limit)s
     """
+    targeted_rewalk_sql = ""
+    if targeted_rewalk_join_sql:
+        if targeted_rewalk_join_anchor:
+            if from_sql.count(targeted_rewalk_join_anchor) != 1:
+                raise ValueError(
+                    "targeted rewalk join anchor must occur exactly once: "
+                    f"{targeted_rewalk_join_anchor!r}"
+                )
+            targeted_from = from_sql.replace(
+                targeted_rewalk_join_anchor,
+                f"{targeted_rewalk_join_anchor}\n    {targeted_rewalk_join_sql}",
+                1,
+            )
+        else:
+            targeted_from = f"{from_sql}\n    {targeted_rewalk_join_sql}"
+        targeted_rewalk_sql = f"""
+        {build_select(targeted_from)}
+        ORDER BY 4 DESC, 1 DESC
+    """
     return TimelineAdapter(
         name=name,
         source_table=source_table,
@@ -524,6 +556,9 @@ def _simple_adapter(
         event_id_expression=event_id,
         mask_credentials=mask_credentials,
         mask_cards=mask_cards,
+        targeted_rewalk_from_signatures=targeted_rewalk_from_signatures,
+        targeted_rewalk_page_sql=targeted_rewalk_page_sql,
+        targeted_rewalk_sql=targeted_rewalk_sql,
     )
 
 
@@ -790,7 +825,7 @@ _GMAIL_LIST_OR_SYSTEM_NOTICE = (
     f"OR {_gmail_header('precedence', 'list')} "
     f"OR {_gmail_header('auto-submitted', 'auto-(generated|notified)')})"
 )
-# The four kinds below can still read as a person writing, each for its own
+# The kinds below can still read as a person writing, each for its own
 # reason; every rule is about how the mail was made, never who sent it.
 #
 # Mail software stamps these; a person's mail client does not.
@@ -845,6 +880,269 @@ _GMAIL_PERSONAL_MAILBOX = (
     "t.from_address ~* '@(gmail|googlemail|outlook|hotmail|live|msn|yahoo|ymail|aol|icloud|me|mac|"
     "proton|protonmail|pm|gmx|hey|duck|fastmail|zoho|mail|yandex|qq|163|126)\\.[a-z.]{2,8}>?\\s*$'"
 )
+# Zach either wrote earlier in the thread OR replied directly back to the
+# sender (non-forward with the sender in To/CC). Forwarding an automated alert
+# to a colleague does not satisfy this, whereas replying to a concierge or
+# host does.
+_GMAIL_I_ENGAGED_SENDER_IN_THREAD = (
+    "EXISTS (SELECT 1 FROM @gmail_messages g6 "
+    "        WHERE g6.account = t.account AND g6.thread_id = t.thread_id "
+    "          AND g6.from_address ILIKE '%%' || g6.account || '%%' "
+    "          AND (g6.internal_date < t.internal_date "
+    "               OR (g6.subject !~* '^\\s*(fwd?|fw):' "
+    "                   AND EXISTS (SELECT 1 FROM unnest(g6.to_addresses || g6.cc_addresses) rcpt "
+    "                               WHERE lower(COALESCE(NULLIF(substring(rcpt FROM '<([^>]+)>'), ''), rcpt)) "
+    "                                   = lower(COALESCE(NULLIF(substring(t.from_address FROM '<([^>]+)>'), ''), t.from_address))))))"
+)
+# Transactional, CRM and bulk-mailing delivery headers (excluding personal mail
+# providers that emit Feedback-ID and eBay member relays).
+_GMAIL_AUTOMATED_MAILER = (
+    f"({_gmail_header('x-auto-response-suppress|auto-submitted|x-sfmc-stack|x-hs-cid|x-ses-outgoing|x-sg-eid|x-mailgun-sid|x-mandrill-user|x-postmark-id|x-mc-user|x-authentic-smtp|x-report-abuse-to|list-help|list-unsubscribe')} "
+    f" OR {_gmail_header('precedence', 'bulk|junk')} "
+    f" OR {_gmail_header('x-mailer', 'sendhtml|nlserver')} "
+    f" OR ({_gmail_header('feedback-id')} "
+    "      AND t.payload_json !~* '\"name\":\\s*\"feedback-id\",\\s*\"value\":\\s*\"[^\"]*:(fastmail|proton|duckcom|purelymail|ebaystarship)'))"
+)
+_GMAIL_BODY_HEAD = "left(COALESCE(NULLIF(t.body_text, ''), t.body_markdown_clean), 1500)"
+# A trip that moved: a changed, delayed or rescheduled time, gate or schedule.
+# "Now departs" or a clock time it moved to is always a change. Looser wording
+# also turns up in policy text, so clauses that only say what might happen ("if
+# your flight is delayed", "about any schedule change", "choose a new pickup
+# time") are cut out before it is read. A clause ends at punctuation (\u003b is
+# a semicolon, which adapter SQL may not contain) or at a line that does not go
+# on in lowercase. What a fare allows, or a company disclaims, also ends at its
+# reason ("because your flight is delayed"); "allow extra time" is no such clause.
+_GMAIL_CONDITIONAL_CLAUSE = (
+    "(\\m([Ii]f|[Ww]hen|[Ww]henever|[Ww]hether|[Oo]nce|[Uu]nless|[Ii]n (the )?(case|event)|[Ww]hose|"
+    "[Ss]hould (your|the|an?|any|there)|(that|which|who) (is|are|was|were) (delayed|rescheduled|postponed)|"
+    "[Aa]ny (new|schedule|time|gate)|subject to|[Ff]ree (schedule|time|date|gate)|"
+    "([Cc]hoose|[Ss]elect|[Pp]ick|[Rr]equest|[Cc]hange|[Mm]ove|[Ss]witch|[Rr]eschedule) ((to|for) )?(a|another) new)\\M"
+    "([^.!?,:\\u003b\\n]|\\n(?=[a-z]))*|"
+    "\\m([Ww]e will notify you (of|about) an?|not (responsible|liable) for an?|"
+    "([Ff]are|[Tt]icket|[Pp]lan|[Bb]ooking|[Pp]olicy) allows?|[Aa]llows? ((an?|one|free) )*((schedule|time|date) )?changes?)\\M"
+    "((?!\\s(because|as|since)\\M)([^.!?,:\\u003b\\n]|\\n(?=[a-z])))*)"
+)
+_GMAIL_TRIP_TIME = (
+    "(((scheduled|estimated)\\s+)?(departure|arrival|boarding|pick[- ]?up|drop[- ]?off|check[- ]?(in|out)|flight|"
+    "reservation|booking|appointment|start)\\s+(date|time|date\\s+and\\s+time))"
+)
+# What "a change to your ..." must name to be a trip that moved. "Changes to your
+# reservation" is how policy text opens, so a booking alone is not enough.
+_GMAIL_TRIP_PART = (
+    "((flight|trip|train|shuttle)\\s+)?(schedule|departure|arrival|pick[- ]?up|check[- ]?in|(flight|trip)\\s+times?)"
+    "(\\s+(date|time))?"
+)
+_GMAIL_CLOCK_TIME = "\\d{1,2}(:\\d{2}| ?[ap]\\.?m)"
+_GMAIL_TRIP_TEXT = f"(t.subject || ' . ' || t.snippet || ' . ' || {_GMAIL_BODY_HEAD})"
+_GMAIL_TRIP_CHANGED = (
+    f"({_GMAIL_TRIP_TEXT} ~* "
+    "'(\\mnow\\s+(departs|leaves|arrives)\\M|\\mwill\\s+now\\s+(depart|leave|arrive)\\M|"
+    f"\\m({_GMAIL_TRIP_TIME}|gate)\\s+is\\s+now\\M(?!\\s+(open|available|clos))|"
+    f"\\minstead\\s+of\\s+(at\\s+)?{_GMAIL_CLOCK_TIME}|"
+    f"\\m(departure|arrival|pick[- ]?up|check[- ]?in)\\s+is\\s+now\\s+(at\\s+)?{_GMAIL_CLOCK_TIME}|"
+    f"\\m(moved?|changed?)\\s+(up|back|forward|to|from)\\s+([a-z]+\\s+){{0,2}}{_GMAIL_CLOCK_TIME}|"
+    f"\\mnew\\s+(time|departure|arrival|pick[- ]?up)\\s*(:|is|at)\\s*{_GMAIL_CLOCK_TIME})' "
+    f"OR regexp_replace({_GMAIL_TRIP_TEXT}, '{_GMAIL_CONDITIONAL_CLAUSE}', '', 'g') ~* "
+    # "Schedule change", "gate and time change", "your gate has changed", "new gate"
+    "'(\\m(schedule|gate|time)\\s+change\\M(?!\\s+(fees?|polic|requests?|is\\s+free))|"
+    "\\m(schedule|gate|flight)\\s+(has\\s+)?changed\\M|\\mgate\\s+(has|was)\\s+(been\\s+)?(changed|moved)\\M|"
+    "\\mnew\\s+((departure|arrival|boarding)\\s+)?gate\\M(?!\\s+code)|"
+    # "is delayed", "was rescheduled", "flight 77 delayed", "we've rescheduled your ..."
+    "\\m(is|are|was|were|been|will\\s+be)\\s+((now|currently|being|further)\\s+)?(delayed|rescheduled|postponed)\\M"
+    "(?!\\s*(\\?|or\\M))|"
+    "\\mflight\\s+([a-z]*\\s*\\d+\\s+)?(delayed|rescheduled)\\M(?!\\s*(\\?|or\\M))|"
+    "\\m(delayed|rescheduled|postponed)\\s+(your|the|this)\\M|\\mhad\\s+to\\s+(delay|reschedule|postpone)\\M|"
+    # "new departure time", "pickup time has been moved", "changed your check-in time"
+    f"\\m(new|updated|revised|changed)\\s+{_GMAIL_TRIP_TIME}\\M|"
+    f"\\m{_GMAIL_TRIP_TIME}s?\\s+((has|have|was|were)\\s+)?(now\\s+)?(been\\s+)?(changed|moved|updated|revised)\\M|"
+    f"\\m(changed|moved|updated|revised)\\s+(your|the)\\s+{_GMAIL_TRIP_TIME}\\M|"
+    # "a change to your flight schedule", but not one he could make or pay for
+    "(?<!\\m(make|making|request|any)\\s+(an?\\s+)?)\\mchange\\s+to\\s+(your|the)\\s+"
+    f"{_GMAIL_TRIP_PART}\\M(?!\\s+(date|time|costs?|fees?|is\\s+free|may|can)\\M)|"
+    f"\\m(been|are|had\\s+to\\s+make|made)\\s+(an?\\s+)?changes?\\s+to\\s+(your|the)\\s+{_GMAIL_TRIP_PART}\\M|"
+    # "flight delay: ...", "a delay to your flight", but not cover or liability for one
+    "(?<!\\m(for|any|or)\\s+)\\mflight\\s+delay\\M"
+    "(?!,?\\s+(or|and|cancel[a-z]*|insurance|cover|coverage|protection|compensation|policy|claims?)\\M)|"
+    "(?<!\\m(for|any|or)\\s+)\\mdelay\\s+to\\s+(your|the)\\s+(flight|trip|train|shuttle)\\M|"
+    # "your departure has changed", "your flight has been moved to Saturday"
+    "\\m(departure|arrival|pick[- ]?up|check[- ]?in)\\s+has\\s+(been\\s+)?changed\\M|"
+    "\\m(flight|trip|booking|reservation)\\s+has\\s+been\\s+moved\\s+to\\M"
+    "(?!\\s+(your|our|an?|the)\\s+([a-z]+\\s+){0,2}(account|system|platform|app|folder|website|site)\\M))')"
+)
+# Guard for mail that needs Zach to act today (canceled/unconfirmed booking,
+# active or impending cancellation/suspension, failed or due payment, a trip
+# that moved, or a signature request). Policy boilerplate ("free cancellation
+# until...", "can be canceled up to...") is excluded by requiring
+# past/present/impending state or provider-initiated cancellation.
+_GMAIL_URGENT_ACTION_GUARD = (
+    "(t.subject ~* '\\m(cancel(l)?ed|cancellation|unable to|failed|declined|past due|overdue|"
+    "payment due|balance due|expired|expiring|suspended|suspension|revoked|denied|overbooked|"
+    "update your payment)\\M' "
+    "OR t.subject ~* '\\maction required\\M.{0,30}\\m(payment|billing|card|cancel|suspend|verify)\\M' "
+    f"OR (t.snippet || ' ' || {_GMAIL_BODY_HEAD}) ~* "
+    "'(((has|have) been|was|is|will be|going to be) "
+    "(cancel(l)?ed|declined|rejected|suspended|paused|stopped|disabled|revoked|denied|terminated|forfeited|released)|"
+    "\\m(had to|must|forced to|need(ed)? to|we(\\s+have)?|have to)\\s+cancel\\s+(your|the|this)\\s+"
+    "(booking|reservation|stay|rental|flight|order|appointment|account)\\M|"
+    "unable to (confirm|process|complete|fulfill)|regret to inform|could not be (confirmed|processed)|"
+    "payment (failed|declined|unsuccessful|could not be processed|is due|due (today|by|before|now|immediately))|"
+    "card (was )?(declined|expired)|update your payment|past due|overdue|failed payment|"
+    "balance (is )?due|pay the balance|complete payment|"
+    "lose your (reservation|booking|spot|room|car|seat)|"
+    "service (will|may) be (suspended|paused|stopped|interrupted|disabled|cut off)|"
+    "unless you (pay|upgrade|update|confirm|renew)|"
+    "re-?book(ed|ing) you|"
+    "review and sign|requested your signature|needs your signature|sent you a document)' "
+    f"OR {_GMAIL_TRIP_CHANGED})"
+)
+# Shared by the automated-notice rules below: what the mail must not be before
+# its wording is read, and what keeps it direct whatever the wording says.
+_GMAIL_NOT_A_PERSONS_MAIL = (
+    f"NOT {_GMAIL_PERSONAL_MAILBOX} "
+    "AND t.from_address !~* '@members\\.ebay\\.com>?$' "
+    "AND t.subject !~* '^\\s*(re|fwd?|fw):'"
+)
+_GMAIL_NOTHING_WAITS_ON_ZACH = (
+    f"NOT {_GMAIL_I_ENGAGED_SENDER_IN_THREAD} "
+    f"AND NOT {_GMAIL_URGENT_ACTION_GUARD}"
+)
+# Automated booking / reservation confirmations, reminders and itineraries:
+# requires a routine booking subject AND an automated delivery signal (mailer
+# header, Gmail bulk category, or booking role address). A human note with no
+# mailer headers, a landlord/host, a personal mailbox, a thread Zach engaged in,
+# or any urgent cancellation/payment notice stays direct.
+_GMAIL_AUTOMATED_BOOKING_NOTICE = (
+    f"({_GMAIL_NOT_A_PERSONS_MAIL} "
+    "AND (t.subject ~* '\\m(reservation|booking|parking|rental|itinerary)\\M.*"
+    "\\m(confirm(ation|ed)?|reminder|receipt|processed|updated|reference)\\M' "
+    "     OR t.subject ~* '\\m(confirm(ation|ed)?|reminder)\\M.*"
+    "\\m(reservation|booking|parking|rental|itinerary)\\M' "
+    "     OR t.subject ~* '^\\s*your (travel|trip|parking|hotel|flight|car rental|reservation|booking) "
+    "(reminder|confirmation)\\M' "
+    "     OR t.subject ~* '\\m(booking|itinerary)\\s*(#|no\\.?|number|ref|reference)\\s*:?\\s*[A-Z0-9-]{4,}') "
+    f"AND ({_GMAIL_BULK_CATEGORY} "
+    "     OR t.from_address ~* '(^|<)(bookings?|itinerary)@' "
+    f"     OR {_GMAIL_AUTOMATED_MAILER}) "
+    f"AND {_GMAIL_NOTHING_WAITS_ON_ZACH})"
+)
+# Automated travel/rental/hotel check-in reminders sent by booking or marketing
+# software. Human "just checking in" / meeting check-in mail and personal host
+# notes stay direct.
+_GMAIL_AUTOMATED_CHECKIN_REMINDER = (
+    f"({_GMAIL_NOT_A_PERSONS_MAIL} "
+    "AND (t.subject ~* 'check[- ]?in' OR t.snippet ~* '(check[- ]?in|skip the counter)') "
+    "AND (t.subject ~* '\\m(check[- ]?in (before (your )?(pickup|arrival|flight|stay|trip|departure)|"
+    "now|online|is (now )?open|opens|reminder|available)|online check[- ]?in|mobile check[- ]?in|"
+    "express check[- ]?in|(time|ready) to check[- ]?in)\\M' "
+    f"     OR (t.snippet || ' ' || {_GMAIL_BODY_HEAD}) ~* "
+    "'\\m(check[- ]?in before (your )?(pickup|arrival|flight|stay|trip|departure)|skip the counter|"
+    "online check[- ]?in is (now )?(open|available)|mobile check[- ]?in|"
+    "ready to check[- ]?in for your (flight|stay|trip|rental|pickup))\\M') "
+    f"AND ({_GMAIL_BULK_CATEGORY} "
+    "     OR t.from_address ~* '(^|<)(bookings?|reservations?|check-?in|itinerary)@' "
+    f"     OR {_GMAIL_AUTOMATED_MAILER}) "
+    f"AND {_GMAIL_NOTHING_WAITS_ON_ZACH})"
+)
+# Automated usage or quota limit threshold notices delivered via CRM/ESP
+# software or bulk categories (even under an account rep's address or forwarded).
+# Impending suspension or payment failure stays direct via the urgent guard.
+_GMAIL_USAGE_LIMIT_NOTICE = (
+    f"({_GMAIL_NOT_A_PERSONS_MAIL} "
+    "AND (t.subject ~* '(limit|quota|allowance|overage|credits?|usage|storage|capacity)' "
+    "     OR t.snippet ~* '(limit|quota|allowance|overage)') "
+    "AND (t.subject ~* '(\\d+\\s*%%\\s+of\\s+(your\\s+)?([[:alnum:]_-]+\\s+){0,2}"
+    "(limit|quota|allowance|credits?|usage|plan|storage|seats?|capacity)|"
+    "\\m(usage|task|rate|plan|quota|spending|credit|storage|api|monthly|account|seat|token|bandwidth)\\s+"
+    "(limit|quota|cap|threshold)\\s+(used|reached|exceeded|warning|alert|notice|approaching|crossed)|"
+    "\\m(reached|exceeded|crossed|approaching|nearing)\\s+(your|its|the)?\\s*"
+    "([[:alnum:]_-]+\\s+){0,2}(usage|task|rate|plan|quota|spending|credit|storage|api|monthly)\\s+"
+    "(limit|quota|cap|allowance)|"
+    "\\m(usage|quota|limit)\\s+(alert|notice|warning)\\M)' "
+    f"     OR (t.snippet || ' ' || {_GMAIL_BODY_HEAD}) ~* "
+    "'((account|workspace|organization|project|plan)\\s+(has\\s+)?(reached|exceeded|crossed|hit|used)\\s+"
+    "(its|your|the|\\d+(\\.\\d+)?\\s*%%\\s+of(\\s+its|\\s+your)?)\\s+([[:alnum:]_-]+\\s+){0,3}"
+    "(limit|quota|allowance|credits?)|"
+    "\\musage\\s+(has\\s+)?(reached|exceeded|crossed)\\s+\\d+(\\.\\d+)?\\s*%%)') "
+    f"AND ({_GMAIL_BULK_CATEGORY} OR {_GMAIL_AUTOMATED_MAILER}) "
+    f"AND {_GMAIL_NOTHING_WAITS_ON_ZACH})"
+)
+# Mass holiday / seasonal mailings sent by organizations (even through a
+# corporate mailbox without bulk headers). Requires both a standalone holiday
+# greeting subject AND a genuine collective-audience or bulk header signal so
+# personal holiday notes ("Happy Holidays from Brattleboro") and plain pitches stay
+# direct.
+_GMAIL_MASS_HOLIDAY_MAILING = (
+    f"({_GMAIL_NOT_A_PERSONS_MAIL} "
+    "AND t.subject ~* '^\\s*(happy holidays|holiday greetings|season[''’]?s greetings|"
+    "merry christmas|happy new year|happy thanksgiving|warm(est)? holiday wishes|"
+    "holiday wishes|happy hanukkah|happy kwanzaa|joyous holidays|"
+    "wishing you (a )?(happy|wonderful|joyous|safe|peaceful) (holiday|holidays|new year|season))\\M' "
+    "AND (left(COALESCE(NULLIF(t.body_text, ''), t.body_markdown_clean), 1000) ~* "
+    "'(^\\s*(to (all )?our (clients|friends|community|partners|supporters|customers|members|colleagues|donors|network)|"
+    "dear (clients|friends|community|partners|supporters|customers|members|valued|all))\\M|"
+    "\\mfrom all of us (here )?at \\M|\\mfrom the entire team at \\M|\\mfrom everyone at \\M|"
+    "\\min lieu of holiday gifts\\M|\\mour offices? will be closed\\M)' "
+    f"     OR {_gmail_header('list-unsubscribe')} "
+    f"     OR {_gmail_header('precedence', 'bulk|junk')}) "
+    f"AND {_GMAIL_NOTHING_WAITS_ON_ZACH})"
+)
+# The legal pages a vendor keeps for all its customers. Never a bare "policy" or
+# "agreement": those are insurance, grants, leases and contracts.
+_GMAIL_VENDOR_POLICY = (
+    "(sub-?processors?|terms (of (service|use)|(and|&) conditions)|\\mTOS\\M|"
+    "privacy (policy|policies|notices?|statement)|(acceptable use|cookie) policy|"
+    "data (processing|protection) (addendum|agreement|terms)|\\mDPA\\M)"
+)
+# A vendor telling every customer that its own subprocessor list, terms or
+# privacy policy changed. The subject names the document, the text says "we"
+# changed it (or when it takes effect), and mass-mail software sent it. A person
+# can write the same words, from a legal@ address or through a sales tool, so the
+# sender's address is no signal, and talking to him (any "I", a question, an
+# attachment, "please send it back", "your policy"), a known correspondent or
+# anything he must accept keeps the mail direct. A bare "my" is no signal: it
+# sits in vendors' links. (Snippets hold &#39; for an apostrophe, matched with a
+# dot because adapter SQL may not contain a semicolon.)
+_GMAIL_VENDOR_POLICY_NOTICE = (
+    f"({_GMAIL_NOT_A_PERSONS_MAIL} "
+    f"AND t.subject ~* '{_GMAIL_VENDOR_POLICY}' "
+    f"AND (t.subject || ' . ' || t.snippet || ' ' || {_GMAIL_BODY_HEAD}) ~* "
+    "'(\\mwe((''|’|&#39.)(ve|re|ll)| have| are| will)? ([a-z]+ ){0,2}"
+    "(updat|chang|revis|amend|modif|add(ing|ed)\\M|mak(e|ing)\\M|made\\M)[^.!?]{0,80}"
+    f"{_GMAIL_VENDOR_POLICY}|"
+    "\\m(changes?|updates?|revisions?|terms|policy|statement|notice|policies|they)( will)? "
+    "((take|go|come)s? (in)?(to )?effect|(is|are|be) effective)\\M|"
+    "\\mby continuing to use\\M|\\mif you continue (using|to use)\\M)' "
+    f"AND ({_GMAIL_BULK_CATEGORY} OR {_GMAIL_AUTOMATED_MAILER} "
+    f"     OR {_gmail_header('x-marketoid|x-msys-api|x-elqpod')}) "
+    f"AND (t.subject || ' ' || {_GMAIL_BODY_HEAD}) !~ "
+    "'\\mI\\M' "
+    f"AND (t.subject || ' ' || {_GMAIL_BODY_HEAD}) !~* "
+    "'(\\m(attached|enclosed|redlines?|draft|countersign|let me know|as discussed|"
+    "per (your|our (call|conversation|discussion|chat))|you (asked|requested|mentioned|raised|suggested)|"
+    "your (comments|feedback|edits|signature|lawyer|counsel|board)|"
+    "happy to|looking forward|follow(ing)? up|(a|quick|short) (call|chat)|"
+    "(good|great|nice) (talking|speaking|chatting|meeting))\\M|"
+    "\\myour ((new|updated|revised|current) )?(privacy|terms|data processing|sub-?processor|DPA)|"
+    "\\m(does|do|can|could|would|will) (you|this|that|it) (?!need\\M|have\\M)[^.!?]{0,80}\\?|"
+    "(?<!no )(?<!no further )\\maction (is |may be )?(required|needed)\\M|"
+    "\\m(must|need to|required to|have to) (re-?)?(accept|agree|consent|sign|approve)\\M|"
+    "\\m(call|email|tell)\\s+me\\M|\\msend\\s+(it|this)\\s+back\\M|"
+    "\\mplease\\M[^.!?]{0,40}\\m(accept|agree|approve|sign|return|send)\\M|"
+    "\\many\\s+(thoughts|concerns)\\M[^.!?]{0,40}\\?|"
+    "\\mto\\s+keep\\s+your\\M|\\mlose\\s+access\\M|(\\mnot|n(''|’)t)\\s+(yet\\s+)?accepted\\M)' "
+    f"AND NOT {_GMAIL_KNOWN_CORRESPONDENT} "
+    f"AND {_GMAIL_NOTHING_WAITS_ON_ZACH})"
+)
+# Bulk promotional or broadcast mailings carrying BOTH Precedence: bulk|junk
+# AND RFC 8058 one-click unsubscribe (without List-Id, which _GMAIL_NEWSLETTER
+# already handles untouched). Bare Precedence: bulk (help desks) and bare
+# one-click (party invites) stay direct.
+_GMAIL_BULK_BROADCAST = (
+    f"({_gmail_header('precedence', 'bulk|junk')} "
+    f"AND {_gmail_header('list-unsubscribe-post')} "
+    f"AND NOT {_gmail_header('precedence', 'list')} "
+    f"AND {_GMAIL_NOTHING_WAITS_ON_ZACH})"
+)
 # The sender's own words: quoted and forwarded text below them is cut off.
 _GMAIL_OWN_WORDS = (
     "regexp_replace(COALESCE(NULLIF(t.body_text, ''), t.body_markdown_clean), "
@@ -879,12 +1177,47 @@ _GMAIL_DIRECT_DEMOTION = (
     f"WHEN {_GMAIL_ESIGN_COMPLETED} THEN 'noise' "
     f"WHEN t.from_address !~* {_GMAIL_RELAY_SENDER_PATTERN} AND {_GMAIL_NEWSLETTER} "
     f"  AND NOT {_GMAIL_I_POSTED_BEFORE} THEN 'noise' "
+    f"WHEN t.from_address !~* {_GMAIL_RELAY_SENDER_PATTERN} "
+    f"  AND ({_GMAIL_AUTOMATED_BOOKING_NOTICE} "
+    f"       OR {_GMAIL_AUTOMATED_CHECKIN_REMINDER} "
+    f"       OR {_GMAIL_USAGE_LIMIT_NOTICE} "
+    f"       OR {_GMAIL_MASS_HOLIDAY_MAILING} "
+    f"       OR {_GMAIL_VENDOR_POLICY_NOTICE} "
+    f"       OR {_GMAIL_BULK_BROADCAST}) THEN 'noise' "
     f"WHEN {_GMAIL_I_POSTED_IN_THREAD} OR t.from_address ~* {_GMAIL_RELAY_SENDER_PATTERN} THEN 'direct' "
     f"WHEN {_GMAIL_BULK_MAIL} THEN 'noise' "
     f"WHEN {_GMAIL_LIST_OR_SYSTEM_NOTICE} THEN 'cc' "
     f"WHEN {_GMAIL_COLD_OUTREACH} THEN 'noise' "
     "ELSE 'direct' END"
 )
+
+# The completed gmail_email signature deployed before the automated-notice
+# branch above was added. Upgrading from it re-walks only stored `direct` rows.
+# The branch sits above the list/system-notice `cc` branch, so NEW mail carrying
+# a List-Id or Auto-Submitted header can read `noise` where it would have read
+# `cc`; a read-only replay of every stored `cc` row found none that changes, so
+# leaving them out misses nothing. That proof holds for this one step only: the
+# next change to this adapter's SQL must redo it or empty this tuple
+# (test_gmail_targeted_rewalk_is_pinned_to_the_change_it_was_proven_for).
+_GMAIL_DIRECT_ONLY_REWALK_FROM_SIGNATURES = (
+    "ed77ceb94e4778933d7bd53ccf89fb226b139982fecb393343927204f45c9b81",
+)
+_GMAIL_DIRECT_TARGETED_REWALK_PAGE_SQL = """
+    SELECT tl.occurred_at, tl.event_id
+    FROM @timeline_events tl
+    WHERE tl.source = 'gmail'
+      AND tl.adapter = 'gmail_email'
+      AND tl.priority = 'direct'
+      AND tl.occurred_at <= %(cursor_ts)s
+      AND (tl.occurred_at, tl.event_id) < (%(cursor_ts)s, %(cursor_id)s)
+    ORDER BY tl.occurred_at DESC, tl.event_id DESC
+    LIMIT %(limit)s
+"""
+_GMAIL_DIRECT_TARGETED_REWALK_JOIN = """INNER JOIN (
+        SELECT split_part(eid, '|', 1) AS account,
+               split_part(eid, '|', 2) AS message_id
+        FROM unnest(%(event_ids)s::text[]) AS eid
+    ) pdw_targeted ON pdw_targeted.account = t.account AND pdw_targeted.message_id = t.message_id"""
 
 _GMAIL_EMAIL = _simple_adapter(
     name="gmail_email",
@@ -914,6 +1247,10 @@ _GMAIL_EMAIL = _simple_adapter(
         JOIN @file_attachment_enrichments e ON e.content_sha256 = a.content_sha256
         WHERE e.updated_at >= %(watermark_ts)s
     ) pdw_changed ON pdw_changed.account = t.account AND pdw_changed.message_id = t.message_id""",
+    targeted_rewalk_from_signatures=_GMAIL_DIRECT_ONLY_REWALK_FROM_SIGNATURES,
+    targeted_rewalk_page_sql=_GMAIL_DIRECT_TARGETED_REWALK_PAGE_SQL,
+    targeted_rewalk_join_sql=_GMAIL_DIRECT_TARGETED_REWALK_JOIN,
+    targeted_rewalk_join_anchor="@gmail_messages t",
     event_id="concat_ws('|', t.account, t.message_id)",
     # Bare column, not a COALESCE chain: event_ts is the backfill's ORDER BY
     # and keyset key, and only a plain column keeps the scan on
@@ -5997,6 +6334,10 @@ class _AdapterState:
     watermark_ts: datetime
     watermark_id: str
     last_reconcile_at: datetime = BACKFILL_EPOCH
+    targeted_rewalk: bool = False
+
+
+_TARGETED_REWALK_SIG_PREFIX = "targeted:"
 
 
 class TimelineSyncEngine:
@@ -6092,6 +6433,21 @@ class TimelineSyncEngine:
 
     # -- state ---------------------------------------------------------------
 
+    def _can_targeted_rewalk(self, adapter: TimelineAdapter) -> bool:
+        return bool(
+            adapter.targeted_rewalk_page_sql
+            and adapter.targeted_rewalk_sql
+            and adapter.targeted_rewalk_from_signatures
+            and self._source_url == self._dest_url
+            and self._source_schema == self._dest_schema
+        )
+
+    def _stored_signature(self, adapter: TimelineAdapter, state: _AdapterState) -> str:
+        sig = adapter_definition_signature(adapter)
+        if state.targeted_rewalk and not state.backfill_done:
+            return f"{_TARGETED_REWALK_SIG_PREFIX}{sig}"
+        return sig
+
     def _load_state(self, adapter: TimelineAdapter) -> _AdapterState:
         with self._dest_conn.cursor() as cursor:
             cursor.execute(
@@ -6117,7 +6473,35 @@ class TimelineSyncEngine:
                 last_reconcile_at=row[6],
             )
             stored_signature = row[5]
-            if stored_signature != adapter_definition_signature(adapter):
+            current_signature = adapter_definition_signature(adapter)
+            targeted_signature = f"{_TARGETED_REWALK_SIG_PREFIX}{current_signature}"
+            if (
+                stored_signature == targeted_signature
+                and not state.backfill_done
+                and self._can_targeted_rewalk(adapter)
+            ):
+                state.targeted_rewalk = True
+                return state
+            if stored_signature != current_signature:
+                if (
+                    state.backfill_done
+                    and stored_signature in adapter.targeted_rewalk_from_signatures
+                    and self._can_targeted_rewalk(adapter)
+                ):
+                    # Narrow rule change from a known completed signature: only
+                    # rows that can actually change need to be re-walked.
+                    logger.info(
+                        "timeline adapter %s definition narrowed from %s; "
+                        "starting targeted backfill re-walk",
+                        adapter.name,
+                        stored_signature[:12],
+                    )
+                    state.backfill_cursor_ts = BACKFILL_CURSOR_START
+                    state.backfill_cursor_id = ""
+                    state.backfill_done = False
+                    state.targeted_rewalk = True
+                    self._save_state(adapter, state)
+                    return state
                 # The adapter's normalization SQL changed since this cursor was
                 # written: already-synced history is stale (old search document,
                 # old priority rules, ...). Restart the newest-first backfill so
@@ -6132,6 +6516,7 @@ class TimelineSyncEngine:
                 state.backfill_cursor_ts = BACKFILL_CURSOR_START
                 state.backfill_cursor_id = ""
                 state.backfill_done = False
+                state.targeted_rewalk = False
                 self._save_state(adapter, state)
             return state
         # First contact: start the incremental watermark at the source's
@@ -6251,7 +6636,7 @@ class TimelineSyncEngine:
                     state.watermark_ts,
                     state.watermark_id,
                     error,
-                    adapter_definition_signature(adapter),
+                    self._stored_signature(adapter, state),
                     state.last_reconcile_at,
                 ),
             )
@@ -6568,6 +6953,36 @@ class TimelineSyncEngine:
 
     def _run_backfill_batch(self, adapter: TimelineAdapter, state: _AdapterState) -> int:
         limit = self._batch_limit(adapter)
+        if state.targeted_rewalk:
+            page = self._fetch(
+                adapter.targeted_rewalk_page_sql,
+                {
+                    "cursor_ts": state.backfill_cursor_ts,
+                    "cursor_id": state.backfill_cursor_id,
+                    "limit": limit,
+                },
+            )
+            rows = (
+                self._fetch(
+                    adapter.targeted_rewalk_sql,
+                    {"event_ids": [row[1] for row in page]},
+                )
+                if page
+                else []
+            )
+            if rows:
+                self._upsert(adapter, rows)
+            if page:
+                state.backfill_cursor_ts = page[-1][0]
+                state.backfill_cursor_id = page[-1][1]
+            # Decide completion from the inner page count, never the joined row
+            # count, so an orphaned timeline row cannot terminate the walk early.
+            if len(page) < limit:
+                state.backfill_done = True
+                state.targeted_rewalk = False
+            self._save_state(adapter, state)
+            self._bump_counter(adapter, "backfill_rows", len(rows))
+            return len(rows)
         rows = self._fetch(
             adapter.backfill_sql,
             {
