@@ -4,7 +4,6 @@ from collections.abc import Callable
 from http.server import ThreadingHTTPServer
 import json
 import threading
-import time
 from urllib import error, request
 
 import pytest
@@ -319,6 +318,7 @@ def test_agent_tool_proxy_serializes_upstream_calls(fake_app) -> None:
     max_active = 0
     calls = 0
     guard = threading.Lock()
+    overlapped = threading.Event()
     original_write = StubWarehouseApp.write_json
 
     def slow_write(handler, payload, *, status=200):
@@ -327,10 +327,12 @@ def test_agent_tool_proxy_serializes_upstream_calls(fake_app) -> None:
             calls += 1
             active += 1
             max_active = max(max_active, active)
-        # The upstream work: long enough for an unserialized call to overlap it.
-        time.sleep(0.1)
-        # It ends before the response goes out: the proxy may start the next call
-        # as soon as it has read the body, while this thread is still returning.
+            if active > 1:
+                overlapped.set()
+        # A proxy that did not serialize would have sent the other calls by now.
+        overlapped.wait(timeout=0.05)
+        # Leave before replying: the reply is what lets the proxy send the next
+        # call, which can arrive before this thread runs another line.
         with guard:
             active -= 1
         original_write(handler, payload, status=status)
