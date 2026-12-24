@@ -513,11 +513,12 @@ func (c *sqlCorrector) columnEdit(ctx context.Context, tokens []sqlToken, at int
 		if !item.known {
 			return sqlEdit{}, false
 		}
-		found := columnSynonyms(item.ref, missing, c.relationColumns(ctx, item.ref))
-		if len(found) == 0 {
+		columns := c.relationColumns(ctx, item.ref)
+		found := columnSynonyms(item.ref, missing, columns)
+		if len(found) == 0 && !mayMean(item.ref, missing, columns) {
 			continue
 		}
-		if owner >= 0 {
+		if owner >= 0 || len(found) == 0 {
 			return sqlEdit{}, false
 		}
 		owner, candidates = n, found
@@ -545,6 +546,24 @@ func readAsText(tokens []sqlToken, chain nameChain) bool {
 	return tokens[next].is("::") || (tokens[next].is("as") && chain.first >= 2 && tokens[chain.first-1].is("(") && tokens[chain.first-2].is("cast"))
 }
 
+// mayMean reports a relation that could be the one a missing name is about even
+// though columnSynonyms names no column of it: the catalog lists the name there
+// (an empty list refuses it), every relation has an id of some kind, or its
+// columns could not be read. Another joined relation is not the sole owner then.
+func mayMean(ref tableRef, missing string, columns []string) bool {
+	_, listed := listedSynonyms(ref, missing)
+	return listed || len(columns) == 0 || strings.EqualFold(missing, "id")
+}
+
+func listedSynonyms(ref tableRef, missing string) ([]string, bool) {
+	synonyms := warehouse.ColumnSynonyms[ref.DisplayName()]
+	if searchFunctionSignatures[ref.Name] != "" && ref.Schema == "timeline" {
+		synonyms = searchHitSynonyms
+	}
+	listed, ok := synonyms[strings.ToLower(missing)]
+	return listed, ok
+}
+
 // columnSynonyms names the columns of ref that hold the fact a missing name
 // asks for: the catalog's column_synonyms, the relation's own key for a bare
 // `id`, or the one column spelled the same but for underscores. A plural is not
@@ -555,11 +574,7 @@ func columnSynonyms(ref tableRef, missing string, columns []string) []string {
 		return nil
 	}
 	var out []string
-	listed, ok := warehouse.ColumnSynonyms[ref.DisplayName()][missing]
-	if searchFunctionSignatures[ref.Name] != "" && ref.Schema == "timeline" {
-		listed, ok = searchHitSynonyms[missing]
-	}
-	if ok {
+	if listed, ok := listedSynonyms(ref, missing); ok {
 		// An empty list marks a near-identical name that is another fact.
 		for _, column := range listed {
 			if slices.Contains(columns, column) {

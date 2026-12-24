@@ -65,6 +65,7 @@ var correctionColumns = map[string][]string{
 	"timeline.events":                {"occurred_at", "priority", "snippet", "search_text"},
 	"ops.upstream_mutation_requests": {"id", "status", "title"},
 	"marts_ops.pipeline_health":      {"pipeline", "status", "last_write_at", "last_run_at"},
+	"marts_messages.messages":        {"source", "message_id", "message_at", "sender", "body_text"},
 }
 
 func newCorrectionService(fails map[string]error) (*Service, *schemaRunner) {
@@ -198,6 +199,11 @@ func TestAnUncertainNameIsNeverCorrected(t *testing.T) {
 		"a CTE in scope":      {"WITH x AS (SELECT 1 AS a) SELECT ts FROM base_slack.messages, x", "ts"},
 		"a subquery's column": {"SELECT s.ts FROM (SELECT text FROM base_slack.messages) s", "s.ts"},
 		"outer relation only": {"SELECT 1 FROM base_slack.messages m WHERE EXISTS (SELECT 1 FROM base_slack.users u WHERE channel_id = 'C1')", "channel_id"},
+		// A joined relation that could be meant leaves no sole owner.
+		"refused by a joined relation":   {"SELECT sent_at FROM marts_messages.messages m JOIN base_slack.messages s ON s.text = m.body_text", "sent_at"},
+		"refused by the last joined":     {"SELECT sent_at FROM base_slack.messages s JOIN marts_messages.messages m ON s.text = m.body_text", "sent_at"},
+		"a joined relation's own id":     {"SELECT id FROM base_slack.messages m JOIN base_slack.users u ON u.name = m.username", "id"},
+		"a joined relation not readable": {"SELECT ts FROM base_slack.messages m JOIN base_gmail.messages g ON g.subject = m.text", "ts"},
 	} {
 		svc, _ := newCorrectionService(map[string]error{asked.sql: missingColumn(asked.sql, asked.ref, 1)})
 		resp := svc.ExecuteFullCorrected(context.Background(), "q", asked.sql, "csv")
