@@ -228,11 +228,10 @@ _PRE_TAX_LABEL = re.compile(
     r"(?:[^a-z]|[ntrbf]|u[0-9a-f]{4}|$)|ssns?[]['\":=_ \t]|social(?:[^a-z]|[nrt]|u00a0){0,12}security|tax(?:[^a-z]|[nrt]|u00a0){0,12}payer")
 _PRE_UNIT = re.compile(r'u00([0-9a-fA-F]{2})')
 # Every tax ID shape once backslashes are gone: a tab is 't' then, a line break
-# 'n' or 'r', and a
-# \uXXXX unit 'uXXXX', a digit or a separator. A unit may end right before it.
-# The first digit is matched before what stands in front of it is checked, so
-# the search skips from digit to digit.
-# The last digit of '%A0' or 'u00a0' is no start.
+# 'n' or 'r', and a \uXXXX unit 'uXXXX', a digit or a separator. A unit may end
+# right before it. The first digit is matched before what stands in front of it
+# is checked, so the search skips from digit to digit; the last digit of '%A0'
+# or 'u00a0' is no start.
 _PRE_DIGIT = r'(?:[0-9]|u003[0-9])'
 # As long as the rule's longest gap: the hex digits of an escape can look like
 # the start of a number, so an unbounded gap would be read once from each.
