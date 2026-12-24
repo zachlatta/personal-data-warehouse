@@ -154,24 +154,28 @@ the split, `tests/test_ci_parts.py` its rules.
   agent image's layers. Tests never trust a cached *result*: Go runs with `-count=1`.
 - **The agent image** is built by `scripts/ci_agent_image.sh` from layers earlier runs saved.
   Docker reuses a layer only while its inputs are unchanged, and the tag hashes all of them, so
-  an edit to the Dockerfile, the entrypoint or the CLI builds a fresh image and the live tests
-  run that one. The scope changes weekly, so no apt or npm layer is older than a week.
+  an edit to the Dockerfile, the entrypoint, the build flags or the CLI builds a fresh image and
+  the live tests run that one. The scope changes weekly, so no apt or npm layer is older than a week.
 
 ### Measured (GitHub, 2026-12-24)
 
+The warm figures for the parts are the range over that day's first 13 green runs with full caches.
+
 | | one machine | 17 parts |
 |---|---:|---:|
-| slowest `Test suite` step, warm caches | 263 s | 29-35 s |
+| slowest `Test suite` step, warm caches | 263 s | 29-38 s |
 | the same, cold caches | 357-374 s | 138 s (a Go part) |
-| first part's start to last part's end, warm | 263 s | 41-87 s |
-| start to overall result, warm / cold | 343 s / 416-433 s | 78-129 s / 197 s |
+| first part's start to last part's end, warm | 263 s | 41-99 s |
+| start to overall result, warm / cold | 343 s / 416-433 s | 78-140 s / 197 s |
 
-The target is 30 s. The step's length depends on the machine GitHub hands out: the newest
-finish a part in 17-23 s, the oldest take 28-32 s. Around it every part spends about 35 s that is
-not tests: 8 s waiting for a machine, 8 s checkout and caches, 10-20 s the Postgres image and
-server. Single tests of 15-28 s (a repair over 7,000 rows, Codex retrying a broken gateway) mean
-that more splitting alone gains little. The contract check (C31) counts from the first part's
-first test to the last part's last one, because one part's time says nothing about the suite.
+The target is 30 s and it is not met, so C31 reads red. The step's length depends on the machine
+GitHub hands out: the newest finish a part in 17-23 s, the oldest in 27-38 s. Around it every part
+spends about 35 s that is not tests: 8 s waiting for a machine, 8 s checkout and caches, 10-20 s
+the Postgres image and server. Single tests of 15-28 s (a repair over 7,000 rows, Codex retrying
+a broken gateway) mean that more splitting alone gains little. The contract check (C31) counts
+from the first part's first test to the last part's last one, because one part's time says
+nothing about the suite. The last part started its tests 16-79 s after the first, and in half the
+runs it was `image`, which has the longest setup.
 
 The parts are for GitHub. A full local run is still one machine's work, about 1,500 seconds of
 tests divided by the workers the host has room for: 191 s with 8 workers, 660 s with 3.
