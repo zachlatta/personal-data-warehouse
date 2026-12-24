@@ -10,6 +10,7 @@ overlapping runs that need the same tag must share one build.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -162,6 +163,72 @@ def test_build_flags_are_part_of_the_tag(fake_tree, monkeypatch) -> None:
     monkeypatch.setattr(agent_runner, "AGENT_IMAGE_BUILD_FLAGS", ("--build-arg", "EXAMPLE=1"))
 
     assert tag_of(fake_tree) != before
+
+
+# What scripts/ci_agent_image.sh adds to a build: where layers come from and go
+# to, and how it reports. None of it changes what is in the image.
+_CI_ONLY_BUILD_ARGS = re.compile(r"--(progress|provenance|cache-from|cache-to|load)(=.*)?")
+
+
+def test_ci_builds_the_image_with_the_flags_its_tag_hashes(tmp_path) -> None:
+    """CI builds under the tag `ensure_agent_image` looks for, so the tests never
+    build it again: a flag only one of the two knew would go untested."""
+    flags = ("--build-arg", "EXAMPLE=two words", "--label", "x=$HOME")
+    tree = tmp_path / "tree"
+    shutil.copytree(REPO_ROOT / "src", tree / "src", ignore=shutil.ignore_patterns("__pycache__"))
+    for name in ("app", "docker", "scripts", ".dockerignore"):
+        (tree / name).symlink_to(REPO_ROOT / name)
+    runner_module = tree / "src" / "personal_data_warehouse" / "agent_runner.py"
+    source, replaced = re.subn(
+        r"^AGENT_IMAGE_BUILD_FLAGS: .*$",
+        lambda _: f"AGENT_IMAGE_BUILD_FLAGS: tuple[str, ...] = {flags!r}",
+        runner_module.read_text(encoding="utf-8"),
+        flags=re.MULTILINE,
+    )
+    assert replaced == 1
+    runner_module.write_text(source, encoding="utf-8")
+
+    # Records its arguments; `image inspect` finds no image, so both must build.
+    log = tmp_path / "docker.log"
+    docker = write(
+        tmp_path / "bin" / "docker",
+        f"#!{sys.executable}\nimport json, sys\nopen({str(log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "sys.exit(sys.argv[1] == 'image')\n",
+    )
+    docker.chmod(0o755)
+    env = {**os.environ, "PATH": f"{docker.parent}:{os.environ['PATH']}", "PYTHONPATH": str(tree / "src")}
+
+    def build_args(*command: str) -> list[str]:
+        log.unlink(missing_ok=True)
+        done = subprocess.run(command, cwd=tree, env=env, capture_output=True, text=True, timeout=60, check=False)
+        assert done.returncode == 0, done.stderr
+        [args] = [args for args in map(json.loads, log.read_text().splitlines()) if "build" in args[:2]]
+        return args[args.index("build") + 1 :]
+
+    def without(args: list[str], option: str) -> list[str]:
+        at = args.index(option)
+        return args[:at] + args[at + 2 :]
+
+    ensured = build_args(
+        sys.executable,
+        "-c",
+        "import pathlib; from personal_data_warehouse.agent_runner import ensure_agent_image as ensure; "
+        f"ensure(lock_dir=pathlib.Path({str(tmp_path / 'locks')!r}))",
+    )
+    assert ensured[: len(flags)] == list(flags)
+    # The same Dockerfile and context, which CI names from the checkout.
+    ensured = [os.path.relpath(arg, tree) if arg.startswith(str(tree)) else arg for arg in ensured]
+
+    for mode, expected in (("load", ensured), ("save", without(ensured, "-t"))):
+        args = build_args("bash", "scripts/ci_agent_image.sh", mode)
+        for option in ("--progress", "--cache-from"):
+            args.remove(args[args.index(option) + 1])
+        if mode == "save":
+            args.remove(args[args.index("--cache-to") + 1])
+        built = [arg for arg in args if not _CI_ONLY_BUILD_ARGS.fullmatch(arg)]
+        assert sorted(built) == sorted(expected), mode
+        at = built.index(flags[0])
+        assert built[at : at + len(flags)] == list(flags), mode
 
 
 def test_renaming_an_input_moves_the_tag(fake_tree) -> None:
