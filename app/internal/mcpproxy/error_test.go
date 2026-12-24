@@ -67,9 +67,17 @@ func TestFailingUpstreamIncludesCause(t *testing.T) {
 	if err != nil || len(ts) != 1 {
 		t.Fatal(err)
 	}
+	// A cause stored by an earlier failed connection is over once a session opens.
+	_ = store.Update(ctx, "example", func(c *record) error {
+		c.Status, c.LastError = "connection_failed", "could not connect"
+		return nil
+	})
 	_, _, err = ts[0].Invoke(ctx, json.RawMessage(`{}`))
 	if err == nil {
 		t.Fatal("upstream failure disappeared")
+	}
+	if rows, _ := store.List(ctx); rows[0].Status != "call_failed" || rows[0].LastError != "" {
+		t.Fatalf("status %q, last error %q", rows[0].Status, rows[0].LastError)
 	}
 	for _, output := range []string{err.Error(), logs.String()} {
 		if !strings.Contains(output, "upstream unavailable") || strings.Contains(output, token) || strings.Contains(output, "write may") {

@@ -220,7 +220,8 @@ func openSession(ctx context.Context, c record, client *http.Client) (*mcp.Clien
 	return session, nil
 }
 
-// status records a connection's new status and, when cause is not nil, why.
+// status records a connection's new status and why. A nil cause clears the
+// last one: a session opened, so an earlier failure to connect is over.
 func (s *Service) status(ctx context.Context, original record, status string, cause error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
@@ -229,6 +230,7 @@ func (s *Service) status(ctx context.Context, original record, status string, ca
 			return errUnavailable
 		}
 		setStatus(c, status)
+		c.LastError = ""
 		if cause != nil {
 			c.LastError = cause.Error()
 		}
