@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import random
+import threading
 
 import psycopg2
 
@@ -14,6 +15,9 @@ from personal_data_warehouse.postgres import default_postgres_application_name
 
 # Heap plus TOAST read by one range: a few seconds of work for one connection.
 RANGE_BLOCKS = 12000
+# The snapshot's connection has nothing else to do, and a network proxy may drop
+# a silent connection and the snapshot with it.
+KEEPALIVE_SECONDS = 60
 
 
 @contextmanager
@@ -36,9 +40,22 @@ def block_ranges(warehouse, tables, *, name):
                 step = int(heap / max(1, total / RANGE_BLOCKS)) + 1
                 ranges += [(table, start, start + step) for start in range(0, max(heap, 1), step)]
         random.Random(0).shuffle(ranges)
-        yield snapshot, ranges
+        done = threading.Event()
+        keepalive = threading.Thread(target=_keep_alive, args=(connection, done), daemon=True)
+        keepalive.start()
+        try:
+            yield snapshot, ranges
+        finally:
+            done.set()
+            keepalive.join()
     finally:
         connection.close()
+
+
+def _keep_alive(connection, done):
+    while not done.wait(KEEPALIVE_SECONDS):
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT 1')
 
 
 @contextmanager

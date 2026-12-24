@@ -226,6 +226,10 @@ def scan(database_url, schema, *, tables, since=None, until=None, kinds=(), work
                 if progress and (done % 100 == 0 or done == len(jobs)):
                     progress(dict(done=done, ranges=len(jobs), rows=sum(scanned.values()), matches=sum(counts.values())))
         # Size the backfill: every row of an affected session is regenerated.
+        # On a new connection: the first one may have sat silent for an hour.
+        warehouse.close()
+        warehouse = PostgresWarehouse(database_url, schema=schema, initialize=False)
+        warehouse._connection.set_session(readonly=True, autocommit=True)
         for table, affected in session_rows.items():
             sessions = sorted(affected)
             for offset in range(0, len(sessions), 500):

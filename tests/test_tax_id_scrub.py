@@ -7,6 +7,7 @@ import gzip
 import json
 import os
 import random
+import time
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -465,11 +466,48 @@ def test_conversation_prefilter_covers_the_generated_corpus(warehouse):
 def test_the_conversation_kind_gates_cover_the_generated_corpus(warehouse):
     from tests.credential_redaction_properties import conversation_corpus
     kinds = credential_redaction.CONVERSATION_KINDS
-    values = [v for v in conversation_corpus() if any(credential_redaction.credential_kinds(v)[k] for k in kinds)]
-    assert len(values) > 500
+    texts = [form for v in conversation_corpus() for form in (v, json.dumps({'a': json.dumps(v)}))]
+    values = [v for v in texts if any(credential_redaction.credential_kinds(v)[k] for k in kinds)]
+    assert len(values) > 1000
+    assert all(map(credential_redaction.might_contain_credential, values))
     assert all(map(credential_redaction.might_contain_conversation_kind, values))
     missed = warehouse._query('SELECT count(*) FROM unnest(%s::text[]) v WHERE NOT ' + sql_prefilter('v', scope='conversation'), (values,))
     assert missed[0][0] == 0
+
+
+def test_the_conversation_kind_gate_passes_every_escaped_form_and_drops_plain_text():
+    gate, count = credential_redaction.might_contain_conversation_kind, credential_redaction.credential_count
+    digits = FORMS['dashed'].replace('-', '')
+    escaped = [''.join(rf'\u{ord(c):04x}' if n % k == 0 else c for n, c in enumerate(FORMS['dashed'])) for k in (1, 2, 3)]
+    gaps = ['\t', '\u00a0', '\u2013', ' - ', '+', '%20', '%2D', '%2520', '%25252D', '%20-%20']
+    values = [FORMS['dashed'], *escaped, ' '.join(digits), 'x%20' + digits, digits + '%20x']
+    values += [g.join((digits[:3], digits[3:5], digits[5:])) for g in gaps]
+    seen = 0
+    for value in values:
+        text = 'SSN ' + value + ' end'
+        percent = json.dumps(text).replace('%', r'\u0025').replace('SSN ', r'\u0053SN\u2013')
+        for form in (text, json.dumps(text), json.dumps({'a': json.dumps({'b': text})}), percent, json.dumps(percent),
+                     json.dumps({'a': json.dumps(text)}, ensure_ascii=False)):
+            if count(form):
+                seen += 1
+                assert gate(form), form
+    assert seen > 80
+    link = 'https://share.1password' + '.com/s#' + 'Ab3' * 14
+    hidden = '"' + ''.join(rf'\u{ord(c):04x}' for c in link) + '"'
+    assert count(hidden) == 1 and gate(hidden) and gate(json.dumps(hidden))
+    assert not any(map(gate, ('an SSN goes here', 'tax ID and W-9, 2020-01-02 10:11:12.123456', r'"\u003cb>SSN\u003c/b>"')))
+
+
+def test_prefilters_pass_a_label_beside_escaped_punctuation(warehouse):
+    """'SSN\u2014' and curly quotes, stored as escapes, leave letters on both sides of the label."""
+    from personal_data_warehouse.credential_redaction import might_contain_credential
+    values = [json.dumps(json.dumps({'t': text + ' ' + FORMS['spaced']})) if nested else json.dumps({'t': text + ' ' + FORMS['spaced']})
+              for text in ('SSN\u2014', '\u201cSSN\u201d', '\u2018ITIN\u2019', '\u2022TIN\u2022', '\u201cW-9\u201d', '\u201ctax ID\u201d')
+              for nested in (False, True)]
+    assert [credential_redaction.credential_count(v) for v in values] == [1] * len(values)
+    assert all(map(might_contain_credential, values)) and all(map(credential_redaction.might_contain_conversation_kind, values))
+    for scope in ('credentials', 'conversation', 'all'):
+        assert warehouse._query('SELECT bool_and(' + sql_prefilter('v', scope=scope) + ') FROM unnest(%s::text[]) v', (values,)) == [(True,)]
 
 
 def test_a_report_of_chosen_kinds_counts_only_those(warehouse):
@@ -546,6 +584,29 @@ def test_block_ranges_read_each_row_once_while_rows_move(warehouse, monkeypatch)
                 with pytest.raises(Exception, match='read-only'):
                     cursor.execute(f'DELETE FROM {warehouse.sql_relation(table)}')
     assert sorted(seen) == list(range(200))
+
+
+def test_a_long_count_keeps_its_snapshot_connection_busy(warehouse, monkeypatch):
+    """A proxy drops a connection that stays silent, and the snapshot goes with it."""
+    from personal_data_warehouse import conversation_scan
+    monkeypatch.setattr(conversation_scan, 'KEEPALIVE_SECONDS', 0.05)
+    store(warehouse, row(1, 'hello'))
+    last_query = "SELECT query, query_start FROM pg_stat_activity WHERE datname = current_database() AND application_name LIKE '%%keepalive-test%%'"
+    with conversation_scan.block_ranges(warehouse, ('claude_code_events',), name='keepalive-test') as (snapshot, _):
+        seen = set()
+        deadline = time.monotonic() + 30
+        while len(seen) < 3 and time.monotonic() < deadline:
+            seen |= {row for row in warehouse._query(last_query) if row[0] == 'SELECT 1'}
+            time.sleep(0.05)
+        assert len(seen) >= 3
+        with conversation_scan.range_reader(warehouse._database_url, snapshot, name='test') as reader, reader.cursor() as cursor:
+            cursor.execute(f"SELECT count(*) FROM {warehouse.sql_relation('claude_code_events')}")
+            assert cursor.fetchone() == (1,)
+    # The server drops a closed connection's entry a moment later.
+    deadline = time.monotonic() + 30
+    while warehouse._query(last_query) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert warehouse._query(last_query) == []
 
 
 def test_controller_fixes_the_scope_and_rows_in_the_plan(tmp_path, monkeypatch):

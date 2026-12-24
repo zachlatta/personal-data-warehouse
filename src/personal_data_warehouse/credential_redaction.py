@@ -195,7 +195,8 @@ _PREFILTER_HEAD = (r"pdw_|u00(0[9a-d]|2[0-57-9a-f]|3[0-9abd]|[4-7][0-9a-f]|a0)|x
 _PREFILTER_GAP = r"([^a-z]|[nrt]|u00a0){0,12}"
 _PREFILTER_CONVERSATION = (
     r"share\.1password\.com|[0-9]{3}-[0-9]{2}-[0-9]{4}|"
-    r"(^|[^a-z]|[ntrbf]|(u00|\u0025)[0-9a-f]{2})(ssns?|t?itins?|tins?|w-?9|tax" + _PREFILTER_GAP + r"id(entification)?)([^a-z]|[ntrbf]|u00|$)|"
+    r"(^|[^a-z]|[ntrbf]|(u[0-9a-f]{2}|\u0025)[0-9a-f]{2})(ssns?|t?itins?|tins?|w-?9|tax" + _PREFILTER_GAP + r"id(entification)?)"
+    r"([^a-z]|[ntrbf]|u[0-9a-f]{4}|$)|"
     r"ssns?[]['\":=_ \t]|social" + _PREFILTER_GAP + r"security|tax" + _PREFILTER_GAP + r"payer")
 # For a count of those two kinds alone; a unit may hide a dash or a letter.
 CONVERSATION_SQL_PREFILTER = r"u00(0[9a-d]|2[0-57-9a-f]|3[0-9abd]|[4-7][0-9a-f]|a0)|" + _PREFILTER_CONVERSATION
@@ -212,8 +213,20 @@ _PRE_SK = re.compile(r'(?i)(?:^|[^a-z0-9_-]|[ntrbf]|u00[0-9a-f]{2})sk-[a-z0-9_-]
 _PRE_AWS = re.compile(r'(?i)(?:akia|asia)[a-z0-9]{16}')
 _PRE_DISTINCT = re.compile(r'(?i)' + _PREFILTER_DISTINCT)
 _PRE_TAX_LABEL = re.compile(
-    r"(?i)(?:^|[^a-z]|[ntrbf]|(?:u00|%)[0-9a-f]{2})(?:ssns?|t?itins?|tins?|w-?9|tax(?:[^a-z]|[nrt]|u00a0){0,12}id(?:entification)?)"
-    r"(?:[^a-z]|[ntrbf]|u00|$)|ssns?[]['\":=_ \t]|social(?:[^a-z]|[nrt]|u00a0){0,12}security|tax(?:[^a-z]|[nrt]|u00a0){0,12}payer")
+    r"(?i)(?:^|[^a-z]|[ntrbf]|(?:u[0-9a-f]{2}|%)[0-9a-f]{2})(?:ssns?|t?itins?|tins?|w-?9|tax(?:[^a-z]|[nrt]|u00a0){0,12}id(?:entification)?)"
+    r"(?:[^a-z]|[ntrbf]|u[0-9a-f]{4}|$)|ssns?[]['\":=_ \t]|social(?:[^a-z]|[nrt]|u00a0){0,12}security|tax(?:[^a-z]|[nrt]|u00a0){0,12}payer")
+_PRE_UNIT = re.compile(r'u00([0-9a-fA-F]{2})')
+# Every tax ID shape once backslashes are gone: a tab is 't' then, and a
+# \uXXXX unit 'uXXXX', a digit or a separator. A unit may end right before it.
+# The first digit is matched before what stands in front of it is checked, so
+# the search skips from digit to digit.
+_PRE_DIGIT = r'(?:[0-9]|u003[0-9])'
+_PRE_GAP = r'(?:[ \t\u00a0\u2010-\u2015\u2212+-]|t|u[0-9a-fA-F]{4}|(?:%|u0025)(?:25)*[0-9a-fA-F]{2}){1,9}'
+_PRE_CUT = re.compile(r'\\+(?=[0-9])')
+_PRE_NINE = re.compile(
+    r'(?s)[0-9u](?:(?<=[0-9])(?:(?<![0-9].)|(?<=u[0-9a-fA-F]{4}.)|(?<=[%5][0-9a-fA-F]{2}.))|(?<=u)003[0-9])(?:' +
+    _PRE_DIGIT + '{8}|' + _PRE_DIGIT + '{2}' + _PRE_GAP + _PRE_DIGIT + '{2}' + _PRE_GAP + _PRE_DIGIT + '{4}|(?:' +
+    _PRE_GAP + _PRE_DIGIT + '){8})(?![0-9])')
 _PRE_URL = re.compile(r'://[^\s/]*@')
 _PRE_LABEL_KV = re.compile(r'(?i)' + _LABEL + r"""[\s"'t]*[:=]""")
 _PRE_PROSE = re.compile(
@@ -229,10 +242,28 @@ def _might_hold_conversation_kind(s, lower):
 
 
 def might_contain_conversation_kind(value: str) -> bool:
-    """Cheap superset gate for ``CONVERSATION_KINDS`` alone."""
+    """Cheap superset gate for ``CONVERSATION_KINDS`` alone.
+
+    A tax ID also needs nine digits in one of its shapes, which few texts that
+    name one hold, so a count skips the masker on most candidate rows.
+    """
     s = value.replace('\\', '')
     lower = s.lower()
-    return _might_hold_conversation_kind(s, lower) or 'u00' in lower and bool(_PRE_U00.search(s))
+    units = 'u00' in lower and bool(_PRE_U00.search(s))
+    if not (units or _might_hold_conversation_kind(s, lower)):
+        return False
+    # An escape can hide the backslash or 'u' of another: leave those to the masker.
+    if 'share.1password.com' in lower or 'u005c' in lower or 'u0075' in lower:
+        return True
+    if '\\' in value:
+        # A backslash right before a digit still ends the number in front of it.
+        s = _PRE_CUT.sub('\x00', value).replace('\\', '')
+    if _PRE_NINE.search(s):
+        return True
+    if not units:
+        return False
+    s = _PRE_UNIT.sub(lambda m: chr(int(m[1], 16)), s)
+    return 'share.1password.com' in s.lower() or bool(_PRE_NINE.search(s))
 
 
 def might_contain_credential(value: str, *, conversation: bool = True) -> bool:
