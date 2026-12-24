@@ -12,6 +12,8 @@ export function notificationOutcome(event: NotificationEvent): NotificationOutco
   if (event.suppressed_read > 0) return { label: 'skipped: already read', tone: 'muted' };
   // Another app on the Android phone already notified for this event.
   if (event.suppressed_notified > 0) return { label: 'skipped: already on phone', tone: 'muted' };
+  // PDW's own Android channel for this source is turned off on the phone.
+  if (event.suppressed_channel) return { label: 'skipped: channel off', tone: 'muted' };
   if (event.suppressed_device) return { label: 'skipped: device quiet', tone: 'muted' };
   if (event.failed > 0) return { label: 'failed', tone: 'bad' };
   if (event.status === 'no_devices') return { label: 'no devices', tone: 'bad' };

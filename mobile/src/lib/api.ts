@@ -581,13 +581,21 @@ export type PushDevice = {
   platform: string;
   app_version: string;
   capabilities?: string[];
+  disabled_channels?: string[];
   status: string;
   registered_at: string;
 };
 
 export async function registerPushDevice(
   config: AppConfig,
-  input: { expo_push_token: string; device_name: string; platform: string; app_version: string; capabilities: string[] },
+  input: {
+    expo_push_token: string;
+    device_name: string;
+    platform: string;
+    app_version: string;
+    capabilities: string[];
+    disabled_channels?: string[];
+  },
 ): Promise<PushDevice> {
   const body = await request<{ device: PushDevice }>(config, '/api/push/register', {
     method: 'POST',
@@ -707,6 +715,7 @@ export type NotificationEvent = {
   accepted: number;
   opened: number;
   failed: number;
+  suppressed_channel?: number;
   suppressed_device?: number;
   suppressed_read: number;
   suppressed_replied: number;

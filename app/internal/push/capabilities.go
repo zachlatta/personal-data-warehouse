@@ -27,6 +27,51 @@ const (
 
 var knownCapabilities = map[string]bool{CapabilityAndroidNativeAlerts: true}
 
+var knownAndroidChannels = map[string]bool{
+	AndroidChannelID:          true,
+	AndroidMessagesChannelID:  true,
+	AndroidSlackChannelID:     true,
+	AndroidWhatsAppChannelID:  true,
+	AndroidMailChannelID:      true,
+	AndroidCalendarChannelID:  true,
+	AndroidMutationsChannelID: true,
+}
+
+// NormalizeDisabledChannels keeps the Android notification channel ids this
+// server knows, once each, sorted, so the stored column is stable.
+func NormalizeDisabledChannels(values []string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if knownAndroidChannels[value] && !seen[value] {
+			seen[value] = true
+			out = append(out, value)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ParseDisabledChannels reads the stored comma-separated disabled-channels column.
+func ParseDisabledChannels(stored string) []string {
+	return NormalizeDisabledChannels(strings.Split(stored, ","))
+}
+
+// HasDisabledChannel reports whether a stored disabled-channels list includes channelID.
+func HasDisabledChannel(stored, channelID string) bool {
+	channelID = strings.TrimSpace(channelID)
+	if channelID == "" {
+		return false
+	}
+	for _, value := range ParseDisabledChannels(stored) {
+		if value == channelID {
+			return true
+		}
+	}
+	return false
+}
+
 // DrawsAlertsNatively reports whether a device must be sent alerts data-only,
 // given its platform and stored capability list. It is the one gate both Expo
 // senders use.

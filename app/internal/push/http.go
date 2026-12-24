@@ -50,6 +50,9 @@ type registerRequest struct {
 	// Capabilities is what the build's native code can render; omitted by
 	// every build before the first capability existed, which clears it.
 	Capabilities []string `json:"capabilities"`
+	// DisabledChannels lists Android notification channels turned off in OS
+	// settings. Omitted by older builds so they do not clear stored state.
+	DisabledChannels *[]string `json:"disabled_channels,omitempty"`
 }
 
 func (h *Handler) Register(mux *http.ServeMux, requireAuth func(http.Handler) http.Handler) {
@@ -73,13 +76,20 @@ func (h *Handler) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	var disabledChannels []string
+	disabledReported := input.DisabledChannels != nil
+	if disabledReported {
+		disabledChannels = *input.DisabledChannels
+	}
 	device, err := h.store.Register(r.Context(), Device{
-		ExpoPushToken: strings.TrimSpace(input.ExpoPushToken),
-		ClientName:    auth.ClientNameFromContext(r.Context()),
-		DeviceName:    strings.TrimSpace(input.DeviceName),
-		Platform:      strings.TrimSpace(input.Platform),
-		AppVersion:    strings.TrimSpace(input.AppVersion),
-		Capabilities:  input.Capabilities,
+		ExpoPushToken:            strings.TrimSpace(input.ExpoPushToken),
+		ClientName:               auth.ClientNameFromContext(r.Context()),
+		DeviceName:               strings.TrimSpace(input.DeviceName),
+		Platform:                 strings.TrimSpace(input.Platform),
+		AppVersion:               strings.TrimSpace(input.AppVersion),
+		Capabilities:             input.Capabilities,
+		DisabledChannels:         disabledChannels,
+		DisabledChannelsReported: disabledReported,
 	}, h.now())
 	if err != nil {
 		if errors.Is(err, ErrInvalidToken) {

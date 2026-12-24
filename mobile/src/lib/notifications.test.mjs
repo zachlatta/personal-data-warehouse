@@ -27,6 +27,13 @@ test('quiet device skips do not look like pending sends or failures', () => {
   assert.equal(notificationOutcome({ ...event, accepted: 1 }).label, 'delivered');
 });
 
+test('a turned-off Android channel is a skip, not a send that never finishes', () => {
+  const event = { ...base, suppressed_channel: 1 };
+  assert.deepEqual(notificationOutcome(event), { label: 'skipped: channel off', tone: 'muted' });
+  assert.equal(summarizeNotifications([event]).skipped, 1);
+  assert.equal(notificationOutcome({ ...event, accepted: 1 }).label, 'delivered');
+});
+
 test('failures, no devices, cancellation and pending each read distinctly', () => {
   assert.deepEqual(notificationOutcome({ ...base, failed: 2 }), { label: 'failed', tone: 'bad' });
   assert.deepEqual(notificationOutcome({ ...base, status: 'no_devices', devices: 0 }), { label: 'no devices', tone: 'bad' });

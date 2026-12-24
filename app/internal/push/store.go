@@ -36,11 +36,17 @@ type Device struct {
 	// CapabilityAndroidNativeAlerts). They are replaced, never merged, on
 	// every registration: a phone rolled back to an older build re-registers
 	// without them and gets the alerts that build can show.
-	Capabilities []string  `json:"capabilities"`
-	Status       string    `json:"status"`
-	Error        string    `json:"error,omitempty"`
-	RegisteredAt time.Time `json:"registered_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	Capabilities []string `json:"capabilities"`
+	// DisabledChannels are Android notification channels turned off in OS
+	// settings (IMPORTANCE_NONE), reported by the phone app on registration.
+	DisabledChannels []string `json:"disabled_channels,omitempty"`
+	// DisabledChannelsReported distinguishes an explicit empty list (every
+	// channel enabled) from an older build that omitted the field.
+	DisabledChannelsReported bool      `json:"-"`
+	Status                   string    `json:"status"`
+	Error                    string    `json:"error,omitempty"`
+	RegisteredAt             time.Time `json:"registered_at"`
+	UpdatedAt                time.Time `json:"updated_at"`
 }
 
 // Store is the device registry.
@@ -105,11 +111,15 @@ var ensureStatements = []string{
 		updated_at timestamptz NOT NULL DEFAULT now(),
 		last_sent_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
 		last_error_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
-		capabilities text NOT NULL DEFAULT ''
+		capabilities text NOT NULL DEFAULT '',
+		disabled_channels text NOT NULL DEFAULT '',
+		channels_updated_at timestamptz NOT NULL DEFAULT 'epoch'
 	)`,
 	// CREATE TABLE IF NOT EXISTS leaves a table created before the column alone.
 	`ALTER TABLE @push_devices ADD COLUMN IF NOT EXISTS capabilities text NOT NULL DEFAULT ''`,
 	`ALTER TABLE @push_devices ADD COLUMN IF NOT EXISTS last_active_at timestamptz NOT NULL DEFAULT 'epoch'`,
+	`ALTER TABLE @push_devices ADD COLUMN IF NOT EXISTS disabled_channels text NOT NULL DEFAULT ''`,
+	`ALTER TABLE @push_devices ADD COLUMN IF NOT EXISTS channels_updated_at timestamptz NOT NULL DEFAULT 'epoch'`,
 	`CREATE INDEX IF NOT EXISTS push_devices_status_updated_idx ON @push_devices (status, updated_at)`,
 }
 
@@ -168,22 +178,25 @@ func (s *PostgresStore) Register(ctx context.Context, device Device, now time.Ti
 		return Device{}, err
 	}
 	now = now.UTC()
+	disabled := strings.Join(NormalizeDisabledChannels(device.DisabledChannels), ",")
 	row := s.db.QueryRowContext(ctx, s.q(`
-		INSERT INTO @push_devices (expo_push_token, client_name, device_name, platform, app_version, capabilities, status, error, registered_at, updated_at,last_active_at)
-		VALUES ($1, $2, $3, $4, $5, $7, 'active', '', $6, $6,$6)
+		INSERT INTO @push_devices (expo_push_token, client_name, device_name, platform, app_version, capabilities, disabled_channels, channels_updated_at, status, error, registered_at, updated_at, last_active_at)
+		VALUES ($1, $2, $3, $4, $5, $7, $8, CASE WHEN $9 THEN $6 ELSE 'epoch'::timestamptz END, 'active', '', $6, $6, $6)
 		ON CONFLICT (expo_push_token) DO UPDATE SET
 			client_name = EXCLUDED.client_name,
 			device_name = EXCLUDED.device_name,
 			platform = EXCLUDED.platform,
 			app_version = EXCLUDED.app_version,
 			capabilities = EXCLUDED.capabilities,
+			disabled_channels = CASE WHEN $9 THEN EXCLUDED.disabled_channels ELSE @push_devices.disabled_channels END,
+			channels_updated_at = CASE WHEN $9 THEN EXCLUDED.channels_updated_at ELSE @push_devices.channels_updated_at END,
 			status = CASE WHEN @push_devices.status='stopped' THEN 'stopped' ELSE 'active' END,
 			last_active_at = EXCLUDED.last_active_at,
 			error = '',
 			updated_at = EXCLUDED.updated_at
-		RETURNING expo_push_token, client_name, device_name, platform, app_version, capabilities, status, error, registered_at, updated_at`),
+		RETURNING expo_push_token, client_name, device_name, platform, app_version, capabilities, disabled_channels, status, error, registered_at, updated_at`),
 		strings.TrimSpace(device.ExpoPushToken), device.ClientName, device.DeviceName, device.Platform, device.AppVersion, now,
-		strings.Join(NormalizeCapabilities(device.Capabilities), ","))
+		strings.Join(NormalizeCapabilities(device.Capabilities), ","), disabled, device.DisabledChannelsReported)
 	return scanDevice(row)
 }
 
@@ -194,7 +207,7 @@ func (s *PostgresStore) ListActive(ctx context.Context) ([]Device, error) {
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, s.q(`
-		SELECT expo_push_token, client_name, device_name, platform, app_version, capabilities, status, error, registered_at, updated_at
+		SELECT expo_push_token, client_name, device_name, platform, app_version, capabilities, disabled_channels, status, error, registered_at, updated_at
 		FROM @push_devices WHERE status = 'active' ORDER BY registered_at, expo_push_token`))
 	if err != nil {
 		return nil, err
@@ -236,11 +249,12 @@ type scanner interface{ Scan(dest ...any) error }
 
 func scanDevice(row scanner) (Device, error) {
 	var d Device
-	var capabilities string
-	if err := row.Scan(&d.ExpoPushToken, &d.ClientName, &d.DeviceName, &d.Platform, &d.AppVersion, &capabilities, &d.Status, &d.Error, &d.RegisteredAt, &d.UpdatedAt); err != nil {
+	var capabilities, disabledChannels string
+	if err := row.Scan(&d.ExpoPushToken, &d.ClientName, &d.DeviceName, &d.Platform, &d.AppVersion, &capabilities, &disabledChannels, &d.Status, &d.Error, &d.RegisteredAt, &d.UpdatedAt); err != nil {
 		return Device{}, err
 	}
 	d.Capabilities = ParseCapabilities(capabilities)
+	d.DisabledChannels = ParseDisabledChannels(disabledChannels)
 	return d, nil
 }
 
@@ -275,6 +289,13 @@ func (m *MemoryStore) Register(_ context.Context, device Device, now time.Time) 
 		device.Status = "stopped"
 	}
 	device.Capabilities = NormalizeCapabilities(device.Capabilities)
+	if device.DisabledChannelsReported {
+		device.DisabledChannels = NormalizeDisabledChannels(device.DisabledChannels)
+	} else if ok {
+		device.DisabledChannels = existing.DisabledChannels
+	} else {
+		device.DisabledChannels = []string{}
+	}
 	m.devices[device.ExpoPushToken] = device
 	return device, nil
 }

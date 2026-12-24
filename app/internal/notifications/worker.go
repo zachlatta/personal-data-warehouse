@@ -344,7 +344,7 @@ func (s *Service) fanout(ctx context.Context) (bool, error) {
 	var payload []byte
 	var phoneHoldUntil time.Time
 	var muted bool
-	err = tx.QueryRowContext(ctx, s.q(`SELECT id,event_ts,payload,greatest(now(),`+phoneWitnessAnchor+`+$1::interval),`+sourceMuted+` FROM @notification_events n WHERE status='pending' AND `+timelineGate+` ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`), interval(PhoneWitnessHold)).Scan(&id, &eventTS, &payload, &phoneHoldUntil, &muted)
+	err = tx.QueryRowContext(ctx, s.q(`SELECT id,event_ts,payload,greatest(now(),`+phoneWitnessAnchor+`+(CASE WHEN n.source='calendar' THEN $2::interval ELSE $1::interval END)),`+sourceMuted+` FROM @notification_events n WHERE status='pending' AND `+timelineGate+` ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`), interval(PhoneWitnessHold), interval(CalendarWitnessHold)).Scan(&id, &eventTS, &payload, &phoneHoldUntil, &muted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -378,22 +378,23 @@ func (s *Service) fanout(ctx context.Context) (bool, error) {
 			alert.AndroidAlert = &style
 		}
 	}
-	// capabilities is read through to_jsonb so a fan-out that runs before
-	// either ensure path has added the column sends ordinary alerts instead
-	// of failing (the Go app deploys before the Python ensure runs).
-	rows, err := tx.QueryContext(ctx, s.q(`SELECT 'expo', expo_push_token, jsonb_build_object('token',expo_push_token,'platform',platform,'capabilities',COALESCE(to_jsonb(d)->>'capabilities','')),status FROM @push_devices d WHERE status IN ('active','dormant','stopped')
- UNION ALL SELECT 'web', id, subscription,status FROM @web_push_devices WHERE status IN ('active','dormant','stopped')`))
+	// capabilities and disabled_channels are read through to_jsonb so a fan-out
+	// that runs before either ensure path has added a column degrades cleanly
+	// instead of failing (the Go app deploys before the Python ensure runs).
+	rows, err := tx.QueryContext(ctx, s.q(`SELECT 'expo', expo_push_token, jsonb_build_object('token',expo_push_token,'platform',platform,'capabilities',COALESCE(to_jsonb(d)->>'capabilities','')),status,COALESCE(to_jsonb(d)->>'disabled_channels',''),COALESCE(NULLIF(to_jsonb(d)->>'channels_updated_at','')::timestamptz,'epoch'::timestamptz) FROM @push_devices d WHERE status IN ('active','dormant','stopped')
+ UNION ALL SELECT 'web', id, subscription,status,'','epoch'::timestamptz FROM @web_push_devices WHERE status IN ('active','dormant','stopped')`))
 	if err != nil {
 		return false, err
 	}
 	type target struct {
-		transport, id, status string
-		endpoint              []byte
+		transport, id, status, disabledChannels string
+		channelsUpdatedAt                       time.Time
+		endpoint                                []byte
 	}
 	var targets []target
 	for rows.Next() {
 		var d target
-		if err = rows.Scan(&d.transport, &d.id, &d.endpoint, &d.status); err != nil {
+		if err = rows.Scan(&d.transport, &d.id, &d.endpoint, &d.status, &d.disabledChannels, &d.channelsUpdatedAt); err != nil {
 			rows.Close()
 			return false, err
 		}
@@ -404,6 +405,7 @@ func (s *Service) fanout(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	channel := alertChannelID(alert)
 	activeTargets := 0
 	for _, d := range targets {
 		if d.status == "active" {
@@ -424,18 +426,26 @@ func (s *Service) fanout(ctx context.Context) (bool, error) {
 			status, reason = "suppressed", "device_"+d.status
 			raw = []byte(`{}`)
 			d.endpoint = []byte(`{}`)
+		} else if isAndroid(d.endpoint) && push.HasDisabledChannel(d.disabledChannels, channel) {
+			status, reason = "suppressed", "channel_disabled"
 		}
 		// An Android delivery waits for the phone's own apps to post and
 		// upload their notification for this event (see suppression.go).
-		// A quieted device's row is already settled, so it holds nothing.
+		// A quieted device's row or an already-disabled channel is settled
+		// without waiting.
 		var notBefore any
 		if status == "pending" && isAndroid(d.endpoint) {
 			// Hold only a device whose phone is known: with no phone there is
 			// no evidence to wait for. A failed lookup holds nothing either.
-			if _, known, err := s.phoneOf(ctx, deviceID(d.transport+":"+d.id)); err != nil {
+			devID := deviceID(d.transport + ":" + d.id)
+			if phone, known, err := s.phoneOf(ctx, devID); err != nil {
 				slog.Warn("phone lookup failed at fan-out; not holding", "notification_id", id, "error", err)
 			} else if known {
-				notBefore = phoneHoldUntil
+				if s.channelObservedDisabled(ctx, devID, phone, channel, d.channelsUpdatedAt) {
+					status, reason = "suppressed", "channel_inferred_off"
+				} else {
+					notBefore = phoneHoldUntil
+				}
 			}
 		}
 		_, err = tx.ExecContext(ctx, s.q(`INSERT INTO @notification_deliveries (id,notification_id,device_id,transport,endpoint,payload,status,error,next_attempt_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,COALESCE($9::timestamptz,now())) ON CONFLICT (notification_id,device_id) DO NOTHING`), deliveryID, id, deviceID(d.transport+":"+d.id), d.transport, d.endpoint, raw, status, reason, notBefore)

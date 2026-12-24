@@ -9,7 +9,7 @@ import { rememberMutationRequest, seedMutationRequestFromNotification } from './
 
 import { approveMutationRequest, fetchPushCategories, registerPushDevice, rejectMutationRequest, undoMutationRequest } from './api';
 import type { AppConfig } from './config';
-import { pushCapabilities } from './push-capabilities';
+import { disabledAndroidChannels, pushCapabilities } from './push-capabilities';
 
 // Foreground notifications still show a banner; the default would swallow them.
 Notifications.setNotificationHandler({
@@ -92,12 +92,21 @@ export async function registerForPush(config: AppConfig, askPermission = true): 
     const id = projectId();
     if (!id) return { state: 'error', message: 'No EAS projectId in app config.' };
     const token = (await Notifications.getExpoPushTokenAsync({ projectId: id })).data;
+    let disabledChannels: string[] | undefined;
+    if (Platform.OS === 'android') {
+      try {
+        disabledChannels = disabledAndroidChannels(await Notifications.getNotificationChannelsAsync());
+      } catch (error) {
+        console.warn('notification channels not read', error);
+      }
+    }
     await registerPushDevice(config, {
       expo_push_token: token,
       device_name: Device.deviceName ?? `${Device.manufacturer ?? ''} ${Device.modelName ?? ''}`.trim(),
       platform: Platform.OS,
       app_version: Constants.expoConfig?.version ?? '',
       capabilities: pushCapabilities(Constants.expoConfig?.extra, Platform.OS),
+      ...(disabledChannels !== undefined ? { disabled_channels: disabledChannels } : {}),
     });
     return { state: 'registered', token };
   } catch (error) {

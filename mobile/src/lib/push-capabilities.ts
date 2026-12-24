@@ -9,3 +9,19 @@ export function pushCapabilities(extra: unknown, platform: string): string[] {
   if (!Array.isArray(declared)) return [];
   return declared.filter((value): value is string => typeof value === 'string' && (platform === 'android' || !value.startsWith('android_')));
 }
+
+// Android notification channels turned off in OS settings have importance 0
+// (AndroidImportance.NONE). Reporting them on push registration lets the server
+// skip sends to disabled channels instead of pushing into silence.
+export function disabledAndroidChannels(channels: unknown): string[] {
+  if (!Array.isArray(channels)) return [];
+  const seen = new Set<string>();
+  for (const item of channels) {
+    if (!item || typeof item !== 'object') continue;
+    const { id, importance } = item as { id?: unknown; importance?: unknown };
+    if (typeof id === 'string' && id.trim() !== '' && importance === 0) {
+      seen.add(id.trim());
+    }
+  }
+  return Array.from(seen).sort();
+}
