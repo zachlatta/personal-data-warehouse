@@ -47,6 +47,7 @@ from personal_data_warehouse.postgres import POSTGRES_INDEXES, POSTGRES_TABLES, 
 from personal_data_warehouse.relations import CANONICAL_RELATIONS, CATALOG, relation
 from personal_data_warehouse.schema import voice_memo_transcription_failure_status
 from personal_data_warehouse.timeline import RAW_DDL_TABLES, TIMELINE_TABLE_COVERAGE
+from personal_data_warehouse_whatsapp.client import client_outdated_message
 
 
 def _postgres_url() -> str:
@@ -363,6 +364,30 @@ def test_whatsapp_session_status_colours_the_pipeline_row(warehouse):
     )
     assert collect()["status"] in ("ok", "no_data", "late")  # no data rows seeded; the state itself is clear
     assert collect()["status"] != "attention"
+
+
+def test_a_rejected_whatsapp_client_version_reads_failing_and_never_asks_for_pairing(warehouse):
+    """WhatsApp refusing the client's version (405) is fixed by a library bump.
+
+    Read as "needs pairing" it asks for a phone pairing that
+    cannot work, so the row fails with its own reason instead.
+    """
+    _provision_every_table(warehouse)
+    line = "Client outdated (405) connect failure (client version: 2.3000.1)"
+    warehouse.record_whatsapp_client_session_status(
+        account="z@x.test", session_key="default", status="failed",
+        error=client_outdated_message(line), updated_at=datetime.now(tz=UTC),
+    )
+    PipelineHealthCollector(warehouse).run_all()
+    row = warehouse._query_dicts(
+        "SELECT status, state_error_rows, state_attention_rows, last_error"
+        " FROM @marts_pipeline_health WHERE pipeline = 'whatsapp'"
+    )[0]
+    assert (row["status"], row["state_error_rows"], row["state_attention_rows"]) == ("failing", 1, 0)
+    # The whole instruction survives the collector's one-line cut.
+    assert row["last_error"] == client_outdated_message(line)
+    assert "Do not pair" in row["last_error"]
+    assert "405" in pipeline("whatsapp").note
 
 
 def test_a_calendar_the_sync_resynced_on_its_own_reads_attention_with_the_reason(warehouse):

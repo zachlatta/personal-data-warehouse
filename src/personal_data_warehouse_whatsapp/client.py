@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 import html
 import io
+import logging
 import threading
 from typing import Any
 
@@ -39,10 +40,46 @@ PAIRING_REQUIRED_MESSAGE = (
     "run first so a fresh code is issued."
 )
 NEVER_CONNECTED_MESSAGE = (
-    "WhatsApp client never connected during its run window. 'Client outdated (405)' in the "
-    "logs means the pinned neonize/whatsmeow version needs a bump; otherwise the linked device "
-    "was removed and needs a re-pair. " + PAIRING_REQUIRED_MESSAGE
+    "WhatsApp client never connected during its run window: the linked device was removed and "
+    "needs a re-pair. " + PAIRING_REQUIRED_MESSAGE
 )
+
+#: How whatsmeow's log line for a refused client version starts. The log is the
+#: only place to read it: the matching event is one of the empty ones this
+#: client never subscribes (_register_event_handlers).
+#: test_the_pinned_library_still_logs_the_rejection_line_the_client_watches_for
+#: pins the wording to the installed library.
+CLIENT_OUTDATED_LOG_MARKER = "Client outdated (405) connect failure"
+
+
+def client_outdated_message(log_line: str) -> str:
+    """The verdict for a refused version: a library bump, never a pairing."""
+    return (
+        f"WhatsApp rejected this client's version: {log_line}. Do not pair the phone: pairing "
+        "cannot work until the neonize pin in pyproject.toml is moved to a version WhatsApp "
+        "accepts and deployed (docs/agents/other-sources.md)."
+    )
+
+
+def client_start_failed_message(error: object) -> str:
+    """The verdict for a client that failed before WhatsApp answered at all."""
+    return (
+        f"WhatsApp client could not start: {error}. The stored session was left unchanged. "
+        "Do not pair the phone for this; fix the error or let the next run retry it."
+    )
+
+
+class _ClientOutdatedWatcher(logging.Handler):
+    """Calls back when whatsmeow logs that WhatsApp refused the client version."""
+
+    def __init__(self, callback: Callable[[str], Any]) -> None:
+        super().__init__(level=logging.ERROR)
+        self._callback = callback
+
+    def emit(self, record: logging.LogRecord) -> None:
+        message = record.getMessage()
+        if CLIENT_OUTDATED_LOG_MARKER in message:
+            self._callback(message)
 
 
 class WhatsAppClientRunner:
@@ -100,6 +137,9 @@ class WhatsAppClientRunner:
         )
         self._stop_event = threading.Event()
         self._connected_event = threading.Event()
+        #: Set when the run cannot go on for a reason pairing does not fix: a
+        #: refused client version, or a client that failed before connecting.
+        self._fatal_error = ""
         self._contacts_dumped = False
         self._groups_dumped = False
         self._totals = {
@@ -120,6 +160,7 @@ class WhatsAppClientRunner:
         # neonize loads native libraries (goneonize, libmagic) at import time;
         # import lazily so merely loading this module never requires them.
         from neonize.client import NewClient
+        from neonize.utils.log import clientlogger
 
         self._session_path.parent.mkdir(parents=True, exist_ok=True)
         self._logger.info(
@@ -130,6 +171,8 @@ class WhatsAppClientRunner:
         )
         client = NewClient(str(self._session_path), uuid=self._client_id or None)
         self._register_event_handlers(client)
+        version_watch = _ClientOutdatedWatcher(lambda line: self._on_client_outdated(line, client))
+        clientlogger.addHandler(version_watch)
 
         connector = threading.Thread(target=self._connect_client, args=(client,), name="whatsapp-connector", daemon=True)
         flusher = threading.Thread(target=self._flush_loop, args=(client,), name="whatsapp-flusher", daemon=True)
@@ -153,14 +196,24 @@ class WhatsAppClientRunner:
                 pairer.cancel()
             flusher.join(timeout=self._flush_interval_seconds + 30)
             connector.join(timeout=30)
+            clientlogger.removeHandler(version_watch)
             self._flush_once()
-            self._snapshot_session("shutdown")
+            if self._connected_event.is_set() or not self._fatal_error:
+                # A client that failed before connecting learned nothing worth
+                # storing, and must never overwrite the stored session.
+                self._snapshot_session("shutdown")
+        if self._fatal_error:
+            # Its own verdict, before the pairing one: `failed` reads `failing`
+            # on /pipelines, while action_required would ask for a pairing that
+            # cannot work.
+            self._record_status("failed", self._fatal_error)
+            raise RuntimeError(self._fatal_error)
         if not self._connected_event.is_set():
-            # Without this, a client that can never connect (rejected client
-            # version, removed linked device) completes every window as a
-            # hollow SUCCESS with zero activity — a silent freeze. Fail the
-            # run so monitoring sees it; the keepalive's crash cooldown keeps
-            # the retries sparse. The same verdict is recorded on the session
+            # Without this, a client that can never connect (a removed linked
+            # device) completes every window as a hollow SUCCESS with zero
+            # activity — a silent freeze. Fail the run so monitoring sees it;
+            # the keepalive's crash cooldown keeps the retries sparse. The
+            # same verdict is recorded on the session
             # row as action_required: a red Dagster run is not a health
             # surface, and fifteen of them (2026-09-09..19) read only `late`.
             self._record_status("action_required", NEVER_CONNECTED_MESSAGE)
@@ -176,8 +229,22 @@ class WhatsAppClientRunner:
         except Exception as exc:  # noqa: BLE001
             if not self._stop_event.is_set():
                 self._logger.warning("WhatsApp client connect failed: %s", exc)
+                self._fatal_error = client_start_failed_message(exc)
         finally:
             self._stop_event.set()
+
+    def _on_client_outdated(self, log_line: str, client=None) -> None:
+        """WhatsApp refused this client's version (405): no retry or pairing helps.
+
+        whatsmeow stops reconnecting but the library keeps its call open, so
+        without this the run sat out its whole window and then asked for a
+        pairing.
+        """
+        self._fatal_error = client_outdated_message(log_line)
+        self._logger.warning("%s", self._fatal_error)
+        self._record_status("failed", self._fatal_error)
+        if client is not None:
+            self._shutdown(client, "client version rejected")
 
     def _on_qr(self, _client, qr_data: bytes) -> None:
         rendered = render_qr(qr_data)
@@ -257,13 +324,12 @@ class WhatsAppClientRunner:
         """Subscribe ONLY the events the warehouse consumes.
 
         Never subscribe to everything: goneonize marshals KeepAliveRestored,
-        StreamReplaced, and ClientOutdated as empty protos, and its
-        getBytesAndSize panics on a zero-byte marshal, SIGABRT-ing the whole
-        process. Go only marshals events that have a subscriber, so leaving
-        those unsubscribed is what keeps a "client outdated" rejection or a
-        keep-alive blip from killing the client. (neonize 0.4 dispatches with
-        ``list_func.get`` and skips missing handlers, so unsubscribed events
-        are simply dropped.)
+        StreamReplaced, and ClientOutdated as empty protos, and up to 0.4 its
+        getBytesAndSize panicked on a zero-byte marshal, SIGABRT-ing the whole
+        process. 0.13.0 guards the empty case, but the rule stays: Go only
+        marshals events that have a subscriber, so an unsubscribed event cannot
+        kill the client in any version. A refused client version is read from
+        whatsmeow's log instead (_ClientOutdatedWatcher).
         """
         from neonize.events import (
             ConnectedEv,
@@ -289,6 +355,8 @@ class WhatsAppClientRunner:
         return download
 
     def _maybe_pair_phone(self, client) -> None:
+        if self._fatal_error:
+            return
         try:
             if client.is_logged_in:
                 return

@@ -67,10 +67,11 @@ class PostgresWhatsAppSessionStore:
         return client_id
 
     def record_status(self, status: str, error: str) -> None:
-        """Record the credential verdict (ok / action_required) on the session row.
+        """Record the client's verdict (ok / action_required / failed) on the session row.
 
         The session row is the pipeline's StateSource, so this is what makes a
-        removed linked device read `attention` on /pipelines instead of `late`.
+        removed linked device read `attention` on /pipelines instead of `late`,
+        and a client WhatsApp refuses or that cannot start read `failing`.
         """
         self._warehouse.record_whatsapp_client_session_status(
             account=self._account,

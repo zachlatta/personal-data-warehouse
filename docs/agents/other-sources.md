@@ -70,16 +70,35 @@ session row carried no status for the health view to read. The client now record
 Devices > Link a Device > "Link with phone number instead" and enter the pairing code from
 the new run log within about two minutes. History sync then backfills the gap by itself.
 
+**A refused client version is `failing` with its own error, not "needs pairing".** WhatsApp
+turns away a client whose bundled WhatsApp Web version is too old, and no pairing works until
+the library is bumped. The client reads whatsmeow's log line `Client outdated (405) connect
+failure (client version: ...)`, stops the run at once instead of holding its window, asks for
+no pairing code, and records status `failed` with "rejected this client's version ... Do not
+pair the phone". `marts_ops.pipeline_health` then reads `failing` with that text in
+`last_error`; `attention` still means a re-pair. A client that fails before WhatsApp answers (a
+stored session the library cannot open, no network) also reads `failing`, with the library's
+own error, and leaves the stored session as it was.
+
 Caveats: unofficial clients violate WhatsApp ToS and carry a small account-ban risk. neonize is
-pinned exactly (0.4.3.post0) and **must be bumped when WhatsApp rejects the bundled whatsmeow
-version** — the failure looks like `Client outdated (405) connect failure` in the run logs. In
-2026-07 the stale pin crash-looped the client for ~2.5 days (~3k red runs) because goneonize also
-panics (SIGABRT) marshaling the empty ClientOutdated event. Two rules keep that from recurring:
-subscribe only to events the warehouse consumes (`_register_event_handlers` — goneonize marshals
-KeepAliveRestored/StreamReplaced/ClientOutdated as empty protos and panics on zero-byte marshal,
-and Go only marshals subscribed events), and keep the pin fresh enough for WhatsApp's version
-gate. neonize's Go shared library is pre-fetched in the Dockerfile (`import neonize.client` at
-build).
+pinned exactly (0.13.0) and **must be bumped when WhatsApp rejects the bundled whatsmeow
+version** (the 405 above). In 2026-07 a stale pin crash-looped the client for ~2.5 days (~3k red
+runs) because goneonize also panicked (SIGABRT) marshaling the empty ClientOutdated event.
+Three rules keep that from recurring:
+
+- Subscribe only to events the warehouse consumes (`_register_event_handlers`). goneonize
+  marshals KeepAliveRestored/StreamReplaced/ClientOutdated as empty protos; 0.4.3 panicked on
+  a zero-byte marshal, 0.5.2 and later guard it, and Go only marshals subscribed events.
+- Keep the pin fresh enough for WhatsApp's version gate.
+- Before landing a bump, start an **unpaired** client on a throwaway session file (never the
+  stored session) and check that it prints a QR and no 405. Then run
+  `tests/test_whatsapp_client.py`: it opens a session stored by the older pin (store v15) with
+  the installed library, delivers each subscribed event through the library's own dispatcher,
+  and checks the library still logs the 405 line the client looks for.
+
+0.13.0 upgrades the stored session from whatsmeow store v15 to v16 on first open (one added
+column, readable by 0.10.0 after a rollback). The wheel carries neonize's Go shared library, and
+the Dockerfile imports `neonize.client` at build so an image without a loadable one fails there.
 
 WhatsApp SQL starting points are `base_whatsapp.messages`, `base_whatsapp.chats`,
 `base_whatsapp.chat_participants` (group rosters: one row per member with admin flags),

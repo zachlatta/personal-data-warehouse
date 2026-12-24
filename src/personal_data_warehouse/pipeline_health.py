@@ -942,7 +942,8 @@ PIPELINES: tuple[Pipeline, ...] = (
         note=(
             "the session snapshot advances every run window; action_required means the linked"
             " device was removed and needs a re-pair (WhatsApp > Settings > Linked Devices,"
-            " pairing code from the newest whatsapp_client_job run log)"
+            " pairing code from the newest whatsapp_client_job run log); failing with"
+            " 'rejected this client's version' (405) needs a neonize bump, not a re-pair"
         ),
         basis=(
             "measured 2026-11-11: p95 0.15d, max 10.40d (the 2026-09 re-"

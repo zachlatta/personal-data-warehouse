@@ -1504,7 +1504,7 @@ wheels = [
 
 [[package]]
 name = "neonize"
-version = "0.10.0"
+version = "0.13.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
@@ -1522,15 +1522,15 @@ dependencies = [
     { name = "tqdm" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1b/c7/7b2e1c3c347f0f7ecb19b800b58def5a60bde7771eafbe8f01fe268ffb81/neonize-0.10.0-py310-none-macosx_12_0_arm64.whl", hash = "sha256:07611e4b25342ebc8883b06689fdd4a00382cf9b53a4c5a53dce9c83232195ec", size = 6463352, upload-time = "2026-11-03T03:57:08.975Z" },
-    { url = "https://files.pythonhosted.org/packages/34/a1/55274b7d78262fb5c0ed4e39dfe886e037061af7b90c970091e14c046cc4/neonize-0.10.0-py310-none-macosx_12_0_x86_64.whl", hash = "sha256:60924e589d60553c27d8c1375ac8f6ccff1aefc5f33e37e3413b4ab9e136eef0", size = 6899157, upload-time = "2026-11-03T03:57:10.525Z" },
-    { url = "https://files.pythonhosted.org/packages/df/33/cbe23adca7f3314bb02b172f8fc1d9763dde365ddf262abdda9972f0e244/neonize-0.10.0-py310-none-manylinux2014_aarch64.whl", hash = "sha256:8f291c2b538650cda3e29da0cd895895d955261e7d2f1ace98d13445fba440ce", size = 6686994, upload-time = "2026-11-03T03:57:12.432Z" },
-    { url = "https://files.pythonhosted.org/packages/55/9f/35c0d4ba58d9539546ccf01e92be95f0c0975a8c638d1ecf01c0d1b9cd0b/neonize-0.10.0-py310-none-manylinux2014_i686.whl", hash = "sha256:c284c0f8280374ffa992d174ade749b623d6aa88f6da7222f7a11709ff341189", size = 9748960, upload-time = "2026-11-03T03:57:14.253Z" },
-    { url = "https://files.pythonhosted.org/packages/01/f8/531e8623cf7bbd41c2334da95dfb745b5f501623ed22eac1fc1490abe104/neonize-0.10.0-py310-none-manylinux2014_s390x.whl", hash = "sha256:95ea4e9b787ee60c20b92f0261b87b3c8a4dc6052abfe76bd31eb449c8c8c5d1", size = 7180093, upload-time = "2026-11-03T03:57:16.174Z" },
-    { url = "https://files.pythonhosted.org/packages/5d/67/a1a40f3b088ec22de735c7f9727ad381459002b657b1a60ca4657183d9d1/neonize-0.10.0-py310-none-manylinux2014_x86_64.whl", hash = "sha256:b4351142e0a4392dcd130ac8c10bb0ec8c503493c453d37b9022f9516926aafb", size = 7196964, upload-time = "2026-11-03T03:57:18.596Z" },
-    { url = "https://files.pythonhosted.org/packages/13/f4/560a841dfe1c4e0e7f5c26740573d4e52c0e34cf4ffa267ac653c1d52a1c/neonize-0.10.0-py310-none-win32.whl", hash = "sha256:65fcc011bb00c75ce7a68601b5e485981f768cae7eade776229f3a74b6b8e7fe", size = 7040690, upload-time = "2026-11-03T03:57:19.992Z" },
-    { url = "https://files.pythonhosted.org/packages/17/24/747d6c05fec156aa5b65c74f1113c6898e833c26ebe854c0ae7dc575e311/neonize-0.10.0-py310-none-win_amd64.whl", hash = "sha256:672e55e4c80dd04ee1bd9599605a2a748e8be8eb178f63d4408c115935c4f239", size = 7120528, upload-time = "2026-11-03T03:57:21.375Z" },
-    { url = "https://files.pythonhosted.org/packages/58/00/c0a94b532a8de61c642acc25ce328a15611f89b4554368b5763c8b21291a/neonize-0.10.0-py310-none-win_arm64.whl", hash = "sha256:97c1423ae9f65523a3021ef68cc85520e96e08ba2d010e642c0aa60b73acd95c", size = 6477192, upload-time = "2026-11-03T03:57:22.687Z" },
+    { url = "https://files.pythonhosted.org/packages/65/f1/810bcb604aabcc7bdcd6495cc6f5067b43efa73e9119489d1cf04475609e/neonize-0.13.0-py310-none-macosx_12_0_arm64.whl", hash = "sha256:72a77b8337ff3d43326378891fcda9cba41497e1bf8ca08623b448dab32a0964", size = 6931514, upload-time = "2026-12-21T17:15:16.374Z" },
+    { url = "https://files.pythonhosted.org/packages/c3/22/0d3ada1158a9d22f593363f9adb0119b6d24452c4662a77f19dca3690044/neonize-0.13.0-py310-none-macosx_12_0_x86_64.whl", hash = "sha256:2187e5ebd8ef4e456acb5d92e71a7c22087d7b51788561cccd4721ff82b77090", size = 7421057, upload-time = "2026-12-21T17:15:18.532Z" },
+    { url = "https://files.pythonhosted.org/packages/03/37/b6978b4b18460a248ee67ae15b74095cd2d2a5d2f39e891cd5fa88e5b099/neonize-0.13.0-py310-none-manylinux2014_aarch64.whl", hash = "sha256:03a6dd28ea0736693855b7dfb6a40db0b52879f00baeec391881c4c71c2e83be", size = 7156133, upload-time = "2026-12-21T17:15:20.191Z" },
+    { url = "https://files.pythonhosted.org/packages/cc/4c/b3e35209373d0579602c9c45e4c20b9e42500ba85a6aee4bdb18e272246c/neonize-0.13.0-py310-none-manylinux2014_i686.whl", hash = "sha256:3a6e41ff4e18b939ea084b1f2ece7e8d859d310c2ff27cde9023f8d8d94e8e7a", size = 10260634, upload-time = "2026-12-21T17:15:22.151Z" },
+    { url = "https://files.pythonhosted.org/packages/b5/44/4d7be6e8808a9801f9a6d002c96837f14e01e327e1d631ba51df11edd46d/neonize-0.13.0-py310-none-manylinux2014_s390x.whl", hash = "sha256:0cc88ed21181e6a476e0efb406c218fbb3c4efb5d547453d33d241cfb402d8c1", size = 7699280, upload-time = "2026-12-21T17:15:24.507Z" },
+    { url = "https://files.pythonhosted.org/packages/87/2e/671e3627cb770326316ad0a4ccd5c4693f659f7c58a518b8f9484c4d6864/neonize-0.13.0-py310-none-manylinux2014_x86_64.whl", hash = "sha256:b24e3003e5bc04ea85184c163ea89805c5e2695bb076c3f730a686245ed66048", size = 7730281, upload-time = "2026-12-21T17:15:26.226Z" },
+    { url = "https://files.pythonhosted.org/packages/24/92/06ce92fdf8f899b3c43639b83a77c8bd30af8d1cf605755667122d82aef2/neonize-0.13.0-py310-none-win32.whl", hash = "sha256:0aaf297c8b5b4e5f488b8da55942dadc9895b0b942c8a759edb5d2c5dbab0571", size = 7534977, upload-time = "2026-12-21T17:15:28.276Z" },
+    { url = "https://files.pythonhosted.org/packages/0d/0a/d5beb4901da678f8edd1e5dbd8747f83f3fcc30b3bbe9529945e522ca0a5/neonize-0.13.0-py310-none-win_amd64.whl", hash = "sha256:81a2b31e8ebc64633de9110a81d6b2d0f6bbdf9c3677e04170e4131128106f12", size = 7655784, upload-time = "2026-12-21T17:15:30.006Z" },
+    { url = "https://files.pythonhosted.org/packages/76/7b/7f0b0ca58eeb6aeb8302e77d740d03942ca3648bad5fdea7efd2069a1e05/neonize-0.13.0-py310-none-win_arm64.whl", hash = "sha256:2c2fedd94af4b56ad2b95d2747844392e06d446079c4b84a0141008d42e6f2db", size = 6951284, upload-time = "2026-12-21T17:15:31.673Z" },
 ]
 
 [[package]]
@@ -1602,7 +1602,7 @@ requires-dist = [
     { name = "google-api-python-client", specifier = ">=2.169.0" },
     { name = "google-auth-oauthlib", specifier = ">=1.2.2" },
     { name = "markdownify", specifier = ">=1.2.2" },
-    { name = "neonize", specifier = "==0.10.0" },
+    { name = "neonize", specifier = "==0.13.0" },
     { name = "pillow", specifier = ">=12.2.0" },
     { name = "pillow-heif", specifier = ">=1.4.0" },
     { name = "protobuf", specifier = ">=7" },

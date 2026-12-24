@@ -2,11 +2,16 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+import ctypes
 import gzip
 import importlib.util
 import json
+import mmap
 import sqlite3
+import subprocess
 import sys
+import threading
+import time
 import warnings
 
 import pytest
@@ -26,7 +31,11 @@ from personal_data_warehouse_whatsapp.batcher import (
     batch_object_key,
     media_object_key,
 )
-from personal_data_warehouse_whatsapp.client import WhatsAppClientRunner, write_qr_artifacts
+from personal_data_warehouse_whatsapp.client import (
+    CLIENT_OUTDATED_LOG_MARKER,
+    WhatsAppClientRunner,
+    write_qr_artifacts,
+)
 from personal_data_warehouse_whatsapp.events import (
     chat_payload_from_group_info,
     chat_type_for_jid,
@@ -57,6 +66,7 @@ with warnings.catch_warnings():
     from neonize.proto.waHistorySync import WAWebProtobufsHistorySync_pb2 as H
     from neonize.proto.waWeb import WAWebProtobufsWeb_pb2 as W
 
+FIXTURES = Path(__file__).parent / "fixtures"
 MESSAGE_AT = datetime(2026, 5, 21, 12, tzinfo=UTC)
 UNIX_TS = int(MESSAGE_AT.timestamp())
 
@@ -385,6 +395,261 @@ def test_run_records_action_required_on_the_session_row_when_pairing_is_needed(t
     assert "never connected" in error
     assert "re-pair" in error
     assert "pairing code" in error
+
+
+def _rejected_version_client(monkeypatch, *, connect_first: bool = False):
+    """A client WhatsApp refuses: whatsmeow logs the 405 and then just sits there."""
+    import neonize.client as neonize_client
+    from neonize.utils.log import clientlogger
+
+    fake = FakeClient()
+    fake.pair_calls = 0
+    released = threading.Event()
+
+    def connect() -> None:
+        if connect_first:
+            from neonize.events import EVENT_TO_INT, ConnectedEv
+
+            fake.event.list_func[EVENT_TO_INT[ConnectedEv]](fake, None)
+        clientlogger.error("Client outdated (405) connect failure (client version: 2.3000.1)")
+        released.wait(20)
+
+    def pair_phone(*_args, **_kwargs) -> str:
+        fake.pair_calls += 1
+        raise RuntimeError("websocket not connected")
+
+    fake.connect = connect
+    fake.disconnect = released.set
+    fake.stop = released.set
+    fake.is_logged_in = False
+    fake.PairPhone = pair_phone
+    monkeypatch.setattr(neonize_client, "NewClient", lambda *args, **kwargs: fake)
+    return fake
+
+
+@pytest.mark.parametrize("connect_first", [False, True], ids=["never-connected", "after-connecting"])
+def test_a_rejected_client_version_is_its_own_error_and_never_asks_for_pairing(
+    tmp_path, monkeypatch, connect_first
+) -> None:
+    # Pairing cannot work while WhatsApp refuses the client's version, so the
+    # verdict must say "bump the library", not "pair the phone".
+    fake = _rejected_version_client(monkeypatch, connect_first=connect_first)
+    statuses: list[tuple[str, str]] = []
+    snapshots: list[str] = []
+    runner = WhatsAppClientRunner(
+        account="zach@example.com",
+        session_path=tmp_path / "session.sqlite",
+        object_store=FakeObjectStore(),
+        upload_state=None,
+        logger=FakeLogger(),
+        flush_interval_seconds=1,
+        pair_phone="15551234567",
+        session_status_callback=lambda status, error: statuses.append((status, error)),
+        session_snapshot_callback=lambda: snapshots.append(statuses[-1][0] if statuses else ""),
+    )
+
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="405"):
+        runner.run()
+
+    assert time.monotonic() - started < 10, "a refused client must not hold its run window open"
+    status, error = statuses[-1]
+    assert status == "failed"
+    assert "2.3000.1" in error
+    assert "neonize" in error
+    assert "Do not pair" in error
+    assert "Linked Devices" not in error
+    assert all(status != "action_required" for status, _error in statuses)
+    assert fake.pair_calls == 0
+    # A client that had connected moved its session's keys on: keep them. One
+    # that never connected must leave the stored session alone.
+    assert ("failed" in snapshots) is connect_first
+
+
+def test_no_pairing_code_is_requested_from_a_rejected_client(tmp_path) -> None:
+    fake = FakeClient()
+    fake.is_logged_in = False
+    fake.PairPhone = lambda *args, **kwargs: pytest.fail("asked a refused client for a pairing code")
+    logger = FakeLogger()
+    runner = WhatsAppClientRunner(
+        account="zach@example.com",
+        session_path=tmp_path / "session.sqlite",
+        object_store=FakeObjectStore(),
+        upload_state=None,
+        logger=logger,
+        pair_phone="15551234567",
+    )
+    runner._on_client_outdated("Client outdated (405) connect failure (client version: 2.3000.1)")
+    runner._maybe_pair_phone(fake)
+    assert not any("pairing failed" in message for message in logger.messages)
+
+
+def test_the_version_watch_is_removed_when_the_run_ends(tmp_path, monkeypatch) -> None:
+    from neonize.utils.log import clientlogger
+
+    before = list(clientlogger.handlers)
+    _rejected_version_client(monkeypatch)
+    runner = WhatsAppClientRunner(
+        account="zach@example.com",
+        session_path=tmp_path / "session.sqlite",
+        object_store=FakeObjectStore(),
+        upload_state=None,
+        logger=FakeLogger(),
+        flush_interval_seconds=1,
+    )
+    with pytest.raises(RuntimeError):
+        runner.run()
+    assert clientlogger.handlers == before
+
+
+def test_the_pinned_library_still_logs_the_rejection_line_the_client_watches_for() -> None:
+    # The rejection is read from whatsmeow's log because its event is one of
+    # the empty ones the client never subscribes. A bump that rewords the line
+    # must fail here, not in production.
+    package = Path(importlib.util.find_spec("neonize").submodule_search_locations[0])
+    libraries = [path for path in package.iterdir() if path.suffix in {".so", ".dylib", ".dll"}]
+    assert libraries, "the neonize wheel ships no Go library"
+    for library in libraries:
+        with library.open("rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            assert data.find(CLIENT_OUTDATED_LOG_MARKER.encode()) >= 0, library.name
+
+
+def _run_against_store(tmp_path, content: bytes):
+    session_path = tmp_path / "session.sqlite"
+    session_path.write_bytes(content)
+    statuses: list[tuple[str, str]] = []
+    snapshots: list[str] = []
+    runner = WhatsAppClientRunner(
+        account="zach@example.com",
+        session_path=session_path,
+        object_store=FakeObjectStore(),
+        upload_state=None,
+        logger=FakeLogger(),
+        flush_interval_seconds=1,
+        session_status_callback=lambda status, error: statuses.append((status, error)),
+        session_snapshot_callback=lambda: snapshots.append("snapshot"),
+    )
+    with pytest.raises(RuntimeError) as raised:
+        runner.run()
+    return session_path, statuses, snapshots, str(raised.value)
+
+
+def test_a_stored_session_the_library_cannot_open_fails_safely(tmp_path) -> None:
+    # The real library refuses the file before it dials WhatsApp. The stored
+    # copy must survive, and the reason must be the library's, not "pair".
+    content = b"not a session store" * 64
+    session_path, statuses, snapshots, raised = _run_against_store(tmp_path, content)
+
+    assert "could not start" in raised
+    assert "file is not a database" in raised
+    assert statuses[-1] == ("failed", raised)
+    assert all(status != "action_required" for status, _error in statuses)
+    assert snapshots == [], "a session that failed to open must not overwrite the stored one"
+    assert session_path.read_bytes() == content
+
+
+def test_a_session_stored_by_the_previous_pin_still_opens(tmp_path) -> None:
+    """neonize 0.10.0 wrote store v15; the pinned library must read its linked device."""
+    session_path = tmp_path / "session.sqlite"
+    connection = sqlite3.connect(session_path)
+    try:
+        connection.executescript((FIXTURES / "whatsapp_session_store_v15.sql").read_text(encoding="utf-8"))
+        connection.execute(
+            """
+            INSERT INTO whatsmeow_device (
+                jid, lid, registration_id, noise_key, identity_key, signed_pre_key, signed_pre_key_id,
+                signed_pre_key_sig, adv_key, adv_details, adv_account_sig, adv_account_sig_key,
+                adv_device_sig, push_name
+            ) VALUES (?, ?, 1, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "15551234567:7@s.whatsapp.net",
+                "15557654321:7@lid",
+                b"n" * 32,
+                b"i" * 32,
+                b"p" * 32,
+                b"s" * 64,
+                b"a" * 32,
+                b"d",
+                b"g" * 64,
+                b"k" * 32,
+                b"v" * 64,
+                "Tester",
+            ),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    # A subprocess, because opening a store runs the Go library: a panic there
+    # would take the whole test worker with it. Nothing here dials WhatsApp.
+    script = (
+        "import sys\n"
+        "from neonize.client import ClientFactory\n"
+        "devices = ClientFactory.get_all_devices_from_db(sys.argv[1])\n"
+        "print([(device.JID.User, device.PushName) for device in devices])\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(session_path)], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    assert "15551234567" in result.stdout and "Tester" in result.stdout
+
+    connection = sqlite3.connect(session_path)
+    try:
+        version, compat = connection.execute("SELECT version, compat FROM whatsmeow_version").fetchone()
+        assert version >= 15
+        assert compat <= 15, "the previous pin could no longer open this store after a rollback"
+        assert connection.execute("SELECT count(*) FROM whatsmeow_device").fetchone() == (1,)
+    finally:
+        connection.close()
+
+
+def test_the_real_dispatcher_delivers_every_subscribed_event_to_its_handler(tmp_path) -> None:
+    """Event codes, proto classes and handler references, through the library's own dispatch."""
+    from neonize.client import NewClient
+    from neonize.events import (
+        EVENT_TO_INT,
+        ConnectedEv,
+        HistorySyncEv,
+        LoggedOutEv,
+        MessageEv,
+        OfflineSyncCompletedEv,
+        PairStatusEv,
+    )
+
+    statuses: list[tuple[str, str]] = []
+    runner = WhatsAppClientRunner(
+        account="zach@example.com",
+        session_path=tmp_path / "session.sqlite",
+        object_store=FakeObjectStore(),
+        upload_state=None,
+        logger=FakeLogger(),
+        session_status_callback=lambda status, error: statuses.append((status, error)),
+    )
+    client = NewClient(str(tmp_path / "session.sqlite"), uuid="dispatch-test")  # never connected
+    runner._register_event_handlers(client)
+    # The numbers goneonize sends; renumbering one would drop messages silently.
+    assert {
+        EVENT_TO_INT[event]
+        for event in (PairStatusEv, ConnectedEv, LoggedOutEv, HistorySyncEv, MessageEv, OfflineSyncCompletedEv)
+    } == {2, 3, 6, 13, 17, 27} == set(client.event.list_func)
+
+    def deliver(event_type, payload: bytes) -> None:
+        buffer = ctypes.create_string_buffer(payload, len(payload))
+        client.event.execute(0, ctypes.addressof(buffer), len(payload), EVENT_TO_INT[event_type])
+
+    deliver(ConnectedEv, N.Connected(status=True).SerializeToString())
+    assert statuses[-1] == ("ok", "")
+    # Partial: the fixture fills only the required fields the converter reads.
+    deliver(MessageEv, message_event(message=E.Message(conversation="hi")).SerializePartialToString())
+    assert runner._totals["messages_received"] == 1
+    history = H.HistorySync(
+        syncType=H.HistorySync.HistorySyncType.RECENT,
+        pushnames=[H.Pushname(ID="15550000001@s.whatsapp.net", pushname="Tester")],
+    )
+    deliver(HistorySyncEv, N.HistorySync(Data=history).SerializeToString())
+    assert runner._totals["contacts_received"] == 1
 
 
 def test_pairing_prompt_and_logout_record_action_required_and_connect_clears_it(tmp_path) -> None:
