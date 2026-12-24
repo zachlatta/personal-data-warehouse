@@ -14879,8 +14879,14 @@ class PostgresWarehouse:
         self._insert_rows("whoop_private_sports", rows, WHOOP_PRIVATE_SPORT_COLUMNS)
 
     def insert_whoop_private_documents(self, rows: list[dict[str, Any]]) -> None:
+        """Upsert documents; a day's stored one is never replaced by an emptier answer.
+
+        The kept document takes the new ``synced_at``, which is the day-keyed
+        backfill's cursor: the day was asked for and need not be again.
+        """
         if not rows:
             return
+        rows = [self._whoop_private_document_to_store(row) for row in rows]
         stress_docs = [row for row in rows if row.get("kind") == "stress"]
         if not stress_docs:
             self._insert_rows("whoop_private_documents", rows, WHOOP_PRIVATE_DOCUMENT_COLUMNS)
@@ -14922,6 +14928,23 @@ class PostgresWarehouse:
         except Exception:
             self._command("ROLLBACK")
             raise
+
+    def _whoop_private_document_to_store(self, row: dict[str, Any]) -> dict[str, Any]:
+        from personal_data_warehouse.whoop_private_sync import document_substance
+
+        substance = document_substance(row)
+        if substance == 2:
+            return row
+        key = {column: row[column] for column in ("account", "kind", "doc_key")}
+        stored = self.get_whoop_private_document(**key)
+        if stored is None or document_substance(stored) <= substance:
+            return row
+        logging.getLogger(__name__).warning(
+            "whoop_private documents: kept the stored %s document for %s; the new answer held less",
+            row["kind"],
+            row["doc_key"],
+        )
+        return {**row, "raw_json": stored["raw_json"]}
 
     def _insert_whoop_private_stress_samples_do_nothing(self, rows: list[dict[str, Any]]) -> None:
         """Insert stress samples without stealing PKs owned by another ``doc_key``.
