@@ -13,8 +13,10 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
+from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.whoop_private_api import WhoopPrivateAuthError, WhoopPrivateRateLimitedError
-from personal_data_warehouse.whoop_private_sync import plan_windows
+from personal_data_warehouse.whoop_private_sync import document_substance, plan_windows
+from tests.conftest import cleanup_test_warehouse, make_test_schema
 from tests.test_whoop_private_sync import (
     ACCOUNT,
     EPOCH_UTC,
@@ -24,6 +26,7 @@ from tests.test_whoop_private_sync import (
     _run,
     _session_row,
 )
+from tests.test_whoop_private_warehouse import _postgres_url
 
 TICK = timedelta(minutes=15)
 DAY = timedelta(days=1)
@@ -138,10 +141,13 @@ class StatefulWarehouse(FakeWhoopPrivateWarehouse):
 
     def insert_whoop_private_documents(self, rows):
         super().insert_whoop_private_documents(rows)
-        keys = {(row["kind"], row["doc_key"]) for row in rows}
-        self.stored_documents = [
-            row for row in self.stored_documents if (row["kind"], row["doc_key"]) not in keys
-        ] + list(rows)
+        stored = {(row["kind"], row["doc_key"]): row for row in self.stored_documents}
+        for row in rows:
+            key = (row["kind"], row["doc_key"])
+            if key in stored and document_substance(stored[key]) > document_substance(row):
+                row = {**row, "raw_json": stored[key]["raw_json"]}
+            stored[key] = row
+        self.stored_documents = list(stored.values())
 
     def whoop_private_document_collected_at(self, *, account, kind):
         return {row["doc_key"]: row["synced_at"] for row in self.stored_documents if row["kind"] == kind}
@@ -376,6 +382,70 @@ def test_a_day_stored_half_finished_is_read_again_once(monkeypatch) -> None:
         assert asked[day.isoformat()] == 1
     # The day before those had already had its last regular read.
     assert (dark_day - 2 * DAY).isoformat() not in asked
+
+
+class PostgresDocuments(StatefulWarehouse):
+    """The stateful fake, with its documents in the real table."""
+
+    def __init__(self, postgres: PostgresWarehouse) -> None:
+        super().__init__(session=_session_row())
+        self.postgres = postgres
+
+    def insert_whoop_private_documents(self, rows):
+        self.postgres.insert_whoop_private_documents(rows)
+
+    def whoop_private_document_collected_at(self, *, account, kind):
+        return self.postgres.whoop_private_document_collected_at(account=account, kind=kind)
+
+
+@pytest.fixture()
+def postgres():
+    warehouse = PostgresWarehouse(_postgres_url(), schema=make_test_schema())
+    try:
+        warehouse.ensure_whoop_private_tables()
+        yield warehouse
+    finally:
+        cleanup_test_warehouse(warehouse)
+
+
+@pytest.mark.parametrize("in_postgres", [False, True], ids=["fake", "postgres"])
+def test_an_empty_answer_on_the_second_read_keeps_the_half_finished_day(
+    monkeypatch, request, in_postgres
+) -> None:
+    account = Account(monkeypatch)
+    if in_postgres:
+        account.warehouse = PostgresDocuments(request.getfixturevalue("postgres"))
+    account.tick(DARK)
+    half_finished = (DARK - timedelta(hours=4)).date().isoformat()
+    never_stored = (DARK + DAY).date().isoformat()
+
+    def stored(day):
+        if in_postgres:
+            row = account.warehouse.postgres.get_whoop_private_document(
+                account=ACCOUNT, kind="stress", doc_key=day
+            )
+            return row and row["raw_json"]
+        rows = account.warehouse.stored_documents
+        return next((row["raw_json"] for row in rows if (row["kind"], row["doc_key"]) == ("stress", day)), None)
+
+    before = stored(half_finished)
+    assert before and stored(never_stored) is None
+
+    answer = account.whoop.stress
+
+    def stress(*, day):
+        payload = answer(day=day)
+        return {} if day in (half_finished, never_stored) else payload
+
+    account.whoop.stress = stress
+    runs = account.ticks(NOW, 3)
+
+    assert stored(half_finished) == before
+    assert stored(never_stored) == {}
+    asked = Counter(
+        params["day"] for requests in runs for endpoint, params in requests if endpoint == "stress"
+    )
+    assert asked[half_finished] == asked[never_stored] == 1
 
 
 def test_catch_up_steps_meet_and_end_at_the_recent_window() -> None:

@@ -66,6 +66,7 @@ from personal_data_warehouse.whoop_private_api import (
     WhoopPrivateRateLimitedError,
     WhoopPrivateSession,
 )
+from personal_data_warehouse.whoop_private_stress import parse_whoop_stress_samples
 from personal_data_warehouse.whoop_sync import (
     EPOCH_UTC,
     parse_rfc3339,
@@ -789,6 +790,37 @@ def document_to_row(
     }
 
 
+def _is_empty_answer(payload: Any) -> bool:
+    """Nothing in it at all: null, or containers that hold only such nothing."""
+    if isinstance(payload, Mapping):
+        return all(_is_empty_answer(value) for value in payload.values())
+    if isinstance(payload, (list, tuple)):
+        return all(_is_empty_answer(value) for value in payload)
+    return payload is None or payload == ""
+
+
+def document_substance(row: Mapping[str, Any]) -> int:
+    """How much a document row holds: 0 nothing, 1 a stress day without its graph, 2 a real answer.
+
+    A day's stored document is replaced only by one that holds at least as
+    much, so WHOOP answering an old day with nothing cannot erase it. Other
+    kinds always count as real: a workout whose strength log was unlinked, for
+    one, properly answers empty.
+    """
+    kind = row["kind"]
+    if kind not in WhoopPrivateSyncRunner.DAY_DOCUMENT_KINDS:
+        return 2
+    payload = row["raw_json"]
+    if _is_empty_answer(payload):
+        return 0
+    if kind == "stress":
+        samples = parse_whoop_stress_samples(
+            payload, account=row["account"], doc_key=row["doc_key"], synced_at=row["synced_at"]
+        )
+        return 2 if samples.rows else 1
+    return 2
+
+
 # ------------------------------------------------------------------ runner --
 
 
@@ -1332,7 +1364,9 @@ class WhoopPrivateSyncRunner:
         day WHOOP has no data for is stored once (empty) and never re-asked.
         Stored means settled: last fetched no earlier than the day's final turn
         in the recent window. An outage freezes the days that were still in
-        that window half-finished, and each of those is read once more.
+        that window half-finished, and each of those is read once more. If
+        that read comes back empty, the warehouse keeps the stored document
+        under the new fetch time, so the day is settled all the same.
         """
         budget = max(0, config.documents_backfill_days_per_run)
         if budget == 0:

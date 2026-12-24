@@ -372,15 +372,26 @@ def test_insert_document_materializes_and_replaces_stress_samples_and_mart_view(
     assert len(_dicts(warehouse, "marts_health_stress_samples")) == 2
 
 
-def test_an_empty_stress_answer_does_not_wipe_stored_samples(warehouse: PostgresWarehouse) -> None:
-    warehouse.ensure_whoop_private_tables()
-    for payload in (
-        _stress_doc(
-            anchor_iso="2026-11-28T20:02:00Z",
-            segments=[[(0.100, "3:01 PM", "0.5", "LOW"), (0.101, "3:02 PM", "1.9", "MEDIUM")]],
-        ),
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {},
+        None,
         {"extended24_hour_graph": None},
-    ):
+        {"title": "Stress Monitor", "extended24_hour_graph": None},
+    ],
+    ids=["empty", "null", "null_graph", "no_graph"],
+)
+def test_a_stress_answer_without_a_graph_keeps_the_stored_day(
+    warehouse: PostgresWarehouse, answer: Any
+) -> None:
+    warehouse.ensure_whoop_private_tables()
+    good = _stress_doc(
+        anchor_iso="2026-11-28T20:02:00Z",
+        segments=[[(0.100, "3:01 PM", "0.5", "LOW"), (0.101, "3:02 PM", "1.9", "MEDIUM")]],
+    )
+    asked_again = SYNCED_AT + timedelta(days=12)
+    for payload, synced_at in ((good, SYNCED_AT), (answer, asked_again)):
         warehouse.insert_whoop_private_documents(
             [
                 document_to_row(
@@ -389,11 +400,17 @@ def test_an_empty_stress_answer_does_not_wipe_stored_samples(warehouse: Postgres
                     doc_key="2026-11-28",
                     payload=payload,
                     collected_at=datetime(2026, 11, 28, 0, 0, tzinfo=UTC),
-                    synced_at=SYNCED_AT,
+                    synced_at=synced_at,
                 )
             ]
         )
 
+    stored = warehouse.get_whoop_private_document(account=ACCOUNT, kind="stress", doc_key="2026-11-28")
+    assert stored is not None and stored["raw_json"] == good
+    assert stored["synced_at"] == asked_again, "a kept day still counts as asked"
+    assert len(_dicts(warehouse, "marts_health_stress_samples")) == 2
+    # The rebuild reads the stored document, so it must find the graph there too.
+    backfill_whoop_private_stress_samples(warehouse)
     assert len(_dicts(warehouse, "marts_health_stress_samples")) == 2
 
 

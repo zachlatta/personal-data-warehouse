@@ -163,7 +163,10 @@ account's first cycle, bounded by `WHOOP_PRIVATE_DOCUMENTS_BACKFILL_DAYS_PER_RUN
 **the documents table is the cursor**, so an interrupted backfill resumes with no
 watermark to repair. A stored day counts once it is settled, meaning last fetched on or
 after its final day in the `WHOOP_PRIVATE_DOCUMENTS_LOOKBACK_DAYS` window; the days an
-outage froze half-finished are read once more. That budget is set by bytes, not by the rate limit: a recent
+outage froze half-finished are read once more. An empty answer (`{}`, null, or nothing but
+nulls) never replaces a stored day document; the stored one is kept under the new
+`synced_at`, so the day counts as asked. With nothing stored yet, the empty answer is
+stored for the same reason. That budget is set by bytes, not by the rate limit: a recent
 `stress` day is ~1.7 MB and `sleep_deep_dive` ~935 KB, against ~5 KB and 326 bytes for
 the other two, so lower it (not the kind list) if the pull ever needs to be lighter. Those
 are *wire* bytes and they overstate the disk by ~13x: the walk finished 2026-08-24 at the
@@ -426,9 +429,11 @@ Added 2026-10-14, at Zach's request ("build 1 to 3" in the zrl-bot WHOOP thread)
 - **Per-minute stress (`marts_health.stress_samples` over `base_whoop_private.stress_samples`).**
   Unnesting `extended24_hour_graph` across hundreds of ~1.7 MB `stress` documents hits the
   read statement timeout, so `base_whoop_private.stress_samples` materializes the per-minute
-  series (`whoop_private_stress.py`) in the same transaction whenever a `stress` document is
-  stored or replaced (`DELETE` for `(account, doc_key)` then `INSERT ... ON CONFLICT DO
-  NOTHING`, so an in-progress day's rolling 24-hour overlap never steals yesterday's rows);
+  series (`whoop_private_stress.py`) in the same transaction whenever a `stress` document with
+  a readable graph is stored (`DELETE` for `(account, doc_key)` then `INSERT ... ON CONFLICT DO
+  NOTHING`, so an in-progress day's rolling 24-hour overlap never steals yesterday's rows).
+  An answer without a readable graph replaces neither the samples nor a stored document that
+  has one;
   `uv run personal-data-warehouse-whoop-stress-backfill` (or
   `uv run python -m personal_data_warehouse.whoop_private_stress`) rebuilds it idempotently
   from stored documents with zero API calls.

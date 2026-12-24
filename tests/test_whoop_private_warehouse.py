@@ -35,7 +35,12 @@ from personal_data_warehouse.postgres import (
     _postgres_type,
 )
 from personal_data_warehouse.relations import CATALOG, relation
-from personal_data_warehouse.whoop_private_sync import WHOOP_PRIVATE_COLLECTIONS, sleep_to_row
+from personal_data_warehouse.whoop_private_sync import (
+    WHOOP_PRIVATE_COLLECTIONS,
+    WhoopPrivateSyncRunner,
+    document_to_row,
+    sleep_to_row,
+)
 from personal_data_warehouse.schema import (
     WHOOP_PRIVATE_CYCLE_COLUMNS,
     WHOOP_PRIVATE_DOCUMENT_COLUMNS,
@@ -733,6 +738,38 @@ def test_every_insert_method_writes_its_table(warehouse: PostgresWarehouse) -> N
     for writer, table, columns, overrides in writers:
         writer([build(table, columns, **overrides)])
         assert warehouse._query(f"SELECT count(*) FROM @{table}") == [(1,)], table
+
+
+def _day_document(kind: str, payload, synced_at: datetime) -> dict:
+    return document_to_row(
+        account=ACCOUNT,
+        kind=kind,
+        doc_key="2026-08-01",
+        payload=payload,
+        collected_at=datetime(2026, 8, 1, tzinfo=UTC),
+        synced_at=synced_at,
+    )
+
+
+@pytest.mark.parametrize("empty", [{}, None, {"sections": None, "items": []}], ids=["empty", "null", "hollow"])
+@pytest.mark.parametrize("kind", WhoopPrivateSyncRunner.DAY_DOCUMENT_KINDS)
+def test_an_empty_answer_keeps_the_stored_day_document(warehouse: PostgresWarehouse, kind, empty) -> None:
+    warehouse.ensure_whoop_private_tables()
+    first = datetime(2026, 8, 1, 20, tzinfo=UTC)
+
+    def ask(payload, days):
+        warehouse.insert_whoop_private_documents([_day_document(kind, payload, first + timedelta(days=days))])
+        stored = warehouse.get_whoop_private_document(account=ACCOUNT, kind=kind, doc_key="2026-08-01")
+        return stored["raw_json"], stored["synced_at"]
+
+    # With nothing stored, the empty answer is what says the day was asked for.
+    nothing, asked_at = ask(empty, 0)
+    assert nothing == _day_document(kind, empty, first)["raw_json"]
+    assert asked_at == first
+    # A real answer replaces it, an empty one does not, and a newer real one still does.
+    assert ask({"score": 0}, 1) == ({"score": 0}, first + timedelta(days=1))
+    assert ask(empty, 2) == ({"score": 0}, first + timedelta(days=2))
+    assert ask({"score": 3}, 3) == ({"score": 3}, first + timedelta(days=3))
 
 
 def test_workouts_without_a_cardio_details_document_are_listed_newest_first(
