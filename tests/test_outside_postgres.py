@@ -33,6 +33,14 @@ SERVER_URL = "postgresql://postgres:hunter2@db.example:5432/pdw"
 LOCK_DIR = Path(os.environ.get("PDW_TEST_PG_LOCK_DIR", DEFAULT_PERSISTENT_LOCK_DIR))
 
 
+def _postgres_url() -> str:
+    """The skip is how the suite knows a caller needs Postgres (--unit-only skips it)."""
+    url = os.environ.get("POSTGRES_DATABASE_URL")
+    if not url:
+        pytest.skip("POSTGRES_DATABASE_URL is not set")
+    return url
+
+
 def _no_docker(command, **_kwargs):
     raise AssertionError(f"an outside server must not need a command: {command}")
 
@@ -52,7 +60,7 @@ def _run_databases(url: str, run_id: str) -> set[str]:
 
 
 def test_two_runs_on_one_outside_server_are_named_locked_and_clean_up_only_their_own() -> None:
-    url = os.environ["POSTGRES_DATABASE_URL"]
+    url = _postgres_url()
     preset = {OUTSIDE_SERVER_URL_ENV: url, RUN_ID_ENV: "0badc0de", "POSTGRES_DATABASE_URL": "postgresql://other/pdw"}
     first_env, second_env = dict(preset), dict(preset)
     first, second = _runtime(first_env, lock_dir=LOCK_DIR), _runtime(second_env, lock_dir=LOCK_DIR)
@@ -82,7 +90,7 @@ def test_two_runs_on_one_outside_server_are_named_locked_and_clean_up_only_their
 
 
 def test_starting_on_an_outside_server_collects_what_a_crashed_run_left() -> None:
-    url = os.environ["POSTGRES_DATABASE_URL"]
+    url = _postgres_url()
     crashed = os.urandom(4).hex()
     admin = psycopg2.connect(url)
     admin.autocommit = True
@@ -204,7 +212,7 @@ def _nested_pytest(url: str, *args: str, **settings: str) -> subprocess.Popen:
 
 
 def test_two_pytests_at_once_pass_on_one_server_even_with_the_same_preset_run_id() -> None:
-    url = os.environ["POSTGRES_DATABASE_URL"]
+    url = _postgres_url()
     # The collector test is the one that dropped its own suite's databases.
     tests = [
         "tests/test_local_test_runtime.py::test_the_collector_drops_a_dead_runs_databases_in_the_real_cluster",
@@ -240,7 +248,7 @@ def test_the_docker_switch_skips_the_marked_tests_and_says_why() -> None:
     assert marked == {name.partition("[")[0] for name in DOCKER_TESTS}
 
     run = _nested_pytest(
-        os.environ["POSTGRES_DATABASE_URL"],
+        _postgres_url(),
         *("-n", "0", "tests/test_agent_runner_live.py"),
         **{DOCKER_TESTS_ENV: "0", "RUN_LIVE_AGENT_TESTS": "0"},
     )
