@@ -44,8 +44,13 @@ _SHARE_LINK_END = re.compile(_SHARE_PREFIX + r'\Z')
 _MARKER = re.compile(r'\[REDACTED:[a-z0-9_:]+\]|[0-9]')
 
 
-def _hide_digits(context):
+# A shortened link ('first...last') keeps its last characters after the marker.
+_LINK_TAIL = re.compile(r'(\[REDACTED:' + SHARE_LINK_KIND + r':[0-9a-f]{6}\][^\sA-Za-z0-9\\]{1,4})([A-Za-z0-9_-]+)')
+
+
+def _hide(context):
     """A context may cut or neighbour another number; only markers keep theirs."""
+    context = _LINK_TAIL.sub(lambda m: m[1] + 'X' * len(m[2]), context)
     return _MARKER.sub(lambda m: m[0] if len(m[0]) > 1 else 'X', context)
 
 
@@ -96,7 +101,7 @@ def row_matches(row, kinds=()):
                 continue
             reach = TAX_CONTEXT if kind == TAX_ID_KIND else CONTEXT
             context = cleaned[max(0, at - reach):at + len(replacement) + reach]
-            found.append((column, kind, _hide_digits(context), _shape(value[start:end]), replacement,
+            found.append((column, kind, _hide(context), _shape(value[start:end]), replacement,
                           _link_form(value[max(0, start - 120):start]) if kind == SHARE_LINK_KIND else ''))
     return found
 

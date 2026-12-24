@@ -44,8 +44,8 @@ const (
 )
 
 var (
-	shareLink = regexp.MustCompile(`(` + shareLinkPrefix + `)((?:[A-Za-z0-9_+/=~-]|\\+[_~-]|%(?:25)?(?:2[bBdDfF]|3[dD]|5[fF]|7[eE])|` +
-		`\\+u00(?:2[bBdDfF]|3[0-9dD]|5[fF]|7[eE]))+)`)
+	shareLink = regexp.MustCompile(`(` + shareLinkPrefix + `)((?:[A-Za-z0-9_+/=~#-]|\\+[_~-]|%(?:25)?(?:2[3bBdDfF]|3[dD]|5[fF]|7[eE])|` +
+		`\\+u00(?:2[3bBdDfF]|3[0-9dD]|5[fF]|7[eE]))+)`)
 	shareLinkStub = regexp.MustCompile(`^` + shareLinkPrefix + `$`)
 
 	// Numbers everyone uses as an example: counting up, counting down, the range

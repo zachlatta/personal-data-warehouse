@@ -108,8 +108,8 @@ _APPROVAL_MARKER = re.compile(r'\[REDACTED:pdw_approval_(token|claim):[0-9a-f]{6
 SHARE_LINK_KIND = 'onepassword_share_link'
 _SHARE_PREFIX = (r'(?i:(?:https?(?::|%(?:25)?3a)(?:\\*/|%(?:25)?2f){2})?share\.1password\.com)'
                  r'(?:\\*/|%(?:25)?2[fF])[A-Za-z0-9_.~/\\%?&=-]{0,64}?(?:#|%(?:25)?23|\\+u0023|&#35;)')
-_SHARE = re.compile('(' + _SHARE_PREFIX + r')((?:[A-Za-z0-9_+/=~-]|\\+[_~-]|%(?:25)?(?:2[bBdDfF]|3[dD]|5[fF]|7[eE])|'
-                    r'\\+u00(?:2[bBdDfF]|3[0-9dD]|5[fF]|7[eE]))+)')
+_SHARE = re.compile('(' + _SHARE_PREFIX + r')((?:[A-Za-z0-9_+/=~#-]|\\+[_~-]|%(?:25)?(?:2[3bBdDfF]|3[dD]|5[fF]|7[eE])|'
+                    r'\\+u00(?:2[3bBdDfF]|3[0-9dD]|5[fF]|7[eE]))+)')
 _SHARE_STUB = re.compile(_SHARE_PREFIX)
 _SHARE_MARKED = '[REDACTED:' + SHARE_LINK_KIND + ':'
 _SHARE_MIN = 8

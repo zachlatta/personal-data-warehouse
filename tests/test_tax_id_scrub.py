@@ -484,7 +484,7 @@ def test_a_report_of_chosen_kinds_counts_only_those(warehouse):
 
 
 def test_report_counts_both_kinds_and_shows_no_digit(warehouse):
-    from personal_data_warehouse.credential_scrub_report import scan
+    from personal_data_warehouse.credential_scrub_report import _hide, scan
     secret = 'aB3' * 14
     link = 'share.1password' + '.com/s'
     texts = ['SSN ' + FORMS['dashed'] + ' order 5551234', 'ITIN: ' + OTHER, 'https://' + link + '#' + secret, link + '#' + secret,
@@ -497,6 +497,8 @@ def test_report_counts_both_kinds_and_shows_no_digit(warehouse):
     assert [e['row']['seq'] for e in sorted(samples['us_tax_id'], key=lambda e: e['row']['seq'])] == [0, 1]
     assert not any(c.isdigit() for e in samples['us_tax_id'] for c in e['context'])
     assert secret not in json.dumps(samples)
+    shown = _hide('s#[REDACTED:onepassword_share_link:0123ab]...Zq9k> next [REDACTED:onepassword_share_link:0123ab]\\nword')
+    assert shown == 's#[REDACTED:onepassword_share_link:0123ab]...XXXX> next [REDACTED:onepassword_share_link:0123ab]\\nword'
 
 
 def test_parallel_report_equals_the_serial_one(warehouse):
