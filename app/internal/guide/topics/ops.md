@@ -66,7 +66,8 @@ FROM marts_ops.mart_view_health WHERE status <> 'ok' ORDER BY status;
 
 Remote-device uploaders (the Apple sources, agent sessions) report a heartbeat per run,
 so a LaunchAgent that fires and fails reads `failing` rather than merely `late`; the
-`uploader_heartbeats` row says whether any device is reporting at all.
+`uploader_heartbeats` row says whether any device is reporting at all, and reads `failing`
+while a device refuses a `pdw` release that does not start there.
 
 ## Notification experiment
 
