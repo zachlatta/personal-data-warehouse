@@ -1014,6 +1014,8 @@ def c25_approved_happens_once() -> Verdict:
     # synced Slack message (the ledger's thread_ts is only what PDW sent, and
     # judges a reply no synced message shows). A Slack request may name a reply;
     # PDW posts under its parent and keeps the named one in thread_ts_requested.
+    # A cancellation's reason is the canceller's own claim that Zach asked for it:
+    # it is counted, never proof, and its text is never read out.
     rows = pdw_sql("approved request outcomes", f"""
         WITH o AS (
             SELECT o.id, o.status, o.operation, o.account, o.result_json,
@@ -1024,12 +1026,15 @@ def c25_approved_happens_once() -> Verdict:
         ), events AS (
             SELECT e.mutation_id,
                    count(*) FILTER (WHERE e.event_type = 'executed') AS runs,
-                   max(e.actor_type) FILTER (WHERE e.event_type = 'cancelled') AS cancelled_by
+                   max(e.actor_type) FILTER (WHERE e.event_type = 'cancelled') AS cancelled_by,
+                   bool_or(btrim(e.event_json ->> 'reason') <> '')
+                       FILTER (WHERE e.event_type = 'cancelled') AS reasoned
             FROM o JOIN ops.upstream_mutation_operation_events e ON e.mutation_id = o.id
             WHERE e.event_type IN ('executed', 'cancelled') GROUP BY 1
         ), judged AS (
             SELECT o.*, coalesce(events.runs, 0) AS runs,
                    coalesce(events.cancelled_by, 'nobody named') AS cancelled_by,
+                   coalesce(events.reasoned, false) AS reasoned,
                    o.status IN ('succeeded', 'observed') AS done,
                    o.status IN ('failed_terminal', 'failed_retryable', 'blocked_missing_credentials') AS failed,
                    o.status IN ('approved', 'executing') AS open,
@@ -1064,7 +1069,8 @@ def c25_approved_happens_once() -> Verdict:
                count(*) FILTER (WHERE open AND due_at <= now() - interval '{APPROVED_WAITING_MINUTES} minutes') AS waiting,
                count(*) FILTER (WHERE open AND due_at > now() - interval '{APPROVED_WAITING_MINUTES} minutes') AS scheduled,
                count(*) FILTER (WHERE status = 'cancelled' AND cancelled_by = 'human') AS cancelled_by_person,
-               count(*) FILTER (WHERE status = 'cancelled' AND cancelled_by <> 'human') AS cancelled_by_other,
+               count(*) FILTER (WHERE status = 'cancelled' AND cancelled_by <> 'human' AND reasoned) AS cancelled_with_reason,
+               count(*) FILTER (WHERE status = 'cancelled' AND cancelled_by <> 'human' AND NOT reasoned) AS cancelled_no_reason,
                string_agg(DISTINCT operation || ' by ' || cancelled_by, ', ')
                    FILTER (WHERE status = 'cancelled' AND cancelled_by <> 'human') AS cancelled_what,
                count(*) FILTER (WHERE NOT done AND NOT failed AND NOT open AND status <> 'cancelled') AS other,
@@ -1076,11 +1082,13 @@ def c25_approved_happens_once() -> Verdict:
     if not rows:
         return _unavailable("C25", title, "ops.upstream_mutation_operations, its events or base_slack.messages")
     r = rows[0]
+    by_other = _n(r, "cancelled_with_reason") + _n(r, "cancelled_no_reason")
     evidence = (f"{_n(r, 'approved')} changes approved in 7 days: {_n(r, 'done')} done, {_n(r, 'failed')} failed, "
                 f"{_n(r, 'twice')} ran twice, {_n(r, 'waiting')} waiting over {APPROVED_WAITING_MINUTES} minutes, "
                 f"{_n(r, 'scheduled')} scheduled or just approved, {_n(r, 'cancelled_by_person')} cancelled by a person, "
-                f"{_n(r, 'cancelled_by_other')} never happened because something else cancelled them"
-                f"{' (' + str(r['cancelled_what']) + ')' if r.get('cancelled_what') else ''}, "
+                f"{by_other} never happened because something else cancelled them"
+                f"{' (' + str(r['cancelled_what']) + ')' if r.get('cancelled_what') else ''}: "
+                f"{_n(r, 'cancelled_with_reason')} with a recorded reason, {_n(r, 'cancelled_no_reason')} with none; "
                 f"{_n(r, 'other')} ended another way; {_n(r, 'detached')} of {_n(r, 'replies')} replies left their thread "
                 f"(by Gmail's answer and the synced Slack message; {_n(r, 'unconfirmed')} Slack replies are not in "
                 f"base_slack, so only by what PDW sent)")
@@ -1088,12 +1096,17 @@ def c25_approved_happens_once() -> Verdict:
         return _graded("C25", title, [], evidence, "an approved change in the last 7 days to judge")
     if any(_n(r, key) for key in ("failed", "twice", "waiting", "detached")):
         status = RED
-    elif _n(r, "cancelled_by_other") or _n(r, "other"):
+    elif _n(r, "cancelled_no_reason") or _n(r, "other"):
         status = YELLOW
     else:
         status = GREEN
-    return _graded("C25", title, [status], evidence,
-                   "the landed copy of the Slack replies not in base_slack" if _n(r, "unconfirmed") else "")
+    missing = []
+    if _n(r, "cancelled_with_reason"):
+        missing.append("a record that Zach asked for the cancellations a person did not make "
+                       "(their reason is the canceller's own claim)")
+    if _n(r, "unconfirmed"):
+        missing.append("the landed copy of the Slack replies not in base_slack")
+    return _graded("C25", title, [status], evidence, ", and ".join(missing))
 
 
 def c26_phone_alerts() -> Verdict:

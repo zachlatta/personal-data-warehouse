@@ -7,6 +7,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
+import yaml
 
 from personal_data_warehouse import search_benchmark
 from personal_data_warehouse.search_benchmark import SearchResult
@@ -1011,7 +1012,7 @@ def test_c23_traces_every_executed_change_to_a_grant(monkeypatch, untraced: int,
 
 def _outcomes(**overrides: int) -> list[dict]:
     return [{"approved": 12, "done": 12, "failed": 0, "twice": 0, "waiting": 0, "cancelled_by_person": 0,
-             "cancelled_by_other": 0, "scheduled": 0, "other": 0, "replies": 3, "unconfirmed": 0, "detached": 0,
+             "cancelled_with_reason": 0, "cancelled_no_reason": 0, "scheduled": 0, "other": 0, "replies": 3, "unconfirmed": 0, "detached": 0,
              **overrides}]
 
 
@@ -1024,7 +1025,10 @@ def _outcomes(**overrides: int) -> list[dict]:
     ({"done": 11, "waiting": 1}, "red"),
     ({"done": 11, "other": 1}, "yellow"),
     ({"done": 11, "cancelled_by_person": 1}, "green"),
-    ({"done": 11, "cancelled_by_other": 1}, "yellow"),
+    ({"done": 11, "cancelled_no_reason": 1}, "yellow"),
+    ({"done": 11, "cancelled_with_reason": 1}, "not graded"),
+    ({"done": 10, "cancelled_with_reason": 1, "cancelled_no_reason": 1}, "yellow"),
+    ({"done": 10, "cancelled_with_reason": 1, "failed": 1}, "red"),
     ({"unconfirmed": 1}, "not graded"),
     # Nothing approved this week proves nothing.
     ({"approved": 0, "done": 0, "replies": 0}, "not graded"),
@@ -1183,8 +1187,11 @@ def test_c31_times_the_test_step_of_the_newest_run(monkeypatch) -> None:
 
 
 def test_c31_step_name_is_the_workflows() -> None:
-    workflow = (contract_audit.REPO_ROOT / ".github/workflows" / contract_audit.SUITE_WORKFLOW).read_text(encoding="utf-8")
-    assert f"- name: {contract_audit.SUITE_STEP}\n        run: uv run pytest" in workflow
+    path = contract_audit.REPO_ROOT / ".github/workflows" / contract_audit.SUITE_WORKFLOW
+    jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].values()
+    runs = [step["run"].strip() for job in jobs for step in job["steps"] if step.get("name") == contract_audit.SUITE_STEP]
+    assert runs, f"no step named {contract_audit.SUITE_STEP}"
+    assert all(run.startswith("uv run pytest") for run in runs)
 
 
 @pytest.mark.parametrize(("transcripts", "agent_runs", "frames", "expected"), [

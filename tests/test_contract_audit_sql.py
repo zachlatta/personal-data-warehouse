@@ -103,15 +103,29 @@ def test_c25_judges_an_email_reply_by_gmails_thread(audited, message, landed, ex
     assert verdict.status == expected, verdict.evidence
 
 
-@pytest.mark.parametrize(("actor", "expected"), [("human", "green"), ("agent", "yellow"), (None, "yellow")])
-def test_c25_is_not_green_when_something_else_cancelled_an_approval(audited, actor, expected) -> None:
+@pytest.mark.parametrize(("actor", "reason", "expected"), [
+    ("human", None, "green"),
+    (None, None, "yellow"),
+    ("agent", None, "yellow"),
+    ("agent", " ", "yellow"),
+    # Its own reason is a claim that Zach asked, not a record of it.
+    ("agent", "example reason", "not graded"),
+])
+def test_c25_is_not_green_when_something_else_cancelled_an_approval(audited, actor, reason, expected) -> None:
     _change(audited, "done", operation="calendar.create_event", events=(("executed", "dagster"),))
     _change(audited, "undone", operation="android_messages.send_message", status="cancelled",
             events=((("approved", "human"), ("cancelled", actor)) if actor else (("approved", "human"),)))
+    if reason is not None:
+        audited._command("UPDATE @upstream_mutation_events SET event_json = %s WHERE event_type = 'cancelled'",
+                         (json.dumps({"reason": reason}),))
     verdict = contract_audit.c25_approved_happens_once()
     assert verdict.status == expected, verdict.evidence
-    if expected == "yellow":
+    if expected != "green":
         assert f"android_messages.send_message by {actor or 'nobody named'}" in verdict.evidence
+        counts = "1 with a recorded reason, 0 with none" if expected == "not graded" else "0 with a recorded reason, 1 with none"
+        assert counts in verdict.evidence
+        assert ("a record that Zach asked" in verdict.evidence) == (expected == "not graded")
+        assert "example reason" not in verdict.evidence
 
 
 @pytest.mark.parametrize(("status", "runs", "expected"), [
