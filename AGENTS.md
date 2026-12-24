@@ -397,21 +397,9 @@ The following contract is generated from `warehouse_catalog.json`:
 The default scope is **all tiers**; no priorities filter is applied. `unclassified` is not a sixth tier: the fail-loud sentinel and column default, never valid in steady state; its presence is a bug. It describes rows whose adapter classification did not run and is accepted only so an outage can be found.
 <!-- END GENERATED TIMELINE PRIORITY CONTRACT -->
 
-Two of those lines were redrawn on 2026-08-27 after grading twenty random rows per
-tier, and each is a *why*, not a mechanism. **A big group chat is one tier for the week**:
-the old rule promoted a message to `direct` when Zach had posted within six hours, so a
-23-person event-ops WhatsApp group read 140 `cc` / 3 `direct` in one week — the same
-people, the same conversation, split by the clock. It is `direct` now when at least two
-of the group's messages within ±7 days are his and at least one in ten is
-(`_group_week_engaged`); his share in that group is 0.4%, in the groups he actually talks
-in 10–55%. **The words Zach typed into an agent session are `self`**: turn rows were
-uniformly `background`, so `priorities => ARRAY['self']` could reach a session's title
-and never a sentence he wrote; the model's replies and every harness-injected user turn
-stay `background`. **A card purchase stays `self`**: it was moved to `background` the same
-day on the argument that nobody reads one, and moved back within the hour — a swipe, a
-bill payment, a Venmo with a memo are all actions Zach took, and `self` is "Zach did it",
-not "Zach would want to read it". Only the sweeps, interest, autopay and payroll a machine
-moved are `noise`.
+Why big group chats are tiered weekly (`_group_week_engaged`), Zach's typed agent turns stay
+`self`, and card purchases stay `self` is in
+[docs/agents/search.md#timeline-priority-tier-history](docs/agents/search.md#timeline-priority-tier-history).
 
 ```sql
 SELECT occurred_at, priority, source, actor, title, snippet
