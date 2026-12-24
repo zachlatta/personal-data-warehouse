@@ -53,6 +53,26 @@ func TestHomeInventoryNamesLayoutsAndNeverCredentialsOrContent(t *testing.T) {
 	}
 }
 
+func TestCredentialNamesAreWithheldAndSessionNamesAreNot(t *testing.T) {
+	for _, name := range []string{
+		"auth.json", "auth-profiles.json", "claude_auth.db", "id_dsa", "id_ed25519.pub", ".pypirc", "service-account.json",
+		"service_account_prod.json", "authorized_keys", "known_hosts", "credentials", "creds.yml", "gcp-key.json", "keys.db",
+		"signing.p8", "prod.env", ".env.local", "_netrc", ".yarnrc.yml", ".s3cfg", ".boto", "vault.kdbx", "kubeconfig", "rclone.conf",
+		"access_key.txt", "client_secret.json", "refresh-token", "login.keytab", "Cookies", ".git-credentials",
+	} {
+		if !credentialNameRe.MatchString(name) {
+			t.Errorf("%q would be published", name)
+		}
+	}
+	for _, name := range []string{
+		"sessions.db", "session.jsonl", "agents.sqlite", "transcripts", "authors.md", "keyboard.json", "hatch.db-wal", "monkey.png", "chat.parquet",
+	} {
+		if credentialNameRe.MatchString(name) {
+			t.Errorf("%q would be withheld", name)
+		}
+	}
+}
+
 func TestInventoryIsPublishedOnlyWhileTranscriptsAreMissing(t *testing.T) {
 	home := museHome(t)
 	app := testfixtures.NewFakeApp(t)

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -34,7 +35,16 @@ var inventorySkippedDirs = map[string]bool{
 	"docs": true, "assets": true, ".local/state/pdw": true,
 }
 
-var credentialNameRe = regexp.MustCompile(`(?i)secret|credential|token|passw|passphrase|vault|cookie|keychain|keyring|oauth|api[-_]?key|private[-_]?key|id_(rsa|ed25519|ecdsa)|\.(pem|key|p12|pfx|jks)$|^\.(env|netrc|npmrc|pgpass|aws|azure|kube|docker|git-credentials)`)
+// credentialNameRe errs towards withholding. It leaves "session" alone: that is
+// what the inventory is for.
+var credentialNameRe = regexp.MustCompile(`(?i)` + strings.Join([]string{
+	`secret|credential|creds|token|passw|passphrase|vault|cookie|keychain|keyring|keystore|wallet|bearer|jwt`,
+	`oauth|authori[sz]|authenticat|(^|[^a-z])auth([^a-z]|$)`,
+	`(api|private|access|ssh|signing|encryption|host)[-_.]?keys?|(^|[^a-z])keys?(\.|$)|known_hosts`,
+	`id_(rsa|dsa|ecdsa|ed25519)|service[-_.]?account|kubeconfig|rclone`,
+	`\.(pem|key|p8|p12|pfx|jks|ppk|asc|gpg|kdbx|keytab|env)$`,
+	`^[._](env|netrc|npmrc|yarnrc|pypirc|pgpass|my\.cnf|boto|s3cfg|terraformrc|aws|azure|gcloud|kube|docker|gnupg|ssh|git-credentials)`,
+}, "|"))
 
 type inventoryLayout struct {
 	// Layout is the path with its ids and numbers replaced.

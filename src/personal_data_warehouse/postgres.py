@@ -18567,6 +18567,22 @@ class PostgresWarehouse:
     def insert_muse_files(self, rows: list[dict[str, Any]]) -> None:
         self._insert_rows("muse_files", rows, MUSE_FILE_COLUMNS)
 
+    def muse_whole_copied_messages(self, event_uuids: Sequence[str]) -> list[str]:
+        """Which copied messages are stored with their whole text."""
+        rows = self._query_dicts(
+            """
+            SELECT event_uuid FROM @muse_events
+            WHERE source = 'muse' AND session_id = ANY(%(sessions)s) AND event_uuid = ANY(%(uuids)s)
+              AND entrypoint = %(copy)s AND subtype = 'message'
+            """,
+            {
+                "sessions": sorted({uuid.partition("#")[0] for uuid in event_uuids}),
+                "uuids": list(event_uuids),
+                "copy": MUSE_COPY_ENTRYPOINT,
+            },
+        )
+        return [str(row["event_uuid"]) for row in rows]
+
     def muse_transcript_rows_between(self, *, account: str, start: datetime, end: datetime) -> list[dict[str, Any]]:
         """What Muse's own transcripts hold in a time range, to compare a chat copy with.
 

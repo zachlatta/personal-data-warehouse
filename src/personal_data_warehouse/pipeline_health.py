@@ -59,7 +59,11 @@ from typing import Any
 import psycopg2
 
 from personal_data_warehouse.android_notifications_drive_ingest import READER_HEARTBEAT_DEVICE
-from personal_data_warehouse.muse_conversation import MUSE_COPY_ENTRYPOINT
+from personal_data_warehouse.muse_conversation import (
+    MUSE_COPY_ENTRYPOINT,
+    conversation_copy_problem,
+    parse_conversation_copy,
+)
 from personal_data_warehouse.relations import (
     CANONICAL_RELATIONS,
     CATALOG,
@@ -3646,8 +3650,8 @@ class PipelineHealthCollector:
 
         Without transcripts every uploader run fails. While Muse's daily copy of
         its chat still arrives, some of the source does, and the row says which
-        part is missing; it is never ``ok``. Once the copies stop, the failure
-        stands. Any other uploader error is left alone.
+        part is missing; it is never ``ok``. Once the copies stop, or one comes
+        that PDW cannot read, the failure stands. Any other uploader error is left alone.
         """
         if MUSE_TRANSCRIPTS_MISSING not in snapshot.last_error or not snapshot.state_error_rows:
             return
@@ -3657,22 +3661,44 @@ class PipelineHealthCollector:
             # an arrival. Muse deletes copies, so the rows made from one count too.
             [row] = self._warehouse._query_dicts(
                 """
-                SELECT GREATEST(
-                    (SELECT max(NULLIF(raw_json::jsonb->>'copied_at', '')::timestamptz) FROM @muse_events
-                     WHERE entrypoint = %(copy)s AND ingested_at >= %(since)s),
-                    (SELECT max(modified_at) FROM @muse_files
-                     WHERE is_deleted = 0 AND modified_at >= %(since)s
-                       AND path ~ '(^|/)hidden_files/[^/]+/conversation[.]md$')
-                ) AS newest_copy_at
+                SELECT max(NULLIF(raw_json::jsonb->>'copied_at', '')::timestamptz) AS newest_copy_at
+                FROM @muse_events
+                WHERE entrypoint = %(copy)s AND ingested_at >= %(since)s
+                  AND COALESCE(raw_json::jsonb->>'copy_problem', '') = ''
                 """,
                 {"copy": MUSE_COPY_ENTRYPOINT, "since": now - MUSE_COPY_STOPPED_AFTER},
+            )
+            # The newest copy on hand: one whose messages are all held already
+            # made no rows, and one PDW cannot read must not pass for it.
+            on_hand = self._warehouse._query_dicts(
+                """
+                SELECT modified_at, content_text FROM @muse_files
+                WHERE is_deleted = 0 AND modified_at >= %(since)s
+                  AND path ~ '(^|/)hidden_files/[^/]+/conversation[.]md$'
+                ORDER BY modified_at DESC LIMIT 1
+                """,
+                {"since": now - MUSE_COPY_STOPPED_AFTER},
             )
         except psycopg2.Error as error:
             logger.warning("muse partial source check failed: %s", error)
             return
         newest = _real(row["newest_copy_at"])
-        if newest is None or now - newest > MUSE_COPY_STOPPED_AFTER:
-            problem = f"no chat copy in the last {MUSE_COPY_STOPPED_AFTER / HOUR:.0f} h either, so no Muse session arrives"
+        unread = ""
+        for copy in on_hand:
+            content = str(copy["content_text"])
+            unread = conversation_copy_problem(content, parse_conversation_copy(content))
+            if not unread:
+                newest = _newest(newest, _real(copy["modified_at"]))
+        if unread:
+            problem = (
+                f"Muse's newest chat copy ({on_hand[0]['modified_at']:%Y-%m-%d %H:%M} UTC) arrived but {unread};"
+                " its format may have changed (muse_conversation.py)"
+            )
+        elif newest is None or now - newest > MUSE_COPY_STOPPED_AFTER:
+            problem = (
+                f"no readable chat copy in the last {MUSE_COPY_STOPPED_AFTER / HOUR:.0f} h either,"
+                " so no Muse session arrives"
+            )
         else:
             problem = (
                 f"partial: only the messages in Muse's daily chat copy arrive (last copy {newest:%Y-%m-%d %H:%M} UTC);"
