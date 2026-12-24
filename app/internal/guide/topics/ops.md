@@ -11,7 +11,7 @@ app's `/pipelines` page.
 | marts | `marts_ops.mart_view_health` | is a read view built on anything current: `stalest_pipeline`, `stalest_pipeline_at` |
 | timeline adapters | `marts_ops.timeline_adapter_health` | is THIS kind of data reaching `timeline.events`, and how far behind its source it is (`ingest_lag_seconds`) |
 | priority mix | `marts_ops.timeline_priority_mix` | how each source's last seven days split across the tiers; an `unclassified` row is `failing` |
-| notifications | `marts_ops.notification_health` | is the push experiment paused, running, backlogged, failing or dropping phone alerts (`android_accepted_24h`, `android_posted_24h`, `android_missing_24h`) |
+| notifications | `marts_ops.notification_health`, `marts_ops.notification_coverage` | is the push experiment paused, running, backlogged, failing or dropping phone alerts (`android_accepted_24h`, `android_posted_24h`, `android_missing_24h`), plus off-channel skips (`android_channel_disabled_24h`) and per-source coverage (`coverage_summary`, `source_coverage`) |
 | agent usage | `marts_ops.agent_usage` | are agents starting at the timeline and scoping by tier, per agent source |
 | agent usage by day | `marts_ops.agent_usage_daily` | the same counts per day a session began, to see a change before the 14-day window does (`complete` days only) |
 | browser changes | `marts_ops.browser_change_health` | did each agent browser session of the last seven days record what it changed and the permission behind it; how to record is in the mutations topic |
@@ -67,7 +67,7 @@ so a LaunchAgent that fires and fails reads `failing` rather than merely `late`;
 ## Notification experiment
 
 `marts_ops.notifications` records newly landed `direct` and `scan_document` events captured while enabled (one per recurring calendar series);
-`marts_ops.notification_deliveries` records each device's attempts and observed opens; `marts_ops.notification_health` reconciles 24h `provider_accepted` Android pushes against `base_android_notifications.events` (`android_accepted_24h`, `android_posted_24h`, `android_missing_24h`) and turns `attention` when accepted pushes never reach the phone shade.
+`marts_ops.notification_deliveries` records each device's attempts and observed opens; `marts_ops.notification_health` reconciles 24h `provider_accepted` Android pushes on enabled channels against `base_android_notifications.events` (`android_accepted_24h`, `android_posted_24h`, `android_missing_24h`), and `marts_ops.notification_coverage` counts off-channel skips (`android_channel_disabled_24h`) and reports per-source coverage (`coverage_summary`, `source_coverage`: `pdw`, `original_app`, `muted`, or `none`, distinguishing phone-reported `reported_off` from listener-inferred `inferred_off`).
 Join notification `id` to delivery `notification_id`. Use `/notifications` or the phone's
 Alerts tab to start/pause; read-only SQL cannot change the switch. Existing history and
 ordinary edits never replay. Device tokens and open capabilities are private.
@@ -101,9 +101,10 @@ thumbnail. See repository `docs/notifications.md` for rollout, limits and cohort
 
 Before each send/retry, the worker checks synced source state. In
 `marts_ops.notification_deliveries`, `status = 'suppressed'` is an intentional skip;
-`error` is `already_read`, `already_replied`, or (Android deliveries only)
-`already_notified`: another app on the phone already posted a notification for that
-event in `base_android_notifications.events`. None is a transport failure.
+`error` is `already_read`, `already_replied`, `channel_disabled` (phone-reported off
+Android channel), `channel_inferred_off` (listener-inferred off per-source Android
+channel), or (Android deliveries only) `already_notified`: another app on the phone
+already posted a notification for that event in `base_android_notifications.events`. None is a transport failure.
 Gmail uses message labels/sent thread messages, Slack uses conversation or explicit
 thread read cursors and same-thread replies, and Messages and Android Messages use
 incoming read state and sent replies. Direct-chat later outgoing messages count as responses; unrelated

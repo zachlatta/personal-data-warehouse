@@ -5209,6 +5209,18 @@
       "comment": "Health. Paused, stale worker, or attention for failures, no devices, backlog and missing phone alerts."
     },
     {
+      "id": "marts_notification_coverage",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "ops",
+      "schema": "marts_ops",
+      "name": "notification_coverage",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Coverage. Off-channel Android skips (24h) and per-source alert coverage (PDW, original app, muted, or none)."
+    },
+    {
       "id": "mcp_connections",
       "kind": "table",
       "layer": "private",

@@ -323,8 +323,11 @@ func TestOverviewGuidanceStaysWithinBudget(t *testing.T) {
 	//
 	// The record of browser account changes added marts_ops.browser_change_health
 	// ("Browser changes recorded."): 11683, the real total.
-	if guidance > 11683 {
-		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11683)", guidance)
+	//
+	// Notification coverage added marts_ops.notification_coverage
+	// ("Coverage."): 11699. 11699 is that one line and no more.
+	if guidance > 11699 {
+		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11699)", guidance)
 	}
 	if guidance < 3000 {
 		t.Fatalf("catalog guidance renders only %d bytes; it is not reaching the caller", guidance)

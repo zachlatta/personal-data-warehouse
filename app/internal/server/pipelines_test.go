@@ -577,6 +577,7 @@ func TestPipelinesPageCoversEveryOpsHealthView(t *testing.T) {
 		{"marts_ops_source_upstream_health", "sources"},
 		{"marts_pgbackrest_health", "backups"},
 		{"marts_notification_health", "notifications"},
+		{"marts_notification_coverage", "notifications"},
 		{"marts_ops_mcp_connection_health", "mcp_connections"},
 	} {
 		if !strings.Contains(string(source), view.catalogID) {
@@ -617,6 +618,66 @@ func TestPipelinesPageNamesTheInputThatColouredAMart(t *testing.T) {
 	}
 	if !strings.Contains(pipelinesPageHTML, "m.cause_pipelines") || !strings.Contains(pipelinesPageHTML, "because of") {
 		t.Fatalf("the page must render the inputs responsible for a mart's status")
+	}
+}
+
+func TestPipelinesNotificationCoverageDegradesSafelyWhenViewNotYetCreated(t *testing.T) {
+	// marts_ops.notification_health keeps its original 7 columns for rollback
+	// safety, and coverage lives in its own optional view so Go deploys safely
+	// before Python ensure creates marts_ops.notification_coverage.
+	if strings.Contains(pipelineNotificationHealthSQL, "coverage_summary") ||
+		strings.Contains(pipelineNotificationHealthSQL, "android_channel_disabled_24h") {
+		t.Fatalf("notification_health query must keep the original 7 columns: %s", pipelineNotificationHealthSQL)
+	}
+	if !strings.Contains(pipelineNotificationCoverageSQL, warehouse.SQLRelation("marts_notification_coverage")) {
+		t.Fatalf("notification coverage query must read marts_notification_coverage: %s", pipelineNotificationCoverageSQL)
+	}
+	if !strings.Contains(pipelinesPageHTML, "n.coverage_summary") ||
+		!strings.Contains(pipelinesPageHTML, "n.android_channel_disabled_24h") {
+		t.Fatalf("/pipelines page must surface coverage_summary and android_channel_disabled_24h")
+	}
+	// Missing notification_coverage view must not break /api/pipelines.
+	runner := newPipelinesTestRunner()
+	runner.argResults[warehouse.SQLRelation("marts_notification_health")] = query.RawResult{
+		Columns: []string{"enabled", "status", "error", "android_accepted_24h", "android_posted_24h", "android_missing_24h"},
+		Rows: []map[string]any{{
+			"enabled": int64(1), "status": "ok", "error": "",
+			"android_accepted_24h": int64(0), "android_posted_24h": int64(0), "android_missing_24h": int64(0),
+		}},
+	}
+	runner.argErrs = map[string]error{
+		warehouse.SQLRelation("marts_notification_coverage"): errors.New(
+			`ERROR: relation "marts_ops.notification_coverage" does not exist (SQLSTATE 42P01)`),
+	}
+	srv := newTimelineTestServer(t, runner)
+	resp, body := timelineGET(t, srv, "/api/pipelines", true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 when notification_coverage is absent, got %d: %s", resp.StatusCode, body)
+	}
+	// When notification_coverage IS present, its fields merge onto the notifications row.
+	runner.argErrs = nil
+	runner.argResults[warehouse.SQLRelation("marts_notification_coverage")] = query.RawResult{
+		Columns: []string{"android_channel_disabled_24h", "coverage_summary", "source_coverage"},
+		Rows: []map[string]any{{
+			"android_channel_disabled_24h": int64(3),
+			"coverage_summary":             "gmail: covered by original app (PDW mail channel off)",
+			"source_coverage":              []any{},
+		}},
+	}
+	resp, body = timelineGET(t, srv, "/api/pipelines", true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with notification_coverage present, got %d: %s", resp.StatusCode, body)
+	}
+	var payload struct {
+		Notifications []map[string]any `json:"notifications"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(payload.Notifications) != 1 ||
+		payload.Notifications[0]["android_channel_disabled_24h"] != float64(3) ||
+		payload.Notifications[0]["coverage_summary"] != "gmail: covered by original app (PDW mail channel off)" {
+		t.Fatalf("expected merged notification coverage, got: %+v", payload.Notifications)
 	}
 }
 

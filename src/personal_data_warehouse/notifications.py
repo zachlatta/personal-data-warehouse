@@ -27,7 +27,14 @@ def ensure_notification_tables(warehouse):
         warehouse._command("ALTER TABLE @notification_events DROP CONSTRAINT IF EXISTS notification_events_priority_check")
         warehouse._command("ALTER TABLE @notification_events ADD CONSTRAINT notification_events_priority_check "
                            "CHECK (priority IN ('self','direct','cc'))")
-    for logical in (*TABLES, "capture_timeline_notification", "marts_notifications", "marts_notification_deliveries", "marts_notification_health"):
+    for logical in (
+        *TABLES,
+        "capture_timeline_notification",
+        "marts_notifications",
+        "marts_notification_deliveries",
+        "marts_notification_health",
+        "marts_notification_coverage",
+    ):
         warehouse._apply_catalog_grant(logical)
     # Do not take a table-wide DDL lock on the large timeline at every sync:
     # only when the trigger is missing or its WHEN clause is not the current one.
@@ -130,6 +137,133 @@ MUTES_TABLE_SQL = """CREATE TABLE IF NOT EXISTS @notification_mutes (
     )"""
 
 
+# The Android channel each source's alert renders into: notificationSources in
+# app/internal/server/timeline_notifications.go, pinned by
+# test_the_health_view_maps_sources_to_the_channels_the_go_app_uses.
+SOURCE_CHANNELS = {
+    "slack": "slack",
+    "gmail": "mail",
+    "apple_messages": "messages",
+    "android_messages": "messages",
+    "whatsapp": "whatsapp",
+    "calendar": "calendar",
+}
+_SOURCE_CHANNEL_WHENS = " ".join(f"WHEN '{source}' THEN '{channel}'" for source, channel in SOURCE_CHANNELS.items())
+SOURCE_CHANNEL_SQL = f"CASE n.source {_SOURCE_CHANNEL_WHENS} ELSE 'default' END"
+# The channel a delivery (d) of an event (n) was rendered into: its own payload
+# first, then its source, then the style's default (alertChannelID in Go).
+DELIVERY_CHANNEL_SQL = f"""COALESCE(
+                       NULLIF(d.payload->'android_style'->>'channel_id', ''),
+                       NULLIF(d.payload->'android_alert_style'->>'channel_id', ''),
+                       CASE n.source {_SOURCE_CHANNEL_WHENS}
+                           ELSE CASE WHEN d.payload ? 'android_style' THEN 'messages' ELSE 'default' END END
+                   )"""
+
+# Shared CTEs for marts_ops.notification_health and marts_ops.notification_coverage:
+# identify per-source Android channels that are off on the phone (explicitly
+# reported via channel_disabled, or inferred off from >=2 listener-live misses
+# within 7 days while another PDW channel posted afterward) and collect the
+# settled 24h Android deliveries.
+_ANDROID_CHANNEL_STATE_CTES = """android_watermark AS MATERIALIZED (
+            SELECT LEAST(
+                now() - interval '15 minutes',
+                COALESCE((SELECT max(synced_at) FROM @android_notification_events), 'epoch'::timestamptz) - interval '2 minutes',
+                COALESCE((SELECT max(event_at) FROM @android_notification_events), 'epoch'::timestamptz) - interval '2 minutes'
+            ) AS cutoff_at
+        ),
+        pdw_phone_latest AS MATERIALIZED (
+            SELECT max(e.event_at) AS latest_any_at
+            FROM @android_notification_events e
+            WHERE e.event_at >= now() - interval '7 days 15 minutes'
+              AND e.package_name = 'com.zachlatta.pdw'
+              AND e.event_type IN ('posted', 'active')
+        ),
+        pdw_phone_by_channel AS MATERIALIZED (
+            SELECT e.channel_id, max(e.event_at) AS latest_channel_at
+            FROM @android_notification_events e
+            WHERE e.event_at >= now() - interval '7 days 15 minutes'
+              AND e.package_name = 'com.zachlatta.pdw'
+              AND e.event_type IN ('posted', 'active')
+            GROUP BY e.channel_id
+        ),
+        settled_per_channel AS (
+            SELECT d.id, d.device_id, d.accepted_at,
+                   """ + DELIVERY_CHANNEL_SQL + """ AS channel_id
+            FROM @notification_deliveries d
+            LEFT JOIN @notification_events n ON n.id = d.notification_id
+            CROSS JOIN android_watermark w
+            WHERE d.status = 'provider_accepted'
+              AND d.endpoint->>'platform' = 'android'
+              AND d.accepted_at >= now() - interval '7 days'
+              AND d.accepted_at < w.cutoff_at
+        ),
+        ranked_per_channel AS (
+            SELECT s.*,
+                   row_number() OVER (PARTITION BY s.device_id, s.channel_id ORDER BY s.accepted_at DESC) AS rn
+            FROM settled_per_channel s
+            WHERE s.channel_id IN ('messages', 'mail', 'calendar', 'slack', 'whatsapp')
+        ),
+        scored_per_channel AS (
+            SELECT r.*,
+                   EXISTS (
+                       SELECT 1 FROM @android_notification_events e
+                       WHERE e.event_type = 'posted'
+                         AND e.event_at >= r.accepted_at - interval '15 minutes'
+                         AND e.event_at <= r.accepted_at
+                   )
+                   AND EXISTS (
+                       SELECT 1 FROM @android_notification_events e
+                       WHERE e.event_type = 'posted'
+                         AND e.event_at > r.accepted_at
+                         AND e.event_at <= r.accepted_at + interval '15 minutes'
+                   ) AS listener_live
+            FROM ranked_per_channel r
+            WHERE r.rn <= 3
+        ),
+        disabled_channel_candidates AS (
+            SELECT s.device_id, s.channel_id, 'inferred'::text AS off_source
+            FROM scored_per_channel s
+            CROSS JOIN pdw_phone_latest pl
+            LEFT JOIN pdw_phone_by_channel pc ON pc.channel_id = s.channel_id
+            GROUP BY s.device_id, s.channel_id, pl.latest_any_at, pc.latest_channel_at
+            HAVING count(*) FILTER (WHERE s.listener_live) >= 2
+               AND pl.latest_any_at > max(s.accepted_at) FILTER (WHERE s.listener_live)
+               AND (
+                   pc.latest_channel_at IS NULL
+                   OR pc.latest_channel_at < min(s.accepted_at) FILTER (WHERE s.listener_live) - interval '10 seconds'
+               )
+            UNION ALL
+            SELECT d.device_id,
+                   """ + DELIVERY_CHANNEL_SQL + """ AS channel_id,
+                   CASE WHEN d.error = 'channel_disabled' THEN 'reported' ELSE 'inferred' END AS off_source
+            FROM @notification_deliveries d
+            LEFT JOIN @notification_events n ON n.id = d.notification_id
+            LEFT JOIN pdw_phone_by_channel pc ON pc.channel_id = """ + DELIVERY_CHANNEL_SQL + """
+            WHERE d.status = 'suppressed'
+              AND d.error IN ('channel_disabled', 'channel_inferred_off')
+              AND d.endpoint->>'platform' = 'android'
+              AND d.updated_at >= now() - interval '7 days'
+            GROUP BY d.device_id, 2, 3, pc.latest_channel_at
+            HAVING pc.latest_channel_at IS NULL OR pc.latest_channel_at < max(d.updated_at)
+        ),
+        disabled_channels AS MATERIALIZED (
+            SELECT device_id, channel_id,
+                   CASE WHEN bool_or(off_source = 'reported') THEN 'reported' ELSE 'inferred' END AS off_source
+            FROM disabled_channel_candidates
+            GROUP BY device_id, channel_id
+        ),
+        android_24h AS MATERIALIZED (
+            SELECT d.id, d.device_id, d.accepted_at, d.payload,
+                   """ + DELIVERY_CHANNEL_SQL + """ AS channel_id
+            FROM @notification_deliveries d
+            LEFT JOIN @notification_events n ON n.id = d.notification_id
+            CROSS JOIN android_watermark w
+            WHERE d.status = 'provider_accepted'
+              AND d.endpoint->>'platform' = 'android'
+              AND d.accepted_at >= now() - interval '24 hours'
+              AND d.accepted_at < w.cutoff_at
+        )"""
+
 STATEMENTS = (
     """CREATE TABLE IF NOT EXISTS @notification_state (
         id text PRIMARY KEY, enabled bigint NOT NULL DEFAULT 0,
@@ -199,14 +333,13 @@ STATEMENTS = (
                NULLIF(receipt_at,'epoch'::timestamptz) AS receipt_at,
                NULLIF(opened_at,'epoch'::timestamptz) AS opened_at
         FROM @notification_deliveries""",
+    # Keep marts_ops.notification_health's exact 7 columns (enabled, last_run_at,
+    # error, status, android_accepted_24h, android_posted_24h, android_missing_24h)
+    # so rolling back to an older CREATE OR REPLACE VIEW never fails with
+    # "cannot drop columns from view". Off-channel counts and per-source coverage
+    # live in marts_ops.notification_coverage below.
     """CREATE OR REPLACE VIEW @marts_notification_health AS
-        WITH android_watermark AS MATERIALIZED (
-            SELECT LEAST(
-                now() - interval '15 minutes',
-                COALESCE((SELECT max(synced_at) FROM @android_notification_events), 'epoch'::timestamptz) - interval '2 minutes',
-                COALESCE((SELECT max(event_at) FROM @android_notification_events), 'epoch'::timestamptz) - interval '2 minutes'
-            ) AS cutoff_at
-        ),
+        WITH """ + _ANDROID_CHANNEL_STATE_CTES + """,
         recent_phone_events AS MATERIALIZED (
             SELECT e.event_at, e.channel_id, e.notification_tag, e.title, e.text, e.messages,
                    COALESCE(e.raw_json->'extras'->>'pdw.delivery_id', '') AS delivery_id,
@@ -249,12 +382,11 @@ STATEMENTS = (
                              )
                        )
                    END AS matched
-            FROM @notification_deliveries d
-            CROSS JOIN android_watermark w
-            WHERE d.status = 'provider_accepted'
-              AND d.endpoint->>'platform' = 'android'
-              AND d.accepted_at >= now() - interval '24 hours'
-              AND d.accepted_at < w.cutoff_at
+            FROM android_24h d
+            WHERE NOT EXISTS (
+                SELECT 1 FROM disabled_channels dc
+                WHERE dc.device_id = d.device_id AND dc.channel_id = d.channel_id
+            )
         ),
         android_counts AS MATERIALIZED (
             SELECT count(*)::bigint AS android_accepted_24h,
@@ -279,8 +411,10 @@ STATEMENTS = (
                                    AND created_at < now() - interval '2 minutes')
                         OR EXISTS (SELECT 1 FROM @notification_events WHERE status = 'no_devices'
                                    AND created_at > now() - interval '1 day')
-                        OR EXISTS (SELECT 1 FROM @notification_deliveries WHERE status IN ('pending','retry','sending')
-                                   AND created_at < now() - interval '2 minutes')
+                        OR EXISTS (SELECT 1 FROM @notification_deliveries
+                                   WHERE (status = 'pending' AND next_attempt_at < now() - interval '2 minutes')
+                                      OR (status IN ('retry','sending') AND created_at < now() - interval '2 minutes')
+                                      OR (status IN ('pending','retry','sending') AND created_at < now() - interval '6 minutes'))
                         OR c.android_missing_24h > 0 THEN 'attention'
                    ELSE 'ok' END AS status,
                c.android_accepted_24h,
@@ -289,4 +423,139 @@ STATEMENTS = (
         FROM @notification_state s
         CROSS JOIN android_counts c
         WHERE s.id = 'timeline'""",
+    """CREATE OR REPLACE VIEW @marts_notification_coverage AS
+        WITH """ + _ANDROID_CHANNEL_STATE_CTES + """,
+        disabled_counts AS MATERIALIZED (
+            SELECT (
+                (SELECT count(*) FROM @notification_deliveries d
+                 WHERE d.status = 'suppressed'
+                   AND d.error IN ('channel_disabled', 'channel_inferred_off')
+                   AND d.endpoint->>'platform' = 'android'
+                   AND d.updated_at >= now() - interval '24 hours')
+                +
+                (SELECT count(*) FROM android_24h d
+                 WHERE EXISTS (
+                     SELECT 1 FROM disabled_channels dc
+                     WHERE dc.device_id = d.device_id AND dc.channel_id = d.channel_id
+                 ))
+            )::bigint AS android_channel_disabled_24h
+        ),
+        orig_app_7d AS MATERIALIZED (
+            SELECT source, count(*)::bigint AS orig_cnt FROM (
+                SELECT CASE
+                    WHEN e.package_name = 'com.google.android.apps.messaging'
+                     AND e.channel_id NOT IN ('bugle_broadcast_receiver_channel', 'bugle_connected_to_web_channel_v1', 'messages_for_web_notification_channel') THEN 'android_messages'
+                    WHEN e.package_name = 'com.bluebubbles.messaging' THEN 'apple_messages'
+                    WHEN e.package_name IN ('com.superhuman.mail', 'com.google.android.gm') AND e.channel_id NOT LIKE '%_sync' THEN 'gmail'
+                    WHEN e.package_name = 'com.google.android.calendar' AND e.channel_id <> 'REMINDERS' THEN 'calendar'
+                    WHEN e.package_name = 'com.Slack' THEN 'slack'
+                    WHEN e.package_name = 'com.whatsapp' THEN 'whatsapp'
+                END AS source
+                FROM @android_notification_events e
+                WHERE e.event_at >= now() - interval '7 days'
+                  AND e.event_type = 'posted'
+                  AND e.is_group_summary = 0
+                  AND e.package_name IN (
+                      'com.google.android.apps.messaging', 'com.bluebubbles.messaging',
+                      'com.superhuman.mail', 'com.google.android.gm',
+                      'com.google.android.calendar', 'com.Slack', 'com.whatsapp'
+                  )
+            ) sub
+            WHERE source IS NOT NULL
+            GROUP BY source
+        ),
+        source_stats AS MATERIALIZED (
+            SELECT n.source,
+                   """ + SOURCE_CHANNEL_SQL + """ AS channel_id,
+                   EXISTS (
+                       SELECT 1 FROM @notification_mutes m
+                       WHERE m.source = n.source AND m.muted_until > now()
+                   ) AS muted,
+                   CASE
+                       WHEN EXISTS (
+                           SELECT 1 FROM disabled_channels dc
+                           WHERE dc.off_source = 'reported'
+                             AND dc.channel_id = """ + SOURCE_CHANNEL_SQL + """
+                       ) THEN 'reported_off'
+                       WHEN EXISTS (
+                           SELECT 1 FROM disabled_channels dc
+                           WHERE dc.off_source = 'inferred'
+                             AND dc.channel_id = """ + SOURCE_CHANNEL_SQL + """
+                       ) THEN 'inferred_off'
+                       ELSE 'enabled'
+                   END AS pdw_channel_state,
+                   count(DISTINCT n.id)::bigint AS events_7d,
+                   count(*) FILTER (WHERE d.status = 'suppressed' AND d.error = 'already_notified')::bigint AS already_notified_7d,
+                   count(*) FILTER (WHERE d.status = 'suppressed' AND d.error IN ('channel_disabled', 'channel_inferred_off'))::bigint AS channel_disabled_7d,
+                   count(*) FILTER (
+                       WHERE d.status = 'provider_accepted'
+                         AND NOT EXISTS (
+                             SELECT 1 FROM disabled_channels dc
+                             WHERE dc.device_id = d.device_id
+                               AND dc.channel_id = """ + SOURCE_CHANNEL_SQL + """
+                         )
+                   )::bigint AS pdw_sent_7d
+            FROM @notification_events n
+            LEFT JOIN @notification_deliveries d ON d.notification_id = n.id
+            WHERE n.created_at >= now() - interval '7 days'
+              AND n.adapter <> 'mutation_policy'
+            GROUP BY n.source
+        ),
+        source_labelled AS MATERIALIZED (
+            SELECT st.source, st.channel_id,
+                   (st.pdw_channel_state = 'enabled') AS pdw_channel_enabled,
+                   st.pdw_channel_state,
+                   st.muted,
+                   st.events_7d, st.pdw_sent_7d, st.channel_disabled_7d, st.already_notified_7d,
+                   COALESCE(oa.orig_cnt, 0)::bigint AS original_app_events_7d,
+                   CASE
+                       WHEN st.pdw_channel_state <> 'enabled' AND (COALESCE(oa.orig_cnt, 0) > 0 OR st.already_notified_7d > 0) THEN 'original_app'
+                       WHEN st.pdw_channel_state <> 'enabled' THEN 'none'
+                       WHEN st.muted THEN 'muted'
+                       ELSE 'pdw'
+                   END AS covered_by,
+                   CASE
+                       WHEN st.pdw_channel_state = 'reported_off' AND (COALESCE(oa.orig_cnt, 0) > 0 OR st.already_notified_7d > 0) THEN
+                           CASE WHEN st.muted THEN 'muted; ' ELSE '' END
+                           || 'covered by original app (PDW ' || st.channel_id || ' channel off)'
+                       WHEN st.pdw_channel_state = 'inferred_off' AND (COALESCE(oa.orig_cnt, 0) > 0 OR st.already_notified_7d > 0) THEN
+                           CASE WHEN st.muted THEN 'muted; ' ELSE '' END
+                           || 'covered by original app (PDW ' || st.channel_id || ' channel inferred off)'
+                       WHEN st.pdw_channel_state = 'reported_off' THEN
+                           CASE WHEN st.muted THEN 'muted; ' ELSE '' END
+                           || 'PDW ' || st.channel_id || ' channel off (no original-app alerts observed)'
+                       WHEN st.pdw_channel_state = 'inferred_off' THEN
+                           CASE WHEN st.muted THEN 'muted; ' ELSE '' END
+                           || 'PDW ' || st.channel_id || ' channel inferred off (no original-app alerts observed)'
+                       WHEN st.muted THEN 'muted (PDW ' || st.channel_id || ' channel on)'
+                       ELSE 'alerting via PDW'
+                   END AS note
+            FROM source_stats st
+            LEFT JOIN orig_app_7d oa ON oa.source = st.source
+        ),
+        coverage_rollup AS MATERIALIZED (
+            SELECT COALESCE(string_agg(source || ': ' || note, '; ' ORDER BY source), '') AS coverage_summary,
+                   COALESCE(jsonb_agg(
+                       jsonb_build_object(
+                           'source', source,
+                           'channel_id', channel_id,
+                           'pdw_channel_enabled', pdw_channel_enabled,
+                           'pdw_channel_state', pdw_channel_state,
+                           'muted', muted,
+                           'covered_by', covered_by,
+                           'events_7d', events_7d,
+                           'pdw_sent_7d', pdw_sent_7d,
+                           'channel_disabled_7d', channel_disabled_7d,
+                           'already_notified_7d', already_notified_7d,
+                           'original_app_events_7d', original_app_events_7d,
+                           'note', note
+                       ) ORDER BY source
+                   ), '[]'::jsonb) AS source_coverage
+            FROM source_labelled
+        )
+        SELECT dc.android_channel_disabled_24h,
+               cov.coverage_summary,
+               cov.source_coverage
+        FROM disabled_counts dc
+        CROSS JOIN coverage_rollup cov""",
 )
