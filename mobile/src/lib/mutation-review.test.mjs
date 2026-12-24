@@ -1149,11 +1149,11 @@ test('with edits on screen the primary button saves them on the way', () => {
 // --- the message being replied to ----------------------------------------------
 
 test('the quoted history under an incoming message folds away', () => {
-  const text = 'Hey Zach, just forwarding this.\n\nThanks,\n- Kai\n\nOn Sat, Sep 26, 2026 at 2:11 PM Kai Pereira\n<kai@example.test> wrote:\n\n> Hi Christina,\n> older';
+  const text = 'Hi Zach, here is the sample note.\n\nThanks,\n- Jordan\n\nOn Sat, Oct 3, 2026 at 9:00 AM Jordan Example\n<jordan@example.test> wrote:\n\n> Hi Casey,\n> older';
   const split = splitIncomingEmailText(text);
-  assert.equal(split.body, 'Hey Zach, just forwarding this.\n\nThanks,\n- Kai');
-  assert.match(split.quoted, /^On Sat, Sep 26/);
-  const oneLine = splitIncomingEmailText('Sure!\n\nOn Mon, Sep 28, 2026 at 6:44 PM Zach <z@example.test> wrote:\n> hi');
+  assert.equal(split.body, 'Hi Zach, here is the sample note.\n\nThanks,\n- Jordan');
+  assert.match(split.quoted, /^On Sat, Oct 3/);
+  const oneLine = splitIncomingEmailText('Sure!\n\nOn Mon, Sep 28, 2026 at 6:00 PM Zach <z@example.test> wrote:\n> hi');
   assert.equal(oneLine.body, 'Sure!');
   const bare = splitIncomingEmailText('Just a note.\n> a quoted line\n> another');
   assert.equal(bare.body, 'Just a note.');

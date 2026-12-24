@@ -1,6 +1,6 @@
 // What a card says about itself before its content, after the screen
 // recordings of his X and Instagram feeds (2026-10-20): X puts a small line
-// above a post ("Eugene Marinelli reposted"), Instagram one under the name
+// above a post ("Alex Example reposted"), Instagram one under the name
 // ("Suggested for you"), and both show counts as a row, not as prose. The
 // PDW recording showed the gaps: Hacker News cards whose only text was
 // "80 points · 14 comments on Hacker News · discussion", and Muse cards
