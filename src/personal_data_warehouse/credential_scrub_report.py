@@ -196,7 +196,7 @@ def scan(database_url, schema, *, tables, since=None, until=None, kinds=(), work
     counts, rows_with, link_forms, matched_rows = Counter(), Counter(), Counter(), Counter()
     scanned, prefiltered = Counter(dict.fromkeys(tables, 0)), Counter(dict.fromkeys(tables, 0))
     drawn, distinct, session_rows = {}, {}, {}
-    pool = (ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context('spawn'), max_tasks_per_child=64)
+    pool = (ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context('spawn'))
             if workers > 1 else None)
     try:
         with block_ranges(warehouse, tables, name='credential-scrub') as (snapshot, ranges):

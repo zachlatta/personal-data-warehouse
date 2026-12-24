@@ -8,6 +8,7 @@ import json
 import os
 import random
 from contextlib import nullcontext
+from pathlib import Path
 
 import pytest
 import zstandard
@@ -510,6 +511,22 @@ def test_parallel_report_equals_the_serial_one(warehouse):
     for report, _ in (serial, parallel):
         del report['seconds']
     assert serial == parallel
+
+
+def test_a_parallel_report_outlives_many_ranges(warehouse, monkeypatch):
+    """A pool that retires its workers after N tasks can hang (CPython gh-115634)."""
+    from personal_data_warehouse import conversation_scan
+    from personal_data_warehouse.credential_scrub_report import scan
+    monkeypatch.setattr(conversation_scan, 'RANGE_BLOCKS', 1)
+    store(warehouse, *[row(i, 'SSN ' + FORMS['dashed'] + ' ' + random.Random(i).randbytes(900).hex()) for i in range(900)])
+    seen = []
+    report, _ = scan(warehouse._database_url, warehouse._schema, tables=('claude_code_events',), workers=2, progress=seen.append)
+    assert seen[-1]['ranges'] > 140 and report['source_rows_matched'] == {'claude_code_events': 900}
+
+
+def test_no_worker_pool_retires_its_workers():
+    source = Path(cards.__file__).parent
+    assert [p.name for p in source.rglob('*.py') if 'max_tasks_per_child=' in p.read_text()] == []
 
 
 def test_block_ranges_read_each_row_once_while_rows_move(warehouse, monkeypatch):

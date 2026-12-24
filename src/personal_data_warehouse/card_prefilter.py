@@ -156,10 +156,11 @@ class ConfirmationPool:
             return list(map(function,rows))
         with self._lock:
             if self._pool is None:
+                # No max_tasks_per_child: a pool that retires its workers can
+                # hang (CPython gh-115634), here with the writers stopped.
                 self._pool = ProcessPoolExecutor(
                     max_workers=self.workers,
                     mp_context=multiprocessing.get_context('spawn'),
-                    max_tasks_per_child=512,
                 )
         chunksize = max(1, min(8, (len(rows) + self.workers - 1) // self.workers))
         with self._inflight:

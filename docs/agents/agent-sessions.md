@@ -906,7 +906,7 @@ generated values. **Masking is not revocation: rotate a leaked secret.**
 
 `us_tax_id` and `onepassword_share_link` apply to **AI conversations only**: the
 agent-session writers and upload batches, and the agent rows of `timeline.events`
-and `timeline.search_chunks`. Mail, messages, files, attachments, contacts and money
+and `derived_search.chunks`. Mail, messages, files, attachments, contacts and money
 tables keep these numbers, so callers for other sources pass `conversation=False`,
 and every scrub and count below selects conversation tables only.
 
