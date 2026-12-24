@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 class Node {
   constructor(tag = "", text = "") {
     this.tagName = tag.toUpperCase(); this.childNodes = []; this.own = text;
-    this.className = ""; this.style = {}; this.dataset = {}; this.attrs = {}; this.hidden = false;
+    this.className = ""; this.style = {}; this.dataset = {}; this.attrs = {}; this.hidden = false; this.handlers = {}; this.innerHTML = "";
   }
   get children() { return this.childNodes.filter((node) => node.tagName); }
   get firstChild() { return this.childNodes[0] || null; }
@@ -17,7 +17,10 @@ class Node {
   }
   insertBefore(node, before) { const at = this.childNodes.indexOf(before); this.childNodes.splice(at < 0 ? this.childNodes.length : at, 0, node); return node; }
   setAttribute(name, value) { this.attrs[name] = String(value); }
-  addEventListener() {}
+  addEventListener(name, handler) { this.handlers[name] = handler; }
+  querySelectorAll() { return []; }
+  all(match) { return this.childNodes.flatMap((node) => [...(match(node) ? [node] : []), ...node.all(match)]); }
+  click() { return this.handlers.click?.(); }
 }
 
 globalThis.document = {
@@ -26,9 +29,18 @@ globalThis.document = {
   createTextNode: (text) => new Node("", String(text)),
   dispatchEvent() {},
 };
+// Markup is not read here: an email body parses to an empty one.
+globalThis.DOMParser = class { parseFromString() { return { body: new Node("body"), querySelectorAll: () => [] }; } };
 globalThis.location = { search: "" };
 globalThis.localStorage = { getItem: () => "example" };
 const { mount } = await import("../mutations.js");
+
+// The first button under node whose label begins this way.
+function find(node, label) {
+  if (node.tagName === "BUTTON" && node.textContent.startsWith(label)) return node;
+  for (const child of node.childNodes) { const hit = find(child, label); if (hit) return hit; }
+  return null;
+}
 
 const event = {
   summary: "Example planning lunch", calendar_id: "primary",
@@ -85,4 +97,68 @@ test("a request that cannot be drawn in full offers no way to approve it", async
   } finally {
     console.error = errors;
   }
+});
+
+const files = [
+  { filename: "one.txt", content_type: "text/plain", size_bytes: 3 },
+  { filename: "two.txt", content_type: "text/plain", size_bytes: 3 },
+];
+const bytes = { "0": { filename: "one.txt", content_type: "text/plain", data_base64: "b25l" }, "1": { filename: "two.txt", content_type: "text/plain", data_base64: "dHdv" } };
+const message = { to: ["guest-one@example.com"], subject: "Example files", body_text: "Attached.", body_html: "<p>Attached.</p>", editor_html: "<p>Attached.</p>", attachments: files };
+const mail = (id) => ({
+  id, status: "pending_review", title: "Example email", mutation_count: 1, pending_mutation_count: 1,
+  mutations: [{ id: "m1", provider: "gmail", operation: "gmail.send_email", status: "pending_review", account: "user@example.com", payload: { message }, preview: { email: message }, email: { delivery_mode: "send", message, variants: [{ ...message, id: "", selected: true }], reply_threads: [] } }],
+});
+
+// Serves one email's files by index, and keeps what an edit sent.
+function mailServer(id, served = bytes) {
+  const asked = [], saved = [];
+  globalThis.fetch = async (url, init = {}) => {
+    asked.push(url);
+    if (init.method === "POST") { saved.push(JSON.parse(init.body)); return answer({ mutation: mail(id).mutations[0] }); }
+    const index = /email-attachment.*index=(\d)/.exec(url);
+    return answer(index ? { attachment: served[index[1]] } : { request: mail(id) });
+  };
+  return { asked, saved };
+}
+const removeFirstFile = (node) => find(node.all((el) => el.className === "attachment-row")[0], "Remove").click();
+const answer = (body) => ({ status: 200, ok: true, text: async () => JSON.stringify(body) });
+
+test("an email names its files, and reads one only when it is opened", async () => {
+  const { asked } = mailServer("req-4");
+  const { container, view } = open({ params: { id: "req-4" } });
+  await view.ready;
+  assert.match(asked[0], /omit=attachment_data%2Cthread_text/);
+  assert.match(container.textContent, /one\.txt \(3 bytes\).*two\.txt \(3 bytes\)/);
+  assert.equal(asked.length, 1);
+  const kept = [];
+  globalThis.URL.createObjectURL = (blob) => { kept.push(blob); return "blob:example"; };
+  await find(container, "two.txt").click();
+  assert.match(asked[1], /mutations\/m1\/email-attachment\?.*index=1/);
+  assert.equal(await kept[0].text(), "two");
+});
+
+test("an edit sends files only when the list changed, and then with their bytes", async () => {
+  const { saved } = mailServer("req-5");
+  const { container, view } = open({ params: { id: "req-5" } });
+  await view.ready;
+  await find(container, "Save email changes").click();
+  assert.equal("attachments" in saved[0].message, false, "the server keeps what it has");
+
+  const edited = mailServer("req-7");
+  const second = open({ params: { id: "req-7" } });
+  await second.view.ready;
+  removeFirstFile(second.container);
+  await find(second.container, "Save email changes").click();
+  assert.deepEqual(edited.saved[0].message.attachments, [bytes["1"]]);
+});
+
+test("an edit is refused when a file it keeps is no longer the one reviewed", async () => {
+  const { saved } = mailServer("req-6", { "1": { ...bytes["1"], data_base64: "b3RoZXI=" } });
+  const { container, view } = open({ params: { id: "req-6" } });
+  await view.ready;
+  removeFirstFile(container);
+  await find(container, "Save email changes").click();
+  assert.equal(saved.length, 0);
+  assert.match(container.textContent, /attachments changed since this page was opened/);
 });

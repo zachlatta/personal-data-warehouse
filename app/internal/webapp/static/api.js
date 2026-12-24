@@ -94,6 +94,10 @@ function requestPath(id, ...rest) {
   return [REQUESTS, encodeURIComponent(id), ...rest.map(encodeURIComponent)].join("/");
 }
 
+// What the review does without (review_omit.go): the bytes of attachments, read
+// one at a time below, and the plain text of a thread it shows as HTML.
+const LEAN = { omit: "attachment_data,thread_text" };
+
 export const mutations = {
   async list(options = {}) {
     const params = {};
@@ -103,29 +107,34 @@ export const mutations = {
     return body.requests || [];
   },
   // page: { offset, limit } — the window of the request's mutations to read.
-  async get(id, page) { return (await request(requestPath(id), { params: page || {} })).request; },
-  async approve(id) { return (await request(requestPath(id, "approve"), { method: "POST" })).request; },
+  async get(id, page) { return (await request(requestPath(id), { params: { ...page, ...LEAN } })).request; },
+  // One file of an email: { filename, content_type, data_base64 }. variant is
+  // "" for the email as it stands.
+  async emailAttachment(requestId, mutationId, variant, index) {
+    return (await request(requestPath(requestId, "mutations", mutationId, "email-attachment"), { params: { variant, index } })).attachment;
+  },
+  async approve(id) { return (await request(requestPath(id, "approve"), { method: "POST", params: LEAN })).request; },
   // Mutation policies: GET lists them with their grants and the kill switch;
   // the two writes are reviewer-only switches.
   async policies() { return request("/api/mutations/policies"); },
   async setPolicyMode(id, mode) { return request("/api/mutations/policies/" + encodeURIComponent(id) + "/mode", { method: "POST", body: { mode } }); },
   async setAutoApprove(enabled) { return request("/api/mutations/policies/settings", { method: "POST", body: { auto_approve: enabled } }); },
   // Cancel an approved request before it runs (a scheduled plan).
-  async cancel(id, reason) { return (await request(requestPath(id, "cancel"), { method: "POST", body: { reason: reason || "" } })).request; },
+  async cancel(id, reason) { return (await request(requestPath(id, "cancel"), { method: "POST", params: LEAN, body: { reason: reason || "" } })).request; },
   // Undo a thermostat change that ran: the answer is the new request.
-  async undo(id) { return (await request(requestPath(id, "undo"), { method: "POST" })).request; },
-  async reject(id, reason) { return (await request(requestPath(id, "reject"), { method: "POST", body: { reason: reason || "" } })).request; },
+  async undo(id) { return (await request(requestPath(id, "undo"), { method: "POST", params: LEAN })).request; },
+  async reject(id, reason) { return (await request(requestPath(id, "reject"), { method: "POST", params: LEAN, body: { reason: reason || "" } })).request; },
   async supersede(id, supersededBy) {
-    return (await request(requestPath(id, "supersede"), { method: "POST", body: { superseded_by: supersededBy } })).request;
+    return (await request(requestPath(id, "supersede"), { method: "POST", params: LEAN, body: { superseded_by: supersededBy } })).request;
   },
   async remove(requestId, mutationId) {
-    return (await request(requestPath(requestId, "mutations", mutationId, "remove"), { method: "POST" })).mutation;
+    return (await request(requestPath(requestId, "mutations", mutationId, "remove"), { method: "POST", params: LEAN })).mutation;
   },
   // input: { delivery_mode, selected_variant_id, message: { to, cc, bcc, subject, body_text, body_html, reply_to_thread_id, in_reply_to, references } }
   // The reply fields are echoed back as shown. The server keeps the stored reply_to_message_id
   // (never sent from here) and re-derives the thread, in_reply_to and references from that message.
   async updateEmail(requestId, mutationId, input) {
-    return (await request(requestPath(requestId, "mutations", mutationId, "update-email"), { method: "POST", body: input })).mutation;
+    return (await request(requestPath(requestId, "mutations", mutationId, "update-email"), { method: "POST", params: LEAN, body: input })).mutation;
   },
   async updateSlackMessage(requestId, mutationId, input) {
     return (await request(requestPath(requestId, "mutations", mutationId, "update-slack-message"), { method: "POST", body: input })).mutation;

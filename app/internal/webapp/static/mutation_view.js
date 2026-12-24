@@ -1528,12 +1528,14 @@ export function mutationReviewContext(value) {
   };
 }
 
-// Attachment data stays with the reviewed message, never a mutable URL.
+// Attachment data stays with the reviewed message, never a mutable URL. A
+// review read gives a file's size_bytes in place of its data (review_omit.go).
 export function emailAttachments(message) {
   return Array.isArray(message?.attachments) ? message.attachments : [];
 }
 
 export function attachmentSize(attachment) {
+  if (Number.isFinite(attachment.size_bytes)) return attachment.size_bytes;
   const data = str(attachment.data_base64);
   return Math.max(0, data.length / 4 * 3 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0));
 }

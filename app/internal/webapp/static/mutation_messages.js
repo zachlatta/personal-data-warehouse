@@ -5,6 +5,7 @@
 // Callers supply surface-specific callbacks through `actions`:
 //   - compact: boolean (inline frame uses tighter chrome and caps visible history)
 //   - saveEmail(requestId, mutationId, input)
+//   - loadAttachment(requestId, mutationId, variantId, index)
 //   - saveSlackMessage(requestId, mutationId, input)
 //   - saveTextMessage(requestId, mutationId, input)
 //   - removeMutation(requestId, mutationId) (optional; full page only)
@@ -264,13 +265,30 @@ function renderForwardNote(forward) {
   return note;
 }
 
+// The page names an email's files; their bytes are read when one is opened or
+// the list is edited. stored is the list as the server holds it.
+function attachmentLoader(request, mutation, variantId, stored, actions) {
+  return async (attachment) => {
+    if (typeof attachment.data_base64 === "string") return attachment;
+    const file = await actions.loadAttachment(request.id, mutation.id, variantId, stored.indexOf(attachment));
+    if (file.filename !== attachment.filename || V.attachmentSize(file) !== V.attachmentSize(attachment)) {
+      throw new Error("The attachments changed since this page was opened. Reload it.");
+    }
+    return file;
+  };
+}
+
 // Download as opaque bytes: never render an attachment as active HTML in our origin.
-function attachmentList(attachments, onRemove) {
+function attachmentList(attachments, load, onRemove) {
   const list = h("div", "attachment-list");
   for (const [index, attachment] of attachments.entries()) {
     const row = h("div", "attachment-row");
-    row.appendChild(button(attachment.filename + " (" + V.attachmentSize(attachment).toLocaleString() + " bytes)", "subtle", () => {
-      const bytes = Uint8Array.from(atob(attachment.data_base64), (c) => c.charCodeAt(0));
+    const problem = h("span", "bad");
+    row.appendChild(button(attachment.filename + " (" + V.attachmentSize(attachment).toLocaleString() + " bytes)", "subtle", async () => {
+      problem.textContent = "";
+      let file;
+      try { file = await load(attachment); } catch (err) { problem.textContent = errorText(err); return; }
+      const bytes = Uint8Array.from(atob(file.data_base64), (c) => c.charCodeAt(0));
       const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
       const a = document.createElement("a");
       a.href = url;
@@ -280,6 +298,7 @@ function attachmentList(attachments, onRemove) {
     }));
     row.appendChild(h("span", "muted", attachment.content_type));
     if (onRemove) row.appendChild(button("Remove", "danger", () => onRemove(index)));
+    row.appendChild(problem);
     list.appendChild(row);
   }
   return list;
@@ -363,6 +382,7 @@ function renderComposer(request, mutation, variant, deliveryMode, hasVariants, a
   form.appendChild(fields);
 
   const baselineAttachments = [...V.emailAttachments(variant)];
+  const loadAttachment = attachmentLoader(request, mutation, V.str(variant.id), baselineAttachments, actions);
   let attachments = [...baselineAttachments];
   let attachmentsChanged = false;
   let readingAttachments = false;
@@ -377,7 +397,7 @@ function renderComposer(request, mutation, variant, deliveryMode, hasVariants, a
     paintAttachments = () => {
       clear(attachmentWrap);
       attachmentWrap.appendChild(h("strong", "", "Attachments"));
-      attachmentWrap.appendChild(attachmentList(attachments, compact ? null : (index) => {
+      attachmentWrap.appendChild(attachmentList(attachments, loadAttachment, compact ? null : (index) => {
         attachments.splice(index, 1);
         attachmentsChanged = true;
         paintAttachments();
@@ -518,7 +538,6 @@ function renderComposer(request, mutation, variant, deliveryMode, hasVariants, a
         subject: inputs.subject.value.trim(),
         body_text: body.body_text,
         body_html: body.body_html,
-        attachments,
         reply_to_thread_id: V.str(variant.reply_to_thread_id),
         in_reply_to: V.str(variant.in_reply_to),
         references: V.stringSlice(variant.references),
@@ -534,7 +553,10 @@ function renderComposer(request, mutation, variant, deliveryMode, hasVariants, a
     }
     errorNode.textContent = "";
     try {
-      const updated = await actions.saveEmail(request.id, mutation.id, buildInput(deliveryOverride));
+      const input = buildInput(deliveryOverride);
+      // Files left alone are left out: the server keeps the stored ones.
+      if (attachmentsChanged) input.message.attachments = await Promise.all(attachments.map(loadAttachment));
+      const updated = await actions.saveEmail(request.id, mutation.id, input);
       state.bodyEdited = false;
       state.dirty = false;
       if (actions.setPendingSave) actions.setPendingSave(mutation.id, null);
@@ -690,7 +712,8 @@ export function renderGmailEmail(request, mutation, actions = {}) {
       ["Bcc", V.stringSlice(message.bcc).join(", ")],
       ["Subject", V.str(message.subject)],
     ]));
-    ro.appendChild(attachmentList(V.emailAttachments(message)));
+    const files = V.emailAttachments(message);
+    ro.appendChild(attachmentList(files, attachmentLoader(request, mutation, "", files, actions)));
     const forward = V.gmailForwardView(email);
     if (forward) ro.appendChild(renderForwardNote(forward));
     ro.appendChild(bodyFrame(V.trimStr(message.body_html), false));

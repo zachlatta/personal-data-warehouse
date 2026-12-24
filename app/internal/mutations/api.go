@@ -140,9 +140,15 @@ func (s *Service) apiRequestRoute(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if _, err := apiOmit(r); err != nil {
+		apiError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	switch {
 	case len(parts) == 1 && r.Method == http.MethodGet:
 		s.apiWriteRequestPage(w, r, requestID, page)
+	case len(parts) == 4 && parts[1] == "mutations" && parts[3] == "email-attachment" && r.Method == http.MethodGet:
+		s.apiEmailAttachment(w, r, requestID, parts[2], r.URL.Query().Get("variant"), r.URL.Query().Get("index"))
 	case len(parts) == 2 && parts[1] == "approve" && r.Method == http.MethodPost:
 		if _, err := s.store.ApproveRequest(r.Context(), requestID, actor); err != nil {
 			apiStoreError(w, err)
@@ -248,7 +254,7 @@ func (s *Service) apiRequestRoute(w http.ResponseWriter, r *http.Request) {
 			apiStoreError(w, err)
 			return
 		}
-		apiJSON(w, http.StatusOK, map[string]any{"mutation": mutationJSON(mutation)})
+		apiWriteReview(w, r, "mutation", mutationJSON(mutation))
 	case len(parts) == 4 && parts[1] == "mutations" && parts[3] == "update-slack-message" && r.Method == http.MethodPost:
 		var body apiUpdateSlackMessageBody
 		if err := decodeOptionalJSON(r, &body); err != nil {
@@ -260,7 +266,7 @@ func (s *Service) apiRequestRoute(w http.ResponseWriter, r *http.Request) {
 			apiStoreError(w, err)
 			return
 		}
-		apiJSON(w, http.StatusOK, map[string]any{"mutation": mutationJSON(mutation)})
+		apiWriteReview(w, r, "mutation", mutationJSON(mutation))
 	case len(parts) == 4 && parts[1] == "mutations" && parts[3] == "update-text-message" && r.Method == http.MethodPost:
 		var body apiUpdateTextMessageBody
 		if err := decodeOptionalJSON(r, &body); err != nil {
@@ -272,21 +278,21 @@ func (s *Service) apiRequestRoute(w http.ResponseWriter, r *http.Request) {
 			apiStoreError(w, err)
 			return
 		}
-		apiJSON(w, http.StatusOK, map[string]any{"mutation": mutationJSON(mutation)})
+		apiWriteReview(w, r, "mutation", mutationJSON(mutation))
 	case len(parts) == 4 && parts[1] == "mutations" && parts[3] == "remove" && r.Method == http.MethodPost:
 		mutation, err := s.store.RemoveMutation(r.Context(), requestID, parts[2], actor)
 		if err != nil {
 			apiStoreError(w, err)
 			return
 		}
-		apiJSON(w, http.StatusOK, map[string]any{"mutation": mutationJSON(mutation)})
+		apiWriteReview(w, r, "mutation", mutationJSON(mutation))
 	case len(parts) == 4 && parts[1] == "mutations" && parts[3] == "restore" && r.Method == http.MethodPost:
 		mutation, err := s.store.RestoreMutation(r.Context(), requestID, parts[2], actor)
 		if err != nil {
 			apiStoreError(w, err)
 			return
 		}
-		apiJSON(w, http.StatusOK, map[string]any{"mutation": mutationJSON(mutation)})
+		apiWriteReview(w, r, "mutation", mutationJSON(mutation))
 	default:
 		http.NotFound(w, r)
 	}
@@ -331,7 +337,7 @@ func (s *Service) apiWriteRequestPage(w http.ResponseWriter, r *http.Request, re
 		apiStoreError(w, err)
 		return
 	}
-	apiJSON(w, http.StatusOK, map[string]any{"request": item})
+	apiWriteReview(w, r, "request", item)
 }
 
 // requestPageItem is one request with a page of its mutations, as the review

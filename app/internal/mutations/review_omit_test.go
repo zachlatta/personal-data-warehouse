@@ -1,0 +1,123 @@
+package mutations
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func omitTestRequest() Request {
+	file := func(name, content string) map[string]any {
+		return map[string]any{"filename": name, "content_type": "text/plain", "data_base64": base64.StdEncoding.EncodeToString([]byte(content))}
+	}
+	message := func(subject string, files ...any) map[string]any {
+		return map[string]any{"to": []any{"friend@example.com"}, "subject": subject, "body_text": "Hello", "attachments": files}
+	}
+	thread := map[string]any{"thread_id": "t1", "messages": []any{
+		map[string]any{"message_id": "a", "body_html": "<p>Hi</p>", "body_text": "Hi"},
+		map[string]any{"message_id": "b", "body_text": "Only text"},
+	}}
+	one := message("One", file("agenda.txt", "agenda"), file("notes.txt", "seven b"))
+	one["reply_to_thread_id"] = "t1"
+	return Request{ID: "req-1", Status: StatusPendingReview, MutationCount: 2, Mutations: []Mutation{
+		{ID: "one", Provider: "gmail", Operation: GmailSendEmailOperation, Account: "user@example.com", Status: StatusPendingReview,
+			Payload: map[string]any{"message": one},
+			Preview: map[string]any{"email": one, "reply_threads": []any{thread}}},
+		{ID: "two", Provider: "gmail", Operation: GmailSendEmailOperation, Account: "user@example.com", Status: StatusPendingReview,
+			Payload: map[string]any{"variants": []any{
+				map[string]any{"id": "variant_1", "title": "Version one", "message": message("A", file("a.txt", "first"))},
+				map[string]any{"id": "variant_2", "title": "Version two", "message": message("B", file("a.txt", "second"))},
+			}}},
+	}}
+}
+
+func omitTestGET(t *testing.T, srv *httptest.Server, target string) (int, string) {
+	t.Helper()
+	resp, err := http.Get(srv.URL + APIPath + "/requests/" + target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, string(body)
+}
+
+// A review read can leave out what a client fetches later or never shows. The
+// reviewer still sees every file's name and size, and what is stored, which is
+// what approval sends, is untouched.
+func TestAReviewReadLeavesOutTheOmittedParts(t *testing.T) {
+	srv := newAPIServer(t, newAPIFakeStore(omitTestRequest()))
+	code, whole := omitTestGET(t, srv, "req-1")
+	if code != http.StatusOK || strings.Count(whole, `"data_base64"`) < 4 || strings.Contains(whole, "size_bytes") {
+		t.Fatalf("without omit: %d %s", code, whole)
+	}
+	code, lean := omitTestGET(t, srv, "req-1?omit=attachment_data,thread_text")
+	if code != http.StatusOK || strings.Contains(lean, "data_base64") {
+		t.Fatalf("with omit: %d %s", code, lean)
+	}
+	var got struct {
+		Request struct {
+			Mutations []struct {
+				Email struct {
+					Message struct {
+						BodyText    string `json:"body_text"`
+						Attachments []struct {
+							Filename  string `json:"filename"`
+							SizeBytes int    `json:"size_bytes"`
+						}
+					}
+					ReplyThreads []struct{ Messages []map[string]any } `json:"reply_threads"`
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(lean), &got); err != nil {
+		t.Fatal(err)
+	}
+	email := got.Request.Mutations[0].Email
+	if files := email.Message.Attachments; len(files) != 2 || files[0].Filename != "agenda.txt" || files[0].SizeBytes != 6 || files[1].SizeBytes != 7 {
+		t.Fatalf("attachments = %+v", files)
+	}
+	if email.Message.BodyText != "Hello" {
+		t.Fatalf("the draft's own text was dropped: %+v", email.Message)
+	}
+	messages := email.ReplyThreads[0].Messages
+	if _, ok := messages[0]["body_text"]; ok || messages[1]["body_text"] != "Only text" {
+		t.Fatalf("thread messages = %+v", messages)
+	}
+	if _, again := omitTestGET(t, srv, "req-1"); again != whole {
+		t.Fatal("reading a request without its attachments changed what is stored")
+	}
+	if code, _ := omitTestGET(t, srv, "req-1?omit=recipients"); code != http.StatusBadRequest {
+		t.Fatalf("omit=recipients: %d, want 400", code)
+	}
+}
+
+func TestAnEmailAttachmentIsReadAsStored(t *testing.T) {
+	srv := newAPIServer(t, newAPIFakeStore(omitTestRequest()))
+	for target, want := range map[string]string{
+		"one/email-attachment?index=1":                   "seven b",
+		"two/email-attachment?variant=variant_1&index=0": "first",
+		"two/email-attachment?variant=variant_2&index=0": "second",
+	} {
+		code, body := omitTestGET(t, srv, "req-1/mutations/"+target)
+		if code != http.StatusOK || !strings.Contains(body, `"data_base64":"`+base64.StdEncoding.EncodeToString([]byte(want))+`"`) {
+			t.Errorf("%s: %d %s", target, code, body)
+		}
+	}
+	for _, target := range []string{
+		"one/email-attachment", "one/email-attachment?index=2", "one/email-attachment?index=-1",
+		"two/email-attachment?index=0", "missing/email-attachment?index=0",
+	} {
+		if code, body := omitTestGET(t, srv, "req-1/mutations/"+target); code != http.StatusNotFound {
+			t.Errorf("%s: %d %s, want 404", target, code, body)
+		}
+	}
+}
