@@ -881,7 +881,7 @@ def test_tests_are_scheduled_longest_first_from_the_last_runs_durations() -> Non
 
 
 def test_cold_go_suite_starts_before_ordinary_database_tests() -> None:
-    go = "tests/test_go_suite.py::test_the_go_suite_passes"
+    go = "tests/test_go_suite.py::test_the_go_suite_passes[share-1]"
     database = schedule_key("new_db", requires_postgres=True, durations={})
     assert schedule_key(go, requires_postgres=False, durations={}) < database
     assert schedule_key(go, requires_postgres=False, durations={go: 0.2}) == -0.2

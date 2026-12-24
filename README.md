@@ -168,7 +168,9 @@ warehouse Postgres image itself: outside CI (and in GitHub CI via
 (its templates are built once and collected when stale); under plain `CI` or
 with `PDW_TEST_PG_EPHEMERAL=1`, an ephemeral on-disk container per run that is
 removed afterward. An explicitly configured test URL is reused. `bin/pytest-fast`
-runs only the tests whose recorded inputs changed, as an inner loop; see
+runs only the tests whose recorded inputs changed, as an inner loop. GitHub runs
+the same suite as parts on separate machines, and the `Contract suites` job fails
+unless every test ran in exactly one of them; see
 [docs/agents/test-runner.md](docs/agents/test-runner.md).
 The same command builds or reuses the managed agent image and runs the real
 subscription smokes when logged in, skipping them when the provider login is

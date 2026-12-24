@@ -237,3 +237,6 @@ __marimo__/
 
 # Private factory research and deliverables.
 .factory-scratch/
+
+# CI part reports (tests/ci_parts.py)
+part-reports/

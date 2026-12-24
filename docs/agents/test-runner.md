@@ -112,8 +112,9 @@ starts early. Its measured duration takes precedence on subsequent runs.
 A fixture that calls a template provisioner marks its tests as database integrations even
 when the fixture reads the URL directly.
 
-Go: `tests/test_go_suite.py` runs `go test ./...` with the per-run Postgres and pytest
-variables scrubbed, so Go's own test cache hits. The `go test -run` wrappers run binaries
+Go: `tests/test_go_suite.py` runs `go test ./...` in two shares, with the per-run Postgres and
+pytest variables scrubbed, so Go's own test cache hits. Outside CI each share starts half the
+programs, because both can run at once. The `go test -run` wrappers run binaries
 compiled once into `.pytest_cache/pdw-go-bins/`, keyed by a content hash of all of `app/`
 (embedded scripts, wasm, js and plist files included), the Go toolchain and its build
 environment (`tests/go_test_runner.py`).
@@ -123,6 +124,57 @@ Proxies: a session fixture in `tests/conftest.py` removes `HTTP_PROXY`, `HTTPS_P
 programs they start never see the caller's proxy; a test that needs one sets it with
 `monkeypatch`. `pytest_configure` (the owned Postgres start) runs before the fixture and still
 sees them. `tests/test_proxy_hermeticity.py` holds it.
+
+## The suite on GitHub: parts and one gate
+
+GitHub runs the suite as 17 parts on 17 free machines (`.github/workflows/python-tests.yml`,
+job `tests`), and one job, `Contract suites`, is the overall result. `tests/ci_parts.py` holds
+the split, `tests/test_ci_parts.py` its rules.
+
+- **A part** is `uv run pytest --part=python-3 --part-report=DIR`, and runs the same way here.
+  Kinds: `python` (12), `go` (2: tests that start Go programs), `gosuite` (2: one share each of
+  `go test ./...`), `image` (1: the agent image and the PDF tools). The `go`
+  machines fill up with ordinary tests. The plan is computed from the checkout, so a new test
+  file needs no registration; it lands in exactly one part. A file over 20 s is divided test by
+  test. Plain `uv run pytest` still runs everything.
+- **The gate** (`python3 tests/ci_parts.py gate DIR`) reads one report per part and fails unless
+  every part reported, every test file was collected, and every collected test finished in
+  exactly one part. A part that fails, is cancelled or never starts leaves the gate red; the
+  job runs with `if: always()`, because GitHub counts a skipped job as passed.
+- **Balance.** `tests/ci_part_weights.json` holds seconds per test. It decides only where a test
+  runs, never whether. When one part is the slowest run after run, download the `part-*`
+  artifacts of a few runs with warm caches into one directory and run
+  `python3 tests/ci_parts.py weights DIR`. One slow run proves little: the free machines differ
+  by half in speed (each part's setup step names its CPU). The free plan runs about 20 machines
+  at once, and the two lint jobs and the models use three: do not add parts.
+- **Setup** is `scripts/ci_test_setup.sh`: the Python environment, the Postgres image and server,
+  and for `image` the PDF tools and the agent image, side by side.
+- **Caches** are saved only by runs on `main` (or `workflow_dispatch` with `save_caches`), after
+  the gate, and every branch reads them: `.venv` with its Python, the Go build cache, and the
+  agent image's layers. Tests never trust a cached *result*: Go runs with `-count=1`.
+- **The agent image** is built by `scripts/ci_agent_image.sh` from layers earlier runs saved.
+  Docker reuses a layer only while its inputs are unchanged, and the tag hashes all of them, so
+  an edit to the Dockerfile, the entrypoint or the CLI builds a fresh image and the live tests
+  run that one. The scope changes weekly, so no apt or npm layer is older than a week.
+
+### Measured (GitHub, 2026-12-24)
+
+| | one machine | 17 parts |
+|---|---:|---:|
+| slowest `Test suite` step, warm caches | 263 s | 29-35 s |
+| the same, cold caches | 357-374 s | 138 s (a Go part) |
+| first part's start to last part's end, warm | 263 s | 41-87 s |
+| start to overall result, warm / cold | 343 s / 416-433 s | 78-129 s / 197 s |
+
+The target is 30 s. The step's length depends on the machine GitHub hands out: the newest
+finish a part in 17-23 s, the oldest take 28-32 s. Around it every part spends about 35 s that is
+not tests: 8 s waiting for a machine, 8 s checkout and caches, 10-20 s the Postgres image and
+server. Single tests of 15-28 s (a repair over 7,000 rows, Codex retrying a broken gateway) mean
+that more splitting alone gains little. The contract check (C31) counts from the first part's
+first test to the last part's last one, because one part's time says nothing about the suite.
+
+The parts are for GitHub. A full local run is still one machine's work, about 1,500 seconds of
+tests divided by the workers the host has room for: 191 s with 8 workers, 660 s with 3.
 
 ## Measured (mew-dev, 24 vCPUs, 2026-11-30)
 
@@ -136,10 +188,10 @@ Interleaved with the previous runner at matched host load (1-minute load 9-14), 
 
 The sum of per-test durations is still ~1,700 s of CPU, so at `-n 12` the full run is bound
 by that work and by the host's other load. During runs the tmpfs peaked at ~1.5 GB and the
-container at ~1.8 GiB of its 4 GiB cap. The GitHub workflow now leaves `POSTGRES_DATABASE_URL`
+container at ~1.8 GiB of its 4 GiB cap. Each GitHub part leaves `POSTGRES_DATABASE_URL`
 unset and sets `PDW_TEST_PG_PERSISTENT=1` (`PDW_TEST_PG_MAX_CONNECTIONS=400`), so CI uses the
-same owned tmpfs Postgres, templates, and warm slots (and caches the content-addressed agent
-Docker image); only an explicitly configured `POSTGRES_DATABASE_URL` bypasses this machinery.
+same owned tmpfs Postgres, templates, and warm slots; only an explicitly configured
+`POSTGRES_DATABASE_URL` bypasses this machinery.
 
 ## The live agent tests
 

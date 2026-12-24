@@ -17,6 +17,26 @@ import pytest
 
 APP = Path(__file__).resolve().parents[1] / "app"
 
+GO_MODULE = "github.com/zachlatta/personal-data-warehouse/app"
+
+# `go test ./...` in shares, so CI can give each its own machine. The seconds
+# only balance them: a package not named here still lands in exactly one.
+GO_SUITE_SHARES = 2
+GO_PACKAGE_SECONDS = {
+    "./internal/server": 14.0,
+    "./internal/uploaders/agentsessions": 16.0,
+    "./cmd/pdw-cli": 16.0,
+    "./internal/uploaders/screentimelapse": 7.0,
+    "./internal/uploaders/manualfinance": 6.0,
+    "./internal/mcpproxy": 6.0,
+    "./internal/scripts": 5.0,
+    "./internal/mutations": 3.0,
+    "./internal/uploaders/openwhoop": 3.0,
+    "./internal/uploaders/x": 3.0,
+    "./internal/query": 3.0,
+    "./internal/webapp": 2.0,
+}
+
 # A failure has to say why in the CI log without burying it: each reason, the
 # list of failed tests and the whole report are all capped, in characters.
 MAX_REASON_CHARS = 4_000
@@ -88,7 +108,21 @@ def _go() -> str:
     return go
 
 
-def test_the_go_suite_passes() -> None:
+def packages_of_share(packages: list[str], share: int) -> list[str]:
+    """The packages one share of the Go suite tests: heaviest first onto the
+    lightest share, so each package is in exactly one."""
+    loads = [0.0] * GO_SUITE_SHARES
+    mine: list[str] = []
+    for package in sorted(packages, key=lambda name: (-GO_PACKAGE_SECONDS.get(name, 0.3), name)):
+        lightest = loads.index(min(loads))
+        loads[lightest] += GO_PACKAGE_SECONDS.get(package, 0.3)
+        if lightest == share:
+            mine.append(package)
+    return mine
+
+
+@pytest.mark.parametrize("share", range(GO_SUITE_SHARES), ids=lambda share: f"share-{share + 1}")
+def test_the_go_suite_passes(share: int) -> None:
     env = {
         key: value
         for key, value in os.environ.items()
@@ -98,10 +132,28 @@ def test_the_go_suite_passes() -> None:
             or key.startswith("PYTEST_")
         )
     }
+    listed = subprocess.run(
+        [_go(), "list", "./..."], cwd=APP, env=env, capture_output=True, text=True, timeout=300, check=False
+    )
+    assert listed.returncode == 0 and listed.stdout, listed.stderr
+    # CI restores a build cache; it must not also restore the last run's results.
+    # There each share has a machine to itself; here both may run at once, and
+    # together they start no more programs than one `go test -p 4` did.
+    flags = ["-p", "4", "-count=1"] if os.environ.get("CI") else ["-p", "2"]
+    packages = [f"./{name.removeprefix(GO_MODULE).lstrip('/')}" for name in listed.stdout.split()]
     result = subprocess.run(
-        [_go(), "test", "-p", "4", "./..."], cwd=APP, env=env, capture_output=True, text=True, timeout=900, check=False
+        [_go(), "test", *flags, *packages_of_share(packages, share)],
+        cwd=APP, env=env, capture_output=True, text=True, timeout=900, check=False,
     )
     assert result.returncode == 0, go_failure_report(result.stdout, result.stderr)
+
+
+def test_the_shares_of_the_go_suite_cover_every_package_once() -> None:
+    packages = [*GO_PACKAGE_SECONDS, *(f"./internal/new{n}" for n in range(25))]
+    shares = [packages_of_share(packages, share) for share in range(GO_SUITE_SHARES)]
+
+    assert all(shares)
+    assert sorted(package for share in shares for package in share) == sorted(packages)
 
 
 def test_a_real_go_failure_reports_the_failing_tests_own_output(tmp_path: Path) -> None:
