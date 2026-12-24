@@ -317,6 +317,7 @@ def test_agent_tool_proxy_serializes_upstream_calls(fake_app) -> None:
     active = 0
     max_active = 0
     guard = threading.Lock()
+    overlapped = threading.Event()
     original_write = StubWarehouseApp.write_json
 
     def slow_write(handler, payload, *, status=200):
@@ -324,11 +325,15 @@ def test_agent_tool_proxy_serializes_upstream_calls(fake_app) -> None:
         with guard:
             active += 1
             max_active = max(max_active, active)
-        try:
-            original_write(handler, payload, status=status)
-        finally:
-            with guard:
-                active -= 1
+            if active > 1:
+                overlapped.set()
+        # A proxy that did not serialize would have sent the other calls by now.
+        overlapped.wait(timeout=0.05)
+        # Leave before replying: the reply is what lets the proxy send the next
+        # call, which can arrive before this thread runs another line.
+        with guard:
+            active -= 1
+        original_write(handler, payload, status=status)
 
     app = fake_app(responses={"sql": {"rows": "n\n1"}})
     StubWarehouseApp.write_json = staticmethod(slow_write)
