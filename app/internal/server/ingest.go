@@ -20,6 +20,7 @@ import (
 	"github.com/zachlatta/personal-data-warehouse/app/internal/config"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/objectstore"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/redaction"
 )
 
 // ingestPathPrefix is the mount point for the semantic per-source upload
@@ -292,7 +293,7 @@ func (svc *ingestService) handler() http.Handler {
 		q := r.URL.Query()
 		if endpoint == "/ingest/agent-sessions/batch" {
 			var err error
-			body, err = redactConversationBatch(body, svc.maxBytes)
+			body, err = redaction.ConversationBatch(body, svc.maxBytes)
 			if err != nil {
 				http.Error(w, "invalid conversation batch", http.StatusBadRequest)
 				return

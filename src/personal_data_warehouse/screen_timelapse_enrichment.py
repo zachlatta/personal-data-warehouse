@@ -413,10 +413,22 @@ def validate_screen_description(result: Mapping[str, Any]) -> list[str]:
     return issues
 
 
+def moment_subject_prefix(device: str, captured_at: datetime) -> str:
+    """What the subject_id of every run that reads this moment starts with."""
+    return f"{device}/{captured_at.astimezone(UTC).isoformat()}/"
+
+
 def _subject_id(candidate: Mapping[str, Any]) -> str:
-    captured_at = candidate.get("captured_at")
-    stamp = captured_at.astimezone(UTC).isoformat() if isinstance(captured_at, datetime) else str(captured_at)
-    return f"{candidate.get('device', '')}/{stamp}/{candidate.get('display_index', '')}"
+    return f"{moment_subject_prefix(str(candidate['device']), candidate['captured_at'])}{candidate['display_index']}"
+
+
+def _logged_output_is_cleared(raw_output: Any) -> bool:
+    """True when a completed run's logged output was emptied (e.g. by a moment purge)."""
+    if raw_output is None:
+        return True
+    if isinstance(raw_output, Mapping):
+        return len(raw_output) == 0
+    return str(raw_output).strip() in ("", "{}", "null")
 
 
 class ScreenTimelapseEnrichmentRunner:
@@ -560,7 +572,7 @@ class ScreenTimelapseEnrichmentRunner:
         output: dict[str, Any],
         agent_run_id: str,
         model: str,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         issues = validate_screen_description(output)
         if issues:
             raise RuntimeError("agent output failed validation: " + "; ".join(issues[:5]))
@@ -581,7 +593,11 @@ class ScreenTimelapseEnrichmentRunner:
             model=model,
             preview=preview,
         )
-        self._warehouse.insert_screen_timelapse_descriptions([row])
+        written = self._warehouse.insert_screen_timelapse_descriptions([row])
+        if preview:
+            drop_orphaned_preview(self._warehouse, self._object_store, preview)
+        if written == 0:
+            return None
         return row
 
     def _copy_stored_reading(self, candidate: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -755,8 +771,12 @@ class ScreenTimelapseEnrichmentRunner:
                         existing["run_id"],
                     )
                     return recovered, False
-                if completed_run and logged_output_is_masked(completed_run["final_output_json"]):
-                    # The only copy of that answer is masked: read the frame again.
+                if completed_run and (
+                    logged_output_is_masked(completed_run["final_output_json"])
+                    or _logged_output_is_cleared(completed_run["final_output_json"])
+                ):
+                    # The only copy of that answer is masked or was emptied by a
+                    # purge: read the frame again.
                     claim_result = claim(reopen_completed_run_id=str(existing["run_id"]))
             if not claim_result["acquired"]:
                 self._logger.info(
@@ -814,9 +834,20 @@ class ScreenTimelapseEnrichmentRunner:
 
         try:
             result = self._agent.run(request)
-            self._record_agent_result(result)
+            recorded_full = self._record_agent_result(result, candidate)
             if result.status != "completed":
                 raise RuntimeError(result.error or f"agent run {result.run_id} failed")
+            if recorded_full is False:
+                # The frame was purged while this run was in flight; its run
+                # log was stored empty, so release the claim rather than
+                # leaving a completed claim pointing at `{}`.
+                self._warehouse.release_ai_processing_claim(
+                    content_sha256=claim_checksum,
+                    task_type=SCREEN_DESCRIPTION_TASK_TYPE,
+                    prompt_version=self._prompt_version,
+                    run_id=request.run_id,
+                )
+                return None, False
             output = dict(result.final_output_json)
             issues = validate_screen_description(output)
             if issues:
@@ -829,6 +860,17 @@ class ScreenTimelapseEnrichmentRunner:
                 agent_run_id=result.run_id,
                 model=result.model or self._model,
             )
+            if row is None:
+                # The frame was purged before the reading landed (and any
+                # preview made meanwhile was dropped); release the claim so a
+                # later identical frame is not blocked by an unbacked claim.
+                self._warehouse.release_ai_processing_claim(
+                    content_sha256=claim_checksum,
+                    task_type=SCREEN_DESCRIPTION_TASK_TYPE,
+                    prompt_version=self._prompt_version,
+                    run_id=request.run_id,
+                )
+                return None, False
             # Completed only once the reading is stored: a completed claim with
             # a masked log and no reading is reopened, and paid for, at once.
             self._warehouse.complete_ai_processing_claim(
@@ -925,14 +967,13 @@ class ScreenTimelapseEnrichmentRunner:
             "sync_version": int(created_at.timestamp() * 1000),
         }
 
-    def _record_agent_result(self, result: AgentRunResult) -> None:
-        self._warehouse.insert_agent_runs([agent_run_row(result)])
-        event_rows = agent_run_event_rows(result)
-        if event_rows:
-            self._warehouse.insert_agent_run_events(event_rows)
-        tool_call_rows = agent_run_tool_call_rows(result)
-        if tool_call_rows:
-            self._warehouse.insert_agent_run_tool_calls(tool_call_rows)
+    def _record_agent_result(self, result: AgentRunResult, candidate: Mapping[str, Any]) -> bool:
+        return self._warehouse.insert_screen_timelapse_agent_run(
+            agent_run_row(result),
+            events=agent_run_event_rows(result),
+            tool_calls=agent_run_tool_call_rows(result),
+            frame=candidate,
+        )
 
 
 def _store_preview_jpeg(object_store, image_bytes: bytes) -> dict[str, str]:
@@ -983,6 +1024,17 @@ def count_screen_timelapse_previews_pending(warehouse) -> int:
         (list(SCREEN_PREVIEW_MIME_TYPES),),
     )
     return int(rows[0][0]) if rows else 0
+
+
+def drop_orphaned_preview(warehouse, object_store, preview: Mapping[str, str]) -> bool:
+    """Delete a preview no reading names: its frame was purged while it was made."""
+    file_id = preview["preview_storage_file_id"]
+    if not file_id or warehouse._query(
+        "SELECT 1 FROM @screen_timelapse_descriptions WHERE preview_storage_file_id = %s LIMIT 1", (file_id,)
+    ):
+        return False
+    object_store.delete_object(_storage_ref(preview, prefix="preview_") | {"storage_url": ""})
+    return True
 
 
 def backfill_screen_timelapse_previews(warehouse, object_store, *, limit: int, logger) -> int:
@@ -1043,7 +1095,8 @@ def backfill_screen_timelapse_previews(warehouse, object_store, *, limit: int, l
                 row["content_sha256"],
             ),
         )
-        filled += 1
+        if not drop_orphaned_preview(warehouse, object_store, preview):
+            filled += 1
     if rows:
         logger.info("screen previews: filled %s of %s distinct active frames", filled, len(rows))
     return filled

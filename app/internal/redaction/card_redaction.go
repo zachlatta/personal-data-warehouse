@@ -1,4 +1,8 @@
-package server
+// Package redaction finds payment cards and credentials in text and masks
+// them. Agent conversation batches pass through ConversationBatch before they
+// are stored; the screen guard (internal/screenguard) asks CredentialKinds
+// whether a screen shows one.
+package redaction
 
 // Conversation batches are scrubbed of payment cards and credentials
 // (credential_redaction.go) after signature verification and before object
@@ -262,7 +266,7 @@ func redactCardText(s string, context bool) string {
 	return applyCardEdits(s, withCredentials(s, cardRedactionEdits(s, context)))
 }
 
-func redactConversationBatch(body []byte, maxBytes int64) ([]byte, error) {
+func ConversationBatch(body []byte, maxBytes int64) ([]byte, error) {
 	reader, err := gzip.NewReader(bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("invalid conversation gzip")

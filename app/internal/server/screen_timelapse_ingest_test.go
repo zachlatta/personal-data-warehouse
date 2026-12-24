@@ -15,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zachlatta/personal-data-warehouse/app/internal/ingestclient"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/objectstore"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/screenguard"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/timelapsefiles"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
@@ -47,11 +49,24 @@ func (f *fakeScreenTimelapseRows) upsert(_ context.Context, row screenTimelapseR
 	return nil
 }
 
+// fakeScreenGuard answers every image alike and remembers what it was asked.
+type fakeScreenGuard struct {
+	kinds   []screenguard.Kind
+	err     error
+	checked int
+}
+
+func (g *fakeScreenGuard) CheckImage(context.Context, []byte, string) ([]screenguard.Kind, error) {
+	g.checked++
+	return g.kinds, g.err
+}
+
 func screenTimelapseTestService(rows *fakeScreenTimelapseRows) (*screenTimelapseIngestService, *capturingStore) {
 	store := &capturingStore{}
 	return &screenTimelapseIngestService{
 		store:    store,
 		rows:     rows,
+		guard:    &fakeScreenGuard{},
 		signer:   objectsTestSigner(),
 		maxBytes: 4096,
 		timeout:  time.Second,
@@ -62,10 +77,23 @@ func screenTimelapseTestService(rows *fakeScreenTimelapseRows) (*screenTimelapse
 
 func postScreenTimelapse(t *testing.T, svc *screenTimelapseIngestService, body []byte, params url.Values) *httptest.ResponseRecorder {
 	t.Helper()
+	return postScreenTimelapseWithHeaders(t, svc, body, params, nil)
+}
+
+func postScreenTimelapseWithHeaders(t *testing.T, svc *screenTimelapseIngestService, body []byte, params url.Values, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
 	target := signedIngestTarget(screenTimelapseFileEndpoint, body, params)
 	rec := httptest.NewRecorder()
-	svc.handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, target, bytesReader(body)))
+	req := httptest.NewRequest(http.MethodPost, target, bytesReader(body))
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	svc.handler().ServeHTTP(rec, req)
 	return rec
+}
+
+var withheldSupportHeaders = map[string]string{
+	ingestclient.WithheldSupportHeader: ingestclient.WithheldSupportValue,
 }
 
 func screenParams(device, filename, capturedAt string) url.Values {
@@ -127,38 +155,235 @@ func TestScreenTimelapseIngestStoresATreeAsItsOwnRow(t *testing.T) {
 	}
 }
 
+func gzippedTree(text string) []byte {
+	var gz bytes.Buffer
+	writer := gzip.NewWriter(&gz)
+	_, _ = writer.Write([]byte(text))
+	_ = writer.Close()
+	return gz.Bytes()
+}
+
 func TestScreenTimelapseIngestStoresAGzippedTreeAsText(t *testing.T) {
 	rows := &fakeScreenTimelapseRows{}
 	svc, store := screenTimelapseTestService(rows)
-	var gz bytes.Buffer
-	writer := gzip.NewWriter(&gz)
-	_, _ = writer.Write([]byte("{\"frontmost_app\":{\"name\":\"Mail\"},\"odd\":\"a\x00b\xffc\"}"))
-	_ = writer.Close()
-	rec := postScreenTimelapse(t, svc, gz.Bytes(), screenParams("crobat", "periodic-screenshot-2026-10-22_14-00-54.ax.json.gz", "2026-10-22T18:00:54Z"))
+	gz := gzippedTree("{\"frontmost_app\":{\"name\":\"Mail\"},\"odd\":\"a\x00b\xffc\"}")
+	rec := postScreenTimelapse(t, svc, gz, screenParams("laptop", "periodic-screenshot-2026-10-22_14-00-54.ax.json.gz", "2026-10-22T18:00:54Z"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %q", rec.Code, rec.Body.String())
 	}
 	// The object store keeps the bytes exactly as the capture loop wrote them.
-	if !bytes.Equal(store.lastFile.Content, gz.Bytes()) {
+	if !bytes.Equal(store.lastFile.Content, gz) {
 		t.Fatal("the stored object must be the gzip as uploaded")
 	}
-	row := rows.rows[screenRowKey(timelapsefiles.AccessibilityTree, "crobat", time.Date(2026, 10, 22, 18, 0, 54, 0, time.UTC), 0)]
+	row := rows.rows[screenRowKey(timelapsefiles.AccessibilityTree, "laptop", time.Date(2026, 10, 22, 18, 0, 54, 0, time.UTC), 0)]
 	if row.ContentText != "{\"frontmost_app\":{\"name\":\"Mail\"},\"odd\":\"a\uFFFDb\uFFFDc\"}" {
 		t.Fatalf("content_text = %q", row.ContentText)
 	}
 }
 
-func TestScreenTimelapseIngestStoresATreeWhoseGzipIsBrokenWithoutText(t *testing.T) {
-	rows := &fakeScreenTimelapseRows{}
-	svc, store := screenTimelapseTestService(rows)
-	body := []byte{0x1f, 0x8b, 0x08, 0x00, 0x01}
-	rec := postScreenTimelapse(t, svc, body, screenParams("crobat", "periodic-screenshot-2026-10-22_14-00-54.ax.json.gz", "2026-10-22T18:00:54Z"))
-	if rec.Code != http.StatusOK || store.lastFile == nil {
+// withheldAnswer posts a file as a new client (advertising withheld support)
+// that the guard must refuse and returns the reasons, failing if any part of
+// it was kept.
+func withheldAnswer(t *testing.T, svc *screenTimelapseIngestService, store *capturingStore, rows *fakeScreenTimelapseRows, body []byte, params url.Values) []any {
+	t.Helper()
+	rec := postScreenTimelapseWithHeaders(t, svc, body, params, withheldSupportHeaders)
+	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %q", rec.Code, rec.Body.String())
 	}
-	row := rows.rows[screenRowKey(timelapsefiles.AccessibilityTree, "crobat", time.Date(2026, 10, 22, 18, 0, 54, 0, time.UTC), 0)]
-	if row.ContentText != "" || row.SHA256 != sha256Hex(body) {
-		t.Fatalf("row = %+v", row)
+	if store.lastFile != nil || len(rows.rows) != 0 {
+		t.Fatalf("a withheld file left something behind: put = %+v, rows = %+v", store.lastFile, rows.rows)
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp["withheld"] != true {
+		t.Fatalf("response = %s", rec.Body.String())
+	}
+	reasons, _ := resp["reasons"].([]any)
+	return reasons
+}
+
+func TestScreenTimelapseIngestStoresNothingOfAScreenshotThatShowsASecret(t *testing.T) {
+	for _, tc := range []struct{ device, filename, at string }{
+		{"phone", "phone-screenshot-2026-10-23_21-09-00-0400.webp", "2026-10-24T01:09:00Z"},
+		{"laptop", "periodic-screenshot-2026-10-22_14-00-54-display-2.heic", "2026-10-22T18:00:54Z"},
+	} {
+		rows := &fakeScreenTimelapseRows{}
+		svc, store := screenTimelapseTestService(rows)
+		svc.guard = &fakeScreenGuard{kinds: []screenguard.Kind{screenguard.Password}}
+		if reasons := withheldAnswer(t, svc, store, rows, []byte("pixels"), screenParams(tc.device, tc.filename, tc.at)); len(reasons) != 1 || reasons[0] != "password" {
+			t.Fatalf("%s: reasons = %v", tc.device, reasons)
+		}
+	}
+}
+
+func TestScreenTimelapseIngestStoresNothingOfATreeThatShowsASecret(t *testing.T) {
+	rows := &fakeScreenTimelapseRows{}
+	svc, store := screenTimelapseTestService(rows)
+	params := screenParams("tablet", "phone-ax-2026-10-18_22-39-13.json", "2026-10-19T02:39:13Z")
+	rec := postScreenTimelapseWithHeaders(t, svc, []byte(`[{"caption":"Your verification code is 482915"}]`), params, withheldSupportHeaders)
+	if strings.Contains(rec.Body.String(), "482915") {
+		t.Fatalf("the answer repeats what the screen showed: %s", rec.Body.String())
+	}
+	if reasons := withheldAnswer(t, svc, store, rows, []byte(`[{"caption":"Your verification code is 482915"}]`), params); len(reasons) != 1 || reasons[0] != "login code" {
+		t.Fatalf("reasons = %v", reasons)
+	}
+	// A tree that cannot be read cannot be checked.
+	if reasons := withheldAnswer(t, svc, store, rows, []byte{0x1f, 0x8b, 0x08, 0x00, 0x01},
+		screenParams("laptop", "periodic-screenshot-2026-10-22_14-00-54.ax.json.gz", "2026-10-22T18:00:54Z")); len(reasons) != 1 || reasons[0] != "unreadable" {
+		t.Fatalf("reasons = %v", reasons)
+	}
+}
+
+// An old client without X-PDW-Withheld-Support: 1 would treat HTTP 200 as
+// stored and unlink the local file under --delete-after-upload. The server
+// must answer non-retryable 422, store nothing, and leak no secret text.
+func TestScreenTimelapseIngestProtectsOldClientsWith422OnRefusedScreen(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+		guard   screenImageGuard
+		body    []byte
+		params  url.Values
+		secret  string
+	}{
+		{
+			name:   "screenshot without header",
+			guard:  &fakeScreenGuard{kinds: []screenguard.Kind{screenguard.Password}},
+			body:   []byte("secret-pixels-plum7"),
+			params: screenParams("pichu", "phone-screenshot-2026-10-23_21-09-00-0400.webp", "2026-10-24T01:09:00Z"),
+			secret: "plum7",
+		},
+		{
+			name:    "screenshot with unsupported header value",
+			headers: map[string]string{ingestclient.WithheldSupportHeader: "0"},
+			guard:   &fakeScreenGuard{kinds: []screenguard.Kind{screenguard.Token}},
+			body:    []byte("secret-pixels"),
+			params:  screenParams("kindle", "phone-screenshot-2026-10-23_21-09-00-0400.png", "2026-10-24T01:09:00Z"),
+			secret:  "token",
+		},
+		{
+			name:   "tree with login code without header",
+			guard:  &fakeScreenGuard{},
+			body:   []byte(`[{"caption":"Your verification code is 482915"}]`),
+			params: screenParams("pichu", "phone-ax-2026-10-18_22-39-13.json", "2026-10-19T02:39:13Z"),
+			secret: "482915",
+		},
+		{
+			name:   "unreadable tree without header",
+			guard:  &fakeScreenGuard{},
+			body:   []byte{0x1f, 0x8b, 0x08, 0x00, 0x01},
+			params: screenParams("laptop", "periodic-screenshot-2026-10-22_14-00-54.ax.json.gz", "2026-10-22T18:00:54Z"),
+			secret: "unreadable",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := &fakeScreenTimelapseRows{}
+			svc, store := screenTimelapseTestService(rows)
+			var logBuf bytes.Buffer
+			svc.logger = slog.New(slog.NewTextHandler(&logBuf, nil))
+			svc.guard = tc.guard
+
+			rec := postScreenTimelapseWithHeaders(t, svc, tc.body, tc.params, tc.headers)
+			if rec.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("status = %d, want 422; body = %q", rec.Code, rec.Body.String())
+			}
+			if store.lastFile != nil || len(rows.rows) != 0 {
+				t.Fatalf("refused file stored data: put = %+v, rows = %+v", store.lastFile, rows.rows)
+			}
+			var resp map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode 422 response: %v (body=%q)", err, rec.Body.String())
+			}
+			if _, hasErr := resp["error"].(string); !hasErr {
+				t.Fatalf("missing error field: %v", resp)
+			}
+			if _, hasWithheld := resp["withheld"]; hasWithheld {
+				t.Fatalf("422 response must not include withheld: %v", resp)
+			}
+			if _, hasReasons := resp["reasons"]; hasReasons {
+				t.Fatalf("422 response must not include reasons: %v", resp)
+			}
+			if strings.Contains(rec.Body.String(), tc.secret) {
+				t.Fatalf("422 response leaked secret/reason %q: %s", tc.secret, rec.Body.String())
+			}
+			if tc.secret == "482915" || tc.secret == "plum7" {
+				if strings.Contains(logBuf.String(), tc.secret) {
+					t.Fatalf("server log leaked secret text %q: %s", tc.secret, logBuf.String())
+				}
+			}
+		})
+	}
+}
+
+func TestScreenTimelapseIngestWithNewClientGets200Withheld(t *testing.T) {
+	rows := &fakeScreenTimelapseRows{}
+	svc, store := screenTimelapseTestService(rows)
+	svc.guard = &fakeScreenGuard{kinds: []screenguard.Kind{screenguard.Password}}
+	srv := httptest.NewServer(svc.handler())
+	defer srv.Close()
+
+	client, err := ingestclient.New(
+		srv.URL,
+		objectsTestSecret,
+		ingestclient.WithNow(func() time.Time { return objectsTestNow }),
+		ingestclient.WithSleep(func(time.Duration) {}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := client.UploadScreenTimelapseFile([]byte("pixels"), ingestclient.ScreenTimelapseFile{
+		Device:         "pichu",
+		SourceFilename: "phone-screenshot-2026-10-23_21-09-00-0400.webp",
+		CapturedAt:     "2026-10-24T01:09:00Z",
+		ContentType:    "image/webp",
+	})
+	if err != nil {
+		t.Fatalf("new client upload failed: %v", err)
+	}
+	if len(stored.Withheld) != 1 || stored.Withheld[0] != "password" {
+		t.Fatalf("withheld = %v, want [password]", stored.Withheld)
+	}
+	if store.lastFile != nil || len(rows.rows) != 0 {
+		t.Fatalf("withheld upload stored data: put = %+v, rows = %+v", store.lastFile, rows.rows)
+	}
+}
+
+// An unchecked file is neither stored nor answered as withheld: the client
+// keeps it and sends it again.
+func TestScreenTimelapseIngestRefusesAScreenshotItCannotCheck(t *testing.T) {
+	for name, guard := range map[string]screenImageGuard{
+		"the check failed":     &fakeScreenGuard{err: errors.New("exec failed")},
+		"no guard is wired in": nil,
+	} {
+		rows := &fakeScreenTimelapseRows{}
+		svc, store := screenTimelapseTestService(rows)
+		svc.guard = guard
+		rec := postScreenTimelapse(t, svc, []byte("pixels"), screenParams("phone", "phone-screenshot-2026-10-23_21-09-00-0400.webp", "2026-10-24T01:09:00Z"))
+		if rec.Code != http.StatusServiceUnavailable || store.lastFile != nil || len(rows.rows) != 0 {
+			t.Fatalf("%s: status = %d, put = %+v, rows = %+v", name, rec.Code, store.lastFile, rows.rows)
+		}
+	}
+}
+
+func TestScreenTimelapseIngestAnswersFast503WithRetryAfterWhenGuardIsBusy(t *testing.T) {
+	rows := &fakeScreenTimelapseRows{}
+	svc, store := screenTimelapseTestService(rows)
+	svc.guard = &fakeScreenGuard{err: screenguard.ErrBusy}
+	params := screenParams("phone", "phone-screenshot-2026-10-23_21-09-00-0400.webp", "2026-10-24T01:09:00Z")
+	rec := postScreenTimelapse(t, svc, []byte("pixels"), params)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", rec.Code)
+	}
+	if rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("missing Retry-After header on busy 503 response")
+	}
+	if store.lastFile != nil || len(rows.rows) != 0 {
+		t.Fatalf("busy response stored data: put = %+v, rows = %+v", store.lastFile, rows.rows)
+	}
+	// Retry once a slot frees succeeds and stores the file.
+	svc.guard = &fakeScreenGuard{}
+	rec = postScreenTimelapse(t, svc, []byte("pixels"), params)
+	if rec.Code != http.StatusOK || store.lastFile == nil || len(rows.rows) != 1 {
+		t.Fatalf("retry after busy: status = %d, put = %+v, rows = %d", rec.Code, store.lastFile, len(rows.rows))
 	}
 }
 
@@ -176,7 +401,7 @@ func TestScreenTimelapseIngestStoresAPixelFrameAndTree(t *testing.T) {
 	if row, ok := rows.rows[screenRowKey(timelapsefiles.Screenshot, "pichu", at, 1)]; !ok || row.MimeType != "image/avif" {
 		t.Fatalf("rows = %+v", rows.rows)
 	}
-	rec = postScreenTimelapse(t, svc, []byte("gzip-bytes"), screenParams("pichu", "phone-ax-2026-10-23_21-09-00-0400.xml.gz", "2026-10-24T01:09:00Z"))
+	rec = postScreenTimelapse(t, svc, gzippedTree(`<hierarchy rotation="0"><node text="Example Notes" bounds="[0,0][1080,2410]"/></hierarchy>`), screenParams("pichu", "phone-ax-2026-10-23_21-09-00-0400.xml.gz", "2026-10-24T01:09:00Z"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("tree status = %d, body %q", rec.Code, rec.Body.String())
 	}

@@ -15,8 +15,9 @@ import (
 
 // screen_timelapse.purge_moment deletes one captured moment of a device's
 // screen from the warehouse: its screenshots (one display or all of them),
-// the moment's accessibility tree, the agent readings of those frames, the
-// screen_capture timeline event, and each stored object in Drive. It exists
+// the moment's accessibility tree, the agent readings of those frames, what the
+// agent runs that read them kept, the screen_capture timeline event, and each
+// stored object in Drive. It exists
 // for a frame that caught something that must not be kept (a card number on
 // screen). The executor is the cloud worker
 // (src/personal_data_warehouse/screen_timelapse_purge.py): rows first, in one
@@ -154,12 +155,26 @@ func screenTimelapseCaptureEventID(target screenTimelapsePurgeTarget) string {
 	return target.Device + "|" + target.CapturedAt.UTC().Format("2006-01-02T15:04:05Z")
 }
 
+// screenTimelapseRunSubjectPrefix is how the subject_id of every agent run that
+// read a moment starts (screen_timelapse_enrichment.py moment_subject_prefix:
+// Python's isoformat in UTC, then the display).
+func screenTimelapseRunSubjectPrefix(target screenTimelapsePurgeTarget) string {
+	at := target.CapturedAt.UTC()
+	layout := "2006-01-02T15:04:05"
+	if at.Nanosecond() != 0 {
+		layout += ".000000"
+	}
+	return target.Device + "/" + at.Format(layout) + "+00:00/"
+}
+
 // screenTimelapseMoment is what the warehouse holds for a purge's moment:
 // storage ids and sizes, never text.
 type screenTimelapseMoment struct {
 	Screenshots       []map[string]any
 	Tree              map[string]any
 	Descriptions      int64
+	AgentRuns         int64 // runs that read the moment and still hold what they read
+	AgentClaims       int64 // claims in ops.ai_processing_claims for those runs/moment
 	SameContentFrames int64
 }
 
@@ -188,13 +203,15 @@ func (s *PostgresStore) enrichScreenTimelapsePurges(ctx context.Context, mutatio
 }
 
 // screenTimelapsePurgeMatches refuses a purge of nothing: a moment with no
-// screenshot and no tree, or a display the moment does not have.
+// screenshot, no tree and no agent run that still holds what it showed, or a
+// display the moment does not have. A moment purged before purges cleared
+// agent runs matches by its run alone.
 func screenTimelapsePurgeMatches(target screenTimelapsePurgeTarget, moment screenTimelapseMoment) error {
 	when := target.CapturedAt.Format(time.RFC3339Nano)
 	if len(moment.Screenshots) == 0 && target.DisplayIndex > 0 {
 		return fmt.Errorf("matches no screenshot: base_screen_timelapse.screenshots has no display %d for device %q at %s", target.DisplayIndex, target.Device, when)
 	}
-	if len(moment.Screenshots) == 0 && moment.Tree == nil {
+	if len(moment.Screenshots) == 0 && moment.Tree == nil && moment.Descriptions == 0 && moment.AgentRuns == 0 && moment.AgentClaims == 0 {
 		return fmt.Errorf("matches nothing: base_screen_timelapse.screenshots and .accessibility_trees have no row for device %q at exactly %s (copy captured_at from the row)", target.Device, when)
 	}
 	return nil
@@ -213,9 +230,12 @@ func screenTimelapsePurgePreview(target screenTimelapsePurgeTarget, moment scree
 		"displays":            "all",
 		"screenshots":         moment.Screenshots,
 		"descriptions":        moment.Descriptions,
+		"agent_runs":          moment.AgentRuns,
+		"agent_claims":        moment.AgentClaims,
 		"removes_timeline":    removesEvent,
 		"same_content_frames": moment.SameContentFrames,
 		"effect": "Deletes these rows from base_screen_timelapse.screenshots, the moment's base_screen_timelapse.accessibility_trees row and its derived_screen_timelapse.descriptions readings, " +
+			"empties the stored output, events and tool calls of the agent runs that read the moment and deletes their ops.ai_processing_claims rows, " +
 			"clears its search chunks/vectors and deletes (display 1) or recomputes (other displays) its screen_capture timeline event, " +
 			"then deletes each stored file in Drive. Files on the device itself and pgBackRest backups on slowking are not touched.",
 	}
@@ -254,12 +274,23 @@ func (s *PostgresStore) screenTimelapseMoment(ctx context.Context, target screen
 				WHERE device = $1 AND captured_at = $2), 'null'::jsonb)::text,
 			(SELECT count(*) FROM @screen_timelapse_descriptions
 				WHERE device = $1 AND captured_at = $2 AND ($3 = 0 OR display_index = $3)),
+			(SELECT count(*) FROM @agent_runs r
+				WHERE r.task_type = 'screen_timelapse_description' AND starts_with(r.subject_id, $4)
+				  AND (r.final_output_json NOT IN ('', '{}', 'null') OR r.error <> ''
+				    OR EXISTS (SELECT 1 FROM @agent_run_events e WHERE e.run_id = r.run_id)
+				    OR EXISTS (SELECT 1 FROM @agent_run_tool_calls c WHERE c.run_id = r.run_id))),
+			(SELECT count(*) FROM @agent_claims c
+				WHERE c.task_type = 'screen_timelapse_description'
+				  AND (starts_with(c.subject_id, $4)
+				    OR EXISTS (SELECT 1 FROM @agent_runs r WHERE r.run_id = c.run_id
+				      AND r.task_type = 'screen_timelapse_description' AND starts_with(r.subject_id, $4)))),
 			-- Identical bytes elsewhere show the same thing: the agent can
 			-- propose those moments too.
 			(SELECT count(*) FROM @screen_timelapse_screenshots other
 				WHERE other.content_sha256 IN (SELECT content_sha256 FROM shots WHERE content_sha256 <> '')
 				  AND NOT (other.device = $1 AND other.captured_at = $2 AND ($3 = 0 OR other.display_index = $3)))
-	`, target.Device, target.CapturedAt, target.DisplayIndex).Scan(&shots, &tree, &moment.Descriptions, &moment.SameContentFrames)
+	`, target.Device, target.CapturedAt, target.DisplayIndex, screenTimelapseRunSubjectPrefix(target)).Scan(
+		&shots, &tree, &moment.Descriptions, &moment.AgentRuns, &moment.AgentClaims, &moment.SameContentFrames)
 	if err != nil {
 		return moment, err
 	}

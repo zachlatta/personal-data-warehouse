@@ -1,6 +1,6 @@
 """Credential boundary for conversation storage. Never logs candidate values.
 
-Mirrored byte-for-byte in app/internal/server/credential_redaction.go and
+Mirrored byte-for-byte in app/internal/redaction/credential_redaction.go and
 pinned by tests/fixtures/credential_redaction_cases.json. Each secret becomes
 ``[REDACTED:<kind>:<first 6 hex of sha256(secret)>]`` so one leaked value stays
 matchable across rows without being stored. Masking is not revocation: a secret

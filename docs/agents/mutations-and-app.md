@@ -1295,7 +1295,16 @@ moment of one device; a general warehouse-row purge would be its own design.
   `derived_search.chunks` (whose delete trigger removes `derived_search.chunk_vectors` in
   the same transaction), and deletes (when display 1 goes) or recomputes from remaining
   displays (when only display 2+ goes) the `screen_capture` event in `timeline.events`,
-  computed with the adapter's own `event_id_expression`. The same transaction writes the removed
+  computed with the adapter's own `event_id_expression`. It also empties what the agent runs
+  that read the moment kept of it, for every display: `final_output_json` and `error` in
+  `ops.ai_processing_agent_runs`, their rows in `ai_processing_agent_run_events` and
+  `ai_processing_agent_run_tool_calls`, their claim rows in `ops.ai_processing_claims` (so
+  a later frame with identical bytes is not blocked by an emptied run), and the snippet and
+  search chunks of each run's `enrichment_run` event. The run row stays, so usage still
+  adds up. A strictly read-only dry-run planner (`python -m
+  personal_data_warehouse.screen_timelapse_purge --device … --captured-at …`) reports the
+  exact counts and storage IDs a reviewed `screen_timelapse.purge_moment` mutation would
+  clear without modifying any data. The same transaction writes the removed
   storage ids into the mutation's `result_json` (phase `rows_deleted`). Phase two runs
   after the commit: `delete_object` on each file, then `get_metadata` must raise
   `ObjectNotFoundError`. Any failure is `failed_retryable` with the pending objects kept
@@ -1313,7 +1322,13 @@ moment of one device; a general warehouse-row purge would be its own design.
   both workers already share for `upstream_mutation_worker`. The enrichment pass pages
   its candidates before reading them, so `insert_screen_timelapse_descriptions` writes a
   reading only while its screenshot row still exists with the bytes it read (`EXISTS …
-  FOR KEY SHARE`, which waits on a purge in flight and then sees the row gone).
+  FOR KEY SHARE`, which waits on a purge in flight and then sees the row gone). A run that
+  ends after its frame went is recorded without what it read
+  (`insert_screen_timelapse_agent_run`), and a preview made meanwhile is deleted.
+- **A moment purged before the purge cleared agent runs** may still have runs that hold its
+  text. Propose the same mutation again for the same `device` and
+  `captured_at`. With no row left it is accepted as long as such a run exists, the review
+  shows `agent_runs`, and approval clears them.
 - **The uploader may bring a frame back, and that is intended.** It skips a file while its
   path, size and mtime match what the app acknowledged; a file whose size or mtime changed
   is sent again and ingested as a new row. That is how a redacted copy comes back in. A

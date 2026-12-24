@@ -174,7 +174,9 @@ authoritative when this list and it disagree.
   showed in `reason` ("full card number on screen"), never the thing itself: the request
   is a timeline event. A moment that matches no row is refused. After approval the worker
   deletes the screenshots, the moment's accessibility tree, their readings, the
-  `screen_capture` timeline event (when display 1 goes) and each stored file in Drive.
+  `screen_capture` timeline event (when display 1 goes), what the agent runs that read it
+  kept, and each stored file in Drive. Proposing an already purged moment is accepted only
+  to clear a leftover run.
   The review counts other frames with the same bytes: propose those too. Files on the
   device and the backups on slowking are not touched.
 - **Print a PDF:** `printer.print_document` with `filename`, `content_type`

@@ -713,7 +713,7 @@ between the two tables. Anything else in the folder (`.tmp`, a not-yet-gzipped `
 ignored, and a file younger than two minutes waits for the next run.
 
 **One request per file, and no inbox.** Each file goes to `/ingest/screen-timelapse/file`
-exactly as written, except for the card guard below. The app stores the bytes under `screen-timelapse/library/<device>/<UTC day>/` and writes
+exactly as written, except for the card guard below. The app checks it for secrets, stores the bytes under `screen-timelapse/library/<device>/<UTC day>/` and writes
 the file's row before it answers, so nothing has to promote it; it also provisions the two
 tables itself (identical to the Python `TableSpec`, pinned by
 `tests/test_screen_timelapse_store.py`). Dedup is the row: a resend of a moment whose row has
@@ -721,6 +721,42 @@ the same sha is answered from Postgres without touching Drive, and a new file is
 Drive per-upload dedup search skipped. A store that succeeds with a failed row write answers an
 error and the file is sent again (worst case an orphaned Drive object, never a row without
 bytes).
+
+**A screen that shows a password, a token or a login code is never stored.** The app checks
+every screenshot and every tree before it writes a byte (`app/internal/screenguard`, called
+from `/ingest/screen-timelapse/file`), so no device and no old client can skip it. The check is
+in the app and not on the device because most frames have no recogniser where they are made (a
+phone or a Kindle uploads its own) and a frame may have no tree at all, or a tree of another
+window than the one that shows the secret.
+
+- **What it reads.** A tree's text, and an image's text through `tesseract` (HEIC and AVIF
+  through libheif first), which is why `app/Dockerfile` is Debian and not distroless. Both
+  become the same segments with positions, so a value is found beside or under its label.
+- **What it withholds.** `password`, `token`, `login code`, `private browsing` (what a browser
+  writes in its own private window) and `unreadable` (a file that will not decode, a tree that
+  will not parse, an image that takes over a minute). When it is unsure it withholds. A video
+  call's join link does not count: its `pwd=` is an address everyone invited has.
+- **The answer** for a client that advertises withheld support (`X-PDW-Withheld-Support: 1`)
+  is `200 {"withheld": true, "reasons": [...]}`: kinds only, never the text, in the log too.
+  Nothing is stored. The uploader records `withheld: <kinds>` in its ledger, keeps the file on
+  the device even with `--delete-after-upload`, and does not send it again until it is edited;
+  then the app checks it again.
+- **Old clients without withheld support** (e.g. an older binary running `--delete-after-upload`
+  that would treat HTTP 200 as stored and unlink the local file) omit that header and receive a
+  non-retryable `422` (`{"error": "..."}`) with nothing stored and no secret text, so the run
+  stops before unlinking or recording the file as uploaded. Known cost: an old client stops at a
+  refused frame each run, so older files behind it wait until the client updates; newer moments
+  still upload first (because screen timelapse uploads newest-first).
+- **A guard that cannot run fails closed.** A missing program, codec or language file answers
+  503 and stores nothing; the uploader keeps the file and tries again. When a program gives up
+  on one image, the guard reads a known drawn screen (`probe.heic`): if that works the image is
+  `unreadable`, if not the host is at fault. The app logs `screen images will be refused` at
+  start when the probe fails.
+
+The uploader runs the tree half first, on the device, so a moment whose tree shows a secret is
+never sent. It sends a moment's screenshots before its tree, and once the app refuses one file of
+a moment the rest of it is withheld as well, a tree that lands later included. The tree is
+what the search index would have held.
 
 **A moment goes as a whole, after its tree is checked.** The uploader groups files by moment
 (device plus the stamp's instant: the tree is display 0, screenshots 1..n) and judges a moment
@@ -746,9 +782,9 @@ id, not a card). On a hit:
   iPhone's trees) or the tree cannot be read, every screenshot of the moment is withheld.
 
 The log names each redacted or withheld path and the reason, never the digits. A withheld file
-that is later edited (blacked out by hand) is sent as it then is, without a new scan: the edit is
-the review. A redaction failure (`sips` missing, a frame that will not decode) fails the run
-before any of the moment is sent. The guard covers new uploads only; copies already in the
+that is later edited (blacked out by hand) is sent as it then is, without a new card scan: the edit
+is the review. The app still checks it for the secrets above. A redaction failure (`sips` missing, a frame that will not decode) fails the run
+before any of the moment is sent. Both guards cover new uploads only; copies already in the
 warehouse are removed with the `screen_timelapse.purge_moment` mutation.
 
 **Ledger and backlog.** The state file remembers each acknowledged file's path, size and mtime;
@@ -787,7 +823,7 @@ guard scans the `.xml.gz` tree and boxes out any payment card numbers in red on 
 fallback off-Android), cutting an average 340 KB PNG to ~37 KB (9.2× smaller, ~10–18 MB/day,
 ~0.3% battery/day), uploads it with the `.webp` filename and `image/webp` MIME type directly to
 `POST /ingest/screen-timelapse`, and deletes the local PNG and tree once acknowledged
-(`--delete-after-upload`; a screenshot withheld by the card guard is never sent or deleted).
+(`--delete-after-upload`; a withheld file is never deleted, so those stay on the phone).
 Pass `--wifi-only` (or `SCREEN_TIMELAPSE_WIFI_ONLY=1` in the phone's `.env`) to defer uploads
 on cellular (`dumpsys connectivity` active default network). Setup, switches and rollback:
 `pichu/2026-10-23-screen-timelapse.md` in the sysadmin repository.

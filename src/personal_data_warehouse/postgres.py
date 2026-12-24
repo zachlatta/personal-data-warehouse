@@ -15984,7 +15984,7 @@ class PostgresWarehouse:
             """,
         )
 
-    def insert_screen_timelapse_descriptions(self, rows: Sequence[Mapping[str, Any]]) -> None:
+    def insert_screen_timelapse_descriptions(self, rows: Sequence[Mapping[str, Any]]) -> int:
         """Upsert agent readings by (device, captured_at, display_index, prompt_version).
 
         A reading is written only while its screenshot row still exists with
@@ -15992,10 +15992,10 @@ class PostgresWarehouse:
         reads them, so a frame purged in between (screen_timelapse_purge.py)
         would otherwise get its reading -- screen text included -- written
         back. FOR KEY SHARE makes the write wait on a purge in flight and then
-        see the row gone.
+        see the row gone. Returns the number of rows written.
         """
         if not rows:
-            return
+            return 0
         table = "screen_timelapse_descriptions"
         columns = SCREEN_TIMELAPSE_DESCRIPTION_COLUMNS
         values = [
@@ -16023,9 +16023,57 @@ class PostgresWarehouse:
                 FOR KEY SHARE
             )
             {_upsert_clause(table, spec, columns, target_alias="target")}
+            RETURNING 1
         """
         with self._connection.cursor() as cursor:
-            execute_values(cursor, self._expand_relations(sql), values, template=template, page_size=1000)
+            written = execute_values(cursor, self._expand_relations(sql), values, template=template, page_size=1000, fetch=True)
+            return len(written)
+
+    def insert_screen_timelapse_agent_run(
+        self,
+        run: Mapping[str, Any],
+        *,
+        events: list[dict[str, Any]],
+        tool_calls: list[dict[str, Any]],
+        frame: Mapping[str, Any],
+    ) -> bool:
+        """Record an agent run that read a screen frame.
+
+        A run that ends after its frame was purged is recorded without what it
+        read: no output, error, events or tool calls. The frame's row lock is
+        held until the run is written, so a purge either sees the run (and
+        clears it) or has already taken the row. Returns True when the frame
+        still existed and the full run was recorded, False when it was emptied.
+        """
+        row = dict(run)
+        kept = True
+        with self._connection.cursor() as cursor:
+            cursor.execute("BEGIN")
+            try:
+                cursor.execute(
+                    self._expand_relations(
+                        """
+                        SELECT 1 FROM @screen_timelapse_screenshots
+                        WHERE device = %s AND captured_at = %s AND display_index = %s
+                        FOR KEY SHARE
+                        """
+                    ),
+                    (frame["device"], frame["captured_at"], frame["display_index"]),
+                )
+                if cursor.fetchone() is None:
+                    kept = False
+                    row.update(final_output_json="{}", error="")
+                    events, tool_calls = [], []
+                self.insert_agent_runs([row])
+                if events:
+                    self.insert_agent_run_events(events)
+                if tool_calls:
+                    self.insert_agent_run_tool_calls(tool_calls)
+                cursor.execute("COMMIT")
+            except BaseException:
+                cursor.execute("ROLLBACK")
+                raise
+        return kept
 
     def ensure_browser_history_tables(self) -> None:
         """Provision base_browser_history.visits."""
@@ -19276,6 +19324,26 @@ class PostgresWarehouse:
               AND run_id = %s
             """,
             (error[:2000], sync_version, content_sha256, task_type, prompt_version, run_id),
+        )
+
+    def release_ai_processing_claim(
+        self,
+        *,
+        content_sha256: str,
+        task_type: str,
+        prompt_version: str,
+        run_id: str,
+    ) -> None:
+        """Delete a claim owned by run_id when its subject was purged in flight."""
+        self._command(
+            """
+            DELETE FROM @agent_claims
+            WHERE content_sha256 = %s
+              AND task_type = %s
+              AND prompt_version = %s
+              AND run_id = %s
+            """,
+            (content_sha256, task_type, prompt_version, run_id),
         )
 
     def load_completed_agent_run(self, run_id: str) -> dict[str, Any] | None:

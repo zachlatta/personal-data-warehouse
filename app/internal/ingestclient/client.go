@@ -49,6 +49,15 @@ const (
 	DefaultMaxObjectBytes int64 = 512 * 1024 * 1024
 	// CloudflareMaxBodyBytes is the hard cap in front of the public hostname.
 	CloudflareMaxBodyBytes int64 = 100 * 1024 * 1024
+
+	// WithheldSupportHeader tells the app that this client understands a
+	// 200 {"withheld": true, ...} response on guarded screen-capture endpoints
+	// and will neither delete the local file nor record it as uploaded. Clients
+	// that omit it receive 422 instead so old --delete-after-upload binaries
+	// fail safely without unlinking the file. This is a compatibility header,
+	// not a security control: the server always runs the screen guard first.
+	WithheldSupportHeader = "X-PDW-Withheld-Support"
+	WithheldSupportValue  = "1"
 )
 
 // retryableStatusCodes are answers that a retry can change.
@@ -210,9 +219,13 @@ func (c *Client) uploadTimeout(bodyBytes int) time.Duration {
 // SignedPost posts body to endpoint with the object-upload signature, retrying
 // transient failures, and returns the decoded JSON response.
 func (c *Client) SignedPost(endpoint string, body []byte, contentType string, params map[string]string) (map[string]any, error) {
+	return c.signedPostWithHeaders(endpoint, body, contentType, params, nil)
+}
+
+func (c *Client) signedPostWithHeaders(endpoint string, body []byte, contentType string, params map[string]string, headers map[string]string) (map[string]any, error) {
 	var lastErr error
 	for attempt := 0; attempt < UploadRetryAttempts; attempt++ {
-		payload, err := c.signedPostOnce(endpoint, body, contentType, params)
+		payload, err := c.signedPostOnce(endpoint, body, contentType, params, headers)
 		if err == nil {
 			return payload, nil
 		}
@@ -229,7 +242,7 @@ func (c *Client) SignedPost(endpoint string, body []byte, contentType string, pa
 	return nil, lastErr
 }
 
-func (c *Client) signedPostOnce(endpoint string, body []byte, contentType string, params map[string]string) (map[string]any, error) {
+func (c *Client) signedPostOnce(endpoint string, body []byte, contentType string, params map[string]string, headers map[string]string) (map[string]any, error) {
 	// Re-signed per attempt: the signature carries an expiry, so a retry after
 	// a long stalled upload must not replay a stale one.
 	sum := sha256.Sum256(body)
@@ -253,6 +266,9 @@ func (c *Client) signedPostOnce(endpoint string, body []byte, contentType string
 	}
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("User-Agent", userAgent)
+	for key, value := range headers {
+		req.Header.Set(key, value)
+	}
 	if c.hostHeader != "" {
 		// Route to the direct origin but keep the public Host so Traefik still
 		// maps the request to the app's router.
@@ -456,11 +472,13 @@ type ScreenTimelapseFile struct {
 	ContentType    string
 }
 
-// ScreenTimelapseStored is the app's answer: where the bytes are, and whether
-// the warehouse already held this file (nothing was uploaded).
+// ScreenTimelapseStored is the app's answer: where the bytes are, whether the
+// warehouse already held this file (nothing was uploaded), or why the app's
+// screen guard refused it (nothing was stored).
 type ScreenTimelapseStored struct {
 	StoredObject
-	Skipped bool
+	Skipped  bool
+	Withheld []string
 }
 
 // UploadScreenTimelapseFile posts one screenshot or accessibility tree. The
@@ -470,16 +488,38 @@ func (c *Client) UploadScreenTimelapseFile(content []byte, f ScreenTimelapseFile
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
-	payload, err := c.SignedPost("/ingest/screen-timelapse/file", content, contentType, map[string]string{
+	payload, err := c.signedPostWithHeaders("/ingest/screen-timelapse/file", content, contentType, map[string]string{
 		"device":          f.Device,
 		"source_filename": f.SourceFilename,
 		"captured_at":     f.CapturedAt,
+	}, map[string]string{
+		WithheldSupportHeader: WithheldSupportValue,
 	})
 	if err != nil {
 		return ScreenTimelapseStored{}, err
 	}
 	skipped, _ := payload["skipped"].(bool)
-	return ScreenTimelapseStored{StoredObject: storedObjectFromPayload(payload), Skipped: skipped}, nil
+	return ScreenTimelapseStored{StoredObject: storedObjectFromPayload(payload), Skipped: skipped, Withheld: withheldReasons(payload)}, nil
+}
+
+// withheldReasons is why the app's screen guard refused a file: the kinds of
+// secret it shows, never the text. Empty when the file was accepted.
+func withheldReasons(payload map[string]any) []string {
+	if withheld, _ := payload["withheld"].(bool); !withheld {
+		return nil
+	}
+	reasons := []string{}
+	if listed, ok := payload["reasons"].([]any); ok {
+		for _, reason := range listed {
+			if text, ok := reason.(string); ok {
+				reasons = append(reasons, text)
+			}
+		}
+	}
+	if len(reasons) == 0 {
+		reasons = append(reasons, "unspecified")
+	}
+	return reasons
 }
 
 // --- x ---------------------------------------------------------------------

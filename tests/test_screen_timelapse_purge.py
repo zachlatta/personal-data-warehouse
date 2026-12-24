@@ -34,6 +34,9 @@ from personal_data_warehouse.screen_timelapse_purge import (
     SCREEN_TIMELAPSE_PROVIDER,
     SCREEN_TIMELAPSE_PURGE_MOMENT_OPERATION,
     ScreenTimelapsePurgeExecutor,
+    format_moment_plan_markdown,
+    main as purge_cli_main,
+    plan_moment_purge,
 )
 from personal_data_warehouse.timeline import TIMELINE_ADAPTERS, TimelineSyncEngine
 from tests.conftest import cleanup_test_warehouse, make_test_schema
@@ -46,6 +49,7 @@ NEIGHBOUR = datetime(2026, 10, 25, 14, 4, tzinfo=UTC)
 DEVICE = "laptop"
 # What the leaked frame showed. It must never reach the mutation record.
 LEAKED_TEXT = "4111 1111 1111 1111"
+ENRICHMENT_RUN = next(adapter for adapter in TIMELINE_ADAPTERS if adapter.name == "enrichment_run")
 SCREEN_CAPTURE = next(adapter for adapter in TIMELINE_ADAPTERS if adapter.name == "screen_capture")
 
 
@@ -81,6 +85,7 @@ def _ensure(wh: PostgresWarehouse) -> None:
     wh.ensure_screen_timelapse_tables()
     wh.ensure_upstream_mutation_tables()
     wh.ensure_timeline_tables()
+    wh.ensure_agent_tables()
 
 
 @pytest.fixture()
@@ -127,8 +132,56 @@ def _reading(captured_at, display, *, sha, prompt_version="v1") -> dict:
         "status": "completed",
         "screen_state": "active",
         "screen_text": LEAKED_TEXT,
+        "agent_run_id": _run_id(captured_at, display, prompt_version),
         "created_at": captured_at,
     }
+
+
+def _run_id(captured_at, display, prompt_version="v1") -> str:
+    return f"agent-{captured_at:%H%M}-{display}-{prompt_version}"
+
+
+def _agent_run(captured_at, display, *, run_id="", task_type="screen_timelapse_description", error="") -> tuple:
+    """One run that read the frame: its row, one event and one tool call, each holding what it read."""
+    run_id = run_id or _run_id(captured_at, display)
+    stamps = {"started_at": captured_at, "completed_at": captured_at, "sync_version": 1}
+    row = {
+        "run_id": run_id, "provider": "codex", "model": "m", "task_type": task_type,
+        "subject_id": f"{DEVICE}/{captured_at.isoformat()}/{display}", "prompt_version": "v1",
+        "status": "completed", "input_sha256": "i",
+        "final_output_json": json.dumps({"screen_text": LEAKED_TEXT}), "error": error, "exit_code": 0, **stamps,
+    }
+    event = {
+        "run_id": run_id, "event_index": 1, "stream": "stdout", "event_type": "item.completed",
+        "event_json": json.dumps({"text": LEAKED_TEXT}), "text": LEAKED_TEXT, "created_at": captured_at,
+        "sync_version": 1,
+    }
+    call = {
+        "run_id": run_id, "event_index": 1, "tool_name": "cat", "arguments_json": "{}",
+        "result_json": json.dumps({"out": LEAKED_TEXT}), "error": "", **stamps,
+    }
+    return row, event, call
+
+
+def _seed_run(wh, captured_at, display, **kwargs) -> str:
+    row, event, call = _agent_run(captured_at, display, **kwargs)
+    wh.insert_agent_runs([row])
+    wh.insert_agent_run_events([event])
+    wh.insert_agent_run_tool_calls([call])
+    return row["run_id"]
+
+
+def _runs_holding_text(wh) -> set[str]:
+    """Every run of which any table still holds what the frame showed."""
+    found: set[str] = set()
+    for relation in ("agent_runs", "agent_run_events", "agent_run_tool_calls"):
+        found |= {
+            row["run_id"]
+            for row in wh._query_dicts(
+                f"SELECT run_id FROM @{relation} t WHERE to_jsonb(t)::text LIKE %s", (f"%{LEAKED_TEXT}%",)
+            )
+        }
+    return found
 
 
 def _seed_moments(wh) -> None:
@@ -239,6 +292,8 @@ def test_a_purge_deletes_the_moment_everywhere_and_records_ids_not_content(wareh
         "screen_timelapse_screenshots": 2,
         "screen_timelapse_accessibility_trees": 1,
         "screen_timelapse_descriptions": 3,
+        "agent_runs_cleared": 0,
+        "agent_claims": 0,
         "timeline_events": 1,
         "search_chunks": 0,
     }
@@ -265,6 +320,75 @@ def test_a_purge_deletes_the_moment_everywhere_and_records_ids_not_content(wareh
         force_prompt_version=True,
     )
     assert [(c["captured_at"], c["display_index"]) for c in candidates] == [(NEIGHBOUR, 1)]
+
+
+def test_a_purge_clears_what_the_agent_runs_that_read_the_moment_kept(warehouse) -> None:
+    _seed_moments(warehouse)
+    first = _seed_run(warehouse, MOMENT, 1, error=f"could not parse {LEAKED_TEXT}")
+    side = _seed_run(warehouse, MOMENT, 2)
+    # A failed first attempt: no reading names it, only its subject does.
+    retried = _seed_run(warehouse, MOMENT, 1, run_id="agent-failed-attempt")
+    neighbour = _seed_run(warehouse, NEIGHBOUR, 1)
+    other_task = _seed_run(warehouse, MOMENT, 1, run_id="agent-other-task", task_type="photo_caption")
+    engine = TimelineSyncEngine(
+        source_url=_postgres_url(), source_schema=warehouse._schema, dest_schema=warehouse._schema,
+        adapters=[SCREEN_CAPTURE, ENRICHMENT_RUN],
+    )
+    try:
+        engine.run()
+    finally:
+        engine.close()
+    assert _runs_holding_text(warehouse) == {first, side, retried, neighbour, other_task}
+    mutation_id = _propose(warehouse, "req_purge_runs")
+
+    assert _work(warehouse, FakeDrive(_all_drive_ids())).succeeded == 1
+
+    assert _runs_holding_text(warehouse) == {neighbour, other_task}
+    assert warehouse.get_upstream_mutation(mutation_id)["result_json"]["deleted"]["agent_runs_cleared"] == 3
+    # The run itself stays: attempts and timings are not what the frame showed.
+    kept = warehouse._query_dicts("SELECT status, final_output_json, error FROM @agent_runs WHERE run_id = %s", (first,))
+    assert kept == [{"status": "completed", "final_output_json": "{}", "error": ""}]
+    # The run's timeline event quoted its error.
+    assert warehouse._query(
+        "SELECT snippet FROM @timeline_events WHERE adapter = 'enrichment_run' AND event_id = %s", (first,)
+    ) == [("",)]
+
+
+def test_a_moment_purged_before_runs_were_cleared_can_be_purged_again_for_its_run(warehouse) -> None:
+    _seed_moments(warehouse)
+    _propose(warehouse, "req_purge_then")
+    assert _work(warehouse, FakeDrive(_all_drive_ids())).succeeded == 1
+    leftover = _seed_run(warehouse, MOMENT, 1)
+    drive = FakeDrive(_all_drive_ids())
+
+    mutation_id = _propose(warehouse, "req_purge_again")
+    assert _work(warehouse, drive).succeeded == 1
+
+    result = warehouse.get_upstream_mutation(mutation_id)["result_json"]
+    assert result["phase"] == "complete"
+    assert result["deleted"]["agent_runs_cleared"] == 1
+    assert leftover not in _runs_holding_text(warehouse)
+    assert drive.deleted == []
+    # Nothing is left to clear, so a third purge is refused as matching nothing.
+    third = _propose(warehouse, "req_purge_third")
+    assert _work(warehouse, drive).failed_terminal == 1
+    assert "no screen timelapse rows match" in warehouse.get_upstream_mutation(third)["error"]
+
+
+def test_a_run_that_ends_after_its_frame_was_purged_is_recorded_without_what_it_read(warehouse) -> None:
+    _seed_moments(warehouse)
+    _propose(warehouse, "req_purge_during_run")
+    assert _work(warehouse, FakeDrive(_all_drive_ids())).succeeded == 1
+
+    for captured_at in (MOMENT, NEIGHBOUR):
+        row, event, call = _agent_run(captured_at, 1)
+        warehouse.insert_screen_timelapse_agent_run(
+            row, events=[event], tool_calls=[call],
+            frame={"device": DEVICE, "captured_at": captured_at, "display_index": 1},
+        )
+
+    assert _runs_holding_text(warehouse) == {_run_id(NEIGHBOUR, 1)}
+    assert warehouse._query("SELECT count(*) FROM @agent_runs WHERE run_id = %s", (_run_id(MOMENT, 1),)) == [(1,)]
 
 
 def test_a_failed_drive_delete_retries_only_the_objects(warehouse) -> None:
@@ -595,6 +719,7 @@ def _isolated_database() -> Iterator[tuple[PostgresWarehouse, str]]:
 def test_the_app_refuses_an_empty_moment_and_the_worker_purges_the_approved_one() -> None:
     with _isolated_database() as (warehouse, url):
         _seed_moments(warehouse)
+        _seed_run(warehouse, MOMENT, 1)
         name = "TestScreenTimelapsePurgeProposalReviewApproval"
         from tests.go_test_runner import run_go_test
 
@@ -613,3 +738,233 @@ def test_the_app_refuses_an_empty_moment_and_the_worker_purges_the_approved_one(
         assert _work(warehouse, drive).succeeded == 1
         assert _count(warehouse, "screen_timelapse_screenshots", MOMENT) == 0
         assert sorted(drive.objects) == ["drive-next-1", "drive-next-tree"]
+        assert _runs_holding_text(warehouse) == set()
+
+
+def test_a_purge_deletes_the_moments_ai_processing_claims(warehouse) -> None:
+    _seed_moments(warehouse)
+    run_id = _seed_run(warehouse, MOMENT, 1)
+    neighbour_run = _seed_run(warehouse, NEIGHBOUR, 1)
+    warehouse.claim_ai_processing(
+        content_sha256="claim-sha-moment",
+        task_type="screen_timelapse_description",
+        prompt_version="v1",
+        run_id=run_id,
+        subject_id=f"{DEVICE}/{MOMENT.isoformat()}/1",
+        claimed_at=MOMENT,
+        lease_seconds=600,
+    )
+    warehouse.complete_ai_processing_claim(
+        content_sha256="claim-sha-moment",
+        task_type="screen_timelapse_description",
+        prompt_version="v1",
+        run_id=run_id,
+        completed_at=MOMENT,
+    )
+    warehouse.claim_ai_processing(
+        content_sha256="claim-sha-neighbour",
+        task_type="screen_timelapse_description",
+        prompt_version="v1",
+        run_id=neighbour_run,
+        subject_id=f"{DEVICE}/{NEIGHBOUR.isoformat()}/1",
+        claimed_at=NEIGHBOUR,
+        lease_seconds=600,
+    )
+
+    mutation_id = _propose(warehouse, "req_purge_claims")
+    assert _work(warehouse, FakeDrive(_all_drive_ids())).succeeded == 1
+
+    assert warehouse.get_upstream_mutation(mutation_id)["result_json"]["deleted"]["agent_claims"] == 1
+    remaining = warehouse._query("SELECT content_sha256 FROM @agent_claims ORDER BY 1")
+    assert remaining == [("claim-sha-neighbour",)]
+
+
+def test_plan_moment_purge_matches_executor_and_leaks_no_content(warehouse) -> None:
+    warehouse.ensure_search_index_tables()
+    _seed_moments(warehouse)
+    run_one = _seed_run(warehouse, MOMENT, 1)
+    _seed_run(warehouse, MOMENT, 2)
+    _seed_run(warehouse, NEIGHBOUR, 1)
+    warehouse.claim_ai_processing(
+        content_sha256="claim-sha-plan",
+        task_type="screen_timelapse_description",
+        prompt_version="v1",
+        run_id=run_one,
+        subject_id=f"{DEVICE}/{MOMENT.isoformat()}/1",
+        claimed_at=MOMENT,
+        lease_seconds=600,
+    )
+    _sync_timeline(warehouse)
+    event_id = "laptop|2026-10-25T14:03:00Z"
+    warehouse._command(
+        """
+        INSERT INTO @search_chunks (chunk_id, anchor, adapter, event_id, source, context,
+            occurred_at, chunk_index, text, text_sha256, char_count, built_at)
+        VALUES ('chunk-plan-sc', 'a', 'screen_capture', %s, 'screen_timelapse', 'laptop|2026-10-25',
+            %s, 0, %s, 'sha-chunk-plan-sc', %s, %s)
+        """,
+        (event_id, MOMENT, LEAKED_TEXT, len(LEAKED_TEXT), MOMENT),
+    )
+
+    plan = plan_moment_purge(warehouse, device=DEVICE, captured_at=MOMENT)
+    assert plan["mode"] == "dry_run"
+    assert plan["state"] == "full_moment"
+    assert plan["nothing_left"] is False
+    assert plan["event_id"] == event_id
+    assert plan["objects_to_delete_count"] == 3
+    assert plan["same_content_other_frames"] == 1
+    assert plan["counts"] == {
+        "base_screen_timelapse.screenshots": 2,
+        "base_screen_timelapse.accessibility_trees": 1,
+        "derived_screen_timelapse.descriptions": 3,
+        "ops.ai_processing_agent_runs_matching": 2,
+        "ops.ai_processing_agent_runs_to_clear": 2,
+        "ops.ai_processing_agent_run_events": 2,
+        "ops.ai_processing_agent_run_tool_calls": 2,
+        "ops.ai_processing_claims": 1,
+        "timeline.events.screen_capture": 1,
+        "timeline.events.enrichment_run_to_clear": 0,
+        "derived_search.chunks.screen_capture": 1,
+        "derived_search.chunks.enrichment_run": 0,
+        "derived_search.chunk_vectors": 0,
+    }
+    md = format_moment_plan_markdown(plan)
+    assert LEAKED_TEXT not in json.dumps(plan)
+    assert LEAKED_TEXT not in md
+    assert "pgBackRest backups" in md
+
+    mutation_id = _propose(warehouse, "req_plan_matches_exec")
+    drive = FakeDrive(_all_drive_ids())
+    assert _work(warehouse, drive).succeeded == 1
+
+    deleted = warehouse.get_upstream_mutation(mutation_id)["result_json"]["deleted"]
+    assert deleted["screen_timelapse_screenshots"] == plan["counts"]["base_screen_timelapse.screenshots"]
+    assert deleted["screen_timelapse_accessibility_trees"] == plan["counts"]["base_screen_timelapse.accessibility_trees"]
+    assert deleted["screen_timelapse_descriptions"] == plan["counts"]["derived_screen_timelapse.descriptions"]
+    assert deleted["agent_runs_cleared"] == plan["counts"]["ops.ai_processing_agent_runs_to_clear"]
+    assert deleted["agent_claims"] == plan["counts"]["ops.ai_processing_claims"]
+    assert deleted["timeline_events"] == plan["counts"]["timeline.events.screen_capture"]
+    assert deleted["search_chunks"] == plan["counts"]["derived_search.chunks.screen_capture"]
+    assert len(drive.deleted) == plan["objects_to_delete_count"]
+
+    # After execution, nothing actionable remains; a moment never seen has all zero counts.
+    after = plan_moment_purge(warehouse, device=DEVICE, captured_at=MOMENT)
+    assert after["state"] == "already_clean"
+    assert after["nothing_left"] is True
+    assert after["objects_to_delete_count"] == 0
+    assert all(v == 0 for k, v in after["counts"].items() if k != "ops.ai_processing_agent_runs_matching")
+
+    never_seen = plan_moment_purge(warehouse, device=DEVICE, captured_at=datetime(2026, 10, 25, 16, 0, tzinfo=UTC))
+    assert never_seen["state"] == "already_clean"
+    assert never_seen["nothing_left"] is True
+    assert all(v == 0 for v in never_seen["counts"].values())
+
+
+def test_plan_moment_purge_reports_leftover_model_output_only(warehouse) -> None:
+    _seed_moments(warehouse)
+    _propose(warehouse, "req_purge_before_plan")
+    assert _work(warehouse, FakeDrive(_all_drive_ids())).succeeded == 1
+
+    run_id = _seed_run(warehouse, MOMENT, 1, error=f"parse failed: {LEAKED_TEXT}")
+    warehouse.claim_ai_processing(
+        content_sha256="claim-sha-leftover",
+        task_type="screen_timelapse_description",
+        prompt_version="v1",
+        run_id=run_id,
+        subject_id=f"{DEVICE}/{MOMENT.isoformat()}/1",
+        claimed_at=MOMENT,
+        lease_seconds=600,
+    )
+
+    plan = plan_moment_purge(warehouse, device=DEVICE, captured_at=MOMENT)
+    assert plan["state"] == "model_output_only"
+    assert plan["nothing_left"] is False
+    assert plan["objects_to_delete_count"] == 0
+    assert plan["counts"]["base_screen_timelapse.screenshots"] == 0
+    assert plan["counts"]["base_screen_timelapse.accessibility_trees"] == 0
+    assert plan["counts"]["derived_screen_timelapse.descriptions"] == 0
+    assert plan["counts"]["ops.ai_processing_agent_runs_to_clear"] == 1
+    assert plan["counts"]["ops.ai_processing_agent_run_events"] == 1
+    assert plan["counts"]["ops.ai_processing_agent_run_tool_calls"] == 1
+    assert plan["counts"]["ops.ai_processing_claims"] == 1
+    assert LEAKED_TEXT not in json.dumps(plan)
+
+    _propose(warehouse, "req_purge_leftover_run")
+    assert _work(warehouse, FakeDrive(_all_drive_ids())).succeeded == 1
+    assert plan_moment_purge(warehouse, device=DEVICE, captured_at=MOMENT)["state"] == "already_clean"
+
+
+def test_plan_moment_purge_for_one_display_of_two(warehouse) -> None:
+    _seed_moments(warehouse)
+    _sync_timeline(warehouse)
+
+    disp2 = plan_moment_purge(warehouse, device=DEVICE, captured_at=MOMENT, display_index=2)
+    assert disp2["state"] == "full_moment"
+    assert disp2["display_index"] == 2
+    assert disp2["counts"]["base_screen_timelapse.screenshots"] == 1
+    assert disp2["counts"]["base_screen_timelapse.accessibility_trees"] == 1
+    assert disp2["counts"]["derived_screen_timelapse.descriptions"] == 1
+    assert disp2["counts"]["timeline.events.screen_capture"] == 0
+    assert disp2["objects_to_delete_count"] == 2
+
+    disp1 = plan_moment_purge(warehouse, device=DEVICE, captured_at=MOMENT, display_index=1)
+    assert disp1["state"] == "full_moment"
+    assert disp1["display_index"] == 1
+    assert disp1["counts"]["base_screen_timelapse.screenshots"] == 1
+    assert disp1["counts"]["base_screen_timelapse.accessibility_trees"] == 1
+    assert disp1["counts"]["derived_screen_timelapse.descriptions"] == 2
+    assert disp1["counts"]["timeline.events.screen_capture"] == 1
+    assert disp1["objects_to_delete_count"] == 2
+
+
+def test_purge_cli_main_runs_read_only_plan_and_refuses_writes(warehouse, capsys, monkeypatch) -> None:
+    import personal_data_warehouse.screen_timelapse_purge as purge_mod
+
+    _seed_moments(warehouse)
+    _seed_run(warehouse, MOMENT, 1)
+    _sync_timeline(warehouse)
+
+    write_refused = False
+    real_plan = purge_mod.plan_moment_purge
+
+    def _plan_asserting_read_only(wh, **kwargs):
+        nonlocal write_refused
+        with pytest.raises(psycopg2.errors.ReadOnlySqlTransaction):
+            wh._command("DELETE FROM @screen_timelapse_screenshots")
+        write_refused = True
+        return real_plan(wh, **kwargs)
+
+    monkeypatch.setattr(purge_mod, "plan_moment_purge", _plan_asserting_read_only)
+    rc = purge_cli_main(
+        [
+            "--device",
+            DEVICE,
+            "--captured-at",
+            MOMENT.isoformat(),
+            "--database-url",
+            _postgres_url(),
+            "--schema",
+            warehouse.schema_namespace,
+            "--format",
+            "json",
+        ]
+    )
+    assert rc == 0
+    assert write_refused is True
+
+    stdout = capsys.readouterr().out
+    assert LEAKED_TEXT not in stdout
+    payload = json.loads(stdout)
+    assert payload["mode"] == "dry_run"
+    assert payload["state"] == "full_moment"
+    assert payload["counts"]["base_screen_timelapse.screenshots"] == 2
+    assert payload["objects_to_delete_count"] == 3
+
+    # Every seeded row remains untouched after the CLI returns.
+    assert _count(warehouse, "screen_timelapse_screenshots", MOMENT) == 2
+    assert _count(warehouse, "screen_timelapse_accessibility_trees", MOMENT) == 1
+    assert _count(warehouse, "screen_timelapse_descriptions", MOMENT) == 3
+
+    with pytest.raises(SystemExit) as exc:
+        purge_cli_main(["--device", DEVICE, "--captured-at", MOMENT.isoformat(), "--apply"])
+    assert exc.value.code == 2

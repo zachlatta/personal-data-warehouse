@@ -13,6 +13,7 @@ window is read, and that a failure or a new prompt does not lose a frame.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 import gzip
 from io import BytesIO
@@ -21,8 +22,9 @@ import json
 from PIL import Image
 import pytest
 
-from personal_data_warehouse.agent_runner import AgentRunRequest, AgentRunResult
+from personal_data_warehouse.agent_runner import AgentRunEvent, AgentRunRequest, AgentRunResult
 from personal_data_warehouse.file_attachment_enrichment import sniff_content_type
+from personal_data_warehouse.objectstore.base import StoredObject
 from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.screen_timelapse_enrichment import (
     SCREEN_DESCRIPTION_PROMPT_VERSION,
@@ -30,6 +32,7 @@ from personal_data_warehouse.screen_timelapse_enrichment import (
     ScreenTimelapseEnrichmentRunner,
     accessibility_tree_text,
     backfill_accessibility_tree_text,
+    backfill_screen_timelapse_previews,
     load_screen_description_candidates,
     screen_description_schema,
 )
@@ -860,6 +863,73 @@ def test_active_frame_writes_preview_jpeg_and_backfill_fills_older_active_frames
     assert active_after["sha-old-active"]["preview_storage_file_id"] == "fid-prev-2"
 
 
+class PurgingStore(FakeStore):
+    """Stores what it is given, and loses the frame to a purge just before."""
+
+    def __init__(self, warehouse, objects: dict[str, bytes]) -> None:
+        super().__init__(objects)
+        self.warehouse = warehouse
+
+    def put_file(self, *, path, object_key, **_):
+        for relation in ("@screen_timelapse_screenshots", "@screen_timelapse_descriptions"):
+            self.warehouse._command(f"DELETE FROM {relation}")
+        self.objects["preview"] = path.read_bytes()
+        return StoredObject(storage_backend="google_drive", storage_key=object_key, storage_file_id="preview", storage_url="")
+
+    def delete_object(self, ref) -> None:
+        del self.objects[ref["storage_file_id"]]
+
+
+def test_a_frame_purged_while_it_was_read_leaves_nothing_of_it(warehouse) -> None:
+    """The agent read the frame before the purge and answered after it."""
+
+    class PurgedMeanwhile(FakeAgent):
+        def run(self, request):
+            result = super().run(request)
+            warehouse._command("DELETE FROM @screen_timelapse_screenshots")
+            event = AgentRunEvent(1, "stdout", "agent_message", {}, "see you at 6", NOW)
+            return replace(result, events=[event])
+
+    warehouse.ensure_agent_tables()
+    _screenshot(warehouse, "phone", NOW, sha="sha-mail", file_id="fid-mail")
+    agent = PurgedMeanwhile()
+    _runner(warehouse, FakeStore({"fid-mail": MAIL}), agent).sync(limit=5)
+
+    assert warehouse._query("SELECT count(*) FROM @screen_timelapse_descriptions") == [(0,)]
+    # The run itself stays on record, without what it read.
+    assert warehouse._query("SELECT run_id, status, final_output_json, error FROM @agent_runs") == [
+        (agent.requests[0].run_id, "completed", "{}", "")
+    ]
+    assert warehouse._query("SELECT count(*) FROM @agent_run_events") == [(0,)]
+
+
+def test_a_preview_made_during_a_purge_is_deleted(warehouse) -> None:
+    warehouse.ensure_agent_tables()
+    _screenshot(warehouse, "laptop", NOW, sha="sha-mail", file_id="fid-mail", mime="image/heic")
+    store = PurgingStore(warehouse, {"fid-mail": MAIL})
+    _runner(warehouse, store, FakeAgent()).sync(limit=5)
+    assert set(store.objects) == {"fid-mail"}
+
+    # The same for the backfill of an older frame's preview.
+    _screenshot(warehouse, "laptop", NOW, sha="sha-mail", file_id="fid-mail", mime="image/heic")
+    warehouse.insert_screen_timelapse_descriptions(
+        [
+            {
+                "device": "laptop",
+                "captured_at": NOW,
+                "display_index": 1,
+                "prompt_version": SCREEN_DESCRIPTION_PROMPT_VERSION,
+                "content_sha256": "sha-mail",
+                "status": "completed",
+                "screen_state": "active",
+                "created_at": NOW,
+            }
+        ]
+    )
+    assert backfill_screen_timelapse_previews(warehouse, store, limit=5, logger=Logger()) == 0
+    assert set(store.objects) == {"fid-mail"}
+
+
 def test_screen_capture_and_photo_mask_credentials_and_cards_in_timeline_and_chunks(warehouse) -> None:
     from personal_data_warehouse.search_index import SearchChunkBuilder
     from personal_data_warehouse.timeline import TIMELINE_ADAPTERS, TimelineSyncEngine
@@ -967,3 +1037,230 @@ def test_screen_capture_and_photo_mask_credentials_and_cards_in_timeline_and_chu
         chunk_text = " ".join(c["text"] for c in chunks)
         assert fake_secret not in chunk_text
         assert fake_card not in chunk_text
+
+
+class _InMemoryEnrichmentWarehouse:
+    """Minimal in-memory warehouse double for unit-only claim and ordering tests."""
+
+    def __init__(self, *, frame_exists: bool = True, fail_on_insert_description: bool = False) -> None:
+        self.frame_exists = frame_exists
+        self.fail_on_insert_description = fail_on_insert_description
+        self.calls: list[str] = []
+        self.claims: dict[tuple[str, str, str], dict[str, object]] = {}
+        self.agent_runs: dict[str, dict[str, object]] = {}
+        self.descriptions: list[dict[str, object]] = []
+
+    def _query(self, sql: str, params=()):
+        if "preview_storage_file_id" in sql:
+            fid = params[0]
+            return [(1,)] if any(d.get("preview_storage_file_id") == fid for d in self.descriptions) else []
+        return []
+
+    def _query_dicts(self, sql: str, params=()):
+        return []
+
+    def load_completed_agent_run_for_subject(self, *, task_type: str, subject_id: str, prompt_version: str):
+        for run in self.agent_runs.values():
+            if (
+                run.get("status") == "completed"
+                and run.get("task_type") == task_type
+                and run.get("subject_id") == subject_id
+                and run.get("prompt_version") == prompt_version
+            ):
+                return dict(run)
+        return None
+
+    def load_completed_agent_run(self, run_id: str):
+        run = self.agent_runs.get(run_id)
+        if run and run.get("status") == "completed":
+            return dict(run)
+        return None
+
+    def has_active_ai_processing_claim_for_subject(
+        self, *, task_type: str, prompt_version: str, subject_id: str, now: datetime, exclude_content_sha256: str
+    ) -> bool:
+        return False
+
+    def claim_ai_processing(
+        self,
+        *,
+        content_sha256: str,
+        task_type: str,
+        prompt_version: str,
+        run_id: str,
+        subject_id: str,
+        claimed_at: datetime,
+        lease_seconds: int,
+        reopen_completed_run_id: str | None = None,
+    ) -> dict[str, object]:
+        self.calls.append("claim_ai_processing")
+        key = (content_sha256, task_type, prompt_version)
+        existing = self.claims.get(key)
+        if existing is not None:
+            can_reclaim = (
+                existing["status"] == "failed"
+                or (existing["status"] == "in_progress" and existing["expires_at"] <= claimed_at)
+                or (existing["status"] == "completed" and existing["run_id"] == reopen_completed_run_id)
+            )
+            if not can_reclaim:
+                return {"acquired": False, "claim": dict(existing), "prior_run_id": "", "prior_status": ""}
+            prior_run_id = str(existing["run_id"])
+            prior_status = str(existing["status"])
+        else:
+            prior_run_id = ""
+            prior_status = ""
+        row = {
+            "content_sha256": content_sha256,
+            "task_type": task_type,
+            "prompt_version": prompt_version,
+            "status": "in_progress",
+            "run_id": run_id,
+            "subject_id": subject_id,
+            "claimed_at": claimed_at,
+            "expires_at": claimed_at + timedelta(seconds=lease_seconds),
+        }
+        self.claims[key] = row
+        return {"acquired": True, "claim": dict(row), "prior_run_id": prior_run_id, "prior_status": prior_status}
+
+    def insert_screen_timelapse_agent_run(self, run, *, events, tool_calls, frame):
+        self.calls.append("insert_screen_timelapse_agent_run")
+        row = dict(run)
+        kept = self.frame_exists
+        if not kept:
+            row["final_output_json"] = "{}"
+            row["error"] = ""
+        self.agent_runs[str(row["run_id"])] = row
+        return kept
+
+    def insert_screen_timelapse_descriptions(self, rows):
+        self.calls.append("insert_screen_timelapse_descriptions")
+        if self.fail_on_insert_description:
+            raise RuntimeError("simulated insert failure")
+        if not self.frame_exists:
+            return 0
+        self.descriptions.extend(dict(r) for r in rows)
+        return len(rows)
+
+    def complete_ai_processing_claim(self, *, content_sha256: str, task_type: str, prompt_version: str, run_id: str, completed_at: datetime) -> None:
+        self.calls.append("complete_ai_processing_claim")
+        key = (content_sha256, task_type, prompt_version)
+        if key in self.claims:
+            self.claims[key]["status"] = "completed"
+            self.claims[key]["run_id"] = run_id
+
+    def fail_ai_processing_claim(self, *, content_sha256: str, task_type: str, prompt_version: str, run_id: str, error: str, updated_at: datetime) -> None:
+        self.calls.append("fail_ai_processing_claim")
+        key = (content_sha256, task_type, prompt_version)
+        if key in self.claims and self.claims[key]["status"] == "in_progress" and self.claims[key]["run_id"] == run_id:
+            self.claims[key]["status"] = "failed"
+
+    def release_ai_processing_claim(self, *, content_sha256: str, task_type: str, prompt_version: str, run_id: str) -> None:
+        self.calls.append("release_ai_processing_claim")
+        key = (content_sha256, task_type, prompt_version)
+        if key in self.claims and self.claims[key]["run_id"] == run_id:
+            del self.claims[key]
+
+
+def _unit_candidate(*, device: str = "device-a", captured_at: datetime = NOW, sha: str = "sha-same", mime: str = "image/png") -> dict[str, object]:
+    return {
+        "device": device,
+        "captured_at": captured_at,
+        "display_index": 1,
+        "source_filename": "frame.png",
+        "content_sha256": sha,
+        "mime_type": mime,
+        "storage_backend": "google_drive",
+        "storage_key": "k",
+        "storage_file_id": "fid-1",
+        "storage_url": "",
+        "tree_sha256": "",
+        "tree_content_text": "",
+    }
+
+
+def test_unit_purged_completed_claim_does_not_skip_identical_frame_forever() -> None:
+    """A completed claim whose run was emptied to '{}' by a purge must not block a later identical frame."""
+    from personal_data_warehouse.screen_timelapse_enrichment import screen_description_claim_checksum
+
+    wh = _InMemoryEnrichmentWarehouse()
+    claim_key = screen_description_claim_checksum(content_sha256="sha-same", tree_sha256="")
+    wh.claims[(claim_key, SCREEN_DESCRIPTION_TASK_TYPE, SCREEN_DESCRIPTION_PROMPT_VERSION)] = {
+        "content_sha256": claim_key,
+        "task_type": SCREEN_DESCRIPTION_TASK_TYPE,
+        "prompt_version": SCREEN_DESCRIPTION_PROMPT_VERSION,
+        "status": "completed",
+        "run_id": "run-purged-earlier",
+        "subject_id": "device-a/2026-10-24T13:00:00+00:00/1",
+        "claimed_at": NOW - timedelta(hours=1),
+        "expires_at": NOW,
+    }
+    wh.agent_runs["run-purged-earlier"] = {
+        "run_id": "run-purged-earlier",
+        "provider": "codex",
+        "model": "fake-model",
+        "task_type": SCREEN_DESCRIPTION_TASK_TYPE,
+        "subject_id": "device-a/2026-10-24T13:00:00+00:00/1",
+        "prompt_version": SCREEN_DESCRIPTION_PROMPT_VERSION,
+        "status": "completed",
+        "final_output_json": "{}",
+        "error": "",
+    }
+    agent = FakeAgent()
+    runner = _runner(wh, FakeStore({"fid-1": MAIL}), agent)
+
+    row, paid = runner._describe(_unit_candidate())
+
+    assert row is not None, "later identical frame was skipped forever because purged run left a completed claim"
+    assert paid is True
+    assert len(agent.requests) == 1
+    assert len(wh.descriptions) == 1
+
+
+def test_unit_in_flight_purge_releases_claim_so_later_identical_frame_is_described() -> None:
+    """If a frame is purged while an agent run or preview upload is in flight, its claim must not be marked completed."""
+    wh = _InMemoryEnrichmentWarehouse(frame_exists=True)
+
+    class _PurgeDuringPreviewStore(FakeStore):
+        def put_file(self, *, path, object_key, **_):
+            wh.frame_exists = False
+            self.objects["preview-1"] = path.read_bytes()
+            return StoredObject(storage_backend="google_drive", storage_key=object_key, storage_file_id="preview-1", storage_url="")
+
+        def delete_object(self, ref) -> None:
+            self.objects.pop(ref["storage_file_id"], None)
+
+    store = _PurgeDuringPreviewStore({"fid-1": MAIL})
+    agent = FakeAgent()
+    runner = _runner(wh, store, agent)
+
+    row, paid = runner._describe(_unit_candidate(captured_at=NOW, mime="image/heic"))
+
+    assert row is None
+    assert paid is False
+    assert "preview-1" not in store.objects
+    assert "complete_ai_processing_claim" not in wh.calls
+
+    # A later frame with identical bytes arrives and must be described cleanly.
+    wh.frame_exists = True
+    later_row, later_paid = runner._describe(_unit_candidate(captured_at=NOW + timedelta(minutes=2), mime="image/png"))
+    assert later_row is not None
+    assert later_paid is True
+    assert len(agent.requests) == 2
+
+
+def test_unit_describe_completes_claim_strictly_after_storing_description() -> None:
+    """Preserve write ordering: complete_ai_processing_claim runs only after insert_screen_timelapse_descriptions."""
+    wh = _InMemoryEnrichmentWarehouse(frame_exists=True)
+    runner = _runner(wh, FakeStore({"fid-1": MAIL}), FakeAgent())
+
+    row, paid = runner._describe(_unit_candidate())
+    assert row is not None and paid is True
+    assert wh.calls.index("insert_screen_timelapse_descriptions") < wh.calls.index("complete_ai_processing_claim")
+
+    # If storing the description fails, the claim must fail, never complete.
+    wh_fail = _InMemoryEnrichmentWarehouse(frame_exists=True, fail_on_insert_description=True)
+    runner_fail = _runner(wh_fail, FakeStore({"fid-1": MAIL}), FakeAgent())
+    with pytest.raises(RuntimeError, match="simulated insert failure"):
+        runner_fail._describe(_unit_candidate())
+    assert "complete_ai_processing_claim" not in wh_fail.calls
+    assert "fail_ai_processing_claim" in wh_fail.calls

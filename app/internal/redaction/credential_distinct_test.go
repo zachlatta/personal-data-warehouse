@@ -1,4 +1,4 @@
-package server
+package redaction
 
 import (
 	"bytes"
@@ -184,7 +184,7 @@ func TestConversationBatchMasksGeneratedDistinctCredentials(t *testing.T) {
 		lines = append(lines, `{"type":"user","message":{"content":[{"type":"tool_result","content":`+content+`}]}}`)
 		wants = append(wants, `{"type":"user","message":{"content":[{"type":"tool_result","content":`+testJSONQuote(redactCredentials(item.input))+`}]}}`)
 	}
-	batch, err := redactConversationBatch(conversationTestBatch(strings.Join(lines, "\n")), 1<<22)
+	batch, err := ConversationBatch(conversationTestBatch(strings.Join(lines, "\n")), 1<<22)
 	if err != nil {
 		t.Fatal(err)
 	}

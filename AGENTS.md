@@ -180,7 +180,8 @@ have a part nothing readable measures: the audit reads "not graded" there and na
   nothing read, answered or muted alerts. *Held up by* `marts_ops.notification_health`.
 - **C27 — nothing private is in this public repo**: no secrets, other people's names or personal
   data, in files or commits. *Held up by* a credential scan and `tests/test_no_agent_output_tracked.py`.
-- **C28 — screen captures keep no incognito tabs or secrets.** *Held up by* the frame readings.
+- **C28 — screen captures keep no incognito tabs or secrets.** *Held up by* the app's check before it
+  stores one (`TestScreenTimelapseIngestStoresNothingOfAScreenshotThatShowsASecret`) and the frame readings.
 - **C29 — PDW is an archive: the original app may not exist later.** Each source keeps its full
   history and original files. *Held up by* the stored-file counts in `marts_files.attachments`.
 - **C30 — everything runs through PDW**: agents sign in only to PDW and reach every connected tool

@@ -40,6 +40,12 @@ matched to exactly goes up with a red box over it and the card's other fields
 withheld: recorded, never sent, until the file is edited. Files are sent
 exactly as written otherwise.
 
+A moment that shows a password, a token or a login code is withheld whole. Its
+tree is checked here, before anything is sent; the app then reads the text in
+each screenshot and refuses one that shows a secret or that it cannot check,
+storing nothing. A withheld file stays on this device, --delete-after-upload
+or not, and is asked about again only once it is edited.
+
 FLAGS
   --sources SPEC          Comma-separated device=folder pairs: whose screen each
                           folder holds. Overrides SCREEN_TIMELAPSE_SOURCES.
@@ -54,8 +60,7 @@ FLAGS
   --max-edge PX           Maximum long edge in pixels for --compress-png
                           (default 0: keep native screen resolution).
   --delete-after-upload   Unlink each local file after the server acknowledges
-                          it (never unlinks a screenshot withheld by the card
-                          guard).
+                          it (never unlinks a withheld file).
   --wifi-only             On Android, defer uploads when the active default
                           network is not Wi-Fi (exits 0 so frames wait on disk).
   --settle-age D          How long a file must sit unmodified before it is sent

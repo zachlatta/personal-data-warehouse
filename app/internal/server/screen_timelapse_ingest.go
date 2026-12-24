@@ -1,14 +1,12 @@
 package server
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"path"
@@ -18,16 +16,21 @@ import (
 	"time"
 
 	pdwauth "github.com/zachlatta/personal-data-warehouse/app/internal/auth"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/axtree"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/ingestclient"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/objectstore"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/screenguard"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/timelapsefiles"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
 // screenTimelapseFileEndpoint receives one screen timelapse file per request:
 // a periodic whole-screen image or the accessibility tree of the same moment,
-// exactly as the capture loop wrote it. The app stores the bytes AND writes the
-// file's row before it answers, so there is no inbox for a second process to
+// exactly as the capture loop wrote it. A file that shows a password, a token or
+// a login code, or that cannot be checked for one, is answered "withheld" and
+// leaves nothing behind (internal/screenguard). Otherwise the app stores the
+// bytes AND writes the file's row before it answers, so there is no inbox for a second process to
 // promote: every row is determined by one file (its name says device-local
 // time, display and kind), and the row and the bytes land together or the
 // client sends the file again.
@@ -59,29 +62,14 @@ type screenTimelapseRow struct {
 	IngestedAt     time.Time
 }
 
-// screenTimelapseTreeTextMaxBytes bounds a tree's inline copy. Measured
-// 2026-10-24 a tree is 19-133 KB of text; the bound only stops a gzip bomb.
-const screenTimelapseTreeTextMaxBytes = 8 << 20
-
 // screenTimelapseTreeText is an accessibility tree as text, so it can be read
 // with SQL beside the stored object: the Mac's and the Pixel's are gzipped,
 // the iPhone's is plain JSON. Postgres text holds neither NUL nor invalid
 // UTF-8, so those are replaced (as Python's decode(errors="replace") does).
-// Undecodable gzip yields "" and the stored bytes stay the record.
 func screenTimelapseTreeText(body []byte) (string, error) {
-	content := body
-	if len(body) >= 2 && body[0] == 0x1f && body[1] == 0x8b {
-		reader, err := gzip.NewReader(bytes.NewReader(body))
-		if err != nil {
-			return "", err
-		}
-		defer reader.Close()
-		content, err = io.ReadAll(io.LimitReader(reader, screenTimelapseTreeTextMaxBytes))
-		if err != nil {
-			return "", err
-		}
-	} else if len(content) > screenTimelapseTreeTextMaxBytes {
-		content = content[:screenTimelapseTreeTextMaxBytes]
+	content, _, err := axtree.Text(body)
+	if err != nil {
+		return "", err
 	}
 	text := strings.ToValidUTF8(string(content), "\uFFFD")
 	return strings.ReplaceAll(text, "\x00", "\uFFFD"), nil
@@ -95,11 +83,33 @@ type screenTimelapseRowWriter interface {
 type screenTimelapseIngestService struct {
 	store    objectstore.ObjectStore
 	rows     screenTimelapseRowWriter
+	guard    screenImageGuard
 	signer   *pdwauth.Service
 	maxBytes int64
 	timeout  time.Duration
 	now      func() time.Time
 	logger   *slog.Logger
+}
+
+// screenImageGuard says what secrets an image of a screen shows
+// (screenguard.Guard). An error means it could not be checked.
+type screenImageGuard interface {
+	CheckImage(ctx context.Context, content []byte, mimeType string) ([]screenguard.Kind, error)
+}
+
+// screenGuardParallel is how many screens the app reads the text of at once:
+// each costs a CPU for a second or several, on a host with 28.
+const screenGuardParallel = 4
+
+// checkScreen names what a file shows that may not be stored.
+func (svc *screenTimelapseIngestService) checkScreen(ctx context.Context, kind timelapsefiles.Kind, body []byte, mimeType string) ([]screenguard.Kind, error) {
+	if kind == timelapsefiles.AccessibilityTree {
+		return screenguard.ScanTree(body), nil
+	}
+	if svc.guard == nil {
+		return nil, screenguard.ErrUnavailable
+	}
+	return svc.guard.CheckImage(ctx, body, mimeType)
 }
 
 func (svc *screenTimelapseIngestService) handler() http.Handler {
@@ -140,10 +150,9 @@ func (svc *screenTimelapseIngestService) handler() http.Handler {
 		if timeout <= 0 {
 			timeout = 30 * time.Second
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), timeout)
-		defer cancel()
-
-		existing, found, err := svc.rows.existing(ctx, row.Kind, row.Device, row.CapturedAt, row.DisplayIndex)
+		lookupCtx, cancelLookup := context.WithTimeout(r.Context(), timeout)
+		defer cancelLookup()
+		existing, found, err := svc.rows.existing(lookupCtx, row.Kind, row.Device, row.CapturedAt, row.DisplayIndex)
 		if err != nil {
 			svc.logger.ErrorContext(r.Context(), "screen timelapse row lookup failed", "error", err)
 			http.Error(w, "warehouse error", http.StatusBadGateway)
@@ -151,6 +160,12 @@ func (svc *screenTimelapseIngestService) handler() http.Handler {
 		}
 		if found && existing.SHA256 == sha {
 			writeScreenTimelapseResponse(w, existing.Stored, true)
+			return
+		}
+		// Nothing below runs for a screen that shows a secret, or for one that
+		// could not be checked.
+		kinds, err := svc.checkScreen(r.Context(), row.Kind, body, row.MimeType)
+		if screenRefused(w, r, svc.logger, kinds, err, "device", row.Device, "kind", row.Kind, "captured_at", row.CapturedAt) {
 			return
 		}
 		stored, err := svc.store.PutFile(r.Context(), objectstore.PutFileInput{
@@ -179,6 +194,8 @@ func (svc *screenTimelapseIngestService) handler() http.Handler {
 			}
 			row.ContentText = text
 		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		defer cancel()
 		if err := svc.rows.upsert(ctx, row); err != nil {
 			// The bytes are stored but the row is not: answer an error so the
 			// client sends the file again (an orphaned Drive object, never a
@@ -190,6 +207,44 @@ func (svc *screenTimelapseIngestService) handler() http.Handler {
 		svc.logger.InfoContext(r.Context(), "screen timelapse file stored", "device", row.Device, "kind", row.Kind, "captured_at", row.CapturedAt, "bytes", len(body))
 		writeScreenTimelapseResponse(w, stored, false)
 	})
+}
+
+// screenRefused answers for a screen that may not be stored, and reports
+// whether it did. One the guard could not check is a 503: the client sends it
+// again. One that shows a secret is a 200 {"withheld": true, "reasons": [...]}
+// for clients that advertise withheld support (X-PDW-Withheld-Support: 1), in
+// kinds and never in text, because the client must not send it again. Clients
+// without that header (older --delete-after-upload binaries) receive a
+// non-retryable 422 with no secret text so they stop without deleting or
+// recording the file as uploaded.
+func screenRefused(w http.ResponseWriter, r *http.Request, logger *slog.Logger, kinds []screenguard.Kind, err error, attrs ...any) bool {
+	if err != nil {
+		if errors.Is(err, screenguard.ErrBusy) {
+			logger.WarnContext(r.Context(), "screen guard busy; nothing stored", append(attrs, "error", err)...)
+			w.Header().Set("Retry-After", "5")
+			http.Error(w, "the screen guard is busy; try again shortly", http.StatusServiceUnavailable)
+			return true
+		}
+		logger.ErrorContext(r.Context(), "screen not checked; nothing stored", append(attrs, "error", err)...)
+		http.Error(w, "the screen guard could not check this file; nothing was stored", http.StatusServiceUnavailable)
+		return true
+	}
+	if len(kinds) == 0 {
+		return false
+	}
+	if strings.TrimSpace(r.Header.Get(ingestclient.WithheldSupportHeader)) != ingestclient.WithheldSupportValue {
+		logger.InfoContext(r.Context(), "screen withheld; client lacks withheld support", append(attrs, "reasons", kinds)...)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"error": "screen capture withheld; upgrade pdw client to handle withheld responses",
+		})
+		return true
+	}
+	logger.InfoContext(r.Context(), "screen withheld", append(attrs, "reasons", kinds)...)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"withheld": true, "reasons": kinds})
+	return true
 }
 
 func writeScreenTimelapseResponse(w http.ResponseWriter, stored objectstore.StoredObject, skipped bool) {

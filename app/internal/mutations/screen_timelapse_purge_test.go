@@ -92,6 +92,8 @@ func TestScreenTimelapsePurgeRefusesAMomentThatMatchesNothing(t *testing.T) {
 		{"a display the moment lacks", 3, screenTimelapseMoment{Tree: tree}, "no display 3"},
 		{"a moment with screenshots", 0, screenTimelapseMoment{Screenshots: shot}, ""},
 		{"a tree whose screenshot already went", 0, screenTimelapseMoment{Tree: tree}, ""},
+		{"a purged moment whose agent run still holds text", 0, screenTimelapseMoment{AgentRuns: 1}, ""},
+		{"a purged moment whose claim still exists", 0, screenTimelapseMoment{AgentClaims: 1}, ""},
 	} {
 		err := screenTimelapsePurgeMatches(screenTimelapsePurgeTarget{Device: "laptop", CapturedAt: at, DisplayIndex: tc.display}, tc.moment)
 		if tc.want == "" && err != nil {
@@ -99,6 +101,20 @@ func TestScreenTimelapsePurgeRefusesAMomentThatMatchesNothing(t *testing.T) {
 		}
 		if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Fatalf("%s: err = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+// The prefix must be the one screen_timelapse_enrichment.py writes, or a purge
+// finds no run (the Python side of this is pinned by the isolated test below).
+func TestScreenTimelapseRunSubjectPrefixIsPythonsIsoformat(t *testing.T) {
+	at := time.Date(2026, 10, 25, 14, 3, 0, 0, time.UTC)
+	for want, target := range map[string]screenTimelapsePurgeTarget{
+		"laptop/2026-10-25T14:03:00+00:00/":        {Device: "laptop", CapturedAt: at},
+		"laptop/2026-10-25T14:03:00.250000+00:00/": {Device: "laptop", CapturedAt: at.Add(250 * time.Millisecond)},
+	} {
+		if got := screenTimelapseRunSubjectPrefix(target); got != want {
+			t.Fatalf("prefix = %q, want %q", got, want)
 		}
 	}
 }
@@ -126,7 +142,7 @@ func TestScreenTimelapsePurgePreviewNamesTheTimelineEventOnlyWithDisplayOne(t *t
 // 2026-10-25T14:03:00Z, displays 1 and 2, a tree, readings; a neighbour at
 // 14:04 with display 2's bytes). Refuses a
 // moment that matches nothing, proposes the real one, checks the preview
-// carries ids and no text, and approves it through the review API, leaving
+// carries ids and no text, counts the run that read it, and approves it through the review API, leaving
 // the row for the real Python worker.
 func TestScreenTimelapsePurgeProposalReviewApproval(t *testing.T) {
 	url := os.Getenv("PDW_SCREEN_TIMELAPSE_PURGE_TEST_URL")
@@ -176,6 +192,10 @@ func TestScreenTimelapsePurgeProposalReviewApproval(t *testing.T) {
 	}
 	if mapFromAny(preview["accessibility_tree"])["storage_file_id"] != "drive-tree" || preview["removes_timeline"] != true {
 		t.Fatalf("preview = %#v", preview)
+	}
+	// One run read display 1 and still holds its output.
+	if int64FromAny(preview["agent_runs"]) != 1 {
+		t.Fatalf("preview agent_runs = %#v", preview["agent_runs"])
 	}
 	if int64FromAny(preview["descriptions"]) != 3 || int64FromAny(preview["same_content_frames"]) != 1 {
 		t.Fatalf("preview counts = %#v", preview)

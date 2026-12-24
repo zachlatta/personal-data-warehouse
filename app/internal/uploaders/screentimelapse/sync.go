@@ -7,8 +7,11 @@
 // internal/timelapsefiles), so the uploader's whole job is: find each settled
 // capture file, send it once, and remember that it was acknowledged. The app
 // stores the bytes and writes the row in the same request. The one exception
-// to "exactly as written" is the card guard (redact.go): a moment whose tree
-// holds a card number is sent redacted or withheld.
+// to "exactly as written" is the guards. A moment whose tree holds a card
+// number is sent redacted or withheld (redact.go). A moment whose tree shows a
+// password, a token or a login code is withheld whole (internal/screenguard),
+// and so is one whose pixels do: the app reads the text in every image before
+// it stores it, and answers "withheld" for one that shows a secret.
 package screentimelapse
 
 import (
@@ -25,6 +28,7 @@ import (
 	"time"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/ingestclient"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/screenguard"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/timelapsefiles"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/common"
 )
@@ -108,8 +112,8 @@ func OpenState(path string) (*State, error) {
 func (s *State) Close() error { return s.db.Close() }
 
 // ackRecord is what the ledger holds for one path. contentSHA256 is the sha
-// of the bytes the app acknowledged, or withheldMarker for a file that was
-// deliberately never sent.
+// of the bytes the app acknowledged, or a withheld marker for a file that is
+// deliberately not in the warehouse.
 type ackRecord struct {
 	size, mtimeNS int64
 	contentSHA256 string
@@ -119,10 +123,24 @@ func (a ackRecord) matches(c candidate) bool {
 	return a.size == c.size && a.mtimeNS == c.modified.UnixNano()
 }
 
-// withheldMarker stands in for the sha of a screenshot the card guard
-// withheld: recorded at the file's size and mtime, so it is not considered
-// again until it changes.
-const withheldMarker = "withheld: " + cardReason
+// A withheld marker stands in for the sha of a file a guard withheld, and says
+// why: recorded at the file's size and mtime, so it is not considered again
+// until it changes.
+const withheldPrefix = "withheld: "
+
+func (a ackRecord) withheld() bool { return strings.HasPrefix(a.contentSHA256, withheldPrefix) }
+
+// withheldSecret is a file withheld for a secret on the screen, not for a card
+// number: the moment's other files may show it too.
+func (a ackRecord) withheldSecret() bool {
+	return a.withheld() && a.contentSHA256 != withheldPrefix+cardReason
+}
+
+// withheldFile is a file that is not to reach the warehouse, and why.
+type withheldFile struct {
+	c      *candidate
+	reason string
+}
 
 func (s *State) acknowledged() (map[string]ackRecord, error) {
 	rows, err := common.Query(s.db.DB, "SELECT path, size_bytes, mtime_ns, content_sha256 FROM acknowledged")
@@ -164,7 +182,7 @@ type Summary struct {
 	Unsettled  int // recognised, but still too young to send
 	Held       int // settled, waiting for its moment's tree to settle
 	Redacted   int // sent with its card number replaced or boxed out
-	Withheld   int // a screenshot of a card moment the box could not cover
+	Withheld   int // kept out of the warehouse by a guard, here or in the app
 	Remaining  int // waiting for a later run (the limit)
 	Deferred   bool
 }
@@ -204,9 +222,9 @@ type candidate struct {
 	modified   time.Time
 	capturedAt time.Time
 	settled    bool
-	// editedWithheld: the guard withheld this file, and it has changed
-	// since. The edit (a manual redaction) is the human review, so it is
-	// sent as it now is, without a scan.
+	// editedWithheld: a guard withheld this file, and it has changed since.
+	// The edit (a manual redaction) is the human review, so it is sent as it
+	// now is, without a scan here. The app still reads it.
 	editedWithheld bool
 }
 
@@ -248,16 +266,23 @@ func (m *moment) ready(now time.Time, settle, noTreeWait time.Duration) bool {
 	return true
 }
 
-func (m *moment) hasPreviouslyWithheld(acknowledged map[string]ackRecord) bool {
-	for _, c := range m.screenshots {
+// previouslyWithheld is whether an earlier run withheld a file of this moment
+// that has not changed since, and whether a secret was the reason.
+func (m *moment) previouslyWithheld(acknowledged map[string]ackRecord) (withheld, secret bool) {
+	files := m.screenshots
+	if m.tree != nil {
+		files = append(files[:len(files):len(files)], m.tree)
+	}
+	for _, c := range files {
 		if indexOf(m.pending, c) >= 0 {
 			continue
 		}
-		if ack, ok := acknowledged[c.path]; ok && ack.contentSHA256 == withheldMarker {
-			return true
+		if ack, ok := acknowledged[c.path]; ok && ack.withheld() {
+			withheld = true
+			secret = secret || ack.withheldSecret()
 		}
 	}
-	return false
+	return withheld, secret
 }
 
 // outgoing is one file to send and the bytes to send for it.
@@ -339,7 +364,7 @@ func (r *Runner) Sync() (Summary, error) {
 			if ok && ack.matches(*c) {
 				continue
 			}
-			c.editedWithheld = ok && ack.contentSHA256 == withheldMarker
+			c.editedWithheld = ok && ack.withheld()
 			m.pending = append(m.pending, c)
 		}
 	}
@@ -385,19 +410,32 @@ func (r *Runner) Sync() (Summary, error) {
 	}
 	left := files
 	for _, m := range ready {
-		sends, withheld, err := r.judgeMoment(m)
+		previously, previousSecret := m.previouslyWithheld(acknowledged)
+		sends, withheld, err := r.judgeMoment(m, previousSecret)
 		if err != nil {
 			summary.Remaining += left
 			return summary, err
 		}
-		for _, c := range withheld {
-			if err := r.State.acknowledge(c, withheldMarker, now); err != nil {
+		for _, w := range withheld {
+			if err := r.State.acknowledge(w.c, withheldPrefix+w.reason, now); err != nil {
 				return summary, err
 			}
 			summary.Withheld++
 			left--
 		}
+		appWithheld := ""
 		for _, out := range sends {
+			if appWithheld != "" {
+				// A file of this moment showed a secret; the rest may show it
+				// too, in a form the app would not recognise.
+				if err := r.State.acknowledge(out.c, withheldPrefix+appWithheld, now); err != nil {
+					return summary, err
+				}
+				r.Logger.Warningf("Withholding %s: its moment shows %s", out.c.path, appWithheld)
+				summary.Withheld++
+				left--
+				continue
+			}
 			stored, err := r.Client.UploadScreenTimelapseFile(out.content, ingestclient.ScreenTimelapseFile{
 				Device:         out.c.source.Device,
 				SourceFilename: out.filename,
@@ -407,6 +445,16 @@ func (r *Runner) Sync() (Summary, error) {
 			if err != nil {
 				summary.Remaining += left
 				return summary, fmt.Errorf("upload %s: %w", out.c.path, err)
+			}
+			if len(stored.Withheld) > 0 {
+				appWithheld = strings.Join(stored.Withheld, ", ")
+				if err := r.State.acknowledge(out.c, withheldPrefix+appWithheld, now); err != nil {
+					return summary, err
+				}
+				r.Logger.Warningf("Withheld by the app, nothing stored: %s shows %s", out.c.path, appWithheld)
+				summary.Withheld++
+				left--
+				continue
 			}
 			if err := r.State.acknowledge(out.c, sha256Hex(out.content), now); err != nil {
 				return summary, err
@@ -425,10 +473,10 @@ func (r *Runner) Sync() (Summary, error) {
 			}
 		}
 		// Only unlink a moment's files once every send in the moment has
-		// succeeded and no screenshot is withheld, unlinking screenshots
+		// succeeded and no file of it is withheld, unlinking screenshots
 		// before the accessibility tree so a failed screenshot upload never
 		// loses the tree needed to box out card numbers on retry.
-		if r.DeleteAfterUpload && len(withheld) == 0 && !m.hasPreviouslyWithheld(acknowledged) {
+		if r.DeleteAfterUpload && len(withheld) == 0 && appWithheld == "" && !previously {
 			for _, c := range m.screenshots {
 				if err := os.Remove(c.path); err != nil && !os.IsNotExist(err) {
 					return summary, fmt.Errorf("remove %s after upload: %w", c.path, err)
@@ -453,11 +501,13 @@ func (r *Runner) Sync() (Summary, error) {
 }
 
 // judgeMoment scans the moment's tree before anything of it is sent, and
-// returns the bytes to send for each pending file and the screenshots to
-// withhold. Any failure (a file unreadable, a codec error, a compressor error)
+// returns the bytes to send for each pending file, screenshots before the tree
+// (the app reads the pixels, and a tree must not go up beside a screenshot it
+// refuses), and the files to withhold. secret is that an earlier run withheld
+// part of the moment for a secret, so the rest stays here too. Any failure (a file unreadable, a codec error, a compressor error)
 // fails the run before a byte of the moment leaves, so the whole moment is
 // judged again.
-func (r *Runner) judgeMoment(m *moment) ([]outgoing, []*candidate, error) {
+func (r *Runner) judgeMoment(m *moment, secret bool) ([]outgoing, []withheldFile, error) {
 	var sends []outgoing
 	var judged []*candidate
 	for _, c := range m.pending {
@@ -472,7 +522,19 @@ func (r *Runner) judgeMoment(m *moment) ([]outgoing, []*candidate, error) {
 		}
 		judged = append(judged, c)
 	}
-	asWritten := func() ([]outgoing, []*candidate, error) {
+	withholdJudged := func(reason, why string) ([]outgoing, []withheldFile, error) {
+		var withheld []withheldFile
+		for _, c := range judged {
+			r.Logger.Warningf("Withholding %s: %s", c.path, why)
+			withheld = append(withheld, withheldFile{c, reason})
+		}
+		finalized, err := r.finalizeOutgoing(sends)
+		return finalized, withheld, err
+	}
+	if secret {
+		return withholdJudged(momentReason, momentReason)
+	}
+	asWritten := func() ([]outgoing, []withheldFile, error) {
 		for _, c := range judged {
 			content, err := os.ReadFile(c.path)
 			if err != nil {
@@ -500,14 +562,11 @@ func (r *Runner) judgeMoment(m *moment) ([]outgoing, []*candidate, error) {
 	if scan.unreadable {
 		// A tree that cannot be read cannot be checked: nothing of the
 		// moment goes up until the file is fixed.
-		for _, c := range judged {
-			r.Logger.Warningf("Withholding %s: its accessibility tree %s is unreadable", c.path, filepath.Base(m.tree.path))
-		}
-		finalized, err := r.finalizeOutgoing(sends)
-		if err != nil {
-			return nil, nil, err
-		}
-		return finalized, judged, nil
+		return withholdJudged(cardReason, "its accessibility tree "+filepath.Base(m.tree.path)+" is unreadable")
+	}
+	if kinds := screenguard.ScanTree(treeContent); len(kinds) > 0 {
+		reason := joinKinds(kinds)
+		return withholdJudged(reason, "its accessibility tree shows "+reason)
 	}
 	if scan.hits == 0 {
 		return asWritten()
@@ -530,7 +589,7 @@ func (r *Runner) judgeMoment(m *moment) ([]outgoing, []*candidate, error) {
 		images[i], sizes[i] = img, img.Bounds().Size()
 	}
 	boxes, placeErr := imageBoxes(scan, sizes)
-	var withheld []*candidate
+	var withheld []withheldFile
 	for _, c := range judged {
 		if c == m.tree {
 			r.Logger.Infof("Redacting %s: %s", c.path, cardReason)
@@ -541,10 +600,10 @@ func (r *Runner) judgeMoment(m *moment) ([]outgoing, []*candidate, error) {
 		switch {
 		case placeErr != nil:
 			r.Logger.Warningf("Withholding %s: %s (no sure box: %v)", c.path, cardReason, placeErr)
-			withheld = append(withheld, c)
+			withheld = append(withheld, withheldFile{c, cardReason})
 		case index < 0 || index >= len(boxes) || len(boxes[index]) == 0:
 			r.Logger.Warningf("Withholding %s: %s (the box does not reach this screen)", c.path, cardReason)
-			withheld = append(withheld, c)
+			withheld = append(withheld, withheldFile{c, cardReason})
 		default:
 			content, err := codec.Encode(fillBoxes(images[index], boxes[index]), c.file.MimeType)
 			if err != nil {
@@ -569,6 +628,9 @@ func (r *Runner) finalizeOutgoing(sends []outgoing) ([]outgoing, error) {
 	if compressor == nil && r.CompressPNG {
 		compressor = &DefaultPNGCompressor{Quality: r.CompressQuality, MaxEdge: r.CompressMaxEdge}
 	}
+	sort.SliceStable(sends, func(i, j int) bool {
+		return sends[i].c.file.Kind == timelapsefiles.Screenshot && sends[j].c.file.Kind != timelapsefiles.Screenshot
+	})
 	for i := range sends {
 		sends[i].filename = filepath.Base(sends[i].c.path)
 		sends[i].mimeType = sends[i].c.file.MimeType
@@ -585,6 +647,17 @@ func (r *Runner) finalizeOutgoing(sends []outgoing) ([]outgoing, error) {
 		}
 	}
 	return sends, nil
+}
+
+// momentReason marks a file that was withheld for another file of its moment.
+const momentReason = "another file of this moment shows a secret"
+
+func joinKinds(kinds []screenguard.Kind) string {
+	names := make([]string, len(kinds))
+	for i, kind := range kinds {
+		names[i] = string(kind)
+	}
+	return strings.Join(names, ", ")
 }
 
 func indexOf(list []*candidate, c *candidate) int {

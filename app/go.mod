@@ -14,6 +14,7 @@ require (
 	github.com/minio/minio-go/v7 v7.0.83
 	github.com/modelcontextprotocol/go-sdk v1.6.1
 	github.com/tetratelabs/wazero v1.12.0
+	golang.org/x/image v0.47.0
 	golang.org/x/net v0.64.0
 	golang.org/x/oauth2 v0.35.0
 	golang.org/x/sync v0.25.0

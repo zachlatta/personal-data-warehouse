@@ -39,7 +39,7 @@ are nevertheless validated by the parent broker before dispatch.
 Wasm memory is capped at 32 MiB. QuickJS additionally caps its allocation budget.
 The whole process has a three-second hard CPU rlimit and a parent watchdog for
 two seconds cumulative CPU and 128 MiB RSS. RSS sampling is not a cgroup hard
-memory cap; `GOMEMLIMIT` is a Go GC target. This works under distroless nonroot
+memory cap; `GOMEMLIMIT` is a Go GC target. This works as an unprivileged user
 without delegated cgroups or new namespace privileges. The worker inherits the
 deployment's user and container boundary. It is not a general-purpose native
 code sandbox. Supported Linux architectures are amd64 and arm64; other hosts

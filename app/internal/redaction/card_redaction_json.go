@@ -1,4 +1,4 @@
-package server
+package redaction
 
 import (
 	"encoding/json"

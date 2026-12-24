@@ -17,6 +17,13 @@ install_poppler() {
     || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends poppler-utils; }
 }
 
+# What the app's screen guard reads images with (as app/Dockerfile installs), for
+# its Go tests; libde265 is the codec of the HEIC they open.
+install_screenguard_tools() {
+  sudo apt-get install -y -qq --no-install-recommends tesseract-ocr libheif-examples libheif-plugin-libde265 \
+    || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends tesseract-ocr libheif-examples libheif-plugin-libde265; }
+}
+
 run() {
   local name="$1" start=$SECONDS
   shift
@@ -52,6 +59,9 @@ run postgres-image docker pull -q "${PDW_POSTGRES_IMAGE:?}" & image=$!
 if [[ "$part" == image ]]; then
   run poppler install_poppler & pids+=($!)
   run agent-image scripts/ci_agent_image.sh load & pids+=($!)
+fi
+if [[ "$part" == gosuite* ]]; then
+  run screenguard-tools install_screenguard_tools & pids+=($!)
 fi
 status=0
 if wait "$python"; then

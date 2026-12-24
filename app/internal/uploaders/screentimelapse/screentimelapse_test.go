@@ -93,7 +93,7 @@ func newRunner(t *testing.T, client Uploader, sources ...Source) *Runner {
 func TestSyncUploadsEverySettledCaptureFileFromEachDevice(t *testing.T) {
 	mac, phone := t.TempDir(), t.TempDir()
 	writeCapture(t, mac, "periodic-screenshot-2026-10-22_14-00-54-display-1.heic", "pixels", 20*time.Minute)
-	writeCapture(t, mac, "periodic-screenshot-2026-10-22_14-00-54.ax.json.gz", "tree", 20*time.Minute)
+	writeCapture(t, mac, "periodic-screenshot-2026-10-22_14-00-54.ax.json.gz", `{"title":"tree"}`, 20*time.Minute)
 	writeCapture(t, phone, "phone-screenshot-2026-10-22_14-01-03.png", "phone pixels", 20*time.Minute)
 	// Not capture files, or not finished being written.
 	writeCapture(t, mac, "periodic-screenshot-2026-10-22_14-29-30.ax.json", "being gzipped", 10*time.Minute)
@@ -923,8 +923,8 @@ func TestSyncRetainsTreeWhenScreenshotUploadFailsAndBoxesCardNumberOnRetry(t *te
 		`<node index="0" text="" content-desc="" bounds="[0,0][60,120]">` +
 		`<node index="0" text="4111-1111-1111-1111" resource-id="card_number" content-desc="" bounds="[5,10][55,20]"/>` +
 		`</node></hierarchy>`
-	// On pichu the tree is written after the screenshot, so the tree has a
-	// newer mtime and is sent first within the moment.
+	// Whichever was written last, the screenshot goes first: the app reads
+	// its pixels, and a tree must not go up beside a screenshot it refuses.
 	shotPath := writeCapture(t, phone, "phone-screenshot-2026-10-23_21-09-00-0400.png", solidPNG(t, 60, 120), 20*time.Minute+2*time.Second)
 	treePath := writeCapture(t, phone, "phone-ax-2026-10-23_21-09-00-0400.xml.gz", gzipped(t, tree), 20*time.Minute)
 
@@ -937,7 +937,7 @@ func TestSyncRetainsTreeWhenScreenshotUploadFailsAndBoxesCardNumberOnRetry(t *te
 		t.Fatal(err)
 	}
 
-	// Run 1: tree uploads first and succeeds; screenshot upload fails with HTTP 502.
+	// Run 1: the screenshot upload fails with HTTP 502, so the tree is not sent.
 	client := &fakeUploader{failOn: "phone-screenshot-2026-10-23_21-09-00-0400.webp"}
 	runner := newRunner(t, client, Source{Device: "pichu", Dir: phone})
 	runner.CompressPNG = true
@@ -948,7 +948,7 @@ func TestSyncRetainsTreeWhenScreenshotUploadFailsAndBoxesCardNumberOnRetry(t *te
 	if err == nil {
 		t.Fatal("expected screenshot upload failure to fail the run")
 	}
-	if summary1.Uploaded != 1 || summary1.Deleted != 0 {
+	if summary1.Uploaded != 0 || summary1.Deleted != 0 {
 		t.Fatalf("run 1 summary = %+v; tree must not be deleted before screenshot upload succeeds", summary1)
 	}
 	if _, err := os.Stat(treePath); err != nil {
@@ -968,7 +968,7 @@ func TestSyncRetainsTreeWhenScreenshotUploadFailsAndBoxesCardNumberOnRetry(t *te
 	if err != nil {
 		t.Fatalf("run 2 failed: %v", err)
 	}
-	if summary2.Uploaded != 1 || summary2.Redacted != 1 || summary2.Compressed != 1 || summary2.Deleted != 2 {
+	if summary2.Uploaded != 2 || summary2.Redacted != 2 || summary2.Compressed != 1 || summary2.Deleted != 2 {
 		t.Fatalf("run 2 summary = %+v", summary2)
 	}
 	compressorInput, err := os.ReadFile(capturedInputPNG)

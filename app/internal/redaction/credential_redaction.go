@@ -1,4 +1,4 @@
-package server
+package redaction
 
 // Credential boundary for conversation storage, mirrored in
 // src/personal_data_warehouse/credential_redaction.py and pinned by
@@ -242,7 +242,7 @@ func credentialDistinctEdits(s string) []credentialCandidate {
 	return candidates
 }
 
-func credentialTextEdits(s string) []cardEdit {
+func credentialTextEdits(s string, conversationOnly bool) []cardEdit {
 	candidates := []credentialCandidate{}
 	for _, head := range credentialPEMHead.FindAllStringIndex(s, -1) {
 		end := head[1] + len(credentialPEMTail.FindString(s[head[1]:]))
@@ -253,7 +253,9 @@ func credentialTextEdits(s string) []cardEdit {
 			candidates = append(candidates, credentialCandidate{head[1], end, "private_key"})
 		}
 	}
-	candidates = append(candidates, shareLinkEdits(s)...)
+	if conversationOnly {
+		candidates = append(candidates, shareLinkEdits(s)...)
+	}
 	candidates = append(candidates, credentialDistinctEdits(s)...)
 	for _, m := range credentialURL.FindAllStringSubmatchIndex(s, -1) {
 		user, password := s[m[2]:m[3]], s[m[4]:m[5]]
@@ -423,36 +425,42 @@ func credentialTextEdits(s string) []cardEdit {
 			accepted = append(accepted, cardEdit{c.start, c.end, credentialMarker(c.kind, s[c.start:c.end])})
 		}
 	}
-	accepted = append(accepted, textTaxIDEdits(s, accepted)...)
+	if conversationOnly {
+		accepted = append(accepted, textTaxIDEdits(s, accepted)...)
+	}
 	sort.Slice(accepted, func(i, j int) bool { return accepted[i].start < accepted[j].start })
 	return accepted
 }
 
 // credentialEdits returns spans in s; JSON lexemes outside them are untouched.
 func credentialEdits(s string) []cardEdit {
+	return credentialEditsFor(s, true)
+}
+
+func credentialEditsFor(s string, conversationOnly bool) []cardEdit {
 	tokens, valid := cardJSONTokens(s)
 	if !valid {
-		return credentialTextEdits(s)
+		return credentialTextEdits(s, conversationOnly)
 	}
 	edits := []cardEdit{}
 	taxIDFields := map[[2]int]bool{}
 	for i, token := range tokens {
 		raw := s[token[0]:token[1]]
 		if !strings.HasPrefix(raw, `"`) {
-			if len(raw) == 9 && digitRunEnd(raw, 0) == 9 {
+			if conversationOnly && len(raw) == 9 && digitRunEnd(raw, 0) == 9 {
 				taxIDFields[[2]int{token[0], token[1]}] = false
 			}
 			continue
 		}
 		var decoded string
 		_ = json.Unmarshal([]byte(raw), &decoded)
-		inner := credentialEdits(decoded)
+		inner := credentialEditsFor(decoded, conversationOnly)
 		var key string
 		keyed := i >= 2 && s[tokens[i-1][0]:tokens[i-1][1]] == ":" && strings.HasPrefix(s[tokens[i-2][0]:tokens[i-2][1]], `"`)
 		if keyed {
 			_ = json.Unmarshal([]byte(s[tokens[i-2][0]:tokens[i-2][1]]), &key)
 		}
-		if len(inner) > 0 && keyed && taxIDDashedOnly.MatchString(decoded) && taxIDOtherDashed.MatchString(runesBefore(key, len(key), 64)) {
+		if conversationOnly && len(inner) > 0 && keyed && taxIDDashedOnly.MatchString(decoded) && taxIDOtherDashed.MatchString(runesBefore(key, len(key), 64)) {
 			inner = nil // its key names it; a tax label beside the field still counts below
 		}
 		if len(inner) == 0 && keyed {
@@ -474,13 +482,15 @@ func credentialEdits(s string) []cardEdit {
 				}
 				edits = append(edits, cardEdit{token[0] + bounds[e.start], token[0] + bounds[e.end], string(encoded[1 : len(encoded)-1])})
 			}
-		} else if taxIDField(raw) {
+		} else if conversationOnly && taxIDField(raw) {
 			taxIDFields[[2]int{token[0] + 1, token[1] - 1}] = true
 		}
 	}
-	if found := fieldTaxIDEdits(s, edits, taxIDFields); len(found) > 0 {
-		edits = append(edits, found...)
-		sort.Slice(edits, func(i, j int) bool { return edits[i].start < edits[j].start })
+	if conversationOnly {
+		if found := fieldTaxIDEdits(s, edits, taxIDFields); len(found) > 0 {
+			edits = append(edits, found...)
+			sort.Slice(edits, func(i, j int) bool { return edits[i].start < edits[j].start })
+		}
 	}
 	return edits
 }
@@ -510,4 +520,22 @@ func withCredentials(s string, cards []cardEdit) []cardEdit {
 	}
 	sort.Slice(edits, func(i, j int) bool { return edits[i].start < edits[j].start })
 	return edits
+}
+
+// CredentialKinds names the credentials s holds ("password", "github_token",
+// "url_password", ...), once each and never the values. Conversation-only kinds
+// (US tax IDs and 1Password share links, conversation_redaction.go) are
+// excluded so non-conversation callers such as internal/screenguard keep only
+// the credential rules.
+func CredentialKinds(s string) []string {
+	kinds := []string{}
+	seen := map[string]bool{}
+	for _, edit := range credentialEditsFor(s, false) {
+		kind, _, _ := strings.Cut(strings.TrimSuffix(strings.TrimPrefix(edit.replacement, "[REDACTED:"), "]"), ":")
+		if !seen[kind] {
+			seen[kind] = true
+			kinds = append(kinds, kind)
+		}
+	}
+	return kinds
 }

@@ -1,4 +1,4 @@
-package server
+package redaction
 
 import (
 	"bytes"
@@ -489,7 +489,7 @@ func TestConversationBatchMasksEveryCredentialShape(t *testing.T) {
 		lines = append(lines, `{"type":"user","message":{"content":`+testJSONQuote(fixture.expand(c.Input))+`}}`)
 		wants = append(wants, `{"type":"user","message":{"content":`+testJSONQuote(fixture.expand(*c.Expected))+`}}`)
 	}
-	batch, err := redactConversationBatch(conversationTestBatch(strings.Join(lines, "\n")), 1<<20)
+	batch, err := ConversationBatch(conversationTestBatch(strings.Join(lines, "\n")), 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}

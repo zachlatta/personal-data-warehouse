@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 	"time"
-	_ "time/tzdata" // The production app is a static distroless binary.
+	_ "time/tzdata" // The production app's image has no zone files.
 )
 
 const defaultCalendarPreviewTimeZone = "America/New_York"

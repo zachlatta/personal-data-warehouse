@@ -1,4 +1,4 @@
-package server
+package redaction
 
 import (
 	"bytes"
@@ -84,7 +84,7 @@ func TestRandomEncodedTokensArePreserved(t *testing.T) {
 				return fmt.Errorf("encoded token changed at %d", i)
 			}
 			body, _ := json.Marshal(map[string]string{"text": value, "actual": actual})
-			cleaned, err := redactConversationBatch(conversationTestBatch(string(body)), 100000)
+			cleaned, err := ConversationBatch(conversationTestBatch(string(body)), 100000)
 			if err != nil {
 				return err
 			}

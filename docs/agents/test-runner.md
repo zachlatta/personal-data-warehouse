@@ -155,7 +155,8 @@ the split, `tests/test_ci_parts.py` its rules.
   by half in speed (each part's setup step names its CPU). The free plan runs about 20 machines
   at once, and the two lint jobs and the models use three: do not add parts.
 - **Setup** is `scripts/ci_test_setup.sh`: the Python environment, the Postgres image and server,
-  and for `image` the PDF tools and the agent image, side by side.
+  for `image` the PDF tools and the agent image, and for `gosuite` the `tesseract` and
+  `heif-convert` the screen guard's Go tests run, side by side. A development machine needs both too.
 - **Caches** are saved only by runs on `main` (or `workflow_dispatch` with `save_caches`), after
   the gate, and every branch reads them: `.venv` with its Python, the Go build cache, and the
   agent image's layers. Tests never trust a cached *result*: Go runs with `-count=1`.

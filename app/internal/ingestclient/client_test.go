@@ -556,3 +556,52 @@ func TestConfigWithEnvFallbackFillsOnlyWhatIsEmpty(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestUploadScreenTimelapseSendsWithheldSupportHeaderAndDoesNotRetry422(t *testing.T) {
+	attempts := 0
+	return422 := false
+	app := &fakeApp{handler: func(w http.ResponseWriter, r *http.Request, body []byte) bool {
+		attempts++
+		if return422 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"error":"screen capture withheld; upgrade pdw client to handle withheld responses"}`))
+			return true
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"withheld": true, "reasons": []string{"password"}})
+		return true
+	}}
+	client, _ := newTestClient(t, app)
+	stored, err := client.UploadScreenTimelapseFile([]byte("pixels"), ScreenTimelapseFile{
+		Device:         "pichu",
+		SourceFilename: "phone-screenshot-2026-10-23_21-09-00-0400.webp",
+		CapturedAt:     "2026-10-24T01:09:00Z",
+		ContentType:    "image/webp",
+	})
+	if err != nil {
+		t.Fatalf("withheld upload returned error: %v", err)
+	}
+	if got := app.last().Headers.Get(WithheldSupportHeader); got != WithheldSupportValue {
+		t.Fatalf("%s = %q, want %q", WithheldSupportHeader, got, WithheldSupportValue)
+	}
+	if len(stored.Withheld) != 1 || stored.Withheld[0] != "password" {
+		t.Fatalf("withheld = %v", stored.Withheld)
+	}
+
+	attempts = 0
+	return422 = true
+	_, err = client.UploadScreenTimelapseFile([]byte("pixels"), ScreenTimelapseFile{
+		Device:         "pichu",
+		SourceFilename: "phone-screenshot-2026-10-23_21-09-00-0400.webp",
+		CapturedAt:     "2026-10-24T01:09:00Z",
+		ContentType:    "image/webp",
+	})
+	var httpErr *HTTPError
+	if err == nil || !asHTTPError(err, &httpErr) || httpErr.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("err = %v, want HTTP 422", err)
+	}
+	if attempts != 1 {
+		t.Fatalf("422 must not be retried, got %d attempts", attempts)
+	}
+}

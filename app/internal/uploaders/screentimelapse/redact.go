@@ -3,14 +3,13 @@ package screentimelapse
 import (
 	"bytes"
 	"compress/gzip"
-	"encoding/json"
-	"encoding/xml"
 	"fmt"
 	"image"
-	"io"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/zachlatta/personal-data-warehouse/app/internal/axtree"
 )
 
 // The card guard. A moment whose accessibility tree holds a payment card
@@ -200,13 +199,6 @@ func redactCardNumbers(text string, spans [][2]int) string {
 func isDigit(c byte) bool  { return c >= '0' && c <= '9' }
 func isLetter(c byte) bool { return (c|0x20) >= 'a' && (c|0x20) <= 'z' }
 
-// screen is a display in the tree's coordinate space, and the integer scales
-// an image of it may have been captured at.
-type screen struct {
-	rect   image.Rectangle
-	scales []int
-}
-
 // treeScan is what a moment's tree says about card numbers.
 type treeScan struct {
 	hits int
@@ -218,37 +210,17 @@ type treeScan struct {
 	placeable  bool
 	hitRects   []image.Rectangle
 	boxRects   []image.Rectangle // hits plus the card's other fields
-	screens    []screen
+	screens    []axtree.Screen
 	unreadable bool
 }
-
-// axNode is one element of a tree, from any of the three formats.
-type axNode struct {
-	texts    []string // every string the node itself carries
-	labels   []string // what names it: title, description, identifier, hint
-	value    string
-	frame    *image.Rectangle
-	parent   *axNode
-	children []*axNode
-}
-
-var gzipMagic = []byte{0x1f, 0x8b}
 
 // scanTree reads a tree file's bytes: gzipped when they say so (the Mac's
 // .ax.json.gz and the Android phone's .xml.gz), plain otherwise (the
 // iPhone's .json).
 func scanTree(content []byte) (treeScan, error) {
-	gzipped := bytes.HasPrefix(content, gzipMagic)
-	text := content
-	if gzipped {
-		reader, err := gzip.NewReader(bytes.NewReader(content))
-		if err != nil {
-			return treeScan{unreadable: true}, nil
-		}
-		text, err = io.ReadAll(reader)
-		if err != nil {
-			return treeScan{unreadable: true}, nil
-		}
+	text, gzipped, err := axtree.Text(content)
+	if err != nil {
+		return treeScan{unreadable: true}, nil
 	}
 	spans := findCardNumbers(string(text))
 	if len(spans) == 0 {
@@ -269,7 +241,7 @@ func scanTree(content []byte) (treeScan, error) {
 	}
 	scan.redacted = redacted
 
-	root, screens, ok := parseTree(text)
+	root, screens, ok := axtree.Parse(text)
 	if !ok {
 		return scan, nil
 	}
@@ -283,21 +255,21 @@ func scanTree(content []byte) (treeScan, error) {
 			scan.boxRects = append(scan.boxRects, r)
 		}
 	}
-	walkNodes(root, func(n *axNode) {
+	axtree.Walk(root, func(n *axtree.Node) {
 		count := 0
-		for _, s := range n.texts {
+		for _, s := range n.Texts {
 			count += len(findCardNumbers(s))
 		}
 		if count == 0 {
 			return
 		}
 		nodeHits += count
-		if n.frame == nil || n.frame.Empty() {
+		if n.Frame == nil || n.Frame.Empty() {
 			placeable = false
 			return
 		}
-		scan.hitRects = append(scan.hitRects, *n.frame)
-		addBox(*n.frame)
+		scan.hitRects = append(scan.hitRects, *n.Frame)
+		addBox(*n.Frame)
 		for _, r := range cardFieldsNear(n) {
 			addBox(r)
 		}
@@ -316,14 +288,14 @@ var expiryValue = regexp.MustCompile(`^\s*(0[1-9]|1[0-2])\s*/\s*(\d{2}|\d{4})\s*
 
 var cardDetailLabels = []string{"cvc", "cvv", "csc", "security code", "expir", "cardholder", "name on card", "billing", "address", "zip", "postal"}
 
-func isCardDetail(n *axNode) bool {
-	if n.frame == nil || n.frame.Empty() {
+func isCardDetail(n *axtree.Node) bool {
+	if n.Frame == nil || n.Frame.Empty() {
 		return false
 	}
-	if expiryValue.MatchString(n.value) {
+	if expiryValue.MatchString(n.Value) {
 		return true
 	}
-	for _, label := range n.labels {
+	for _, label := range n.Labels {
 		label = strings.ToLower(label)
 		for _, want := range cardDetailLabels {
 			if strings.Contains(label, want) {
@@ -336,178 +308,21 @@ func isCardDetail(n *axNode) bool {
 
 // cardFieldsNear is the frames of the expiry, CVC, name and address fields
 // under the hit's lowest ancestor that holds any: the card form or widget.
-func cardFieldsNear(hit *axNode) []image.Rectangle {
-	ancestor := hit.parent
+func cardFieldsNear(hit *axtree.Node) []image.Rectangle {
+	ancestor := hit.Parent
 	for depth := 0; ancestor != nil && depth < cardDetailSearchDepth; depth++ {
 		var found []image.Rectangle
-		walkNodes(ancestor, func(n *axNode) {
+		axtree.Walk(ancestor, func(n *axtree.Node) {
 			if n != hit && isCardDetail(n) {
-				found = append(found, *n.frame)
+				found = append(found, *n.Frame)
 			}
 		})
 		if len(found) > 0 {
 			return found
 		}
-		ancestor = ancestor.parent
+		ancestor = ancestor.Parent
 	}
 	return nil
-}
-
-func walkNodes(n *axNode, visit func(*axNode)) {
-	if n == nil {
-		return
-	}
-	visit(n)
-	for _, c := range n.children {
-		walkNodes(c, visit)
-	}
-}
-
-// parseTree reads the Mac's or the iPhone's JSON, or the Android phone's
-// uiautomator XML, into one node shape plus the screens the frames sit on.
-func parseTree(text []byte) (*axNode, []screen, bool) {
-	trimmed := bytes.TrimSpace(text)
-	if len(trimmed) == 0 {
-		return nil, nil, false
-	}
-	if trimmed[0] == '<' {
-		return parseUIAutomator(trimmed)
-	}
-	var doc any
-	if err := json.Unmarshal(trimmed, &doc); err != nil {
-		return nil, nil, false
-	}
-	root := jsonNode(doc, nil)
-	var screens []screen
-	if top, ok := doc.(map[string]any); ok {
-		// The Mac's snapshot: frames and displays in global points, and
-		// a Retina display is imaged at 2x.
-		if displays, ok := top["displays"].([]any); ok {
-			for _, d := range displays {
-				if r, ok := jsonRect(d); ok {
-					screens = append(screens, screen{rect: r, scales: []int{1, 2, 3}})
-				}
-			}
-		}
-	}
-	return root, screens, true
-}
-
-// jsonNode makes every JSON object a node; arrays of objects under any key
-// (children, apps, windows, screen_windows) are its children.
-func jsonNode(v any, parent *axNode) *axNode {
-	n := &axNode{parent: parent}
-	switch t := v.(type) {
-	case map[string]any:
-		for key, value := range t {
-			switch value := value.(type) {
-			case string:
-				n.texts = append(n.texts, value)
-				switch key {
-				case "title", "description", "identifier", "placeholder":
-					n.labels = append(n.labels, value)
-				case "value":
-					n.value = value
-				}
-			case []any:
-				if key == "frame" || key == "bounds" {
-					if r, ok := jsonRect(value); ok {
-						n.frame = &r
-					}
-					continue
-				}
-				for _, item := range value {
-					n.children = append(n.children, jsonNode(item, n))
-				}
-			case map[string]any:
-				n.children = append(n.children, jsonNode(value, n))
-			}
-		}
-	case []any:
-		for _, item := range t {
-			n.children = append(n.children, jsonNode(item, n))
-		}
-	case string:
-		n.texts = append(n.texts, t)
-	}
-	return n
-}
-
-func jsonRect(v any) (image.Rectangle, bool) {
-	values, ok := v.([]any)
-	if !ok || len(values) != 4 {
-		return image.Rectangle{}, false
-	}
-	var xywh [4]int
-	for i, value := range values {
-		f, ok := value.(float64)
-		if !ok {
-			return image.Rectangle{}, false
-		}
-		xywh[i] = int(f)
-	}
-	return image.Rect(xywh[0], xywh[1], xywh[0]+xywh[2], xywh[1]+xywh[3]), true
-}
-
-var uiautomatorBounds = regexp.MustCompile(`^\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]$`)
-
-// parseUIAutomator reads Android's dump: bounds are the screenshot's own
-// pixels, and the screen is what the top-level nodes cover.
-func parseUIAutomator(text []byte) (*axNode, []screen, bool) {
-	decoder := xml.NewDecoder(bytes.NewReader(text))
-	root := &axNode{}
-	current := root
-	var screenRect image.Rectangle
-	for {
-		token, err := decoder.Token()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, nil, false
-		}
-		switch t := token.(type) {
-		case xml.StartElement:
-			if t.Name.Local != "node" {
-				continue
-			}
-			n := &axNode{parent: current}
-			for _, a := range t.Attr {
-				switch a.Name.Local {
-				case "text":
-					n.texts = append(n.texts, a.Value)
-					n.labels = append(n.labels, a.Value)
-					n.value = a.Value
-				case "content-desc", "hint", "resource-id":
-					n.texts = append(n.texts, a.Value)
-					n.labels = append(n.labels, a.Value)
-				case "bounds":
-					if m := uiautomatorBounds.FindStringSubmatch(a.Value); m != nil {
-						x1, _ := strconv.Atoi(m[1])
-						y1, _ := strconv.Atoi(m[2])
-						x2, _ := strconv.Atoi(m[3])
-						y2, _ := strconv.Atoi(m[4])
-						r := image.Rect(x1, y1, x2, y2)
-						n.frame = &r
-					}
-				}
-			}
-			if current == root && n.frame != nil {
-				screenRect = screenRect.Union(*n.frame)
-			}
-			current.children = append(current.children, n)
-			current = n
-		case xml.EndElement:
-			if t.Name.Local == "node" && current.parent != nil {
-				current = current.parent
-			}
-		}
-	}
-	var screens []screen
-	if !screenRect.Empty() && screenRect.Min == (image.Point{}) {
-		screens = []screen{{rect: screenRect, scales: []int{1}}}
-	}
-	return root, screens, true
 }
 
 // boxPadding is drawn around every frame, in image pixels.
@@ -524,7 +339,7 @@ func imageBoxes(scan treeScan, sizes []image.Point) ([][]image.Rectangle, error)
 		return nil, fmt.Errorf("the hit has no frame on a known screen")
 	}
 	type placement struct {
-		screen screen
+		screen axtree.Screen
 		scale  int
 	}
 	placements := make([]placement, len(sizes))
@@ -532,8 +347,8 @@ func imageBoxes(scan treeScan, sizes []image.Point) ([][]image.Rectangle, error)
 	for i, size := range sizes {
 		matched := -1
 		for s, scr := range scan.screens {
-			for _, scale := range scr.scales {
-				if size.X == scr.rect.Dx()*scale && size.Y == scr.rect.Dy()*scale {
+			for _, scale := range scr.Scales {
+				if size.X == scr.Rect.Dx()*scale && size.Y == scr.Rect.Dy()*scale {
 					if matched >= 0 && matched != s {
 						return nil, fmt.Errorf("an image of %dx%d fits more than one screen", size.X, size.Y)
 					}
@@ -553,7 +368,7 @@ func imageBoxes(scan treeScan, sizes []image.Point) ([][]image.Rectangle, error)
 	for _, hit := range scan.hitRects {
 		onImage := false
 		for _, p := range placements {
-			if hit.Overlaps(p.screen.rect) {
+			if hit.Overlaps(p.screen.Rect) {
 				onImage = true
 			}
 		}
@@ -565,15 +380,15 @@ func imageBoxes(scan treeScan, sizes []image.Point) ([][]image.Rectangle, error)
 	for i, p := range placements {
 		bounds := image.Rect(0, 0, sizes[i].X, sizes[i].Y)
 		for _, r := range scan.boxRects {
-			clipped := r.Intersect(p.screen.rect)
+			clipped := r.Intersect(p.screen.Rect)
 			if clipped.Empty() {
 				continue
 			}
 			px := image.Rect(
-				(clipped.Min.X-p.screen.rect.Min.X)*p.scale-boxPadding,
-				(clipped.Min.Y-p.screen.rect.Min.Y)*p.scale-boxPadding,
-				(clipped.Max.X-p.screen.rect.Min.X)*p.scale+boxPadding,
-				(clipped.Max.Y-p.screen.rect.Min.Y)*p.scale+boxPadding,
+				(clipped.Min.X-p.screen.Rect.Min.X)*p.scale-boxPadding,
+				(clipped.Min.Y-p.screen.Rect.Min.Y)*p.scale-boxPadding,
+				(clipped.Max.X-p.screen.Rect.Min.X)*p.scale+boxPadding,
+				(clipped.Max.Y-p.screen.Rect.Min.Y)*p.scale+boxPadding,
 			).Intersect(bounds)
 			if !px.Empty() {
 				out[i] = append(out[i], px)

@@ -1,4 +1,4 @@
-"""Fixed-seed credential corpus, mirrored in app/internal/server/credential_redaction_property_test.go.
+"""Fixed-seed credential corpus, mirrored in app/internal/redaction/credential_redaction_property_test.go.
 
 Secrets are joined from parts at test time so the public fixture holds no
 token-shaped string. Both languages build the same corpus (pinned by

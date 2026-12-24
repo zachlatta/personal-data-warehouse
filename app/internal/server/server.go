@@ -33,6 +33,7 @@ import (
 	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/push"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/query"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/screenguard"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/scripts"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/slacksession"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/tool"
@@ -496,6 +497,13 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 				ingestSvc.notify = notify
 			}
 		}
+		screenGuard := screenguard.NewGuard(screenGuardParallel)
+		go func() {
+			if gerr := screenguard.Available(ctx); gerr != nil && ctx.Err() == nil {
+				// Fail closed: every screen image is refused until this is fixed.
+				logger.Error("screen images will be refused", "error", gerr.Error())
+			}
+		}()
 		mux.Handle(ingestPathPrefix, ingestSvc.handler())
 		logger.Info("client upload ingestion enabled", "endpoints", len(ingestSvc.artifacts))
 		// The screen timelapse writes its row with its bytes, so it needs both
@@ -508,6 +516,7 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 				mux.Handle(screenTimelapseFileEndpoint, (&screenTimelapseIngestService{
 					store:    store,
 					rows:     rows,
+					guard:    screenGuard,
 					signer:   authSvc,
 					maxBytes: cfg.IngestMaxObjectBytes,
 					timeout:  cfg.QueryTimeout,

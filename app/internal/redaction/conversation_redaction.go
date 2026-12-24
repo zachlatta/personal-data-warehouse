@@ -1,4 +1,4 @@
-package server
+package redaction
 
 // Two kinds masked in AI conversations only, mirrored in
 // src/personal_data_warehouse/credential_redaction.py and pinned by

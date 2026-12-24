@@ -1,4 +1,4 @@
-package server
+package redaction
 
 import (
 	"bytes"
@@ -6,8 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"reflect"
 	"strings"
@@ -56,7 +54,7 @@ func TestSharedAdversarialCardCases(t *testing.T) {
 				}
 			}
 			line, _ := json.Marshal(map[string]string{"text": c.Input})
-			cleaned, err := redactConversationBatch(conversationTestBatch(string(line)), 100000)
+			cleaned, err := ConversationBatch(conversationTestBatch(string(line)), 100000)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -116,7 +114,7 @@ func TestSharedIssuerAndIdentifierCases(t *testing.T) {
 				t.Fatal("issuer or token boundary differs")
 			}
 			body, _ := json.Marshal(map[string]string{"text": value})
-			cleaned, err := redactConversationBatch(conversationTestBatch(string(body)), 100000)
+			cleaned, err := ConversationBatch(conversationTestBatch(string(body)), 100000)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -204,7 +202,7 @@ func TestJSONFidelityThroughConversationBatch(t *testing.T) {
 		}
 		t.Run(c.Name, func(t *testing.T) {
 			body := conversationTestBatch(c.Input)
-			cleaned, err := redactConversationBatch(body, 100000)
+			cleaned, err := ConversationBatch(body, 100000)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -225,7 +223,7 @@ func TestJSONFidelityThroughConversationBatch(t *testing.T) {
 }
 
 func TestJSONScalarConversationBatchRemainsValid(t *testing.T) {
-	body, err := redactConversationBatch(conversationTestBatch("4111111111111111\n"), 10000)
+	body, err := ConversationBatch(conversationTestBatch("4111111111111111\n"), 10000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +279,7 @@ func conversationTestBatch(s string) []byte {
 func TestConversationCardBoundary(t *testing.T) {
 	for _, number := range []string{"4111111111111111", "4111-1111-1111-1111", "4111 1111 1111 1111", `\u0034` + strings.Repeat("1", 15)} {
 		body := conversationTestBatch(`{"line":{"text":"` + number + `", "cvv":987,"id":"4111111111111112"}}`)
-		cleaned, err := redactConversationBatch(body, 100000)
+		cleaned, err := ConversationBatch(body, 100000)
 		if err != nil {
 			t.Fatal("redaction failed")
 		}
@@ -295,38 +293,18 @@ func TestConversationCardBoundary(t *testing.T) {
 }
 
 func TestConversationCardBoundaryRejectsInvalidAndOversize(t *testing.T) {
-	if _, err := redactConversationBatch([]byte("bad"), 100); err == nil {
+	if _, err := ConversationBatch([]byte("bad"), 100); err == nil {
 		t.Fatal("accepted invalid gzip")
 	}
-	if _, err := redactConversationBatch(conversationTestBatch(strings.Repeat("a", 100)), 10); err == nil {
+	if _, err := ConversationBatch(conversationTestBatch(strings.Repeat("a", 100)), 10); err == nil {
 		t.Fatal("accepted oversize batch")
-	}
-}
-
-func TestSignedConversationBatchIsScrubbedBeforeStorage(t *testing.T) {
-	svc, stores := ingestTestService()
-	body := conversationTestBatch(`{"line":{"text":"4111-1111-1111-1111 CVV: 987"}}`)
-	target := signedIngestTarget("/ingest/agent-sessions/batch", body, url.Values{"exported_at": {"2026-06-19T12:34:56+00:00"}})
-	rec := postIngest(t, svc, target, body)
-	if rec.Code != http.StatusOK {
-		t.Fatal("signed upload rejected")
-	}
-	put := stores["agent_sessions"].lastFile
-	if put == nil || put.ContentSHA256 == sha256Hex(body) || put.ContentSHA256 != sha256Hex(put.Content) {
-		t.Fatal("stored hash must describe sanitized bytes")
-	}
-	r, _ := gzip.NewReader(bytes.NewReader(put.Content))
-	raw, _ := io.ReadAll(r)
-	_ = r.Close()
-	if strings.Contains(string(raw), "987") || !strings.Contains(string(raw), "[card ****1111]") {
-		t.Fatal("stored bytes not sanitized")
 	}
 }
 
 func TestNestedEscapedConversationJSON(t *testing.T) {
 	inner := strings.ReplaceAll(`{"number":"4111111111111111","cvv":"987"}`, "1", `\u0031`)
 	line, _ := json.Marshal(map[string]any{"result": inner})
-	cleaned, err := redactConversationBatch(conversationTestBatch(string(line)), 100000)
+	cleaned, err := ConversationBatch(conversationTestBatch(string(line)), 100000)
 	if err != nil {
 		t.Fatal("redaction failed")
 	}
@@ -353,7 +331,7 @@ func TestOverlappingCodeAndCardEditsMergeWithoutLeaking(t *testing.T) {
 			t.Fatalf("edits overlap: %v then %v", edits[i-1], edits[i])
 		}
 	}
-	body, err := redactConversationBatch(conversationTestBatch(line), 10000)
+	body, err := ConversationBatch(conversationTestBatch(line), 10000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +381,7 @@ func TestPDWTokenRedaction(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
-	batch, err := redactConversationBatch(conversationTestBatch(`{"text":"`+token+`"}`), 10000)
+	batch, err := ConversationBatch(conversationTestBatch(`{"text":"`+token+`"}`), 10000)
 	if err != nil {
 		t.Fatal(err)
 	}

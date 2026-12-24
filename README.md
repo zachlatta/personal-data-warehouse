@@ -585,9 +585,10 @@ appearance with each content, the taps that opened one, and the other things Zac
 every 5 minutes) sends the periodic whole-screen captures the capture loops in the sysadmin
 repository write -- one image per display about once a minute, plus the accessibility tree of the
 same moment when there is one -- to `/ingest/screen-timelapse/file`, one file per request, newest
-first. The Android phone (`pichu`) captures itself; porygon pulls its frames while the phone is
-on Wi-Fi and encodes them to AVIF before this uploader sends them. The app stores the bytes in the
-object store and writes the row into
+first. The Android phone (`pichu`) captures and uploads its own. The app refuses a file that shows
+a password, a token or a login code, or that it cannot check, and stores nothing of it; it reads
+an image's text with `tesseract` for that. Otherwise it stores the bytes in the object store and
+writes the row into
 `base_screen_timelapse.screenshots` or `base_screen_timelapse.accessibility_trees` in the same
 request; a tree's text is also written inline in `content_text`. One timeline adapter
 (`screen_capture`, source `screen_timelapse`, tier `noise`) carries one event per capture moment.
