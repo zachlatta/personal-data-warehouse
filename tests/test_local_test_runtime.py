@@ -15,6 +15,7 @@ from personal_data_warehouse.agent_runner import (
     AgentRunRequest,
     AgentRunResult,
 )
+from tests import ci_parts
 from tests.local_test_runtime import (
     DEFAULT_POSTGRES_IMAGE,
     DisposableDatabases,
@@ -39,6 +40,7 @@ from tests.local_test_runtime import (
     subscription_tests_enabled,
     use_worker_database,
 )
+from tests.test_go_suite import GO_SUITE_SHARES
 
 
 class FakeDocker:
@@ -881,13 +883,12 @@ def test_tests_are_scheduled_longest_first_from_the_last_runs_durations() -> Non
 
 
 def test_cold_go_suite_starts_before_ordinary_database_tests() -> None:
-    go = "tests/test_go_suite.py::test_the_go_suite_passes[share-1]"
-    database = schedule_key("new_db", requires_postgres=True, durations={})
-    assert schedule_key(go, requires_postgres=False, durations={}) < database
-    assert schedule_key(go, requires_postgres=False, durations={go: 0.2}) == -0.2
-    # Only the test that runs the whole suite is slow, not its neighbours.
-    neighbour = "tests/test_go_suite.py::test_another"
-    assert schedule_key(neighbour, requires_postgres=False, durations={}) > database
+    """A fresh checkout has only the checked-in weights, which must name every share."""
+    weights = ci_parts.load_weights()["tests"]
+    database = schedule_key("new_db", requires_postgres=True, durations=weights)
+    for share in range(1, GO_SUITE_SHARES + 1):
+        go = f"tests/test_go_suite.py::test_the_go_suite_passes[share-{share}]"
+        assert schedule_key(go, requires_postgres=False, durations=weights) < database
 
 
 def _make_full(wh) -> None:

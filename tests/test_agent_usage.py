@@ -1029,8 +1029,7 @@ def test_an_upstream_call_with_an_unknown_argument_is_a_ranked_failure_shape(war
 def test_quoted_sql_errors_are_data(warehouse):
     from personal_data_warehouse.agent_usage import failure_shape
     wh = warehouse
-    wh.ensure_agent_sessions_tables()
-    wh.ensure_pipeline_health_tables()
+    _provision_agent_usage(wh)
     error = "pdw sql: ERROR: invalid repetition count(s) (SQLSTATE 2201B)"
     assert failure_shape("sql", "pdw sql x", "shape,example\n2201B,"+error) is None
     assert failure_shape("sql", "pdw sql x", 'seq,text\n1,"quoted transcript\n'+error+'\nend"') is None
