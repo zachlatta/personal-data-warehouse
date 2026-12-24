@@ -4,6 +4,7 @@ from collections.abc import Callable
 from http.server import ThreadingHTTPServer
 import json
 import threading
+import time
 from urllib import error, request
 
 import pytest
@@ -316,19 +317,23 @@ def test_agent_tool_proxy_streams_objects_larger_than_one_chunk(fake_app) -> Non
 def test_agent_tool_proxy_serializes_upstream_calls(fake_app) -> None:
     active = 0
     max_active = 0
+    calls = 0
     guard = threading.Lock()
     original_write = StubWarehouseApp.write_json
 
     def slow_write(handler, payload, *, status=200):
-        nonlocal active, max_active
+        nonlocal active, max_active, calls
         with guard:
+            calls += 1
             active += 1
             max_active = max(max_active, active)
-        try:
-            original_write(handler, payload, status=status)
-        finally:
-            with guard:
-                active -= 1
+        # The upstream work: long enough for an unserialized call to overlap it.
+        time.sleep(0.1)
+        # It ends before the response goes out: the proxy may start the next call
+        # as soon as it has read the body, while this thread is still returning.
+        with guard:
+            active -= 1
+        original_write(handler, payload, status=status)
 
     app = fake_app(responses={"sql": {"rows": "n\n1"}})
     StubWarehouseApp.write_json = staticmethod(slow_write)
@@ -345,6 +350,7 @@ def test_agent_tool_proxy_serializes_upstream_calls(fake_app) -> None:
     finally:
         StubWarehouseApp.write_json = staticmethod(original_write)
 
+    assert calls == 4
     assert max_active == 1
 
 
