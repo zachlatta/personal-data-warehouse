@@ -25,7 +25,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 
 from personal_data_warehouse.postgres import (
     ARRAY_COLUMNS,
@@ -108,7 +108,7 @@ def _postgres_url() -> str:
 
 @pytest.fixture()
 def warehouse():
-    wh = PostgresWarehouse(_postgres_url(), schema=make_test_schema("marts"))
+    wh = open_test_warehouse(_postgres_url())
     try:
         yield wh
     finally:

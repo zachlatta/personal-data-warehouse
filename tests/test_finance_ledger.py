@@ -15,7 +15,7 @@ from decimal import Decimal
 import pytest
 from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 
 from personal_data_warehouse.finance_ledger import (
     NON_VALUE_OBSERVATION_KINDS,
@@ -35,7 +35,6 @@ from personal_data_warehouse.finance_ledger import (
     stable_finance_account_id,
     stable_finance_transaction_id,
 )
-from personal_data_warehouse.postgres import PostgresWarehouse
 
 
 def _postgres_url() -> str:
@@ -48,8 +47,7 @@ def _postgres_url() -> str:
 
 @pytest.fixture()
 def warehouse():
-    schema = make_test_schema()
-    wh = PostgresWarehouse(_postgres_url(), schema=schema)
+    wh = open_test_warehouse(_postgres_url())
     try:
         yield wh
     finally:

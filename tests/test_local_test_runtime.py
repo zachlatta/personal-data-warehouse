@@ -778,6 +778,16 @@ def test_auto_workers_size_to_the_cpus_other_runs_leave_idle() -> None:
     assert auto_worker_count({}, cpus=16, busy_cpus=16.0) == 1
 
 
+def test_auto_workers_under_ci_use_all_runner_cpus_within_caps() -> None:
+    # A CI runner VM is dedicated to this job: use 1 worker per CPU and ignore
+    # brief startup CPU noise, while still honouring explicit and memory caps.
+    assert auto_worker_count({"CI": "true"}, cpus=4, busy_cpus=1.5) == 4
+    assert auto_worker_count({"CI": "true"}, cpus=4, busy_cpus=3.5) == 4
+    assert auto_worker_count({"CI": "true", "PDW_PYTEST_MAX_WORKERS": "2"}, cpus=4) == 2
+    assert auto_worker_count({"CI": "true"}, cpus=16, available_bytes=2 * 1024**3) == 2
+    assert auto_worker_count({"CI": "true"}, cpus=4, target_nodes=2) == 2
+
+
 def test_auto_workers_leave_half_the_available_memory_alone() -> None:
     # At 350 MiB per worker, 2 GiB available -> half is 1 GiB -> 2 workers.
     assert auto_worker_count({}, cpus=16, available_bytes=2 * 1024**3) == 2
@@ -1475,12 +1485,19 @@ def test_the_collector_drops_a_dead_runs_databases_in_the_real_cluster() -> None
 
 
 def test_the_persistent_cgroup_cap_covers_the_tmpfs_plus_postgres_itself() -> None:
-    from tests.local_test_runtime import _persistent_memory_limit
+    from tests.local_test_runtime import _persistent_memory_limit, _persistent_postgres_args
 
     assert _persistent_memory_limit({}, "3g") == "4096m"
     assert _persistent_memory_limit({}, "1536m") == "2560m"
     assert _persistent_memory_limit({}, None) == "1024m"
     assert _persistent_memory_limit({"PDW_TEST_PG_MEMORY": "6g"}, "3g") == "6g"
+    assert "max_connections=300" in _persistent_postgres_args(persistent=True)
+    assert "max_connections=400" in _persistent_postgres_args(
+        persistent=True, env={"PDW_TEST_PG_MAX_CONNECTIONS": "400"}
+    )
+    assert "max_connections=300" in _persistent_postgres_args(
+        persistent=True, env={"PDW_TEST_PG_MAX_CONNECTIONS": "bogus"}
+    )
 
 
 def test_the_template_hash_covers_every_file_under_src(tmp_path, monkeypatch) -> None:
@@ -1655,3 +1672,26 @@ def test_only_the_cloned_warehouse_can_skip_constructor_ddl(monkeypatch):
         active.fresh_db = True
         conftest.open_test_warehouse(url)
         assert constructor.call_args.kwargs["initialize"]
+
+
+def test_terminal_summary_reports_worker_count_and_postgres_mode(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from tests import conftest
+
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
+    lines: list[str] = []
+    reporter = SimpleNamespace(write_line=lines.append)
+    stash = {conftest._XDIST_WORKERS: 4, conftest._POSTGRES_MODE: "owned-tmpfs"}
+    config = SimpleNamespace(stash=stash)
+
+    conftest.pytest_terminal_summary(reporter, 0, config)
+
+    assert len(lines) == 1
+    assert "4 xdist workers" in lines[0]
+    assert "postgres=owned-tmpfs" in lines[0]
+
+    # Workers themselves never duplicate the summary line.
+    lines.clear()
+    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
+    conftest.pytest_terminal_summary(reporter, 0, config)
+    assert lines == []

@@ -39,6 +39,8 @@ if TYPE_CHECKING:
 
 
 _SUBSCRIPTION_TESTS_ENABLED = pytest.StashKey[bool]()
+_XDIST_WORKERS = pytest.StashKey[int]()
+_POSTGRES_MODE = pytest.StashKey[str]()
 
 PROXY_ENVIRONMENT_VARIABLES = tuple(
     spelling
@@ -109,6 +111,13 @@ def pytest_configure(config: pytest.Config) -> None:
             os.environ["POSTGRES_DATABASE_URL"], runtime.owned_container
         )
         os.environ[OWNED_POSTGRES_URL_ENV] = os.environ["POSTGRES_DATABASE_URL"]
+        config.stash[_POSTGRES_MODE] = "owned-tmpfs" if runtime.uses_tmpfs else "owned-ephemeral"
+    elif unit_only:
+        config.stash[_POSTGRES_MODE] = "unit-only"
+    elif os.environ.get("POSTGRES_DATABASE_URL"):
+        config.stash[_POSTGRES_MODE] = "external"
+    else:
+        config.stash[_POSTGRES_MODE] = "none"
     worker = os.environ.get("PYTEST_XDIST_WORKER")
     try:
         if use_worker_database(os.environ, worker):
@@ -199,10 +208,11 @@ def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
         return 0
     load_dotenv()
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    busy = 0.0 if os.environ.get("CI") else busy_cpus_now()
     return auto_worker_count(
         os.environ,
         cpus=cpus,
-        busy_cpus=busy_cpus_now(),
+        busy_cpus=busy,
         available_bytes=available_memory_bytes(),
         target_nodes=target_nodes,
     )
@@ -224,9 +234,11 @@ def _item_requires_postgres(item: pytest.Item) -> bool:
 
 
 def pytest_configure_node(node) -> None:
+    workercount = int(node.workerinput["workercount"])
+    node.config.stash[_XDIST_WORKERS] = workercount
     # xdist resets the worker's own --dist to "no".
     if node.config.option.dist == "worksteal":
-        node.workerinput["pdw_worksteal_workers"] = node.workerinput["workercount"]
+        node.workerinput["pdw_worksteal_workers"] = workercount
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
@@ -281,6 +293,22 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
     durations = dict(cache.get(_DURATIONS_CACHE_KEY, {}))
     durations.update({nodeid: round(seconds, 4) for nodeid, seconds in _RUN_DURATIONS.items()})
     cache.set(_DURATIONS_CACHE_KEY, durations)
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus: int, config: pytest.Config) -> None:
+    if os.environ.get("PYTEST_XDIST_WORKER"):
+        return
+    workers = config.stash.get(_XDIST_WORKERS, 0)
+    mode = config.stash.get(_POSTGRES_MODE, "unknown")
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    worker_label = (
+        f"{workers} xdist worker"
+        if workers == 1
+        else (f"{workers} xdist workers" if workers else "in-process (0 xdist workers)")
+    )
+    terminalreporter.write_line(
+        f"pdw test runner: {worker_label}, cpus={cpus}, postgres={mode}"
+    )
 
 
 # The warehouse tests run against a real (shared) Postgres, one throwaway

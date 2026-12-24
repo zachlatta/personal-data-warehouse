@@ -274,7 +274,9 @@ DEFAULT_PERSISTENT_LOCK_DIR = "/tmp/pdw-test-pg-locks"
 # Workers per idle CPU for `-n auto`. Capped at MAX_AUTO_WORKERS (overridable
 # via PDW_PYTEST_MAX_WORKERS) so high-core hosts (e.g. 24 vCPUs on mew-dev) do
 # not spawn 25-36 Python workers + 60-95 Postgres backends and burn ~10 GiB RAM.
+# Under CI the runner VM is dedicated to one job, so use one worker per CPU.
 WORKERS_PER_CPU = 0.5
+CI_WORKERS_PER_CPU = 1.0
 MAX_AUTO_WORKERS = 12
 
 
@@ -333,8 +335,14 @@ def auto_worker_count(
     and never spawns more workers than explicit `::` node IDs when every target
     is one.
     """
-    idle = max(1.0, cpus - busy_cpus)
-    workers = max(1, round(idle * WORKERS_PER_CPU))
+    if env.get("CI"):
+        # A CI runner VM is dedicated to this job: use every CPU instead of
+        # halving for shared-host neighbours, and ignore brief startup CPU
+        # spikes right after dependency sync.
+        workers = max(1, round(max(1.0, float(cpus)) * CI_WORKERS_PER_CPU))
+    else:
+        idle = max(1.0, cpus - busy_cpus)
+        workers = max(1, round(idle * WORKERS_PER_CPU))
     workers = min(workers, max_auto_workers(env))
     if available_bytes is not None:
         workers = min(workers, max(1, available_bytes // (2 * WORKER_BYTES)))
@@ -1608,7 +1616,17 @@ def _persistent_memory_limit(env: Mapping[str, str], tmpfs_size: str | None) -> 
     return f"{_env_bytes({'size': tmpfs_size}, 'size', 0) // (1024 * 1024) + 1024}m"
 
 
-def _persistent_postgres_args(*, persistent: bool) -> list[str]:
+DEFAULT_PERSISTENT_MAX_CONNECTIONS = 300
+
+
+def _persistent_max_connections(env: Mapping[str, str] | None) -> int:
+    raw = (env or {}).get("PDW_TEST_PG_MAX_CONNECTIONS", "").strip()
+    if raw.isdigit() and int(raw) >= 100:
+        return int(raw)
+    return DEFAULT_PERSISTENT_MAX_CONNECTIONS
+
+
+def _persistent_postgres_args(*, persistent: bool, env: Mapping[str, str] | None = None) -> list[str]:
     args = [
         "postgres",
         "-c",
@@ -1653,7 +1671,7 @@ def _persistent_postgres_args(*, persistent: bool) -> list[str]:
             "-c",
             "jit=off",
             "-c",
-            "max_connections=300",
+            f"max_connections={_persistent_max_connections(env)}",
         ]
     return args
 
@@ -1716,6 +1734,14 @@ class PostgresTestRuntime:
     def run_id(self) -> str | None:
         return self._run_id
 
+    @property
+    def uses_tmpfs(self) -> bool:
+        return (
+            self._owned_container is not None
+            and not self._destroy_on_close
+            and _persistent_tmpfs_size(self._env) is not None
+        )
+
     def start(self) -> str | None:
         if self._unit_only:
             return None
@@ -1776,7 +1802,7 @@ class PostgresTestRuntime:
                 f"tmpfs={tmpfs_size or 'none'}",
                 f"memory={memory}",
                 f"port={self._env.get('PDW_TEST_PG_PORT', '').strip()}",
-                f"args={' '.join(_persistent_postgres_args(persistent=True))}",
+                f"args={' '.join(_persistent_postgres_args(persistent=True, env=self._env))}",
                 f"ext={','.join(sorted(POSTGRES_EXTENSIONS))}",
             ]
         )
@@ -1946,7 +1972,7 @@ class PostgresTestRuntime:
             "--publish",
             publish_spec,
             image,
-            *_persistent_postgres_args(persistent=persistent),
+            *_persistent_postgres_args(persistent=persistent, env=self._env),
         ]
         launched = self._run(
             command,

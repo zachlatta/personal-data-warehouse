@@ -191,10 +191,16 @@ def test_ci_runs_the_database_backed_contract_suites() -> None:
     """
     text = PYTHON_TESTS_WORKFLOW.read_text()
     runs_everything = any(
-        line.strip() in {"run: uv run pytest -q -rs", "run: uv run pytest -q"}
+        line.strip()
+        in {
+            "run: uv run pytest -q -rs --durations=20",
+            "run: uv run pytest -q -rs",
+            "run: uv run pytest -q",
+        }
         or line.strip().startswith("run: uv run pytest -q -rs\n")
         for line in text.splitlines()
     )
+    assert "--durations=20" in text, "CI must print the 20 slowest tests so slowdowns show early"
     if runs_everything:
         return
     for suite in (

@@ -24,7 +24,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.local_test_runtime import provisions_template
 
 from personal_data_warehouse.collation_health import (
@@ -64,8 +64,7 @@ def _provision_pipeline_health(wh: PostgresWarehouse) -> None:
 
 @pytest.fixture()
 def warehouse():
-    schema = make_test_schema()
-    wh = PostgresWarehouse(_postgres_url(), schema=schema)
+    wh = open_test_warehouse(_postgres_url())
     try:
         _provision_pipeline_health(wh)
         yield wh
