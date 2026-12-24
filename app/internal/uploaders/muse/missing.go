@@ -21,7 +21,9 @@ import (
 //
 // The VM accepts no inbound connection, so the error also says what is on the
 // disk now. It names file layouts only, with ids and numbers replaced, and
-// never reads a file's content.
+// never reads a file's content. The full list is in inventory.go. The error's
+// opening words are matched by the warehouse (pipeline_health.py,
+// MUSE_TRANSCRIPTS_MISSING).
 
 // transcriptsMissingError is the run's one-line failure. shipped is how many
 // transcripts were ever shipped, pruned ones included, not how many just

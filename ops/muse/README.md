@@ -31,7 +31,9 @@ A first run backfills everything and can take a few minutes; run
 `~/.local/state/pdw/muse-upload.run.log`, and `marts_ops.pipeline_health` has the
 `muse` row. If that row is `failing` with "no readable transcripts", Muse moved
 them, or no longer keeps them on the disk: the error (whole in the run log, 500 characters in
-`ops.uploader_heartbeats.error`) lists the file layouts found on the disk.
+`ops.uploader_heartbeats.error`) lists the file layouts found on the disk. The full list is the
+`base_muse.files` row `.pdw/home-inventory.json`. The row reads `attention` instead while
+Muse's daily copy of its main chat still arrives.
 
 ## Updating the hook
 

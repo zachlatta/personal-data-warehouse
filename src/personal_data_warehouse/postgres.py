@@ -259,6 +259,7 @@ from personal_data_warehouse.upstream_mutation_policy import (
     policy_recheck_failure,
 )
 from personal_data_warehouse.config import normalize_postgres_url
+from personal_data_warehouse.muse_conversation import MUSE_CHAT_ENTRYPOINTS, MUSE_COPY_ENTRYPOINT
 from personal_data_warehouse.screen_self_audit import (
     SCREEN_SELF_AUDIT_FAILING_COVERAGE,
     SCREEN_SELF_AUDIT_HISTORY_DAYS,
@@ -18169,6 +18170,32 @@ class PostgresWarehouse:
 
     def insert_muse_files(self, rows: list[dict[str, Any]]) -> None:
         self._insert_rows("muse_files", rows, MUSE_FILE_COLUMNS)
+
+    def muse_transcript_rows_between(self, *, account: str, start: datetime, end: datetime) -> list[dict[str, Any]]:
+        """What Muse's own transcripts hold in a time range, to compare a chat copy with.
+
+        ``is_chat`` rows belong to a chat's transcript; the rest carry their
+        text, because a background session can post a message into a chat.
+        """
+        return self._query_dicts(
+            """
+            SELECT occurred_at, is_chat, CASE WHEN is_chat THEN '' ELSE text END AS text
+            FROM (
+                SELECT occurred_at, text, role, entrypoint,
+                       (is_sidechain = 0 AND entrypoint = ANY(%(chats)s)) AS is_chat
+                FROM @muse_events
+                WHERE account = %(account)s AND occurred_at BETWEEN %(start)s AND %(end)s
+            ) held
+            WHERE entrypoint <> %(copy)s AND (is_chat OR (role = 'assistant' AND text <> ''))
+            """,
+            {
+                "account": account,
+                "start": start,
+                "end": end,
+                "chats": list(MUSE_CHAT_ENTRYPOINTS),
+                "copy": MUSE_COPY_ENTRYPOINT,
+            },
+        )
 
     def chatgpt_conversation_sync_map(self, *, account: str) -> dict[str, float]:
         """Return ``{session_id: update_time}`` already synced for ``account``.
