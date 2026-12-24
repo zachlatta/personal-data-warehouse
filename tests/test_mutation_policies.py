@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -68,7 +69,7 @@ def test_every_go_postgres_test_in_the_mutation_packages_runs() -> None:
     from psycopg2.extensions import make_dsn
 
     from tests.conftest import make_test_schema
-    from tests.go_test_runner import discover_go_postgres_packages, run_go_test
+    from tests.go_test_runner import compiled_go_test_binary, discover_go_postgres_packages, run_go_test
 
     packages = discover_go_postgres_packages(GO_POSTGRES_ROOTS)
     assert packages, "no Postgres-backed Go mutation packages discovered"
@@ -82,6 +83,10 @@ def test_every_go_postgres_test_in_the_mutation_packages_runs() -> None:
         url = make_dsn(os.environ["POSTGRES_DATABASE_URL"], dbname=database)
         env = {**os.environ, "PDW_TEST_POSTGRES_URL": url}
         passed = 0
+        # A CI machine is this run's alone, so link them side by side there; the
+        # tests themselves share one database and run in turn.
+        with ThreadPoolExecutor(max_workers=4 if os.environ.get("CI") else 1) as linkers:
+            list(linkers.map(compiled_go_test_binary, packages))
         for pkg in packages:
             result = run_go_test(pkg, env=env, verbose=True, timeout=600)
             assert result.returncode == 0, result.stdout[-20000:] + result.stderr
