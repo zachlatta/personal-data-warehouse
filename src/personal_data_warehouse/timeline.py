@@ -1862,6 +1862,10 @@ _CALENDAR_ORGANIZED_BY_ME = (
     f"  OR EXISTS (SELECT 1 FROM jsonb_array_elements({_CALENDAR_ATTENDEES}) a "
     "             WHERE a->>'self' = 'true' AND a->>'organizer' = 'true')"
 )
+_CALENDAR_CREATED_BY_ME = (
+    "(t.creator_email = t.account OR EXISTS (SELECT 1 FROM @gmail_sync_state self "
+    "  WHERE self.account <> '' AND t.creator_email = self.account))"
+)
 _CALENDAR_DECLINED_BY_ME = (
     f"EXISTS (SELECT 1 FROM jsonb_array_elements({_CALENDAR_ATTENDEES}) a "
     "        WHERE a->>'self' = 'true' AND a->>'responseStatus' = 'declined')"
@@ -1950,6 +1954,10 @@ _CALENDAR_EVENT = _simple_adapter(
     priority=(
         "CASE "
         "WHEN t.is_deleted <> 0 OR t.status = 'cancelled' THEN 'noise' "
+        # A secondary calendar is the organizer of its own events. On one PDW
+        # reads directly, the event is his when one of his accounts made it.
+        f"WHEN t.calendar_id <> 'primary' AND t.organizer_email = t.calendar_id AND {_CALENDAR_CREATED_BY_ME} "
+        "  THEN 'self' "
         "WHEN t.organizer_email ILIKE '%%group.calendar.google.com%%' "
         "  OR t.organizer_email ILIKE '%%holiday%%' THEN 'noise' "
         # Event platforms (lu.ma, Eventbrite, Meetup) send the invite from a

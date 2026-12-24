@@ -3107,6 +3107,22 @@ def test_priority_separates_conversations_automation_and_machinery(warehouse):
         (_NOW, _NOW, _NOW) * 6,
     )
 
+    # A secondary calendar is the organizer of its own events, so who made the
+    # event is what tells his own entry from another member's.
+    warehouse._command(
+        """
+        INSERT INTO @calendar_events (account, calendar_id, event_id, summary, creator_email,
+                                     organizer_email, start_at, updated_at, synced_at)
+        VALUES ('z@x.test', 'home@group.calendar.google.com', 'ev-own', 'Water the plants', 'z@x.test',
+                'home@group.calendar.google.com', %s, %s, %s),
+               ('z@x.test', 'home@group.calendar.google.com', 'ev-theirs', 'Out of town', 'human@example.test',
+                'home@group.calendar.google.com', %s, %s, %s),
+               ('z@x.test', 'primary', 'ev-copy', 'Team lunch', 'z@x.test',
+                'team@group.calendar.google.com', %s, %s, %s)
+        """,
+        (_NOW, _NOW, _NOW) * 3,
+    )
+
     # Google marks the owner's own attendee entry "self" and the organizer's
     # "organizer"; that pair identifies an event Zach set up even when
     # organizer_email is an alias. A meeting he declined is not attention owed,
@@ -3334,6 +3350,9 @@ def test_priority_separates_conversations_automation_and_machinery(warehouse):
         "Gmail's auto-created flight events name him as organizer but he never made them"
     )
     assert priority_of("z@x.test|cal1|ev-alias") == "self", "the self+organizer attendee flags are him"
+    assert priority_of("z@x.test|home@group.calendar.google.com|ev-own") == "self", "he wrote it on his own calendar"
+    assert priority_of("z@x.test|home@group.calendar.google.com|ev-theirs") == "noise", "another member wrote it"
+    assert priority_of("z@x.test|primary|ev-copy") == "noise", "events already synced keep their tier"
     assert priority_of("z@x.test|cal1|ev-declined") == "noise", "a meeting he declined is not attention"
     assert priority_of("z@x.test|cal1|ev-allhands") == "cc", "an invite alongside a crowd is peripheral"
     assert priority_of("z@x.test|cal1|ev-room") == "direct", "a booked room is not an extra attendee"
