@@ -50,6 +50,7 @@ by its primary key:
 | `slack_message` | the thread when Slack says the row is a reply or a parent with replies, else the conversation | `base_slack.messages (account, team_id, conversation_id, thread_ts)` / `(…, message_datetime DESC)` |
 | `apple_message` | the chat | `base_apple_messages.chat_messages (account, chat_id, message_date DESC)` |
 | `whatsapp_message` | the chat | `base_whatsapp.messages (account, chat_id, message_at DESC)` |
+| `intelligence_comms_message` | the Channels topic, by its id (two may share a title) | `base_intelligence.comms_messages (account, topic_id, created_at, message_id)` |
 
 Every other adapter keeps the generic `(source, context)` walk, which is the right answer
 where `context` IS the identity (an agent session's `<source>|<session_id>`, a calendar id,

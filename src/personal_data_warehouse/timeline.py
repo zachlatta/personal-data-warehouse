@@ -3500,6 +3500,73 @@ _INTELLIGENCE_BOT_MESSAGE = _simple_adapter(
     ),
 )
 
+# Intelligence Channels: one row per message. The topic's title and the channel's
+# slug are part of the row, so a renamed or late topic re-emits its messages
+# (the content guard keeps the ones that read the same unchanged).
+_INTELLIGENCE_COMMS_MESSAGE = _simple_adapter(
+    name="intelligence_comms_message",
+    source_table="intelligence_comms_messages",
+    source="intelligence",
+    kind="channel_message",
+    from_sql=(
+        "@intelligence_comms_messages t "
+        "LEFT JOIN @intelligence_comms_topics tp "
+        "ON tp.account = t.account AND tp.topic_id = t.topic_id "
+        "LEFT JOIN @intelligence_comms_channels ch "
+        "ON ch.account = tp.account AND ch.channel_id = tp.channel_id "
+        "LEFT JOIN @intelligence_bots b "
+        "ON b.account = t.account AND b.bot_id = t.sender_bot_id"
+    ),
+    changed_join_anchor="@intelligence_comms_messages t",
+    changed_join_sql="""JOIN (
+        SELECT account, message_id FROM @intelligence_comms_messages
+        WHERE ingested_at >= %(watermark_ts)s
+        UNION
+        SELECT m.account, m.message_id FROM @intelligence_comms_topics x
+        JOIN @intelligence_comms_messages m ON m.account = x.account AND m.topic_id = x.topic_id
+        WHERE x.ingested_at >= %(watermark_ts)s
+        UNION
+        SELECT m.account, m.message_id FROM @intelligence_comms_channels c
+        JOIN @intelligence_comms_topics x ON x.account = c.account AND x.channel_id = c.channel_id
+        JOIN @intelligence_comms_messages m ON m.account = x.account AND m.topic_id = x.topic_id
+        WHERE c.ingested_at >= %(watermark_ts)s
+    ) pdw_changed ON pdw_changed.account = t.account AND pdw_changed.message_id = t.message_id""",
+    event_id="concat_ws('|', t.account, t.message_id::text)",
+    event_ts=_real_ts("t.created_at", "t.ingested_at"),
+    ingest_ts=(
+        "GREATEST(t.ingested_at, COALESCE(tp.ingested_at, t.ingested_at), "
+        "COALESCE(ch.ingested_at, t.ingested_at))"
+    ),
+    actor=(
+        "CASE t.sender_type WHEN 'owner' THEN 'me' "
+        "WHEN 'bot' THEN COALESCE(NULLIF(b.slug, ''), 'bot') ELSE t.sender_type END"
+    ),
+    title="COALESCE(NULLIF(tp.title, ''), 'Channels topic')",
+    snippet=_snippet("t.body"),
+    context=(
+        "concat('#', COALESCE(NULLIF(ch.slug, ''), 'channel'), ' / ', "
+        "COALESCE(NULLIF(tp.title, ''), t.topic_id))"
+    ),
+    source_pk="jsonb_build_object('account', t.account, 'message_id', t.message_id)",
+    metadata=(
+        "jsonb_build_object("
+        "'channel_id', COALESCE(tp.channel_id, ''), 'channel_slug', COALESCE(ch.slug, ''), "
+        "'topic_id', t.topic_id, 'sender_type', t.sender_type, "
+        "'bot_id', t.sender_bot_id, 'bot_slug', COALESCE(b.slug, ''), 'turn_id', t.turn_id)"
+    ),
+    search_text=_search_concat(
+        "ch.slug", "ch.name", "tp.title", "COALESCE(b.slug, '')", "COALESCE(b.name, '')", "t.body"
+    ),
+    # As intelligence_bot_message: only the owner's own words are self, and
+    # neither a bot nor Intelligence itself is a person reaching him.
+    priority=(
+        f"CASE WHEN t.sender_type = 'owner' "
+        f"THEN {TIMELINE_PRIORITY_SELF} ELSE {TIMELINE_PRIORITY_BACKGROUND} END"
+    ),
+    # A message goes only with its topic, which Intelligence itself never deletes.
+    prune_sql="SELECT concat_ws('|', t.account, t.message_id::text) FROM @intelligence_comms_messages t",
+)
+
 _MUTATION = _simple_adapter(
     name="mutation",
     source_table="upstream_mutations",
@@ -4829,6 +4896,7 @@ TIMELINE_ADAPTERS: tuple[TimelineAdapter, ...] = (
     _GITHUB_COMMENT,
     _GITHUB_EVENT,
     _INTELLIGENCE_BOT_MESSAGE,
+    _INTELLIGENCE_COMMS_MESSAGE,
     _BROWSER_VISIT,
     _BROWSER_SEARCH,
     _ANDROID_MESSAGE,
@@ -5021,6 +5089,23 @@ TIMELINE_CONTEXT_STREAMS: dict[str, tuple[TimelineContextStream, ...]] = {
             tiebreak_column="message_id",
             event_id_sql="concat_ws('|', t.account, t.chat_id, t.message_id)",
             neighbor_adapter="whatsapp_message",
+        ),
+    ),
+    # Two topics may share a title, so the topic's id is the conversation.
+    "intelligence_comms_message": (
+        TimelineContextStream(
+            label="topic",
+            anchor_sql=(
+                "SELECT a.* FROM @intelligence_comms_messages a "
+                "WHERE a.account = anchor_pk->>'account' "
+                "AND a.message_id = (anchor_pk->>'message_id')::bigint"
+            ),
+            from_sql="@intelligence_comms_messages t",
+            where_sql="t.account = src.account AND t.topic_id = src.topic_id",
+            time_column="created_at",
+            tiebreak_column="message_id",
+            event_id_sql="concat_ws('|', t.account, t.message_id::text)",
+            neighbor_adapter="intelligence_comms_message",
         ),
     ),
 }
@@ -5403,6 +5488,21 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
         "bot execution turns; reach from intelligence_bot_messages via turn_id or through marts_ai_conversations.bot_turns",
     ),
     "intelligence_bot_messages": _events("one row per Intelligence bot thread message (owner prompt or bot reply)"),
+    "intelligence_comms_messages": _events("one row per message of an Intelligence Channels topic"),
+    "intelligence_comms_topics": _entity(
+        "topic dimension joined into intelligence_comms_messages by topic_id; its state and decision are in "
+        "marts_ai_conversations.bot_channel_topics"
+    ),
+    "intelligence_comms_channels": _entity(
+        "channel dimension joined into intelligence_comms_messages through its topic's channel_id"
+    ),
+    "intelligence_comms_reactions": _detail(
+        "intelligence_comms_messages",
+        "reach from intelligence_comms_messages via message_id, or as reactions in "
+        "marts_ai_conversations.bot_channel_messages",
+    ),
+    "intelligence_comms_reads": _state("how far the owner and each bot has read a Channels topic"),
+    "intelligence_bot_comms_settings": _state("the account's Channels switch"),
     "intelligence_sync_state": _state("incremental watermarks and heartbeat for Intelligence bot sync"),
     "muse_files": _events("one row per Muse workspace file at its latest content"),
     "ai_conversation_session_rollups": _detail(

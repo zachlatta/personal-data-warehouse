@@ -1583,7 +1583,8 @@ PIPELINES: tuple[Pipeline, ...] = (
         cadence="every 5 min",
         transport=(
             "Dagster intelligence_sync → Intelligence /api/sql (bots, bot_turns, bot_messages,"
-            " and transcript_entries for container or missing-file bot turns)"
+            " transcript_entries for container or missing-file bot turns, and Channels: comms_*,"
+            " bot_comms_settings)"
         ),
         data=7 * DAY,
         run=HOUR,
@@ -1597,6 +1598,8 @@ PIPELINES: tuple[Pipeline, ...] = (
             updated_column="updated_at",
             status_column="status",
             error_column="error",
+            # Bots, turns and messages synced, but a Channels table did not.
+            attention_statuses=("action_required", "partial"),
         ),
         detector=SOURCE_UPSTREAM_HEALTH_VIEW,
     ),
@@ -2418,6 +2421,18 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
     "intelligence_bots": _support("intelligence", "ingested_at", note="bot metadata snapshot"),
     "intelligence_bot_turns": _data("intelligence", "ingested_at", "created_at"),
     "intelligence_bot_messages": _data("intelligence", "ingested_at", "created_at"),
+    # Channels can be quiet for weeks: support, so its age never colours the
+    # pipeline. A table that cannot be read shows in intelligence_sync_state.
+    "intelligence_comms_messages": _support(
+        "intelligence", "ingested_at", "created_at", note="Channels messages; written only when one is new or changed"
+    ),
+    "intelligence_comms_topics": _support("intelligence", "ingested_at", "last_message_at", note="Channels topics"),
+    "intelligence_comms_channels": _support("intelligence", "ingested_at", "created_at", note="Channels"),
+    "intelligence_comms_reactions": _support("intelligence", "ingested_at", "created_at", note="Channels reactions"),
+    "intelligence_comms_reads": _support("intelligence", "ingested_at", "updated_at", note="Channels read marks"),
+    "intelligence_bot_comms_settings": _support(
+        "intelligence", "ingested_at", "updated_at", note="Channels switch, one row per account"
+    ),
     "intelligence_events": _data("intelligence", "ingested_at", "occurred_at"),
     "intelligence_sync_state": _state("intelligence", "updated_at"),
     "hacker_news_items": _data("hacker_news", "synced_at", "posted_at"),

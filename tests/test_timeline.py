@@ -632,8 +632,8 @@ def test_context_branches_are_generated_for_every_stream():
     # Materializing a conversation and slicing it is the failure this shape
     # exists to avoid: production Gmail threads run past 60 messages and a
     # Slack channel past a million.
-    assert sql.count("LIMIT n_before") == 5
-    assert sql.count("LIMIT n_after + 1") == 5
+    assert sql.count("LIMIT n_before") == 6
+    assert sql.count("LIMIT n_after + 1") == 6
 
 
 def test_a_context_stream_edit_forces_the_search_layer_to_rebuild():
@@ -1765,6 +1765,7 @@ def _seed_github(wh) -> None:
                 "bg_model": "claude-sonnet-5-5",
                 "bg_thinking": "",
                 "notify_policy": "important",
+                "comms_wakes_enabled": 1,
                 "created_by": "account:owner",
                 "created_at": _NOW - timedelta(hours=5),
                 "updated_at": _NOW - timedelta(hours=5),
@@ -1810,6 +1811,36 @@ def _seed_github(wh) -> None:
                 "sync_version": 1,
             },
         ]
+    )
+    # Channels: one topic, where the owner asks and the bot answers.
+    channels_stamp = {"account": "zach@example.com", "raw_json": "{}", "ingested_at": _NOW, "sync_version": 1}
+    wh.reconcile_intelligence_comms_rows(
+        "intelligence_comms_channels",
+        [{**channels_stamp, "channel_id": "44444444-4444-4444-8444-444444444444", "slug": "ops", "name": "Ops",
+          "description": "", "created_by": "owner", "created_at": _NOW - timedelta(hours=5), "archived_at": _EPOCH_TS}],
+        account="zach@example.com",
+    )
+    wh.reconcile_intelligence_comms_rows(
+        "intelligence_comms_topics",
+        [{**channels_stamp, "topic_id": "55555555-5555-4555-8555-555555555555",
+          "channel_id": "44444444-4444-4444-8444-444444444444", "title": "Nightly builds", "status": "open",
+          "owner_bot_id": "", "decision_summary": "", "bot_turns_used": 0, "max_bot_turns": 12,
+          "created_by": "owner", "created_at": _NOW - timedelta(hours=4), "last_message_at": _NOW - timedelta(hours=3),
+          "waiting_since": _EPOCH_TS, "resolved_at": _EPOCH_TS}],
+        account="zach@example.com",
+    )
+    wh.reconcile_intelligence_comms_rows(
+        "intelligence_comms_messages",
+        [
+            {**channels_stamp, "message_id": 1, "topic_id": "55555555-5555-4555-8555-555555555555",
+             "sender_type": "owner", "sender_bot_id": "", "turn_id": "", "body": "Who watches the nightly builds?",
+             "mentions": [], "silent_mentions": [], "refs": [], "created_at": _NOW - timedelta(hours=4)},
+            {**channels_stamp, "message_id": 2, "topic_id": "55555555-5555-4555-8555-555555555555",
+             "sender_type": "bot", "sender_bot_id": "11111111-1111-4111-8111-111111111111", "turn_id": "",
+             "body": "I do, every morning.", "mentions": [], "silent_mentions": [], "refs": [],
+             "created_at": _NOW - timedelta(hours=3)},
+        ],
+        account="zach@example.com",
     )
     # Browser history: two real page views of one page 2h apart, a redirect
     # hop, a revisit inside 30 minutes, a reload and one web search. Only the
@@ -2017,6 +2048,8 @@ EXPECTED_SEEDED_PRIORITIES = {
     "github_comment": "self",
     "github_event": "self",
     "intelligence_bot_message": "self",
+    # The oldest seeded post is the owner's own.
+    "intelligence_comms_message": "self",
     "browser_visit": "self",
     "browser_search": "self",
     # The oldest seeded notification is the one-to-one message.
@@ -2083,6 +2116,7 @@ EXPECTED_SEEDED_EVENTS = {
     # Only the star: a push duplicates commit search.
     "github_event": 1,
     "intelligence_bot_message": 2,
+    "intelligence_comms_message": 2,
     # Visits 1 and 6 of one page; 2 (redirect), 3 (revisit within 30 min) and
     # 4 (reload) stay in base_browser_history only.
     "browser_visit": 2,

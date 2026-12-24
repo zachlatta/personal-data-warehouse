@@ -100,6 +100,13 @@ ORDER BY seq DESC LIMIT 5;
 - `marts_ai_conversations.bot_session_coverage` — per-bot count of `bot_turns` vs
   matched PDW sessions (`never_started_turns` separates failed/canceled turns that never
   started an agent), flagging any other finished turn older than 2 hours without a session.
+- `marts_ai_conversations.bot_channel_messages` — Channels, where Zach and the bots talk by
+  topic: one row per post with its channel, topic, `sender_type` (`owner` is Zach, `bot`,
+  `system`), `sender_name`, `turn_id`, `body`, `refs` and `reactions`. What a bot said in a
+  turn that a topic started is here, not in `base_intelligence.bot_messages`.
+- `marts_ai_conversations.bot_channel_topics` — one row per topic: `status` (`open`,
+  `waiting_owner`, `resolved`), `decision_summary`, `owner_bot_slug`, `waiting_since`,
+  `message_count`, `owner_unread_count`.
 - `marts_ai_conversations.events` — one row per turn or tool call: `seq`, `occurred_at`,
   `role`, `event_type`, `subtype`, `text`, `tool_name`, `tool_input_json`,
   `tool_result_json`, `is_sidechain`, `raw_json`, per-event token counts.
@@ -108,7 +115,7 @@ ORDER BY seq DESC LIMIT 5;
   `base_argon.events`, `base_muse.events`, `base_intelligence.events` —
   the raw per-provider streams the mart unions (`base_intelligence.bots`,
   `base_intelligence.bot_turns`, `base_intelligence.bot_messages` hold the Intelligence
-  bot metadata and thread messages).
+  bot metadata and thread messages; the sources topic names the raw Channels tables).
 
 `entrypoint` separates interactive from automated work: `cli` and `codex-tui` are Zach at
 a keyboard; `codex_exec` and OpenClaw's entrypoints are scheduled or fleet-driven.

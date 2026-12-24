@@ -3836,6 +3836,8 @@ INTELLIGENCE_BOT_COLUMNS = (
     "bg_model",
     "bg_thinking",
     "notify_policy",
+    # 1 when a Channels topic may wake it (0/1).
+    "comms_wakes_enabled",
     "created_by",
     "created_at",
     "updated_at",
@@ -3850,6 +3852,8 @@ INTELLIGENCE_BOT_TURN_COLUMNS = (
     "turn_id",
     "bot_id",
     "thread_id",
+    # The Channels topic a `comms` turn answers in; '' for any other turn.
+    "topic_id",
     "kind",
     "model_class",
     "trigger_message_id",
@@ -3900,6 +3904,97 @@ INTELLIGENCE_BOT_MESSAGE_COLUMNS = (
     "sync_version",
 )
 
+# Intelligence Channels: the talk between the owner and the bots, by topic. The
+# column meanings are the comments of Intelligence's `bot_comms.sql` migration.
+INTELLIGENCE_COMMS_CHANNEL_COLUMNS = (
+    "account",
+    "channel_id",
+    "slug",
+    "name",
+    "description",
+    "created_by",
+    "created_at",
+    "archived_at",
+    "raw_json",
+    "ingested_at",
+    "sync_version",
+)
+
+INTELLIGENCE_COMMS_TOPIC_COLUMNS = (
+    "account",
+    "topic_id",
+    "channel_id",
+    "title",
+    # open / waiting_owner / resolved
+    "status",
+    "owner_bot_id",
+    "decision_summary",
+    "bot_turns_used",
+    "max_bot_turns",
+    "created_by",
+    "created_at",
+    "last_message_at",
+    "waiting_since",
+    "resolved_at",
+    "raw_json",
+    "ingested_at",
+    "sync_version",
+)
+
+INTELLIGENCE_COMMS_MESSAGE_COLUMNS = (
+    "account",
+    "message_id",
+    "topic_id",
+    # owner / bot / system
+    "sender_type",
+    "sender_bot_id",
+    "turn_id",
+    "body",
+    # bot ids asked to answer (@slug), and only told (@_slug)
+    "mentions",
+    "silent_mentions",
+    # what it points at, as its sender gave it and so unproven
+    "refs",
+    "created_at",
+    "raw_json",
+    "ingested_at",
+    "sync_version",
+)
+
+INTELLIGENCE_COMMS_REACTION_COLUMNS = (
+    "account",
+    "message_id",
+    "actor_type",
+    "actor_bot_id",
+    "emoji",
+    "created_at",
+    "raw_json",
+    "ingested_at",
+    "sync_version",
+)
+
+INTELLIGENCE_COMMS_READ_COLUMNS = (
+    "account",
+    "topic_id",
+    "reader_type",
+    "reader_bot_id",
+    "last_read_message_id",
+    "updated_at",
+    "raw_json",
+    "ingested_at",
+    "sync_version",
+)
+
+INTELLIGENCE_BOT_COMMS_SETTINGS_COLUMNS = (
+    "account",
+    "bot_comms_paused",
+    "updated_by",
+    "updated_at",
+    "raw_json",
+    "ingested_at",
+    "sync_version",
+)
+
 INTELLIGENCE_SYNC_STATE_COLUMNS = (
     "account",
     "bots_updated_at",
@@ -3907,6 +4002,9 @@ INTELLIGENCE_SYNC_STATE_COLUMNS = (
     "messages_last_id",
     "messages_repaired_at",
     "transcripts_synced_at",
+    # The last run that read every Channels table. A run that could not says
+    # which in `error`, with `status = 'partial'`.
+    "comms_synced_at",
     "last_sync_type",
     "status",
     "error",

@@ -1,6 +1,6 @@
 """Incremental sync of Intelligence bot metadata, messages and transcripts.
 
-Reads ``bots``, ``bot_turns``, ``bot_messages`` and ``transcript_entries`` from
+Reads ``bots``, ``bot_turns``, ``bot_messages``, ``transcript_entries`` and Channels from
 Intelligence's read-only ``/api/sql`` endpoint using a host key or Bearer token.
 
 - ``bots`` -> ``base_intelligence.bots`` (entity metadata: slug, name, runtime,
@@ -13,6 +13,10 @@ Intelligence's read-only ``/api/sql`` endpoint using a host key or Bearer token.
 - ``transcript_entries`` -> ``base_intelligence.events`` (normalized into the
   shared AI-conversation event schema for V2 container bot turns and any
   finished V1 Paseo bot turn whose host-disk transcript has not landed in PDW)
+- ``comms_channels``, ``comms_topics``, ``comms_messages``, ``comms_reactions``,
+  ``comms_reads`` and ``bot_comms_settings`` -> the tables of the same name in
+  ``base_intelligence`` (Channels: the owner's and the bots' talk by topic). See
+  ``_sync_comms`` for how a change or a deletion upstream is caught.
 
 All free-text and JSON fields pass through ``card_redaction.redact_row`` so
 secrets become ``[REDACTED:<kind>:<hash6>]`` before hitting Postgres.
@@ -20,8 +24,8 @@ secrets become ``[REDACTED:<kind>:<hash6>]`` before hitting Postgres.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 import json
 import logging
@@ -61,6 +65,15 @@ _BOT_MESSAGE_MUTABLE_FIELDS = (
     "steered_at",
 )
 
+#: A Channels table read whole every sync costs half a second (reactions, reads) to
+#: a second (topics) per 1,000 rows. To here that is 10 to 20 seconds of a
+#: five-minute cadence; past it the run warns, and the table needs a change cursor
+#: upstream instead.
+COMMS_FULL_READ_WARN_ROWS = 20_000
+#: comms_messages are compared with PDW in blocks of this many ids, and only a
+#: block that differs is read again.
+COMMS_MESSAGE_BLOCK_IDS = 500
+
 _BOT_TURN_SELECT_COLUMNS = """
     id::text AS id, bot_id::text AS bot_id, thread_id::text AS thread_id,
     kind, model_class, trigger_message_id, routine_id::text AS routine_id,
@@ -87,6 +100,10 @@ class IntelligenceSyncSummary:
     events_written: int = 0
     container_turns_synced: int = 0
     paseo_fallback_turns_synced: int = 0
+    #: Rows inserted, changed or deleted, per Channels table.
+    comms_changed: Mapping[str, int] = field(default_factory=dict)
+    #: What went wrong, per Channels table; the rest of the sync went on.
+    comms_errors: Mapping[str, str] = field(default_factory=dict)
     upstream_newest_turn_at: datetime | None = None
 
 
@@ -218,6 +235,7 @@ def normalize_bot_row(
         "bg_model": _as_str(row.get("bg_model")),
         "bg_thinking": _as_str(row.get("bg_thinking")),
         "notify_policy": _as_str(row.get("notify_policy")),
+        "comms_wakes_enabled": _as_bool_int(row.get("comms_wakes_enabled")),
         "created_by": _as_str(row.get("created_by")),
         "created_at": _parse_ts(row.get("created_at")),
         "updated_at": _parse_ts(row.get("updated_at")),
@@ -241,6 +259,7 @@ def normalize_bot_turn_row(
         "turn_id": _as_str(row.get("id")),
         "bot_id": _as_str(row.get("bot_id")),
         "thread_id": _as_str(row.get("thread_id")),
+        "topic_id": _as_str(row.get("topic_id")),
         "kind": _as_str(row.get("kind")),
         "model_class": _as_str(row.get("model_class")),
         "trigger_message_id": _as_int(row.get("trigger_message_id")),
@@ -300,6 +319,199 @@ def normalize_bot_message_row(
         "sync_version": sync_version,
     }
     return redact_row(out)
+
+
+def _comms_row(
+    row: Mapping[str, Any], values: Mapping[str, Any], *, account: str, now: datetime, sync_version: int
+) -> dict[str, Any]:
+    """One masked Channels row: free text, JSON and the raw row alike."""
+    return redact_row(
+        {
+            "account": account,
+            **values,
+            "raw_json": _json_text(row),
+            "ingested_at": now,
+            "sync_version": sync_version,
+        }
+    )
+
+
+def _comms_error_text(errors: Mapping[str, str]) -> str:
+    if not errors:
+        return ""
+    return ("Channels not synced: " + "; ".join(f"{name}: {text}" for name, text in errors.items()))[:1000]
+
+
+def _as_list(value: Any) -> list[Any]:
+    if isinstance(value, str) and value:
+        value = json.loads(value)
+    return list(value or [])
+
+
+def _comms_channel_values(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "channel_id": _as_str(row.get("id")),
+        "slug": _as_str(row.get("slug")),
+        "name": _as_str(row.get("name")),
+        "description": _as_str(row.get("description")),
+        "created_by": _as_str(row.get("created_by")),
+        "created_at": _parse_ts(row.get("created_at")),
+        "archived_at": _parse_ts(row.get("archived_at")),
+    }
+
+
+def _comms_topic_values(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "topic_id": _as_str(row.get("id")),
+        "channel_id": _as_str(row.get("channel_id")),
+        "title": _as_str(row.get("title")),
+        "status": _as_str(row.get("status")),
+        "owner_bot_id": _as_str(row.get("owner_bot_id")),
+        "decision_summary": _as_str(row.get("decision_summary")),
+        "bot_turns_used": _as_int(row.get("bot_turns_used")),
+        "max_bot_turns": _as_int(row.get("max_bot_turns")),
+        "created_by": _as_str(row.get("created_by")),
+        "created_at": _parse_ts(row.get("created_at")),
+        "last_message_at": _parse_ts(row.get("last_message_at")),
+        "waiting_since": _parse_ts(row.get("waiting_since")),
+        "resolved_at": _parse_ts(row.get("resolved_at")),
+    }
+
+
+def _comms_message_values(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "message_id": _as_int(row.get("id")),
+        "topic_id": _as_str(row.get("topic_id")),
+        "sender_type": _as_str(row.get("sender_type")),
+        "sender_bot_id": _as_str(row.get("sender_bot_id")),
+        "turn_id": _as_str(row.get("turn_id")),
+        "body": _as_str(row.get("body")),
+        "mentions": [_as_str(v) for v in _as_list(row.get("mentions"))],
+        "silent_mentions": [_as_str(v) for v in _as_list(row.get("silent_mentions"))],
+        "refs": _as_list(row.get("refs")),
+        "created_at": _parse_ts(row.get("created_at")),
+    }
+
+
+def _comms_reaction_values(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "message_id": _as_int(row.get("message_id")),
+        "actor_type": _as_str(row.get("actor_type")),
+        "actor_bot_id": _as_str(row.get("actor_bot_id")),
+        "emoji": _as_str(row.get("emoji")),
+        "created_at": _parse_ts(row.get("created_at")),
+    }
+
+
+def _comms_read_values(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "topic_id": _as_str(row.get("topic_id")),
+        "reader_type": _as_str(row.get("reader_type")),
+        "reader_bot_id": _as_str(row.get("reader_bot_id")),
+        "last_read_message_id": _as_int(row.get("last_read_message_id")),
+        "updated_at": _parse_ts(row.get("updated_at")),
+    }
+
+
+def _bot_comms_settings_values(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "bot_comms_paused": _as_bool_int(row.get("bot_comms_paused")),
+        "updated_by": _as_str(row.get("updated_by")),
+        "updated_at": _parse_ts(row.get("updated_at")),
+    }
+
+
+@dataclass(frozen=True)
+class CommsTable:
+    """One Channels table: how it is read from Intelligence and what a row becomes."""
+
+    name: str
+    select: str
+    #: Output column -> its SQL, in the order rows are paged by. Unique per row.
+    key: tuple[tuple[str, str], ...]
+    values: Callable[[Mapping[str, Any]], dict[str, Any]]
+    #: Whether upstream can really have none left. Nothing deletes a channel, a
+    #: topic or a message, so an empty answer for one PDW holds is a broken read.
+    can_empty: bool = False
+
+    @property
+    def table(self) -> str:
+        return f"intelligence_{self.name}"
+
+    def normalize(
+        self, row: Mapping[str, Any], *, account: str, now: datetime, sync_version: int
+    ) -> dict[str, Any]:
+        return _comms_row(row, self.values(row), account=account, now=now, sync_version=sync_version)
+
+
+COMMS_CHANNELS = CommsTable(
+    name="comms_channels",
+    select="id::text AS id, slug, name, description, created_by, created_at, archived_at",
+    key=(("id", "id::text"),),
+    values=_comms_channel_values,
+)
+COMMS_TOPICS = CommsTable(
+    name="comms_topics",
+    select=(
+        "id::text AS id, channel_id::text AS channel_id, title, status, owner_bot_id::text AS owner_bot_id, "
+        "decision_summary, bot_turns_used, max_bot_turns, created_by, created_at, last_message_at, "
+        "waiting_since, resolved_at"
+    ),
+    key=(("id", "id::text"),),
+    values=_comms_topic_values,
+)
+COMMS_MESSAGES = CommsTable(
+    name="comms_messages",
+    # A uuid[] comes over /api/sql as lists of bytes; text[] comes as the ids.
+    select=(
+        "id, topic_id::text AS topic_id, sender_type, sender_bot_id::text AS sender_bot_id, "
+        "turn_id::text AS turn_id, body, mentions::text[] AS mentions, "
+        "silent_mentions::text[] AS silent_mentions, refs, created_at"
+    ),
+    key=(("id", "id"),),
+    values=_comms_message_values,
+)
+COMMS_REACTIONS = CommsTable(
+    name="comms_reactions",
+    select="message_id, actor_type, coalesce(actor_bot_id::text, '') AS actor_bot_id, emoji, created_at",
+    key=(
+        ("message_id", "message_id"),
+        ("actor_type", "actor_type"),
+        ("actor_bot_id", "coalesce(actor_bot_id::text, '')"),
+        ("emoji", "emoji"),
+    ),
+    values=_comms_reaction_values,
+    can_empty=True,
+)
+COMMS_READS = CommsTable(
+    name="comms_reads",
+    select=(
+        "topic_id::text AS topic_id, reader_type, coalesce(reader_bot_id::text, '') AS reader_bot_id, "
+        "last_read_message_id, updated_at"
+    ),
+    key=(
+        ("topic_id", "topic_id::text"),
+        ("reader_type", "reader_type"),
+        ("reader_bot_id", "coalesce(reader_bot_id::text, '')"),
+    ),
+    values=_comms_read_values,
+)
+BOT_COMMS_SETTINGS = CommsTable(
+    name="bot_comms_settings",
+    # One row, the account's own: row-level security shows no other.
+    select="bot_comms_paused, updated_by, updated_at",
+    key=(("updated_at", "updated_at"),),
+    values=_bot_comms_settings_values,
+)
+#: Dimensions first, so a message lands with its topic and channel.
+COMMS_TABLES = (
+    COMMS_CHANNELS,
+    COMMS_TOPICS,
+    COMMS_MESSAGES,
+    COMMS_REACTIONS,
+    COMMS_READS,
+    BOT_COMMS_SETTINGS,
+)
 
 
 def intelligence_session_id_for_turn(turn: Mapping[str, Any]) -> str:
@@ -456,6 +668,8 @@ class IntelligenceSyncRunner:
         self._page_size = max(10, min(int(page_size), MAX_SQL_LIMIT))
         self._paseo_fallback_grace_seconds = max(0, int(paseo_fallback_grace_seconds))
         self._logger = logger or logging.getLogger(__name__)
+        #: What upstream has of Channels (table -> columns), read once per sync.
+        self._upstream_columns: dict[str, set[str]] = {}
 
     def sync(self, *, now: datetime | None = None) -> IntelligenceSyncSummary:
         self._warehouse.ensure_intelligence_tables()
@@ -465,6 +679,8 @@ class IntelligenceSyncRunner:
 
         try:
             upstream_newest = self._record_upstream_observation(run_now)
+            comms_errors: dict[str, str] = {}
+            self._upstream_columns = self._load_upstream_columns(comms_errors)
             bots_rows = self._sync_bots(run_now, sync_version)
             bot_slugs = {r["bot_id"]: r["slug"] for r in bots_rows if r.get("bot_id")}
             if not bot_slugs:
@@ -483,6 +699,8 @@ class IntelligenceSyncRunner:
                 changed_turns=turns_rows,
                 run_one_time_repair=needs_message_repair,
             )
+
+            comms_changed = self._sync_comms(run_now, sync_version, comms_errors)
 
             events_written, container_synced, paseo_synced = self._sync_missing_transcripts(
                 bot_slugs=bot_slugs,
@@ -515,9 +733,12 @@ class IntelligenceSyncRunner:
                     "messages_last_id": max_msg_id,
                     "messages_repaired_at": next_messages_repaired_at,
                     "transcripts_synced_at": run_now,
+                    "comms_synced_at": run_now if not comms_errors else _parse_ts(state.get("comms_synced_at")),
                     "last_sync_type": "incremental" if state else "full",
-                    "status": "ok",
-                    "error": "",
+                    # partial: bots, turns, messages and transcripts are current,
+                    # and a Channels table is not.
+                    "status": "partial" if comms_errors else "ok",
+                    "error": _comms_error_text(comms_errors),
                     "bots_seen": len(bots_rows),
                     "turns_seen": len(turns_rows),
                     "messages_seen": len(messages_rows),
@@ -534,6 +755,8 @@ class IntelligenceSyncRunner:
                 events_written=events_written,
                 container_turns_synced=container_synced,
                 paseo_fallback_turns_synced=paseo_synced,
+                comms_changed=comms_changed,
+                comms_errors=comms_errors,
                 upstream_newest_turn_at=upstream_newest,
             )
         except Exception as exc:
@@ -545,6 +768,7 @@ class IntelligenceSyncRunner:
                     "messages_last_id": _as_int(state.get("messages_last_id")) if state else 0,
                     "messages_repaired_at": _parse_ts(state.get("messages_repaired_at")) if state else EPOCH,
                     "transcripts_synced_at": _parse_ts(state.get("transcripts_synced_at")) if state else EPOCH,
+                    "comms_synced_at": _parse_ts(state.get("comms_synced_at")),
                     "last_sync_type": "incremental" if state else "full",
                     "status": "error",
                     "error": f"{type(exc).__name__}: {exc}"[:1000],
@@ -579,12 +803,187 @@ class IntelligenceSyncRunner:
         )
         return newest_at
 
+    def _load_upstream_columns(self, errors: dict[str, str]) -> dict[str, set[str]]:
+        """What this Intelligence has of Channels: table -> columns.
+
+        An image from before Channels (after a rollback) has none of it, and a
+        SELECT that names a missing column would fail the bots and turns too.
+        """
+        names = ", ".join(_sql_quote(name) for name in ("bots", "bot_turns", *(t.name for t in COMMS_TABLES)))
+        try:
+            rows, _ = self._client.query(
+                "SELECT table_name, column_name FROM information_schema.columns "
+                f"WHERE table_schema = current_schema() AND table_name IN ({names})",
+                limit=MAX_SQL_LIMIT,
+            )
+        except Exception as exc:  # noqa: BLE001 - Channels must not stop the bot sync
+            self._comms_failed(errors, "information_schema.columns", exc)
+            return {}
+        found: dict[str, set[str]] = {}
+        for row in rows:
+            found.setdefault(_as_str(row.get("table_name")), set()).add(_as_str(row.get("column_name")))
+        return found
+
+    def _optional_column(self, table: str, column: str, sql: str = "") -> str:
+        """``, <column>`` for a SELECT list, or nothing when upstream has no such column."""
+        if column not in self._upstream_columns.get(table, set()):
+            return ""
+        return f", {sql or column}"
+
+    def _bot_turn_columns(self) -> str:
+        return _BOT_TURN_SELECT_COLUMNS + self._optional_column(
+            "bot_turns", "topic_id", "topic_id::text AS topic_id"
+        )
+
+    def _comms_failed(self, errors: dict[str, str], name: str, exc: Exception) -> None:
+        errors[name] = f"{type(exc).__name__}: {exc}"[:300]
+        self._logger.warning("Intelligence Channels: %s did not sync: %s", name, errors[name])
+
+    def _sync_comms(self, now: datetime, sync_version: int, errors: dict[str, str]) -> dict[str, int]:
+        """Bring the Channels tables level with upstream, each on its own.
+
+        Upstream has no ``updated_at`` or tombstone to follow, so:
+
+        - Every table but the messages is read whole and PDW's copy made equal to
+          it: a topic edited in place, an archived channel, a read mark that
+          moved, and a reaction taken back (its row is deleted upstream).
+        - Messages are compared by block of ids: Intelligence hashes each block's
+          ids, turns and senders, and only a block whose hash differs from PDW's
+          is read. That catches new messages, whatever order their ids were
+          committed in, and a ``turn_id`` or ``sender_bot_id`` that became NULL,
+          however old the message is.
+
+        A table that fails is reported in ``errors`` and the next one goes on.
+        """
+        changed: dict[str, int] = {}
+        for spec in COMMS_TABLES:
+            try:
+                if spec.name not in self._upstream_columns:
+                    raise IntelligenceError("this Intelligence has no such table (an image from before Channels?)")
+                if spec is COMMS_MESSAGES:
+                    changed[spec.name] = self._sync_comms_messages(now, sync_version)
+                else:
+                    changed[spec.name] = self._sync_comms_whole(spec, now, sync_version)
+            except Exception as exc:  # noqa: BLE001 - see the docstring
+                self._comms_failed(errors, spec.name, exc)
+        try:
+            self._sync_topics_of_stored_turns(now, sync_version)
+        except Exception as exc:  # noqa: BLE001 - see the docstring
+            self._comms_failed(errors, "bot_turns.topic_id", exc)
+        return changed
+
+    def _read_comms_rows(
+        self, spec: CommsTable, *, now: datetime, sync_version: int, condition: str = ""
+    ) -> list[dict[str, Any]]:
+        key_sql = ", ".join(sql for _, sql in spec.key)
+        after = ""
+        out: list[dict[str, Any]] = []
+        while True:
+            where = " AND ".join(part for part in (condition, after) if part)
+            rows, truncated = self._client.query(
+                f"SELECT {spec.select} FROM {spec.name} {f'WHERE {where}' if where else ''} ORDER BY {key_sql}",
+                limit=self._page_size,
+            )
+            out.extend(
+                spec.normalize(row, account=self._account, now=now, sync_version=sync_version) for row in rows
+            )
+            if not rows or not truncated and len(rows) < self._page_size:
+                return out
+            literals = ", ".join(_sql_quote(_as_str(rows[-1].get(name))) for name, _ in spec.key)
+            after = f"({key_sql}) > ({literals})"
+
+    def _refuse_empty(self, spec: CommsTable) -> None:
+        if not spec.can_empty and self._warehouse.has_intelligence_comms_rows(spec.table, account=self._account):
+            raise IntelligenceError("upstream answered with no rows while PDW holds some; nothing was deleted")
+
+    def _sync_comms_whole(self, spec: CommsTable, now: datetime, sync_version: int) -> int:
+        rows = self._read_comms_rows(spec, now=now, sync_version=sync_version)
+        if not rows:
+            self._refuse_empty(spec)
+        if len(rows) > COMMS_FULL_READ_WARN_ROWS:
+            self._logger.warning(
+                "Intelligence %s has %s rows and is read whole every sync; it needs a change cursor",
+                spec.name,
+                len(rows),
+            )
+        return self._warehouse.reconcile_intelligence_comms_rows(spec.table, rows, account=self._account)
+
+    def _comms_message_fingerprints(self) -> dict[int, str]:
+        block = COMMS_MESSAGE_BLOCK_IDS
+        found: dict[int, str] = {}
+        from_id = 0
+        while True:
+            # The same hash as load_intelligence_comms_message_fingerprints, over
+            # the only columns of a message that change after it is posted.
+            rows, truncated = self._client.query(
+                f"""
+                SELECT id / {block} AS block,
+                       md5(string_agg(concat_ws(':', id, coalesce(turn_id::text, ''),
+                                                coalesce(sender_bot_id::text, '')), ',' ORDER BY id)) AS fingerprint
+                FROM comms_messages
+                WHERE id >= {from_id}
+                GROUP BY 1
+                ORDER BY 1
+                """,
+                limit=self._page_size,
+            )
+            for row in rows:
+                found[_as_int(row.get("block"))] = _as_str(row.get("fingerprint"))
+            if not rows or not truncated and len(rows) < self._page_size:
+                return found
+            from_id = (_as_int(rows[-1].get("block")) + 1) * block
+
+    def _sync_comms_messages(self, now: datetime, sync_version: int) -> int:
+        block = COMMS_MESSAGE_BLOCK_IDS
+        upstream = self._comms_message_fingerprints()
+        if not upstream:
+            self._refuse_empty(COMMS_MESSAGES)
+        stored = self._warehouse.load_intelligence_comms_message_fingerprints(account=self._account, block=block)
+        changed = 0
+        for number in sorted(upstream.keys() | stored.keys()):
+            if upstream.get(number) == stored.get(number):
+                continue
+            ids = (number * block, (number + 1) * block)
+            rows = self._read_comms_rows(
+                COMMS_MESSAGES,
+                now=now,
+                sync_version=sync_version,
+                condition=f"id >= {ids[0]} AND id < {ids[1]}",
+            )
+            if number in upstream and not rows:
+                raise IntelligenceError(f"message ids {ids[0]} to {ids[1] - 1} were there and then were not")
+            changed += self._warehouse.reconcile_intelligence_comms_rows(
+                COMMS_MESSAGES.table, rows, account=self._account, message_id_range=ids
+            )
+        return changed
+
+    def _sync_topics_of_stored_turns(self, now: datetime, sync_version: int) -> None:
+        """Give a topic turn that PDW stored without its topic the topic it has.
+
+        A finished turn is not read again, so one stored before PDW read
+        ``topic_id`` would never get it.
+        """
+        if "topic_id" not in self._upstream_columns.get("bot_turns", set()):
+            return
+        turn_ids = self._warehouse.load_intelligence_comms_turns_without_topic(account=self._account)
+        for start in range(0, len(turn_ids), _CHANGED_TURN_ID_CHUNK_SIZE):
+            chunk = turn_ids[start : start + _CHANGED_TURN_ID_CHUNK_SIZE]
+            rows, _ = self._client.query(
+                f"SELECT {self._bot_turn_columns()} FROM bot_turns "
+                f"WHERE topic_id IS NOT NULL AND id::text IN ({', '.join(_sql_quote(t) for t in chunk)})",
+                limit=len(chunk),
+            )
+            self._warehouse.insert_intelligence_bot_turns(
+                [normalize_bot_turn_row(r, account=self._account, now=now, sync_version=sync_version) for r in rows]
+            )
+
     def _sync_bots(self, now: datetime, sync_version: int) -> list[dict[str, Any]]:
         rows, _ = self._client.query(
-            """
+            f"""
             SELECT id::text AS id, slug, name, role, is_primary, template, status, runtime,
                    host, repo, repo_url, provider, model, thinking, bg_provider, bg_model,
                    bg_thinking, notify_policy, created_by, created_at, updated_at, deleted_at
+                   {self._optional_column("bots", "comms_wakes_enabled")}
             FROM bots
             ORDER BY updated_at ASC, id ASC
             """,
@@ -603,6 +1002,7 @@ class IntelligenceSyncRunner:
         self, since: datetime, now: datetime, sync_version: int
     ) -> list[dict[str, Any]]:
         watermark = max(EPOCH, since - timedelta(seconds=TURN_SYNC_OVERLAP_SECONDS)) if since > EPOCH else EPOCH
+        columns = self._bot_turn_columns()
         seen_by_id: dict[str, dict[str, Any]] = {}
         cursor_ts = watermark
         cursor_id = ""
@@ -617,7 +1017,7 @@ class IntelligenceSyncRunner:
                     f"> ({ts_lit}::timestamptz, {id_lit})"
                 )
             sql = f"""
-                SELECT {_BOT_TURN_SELECT_COLUMNS},
+                SELECT {columns},
                        GREATEST(created_at, COALESCE(started_at, created_at),
                                 COALESCE(finished_at, created_at), COALESCE(settled_at, created_at)) AS sort_ts
                 FROM bot_turns
@@ -649,7 +1049,7 @@ class IntelligenceSyncRunner:
             active_cursor = ""
             while True:
                 sql = f"""
-                    SELECT {_BOT_TURN_SELECT_COLUMNS}
+                    SELECT {columns}
                     FROM bot_turns
                     WHERE status IN ('queued', 'starting', 'running')
                       AND id::text > {_sql_quote(active_cursor)}
@@ -885,4 +1285,6 @@ def public_summary(summary: IntelligenceSyncSummary) -> dict[str, Any]:
         "events_written": summary.events_written,
         "container_turns_synced": summary.container_turns_synced,
         "paseo_fallback_turns_synced": summary.paseo_fallback_turns_synced,
+        "comms_changed": dict(summary.comms_changed),
+        "comms_errors": dict(summary.comms_errors),
     }

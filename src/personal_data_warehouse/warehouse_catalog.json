@@ -2328,6 +2328,30 @@
       "comment": "One row per Intelligence bot turn joined to its bot metadata and PDW session."
     },
     {
+      "id": "ai_conversation_bot_channel_messages",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "ai_conversations",
+      "schema": "marts_ai_conversations",
+      "name": "bot_channel_messages",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Intelligence Channels posts."
+    },
+    {
+      "id": "ai_conversation_bot_channel_topics",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "ai_conversations",
+      "schema": "marts_ai_conversations",
+      "name": "bot_channel_topics",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Channels topics: state, decision."
+    },
+    {
       "id": "ai_conversation_bot_session_coverage",
       "kind": "view",
       "layer": "marts",
@@ -4227,6 +4251,72 @@
       "domain": "intelligence",
       "schema": "base_intelligence",
       "name": "bot_messages",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false
+    },
+    {
+      "id": "intelligence_comms_channels",
+      "kind": "table",
+      "layer": "base",
+      "domain": "intelligence",
+      "schema": "base_intelligence",
+      "name": "comms_channels",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false
+    },
+    {
+      "id": "intelligence_comms_topics",
+      "kind": "table",
+      "layer": "base",
+      "domain": "intelligence",
+      "schema": "base_intelligence",
+      "name": "comms_topics",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false
+    },
+    {
+      "id": "intelligence_comms_messages",
+      "kind": "table",
+      "layer": "base",
+      "domain": "intelligence",
+      "schema": "base_intelligence",
+      "name": "comms_messages",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false
+    },
+    {
+      "id": "intelligence_comms_reactions",
+      "kind": "table",
+      "layer": "base",
+      "domain": "intelligence",
+      "schema": "base_intelligence",
+      "name": "comms_reactions",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false
+    },
+    {
+      "id": "intelligence_comms_reads",
+      "kind": "table",
+      "layer": "base",
+      "domain": "intelligence",
+      "schema": "base_intelligence",
+      "name": "comms_reads",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false
+    },
+    {
+      "id": "intelligence_bot_comms_settings",
+      "kind": "table",
+      "layer": "base",
+      "domain": "intelligence",
+      "schema": "base_intelligence",
+      "name": "bot_comms_settings",
       "discoverable": true,
       "query_access": "public",
       "secret": false

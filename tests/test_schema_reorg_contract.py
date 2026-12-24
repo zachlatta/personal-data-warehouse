@@ -215,7 +215,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # +1 base: base_android_voicemails.voicemails, the phone dialer's
         # visual voicemails.
         # +4 base: base_intelligence.bots/.bot_turns/.bot_messages/.events.
-        "base": 121,
+        # +6 base: base_intelligence.comms_channels/.comms_topics/.comms_messages/
+        # .comms_reactions/.comms_reads/.bot_comms_settings (Channels).
+        "base": 127,
         # +1 derived / +1 marts: derived_slack.file_fingerprints and its
         # marts_slack.image_fingerprints read view (Slack image identification).
         # +5 derived: derived_search.chunk_vectors and its four adapter
@@ -305,7 +307,8 @@ def test_catalog_object_counts_match_the_target_map() -> None:
             # groups cards across the address books by email/phone, never name.
             # +2 marts: marts_ai_conversations.bot_turns/.bot_session_coverage.
             # +1 marts: marts_ops.agent_usage_daily, agent_usage by start day.
-            "marts": 93,  # daily script pilot usage
+            # +2 marts: marts_ai_conversations.bot_channel_messages/.bot_channel_topics.
+            "marts": 95,  # daily script pilot usage
         # +1 timeline: timeline.context(ref, before, after), the search-hit
         # neighborhood reader. +3 timeline: the semantic, literal, and fusion
         # helpers that let the app execute hybrid retrieval legs concurrently.

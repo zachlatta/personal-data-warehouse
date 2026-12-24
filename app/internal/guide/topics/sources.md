@@ -366,8 +366,13 @@ session), `marts_ai_conversations.bot_session_coverage` (per-bot lag/coverage ch
 metadata and thread messages live in `base_intelligence.bots`,
 `base_intelligence.bot_turns` and `base_intelligence.bot_messages`.
 
-Search scope `agent_session` (and `intelligence` for bot thread messages) with priorities
-`self,background`. Topic `agent-sessions`.
+Channels, where Zach and the bots talk by topic, is `marts_ai_conversations.bot_channel_messages`
+(posts) and `marts_ai_conversations.bot_channel_topics` (state and decision); raw
+`base_intelligence.comms_channels`, `comms_topics`, `comms_messages`, `comms_reactions`,
+`comms_reads` and `bot_comms_settings`. A post's reference is only what its sender claimed.
+
+Search scope `agent_session` (and `intelligence` for bot thread messages and Channels) with
+priorities `self,background`. Topic `agent-sessions`.
 
 ## Timeline
 

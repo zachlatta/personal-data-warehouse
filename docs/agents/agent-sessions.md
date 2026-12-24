@@ -225,7 +225,7 @@ host-disk session), all redacted through `card_redaction.redact_row`. Use
 `marts_ai_conversations.bot_turns` to join bot turns to PDW sessions and
 `marts_ai_conversations.bot_session_coverage` to check per-bot transcript lag. Free-text
 content is available through `timeline.search_text()` with `source = 'agent_session'` (and
-`source = 'intelligence'` for bot thread messages). (Not to be
+`source = 'intelligence'` for bot thread messages and [Channels](#intelligence-channels)). (Not to be
 confused with `ops.ai_processing_agent_runs` / `ops.ai_processing_agent_run_events`, which log the
 warehouse's own internal enrichment agent.)
 
@@ -253,6 +253,50 @@ messages; setting it to the epoch makes the next sync do it again.
 `agent_id` in `never_started_turns`: no agent ran, so no transcript can exist, and they are
 left out of the alarm and `coverage_pct`. A succeeded turn with no `agent_id` still counts
 as missing.
+
+### Intelligence Channels
+
+Channels is where the owner and the bots talk by topic. The same `intelligence_sync` asset
+copies its six tables under their own names: `base_intelligence.comms_channels`,
+`base_intelligence.comms_topics`, `base_intelligence.comms_messages`,
+`base_intelligence.comms_reactions`, `base_intelligence.comms_reads` and
+`base_intelligence.bot_comms_settings`, with `topic_id` on `base_intelligence.bot_turns` and
+`comms_wakes_enabled` on `base_intelligence.bots`. Every text and JSON field goes through
+`redact_row`, as bot messages do. Column meanings are in Intelligence's `bot_comms.sql`
+migration; its `comms_*_status` and `comms_message_refs` views are not copied. Read:
+
+- `marts_ai_conversations.bot_channel_messages`: a post with its channel, topic, sender, turn,
+  mentions, refs and reactions. `refs` is what the sender claimed, unproven.
+- `marts_ai_conversations.bot_channel_topics`: a topic's state, owner bot, decision and unread
+  count. `status = 'waiting_owner'` is a topic that waits on the owner; nothing alerts on it.
+
+A turn of kind `comms` hangs on a hidden thread: what it said is a Channels message with that
+`turn_id`, not a row of `base_intelligence.bot_messages`.
+
+**How a change is caught.** Upstream keeps no change time and no tombstone.
+
+| table | each sync |
+| --- | --- |
+| channels, topics, reactions, reads, settings | read whole; PDW's copy is made equal to it, so an edit lands and a reaction taken back is deleted |
+| messages | Intelligence hashes the ids, turns and senders of each block of 500 ids; only a block whose hash differs from PDW's is read. A new message, one whose id committed late, and an old one whose `turn_id` or `sender_bot_id` became NULL all change the hash |
+
+A body, its mentions and its refs are never edited upstream, so an edit made by hand there
+would not be seen. A whole read costs half a second (reactions, reads) to a second (topics) per
+1,000 rows: cheap to about 20,000 rows in one table, past which the run logs a warning and the table needs
+a change cursor. An empty answer for a table PDW holds rows of is refused (reactions excepted:
+they can all be taken back), so a key that lost its access cannot wipe the copy.
+
+**A Channels failure stays in Channels.** Each table syncs on its own. One that cannot be read,
+or an Intelligence from before Channels, leaves bots, turns, messages and transcripts syncing;
+`ops.intelligence_sync_state` then has `status = 'partial'` with the table in `error`, and
+`marts_ops.pipeline_health` reads `attention` for `intelligence`. `comms_synced_at` is the last
+run that read them all. The tables are `support` in the pipeline registry, so a quiet Channels
+never reads late.
+
+On the timeline each message is one `channel_message` row (adapter `intelligence_comms_message`):
+the owner's posts `self`, bots' and system posts `background`. Its context names the channel and
+topic, `timeline.context()` reads the topic by id, and a renamed topic or channel re-emits its
+messages. `tests/test_intelligence_channels.py` runs all of this against a real Postgres upstream.
 
 ### The stored session roll-up: `derived_ai_conversations.sessions`
 

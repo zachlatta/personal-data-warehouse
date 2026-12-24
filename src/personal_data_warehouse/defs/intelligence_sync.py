@@ -1,4 +1,4 @@
-"""Poll Intelligence for bot metadata, turns, messages, and container transcripts."""
+"""Poll Intelligence for bot metadata, turns, messages, container transcripts and Channels."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from personal_data_warehouse.config import load_settings
 from personal_data_warehouse.intelligence_sync import (
     IntelligenceSqlClient,
     IntelligenceSyncRunner,
+    IntelligenceSyncSummary,
     public_summary,
 )
 from personal_data_warehouse.schedule_guards import skip_if_job_in_progress
@@ -42,6 +43,18 @@ def intelligence_configured() -> bool:
         and os.getenv("INTELLIGENCE_API_KEY")
         and os.getenv("POSTGRES_DATABASE_URL")
     )
+
+
+def fast_lane_sources(summary: IntelligenceSyncSummary) -> list[str]:
+    """The timeline sources this sync wrote rows for."""
+    sources: list[str] = []
+    if summary.events_written:
+        sources.append("agent_sessions")
+    # A topic and a channel label the timeline rows of their messages.
+    comms = ("comms_messages", "comms_topics", "comms_channels")
+    if summary.messages_written or any(summary.comms_changed.get(name) for name in comms):
+        sources.append("intelligence")
+    return sources
 
 
 @asset(
@@ -82,15 +95,11 @@ def intelligence_sync(context) -> MaterializeResult:
         finally:
             warehouse.close()
 
-    fast_lane_sources: list[str] = []
-    if summary.events_written:
-        fast_lane_sources.append("agent_sessions")
-    if summary.messages_written:
-        fast_lane_sources.append("intelligence")
-    if fast_lane_sources and settings.postgres_database_url:
+    sources = fast_lane_sources(summary)
+    if sources and settings.postgres_database_url:
         land_sources_on_timeline(
             postgres_url=settings.postgres_database_url,
-            sources=fast_lane_sources,
+            sources=sources,
             logger=context.log,
         )
 

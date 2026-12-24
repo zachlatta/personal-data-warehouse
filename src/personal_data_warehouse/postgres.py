@@ -120,8 +120,14 @@ from personal_data_warehouse.schema import (
     GITHUB_ISSUE_COLUMNS,
     GITHUB_SYNC_STATE_COLUMNS,
     INTELLIGENCE_BOT_COLUMNS,
+    INTELLIGENCE_BOT_COMMS_SETTINGS_COLUMNS,
     INTELLIGENCE_BOT_MESSAGE_COLUMNS,
     INTELLIGENCE_BOT_TURN_COLUMNS,
+    INTELLIGENCE_COMMS_CHANNEL_COLUMNS,
+    INTELLIGENCE_COMMS_MESSAGE_COLUMNS,
+    INTELLIGENCE_COMMS_REACTION_COLUMNS,
+    INTELLIGENCE_COMMS_READ_COLUMNS,
+    INTELLIGENCE_COMMS_TOPIC_COLUMNS,
     INTELLIGENCE_SYNC_STATE_COLUMNS,
     HACKER_NEWS_ITEM_COLUMNS,
     BROWSER_HISTORY_VISIT_COLUMNS,
@@ -606,7 +612,7 @@ SEARCH_SOURCE_DEFS: tuple[tuple[str, tuple[str, ...], str], ...] = (
         ("github_commit", "github_issue", "github_comment", "github_event"),
         "COALESCE(t.metadata->>'subtype', t.kind)",
     ),
-    ("intelligence", ("intelligence_bot_message",), "t.kind"),
+    ("intelligence", ("intelligence_bot_message", "intelligence_comms_message"), "t.kind"),
     # Page views and web searches from the Mac's browsers; the subsource is
     # the browser (chrome / brave / safari).
     (
@@ -1741,6 +1747,16 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
     "intelligence_bots": TableSpec(INTELLIGENCE_BOT_COLUMNS, ("account", "bot_id")),
     "intelligence_bot_turns": TableSpec(INTELLIGENCE_BOT_TURN_COLUMNS, ("account", "turn_id")),
     "intelligence_bot_messages": TableSpec(INTELLIGENCE_BOT_MESSAGE_COLUMNS, ("account", "message_id")),
+    "intelligence_comms_channels": TableSpec(INTELLIGENCE_COMMS_CHANNEL_COLUMNS, ("account", "channel_id")),
+    "intelligence_comms_topics": TableSpec(INTELLIGENCE_COMMS_TOPIC_COLUMNS, ("account", "topic_id")),
+    "intelligence_comms_messages": TableSpec(INTELLIGENCE_COMMS_MESSAGE_COLUMNS, ("account", "message_id")),
+    "intelligence_comms_reactions": TableSpec(
+        INTELLIGENCE_COMMS_REACTION_COLUMNS, ("account", "message_id", "actor_type", "actor_bot_id", "emoji")
+    ),
+    "intelligence_comms_reads": TableSpec(
+        INTELLIGENCE_COMMS_READ_COLUMNS, ("account", "topic_id", "reader_type", "reader_bot_id")
+    ),
+    "intelligence_bot_comms_settings": TableSpec(INTELLIGENCE_BOT_COMMS_SETTINGS_COLUMNS, ("account",)),
     "intelligence_events": TableSpec(AGENT_SESSION_EVENT_COLUMNS, ("source", "session_id", "event_uuid")),
     "intelligence_sync_state": TableSpec(INTELLIGENCE_SYNC_STATE_COLUMNS, ("account",), "updated_at"),
     # Owner-managed gateway configuration, encrypted by the Go app.
@@ -2994,6 +3010,53 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "CREATE INDEX IF NOT EXISTS intelligence_bot_messages_turn_idx ON @intelligence_bot_messages (turn_id) WHERE turn_id <> ''",
     ),
     IndexSpec(
+        "intelligence_comms_messages_ingested_idx",
+        "intelligence_comms_messages",
+        "CREATE INDEX IF NOT EXISTS intelligence_comms_messages_ingested_idx ON @intelligence_comms_messages (ingested_at DESC)",
+    ),
+    IndexSpec(
+        "intelligence_comms_messages_created_idx",
+        "intelligence_comms_messages",
+        "CREATE INDEX IF NOT EXISTS intelligence_comms_messages_created_idx ON @intelligence_comms_messages (created_at DESC)",
+    ),
+    # timeline.context() reads a topic outward from one of its messages.
+    IndexSpec(
+        "intelligence_comms_messages_topic_idx",
+        "intelligence_comms_messages",
+        "CREATE INDEX IF NOT EXISTS intelligence_comms_messages_topic_idx "
+        "ON @intelligence_comms_messages (account, topic_id, created_at, message_id)",
+    ),
+    IndexSpec(
+        "intelligence_comms_messages_turn_idx",
+        "intelligence_comms_messages",
+        "CREATE INDEX IF NOT EXISTS intelligence_comms_messages_turn_idx ON @intelligence_comms_messages (turn_id) WHERE turn_id <> ''",
+    ),
+    IndexSpec(
+        "intelligence_comms_channels_ingested_idx",
+        "intelligence_comms_channels",
+        "CREATE INDEX IF NOT EXISTS intelligence_comms_channels_ingested_idx ON @intelligence_comms_channels (ingested_at DESC)",
+    ),
+    IndexSpec(
+        "intelligence_comms_topics_ingested_idx",
+        "intelligence_comms_topics",
+        "CREATE INDEX IF NOT EXISTS intelligence_comms_topics_ingested_idx ON @intelligence_comms_topics (ingested_at DESC)",
+    ),
+    IndexSpec(
+        "intelligence_comms_topics_channel_idx",
+        "intelligence_comms_topics",
+        "CREATE INDEX IF NOT EXISTS intelligence_comms_topics_channel_idx ON @intelligence_comms_topics (account, channel_id)",
+    ),
+    IndexSpec(
+        "intelligence_comms_reactions_ingested_idx",
+        "intelligence_comms_reactions",
+        "CREATE INDEX IF NOT EXISTS intelligence_comms_reactions_ingested_idx ON @intelligence_comms_reactions (ingested_at DESC)",
+    ),
+    IndexSpec(
+        "intelligence_comms_reads_ingested_idx",
+        "intelligence_comms_reads",
+        "CREATE INDEX IF NOT EXISTS intelligence_comms_reads_ingested_idx ON @intelligence_comms_reads (ingested_at DESC)",
+    ),
+    IndexSpec(
         "whoop_private_cycles_synced_idx",
         "whoop_private_cycles",
         "CREATE INDEX IF NOT EXISTS whoop_private_cycles_synced_idx ON @whoop_private_cycles (synced_at)",
@@ -3947,6 +4010,9 @@ ARRAY_COLUMNS = {
     "recurrence",
     "available_products",
     "billed_products",
+    # base_intelligence.comms_messages: the bot ids a post asks and only tells.
+    "mentions",
+    "silent_mentions",
 }
 
 #: double precision[] columns: a list of measurements in their own unit.
@@ -3956,6 +4022,7 @@ FLOAT_ARRAY_COLUMNS = {
 }
 
 JSONB_COLUMNS_BY_TABLE = {
+    "intelligence_comms_messages": {"refs"},
     "gmail_labels": {"raw_json"},
     "gmail_filters": {"criteria_json", "action_json", "raw_json"},
     "contact_cards": {
@@ -4104,6 +4171,7 @@ JSONB_ARRAY_COLUMNS_BY_TABLE = {
     "plaid_transactions": {"category_json"},
     "android_notification_events": {"text_lines", "messages", "people", "actions"},
     "android_messages": {"participants", "parts"},
+    "intelligence_comms_messages": {"refs"},
     "manual_finance_extractions": {
         "transactions_json",
         "balances_json",
@@ -4211,7 +4279,7 @@ INTEGER_COLUMNS_BY_TABLE = {
     "openwhoop_strap_events": {"value"},
     # The call log provider's integers; generic names, so typed per table.
     "android_voicemails_voicemails": {"call_log_id", "presentation", "is_new", "transcription_state"},
-    "intelligence_bots": {"is_primary"},
+    "intelligence_bots": {"is_primary", "comms_wakes_enabled"},
     "intelligence_bot_turns": {
         "trigger_message_id",
         "replied",
@@ -4221,6 +4289,11 @@ INTEGER_COLUMNS_BY_TABLE = {
         "transcript_seq",
     },
     "intelligence_bot_messages": {"message_id"},
+    "intelligence_comms_topics": {"bot_turns_used", "max_bot_turns"},
+    "intelligence_comms_messages": {"message_id"},
+    "intelligence_comms_reactions": {"message_id"},
+    "intelligence_comms_reads": {"last_read_message_id"},
+    "intelligence_bot_comms_settings": {"bot_comms_paused"},
     "intelligence_sync_state": {
         "messages_last_id",
         "bots_seen",
@@ -4267,6 +4340,10 @@ TIMESTAMP_COLUMNS = {
     "turns_updated_at",
     "messages_repaired_at",
     "transcripts_synced_at",
+    "comms_synced_at",
+    "archived_at",
+    "waiting_since",
+    "resolved_at",
     # ops.google_calendar_sync_state: the last full resync the runner ran itself
     "resynced_at",
     # ops.screen_self_audit
@@ -5500,6 +5577,12 @@ _INTELLIGENCE_TABLES = (
     "intelligence_bots",
     "intelligence_bot_turns",
     "intelligence_bot_messages",
+    "intelligence_comms_channels",
+    "intelligence_comms_topics",
+    "intelligence_comms_messages",
+    "intelligence_comms_reactions",
+    "intelligence_comms_reads",
+    "intelligence_bot_comms_settings",
     "intelligence_events",
     "intelligence_sync_state",
 )
@@ -5582,7 +5665,8 @@ _BOT_TURN_REAL_HEADER_REGEX_SQL = (
     r"\(bot [^,\r\n]+, [^)\r\n]+\) ---\r?\n\r?\n"
     r"(?:New messages in your thread:|Routine \"[^\r\n]+\" fired\.|## Active Goal \(|"
     r"## Goal Audit Round \(|This is a heartbeat:|This one-time job is late:|"
-    r"This turn could not start for |Earlier messages in your thread that were NOT ANSWERED)'"
+    r"This turn could not start for |Earlier messages in your thread that were NOT ANSWERED|"
+    r"You were asked to answer in a topic of Channels, )'"
 )
 #: Antigravity V2 container session id prefix carrying the exact turn UUID.
 _INTELLIGENCE_RUN_TURN_REGEX_SQL = (
@@ -8785,6 +8869,7 @@ class PostgresWarehouse:
         self._ensure_table_group(_AI_CONVERSATION_EVENT_TABLES)
         self._ensure_table_group(["muse_files"])
         self._ensure_table_group(list(_INTELLIGENCE_TABLES))
+        self._ensure_bot_channel_views()
         self.ensure_chatgpt_tables()
         self.ensure_claude_desktop_tables()
         self._ensure_ai_conversation_events_view()
@@ -16323,6 +16408,7 @@ class PostgresWarehouse:
     def ensure_intelligence_tables(self) -> None:
         """Provision the Intelligence bot source and its AI-conversation marts."""
         self._ensure_table_group(list(_INTELLIGENCE_TABLES))
+        self._ensure_bot_channel_views()
         if all(self._relation_exists(table) for table in _AI_CONVERSATION_EVENT_TABLES):
             self._ensure_ai_conversation_events_view()
             self._ensure_ai_conversation_session_rollups()
@@ -16355,6 +16441,97 @@ class PostgresWarehouse:
             (account, ids),
         )
         return {int(r["message_id"]): r for r in rows}
+
+    def reconcile_intelligence_comms_rows(
+        self,
+        table: str,
+        rows: Sequence[Mapping[str, Any]],
+        *,
+        account: str,
+        message_id_range: tuple[int, int] | None = None,
+    ) -> int:
+        """Make the account's rows of one Channels table exactly ``rows``.
+
+        ``rows`` is everything upstream has: of the table, or of its message ids
+        in ``message_id_range`` (from, up to but not including). A row that is
+        not in it is gone upstream, so it is deleted. Returns how many rows were
+        inserted, really changed (the no-op upsert guard) or deleted.
+        """
+        spec = POSTGRES_TABLES[table]
+        changed = 0
+        with self._connection.cursor() as cursor:
+            if rows:
+                column_sql = ", ".join(_identifier(column) for column in spec.columns)
+                values = [
+                    tuple(_normalize_insert_value(row[column], table=table, column=column) for column in spec.columns)
+                    for row in rows
+                ]
+                sql = (
+                    f"INSERT INTO {self.sql_relation(table)} AS target ({column_sql}) VALUES %s "
+                    f"{_upsert_clause(table, spec, spec.columns, target_alias='target')} RETURNING 1"
+                )
+                changed += len(
+                    execute_values(
+                        cursor,
+                        self._expand_relations(sql),
+                        _dedupe_conflict_rows(values, spec.columns, spec, table=table),
+                        template="(" + ", ".join(["%s"] * len(spec.columns)) + ")",
+                        page_size=500,
+                        fetch=True,
+                    )
+                )
+            keys = [column for column in spec.primary_key if column != "account"]
+            conditions = ["t.account = %s"]
+            params: list[Any] = [account]
+            if message_id_range is not None:
+                conditions.append("t.message_id >= %s AND t.message_id < %s")
+                params.extend(message_id_range)
+            if keys:
+                arrays = ", ".join(["%s::text[]"] * len(keys))
+                names = ", ".join(_identifier(key) for key in keys)
+                matches = " AND ".join(f"k.{_identifier(key)} = t.{_identifier(key)}::text" for key in keys)
+                conditions.append(f"NOT EXISTS (SELECT 1 FROM unnest({arrays}) AS k({names}) WHERE {matches})")
+                params.extend([str(row[key]) for row in rows] for key in keys)
+            elif rows:
+                return changed
+            cursor.execute(
+                self._expand_relations(
+                    f"DELETE FROM {self.sql_relation(table)} AS t WHERE " + " AND ".join(conditions)
+                ),
+                params,
+            )
+            return changed + cursor.rowcount
+
+    def has_intelligence_comms_rows(self, table: str, *, account: str) -> bool:
+        return bool(
+            self._query(
+                f"SELECT EXISTS (SELECT 1 FROM {self.sql_relation(table)} WHERE account = %s)",
+                (account,),
+            )[0][0]
+        )
+
+    def load_intelligence_comms_message_fingerprints(self, *, account: str, block: int) -> dict[int, str]:
+        """Per block of ``block`` message ids, the hash Intelligence computes over the same columns."""
+        rows = self._query(
+            """
+            SELECT message_id / %s,
+                   md5(string_agg(concat_ws(':', message_id, turn_id, sender_bot_id), ',' ORDER BY message_id))
+            FROM @intelligence_comms_messages
+            WHERE account = %s
+            GROUP BY 1
+            """,
+            (block, account),
+        )
+        return {int(r[0]): str(r[1]) for r in rows}
+
+    def load_intelligence_comms_turns_without_topic(self, *, account: str) -> list[str]:
+        """Topic turns stored before ``topic_id`` was read (or by a run that could not read it)."""
+        rows = self._query(
+            "SELECT turn_id FROM @intelligence_bot_turns "
+            "WHERE account = %s AND kind = 'comms' AND topic_id = '' ORDER BY turn_id",
+            (account,),
+        )
+        return [str(r[0]) for r in rows]
 
     def load_intelligence_sync_state(self, *, account: str) -> dict[str, Any]:
         columns = INTELLIGENCE_SYNC_STATE_COLUMNS
@@ -26335,6 +26512,111 @@ class PostgresWarehouse:
             """
         )
 
+    def _ensure_bot_channel_views(self) -> None:
+        """Intelligence Channels as people read them: messages, and topics with their state.
+
+        Rebuilt from ``base_intelligence.comms_*`` rather than copied from
+        Intelligence's own ``comms_*_status`` views. Every timestamp reads NULL,
+        not the epoch, when the thing has not happened.
+        """
+        self._ensure_view(
+            "ai_conversation_bot_channel_messages",
+            f"""
+            CREATE OR REPLACE VIEW @ai_conversation_bot_channel_messages AS
+            SELECT
+                m.account,
+                m.message_id,
+                NULLIF(m.created_at, {_EPOCH_SQL}) AS created_at,
+                c.channel_id,
+                c.slug AS channel_slug,
+                c.name AS channel_name,
+                m.topic_id,
+                t.title AS topic_title,
+                t.status AS topic_status,
+                m.sender_type,
+                NULLIF(m.sender_bot_id, '') AS sender_bot_id,
+                NULLIF(b.slug, '') AS sender_bot_slug,
+                CASE m.sender_type
+                    WHEN 'bot' THEN COALESCE(NULLIF(b.name, ''), NULLIF(b.slug, ''), 'a bot since deleted')
+                    ELSE m.sender_type
+                END AS sender_name,
+                NULLIF(m.turn_id, '') AS turn_id,
+                m.body,
+                ARRAY(
+                    SELECT COALESCE(NULLIF(x.slug, ''), i.bot_id)
+                    FROM unnest(m.mentions) WITH ORDINALITY AS i(bot_id, n)
+                    LEFT JOIN @intelligence_bots x ON x.account = m.account AND x.bot_id = i.bot_id
+                    ORDER BY i.n
+                ) AS mentioned_bots,
+                ARRAY(
+                    SELECT COALESCE(NULLIF(x.slug, ''), i.bot_id)
+                    FROM unnest(m.silent_mentions) WITH ORDINALITY AS i(bot_id, n)
+                    LEFT JOIN @intelligence_bots x ON x.account = m.account AND x.bot_id = i.bot_id
+                    ORDER BY i.n
+                ) AS told_bots,
+                m.refs,
+                COALESCE((
+                    SELECT jsonb_agg(
+                        jsonb_build_object(
+                            'emoji', r.emoji,
+                            'by', CASE r.actor_type
+                                WHEN 'bot' THEN COALESCE(NULLIF(x.slug, ''), NULLIF(r.actor_bot_id, ''), 'a bot since deleted')
+                                ELSE r.actor_type
+                            END
+                        ) ORDER BY r.created_at, r.emoji, r.actor_type, r.actor_bot_id
+                    )
+                    FROM @intelligence_comms_reactions r
+                    LEFT JOIN @intelligence_bots x ON x.account = r.account AND x.bot_id = r.actor_bot_id
+                    WHERE r.account = m.account AND r.message_id = m.message_id
+                ), '[]'::jsonb) AS reactions
+            FROM @intelligence_comms_messages m
+            LEFT JOIN @intelligence_comms_topics t ON t.account = m.account AND t.topic_id = m.topic_id
+            LEFT JOIN @intelligence_comms_channels c ON c.account = t.account AND c.channel_id = t.channel_id
+            LEFT JOIN @intelligence_bots b ON b.account = m.account AND b.bot_id = m.sender_bot_id
+            """,
+        )
+        self._ensure_view(
+            "ai_conversation_bot_channel_topics",
+            f"""
+            CREATE OR REPLACE VIEW @ai_conversation_bot_channel_topics AS
+            SELECT
+                t.account,
+                t.topic_id,
+                t.channel_id,
+                c.slug AS channel_slug,
+                c.name AS channel_name,
+                NULLIF(c.archived_at, {_EPOCH_SQL}) AS channel_archived_at,
+                t.title,
+                t.status,
+                NULLIF(t.owner_bot_id, '') AS owner_bot_id,
+                NULLIF(b.slug, '') AS owner_bot_slug,
+                NULLIF(t.decision_summary, '') AS decision_summary,
+                t.bot_turns_used,
+                t.max_bot_turns,
+                t.created_by,
+                NULLIF(t.created_at, {_EPOCH_SQL}) AS created_at,
+                NULLIF(t.last_message_at, {_EPOCH_SQL}) AS last_message_at,
+                NULLIF(t.waiting_since, {_EPOCH_SQL}) AS waiting_since,
+                NULLIF(t.resolved_at, {_EPOCH_SQL}) AS resolved_at,
+                COALESCE(s.message_count, 0) AS message_count,
+                COALESCE(s.owner_unread_count, 0) AS owner_unread_count
+            FROM @intelligence_comms_topics t
+            LEFT JOIN @intelligence_comms_channels c ON c.account = t.account AND c.channel_id = t.channel_id
+            LEFT JOIN @intelligence_bots b ON b.account = t.account AND b.bot_id = t.owner_bot_id
+            LEFT JOIN @intelligence_comms_reads rd
+              ON rd.account = t.account AND rd.topic_id = t.topic_id AND rd.reader_type = 'owner'
+            LEFT JOIN LATERAL (
+                SELECT
+                    count(*) FILTER (WHERE m.sender_type <> 'system') AS message_count,
+                    count(*) FILTER (
+                        WHERE m.sender_type = 'bot' AND m.message_id > COALESCE(rd.last_read_message_id, 0)
+                    ) AS owner_unread_count
+                FROM @intelligence_comms_messages m
+                WHERE m.account = t.account AND m.topic_id = t.topic_id
+            ) s ON TRUE
+            """,
+        )
+
     def _ensure_ai_conversation_bot_session_coverage_view(self) -> None:
         """Per-bot PDW transcript coverage and 2-hour missing-session alert view.
 
@@ -27102,6 +27384,13 @@ NOOP_UPSERT_GUARD_EXCLUDED_COLUMNS_BY_TABLE: dict[str, tuple[str, ...]] = {
     "intelligence_bots": ("ingested_at", "sync_version"),
     "intelligence_bot_turns": ("ingested_at", "sync_version"),
     "intelligence_bot_messages": ("ingested_at", "sync_version"),
+    # Read whole (or by changed block) every sync: only a row that differs is written.
+    "intelligence_comms_channels": ("ingested_at", "sync_version"),
+    "intelligence_comms_topics": ("ingested_at", "sync_version"),
+    "intelligence_comms_messages": ("ingested_at", "sync_version"),
+    "intelligence_comms_reactions": ("ingested_at", "sync_version"),
+    "intelligence_comms_reads": ("ingested_at", "sync_version"),
+    "intelligence_bot_comms_settings": ("ingested_at", "sync_version"),
     "slack_messages": ("synced_at", "sync_version"),
     "slack_files": ("synced_at", "sync_version"),
     # Every Drive run re-snapshots all folders (mutation destinations); an

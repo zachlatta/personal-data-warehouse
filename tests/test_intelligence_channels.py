@@ -1,0 +1,724 @@
+"""Intelligence Channels (comms_*): how changes, deletions and failures upstream reach PDW.
+
+Upstream here is real Postgres: the Channels tables as Intelligence's
+``bot_comms.sql`` migration declares them, in a schema of their own beside the
+test warehouse, read through a stand-in for ``POST /api/sql``. So the SQL the
+sync sends is really run, and its row shapes are the ones the API answers with.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, timedelta
+import json
+import re
+import secrets
+import uuid
+
+import psycopg2
+from psycopg2.extras import Json
+import pytest
+
+from personal_data_warehouse.defs import intelligence_sync as intelligence_defs
+from personal_data_warehouse.intelligence_sync import (
+    COMMS_MESSAGE_BLOCK_IDS,
+    IntelligenceError,
+    IntelligenceSyncRunner,
+    IntelligenceSyncSummary,
+    public_summary,
+)
+from personal_data_warehouse.pipeline_health import PipelineHealthCollector
+from personal_data_warehouse.postgres import _bot_turn_header_ids_sql
+from personal_data_warehouse.timeline import TimelineSyncEngine, adapter_by_name
+from tests.local_test_runtime import provisions_template
+from tests.test_postgres_warehouse import warehouse  # noqa: F401 - fixture
+
+ACCOUNT = "owner@example.com"
+NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+REDACTED = re.compile(r"\[REDACTED:[a-z_]+:[0-9a-f]{6}\]")
+UUID_ARRAY_OID = 2951
+COMMS = ("comms_channels", "comms_topics", "comms_messages", "comms_reactions", "comms_reads", "bot_comms_settings")
+
+ALPHA = "11111111-1111-4111-8111-111111111111"
+BETA = "22222222-2222-4222-8222-222222222222"
+THREAD = "aaaa1111-1111-4111-8111-111111111111"
+CHANNEL = "cccc1111-1111-4111-8111-111111111111"
+TOPIC = "dddd1111-1111-4111-8111-111111111111"
+TURN = "eeee1111-1111-4111-8111-111111111111"
+
+_BOTS_DDL = """
+CREATE TABLE bots (
+    id uuid PRIMARY KEY, slug text, name text, role text, is_primary boolean, template text, status text,
+    runtime text, host text, repo text, repo_url text, provider text, model text, thinking text,
+    bg_provider text, bg_model text, bg_thinking text, notify_policy text, created_by text,
+    created_at timestamptz, updated_at timestamptz, deleted_at timestamptz
+);
+CREATE TABLE bot_turns (
+    id uuid PRIMARY KEY, bot_id uuid, thread_id uuid, kind text, model_class text, trigger_message_id bigint,
+    routine_id uuid, status text, outcome text, replied boolean, notify_count integer, host text, agent_id text,
+    workspace_id text, runtime text, provider text, model text, thinking text, isolated_session boolean,
+    reused_agent boolean, transcript_seq bigint, container_id text, summary text, error text, gate_summary text,
+    created_by text, created_at timestamptz, started_at timestamptz, running_at timestamptz,
+    finished_at timestamptz, settled_at timestamptz
+);
+CREATE TABLE bot_messages (
+    id bigserial PRIMARY KEY, bot_id uuid, thread_id uuid, turn_id uuid, role text, origin_class text,
+    author text, body text, created_at timestamptz, steered_at timestamptz
+);
+CREATE TABLE transcript_entries (
+    host text, agent_id text, seq_start bigint, seq_end bigint, turn_id text, provider text, at timestamptz,
+    item jsonb, kind text, tool text, status text, text text, received_at timestamptz
+);
+"""
+_CHANNELS_DDL = """
+CREATE TABLE comms_channels (
+    id uuid PRIMARY KEY, slug text NOT NULL, name text NOT NULL, description text NOT NULL DEFAULT '',
+    created_by text NOT NULL DEFAULT '', created_at timestamptz NOT NULL, archived_at timestamptz
+);
+CREATE TABLE comms_topics (
+    id uuid PRIMARY KEY, channel_id uuid NOT NULL REFERENCES comms_channels(id) ON DELETE CASCADE,
+    title text NOT NULL, status text NOT NULL DEFAULT 'open', owner_bot_id uuid REFERENCES bots(id) ON DELETE SET NULL,
+    decision_summary text NOT NULL DEFAULT '', bot_turns_used integer NOT NULL DEFAULT 0,
+    max_bot_turns integer NOT NULL DEFAULT 12, created_by text NOT NULL DEFAULT '', created_at timestamptz NOT NULL,
+    last_message_at timestamptz NOT NULL, waiting_since timestamptz, resolved_at timestamptz
+);
+CREATE TABLE comms_messages (
+    id bigserial PRIMARY KEY, topic_id uuid NOT NULL REFERENCES comms_topics(id) ON DELETE CASCADE,
+    sender_type text NOT NULL, sender_bot_id uuid REFERENCES bots(id) ON DELETE SET NULL,
+    turn_id uuid REFERENCES bot_turns(id) ON DELETE SET NULL, body text NOT NULL,
+    mentions uuid[] NOT NULL DEFAULT '{}', silent_mentions uuid[] NOT NULL DEFAULT '{}',
+    refs jsonb NOT NULL DEFAULT '[]', created_at timestamptz NOT NULL
+);
+CREATE TABLE comms_reactions (
+    message_id bigint NOT NULL REFERENCES comms_messages(id) ON DELETE CASCADE, actor_type text NOT NULL,
+    actor_bot_id uuid REFERENCES bots(id) ON DELETE SET NULL, emoji text NOT NULL, created_at timestamptz NOT NULL
+);
+CREATE TABLE comms_reads (
+    topic_id uuid NOT NULL REFERENCES comms_topics(id) ON DELETE CASCADE, reader_type text NOT NULL,
+    reader_bot_id uuid REFERENCES bots(id) ON DELETE CASCADE, last_read_message_id bigint NOT NULL,
+    updated_at timestamptz NOT NULL
+);
+CREATE TABLE bot_comms_settings (
+    bot_comms_paused boolean NOT NULL DEFAULT true, updated_by text NOT NULL DEFAULT '', updated_at timestamptz NOT NULL
+);
+ALTER TABLE bots ADD COLUMN comms_wakes_enabled boolean NOT NULL DEFAULT false;
+ALTER TABLE bot_turns ADD COLUMN topic_id uuid REFERENCES comms_topics(id) ON DELETE SET NULL;
+"""
+
+
+class Upstream:
+    """Intelligence: a schema of real tables, and ``query`` as ``/api/sql`` answers it."""
+
+    def __init__(self, url: str) -> None:
+        self.connection = psycopg2.connect(url)
+        self.connection.autocommit = True
+        self.schema = f"upstream_{uuid.uuid4().hex[:12]}"
+        self.queries: list[str] = []
+        #: A table whose reads fail, as a timeout or a refused permission would.
+        self.broken: str = ""
+        self.run(f"CREATE SCHEMA {self.schema}")
+        self.run(f"SET search_path TO {self.schema}")
+        self.run(_BOTS_DDL)
+
+    def run(self, sql: str, params: tuple = ()) -> None:
+        with self.connection.cursor() as cursor:
+            cursor.execute(sql, params)
+
+    def close(self) -> None:
+        self.run(f"DROP SCHEMA {self.schema} CASCADE")
+        self.connection.close()
+
+    def query(self, sql: str, *, limit: int = 1000) -> tuple[list[dict], bool]:
+        self.queries.append(" ".join(sql.split()))
+        if self.broken and re.search(rf"\bFROM {self.broken}\b", sql):
+            raise IntelligenceError("Intelligence /api/sql returned HTTP 400: statement timeout (SQLSTATE 57014)")
+        with self.connection.cursor() as cursor:
+            try:
+                cursor.execute(sql)
+            except psycopg2.Error as exc:
+                raise IntelligenceError(f"Intelligence /api/sql returned HTTP 400: {exc}") from exc
+            # /api/sql answers a uuid[] as lists of byte values: useless as ids.
+            assert UUID_ARRAY_OID not in [column.type_code for column in cursor.description], sql
+            names = [column.name for column in cursor.description]
+            rows = cursor.fetchmany(limit)
+            truncated = cursor.fetchone() is not None
+        wire = json.dumps(rows, default=lambda v: v.isoformat() if isinstance(v, (date, datetime)) else str(v))
+        return [dict(zip(names, row, strict=True)) for row in json.loads(wire)], truncated
+
+    def add(self, table: str, **values) -> None:
+        values = {k: Json(v) if k in ("refs", "item") else v for k, v in values.items()}
+        casts = {"mentions": "%s::uuid[]", "silent_mentions": "%s::uuid[]"}
+        self.run(
+            f"INSERT INTO {table} ({', '.join(values)}) VALUES ({', '.join(casts.get(k, '%s') for k in values)})",
+            tuple(values.values()),
+        )
+
+    def add_bot(self, bot_id: str, slug: str) -> None:
+        self.add("bots", id=bot_id, slug=slug, name=slug.title(), status="active", created_at=NOW, updated_at=NOW)
+
+    def add_turn(self, turn_id: str, *, kind: str = "comms", at: datetime = NOW, **values) -> None:
+        self.add(
+            "bot_turns", id=turn_id, bot_id=ALPHA, thread_id=THREAD, kind=kind, status="succeeded",
+            created_at=at, started_at=at, finished_at=at, settled_at=at, **values,
+        )
+
+    def add_channels(self) -> None:
+        """Channels, with one topic: the owner asks, a bot answers, Intelligence notes."""
+        self.run(_CHANNELS_DDL)
+        self.add("comms_channels", id=CHANNEL, slug="general", name="General", description="Anything", created_at=NOW)
+        self.add(
+            "comms_topics", id=TOPIC, channel_id=CHANNEL, title="Kite schedule", created_by="owner",
+            created_at=NOW, last_message_at=NOW,
+        )
+        self.add_turn(TURN, topic_id=TOPIC)
+        self.say(1, "owner", "Which day has the best wind?", mentions=[ALPHA], silent_mentions=[BETA])
+        self.say(
+            2, "bot", "Thursday, by the forecast.", sender_bot_id=ALPHA, turn_id=TURN,
+            refs=[{"kind": "owner_message", "id": "m1"}, {"kind": "page", "bot": "beta", "path": "pages/wind.md"}],
+        )
+        self.say(3, "system", "Bot wakes are paused.")
+        self.add("comms_reactions", message_id=2, actor_type="owner", emoji="👍", created_at=NOW)
+        self.add("comms_reads", topic_id=TOPIC, reader_type="owner", last_read_message_id=1, updated_at=NOW)
+        self.add("bot_comms_settings", bot_comms_paused=True, updated_by="owner", updated_at=NOW)
+
+    def say(self, number: int, sender_type: str, body: str, *, topic_id: str = TOPIC, **values) -> None:
+        self.add(
+            "comms_messages", id=number, topic_id=topic_id, sender_type=sender_type, body=body,
+            created_at=NOW + timedelta(seconds=number), **values,
+        )
+
+
+@provisions_template
+def _provision(wh) -> None:
+    wh.ensure_agent_sessions_tables()
+    wh.ensure_intelligence_tables()
+    wh.ensure_timeline_tables()
+    wh.ensure_pipeline_health_tables()
+
+
+@pytest.fixture()
+def upstream(warehouse):  # noqa: F811 - pytest fixture injection
+    _provision(warehouse)
+    stand_in = Upstream(warehouse._database_url)
+    stand_in.add_bot(ALPHA, "alpha")
+    stand_in.add_bot(BETA, "beta")
+    try:
+        yield stand_in
+    finally:
+        stand_in.close()
+
+
+def _sync(warehouse, upstream, *, minutes: int = 0, page_size: int = 1000) -> IntelligenceSyncSummary:  # noqa: F811
+    return IntelligenceSyncRunner(
+        warehouse=warehouse, client=upstream, account=ACCOUNT, page_size=page_size
+    ).sync(now=NOW + timedelta(hours=1, minutes=minutes))
+
+
+def _rows(warehouse, table: str, order: str = "1") -> list[dict]:  # noqa: F811
+    return warehouse._query_dicts(f"SELECT * FROM @{table} ORDER BY {order}")
+
+
+def _state(warehouse) -> dict:  # noqa: F811
+    return warehouse.load_intelligence_sync_state(account=ACCOUNT)
+
+
+def _timeline(warehouse) -> None:  # noqa: F811
+    engine = TimelineSyncEngine(
+        source_url=warehouse._database_url,
+        source_schema=warehouse._schema,
+        dest_schema=warehouse._schema,
+        adapters=(adapter_by_name("intelligence_comms_message"),),
+    )
+    try:
+        engine.run()
+    finally:
+        engine.close()
+
+
+def _events(warehouse) -> list[dict]:  # noqa: F811
+    return warehouse._query_dicts(
+        "SELECT * FROM @timeline_events WHERE adapter = 'intelligence_comms_message' ORDER BY occurred_at"
+    )
+
+
+def _pipeline(warehouse) -> dict:  # noqa: F811
+    PipelineHealthCollector(warehouse).run()
+    return warehouse._query_dicts("SELECT * FROM @marts_pipeline_health WHERE pipeline = 'intelligence'")[0]
+
+
+# --- what lands ---------------------------------------------------------------
+
+
+def test_every_channels_table_lands_with_its_content(warehouse, upstream) -> None:  # noqa: F811
+    upstream.add_channels()
+    upstream.run("UPDATE bots SET comms_wakes_enabled = true WHERE id = %s", (ALPHA,))
+    summary = _sync(warehouse, upstream)
+
+    assert summary.comms_errors == {}
+    assert summary.comms_changed == {
+        "comms_channels": 1, "comms_topics": 1, "comms_messages": 3,
+        "comms_reactions": 1, "comms_reads": 1, "bot_comms_settings": 1,
+    }
+    assert public_summary(summary)["comms_changed"]["comms_messages"] == 3
+
+    owner, bot, system = _rows(warehouse, "intelligence_comms_messages", "message_id")
+    assert (owner["mentions"], owner["silent_mentions"]) == ([ALPHA], [BETA])
+    assert (owner["sender_bot_id"], owner["turn_id"], owner["refs"]) == ("", "", [])
+    assert bot["refs"] == [
+        {"kind": "owner_message", "id": "m1"}, {"kind": "page", "bot": "beta", "path": "pages/wind.md"}
+    ]
+    assert (bot["sender_bot_id"], bot["turn_id"], bot["topic_id"]) == (ALPHA, TURN, TOPIC)
+    assert system["sender_type"] == "system"
+
+    [topic] = _rows(warehouse, "intelligence_comms_topics")
+    assert (topic["title"], topic["status"], topic["max_bot_turns"], topic["waiting_since"]) == (
+        "Kite schedule", "open", 12, EPOCH
+    )
+    [settings] = _rows(warehouse, "intelligence_bot_comms_settings")
+    assert (settings["bot_comms_paused"], settings["updated_by"]) == (1, "owner")
+    assert {r["slug"]: r["comms_wakes_enabled"] for r in _rows(warehouse, "intelligence_bots")} == {
+        "alpha": 1, "beta": 0
+    }
+    assert [r["topic_id"] for r in _rows(warehouse, "intelligence_bot_turns")] == [TOPIC]
+    assert _state(warehouse)["comms_synced_at"] == NOW + timedelta(hours=1)
+
+
+def test_a_sync_with_nothing_new_writes_nothing_and_reads_no_message(warehouse, upstream) -> None:  # noqa: F811
+    upstream.add_channels()
+    _sync(warehouse, upstream)
+    upstream.queries.clear()
+    summary = _sync(warehouse, upstream, minutes=5)
+
+    assert set(summary.comms_changed.values()) == {0}
+    assert not [q for q in upstream.queries if "FROM comms_messages" in q and "body" in q]
+    for name in COMMS:
+        assert {r["ingested_at"] for r in _rows(warehouse, f"intelligence_{name}")} == {NOW + timedelta(hours=1)}
+
+
+def test_small_pages_read_every_row_once(warehouse, upstream) -> None:  # noqa: F811
+    """Every table spans several pages, on keys of one to four columns."""
+    upstream.add_channels()
+    for n in range(25):
+        topic = str(uuid.uuid4())
+        upstream.add("comms_topics", id=topic, channel_id=CHANNEL, title=f"Topic {n}", created_at=NOW, last_message_at=NOW)
+        upstream.add("comms_reads", topic_id=topic, reader_type="bot", reader_bot_id=BETA, last_read_message_id=n, updated_at=NOW)
+        upstream.say(10 + n, "bot", f"Note {n}", topic_id=topic, sender_bot_id=BETA)
+        for emoji, who in (("👀", ALPHA), ("👀", BETA), ("✅", BETA)):
+            upstream.add("comms_reactions", message_id=10 + n, actor_type="bot", actor_bot_id=who, emoji=emoji, created_at=NOW)
+    summary = _sync(warehouse, upstream, page_size=10)
+
+    assert summary.comms_errors == {}
+    assert {name: len(_rows(warehouse, f"intelligence_{name}")) for name in COMMS} == {
+        "comms_channels": 1, "comms_topics": 26, "comms_messages": 28,
+        "comms_reactions": 76, "comms_reads": 26, "bot_comms_settings": 1,
+    }
+
+
+# --- changes and deletions ----------------------------------------------------
+
+
+def test_rows_edited_in_place_arrive(warehouse, upstream) -> None:  # noqa: F811
+    upstream.add_channels()
+    _sync(warehouse, upstream)
+    later = NOW + timedelta(minutes=30)
+    upstream.run(
+        "UPDATE comms_topics SET title = 'Kite day', status = 'resolved', owner_bot_id = %s, decision_summary = 'Thursday',"
+        " bot_turns_used = 4, max_bot_turns = 24, waiting_since = NULL, resolved_at = %s, last_message_at = %s",
+        (BETA, later, later),
+    )
+    upstream.run("UPDATE comms_channels SET archived_at = %s, description = 'Closed'", (later,))
+    upstream.run("UPDATE comms_reads SET last_read_message_id = 3, updated_at = %s", (later,))
+    upstream.run("UPDATE bot_comms_settings SET bot_comms_paused = false, updated_at = %s", (later,))
+    _sync(warehouse, upstream, minutes=5)
+
+    [topic] = _rows(warehouse, "intelligence_comms_topics")
+    assert {k: topic[k] for k in ("title", "status", "owner_bot_id", "decision_summary", "bot_turns_used", "max_bot_turns")} == {
+        "title": "Kite day", "status": "resolved", "owner_bot_id": BETA, "decision_summary": "Thursday",
+        "bot_turns_used": 4, "max_bot_turns": 24,
+    }
+    assert (topic["resolved_at"], topic["last_message_at"]) == (later, later)
+    [channel] = _rows(warehouse, "intelligence_comms_channels")
+    assert (channel["archived_at"], channel["description"]) == (later, "Closed")
+    [read] = _rows(warehouse, "intelligence_comms_reads")
+    assert (read["last_read_message_id"], read["updated_at"]) == (3, later)
+    [settings] = _rows(warehouse, "intelligence_bot_comms_settings")
+    assert (settings["bot_comms_paused"], settings["updated_at"]) == (0, later)
+
+    # A topic that waits, then does not: NULL upstream clears the stored time.
+    upstream.run("UPDATE comms_topics SET status = 'waiting_owner', waiting_since = %s, resolved_at = NULL", (later,))
+    _sync(warehouse, upstream, minutes=10)
+    [topic] = _rows(warehouse, "intelligence_comms_topics")
+    assert (topic["status"], topic["waiting_since"], topic["resolved_at"]) == ("waiting_owner", later, EPOCH)
+
+
+def test_a_reaction_taken_back_leaves_even_when_it_was_the_last(warehouse, upstream) -> None:  # noqa: F811
+    upstream.add_channels()
+    upstream.add("comms_reactions", message_id=2, actor_type="bot", actor_bot_id=BETA, emoji="👍", created_at=NOW)
+    _sync(warehouse, upstream)
+    assert len(_rows(warehouse, "intelligence_comms_reactions")) == 2
+
+    upstream.run("DELETE FROM comms_reactions WHERE actor_type = 'owner'")
+    assert _sync(warehouse, upstream, minutes=5).comms_changed["comms_reactions"] == 1
+    assert [r["actor_bot_id"] for r in _rows(warehouse, "intelligence_comms_reactions")] == [BETA]
+
+    upstream.run("DELETE FROM comms_reactions")
+    summary = _sync(warehouse, upstream, minutes=10)
+    assert summary.comms_errors == {}
+    assert _rows(warehouse, "intelligence_comms_reactions") == []
+
+
+def test_another_accounts_rows_are_left_alone(warehouse, upstream) -> None:  # noqa: F811
+    upstream.add_channels()
+    _sync(warehouse, upstream)
+    for name in COMMS:
+        warehouse._command(f"UPDATE @intelligence_{name} SET account = 'other@example.com'")
+    _sync(warehouse, upstream, minutes=5)
+    upstream.run("DELETE FROM comms_reactions")
+    _sync(warehouse, upstream, minutes=10)
+    accounts = [r["account"] for r in _rows(warehouse, "intelligence_comms_reactions")]
+    assert accounts == ["other@example.com"]
+
+
+def test_an_old_message_that_loses_its_turn_or_sender_is_read_again(warehouse, upstream) -> None:  # noqa: F811
+    """However old: far outside the 48 hours bot_messages are re-read for."""
+    upstream.add_channels()
+    old = NOW - timedelta(days=200)
+    gone = str(uuid.uuid4())
+    upstream.add_turn(gone, topic_id=TOPIC)
+    upstream.add("comms_messages", id=4, topic_id=TOPIC, sender_type="bot", sender_bot_id=BETA, turn_id=gone,
+                 body="From long ago", created_at=old)
+    # A second block, whose messages nothing touches.
+    upstream.say(COMMS_MESSAGE_BLOCK_IDS + 1, "owner", "Unrelated")
+    _sync(warehouse, upstream)
+
+    upstream.run("DELETE FROM bot_turns WHERE id = %s", (gone,))
+    upstream.queries.clear()
+    assert _sync(warehouse, upstream, minutes=5).comms_changed["comms_messages"] == 1
+    row = warehouse._query_dicts("SELECT * FROM @intelligence_comms_messages WHERE message_id = 4")[0]
+    assert (row["turn_id"], row["sender_bot_id"]) == ("", BETA)
+    reads = [q for q in upstream.queries if "FROM comms_messages" in q and "body" in q]
+    assert len(reads) == 1 and f"id < {COMMS_MESSAGE_BLOCK_IDS}" in reads[0]
+
+    upstream.run("DELETE FROM bots WHERE id = %s", (BETA,))
+    _sync(warehouse, upstream, minutes=10)
+    row = warehouse._query_dicts("SELECT * FROM @intelligence_comms_messages WHERE message_id = 4")[0]
+    assert (row["turn_id"], row["sender_bot_id"], row["body"]) == ("", "", "From long ago")
+
+
+def test_a_message_committed_after_a_later_id_is_not_missed(warehouse, upstream) -> None:  # noqa: F811
+    """bigserial ids are taken before commit, so a lower id can appear later."""
+    upstream.add_channels()
+    upstream.say(9, "owner", "Second to be numbered, first to commit")
+    _sync(warehouse, upstream)
+    upstream.say(8, "bot", "First to be numbered", sender_bot_id=ALPHA)
+    _sync(warehouse, upstream, minutes=5)
+    assert [r["message_id"] for r in _rows(warehouse, "intelligence_comms_messages", "message_id")] == [1, 2, 3, 8, 9]
+
+
+def test_a_topic_deleted_upstream_takes_its_messages(warehouse, upstream) -> None:  # noqa: F811
+    upstream.add_channels()
+    doomed = str(uuid.uuid4())
+    upstream.add("comms_topics", id=doomed, channel_id=CHANNEL, title="Oops", created_at=NOW, last_message_at=NOW)
+    upstream.say(4, "owner", "Wrong place", topic_id=doomed)
+    upstream.say(COMMS_MESSAGE_BLOCK_IDS * 3, "owner", "Alone in its block", topic_id=doomed)
+    _sync(warehouse, upstream)
+    assert len(_rows(warehouse, "intelligence_comms_messages")) == 5
+    upstream.run("DELETE FROM comms_topics WHERE id = %s", (doomed,))
+    _sync(warehouse, upstream, minutes=5)
+    assert [r["topic_id"] for r in _rows(warehouse, "intelligence_comms_topics")] == [TOPIC]
+    assert [r["message_id"] for r in _rows(warehouse, "intelligence_comms_messages", "message_id")] == [1, 2, 3]
+
+
+def test_an_empty_answer_never_wipes_what_pdw_holds(warehouse, upstream) -> None:  # noqa: F811
+    """A key that lost its rows to row-level security answers with none, not an error."""
+    upstream.add_channels()
+    _sync(warehouse, upstream)
+    upstream.run("TRUNCATE comms_channels, bot_comms_settings CASCADE")
+    summary = _sync(warehouse, upstream, minutes=5)
+    assert set(summary.comms_errors) == {
+        "comms_channels", "comms_topics", "comms_messages", "comms_reads", "bot_comms_settings"
+    }
+    assert len(_rows(warehouse, "intelligence_comms_messages")) == 3
+    assert len(_rows(warehouse, "intelligence_comms_channels")) == 1
+
+
+def test_a_topic_turn_stored_before_topics_were_read_gets_its_topic(warehouse, upstream) -> None:  # noqa: F811
+    upstream.add_channels()
+    _sync(warehouse, upstream)
+    # As the sync before Channels stored it; finished turns are not read again.
+    warehouse._command("UPDATE @intelligence_bot_turns SET topic_id = ''")
+    warehouse._command("UPDATE @intelligence_sync_state SET turns_updated_at = %s", (NOW + timedelta(days=1),))
+    _sync(warehouse, upstream, minutes=5)
+    assert [r["topic_id"] for r in _rows(warehouse, "intelligence_bot_turns")] == [TOPIC]
+
+
+# --- masking ------------------------------------------------------------------
+
+
+def test_every_free_text_and_json_field_is_masked(warehouse, upstream) -> None:  # noqa: F811
+    upstream.add_channels()
+    secret = {name: "ghp_" + secrets.token_hex(18) for name in (
+        "channel_name", "channel_description", "title", "decision", "body", "ref", "updated_by"
+    )}
+    upstream.run("UPDATE comms_channels SET name = %s, description = %s",
+                 (f"Keys {secret['channel_name']}", f"See {secret['channel_description']}"))
+    upstream.run("UPDATE comms_topics SET title = %s, decision_summary = %s",
+                 (f"Rotate {secret['title']}", f"Use {secret['decision']} from now on"))
+    upstream.run("UPDATE comms_messages SET body = %s, refs = %s WHERE id = 1",
+                 (f"token {secret['body']} please", Json([{"kind": "run", "id": secret["ref"]}])))
+    upstream.run("UPDATE bot_comms_settings SET updated_by = %s", (secret["updated_by"],))
+    assert _sync(warehouse, upstream).comms_errors == {}
+    _timeline(warehouse)
+
+    [channel] = _rows(warehouse, "intelligence_comms_channels")
+    [topic] = _rows(warehouse, "intelligence_comms_topics")
+    message = _rows(warehouse, "intelligence_comms_messages", "message_id")[0]
+    for value in (channel["name"], channel["description"], topic["title"], topic["decision_summary"],
+                  message["body"], message["refs"][0]["id"], message["raw_json"]):
+        assert REDACTED.search(value), value
+    assert message["refs"][0]["kind"] == "run"
+
+    stored = "".join(
+        str(row) for table in (*(f"intelligence_{name}" for name in COMMS), "timeline_events",
+                               "ai_conversation_bot_channel_messages", "ai_conversation_bot_channel_topics")
+        for row in _rows(warehouse, table)
+    )
+    assert [name for name, value in secret.items() if value in stored] == []
+
+
+# --- failures -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("broken", COMMS)
+def test_one_unreadable_table_stops_nothing_else_and_shows(warehouse, upstream, broken: str) -> None:  # noqa: F811
+    upstream.add_channels()
+    upstream.add("bot_messages", id=1, bot_id=ALPHA, thread_id=THREAD, role="user", origin_class="owner",
+                 author="account:owner", body="Hello", created_at=NOW)
+    upstream.broken = broken
+    summary = _sync(warehouse, upstream)
+
+    assert set(summary.comms_errors) == {broken}
+    assert (summary.bots_written, summary.turns_written, summary.messages_written) == (2, 1, 1)
+    for name in COMMS:
+        assert bool(_rows(warehouse, f"intelligence_{name}")) == (name != broken)
+    state = _state(warehouse)
+    assert state["status"] == "partial"
+    assert broken in state["error"] and "57014" in state["error"]
+    assert (state["comms_synced_at"], state["last_success_at"]) == (EPOCH, NOW + timedelta(hours=1))
+
+    upstream.broken = ""
+    assert _sync(warehouse, upstream, minutes=5).comms_errors == {}
+    assert _rows(warehouse, f"intelligence_{broken}")
+    assert (_state(warehouse)["status"], _state(warehouse)["error"]) == ("ok", "")
+
+
+def test_an_intelligence_without_channels_reports_it_and_syncs_the_rest(warehouse, upstream) -> None:  # noqa: F811
+    """An image from before Channels: no comms tables, topic_id or comms_wakes_enabled."""
+    upstream.add_turn(TURN, kind="message")
+    summary = _sync(warehouse, upstream)
+    assert (summary.bots_written, summary.turns_written) == (2, 1)
+    assert set(summary.comms_errors) == set(COMMS)
+    assert _state(warehouse)["status"] == "partial"
+    # Nothing asked for a column or table that is not there.
+    assert not [q for q in upstream.queries if "FROM comms_" in q or "topic_id" in q or "comms_wakes_enabled" in q.split("FROM")[0]]
+
+
+def test_a_failed_look_at_the_schema_does_not_stop_the_bots(warehouse, upstream) -> None:  # noqa: F811
+    upstream.add_channels()
+    upstream.broken = "information_schema.columns"
+    summary = _sync(warehouse, upstream)
+    assert (summary.bots_written, summary.turns_written) == (2, 1)
+    assert "information_schema.columns" in summary.comms_errors
+    upstream.broken = ""
+    _sync(warehouse, upstream, minutes=5)
+    assert [r["topic_id"] for r in _rows(warehouse, "intelligence_bot_turns")] == [TOPIC]
+
+
+# --- health -------------------------------------------------------------------
+
+
+def _fresh_run(warehouse, upstream) -> None:  # noqa: F811
+    """A sync now, with bot data from now, so only Channels can be old."""
+    now = datetime.now(tz=UTC)
+    upstream.add_turn(str(uuid.uuid4()), kind="message", at=now)
+    IntelligenceSyncRunner(warehouse=warehouse, client=upstream, account=ACCOUNT).sync(now=now)
+
+
+def test_quiet_channels_never_read_stale(warehouse, upstream) -> None:  # noqa: F811
+    upstream.add_channels()
+    _fresh_run(warehouse, upstream)
+    long_ago = datetime.now(tz=UTC) - timedelta(days=400)
+    for name in COMMS:
+        warehouse._command(f"UPDATE @intelligence_{name} SET ingested_at = %s", (long_ago,))
+    row = _pipeline(warehouse)
+    assert (row["status"], row["data_status"], row["event_status"]) == ("ok", "ok", "ok")
+
+
+def test_empty_channels_are_healthy_and_covered(warehouse, upstream) -> None:  # noqa: F811
+    upstream.run(_CHANNELS_DDL)
+    _fresh_run(warehouse, upstream)
+    assert (_state(warehouse)["status"], _state(warehouse)["error"]) == ("ok", "")
+    row = _pipeline(warehouse)
+    assert (row["status"], row["data_status"], row["event_status"]) == ("ok", "ok", "ok")
+    tables = warehouse._query_dicts(
+        "SELECT table_name, role FROM @marts_pipeline_table_freshness "
+        "WHERE pipeline = 'intelligence' AND table_name LIKE '%%comms%%' AND role <> 'state'"
+    )
+    assert {t["table_name"] for t in tables} == set(COMMS)
+    assert {t["role"] for t in tables} == {"support"}
+
+
+def test_an_unreadable_channels_table_reads_attention_with_its_error(warehouse, upstream) -> None:  # noqa: F811
+    upstream.add_channels()
+    upstream.broken = "comms_topics"
+    _fresh_run(warehouse, upstream)
+    row = _pipeline(warehouse)
+    assert row["status"] == "attention"
+    assert "comms_topics" in row["last_error"]
+
+
+# --- timeline, search and reading ---------------------------------------------
+
+
+def test_a_message_is_one_timeline_row_and_only_the_owners_words_are_self(warehouse, upstream) -> None:  # noqa: F811
+    upstream.add_channels()
+    _sync(warehouse, upstream)
+    _timeline(warehouse)
+    owner, bot, system = _events(warehouse)
+    assert [(e["priority"], e["actor"]) for e in (owner, bot, system)] == [
+        ("self", "me"), ("background", "alpha"), ("background", "system")
+    ]
+    for event in (owner, bot, system):
+        assert (event["source"], event["kind"]) == ("intelligence", "channel_message")
+        assert (event["context"], event["title"]) == ("#general / Kite schedule", "Kite schedule")
+        assert event["metadata"]["topic_id"] == TOPIC
+        assert "Kite schedule" in event["search_text"] and "general" in event["search_text"]
+    assert owner["snippet"] == "Which day has the best wind?"
+    assert (bot["metadata"]["turn_id"], bot["source_table"]) == (TURN, "intelligence_comms_messages")
+
+
+def test_channels_talk_is_found_by_search_and_scoped_by_priority(warehouse, upstream) -> None:  # noqa: F811
+    upstream.add_channels()
+    _sync(warehouse, upstream)
+    _timeline(warehouse)
+    find = "SELECT ref FROM @search_text_exact(%s, 5, sources => ARRAY['intelligence'], priorities => %s::text[])"
+    assert warehouse._query(find, ("by the forecast", ["self", "background"])) == [
+        (f"intelligence_comms_message:{ACCOUNT}|2",)
+    ]
+    assert warehouse._query(find, ("by the forecast", ["self", "direct", "cc"])) == []
+    assert warehouse._query(find, ("best wind", ["self"])) == [(f"intelligence_comms_message:{ACCOUNT}|1",)]
+
+
+def test_a_topic_turns_session_is_found_by_its_own_header_not_a_quoted_one(warehouse) -> None:  # noqa: F811
+    """BuildPrompt opens a topic's turn with a line of its own, which marks the real header."""
+    quoted = str(uuid.uuid4())
+    prompt = (
+        f"Earlier, a message quoted this:\n--- Turn {quoted} (bot alpha, message) ---\nand no more.\n\n"
+        f"--- Turn {TURN} (bot alpha, comms) ---\n\n"
+        "You were asked to answer in a topic of Channels, where bots of this account and their owner talk:\n"
+    )
+    assert warehouse._query(f"SELECT {_bot_turn_header_ids_sql('%(p)s')}", {"p": prompt}) == [([TURN],)]
+
+
+def test_a_topic_edit_relabels_its_rows_and_a_quiet_one_leaves_them(warehouse, upstream) -> None:  # noqa: F811
+    upstream.add_channels()
+    _sync(warehouse, upstream)
+    _timeline(warehouse)
+    before = [e["seq"] for e in _events(warehouse)]
+
+    # A turn counted is a changed topic, but its messages read the same.
+    upstream.run("UPDATE comms_topics SET bot_turns_used = 5")
+    _sync(warehouse, upstream, minutes=5)
+    _timeline(warehouse)
+    assert [e["seq"] for e in _events(warehouse)] == before
+
+    upstream.run("UPDATE comms_topics SET title = 'Kite day'")
+    _sync(warehouse, upstream, minutes=10)
+    _timeline(warehouse)
+    assert {e["context"] for e in _events(warehouse)} == {"#general / Kite day"}
+
+    upstream.run("UPDATE comms_channels SET slug = 'outdoors'")
+    _sync(warehouse, upstream, minutes=15)
+    _timeline(warehouse)
+    assert {e["context"] for e in _events(warehouse)} == {"#outdoors / Kite day"}
+
+
+def test_a_message_that_landed_before_its_topic_is_labelled_when_the_topic_lands(warehouse, upstream) -> None:  # noqa: F811
+    upstream.add_channels()
+    upstream.broken = "comms_topics"
+    _sync(warehouse, upstream)
+    _timeline(warehouse)
+    assert {e["context"] for e in _events(warehouse)} == {f"#channel / {TOPIC}"}
+    upstream.broken = ""
+    _sync(warehouse, upstream, minutes=5)
+    _timeline(warehouse)
+    assert {e["context"] for e in _events(warehouse)} == {"#general / Kite schedule"}
+
+
+def test_a_topic_reads_as_one_conversation(warehouse, upstream) -> None:  # noqa: F811
+    """By its id: another topic with the same title, talking at the same time, stays out."""
+    upstream.add_channels()
+    twin = str(uuid.uuid4())
+    upstream.add("comms_topics", id=twin, channel_id=CHANNEL, title="Kite schedule", created_at=NOW, last_message_at=NOW)
+    upstream.say(4, "owner", "Another topic", topic_id=twin)
+    upstream.say(5, "owner", "Thanks")
+    _sync(warehouse, upstream)
+    _timeline(warehouse)
+    ref = f"intelligence_comms_message:{ACCOUNT}|2"
+    rows = warehouse._query_dicts("SELECT * FROM @timeline_context(%s, 10, 10)", (ref,))
+    assert [r["snippet"] for r in rows] == [
+        "Which day has the best wind?", "Thursday, by the forecast.", "Bot wakes are paused.", "Thanks"
+    ]
+
+
+def test_the_message_view_names_channel_topic_sender_and_turn(warehouse, upstream) -> None:  # noqa: F811
+    upstream.add_channels()
+    _sync(warehouse, upstream)
+    owner, bot, system = _rows(warehouse, "ai_conversation_bot_channel_messages", "message_id")
+    assert {k: bot[k] for k in ("channel_slug", "channel_name", "topic_title", "topic_status", "sender_type",
+                                "sender_bot_slug", "sender_name", "turn_id", "body")} == {
+        "channel_slug": "general", "channel_name": "General", "topic_title": "Kite schedule", "topic_status": "open",
+        "sender_type": "bot", "sender_bot_slug": "alpha", "sender_name": "Alpha", "turn_id": TURN,
+        "body": "Thursday, by the forecast.",
+    }
+    assert bot["reactions"] == [{"by": "owner", "emoji": "👍"}]
+    assert (owner["mentioned_bots"], owner["told_bots"], owner["reactions"]) == (["alpha"], ["beta"], [])
+    assert (owner["sender_name"], owner["sender_bot_id"], owner["turn_id"]) == ("owner", None, None)
+    assert system["sender_name"] == "system"
+
+
+def test_the_topic_view_tells_state_and_decision_and_reads_absent_times_as_null(warehouse, upstream) -> None:  # noqa: F811
+    upstream.add_channels()
+    _sync(warehouse, upstream)
+    [topic] = _rows(warehouse, "ai_conversation_bot_channel_topics")
+    assert (topic["channel_slug"], topic["title"], topic["status"]) == ("general", "Kite schedule", "open")
+    # Two said something; the system's note is not talk. The owner has read up to their own.
+    assert (topic["message_count"], topic["owner_unread_count"]) == (2, 1)
+    for column in ("waiting_since", "resolved_at", "channel_archived_at", "owner_bot_slug", "decision_summary"):
+        assert topic[column] is None, column
+
+    later = NOW + timedelta(minutes=30)
+    upstream.run("UPDATE comms_topics SET status = 'resolved', decision_summary = 'Thursday', owner_bot_id = %s,"
+                 " waiting_since = %s, resolved_at = %s", (BETA, later, later))
+    upstream.run("UPDATE comms_channels SET archived_at = %s", (later,))
+    _sync(warehouse, upstream, minutes=5)
+    [topic] = _rows(warehouse, "ai_conversation_bot_channel_topics")
+    assert (topic["status"], topic["decision_summary"], topic["owner_bot_slug"]) == ("resolved", "Thursday", "beta")
+    assert (topic["waiting_since"], topic["resolved_at"], topic["channel_archived_at"]) == (later, later, later)
+
+    # created_at and last_message_at are always set upstream; the sentinel still reads NULL.
+    warehouse._command("UPDATE @intelligence_comms_topics SET created_at = %s, last_message_at = %s", (EPOCH, EPOCH))
+    warehouse._command("UPDATE @intelligence_comms_messages SET created_at = %s", (EPOCH,))
+    [topic] = _rows(warehouse, "ai_conversation_bot_channel_topics")
+    assert (topic["created_at"], topic["last_message_at"]) == (None, None)
+    assert {r["created_at"] for r in _rows(warehouse, "ai_conversation_bot_channel_messages")} == {None}
+
+
+@pytest.mark.parametrize("name", ["comms_messages", "comms_topics", "comms_channels"])
+def test_channels_talk_takes_the_fast_lane_to_the_timeline(name: str) -> None:
+    """Within the sync's own run, not at the next five-minute timeline pass."""
+    assert intelligence_defs.fast_lane_sources(IntelligenceSyncSummary(comms_changed={name: 1})) == ["intelligence"]
+    assert intelligence_defs.fast_lane_sources(IntelligenceSyncSummary(comms_changed={name: 0, "comms_reads": 3})) == []
+    assert intelligence_defs.fast_lane_sources(IntelligenceSyncSummary(messages_written=1, events_written=1)) == [
+        "agent_sessions", "intelligence"
+    ]

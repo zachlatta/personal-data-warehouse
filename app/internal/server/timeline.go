@@ -315,6 +315,7 @@ var timelineFilterCatalog = []timelineFilterCatalogEntry{
 	{source: "github", kind: "comment"},
 	{source: "github", kind: "activity"},
 	{source: "intelligence", kind: "bot_message"},
+	{source: "intelligence", kind: "channel_message"},
 	{source: "browser_history", kind: "visit"},
 	{source: "browser_history", kind: "search"},
 	{source: "android_notifications", kind: "notification"},
