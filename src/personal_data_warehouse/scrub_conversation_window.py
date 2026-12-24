@@ -1,4 +1,8 @@
-"""Host-side credential scrub controller. Run on the production Docker host as root.
+"""Host-side conversation scrub controller. Run on the production Docker host as root.
+
+``plan`` fixes the scope for the whole state directory: ``credentials`` (the
+default), or ``tax-id`` with ``--seed-row`` (and, for the database, the exact
+``--target-row`` rows). Arguments hold row IDs only, never a value.
 
 Only plan/verify read production data; the archive-* phases repair the Drive
 archive live and never stop a writer. Apply stops the app and entire Dagster
@@ -69,11 +73,15 @@ def runtime(directory, state, module, *args):
     docker(['run','--rm','--name',RUNTIME_NAME,'--network',state['network'],'--env-file',str(directory/'runtime.env'),
             '--volume',f'{directory}:/scrub','--entrypoint','/app/.venv/bin/python',state['image'],
             '-m',f'personal_data_warehouse.scrub_conversation_{module}',
-            '--scope','credentials','--plan',f'/scrub/credential-{module}-plan.json',*args],capture=False)
+            '--scope',state.get('scope','credentials'),*(a for seed in state.get('seed_rows',()) for a in ('--seed-row',seed)),
+            '--plan',f'/scrub/credential-{module}-plan.json',*args],capture=False)
 
 
-def plan(directory, archive_args=None, workers=DEFAULT_WORKERS):
+def plan(directory, archive_args=None, workers=DEFAULT_WORKERS, scope='credentials', seed_rows=(), target_rows=()):
     if workers < 1: raise ValueError('--workers must be positive')
+    if (scope=='tax-id')!=bool(seed_rows): raise ValueError('--seed-row and --scope tax-id go together')
+    if bool(target_rows)!=(scope=='tax-id' and archive_args is None):
+        raise ValueError('--target-row names the database rows of a tax-id plan')
     directory.mkdir(mode=0o700,parents=True,exist_ok=False)
     writers=[]
     for label in ('personal-data-warehouse-dagster','app'):
@@ -88,11 +96,13 @@ def plan(directory, archive_args=None, workers=DEFAULT_WORKERS):
     fd=os.open(directory/'runtime.env',os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
     with os.fdopen(fd,'w') as stream: stream.write('\n'.join(env)+'\n')
     state=dict(writers=[{k:w[k] for k in ('Id','Image','Name')} for w in writers],
-               image=dagster['Image'],network=dagster['HostConfig']['NetworkMode'])
+               image=dagster['Image'],network=dagster['HostConfig']['NetworkMode'],
+               scope=scope,seed_rows=list(seed_rows))
     save(directory/'state.json',state)
     assert_current(state)
     save(directory/'before-plan.json',snapshot(state))
-    if archive_args is None: runtime(directory,state,'cards','--workers',str(workers))
+    if archive_args is None: runtime(directory,state,'cards','--workers',str(workers),
+                                       *(a for row in target_rows for a in ('--target-row',row)))
     else:
         save(directory/'archive-scope.json',archive_args)
         runtime(directory,state,'objects',*archive_args)
@@ -206,6 +216,10 @@ def main():
     parser.add_argument('--large-session-window-seconds',type=int,help='apply only: deadline (<= 300, default 300) for a lone session over 10,000 rows or --max-group-mb')
     parser.add_argument('--max-group-mb',type=int,default=40,help='apply only: prefiltered megabytes per session group (the recheck runs about 0.7 s per MB)')
     parser.add_argument('--workers',type=int,default=DEFAULT_WORKERS,help='plan/apply/verify: bounded Python and SQL scan concurrency (default 4)')
+    parser.add_argument('--scope',choices=('credentials','tax-id'),default='credentials',help='plan and archive-plan only')
+    parser.add_argument('--seed-row',action='append',default=[],help='tax-id plans: logical_table:JSON primary-key object holding the value; repeatable')
+    parser.add_argument('--target-row',action='append',default=[],help='tax-id database plan: SOURCE:SESSION:SEQ[,SEQ...]; repeatable')
+    parser.add_argument('--exported-at',action='append',default=[],help='archive-plan only: exact batches by exported_at tag instead of an interval; repeatable')
     parser.add_argument('--exported-from')
     parser.add_argument('--exported-before')
     parser.add_argument('--max-objects',type=int,default=70000)
@@ -214,12 +228,17 @@ def main():
     directory=args.state_dir.expanduser().absolute()
     def interrupted(*_): raise InterruptedError('maintenance interrupted; restoration required')
     signal.signal(signal.SIGTERM,interrupted)
+    if args.phase not in ('plan','archive-plan') and (args.scope!='credentials' or args.seed_row or args.target_row):
+        parser.error('the scope and its rows are fixed by the plan')
     if args.phase=='archive-plan':
-        if not args.exported_from or not args.exported_before: parser.error('archive-plan requires both UTC bounds')
-        plan(directory,['--exported-from',args.exported_from,'--exported-before',args.exported_before,
-                        '--max-objects',str(args.max_objects),'--max-bytes',str(args.max_bytes)])
+        if args.exported_at and (args.exported_from or args.exported_before): parser.error('choose an interval or exact batches')
+        if not args.exported_at and not (args.exported_from and args.exported_before): parser.error('archive-plan requires both UTC bounds')
+        plan(directory,[*(('--exported-from',args.exported_from,'--exported-before',args.exported_before) if not args.exported_at else
+                          [a for tag in args.exported_at for a in ('--exported-at',tag)]),
+                        '--max-objects',str(args.max_objects),'--max-bytes',str(args.max_bytes)],
+             scope=args.scope,seed_rows=args.seed_row,target_rows=args.target_row)
     elif args.phase.startswith('archive-'): archive(directory,args.phase.removeprefix('archive-'))
-    elif args.phase=='plan': plan(directory,workers=args.workers)
+    elif args.phase=='plan': plan(directory,workers=args.workers,scope=args.scope,seed_rows=args.seed_row,target_rows=args.target_row)
     elif args.phase=='apply': apply(directory,args.max_canonical_rows,args.max_source_rows,args.max_plan_rows,args.max_groups,
                                          args.large_session_window_seconds,args.max_group_mb,workers=args.workers)
     elif args.phase=='verify': verify(directory,workers=args.workers)

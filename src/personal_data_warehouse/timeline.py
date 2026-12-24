@@ -142,6 +142,7 @@ TIMELINE_NORMALIZED_COLUMNS = (
 # The text columns an agent-transcript adapter masks after its SQL cut them,
 # with the character cap that cut each (None: never cut). The scrub's rebuild
 # checks exactly these columns.
+AI_CONVERSATION_SOURCE_TABLE = "ai_conversation_events"
 TIMELINE_MASKED_COLUMNS = {
     "title": TIMELINE_TITLE_CHARS,
     "snippet": TIMELINE_SNIPPET_CHARS,
@@ -150,13 +151,16 @@ TIMELINE_MASKED_COLUMNS = {
 }
 
 
-def masked_rows(rows: list[tuple[Any, ...]], *, include_cards: bool = False) -> list[tuple[Any, ...]]:
+def masked_rows(
+    rows: list[tuple[Any, ...]], *, include_cards: bool = False, conversation: bool = True
+) -> list[tuple[Any, ...]]:
     """Mask TIMELINE_MASKED_COLUMNS of normalized rows (derived_redaction).
 
     Payment-card masking is intentionally skipped on ``metadata`` JSON so
     high-precision numeric fields (such as GPS ``lat``/``lon`` floats on photo
     events) are never rewritten into strings; credential masking still runs on
-    ``metadata``.
+    ``metadata``. ``conversation=False`` (photos, screen captures) leaves tax IDs
+    and 1Password share links alone: those two kinds belong to AI conversations.
     """
     from personal_data_warehouse.derived_redaction import mask_cut
 
@@ -173,6 +177,7 @@ def masked_rows(rows: list[tuple[Any, ...]], *, include_cards: bool = False) -> 
                     values[index],
                     cut_end=cap is not None and len(values[index]) >= cap,
                     include_cards=include_cards and name != "metadata",
+                    conversation=conversation,
                 )
         result.append(tuple(values))
     return result
@@ -304,6 +309,12 @@ class TimelineAdapter:
     # screen captures and photos, where a screen may show a card. Not part of
     # `adapter_signature` either.
     mask_cards: bool = False
+
+    @property
+    def is_ai_conversation(self) -> bool:
+        """Rows come from stored AI conversations, the only text where US tax
+        IDs and 1Password share links are masked."""
+        return self.source_table == AI_CONVERSATION_SOURCE_TABLE
 
 
 def _real_ts(*exprs: str) -> str:
@@ -6153,7 +6164,7 @@ class TimelineSyncEngine:
         if not rows:
             return
         if (adapter.mask_credentials or adapter.mask_cards) and not masked:
-            rows = masked_rows(rows, include_cards=adapter.mask_cards)
+            rows = masked_rows(rows, include_cards=adapter.mask_cards, conversation=adapter.is_ai_conversation)
         invalid = [
             (str(row[0]) if row else "<missing event_id>", row[13] if len(row) > 13 else None)
             for row in rows

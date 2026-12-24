@@ -543,7 +543,7 @@ class FileAttachmentEnrichmentRunner:
         if text and self._source.redact_sensitive_text:
             from personal_data_warehouse.card_redaction import redact
 
-            text = redact(text)
+            text = redact(text, conversation=False)
         status = STATUS_OK if text else STATUS_NOT_USEFUL
         if len(text) > self._text_max_chars:
             text = text[: self._text_max_chars]

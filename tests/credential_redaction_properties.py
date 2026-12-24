@@ -12,7 +12,7 @@ from pathlib import Path
 
 FIXTURE = json.loads((Path(__file__).parent / 'fixtures' / 'credential_redaction_cases.json').read_text())
 _TEMPLATE = re.compile(r'<<(?:mask:([a-z_]+):)?([a-z0-9]+)>>')
-MARKER = re.compile(r'\[REDACTED:[a-z_]+:[0-9a-f]{6}\]')
+MARKER = re.compile(r'\[REDACTED:(?:[a-z_]+:[0-9a-f]{6}|us_tax_id)\]')
 
 
 def secret(name):
@@ -24,6 +24,8 @@ def expand(template):
         value = secret(match[2])
         if match[1] is None:
             return value
+        if match[1] == 'us_tax_id':
+            return '[REDACTED:us_tax_id]'
         return '[REDACTED:' + match[1] + ':' + hashlib.sha256(value.encode()).hexdigest()[:6] + ']'
     return _TEMPLATE.sub(replace, template)
 
@@ -139,6 +141,49 @@ def distinct_corpus():
             secret = credential
         context, masked = contexts[rand(len(contexts))]
         items.append((context.replace('{t}', credential), secret, kind, masked))
+    return items
+
+
+_PIECE = re.compile(r'\{(n|s)(?::([a-z]+))?\}')
+_SECRET_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-'
+
+
+def conversation_corpus():
+    """Generated text around tax IDs and share links, mostly lookalikes.
+
+    Numbers and secrets are invented from the LCG; nothing value-shaped is
+    stored in the fixture.
+    """
+    config = FIXTURE['conversation']
+    state = config['seed']
+
+    def rand(n):
+        nonlocal state
+        state = (1664525 * state + 1013904223) % 2**32
+        return (state >> 16) % n
+
+    items = []
+    for _ in range(config['count']):
+        parts = []
+        for _ in range(1 + rand(config['max_pieces'])):
+            piece = config['pieces'][rand(len(config['pieces']))]
+
+            def fill(match):
+                if match[1] == 's':
+                    return ''.join(_SECRET_ALPHABET[rand(64)] for _ in range(43))
+                return ''.join(str(rand(10)) if c == 'd' else c for c in config['shapes'][match[2]])
+            parts.append(_PIECE.sub(fill, piece))
+        text = ''.join(parts)
+        wrapper = config['wrappers'][rand(len(config['wrappers']))]
+        if wrapper == 'json_text':
+            text = '{"type":"tool_result","text":' + json_quote(text) + '}'
+        elif wrapper == 'field':
+            number = ''.join(str(rand(10)) for _ in range(9))
+            quoted = json_quote(number) if rand(2) else '1' + number[1:]
+            text = '{"label":' + json_quote(text) + ',"value":' + quoted + '}'
+        elif wrapper == 'list':
+            text = '[' + ','.join(json_quote(part) for part in parts) + ']'
+        items.append(text)
     return items
 
 

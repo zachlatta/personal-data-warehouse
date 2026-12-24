@@ -30,9 +30,13 @@ func applyCardEdits(s string, edits []cardEdit) string {
 	return out.String()
 }
 
-func cardTextEdits(s string) []cardEdit {
-	// Retain original offsets while decoding escaped card digits. Unmasked
-	// escapes must not change merely because another part contains a card.
+// decodeCardEscapeBounds decodes escaped digits, spaces and dashes and returns
+// each decoded offset's original one (nil when nothing was escaped). Unmasked
+// escapes must not change merely because another part is masked.
+func decodeCardEscapeBounds(s string) (string, []int) {
+	if !cardEscape.MatchString(s) {
+		return s, nil
+	}
 	var decoded strings.Builder
 	bounds := []int{0}
 	for pos := 0; pos < len(s); {
@@ -54,7 +58,11 @@ func cardTextEdits(s string) []cardEdit {
 		bounds = append(bounds, end)
 		pos = end
 	}
-	value := decoded.String()
+	return decoded.String(), bounds
+}
+
+func cardTextEdits(s string) []cardEdit {
+	value, bounds := decodeCardEscapeBounds(s)
 	edits := []cardEdit{}
 	for _, span := range cardTokens(value) {
 		start, end := span[0], span[1]
@@ -104,6 +112,9 @@ func cardTextEdits(s string) []cardEdit {
 		merged = append(merged, edit)
 	}
 	edits = merged
+	if bounds == nil {
+		return edits
+	}
 	for i := range edits {
 		edits[i].start = bounds[edits[i].start]
 		edits[i].end = bounds[edits[i].end]

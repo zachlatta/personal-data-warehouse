@@ -166,7 +166,7 @@ def test_credential_selector_skips_full_confirmation_without_an_anchor(monkeypat
     selector = ScrubSelector('credentials')
     calls = []
     original = credential_redaction.credential_edits
-    monkeypatch.setattr(credential_redaction, 'credential_edits', lambda value: calls.append(1) or original(value))
+    monkeypatch.setattr(credential_redaction, 'credential_edits', lambda value, **k: calls.append(1) or original(value, **k))
     assert selector.count_row({'text': 'ordinary prose ' * 500, 'raw_json': {'k': 'v'}, 'seq': 1}) == 0
     assert calls == []
     assert selector.count_row({'text': 'use ' + TOKEN}) == 1 and calls

@@ -15,16 +15,16 @@ from __future__ import annotations
 
 import re
 
-from personal_data_warehouse.credential_redaction import might_contain_credential, redact_credentials
+from personal_data_warehouse.credential_redaction import MARKER_PATTERN, might_contain_credential, redact_credentials
 
-_MARKER = re.compile(r'\[REDACTED:[a-z_]+:[0-9a-f]{6}\]')
+_MARKER = re.compile(MARKER_PATTERN)
 _MARKER_MAX = 64
-# A proper prefix of [REDACTED:<kind>:<6 hex>] at the end of a prefix copy.
+# A proper prefix of a marker at the end of a prefix copy.
 _TRAILING_PARTIAL = re.compile(
-    r'\[(?:R(?:E(?:D(?:A(?:C(?:T(?:E(?:D(?::(?:[a-z_]+(?::[0-9a-f]{0,6})?)?)?)?)?)?)?)?)?)?)?\Z')
+    r'\[(?:R(?:E(?:D(?:A(?:C(?:T(?:E(?:D(?::(?:[a-z0-9_]+(?::[0-9a-f]{0,6})?)?)?)?)?)?)?)?)?)?)?\Z')
 
 
-def mask_cut(value: str, *, cut_end: bool = False, include_cards: bool = False) -> str:
+def mask_cut(value: str, *, cut_end: bool = False, include_cards: bool = False, conversation: bool = True) -> str:
     """Mask a prefix copy (a title or snippet) of text that was masked whole.
 
     ``cut_end``: the value was cut at its cap, so a marker the cut went
@@ -33,15 +33,19 @@ def mask_cut(value: str, *, cut_end: bool = False, include_cards: bool = False) 
     captures and manual screenshots; agent conversations stay credential-only).
     A copy with nothing selected and no cut marker is returned unchanged. A
     masked fragment's marker can be longer than the fragment, so a masked title
-    may exceed its cap by up to one marker.
+    may exceed its cap by up to one marker. ``conversation=False`` (a photo, a
+    screen capture: anything but an AI conversation) leaves tax IDs and
+    1Password share links alone.
     """
     if cut_end and (partial := _TRAILING_PARTIAL.search(value)):
         value = value[:partial.start()]
     if include_cards:
         from personal_data_warehouse.card_redaction import redact
 
-        return redact(value)
-    return redact_credentials(value) if might_contain_credential(value) else value
+        return redact(value, conversation=conversation)
+    if not might_contain_credential(value, conversation=conversation):
+        return value
+    return redact_credentials(value, conversation=conversation)
 
 
 def _marker_around(document: str, offset: int):
@@ -51,7 +55,7 @@ def _marker_around(document: str, offset: int):
     return None
 
 
-def mask_window(document: str, start: int, end: int, *, include_cards: bool = False) -> str:
+def mask_window(document: str, start: int, end: int, *, include_cards: bool = False, conversation: bool = True) -> str:
     """Mask ``document[start:end]`` (a search chunk), never splitting a marker.
 
     The document is known here, so a window edge inside a marker moves to the
@@ -61,4 +65,6 @@ def mask_window(document: str, start: int, end: int, *, include_cards: bool = Fa
         start = marker.end()
     if marker := _marker_around(document, end):
         end = marker.start()
-    return mask_cut(document[start:end], include_cards=include_cards) if start < end else ''
+    if start >= end:
+        return ''
+    return mask_cut(document[start:end], include_cards=include_cards, conversation=conversation)

@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 
 from personal_data_warehouse import card_redaction as cr
 from personal_data_warehouse import credential_redaction
+from personal_data_warehouse import tax_id_copies
+from personal_data_warehouse.card_prefilter import might_contain_sensitive
 
 FIELD = r'(?:card(?:[ _-]*number)?|pan|cc|number|num)'
 FIELD_KEY = re.compile('(?i)^'+FIELD+'$')
@@ -18,6 +20,11 @@ FIELD_BEFORE = re.compile(r'(?i)(?:^|[^A-Za-z0-9_])'+FIELD+cr._FIELD_SEPARATOR+'
 CODE_AFTER = re.compile(r'(?i)^(?:[\s/|;#=&+,:\-\x22\x27]{1,24}|-[A-Za-z]{1,16}[ \t]+)'+cr._LABEL+cr._FIELD_SEPARATOR+r'[0-9]')
 GAP = re.compile(r'[\s/|;#=&+,:\-\x22\x27]{0,24}')
 EXPIRY_GAP = re.compile(r'(?i)[\s,;|/:-]{1,8}(?:(?:exp(?:iry|iration|ires)?|valid[ _-]*(?:thru|through))[\s:=]{0,8})?[0-9]{1,2}[ /-][0-9]{2,4}[\s,;|/:-]{0,8}')
+
+
+# ``credentials``: every kind the credential boundary masks. ``tax-id``: every
+# separator variant of the ONE value its seed rows hold, and nothing else.
+SCOPES = ('all', 'labelled', 'seed', 'credentials', 'tax-id')
 
 
 @dataclass(repr=False)
@@ -28,10 +35,17 @@ class ScrubSelector:
     seed_revision: dict = field(default_factory=dict, repr=False)
 
     def __post_init__(self):
-        if self.scope not in ('all', 'labelled', 'seed', 'credentials'):
+        if self.scope not in SCOPES:
             raise ValueError('unknown scrub scope')
         if self.scope == 'credentials' and (self.seed_rows or self.seeds or self.seed_revision):
             raise ValueError('credential scope does not accept card seeds')
+        if self.scope == 'tax-id' and not self.seed_rows:
+            raise ValueError('the tax-id scope reads its value from --seed-row')
+
+    @property
+    def requires_batches(self):
+        """Repairs applied session by session inside a writer outage."""
+        return self.scope in ('credentials', 'tax-id')
 
     def seed_only(self, expected):
         """Bind a narrower policy to an already resolved checkpoint revision.
@@ -137,15 +151,29 @@ class ScrubSelector:
             # full confirmation runs only where a rule's anchor is present.
             if not credential_redaction.might_contain_credential(value): return 0
             return credential_redaction.credential_count(value)
+        if self.scope=='tax-id': return len(tax_id_copies.copy_edits(value,self.seeds[0]))
         return sum('[card ' in r for _,_,r in self._edits(value))
+
+    def might_match(self, value):
+        """Cheap superset gate for one raw line of a transcript or archive."""
+        if self.scope=='tax-id': return tax_id_copies.might_hold(value,self.seeds[0])
+        return might_contain_sensitive(value)
 
     def count_row(self, row):
         if self.scope == 'all':
             return sum(cr.sensitive_count(v if isinstance(v,str) else json.dumps(v)) for v in row.values() if isinstance(v,(str,dict,list)))
         return sum(self.count(v if isinstance(v,str) else json.dumps(v)) for v in row.values() if isinstance(v,(str,dict,list)))
 
+    def edits(self, value):
+        """(start, end, replacement) spans of everything this scope selects."""
+        if self.scope=='all': return cr._redaction_edits(value,False)
+        if self.scope=='credentials': return credential_redaction.credential_edits(value)
+        if self.scope=='tax-id': return tax_id_copies.copy_edits(value,self.seeds[0])
+        return self._edits(value)
+
     def redact(self, value):
         if self.scope=='credentials': return credential_redaction.redact_credentials(value)
+        if self.scope=='tax-id': return cr._apply_edits(value,tax_id_copies.copy_edits(value,self.seeds[0]))
         return cr.redact(value) if self.scope=='all' else cr._apply_edits(value,self._edits(value))
 
     def redact_row(self, row):
@@ -156,24 +184,30 @@ class ScrubSelector:
 def resolve_selector(warehouse, scope='all', seed_rows=(), *, expected=None):
     from personal_data_warehouse.postgres import POSTGRES_TABLES, _AI_CONVERSATION_EVENT_TABLES
     selector=ScrubSelector(scope,tuple(seed_rows))
+    # A tax ID may be read from a private original, which no scrub ever writes.
+    tables=(*_AI_CONVERSATION_EVENT_TABLES,*(tax_id_copies.ORIGINAL_TABLES if scope=='tax-id' else ()))
     seeds=set()
     salt = expected['seed_revision']['salt'] if expected and seed_rows else secrets.token_hex(32)
     revisions=[]
     for identity in seed_rows:
         table,sep,pk=identity.partition(':')
-        if not sep or table not in _AI_CONVERSATION_EVENT_TABLES: raise ValueError('invalid seed table')
+        if not sep or table not in tables: raise ValueError('invalid seed table')
         try: key=json.loads(pk)
         except ValueError: raise ValueError('seed key must be a JSON primary-key object') from None
         keys=POSTGRES_TABLES[table].primary_key
         if not isinstance(key,dict) or set(key)!=set(keys): raise ValueError('invalid seed primary key')
         rows=warehouse._query_dicts(f'SELECT * FROM @{table} WHERE '+' AND '.join(f'{k}=%s' for k in keys),tuple(key[k] for k in keys))
         revisions.append(rows)
+        if scope=='tax-id': continue
         found=set()
         for row in rows:
             for v in row.values():
                 if isinstance(v,(str,dict,list)): selector._edits(v if isinstance(v,str) else json.dumps(v),collect=found)
         if not found: raise ValueError('seed unavailable or already sanitized; retain the original selector in memory')
         seeds.update(found)
+    if scope=='tax-id':
+        seeds.add(tax_id_copies.shared_value(revisions))
+        revisions=tax_id_copies.seed_fingerprint(revisions)
     selector.seeds=tuple(sorted(seeds))
     if seed_rows:
         digest=hashlib.sha256((salt+json.dumps(revisions,sort_keys=True,default=str)).encode()).hexdigest()
@@ -184,12 +218,12 @@ def resolve_selector(warehouse, scope='all', seed_rows=(), *, expected=None):
 
 
 def add_selector_arguments(parser):
-    parser.add_argument('--scope',choices=('all','labelled','seed','credentials'),default='all')
+    parser.add_argument('--scope',choices=SCOPES,default='all')
     parser.add_argument('--seed-row',action='append',default=[],help='logical_table:JSON primary-key object; repeatable, IDs only')
 
 
 def selector_from_args(args, expected=None):
-    if not args.seed_row:
+    if not args.seed_row and args.scope!='tax-id':
         selector = ScrubSelector(args.scope)
         if expected is not None and selector.specification != expected:
             raise ValueError('plan selector differs from current selector')
@@ -205,17 +239,19 @@ def selector_from_args(args, expected=None):
 
 def validate_specification(spec):
     from personal_data_warehouse.postgres import POSTGRES_TABLES, _AI_CONVERSATION_EVENT_TABLES
-    if not isinstance(spec,dict) or set(spec)!={'scope','seed_rows','seed_revision'} or spec['scope'] not in ('all','labelled','seed','credentials') or not isinstance(spec['seed_rows'],list):
+    if not isinstance(spec,dict) or set(spec)!={'scope','seed_rows','seed_revision'} or spec['scope'] not in SCOPES or not isinstance(spec['seed_rows'],list):
         raise ValueError('invalid selector specification')
     if spec['scope']=='credentials' and (spec['seed_rows'] or spec['seed_revision']):
         raise ValueError('credential scope does not accept card seeds')
+    if spec['scope']=='tax-id' and not spec['seed_rows']: raise ValueError('tax-id scope requires seed rows')
+    tables=(*_AI_CONVERSATION_EVENT_TABLES,*(tax_id_copies.ORIGINAL_TABLES if spec['scope']=='tax-id' else ()))
     revision=spec['seed_revision']
     if spec['seed_rows'] and (not isinstance(revision,dict) or set(revision)!={'salt','digest'} or any(not isinstance(v,str) or not re.fullmatch('[a-f0-9]{64}',v) for v in revision.values())):
         raise ValueError('invalid seed revision')
     for identity in spec['seed_rows']:
         if not isinstance(identity,str): raise ValueError('invalid seed identity')
         table,_,raw=identity.partition(':')
-        if table not in _AI_CONVERSATION_EVENT_TABLES: raise ValueError('invalid seed table')
+        if table not in tables: raise ValueError('invalid seed table')
         try: key=json.loads(raw)
         except ValueError: raise ValueError('invalid seed identity') from None
         if not isinstance(key,dict) or set(key)!=set(POSTGRES_TABLES[table].primary_key): raise ValueError('invalid seed key')

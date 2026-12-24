@@ -59,7 +59,7 @@ def test_unselected_edge_code_survives_all_maintenance_surfaces(warehouse, tmp_p
     path = tmp_path / 'session.jsonl'
     path.write_text(value + '\n')
     scrub_jsonl(tmp_path, 'session', apply=True, selector=selector)
-    assert path.read_text() == expected + '\n'
+    assert path.read_text() == value.replace(SEED, '*' * len(SEED)) + '\n'
     store = MemoryArchive([value])
     archive = discover_objects(store, selector=selector)
     scrub_objects(store, apply=True, plan=archive, selector=selector)

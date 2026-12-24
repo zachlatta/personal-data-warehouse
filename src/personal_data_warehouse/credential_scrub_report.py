@@ -31,14 +31,35 @@ import multiprocessing
 import psycopg2
 
 from personal_data_warehouse.card_prefilter import default_workers, sql_prefilter
-from personal_data_warehouse.credential_redaction import credential_edits, might_contain_credential
+from personal_data_warehouse.credential_redaction import (SHARE_LINK_KIND, TAX_ID_KIND, _SHARE_PREFIX, credential_edits,
+                                                          might_contain_credential)
 from personal_data_warehouse.postgres import POSTGRES_TABLES, PostgresWarehouse, _AI_CONVERSATION_EVENT_TABLES, default_postgres_application_name
 
 DERIVED = ('timeline_events', 'search_chunks')
 SCAN_BATCH_ROWS = 64
 SCAN_BATCH_BYTES = 8 * 1024 * 1024
-_KIND = re.compile(r'\[REDACTED:([a-z_]+):[0-9a-f]{6}\]')
+# A tax ID's marker has no hash: a few hash characters would narrow down nine digits.
+_KIND = re.compile(r'\[REDACTED:([a-z0-9_]+)(?::[0-9a-f]{6})?\]')
 CONTEXT = 40
+# A tax ID is judged by a label that may stand well before it.
+TAX_CONTEXT = 200
+_SHARE_LINK_END = re.compile(_SHARE_PREFIX + r'\Z')
+_MARKER = re.compile(r'\[REDACTED:[a-z0-9_:]+\]|[0-9]')
+
+
+def _hide_digits(context):
+    """A context may cut or neighbour another number; only markers keep theirs."""
+    return _MARKER.sub(lambda m: m[0] if len(m[0]) > 1 else 'X', context)
+
+
+def _link_form(before):
+    """How a share link was written, from the text that ends where its secret starts."""
+    link = _SHARE_LINK_END.search(before)
+    if not link:
+        return 'other escape'
+    link = link[0].lower()
+    form = 'https' if link.startswith('https') else 'http' if link.startswith('http') else 'no scheme'
+    return form + (', URL-encoded' if '%' in link else ', escaped' if '\\' in link else '')
 
 
 def _shape(secret):
@@ -50,7 +71,7 @@ def _shape(secret):
 
 
 def row_matches(row):
-    """[(column, kind, masked context, secret shape, marker)] for one row; no raw values."""
+    """[(column, kind, masked context, secret shape, marker, link form)] for one row; no raw values."""
     found = []
     for column, value in row.items():
         if isinstance(value, (dict, list)):
@@ -72,8 +93,11 @@ def row_matches(row):
         for start, end, replacement in edits:
             at = start + offset
             offset += len(replacement) - (end - start)
-            context = cleaned[max(0, at - CONTEXT):at + len(replacement) + CONTEXT]
-            found.append((column, _KIND.match(replacement)[1], context, _shape(value[start:end]), replacement))
+            kind = _KIND.search(replacement)[1]
+            reach = TAX_CONTEXT if kind == TAX_ID_KIND else CONTEXT
+            context = cleaned[max(0, at - reach):at + len(replacement) + reach]
+            found.append((column, kind, _hide_digits(context), _shape(value[start:end]), replacement,
+                          _link_form(value[max(0, start - 120):start]) if kind == SHARE_LINK_KIND else ''))
     return found
 
 
@@ -138,6 +162,7 @@ def scan(database_url, schema, *, tables, since=None, until=None, workers=1, pag
     prefiltered = Counter()
     drawn = {}
     distinct = {}
+    link_forms = Counter()
     matched_rows = Counter()
     session_rows = {}
     pool = (ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context('spawn'), max_tasks_per_child=512)
@@ -191,13 +216,20 @@ def scan(database_url, schema, *, tables, since=None, until=None, workers=1, pag
                         matched_rows[table] += 1
                         session_rows.setdefault(table, {})[row['source'], row['session_id']] = 0
                     role = 'derived' if table in DERIVED else (row.get('role') or 'unknown')
-                    for column, kind, context, shape, marker in found:
+                    location = {k: row[k] for k in (*keys, 'seq') if k in row}
+                    for n, (column, kind, context, shape, marker, form) in enumerate(found):
                         counts[table, role, column, kind] += 1
-                        distinct.setdefault(kind, set()).add(marker)
+                        if form:
+                            link_forms[form] += 1
+                        if kind == TAX_ID_KIND:
+                            # Its marker is the same for every number, so each place is its own example.
+                            marker = f"{marker} {hashlib.sha256(repr((table, sorted(location.items()), column, n)).encode()).hexdigest()[:12]}"
+                        else:
+                            distinct.setdefault(kind, set()).add(marker)
                         if examples:
                             _draw(drawn.setdefault((kind, table), {}), marker, examples,
-                                  dict(table=table, role=role, column=column, context=context, secret=shape))
-                    for kind in {kind for _, kind, _, _, _ in found}:
+                                  dict(table=table, role=role, column=column, context=context, secret=shape, row=location))
+                    for kind in {f[1] for f in found}:
                         rows_with[table, role, kind] += 1
                 done += len(batch)
                 if progress:
@@ -240,6 +272,7 @@ def scan(database_url, schema, *, tables, since=None, until=None, workers=1, pag
                   rows_by_table_role_kind=[dict(table=t, role=r, kind=k, rows=n) for (t, r, k), n in sorted(rows_with.items())],
                   matches_by_table_role_column_kind=[dict(table=t, role=r, column=c, kind=k, matches=n)
                                                      for (t, r, c, k), n in sorted(counts.items())])
+    report['share_link_forms'] = dict(link_forms.most_common())
     report['distinct_secrets_by_kind'] = {k: len(v) for k, v in sorted(distinct.items())}
     return report, _stratified(drawn, examples)
 

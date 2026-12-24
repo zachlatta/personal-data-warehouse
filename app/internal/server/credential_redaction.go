@@ -9,7 +9,8 @@ package server
 // Rules run in priority order; a lower-priority edit overlapping an accepted
 // one is dropped. Valid JSON is walked leaf by leaf (decoded strings at every
 // nesting level), and a "password": "<value>"-style field masks its value.
-// Lengths count runes, as Python counts characters.
+// Lengths count runes, as Python counts characters. US tax IDs and 1Password
+// share links, masked in conversations only, are in conversation_redaction.go.
 
 import (
 	"crypto/sha256"
@@ -82,6 +83,9 @@ var (
 )
 
 func credentialMarker(kind, value string) string {
+	if kind == taxIDKind {
+		return taxIDMarker
+	}
 	sum := sha256.Sum256([]byte(value))
 	return "[REDACTED:" + kind + ":" + hex.EncodeToString(sum[:])[:6] + "]"
 }
@@ -249,6 +253,7 @@ func credentialTextEdits(s string) []cardEdit {
 			candidates = append(candidates, credentialCandidate{head[1], end, "private_key"})
 		}
 	}
+	candidates = append(candidates, shareLinkEdits(s)...)
 	candidates = append(candidates, credentialDistinctEdits(s)...)
 	for _, m := range credentialURL.FindAllStringSubmatchIndex(s, -1) {
 		user, password := s[m[2]:m[3]], s[m[4]:m[5]]
@@ -311,7 +316,7 @@ func credentialTextEdits(s string) []cardEdit {
 		}
 	}
 	for _, m := range credentialBearer.FindAllStringSubmatchIndex(s, -1) {
-		if credentialBoundary(s, m[0], "") && credentialSecretValue(s[m[2]:m[3]]) && !credentialMaskedApprovalStub(s, m[2], m[3]) {
+		if credentialBoundary(s, m[0], "") && credentialSecretValue(s[m[2]:m[3]]) && !credentialMaskedStub(s, m[2], m[3]) {
 			candidates = append(candidates, credentialCandidate{m[2], m[3], "bearer_token"})
 		}
 	}
@@ -323,7 +328,7 @@ func credentialTextEdits(s string) []cardEdit {
 		label, secret := s[start:m[3]], s[m[4]:m[5]]
 		// A label ending a path component (/etc/passwd:) names a file.
 		if credentialNotSecretLabel(label) || !credentialSecretValue(secret) || start > 0 && s[start-1] == '/' || m[1] < len(s) && s[m[1]] == '(' ||
-			credentialMaskedApprovalStub(s, m[4], m[5]) {
+			credentialMaskedStub(s, m[4], m[5]) {
 			continue
 		}
 		kind := "secret"
@@ -418,6 +423,7 @@ func credentialTextEdits(s string) []cardEdit {
 			accepted = append(accepted, cardEdit{c.start, c.end, credentialMarker(c.kind, s[c.start:c.end])})
 		}
 	}
+	accepted = append(accepted, textTaxIDEdits(s, accepted)...)
 	sort.Slice(accepted, func(i, j int) bool { return accepted[i].start < accepted[j].start })
 	return accepted
 }
@@ -429,9 +435,13 @@ func credentialEdits(s string) []cardEdit {
 		return credentialTextEdits(s)
 	}
 	edits := []cardEdit{}
+	taxIDFields := map[[2]int]bool{}
 	for i, token := range tokens {
 		raw := s[token[0]:token[1]]
 		if !strings.HasPrefix(raw, `"`) {
+			if len(raw) == 9 && digitRunEnd(raw, 0) == 9 {
+				taxIDFields[[2]int{token[0], token[1]}] = false
+			}
 			continue
 		}
 		var decoded string
@@ -452,9 +462,19 @@ func credentialEdits(s string) []cardEdit {
 		if len(inner) > 0 {
 			bounds := cardJSONStringBounds(raw)
 			for _, e := range inner {
-				edits = append(edits, cardEdit{token[0] + bounds[e.start], token[0] + bounds[e.end], e.replacement})
+				encoded, err := json.Marshal(e.replacement)
+				if err != nil || len(encoded) < 2 {
+					continue // unreachable: a string always marshals
+				}
+				edits = append(edits, cardEdit{token[0] + bounds[e.start], token[0] + bounds[e.end], string(encoded[1 : len(encoded)-1])})
 			}
+		} else if taxIDField(raw) {
+			taxIDFields[[2]int{token[0] + 1, token[1] - 1}] = true
 		}
+	}
+	if found := fieldTaxIDEdits(s, edits, taxIDFields); len(found) > 0 {
+		edits = append(edits, found...)
+		sort.Slice(edits, func(i, j int) bool { return edits[i].start < edits[j].start })
 	}
 	return edits
 }

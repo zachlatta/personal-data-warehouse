@@ -24,6 +24,7 @@ from pathlib import Path
 from psycopg2.extras import Json, execute_batch
 import psycopg2
 
+from personal_data_warehouse import tax_id_copies
 from personal_data_warehouse.card_scrub_selector import ScrubSelector, resolve_selector, add_selector_arguments
 from personal_data_warehouse.card_redaction import sensitive_count, is_card, redact_row
 from personal_data_warehouse.postgres import PostgresWarehouse, POSTGRES_TABLES, _AI_CONVERSATION_EVENT_TABLES, default_postgres_application_name
@@ -307,6 +308,73 @@ def discover(warehouse, *, workers=1, page_size=500, connection=None, include_re
     return plan
 
 
+def parse_target_rows(values):
+    """{(source, session): {seq, ...}} from SOURCE:SESSION:SEQ[,SEQ...] arguments."""
+    from personal_data_warehouse.postgres import _AI_EVENT_TABLE_BY_SOURCE
+    targets={}
+    for value in values:
+        match=re.fullmatch(r'([a-z_]+):([^:\s]+):([0-9]+(?:,[0-9]+)*)',value)
+        if not match or match[1] not in _AI_EVENT_TABLE_BY_SOURCE:
+            raise ValueError('--target-row must be SOURCE:SESSION:SEQ[,SEQ...]')
+        targets.setdefault((match[1],match[2]),set()).update(int(n) for n in match[3].split(','))
+    return targets
+
+
+def discover_named(warehouse, selector, targets, *, workers=1):
+    """Plan exactly the named rows plus their timeline and search rows.
+
+    Fails closed: every named row must exist, and a row of a named session that
+    holds the value but was not named is an error listing its source, session
+    and seq, never a silent extra or a silent gap. Named rows that hold nothing
+    stay in the plan with zero matches, so the counts show them.
+    """
+    from personal_data_warehouse.postgres import _AI_EVENT_TABLE_BY_SOURCE
+    if selector.scope!='tax-id': raise ValueError('named rows require the tax-id scope')
+    if not targets: raise ValueError('no rows named')
+    watermarks=_watermarks(warehouse,warehouse._connection)
+    candidates=[]; missing=[]; unlisted=[]
+    prefilter=sql_prefilter('to_jsonb(candidate)::text',scope=selector.scope)
+    with ConfirmationPool(workers,selector,tally=False) as pool:
+        for (source,session),seqs in sorted(targets.items()):
+            table=_AI_EVENT_TABLE_BY_SOURCE[source]
+            rows=warehouse._query_dicts(f'SELECT * FROM @{table} candidate WHERE source=%s AND session_id=%s AND '
+                                        f'(seq = ANY(%s) OR {prefilter}) ORDER BY seq,event_uuid',(source,session,sorted(seqs)))
+            missing+=[f'{source}:{session}:{n}' for n in sorted(seqs-{r['seq'] for r in rows})]
+            for row,n in zip(rows,pool.counts(rows),strict=True):
+                if row['seq'] not in seqs:
+                    if n: unlisted.append(f"{source}:{session}:{row['seq']}")
+                    continue
+                candidates.append(dict(table=table,key=[row[k] for k in POSTGRES_TABLES[table].primary_key],
+                    session=[source,session],month=row['occurred_at'].strftime('%Y-%m'),source=source,matches=n))
+    if missing: raise ValueError('named rows not found: '+', '.join(missing))
+    if unlisted: raise ValueError('rows holding the value were not named: '+', '.join(sorted(set(unlisted))))
+    candidates=_attach_related(warehouse,candidates,warehouse._connection)
+    derived=[c for c in candidates if c['table'] in DERIVED]
+    with ConfirmationPool(workers,selector,tally=False) as pool:
+        for table in DERIVED:
+            group=[c for c in derived if c['table']==table]
+            by_key={tuple(c['key']):c for c in group}
+            rows=[row for _,row in _planned_rows(warehouse,group)]
+            for row,n in zip(rows,pool.counts(rows),strict=True):
+                by_key[tuple(row[k] for k in POSTGRES_TABLES[table].primary_key)]['matches']=n
+    return dict(version=2,scope=_scope(warehouse),watermarks=watermarks,candidates=candidates,counts=_details(candidates),
+                selector=selector.specification,left_alone=0)
+
+
+def matching_rows(warehouse, plan):
+    """The rows of a plan that match, by source, session and seq (or event ID)."""
+    result=[]
+    wanted=[c for c in plan['candidates'] if c['matches']]
+    counts={(c['table'],tuple(c['key'])):c['matches'] for c in wanted}
+    for table,row in _planned_rows(warehouse,wanted):
+        key=tuple(row[k] for k in POSTGRES_TABLES[table].primary_key)
+        identity=session_identity(row) if table in DERIVED else (row['source'],row['session_id'])
+        result.append(dict(table=table,source=identity[0] if identity else row['source'],
+            session=identity[1] if identity else None,matches=counts[table,key],
+            **({'event':row['event_id']} if table in DERIVED else {'seq':row['seq']})))
+    return sorted(result,key=lambda r:json.dumps(r,sort_keys=True))
+
+
 def write_plan(path, plan):
     _validate_plan(plan)
     fd = os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
@@ -518,8 +586,8 @@ def scrub(warehouse, *, apply=False, page_size=500, workers=1, plan=None, select
         raise ValueError("plan selector differs from current selector")
     if plan['scope'] != _scope(warehouse): raise ValueError('discovery plan belongs to another warehouse')
     if not apply: return plan['counts']
-    if planned_only and (not selector or selector.scope != 'credentials'):
-        raise ValueError('planned-only repair requires the credential selector')
+    if planned_only and (not selector or not selector.requires_batches):
+        raise ValueError('planned-only repair requires the credential or tax-id selector')
     # 60 seconds per group; apply_batches may give one large session up to 300.
     if not 0<window_seconds<=300: raise ValueError('maintenance budget must be at most 300 seconds')
     if 'discovery' in plan: raise ValueError('partition discovery incomplete')
@@ -1124,21 +1192,26 @@ def main():
     parser.add_argument('--max-group-mb',type=int,default=MAX_GROUP_BYTES//1_000_000,
                         help='session batches: prefiltered megabytes per group; a heavier session runs alone')
     parser.add_argument('--session-batches',action='store_true',help='apply complete sessions in separate bounded transactions')
-    parser.add_argument('--planned-only',action='store_true',help='credentials only: indexed planned-session repair; unrelated sessions require full post-restore verify')
+    parser.add_argument('--planned-only',action='store_true',help='credentials and tax-id only: indexed planned-session repair; unrelated sessions require full post-restore verify')
     parser.add_argument('--writers-paused',action='store_true',help='acknowledge external writer shutdown and guaranteed restoration')
     parser.add_argument('--max-canonical-rows',type=int,default=5000)
     parser.add_argument('--max-groups',type=int,help='session batches: stop after N groups; a rerun resumes')
     parser.add_argument('--report-html', type=Path, help='counts-only table for the private email body')
+    parser.add_argument('--target-row',action='append',default=[],metavar='SOURCE:SESSION:SEQ[,SEQ...]',
+                        help='tax-id scope: plan only these rows, with their timeline and search rows; repeatable')
     add_selector_arguments(parser)
     args = parser.parse_args()
+    if args.scope=='tax-id' and (args.resume or args.catch_up or bool(args.target_row)==(args.apply or args.verify)):
+        parser.error('the tax-id scope plans exactly the --target-row rows; apply and verify read the saved plan')
+    if args.target_row and args.scope!='tax-id': parser.error('--target-row requires --scope tax-id')
     if args.workers < 1: parser.error('--workers must be positive')
     if not 0 < args.window_seconds <= 60: parser.error('--window-seconds must be 1..60')
     if args.apply and args.verify: parser.error('--apply and --verify are mutually exclusive')
     if args.only_session and (args.planned_only or args.session_batches):
         parser.error('--only-session is a seed repair; it cannot combine with credential session batches')
     if args.planned_only or args.session_batches:
-        if not (args.apply and args.planned_only and args.session_batches and args.writers_paused and args.scope=='credentials'):
-            parser.error('session batches require --apply --scope credentials --planned-only --writers-paused')
+        if not (args.apply and args.planned_only and args.session_batches and args.writers_paused and args.scope in ('credentials','tax-id')):
+            parser.error('session batches require --apply --scope credentials|tax-id --planned-only --writers-paused')
     if not args.verify and args.plan is None: parser.error('--plan is required for discovery and apply')
     warehouse = PostgresWarehouse(os.environ['POSTGRES_DATABASE_URL'],initialize=False)
     warehouse._connection.set_session(readonly=not args.apply,autocommit=True)
@@ -1185,7 +1258,13 @@ def main():
                 baseline = read_plan(args.plan)
                 if baseline.get('selector',ScrubSelector().specification) != selector.specification:
                     raise ValueError('plan selector differs from current selector')
-            after = discover(warehouse,workers=args.workers,selector=selector,tally=False)['counts']
+            if args.scope=='tax-id':
+                # Every stored row, new or unlabelled ones included; not the plan.
+                report = tax_id_copies.count_copies(warehouse,selector,tables=TABLES,workers=args.workers)
+                print(json.dumps(report))
+                if report['rows']: raise SystemExit('tax ID verification failed: copies remain')
+                return
+            after = discover(warehouse,workers=args.workers,selector=selector,tally=False,include_related=False)['counts']
             before = baseline['counts'] if args.plan else after
         else:
             if args.resume:
@@ -1195,7 +1274,9 @@ def main():
                 plan['session_bytes']=session_bytes_entries(warehouse,plan,selector.scope)
                 _checkpoint(args.plan,plan)
             else:
-                plan = discover(warehouse,workers=args.workers,selector=selector)
+                plan = (discover_named(warehouse,selector,parse_target_rows(args.target_row),workers=args.workers)
+                        if args.target_row else discover(warehouse,workers=args.workers,selector=selector))
+                if args.scope=='tax-id': print(json.dumps({'rows':matching_rows(warehouse,plan)}))
                 plan['session_bytes']=session_bytes_entries(warehouse,plan,selector.scope)
                 write_plan(args.plan,plan)
             before = plan['counts']

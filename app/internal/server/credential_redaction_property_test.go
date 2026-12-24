@@ -31,6 +31,15 @@ type credentialFixture struct {
 		Iterations   int
 		CorpusSHA256 string `json:"corpus_sha256"`
 	}
+	Conversation struct {
+		Seed           uint32
+		Count          int
+		MaxPieces      int `json:"max_pieces"`
+		Shapes         map[string]string
+		Pieces         []string
+		Wrappers       []string
+		RedactedSHA256 string `json:"redacted_sha256"`
+	}
 	Distinct struct {
 		Seed           uint32
 		Count          int
@@ -41,7 +50,8 @@ type credentialFixture struct {
 }
 
 var credentialTemplate = regexp.MustCompile(`<<(?:mask:([a-z_]+):)?([a-z0-9]+)>>`)
-var testCredentialMarker = regexp.MustCompile(`\[REDACTED:[a-z_]+:[0-9a-f]{6}\]`)
+var testCredentialMarker = regexp.MustCompile(`\[REDACTED:(?:[a-z_]+:[0-9a-f]{6}|us_tax_id)\]`)
+var testConversationPiece = regexp.MustCompile(`\{(n|s)(?::([a-z]+))?\}`)
 
 func loadCredentialFixture(t *testing.T) credentialFixture {
 	t.Helper()
@@ -62,6 +72,9 @@ func (f credentialFixture) expand(template string) string {
 		value := strings.Join(f.Secrets[parts[2]], "")
 		if parts[1] == "" {
 			return value
+		}
+		if parts[1] == "us_tax_id" {
+			return "[REDACTED:us_tax_id]"
 		}
 		sum := sha256.Sum256([]byte(value))
 		return "[REDACTED:" + parts[1] + ":" + hex.EncodeToString(sum[:])[:6] + "]"
@@ -163,6 +176,102 @@ func (f credentialFixture) corpus() []credentialCorpusItem {
 		}
 	}
 	return items
+}
+
+// Mirrors conversation_corpus() in tests/credential_redaction_properties.py.
+func (f credentialFixture) conversationCorpus() []string {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+	config := f.Conversation
+	state := config.Seed
+	rand := func(n int) int {
+		state = 1664525*state + 1013904223
+		return int((state >> 16) % uint32(n))
+	}
+	digit := func() byte { return byte('0' + rand(10)) }
+	items := []string{}
+	for range config.Count {
+		parts := []string{}
+		for range 1 + rand(config.MaxPieces) {
+			piece := config.Pieces[rand(len(config.Pieces))]
+			parts = append(parts, testConversationPiece.ReplaceAllStringFunc(piece, func(m string) string {
+				match := testConversationPiece.FindStringSubmatch(m)
+				var out strings.Builder
+				if match[1] == "s" {
+					for range 43 {
+						out.WriteByte(alphabet[rand(64)])
+					}
+					return out.String()
+				}
+				for _, c := range config.Shapes[match[2]] {
+					if c == 'd' {
+						out.WriteByte(digit())
+					} else {
+						out.WriteRune(c)
+					}
+				}
+				return out.String()
+			}))
+		}
+		text := strings.Join(parts, "")
+		switch config.Wrappers[rand(len(config.Wrappers))] {
+		case "json_text":
+			text = `{"type":"tool_result","text":` + testJSONQuote(text) + `}`
+		case "field":
+			number := make([]byte, 9)
+			for i := range number {
+				number[i] = digit()
+			}
+			quoted := "1" + string(number[1:])
+			if rand(2) == 1 {
+				quoted = testJSONQuote(string(number))
+			}
+			text = `{"label":` + testJSONQuote(text) + `,"value":` + quoted + `}`
+		case "list":
+			quoted := []string{}
+			for _, part := range parts {
+				quoted = append(quoted, testJSONQuote(part))
+			}
+			text = "[" + strings.Join(quoted, ",") + "]"
+		}
+		items = append(items, text)
+	}
+	return items
+}
+
+func TestGeneratedConversationTextMasksIdenticallyToPythonAndOnlyOnce(t *testing.T) {
+	fixture := loadCredentialFixture(t)
+	digest := sha256.New()
+	for i, value := range fixture.conversationCorpus() {
+		cleaned := redactCredentials(value)
+		digest.Write([]byte(cleaned))
+		digest.Write([]byte{0})
+		if redactCredentials(cleaned) != cleaned {
+			t.Fatalf("%d: not idempotent", i)
+		}
+		if both := redactCardText(value, false); redactCardText(both, false) != both {
+			t.Fatalf("%d: not idempotent with cards", i)
+		}
+	}
+	if got := hex.EncodeToString(digest.Sum(nil)); got != fixture.Conversation.RedactedSHA256 {
+		t.Fatalf("masked text digest %s differs from the shared fixture", got)
+	}
+}
+
+func TestJSONFieldsHoldingOnlyATaxID(t *testing.T) {
+	fixture := loadCredentialFixture(t)
+	number := fixture.expand("<<taxrun>>")
+	for value, want := range map[string]string{
+		`{"ssn":` + number + `,"n":1}`:                                         `{"ssn":"[REDACTED:us_tax_id]","n":1}`,
+		`{"body":"{\"ssn\": ` + number + `}"}`:                                 `{"body":"{\"ssn\": \"[REDACTED:us_tax_id]\"}"}`,
+		`[{"element":"Social security number field","text":"` + number + `"}]`: `[{"element":"Social security number field","text":"[REDACTED:us_tax_id]"}]`,
+		`{"text":"about SSN rules","duration":{"nanos":` + number + `}}`:       `{"text":"about SSN rules","duration":{"nanos":` + number + `}}`,
+		`{"ssn":null,"routing_number":"` + number + `"}`:                       `{"ssn":null,"routing_number":"` + number + `"}`,
+	} {
+		got := redactCredentials(value)
+		if got != want || !json.Valid([]byte(got)) || redactCredentials(got) != got {
+			t.Errorf("got %q want %q", got, want)
+		}
+	}
 }
 
 func TestCredentialCorpusMatchesThePythonCorpus(t *testing.T) {

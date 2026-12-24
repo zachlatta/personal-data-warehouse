@@ -197,7 +197,8 @@ def test_credential_archives_and_host_jsonl(tmp_path, monkeypatch):
     raw = ('\r\n'.join(json.dumps({'text': v}) for v in values) + '\r\n').encode()
     path.write_bytes(raw)
     scrub_jsonl(tmp_path, 'session', apply=True, selector=selector)
-    assert path.read_bytes() == raw.replace(TOKEN.encode(), MASKED.encode())
+    stub = len('pdw_' + 'a' * 16 + '_')
+    assert path.read_bytes() == raw.replace(TOKEN.encode(), (TOKEN[:stub] + '*' * (len(TOKEN) - stub)).encode())
     assert scrub_jsonl(tmp_path, 'session', selector=selector)['matches'] == 0
 
 

@@ -19,12 +19,12 @@ import threading
 
 from personal_data_warehouse.card_redaction import is_card, redact
 from personal_data_warehouse.card_scrub_selector import ScrubSelector, add_selector_arguments, selector_from_args
-from personal_data_warehouse.card_prefilter import ConfirmationPool, available_cpus, might_contain_sensitive
+from personal_data_warehouse.card_prefilter import ConfirmationPool, available_cpus
 
 
 def _line_matches(raw,pool):
     lines=raw.splitlines(keepends=True)
-    indexes=[i for i,line in enumerate(lines) if might_contain_sensitive(line)]
+    indexes=[i for i,line in enumerate(lines) if (pool.selector or ScrubSelector()).might_match(line)]
     matches={}
     for start in range(0,len(indexes),max(500,pool.workers*64)):
         batch=indexes[start:start+max(500,pool.workers*64)]
@@ -34,23 +34,38 @@ def _line_matches(raw,pool):
 
 
 def validate_scan_scope(scope):
-    if set(scope)!={'exported_from','exported_before','max_objects','max_bytes'}:
-        raise ValueError('invalid archive scan scope')
+    limits={'max_objects','max_bytes'}
+    if any(type(scope.get(k)) is not int or scope[k]<0 for k in limits): raise ValueError('invalid archive scan bounds')
+    if set(scope)==limits|{'exported_at'}:
+        tags=scope['exported_at']
+        if not isinstance(tags,list) or not tags: raise ValueError('exact batches need their exported_at tags')
+        try: exact=all(isinstance(t,str) and datetime.fromisoformat(t).tzinfo for t in tags)
+        except ValueError: exact=False
+        if not exact: raise ValueError('an exported_at tag must be the exact ISO time with its offset')
+        return None
+    if set(scope)!=limits|{'exported_from','exported_before'}: raise ValueError('invalid archive scan scope')
     try:
         dates=[datetime.strptime(scope[k],'%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
                for k in ('exported_from','exported_before')]
     except (ValueError,TypeError): raise ValueError('scope dates must be UTC seconds') from None
-    if dates[0]>=dates[1] or any(type(scope[k]) is not int or scope[k]<0 for k in ('max_objects','max_bytes')):
-        raise ValueError('invalid archive scan bounds')
+    if dates[0]>=dates[1]: raise ValueError('invalid archive scan bounds')
     return dates
 
 
 def scoped_listings(store, scope):
-    listings=store.list_objects(kind='agent_sessions_export_batch')
-    if scope is None: return listings
-    start,end=validate_scan_scope(scope)
+    kind='agent_sessions_export_batch'
+    if scope is None: return store.list_objects(kind=kind)
+    if (dates:=validate_scan_scope(scope)) is None:
+        # One indexed lookup per batch, not a listing of the whole archive.
+        selected=[item for tag in scope['exported_at'] for item in store.list_objects(kind=kind,properties={'exported_at':tag})]
+        found={item.app_properties.get('exported_at') for item in selected}
+        if missing:=[tag for tag in scope['exported_at'] if tag not in found]:
+            raise ValueError('no batch has the exported_at tag '+', '.join(missing))
+        if len(selected)>scope['max_objects']: raise RuntimeError('archive object limit exceeded before download')
+        return selected
+    start,end=dates
     selected=[]
-    for item in listings:
+    for item in store.list_objects(kind=kind):
         # Both inbox and library retain this export timestamp on promotion and
         # replacement. Existing tags have no device/source/session index.
         stamp=item.filename[:16]
@@ -173,6 +188,8 @@ def main():
     parser.add_argument('--workers',type=int,default=available_cpus())
     parser.add_argument('--exported-from')
     parser.add_argument('--exported-before')
+    parser.add_argument('--exported-at',action='append',
+                        help="instead of an interval: one exact batch by its exported_at tag, which promotion and replacement keep; repeatable")
     parser.add_argument('--max-objects',type=int,default=70000)
     parser.add_argument('--max-bytes',type=int,default=5_000_000_000)
     parser.add_argument('--download-workers',type=int,default=16)
@@ -181,13 +198,14 @@ def main():
     baseline=json.loads(args.plan.read_text()) if args.plan and (args.apply or args.verify) else None
     selector = selector_from_args(args,expected=baseline.get('selector') if baseline else None)
     scan_scope=baseline.get('scan_scope') if baseline else None
-    if args.exported_from or args.exported_before:
-        supplied=dict(exported_from=args.exported_from,exported_before=args.exported_before,
+    if args.exported_at and (args.exported_from or args.exported_before): parser.error('choose an interval or exact batches')
+    if args.exported_at or args.exported_from or args.exported_before:
+        supplied=dict(exported_at=sorted(set(args.exported_at)),max_objects=args.max_objects,max_bytes=args.max_bytes) if args.exported_at else dict(exported_from=args.exported_from,exported_before=args.exported_before,
                       max_objects=args.max_objects,max_bytes=args.max_bytes)
         validate_scan_scope(supplied)
         if baseline and supplied!=scan_scope: parser.error('scan scope differs from saved plan')
         scan_scope=supplied
-    if args.scope=='credentials' and scan_scope is None: parser.error('credential archive work requires an explicit bounded export interval')
+    if selector.requires_batches and scan_scope is None: parser.error('credential and tax-id archive work requires an export interval or exact batches')
     if not 1<=args.download_workers<=32: parser.error('--download-workers must be 1..32')
     if args.workers<1:parser.error('--workers must be positive')
     if args.apply and args.verify:parser.error('--apply and --verify are mutually exclusive')
@@ -203,8 +221,8 @@ def main():
         after=discover_objects(store,workers=args.workers,selector=selector,scan_scope=scan_scope,
                                store_factory=factory,download_workers=args.download_workers)['counts']
         print(json.dumps({'after':after}))
-        if args.scope == 'credentials' and after['matches']:
-            raise SystemExit('credential verification failed: secrets remain')
+        if selector.requires_batches and after['matches']:
+            raise SystemExit('archive verification failed: '+('copies' if args.scope=='tax-id' else 'secrets')+' remain')
     else:
         plan=discover_objects(store,workers=args.workers,selector=selector,scan_scope=scan_scope,
                               store_factory=factory,download_workers=args.download_workers)

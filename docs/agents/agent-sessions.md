@@ -846,7 +846,8 @@ JSON redaction validates the input and edits sensitive token spans directly.
 Untouched numeric lexemes (including large exponents), key order, duplicate
 keys, whitespace and Unicode escapes survive byte-for-byte, including nested
 JSON strings. Numeric card/code tokens become quoted masks. Unchanged batches
-retain their original compressed bytes, and local JSONL scrubs retain line endings.
+retain their original compressed bytes, and local JSONL scrubs keep every line's
+byte length.
 Discovery and scan counts traverse decoded JSON string tokens at every nesting
 level, including Unicode-encoded backslashes. Counting and masking share the
 same token traversal; a raw-byte negative filter must never suppress it.
@@ -857,7 +858,8 @@ numbers or generate additional examples at test time; never copy live credential
 The same storage boundaries mask credentials (`credential_redaction.go`, mirrored
 in `credential_redaction.py`). Each secret becomes `[REDACTED:<kind>:<hash6>]`, the
 first six hex of its SHA-256, so one leaked value stays matchable across rows
-without being stored. Kinds, in priority order (an overlapping lower-priority match
+without being stored. A tax ID's marker is the one without a hash,
+`[REDACTED:us_tax_id]`: nine digits can be guessed back from even a short hash. Kinds, in priority order (an overlapping lower-priority match
 is dropped, and a credential owns its digits, so no card mask lands inside one):
 
 | kind | what is masked |
@@ -875,6 +877,8 @@ is dropped, and a credential owns its digits, so no card mask lands inside one):
 | `bearer_token` | the token after `Bearer ` |
 | `password`, `secret` | the value after a label ending in `password`, `passwd`, `passphrase`, `secret`, `secret key`, `secret access key`, `client secret`, `private key`, `api key` or `token` and `:` or `=` (or a JSON field with such a key); paging, counter, tracking and public-client labels (`next_page_token`/`nextPageToken`, `max_tokens`, `email_token`, `clientToken`) and file paths (`/etc/passwd:`) are excluded |
 | `labelled` | a standalone 24+ character `[A-Za-z0-9_-]` token (either mixed-case + digit, or 32+ character pure hex excluding 40-char SHA-1 and 64-char SHA-256; not a UUID, placeholder, URL, or file path) on the same line within 6 words after a standalone credential label (`api key`, `token`, `secret`, `password`, `access key`, `private key`, …) in prose; same not-secret label exclusions apply |
+| `onepassword_share_link` | the secret after the `#` of a `share.1password.com` link, in every form it is written: with `https://`, `http://` or no scheme, URL-encoded once or twice, JSON- or Markdown-escaped. The address up to and including the `#` is kept. A secret is 8+ characters of at least two classes (letters, digits, symbols) and not a placeholder, so `#...`, `#<secret>` and a link without a `#` stay |
+| `us_tax_id` | a US Social Security number or ITIN; see [below](#us-personal-tax-ids) |
 
 Every token and labelled value must hold a letter and a digit, be 8+ characters, and
 not look like a placeholder (`$VAR`, `<token>`, `{…}`, `***`, `...`, `your…`,
@@ -898,6 +902,42 @@ look-alike it lists, and pins the masked bytes of both languages to one digest; 
 storage, JSONL repair, compressed-upload and both prefilter tests use the same
 generated values. **Masking is not revocation: rotate a leaked secret.**
 
+### US personal tax IDs
+
+`us_tax_id` and `onepassword_share_link` apply to **AI conversations only**: the
+agent-session writers and upload batches, and the agent rows of `timeline.events`
+and `timeline.search_chunks`. Mail, messages, files, attachments, contacts and money
+tables keep these numbers, so callers for other sources pass `conversation=False`,
+and every scrub and count below selects conversation tables only.
+
+A number is nine digits in one run, digit by digit, or grouped 3-2-4 with up to three
+spaces, tabs, dashes, `+` or their JSON or URL escapes between the groups; and it must be
+issuable: area `000` and `666` and group or serial zeros are never a Social Security
+number, area `9xx` is one only with an ITIN group. The well-known example numbers stay.
+What makes such a number a tax ID:
+
+- **Dashed 3-2-4** (plain `-`, exactly 3, 2 and 4 digits) needs **no label**, as long as
+  it stands alone: not inside a URL, a path, a longer dashed or dotted identifier, an
+  ISBN or DOI, and not named as something else directly in front (order, account, …).
+- **Any other grouping** needs a label on either side within 400 counted characters:
+  `SSN`, `ITIN`, `TIN`, `social security`, `tax ID`, `taxpayer ID`, `W-9`.
+- **Nine digits in a row** need one within 200, and only one that names a personal
+  number: `SSN`, `ITIN`, `TIN`, `social security number`, `taxpayer identification`.
+  `tax ID`, `W-9` and a bare `social security` also stand next to company, account and
+  form numbers, so they do not count. A number named directly in front as a routing,
+  account, employer or similar number stays, as does a ZIP+4 after a state.
+- A **JSON field** holding only the number uses the field names around it (within 100
+  counted characters; 20 for a JSON number).
+
+Counted characters leave out digits, separators, quotes, backslashes, URL-encoded spaces and existing markers, so masking
+one number never moves another in or out of reach, and masking twice changes nothing.
+
+Known limits: nine plain digits with no label are **not** masked (nothing tells them from
+an order number), nor is a number split by letters, misread by OCR, inside an image, or
+encoded (base64, compressed). Employer numbers (EIN, grouped 2-7) are out of scope. An
+unlabelled dashed 3-2-4 number that is some other identifier is masked. To
+remove every copy of one known number whatever its form, use the `tax-id` scope below.
+
 What a masked marker still asks of you, by kind: `intelligence_run_token` — revoke
 the root in Intelligence or end its run (a run that ends revokes its roots, and revoking
 a root revokes every gateway token derived from it); `intelligence_gateway_token` —
@@ -905,7 +945,9 @@ revoke the root it was derived from, or the host-scoped gateway token itself;
 `intelligence_agent_token` — revoke the agent approval token in Intelligence; `intelligence_agent_claim` — deny the pending
 request, or revoke the token it was claimed for; `intelligence_sql_token` — revoke the
 read-only SQL token; `pdw_approval_token` — revoke the approval token by its kept id;
-`pdw_approval_claim` — deny the pending request, or revoke the token it claimed. A
+`pdw_approval_claim` — deny the pending request, or revoke the token it claimed;
+`onepassword_share_link` — delete the link in 1Password, or change the item it shared.
+A tax ID cannot be rotated: find where it came from. A
 marker's six hex characters identify a value across rows, not which credential it
 was; when the kept id or the surrounding turn does not say, revoke every live
 credential of that kind from the time of the turn. Rows written before this
@@ -923,14 +965,16 @@ selector. Rebuilds do not erase historical backups or WAL.
 Count before and after with the read-only report, which applies the same masker to
 every AI conversation source table (`--derived` adds the agent rows of
 `timeline_events` and `search_chunks`) and prints matches by table, role, column and
-kind, never a value. It exits 1 while any match remains:
+kind, never a value; share links are also counted by the form they were written in. It
+exits 1 while any match remains:
 
 ```sh
 uv run python -m personal_data_warehouse.credential_scrub_report --derived
 ```
 
 `--since`/`--until` bound it by `occurred_at`; `--examples <new file>` writes masked,
-truncated contexts with each secret's length and character classes for a hand check.
+truncated contexts with every digit replaced by `X`, and each secret's row, length and
+character classes, for a hand check.
 
 For a credential-only landing, use the checked-in host controller below from the
 landed checkout on mew-dev. It runs a maintenance container on mew-coolify with
@@ -1160,11 +1204,20 @@ ssh mew-coolify "sudo -n python3 - archive-apply --state-dir $ARCHIVE_STATE" < "
 ssh mew-coolify "sudo -n python3 - archive-verify --state-dir $ARCHIVE_STATE" < "$SCRUB_CONTROLLER"
 ```
 
-Then repair original JSONL copies **on mew-dev**. Use the DB plan's source/session
-identities and device evidence to find each transcript, checking uploader root
-overrides first. Default roots are `~/.claude/projects`, `~/.codex/sessions` and
-`~/.gemini/antigravity-cli/brain` for Claude Code, Codex and Argon; see the uploader
-roots above. Inspect filenames only, never print matching transcript lines. From
+Then repair original JSONL copies **on each host that recorded one**. Use the DB plan's
+source/session identities and device evidence to find each transcript, checking uploader
+root overrides first. Default roots are `~/.claude/projects`, `~/.codex/sessions` plus
+`~/.codex/archived_sessions`, and `~/.gemini/antigravity-cli/brain` for Claude Code, Codex
+and Argon; see the uploader roots above. `--root` and `--session` repeat.
+
+A `.jsonl` file is masked **in place at the same byte length**, the secret overwritten
+with `*`: its session may still be open, and the uploader resumes by byte offset, so a
+longer marker would cut every later line in the wrong place. A `.jsonl.zst` rollout is
+replaced atomically with the same number of lines, mode and modification time. Neither is
+uploaded again by a normal sync; after a lost uploader state both are, masked. A session
+file on a host that was offline is **not** cleaned by any database or archive step: if
+that host's uploader state is lost it sends its old text again, and only the storage
+rules above stand between that text and the warehouse. Inspect filenames only, never print matching transcript lines. From
 the landed checkout on that host, repeat for every affected session/root:
 
 ```sh
@@ -1189,6 +1242,53 @@ ssh mew-coolify "sudo -n python3 - cleanup --state-dir $ARCHIVE_STATE" < "$SCRUB
 
 Clean any earlier or abandoned state directory under `/var/lib/pdw-maintenance`
 the same way, passing it as `--state-dir`.
+
+### Every copy of one known tax ID (`--scope tax-id`)
+
+The rule above cannot see nine plain digits without a label, so a number known to have
+leaked has its own scope. It masks the nine digits **in any form** (plain, one by one, any
+grouping, any mix of up to four separators or their escapes), in exactly the rows named,
+and nothing else; it does not use or need the general rule.
+
+The value is read inside the program from `--seed-row 'logical_table:{primary key}'` and
+is never an argument, printed, or saved, **not even as a hash**: a plan holds the row IDs
+and a digest of the seed's text with its digits removed. Several seed rows may be named;
+the value is the single plausible tax ID all of them share, and anything but exactly one
+is refused. Name an **untouched private original**, `file_attachment_enrichments` or
+`apple_messages`, which no scrub ever writes: a conversation row stops being a seed the
+moment it is masked, while an original still answers months later.
+
+Find and count the copies. This reads every stored conversation, its timeline rows and its
+search chunks, lists the rows by source, session and seq, and exits 1 while any is left:
+
+```sh
+uv run python -m personal_data_warehouse.tax_id_copies --seed-row "$SEED_ROW"
+```
+
+PostgreSQL returns only runs of digits and separators, compared in memory. Because it
+reads all rows and starts from the value, it also finds a copy that comes back in a new
+row or in a form the ingest rule cannot catch. It does not find a value split by letters,
+misread, or encoded.
+
+Mask the named rows with the controller above; `--target-row` lists them, and a row of a
+named session that holds the value but was not listed stops the plan:
+
+```sh
+ssh mew-coolify "sudo -n python3 - plan --state-dir $SCRUB_STATE --scope tax-id --seed-row '$SEED_ROW' --target-row 'codex:SESSION:1,2'" < "$SCRUB_CONTROLLER"
+```
+
+`apply`, `restore`, `verify` (the count above, all rows) and `cleanup` are unchanged and
+take the scope from the plan. The archive phases take the same `--scope` and `--seed-row`
+at `archive-plan`. Batches already known to hold a copy can be named one by one with
+`--exported-at 2000-01-02T03:04:05.678901+00:00` (repeatable, instead of an interval): the
+batch's `exported_at` tag, which promotion and replacement both keep, looked up directly
+because listing the whole archive takes far longer than masking a few batches. The JSONL
+command takes `--scope tax-id --seed-row` too, and needs `POSTGRES_DATABASE_URL` to read
+the seed.
+
+Order: database, count, archive, every host's JSONL, count again. A batch or transcript
+left unmasked can bring an unlabelled plain copy back. Old row versions stay in the table
+files until `VACUUM`, and in backups until they expire.
 
 One-session card repairs first confirm the original checkpoint's global MVCC
 delta while writers remain live. A transient fence is captured before that
@@ -1219,7 +1319,7 @@ Explicit maintenance modules (dry-run unless `--apply` is passed):
 and cleans source rows, timeline text and search chunks/embeddings;
 `personal_data_warehouse.scrub_conversation_objects` replaces inbox/library
 batches after verifying sanitized uploads; `personal_data_warehouse.scrub_conversation_jsonl`
-accepts `--root` and `--session` to clean host JSONL copies. First run DB/archive
+accepts repeatable `--root` and `--session` to clean host JSONL copies. First run DB/archive
 discovery with `--plan <private-new-file>` while workers remain live. Plans hold
 IDs, cursors and counts only, are created exclusively with mode 0600, and are
 reused with `--apply --plan <file>`; apply never repeats baseline discovery.

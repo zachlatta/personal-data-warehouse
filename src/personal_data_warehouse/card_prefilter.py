@@ -8,6 +8,7 @@ import threading
 
 from personal_data_warehouse.card_redaction import CARD_POLICY, card_count, redact_row
 from personal_data_warehouse.credential_redaction import SQL_PREFILTER, credential_count, might_contain_credential
+from personal_data_warehouse.tax_id_copies import SQL_PREFILTER as TAX_ID_COPY_PREFILTER
 
 DEFAULT_MAX_WORKERS = 4
 UNICODE_UNIT = r'u[0-9a-fA-F]{4}'
@@ -38,6 +39,10 @@ def sql_prefilter(expression, *, scope='all'):
         # 'u00'. Python confirmation makes the final decision.
         return (f"(translate(COALESCE(({expression})::text, ''), chr(92), '') ~* "
                 f"'{_sql_literal(SQL_PREFILTER)}')")
+    if scope == 'tax-id':
+        # Nine digits with any separators; the value itself stays out of SQL.
+        return (f"(translate(COALESCE(({expression})::text, ''), chr(92), '') ~* "
+                f"'{_sql_literal(TAX_ID_COPY_PREFILTER)}')")
     # Credential literals survive the unit rewrite (no rule needs a 'u'+hex
     # run), and rewritten units already match the four-digit sentinel.
     return (f"(regexp_replace(translate(COALESCE(({expression})::text, ''), chr(92), ''), "
@@ -99,6 +104,12 @@ class _CountWithTally:
             cards = card_count(v) if might_contain_card(v) else 0
             if scope == 'credentials':
                 sel = creds if (creds and might_contain_credential(v)) else 0
+            elif scope == 'tax-id':
+                # A copy is often one the general rule masks as well.
+                sel = self.selector.count(v)
+                left_alone += max(0, cards + creds - sel)
+                selected += sel
+                continue
             else:
                 sel = self.selector.count(v) if cards else 0
             selected += sel

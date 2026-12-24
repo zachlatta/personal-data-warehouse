@@ -188,19 +188,24 @@ def _apply_edits(value, edits):
     return ''.join(output)
 
 
+def _decode_escapes(value):
+    """Decode escaped digits, spaces and dashes; (text, offsets back or None).
+
+    Unmasked escapes must survive, so edits are made at original offsets.
+    """
+    if '\\' not in value or not _ESCAPE.search(value):
+        return value, None
+    chars = []; bounds = [0]; pos = 0
+    while pos < len(value):
+        match = _ESCAPE.match(value, pos) if value[pos] == '\\' else None
+        chars.append(chr(int(match[1], 16)) if match else value[pos])
+        pos = match.end() if match else pos + 1
+        bounds.append(pos)
+    return ''.join(chars), bounds
+
+
 def _text_edits(value, *, require_card=False):
-    # Keep offsets through escaped-digit decoding: unmasked escapes must survive.
-    if '\\' in value:
-        chars = []; bounds = [0]; pos = 0
-        while pos < len(value):
-            match = _ESCAPE.match(value, pos) if value[pos] == '\\' else None
-            chars.append(chr(int(match[1], 16)) if match else value[pos])
-            pos = match.end() if match else pos + 1
-            bounds.append(pos)
-        decoded = ''.join(chars)
-    else:
-        decoded = value
-        bounds = None
+    decoded, bounds = _decode_escapes(value)
     spans = list(card_spans(decoded))
     if require_card and not spans:
         return []
@@ -277,9 +282,9 @@ def _json_tokens(value):
     return None
 
 
-def _redaction_edits(value, context):
+def _redaction_edits(value, context, conversation=True):
     """Credential spans win; card spans overlapping one are dropped."""
-    credentials = credential_redaction.credential_edits(value)
+    credentials = credential_redaction.credential_edits(value, conversation=conversation)
     cards = [e for e in _card_edits(value, context)
              if not any(e[0] < b and e[1] > a for a, b, _ in credentials)]
     return sorted(credentials + cards)
@@ -341,13 +346,15 @@ def card_count(value: str) -> int:
     return sum(1 for _ in card_spans(decoded))
 
 
-def redact(value: str, *, card_context: bool = False) -> str:
+def redact(value: str, *, card_context: bool = False, conversation: bool = True) -> str:
     """Replace only sensitive spans, preserving every other JSON/text byte.
 
     JSON numeric card/code fields become strings, so the result stays valid JSON.
     A code is masked only when this value (or its containing row) holds a card.
+    Text that is not an AI conversation passes ``conversation=False``: tax IDs
+    and 1Password share links stay in files, photos and mail.
     """
-    return _apply_edits(value, _redaction_edits(value, card_context))
+    return _apply_edits(value, _redaction_edits(value, card_context, conversation))
 
 
 def sensitive_count(value: str) -> int:

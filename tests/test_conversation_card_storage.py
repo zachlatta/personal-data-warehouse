@@ -1,6 +1,7 @@
 """Seed legacy data directly, then prove all read surfaces are cleaned."""
 from datetime import UTC, datetime
 import json
+import re
 import os
 from pathlib import Path
 
@@ -37,6 +38,15 @@ def warehouse():
 
 def event():
     return claude_code_event_row({'type': 'user', 'uuid': 'test-event', 'message': {'role': 'user', 'content': '4111111111111111 CVV: 987'}}, session_id='test-session', account='test', device='test', seq=1, ingested_at=datetime.now(UTC))
+
+
+def assert_masked_in_place(clean, original, expected):
+    """``expected`` (the storage form) with each marker replaced by asterisks,
+    every other byte equal and the total length unchanged."""
+    marks = r'\\*"?\[(?:card \*{4}[0-9]{4}|redacted|REDACTED:[a-z0-9_]+(?::[0-9a-f]{6})?)\]\\*"?'
+    pattern = r'[\\"*]*\*[\\"*]*'.join(re.escape(part) for part in re.split(marks, expected))
+    assert re.fullmatch(pattern, clean, re.S)
+    assert len(clean.encode()) == len(original.encode())
 
 
 def test_access_token_storage_and_legacy_rebuild(warehouse):
@@ -116,7 +126,8 @@ def test_v2_and_approval_credentials_jsonl_and_object_repair(tmp_path):
     scrub_jsonl(tmp_path, 'session', apply=True)
     repaired = path.read_text()
     for kind, _, secret in credentials:
-        assert secret not in repaired and marker(kind, secret) in repaired, kind
+        assert secret not in repaired, kind
+    assert len(repaired) == len(line) and json.loads(repaired)
     with ConfirmationPool(1) as pool:
         assert _line_matches(line, pool)[1]
 
@@ -423,7 +434,7 @@ def test_jsonl_scrub_preserves_json_bytes(tmp_path, case):
     path = tmp_path/'test-session.jsonl'
     path.write_bytes(case['input'].encode())
     scrub_jsonl(tmp_path, 'test-session', apply=True)
-    assert path.read_bytes() == case['expected'].encode()
+    assert_masked_in_place(path.read_bytes().decode(), case['input'], case['expected'])
 
 
 def test_chunk_only_match_rebuilds_without_losing_timeline_rows(warehouse):
