@@ -354,7 +354,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # +1 ops: ops.agent_usage_daily, agent_usage by the day a session started.
         # +1 ops: ops.whoop_private_unserved_days, the days WHOOP had nothing for
         # when an outage catch-up asked again.
-        "ops": 66,  # outgoing feed projection and script-run telemetry
+        # +1 ops: ops.upstream_mutation_browser_changes, account changes agents
+        # made in a browser (app/internal/mutations/browser_changes.go).
+        "ops": 67,  # outgoing feed projection and script-run telemetry
         # +1 private: push_devices, the iOS app's registered push tokens.
         # +1 private: private.search_benchmark_labels, the benchmark's labels kept
         # where a lost gitignored directory cannot take them (C8's stated gap).
@@ -513,6 +515,7 @@ def test_query_access_policy_matches_the_layer_contract() -> None:
         "upstream_mutation_requests",
         "upstream_mutation_events",
         "upstream_mutation_request_events",
+        "upstream_mutation_browser_changes",
         "mutation_policies",
         "mutation_policy_grants",
         "mutation_policy_evaluations",

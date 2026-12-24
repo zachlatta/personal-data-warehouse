@@ -316,6 +316,7 @@ def test_feed_and_mutation_reads_stay_reads(warehouse: PostgresWarehouse) -> Non
             _event("w1", 1, tool="Bash", inp='{"command":"pdw feed push --source x < cards.json"}'),
             _event("w2", 1, tool=mcp + "feed_push", inp='{"items":[]}'),
             _event("w3", 1, tool=mcp + "withdraw_mutation", inp='{"request_id":"x"}'),
+            _event("w4", 1, tool=mcp + "record_browser_change", inp='{"session_id":"x"}'),
         ]
     )
 
@@ -324,7 +325,7 @@ def test_feed_and_mutation_reads_stay_reads(warehouse: PostgresWarehouse) -> Non
     }["all"]
     assert snapshot.pdw_sessions == 4
     assert snapshot.first_search == 0
-    assert snapshot.admin_calls == 3
+    assert snapshot.admin_calls == 4
 
 
 def test_sql_over_the_timeline_is_a_timeline_start(warehouse: PostgresWarehouse) -> None:

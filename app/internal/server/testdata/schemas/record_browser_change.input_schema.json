@@ -1,0 +1,41 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "action": {
+      "description": "what changed, one plain line of at most 200 characters, e.g. Changed the delivery address on one order",
+      "type": "string"
+    },
+    "changed_at": {
+      "description": "when the change was made, RFC 3339 with a zone; omit for now",
+      "type": "string"
+    },
+    "no_change": {
+      "description": "true when the browser session changed no account; send only session_id (and optionally site) with it",
+      "type": "boolean"
+    },
+    "note": {
+      "description": "optional, at most 300 characters: why the permission is unclear or missing, or a deviation from it",
+      "type": "string"
+    },
+    "permission_kind": {
+      "description": "what the change relied on: message, email, schedule, workflow_run, mutation_request, grant, unclear or none",
+      "type": "string"
+    },
+    "permission_ref": {
+      "description": "ids that find that permission again, e.g. bot_message:123 or gmail:\u003cmessage_id\u003e; required unless permission_kind is none",
+      "type": "string"
+    },
+    "session_id": {
+      "description": "your agent session id: $CLAUDE_CODE_SESSION_ID, $ANTIGRAVITY_CONVERSATION_ID or $CODEX_THREAD_ID; when recording for another session, that session's id",
+      "type": "string"
+    },
+    "site": {
+      "description": "hostname only, e.g. portal.example.com; no scheme, path or query",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id"
+  ],
+  "type": "object"
+}

@@ -374,6 +374,7 @@ var Objects = []CatalogObject{
 	{ID: "upstream_mutations", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "upstream_mutation_operations", Discoverable: false, QueryAccess: "app_only", Secret: false, Comment: ""},
 	{ID: "upstream_mutation_events", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "upstream_mutation_operation_events", Discoverable: false, QueryAccess: "app_only", Secret: false, Comment: ""},
 	{ID: "upstream_mutation_request_events", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "upstream_mutation_request_events", Discoverable: false, QueryAccess: "app_only", Secret: false, Comment: ""},
+	{ID: "upstream_mutation_browser_changes", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "upstream_mutation_browser_changes", Discoverable: false, QueryAccess: "app_only", Secret: false, Comment: ""},
 	{ID: "mutation_policies", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "mutation_policies", Discoverable: false, QueryAccess: "app_only", Secret: false, Comment: ""},
 	{ID: "mutation_policy_grants", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "mutation_policy_grants", Discoverable: false, QueryAccess: "app_only", Secret: false, Comment: ""},
 	{ID: "mutation_policy_evaluations", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "mutation_policy_evaluations", Discoverable: false, QueryAccess: "app_only", Secret: false, Comment: ""},

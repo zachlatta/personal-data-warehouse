@@ -5790,6 +5790,11 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
     "upstream_mutation_request_events": _detail(
         "upstream_mutation_requests", "review/audit log under the mutation request"
     ),
+    "upstream_mutation_browser_changes": _detail(
+        "claude_code_events",
+        "what an agent session changed in a browser and the permission it relied on; the session is "
+        "the event, reached by session_id in marts_ai_conversations.sessions (any agent source)",
+    ),
     "notification_state": _state("notification experiment switch and worker heartbeat"),
     "notification_events": _state("notification outbox keyed to the original timeline event; not a second real-world event"),
     "notification_deliveries": _state("per-device notification transport and open telemetry; keyed to the original event"),
@@ -5877,6 +5882,7 @@ RAW_DDL_TABLES: tuple[str, ...] = (
     "upstream_mutations",
     "upstream_mutation_events",
     "upstream_mutation_request_events",
+    "upstream_mutation_browser_changes",
     "push_devices",
     "app_access_tokens",
     "mutation_policies",

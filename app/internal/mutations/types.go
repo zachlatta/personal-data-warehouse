@@ -67,6 +67,9 @@ type Config struct {
 	AndroidMessagesAccounts []string
 	SlackAccounts           []string
 	Now                     func() time.Time
+	// ContainsSecret says whether text holds a credential or card number. The
+	// browser change record (browser_changes.go) stores nothing without it.
+	ContainsSecret func(string) bool
 	// RequestCreated is called after a request lands in pending_review — the
 	// hook the push notifier hangs off. It must not block: the proposal has
 	// already been stored, and a slow provider must not slow the proposer.

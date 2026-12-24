@@ -485,6 +485,12 @@ func credentialEdits(s string) []cardEdit {
 	return edits
 }
 
+// ContainsSecret reports whether s holds a credential or a card number, by the
+// same rules that redact stored conversations.
+func ContainsSecret(s string) bool {
+	return len(withCredentials(s, cardRedactionEdits(s, false))) > 0
+}
+
 // withCredentials composes card edits with credential edits: a credential owns
 // its whole span, so overlapping card edits are dropped.
 func withCredentials(s string, cards []cardEdit) []cardEdit {

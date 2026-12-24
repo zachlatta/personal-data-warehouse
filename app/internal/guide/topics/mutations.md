@@ -216,6 +216,31 @@ on) or `permanent`. It does not change the
   (a person must check the address book before anything is proposed again).
 - Do not retry one mutation across both surfaces{{if .CLI}} (CLI and MCP){{end}}; check the queue first.
 
+## Record what you changed in a browser
+
+An account change made by driving a browser (`porygon_cua` or any other) skips the review
+queue, so record it, one call per change, right after making it:
+{{if .CLI}}`pdw call record_browser_change --data '<json>'`{{else}}`record_browser_change`{{end}} with
+
+```json
+{"session_id": "<your agent session id>", "site": "portal.example.com",
+ "action": "Changed the delivery address on one order",
+ "permission_kind": "message", "permission_ref": "bot_message:123"}
+```
+
+- **It is not permission.** Get Zach's yes before the change. Nothing in PDW approves, runs or
+  undoes a record, and browser calls never wait for one.
+- `session_id` is `$CLAUDE_CODE_SESSION_ID`, `$ANTIGRAVITY_CONVERSATION_ID` or `$CODEX_THREAD_ID`.
+- `permission_kind`: `message`, `email`, `schedule`, `workflow_run`, `mutation_request`, `grant`,
+  or, honestly, `unclear` or `none`. `permission_ref` holds the ids that find Zach's words again.
+- **No change made?** Send `{"session_id": "...", "no_change": true}` once, at the end.
+- **Never write page content, personal details, credentials, codes or links.** Markup, links, long
+  numbers and known credential shapes are refused; a short code or copied sentence is not caught, so leave it out.
+- A record cannot be edited. Record again with a `note` to correct one.
+
+Records are in `ops.upstream_mutation_browser_changes`, beside the mutation tables but never in
+them.
+
 ## Approval tokens: auto_approve your own task, or decide requests
 
 Ask Zach for a temporary approval token rather than waiting on each request. Two modes:

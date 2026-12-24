@@ -3859,6 +3859,17 @@
       }
     },
     {
+      "id": "upstream_mutation_browser_changes",
+      "kind": "table",
+      "layer": "ops",
+      "domain": "ops",
+      "schema": "ops",
+      "name": "upstream_mutation_browser_changes",
+      "discoverable": false,
+      "query_access": "app_only",
+      "secret": false
+    },
+    {
       "id": "mutation_policies",
       "kind": "table",
       "layer": "ops",

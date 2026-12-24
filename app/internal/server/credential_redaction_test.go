@@ -220,3 +220,15 @@ func TestOnePasswordGetCredentialOutputIsFullyRedacted(t *testing.T) {
 		})
 	}
 }
+
+func TestContainsSecretMatchesWhatIsRedacted(t *testing.T) {
+	for text, want := range map[string]bool{
+		"Changed the delivery date to 2030-02-03 for $35": false,
+		"paid with 4111 1111 1111 1111":                   true,
+		"used ghp_" + strings.Repeat("a1B2", 9):           true,
+	} {
+		if got := ContainsSecret(text); got != want {
+			t.Errorf("ContainsSecret(%q) = %v, want %v", text, got, want)
+		}
+	}
+}

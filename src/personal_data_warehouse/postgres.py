@@ -12045,6 +12045,51 @@ class PostgresWarehouse:
             self._apply_catalog_grant(logical)
         self.ensure_app_access_token_tables()
         self.ensure_mutation_approval_token_tables()
+        self.ensure_upstream_mutation_browser_change_table()
+
+    def ensure_upstream_mutation_browser_change_table(self) -> None:
+        """Account changes agents made in a browser (app/internal/mutations/browser_changes.go).
+
+        The Go app writes it; this is the twin of its idempotent DDL, held equal
+        by tests/test_browser_changes.py. It is its own append-only table with no
+        status or approver, so the mutation worker, which claims from
+        @upstream_mutations, can never pick a record up.
+        """
+        for sql in (
+            """
+            CREATE TABLE IF NOT EXISTS @upstream_mutation_browser_changes (
+                id text PRIMARY KEY,
+                session_id text NOT NULL,
+                site text NOT NULL DEFAULT '',
+                action text NOT NULL DEFAULT '',
+                permission_kind text NOT NULL DEFAULT '',
+                permission_ref text NOT NULL DEFAULT '',
+                note text NOT NULL DEFAULT '',
+                no_change boolean NOT NULL DEFAULT false,
+                changed_at timestamptz NOT NULL,
+                recorded_by text NOT NULL DEFAULT '',
+                recorded_by_token_id text NOT NULL DEFAULT '',
+                recorded_by_principal text NOT NULL DEFAULT '',
+                recorded_at timestamptz NOT NULL DEFAULT now(),
+                CONSTRAINT upstream_mutation_browser_changes_shape CHECK (
+                    length(session_id) BETWEEN 8 AND 100
+                    AND site ~ '^[a-z0-9.-]{0,253}$'
+                    AND length(action) <= 200 AND length(permission_ref) <= 200 AND length(note) <= 300
+                    AND (action || permission_ref || note) !~ '[<>[:cntrl:]]|://'
+                    AND CASE WHEN no_change
+                        THEN action = '' AND permission_kind = '' AND permission_ref = '' AND note = ''
+                        ELSE site <> '' AND action <> ''
+                            AND permission_kind IN ('message', 'email', 'schedule', 'workflow_run', 'mutation_request', 'grant', 'unclear', 'none')
+                            AND (permission_kind = 'none') = (permission_ref = '')
+                    END
+                )
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS upstream_mutation_browser_changes_session_idx ON @upstream_mutation_browser_changes (session_id, recorded_at DESC)",
+            "CREATE INDEX IF NOT EXISTS upstream_mutation_browser_changes_recorded_idx ON @upstream_mutation_browser_changes (recorded_at DESC)",
+        ):
+            self._command(sql)
+        self._apply_catalog_grant("upstream_mutation_browser_changes")
 
     def ensure_mutation_approval_token_tables(self) -> None:
         """Temporary mutation approval tokens (app/internal/mutations/approval_tokens.go).

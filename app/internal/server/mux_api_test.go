@@ -36,6 +36,7 @@ var apiSnapshotTools = []string{
 	"propose_mutation",
 	"propose_mutation_help",
 	"withdraw_mutation",
+	"record_browser_change",
 	"show_approval_token",
 }
 

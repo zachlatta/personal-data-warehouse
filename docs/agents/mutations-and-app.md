@@ -1204,6 +1204,23 @@ moment of one device; a general warehouse-row purge would be its own design.
   isolated database through `TestScreenTimelapsePurgeProposalReviewApproval`), and
   `app/internal/mutations/screen_timelapse_purge_test.go` for validation.
 
+## Account changes made in a browser
+
+An agent driving a browser (`porygon_cua`) can change an account without the review queue.
+`record_browser_change` (`app/internal/mutations/browser_changes.go`) leaves a record in
+`ops.upstream_mutation_browser_changes`: site, action, agent session, the permission relied on.
+It is a separate call made after the change, so no browser call waits on it.
+
+It is a record, not an approval: its own append-only table, with no status or approver column,
+which the mutation worker (it claims only from `ops.upstream_mutation_operations`) never reads.
+`recorded_by` comes from the authenticated call, not from the input.
+
+- **Enforced** by the tool, and the shapes again by the table's CHECK: a bare hostname, one short
+  line of text, no markup, links or runs of six digits, a permission reference unless the kind is
+  `none`, no future times. The tool also refuses known credential shapes and card numbers.
+- **Not enforced, the agent's to follow**: recording at all, a true action and permission claim,
+  the right session id, and leaving out short codes, personal details and copied sentences.
+
 ## Delegated review: temporary approval tokens
 
 An agent asks Zach for a scoped, short-lived approval token and uses it through

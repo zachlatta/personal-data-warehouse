@@ -31,9 +31,9 @@ Bulk lookups (dozens of ids): one {{if .CLI}}`pdw sql` (`WHERE x = ANY(ARRAY[...
 | Search | `pdw search [--priority TIERS] [--source NAMES] [--since DATE] [--mode hybrid\|keyword\|exact] [-n N] [--full] '<terms>'` |
 | Hit's conversation | `pdw context '<ref>' [--before N] [--after N] [--full]` |
 | Read-only SQL | `pdw sql -q '<why>' '<SQL>'` (CSV; `--output json\|nd-json`; `--file` or stdin) |
-| One relation's exact columns | `pdw columns <schema.relation>` |
-| Every relation (row estimates), or one schema/layer | `pdw schema [marts_finance\|marts\|base_]` |
-| Other tools (`get_object --save <path>`, `notify`, `propose_mutation*`, `<conn>__<tool>`) | `pdw list [conn]`, `pdw describe <conn\|tool>`, `pdw call <tool> --data '<json>'`; built-ins return a plain JSON object (no MCP content array); `--output text` prints it |
+| A relation's columns | `pdw columns <schema.relation>` |
+| Relations, or one schema/layer | `pdw schema [marts_finance\|marts\|base_]` |
+| Other tools (`get_object --save <path>`, `notify`, `propose_mutation*`, `record_browser_change`, `<conn>__<tool>`) | `pdw list [conn]`, `pdw describe <conn\|tool>`, `pdw call <tool> --data '<json>'`; built-ins return a plain JSON object (no MCP content array); `--output text` prints it |
 | Feed tab & engagement | `pdw feed push\|edit\|remove\|restore\|history\|stats` (topic `feed`) |
 | Setup & uploaders | `pdw login`, `pdw version`, `pdw update --check`, `pdw ingest <source>` (topic `ingest`) |
 
@@ -47,10 +47,11 @@ Not commands: `pdw query` (`pdw sql`), `pdw tables`/`pdw schemas` (`pdw schema`)
 | Search | `search` `{"query", "priorities", "sources", "since", "mode", "max_results"}` |
 | Conversation around a hit | `context` `{"ref", "before", "after", "full"}` |
 | Read-only SQL | `query` `{"queries": [{"question", "sql"}], "format": "csv|json|ndjson"}` (CSV by default) |
-| One relation's exact columns | `describe_table` `{"relation"}` |
-| Every relation with row estimates, or one schema / layer | `schema_overview` `{}` or `{"schema": "marts_finance"}` |
+| A relation's columns | `describe_table` `{"relation"}` |
+| Every relation, or one schema / layer | `schema_overview` `{}` or `{"schema": "marts_finance"}` |
 | Stored screenshot/photo/file bytes | `get_object` `{"storage_file_id", "inline": true}` (auto-resizes PNG/JPEG ≤ 1568 px; use preview/thumbnail ids below) |
 | A reviewed write | `propose_mutation_help`, then `propose_mutation` (topic `mutations`) |
+| Account change made in a browser | `record_browser_change` |
 | Connected upstream MCP servers (skills, tasks, other warehouses) | `connections` to list, `connection_call` to invoke (topic `connections`) |
 | A push notification to Zach's phone | `notify` |
 | Put cards in Zach's Feed tab, read his engagement | `feed_push`, `feed_update`, `feed_history`, `feed_stats` (topic `feed`) |

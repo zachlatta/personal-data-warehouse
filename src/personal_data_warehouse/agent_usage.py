@@ -174,7 +174,7 @@ CLI_CONNECTION_DISCOVERY_RE = (
 #: events) are other_read, so a session that opens on one does not count as
 #: search-first.
 _ACTION_TOOLS = (
-    "propose_mutation|propose_mutation_help|withdraw_mutation|notify|cli_authorize"
+    "propose_mutation|propose_mutation_help|withdraw_mutation|record_browser_change|notify|cli_authorize"
     "|feed_(push|update|remove|restore|rank|save)"
 )
 CLI_NON_QUESTION_RE = (

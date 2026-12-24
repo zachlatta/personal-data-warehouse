@@ -33,6 +33,7 @@ var mcpSnapshotTools = []string{
 	"propose_mutation",
 	"propose_mutation_help",
 	"withdraw_mutation",
+	"record_browser_change",
 	"mutation_review_status",
 	"show_approval_token",
 	"approval_token_review_status",

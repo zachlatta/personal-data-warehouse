@@ -62,6 +62,7 @@ func Tools(service *Service) []tool.Tool {
 				return MutationHelpFor(in)
 			},
 		},
+		recordBrowserChangeTool(service),
 		reviewStatusTool(service),
 		showApprovalTokenTool(service),
 		approvalTokenReviewStatusTool(service),

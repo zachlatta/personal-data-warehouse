@@ -2588,6 +2588,7 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
     "upstream_mutation_requests": _data("upstream_mutations", "updated_at", "created_at"),
     "upstream_mutation_events": _support("upstream_mutations", "created_at"),
     "upstream_mutation_request_events": _support("upstream_mutations", "created_at"),
+    "upstream_mutation_browser_changes": _support("upstream_mutations", "recorded_at"),
     "notification_state": _state("timeline_notifications", "last_run_at", "notification delivery instrumentation"),
     "notification_events": _data("timeline_notifications", "created_at", "event_ts", "notification delivery instrumentation"),
     "notification_deliveries": _state("timeline_notifications", "updated_at", "notification delivery instrumentation"),

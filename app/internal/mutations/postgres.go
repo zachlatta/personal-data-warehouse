@@ -137,6 +137,11 @@ func (s *PostgresStore) ensureTablesNow(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, approvalTokenSecretsSchemaCreateStatement); err != nil {
 		return err
 	}
+	for _, statement := range browserChangeSchemaStatements {
+		if _, err := execContext(ctx, s.db, statement); err != nil {
+			return err
+		}
+	}
 	for _, statement := range approvalTokenSchemaStatements {
 		if _, err := execContext(ctx, s.db, statement); err != nil {
 			return err
