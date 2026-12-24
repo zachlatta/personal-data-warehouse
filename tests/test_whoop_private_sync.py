@@ -17,6 +17,7 @@ from tests import whoop_healthspan_fixtures as fixtures
 
 from personal_data_warehouse.config import load_settings
 from personal_data_warehouse.whoop_private_api import (
+    WhoopPrivateApiError,
     WhoopPrivateAuthError,
     WhoopPrivateClient,
     WhoopPrivateRateLimitedError,
@@ -30,6 +31,7 @@ from personal_data_warehouse.whoop_private_sync import (
     WhoopPrivateActionRequiredError,
     WhoopPrivateSyncRunner,
     cycle_to_row,
+    document_substance,
     document_to_row,
     heart_rate_samples_to_rows,
     journal_entries_to_rows,
@@ -103,6 +105,8 @@ class FakeWhoopPrivateWarehouse:
         # Stored workouts with no per-workout document yet, newest first, by kind.
         self.workouts_without_document: dict[str, list[tuple[str, datetime]]] = {}
         self.workout_document_lookups: list[dict] = []
+        # Public naps no private cycle carries and nobody asked about, newest first.
+        self.naps_without_sleep_events: list[tuple[str, datetime]] = []
         self.state_rows: list[dict] = []
         self.pruned: list[dict] = []
         self.rotations: list[dict] = []
@@ -197,6 +201,9 @@ class FakeWhoopPrivateWarehouse:
     def whoop_private_workouts_without_document(self, *, account, kind, limit):
         self.workout_document_lookups.append({"account": account, "kind": kind, "limit": limit})
         return list(self.workouts_without_document.get(kind, [])[:limit])
+
+    def whoop_naps_without_sleep_events(self, *, account, limit):
+        return list(self.naps_without_sleep_events[:limit])
 
     def insert_whoop_private_healthspan_weeks(self, rows):
         self.healthspan_weeks.extend(rows)
@@ -538,6 +545,18 @@ class FakeWhoopPrivateClient:
     def strength_prs(self):
         self._record("strength_prs")
         return {"tiles": []}
+
+    def behavior_impact_summary(self):
+        self._record("behavior_impact_summary")
+        return {"header": {}, "tiles": []}
+
+    def heart_rate_zones(self):
+        self._record("heart_rate_zones")
+        return {"zones": [{"id": "ZONE_1", "min": 90, "max": 110}]}
+
+    def coach_context(self):
+        self._record("coach_context")
+        return {"items": []}
 
     def health_tab(self):
         self._record("health_tab")
@@ -1543,6 +1562,97 @@ def test_whoop_age_and_pace_of_aging_are_collected_trends(monkeypatch) -> None:
 
     trends = {row["doc_key"].split(":")[0] for row in warehouse.documents if row["kind"] == "trend"}
     assert {"WHOOP_AGE", "PACE_OF_AGING"} <= trends
+
+
+def test_account_snapshots_with_no_other_home_are_kept_once_per_day(monkeypatch) -> None:
+    """The full behavior-impact page, the zone limits and the coach's memory."""
+    warehouse = FakeWhoopPrivateWarehouse(session=_session_row())
+
+    _run(monkeypatch, warehouse=warehouse)
+
+    kinds = {(row["kind"], row["doc_key"]) for row in warehouse.documents}
+    today = NOW.date().isoformat()
+    assert {
+        ("behavior_impact_summary", today),
+        ("heart_rate_zones", today),
+        ("coach_context", today),
+    } <= kinds
+
+
+def test_a_broken_new_snapshot_does_not_cost_the_day_documents(monkeypatch) -> None:
+    warehouse = FakeWhoopPrivateWarehouse(session=_session_row())
+    client = FakeWhoopPrivateClient(fail_error=WhoopPrivateApiError("HTTP 500"), fail_on={"coach_context"})
+
+    with pytest.raises(RuntimeError, match="documents"):
+        _run(monkeypatch, warehouse=warehouse, client=client)
+
+    kinds = {row["kind"] for row in warehouse.documents}
+    assert {"stress", "health_tab", "trend", "cardio_details"} <= kinds
+
+
+def test_an_itemless_behavior_card_holds_less_than_one_with_behaviors() -> None:
+    def card(items):
+        return {
+            "account": ACCOUNT,
+            "kind": "behavior_impact",
+            "doc_key": "2026-08-22",
+            "synced_at": NOW,
+            "raw_json": {"impact_summary_card": {"content": {"title": "BEHAVIOR INSIGHTS", "items": items}}},
+        }
+
+    named = document_substance(card([{"title_display": "Made-up habit", "trend": "POSITIVE"}]))
+    assert named > document_substance(card([])) > 0
+
+
+def test_naps_only_the_public_feed_has_get_their_hypnogram_once(monkeypatch) -> None:
+    start = NOW - timedelta(days=90)
+    warehouse = FakeWhoopPrivateWarehouse(session=_session_row())
+    warehouse.naps_without_sleep_events = [("nap-1", start)]
+    client = FakeWhoopPrivateClient()
+
+    _run(monkeypatch, warehouse=warehouse, client=client)
+
+    assert "nap-1" in [params["activity_id"] for endpoint, params in client.calls if endpoint == "sleep_events"]
+    assert [row["stage"] for row in warehouse.sleep_events if row["activity_id"] == "nap-1"] == ["LIGHT", "SWS"]
+    # The stored answer is the cursor, so a nap WHOOP has no stages for is not asked again.
+    (asked,) = [row for row in warehouse.documents if row["kind"] == "nap_sleep_events"]
+    assert (asked["doc_key"], asked["collected_at"]) == ("nap-1", start)
+
+
+# -------------------------------------------------------- trend backfill ----
+
+
+def _stored_trend(metric: str, month: str) -> dict:
+    return {"account": ACCOUNT, "kind": "trend", "doc_key": f"{metric}:{month}", "raw_json": {}, "synced_at": NOW}
+
+
+@pytest.mark.parametrize(
+    ("stored", "asked"),
+    [
+        # A chart holds six months, so each step goes back five.
+        (["2026-08", "2026-07"], ("2026-02-28", "2026-02")),
+        (["2026-08", "2026-02"], ("2025-09-30", "2025-09")),
+        # The oldest chart already reaches the account's first cycle.
+        (["2026-08", "2025-12"], None),
+    ],
+)
+def test_trend_history_walks_back_to_the_first_cycle(monkeypatch, stored, asked) -> None:
+    warehouse = FakeWhoopPrivateWarehouse(
+        session=_session_row(),
+        earliest_cycle_day=date(2025, 7, 15),
+        stored_documents=[_stored_trend("STEPS", month) for month in stored],
+    )
+    client = FakeWhoopPrivateClient()
+
+    _run(monkeypatch, warehouse=warehouse, client=client, WHOOP_PRIVATE_TREND_METRICS="STEPS")
+
+    today = NOW.date().isoformat()
+    ends = [params["end_date"] for endpoint, params in client.calls if endpoint == "trend"]
+    assert ends == [today, *([asked[0]] if asked else [])]
+    if asked:
+        row = next(row for row in warehouse.documents if row["doc_key"] == f"STEPS:{asked[1]}")
+        # Dated by the chart, not by the fetch: the view infers years from it.
+        assert row["collected_at"].date().isoformat() == asked[0]
 
 
 # ------------------------------------------------------ document backfill ----

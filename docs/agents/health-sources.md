@@ -144,6 +144,9 @@ ORDER BY started_at DESC LIMIT 50;
 | `base_whoop_private.cycles`, `.sleeps`, `.recoveries`, `.workouts` | high-resolution copies of the public rows (strain components, sleep debt, HRV/RHR components, zone durations, GPS) |
 | `base_whoop_private.sports` | the 204-sport catalog resolving a workout's `sport_id` |
 | `base_whoop_private.documents` | Tier-2 raw UI payloads kept as `raw_json`, keyed `(kind, doc_key)`: `trend`, `stress`, `cardio_details`, `sleep_deep_dive`, `strain_deep_dive`, `behavior_impact`, `health_monitor`, `health_tab`, plus the raw screens behind the Healthspan, labs and coach tables (`healthspan`, `healthspan_bloodwork_insights`, `achievements`, `weekly_plan`, `advanced_labs*`) |
+| `marts_health.strain_contributors` | steps, HR-zone hours (1-3, 4-5) and strength hours per day since the first cycle, each with WHOOP's 30-day average, read from `strain_deep_dive`. `trend_points` has steps too, but starts later until its backfill has run |
+| `marts_health.behavior_impacts`, `.behavior_impact_days` | WHOOP's impact of each journal behavior on recovery (daily snapshots of kind `behavior_impact_summary`), and the behaviors named on each day's card |
+| `marts_health.heart_rate_zones` | bpm limits of zones 0-5, daily snapshots |
 | `base_whoop_private.stress_samples` | per-minute Stress Monitor series (`0.0`–`3.0`, `LOW`/`MEDIUM`/`HIGH`) materialized from `documents` (`kind = 'stress'`) with reconstructed UTC timestamps; read `marts_health.stress_samples` |
 | `ops.whoop_private_sync_state` | per-collection watermark, status and error |
 | `private.whoop_private_sessions` | the credential |
@@ -171,6 +174,18 @@ stored for the same reason. That budget is set by bytes, not by the rate limit: 
 the other two, so lower it (not the kind list) if the pull ever needs to be lighter. Those
 are *wire* bytes and they overstate the disk by ~13x: the walk finished 2026-08-24 at the
 first cycle (2025-10-23) with 306 days of each kind stored in a 75 MB table.
+
+**Added 2026-12-24**, after an audit of everything WHOOP's cloud serves (results and dead
+ends in [`docs/whoop-private-api.md`](../whoop-private-api.md#what-else-was-tested-on-2026-12-24)):
+
+- Three daily snapshots, stored last so a retired endpoint costs no other document:
+  `behavior_impact_summary`, `heart_rate_zones` and `coach_context` (what WHOOP's coach
+  remembers; raw only). WHOOP serves no past copy, so their history starts here.
+- `nap_sleep_events`: the stages of naps that only the public feed has, written to
+  `sleep_events`. The document is the cursor; each nap is asked once.
+- Older trend charts, one five-month step per metric and run, until they reach the first cycle.
+- `document_substance` ranks a `behavior_impact` card without behaviors below one that has
+  them, because WHOOP empties yesterday's card.
 
 **The GPS route is `cardio_details`, keyed by workout, and its sweep is cursored by the
 same table.** `kind = 'cardio_details'` (one row per `activity_id`) carries the workout's

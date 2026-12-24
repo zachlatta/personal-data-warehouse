@@ -330,8 +330,14 @@ func TestOverviewGuidanceStaysWithinBudget(t *testing.T) {
 	// The strap's decoded sensor records added marts_health.strap_sensor_samples
 	// ("Per-second motion, skin temperature, SpO2."), and base_openwhoop.raw_ble_frames
 	// now reads "Raw strap frames.": 11742. 11742 is those two lines and no more.
-	if guidance > 11742 {
-		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11742)", guidance)
+	//
+	// 2026-12-24: the WHOOP cloud audit added four marts_health views:
+	// strain_contributors ("Daily steps and zone hours."), behavior_impacts
+	// ("Behaviors vs recovery."), behavior_impact_days ("Behaviors named
+	// daily.") and heart_rate_zones ("Zone limits."): 11853. 11853 is those
+	// four lines and no more.
+	if guidance > 11853 {
+		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11853)", guidance)
 	}
 	if guidance < 3000 {
 		t.Fatalf("catalog guidance renders only %d bytes; it is not reaching the caller", guidance)

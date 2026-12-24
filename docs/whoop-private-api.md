@@ -64,7 +64,7 @@ Dead ends, so nobody re-walks them:
 
 `x-ratelimit-limit: 2000, 2000;window=300, 144000;window=86400` — 2,000 per 5
 minutes and 144,000 per day, about 20x the public API's 100/min + 10k/day.
-Backfill is not limit-constrained.
+Backfill is not limit-constrained, except a 1-second heart-rate one (below).
 
 ## Two tiers of endpoint, and why the schema treats them differently
 
@@ -99,12 +99,24 @@ finer series.** Requesting overlapping windows with different `start` timestamps
 second/sub-second phases whose timestamps do not collide on `(account,
 sample_at)`. A naive upsert therefore accumulates multiple interleaved grids in
 the overlap; each fetched `[start, end)` slice must atomically replace all
-existing rows in that interval. Because the phase-shifted grids carry distinct
-heart-rate values at intermediate offsets (e.g., 1-3 seconds apart), the backend
-is resampling a finer underlying series rather than repeating a held 6s value.
-In principle, issuing six `step=6` requests shifted by 1 second each over the
-same window could reconstruct a ~1s series, though the warehouse currently
-stores a single 6s grid per slice.
+existing rows in that interval.
+
+**Real 1-second heart rate can be rebuilt (tested 2026-12-24).** The server does
+not interpolate: `step=6` returns every sixth stored 1 Hz sample, with that
+sample's own timestamp. Six `step=6` requests over one window, `start` shifted by
+0 to 5 seconds, together return every second.
+
+- Against OpenWhoop's independent 1 Hz series over one 30-minute window with
+  changing heart rate, **every** off-grid second was equal (error 0). A straight
+  line between the 6 s points was off by about 1 bpm on average (MAE 0.92, RMSE
+  1.26) and matched after rounding only 39% of the time.
+- **The window must be 1 hour or shorter.** Samples drift against the 6 s grid,
+  so in longer windows the shifted requests start to return the same samples: 1 h
+  gave 100% of the seconds, 2 h 96%, 4 h 66%, 6 h 49%, 24 h 25%. Every value
+  returned was still right. Shifting `end` as well changes nothing.
+- Windows sampled from recent weeks back to the first ones carry the same kind of
+  detail, so the 1 Hz series seems to go back to the start.
+- Cost: 144 requests per day of data. PDW still stores the 6 s series only.
 
 **`heart_rate` is the only metric name.** `hrv`, `rmssd`, `spo2`, `skin_temp`,
 `respiratory_rate` and `steps` all return 400 at a step that works for heart rate.
@@ -155,7 +167,7 @@ one is worth re-checking if the payload is ever restyled:
 
 ### Which trends are worth storing, and which only look like it
 
-The 400 from an invalid `graphKey` enumerates all **36** valid names. Most are not worth
+The 400 from an invalid `graphKey` enumerates every valid name (36 at first, **37** on 2026-12-24). Most are not worth
 collecting: `DAY_STRAIN`, `RECOVERY`, `HRV`, `RHR`, `RESPIRATORY_RATE`,
 `SLEEP_PERFORMANCE`, `SLEEP_EFFICIENCY`, `TIME_IN_BED` and `AVERAGE_HR` are already
 per-cycle columns, and `SLEEP_DEBT_POST` / `SLEEP_CONSISTENCY` are literally
@@ -165,6 +177,18 @@ snapshot to restate typed data. `WHOOP_AGE` and `PACE_OF_AGING` are the exceptio
 they have no other home, and one call carries the whole series (~6 months). `SAGE` and
 `HOURS_OF_SLEEP_GOAL` are advertised as valid but return 500; the three
 `EXERCISE_PROGRESS_BY_EXERCISE*` keys return 400.
+
+**All 37 names the 400 listed on 2026-12-24 were asked again**: 31 answered 200, the
+three `EXERCISE_PROGRESS_BY_EXERCISE*` 400, and `HOURS_OF_SLEEP_GOAL`, `SAGE` and
+`RECOVERY_STRAIN` 500. None holds a measurement PDW lacks. `HR_ZONES_1_3`,
+`HR_ZONES_4_5`, `HR_ZONES_ALL` and `STRENGTH_ACTIVITY_TIME` are the day's zone and
+strength hours, which `strain_deep_dive` already carries for every day
+(`marts_health.strain_contributors`); `STRESS*` is `stress_days`; `EXERCISE_PROGRESS`
+and `TOTAL_VOLUME_LOAD` follow from the logged sets.
+
+A chart is six months long, and `endDate` may be in the past. The sync steps back five
+months at a time until the charts reach the first cycle. Points of another year than
+today's are labelled with it (`TUE, NOV 25, 2025`).
 
 ### Payload sizes set the per-run budget, not what gets stored
 
@@ -193,6 +217,11 @@ date. Sizing a backfill from a recent day therefore overestimates it.
 Every one of the four answers **200 on any date**, including years before the account
 existed (an empty payload, not a 404), so a backfill needs no missing-day handling -- but
 it also cannot detect its own floor, which is why the walk stops at the first cycle.
+
+**`behavior_impact` names behaviors on today's card only.** Asked for yesterday or any
+older day, WHOOP answers the same card with an empty `items` list. Until 2026-12-24 the
+lookback re-read therefore erased each day's behaviors a day later; now a card without
+behaviors never replaces one that has them. The days already erased cannot be fetched again.
 
 ### Stress Monitor (`/health-service/v2/stress-bff/{date}`)
 
@@ -266,10 +295,66 @@ XAPK): the service is `weightlifting-service`, which is why the 2026-08-23 probe
 No endpoint exists for the weekly Performance Assessment, blood pressure or hormonal
 insights (service names probed, all 404). The Strength Trainer was on this list until
 2026-10-14; it exists (above). WHOOP Coach chat
-history was on this list until 2026-10-11; it exists (above). Two unresolved leads: `/sleep-service/v1/sleep-planner` and
-`/sleep-service/v1/sleep-need` answer **405** to both GET and POST, so the paths exist
-but want something else; `/notification-service/v1/notifications` answers **401**, so it
-wants different auth.
+history was on this list until 2026-10-11; it exists (above). The three old leads
+are closed (2026-12-24):
+
+- `/sleep-service/v1/sleep-planner` and `/sleep-need` (405): the read form is
+  `GET /coaching-service/v2/sleepneed` (200). It has tonight's need in ms (`total`,
+  `baseline`, `naps`, `strain`, `debt`) and suggested bed times. The need WHOOP
+  scored for each night is already in `sleep_needed_json`, so it is not collected.
+- `/notification-service/v1/notifications` (401): the app has no read of a
+  notification list; it only reads `.../notifications/user-settings/bff`, the
+  on/off switches. Not collected.
+
+### What else was tested on 2026-12-24
+
+The path list is the Android app's string table (5.472.0) plus the published
+endpoint table of the `totem` project (from the iOS app 5.78.0), each path tried here
+with one GET. Google Play listed Android 5.484.0 that day; **its strings were not
+read**, because the public mirrors refused a scripted download, so a path new
+since 5.472.0 may be missing.
+
+| path | answer | verdict |
+| --- | --- | --- |
+| `/behavior-impact-service/v1/impact` | 200 | every journal behavior's impact on recovery; yes/no answer counts only on some cards. **Collected daily** (`behavior_impact_summary`) |
+| `/hr-zones-service/v1/bff/zones` | 200 | bpm limits of zones 0-5. **Collected daily** (`heart_rate_zones`); `/bff/settings` adds only the edit form |
+| `/context-hub-bff/v1/context-hub/items` | 200 | what the coach remembers. **Collected daily, raw** (`coach_context`). Never open `context-detail/{id}`: it marks the item as seen |
+| `/sleep-service/v1/sleep-events?activityId=` with a **public** nap id | 200 | stages of naps, which the private cycles leave out. **Collected** (`nap_sleep_events`) |
+| `/progression-service/v3/trends/{name}?endDate=<past day>` | 200 | the chart as of that day, so old months can be read. **Backfilled** |
+| `/behavior-impact-service/v2/impact/details/{uuid}` | 200 | one behavior's card again plus advice text |
+| `/core-details-bff/v2/sleep-details/{id}` | 200 | ~590 KB of screen: heart rate about every 50 s and stage bars. Coarser than what is stored |
+| `/core-details-bff/v2/recovery-details?activityId=` | 400 for a workout | only for recovery activities (sauna): minutes, lowest and average heart rate, all derivable |
+| `/activities-service/v2/activities/{id}` | 200 | the bare record; no new measurement |
+| `/home-service/v1/deep-dive/{sleep,recovery}`, `/deep-dive/{strain,sleep,recovery}/trends`, `/calendar/overview`, `/widget/overview` | 200 | screens over stored numbers |
+| `/health-service/v2/stress-bff/{date}/calendar` | 200 | a state word per day |
+| `/weightlifting-service/v3/exercise/{id}/exercise_history`, `/v3/one-rep-max/{id}/history`, `/progression-service/v3/exercise/{id}` | 200 | the stored sets again; the one-rep max is WHOOP's estimate from them |
+| `/progression-service/v3/trends/WEIGHT/readings`, `/v3/vo2max/manual/readings` | 200 | readings typed in by hand |
+| `/sleep-service/v1/heart-rate/baseline`, `/streaks-service/v1/streaks/data-streak`, `/smart-alarm-*`, `/integrations-bff/v1/integrations/discovery`, `/strap-location-service/v1/garment`, `/widget-service/v1/statistics/RECOVERY`, `/home-service/v1/home/activities/multi-modifications` | 200 | one number, settings or catalogs |
+| `/sage-service/v1/sage/bff?date=` | 200, locked | blood pressure insights exist after all, for another strap and plan |
+| `/arrhythmia-service/v2/afibhistory/screen` | 404 "No anf user" | needs irregular-rhythm notifications set up |
+| `/ecg-service/v1/ecg/readings` | 405 | a write; the app has no read of ECG recordings |
+| `/advanced-labs-service/v1/advanced-labs/{insights,insights/deep-dives,action-plan}`, `/core-details-bff/v1/live-activity-targets/bff/activity-details` | 404 | nothing for this account |
+| `/journal-service/v2/journals/entries/user/date/{date}` | 401 | write only |
+| `/advanced-labs-service/v2/advanced-labs/biomarkers/categories/{category}` | 200 | the stored biomarkers grouped by body system |
+
+**No path serves motion (accelerometer), beat-to-beat intervals, or a skin
+temperature, SpO2 or HRV series.** WHOOP's cloud API gives one nightly value for
+each of the last three; the strap's own Bluetooth records are the only known source of more.
+
+### WHOOP's own export and a privacy-law request
+
+From WHOOP's public pages, read 2026-12-24. Neither was submitted.
+
+- **App export** ([help page](https://support.whoop.com/s/article/How-to-Export-Your-Data?language=en_US),
+  More > Data Export): CSV files by email within 24 hours; the link lasts 7 days.
+  Physiological cycles, sleeps, workouts and journal entries, all summaries. No raw
+  sensor file is listed. PDW already has more.
+- **Privacy request** ([policy](https://www.whoop.com/us/en/full-privacy-policy/)),
+  by privacy.whoop.com or privacy@whoop.com: "a copy of the Personal Data that we
+  maintain about you", at most twice in 12 months, after an identity check. The policy
+  lists **acceleration**, skin temperature and blood oxygen among the data WHOOP
+  collects, so raw series could be included, but it does not say so and it states no
+  delivery time.
 
 **Store Tier 2 as faithful `raw_json` and promote typed columns only where the shape
 proves stable.** A typed column over a UI payload is a silent-breakage machine: the

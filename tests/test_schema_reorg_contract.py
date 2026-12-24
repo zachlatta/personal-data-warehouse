@@ -314,7 +314,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
             # skips and per-source alert coverage (companion to notification_health).
             # +1 marts: marts_health.strap_sensor_samples, the strap's motion, skin
             # temperature and SpO2 per second.
-            "marts": 98,  # daily script pilot usage
+            # +4 marts: marts_health.strain_contributors, behavior_impacts,
+            # behavior_impact_days and heart_rate_zones, WHOOP screens PDW stored or missed.
+            "marts": 102,  # daily script pilot usage
         # +1 timeline: timeline.context(ref, before, after), the search-hit
         # neighborhood reader. +3 timeline: the semantic, literal, and fusion
         # helpers that let the app execute hybrid retrieval legs concurrently.

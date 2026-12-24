@@ -1481,7 +1481,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Tier-2 BFF payloads kept as faithful raw_json, keyed by (kind, doc_key): trends, stress, cardio details, sleep/strain deep dives, behavior impact, health_tab, health_monitor (per day), and the raw Healthspan, Advanced Labs, achievements and weekly-plan screens behind the typed healthspan_*/lab_results tables. These are UI documents: WHOOP restyles them without notice."
+      "comment": "Tier-2 BFF payloads kept as faithful raw_json, keyed by (kind, doc_key): trends, stress, cardio details, sleep/strain deep dives, behavior impact, health_tab, health_monitor, heart_rate_zones, coach_context (per day), nap_sleep_events (per nap), and the raw Healthspan, Advanced Labs, achievements and weekly-plan screens behind the typed healthspan_*/lab_results tables. These are UI documents: WHOOP restyles them without notice."
     },
     {
       "id": "whoop_private_stress_samples",
@@ -4953,6 +4953,54 @@
       "query_access": "public",
       "secret": false,
       "comment": "Strain Coach targets. Target and optimal band per day, in strain units."
+    },
+    {
+      "id": "marts_health_strain_contributors",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "health",
+      "schema": "marts_health",
+      "name": "strain_contributors",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Daily steps and zone hours. Strength hours too, per day and metric since the account began, with the 30-day average."
+    },
+    {
+      "id": "marts_health_behavior_impacts",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "health",
+      "schema": "marts_health",
+      "name": "behavior_impacts",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Behaviors vs recovery. WHOOP's impact percent (NULL when it has too few answers), daily snapshots; is_latest = 1 for current."
+    },
+    {
+      "id": "marts_health_behavior_impact_days",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "health",
+      "schema": "marts_health",
+      "name": "behavior_impact_days",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Behaviors named daily. Yesterday's journal behaviors against today's recovery."
+    },
+    {
+      "id": "marts_health_heart_rate_zones",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "health",
+      "schema": "marts_health",
+      "name": "heart_rate_zones",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Zone limits. Heart-rate bpm range of zones 0-5, daily snapshots; is_latest = 1 for current."
     },
     {
       "id": "marts_health_health_monitor",
