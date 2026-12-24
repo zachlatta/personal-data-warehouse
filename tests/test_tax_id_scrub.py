@@ -7,6 +7,7 @@ import gzip
 import json
 import os
 import random
+import re
 import time
 from contextlib import nullcontext
 from pathlib import Path
@@ -156,6 +157,31 @@ def test_sql_prefilter_and_count_see_every_form(warehouse):
     assert [r['seq'] for r in sorted(report['rows'], key=lambda r: r['seq'])] == list(range(len(values)))
     assert all(r['session'] == SESSION and r['source'] == 'claude_code' for r in report['rows'])
     assert DIGITS not in json.dumps(report)
+
+
+def test_sql_prefilter_and_count_see_every_separator_the_masker_accepts(warehouse):
+    gap = re.compile(tax_id_copies._GAP)
+    accepted = [chr(n) for n in range(0x10000) if not 0xD800 <= n < 0xE000 and gap.fullmatch(chr(n))]
+    assert set('\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f \x85\u00a0\u1680\u2028\u202f\u3000-+./_\\') <= set(accepted)
+    names, values = [], []
+    for char in accepted:
+        for run in (1, 4, 12):
+            written = {'raw': char * run, 'escape': f'\\u{ord(char):04x}' * run, 'escape, capitals': f'\\u{ord(char):04X}' * run}
+            if ord(char) < 0x100:
+                written['URL escape'] = ''.join(f'%{byte:02x}' for byte in char.encode()) * run
+            for form, separator in written.items():
+                text = 'id ' + separator.join(PARTS) + ' end'
+                for wrapper, value in {'text': text, 'JSON': json.dumps({'t': text}), 'UTF-8 JSON': json.dumps({'t': text}, ensure_ascii=False),
+                                       'JSON in JSON': json.dumps({'a': json.dumps({'t': text})})}.items():
+                    names.append(f'U+{ord(char):04X} x{run}, {form}, {wrapper}')
+                    values.append(value)
+    assert [n for n, v in zip(names, values) if len(tax_id_copies.copy_edits(v, DIGITS)) != 1] == []
+    passed = warehouse._query('SELECT ' + sql_prefilter('v', scope='tax-id') + ' FROM unnest(%s::text[]) WITH ORDINALITY x(v, n) ORDER BY n', (values,))
+    assert [n for n, (ok,) in zip(names, passed) if not ok] == []
+    # One form per row, in one column, so no other copy can stand in for it.
+    store(warehouse, *[dict(row(i, v), raw_json='{}') for i, v in enumerate(values)])
+    counted = {r['seq'] for r in tax_id_copies.count_copies(warehouse, selector(), tables=('claude_code_events',))['rows']}
+    assert [n for i, n in enumerate(names) if i not in counted] == []
 
 
 def test_the_value_is_read_from_a_private_original_and_never_saved(warehouse, tmp_path):
