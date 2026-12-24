@@ -1555,8 +1555,8 @@ def c33_tokens_never_leak() -> Verdict:
     )
 
 
-#: The coding agents whose sessions must arrive, by pipeline. Muse's stored
-#: sessions are kept; new ones are not required.
+#: The coding agents whose sessions must arrive, by pipeline (`argon` is
+#: Antigravity). Muse's stored sessions are kept; new ones are not required.
 AGENT_PROVIDERS = ("claude_code", "codex", "pi", "argon")
 KEPT_AGENT_PROVIDERS = ("muse", "muse_code")
 #: A temporary dev box is named for the day it was made: <name>-YYYYMMDD-<hex>.
