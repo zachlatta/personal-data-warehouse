@@ -412,6 +412,21 @@ func TestPartialCorrectionNamesOuterSynonymAndAvoidsDuplicateColumnList(t *testi
 	}
 }
 
+// A first error that is not about a column lists none, so the column the
+// corrected statement still misses must bring the list itself.
+func TestPartialCorrectionListsColumnsTheFirstErrorDidNot(t *testing.T) {
+	asked := "SELECT nonexistent FROM base_slack.messages WHERE NOT is_deleted"
+	step := "SELECT nonexistent FROM base_slack.messages WHERE NOT (is_deleted <> 0)"
+	svc, _ := newCorrectionService(map[string]error{
+		asked: pgErrorAt(asked, "42804", "argument of NOT must be type boolean, not type bigint", "is_deleted", 1),
+		step:  missingColumn(step, "nonexistent", 1),
+	})
+	resp := svc.ExecuteFullCorrected(context.Background(), "flag then column", asked, "csv")
+	if strings.Count(resp.Error, "columns on base_slack.messages:") != 1 {
+		t.Fatalf("column list should appear once: %s", resp.Error)
+	}
+}
+
 func TestSyncedAtAndIngestedAtInterchangeWhenOnlyOneExists(t *testing.T) {
 	for _, c := range []struct{ asked, missing, want string }{
 		{

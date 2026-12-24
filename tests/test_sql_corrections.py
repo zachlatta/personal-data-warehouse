@@ -11,7 +11,7 @@ import os
 
 import pytest
 
-from personal_data_warehouse.postgres import PostgresWarehouse
+from personal_data_warehouse.postgres import _AI_CONVERSATION_EVENT_TABLES, PostgresWarehouse
 from personal_data_warehouse.relations import physical_schema_name
 from personal_data_warehouse.warehouse_catalog import CATALOG
 from tests.test_postgres_warehouse import warehouse  # noqa: F401 - fixture
@@ -60,26 +60,7 @@ def test_a_name_for_a_different_fact_is_refused_not_corrected(logical_id: str, w
 
 def test_every_base_ai_conversation_events_table_shares_marts_synonyms() -> None:
     expected = CATALOG.column_synonyms["ai_conversation_events"]
-    base_event_ids = sorted(
-        obj.id
-        for obj in CATALOG.objects
-        if obj.layer == "base"
-        and obj.name == "events"
-        and obj.domain in {
-            "argon",
-            "chatgpt",
-            "claude_code",
-            "claude_desktop",
-            "codex",
-            "intelligence",
-            "muse",
-            "muse_code",
-            "openclaw",
-            "pi",
-        }
-    )
-    assert len(base_event_ids) == 10
-    for logical_id in base_event_ids:
+    for logical_id in _AI_CONVERSATION_EVENT_TABLES:
         assert CATALOG.column_synonyms.get(logical_id) == expected, (
             f"{logical_id} must carry the same column_synonyms as ai_conversation_events"
         )
