@@ -1051,9 +1051,9 @@ def _serialized_agent_event_json(
 
     Container stdout/stderr is an untrusted diagnostic boundary: a provider or
     tool can echo an environment assignment or authorization header. Tax IDs
-    and credentials are masked in the whole payload, structured
-    secret fields are removed deterministically, recognizable secrets embedded
-    in strings are masked best-effort, and oversized payloads become an explicit
+    and credentials are masked in the whole payload first, structured secret
+    fields are removed deterministically, recognizable secrets embedded in
+    strings are masked best-effort, and oversized payloads become an explicit
     envelope that retains the event type plus a bounded preview.
     """
 
@@ -1217,7 +1217,8 @@ def agent_run_tool_call_rows(result: AgentRunResult) -> list[dict[str, Any]]:
                 "arguments_json": _masked_log_json(arguments),
                 "result_json": _masked_log_json(extract_tool_result(output)),
                 "error": _mask_log_text(
-                    str(output.get("error") or ("tool_result is_error" if output.get("is_error") else ""))),
+                    str(output.get("error") or ("tool_result is_error" if output.get("is_error") else ""))
+                ),
                 "started_at": event.created_at,
                 "completed_at": completed_event.created_at,
                 "sync_version": sync_version,
