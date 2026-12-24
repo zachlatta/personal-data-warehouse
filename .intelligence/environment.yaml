@@ -1,0 +1,64 @@
+# How a V2 Intelligence run of this repository starts: its Postgres, its setup and a check.
+# `intelligence environment check` checks this file offline. A file that fails stops every new
+# V2 run of this repository, so try the services, setup and check by hand in the run image first.
+# Test data only: never a live token here. The test settings: docs/agents/test-runner.md.
+version: 1
+
+services:
+  - name: postgres
+    # personal-data-warehouse-postgres-pgbackrest, by digest: raise it when the image changes.
+    image: ghcr.io/zachlatta/personal-data-warehouse-postgres-pgbackrest@sha256:0e9fb61fc86159c0ce8fbbb332df915fd80922667be09628bc23e1d1462d3656
+    env: {POSTGRES_PASSWORD: postgres, POSTGRES_DB: pdw, PDW_PGBACKREST_ENABLED: "false"}
+    # The flags the suite gives its own Postgres (tests/local_test_runtime.py), with the
+    # connections GitHub's Python tests use.
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_textsearch
+      - -c
+      - fsync=off
+      - -c
+      - synchronous_commit=off
+      - -c
+      - full_page_writes=off
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - work_mem=2MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - max_wal_size=96MB
+      - -c
+      - min_wal_size=32MB
+      - -c
+      - autovacuum=off
+      - -c
+      - wal_level=minimal
+      - -c
+      - max_wal_senders=0
+      - -c
+      - jit=off
+      - -c
+      - max_connections=400
+    ready: {run: pg_isready -h 127.0.0.1 -U postgres -d pdw, timeout: 2m}
+    memoryMB: 2048 # a run with 12 workers peaked near 1 GB; room for two at once
+
+env:
+  PDW_TEST_POSTGRES_SERVER_URL: postgresql://postgres:postgres@postgres:5432/pdw
+  PDW_TEST_DOCKER: "0" # a run has no Docker
+  RUN_LIVE_AGENT_TESTS: "0" # nor a model login for the agent image
+  TMPDIR: /work/tmp # /tmp cannot run programs
+
+setup:
+  run:
+    - mkdir -p /work/tmp
+    - uv sync --frozen
+    - go -C app mod download
+    # Compile every Go test program and run none: on one CPU a cold compile outlasts the tests' limits.
+    # Only a warm-up, so code that does not build is a warning here: a run must start to repair it.
+    - go -C app test -run '^$' ./... || echo "WARNING - the Go build cache is not fully warm, because the command above failed. Setup goes on." >&2
+  timeout: 30m
+
+# A warehouse built in Postgres from Python, and a small Go package.
+check: {run: uv run --frozen pytest -q -n 0 tests/test_local_test_runtime.py -k test_disposable_databases_clone_a_template && go -C app test ./internal/warehouse, timeout: 15m}
