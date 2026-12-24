@@ -447,9 +447,15 @@ func credentialEdits(s string) []cardEdit {
 		var decoded string
 		_ = json.Unmarshal([]byte(raw), &decoded)
 		inner := credentialEdits(decoded)
-		if len(inner) == 0 && i >= 2 && s[tokens[i-1][0]:tokens[i-1][1]] == ":" && strings.HasPrefix(s[tokens[i-2][0]:tokens[i-2][1]], `"`) {
-			var key string
+		var key string
+		keyed := i >= 2 && s[tokens[i-1][0]:tokens[i-1][1]] == ":" && strings.HasPrefix(s[tokens[i-2][0]:tokens[i-2][1]], `"`)
+		if keyed {
 			_ = json.Unmarshal([]byte(s[tokens[i-2][0]:tokens[i-2][1]]), &key)
+		}
+		if len(inner) > 0 && keyed && taxIDDashedOnly.MatchString(decoded) && taxIDOtherDashed.MatchString(runesBefore(key, len(key), 64)) {
+			inner = nil // its key names it; a tax label beside the field still counts below
+		}
+		if len(inner) == 0 && keyed {
 			if len(key) <= credentialIdentifierWalk && credentialLabelKey.MatchString(key) && !credentialNotSecretLabel(key) &&
 				!strings.ContainsAny(decoded, " \t\n\r\f\v") && credentialSecretValue(decoded) {
 				kind := "secret"

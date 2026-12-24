@@ -918,13 +918,20 @@ What makes such a number a tax ID:
 
 - **Dashed 3-2-4** (plain `-`, exactly 3, 2 and 4 digits) needs **no label**, as long as
   it stands alone: not inside a URL, a path, a longer dashed or dotted identifier, an
-  ISBN or DOI, and not named as something else directly in front (order, account, …).
+  ISBN or DOI. It stays when something else is named **directly in front** (or by its JSON
+  key): account, case, confirmation, fax, invoice, ISBN, license, order, phone, policy,
+  reference, routing, serial, ticket or tracking, with or without "number"; and check,
+  customer, employer, member, ZIP and the like only **with** it ("customer no."), because
+  those words also stand before a person's own number. A tax label within reach (next
+  item) masks it all the same. `tel:` in front does not spare it: chat apps link any
+  dashed number that way.
 - **Any other grouping** needs a label on either side within 400 counted characters:
   `SSN`, `ITIN`, `TIN`, `social security`, `tax ID`, `taxpayer ID`, `W-9`.
-- **Nine digits in a row** need one within 200, and only one that names a personal
-  number: `SSN`, `ITIN`, `TIN`, `social security number`, `taxpayer identification`.
-  `tax ID`, `W-9` and a bare `social security` also stand next to company, account and
-  form numbers, so they do not count. A number named directly in front as a routing,
+- **Nine digits in a row** need one within 200 (farther away they are mostly security,
+  document and reference numbers), and only one that names a personal number: `SSN`,
+  `ITIN`, `TIN`, `social security number`, `taxpayer identification`. `tax ID`, `W-9`
+  and a bare `social security` also stand next to company, account and form numbers, so
+  they do not count. A number named directly in front as a routing,
   account, employer or similar number stays, as does a ZIP+4 after a state.
 - A **JSON field** holding only the number uses the field names around it (within 100
   counted characters; 20 for a JSON number).
@@ -935,7 +942,8 @@ one number never moves another in or out of reach, and masking twice changes not
 Known limits: nine plain digits with no label are **not** masked (nothing tells them from
 an order number), nor is a number split by letters, misread by OCR, inside an image, or
 encoded (base64, compressed). Employer numbers (EIN, grouped 2-7) are out of scope. An
-unlabelled dashed 3-2-4 number that is some other identifier is masked. To
+unlabelled dashed 3-2-4 number that is some other identifier is masked unless one of the
+names above stands directly in front of it. To
 remove every copy of one known number whatever its form, use the `tax-id` scope below.
 
 What a masked marker still asks of you, by kind: `intelligence_run_token` — revoke

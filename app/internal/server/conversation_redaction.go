@@ -41,7 +41,28 @@ const (
 	taxIDLabelSpace = `(?:[ \t\r\n_+\x{00a0}-]|%(?:25)*20|\\+[nrt]){0,4}`
 	// Stands for a byte another rule masks, or an escape beside a number.
 	taxIDBlank = 0x03
+
+	// What a number can be named directly in front, and is then no tax ID.
+	taxIDNames = `account|acct|case|confirmation|fax|invoice|isbn(?:[ -]?1[03])?|licen[sc]e|order|phone|policy|ref|reference|routing|rtn|serial|ticket|tracking`
+	// These also stand before a person's own number ("please check",
+	// "customer"), so for a dashed one they need a number word. "tel" is left
+	// out there: a chat app links any dashed number as "tel:".
+	taxIDWeakNames = `aba|check|cheque|customer|cusip|duns|ein|employer|member|zip`
 )
+
+// taxIDNamed matches a name directly in front of a number: nine digits in a row
+// are then that even near a tax label, a dashed 3-2-4 only without one. The name
+// starts a word or a camel-case part ("Klein" does not end in "EIN").
+func taxIDNamed(names, numberWord string) string {
+	camel := []string{}
+	for name := range strings.SplitSeq(names, "|") {
+		if !strings.ContainsAny(name, "([") {
+			camel = append(camel, strings.ToUpper(name[:1])+name[1:], strings.ToUpper(name))
+		}
+	}
+	return `(?:(?:^|[^A-Za-z]|\\[nrt])(?i:` + names + `)|[a-z](?:` + strings.Join(camel, "|") + `))(?i:(?:[ \t_-]{0,3}identification)?` +
+		`(?:[ \t_-]{0,3}(?:id|numbers?|num|nbr|no|#))` + numberWord + `(?:[ \t]{1,3}(?:is|was))?)[^A-Za-z0-9\x03]{0,8}$`
+}
 
 var (
 	shareLink = regexp.MustCompile(`(` + shareLinkPrefix + `)((?:[A-Za-z0-9_+/=~#-]|\\+[_~-]|%(?:25)?(?:2[3bBdDfF]|3[dD]|5[fF]|7[eE])|` +
@@ -61,13 +82,12 @@ var (
 	// Not counted in a label's distance: anything masking can change or a layout pads.
 	taxIDUncounted = regexp.MustCompile(`\[REDACTED:[a-z0-9_]+(?::[0-9a-f]{6})?\]|\[card \*{4}[0-9]{4}\]|\[redacted\]|%(?:25)*2[0dD]|` +
 		`["\\0-9 \t\x{00a0}\x{2010}-\x{2015}\x{2212}+-]+`)
-	// Nine digits named as something else directly in front are that, not a tax
-	// ID; after a state they are a ZIP+4 (Idaho is left out: "ID" also ends labels).
-	taxIDOther = regexp.MustCompile(`(?i)(?:routing|rtn|aba|account|acct|ein|employer|duns|invoice|order|phone|tel|fax|case|ticket|tracking|check|` +
-		`cheque|confirmation|reference|ref|customer|policy|member|licen[sc]e|zip|cusip|serial)` +
-		`(?:[ \t_-]{0,3}(?:identification))?(?:[ \t_-]{0,3}(?:id|numbers?|num|nbr|no|#))?[^A-Za-z0-9\x03]{0,8}$|` +
-		`(?-i:(?:^|[^A-Za-z])(?:A[KLRZ]|C[AOT]|D[CE]|FL|GA|HI|I[ALN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|O[HKR]|P[AR]|RI|` +
-		`S[CD]|T[NX]|UT|V[AT]|W[AIVY])[ ,.]{1,4}$)`)
+	taxIDOtherDashed = regexp.MustCompile(taxIDNamed(taxIDNames, "?") + "|" + taxIDNamed(taxIDWeakNames, ""))
+	// After a state nine digits are a ZIP+4 (Idaho is left out: "ID" also ends labels).
+	taxIDOther = regexp.MustCompile(taxIDNamed(taxIDNames+"|"+taxIDWeakNames+"|tel", "?") +
+		`|(?:^|[^A-Za-z])(?:A[KLRZ]|C[AOT]|D[CE]|FL|GA|HI|I[ALN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|O[HKR]|P[AR]|RI|` +
+		`S[CD]|T[NX]|UT|V[AT]|W[AIVY])[ ,.]{1,4}$`)
+	taxIDDashedOnly = regexp.MustCompile(`^[0-9]{3}-[0-9]{2}-[0-9]{4}$`)
 	taxIDEncodedEnd = regexp.MustCompile(`(?:%[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4})$`)
 )
 
@@ -482,12 +502,14 @@ func taxIDSpans(s string, masked [][2]int, whole map[[2]int]bool) [][2]int {
 	for i := len(numbers) - 1; i >= 0; i-- {
 		n := numbers[i]
 		attached, labelled := near[n.start]
-		if labelled && n.shape == taxIDRun && taxIDOther.MatchString(runesBefore(s, n.start, 48)) {
+		named := runesBefore(s, n.start, 64)
+		if labelled && n.shape == taxIDRun && taxIDOther.MatchString(named) {
 			labelled = false
 		}
 		accepted := labelled
 		if whole == nil {
-			accepted = (labelled || n.shape == taxIDDashed) && taxIDEdges(s, n, labelled, attached, maskedNext)
+			accepted = (labelled || n.shape == taxIDDashed && !taxIDOtherDashed.MatchString(named)) &&
+				taxIDEdges(s, n, labelled, attached, maskedNext)
 		}
 		if accepted {
 			spans = append(spans, [2]int{n.start, n.end})

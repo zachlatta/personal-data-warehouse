@@ -152,14 +152,29 @@ _DIGITS = frozenset('0123456789')
 # Not counted in that distance: anything masking can change or a layout pads.
 _TAX_UNCOUNTED = re.compile(r'\[REDACTED:[a-z0-9_]+(?::[0-9a-f]{6})?\]|\[card \*{4}[0-9]{4}\]|\[redacted\]|%(?:25)*2[0dD]|'
                             r'["\\0-9 \t\u00a0\u2010-\u2015\u2212+-]+')
-# Nine digits named as something else directly in front are that, not a tax ID;
-# after a state they are a ZIP+4 (Idaho is left out: 'ID' also ends labels).
+# A number named as something else directly in front is that, not a tax ID: nine
+# digits in a row even near a tax label, a dashed 3-2-4 only without one. The
+# name starts a word or a camel-case part ('Klein' does not end in 'EIN').
+_TAX_NAMED = (r"(?:(?:^|[^A-Za-z]|\\[nrt])(?i:{0})|[a-z](?:{1}))(?i:(?:[ \t_-]{{0,3}}identification)?"
+              r"(?:[ \t_-]{{0,3}}(?:id|numbers?|num|nbr|no|#)){2}(?:[ \t]{{1,3}}(?:is|was))?)[^A-Za-z0-9\x03]{{0,8}}\Z")
+
+
+def _tax_named(names, number_word):
+    camel = '|'.join(name[0].upper() + name[1:] + '|' + name.upper() for name in names.split('|') if name.isalpha())
+    return _TAX_NAMED.format(names, camel, number_word)
+
+
+_TAX_NAMES = r'account|acct|case|confirmation|fax|invoice|isbn(?:[ -]?1[03])?|licen[sc]e|order|phone|policy|ref|reference|routing|rtn|serial|ticket|tracking'
+# These also stand before a person's own number ('please check', 'customer'),
+# so for a dashed one they need a number word. 'tel' is left out there: a chat
+# app links any dashed number as 'tel:'.
+_TAX_WEAK_NAMES = 'aba|check|cheque|customer|cusip|duns|ein|employer|member|zip'
+_TAX_OTHER_DASHED = re.compile(_tax_named(_TAX_NAMES, '?') + '|' + _tax_named(_TAX_WEAK_NAMES, ''))
+# After a state nine digits are a ZIP+4 (Idaho is left out: 'ID' also ends labels).
 _TAX_OTHER = re.compile(
-    r'(?i)(?:routing|rtn|aba|account|acct|ein|employer|duns|invoice|order|phone|tel|fax|case|ticket|tracking|check|'
-    r'cheque|confirmation|reference|ref|customer|policy|member|licen[sc]e|zip|cusip|serial)'
-    r'(?:[ \t_-]{0,3}(?:identification))?(?:[ \t_-]{0,3}(?:id|numbers?|num|nbr|no|#))?[^A-Za-z0-9\x03]{0,8}\Z|'
-    r'(?-i:(?:^|[^A-Za-z])(?:A[KLRZ]|C[AOT]|D[CE]|FL|GA|HI|I[ALN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|O[HKR]|P[AR]|RI|'
-    r'S[CD]|T[NX]|UT|V[AT]|W[AIVY])[ ,.]{1,4}\Z)')
+    _tax_named(_TAX_NAMES + '|' + _TAX_WEAK_NAMES + '|tel', '?') +
+    r'|(?:^|[^A-Za-z])(?:A[KLRZ]|C[AOT]|D[CE]|FL|GA|HI|I[ALN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|O[HKR]|P[AR]|RI|'
+    r'S[CD]|T[NX]|UT|V[AT]|W[AIVY])[ ,.]{1,4}\Z')
 
 
 # Maintenance scan prefilters: a case-insensitive superset of every rule's
@@ -484,12 +499,12 @@ def _tax_id_spans(value, masked, whole=None):
     spans = []
     masked_next = -1
     for start, end, shape in reversed(numbers):
-        labelled = (start, end) in near and not (
-            shape == 'run' and _TAX_OTHER.search(value[max(0, start - 48):start]))
+        named = value[max(0, start - 64):start]
+        labelled = (start, end) in near and not (shape == 'run' and _TAX_OTHER.search(named))
         if whole is not None:
             accepted = labelled
         else:
-            accepted = ((labelled or shape == 'dashed') and
+            accepted = ((labelled or shape == 'dashed' and not _TAX_OTHER_DASHED.search(named)) and
                         _tax_id_edges(value, start, end, shape, labelled, near.get((start, end), (False, False)),
                                       masked_next))
         if accepted:
@@ -669,8 +684,12 @@ def credential_edits(value: str, *, conversation: bool = True):
             continue
         decoded = json.loads(raw)
         inner = credential_edits(decoded, conversation=conversation)
-        if not inner and index >= 2 and tokens[index - 1][0] == ':' and tokens[index - 2][0].startswith('"'):
+        key = None
+        if index >= 2 and tokens[index - 1][0] == ':' and tokens[index - 2][0].startswith('"'):
             key = json.loads(tokens[index - 2][0])
+        if inner and key and _TAX_DASHED.fullmatch(decoded) and _TAX_OTHER_DASHED.search(key[-64:]):
+            inner = []  # its key names it; a tax label beside the field still counts below
+        if not inner and key is not None:
             if (len(key) <= _IDENTIFIER_WALK and _LABEL_KEY.fullmatch(key) and not _not_secret_label(key) and
                     not any(c in _WS for c in decoded) and _secret_value(decoded)):
                 inner = [(0, len(decoded), marker('password' if 'pass' in key.lower() else 'secret', decoded))]
