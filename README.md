@@ -258,7 +258,8 @@ Notes:
 ## Web app: timeline, search, and mutation review
 
 The Go app serves a browser single-page app at `/timeline`, `/feed`, `/search` and `/mutation-review`
-(`app/internal/webapp`, static ES modules embedded in the binary — no build step, no CDN). It
+(`app/internal/webapp`, ES modules embedded in the binary and bundled when it starts: no
+separate build step, no CDN). It
 renders nothing server-side: every view reads the **same bearer-protected JSON API the phone app
 uses** (`/api/timeline*`, `/api/feed*`, `/api/mutations/*`, `POST /api/tools/search`), so the web and the phone
 cannot disagree about what a request or an event looks like. Sign in by pasting

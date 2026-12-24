@@ -73,7 +73,7 @@ CLI uses:
   in both ensure paths and pinned by tests on each side; the worker never claims a withdrawn row.
   **The browser UI is a client of this same API**: `/mutation-review`, `/timeline`, `/feed` and
   `/search` are one static single-page app (`app/internal/webapp`, ES modules embedded in
-  the binary, no build step, no CDN) that renders nothing server-side and authenticates
+  the binary and bundled when it starts, no separate build step, no CDN) that renders nothing server-side and authenticates
   with `PDW_SECRET_TOKEN` exactly like the phone (`Bearer web:<token>`; `/feed` names its client `crobat-web`, see
   [the Feed doc](../feed.md)). The old
   server-rendered review pages and their password cookie are gone; a still-set

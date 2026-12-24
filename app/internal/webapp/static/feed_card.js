@@ -1,6 +1,6 @@
 // What a Feed card says, as plain data. Ported from the phone
 // (mobile/src/features/feed/: markdown.ts, links.ts, card-context.ts, rich.ts,
-// video.ts, article.ts) because there is no build step here. feed.js turns it
+// video.ts, article.ts) because the two apps share no modules. feed.js turns it
 // into text nodes and links only: nothing a card carries ever becomes markup,
 // except the two documents at the end, which run inside their own frames.
 

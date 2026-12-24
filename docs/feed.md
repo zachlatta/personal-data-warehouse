@@ -393,7 +393,8 @@ video does: desktop Chrome's `<video>` cannot play it) and `less_like_this`.
   browser on the live `/feed`, including an agent's, marks his cards seen and removes them from the
   fresh part on his phone. Check it only against a local database with fake cards.** There is no
   test switch in the product.
-- **Same rules as the phone, ported, not shared.** The web app has no build step, so
+- **Same rules as the phone, ported, not shared.** The web app is plain JavaScript that
+  shares no modules with the phone's TypeScript, so
   `feed_log.js` holds line-for-line copies of `active-time.ts`, `viewability.ts`, `event-queue.ts`,
   the logger in `engagement.ts`, `applyPendingDismissals` and `saved-queue.ts`, and `feed_card.js` the
   markdown, link, card-context, video and article rules.
@@ -483,7 +484,7 @@ Then remove one registration in each of these places:
 | `app/internal/server/server.go` | `extra = append(extra, feed.Register(...)...)` and the `feed` import |
 | `app/cmd/pdw-cli/run.go` | `case "feed"`, the `"feed": feedUsage` help entry, and the `feed` block in `usage` |
 | `app/internal/guide/guide.go` | the `feed` topic; `brief.md` the two Feed tab rows |
-| `app/internal/webapp/` | `/feed` in `Routes` (`webapp.go`) and its route test; the `feed` route and import in `static/app.js`; the nav link and three `modulepreload` lines in `static/index.html`; the `feed` block in `static/api.js`; the `feed` rules in `static/app.css`; the `/feed` mentions in `README.md` and `docs/agents/mutations-and-app.md` |
+| `app/internal/webapp/` | `/feed` in `Routes` and `views` (`webapp.go`) and its route test; the `feed` route in `static/app.js`; the nav link in `static/index.html`; the `feed` block in `static/api.js`; the `feed` rules in `static/app.css`; the `/feed` mentions in `README.md` and `docs/agents/mutations-and-app.md` |
 | `mobile/src/app/(tabs)/_layout.tsx` | `<Tabs.Screen name="feed" ... />` and its import |
 | `mobile/src/app/(tabs)/mutations.tsx` | `ReviewToFeedDoor` and its `connectFeedLogger` / `review-door-card` imports |
 | `mobile/src/app/_layout.tsx` | `<Stack.Screen name="feed/[id]" ... />`, `<TrackedBrowserHost />`, the offline-copy `useEffect` (`refreshOfflineCopy`) and their three feed imports |
