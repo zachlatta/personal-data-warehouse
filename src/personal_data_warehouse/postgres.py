@@ -24709,6 +24709,12 @@ class PostgresWarehouse:
         receipt evidence checks**, so a new attachment source is one UNION
         branch here, never a new scan. Any source's ensure_* path may run
         first, so every branch's table is ensured before the union.
+
+        ``is_stored`` asks whether PDW holds the bytes. ``is_missing`` is a
+        different fact, whether the app still had its own copy at the last
+        look: Messages removes old files from the Mac, and reading that as
+        "not stored" hid files PDW had kept. ``not_stored_reason`` says why a
+        row has no file; '' means it has one.
         """
         self._ensure_table_group(
             [
@@ -24780,7 +24786,11 @@ class PostgresWarehouse:
                 ''::text AS thumbnail_url,
                 0::bigint AS is_external,
                 ''::text AS file_mode,
-                ''::text AS external_type
+                ''::text AS external_type,
+                (CASE WHEN a.is_deleted <> 0 THEN 'deleted_in_source'
+                      WHEN a.content_sha256 <> '' AND a.storage_status = 'stored' THEN ''
+                      WHEN a.storage_status IN ('container_part', 'empty_part') THEN a.storage_status
+                      ELSE 'not_fetched' END)::text AS not_stored_reason
             FROM @gmail_attachments a
             UNION ALL
             SELECT
@@ -24790,9 +24800,9 @@ class PostgresWarehouse:
                 a.message_id,
                 a.filename,
                 a.mime_type,
-                a.size_bytes::bigint,
+                (CASE WHEN a.size_bytes > 0 THEN a.size_bytes ELSE a.total_bytes END)::bigint,
                 a.content_sha256,
-                (CASE WHEN a.is_missing = 0 AND a.content_sha256 <> '' THEN 1 ELSE 0 END)::bigint,
+                (CASE WHEN a.content_sha256 <> '' AND a.storage_file_id <> '' THEN 1 ELSE 0 END)::bigint,
                 0::bigint,
                 NULLIF(a.message_at, {epoch}),
                 a.storage_backend, a.storage_key, a.storage_file_id, a.storage_url,
@@ -24800,7 +24810,9 @@ class PostgresWarehouse:
                 ''::text,
                 0::bigint,
                 ''::text,
-                ''::text
+                ''::text,
+                (CASE WHEN a.content_sha256 <> '' AND a.storage_file_id <> '' THEN ''
+                      ELSE 'not_fetched' END)::text
             FROM @whatsapp_media_items a
             UNION ALL
             SELECT
@@ -24810,9 +24822,9 @@ class PostgresWarehouse:
                 a.attachment_id,
                 a.filename,
                 a.mime_type,
-                a.size_bytes::bigint,
+                (CASE WHEN a.size_bytes > 0 THEN a.size_bytes ELSE a.total_bytes END)::bigint,
                 a.content_sha256,
-                (CASE WHEN a.is_missing = 0 AND a.content_sha256 <> '' THEN 1 ELSE 0 END)::bigint,
+                (CASE WHEN a.content_sha256 <> '' AND a.storage_file_id <> '' THEN 1 ELSE 0 END)::bigint,
                 0::bigint,
                 NULLIF(a.created_at, {epoch}),
                 a.storage_backend, a.storage_key, a.storage_file_id, a.storage_url,
@@ -24820,7 +24832,14 @@ class PostgresWarehouse:
                 ''::text,
                 0::bigint,
                 ''::text,
-                ''::text
+                ''::text,
+                (CASE WHEN a.content_sha256 <> '' AND a.storage_file_id <> '' THEN ''
+                      -- An iMessage app's or link preview's private data, which
+                      -- Messages deletes once it has drawn it.
+                      WHEN lower(a.filename) LIKE '%.pluginpayloadattachment' THEN 'app_payload_removed'
+                      -- Listed in chat.db, never downloaded to the Mac.
+                      WHEN a.filename = '' THEN 'never_downloaded'
+                      ELSE 'removed_by_app' END)::text
             FROM @apple_message_attachments a
             UNION ALL
             SELECT
@@ -24832,7 +24851,7 @@ class PostgresWarehouse:
                 a.content_type,
                 GREATEST(a.stored_size_bytes, a.size_bytes, 0)::bigint,
                 a.content_sha256,
-                (CASE WHEN a.is_missing = 0 AND a.content_sha256 <> '' THEN 1 ELSE 0 END)::bigint,
+                (CASE WHEN a.content_sha256 <> '' AND a.storage_file_id <> '' THEN 1 ELSE 0 END)::bigint,
                 0::bigint,
                 NULLIF(a.message_at, {epoch}),
                 a.storage_backend, a.storage_key, a.storage_file_id, a.storage_url,
@@ -24840,7 +24859,19 @@ class PostgresWarehouse:
                 ''::text,
                 0::bigint,
                 ''::text,
-                ''::text
+                ''::text,
+                (CASE WHEN a.content_sha256 <> '' AND a.storage_file_id <> '' THEN ''
+                      -- A shared location: coordinates in the message, no file.
+                      WHEN lower(a.content_type) LIKE 'application/vnd.gsma.rcspushlocation%' THEN 'not_a_file'
+                      -- The same text under its permanent key has the file.
+                      WHEN EXISTS (
+                          SELECT 1 FROM @android_message_attachments kept
+                          WHERE kept.account = a.account AND kept.device = a.device
+                            AND kept.bugle_part_id = a.bugle_part_id AND kept.part_key <> a.part_key
+                            AND kept.message_at = a.message_at AND kept.storage_file_id <> ''
+                      ) THEN 'superseded'
+                      WHEN a.file_status = 'missing' THEN 'removed_by_app'
+                      ELSE 'not_fetched' END)::text
             FROM @android_message_attachments a
             UNION ALL
             SELECT
@@ -24852,7 +24883,7 @@ class PostgresWarehouse:
                 a.content_type,
                 a.size_bytes::bigint,
                 a.content_sha256,
-                (CASE WHEN a.is_missing = 0 AND a.content_sha256 <> '' THEN 1 ELSE 0 END)::bigint,
+                (CASE WHEN a.content_sha256 <> '' AND a.storage_file_id <> '' THEN 1 ELSE 0 END)::bigint,
                 0::bigint,
                 NULLIF(r.modified_at, {epoch}),
                 a.storage_backend, a.storage_key, a.storage_file_id, a.storage_url,
@@ -24860,7 +24891,17 @@ class PostgresWarehouse:
                 ''::text,
                 0::bigint,
                 ''::text,
-                ''::text
+                ''::text,
+                (CASE WHEN a.content_sha256 <> '' AND a.storage_file_id <> '' THEN ''
+                      WHEN a.error LIKE '% attachment has no file;%' THEN 'not_a_file'
+                      -- An older revision; another one settled the attachment.
+                      WHEN EXISTS (
+                          SELECT 1 FROM @apple_note_attachments kept
+                          WHERE kept.account = a.account AND kept.note_id = a.note_id
+                            AND kept.attachment_id = a.attachment_id AND kept.revision_id <> a.revision_id
+                            AND (kept.storage_file_id <> '' OR kept.error LIKE '% attachment has no file;%')
+                      ) THEN 'superseded'
+                      ELSE 'removed_by_app' END)::text
             FROM @apple_note_attachments a
             LEFT JOIN @apple_note_revisions r
               ON r.account = a.account AND r.note_id = a.note_id AND r.revision_id = a.revision_id
@@ -24883,7 +24924,8 @@ class PostgresWarehouse:
                 ''::text,
                 0::bigint,
                 ''::text,
-                ''::text
+                ''::text,
+                (CASE WHEN a.content_sha256 <> '' AND a.storage_file_id <> '' THEN '' ELSE 'not_fetched' END)::text
             FROM @scan_documents a
             UNION ALL
             SELECT
@@ -24906,7 +24948,9 @@ class PostgresWarehouse:
                 COALESCE({slack_thumb}, ''),
                 COALESCE({slack_is_external}, 0::bigint),
                 COALESCE({slack_file_mode}, ''),
-                COALESCE({slack_external_type}, '')
+                COALESCE({slack_external_type}, ''),
+                -- Fetched from Slack on request; PDW keeps no copy.
+                (CASE WHEN a.is_deleted <> 0 THEN 'deleted_in_source' ELSE 'remote_only' END)::text
             FROM @slack_files a
             """,
         )

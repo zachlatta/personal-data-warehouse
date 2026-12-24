@@ -9,6 +9,7 @@ import re
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import psycopg2
 import pytest
@@ -23,6 +24,7 @@ from personal_data_warehouse.slack_sync import SlackApiCallError, SlackSyncRunne
 
 from personal_data_warehouse.schema import (
     APPLE_MESSAGE_ATTACHMENT_COLUMNS,
+    ANDROID_MESSAGE_ATTACHMENT_COLUMNS,
     APPLE_NOTE_ATTACHMENT_COLUMNS,
     APPLE_NOTE_REVISION_COLUMNS,
     WHATSAPP_MEDIA_ITEM_COLUMNS,
@@ -1678,7 +1680,9 @@ def test_postgres_whatsapp_media_enrichment_candidates_select_downloaded_blobs(
     # Downloaded document PDF -> candidate (WhatsApp has no deterministic extraction step).
     insert_media("m2", sha="wa-pdf", filename="invoice.pdf", mime_type="application/pdf", media_type="document")
     # History-only metadata row (bytes never downloaded) -> excluded.
-    insert_media("m3", sha="wa-missing", filename="missing.jpg", mime_type="image/jpeg", is_missing=1)
+    insert_media(
+        "m3", sha="wa-missing", filename="missing.jpg", mime_type="image/jpeg", is_missing=1, storage_file_id=""
+    )
     # Non-image document (e.g. audio voice note) -> not a vision candidate.
     insert_media("m4", sha="wa-audio", filename="note.ogg", mime_type="audio/ogg", media_type="voice")
     # Already agent-enriched under this identity -> excluded.
@@ -7988,7 +7992,7 @@ def test_files_attachments_mart_conforms_every_attachment_source(warehouse: Post
             _default_row(
                 WHATSAPP_MEDIA_ITEM_COLUMNS,
                 account="z", chat_id="c1", message_id="wm1", filename="receipt.jpg", mime_type="image/jpeg",
-                size_bytes=20, content_sha256="sha-w", is_missing=0, message_at=now, ingested_at=now,
+                size_bytes=20, content_sha256="sha-w", storage_file_id="drive-w", is_missing=0, message_at=now, ingested_at=now,
             ),
             _default_row(
                 WHATSAPP_MEDIA_ITEM_COLUMNS,
@@ -8002,7 +8006,7 @@ def test_files_attachments_mart_conforms_every_attachment_source(warehouse: Post
             _default_row(
                 APPLE_MESSAGE_ATTACHMENT_COLUMNS,
                 account="z", attachment_id="aa1", message_id="am1", filename="voice.caf", mime_type="audio/x-caf",
-                size_bytes=30, content_sha256="sha-a", is_missing=0, created_at=now, ingested_at=now,
+                size_bytes=30, content_sha256="sha-a", storage_file_id="drive-a", is_missing=0, created_at=now, ingested_at=now,
             )
         ]
     )
@@ -8019,8 +8023,8 @@ def test_files_attachments_mart_conforms_every_attachment_source(warehouse: Post
             _default_row(
                 APPLE_NOTE_ATTACHMENT_COLUMNS,
                 account="z", note_id="n1", revision_id="r1", attachment_id="na1", filename="Recording.m4a",
-                content_type="audio/mp4a-latm", size_bytes=40, content_sha256="sha-n", is_missing=0,
-                ingested_at=now,
+                content_type="audio/mp4a-latm", size_bytes=40, content_sha256="sha-n", storage_file_id="drive-n",
+                is_missing=0, ingested_at=now,
             )
         ]
     )
@@ -8072,6 +8076,108 @@ def test_files_attachments_mart_conforms_every_attachment_source(warehouse: Post
     assert slack["is_stored"] == 0  # remotely fetchable, not persisted in the object store
     assert {row["size_bytes"] for row in rows.values()} == {10, 20, 30, 40, 50}
     assert all(row["is_deleted"] == 0 for row in rows.values())
+
+
+def test_files_attachments_mart_says_stored_or_why_not(warehouse: PostgresWarehouse) -> None:
+    """A file PDW holds is stored whatever the app did later; one it does not hold says why."""
+    now = datetime(2026, 8, 20, 12, tzinfo=UTC)
+    warehouse.ensure_tables()
+    warehouse.ensure_whatsapp_tables()
+    warehouse.ensure_apple_messages_tables()
+    warehouse.ensure_apple_notes_tables()
+    warehouse.ensure_android_messages_tables()
+    warehouse.ensure_slack_tables()
+    kept = {"content_sha256": "sha", "storage_file_id": "drive-1"}
+
+    def gmail(key: str, **values: Any) -> dict[str, Any]:
+        return _default_row(
+            ATTACHMENT_COLUMNS, account="z", message_id=key, part_id="1", attachment_id=key,
+            internal_date=now, synced_at=now, **values,
+        )
+
+    warehouse.insert_attachments(
+        [
+            gmail("g-stored", storage_status="stored", **kept),
+            gmail("g-empty", storage_status="empty_part"),
+            gmail("g-container", storage_status="container_part"),
+            gmail("g-pending", size=9),
+            gmail("g-deleted", is_deleted=1),
+        ]
+    )
+    warehouse.insert_whatsapp_media_items(
+        [
+            _default_row(
+                WHATSAPP_MEDIA_ITEM_COLUMNS, account="z", chat_id="c", message_id=key, is_missing=1,
+                message_at=now, ingested_at=now, **values,
+            )
+            for key, values in {"w-removed-later": {**kept, "total_bytes": 21}, "w-pending": {}}.items()
+        ]
+    )
+    warehouse.insert_apple_message_attachments(
+        [
+            _default_row(
+                APPLE_MESSAGE_ATTACHMENT_COLUMNS, account="z", attachment_id=key, message_id=key, is_missing=1,
+                created_at=now, ingested_at=now, **values,
+            )
+            for key, values in {
+                "a-removed-later": {"filename": "a.heic", "total_bytes": 31, **kept},
+                "a-app-data": {"filename": "~/x/B.pluginPayloadAttachment"},
+                "a-never": {},
+                "a-removed": {"filename": "~/x/a.heic"},
+            }.items()
+        ]
+    )
+    no_file = "table attachment has no file; the table is embedded in the note body"
+    warehouse.insert_apple_note_attachments(
+        [
+            _default_row(
+                APPLE_NOTE_ATTACHMENT_COLUMNS, account="z", note_id="n", revision_id=revision, attachment_id=key,
+                is_missing=1, ingested_at=now, **values,
+            )
+            for key, revision, values in (
+                ("n-table", "r1", {"error": no_file}),
+                ("n-moved", "r1", {"error": "file is not locally available"}),
+                ("n-moved", "r2", kept),
+                ("n-gone", "r1", {"error": "file is not locally available"}),
+            )
+        ]
+    )
+    warehouse.insert_android_message_attachments(
+        [
+            _default_row(
+                ANDROID_MESSAGE_ATTACHMENT_COLUMNS, account="z", device="d", message_key=key, part_key=key,
+                message_at=now, ingested_at=now, **values,
+            )
+            for key, values in {
+                "rcs:1#0": {"bugle_part_id": 1, "file_status": "stored", **kept},
+                "bugle:1#0": {"bugle_part_id": 1, "file_status": "missing", "is_missing": 1},
+                "rcs:2#0": {"bugle_part_id": 2, "content_type": "application/vnd.gsma.rcspushlocation+xml"},
+                "rcs:3#0": {"bugle_part_id": 3, "file_status": "missing", "is_missing": 1},
+                "rcs:4#0": {"bugle_part_id": 4, "file_status": "pending"},
+            }.items()
+        ]
+    )
+    warehouse.insert_slack_files(
+        [_default_row(SLACK_FILE_COLUMNS, account="z", team_id="T", file_id="s", created_at=now, synced_at=now)]
+    )
+
+    rows = warehouse._query_dicts("SELECT * FROM @marts_files_attachments")
+    assert sorted((row["attachment_id"], row["not_stored_reason"]) for row in rows) == sorted(
+        [
+            ("g-stored", ""), ("g-empty", "empty_part"), ("g-container", "container_part"),
+            ("g-pending", "not_fetched"), ("g-deleted", "deleted_in_source"),
+            ("w-removed-later", ""), ("w-pending", "not_fetched"),
+            ("a-removed-later", ""), ("a-app-data", "app_payload_removed"), ("a-never", "never_downloaded"),
+            ("a-removed", "removed_by_app"),
+            ("n-table", "not_a_file"), ("n-moved", "superseded"), ("n-moved", ""), ("n-gone", "removed_by_app"),
+            ("rcs:1#0", ""), ("bugle:1#0", "superseded"), ("rcs:2#0", "not_a_file"),
+            ("rcs:3#0", "removed_by_app"), ("rcs:4#0", "not_fetched"),
+            ("s", "remote_only"),
+        ]
+    )
+    assert all(row["is_stored"] == (0 if row["not_stored_reason"] else 1) for row in rows)
+    sizes = {row["attachment_id"]: row["size_bytes"] for row in rows}
+    assert (sizes["w-removed-later"], sizes["a-removed-later"]) == (21, 31)
 
 
 def test_postgres_load_untranscribed_voice_memos_uses_valid_retryable_error_sql(

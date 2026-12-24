@@ -182,9 +182,9 @@ that exposes attachment bytes or a retrievable provider URL — `base_gmail.atta
 `base_whatsapp.media_items`, `base_apple_messages.attachments`,
 `base_apple_notes.attachments`, and `base_slack.files` — with `source`,
 `parent_id` (the message or note), `attachment_id`, `filename`, `mime_type`, `size_bytes`,
-`content_sha256`, `is_stored` (bigint 0/1: the bytes are in the object store), `is_deleted`,
-`occurred_at` and the `storage_*` columns. Apple Notes attachments appear once per note
-revision. That view is the **input** to the file (vision), audio (AssemblyAI) and
+`content_sha256`, `is_stored` (bigint 0/1: the bytes are in the object store, even when the
+app has since removed its own copy), `not_stored_reason`, `is_deleted`, `occurred_at` and the
+`storage_*` columns. Apple Notes attachments appear once per note revision. That view is the **input** to the file (vision), audio (AssemblyAI) and
 deterministic-text enrichment passes and to the receipt pass's attachment-evidence check —
 never the raw tables. Until 2026-08-27 each `FileEnrichmentSource` /
 `AudioEnrichmentSource` / `TextExtractionSource` named its raw table, which is the C5 hole:
@@ -196,6 +196,16 @@ it is not transcribed twice. Slack rows carry `storage_backend = 'slack'` and a 
 `storage_url` rather than claiming object-store residency; the fingerprint candidate scan
 reads this mart and the existing Slack fetcher retrieves the bytes. `ALLOWED_RAW_ATTACHMENT_SOURCES` in
 `tests/test_repo_contracts.py` is empty on purpose; adding an entry re-opens the hole.
+
+`not_stored_reason` is `''` for a stored file. Three reasons can still turn into a file:
+`not_fetched` (the next pass or the phone's next upload), `never_downloaded` (Messages lists it
+but the Mac never had it; opening it in Messages lets the uploader take it) and `remote_only`
+(Slack, fetched on request). The rest are final: `deleted_in_source`, `empty_part` and
+`container_part` (Gmail parts with no bytes of their own), `not_a_file` (a shared location, a
+table or link in a note), `superseded` (another row holds the same attachment),
+`app_payload_removed` (an iMessage app's or link preview's data, which Messages deletes) and
+`removed_by_app`.
+
 An audio enrichment (iMessage and WhatsApp voice notes) records the AssemblyAI speech model
 that heard the audio in `file_attachment_enrichments.transcription_model`. The model is
 recorded but is not part of the key: the AI model, provider and prompt version are the
