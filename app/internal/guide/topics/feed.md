@@ -41,7 +41,7 @@ Stdin also takes a JSON array of cards, one card object, or JSON Lines.{{else}}`
 - **X posts are embedded, not linked.** Push an `x.com/<user>/status/<id>` url (no title
   needed) and the server reads the post (fxtwitter) and stores it in `embed`: the card shows
   the author, text, photos, video and quoted post the way X does, and a tap opens the whole
-  thread. A `title` on such a card shows above it as the reason it is there ("Karpathy on
+  thread. A `title` on such a card shows above it as the reason it is there ("Worth reading:
   ..."). Re-push to refresh its counts. A post that cannot be read stays a plain link card.
 - **Photos and video:** `media` (at most 10, each `{type: image|video|gif, url,
   thumbnail_url}`, https) shows inset as a swipeable carousel; a lone video, or a card whose

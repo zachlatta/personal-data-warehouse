@@ -36,9 +36,9 @@ test('ages are short: seconds, minutes, hours, days, then a date', () => {
 });
 
 test('post text splits into tappable urls, mentions and hashtags', () => {
-  assert.deepEqual(postSegments('hi @karpathy see https://example.com/a. #AI'), [
+  assert.deepEqual(postSegments('hi @example see https://example.com/a. #AI'), [
     { kind: 'text', text: 'hi ' },
-    { kind: 'mention', text: '@karpathy', href: 'https://x.com/karpathy' },
+    { kind: 'mention', text: '@example', href: 'https://x.com/example' },
     { kind: 'text', text: ' see ' },
     { kind: 'url', text: 'example.com/a', href: 'https://example.com/a' },
     { kind: 'text', text: '.' },

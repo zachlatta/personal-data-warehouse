@@ -16,13 +16,13 @@ import (
 
 func TestXStatusID(t *testing.T) {
 	for raw, want := range map[string]string{
-		"https://x.com/karpathy/status/1885026028428681698":       "1885026028428681698",
-		"https://twitter.com/jack/status/20?s=46":                 "20",
-		"https://mobile.twitter.com/a_b/status/1234567/photo/1":   "1234567",
-		"https://x.com/i/web/status/1885026028428681698":          "1885026028428681698",
-		"https://www.x.com/someone/statuses/99999":                "99999",
-		"https://x.com/karpathy":                                  "",
-		"https://example.com/karpathy/status/1885026028428681698": "",
+		"https://x.com/example/status/1234567890123456789":       "1234567890123456789",
+		"https://twitter.com/jack/status/20?s=46":                "20",
+		"https://mobile.twitter.com/a_b/status/1234567/photo/1":  "1234567",
+		"https://x.com/i/web/status/1234567890123456789":         "1234567890123456789",
+		"https://www.x.com/someone/statuses/99999":               "99999",
+		"https://x.com/example":                                  "",
+		"https://example.com/example/status/1234567890123456789": "",
 	} {
 		got, ok := XStatusID(raw)
 		if got != want || ok != (want != "") {

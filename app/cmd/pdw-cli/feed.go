@@ -105,7 +105,7 @@ READ FLAGS
 
 EXAMPLES
   pdw feed add --source hn --title "Show HN: ..." --url https://news.ycombinator.com/item?id=1
-  pdw feed add --source x-picks --url https://x.com/karpathy/status/1885026028428681698
+  pdw feed add --source x-picks --url https://x.com/example/status/1234567890123456789
   jq -c '{source:"muse-picks", items:.}' picks.json | pdw feed push --agent muse-picks
   pdw feed edit hn:1 --title "Better title" --clear image_url --reason "broken image"
   pdw feed history hn:1
