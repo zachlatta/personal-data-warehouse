@@ -584,31 +584,31 @@ def test_enrichment_schema_requires_speaker_turns() -> None:
 def test_transcript_corrections_reach_a_locally_assembled_transcript() -> None:
     """A long recording's verified spellings must land in its transcript.
 
-    The 2026-10-12 Musk Foundation meeting was assembled from raw segments, so
-    "Gemma Balajoti" (for Jehn Balajadia) survived even where the agent had
+    A 2026-10-12 meeting (names changed) was assembled from raw segments, so
+    "Gemma Exampel" (for Jenna Example) survived even where the agent had
     verified a spelling: it could only write it into evidence. Fixes are scoped
     to their segment, so a real Gemma in another segment is left alone.
     """
     result = apply_segment_preserving_transcript_fallback(
         recording={"transcript_text": "x" * 20_000},
         transcript_segments=[
-            {"segment_index": 0, "speaker_label": "A", "text": "I help while Gemma's out. Gemma Balajoti runs it."},
-            {"segment_index": 1, "speaker_label": "B", "text": "Gemma Boyer shipped a project."},
-            {"segment_index": 2, "speaker_label": "A", "text": "Lisa Seifert from AMD."},
+            {"segment_index": 0, "speaker_label": "A", "text": "I help while Gemma's out. Gemma Exampel runs it."},
+            {"segment_index": 1, "speaker_label": "B", "text": "Gemma Sample shipped a project."},
+            {"segment_index": 2, "speaker_label": "A", "text": "Robin Sampel from Acme."},
         ],
         result={
-            "participants": ["Yvonne Seo", "Zach Latta"],
+            "participants": ["Casey Example", "Zach Latta"],
             "speaker_map": [
-                {"speaker_label": "A", "speaker_name": "Yvonne Seo", "confidence": 0.95, "evidence": "e"},
+                {"speaker_label": "A", "speaker_name": "Casey Example", "confidence": 0.95, "evidence": "e"},
                 {"speaker_label": "B", "speaker_name": "Zach Latta", "confidence": 0.95, "evidence": "e"},
             ],
             "speaker_turns": [],
             "transcript_corrections": [
-                {"segment_index": 0, "original": "Gemma's", "corrected": "Jehn's", "evidence": "contact card"},
-                {"segment_index": 0, "original": "Gemma Balajoti", "corrected": "Jehn Balajadia", "evidence": "contact card"},
-                {"segment_index": 2, "original": "Lisa Seifert", "corrected": "Lisa Su", "evidence": "AMD correspondence"},
+                {"segment_index": 0, "original": "Gemma's", "corrected": "Jenna's", "evidence": "contact card"},
+                {"segment_index": 0, "original": "Gemma Exampel", "corrected": "Jenna Example", "evidence": "contact card"},
+                {"segment_index": 2, "original": "Robin Sampel", "corrected": "Robin Sample", "evidence": "Acme correspondence"},
                 {"segment_index": 2, "original": "not in the text", "corrected": "ignored", "evidence": "e"},
-                {"segment_index": 99, "original": "Gemma", "corrected": "Jehn", "evidence": "no such segment"},
+                {"segment_index": 99, "original": "Gemma", "corrected": "Jenna", "evidence": "no such segment"},
             ],
             "transcript": LOCAL_TRANSCRIPT_ASSEMBLY_SENTINEL,
             "evidence": [],
@@ -616,9 +616,9 @@ def test_transcript_corrections_reach_a_locally_assembled_transcript() -> None:
     )
 
     assert result["transcript"].splitlines() == [
-        "Yvonne Seo: I help while Jehn's out. Jehn Balajadia runs it.",
-        "Zach Latta: Gemma Boyer shipped a project.",
-        "Yvonne Seo: Lisa Su from AMD.",
+        "Casey Example: I help while Jenna's out. Jenna Example runs it.",
+        "Zach Latta: Gemma Sample shipped a project.",
+        "Casey Example: Robin Sample from Acme.",
     ]
 
 

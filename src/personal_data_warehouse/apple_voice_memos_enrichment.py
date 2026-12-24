@@ -2212,8 +2212,8 @@ def transcript_corrections_by_segment(result: Mapping[str, Any]) -> dict[int, li
 
     A long recording's transcript is assembled here from the raw diarized
     segments, so without these the agent's verified spellings reached only its
-    evidence: the 2026-10-12 Musk Foundation meeting kept "Gemma Balajoti" for
-    Jehn Balajadia and "Lisa Seifert" for Lisa Su although evidence named both.
+    evidence: a 2026-10-12 meeting kept "Gemma Exampel" for
+    Jenna Example (names changed) although evidence held the right spelling.
     Each fix is scoped to one segment, so a real Gemma elsewhere is untouched.
     """
     corrections: dict[int, list[tuple[str, str]]] = {}
@@ -2838,11 +2838,11 @@ def enrichment_schema() -> dict[str, Any]:
                         },
                         "original": {
                             "type": "string",
-                            "description": "Exact substring of that segment's text as transcribed, for example 'Gemma Balajoti'.",
+                            "description": "Exact substring of that segment's text as transcribed, for example 'Gemma Exampel'.",
                         },
                         "corrected": {
                             "type": "string",
-                            "description": "Replacement text, for example 'Jehn Balajadia'.",
+                            "description": "Replacement text, for example 'Jenna Example'.",
                         },
                         "evidence": {
                             "type": "string",
