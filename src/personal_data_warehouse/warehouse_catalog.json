@@ -5303,7 +5303,7 @@
     "apple_messages": {
       "ts": ["message_at"],
       "timestamp": ["message_at"],
-      "sent_at": ["message_at"],
+      "sent_at": [],
       "occurred_at": ["message_at"],
       "body": ["body_text"],
       "text": ["body_text"],
@@ -5312,7 +5312,7 @@
     "whatsapp_messages": {
       "ts": ["message_at"],
       "timestamp": ["message_at"],
-      "sent_at": ["message_at"],
+      "sent_at": [],
       "occurred_at": ["message_at"],
       "body": ["body_text"],
       "text": ["body_text"],
@@ -5329,7 +5329,7 @@
     "marts_messages_messages": {
       "ts": ["message_at"],
       "timestamp": ["message_at"],
-      "sent_at": ["message_at"],
+      "sent_at": [],
       "occurred_at": ["message_at"],
       "body": ["body_text"],
       "text": ["body_text"],
@@ -5359,7 +5359,7 @@
       "ts": ["recorded_at"],
       "timestamp": ["recorded_at"],
       "occurred_at": ["recorded_at"],
-      "transcript_text": ["transcript"]
+      "transcript_text": []
     },
     "finance_transactions": {
       "merchant_name": ["merchant"],
@@ -5406,7 +5406,7 @@
       "filename": ["source_filename"]
     },
     "marts_pipeline_health": {
-      "pipeline_name": ["pipeline"]
+      "pipeline_name": []
     }
   }
 }

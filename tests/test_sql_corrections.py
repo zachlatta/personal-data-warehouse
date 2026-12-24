@@ -41,6 +41,11 @@ def test_every_column_synonym_is_a_wrong_name_for_a_real_column(warehouse: Postg
     [
         ("slack_messages", "user_name", "username is the posting app's name, blank for most people"),
         ("gmail_messages", "sent_at", "internal_date is when Gmail received the message"),
+        ("marts_messages_messages", "sent_at", "an Android row's message_at is when the phone received it; its source keeps sent_at apart"),
+        ("apple_messages", "sent_at", "message_at is the deletion time on a deleted message"),
+        ("whatsapp_messages", "sent_at", "message_at is the edit or deletion time on an edited or deleted message"),
+        ("marts_voice_memos_recordings", "transcript_text", "transcript is the enriched text; transcript_text is the provider's own"),
+        ("marts_pipeline_health", "pipeline_name", "it could be the id (pipeline) or the display name (label)"),
         ("finance_transactions", "transaction_date", "posted_at is the posting date; the sources keep the purchase date"),
         ("marts_finance_transactions", "transaction_date", "posted_at is the posting date"),
         ("ai_conversation_events", "turn_index", "seq counts tool rows as well as turns"),

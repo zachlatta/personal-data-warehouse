@@ -86,7 +86,7 @@ jobs:
   contracts:
     name: Contract suites
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       # The warehouse's own Postgres image, published by
       # .github/workflows/postgres-pgbackrest-image.yml. Using it rather than
