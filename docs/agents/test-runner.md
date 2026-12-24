@@ -141,6 +141,53 @@ unset and sets `PDW_TEST_PG_PERSISTENT=1` (`PDW_TEST_PG_MAX_CONNECTIONS=400`), s
 same owned tmpfs Postgres, templates, and warm slots (and caches the content-addressed agent
 Docker image); only an explicitly configured `POSTGRES_DATABASE_URL` bypasses this machinery.
 
+## The live agent tests
+
+Two tests in `tests/test_agent_runner_live.py` (marker `subscription_agent`) send a small prompt
+to a real model from the real agent image. They get to the model one of two ways:
+
+- **A model gateway** (Codex only), when one is configured. The gateway holds and refreshes the
+  provider login; the test host holds only a token for the gateway.
+- **The Docker login volume**, otherwise: `uv run personal-data-warehouse-agent-auth login codex`.
+
+The gateway's address is private and its token is a credential, so neither is in this repository.
+Two settings name them, from the environment (or `.env`) or from
+`~/.config/pdw/live-agent-gateway.env`, which every worktree of one user shares. The environment
+wins:
+
+```bash
+PDW_TEST_AGENT_GATEWAY_BASE_URL=https://gateway.example.com/openai/v1
+PDW_TEST_AGENT_GATEWAY_TOKEN_FILE=~/.config/pdw/live-agent-gateway-token
+```
+
+The token file is a regular file owned by the user who runs the tests, mode exactly 0600, holding
+the token on one line and nothing else. Run them with
+`uv run pytest tests/test_agent_runner_live.py -m subscription_agent -rs`.
+
+| state | result |
+| --- | --- |
+| neither setting, no login | skipped, naming the login command and both settings |
+| the token setting or its file is absent | skipped, naming what is missing |
+| the token file exists but is loose, empty, a link or has no address with it | failed |
+| the token is set and the gateway refuses, breaks or cannot be reached | failed |
+
+Codex waits for an unreachable network without limit, so a gateway run is cut off after five
+minutes: `timed out after 300s` usually means the container cannot reach the gateway.
+
+Gateway mode exists only here: `agent_config_from_env` and `AgentResource` never set
+`AgentContainerConfig.gateway`, so production always uses its login volume. The runner mounts the
+token file read-only and runs the container as the file's owner (root without capabilities cannot
+read another user's 0600 file). The entrypoint puts the token in Codex's environment, and Codex is
+told to withhold that variable from the commands the model runs: without the exclusion, a plain
+`env` prints it into the run events. A command can still read the mounted file, so the runner also
+redacts the token from output and saved files, and fails the run that exposed it.
+
+**What a gateway run does not test:** staging the login, Codex refreshing it, and saving the
+refreshed login back, which every production run does. Those stay covered with fakes in
+`tests/test_agent_runner.py` and `tests/test_agent_gateway.py`. The gateway path itself is covered
+without a token by the `test_live_gateway_*` tests, which run the real image against
+`tests/agent_gateway_stub.py`.
+
 ## `bin/pytest-fast`
 
 `bin/pytest-fast [paths] [-- pytest args]` runs the tests whose recorded inputs changed since
