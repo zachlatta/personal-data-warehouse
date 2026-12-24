@@ -2924,7 +2924,7 @@ PRIORITY_BENCHMARK_RESULT_COLUMNS = (
     "sync_version",
 )
 
-# Contract C16, the answer benchmark (answer_benchmark.py). The questions and
+# The answer benchmark (answer_benchmark.py), a measurement. The questions and
 # the agent's answers are Zach's private data and live in private.*; the ops
 # row is one run's counts and percentiles, with no question text, and is
 # append-only (keyed by run_id) so marts_ops.answer_benchmark can show a trend.
@@ -3072,8 +3072,8 @@ AGENT_USAGE_DAILY_COLUMNS = (
 # One row per (ISO week, failure shape): the failed PDW calls agents made that
 # week, grouped by what went wrong -- a SQLSTATE plus its normalized message
 # (and the relations read, for a missing column or a timeout), or a pdw
-# subcommand the CLI does not have. Contract C17: each week's top three are
-# fixed in the guide or the CLI before the next week.
+# subcommand the CLI does not have. A measurement: the aim is that each week's
+# top three are fixed in the guide or the CLI before the next week.
 AGENT_FAILURE_SHAPE_COLUMNS = (
     "week_start",
     "shape",

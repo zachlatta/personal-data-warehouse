@@ -2,7 +2,7 @@
 
 The rules for the guide itself (where it lives, its byte caps, what its tests enforce) are
 in [AGENTS.md](../../AGENTS.md#the-agent-guide). This file keeps the measurements behind
-them, and how contract C17's failures are found and fixed.
+them, and how failed agent calls are found and fixed.
 
 ## Why the brief is the default
 
@@ -37,9 +37,10 @@ of a fortnight's searches in `search_invalid_or_failed_priority`.
 
 ## Finding and fixing stumbles
 
-Contract C17 says agents do not stumble: SQL-error sessions under 10%, calls to commands that
-do not exist near zero, and each week's top three failure shapes fixed in the guide or the
-CLI before the next week.
+A stumble is an agent's failed call to PDW. This is a measurement: C17 was withdrawn as a
+contract. The aim is calls to commands that do not exist near zero, and each week's
+top three failure shapes fixed in the guide or the CLI before the next week. The SQL-error
+session share (under 10%) is still graded, as part of contract C3.
 
 **The measurement.** The daily `agent_usage` asset reads every PDW call agents made from
 their transcripts (`marts_ai_conversations.events`) and writes two things:
@@ -112,8 +113,8 @@ their transcripts (`marts_ai_conversations.events`) and writes two things:
   `invalid_input (http 400): unknown field` (`airtable__list_schema unknown field
   "base_id"`); in the week of 2026-11-30 `intelligence__query unknown field "sql"` alone
   was 100 sessions. These are not SQL-error sessions. A top-three shape reads
-  `attention`. One that was also top three the week before reads `failing`, and that is
-  what `scripts/contract_audit.py` grades as C17, on the last complete week.
+  `attention`. One that was also top three the week before reads `failing`. Read it on the
+  last complete week; no contract grades it.
 
 - `marts_ops.agent_usage_daily`: the same sessions, graded by the same SQL, counted by agent
   source and by the UTC day of the session's first PDW read. It carries no target and no

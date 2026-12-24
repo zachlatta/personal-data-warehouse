@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
@@ -650,7 +651,7 @@ def test_c7_grades_whether_health_is_inspectable_not_whether_it_is_good(
 ) -> None:
     """C7 is "health is inspectable": a source that is down and SAYS so is the
     contract working. Down sources are graded by their own contracts (C11,
-    S1-S3); C7 reports them as evidence only."""
+    S1-S6); C7 reports them as evidence only."""
     monkeypatch.setattr(contract_audit, "pdw_sql", _c7_sql(_c7_healthy()))
     verdict = contract_audit.c7_pipeline_health()
     assert verdict.status == contract_audit.GREEN, verdict.evidence
@@ -945,83 +946,329 @@ def test_s2_withholds_green_when_landing_speed_cannot_be_read(monkeypatch: pytes
     assert "voice_memo_landing_health" in verdict.evidence
 
 
-def _c17_sql(usage: list[dict] | None, week: list[dict] | None) -> Callable[..., list[dict] | None]:
-    def fake(intent: str, sql: str, **_: object) -> list[dict] | None:
-        return usage if "marts_ops.agent_usage" in sql else week
-    return fake
+# --- the contracts Zach added on 2026-12-24 ------------------------------------
 
 
-def _c17_usage(rate: float) -> list[dict]:
-    return [{"status": "ok", "sql_error_session_rate": rate, "invented_calls": 0, "window_days": 14, "pdw_sessions": 400}]
+def _answers(replies: dict[str, object]) -> Callable[..., object]:
+    """A pdw_sql that answers by intent; an intent not listed could not be read."""
+    return lambda intent, sql, **_: replies.get(intent)
 
 
-def _c17_shape(rank: int, shape: str, *, kind: str = "sql_error", calls: int = 1, status: str = "attention") -> dict:
-    return {"week_start": "2026-10-19", "rank": rank, "shape": shape, "kind": kind,
-            "sessions": 10 - rank, "failed_calls": calls, "status": status}
+def test_c16_and_c17_are_no_longer_contracts() -> None:
+    """C16 and C17 are withdrawn as contracts; their measurements stay."""
+    graded = {check.__name__.split("_")[0].upper() for check in contract_audit.CHECKS}
+    stated = set(re.findall(r"\*\*([CS]\d+) —", contract_audit.AGENTS_MD.read_text(encoding="utf-8")))
+    assert not {"C16", "C17"} & (graded | stated)
+    # The numbers are retired: nothing takes them, and every check is stated.
+    assert graded == stated
 
 
-@pytest.mark.parametrize(
-    ("rate", "week", "expected"),
-    [
-        # Under 10% SQL-error sessions, no invented commands, nothing left over.
-        (0.05, [_c17_shape(1, '42703 column "id" does not exist on base_gmail.messages')], contract_audit.GREEN),
-        (0.05, [], contract_audit.GREEN),
-        (0.12, [], contract_audit.YELLOW),
-        (0.246, [], contract_audit.RED),
-        # "Near 0" invented calls: more than five in a complete week is yellow.
-        (0.05, [_c17_shape(1, "pdw query", kind="invented", calls=6)], contract_audit.YELLOW),
-        # A top-three shape that was also top three the week before was not fixed.
-        (0.05, [_c17_shape(1, "57014 canceling statement due to statement timeout", status="failing")],
-         contract_audit.YELLOW),
-    ],
+def test_not_graded_ranks_between_green_and_yellow() -> None:
+    a = contract_audit
+    assert a.worst([a.GREEN, a.NOT_GRADED]) == a.NOT_GRADED
+    assert a.worst([a.NOT_GRADED, a.YELLOW]) == a.YELLOW
+    assert a.worst([a.NOT_GRADED, a.RED]) == a.RED
+
+
+def test_an_audit_with_an_ungraded_contract_does_not_exit_green(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(contract_audit, "CHECKS", [contract_audit.c24_reviewable_requests])
+    assert contract_audit.main([]) == 1
+    assert "overall: NOT GRADED" in capsys.readouterr().out
+
+
+def test_c24_is_not_graded_and_names_what_is_missing() -> None:
+    verdict = contract_audit.c24_reviewable_requests()
+    assert (verdict.contract, verdict.status) == ("C24", contract_audit.NOT_GRADED)
+    assert "missing" in verdict.evidence
+
+
+NEW_SQL_CHECKS = (
+    "c23_permission", "c25_approved_happens_once", "c26_phone_alerts", "c28_screen_captures",
+    "c29_archive", "c30_everything_through_pdw", "c32_enrichment",
+    "s4_mail_calendar_contacts", "s5_texts_calls_voicemails", "s6_photos",
 )
-def test_c17_grades_error_sessions_invented_calls_and_unfixed_top_failures(
-    monkeypatch: pytest.MonkeyPatch, rate: float, week: list[dict], expected: str
-) -> None:
-    monkeypatch.setattr(contract_audit, "pdw_sql", _c17_sql(_c17_usage(rate), week))
-    verdict = contract_audit.c17_agents_do_not_stumble()
-    assert verdict.status == expected, verdict.evidence
-    for row in week:
-        assert row["shape"] in verdict.evidence
 
 
-def test_c17_is_not_green_without_its_measurements(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(contract_audit, "pdw_sql", _c17_sql(None, []))
-    assert contract_audit.c17_agents_do_not_stumble().status != contract_audit.GREEN
-    monkeypatch.setattr(contract_audit, "pdw_sql", _c17_sql(_c17_usage(0.01), None))
-    assert contract_audit.c17_agents_do_not_stumble().status != contract_audit.GREEN
-    stale = [{**_c17_usage(0.01)[0], "status": "unknown"}]
-    monkeypatch.setattr(contract_audit, "pdw_sql", _c17_sql(stale, []))
-    assert contract_audit.c17_agents_do_not_stumble().status == contract_audit.YELLOW
+@pytest.mark.parametrize("name", NEW_SQL_CHECKS)
+@pytest.mark.parametrize("rows", [None, []])
+def test_a_new_check_is_never_green_without_evidence(monkeypatch, name: str, rows: list | None) -> None:
+    monkeypatch.setattr(contract_audit, "pdw_sql", lambda intent, sql, **_: rows)
+    verdict = getattr(contract_audit, name)()
+    assert verdict.contract == name.split("_")[0].upper()
+    assert verdict.status == contract_audit.YELLOW, verdict.evidence
+    assert "could not read" in verdict.evidence
 
 
-def _c16_row(**overrides: object) -> dict[str, object]:
-    row: dict[str, object] = {
-        "status": "ok", "provider": "codex", "model": "gpt-6.1-sol", "questions": 50,
-        "correct": 46, "correct_rate": "0.920", "source_correct_rate": "0.880",
-        "contaminated": 0, "errors": 0, "elapsed_p50_ms": 41000, "pdw_calls_p50": 4,
-        "proxy_drops": 12, "collected_at": "2026-10-27T06:40:00Z",
+@pytest.mark.parametrize(("untraced", "expected"), [(0, "not graded"), (1, "red")])
+def test_c23_traces_every_executed_change_to_a_grant(monkeypatch, untraced: int, expected: str) -> None:
+    monkeypatch.setattr(contract_audit, "pdw_sql", _answers({"executed changes and their grants": [
+        {"requests": 9, "human": 6, "granted": 3 - untraced, "untraced": untraced}]}))
+    verdict = contract_audit.c23_permission()
+    assert verdict.status == expected
+    # A clean ledger is not proof: connected tools write without passing it.
+    assert "outside" in verdict.evidence
+
+
+def _outcomes(**overrides: int) -> list[dict]:
+    return [{"approved": 12, "done": 12, "failed": 0, "twice": 0, "waiting": 0, "cancelled": 0,
+             "scheduled": 0, "other": 0, "replies": 3, "detached": 0, **overrides}]
+
+
+@pytest.mark.parametrize(("overrides", "expected"), [
+    ({}, "green"),
+    ({"done": 11, "scheduled": 1}, "green"),
+    ({"done": 11, "failed": 1}, "red"),
+    ({"twice": 1}, "red"),
+    ({"detached": 1}, "red"),
+    ({"done": 11, "waiting": 1}, "red"),
+    ({"done": 11, "other": 1}, "yellow"),
+    # Nothing approved this week proves nothing.
+    ({"approved": 0, "done": 0, "replies": 0}, "not graded"),
+])
+def test_c25_grades_what_became_of_each_approval(monkeypatch, overrides: dict, expected: str) -> None:
+    monkeypatch.setattr(contract_audit, "pdw_sql", _answers({"approved request outcomes": _outcomes(**overrides)}))
+    assert contract_audit.c25_approved_happens_once().status == expected
+
+
+@pytest.mark.parametrize(("health", "week", "expected"), [
+    ({}, {}, "not graded"),
+    ({"android_missing_24h": 2, "status": "attention"}, {}, "red"),
+    ({}, {"twice": 1}, "red"),
+    ({"status": "failing"}, {}, "red"),
+    ({"status": "paused"}, {}, "yellow"),
+    # Accepted, but no phone row carries its id: unproven, so not clean.
+    ({}, {"seen": 7}, "yellow"),
+    ({}, {"sent": 0, "seen": 0}, "yellow"),
+])
+def test_c26_compares_alerts_sent_with_what_the_phone_recorded(monkeypatch, health, week, expected) -> None:
+    monkeypatch.setattr(contract_audit, "pdw_sql", _answers({
+        "phone alert health": [{"status": "ok", "android_accepted_24h": 4, "android_missing_24h": 0, **health}],
+        "alerts sent and recorded": [{"sent": 9, "seen": 9, "twice": 0, "repeated": 0, **week}],
+    }))
+    assert contract_audit.c26_phone_alerts().status == expected
+
+
+def _repo(tmp_path: Path, files: dict[str, str]) -> Path:
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-c", "user.name=Example", "-c", "user.email=example@example.com", *args],
+                       cwd=tmp_path, check=True, capture_output=True)
+    git("init", "-q")
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "example")
+    return tmp_path
+
+
+def test_c27_finds_a_credential_without_printing_it(tmp_path: Path) -> None:
+    # Built here so this file never holds a credential-shaped literal.
+    secret = "ghp_" + "a1B2" * 9
+    repo = _repo(tmp_path, {"src/app.py": f"KEY = '{secret}'\n"})
+    verdict = contract_audit.c27_public_repo(repo)
+    assert verdict.status == contract_audit.RED
+    assert "src/app.py" in verdict.evidence and "github" in verdict.evidence
+    assert secret not in verdict.evidence
+
+
+def test_c27_finds_a_credential_a_later_commit_removed(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, {"src/app.py": "KEY = '" + "ghp_" + "a1B2" * 9 + "'\n"})
+    (repo / "src/app.py").write_text("KEY = ''\n", encoding="utf-8")
+    subprocess.run(["git", "-c", "user.name=Example", "-c", "user.email=example@example.com",
+                    "commit", "-qam", "remove"], cwd=repo, check=True, capture_output=True)
+    verdict = contract_audit.c27_public_repo(repo)
+    assert verdict.status == contract_audit.RED
+    assert "commits" in verdict.evidence
+
+
+def test_c27_clean_scan_is_not_graded_because_names_need_a_reader(tmp_path: Path) -> None:
+    # A fake key in a test file is named, not counted as a leak.
+    repo = _repo(tmp_path, {"src/app.py": "KEY = ''\n", "tests/test_app.py": "K = '" + "ghp_" + "a1B2" * 9 + "'\n"})
+    verdict = contract_audit.c27_public_repo(repo)
+    assert verdict.status == contract_audit.NOT_GRADED
+    assert "tests/test_app.py" in verdict.evidence and "names" in verdict.evidence
+
+
+def test_c27_withholds_a_verdict_outside_a_repository(tmp_path: Path) -> None:
+    assert contract_audit.c27_public_repo(tmp_path).status == contract_audit.YELLOW
+
+
+@pytest.mark.parametrize(("row", "masked", "expected"), [
+    ({}, {}, "not graded"),
+    ({"incognito": 1}, {}, "red"),
+    ({}, {"secrets": 1}, "red"),
+    ({"unread": 200}, {}, "yellow"),
+    ({"frames": 0}, {}, "yellow"),
+    ({}, {"events": 0}, "yellow"),
+])
+def test_c28_grades_what_the_weeks_frames_show(monkeypatch, row: dict, masked: dict, expected: str) -> None:
+    monkeypatch.setattr(contract_audit, "pdw_sql", _answers({
+        "screen capture readings": [{"frames": 1000, "unread": 0, "incognito": 0, **row}],
+        "masked screen text": [{"events": 1000, "secrets": 0, **masked}]}))
+    assert contract_audit.c28_screen_captures().status == expected
+
+
+def test_c28_looks_for_masks_where_the_masking_happens(monkeypatch) -> None:
+    """The stored reading is never masked, so a search for markers there is
+    always zero; the first version of this check read it and could not fail."""
+    from personal_data_warehouse.card_redaction import redact
+
+    asked: dict[str, str] = {}
+    monkeypatch.setattr(contract_audit, "pdw_sql", lambda intent, sql, **_: asked.update({intent: sql}))
+    contract_audit.c28_screen_captures()
+    query = asked["masked screen text"]
+    assert "timeline.events" in query and "descriptions" not in query
+    patterns = re.findall(r"~ '([^']+)'", query)
+    # Built here so this file holds no credential- or card-shaped literal.
+    for shown in ("key ghp_" + "a1B2" * 9, "card 4111 " + "1111 " * 3 + "exp 12/30"):
+        assert any(re.search(pattern, redact(shown)) for pattern in patterns), redact(shown)[:20]
+
+
+@pytest.mark.parametrize(("remote", "stored", "expected"), [
+    ([], 90, "not graded"),
+    ([{"source": "slack"}], 90, "red"),
+    ([], 0, "red"),
+])
+def test_c29_is_red_when_a_source_keeps_no_original_files(monkeypatch, remote, stored, expected) -> None:
+    monkeypatch.setattr(contract_audit, "pdw_sql", _answers({
+        "stored attachment files": [{"source": "example", "files": 100, "stored": stored}],
+        "slack file bytes": remote,
+    }))
+    verdict = contract_audit.c29_archive()
+    assert verdict.status == expected
+    assert "example" in verdict.evidence and "oldest" in verdict.evidence
+
+
+@pytest.mark.parametrize(("status", "expected"), [
+    ("ok", "not graded"), ("paused", "not graded"), ("attention", "yellow"), ("unknown", "yellow"), ("failing", "red"),
+])
+def test_c30_grades_connected_tools_but_not_separate_logins(monkeypatch, status: str, expected: str) -> None:
+    monkeypatch.setattr(contract_audit, "pdw_sql", _answers({"connected tools": [
+        {"connection": "example_a", "status": "ok"}, {"connection": "example_b", "status": status}]}))
+    verdict = contract_audit.c30_everything_through_pdw()
+    assert verdict.status == expected
+    assert "login" in verdict.evidence
+
+
+@pytest.mark.parametrize(("seconds", "expected"), [(28.0, "not graded"), (31.0, "red"), (1500.0, "red"), (None, "yellow")])
+def test_c31_grades_the_latest_full_run_on_github(monkeypatch, seconds: float | None, expected: str) -> None:
+    monkeypatch.setattr(contract_audit, "latest_github_suite_run",
+                        lambda: None if seconds is None else (seconds, "abc12345", "2026-12-01T00:00:00Z"))
+    verdict = contract_audit.c31_fast_test_suite()
+    assert verdict.status == expected
+    if seconds is not None:
+        assert "local" in verdict.evidence
+
+
+def test_c31_times_the_test_step_of_the_newest_run(monkeypatch) -> None:
+    pages = {
+        "runs?": {"workflow_runs": [{"id": 7, "head_sha": "abc12345def", "conclusion": "success"}]},
+        "runs/7/jobs": {"jobs": [
+            {"name": "Lint", "steps": [{"name": "Ruff"}]},
+            {"name": "Contract suites", "steps": [{"name": "Test suite", "conclusion": "success",
+             "started_at": "2026-12-01T00:00:00Z", "completed_at": "2026-12-01T00:00:25Z"}]}]},
     }
-    row.update(overrides)
-    return row
+    monkeypatch.setattr(contract_audit, "_github_json",
+                        lambda path: next(page for part, page in pages.items() if part in path))
+    assert contract_audit.latest_github_suite_run() == (25.0, "abc12345", "2026-12-01T00:00:25Z")
+    monkeypatch.setattr(contract_audit, "_github_json", lambda path: None)
+    assert contract_audit.latest_github_suite_run() is None
 
 
-@pytest.mark.parametrize(
-    ("status", "expected"),
-    [("ok", "green"), ("attention", "yellow"), ("failing", "red"), ("no_data", "yellow"), ("unexpected", "yellow")],
-)
-def test_c16_grades_the_answer_benchmark_status(
-    monkeypatch: pytest.MonkeyPatch, status: str, expected: str
-) -> None:
-    monkeypatch.setattr(contract_audit, "pdw_sql", lambda intent, sql, **_: [_c16_row(status=status)])
-    verdict = contract_audit.c16_answer_benchmark()
-    assert (verdict.contract, verdict.status) == ("C16", expected)
-    if status not in {"no_data"}:
-        assert "46/50 correct" in verdict.evidence and "12 rows hidden" in verdict.evidence
+def test_c31_step_name_is_the_workflows() -> None:
+    workflow = (contract_audit.REPO_ROOT / ".github/workflows" / contract_audit.SUITE_WORKFLOW).read_text(encoding="utf-8")
+    assert f"- name: {contract_audit.SUITE_STEP}\n        run: uv run pytest" in workflow
 
 
-def test_c16_cannot_be_green_without_the_mart(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(contract_audit, "pdw_sql", lambda intent, sql, **_: None)
-    verdict = contract_audit.c16_answer_benchmark()
-    assert verdict.status == contract_audit.YELLOW
-    assert "marts_ops.answer_benchmark" in verdict.evidence
+@pytest.mark.parametrize(("transcripts", "agent_runs", "frames", "expected"), [
+    (0, 0, 0, "not graded"), (1, 0, 0, "red"), (0, 1, 0, "red"), (0, 0, 1, "red"),
+])
+def test_c32_is_red_when_the_same_content_was_paid_for_twice(monkeypatch, transcripts, agent_runs, frames, expected) -> None:
+    monkeypatch.setattr(contract_audit, "pdw_sql", _answers({
+        "transcriptions paid for twice": [{"contents": 20, "twice": transcripts}],
+        "enrichment runs paid for twice": [
+            {"task_type": "example_enrichment", "contents": 30, "twice": agent_runs}],
+        "screen frames paid for twice": [{"contents": 40, "twice": frames}],
+    }))
+    verdict = contract_audit.c32_enrichment()
+    assert verdict.status == expected
+    assert "names" in verdict.evidence
+
+
+def _sources(names: Sequence[str], **overrides: dict) -> list[dict]:
+    return [{"pipeline": name, "status": "ok", "sla_detector": "marts_ops.source_upstream_health",
+             "sla_detector_status": "ok", "sla_exemption": "", **overrides.get(name, {})} for name in names]
+
+
+GOOGLE_SCOPES = [
+    {"pipeline": pipeline, "scope": f"{account}{suffix}"}
+    for account in ("a@example.com", "b@example.com")
+    for pipeline, suffix in (("gmail", ""), ("google_calendar", "/primary"), ("google_contacts", ""))
+]
+
+
+@pytest.mark.parametrize(("name", "pipelines"), [
+    ("s4_mail_calendar_contacts", contract_audit.MAIL_PIPELINES),
+    ("s5_texts_calls_voicemails", contract_audit.PHONE_PIPELINES),
+])
+@pytest.mark.parametrize(("change", "expected"), [
+    ({}, "green"),
+    ({"sla_detector_status": "quiet"}, "green"),
+    ({"sla_detector_status": "late"}, "yellow"),
+    ({"sla_detector_status": "away"}, "yellow"),
+    ({"sla_detector_status": None}, "yellow"),
+    ({"status": "late"}, "yellow"),
+    ({"sla_detector_status": "failing"}, "red"),
+    ({"status": "failing"}, "red"),
+])
+def test_source_contracts_follow_each_sources_own_detector(monkeypatch, name, pipelines, change, expected) -> None:
+    rows = _sources(pipelines, **{pipelines[-1]: change})
+    monkeypatch.setattr(contract_audit, "pdw_sql", _answers(
+        {"source currency": rows, "google accounts observed": GOOGLE_SCOPES}))
+    verdict = getattr(contract_audit, name)()
+    if name.startswith("s5") and expected == "green":
+        # Nothing syncs the phone's call log, so S5 cannot be proved green.
+        expected = contract_audit.NOT_GRADED
+        assert "call log" in verdict.evidence
+    assert verdict.status == expected, verdict.evidence
+    if expected in ("yellow", "red"):
+        assert pipelines[-1] in verdict.evidence
+
+
+@pytest.mark.parametrize("name", ["s4_mail_calendar_contacts", "s5_texts_calls_voicemails", "s6_photos"])
+def test_a_source_that_vanished_from_the_health_mart_is_red(monkeypatch, name: str) -> None:
+    pipelines = {"s4": contract_audit.MAIL_PIPELINES, "s5": contract_audit.PHONE_PIPELINES,
+                 "s6": contract_audit.PHOTO_PIPELINES}[name[:2]]
+    monkeypatch.setattr(contract_audit, "pdw_sql", _answers({
+        "source currency": _sources(pipelines[1:]), "google accounts observed": GOOGLE_SCOPES,
+        "photo originals": [{"files": 10, "without_bytes": 0}]}))
+    verdict = getattr(contract_audit, name)()
+    assert verdict.status == contract_audit.RED
+    assert pipelines[0] in verdict.evidence
+
+
+def test_s4_wants_every_google_account_in_all_three_sources(monkeypatch) -> None:
+    monkeypatch.setattr(contract_audit, "pdw_sql", _answers({
+        "source currency": _sources(contract_audit.MAIL_PIPELINES), "google accounts observed": GOOGLE_SCOPES[:-1]}))
+    verdict = contract_audit.s4_mail_calendar_contacts()
+    assert verdict.status == contract_audit.RED
+    assert "google_contacts" in verdict.evidence
+
+
+@pytest.mark.parametrize(("exempt", "without_bytes", "expected"), [
+    (False, 0, "green"), (True, 0, "not graded"), (False, 1, "red"),
+])
+def test_s6_wants_the_originals_and_a_comparison_with_each_device(monkeypatch, exempt, without_bytes, expected) -> None:
+    change = {"sla_detector": None, "sla_detector_status": None, "sla_exemption": "no upstream"} if exempt else {}
+    monkeypatch.setattr(contract_audit, "pdw_sql", _answers({
+        "source currency": _sources(contract_audit.PHOTO_PIPELINES, **{contract_audit.PHOTO_PIPELINES[-1]: change}),
+        "photo originals": [{"files": 10, "without_bytes": without_bytes}]}))
+    assert contract_audit.s6_photos().status == expected
+
+
+def test_source_contracts_name_real_pipelines() -> None:
+    from personal_data_warehouse.pipeline_health import PIPELINES
+
+    known = {pipeline.id for pipeline in PIPELINES}
+    named = {*contract_audit.MAIL_PIPELINES, *contract_audit.PHONE_PIPELINES, *contract_audit.PHOTO_PIPELINES}
+    assert named <= known, named - known

@@ -86,14 +86,16 @@ Python ensure creates the timestamp index and `marts_ops.script_runs` daily
 summary grouped by outcome. It also grants query access through the normal catalog policy. The
 view is available after that ensure cycle. Existing collectors expand run
 telemetry linked by run id into inner operations, without counting the outer
-composition request as a second read. Failed executions also enter C17's shape
-report. The benchmark proxy forwards source restrictions to the broker, where
+composition request as a second read. Failed executions also enter the failure-shape
+report (`marts_ops.agent_top_failures`). The benchmark proxy forwards source
+restrictions to the broker, where
 they apply before projection; its grade records inner-read counts in the trace.
 As with existing benchmark SQL, text-only projections with no source coordinates
 still need the benchmark's contamination markers.
 
 After seven days, inspect daily successful/failed runs, latency, inner operations,
-bytes, truncation and failures in the new view, then C3/C17 rates and C16 answer
-quality. Compare outer round trips with inner reads; a script can reduce the
+bytes, truncation and failures in the new view, then C3's rates, the failure
+shapes and the answer benchmark. Compare outer round trips with inner reads; a
+script can reduce the
 former without reducing database work. The pilot has no opt-in client filter.
 If removed, remove the tool, CLI command, engine, telemetry and guide together.

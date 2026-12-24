@@ -2111,7 +2111,7 @@ PIPELINES: tuple[Pipeline, ...] = (
     ),
     Pipeline(
         id="answer_benchmark",
-        label="Answer benchmark (contract C16)",
+        label="Answer benchmark",
         kind="internal",
         cadence="weekly Tuesday 06:17 UTC",
         transport="managed agent with only pdw → app /api/tools → ops.answer_benchmark_runs",

@@ -1057,7 +1057,7 @@ func TestAuditSQLHints(t *testing.T) {
 	}
 }
 
-// C17, the week to 2026-11-30: a missing relation whose schema had no close
+// The week to 2026-11-30: a missing relation whose schema had no close
 // name, or did not exist, was answered with the bare "no such relation" (or
 // with "connected warehouses go through pdw call") although the catalog held
 // the relation one schema over. Each case below recurred in real sessions.

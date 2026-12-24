@@ -4,7 +4,10 @@ The 2026-08-26 audit was a day of agents reading health views, timing searches
 and grepping the repo. This is that audit as a command, so "are we still
 green" is a question with a cheap, repeatable answer instead of a re-audit.
 Every verdict cites the numbers it was made from; a contract whose evidence is
-unavailable reads yellow with the reason, never green by default.
+unavailable reads yellow with the reason, never green by default. A contract
+with a part nothing readable measures reads "not graded" and names what is
+missing: the part that is measured can still turn it yellow or red, but never
+green.
 
 Run from a machine with `pdw` logged in:
 
@@ -12,8 +15,8 @@ Run from a machine with `pdw` logged in:
     uv run python scripts/contract_audit.py --json     # machine-readable
 
 Repo-side checks (registry exemptions, test names) read this checkout; live
-checks go through `pdw sql --output json` against the read-only query role, so
-nothing here can write.
+checks go through `pdw sql --output json` against the read-only query role (C31
+reads GitHub's public API), so nothing here can write.
 """
 
 from __future__ import annotations
@@ -24,12 +27,16 @@ import re
 import statistics
 import subprocess
 import sys
+import urllib.request
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
-from personal_data_warehouse.agent_usage import AGENT_TOP_FAILURES, SQL_ERROR_SESSION_CEILING
+from personal_data_warehouse.credential_redaction import credential_kinds
 from personal_data_warehouse.postgres import EXACT_CUT_SHARE_ATTENTION
 from personal_data_warehouse.search_benchmark import (
     ATTENTION_PRIORITIES,
@@ -46,6 +53,8 @@ from personal_data_warehouse.search_benchmark_runner import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 GREEN, YELLOW, RED = "green", "yellow", "red"
+#: No readable surface measures (all of) it. Better than yellow, never green.
+NOT_GRADED = "not graded"
 
 #: The search latency the goal set for the tool, end to end through the CLI.
 SEARCH_P50_TARGET_SECONDS = LATENCY_P50_TARGET_MS / 1000
@@ -88,7 +97,7 @@ def pdw_sql(intent: str, sql: str, *, timeout: float = 75.0) -> list[dict] | Non
 
 
 def worst(statuses: list[str]) -> str:
-    order = {RED: 2, YELLOW: 1, GREEN: 0}
+    order = {RED: 3, YELLOW: 2, NOT_GRADED: 1, GREEN: 0}
     return max(statuses, key=lambda s: order[s]) if statuses else YELLOW
 
 
@@ -135,6 +144,13 @@ def _validated_search_probe(
     if result.fallback_reason:
         return None, "fallback"
     return result.elapsed_seconds, ""
+
+
+def _graded(contract: str, title: str, statuses: Sequence[str], evidence: str, missing: str = "") -> Verdict:
+    """The worst measured status, held below green while a part is unmeasured."""
+    if missing:
+        return Verdict(contract, title, worst([*statuses, NOT_GRADED]), f"{evidence}; not graded, missing: {missing}")
+    return Verdict(contract, title, worst([*statuses]), evidence)
 
 
 # --- contracts ----------------------------------------------------------------
@@ -200,46 +216,6 @@ def c3_agents_start_at_timeline() -> Verdict:
           f"first-move rates)")
     status = {"ok": GREEN, "attention": YELLOW}.get(str(r["status"]), YELLOW)
     return Verdict("C3", title, status, ev)
-
-
-#: C17's floor for "calls to invented commands near 0", per complete week, and
-#: the SQL-error session share that reads red rather than yellow (twice C3's
-#: ceiling; it was 24.6% over the fortnight to 2026-10-27).
-C17_INVENTED_CALLS_PER_WEEK = 5
-C17_SQL_ERROR_RED = 2 * SQL_ERROR_SESSION_CEILING
-
-
-def c17_agents_do_not_stumble() -> Verdict:
-    title = "agents do not stumble"
-    usage = pdw_sql("agent usage", "SELECT status, sql_error_session_rate, invented_calls, window_days, pdw_sessions FROM marts_ops.agent_usage WHERE source = 'all'")
-    if not usage:
-        return _unavailable("C17", title, "marts_ops.agent_usage (has the daily asset run?)")
-    # Graded on the last COMPLETE ISO week: the current one is partial.
-    week = pdw_sql("top failures", """
-        SELECT week_start, rank, shape, kind, sessions, failed_calls, status
-        FROM marts_ops.agent_top_failures
-        WHERE week_start = (date_trunc('week', now()) - interval '7 days')::date
-        ORDER BY rank LIMIT 500""")
-    if week is None:
-        return _unavailable("C17", title, "marts_ops.agent_top_failures")
-    u = usage[0]
-    rate = float(u["sql_error_session_rate"] or 0)
-    invented = sum(int(r["failed_calls"] or 0) for r in week if r["kind"] == "invented")
-    top = [r for r in week if int(r["rank"]) <= AGENT_TOP_FAILURES]
-    repeated = [r["shape"] for r in top if r["status"] == "failing"]
-    week_label = week[0]["week_start"] if week else "last week"
-    ev = (f"SQL-error sessions {rate:.3f} over {u['pdw_sessions']} PDW sessions ({u['window_days']} days); "
-          f"week of {week_label}: {invented} invented calls; top {AGENT_TOP_FAILURES}: "
-          + ("; ".join(f"{r['shape']} ({r['sessions']} sessions)" for r in top) or "none"))
-    if repeated:
-        ev += f"; still top {AGENT_TOP_FAILURES} from the week before: {repeated}"
-    if str(u["status"]) == "unknown":
-        return Verdict("C17", title, YELLOW, "agent usage snapshot is stale; " + ev)
-    if rate >= C17_SQL_ERROR_RED:
-        return Verdict("C17", title, RED, ev)
-    if rate >= SQL_ERROR_SESSION_CEILING or invented > C17_INVENTED_CALLS_PER_WEEK or repeated:
-        return Verdict("C17", title, YELLOW, ev)
-    return Verdict("C17", title, GREEN, ev)
 
 
 def _checksum_verdict() -> dict | None:
@@ -471,7 +447,7 @@ def c7_pipeline_health() -> Verdict:
     """Health is INSPECTABLE: every level readable, current, and able to say why.
 
     A source that is down and says so on /pipelines is this contract working;
-    whether that source is healthy is graded by its own contract (C11, S1-S3).
+    whether that source is healthy is graded by its own contract (C11, S1-S6).
     Until 2026-09-30 this check graded the data state, so a ChatGPT token about
     to expire read C7 red while every health surface was doing its job.
     """
@@ -536,7 +512,7 @@ def c7_pipeline_health() -> Verdict:
         f"{len(pipelines)} pipelines, {results['table_freshness'][0]['n']} tables, "
         f"{adapters.get('n', 0)} adapters, {results['collation_health'][0]['n']} collation rows readable"
         f"; {'; '.join(problems) if problems else 'every non-ok mart names its cause'}"
-        f"; current state (graded by C11/S1-S3, not here): {down or 'all ok'}"
+        f"; current state (graded by C11/S1-S6, not here): {down or 'all ok'}"
     )
     return Verdict("C7", title, worst(grades), evidence)
 
@@ -986,38 +962,476 @@ def c12_future_developers() -> Verdict:
     return Verdict("C12", title, worst(grades), evidence)
 
 
-def c16_answer_benchmark() -> Verdict:
-    """C16: a fresh agent with only PDW answers Zach's real past questions right.
+def _n(row: dict, key: str) -> int:
+    return int(row.get(key) or 0)
 
-    Graded from the latest run in marts_ops.answer_benchmark: green only when
-    every target holds on a fresh run, red when it is failing, and yellow for
-    below target, a contaminated answer, an errored question, or no fresh run.
-    """
-    title = "answers are right (answer benchmark)"
-    rows = pdw_sql(
-        "answer benchmark",
-        "SELECT status, provider, model, questions, correct, correct_rate, source_correct_rate, "
-        "contaminated, errors, elapsed_p50_ms, pdw_calls_p50, proxy_drops, collected_at "
-        "FROM marts_ops.answer_benchmark",
-    )
+
+def c23_permission() -> Verdict:
+    """Every change PDW executed this week traces to a person's approval, or to
+    a policy or approval token that person granted."""
+    title = "nothing changes in Zach's accounts without his permission"
+    # `pdw` approves only a policy change it proved narrows an existing limit.
+    rows = pdw_sql("executed changes and their grants", """
+        SELECT count(*) AS requests,
+               count(*) FILTER (WHERE 'human' = ANY (g.grants)) AS human,
+               count(*) FILTER (WHERE g.grants <> '{}' AND NOT 'human' = ANY (g.grants)) AS granted,
+               count(*) FILTER (WHERE g.grants = '{}') AS untraced
+        FROM (SELECT DISTINCT request_id FROM ops.upstream_mutation_operations
+              WHERE executed_at > now() - interval '7 days') r
+        CROSS JOIN LATERAL (
+            SELECT coalesce(array_agg(DISTINCT e.actor_type), '{}') AS grants
+            FROM ops.upstream_mutation_request_events e
+            WHERE e.request_id = r.request_id AND e.event_type = 'approved'
+              AND e.actor_type IN ('human', 'approval_token', 'policy', 'pdw')) g""")
     if not rows:
-        return _unavailable("C16", title, "marts_ops.answer_benchmark")
+        return _unavailable("C23", title, "ops.upstream_mutation_operations and its request events")
     r = rows[0]
-    status = str(r.get("status") or "")
-    if status == "no_data":
-        return Verdict("C16", title, YELLOW, "no answer benchmark run in the last ten days")
-    evidence = (
-        f"{r['correct']}/{r['questions']} correct ({r['correct_rate']}), right source {r['source_correct_rate']}, "
-        f"median {int(r['elapsed_p50_ms'] or 0) / 1000:.0f}s and {r['pdw_calls_p50']} PDW calls, "
-        f"{r['contaminated']} contaminated, {r['errors']} errored, {r['proxy_drops']} rows hidden by the proxy; "
-        f"{r['provider']}/{r['model']} at {r['collected_at']}"
+    return _graded(
+        "C23", title, [RED if _n(r, "untraced") else GREEN],
+        f"{_n(r, 'requests')} requests executed in 7 days: {_n(r, 'human')} approved by a person, "
+        f"{_n(r, 'granted')} by a policy or token he granted, {_n(r, 'untraced')} with no grant",
+        "a record of changes made outside PDW's approval queue (a connected tool's own write, a browser)",
     )
-    return Verdict("C16", title, {"ok": GREEN, "failing": RED}.get(status, YELLOW), evidence)
+
+
+def c24_reviewable_requests() -> Verdict:
+    title = "Zach sees exactly what he approves, on phone and web, fast"
+    return _graded(
+        "C24", title, [], "no readable surface measures this",
+        "a recorded check that opens a real email, Slack and calendar request on the phone and the web and "
+        "confirms the content, recipients, thread and attachments show, with load times on a poor connection",
+    )
+
+
+#: An approved change runs within seconds; past this it is stuck, not queued.
+APPROVED_WAITING_MINUTES = 15
+
+
+def c25_approved_happens_once() -> Verdict:
+    title = "what Zach approves happens, once, in the right thread"
+    # `waiting` starts at the approval or, for a scheduled change, its start time.
+    rows = pdw_sql("approved request outcomes", f"""
+        WITH o AS (
+            SELECT o.id, o.status, o.operation, o.result_json,
+                   o.payload_json, o.payload_json -> 'message' AS message,
+                   greatest(o.approved_at, o.not_before) AS due_at
+            FROM ops.upstream_mutation_operations o
+            WHERE o.approved_at > now() - interval '7 days'
+        ), runs AS (
+            SELECT e.mutation_id, count(*) AS n
+            FROM o JOIN ops.upstream_mutation_operation_events e ON e.mutation_id = o.id
+            WHERE e.event_type = 'executed' GROUP BY 1
+        ), judged AS (
+            SELECT o.*, coalesce(runs.n, 0) AS runs,
+                   o.status IN ('succeeded', 'observed') AS done,
+                   o.status IN ('failed_terminal', 'failed_retryable', 'blocked_missing_credentials') AS failed,
+                   o.status IN ('approved', 'executing') AS open,
+                   CASE o.operation
+                       WHEN 'gmail.send_email' THEN coalesce(message ->> 'reply_to_thread_id', '')
+                       WHEN 'slack.send_message' THEN coalesce(payload_json ->> 'thread_ts', '')
+                       ELSE '' END AS asked_thread,
+                   CASE o.operation
+                       WHEN 'gmail.send_email' THEN result_json ->> 'thread_id'
+                       WHEN 'slack.send_message' THEN result_json ->> 'thread_ts' END AS sent_thread,
+                   -- A reply header with no thread: Gmail files it as a new conversation.
+                   o.operation = 'gmail.send_email' AND coalesce(message ->> 'in_reply_to', '') <> ''
+                       AND coalesce(message ->> 'reply_to_thread_id', '') = ''
+                       AND coalesce(message ->> 'forward_message_id', '') = '' AS threadless_reply
+            FROM o LEFT JOIN runs ON runs.mutation_id = o.id
+        )
+        SELECT count(*) AS approved,
+               count(*) FILTER (WHERE done) AS done,
+               count(*) FILTER (WHERE failed) AS failed,
+               count(*) FILTER (WHERE runs > 1) AS twice,
+               count(*) FILTER (WHERE open AND due_at <= now() - interval '{APPROVED_WAITING_MINUTES} minutes') AS waiting,
+               count(*) FILTER (WHERE open AND due_at > now() - interval '{APPROVED_WAITING_MINUTES} minutes') AS scheduled,
+               count(*) FILTER (WHERE status = 'cancelled') AS cancelled,
+               count(*) FILTER (WHERE NOT done AND NOT failed AND NOT open AND status <> 'cancelled') AS other,
+               count(*) FILTER (WHERE done AND (asked_thread <> '' OR threadless_reply)) AS replies,
+               count(*) FILTER (WHERE done AND (threadless_reply
+                   OR (asked_thread <> '' AND sent_thread IS DISTINCT FROM asked_thread))) AS detached
+        FROM judged""")
+    if not rows:
+        return _unavailable("C25", title, "ops.upstream_mutation_operations and its events")
+    r = rows[0]
+    evidence = (f"{_n(r, 'approved')} changes approved in 7 days: {_n(r, 'done')} done, {_n(r, 'failed')} failed, "
+                f"{_n(r, 'twice')} ran twice, {_n(r, 'waiting')} waiting over {APPROVED_WAITING_MINUTES} minutes, "
+                f"{_n(r, 'scheduled')} scheduled or just approved, {_n(r, 'cancelled')} cancelled, "
+                f"{_n(r, 'other')} ended another way; {_n(r, 'detached')} of {_n(r, 'replies')} replies left their thread")
+    if not _n(r, "approved"):
+        return _graded("C25", title, [], evidence, "an approved change in the last 7 days to judge")
+    broken = any(_n(r, key) for key in ("failed", "twice", "waiting", "detached"))
+    return _graded("C25", title, [RED if broken else YELLOW if _n(r, "other") else GREEN], evidence)
+
+
+def c26_phone_alerts() -> Verdict:
+    title = "a new direct item alerts the phone once, and only when it should"
+    health = pdw_sql("phone alert health", """
+        SELECT status, android_accepted_24h, android_missing_24h FROM marts_ops.notification_health""")
+    # The phone's notification log names the delivery it drew, except in the
+    # plain style, which only the health view (it reads the payload) can match.
+    week = pdw_sql("alerts sent and recorded", """
+        WITH sent AS (
+            SELECT d.id, d.device_id, n.adapter, n.event_id
+            FROM marts_ops.notification_deliveries d
+            LEFT JOIN marts_ops.notifications n ON n.id = d.notification_id
+            WHERE d.status = 'provider_accepted'
+              AND d.accepted_at BETWEEN now() - interval '7 days' AND now() - interval '30 minutes'
+        ), phone AS (
+            SELECT raw_json -> 'extras' ->> 'pdw.delivery_id' AS id, count(DISTINCT notification_key) AS alerts
+            FROM base_android_notifications.events
+            WHERE package_name = 'com.zachlatta.pdw' AND event_type = 'posted' AND event_source = 'listener'
+              AND event_at > now() - interval '7 days 1 hour'
+              AND raw_json -> 'extras' ? 'pdw.delivery_id'
+            GROUP BY 1)
+        SELECT count(*) AS sent, count(phone.id) AS seen,
+               count(*) FILTER (WHERE phone.alerts > 1) AS twice,
+               (SELECT count(*) FROM (SELECT 1 FROM sent WHERE event_id IS NOT NULL
+                                      GROUP BY adapter, event_id, device_id HAVING count(*) > 1) x) AS repeated
+        FROM sent LEFT JOIN phone ON phone.id = sent.id""")
+    if not health or not week:
+        return _unavailable("C26", title, "marts_ops.notification_health or the week's deliveries and phone log")
+    h, w = health[0], week[0]
+    unproven = _n(w, "sent") - _n(w, "seen")
+    if str(h["status"]) in ("failing", "stale") or any(
+            (_n(h, "android_missing_24h"), _n(w, "twice"), _n(w, "repeated"))):
+        status = RED
+    elif str(h["status"]) != "ok" or unproven or not _n(w, "sent"):
+        status = YELLOW
+    else:
+        status = GREEN
+    return _graded(
+        "C26", title, [status],
+        f"alerts {h['status']}; last 24 h: {_n(h, 'android_missing_24h')} of {_n(h, 'android_accepted_24h')} accepted "
+        f"alerts never appeared on the phone; last 7 days: {_n(w, 'sent')} accepted, {_n(w, 'seen')} named in the "
+        f"phone's log, {unproven} not named there (missing, or drawn without an id), "
+        f"{_n(w, 'twice') + _n(w, 'repeated')} duplicated",
+        "a record that each alert looks like its app and opens the right place, and that nothing already read, "
+        "answered or muted alerted",
+    )
+
+
+#: Credential shapes distinctive enough to grade on. The label rules (`secret`,
+#: `password`, `bearer_token`) also match ordinary code and docs.
+_LABEL_KINDS = frozenset({"secret", "password", "bearer_token"})
+_CREDENTIAL_ANCHOR = re.compile(
+    r"(?i)pdw_|pdwa[tc]_|xox[a-z]|gh[pousr]_|github_pat_|sk_cdn_|sk-|akia|asia|private key|(?:irt|igt|isql|iaptc?)_|://[^\s/]*@")
+_TEST_FILE = re.compile(r"(^|/)(tests?|fixtures|testdata)/|_test\.go$|\.test\.[a-z]+$")
+
+
+def _distinct_credentials(text: str) -> set[str]:
+    if not _CREDENTIAL_ANCHOR.search(text):
+        return set()
+    return set(credential_kinds(text)) - _LABEL_KINDS
+
+
+def c27_public_repo(root: Path = REPO_ROOT) -> Verdict:
+    """Scan the current files and the week's commits. Names files and kinds of
+    credential, never a value."""
+    title = "nothing private is in the public repo"
+    try:
+        tracked = subprocess.run(["git", "-C", str(root), "ls-files", "-z"],
+                                 capture_output=True, text=True, check=True, timeout=30).stdout.split("\0")
+        log = subprocess.run(
+            ["git", "-C", str(root), "log", "--since=7.days", "-p", "--unified=0", "--no-color", "--no-ext-diff",
+             "--format=%x00%B%x00"],
+            capture_output=True, text=True, errors="replace", check=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        return _unavailable("C27", title, "the repository's files and commits through git")
+    found: dict[str, set[str]] = defaultdict(set)
+    files = 0
+    for name in filter(None, tracked):
+        try:
+            text = (root / name).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        files += 1
+        found[name] |= _distinct_credentials(text)
+    # Added lines per file, and the messages, so a later removal still shows.
+    added: dict[str, list[str]] = defaultdict(list)
+    parts = log.split("\0")
+    messages, patches = parts[1::2], parts[2::2]
+    added["(commit message)"] = messages
+    for patch in patches:
+        name = ""
+        for line in patch.splitlines():
+            if line.startswith("+++ "):
+                name = line[4:].removeprefix("b/")
+            elif line.startswith("+"):
+                added[name].append(line[1:])
+    for name, lines in added.items():
+        found[f"{name} in this week's commits"] |= _distinct_credentials("\n".join(lines))
+    hits = {name: kinds for name, kinds in found.items() if kinds}
+    fakes = sorted(name for name in hits if _TEST_FILE.search(name.removesuffix(" in this week's commits")))
+    leaks = [f"{name} ({', '.join(sorted(kinds))})" for name, kinds in sorted(hits.items()) if name not in fakes]
+    return _graded(
+        "C27", title, [RED if leaks else GREEN],
+        f"scanned {files} files and {len(messages)} commits from the last 7 days for credentials: "
+        f"{leaks or 'none'}; credential-shaped test values (read these by hand): {fakes or 'none'}",
+        "a recorded reading of the files and commits for other people's names and personal data, which no "
+        "pattern can tell from invented ones",
+    )
+
+
+def c28_screen_captures() -> Verdict:
+    title = "screen captures keep no incognito tabs or secrets"
+    rows = pdw_sql("screen capture readings", """
+        SELECT count(*) AS frames,
+               count(*) FILTER (WHERE d.captured_at IS NULL) AS unread,
+               count(*) FILTER (WHERE d.incognito) AS incognito
+        FROM base_screen_timelapse.screenshots s
+        LEFT JOIN (
+            SELECT device, captured_at, display_index,
+                   bool_or(window_title ~* '(incognito|inprivate|private browsing)') AS incognito
+            FROM derived_screen_timelapse.descriptions
+            WHERE captured_at > now() - interval '7 days' AND status = 'completed'
+            GROUP BY 1, 2, 3) d USING (device, captured_at, display_index)
+        WHERE s.captured_at > now() - interval '7 days'""")
+    # The reading holds the frame's text as it was; the timeline copy is where
+    # credentials and cards are masked, so a marker there means the frame that
+    # was kept shows one. (No reading holds a literal marker.)
+    masked = pdw_sql("masked screen text", r"""
+        SELECT count(*) AS events,
+               count(*) FILTER (WHERE search_text ~ '\[REDACTED:[a-z_]+:[0-9a-f]{6}\]'
+                                   OR search_text ~ '\[card \*{4}[0-9]{4}\]') AS secrets
+        FROM timeline.events
+        WHERE adapter = 'screen_capture' AND occurred_at > now() - interval '7 days'""")
+    if not rows or not masked:
+        return _unavailable("C28", title, "base_screen_timelapse.screenshots, its readings or timeline.events")
+    r, secrets = rows[0], _n(masked[0], "secrets")
+    if _n(r, "incognito") or secrets:
+        status = RED
+    # The newest frames wait for the next reading pass; a tenth unread is a blind check.
+    elif not _n(r, "frames") or not _n(masked[0], "events") or _n(r, "unread") * 10 > _n(r, "frames"):
+        status = YELLOW
+    else:
+        status = GREEN
+    return _graded(
+        "C28", title, [status],
+        f"{_n(r, 'frames')} frames kept in 7 days ({_n(r, 'unread')} without a reading): {_n(r, 'incognito')} titled "
+        f"as a private window, {secrets} whose text shows a credential or card number",
+        "a recorded look at a sample of the images themselves (a private window or secret the reading does not name)",
+    )
+
+
+def c29_archive() -> Verdict:
+    title = "each source keeps its full history and its original files"
+    files = pdw_sql("stored attachment files", """
+        SELECT source, count(*) AS files,
+               count(*) FILTER (WHERE storage_backend NOT IN ('', 'slack') AND storage_file_id <> '') AS stored
+        FROM marts_files.attachments
+        WHERE is_deleted = 0 AND source <> 'slack' GROUP BY source ORDER BY source""")
+    # Counting every Slack file through the mart times out; one row whose only
+    # copy is Slack's own answers the question.
+    slack = pdw_sql("slack file bytes", """
+        SELECT source FROM marts_files.attachments
+        WHERE source = 'slack' AND is_deleted = 0 AND is_external = 0 AND storage_backend = 'slack' LIMIT 1""")
+    if not files or slack is None:
+        return _unavailable("C29", title, "marts_files.attachments")
+    none_kept = [r["source"] for r in files if _n(r, "files") and not _n(r, "stored")]
+    none_kept += [r["source"] for r in slack]
+    counts = ", ".join(f"{r['source']} {_n(r, 'stored')}/{_n(r, 'files')}" for r in files)
+    return _graded(
+        "C29", title, [RED if none_kept else GREEN],
+        f"sources that keep no copy of their files (only the original app has them): {none_kept or 'none'}; "
+        f"attachments with a stored file: {counts}",
+        "each source's own oldest item and item count to compare with base_* "
+        "(marts_ops.source_upstream_health holds only the newest), and a recorded opening of sample stored files",
+    )
+
+
+def c30_everything_through_pdw() -> Verdict:
+    title = "agents reach every connected tool through PDW alone"
+    rows = pdw_sql("connected tools", "SELECT connection, status FROM marts_ops.mcp_connection_health ORDER BY connection")
+    if not rows:
+        return _unavailable("C30", title, "marts_ops.mcp_connection_health")
+    # `paused` is a connection switched off on purpose.
+    grade = {"ok": GREEN, "paused": GREEN, "failing": RED}
+    bad = [f"{r['connection']}={r['status']}" for r in rows if r["status"] not in ("ok", "paused")]
+    return _graded(
+        "C30", title, [grade.get(str(r["status"]), YELLOW) for r in rows],
+        f"{len(rows)} connected tools; not working: {bad or 'none'}",
+        "an inventory of the logins agents and bots hold on each host, to show none has its own login to a tool",
+    )
+
+
+#: Zach's ceiling for the entire suite, on GitHub and locally (ideally 15 s).
+SUITE_SECONDS_TARGET = 30
+SUITE_WORKFLOW = "python-tests.yml"
+SUITE_STEP = "Test suite"
+_GITHUB_REPO_API = "https://api.github.com/repos/zachlatta/personal-data-warehouse/actions"
+
+
+def _github_json(path: str) -> dict | None:
+    """GitHub's public API, without a credential: the repository is public."""
+    request = urllib.request.Request(f"{_GITHUB_REPO_API}/{path}", headers={"User-Agent": "contract-audit"})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            payload = json.load(response)
+    except (OSError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def latest_github_suite_run() -> tuple[float, str, str] | None:
+    """(seconds, commit, finished) of the test step in main's newest green run."""
+    runs = _github_json(f"workflows/{SUITE_WORKFLOW}/runs?branch=main&status=success&per_page=1")
+    if not runs or not runs.get("workflow_runs"):
+        return None
+    run = runs["workflow_runs"][0]
+    jobs = _github_json(f"runs/{run['id']}/jobs?per_page=100")
+    for job in (jobs or {}).get("jobs", []):
+        for step in job.get("steps") or []:
+            if step["name"] == SUITE_STEP and step.get("started_at") and step.get("completed_at"):
+                took = datetime.fromisoformat(step["completed_at"]) - datetime.fromisoformat(step["started_at"])
+                return took.total_seconds(), str(run["head_sha"])[:8], str(step["completed_at"])
+    return None
+
+
+def c31_fast_test_suite() -> Verdict:
+    title = f"the entire test suite runs in {SUITE_SECONDS_TARGET} seconds or less"
+    latest = latest_github_suite_run()
+    if latest is None:
+        return _unavailable("C31", title, f"the latest {SUITE_WORKFLOW} run from GitHub")
+    seconds, commit, finished = latest
+    return _graded(
+        "C31", title, [GREEN if seconds <= SUITE_SECONDS_TARGET else RED],
+        f"GitHub's latest green run on main took {seconds:.0f}s (target {SUITE_SECONDS_TARGET}s) at {commit}, {finished}",
+        "a record of full local runs (the runner keeps per-test durations, not a run's wall clock) and of coverage",
+    )
+
+
+def c32_enrichment() -> Verdict:
+    title = "agents enrich with PDW context, and no content is paid for twice"
+    transcripts = pdw_sql("transcriptions paid for twice", """
+        SELECT count(*) AS contents, count(*) FILTER (WHERE paid > 1) AS twice
+        FROM (SELECT count(DISTINCT provider_transcript_id) AS paid
+              FROM derived_voice_memos.transcription_runs
+              WHERE status = 'completed' AND content_sha256 <> '' AND provider_transcript_id <> ''
+              GROUP BY content_sha256, provider
+              HAVING max(requested_at) > now() - interval '7 days') x""")
+    # These runs' subject is the content's own hash; other tasks' subject is a
+    # record that may rightly be read again when its context changes.
+    runs = pdw_sql("enrichment runs paid for twice", """
+        SELECT task_type, count(*) AS contents, count(*) FILTER (WHERE paid > 1) AS twice
+        FROM (SELECT task_type, count(*) AS paid
+              FROM ops.ai_processing_agent_runs
+              WHERE status = 'completed' AND started_at > now() - interval '7 days'
+                AND subject_id ~ '^[0-9a-f]{64}$'
+              GROUP BY task_type, subject_id, prompt_version, model) x
+        GROUP BY task_type ORDER BY task_type""")
+    # A screen reading's subject is the frame, not its bytes; a reading copied
+    # from an identical frame (is_reused) cost nothing.
+    frames = pdw_sql("screen frames paid for twice", """
+        SELECT count(*) AS contents, count(*) FILTER (WHERE paid > 1) AS twice
+        FROM (SELECT count(*) AS paid
+              FROM derived_screen_timelapse.descriptions
+              WHERE status = 'completed' AND is_reused = 0 AND content_sha256 <> ''
+                AND created_at > now() - interval '7 days'
+              GROUP BY content_sha256, prompt_version, model) x""")
+    if not transcripts or not runs or not frames:
+        return _unavailable("C32", title, "derived_voice_memos.transcription_runs, ops.ai_processing_agent_runs "
+                            "or derived_screen_timelapse.descriptions")
+    twice = {r["task_type"]: _n(r, "twice") for r in runs if _n(r, "twice")}
+    for name, row in (("transcription", transcripts[0]), ("screen frames", frames[0])):
+        if _n(row, "twice"):
+            twice[name] = _n(row, "twice")
+    contents = _n(transcripts[0], "contents") + _n(frames[0], "contents") + sum(_n(r, "contents") for r in runs)
+    return _graded(
+        "C32", title, [RED if twice else GREEN],
+        f"{contents} contents transcribed or enriched in 7 days; paid for twice: {twice or 'none'}",
+        "a graded sample of the week's results showing the names are right",
+    )
+
+
+#: What S4, S5 and S6 are made of, by pipeline id.
+MAIL_PIPELINES = ("gmail", "google_calendar", "google_contacts", "apple_contacts")
+PHONE_PIPELINES = ("android_messages", "android_call_recordings", "android_voicemails", "apple_messages", "whatsapp")
+PHOTO_PIPELINES = ("android_photos", "apple_photos", "screen_timelapse")
+
+
+def _source_currency(pipelines: Sequence[str]) -> tuple[list[str], str, str] | None:
+    """(statuses, evidence, missing) for sources, each judged by its own
+    detector (what the provider or device reports as newest, C11) and its run."""
+    listed = ", ".join(f"'{pipeline}'" for pipeline in pipelines)
+    rows = pdw_sql("source currency", f"""
+        SELECT pipeline, status, sla_detector, sla_detector_status, sla_exemption
+        FROM marts_ops.pipeline_health WHERE pipeline IN ({listed}) ORDER BY pipeline""")
+    if not rows:
+        return None
+    by_id = {r["pipeline"]: r for r in rows}
+    statuses, bad, undetected = [], [], []
+    for pipeline in pipelines:
+        row = by_id.get(pipeline)
+        if row is None:
+            statuses.append(RED)
+            bad.append(f"{pipeline}=absent")
+            continue
+        run = str(row["status"])
+        statuses.append(GREEN if run == "ok" else RED if run in ("failing", "action_required") else YELLOW)
+        if run != "ok":
+            bad.append(f"{pipeline}={run}")
+        if not row.get("sla_detector"):
+            undetected.append(pipeline)
+            continue
+        seen = str(row.get("sla_detector_status") or "unknown")
+        statuses.append(GREEN if seen in ("ok", "quiet") else RED if seen in ("failing", "action_required") else YELLOW)
+        if seen not in ("ok", "quiet"):
+            bad.append(f"{pipeline} against its source={seen}")
+    missing = f"a comparison with the device itself for {', '.join(undetected)}" if undetected else ""
+    return statuses, f"{len(pipelines)} sources ({', '.join(pipelines)}); not current: {bad or 'none'}", missing
+
+
+def s4_mail_calendar_contacts() -> Verdict:
+    title = "email, calendar and contacts: every account synced and current"
+    current = _source_currency(MAIL_PIPELINES)
+    scopes = pdw_sql("google accounts observed", """
+        SELECT pipeline, scope FROM marts_ops.source_upstream_health
+        WHERE pipeline IN ('gmail', 'google_calendar', 'google_contacts')""")
+    if current is None or not scopes:
+        return _unavailable("S4", title, "marts_ops.pipeline_health or marts_ops.source_upstream_health")
+    statuses, evidence, missing = current
+    accounts: dict[str, set[str]] = defaultdict(set)
+    for row in scopes:
+        accounts[row["pipeline"]].add(str(row["scope"]).split("/", 1)[0])
+    everyone = set().union(*accounts.values())
+    gaps = [f"{pipeline} lacks {len(everyone - accounts[pipeline])} of {len(everyone)} accounts"
+            for pipeline in ("gmail", "google_calendar", "google_contacts") if everyone - accounts[pipeline]]
+    return _graded("S4", title, [*statuses, RED if gaps else GREEN],
+                   f"{evidence}; {len(everyone)} Google accounts, each in all three: {gaps or 'yes'}", missing)
+
+
+def s5_texts_calls_voicemails() -> Verdict:
+    title = "texts, calls and voicemails: Pixel, iMessage and WhatsApp synced and current"
+    current = _source_currency(PHONE_PIPELINES)
+    if current is None:
+        return _unavailable("S5", title, "marts_ops.pipeline_health")
+    statuses, evidence, missing = current
+    # The uploaders read call recordings and voicemails, not the whole call log.
+    calls = "a synced call log (a missed or unrecorded call is in no source)"
+    return _graded("S5", title, statuses, evidence, "; ".join(filter(None, (missing, calls))))
+
+
+def s6_photos() -> Verdict:
+    title = "photos and screenshots: original files synced and current"
+    current = _source_currency(PHOTO_PIPELINES)
+    originals = pdw_sql("photo originals", """
+        SELECT count(*) AS files, count(*) FILTER (WHERE storage_file_id = '' OR size_bytes = 0) AS without_bytes
+        FROM marts_photos.files WHERE is_deleted = 0 AND role = 'original'""")
+    if current is None or not originals:
+        return _unavailable("S6", title, "marts_ops.pipeline_health or marts_photos.files")
+    statuses, evidence, missing = current
+    lost = _n(originals[0], "without_bytes")
+    return _graded("S6", title, [*statuses, RED if lost else GREEN],
+                   f"{evidence}; {_n(originals[0], 'files')} original photos, {lost} without a stored file", missing)
 
 
 CHECKS = [c1_timeline_coverage, c2_priority_tiers, c3_agents_start_at_timeline, c4_raw_data_queryable,
           c5_layering, c6_performance, c7_pipeline_health, c8_search_quality, c9_one_way, c10_backups,
-          c11_source_slas, c12_future_developers, c16_answer_benchmark, c17_agents_do_not_stumble, s1_slack, s2_voice, s3_finance]
+          c11_source_slas, c12_future_developers, c23_permission, c24_reviewable_requests,
+          c25_approved_happens_once, c26_phone_alerts, c27_public_repo, c28_screen_captures, c29_archive,
+          c30_everything_through_pdw, c31_fast_test_suite, c32_enrichment, s1_slack, s2_voice, s3_finance,
+          s4_mail_calendar_contacts, s5_texts_calls_voicemails, s6_photos]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1025,18 +1439,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--skip-latency", action="store_true", help="skip the live search timing probe")
     args = parser.parse_args(argv)
-    verdicts: list[Verdict] = []
-    for check in CHECKS:
+
+    def run(check: Callable[[], Verdict]) -> Verdict:
         try:
-            verdicts.append(c6_performance(skip_probes=True)
-                            if args.skip_latency and check is c6_performance else check())
+            return (c6_performance(skip_probes=True)
+                    if args.skip_latency and check is c6_performance else check())
         except Exception as error:  # noqa: BLE001 - one broken check must not hide the rest
-            verdicts.append(Verdict(check.__name__[:3].upper().rstrip("_"), check.__name__, YELLOW, f"check crashed: {error}"))
+            return Verdict(check.__name__[:3].upper().rstrip("_"), check.__name__, YELLOW, f"check crashed: {error}")
+
+    # C6 times searches, so it runs alone; the rest only read and run together.
+    timed = {check: run(check) for check in CHECKS if check is c6_performance}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        others = [check for check in CHECKS if check not in timed]
+        done = timed | dict(zip(others, pool.map(run, others), strict=True))
+    verdicts = [done[check] for check in CHECKS]
     if args.json:
         print(json.dumps([asdict(v) for v in verdicts], indent=2))
     else:
         for v in verdicts:
-            print(f"{v.status.upper():6} {v.contract:4} {v.title}\n       {v.evidence}")
+            print(f"{v.status.upper():10} {v.contract:4} {v.title}\n           {v.evidence}")
         print(f"\noverall: {worst([v.status for v in verdicts]).upper()}")
     return 0 if worst([v.status for v in verdicts]) == GREEN else 1
 

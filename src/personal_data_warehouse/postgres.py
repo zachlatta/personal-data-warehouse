@@ -1870,7 +1870,7 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
     "search_benchmark_labels": TableSpec(SEARCH_BENCHMARK_LABEL_COLUMNS, ("query",)),
     "priority_benchmark_labels": TableSpec(PRIORITY_BENCHMARK_LABEL_COLUMNS, ("label_set",)),
     "priority_benchmark_results": TableSpec(PRIORITY_BENCHMARK_RESULT_COLUMNS, ("label_set",)),
-    # C16: private questions and per-question answers, and an append-only ops
+    # Answer benchmark: private questions and per-question answers, and an append-only ops
     # row of one run's counts (no question text) for marts_ops.answer_benchmark.
     "answer_benchmark_questions": TableSpec(ANSWER_BENCHMARK_QUESTION_COLUMNS, ("question_id",)),
     "answer_benchmark_results": TableSpec(ANSWER_BENCHMARK_RESULT_COLUMNS, ("run_id", "question_id")),
@@ -5050,7 +5050,7 @@ INTEGER_COLUMNS = {
     "attention_recall_retained",
     "all_relevant_lower_tier",
     "cpu_count",
-    # answer benchmark (C16): counts, milliseconds and bigint 0/1 flags.
+    # answer benchmark: counts, milliseconds and bigint 0/1 flags.
     "questions",
     "answered",
     "correct",
@@ -9992,7 +9992,7 @@ class PostgresWarehouse:
             """,
         )
 
-        # Contract C17 as a measurement: each week's failed agent calls by
+        # A measurement, not a contract: each week's failed agent calls by
         # shape, ranked by sessions. A top-three shape is `attention` (fix it
         # in the guide or the CLI this week); one that was also top three the
         # week before is `failing`. Timestamps are epoch-translated.
@@ -10212,7 +10212,7 @@ class PostgresWarehouse:
             """,
         )
 
-        # C16 measured: the latest answer-benchmark run against its targets,
+        # A measurement: the latest answer-benchmark run against its targets,
         # with the run before it for a trend. Always one row, so "never run"
         # reads no_data instead of an empty result. A run older than ten days
         # also reads no_data: the run is weekly and a benchmark that stopped
