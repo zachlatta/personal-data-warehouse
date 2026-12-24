@@ -52,6 +52,10 @@ FROM marts_ops.mart_view_health WHERE status <> 'ok' ORDER BY status;
   observed: neither a fault nor health, and its newest items may still be on the laptop.
   Past four days, or once the laptop has woken and this uploader has missed its next run
   (15 to 40 minutes), it reads `unknown`. `sla_detector_reason` / `status_reason` say which.
+- `ended` (same columns) is a burst dev box Intelligence wiped at `ended_at`, last known
+  item in PDW. Its pipeline is judged on its other hosts; one that itself reads `ended` has
+  none, so nothing is being observed. A box still alive but silent, or wiped before a last
+  look, reads `unknown`; one whose last item never landed, `late` or `failing`.
 - Some sources are legitimately quiet for weeks (voice memos, contacts); their run
   heartbeat is the detector, and a `late` data age alone is not an outage. Usage-driven
   sources (pi, muse_code, argon, Alice) read `data_status = 'quiet'` past their usual gap

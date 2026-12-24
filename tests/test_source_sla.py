@@ -28,6 +28,7 @@ from personal_data_warehouse.pipeline_health import (
 from personal_data_warehouse.postgres import POSTGRES_TABLES, _default_sql, _postgres_type
 from personal_data_warehouse.relations import CATALOG, relation
 from personal_data_warehouse.source_sla import (
+    DEVBOX_ACTIVITY_MARGIN,
     LAPTOP_DEVICES,
     LAPTOP_MAX_AWAY,
     LAPTOP_OBSERVATION_INTERVAL,
@@ -952,6 +953,260 @@ def test_away_is_left_out_of_the_fold_but_never_reads_as_health():
     assert "away" not in DETECTOR_HEALTHY_STATUSES
     assert blind_detector_status("away", state_error_rows=1, state_attention_rows=0) == "failing"
     assert blind_detector_status("away", state_error_rows=0, state_attention_rows=0) == "away"
+
+
+# --- a wiped dev box is ended, not unknown --------------------------------------------
+#
+# Intelligence's burst dev boxes upload agent sessions under their own names and
+# are wiped within a day. The evidence that one ended is Intelligence's own
+# record of it, never its name or its silence.
+
+BOX = "example-devbox-20260101-abcdef"
+
+
+def _box(wh, name: str = BOX, *, account: str = "a@x.test", state: str = "deleted", **moments) -> None:
+    """Intelligence's record of a box; a deleted one was wiped unless told otherwise."""
+    columns = {"account": account, "host_name": name, "devbox_id": name, "state": state,
+               "delete_reason": "hard_lifetime" if state == "deleted" else "",
+               "ingested_at": datetime.now(tz=UTC), "sync_version": 1, **moments}
+    names = ", ".join(columns)
+    wh._command(
+        f"INSERT INTO @intelligence_devboxes ({names}) VALUES ({', '.join(['%s'] * len(columns))})"
+        f" ON CONFLICT (account, host_name) DO UPDATE SET {', '.join(f'{c} = EXCLUDED.{c}' for c in columns)}",
+        tuple(columns.values()),
+    )
+
+
+def _wiped(at: datetime) -> dict[str, datetime]:
+    """A teardown that ended at ``at``: last upload, wipe, proof, deletion."""
+    return {
+        "last_active_at": at - timedelta(minutes=24),
+        "final_upload_started_at": at - timedelta(minutes=22),
+        "wiping_started_at": at - timedelta(minutes=20),
+        "wipe_verified_at": at - timedelta(minutes=1),
+        "deleted_at": at,
+    }
+
+
+def _landed(wh, pipeline: str, session: str, at: datetime, *, device: str = BOX) -> None:
+    wh._command(
+        f"INSERT INTO @{pipeline}_events (source, account, device, session_id, event_uuid, seq, occurred_at)"
+        " VALUES (%s, 'a@x.test', %s, %s, %s, 1, %s)",
+        (pipeline, device, session, f"{session}-1", at),
+    )
+
+
+def test_a_live_dev_box_is_judged_like_a_server(warehouse):
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    scope = f"a@x.test/{BOX}"
+    _box(warehouse, state="ready", last_active_at=now)
+    _observe(warehouse, "claude_code", scope, newest_at=None, observed_at=now)
+    row = _health(warehouse)[("claude_code", scope)]
+    assert (row["status"], row["status_reason"], row["ended_at"]) == ("ok", None, None)
+    # What it says it holds never arrives.
+    _observe(warehouse, "claude_code", scope, newest_at=now - timedelta(hours=2), newest_id="s1",
+             observed_at=now + timedelta(seconds=1))
+    assert _health(warehouse)[("claude_code", scope)]["status"] == "late"
+
+
+@pytest.mark.parametrize("state", ["ready", "draining", "wiping", "deleting", "failed", None])
+def test_a_silent_dev_box_that_was_not_wiped_is_flagged(warehouse, state):
+    """Alive, on its way out, or unknown to Intelligence: silence is a fault."""
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    scope, silent_at = f"a@x.test/{BOX}", now - timedelta(hours=9)
+    if state:
+        _box(warehouse, state=state, last_active_at=now)
+    for pipeline in ("claude_code", "argon"):
+        _observe(warehouse, pipeline, f"a@x.test/{SERVER}", newest_at=None, observed_at=now)
+        _observe(warehouse, pipeline, scope, newest_at=None, observed_at=silent_at)
+        row = _health(warehouse)[(pipeline, scope)]
+        assert (row["status"], row["ended_at"]) == ("unknown", None)
+        assert f"{silent_at:%Y-%m-%d %H:%M} UTC" in row["status_reason"]
+        if state:
+            assert f"not recorded as wiped: Intelligence had it {state}" in row["status_reason"]
+        assert _verdict(warehouse, pipeline)[0] == "unknown"
+
+
+def test_an_item_a_live_box_was_failing_to_land_stays_late_when_it_goes_silent(warehouse):
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    scope = f"a@x.test/{BOX}"
+    _box(warehouse, state="ready", last_active_at=now)
+    _observe(warehouse, "claude_code", scope, newest_at=now - timedelta(hours=15), newest_id="s1",
+             observed_at=now - timedelta(hours=10))
+    row = _health(warehouse)[("claude_code", scope)]
+    assert row["status"] == "failing"
+    assert "silent since" in row["status_reason"]
+
+
+def test_a_wiped_box_with_everything_landed_is_ended_and_its_pipeline_is_judged_without_it(warehouse):
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    ended_at = now - timedelta(days=40)
+    newest = ended_at - timedelta(minutes=25)
+    for pipeline in ("claude_code", "argon"):
+        _observe(warehouse, pipeline, f"a@x.test/{SERVER}", newest_at=None, observed_at=now)
+        for box in (BOX, "example-devbox-20260102-fedcba"):
+            _box(warehouse, box, **_wiped(ended_at))
+            _landed(warehouse, pipeline, f"{pipeline}-{box}", newest, device=box)
+            _observe(warehouse, pipeline, f"a@x.test/{box}", newest_at=newest, newest_id=f"{pipeline}-{box}",
+                     observed_at=ended_at - timedelta(minutes=21))
+        row = _health(warehouse)[(pipeline, f"a@x.test/{BOX}")]
+        assert (row["status"], row["landed"], row["ended_at"], row["away_since"]) == ("ended", 1, ended_at, None)
+        assert f"dev box {BOX} was wiped at {ended_at:%Y-%m-%d %H:%M} UTC" in row["status_reason"]
+        assert _verdict(warehouse, pipeline) == ("ok", "2 wiped dev boxes left out")
+    # Another host's silence is no longer lost behind the boxes.
+    warehouse._command("UPDATE @source_upstream_observations SET observed_at = %s WHERE scope = %s",
+                       (now - timedelta(hours=9), f"a@x.test/{SERVER}"))
+    status, reason = _verdict(warehouse, "claude_code")
+    assert status == "unknown"
+    assert SERVER in reason and BOX not in reason
+    # Nothing was deleted to get here.
+    assert warehouse._query("SELECT count(*) FROM @source_upstream_observations")[0][0] == 6
+
+
+@pytest.mark.parametrize(("missing_hours", "expected"), [(2, "late"), (30, "failing")])
+def test_a_wiped_box_whose_last_item_never_landed_stays_late_then_failing(warehouse, missing_hours, expected):
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    ended_at = now - timedelta(hours=missing_hours) + timedelta(minutes=30)
+    scope = f"a@x.test/{BOX}"
+    _box(warehouse, **_wiped(ended_at))
+    _observe(warehouse, "claude_code", f"a@x.test/{SERVER}", newest_at=None, observed_at=now)
+    _observe(warehouse, "claude_code", scope, newest_at=now - timedelta(hours=missing_hours), newest_id="s1",
+             observed_at=ended_at - timedelta(minutes=21))
+    row = _health(warehouse)[("claude_code", scope)]
+    assert (row["status"], row["ended_at"]) == (expected, None)
+    assert "wiped" in row["status_reason"] and "not in PDW" in row["status_reason"]
+    status, reason = _verdict(warehouse, "claude_code")
+    assert status == expected
+    assert BOX in reason
+
+
+def test_a_box_last_seen_before_it_stopped_writing_is_flagged_until_its_rescued_copy_arrives(warehouse):
+    """Its newest KNOWN item landed, but nobody looked at what it wrote after."""
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    ended_at = now - timedelta(hours=8)
+    scope = f"a@x.test/{BOX}"
+    known, rescued = ended_at - timedelta(hours=2), ended_at - timedelta(minutes=25)
+    _box(warehouse, **_wiped(ended_at))
+    _landed(warehouse, "claude_code", "s1", known)
+    _observe(warehouse, "claude_code", scope, newest_at=known, newest_id="s1", observed_at=known)
+    row = _health(warehouse)[("claude_code", scope)]
+    assert (row["status"], row["landed"], row["ended_at"]) == ("unknown", 1, None)
+    assert "sessions may be missing" in row["status_reason"]
+    assert _verdict(warehouse, "claude_code")[0] == "unknown"
+
+    # The copy of its disk is uploaded under its name, hours after the end. Its
+    # newest session is on its way, then late, then here.
+    _observe(warehouse, "claude_code", scope, newest_at=rescued, newest_id="s2", observed_at=now - timedelta(minutes=1))
+    row = _health(warehouse)[("claude_code", scope)]
+    assert row["status"] == "failing"
+    assert "sessions may be missing" not in row["status_reason"]
+    _landed(warehouse, "claude_code", "s2", rescued)
+    row = _health(warehouse)[("claude_code", scope)]
+    assert (row["status"], row["ended_at"]) == ("ended", ended_at)
+
+
+def test_when_a_box_could_last_write_depends_on_why_it_was_wiped(warehouse):
+    """An idle box had stopped working an hour before. Any other was working
+    until its teardown, so an earlier look proves nothing about its end."""
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    ended_at = now - timedelta(hours=8)
+    active_at = ended_at - timedelta(minutes=80)
+    scope = f"a@x.test/{BOX}"
+    teardown = {**_wiped(ended_at), "last_active_at": active_at}
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+
+    def status(looked_at: datetime, **box) -> str:
+        warehouse._command("DELETE FROM @source_upstream_observations")
+        _box(warehouse, **{**teardown, **box})
+        _observe(warehouse, "claude_code", scope, newest_at=None, observed_at=looked_at)
+        return _health(warehouse)[("claude_code", scope)]["status"]
+
+    assert status(active_at + DEVBOX_ACTIVITY_MARGIN, delete_reason="idle") == "ended"
+    assert status(active_at, delete_reason="idle") == "unknown"
+    looked_at = active_at + timedelta(minutes=10)
+    assert status(looked_at) == "unknown"
+    assert status(teardown["final_upload_started_at"]) == "ended"
+    # A box wiped with no final upload asked for: only a look after its wipe began.
+    assert status(teardown["final_upload_started_at"], final_upload_started_at=epoch) == "unknown"
+    assert status(teardown["wiping_started_at"], final_upload_started_at=epoch) == "ended"
+    assert status(looked_at, final_upload_started_at=epoch, wiping_started_at=epoch) == "unknown"
+
+
+def test_a_box_record_that_does_not_prove_the_end_never_reads_ended(warehouse):
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    ended_at = now - timedelta(hours=20)
+    scope, looked_at = f"a@x.test/{BOX}", now - timedelta(hours=9)
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+
+    def row() -> dict:
+        return _health(warehouse)[("claude_code", scope)]
+
+    _observe(warehouse, "claude_code", scope, newest_at=None, observed_at=looked_at)
+    _box(warehouse, **{**_wiped(ended_at), "wipe_verified_at": epoch})
+    assert row()["status"] == "unknown"
+    # Another account's box of that name says nothing about this one.
+    warehouse._command("DELETE FROM @intelligence_devboxes")
+    _box(warehouse, account="b@x.test", **_wiped(ended_at))
+    assert row()["status"] == "unknown"
+    # It wrote something after the wipe Intelligence recorded, so it is not gone.
+    _box(warehouse, **_wiped(ended_at))
+    assert row()["status"] == "ended"
+    _landed(warehouse, "claude_code", "s1", ended_at + timedelta(hours=1))
+    _observe(warehouse, "claude_code", scope, newest_at=ended_at + timedelta(hours=1), newest_id="s1",
+             observed_at=looked_at + timedelta(seconds=1))
+    assert row()["status"] == "unknown"
+    assert "before its newest item" in row()["status_reason"]
+
+
+def test_a_box_record_never_changes_how_a_server_or_the_laptop_is_judged(warehouse):
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    _box(warehouse, **_wiped(now - timedelta(hours=20)))
+    _box(warehouse, LAPTOP, **_wiped(now - timedelta(hours=20)))
+    _observe(warehouse, "claude_code", f"a@x.test/{SERVER}", newest_at=now - timedelta(hours=15), newest_id="s1",
+             observed_at=now - timedelta(hours=9))
+    _observe(warehouse, "claude_code", f"a@x.test/{LAPTOP}", newest_at=None, observed_at=now - timedelta(hours=9))
+    rows = _health(warehouse)
+    server, laptop = (rows[("claude_code", f"a@x.test/{device}")] for device in (SERVER, LAPTOP))
+    assert (server["status"], laptop["status"]) == ("unknown", "away")
+    assert server["status_reason"].startswith("not observed since")
+    assert laptop["ended_at"] is None
+
+
+def test_a_pipeline_only_wiped_boxes_fed_says_nothing_is_being_observed(warehouse):
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    ended_at = now - timedelta(hours=8)
+    _box(warehouse, **_wiped(ended_at))
+    _observe(warehouse, "argon", f"a@x.test/{BOX}", newest_at=None, observed_at=ended_at)
+    status, reason = _verdict(warehouse, "argon")
+    assert status == "ended"
+    assert status not in DETECTOR_HEALTHY_STATUSES
+    assert reason.startswith("nothing is being observed, every host is a wiped dev box")
+    assert BOX in reason
+    # Beside a sleeping laptop there is still nobody looking.
+    _observe(warehouse, "argon", f"a@x.test/{LAPTOP}", newest_at=None, observed_at=now - timedelta(hours=9))
+    status, reason = _verdict(warehouse, "argon")
+    assert status == "away"
+    assert reason.startswith("nothing is being observed, every host is away or a wiped dev box")
+
+
+def test_ended_is_left_out_of_the_fold_but_never_reads_as_health():
+    assert worst_detector_status(["ended", "ok"]) == "ok"
+    assert worst_detector_status(["ended", "unknown", "ok"]) == "unknown"
+    assert worst_detector_status(["ended", "away"]) == "away"
+    assert worst_detector_status(["ended", "ended"]) == "ended"
+    assert "ended" not in DETECTOR_HEALTHY_STATUSES
+    assert blind_detector_status("ended", state_error_rows=1, state_attention_rows=0) == "failing"
+    assert blind_detector_status("ended", state_error_rows=0, state_attention_rows=0) == "ended"
 
 
 def test_a_laptop_may_be_away_longer_than_it_may_go_unobserved():

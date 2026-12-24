@@ -5495,6 +5495,10 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
         "intelligence_bot_messages",
         "bot execution turns; reach from intelligence_bot_messages via turn_id or through marts_ai_conversations.bot_turns",
     ),
+    "intelligence_devboxes": _entity(
+        "burst dev box lifecycle, read by marts_ops.source_upstream_health; its sessions reach the timeline"
+        " under device = host_name"
+    ),
     "intelligence_bot_messages": _events("one row per Intelligence bot thread message (owner prompt or bot reply)"),
     "intelligence_comms_messages": _events("one row per message of an Intelligence Channels topic"),
     "intelligence_comms_topics": _entity(

@@ -305,7 +305,7 @@ Every `kind="source"` entry in `PIPELINES` now carries three things, enforced by
 The collector reads each detector view once per collection (filtered to the pipeline by its
 `pipeline` or `source` column, `DETECTOR_SCOPE_COLUMNS`) and writes its worst row into
 `marts_ops.pipeline_health.sla_detector_status`; a detector with no row for the pipeline is
-`unknown`, because silence is not health. An `unknown` or `away` detector whose pipeline's
+`unknown`, because silence is not health. An `unknown`, `away` or `ended` detector whose pipeline's
 own state reports an error or an `action_required` credential at the same time reads
 `failing` (`blind_detector_status`): an expired session or a denied macOS permission stops
 the observations themselves, and on 2026-11-29 `unknown` hid a 6-week browser history gap
@@ -395,6 +395,30 @@ Four things keep `away` from hiding a fault, all in `source_upstream_health_view
   `failing`.
 - **Already failing.** An uploader whose last heartbeat was an error fails the pipeline's own
   `status`, and an `away` verdict beside it reads `failing` (`blind_detector_status`).
+
+**A burst dev box that was wiped is `ended`, not `unknown`.** Intelligence makes short-lived
+boxes, each uploading agent sessions under its own host name. A wiped one never reports again,
+and used to leave its pipelines `unknown` for good. Nothing tells PDW that a box ended, so the
+intelligence sync asks: it copies `devbox_instances` into `base_intelligence.devboxes` every
+five minutes, and the view joins a scope's account and device to it. No name pattern and no
+length of silence is ever enough. A row reads `ended`, with `ended_at` and `status_reason`,
+only when all three hold:
+
+- Intelligence has the box `deleted` with its disk wipe verified, and the box named no item
+  newer than that.
+- Its newest known item has landed. If not, the row goes `late`, then `failing`, as for any
+  host, but does not turn `unknown` when the box goes silent.
+- Its last look came after its agents could still write: after its last activity for a box
+  wiped for being idle, else after its final upload (or, with none, its wipe) began. If not,
+  the row reads `unknown` and says sessions may be missing. A copy of its disk uploaded later
+  under the same device name is a new look, and settles it.
+
+`worst_detector_status` leaves `ended` out as it does `away`; a pipeline with only `ended`
+rows reads `ended`, and its reason opens with "nothing is being observed". A box Intelligence
+has not wiped is judged like a server, and its reason names the state Intelligence gave. If the
+box records cannot be read, a silent box stays `unknown`. Two things this cannot see: a box
+that never posted an observation has no row at all, and like every check here only the newest
+item is compared, so an older session that failed to upload does not show.
 
 Adding a source-side check for another source: record an observation from the collector
 (Python: `source_sla.record_upstream_observation`; a device uploader: `POST
