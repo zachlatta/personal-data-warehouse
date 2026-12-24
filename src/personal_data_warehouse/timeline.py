@@ -5980,8 +5980,8 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
         "(WHOOP's workouts reach the timeline from base_whoop)"
     ),
     "openwhoop_raw_ble_frames": _entity(
-        "undecoded WHOOP strap frames (~110k a day), raw material for decoders; read "
-        "base_openwhoop.raw_ble_frames directly, not timeline events"
+        "raw WHOOP strap frames (~110k a day); marts_health.strap_sensor_samples decodes the "
+        "sensor records, read base_openwhoop.raw_ble_frames for the rest, not timeline events"
     ),
     "openwhoop_strap_events": _entity(
         "the strap's wrist, battery and link telemetry; read base_openwhoop.strap_events "

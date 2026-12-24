@@ -477,22 +477,21 @@ and `base_whoop_private` are unchanged by this source.
 | `base_openwhoop.hr_samples` | one row per sample, PK `(account, device, sample_at)` | `bpm`, `rr_intervals_ms` (`double precision[]`, ms, in the order the strap sent them: the app's `rrIntervalsCsv`, else its single `rrMs`, else empty), `source` (`ble`; `ble_v0` = pre-2026-11-30 decoder, invalid) |
 | `base_openwhoop.daily_cycles` | one row per day the app scored, PK `(account, device, cycle_id)` | strain, recovery, RHR (`resting_heart_rate_bpm`), `hrv_ms`, sleep stage minutes, SpO2, skin temperature, kJ; `source = 'pdw'` is a WHOOP cloud row the app copied from PDW, not an estimate |
 | `base_openwhoop.activities` | one row per activity, PK `(account, device, activity_id)` | detected (`source = 'local'`, id `auto-<startMs>`), logged (`manual`) or copied from WHOOP (`pdw`); minutes per HR zone `zone0_minutes`..`zone5_minutes` |
-| `base_openwhoop.raw_ble_frames` | one row per strap frame the app did not turn into heart rate, PK `(account, device, received_at, phone_row_id)` | `received_at` (phone clock), `strap_time` (strap clock, **NULL** unless `parsed_as = 'historical'`), `characteristic` (first 8 hex of the GATT UUID, `fd4b0005`), `packet_type`, `command_or_event`, `parsed_as`, `payload` (`bytea`, the frame's inner payload, **undecoded**), `payload_bytes`. From app Room schema 4 (2026-12-02) |
+| `base_openwhoop.raw_ble_frames` | one row per strap frame the app did not turn into heart rate, PK `(account, device, received_at, phone_row_id)` | `received_at` (phone clock), `strap_time` (strap clock, **NULL** unless `parsed_as = 'historical'`), `characteristic` (first 8 hex of the GATT UUID, `fd4b0005`), `packet_type`, `command_or_event`, `parsed_as`, `payload` (`bytea`, the frame's inner payload, raw), `payload_bytes`. From app Room schema 4 (2026-12-02) |
 | `base_openwhoop.strap_events` | one row per strap or link event, PK `(account, device, event_at, phone_row_id)` | `type`: `wrist_on`, `wrist_off`, `battery` (`value` = percent, `detail` = `strap_event`, `command_response` or `battery_service`), `connected` / `disconnected` (`detail` = strap address or reason), `gatt_op_timeout`, `bt_off`, `bt_on`; `value` **NULL** when the event has no number |
 
 ### Raw frames and strap events (Room schema 4)
 
 App v4 keeps every frame the strap sends that it does not turn into heart rate, so the
-sensor data nobody decodes yet is not thrown away. **The payloads are raw bytes.** Nothing in
-PDW decodes them; decoding motion (accelerometer), skin temperature and SpO2 is later work,
-and so is any `marts_health` view over them. `parsed_as` is the app's routing of the frame:
+sensor data is not thrown away. `marts_health.strap_sensor_samples` decodes the proven fields
+of the history records ([below](#the-straps-history-record-field-by-field)); the rest stays
+raw. `parsed_as` is the app's routing of the frame:
 
-- `historical` — a history record (on `fd4b0005`, packet type 47, command 128, 112 bytes
-  each in the first sample): the strap's stored minute-by-minute buffer, carrying its own
-  timestamp in `strap_time` and the 88 sensor bytes a decoder wants. After a history pull,
-  `strap_time` can be hours older than `received_at`.
-- `unknown` — any other frame (about 20 (characteristic, packet type, command) groups, 8-112
-  bytes), kept for whoever works out what they are.
+- `historical` — a history record (on `fd4b0005`, packet type 47, 112 bytes): one per second,
+  carrying its own timestamp in `strap_time`. After a history pull, `strap_time` can be hours
+  older than `received_at`.
+- `unknown` — any other frame ([what each one is](#the-other-frames)), and the few history
+  records whose heart-rate byte the app refused, in the first seconds back on the wrist.
 - `event` — a strap event frame. (`realtime` is reserved by the app and not written.)
 
 **The phone keeps raw frames for 14 days** (`StrapDataRecorder.kt` prunes older ones at most
@@ -514,6 +513,92 @@ time, so its strain, activities and cycles from then are wrong too. App v3 marks
 Only `source = 'ble'` rows written by the fixed app are 1 Hz heart rate (checked against
 `base_whoop_private.heart_rate_samples`: MAE 0.5 bpm). See the sysadmin repo's
 `pichu/2026-11-30-openwhoop-hr-decoding.md`.
+
+### The strap's history record, field by field
+
+Packet type 47 is a history record. **Byte 1 is the layout version, not a sequence number, and
+byte 2 is flags, not a command** (`command_or_event` stores it under the app's name). Version
+18 (112 bytes) is the once-a-second sensor record; version 26 (76 bytes) is an optical clip.
+Offsets are into `payload`; multi-byte values are little-endian.
+
+| offset | type | meaning | confidence |
+| --- | --- | --- | --- |
+| 0, 1, 2 | u8 | packet type 47; layout version; flags: bit 1 = on the battery pack, bit 7 always set | proven, except bit 7 |
+| 3 | u32 | record counter, +1 per record | proven |
+| 7, 11 | u32, u16 | Unix seconds; fraction of a second in 1/32768 | proven; likely |
+| 14, 15, 16-23 | u8, u8, 4 x u16 | bpm, RR count, RR in ms (already in `hr_samples`) | proven |
+| 29 | u8 | a second heart-rate estimate, nearly always within 2 bpm of byte 14 | likely |
+| 33 | f32 | movement within the second: near 0 when still. Public decoders call it the largest change between adjacent accelerometer samples, in g | proven as a movement measure, likely as to unit |
+| 37, 41, 45 | 3 x f32 | acceleration in g; length 1 at rest; x and y match the `acc_x` and `acc_y` the strap logs. Whether it is the second's average or one instant is not proven (public decoders say average) | proven in g |
+| 49 | u16 | step counter: cumulative, restarts at 0 | proven against WHOOP's day totals, except in some high-motion activities that are not walking |
+| 55 | u8 | activity class 0, 1, 2 (said to be none, walk, run) | likely |
+| 61, 63 | i16 | two more temperatures, apparently tenths of a degree inside the strap | likely, not decoded |
+| 65 | i16 | skin temperature in hundredths of a degree Celsius; matches the `skin_temp` the strap logs | proven |
+| 67, 69, 71 | 3 x u16 | light-sensor channel settings | likely |
+| 73 | u8 | bits 4-5: the strap's own state, 0 awake, 1 still, 2 asleep, 3 up, as its log names them (no sleep stages); other bits unknown | proven |
+| 74 | u8 | SpO2 percent when 70-100; other nonzero values are status codes | proven |
+| 98-101 | 4 x u8 | light-sensor level and signal strength; 128 at 100 and 101 means none, usual when moving | likely |
+| 105 | f32 | signal noise: RR intervals get rarer as it rises | likely |
+| 24-28, 32, 51, 53-54, 97 | | vary; meaning unknown | unknown |
+| the rest | | constant | unknown |
+
+No byte holds respiration: the ones that follow WHOOP's nightly rate are heart-rate bytes.
+
+**`marts_health.strap_sensor_samples`** exposes the proven ones, one row per strap second:
+
+- `accel_x_g`, `accel_y_g`, `accel_z_g`, `movement`. One reading a second separates rest from
+  activity and shows wrist angle; it is too slow to count repetitions, and does not tell
+  sleep stages apart.
+- `skin_temp_celsius`. WHOOP's nightly figure is the **median** over the sleep, start to end.
+  While `on_battery_pack = 1` the pack warms the strap, so leave those rows out.
+- `spo2_percentage`. Measured in 30-second bursts while the strap thinks its wearer is asleep,
+  otherwise NULL. WHOOP's nightly figure is close to the **mean** over the sleep.
+- `step_counter`. Add up the positive differences: a fall is a restart. It counts some
+  high-motion activities that are not walking, which WHOOP's day total leaves out.
+
+It is a view, not a table: it takes no disk, has every stored day, and cannot fall behind. A
+time range reads `openwhoop_raw_ble_frames_decode_idx`, so a night is quick, but every read
+decodes, so **always filter on `sample_at`**. Off the wrist the strap records nothing: a gap is
+missing data, not stillness. Only 112-byte version 18 records are decoded, so if a firmware
+update changes the layout the view stops at that moment while `raw_ble_frames` keeps filling;
+prove the new layout before adding it. This query shows it:
+
+```sql
+SELECT get_byte(payload, 1) AS version, payload_bytes, count(*), max(received_at)
+FROM base_openwhoop.raw_ble_frames
+WHERE packet_type = 47 AND received_at >= now() - interval '1 day' GROUP BY 1, 2;
+```
+
+### The other frames
+
+| packet type | what it is |
+| --- | --- |
+| 47, version 26 | an optical (PPG) clip: 25 samples a second (i32 at 15, then 24 i16 differences from 19), in runs of 40 s about every 20 minutes. A real pulse wave; not decoded |
+| 50 | the firmware's text log, cut into pieces of about 50 characters across frames; byte 1 is the sequence, shared with events. Mostly sync progress, with a few sensor readings ([below](#the-strap-log)) |
+| 49 | history sync markers: command 1 start of a batch, 2 end, 3 all sent |
+| 36 | replies to the commands both apps send: 23 batch confirmed, 22 send history, 34 stored range, 115-118 and 120 settings, 145 hello, 151 battery pack, 3 live heart rate, 10 set clock, 20 stop sync, 106 raw motion on / off, 14 heart-rate broadcast, 83 and 144 firmware image, 155-158 certificate; by public name only: 67 alarm, 141 name |
+| 48 | events, Unix seconds at 4: 3 and 63 battery, 7 / 8 charging on / off, 9 / 10 wrist on / off, 14 double tap, 21 / 22 battery pack on / off, 33 / 34 live heart rate on / off, 11 / 12 Bluetooth link up / down, 16 clock set, 25 heart-rate broadcast off, 63 more battery detail, 109 battery pack details, 110 at the end of a sync, 120 wear-detector state report, 123 light-sensor settings changed; by public name only: 1 error, 15 restart, 18 pairing mode, 28 storage ready, 29 strap condition. 61, 62, 112 and 116 come only at a restart and 117 near charging changes; meaning unknown |
+| 54 | the battery pack's own events |
+| 40 | live heart rate the app refused, because it had no reading yet |
+
+### The strap log
+
+Type 50 frames hold the firmware's own text log. To read it, order the frames by
+`received_at, phone_row_id`, take the text from byte 13 up to the closing zero, and join frames
+whose byte 1 follows on (event frames use numbers from the same sequence). A line reads
+`<boot>, <milliseconds since boot>: <module>: <message>`. **Time a line by its millisecond
+clock, not by the frame**: the frame can be a minute later.
+
+The sensor readings in it are the wear detector's diagnostics, printed when it reports its
+state (often the same state again), about two in five within a minute of the strap going on
+or off: skin temperature (`skin_temp`),
+`acc_x` / `acc_y`, infrared and ambient light (`opt_ir_near_m`, `opt_amb_m`) and pulse-signal
+figures (`lm_hr_pk_m`, `range_stab`, `hrc`). They are too sparse to be a data series, and
+skin temperature and acceleration are already in the one-second records, so nothing reads
+them. They are useful as a check of the decoder: `skin_temp`, `acc_x` and `acc_y` agree with
+the record of the same second, except while the value is changing fast. The log also names
+the sleep states (`SLEEPFLAG`), says when the night's SpO2 is ready, without the number, and
+gives the motion sensor's internal rate (`change_apex_odr`).
 
 ### Which marts read it
 
@@ -600,6 +685,17 @@ FROM marts_health.rr_intervals r
 JOIN marts_health.sleeps s ON r.sample_at >= s.start_at AND r.sample_at < s.end_at
 WHERE s.is_nap = 0 AND s.start_at >= now() - interval '1 day'
 ORDER BY r.sample_at, r.beat_index;
+
+-- each night's skin temperature and SpO2 from the strap, the way WHOOP sums them up
+SELECT s.end_at, n.*
+FROM marts_health.sleeps s
+CROSS JOIN LATERAL (
+    SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY m.skin_temp_celsius) AS skin_temp_celsius,
+           avg(m.spo2_percentage) AS spo2_percentage
+    FROM marts_health.strap_sensor_samples m
+    WHERE m.sample_at >= s.start_at AND m.sample_at < s.end_at AND m.on_battery_pack = 0
+) n
+WHERE s.is_nap = 0 AND s.start_at >= now() - interval '7 days' ORDER BY s.end_at;
 
 -- historical records of the last day, oldest strap time first, payload as hex
 SELECT strap_time, received_at, payload_bytes, encode(payload, 'hex') AS payload_hex

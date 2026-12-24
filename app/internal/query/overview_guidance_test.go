@@ -323,8 +323,12 @@ func TestOverviewGuidanceStaysWithinBudget(t *testing.T) {
 	//
 	// The record of browser account changes added marts_ops.browser_change_health
 	// ("Browser changes recorded."): 11683, the real total.
-	if guidance > 11683 {
-		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11683)", guidance)
+	//
+	// The strap's decoded sensor records added marts_health.strap_sensor_samples
+	// ("Per-second motion, skin temperature, SpO2."), and base_openwhoop.raw_ble_frames
+	// now reads "Raw strap frames.": 11726. 11726 is those two lines and no more.
+	if guidance > 11726 {
+		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11726)", guidance)
 	}
 	if guidance < 3000 {
 		t.Fatalf("catalog guidance renders only %d bytes; it is not reaching the caller", guidance)

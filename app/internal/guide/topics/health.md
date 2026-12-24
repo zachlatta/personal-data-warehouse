@@ -148,11 +148,15 @@ guidance, not a diagnosis.
   scores and are not validated against them: for WHOOP's numbers use `marts_health`.
   Rows with `source = 'pdw'` are WHOOP's cloud rows copied onto the phone. A value the app
   left empty reads 0 (the epoch for times).
-- `base_openwhoop.raw_ble_frames` — every strap frame the app did not turn into heart
-  rate, **undecoded**: `payload` is raw bytes (`encode(payload, 'hex')`).
-  `parsed_as = 'historical'` rows are the strap's stored records, with `strap_time` and
-  the motion, skin temperature and SpO2 bytes nobody decodes yet; other frames are
-  'unknown' or 'event', with `strap_time` NULL. The phone keeps 14 days; PDW keeps all.
+- `marts_health.strap_sensor_samples` — **per-second motion, skin temperature and SpO2**
+  (from 2026-12-02): `accel_x_g`/`accel_y_g`/`accel_z_g`, `movement` (near 0 when still),
+  `skin_temp_celsius`, `spo2_percentage` (only in bursts asleep, else NULL), `step_counter`
+  (cumulative, restarts at 0, counts some motion WHOOP leaves out). WHOOP's
+  nightly figures are the median skin temperature and mean SpO2 over the sleep. Leave out
+  `on_battery_pack = 1` for temperature. No rows off the wrist; too slow to count reps.
+  Always filter on `sample_at`.
+- `base_openwhoop.raw_ble_frames` — the raw bytes behind it (`payload`), and every other
+  strap frame the app did not turn into heart rate. The phone keeps 14 days; PDW keeps all.
 - `base_openwhoop.strap_events` — wear time (`type = 'wrist_on'` / 'wrist_off'),
   battery (`value` is the percent), link and Bluetooth events at `event_at`; `value` is
   NULL when there is no number.

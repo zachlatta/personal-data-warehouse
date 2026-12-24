@@ -19,7 +19,9 @@ API, sat in prod uncataloged. The same shape (a stale duplicate of
 from __future__ import annotations
 
 import hashlib
+import math
 import os
+import struct
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -50,6 +52,7 @@ from personal_data_warehouse.schema import (
     GOOGLE_RECORDER_RECORDING_COLUMNS,
     MEDIA_FINGERPRINT_COLUMNS,
     OPENWHOOP_HR_SAMPLE_COLUMNS,
+    OPENWHOOP_RAW_BLE_FRAME_COLUMNS,
     PLAID_LIABILITY_COLUMNS,
     SLACK_FILE_COLUMNS,
     SLACK_FILE_FINGERPRINT_COLUMNS,
@@ -2695,6 +2698,162 @@ def test_rr_intervals_is_one_row_per_beat_in_the_order_the_strap_sent_them(
         f"{warehouse.sql_relation('marts_health_heart_rate_samples')} WHERE source = 'openwhoop'"
     )[0][0]
     assert total_beats == len(rows)
+
+
+def _strap_record(
+    *,
+    accel: tuple[float, float, float] = (0.6, 0.0, 0.8),
+    movement: float = 0.25,
+    skin_raw: int = 3000,
+    spo2_raw: int = 0,
+    steps: int = 0,
+    flags: int = 128,
+    version: int = 18,
+    packet_type: int = 47,
+    size: int = 112,
+) -> bytes:
+    """A made-up WHOOP 5.0 history record; every value here is invented."""
+    record = bytearray(max(size, 112))
+    record[0:3] = bytes((packet_type, version, flags))
+    struct.pack_into("<f3f", record, 33, movement, *accel)
+    struct.pack_into("<H", record, 49, steps)
+    struct.pack_into("<h", record, 65, skin_raw)
+    record[74] = spo2_raw
+    return bytes(record[:size])
+
+
+def _seed_strap_records(wh: PostgresWarehouse, records: list[tuple[int, bytes, str]]) -> None:
+    """(seconds after TS, payload, parsed_as), received in list order."""
+    _seed_health(wh)
+    wh.insert_openwhoop_raw_ble_frames(
+        [
+            _row(
+                OPENWHOOP_RAW_BLE_FRAME_COLUMNS,
+                account=PHONE_ACCOUNT,
+                device="pixel",
+                received_at=TS + timedelta(hours=1, seconds=number),
+                phone_row_id=number,
+                strap_time=TS + timedelta(seconds=second) if parsed_as == "historical" else None,
+                characteristic="fd4b0005",
+                packet_type=47,
+                command_or_event=128,
+                parsed_as=parsed_as,
+                payload=payload,
+                payload_bytes=len(payload),
+                synced_at=TS,
+                sync_version=1,
+            )
+            for number, (second, payload, parsed_as) in enumerate(records)
+        ]
+    )
+
+
+def test_strap_sensor_samples_decodes_each_field_of_a_history_record(
+    warehouse: PostgresWarehouse,
+) -> None:
+    axes = (-0.123456, 1.75, 2.5e-7)
+    _seed_strap_records(
+        warehouse,
+        [
+            (0, _strap_record(accel=axes, movement=3.625, skin_raw=3125, spo2_raw=97, steps=65535),
+             "historical"),
+            (1, _strap_record(skin_raw=-150, flags=130), "historical"),
+        ],
+    )
+    first, second = _dicts(warehouse, "marts_health_strap_sensor_samples", order_by="sample_at")
+
+    assert (first["account"], first["device"], first["sample_at"]) == (PHONE_ACCOUNT, "pixel", TS)
+    assert (first["accel_x_g"], first["accel_y_g"], first["accel_z_g"]) == pytest.approx(axes)
+    assert first["movement"] == 3.625
+    assert first["skin_temp_celsius"] == 31.25
+    assert first["spo2_percentage"] == 97
+    assert first["step_counter"] == 65535
+    assert first["on_battery_pack"] == 0
+    assert second["skin_temp_celsius"] == -1.5  # signed, not +653.86
+    assert second["on_battery_pack"] == 1
+    assert _column_types(warehouse, "marts_health_strap_sensor_samples") == [
+        ("account", "text"),
+        ("device", "text"),
+        ("sample_at", "timestamp with time zone"),
+        ("accel_x_g", "real"),
+        ("accel_y_g", "real"),
+        ("accel_z_g", "real"),
+        ("movement", "real"),
+        ("skin_temp_celsius", "double precision"),
+        ("spo2_percentage", "bigint"),
+        ("step_counter", "bigint"),
+        ("on_battery_pack", "bigint"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("raw", "percent"),
+    [(0, None), (2, None), (32, None), (69, None), (70, 70), (100, 100), (101, None),
+     (128, None), (168, None), (255, None)],
+)
+def test_strap_spo2_status_codes_are_never_a_percentage(
+    warehouse: PostgresWarehouse, raw: int, percent: int | None
+) -> None:
+    _seed_strap_records(warehouse, [(0, _strap_record(spo2_raw=raw), "historical")])
+    assert _dicts(warehouse, "marts_health_strap_sensor_samples")[0]["spo2_percentage"] == percent
+
+
+def test_strap_values_that_cannot_be_readings_are_null_and_keep_the_rest(
+    warehouse: PostgresWarehouse,
+) -> None:
+    _seed_strap_records(
+        warehouse,
+        [
+            (0, _strap_record(accel=(math.nan, math.inf, 1e30), movement=-math.inf,
+                              skin_raw=-5000, steps=7), "historical"),
+            (1, _strap_record(accel=(0.0, -0.0, 1e-42), movement=0.0), "historical"),
+        ],
+    )
+    broken, still = _dicts(warehouse, "marts_health_strap_sensor_samples", order_by="sample_at")
+    assert [broken[c] for c in ("accel_x_g", "accel_y_g", "accel_z_g", "movement",
+                                "skin_temp_celsius")] == [None] * 5
+    assert broken["step_counter"] == 7
+    assert [still[c] for c in ("accel_x_g", "accel_y_g", "accel_z_g", "movement")] == [0.0] * 4
+
+
+def test_strap_records_of_any_other_shape_are_left_undecoded(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """Short, long, unknown-version and other-type frames neither decode nor raise.
+
+    The filter on a decoded column is the case that matters: Postgres may test
+    it before the shape check, and get_byte past the end of a payload is an error.
+    """
+    _seed_strap_records(
+        warehouse,
+        [
+            (0, b"", "historical"),
+            (1, b"/", "historical"),
+            (2, _strap_record(size=66), "historical"),
+            (3, _strap_record(size=111), "historical"),
+            (4, _strap_record(size=113), "historical"),
+            (5, _strap_record(version=19), "historical"),
+            (6, _strap_record(version=26, size=76), "historical"),
+            (7, _strap_record(packet_type=48), "historical"),
+            (8, _strap_record(), "unknown"),
+            (9, _strap_record(movement=0.5), "historical"),
+        ],
+    )
+    relation = warehouse.sql_relation("marts_health_strap_sensor_samples")
+    rows = warehouse._query(
+        f"SELECT sample_at FROM {relation} WHERE movement > 0.1 AND skin_temp_celsius > 0"
+    )
+    assert [row[0] for row in rows] == [TS + timedelta(seconds=9)]
+
+
+def test_a_strap_record_sent_twice_is_one_sample(warehouse: PostgresWarehouse) -> None:
+    _seed_strap_records(
+        warehouse,
+        [(0, _strap_record(steps=5), "historical"), (0, _strap_record(steps=5), "historical"),
+         (1, _strap_record(steps=6), "historical")],
+    )
+    rows = _dicts(warehouse, "marts_health_strap_sensor_samples", order_by="sample_at")
+    assert [row["step_counter"] for row in rows] == [5, 6]
 
 
 def test_workout_heart_rate_adds_the_phone_series_after_the_existing_columns(

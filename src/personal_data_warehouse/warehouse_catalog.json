@@ -4483,7 +4483,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Undecoded strap frames. Raw payload bytes of every frame the app did not turn into heart rate; strap_time is NULL unless parsed_as = 'historical'. The phone keeps 14 days; this is the only long-term copy."
+      "comment": "Raw strap frames. Payload bytes of every frame the app did not turn into heart rate; read motion, skin temperature and SpO2 decoded in marts_health.strap_sensor_samples. strap_time is NULL unless parsed_as = 'historical'. The phone keeps 14 days; this is the only long-term copy."
     },
     {
       "id": "openwhoop_strap_events",
@@ -4847,6 +4847,18 @@
       "query_access": "public",
       "secret": false,
       "comment": "Beat-to-beat (RR) intervals. One row per beat from the phone's OpenWhoop series, valid decoder rows only: sample_at is the heart-rate sample it arrived with, beat_index its 1-based position in that sample, rr_ms the interval in milliseconds. Nothing is filtered or corrected: ectopic beats, dropouts and artefacts are left in for the reader to judge before computing HRV. WHOOP's cloud has no RR."
+    },
+    {
+      "id": "marts_health_strap_sensor_samples",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "health",
+      "schema": "marts_health",
+      "name": "strap_sensor_samples",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Per-second motion, skin temperature, SpO2. Decoded from the strap's own records. accel_*_g is acceleration in g (length 1 at rest); movement is near 0 when still. spo2_percentage is NULL except in short bursts asleep. For WHOOP's nightly numbers take the median skin_temp_celsius and mean spo2_percentage over the sleep. step_counter is cumulative, restarts at 0 and counts some motion WHOOP leaves out. Skip on_battery_pack = 1 for temperature (the pack warms the strap). No rows off the wrist. Too slow to count reps. Always filter on sample_at."
     },
     {
       "id": "marts_health_healthspan_weeks",
