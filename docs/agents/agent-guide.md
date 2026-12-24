@@ -139,7 +139,7 @@ The rules that keep it from answering a different question:
   the live schema, and refuses one for a column that really exists.
 - **One reading only.** Refused: a name that fits two relations in scope, or that the SELECT
   defines itself (`thread_ts AS ts ... WHERE ts`); a relation whose name two layers or two
-  sources of the domain share (`finance.transactions`), or whose schema only shares letters
+  sources of the domain share (finance has two `transactions`), or whose schema only shares letters
   with a real one (`base_ai`, `base_gmail`); and a regex repeat whose atom is not plain, such as
   one in an `E''` string or after `\u0041`.
 - **Never silent.** The rows come back only to a caller that shows the correction. The MCP
