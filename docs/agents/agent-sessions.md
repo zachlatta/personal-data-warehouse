@@ -221,7 +221,10 @@ Intelligence bot metadata, turns, and thread messages are synced incrementally b
 `intelligence_sync` asset (`INTELLIGENCE_BASE_URL`, `INTELLIGENCE_API_KEY`, `INTELLIGENCE_ACCOUNT`)
 into `base_intelligence.bots`, `base_intelligence.bot_turns`, `base_intelligence.bot_messages`, and
 `base_intelligence.events` (for V2 container bot turns and any finished V1 Paseo turn without a
-host-disk session), all redacted through `card_redaction.redact_row`. Use
+host-disk session), all redacted through `card_redaction.redact_row`. The same run copies each
+burst dev box's lifecycle into `base_intelligence.devboxes`, which is how
+[`marts_ops.source_upstream_health`](pipeline-health.md#a-sources-own-sla-c11) knows a box was
+wiped. Use
 `marts_ai_conversations.bot_turns` to join bot turns to PDW sessions and
 `marts_ai_conversations.bot_session_coverage` to check per-bot transcript lag. Free-text
 content is available through `timeline.search_text()` with `source = 'agent_session'` (and

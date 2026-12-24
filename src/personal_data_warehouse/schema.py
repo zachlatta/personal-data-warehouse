@@ -3877,6 +3877,27 @@ INTELLIGENCE_BOT_COLUMNS = (
     "sync_version",
 )
 
+#: Each burst dev box's lifecycle, as Intelligence records it: the evidence
+#: marts_ops.source_upstream_health needs to tell a wiped box from a silent one.
+INTELLIGENCE_DEVBOX_COLUMNS = (
+    "account",
+    "host_name",
+    "devbox_id",
+    "state",
+    "delete_reason",
+    "wipe_method",
+    "created_at",
+    "ready_at",
+    "last_active_at",
+    "final_upload_started_at",
+    "wiping_started_at",
+    "wipe_verified_at",
+    "deleted_at",
+    "raw_json",
+    "ingested_at",
+    "sync_version",
+)
+
 INTELLIGENCE_BOT_TURN_COLUMNS = (
     "account",
     "turn_id",

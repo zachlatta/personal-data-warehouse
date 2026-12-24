@@ -10,6 +10,7 @@ import pytest
 
 from personal_data_warehouse.intelligence_sync import (
     EPOCH,
+    IntelligenceError,
     IntelligenceSyncRunner,
     intelligence_session_id_for_turn,
     normalize_bot_message_row,
@@ -45,7 +46,9 @@ class FakeIntelligenceSqlClient:
         turns: list[dict[str, Any]] | None = None,
         messages: list[dict[str, Any]] | None = None,
         transcript_entries: list[dict[str, Any]] | None = None,
+        devboxes: list[dict[str, Any]] | None = None,
     ) -> None:
+        self.devboxes = list(devboxes or [])
         self.bots = list(bots or [])
         self.turns = list(turns or [])
         self.messages = list(messages or [])
@@ -60,6 +63,8 @@ class FakeIntelligenceSqlClient:
                 return [], False
             newest = max(self.turns, key=lambda r: str(r.get("created_at") or ""))
             return [{"id": newest["id"], "created_at": newest["created_at"]}], False
+        if "FROM devbox_instances" in normalized:
+            return self.devboxes[:limit], len(self.devboxes) > limit
         if "FROM bots" in normalized:
             return self.bots[:limit], len(self.bots) > limit
         if "FROM bot_turns" in normalized:
@@ -3575,3 +3580,55 @@ def test_missed_note_when_history_quotes_earlier_full_prompt(warehouse, runtime:
     assert [rows[t1_id], rows[t2_id]] == ["s-1", "s-2"]
 
 
+def test_dev_box_lifecycles_are_copied_and_follow_the_box_to_its_wipe(warehouse) -> None:
+    """How PDW learns a burst dev box was wiped (marts_ops.source_upstream_health)."""
+    _provision(warehouse)
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    box = {
+        "id": "f3000001-1111-4111-8111-111111111111",
+        "host_name": "example-devbox-20260601-abcdef",
+        "state": "ready",
+        "delete_reason": "",
+        "wipe_method": "",
+        "created_at": (now - timedelta(hours=2)).isoformat(),
+        "last_active_at": now.isoformat(),
+        "wipe_verified_at": None,
+        "deleted_at": None,
+    }
+    client = FakeIntelligenceSqlClient(devboxes=[box])
+    runner = IntelligenceSyncRunner(warehouse=warehouse, client=client, account="owner@example.com")
+
+    def stored() -> list[dict[str, Any]]:
+        return warehouse._query_dicts("SELECT * FROM @intelligence_devboxes")
+
+    runner.sync(now=now)
+    [row] = stored()
+    assert (row["account"], row["host_name"], row["state"]) == ("owner@example.com", box["host_name"], "ready")
+    assert (row["last_active_at"], row["wipe_verified_at"], row["deleted_at"]) == (now, EPOCH, EPOCH)
+
+    ended_at = now + timedelta(hours=1)
+    client.devboxes = [{**box, "state": "deleted", "delete_reason": "idle", "wipe_method": "blkdiscard",
+                        "wipe_verified_at": ended_at.isoformat(), "deleted_at": ended_at.isoformat()}]
+    runner.sync(now=ended_at + timedelta(minutes=5))
+    [row] = stored()
+    assert (row["state"], row["wipe_verified_at"], row["deleted_at"]) == ("deleted", ended_at, ended_at)
+
+
+def test_unreadable_dev_boxes_do_not_stop_the_bot_sync(warehouse, caplog) -> None:
+    _provision(warehouse)
+
+    class NoDevboxes(FakeIntelligenceSqlClient):
+        def query(self, sql: str, *, limit: int = 1000):
+            if "devbox_instances" in sql:
+                raise IntelligenceError("column does not exist")
+            return super().query(sql, limit=limit)
+
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    client = NoDevboxes(bots=[{"id": _BOT_A_ID, "slug": "bot-alpha", "updated_at": now.isoformat()}])
+    summary = IntelligenceSyncRunner(warehouse=warehouse, client=client, account="owner@example.com").sync(now=now)
+    assert summary.bots_written == 1
+    # This fake has no Channels either, which the state names ("partial"); the boxes add nothing.
+    state = warehouse.load_intelligence_sync_state(account="owner@example.com")
+    assert state["status"] != "error"
+    assert "devbox" not in state["error"]
+    assert "Could not read Intelligence dev boxes" in caplog.text

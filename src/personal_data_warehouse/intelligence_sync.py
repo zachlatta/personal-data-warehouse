@@ -1,7 +1,8 @@
 """Incremental sync of Intelligence bot metadata, messages and transcripts.
 
-Reads ``bots``, ``bot_turns``, ``bot_messages``, ``transcript_entries`` and Channels from
-Intelligence's read-only ``/api/sql`` endpoint using a host key or Bearer token.
+Reads ``bots``, ``bot_turns``, ``bot_messages``, ``transcript_entries``, Channels and
+``devbox_instances`` from Intelligence's read-only ``/api/sql`` endpoint using a host key
+or Bearer token.
 
 - ``bots`` -> ``base_intelligence.bots`` (entity metadata: slug, name, runtime,
   model configuration, status)
@@ -17,6 +18,8 @@ Intelligence's read-only ``/api/sql`` endpoint using a host key or Bearer token.
   ``comms_reads`` and ``bot_comms_settings`` -> the tables of the same name in
   ``base_intelligence`` (Channels: the owner's and the bots' talk by topic). See
   ``_sync_comms`` for how a change or a deletion upstream is caught.
+- ``devbox_instances`` -> ``base_intelligence.devboxes`` (each burst dev box's
+  lifecycle, by the host name its agent sessions are uploaded under)
 
 All free-text and JSON fields pass through ``card_redaction.redact_row`` so
 secrets become ``[REDACTED:<kind>:<hash6>]`` before hitting Postgres.
@@ -239,6 +242,34 @@ def normalize_bot_row(
         "created_by": _as_str(row.get("created_by")),
         "created_at": _parse_ts(row.get("created_at")),
         "updated_at": _parse_ts(row.get("updated_at")),
+        "deleted_at": _parse_ts(row.get("deleted_at")),
+        "raw_json": _json_text(row),
+        "ingested_at": now,
+        "sync_version": sync_version,
+    }
+    return redact_row(out)
+
+
+def normalize_devbox_row(
+    row: Mapping[str, Any],
+    *,
+    account: str,
+    now: datetime,
+    sync_version: int,
+) -> dict[str, Any]:
+    out = {
+        "account": account,
+        "host_name": _as_str(row.get("host_name")),
+        "devbox_id": _as_str(row.get("id")),
+        "state": _as_str(row.get("state")),
+        "delete_reason": _as_str(row.get("delete_reason")),
+        "wipe_method": _as_str(row.get("wipe_method")),
+        "created_at": _parse_ts(row.get("created_at")),
+        "ready_at": _parse_ts(row.get("ready_at")),
+        "last_active_at": _parse_ts(row.get("last_active_at")),
+        "final_upload_started_at": _parse_ts(row.get("final_upload_started_at")),
+        "wiping_started_at": _parse_ts(row.get("wiping_started_at")),
+        "wipe_verified_at": _parse_ts(row.get("wipe_verified_at")),
         "deleted_at": _parse_ts(row.get("deleted_at")),
         "raw_json": _json_text(row),
         "ingested_at": now,
@@ -681,6 +712,7 @@ class IntelligenceSyncRunner:
             upstream_newest = self._record_upstream_observation(run_now)
             comms_errors: dict[str, str] = {}
             self._upstream_columns = self._load_upstream_columns(comms_errors)
+            self._sync_devboxes(run_now, sync_version)
             bots_rows = self._sync_bots(run_now, sync_version)
             bot_slugs = {r["bot_id"]: r["slug"] for r in bots_rows if r.get("bot_id")}
             if not bot_slugs:
@@ -976,6 +1008,34 @@ class IntelligenceSyncRunner:
             self._warehouse.insert_intelligence_bot_turns(
                 [normalize_bot_turn_row(r, account=self._account, now=now, sync_version=sync_version) for r in rows]
             )
+
+    def _sync_devboxes(self, now: datetime, sync_version: int) -> None:
+        """Copy each burst dev box's lifecycle: how PDW learns that a box was wiped.
+
+        The newest boxes only, a page of them: an ended box never changes again.
+        A failure must not stop the bots, and it cannot hide a fault: a box PDW
+        has no record of having ended reads ``unknown`` once it goes silent.
+        """
+        try:
+            rows, _ = self._client.query(
+                """
+                SELECT id::text AS id, host_name, state, delete_reason, wipe_method, created_at, ready_at,
+                       last_active_at, final_upload_started_at, wiping_started_at, wipe_verified_at, deleted_at
+                FROM devbox_instances
+                ORDER BY created_at DESC
+                """,
+                limit=self._page_size,
+            )
+        except (IntelligenceError, requests.RequestException) as exc:
+            self._logger.warning("Could not read Intelligence dev boxes: %s", exc)
+            return
+        normalized = [
+            normalize_devbox_row(r, account=self._account, now=now, sync_version=sync_version)
+            for r in rows
+            if r.get("host_name")
+        ]
+        if normalized:
+            self._warehouse.insert_intelligence_devboxes(normalized)
 
     def _sync_bots(self, now: datetime, sync_version: int) -> list[dict[str, Any]]:
         rows, _ = self._client.query(

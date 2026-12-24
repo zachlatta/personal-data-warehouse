@@ -129,6 +129,7 @@ from personal_data_warehouse.schema import (
     INTELLIGENCE_COMMS_REACTION_COLUMNS,
     INTELLIGENCE_COMMS_READ_COLUMNS,
     INTELLIGENCE_COMMS_TOPIC_COLUMNS,
+    INTELLIGENCE_DEVBOX_COLUMNS,
     INTELLIGENCE_SYNC_STATE_COLUMNS,
     HACKER_NEWS_ITEM_COLUMNS,
     BROWSER_HISTORY_VISIT_COLUMNS,
@@ -1765,6 +1766,8 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
         INTELLIGENCE_COMMS_READ_COLUMNS, ("account", "topic_id", "reader_type", "reader_bot_id")
     ),
     "intelligence_bot_comms_settings": TableSpec(INTELLIGENCE_BOT_COMMS_SETTINGS_COLUMNS, ("account",)),
+    # host_name is unique in Intelligence, and it is the device a box uploads as.
+    "intelligence_devboxes": TableSpec(INTELLIGENCE_DEVBOX_COLUMNS, ("account", "host_name")),
     "intelligence_events": TableSpec(AGENT_SESSION_EVENT_COLUMNS, ("source", "session_id", "event_uuid")),
     "intelligence_sync_state": TableSpec(INTELLIGENCE_SYNC_STATE_COLUMNS, ("account",), "updated_at"),
     # Owner-managed gateway configuration, encrypted by the Go app.
@@ -2976,6 +2979,11 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "intelligence_bots_slug_idx",
         "intelligence_bots",
         "CREATE INDEX IF NOT EXISTS intelligence_bots_slug_idx ON @intelligence_bots (slug)",
+    ),
+    IndexSpec(
+        "intelligence_devboxes_ingested_idx",
+        "intelligence_devboxes",
+        "CREATE INDEX IF NOT EXISTS intelligence_devboxes_ingested_idx ON @intelligence_devboxes (ingested_at DESC)",
     ),
     IndexSpec(
         "intelligence_bot_turns_ingested_idx",
@@ -4271,6 +4279,8 @@ def _is_numeric_column(table: str | None, column: str) -> bool:
 TEXT_COLUMNS_BY_TABLE = {
     "whoop_private_sleeps": {"state"},
     "whoop_private_recoveries": {"state"},
+    # A burst dev box's lifecycle state is a label ("deleted").
+    "intelligence_devboxes": {"state"},
     # X notification IDs are opaque strings, unlike Android's integer notification_id.
     "x_notifications": {"notification_id"},
 }
@@ -4357,6 +4367,11 @@ TIMESTAMP_COLUMNS = {
     "archived_at",
     "waiting_since",
     "resolved_at",
+    "ready_at",
+    "last_active_at",
+    "final_upload_started_at",
+    "wiping_started_at",
+    "wipe_verified_at",
     # ops.google_calendar_sync_state: the last full resync the runner ran itself
     "resynced_at",
     # ops.screen_self_audit
@@ -5601,6 +5616,7 @@ _INTELLIGENCE_TABLES = (
     "intelligence_comms_reactions",
     "intelligence_comms_reads",
     "intelligence_bot_comms_settings",
+    "intelligence_devboxes",
     "intelligence_events",
     "intelligence_sync_state",
 )
@@ -16648,6 +16664,9 @@ class PostgresWarehouse:
 
     def insert_intelligence_bot_messages(self, rows: Sequence[Mapping[str, Any]]) -> None:
         self._insert_rows("intelligence_bot_messages", [dict(r) for r in rows], INTELLIGENCE_BOT_MESSAGE_COLUMNS)
+
+    def insert_intelligence_devboxes(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        self._insert_rows("intelligence_devboxes", [dict(r) for r in rows], INTELLIGENCE_DEVBOX_COLUMNS)
 
     def load_intelligence_bot_messages_by_ids(
         self, *, account: str, message_ids: Sequence[int]
@@ -27978,6 +27997,7 @@ NOOP_UPSERT_GUARD_EXCLUDED_COLUMNS_BY_TABLE: dict[str, tuple[str, ...]] = {
     "intelligence_comms_reactions": ("ingested_at", "sync_version"),
     "intelligence_comms_reads": ("ingested_at", "sync_version"),
     "intelligence_bot_comms_settings": ("ingested_at", "sync_version"),
+    "intelligence_devboxes": ("ingested_at", "sync_version"),
     "slack_messages": ("synced_at", "sync_version"),
     "slack_files": ("synced_at", "sync_version"),
     # Every Drive run re-snapshots all folders (mutation destinations); an

@@ -878,6 +878,15 @@ func TestPipelinesPageExplainsAnAwayLaptop(t *testing.T) {
 	}
 }
 
+// A wiped dev box's rows read `ended`: ranked, coloured and explained like `away`.
+func TestPipelinesPageExplainsAWipedDevBox(t *testing.T) {
+	for _, needle := range []string{`"away", "ended"`, "ended: \"var(--", "ended: \"a burst dev box"} {
+		if !strings.Contains(pipelinesPageHTML, needle) {
+			t.Fatalf("pipelines page is missing %q", needle)
+		}
+	}
+}
+
 func TestPipelinesPageExplainsAnExemptSource(t *testing.T) {
 	for _, needle := range []string{"exempt: \"", "marts_ops.source_upstream_health", "sla_exemption"} {
 		if !strings.Contains(pipelinesPageHTML, needle) {

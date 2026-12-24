@@ -3147,7 +3147,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Source vs PDW. C11: per (pipeline, scope), the source's own newest item against the newest in base_*; status ok, late, failing, unknown (not observed lately), away (laptop asleep; status_reason)."
+      "comment": "Source vs PDW. C11: per (pipeline, scope), the source's own newest item against the newest in base_*; status ok, late, failing, unknown (not observed lately), away (laptop asleep), ended (dev box wiped, all landed); status_reason says why."
     },
     {
       "id": "marts_ops_voice_memo_landing_health",
@@ -4362,6 +4362,17 @@
       "domain": "intelligence",
       "schema": "base_intelligence",
       "name": "bot_comms_settings",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false
+    },
+    {
+      "id": "intelligence_devboxes",
+      "kind": "table",
+      "layer": "base",
+      "domain": "intelligence",
+      "schema": "base_intelligence",
+      "name": "devboxes",
       "discoverable": true,
       "query_access": "public",
       "secret": false

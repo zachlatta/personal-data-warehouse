@@ -16,7 +16,8 @@ existed upstream? A newest item missing past the source's tolerance is
 ``late`` (``failing`` past six times it); an observation older than the
 collector's own cadence allows is ``unknown``, because a detector that stopped
 looking is not evidence of health. On a laptop that shows no sign of being
-awake it is ``away`` instead (``LAPTOP_DEVICES``).
+awake it is ``away`` instead (``LAPTOP_DEVICES``), and on a dev box Intelligence
+says it wiped, once everything it had is known to be here, ``ended``.
 
 Comparing the newest item rather than a count keeps every check one indexed
 lookup: the view runs live, on the ten-minute ``pipeline_health`` collection
@@ -84,6 +85,15 @@ LAPTOP_WAKE_MARGIN = 10 * MINUTE
 #: An awake laptop cannot hide behind it: its uploaders run every 5 to 15
 #: minutes and its screenshots every minute.
 LAPTOP_WAKE_GAP = HOUR
+
+#: A burst dev box lives for hours and is then wiped, so its scope goes silent for
+#: good. Silence alone never says so: the box is ``ended`` only on Intelligence's
+#: own record (``@intelligence_devboxes``) that its disk was wiped, and only when
+#: its last look came after its agents could still write. An idle box is wiped
+#: after an hour without activity, so any look later than its last activity plus
+#: this margin (Intelligence stamps activity every 30 s) saw everything. A box
+#: stopped for any other reason was working until its teardown.
+DEVBOX_ACTIVITY_MARGIN = MINUTE
 
 #: How long Muse may go unobserved. Its uploader runs only while Muse's own VM
 #: is awake, and it can sleep for a whole day: this allows one day and a margin.
@@ -580,6 +590,8 @@ SOURCE_UPSTREAM_INPUT_TABLES: tuple[str, ...] = (
     "uploader_heartbeats",
     "uploader_heartbeat_history",
     "screen_timelapse_screenshots",
+    # Not compared either: which device is a burst dev box, and whether it ended.
+    "intelligence_devboxes",
 )
 
 
@@ -661,7 +673,8 @@ def source_upstream_health_view_sql() -> str:
                    {_laptop_sql(check)} AS laptop,
                    {_seconds(check.laptop_grace)}::bigint AS grace_seconds,
                    {check.missing_days_sql} AS missing_days,
-                   {check.explained_days_sql} AS explained_days
+                   {check.explained_days_sql} AS explained_days,
+                   {_SCOPE_DEVICE_SQL if check.scope == "account/device" else "NULL::text"} AS device
             FROM @source_upstream_observations o
             WHERE o.pipeline = '{check.pipeline}'{only_latest}"""
         )
@@ -685,8 +698,29 @@ def source_upstream_health_view_sql() -> str:
                 NULLIF(pending_since, {epoch}) AS carried_pending_since,
                 NULLIF(detail, '') AS detail,
                 tolerance_seconds, expected_observation_seconds, landed_slack_seconds, laptop,
-                grace_seconds, missing_days, explained_days
+                grace_seconds, missing_days, explained_days, box.*
             FROM observed
+            LEFT JOIN LATERAL (
+                -- Only for a device Intelligence made as a burst dev box: is it
+                -- gone, and until when could its agents still write?
+                SELECT
+                    d.host_name AS box,
+                    d.state AS box_state,
+                    d.ingested_at AS box_seen_at,
+                    -- An item newer than the wipe says the box is not gone.
+                    CASE WHEN d.state = 'deleted' AND d.wipe_verified_at > {epoch} AND d.deleted_at > {epoch}
+                          AND observed.upstream_newest_at <= d.deleted_at THEN d.deleted_at END AS box_ended_at,
+                    CASE
+                        WHEN d.delete_reason = 'idle' AND d.last_active_at > {epoch}
+                            THEN d.last_active_at + make_interval(secs => {_seconds(DEVBOX_ACTIVITY_MARGIN)})
+                        WHEN d.final_upload_started_at > {epoch} THEN d.final_upload_started_at
+                        WHEN d.wiping_started_at > {epoch} THEN d.wiping_started_at
+                        ELSE d.deleted_at
+                    END AS box_written_until
+                FROM @intelligence_devboxes d
+                WHERE d.account = split_part(observed.scope, '/', 1) AND d.host_name = observed.device
+                  AND observed.laptop IS NULL
+            ) box ON true
         ),
         measured AS (
             SELECT
@@ -796,7 +830,10 @@ def source_upstream_health_view_sql() -> str:
                     -- Both ends are in PDW, so this needs no recent look at
                     -- the source and outranks a newest item that landed.
                     WHEN missing_days IS NOT NULL THEN 'failing'
-                    WHEN blind AND NOT (laptop IS NOT NULL AND COALESCE(late_when_last_seen, false)) THEN
+                    WHEN box_ended_at IS NOT NULL AND landed THEN
+                        CASE WHEN observed_at >= box_written_until THEN 'ended' ELSE 'unknown' END
+                    WHEN blind AND box_ended_at IS NULL
+                     AND NOT (COALESCE(laptop, box) IS NOT NULL AND COALESCE(late_when_last_seen, false)) THEN
                         CASE WHEN laptop IS NOT NULL AND NOT awake
                               AND now() - observed_at <= {max_away} THEN 'away'
                              ELSE 'unknown' END
@@ -829,6 +866,15 @@ def source_upstream_health_view_sql() -> str:
             -- Appended, so CREATE OR REPLACE keeps the columns above.
             CASE WHEN status = 'away' THEN observed_at END AS away_since,
             NULLIF(concat_ws('; ', missing_days, CASE
+                WHEN status = 'ended' THEN
+                    'dev box ' || box || ' was wiped at ' || {_utc_sql("box_ended_at")}
+                    || ' and no longer exists; its last known item is in PDW'
+                WHEN box_ended_at IS NOT NULL THEN
+                    'dev box ' || box || ' was wiped at ' || {_utc_sql("box_ended_at")}
+                    || CASE WHEN landed THEN '' ELSE ' and its last known item is not in PDW' END
+                    || CASE WHEN observed_at >= box_written_until THEN '' ELSE
+                        '; last observed at ' || {_utc_sql("observed_at")} || ' but it could write until '
+                        || {_utc_sql("box_written_until")} || ', so sessions may be missing' END
                 WHEN NOT blind THEN NULL
                 WHEN observed_at IS NULL THEN 'never observed'
                 WHEN status = 'away' THEN
@@ -848,13 +894,20 @@ def source_upstream_health_view_sql() -> str:
                 WHEN laptop IS NOT NULL AND status = 'unknown' THEN
                     'laptop ' || laptop || ' has not reported since ' || {_utc_sql("observed_at")}
                     || ', longer than the {max_away_words} a laptop may be away'
+                WHEN box IS NOT NULL THEN
+                    'dev box ' || box || ' has been silent since ' || {_utc_sql("observed_at")}
+                    || CASE WHEN box_state = 'deleted'
+                        THEN '; Intelligence deleted it, but without a verified wipe or before its newest item'
+                        ELSE ' and is not recorded as wiped: Intelligence had it ' || box_state || ' at ' || {_utc_sql("box_seen_at")}
+                        END
                 WHEN laptop IS NOT NULL THEN
                     'the oldest missing item was already late when laptop ' || laptop
                     || ' was last observed at ' || {_utc_sql("observed_at")}
                 ELSE 'not observed since ' || {_utc_sql("observed_at")}
                     || ', past the ' || round(expected_observation_seconds / 3600.0, 1)::float8
                     || ' hours allowed'
-            END, explained_days), '') AS status_reason
+            END, explained_days), '') AS status_reason,
+            CASE WHEN status = 'ended' THEN box_ended_at END AS ended_at
         FROM classified
     """
 

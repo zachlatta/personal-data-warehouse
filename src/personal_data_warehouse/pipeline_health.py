@@ -1595,7 +1595,7 @@ PIPELINES: tuple[Pipeline, ...] = (
         "Intelligence Bots",
         cadence="every 5 min",
         transport=(
-            "Dagster intelligence_sync → Intelligence /api/sql (bots, bot_turns, bot_messages,"
+            "Dagster intelligence_sync → Intelligence /api/sql (bots, bot_turns, bot_messages, devbox_instances,"
             " transcript_entries for container or missing-file bot turns, and Channels: comms_*,"
             " bot_comms_settings)"
         ),
@@ -2432,6 +2432,7 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
     "github_events": _data("github", "synced_at", "created_at"),
     "github_sync_state": _state("github", "updated_at"),
     "intelligence_bots": _support("intelligence", "ingested_at", note="bot metadata snapshot"),
+    "intelligence_devboxes": _support("intelligence", "ingested_at", note="burst dev box lifecycle"),
     "intelligence_bot_turns": _data("intelligence", "ingested_at", "created_at"),
     "intelligence_bot_messages": _data("intelligence", "ingested_at", "created_at"),
     # Channels can be quiet for weeks: support, so its age never colours the
@@ -3824,12 +3825,19 @@ DETECTOR_STATUS_SEVERITY: tuple[str, ...] = (
     "unmeasured",
     # Every host of the pipeline is a laptop that is asleep or offline.
     "away",
+    # Every host of the pipeline is a dev box that has been wiped.
+    "ended",
 )
 
 #: A laptop's scope while the laptop is not awake (source_sla.LAPTOP_MAX_AWAY).
 #: It says nothing about the source either way, so a pipeline with other hosts
 #: is judged on those; one with none reads ``away`` itself. Never healthy.
 DETECTOR_AWAY_STATUS = "away"
+#: A dev box Intelligence wiped, with everything it had known to be in PDW. Like
+#: ``away`` it observes nothing, but for good. Never healthy either.
+DETECTOR_ENDED_STATUS = "ended"
+#: Left out of a pipeline's verdict while any other host is observed.
+DETECTOR_ABSENT_STATUSES: frozenset[str] = frozenset({DETECTOR_AWAY_STATUS, DETECTOR_ENDED_STATUS})
 DETECTOR_HEALTHY_STATUSES: frozenset[str] = frozenset({"ok", "quiet"})
 
 
@@ -3844,10 +3852,10 @@ def blind_detector_status(detector_status: str, *, state_error_rows: int, state_
     action-required credential at the same time, the reason the detector
     cannot see is known, and it is a failure. A detector still seeing keeps
     its own verdict: an imminent expiry while the poller still polls is not.
-    ``away`` sees as little as ``unknown``, so an uploader that was failing when
-    the laptop went to sleep stays a failure.
+    ``away`` and ``ended`` see as little as ``unknown``, so an uploader that was
+    failing when the laptop went to sleep stays a failure.
     """
-    if detector_status in ("unknown", DETECTOR_AWAY_STATUS) and (state_error_rows > 0 or state_attention_rows > 0):
+    if detector_status in ("unknown", *DETECTOR_ABSENT_STATUSES) and (state_error_rows > 0 or state_attention_rows > 0):
         return "failing"
     return detector_status
 
@@ -3863,10 +3871,10 @@ def _detector_relation(detector: str) -> str:
 def worst_detector_status(statuses: Iterable[str]) -> str:
     """Fold a detector view's per-row statuses into the pipeline's one word.
 
-    An ``away`` row is left out while any other host was observed.
+    An ``away`` or ``ended`` row is left out while any other host was observed.
     """
     seen = [status for status in statuses if status]
-    seen = [status for status in seen if status != DETECTOR_AWAY_STATUS] or seen
+    seen = [status for status in seen if status not in DETECTOR_ABSENT_STATUSES] or seen
     if not seen:
         return "unknown"
 
@@ -3883,17 +3891,23 @@ def worst_detector_status(statuses: Iterable[str]) -> str:
 def fold_detector_reasons(verdicts: Sequence[tuple[str, str]]) -> str:
     """Why the pipeline's detector reads as it does: the rows that decided it.
 
-    A pipeline judged without an away laptop says so, and one with no host left
-    says that nothing is being observed.
+    A pipeline judged without an away laptop or a wiped dev box says so, and one
+    with no host left says that nothing is being observed. Wiped boxes are only
+    counted beside other hosts: they add up, and each has its own row.
     """
     worst = worst_detector_status(status for status, _reason in verdicts)
     deciding = "; ".join(sorted(reason for status, reason in verdicts if status == worst and reason))
     away = "; ".join(sorted(reason for status, reason in verdicts if status == DETECTOR_AWAY_STATUS and reason))
+    ended = sum(status == DETECTOR_ENDED_STATUS for status, _reason in verdicts)
+    gone = f"{ended} wiped dev box{'' if ended == 1 else 'es'} left out" if ended else ""
+    if worst == DETECTOR_ENDED_STATUS:
+        return _one_line(f"nothing is being observed, every host is a wiped dev box: {deciding}")[:500]
     if worst == DETECTOR_AWAY_STATUS:
-        return _one_line(f"nothing is being observed, every host is away: {deciding}")[:500]
+        hosts = "away or a wiped dev box" if ended else "away"
+        return _one_line(f"nothing is being observed, every host is {hosts}: {deciding}")[:500]
     if away:
         away = f"judged on its other hosts: {away}"
-    return _one_line("; ".join(part for part in (deciding, away) if part))[:500]
+    return _one_line("; ".join(part for part in (deciding, gone, away) if part))[:500]
 
 
 def _worst_probe_status(statuses: Iterable[str]) -> str:

@@ -217,7 +217,8 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # +4 base: base_intelligence.bots/.bot_turns/.bot_messages/.events.
         # +6 base: base_intelligence.comms_channels/.comms_topics/.comms_messages/
         # .comms_reactions/.comms_reads/.bot_comms_settings (Channels).
-        "base": 127,
+        # +1 base: base_intelligence.devboxes, burst dev box lifecycle (C11).
+        "base": 128,
         # +1 derived / +1 marts: derived_slack.file_fingerprints and its
         # marts_slack.image_fingerprints read view (Slack image identification).
         # +5 derived: derived_search.chunk_vectors and its four adapter
