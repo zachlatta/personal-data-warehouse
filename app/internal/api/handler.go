@@ -47,6 +47,14 @@ type listEntry struct {
 	InputSchema any    `json:"input_schema"`
 }
 
+// toollessEntry is a connection that offers no tools, listed beside the tools
+// because none of their names mentions it.
+type toollessEntry struct {
+	Name    string `json:"name"`
+	Status  string `json:"status"`
+	Message string `json:"message"`
+}
+
 type errorBody struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -78,7 +86,15 @@ func (h *handler) handleTools(w http.ResponseWriter, r *http.Request) {
 			InputSchema: schema,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": entries})
+	body := map[string]any{"data": entries}
+	var toolless []toollessEntry
+	for _, c := range registry.Toolless() {
+		toolless = append(toolless, toollessEntry{Name: c.Name, Status: c.Status, Message: c.Message()})
+	}
+	if len(toolless) > 0 {
+		body["connections_without_tools"] = toolless
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func (h *handler) handleToolCall(w http.ResponseWriter, r *http.Request) {

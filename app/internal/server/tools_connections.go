@@ -69,6 +69,7 @@ type connectionSummary struct {
 	Name  string                  `json:"name"`
 	Tools []connectionToolSummary `json:"tools,omitempty"`
 	Count int                     `json:"tool_count"`
+	Note  string                  `json:"note,omitempty"`
 }
 
 type connectionsOutput struct {
@@ -104,14 +105,20 @@ func (o connectionCallOutput) MCPCallToolResult(isError bool) *mcp.CallToolResul
 	return &result
 }
 
-const connectionsDescription = "List the connected upstream MCP servers (skills, tasks, other warehouses, deployment platforms) and their tools. These are live upstream calls with the owner's account, not warehouse queries, and they may write. With no arguments: every connection with its tool count. With connection: that connection's tools with one-line summaries. With tool (<connection>__<tool>): the tool's description and input schema -- read it before the first connection_call."
+const connectionsDescription = "List the connected upstream MCP servers (skills, tasks, other warehouses, deployment platforms) and their tools. These are live upstream calls with the owner's account, not warehouse queries, and they may write. With no arguments: every connection with its tool count, and a note saying why when it has none. With connection: that connection's tools with one-line summaries. With tool (<connection>__<tool>): the tool's description and input schema -- read it before the first connection_call."
 
 const connectionCallDescription = "Invoke one connected upstream MCP tool by its full name (<connection>__<tool>) with arguments shaped by the input_schema that connections returns. The upstream's own result is returned as-is (content, structured content, error flag). Writes execute upstream with the owner's account and are not retried; check the schema first rather than guessing argument names."
 
-func connectionTools(proxied []tool.Tool) []tool.Tool {
+func connectionTools(proxied []tool.Tool, toolless []tool.ToollessConnection) []tool.Tool {
 	byName := map[string]tool.Tool{}
 	byConnection := map[string][]tool.Tool{}
+	notes := map[string]string{}
 	var connections []string
+	for _, c := range toolless {
+		connections = append(connections, c.Name)
+		byConnection[c.Name] = nil
+		notes[c.Name] = c.Message()
+	}
 	for _, t := range proxied {
 		byName[t.Name()] = t
 		conn, _, _ := strings.Cut(t.Name(), "__")
@@ -130,6 +137,9 @@ func connectionTools(proxied []tool.Tool) []tool.Tool {
 		Handle: func(_ context.Context, in connectionsInput) (connectionsOutput, error) {
 			if name := strings.TrimSpace(in.Tool); name != "" {
 				t, ok := byName[name]
+				if conn, _, _ := strings.Cut(name, "__"); !ok && notes[conn] != "" {
+					return connectionsOutput{Error: "no connected tool " + name + ": " + notes[conn]}, nil
+				}
 				if !ok {
 					return connectionsOutput{Error: "no connected tool " + name + "; connections are " + strings.Join(connections, ", ") + " (call connections with a connection name to list its tools)"}, nil
 				}
@@ -146,7 +156,10 @@ func connectionTools(proxied []tool.Tool) []tool.Tool {
 				if !ok {
 					return connectionsOutput{Error: "no connection " + conn + "; connections are " + strings.Join(connections, ", ")}, nil
 				}
-				summary := connectionSummary{Name: conn, Count: len(tools)}
+				summary := connectionSummary{Name: conn, Count: len(tools), Note: notes[conn]}
+				if len(tools) == 0 {
+					return connectionsOutput{Connections: []connectionSummary{summary}}, nil
+				}
 				for _, t := range tools {
 					summary.Tools = append(summary.Tools, connectionToolSummary{Name: t.Name(), Summary: firstSentence(strings.TrimPrefix(t.Description(), "["+conn+"] "))})
 				}
@@ -154,7 +167,7 @@ func connectionTools(proxied []tool.Tool) []tool.Tool {
 			}
 			out := connectionsOutput{Next: "connections with connection: <name> to list its tools"}
 			for _, conn := range connections {
-				out.Connections = append(out.Connections, connectionSummary{Name: conn, Count: len(byConnection[conn])})
+				out.Connections = append(out.Connections, connectionSummary{Name: conn, Count: len(byConnection[conn]), Note: notes[conn]})
 			}
 			return out, nil
 		},
@@ -168,6 +181,9 @@ func connectionTools(proxied []tool.Tool) []tool.Tool {
 		Handle: func(ctx context.Context, in connectionCallInput) (connectionCallOutput, error) {
 			name := strings.TrimSpace(in.Tool)
 			t, ok := byName[name]
+			if conn, _, _ := strings.Cut(name, "__"); !ok && notes[conn] != "" {
+				return connectionCallOutput{}, &tool.InvalidInputError{Message: "no connected tool " + name + ": " + notes[conn]}
+			}
 			if !ok {
 				return connectionCallOutput{}, &tool.InvalidInputError{Message: "no connected tool " + name + "; call connections to list them"}
 			}

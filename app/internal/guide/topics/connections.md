@@ -82,6 +82,11 @@ upstream's resources, only its MCP Apps views (`ui://`) pass through.
 Each call opens an upstream session; providers must not require session-local state across
 separate tool calls. Use the provider's Streamable HTTP endpoint, not its website URL.
 
+A connection that has no tools is still listed, with the reason: {{if .CLI}}`pdw list` shows it as
+`(no tools)`, and `pdw describe` and `pdw call` on its name say why{{else}}`connections` gives it
+`tool_count` 0 and a `note`{{end}}. It exists; do not add it again. If PDW holds no sign-in for it, the
+owner has to authenticate it on `/connections`.
+
 Connection status and tool counts are on `/connections`. Other PDW tools remain available
 when an upstream fails. A failed discovery retains the previous tool set and reports the
 failure. PDW refreshes every enabled connection on app startup and every five minutes,
@@ -92,6 +97,7 @@ discovery status and last success separately from call status; `/pipelines` repo
 the sweep heartbeat and failures. Clients caching definitions may need to reconnect.
 `marts_ops.mcp_connection_health` is one row per connection: `failing` with the cause in
 `last_error` means the provider refused the refresh grant or a sign-in (reconnect it in Connections);
+`attention` with a `last_error` means PDW could not open a session or read the tools;
 an error starting `transient:` is a token endpoint that was briefly down, and a call
 failing that way says so: retry it shortly rather than reconnecting.
 

@@ -156,3 +156,34 @@ func compactText(t *testing.T, result *mcp.CallToolResult) string {
 	out, _ := json.Marshal(v)
 	return string(out)
 }
+
+// A connection that offers no tools used to be missing from every listing, and
+// asking for it answered "no connection", as if nobody had ever added it.
+func TestMCPNamesAConnectionWithoutTools(t *testing.T) {
+	upstream := &fakeProxiedTool{name: "skills__skill_read", description: "[skills] Read one skill.", schema: map[string]any{"type": "object"}}
+	toolless := []tool.ToollessConnection{{Name: "acme_docs", Status: "connection_failed", Reason: "it answered Unauthorized"}}
+	for name, tools := range map[string][]tool.Tool{"beside a working one": {upstream}, "alone": nil} {
+		registry, _ := buildRegistry(fakeRunner{results: map[string]query.RawResult{}}, query.Options{MaxRows: 5, MaxFieldChars: 100}, nil, slog.Default(), tools...)
+		session := connectMCP(t, registry.WithToolless(toolless))
+		for call, args := range map[string]map[string]any{
+			"every connection": {},
+			"the connection":   {"connection": "acme_docs"},
+			"a tool under it":  {"tool": "acme_docs__read"},
+		} {
+			result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "connections", Arguments: args})
+			if err != nil {
+				t.Fatalf("%s, %s: %v", name, call, err)
+			}
+			if text := compactText(t, result); !strings.Contains(text, "has no tools") || !strings.Contains(text, "it answered Unauthorized") {
+				t.Errorf("%s, %s: %s", name, call, text)
+			}
+		}
+		result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "connection_call", Arguments: map[string]any{"tool": "acme_docs__read"}})
+		if err == nil && !result.IsError {
+			t.Fatalf("%s: a call into a connection without tools succeeded", name)
+		}
+		if err == nil && !strings.Contains(compactText(t, result), "has no tools") {
+			t.Errorf("%s: connection_call: %s", name, compactText(t, result))
+		}
+	}
+}

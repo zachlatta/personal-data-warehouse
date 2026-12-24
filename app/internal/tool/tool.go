@@ -107,8 +107,23 @@ type MultiContentMarshaler interface {
 // Nil entries in the input slices are ignored so domain Tools() helpers
 // can return nil for disabled tools without callers having to filter.
 type Registry struct {
-	tools []Tool
-	index map[string]Tool
+	tools    []Tool
+	index    map[string]Tool
+	toolless []ToollessConnection
+}
+
+// ToollessConnection is a connected upstream MCP server the caller may use that
+// offers no tools, so no <connection>__<tool> name mentions it.
+type ToollessConnection struct {
+	Name   string
+	Status string
+	Reason string
+}
+
+// Message says the connection exists, has no tools, and why, for every surface
+// that lists or looks up tools.
+func (c ToollessConnection) Message() string {
+	return fmt.Sprintf("the %s connection exists but has no tools (%s): %s; check it on /connections in the PDW web app", c.Name, c.Status, c.Reason)
 }
 
 // NewRegistry bundles one or more tool slices into a Registry. Duplicate
@@ -135,12 +150,21 @@ func (r *Registry) All() []Tool { return r.tools }
 
 func (r *Registry) ByName(name string) Tool { return r.index[name] }
 
+// WithToolless records the connections that offer no tools and returns r.
+func (r *Registry) WithToolless(connections []ToollessConnection) *Registry {
+	r.toolless = connections
+	return r
+}
+
+// Toolless is the connections that offer no tools.
+func (r *Registry) Toolless() []ToollessConnection { return r.toolless }
+
 // Filter returns a new Registry containing only tools for which keep returns
 // true. Registration order is preserved and the returned registry's index is
 // independent of the source, so adapters can filter once at startup and use
 // the result as their canonical lookup map.
 func (r *Registry) Filter(keep func(Tool) bool) *Registry {
-	out := &Registry{index: map[string]Tool{}}
+	out := &Registry{index: map[string]Tool{}, toolless: r.toolless}
 	for _, t := range r.tools {
 		if !keep(t) {
 			continue

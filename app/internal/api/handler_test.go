@@ -321,3 +321,19 @@ func TestCallToolLogsErrorOnHandlerError(t *testing.T) {
 		t.Fatalf("logs must not include output on handler error: %s", logs)
 	}
 }
+
+func TestListToolsNamesConnectionsWithoutTools(t *testing.T) {
+	registry := tool.NewRegistry([]tool.Tool{newEcho("echo")}).WithToolless([]tool.ToollessConnection{{Name: "acme_docs", Status: "connection_failed", Reason: "it answered Unauthorized"}})
+	rec := httptest.NewRecorder()
+	api.NewHandler(registry.Filter(func(tool.Tool) bool { return true }), nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/tools", nil))
+	var resp struct {
+		Data     []json.RawMessage                        `json:"data"`
+		Toolless []struct{ Name, Status, Message string } `json:"connections_without_tools"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Data) != 1 || len(resp.Toolless) != 1 || resp.Toolless[0].Name != "acme_docs" || resp.Toolless[0].Status != "connection_failed" || !strings.Contains(resp.Toolless[0].Message, "it answered Unauthorized") {
+		t.Fatalf("list: %s", rec.Body.String())
+	}
+}

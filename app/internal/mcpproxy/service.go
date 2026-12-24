@@ -52,19 +52,21 @@ func exists(c *record) error {
 	return nil
 }
 func (s *Service) Tools(ctx context.Context) ([]tool.Tool, error) {
-	tools, _, err := s.Snapshot(ctx)
+	tools, _, _, err := s.Snapshot(ctx)
 	return tools, err
 }
 
 // Snapshot is the tools and MCP Apps views (ui:// resources) of every
-// connection the caller in ctx is allowed, from one read of the store.
-func (s *Service) Snapshot(ctx context.Context) ([]tool.Tool, []mcpapps.Resource, error) {
+// connection the caller in ctx is allowed, and those connections that have no
+// tools, from one read of the store.
+func (s *Service) Snapshot(ctx context.Context) ([]tool.Tool, []mcpapps.Resource, []tool.ToollessConnection, error) {
 	records, err := s.store.List(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	result := []tool.Tool{}
 	var views []mcpapps.Resource
+	var toolless []tool.ToollessConnection
 	for i := range records {
 		c := &records[i]
 		if !allowed(ctx, c) {
@@ -73,9 +75,34 @@ func (s *Service) Snapshot(ctx context.Context) ([]tool.Tool, []mcpapps.Resource
 		for _, def := range c.Tools {
 			result = append(result, &proxyTool{service: s, connection: c.Name, url: c.URL, generation: c.Generation, definition: def})
 		}
+		if len(c.Tools) == 0 {
+			toolless = append(toolless, toollessConnection(c))
+		}
 		views = append(views, s.uiResources(c)...)
 	}
-	return result, views, nil
+	return result, views, toolless, nil
+}
+
+// toollessConnection says why a connection offers no tools: its stored cause,
+// and whether PDW has any credential for it.
+func toollessConnection(c *record) tool.ToollessConnection {
+	out := tool.ToollessConnection{Name: c.Name, Status: c.Status}
+	if out.Status == "" {
+		out.Status = "not_connected"
+	}
+	switch {
+	case c.Status == statusConnected:
+		out.Reason = "its server lists no tools"
+		return out
+	case c.LastError != "":
+		out.Reason = c.LastError
+	default:
+		out.Reason = "PDW has not read its tools"
+	}
+	if c.Token.AccessToken == "" {
+		out.Reason = "PDW holds no sign-in for it; " + out.Reason
+	}
+	return out
 }
 
 type bearerTransport struct {
@@ -181,14 +208,20 @@ func (s *Service) prepare(ctx context.Context, id string, check func(*record) er
 	}
 	return prepared, client, authErr
 }
+
+// openSession's error names the redacted cause, which is also stored as the
+// connection's last_error: "Unauthorized" and an unreachable host need
+// different repairs.
 func openSession(ctx context.Context, c record, client *http.Client) (*mcp.ClientSession, error) {
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "pdw-proxy", Version: "1"}, nil).Connect(ctx, &mcp.StreamableClientTransport{Endpoint: c.URL, HTTPClient: client, MaxRetries: -1, DisableStandaloneSSE: true}, nil)
 	if err != nil {
-		return nil, errors.New("could not connect to upstream MCP; authenticate or check its availability")
+		return nil, fmt.Errorf("could not connect to upstream MCP; authenticate or check its availability; cause: %s", redactCause(err.Error(), refreshCauseLimit, c.Token.AccessToken))
 	}
 	return session, nil
 }
-func (s *Service) status(ctx context.Context, original record, status string) {
+
+// status records a connection's new status and, when cause is not nil, why.
+func (s *Service) status(ctx context.Context, original record, status string, cause error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	_ = s.store.Update(ctx, original.Name, func(c *record) error {
@@ -196,6 +229,9 @@ func (s *Service) status(ctx context.Context, original record, status string) {
 			return errUnavailable
 		}
 		setStatus(c, status)
+		if cause != nil {
+			c.LastError = cause.Error()
+		}
 		return nil
 	})
 }
@@ -240,7 +276,7 @@ func (s *Service) Refresh(ctx context.Context, id string) (refreshErr error) {
 	}
 	session, err := openSession(ctx, c, client)
 	if err != nil {
-		s.status(ctx, c, "connection_failed")
+		s.status(ctx, c, "connection_failed", err)
 		return err
 	}
 	defer session.Close()
@@ -248,12 +284,14 @@ func (s *Service) Refresh(ctx context.Context, id string) (refreshErr error) {
 	seen := map[string]bool{}
 	for def, err := range session.Tools(ctx, nil) {
 		if err != nil {
-			s.status(ctx, c, "discovery_failed")
-			return errors.New("could not discover upstream tools")
+			err = fmt.Errorf("could not discover upstream tools; cause: %s", redactCause(err.Error(), refreshCauseLimit, c.Token.AccessToken))
+			s.status(ctx, c, "discovery_failed", err)
+			return err
 		}
 		if def == nil || !toolPattern.MatchString(def.Name) || len(id)+2+len(def.Name) > 128 || seen[def.Name] || len(defs) >= 1000 || !validSchema(def.InputSchema) || (def.OutputSchema != nil && !validSchema(def.OutputSchema)) {
-			s.status(ctx, c, "discovery_failed")
-			return errors.New("upstream tool definitions are invalid or exceed limits")
+			err := errors.New("upstream tool definitions are invalid or exceed limits")
+			s.status(ctx, c, "discovery_failed", err)
+			return err
 		}
 		seen[def.Name] = true
 		defs = append(defs, def)
@@ -333,7 +371,7 @@ func (t *proxyTool) Invoke(ctx context.Context, input json.RawMessage) (any, boo
 	params := &mcp.CallToolParams{Name: t.definition.Name, Arguments: input}
 	session, reused, release, err := t.service.pool.get(ctx, c, client)
 	if err != nil {
-		t.service.status(ctx, c, "connection_failed")
+		t.service.status(ctx, c, "connection_failed", err)
 		return nil, true, err
 	}
 	result, err := session.CallTool(ctx, params)
@@ -344,18 +382,18 @@ func (t *proxyTool) Invoke(ctx context.Context, input json.RawMessage) (any, boo
 		// on a new session cannot repeat a write.
 		session, _, release, err = t.service.pool.get(ctx, c, client)
 		if err != nil {
-			t.service.status(ctx, c, "connection_failed")
+			t.service.status(ctx, c, "connection_failed", err)
 			return nil, true, err
 		}
 		result, err = session.CallTool(ctx, params)
 		release(err != nil)
 	}
 	if err != nil {
-		t.service.status(ctx, c, "call_failed")
+		t.service.status(ctx, c, "call_failed", nil)
 		readOnly := t.definition.Annotations != nil && t.definition.Annotations.ReadOnlyHint
 		return nil, true, upstreamFailure(ctx, t.connection, t.definition.Name, readOnly, c.Token.AccessToken, err)
 	}
-	t.service.status(ctx, c, "connected")
+	t.service.status(ctx, c, "connected", nil)
 	if result == nil {
 		return nil, true, errUnavailable
 	}

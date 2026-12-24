@@ -205,6 +205,9 @@ that `pdw login --bootstrap` redeems for an `agent` token, which reaches
 }
 ```
 
+A connected MCP server that offers no tools is in `connections_without_tools`
+(`name`, `status`, `message`) beside `data`; the key is absent when there is none.
+
 `POST /api/tools/{name}` — invoke a tool. Request body is the raw tool input
 JSON (same shape MCP uses); response wraps the tool's output in `data`:
 

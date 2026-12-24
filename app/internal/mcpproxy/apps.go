@@ -179,7 +179,7 @@ func (s *Service) ReadUIResource(ctx context.Context, uri string) (*mcp.ReadReso
 	params := &mcp.ReadResourceParams{URI: upstream}
 	session, reused, release, err := s.pool.get(ctx, c, client)
 	if err != nil {
-		s.status(ctx, c, "connection_failed")
+		s.status(ctx, c, "connection_failed", err)
 		return nil, err
 	}
 	result, err := session.ReadResource(ctx, params)
@@ -187,7 +187,7 @@ func (s *Service) ReadUIResource(ctx context.Context, uri string) (*mcp.ReadReso
 	if err != nil && reused && errors.Is(err, mcp.ErrSessionMissing) && ctx.Err() == nil {
 		session, _, release, err = s.pool.get(ctx, c, client)
 		if err != nil {
-			s.status(ctx, c, "connection_failed")
+			s.status(ctx, c, "connection_failed", err)
 			return nil, err
 		}
 		result, err = session.ReadResource(ctx, params)

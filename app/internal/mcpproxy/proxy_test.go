@@ -383,3 +383,63 @@ func TestUnchangedReadsDoNotRewriteConnectionCredentials(t *testing.T) {
 		t.Fatal("a read invalidated the web form version")
 	}
 }
+
+func TestARefusedConnectionStoresWhy(t *testing.T) {
+	remote := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(401) }))
+	defer remote.Close()
+	store := newMemoryStore()
+	service := New(store, "https://pdw.example", remote.Client())
+	ctx := context.Background()
+	_ = store.Update(ctx, "acme_docs", func(c *record) error {
+		c.URL, c.Enabled, c.AllClients = remote.URL, true, true
+		c.Token.AccessToken = "upstream-secret"
+		return nil
+	})
+	if err := service.Refresh(ctx, "acme_docs"); err == nil || !strings.Contains(err.Error(), "Unauthorized") {
+		t.Fatalf("the refusal lost its cause: %v", err)
+	}
+	rows, _ := store.List(ctx)
+	if rows[0].Status != "connection_failed" || !strings.Contains(rows[0].LastError, "Unauthorized") || strings.Contains(rows[0].LastError, "upstream-secret") {
+		t.Fatalf("status %q, last error %q", rows[0].Status, rows[0].LastError)
+	}
+}
+
+func TestSnapshotNamesConnectionsWithoutTools(t *testing.T) {
+	store := newMemoryStore()
+	service := New(store, "https://pdw.example", nil)
+	ctx := context.Background()
+	add := func(name string, change func(*record)) {
+		_ = store.Update(ctx, name, func(c *record) error {
+			c.Name, c.Enabled, c.AllClients = name, true, true
+			change(c)
+			return nil
+		})
+	}
+	add("acme_docs", func(c *record) { c.Status, c.LastError = "connection_failed", "it answered Unauthorized" })
+	add("acme_empty", func(c *record) { c.Status, c.Token.AccessToken = statusConnected, "token" })
+	add("acme_crm", func(c *record) {
+		c.Status = "connection_failed"
+		c.Tools = []*mcp.Tool{{Name: "query", InputSchema: map[string]any{"type": "object"}}}
+	})
+	add("disabled", func(c *record) { c.Enabled = false })
+	add("not_shared", func(c *record) { c.AllClients = false })
+	tools, _, toolless, err := service.Snapshot(ctx)
+	if err != nil || len(tools) != 1 {
+		t.Fatalf("tools: %d %v", len(tools), err)
+	}
+	got := map[string]string{}
+	for _, c := range toolless {
+		got[c.Name] = c.Message()
+	}
+	if len(got) != 2 {
+		t.Fatalf("connections without tools: %v", got)
+	}
+	for _, want := range []string{"acme_docs connection exists but has no tools", "connection_failed", "it answered Unauthorized", "holds no sign-in", "/connections"} {
+		if !strings.Contains(got["acme_docs"], want) {
+			t.Errorf("%q missing from %q", want, got["acme_docs"])
+		}
+	}
+	if !strings.Contains(got["acme_empty"], "lists no tools") || strings.Contains(got["acme_empty"], "sign-in") {
+		t.Errorf("a connected server with no tools: %q", got["acme_empty"])
+	}
+}

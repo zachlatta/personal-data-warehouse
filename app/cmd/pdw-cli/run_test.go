@@ -1269,3 +1269,34 @@ func TestToolsRedirectNamesConnectionCommands(t *testing.T) {
 		t.Fatalf("tools acme_bot stderr = %q", diagnostics)
 	}
 }
+
+func TestAConnectionWithoutToolsIsNamedEverywhere(t *testing.T) {
+	const why = "the acme_docs connection exists but has no tools (connection_failed)"
+	srv := newStubServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `{"data":[{"name":"skills__skill_read","title":"Read","description":"Read one skill.","input_schema":{}}],"connections_without_tools":[{"name":"acme_docs","status":"connection_failed","message":"`+why+`"}]}`)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"error":{"code":"tool_not_found","message":"no tool named acme_docs__read"}}`)
+	})
+	for _, args := range [][]string{{"list"}, {"list", "acme_docs"}, {"list", "acme_docs__*"}} {
+		out, _, code := runCLI(t, srv.URL, "", args...)
+		if code != 0 || !strings.Contains(out, why) {
+			t.Errorf("%v: exit %d: %s", args, code, out)
+		}
+	}
+	if out, _, _ := runCLI(t, srv.URL, "", "list", "skills"); strings.Contains(out, "acme_docs") {
+		t.Errorf("a listing of another connection names it: %s", out)
+	}
+	out, errOut, code := runCLI(t, srv.URL, "", "list", "--json", "acme_docs")
+	if code != 0 || strings.Contains(out, "acme_docs") || !strings.Contains(errOut, why) {
+		t.Errorf("--json keeps stdout a list of tools: exit %d, stdout %s, stderr %s", code, out, errOut)
+	}
+	for _, args := range [][]string{{"describe", "acme_docs"}, {"describe", "acme_docs__read"}, {"call", "acme_docs__read", "--data", "{}"}} {
+		_, errOut, code := runCLI(t, srv.URL, "", args...)
+		if code == 0 || !strings.Contains(errOut, why) || strings.Contains(errOut, "there is no acme_docs connection") {
+			t.Errorf("%v: exit %d: %s", args, code, errOut)
+		}
+	}
+}

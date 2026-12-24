@@ -33,6 +33,19 @@ type ToolInfo struct {
 	InputSchema json.RawMessage `json:"input_schema"`
 }
 
+// ToollessConnection is a connection that offers no tools; Message says why.
+type ToollessConnection struct {
+	Name    string `json:"name"`
+	Status  string `json:"status"`
+	Message string `json:"message"`
+}
+
+// Catalog is GET /api/tools: the tools, and the connections that have none.
+type Catalog struct {
+	Tools    []ToolInfo           `json:"data"`
+	Toolless []ToollessConnection `json:"connections_without_tools"`
+}
+
 // APIError carries the structured error envelope the server returns. When the
 // body is not the expected JSON shape, Code is set to "http_error" and
 // Message holds the response body verbatim.
@@ -95,32 +108,36 @@ func (c *Client) SetTraceID(id string) {
 	c.traceID = id
 }
 
-// ListTools fetches GET /api/tools.
+// ListTools fetches the tools of GET /api/tools.
 func (c *Client) ListTools(ctx context.Context) ([]ToolInfo, error) {
+	catalog, err := c.Catalog(ctx)
+	return catalog.Tools, err
+}
+
+// Catalog fetches GET /api/tools.
+func (c *Client) Catalog(ctx context.Context) (Catalog, error) {
+	var catalog Catalog
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/tools", nil)
 	if err != nil {
-		return nil, err
+		return catalog, err
 	}
 	c.authorize(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, transportError(req, err)
+		return catalog, transportError(req, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return catalog, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, decodeAPIError(resp.StatusCode, body)
+		return catalog, decodeAPIError(resp.StatusCode, body)
 	}
-	var wrapper struct {
-		Data []ToolInfo `json:"data"`
+	if err := json.Unmarshal(body, &catalog); err != nil {
+		return Catalog{}, fmt.Errorf("decode tool list: %w", err)
 	}
-	if err := json.Unmarshal(body, &wrapper); err != nil {
-		return nil, fmt.Errorf("decode tool list: %w", err)
-	}
-	return wrapper.Data, nil
+	return catalog, nil
 }
 
 // CallTool invokes POST /api/tools/{name} with input as the request body and

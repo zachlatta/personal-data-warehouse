@@ -218,8 +218,8 @@ func newMCPServerFromRegistry(registry *tool.Registry, logger *slog.Logger, reso
 		}
 		t.RegisterMCP(server, hooks)
 	}
-	if len(proxied) > 0 {
-		for _, t := range connectionTools(proxied) {
+	if toolless := registry.Toolless(); len(proxied)+len(toolless) > 0 {
+		for _, t := range connectionTools(proxied, toolless) {
 			t.RegisterMCP(server, hooks)
 		}
 	}
@@ -714,9 +714,10 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 	snapshot := func(ctx context.Context) (*tool.Registry, []mcpapps.Resource) {
 		var proxied []tool.Tool
 		var views []mcpapps.Resource
+		var toolless []tool.ToollessConnection
 		if proxy != nil {
 			var err error
-			proxied, views, err = proxy.Snapshot(ctx)
+			proxied, views, toolless, err = proxy.Snapshot(ctx)
 			if err != nil {
 				// Core warehouse tools remain usable during a connection-store outage.
 				logger.WarnContext(ctx, "MCP connections unavailable; serving warehouse tools only")
@@ -730,10 +731,10 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 				logger.WarnContext(ctx, "1Password connections unavailable; serving warehouse tools only")
 			}
 		}
-		if len(proxied) == 0 && len(opTools) == 0 && len(views) == 0 {
+		if len(proxied) == 0 && len(opTools) == 0 && len(views) == 0 && len(toolless) == 0 {
 			return registry, nativeResources
 		}
-		return tool.NewRegistry(registry.All(), proxied, opTools), append(slices.Clone(nativeResources), views...)
+		return tool.NewRegistry(registry.All(), proxied, opTools).WithToolless(toolless), append(slices.Clone(nativeResources), views...)
 	}
 	// Stateless: every tool here is a self-contained request/response, and
 	// clients (notably the Claude connector) reuse their Mcp-Session-Id across

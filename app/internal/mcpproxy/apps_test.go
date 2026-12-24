@@ -351,6 +351,6 @@ func TestRewriteUIContentsHandlesMIMETypeSpellings(t *testing.T) {
 // uiViews is the views half of Snapshot: the upstream views the caller in
 // ctx may read.
 func uiViews(s *Service, ctx context.Context) ([]mcpapps.Resource, error) {
-	_, views, err := s.Snapshot(ctx)
+	_, views, _, err := s.Snapshot(ctx)
 	return views, err
 }

@@ -905,13 +905,20 @@ func runList(client *cliclient.Client, args []string, stdout, stderr io.Writer) 
 	if fs.NArg() == 1 {
 		filter = strings.TrimSpace(fs.Arg(0))
 	}
-	tools, err := client.ListTools(context.Background())
+	catalog, err := client.Catalog(context.Background())
 	if err != nil {
 		fmt.Fprintln(stderr, "pdw list:", err)
 		return 1
 	}
+	tools := catalog.Tools
 	if filter != "" {
 		tools = filterToolsByPrefix(tools, filter)
+	}
+	var toolless []cliclient.ToollessConnection
+	for _, c := range catalog.Toolless {
+		if strings.HasPrefix(c.Name+"__", strings.TrimSuffix(strings.ToLower(filter), "*")) {
+			toolless = append(toolless, c)
+		}
 	}
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
@@ -920,12 +927,18 @@ func runList(client *cliclient.Client, args []string, stdout, stderr io.Writer) 
 			fmt.Fprintln(stderr, "pdw list:", err)
 			return 1
 		}
+		for _, c := range toolless {
+			fmt.Fprintln(stderr, "pdw list:", c.Message)
+		}
 		return 0
 	}
 	tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "NAME\tTITLE\tDESCRIPTION")
 	for _, t := range tools {
 		fmt.Fprintf(tw, "%s\t%s\t%s\n", t.Name, t.Title, firstLine(t.Description))
+	}
+	for _, c := range toolless {
+		fmt.Fprintf(tw, "%s\t(no tools)\t%s\n", c.Name, firstLine(c.Message))
 	}
 	tw.Flush()
 	return 0
@@ -953,11 +966,12 @@ func runDescribe(client *cliclient.Client, args []string, stdout, stderr io.Writ
 		fmt.Fprintln(stdout, "connections is MCP-only; use `pdw list [connection]` to list connected tools and `pdw describe <connection>` or `pdw describe <connection>__<tool>` for arguments.")
 		return 0
 	}
-	tools, err := client.ListTools(context.Background())
+	catalog, err := client.Catalog(context.Background())
 	if err != nil {
 		fmt.Fprintln(stderr, "pdw describe:", err)
 		return 1
 	}
+	tools := catalog.Tools
 	for _, t := range tools {
 		if t.Name == name {
 			fmt.Fprintf(stdout, "name: %s\ntitle: %s\n\ndescription:\n%s\n\ninput_schema:\n", t.Name, t.Title, t.Description)
@@ -983,7 +997,7 @@ func runDescribe(client *cliclient.Client, args []string, stdout, stderr io.Writ
 		fmt.Fprintln(stdout, "\nRun `pdw describe <tool>` for full input_schema.")
 		return 0
 	}
-	fmt.Fprintf(stderr, "pdw describe: no tool named %q; %s\n", name, unknownToolHint(name, tools))
+	fmt.Fprintf(stderr, "pdw describe: no tool named %q; %s\n", name, unknownToolHint(name, catalog))
 	return 1
 }
 
@@ -1076,9 +1090,16 @@ func formatToolArgSummary(raw json.RawMessage) string {
 // describes it; a name under a known connection lists that connection's tools
 // nearest first, because the guessed verb (skill_create, run_query,
 // list_records) is rarely within a typo of the real one; anything else gets
-// the closest tool overall.
-func unknownToolHint(name string, tools []cliclient.ToolInfo) string {
+// the closest tool overall. A connection that has no tools says so and why:
+// naming the others would read as if it did not exist.
+func unknownToolHint(name string, catalog cliclient.Catalog) string {
+	tools := catalog.Tools
 	lowered := strings.ToLower(strings.TrimSpace(name))
+	for _, c := range catalog.Toolless {
+		if lowered == c.Name || strings.HasPrefix(lowered, c.Name+"__") {
+			return c.Message
+		}
+	}
 	switch lowered {
 	case "timeline.context", "timeline_context", "context":
 		return "a search hit's conversation is `pdw context '<ref>'`"
@@ -1310,8 +1331,8 @@ func runCall(client *cliclient.Client, args []string, stdin io.Reader, stdout, s
 		var apiErr *cliclient.APIError
 		if errors.As(err, &apiErr) {
 			if apiErr.Code == "tool_not_found" {
-				if tools, listErr := client.ListTools(context.Background()); listErr == nil {
-					fmt.Fprintf(stderr, "pdw call: %s (http %d): %s; %s\n", apiErr.Code, apiErr.Status, apiErr.Message, unknownToolHint(name, tools))
+				if catalog, listErr := client.Catalog(context.Background()); listErr == nil {
+					fmt.Fprintf(stderr, "pdw call: %s (http %d): %s; %s\n", apiErr.Code, apiErr.Status, apiErr.Message, unknownToolHint(name, catalog))
 					return 1
 				}
 			}
