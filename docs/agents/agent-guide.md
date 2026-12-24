@@ -146,9 +146,9 @@ The rules that keep it from answering a different question:
   `query` tool returns `corrections` (each change) and `corrected_sql` ahead of the rows.
   `pdw sql` in CSV prints a `NOTE:` on stderr before the rows, with the changes and the
   corrected SQL, and a second one after them with the changes alone. A CLI newer than its
-  server drops the request for corrections and runs the statement as sent. JSON output, `2>/dev/null`, `pdw run` and older CLIs could
-  drop it, so they get the original error, with the corrected statement (checked with
-  `EXPLAIN`, not run) in the message.
+  server drops the request for corrections and runs the statement as sent. JSON output,
+  `2>/dev/null`, `pdw run` and older CLIs could drop the note, so they get the original
+  error, with the corrected statement (checked with `EXPLAIN`, not run) in the message.
 
 A corrected statement returned rows, so its session is not a SQL-error session.
 `sql_corrected_sessions`, in both views, counts the sessions that needed one. Read the two

@@ -48,6 +48,8 @@ Every SQL failure class that recurs comes from a guessed name. Before writing a 
 Postgres types (`text[]` and `bigint` rather than information_schema's `ARRAY`), indexes
 and a row estimate. On a 42703 (column) or 42P01 (relation) error, the server names real
 candidates: read them, re-check, and do not guess a second name from the first failure.
+A name with exactly one meaning is corrected and run instead: {{if .CLI}}a `NOTE:` on stderr{{else}}`corrected_sql`{{end}}
+then gives the SQL the rows answer. Check it is what you meant.
 
 ## Type traps
 

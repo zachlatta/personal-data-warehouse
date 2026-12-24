@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -84,7 +85,7 @@ func TestCorrectionsAgainstPostgres(t *testing.T) {
 		length int
 		want   string
 	}{{0, "true"}, {255, "true"}, {256, "true"}, {300, "true"}, {301, "false"}} {
-		sql := "SELECT 'a' || repeat('x', " + itoa(c.length) + ") || 'b' ~ '^a.{0,300}b$' AS hit"
+		sql := "SELECT 'a' || repeat('x', " + strconv.Itoa(c.length) + ") || 'b' ~ '^a.{0,300}b$' AS hit"
 		if resp := svc.ExecuteFullCorrected(context.Background(), "q", sql, "csv"); resp.Rows != "hit\n"+c.want {
 			t.Errorf("length %d: %v %s", c.length, resp.Rows, resp.Error)
 		}
@@ -139,5 +140,3 @@ func TestCorrectionsAgainstPostgres(t *testing.T) {
 		}
 	}
 }
-
-func itoa(n int) string { return csvValue(n) }

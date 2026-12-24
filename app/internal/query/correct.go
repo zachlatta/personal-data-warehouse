@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -903,7 +904,7 @@ func regexAtomEnd(pattern string, i int) (end int, repeatable bool) {
 			return end, false
 		}
 		// Before any other character, a backslash is that character itself.
-		_, size := firstRune(pattern[i+1:])
+		_, size := utf8.DecodeRuneInString(pattern[i+1:])
 		return i + 1 + size, escaped != '\''
 	case '[':
 		j := i + 1
@@ -925,17 +926,8 @@ func regexAtomEnd(pattern string, i int) (end int, repeatable bool) {
 		}
 		return len(pattern), false
 	}
-	_, size := firstRune(pattern[i:])
+	_, size := utf8.DecodeRuneInString(pattern[i:])
 	return i + size, !strings.Contains("(){}|*+?^$'", pattern[i:i+size])
-}
-
-func firstRune(s string) (rune, int) {
-	for i, r := range s {
-		if i > 0 {
-			return r, i
-		}
-	}
-	return 0, len(s)
 }
 
 // correctedRun is what correcting a refused statement came to.

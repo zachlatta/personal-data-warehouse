@@ -1597,6 +1597,15 @@ def test_run_cadence_and_data_arrival_are_separate_numbers():
         assert entry.expected_data_interval > entry.expected_run_interval, entry.id
 
 
+def test_agent_usage_is_current_through_the_newest_session_not_the_collection() -> None:
+    """A pipeline's newest_event_at is the max over its data tables, so one table
+    naming ``collected_at`` as its event time makes the whole pipeline read
+    current: agent sessions could stop and ``agent_usage`` would never say so."""
+    tables = [c for c in TABLE_PIPELINES.values() if c.pipeline == "agent_usage" and c.role == "data"]
+    assert "newest_session_at" in {c.event_at for c in tables}
+    assert "collected_at" not in {c.event_at for c in tables}
+
+
 # --- newest_event_at is judged ------------------------------------------------
 
 
