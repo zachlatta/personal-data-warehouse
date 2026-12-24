@@ -388,7 +388,7 @@ def test_runner_expanded_sync_writes_recurring_instances_and_deletes_stale(monke
                         "id": "series-1_20260402T130000Z",
                         "recurringEventId": "series-1",
                         "status": "confirmed",
-                        "summary": "JEA / Hack Club Quarterly Check-In",
+                        "summary": "Example / Hack Club Quarterly Check-In",
                         "start": {"dateTime": "2026-04-02T09:00:00-04:00"},
                         "end": {"dateTime": "2026-04-02T10:00:00-04:00"},
                     }

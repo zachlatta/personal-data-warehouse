@@ -285,8 +285,8 @@ names everywhere in the result. Its only guard was string similarity, so a "name
 away from a common word rewrote that word everywhere: an audit on 2026-10-04 found 27
 recordings whose enriched transcript had lost every "Hack Club" (to "Hacker Club", "Jack
 Club", "Hackle Club", "Zack Club"), 12 that lost "OpenAI", and "Congressional App Challenge"
-stored as "Congressional App Charles". The "names" came from a participant spelled Zack, a
-participant named Charles, and ASR variants the agent had named in its evidence ("the ASR
+stored with its last word replaced by a participant's name. The "names" came from a participant
+spelled Zack, a participant whose name is close to a common word, and ASR variants the agent had named in its evidence ("the ASR
 rendered Hacker Club"), which local assembly harvests as people. The pass now never touches
 a word of a known domain term (`protected_domain_words`, from the keyterms and the confusion
 hints), a word the same text also uses in lowercase, or a different first letter unless it

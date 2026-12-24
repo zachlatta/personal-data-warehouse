@@ -14,11 +14,11 @@ func TestCalendarDayPreviewTargetsResolveTheProposalInItsCalendarTimezone(t *tes
 			"event": map[string]any{
 				"calendar_id": "primary",
 				"start": map[string]any{
-					"dateTime": "2026-09-05T09:00:00",
+					"dateTime": "2026-09-19T09:00:00",
 					"timeZone": "America/New_York",
 				},
 				"end": map[string]any{
-					"dateTime": "2026-09-05T11:00:00",
+					"dateTime": "2026-09-19T11:00:00",
 					"timeZone": "America/New_York",
 				},
 			},
@@ -30,16 +30,16 @@ func TestCalendarDayPreviewTargetsResolveTheProposalInItsCalendarTimezone(t *tes
 		t.Fatalf("targets = %#v", targets)
 	}
 	target := targets[0]
-	if got := target.Start.Format(time.RFC3339); got != "2026-09-05T09:00:00-04:00" {
+	if got := target.Start.Format(time.RFC3339); got != "2026-09-19T09:00:00-04:00" {
 		t.Fatalf("Start = %q", got)
 	}
-	if got := target.End.Format(time.RFC3339); got != "2026-09-05T11:00:00-04:00" {
+	if got := target.End.Format(time.RFC3339); got != "2026-09-19T11:00:00-04:00" {
 		t.Fatalf("End = %q", got)
 	}
-	if got := target.DayStart.Format(time.RFC3339); got != "2026-09-05T00:00:00-04:00" {
+	if got := target.DayStart.Format(time.RFC3339); got != "2026-09-19T00:00:00-04:00" {
 		t.Fatalf("DayStart = %q", got)
 	}
-	if got := target.DayEnd.Format(time.RFC3339); got != "2026-09-06T00:00:00-04:00" {
+	if got := target.DayEnd.Format(time.RFC3339); got != "2026-09-20T00:00:00-04:00" {
 		t.Fatalf("DayEnd = %q", got)
 	}
 	if target.TimeZone != "America/New_York" || target.Account != "zach@example.test" {
@@ -53,17 +53,17 @@ func TestCalendarDayPreviewTargetsSupportAllDayEvents(t *testing.T) {
 		Operation: CalendarCreateEventOperation,
 		Account:   "zach@example.test",
 		Preview: map[string]any{"event": map[string]any{
-			"start": map[string]any{"date": "2026-09-05"},
-			"end":   map[string]any{"date": "2026-09-07"},
+			"start": map[string]any{"date": "2026-09-19"},
+			"end":   map[string]any{"date": "2026-09-21"},
 		}},
 	}})
 	if len(targets) != 1 {
 		t.Fatalf("targets = %#v", targets)
 	}
-	if !targets[0].AllDay || targets[0].StartDate != "2026-09-05" || targets[0].EndDate != "2026-09-07" {
+	if !targets[0].AllDay || targets[0].StartDate != "2026-09-19" || targets[0].EndDate != "2026-09-21" {
 		t.Fatalf("all-day target = %#v", targets[0])
 	}
-	if got := targets[0].DayEnd.Format("2006-01-02"); got != "2026-09-07" {
+	if got := targets[0].DayEnd.Format("2006-01-02"); got != "2026-09-21" {
 		t.Fatalf("multi-day preview should include every covered day, DayEnd = %q", got)
 	}
 }
@@ -74,10 +74,10 @@ func TestApplyCalendarDayPreviewRowsCarriesTheWholeDayAndInviteDetails(t *testin
 		Operation: CalendarCreateEventOperation,
 		Account:   "zach@example.test",
 		Preview: map[string]any{"event": map[string]any{
-			"summary":     "Pickleball",
+			"summary":     "Chess at Example Hall",
 			"calendar_id": "primary",
-			"start":       map[string]any{"dateTime": "2026-09-05T09:00:00-04:00"},
-			"end":         map[string]any{"dateTime": "2026-09-05T11:00:00-04:00"},
+			"start":       map[string]any{"dateTime": "2026-09-19T09:00:00-04:00"},
+			"end":         map[string]any{"dateTime": "2026-09-19T11:00:00-04:00"},
 		}},
 	}}
 	targets := calendarDayPreviewTargets(mutations)
@@ -93,8 +93,8 @@ func TestApplyCalendarDayPreviewRowsCarriesTheWholeDayAndInviteDetails(t *testin
 			Location:       "Davis Square",
 			CreatorEmail:   "ada@example.test",
 			OrganizerEmail: "ada@example.test",
-			Start:          time.Date(2026, 9, 5, 13, 30, 0, 0, time.UTC),
-			End:            time.Date(2026, 9, 5, 14, 30, 0, 0, time.UTC),
+			Start:          time.Date(2026, 9, 19, 13, 30, 0, 0, time.UTC),
+			End:            time.Date(2026, 9, 19, 14, 30, 0, 0, time.UTC),
 			HTMLLink:       "https://calendar.google.com/calendar/event?eid=abc",
 			AttendeesJSON:  `[{"email":"zach@example.test","self":true,"responseStatus":"accepted"},{"email":"ada@example.test","displayName":"Ada Lovelace","organizer":true,"responseStatus":"accepted"}]`,
 			RemindersJSON:  `{"useDefault":true}`,
@@ -108,10 +108,10 @@ func TestApplyCalendarDayPreviewRowsCarriesTheWholeDayAndInviteDetails(t *testin
 			EventID:        "evt-all-day",
 			Status:         "confirmed",
 			Summary:        "Hack Club retreat",
-			Start:          time.Date(2026, 9, 5, 0, 0, 0, 0, time.UTC),
-			End:            time.Date(2026, 9, 6, 0, 0, 0, 0, time.UTC),
-			StartDate:      "2026-09-05",
-			EndDate:        "2026-09-06",
+			Start:          time.Date(2026, 9, 19, 0, 0, 0, 0, time.UTC),
+			End:            time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC),
+			StartDate:      "2026-09-19",
+			EndDate:        "2026-09-20",
 			AllDay:         true,
 			AttendeesJSON:  `[]`,
 			RemindersJSON:  `{}`,
@@ -126,7 +126,7 @@ func TestApplyCalendarDayPreviewRowsCarriesTheWholeDayAndInviteDetails(t *testin
 	if day["time_zone"] != "America/New_York" {
 		t.Fatalf("time_zone = %#v", day["time_zone"])
 	}
-	if day["proposed_start_at"] != "2026-09-05T09:00:00-04:00" || day["proposed_end_at"] != "2026-09-05T11:00:00-04:00" {
+	if day["proposed_start_at"] != "2026-09-19T09:00:00-04:00" || day["proposed_end_at"] != "2026-09-19T11:00:00-04:00" {
 		t.Fatalf("resolved proposal times = %#v", day)
 	}
 	if day["source_synced_at"] != "2026-09-02T20:46:00Z" {

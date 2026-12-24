@@ -593,9 +593,9 @@ func TestAppendGmailSignatureToMessageReplacesPlainTextSignatureForHTML(t *testi
 // the account (2026-09-28) reads exactly that way. Text typed on the phone has
 // to come out the same, or a reply the reviewer edited arrives as one block.
 func TestEmailPlainTextToHTMLMatchesGmailComposer(t *testing.T) {
-	bodyHTML := emailPlainTextToHTML("Hey Sam,\n\nI hope you had a great summer & fall.\n\nBest,\nZach")
+	bodyHTML := emailPlainTextToHTML("Hey Sam,\n\nI hope the sample week went well & on time.\n\nBest,\nZach")
 
-	want := "<div>Hey Sam,</div><div><br></div><div>I hope you had a great summer &amp; fall.</div><div><br></div><div>Best,</div><div>Zach</div>"
+	want := "<div>Hey Sam,</div><div><br></div><div>I hope the sample week went well &amp; on time.</div><div><br></div><div>Best,</div><div>Zach</div>"
 	if bodyHTML != want {
 		t.Fatalf("body_html = %q, want %q", bodyHTML, want)
 	}
@@ -612,7 +612,7 @@ func TestEmailPlainTextToHTMLMatchesGmailComposer(t *testing.T) {
 // one-div-with-<br>s shape older phone edits stored.
 func TestHTMLEmailTextKeepsParagraphs(t *testing.T) {
 	cases := []struct{ name, in, want string }{
-		{"gmail composer", `<div dir="ltr"><div>Hey Sam,<br></div><div><br></div><div>I hope you had a great summer.</div><div><br></div><div>Zach</div></div>`, "Hey Sam,\n\nI hope you had a great summer.\n\nZach"},
+		{"gmail composer", `<div dir="ltr"><div>Hey Sam,<br></div><div><br></div><div>I hope the sample week went well.</div><div><br></div><div>Zach</div></div>`, "Hey Sam,\n\nI hope the sample week went well.\n\nZach"},
 		{"agent paragraphs", `<p>Hey Sam,</p><p>Awesome, that sounds great.</p><p>Best,<br>Zach</p>`, "Hey Sam,\n\nAwesome, that sounds great.\n\nBest,\nZach"},
 		{"lines in one div", `<div>A<br>B</div><div><br></div><div>C</div>`, "A\nB\n\nC"},
 		{"source whitespace and entities", "<p>It&#x27;s\n  fine</p>\n<p>ok &amp; done</p>", "It's fine\n\nok & done"},

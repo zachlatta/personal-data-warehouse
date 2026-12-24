@@ -224,19 +224,19 @@ func TestGetRequestHydratesCalendarCreateWithTheOwnersWholeDay(t *testing.T) {
 			html_link, attendees_json, reminders_json, recurrence, event_type, raw_json, updated_at, synced_at
 		) VALUES
 			($1, 'primary', 'morning', 'confirmed', 0, 'Morning run', '', '', $1, $1,
-			 '2026-09-05 11:30:00+00', '2026-09-05 12:15:00+00', '', '', 0, '', '[]', '{}', ARRAY[]::text[], 'default', '{}', now(), '2026-09-02 20:45:00+00'),
+			 '2026-09-19 11:30:00+00', '2026-09-19 12:15:00+00', '', '', 0, '', '[]', '{}', ARRAY[]::text[], 'default', '{}', now(), '2026-09-02 20:45:00+00'),
 			($1, 'work', 'overlap', 'confirmed', 0, 'Breakfast with Ada', 'Planning over coffee', 'Davis Square', 'ada@example.test', 'ada@example.test',
-			 '2026-09-05 13:30:00+00', '2026-09-05 14:30:00+00', '', '', 0,
+			 '2026-09-19 13:30:00+00', '2026-09-19 14:30:00+00', '', '', 0,
 			 'https://calendar.google.com/calendar/event?eid=abc',
 			 '[{"email":"zach@example.test","self":true,"responseStatus":"accepted"},{"email":"ada@example.test","displayName":"Ada Lovelace","organizer":true,"responseStatus":"accepted"}]',
 			 '{"useDefault":true}', ARRAY[]::text[], 'default',
 			 '{"transparency":"opaque","hangoutLink":"https://meet.google.com/abc-defg-hij"}', now(), '2026-09-02 20:46:00+00'),
 			($1, 'primary', 'cancelled', 'cancelled', 1, 'Cancelled thing', '', '', $1, $1,
-			 '2026-09-05 13:00:00+00', '2026-09-05 14:00:00+00', '', '', 0, '', '[]', '{}', ARRAY[]::text[], 'default', '{}', now(), now()),
+			 '2026-09-19 13:00:00+00', '2026-09-19 14:00:00+00', '', '', 0, '', '[]', '{}', ARRAY[]::text[], 'default', '{}', now(), now()),
 			-- All-day start_at is normalized to UTC midnight. A timestamp-only
-			-- overlap would wrongly pull this Sep 6 event into Sep 5 in New York.
+			-- overlap would wrongly pull this Sep 20 event into Sep 19 in New York.
 			($1, 'primary', 'tomorrow-all-day', 'confirmed', 0, 'Tomorrow', '', '', $1, $1,
-			 '2026-09-06 00:00:00+00', '2026-09-07 00:00:00+00', '2026-09-06', '2026-09-07', 1, '', '[]', '{}', ARRAY[]::text[], 'default', '{}', now(), now())
+			 '2026-09-20 00:00:00+00', '2026-09-21 00:00:00+00', '2026-09-20', '2026-09-21', 1, '', '[]', '{}', ARRAY[]::text[], 'default', '{}', now(), now())
 	`, account); err != nil {
 		t.Fatalf("seed calendar: %v", err)
 	}
@@ -248,23 +248,23 @@ func TestGetRequestHydratesCalendarCreateWithTheOwnersWholeDay(t *testing.T) {
 			reminders_json, recurrence, event_type, raw_json, html_link, updated_at, synced_at
 		) VALUES
 			($1, 'primary', 'series', '', 'confirmed', 0, 'Weekly planning',
-			 '', '', $1, $1, '2026-09-05 15:00:00+00', '2026-09-05 15:30:00+00', '', '', 0,
+			 '', '', $1, $1, '2026-09-19 15:00:00+00', '2026-09-19 15:30:00+00', '', '', 0,
 			 '[]', '{}', ARRAY['RRULE:FREQ=WEEKLY'], 'default', '{}', '', now(), now()),
-			($1, 'primary', 'series_20260905', 'series', 'confirmed', 0, 'Weekly planning',
-			 '', '', $1, $1, '2026-09-05 15:00:00+00', '2026-09-05 15:30:00+00', '', '', 0,
+			($1, 'primary', 'series_20260919', 'series', 'confirmed', 0, 'Weekly planning',
+			 '', '', $1, $1, '2026-09-19 15:00:00+00', '2026-09-19 15:30:00+00', '', '', 0,
 			 '[]', '{}', ARRAY[]::text[], 'default', '{}', '', now(), now())
 	`, account); err != nil {
 		t.Fatalf("seed recurring calendar event: %v", err)
 	}
 
 	created, err := store.CreateRequest(ctx, CreateRequestInput{
-		Title: "Add pickleball", Reason: "integration test", RequestedBy: "test",
+		Title: "Add chess", Reason: "integration test", RequestedBy: "test",
 		Mutations: []MutationInput{{
 			Type: CalendarCreateEventOperation, Account: account, CalendarID: "primary", SendUpdates: "all",
 			Event: map[string]any{
-				"summary": "Pickleball",
-				"start":   map[string]any{"dateTime": "2026-09-05T09:00:00", "timeZone": "America/New_York"},
-				"end":     map[string]any{"dateTime": "2026-09-05T11:00:00", "timeZone": "America/New_York"},
+				"summary": "Chess at Example Hall",
+				"start":   map[string]any{"dateTime": "2026-09-19T09:00:00", "timeZone": "America/New_York"},
+				"end":     map[string]any{"dateTime": "2026-09-19T11:00:00", "timeZone": "America/New_York"},
 			},
 		}},
 	})
@@ -280,14 +280,14 @@ func TestGetRequestHydratesCalendarCreateWithTheOwnersWholeDay(t *testing.T) {
 		_, loadErr := store.loadCalendarDayPreviewRows(ctx, targets)
 		t.Fatalf("calendar day was not hydrated (targets=%#v, query error=%v)", targets, loadErr)
 	}
-	if day["proposed_start_at"] != "2026-09-05T09:00:00-04:00" {
+	if day["proposed_start_at"] != "2026-09-19T09:00:00-04:00" {
 		t.Fatalf("proposal time = %#v", day["proposed_start_at"])
 	}
 	events := mapSliceFromAny(day["events"])
 	if len(events) != 3 {
 		t.Fatalf("events = %#v", events)
 	}
-	if events[0]["event_id"] != "morning" || events[1]["event_id"] != "overlap" || events[2]["event_id"] != "series_20260905" {
+	if events[0]["event_id"] != "morning" || events[1]["event_id"] != "overlap" || events[2]["event_id"] != "series_20260919" {
 		t.Fatalf("day order = %#v", events)
 	}
 	if mapSliceFromAny(events[1]["attendees"])[1]["displayName"] != "Ada Lovelace" {
@@ -728,7 +728,7 @@ func TestCreateRequestSkipsQuotedSignatureInNewestSentMessageAndFallsBack(t *tes
 		INSERT INTO @gmail_messages (account, message_id, thread_id, internal_date, label_ids, is_deleted, body_html, body_text)
 		VALUES
 			($1, 'msg-older', 'thread-1', '2026-09-24 18:00:00+00', ARRAY['SENT'], 0, $2, 'Earlier reply'),
-			($1, 'msg-newest-quoted', 'thread-2', '2026-09-24 21:05:44+00', ARRAY['SENT'], 0, $3, 'Quick reply')
+			($1, 'msg-newest-quoted', 'thread-2', '2026-09-24 21:00:00+00', ARRAY['SENT'], 0, $3, 'Quick reply')
 	`, account, olderHTML, newestQuotedOnlyHTML); err != nil {
 		t.Fatalf("seed gmail_messages: %v", err)
 	}

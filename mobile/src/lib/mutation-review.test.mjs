@@ -72,13 +72,13 @@ test('a calendar create mutation becomes a complete day view with real conflicts
     operation: 'calendar.create_event',
     account: 'zach@example.test',
     status: 'pending_review',
-    title: 'Create event: Pickleball',
+    title: 'Create event: Chess',
     result: {
       calendar_id: 'primary',
-      event_id: 'created-pickleball',
+      event_id: 'created-chess',
       response: {
-        id: 'created-pickleball',
-        htmlLink: 'https://calendar.google.com/calendar/event?eid=created-pickleball',
+        id: 'created-chess',
+        htmlLink: 'https://calendar.google.com/calendar/event?eid=created-chess',
         organizer: { email: 'zach@example.test' },
       },
     },
@@ -86,11 +86,11 @@ test('a calendar create mutation becomes a complete day view with real conflicts
       calendar_id: 'primary',
       send_updates: 'all',
       event: {
-        summary: 'Pickleball at Davis Park',
-        description: 'PlayTime Scheduler session, 4.0–4.5.',
-        location: 'Davis Park',
-        start: { dateTime: '2026-09-05T09:00:00', timeZone: 'America/New_York' },
-        end: { dateTime: '2026-09-05T11:00:00', timeZone: 'America/New_York' },
+        summary: 'Chess at Example Hall',
+        description: 'An invented session.',
+        location: 'Example Hall',
+        start: { dateTime: '2026-09-19T09:00:00', timeZone: 'America/New_York' },
+        end: { dateTime: '2026-09-19T11:00:00', timeZone: 'America/New_York' },
         attendees: [
           { email: 'zach@example.test', displayName: 'Zach', self: true, responseStatus: 'accepted' },
           { email: 'ada@example.test', displayName: 'Ada Lovelace', organizer: true, responseStatus: 'accepted' },
@@ -100,10 +100,10 @@ test('a calendar create mutation becomes a complete day view with real conflicts
     },
     preview: {
       event: {
-        operation: 'create', calendar_id: 'primary', send_updates: 'all', summary: 'Pickleball at Davis Park',
-        description: 'PlayTime Scheduler session, 4.0–4.5.', location: 'Davis Park',
-        start: { dateTime: '2026-09-05T09:00:00', timeZone: 'America/New_York' },
-        end: { dateTime: '2026-09-05T11:00:00', timeZone: 'America/New_York' },
+        operation: 'create', calendar_id: 'primary', send_updates: 'all', summary: 'Chess at Example Hall',
+        description: 'An invented session.', location: 'Example Hall',
+        start: { dateTime: '2026-09-19T09:00:00', timeZone: 'America/New_York' },
+        end: { dateTime: '2026-09-19T11:00:00', timeZone: 'America/New_York' },
         attendees: [
           { email: 'zach@example.test', displayName: 'Zach', self: true, responseStatus: 'accepted' },
           { email: 'ada@example.test', displayName: 'Ada Lovelace', organizer: true, responseStatus: 'accepted' },
@@ -112,32 +112,32 @@ test('a calendar create mutation becomes a complete day view with real conflicts
       },
       calendar_day: {
         time_zone: 'America/New_York',
-        day_start: '2026-09-05T00:00:00-04:00',
-        day_end: '2026-09-06T00:00:00-04:00',
-        proposed_start_at: '2026-09-05T09:00:00-04:00',
-        proposed_end_at: '2026-09-05T11:00:00-04:00',
+        day_start: '2026-09-19T00:00:00-04:00',
+        day_end: '2026-09-20T00:00:00-04:00',
+        proposed_start_at: '2026-09-19T09:00:00-04:00',
+        proposed_end_at: '2026-09-19T11:00:00-04:00',
         source_synced_at: '2026-09-02T20:46:00Z',
         events: [
-          { event_id: 'early', calendar_id: 'primary', summary: 'Morning run', start_at: '2026-09-05T07:30:00-04:00', end_at: '2026-09-05T08:15:00-04:00' },
+          { event_id: 'early', calendar_id: 'primary', summary: 'Morning run', start_at: '2026-09-19T07:30:00-04:00', end_at: '2026-09-19T08:15:00-04:00' },
           {
-            event_id: 'conflict', calendar_id: 'work', summary: 'Breakfast with Ada', location: 'Davis Square',
-            start_at: '2026-09-05T09:30:00-04:00', end_at: '2026-09-05T10:30:00-04:00', transparency: 'opaque',
+            event_id: 'conflict', calendar_id: 'work', summary: 'Breakfast with Ada', location: 'Example Cafe',
+            start_at: '2026-09-19T09:30:00-04:00', end_at: '2026-09-19T10:30:00-04:00', transparency: 'opaque',
             attendees: [{ email: 'zach@example.test', self: true, responseStatus: 'accepted' }, { email: 'ada@example.test', displayName: 'Ada Lovelace' }],
           },
           {
             event_id: 'declined', calendar_id: 'primary', summary: 'Declined hold',
-            start_at: '2026-09-05T09:15:00-04:00', end_at: '2026-09-05T09:45:00-04:00',
+            start_at: '2026-09-19T09:15:00-04:00', end_at: '2026-09-19T09:45:00-04:00',
             attendees: [{ email: 'zach@example.test', self: true, responseStatus: 'declined' }],
           },
           {
             event_id: 'transparent', calendar_id: 'primary', summary: 'Travel time',
-            start_at: '2026-09-05T10:00:00-04:00', end_at: '2026-09-05T10:30:00-04:00', transparency: 'transparent',
+            start_at: '2026-09-19T10:00:00-04:00', end_at: '2026-09-19T10:30:00-04:00', transparency: 'transparent',
           },
-          { event_id: 'later', calendar_id: 'primary', summary: 'Lunch', start_at: '2026-09-05T12:30:00-04:00', end_at: '2026-09-05T13:30:00-04:00' },
+          { event_id: 'later', calendar_id: 'primary', summary: 'Lunch', start_at: '2026-09-19T12:30:00-04:00', end_at: '2026-09-19T13:30:00-04:00' },
           // An executed request can already be visible in the next calendar
           // sync. It remains the blue proposal, not a fake conflict with itself.
-          { event_id: 'created-pickleball', calendar_id: 'zach@example.test', summary: 'Pickleball at Davis Park', start_at: '2026-09-05T09:00:00-04:00', end_at: '2026-09-05T11:00:00-04:00' },
-          { event_id: 'all-day', calendar_id: 'primary', summary: 'Hack Club retreat', start_date: '2026-09-05', end_date: '2026-09-06', is_all_day: true },
+          { event_id: 'created-chess', calendar_id: 'zach@example.test', summary: 'Chess at Example Hall', start_at: '2026-09-19T09:00:00-04:00', end_at: '2026-09-19T11:00:00-04:00' },
+          { event_id: 'all-day', calendar_id: 'primary', summary: 'Hack Club retreat', start_date: '2026-09-19', end_date: '2026-09-20', is_all_day: true },
         ],
       },
     },
@@ -147,8 +147,8 @@ test('a calendar create mutation becomes a complete day view with real conflicts
   assert.equal(isCalendarCreateMutation({ provider: 'google_calendar', operation: 'calendar.update_event' }), false);
   const review = calendarMutationReview(mutation);
   assert.equal(review.operation, 'create');
-  assert.equal(review.title, 'Pickleball at Davis Park');
-  assert.equal(review.dateLabel, 'Saturday, September 5');
+  assert.equal(review.title, 'Chess at Example Hall');
+  assert.equal(review.dateLabel, 'Saturday, September 19');
   assert.equal(review.timeLabel, '9:00–11:00 AM EDT');
   assert.equal(review.durationLabel, '2 hr');
   assert.equal(review.otherAttendees.length, 2);
@@ -158,13 +158,13 @@ test('a calendar create mutation becomes a complete day view with real conflicts
   assert.equal(review.conflicts.length, 2);
   assert.deepEqual(review.conflicts.map((event) => event.title), ['Breakfast with Ada', 'Hack Club retreat']);
   assert.equal(review.availability, 'conflict');
-  assert.equal(review.proposed.id, 'created-pickleball');
-  assert.equal(review.proposed.htmlLink, 'https://calendar.google.com/calendar/event?eid=created-pickleball');
+  assert.equal(review.proposed.id, 'created-chess');
+  assert.equal(review.proposed.htmlLink, 'https://calendar.google.com/calendar/event?eid=created-chess');
   assert.equal(review.proposed.organizerEmail, 'zach@example.test');
-  assert.equal(review.existingEvents.some((event) => event.id === 'created-pickleball'), false);
+  assert.equal(review.existingEvents.some((event) => event.id === 'created-chess'), false);
   assert.equal(review.allDayEvents[0].title, 'Hack Club retreat');
   assert.deepEqual(review.timedEvents.map((event) => event.title), [
-    'Morning run', 'Pickleball at Davis Park', 'Declined hold', 'Breakfast with Ada', 'Travel time', 'Lunch',
+    'Morning run', 'Chess at Example Hall', 'Declined hold', 'Breakfast with Ada', 'Travel time', 'Lunch',
   ]);
   assert.equal(review.sourceSyncedAt, '2026-09-02T20:46:00Z');
 
@@ -182,8 +182,8 @@ test('a calendar create mutation becomes a complete day view with real conflicts
 test('a calendar review says when availability could not be loaded instead of claiming the time is clear', () => {
   const mutation = {
     provider: 'google_calendar', operation: 'calendar.create_event', account: 'zach@example.test',
-    payload: { event: { summary: 'Focus', start: { dateTime: '2026-09-05T09:00:00Z' }, end: { dateTime: '2026-09-05T10:00:00Z' } } },
-    preview: { event: { summary: 'Focus', start: { dateTime: '2026-09-05T09:00:00Z' }, end: { dateTime: '2026-09-05T10:00:00Z' } } },
+    payload: { event: { summary: 'Focus', start: { dateTime: '2026-09-19T09:00:00Z' }, end: { dateTime: '2026-09-19T10:00:00Z' } } },
+    preview: { event: { summary: 'Focus', start: { dateTime: '2026-09-19T09:00:00Z' }, end: { dateTime: '2026-09-19T10:00:00Z' } } },
   };
   const review = calendarMutationReview(mutation);
   assert.equal(review.availability, 'unavailable');
@@ -195,8 +195,8 @@ test('a calendar review says when availability could not be loaded instead of cl
     preview: {
       ...mutation.preview,
       calendar_day: {
-        time_zone: 'UTC', day_start: '2026-09-05T00:00:00Z', day_end: '2026-09-06T00:00:00Z',
-        proposed_start_at: '2026-09-05T09:00:00Z', proposed_end_at: '2026-09-05T10:00:00Z', events: [],
+        time_zone: 'UTC', day_start: '2026-09-19T00:00:00Z', day_end: '2026-09-20T00:00:00Z',
+        proposed_start_at: '2026-09-19T09:00:00Z', proposed_end_at: '2026-09-19T10:00:00Z', events: [],
       },
     },
   });
@@ -209,22 +209,22 @@ test('a multi-day add detects an all-day conflict on any covered date', () => {
     payload: {
       event: {
         summary: 'Offsite',
-        start: { date: '2026-09-05' },
-        end: { date: '2026-09-07' },
+        start: { date: '2026-09-19' },
+        end: { date: '2026-09-21' },
       },
     },
     preview: {
       calendar_day: {
         time_zone: 'America/New_York',
-        day_start: '2026-09-05T00:00:00-04:00',
-        day_end: '2026-09-07T00:00:00-04:00',
-        proposed_start_at: '2026-09-05T00:00:00-04:00',
-        proposed_end_at: '2026-09-07T00:00:00-04:00',
-        proposed_start_date: '2026-09-05',
-        proposed_end_date: '2026-09-07',
+        day_start: '2026-09-19T00:00:00-04:00',
+        day_end: '2026-09-21T00:00:00-04:00',
+        proposed_start_at: '2026-09-19T00:00:00-04:00',
+        proposed_end_at: '2026-09-21T00:00:00-04:00',
+        proposed_start_date: '2026-09-19',
+        proposed_end_date: '2026-09-21',
         proposed_is_all_day: true,
         events: [
-          { event_id: 'sunday', summary: 'Retreat', start_date: '2026-09-06', end_date: '2026-09-07', is_all_day: true },
+          { event_id: 'sunday', summary: 'Retreat', start_date: '2026-09-20', end_date: '2026-09-21', is_all_day: true },
         ],
       },
     },
@@ -389,16 +389,16 @@ test('a gmail archive batch reads as an inbox, newest first', () => {
   const mutations = [
     archiveMutation('mut-1', {
       thread_id: 'thread-1',
-      subject: 'Re: Half day monday',
+      subject: 'Re: Sample request',
       latest_from_address: 'marcus@example.test',
       latest_from_name: 'Marcus Bell',
-      latest_at: '2026-08-30T15:36:00Z',
-      latest_preview: 'Approved! No problem at all',
+      latest_at: '2026-08-30T16:00:00Z',
+      latest_preview: 'Yes, the sample is fine',
       message_count: 2,
       labels: ['Inbox', 'Forums'],
       messages: [
-        { message_id: 'm1', from_address: 'zach@example.test', from_name: 'Zach Lata', to_addresses: ['marcus@example.test'], internal_date: '2026-08-30T15:00:00Z', snippet: 'Can I take Monday off?' },
-        { message_id: 'm2', from_address: 'marcus@example.test', from_name: 'Marcus Bell', to_addresses: ['zach@example.test'], internal_date: '2026-08-30T15:36:00Z', preview_text: 'Approved! No problem at all' },
+        { message_id: 'm1', from_address: 'zach@example.test', from_name: 'Zach Lata', to_addresses: ['marcus@example.test'], internal_date: '2026-08-30T15:00:00Z', snippet: 'Is the sample fine?' },
+        { message_id: 'm2', from_address: 'marcus@example.test', from_name: 'Marcus Bell', to_addresses: ['zach@example.test'], internal_date: '2026-08-30T16:00:00Z', preview_text: 'Yes, the sample is fine' },
       ],
     }),
     archiveMutation('mut-2', {
@@ -419,21 +419,21 @@ test('a gmail archive batch reads as an inbox, newest first', () => {
   assert.equal(isGmailThreadMutation({ provider: 'slack', operation: 'slack.mark_conversation_read' }), false);
 
   const reviews = gmailThreadReviews(mutations);
-  assert.deepEqual(reviews.map((review) => review.subject), ['Your order is confirmed', 'Re: Half day monday']);
-  const [order, halfDay] = reviews;
+  assert.deepEqual(reviews.map((review) => review.subject), ['Your order is confirmed', 'Re: Sample request']);
+  const [order, sample] = reviews;
   assert.equal(order.senderName, 'Printworks');
   assert.equal(order.unread, true);
   assert.equal(order.automated, true);
   // Inbox is on every row and unread has its own marker, so neither is a chip.
   assert.deepEqual(order.labels, ['Updates']);
-  assert.equal(halfDay.senderName, 'Marcus Bell');
-  assert.equal(halfDay.unread, false);
-  assert.equal(halfDay.automated, false);
-  assert.equal(halfDay.messageCount, 2);
-  assert.equal(halfDay.messages[1].text, 'Approved! No problem at all');
-  assert.equal(halfDay.messages[0].senderName, 'Zach Lata');
-  assert.equal(halfDay.mutationId, 'mut-1');
-  assert.equal(halfDay.threadsInMutation, 1);
+  assert.equal(sample.senderName, 'Marcus Bell');
+  assert.equal(sample.unread, false);
+  assert.equal(sample.automated, false);
+  assert.equal(sample.messageCount, 2);
+  assert.equal(sample.messages[1].text, 'Yes, the sample is fine');
+  assert.equal(sample.messages[0].senderName, 'Zach Lata');
+  assert.equal(sample.mutationId, 'mut-1');
+  assert.equal(sample.threadsInMutation, 1);
 });
 
 test('a thread with no preview still renders a row, and a removed one is marked kept', () => {
@@ -591,7 +591,7 @@ test('a create_contact operation reads as a contact card, not a JSON dump', () =
       nicknames: [{ value: 'Nov' }],
       emailAddresses: [{ type: 'work', value: 'nova@example.test' }, { value: 'nova@personal.test' }],
       phoneNumbers: [{ type: 'mobile', value: '+18025550100' }],
-      organizations: [{ name: 'Hack Club', title: 'Deputy to the Founder' }],
+      organizations: [{ name: 'Hack Club', title: 'Example Title' }],
       urls: [{ type: 'work', value: 'https://example.test/nova' }],
       addresses: [{ formattedValue: '1 Main St, Springfield' }],
       biographies: [{ value: 'Met at the summit. Runs the events team.', contentType: 'TEXT_PLAIN' }],
@@ -603,7 +603,7 @@ test('a create_contact operation reads as a contact card, not a JSON dump', () =
   assert.equal(review.verb, 'Create');
   assert.equal(review.name, 'Nova Example');
   assert.equal(review.nickname, 'Nov');
-  assert.equal(review.role, 'Deputy to the Founder · Hack Club');
+  assert.equal(review.role, 'Example Title · Hack Club');
   assert.deepEqual(review.points.map((p) => [p.kind, p.label, p.value]), [
     ['email', 'work', 'nova@example.test'],
     ['email', '', 'nova@personal.test'],
@@ -1034,7 +1034,7 @@ test('several emails count, and an email dropped from the request is not counted
 });
 
 test('one archived thread is Archive / Keep; a batch keeps its count', () => {
-  const thread = { thread_id: 'thread-1', subject: 'Dinner', latest_from_name: 'Pat', latest_at: '2026-08-30T15:36:00Z', messages: [] };
+  const thread = { thread_id: 'thread-1', subject: 'Dinner', latest_from_name: 'Pat', latest_at: '2026-08-30T16:00:00Z', messages: [] };
   const one = requestDecision({ id: 'r', status: 'pending_review', mutation_count: 1, mutations: [archiveMutation('m1', thread)] });
   assert.equal(one.approveLabel, 'Archive');
   assert.equal(one.denyLabel, 'Keep in inbox');
@@ -1108,15 +1108,15 @@ test('a signature folds to its first real line', () => {
 // with <br> inside one <div>. These mirror the Go tests of the same names.
 
 test('text is written the way Gmail\u2019s composer writes it', () => {
-  assert.equal(emailPlainTextToHTML('Hey Sam,\n\nI hope you had a great summer & fall.\n\nBest,\nZach'),
-    '<div>Hey Sam,</div><div><br></div><div>I hope you had a great summer &amp; fall.</div><div><br></div><div>Best,</div><div>Zach</div>');
+  assert.equal(emailPlainTextToHTML('Hey Sam,\n\nI hope the sample week went well & on time.\n\nBest,\nZach'),
+    '<div>Hey Sam,</div><div><br></div><div>I hope the sample week went well &amp; on time.</div><div><br></div><div>Best,</div><div>Zach</div>');
   assert.equal(emailPlainTextToHTML('\n\nOne\n\n\nTwo\n\n'), '<div>One</div><div><br></div><div><br></div><div>Two</div>');
   assert.equal(emailPlainTextToHTML('  '), '<div><br></div>');
 });
 
 test('the editor text keeps the paragraphs of every body shape', () => {
   const cases = [
-    ['<div dir="ltr"><div>Hey Sam,<br></div><div><br></div><div>I hope you had a great summer.</div><div><br></div><div>Zach</div></div>', 'Hey Sam,\n\nI hope you had a great summer.\n\nZach'],
+    ['<div dir="ltr"><div>Hey Sam,<br></div><div><br></div><div>I hope the sample week went well.</div><div><br></div><div>Zach</div></div>', 'Hey Sam,\n\nI hope the sample week went well.\n\nZach'],
     ['<p>Hey Sam,</p><p>Awesome, that sounds great.</p><p>Best,<br>Zach</p>', 'Hey Sam,\n\nAwesome, that sounds great.\n\nBest,\nZach'],
     ['<div>A<br>B</div><div><br></div><div>C</div>', 'A\nB\n\nC'],
     ['<p>It&#x27;s\n  fine</p>\n<p>ok &amp; done</p>', "It's fine\n\nok & done"],
@@ -1177,7 +1177,7 @@ test('a phone number Gmail turned into a tel link reads as the number', () => {
 // --- paging -------------------------------------------------------------------
 
 function pagedArchiveRequest(from, count, total, extra = {}) {
-  const thread = (i) => ({ thread_id: `thread-${i}`, subject: `Subject ${i}`, latest_from_name: 'Pat', latest_at: '2026-08-30T15:36:00Z', messages: [] });
+  const thread = (i) => ({ thread_id: `thread-${i}`, subject: `Subject ${i}`, latest_from_name: 'Pat', latest_at: '2026-08-30T16:00:00Z', messages: [] });
   const mutations = Array.from({ length: count }, (_, i) => archiveMutation(`m${from + i}`, thread(from + i)));
   const next = from + count < total ? from + count : null;
   return {

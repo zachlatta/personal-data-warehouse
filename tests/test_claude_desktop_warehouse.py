@@ -36,15 +36,15 @@ def test_conversation_header_row_carries_title_and_model() -> None:
         {
             "type": "conversation",
             "uuid": "conv-1",
-            "name": "Euro per liter to dollars per gallon",
+            "name": "Miles to kilometers",
             "model": "claude-sonnet-4-6",
-            "created_at": "2026-06-06T17:40:30Z",
+            "created_at": "2025-01-15T10:00:30Z",
         }
     )
     assert row["source"] == "claude_desktop"
     assert row["event_uuid"] == "conv-1"
     assert row["role"] == "meta"
-    assert row["session_title"] == "Euro per liter to dollars per gallon"
+    assert row["session_title"] == "Miles to kilometers"
     assert row["model"] == "claude-sonnet-4-6"
 
 
@@ -54,14 +54,14 @@ def test_human_message_row_is_user_text() -> None:
             "type": "message",
             "uuid": "m1",
             "sender": "human",
-            "created_at": "2026-06-06T17:40:31Z",
-            "content": [{"type": "text", "text": "2.35 euro per liter is how many dollars per gallon"}],
+            "created_at": "2025-01-15T10:00:31Z",
+            "content": [{"type": "text", "text": "10 miles is how many kilometers"}],
         },
         seq=1,
     )
     assert row["role"] == "user"
     assert row["subtype"] == "message"
-    assert "dollars per gallon" in row["text"]
+    assert "how many kilometers" in row["text"]
     assert row["event_uuid"] == "m1"
 
 
@@ -72,10 +72,10 @@ def test_assistant_message_row_with_model_and_tool() -> None:
             "uuid": "m2",
             "sender": "assistant",
             "model": "claude-sonnet-4-6",
-            "created_at": "2026-06-06T17:40:33Z",
+            "created_at": "2025-01-15T10:00:33Z",
             "content": [
                 {"type": "text", "text": "Let me calculate."},
-                {"type": "tool_use", "id": "tool-9", "name": "repl", "input": {"code": "2.35*3.785"}},
+                {"type": "tool_use", "id": "tool-9", "name": "repl", "input": {"code": "10*1.609"}},
             ],
         },
         seq=2,
@@ -95,7 +95,7 @@ def test_human_message_includes_attachment_text() -> None:
             "type": "message",
             "uuid": "m3",
             "sender": "human",
-            "created_at": "2026-06-06T17:40:31Z",
+            "created_at": "2025-01-15T10:00:31Z",
             "content": [{"type": "text", "text": "summarize this"}],
             "attachments": [{"file_name": "notes.txt", "extracted_content": "QUARTERLY REVENUE 1.2M"}],
         },
@@ -262,13 +262,13 @@ def test_claude_desktop_persists_end_to_end(warehouse) -> None:
                 "uuid": "conv-xyz",
                 "name": "Science fair display",
                 "model": "claude-sonnet-4-6",
-                "created_at": "2026-06-06T17:40:30Z",
+                "created_at": "2025-01-15T10:00:30Z",
             }),
             _envelope(1, {
                 "type": "message",
                 "uuid": "m1",
                 "sender": "human",
-                "created_at": "2026-06-06T17:40:31Z",
+                "created_at": "2025-01-15T10:00:31Z",
                 "content": [{"type": "text", "text": "what display for a science fair"}],
             }),
             _envelope(2, {
@@ -276,7 +276,7 @@ def test_claude_desktop_persists_end_to_end(warehouse) -> None:
                 "uuid": "m2",
                 "sender": "assistant",
                 "model": "claude-sonnet-4-6",
-                "created_at": "2026-06-06T17:40:33Z",
+                "created_at": "2025-01-15T10:00:33Z",
                 "content": [{"type": "text", "text": "A tri-fold board works well"}],
             }),
         ],

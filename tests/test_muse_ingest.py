@@ -77,8 +77,8 @@ def test_session_header_row() -> None:
 
 
 def test_typed_user_message_is_a_user_turn() -> None:
-    user = row(item(12, {"type": "message", "role": "user", "text": "How do I connect an MCP to you?"}))
-    assert (user["role"], user["subtype"], user["text"]) == ("user", "message", "How do I connect an MCP to you?")
+    user = row(item(12, {"type": "message", "role": "user", "text": "How do I add an example tool?"}))
+    assert (user["role"], user["subtype"], user["text"]) == ("user", "message", "How do I add an example tool?")
     assert user["event_uuid"] == f"{MAIN}#12"
     assert user["is_sidechain"] == 0
 

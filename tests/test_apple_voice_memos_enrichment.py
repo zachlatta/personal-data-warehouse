@@ -1983,9 +1983,9 @@ def test_local_assembly_does_not_rewrite_hack_club_from_an_asr_variant_named_in_
 
 
 def test_name_canonicalization_leaves_ordinary_words_that_also_appear_lowercase() -> None:
-    # "Congressional App Challenge" was stored as "Congressional App Charles"
-    # because a participant was named Charles; a word the same text also uses in
-    # lowercase is an ordinary word, not a misheard name.
+    # A participant's name one edit from a common word used to rewrite that word;
+    # a word the same text also uses in lowercase is an ordinary word, not a
+    # misheard name.
     assert (
         canonicalize_text_verified_name_mentions(
             "Changes are coming. These changes matter.",

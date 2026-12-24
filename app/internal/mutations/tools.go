@@ -518,7 +518,7 @@ func MutationHelp() MutationHelpDocument {
 					"type":    AppleContactsCreateContactOperation,
 					"account": "you@example.com",
 					"contact": map[string]any{
-						"given_name": "Ada", "family_name": "Lovelace", "organization": "Hack Club", "job_title": "Deputy to the Founder",
+						"given_name": "Ada", "family_name": "Lovelace", "organization": "Hack Club", "job_title": "Example Title",
 						"emails": []map[string]any{{"label": "work", "value": "ada@example.com"}},
 						"phones": []map[string]any{{"label": "mobile", "value": "+1 802 555 0100"}},
 					},

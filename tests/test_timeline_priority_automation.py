@@ -1039,7 +1039,7 @@ def test_machine_mail_that_would_read_direct_is_demoted(warehouse):
         ("newsletter-subject", "t-news", 0, "author@blog.example", "Week in Review - a fictional issue", {}),
         ("bulk-header", "t-bulk", 0, "alumni@program.example", "Alumni update",
          {"Precedence": "bulk", "List_Unsubscribe": "<mailto:u@program.example>"}),
-        ("unsubscribe-only", "t-unsub", 0, "owner@studio.example", "Small studio available",
+        ("unsubscribe-only", "t-unsub", 0, "owner@studio.example", "Small example room available",
          {"List_Unsubscribe": "<https://prefs.example/u>"}),
         ("list-id", "t-list", 0, "colleague@org.example", "Team update",
          {"List_Id": "<staff.org.example>"}),

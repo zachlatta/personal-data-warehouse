@@ -1086,7 +1086,7 @@ _SLACK_THREAD_ROOT_BROADCAST = (
 )
 # A real Slack ping: the message carries his user id, so Slack itself notified
 # him. Distinct from his NAME in the text, which in a public channel is far more
-# often people talking about him ("doesn't zach mostly vibecode") than to him.
+# often people talking about him ("zach said it is open") than to him.
 _SLACK_ID_MENTION = "(ident.user_id <> '' AND t.text LIKE '%%<@' || ident.user_id || '>%%')"
 _SLACK_NAME_TEXT_MENTION = "(t.text ~* '\\m(zach|zrl|latta|zachlatta)\\M')"
 # Zach posted in this thread within the preceding 12 hours: the reply lands in

@@ -5155,7 +5155,7 @@ def test_a_sharded_scope_ranks_and_floors_like_one_unsharded_corpus(
 
 def test_search_text_preview_strips_tracking_urls_and_table_scaffolding(warehouse: PostgresWarehouse) -> None:
     # Measured 2026-09-22: a newsletter hit's whole 800-char preview was
-    # squarespace-mail.com redirect URLs and `| | --- |` markdown-table debris,
+    # mail-tracker redirect URLs and `| | --- |` markdown-table debris,
     # and bulk mail pads its preheader with zero-width joiners. The preview is
     # for reading; strip what nobody reads, AFTER windowing so the regexes run
     # over the preview and never over a multi-megabyte document.
@@ -5165,14 +5165,14 @@ def test_search_text_preview_strips_tracking_urls_and_table_scaffolding(warehous
     warehouse._set_search_path()
 
     doc = (
-        "| | | | --- | --- | | | [Mt Foolery](https://mgcp01.engage.squarespace-mail.com/r?m=65789e4c&u=https%3A%2F%2Fwww.mtfoolery.com)"
-        " Mt Foolery, Charlotte, VT \u200b\u200c\u034f see https://example.com/tickets?id=1 tonight | | --- |"
+        "| | | | --- | --- | | | [Example Hall](https://click.mail.example.com/r?m=0000&u=https%3A%2F%2Fwww.example.org)"
+        " Example Hall, Springfield, XX \u200b\u200c\u034f see https://example.com/tickets?id=1 tonight | | --- |"
     )
-    preview = warehouse._query("SELECT @search_text_preview(%s, %s)", (doc, "Mt Foolery"))[0][0]
-    assert "squarespace" not in preview and "https://" not in preview
+    preview = warehouse._query("SELECT @search_text_preview(%s, %s)", (doc, "Example Hall"))[0][0]
+    assert "click.mail" not in preview and "https://" not in preview
     assert "\u200b" not in preview and "\u034f" not in preview
     assert "---" not in preview and "| |" not in preview
-    assert "Mt Foolery, Charlotte, VT" in preview and "tonight" in preview
+    assert "Example Hall, Springfield, XX" in preview and "tonight" in preview
 
     # A short document with nothing to strip is returned as-is; an all-noise
     # one becomes NULL rather than an empty string.

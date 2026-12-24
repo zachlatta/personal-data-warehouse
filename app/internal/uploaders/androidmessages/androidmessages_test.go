@@ -501,7 +501,7 @@ func TestDecodeProtobufReadsAReaction(t *testing.T) {
 
 func TestFileExtension(t *testing.T) {
 	for _, c := range []struct{ name, uri, contentType, want string }{
-		{"Screenshot 2026-10-23 at 19.25.40.png", "", "image/png", ".png"},
+		{"Screenshot 2026-01-02 at 03.04.05.png", "", "image/png", ".png"},
 		{"", "file:///x/78fed748.jpg", "image/jpeg", ".jpg"},
 		{"", "content://mms/part/44711", "image/jpeg", ".jpg"},
 		{"", "content://mms/part/1", "text/x-vCard", ".vcf"},
