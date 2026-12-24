@@ -184,9 +184,9 @@ def test_slack_freshness_sync_runs_priority_cycle(monkeypatch) -> None:
         "private_channel": 1000,
         "public_channel": 100,
     }
-    # The blanket poll's warm tier: conversations active in the last two weeks
+    # The blanket poll's warm tier: conversations active in the last thirty days
     # are rotated in after the ones active inside the freshness window.
-    assert freshness["freshness_warm_window"] == timedelta(days=14)
+    assert freshness["freshness_warm_window"] == timedelta(days=30)
     # Three minutes of polling, so the whole run -- ~10s of preamble, the
     # polls, the read-state pass and the timeline fast lane -- fits its
     # five-minute schedule. At 240s the pass used to be cut at ~180s by the
@@ -408,18 +408,13 @@ def test_slack_public_sweep_polls_public_channels_regardless_of_membership(monke
     assert len(summaries) == 1
     call = calls[0]
     assert call["sync_public_sweep_only"] is True
-    # Forty polls a run (the twenty given back from sixty on 2026-11-11 go to
-    # the freshness pass, which shares the conversations.history budget), split
-    # by where the channels are: measured 2026-12-02, 1,341 live public
-    # channels spoke within the week and 14,235 did not, so 30/10 (set for
-    # 9,395/5,549 on 2026-11-11) walked the cold bucket in ~5.5 days, past the
-    # four-day cycle. Fifteen and twenty-five put the rotations at ~7.5h and
-    # ~48h; every 5-minute run is 288 a day.
-    assert call["sweep_hot_limit"] + call["sweep_cold_limit"] == 40
+    # Thirty polls a run (giving ten calls per pass back to the freshness pass
+    # while keeping >= 1.5x headroom on the four-day cold sweep cycle).
+    assert call["sweep_hot_limit"] + call["sweep_cold_limit"] == 30
     four_days_of_runs = 4 * 288
     assert call["sweep_cold_limit"] * four_days_of_runs >= 14_235 * 1.5
     assert call["sweep_hot_limit"] * four_days_of_runs >= 1_341 * 4
-    assert (call["sweep_hot_limit"], call["sweep_cold_limit"]) == (15, 25)
+    assert (call["sweep_hot_limit"], call["sweep_cold_limit"]) == (10, 20)
     assert call["sweep_hot_within_days"] == 7
     assert call["skip_known_errors"] is True
     # Replies are left to the thread-backfill drain, as coverage does: fetching

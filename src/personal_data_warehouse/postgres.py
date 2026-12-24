@@ -1137,7 +1137,7 @@ SLACK_FINGERPRINT_THUMB_SIZES = (1024, 960, 800, 720, 480, 360, 160)
 SLACK_DM_LANDING_P95_SECONDS = 900
 SLACK_DM_LANDING_LATE_P95_SECONDS = 3600
 # A DM quiet past the four-hour hot window is polled every ten minutes,
-# every two hours once quiet two weeks, every twelve once quiet a year
+# every four hours once quiet 30 days, every twenty once quiet a year
 # (SLACK_FRESHNESS_DUE_INTERVALS), so the message that wakes it -- and any
 # written before it lands -- arrives up to that late by design. Live on
 # 2026-10-25, three such messages in two DMs quiet 16.5 and 19 days read the im
@@ -19277,7 +19277,7 @@ class PostgresWarehouse:
                 -- learns a Slack message exists (client.counts was refused with
                 -- team_is_restricted on 2026-10-01 and removed), so every type
                 -- is judged. DMs, group DMs and private channels: the freshness
-                -- pass's coldest interval is twelve hours on the OAuth token
+                -- pass's coldest interval is twenty hours on the OAuth token
                 -- (SLACK_FRESHNESS_DUE_INTERVALS, and
                 -- SLACK_FRESHNESS_CHANNEL_DUE_INTERVALS for channels), so
                 -- twenty-four with margin.
@@ -19420,8 +19420,8 @@ class PostgresWarehouse:
             landing_classified AS (
                 -- A scheduled wake-up: the anchor is older than the hot
                 -- window, so the conversation was not polled every pass but
-                -- due every ten minutes (two hours past the warm window,
-                -- twelve past the cool one), and the message landed inside
+                -- due every ten minutes (four hours past the warm window,
+                -- twenty past the cool one), and the message landed inside
                 -- that interval plus a margin. A message into a hot DM is
                 -- always judged (the CASE is NULL). A first message has no
                 -- anchor -- in a brand-new conversation, which discovery polls

@@ -206,9 +206,9 @@ def run_slack_freshness_sync(*, settings, warehouse, logger) -> list[SlackSyncSu
             history_window=max(window_by_type.values()),
             freshness_window_by_type=window_by_type,
             freshness_limit_by_type=limit_by_type,
-            # Conversations active inside this window are due every ten minutes
-            # (SLACK_FRESHNESS_DUE_INTERVALS); within a year every two hours;
-            # older every twelve.
+            # Conversations active inside this window (30 days) are due every ten
+            # minutes (SLACK_FRESHNESS_DUE_INTERVALS); within a year every four
+            # hours; older every twenty.
             freshness_warm_window=timedelta(
                 days=_int_env("SLACK_ASSET_FRESHNESS_WARM_DAYS", SLACK_FRESHNESS_WARM_WINDOW.days)
             ),
@@ -303,8 +303,8 @@ def _record_coverage_stage_run(*, warehouse, stage, summaries, now: datetime) ->
 
 
 # Per-run public sweep budget (see run_slack_public_sweep_sync).
-SLACK_SWEEP_HOT_LIMIT = 15
-SLACK_SWEEP_COLD_LIMIT = 25
+SLACK_SWEEP_HOT_LIMIT = 10
+SLACK_SWEEP_COLD_LIMIT = 20
 
 
 def run_slack_public_sweep_sync(*, settings, warehouse, logger) -> list[SlackSyncSummary]:
@@ -328,7 +328,9 @@ def run_slack_public_sweep_sync(*, settings, warehouse, logger) -> list[SlackSyn
     9,395/5,549 measured on 2026-11-11 took ~5.5 days to walk the cold bucket,
     past the four-day cycle marts_ops.slack_conversation_health judges. 15 hot
     and 25 cold put the rotations at about 7.5 and 48 hours for the same 40
-    calls a run. Re-measure the buckets before moving them. Raise them for a catch-up, not
+    calls a run; 10 hot and 20 cold trim ten calls a run back to the freshness
+    pass (~6/min) while keeping at least 1.5x headroom on the four-day cold
+    cycle. Re-measure the buckets before moving them. Raise them for a catch-up, not
     forever; every stage aborts gracefully on the shared rate-limit budget, so
     over-asking here does not fail runs, it starves the freshness pass.
     """

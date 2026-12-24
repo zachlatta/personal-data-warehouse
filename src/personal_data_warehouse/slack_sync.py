@@ -26,28 +26,31 @@ SLACK_CONVERSATION_LIST_STATE_TYPE = "conversation_list"
 SLACK_DIRECT_DISCOVERY_TYPES = "im,mpim,private_channel"
 SLACK_DIRECT_DISCOVERY_PAGE_SIZE = 1000
 #: How long a poll-only freshness pass waits before asking a quiet conversation
-#: again: active inside the warm window (14 days), inside a year, and older.
+#: again: active inside the warm window (30 days), inside a year, and older.
 #: Sized for the workspace OAuth token, which ends a pass at the rate limit
-#: after ~210-250 conversations.history calls (measured 2026-10-03 and again
-#: 2026-11-11). Warm is ten minutes so a DM waking after hours or days of quiet
-#: lands inside the fifteen-minute target: one interval of waiting plus the
-#: pass that fetches it (~3.5 minutes to the timeline). With ~160 warm, ~1,020
-#: cool and ~5,620 cold DMs and group DMs that is ~160 polls a pass, which fits
-#: because due DMs and group DMs go before every channel (see
-#: SlackSyncRunner._sync_account_freshness_priority). The pasted session
-#: (SLACK_ASSET_FRESHNESS_USE_SESSION) allowed 15m/1h/6h;
-#: SLACK_ASSET_FRESHNESS_DUE_MINUTES overrides these.
-SLACK_FRESHNESS_DUE_INTERVALS = (timedelta(minutes=10), timedelta(hours=2), timedelta(hours=12))
-#: Channels Zach is in (private, and public with is_member) are due less often
-#: than DMs: they share what due DMs and group DMs leave of a pass (~40 of ~250
-#: polls on 2026-11-11). Warm (active within 14 days) every thirty minutes; a
-#: member public channel is never polled every pass. A private channel active
-#: inside its hot window still is.
-SLACK_FRESHNESS_CHANNEL_DUE_INTERVALS = (timedelta(minutes=30), timedelta(hours=2), timedelta(hours=12))
+#: after ~210-250 conversations.history calls. Warm is ten minutes so a DM
+#: waking inside the 30-day warm window lands inside the fifteen-minute target:
+#: one interval of waiting plus the pass that fetches it (~3.5 minutes to the
+#: timeline). Cool (30-365d) is four hours and cold (>365d) is twenty hours
+#: (still four hours inside the 24-hour history cycle SLA), keeping total
+#: pass demand within the token's per-pass budget while funding both the
+#: 30-day DM warm window and ten-minute polling for warm private channels and
+#: active member public channels. SLACK_ASSET_FRESHNESS_DUE_MINUTES overrides
+#: these.
+SLACK_FRESHNESS_DUE_INTERVALS = (timedelta(minutes=10), timedelta(hours=4), timedelta(hours=20))
+#: Channels the user is in (private, and public with is_member) share what due
+#: DMs and group DMs leave of a pass: warm private channels and active member
+#: public channels (inside their freshness window) are due every ten minutes so
+#: direct mentions and thread replies land inside the fifteen-minute target,
+#: while quieter warm member public channels stay on
+#: SLACK_FRESHNESS_PUBLIC_MEMBER_WARM_INTERVAL (30 minutes). A member public
+#: channel is still never polled every pass; a hot private channel still is.
+SLACK_FRESHNESS_CHANNEL_DUE_INTERVALS = (timedelta(minutes=10), timedelta(hours=4), timedelta(hours=20))
+SLACK_FRESHNESS_PUBLIC_MEMBER_WARM_INTERVAL = timedelta(minutes=30)
 #: A DM or group DM that has been polled and never held a message is polled at
 #: once when conversations.list shows its `updated` moved (a first message) and
-#: otherwise every six hours, as a backstop.
-SLACK_FRESHNESS_NEVER_WRITTEN_INTERVAL = timedelta(hours=6)
+#: otherwise every twenty hours, as a backstop inside the 24-hour cycle.
+SLACK_FRESHNESS_NEVER_WRITTEN_INTERVAL = timedelta(hours=20)
 #: A conversation due within this much of a pass's start is polled by that pass
 #: rather than the next: half the five-minute schedule, so an interval of N
 #: ticks is N passes however the passes' start times jitter.
@@ -55,12 +58,12 @@ SLACK_FRESHNESS_DUE_TOLERANCE = timedelta(seconds=150)
 #: The activity windows those intervals are chosen by: a DM or group DM whose
 #: newest known message is inside the hot window is polled every pass (the
 #: Dagster default for SLACK_ASSET_DM_WINDOW_MINUTES and
-#: SLACK_ASSET_MPIM_WINDOW_MINUTES), inside the warm window it is due every
-#: ten minutes, inside the cool window every two hours, and older every
-#: twelve. marts_ops.slack_conversation_health reads the same numbers to tell a
+#: SLACK_ASSET_MPIM_WINDOW_MINUTES), inside the warm window (30 days) it is due
+#: every ten minutes, inside the cool window every four hours, and older every
+#: twenty. marts_ops.slack_conversation_health reads the same numbers to tell a
 #: quiet DM waking up on schedule from a DM landing late.
 SLACK_IM_FRESHNESS_WINDOW = timedelta(hours=4)
-SLACK_FRESHNESS_WARM_WINDOW = timedelta(days=14)
+SLACK_FRESHNESS_WARM_WINDOW = timedelta(days=30)
 SLACK_FRESHNESS_COOL_WINDOW = timedelta(days=365)
 
 # The end of a conversations.list walk cannot be recorded by storing an empty
@@ -1099,13 +1102,11 @@ class SlackSyncRunner:
                 conversation, cursor_ts=_conversation_cursor_ts(conversation)
             ) >= oldest_ts
 
-        def _interval(conversation: Mapping[str, object], kind: str) -> float:
+        def _interval(conversation: Mapping[str, object], kind: str, oldest_ts: float) -> float:
             if _never_written(conversation):
-                # conversations.list's `updated` is metadata, not a message:
-                # dating these by it polled ~2,140 of them every two hours, ~90
-                # of each pass's ~250 polls (2026-11-11). A first message is
-                # caught by _first_contact; this rotation is the backstop for the
-                # rare one Slack does not mark (2 of 14 in 30 days).
+                # conversations.list's `updated` is metadata, not a message.
+                # A first message is caught by _first_contact; this rotation is
+                # the backstop for the rare one Slack does not mark.
                 return SLACK_FRESHNESS_NEVER_WRITTEN_INTERVAL.total_seconds()
             warm, cool, cold = (
                 channel_intervals if kind in ("private_channel", "public_channel") else dm_intervals
@@ -1113,6 +1114,17 @@ class SlackSyncRunner:
             activity = conversation_activity_ts(
                 conversation, cursor_ts=_conversation_cursor_ts(conversation)
             )
+            if kind == "public_channel" and _public_member(conversation):
+                # Active member public channels (inside their freshness window)
+                # are polled every ten minutes rather than every pass; quieter
+                # warm ones use SLACK_FRESHNESS_PUBLIC_MEMBER_WARM_INTERVAL.
+                if activity >= oldest_ts:
+                    return warm
+                if warm_floor is not None and activity >= warm_floor:
+                    return SLACK_FRESHNESS_PUBLIC_MEMBER_WARM_INTERVAL.total_seconds()
+                if activity >= cool_floor:
+                    return cool
+                return cold
             if warm_floor is not None and activity >= warm_floor:
                 return warm
             if activity >= cool_floor:
@@ -1168,7 +1180,7 @@ class SlackSyncRunner:
             if hot:
                 due = _last_polled(conversation)
             else:
-                due = _last_polled(conversation) + _interval(conversation, kind)
+                due = _last_polled(conversation) + _interval(conversation, kind, oldest_ts)
                 # Due before the next pass would get to it: passes start every
                 # five minutes give or take half a minute, so a DM due ten
                 # minutes after its poll was often checked seconds early by the

@@ -518,7 +518,7 @@ def test_slack_dm_wakeup_exclusion_reads_the_schedulers_own_windows() -> None:
     from personal_data_warehouse.defs import slack_sync as slack_sync_defs
 
     assert slack_sync.SLACK_IM_FRESHNESS_WINDOW == timedelta(hours=4)
-    assert slack_sync.SLACK_FRESHNESS_WARM_WINDOW == timedelta(days=14)
+    assert slack_sync.SLACK_FRESHNESS_WARM_WINDOW == timedelta(days=30)
     assert slack_sync.SLACK_FRESHNESS_COOL_WINDOW == timedelta(days=365)
     defs_source = Path(slack_sync_defs.__file__).read_text()
     assert "SLACK_FRESHNESS_WARM_WINDOW.days" in defs_source, "the Dagster pass must default to the shared warm window"

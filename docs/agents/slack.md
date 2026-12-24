@@ -140,17 +140,19 @@ carry dozens of threads, and one busy channel would eat the whole run. They are
 drained by `slack_workspace_thread_backfill_sync`, which selects parents whose
 replies we do not hold from any conversation, newest first.
 
-`SLACK_ASSET_SWEEP_HOT_LIMIT` (15) and `SLACK_ASSET_SWEEP_COLD_LIMIT` (25) are a
+`SLACK_ASSET_SWEEP_HOT_LIMIT` (10) and `SLACK_ASSET_SWEEP_COLD_LIMIT` (20) are a
 **rate budget, not a preference**: they are the sustained call rate this stage
-adds (~8/min) against the `conversations.history` ceiling it shares with
+adds (~6/min) against the `conversations.history` ceiling it shares with
 freshness and coverage. They were 20 and 40 while the hot bucket was ~1.5k
 channels; on 2026-11-11 it was 9,395 (active within the week) to 5,549 cold,
 so they became 30 and 10, giving twenty calls a run back to the freshness
 pass, which was stopping at the rate limit on every run (see
 [Polling](#polling-how-the-sync-finds-new-messages)). On 2026-12-02 the hot
 bucket was 1,341 and the cold one 14,235, so 30/10 walked the cold bucket in
-~5.5 days, past the four-day SLA the health view judges; 15/25 puts the
-rotations at ~7.5 and ~48 hours for the same forty calls. Re-measure the two
+~5.5 days, past the four-day SLA the health view judges; 15/25 put the
+rotations at ~7.5 and ~48 hours for forty calls, and 10/20 gives ten more
+calls a run back to freshness while keeping at least 1.5× headroom on the
+four-day cold cycle. Re-measure the two
 buckets before moving the split. Raise them for a catch-up and put them back;
 every stage aborts gracefully on the shared rate-limit budget, so over-asking
 does not fail runs, it starves the freshness pass, where a DM is waiting.
@@ -279,12 +281,14 @@ three things:
   ~8 hours to land.
 - **It polls each conversation when it is due.** DMs and group DMs
   (`SLACK_FRESHNESS_DUE_INTERVALS`): active inside the freshness window (four hours)
-  every pass, within 14 days every ten minutes, within a year every two hours, older every
-  twelve hours (`SLACK_ASSET_FRESHNESS_DUE_MINUTES=warm,cool,cold` overrides these; the
+  every pass, within 30 days every ten minutes, within a year every four hours, older every
+  twenty hours (`SLACK_ASSET_FRESHNESS_DUE_MINUTES=warm,cool,cold` overrides these; the
   session allowed `15,60,360`). Never-written ones are polled on first contact and every
-  six hours otherwise. Channels Zach is in follow `SLACK_FRESHNESS_CHANNEL_DUE_INTERVALS`
-  (30 minutes, two hours, twelve), plus every pass for a private channel active in the
-  last three hours. The order is four lanes, each most overdue first: hot DMs, group DMs
+  twenty hours otherwise. Channels Zach is in follow `SLACK_FRESHNESS_CHANNEL_DUE_INTERVALS`
+  (ten minutes, four hours, twenty hours) for warm private channels and active member
+  public channels (inside their freshness window), with quieter warm member public channels
+  on `SLACK_FRESHNESS_PUBLIC_MEMBER_WARM_INTERVAL` (30 minutes), plus every pass for a
+  private channel active in the last three hours. The order is four lanes, each most overdue first: hot DMs, group DMs
   and private channels, and first contacts; then due DMs and group DMs; then due channels
   Zach is in; then public channels he is not in. One not yet due (allowing half a tick)
   is skipped. Before this the pass polled every candidate in tier order,
@@ -320,16 +324,16 @@ first three passes after the session was switched off each stopped at the rate l
 active in the last two hours, ahead of due DMs. So public channels now go last, and the
 cool and cold intervals doubled (1h to 2h, 6h to 12h): ~150 polls a pass for the quiet
 DMs, group DMs and private channels, the rest for whatever is active. The cost is a DM
-that wakes after more than a year of quiet: it can take up to twelve hours to land. Only
-an event feed fixes that: an Events API subscription on the workspace app, which is
-Zach's to set up.
+that wakes after more than a year of quiet: it can take up to a whole cold interval to land
+(twelve hours then, twenty now). Only an event feed fixes that: an Events API subscription
+on the workspace app, which is Zach's to set up.
 
 **DM landing latency judges only what the schedule promises (2026-10-25/26).** A DM active
 inside the four-hour hot window (`SLACK_IM_FRESHNESS_WINDOW`) is polled every pass, so its
 messages are held to the 15-minute p95. A message that wakes a quieter DM -- and any written
 before that wake lands -- is a scheduled wake-up when it lands inside its tier's interval
-plus `SLACK_DM_WAKEUP_MARGIN_SECONDS`: 10m + 15m when warm (4h-14d), 2h + 15m when cool,
-12h + 15m when cold. Those leave `landing_p95_seconds` and are counted in
+plus `SLACK_DM_WAKEUP_MARGIN_SECONDS`: 10m + 15m when warm (4h-30d), 4h + 15m when cool
+(30d-365d), 20h + 15m when cold (>365d). Those leave `landing_p95_seconds` and are counted in
 `landing_wakeups_excluded_24h` / `landing_wakeup_max_seconds`; one later than its tier
 allows is still judged. Without the warm tier, three DMs quiet 7-39 hours read the im row
 `late` at p95 1,669s on 2026-10-26.
@@ -370,35 +374,37 @@ hour after deploy).** Warm DMs were still polled about every fifteen minutes, no
   other people). It matched the stored value for every one of the 2,198 untouched DMs. The
   pass already lists every DM and group DM each run, so a never-written conversation listed
   with `updated` at or after its last poll is polled that pass, in the first lane. The rest
-  rotate every six hours (`SLACK_FRESHNESS_NEVER_WRITTEN_INTERVAL`), a backstop for the
-  rare first message Slack does not mark.
+  rotate on `SLACK_FRESHNESS_NEVER_WRITTEN_INTERVAL` (currently 20 hours, originally 6h), a
+  backstop for the rare first message Slack does not mark.
 - **First messages are judged.** In `marts_ops.slack_conversation_health` a first message
   has no anchor and always counts in `landing_p95_seconds`, never as a wake-up. Expected:
   a marked first contact lands within one pass plus the timeline fast lane, under ~9
-  minutes. An unmarked one takes up to six hours.
+  minutes. An unmarked one waits up to `SLACK_FRESHNESS_NEVER_WRITTEN_INTERVAL` (20 hours).
 - **A due time between two passes was met by the later one.** Passes start every five
   minutes give or take half a minute, so a DM due ten minutes after its poll was often
   checked a few seconds early by the pass two ticks on, and polled a third tick later. A
   conversation due within `SLACK_FRESHNESS_DUE_TOLERANCE` (150s, half a tick) of a pass's
   start is now polled by that pass.
-- **Channels have their own, slower intervals** (`SLACK_FRESHNESS_CHANNEL_DUE_INTERVALS`).
-  Private channels and member public channels active within two weeks are polled every 30
-  minutes, within a year every two hours, older every twelve. A member public channel is
-  never polled every pass; a private channel active in the last three hours still is. On
-  the DM intervals, channels Zach is in asked for ~110 more polls a pass than the budget
-  had. Warm private channels went p50 58 / max 106 minutes between polls.
+- **Channels have their own intervals** (`SLACK_FRESHNESS_CHANNEL_DUE_INTERVALS` and
+  `SLACK_FRESHNESS_PUBLIC_MEMBER_WARM_INTERVAL`). Warm private channels (within 30 days)
+  and active member public channels (inside their freshness window) are polled every 10
+  minutes; quieter warm member public channels stay on 30 minutes; cool channels (30d-365d)
+  poll every 4 hours and older ones every 20 hours. A member public channel is never polled
+  every pass; a private channel active in the last three hours still is.
 
-The budget from that day's counts, per five-minute pass:
+Rebalanced steady-state schedule per five-minute pass (sized for the ~250-poll OAuth
+token pass budget, with 10/20 public sweep freeing ten more calls a pass):
 
-| what | polls |
+| what | cadence |
 | --- | --- |
-| DMs and group DMs | ~187: 7 hot, 83 warm, 42 within the year, 24 older, 31 never written |
-| private channels | ~20 |
-| member public channels | ~25 |
-| total | ~232 |
+| DMs and group DMs | hot (<4h) every pass; 4h-30d every 10m; 30d-365d every 4h; >365d & never-written every 20h |
+| private channels | hot (<3h) every pass; 3h-30d every 10m; 30d-365d every 4h; >365d every 20h |
+| member public channels | active (<4h) every 10m; 4h-30d every 30m; 30d-365d every 4h; >365d every 20h |
 
-A 180-second pass makes 235-277, so the intervals hold: a warm DM is polled every ten
-minutes and lands within ~14, and a warm private channel every thirty.
+Because cool (30d-365d), cold (>365d) and unmarked never-written intervals are longer
+(4h / 20h / 20h instead of 2h / 12h / 6h), a conversation waking after more than 30 days
+of quiet waits longer than before so that 14-30d DMs, warm private channels and active
+member public channels fit inside the 15-minute target without starving Lane 2.
 
 **"Public channels go last" means public channels Zach is not in (2026-10-17).** The pass
 caps public candidates at the 100 most recently active (`SLACK_ASSET_PUBLIC_FRESHNESS_LIMIT`)
