@@ -451,24 +451,26 @@ def auto_worker_count(
     *,
     cpus: int,
     busy_cpus: float = 0.0,
+    cpu_limit: float | None = None,
     available_bytes: int | None = None,
     target_nodes: int | None = None,
 ) -> int:
     """What `-n auto` means on this host right now.
 
     Many agents run the suite on one machine at once. A run sizes itself to the
-    CPUs the others leave idle, caps at MAX_AUTO_WORKERS (or
-    PDW_PYTEST_MAX_WORKERS), takes at most half of the memory still available,
-    and never spawns more workers than explicit `::` node IDs when every target
-    is one.
+    CPUs the others leave idle, or to its container's `cpu_limit` when that is
+    smaller, caps at MAX_AUTO_WORKERS (or PDW_PYTEST_MAX_WORKERS), takes at most
+    half of the memory still available, and never spawns more workers than
+    explicit `::` node IDs when every target is one.
     """
+    limit = float(cpus) if cpu_limit is None else min(float(cpus), cpu_limit)
     if env.get("CI"):
         # A CI runner VM is dedicated to this job: use every CPU instead of
         # halving for shared-host neighbours, and ignore brief startup CPU
         # spikes right after dependency sync.
-        workers = max(1, round(max(1.0, float(cpus)) * CI_WORKERS_PER_CPU))
+        workers = max(1, round(max(1.0, limit) * CI_WORKERS_PER_CPU))
     else:
-        idle = max(1.0, cpus - busy_cpus)
+        idle = max(1.0, min(cpus - busy_cpus, limit))
         workers = max(1, round(idle * WORKERS_PER_CPU))
     workers = min(workers, max_auto_workers(env))
     if available_bytes is not None:
@@ -503,10 +505,66 @@ def busy_cpus_now(sample_seconds: float = 0.25) -> float:
     return max(0.0, (1.0 - idle_share) * (os.cpu_count() or 1))
 
 
+MEMINFO_PATH = Path("/proc/meminfo")
+# A container sees its own cgroup (v2) here. The host's root has none of these
+# files, and /proc/self/cgroup is not followed: the limits of the service that
+# starts agents on a shared host are not a container's.
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+
+
+def _cgroup_values(name: str) -> list[int] | None:
+    """The numbers in one cgroup file; None for no file or no limit ("max")."""
+    try:
+        return [int(value) for value in (CGROUP_ROOT / name).read_text(encoding="ascii").split()] or None
+    except (OSError, ValueError):
+        return None
+
+
+def container_cpu_limit() -> float | None:
+    """The CPUs this container may use, None without a limit.
+
+    Neither sched_getaffinity nor /proc shows it: both describe the host.
+    """
+    match _cgroup_values("cpu.max"):
+        case [quota, period] if period > 0:
+            return quota / period
+    return None
+
+
+def _reclaimable_file_cache_bytes() -> int:
+    """`inactive_file` of memory.stat, 0 where it is unavailable."""
+    try:
+        for line in (CGROUP_ROOT / "memory.stat").read_text(encoding="ascii").splitlines():
+            match line.split():
+                case ["inactive_file", size]:
+                    return int(size)
+    except (OSError, ValueError):
+        return 0
+    return 0
+
+
+def container_available_memory_bytes() -> int | None:
+    """The container's memory limit less what it uses, None without a limit.
+
+    File cache the kernel can drop is not use, as in the host's MemAvailable:
+    installing and compiling fill a container with it.
+    """
+    match _cgroup_values("memory.max"), _cgroup_values("memory.current"):
+        case [limit], [used]:
+            return max(0, limit - max(0, used - _reclaimable_file_cache_bytes()))
+    return None
+
+
 def available_memory_bytes() -> int | None:
+    """The smaller of the host's and the container's, None where neither is known."""
+    known = [value for value in (_host_available_memory_bytes(), container_available_memory_bytes()) if value is not None]
+    return min(known, default=None)
+
+
+def _host_available_memory_bytes() -> int | None:
     """MemAvailable from /proc/meminfo, None where it is unavailable."""
     try:
-        with open("/proc/meminfo") as meminfo:
+        with MEMINFO_PATH.open(encoding="ascii") as meminfo:
             for line in meminfo:
                 if line.startswith("MemAvailable:"):
                     return int(line.split()[1]) * 1024

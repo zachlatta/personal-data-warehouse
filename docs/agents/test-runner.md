@@ -129,8 +129,10 @@ create-and-grant branch still runs every run.
 
 Outside CI, `-n auto` is half the idle CPUs (sampled from `/proc/stat`), capped at 12
 (`PDW_PYTEST_MAX_WORKERS`), at half of MemAvailable and at the number of explicit `::` node
-IDs. Under `CI` (where the runner VM is dedicated to one job), `-n auto` uses 1 worker per CPU
-(ignoring startup `busy_cpus` noise, still bounded by `PDW_PYTEST_MAX_WORKERS`, half of
+IDs. In a container with cgroup v2 limits below the host's, those limits count instead:
+`cpu.max`, and `memory.max` less `memory.current` (without its reclaimable file cache). Under
+`CI` (where the runner VM is dedicated to one job), `-n auto` uses 1 worker per CPU (ignoring
+startup `busy_cpus` noise, still bounded by `PDW_PYTEST_MAX_WORKERS`, half of
 MemAvailable and explicit `::` node IDs). One or two explicit node IDs run in this process,
 without xdist. `-n 0` for `--pdb`. Every run logs `pdw test runner: ...` with the active
 worker count and Postgres mode, and GitHub CI passes `--durations=20` so slowdowns show early.

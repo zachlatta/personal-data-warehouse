@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 import os
 import re
 import subprocess
+from types import SimpleNamespace
 from urllib.parse import urlsplit, urlunsplit
 import uuid
 
@@ -15,13 +16,15 @@ from personal_data_warehouse.agent_runner import (
     AgentRunRequest,
     AgentRunResult,
 )
-from tests import ci_parts
+from tests import ci_parts, conftest, local_test_runtime
 from tests.local_test_runtime import (
     DEFAULT_POSTGRES_IMAGE,
     DisposableDatabases,
     MAX_AUTO_WORKERS,
     SubscriptionAuthUnavailableError,
     auto_worker_count,
+    available_memory_bytes,
+    container_cpu_limit,
     OWNED_POSTGRES_URL_ENV,
     POSTGRES_EXTENSIONS,
     LocalTestStartupError,
@@ -794,6 +797,109 @@ def test_auto_workers_leave_half_the_available_memory_alone() -> None:
     # At 350 MiB per worker, 2 GiB available -> half is 1 GiB -> 2 workers.
     assert auto_worker_count({}, cpus=16, available_bytes=2 * 1024**3) == 2
     assert auto_worker_count({}, cpus=16, available_bytes=1) == 1
+
+
+GIB = 1024**3
+
+
+@pytest.fixture
+def big_host(tmp_path, monkeypatch):
+    """An idle host with 24 CPUs and 64 GiB free, and a container to write limits for."""
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(f"MemTotal: {96 * GIB // 1024} kB\nMemAvailable: {64 * GIB // 1024} kB\n", encoding="utf-8")
+    cgroup = tmp_path / "cgroup"
+    cgroup.mkdir()
+    monkeypatch.setattr(local_test_runtime, "MEMINFO_PATH", meminfo)
+    monkeypatch.setattr(local_test_runtime, "CGROUP_ROOT", cgroup)
+    monkeypatch.setattr(conftest.os, "sched_getaffinity", lambda _pid: set(range(24)), raising=False)
+    monkeypatch.setattr(conftest, "busy_cpus_now", lambda: 0.0)
+    for name in ("CI", "PDW_PYTEST_MAX_WORKERS"):
+        monkeypatch.setenv(name, "")
+
+    def limits(**files: str) -> None:
+        for name, content in files.items():
+            (cgroup / name.replace("_", ".")).write_text(content + "\n", encoding="utf-8")
+
+    return limits
+
+
+def automatic_workers(pytestconfig) -> int:
+    config = SimpleNamespace(args=["tests"], rootpath=pytestconfig.rootpath)
+    return conftest.pytest_xdist_auto_num_workers(config)
+
+
+def test_a_small_container_on_a_big_host_starts_one_worker(big_host, pytestconfig) -> None:
+    assert automatic_workers(pytestconfig) == MAX_AUTO_WORKERS
+
+    big_host(cpu_max="100000 100000", memory_max=str(4 * GIB), memory_current=str(GIB))
+
+    assert automatic_workers(pytestconfig) == 1
+
+
+def test_a_containers_memory_limit_alone_caps_the_workers(big_host, pytestconfig) -> None:
+    big_host(cpu_max="max 100000", memory_max=str(4 * GIB), memory_current=str(GIB))
+
+    assert available_memory_bytes() == 3 * GIB
+    assert automatic_workers(pytestconfig) == 4  # half of 3 GiB, at 350 MiB each
+
+
+@pytest.mark.parametrize(
+    ("stat", "available"),
+    [
+        pytest.param({}, GIB, id="no-file"),
+        pytest.param({"memory_stat": f"anon {GIB}\nfile {2 * GIB}"}, GIB, id="no-such-line"),
+        pytest.param({"memory_stat": f"anon {GIB}\ninactive_file {2 * GIB}\nactive_file 4096"}, 3 * GIB, id="cache"),
+        # The files are read one after the other, so the cache can outgrow the use.
+        pytest.param({"memory_stat": f"inactive_file {5 * GIB}"}, 4 * GIB, id="more-cache-than-use"),
+    ],
+)
+def test_a_containers_reclaimable_file_cache_is_available(big_host, stat, available) -> None:
+    big_host(memory_max=str(4 * GIB), memory_current=str(3 * GIB), **stat)
+
+    assert available_memory_bytes() == available
+
+
+def test_a_container_past_its_memory_limit_has_none_left(big_host, pytestconfig) -> None:
+    big_host(memory_max=str(GIB), memory_current=str(2 * GIB))
+
+    assert available_memory_bytes() == 0
+    assert automatic_workers(pytestconfig) == 1
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        pytest.param({}, id="no-file"),
+        pytest.param({"cpu_max": "max 100000", "memory_max": "max", "memory_current": "4096"}, id="no-limit"),
+        pytest.param(
+            {"cpu_max": "6400000 100000", "memory_max": str(128 * GIB), "memory_current": "4096"},
+            id="limit-above-the-host",
+        ),
+        pytest.param({"cpu_max": "", "memory_max": "?", "memory_current": "?"}, id="unreadable"),
+        pytest.param({"memory_max": str(GIB)}, id="no-memory-use"),
+    ],
+)
+def test_without_a_smaller_container_limit_the_host_decides(big_host, pytestconfig, files) -> None:
+    big_host(**files)
+
+    assert available_memory_bytes() == 64 * GIB
+    assert automatic_workers(pytestconfig) == MAX_AUTO_WORKERS
+
+
+def test_a_container_cpu_limit_is_its_quota_over_its_period(big_host) -> None:
+    assert container_cpu_limit() is None
+    big_host(cpu_max="150000 100000")
+    assert container_cpu_limit() == 1.5
+    big_host(cpu_max="max 100000")
+    assert container_cpu_limit() is None
+
+
+def test_a_cpu_limit_is_compared_with_the_cpus_the_host_has_idle() -> None:
+    # Other work keeps 12 of the host's 24 CPUs busy. That leaves more than the
+    # container may use, so it takes nothing from the container's 8.
+    assert auto_worker_count({}, cpus=24, busy_cpus=12.0, cpu_limit=8.0) == 4
+    assert auto_worker_count({}, cpus=24, busy_cpus=20.0, cpu_limit=8.0) == 2
+    assert auto_worker_count({"CI": "true"}, cpus=24, cpu_limit=2.0) == 2
 
 
 def test_auto_workers_cap_only_to_explicit_node_ids(tmp_path) -> None:

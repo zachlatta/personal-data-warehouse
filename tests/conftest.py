@@ -24,6 +24,7 @@ from tests.local_test_runtime import (
     available_memory_bytes,
     busy_cpus_now,
     callable_requires_postgres,
+    container_cpu_limit,
     direct_postgres_url,
     docker_tests_enabled,
     provisions_template,
@@ -239,6 +240,7 @@ def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
         os.environ,
         cpus=cpus,
         busy_cpus=busy,
+        cpu_limit=container_cpu_limit(),
         available_bytes=available_memory_bytes(),
         target_nodes=target_nodes,
     )
@@ -263,12 +265,14 @@ def _runner_summary_line(config: pytest.Config) -> str:
     workers = config.stash.get(_XDIST_WORKERS, 0)
     mode = config.stash.get(_POSTGRES_MODE, "unknown")
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    limit = container_cpu_limit()
+    cpu_label = f"{cpus}" if limit is None else f"{cpus} (container limit {limit:g})"
     worker_label = (
         f"{workers} xdist worker"
         if workers == 1
         else (f"{workers} xdist workers" if workers else "in-process (0 xdist workers)")
     )
-    return f"pdw test runner: {worker_label}, cpus={cpus}, postgres={mode}"
+    return f"pdw test runner: {worker_label}, cpus={cpu_label}, postgres={mode}"
 
 
 def pytest_configure_node(node) -> None:
