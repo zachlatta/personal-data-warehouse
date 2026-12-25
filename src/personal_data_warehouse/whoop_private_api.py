@@ -7,9 +7,9 @@ including the dead ends that published write-ups will send you down.
 
 Three things in here are load-bearing and look wrong until you know why:
 
-* **Refresh sends the refresh token as the ``Authorization`` bearer with an
-  empty body.** The obvious shape -- the refresh token in the request body --
-  returns 401. This is the single detail that makes unattended sync possible.
+* **Refresh is Cognito's ``InitiateAuth``, sent to WHOOP's own v3 proxy.** It is
+  the request WHOOP's web login library makes. Cognito itself refuses it: the
+  app client has a secret that only the proxy holds.
 * **``bearer`` is lowercase** and every request carries ``apiVersion=7``, which
   is what the app sends.
 * **``metrics-service`` accepts only ``step`` 6, 60 or 600.** Anything else is
@@ -26,7 +26,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
+import json
 import logging
+import re
 import time
 
 LOGGER = logging.getLogger(__name__)
@@ -34,7 +36,10 @@ LOGGER = logging.getLogger(__name__)
 DEFAULT_BASE_URL = "https://api.prod.whoop.com"
 DEFAULT_TIMEOUT_SECONDS = 30.0
 API_VERSION = "7"
-REFRESH_PATH = "/auth-service/v2/whoop/refresh"
+#: The trailing slash is part of what the web login library sends.
+REFRESH_PATH = "/auth-service/v3/whoop/"
+#: The web app's Cognito app client. Public: WHOOP ships it in its login JavaScript.
+WHOOP_WEB_CLIENT_ID = "37365lrcda1js3fapqfe2n40eh"
 
 #: metrics-service validates this server-side; 1, 10, 30 and 300 all return 400.
 WHOOP_PRIVATE_VALID_STEPS = (6, 60, 600)
@@ -42,6 +47,10 @@ WHOOP_PRIVATE_VALID_STEPS = (6, 60, 600)
 #: Refresh this many seconds before the access token actually expires, so a long
 #: paging run does not die halfway through.
 ACCESS_TOKEN_REFRESH_SKEW_SECONDS = 300
+
+#: Cognito does not say when a refresh token expires; WHOOP's web login library
+#: assumes 30 days from the refresh that issued it.
+REFRESH_TOKEN_LIFETIME_SECONDS = 2_592_000
 
 #: Token-endpoint statuses that mean the credential itself was rejected. No
 #: retry clears these; only a fresh browser login does.
@@ -152,39 +161,82 @@ class WhoopPrivateClient:
     # ---- authentication -------------------------------------------------
 
     def refresh(self) -> WhoopPrivateSession:
-        """Rotate the session. See the module docstring for the header/body shape."""
+        """Renew the session. See the module docstring for where the request comes from."""
         response = self._http.request(
             "POST",
             f"{self._base_url}{REFRESH_PATH}",
-            headers={"authorization": f"bearer {self._session.refresh_token}"},
-            json={},
+            headers={
+                "content-type": "application/x-amz-json-1.1",
+                "x-amz-target": "AWSCognitoIdentityProviderService.InitiateAuth",
+            },
+            data=json.dumps(
+                {
+                    "AuthFlow": "REFRESH_TOKEN_AUTH",
+                    "AuthParameters": {"REFRESH_TOKEN": self._session.refresh_token},
+                    "ClientId": WHOOP_WEB_CLIENT_ID,
+                }
+            ),
             timeout=self._timeout,
         )
         status = response.status_code
-        if status in AUTH_REJECTED_STATUSES:
-            raise WhoopPrivateAuthError(
-                f"WHOOP private session rejected (HTTP {status}); "
-                "re-publish it with `pdw whoop publish-session` after logging in to app.whoop.com"
-            )
         if status != 200:
-            raise WhoopPrivateApiError(f"WHOOP private token refresh failed with HTTP {status}")
+            error_type, reason = self._refusal(response)
+            # Cognito throttles with a 400, which must not read as a dead session.
+            if error_type == "TooManyRequestsException":
+                raise WhoopPrivateRateLimitedError(retry_after=self._retry_after(response))
+            if status in AUTH_REJECTED_STATUSES:
+                raise WhoopPrivateAuthError(
+                    f"WHOOP private session rejected (HTTP {status}, {reason}); "
+                    "re-publish it with `pdw whoop publish-session` after logging in to app.whoop.com"
+                )
+            raise WhoopPrivateApiError(f"WHOOP private token refresh failed (HTTP {status}, {reason})")
         try:
             payload = response.json()
         except Exception as error:  # noqa: BLE001
             raise WhoopPrivateApiError("WHOOP private token refresh returned a non-JSON body") from error
 
+        result = payload.get("AuthenticationResult") if isinstance(payload, dict) else None
+        if not isinstance(result, dict) or not result.get("AccessToken"):
+            raise WhoopPrivateApiError("WHOOP private token refresh returned no AuthenticationResult")
+
         now = self._now()
         rotated = replace(
             self._session,
-            access_token=str(payload["access_token"]),
-            refresh_token=str(payload.get("refresh_token") or self._session.refresh_token),
-            access_expires_at=now + timedelta(seconds=int(payload.get("access_token_expires_in", 86_400))),
-            refresh_expires_at=now + timedelta(seconds=int(payload.get("refresh_token_expires_in", 2_592_000))),
+            access_token=str(result["AccessToken"]),
+            access_expires_at=now + timedelta(seconds=int(result.get("ExpiresIn") or 86_400)),
         )
+        # Left out while the old refresh token stays valid, on its old clock.
+        if result.get("RefreshToken"):
+            rotated = replace(
+                rotated,
+                refresh_token=str(result["RefreshToken"]),
+                refresh_expires_at=now + timedelta(seconds=REFRESH_TOKEN_LIFETIME_SECONDS),
+            )
         self._session = rotated
         if self._on_session_rotated is not None:
             self._on_session_rotated(rotated)
         return rotated
+
+    def _refusal(self, response: Any) -> tuple[str, str]:
+        """Cognito's error type, and that type with its message, safe to store."""
+        try:
+            payload = response.json()
+        except Exception:  # noqa: BLE001 - a proxy's HTML page has no reason to read
+            payload = None
+        body = payload if isinstance(payload, dict) else {}
+        headers = {str(key).lower(): value for key, value in dict(response.headers or {}).items()}
+        raw_type = headers.get("x-amzn-errortype") or body.get("__type")
+        # Either "Type", "namespace#Type" or "Type:url".
+        error_type = raw_type.split(":")[0].split("#")[-1] if isinstance(raw_type, str) else ""
+        message = body.get("message") or body.get("Message")
+        parts = [error_type, message if isinstance(message, str) else ""]
+        reason = ": ".join(part for part in parts if part)
+        for secret in (self._session.access_token, self._session.refresh_token):
+            if secret:
+                reason = reason.replace(secret, "[redacted]")
+        # Any other token has no spaces and runs far longer than an error name.
+        reason = re.sub(r"\S{60,}", "[redacted]", reason)
+        return error_type, reason[:300] or "no reason given"
 
     # ---- transport ------------------------------------------------------
 

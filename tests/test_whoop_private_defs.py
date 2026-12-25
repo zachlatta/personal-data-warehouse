@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import hashlib
 
 import pytest
 from dagster import Failure, build_asset_context, build_schedule_context
@@ -11,7 +12,7 @@ from personal_data_warehouse.whoop_private_sync import (
     WHOOP_PRIVATE_COLLECTIONS,
     WhoopPrivateActionRequiredError,
     WhoopPrivateSyncSummary,
-    whoop_private_credential_sha256,
+    whoop_private_rejection_fingerprint,
 )
 
 def test_whoop_private_defs_are_registered() -> None:
@@ -85,7 +86,7 @@ def _rejected_state(account: str, refresh_token: str) -> dict:
     return {
         (account, collection): {
             "status": "action_required",
-            "credential_sha256": whoop_private_credential_sha256(refresh_token),
+            "credential_sha256": whoop_private_rejection_fingerprint(refresh_token),
         }
         for collection in WHOOP_PRIVATE_COLLECTIONS
     }
@@ -142,6 +143,17 @@ def test_schedule_resumes_immediately_for_a_freshly_published_session(monkeypatc
         stored_refresh_token="freshly-published-refresh",
         state=_rejected_state("configured-account", "revoked-refresh"),
     )
+
+    assert result == {}
+
+
+def test_schedule_retries_a_session_only_the_old_refresh_endpoint_rejected(monkeypatch) -> None:
+    state = _rejected_state("configured-account", "same-refresh")
+    for row in state.values():
+        # What the sync recorded while it refreshed through v2.
+        row["credential_sha256"] = hashlib.sha256(b"same-refresh").hexdigest()
+
+    result, _warehouse = _schedule_with_session(monkeypatch, stored_refresh_token="same-refresh", state=state)
 
     assert result == {}
 
