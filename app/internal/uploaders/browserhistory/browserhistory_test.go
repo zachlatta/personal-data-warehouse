@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -566,5 +567,68 @@ func TestTheObservationSaysWhatCouldNotBeRead(t *testing.T) {
 				t.Fatalf("after the grant: %v", granted)
 			}
 		})
+	}
+}
+
+// A run the network guard or --limit stops still looks at every profile: a
+// look that skipped the refused one would clear its refusal, and one that
+// skipped a readable one would report too old a newest visit.
+func TestARunThatStopsEarlyStillLooksAtEveryProfile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 file")
+	}
+	for name, stop := range map[string]struct {
+		limit    int
+		guard    string
+		uploaded int
+	}{
+		"guard deferred it":         {0, "metered network", 0},
+		"limit ran out":             {1, "", 1},
+		"limit ran out at the last": {7, "", 7},
+	} {
+		for _, refused := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, refused=%t", name, refused), func(t *testing.T) {
+				home := fakeHome(t)
+				safari := filepath.Join(home, "Library/Safari/History.db")
+				if refused {
+					if err := os.Chmod(safari, 0); err != nil {
+						t.Fatal(err)
+					}
+				}
+				state, err := OpenState(filepath.Join(t.TempDir(), "state.sqlite"), "owner@example.com", "testmac")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer state.Close()
+				var observed []ingestclient.SourceObservation
+				client := &dryRunUploader{out: &bytes.Buffer{}}
+				summary, err := (&Runner{
+					Account: "owner@example.com", Device: "testmac", Home: home, Client: client, State: state,
+					Logger: &common.RecordingLogger{}, Limit: stop.limit,
+					BeforeUploadCheck: func() string { return stop.guard },
+					Observe: func(o ingestclient.SourceObservation) (map[string]any, error) {
+						observed = append(observed, o)
+						return nil, nil
+					},
+				}).Sync()
+				if refused != errors.Is(err, ErrProfilesFailed) || summary.VisitsUploaded != stop.uploaded || summary.Deferred != (stop.guard != "") {
+					t.Fatalf("summary = %+v, err = %v", summary, err)
+				}
+				if len(observed) != 1 {
+					t.Fatalf("observed = %+v", observed)
+				}
+				if refused {
+					if !strings.Contains(observed[0].ReadError, "safari/Default:") || !strings.Contains(observed[0].ReadError, "Full Disk Access") {
+						t.Fatalf("read error = %q", observed[0].ReadError)
+					}
+				} else if observed[0].ReadError != "" || observed[0].NewestID != "safari/Default/3" {
+					t.Fatalf("observed = %+v, want Safari's visit, the newest of all", observed[0])
+				}
+				// Looking is not uploading: a profile the run never reached keeps no mark.
+				if mark, err := state.LastVisitID("safari", "Default"); err != nil || mark != 0 {
+					t.Fatalf("safari mark = %d (%v)", mark, err)
+				}
+			})
+		}
 	}
 }

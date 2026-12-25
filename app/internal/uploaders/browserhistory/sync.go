@@ -147,14 +147,9 @@ func (r *Runner) Sync() (Summary, error) {
 
 	run := &profileRun{runner: r, remaining: r.Limit}
 	for index, profile := range profiles {
-		if r.Limit > 0 && run.remaining <= 0 {
-			break
-		}
-		err := run.sync(profile, filepath.Join(tempDir, fmt.Sprint(index)))
-		if run.deferred {
-			break
-		}
-		if err != nil {
+		// Every profile, even once the guard or the limit stopped the uploads:
+		// the observation below claims to have looked at all of them.
+		if err := run.sync(profile, filepath.Join(tempDir, fmt.Sprint(index))); err != nil {
 			r.Logger.Warningf("Browser history %s/%s failed: %v", profile.Browser, profile.Key, err)
 			summary.Failed = append(summary.Failed, fmt.Sprintf("%s/%s: %v", profile.Browser, profile.Key, err))
 		}
@@ -187,6 +182,13 @@ type profileRun struct {
 	newestKey string
 }
 
+// stopped reports whether this run may upload nothing more.
+func (p *profileRun) stopped() bool {
+	return p.deferred || (p.runner.Limit > 0 && p.remaining <= 0)
+}
+
+// sync reads the profile's newest visit and, unless the run is stopped,
+// uploads its new ones.
 func (p *profileRun) sync(profile Profile, dir string) error {
 	r := p.runner
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -217,6 +219,9 @@ func (p *profileRun) sync(profile Profile, dir string) error {
 			p.newest = visit
 			p.newestKey = fmt.Sprintf("%s/%s/%d", profile.Browser, profile.Key, visit.VisitID)
 		}
+	}
+	if p.stopped() {
+		return nil
 	}
 	after := int64(0)
 	if r.Mode == "incremental" && r.State != nil {
