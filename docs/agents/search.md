@@ -221,6 +221,13 @@ then the scope keeps the general pair. The shards' scoring arms name the index t
 scalar sub-SELECT: the `IMMUTABLE` `to_bm25query()` is folded at plan time even in a CASE
 arm no row reaches, and it raises on a missing index.
 
+**A mix of the two scopes has no index of its own, and reading both sets was tried and left
+out.** `self,direct,cc,background` is a subset of neither, so it uses the global shards. Pooling
+from both sets halves the pages and is faster cold. But each set orders rows by its own
+statistics, so staying close to the global ranking means scoring more whole documents: with the
+pages in memory that was slower than the global shards, also with the scoring on the workers,
+and scoring fewer changed the results.
+
 **No index build runs under the search-schema lock (since 2026-11-27).** The
 first deploy of this pair built it inside `_ensure_search_views_if_possible`, which held
 `SEARCH_SCHEMA_REFRESH_LOCK_ID` while every other ensure call queued in a blocking
@@ -318,6 +325,14 @@ shipment Example Fulfillment" 21 -> 40).
 `file_id` (since 2026-08-26), because an agent holding an id from a URL or an email
 searched for it verbatim and got only the emails that mentioned the file -- the id had
 lived solely in `event_id`/`source_pk`, which no search reads.
+
+**The fuse walks its candidates in score order and stops at the limit.** It used to fetch every
+merged candidate's timeline row and chunk, a heap visit each, and then keep the first ten.
+An Incremental Sort now reads whole groups of equal score, so a tie at the cut is still settled
+by the newest event, and the chunk text is read for the returned rows only. The function pins
+`enable_sort = off` so the planner cannot go back to sorting everything
+(`test_search_hybrid_fuse_stops_reading_once_enough_candidates_survive`). A narrow priority
+filter walks further, because the semantic leg is not filtered by tier.
 
 **The label file rots with the adapters, and the harness now says so instead of scoring
 it.** On 2026-08-26 the voice-memo adapter's event ids changed shape (`apple_voice_memos|`

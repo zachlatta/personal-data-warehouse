@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
 import os
+import random
 import re
 import threading
 import time
 from datetime import UTC, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 
 import pytest
 from dotenv import load_dotenv
@@ -471,6 +474,171 @@ def test_search_hybrid_fuses_semantic_and_keyword_ranks(warehouse: PostgresWareh
 
     with pytest.raises(Exception, match="query_embedding is required"):
         warehouse._query("SELECT * FROM @search_hybrid('x', '')")
+
+
+_FUSE_SQL = (
+    "SELECT ref, score, priority FROM @search_hybrid_fuse("
+    "%s, %s, %s::text[], %s::jsonb, %s::text[], %s::text[])"
+)
+
+
+def _seed_fuse_events(wh: PostgresWarehouse, events: list[tuple[str, int, str]]) -> None:
+    """(event_id, minutes after a fixed time, priority) rows on the timeline."""
+    for event_id, minute, priority in events:
+        wh._command(
+            "INSERT INTO @timeline_events (adapter, event_id, source, kind, occurred_at, source_table, "
+            "search_text, priority, actor, title, snippet, context) VALUES "
+            "('slack_message', %s, 'slack', 'message', %s, 'slack_messages', 'fuse probe', %s, "
+            "'a', 't', 's', 'c')",
+            (event_id, datetime(2020, 1, 1, tzinfo=UTC) + timedelta(minutes=minute), priority),
+        )
+
+
+def _expected_fuse(
+    events: list[tuple[str, int, str]],
+    lexical: list[str],
+    semantic: list[str],
+    exact: list[str],
+    priorities: list[str] | None,
+    limit: int,
+) -> list[str]:
+    """The fused order worked out from the documented rule, not from the SQL.
+
+    Postgres rounds each quotient to 20 places, and only the ranked leg divides
+    its weight, so 3/61 there and 3 * 1/61 in the literal leg are not a tie.
+    """
+    import personal_data_warehouse.postgres as pg
+
+    def quotient(weight: float, rank: int) -> Decimal:
+        exact_value = Decimal(str(weight)) / (pg.SEARCH_HYBRID_RRF_K + rank)
+        return exact_value.quantize(Decimal(1).scaleb(-20), ROUND_HALF_UP)
+
+    scores: dict[str, Decimal] = {}
+    for leg, weight in (
+        (lexical, 1),
+        (semantic, pg.SEARCH_HYBRID_SEMANTIC_WEIGHT),
+        (exact, pg.SEARCH_HYBRID_EXACT_WEIGHT),
+    ):
+        for rank, ref in enumerate(leg, start=1):
+            head = leg is lexical and rank <= pg.SEARCH_HYBRID_LEXICAL_HEAD_RANKS
+            if leg is lexical:
+                points = quotient(pg.SEARCH_HYBRID_LEXICAL_HEAD_WEIGHT if head else weight, rank)
+            else:
+                points = Decimal(str(weight)) * quotient(1.0, rank)
+            scores[ref] = scores.get(ref, Decimal(0)) + points
+    by_ref = {f"slack_message:{event_id}": (minute, tier) for event_id, minute, tier in events}
+    kept = [
+        ref
+        for ref in scores
+        if ref in by_ref and (priorities is None or by_ref[ref][1] in priorities)
+    ]
+    return sorted(kept, key=lambda ref: (-scores[ref], -by_ref[ref][0], ref))[:limit]
+
+
+def _semantic_json(refs: list[str]) -> str:
+    return json.dumps(
+        [{"ref": ref, "best": n, "fuse": 1 / (60 + n), "chunk_id": None} for n, ref in enumerate(refs, start=1)]
+    )
+
+
+def test_search_hybrid_fuse_settles_a_tie_at_the_cut_by_the_newest_event(warehouse: PostgresWarehouse) -> None:
+    """Rank n of the ranked leg and rank n of the vector leg score the same.
+
+    The cut falls inside such a pair at every odd limit, and the older event is
+    the one the walk meets first, so stopping at the limit without reading the
+    rest of the tie returns the wrong event.
+    """
+    if not _pgvector_usable(warehouse):
+        pytest.skip("pgvector is not installed on this Postgres host")
+    _provision(warehouse)
+    ranks = range(1, 13)
+    events = [(f"a-old{n:02d}", n, "direct") for n in ranks]
+    events += [(f"b-new{n:02d}", 100 + n, "direct") for n in ranks]
+    _seed_fuse_events(warehouse, events)
+    lexical = [f"slack_message:a-old{n:02d}" for n in ranks]
+    semantic = [f"slack_message:b-new{n:02d}" for n in ranks]
+    for limit in range(1, 25):
+        expected = _expected_fuse(events, lexical, semantic, [], None, limit)
+        rows = warehouse._query(
+            _FUSE_SQL, ("probe", limit, lexical, _semantic_json(semantic), [], None)
+        )
+        assert [row[0] for row in rows] == expected, limit
+    # The last case really had ties, newest first.
+    assert expected[4:6] == ["slack_message:b-new03", "slack_message:a-old03"]
+
+
+@pytest.mark.parametrize("plan_cache_mode", ["force_custom_plan", "force_generic_plan"])
+def test_search_hybrid_fuse_ranks_filters_and_cuts_like_the_documented_rule(
+    warehouse: PostgresWarehouse, plan_cache_mode: str
+) -> None:
+    """Random evidence, with refs that left the timeline and many equal scores."""
+    if not _pgvector_usable(warehouse):
+        pytest.skip("pgvector is not installed on this Postgres host")
+    _provision(warehouse)
+    rng = random.Random(20200101)
+    tiers = ["self", "direct", "cc", "noise", "background"]
+    # Few distinct times, so events also share a time.
+    events = [(f"e{n:03d}", rng.randrange(8), rng.choice(tiers)) for n in range(60)]
+    _seed_fuse_events(warehouse, events)
+    refs = [f"slack_message:{event_id}" for event_id, _, _ in events]
+    refs += [f"slack_message:gone{n}" for n in range(6)]
+    warehouse._command(f"SET plan_cache_mode = {plan_cache_mode}")
+    try:
+        for case in range(40):
+            lexical, semantic, exact = (rng.sample(refs, rng.randrange(size)) for size in (30, 40, 12))
+            priorities = rng.choice([None, [], ["self"], ["self", "direct", "cc"], ["noise", "background"]])
+            limit = rng.choice([1, 3, 10, 50])
+            rows = warehouse._query(
+                _FUSE_SQL, ("probe", limit, lexical, _semantic_json(semantic), exact, priorities)
+            )
+            assert [row[0] for row in rows] == _expected_fuse(
+                events, lexical, semantic, exact, priorities or None, limit
+            ), case
+            assert priorities in (None, []) or {row[2] for row in rows} <= set(priorities)
+            assert [row[1] for row in rows] == sorted(row[1] for row in rows)
+    finally:
+        warehouse._command("RESET plan_cache_mode")
+
+
+@pytest.mark.parametrize("plan_cache_mode", ["force_custom_plan", "force_generic_plan"])
+def test_search_hybrid_fuse_stops_reading_once_enough_candidates_survive(
+    warehouse: PostgresWarehouse, plan_cache_mode: str
+) -> None:
+    """Contract C6: each candidate costs a heap visit, a cold one a disk read."""
+    if not _pgvector_usable(warehouse):
+        pytest.skip("pgvector is not installed on this Postgres host")
+    _provision(warehouse)
+    events = [(f"w{n:03d}", n, "noise" if n % 2 else "direct") for n in range(200)]
+    _seed_fuse_events(warehouse, events)
+    refs = [f"slack_message:{event_id}" for event_id, _, _ in events]
+
+    def probes(limit: int, priorities: list[str] | None) -> int:
+        connection = warehouse._connection
+        for setting in (
+            "LOAD 'auto_explain'",
+            "SET auto_explain.log_min_duration = 0",
+            "SET auto_explain.log_analyze = on",
+            "SET auto_explain.log_nested_statements = on",
+            "SET client_min_messages = log",
+            f"SET plan_cache_mode = {plan_cache_mode}",
+        ):
+            warehouse._command(setting)
+        del connection.notices[:]
+        try:
+            rows = warehouse._query(_FUSE_SQL, ("probe", limit, refs, "[]", [], priorities))
+            plans = "".join(connection.notices)
+        finally:
+            for setting in ("client_min_messages", "auto_explain.log_min_duration", "plan_cache_mode"):
+                warehouse._command(f"RESET {setting}")
+        assert len(rows) == limit
+        loops = re.findall(r"Scan using events_pkey[^\n]*loops=(\d+)", plans)
+        assert len(loops) == 1, plans
+        return int(loops[0])
+
+    # The walk reads one candidate past the cut to see that the tie is over.
+    assert probes(10, None) == 11
+    # Half the candidates fail the filter, so it reads twice as many.
+    assert 20 <= probes(10, ["direct"]) <= 22
 
 
 def test_voice_memo_slack_identity_hints_read_timeline_search_on_a_real_warehouse(
