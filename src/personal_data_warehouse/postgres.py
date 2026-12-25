@@ -237,6 +237,8 @@ from personal_data_warehouse.schema import (
     WHOOP_PRIVATE_HEALTHSPAN_CONTRIBUTOR_COLUMNS,
     WHOOP_PRIVATE_HEALTHSPAN_WEEK_COLUMNS,
     WHOOP_PRIVATE_HEART_RATE_SAMPLE_COLUMNS,
+    WHOOP_PRIVATE_HEART_RATE_SECOND_COLUMNS,
+    WHOOP_PRIVATE_HEART_RATE_SECOND_HOUR_COLUMNS,
     WHOOP_PRIVATE_LAB_RESULT_COLUMNS,
     WHOOP_PRIVATE_JOURNAL_ENTRY_COLUMNS,
     WHOOP_PRIVATE_RECOVERY_COLUMNS,
@@ -1588,6 +1590,21 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
             ("autovacuum_analyze_scale_factor", "0.02"),
             ("autovacuum_vacuum_scale_factor", "0.05"),
         ),
+    ),
+    # Up to 86,400 rows a day of history. The key leads with the time, so the one
+    # index serves every range read, with or without the account.
+    "whoop_private_heart_rate_seconds": TableSpec(
+        WHOOP_PRIVATE_HEART_RATE_SECOND_COLUMNS,
+        ("sample_at", "account"),
+        version_column="sample_at",
+        storage_parameters=(
+            ("autovacuum_analyze_scale_factor", "0.02"),
+            ("autovacuum_vacuum_scale_factor", "0.05"),
+        ),
+    ),
+    "whoop_private_heart_rate_second_hours": TableSpec(
+        WHOOP_PRIVATE_HEART_RATE_SECOND_HOUR_COLUMNS,
+        ("account", "hour_at"),
     ),
     "whoop_private_journal_entries": TableSpec(
         WHOOP_PRIVATE_JOURNAL_ENTRY_COLUMNS,
@@ -4298,6 +4315,7 @@ BYTEA_COLUMNS_BY_TABLE = {
 
 #: bigint columns whose name another table uses for a different type.
 INTEGER_COLUMNS_BY_TABLE = {
+    "whoop_private_heart_rate_second_hours": {"seconds", "strap_seconds", "requests", "complete"},
     # finance_observations.value is text.
     "openwhoop_strap_events": {"value"},
     # The call log provider's integers; generic names, so typed per table.
@@ -4350,6 +4368,8 @@ def _column_constraint_sql(column: str, *, table: str) -> str:
 
 
 TIMESTAMP_COLUMNS = {
+    # base_whoop_private.heart_rate_second_hours
+    "hour_at",
     # derived_ai_conversations.sessions (the per-session roll-up)
     "last_ingested_at",
     "opening_prompt_occurred_at",
@@ -5488,6 +5508,8 @@ _WHOOP_PRIVATE_TABLES = (
     "whoop_private_workouts",
     "whoop_private_sleep_events",
     "whoop_private_heart_rate_samples",
+    "whoop_private_heart_rate_seconds",
+    "whoop_private_heart_rate_second_hours",
     "whoop_private_journal_entries",
     "whoop_private_sports",
     "whoop_private_documents",
@@ -8066,6 +8088,8 @@ class PostgresWarehouse:
                 # marts_health.workout_heart_rate_samples reads it, and either
                 # source's ensure_* path may be the one that builds these views.
                 "whoop_private_heart_rate_samples",
+                # marts_health.heart_rate_seconds reads it.
+                "whoop_private_heart_rate_seconds",
                 # marts_health.heart_rate_samples, .rr_intervals and
                 # .workout_heart_rate_samples read the phone's 1 Hz series too;
                 # its table otherwise appears only with the first phone batch.
@@ -8343,6 +8367,42 @@ class PostgresWarehouse:
             -- invalid marker (ble_v0 was the old decoder's) is excluded until
             -- someone checks it, rather than silently read as bpm.
             WHERE o.source IN ({openwhoop_valid})
+            """,
+        )
+        self._ensure_view(
+            "marts_health_heart_rate_seconds",
+            f"""
+            CREATE OR REPLACE VIEW @marts_health_heart_rate_seconds AS
+            -- One row per second: the strap's own reading, else WHOOP's.
+            -- Both sides store whole seconds, so they are matched on equality,
+            -- and on time alone because the phone uploads under its own account
+            -- name. DISTINCT ON the bare column keeps a time-range filter on an
+            -- index; it only matters if two phones ever hold the same second.
+            SELECT
+                strap.sample_at,
+                strap.heart_rate,
+                'openwhoop'::text AS source,
+                strap.account
+            FROM (
+                SELECT DISTINCT ON (o.sample_at) o.sample_at, o.bpm AS heart_rate, o.account
+                FROM @openwhoop_hr_samples o
+                WHERE o.source IN ({openwhoop_valid}) AND o.bpm > 0
+                ORDER BY o.sample_at, o.account, o.device
+            ) strap
+            UNION ALL
+            SELECT
+                c.sample_at,
+                c.heart_rate,
+                'whoop_cloud'::text AS source,
+                c.account
+            FROM @whoop_private_heart_rate_seconds c
+            -- A stored zero is WHOOP's marker for "no reading".
+            WHERE c.heart_rate > 0
+              AND NOT EXISTS (
+                SELECT 1 FROM @openwhoop_hr_samples o
+                WHERE o.sample_at = c.sample_at
+                  AND o.source IN ({openwhoop_valid}) AND o.bpm > 0
+              )
             """,
         )
         self._ensure_view(
@@ -15250,6 +15310,83 @@ class PostgresWarehouse:
                 "whoop_private_heart_rate_samples",
                 rows,
                 WHOOP_PRIVATE_HEART_RATE_SAMPLE_COLUMNS,
+            )
+            self._command("COMMIT")
+        except Exception:
+            self._command("ROLLBACK")
+            raise
+
+    def whoop_private_heart_rate_hours_due(
+        self, *, account: str, floor: datetime, before: datetime, limit: int
+    ) -> list[dict[str, Any]]:
+        """Whole hours of ``[floor, before)`` not judged yet, newest first.
+
+        Each comes with how many seconds the strap's series holds and how many
+        six-second readings WHOOP gave for it. An hour whose holes were not
+        proven is offered again a week later, so one bad answer is not final and
+        cannot be asked for in a loop either.
+        """
+        rows = self._query(
+            f"""
+            SELECT due.hour_at,
+                   (SELECT count(DISTINCT o.sample_at) FROM @openwhoop_hr_samples o
+                    WHERE o.sample_at >= due.hour_at AND o.sample_at < due.hour_at + interval '1 hour'
+                      AND o.source = ANY(%(valid)s) AND o.bpm > 0),
+                   (SELECT count(*) FROM @whoop_private_heart_rate_samples s
+                    WHERE s.account = %(account)s
+                      AND s.sample_at >= due.hour_at AND s.sample_at < due.hour_at + interval '1 hour')
+            FROM (
+                SELECT hour_at
+                FROM generate_series(
+                    date_trunc('hour', %(before)s::timestamptz, 'UTC') - interval '1 hour',
+                    date_trunc('hour', %(floor)s::timestamptz, 'UTC'),
+                    interval '-1 hour'
+                ) AS hour_at
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM @whoop_private_heart_rate_second_hours h
+                    WHERE h.account = %(account)s AND h.hour_at = hour_at.hour_at
+                      AND (h.complete = 1 OR h.fetched_at > %(before)s::timestamptz - interval '7 days')
+                )
+                ORDER BY hour_at DESC
+                LIMIT %(limit)s
+            ) due
+            ORDER BY due.hour_at DESC
+            """,
+            {
+                "account": account,
+                "floor": floor,
+                "before": before,
+                "limit": limit,
+                "valid": list(OPENWHOOP_VALID_HR_SOURCES),
+            },
+        )
+        return [
+            {"hour_at": hour_at, "strap_seconds": int(strap), "six_second_rows": int(six)}
+            for hour_at, strap, six in rows
+        ]
+
+    def store_whoop_private_heart_rate_hour(
+        self, *, hour: Mapping[str, Any], readings: Mapping[datetime, int]
+    ) -> None:
+        """One hour's seconds and its ledger row, together or not at all.
+
+        Seconds are only added or corrected, never removed: WHOOP answering an
+        hour with less than before cannot erase what is stored.
+        """
+        self._command("BEGIN")
+        try:
+            self._insert_rows(
+                "whoop_private_heart_rate_seconds",
+                [
+                    {"sample_at": sample_at, "heart_rate": heart_rate, "account": hour["account"]}
+                    for sample_at, heart_rate in sorted(readings.items())
+                ],
+                WHOOP_PRIVATE_HEART_RATE_SECOND_COLUMNS,
+            )
+            self._insert_rows(
+                "whoop_private_heart_rate_second_hours",
+                [dict(hour)],
+                WHOOP_PRIVATE_HEART_RATE_SECOND_HOUR_COLUMNS,
             )
             self._command("COMMIT")
         except Exception:

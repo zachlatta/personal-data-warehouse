@@ -64,7 +64,7 @@ Dead ends, so nobody re-walks them:
 
 `x-ratelimit-limit: 2000, 2000;window=300, 144000;window=86400` — 2,000 per 5
 minutes and 144,000 per day, about 20x the public API's 100/min + 10k/day.
-Backfill is not limit-constrained, except a 1-second heart-rate one (below).
+Backfill is not limit-constrained, except the one-second heart rate below.
 
 ## Two tiers of endpoint, and why the schema treats them differently
 
@@ -101,26 +101,28 @@ sample_at)`. A naive upsert therefore accumulates multiple interleaved grids in
 the overlap; each fetched `[start, end)` slice must atomically replace all
 existing rows in that interval.
 
-**Real 1-second heart rate can be rebuilt (tested 2026-12-24).** The server does
-not interpolate: `step=6` returns every sixth stored 1 Hz sample, with that
-sample's own timestamp. Six `step=6` requests over one window, `start` shifted by
-0 to 5 seconds, together return every second. The method: ask for the same window
-six times with `step=6`, `start` moved by one second each time, and merge on
-`sample_at`.
+### Real one-second heart rate
 
-- **Accuracy was checked on one 30-minute window only**, a recent one where OpenWhoop's
-  independent 1 Hz Bluetooth series exists and heart rate was changing. **100%** of the
-  off-grid seconds were equal (error 0). A straight
-  line between the 6 s points was off by about 1 bpm on average (MAE 0.92, RMSE
-  1.26) and matched after rounding only 39% of the time.
-- **The window must be 1 hour or shorter.** Samples drift against the 6 s grid,
-  so in longer windows the shifted requests start to return the same samples: 1 h
-  gave 100% of the seconds, 2 h 96%, 4 h 66%, 6 h 49%, 24 h 25%. Every value
-  returned was still right. Shifting `end` as well changes nothing.
-- Windows sampled from recent weeks back to the first ones carry the same kind of
-  detail, so the 1 Hz series seems to go back to the start. No independent series
-  exists there, so that is not confirmed.
-- Cost: 144 requests per day of data. PDW still stores the 6 s series only.
+Tested 2026-12-24. The server does not interpolate. `step=6` walks the stored samples: the
+first one at or after `start`, then each time the first one at least 6.000 s after the one it
+returned, with the sample's own timestamp. Six requests whose `start` moves by one second
+carry six different sixths of the series.
+
+- **It is real, in old data too.** In windows spread over the account's life, about a third or more of
+  the in-between seconds of a waking hour do not lie on the line between their six-second
+  neighbours, and many are outside both. The series equals the stored six-second rows
+  everywhere, and equals the strap's independent Bluetooth series on every second compared.
+  A straight line between the six-second points, checked in one 30-minute window, was off by
+  about 1 bpm on average (MAE 0.92, RMSE 1.26) and right after rounding only 39% of the time.
+- **Six requests do not return every second.** Samples are about, not exactly, a second apart.
+  When the sixth arrives 5.99 s later the walk takes the seventh, and that request then returns
+  the same samples as its neighbour until the window ends. Even 30-minute windows lost up to
+  28% of their seconds this way, and longer windows lose more.
+- **The repair** (`whoop_private_heart_rate.py`): ask again from 0.5 s after the last known
+  sample before the first hole. The answer either fills the hole or proves it is real. Every
+  hour tried this way came back proven complete, in 6 to 22 requests, about 10 on average.
+- `start` honours milliseconds. Shifting `end` as well changes nothing. An hour without
+  readings answers with an empty `values`.
 
 **`heart_rate` is the only metric name.** `hrv`, `rmssd`, `spo2`, `skin_temp`,
 `respiratory_rate` and `steps` all return 400 at a step that works for heart rate.

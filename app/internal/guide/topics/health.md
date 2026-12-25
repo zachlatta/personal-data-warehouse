@@ -45,6 +45,7 @@ is NULL for it.
 
 | relation | what it holds |
 | --- | --- |
+| `marts_health.heart_rate_seconds` | **start here for heart rate:** one row and one value per second. `source = 'openwhoop'` is the strap's own reading, `source = 'whoop_cloud'` WHOOP's where the strap has none |
 | `base_whoop_private.heart_rate_samples` | one series at one grain: a reading every six seconds, every hour of every day (~14,400 rows/day) |
 | `marts_health.workout_heart_rate_samples` | each heart-rate series joined to each workout's bounds, keyed `workout_id`, with `elapsed_seconds`; `source = 'whoop_cloud'` (6 s) or `source = 'openwhoop'` (1 Hz, `rr_intervals_ms`) |
 | `base_whoop_private.sleep_events` | the hypnogram: one row per LIGHT / REM / SWS / WAKE / LATENCY / DISTURBANCES stage, naps included; join `activity_id` to `base_whoop.sleeps.sleep_id` (the private `sleeps` has no naps) |
@@ -72,9 +73,9 @@ Read these screens through their views, not the JSON:
 | `marts_health.weekly_plan_results` | WHOOP's end-of-week verdict per goal (`status` COMPLETE/MISSED), by the judged week's `week_start` |
 
 ```sql
--- the day's heart rate
-SELECT sample_at, heart_rate FROM base_whoop_private.heart_rate_samples
-WHERE sample_at >= now() - interval '1 day' ORDER BY sample_at;
+-- the last 12 hours, second by second (always filter on sample_at)
+SELECT sample_at, heart_rate, source FROM marts_health.heart_rate_seconds
+WHERE sample_at >= now() - interval '12 hours' ORDER BY sample_at;
 
 -- strength volume per exercise over the last 90 days
 SELECT exercise_name, count(*) AS sets, sum(reps * weight_lb) AS lb_moved, max(weight_lb)
@@ -164,7 +165,11 @@ guidance, not a diagnosis.
   battery (`value` is the percent), link and Bluetooth events at `event_at`; `value` is
   NULL when there is no number.
 
-Read the heart rate through `marts_health`, which keeps only valid rows:
+Read the heart rate through `marts_health`, which keeps only valid rows.
+`marts_health.heart_rate_seconds` merges the two into one value a second, safe to average.
+An absent second has no reading; if its hour has no row in
+`base_whoop_private.heart_rate_second_hours`, WHOOP was not asked for it yet (it is asked a
+day later, and history is filled newest first), so use the six-second series there.
 `marts_health.heart_rate_samples` lists both series, one row per reading per `source`
 (`source = 'whoop_cloud'` every 6 s, `source = 'openwhoop'` ~1 Hz with `rr_intervals_ms`), never merged, so
 filter by `source` before averaging; `account` differs by source.

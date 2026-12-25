@@ -75,6 +75,16 @@ EXPECTED_TABLES: dict[str, tuple[str, str, tuple[str, ...]]] = {
         "heart_rate_samples",
         ("account", "sample_at"),
     ),
+    "whoop_private_heart_rate_seconds": (
+        "base_whoop_private",
+        "heart_rate_seconds",
+        ("sample_at", "account"),
+    ),
+    "whoop_private_heart_rate_second_hours": (
+        "base_whoop_private",
+        "heart_rate_second_hours",
+        ("account", "hour_at"),
+    ),
     "whoop_private_journal_entries": (
         "base_whoop_private",
         "journal_entries",
@@ -90,11 +100,15 @@ EXPECTED_TABLES: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "whoop_private_sessions": ("private", "whoop_private_sessions", ("account", "session_key")),
 }
 
-#: Everything except the sync state and the credential.
+#: The one-second series is slim on purpose: no raw_json, no synced_at and no
+#: second index on the row. Its hour ledger carries when, and how it was fetched.
+SLIM_TABLES = {"whoop_private_heart_rate_seconds", "whoop_private_heart_rate_second_hours"}
+
+#: Everything except the sync state, the credential and the slim tables.
 DATA_TABLES: tuple[str, ...] = tuple(
     table
     for table in EXPECTED_TABLES
-    if table not in {"whoop_private_sync_state", "whoop_private_sessions"}
+    if table not in {"whoop_private_sync_state", "whoop_private_sessions"} | SLIM_TABLES
 )
 
 
@@ -156,6 +170,12 @@ def test_every_data_table_carries_the_provenance_columns() -> None:
         columns = POSTGRES_TABLES[table].columns
         assert columns[0] == "account", table
         assert columns[-3:] == ("raw_json", "synced_at", "sync_version"), table
+
+
+def test_a_second_costs_only_its_reading() -> None:
+    """Tens of millions of rows: a column or an index here is gigabytes."""
+    assert POSTGRES_TABLES["whoop_private_heart_rate_seconds"].columns == ("sample_at", "heart_rate", "account")
+    assert not [index for index in POSTGRES_INDEXES if index.table == "whoop_private_heart_rate_seconds"]
 
 
 def test_every_table_is_cataloged_at_the_contracted_location() -> None:

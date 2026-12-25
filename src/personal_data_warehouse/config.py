@@ -144,6 +144,10 @@ DEFAULT_WHOOP_PRIVATE_CYCLES_PAGE_LIMIT = 25
 DEFAULT_WHOOP_PRIVATE_HEART_RATE_CHUNK_HOURS = 6
 DEFAULT_WHOOP_PRIVATE_HEART_RATE_CHUNKS_PER_RUN = 48
 DEFAULT_WHOOP_PRIVATE_HEART_RATE_RECENT_HOURS = 6
+#: Requests a run may spend on the one-second heart rate, after everything else
+#: is synced. 0 pauses it. At one request a second this is ten minutes of a
+#: fifteen-minute tick; whoop_private_sync stops it earlier when the next is near.
+DEFAULT_WHOOP_PRIVATE_HEART_RATE_SECONDS_REQUESTS_PER_RUN = 600
 DEFAULT_WHOOP_PRIVATE_JOURNAL_DAYS_PER_RUN = 7
 DEFAULT_WHOOP_PRIVATE_DOCUMENTS_LOOKBACK_DAYS = 3
 #: Historic days walked per run, on top of the lookback window. All four
@@ -622,6 +626,7 @@ class WhoopPrivateConfig:
     heart_rate_chunk_hours: int = DEFAULT_WHOOP_PRIVATE_HEART_RATE_CHUNK_HOURS
     heart_rate_chunks_per_run: int = DEFAULT_WHOOP_PRIVATE_HEART_RATE_CHUNKS_PER_RUN
     heart_rate_recent_hours: int = DEFAULT_WHOOP_PRIVATE_HEART_RATE_RECENT_HOURS
+    heart_rate_seconds_requests_per_run: int = DEFAULT_WHOOP_PRIVATE_HEART_RATE_SECONDS_REQUESTS_PER_RUN
     journal_days_per_run: int = DEFAULT_WHOOP_PRIVATE_JOURNAL_DAYS_PER_RUN
     documents_lookback_days: int = DEFAULT_WHOOP_PRIVATE_DOCUMENTS_LOOKBACK_DAYS
     documents_backfill_days_per_run: int = DEFAULT_WHOOP_PRIVATE_DOCUMENTS_BACKFILL_DAYS_PER_RUN
@@ -2241,6 +2246,11 @@ def load_settings(
                 "WHOOP_PRIVATE_HEART_RATE_RECENT_HOURS",
                 DEFAULT_WHOOP_PRIVATE_HEART_RATE_RECENT_HOURS,
                 1,
+            ),
+            "heart_rate_seconds_requests_per_run": (
+                "WHOOP_PRIVATE_HEART_RATE_SECONDS_REQUESTS_PER_RUN",
+                DEFAULT_WHOOP_PRIVATE_HEART_RATE_SECONDS_REQUESTS_PER_RUN,
+                0,
             ),
             "journal_days_per_run": (
                 "WHOOP_PRIVATE_JOURNAL_DAYS_PER_RUN",

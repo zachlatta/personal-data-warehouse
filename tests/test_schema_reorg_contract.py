@@ -218,7 +218,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # +6 base: base_intelligence.comms_channels/.comms_topics/.comms_messages/
         # .comms_reactions/.comms_reads/.bot_comms_settings (Channels).
         # +1 base: base_intelligence.devboxes, burst dev box lifecycle (C11).
-        "base": 128,
+        # +2 base: base_whoop_private.heart_rate_seconds/.heart_rate_second_hours,
+        # WHOOP's one-second heart rate and which hours of it were asked for.
+        "base": 130,
         # +1 derived / +1 marts: derived_slack.file_fingerprints and its
         # marts_slack.image_fingerprints read view (Slack image identification).
         # +5 derived: derived_search.chunk_vectors and its four adapter
@@ -316,7 +318,8 @@ def test_catalog_object_counts_match_the_target_map() -> None:
             # temperature and SpO2 per second.
             # +4 marts: marts_health.strain_contributors, behavior_impacts,
             # behavior_impact_days and heart_rate_zones, WHOOP screens PDW stored or missed.
-            "marts": 102,  # daily script pilot usage
+            # +1 marts: marts_health.heart_rate_seconds, one heart rate per second.
+            "marts": 103,  # daily script pilot usage
         # +1 timeline: timeline.context(ref, before, after), the search-hit
         # neighborhood reader. +3 timeline: the semantic, literal, and fusion
         # helpers that let the app execute hybrid retrieval legs concurrently.

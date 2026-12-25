@@ -587,6 +587,8 @@ def _settings(monkeypatch, **env):
         "WHOOP_PRIVATE_HEART_RATE_RECENT_HOURS": "6",
         "WHOOP_PRIVATE_JOURNAL_DAYS_PER_RUN": "2",
         "WHOOP_PRIVATE_DOCUMENTS_LOOKBACK_DAYS": "1",
+        # tests/test_whoop_private_heart_rate.py turns the one-second backfill on.
+        "WHOOP_PRIVATE_HEART_RATE_SECONDS_REQUESTS_PER_RUN": "0",
     }
     defaults.update(env)
     for name, value in defaults.items():
@@ -1214,7 +1216,7 @@ def test_a_retired_collections_state_row_is_removed_not_stranded(monkeypatch) ->
     _run(monkeypatch, warehouse=warehouse, client=FakeWhoopPrivateClient())
 
     assert warehouse.pruned == [
-        {"account": ACCOUNT, "keep_collections": WHOOP_PRIVATE_COLLECTIONS}
+        {"account": ACCOUNT, "keep_collections": (*WHOOP_PRIVATE_COLLECTIONS, "heart_rate_seconds")}
     ]
     assert (ACCOUNT, "workout_heart_rate") not in warehouse.state
     # The live collections are untouched by the prune.

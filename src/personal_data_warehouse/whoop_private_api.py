@@ -21,11 +21,13 @@ The client never logs a token and never raises an exception carrying one.
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 import logging
+import time
 
 LOGGER = logging.getLogger(__name__)
 
@@ -69,6 +71,10 @@ class WhoopPrivateRateLimitedError(WhoopPrivateApiError):
         self.retry_after = retry_after
 
 
+class WhoopPrivateTokenExpiringError(WhoopPrivateApiError):
+    """The access token is due for the refresh that only the main sync performs."""
+
+
 @dataclass(frozen=True)
 class WhoopPrivateSession:
     """One account's captured browser session.
@@ -103,6 +109,12 @@ def rfc3339_millis(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
+def epoch_millis_text(moment_ms: int) -> str:
+    """``rfc3339_millis`` for an instant whose milliseconds matter."""
+    seconds, millis = divmod(moment_ms, 1_000)
+    return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%S.") + f"{millis:03d}Z"
+
+
 class WhoopPrivateClient:
     def __init__(
         self,
@@ -120,6 +132,8 @@ class WhoopPrivateClient:
         self._now = now or (lambda: datetime.now(UTC))
         self._on_session_rotated = on_session_rotated
         self._http = http if http is not None else self._default_http()
+        #: When each recent request was sent, on the monotonic clock.
+        self._sent: deque[float] = deque(maxlen=2_000)
 
     @staticmethod
     def _default_http() -> Any:
@@ -204,6 +218,7 @@ class WhoopPrivateClient:
     def _request(self, path: str, params: dict[str, Any] | None) -> Any:
         merged = dict(params or {})
         merged.setdefault("apiVersion", API_VERSION)
+        self._sent.append(time.monotonic())
         return self._http.request(
             "GET",
             f"{self._base_url}{path}",
@@ -258,6 +273,44 @@ class WhoopPrivateClient:
                 "order": "t",
             },
         )
+
+    def requests_sent_within(self, seconds: float) -> int:
+        """GETs this client sent in the last ``seconds``, for a caller that must leave room."""
+        since = time.monotonic() - seconds
+        return sum(1 for sent in self._sent if sent > since)
+
+    def heart_rate_grid(self, *, user_id: str, start_ms: int, end_ms: int) -> dict[int, int]:
+        """One ``step=6`` walk as ``{epoch ms: bpm}``, zeros kept.
+
+        The backfill's own request, and the one that NEVER refreshes the login:
+        the optional work must not be what rotates, or loses, the session every
+        other collection depends on. So a token due for refresh, a 401 and a 429
+        each raise at once instead of being repaired here.
+        """
+        if self._session.access_token_expired(now=self._now()):
+            raise WhoopPrivateTokenExpiringError("the access token is due for refresh; left to the next sync")
+        path = f"/metrics-service/v1/metrics/user/{user_id}"
+        response = self._request(
+            path,
+            {
+                "name": "heart_rate",
+                "start": epoch_millis_text(start_ms),
+                "end": epoch_millis_text(end_ms),
+                "step": min(WHOOP_PRIVATE_VALID_STEPS),
+                "order": "t",
+            },
+        )
+        if response.status_code == 401:
+            raise WhoopPrivateAuthError("WHOOP answered the heart-rate backfill with HTTP 401")
+        if response.status_code == 429:
+            raise WhoopPrivateRateLimitedError(retry_after=self._retry_after(response))
+        if response.status_code != 200:
+            raise WhoopPrivateApiError(f"WHOOP private heart rate returned HTTP {response.status_code}")
+        try:
+            values = response.json()["values"]
+            return {int(point["time"]): int(point["data"] or 0) for point in values}
+        except Exception as error:  # noqa: BLE001 - never read a changed shape as an empty hour
+            raise WhoopPrivateApiError("WHOOP private heart rate has an unexpected shape") from error
 
     def sports_catalog(self, *, country_code: str = "US") -> Any:
         return self.get_json("/activities-service/v1/sports/history", {"countryCode": country_code})

@@ -6056,6 +6056,14 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
         "whoop_cycles",
         "the one per-6-second heart rate series, every hour of every day, under the day's cycle",
     ),
+    "whoop_private_heart_rate_seconds": _detail(
+        "whoop_cycles",
+        "WHOOP's one-second heart rate where the strap's own series has none; read marts_health.heart_rate_seconds",
+    ),
+    "whoop_private_heart_rate_second_hours": _detail(
+        "whoop_cycles",
+        "which hours of the one-second series were asked for, and how many seconds WHOOP had",
+    ),
     "whoop_private_documents": _detail(
         "whoop_cycles",
         "Tier-2 raw UI payloads (trends, stress, cardio details, sleep deep-dive) kept as raw_json",

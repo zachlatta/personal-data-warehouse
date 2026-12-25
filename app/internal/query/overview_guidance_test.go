@@ -336,8 +336,13 @@ func TestOverviewGuidanceStaysWithinBudget(t *testing.T) {
 	// ("Behaviors vs recovery."), behavior_impact_days ("Behaviors named
 	// daily.") and heart_rate_zones ("Zone limits."): 11853. 11853 is those
 	// four lines and no more.
-	if guidance > 11853 {
-		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11853)", guidance)
+	//
+	// One-second heart rate added base_whoop_private.heart_rate_seconds
+	// ("WHOOP's 1 s heart rate."), its hour ledger ("Hours already judged.") and
+	// marts_health.heart_rate_seconds ("Start here for heart rate, one row a
+	// second."): 11962. 11962 is those three lines and no more.
+	if guidance > 11962 {
+		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 11962)", guidance)
 	}
 	if guidance < 3000 {
 		t.Fatalf("catalog guidance renders only %d bytes; it is not reaching the caller", guidance)
