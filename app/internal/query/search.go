@@ -459,7 +459,7 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) SearchResponse 
 		raw, err = runner.QueryArgs(ctx, statement, args, maxResults)
 	}
 	if err != nil {
-		resp.Error = s.queryErrorMessage(ctx, err, statement)
+		resp.Error = s.queryErrorMessage(ctx, err.Error(), statement)
 		if token, ok := unknownSourceToken(err.Error()); ok {
 			resp.Error = s.unknownSourceMessage(ctx, token)
 		}
