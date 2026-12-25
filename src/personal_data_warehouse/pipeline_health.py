@@ -2481,6 +2481,16 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
         "with whoop_private_heart_rate_samples_time_idx leading on sample_at so the event-time "
         "probe stays cheap as the heap grows",
     ),
+    "whoop_private_heart_rate_seconds": _support(
+        "whoop_private",
+        None,
+        "sample_at",
+        note="one-second history and the hours the strap's series misses; quiet by design once the "
+        "backfill is done. When each hour was fetched is in whoop_private_heart_rate_second_hours",
+    ),
+    "whoop_private_heart_rate_second_hours": _support(
+        "whoop_private", "fetched_at", "hour_at", note="one row per hour judged for the one-second series"
+    ),
     "whoop_private_journal_entries": _data("whoop_private", "synced_at", "day"),
     "whoop_private_documents": _data(
         "whoop_private",

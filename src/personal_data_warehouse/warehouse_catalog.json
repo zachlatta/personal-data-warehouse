@@ -1445,7 +1445,31 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Continuous heart rate for every hour of the account's life at the six-second grain metrics-service serves (step_seconds is 6; 60 and 600 are retired grains that no longer land here). ~14,400 rows a day and ~5.2M a year; range-scan it by (account, sample_at), the primary key. This is the only heart-rate series - for the readings inside one workout, read marts_health.workout_heart_rate_samples, which joins it to that workout's own bounds."
+      "comment": "Continuous heart rate for every hour of the account's life at the six-second grain metrics-service serves (step_seconds is 6; 60 and 600 are retired grains that no longer land here). ~14,400 rows a day and ~5.2M a year; range-scan it by (account, sample_at), the primary key. For one row per second read marts_health.heart_rate_seconds; for the readings inside one workout, marts_health.workout_heart_rate_samples, which joins this series to that workout's own bounds."
+    },
+    {
+      "id": "whoop_private_heart_rate_seconds",
+      "kind": "table",
+      "layer": "base",
+      "domain": "whoop_private",
+      "schema": "base_whoop_private",
+      "name": "heart_rate_seconds",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "WHOOP's 1 s heart rate. Rebuilt from its six-second endpoint: one row per second WHOOP has a reading for, at whole seconds, for the hours where the strap's series (base_openwhoop.hr_samples) has gaps or did not exist yet. A second that is absent is explained by its hour in base_whoop_private.heart_rate_second_hours. Read marts_health.heart_rate_seconds, which puts the strap's readings first."
+    },
+    {
+      "id": "whoop_private_heart_rate_second_hours",
+      "kind": "table",
+      "layer": "base",
+      "domain": "whoop_private",
+      "schema": "base_whoop_private",
+      "name": "heart_rate_second_hours",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Hours already judged. An hour with a row and complete 1: every second absent from heart_rate_seconds is one WHOOP has no reading for. An hour with no row was not asked for yet. requests 0 means the strap's series already held the hour (strap_seconds), so WHOOP was not asked."
     },
     {
       "id": "whoop_private_journal_entries",
@@ -4857,6 +4881,18 @@
       "query_access": "public",
       "secret": false,
       "comment": "Heart rate, both series. One row per reading per source, never merged: source 'whoop_cloud' is WHOOP's six-second grid (step_seconds 6, no RR); 'openwhoop' is the phone's ~1 Hz Bluetooth series (step_seconds NULL, beat-to-beat rr_intervals_ms), valid decoder rows only. The same second can appear once per source, so filter by source before averaging. account differs by source (the phone uploads under its own account name). Filter on sample_at, which is indexed on both sides."
+    },
+    {
+      "id": "marts_health_heart_rate_seconds",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "health",
+      "schema": "marts_health",
+      "name": "heart_rate_seconds",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Start here for heart rate, one row a second. source 'openwhoop' is the strap's own reading; 'whoop_cloud' is WHOOP's one-second reading, used where the strap has none. Safe to average without filtering by source. Always filter on sample_at. A missing second has no reading (base_whoop_private.heart_rate_second_hours says whether its hour was asked for). The newest day can lack seconds the strap missed: WHOOP is asked a day later. Beat-to-beat intervals are in marts_health.rr_intervals."
     },
     {
       "id": "marts_health_rr_intervals",

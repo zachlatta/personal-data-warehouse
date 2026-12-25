@@ -2254,6 +2254,32 @@ WHOOP_PRIVATE_HEART_RATE_SAMPLE_COLUMNS = (
     "sync_version",
 )
 
+# One row per second, so it carries nothing but the reading: a raw_json copy and
+# two more indexes made the six-second table 246 bytes a row, this shape ~120.
+# When it was fetched is the hour's, in WHOOP_PRIVATE_HEART_RATE_SECOND_HOUR_COLUMNS.
+WHOOP_PRIVATE_HEART_RATE_SECOND_COLUMNS = (
+    "sample_at",
+    "heart_rate",
+    "account",
+)
+
+# One row per hour decided on, which is what tells a second WHOOP never had
+# (hour here, second absent) from one nobody asked for (hour absent).
+WHOOP_PRIVATE_HEART_RATE_SECOND_HOUR_COLUMNS = (
+    "account",
+    "hour_at",
+    # Seconds stored from WHOOP for the hour.
+    "seconds",
+    # Seconds the strap's own series held when the hour was judged. When that was
+    # the whole hour, WHOOP was not asked: requests is 0.
+    "strap_seconds",
+    "requests",
+    # 1 when every hole left in the hour is proven to be WHOOP's own.
+    "complete",
+    "fetched_at",
+    "sync_version",
+)
+
 WHOOP_PRIVATE_JOURNAL_ENTRY_COLUMNS = (
     "account",
     # User-local calendar day the entry was logged for, not an instant.

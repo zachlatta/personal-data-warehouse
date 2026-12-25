@@ -882,6 +882,8 @@ def test_whoop_private_is_registered_in_both_registries() -> None:
         "whoop_private_recoveries",
         "whoop_private_workouts",
         "whoop_private_heart_rate_samples",
+        "whoop_private_heart_rate_seconds",
+        "whoop_private_heart_rate_second_hours",
         "whoop_private_sleep_events",
         "whoop_private_documents",
         "whoop_private_stress_samples",

@@ -64,7 +64,7 @@ Dead ends, so nobody re-walks them:
 
 `x-ratelimit-limit: 2000, 2000;window=300, 144000;window=86400` — 2,000 per 5
 minutes and 144,000 per day, about 20x the public API's 100/min + 10k/day.
-Backfill is not limit-constrained.
+Backfill is not limit-constrained, except the one-second heart rate below.
 
 ## Two tiers of endpoint, and why the schema treats them differently
 
@@ -105,6 +105,26 @@ is resampling a finer underlying series rather than repeating a held 6s value.
 In principle, issuing six `step=6` requests shifted by 1 second each over the
 same window could reconstruct a ~1s series, though the warehouse currently
 stores a single 6s grid per slice.
+
+### Real one-second heart rate
+
+Tested 2026-12-24. The server does not interpolate. `step=6` walks the stored samples: the
+first one at or after `start`, then each time the first one at least 6.000 s after the one it
+returned, with the sample's own timestamp. Six requests whose `start` moves by one second
+carry six different sixths of the series.
+
+- **It is real, in old data too.** In windows spread over the account's life, about a third or more of
+  the in-between seconds of a waking hour do not lie on the line between their six-second
+  neighbours, and many are outside both. The series equals the stored six-second rows
+  everywhere, and equals the strap's independent Bluetooth series on every second compared.
+- **Six requests do not return every second.** Samples are about, not exactly, a second apart.
+  When the sixth arrives 5.99 s later the walk takes the seventh, and that request then returns
+  the same samples as its neighbour until the window ends. Even 30-minute windows lost up to
+  28% of their seconds this way, and longer windows lose more.
+- **The repair** (`whoop_private_heart_rate.py`): ask again from 0.5 s after the last known
+  sample before the first hole. The answer either fills the hole or proves it is real. Every
+  hour tried this way came back proven complete, in 6 to 22 requests, about 10 on average.
+- `start` honours milliseconds. An hour without readings answers with an empty `values`.
 
 **`heart_rate` is the only metric name.** `hrv`, `rmssd`, `spo2`, `skin_temp`,
 `respiratory_rate` and `steps` all return 400 at a step that works for heart rate.
