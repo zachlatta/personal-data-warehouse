@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+from pathlib import Path
+import re
+
 from dagster import DagsterInstance, DagsterRunStatus, job, op
+from dagster.components.core.component_tree import ComponentTree
+import yaml
 
 from personal_data_warehouse.dagster_bootstrap import clear_in_progress_runs_at_boot
 
@@ -72,3 +77,16 @@ def test_dagster_bootstrap_main_continues_when_credentials_volume_sweep_fails(mo
     # Must not raise even if the sweep throws an unexpected error.
     dagster_bootstrap.main()
 
+
+def test_the_project_names_the_code_location_the_server_registers() -> None:
+    # Without a name in pyproject.toml Dagster uses the checkout folder's name ("app" in the
+    # image), and warns about the difference every time it builds the component tree.
+    root = Path(__file__).resolve().parents[1]
+    start_script = (root / "docker/start-dagster.sh").read_text()
+    workspace = yaml.safe_load((root / "workspace.yaml").read_text())
+    registered = {entry["grpc_server"]["location_name"] for entry in workspace["load_from"]}
+    registered.update(re.findall(r"--location-name (\S+)", start_script))
+
+    project = ComponentTree.for_project(root / "src/personal_data_warehouse")
+
+    assert registered == {project.code_location_name}

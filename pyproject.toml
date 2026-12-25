@@ -87,6 +87,7 @@ directory_type = "project"
 
 [tool.dg.project]
 root_module = "personal_data_warehouse"
+code_location_name = "personal_data_warehouse"
 registry_modules = [
     "personal_data_warehouse.components.*",
 ]
