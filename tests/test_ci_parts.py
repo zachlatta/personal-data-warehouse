@@ -466,6 +466,25 @@ def test_the_set_up_fails_when_work_from_an_earlier_step_failed(
     assert f"::error::{broken} failed" in result.stdout
 
 
+def test_the_set_up_does_not_wait_for_a_prefetch_the_image_no_longer_needs(
+    machine: dict[str, str], tmp_path: Path
+) -> None:
+    """The prefetch can end after the build it helps."""
+    tree = tmp_path / "tree"
+    _program(tree / ".venv/bin/python", "exit 0")
+    for name, command in (("postgres-image", "0"), ("agent-image", "0"), ("agent-image-prefetch", "20")):
+        _shell(machine, "bash", str(SETUP), "start", name, "sleep", command)
+
+    started = time.monotonic()
+    result = _shell(machine, "bash", str(SETUP), "image", cwd=tree)
+    took = time.monotonic() - started
+    os.kill(int((Path(machine["RUNNER_TEMP"]) / "ci-setup-agent-image-prefetch.pid").read_text()), signal.SIGKILL)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert took < 15
+    assert "agent-image-prefetch: still running" in result.stdout
+
+
 def test_a_part_without_postgres_starts_none_and_refuses_a_test_that_needs_it(machine: dict[str, str]) -> None:
     assert {part for part in ci_parts.part_names() if not ci_parts.needs_postgres(part)} == {"gosuite-1", "gosuite-2"}
     # Whatever the caller has set, the suite's own Postgres is what would start.
