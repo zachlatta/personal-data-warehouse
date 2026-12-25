@@ -69,7 +69,7 @@ func outputLinkFields(t reflect.Type) []string {
 	seen := map[reflect.Type]bool{}
 	var walk func(reflect.Type)
 	walk = func(t reflect.Type) {
-		switch t.Kind() { //nolint:exhaustive // every other kind holds no field
+		switch t.Kind() { // every other kind holds no field
 		case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
 			walk(t.Elem())
 		case reflect.Struct:
