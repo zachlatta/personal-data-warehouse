@@ -12,8 +12,11 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 import pytest
+
+from tests.conftest import PRINTED_LINE
 
 APP = Path(__file__).resolve().parents[1] / "app"
 
@@ -122,7 +125,7 @@ def packages_of_share(packages: list[str], share: int) -> list[str]:
 
 
 @pytest.mark.parametrize("share", range(GO_SUITE_SHARES), ids=lambda share: f"share-{share + 1}")
-def test_the_go_suite_passes(share: int) -> None:
+def test_the_go_suite_passes(share: int, record_property) -> None:
     env = {
         key: value
         for key, value in os.environ.items()
@@ -147,7 +150,37 @@ def test_the_go_suite_passes(share: int) -> None:
         [_go(), "test", *flags, *packages_of_share(packages, share)],
         cwd=APP, env=env, capture_output=True, text=True, timeout=900, check=False,
     )
+    # Each package's seconds, which GO_PACKAGE_SECONDS is set from.
+    for line in result.stdout.splitlines():
+        if line.startswith("ok  \t"):
+            record_property(PRINTED_LINE, line)
     assert result.returncode == 0, go_failure_report(result.stdout, result.stderr)
+
+
+def test_a_passing_share_prints_each_packages_time(tmp_path: Path) -> None:
+    """The seconds GO_PACKAGE_SECONDS is set from. Pytest hides a passing test's
+    output, so they go through the report, from an xdist worker too."""
+    go = tmp_path / "go"
+    go.write_text(
+        "#!/bin/sh\n"
+        f"case $1 in list) echo {GO_MODULE}/internal/one;;\n"
+        "*) printf 'chatter\\nok  \\t%s\\t1.500s\\n?   \\tother\\t[no test files]\\n' $4;; esac\n"
+    )
+    go.chmod(0o755)
+    env = {key: value for key, value in os.environ.items() if not key.startswith("PYTEST_")}
+    env["PATH"] = f"{tmp_path}:{env['PATH']}"
+
+    result = subprocess.run(
+        [
+            sys.executable, "-m", "pytest", "-q", "-n", "2", "--unit-only", "-p", "no:cacheprovider",
+            __file__, "-k", "test_the_go_suite_passes",
+        ],
+        cwd=APP.parent, env=env, capture_output=True, text=True, timeout=120, check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "ok  \t./internal/one\t1.500s" in result.stdout.splitlines()
+    assert "chatter" not in result.stdout
 
 
 def test_the_shares_of_the_go_suite_cover_every_package_once() -> None:

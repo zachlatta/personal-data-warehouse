@@ -167,7 +167,7 @@ def test_build_flags_are_part_of_the_tag(fake_tree, monkeypatch) -> None:
 
 # What scripts/ci_agent_image.sh adds to a build: where layers come from and go
 # to, and how it reports. None of it changes what is in the image.
-_CI_ONLY_BUILD_ARGS = re.compile(r"--(progress|provenance|cache-from|cache-to|load)(=.*)?")
+_CI_ONLY_BUILD_ARGS = re.compile(r"--(progress|provenance|cache-from|cache-to|load|output)(=.*)?")
 
 
 def test_ci_builds_the_image_with_the_flags_its_tag_hashes(tmp_path) -> None:
@@ -189,10 +189,11 @@ def test_ci_builds_the_image_with_the_flags_its_tag_hashes(tmp_path) -> None:
     runner_module.write_text(source, encoding="utf-8")
 
     # Records its arguments; `image inspect` finds no image, so both must build.
-    log = tmp_path / "docker.log"
+    log, piped = tmp_path / "docker.log", tmp_path / "piped.Dockerfile"
     docker = write(
         tmp_path / "bin" / "docker",
         f"#!{sys.executable}\nimport json, sys\nopen({str(log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        f"if '-' in sys.argv: open({str(piped)!r}, 'w').write(sys.stdin.read())\n"
         "sys.exit(sys.argv[1] == 'image')\n",
     )
     docker.chmod(0o755)
@@ -229,6 +230,20 @@ def test_ci_builds_the_image_with_the_flags_its_tag_hashes(tmp_path) -> None:
         assert sorted(built) == sorted(expected), mode
         at = built.index(flags[0])
         assert built[at : at + len(flags)] == list(flags), mode
+
+    # The prefetch asks for a layer of that same build, from the same saved layers.
+    load, prefetch = (build_args("bash", "scripts/ci_agent_image.sh", mode) for mode in ("load", "prefetch"))
+    assert prefetch[prefetch.index("--cache-from") + 1] == load[load.index("--cache-from") + 1]
+    at = prefetch.index(flags[0])
+    assert prefetch[at : at + len(flags)] == list(flags)
+    assert not {"--load", "-t", "--cache-to"} & set(prefetch), "it makes no image and saves nothing"
+    # The whole Dockerfile, then a stage that runs on the npm layer: BuildKit
+    # unpacks a layer it already has only when something needs its files.
+    dockerfile = DEFAULT_AGENT_DOCKERFILE_PATH.read_text(encoding="utf-8")
+    added = piped.read_text(encoding="utf-8").removeprefix(dockerfile)
+    assert added.split() == ["FROM", "agent-tools", "RUN", "true"]
+    [tools] = [stage for stage in re.split(r"^FROM ", dockerfile, flags=re.MULTILINE) if "npm install -g" in stage]
+    assert tools.split()[1:3] == ["AS", "agent-tools"]
 
 
 def test_renaming_an_input_moves_the_tag(fake_tree) -> None:

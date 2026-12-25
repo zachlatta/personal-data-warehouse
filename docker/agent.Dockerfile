@@ -31,7 +31,9 @@ RUN go build $(cat /deps.txt)
 COPY app/ ./
 RUN go build -o /out/pdw ./cmd/pdw-cli
 
-FROM node:22-bookworm-slim
+# A stage of its own so CI can fetch its layer, 723 MB, beside the Go build
+# (scripts/ci_agent_image.sh prefetch).
+FROM node:22-bookworm-slim AS agent-tools
 
 ENV PYTHONUNBUFFERED=1
 
@@ -43,6 +45,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates git python3 bash jq ripgrep curl \
     && npm install -g @openai/codex @anthropic-ai/claude-code \
     && rm -rf /var/lib/apt/lists/*
+
+FROM agent-tools
 
 COPY --from=pdw-cli /out/pdw /usr/local/bin/pdw
 

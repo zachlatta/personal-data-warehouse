@@ -6,22 +6,27 @@ file too heavy for one machine, which of its tests. A file nobody has weighed
 yet still lands in exactly one part, so a new test file needs no registration;
 `tests/ci_part_weights.json` only balances the parts.
 
-`python3 tests/ci_parts.py gate DIR` is the overall result. Each part reports
-every test it collected, chose and finished; the gate fails unless every part
-reported, every test file in the checkout was collected, and every collected
-test finished in exactly one part. It is standard library only, so the gate job
-needs no install.
+The overall result is two commands in a job that starts with the parts.
+`python3 tests/ci_parts.py wait` waits for every part's job in this attempt of
+the run and fails unless each succeeded. `python3 tests/ci_parts.py gate DIR`
+then reads what each part reports: every test it collected, chose and finished.
+It fails unless every part reported, every test file in the checkout was
+collected, and every collected test finished in exactly one part. Both are
+standard library only, so the job needs no install.
 """
 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sys
+import time
+import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 WEIGHTS_PATH = Path(__file__).with_name("ci_part_weights.json")
@@ -35,6 +40,8 @@ PART_COUNTS = {"python": 12, "go": 2, "gosuite": 2, "image": 1}
 # suite's, which keeps every CPU busy by itself, nor the image's, which needs
 # 25 s longer to set up and would finish last.
 BORROWED_BY = {"python": ("go",)}
+# The Go suite is run without a database URL, so its machines start no Postgres.
+WITHOUT_POSTGRES = frozenset({"gosuite"})
 
 # The agent image, or a system package that is slow to install.
 IMAGE_FILES = frozenset(
@@ -64,6 +71,16 @@ def part_names() -> list[str]:
         for kind, count in PART_COUNTS.items()
         for number in range(1, count + 1)
     ]
+
+
+def needs_postgres(part: str) -> bool:
+    return part.split("-")[0] not in WITHOUT_POSTGRES
+
+
+def check_postgres_tests(part: str, nodeids: Sequence[str]) -> None:
+    """Refuse tests that need Postgres in a part that has none."""
+    if nodeids and not needs_postgres(part):
+        raise ValueError(f"part {part} has no Postgres, which these tests need: {', '.join(nodeids)}")
 
 
 def test_files(root: Path = ROOT) -> list[str]:
@@ -235,6 +252,71 @@ def gate_problems(reports: Sequence[Mapping], files: Iterable[str], parts: Itera
     return problems
 
 
+# The workflow's name for the job that runs one part.
+PART_JOB_NAME = "Tests ({})"
+# A part's own limit is 45 minutes, and it may first wait for a machine.
+PARTS_LIMIT_SECONDS = 60 * 60
+# How long GitHub may fail to answer before that is the result.
+SILENCE_LIMIT_SECONDS = 5 * 60
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib would send the token on to wherever a redirect points."""
+
+    def redirect_request(self, *args: object, **kwargs: object) -> None:
+        return None
+
+
+def attempt_jobs(env: Mapping[str, str] = os.environ) -> list[dict]:
+    """The jobs of this attempt of this workflow run, from GitHub.
+
+    When only the failed jobs run again, the new attempt also lists the parts
+    that passed before, as completed. A part missing from it has not started.
+    """
+    url = (
+        f"{env['GITHUB_API_URL']}/repos/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
+        f"/attempts/{env['GITHUB_RUN_ATTEMPT']}/jobs?per_page=100"
+    )
+    headers = {"Authorization": f"Bearer {env['GITHUB_TOKEN']}", "Accept": "application/vnd.github+json"}
+    with urllib.request.build_opener(_NoRedirect).open(urllib.request.Request(url, headers=headers), timeout=20) as answer:
+        return json.load(answer)["jobs"]
+
+
+def wait_for_parts(
+    fetch_jobs: Callable[[], list[dict]],
+    parts: Sequence[str],
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> list[str]:
+    """Wait for every part's job to end; say which did not succeed."""
+    started = answered = clock()
+    ended: dict[str, str] = {}
+    while True:
+        try:
+            jobs = fetch_jobs()
+        except (OSError, ValueError) as error:
+            if clock() - answered >= SILENCE_LIMIT_SECONDS:
+                return [f"GitHub did not say how the parts ended: {error}"]
+        else:
+            answered = clock()
+            rows = {part: [job for job in jobs if job["name"] == PART_JOB_NAME.format(part)] for part in parts}
+            twice = [f"part {part} has {len(found)} jobs" for part, found in rows.items() if len(found) > 1]
+            if twice:
+                return twice
+            for part, found in rows.items():
+                if part not in ended and found and found[0]["status"] == "completed":
+                    ended[part] = str(found[0]["conclusion"])
+                    print(f"{clock() - started:4.0f}s {part}: {ended[part]}", flush=True)
+        waited = clock() - started
+        if len(ended) == len(parts) or waited >= PARTS_LIMIT_SECONDS:
+            break
+        # Often only while the end is near: GitHub allows 1,000 requests an hour.
+        sleep(15 if waited >= 300 else 2 if ended else 5)
+    problems = [f"part {part} ended as {ended[part]}" for part in parts if ended.get(part, "success") != "success"]
+    return problems + [f"part {part} did not finish" for part in parts if part not in ended]
+
+
 def weights_from_reports(reports: Sequence[Mapping]) -> dict[str, dict[str, float]]:
     """New weights for `ci_part_weights.json`, from the reports of one run or several.
 
@@ -265,8 +347,13 @@ def write_weights(weights: Mapping[str, Mapping[str, float]], path: Path = WEIGH
 
 
 def main(argv: Sequence[str]) -> int:
+    if list(argv) == ["wait"]:
+        problems = wait_for_parts(attempt_jobs, part_names())
+        for problem in problems:
+            print(f"::error::{problem}")
+        return 1 if problems else 0
     if len(argv) != 2 or argv[0] not in {"gate", "weights"}:
-        print("usage: ci_parts.py gate|weights REPORT_DIR", file=sys.stderr)
+        print("usage: ci_parts.py wait | gate REPORT_DIR | weights REPORT_DIR", file=sys.stderr)
         return 2
     reports = read_reports(Path(argv[1]))
     if argv[0] == "weights":

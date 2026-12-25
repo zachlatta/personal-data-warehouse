@@ -113,9 +113,10 @@ def pytest_configure(config: pytest.Config) -> None:
     if part:
         config.stash[_PART_PLAN] = ci_parts.PartPlan(part)
     unit_only = bool(config.getoption("--unit-only"))
+    without_postgres = bool(part) and not ci_parts.needs_postgres(part)
     try:
         enabled = subscription_tests_enabled(os.environ)
-        runtime = PostgresTestRuntime(unit_only=unit_only)
+        runtime = PostgresTestRuntime(unit_only=unit_only or without_postgres)
         runtime.start()
     except LocalTestStartupError as error:
         raise pytest.UsageError(str(error)) from error
@@ -328,9 +329,16 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     unit_only_skip = pytest.mark.skip(reason="--unit-only explicitly disables local integration tests")
     subscription_skip = pytest.mark.skip(reason=subscription_tests_skip_reason(os.environ))
 
+    needing_postgres = [item for item in items if _item_requires_postgres(item)]
+    part = config.getoption("--part")
+    if part and not unit_only:
+        try:
+            ci_parts.check_postgres_tests(part, [item.nodeid for item in needing_postgres])
+        except ValueError as error:
+            raise pytest.UsageError(str(error)) from error
+    for item in needing_postgres:
+        item.add_marker(pytest.mark.local_integration)
     for item in items:
-        if _item_requires_postgres(item):
-            item.add_marker(pytest.mark.local_integration)
         if unit_only and item.get_closest_marker("local_integration") is not None:
             item.add_marker(unit_only_skip)
         elif not subscription_enabled and item.get_closest_marker("subscription_agent") is not None:
@@ -365,8 +373,15 @@ _RUN_DURATIONS: dict[str, float] = {}
 _RUN_OUTCOMES: dict[str, str] = {}
 
 
+# Lines a test asks to have printed though it passed: record_property(PRINTED_LINE, line).
+PRINTED_LINE = "pdw-printed-line"
+_PRINTED_LINES: list[str] = []
+
+
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
     if not os.environ.get("PYTEST_XDIST_WORKER"):
+        if report.when == "call":
+            _PRINTED_LINES.extend(str(line) for name, line in report.user_properties if name == PRINTED_LINE)
         _RUN_DURATIONS[report.nodeid] = _RUN_DURATIONS.get(report.nodeid, 0.0) + float(report.duration)
         if report.failed or (report.when == "teardown" and report.nodeid not in _RUN_OUTCOMES):
             _RUN_OUTCOMES[report.nodeid] = "failed" if report.failed else "passed"
@@ -392,6 +407,8 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
 def pytest_terminal_summary(terminalreporter, exitstatus: int, config: pytest.Config) -> None:
     if os.environ.get("PYTEST_XDIST_WORKER"):
         return
+    for line in _PRINTED_LINES:
+        terminalreporter.write_line(line)
     terminalreporter.write_line(_runner_summary_line(config))
 
 

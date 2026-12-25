@@ -206,13 +206,53 @@ def test_ci_runs_the_database_backed_contract_suites() -> None:
         "uv run pytest -q -rs --durations=20 --part=${{ matrix.part }} --part-report=part-reports"
     ), "the parts run the plain suite command: no selection, and --durations=20 so slowdowns show early"
 
-    assert gate["needs"] == "tests" and gate["if"] == "always()"
+    # It starts with the parts, so its machine is ready when the last one ends.
+    assert "needs" not in gate and gate["if"] == "always()"
+    assert gate["permissions"] == {"contents": "read", "actions": "read"}
     commands = {step["run"]: step.get("if") for step in gate["steps"] if "run" in step}
-    # `result` is `success` only if every part succeeded: not failure, cancelled or skipped.
+    # `wait` fails unless every part's job succeeded: not failure, cancelled or skipped.
     assert commands == {
-        'test "${{ needs.tests.result }}" = success': None,
+        "python3 tests/ci_parts.py wait": None,
         "python3 tests/ci_parts.py gate part-reports": "always()",
     }
+    names = [step["name"] for step in gate["steps"]]
+    assert names.index("Every part succeeded") < names.index("Download the parts' reports")
+    assert gate["timeout-minutes"] * 60 > ci_parts.PARTS_LIMIT_SECONDS > tests["timeout-minutes"] * 60
+    assert tests["name"] == ci_parts.PART_JOB_NAME.format("${{ matrix.part }}")
+
+
+def test_ci_starts_no_more_machines_at_once_than_the_account_runs() -> None:
+    """A job past the twentieth waits for a machine, and it may be the slowest part."""
+    jobs = _workflow(PYTHON_TESTS_WORKFLOW)["jobs"]
+    first_wave = [job for job in jobs.values() if "needs" not in job]
+
+    machines = sum(len(job.get("strategy", {}).get("matrix", {}).get("part", [None])) for job in first_wave)
+    assert machines <= 20
+    assert jobs["contracts"] in first_wave and jobs["tests"] in first_wave
+    assert jobs["caches"]["needs"] == "contracts"
+
+
+def test_ci_starts_the_slow_downloads_before_anything_that_can_run_beside_them() -> None:
+    steps = _workflow(PYTHON_TESTS_WORKFLOW)["jobs"]["tests"]["steps"]
+    names = [step["name"] for step in steps]
+
+    assert names[0] == "Start pulling the Postgres image"
+    assert steps[0]["if"] == "!startsWith(matrix.part, 'gosuite')"
+    build = steps[names.index("Start building the agent image")]
+    assert build["if"] == "matrix.part == 'image'"
+    assert build["run"].split("\n")[:2] == [
+        "scripts/ci_test_setup.sh start agent-image-prefetch scripts/ci_agent_image.sh prefetch",
+        "scripts/ci_test_setup.sh start agent-image scripts/ci_agent_image.sh load",
+    ]
+    assert names.index("Start building the agent image") < names.index("Restore the Python environment")
+
+
+def test_ci_lints_and_checks_the_formal_models() -> None:
+    jobs = _workflow(PYTHON_TESTS_WORKFLOW)["jobs"].values()
+    commands = [step.get("run", "") for job in jobs for step in job["steps"]]
+
+    assert "uvx ruff@0.14.1 check ." in commands
+    assert "uv run python -m tests.formal.mutation_worker_model" in commands
 
 
 # ---------------------------------------------------------------------------

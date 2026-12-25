@@ -144,26 +144,39 @@ the split, `tests/test_ci_parts.py` its rules.
   machines fill up with ordinary tests. The plan is computed from the checkout, so a new test
   file needs no registration; it lands in exactly one part. A file over 20 s is divided test by
   test. Plain `uv run pytest` still runs everything.
-- **The gate** (`python3 tests/ci_parts.py gate DIR`) reads one report per part and fails unless
-  every part reported, every test file was collected, and every collected test finished in
-  exactly one part. A part that fails, is cancelled or never starts leaves the gate red; the
-  job runs with `if: always()`, because GitHub counts a skipped job as passed.
+- **The gate** starts with the parts, so its machine is ready when the last one ends. `python3
+  tests/ci_parts.py wait` asks GitHub how each part's job ended, and `python3 tests/ci_parts.py
+  gate DIR` reads one report per part. It fails unless every part's job succeeded, every part
+  reported once, every test file was collected, and every collected test finished in exactly one
+  part. A part that fails, is cancelled or never starts leaves the gate red.
+- **Running a failed part again:** use "Re-run failed jobs" (`gh run rerun RUN --failed`), which
+  runs the part and the gate. The gate reads the new attempt's job list, where GitHub repeats the
+  parts that passed before, and their reports are kept. Re-running the one part alone leaves the
+  gate red, because the gate does not `need` the parts.
 - **Balance.** `tests/ci_part_weights.json` holds seconds per test. It decides only where a test
   runs, never whether. When one part is the slowest run after run, download the `part-*`
   artifacts of a few runs with warm caches into one directory and run
   `python3 tests/ci_parts.py weights DIR`. One slow run proves little: the free machines differ
   by half in speed (each part's setup step names its CPU). The free plan runs about 20 machines
-  at once, and the two lint jobs and the models use three: do not add parts.
+  at once, and the gate and the two lint jobs use three (the formal models run in the first): do
+  not add parts.
 - **Setup** is `scripts/ci_test_setup.sh`: the Python environment, the Postgres image and server,
   for `image` the PDF tools and the agent image, and for `gosuite` the `tesseract` and
   `heif-convert` the screen guard's Go tests run, side by side. A development machine needs both too.
+  The slow downloads start in earlier steps, and the script waits for the status file each leaves
+  (`start` and `await`): the Postgres image before the checkout, the agent image before the Python
+  environment. The `gosuite` parts have no Postgres, and refuse a test that needs one.
+- **The Go suite's balance** is `GO_PACKAGE_SECONDS` in `tests/test_go_suite.py`. Each `gosuite`
+  part prints its packages' `ok` lines, with their seconds, at the end of its test step.
 - **Caches** are saved only by runs on `main` (or `workflow_dispatch` with `save_caches`), after
   the gate, and every branch reads them: `.venv` with its Python, the Go build cache, and the
   agent image's layers. Tests never trust a cached *result*: Go runs with `-count=1`.
 - **The agent image** is built by `scripts/ci_agent_image.sh` from layers earlier runs saved.
   Docker reuses a layer only while its inputs are unchanged, and the tag hashes all of them, so
   an edit to the Dockerfile, the entrypoint, the build flags or the CLI builds a fresh image and
-  the live tests run that one. The scope changes weekly, so no apt or npm layer is older than a week.
+  the live tests run that one. A saved layer is fetched only when something needs its files, which
+  for the 723 MB node/npm layer was after the Go build; `prefetch` fetches it beside that build. The scope
+  changes weekly, so no apt or npm layer is older than a week.
 
 ### Measured (GitHub, 2026-12-24)
 
