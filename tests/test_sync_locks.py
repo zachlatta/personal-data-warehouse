@@ -704,7 +704,7 @@ def test_slack_thread_sync_backfills_known_threads_conservatively(monkeypatch) -
     assert calls[0]["thread_since_days"] == 30
 
 
-def test_slack_thread_backfill_drains_missing_replies_newest_first(monkeypatch) -> None:
+def test_slack_thread_backfill_is_bounded_and_yields_to_freshness(monkeypatch) -> None:
     calls = []
 
     class FakeRunner:
@@ -752,13 +752,11 @@ def test_slack_thread_backfill_drains_missing_replies_newest_first(monkeypatch) 
     assert len(summaries) == 1
     assert calls[0]["sync_thread_replies_only"] is True
     assert calls[0]["thread_missing_replies_only"] is True
-    # Newest-first: missing_replies_only makes each processed thread leave the
-    # candidate set, so there is no churn either way — but ordering matters for
-    # which gap closes first. Oldest-first left 35k+ threads from the last 90
-    # days (450k+ replies) unfetched in production while the walker ground
-    # through years-old history; recent threads are what queries actually hit.
-    assert calls[0]["thread_order"] == "recent"
-    assert calls[0]["thread_limit"] == 100
+    # The limit bounds calls as well as threads, so one long thread cannot turn
+    # a run into thousands of them.
+    assert calls[0]["thread_limit"] == calls[0]["thread_call_limit"] == 100
+    # Yield to the freshness pass at the first 429; old gaps can wait.
+    assert calls[0]["max_rate_limit_sleep_seconds"] == 0
     assert calls[0]["skip_completed_threads"] is True
     assert calls[0]["skip_known_errors"] is True
 

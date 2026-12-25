@@ -1016,8 +1016,8 @@ The fixes are structural, not tuning: the drain now keeps **two persisted keyset
 built chunks and `(occurred_at, chunk_id)` for the resumable one-time historical walk -- and
 both walks are index-only over `search_chunks_built_at_sha_idx` /
 `search_chunks_ts_chunk_sha_idx`, bounded to 500k / 250k index rows per run. The thread
-backfill remembers a drained walk (`ops.slack_sync_state` row
-`thread_backfill_walk/drained`) and checks only the last 30 days, index-bounded, for six
+backfill remembers each drained lane (`ops.slack_sync_state` rows
+`thread_backfill_walk/<lane>`) and checks only the last 30 days, index-bounded, for six
 hours before walking everything again. The semantic leg's chunk join reads
 `search_chunks_sha_cover_idx` and never touches the chunk heap. **Before optimizing a
 search query on this host, run `fincore` on its index files and read

@@ -6691,35 +6691,6 @@ def test_postgres_slack_conversation_loader_query_uses_stats_not_message_groupin
     assert "GROUP BY account, team_id, conversation_id" not in captured["sql"]
 
 
-def test_postgres_slack_thread_missing_replies_filter_ignores_tombstones(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    warehouse = object.__new__(PostgresWarehouse)
-    captured: dict[str, object] = {}
-
-    def fake_query(sql, params=None):
-        captured["sql"] = sql
-        captured["params"] = params
-        return []
-
-    monkeypatch.setattr(warehouse, "_query", fake_query)
-
-    warehouse.load_slack_thread_parent_refs(
-        account="zrl",
-        team_id="T1",
-        missing_replies_only=True,
-        order="oldest",
-        limit=5,
-    )
-
-    assert "NOT EXISTS" in str(captured["sql"])
-    assert "r.thread_ts = m.message_ts" in str(captured["sql"])
-    assert "AND r.is_deleted = 0" in str(captured["sql"])
-    assert "AND r.is_thread_reply = 1" in str(captured["sql"])
-    assert "ORDER BY m.message_datetime ASC, m.message_ts ASC" in str(captured["sql"])
-    assert captured["params"] == ("zrl", "T1", 5)
-
-
 def test_postgres_slack_thread_parent_refs_bound_since_on_indexed_datetime(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -6748,43 +6719,6 @@ def test_postgres_slack_thread_parent_refs_bound_since_on_indexed_datetime(
     sql = str(captured["sql"])
     assert "m.message_datetime >= to_timestamp(%s)" in sql
     assert captured["params"] == ("zrl", "T1", 1777000000.5, 1777000000.5, 5)
-
-
-def test_postgres_slack_thread_parent_refs_resume_from_a_complete_keyset(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    warehouse = object.__new__(PostgresWarehouse)
-    captured: dict[str, object] = {}
-
-    def fake_query(sql, params=None):
-        captured["sql"] = sql
-        captured["params"] = params
-        return []
-
-    monkeypatch.setattr(warehouse, "_query", fake_query)
-
-    warehouse.load_slack_thread_parent_refs(
-        account="zrl",
-        team_id="T1",
-        before_thread_ts="1777000000.500001",
-        before_conversation_id="C123",
-        limit=5,
-    )
-
-    sql = str(captured["sql"])
-    assert (
-        "(m.message_datetime, m.message_ts, m.conversation_id)"
-        " < (to_timestamp(%s), %s, %s)"
-    ) in sql
-    assert "ORDER BY m.message_datetime DESC, m.message_ts DESC, m.conversation_id DESC" in sql
-    assert captured["params"] == (
-        "zrl",
-        "T1",
-        1777000000.500001,
-        "1777000000.500001",
-        "C123",
-        5,
-    )
 
 
 def test_postgres_slack_thread_parent_refs_since_filters_rows(warehouse: PostgresWarehouse) -> None:

@@ -214,45 +214,23 @@ class FakeWarehouse:
         account,
         team_id,
         since_ts=None,
-        before_thread_ts=None,
-        before_conversation_id="",
         limit=None,
         skip_completed=False,
         skip_known_errors=False,
         order="recent",
-        missing_replies_only=False,
     ):
         self.thread_ref_calls.append(
             {
                 "account": account,
                 "team_id": team_id,
                 "since_ts": since_ts,
-                "before_thread_ts": before_thread_ts,
-                "before_conversation_id": before_conversation_id,
                 "limit": limit,
                 "skip_completed": skip_completed,
                 "skip_known_errors": skip_known_errors,
                 "order": order,
-                "missing_replies_only": missing_replies_only,
             }
         )
-        refs = list(self.thread_refs)
-        if before_thread_ts:
-            before_key = (
-                float(before_thread_ts),
-                str(before_thread_ts),
-                str(before_conversation_id),
-            )
-            refs = [
-                ref
-                for ref in refs
-                if (
-                    float(ref["thread_ts"]),
-                    str(ref["thread_ts"]),
-                    str(ref["conversation_id"]),
-                )
-                < before_key
-            ]
+        refs = [{"held_replies": ref["reply_count"], **ref} for ref in self.thread_refs]
         if skip_known_errors:
             refs = [
                 ref
@@ -1997,7 +1975,9 @@ def test_runner_loads_run_wide_state_without_threads_and_fetches_only_the_batch(
     }
     # The refs query is the database's filter; return the raw batch so the
     # runner's own check against the fetched thread state is what skips C1.
-    warehouse.load_slack_thread_parent_refs = lambda **kwargs: warehouse.thread_refs[: kwargs["limit"]]
+    warehouse.load_slack_thread_parent_refs = lambda **kwargs: [
+        {**ref, "held_replies": 0} for ref in warehouse.thread_refs[: kwargs["limit"]]
+    ]
     client = FakeSlackClient(
         {
             "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club"}],
@@ -2315,46 +2295,6 @@ def test_runner_thread_replies_keeps_transient_error_retryable(monkeypatch):
         update["object_type"] == "thread" and update["status"] == "error" and update["object_id"] == "C1:1713974400.000100"
         for update in warehouse.state_updates
     )
-
-
-def test_runner_thread_replies_only_can_select_missing_replies(monkeypatch):
-    warehouse = FakeWarehouse()
-    warehouse.thread_refs = [
-        {"conversation_id": "C1", "thread_ts": "1713974400.000100", "reply_count": 1, "latest_reply_ts": ""},
-    ]
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
-    client = FakeSlackClient(
-        {
-            "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club"}],
-            "team.info": [{"ok": True, "team": {"id": "T1", "name": "Hack Club"}}],
-            "conversations.replies": [
-                {
-                    "ok": True,
-                    "messages": [
-                        {"ts": "1713974400.000100", "user": "U1", "text": "root"},
-                        {"ts": "1713974500.000100", "thread_ts": "1713974400.000100", "user": "U2", "text": "reply"},
-                    ],
-                    "response_metadata": {},
-                }
-            ],
-        }
-    )
-
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
-        sync_thread_replies_only=True,
-        thread_missing_replies_only=True,
-        thread_order="oldest",
-        sleep=lambda seconds: None,
-    ).sync_all()
-
-    assert warehouse.thread_ref_calls[0]["missing_replies_only"] is True
-    assert warehouse.thread_ref_calls[0]["order"] == "oldest"
 
 
 def test_runner_partial_sync_tombstones_missing_top_level_but_not_replies(monkeypatch):
@@ -2905,204 +2845,6 @@ def test_only_the_freshness_stage_gets_the_freshness_lock():
         "the freshness lock id should be defined once and used by exactly one "
         "stage; another stage adopting it would un-serialize the sweeps"
     )
-
-
-def _thread_backfill_runner(settings, warehouse, client, now):
-    from personal_data_warehouse.slack_sync import SlackSyncRunner
-
-    return SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
-        now=lambda: now,
-        sync_thread_replies_only=True,
-        skip_completed_threads=True,
-        skip_known_errors=True,
-        thread_limit=100,
-        thread_missing_replies_only=True,
-        sleep=lambda seconds: None,
-    )
-
-
-def test_drained_thread_backfill_walk_is_remembered_and_bounded_until_cooldown(monkeypatch):
-    """The unbounded missing-replies walk reads every thread parent in the
-    workspace. Once it comes up empty it must not run again every five
-    minutes; only the recent window is checked until the cooldown elapses."""
-
-    from personal_data_warehouse.slack_sync import (
-        THREAD_BACKFILL_DRAINED_COOLDOWN,
-        THREAD_BACKFILL_RECENT_WINDOW,
-        THREAD_BACKFILL_WALK_ID,
-        THREAD_BACKFILL_WALK_TYPE,
-    )
-
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
-    client = FakeSlackClient(
-        {
-            "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club"}] * 3,
-            "team.info": [{"ok": True, "team": {"id": "T1", "name": "Hack Club"}}] * 3,
-        }
-    )
-    now = datetime(2026, 8, 26, 12, tzinfo=UTC)
-
-    # First walk: unbounded, finds nothing -> the drained marker is written.
-    warehouse = FakeWarehouse()
-    _thread_backfill_runner(settings, warehouse, client, now).sync_all()
-    assert warehouse.thread_ref_calls[0]["since_ts"] is None
-    marker = [
-        u for u in warehouse.state_updates
-        if u["object_type"] == THREAD_BACKFILL_WALK_TYPE and u["object_id"] == THREAD_BACKFILL_WALK_ID
-    ]
-    assert len(marker) == 1 and marker[0]["status"] == "ok"
-
-    # Inside the cooldown: only the recent window is walked, no new marker.
-    warehouse = FakeWarehouse(
-        states={("zrl", "T1", THREAD_BACKFILL_WALK_TYPE, THREAD_BACKFILL_WALK_ID): {
-            "status": "ok", "updated_at": now,
-        }}
-    )
-    later = now + timedelta(hours=1)
-    _thread_backfill_runner(settings, warehouse, client, later).sync_all()
-    expected_since = later.timestamp() - THREAD_BACKFILL_RECENT_WINDOW.total_seconds()
-    assert warehouse.thread_ref_calls[0]["since_ts"] == expected_since
-    assert not [u for u in warehouse.state_updates if u["object_type"] == THREAD_BACKFILL_WALK_TYPE]
-
-    # After the cooldown: the full walk runs again.
-    warehouse = FakeWarehouse(
-        states={("zrl", "T1", THREAD_BACKFILL_WALK_TYPE, THREAD_BACKFILL_WALK_ID): {
-            "status": "ok", "updated_at": now,
-        }}
-    )
-    much_later = now + THREAD_BACKFILL_DRAINED_COOLDOWN + timedelta(minutes=1)
-    _thread_backfill_runner(settings, warehouse, client, much_later).sync_all()
-    assert warehouse.thread_ref_calls[0]["since_ts"] is None
-
-
-def test_full_thread_backfill_walk_that_hits_its_limit_saves_a_keyset_cursor(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
-    from personal_data_warehouse.slack_sync import (
-        THREAD_BACKFILL_WALK_ID,
-        THREAD_BACKFILL_WALK_TYPE,
-    )
-
-    warehouse = FakeWarehouse()
-    warehouse.thread_refs = [
-        {"conversation_id": "C1", "thread_ts": f"17139744{i:02d}.000100", "reply_count": 1, "latest_reply_ts": ""}
-        for i in range(100)
-    ]
-    client = FakeSlackClient(
-        {
-            "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club"}],
-            "team.info": [{"ok": True, "team": {"id": "T1", "name": "Hack Club"}}],
-            "conversations.replies": [
-                {"ok": True, "messages": [], "response_metadata": {}} for _ in range(100)
-            ],
-        }
-    )
-    _thread_backfill_runner(settings, warehouse, client, datetime(2026, 8, 26, tzinfo=UTC)).sync_all()
-    markers = [
-        update
-        for update in warehouse.state_updates
-        if update["object_type"] == THREAD_BACKFILL_WALK_TYPE
-        and update["object_id"] == THREAD_BACKFILL_WALK_ID
-    ]
-    assert len(markers) == 1
-    assert markers[0]["status"] == "running"
-    assert markers[0]["cursor_ts"] == "1713974499.000100|C1"
-
-
-def test_thread_backfill_walk_resumes_after_its_saved_keyset(monkeypatch):
-    from personal_data_warehouse.slack_sync import (
-        THREAD_BACKFILL_WALK_ID,
-        THREAD_BACKFILL_WALK_TYPE,
-    )
-
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
-    warehouse = FakeWarehouse(
-        states={
-            ("zrl", "T1", THREAD_BACKFILL_WALK_TYPE, THREAD_BACKFILL_WALK_ID): {
-                "status": "running",
-                "cursor_ts": "1713974499.000100|C1",
-                "updated_at": datetime(2026, 8, 26, tzinfo=UTC),
-            }
-        }
-    )
-    client = FakeSlackClient(
-        {
-            "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club"}],
-            "team.info": [{"ok": True, "team": {"id": "T1", "name": "Hack Club"}}],
-        }
-    )
-
-    _thread_backfill_runner(
-        settings, warehouse, client, datetime(2026, 8, 26, 0, 5, tzinfo=UTC)
-    ).sync_all()
-
-    call = warehouse.thread_ref_calls[0]
-    assert call["since_ts"] is None
-    assert call["before_thread_ts"] == "1713974499.000100"
-    assert call["before_conversation_id"] == "C1"
-
-
-def test_thread_backfill_cursor_does_not_advance_past_a_transient_error(monkeypatch):
-    """The persisted walk must leave a failed parent visible for retry."""
-
-    from personal_data_warehouse.slack_sync import (
-        THREAD_BACKFILL_WALK_ID,
-        THREAD_BACKFILL_WALK_TYPE,
-    )
-
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
-    warehouse = FakeWarehouse()
-    warehouse.thread_refs = [
-        {
-            "conversation_id": "C1",
-            "thread_ts": "1713974500.000100",
-            "reply_count": 1,
-            "latest_reply_ts": "",
-        },
-        {
-            "conversation_id": "C1",
-            "thread_ts": "1713974400.000100",
-            "reply_count": 1,
-            "latest_reply_ts": "",
-        },
-    ]
-    client = FakeSlackClient(
-        {
-            "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club"}],
-            "team.info": [{"ok": True, "team": {"id": "T1", "name": "Hack Club"}}],
-            "conversations.replies": [
-                {"ok": True, "messages": [], "response_metadata": {}},
-                SlackApiCallError(
-                    "conversations.replies failed: internal_error",
-                    code="internal_error",
-                ),
-            ],
-        }
-    )
-
-    _thread_backfill_runner(
-        settings, warehouse, client, datetime(2026, 8, 26, tzinfo=UTC)
-    ).sync_all()
-
-    marker = next(
-        update
-        for update in warehouse.state_updates
-        if update["object_type"] == THREAD_BACKFILL_WALK_TYPE
-        and update["object_id"] == THREAD_BACKFILL_WALK_ID
-    )
-    assert marker["status"] == "running"
-    assert marker["cursor_ts"] == "1713974500.000100|C1"
 
 
 def _sweep_settings(monkeypatch):

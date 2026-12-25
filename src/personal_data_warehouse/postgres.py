@@ -208,6 +208,7 @@ from personal_data_warehouse.schema import (
     SLACK_MESSAGE_COLUMNS,
     SLACK_REACTION_COLUMNS,
     SLACK_SYNC_STATE_COLUMNS,
+    SLACK_THREAD_SETTLED_COLUMNS,
     SLACK_TEAM_COLUMNS,
     SEARCH_CHUNK_COLUMNS,
     SEARCH_CHUNK_EMBEDDING_COLUMNS,
@@ -1321,15 +1322,64 @@ SLACK_SYNC_STATE_READ_COLUMNS = (
     "error",
     "updated_at",
 )
+SLACK_THREAD_STATE_READ_COLUMNS = SLACK_SYNC_STATE_READ_COLUMNS + SLACK_THREAD_SETTLED_COLUMNS
+_SLACK_MEMBER_SQL = "(c.is_member = 1 OR c.is_im = 1 OR c.is_mpim = 1)"
+#: The short-thread backfill's lanes, in the order they drain: conversations
+#: Zach is in, then those of them that are archived (Slack still serves their
+#: threads), then public channels he is not in.
+SLACK_THREAD_BACKFILL_LANES = {
+    "live_member": f"c.is_archived = 0 AND {_SLACK_MEMBER_SQL}",
+    "archived_member": f"c.is_archived = 1 AND {_SLACK_MEMBER_SQL}",
+    "live_other": f"c.is_archived = 0 AND NOT {_SLACK_MEMBER_SQL}",
+}
 #: Thread ids per ``= ANY`` probe; a thread stage's batch is usually smaller.
 SLACK_THREAD_STATE_BATCH_SIZE = 5000
 
 
-def _slack_sync_state_by_key(rows: Sequence[Sequence[Any]]) -> dict[tuple[str, str, str, str], dict[str, Any]]:
+@dataclass(frozen=True)
+class SlackShortThreadPage:
+    """One bounded read of thread parents: the short ones, and where it ended."""
+
+    refs: list[dict[str, Any]]
+    scanned: int
+    last_ref: dict[str, str] | None
+
+
+def _slack_thread_ref(row: Sequence[Any]) -> dict[str, Any]:
     return {
-        (str(row[0]), str(row[1]), str(row[2]), str(row[3])): dict(
-            zip(SLACK_SYNC_STATE_READ_COLUMNS, row, strict=True)
-        )
+        "conversation_id": str(row[0]),
+        "thread_ts": str(row[1]),
+        "reply_count": int(row[2]),
+        "latest_reply_ts": str(row[3]),
+        "message_datetime": row[4],
+        "held_replies": int(row[5]),
+    }
+
+
+def _slack_thread_held_replies_sql(parent: str) -> str:
+    """Replies stored for a parent, counted no further than its reply_count."""
+    return (
+        "(SELECT count(*) FROM (SELECT 1 FROM @slack_messages AS r"
+        f" WHERE r.account = {parent}.account AND r.team_id = {parent}.team_id"
+        f" AND r.conversation_id = {parent}.conversation_id AND r.thread_ts = {parent}.message_ts"
+        " AND r.is_deleted = 0 AND r.is_thread_reply = 1"
+        f" LIMIT {parent}.reply_count) AS stored)"
+    )
+
+
+def _slack_thread_settled_sql(parent: str, state: str) -> str:
+    """Whether a full read already happened for the parent's current counts."""
+    return (
+        f"({state}.status = 'ok' AND {state}.settled_reply_count = {parent}.reply_count"
+        f" AND {state}.settled_latest_reply_ts = {parent}.latest_reply_ts)"
+    )
+
+
+def _slack_sync_state_by_key(
+    rows: Sequence[Sequence[Any]], columns: Sequence[str] = SLACK_SYNC_STATE_READ_COLUMNS
+) -> dict[tuple[str, str, str, str], dict[str, Any]]:
+    return {
+        (str(row[0]), str(row[1]), str(row[2]), str(row[3])): dict(zip(columns, row, strict=True))
         for row in rows
     }
 
@@ -1643,7 +1693,10 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
         SLACK_FILE_COLUMNS,
         ("account", "team_id", "file_id", "conversation_id", "message_ts"),
     ),
-    "slack_sync_state": TableSpec(SLACK_SYNC_STATE_COLUMNS, ("account", "team_id", "object_type", "object_id")),
+    "slack_sync_state": TableSpec(
+        SLACK_SYNC_STATE_COLUMNS + SLACK_THREAD_SETTLED_COLUMNS,
+        ("account", "team_id", "object_type", "object_id"),
+    ),
     "slack_account_state_item_rows": TableSpec(
         SLACK_ACCOUNT_STATE_ITEM_ROW_COLUMNS,
         ("source", "account", "scope_id", "item_id"),
@@ -4445,6 +4498,7 @@ BYTEA_COLUMNS_BY_TABLE = {
 
 #: bigint columns whose name another table uses for a different type.
 INTEGER_COLUMNS_BY_TABLE = {
+    "slack_sync_state": {"settled_reply_count"},
     "whoop_private_heart_rate_second_hours": {"seconds", "strap_seconds", "requests", "complete"},
     # finance_observations.value is text.
     "openwhoop_strap_events": {"value"},
@@ -19749,12 +19803,12 @@ class PostgresWarehouse:
         states: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         for start in range(0, len(ids), SLACK_THREAD_STATE_BATCH_SIZE):
             rows = self._query(
-                f"SELECT {', '.join(_identifier(column) for column in SLACK_SYNC_STATE_READ_COLUMNS)} "
+                f"SELECT {', '.join(_identifier(column) for column in SLACK_THREAD_STATE_READ_COLUMNS)} "
                 "FROM @slack_sync_state WHERE account = %s AND team_id = %s "
                 "AND object_type = 'thread' AND object_id = ANY(%s)",
                 (account, team_id, ids[start : start + SLACK_THREAD_STATE_BATCH_SIZE]),
             )
-            states.update(_slack_sync_state_by_key(rows))
+            states.update(_slack_sync_state_by_key(rows, SLACK_THREAD_STATE_READ_COLUMNS))
         return states
 
     def insert_slack_teams(self, rows: list[dict[str, Any]]) -> None:
@@ -20135,14 +20189,12 @@ class PostgresWarehouse:
         account: str,
         team_id: str,
         since_ts: float | None = None,
-        before_thread_ts: str | None = None,
-        before_conversation_id: str = "",
         limit: int | None = None,
         skip_completed: bool = False,
         skip_known_errors: bool = False,
         order: str = "recent",
-        missing_replies_only: bool = False,
     ) -> list[dict[str, Any]]:
+        """Thread parents in live conversations, for the recent-reply audit."""
         where = [
             "m.account = %s",
             "m.team_id = %s",
@@ -20165,22 +20217,15 @@ class PostgresWarehouse:
             # derived from message_ts, so the two predicates agree.
             where.append("m.message_datetime >= to_timestamp(%s)")
             params.append(since_ts)
-        if before_thread_ts:
-            # The unbounded missing-replies repair is a persisted keyset walk.
-            # Without this upper bound every 100-row page restarted at the
-            # newest parent and re-read progressively more of the 49 GB heap.
-            where.append(
-                "(m.message_datetime, m.message_ts, m.conversation_id)"
-                " < (to_timestamp(%s), %s, %s)"
-            )
-            params.extend(
-                [float(before_thread_ts), str(before_thread_ts), before_conversation_id]
-            )
         if skip_known_errors:
             # Terminally-gone threads (deleted parent, dead channel) are never
             # retried; transient 'error' threads are, so they self-heal.
             where.append("(s.object_id IS NULL OR s.status != 'gone')")
+        held = _slack_thread_held_replies_sql("m")
         if skip_completed:
+            # A cursor at the latest reply says how far a read got, not that
+            # every reply is stored, so a thread holding fewer than its parent
+            # counts stays offered until a full read settles that count.
             where.append(
                 "("
                 "s.object_id IS NULL "
@@ -20190,18 +20235,7 @@ class PostgresWarehouse:
                 + " > "
                 + _numeric_ts("s.cursor_ts")
                 + ")"
-                ")"
-            )
-        if missing_replies_only:
-            where.append(
-                "NOT EXISTS ("
-                "SELECT 1 FROM @slack_messages AS r "
-                "WHERE r.account = m.account "
-                "AND r.team_id = m.team_id "
-                "AND r.conversation_id = m.conversation_id "
-                "AND r.thread_ts = m.message_ts "
-                "AND r.is_deleted = 0 "
-                "AND r.is_thread_reply = 1"
+                f" OR (NOT {_slack_thread_settled_sql('m', 's')} AND {held} < m.reply_count)"
                 ")"
             )
         order_by = "m.message_datetime DESC, m.message_ts DESC, m.conversation_id DESC"
@@ -20217,33 +20251,178 @@ class PostgresWarehouse:
             params.append(int(limit))
         rows = self._query(
             f"""
-            SELECT m.conversation_id, m.message_ts, m.reply_count, m.latest_reply_ts, m.message_datetime
-            FROM @slack_messages AS m
-            LEFT JOIN @slack_sync_state AS s
-              ON m.account = s.account
-             AND m.team_id = s.team_id
-             AND s.object_type = 'thread'
-             AND m.conversation_id || ':' || m.message_ts = s.object_id
-            LEFT JOIN @slack_conversations AS c
-              ON m.account = c.account
-             AND m.team_id = c.team_id
-             AND m.conversation_id = c.conversation_id
-            WHERE {" AND ".join(where)}
+            SELECT m.conversation_id, m.message_ts, m.reply_count, m.latest_reply_ts, m.message_datetime,
+                   {held} AS held_replies
+            FROM (
+                SELECT m.*
+                FROM @slack_messages AS m
+                LEFT JOIN @slack_sync_state AS s
+                  ON m.account = s.account
+                 AND m.team_id = s.team_id
+                 AND s.object_type = 'thread'
+                 AND m.conversation_id || ':' || m.message_ts = s.object_id
+                LEFT JOIN @slack_conversations AS c
+                  ON m.account = c.account
+                 AND m.team_id = c.team_id
+                 AND m.conversation_id = c.conversation_id
+                WHERE {" AND ".join(where)}
+                ORDER BY {order_by}
+                {limit_clause}
+            ) AS m
             ORDER BY {order_by}
-            {limit_clause}
             """,
             tuple(params),
         )
-        return [
-            {
-                "conversation_id": str(row[0]),
-                "thread_ts": str(row[1]),
-                "reply_count": int(row[2]),
-                "latest_reply_ts": str(row[3]),
-                "message_datetime": row[4],
-            }
-            for row in rows
+        return [_slack_thread_ref(row) for row in rows]
+
+    def load_slack_short_threads(
+        self,
+        *,
+        account: str,
+        team_id: str,
+        lanes: Sequence[str],
+        limit: int,
+        since_ts: float | None = None,
+        before_thread_ts: str | None = None,
+        before_conversation_id: str = "",
+        scan_limit: int | None = None,
+    ) -> SlackShortThreadPage:
+        """Threads holding fewer replies than their parent counts.
+
+        Holding *some* reply proves nothing: conversations.history returns a
+        reply that was also sent to the channel, so a thread nobody ever read
+        can hold exactly its broadcasts. The replies are counted instead.
+
+        One call reads one page of parents, newest first: everything since
+        ``since_ts``, or the next ``scan_limit`` below the ``before`` keyset.
+        That bound is on parents READ, not on matches, so a stretch of complete
+        threads cannot turn a call into a walk of the table. Parents come
+        index-only from slack_messages_thread_parent_walk_idx and each count is
+        an index-only probe of slack_messages_thread_replies_live_idx that
+        stops at ``reply_count``. ``last_ref`` is where the page ended, so the
+        caller can move past parents that needed nothing.
+        """
+        page_where = [
+            "m.account = %s",
+            "m.team_id = %s",
+            "m.is_deleted = 0",
+            "m.is_thread_reply = 0",
+            "m.reply_count > 0",
         ]
+        params: list[Any] = [account, team_id]
+        if since_ts is not None:
+            page_where.append("m.message_datetime >= to_timestamp(%s)")
+            params.append(since_ts)
+        if before_thread_ts:
+            page_where.append(
+                "(m.message_datetime, m.message_ts, m.conversation_id) < (to_timestamp(%s), %s, %s)"
+            )
+            params.extend([float(before_thread_ts), str(before_thread_ts), before_conversation_id])
+        scan_clause = ""
+        if scan_limit is not None:
+            scan_clause = "LIMIT %s"
+            params.append(int(scan_limit))
+        params.append(int(limit))
+        newest = "message_datetime DESC, message_ts DESC, conversation_id DESC"
+        lane_sql = " OR ".join(f"({SLACK_THREAD_BACKFILL_LANES[lane]})" for lane in lanes)
+        rows = self._query(
+            f"""
+            WITH page AS MATERIALIZED (
+                SELECT m.account, m.team_id, m.conversation_id, m.message_ts,
+                       m.message_datetime, m.reply_count, m.latest_reply_ts
+                FROM @slack_messages AS m
+                WHERE {" AND ".join(page_where)}
+                ORDER BY m.message_datetime DESC, m.message_ts DESC, m.conversation_id DESC
+                {scan_clause}
+            ),
+            page_end AS (
+                SELECT message_ts, conversation_id
+                FROM page
+                ORDER BY message_datetime, message_ts, conversation_id
+                LIMIT 1
+            ),
+            -- Materialized so the lane is chosen before any reply is counted:
+            -- left to itself the planner counts every parent on the page first.
+            in_lane AS MATERIALIZED (
+                SELECT p.*, c.is_archived, CASE WHEN {_SLACK_MEMBER_SQL} THEN 0 ELSE 1 END AS member_rank
+                FROM page AS p
+                JOIN @slack_conversations AS c
+                  ON c.account = p.account AND c.team_id = p.team_id AND c.conversation_id = p.conversation_id
+                WHERE {lane_sql}
+            ),
+            counted AS MATERIALIZED (
+                SELECT p.*, {_slack_thread_held_replies_sql("p")} AS held_replies
+                FROM in_lane AS p
+            ),
+            candidate AS (
+                SELECT m.*
+                FROM counted AS m
+                LEFT JOIN @slack_sync_state AS s
+                  ON s.account = m.account AND s.team_id = m.team_id
+                 AND s.object_type = 'thread'
+                 AND s.object_id = m.conversation_id || ':' || m.message_ts
+                WHERE m.held_replies < m.reply_count
+                  AND COALESCE(s.status, '') != 'gone'
+                  AND NOT COALESCE({_slack_thread_settled_sql("m", "s")}, false)
+                  -- An archived conversation Slack no longer serves answers every
+                  -- thread the same way; one refusal is enough. A live one is
+                  -- one Slack listed again, so its old verdict does not hold.
+                  AND NOT (m.is_archived = 1 AND EXISTS (
+                      SELECT 1 FROM @slack_sync_state AS v
+                      WHERE v.account = m.account AND v.team_id = m.team_id
+                        AND v.object_type = 'conversation'
+                        AND v.object_id = m.conversation_id AND v.status = 'gone'))
+                ORDER BY member_rank, {newest}
+                LIMIT %s
+            )
+            SELECT x.conversation_id, x.message_ts, x.reply_count, x.latest_reply_ts,
+                   x.message_datetime, x.held_replies,
+                   (SELECT count(*) FROM page), e.message_ts, e.conversation_id
+            FROM page_end AS e
+            LEFT JOIN candidate AS x ON true
+            ORDER BY x.member_rank, x.message_datetime DESC, x.message_ts DESC, x.conversation_id DESC
+            """,
+            tuple(params),
+        )
+        if not rows:
+            return SlackShortThreadPage(refs=[], scanned=0, last_ref=None)
+        return SlackShortThreadPage(
+            refs=[_slack_thread_ref(row) for row in rows if row[0] is not None],
+            scanned=int(rows[0][6]),
+            last_ref={"thread_ts": str(rows[0][7]), "conversation_id": str(rows[0][8])},
+        )
+
+    def advance_slack_thread_parents(
+        self, *, account: str, team_id: str, conversation_id: str, parents: Sequence[Mapping[str, Any]]
+    ) -> None:
+        """Raise stored parents to the counts a broadcast reply's ``root`` reports.
+
+        conversations.history returns a thread's parent only while the parent
+        itself is inside the polled window, so a reply to an older thread left
+        the stored reply_count where it was and the thread read as complete. A
+        broadcast reply carries its parent's current count. Only a later
+        latest_reply counts as news, and nothing else on the row changes.
+        """
+        values = [
+            (str(parent["ts"]), int(parent["reply_count"]), str(parent["latest_reply"]))
+            for parent in parents
+        ]
+        if not values:
+            return
+        self._command(
+            f"""
+            UPDATE @slack_messages AS m
+               SET reply_count = v.reply_count,
+                   latest_reply_ts = v.latest_reply_ts,
+                   is_thread_parent = 1
+              FROM unnest(%s::text[], %s::bigint[], %s::text[]) AS v(message_ts, reply_count, latest_reply_ts)
+             WHERE m.account = %s AND m.team_id = %s AND m.conversation_id = %s
+               AND m.message_ts = v.message_ts
+               AND m.is_deleted = 0 AND m.is_thread_reply = 0
+               AND {_numeric_ts("v.latest_reply_ts")} > {_numeric_ts("m.latest_reply_ts")}
+            """,
+            ([v[0] for v in values], [v[1] for v in values], [v[2] for v in values], account, team_id, conversation_id),
+        )
 
     def load_slack_read_state_candidate_payloads(
         self,
@@ -21343,12 +21522,22 @@ class PostgresWarehouse:
         error: str,
         updated_at: datetime,
         sync_version: int,
+        settled: tuple[int, str] | None = None,
     ) -> None:
-        self._insert(
-            "slack_sync_state",
-            [(account, team_id, object_type, object_id, cursor_ts, last_sync_type, status, error, updated_at, int(sync_version))],
-            SLACK_SYNC_STATE_COLUMNS,
+        """Upsert one sync-state row.
+
+        ``settled`` is a thread's (reply_count, latest_reply) as of a read to
+        its end; every other write leaves the stored pair alone, so only the
+        thread stages depend on those columns existing.
+        """
+        row: tuple[Any, ...] = (
+            account, team_id, object_type, object_id, cursor_ts, last_sync_type, status, error, updated_at, int(sync_version)
         )
+        columns = SLACK_SYNC_STATE_COLUMNS
+        if settled is not None:
+            row += (int(settled[0]), str(settled[1]))
+            columns += SLACK_THREAD_SETTLED_COLUMNS
+        self._insert("slack_sync_state", [row], columns)
 
     def refresh_slack_account_state_items(
         self, *, account: str, team_id: str, synced_at: datetime
