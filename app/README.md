@@ -216,6 +216,8 @@ that `pdw login --bootstrap` redeems for an `agent` token, which reaches
 
 A connected MCP server that offers no tools is in `connections_without_tools`
 (`name`, `status`, `message`) beside `data`; the key is absent when there is none.
+A connected tool whose visibility leaves out the model is not listed, and a connected
+tool's result carries no `_meta` but its `ui` part.
 
 `POST /api/tools/{name}` — invoke a tool. Request body is the raw tool input
 JSON (same shape MCP uses); response wraps the tool's output in `data`:
@@ -251,6 +253,7 @@ curl -sS https://your-host/api/tools/sql \
 | 401    | _(plain text)_       | Missing/invalid `Authorization: Bearer <name>:<token>` header        |
 | 404    | `tool_not_found`     | Unknown tool name, or unknown path under `/api`                      |
 | 400    | `invalid_input`      | Request body or proposal fails the tool's input validation           |
+| 400    | `card_only_tool`     | A connected tool that its server offers to its card, not the model   |
 | 405    | `method_not_allowed` | Wrong HTTP method (POST on `/api/tools`, GET on `/api/tools/{name}`) |
 | 502    | `tool_error`         | Tool infrastructure failed unexpectedly (e.g. Postgres unreachable)  |
 | 500    | `schema_error`       | Server-side schema derivation bug                                    |

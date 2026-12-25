@@ -113,7 +113,8 @@ type Registry struct {
 }
 
 // ToollessConnection is a connected upstream MCP server the caller may use that
-// offers no tools, so no <connection>__<tool> name mentions it.
+// offers the model no tools, so no <connection>__<tool> name the model is
+// shown mentions it.
 type ToollessConnection struct {
 	Name   string
 	Status string

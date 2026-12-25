@@ -33,8 +33,8 @@ have not appeared.
 A connected tool with an MCP Apps view (`_meta.ui.resourceUri`) is also listed under its
 own `<connection>__<tool>` name, so a host that renders MCP Apps (T3 Code) shows its view;
 its `ui://` view is served as `ui://connections/<connection>/...` to the clients the
-connection is shared with. A tool marked app-only (`_meta.ui.visibility: ["app"]`) is listed
-there for the view to call, not the model.
+connection is shared with. A tool whose `_meta.ui.visibility` leaves out `model` (app-only:
+`["app"]`) is listed there for the view to call, not the model.
 {{end}}
 **A connected server's views run with this session's access.** The host forwards a view's
 tool calls over the same MCP session, so a view can call any PDW tool the session can

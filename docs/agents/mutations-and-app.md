@@ -530,9 +530,10 @@ capability.
     `inline_url`) means no frame; a frame the host never loads (8 s) falls back to the review
     link. Polling still shows a decision made on the review page.
 - **Proxied views** (`app/internal/mcpproxy/apps.go`): discovery keeps each upstream tool's
-  `_meta` and the upstream's `ui://` resources. A tool with a view or app visibility is listed on
-  MCP under `<connection>__<tool>`, beside `connections`/`connection_call`, because a host renders
-  a view only for a tool in `tools/list`. Views are `ui://connections/<connection>/<upstream path>`,
+  `_meta` and the upstream's `ui://` resources. A tool with a view, app visibility, or a
+  visibility that leaves out `model` is listed on MCP under `<connection>__<tool>`, beside
+  `connections`/`connection_call`, because a host renders a view only for a tool in
+  `tools/list`. Views are `ui://connections/<connection>/<upstream path>`,
   listed and read only for clients the connection is shared with, and only for URIs the
   connection declared. The read keeps `mimeType` (matched however it is spelled) and `_meta.ui`
   (CSP, permissions, prefersBorder). It also puts a small script first in the view's `<head>`

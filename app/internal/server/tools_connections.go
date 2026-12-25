@@ -28,11 +28,11 @@ import (
 // reach a connected tool (C9), and production never set it.
 
 // The one exception is a tool that declares an MCP Apps view
-// (_meta.ui.resourceUri) or app visibility (_meta.ui.visibility): an MCP Apps
-// host renders a view only for a tool it finds in tools/list, and forwards a
-// view's own tools/call by name, so those tools are also listed under their
-// <connection>__<tool> name, with their _meta kept and the view URI
-// namespaced (mcpproxy/apps.go).
+// (_meta.ui.resourceUri), app visibility (_meta.ui.visibility) or a visibility
+// that leaves out the model: an MCP Apps host renders a view only for a tool
+// it finds in tools/list, and forwards a view's own tools/call by name, so
+// those tools are also listed under their <connection>__<tool> name, with
+// their _meta kept and the view URI namespaced (mcpproxy/apps.go).
 //
 // What an upstream marks for its card only stays off every other way to it. A
 // tool whose visibility leaves out the model (["app"]) is on direct MCP, where
