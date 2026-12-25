@@ -27,6 +27,20 @@ func TestToolUIFromMetaReadsTheNestedAndTheLegacyKey(t *testing.T) {
 	if _, ok := ToolUIFromMeta(decodeMeta(t, `{"other":1}`)); ok {
 		t.Fatal("a tool without _meta.ui declared a view")
 	}
+	// A list that names no one is not a list left out.
+	for raw, model := range map[string]bool{
+		`{"ui":{"resourceUri":"ui://board/view"}}`:                   true,
+		`{"ui":{"resourceUri":"ui://board/view","visibility":null}}`: true,
+		`{"ui":{"visibility":["model"]}}`:                            true, `{"ui":{"visibility":["model","app"]}}`: true,
+		`{"ui":{"visibility":["app"]}}`: false, `{"ui":{"visibility":["other"]}}`: false, `{"ui":{"visibility":[]}}`: false,
+	} {
+		if ui, ok := ToolUIFromMeta(decodeMeta(t, raw)); !ok || ui.ModelVisible() != model {
+			t.Errorf("%s: ModelVisible = %v ok=%v", raw, ui.ModelVisible(), ok)
+		}
+	}
+	if ui, ok := ToolUIFromMeta(map[string]any{"ui": map[string]any{"visibility": []string{}}}); !ok || ui.ModelVisible() || ui.AppVisible() {
+		t.Errorf("typed empty visibility = %+v ok=%v", ui, ok)
+	}
 	if _, ok := ToolUIFromMeta(nil); ok {
 		t.Fatal("nil meta declared a view")
 	}
@@ -123,6 +137,8 @@ func TestCardOnlyIsAVisibilityThatLeavesOutTheModel(t *testing.T) {
 		"model":            {declaredTool{ToolUI{Visibility: []string{"model"}}, true}, false},
 		"model and app":    {declaredTool{ToolUI{Visibility: []string{"model", "app"}}, true}, false},
 		"app":              {declaredTool{ToolUI{Visibility: []string{"app"}}, true}, true},
+		"other":            {declaredTool{ToolUI{Visibility: []string{"other"}}, true}, true},
+		"empty":            {declaredTool{ToolUI{Visibility: []string{}}, true}, true},
 	} {
 		if got := CardOnly(c.tool); got != c.want {
 			t.Errorf("%s: CardOnly = %v", name, got)

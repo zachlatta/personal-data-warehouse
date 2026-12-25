@@ -80,6 +80,8 @@ func (u *exampleUpstream) server() *mcp.Server {
 		return &mcp.CallToolResult{Meta: mcp.Meta{"example/private": cardSecret}, Content: []mcp.Content{&mcp.TextContent{Text: "hello"}}}
 	})
 	add("for_card", visible("app"), ok)
+	add("for_other", mcp.Meta{"ui": map[string]any{"visibility": []any{"other"}}}, ok)
+	add("for_no_one", mcp.Meta{"ui": map[string]any{"visibility": []any{}}}, ok)
 	return server
 }
 
@@ -140,7 +142,7 @@ func exampleSurfaces(t *testing.T) (*exampleUpstream, *mcp.ClientSession, *httpt
 	return upstream, connectMCP(t, registry), apiServer
 }
 
-func httpToolCall(t *testing.T, srv *httptest.Server, name string) (int, json.RawMessage, string) {
+func httpToolCall(t *testing.T, srv *httptest.Server, name string) (status int, data json.RawMessage, code, message string) {
 	t.Helper()
 	resp, err := srv.Client().Post(srv.URL+"/api/tools/"+name, "application/json", strings.NewReader(`{}`))
 	if err != nil {
@@ -150,12 +152,12 @@ func httpToolCall(t *testing.T, srv *httptest.Server, name string) (int, json.Ra
 	raw, _ := io.ReadAll(resp.Body)
 	var body struct {
 		Data  json.RawMessage `json:"data"`
-		Error struct{ Message string }
+		Error struct{ Code, Message string }
 	}
 	if err := json.Unmarshal(raw, &body); err != nil {
 		t.Fatalf("%s: %s", name, raw)
 	}
-	return resp.StatusCode, body.Data, body.Error.Message
+	return resp.StatusCode, body.Data, body.Error.Code, body.Error.Message
 }
 
 func sameJSON(t *testing.T, where string, got json.RawMessage, want string) {
@@ -184,7 +186,7 @@ func TestOnlyDirectMCPCarriesWhatAnUpstreamMarksForItsCard(t *testing.T) {
 		"fails":        body(`,"isError":true`),
 		"only_private": `{"content":[{"type":"text","text":"hello"}]}`,
 	} {
-		status, data, message := httpToolCall(t, srv, "example_conn__"+name)
+		status, data, _, message := httpToolCall(t, srv, "example_conn__"+name)
 		if status != http.StatusOK {
 			t.Fatalf("HTTP %s: %d %s", name, status, message)
 		}
@@ -236,15 +238,18 @@ func TestACardOnlyToolIsListedAndCallableOnlyOnDirectMCP(t *testing.T) {
 			t.Errorf("%s is for the model and is not listed", name)
 		}
 	}
-	if strings.Contains(listed, "for_card") || strings.Contains(string(raw), "for_card") || strings.Contains(string(raw), "cards_conn__refresh") {
-		t.Error("a card-only tool is listed for the model")
+	refused := []string{"example_conn__for_card", "example_conn__for_other", "example_conn__for_no_one", "cards_conn__refresh"}
+	for _, name := range refused {
+		if strings.Contains(listed, name) || strings.Contains(string(raw), name) {
+			t.Errorf("%s is listed for the model", name)
+		}
 	}
 	if !strings.Contains(string(raw), `{"name":"cards_conn"`) {
 		t.Error("a connection whose tools are all for its card is missing from GET /api/tools")
 	}
 
 	const refusal = "for the connected server's card only"
-	for _, name := range []string{"example_conn__for_card", "cards_conn__refresh"} {
+	for _, name := range refused {
 		if text, isError := connections(map[string]any{"tool": name}); !isError || !strings.Contains(text, refusal) {
 			t.Errorf("connections %s: %s", name, text)
 		}
@@ -256,8 +261,8 @@ func TestACardOnlyToolIsListedAndCallableOnlyOnDirectMCP(t *testing.T) {
 		} else if !strings.Contains(err.Error(), refusal) {
 			t.Errorf("connection_call %s: %v", name, err)
 		}
-		if status, _, message := httpToolCall(t, srv, name); status != http.StatusBadRequest || !strings.Contains(message, refusal) {
-			t.Errorf("HTTP %s: %d %q", name, status, message)
+		if status, _, code, message := httpToolCall(t, srv, name); status != http.StatusBadRequest || code != "card_only_tool" || !strings.Contains(message, refusal) {
+			t.Errorf("HTTP %s: %d %s %q", name, status, code, message)
 		}
 	}
 	if calls := upstream.called(); len(calls) != 0 {
@@ -265,13 +270,16 @@ func TestACardOnlyToolIsListedAndCallableOnlyOnDirectMCP(t *testing.T) {
 	}
 
 	names := toolNames(t, session)
-	if names["example_conn__for_card"] == nil || names["cards_conn__refresh"] == nil {
-		t.Fatal("a card-only tool is missing from direct MCP")
+	for _, name := range refused {
+		if names[name] == nil {
+			t.Errorf("%s is missing from direct MCP", name)
+			continue
+		}
+		if result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: map[string]any{}}); err != nil || result.IsError {
+			t.Errorf("direct call %s: %v %+v", name, err, result)
+		}
 	}
-	if result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "example_conn__for_card", Arguments: map[string]any{}}); err != nil || result.IsError {
-		t.Fatalf("direct call: %v %+v", err, result)
-	}
-	if calls := upstream.called(); len(calls) != 1 || calls[0] != "for_card" {
+	if calls := upstream.called(); !slices.Equal(calls, []string{"for_card", "for_other", "for_no_one"}) {
 		t.Fatalf("upstream calls = %v", calls)
 	}
 }

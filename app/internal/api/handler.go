@@ -139,6 +139,11 @@ func (h *handler) handleToolCall(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid_input", invalidInput.Message)
 			return
 		}
+		var cardOnly *mcpapps.CardOnlyError
+		if errors.As(callErr, &cardOnly) {
+			writeError(w, http.StatusBadRequest, "card_only_tool", cardOnly.Error())
+			return
+		}
 		var syntaxErr *json.SyntaxError
 		var typeErr *json.UnmarshalTypeError
 		if errors.As(callErr, &syntaxErr) || errors.As(callErr, &typeErr) {

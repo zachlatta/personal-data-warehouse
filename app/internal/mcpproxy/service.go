@@ -354,7 +354,7 @@ var upstreamCallBudget = 60 * time.Second
 // is the host that keeps both from the model, uses call instead.
 func (t *proxyTool) Invoke(ctx context.Context, input json.RawMessage) (any, bool, error) {
 	if mcpapps.CardOnly(t) {
-		return nil, true, &tool.InvalidInputError{Message: mcpapps.CardOnlyMessage(t.Name())}
+		return nil, true, &mcpapps.CardOnlyError{Tool: t.Name()}
 	}
 	result, err := t.call(ctx, input)
 	if err != nil {

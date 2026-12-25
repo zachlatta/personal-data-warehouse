@@ -42,8 +42,8 @@ const (
 // ToolUI is a tool's _meta.ui: which view renders its calls and who may call it.
 type ToolUI struct {
 	ResourceURI string
-	// Visibility is empty when the tool did not say, which the extension
-	// reads as both the model and the app.
+	// Visibility is nil when the tool did not say, which the extension reads
+	// as both the model and the app. An empty list is the tool saying neither.
 	Visibility []string
 }
 
@@ -54,29 +54,30 @@ func ToolUIFromMeta(meta map[string]any) (ToolUI, bool) {
 	if nested, isMap := meta["ui"].(map[string]any); isMap {
 		ui.ResourceURI, _ = nested["resourceUri"].(string)
 		if raw, isList := nested["visibility"].([]any); isList {
+			ui.Visibility = make([]string, 0, len(raw))
 			for _, value := range raw {
 				if s, isString := value.(string); isString {
 					ui.Visibility = append(ui.Visibility, s)
 				}
 			}
 		} else if list, isStrings := nested["visibility"].([]string); isStrings {
-			ui.Visibility = append(ui.Visibility, list...)
+			ui.Visibility = append([]string{}, list...)
 		}
 	}
 	if ui.ResourceURI == "" {
 		ui.ResourceURI, _ = meta[legacyResourceURIKey].(string)
 	}
-	return ui, ui.ResourceURI != "" || len(ui.Visibility) > 0
+	return ui, ui.ResourceURI != "" || ui.Visibility != nil
 }
 
 // ModelVisible reports whether the host shows the tool to the model.
 func (u ToolUI) ModelVisible() bool {
-	return len(u.Visibility) == 0 || slices.Contains(u.Visibility, VisibilityModel)
+	return u.Visibility == nil || slices.Contains(u.Visibility, VisibilityModel)
 }
 
 // AppVisible reports whether an app view may call the tool.
 func (u ToolUI) AppVisible() bool {
-	return len(u.Visibility) == 0 || slices.Contains(u.Visibility, VisibilityApp)
+	return u.Visibility == nil || slices.Contains(u.Visibility, VisibilityApp)
 }
 
 // ToolMeta builds the _meta a tool carries to name its view. visibility may be
@@ -182,7 +183,10 @@ func CardOnly(t any) bool {
 	return declared && !ui.ModelVisible()
 }
 
-// CardOnlyMessage is the refusal for a call or lookup of a CardOnly tool.
-func CardOnlyMessage(name string) string {
-	return name + " is for the connected server's card only: the card calls it, the model cannot"
+// CardOnlyError refuses a call or lookup of a CardOnly tool. It is not an
+// input mistake: no arguments make the call work.
+type CardOnlyError struct{ Tool string }
+
+func (e *CardOnlyError) Error() string {
+	return e.Tool + " is for the connected server's card only: the card calls it, the model cannot"
 }

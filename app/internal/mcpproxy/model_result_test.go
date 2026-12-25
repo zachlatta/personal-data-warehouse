@@ -9,7 +9,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/zachlatta/personal-data-warehouse/app/internal/tool"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/mcpapps"
 )
 
 // Every content type the SDK decodes, each with a private _meta key beside ui.
@@ -66,8 +66,8 @@ func TestInvokeRefusesACardOnlyToolBeforeTheUpstream(t *testing.T) {
 			}
 			continue
 		}
-		var invalid *tool.InvalidInputError
-		if !errors.As(err, &invalid) || !strings.Contains(invalid.Message, "card only") {
+		var cardOnly *mcpapps.CardOnlyError
+		if !errors.As(err, &cardOnly) || cardOnly.Tool != tl.Name() {
 			t.Errorf("card-only tool: %v", err)
 		}
 	}

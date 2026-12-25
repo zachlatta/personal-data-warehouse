@@ -49,8 +49,9 @@ func isConnectionTool(t tool.Tool) bool {
 	return strings.Contains(t.Name(), "__")
 }
 
-// hasAppUI reports whether a proxied tool declares an MCP Apps view or
-// visibility, which lists it on MCP under its own name.
+// hasAppUI reports whether a proxied tool declares an MCP Apps view, app
+// visibility, or a visibility that leaves out the model. Any of these lists it
+// on MCP under its own name; the last is listed nowhere else.
 func hasAppUI(t tool.Tool) bool {
 	app, ok := t.(interface {
 		AppUI() (mcpapps.ToolUI, bool)
@@ -59,7 +60,7 @@ func hasAppUI(t tool.Tool) bool {
 		return false
 	}
 	ui, declared := app.AppUI()
-	return declared && (ui.ResourceURI != "" || slices.Contains(ui.Visibility, mcpapps.VisibilityApp))
+	return declared && (ui.ResourceURI != "" || slices.Contains(ui.Visibility, mcpapps.VisibilityApp) || !ui.ModelVisible())
 }
 
 type connectionsInput struct {
@@ -149,7 +150,7 @@ func connectionTools(proxied []tool.Tool, toolless []tool.ToollessConnection) []
 		Handle: func(_ context.Context, in connectionsInput) (connectionsOutput, error) {
 			if name := strings.TrimSpace(in.Tool); name != "" {
 				if cardOnly[name] {
-					return connectionsOutput{Error: mcpapps.CardOnlyMessage(name)}, nil
+					return connectionsOutput{Error: (&mcpapps.CardOnlyError{Tool: name}).Error()}, nil
 				}
 				t, ok := byName[name]
 				if conn, _, _ := strings.Cut(name, "__"); !ok && notes[conn] != "" {
@@ -198,7 +199,7 @@ func connectionTools(proxied []tool.Tool, toolless []tool.ToollessConnection) []
 		Handle: func(ctx context.Context, in connectionCallInput) (connectionCallOutput, error) {
 			name := strings.TrimSpace(in.Tool)
 			if cardOnly[name] {
-				return connectionCallOutput{}, &tool.InvalidInputError{Message: mcpapps.CardOnlyMessage(name)}
+				return connectionCallOutput{}, &mcpapps.CardOnlyError{Tool: name}
 			}
 			t, ok := byName[name]
 			if conn, _, _ := strings.Cut(name, "__"); !ok && notes[conn] != "" {
