@@ -53,6 +53,9 @@ type Typed[I any, O any] struct {
 	// MetaField is the tool's MCP _meta, e.g. the MCP Apps view that renders
 	// its calls (mcpapps.ToolMeta). The CLI/HTTP surface does not carry it.
 	MetaField mcp.Meta
+	// ReadOnlyHint lists the tool with the MCP annotation readOnlyHint: true. A
+	// tool without it is listed with no annotations at all.
+	ReadOnlyHint bool
 	// SuppressLogOutput prevents the tool's output from being written to logs
 	// on either MCP or HTTP/CLI surfaces (used for secret-bearing responses).
 	SuppressLogOutput bool
@@ -63,6 +66,13 @@ func (t *Typed[I, O]) Title() string       { return t.TitleStr }
 func (t *Typed[I, O]) Description() string { return t.DescriptionStr }
 func (t *Typed[I, O]) Surfaces() Surface   { return t.SurfacesField }
 func (t *Typed[I, O]) LogOutput() bool     { return !t.SuppressLogOutput }
+
+func (t *Typed[I, O]) annotations() *mcp.ToolAnnotations {
+	if !t.ReadOnlyHint {
+		return nil
+	}
+	return &mcp.ToolAnnotations{ReadOnlyHint: true}
+}
 
 func (t *Typed[I, O]) InputSchema() (*jsonschema.Schema, error) {
 	var zero I
@@ -151,6 +161,7 @@ func (t *Typed[I, O]) RegisterMCP(server *mcp.Server, hooks Hooks) {
 		Title:       t.TitleStr,
 		Description: t.DescriptionStr,
 		Meta:        t.MetaField,
+		Annotations: t.annotations(),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input I) (*mcp.CallToolResult, any, error) {
 		return t.mcpCallToolResult(ctx, input, hooks), nil, nil
 	})
@@ -171,6 +182,7 @@ func (t *Typed[I, O]) registerNormalizingMCP(server *mcp.Server, hooks Hooks) {
 		Description: t.DescriptionStr,
 		InputSchema: inputSchema,
 		Meta:        t.MetaField,
+		Annotations: t.annotations(),
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		input := req.Params.Arguments
 		var err error
