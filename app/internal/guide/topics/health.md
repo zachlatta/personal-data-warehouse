@@ -47,11 +47,11 @@ is NULL for it.
 | --- | --- |
 | `base_whoop_private.heart_rate_samples` | one series at one grain: a reading every six seconds, every hour of every day (~14,400 rows/day) |
 | `marts_health.workout_heart_rate_samples` | each heart-rate series joined to each workout's bounds, keyed `workout_id`, with `elapsed_seconds`; `source = 'whoop_cloud'` (6 s) or `source = 'openwhoop'` (1 Hz, `rr_intervals_ms`) |
-| `base_whoop_private.sleep_events` | the hypnogram: one row per LIGHT / REM / SWS / WAKE / LATENCY / DISTURBANCES stage |
+| `base_whoop_private.sleep_events` | the hypnogram: one row per LIGHT / REM / SWS / WAKE / LATENCY / DISTURBANCES stage, naps included; join `activity_id` to `base_whoop.sleeps.sleep_id` (the private `sleeps` has no naps) |
 | `base_whoop_private.journal_entries` | the journal answers (on the timeline, `whoop_private`, priority `self`) |
 | `base_whoop_private.cycles`, `.sleeps`, `.recoveries`, `.workouts` | high-resolution copies: strain components, sleep debt, HRV/RHR components, zone durations, GPS summary |
 | `base_whoop_private.sports` | the sport catalog resolving a workout's `sport_id` |
-| `base_whoop_private.documents` | raw `jsonb` UI payloads keyed `(kind, doc_key)`, behind the views below: `trend` (`<metric>:<YYYY-MM>`), `'stress'`, `cardio_details`, `strength_workout` (per workout; `{}` = nothing logged), `strength_prs`, `health_tab` and `weekly_plan` (one per day), `sleep_deep_dive`, `strain_deep_dive`, `behavior_impact`, `health_monitor`, and the raw screens behind Healthspan, labs and coach |
+| `base_whoop_private.documents` | raw `jsonb` UI payloads keyed `(kind, doc_key)`, behind the views below: `trend` (`<metric>:<YYYY-MM>`), `'stress'`, `cardio_details`, `strength_workout` (per workout; `{}` = nothing logged), `strength_prs`, `health_tab` and `weekly_plan` (one per day), `sleep_deep_dive`, `strain_deep_dive`, `behavior_impact`, `health_monitor`, `'coach_context'` (what WHOOP's coach remembers, one per day, no view), and the raw screens behind Healthspan, labs and coach |
 
 Read these screens through their views, not the JSON:
 

@@ -171,7 +171,8 @@ one is worth re-checking if the payload is ever restyled:
 
 ### Which trends are worth storing, and which only look like it
 
-The 400 from an invalid `graphKey` enumerates every valid name (36 at first, **37** on 2026-12-24). Most are not worth
+The 400 from an invalid `graphKey` enumerates every valid name (36 at first, **37** on
+2026-12-24). Most are not worth
 collecting: `DAY_STRAIN`, `RECOVERY`, `HRV`, `RHR`, `RESPIRATORY_RATE`,
 `SLEEP_PERFORMANCE`, `SLEEP_EFFICIENCY`, `TIME_IN_BED` and `AVERAGE_HR` are already
 per-cycle columns, and `SLEEP_DEBT_POST` / `SLEEP_CONSISTENCY` are literally
@@ -259,7 +260,6 @@ the 0-3 scale). Every minute that is also in `stress_samples` has the same value
 Compare in UTC, because a graph's clock labels keep one offset across a trip or clock change.
 What it does have is about 4 minutes a night that `stress_samples` lacks, at the seam
 between two daily `stress` documents. The heart-rate graph beside it is one point a minute.
-
 
 ### Healthspan, labs and the coach
 

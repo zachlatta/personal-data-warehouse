@@ -1622,6 +1622,25 @@ def test_naps_only_the_public_feed_has_get_their_hypnogram_once(monkeypatch) -> 
 # -------------------------------------------------------- trend backfill ----
 
 
+def test_a_failing_old_chart_does_not_cost_the_daily_snapshots(monkeypatch) -> None:
+    """WHOOP serves no past copy of a snapshot, but an old chart can be asked for again."""
+
+    class Client(FakeWhoopPrivateClient):
+        def trend(self, *, metric, end_date):
+            if end_date != NOW.date().isoformat():
+                raise WhoopPrivateApiError("HTTP 500")
+            return super().trend(metric=metric, end_date=end_date)
+
+    warehouse = FakeWhoopPrivateWarehouse(session=_session_row(), earliest_cycle_day=date(2025, 7, 15))
+
+    with pytest.raises(RuntimeError, match="documents"):
+        _run(monkeypatch, warehouse=warehouse, client=Client())
+
+    assert {"behavior_impact_summary", "heart_rate_zones", "coach_context"} <= {
+        row["kind"] for row in warehouse.documents
+    }
+
+
 def _stored_trend(metric: str, month: str) -> dict:
     return {"account": ACCOUNT, "kind": "trend", "doc_key": f"{metric}:{month}", "raw_json": {}, "synced_at": NOW}
 

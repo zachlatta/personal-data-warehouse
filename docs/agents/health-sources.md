@@ -135,7 +135,7 @@ ORDER BY started_at DESC LIMIT 50;
 | `base_whoop_private.heart_rate_samples` | continuous heart rate at 6s, every hour of every day (`step` 6/60/600 are the only values the API accepts; 6 is the only one stored) |
 | `marts_health.workout_heart_rate_samples` | that same series (`source = 'whoop_cloud'`) and OpenWhoop's 1 Hz series (`'openwhoop'`) joined to each workout's own bounds, with `elapsed_seconds` |
 | `marts_health.heart_rate_samples` | both heart-rate series, one row per reading per `source`, never merged (see [OpenWhoop](#openwhoop-the-phones-own-strap-readings-a-third-source)) |
-| `base_whoop_private.sleep_events` | the hypnogram: one row per LIGHT / REM / SWS / DISTURBANCES stage |
+| `base_whoop_private.sleep_events` | the hypnogram: one row per LIGHT / REM / SWS / DISTURBANCES stage. A nap's `activity_id` is in `base_whoop.sleeps` only |
 | `base_whoop_private.journal_entries` | the journal answers Zach typed (timeline adapter `whoop_private_journal`) |
 | `base_whoop_private.healthspan_weeks` | one row per weekly Healthspan update: WHOOP Age, chronological age, Pace of Aging (adapter `whoop_private_healthspan`) |
 | `base_whoop_private.healthspan_contributors` | per week, each contributor's 6-month and 30-day value, years of impact, range bar, younger threshold and WHOOP's guidance |
@@ -178,7 +178,7 @@ first cycle (2025-10-23) with 306 days of each kind stored in a 75 MB table.
 **Added 2026-12-24**, after an audit of everything WHOOP's cloud serves (results and dead
 ends in [`docs/whoop-private-api.md`](../whoop-private-api.md#what-else-was-tested-on-2026-12-24)):
 
-- Three daily snapshots, stored last so a retired endpoint costs no other document:
+- Three daily snapshots, stored after the older kinds so a retired endpoint costs none of them:
   `behavior_impact_summary`, `heart_rate_zones` and `coach_context` (what WHOOP's coach
   remembers; raw only). WHOOP serves no past copy, so their history starts here.
 - `nap_sleep_events`: the stages of naps that only the public feed has, written to
