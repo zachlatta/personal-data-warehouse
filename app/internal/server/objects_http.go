@@ -3,13 +3,13 @@ package server
 import (
 	"errors"
 	"log/slog"
-	"mime"
 	"net/http"
 	"strconv"
 	"strings"
 
 	pdwauth "github.com/zachlatta/personal-data-warehouse/app/internal/auth"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/objectstore"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/pageheaders"
 )
 
 const objectsPathPrefix = "/objects/"
@@ -23,8 +23,13 @@ const objectsPathPrefix = "/objects/"
 // store from driveStores (for google_drive_source files, which live in the
 // user's own Drive across multiple accounts). The account is bound into the
 // signature, so it cannot be swapped to read another account's files.
+//
+// The file is served as a file, not as a page of the app: passive types may
+// show in the browser, every other type downloads (pageheaders.SetStoredFile).
 func objectDownloadHandler(store objectstore.ObjectStore, driveStores map[string]objectstore.ObjectStore, signer *pdwauth.Service, maxBytes int64, logger *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Every reply here, an error included, is sandboxed.
+		w.Header().Set("Content-Security-Policy", pageheaders.StoredFilePolicy)
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
@@ -97,10 +102,7 @@ func objectDownloadHandler(store objectstore.ObjectStore, driveStores map[string
 		// no-transform: these are stored originals, checked against their
 		// SHA-256. Without it Cloudflare adds its analytics script to HTML.
 		w.Header().Set("Cache-Control", "private, no-store, no-transform")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if filename != "" {
-			w.Header().Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": filename}))
-		}
+		pageheaders.SetStoredFile(w, contentType, filename)
 		if meta.SizeBytes > 0 {
 			w.Header().Set("Content-Length", strconv.FormatInt(meta.SizeBytes, 10))
 		}

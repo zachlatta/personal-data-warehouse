@@ -6,6 +6,8 @@
 // pages shown inside cards (mutations/review_inline.go and
 // mutations/approval_token_inline.go). Those set their own policy and must be
 // framable by whatever app shows the card: never call Set on them.
+//
+// A stored file is not a page either: SetStoredFile is what serves one.
 package pageheaders
 
 import (

@@ -210,7 +210,7 @@ func TestOnlyPagesGetPageHeaders(t *testing.T) {
 		{"stored object", serveObjectRequest(t, &fakeObjectStore{
 			meta:    objectstore.ObjectMetadata{StorageFileID: "FILE", ContentType: "image/png", SizeBytes: 5},
 			content: []byte("image"),
-		}, 1024, http.MethodGet, signedObjectPath("FILE", objectsTestNow.Add(time.Hour))).Result(), http.StatusOK, map[string]string{"X-Content-Type-Options": "nosniff"}},
+		}, 1024, http.MethodGet, signedObjectPath("FILE", objectsTestNow.Add(time.Hour))).Result(), http.StatusOK, map[string]string{"Content-Security-Policy": "sandbox", "X-Content-Type-Options": "nosniff"}},
 		{"avatar", func() *http.Response {
 			rec := httptest.NewRecorder()
 			writeAvatarResponse(rec, httptest.NewRequest(http.MethodGet, notificationAvatarPath, nil), "image/png", []byte("image"))

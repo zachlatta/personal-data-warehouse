@@ -699,7 +699,8 @@ than silently leaving destinations unavailable.
 File bytes are **not** copied into the warehouse: rows carry `storage_backend='google_drive_source'`
 and `storage_file_id=<Drive file id>`. The Go app's `get_object` MCP tool mints an account-aware,
 time-limited `download_url` (`/objects/{id}?account=...&exp=...&sig=...`) that streams the file
-live from the owning account's Drive. The Go app resolves each account's token from the same
+live from the owning account's Drive. Images, audio, video, PDF and plain text open in the
+browser; every other type downloads under its own name. The Go app resolves each account's token from the same
 `GOOGLE_<SLUG>_TOKEN_JSON[_B64]` / `GMAIL_<SLUG>_...` env vars the sync uses.
 
 ## Running The Sync
