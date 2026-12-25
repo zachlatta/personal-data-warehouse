@@ -195,7 +195,8 @@ have a part nothing readable measures: the audit reads "not graded" there and na
   `TestSlackFileStoreBlocksExternalAndDisallowedURLsWithZeroDownloadRequests` and a token scan.
 - **C34 — agent sessions sync from every coding agent (Claude Code, Codex, Pi, Antigravity) on every
   development host**, and from a temporary dev box before it is wiped. Muse's stored sessions are
-  kept; new ones need not sync. *Held up by* `marts_ops.source_upstream_health` and where bots ran.
+  kept, and its new ones must arrive too. *Held up by* `marts_ops.source_upstream_health`, where bots
+  ran and the `muse` row of `marts_ops.pipeline_health`.
 - **C35 — every Intelligence bot turn, on every bot and runtime, lands within 2 hours**: its
   transcript, and turn and message metadata by bot slug and turn ID. *Held up by*
   `marts_ai_conversations.bot_turns` over the last 7 days, per bot.
