@@ -487,10 +487,19 @@ func TestAnEarlierMessageOpensBeforeAndAfterAnEditInABrowser(t *testing.T) {
 			}}}}
 			c := openFramedCard(t, browsertest.Open, r)
 			var asked atomic.Int64
+			// The web page reads the request again once it has drawn what it
+			// saved. That answer waits here until the messages are open.
+			confirm := make(chan struct{})
 			pdw := c.pdw
 			c.pdw = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/thread-message") {
 					asked.Add(1)
+				}
+				if where == "web page" && r.Method == http.MethodGet && r.URL.Path == mutations.APIPath+"/requests/reply" && c.store.get("reply").Revision == 2 {
+					select {
+					case <-confirm:
+					case <-r.Context().Done():
+					}
 				}
 				pdw.ServeHTTP(w, r)
 			})
@@ -504,7 +513,8 @@ func TestAnEarlierMessageOpensBeforeAndAfterAnEditInABrowser(t *testing.T) {
 			}
 			in := func(expression string) string {
 				return "(() => { if (!location.pathname.endsWith(" + strconv.Quote(path) + ")) return false; " + frameHelpers +
-					"const mail = () => [...document.querySelectorAll('.gmsg iframe')].map((f) => f.srcdoc).join(' '); return " + expression + "; })()"
+					"const mail = () => [...document.querySelectorAll('.gmsg iframe')].map((f) => f.srcdoc).join(' ');" +
+					"const refreshing = () => /refreshing/.test(document.getElementById('stats')?.textContent); return " + expression + "; })()"
 			}
 			see := func(what, expression string) { t.Helper(); c.page.WaitForFrame(what, in(expression)) }
 			openAll := func(when string, reads int64) {
@@ -521,7 +531,15 @@ func TestAnEarlierMessageOpensBeforeAndAfterAnEditInABrowser(t *testing.T) {
 			c.page.ActInFrame("the save", in("press("+strconv.Quote(save)+")"))
 			c.page.Until("the save", func() bool { return c.store.get("reply").Revision == 2 })
 			see("the saved draft", "typed() === 'Second draft'")
+			if where == "web page" {
+				see("the request being read again", "refreshing()")
+			}
 			openAll("after the edit", 4)
+			close(confirm)
+			see("the messages still open", "!refreshing() && ['Earlier words', 'Last words', 'Quoted words'].every((words) => mail().includes(words)) && [...document.querySelectorAll('.reply-context details')].every((d) => d.open)")
+			if got := asked.Load(); got != 4 {
+				t.Errorf("%d reads of a message once the request was read again, want 4", got)
+			}
 			if got := savedText(c.store.get("reply")); got != "Second draft" {
 				t.Errorf("saved %q", got)
 			}

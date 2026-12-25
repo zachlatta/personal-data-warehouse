@@ -244,6 +244,31 @@ test("a plain-text message opens in full, with or without a preview, on the page
   }
 });
 
+test("confirming a request already on show leaves what is opened open, and a change is drawn", async () => {
+  const stats = [];
+  const { container, view } = open({ params: { id: "req-11" }, ahead: Promise.resolve(reply("req-11")), setStats: (text) => stats.push(text) });
+  await view.ready;
+  const settle = () => new Promise((done) => setTimeout(done));
+  let confirm;
+  globalThis.fetch = (url) => /thread-message/.test(url)
+    ? Promise.resolve(answer({ message: { body_html: "<p>First body</p>" } }))
+    : new Promise((done) => { confirm = (request) => done(answer({ request })); });
+  view.update({ id: "req-11" });
+  const [first] = messagesOf(container);
+  await expand(first);
+  assert.match(stats.at(-1), /refreshing/);
+  confirm(reply("req-11"));
+  await settle();
+  assert.equal(messagesOf(container)[0], first, "the same request is not drawn again");
+  assert.match(frames(first)[0], /First body/);
+  assert.doesNotMatch(stats.at(-1), /refreshing/);
+
+  view.update({ id: "req-11" });
+  confirm({ ...reply("req-11"), title: "Example email, changed" });
+  await settle();
+  assert.match(container.textContent, /Example email, changed/);
+});
+
 test("a decided reply shows its whole body at once", async () => {
   const { container, view, buttons } = open({ params: { id: "req-10" }, ahead: Promise.resolve(reply("req-10", "rejected")) });
   await view.ready;

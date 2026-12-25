@@ -305,16 +305,19 @@ async function renderDetail(root, ctx, id, alive, ahead = null) {
   const key = id + ":" + query.offset;
   if (held.key !== key) held = new HeldEdits(key);
   const cached = held.unsaved.size ? held.request : (peeked && cachedOffset === query.offset ? peeked : null);
-  if (cached) paint(cached, true); else clear(root).appendChild(h("p", "m", "loading…"));
+  let drawn = false;
+  if (cached) drawn = paint(cached, true); else clear(root).appendChild(h("p", "m", "loading…"));
   function paint(shown, refreshing) {
     try {
       paintDetail(root, ctx, shown, actions, refreshing);
+      return true;
     } catch (err) {
       console.error(err);
       clear(root).appendChild(frag(
         link(LIST_PATH, "← All requests", "back"),
         h("p", "bad", "This request could not be shown in full, so it cannot be decided here: " + errorText(err)),
       ));
+      return false;
     }
   }
   let request;
@@ -329,7 +332,9 @@ async function renderDetail(root, ctx, id, alive, ahead = null) {
   if (!alive()) return;
   cache.remember(request);
   if (held.isBehind(request)) { actions.showBehind(request.status); return; }
-  paint(request, false);
+  // Drawing the same again would close what the reader has opened meanwhile.
+  if (drawn && JSON.stringify(request) === JSON.stringify(cached)) showStats(ctx, request, false);
+  else paint(request, false);
 }
 
 // The pager under and over a page of mutations: previous, where this page
@@ -348,10 +353,15 @@ function renderPager(request) {
 
 let lastPainted = "";
 
+function showStats(ctx, request, refreshing) {
+  const total = V.requestMutationCount(request);
+  ctx.setStats(total + " mutation" + V.plural(total) + " · " + V.requestListStatus(request) + (refreshing ? " · refreshing…" : ""));
+}
+
 function paintDetail(root, ctx, request, actions, refreshing) {
   const list = Array.isArray(request.mutations) ? request.mutations : [];
   const total = V.requestMutationCount(request);
-  ctx.setStats(total + " mutation" + V.plural(total) + " · " + V.requestListStatus(request) + (refreshing ? " · refreshing…" : ""));
+  showStats(ctx, request, refreshing);
   if (!held.unsaved.size) held.revision = request.revision;
   held.request = request;
   const mine = held;
