@@ -57,7 +57,7 @@ Read these screens through their views, not the JSON:
 
 | view | what it holds |
 | --- | --- |
-| `marts_health.strength_sets` | Strength Trainer, one row per set: exercise, muscle groups, reps, `weight_kg`/`weight_lb`, volume, the workout's muscular strain; joins `workouts` on `workout_id` |
+| `marts_health.strength_sets` | Strength Trainer, one row per set: exercise, muscle groups, reps, `weight_kg`/`weight_lb`, volume, the workout's muscular and cardio strain with each one's percent share, and muscular intensity; joins `workouts` on `workout_id` |
 | `marts_health.strength_prs` | personal records per exercise, daily snapshots (`is_latest`) |
 | `marts_health.strain_targets` | Strain Coach target and optimal band per day, in strain units, beside the strain reached |
 | `marts_health.strain_contributors` | per day since the first cycle: `STEPS`, `HR_ZONES_1_3`, `HR_ZONES_4_5`, `STRENGTH_TRAINING_TIME` (hours), each with `average_30d` |

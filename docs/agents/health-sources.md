@@ -387,7 +387,9 @@ Added 2026-10-14, at Zach's request ("build 1 to 3" in the zrl-bot WHOOP thread)
   six months of points. Until then each was one row overwritten every run.
   `_rekey_whoop_private_snapshot_documents` moved the old rows onto the new keys; the labs
   `current` rows are cursors, not snapshots, and keep their key.
-- **Views over the documents**, so nobody walks the JSON: `marts_health.strength_sets`,
+- **Views over the documents**, so nobody walks the JSON: `marts_health.strength_sets`
+  (with the workout's cardio and muscular strain, their percent shares and the muscular
+  intensity; WHOOP's rest and active seconds are always 0, so they stay raw),
   `strength_prs`, `strain_targets`, `health_monitor`, `stress_days`, `stress_samples`,
   `trend_points`, `workout_routes`, `weekly_plan` and `weekly_plan_results`
   (`_ensure_whoop_document_marts_views`). Most are plain

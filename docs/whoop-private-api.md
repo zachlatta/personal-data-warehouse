@@ -251,6 +251,16 @@ from the anchor in `position_x` order (with `position_x`-based hour-jump correct
 days) reconstructs UTC `sample_at` for every point into `base_whoop_private.stress_samples`
 / `marts_health.stress_samples`.
 
+**The sleep-stress graph in `sleep_deep_dive` is the same series, not a finer one**
+(checked 2026-12-24 on every stored night). Its points are one minute apart. It holds more
+points than the sleep has minutes for two reasons: the graph covers a wider window than the
+sleep, and about one point in eleven repeats its neighbour's minute (at most 0.017 apart on
+the 0-3 scale). Every minute that is also in `stress_samples` has the same value there.
+Compare in UTC, because a graph's clock labels keep one offset across a trip or clock change.
+What it does have is about 4 minutes a night that `stress_samples` lacks, at the seam
+between two daily `stress` documents. The heart-rate graph beside it is one point a minute.
+
+
 ### Healthspan, labs and the coach
 
 Found 2026-10-11. `app.whoop.com`'s bundle has no Healthspan at all, so guessing service
@@ -326,7 +336,7 @@ accepted: a path new since 5.472.0 may be missing.
 | `/sleep-service/v1/sleep-events?activityId=` with a **public** nap id | 200 | stages of naps, which the private cycles leave out. **Collected** (`nap_sleep_events`) |
 | `/progression-service/v3/trends/{name}?endDate=<past day>` | 200 | the chart as of that day, so old months can be read. **Backfilled** |
 | `/behavior-impact-service/v2/impact/details/{uuid}` | 200 | one behavior's card again plus advice text |
-| `/core-details-bff/v2/sleep-details/{id}` | 200 | ~590 KB of screen: heart rate about every 50 s and stage bars. Coarser than what is stored |
+| `/core-details-bff/v2/sleep-details/{id}` | 200 | ~590 KB of screen: a heart-rate graph and stage bars, both coarser than what is stored |
 | `/core-details-bff/v2/recovery-details?activityId=` | 400 for a workout | only for recovery activities (sauna): minutes, lowest and average heart rate, all derivable |
 | `/activities-service/v2/activities/{id}` | 200 | the bare record; no new measurement |
 | `/home-service/v1/deep-dive/{sleep,recovery}`, `/deep-dive/{strain,sleep,recovery}/trends`, `/calendar/overview`, `/widget/overview` | 200 | screens over stored numbers |

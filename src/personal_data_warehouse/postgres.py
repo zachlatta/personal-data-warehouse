@@ -8604,7 +8604,16 @@ class PostgresWarehouse:
                 (d.raw_json ->> 'total_effective_volume_kg')::double precision AS workout_volume_kg,
                 (d.raw_json ->> 'scaled_msk_strain_score')::double precision AS workout_muscular_strain,
                 (d.raw_json ->> 'total_strain_score')::double precision AS workout_strain,
-                d.synced_at
+                d.synced_at,
+                -- Appended, so CREATE OR REPLACE can change the live view in place.
+                -- WHOOP calls these percents and serves fractions of 1.
+                (d.raw_json ->> 'cardio_strain_score')::double precision AS workout_cardio_strain,
+                (d.raw_json ->> 'cardio_strain_contribution_percent')::double precision * 100
+                    AS workout_cardio_strain_percent,
+                (d.raw_json ->> 'msk_strain_contribution_percent')::double precision * 100
+                    AS workout_muscular_strain_percent,
+                (d.raw_json ->> 'msk_intensity_percent')::double precision * 100
+                    AS workout_muscular_intensity_percent
             FROM @whoop_private_documents d
             CROSS JOIN LATERAL jsonb_array_elements({arr("d.raw_json -> 'workout_groups'")})
                 WITH ORDINALITY AS g(workout_group, group_index)
