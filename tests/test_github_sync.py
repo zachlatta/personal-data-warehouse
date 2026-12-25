@@ -58,6 +58,8 @@ class FakeGitHub:
         # A date in here makes every search covering it time out half way
         # (incomplete_results), as many times as the number says.
         self.times_out: dict[str, int] = {}
+        # Edits a search answer (query, page, body) on its way out.
+        self.distort = None
 
     def session(self):
         fake = self
@@ -120,10 +122,13 @@ class FakeGitHub:
                 incomplete = True
         items = [{k: v for k, v in i.items() if k != "_streams"} for i in pool]
         # One search never serves more than its first 1,000 results.
-        return Response(200, {
+        body = {
             "total_count": len(items), "incomplete_results": incomplete,
             "items": items[:1000][(page - 1) * 100 : page * 100],
-        })
+        }
+        if self.distort:
+            self.distort(query, page, body)
+        return Response(200, body)
 
 
 def issue(issue_id, number, *, user, created, updated, streams, repo="org/app", pr=False, body=""):
@@ -474,3 +479,116 @@ def test_commit_history_is_walked_again_once_without_starving_new_items_or_threa
     fake.searches.clear()
     run(warehouse, fake, now=NOW + timedelta(hours=4))
     assert all(":>=" in q for q, _n in fake.searches)
+
+
+# --- the search for new items: the watermark never passes a short read ----------
+
+
+def _timed_out(query, page, body) -> None:
+    body.update(total_count=0, incomplete_results=True, items=[])
+
+
+def _counted_but_empty(query, page, body) -> None:
+    body.update(items=[])
+
+
+def _repeats_a_row(query, page, body) -> None:
+    """Page two opens with page one's last row in place of its own first."""
+    if page == 1:
+        _repeats_a_row.last = body["items"][-1:]
+    elif body["items"]:
+        body["items"] = _repeats_a_row.last + body["items"][1:]
+
+
+def _only(marker, distort):
+    return lambda query, page, body: distort(query, page, body) if marker in query and ":>=" in query else None
+
+
+@pytest.mark.parametrize("distort", [_timed_out, _counted_but_empty, _repeats_a_row])
+def test_a_short_search_for_new_commits_is_noticed_and_read_again(warehouse, distort) -> None:
+    fake = FakeGitHub()
+    run(warehouse, fake)
+    fake.commits = [commit(f"new{n}", NOW + timedelta(seconds=n)) for n in range(150)]
+    fake.distort = _only("committer-date", distort)
+    run(warehouse, fake, now=NOW + timedelta(minutes=15))
+    assert _commit_count(warehouse) < 150
+    state = _commit_state(warehouse)
+    assert (state["status"], state["incremental_watermark_at"]) == ("partial", NOW)
+    status, errors, attention, last_error = _github_health(warehouse, fake)
+    assert (status, errors, attention) == ("attention", 0, 1)
+    assert "new items" in last_error
+
+    # GitHub answers in full again, long after the hour of overlap has passed.
+    fake.distort = None
+    later = datetime.now(tz=UTC) + timedelta(hours=3)
+    run(warehouse, fake, now=later)
+    assert _commit_count(warehouse) == 150
+    state = _commit_state(warehouse)
+    assert (state["status"], state["error"], state["incremental_watermark_at"]) == ("ok", "", later)
+
+
+def test_a_short_search_for_new_issues_is_read_again_and_leaves_other_streams_alone(warehouse) -> None:
+    fake = FakeGitHub()
+    run(warehouse, fake)
+    when = NOW + timedelta(minutes=5)
+    fake.issues = [issue(1, 7, user=FRIEND, created=when, updated=when, streams={"issue"})]
+    fake.threads = {"org/app#7:issues/comments": []}
+    fake.distort = _only("is:issue", _timed_out)
+    run(warehouse, fake, now=NOW + timedelta(minutes=15))
+    state = warehouse.load_github_sync_state(account=ACCOUNT)
+    assert state["issues_involved@proxy"]["status"] == "partial"
+    assert state["prs_involved@proxy"]["status"] == "ok"
+    fake.distort = None
+    run(warehouse, fake, now=NOW + timedelta(hours=3))
+    assert warehouse._query("SELECT issue_id FROM @github_issues") == [("1",)]
+    assert warehouse.load_github_sync_state(account=ACCOUNT)["issues_involved@proxy"]["status"] == "ok"
+
+
+def test_a_search_that_stays_short_is_passed_after_a_limit_and_stays_recorded(warehouse, monkeypatch) -> None:
+    monkeypatch.setattr(github_sync, "MAX_INCREMENTAL_SHORT_READS", 3, raising=False)
+    fake = FakeGitHub()
+    run(warehouse, fake)
+    fake.commits = [commit("lost", NOW + timedelta(minutes=5))]
+    fake.distort = _only("committer-date", _counted_but_empty)
+    for n in range(1, 4):
+        now = NOW + timedelta(hours=3 * n)
+        run(warehouse, fake, now=now)
+        held = _commit_state(warehouse)["incremental_watermark_at"] == NOW
+        assert held is (n < 3)
+    # Passed, so the stream goes on; the row it never got stays on record.
+    fake.distort = None
+    fake.commits.append(commit("next", now + timedelta(minutes=5)))
+    run(warehouse, fake, now=now + timedelta(minutes=15))
+    assert warehouse._query("SELECT sha FROM @github_commits") == [("next",)]
+    state = _commit_state(warehouse)
+    assert (state["status"], state["backfill_short_windows"], state["backfill_missing_items"]) == ("partial", 1, 1)
+    assert _github_health(warehouse, fake)[0] == "attention"
+
+
+def test_a_short_search_and_a_short_history_are_both_reported(warehouse) -> None:
+    fake = FakeGitHub()
+    fake.commits = _copies("sha", NOW - timedelta(days=9), 1200)
+    run(warehouse, fake)
+    fake.distort = _only("committer-date", _timed_out)
+    run(warehouse, fake, now=NOW + timedelta(minutes=15))
+    error = _commit_state(warehouse)["error"]
+    assert "history" in error and "200" in error and "new items" in error
+    fake.distort = None
+    run(warehouse, fake, now=NOW + timedelta(minutes=30))
+    state = _commit_state(warehouse)
+    assert state["status"] == "partial"
+    assert "200" in state["error"] and "new items" not in state["error"]
+
+
+def test_a_second_over_the_cap_does_not_hold_new_items_silently(warehouse, monkeypatch) -> None:
+    """More rows in one second than a search serves: its last row is no progress."""
+    monkeypatch.setattr(github_sync, "MAX_INCREMENTAL_SHORT_READS", 2, raising=False)
+    fake = FakeGitHub()
+    run(warehouse, fake)
+    fake.commits = _copies("sha", NOW, 1200)
+    run(warehouse, fake, now=NOW + timedelta(minutes=15))
+    assert _commit_state(warehouse)["status"] == "partial"
+    run(warehouse, fake, now=NOW + timedelta(minutes=30))
+    state = _commit_state(warehouse)
+    assert state["incremental_watermark_at"] == NOW + timedelta(minutes=30)
+    assert state["backfill_missing_items"] == 200

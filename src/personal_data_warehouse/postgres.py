@@ -5193,6 +5193,8 @@ INTEGER_COLUMNS = {
     "backfill_version",
     "backfill_short_windows",
     "backfill_missing_items",
+    "incremental_short_reads",
+    "incremental_missing_items",
     # ops.gmail_settings_sync_state: what the last snapshot held.
     "label_count",
     "filter_count",

@@ -247,7 +247,12 @@ when its distinct rows reach GitHub's `total_count` and no search came back with
 `incomplete_results`.** Otherwise it is read again in the other sort order and split, at most
 `MAX_WINDOW_READS` reads, and then counted in `backfill_short_windows` and
 `backfill_missing_items`: the stream reads `partial`, and `marts_ops.pipeline_health` shows the
-`github` row at `attention` with the shortfall in `last_error`, until the next walk. Then every issue
+`github` row at `attention` with the shortfall in `last_error`, until the next walk. The
+incremental search holds to the same count: a short read shows the same way
+(`incremental_short_reads`, `incremental_missing_items`) and does not move the watermark, so the
+next run reads the same stretch again and a complete read clears it. After
+`MAX_INCREMENTAL_SHORT_READS` runs in a row (about a day) the watermark moves on and the shortfall
+joins the backfill's counts, where only another walk clears it. Then every issue
 whose thread is unread or older than its `updated_at` has its comments, reviews and review
 comments read, by anyone. The `/users/<login>/events` feed adds the acts search cannot find
 (stars, forks, releases, new repositories); GitHub keeps only 90 days of it.
