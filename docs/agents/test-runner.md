@@ -120,9 +120,10 @@ environment (`tests/go_test_runner.py`).
 
 Browser: the Go tests named `...InABrowser` run the app's pages in a headless Chromium
 (`app/internal/browsertest`: `google-chrome` or `chromium` on `PATH`, else Playwright's cached
-headless shell) with every hostname resolved to the test itself. The suite sets
-`PDW_REQUIRE_BROWSER`, so a missing browser fails; a plain `go test` skips them. Install one with
-`npx playwright install --with-deps --only-shell chromium`.
+headless shell). The test answers every request over the DevTools pipe, so the browser opens no
+connection: Chromium drops the ones it is opening whenever a container starts or stops on the
+machine. The suite sets `PDW_REQUIRE_BROWSER`, so a missing browser fails; a plain `go test` skips
+them. Install one with `npx playwright install --with-deps --only-shell chromium`.
 
 Proxies: a session fixture in `tests/conftest.py` removes `HTTP_PROXY`, `HTTPS_PROXY`,
 `ALL_PROXY`, `NO_PROXY` and `GRPC_PROXY` (both spellings) in every worker, so tests and the

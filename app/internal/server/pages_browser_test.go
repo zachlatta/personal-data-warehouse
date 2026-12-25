@@ -143,9 +143,16 @@ func js(value string) string { return strconv.Quote(value) }
 
 func hasText(text string) string { return "document.body.innerText.includes(" + js(text) + ")" }
 
-func click(page *browsertest.Page, selector string) {
-	page.WaitFor(selector, "!!document.querySelector("+js(selector)+")")
-	page.Eval("document.querySelector(" + js(selector) + ").click()")
+// play presses the play button of a feed card and waits for its player to ask for
+// address. It brings the card into view first, as a person must: the feed stops a
+// player that is off screen on the next frame, which can come before the request.
+func play(page *browsertest.Page, sites *otherSites, id, address string) {
+	card := "document.querySelector('[data-id=" + id + "]')"
+	button := card + ".querySelector('.fposter')"
+	page.WaitFor("the play button of "+id, "!!"+card+" && !!"+button)
+	page.Eval(button + ".scrollIntoView({ block: 'center' }); " + button + ".click()")
+	page.Until("the player of "+id, func() bool { _, ok := sites.asked(address); return ok })
+	page.WaitFor("the player of "+id+" in its card", "!!"+card+".querySelector('iframe')")
 }
 
 var bundledScript = regexp.MustCompile(`^/app/[a-z_]+-[A-Z0-9]{8}\.js$`)
@@ -257,16 +264,13 @@ func TestPagesWorkUnderTheirPolicyInABrowser(t *testing.T) {
 		page.Goto(origin + "/feed")
 		page.WaitFor("the feed", hasText("Example article"))
 		page.WaitFor("a card's picture", "[...document.querySelectorAll('.fpic img')].some((i) => i.naturalWidth > 0)")
-		click(page, "[data-id=youtube] .fposter")
-		page.Until("the YouTube player", loaded("www.youtube.com/embed/abcdefghijk"))
+		play(page, sites, "youtube", "www.youtube.com/embed/abcdefghijk")
 		// YouTube refuses to play for a page that sends no referrer.
 		if referer, _ := sites.asked("www.youtube.com/embed/abcdefghijk"); referer != origin+"/" {
 			t.Errorf("%s: YouTube got the referrer %q", host, referer)
 		}
-		click(page, "[data-id=vimeo] .fposter")
-		page.Until("the Vimeo player", loaded("player.vimeo.com/video/12345678"))
-		click(page, "[data-id=file] .fposter")
-		page.Until("the clip", loaded("media.example.com/clip.mp4"))
+		play(page, sites, "vimeo", "player.vimeo.com/video/12345678")
+		play(page, sites, "file", "media.example.com/clip.mp4")
 		page.NoProblems(host + " feed players")
 
 		// The reader's frame reports its height by script, or stays unsized.
