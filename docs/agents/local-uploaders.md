@@ -867,7 +867,8 @@ that lands later, re-encoded image bytes, nor a new `SCREEN_DESCRIPTION_PROMPT_V
 it again. To re-read on purpose, run `ScreenTimelapseEnrichmentRunner` with
 `force_prompt_version=True`; the older answer stays in the mart until the new one completes.
 Before paying, a worker takes a claim in `ops.ai_processing_claims`; a run that finished before
-a crash is recovered from `ops.ai_processing_agent_runs` instead of being bought again. Model and effort: the fleet model at `low` effort unless
+a crash is recovered from `ops.ai_processing_agent_runs` instead of being bought again, unless
+[its logged answer is masked](agent-sessions.md). Model and effort: the fleet model at `low` effort unless
 `SCREEN_TIMELAPSE_ENRICHMENT_MODEL` / `SCREEN_TIMELAPSE_ENRICHMENT_REASONING_EFFORT` say
 otherwise; `SCREEN_TIMELAPSE_ENRICHMENT_ENABLED=0` pauses it. To backfill history, raise the
 lookback.

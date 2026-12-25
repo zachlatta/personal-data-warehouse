@@ -38,6 +38,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 import gzip
 import hashlib
 from io import BytesIO
@@ -53,6 +54,7 @@ from personal_data_warehouse.agent_runner import (
     agent_run_event_rows,
     agent_run_row,
     agent_run_tool_call_rows,
+    logged_output_is_masked,
 )
 from personal_data_warehouse.file_attachment_enrichment import (
     DEFAULT_AI_CLAIM_LEASE_SECONDS,
@@ -582,6 +584,45 @@ class ScreenTimelapseEnrichmentRunner:
         self._warehouse.insert_screen_timelapse_descriptions([row])
         return row
 
+    def _copy_stored_reading(self, candidate: Mapping[str, Any]) -> dict[str, Any] | None:
+        """The full reading another worker stored since this frame was picked, if any.
+
+        For a run whose log is masked: this frame's own reading (its tree may
+        have landed late), or one of the same screenshot and tree bytes.
+        """
+        own = self._warehouse._query_dicts(
+            """
+            SELECT *
+            FROM @screen_timelapse_descriptions
+            WHERE device = %s
+              AND captured_at = %s
+              AND display_index = %s
+              AND prompt_version = %s
+              AND content_sha256 = %s
+              AND status = 'completed'
+            """,
+            (
+                candidate["device"],
+                candidate["captured_at"],
+                candidate["display_index"],
+                self._prompt_version,
+                candidate["content_sha256"],
+            ),
+        )
+        if own:
+            return dict(own[0])
+        prior = load_reusable_description(
+            self._warehouse,
+            content_sha256=candidate["content_sha256"],
+            prompt_version=self._prompt_version,
+            accessibility_tree_sha256=candidate["tree_sha256"],
+        )
+        if prior is None:
+            return None
+        row = self._reused_row(candidate, prior)
+        self._warehouse.insert_screen_timelapse_descriptions([row])
+        return row
+
     def _recover_completed_run_record(
         self,
         candidate: Mapping[str, Any],
@@ -593,6 +634,8 @@ class ScreenTimelapseEnrichmentRunner:
         if not completed_run:
             return None
         raw_output = completed_run.get("final_output_json") or ""
+        if logged_output_is_masked(raw_output):
+            return self._copy_stored_reading(candidate)
         try:
             output = json.loads(raw_output) if isinstance(raw_output, str) else dict(raw_output)
         except Exception:  # noqa: BLE001
@@ -606,22 +649,6 @@ class ScreenTimelapseEnrichmentRunner:
             output=dict(output),
             agent_run_id=str(completed_run["run_id"]),
             model=str(completed_run.get("model") or self._model),
-        )
-
-    def _recover_completed_run(
-        self,
-        candidate: Mapping[str, Any],
-        *,
-        run_id: str,
-        image: bytes,
-        tree_name: str | None,
-    ) -> dict[str, Any] | None:
-        completed_run = self._warehouse.load_completed_agent_run(run_id)
-        return self._recover_completed_run_record(
-            candidate,
-            completed_run=completed_run,
-            image=image,
-            tree_name=tree_name,
         )
 
     def _describe(self, candidate: Mapping[str, Any]) -> tuple[dict[str, Any] | None, bool]:
@@ -700,7 +727,8 @@ class ScreenTimelapseEnrichmentRunner:
             )
             return None, False
 
-        claim_result = self._warehouse.claim_ai_processing(
+        claim = partial(
+            self._warehouse.claim_ai_processing,
             content_sha256=claim_checksum,
             task_type=SCREEN_DESCRIPTION_TASK_TYPE,
             prompt_version=self._prompt_version,
@@ -709,12 +737,14 @@ class ScreenTimelapseEnrichmentRunner:
             claimed_at=self._now(),
             lease_seconds=self._claim_lease_seconds,
         )
+        claim_result = claim()
         if not claim_result["acquired"]:
             existing = claim_result.get("claim") or {}
             if existing.get("status") == STATUS_COMPLETED and existing.get("run_id"):
-                recovered = self._recover_completed_run(
+                completed_run = self._warehouse.load_completed_agent_run(str(existing["run_id"]))
+                recovered = self._recover_completed_run_record(
                     candidate,
-                    run_id=str(existing["run_id"]),
+                    completed_run=completed_run,
                     image=image,
                     tree_name=tree_name,
                 )
@@ -725,17 +755,21 @@ class ScreenTimelapseEnrichmentRunner:
                         existing["run_id"],
                     )
                     return recovered, False
-            self._logger.info(
-                "skipping %s: active or completed claim exists (%s)",
-                request.subject_id,
-                existing.get("status") or "unknown",
-            )
-            return None, False
+                if completed_run and logged_output_is_masked(completed_run["final_output_json"]):
+                    # The only copy of that answer is masked: read the frame again.
+                    claim_result = claim(reopen_completed_run_id=str(existing["run_id"]))
+            if not claim_result["acquired"]:
+                self._logger.info(
+                    "skipping %s: active or completed claim exists (%s)",
+                    request.subject_id,
+                    existing.get("status") or "unknown",
+                )
+                return None, False
 
         if claim_result.get("prior_status") == "in_progress" and claim_result.get("prior_run_id"):
-            recovered = self._recover_completed_run(
+            recovered = self._recover_completed_run_record(
                 candidate,
-                run_id=str(claim_result["prior_run_id"]),
+                completed_run=self._warehouse.load_completed_agent_run(str(claim_result["prior_run_id"])),
                 image=image,
                 tree_name=tree_name,
             )
@@ -778,7 +812,6 @@ class ScreenTimelapseEnrichmentRunner:
                 )
                 return recovered, False
 
-        claim_completed = False
         try:
             result = self._agent.run(request)
             self._record_agent_result(result)
@@ -788,14 +821,6 @@ class ScreenTimelapseEnrichmentRunner:
             issues = validate_screen_description(output)
             if issues:
                 raise RuntimeError("agent output failed validation: " + "; ".join(issues[:5]))
-            self._warehouse.complete_ai_processing_claim(
-                content_sha256=claim_checksum,
-                task_type=SCREEN_DESCRIPTION_TASK_TYPE,
-                prompt_version=self._prompt_version,
-                run_id=result.run_id,
-                completed_at=result.completed_at,
-            )
-            claim_completed = True
             row = self._finalize_description(
                 candidate,
                 image=image,
@@ -804,17 +829,25 @@ class ScreenTimelapseEnrichmentRunner:
                 agent_run_id=result.run_id,
                 model=result.model or self._model,
             )
+            # Completed only once the reading is stored: a completed claim with
+            # a masked log and no reading is reopened, and paid for, at once.
+            self._warehouse.complete_ai_processing_claim(
+                content_sha256=claim_checksum,
+                task_type=SCREEN_DESCRIPTION_TASK_TYPE,
+                prompt_version=self._prompt_version,
+                run_id=result.run_id,
+                completed_at=result.completed_at,
+            )
             return row, True
         except Exception as exc:
-            if not claim_completed:
-                self._warehouse.fail_ai_processing_claim(
-                    content_sha256=claim_checksum,
-                    task_type=SCREEN_DESCRIPTION_TASK_TYPE,
-                    prompt_version=self._prompt_version,
-                    run_id=request.run_id,
-                    error=str(exc),
-                    updated_at=self._now(),
-                )
+            self._warehouse.fail_ai_processing_claim(
+                content_sha256=claim_checksum,
+                task_type=SCREEN_DESCRIPTION_TASK_TYPE,
+                prompt_version=self._prompt_version,
+                run_id=request.run_id,
+                error=str(exc),
+                updated_at=self._now(),
+            )
             raise
 
     def _reused_row(self, candidate: Mapping[str, Any], prior: Mapping[str, Any]) -> dict[str, Any]:

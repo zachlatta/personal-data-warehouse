@@ -236,7 +236,14 @@ confused with `ops.ai_processing_agent_runs` / `ops.ai_processing_agent_run_even
 by `agent_run_row`, `agent_run_event_rows` and `agent_run_tool_call_rows` in `agent_runner.py`,
 which mask tax IDs and credentials with `credential_redaction` in the logged copy, before it is
 shortened. The reading an enrichment stores comes from `AgentRunResult.final_output_json` in memory
-and is not masked.
+and is not masked. **A masked logged answer is never reused as a reading.** File attachment and
+screen timelapse enrichment recover a run that finished before a crash from the log
+(`load_completed_agent_run`, `load_completed_agent_run_for_subject`). When
+`logged_output_is_masked` finds a marker in that answer, they copy a full reading of the same
+content if one is stored, and otherwise read the file again, reopening its completed claim
+(`claim_ai_processing(reopen_completed_run_id=...)`). That second payment is the accepted price of
+not keeping an unmasked copy; an answer without a marker is still reused and never paid for twice.
+Any new reader of a logged `final_output_json` has to make the same check.
 
 **A bot turn finds its session by the turn id in the prompt, then by time.** Intelligence
 opens each prompt with `--- Turn <turn uuid> (bot <slug>, <kind>) ---`, and
