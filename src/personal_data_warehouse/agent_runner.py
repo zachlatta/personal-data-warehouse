@@ -10,6 +10,7 @@ import fcntl
 import hashlib
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -24,7 +25,7 @@ import uuid
 from typing import Any
 from urllib.parse import urlsplit
 
-from personal_data_warehouse.credential_redaction import might_contain_credential, redact_credentials
+from personal_data_warehouse.credential_redaction import MARKER_PATTERN, might_contain_credential, redact_credentials
 from personal_data_warehouse.pdw_cli_commands import PDW_CLI_READ_SUBCOMMANDS
 from personal_data_warehouse.agent_tool_proxy import (
     DEFAULT_AGENT_TOOL_ALLOWLIST,
@@ -90,6 +91,9 @@ MAX_AGENT_RUN_EVENT_JSON_CHARS = 32_000
 MAX_AGENT_RUN_EVENT_TEXT_CHARS = 16_000
 MAX_AGENT_RUN_ERROR_CHARS = 4_000
 _REDACTED = "[REDACTED]"
+_REDACTION_MARKER_RE = re.compile(MARKER_PATTERN)
+#: Stands for a whole value the masker failed on; shaped like its other markers.
+_LOG_WITHHELD = "[REDACTED:withheld:000000]"
 
 # These patterns cover recognizable provider credentials and conventional
 # secret assignments. Free-form text cannot be proven secret-free, so the
@@ -989,13 +993,59 @@ def _mask_log_text(value: str) -> str:
     reading from ``AgentRunResult.final_output_json``, which stays as it is.
     Run this on the whole value, before anything shortens it or replaces parts
     of it: half a number, or one whose label is gone, no longer looks like one.
-    JSON stays valid JSON.
+    The run is already paid for, so a failure here withholds the text from the
+    log and never fails the run.
     """
-    return redact_credentials(value) if might_contain_credential(value) else value
+    try:
+        return redact_credentials(value) if might_contain_credential(value) else value
+    except Exception as exc:  # noqa: BLE001
+        # Never the exception's text: it can quote the value.
+        logger.error("could not mask an agent run log value (%s); withheld it", type(exc).__name__)
+        return _LOG_WITHHELD
+
+
+def logged_output_is_masked(final_output_json: str) -> bool:
+    """Whether a logged answer lost something to masking.
+
+    Such an answer is never a reading: it would put a marker where the file
+    has the value. The caller copies a stored full reading or reads the file again.
+    """
+    return _REDACTION_MARKER_RE.search(final_output_json) is not None
+
+
+def _json_numbers_only(value: Any) -> Any:
+    """``value`` with NaN and the infinities, which JSON has no number for, as text."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, Mapping):
+        return {key: _json_numbers_only(child) for key, child in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_numbers_only(child) for child in value]
+    return value
 
 
 def _masked_log_json(payload: Any) -> str:
-    return _mask_log_text(json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str))
+    """``payload`` as masked JSON: always valid, whatever the agent answered."""
+    def dumps(value: Any) -> str:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str, allow_nan=False)
+
+    try:
+        try:
+            serialized = dumps(payload)
+        except ValueError:
+            serialized = dumps(_json_numbers_only(payload))
+    except (ValueError, RecursionError):
+        serialized = dumps({"_pdw_masked_text": _LOG_WITHHELD})
+    masked = _mask_log_text(serialized)
+    if masked is not serialized:
+        # What the masker cannot read as JSON (nested too deeply) it masks as text.
+        try:
+            valid = isinstance(json.loads(masked), dict)
+        except (ValueError, RecursionError):
+            valid = False
+        if not valid:
+            return dumps({"_pdw_masked_text": masked})
+    return masked
 
 
 def agent_run_row(result: AgentRunResult) -> dict[str, Any]:
@@ -1057,7 +1107,10 @@ def _serialized_agent_event_json(
     envelope that retains the event type plus a bounded preview.
     """
 
-    sanitized = _redact_agent_diagnostic_value(json.loads(_masked_log_json(payload)))
+    try:
+        sanitized = _redact_agent_diagnostic_value(json.loads(_masked_log_json(payload)))
+    except RecursionError:
+        sanitized = {"_pdw_masked_text": _LOG_WITHHELD}
     serialized = json.dumps(sanitized, sort_keys=True, separators=(",", ":"), default=str)
     if len(serialized) <= MAX_AGENT_RUN_EVENT_JSON_CHARS:
         return serialized
