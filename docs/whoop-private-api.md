@@ -93,18 +93,16 @@ coarser series. That is why the sync collects the whole history at 6 and keeps n
 workout-scoped second copy — see the WHOOP private-API section of `AGENTS.md`.
 A zero `data` value is a gap marker, not a reading, and is dropped.
 
-**Grid phase follows the request window's `start`, and the server resamples a
+**Grid phase follows the request window's `start`, and the server picks from a
 finer series.** Requesting overlapping windows with different `start` timestamps
 (for example, sliding incremental lookbacks) returns 6.0s grids at different
 second/sub-second phases whose timestamps do not collide on `(account,
 sample_at)`. A naive upsert therefore accumulates multiple interleaved grids in
 the overlap; each fetched `[start, end)` slice must atomically replace all
-existing rows in that interval. Because the phase-shifted grids carry distinct
-heart-rate values at intermediate offsets (e.g., 1-3 seconds apart), the backend
-is resampling a finer underlying series rather than repeating a held 6s value.
-In principle, issuing six `step=6` requests shifted by 1 second each over the
-same window could reconstruct a ~1s series, though the warehouse currently
-stores a single 6s grid per slice.
+existing rows in that interval. `heart_rate_samples` therefore stores a single
+6s grid per slice. The phase-shifted grids carry distinct heart-rate values, which
+is what makes the one-second series below possible; it has its own table,
+`base_whoop_private.heart_rate_seconds`.
 
 ### Real one-second heart rate
 

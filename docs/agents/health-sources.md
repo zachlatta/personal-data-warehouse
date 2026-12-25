@@ -234,20 +234,21 @@ rebuilds them for every hour the strap's own series does not hold: the whole his
 the strap feed, and since then the hours with holes.
 
 - **Which hours.** One rule for both: an hour is due once it is 24 h old (the strap delivers
-  late after a disconnection) and the strap holds fewer than 3,540 of its 3,600 seconds.
+  late after a disconnection) and the strap lacks any of its 3,600 seconds.
   Newest first, down to the first cycle. There is no standing one-second sync.
 - **The ledger is the cursor.** `base_whoop_private.heart_rate_second_hours` gets a row, in the
   same transaction as the hour's readings. `complete = 1` means every absent second is proven
-  to be WHOOP's own hole; `requests = 0` means the strap already held the hour. An hour that
+  to be WHOOP's own hole; `requests = 0` beside it means the strap held all 3,600 seconds. An hour that
   could not be proven, or that came back empty although the six-second series has readings, is
-  asked for again after a week. To fetch an hour again, delete its ledger row.
+  asked for again eight days later. To fetch an hour again, delete its ledger row.
 - **It cannot hurt the regular sync.** It runs after every collection succeeded, in the same
   run and with the same login. It sends one request a second (300 in five minutes, and it waits
   while the run's own total is at 450), stops two minutes before the next quarter-hour tick,
   and never refreshes the login: a token due for refresh ends it until the next run.
 - **It stops by itself.** A 401 or 429 sets its `ops.whoop_private_sync_state` row
   (`heart_rate_seconds`) to `paused` and it asks for nothing for six hours. Another failure
-  reads `retrying`: the hour is recorded as not proven and the next run goes on behind it.
+  reads `retrying`: after a failed answer the hour is recorded as not proven and the next run
+  goes on behind it; after a database error nothing of the hour is stored and it stays due.
   Neither fails the run or colours the pipeline; `error` says what happened.
 - **Pause it** with `WHOOP_PRIVATE_HEART_RATE_SECONDS_REQUESTS_PER_RUN=0` on the Dagster
   deployment (default 600). Unset it to resume where it stopped.

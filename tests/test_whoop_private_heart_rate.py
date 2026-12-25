@@ -329,9 +329,64 @@ def test_a_failed_answer_does_not_block_the_hours_behind_it(monkeypatch):
     assert seconds_state(warehouse)["status"] == "ok"
 
 
+@pytest.mark.parametrize("strap_seconds", [3_541, 3_599])
+def test_a_short_gap_in_the_strap_is_asked_for(monkeypatch, strap_seconds):
+    clock = Clock()
+    warehouse, client = HourWarehouse(hours_due(1, strap_seconds=strap_seconds)), GridClient(clock)
+    run(monkeypatch, warehouse, client, clock)
+    [(hour, readings)] = warehouse.stored
+    assert (len(client.sent), hour["requests"], hour["complete"], len(readings)) == (6, 6, 1, 3_600)
+
+
+def broken(*_args, **_kwargs):
+    raise RuntimeError("lost connection, token access-1")
+
+
+@pytest.mark.parametrize(
+    "method", ["whoop_private_heart_rate_hours_due", "store_whoop_private_heart_rate_hour"]
+)
+def test_a_database_error_ends_the_backfill_and_not_the_run(monkeypatch, method):
+    clock = Clock()
+    warehouse, client = HourWarehouse(hours_due(3)), GridClient(clock)
+    with monkeypatch.context() as patch:
+        patch.setattr(warehouse, method, broken)
+        [summary] = run(monkeypatch, warehouse, client, clock)
+    # One hour at most was asked for: nothing goes on behind a store that fails.
+    assert len(client.sent) == (6 if method.startswith("store") else 0)
+    assert (summary.collections["heart_rate_seconds"], warehouse.stored) == (0, [])
+    assert not summary.rate_limited and not summary.action_required
+    state = seconds_state(warehouse)
+    assert (state["status"], state["error"]) == ("retrying", "lost connection, token [redacted]")
+    others = [row for row in warehouse.state_rows if row["collection"] != "heart_rate_seconds"]
+    assert others and {row["status"] for row in others} == {"ok"}
+
+    # The hour is still due, so the next run starts with it.
+    warehouse.state = {(ACCOUNT, "heart_rate_seconds"): state}
+    clock.now += timedelta(minutes=15)
+    run(monkeypatch, warehouse, client, clock)
+    assert [hour["hour_at"] for hour, _ in warehouse.stored] == [NEWEST_DUE - timedelta(hours=n) for n in range(3)]
+    assert (seconds_state(warehouse)["status"], seconds_state(warehouse)["error"]) == ("ok", "")
+
+
+def test_a_database_that_cannot_even_record_the_failure_does_not_fail_the_run(monkeypatch):
+    clock = Clock()
+    warehouse = HourWarehouse(hours_due(1))
+    record = warehouse.insert_whoop_private_sync_state
+
+    def refuse_its_row(**row):
+        if row["collection"] == "heart_rate_seconds":
+            broken()
+        record(**row)
+
+    warehouse.store_whoop_private_heart_rate_hour = broken
+    warehouse.insert_whoop_private_sync_state = refuse_its_row
+    [summary] = run(monkeypatch, warehouse, GridClient(clock), clock)
+    assert summary.collections["heart_rate_seconds"] == 0
+
+
 def test_an_hour_the_strap_holds_is_judged_without_asking_whoop(monkeypatch):
     clock = Clock()
-    warehouse, client = HourWarehouse(hours_due(1, strap_seconds=3_590)), GridClient(clock)
+    warehouse, client = HourWarehouse(hours_due(1, strap_seconds=3_600)), GridClient(clock)
     run(monkeypatch, warehouse, client, clock)
     [(hour, readings)] = warehouse.stored
     assert (hour["requests"], hour["complete"], readings, client.sent) == (0, 1, {}, [])
@@ -418,6 +473,19 @@ def test_an_hour_stored_twice_keeps_every_second(warehouse):
         (at + timedelta(seconds=1), 61),
     ]
     assert warehouse._query("SELECT seconds FROM @whoop_private_heart_rate_second_hours") == [(1,)]
+
+
+def test_an_hour_that_fails_to_store_leaves_nothing_behind(warehouse):
+    at = START.replace(minute=0, second=0)
+    with pytest.raises(Exception, match="not-a-number"):
+        # The seconds are written first; the ledger row is the one Postgres refuses.
+        warehouse.store_whoop_private_heart_rate_hour(
+            hour=ledger(at, seconds="not-a-number"), readings={at: 60}
+        )
+    # Outside the failed transaction again: an aborted one would refuse this read.
+    assert warehouse._query("SELECT count(*) FROM @whoop_private_heart_rate_seconds") == [(0,)]
+    warehouse.store_whoop_private_heart_rate_hour(hour=ledger(at, seconds=1), readings={at: 60})
+    assert warehouse._query("SELECT count(*) FROM @whoop_private_heart_rate_seconds") == [(1,)]
 
 
 def test_the_mart_is_one_row_a_second_with_the_strap_first(warehouse):

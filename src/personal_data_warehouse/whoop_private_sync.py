@@ -150,9 +150,10 @@ WHOOP_PRIVATE_HEART_RATE_SIGNATURE_VERSION = "single_grid=1"
 #: WHOOP_PRIVATE_COLLECTIONS: it runs after them, and nothing that happens to it
 #: may fail the run or read as a dead login.
 WHOOP_PRIVATE_SECONDS_COLLECTION = "heart_rate_seconds"
-#: WHOOP refused it (paused, for the cooldown), or an answer failed (retrying: the
-#: next run goes on with the next hour, and this one comes back in a week). Neither is one of pipeline_health's error statuses, because
-#: every other collection is still syncing; ``error`` says what happened.
+#: WHOOP refused it (paused, for the cooldown), or an answer or the database
+#: failed (retrying: the next run goes on). Neither is one of pipeline_health's
+#: error statuses, because every other collection is still syncing; ``error``
+#: says what happened.
 WHOOP_PRIVATE_STATUS_PAUSED = "paused"
 WHOOP_PRIVATE_STATUS_RETRYING = "retrying"
 #: After a 401 or a 429 the one-second backfill asks for nothing this long.
@@ -160,8 +161,9 @@ WHOOP_PRIVATE_SECONDS_COOLDOWN = timedelta(hours=6)
 #: How long the strap gets to deliver an hour late before WHOOP is asked for its
 #: holes. It uploads within minutes, and after a disconnection within hours.
 WHOOP_PRIVATE_SECONDS_STRAP_WAIT = timedelta(hours=24)
-#: An hour the strap holds this many seconds of is not worth WHOOP's requests.
-WHOOP_PRIVATE_SECONDS_STRAP_ENOUGH = 3_540
+#: Only an hour the strap holds every second of is judged without asking WHOOP:
+#: a judged hour is never looked at again, so a short gap skipped here would stay.
+WHOOP_PRIVATE_SECONDS_STRAP_ENOUGH = 3_600
 #: One request a second is at most 300 in any five minutes. The rest of the 500
 #: this sync allows itself is the regular collections'; a run that already sent
 #: this many in the last five minutes waits. WHOOP's own limit is 2,000.
@@ -1323,13 +1325,14 @@ class WhoopPrivateSyncRunner:
 
         Before the strap feed existed that is every hour, back to the first
         cycle; since then only the hours it has holes in. The two are one rule:
-        an hour is due once the strap had a day to deliver it and still holds
-        less than nearly all of it. The hour ledger is the cursor, so a run that
+        an hour is due once the strap had a day to deliver it and still lacks
+        any second of it. The hour ledger is the cursor, so a run that
         dies repeats at most the hour it was on.
 
         This is optional work behind a login everything else needs. It runs
         last, never refreshes the login, stops at the first refusal and stays
-        off for ``WHOOP_PRIVATE_SECONDS_COOLDOWN``, and never fails the run.
+        off for ``WHOOP_PRIVATE_SECONDS_COOLDOWN``, and never fails the run: a
+        database error too ends it as ``retrying``, with the hour left due.
         """
         budget = config.heart_rate_seconds_requests_per_run
         started = self._now()
@@ -1341,9 +1344,21 @@ class WhoopPrivateSyncRunner:
         ):
             self._logger.info("whoop_private one-second heart rate is cooling down after a refusal")
             return 0
-        floor = self._heart_rate_floor(config)
-        if floor is None:
-            return 0
+        written = hours = 0
+        status, error = WHOOP_PRIVATE_STATUS_OK, ""
+        due: list[dict[str, Any]] = []
+        try:
+            floor = self._heart_rate_floor(config)
+            if floor is None:
+                return 0
+            due = self._warehouse.whoop_private_heart_rate_hours_due(
+                account=config.account,
+                floor=floor,
+                before=started - WHOOP_PRIVATE_SECONDS_STRAP_WAIT,
+                limit=WHOOP_PRIVATE_SECONDS_HOURS_PER_RUN,
+            )
+        except Exception as failure:  # noqa: BLE001 - the regular sync already succeeded
+            status, error = WHOOP_PRIVATE_STATUS_RETRYING, _describe(failure)
         tick = WHOOP_PRIVATE_TICK.total_seconds()
         next_tick = datetime.fromtimestamp((started.timestamp() // tick + 1) * tick, tz=UTC)
         deadline = next_tick - WHOOP_PRIVATE_SECONDS_TICK_MARGIN
@@ -1367,14 +1382,6 @@ class WhoopPrivateSyncRunner:
             sent_at = self._now()
             return client.heart_rate_grid(user_id=identity.user_id, start_ms=start_ms, end_ms=end_ms)
 
-        written = hours = 0
-        status, error = WHOOP_PRIVATE_STATUS_OK, ""
-        due = self._warehouse.whoop_private_heart_rate_hours_due(
-            account=config.account,
-            floor=floor,
-            before=started - WHOOP_PRIVATE_SECONDS_STRAP_WAIT,
-            limit=WHOOP_PRIVATE_SECONDS_HOURS_PER_RUN,
-        )
         for hour in due:
             hour_at = hour["hour_at"]
             start = int(hour_at.timestamp())
@@ -1391,13 +1398,13 @@ class WhoopPrivateSyncRunner:
                 except (_OutOfBudget, WhoopPrivateTokenExpiringError):
                     break
                 except (WhoopPrivateAuthError, WhoopPrivateRateLimitedError) as refusal:
-                    status, error = WHOOP_PRIVATE_STATUS_PAUSED, str(refusal)
+                    status, error = WHOOP_PRIVATE_STATUS_PAUSED, _describe(refusal)
                     break
                 except Exception as failure:  # noqa: BLE001 - the regular sync already succeeded
-                    # Judged but not proven, so it comes back in a week. Left
+                    # Judged but not proven, so it comes back in eight days. Left
                     # unjudged, one hour WHOOP cannot answer would be the first
                     # asked by every run and stop the history behind it.
-                    status, error = WHOOP_PRIVATE_STATUS_RETRYING, str(failure)
+                    status, error = WHOOP_PRIVATE_STATUS_RETRYING, _describe(failure)
                     series = SecondSeries(samples={}, requests=spent - spent_before, complete=False)
                 requests = series.requests
                 # Nothing at all for an hour WHOOP did give readings for is a
@@ -1409,19 +1416,23 @@ class WhoopPrivateSyncRunner:
                     if start <= second < start + 3_600
                 }
             judged_at = self._now()
-            self._warehouse.store_whoop_private_heart_rate_hour(
-                hour={
-                    "account": config.account,
-                    "hour_at": hour_at,
-                    "seconds": len(readings),
-                    "strap_seconds": hour["strap_seconds"],
-                    "requests": requests,
-                    "complete": int(complete),
-                    "fetched_at": judged_at,
-                    "sync_version": sync_version_from_datetime(judged_at),
-                },
-                readings=readings,
-            )
+            try:
+                self._warehouse.store_whoop_private_heart_rate_hour(
+                    hour={
+                        "account": config.account,
+                        "hour_at": hour_at,
+                        "seconds": len(readings),
+                        "strap_seconds": hour["strap_seconds"],
+                        "requests": requests,
+                        "complete": int(complete),
+                        "fetched_at": judged_at,
+                        "sync_version": sync_version_from_datetime(judged_at),
+                    },
+                    readings=readings,
+                )
+            except Exception as failure:  # noqa: BLE001 - nothing of the hour was stored; it stays due
+                status, error = WHOOP_PRIVATE_STATUS_RETRYING, _describe(failure)
+                break
             written += len(readings)
             hours += 1
             if error:
@@ -1432,15 +1443,21 @@ class WhoopPrivateSyncRunner:
         self._logger.info(
             "whoop_private one-second heart rate: %s hours, %s seconds, %s requests", hours, written, spent
         )
-        self._insert_state(
-            account=config.account,
-            collection=WHOOP_PRIVATE_SECONDS_COLLECTION,
-            watermark_updated_at=EPOCH_UTC,
-            last_sync_type="by_hour",
-            status=status,
-            error=error,
-            updated_at=self._now(),
-        )
+        try:
+            self._insert_state(
+                account=config.account,
+                collection=WHOOP_PRIVATE_SECONDS_COLLECTION,
+                watermark_updated_at=EPOCH_UTC,
+                last_sync_type="by_hour",
+                status=status,
+                error=error,
+                updated_at=self._now(),
+            )
+        except Exception as failure:  # noqa: BLE001 - e.g. the connection that failed above is gone
+            self._logger.warning(
+                "whoop_private one-second heart rate state not recorded: %s",
+                truncate_error(self._redact(_describe(failure), session)),
+            )
         return written
 
     def _heart_rate_floor(self, config: WhoopPrivateConfig) -> datetime | None:
@@ -2086,6 +2103,11 @@ class WhoopPrivateSyncRunner:
 
 
 # ------------------------------------------------------------------ helpers --
+
+
+def _describe(error: Exception) -> str:
+    """The error's text, or its type when it has none: an empty ``error`` reads as success."""
+    return str(error) or type(error).__name__
 
 
 def _call_supported(method: Callable[..., Any], **kwargs: Any) -> Any:
