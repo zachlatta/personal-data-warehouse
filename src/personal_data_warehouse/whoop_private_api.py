@@ -88,9 +88,9 @@ class WhoopPrivateTokenExpiringError(WhoopPrivateApiError):
 class WhoopPrivateSession:
     """One account's captured browser session.
 
-    ``refresh_expires_at`` is the one that matters operationally: every refresh
-    issues a new refresh token, so a sync that runs more often than this never
-    needs a human again.
+    ``refresh_expires_at`` is the one that matters operationally: it moves
+    forward only when a refresh issues a new refresh token, and once it passes a
+    person has to log in again.
     """
 
     account: str
@@ -182,7 +182,7 @@ class WhoopPrivateClient:
         if status != 200:
             error_type, reason = self._refusal(response)
             # Cognito throttles with a 400, which must not read as a dead session.
-            if error_type == "TooManyRequestsException":
+            if error_type in ("TooManyRequestsException", "ThrottlingException"):
                 raise WhoopPrivateRateLimitedError(retry_after=self._retry_after(response))
             if status in AUTH_REJECTED_STATUSES:
                 raise WhoopPrivateAuthError(
