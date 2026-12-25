@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"io"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -14,6 +15,9 @@ import (
 
 const objectsPathPrefix = "/objects/"
 
+// maxLargeDownloads is how many over-the-cap objects stream at once.
+const maxLargeDownloads = 1
+
 // objectDownloadHandler serves raw object bytes at GET /objects/{storage_file_id}
 // guarded by the exp/sig query parameters produced by get_object. The link is
 // the only credential, so signature failures get one generic message and the
@@ -23,7 +27,12 @@ const objectsPathPrefix = "/objects/"
 // store from driveStores (for google_drive_source files, which live in the
 // user's own Drive across multiple accounts). The account is bound into the
 // signature, so it cannot be swapped to read another account's files.
+//
+// Bytes are streamed, never held. An object over maxBytes is refused to a bare
+// link; a request that also carries a valid static bearer may have it, one at
+// a time across the process (the file archive reads originals this way).
 func objectDownloadHandler(store objectstore.ObjectStore, driveStores map[string]objectstore.ObjectStore, signer *pdwauth.Service, maxBytes int64, logger *slog.Logger) http.Handler {
+	largeSlots := make(chan struct{}, maxLargeDownloads)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -75,24 +84,65 @@ func objectDownloadHandler(store objectstore.ObjectStore, driveStores map[string
 			http.Error(w, err.Error(), http.StatusForbidden)
 			return
 		}
+		if writeRateLimited(w, err) {
+			return
+		}
 		if err != nil {
 			logger.ErrorContext(r.Context(), "object metadata fetch failed", "path", r.URL.Path, "error", err)
 			http.Error(w, "object store error", http.StatusBadGateway)
 			return
 		}
-		if maxBytes > 0 && meta.SizeBytes > maxBytes {
+		serve := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			serveObject(w, r, selectedStore, ref, meta, logger)
+		})
+		if maxBytes <= 0 || meta.SizeBytes <= maxBytes {
+			serve(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") == "" {
 			http.Error(w, "object too large to serve", http.StatusRequestEntityTooLarge)
 			return
 		}
-		contentType := meta.ContentType
-		filename := meta.Filename
-		if exportMime, ok := objectstore.GoogleNativeExportMime(contentType); ok {
-			filename = objectstore.GoogleNativeExportFilename(contentType, filename)
-			contentType = exportMime
-		}
-		if contentType == "" {
-			contentType = "application/octet-stream"
-		}
+		signer.RequireStaticBearer()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case largeSlots <- struct{}{}:
+				defer func() { <-largeSlots }()
+				serve(w, r)
+			default:
+				w.Header().Set("Retry-After", "60")
+				http.Error(w, "another large object is being served", http.StatusServiceUnavailable)
+			}
+		})).ServeHTTP(w, r)
+	})
+}
+
+// writeRateLimited answers a provider's 429 as a 429, so a client that must
+// back off can tell it from an ordinary failure.
+func writeRateLimited(w http.ResponseWriter, err error) bool {
+	limited, ok := errors.AsType[*objectstore.RateLimitedError](err)
+	if !ok {
+		return false
+	}
+	if limited.RetryAfter != "" {
+		w.Header().Set("Retry-After", limited.RetryAfter)
+	}
+	http.Error(w, "storage provider rate limited", http.StatusTooManyRequests)
+	return true
+}
+
+func serveObject(w http.ResponseWriter, r *http.Request, store objectstore.ObjectStore, ref objectstore.StoredObject, meta objectstore.ObjectMetadata, logger *slog.Logger) {
+	contentType := meta.ContentType
+	filename := meta.Filename
+	size := meta.SizeBytes
+	if exportMime, ok := objectstore.GoogleNativeExportMime(contentType); ok {
+		filename = objectstore.GoogleNativeExportFilename(contentType, filename)
+		contentType = exportMime
+		size = 0 // Drive's size for a native file is not its export's
+	}
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	setHeaders := func(size int64) {
 		w.Header().Set("Content-Type", contentType)
 		// no-transform: these are stored originals, checked against their
 		// SHA-256. Without it Cloudflare adds its analytics script to HTML.
@@ -101,25 +151,39 @@ func objectDownloadHandler(store objectstore.ObjectStore, driveStores map[string
 		if filename != "" {
 			w.Header().Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": filename}))
 		}
-		if meta.SizeBytes > 0 {
-			w.Header().Set("Content-Length", strconv.FormatInt(meta.SizeBytes, 10))
+		if size > 0 {
+			w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 		}
-		if r.Method == http.MethodHead {
-			w.WriteHeader(http.StatusOK)
-			return
+	}
+	if r.Method == http.MethodHead {
+		setHeaders(size)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	stream, err := objectstore.OpenObject(r.Context(), store, ref)
+	if errors.Is(err, objectstore.ErrPolicyBlocked) {
+		logger.WarnContext(r.Context(), "object download blocked by policy", "path", r.URL.Path, "error", err)
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	if writeRateLimited(w, err) {
+		return
+	}
+	if err != nil {
+		logger.ErrorContext(r.Context(), "object download failed", "path", r.URL.Path, "error", err)
+		message := "object store error"
+		if errors.Is(err, objectstore.ErrNotFileContent) {
+			message = "the provider returned a web page instead of the file"
 		}
-		data, err := selectedStore.GetObject(r.Context(), ref)
-		if errors.Is(err, objectstore.ErrPolicyBlocked) {
-			logger.WarnContext(r.Context(), "object download blocked by policy", "path", r.URL.Path, "error", err)
-			http.Error(w, err.Error(), http.StatusForbidden)
-			return
-		}
-		if err != nil {
-			logger.ErrorContext(r.Context(), "object download failed", "path", r.URL.Path, "error", err)
-			http.Error(w, "object store error", http.StatusBadGateway)
-			return
-		}
-		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-		_, _ = w.Write(data)
-	})
+		http.Error(w, message, http.StatusBadGateway)
+		return
+	}
+	defer stream.Body.Close()
+	setHeaders(stream.SizeBytes)
+	if _, err := io.Copy(w, stream.Body); err != nil {
+		logger.WarnContext(r.Context(), "object download cut short", "path", r.URL.Path, "error", err)
+		// The status is already sent. Aborting the connection is the only way
+		// to keep a truncated body from looking complete.
+		panic(http.ErrAbortHandler)
+	}
 }

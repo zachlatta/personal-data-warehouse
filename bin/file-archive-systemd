@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# One window of the file archive (personal_data_warehouse.file_archive), then its
+# heartbeat. ops/systemd/personal-data-warehouse-file-archive.service restarts it
+# for the next window. Settings, including where the archive is and which Slack
+# channels are held out, come from ~/.config/pdw/file-archive.env (never in Git).
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+. "$SCRIPT_DIR/_pdw-upload-lib.sh"
+pdw_export_app_credentials
+PDW_BIN="$(pdw_resolve_bin)"
+export PDW_BIN
+# A systemd user unit's PATH has neither uv install location.
+PATH="$HOME/.local/bin:/home/linuxbrew/.linuxbrew/bin:$PATH"
+
+LOG_DIR="${PDW_LOG_DIR:-$HOME/.local/state/personal-data-warehouse}"
+LOG_FILE="$LOG_DIR/file-archive.run.log"
+mkdir -p "$LOG_DIR"
+
+started="$(date +%s)"
+echo "[$(date -Iseconds)] starting file archive" >> "$LOG_FILE"
+cd "$REPO_DIR" && uv run --frozen --no-dev \
+  python -m personal_data_warehouse.file_archive run --window "${PDW_FILE_ARCHIVE_WINDOW_SECONDS:-300}" >> "$LOG_FILE" 2>&1
+exit_code=$?
+
+finished="$(date -Iseconds)"
+pdw_record_run "$LOG_DIR/file-archive.heartbeat" "$finished" "$exit_code"
+pdw_post_heartbeat "file_archive" "$finished" "$exit_code" "$(($(date +%s) - started))" "$LOG_FILE"
+echo "[$finished] finished file archive exit_code=$exit_code" >> "$LOG_FILE"
+exit "$exit_code"

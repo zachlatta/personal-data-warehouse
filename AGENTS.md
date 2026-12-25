@@ -236,6 +236,7 @@ Read the file for the area you are changing before you change it.
 | search, hybrid retrieval, landing latency, the performance contract and its incidents | [docs/agents/search.md](docs/agents/search.md) |
 | pipeline freshness and health, collation drift and index corruption | [docs/agents/pipeline-health.md](docs/agents/pipeline-health.md) |
 | Slack: polling, discovery, coverage, huddles, sending, file bytes | [docs/agents/slack.md](docs/agents/slack.md) |
+| the file archive: a second copy of chosen Slack and Drive originals on the home NAS, its limits and exclusions | [docs/agents/file-archive.md](docs/agents/file-archive.md) |
 | voice recordings, the Voice Memos uploader and the Pixel's Google Recorder uploader | [docs/agents/voice.md](docs/agents/voice.md) |
 | finance: Plaid, SimpleFIN, the ledger, manual documents, securities | [docs/agents/finance.md](docs/agents/finance.md) |
 | WHOOP, OpenWhoop and the health mart | [docs/agents/health-sources.md](docs/agents/health-sources.md) |

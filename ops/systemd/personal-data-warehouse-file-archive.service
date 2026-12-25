@@ -1,0 +1,22 @@
+[Unit]
+Description=Copy chosen Slack and Google Drive originals to the home NAS
+After=network-online.target
+Wants=network-online.target
+# Keep restarting through a long outage; the health page is what reports it.
+StartLimitIntervalSec=0
+
+[Service]
+# Resident, like the agent-sessions uploader: one window per process, then a
+# heartbeat, then Restart=always. With lingering on, it comes back after a reboot
+# and resumes from its own state.
+Type=simple
+WorkingDirectory=%h/dev/zachlatta/personal-data-warehouse
+EnvironmentFile=%h/.config/pdw/file-archive.env
+ExecStart=%h/dev/zachlatta/personal-data-warehouse/bin/file-archive-systemd
+Restart=always
+RestartSec=15
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=default.target

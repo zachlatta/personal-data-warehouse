@@ -263,6 +263,9 @@ func (s *SlackFileStore) fileInfo(ctx context.Context, fileID string) (slackFile
 			}
 			continue
 		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			return slackFile{}, "", &RateLimitedError{RetryAfter: resp.Header.Get("Retry-After")}
+		}
 		if resp.StatusCode != http.StatusOK {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("slack files.info: HTTP %d", resp.StatusCode)
@@ -322,6 +325,16 @@ func (s *SlackFileStore) GetMetadata(ctx context.Context, ref StoredObject) (Obj
 }
 
 func (s *SlackFileStore) GetObject(ctx context.Context, ref StoredObject) ([]byte, error) {
+	stream, err := s.OpenObject(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	defer stream.Body.Close()
+	return io.ReadAll(stream.Body)
+}
+
+// OpenObject resolves the file and returns url_private's body unread.
+func (s *SlackFileStore) OpenObject(ctx context.Context, ref StoredObject) (*ObjectStream, error) {
 	file, token, err := s.fileInfo(ctx, ref.StorageFileID)
 	if err != nil {
 		return nil, err
@@ -334,26 +347,51 @@ func (s *SlackFileStore) GetObject(ctx context.Context, ref StoredObject) ([]byt
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
+	// Without this Go asks for gzip and unpacks it, and the size Slack
+	// declares for the transfer is lost.
+	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return nil, &SlackFileBlockedError{Reason: "blocked:redirect"}
+	if err := slackDownloadError(resp, file); err != nil {
+		resp.Body.Close()
+		return nil, err
 	}
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, ErrNotFound
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("slack file download: HTTP %d", resp.StatusCode)
+	return &ObjectStream{Body: resp.Body, SizeBytes: declaredSize(resp)}, nil
+}
+
+func slackDownloadError(resp *http.Response, file slackFile) error {
+	switch {
+	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+		return &SlackFileBlockedError{Reason: "blocked:redirect"}
+	case resp.StatusCode == http.StatusNotFound:
+		return ErrNotFound
+	case resp.StatusCode == http.StatusTooManyRequests:
+		return &RateLimitedError{RetryAfter: resp.Header.Get("Retry-After")}
+	case resp.StatusCode != http.StatusOK:
+		return fmt.Errorf("slack file download: HTTP %d", resp.StatusCode)
 	}
 	// Slack answers unauthorized url_private fetches with an HTML login page
 	// instead of an error status; surface that as an error rather than bytes.
+	// A file that is itself HTML (or a canvas, which Slack serves as HTML) is
+	// told apart by its exact declared size.
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
-		return nil, fmt.Errorf("slack file download returned HTML instead of file content; token may lack the files:read scope")
+		isHTMLFile := (strings.HasPrefix(file.Mimetype, "text/html") || file.Mimetype == "application/vnd.slack-docs") && file.Size > 0 && resp.ContentLength == file.Size
+		if !isHTMLFile {
+			return fmt.Errorf("%w: slack returned HTML; token may lack the files:read scope", ErrNotFileContent)
+		}
 	}
-	return io.ReadAll(resp.Body)
+	return nil
+}
+
+// declaredSize is the transfer's Content-Length, -1 when there is none. A
+// hand-built response (0, no header) counts as undeclared.
+func declaredSize(resp *http.Response) int64 {
+	if resp.ContentLength > 0 || resp.Header.Get("Content-Length") == "0" {
+		return resp.ContentLength
+	}
+	return -1
 }
 
 func (s *SlackFileStore) ObjectExists(ctx context.Context, ref StoredObject) (bool, error) {
@@ -429,6 +467,9 @@ func (s *slackRoutingStore) Backend() string { return s.primary.Backend() }
 
 func (s *slackRoutingStore) GetObject(ctx context.Context, ref StoredObject) ([]byte, error) {
 	return s.storeFor(ref).GetObject(ctx, ref)
+}
+func (s *slackRoutingStore) OpenObject(ctx context.Context, ref StoredObject) (*ObjectStream, error) {
+	return OpenObject(ctx, s.storeFor(ref), ref)
 }
 func (s *slackRoutingStore) ObjectExists(ctx context.Context, ref StoredObject) (bool, error) {
 	return s.storeFor(ref).ObjectExists(ctx, ref)

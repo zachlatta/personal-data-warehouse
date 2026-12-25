@@ -627,6 +627,61 @@ func (s *GoogleDriveStore) GetObject(ctx context.Context, ref StoredObject) ([]b
 	return data, nil
 }
 
+// OpenObject is GetObject with the body left on the wire. A transient failure
+// is retried only before the first byte; one mid-body is the reader's to see.
+func (s *GoogleDriveStore) OpenObject(ctx context.Context, ref StoredObject) (*ObjectStream, error) {
+	metadata, err := s.GetMetadata(ctx, ref)
+	if err != nil {
+		return nil, driveOpenError(err)
+	}
+	fileURL := s.apiBaseURL + "/files/" + url.PathEscape(ref.StorageFileID)
+	values := url.Values{}
+	if exportMime, ok := GoogleNativeExportMime(metadata.ContentType); ok {
+		fileURL += "/export"
+		values.Set("mimeType", exportMime)
+	} else {
+		values.Set("alt", "media")
+		values.Set("supportsAllDrives", "true")
+	}
+	var lastErr error
+	for attempt := 1; attempt <= s.maxAttempts; attempt++ {
+		if attempt > 1 {
+			time.Sleep(backoff(attempt - 1))
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL+"?"+values.Encode(), nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept-Encoding", "identity")
+		resp, err := s.client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return &ObjectStream{Body: resp.Body, SizeBytes: declaredSize(resp)}, nil
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		lastErr = &driveError{Status: resp.StatusCode, Body: string(body)}
+		if !isTransientStatus(resp.StatusCode) {
+			break
+		}
+	}
+	return nil, driveOpenError(lastErr)
+}
+
+func driveOpenError(err error) error {
+	switch driveStatus(err) {
+	case http.StatusNotFound:
+		return ErrNotFound
+	case http.StatusTooManyRequests:
+		return &RateLimitedError{}
+	default:
+		return err
+	}
+}
+
 func (s *GoogleDriveStore) ObjectExists(ctx context.Context, ref StoredObject) (bool, error) {
 	if ref.StorageFileID == "" {
 		return false, nil

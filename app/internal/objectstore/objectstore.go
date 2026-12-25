@@ -8,8 +8,10 @@
 package objectstore
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"sort"
 	"strings"
 )
@@ -23,6 +25,45 @@ var ErrNotFound = errors.New("objectstore: object not found")
 
 // ErrPolicyBlocked is returned when a download is refused by an egress safety policy.
 var ErrPolicyBlocked = errors.New("objectstore: blocked by policy")
+
+// ErrNotFileContent is returned when a provider answers with a web page (a
+// login page, usually) where the file's bytes belong.
+var ErrNotFileContent = errors.New("objectstore: provider returned a web page instead of the file")
+
+// RateLimitedError is returned when the provider behind a store answers 429.
+// RetryAfter is the provider's own Retry-After value, "" when it sent none.
+type RateLimitedError struct {
+	RetryAfter string
+}
+
+func (e *RateLimitedError) Error() string { return "objectstore: provider rate limited (HTTP 429)" }
+
+// ObjectStream is an object's bytes still on the wire. SizeBytes is what the
+// provider declared for this transfer, -1 when it declared nothing. The caller
+// closes Body.
+type ObjectStream struct {
+	Body      io.ReadCloser
+	SizeBytes int64
+}
+
+// ObjectOpener is the capability to read an object without holding it in
+// memory. Callers go through OpenObject, which falls back to GetObject.
+type ObjectOpener interface {
+	OpenObject(ctx context.Context, ref StoredObject) (*ObjectStream, error)
+}
+
+// OpenObject streams ref from store when the store can, and otherwise wraps
+// its in-memory read.
+func OpenObject(ctx context.Context, store ObjectStore, ref StoredObject) (*ObjectStream, error) {
+	if opener, ok := store.(ObjectOpener); ok {
+		return opener.OpenObject(ctx, ref)
+	}
+	data, err := store.GetObject(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	return &ObjectStream{Body: io.NopCloser(bytes.NewReader(data)), SizeBytes: int64(len(data))}, nil
+}
 
 // StoredObject is the durable, backend-neutral reference persisted in the
 // warehouse. Its JSON shape matches the Python StoredObject and the warehouse

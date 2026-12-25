@@ -2060,6 +2060,21 @@ PIPELINES: tuple[Pipeline, ...] = (
         note="App sweep heartbeat includes partial discovery failures; per-connection discovery status and last success are on /connections. No source content is ingested.",
     ),
     Pipeline(
+        id="file_archive",
+        label="File archive on the home NAS",
+        kind="internal",
+        cadence="resident on a dev host, one heartbeat per 5-minute window",
+        transport="bin/file-archive-systemd → the app's get_object → the NAS over SSH",
+        # It writes files to the NAS, not rows, so the heartbeat is the whole
+        # signal: an error when a new file has waited over two days, nothing was
+        # stored in a day with files due, Slack is halted, or the NAS is low.
+        expected_data_interval=None,
+        # One very large original can outlast several windows: late at 1 h.
+        expected_run_interval=timedelta(minutes=30),
+        state=_uploader_heartbeat("file_archive"),
+        note="counts, exclusions and the reason for each file not stored are in the archive's _status/ folder",
+    ),
+    Pipeline(
         id="upstream_mutations",
         label="Upstream mutations",
         kind="internal",
