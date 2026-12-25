@@ -377,7 +377,7 @@ v.respond(refreshPoll.id, { content: [{ type: "text", text: JSON.stringify(data.
 await v.settle();
 const f2 = frame();
 if (!f2 || f2.getAttribute("src") !== data.refreshed.inline_url) fail("did not remount with fresh url: " + (f2 && f2.getAttribute("src")));
-f2.contentWindow = { name: "pdw-frame-2" };
+f2.contentWindow = { name: "pdw-frame-2", postMessage() {} };
 v.deliverFrom(f2.contentWindow, { source: "pdw-inline-review", requestId: "req-1", state: "decided", height: 90 });
 const after = await v.next((m) => m.method === "tools/call", "poll after the decision");
 v.respond(after.id, { content: [{ type: "text", text: JSON.stringify(data.done) }] });
@@ -495,41 +495,59 @@ if (opened.params.url !== validURL) fail("opened url=" + opened.params.url);
 `)
 }
 
-// While the view stays open and polling, it proactively rotates the inline
-// iframe before the 10-minute signature expires, without interrupting a user
-// who is in the middle of confirming an action.
+// While the view stays open and polling, it hands PDW's page a new link before
+// the 10-minute signature ends. It never touches the frame itself, which would
+// reload it under whoever is typing there, and never removes it while the page
+// says it holds text, whatever happened to the request.
 func TestReviewAppProactivelyRefreshesInlineFrameBeforeExpiry(t *testing.T) {
 	now := time.Now().UTC()
 	service := NewService(newAPIFakeStore(reviewAppRequest()), Config{BaseURL: "https://pdw.example.test", Now: func() time.Time { return now }})
 	baseStatus, _ := service.ReviewStatus(agentContext("tok-a", "agent-a"), ReviewStatusInput{RequestID: "req-1"})
+	link := func(left time.Duration, sig string) ReviewStatus {
+		status := baseStatus
+		status.InlineURL = "https://pdw.example.test/mutation-review/inline/requests/req-1?exp=" + strconv.FormatInt(now.Add(left).Unix(), 10) + "&sig=" + sig
+		return status
+	}
+	ended := baseStatus
+	ended.Status, ended.Terminal = "rejected", true
 
-	nearExpiry := baseStatus
-	nearExpiry.InlineURL = "https://pdw.example.test/mutation-review/inline/requests/req-1?exp=" + strconv.FormatInt(now.Add(60*time.Second).Unix(), 10) + "&sig=kid.near"
-	fresher := baseStatus
-	fresher.InlineURL = "https://pdw.example.test/mutation-review/inline/requests/req-1?exp=" + strconv.FormatInt(now.Add(10*time.Minute).Unix(), 10) + "&sig=kid.fresh"
-
-	data, _ := json.Marshal(map[string]any{"near": nearExpiry, "fresh": fresher})
+	data, _ := json.Marshal(map[string]any{"near": link(time.Minute, "kid.near"), "fresh": link(10*time.Minute, "kid.fresh"), "later": link(11*time.Minute, "kid.later"), "ended": ended})
 	mcpappstest.Run(t, ReviewAppHTML("https://pdw.example.test"), data, reviewAppScenarioPrelude+`
-const first = await v.next((m) => m.method === "tools/call", "first poll");
-v.respond(first.id, { content: [{ type: "text", text: JSON.stringify(data.near) }] });
-await v.settle();
+const answer = async (status, label) => {
+  const poll = await v.next((m) => m.method === "tools/call", label);
+  v.respond(poll.id, { content: [{ type: "text", text: JSON.stringify(status) }] });
+  await v.settle();
+};
+await answer(data.near, "first poll");
 const f = frame();
 if (!f || f.getAttribute("src") !== data.near.inline_url) fail("initial src " + (f && f.getAttribute("src")));
-f.contentWindow = { name: "pdw-frame" };
-v.deliverFrom(f.contentWindow, { source: "pdw-inline-review", requestId: "req-1", state: "ready", height: 120 });
+const got = [];
+f.contentWindow = { name: "pdw-frame", postMessage: (m) => got.push(JSON.parse(JSON.stringify(m))) };
+const say = (state, busy) => v.deliverFrom(f.contentWindow, { source: "pdw-inline-review", requestId: "req-1", state, busy, height: 120 });
+const untouched = (when) => { if (frame() !== f || f.getAttribute("src") !== data.near.inline_url) fail("the frame was touched " + when); };
+say("ready", false);
 
-// While confirming, a poll must not yank the frame out from under the user.
-v.deliverFrom(f.contentWindow, { source: "pdw-inline-review", requestId: "req-1", state: "confirming", height: 140 });
-const whileConfirming = await v.next((m) => m.method === "tools/call", "poll while confirming");
-v.respond(whileConfirming.id, { content: [{ type: "text", text: JSON.stringify(data.fresh) }] });
-await v.settle();
-if (f.getAttribute("src") !== data.near.inline_url) fail("rotated while confirming: " + f.getAttribute("src"));
+await answer(data.fresh, "poll near the end");
+const sig = (status) => new URL(status.inline_url).searchParams.get("sig");
+if (got.length !== 1 || got[0].source !== "pdw-mutation-review" || got[0].requestId !== "req-1" || got[0].sig !== sig(data.fresh) || got[0].status !== "pending_review") fail("handed over " + JSON.stringify(got));
+untouched("by the renewal");
+say("renewed", true);
 
-// Once back to ready, the next poll proactively rotates to the fresh URL.
-v.deliverFrom(f.contentWindow, { source: "pdw-inline-review", requestId: "req-1", state: "ready", height: 120 });
-const afterReady = await v.next((m) => m.method === "tools/call", "poll after ready");
-v.respond(afterReady.id, { content: [{ type: "text", text: JSON.stringify(data.fresh) }] });
-await v.settle();
-if (f.getAttribute("src") !== data.fresh.inline_url) fail("did not proactively refresh: " + f.getAttribute("src"));
+// The new link has long to go, so a newer one is not needed ...
+await answer(data.later, "poll with time left");
+if (got.length !== 1) fail("renewed too early: " + JSON.stringify(got[1]));
+// ... until the page, holding text, says its link was refused.
+say("expired", true);
+await answer(data.later, "poll for the refused link");
+if (got.length !== 2 || got[1].sig !== sig(data.later)) fail("no link after a refusal: " + JSON.stringify(got));
+untouched("after a refusal");
+
+// Decided elsewhere: the page hears it and stays while it holds text.
+say("renewed", true);
+await answer(data.ended, "poll after the decision");
+if (got.length !== 3 || got[2].status !== "rejected" || got[2].sig) fail("the decision was not passed on: " + JSON.stringify(got));
+untouched("while it held text");
+say("decided", false);
+if (frame()) fail("the frame stayed with nothing left in it");
 `)
 }

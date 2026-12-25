@@ -123,7 +123,7 @@
   var host = window.parent;
   var nextId = 1;
   var pending = {};
-  var state = { input: null, requestId: "", reviewURL: "", inlineURL: "", inlineExp: 0, inlineConfirming: false, inlineRefreshed: false, status: null, terminal: false, gone: false, pollStarted: 0, timer: 0, frame: null, frameTimer: 0 };
+  var state = { input: null, requestId: "", reviewURL: "", inlineURL: "", inlineExp: 0, inlineBusy: false, inlineWanted: false, inlineRefreshed: false, status: null, terminal: false, gone: false, pollStarted: 0, timer: 0, frame: null, frameTimer: 0 };
   var $ = function (id) { return document.getElementById(id); };
 
   // --- JSON-RPC 2.0 over postMessage (the MCP Apps bridge) ---
@@ -349,13 +349,14 @@
     var inlineInfo = safeInlineURL(status.inline_url);
     if (inlineInfo) {
       state.inlineURL = inlineInfo.url;
-      if (state.frame && !state.inlineConfirming && status.status === "pending_review" && inlineInfo.exp > state.inlineExp && Date.now() / 1000 >= state.inlineExp - INLINE_REFRESH_LEAD_S) {
-        refreshInlineFrame(inlineInfo);
+      if (state.frame && inlineInfo.exp > state.inlineExp && (state.inlineWanted || Date.now() / 1000 >= state.inlineExp - INLINE_REFRESH_LEAD_S)) {
+        renewInlineLink(inlineInfo, status.status);
       }
     }
+    if (state.frame && status.status !== "pending_review") postToFrame({ status: status.status });
     text("updated", "Updated " + new Date().toLocaleTimeString());
     if (status.status === "pending_review") mountInline(inlineInfo);
-    else if (state.frame && status.terminal) unmountInline("");
+    else if (state.frame && status.terminal && !state.inlineBusy) unmountInline("");
     reportSize();
   }
 
@@ -401,14 +402,26 @@
     // A host that does not allow the frame (CSP) or a load failure is
     // silent: fall back after a while.
     state.frameTimer = setTimeout(function () {
+      if (state.inlineBusy) return;
       unmountInline("PDW could not load here. Use Open review in PDW; this view updates when you decide there.");
     }, INLINE_TIMEOUT_MS);
   }
-  function refreshInlineFrame(info) {
-    if (!state.frame || !info) return;
+  // A renewed link goes to the page in the frame, never into the frame's src:
+  // that would reload it under whoever is typing there. The page reloads
+  // itself when nothing would be lost, and says so either way.
+  function renewInlineLink(info, status) {
+    var link = new URL(info.url).searchParams;
     state.inlineExp = info.exp;
-    state.frame.setAttribute("src", info.url);
+    state.inlineWanted = false;
+    postToFrame({ exp: link.get("exp"), sig: link.get("sig"), status: status });
     startFrameTimer();
+  }
+  // "*" because the frame has no origin of its own to name. This view's policy
+  // lets it hold only PDW's pages.
+  function postToFrame(message) {
+    message.source = "pdw-mutation-review";
+    message.requestId = state.requestId;
+    if (state.frame && state.frame.contentWindow) state.frame.contentWindow.postMessage(message, "*");
   }
   function mountInline(info) {
     if (state.frame || !state.requestId || state.terminal) return;
@@ -428,7 +441,8 @@
     frame.setAttribute("referrerpolicy", "no-referrer");
     state.frame = frame;
     state.inlineExp = target.exp;
-    state.inlineConfirming = false;
+    state.inlineBusy = false;
+    state.inlineWanted = false;
     $("inline-frame").appendChild(frame);
     startFrameTimer();
     reportSize();
@@ -438,7 +452,8 @@
     if (state.frame && state.frame.parentNode) state.frame.parentNode.removeChild(state.frame);
     state.frame = null;
     state.inlineExp = 0;
-    state.inlineConfirming = false;
+    state.inlineBusy = false;
+    state.inlineWanted = false;
     if (message) { $("inline").hidden = false; inlineNote(message); } else { $("inline").hidden = true; }
     reportSize();
   }
@@ -463,6 +478,8 @@
     if (typeof data.height === "number" && data.height > 0 && state.frame) {
       state.frame.style.height = Math.min(Math.max(data.height, 40), 1200) + "px";
     }
+    // Set while the page holds text or an action a reload would lose.
+    state.inlineBusy = data.busy === true;
     switch (data.state) {
       case "open_link":
         var pdfURL = safeInlinePDFURL(data.url);
@@ -472,6 +489,13 @@
         return;
       case "expired":
         state.inlineURL = "";
+        if (state.inlineBusy) {
+          // The link ended under an open edit: fetch another one for the page.
+          state.inlineWanted = true;
+          state.pollStarted = Date.now();
+          poll();
+          return;
+        }
         if (!state.inlineRefreshed) {
           state.inlineRefreshed = true;
           unmountInline("Refreshing inline review link…");
@@ -481,12 +505,7 @@
         }
         unmountInline("This inline review link expired. Click Refresh status or use Open review in PDW.");
         return;
-      case "confirming":
-        state.inlineConfirming = true;
-        inlineNote("");
-        break;
       case "ready":
-        state.inlineConfirming = false;
         state.inlineRefreshed = false;
         inlineNote("");
         break;
@@ -504,6 +523,8 @@
       default:
         inlineNote("");
     }
+    // The request ended while the page was still showing unsaved text.
+    if (state.terminal && !state.inlineBusy) unmountInline("");
     reportSize();
   }
 

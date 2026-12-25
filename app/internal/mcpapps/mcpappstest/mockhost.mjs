@@ -29,6 +29,7 @@ class Element {
   get firstChild() { return this.children[0] || null; }
   appendChild(child) { child.parentNode = this; this.children.push(child); return child; }
   removeChild(child) { this.children = this.children.filter((c) => c !== child); child.parentNode = null; return child; }
+  replaceChild(fresh, old) { this.children[this.children.indexOf(old)] = fresh; fresh.parentNode = this; old.parentNode = null; return old; }
   setAttribute(k, v) { this.attributes[k] = String(v); }
   getAttribute(k) { return k in this.attributes ? this.attributes[k] : null; }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }

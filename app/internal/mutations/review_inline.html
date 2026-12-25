@@ -25,6 +25,7 @@
     padding: 0 12px; min-height: 32px; text-decoration: none; cursor: pointer;
   }
   a.doc-link:hover { background: var(--surface-2); border-color: var(--text-3); }
+  .box[inert] { opacity: .6; }
   button.approve { background: var(--ok); border-color: var(--ok); color: var(--on-ok); }
   button.approve:hover { filter: brightness(.95); background: var(--ok); border-color: var(--ok); }
   button.reject { color: var(--danger); border-color: var(--danger-border); }
@@ -62,6 +63,29 @@
   var base = location.pathname.replace(/\/requests\/[^/]+$/, "");
   var box = document.getElementById("box");
   var lastPostedHeight = 0;
+  // How long a refused POST waits for the card to bring a link that still holds.
+  var LINK_WAIT_MS = 15000;
+
+  // --- what a reload would lose ---
+  // The card renews the link while this page is open. The page reloads with the
+  // new link only when that loses nothing; otherwise it takes the link over in
+  // place (onCardMessage). Every message to the card says which it is, so the
+  // card does not remove the page either.
+  var unsaved = new Set();      // composers holding text that is not saved
+  var pendingSaves = new Map(); // mutation id -> save, for Save & Approve
+  var currentAction = "";       // "approve" or "reject" while asking to confirm
+  var sending = false;
+  var reloadWhenIdle = false;   // a new link was taken over in place
+  var reloading = false;
+  var linkWaiter = null;
+  var ui = {};
+
+  function hasText() { return unsaved.size > 0 || !!(ui.reason && ui.reason.value.trim()); }
+  function isBusy() {
+    var active = document.activeElement;
+    return sending || currentAction !== "" || hasText() ||
+      !!(active && (active.isContentEditable || active.tagName === "INPUT" || active.tagName === "TEXTAREA"));
+  }
 
   function measureHeight() {
     var boxH = box && typeof box.scrollHeight === "number" ? box.scrollHeight : 0;
@@ -71,10 +95,12 @@
     return Math.ceil(Math.max(boxH, docH, 40));
   }
 
+  var toldBusy = false;
   function tell(state, extra) {
     var height = measureHeight();
     lastPostedHeight = height;
-    var message = { source: "pdw-inline-review", requestId: PAGE.requestId, state: state, height: height };
+    toldBusy = isBusy();
+    var message = { source: "pdw-inline-review", requestId: PAGE.requestId, state: state, height: height, busy: toldBusy };
     for (var k in extra || {}) message[k] = extra[k];
     if (window.parent && window.parent !== window) window.parent.postMessage(message, "*");
   }
@@ -89,6 +115,11 @@
     new ResizeObserver(reportHeightIfChanged).observe(box);
   }
 
+  function setUnsaved(key, dirty) {
+    if (dirty) { keepPage(); unsaved.add(key); } else unsaved.delete(key);
+    if (isBusy() !== toldBusy) tell("editing");
+  }
+
   function el(tag, attrs, text) {
     var node = document.createElement(tag);
     for (var k in attrs || {}) {
@@ -98,16 +129,74 @@
     return node;
   }
 
-  function clear() { while (box.firstChild) box.removeChild(box.firstChild); }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
 
-  function post(path, fields) {
-    return fetch(path, { method: "POST", body: new URLSearchParams(fields) }).then(function (response) {
+  // --- the signed link ---
+  function useLink(exp, sig) {
+    PAGE.exp = exp;
+    PAGE.sig = sig;
+    box.setAttribute("data-link-ends", exp);
+  }
+  function reloadPage() {
+    reloading = true;
+    location.replace(location.pathname + "?" + new URLSearchParams({ exp: PAGE.exp, sig: PAGE.sig }).toString());
+  }
+
+  // On a slow connection the page is still here, and usable, while it reloads.
+  // Whoever starts something then keeps it: the reload is called off.
+  function keepPage() {
+    if (!reloading) return;
+    reloading = false;
+    reloadWhenIdle = true;
+    window.stop();
+  }
+  box.addEventListener("focusin", keepPage);
+
+  // The card posts a renewed link and the request's status. A link is only as
+  // good as its signature, which PDW checks on every POST.
+  function onCardMessage(event) {
+    if (event.source !== window.parent || window.parent === window) return;
+    var data = event.data;
+    if (!data || data.source !== "pdw-mutation-review" || data.requestId !== PAGE.requestId || PAGE.state !== "ready") return;
+    if (data.sig && Number(data.exp) > Number(PAGE.exp)) {
+      useLink(String(data.exp), String(data.sig));
+      if (linkWaiter) linkWaiter();
+      if (PAGE.pending && !isBusy()) { reloadPage(); return; }
+      reloadWhenIdle = true;
+      tell("renewed");
+    }
+    if (data.status && data.status !== "pending_review") decidedElsewhere(data.status);
+  }
+  if (typeof window.addEventListener === "function") window.addEventListener("message", onCardMessage);
+
+  // The link has ended: ask the card for another. Rejects when none comes.
+  function renewLink() {
+    return new Promise(function (resolve, reject) {
+      function done(ok) {
+        clearTimeout(timer);
+        linkWaiter = null;
+        notice("");
+        if (ok) { resolve(); return; }
+        reject(new Error("This review link has ended and PDW did not give a new one, so nothing was sent." +
+          (hasText() ? " What you typed is still here." : "") + " Press Refresh status in the card, then try again."));
+      }
+      var timer = setTimeout(function () { done(false); }, window.parent === window ? 0 : LINK_WAIT_MS);
+      linkWaiter = function () { done(true); };
+      notice("The review link ended. Getting a new one…");
+      tell("expired");
+    });
+  }
+
+  function postOnce(path, fields) {
+    var form = { exp: PAGE.exp, sig: PAGE.sig };
+    for (var k in fields) form[k] = fields[k];
+    return fetch(path, { method: "POST", body: new URLSearchParams(form) }).then(function (response) {
       return response.json().catch(function () { return {}; }).then(function (body) {
         if (!response.ok) {
           var err = new Error(body.error || ("HTTP " + response.status));
-          err.status = response.status;
+          err.httpStatus = response.status;
           err.conflict = !!body.conflict;
-          err.revision = body.revision;
+          err.requestStatus = body.status || "";
           throw err;
         }
         return body;
@@ -115,20 +204,40 @@
     });
   }
 
+  // PDW refuses an ended link (403) before it does anything, so sending again
+  // with a new one cannot act twice. Nothing on the page can be touched
+  // meanwhile: what was typed during a save would not be in it.
+  function post(path, fields) {
+    sending = true;
+    box.inert = true;
+    return postOnce(path, fields).catch(function (err) {
+      if (err.httpStatus !== 403) throw err;
+      return renewLink().then(function () { return postOnce(path, fields); });
+    }).then(function (body) { sending = false; box.inert = false; return body; }, function (err) {
+      sending = false;
+      box.inert = false;
+      throw err;
+    });
+  }
+
   function postEdit(requestId, mutationId, endpoint, input) {
-    var fields = {
-      exp: PAGE.exp,
-      sig: PAGE.sig,
-      payload: JSON.stringify(input)
-    };
+    var fields = { payload: JSON.stringify(input) };
     if (PAGE.revision > 0) fields.expected_revision = String(PAGE.revision);
     var path = base + "/requests/" + encodeURIComponent(requestId) + "/mutations/" + encodeURIComponent(mutationId) + "/" + endpoint;
     return post(path, fields).then(function (body) {
-      if (body && body.request) PAGE.request = body.request;
-      if (body && typeof body.revision === "number" && body.revision > 0) PAGE.revision = body.revision;
+      if (typeof body.revision === "number" && body.revision > 0) PAGE.revision = body.revision;
+      // This composer now edits what was saved; the others keep what is typed in them.
+      if (body.request) {
+        PAGE.request = body.request;
+        replaceMessage(mutationId, input);
+        reloadWhenIdle = false;
+      } else {
+        reloadWhenIdle = true;
+      }
       return body;
     }).catch(function (err) {
-      if (err && err.status === 403) tell("expired");
+      // The composer shows any other error itself, beside the text.
+      if (err.conflict || err.requestStatus) explain(err);
       throw err;
     });
   }
@@ -156,6 +265,7 @@
     }
   }
 
+  // --- the messages ---
   function outgoingMutations() {
     if (!PAGE.request || !Array.isArray(PAGE.request.mutations) || typeof Messages.isOutgoingMessageMutation !== "function") {
       return [];
@@ -163,161 +273,241 @@
     return PAGE.request.mutations.filter(function (m) { return Messages.isOutgoingMessageMutation(m); });
   }
 
-  function renderReady(message, options) {
-    var opts = options || {};
-    clear();
+  var editorActions = {
+    compact: true,
+    saveEmail: function (reqId, mutId, input) { return postEdit(reqId, mutId, "update-email", input); },
+    saveSlackMessage: function (reqId, mutId, input) { return postEdit(reqId, mutId, "update-slack-message", input); },
+    saveTextMessage: function (reqId, mutId, input) { return postEdit(reqId, mutId, "update-text-message", input); },
+    setPendingSave: function (mutId, fn) {
+      if (fn) pendingSaves.set(mutId, fn);
+      else pendingSaves.delete(mutId);
+      syncApproveLabels();
+    },
+    setUnsaved: setUnsaved,
+    reload: function () {
+      notice(unsaved.size ? "Saved changes. What you typed elsewhere on this card is still here, not saved." : "Saved changes.", "ok-msg");
+      tell("edited", { revision: PAGE.revision, status: PAGE.status });
+      settle();
+    },
+    onLayoutChange: reportHeightIfChanged
+  };
+
+  function renderMessage(m) {
+    if (V.isGmailEmailMutation(m)) return Messages.renderGmailEmail(PAGE.request, m, editorActions);
+    if (V.isSlackSendMessageMutation(m)) return Messages.renderSlackSendMessage(PAGE.request, m, editorActions);
+    return Messages.renderTextMessage(PAGE.request, m, editorActions);
+  }
+
+  // Draws a message again as saved. An email's other versions keep the composers
+  // that hold unsaved text: only the saved version changed.
+  function replaceMessage(mutationId, saved) {
+    var old = ui.messages && ui.messages.get(mutationId);
+    var fresh = outgoingMutations().filter(function (m) { return m.id === mutationId; })[0];
+    if (!old || !fresh) return;
+    var kept = new Map();
+    old.querySelectorAll("form.composer").forEach(function (form) {
+      if (form._variantId !== saved.selected_variant_id && unsaved.has(mutationId + "/" + form._variantId)) kept.set(form._variantId, form);
+    });
+    Array.from(unsaved).forEach(function (key) { if (key.indexOf(mutationId + "/") === 0) unsaved.delete(key); });
+    pendingSaves.delete(mutationId);
+    var node = renderMessage(fresh);
+    node.querySelectorAll("form.composer").forEach(function (form) {
+      var typed = kept.get(form._variantId);
+      if (!typed) return;
+      form.parentNode.replaceChild(typed, form);
+      typed._followDeliveryMode(saved.delivery_mode);
+    });
+    ui.list.replaceChild(node, old);
+    ui.messages.set(mutationId, node);
+    syncApproveLabels();
+  }
+
+  // --- the page ---
+  function notice(message, cls, buttonLabel, onClick) {
+    if (!ui.notice) return;
+    clear(ui.notice);
+    ui.notice.hidden = !message;
+    if (!message) return;
+    var line = el("div", { className: buttonLabel ? "conflict-bar" : (cls || "note") });
+    line.appendChild(el("span", null, message));
+    if (buttonLabel) {
+      var btn = el("button", { type: "button" }, buttonLabel);
+      btn.addEventListener("click", onClick);
+      line.appendChild(btn);
+    }
+    ui.notice.appendChild(line);
+    reportHeightIfChanged();
+  }
+
+  function syncApproveLabels() {
+    var dirty = pendingSaves.size > 0;
+    if (ui.approve) ui.approve.textContent = dirty ? "Save & Approve" : "Approve";
+    if (ui.confirm && currentAction === "approve") {
+      ui.confirm.textContent = dirty ? "Confirm save & approve: it runs" : "Confirm approve: it runs";
+    }
+  }
+
+  function askToConfirm(which) {
+    if (which) keepPage();
+    currentAction = which;
+    ui.actions.hidden = which !== "";
+    ui.confirmRow.hidden = which === "";
+    ui.reason.hidden = which !== "reject";
+    ui.confirm.disabled = false;
+    ui.cancel.disabled = false;
+    ui.confirm.className = which;
+    if (which === "reject") ui.confirm.textContent = "Confirm reject";
+    syncApproveLabels();
+  }
+
+  // A link taken over in place left the page as it was; catch up once a reload
+  // loses nothing.
+  function settle() {
+    if (reloadWhenIdle && PAGE.pending && !isBusy()) reloadPage();
+  }
+
+  // What went wrong, with the page left as it is.
+  function explain(err) {
+    if (err.requestStatus && err.requestStatus !== "pending_review") {
+      decidedElsewhere(err.requestStatus);
+    } else if (err.conflict) {
+      notice("This request was changed elsewhere, so nothing was sent." +
+        (hasText() ? " What you typed is still here: copy what you need before you reload." : ""),
+        "", hasText() ? "Drop my text and reload" : "Reload latest", reloadPage);
+    } else {
+      notice(err.message, "error");
+    }
+  }
+
+  // Someone decided on another surface. Typed text stays, to copy; nothing can
+  // be saved or decided here any more.
+  function decidedElsewhere(status) {
+    if (!PAGE.pending || sending) return;
+    PAGE.pending = false;
+    PAGE.status = status;
+    var now = "This request is now " + String(status).replace(/_/g, " ") + ": it was decided elsewhere.";
+    askToConfirm("");
+    if (!hasText()) { renderDecided(now, "note"); return; }
+    ui.actions.hidden = true;
+    ui.reason.hidden = !ui.reason.value.trim();
+    hideButtonRows(ui.list);
+    notice(now + " Your text was not saved. It is still here to copy.", "", "Discard my text", function () {
+      renderDecided(now, "note");
+    });
+    tell("editing");
+  }
+  function hideButtonRows(node) {
+    if (!node) return;
+    if (/(^| )cactions( |$)/.test(node.className)) { node.hidden = true; return; }
+    for (var i = 0; i < node.children.length; i++) hideButtonRows(node.children[i]);
+  }
+
+  function renderHead() {
+    unsaved.clear();
+    pendingSaves.clear();
+    currentAction = "";
+    ui = {};
+    clear(box);
     var head = el("div", { className: "inline-head" });
     head.appendChild(el("strong", null, PAGE.title || "Mutation request"));
     head.appendChild(el("span", { className: "note" }, PAGE.mutations + " mutation(s) · " + String(PAGE.status).replace(/_/g, " ")));
     box.appendChild(head);
+  }
 
-    var pendingSaves = new Map();
-    var approveBtn = null;
-    var confirmBtn = null;
-    var currentAction = "";
-
-    function syncApproveLabels() {
-      var dirty = pendingSaves.size > 0;
-      if (approveBtn) approveBtn.textContent = dirty ? "Save & Approve" : "Approve";
-      if (confirmBtn && currentAction === "approve") {
-        confirmBtn.textContent = dirty ? "Confirm save & approve: it runs" : "Confirm approve: it runs";
-      }
+  function renderDecided(message, cls, withMessages) {
+    renderHead();
+    if (withMessages) renderMessages();
+    box.appendChild(el("div", { className: cls }, message));
+    if (Array.isArray(PAGE.documents) && PAGE.documents.length) {
+      var docRow = el("div", { className: "row" });
+      appendDocuments(docRow);
+      box.appendChild(docRow);
     }
+    tell("decided", { status: PAGE.status });
+  }
 
+  function renderMessages() {
     var outgoing = outgoingMutations();
-    if (outgoing.length) {
-      var list = el("div", { className: "inline-messages" });
-      var editorActions = {
-        compact: true,
-        saveEmail: function (reqId, mutId, input) { return postEdit(reqId, mutId, "update-email", input); },
-        saveSlackMessage: function (reqId, mutId, input) { return postEdit(reqId, mutId, "update-slack-message", input); },
-        saveTextMessage: function (reqId, mutId, input) { return postEdit(reqId, mutId, "update-text-message", input); },
-        setPendingSave: function (mutId, fn) {
-          if (fn) pendingSaves.set(mutId, fn);
-          else pendingSaves.delete(mutId);
-          syncApproveLabels();
-        },
-        reload: function () {
-          renderReady("Saved changes.", { ok: true });
-          tell("edited", { revision: PAGE.revision, status: PAGE.status });
-        },
-        onLayoutChange: reportHeightIfChanged
-      };
-      for (var i = 0; i < outgoing.length; i++) {
-        var m = outgoing[i];
-        if (V.isGmailEmailMutation && V.isGmailEmailMutation(m)) {
-          list.appendChild(Messages.renderGmailEmail(PAGE.request, m, editorActions));
-        } else if (V.isSlackSendMessageMutation && V.isSlackSendMessageMutation(m)) {
-          list.appendChild(Messages.renderSlackSendMessage(PAGE.request, m, editorActions));
-        } else if (V.isTextMessageMutation && V.isTextMessageMutation(m)) {
-          list.appendChild(Messages.renderTextMessage(PAGE.request, m, editorActions));
-        }
-      }
-      box.appendChild(list);
-    }
+    if (!outgoing.length) return;
+    ui.list = el("div", { className: "inline-messages" });
+    ui.messages = new Map();
+    outgoing.forEach(function (m) {
+      var node = renderMessage(m);
+      ui.messages.set(m.id, node);
+      ui.list.appendChild(node);
+    });
+    box.appendChild(ui.list);
+  }
 
-    if (!PAGE.pending) {
-      box.appendChild(el("div", { className: message ? "ok-msg" : "note" }, message || "This request is no longer waiting for review."));
-      if (Array.isArray(PAGE.documents) && PAGE.documents.length) {
-        var docRow = el("div", { className: "row" });
-        appendDocuments(docRow);
-        box.appendChild(docRow);
-      }
-      tell("decided", { status: PAGE.status });
-      return;
-    }
+  function renderPending() {
+    renderHead();
+    renderMessages();
 
-    var actions = el("div", { className: "row inline-actions" });
-    approveBtn = el("button", { type: "button", className: "approve" }, "Approve");
+    ui.actions = el("div", { className: "row inline-actions" });
+    ui.approve = el("button", { type: "button", className: "approve" }, "Approve");
     var reject = el("button", { type: "button", className: "reject" }, "Reject");
-    actions.appendChild(approveBtn); actions.appendChild(reject);
-    appendDocuments(actions);
-    box.appendChild(actions);
+    ui.actions.appendChild(ui.approve); ui.actions.appendChild(reject);
+    appendDocuments(ui.actions);
+    box.appendChild(ui.actions);
 
-    var reason = el("textarea", { className: "inline-reject-reason", placeholder: "Why reject? (optional; recorded on the request)", "aria-label": "Rejection reason" });
-    reason.hidden = true;
-    box.appendChild(reason);
+    ui.reason = el("textarea", { className: "inline-reject-reason", placeholder: "Why reject? (optional; recorded on the request)", "aria-label": "Rejection reason" });
+    ui.reason.hidden = true;
+    box.appendChild(ui.reason);
 
-    var confirmRow = el("div", { className: "row inline-confirm" });
-    confirmRow.hidden = true;
-    confirmBtn = el("button", { type: "button" });
-    var cancel = el("button", { type: "button" }, "Cancel");
-    confirmRow.appendChild(confirmBtn); confirmRow.appendChild(cancel);
-    box.appendChild(confirmRow);
+    ui.confirmRow = el("div", { className: "row inline-confirm" });
+    ui.confirmRow.hidden = true;
+    ui.confirm = el("button", { type: "button" });
+    ui.cancel = el("button", { type: "button" }, "Cancel");
+    ui.confirmRow.appendChild(ui.confirm); ui.confirmRow.appendChild(ui.cancel);
+    box.appendChild(ui.confirmRow);
 
-    if (opts.conflict) {
-      var conflictBar = el("div", { className: "conflict-bar" });
-      conflictBar.appendChild(el("span", null, message || "This request was updated elsewhere."));
-      var reloadBtn = el("button", { type: "button" }, "Reload latest");
-      reloadBtn.addEventListener("click", function () { location.replace(location.href); });
-      conflictBar.appendChild(reloadBtn);
-      box.appendChild(conflictBar);
-    } else if (message) {
-      box.appendChild(el("div", { className: opts.ok ? "ok-msg" : "error" }, message));
-    }
+    ui.notice = el("div", { role: "status" });
+    ui.notice.hidden = true;
+    box.appendChild(ui.notice);
 
-    function ask(which) {
-      currentAction = which;
-      actions.hidden = true;
-      reason.hidden = which !== "reject";
-      confirmBtn.className = which;
-      var dirty = pendingSaves.size > 0;
-      confirmBtn.textContent = which === "approve"
-        ? (dirty ? "Confirm save & approve: it runs" : "Confirm approve: it runs")
-        : "Confirm reject";
-      confirmRow.hidden = false;
-      tell("confirming");
-    }
-    approveBtn.addEventListener("click", function () { ask("approve"); });
-    reject.addEventListener("click", function () { ask("reject"); });
-    cancel.addEventListener("click", function () {
-      currentAction = "";
-      confirmRow.hidden = true;
-      reason.hidden = true;
-      actions.hidden = false;
+    ui.approve.addEventListener("click", function () { askToConfirm("approve"); tell("confirming"); });
+    reject.addEventListener("click", function () { askToConfirm("reject"); tell("confirming"); });
+    ui.cancel.addEventListener("click", function () {
+      askToConfirm("");
       tell("ready", { status: PAGE.status });
+      settle();
     });
-    confirmBtn.addEventListener("click", function () {
-      confirmBtn.disabled = true; cancel.disabled = true;
-      var dirty = currentAction === "approve" && pendingSaves.size > 0;
-      confirmBtn.textContent = currentAction === "approve" ? (dirty ? "Saving & approving…" : "Approving…") : "Rejecting…";
-
-      var chain = Promise.resolve();
-      if (dirty) {
-        pendingSaves.forEach(function (saveFn) {
-          chain = chain.then(function () { return saveFn(); });
-        });
-      }
-      chain.then(function () {
-        var fields = { exp: PAGE.exp, sig: PAGE.sig };
-        if (currentAction === "approve" && PAGE.revision > 0) {
-          fields.expected_revision = String(PAGE.revision);
-        }
-        if (currentAction === "reject") fields.reason = reason.value.trim();
-        return post(base + "/requests/" + encodeURIComponent(PAGE.requestId) + "/" + currentAction, fields);
-      }).then(function (body) {
-        PAGE.status = body.status || (currentAction === "approve" ? "approved" : "rejected");
-        if (typeof body.revision === "number" && body.revision > 0) PAGE.revision = body.revision;
-        if (PAGE.request) PAGE.request.status = PAGE.status;
-        PAGE.pending = false;
-        renderReady(currentAction === "approve" ? "Approved. It runs shortly." : "Rejected.", { ok: true });
-      }).catch(function (e) {
-        if (e && e.status === 403) {
-          tell("expired");
-        }
-        if (e && e.conflict) {
-          renderReady(e.message, { conflict: true });
-        } else {
-          renderReady(e.message);
-        }
-      });
-    });
-
+    ui.confirm.addEventListener("click", function () { decide(currentAction); });
     tell("ready", { status: PAGE.status });
   }
 
+  function decide(action) {
+    ui.confirm.disabled = true; ui.cancel.disabled = true;
+    var saves = action === "approve" ? Array.from(pendingSaves.values()) : [];
+    ui.confirm.textContent = action === "approve" ? (saves.length ? "Saving & approving…" : "Approving…") : "Rejecting…";
+    notice("");
+    var chain = Promise.resolve();
+    saves.forEach(function (save) { chain = chain.then(function () { return save(); }); });
+    chain.then(function () {
+      var fields = {};
+      if (action === "approve" && PAGE.revision > 0) fields.expected_revision = String(PAGE.revision);
+      if (action === "reject") fields.reason = ui.reason.value.trim();
+      return post(base + "/requests/" + encodeURIComponent(PAGE.requestId) + "/" + action, fields);
+    }).then(function (body) {
+      PAGE.status = body.status || (action === "approve" ? "approved" : "rejected");
+      if (typeof body.revision === "number" && body.revision > 0) PAGE.revision = body.revision;
+      if (PAGE.request) PAGE.request.status = PAGE.status;
+      PAGE.pending = false;
+      renderDecided(action === "approve" ? "Approved. It runs shortly." : "Rejected.", "ok-msg", true);
+    }).catch(function (err) {
+      if (!PAGE.pending) return; // decided elsewhere, and said so
+      askToConfirm("");
+      explain(err);
+      if (PAGE.pending) tell("ready", { status: PAGE.status });
+    });
+  }
+
   switch (PAGE.state) {
-    case "ready": renderReady(); break;
+    case "ready":
+      box.setAttribute("data-link-ends", PAGE.exp);
+      if (PAGE.pending) renderPending();
+      else renderDecided("This request is no longer waiting for review.", "note", true);
+      break;
     case "not_found":
       box.appendChild(el("div", null, "PDW has no request " + PAGE.requestId + "."));
       tell("not_found");
