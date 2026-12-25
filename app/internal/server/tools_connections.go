@@ -193,9 +193,7 @@ func connectionTools(proxied []tool.Tool, toolless []tool.ToollessConnection) []
 		TitleStr:       "Call Connected MCP Tool",
 		DescriptionStr: connectionCallDescription,
 		SurfacesField:  tool.SurfaceMCPOnly,
-		// An upstream's result can hold anything, credentials included.
-		SuppressLogOutput: true,
-		IsError:           func(o connectionCallOutput) bool { return o.Result != nil && o.Result.IsError },
+		IsError:        func(o connectionCallOutput) bool { return o.Result != nil && o.Result.IsError },
 		Handle: func(ctx context.Context, in connectionCallInput) (connectionCallOutput, error) {
 			name := strings.TrimSpace(in.Tool)
 			if cardOnly[name] {

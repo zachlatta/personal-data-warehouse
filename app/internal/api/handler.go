@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	pdwauth "github.com/zachlatta/personal-data-warehouse/app/internal/auth"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mcpapps"
@@ -129,63 +130,68 @@ func (h *handler) handleToolCall(w http.ResponseWriter, r *http.Request) {
 	}
 	body = trimWhitespace(body)
 
-	h.logger.InfoContext(r.Context(), "API tool called", "tool", name, "client", pdwauth.ClientNameFromContext(r.Context()))
-	out, isErr, callErr := t.Invoke(r.Context(), body)
-	if callErr != nil {
-		h.logger.InfoContext(r.Context(), "API tool result", "tool", name, "client", pdwauth.ClientNameFromContext(r.Context()), "is_error", true, "error", callErr.Error())
-		// Decode failures bubble up as callErr too; tell them apart by type.
-		var invalidInput *tool.InvalidInputError
-		if errors.As(callErr, &invalidInput) {
-			writeError(w, http.StatusBadRequest, "invalid_input", invalidInput.Message)
-			return
-		}
-		var cardOnly *mcpapps.CardOnlyError
-		if errors.As(callErr, &cardOnly) {
-			writeError(w, http.StatusBadRequest, "card_only_tool", cardOnly.Error())
-			return
-		}
-		var syntaxErr *json.SyntaxError
-		var typeErr *json.UnmarshalTypeError
-		if errors.As(callErr, &syntaxErr) || errors.As(callErr, &typeErr) {
-			writeError(w, http.StatusBadRequest, "invalid_input", "request body is not valid JSON for this tool: "+callErr.Error())
-			return
-		}
-		// 500, not 502: Cloudflare replaces an origin 502's body with its own
-		// "error code: 502", and the reason is the whole point of the reply.
-		writeError(w, http.StatusInternalServerError, "tool_error", callErr.Error())
-		return
-	}
-	h.logger.InfoContext(r.Context(), "API tool result", "tool", name, "client", pdwauth.ClientNameFromContext(r.Context()), "is_error", isErr, "output", loggedOutput(t, out))
-	if policy, ok := t.(interface{ LogOutput() bool }); ok && !policy.LogOutput() {
+	client := pdwauth.ClientNameFromContext(r.Context())
+	logsOutput := tool.LogsOutput(t)
+	if !logsOutput {
 		w.Header().Set("Cache-Control", "no-store")
+	}
+	h.logger.InfoContext(r.Context(), "API tool called", "tool", name, "client", client)
+	started := time.Now()
+	out, isErr, callErr := t.Invoke(r.Context(), body)
+	result := tool.CallResult{Duration: time.Since(started), IsError: isErr || callErr != nil, Err: callErr, LogOutput: logsOutput}
+	if logsOutput {
+		result.Output = out
+	}
+	status, answer := http.StatusOK, any(map[string]any{"data": out})
+	if callErr != nil {
+		status, answer = callErrorAnswer(callErr)
 	}
 	// Soft IsError (per-statement errors etc.) returns 200 with data;
 	// callers inspect partial-success fields in the body. Matches MCP.
-	_ = isErr
-	writeJSON(w, http.StatusOK, map[string]any{"data": out})
+	result.Size = writeJSON(w, status, answer)
+	h.logger.InfoContext(r.Context(), "API tool result", append([]any{"tool", name, "client", client}, result.LogAttrs()...)...)
 }
 
-func marshalAPIOutput(out any) string {
-	data, err := json.Marshal(out)
-	if err != nil {
-		return "<encode error: " + err.Error() + ">"
+// callErrorAnswer is what a caller is told of a call that failed.
+func callErrorAnswer(callErr error) (int, any) {
+	// Decode failures come back as callErr too; tell them apart by type.
+	var invalidInput *tool.InvalidInputError
+	if errors.As(callErr, &invalidInput) {
+		return http.StatusBadRequest, errorAnswer("invalid_input", invalidInput.Message)
 	}
-	return string(data)
+	var cardOnly *mcpapps.CardOnlyError
+	if errors.As(callErr, &cardOnly) {
+		return http.StatusBadRequest, errorAnswer("card_only_tool", cardOnly.Error())
+	}
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(callErr, &syntaxErr) || errors.As(callErr, &typeErr) {
+		return http.StatusBadRequest, errorAnswer("invalid_input", "request body is not valid JSON for this tool: "+callErr.Error())
+	}
+	// 500, not 502: Cloudflare replaces an origin 502's body with its own
+	// "error code: 502", and the reason is the whole point of the reply.
+	return http.StatusInternalServerError, errorAnswer("tool_error", callErr.Error())
 }
 
-func writeJSON(w http.ResponseWriter, status int, body any) {
+// writeJSON answers with body and returns how many bytes that was.
+func writeJSON(w http.ResponseWriter, status int, body any) int {
 	data, err := json.Marshal(body)
 	if err != nil {
 		http.Error(w, "encode error", http.StatusInternalServerError)
-		return
+		return 0
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = w.Write(data)
+	return len(data)
+}
+
+func errorAnswer(code, message string) map[string]any {
+	return map[string]any{"error": errorBody{Code: code, Message: message}}
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
-	writeJSON(w, status, map[string]any{"error": errorBody{Code: code, Message: message}})
+	writeJSON(w, status, errorAnswer(code, message))
 }
 
 func writeMethodNotAllowed(w http.ResponseWriter, allowed string) {
@@ -211,14 +217,6 @@ func isJSONSpace(c byte) bool {
 		return true
 	}
 	return false
-}
-
-// Proxied content can contain credentials or sensitive upstream data.
-func loggedOutput(t tool.Tool, out any) string {
-	if policy, ok := t.(interface{ LogOutput() bool }); ok && !policy.LogOutput() {
-		return "<not logged>"
-	}
-	return marshalAPIOutput(out)
 }
 
 // Preserve JSON Schema extension keywords from remote MCP servers.

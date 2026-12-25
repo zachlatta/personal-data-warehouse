@@ -34,9 +34,8 @@ func (s *Service) Tools(ctx context.Context) ([]tool.Tool, error) {
 			DescriptionStr: "List or search 1Password item metadata (vault, item_id, title, category, website URLs, tags) from a connected 1Password Service Account. " +
 				"Returns metadata only — never passwords, OTP codes, or secret fields. " +
 				"Use query or url to find a login, then call onepassword_request_credential to request human approval before retrieving the secret.",
-			SurfacesField:     tool.SurfaceAll,
-			SuppressLogOutput: true,
-			Handle:            s.SearchItems,
+			SurfacesField: tool.SurfaceAll,
+			Handle:        s.SearchItems,
 		},
 		&tool.Typed[RequestCredentialInput, RequestCredentialOutput]{
 			NameStr:  "onepassword_request_credential",
@@ -44,10 +43,9 @@ func (s *Service) Tools(ctx context.Context) ([]tool.Tool, error) {
 			DescriptionStr: "Submit a human-reviewed request in PDW Mutation Review to retrieve one specific 1Password login/item (verified live from 1Password metadata). " +
 				"Requires vault_id and item_id from onepassword_search plus a clear reason. " +
 				"Never returns secrets directly; wait for Zach to approve, then call onepassword_get_credential with the returned request_id.",
-			SurfacesField:     tool.SurfaceAll,
-			MetaField:         requestMeta,
-			SuppressLogOutput: true,
-			Handle:            s.RequestCredential,
+			SurfacesField: tool.SurfaceAll,
+			MetaField:     requestMeta,
+			Handle:        s.RequestCredential,
 		},
 		&tool.Typed[GetCredentialInput, GetCredentialOutput]{
 			NameStr:  "onepassword_get_credential",
@@ -56,9 +54,8 @@ func (s *Service) Tools(ctx context.Context) ([]tool.Tool, error) {
 				"Bound to the original requester, valid for 10 minutes after approval, and strictly one-time use. " +
 				"Non-secret metadata (username, title, websites) is returned directly; all secret values (password, otp_code, notes, custom fields) are base64-JSON encoded in credential.credential_secret (credential_secret_encoding: \"base64_json\") so PDW's transcript redaction masks them automatically. " +
 				"Decode in memory when logging in and never print or echo decoded secrets.",
-			SurfacesField:     tool.SurfaceAll,
-			SuppressLogOutput: true,
-			Handle:            s.GetCredential,
+			SurfacesField: tool.SurfaceAll,
+			Handle:        s.GetCredential,
 		},
 	}, nil
 }

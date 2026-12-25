@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/zachlatta/personal-data-warehouse/app/internal/logsafe"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/pgpool"
 )
 
@@ -98,8 +99,9 @@ func (r *PostgresRunner) Query(ctx context.Context, statement string, maxRows in
 // as bind parameters instead of being spliced into SQL text.
 func (r *PostgresRunner) QueryArgs(ctx context.Context, statement string, args []any, maxRows int) (RawResult, error) {
 	logger := slog.Default().With("component", "postgres")
+	logger = logger.With(logsafe.SQL(statement)...)
 	started := time.Now()
-	logger.DebugContext(ctx, "Postgres query dispatch", "sql", statement, "max_rows", maxRows)
+	logger.DebugContext(ctx, "Postgres query dispatch", "max_rows", maxRows)
 
 	// The read holds one pooled connection for its whole life, so the
 	// connection can be cleaned after the transaction ends and before it goes
@@ -161,14 +163,14 @@ func (r *PostgresRunner) QueryArgs(ctx context.Context, statement string, args [
 	rows, err := tx.QueryContext(ctx, statement, args...)
 	if err != nil {
 		err = withPostgresDiagnostics(err)
-		logger.ErrorContext(ctx, "Postgres query dispatch failed", "sql", statement, "error", err, "duration", time.Since(started))
+		logger.ErrorContext(ctx, "Postgres query dispatch failed", "error_class", logsafe.ErrorClass(err), "duration", time.Since(started))
 		return RawResult{}, err
 	}
 	defer rows.Close()
 
 	columns, err := rows.Columns()
 	if err != nil {
-		logger.ErrorContext(ctx, "Postgres columns read failed", "sql", statement, "error", err, "duration", time.Since(started))
+		logger.ErrorContext(ctx, "Postgres columns read failed", "error_class", logsafe.ErrorClass(err), "duration", time.Since(started))
 		return RawResult{}, err
 	}
 	// The scanned time.Time cannot tell a timestamptz from a wall-clock
@@ -190,7 +192,7 @@ func (r *PostgresRunner) QueryArgs(ctx context.Context, statement string, args [
 			ptrs[i] = &values[i]
 		}
 		if err := rows.Scan(ptrs...); err != nil {
-			logger.ErrorContext(ctx, "Postgres row scan failed", "sql", statement, "error", err, "duration", time.Since(started))
+			logger.ErrorContext(ctx, "Postgres row scan failed", "error_class", logsafe.ErrorClass(err), "duration", time.Since(started))
 			return RawResult{}, err
 		}
 		row := make(map[string]any, len(columns))
@@ -200,10 +202,10 @@ func (r *PostgresRunner) QueryArgs(ctx context.Context, statement string, args [
 		result.Rows = append(result.Rows, row)
 	}
 	if err := rows.Err(); err != nil {
-		logger.ErrorContext(ctx, "Postgres rows iteration failed", "sql", statement, "error", err, "duration", time.Since(started))
+		logger.ErrorContext(ctx, "Postgres rows iteration failed", "error_class", logsafe.ErrorClass(err), "duration", time.Since(started))
 		return RawResult{}, err
 	}
-	logger.DebugContext(ctx, "Postgres query returned", "sql", statement, "rows", len(result.Rows), "columns", len(result.Columns), "duration", time.Since(started))
+	logger.DebugContext(ctx, "Postgres query returned", "rows", len(result.Rows), "columns", len(result.Columns), "duration", time.Since(started))
 	return result, nil
 }
 

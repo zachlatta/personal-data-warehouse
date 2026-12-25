@@ -11,10 +11,6 @@ import (
 	"github.com/zachlatta/personal-data-warehouse/app/internal/tool"
 )
 
-type scriptToolWithoutResultLog struct{ tool.Tool }
-
-func (scriptToolWithoutResultLog) LogOutput() bool { return false }
-
 func scriptTool(runner query.Runner, opts query.Options) tool.Tool {
 	// A separate service instance shares all implementation paths, while its
 	// runner places stricter wire/row limits on every script read.
@@ -102,8 +98,7 @@ func scriptTool(runner query.Runner, opts query.Options) tool.Tool {
 		}
 		return nil, fmt.Errorf("method is unavailable")
 	}, role, record, check)
-	base := &tool.Typed[scripts.Input, scripts.Response]{NameStr: "run", TitleStr: "Run read-only JavaScript", DescriptionStr: "Compose warehouse reads on the PDW server in one fresh sandbox. Async JavaScript function body supports await and return. Globals: frozen pdw.search({query,priorities?,sources?,since?,max_results?}), pdw.context({ref,before?,after?,full?}), pdw.columns({table}), pdw.schema({schema?}), pdw.sql({sql,question?}) and immutable args. Search first, use priorities, preserve refs. No imports, files, network, timers, connections or writes. 12 inner calls, 32 KiB code/args each, 128 KiB output, 30s default/60s max. Read readme topic scripts for schemas, limits and examples.", Handle: func(ctx context.Context, in scripts.Input) (scripts.Response, error) { return run.Run(ctx, in), nil }, IsError: func(r scripts.Response) bool { return r.Error != nil }}
-	return scriptToolWithoutResultLog{base}
+	return &tool.Typed[scripts.Input, scripts.Response]{NameStr: "run", TitleStr: "Run read-only JavaScript", DescriptionStr: "Compose warehouse reads on the PDW server in one fresh sandbox. Async JavaScript function body supports await and return. Globals: frozen pdw.search({query,priorities?,sources?,since?,max_results?}), pdw.context({ref,before?,after?,full?}), pdw.columns({table}), pdw.schema({schema?}), pdw.sql({sql,question?}) and immutable args. Search first, use priorities, preserve refs. No imports, files, network, timers, connections or writes. 12 inner calls, 32 KiB code/args each, 128 KiB output, 30s default/60s max. Read readme topic scripts for schemas, limits and examples.", Handle: func(ctx context.Context, in scripts.Input) (scripts.Response, error) { return run.Run(ctx, in), nil }, IsError: func(r scripts.Response) bool { return r.Error != nil }}
 }
 
 // The managed benchmark proxy forwards only restrictions, never credentials.

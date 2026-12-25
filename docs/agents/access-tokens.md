@@ -526,9 +526,9 @@ So an `agent` token reaches only `/api/tools`. That is every warehouse tool, inc
 `propose_mutation` and proxied connections, and it is everything `pdw` itself calls.
 Any other path returns 403 naming the scope.
 
-The tool's result carries the bootstrap code, so the MCP result log line for
-`cli_authorize` is redacted (`server.mcpToolHooks`). The code is short-lived, but Loki
-keeps logs far longer than 15 minutes.
+The tool's result carries the bootstrap code, so `cli_authorize` must never set
+`LogOutputField`: its log line says how the call went and not what it returned. The code is
+short-lived, but Loki keeps logs far longer than 15 minutes.
 
 ## The Kindle's `feed_shelf` token
 

@@ -27,10 +27,9 @@ import (
 
 // signedLinkFields are the tool output fields that hold a link PDW signed:
 // whoever has the link needs no other credential to open it. A tool whose
-// output has one must set SuppressLogOutput.
+// output has one must not set LogOutputField.
 //
-// To add a field, name it here as "<package>.<Go type>.<json name>" and set
-// SuppressLogOutput on every tool that returns the type. A field whose name
+// To add a field, name it here as "<package>.<Go type>.<json name>". A field whose name
 // says it is a link (linkFieldName) fails the test until it is here or in
 // plainLinkFields. A signed link under any other name, or inside a map or an
 // `any`, is invisible to the test: name such a field so that it says so.
@@ -98,28 +97,32 @@ func outputLinkFields(t reflect.Type) []string {
 	return found
 }
 
-// signedLinkLogProblems says what is wrong with how tl logs its output.
+// signedLinkLogProblems says what is wrong with how tl logs its output. A link
+// field on neither list is a problem whether or not tl logs its output, so the
+// lists stay whole for the day it does.
 func signedLinkLogProblems(tl tool.Tool) []string {
-	if policy, ok := tl.(interface{ LogOutput() bool }); ok && !policy.LogOutput() {
-		return nil
-	}
 	typed, ok := tl.(interface{ OutputType() reflect.Type })
 	if !ok {
-		return []string{"logs its output and does not say what type that is"}
+		if tool.LogsOutput(tl) {
+			return []string{"logs its output and does not say what type that is"}
+		}
+		return nil
 	}
 	var problems []string
 	for _, field := range outputLinkFields(typed.OutputType()) {
-		if slices.Contains(signedLinkFields, field) {
-			problems = append(problems, "logs the signed link "+field+": set SuppressLogOutput")
-		} else if !slices.Contains(plainLinkFields, field) {
+		switch {
+		case slices.Contains(plainLinkFields, field):
+		case !slices.Contains(signedLinkFields, field):
 			problems = append(problems, "returns the link "+field+": add it to signedLinkFields or plainLinkFields")
+		case tool.LogsOutput(tl):
+			problems = append(problems, "logs the signed link "+field+": leave LogOutputField unset")
 		}
 	}
 	return problems
 }
 
 // everyTool is each tool PDW itself defines. Two kinds are not here, because
-// they log no output whatever it holds: 1Password's (onepassword's own tests
+// they never opt in to having their output logged: 1Password's (onepassword's own tests
 // check it) and an upstream connection's (mcpproxy's proxyTool). An upstream
 // tool called through connection_call logs none either: its result is an
 // interface the walk cannot see into, so
@@ -186,6 +189,18 @@ func TestNoToolLogsASignedLink(t *testing.T) {
 		if !served[name] {
 			t.Errorf("%s is not served, so this test sees too little", name)
 		}
+	}
+}
+
+// The check above sees a tool that opts in although its output has a signed link.
+func TestASignedLinkMayNotBeOptedInToTheLogs(t *testing.T) {
+	tl := &tool.Typed[struct{}, getObjectOutput]{NameStr: "sample"}
+	if problems := signedLinkLogProblems(tl); len(problems) != 0 {
+		t.Fatalf("problems = %q", problems)
+	}
+	tl.LogOutputField = true
+	if problems := signedLinkLogProblems(tl); len(problems) != 1 || !strings.Contains(problems[0], "server.getObjectOutput.download_url") {
+		t.Fatalf("problems = %q", problems)
 	}
 }
 

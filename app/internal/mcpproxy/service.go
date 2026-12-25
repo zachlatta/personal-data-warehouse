@@ -332,7 +332,6 @@ func (t *proxyTool) Name() string           { return t.connection + "__" + t.def
 func (t *proxyTool) Title() string          { return t.definition.Title }
 func (t *proxyTool) Description() string    { return "[" + t.connection + "] " + t.definition.Description }
 func (t *proxyTool) Surfaces() tool.Surface { return tool.SurfaceAll }
-func (t *proxyTool) LogOutput() bool        { return false }
 func (t *proxyTool) RawInputSchema() any    { return t.definition.InputSchema }
 func (t *proxyTool) InputSchema() (*jsonschema.Schema, error) {
 	raw, err := json.Marshal(t.definition.InputSchema)
@@ -436,9 +435,10 @@ func (t *proxyTool) RegisterMCP(server *mcp.Server, hooks tool.Hooks) {
 		if hooks.OnCall != nil {
 			hooks.OnCall(ctx, t.Name())
 		}
+		started := time.Now()
 		result, err := t.call(ctx, req.Params.Arguments)
 		if hooks.OnResult != nil {
-			hooks.OnResult(ctx, t.Name(), "<not logged>", err != nil || result.IsError, err)
+			hooks.OnResult(ctx, t.Name(), tool.CallResult{Duration: time.Since(started), Size: tool.ResultSize(result), IsError: err != nil || result.IsError, Err: err})
 		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", t.Name(), err)

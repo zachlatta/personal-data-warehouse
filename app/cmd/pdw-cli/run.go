@@ -103,11 +103,9 @@ COMMANDS
                              statement after its 60s budget; the client waits
                              75s so that error (with its hint) is what you see.
                                -q, --question TEXT  Concise plain-English
-                                             description of what the SQL answers,
-                                             logged server-side as the caller's
-                                             intent. Optional; when omitted a
-                                             generic "no intent given" marker is
-                                             logged instead.
+                                             description of what the SQL answers.
+                                             Optional; when omitted a generic
+                                             "no intent given" marker is sent.
                                --output FMT  csv (default; "text" is an alias),
                                              json, or nd-json. Shape hints go to
                                              stderr only for csv, so json stays
@@ -530,7 +528,7 @@ func runSQL(client *cliclient.Client, args []string, stdin io.Reader, stdout, st
 	// sessions over 2026-10-10..13 after it was answered with a hint).
 	fs.StringVar(output, "format", "", "alias for --output")
 	file := fs.String("file", "", "read the SQL statement from this file instead of an argument")
-	questionFlag := fs.String("question", "", "plain-English description of what the SQL answers, logged server-side as intent")
+	questionFlag := fs.String("question", "", "plain-English description of what the SQL answers")
 	questionShort := fs.String("q", "", "alias for --question")
 	noTimeout := fs.Bool("no-timeout", false, "wait indefinitely for the query")
 	ordered, err := flagsFirst(fs, args, "sql")
@@ -652,16 +650,15 @@ const (
 	sqlFileExample  = `pdw sql -q "why you're asking" --file query.sql`
 )
 
-// defaultSQLQuestion is logged as the caller's intent when -q/--question is
-// omitted. It keeps the server-side intent field populated (the server rejects
-// an empty question) while honestly flagging that no intent was stated.
+// defaultSQLQuestion is the question sent when -q/--question is omitted. The
+// server rejects an empty one, and this says honestly that none was stated.
 const defaultSQLQuestion = "(ad-hoc pdw CLI query; no -q intent given)"
 
 // resolveSQLInput determines the question and SQL for the sql command. The SQL
 // is the single positional argument, but may instead come from --file or
 // stdin so callers can avoid wrapping multi-line, quote-heavy SQL in shell
 // quotes. The question is the optional -q/--question flag; when blank it falls
-// back to defaultSQLQuestion so server logs always carry an intent field.
+// back to defaultSQLQuestion.
 func resolveSQLInput(positional []string, questionFlag, file string, stdin io.Reader, stderr io.Writer) (question, sql string, code int) {
 	question = strings.TrimSpace(questionFlag)
 	if question == "" {

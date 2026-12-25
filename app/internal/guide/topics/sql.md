@@ -2,7 +2,7 @@
 
 {{if .CLI}}`pdw sql` is the one way to run SQL from the CLI{{else}}`query` is the one way to run SQL over MCP{{end}}: read-only, one bounded complete
 result, a 60-second statement budget. Every statement carries a plain-English
-`question`, logged as the caller's intent.
+`question`: what it is meant to answer.
 
 {{if .CLI -}}
 ```sh

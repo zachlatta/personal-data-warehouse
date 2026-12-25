@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -153,10 +155,8 @@ func TestRegistryByNameFindsAndMisses(t *testing.T) {
 }
 
 type recordedResult struct {
-	name    string
-	output  any
-	isError bool
-	err     error
+	name string
+	tool.CallResult
 }
 
 type resultRecorder struct {
@@ -164,10 +164,10 @@ type resultRecorder struct {
 	results []recordedResult
 }
 
-func (r *resultRecorder) record(_ context.Context, name string, output any, isError bool, err error) {
+func (r *resultRecorder) record(_ context.Context, name string, result tool.CallResult) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.results = append(r.results, recordedResult{name: name, output: output, isError: isError, err: err})
+	r.results = append(r.results, recordedResult{name, result})
 }
 
 func (r *resultRecorder) snapshot() []recordedResult {
@@ -203,6 +203,7 @@ func TestRegisterMCPFiresOnResultWithOutputOnSuccess(t *testing.T) {
 	tt := newEcho(func(_ context.Context, in echoInput) (echoOutput, error) {
 		return echoOutput{Value: in.Value, N: in.N}, nil
 	}, nil)
+	tt.LogOutputField = true
 	rec := &resultRecorder{}
 	runOverMCP(t, tt, tool.Hooks{OnResult: rec.record}, "echo", map[string]any{"value": "hi", "n": 2})
 
@@ -213,15 +214,15 @@ func TestRegisterMCPFiresOnResultWithOutputOnSuccess(t *testing.T) {
 	if got[0].name != "echo" {
 		t.Fatalf("name = %q", got[0].name)
 	}
-	if got[0].isError {
+	if got[0].IsError {
 		t.Fatal("isError should be false on success")
 	}
-	if got[0].err != nil {
-		t.Fatalf("err = %v", got[0].err)
+	if got[0].Err != nil {
+		t.Fatalf("err = %v", got[0].Err)
 	}
-	out, ok := got[0].output.(echoOutput)
+	out, ok := got[0].Output.(echoOutput)
 	if !ok {
-		t.Fatalf("output type = %T", got[0].output)
+		t.Fatalf("output type = %T", got[0].Output)
 	}
 	if out.Value != "hi" || out.N != 2 {
 		t.Fatalf("output = %#v", out)
@@ -232,6 +233,7 @@ func TestRegisterMCPFiresOnResultWithSoftIsErrorTrue(t *testing.T) {
 	tt := newEcho(func(_ context.Context, _ echoInput) (echoOutput, error) {
 		return echoOutput{Error: "partial"}, nil
 	}, func(o echoOutput) bool { return o.Error != "" })
+	tt.LogOutputField = true
 	rec := &resultRecorder{}
 	runOverMCP(t, tt, tool.Hooks{OnResult: rec.record}, "echo", map[string]any{"value": "ignored"})
 
@@ -239,14 +241,14 @@ func TestRegisterMCPFiresOnResultWithSoftIsErrorTrue(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("expected 1 OnResult call, got %d", len(got))
 	}
-	if !got[0].isError {
+	if !got[0].IsError {
 		t.Fatal("soft IsError predicate must surface as isError=true on the hook")
 	}
-	if got[0].err != nil {
-		t.Fatalf("err must be nil on soft errors, got %v", got[0].err)
+	if got[0].Err != nil {
+		t.Fatalf("err must be nil on soft errors, got %v", got[0].Err)
 	}
-	if _, ok := got[0].output.(echoOutput); !ok {
-		t.Fatalf("output type = %T; soft errors must still carry the payload", got[0].output)
+	if _, ok := got[0].Output.(echoOutput); !ok {
+		t.Fatalf("output type = %T; soft errors must still carry the payload", got[0].Output)
 	}
 }
 
@@ -262,14 +264,54 @@ func TestRegisterMCPFiresOnResultWithHandlerError(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("expected 1 OnResult call, got %d", len(got))
 	}
-	if !got[0].isError {
+	if !got[0].IsError {
 		t.Fatal("handler error must surface as isError=true")
 	}
-	if got[0].err == nil || got[0].err.Error() != "boom" {
-		t.Fatalf("err = %v", got[0].err)
+	if got[0].Err == nil || got[0].Err.Error() != "boom" {
+		t.Fatalf("err = %v", got[0].Err)
 	}
-	if got[0].output != nil {
-		t.Fatalf("output must be nil on handler error, got %#v", got[0].output)
+	if got[0].Output != nil {
+		t.Fatalf("output must be nil on handler error, got %#v", got[0].Output)
+	}
+}
+
+// A tool that did not opt in hands the hook how the call went, not its output.
+func TestOutputReachesTheHookOnlyWhenTheToolOptsIn(t *testing.T) {
+	for _, optIn := range []bool{false, true} {
+		tt := newEcho(func(_ context.Context, in echoInput) (echoOutput, error) {
+			return echoOutput{Value: in.Value}, nil
+		}, nil)
+		tt.LogOutputField = optIn
+		rec := &resultRecorder{}
+		answer := runOverMCP(t, tt, tool.Hooks{OnResult: rec.record}, "echo", map[string]any{"value": "sample words"})
+		got := rec.snapshot()
+		if len(got) != 1 || got[0].LogOutput != optIn || (got[0].Output != nil) != optIn || tool.LogsOutput(tt) != optIn {
+			t.Fatalf("opted in %v: %#v", optIn, got)
+		}
+		if text := answer.Content[0].(*mcp.TextContent).Text; got[0].Size != len(text) || got[0].Duration <= 0 {
+			t.Fatalf("size %d of %q, duration %s", got[0].Size, text, got[0].Duration)
+		}
+		if logged := fmt.Sprint(got[0].LogAttrs()...); strings.Contains(logged, "sample words") != optIn {
+			t.Fatalf("opted in %v: %s", optIn, logged)
+		}
+	}
+}
+
+func TestAnErrorsWordsAreLoggedOnlyWhenTheToolOptsIn(t *testing.T) {
+	for _, c := range []struct {
+		err   error
+		class string
+	}{
+		{errors.New("sample words"), "error"},
+		{&tool.InvalidInputError{Message: "sample words"}, "invalid_input"},
+		{errors.New("near sample words (SQLSTATE 42601)"), "sqlstate_42601"},
+	} {
+		for _, optIn := range []bool{false, true} {
+			logged := fmt.Sprint(tool.CallResult{IsError: true, Err: c.err, LogOutput: optIn}.LogAttrs())
+			if !strings.Contains(logged, "error_class "+c.class) || strings.Contains(logged, "sample words") != optIn {
+				t.Errorf("opted in %v: %s", optIn, logged)
+			}
+		}
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -56,16 +57,18 @@ type Typed[I any, O any] struct {
 	// ReadOnlyHint lists the tool with the MCP annotation readOnlyHint: true. A
 	// tool without it is listed with no annotations at all.
 	ReadOnlyHint bool
-	// SuppressLogOutput prevents the tool's output from being written to logs
-	// on either MCP or HTTP/CLI surfaces (used for secret-bearing responses).
-	SuppressLogOutput bool
+	// LogOutputField opts the tool in to having its output and the text of its
+	// errors logged, on both surfaces. Without it a call's log line carries only
+	// which tool, who called, how long, how much and whether it failed. Never set
+	// it on a tool that returns warehouse data, a credential or a signed link.
+	LogOutputField bool
 }
 
 func (t *Typed[I, O]) Name() string        { return t.NameStr }
 func (t *Typed[I, O]) Title() string       { return t.TitleStr }
 func (t *Typed[I, O]) Description() string { return t.DescriptionStr }
 func (t *Typed[I, O]) Surfaces() Surface   { return t.SurfacesField }
-func (t *Typed[I, O]) LogOutput() bool     { return !t.SuppressLogOutput }
+func (t *Typed[I, O]) LogOutput() bool     { return t.LogOutputField }
 
 // OutputType is the type Handle returns, for checks over every tool's output.
 func (t *Typed[I, O]) OutputType() reflect.Type { return reflect.TypeFor[O]() }
@@ -247,25 +250,28 @@ func (t *Typed[I, O]) mcpCallToolResult(ctx context.Context, input I, hooks Hook
 	if hooks.OnCall != nil {
 		hooks.OnCall(ctx, t.NameStr)
 	}
+	started := time.Now()
 	out, err := t.Handle(ctx, input)
+	call := CallResult{IsError: true, Err: err, LogOutput: t.LogOutputField}
+	var result *mcp.CallToolResult
 	if err != nil {
-		if hooks.OnResult != nil {
-			hooks.OnResult(ctx, t.NameStr, nil, true, err)
+		result = mcpErrorResult(err)
+	} else {
+		call.IsError = t.IsError != nil && t.IsError(out)
+		if call.LogOutput {
+			call.Output = out
 		}
-		return mcpErrorResult(err)
+		if mc, ok := any(out).(MultiContentMarshaler); ok {
+			result = mc.MCPCallToolResult(call.IsError)
+		} else {
+			result = jsonToolResult(out, call.IsError)
+		}
 	}
-	isErr := t.IsError != nil && t.IsError(out)
 	if hooks.OnResult != nil {
-		logged := any(out)
-		if t.SuppressLogOutput {
-			logged = "<not logged>"
-		}
-		hooks.OnResult(ctx, t.NameStr, logged, isErr, nil)
+		call.Duration, call.Size = time.Since(started), ResultSize(result)
+		hooks.OnResult(ctx, t.NameStr, call)
 	}
-	if mc, ok := any(out).(MultiContentMarshaler); ok {
-		return mc.MCPCallToolResult(isErr)
-	}
-	return jsonToolResult(out, isErr)
+	return result
 }
 
 func jsonToolResult(value any, isError bool) *mcp.CallToolResult {

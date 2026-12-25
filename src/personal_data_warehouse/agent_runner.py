@@ -1863,7 +1863,7 @@ Notes that save a round trip:
   relevant tier is genuinely unknown. Every hit includes `priority` and `ref`.
 - `schema` lists relations but NOT columns. Run `columns` on every relation you
   are about to reference; guessing column names is the top cause of failed SQL.
-- Always pass `-q` with a short plain-English intent. It is logged server-side.
+- Always pass `-q` with a short plain-English intent: what the SQL is meant to answer.
 - `--output csv|json|nd-json` selects the result format; CSV is the default.
 - Results are capped per query, so use focused `SELECT` lists and `LIMIT`. A
   `truncated` flag with `proxy_row_limit` in the response means you are seeing a

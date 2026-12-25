@@ -141,6 +141,16 @@ func (c *EmbeddingsClient) Embed(ctx context.Context, text string) ([]float64, e
 	return vector, nil
 }
 
+// embeddingsStatusError is a reply the embeddings endpoint refused with.
+type embeddingsStatusError struct {
+	status int
+	reply  string
+}
+
+func (e *embeddingsStatusError) Error() string {
+	return fmt.Sprintf("embeddings endpoint returned status %d: %s", e.status, e.reply)
+}
+
 // embedOnce performs a single POST /embeddings round trip. retryable reports
 // whether the failure is worth one more attempt (rate limit or server error).
 func (c *EmbeddingsClient) embedOnce(ctx context.Context, body []byte) (vectors [][]float64, retryable bool, err error) {
@@ -166,7 +176,7 @@ func (c *EmbeddingsClient) embedOnce(ctx context.Context, body []byte) (vectors 
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
-		return nil, retryable, fmt.Errorf("embeddings endpoint returned status %d: %s", resp.StatusCode, truncateForError(string(respBody)))
+		return nil, retryable, &embeddingsStatusError{status: resp.StatusCode, reply: truncateForError(string(respBody))}
 	}
 	var decoded struct {
 		Data []struct {

@@ -563,8 +563,14 @@ traffic and is the `search_requests` pipeline's run heartbeat on `/pipelines`: `
 an insert or its DDL failed, `attention` when timings were dropped, late when it stopped. Rows
 older than 30 days are pruned by the ten-minute `pipeline_health` asset. Probe searches are
 labelled (`search-benchmark` for the benchmark, `contract-audit` for `scripts/contract_audit.py`)
-so a real-traffic grade can leave them out. The `search completed` / `slow search` log lines
-are unchanged.
+so a real-traffic grade can leave them out. The app's log lines keep to the same rule: `search
+completed` / `slow search` carry the timings and the query's length (`query_chars`), and why
+a search fell back as one of a few fixed words (`fallback_reason`, with `fallback_error_class` when an
+error caused it; the caller's own `fallback_reason` holds the full text), a SQL line
+carries the statement's length and a fingerprint (`sql_sha256`, the first 12 hex digits of its
+SHA-256), a failure carries an `error_class` (`internal/logsafe`), and a tool call's line says which
+tool, who called, `duration`, `size_bytes` and `is_error`. A tool's output is logged only if the
+tool sets `LogOutputField`; none does.
 Since 2026-10-27 each row also carries `degraded_legs`: the legs the fused answer went
 without (`exact` when the literal leg was cut, or any leg that hit the statement timeout),
 empty when all three answered; the log lines carry the same field.

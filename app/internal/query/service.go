@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/zachlatta/personal-data-warehouse/app/internal/logsafe"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
@@ -56,7 +57,6 @@ type Statement struct {
 type statementValidationError struct {
 	Message      string
 	Index        int
-	Question     string
 	SQL          string
 	HasStatement bool
 }
@@ -64,7 +64,7 @@ type statementValidationError struct {
 func (e statementValidationError) logFields() []any {
 	fields := []any{"error", e.Message}
 	if e.HasStatement {
-		fields = append(fields, "index", e.Index, "question", e.Question, "sql", e.SQL)
+		fields = append(append(fields, "index", e.Index), logsafe.SQL(e.SQL)...)
 	}
 	return fields
 }
@@ -236,7 +236,6 @@ func normalizeStatements(statements []Statement) ([]Statement, statementValidati
 			return nil, statementValidationError{
 				Message:      fmt.Sprintf("queries[%d].question must be a concise plain-English question this SQL statement is trying to answer", i),
 				Index:        i,
-				Question:     question,
 				SQL:          sql,
 				HasStatement: true,
 			}
@@ -245,7 +244,6 @@ func normalizeStatements(statements []Statement) ([]Statement, statementValidati
 			return nil, statementValidationError{
 				Message:      fmt.Sprintf("queries[%d].sql must contain a read-only Postgres SQL statement", i),
 				Index:        i,
-				Question:     question,
 				SQL:          sql,
 				HasStatement: true,
 			}
@@ -260,8 +258,7 @@ func normalizeStatements(statements []Statement) ([]Statement, statementValidati
 // only enforces the FullQueryRowCap safety
 // limit. Used by the CLI-only sql tool. The question is a concise
 // plain-English description of what the SQL is trying to answer; it is
-// required so that server logs always carry the caller's intent alongside
-// the SQL, the same way the MCP query tool does.
+// required, as in the MCP query tool, and comes back beside the rows.
 func (s *Service) ExecuteFull(ctx context.Context, question, sql, format string) FullQueryResponse {
 	return s.executeFull(ctx, Statement{Question: question, SQL: sql}, format, FullQueryRowCap, true, "full SQL")
 }
@@ -312,7 +309,7 @@ func (s *Service) executeFull(
 	resp := FullQueryResponse{Question: question, SQL: sql, Format: format}
 	if question == "" {
 		resp.Error = "question must be a concise plain-English question this SQL statement is trying to answer"
-		s.logger.WarnContext(ctx, "sql rejected: missing question", "sql", sql)
+		s.logger.WarnContext(ctx, "sql rejected: missing question", logsafe.SQL(sql)...)
 		return resp
 	}
 	if sql == "" {
@@ -321,11 +318,12 @@ func (s *Service) executeFull(
 	}
 	if err := ValidateReadOnlySQL(sql); err != nil {
 		resp.Error = err.Error()
-		s.logger.WarnContext(ctx, "sql rejected by read-only validator", "question", question, "sql", sql, "error", resp.Error)
+		s.logger.WarnContext(ctx, "sql rejected by read-only validator", logsafe.SQL(sql)...)
 		return resp
 	}
 	started := time.Now()
-	s.logger.InfoContext(ctx, "sql started", "surface", logName, "question", question, "sql", sql, "format", format, "row_cap", rowCap)
+	logger := s.logger.With(logsafe.SQL(sql)...)
+	logger.InfoContext(ctx, "sql started", "surface", logName, "format", format, "row_cap", rowCap)
 	resp.Hint = s.sqlUsageHint(ctx, sql)
 	raw, err := s.runner.Query(ctx, sql, rowCap+1)
 	if err != nil {
@@ -337,7 +335,7 @@ func (s *Service) executeFull(
 		if corrected.err == nil && statement.AllowCorrections {
 			resp.Corrections, resp.CorrectedSQL = corrected.notes, corrected.sql
 			raw = corrected.raw
-			s.logger.InfoContext(ctx, "sql corrected", "question", question, "sql", sql, "error", err, "corrected_sql", corrected.sql, "corrections", corrected.notes)
+			logger.InfoContext(ctx, "sql corrected", "error_class", logsafe.ErrorClass(err), "corrections", len(corrected.notes))
 			resp.Hint = s.sqlUsageHint(ctx, corrected.sql)
 		} else {
 			resp.Error = s.queryErrorMessage(ctx, err.Error(), sql)
@@ -345,7 +343,7 @@ func (s *Service) executeFull(
 		}
 	}
 	if resp.Error != "" {
-		s.logger.ErrorContext(ctx, "sql failed", "question", question, "sql", sql, "error", err, "duration", time.Since(started))
+		logger.ErrorContext(ctx, "sql failed", "error_class", logsafe.ErrorClass(err), "duration", time.Since(started))
 		return resp
 	}
 	rows := raw.Rows
@@ -365,11 +363,11 @@ func (s *Service) executeFull(
 	formatted, err := formatFullRows(raw.Columns, rows, format)
 	if err != nil {
 		resp.Error = err.Error()
-		s.logger.ErrorContext(ctx, "sql encoding failed", "question", question, "sql", sql, "error", err, "duration", time.Since(started))
+		logger.ErrorContext(ctx, "sql encoding failed", "error_class", logsafe.ErrorClass(err), "duration", time.Since(started))
 		return resp
 	}
 	resp.Rows = formatted
-	s.logger.InfoContext(ctx, "sql completed", "question", question, "sql", sql, "rows", len(rows), "truncated", resp.Truncated, "duration", time.Since(started))
+	logger.InfoContext(ctx, "sql completed", "rows", len(rows), "truncated", resp.Truncated, "duration", time.Since(started))
 	return resp
 }
 
@@ -490,7 +488,7 @@ func (s *Service) SchemaOverviewFiltered(ctx context.Context, filter string) Res
 	if err != nil {
 		schemaResult.Error = err.Error()
 		schemaResult.CSV = errorCSV(schemaResult.Error)
-		s.logger.ErrorContext(ctx, "schema overview database lookup failed", "sql", currentDatabaseSQL, "error", err, "duration", time.Since(started))
+		s.logger.ErrorContext(ctx, "schema overview database lookup failed", "error", err, "duration", time.Since(started))
 		return Response{Results: []Result{schemaResult}}
 	}
 	database := currentDatabaseName(databaseResult)
@@ -502,7 +500,7 @@ func (s *Service) SchemaOverviewFiltered(ctx context.Context, filter string) Res
 	if err != nil {
 		schemaResult.Error = err.Error()
 		schemaResult.CSV = errorCSV(schemaResult.Error)
-		s.logger.ErrorContext(ctx, "schema overview table listing failed", "sql", showTablesSQL, "error", err, "duration", time.Since(started))
+		s.logger.ErrorContext(ctx, "schema overview table listing failed", "error", err, "duration", time.Since(started))
 		return Response{Results: []Result{schemaResult}}
 	}
 	tables := schemaTableRefs(tablesResult)
@@ -526,7 +524,7 @@ func (s *Service) SchemaOverviewFiltered(ctx context.Context, filter string) Res
 			return Response{Results: []Result{schemaResult}}
 		}
 	}
-	s.logger.InfoContext(ctx, "schema overview tables listed", "tables", len(tables), "filter", filter)
+	s.logger.InfoContext(ctx, "schema overview tables listed", "tables", len(tables), "filtered", filter != "")
 
 	facts := s.overviewCatalog(ctx, tables)
 
@@ -562,7 +560,7 @@ func (s *Service) tableRowEstimates(ctx context.Context) map[string]int64 {
 	started := time.Now()
 	result, err := s.runner.Query(ctx, sql, 0)
 	if err != nil {
-		s.logger.WarnContext(ctx, "schema overview row estimate lookup failed", "sql", sql, "error", err, "duration", time.Since(started))
+		s.logger.WarnContext(ctx, "schema overview row estimate lookup failed", "error", err, "duration", time.Since(started))
 		return nil
 	}
 	out := make(map[string]int64, len(result.Rows))
@@ -620,12 +618,12 @@ func (s *Service) describeTable(ctx context.Context, table tableRef) Result {
 	describeSQL := describeColumnsSQLFor(table)
 	started := time.Now()
 	result := Result{SQL: describeSQL}
-	s.logger.DebugContext(ctx, "schema overview describe started", "table", table.DisplayName(), "sql", describeSQL)
+	s.logger.DebugContext(ctx, "schema overview describe started", "table", table.DisplayName())
 	describeResult, err := s.runner.Query(ctx, describeSQL, 0)
 	if err != nil {
 		result.Error = err.Error()
 		result.CSV = errorCSV(result.Error)
-		s.logger.ErrorContext(ctx, "schema overview describe failed", "table", table.DisplayName(), "sql", describeSQL, "error", err, "duration", time.Since(started))
+		s.logger.ErrorContext(ctx, "schema overview describe failed", "table", table.DisplayName(), "error_class", logsafe.ErrorClass(err), "duration", time.Since(started))
 		return result
 	}
 	columns := describedColumnNames(describeResult)

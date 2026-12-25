@@ -31,7 +31,7 @@ type cliAuthorizeOutput struct {
 }
 
 // cliAuthorizeTool is MCP-only: the point is to get a CLI into an environment
-// that has only MCP. Its result is a credential, so mcpToolHooks redacts it.
+// that has only MCP. Its result is a credential.
 func cliAuthorizeTool(tokens *accesstokens.Service, baseURL string) tool.Tool {
 	return &tool.Typed[cliAuthorizeInput, cliAuthorizeOutput]{
 		NameStr:        cliAuthorizeToolName,

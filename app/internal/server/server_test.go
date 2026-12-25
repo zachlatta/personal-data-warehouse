@@ -8,11 +8,13 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mutations"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/query"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/tool"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
@@ -666,64 +668,66 @@ func TestMCPQueryAcceptsStringifiedQueriesArgument(t *testing.T) {
 	<-serverErr
 }
 
-func TestMcpToolHooksOnResultLogsFullOutputOnSuccess(t *testing.T) {
+// hookLine is the line the MCP hooks write for one finished call.
+func hookLine(t *testing.T, name string, result tool.CallResult) string {
+	t.Helper()
 	var buf bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&buf, nil))
-	hooks := mcpToolHooks(logger)
-
-	hooks.OnResult(context.Background(), "echo", map[string]any{"value": "hi", "n": 2}, false, nil)
-
+	mcpToolHooks(slog.New(slog.NewJSONHandler(&buf, nil))).OnResult(context.Background(), name, result)
 	line := buf.String()
-	if !strings.Contains(line, `"msg":"MCP tool result"`) {
-		t.Fatalf("log missing msg: %s", line)
+	if !strings.Contains(line, `"msg":"MCP tool result"`) || !strings.Contains(line, `"tool":"`+name+`"`) || !strings.Contains(line, `"client":`) {
+		t.Fatalf("the line does not name the call: %s", line)
 	}
-	if !strings.Contains(line, `"tool":"echo"`) {
-		t.Fatalf("log missing tool name: %s", line)
+	return line
+}
+
+func TestMcpToolHooksOnResultLogsHowTheCallWent(t *testing.T) {
+	line := hookLine(t, "echo", tool.CallResult{Duration: 3 * time.Millisecond, Size: 21})
+	for _, want := range []string{`"is_error":false`, `"duration":3000000`, `"size_bytes":21`} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("log missing %s: %s", want, line)
+		}
 	}
-	if !strings.Contains(line, `"is_error":false`) {
-		t.Fatalf("log missing is_error=false: %s", line)
+	if strings.Contains(line, `"output"`) {
+		t.Fatalf("a tool that did not opt in must not have its output logged: %s", line)
 	}
-	// Full output must be present, JSON-encoded as a string field.
+}
+
+func TestMcpToolHooksOnResultLogsTheOutputOfAToolThatOptedIn(t *testing.T) {
+	line := hookLine(t, "echo", tool.CallResult{LogOutput: true, Output: map[string]any{"value": "hi", "n": 2}})
+	// JSON-encoded as a string field.
 	if !strings.Contains(line, `\"value\":\"hi\"`) || !strings.Contains(line, `\"n\":2`) {
 		t.Fatalf("log missing full output payload: %s", line)
 	}
 }
 
 func TestMcpToolHooksOnResultLogsHandlerError(t *testing.T) {
-	var buf bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&buf, nil))
-	hooks := mcpToolHooks(logger)
-
-	hooks.OnResult(context.Background(), "echo", nil, true, errors.New("boom"))
-
-	line := buf.String()
-	if !strings.Contains(line, `"msg":"MCP tool result"`) {
-		t.Fatalf("log missing msg: %s", line)
-	}
-	if !strings.Contains(line, `"is_error":true`) {
-		t.Fatalf("log missing is_error=true: %s", line)
-	}
-	if !strings.Contains(line, `"error":"boom"`) {
-		t.Fatalf("log missing error field: %s", line)
-	}
-	if strings.Contains(line, `"output"`) {
-		t.Fatalf("log must not include output on handler error: %s", line)
+	for _, optedIn := range []bool{false, true} {
+		line := hookLine(t, "echo", tool.CallResult{IsError: true, Err: errors.New("boom"), LogOutput: optedIn})
+		if !strings.Contains(line, `"is_error":true`) || !strings.Contains(line, `"error_class":"error"`) {
+			t.Fatalf("log does not say the call failed: %s", line)
+		}
+		if strings.Contains(line, `"error":"boom"`) != optedIn {
+			t.Fatalf("opted in %v: %s", optedIn, line)
+		}
+		if strings.Contains(line, `"output"`) {
+			t.Fatalf("log must not include output on handler error: %s", line)
+		}
 	}
 }
 
 func TestMcpToolHooksOnResultLogsSoftError(t *testing.T) {
-	var buf bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&buf, nil))
-	hooks := mcpToolHooks(logger)
-
-	hooks.OnResult(context.Background(), "soft", map[string]any{"partial": "yes"}, true, nil)
-
-	line := buf.String()
-	if !strings.Contains(line, `"is_error":true`) {
-		t.Fatalf("soft IsError must log is_error=true: %s", line)
-	}
-	if !strings.Contains(line, `\"partial\":\"yes\"`) {
-		t.Fatalf("soft IsError must still log full payload: %s", line)
+	for _, optedIn := range []bool{false, true} {
+		result := tool.CallResult{IsError: true, LogOutput: optedIn}
+		if optedIn {
+			result.Output = map[string]any{"partial": "yes"}
+		}
+		line := hookLine(t, "soft", result)
+		if !strings.Contains(line, `"is_error":true`) {
+			t.Fatalf("soft IsError must log is_error=true: %s", line)
+		}
+		if strings.Contains(line, `\"partial\":\"yes\"`) != optedIn {
+			t.Fatalf("opted in %v: %s", optedIn, line)
+		}
 	}
 }
 

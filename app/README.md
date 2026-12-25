@@ -560,7 +560,7 @@ go build -o /tmp/pdw ./cmd/pdw-cli
 /tmp/pdw columns base_gmail.messages   # describe_table: columns + types + indexes for one relation
 /tmp/pdw sql -q 'Find offer letters' "SELECT * FROM timeline.search_text('offer letter', 50)"
 /tmp/pdw sql 'SELECT 1'                  # SQL is the only positional; defaults to CSV + an output-format note
-/tmp/pdw sql -q 'What is one?' 'SELECT 1'  # -q records the caller's intent in server logs
+/tmp/pdw sql -q 'What is one?' 'SELECT 1'  # -q says what the statement is meant to answer
 /tmp/pdw sql --output json -q 'What time is it?' 'SELECT now()'
 /tmp/pdw sql --output nd-json -q 'Which recent Gmail messages exist?' 'SELECT * FROM gmail_messages LIMIT 3'
 /tmp/pdw sql --no-timeout -q 'Run a long query' 'SELECT ...'  # wait past the client's 75s cutoff

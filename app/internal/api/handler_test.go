@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -253,9 +254,49 @@ func newHandlerWithLogger(t *testing.T, buf *bytes.Buffer, tools ...tool.Tool) h
 	return api.NewHandler(registry, logger)
 }
 
+// optedIn is t with its output logged.
+func optedIn(t *tool.Typed[echoInput, echoOutput]) *tool.Typed[echoInput, echoOutput] {
+	t.LogOutputField = true
+	return t
+}
+
+// By default a call's lines say how it went, and what the tool returned or
+// failed with reaches the caller alone.
+func TestCallToolLogsHowTheCallWentAndNotItsWords(t *testing.T) {
+	for _, c := range []struct {
+		tool    tool.Tool
+		status  int
+		isError string
+	}{
+		{newEcho("sample"), http.StatusOK, `"is_error":false`},
+		{newSoftErrorTool("sample", "sample words"), http.StatusOK, `"is_error":true`},
+		{newFailingTool("sample", boomError("sample words")), http.StatusInternalServerError, `"is_error":true`},
+	} {
+		var buf bytes.Buffer
+		h := newHandlerWithLogger(t, &buf, c.tool)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/tools/sample", strings.NewReader(`{"value":"sample words"}`)))
+		if rec.Code != c.status || !strings.Contains(rec.Body.String(), "sample words") {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("Cache-Control = %q", got)
+		}
+		logs := buf.String()
+		for _, want := range []string{`"msg":"API tool result"`, `"tool":"sample"`, `"client":`, `"duration":`, `"size_bytes":` + strconv.Itoa(rec.Body.Len()), c.isError} {
+			if !strings.Contains(logs, want) {
+				t.Errorf("logs missing %s: %s", want, logs)
+			}
+		}
+		if strings.Contains(logs, "sample words") {
+			t.Errorf("a log line carries the call's words: %s", logs)
+		}
+	}
+}
+
 func TestCallToolLogsFullOutputOnSuccess(t *testing.T) {
 	var buf bytes.Buffer
-	h := newHandlerWithLogger(t, &buf, newEcho("echo"))
+	h := newHandlerWithLogger(t, &buf, optedIn(newEcho("echo")))
 	req := httptest.NewRequest(http.MethodPost, "/api/tools/echo", strings.NewReader(`{"value":"hi","n":2}`))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -279,7 +320,7 @@ func TestCallToolLogsFullOutputOnSuccess(t *testing.T) {
 
 func TestCallToolLogsFullOutputOnSoftError(t *testing.T) {
 	var buf bytes.Buffer
-	h := newHandlerWithLogger(t, &buf, newSoftErrorTool("soft", "partial"))
+	h := newHandlerWithLogger(t, &buf, optedIn(newSoftErrorTool("soft", "partial")))
 	req := httptest.NewRequest(http.MethodPost, "/api/tools/soft", strings.NewReader(`{}`))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -300,7 +341,7 @@ func TestCallToolLogsFullOutputOnSoftError(t *testing.T) {
 
 func TestCallToolLogsErrorOnHandlerError(t *testing.T) {
 	var buf bytes.Buffer
-	h := newHandlerWithLogger(t, &buf, newFailingTool("broken", errBoom))
+	h := newHandlerWithLogger(t, &buf, optedIn(newFailingTool("broken", errBoom)))
 	req := httptest.NewRequest(http.MethodPost, "/api/tools/broken", strings.NewReader(`{}`))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)

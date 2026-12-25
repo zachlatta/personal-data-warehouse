@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Security: a tool call's log line says which tool ran, who called, `duration`, `size_bytes`, `is_error` and an `error_class`. A tool's output and the text of its errors are logged only when the tool sets `LogOutputField`; none does. SQL lines carry the statement's length and a short fingerprint, search lines the query's length.
 - Security: review attachments, print files and notification avatars are served by the same rule as `/objects/` (`pageheaders.SetStoredFile`): sandboxed, passive types in the browser, every other type as a download.
 - Security: `/objects/` serves a stored file as a sandboxed file. Raster images, audio, video, PDF and plain text show in the browser; every other type downloads under its own name.
 - New (CLI): `pdw update` and the background auto-update run a new binary once (`version`, 20 s limit) before it replaces the working one, and refuse a release that does not start or reports another version. The old binary stays as it was. A refused release is retried four more times over 15 hours, shows in `pdw update --check`, and is reported to `/pipelines`. The first update to this version is still made by the updater already installed, without the check.

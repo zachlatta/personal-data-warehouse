@@ -47,34 +47,11 @@ func mcpToolHooks(logger *slog.Logger) tool.Hooks {
 		OnCall: func(ctx context.Context, name string) {
 			logger.InfoContext(ctx, "MCP tool called", "tool", name, "client", pdwauth.ClientNameFromContext(ctx))
 		},
-		OnResult: func(ctx context.Context, name string, output any, isError bool, err error) {
-			if err != nil {
-				logger.InfoContext(ctx, "MCP tool result", "tool", name, "client", pdwauth.ClientNameFromContext(ctx), "is_error", true, "error", err.Error())
-				return
-			}
-			logged := marshalToolOutput(output)
-			if name == "run" {
-				logged = "<not logged>"
-			}
-			if redactedResultTools[name] && !isError {
-				logged = "[redacted: the result is a credential]"
-			}
-			logger.InfoContext(ctx, "MCP tool result", "tool", name, "client", pdwauth.ClientNameFromContext(ctx), "is_error", isError, "output", logged)
+		OnResult: func(ctx context.Context, name string, result tool.CallResult) {
+			attrs := []any{"tool", name, "client", pdwauth.ClientNameFromContext(ctx)}
+			logger.InfoContext(ctx, "MCP tool result", append(attrs, result.LogAttrs()...)...)
 		},
 	}
-}
-
-// redactedResultTools return a credential, which must not reach the logs: Loki
-// keeps them far longer than the credential lives, and anyone who can read
-// logs could redeem it first.
-var redactedResultTools = map[string]bool{cliAuthorizeToolName: true}
-
-func marshalToolOutput(output any) string {
-	data, err := json.Marshal(output)
-	if err != nil {
-		return "<encode error: " + err.Error() + ">"
-	}
-	return string(data)
 }
 
 type queryInput struct {
@@ -163,7 +140,7 @@ const schemaOverviewDescription = "For finding a relation you do not know: not b
 
 const describeTableDescription = "Return one relation's exact columns with their Postgres types, plus its indexes and row estimate. This is the authoritative column list: schema_overview intentionally omits columns, so call this for each relation you are about to reference instead of guessing column names. Accepts a schema-qualified name (base_gmail.messages) or a bare table name when only one schema has it, and names concrete candidates when the relation does not exist."
 
-const sqlDescription = "The single CLI SQL entry point. Run a read-only Postgres SQL statement and return its full result, like a psql session." + searchBeforeSQLReminder + timelinePrioritySQLReminder + " Refuses write SQL and caps the response at 1,000,000 rows. Each call must include question, a concise plain-English question this SQL statement is trying to answer, so server logs capture the caller's intent."
+const sqlDescription = "The single CLI SQL entry point. Run a read-only Postgres SQL statement and return its full result, like a psql session." + searchBeforeSQLReminder + timelinePrioritySQLReminder + " Refuses write SQL and caps the response at 1,000,000 rows. Each call must include question, a concise plain-English question this SQL statement is trying to answer."
 
 func NewMCPServer(runner query.Runner, opts query.Options) *mcp.Server {
 	return NewMCPServerWithMutations(runner, opts, nil)

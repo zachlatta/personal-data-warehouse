@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zachlatta/personal-data-warehouse/app/internal/logsafe"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
@@ -29,11 +30,11 @@ import (
 func (s *Service) DescribeTable(ctx context.Context, relation string) Response {
 	started := time.Now()
 	result := Result{SQL: "SELECT pg_attribute + pg_index + pg_class FOR " + relation}
-	s.logger.InfoContext(ctx, "describe table started", "relation", relation)
+	s.logger.InfoContext(ctx, "describe table started")
 
 	if description := describeFunction(relation); description != "" {
 		result.CSV = description
-		s.logger.InfoContext(ctx, "describe function completed", "relation", relation, "duration", time.Since(started))
+		s.logger.InfoContext(ctx, "describe function completed", "duration", time.Since(started))
 		return Response{Results: []Result{result}}
 	}
 
@@ -41,13 +42,13 @@ func (s *Service) DescribeTable(ctx context.Context, relation string) Response {
 	if failure != "" {
 		result.Error = failure
 		result.CSV = errorCSV(failure)
-		s.logger.InfoContext(ctx, "describe table unresolved", "relation", relation, "error", failure, "duration", time.Since(started))
+		s.logger.InfoContext(ctx, "describe table unresolved", "duration", time.Since(started))
 		return Response{Results: []Result{result}}
 	}
 
 	described := s.describeTable(ctx, ref)
 	if described.Error != "" {
-		s.logger.ErrorContext(ctx, "describe table failed", "relation", ref.DisplayName(), "error", described.Error, "duration", time.Since(started))
+		s.logger.ErrorContext(ctx, "describe table failed", "relation", ref.DisplayName(), "duration", time.Since(started))
 		return Response{Results: []Result{described}}
 	}
 
@@ -279,7 +280,7 @@ func schemaDomain(schema string) string {
 func (s *Service) relationLookup(ctx context.Context, sql string) []tableRef {
 	result, err := s.runner.Query(ctx, sql, 0)
 	if err != nil {
-		s.logger.WarnContext(ctx, "relation lookup failed", "sql", sql, "error", err)
+		s.logger.WarnContext(ctx, "relation lookup failed", append(logsafe.SQL(sql), "error_class", logsafe.ErrorClass(err))...)
 		return nil
 	}
 	return schemaTableRefs(result)
@@ -338,7 +339,7 @@ func (s *Service) tableIndexList(ctx context.Context, ref tableRef) []string {
 		"ORDER BY ix.indisprimary DESC, def"
 	result, err := s.runner.Query(ctx, sql, 0)
 	if err != nil {
-		s.logger.WarnContext(ctx, "describe table index lookup failed", "sql", sql, "error", err)
+		s.logger.WarnContext(ctx, "describe table index lookup failed", append(logsafe.SQL(sql), "error_class", logsafe.ErrorClass(err))...)
 		return nil
 	}
 	lines := make([]string, 0, len(result.Rows))

@@ -50,7 +50,7 @@ server's hint rather than guessing a second name. `marts_ops.agent_usage` measur
 Commands agents invent that do not exist: `pdw query`, `pdw schema_overview`,
 `pdw describe_table`, `pdw call sql|query|search|context|schema_overview|describe_table` (refused
 with the real command). Pass a
-real `-q` intent; the SQL tool logs it server-side. Shape hints go to stderr only for the
+real `-q` intent: what the SQL is meant to answer. Shape hints go to stderr only for the
 default CSV output, so `--output json` stays parseable through `2>&1`.
 {{- else -}}
 | You want | Call |
@@ -68,7 +68,7 @@ default CSV output, so `--output json` stays parseable through `2>&1`.
 | The `pdw` CLI in your own shell (a sandbox, VM or container) | `cli_authorize`, then run the one-line command it returns; the CLI's token lasts 24 h and reaches the warehouse tools only |
 
 `query` takes an array so several statements can share one call; each needs a `question`,
-which is logged as the caller's intent. The same warehouse is reachable from a shell as
+what it is meant to answer. The same warehouse is reachable from a shell as
 the `pdw` CLI (`pdw readme` prints this guide with CLI spellings); local uploaders and
 credential publishers exist only there.
 {{- end}}

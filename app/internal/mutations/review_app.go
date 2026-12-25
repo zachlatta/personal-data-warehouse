@@ -309,8 +309,7 @@ func clip(s string, limit int) string {
 }
 
 // reviewStatusTool is the view's one tool: app-only, read-only, and scoped
-// to the caller's own proposals. Its output holds a signed link, so it stays
-// out of the logs.
+// to the caller's own proposals. Its output holds a signed link.
 func reviewStatusTool(service *Service) tool.Tool {
 	return &tool.Typed[ReviewStatusInput, ReviewStatus]{
 		NameStr:        ReviewStatusToolName,
@@ -318,9 +317,8 @@ func reviewStatusTool(service *Service) tool.Tool {
 		DescriptionStr: "Read-only status of a mutation request you proposed, for the inline mutation review view. It cannot approve, deny, edit or run anything itself; for a pending request it returns a short-lived presigned inline_url the view frames for approve and reject.",
 		SurfacesField:  tool.SurfaceMCPOnly,
 		// Some chat apps let a view call only tools that are listed as read-only.
-		ReadOnlyHint:      true,
-		SuppressLogOutput: true,
-		MetaField:         mcpapps.ToolMeta(ReviewAppURI, mcpapps.VisibilityApp),
+		ReadOnlyHint: true,
+		MetaField:    mcpapps.ToolMeta(ReviewAppURI, mcpapps.VisibilityApp),
 		Handle: func(ctx context.Context, in ReviewStatusInput) (ReviewStatus, error) {
 			status, err := service.ReviewStatus(ctx, in)
 			return status, agentFacingError(err)

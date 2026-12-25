@@ -3,16 +3,16 @@ package query
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgconn"
+	"unicode/utf8"
 
 	pdwauth "github.com/zachlatta/personal-data-warehouse/app/internal/auth"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/logsafe"
 )
 
 // slowSearchThreshold is C6's line. A search slower than this is a question
@@ -261,22 +261,6 @@ func searchSurfaceFrom(ctx context.Context) string {
 	return surface
 }
 
-var sqlstateErrorRe = regexp.MustCompile(`SQLSTATE ([0-9A-Z]{5})`)
-
-func extractSQLState(err error) string {
-	if err == nil {
-		return ""
-	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code != "" {
-		return pgErr.Code
-	}
-	if match := sqlstateErrorRe.FindStringSubmatch(err.Error()); len(match) == 2 {
-		return match[1]
-	}
-	return ""
-}
-
 // recordSearch hands the finished search to the recorder. A recorder that
 // panics is logged and swallowed: a timing is never worth a search.
 func (s *Service) recordSearch(ctx context.Context, req SearchRequest, resp SearchResponse, status string, err error, duration time.Duration, timings *hybridTimings) {
@@ -293,7 +277,7 @@ func (s *Service) recordSearch(ctx context.Context, req SearchRequest, resp Sear
 		HasSources:    len(req.Sources) > 0,
 		Rows:          resp.TotalRows,
 		Duration:      duration,
-		ErrorSQLState: extractSQLState(err),
+		ErrorSQLState: logsafe.SQLState(err),
 	}
 	if timings != nil {
 		timing.Hybrid = true
@@ -317,11 +301,31 @@ func (s *Service) recordSearch(ctx context.Context, req SearchRequest, resp Sear
 	s.timingRecorder.Record(timing)
 }
 
-func (s *Service) logSearchCompleted(ctx context.Context, resp SearchResponse, duration time.Duration, timings *hybridTimings) {
-	attrs := []any{
-		"query", resp.Query, "mode", resp.Mode, "fallback_reason", resp.FallbackReason,
-		"rows", resp.TotalRows, "duration", duration,
+// searchFallback is why hybrid mode answered with less than every leg: told is
+// the caller's text, which may repeat an error; reason is one of a few fixed
+// words and err's class, which are what a log line carries.
+type searchFallback struct {
+	told   string
+	reason string
+	err    error
+}
+
+func (f searchFallback) logAttrs() []any {
+	attrs := []any{"fallback_reason", f.reason}
+	var refused *embeddingsStatusError
+	if errors.As(f.err, &refused) {
+		return append(attrs, "fallback_error_class", fmt.Sprintf("http_%d", refused.status))
 	}
+	if f.err != nil {
+		attrs = append(attrs, "fallback_error_class", logsafe.ErrorClass(f.err))
+	}
+	return attrs
+}
+
+func (s *Service) logSearchCompleted(ctx context.Context, resp SearchResponse, fallback searchFallback, duration time.Duration, timings *hybridTimings) {
+	attrs := []any{"query_chars", utf8.RuneCountInString(resp.Query), "mode", resp.Mode}
+	attrs = append(attrs, fallback.logAttrs()...)
+	attrs = append(attrs, "rows", resp.TotalRows, "duration", duration)
 	if timings != nil {
 		attrs = append(attrs, timings.logAttrs()...)
 	}

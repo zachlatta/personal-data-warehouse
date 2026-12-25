@@ -299,8 +299,6 @@ func getObjectTool(store objectstore.ObjectStore, driveStores map[string]objects
 		TitleStr:       "Get Stored Object",
 		DescriptionStr: getObjectDescription,
 		ArgumentHint:   getObjectRequestIDHint,
-		// download_url is a signed link.
-		SuppressLogOutput: true,
 		Handle: func(ctx context.Context, in getObjectInput) (getObjectOutput, error) {
 			ref := objectstore.StoredObject{
 				StorageBackend: in.StorageBackend,

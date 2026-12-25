@@ -46,8 +46,6 @@ func notifyTool(notifier *push.Notifier, signer *pdwauth.Service, baseURL string
 		NameStr:        "notify",
 		TitleStr:       "Send Push Notification",
 		DescriptionStr: notifyDescription,
-		// image_url is a signed link when the image is a stored file.
-		SuppressLogOutput: true,
 		Handle: func(ctx context.Context, in notifyInput) (notifyOutput, error) {
 			n := push.Notification{
 				Title:             in.Title,

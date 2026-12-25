@@ -12,7 +12,9 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
+	"github.com/zachlatta/personal-data-warehouse/app/internal/logsafe"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 	"golang.org/x/sync/errgroup"
 )
@@ -416,6 +418,7 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) SearchResponse 
 	statement := ""
 	var args []any
 	var timings *hybridTimings
+	var fallback searchFallback
 	switch mode {
 	case SearchModeExact:
 		statement = searchExactSQL
@@ -426,7 +429,8 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) SearchResponse 
 	case SearchModeHybrid:
 		if s.embedder == nil {
 			resp.Mode = SearchModeKeyword
-			resp.FallbackReason = searchFallbackEmbeddingsUnconfigured
+			fallback = searchFallback{told: searchFallbackEmbeddingsUnconfigured, reason: "embeddings_unconfigured"}
+			resp.FallbackReason = fallback.told
 			statement = searchTextSQL
 			args = []any{resp.Query, maxResults, sources, since, priorities}
 			break
@@ -434,24 +438,25 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) SearchResponse 
 		statement = searchHybridFuseSQL
 	}
 
-	s.logger.InfoContext(ctx, "search started", "query", resp.Query, "mode", resp.Mode, "fallback_reason", resp.FallbackReason, "max_results", maxResults, "sources", req.Sources, "since", req.Since, "priorities", req.Priorities)
+	s.logger.InfoContext(ctx, "search started", "query_chars", utf8.RuneCountInString(resp.Query), "mode", resp.Mode, "fallback_reason", fallback.reason, "max_results", maxResults, "sources", len(req.Sources), "since", since, "priorities", req.Priorities)
 	var raw RawResult
 	var err error
 	if resp.Mode == SearchModeHybrid {
 		var legs hybridTimings
-		var degraded, fallback string
+		var degraded string
 		raw, legs, degraded, fallback, err = s.runHybridSearch(
 			ctx, runner, resp.Query, maxResults, sources, since, priorities,
 		)
-		if fallback != "" {
+		if fallback.told != "" {
 			resp.Mode = SearchModeKeyword
-			resp.FallbackReason = fallback
+			resp.FallbackReason = fallback.told
 			statement = searchTextSQL
 			args = []any{resp.Query, maxResults, sources, since, priorities}
 			raw, err = runner.QueryArgs(ctx, statement, args, maxResults)
 		} else {
 			if degraded != "" {
 				resp.FallbackReason = degraded
+				fallback.reason = "legs_left_out" // degraded_legs names them
 			}
 			timings = &legs
 		}
@@ -463,7 +468,7 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) SearchResponse 
 		if token, ok := unknownSourceToken(err.Error()); ok {
 			resp.Error = s.unknownSourceMessage(ctx, token)
 		}
-		s.logger.ErrorContext(ctx, "search failed", "query", resp.Query, "mode", resp.Mode, "sql", statement, "error", err, "duration", time.Since(started))
+		s.logger.ErrorContext(ctx, "search failed", "query_chars", utf8.RuneCountInString(resp.Query), "mode", resp.Mode, "error_class", logsafe.ErrorClass(err), "duration", time.Since(started))
 		// A failed search is the slowest kind (a statement timeout is 60s):
 		// leaving it out would make the percentiles look better than searching felt.
 		s.recordSearch(ctx, req, resp, "error", err, time.Since(started), timings)
@@ -495,12 +500,12 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) SearchResponse 
 	resp.Rows, resp.Truncations, err = s.formatRows(raw.Columns, raw.Rows, 0, len(raw.Rows), "json")
 	if err != nil {
 		resp.Error = err.Error()
-		s.logger.ErrorContext(ctx, "search encoding failed", "query", resp.Query, "mode", resp.Mode, "error", err, "duration", time.Since(started))
+		s.logger.ErrorContext(ctx, "search encoding failed", "query_chars", utf8.RuneCountInString(resp.Query), "mode", resp.Mode, "error_class", logsafe.ErrorClass(err), "duration", time.Since(started))
 		s.recordSearch(ctx, req, resp, "error", err, time.Since(started), timings)
 		return resp
 	}
 	duration := time.Since(started)
-	s.logSearchCompleted(ctx, resp, duration, timings)
+	s.logSearchCompleted(ctx, resp, fallback, duration, timings)
 	s.recordSearch(ctx, req, resp, "ok", nil, duration, timings)
 	return resp
 }
@@ -566,7 +571,7 @@ func isBareActorContext(text string, row map[string]any) bool {
 // embed+max(lexical, exact, semantic)+fuse, while search_hybrid_fuse remains
 // the single authority for RRF weights and result shaping.
 //
-// A non-empty fallback return value means hybrid is unavailable (missing
+// A fallback with text means hybrid is unavailable (missing
 // pgvector helpers or embedding failure) and the caller should run keyword
 // search with that reason.
 func (s *Service) runHybridSearch(
@@ -577,7 +582,7 @@ func (s *Service) runHybridSearch(
 	sources any,
 	since any,
 	priorities any,
-) (RawResult, hybridTimings, string, string, error) {
+) (RawResult, hybridTimings, string, searchFallback, error) {
 	searchStarted := time.Now()
 	type embedResult struct {
 		vector   []float64
@@ -600,18 +605,18 @@ func (s *Service) runHybridSearch(
 	if probeErr != nil {
 		cancelEmbed()
 		<-embedCh
-		return RawResult{}, hybridTimings{}, "", "search_hybrid probe failed: " + probeErr.Error(), nil
+		return RawResult{}, hybridTimings{}, "", searchFallback{told: "search_hybrid probe failed: " + probeErr.Error(), reason: "hybrid_probe_failed", err: probeErr}, nil
 	}
 	if !installed {
 		cancelEmbed()
 		<-embedCh
-		return RawResult{}, hybridTimings{}, "", searchFallbackHybridNotInstalled, nil
+		return RawResult{}, hybridTimings{}, "", searchFallback{told: searchFallbackHybridNotInstalled, reason: "hybrid_not_installed"}, nil
 	}
 
 	var (
 		lexical, exact, semantic          RawResult
 		lexicalErr, exactErr, semanticErr error
-		embedFallback                     string
+		embedFallback                     searchFallback
 		timings                           hybridTimings
 	)
 	// legCtx is cancelled only when embedding fails so speculative lexical and
@@ -686,12 +691,12 @@ func (s *Service) runHybridSearch(
 		res := <-embedCh
 		timings.Embed = res.duration
 		if res.err != nil {
-			embedFallback = "embedding request failed: " + res.err.Error()
+			embedFallback = searchFallback{told: "embedding request failed: " + res.err.Error(), reason: "embedding_failed", err: res.err}
 			cancelLegs()
 			return nil
 		}
 		if len(res.vector) == 0 {
-			embedFallback = "embedding request returned no vector"
+			embedFallback = searchFallback{told: "embedding request returned no vector", reason: "embedding_empty"}
 			cancelLegs()
 			return nil
 		}
@@ -706,7 +711,7 @@ func (s *Service) runHybridSearch(
 		return nil
 	})
 	_ = group.Wait()
-	if embedFallback != "" {
+	if embedFallback.told != "" {
 		return RawResult{}, timings, "", embedFallback, nil
 	}
 	cutNote := ""
@@ -722,7 +727,7 @@ func (s *Service) runHybridSearch(
 		{name: "semantic", err: semanticErr},
 	})
 	if err != nil {
-		return RawResult{}, timings, "", "", err
+		return RawResult{}, timings, "", searchFallback{}, err
 	}
 	for _, leg := range []struct {
 		name string
@@ -744,7 +749,7 @@ func (s *Service) runHybridSearch(
 	semanticRows = append(semanticRows, semantic.Rows...)
 	semanticJSON, err := json.Marshal(semanticRows)
 	if err != nil {
-		return RawResult{}, timings, "", "", fmt.Errorf("encode hybrid semantic evidence: %w", err)
+		return RawResult{}, timings, "", searchFallback{}, fmt.Errorf("encode hybrid semantic evidence: %w", err)
 	}
 	fuseStarted := time.Now()
 	fused, err := runner.QueryArgs(
@@ -756,7 +761,7 @@ func (s *Service) runHybridSearch(
 		maxResults,
 	)
 	timings.Fuse = time.Since(fuseStarted)
-	return fused, timings, degraded, "", err
+	return fused, timings, degraded, searchFallback{}, err
 }
 
 type hybridLegResult struct {
