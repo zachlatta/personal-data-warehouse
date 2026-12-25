@@ -78,6 +78,16 @@ func (e *PermissionError) Error() string {
 
 func (e *PermissionError) Unwrap() error { return e.Err }
 
+// WithoutPath is a failure to read what, without the path it was met at: the
+// text goes to the warehouse, and a path can name a person or a recording.
+func WithoutPath(what string, err error) error {
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		err = pathErr.Err
+	}
+	return fmt.Errorf("%s: %w", what, err)
+}
+
 // SQLiteLiteral quotes a string as a SQL literal.
 func SQLiteLiteral(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "''") + "'"

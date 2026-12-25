@@ -14,6 +14,7 @@ type Item[T any] struct {
 	SizeBytes                     int64
 	ModifiedAt, SettleAt, EndedAt time.Time
 	Ready, Exists                 bool
+	ReadErr                       error // why the audio could not be looked at; one that is gone is only not Exists
 	Value                         T
 }
 type Summary struct {
@@ -24,6 +25,7 @@ type Summary struct {
 	InProgress       int
 	Unsettled        int
 	Missing          int
+	Unread           int // audio that could not be looked at; the run fails, the rest is sent
 	Remaining        int
 	Invalid          int
 	Deferred         bool
@@ -70,7 +72,11 @@ func (r *Runner[T]) Sync() (summary Summary, err error) {
 	if r.Error == nil {
 		r.Error = func(_ Item[T], stage string, _ error) error { return fmt.Errorf("%s failed", stage) }
 	}
+	var readFailure error
 	defer func() {
+		if err == nil && readFailure != nil {
+			err = common.WithoutPath(fmt.Sprintf("%d recording(s) could not be read", summary.Unread), readFailure)
+		}
 		if err == nil && summary.Invalid > 0 {
 			err = fmt.Errorf("%d invalid recordings skipped", summary.Invalid)
 		}
@@ -87,6 +93,10 @@ func (r *Runner[T]) Sync() (summary Summary, err error) {
 		switch {
 		case !item.Ready:
 			summary.InProgress++
+			continue
+		case item.ReadErr != nil:
+			summary.Unread++
+			readFailure = item.ReadErr
 			continue
 		case !item.Exists || item.SizeBytes == 0:
 			summary.Missing++

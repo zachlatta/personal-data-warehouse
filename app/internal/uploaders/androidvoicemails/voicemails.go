@@ -66,7 +66,9 @@ type Voicemail struct {
 	// Ready is false until the dialer has downloaded the audio (has_content).
 	Ready  bool
 	Exists bool
-	Fields map[string]any
+	// ReadErr is why the audio could not be looked at; audio that is gone is only not Exists.
+	ReadErr error
+	Fields  map[string]any
 	// Raw is the call log row as the provider stored it, BLOBs as "<N bytes>".
 	Raw map[string]any
 }
@@ -195,10 +197,14 @@ func readCopy(databases, copyDir, providerDir string) ([]Voicemail, int, error) 
 		}
 		if v.Ready {
 			v.Path = filepath.Join(audioDir, filepath.Base(row.String("_data")))
-			if info, err := os.Stat(v.Path); err == nil && info.Mode().IsRegular() {
+			info, err := os.Stat(v.Path)
+			switch {
+			case err == nil && info.Mode().IsRegular():
 				v.Exists = true
 				v.SizeBytes = info.Size()
 				v.ModifiedAt = info.ModTime().UTC()
+			case err != nil && !errors.Is(err, os.ErrNotExist):
+				v.ReadErr = err
 			}
 		}
 		v.Fields = fields(row, v)

@@ -71,7 +71,7 @@ func (r *Runner) Sync() (Summary, error) {
 			items := make([]recordingupload.Item[Voicemail], 0, len(voicemails))
 			for _, v := range voicemails {
 				items = append(items, recordingupload.Item[Voicemail]{Key: v.ID, Path: v.Path, SizeBytes: v.SizeBytes,
-					ModifiedAt: v.ModifiedAt, SettleAt: v.ModifiedAt, EndedAt: v.EndedAt, Ready: v.Ready, Exists: v.Exists, Value: v})
+					ModifiedAt: v.ModifiedAt, SettleAt: v.ModifiedAt, EndedAt: v.EndedAt, Ready: v.Ready, Exists: v.Exists, ReadErr: v.ReadErr, Value: v})
 			}
 			return items, invalid, err
 		},

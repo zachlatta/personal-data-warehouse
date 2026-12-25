@@ -401,7 +401,7 @@ Android BCR calls: `base_android_call_recordings.recordings`; read enriched call
 `marts_voice_memos.recordings` (`source = 'android_call_recordings'`). Search with
 `transcript`, priority `self`. Call metadata supplies identity hints; a number alone is weak
 evidence. Phone cleanup never deletes the warehouse copy. Check
-`marts_ops.android_call_recordings_health` for source inventory gaps.
+`marts_ops.android_call_recordings_health` for source inventory gaps and failed runs.
 
 Android voicemails (the phone dialer's visual voicemail): `base_android_voicemails.voicemails`
 (caller number, cached contact name, read state); read transcripts and summaries in

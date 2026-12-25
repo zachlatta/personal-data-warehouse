@@ -610,7 +610,9 @@ evidence, not permission to invent identities. The existing voice timeline adapt
 `marts_ops.android_call_recordings_health` compares the uploader's newest finished call
 with the newest landed call per device and fails after a five-minute gap, or a stale
 uploader heartbeat while calls are pending. An empty local inventory means nothing is
-pending; pipeline health still detects a stale or failed uploader. Each run posts one
+pending, but only a run that worked can say so: see
+[a failed run](pipeline-health.md#a-failed-uploader-run-and-the-recording-detectors). The
+recordings folder must exist: a run that finds none fails, and an empty one succeeds. Each run posts one
 heartbeat with the uploader's resolved device and current inventory, including an empty
 inventory after reaping. Before the first heartbeat there is no inventory verdict.
 
@@ -666,7 +668,9 @@ Voicemails are not in `marts_ops.voice_memo_landing_health`'s 30 s target: when 
 reaches the phone is the carrier's leg. `marts_ops.android_voicemails_health` is the C11
 detector: the uploader's newest settled voicemail per device (`newest_finished_at` on its
 heartbeat, the message's time plus its length) against the newest one landed. A device
-whose last heartbeat reported no voicemail reads `ok`. Once it has reported one, the row
+whose last run failed reads `failing`
+([a failed run](pipeline-health.md#a-failed-uploader-run-and-the-recording-detectors)); one
+whose last successful run reported no voicemail reads `ok`. Once it has reported one, the row
 reads `failing` when that heartbeat is more than 30 minutes old (whether or not anything
 is pending), or when the reported voicemail is more than five minutes old and newer than
 anything landed. In

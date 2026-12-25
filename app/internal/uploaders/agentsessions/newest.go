@@ -145,6 +145,9 @@ func newestDeviceEvents(files []SessionFile, missed unread) map[string]newestEve
 // transcript (of its decompressed bytes, for a compressed one).
 func tailLines(file SessionFile) ([]map[string]any, error) {
 	data, start, err := tailBytes(file)
+	if err != nil && file.runExportRoot != "" {
+		return nil, argonRunExportUnread("1 Argon run export(s)", err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", file.Path, err)
 	}
@@ -218,6 +221,11 @@ func (r *Runner) observeNewest(files []SessionFile, missed unread) {
 		if _, ok := newest[tool]; !ok {
 			newest[tool] = newestEvent{} // observed even when nothing could be read
 		}
+	}
+	if _, ok := newest[ArgonTool]; !ok && strings.TrimSpace(r.Dirs.ArgonRunExports) != "" {
+		// A refusal is lifted by a look that reads everything, also when the
+		// runner has removed every export by then.
+		newest[ArgonTool] = newestEvent{}
 	}
 	for tool, event := range newest {
 		readError := ""

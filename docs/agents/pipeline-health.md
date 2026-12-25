@@ -456,6 +456,26 @@ store can be refused while the rest is read), add an
 `SOURCE_UPSTREAM_HEALTH_VIEW`. Each exemption in `PIPELINES` already says which evidence
 that source would need.
 
+### A failed uploader run and the recording detectors
+
+Android calls and voicemails, Google Recorder and Apple Voice Memos post no observation. Their
+detectors (`marts_ops.android_call_recordings_health`, `marts_ops.android_voicemails_health` and
+`marts_ops.voice_memo_landing_health`) compare what a run saw with what landed, and a run that
+was refused saw nothing, which looks like an empty device or a quiet week. So each reads the
+latest run too (`ops.uploader_heartbeats`): while it is a failed one, the row is `failing`,
+whatever was seen before it.
+
+- `status_reason` (`sla_detector_reason` on the pipeline) names the device and the kind of
+  failure: refused, not found, out of time, or an exit code. It never quotes the uploader's own
+  text, which can hold a path; that stays in `last_error`.
+- Each device is judged alone, so a working phone does not hide a refused one. In
+  `voice_memo_landing_health`, which has one row per source, any failed device fails the row.
+- The device's next successful run clears it, and the comparison with what landed then speaks
+  for itself. Silence does not clear it. A device asleep after a good run, one that never
+  reported, a run that put its uploads off and a week without recordings are not failures.
+- Audio that is listed and cannot be looked at fails the run after the rest is sent. Only audio
+  that does not exist is passed over.
+
 ## Collation drift and index corruption
 
 **This database cannot warn you about collation changes, and one has already happened.**

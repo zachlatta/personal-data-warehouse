@@ -11,6 +11,7 @@ import (
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/ingestclient"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/common"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/testfixtures"
 )
 
 // The event time is the field agent_sessions_drive_ingest reads as
@@ -128,8 +129,8 @@ func TestAFailedObservationNeverFailsTheUpload(t *testing.T) {
 // A transcript, or a folder of them, that is there and cannot be read may hold
 // the newest event, so the newest of the rest is reported as only that.
 func TestARefusedTranscriptOrFolderIsReportedWithTheNewestOfTheRest(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads a mode-000 file")
+	if !testfixtures.Unprivileged(t) {
+		return
 	}
 	const session = "11111111-1111-1111-1111-111111111111"
 	for _, refused := range []string{"file", "folder", "everything", "nothing"} {

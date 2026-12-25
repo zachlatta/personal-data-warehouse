@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/common"
 )
 
 const DefaultRecorderDir = "/storage/emulated/0/Recordings/Calls"
@@ -22,6 +24,8 @@ type Recording struct {
 }
 
 // ReadRecordings reads sidecars only; absence after the reaper runs is never a tombstone.
+// The folder itself must exist: one that is gone, moved or unmounted is a failed read,
+// not a phone with no calls.
 func ReadRecordings(dir string) ([]Recording, error) {
 	records, invalid, err := readRecordings(dir, time.Now().UTC(), DefaultSettleAge)
 	if err == nil && invalid > 0 {
@@ -32,11 +36,8 @@ func ReadRecordings(dir string) ([]Recording, error) {
 
 func readRecordings(dir string, now time.Time, settleAge time.Duration) ([]Recording, int, error) {
 	entries, err := os.ReadDir(dir)
-	if os.IsNotExist(err) {
-		return nil, 0, nil
-	}
 	if err != nil {
-		return nil, 0, fmt.Errorf("read recordings directory failed")
+		return nil, 0, common.WithoutPath("read recordings directory", err)
 	}
 	invalid := 0
 	var result []Recording

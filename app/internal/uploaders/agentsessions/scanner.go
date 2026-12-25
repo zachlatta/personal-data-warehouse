@@ -185,7 +185,7 @@ func discover(dirs Dirs, missed unread) []SessionFile {
 	files = append(files, discoverPi(dirs.PiSessions, missed.noter(PiTool))...)
 	files = append(files, discoverMuseCode(dirs.MuseCodeSessions, missed.noter(MuseCodeTool))...)
 	files = append(files, discoverArgon(dirs.ArgonSessions, missed.noter(ArgonTool))...)
-	files = append(files, discoverArgonRunExports(dirs.ArgonRunExports)...)
+	files = append(files, discoverArgonRunExports(dirs.ArgonRunExports, missed.noter(ArgonTool))...)
 	files = append(files, discoverMuse(dirs.MuseAgents, missed.noter(MuseTool))...)
 	sort.Slice(files, func(i, j int) bool {
 		if files[i].Tool != files[j].Tool {

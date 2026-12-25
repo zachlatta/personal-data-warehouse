@@ -111,24 +111,25 @@ func (r *Runner) Sync() (Summary, error) {
 	}
 	kick(root, r.Logger)
 	r.Logger.Infof("Scanning Voice Memos in %s for extensions: %s", root, strings.Join(r.Extensions, ", "))
-	candidates, err := ScanCandidates(root, r.Extensions)
-	if err != nil {
-		return Summary{}, err
-	}
+	// What could not be read fails the run, after the rest is sent.
+	candidates, unread := ScanCandidates(root, r.Extensions)
+	send := r.syncFull
 	if r.Mode == "incremental" {
+		send = r.syncIncremental
 		// launchd fires this run seconds after the store changes, so a memo
 		// that just finished downloading is usually inside the settle. Wait
 		// it out once and rescan, rather than leave it for the next tick.
 		if wait := r.settleWait(candidates); wait > 0 {
 			r.Logger.Infof("Waiting %.1fs for just-arrived recordings to settle", wait.Seconds())
 			r.Sleep(wait)
-			if candidates, err = ScanCandidates(root, r.Extensions); err != nil {
-				return Summary{}, err
-			}
+			candidates, unread = ScanCandidates(root, r.Extensions)
 		}
-		return r.syncIncremental(candidates)
 	}
-	return r.syncFull(candidates)
+	summary, err := send(candidates)
+	if err == nil {
+		err = unread
+	}
+	return summary, err
 }
 
 func (r *Runner) syncFull(candidates []Candidate) (Summary, error) {
