@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 import os
+import random
 import re
 from urllib.parse import urlsplit
 
@@ -14,6 +15,7 @@ from tests.conftest import cleanup_test_warehouse, make_test_schema
 from personal_data_warehouse import github_sync
 from personal_data_warehouse.github_api import GitHubClient, GitHubCredential, RequestBudget
 from personal_data_warehouse.github_sync import GitHubSyncRunner
+from personal_data_warehouse.pipeline_health import PipelineHealthCollector
 from personal_data_warehouse.postgres import PostgresWarehouse
 
 pytestmark = pytest.mark.local_integration
@@ -50,6 +52,12 @@ class FakeGitHub:
         self.hidden_repos: set[str] = set()
         self.status = 200
         self.searches: list[tuple[str, int]] = []
+        # GitHub's order inside one date is undefined, and each page is its own
+        # request: with this on, equal dates come back shuffled page by page.
+        self.shuffle_ties = False
+        # A date in here makes every search covering it time out half way
+        # (incomplete_results), as many times as the number says.
+        self.times_out: dict[str, int] = {}
 
     def session(self):
         fake = self
@@ -68,7 +76,7 @@ class FakeGitHub:
         if path == f"/users/{ACCOUNT}/events":
             return Response(200, self.events[(page - 1) * 100 : page * 100])
         if path in ("/search/issues", "/search/commits"):
-            return self.search(path, params["q"], page)
+            return self.search(path, params, page)
         match = re.match(r"/repos/([^/]+/[^/]+)/(issues|pulls)/(\d+)/(comments|reviews)", path)
         if match:
             repo = match.group(1)
@@ -79,7 +87,8 @@ class FakeGitHub:
             return Response(200, items[(page - 1) * 100 : page * 100])
         return Response(404, {"message": "Not Found"})
 
-    def search(self, path, query, page):
+    def search(self, path, params, page):
+        query = params["q"]
         commits = path.endswith("commits")
         pool = self.commits if commits else self.issues
         if not commits:
@@ -97,8 +106,24 @@ class FakeGitHub:
         for qualifier, lo in re.findall(r"([a-z-]+):>=(\S+)", query):
             pool = [i for i in pool if when(i, qualifier) >= lo]
         self.searches.append((query, len(pool)))
+        sort, descending = params.get("sort"), params.get("order") == "desc"
+        if self.shuffle_ties:
+            pool = list(pool)
+            random.Random(f"{query} {descending} {page}").shuffle(pool)
+        if sort:
+            pool = sorted(pool, key=lambda i: when(i, sort), reverse=descending)
+        incomplete = False
+        for date, left in self.times_out.items():
+            if left and any(when(i, "author-date") == date for i in pool):
+                self.times_out[date] = left - 1
+                pool = [i for i in pool if when(i, "author-date") != date]
+                incomplete = True
         items = [{k: v for k, v in i.items() if k != "_streams"} for i in pool]
-        return Response(200, {"total_count": len(items), "items": items[(page - 1) * 100 : page * 100]})
+        # One search never serves more than its first 1,000 results.
+        return Response(200, {
+            "total_count": len(items), "incomplete_results": incomplete,
+            "items": items[:1000][(page - 1) * 100 : page * 100],
+        })
 
 
 def issue(issue_id, number, *, user, created, updated, streams, repo="org/app", pr=False, body=""):
@@ -302,3 +327,150 @@ def test_a_slow_backfill_leaves_the_threads_their_share_of_the_time(warehouse) -
     read = warehouse._query("SELECT count(*) FROM @github_issues WHERE thread_synced_at > '1971-01-01'")[0][0]
     assert read >= 1
     assert summary.threads_read == read
+
+
+# --- a window is done only when it holds every row GitHub counted ---------------
+
+
+def _commit_state(wh) -> dict:
+    return wh.load_github_sync_state(account=ACCOUNT)["commits_authored@proxy"]
+
+
+def _commit_count(wh) -> int:
+    return wh._query("SELECT count(*) FROM @github_commits")[0][0]
+
+
+def _github_health(wh, fake) -> tuple:
+    """The github row of marts_ops.pipeline_health after one more, clean, run:
+    an ordinary run must not paint a recorded shortfall green."""
+    run(wh, fake, now=datetime.now(tz=UTC))
+    wh.ensure_pipeline_health_tables()
+    PipelineHealthCollector(warehouse=wh).run()
+    return wh._query(
+        "SELECT status, state_error_rows, state_attention_rows, last_error"
+        " FROM @marts_pipeline_health WHERE pipeline = 'github'"
+    )[0]
+
+
+def _copies(sha: str, when: datetime, count: int) -> list[dict]:
+    """One commit found in many repositories: the same date every time."""
+    return [commit(sha, when, repo=f"example/copy-{n}") for n in range(count)]
+
+
+def test_equal_dates_shuffled_between_pages_lose_no_commit(warehouse) -> None:
+    fake = FakeGitHub()
+    fake.shuffle_ties = True
+    for n in range(5):
+        fake.commits += _copies(f"sha{n}", NOW - timedelta(days=9, hours=n), 60)
+    summary = run(warehouse, fake)
+    assert _commit_count(warehouse) == 300
+    assert summary.backfill_complete["commits_authored@proxy"] is True
+    assert _commit_state(warehouse)["status"] == "ok"
+
+
+def test_equal_dates_shuffled_in_one_second_are_read_again_until_all_are_found(warehouse) -> None:
+    """No date window can split one second, so the other sort order fills the gap."""
+    fake = FakeGitHub()
+    fake.shuffle_ties = True
+    fake.commits = _copies("sha", NOW - timedelta(days=9), 110)
+    run(warehouse, fake)
+    assert _commit_count(warehouse) == 110
+
+
+def test_a_search_that_timed_out_is_read_again(warehouse) -> None:
+    fake = FakeGitHub()
+    when = NOW - timedelta(days=9)
+    fake.commits = [commit("kept", when - timedelta(hours=1)), commit("late", when)]
+    fake.times_out = {ts(when): 1}
+    summary = run(warehouse, fake)
+    assert _commit_count(warehouse) == 2
+    assert summary.backfill_complete["commits_authored@proxy"] is True
+
+
+def test_a_window_that_always_times_out_is_recorded_as_short_not_complete(warehouse) -> None:
+    fake = FakeGitHub()
+    when = NOW - timedelta(days=9)
+    fake.commits = [commit("kept", when - timedelta(hours=1)), commit("never", when), commit("old", NOW - timedelta(days=4000))]
+    fake.times_out = {ts(when): 10_000}
+    summary = run(warehouse, fake)
+    backfill = [q for q, _n in fake.searches if "author-date:" in q]
+    assert len(backfill) < 60  # a limited number of tries...
+    assert warehouse._query("SELECT sha FROM @github_commits ORDER BY sha") == [("kept",), ("old",)]  # ...then the walk goes on
+    assert summary.backfill_complete["commits_authored@proxy"] is False
+    state = _commit_state(warehouse)
+    assert (state["status"], state["backfill_short_windows"]) == ("partial", 1)
+    status, errors, attention, last_error = _github_health(warehouse, fake)
+    assert (status, errors, attention) == ("attention", 0, 1)
+    assert "1 window" in last_error
+
+
+def test_more_than_a_thousand_commits_in_one_hour_are_all_read(warehouse) -> None:
+    fake = FakeGitHub()
+    hour = (NOW - timedelta(days=9)).replace(minute=0)
+    fake.commits = [commit(f"sha{n}", hour + timedelta(seconds=3 * n)) for n in range(1050)]
+    run(warehouse, fake)
+    assert _commit_count(warehouse) == 1050
+    assert _commit_state(warehouse)["status"] == "ok"
+
+
+def test_more_than_a_thousand_commits_in_one_second_are_reported_short(warehouse) -> None:
+    fake = FakeGitHub()
+    fake.commits = _copies("sha", NOW - timedelta(days=9), 1200)
+    summary = run(warehouse, fake)
+    assert _commit_count(warehouse) == 1000
+    assert summary.backfill_complete["commits_authored@proxy"] is False
+    state = _commit_state(warehouse)
+    assert (state["status"], state["backfill_short_windows"], state["backfill_missing_items"]) == ("partial", 1, 200)
+    status, errors, attention, last_error = _github_health(warehouse, fake)
+    assert (status, errors, attention) == ("attention", 0, 1)
+    assert "200" in last_error
+
+
+def test_a_window_whose_retries_outlast_a_run_does_not_stop_the_walk(warehouse) -> None:
+    fake = FakeGitHub()
+    fake.commits = [*_copies("sha", NOW - timedelta(days=9), 1200), commit("old", NOW - timedelta(days=4000))]
+    # A run's backfill share is 30 requests; splitting to that one second and
+    # reading it four times takes more than twice as many.
+    for n in range(12):
+        summary = run(warehouse, fake, now=NOW + timedelta(minutes=15 * n), max_requests=50)
+        if _commit_state(warehouse)["backfill_completed_at"] > datetime(1971, 1, 1, tzinfo=UTC):
+            break
+    assert ("old",) in warehouse._query("SELECT sha FROM @github_commits")
+    assert summary.backfill_complete["commits_authored@proxy"] is False
+    state = _commit_state(warehouse)
+    assert (state["backfill_short_windows"], state["backfill_missing_items"]) == (1, 200)
+
+
+def test_commit_history_is_walked_again_once_without_starving_new_items_or_threads(warehouse) -> None:
+    fake = seeded()
+    run(warehouse, fake)
+    # As the first walk left it: finished, with a commit it never stored.
+    state = _commit_state(warehouse)
+    warehouse.save_github_sync_state({k: v for k, v in state.items() if k != "backfill_version"})
+    fake.commits.append(commit("missed", NOW - timedelta(days=3990)))
+
+    later = NOW + timedelta(minutes=15)
+    fake.commits.append(commit("new", later - timedelta(minutes=5)))
+    fake.issues[0]["updated_at"] = ts(later - timedelta(minutes=5))
+    fake.threads["org/app#7:issues/comments"].append(
+        {"id": 102, "user": FRIEND, "body": "any update?", "created_at": ts(later - timedelta(minutes=5))}
+    )
+    fake.searches.clear()
+    # Too few requests for the whole walk: the first run still reads what is new.
+    first = run(warehouse, fake, now=later, max_requests=15)
+    stored = {row[0] for row in warehouse._query("SELECT sha FROM @github_commits")}
+    assert "new" in stored and "missed" not in stored
+    assert first.threads_read == 1
+    assert first.backfill_complete["commits_authored@proxy"] is False
+
+    for n in range(2, 12):
+        summary = run(warehouse, fake, now=NOW + timedelta(minutes=15 * n), max_requests=15)
+        if summary.backfill_complete["commits_authored@proxy"]:
+            break
+    assert ("missed",) in warehouse._query("SELECT sha FROM @github_commits")
+    # Only the commits were walked again.
+    assert not [q for q, _n in fake.searches if " created:" in q]
+    # Once: the next run searches no history.
+    fake.searches.clear()
+    run(warehouse, fake, now=NOW + timedelta(hours=4))
+    assert all(":>=" in q for q, _n in fake.searches)

@@ -12,8 +12,13 @@ One run, in order, under a shared request/time budget:
 3. **Backfill search** per credential and stream: the same search walked
    newest to oldest in ``created:`` (commits: ``author-date:``) windows that
    halve until GitHub's 1,000-result cap holds and double again when they
-   come back thin. The cursor is persisted after every window, so a run cut
-   short resumes where it stopped; it ends at the floor (GitHub's launch).
+   come back thin. A window is done when it holds as many distinct rows as
+   GitHub counted and no search timed out; otherwise it is read again and
+   split, a limited number of times, and then recorded as short, which keeps
+   the stream ``partial`` on ``/pipelines``. The cursor is persisted after
+   every window, so a run cut short resumes where it stopped; it ends at the
+   floor (GitHub's launch). Raising a stream's ``walk_version`` walks its
+   history once more, for rows that became visible after the last walk.
 4. **Threads**: every archived issue whose comment walk is unread, or older
    than the issue's ``updated_at``, has its comments (and, for a PR, its
    reviews and review comments) read, by anyone. That is what puts other
@@ -36,6 +41,7 @@ from typing import Any
 from personal_data_warehouse.source_sla import record_upstream_observation
 from personal_data_warehouse.github_api import (
     EPOCH,
+    PER_PAGE,
     SEARCH_RESULT_CAP,
     GitHubAuthError,
     GitHubBudgetExhausted,
@@ -55,13 +61,18 @@ from personal_data_warehouse.github_api import (
 STATUS_OK = "ok"
 STATUS_ERROR = "error"
 STATUS_ACTION_REQUIRED = "action_required"
+#: Working, but the history walk ended with windows short of GitHub's count.
+STATUS_PARTIAL = "partial"
 #: GitHub launched in 2008; nothing a login did is older.
 BACKFILL_FLOOR = datetime(2008, 1, 1, tzinfo=UTC)
 INITIAL_SPAN = timedelta(days=90)
-MIN_SPAN = timedelta(hours=1)
+#: GitHub's dates have no finer grain, so no window can.
+MIN_SPAN = timedelta(seconds=1)
 MAX_SPAN = timedelta(days=4 * 365)
 #: A window this thin doubles the next one.
 THIN_WINDOW = 300
+#: Reads of one stretch of history before its shortfall is recorded instead.
+MAX_WINDOW_READS = 4
 INCREMENTAL_OVERLAP = timedelta(hours=1)
 INITIAL_INCREMENTAL_LOOKBACK = timedelta(days=2)
 MAX_INCREMENTAL_PAGES = SEARCH_RESULT_CAP // 100
@@ -77,6 +88,8 @@ class SearchStream:
     query: str  # formatted with {account}
     created_qualifier: str
     updated_qualifier: str
+    #: Raise to walk this stream's whole history once more.
+    walk_version: int = 0
 
     def render(self, account: str) -> str:
         return self.query.format(account=account)
@@ -87,7 +100,9 @@ STREAMS: tuple[SearchStream, ...] = (
     SearchStream("issues_involved", "issues", "involves:{account} is:issue", "created", "updated"),
     SearchStream("prs_involved", "issues", "involves:{account} is:pr", "created", "updated"),
     SearchStream("prs_reviewed", "issues", "reviewed-by:{account} is:pr", "created", "updated"),
-    SearchStream("commits_authored", "commits", "author:{account}", "author-date", "committer-date"),
+    # 1: a commit pushed or published long after its date is older than the
+    # incremental watermark, so only another walk finds it.
+    SearchStream("commits_authored", "commits", "author:{account}", "author-date", "committer-date", walk_version=1),
 )
 
 
@@ -198,6 +213,10 @@ class GitHubSyncRunner:
                 "backfill_cursor_at": EPOCH,
                 "backfill_span_seconds": 0,
                 "backfill_completed_at": EPOCH,
+                "backfill_window_reads": 0,
+                "backfill_version": 0,
+                "backfill_short_windows": 0,
+                "backfill_missing_items": 0,
                 "incremental_watermark_at": EPOCH,
                 "items_seen": 0,
             }
@@ -207,11 +226,18 @@ class GitHubSyncRunner:
     def _save(self, stream: str, scope: str, *, status: str = STATUS_OK, error: str = "", **changes: Any) -> None:
         row = self._row(stream, scope)
         row.update(changes)
-        row["status"] = status
-        row["error"] = error
         now = self._now()
         if status == STATUS_OK:
             row["last_success_at"] = now
+            # Outlives the clean runs after the walk, until the next walk.
+            if short := int(row.get("backfill_short_windows") or 0):
+                status = STATUS_PARTIAL
+                error = (
+                    f"{stream} history: {short} window{'' if short == 1 else 's'} short of GitHub's count, "
+                    f"{int(row.get('backfill_missing_items') or 0)} rows missing"
+                )
+        row["status"] = status
+        row["error"] = error
         row["updated_at"] = now
         row["sync_version"] = int(now.timestamp() * 1_000_000)
         self._wh.save_github_sync_state(row)
@@ -289,8 +315,18 @@ class GitHubSyncRunner:
     def _backfill(self, client: GitHubClient, stream: SearchStream) -> None:
         row = self._row(stream.name, client.scope)
         key = f"{stream.name}@{client.scope}"
+        if int(row.get("backfill_version") or 0) < stream.walk_version:
+            row.update(
+                backfill_version=stream.walk_version,
+                backfill_cursor_at=EPOCH,
+                backfill_span_seconds=0,
+                backfill_completed_at=EPOCH,
+                backfill_window_reads=0,
+                backfill_short_windows=0,
+                backfill_missing_items=0,
+            )
         if (row.get("backfill_completed_at") or EPOCH) > EPOCH:
-            self._summary.backfill_complete[key] = True
+            self._summary.backfill_complete[key] = not row.get("backfill_short_windows")
             return
         self._summary.backfill_complete[key] = False
         cursor = row.get("backfill_cursor_at") or EPOCH
@@ -298,31 +334,53 @@ class GitHubSyncRunner:
             cursor = self._run_start
         span = timedelta(seconds=int(row.get("backfill_span_seconds") or 0)) or INITIAL_SPAN
         base_query = stream.render(self._account)
+        reads = int(row.get("backfill_window_reads") or 0)
+        found: set[tuple[Any, ...]] = set()
+        limit = PER_PAGE if reads else SEARCH_RESULT_CAP
         while cursor > BACKFILL_FLOOR and self._budget.fraction_left() > self._thread_reserve:
             start = max(BACKFILL_FLOOR, cursor - span)
             end = cursor - timedelta(seconds=1)
             query = f"{base_query} {stream.created_qualifier}:{iso(start)}..{iso(end)}"
-            first = client.search(stream.kind, query, page=1, sort=stream.created_qualifier, order="desc")
-            if first.total_count > SEARCH_RESULT_CAP and span > MIN_SPAN:
+            # A repeat read asks for the other sort order: another page edge
+            # for equal dates, and the far end of a window over the cap.
+            order = "asc" if reads % 2 else "desc"
+            first = client.search(stream.kind, query, page=1, sort=stream.created_qualifier, order=order)
+            if first.total_count > limit and span > MIN_SPAN:
                 span = max(span / 2, MIN_SPAN)
+                found = set()
                 continue
-            if first.total_count > SEARCH_RESULT_CAP:
-                self._log.warning(
-                    "GitHub %s window %s..%s holds %d results; only the first %d are reachable",
-                    key, iso(start), iso(end), first.total_count, SEARCH_RESULT_CAP,
-                )
             items = list(first.items)
-            want = min(first.total_count, SEARCH_RESULT_CAP)
+            total, incomplete = first.total_count, first.incomplete
             page = 2
-            while len(items) < want and first.items:
-                more = client.search(stream.kind, query, page=page, sort=stream.created_qualifier, order="desc")
+            while len(items) < min(total, SEARCH_RESULT_CAP) and first.items:
+                more = client.search(stream.kind, query, page=page, sort=stream.created_qualifier, order=order)
+                total, incomplete = max(total, more.total_count), incomplete or more.incomplete
                 if not more.items:
                     break
                 items.extend(more.items)
                 page += 1
-            self._store(stream, items)
+            found |= self._store(stream, items)
+            reads += 1
+            missing = max(total - len(found), 0)
+            short = incomplete or missing > 0
+            if short and reads < MAX_WINDOW_READS:
+                # GitHub does not order equal dates, so they can move between
+                # pages: from here on, split until a window fits in one page.
+                # One that already does is read in both orders, then split.
+                if reads % 2 == 0 and span > MIN_SPAN:
+                    span = max(span / 2, MIN_SPAN)
+                    found = set()
+                limit = PER_PAGE
+                continue
+            if short:
+                self._log.warning(
+                    "GitHub %s window %s..%s is short: %d of %d results after %d reads%s",
+                    key, iso(start), iso(end), len(found), total, reads, ", search timed out" if incomplete else "",
+                )
+            seen = len(found)
+            reads, found, limit = 0, set(), SEARCH_RESULT_CAP
             cursor = start
-            if first.total_count < THIN_WINDOW:
+            if total < THIN_WINDOW:
                 span = min(span * 2, MAX_SPAN)
             done = cursor <= BACKFILL_FLOOR
             self._save(
@@ -330,11 +388,24 @@ class GitHubSyncRunner:
                 client.scope,
                 backfill_cursor_at=cursor,
                 backfill_span_seconds=int(span.total_seconds()),
+                backfill_window_reads=0,
                 backfill_completed_at=self._now() if done else EPOCH,
-                items_seen=int(row.get("items_seen") or 0) + len(items),
+                backfill_short_windows=int(row.get("backfill_short_windows") or 0) + int(short),
+                backfill_missing_items=int(row.get("backfill_missing_items") or 0) + missing,
+                items_seen=int(row.get("items_seen") or 0) + seen,
             )
             if done:
-                self._summary.backfill_complete[key] = True
+                self._summary.backfill_complete[key] = not row["backfill_short_windows"]
+                return
+        # Out of this run's share: the next one goes on splitting and reading
+        # this window, or a window costlier than a run would never be passed.
+        self._save(
+            stream.name,
+            client.scope,
+            backfill_cursor_at=cursor,
+            backfill_span_seconds=int(span.total_seconds()),
+            backfill_window_reads=reads,
+        )
 
     # --- storage helpers ----------------------------------------------------------
 
@@ -343,20 +414,24 @@ class GitHubSyncRunner:
             return parse_ts(((item.get("commit") or {}).get("committer") or {}).get("date"))
         return parse_ts(item.get("updated_at"))
 
-    def _store(self, stream: SearchStream, items: Sequence[Mapping[str, Any]]) -> None:
+    def _store(self, stream: SearchStream, items: Sequence[Mapping[str, Any]]) -> set[tuple[Any, ...]]:
+        """Upsert one read's rows; returns their distinct keys."""
         if not items:
-            return
+            return set()
         now = self._now()
         if stream.kind == "commits":
             rows = [commit_row(self._account, i, now=now) for i in items]
             rows = [r for r in rows if r["repo"] and r["sha"]]
-            self._wh.upsert_github_commits(dedupe(rows, lambda r: (r["repo"], r["sha"])))
+            rows = dedupe(rows, lambda r: (r["repo"], r["sha"]))
+            self._wh.upsert_github_commits(rows)
             self._summary.commits += len(rows)
-        else:
-            rows = [issue_row(self._account, i, now=now) for i in items]
-            rows = [r for r in rows if r["issue_id"] and r["repo"]]
-            self._wh.upsert_github_issues(dedupe(rows, lambda r: (r["issue_id"],)))
-            self._summary.issues += len(rows)
+            return {(r["repo"], r["sha"]) for r in rows}
+        rows = [issue_row(self._account, i, now=now) for i in items]
+        rows = [r for r in rows if r["issue_id"] and r["repo"]]
+        rows = dedupe(rows, lambda r: (r["issue_id"],))
+        self._wh.upsert_github_issues(rows)
+        self._summary.issues += len(rows)
+        return {(r["issue_id"],) for r in rows}
 
     # --- stage 4: threads ------------------------------------------------------------
 

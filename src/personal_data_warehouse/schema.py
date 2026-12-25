@@ -3864,6 +3864,14 @@ GITHUB_SYNC_STATE_COLUMNS = (
     "backfill_cursor_at",
     "backfill_span_seconds",
     "backfill_completed_at",
+    # Reads already spent on the window under the cursor: a run may end first.
+    "backfill_window_reads",
+    # Which SearchStream.walk_version this walk is; an older one starts again.
+    "backfill_version",
+    # Windows the walk left holding fewer rows than GitHub counted (or whose
+    # search kept timing out), and how many rows short they were.
+    "backfill_short_windows",
+    "backfill_missing_items",
     "incremental_watermark_at",
     "items_seen",
     "updated_at",
