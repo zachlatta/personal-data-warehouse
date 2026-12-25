@@ -213,14 +213,20 @@ def _nested_pytest(url: str, *args: str, **settings: str) -> subprocess.Popen:
 
 def test_two_pytests_at_once_pass_on_one_server_even_with_the_same_preset_run_id() -> None:
     url = _postgres_url()
-    # The collector test is the one that dropped its own suite's databases.
+    # The collector test is the one that dropped its own suite's databases; the
+    # last file's tests all want one shared template. None compiles Go, which
+    # takes minutes on a container's one CPU.
     tests = [
         "tests/test_local_test_runtime.py::test_the_collector_drops_a_dead_runs_databases_in_the_real_cluster",
         "tests/test_local_test_runtime.py::test_disposable_databases_clone_a_template_per_test_and_drop_it",
-        "tests/test_upload_heartbeat_store.py",
+        "tests/test_slack_file_fingerprints_warehouse.py",
     ]
     runs = [_nested_pytest(url, "-n", "2", *tests, **{RUN_ID_ENV: "0badc0de"}) for _ in range(2)]
-    outputs = [run.communicate(timeout=300)[0] for run in runs]
+    try:
+        outputs = [run.communicate(timeout=300)[0] for run in runs]
+    finally:
+        for run in runs:
+            run.kill()
     for run, output in zip(runs, outputs):
         assert run.returncode == 0, output[-4000:]
         assert "postgres=outside-server" in output
