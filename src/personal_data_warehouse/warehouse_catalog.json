@@ -5771,8 +5771,7 @@
       "kind": []
     },
     "marts_pipeline_table_freshness": {
-      "schema_name": ["table_schema"],
-      "relation_name": ["table_name"]
+      "schema_name": ["table_schema"]
     }
   }
 }

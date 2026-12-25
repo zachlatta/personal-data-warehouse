@@ -780,8 +780,7 @@ var ColumnSynonyms = map[string]map[string][]string{
 		"pipeline_name":       {},
 	},
 	"marts_ops.table_freshness": {
-		"relation_name": {"table_name"},
-		"schema_name":   {"table_schema"},
+		"schema_name": {"table_schema"},
 	},
 	"marts_ops.timeline_adapter_health": {
 		"lag_seconds": {"ingest_lag_seconds"},
