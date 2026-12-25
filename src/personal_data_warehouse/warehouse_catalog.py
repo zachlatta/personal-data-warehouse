@@ -205,9 +205,20 @@ class WarehouseCatalog:
         #: empty list marks a near-identical name that is NOT the same fact
         #: (Slack's username is blank on most human messages, so it does not
         #: answer user_name).
+        #: A relation id in place of a block shares that relation's block.
+        written = payload.get("column_synonyms", {})
+        self.shared_column_synonyms: dict[str, str] = {
+            relation: names for relation, names in written.items() if isinstance(names, str)
+        }
+        for relation, owner in self.shared_column_synonyms.items():
+            if not isinstance(written.get(owner), dict):
+                raise ValueError(f"column_synonyms {relation} shares {owner!r}, which has no block of its own")
         self.column_synonyms: dict[str, dict[str, tuple[str, ...]]] = {
-            relation: {wrong: tuple(real) for wrong, real in names.items()}
-            for relation, names in payload.get("column_synonyms", {}).items()
+            relation: {
+                wrong: tuple(real)
+                for wrong, real in written[self.shared_column_synonyms.get(relation, relation)].items()
+            }
+            for relation in written
         }
         self._by_id = {obj.id: obj for obj in self.objects}
         self._schema_by_name = {schema.name: schema for schema in self.schemas}

@@ -73,7 +73,7 @@ const sqlOperatorBytes = "+-*/<>=~!@#%^&|?"
 // tokenizeSQL splits a statement into tokens with byte offsets, skipping
 // comments with the same rules as sqlCode.
 func tokenizeSQL(sql string) []sqlToken {
-	tokens := []sqlToken{}
+	tokens := make([]sqlToken, 0, len(sql)/4)
 	parent := -1
 	add := func(kind sqlTokenKind, text string, start, end int) {
 		tokens = append(tokens, sqlToken{kind: kind, text: text, start: start, end: end, parent: parent})
@@ -199,6 +199,11 @@ type fromItem struct {
 	alias string
 	ref   tableRef
 	known bool
+	// at is the item's first token. name is set when it is one bare name (a
+	// CTE's, if one is in scope), open is the "(" of a parenthesized item and
+	// columnList that of `AS alias(a, b)`; -1 without one.
+	at, open, columnList int
+	name                 string
 }
 
 var fromListEnd = []string{"where", "group", "order", "having", "limit", "offset", "fetch", "window", "for", "union", "intersect", "except", "select"}
@@ -214,6 +219,11 @@ func armMembers(tokens []sqlToken, group, pos int) []int {
 			members = append(members, j)
 		}
 	}
+	return armOf(tokens, members, pos)
+}
+
+// armOf is armMembers for a group whose members are at hand.
+func armOf(tokens []sqlToken, members []int, pos int) []int {
 	at := slices.Index(members, pos)
 	if at < 0 {
 		return members
@@ -329,7 +339,7 @@ func fromItems(tokens []sqlToken, members []int) []fromItem {
 			continue
 		}
 		expectItem = false
-		item := fromItem{}
+		item := fromItem{at: members[k], open: -1, columnList: -1}
 		if chain, ok := nameChainAt(tokens, members[k]); ok {
 			k += chain.last - chain.first
 			call := k+1 < len(members) && tokens[members[k+1]].is("(")
@@ -339,8 +349,13 @@ func fromItems(tokens []sqlToken, members []int) []fromItem {
 			}
 			if call {
 				k += 2
+			} else if len(chain.parts) == 1 {
+				item.name = chain.parts[0]
 			}
 		} else if token.is("(") {
+			if k+1 < len(members) && tokens[members[k+1]].is(")") {
+				item.open = members[k]
+			}
 			k++
 		}
 		if k+2 < len(members) && tokens[members[k+1]].is("with") && tokens[members[k+2]].is("ordinality") {
@@ -353,6 +368,9 @@ func fromItems(tokens []sqlToken, members []int) []fromItem {
 			if next := tokens[members[k+1]]; next.isName() && !next.is(notAnAlias...) {
 				item.alias = next.text
 				k++
+				if k+2 < len(members) && tokens[members[k+1]].is("(") && tokens[members[k+2]].is(")") {
+					item.columnList = members[k+1]
+				}
 			}
 		}
 		items = append(items, item)
@@ -1051,7 +1069,7 @@ func (s *Service) correctionErrorSuffix(ctx context.Context, shown string, corre
 	}
 	changes := strings.Join(corrected.notes, "; ")
 	if corrected.err != nil {
-		return fmt.Sprintf(" (also corrected and retried with %s; that still failed: %s)", changes, s.queryErrorMessageAfter(ctx, shown, corrected.err.Error(), corrected.sql))
+		return fmt.Sprintf(" (also corrected and retried with %s; that still failed: %s)", changes, s.queryErrorMessageAfter(ctx, shown, corrected.err, corrected.sql))
 	}
 	if len(corrected.sql) > maxCorrectedSQLInError {
 		return fmt.Sprintf(" (corrected with %s, the statement is valid; it was not run.)", changes)
