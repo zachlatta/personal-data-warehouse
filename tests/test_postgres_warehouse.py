@@ -9497,7 +9497,7 @@ def test_search_text_exact_scan_is_one_shot_dynamic_sql_with_the_patterns_inline
 
     Measured 2026-10-26 on production with plan_cache_mode = force_generic_plan:
     the generic plan walked timeline_events_time_idx backwards and filtered
-    every row, so a no-match needle hit the 60s timeout and 'Mt Foolery' took
+    every row, so a no-match needle hit the 60s timeout and 'Zorbin Hall' took
     25.7s. plpgsql switches a static statement to that plan after its fifth
     call on a pooled connection. With the patterns as literals the planner
     sees their trigrams and takes the trigram index. Every stage is one-shot.

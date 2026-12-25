@@ -3093,7 +3093,7 @@ def test_priority_separates_conversations_automation_and_machinery(warehouse):
                 'studio_x1@group.calendar.google.com', %s, %s, %s),
                ('z@x.test', 'cal1', 'ev-promo', 'Free Ticket!', 'come along ͏ ­͏ ­',
                 'random@gmail.example', %s, %s, %s),
-               ('z@x.test', 'cal1', 'ev-flight', '✈ BTV→IAD • UA 4178', '',
+               ('z@x.test', 'cal1', 'ev-flight', '✈ AAA→BBB • XX 1234', '',
                 'z@x.test', %s, %s, %s),
                ('z@x.test', 'cal1', 'ev-invite', 'Coffee', '',
                 'human@example.test', %s, %s, %s),

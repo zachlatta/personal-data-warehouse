@@ -310,9 +310,9 @@ bonus, not a flat weight, is what keeps semantic recall. Re-run the lab before t
 2026-08-27, same 57 queries before and after: hybrid MRR 0.408 -> 0.489, hit@1 18 -> 24,
 hit@10 33 -> 37, found@50 44 -> 43 (the one loss a statement timeout), while keyword mode --
 the control, untouched by the change -- moved 0.362 -> 0.352. Term bags gained most
-("acon 20k mini magazines order" 33 -> 1, "mixam magazine order quote" 17 -> 3); the
+("acme 20k blue samples order" 33 -> 1, "example magazine order quote" 17 -> 3); the
 regressions are long term bags where BM25's head was wrong ("DDP duties customs prepaid
-shipment AGH Fulfillment" 21 -> 40).
+shipment Example Fulfillment" 21 -> 40).
 
 **A Drive file id finds the file itself.** The `drive_file` search document carries
 `file_id` (since 2026-08-26), because an agent holding an id from a URL or an email
@@ -335,11 +335,11 @@ term bags 0.417 (23/30), sentence-shaped questions 0.290 (8/18). Rewording the n
 questions that returned nothing useful — "how long our money lasts at the current pace of
 expenses" → "runway burn rate months of cash remaining" — recovered five of them, from
 nothing in the top 50 to ranks 10, 10, 12, 15 and 48. But the sharper finding is inside the
-term-bag stratum: **adding generic words to a distinctive anchor hurts.** "Mt Foolery" ranks
-#1 while "Woody Mt Foolery cancelled postponed weather" is absent from the top 50; "Sunbeam
-Marrakesh" #5 against "customs duty charged to receive package shirt Sunbeam" #41; the
+term-bag stratum: **adding generic words to a distinctive anchor hurts.** "Zorbin Hall" ranks
+#1 while "Casey Zorbin Hall cancelled postponed weather" is absent from the top 50; "Quorvel
+Tunic" #5 against "store credit issued for a returned shirt Quorvel" #41; the
 term bags that miss are the ones with no name, number or identifier in them ("meeting recording NASA", "DDP duties customs
-prepaid shipment AGH Fulfillment" #45). Each generic term dilutes both the BM25 score and the
+prepaid shipment Example Fulfillment" #45). Each generic term dilutes both the BM25 score and the
 embedding neighbourhood, and rank fusion then averages the anchor away. So: search an
 identifier alone; anchor on a name, a product, an amount or a subject-line phrase; prefer
 several short searches over one long one; and on a miss drop words rather than add them.
@@ -364,7 +364,7 @@ will always sometimes pass a user's question through — and are not fixed by gu
   member by re-reading only that window's events (same `source`, `context` and hour, through
   `timeline_events_context_time_idx`) for the newest matching windows. Until 2026-10-01 this
   ran `search_text_exact` over every chat event instead -- a trigram scan of the 45 GB heap
-  that took 1.6-11s ("Mt Foolery" 7.3s, an amount 10.7s) and was, with the chunk part, the
+  that took 1.6-11s ("Zorbin Hall" 7.3s, an amount 10.7s) and was, with the chunk part, the
   host's largest block reader (155 GB in three days). A needle found in more than
   `SEARCH_HYBRID_EXACT_MAX_CHUNK_MATCHES` (5,000) chunks is a word every BM25 hit already
   contains, and the leg returns nothing for it ("Robinhood": 113,227 chunks, grouped for
@@ -610,7 +610,7 @@ you what you want to hear), and through the two-statement shape the function rea
 | scoped `sources => ARRAY['google_drive']` | 5.1-8.6s | unchanged — see the search section |
 | `search_text_exact`, novel needle | 1.3-3.7s | unchanged |
 | `search_text_exact` on a pooled connection, no-match needle (2026-10-26) | 51.6s to 60s timeout | 0.5-2.2s |
-| `search_text_exact` on a pooled connection, `Mt Foolery` (2026-10-26) | 22.8-25.7s | 4.8s |
+| `search_text_exact` on a pooled connection, `Zorbin Hall` (2026-10-26) | 22.8-25.7s | 4.8s |
 | `search_hybrid_exact` literal leg, generic plan (2026-10-26) | 0.74-2.1s | 0.24-0.49s |
 
 **Exact-mode measurements before bf2d0ad (2026-10-26) describe the old exact function.**
@@ -863,7 +863,7 @@ Production, 2026-10-26, across the 1-stage `ILIKE` function (`474aa01`), the ini
 | --- | --- | --- | --- |
 | an Amazon order number (19 hits) | 10.8s (60s before `474aa01`) | 2.25–4.41s | **0.60–1.15s** |
 | `53845` (unscoped, 20 hits) | 9.6s (108s before `474aa01`) | 2.81–9.57s | **0.86–1.60s** |
-| `Mt Foolery` (unscoped, 20 hits) | 1.8s | 1.8–5.86s | **1.03–1.16s** (warm) |
+| `Zorbin Hall` (unscoped, 20 hits) | 1.8s | 1.8–5.86s | **1.03–1.16s** (warm) |
 | `53845`, `priorities => ['self']` | — | 4.25s | **0.88–0.93s** |
 | `53845`, `sources => ['transcript']` | — | 60s timeout | **0.10–1.08s** |
 | `invoice`, `priorities => ['self','direct']` | 2.6s | 3.51–5.08s | **0.93–1.48s** |

@@ -912,13 +912,13 @@ def test_multi_entity_valuation_doc_prefers_total_else_first(warehouse):
                 # (estimate + low/high bounds + rental): the primary figure is
                 # listed first and alternatives must never sum.
                 {"date": "2026-05-11", "value": "525000", "description": "Estimate"},
-                {"date": "2026-05-11", "value": "445000", "description": "Estimated sale price — low"},
-                {"date": "2026-05-11", "value": "539000", "description": "Estimated sale price — high"},
-                {"date": "2026-05-11", "value": "1905", "description": "Rental estimate per month"},
+                {"date": "2026-05-11", "value": "480000", "description": "Estimated sale price — low"},
+                {"date": "2026-05-11", "value": "570000", "description": "Estimated sale price — high"},
+                {"date": "2026-05-11", "value": "2100", "description": "Rental estimate per month"},
                 # Negative entries are deltas (depreciation), never values —
                 # even when their description matches the totals heuristic.
-                {"date": "2026-06-11", "value": "-11330", "description": "Total depreciation over five years"},
-                {"date": "2026-06-11", "value": "16835", "description": "Trade-in range — low"},
+                {"date": "2026-06-11", "value": "-12345", "description": "Total depreciation over five years"},
+                {"date": "2026-06-11", "value": "17650", "description": "Trade-in range — low"},
             ],
         ),
     )
@@ -929,7 +929,7 @@ def test_multi_entity_valuation_doc_prefers_total_else_first(warehouse):
     assert rows == [
         (date(2026, 4, 11), Decimal("24680.15")),
         (date(2026, 5, 11), Decimal("525000")),
-        (date(2026, 6, 11), Decimal("16835")),
+        (date(2026, 6, 11), Decimal("17650")),
     ]
 
 
