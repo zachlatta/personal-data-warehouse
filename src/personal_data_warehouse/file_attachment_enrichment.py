@@ -21,6 +21,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 import hashlib
 import json
 from io import BytesIO
@@ -40,6 +41,7 @@ from personal_data_warehouse.agent_runner import (
     agent_run_event_rows,
     agent_run_row,
     agent_run_tool_call_rows,
+    logged_output_is_masked,
 )
 
 # Many real email/WhatsApp images arrive slightly truncated (a few trailing
@@ -717,6 +719,8 @@ class FileAttachmentEnrichmentRunner:
         if not completed_run:
             return None
         raw_output = completed_run.get("final_output_json") or ""
+        if logged_output_is_masked(raw_output):
+            return None
         try:
             output = json.loads(raw_output) if isinstance(raw_output, str) else dict(raw_output)
         except Exception:  # noqa: BLE001
@@ -725,12 +729,50 @@ class FileAttachmentEnrichmentRunner:
             return None
         return output
 
+    def _copy_stored_reading(self, candidate: Mapping[str, Any]) -> str | None:
+        """Store another provider's or model's full reading of the same bytes as this one's.
+
+        For a run whose log is masked. Claims are shared by every provider and
+        model but readings are not, so the full answer can be stored beside it.
+        """
+        rows = self._warehouse._query_dicts(
+            f"""
+            SELECT *
+            FROM {ENRICHMENT_TABLE}
+            WHERE content_sha256 = %s
+              AND ai_provider <> ''
+              AND ai_prompt_version = %s
+              AND text_extraction_status = ANY(%s)
+            ORDER BY updated_at DESC
+            LIMIT 1
+            """,
+            (str(candidate.get("content_sha256", "")), self._prompt_version, [STATUS_OK, STATUS_NOT_USEFUL]),
+        )
+        if not rows:
+            return None
+        updated_at = self._now()
+        self._warehouse.insert_attachment_enrichments(
+            [
+                {
+                    **rows[0],
+                    "ai_provider": self.enrichment_provider,
+                    "ai_model": self._model,
+                    "ai_source_status": str(candidate.get("source_status", "")),
+                    "updated_at": updated_at,
+                    "sync_version": int(updated_at.timestamp() * 1000),
+                }
+            ]
+        )
+        return str(rows[0]["text_extraction_status"])
+
     def _recover_completed_attachment_run(
         self,
         candidate: Mapping[str, Any],
         *,
         completed_run: Mapping[str, Any] | None,
     ) -> str | None:
+        if completed_run and logged_output_is_masked(completed_run.get("final_output_json") or ""):
+            return self._copy_stored_reading(candidate)
         output = self._parse_valid_attachment_output(completed_run)
         if output is None:
             return None
@@ -755,7 +797,8 @@ class FileAttachmentEnrichmentRunner:
     def _sync_candidate_with_claim(self, candidate: Mapping[str, Any]) -> str | None:
         content_sha256 = str(candidate.get("content_sha256", ""))
         claim_token = f"claim-{hashlib.sha256(f'{content_sha256}:{self._now().isoformat()}'.encode()).hexdigest()[:24]}"
-        claim_result = self._warehouse.claim_ai_processing(
+        claim = partial(
+            self._warehouse.claim_ai_processing,
             content_sha256=content_sha256,
             task_type=self._source.task_type,
             prompt_version=self._prompt_version,
@@ -764,6 +807,7 @@ class FileAttachmentEnrichmentRunner:
             claimed_at=self._now(),
             lease_seconds=self._claim_lease_seconds,
         )
+        claim_result = claim()
         if not claim_result["acquired"]:
             existing = claim_result.get("claim") or {}
             if existing.get("status") == "completed":
@@ -782,13 +826,17 @@ class FileAttachmentEnrichmentRunner:
                         content_sha256[:12],
                     )
                     return recovered
-            self._logger.info(
-                "skipping %s %s: active or completed claim exists (%s)",
-                self._source.label,
-                content_sha256[:12],
-                existing.get("status") or "unknown",
-            )
-            return None
+                if completed_run and logged_output_is_masked(completed_run["final_output_json"]):
+                    # The only copy of that answer is masked: read the file again.
+                    claim_result = claim(reopen_completed_run_id=str(existing["run_id"]))
+            if not claim_result["acquired"]:
+                self._logger.info(
+                    "skipping %s %s: active or completed claim exists (%s)",
+                    self._source.label,
+                    content_sha256[:12],
+                    existing.get("status") or "unknown",
+                )
+                return None
 
         prior_completed = self._find_completed_attachment_run(
             content_sha256=content_sha256,

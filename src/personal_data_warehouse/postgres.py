@@ -18692,13 +18692,17 @@ class PostgresWarehouse:
         subject_id: str,
         claimed_at: datetime,
         lease_seconds: int,
+        reopen_completed_run_id: str | None = None,
     ) -> dict[str, Any]:
         """Atomically claim a paid AI processing run for (content_sha256, task_type, prompt_version).
 
         At most one worker can hold an active or completed claim for a given key.
         Failed claims and expired in_progress leases (from crashed or restarted
         workers) are reclaimed cleanly; completed claims and live in_progress
-        leases are never overwritten.
+        leases are never overwritten. The one exception is
+        ``reopen_completed_run_id``: a claim completed by exactly that run, whose
+        answer was never stored and whose log is masked, is taken again. Naming
+        the run lets only one worker reopen it.
         """
         expires_at = claimed_at + timedelta(seconds=max(1, int(lease_seconds)))
         sync_version = int(claimed_at.timestamp() * 1000)
@@ -18739,6 +18743,7 @@ class PostgresWarehouse:
                     sync_version = EXCLUDED.sync_version
                 WHERE c.status = 'failed'
                    OR (c.status = 'in_progress' AND c.expires_at <= EXCLUDED.claimed_at)
+                   OR (c.status = 'completed' AND c.run_id = %s)
                 RETURNING
                     content_sha256,
                     task_type,
@@ -18771,6 +18776,7 @@ class PostgresWarehouse:
                 claimed_at,
                 expires_at,
                 sync_version,
+                reopen_completed_run_id,
             ),
         )
         if rows:
