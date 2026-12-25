@@ -272,7 +272,45 @@ def test_repeated_unexplained_slack_failures_are_treated_as_a_rate_limit(rig):
         rig.pdw.failures[f"F0BAD{number}"] = TryLater("the app answered HTTP 502")
     rig.pdw.failures["F0FILL0"] = TryLater("the app answered HTTP 502")
     rig.archive.run(12 * 3600)
-    assert len([url for url in rig.pdw.order if url != "F0FILL4"]) == file_archive.SLACK_FAILURE_BREAKER
+    assert len([url for url in rig.pdw.order if url != "F0FILL4"]) == file_archive.FAILURE_BREAKER
+
+
+def test_a_drive_rate_limit_pauses_drive_for_an_hour_without_costing_a_try(rig):
+    rig.pdw.add(DRIVE, "D0LIMITED", age=DAY)
+    rig.pdw.failures["D0LIMITED"] = RateLimited()
+    problems = rig.archive.run(1800)
+    assert [url for url in rig.pdw.order if url in ("D0LIMITED", "F0FILL4")] == ["D0LIMITED"]
+    assert any("google_drive downloads paused" in problem for problem in problems)
+    assert rig.archive.state.rows("SELECT attempts FROM files WHERE file_id = 'D0LIMITED'")[0]["attempts"] == 0
+    del rig.pdw.failures["D0LIMITED"]
+    rig.clock.now += 3600
+    rig.archive.run(1800)
+    assert {"D0LIMITED", "F0FILL4"} <= set(rig.pdw.order[1:])
+
+
+def test_repeated_unexplained_drive_failures_pause_drive_and_not_slack(rig):
+    bad = [f"D0BAD{number}" for number in range(6)]
+    for file_id in bad:
+        rig.pdw.add(DRIVE, file_id, age=DAY)
+        rig.pdw.failures[file_id] = TryLater("the app answered HTTP 502")
+    problems = rig.archive.run(1800)
+    assert len([url for url in rig.pdw.order if url in bad]) == file_archive.FAILURE_BREAKER
+    assert "F0FILL4" not in rig.pdw.order and "F0FILL0" in rig.pdw.order
+    assert any("google_drive downloads paused" in problem for problem in problems)
+    assert not any("slack downloads paused" in problem for problem in problems)
+    rig.clock.now += 3600
+    rig.archive.run(1800)
+    assert set(bad) <= set(rig.pdw.order)
+
+
+def test_a_drive_success_between_failures_does_not_pause_drive(rig):
+    for number in range(6):
+        rig.pdw.add(DRIVE, f"D0MIXED{number}", age=DAY + number)
+        if number % 3:
+            rig.pdw.failures[f"D0MIXED{number}"] = TryLater("the app answered HTTP 502")
+    problems = rig.archive.run(1800)
+    assert "F0FILL4" in rig.pdw.order
+    assert not any("google_drive downloads paused" in problem for problem in problems)
 
 
 def test_files_slack_serves_in_a_special_way_do_not_look_like_a_rate_limit(rig):
@@ -336,9 +374,37 @@ def test_every_file_not_stored_has_a_reason(rig):
     rows = {row["file_id"]: (row["status"], row["reason"]) for row in rig.archive.state.rows("SELECT * FROM files WHERE reason <> ''")}
     assert rows["F0EXTERNAL"][0] == "failed" and "not hosted" in rows["F0EXTERNAL"][1]
     assert rows["F0DELETED"] == ("failed", "deleted at the source")
-    assert rows["D0FORM"][0] == "failed" and "no export" in rows["D0FORM"][1]
+    assert rows["D0FORM"][0] == "failed" and "no export in Google's documentation" in rows["D0FORM"][1]
     assert rows["D0FLAKY"][0] == "failed" and "gave up after 5 tries" in rows["D0FLAKY"][1]
     assert not {"F0EXTERNAL", "D0FORM"} & set(rig.pdw.order)
+
+
+@pytest.mark.parametrize(
+    ("kind", "says"),
+    [
+        ("drawing", "Google Drawing: Google can export it, PDW does not"),
+        ("vid", "Google Vids video: Google can export it, PDW does not"),
+        ("script", "Google Apps Script: Google can export it, PDW does not"),
+        ("shortcut", "points at another file"),
+        ("map", "no export in Google's documentation"),
+    ],
+)
+def test_a_skipped_google_type_says_whose_limit_it_is_also_when_listed_before(rig, kind, says):
+    rig.pdw.add(DRIVE, "D0NATIVE", mime_type=f"application/vnd.google-apps.{kind}")
+    rig.archive.refresh()
+    rig.archive.state.db.execute("UPDATE files SET reason = 'an older reason' WHERE file_id = 'D0NATIVE'")
+    rig.clock.now += DAY
+    rig.archive.refresh()
+    [row] = rig.archive.state.rows("SELECT status, reason FROM files WHERE file_id = 'D0NATIVE'")
+    assert row["status"] == "failed" and says in row["reason"]
+
+
+def test_a_listing_does_not_replace_why_a_download_failed(rig):
+    rig.pdw.failures["F0FILL4"] = Unfetchable("deleted at the source")
+    rig.archive.run(60)
+    rig.clock.now += DAY
+    rig.archive.refresh()
+    assert rig.archive.state.rows("SELECT reason FROM files WHERE file_id = 'F0FILL4'")[0]["reason"] == "deleted at the source"
 
 
 def test_a_file_in_two_groups_is_copied_once_as_the_first_group(rig):
@@ -447,6 +513,37 @@ def test_download_streams_and_hashes(tmp_path):
 def test_download_answers(tmp_path, response, error):
     with pytest.raises(error):
         Pdw(binary="pdw", session=FakeSession(response)).download("https://app.example.com/x", tmp_path / "spool")
+
+
+DRIVE_403 = 'drive request failed: status 403: {"error": {"code": 403, "errors": [{"reason": "%s"}]}}'
+
+
+@pytest.mark.parametrize(
+    ("error", "raises"),
+    [
+        ("objectstore: provider rate limited", RateLimited),
+        ("drive request failed: status 429: ", RateLimited),
+        ("slack files.info: ratelimited", RateLimited),
+        *(
+            (DRIVE_403 % reason, RateLimited)
+            for reason in (
+                "userRateLimitExceeded", "rateLimitExceeded", "sharingRateLimitExceeded", "dailyLimitExceeded", "quotaExceeded",
+            )
+        ),
+        (DRIVE_403 % "downloadQuotaExceeded", TryLater),
+        (DRIVE_403 % "insufficientFilePermissions", TryLater),
+        ("drive request failed: status 500: request 14290", TryLater),
+        ("blocked by policy: blocked:external", Unfetchable),
+    ],
+)  # fmt: skip
+def test_get_object_answers(tmp_path, error, raises):
+    binary = tmp_path / "pdw"
+    answer = tmp_path / "answer.json"
+    answer.write_text(json.dumps({"error": error}))
+    binary.write_text(f"#!/bin/sh\ncat > /dev/null\ncat '{answer}'\n")
+    binary.chmod(0o755)
+    with pytest.raises(raises):
+        Pdw(binary=str(binary)).describe({"source": DRIVE, "account": "someone@example.com", "file_id": "D0X"})
 
 
 # --- the service --------------------------------------------------------------

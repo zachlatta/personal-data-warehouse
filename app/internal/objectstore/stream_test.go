@@ -137,3 +137,49 @@ func TestSlackOpenObjectUsesTheDownloadAddressUnderTheSameHostPolicy(t *testing.
 		})
 	}
 }
+
+func TestDriveReadsMapEveryRateLimitForm(t *testing.T) {
+	body := func(list, reason string) string {
+		return `{"error":{"code":403,"message":"example","` + list + `":[{"reason":"` + reason + `"}]}}`
+	}
+	for name, tc := range map[string]struct {
+		status  int
+		body    string
+		limited bool
+	}{
+		"429":                    {429, "", true},
+		"403 user rate":          {403, body("errors", "userRateLimitExceeded"), true},
+		"403 rate":               {403, body("errors", "rateLimitExceeded"), true},
+		"403 sharing rate":       {403, body("errors", "sharingRateLimitExceeded"), true},
+		"403 daily":              {403, body("errors", "dailyLimitExceeded"), true},
+		"403 quota":              {403, body("errors", "quotaExceeded"), true},
+		"403 details":            {403, body("details", "RATE_LIMIT_EXCEEDED"), true},
+		"403 one file's quota":   {403, body("errors", "downloadQuotaExceeded"), false},
+		"403 one file's size":    {403, body("errors", "exportSizeLimitExceeded"), false},
+		"403 permission":         {403, body("errors", "insufficientFilePermissions"), false},
+		"403 only names a limit": {403, "userRateLimitExceeded", false},
+	} {
+		for _, failing := range []string{"metadata", "media"} {
+			t.Run(name+" on "+failing, func(t *testing.T) {
+				fake := &driveFake{fileByID: map[string]driveFile{"D1": {ID: "D1", Size: "5", MimeType: "text/plain"}}}
+				store := NewGoogleDriveStore(GoogleDriveOptions{MaxAttempts: 2, HTTPClient: doerFunc(func(r *http.Request) (*http.Response, error) {
+					if (r.URL.Query().Get("alt") == "media") == (failing == "media") {
+						return rawResp(tc.status, []byte(tc.body))
+					}
+					return fake.Do(r)
+				})})
+				ref := StoredObject{StorageFileID: "D1"}
+				_, err := store.OpenObject(context.Background(), ref)
+				if _, ok := errors.AsType[*RateLimitedError](err); err == nil || ok != tc.limited {
+					t.Fatalf("OpenObject err = %v", err)
+				}
+				if failing == "metadata" {
+					_, err = store.GetMetadata(context.Background(), ref)
+					if _, ok := errors.AsType[*RateLimitedError](err); err == nil || ok != tc.limited {
+						t.Fatalf("GetMetadata err = %v", err)
+					}
+				}
+			})
+		}
+	}
+}

@@ -142,3 +142,28 @@ func TestProviderRateLimitPassesThrough(t *testing.T) {
 		t.Fatalf("status = %d, Retry-After %q", rec.Code, rec.Header().Get("Retry-After"))
 	}
 }
+
+func TestDriveRateLimitOnMetadataAnswers429(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status, want int
+		body         string
+	}{
+		"429":            {429, http.StatusTooManyRequests, ""},
+		"403 rate limit": {403, http.StatusTooManyRequests, `{"error":{"code":403,"errors":[{"reason":"userRateLimitExceeded"}]}}`},
+		"403 permission": {403, http.StatusBadGateway, `{"error":{"code":403,"errors":[{"reason":"insufficientFilePermissions"}]}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			drive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer drive.Close()
+			store := objectstore.NewGoogleDriveStore(objectstore.GoogleDriveOptions{APIBaseURL: drive.URL, MaxAttempts: 1})
+			rec := httptest.NewRecorder()
+			objectsTestHandler(store, 1024).ServeHTTP(rec, signedRequest(t.Context(), t, "", ""))
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.want, rec.Body.String())
+			}
+		})
+	}
+}

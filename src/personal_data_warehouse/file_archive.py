@@ -17,7 +17,7 @@ Rules that must survive a refactor:
 * **Slack is paced, never burst.** Slack audits every full download and flags
   heavy use (``slack_file_fingerprints``). The daily limit is a rolling 24
   hours, one download per ``86400 / limit`` seconds, and lost time is not made
-  up. An HTTP 429 stops Slack for a day; a new ``excessive_downloads`` row
+  up. A rate limit stops Slack for a day; a new ``excessive_downloads`` row
   stops it until an operator runs ``resume-slack``. An audit log that cannot be
   read stops it too.
 * **An archived file is never overwritten or deleted.** Its name is its
@@ -61,9 +61,8 @@ STATUS_SECONDS = 3600.0
 #: A new file still waiting after this long means the job has fallen behind.
 BEHIND_SECONDS = 2 * DAY
 MAX_ATTEMPTS = 5
-#: Unexplained Slack failures in a row that are treated like a rate limit.
-SLACK_FAILURE_BREAKER = 3
-DRIVE_RATE_LIMIT_PAUSE = 3600.0
+#: Unexplained failures of one source in a row that are treated like a rate limit.
+FAILURE_BREAKER = 3
 #: Never let the spool take the host's last disk space.
 SPOOL_HEADROOM_BYTES = 20 * 10**9
 #: What the app serves to a link that carries no bearer.
@@ -85,8 +84,23 @@ SLACK_GROUPS = {
     "slack_private": "c.is_private = 1 AND c.is_im = 0 AND c.is_mpim = 0",
 }
 GROUPS = (*SLACK_GROUPS, DRIVE)
+#: How long a rate limit, or a run of failures, stops each source.
+RATE_LIMIT_PAUSE = {SLACK: DAY, DRIVE: 3600.0}
+#: How ``get_object`` names a rate limit: the app's own words, Slack's, and what
+#: an app that passes Google's answer through says (Drive also sends it as a 403).
+_RATE_LIMITED = re.compile(
+    r"rate limited|ratelimited|status 429|HTTP 429|RATE_LIMIT_EXCEEDED"
+    r"|\b(?:userRateLimit|rateLimit|sharingRateLimit|dailyLimit|quota)Exceeded\b"
+)
 EXPORTABLE_NATIVE = {
     f"application/vnd.google-apps.{kind}" for kind in ("document", "presentation", "spreadsheet")
+}
+#: Google can hand these over, but PDW's object store does not ask for them: a
+#: choice, not a limit of Google's. Vids also needs a different download call.
+NATIVE_PDW_DOES_NOT_EXPORT = {
+    "application/vnd.google-apps.drawing": "Google Drawing",
+    "application/vnd.google-apps.script": "Google Apps Script",
+    "application/vnd.google-apps.vid": "Google Vids video",
 }
 #: Slack serves these as HTML, which the app cannot always tell from a login
 #: page, and redirects PDFs and SVGs on some addresses. One of these failing
@@ -113,7 +127,7 @@ class NeedsNewerApp(TryLater):
 
 
 class RateLimited(Exception):
-    """The provider answered 429."""
+    """The provider rate limited us."""
 
 
 @dataclass(frozen=True)
@@ -373,7 +387,7 @@ class Pdw:
         except ValueError:
             raise TryLater("get_object gave no answer") from None
         error = str(meta.get("error") or "")
-        if "429" in error or "ratelimited" in error:
+        if _RATE_LIMITED.search(error):
             raise RateLimited
         if blocked := re.search(r"blocked:[a-z_]+", error):
             raise Unfetchable(blocked.group(0))
@@ -477,7 +491,7 @@ class State:
         if source == SLACK and not item["hosted"]:
             status, reason = "failed", "not hosted by Slack (no Slack download address)"
         elif item["mime_type"].startswith("application/vnd.google-apps.") and item["mime_type"] not in EXPORTABLE_NATIVE:
-            status, reason = "failed", "Google file type with no export"
+            status, reason = "failed", _native_reason(item["mime_type"])
         else:
             # A file being edited gets at most one new version a day, its newest.
             self.db.execute(
@@ -494,7 +508,9 @@ class State:
             " is_new, first_seen, last_listed, due, status, reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT DO UPDATE SET last_listed = excluded.last_listed,"
             " grp = CASE WHEN excluded.grp_rank < grp_rank THEN excluded.grp ELSE grp END,"
-            " grp_rank = min(grp_rank, excluded.grp_rank)",
+            " grp_rank = min(grp_rank, excluded.grp_rank),"
+            # The listing's own reason is kept current; how a download failed is not its to say.
+            " reason = CASE WHEN status = 'failed' AND excluded.status = 'failed' THEN excluded.reason ELSE reason END",
             (
                 *key, version, group, GROUPS.index(group), item["name"], item["mime_type"], int(item["size"] or 0),
                 str(item.get("md5") or ""), float(item["changed_at"] or 0), int(float(item["changed_at"] or 0) >= started_at),
@@ -515,6 +531,14 @@ class State:
 
     def last_download(self, source: str) -> float:
         return self.db.execute("SELECT max(at) FROM downloads WHERE source = ?", (source,)).fetchone()[0] or 0.0
+
+
+def _native_reason(mime_type: str) -> str:
+    if kind := NATIVE_PDW_DOES_NOT_EXPORT.get(mime_type):
+        return f"{kind}: Google can export it, PDW does not (it exports Docs, Sheets and Slides)"
+    if mime_type == "application/vnd.google-apps.shortcut":
+        return "Drive shortcut: it points at another file and has no content of its own"
+    return "Google-native type with no export in Google's documentation"
 
 
 def archive_path(row: Mapping[str, Any], sha256: str) -> str:
@@ -600,12 +624,12 @@ class Archive:
         try:
             values = self._transfer(row)
         except Unfetchable as exc:
-            self._slack_result(row, failed=False)
+            self._note_result(row, failed=False)
             values = {"status": "failed", "reason": str(exc)}
         except NeedsNewerApp as exc:
             values = {"reason": str(exc), "due": now + DAY}
         except RateLimited:
-            pause = DAY if row["source"] == SLACK else DRIVE_RATE_LIMIT_PAUSE
+            pause = RATE_LIMIT_PAUSE[row["source"]]
             self.state.set(f"{row['source']}_paused_until", now + pause)
             values = {"reason": "the provider rate limited the download", "due": now + pause}
         except TryLater as exc:
@@ -613,20 +637,22 @@ class Archive:
             values = {"attempts": attempts, "reason": str(exc), "due": now + 3600 * 4**attempts}
             if attempts >= MAX_ATTEMPTS:
                 values |= {"status": "failed", "reason": f"gave up after {attempts} tries: {exc}"}
-            self._slack_result(row, failed=True)
+            self._note_result(row, failed=True)
         else:
-            self._slack_result(row, failed=False)
+            self._note_result(row, failed=False)
         self.state.update(row, **values)
         return values.get("status", "pending")
 
-    def _slack_result(self, row: Mapping[str, Any], *, failed: bool) -> None:
-        if row["source"] != SLACK or (failed and row["mime_type"] in SPECIAL_ON_SLACK):
+    def _note_result(self, row: Mapping[str, Any], *, failed: bool) -> None:
+        """Pause a source after several unexplained failures in a row."""
+        source = row["source"]
+        if failed and source == SLACK and row["mime_type"] in SPECIAL_ON_SLACK:
             return
-        streak = self.state.get("slack_failure_streak", 0) + 1 if failed else 0
-        if streak >= SLACK_FAILURE_BREAKER:
-            self.state.set("slack_paused_until", self._now() + DAY)
+        streak = self.state.get(f"{source}_failure_streak", 0) + 1 if failed else 0
+        if streak >= FAILURE_BREAKER:
+            self.state.set(f"{source}_paused_until", self._now() + RATE_LIMIT_PAUSE[source])
             streak = 0
-        self.state.set("slack_failure_streak", streak)
+        self.state.set(f"{source}_failure_streak", streak)
 
     def _transfer(self, row: Mapping[str, Any]) -> dict[str, Any]:
         meta = self.pdw.describe(row)

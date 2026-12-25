@@ -39,9 +39,14 @@ The counts and bytes of both exclusions are in the archive's `_status/status.jso
 - The NAS writes to `.incoming/`, checks the size and SHA-256 of what it wrote, then renames.
   Drive files are also checked against Drive's own MD5.
 - The first five tries of a failing file back off; then it is recorded as failed. Files that
-  can never be fetched (deleted, hosted outside Slack, a Google type with no export) are
-  recorded at once.
+  PDW cannot fetch (deleted, hosted outside Slack, a Google-native type below) are recorded at
+  once.
 - Google Docs, Sheets and Slides are stored as `.docx`, `.xlsx` and `.pptx`.
+- **Drawings, Apps Script projects and Vids are left out because PDW does not export them, not
+  because Google cannot** ([Google's list](https://developers.google.com/workspace/drive/api/guides/ref-export-formats)).
+  Copying them needs new exports in the app's object store; Vids needs `files.download`, not
+  `files.export`. Google's list has no export for its other types (Forms, Sites, My Maps, other
+  apps' files), and a shortcut only points at another file. Each has its own reason in `not-stored.jsonl`.
 
 ## Limits
 
@@ -49,7 +54,10 @@ The counts and bytes of both exclusions are in the archive's `_status/status.jso
   [slack.md](slack.md)). `PDW_FILE_ARCHIVE_SLACK_DAILY_LIMIT` (default 250) is a rolling
   24-hour budget for new and old files together, spread evenly; time lost is not made up. Do
   not raise it without Zach's decision.
-- An HTTP 429, or three unexplained Slack failures in a row, stops Slack for a day.
+- A rate limit, or three unexplained failures in a row, stops that source: Slack for a day,
+  Drive for an hour. Drive sends its limits as a 429 or as a 403 with a reason such as
+  `userRateLimitExceeded`; the app answers both as a 429. A limit on one file (its own download
+  quota) is an ordinary failure of that file.
 - Every hour the job reads Slack's audit log. A new flag halts Slack until someone runs
   `resume-slack`; an audit log it cannot read stops Slack too. That log arrives hours late.
 - Everything pauses when the NAS volume has less than `PDW_FILE_ARCHIVE_MIN_FREE_BYTES`

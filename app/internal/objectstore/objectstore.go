@@ -30,13 +30,14 @@ var ErrPolicyBlocked = errors.New("objectstore: blocked by policy")
 // login page, usually) where the file's bytes belong.
 var ErrNotFileContent = errors.New("objectstore: provider returned a web page instead of the file")
 
-// RateLimitedError is returned when the provider behind a store answers 429.
+// RateLimitedError is returned when the provider behind a store rate limits a
+// read: an HTTP 429, or the 403 Google Drive also uses.
 // RetryAfter is the provider's own Retry-After value, "" when it sent none.
 type RateLimitedError struct {
 	RetryAfter string
 }
 
-func (e *RateLimitedError) Error() string { return "objectstore: provider rate limited (HTTP 429)" }
+func (e *RateLimitedError) Error() string { return "objectstore: provider rate limited" }
 
 // ObjectStream is an object's bytes still on the wire. SizeBytes is what the
 // provider declared for this transfer, -1 when it declared nothing. The caller

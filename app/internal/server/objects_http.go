@@ -116,7 +116,7 @@ func objectDownloadHandler(store objectstore.ObjectStore, driveStores map[string
 	})
 }
 
-// writeRateLimited answers a provider's 429 as a 429, so a client that must
+// writeRateLimited answers a provider's rate limit as a 429, so a client that must
 // back off can tell it from an ordinary failure.
 func writeRateLimited(w http.ResponseWriter, err error) bool {
 	limited, ok := errors.AsType[*objectstore.RateLimitedError](err)

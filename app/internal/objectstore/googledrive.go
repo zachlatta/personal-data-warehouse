@@ -632,7 +632,7 @@ func (s *GoogleDriveStore) GetObject(ctx context.Context, ref StoredObject) ([]b
 func (s *GoogleDriveStore) OpenObject(ctx context.Context, ref StoredObject) (*ObjectStream, error) {
 	metadata, err := s.GetMetadata(ctx, ref)
 	if err != nil {
-		return nil, driveOpenError(err)
+		return nil, err
 	}
 	fileURL := s.apiBaseURL + "/files/" + url.PathEscape(ref.StorageFileID)
 	values := url.Values{}
@@ -668,18 +668,56 @@ func (s *GoogleDriveStore) OpenObject(ctx context.Context, ref StoredObject) (*O
 			break
 		}
 	}
-	return nil, driveOpenError(lastErr)
+	return nil, driveReadError(lastErr)
 }
 
-func driveOpenError(err error) error {
-	switch driveStatus(err) {
-	case http.StatusNotFound:
+// driveReadError maps a failed read to what callers act on: gone, or an
+// account- or project-wide rate limit.
+func driveReadError(err error) error {
+	de, ok := errors.AsType[*driveError](err)
+	switch {
+	case !ok:
+		return err
+	case de.Status == http.StatusNotFound:
 		return ErrNotFound
-	case http.StatusTooManyRequests:
+	case de.Status == http.StatusTooManyRequests, de.Status == http.StatusForbidden && de.isRateLimit():
 		return &RateLimitedError{}
 	default:
 		return err
 	}
+}
+
+// driveRateLimitReasons are the reasons under which Drive sends a rate or usage
+// limit as a 403. A limit on one file (its download quota, its export size) is
+// not here: it says nothing about the next file.
+var driveRateLimitReasons = map[string]bool{
+	"dailyLimitExceeded":       true,
+	"quotaExceeded":            true,
+	"rateLimitExceeded":        true,
+	"RATE_LIMIT_EXCEEDED":      true,
+	"sharingRateLimitExceeded": true,
+	"userRateLimitExceeded":    true,
+}
+
+func (e *driveError) isRateLimit() bool {
+	type reason struct {
+		Reason string `json:"reason"`
+	}
+	var body struct {
+		Error struct {
+			Errors  []reason `json:"errors"`
+			Details []reason `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(e.Body), &body) != nil {
+		return false
+	}
+	for _, r := range append(body.Error.Errors, body.Error.Details...) {
+		if driveRateLimitReasons[r.Reason] {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *GoogleDriveStore) ObjectExists(ctx context.Context, ref StoredObject) (bool, error) {
@@ -721,10 +759,7 @@ func (s *GoogleDriveStore) GetMetadata(ctx context.Context, ref StoredObject) (O
 	values.Set("supportsAllDrives", "true")
 	var file driveFile
 	if err := s.getJSON(ctx, s.apiBaseURL+"/files/"+url.PathEscape(ref.StorageFileID)+"?"+values.Encode(), &file); err != nil {
-		if driveStatus(err) == http.StatusNotFound {
-			return ObjectMetadata{}, ErrNotFound
-		}
-		return ObjectMetadata{}, err
+		return ObjectMetadata{}, driveReadError(err)
 	}
 	var size int64
 	if file.Size != "" {
