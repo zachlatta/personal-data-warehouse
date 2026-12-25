@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
 import hashlib
@@ -15323,8 +15324,8 @@ class PostgresWarehouse:
 
         Each comes with how many seconds the strap's series holds and how many
         six-second readings WHOOP gave for it. An hour whose holes were not
-        proven is offered again a week later, so one bad answer is not final and
-        cannot be asked for in a loop either.
+        proven is offered again once it was judged seven days before ``before``,
+        so one bad answer is not final and cannot be asked for in a loop either.
         """
         rows = self._query(
             f"""
@@ -15390,7 +15391,10 @@ class PostgresWarehouse:
             )
             self._command("COMMIT")
         except Exception:
-            self._command("ROLLBACK")
+            # On a lost connection the rollback fails as well; Postgres has then
+            # dropped the transaction itself, and the first error is the one to report.
+            with suppress(Exception):
+                self._command("ROLLBACK")
             raise
 
     def insert_whoop_private_journal_entries(self, rows: list[dict[str, Any]]) -> None:

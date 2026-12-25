@@ -1469,7 +1469,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Hours already judged. An hour with a row and complete 1: every second absent from heart_rate_seconds is one WHOOP has no reading for. An hour with no row was not asked for yet. requests 0 means the strap's series already held the hour (strap_seconds), so WHOOP was not asked."
+      "comment": "Hours already judged. complete 1: every second absent from marts_health.heart_rate_seconds in this hour is one neither the strap nor WHOOP has a reading for. complete 0: not proven, asked again eight days later. An hour with no row was not judged yet. requests 0 with complete 1 means the strap's series held all 3,600 seconds (strap_seconds), so WHOOP was not asked; any hour with fewer is asked for."
     },
     {
       "id": "whoop_private_journal_entries",
@@ -4892,7 +4892,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Start here for heart rate, one row a second. source 'openwhoop' is the strap's own reading; 'whoop_cloud' is WHOOP's one-second reading, used where the strap has none. Safe to average without filtering by source. Always filter on sample_at. A missing second has no reading (base_whoop_private.heart_rate_second_hours says whether its hour was asked for). The newest day can lack seconds the strap missed: WHOOP is asked a day later. Beat-to-beat intervals are in marts_health.rr_intervals."
+      "comment": "Start here for heart rate, one row a second. source 'openwhoop' is the strap's own reading; 'whoop_cloud' is WHOOP's one-second reading, used where the strap has none. Safe to average without filtering by source. Always filter on sample_at. A missing second has no reading at the strap or WHOOP once its hour has complete 1 in base_whoop_private.heart_rate_second_hours. The newest day can lack seconds the strap missed: WHOOP is asked a day later. Beat-to-beat intervals are in marts_health.rr_intervals."
     },
     {
       "id": "marts_health_rr_intervals",
