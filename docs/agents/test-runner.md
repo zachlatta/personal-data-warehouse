@@ -195,7 +195,9 @@ Outside CI, `-n auto` is half the idle CPUs (sampled from `/proc/stat`), capped 
 `<=32 GiB` hosts and scaling with host CPUs and total RAM up to 32 on high-capacity hosts
 (overridable via `PDW_PYTEST_MAX_WORKERS`), at half of MemAvailable and at the number of explicit `::` node
 IDs. When every target is a file or a node in a file, a local run starts with at least
-four workers before applying the CPU, memory, worker and node limits. Under `CI`
+four workers before applying the CPU, memory, worker and node limits. In a container with
+cgroup v2 limits below the host's, those limits count instead: `cpu.max` (also for the four
+workers), and `memory.max` less `memory.current` (without its reclaimable file cache). Under `CI`
 (where the runner VM is dedicated to one job), `-n auto` uses 1 worker per CPU
 (ignoring startup `busy_cpus` noise, still bounded by `PDW_PYTEST_MAX_WORKERS`, half of
 MemAvailable and explicit `::` node IDs). One or two explicit node IDs run in this process,

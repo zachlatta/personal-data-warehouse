@@ -418,6 +418,13 @@ MIN_NAMED_FILE_WORKERS = 4
 WORKER_BYTES = 350 * 1024**2
 
 
+MEMINFO_PATH = Path("/proc/meminfo")
+# A container sees its own cgroup (v2) here. The host's root has none of these
+# files, and /proc/self/cgroup is not followed: the limits of the service that
+# starts agents on a shared host are not a container's.
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+
+
 def host_cpu_count() -> int:
     """CPUs available to this process (respecting CPU affinity when present)."""
     return len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
@@ -425,9 +432,9 @@ def host_cpu_count() -> int:
 
 def _cgroup_memory_limit_bytes() -> int | None:
     """Finite cgroup memory cap in bytes, or None when unbounded/unavailable."""
-    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+    for path in (CGROUP_ROOT / "memory.max", CGROUP_ROOT / "memory" / "memory.limit_in_bytes"):
         try:
-            raw = Path(path).read_text(encoding="utf-8").strip()
+            raw = path.read_text(encoding="utf-8").strip()
         except OSError:
             continue
         if not raw or raw == "max":
@@ -446,7 +453,7 @@ def total_memory_bytes() -> int | None:
     """Total RAM available to this host/cgroup in bytes, or None where unavailable."""
     mem_total: int | None = None
     try:
-        with open("/proc/meminfo") as meminfo:
+        with MEMINFO_PATH.open(encoding="ascii") as meminfo:
             for line in meminfo:
                 if line.startswith("MemTotal:"):
                     mem_total = int(line.split()[1]) * 1024
@@ -517,6 +524,7 @@ def auto_worker_count(
     *,
     cpus: int,
     busy_cpus: float = 0.0,
+    cpu_limit: float | None = None,
     available_bytes: int | None = None,
     total_bytes: int | None = None,
     target_nodes: int | None = None,
@@ -525,23 +533,25 @@ def auto_worker_count(
     """What `-n auto` means on this host right now.
 
     Many agents run the suite on one machine at once. A run sizes itself to the
-    CPUs the others leave idle, caps at max_auto_workers(env, cpus, total_bytes)
+    CPUs the others leave idle, or to its container's `cpu_limit` when that is
+    smaller, caps at max_auto_workers(env, cpus, total_bytes)
     (12 on <=32 GiB hosts, scaling up to 32 on high-CPU/RAM hosts, or
     PDW_PYTEST_MAX_WORKERS), takes at most half of the memory still available,
     and never spawns more workers than explicit `::` node IDs when every target
     is one. A run that names its files gets MIN_NAMED_FILE_WORKERS however busy
-    the host is, within those same caps.
+    the host is, within those same caps and the container's `cpu_limit`.
     """
+    limit = float(cpus) if cpu_limit is None else min(float(cpus), cpu_limit)
     if env.get("CI"):
         # A CI runner VM is dedicated to this job: use every CPU instead of
         # halving for shared-host neighbours, and ignore brief startup CPU
         # spikes right after dependency sync.
-        workers = max(1, round(max(1.0, float(cpus)) * CI_WORKERS_PER_CPU))
+        workers = max(1, round(max(1.0, limit) * CI_WORKERS_PER_CPU))
     else:
-        idle = max(1.0, cpus - busy_cpus)
+        idle = max(1.0, min(cpus - busy_cpus, limit))
         workers = max(1, round(idle * WORKERS_PER_CPU))
         if named_files:
-            workers = max(workers, min(MIN_NAMED_FILE_WORKERS, cpus))
+            workers = max(workers, min(MIN_NAMED_FILE_WORKERS, max(1, int(limit))))
     ram_bytes = total_bytes if total_bytes is not None else available_bytes
     workers = min(workers, max_auto_workers(env, cpus=cpus, total_bytes=ram_bytes))
     if available_bytes is not None:
@@ -576,10 +586,59 @@ def busy_cpus_now(sample_seconds: float = 0.25) -> float:
     return max(0.0, (1.0 - idle_share) * (os.cpu_count() or 1))
 
 
+def _cgroup_values(name: str) -> list[int] | None:
+    """The numbers in one cgroup file; None for no file or no limit ("max")."""
+    try:
+        return [int(value) for value in (CGROUP_ROOT / name).read_text(encoding="ascii").split()] or None
+    except (OSError, ValueError):
+        return None
+
+
+def container_cpu_limit() -> float | None:
+    """The CPUs this container may use, None without a limit.
+
+    Neither sched_getaffinity nor /proc shows it: both describe the host.
+    """
+    match _cgroup_values("cpu.max"):
+        case [quota, period] if period > 0:
+            return quota / period
+    return None
+
+
+def _reclaimable_file_cache_bytes() -> int:
+    """`inactive_file` of memory.stat, 0 where it is unavailable."""
+    try:
+        for line in (CGROUP_ROOT / "memory.stat").read_text(encoding="ascii").splitlines():
+            match line.split():
+                case ["inactive_file", size]:
+                    return int(size)
+    except (OSError, ValueError):
+        return 0
+    return 0
+
+
+def container_available_memory_bytes() -> int | None:
+    """The container's memory limit less what it uses, None without a limit.
+
+    File cache the kernel can drop is not use, as in the host's MemAvailable:
+    installing and compiling fill a container with it.
+    """
+    match _cgroup_values("memory.max"), _cgroup_values("memory.current"):
+        case [limit], [used]:
+            return max(0, limit - max(0, used - _reclaimable_file_cache_bytes()))
+    return None
+
+
 def available_memory_bytes() -> int | None:
+    """The smaller of the host's and the container's, None where neither is known."""
+    known = [value for value in (_host_available_memory_bytes(), container_available_memory_bytes()) if value is not None]
+    return min(known, default=None)
+
+
+def _host_available_memory_bytes() -> int | None:
     """MemAvailable from /proc/meminfo, None where it is unavailable."""
     try:
-        with open("/proc/meminfo") as meminfo:
+        with MEMINFO_PATH.open(encoding="ascii") as meminfo:
             for line in meminfo:
                 if line.startswith("MemAvailable:"):
                     return int(line.split()[1]) * 1024
