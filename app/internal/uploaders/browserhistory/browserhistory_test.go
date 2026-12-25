@@ -632,3 +632,29 @@ func TestARunThatStopsEarlyStillLooksAtEveryProfile(t *testing.T) {
 		}
 	}
 }
+
+type refusingUploader struct{}
+
+func (*refusingUploader) UploadBrowserHistoryBatch([]byte, string) (ingestclient.StoredObject, error) {
+	return ingestclient.StoredObject{}, errors.New("the app answered 503")
+}
+
+// A batch the app refused fails the run, but the history itself was read: the
+// newest visit is observed, and it has not landed.
+func TestAFailedUploadIsNotReportedAsAFailedRead(t *testing.T) {
+	var observed []ingestclient.SourceObservation
+	_, err := (&Runner{
+		Account: "owner@example.com", Device: "testmac", Home: fakeHome(t), Client: &refusingUploader{},
+		Logger: &common.RecordingLogger{},
+		Observe: func(o ingestclient.SourceObservation) (map[string]any, error) {
+			observed = append(observed, o)
+			return nil, nil
+		},
+	}).Sync()
+	if !errors.Is(err, ErrProfilesFailed) || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(observed) != 1 || observed[0].ReadError != "" || observed[0].NewestID != "safari/Default/3" {
+		t.Fatalf("observed = %+v", observed)
+	}
+}

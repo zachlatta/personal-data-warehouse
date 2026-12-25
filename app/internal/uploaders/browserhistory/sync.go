@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -109,6 +110,10 @@ const newestVisitWindow = 50
 // read; the readable profiles were still uploaded.
 var ErrProfilesFailed = errors.New("some browser profiles could not be read")
 
+// errUploadUnfinished marks a profile whose history was read and whose upload,
+// or its mark, failed: the run fails, but nothing was unreadable.
+var errUploadUnfinished = errors.New("the upload did not finish")
+
 // Sync runs one pass.
 func (r *Runner) Sync() (Summary, error) {
 	if r.Client == nil {
@@ -145,18 +150,23 @@ func (r *Runner) Sync() (Summary, error) {
 	}
 	defer os.RemoveAll(tempDir)
 
+	unread := slices.Clone(summary.Failed)
 	run := &profileRun{runner: r, remaining: r.Limit}
 	for index, profile := range profiles {
 		// Every profile, even once the guard or the limit stopped the uploads:
 		// the observation below claims to have looked at all of them.
 		if err := run.sync(profile, filepath.Join(tempDir, fmt.Sprint(index))); err != nil {
 			r.Logger.Warningf("Browser history %s/%s failed: %v", profile.Browser, profile.Key, err)
-			summary.Failed = append(summary.Failed, fmt.Sprintf("%s/%s: %v", profile.Browser, profile.Key, err))
+			failure := fmt.Sprintf("%s/%s: %v", profile.Browser, profile.Key, err)
+			summary.Failed = append(summary.Failed, failure)
+			if !errors.Is(err, errUploadUnfinished) {
+				unread = append(unread, failure)
+			}
 		}
 	}
 	ingestclient.ObservePartial(r.Observe, r.Logger, "browser_history", r.Account+"/"+r.Device, run.newest.VisitedAt,
 		run.newestKey, fmt.Sprintf("History databases: the newest visit across %d profiles", len(profiles)),
-		strings.Join(summary.Failed, "; "), r.Now())
+		strings.Join(unread, "; "), r.Now())
 	summary.VisitsUploaded = run.uploaded
 	summary.Searches = run.searches
 	summary.BatchesUploaded = run.batches
@@ -226,7 +236,7 @@ func (p *profileRun) sync(profile Profile, dir string) error {
 	after := int64(0)
 	if r.Mode == "incremental" && r.State != nil {
 		if after, err = r.State.LastVisitID(profile.Browser, profile.Key); err != nil {
-			return err
+			return fmt.Errorf("%w: %w", errUploadUnfinished, err)
 		}
 		// A history database whose ids fell below the mark was recreated
 		// (profile reset, history wiped and rebuilt): start it over. The
@@ -273,7 +283,7 @@ func (p *profileRun) sync(profile Profile, dir string) error {
 		}
 		stored, err := r.Client.UploadBrowserHistoryBatch(body, common.ISOFormat(exportedAt))
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %w", errUploadUnfinished, err)
 		}
 		p.batches++
 		p.uploaded += len(visits)
@@ -282,7 +292,7 @@ func (p *profileRun) sync(profile Profile, dir string) error {
 		r.Logger.Infof("Uploaded browser history batch %s with %d %s/%s visits", stored.StorageKey, len(visits), profile.Browser, profile.Key)
 		if r.State != nil {
 			if err := r.State.SetLastVisitID(profile.Browser, profile.Key, after, exportedAt); err != nil {
-				return err
+				return fmt.Errorf("%w: %w", errUploadUnfinished, err)
 			}
 		}
 		if len(visits) < size {

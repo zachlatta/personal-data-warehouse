@@ -199,11 +199,7 @@ class CalendarSyncRunner:
                 "Calendar %s/%s: %s; running a full resync", account.email_address, calendar_id, reason
             )
             return self._full_resync(
-                account=account,
-                calendar_id=calendar_id,
-                service=service,
-                state=state,
-                reason=reason,
+                account=account, calendar_id=calendar_id, service=service, state=state, reason=reason
             )
         return self._with_expanded_instances(
             account=account,
