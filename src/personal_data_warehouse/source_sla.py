@@ -278,7 +278,7 @@ SOURCE_UPSTREAM_CHECKS: tuple[UpstreamCheck, ...] = (
         # The stamp also moves with no event changing at all (2026-11-27..29),
         # so when it runs ahead the sync asks events.list(updatedMin=...) and
         # records the newest event that listing shows instead
-        # (CalendarSyncRunner._events_missing_from_pdw).
+        # (CalendarSyncRunner._observe_newest).
         landed_slack=CALENDAR_STAMP_SLACK,
     ),
     UpstreamCheck(

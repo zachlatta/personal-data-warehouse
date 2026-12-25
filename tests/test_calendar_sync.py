@@ -903,3 +903,48 @@ def test_a_failed_check_stores_no_observation_and_fails_the_run_after_writing(mo
     # The events still land, and the token does not move past an unchecked answer.
     assert [row["event_id"] for row in warehouse.events] == ["e2"]
     assert (warehouse.state_rows[0]["status"], warehouse.state_rows[0]["sync_token"]) == ("failed", sync_token)
+
+
+def test_a_token_rejected_on_a_later_page_still_stores_one_observation(monkeypatch) -> None:
+    """Page one was already observed when Google rejects the token: the resync adds no second row."""
+    gone = HttpError(Response({"status": "410"}), b"sync token expired")
+
+    class RejectedOnPageTwo(FakeCalendarEventsResource):
+        def list(self, **kwargs):
+            if "syncToken" in kwargs and "pageToken" in kwargs:
+                return FakeCalendarRequest(self._service, error=gone)
+            return super().list(**kwargs)
+
+    service = FakeCalendarService(
+        [
+            {"items": [_CHANGED], "updated": _STAMPED["updated"], "nextPageToken": "page-2"},
+            {"items": [_CHANGED]},  # the check
+            {"items": [_CHANGED], "updated": "2026-11-29T18:00:00.000Z", "nextSyncToken": "fresh-token"},
+            {"items": []},  # the expanded instances; a second check would take this one
+        ]
+    )
+    service.events = lambda: RejectedOnPageTwo(service)
+    warehouse = _held_calendar()
+
+    [summary] = _sync_with_calendar_list(monkeypatch, service, warehouse, calendar_ids="primary")
+
+    assert summary.sync_type == "full"
+    assert "HTTP 410" in summary.resync_reason
+    [observation] = warehouse.observations
+    assert observation["upstream_newest_at"] == datetime(2026, 11, 29, 17, 31, 29, tzinfo=UTC)
+
+
+def test_a_reused_runner_observes_again_on_its_next_sync(monkeypatch) -> None:
+    monkeypatch.setenv("GMAIL_ACCOUNTS", "zach@example.com")
+    monkeypatch.setenv("CALENDAR_ZACH_EXAMPLE_COM_CALENDAR_IDS", "primary")
+    settings = load_settings(require_postgres=False, require_gmail=False, require_calendar=True)
+    unchanged = {"items": [], "updated": "2026-11-27T02:25:47.000Z", "nextSyncToken": "old-token"}
+    service = FakeCalendarService([unchanged, unchanged])
+    warehouse = _held_calendar()
+    runner = CalendarSyncRunner(
+        settings=settings, warehouse=warehouse, logger=FakeLogger(), service_factory=lambda account: service,
+        now=lambda: datetime(2026, 11, 29, 17, 35, tzinfo=UTC),
+    )
+    runner.sync_all()
+    runner.sync_all()
+    assert len(warehouse.observations) == 2

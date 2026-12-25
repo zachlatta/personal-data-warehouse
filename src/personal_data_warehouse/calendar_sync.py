@@ -64,9 +64,12 @@ class CalendarSyncRunner:
             lambda account: build_calendar_service(account=account, settings=settings)
         )
         self._now = now or (lambda: datetime.now(tz=UTC))
+        #: The calendars this sync has observed: one observation each.
+        self._observed: set[tuple[str, str]] = set()
 
     def sync_all(self) -> list[CalendarSyncSummary]:
         self._warehouse.ensure_calendar_tables()
+        self._observed.clear()
         state_by_key = self._warehouse.load_calendar_sync_state()
         summaries: list[CalendarSyncSummary] = []
         failures: list[str] = []
@@ -201,7 +204,6 @@ class CalendarSyncRunner:
                 service=service,
                 state=state,
                 reason=reason,
-                already_observed=True,
             )
         return self._with_expanded_instances(
             account=account,
@@ -220,7 +222,6 @@ class CalendarSyncRunner:
         service,
         state: Mapping[str, Any] | None,
         reason: str = "",
-        already_observed: bool = False,
     ) -> CalendarSyncSummary:
         summary = self._sync_events(
             account=account,
@@ -228,7 +229,6 @@ class CalendarSyncRunner:
             service=service,
             sync_type="full",
             sync_token=None,
-            already_observed=already_observed,
         )
         summary = self._with_expanded_instances(
             account=account,
@@ -321,6 +321,7 @@ class CalendarSyncRunner:
             upstream_newest_at=upstream_newest_at,
             detail=detail,
         )
+        self._observed.add((account.email_address, calendar_id))
         return ahead
 
     def _with_expanded_instances(
@@ -376,7 +377,6 @@ class CalendarSyncRunner:
         service,
         sync_type: str,
         sync_token: str | None,
-        already_observed: bool = False,
     ) -> CalendarSyncSummary:
         synced_at = self._now()
         events_written = 0
@@ -402,8 +402,8 @@ class CalendarSyncRunner:
             if updated is None:
                 return
             calendar_updated.append(updated)
-            if already_observed:
-                return
+            if (account.email_address, calendar_id) in self._observed:
+                return  # by the incremental sync this full resync replaces
             try:
                 events_ahead.extend(
                     self._observe_newest(
