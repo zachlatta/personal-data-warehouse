@@ -9,6 +9,16 @@ from httplib2 import Response
 from personal_data_warehouse.google_drive_mutations import GoogleDriveMutationExecutor
 from personal_data_warehouse import google_drive_mutations
 from personal_data_warehouse import config as warehouse_config
+from tests.google_lost_reply import (
+    ACCOUNT,
+    LOSSES,
+    MUTATION_ID,
+    Writes,
+    answer,
+    google_loopback,
+    http_error,
+    run_until_settled,
+)
 
 
 @pytest.mark.parametrize(
@@ -420,3 +430,120 @@ def test_upload_sends_the_hash_checked_bytes():
     args = service.files.return_value.create.call_args.kwargs
     assert args["body"]["name"] == "report.txt"
     assert args["media_body"].getbytes(0, 5) == b"hello"
+
+
+# --- one approval, one Drive item, also when Google's answer is lost ---
+
+FOLDER = "application/vnd.google-apps.folder"
+DRIVE_CREATES = [
+    pytest.param("google_drive.create_folder", {"name": "Project", "parent_id": "parent"}, id="folder"),
+    pytest.param(
+        "google_drive.upload_file",
+        {
+            "name": "report.txt",
+            "parent_id": "parent",
+            "mime_type": "text/plain",
+            "size_bytes": 5,
+            "sha256": sha256(b"hello").hexdigest(),
+        },
+        id="upload",
+    ),
+]
+SHARE = {
+    "permission_type": "user",
+    "email_address": "guest@example.com",
+    "role": "reader",
+    "send_notification_email": True,
+}
+
+
+def _drive_mutation(operation: str, payload: dict) -> dict:
+    return {"id": MUTATION_ID, "account": ACCOUNT, "operation": operation, "payload_json": payload}
+
+
+def _lossy_drive(*answers, listing, parent=None):
+    service = MagicMock()
+    files = service.files.return_value
+    files.get.side_effect = answer({"id": "parent", "mimeType": FOLDER, **(parent or {})})
+    files.create.side_effect = writes = Writes(*answers)
+    files.list.side_effect = answer(listing)
+    return service, writes
+
+
+@pytest.mark.parametrize("operation,payload", DRIVE_CREATES)
+@pytest.mark.parametrize("loss", LOSSES)
+def test_drive_item_found_after_a_lost_reply_succeeded_and_is_never_repeated(monkeypatch, loss, operation, payload):
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    service, writes = _lossy_drive(loss(), listing={"files": [{"id": "landed"}]}, parent={"driveId": "shared-1"})
+    result = run_until_settled(executor(service), _drive_mutation(operation, payload))
+    assert len(writes.calls) == 1
+    assert result.status == "succeeded", result.error
+    assert result.result_json["id"] == "landed"
+    assert writes.calls[0]["body"]["appProperties"] == {"pdw_mutation_id": MUTATION_ID}
+    asked = service.files.return_value.list.call_args.kwargs
+    assert f"appProperties has {{ key='pdw_mutation_id' and value='{MUTATION_ID}' }}" in asked["q"]
+    assert "trashed = false" in asked["q"]
+    assert asked["supportsAllDrives"] and asked["includeItemsFromAllDrives"]
+    assert (asked["corpora"], asked["driveId"]) == ("drive", "shared-1")
+
+
+@pytest.mark.parametrize("operation,payload", DRIVE_CREATES)
+@pytest.mark.parametrize("listing", [{}, ConnectionResetError()], ids=["no-match", "list-fails"])
+@pytest.mark.parametrize("loss", LOSSES)
+def test_drive_item_not_found_after_a_lost_reply_ends_for_a_person(monkeypatch, loss, listing, operation, payload):
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    service, writes = _lossy_drive(loss(), listing=listing)
+    result = run_until_settled(executor(service), _drive_mutation(operation, payload))
+    assert len(writes.calls) == 1
+    assert result.status == "failed_terminal"
+    assert "may have applied" in result.error
+
+
+def test_folder_found_after_a_lost_reply_is_still_shared(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    service, writes = _lossy_drive(TimeoutError(), listing={"files": [{"id": "landed"}]})
+    service.permissions.return_value.create.side_effect = shares = Writes({"id": "permission-1"})
+    payload = {"name": "Project", "parent_id": "parent", "initial_permissions": [SHARE]}
+    result = executor(service).execute(_drive_mutation("google_drive.create_folder", payload))
+    assert result.status == "succeeded", result.error
+    assert (len(writes.calls), [call["fileId"] for call in shares.calls]) == (1, ["landed"])
+
+
+@pytest.mark.parametrize("operation,payload", DRIVE_CREATES)
+def test_drive_item_refused_by_a_rate_limit_is_tried_again(monkeypatch, operation, payload):
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    service, writes = _lossy_drive(http_error(429), {"id": "x"}, listing={})
+    assert run_until_settled(executor(service), _drive_mutation(operation, payload)).status == "succeeded"
+    assert len(writes.calls) == 2
+
+    service, writes = _lossy_drive(http_error(429), listing={})
+    assert executor(service).execute(_drive_mutation(operation, payload)).status == "failed_retryable"
+
+
+@pytest.mark.parametrize("landed", [True, False], ids=["found", "not-found"])
+@pytest.mark.parametrize("operation,payload", DRIVE_CREATES)
+def test_drive_item_reaches_a_real_server_once_when_it_hangs_up(monkeypatch, operation, payload, landed):
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    with google_loopback("drive", "v3") as (service, server):
+        server.read = lambda path: (
+            (200, {"files": [{"id": "landed"}] if landed else []})
+            if path.startswith("/drive/v3/files?")
+            else (200, {"id": "parent", "mimeType": FOLDER})
+        )
+        result = run_until_settled(executor(service), _drive_mutation(operation, payload))
+    assert len(server.writes) == 1
+    assert MUTATION_ID.encode() in server.writes[0][2]
+    assert result.status == ("succeeded" if landed else "failed_terminal"), result.error
+    assert landed or "may have applied" in result.error
+
+
+def test_drive_sharing_reaches_a_real_server_once_when_it_hangs_up(monkeypatch):
+    # Sharing emails the person, so a second request could email them twice.
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    with google_loopback("drive", "v3") as (service, server):
+        result = run_until_settled(
+            executor(service), _drive_mutation("google_drive.add_permission", {"file_id": "file-1", **SHARE})
+        )
+    assert len(server.writes) == 1
+    assert result.status == "failed_terminal"
+    assert "may have applied" in result.error

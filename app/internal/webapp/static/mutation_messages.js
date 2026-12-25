@@ -728,6 +728,7 @@ export function renderGmailEmail(request, mutation, actions = {}) {
     article.appendChild(h("p", "mmeta m", mutation.operation + " for " + mutation.account));
     article.appendChild(h("p", "mreason", V.gmailEmailActionText(deliveryMode)));
   }
+  if (mutation.error) article.appendChild(h("p", "bad", mutation.error));
   if (pending) {
     const composer = renderComposerPanels(request, mutation, email, actions);
     if (threads.length) article.appendChild(renderReplyContext(request, mutation, threads, composer, actions));

@@ -4,6 +4,10 @@ import base64
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
 
 from personal_data_warehouse import gmail_mutations
 from personal_data_warehouse.gmail_mutations import (
@@ -13,6 +17,16 @@ from personal_data_warehouse.gmail_mutations import (
     GMAIL_UNARCHIVE_OPERATION,
     GmailMutationExecutor,
     gmail_mutation_failure_status,
+)
+from tests.google_lost_reply import (
+    ACCOUNT,
+    LOSSES,
+    MUTATION_ID,
+    Writes,
+    answer,
+    google_loopback,
+    http_error,
+    run_until_settled,
 )
 
 
@@ -934,3 +948,155 @@ def test_attachment_limits_and_canonical_base64() -> None:
     assert len(gmail_mutations._email_attachments([large])[0][1]) == 20 * 1024 * 1024
     with pytest.raises(ValueError):
         gmail_mutations._email_attachments([large, {**attachment, "data_base64": "AA=="}])
+
+
+# --- one approval, one email or draft, also when Google's answer is lost ---
+
+
+def _email_mutation(mode: str) -> dict:
+    return {
+        "id": MUTATION_ID,
+        "provider": "gmail",
+        "operation": GMAIL_SEND_EMAIL_OPERATION,
+        "account": ACCOUNT,
+        "payload_json": {
+            "delivery_mode": mode,
+            "message": {"to": ["guest@example.com"], "subject": "Example", "body_text": "Hello."},
+        },
+    }
+
+
+def _gmail_executor(service) -> GmailMutationExecutor:
+    return GmailMutationExecutor(settings=object(), service_factory=lambda account: service)
+
+
+def _lossy_gmail(mode: str, *answers, found):
+    """A Gmail that takes the write and then fails; `found` is what a search returns."""
+    service = MagicMock()
+    messages = service.users.return_value.messages.return_value
+    drafts = service.users.return_value.drafts.return_value
+    writes = Writes(*answers)
+    (drafts.create if mode == "draft" else messages.send).side_effect = writes
+    searches: list[str] = []
+
+    def search(**kwargs):
+        searches.append(kwargs["q"])
+        return found
+
+    (drafts.list if mode == "draft" else messages.list).side_effect = answer(search)
+    return service, writes, searches
+
+
+def _gmail_found(mode: str) -> dict:
+    copy = {"id": "message-1", "threadId": "thread-1"}
+    return {"drafts": [{"id": "draft-1", "message": copy}]} if mode == "draft" else {"messages": [copy]}
+
+
+def _sent_message_id(mode: str, body: dict) -> str:
+    raw = (body["message"] if mode == "draft" else body)["raw"]
+    return str(_decode_raw_message(raw)["Message-ID"] or "")
+
+
+@pytest.mark.parametrize("mode", ["send", "draft"])
+@pytest.mark.parametrize("loss", LOSSES)
+def test_email_found_after_a_lost_reply_succeeded_and_is_never_repeated(monkeypatch, mode, loss) -> None:
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    service, writes, searches = _lossy_gmail(mode, loss(), found=_gmail_found(mode))
+
+    result = run_until_settled(_gmail_executor(service), _email_mutation(mode))
+
+    assert len(writes.calls) == 1
+    assert result.status == "succeeded", result.error
+    assert result.result_json["thread_id"] == "thread-1"
+    if mode == "draft":
+        assert result.result_json["draft_id"] == "draft-1"
+        assert result.result_json["draft_message_id"] == "message-1"
+    else:
+        assert result.result_json["sent_message_id"] == "message-1"
+    message_id = _sent_message_id(mode, writes.calls[0]["body"])
+    assert message_id.startswith("<") and message_id.endswith("@example.com>")
+    assert searches[0] == f"rfc822msgid:{message_id[1:-1]}"
+
+
+@pytest.mark.parametrize("found", [{}, ConnectionResetError("search failed")], ids=["no-match", "search-fails"])
+@pytest.mark.parametrize("mode,words", [("send", "may have been sent"), ("draft", "may have applied")])
+@pytest.mark.parametrize("loss", LOSSES)
+def test_email_not_found_after_a_lost_reply_ends_for_a_person(monkeypatch, mode, words, loss, found) -> None:
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    service, writes, _ = _lossy_gmail(mode, loss(), found=found)
+
+    result = run_until_settled(_gmail_executor(service), _email_mutation(mode))
+
+    assert len(writes.calls) == 1
+    assert result.status == "failed_terminal"
+    assert words in result.error
+
+
+@pytest.mark.parametrize("mode", ["send", "draft"])
+def test_email_message_id_is_the_mutations_own(mode) -> None:
+    def written(mutation_id: str) -> str:
+        service, writes, _ = _lossy_gmail(mode, {"id": "x"}, found={})
+        _gmail_executor(service).execute({**_email_mutation(mode), "id": mutation_id})
+        return _sent_message_id(mode, writes.calls[0]["body"])
+
+    assert written("mutation-a") == written("mutation-a") != written("mutation-b")
+
+
+@pytest.mark.parametrize("mode", ["send", "draft"])
+def test_email_refused_by_a_rate_limit_is_tried_again(monkeypatch, mode) -> None:
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    service, writes, _ = _lossy_gmail(mode, http_error(429), {"id": "x"}, found={})
+    assert run_until_settled(_gmail_executor(service), _email_mutation(mode)).status == "succeeded"
+    assert len(writes.calls) == 2
+
+    service, writes, _ = _lossy_gmail(mode, http_error(429), found={})
+    assert _gmail_executor(service).execute(_email_mutation(mode)).status == "failed_retryable"
+
+
+@pytest.mark.parametrize("mode", ["send", "draft"])
+def test_email_lost_after_a_rate_limit_is_not_tried_again(monkeypatch, mode) -> None:
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    service, writes, _ = _lossy_gmail(mode, http_error(429), ConnectionResetError(), {"id": "x"}, found={})
+    assert run_until_settled(_gmail_executor(service), _email_mutation(mode)).status == "failed_terminal"
+    assert len(writes.calls) == 2
+
+
+@pytest.mark.parametrize("landed", [True, False], ids=["found", "not-found"])
+@pytest.mark.parametrize("mode,words", [("send", "may have been sent"), ("draft", "may have applied")])
+def test_email_reaches_a_real_server_once_when_it_hangs_up(monkeypatch, mode, words, landed) -> None:
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    with google_loopback("gmail", "v1") as (service, server):
+        server.read = lambda path: (200, _gmail_found(mode) if landed else {})
+        result = run_until_settled(_gmail_executor(service), _email_mutation(mode))
+    assert len(server.writes) == 1
+    assert result.status == ("succeeded" if landed else "failed_terminal"), result.error
+    assert landed or words in result.error
+
+
+def test_email_lookup_asks_for_a_scope_that_can_search_mail(monkeypatch) -> None:
+    # gmail.compose sends but cannot search, so the lookup needs its own service.
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    service, _, _ = _lossy_gmail("send", TimeoutError(), found=_gmail_found("send"))
+    asked: list[tuple[str, ...]] = []
+
+    def build_service(*, account, settings, scopes):
+        asked.append(tuple(scopes))
+        return service
+
+    monkeypatch.setattr(gmail_mutations, "build_gmail_mutation_service", build_service)
+    settings = SimpleNamespace(gmail_compose_scopes=("compose",), gmail_mutation_scopes=("modify",))
+    assert GmailMutationExecutor(settings=settings).execute(_email_mutation("send")).status == "succeeded"
+    assert asked == [("compose",), ("compose", "modify")]
+
+
+@pytest.mark.parametrize("operation", [GMAIL_ARCHIVE_OPERATION, GMAIL_UNARCHIVE_OPERATION])
+def test_archive_and_labels_still_retry_a_lost_reply(monkeypatch, operation) -> None:
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    mutation = {
+        "id": MUTATION_ID, "provider": "gmail", "operation": operation, "account": ACCOUNT,
+        "payload_json": {"thread_ids": ["thread-1"]},
+    }
+    with google_loopback("gmail", "v1") as (service, server):
+        server.replies = [None, None, (503, {}), (200, {"id": "thread-1"})]
+        assert _gmail_executor(service).execute(mutation).status == "succeeded"
+        assert len(server.writes) == 4

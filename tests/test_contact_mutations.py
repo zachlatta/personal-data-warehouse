@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -10,6 +11,16 @@ from personal_data_warehouse.contact_mutations import (
     GOOGLE_CONTACTS_BATCH_MUTATION_OPERATION,
     GoogleContactMutationExecutor,
     contact_mutation_failure_status,
+)
+from tests.google_lost_reply import (
+    ACCOUNT,
+    LOSSES,
+    MUTATION_ID,
+    Writes,
+    answer,
+    google_loopback,
+    http_error,
+    run_until_settled,
 )
 
 
@@ -399,3 +410,114 @@ def test_delete_contact_without_expected_etag_fails_before_calling_google(monkey
     assert result.status == "failed_terminal"
     assert "etag" in result.error
     assert service.delete_calls == []
+
+
+# --- one approval, one contact, also when Google's answer is lost ---
+
+
+def _create_mutation(*operations: dict) -> dict:
+    return {
+        "id": MUTATION_ID,
+        "provider": "google_people",
+        "operation": GOOGLE_CONTACTS_BATCH_MUTATION_OPERATION,
+        "account": ACCOUNT,
+        "payload_json": {
+            "operations": list(operations)
+            or [{"op": "create_contact", "client_op_id": "create-1", "person": {"names": [{"givenName": "Example"}]}}]
+        },
+    }
+
+
+def _contacts_executor(service) -> GoogleContactMutationExecutor:
+    return GoogleContactMutationExecutor(settings=object(), service_factory=lambda account: service)
+
+
+def _lossy_people(*answers, listing):
+    service = MagicMock()
+    people = service.people.return_value
+    people.createContact.side_effect = writes = Writes(*answers)
+    people.connections.return_value.list.side_effect = answer(listing)
+    return service, writes
+
+
+@pytest.mark.parametrize("loss", LOSSES)
+def test_contact_found_after_a_lost_reply_succeeded_and_is_never_repeated(monkeypatch, loss) -> None:
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+
+    def listing(**kwargs):
+        # The new contact is on the second page, holding what the create wrote.
+        assert "clientData" in kwargs["personFields"].split(",")
+        if "pageToken" not in kwargs:
+            return {"connections": [{"resourceName": "people/other"}], "nextPageToken": "2"}
+        return {"connections": [{"resourceName": "people/landed", "etag": "etag-1", **writes.calls[0]["body"]}]}
+
+    service, writes = _lossy_people(loss(), listing=listing)
+    result = run_until_settled(_contacts_executor(service), _create_mutation())
+    assert len(writes.calls) == 1
+    assert result.status == "succeeded", result.error
+    assert result.result_json["operation_results"][0]["resource_name"] == "people/landed"
+    assert result.result_json["operation_results"][0]["etag"] == "etag-1"
+
+
+@pytest.mark.parametrize("listing", [{}, ConnectionResetError()], ids=["no-match", "list-fails"])
+@pytest.mark.parametrize("loss", LOSSES)
+def test_contact_not_found_after_a_lost_reply_ends_for_a_person(monkeypatch, loss, listing) -> None:
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    service, writes = _lossy_people(loss(), listing=listing)
+    result = run_until_settled(_contacts_executor(service), _create_mutation())
+    assert len(writes.calls) == 1
+    assert result.status == "failed_terminal"
+    assert "may have applied" in result.error
+
+
+def test_each_contact_of_a_batch_carries_its_own_marker() -> None:
+    service, writes = _lossy_people({"resourceName": "people/x"}, listing={})
+    own = {"key": "example", "value": "kept"}
+    operations = [
+        {"op": "create_contact", "person": {"names": [{"givenName": name}], "clientData": [own]}} for name in ("A", "B")
+    ]
+    assert _contacts_executor(service).execute(_create_mutation(*operations)).status == "succeeded"
+    data = [call["body"]["clientData"] for call in writes.calls]
+    assert [entry[0] for entry in data] == [own, own]
+    assert {entry[1]["key"] for entry in data} == {"pdw_mutation_id"}
+    assert len({entry[1]["value"] for entry in data}) == 2
+
+
+def test_a_retried_batch_does_not_repeat_the_contacts_it_created(monkeypatch) -> None:
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    service, writes = _lossy_people({"resourceName": "people/x"}, listing={})
+    people = service.people.return_value
+    people.get.side_effect = answer({"etag": "etag-1"})
+    people.updateContact.side_effect = updates = Writes(*[http_error(503)] * 5, {"etag": "etag-2"})
+    mutation = _create_mutation(
+        {"op": "create_contact", "person": {"names": [{"givenName": "Example"}]}},
+        {
+            "op": "update_contact", "resource_name": "people/y", "expected_etag": "etag-1",
+            "update_person_fields": ["names"], "person": {"names": [{"givenName": "Edited"}]},
+        },
+    )
+    result = run_until_settled(_contacts_executor(service), mutation)
+    assert result.status == "succeeded", result.error
+    assert (len(writes.calls), len(updates.calls)) == (1, 6)
+    assert [item["op_index"] for item in result.result_json["operation_results"]] == [0, 1]
+
+
+def test_contact_refused_by_a_rate_limit_is_tried_again(monkeypatch) -> None:
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    service, writes = _lossy_people(http_error(429), {"resourceName": "people/x"}, listing={})
+    assert run_until_settled(_contacts_executor(service), _create_mutation()).status == "succeeded"
+    assert len(writes.calls) == 2
+
+
+@pytest.mark.parametrize("landed", [True, False], ids=["found", "not-found"])
+def test_contact_reaches_a_real_server_once_when_it_hangs_up(monkeypatch, landed) -> None:
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    with google_loopback("people", "v1") as (service, server):
+        server.read = lambda path: (
+            200,
+            {"connections": [{"resourceName": "people/x", **json.loads(server.writes[0][2])}]} if landed else {},
+        )
+        result = run_until_settled(_contacts_executor(service), _create_mutation())
+    assert len(server.writes) == 1
+    assert result.status == ("succeeded" if landed else "failed_terminal"), result.error
+    assert landed or "may have applied" in result.error

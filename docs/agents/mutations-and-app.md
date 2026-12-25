@@ -112,6 +112,30 @@ CLI uses:
   The forward is filed in the original's thread, as Gmail files its own.
   `tests/test_email_attachments_e2e.py` drives the whole path: real proposal, phone-shaped
   edit and approval through the API, real worker, loopback Gmail.
+- **One approval makes at most one Google item, also when Google's answer is lost.** A timeout,
+  a closed connection or a 5xx does not say whether Google acted. Two layers used to repeat the
+  request: the `execute_*_request` loops, and `httplib2`, which resends any request when the
+  server closes the connection without a reply. `google_write_once.py` leaves both out for one
+  request at a time: `send_once` swaps that request's client for one that uses a new connection
+  and sends once. Reads, labels, archive and calendar changes with `send_updates: none` keep the
+  ordinary client and its retries. A 429 and a connection that was never made are certain
+  refusals, so they are tried again. After a lost answer `send_once_or_find` looks for the item by
+  a mark derived from the mutation id:
+
+  | write | mark | lookup |
+  | --- | --- | --- |
+  | email, draft | `Message-ID` | `rfc822msgid:` search, under `gmail.modify` because `gmail.compose` cannot search |
+  | calendar event | the event `id`; a 409 means it exists | `events.get` |
+  | calendar update or delete that emails guests | none | the event shows the change under a new etag, or is gone |
+  | contact | `clientData` key `pdw_mutation_id`, per operation of a batch | the contact list, newest first |
+  | Drive file or folder | `appProperties` key `pdw_mutation_id` | `files.list` |
+
+  Found is `succeeded`. Otherwise the row ends `failed_terminal`, which no worker claims, and its
+  error says "may have been sent" (email, or a calendar change with guests) or "may have applied";
+  the web and phone cards show it. A contact batch that fails part way resumes after the
+  operations in its `result_json`, so a retry never repeats a create. Drive sharing is sent once
+  too, without a lookup. A new Google write that creates something or emails people goes through
+  `send_once_or_find`.
 - **An email names its people, not just their addresses.** At proposal and at every
   reviewer edit (`app/internal/mutations/gmail_addresses.go`) the store writes
   `message.from` as `Name <account>` and each bare To/Cc/Bcc address as `Name <addr>`, so

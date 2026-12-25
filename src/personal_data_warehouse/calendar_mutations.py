@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
+from hashlib import sha256
 import ssl
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from google.auth.exceptions import RefreshError
 from googleapiclient.discovery import build
@@ -12,6 +15,7 @@ from googleapiclient.errors import HttpError
 from personal_data_warehouse.calendar_sync import execute_calendar_request
 from personal_data_warehouse.config import CALENDAR_MUTATION_SCOPE, Settings
 from personal_data_warehouse.google_auth import load_google_credentials
+from personal_data_warehouse.google_write_once import WriteOutcomeUnknown, send_once_or_find, unknown_outcome_error
 
 
 CALENDAR_PROVIDER = "google_calendar"
@@ -66,6 +70,7 @@ class CalendarMutationExecutor:
                     calendar_id=calendar_id,
                     send_updates=send_updates,
                     event=_mapping(payload.get("event")),
+                    mutation_id=str(mutation.get("id") or ""),
                 )
             if operation == CALENDAR_UPDATE_EVENT_OPERATION:
                 return self._update_event(
@@ -97,6 +102,7 @@ class CalendarMutationExecutor:
         calendar_id: str,
         send_updates: str,
         event: Mapping[str, Any],
+        mutation_id: str,
     ) -> CalendarMutationResult:
         if not event:
             return CalendarMutationResult(
@@ -104,11 +110,33 @@ class CalendarMutationExecutor:
                 result_json={"calendar_id": calendar_id},
                 error="event must not be empty",
             )
-        response = execute_calendar_request(
-            lambda: service.events()
-            .insert(calendarId=calendar_id, body=dict(event), sendUpdates=send_updates)
-            .execute()
-        )
+        body = dict(event)
+        if mutation_id:
+            # The same id on every attempt: Google answers 409 to a second one.
+            body["id"] = _mutation_event_id(mutation_id)
+
+        def find() -> dict[str, Any] | None:
+            if not mutation_id:
+                return None
+            return dict(service.events().get(calendarId=calendar_id, eventId=body["id"]).execute())
+
+        try:
+            response = send_once_or_find(
+                lambda: service.events().insert(calendarId=calendar_id, body=body, sendUpdates=send_updates), find
+            )
+        except HttpError as exc:
+            if not mutation_id or exc.resp.status != 409:
+                raise
+            try:
+                response = self._get_event(service=service, calendar_id=calendar_id, event_id=body["id"])
+            except Exception:  # noqa: BLE001 - the 409 already says the event exists
+                response = {"id": body["id"]}
+        except WriteOutcomeUnknown as exc:
+            return CalendarMutationResult(
+                status="failed_terminal",
+                result_json={"calendar_id": calendar_id, "event_id": body.get("id", "")},
+                error=unknown_outcome_error("calendar event", exc, sent=_emails_guests(send_updates, event)),
+            )
         return CalendarMutationResult(
             status="succeeded",
             result_json={
@@ -145,16 +173,31 @@ class CalendarMutationExecutor:
             )
         live = self._get_event(service=service, calendar_id=calendar_id, event_id=event_id)
         _raise_if_stale(event_id=event_id, expected_etag=expected_etag, live=live)
-        response = execute_calendar_request(
-            lambda: service.events()
-            .patch(
-                calendarId=calendar_id,
-                eventId=event_id,
-                body=dict(patch),
-                sendUpdates=send_updates,
+
+        def build_request():
+            return service.events().patch(
+                calendarId=calendar_id, eventId=event_id, body=dict(patch), sendUpdates=send_updates
             )
-            .execute()
-        )
+
+        def find() -> dict[str, Any] | None:
+            now = dict(service.events().get(calendarId=calendar_id, eventId=event_id).execute())
+            changed = now.get("etag") != live.get("etag")
+            return now if changed and _reflects(patch, now) else None
+
+        if send_updates == "none":
+            response = execute_calendar_request(lambda: build_request().execute())
+        else:
+            # Every repeat would email the guests again.
+            try:
+                response = send_once_or_find(build_request, find)
+            except WriteOutcomeUnknown as exc:
+                return CalendarMutationResult(
+                    status="failed_terminal",
+                    result_json={"calendar_id": calendar_id, "event_id": event_id},
+                    error=unknown_outcome_error(
+                        "calendar update", exc, sent=_emails_guests(send_updates, live, patch)
+                    ),
+                )
         return CalendarMutationResult(
             status="succeeded",
             result_json={
@@ -184,11 +227,30 @@ class CalendarMutationExecutor:
             )
         live = self._get_event(service=service, calendar_id=calendar_id, event_id=event_id)
         _raise_if_stale(event_id=event_id, expected_etag=expected_etag, live=live)
-        execute_calendar_request(
-            lambda: service.events()
-            .delete(calendarId=calendar_id, eventId=event_id, sendUpdates=send_updates)
-            .execute()
-        )
+
+        def build_request():
+            return service.events().delete(calendarId=calendar_id, eventId=event_id, sendUpdates=send_updates)
+
+        def find() -> dict[str, Any] | None:
+            try:
+                now = dict(service.events().get(calendarId=calendar_id, eventId=event_id).execute())
+            except HttpError as exc:
+                if exc.resp.status in {404, 410}:
+                    return {}
+                raise
+            return now if now.get("status") == "cancelled" else None
+
+        if send_updates == "none":
+            execute_calendar_request(lambda: build_request().execute())
+        else:
+            try:
+                send_once_or_find(build_request, find)
+            except WriteOutcomeUnknown as exc:
+                return CalendarMutationResult(
+                    status="failed_terminal",
+                    result_json={"calendar_id": calendar_id, "event_id": event_id},
+                    error=unknown_outcome_error("cancellation", exc, sent=_emails_guests(send_updates, live)),
+                )
         return CalendarMutationResult(
             status="succeeded",
             result_json={
@@ -242,6 +304,49 @@ def calendar_mutation_failure_status(exc: Exception) -> str:
 
 def _mapping(value: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
+
+
+def _mutation_event_id(mutation_id: str) -> str:
+    """The event id one mutation always creates. Hex is inside Google's a-v and 0-9."""
+    return sha256(f"{CALENDAR_CREATE_EVENT_OPERATION}:{mutation_id}".encode()).hexdigest()
+
+
+def _emails_guests(send_updates: str, *events: Mapping[str, Any]) -> bool:
+    return send_updates != "none" and any(event.get("attendees") for event in events)
+
+
+def _reflects(wanted: Any, held: Any) -> bool:
+    """Whether an event Google holds shows what a patch asked for.
+
+    Google answers with more than it was sent (a guest's response, a time's offset),
+    so this asks only that everything wanted is there.
+    """
+    if wanted is None:
+        return held is None
+    if isinstance(wanted, Mapping):
+        if not isinstance(held, Mapping):
+            return not any(value is not None for value in wanted.values()) and held is None
+        if wanted.get("dateTime") and held.get("dateTime"):
+            return _instant(wanted) == _instant(held)
+        return all(_reflects(value, held.get(key)) for key, value in wanted.items())
+    if isinstance(wanted, list):
+        if not wanted:
+            return not held
+        return (
+            isinstance(held, list)
+            and len(held) == len(wanted)
+            and all(any(_reflects(item, other) for other in held) for item in wanted)
+        )
+    if isinstance(wanted, str) and isinstance(held, str) and "@" in wanted:
+        return wanted.casefold() == held.casefold()
+    return wanted == held
+
+
+def _instant(when: Mapping[str, Any]) -> datetime:
+    parsed = datetime.fromisoformat(str(when["dateTime"]))
+    if parsed.tzinfo is None and when.get("timeZone"):
+        parsed = parsed.replace(tzinfo=ZoneInfo(str(when["timeZone"])))
+    return parsed
 
 
 def _send_updates(value: Any) -> str:

@@ -8,6 +8,7 @@ from email.headerregistry import Address
 from email.message import EmailMessage
 from email.parser import BytesParser
 from email.utils import getaddresses, parseaddr
+from hashlib import sha256
 import re
 import ssl
 from typing import Any
@@ -24,6 +25,7 @@ from personal_data_warehouse.gmail_settings_mutations import (
 )
 from personal_data_warehouse.gmail_sync import execute_gmail_request
 from personal_data_warehouse.google_auth import load_google_credentials
+from personal_data_warehouse.google_write_once import WriteOutcomeUnknown, send_once_or_find, unknown_outcome_error
 
 
 GMAIL_ARCHIVE_OPERATION = "gmail.archive_threads"
@@ -309,15 +311,27 @@ class GmailMutationExecutor:
                 )
                 thread_id = str(original.get("threadId") or "")
                 forwarded_parts = forwarded_attachment_parts(_decode_gmail_raw(original.get("raw")))
-            raw = build_email_raw(account=account, message=message, forwarded_parts=forwarded_parts)
+            message_id = _mutation_message_id(mutation_id=str(mutation.get("id") or ""), account=account)
+            raw = build_email_raw(
+                account=account, message=message, forwarded_parts=forwarded_parts, message_id=message_id
+            )
             gmail_message: dict[str, Any] = {"raw": raw}
             if thread_id:
                 gmail_message["threadId"] = thread_id
             forward_result = {"forwarded_message_id": forward_message_id} if forward_message_id else {}
 
+            def find(collection: str) -> dict[str, Any] | None:
+                # gmail.compose sends but cannot search, so this asks for more.
+                reader = self._service(account=account, operation=GMAIL_SEND_EMAIL_OPERATION, reads_mail=True)
+                resource = getattr(reader.users(), collection)()
+                query = f"rfc822msgid:{message_id.strip('<>')}"
+                matches = resource.list(userId="me", q=query, includeSpamTrash=True).execute().get(collection)
+                return matches[0] if message_id and matches else None
+
             if delivery_mode == "draft":
-                response = execute_gmail_request(
-                    lambda: service.users().drafts().create(userId="me", body={"message": gmail_message}).execute()
+                response = send_once_or_find(
+                    lambda: service.users().drafts().create(userId="me", body={"message": gmail_message}),
+                    lambda: find("drafts"),
                 )
                 draft_message = _mapping(response.get("message"))
                 return GmailMutationResult(
@@ -331,8 +345,9 @@ class GmailMutationExecutor:
                         "response": response,
                     },
                 )
-            response = execute_gmail_request(
-                lambda: service.users().messages().send(userId="me", body=gmail_message).execute()
+            response = send_once_or_find(
+                lambda: service.users().messages().send(userId="me", body=gmail_message),
+                lambda: find("messages"),
             )
             return GmailMutationResult(
                 status="succeeded",
@@ -343,6 +358,13 @@ class GmailMutationExecutor:
                     **forward_result,
                     "response": response,
                 },
+            )
+        except WriteOutcomeUnknown as exc:
+            sent = delivery_mode == "send"
+            return GmailMutationResult(
+                status="failed_terminal",
+                result_json={"delivery_mode": delivery_mode},
+                error=unknown_outcome_error("email" if sent else "draft", exc, sent=sent),
             )
         except Exception as exc:
             return GmailMutationResult(
@@ -627,11 +649,20 @@ def _chunks(values: list[str], size: int):
         yield values[index : index + size]
 
 
+def _mutation_message_id(*, mutation_id: str, account: str) -> str:
+    """The Message-ID one mutation's email always carries, so a lost send can be found."""
+    if not mutation_id:
+        return ""
+    digest = sha256(f"{GMAIL_SEND_EMAIL_OPERATION}:{mutation_id}".encode()).hexdigest()
+    return f"<pdw-{digest[:32]}@{account.rpartition('@')[2]}>"
+
+
 def build_email_raw(
     *,
     account: str,
     message: Mapping[str, Any],
     forwarded_parts: list[EmailMessage] | None = None,
+    message_id: str = "",
 ) -> str:
     recipients = {
         "To": _recipient_addresses(message.get("to")),
@@ -654,6 +685,8 @@ def build_email_raw(
         if values:
             email[header] = _format_address_header(values)
     email["Subject"] = subject
+    if message_id:
+        email["Message-ID"] = message_id
     in_reply_to = str(message.get("in_reply_to") or "").strip()
     if in_reply_to:
         email["In-Reply-To"] = in_reply_to

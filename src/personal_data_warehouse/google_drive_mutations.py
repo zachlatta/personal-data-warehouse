@@ -1,7 +1,8 @@
 """Google Drive writes through the existing human-approved mutation queue.
 
-Creates and sharing notifications are never automatically replayed after an
-uncertain response. Stale executing claims are deliberately not reclaimable.
+No write is replayed after an uncertain response (google_write_once): a create is looked
+up by the mutation id it carries, anything else ends for a person to check. Stale
+executing claims are deliberately not reclaimable.
 """
 
 from __future__ import annotations
@@ -24,10 +25,12 @@ from googleapiclient.http import MediaIoBaseUpload
 
 from personal_data_warehouse.calendar_mutations import calendar_mutation_failure_status
 from personal_data_warehouse.config import Settings
+from personal_data_warehouse.google_write_once import WriteOutcomeUnknown, send_once, send_once_or_find
 from personal_data_warehouse.objectstore.google_drive import build_google_drive_service
 
 
 GOOGLE_DRIVE_PROVIDER = "google_drive"
+CREATED_FIELDS = "id,name,mimeType,webViewLink,parents,size"
 GOOGLE_DRIVE_UPLOAD_FILE_OPERATION = "google_drive.upload_file"
 GOOGLE_DRIVE_CREATE_FOLDER_OPERATION = "google_drive.create_folder"
 GOOGLE_DRIVE_ADD_PERMISSION_OPERATION = "google_drive.add_permission"
@@ -165,10 +168,11 @@ class GoogleDriveMutationExecutor:
                 if len(data) != p["size_bytes"] or sha256(data).hexdigest() != p["sha256"]:
                     raise ValueError("staged upload differs from approved bytes")
             service = self.service_factory(mutation["account"])
+            parent = {}
             if "parent_id" in p:
                 parent = (
                     service.files()
-                    .get(fileId=p["parent_id"], fields="id,mimeType,trashed", supportsAllDrives=True)
+                    .get(fileId=p["parent_id"], fields="id,mimeType,trashed,driveId", supportsAllDrives=True)
                     .execute()
                 )
                 if parent.get("trashed") or parent.get("mimeType") != "application/vnd.google-apps.folder":
@@ -180,14 +184,17 @@ class GoogleDriveMutationExecutor:
                     "mimeType": p.get("mime_type", "application/vnd.google-apps.folder"),
                     "appProperties": {"pdw_mutation_id": mutation["id"]},
                 }
-                args = dict(body=body, fields="id,name,mimeType,webViewLink,parents,size", supportsAllDrives=True)
+                args = dict(body=body, fields=CREATED_FIELDS, supportsAllDrives=True)
                 if data is not None:
                     args["media_body"] = MediaIoBaseUpload(BytesIO(data), mimetype=p["mime_type"], resumable=False)
                 writing = True
                 # An interrupted sharing step retains the already-created folder
                 # in result_json; a credential repair never creates a second one.
                 if not result.get("id"):
-                    result = service.files().create(**args).execute(num_retries=0)
+                    result = send_once_or_find(
+                        lambda: service.files().create(**args),
+                        lambda: _created_item(service, mutation["id"], parent.get("driveId")),
+                    )
                 if op == GOOGLE_DRIVE_CREATE_FOLDER_OPERATION:
                     completed = result.setdefault("initial_permissions", [])
                     for permission in p.get("initial_permissions", [])[len(completed) :]:
@@ -218,17 +225,21 @@ class GoogleDriveMutationExecutor:
                     raise ValueError("inherited permissions must be changed on their parent")
                 writing = True
                 if op == GOOGLE_DRIVE_UPDATE_PERMISSION_OPERATION:
-                    result = (
-                        service.permissions()
-                        .update(**args, body={"role": p["role"]}, fields="id,type,role,emailAddress,domain")
-                        .execute(num_retries=0)
+                    result = send_once(
+                        lambda: service.permissions().update(
+                            **args, body={"role": p["role"]}, fields="id,type,role,emailAddress,domain"
+                        )
                     )
                 else:
-                    service.permissions().delete(**args).execute(num_retries=0)
+                    send_once(lambda: service.permissions().delete(**args))
                     result = {"removed_permission_id": p["permission_id"]}
             # The durable result is recorded by the queue before any cleanup.
             # Expiry also handles rejected/withdrawn proposals and abandoned puts.
             return DriveMutationResult("succeeded", dict(result or {}))
+        except WriteOutcomeUnknown:
+            return DriveMutationResult(
+                "failed_terminal", result, "Drive may have applied the change; check Drive before proposing again"
+            )
         except Exception as exc:
             if not writing:
                 if isinstance(
@@ -249,10 +260,6 @@ class GoogleDriveMutationExecutor:
                         "failed_retryable", {}, "upload staging failed before any Drive write; retrying"
                     )
             status = calendar_mutation_failure_status(exc)
-            if writing and status == "failed_retryable":
-                return DriveMutationResult(
-                    "failed_terminal", result, "Drive may have applied the change; check Drive before proposing again"
-                )
             # Do not include provider errors: they can contain upload bytes or tokens.
             return DriveMutationResult(
                 status,
@@ -268,14 +275,29 @@ class GoogleDriveMutationExecutor:
         for key, api_key in (("email_address", "emailAddress"), ("domain", "domain")):
             if key in p:
                 body[api_key] = p[key]
-        return (
-            service.permissions()
-            .create(
+        return send_once(
+            lambda: service.permissions().create(
                 fileId=file_id,
                 body=body,
                 sendNotificationEmail=p["send_notification_email"],
                 supportsAllDrives=True,
                 fields="id,type,role,emailAddress,domain",
             )
-            .execute(num_retries=0)
         )
+
+
+def _created_item(service, mutation_id, drive_id):
+    """The file or folder a create left behind, by the mutation id it carries."""
+    where = {"corpora": "drive", "driveId": drive_id} if drive_id else {}
+    listed = (
+        service.files()
+        .list(
+            q=f"appProperties has {{ key='pdw_mutation_id' and value='{mutation_id}' }} and trashed = false",
+            fields=f"files({CREATED_FIELDS})",
+            supportsAllDrives=True,
+            includeItemsFromAllDrives=True,
+            **where,
+        )
+        .execute()
+    )
+    return next(iter(listed.get("files") or []), None)

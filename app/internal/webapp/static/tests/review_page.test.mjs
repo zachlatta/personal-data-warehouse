@@ -100,6 +100,30 @@ test("a request that cannot be drawn in full offers no way to approve it", async
   }
 });
 
+// A write whose answer was lost ends failed_terminal, and the error is the only
+// place that says Google may have done it.
+const lost = (id, provider, operation, words, rest = {}) => ({
+  id, provider, operation, status: "failed_terminal", account: "user@example.com", payload: {}, preview: {},
+  error: "The example " + words + ": Google's answer was lost.", ...rest,
+});
+const contact = { op: "create_contact", person: { names: [{ givenName: "Example" }] } };
+for (const mutation of [
+  lost("send", "gmail", "gmail.send_email", "may have been sent", { email: { delivery_mode: "send", message: { to: ["guest-one@example.com"], subject: "Example" } } }),
+  lost("draft", "gmail", "gmail.send_email", "may have applied", { email: { delivery_mode: "draft", message: { to: ["guest-one@example.com"], subject: "Example" } } }),
+  lost("event", "google_calendar", "calendar.create_event", "may have been sent", { payload: { event }, preview: { event } }),
+  lost("update", "google_calendar", "calendar.update_event", "may have been sent", { payload: { patch: { summary: "New" } }, preview: { event } }),
+  lost("contact", "google_people", "contacts.batch_mutation", "may have applied", { payload: { operations: [contact] }, preview: { operations: [contact] } }),
+  lost("folder", "google_drive", "google_drive.create_folder", "may have applied", { payload: { name: "Example", parent_id: "parent" } }),
+]) {
+  test("a lost answer is told on the page: " + mutation.id, async () => {
+    const id = "lost-" + mutation.id;
+    const request = { id, status: "failed", title: "Example", mutation_count: 1, pending_mutation_count: 0, mutations: [mutation] };
+    const { container, view } = open({ params: { id }, ahead: Promise.resolve(request) });
+    await view.ready;
+    assert.equal(container.all((el) => /(^| )bad( |$)/.test(el.className) && el.textContent === mutation.error).length, 1);
+  });
+}
+
 const files = [
   { filename: "one.txt", content_type: "text/plain", size_bytes: 3 },
   { filename: "two.txt", content_type: "text/plain", size_bytes: 3 },

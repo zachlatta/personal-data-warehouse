@@ -12,9 +12,12 @@ from googleapiclient.errors import HttpError
 from personal_data_warehouse.config import ContactGoogleAccount, Settings
 from personal_data_warehouse.contacts_sync import CONTACT_PERSON_FIELDS, execute_contacts_request
 from personal_data_warehouse.google_auth import load_google_credentials
+from personal_data_warehouse.google_write_once import WriteOutcomeUnknown, send_once_or_find, unknown_outcome_error
 
 
 GOOGLE_CONTACTS_BATCH_MUTATION_OPERATION = "contacts.batch_mutation"
+# The clientData key (kept by Google, shown nowhere) that names the mutation a contact came from.
+CONTACT_MUTATION_MARKER_KEY = "pdw_mutation_id"
 
 
 @dataclass(frozen=True)
@@ -49,16 +52,27 @@ class GoogleContactMutationExecutor:
         if not operations:
             return ContactMutationResult(status="failed_terminal", result_json={}, error="missing operations")
 
-        operation_results: list[dict[str, Any]] = []
+        # A batch that failed part way keeps what it did, and goes on from there:
+        # running a create again would make a second contact.
+        operation_results = _operations(_mapping(mutation.get("result_json")).get("operation_results"))
+        mutation_id = str(mutation.get("id") or "")
         try:
             service = self._service_factory(account)
-            for index, operation in enumerate(operations):
-                result = self._execute_operation(service=service, operation=operation)
+            for index, operation in list(enumerate(operations))[len(operation_results) :]:
+                result = self._execute_operation(
+                    service=service, operation=operation, marker=f"{mutation_id}:{index}" if mutation_id else ""
+                )
                 result["op_index"] = index
                 operation_results.append(result)
             return ContactMutationResult(
                 status="succeeded",
                 result_json={"operation_results": operation_results},
+            )
+        except WriteOutcomeUnknown as exc:
+            return ContactMutationResult(
+                status="failed_terminal",
+                result_json={"operation_results": operation_results},
+                error=unknown_outcome_error("new contact", exc),
             )
         except Exception as exc:
             return ContactMutationResult(
@@ -67,17 +81,19 @@ class GoogleContactMutationExecutor:
                 error=str(exc),
             )
 
-    def _execute_operation(self, *, service, operation: Mapping[str, Any]) -> dict[str, Any]:
+    def _execute_operation(self, *, service, operation: Mapping[str, Any], marker: str) -> dict[str, Any]:
         op = str(operation.get("op") or "")
         client_op_id = str(operation.get("client_op_id") or "")
         if op == "create_contact":
             person = _mapping(operation.get("person"))
             if not person:
                 raise ValueError("create_contact must include person")
-            response = execute_contacts_request(
-                lambda: service.people()
-                .createContact(body=person, personFields=CONTACT_PERSON_FIELDS)
-                .execute()
+            if marker:
+                entry = {"key": CONTACT_MUTATION_MARKER_KEY, "value": marker}
+                person["clientData"] = [*(person.get("clientData") or []), entry]
+            response = send_once_or_find(
+                lambda: service.people().createContact(body=person, personFields=CONTACT_PERSON_FIELDS),
+                lambda: _created_contact(service=service, marker=marker),
             )
             return {
                 "op": op,
@@ -164,6 +180,33 @@ class GoogleContactMutationExecutor:
             .execute()
         )
         return dict(response)
+
+
+def _created_contact(*, service, marker: str) -> dict[str, Any] | None:
+    """The contact a create left behind, by its marker; People has no search for it."""
+    page: dict[str, Any] = {}
+    while marker:
+        response = (
+            service.people()
+            .connections()
+            .list(
+                resourceName="people/me",
+                pageSize=1000,
+                personFields=f"{CONTACT_PERSON_FIELDS},clientData",
+                sources=["READ_SOURCE_TYPE_CONTACT"],
+                sortOrder="LAST_MODIFIED_DESCENDING",
+                **page,
+            )
+            .execute()
+        )
+        for person in response.get("connections") or []:
+            for entry in person.get("clientData") or []:
+                if (entry.get("key"), entry.get("value")) == (CONTACT_MUTATION_MARKER_KEY, marker):
+                    return dict(person)
+        if not response.get("nextPageToken"):
+            break
+        page = {"pageToken": response["nextPageToken"]}
+    return None
 
 
 def build_google_people_mutation_service(*, account: str, settings: Settings):

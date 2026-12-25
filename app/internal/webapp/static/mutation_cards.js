@@ -153,6 +153,7 @@ function renderContactGroup(group) {
   const article = h("article", "mut contacts");
   article.appendChild(mutationHead("Contacts", V.contactMutationGroupTitle(operations.length), V.gmailMutationGroupStatus(group.status, group.mutations.length)));
   article.appendChild(h("p", "mmeta m", "contacts.batch_mutation for " + group.account));
+  for (const mutation of group.mutations) if (mutation.error) article.appendChild(h("p", "bad", mutation.error));
   const list = h("div", "contact-ops");
   operations.forEach((view) => list.appendChild(renderContactOperation(view)));
   article.appendChild(list);
@@ -192,6 +193,7 @@ function renderCalendar(mutation) {
   const body = h("div", "cal-body");
   body.appendChild(h("h3", "cal-title", V.calendarTitle(mutation, preview, operation, verb)));
   if (V.trimStr(mutation.reason)) body.appendChild(h("p", "mreason", mutation.reason.trim()));
+  if (mutation.error) body.appendChild(h("p", "bad", mutation.error));
 
   const when = V.calendarWhen(preview);
   if (when) {

@@ -56,8 +56,10 @@ authoritative when this list and it disagree.
   requests still deduplicate. An expired pending proposal is withdrawn atomically.
   A reviewer-edited expired proposal needs explicit replacement with its revision.
   S3 connectivity failures before any Drive write retry; missing bytes report
-  "staged bytes expired; propose again". A write with an uncertain response
-  fails for inspection, so check Drive before proposing again.
+  "staged bytes expired; propose again".
+- **Google's answer got lost:** an email, draft, calendar event, contact or Drive item is
+  sent once. PDW then looks for it: found is `succeeded`, else `failed_terminal` with "may
+  have been sent" or "may have applied". Check Google before proposing it again.
 
 - **A batch is reviewed as the thing it is about**, so propose one request per intent
   (one archive batch, one reply) rather than many single-item requests, and give each
