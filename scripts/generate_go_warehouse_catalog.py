@@ -175,14 +175,34 @@ def render() -> str:
     lines.append("// agents type for it and the real columns holding the same fact, best first.")
     lines.append("// The SQL surfaces correct a statement with these and say so.")
     lines.append("var ColumnSynonyms = map[string]map[string][]string{")
-    for logical_id, names in sorted(CATALOG.column_synonyms.items()):
+    shared = CATALOG.shared_column_synonyms
+
+    def block(logical_id: str) -> list[str]:
+        return [
+            f"\t\t{go_string(wrong)}: {{{', '.join(go_string(column) for column in real)}}},"
+            for wrong, real in sorted(CATALOG.column_synonyms[logical_id].items())
+        ]
+
+    def block_name(logical_id: str) -> str:
+        return "".join(["columnSynonymsOf", *(word.capitalize() for word in logical_id.split("_"))])
+
+    for logical_id in sorted(CATALOG.column_synonyms):
         obj = CATALOG.object(logical_id)
-        lines.append(f"\t{go_string(f'{obj.schema}.{obj.name}')}: {{")
-        for wrong, real in sorted(names.items()):
-            lines.append(f"\t\t{go_string(wrong)}: {{{', '.join(go_string(column) for column in real)}}},")
-        lines.append("\t},")
+        name = go_string(f"{obj.schema}.{obj.name}")
+        owner = shared.get(logical_id, logical_id)
+        if owner in shared.values():
+            lines.append(f"\t{name}: {block_name(owner)},")
+        else:
+            lines.extend([f"\t{name}: {{", *block(logical_id), "\t},"])
     lines.append("}")
     lines.append("")
+
+    for owner in sorted(set(shared.values())):
+        obj = CATALOG.object(owner)
+        lines.append(f"// {block_name(owner)} is the one block {obj.schema}.{obj.name} and the")
+        lines.append("// relations with the same columns share.")
+        lines.append(f"var {block_name(owner)} = map[string][]string{{")
+        lines.extend([*block(owner), "}", ""])
 
     return "\n".join(lines)
 

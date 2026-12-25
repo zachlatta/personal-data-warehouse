@@ -66,6 +66,11 @@ def test_every_base_ai_conversation_events_table_shares_marts_synonyms() -> None
         )
 
 
+def test_the_base_ai_conversation_events_tables_share_one_written_block() -> None:
+    owners = {CATALOG.shared_column_synonyms.get(logical_id) for logical_id in _AI_CONVERSATION_EVENT_TABLES}
+    assert owners == {"ai_conversation_events"}
+
+
 def test_no_warehouse_relation_has_both_synced_at_and_ingested_at(warehouse: PostgresWarehouse) -> None:  # noqa: F811
     _provision_everything(warehouse)
     rows = warehouse._query(
