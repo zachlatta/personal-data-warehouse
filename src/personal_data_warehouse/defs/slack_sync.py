@@ -458,8 +458,8 @@ def run_slack_thread_backfill_sync(*, settings, warehouse, logger) -> list[Slack
     # (SlackSyncRunner._sync_account_short_threads).
     #
     # The limit bounds threads AND conversations.replies calls, so a run is at
-    # most 100 calls however long its threads are: 20 a minute, half or less of
-    # what Slack allows the method.
+    # most 100 calls however long its threads are (retries of a transient failure
+    # aside): 20 a minute, half or less of what Slack allows the method.
     limit = _int_env("SLACK_ASSET_THREAD_BACKFILL_LIMIT", 100)
     return SlackSyncRunner(
         settings=settings,

@@ -302,8 +302,6 @@ THREAD_BACKFILL_RECENT_WINDOW = timedelta(days=30)
 # bound is on parents read, so a run costs the same however few are short.
 THREAD_BACKFILL_SCAN_ROWS = 50_000
 THREAD_BACKFILL_SCAN_PAGES = 4
-
-
 #: Written as the cursor of a walk that starts at the newest parent. The upsert
 #: keeps the stored cursor when given an empty one, so '' cannot rewind a walk.
 THREAD_BACKFILL_WALK_START = "|"
@@ -3350,7 +3348,7 @@ def main() -> None:
     parser.add_argument(
         "--skip-completed-threads",
         action="store_true",
-        help="Skip thread parents already marked ok in slack_sync_state",
+        help="Skip threads already read in full for their parent's current reply counts",
     )
     parser.add_argument("--thread-order", choices=["recent", "reply_count", "oldest"], default="recent")
     parser.add_argument("--thread-limit", type=int, help="Maximum known thread parents to process")

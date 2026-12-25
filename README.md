@@ -763,12 +763,14 @@ capped page of active conversation metadata at a time. `slack_workspace_user_syn
 refreshes the full Slack user list outside the more frequent metadata path. It runs at minute 11
 and retries lock contention, so it does not silently report success while another Slack stage holds
 the shared sync lock.
-`slack_workspace_thread_sync_every_five_minutes` backfills `conversations.replies` for known
-thread parents. It defaults to one thread per run and only revisits completed threads when the
-parent's `latest_reply_ts` has advanced beyond the stored thread cursor, so it remains gentle on
-Slack's thread API rate limits. Threads that already produced Slack API errors are skipped by the
-scheduled pass so one inaccessible thread does not block the backlog. Configure it with
-`SLACK_ASSET_THREAD_LIMIT`, `SLACK_ASSET_THREAD_SINCE_DAYS`, and `SLACK_ASSET_THREAD_ORDER`.
+`slack_workspace_thread_sync_every_five_minutes` backfills `conversations.replies` for
+recent thread parents. It defaults to 25 threads per run and revisits a thread it has read in full
+only when the parent's reply count or latest reply changes, so it remains gentle on Slack's thread
+API rate limits. Threads Slack says are gone are skipped; other errors are retried. Configure it
+with `SLACK_ASSET_THREAD_LIMIT`, `SLACK_ASSET_THREAD_SINCE_DAYS`, and `SLACK_ASSET_THREAD_ORDER`.
+`slack_workspace_thread_backfill_sync_every_five_minutes` completes threads of any age that hold
+fewer replies than their parent counts, within `SLACK_ASSET_THREAD_BACKFILL_LIMIT` calls per run;
+see [Threads stored in part](docs/agents/slack.md#threads-stored-in-part).
 `slack_workspace_read_state_sync_every_five_minutes` refreshes `conversations.info` for a small
 set of recently active account-relevant conversations, including DMs, group DMs, and member
 channels, staggered two minutes after the thread schedule. This updates user-specific fields such

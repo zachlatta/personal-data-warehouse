@@ -98,7 +98,6 @@ rate-limit sleep budget and the 30-minute lock wait). A walk that reaches the en
 `object_type = 'user_list_pass'`, which is the run heartbeat of the `slack_users`
 pipeline on `/pipelines`: it reads `late` after four days without a finished pass.
 
-
 ## Threads stored in part
 
 **Holding some of a thread's replies proves nothing about the rest.**
@@ -138,12 +137,14 @@ What keeps it from asking forever:
   fetch again any reply up to the cursor, so an edit or a reaction made there after the
   freshness pass stopped polling the thread is not picked up.
 - **A dead conversation costs one call**: the refusal is recorded on the conversation, and
-  holds for as long as it is archived. A deleted parent is `gone`. A transient error is
-  retried once in place, then left for the next walk so it cannot hold up older threads.
+  holds for as long as it is archived. A deleted parent is `gone`. A transient error
+  holds the walk at that thread for one retry on the next run; if it fails again it is left
+  for the next walk, so it cannot hold up older threads.
 
 **The rate budget.** A run makes at most `SLACK_ASSET_THREAD_BACKFILL_LIMIT` (100)
-`conversations.replies` calls, whatever the length of the threads, and stops at the first
-429 rather than sleeping: the freshness pass uses the same method for new threads.
+`conversations.replies` calls, whatever the length of the threads (retries of a transient
+failure are not counted), and stops at the first 429 rather than sleeping: the freshness
+pass uses the same method for new threads.
 
 **The walk stores no file rows.** A row in `base_slack.files` makes the image fingerprint job
 fetch that file, and old Slack files need no copy. The metadata stays in the message's

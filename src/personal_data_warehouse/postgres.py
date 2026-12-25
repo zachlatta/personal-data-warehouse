@@ -208,8 +208,8 @@ from personal_data_warehouse.schema import (
     SLACK_MESSAGE_COLUMNS,
     SLACK_REACTION_COLUMNS,
     SLACK_SYNC_STATE_COLUMNS,
-    SLACK_THREAD_SETTLED_COLUMNS,
     SLACK_TEAM_COLUMNS,
+    SLACK_THREAD_SETTLED_COLUMNS,
     SEARCH_CHUNK_COLUMNS,
     SEARCH_CHUNK_EMBEDDING_COLUMNS,
     SEARCH_HEALTH_COLUMNS,
@@ -2641,10 +2641,10 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "WHERE is_deleted = 0 AND is_thread_reply = 0 AND reply_count > 0",
     ),
     IndexSpec(
-        # The missing-replies anti-join needs only live reply rows.  Probing the
+        # Counting a thread's stored replies needs only live reply rows.  Probing the
         # former all-message thread index pulled a multi-gigabyte index into
         # cache while the historical walk was running; this small partial
-        # index makes the anti-join index-only instead.
+        # index makes the count index-only instead.
         "slack_messages_thread_replies_live_idx",
         "slack_messages",
         "CREATE INDEX CONCURRENTLY IF NOT EXISTS slack_messages_thread_replies_live_idx "
