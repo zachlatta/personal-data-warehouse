@@ -58,7 +58,7 @@ func (s *Service) Tools(ctx context.Context) ([]tool.Tool, error) {
 
 // Snapshot is the tools and MCP Apps views (ui:// resources) of every
 // connection the caller in ctx is allowed, and those connections that have no
-// tools, from one read of the store.
+// tools for the model, from one read of the store.
 func (s *Service) Snapshot(ctx context.Context) ([]tool.Tool, []mcpapps.Resource, []tool.ToollessConnection, error) {
 	records, err := s.store.List(ctx)
 	if err != nil {
@@ -72,10 +72,15 @@ func (s *Service) Snapshot(ctx context.Context) ([]tool.Tool, []mcpapps.Resource
 		if !allowed(ctx, c) {
 			continue
 		}
+		forModel := 0
 		for _, def := range c.Tools {
-			result = append(result, &proxyTool{service: s, connection: c.Name, url: c.URL, generation: c.Generation, definition: def})
+			t := &proxyTool{service: s, connection: c.Name, url: c.URL, generation: c.Generation, definition: def}
+			result = append(result, t)
+			if !mcpapps.CardOnly(t) {
+				forModel++
+			}
 		}
-		if len(c.Tools) == 0 {
+		if forModel == 0 {
 			toolless = append(toolless, toollessConnection(c))
 		}
 		views = append(views, s.uiResources(c)...)
@@ -83,14 +88,17 @@ func (s *Service) Snapshot(ctx context.Context) ([]tool.Tool, []mcpapps.Resource
 	return result, views, toolless, nil
 }
 
-// toollessConnection says why a connection offers no tools: its stored cause,
-// and whether PDW has any credential for it.
+// toollessConnection says why a connection offers the model no tools: its
+// stored cause, and whether PDW has any credential for it.
 func toollessConnection(c *record) tool.ToollessConnection {
 	out := tool.ToollessConnection{Name: c.Name, Status: c.Status}
 	if out.Status == "" {
 		out.Status = "not_connected"
 	}
 	switch {
+	case c.Status == statusConnected && len(c.Tools) > 0:
+		out.Reason = "every tool its server lists is for its card only"
+		return out
 	case c.Status == statusConnected:
 		out.Reason = "its server lists no tools"
 		return out
@@ -341,18 +349,33 @@ func (t *proxyTool) InputSchema() (*jsonschema.Schema, error) {
 // names the budget, rather than Cloudflare's bare one.
 var upstreamCallBudget = 60 * time.Second
 
+// Invoke answers the model: it refuses a tool that is for the card only, and
+// the result carries no _meta but ui (modelResult). RegisterMCP, whose caller
+// is the host that keeps both from the model, uses call instead.
 func (t *proxyTool) Invoke(ctx context.Context, input json.RawMessage) (any, bool, error) {
+	if mcpapps.CardOnly(t) {
+		return nil, true, &tool.InvalidInputError{Message: mcpapps.CardOnlyMessage(t.Name())}
+	}
+	result, err := t.call(ctx, input)
+	if err != nil {
+		return nil, true, err
+	}
+	return modelResult(result), result.IsError, nil
+}
+
+// call returns the upstream's result whole, _meta included.
+func (t *proxyTool) call(ctx context.Context, input json.RawMessage) (*mcp.CallToolResult, error) {
 	if len(input) == 0 {
 		input = json.RawMessage(`{}`)
 	}
 	var object map[string]json.RawMessage
 	if err := json.Unmarshal(input, &object); err != nil || object == nil {
-		return nil, true, &tool.InvalidInputError{Message: "tool arguments must be a JSON object"}
+		return nil, &tool.InvalidInputError{Message: "tool arguments must be a JSON object"}
 	}
 	// Answered from the cached schema, without a connection or a call: an
 	// argument the tool's closed schema does not list cannot succeed upstream.
 	if message := unknownArguments(t.Name(), t.definition.InputSchema, object); message != "" {
-		return nil, true, &tool.InvalidInputError{Message: message}
+		return nil, &tool.InvalidInputError{Message: message}
 	}
 	ctx, cancel := context.WithTimeout(ctx, upstreamCallBudget)
 	defer cancel()
@@ -368,13 +391,13 @@ func (t *proxyTool) Invoke(ctx context.Context, input json.RawMessage) (any, boo
 		return errUnavailable
 	})
 	if err != nil {
-		return nil, true, err
+		return nil, err
 	}
 	params := &mcp.CallToolParams{Name: t.definition.Name, Arguments: input}
 	session, reused, release, err := t.service.pool.get(ctx, c, client)
 	if err != nil {
 		t.service.status(ctx, c, "connection_failed", err)
-		return nil, true, err
+		return nil, err
 	}
 	result, err := session.CallTool(ctx, params)
 	release(err != nil)
@@ -385,7 +408,7 @@ func (t *proxyTool) Invoke(ctx context.Context, input json.RawMessage) (any, boo
 		session, _, release, err = t.service.pool.get(ctx, c, client)
 		if err != nil {
 			t.service.status(ctx, c, "connection_failed", err)
-			return nil, true, err
+			return nil, err
 		}
 		result, err = session.CallTool(ctx, params)
 		release(err != nil)
@@ -393,14 +416,14 @@ func (t *proxyTool) Invoke(ctx context.Context, input json.RawMessage) (any, boo
 	if err != nil {
 		t.service.status(ctx, c, "call_failed", nil)
 		readOnly := t.definition.Annotations != nil && t.definition.Annotations.ReadOnlyHint
-		return nil, true, upstreamFailure(ctx, t.connection, t.definition.Name, readOnly, c.Token.AccessToken, err)
+		return nil, upstreamFailure(ctx, t.connection, t.definition.Name, readOnly, c.Token.AccessToken, err)
 	}
 	t.service.status(ctx, c, "connected", nil)
 	if result == nil {
-		return nil, true, errUnavailable
+		return nil, errUnavailable
 	}
 
-	return result, result.IsError, nil
+	return result, nil
 }
 func (t *proxyTool) RegisterMCP(server *mcp.Server, hooks tool.Hooks) {
 	def := *t.definition
@@ -413,14 +436,14 @@ func (t *proxyTool) RegisterMCP(server *mcp.Server, hooks tool.Hooks) {
 		if hooks.OnCall != nil {
 			hooks.OnCall(ctx, t.Name())
 		}
-		out, isError, err := t.Invoke(ctx, req.Params.Arguments)
+		result, err := t.call(ctx, req.Params.Arguments)
 		if hooks.OnResult != nil {
-			hooks.OnResult(ctx, t.Name(), "<not logged>", isError, err)
+			hooks.OnResult(ctx, t.Name(), "<not logged>", err != nil || result.IsError, err)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", t.Name(), err)
 		}
-		return out.(*mcp.CallToolResult), nil
+		return result, nil
 	})
 }
 

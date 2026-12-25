@@ -168,3 +168,21 @@ func IsAppMIMEType(mimeType string) bool {
 	}
 	return mediaType == "text/html" && strings.EqualFold(params["profile"], "mcp-app")
 }
+
+// CardOnly reports whether t is a connected server's tool whose declared
+// visibility leaves out the model. The host lists such a tool on MCP, hides
+// it from the model and calls it for the card. Every other way to a tool
+// answers the model, so it neither lists the tool nor calls it.
+func CardOnly(t any) bool {
+	app, ok := t.(interface{ AppUI() (ToolUI, bool) })
+	if !ok {
+		return false
+	}
+	ui, declared := app.AppUI()
+	return declared && !ui.ModelVisible()
+}
+
+// CardOnlyMessage is the refusal for a call or lookup of a CardOnly tool.
+func CardOnlyMessage(name string) string {
+	return name + " is for the connected server's card only: the card calls it, the model cannot"
+}

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	pdwauth "github.com/zachlatta/personal-data-warehouse/app/internal/auth"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/mcpapps"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/tool"
 )
 
@@ -73,6 +74,10 @@ func (h *handler) handleTools(w http.ResponseWriter, r *http.Request) {
 	}
 	entries := make([]listEntry, 0, len(registry.All()))
 	for _, t := range registry.All() {
+		// Invoke refuses these too; the listing is what the model reads.
+		if mcpapps.CardOnly(t) {
+			continue
+		}
 		schema, err := schemaFor(t)
 		if err != nil {
 			h.logger.ErrorContext(r.Context(), "input schema derivation failed", "tool", t.Name(), "error", err)

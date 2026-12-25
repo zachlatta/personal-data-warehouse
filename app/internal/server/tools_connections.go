@@ -32,9 +32,16 @@ import (
 // host renders a view only for a tool it finds in tools/list, and forwards a
 // view's own tools/call by name, so those tools are also listed under their
 // <connection>__<tool> name, with their _meta kept and the view URI
-// namespaced (mcpproxy/apps.go). An app-only tool (visibility ["app"]) is
-// hidden from the model by the host. They are few, and connection_call still
-// reaches them.
+// namespaced (mcpproxy/apps.go).
+//
+// What an upstream marks for its card only stays off every other way to it. A
+// tool whose visibility leaves out the model (["app"]) is on direct MCP, where
+// the host hides it from the model, and is neither listed by `connections` nor
+// reached by connection_call; GET /api/tools and POST /api/tools/<name>, which
+// `pdw list` and `pdw call` use, treat it the same. Results there and from
+// connection_call carry no _meta but its ui part (mcpproxy/model_result.go).
+// This keeps card data out of a model's context; it is not a security
+// boundary: a client holding a PDW token can speak MCP itself.
 
 // isConnectionTool reports whether a registry entry is a proxied upstream
 // tool, which the proxy names <connection>__<tool>.
@@ -90,8 +97,8 @@ type connectionCallInput struct {
 	Arguments map[string]any `json:"arguments,omitempty" jsonschema:"the tool's arguments, shaped by its input_schema from connections"`
 }
 
-// connectionCallOutput passes the upstream CallToolResult through unchanged:
-// content blocks, structured content and the error flag are the upstream's.
+// connectionCallOutput passes on what Invoke returns: the content blocks,
+// structured content and error flag are the upstream's, _meta only its ui part.
 type connectionCallOutput struct {
 	Result *mcp.CallToolResult `json:"result"`
 }
@@ -107,11 +114,12 @@ func (o connectionCallOutput) MCPCallToolResult(isError bool) *mcp.CallToolResul
 
 const connectionsDescription = "List the connected upstream MCP servers (skills, tasks, other warehouses, deployment platforms) and their tools. These are live upstream calls with the owner's account, not warehouse queries, and they may write. With no arguments: every connection with its tool count, and a note saying why when it has none. With connection: that connection's tools with one-line summaries. With tool (<connection>__<tool>): the tool's description and input schema -- read it before the first connection_call."
 
-const connectionCallDescription = "Invoke one connected upstream MCP tool by its full name (<connection>__<tool>) with arguments shaped by the input_schema that connections returns. The upstream's own result is returned as-is (content, structured content, error flag). Writes execute upstream with the owner's account and are not retried; check the schema first rather than guessing argument names."
+const connectionCallDescription = "Invoke one connected upstream MCP tool by its full name (<connection>__<tool>) with arguments shaped by the input_schema that connections returns. The upstream's own content, structured content and error flag are returned; of _meta only its ui part is, and a tool for the server's card only is refused. Writes execute upstream with the owner's account and are not retried; check the schema first rather than guessing argument names."
 
 func connectionTools(proxied []tool.Tool, toolless []tool.ToollessConnection) []tool.Tool {
 	byName := map[string]tool.Tool{}
 	byConnection := map[string][]tool.Tool{}
+	cardOnly := map[string]bool{}
 	notes := map[string]string{}
 	var connections []string
 	for _, c := range toolless {
@@ -120,6 +128,10 @@ func connectionTools(proxied []tool.Tool, toolless []tool.ToollessConnection) []
 		notes[c.Name] = c.Message()
 	}
 	for _, t := range proxied {
+		if mcpapps.CardOnly(t) {
+			cardOnly[t.Name()] = true
+			continue
+		}
 		byName[t.Name()] = t
 		conn, _, _ := strings.Cut(t.Name(), "__")
 		if _, seen := byConnection[conn]; !seen {
@@ -136,6 +148,9 @@ func connectionTools(proxied []tool.Tool, toolless []tool.ToollessConnection) []
 		IsError:        func(o connectionsOutput) bool { return o.Error != "" },
 		Handle: func(_ context.Context, in connectionsInput) (connectionsOutput, error) {
 			if name := strings.TrimSpace(in.Tool); name != "" {
+				if cardOnly[name] {
+					return connectionsOutput{Error: mcpapps.CardOnlyMessage(name)}, nil
+				}
 				t, ok := byName[name]
 				if conn, _, _ := strings.Cut(name, "__"); !ok && notes[conn] != "" {
 					return connectionsOutput{Error: "no connected tool " + name + ": " + notes[conn]}, nil
@@ -182,6 +197,9 @@ func connectionTools(proxied []tool.Tool, toolless []tool.ToollessConnection) []
 		IsError:           func(o connectionCallOutput) bool { return o.Result != nil && o.Result.IsError },
 		Handle: func(ctx context.Context, in connectionCallInput) (connectionCallOutput, error) {
 			name := strings.TrimSpace(in.Tool)
+			if cardOnly[name] {
+				return connectionCallOutput{}, &tool.InvalidInputError{Message: mcpapps.CardOnlyMessage(name)}
+			}
 			t, ok := byName[name]
 			if conn, _, _ := strings.Cut(name, "__"); !ok && notes[conn] != "" {
 				return connectionCallOutput{}, &tool.InvalidInputError{Message: "no connected tool " + name + ": " + notes[conn]}

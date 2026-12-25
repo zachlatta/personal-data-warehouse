@@ -8,10 +8,16 @@ import (
 	"time"
 )
 
+// memoryStore keeps connections in this process, unsealed. Production uses
+// PostgresStore; this one is for tests, here and in the packages that serve a
+// Service's tools.
 type memoryStore struct {
 	mu   sync.Mutex
 	data map[string][]byte
 }
+
+// NewMemoryStore is an empty in-process Store for tests.
+func NewMemoryStore() Store { return newMemoryStore() }
 
 func newMemoryStore() *memoryStore { return &memoryStore{data: map[string][]byte{}} }
 func (s *memoryStore) List(context.Context) ([]record, error) {

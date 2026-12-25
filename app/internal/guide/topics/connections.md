@@ -15,7 +15,7 @@ unfamiliar tool before launching parallel calls. Invoke with `pdw call <tool> --
 For input from a file, use `--data @input.json` (or `pdw call <tool> < input.json`); for a
 pipe, use `--data @-` or omit `--data`.
 
-The default `--output json` preserves the full result, including `content`,
+The default `--output json` prints the whole result PDW returns, including `content`,
 `structuredContent`, and `isError`. `--output text` prints text content blocks in order,
 without parsing JSON inside them, and warns when it omits non-text blocks.
 `--output structured` prints only `structuredContent`; it fails clearly if that field is
@@ -33,8 +33,8 @@ have not appeared.
 A connected tool with an MCP Apps view (`_meta.ui.resourceUri`) is also listed under its
 own `<connection>__<tool>` name, so a host that renders MCP Apps (T3 Code) shows its view;
 its `ui://` view is served as `ui://connections/<connection>/...` to the clients the
-connection is shared with. A tool marked app-only (`_meta.ui.visibility: ["app"]`) is for
-the view to call, not the model.
+connection is shared with. A tool marked app-only (`_meta.ui.visibility: ["app"]`) is listed
+there for the view to call, not the model.
 {{end}}
 **A connected server's views run with this session's access.** The host forwards a view's
 tool calls over the same MCP session, so a view can call any PDW tool the session can
@@ -47,6 +47,11 @@ When a tool's schema closes its object (`additionalProperties: false`), PDW refu
 argument it does not list as `invalid_input`, naming the arguments the tool takes, without
 calling the upstream; correct the argument names rather than retrying.
 The upstream input schema, result content, structured result and error flag are retained.
+What a server marks for its card only is left out of {{if .CLI}}`pdw call` and the HTTP tools API{{else}}`connection_call`{{end}}: every
+`_meta` key but `ui`, on the result, its content blocks and embedded resources, and any
+tool whose visibility leaves out the model, which is not listed and is refused by name.
+That keeps card data out of your context. It is not a security boundary: a client holding
+a PDW token can speak MCP itself, where a tool's own `<connection>__<tool>` entry keeps both.
 A tool error is not an empty successful result.
 
 **Writes execute with the owner's upstream account.** They do not go through PDW's

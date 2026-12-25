@@ -538,6 +538,16 @@ capability.
   (CSP, permissions, prefersBorder). It also puts a small script first in the view's `<head>`
   that prefixes the view's own `tools/call` names with `<connection>__`, since the view was
   written for upstream names.
+  - **What is for the card only stays on direct MCP.** A `<connection>__<tool>` called there
+    returns the upstream's `_meta` whole, and a tool whose visibility leaves out `model` is
+    listed there for the host to hide and the view to call. `connections`, `connection_call`,
+    `GET /api/tools` and `POST /api/tools/<name>` (`pdw list`, `pdw call`) answer the model:
+    they do not list such a tool, refuse it by name before anything reaches the upstream, and
+    return no `_meta` but `ui`, on the result, its content blocks and embedded resources
+    (`mcpproxy/model_result.go`). A tool that gives no visibility is the model's.
+    `proxyTool.Invoke` applies this, so a new caller of it is safe by default; only
+    `RegisterMCP` uses the whole result. It is not a security boundary: a client holding a PDW
+    token can speak MCP itself.
   - **Trust boundary.** That script only fixes names for an honest view; it is not a security
     boundary. A view can post via `window.top` or send an already-prefixed name. The host
     forwards a view's `tools/call` over the agent's MCP session, so a connected server's view

@@ -105,3 +105,27 @@ func TestIsAppMIMETypeNormalizesSpelling(t *testing.T) {
 		}
 	}
 }
+
+type declaredTool struct {
+	ui       ToolUI
+	declared bool
+}
+
+func (d declaredTool) AppUI() (ToolUI, bool) { return d.ui, d.declared }
+
+func TestCardOnlyIsAVisibilityThatLeavesOutTheModel(t *testing.T) {
+	for name, c := range map[string]struct {
+		tool any
+		want bool
+	}{
+		"declares nothing": {struct{}{}, false},
+		"no visibility":    {declaredTool{ToolUI{ResourceURI: "ui://example/view"}, true}, false},
+		"model":            {declaredTool{ToolUI{Visibility: []string{"model"}}, true}, false},
+		"model and app":    {declaredTool{ToolUI{Visibility: []string{"model", "app"}}, true}, false},
+		"app":              {declaredTool{ToolUI{Visibility: []string{"app"}}, true}, true},
+	} {
+		if got := CardOnly(c.tool); got != c.want {
+			t.Errorf("%s: CardOnly = %v", name, got)
+		}
+	}
+}
