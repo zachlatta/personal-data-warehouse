@@ -26,8 +26,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Two quick checks on one machine: the parts, the Go lint and the overall result
+  # take the other nineteen of the twenty the account runs at once.
   lint:
-    name: Lint
+    name: Lint and formal models
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -48,6 +50,17 @@ jobs:
       - name: Ruff
         run: uvx ruff@0.14.1 check .
 
+      # Exhaustive state-space checks of the concurrent workers (tests/formal/).
+      # Each exits non-zero with a counterexample trace; the contract suite also
+      # runs them with the past bugs they replay (tests/test_*_model.py).
+      - name: Install dependencies
+        if: always()
+        run: uv sync --frozen
+
+      - name: Mutation worker model
+        if: always()
+        run: uv run python -m tests.formal.mutation_worker_model
+
   # The Go strictness wall over app/ (app/.golangci.yml plus nilaway). Both
   # tools are pinned in the script, so CI and a local run lint identically.
   go-lint:
@@ -65,28 +78,6 @@ jobs:
 
       - name: golangci-lint and nilaway
         run: scripts/go_lint.sh
-
-  formal-models:
-    name: Formal models
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: true
-
-      - name: Install dependencies
-        run: uv sync --frozen
-
-      # Exhaustive state-space checks of the concurrent workers (tests/formal/).
-      # Each exits non-zero with a counterexample trace; the contract suite also
-      # runs them with the past bugs they replay (tests/test_*_model.py).
-      - name: Mutation worker model
-        run: uv run python -m tests.formal.mutation_worker_model
 
   # The WHOLE tree, against a real Postgres with the real search extensions,
   # split over machines (tests/ci_parts.py plans who runs what and proves in
@@ -134,8 +125,33 @@ jobs:
       # The setup script synced the environment from the lock file.
       UV_NO_SYNC: "1"
     steps:
+      # The rest of the set-up runs beside this. `scripts/ci_test_setup.sh` waits
+      # for it, and reads the status file as it does those of its own `start`,
+      # which this cannot use before the checkout.
+      - name: Start pulling the Postgres image
+        if: "!startsWith(matrix.part, 'gosuite')"
+        run: |
+          at="$RUNNER_TEMP/ci-setup-postgres-image"
+          { code=0; docker pull -q "$PDW_POSTGRES_IMAGE" >"$at.log" 2>&1 || code=$?; echo "$code $SECONDS" >"$at.status"; } </dev/null >/dev/null 2>&1 &
+          echo $! >"$at.pid"
+
       - name: Check out repository
         uses: actions/checkout@v6
+
+      # Docker's cache client needs these two; only actions are given them.
+      - name: Let the image build read the layer cache
+        if: matrix.part == 'image'
+        uses: actions/github-script@v8
+        with:
+          script: |
+            for (const name of ['ACTIONS_RESULTS_URL', 'ACTIONS_RUNTIME_TOKEN']) core.exportVariable(name, process.env[name] || '')
+
+      # The slowest set-up there is, so it starts before the Python environment.
+      - name: Start building the agent image
+        if: matrix.part == 'image'
+        run: |
+          scripts/ci_test_setup.sh start agent-image-prefetch scripts/ci_agent_image.sh prefetch
+          scripts/ci_test_setup.sh start agent-image scripts/ci_agent_image.sh load
 
       # uv, its Python and the installed dependencies with their bytecode, saved
       # by the `caches` job below. A miss installs them the ordinary way.
@@ -165,14 +181,6 @@ jobs:
           key: test-go-${{ runner.os }}-${{ hashFiles('app/**') }}
           restore-keys: test-go-${{ runner.os }}-
 
-      # Docker's cache client needs these two; only actions are given them.
-      - name: Let the image build read the layer cache
-        if: matrix.part == 'image'
-        uses: actions/github-script@v8
-        with:
-          script: |
-            for (const name of ['ACTIONS_RESULTS_URL', 'ACTIONS_RUNTIME_TOKEN']) core.exportVariable(name, process.env[name] || '')
-
       - name: Set up this part
         run: scripts/ci_test_setup.sh "${{ matrix.part }}"
 
@@ -189,24 +197,29 @@ jobs:
           overwrite: true # a re-run of a failed part replaces its report
 
       - name: Postgres logs on failure
-        if: failure()
+        if: failure() && !startsWith(matrix.part, 'gosuite')
         run: docker logs pdw-postgres || true
 
-  # The suite's one overall result. It runs whatever happened to the parts, and
-  # fails if any part failed, was cancelled, was skipped or lost a test.
+  # The suite's one overall result. It fails if any part failed, was cancelled,
+  # never started or lost a test. It starts with the parts and waits for them,
+  # because a job that `needs` them only then asks for a machine. So re-running
+  # one part does not re-run this: use "Re-run failed jobs", which takes both.
   contracts:
     name: Contract suites
-    needs: tests
     if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 65
+    permissions:
+      contents: read
+      actions: read # how the parts' jobs ended
     steps:
-      - name: Every part succeeded
-        run: test "${{ needs.tests.result }}" = success
-
       - name: Check out repository
-        if: always()
         uses: actions/checkout@v6
+
+      - name: Every part succeeded
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 tests/ci_parts.py wait
 
       - name: Download the parts' reports
         if: always()
