@@ -4,13 +4,13 @@
 //
 // Callers supply surface-specific callbacks through `actions`:
 //   - compact: boolean (inline frame uses tighter chrome and caps visible history)
-//   - saveEmail(requestId, mutationId, input)
+//   - saveEdit(requestId, mutationId, fields): saves what changed, by path
+//     (mutations/edit_specs.go); without it nothing can be edited
 //   - openFile() (optional, for a page that may not save files): what a click on
 //     an email's file does instead of downloading it
+//   - listsFiles (optional): the page lists a printout's PDF beside its decision
 //   - loadAttachment(requestId, mutationId, variantId, index)
 //   - loadThreadMessage(requestId, mutationId, threadId, messageId)
-//   - saveSlackMessage(requestId, mutationId, input)
-//   - saveTextMessage(requestId, mutationId, input)
 //   - removeMutation(requestId, mutationId) (optional; full page only)
 //   - reload(updatedMutation)
 //   - setPendingSave(mutationId, saveFn | null)
@@ -571,27 +571,17 @@ function renderComposer(request, mutation, variant, deliveryMode, hasVariants, a
           quotedHTML,
           quotedText: V.str(variant.quoted_text),
         })
-      : {
-          body_html: V.str(variant.body_html),
-          body_text: V.str(variant.body_text),
-        };
-    return {
-      delivery_mode: deliveryOverride || state.deliveryMode,
-      selected_variant_id: V.str(variant.id),
-      editor_format: "html",
-      body_edited: state.bodyEdited,
-      message: {
-        to: V.splitEmailAddressList(inputs.to.value),
-        cc: V.splitEmailAddressList(inputs.cc.value),
-        bcc: V.splitEmailAddressList(inputs.bcc.value),
-        subject: inputs.subject.value.trim(),
-        body_text: body.body_text,
-        body_html: body.body_html,
-        reply_to_thread_id: V.str(variant.reply_to_thread_id),
-        in_reply_to: V.str(variant.in_reply_to),
-        references: V.stringSlice(variant.references),
-      },
-    };
+      : null;
+    // Only what changed is sent, over the version it was typed in. PDW keeps
+    // the rest, the thread it answers among it.
+    const fields = { delivery_mode: deliveryOverride || state.deliveryMode };
+    if (hasVariants) fields.selected_variant_id = V.str(variant.id);
+    for (const key of ["to", "cc", "bcc"]) {
+      if (inputs[key].value !== baseline[key]) fields["message." + key] = V.splitEmailAddressList(inputs[key].value);
+    }
+    if (inputs.subject.value !== baseline.subject) fields["message.subject"] = inputs.subject.value.trim();
+    if (body) Object.assign(fields, { "message.body_html": body.body_html, "message.body_text": body.body_text, editor_format: "html", body_edited: true });
+    return fields;
   }
 
   async function save(deliveryOverride, { reload = true } = {}) {
@@ -604,10 +594,11 @@ function renderComposer(request, mutation, variant, deliveryMode, hasVariants, a
     try {
       const input = buildInput(deliveryOverride);
       // Files left alone are left out: the server keeps the stored ones.
-      if (attachmentsChanged) input.message.attachments = await Promise.all(attachments.map(loadAttachment));
-      const updated = await actions.saveEmail(request.id, mutation.id, input);
+      if (attachmentsChanged) input["message.attachments"] = await Promise.all(attachments.map(loadAttachment));
+      const updated = await actions.saveEdit(request.id, mutation.id, input);
       state.bodyEdited = false;
       state.dirty = false;
+      if (actions.setUnsaved) actions.setUnsaved(mutation.id + "/" + V.str(variant.id), false);
       if (actions.setPendingSave) actions.setPendingSave(mutation.id, null);
       if (reload && actions.reload) actions.reload(updated);
       return updated;
@@ -786,18 +777,19 @@ export function renderGmailEmail(request, mutation, actions = {}) {
 
 // --- shared plain-text message composer (Slack & SMS/Android Messages) ------
 
-function renderMessageTextComposer({ request, mutation, baselineText, hint, saveFn, actions, ariaLabel, allowEmpty = false }) {
+function renderMessageTextComposer({ request, mutation, baselineText, hint, actions, ariaLabel, allowEmpty = false }) {
   const form = h("form", "slack-compose-form");
   const editor = h("textarea", "slack-compose-text");
   editor.value = baselineText;
   editor.rows = Math.min(12, Math.max(3, baselineText.split("\n").length + 1));
   editor.spellcheck = true;
-  editor.maxLength = 4000;
+  const limit = V.mapSlice(V.asMap(mutation.edit).fields).map((field) => field.max_length).find(Boolean) || 4000;
+  editor.maxLength = limit;
   editor.setAttribute("aria-label", ariaLabel || "Message text");
   form.appendChild(editor);
 
   const meta = h("div", "slack-compose-meta");
-  const counter = h("span", "m", editor.value.length + " / 4000");
+  const counter = h("span", "m", editor.value.length + " / " + limit);
   meta.appendChild(h("span", "m", hint));
   meta.appendChild(counter);
   form.appendChild(meta);
@@ -810,7 +802,7 @@ function renderMessageTextComposer({ request, mutation, baselineText, hint, save
   const saveBtn = button("Save message changes", "primary", () => submit());
   const revertBtn = button("Revert", "subtle", () => {
     editor.value = baselineText;
-    counter.textContent = editor.value.length + " / 4000";
+    counter.textContent = editor.value.length + " / " + limit;
     errorNode.textContent = "";
     updateDirty();
     notifyLayout(actions);
@@ -830,7 +822,7 @@ function renderMessageTextComposer({ request, mutation, baselineText, hint, save
   }
 
   editor.addEventListener("input", () => {
-    counter.textContent = editor.value.length + " / 4000";
+    counter.textContent = editor.value.length + " / " + limit;
     updateDirty();
     notifyLayout(actions);
   });
@@ -844,8 +836,9 @@ function renderMessageTextComposer({ request, mutation, baselineText, hint, save
       throw new Error("The message cannot be empty.");
     }
     try {
-      const updated = await saveFn(request.id, mutation.id, { text });
+      const updated = await actions.saveEdit(request.id, mutation.id, { text });
       dirty = false;
+      if (actions.setUnsaved) actions.setUnsaved(mutation.id + "/", false);
       if (actions && actions.setPendingSave) actions.setPendingSave(mutation.id, null);
       if (reload && actions && actions.reload) actions.reload(updated);
       return updated;
@@ -949,13 +942,12 @@ export function renderSlackSendMessage(request, mutation, actions = {}) {
   composeHead.appendChild(h("h4", "", view.sent ? "Message sent" : "Your message"));
   if (view.edited) composeHead.appendChild(h("span", "m", "edited in review"));
   compose.appendChild(composeHead);
-  if (pending && actions.saveSlackMessage) {
+  if (pending && actions.saveEdit) {
     compose.appendChild(renderMessageTextComposer({
       request,
       mutation,
       baselineText: view.text,
       hint: "Slack formatting: *bold*, _italic_, <@U…> mentions.",
-      saveFn: actions.saveSlackMessage,
       actions,
       ariaLabel: "Slack message text",
     }));
@@ -1118,13 +1110,12 @@ export function renderTextMessage(request, mutation, actions = {}) {
     compose.appendChild(attList);
   }
   const hasAttachments = !!(view.attachments && view.attachments.length);
-  if (pending && view.editable && actions.saveTextMessage) {
+  if (pending && view.editable && actions.saveEdit) {
     compose.appendChild(renderMessageTextComposer({
       request,
       mutation,
       baselineText: view.text,
       hint: hasAttachments ? "Optional caption (plain text)." : "Plain text.",
-      saveFn: actions.saveTextMessage,
       actions,
       ariaLabel: hasAttachments ? "Optional caption" : "Text message",
       allowEmpty: hasAttachments,

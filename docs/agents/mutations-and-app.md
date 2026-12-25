@@ -23,8 +23,8 @@ CLI uses:
 - `GET|POST /api/mutations/requests…` (`app/internal/mutations/api.go`) is THE review
   surface. Every `POST` there decides or edits a request and needs a reviewer principal:
   the master secret (web) or a `reviewer`-scope token (phone); a host's `full` token gets
-  403 (see [access tokens](access-tokens.md#who-may-decide-a-mutation-request)). It offers list/get, approve, deny, drop one email, edit an email before approval
-  (`…/mutations/<id>/update-email`), and mark a dead request superseded
+  403 (see [access tokens](access-tokens.md#who-may-decide-a-mutation-request)). It offers list/get, approve, deny, drop one email, edit a change before approval
+  (`…/mutations/<id>/edit`, [below](#editing-a-request-before-approval)), and mark a dead request superseded
   (`…/supersede`, offered when `can_supersede`). Every `gmail.send_email` mutation
   carries an `email` view-model (delivery mode, variants with the selected one marked,
   each body split into editable part / signature / quoted thread, the reply thread) so
@@ -486,8 +486,8 @@ capability.
     serves CORS headers, and returns 403 (`state: "expired"`) for missing, tampered, cross-request,
     or expired links. Print proposal PDFs on the inline card carry their own short-lived
     presigned URLs verified under the separate `pdw/object-download/v1` subkey.
-  - Approve, reject and message edits (`.../mutations/<id>/update-email`,
-    `update-slack-message`, `update-text-message`, the JSON edit in a `payload` form field) are
+  - Approve, reject and edits (`.../mutations/<id>/edit`, its `{"fields": {...}}` in a
+    `payload` form field) are
     form POSTs carrying `exp` and `sig` in the form body (no cookies, no `Authorization`
     header). Each POST checks `Origin: null` (a sandboxed frame) or PDW's own origin, echoes it
     for CORS, and re-verifies `(requestID, exp, sig)` in constant time. Edits and approve carry
@@ -496,9 +496,10 @@ capability.
     bumped revision. The frame requires two clicks (approve, then confirm); the actor recorded
     is `app:inline`. The `Origin` check and two-click step guard browser cross-origin requests
     and accidental clicks, not non-browser HTTP clients that already hold `(exp, sig)`.
-  - **One renderer for both surfaces.** Gmail, Slack and text-message sends (with their reply
-    thread or recent conversation) render through `app/internal/webapp/static/mutation_messages.js`
-    in both the SPA and the inline frame (`compact` caps visible history). The frame inlines
+  - **One renderer for every surface.** Every kind renders through
+    `app/internal/webapp/static/mutation_cards.js` in the SPA, the inline frame and the card page:
+    messages, with their reply thread or recent conversation, through `mutation_messages.js`
+    (`compact` caps visible history), and forms through `mutation_editor.js`. The frame inlines
     those ES modules plus `app.css`'s tokens and `mutations.css` under its CSP nonce via
     `webapp.InlineMutationReviewBundle` (`inline_bundle.go`), which rewrites single-line
     `import`/`export` statements only, so keep those modules' imports on one line;
@@ -581,13 +582,62 @@ takes all of them off.
   `TestTheApprovalTokenCardOpensInAChatAppInABrowser` open each card in a sandboxed frame at
   desktop and phone sizes. A page that loads something new fails the first until its policy names it.
 
+## Editing a request before approval
+
+A reviewer changes a waiting request and saves it before approving, on the web page, in a chat's
+review frame and on the card page. The phone app edits messages only.
+
+- **One registry**, `app/internal/mutations/edit_specs.go`, says for every kind PDW can store
+  either which fields may change (`editSpecs`), that there is nothing sensible to change and why
+  (`Nothing`, shown on the card), or that no editor is built yet (`notBuiltYet`, also said on the
+  card). `TestEveryMutationKindHasAnEditSpec` fails for a kind with no decision and
+  `TestEditSpecsCoverStoredPayloads` for a stored field that is neither editable nor fixed.
+  Contract C37's audit reads the same registry.
+
+  | kind | what can change |
+  | --- | --- |
+  | `gmail.send_email` | recipients, subject, body, attachments, version, send or draft |
+  | `slack.send_message`, `android_messages.send_message` | the words |
+  | `calendar.create_event` | title, times, place, description, guests, visibility, busy or free, guest emails |
+  | `calendar.update_event` | the values of the fields it already changes, or leaving one out; guest emails |
+  | `calendar.delete_event` | guest emails |
+  | `printer.print_document` | copies, sides, file name |
+  | `resideo.set_thermostat` | setpoints within the device's limits, hold |
+
+  What a request is aimed at (the account, conversation, number, event, calendar, thermostat,
+  file, email thread) never changes: an edit that names one is a 400. Propose a new request.
+- **One route**, `POST /api/mutations/requests/<id>/mutations/<mutation_id>/edit?expected_revision=N`
+  with `{"fields": {"<path>": value}}`: only what changed, by its path in the payload; `null` takes
+  a clearable field out. It answers `{mutation, request, revision, status}`. 422 carries
+  `field_errors` by path; 409 with `conflict: true` means the request changed or was decided since
+  revision N. The revision is checked under the lock approval takes, so an edit and an approval of
+  one revision cannot both win. Approve takes `expected_revision` too; the web surfaces always send
+  it. The routes phone builds in use still call (`update-email`, `update-slack-message`,
+  `update-text-message`) are translated to the same edit (`edit_legacy.go`).
+- **Who.** The same as approving: a reviewer's sign-in, or in a chat the presigned link for that one
+  request. No agent, host, issuer, approval or connector token can edit
+  (`TestOnlyAReviewSessionEditsARequest`).
+- **An edit decides nothing.** It clears a mutation policy's stored verdict, never approves, and is
+  recorded as a `mutation_edited` event with the old and new values, without a file's bytes. The
+  schedule and a precondition stay. An approval token's limits are checked again on the edited
+  content. Proposing again with the same idempotency key answers with the request as it is now,
+  `edited: true` and its `revision`.
+- **The review answer carries the form**: each waiting mutation has `edit`, with its fields, widgets,
+  limits, fixed fields and reasons. A new kind that uses the existing widgets needs an `editSpec` and
+  no client code.
+- **Typed text is kept** when the request changes elsewhere, a save is refused, a link is renewed or
+  the sign-in is lost. Save & Approve saves every open form first, then approves that revision.
+- Tests: `edit_specs_test.go`, `edit_store_integration_test.go`, `review_edit_test.go` and
+  `review_edit_browser_test.go` in Go; `tests/test_edited_mutations.py` runs what the editors store
+  through the Python workers.
+
 ## The card page: one request inside a chat app
 
 `/mutation-review/requests/<id>/card` (`app/internal/webapp/card.go`,
 `static/review_card.js`) shows one mutation request inside another app's page, a chat for
 example, whoever filed the request. It is the review page in small: the same review API
 (`/api/mutations/requests/...`), the same credential, the same renderer
-(`mutation_messages.js`) and the same edit and confirm flow as the inline review page
+(`mutation_cards.js`) and the same edit and confirm flow as the inline review page
 (`static/review_form.js`). It is not an MCP App and takes no signed link.
 
 - **Setting.** `PDW_CARD_FRAME_ANCESTORS` names the pages that may frame it: exact origins
@@ -1029,8 +1079,8 @@ executor is local, in two halves (`app/internal/mutationworkers/androidmessages`
   `succeeded`, `verified: false` (Messages keeps retrying itself). An unreachable phone or a
   dropped SSH session is `failed_retryable`, safe because of the check. Nothing is
   reclaimed from a stale `executing` claim.
-- **Edit before sending.** `POST .../mutations/<id>/update-text-message {text}` (web review
-  textarea; phone app `TextMessageCard`) replaces the words of a pending text, bumps the
+- **Edit before sending.** `POST .../mutations/<id>/edit` with `{"fields": {"text": …}}` (web
+  review textarea; the phone app's `TextMessageCard` still calls `update-text-message`) replaces the words of a pending text, bumps the
   revision and marks `preview.text_message.edited`. The number is not editable. The phone
   app saves an unsaved edit before Send.
 - **Review.** `hydrateAndroidMessagesPreviews` names the contact card(s) for the number and

@@ -17,7 +17,6 @@
   .note { color: var(--text-3); font-size: 12px; }
   .error { color: var(--danger); font-size: 12.5px; }
   .ok-msg { color: var(--ok); font-weight: 600; font-size: 12.5px; }
-  .conflict-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--danger-border); border-radius: var(--radius); background: var(--danger-soft); color: var(--danger); font-size: 12.5px; }
   a.doc-link {
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
     font: 500 13px/1 var(--font); color: var(--text); background: var(--surface);
@@ -81,7 +80,8 @@
     },
     reload: reloadPage,
     engaged: keepPage,
-    appendDocuments: appendDocuments
+    appendDocuments: appendDocuments,
+    actions: { listsFiles: true }
   });
 
   function measureHeight() {
@@ -183,6 +183,7 @@
           err.httpStatus = response.status;
           err.conflict = !!body.conflict;
           err.requestStatus = body.status || "";
+          err.body = body;
           throw err;
         }
         return body;
@@ -199,11 +200,21 @@
     });
   }
 
-  function postEdit(mutationId, endpoint, input) {
-    var fields = { payload: JSON.stringify(input) };
-    if (PAGE.revision > 0) fields.expected_revision = String(PAGE.revision);
-    return post(base + "/requests/" + encodeURIComponent(PAGE.requestId) + "/mutations/" + encodeURIComponent(mutationId) + "/" + endpoint, fields);
+  function postEdit(mutationId, changed) {
+    var fields = { payload: JSON.stringify({ fields: changed }), expected_revision: String(PAGE.revision) };
+    return post(base + "/requests/" + encodeURIComponent(PAGE.requestId) + "/mutations/" + encodeURIComponent(mutationId) + "/edit", fields);
   }
+
+  // The frame may not open windows, so the card is asked to. A click on a link
+  // in text being edited places the cursor.
+  function openLinkOutside(event) {
+    var a = event.target && event.target.closest && event.target.closest("a[href]");
+    if (!a || a.isContentEditable || event.defaultPrevented || window.parent === window) return;
+    if (a.protocol !== "https:" && a.protocol !== "http:") return;
+    event.preventDefault();
+    tell("open_url", { url: a.href });
+  }
+  if (typeof box.addEventListener === "function") box.addEventListener("click", openLinkOutside);
 
   function appendDocuments(container) {
     var docs = Array.isArray(PAGE.documents) ? PAGE.documents : [];

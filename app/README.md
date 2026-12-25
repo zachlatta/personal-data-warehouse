@@ -287,7 +287,7 @@ xoxc + `d`-cookie web session Zach pastes into `pdw slack publish-session` (a me
 never as a bot); credentials never enter the proposal payload. A send carries a `client_msg_id`
 derived from its mutation id and is looked for in the warehouse and in Slack before every
 attempt, so a retry after a lost response cannot post twice; the reviewer can edit its text
-through `POST /api/mutations/requests/<id>/mutations/<mutation_id>/update-slack-message`.
+through `POST /api/mutations/requests/<id>/mutations/<mutation_id>/edit`.
 
 SQL starting points:
 

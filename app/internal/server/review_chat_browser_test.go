@@ -68,30 +68,34 @@ func (s cardStore) edit(id, mutationID string, change func(payload map[string]an
 	return mutations.Mutation{}, mutations.ErrNotFound
 }
 
-func (s cardStore) UpdateSlackMessageMutation(_ context.Context, id, mutationID string, input mutations.UpdateSlackMessageMutationInput, _ string) (mutations.Mutation, error) {
-	return s.edit(id, mutationID, func(p map[string]any) { p["text"] = input.Text })
-}
-
-func (s cardStore) UpdateTextMessageMutation(_ context.Context, id, mutationID string, input mutations.UpdateTextMessageMutationInput, _ string) (mutations.Mutation, error) {
-	return s.edit(id, mutationID, func(p map[string]any) { p["text"] = input.Text })
-}
-
-func (s cardStore) UpdateGmailEmailMutation(_ context.Context, id, mutationID string, input mutations.UpdateGmailEmailMutationInput, _ string) (mutations.Mutation, error) {
-	return s.edit(id, mutationID, func(p map[string]any) {
-		p["message"], p["delivery_mode"] = input.Message, input.DeliveryMode
-		versions, _ := p["variants"].([]any)
-		if len(versions) == 0 {
-			return
+// EditMutation applies the reviewer's edit by the rules the real queue uses,
+// with a warehouse that has whatever a check needs.
+func (s cardStore) EditMutation(ctx context.Context, id, mutationID string, input mutations.EditMutationInput, _ string) (mutations.Mutation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	request, ok := s.requests[id]
+	if !ok {
+		return mutations.Mutation{}, mutations.ErrNotFound
+	}
+	if request.Status != mutations.StatusPendingReview || request.Revision != input.ExpectedRevision {
+		return mutations.Mutation{}, &mutations.RequestStateError{RequestID: id, Status: request.Status, Revision: request.Revision, Message: "this request was updated elsewhere"}
+	}
+	request.Mutations = append([]mutations.Mutation{}, request.Mutations...)
+	for i, m := range request.Mutations {
+		if m.ID != mutationID {
+			continue
 		}
-		p["selected_variant_id"] = input.SelectedVariantID
-		saved := make([]any, len(versions))
-		for i, version := range versions {
-			if saved[i] = version; version.(map[string]any)["id"] == input.SelectedVariantID {
-				saved[i] = map[string]any{"id": input.SelectedVariantID, "message": input.Message}
-			}
+		edited, changes, err := mutations.ApplyEdit(ctx, m, input, func(_ context.Context, m mutations.Mutation) (mutations.Mutation, error) { return m, nil })
+		if err != nil || len(changes) == 0 {
+			return edited, err
 		}
-		p["variants"] = saved
-	})
+		edited.Revision++
+		request.Revision++
+		request.Mutations[i] = edited
+		s.requests[id] = request
+		return edited, nil
+	}
+	return mutations.Mutation{}, mutations.ErrNotFound
 }
 
 func (s cardStore) RejectRequest(ctx context.Context, id, actor, reason string) (mutations.Request, error) {

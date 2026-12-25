@@ -1268,11 +1268,13 @@ export function autolinkSegments(text) {
 // --- apple notes -------------------------------------------------------------
 
 export function appleNotesView(mutation) {
-  const note = asMap(asMap(mutation.preview).note);
+  const note = asMap(asMap(mutation.preview).note), stored = asMap(mutation.payload);
+  // The preview's body is cut short; what is written is what is stored.
+  const body = [str(stored.body), str(stored.append_body)].filter((text) => trimStr(text)).join("\n\n");
   return {
     heading: str(note.action) === "create" ? "Create Apple Note" : "Update Apple Note",
     name: str(note.name), folder: str(note.folder), noteId: str(note.note_id),
-    changes: stringSlice(note.changes), bodyPreview: str(note.body_preview),
+    changes: stringSlice(note.changes), body: body || str(note.body_preview),
   };
 }
 

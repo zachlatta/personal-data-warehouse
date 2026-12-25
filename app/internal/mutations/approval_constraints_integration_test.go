@@ -262,7 +262,7 @@ func TestAnEditedPayloadIsNeverRunOnATokensApproval(t *testing.T) {
 		return e.seed("someone", "", seedMutation{op: GmailSendEmailOperation, provider: "gmail", payload: map[string]any{"delivery_mode": "send", "message": message()}})
 	}
 	edit := func(requestID string, bcc ...any) error {
-		_, err := e.store.UpdateGmailEmailMutation(ctx, requestID, requestID+"_ma", UpdateGmailEmailMutationInput{DeliveryMode: "send", Message: message(bcc...)}, "reviewer")
+		_, err := editAsRead(e.store, requestID, requestID+"_ma", map[string]any{"message.bcc": bcc})
 		return err
 	}
 
@@ -294,7 +294,7 @@ func TestAnEditedPayloadIsNeverRunOnATokensApproval(t *testing.T) {
 	if status, body := e.approveWith(raw, textID, nil); status != http.StatusOK {
 		t.Fatalf("approve a text: %d %v", status, body)
 	}
-	if _, err := e.store.UpdateTextMessageMutation(ctx, textID, textID+"_ma", UpdateTextMessageMutationInput{Text: "changed"}, "reviewer"); err == nil {
+	if _, err := editAsRead(e.store, textID, textID+"_ma", map[string]any{"text": "changed"}); err == nil {
 		t.Fatal("an approved text was edited")
 	}
 }

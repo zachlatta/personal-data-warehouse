@@ -46,7 +46,12 @@ var views = map[string]string{
 	"/timeline": "timeline.js", "/mutation-review": "mutations.js", "/search": "search.js",
 	"/notifications": "notifications.js", "/connections": "connections.js", "/feed": "feed.js",
 	"/external-feeds": "external_feeds.js", "/approval-tokens": "approval_tokens.js",
+	reviewList: "mutations.js request_list.js",
 }
+
+// reviewList is the shell of the request list, which needs a file that a
+// single request's page, opened from an alert, should not wait for.
+const reviewList = ReviewPath + "/"
 
 // ReviewPath is the review UI's root, kept stable because approval URLs
 // returned to agents and pushed to the phone point under it.
@@ -86,8 +91,8 @@ func New() (http.Handler, error) {
 	}
 	h := &handler{shells: map[string][]byte{}, sources: sources, bundle: built, static: sub, card: card}
 	h.assets = http.StripPrefix(AssetPrefix, http.FileServer(http.FS(sub)))
-	for _, route := range slices.Concat(Routes, SubRoutes) {
-		tags, err := built.tags([]string{"app.css", "mutations.css"}, "app.js", views[route])
+	for _, route := range append(slices.Concat(Routes, SubRoutes), reviewList) {
+		tags, err := built.tags([]string{"app.css", "mutations.css"}, append([]string{"app.js"}, strings.Fields(views[route])...)...)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", route, err)
 		}
@@ -173,7 +178,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// The shell is tiny and iterated on; never let a browser cache a stale copy.
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(h.shells[routeOf(r.URL.Path)])
+	shell := routeOf(r.URL.Path)
+	if strings.TrimSuffix(r.URL.Path, "/") == ReviewPath {
+		shell = reviewList
+	}
+	_, _ = w.Write(h.shells[shell])
 }
 
 // routeOf is the route a path belongs to: its first segment.

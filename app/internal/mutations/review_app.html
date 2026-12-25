@@ -76,6 +76,7 @@
   .inline { border-top: 1px solid var(--pdw-border); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
   .inline iframe { width: 100%; border: 0; height: 120px; background: transparent; color-scheme: normal; }
   [hidden] { display: none !important; }
+  [data-list="hidden"] #mutations, [data-list="hidden"] #more, [data-list="hidden"] #reason { display: none; }
 </style>
 </head>
 <body>
@@ -447,7 +448,11 @@
     startFrameTimer();
     reportSize();
   }
+  // PDW's own page draws every change in full, so the plain list here only
+  // stands in until that page answers, and once it is gone.
+  function showRawList(on) { document.documentElement.setAttribute("data-list", on ? "shown" : "hidden"); }
   function unmountInline(message) {
+    showRawList(true);
     if (state.frameTimer) { clearTimeout(state.frameTimer); state.frameTimer = 0; }
     if (state.frame && state.frame.parentNode) state.frame.parentNode.removeChild(state.frame);
     state.frame = null;
@@ -487,6 +492,13 @@
           request("ui/open-link", { url: pdfURL }).catch(function (e) { setError("Could not open the PDF: " + e.message); });
         }
         return;
+      case "open_url":
+        // A link inside a change (a place, a message in Slack), clicked in PDW's page.
+        var outside = safeURL(data.url);
+        if (outside) {
+          request("ui/open-link", { url: outside }).catch(function (e) { setError("Could not open the link: " + e.message); });
+        }
+        return;
       case "expired":
         state.inlineURL = "";
         if (state.inlineBusy) {
@@ -507,6 +519,7 @@
         return;
       case "ready":
         state.inlineRefreshed = false;
+        showRawList(false);
         inlineNote("");
         break;
       case "edited":

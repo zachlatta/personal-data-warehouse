@@ -1,0 +1,119 @@
+{
+  "all-day event": {
+    "operation": "calendar.create_event",
+    "payload_json": {
+      "calendar_id": "primary",
+      "event": {
+        "attendees": [
+          {
+            "comment": "kept",
+            "email": "alex@example.com",
+            "responseStatus": "accepted"
+          },
+          {
+            "email": "jordan@example.com"
+          }
+        ],
+        "colorId": "5",
+        "end": {
+          "date": "2027-01-07"
+        },
+        "location": "Room 1",
+        "start": {
+          "date": "2027-01-05"
+        },
+        "summary": "Example lunch"
+      },
+      "send_updates": "all"
+    },
+    "provider": "google_calendar"
+  },
+  "email draft": {
+    "operation": "gmail.send_email",
+    "payload_json": {
+      "delivery_mode": "draft",
+      "message": {
+        "bcc": null,
+        "body_html": "",
+        "body_text": "First draft",
+        "cc": [
+          "jordan@example.com"
+        ],
+        "subject": "Example, edited",
+        "to": [
+          "alex@example.com"
+        ]
+      }
+    },
+    "provider": "gmail"
+  },
+  "event": {
+    "operation": "calendar.create_event",
+    "payload_json": {
+      "calendar_id": "primary",
+      "event": {
+        "attendees": [
+          {
+            "email": "sam@example.com"
+          }
+        ],
+        "colorId": "5",
+        "end": {
+          "dateTime": "2027-01-05T19:30:00",
+          "timeZone": "America/New_York"
+        },
+        "start": {
+          "dateTime": "2027-01-05T18:00:00",
+          "timeZone": "America/New_York"
+        },
+        "summary": "Example dinner"
+      },
+      "send_updates": "all"
+    },
+    "provider": "google_calendar"
+  },
+  "event change": {
+    "operation": "calendar.update_event",
+    "payload_json": {
+      "calendar_id": "primary",
+      "event_id": "event-1",
+      "expected_etag": "\"1\"",
+      "patch": {
+        "description": "",
+        "summary": "Moved"
+      },
+      "send_updates": "all"
+    },
+    "provider": "google_calendar"
+  },
+  "event deletion": {
+    "operation": "calendar.delete_event",
+    "payload_json": {
+      "calendar_id": "primary",
+      "event_id": "event-1",
+      "expected_etag": "",
+      "send_updates": "none"
+    },
+    "provider": "google_calendar"
+  },
+  "slack": {
+    "operation": "slack.send_message",
+    "payload_json": {
+      "conversation_id": "C1",
+      "reply_broadcast": false,
+      "text": "Edited words",
+      "thread_ts": "",
+      "user_id": ""
+    },
+    "provider": "slack"
+  },
+  "thermostat": {
+    "operation": "resideo.set_thermostat",
+    "payload_json": {
+      "cool_setpoint": 74.5,
+      "device_id": "device-1",
+      "hold": "permanent"
+    },
+    "provider": "resideo"
+  }
+}

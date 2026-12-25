@@ -267,43 +267,6 @@ func splitGmailQuotedHTML(bodyHTML string) (string, string) {
 	return bodyHTML, ""
 }
 
-// gmailEmailUpdateInputFromJSON normalizes the JSON body of the update-email
-// endpoint into the store's input: recipient lists accept either an array or
-// a comma/newline separated string, exactly what the old form field carried.
-func gmailEmailUpdateInputFromJSON(body apiUpdateEmailBody) UpdateGmailEmailMutationInput {
-	source := body.Message
-	if source == nil {
-		source = map[string]any{}
-	}
-	message := map[string]any{
-		"to":        addressListFromAny(source["to"]),
-		"cc":        addressListFromAny(source["cc"]),
-		"bcc":       addressListFromAny(source["bcc"]),
-		"subject":   strings.TrimSpace(stringFromAny(source["subject"])),
-		"body_text": stringFromAny(source["body_text"]),
-		"body_html": stringFromAny(source["body_html"]),
-	}
-	if attachments, ok := source["attachments"]; ok {
-		message["attachments"] = attachments
-	}
-	if replyToThreadID := strings.TrimSpace(stringFromAny(source["reply_to_thread_id"])); replyToThreadID != "" {
-		message["reply_to_thread_id"] = replyToThreadID
-	}
-	if inReplyTo := strings.TrimSpace(stringFromAny(source["in_reply_to"])); inReplyTo != "" {
-		message["in_reply_to"] = inReplyTo
-	}
-	if references := addressListFromAny(source["references"]); len(references) > 0 {
-		message["references"] = references
-	}
-	return UpdateGmailEmailMutationInput{
-		DeliveryMode:      strings.TrimSpace(body.DeliveryMode),
-		Message:           message,
-		SelectedVariantID: strings.TrimSpace(body.SelectedVariantID),
-		EditorFormat:      strings.ToLower(strings.TrimSpace(body.EditorFormat)),
-		BodyEdited:        body.BodyEdited,
-	}
-}
-
 func addressListFromAny(value any) []string {
 	if text, ok := value.(string); ok {
 		return splitEmailAddressList(text)

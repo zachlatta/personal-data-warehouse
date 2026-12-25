@@ -9,7 +9,6 @@ html.card-page, .card-page body { height: auto; min-height: 0; background: var(-
 .card-page .note { color: var(--text-3); font-size: 12px; }
 .card-page .error { color: var(--danger); font-size: 12.5px; }
 .ok-msg { color: var(--ok); font-weight: 600; }
-.conflict-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--danger-border); border-radius: var(--radius); background: var(--danger-soft); color: var(--danger); }
 .card-page button { min-height: 36px; }
 a.doc-link { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font-weight: 500; color: var(--text); }
 button.approve { background: var(--ok); border-color: var(--ok); color: var(--on-ok); }

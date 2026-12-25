@@ -276,7 +276,7 @@ form.composer { border: 1px solid var(--border); border-radius: var(--radius); p
 
 /* calendar */
 .cal-banner { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
-.cal-banner-left { display: flex; gap: 10px; align-items: center; }
+.cal-banner-left { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere; }
 .cal-op { padding: 0 9px; border-radius: 999px; line-height: 22px; white-space: nowrap; font-size: 12px; font-weight: 600; color: var(--warn); background: var(--warn-soft); }
 .mut.calendar.delete .cal-op { color: var(--danger); background: var(--danger-soft); }
 .mut.calendar.create .cal-op { color: var(--ok); background: var(--ok-soft); }
@@ -629,3 +629,32 @@ summary.atf-narrow-summary:hover { color: var(--text); }
 .atf-field { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--text-2); }
 .atf-text, .atf-note { font: 13px var(--font); padding: 4px 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
 .atf-note { min-height: 52px; resize: vertical; width: 100%; }
+
+/* the form that edits one change (mutation_editor.js) */
+.edit-block { margin-top: 12px; }
+.edit-form { display: grid; gap: 12px; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.edit-form[hidden], .edit-form [hidden], .conflict-bar[hidden] { display: none; }
+.edit-field { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px; align-items: baseline; }
+.edit-cell { display: grid; gap: 6px; min-width: 0; }
+.edit-cell > input, .edit-cell > textarea, .edit-cell > select { width: 100%; min-width: 0; }
+.edit-cell textarea { resize: vertical; }
+.edit-number, .edit-datetime, .edit-guest-add { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.edit-number input { width: 84px; text-align: center; }
+.edit-datetime .edit-zone { flex: 1 1 150px; min-width: 0; }
+.edit-check { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; color: var(--text-2); cursor: pointer; }
+.edit-guests { display: grid; gap: 8px; }
+.edit-guest-list { list-style: none; display: grid; gap: 4px; font-size: 13px; }
+.edit-guest-list li { display: flex; justify-content: space-between; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.edit-guest-add input { flex: 1 1 160px; min-width: 0; }
+.edit-form .cactions { margin-top: 0; }
+.edit-form .note, .edit-note { color: var(--text-3); font-size: 12.5px; }
+.edit-form .edit-warning { color: var(--warn); }
+.edit-note { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+.edit-fixed { color: var(--text-3); font-size: 12.5px; }
+.edit-fixed ul { margin: 6px 0 0; padding-left: 18px; }
+.conflict-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--danger-border); border-radius: var(--radius); background: var(--danger-soft); color: var(--danger); font-size: 13px; }
+@media (max-width: 480px) {
+  .edit-field { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .edit-form button, .edit-open { min-height: 36px; }
+  .edit-form input:not([type="checkbox"]), .edit-form select { min-height: 36px; }
+}

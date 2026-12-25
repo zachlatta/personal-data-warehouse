@@ -162,18 +162,11 @@ export const mutations = {
   async remove(requestId, mutationId) {
     return (await request(requestPath(requestId, "mutations", mutationId, "remove"), { method: "POST", params: LEAN })).mutation;
   },
-  // input: { delivery_mode, selected_variant_id, message: { to, cc, bcc, subject, body_text, body_html, reply_to_thread_id, in_reply_to, references } }
-  // The reply fields are echoed back as shown. The server keeps the stored reply_to_message_id
-  // (never sent from here) and re-derives the thread, in_reply_to and references from that message.
-  async updateEmail(requestId, mutationId, input, revision) {
-    return (await request(requestPath(requestId, "mutations", mutationId, "update-email"), { method: "POST", params: at(revision, LEAN), body: input })).mutation;
-  },
-  async updateSlackMessage(requestId, mutationId, input, revision) {
-    return (await request(requestPath(requestId, "mutations", mutationId, "update-slack-message"), { method: "POST", params: at(revision), body: input })).mutation;
-  },
-  // input: { text } -- the words of a pending android_messages.send_message
-  async updateTextMessage(requestId, mutationId, input, revision) {
-    return (await request(requestPath(requestId, "mutations", mutationId, "update-text-message"), { method: "POST", params: at(revision), body: input })).mutation;
+  // Saves a reviewer's edit of any kind. fields holds what changed, by path
+  // (mutation.edit); the answer is { mutation, request, revision, status }, with
+  // the request in the page asked for.
+  async edit(requestId, mutationId, fields, revision, page) {
+    return request(requestPath(requestId, "mutations", mutationId, "edit"), { method: "POST", params: at(revision, { ...page, ...LEAN }), body: { fields } });
   },
 };
 

@@ -149,6 +149,9 @@ type ProposalResponse struct {
 	// Revision is the version to pass back as expected_revision if this
 	// request is later withdrawn or replaced after a reviewer has edited it.
 	Revision int64 `json:"revision"`
+	// Edited says this proposal was already waiting and a reviewer has changed
+	// it since: what will run is the edited request, not what was just sent.
+	Edited bool `json:"edited,omitempty"`
 	// ReplacedRequestID and ReplacedRequestStatus report what happened to the
 	// request named in replaces_request_id: withdrawn (it was still pending)
 	// or its unchanged terminal status with the link added.
@@ -622,9 +625,19 @@ func (s *Service) validateMutation(index int, mutation MutationInput) error {
 	case OnePasswordGetCredentialOperation:
 		return fmt.Errorf("mutation %d: use onepassword_request_credential to request a 1Password credential so PDW verifies the item metadata before review", index)
 	default:
-		return fmt.Errorf("mutation %d has unsupported type %q; expected gmail.archive_threads, gmail.unarchive_threads, gmail.modify_thread_labels, gmail.send_email, gmail.create_filter, gmail.replace_filter, gmail.delete_filter, gmail.create_label, gmail.update_label, gmail.delete_label, google_people.contacts, contacts.batch_mutation, calendar.create_event, calendar.update_event, calendar.delete_event, apple_notes.create_note, apple_notes.update_note, apple_contacts.create_contact, apple_contacts.update_contact, apple_contacts.merge_contacts, android_messages.send_message, apple_messages.mark_read, slack.mark_conversation_read, slack.send_message, screen_timelapse.purge_moment, printer.print_document, resideo.set_thermostat, or pdw.mutation_policy", index, mutationType)
+		return fmt.Errorf("mutation %d has unsupported type %q; expected one of %s", index, mutationType, strings.Join(supportedMutationTypes(), ", "))
 	}
 	return nil
+}
+
+// supportedMutationTypes is every type an agent may propose, from the help
+// that documents them.
+func supportedMutationTypes() []string {
+	names := []string{}
+	for _, entry := range MutationHelp().Mutations {
+		names = append(names, entry.Type)
+	}
+	return names
 }
 
 // SetRequestCreated installs (or replaces) the Config.RequestCreated hook
@@ -655,6 +668,7 @@ func (s *Service) responseForRequest(request Request) ProposalResponse {
 		ApprovalURL: s.requestURL(request.ID),
 		Status:      request.Status,
 		Revision:    request.Revision,
+		Edited:      request.reviewerEdited,
 
 		AutoApproveRefusals: request.autoApproveRefusals,
 	}

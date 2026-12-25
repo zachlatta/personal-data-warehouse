@@ -63,13 +63,7 @@ func (s fakeMutationStore) GetRequest(context.Context, string, mutations.Mutatio
 	return mutations.Request{}, mutations.ErrNotFound
 }
 
-func (s fakeMutationStore) UpdateGmailEmailMutation(context.Context, string, string, mutations.UpdateGmailEmailMutationInput, string) (mutations.Mutation, error) {
-	return mutations.Mutation{}, mutations.ErrNotFound
-}
-func (s fakeMutationStore) UpdateSlackMessageMutation(context.Context, string, string, mutations.UpdateSlackMessageMutationInput, string) (mutations.Mutation, error) {
-	return mutations.Mutation{}, mutations.ErrNotFound
-}
-func (s fakeMutationStore) UpdateTextMessageMutation(context.Context, string, string, mutations.UpdateTextMessageMutationInput, string) (mutations.Mutation, error) {
+func (s fakeMutationStore) EditMutation(context.Context, string, string, mutations.EditMutationInput, string) (mutations.Mutation, error) {
 	return mutations.Mutation{}, mutations.ErrNotFound
 }
 
@@ -115,13 +109,7 @@ func (s *recordingMutationStore) GetRequest(context.Context, string, mutations.M
 	return mutations.Request{}, mutations.ErrNotFound
 }
 
-func (s *recordingMutationStore) UpdateGmailEmailMutation(context.Context, string, string, mutations.UpdateGmailEmailMutationInput, string) (mutations.Mutation, error) {
-	return mutations.Mutation{}, mutations.ErrNotFound
-}
-func (s *recordingMutationStore) UpdateSlackMessageMutation(context.Context, string, string, mutations.UpdateSlackMessageMutationInput, string) (mutations.Mutation, error) {
-	return mutations.Mutation{}, mutations.ErrNotFound
-}
-func (s *recordingMutationStore) UpdateTextMessageMutation(context.Context, string, string, mutations.UpdateTextMessageMutationInput, string) (mutations.Mutation, error) {
+func (s *recordingMutationStore) EditMutation(context.Context, string, string, mutations.EditMutationInput, string) (mutations.Mutation, error) {
 	return mutations.Mutation{}, mutations.ErrNotFound
 }
 

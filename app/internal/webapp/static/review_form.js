@@ -1,11 +1,11 @@
-// A mutation request as one form: its messages, each editable in place, then
+// A mutation request as one form: its changes, each editable in place, then
 // Approve and Reject with their confirmation. Two pages show it and differ only
 // in how they reach PDW (host below): the inline review page an MCP App frames
 // (mutations/review_inline.html) and the card page a chat frames
 // (review_card.js). Text a reviewer has typed is never dropped by the form
 // itself: a change or a decision made elsewhere leaves it on the page to copy.
 import * as V from "./mutation_view.js";
-import { isOutgoingMessageMutation, renderGmailEmail, renderSlackSendMessage, renderTextMessage } from "./mutation_messages.js";
+import { renderContext, renderMutationItem } from "./mutation_cards.js";
 
 function el(tag, attrs, text) {
   const node = document.createElement(tag);
@@ -24,16 +24,16 @@ function hideButtonRows(node) {
   for (let i = 0; i < node.children.length; i++) hideButtonRows(node.children[i]);
 }
 
-function outgoingItems(request) {
-  const list = request && Array.isArray(request.mutations) ? request.mutations : [];
-  return list.filter((m) => isOutgoingMessageMutation(m)).map((mutation) => ({ kind: "mutation", mutation }));
-}
-
-function renderMessage(request, item, actions) {
+// A message is drawn compact, without its own heading, so the account it goes
+// out from is said here.
+function renderItem(request, item, actions) {
+  const node = renderMutationItem(request, item, actions);
   const m = item.mutation;
-  if (V.isGmailEmailMutation(m)) return renderGmailEmail(request, m, actions);
-  if (V.isSlackSendMessageMutation(m)) return renderSlackSendMessage(request, m, actions);
-  return renderTextMessage(request, m, actions);
+  if (m && m.account && /(^| )compact( |$)/.test(node.className)) {
+    const line = el("p", { className: "mmeta m" }, m.operation + " for " + m.account);
+    node.insertBefore(line, node.firstChild);
+  }
+  return node;
 }
 
 // page: { requestId, title, status, revision, mutations (their number), pending,
@@ -41,17 +41,14 @@ function renderMessage(request, item, actions) {
 // host:
 //   tell(state, extra)   what just happened: ready, editing, confirming, edited,
 //                        decided, resized
-//   edit(mutationId, endpoint, input), decide(action, reason)
+//   edit(mutationId, fields), decide(action, reason)
 //                        send to PDW; the answer is { status, revision, request },
 //                        and an error may carry conflict and requestStatus
 //   reload()             show the request as PDW has it now
 //   engaged()            someone started typing or confirming (optional)
-//   items(request), renderItem(request, item, actions)
-//                        what to list and how (optional; the messages alone)
 //   appendDocuments(node), actions, editButton (all optional)
 export function createReviewForm(box, page, host) {
-  const items = host.items || outgoingItems;
-  const renderItem = host.renderItem || renderMessage;
+  const items = (request) => V.groupMutations((request && request.mutations) || []);
   const engaged = host.engaged || (() => {});
   const unsaved = new Set();      // composers holding text that is not saved
   const pendingSaves = new Map(); // mutation id -> save, for Save & Approve
@@ -94,16 +91,18 @@ export function createReviewForm(box, page, host) {
     });
   }
 
-  function saveEdit(mutationId, endpoint, input) {
-    return send(() => host.edit(mutationId, endpoint, input)).then((body) => {
-      if (typeof body.revision === "number" && body.revision > 0) page.revision = body.revision;
-      // This composer now edits what was saved; the others keep what is typed in them.
-      if (body.request) {
+  function saveEdit(mutationId, fields) {
+    return send(() => host.edit(mutationId, fields)).then((body) => {
+      // An edit raises the revision by one. A higher one means someone else
+      // changed the request too, and that has not been seen here: keep the
+      // revision this edit made, which PDW will not approve.
+      const mine = !(body.revision > page.revision + 1);
+      if (body.revision > page.revision) page.revision = mine ? body.revision : page.revision + 1;
+      reloadWhenIdle = !mine || !body.request;
+      // This editor now edits what was saved; the others keep what is typed in them.
+      if (!reloadWhenIdle) {
         page.request = body.request;
-        replaceMessage(mutationId, input);
-        reloadWhenIdle = false;
-      } else {
-        reloadWhenIdle = true;
+        replaceMessage(mutationId, fields);
       }
       return body;
     }).catch((err) => {
@@ -116,9 +115,7 @@ export function createReviewForm(box, page, host) {
   const actions = {
     ...(host.actions || {}),
     compact: true,
-    saveEmail: (requestId, mutationId, input) => saveEdit(mutationId, "update-email", input),
-    saveSlackMessage: (requestId, mutationId, input) => saveEdit(mutationId, "update-slack-message", input),
-    saveTextMessage: (requestId, mutationId, input) => saveEdit(mutationId, "update-text-message", input),
+    saveEdit: (requestId, mutationId, fields) => saveEdit(mutationId, fields),
     setPendingSave(mutationId, fn) {
       if (fn) pendingSaves.set(mutationId, fn);
       else pendingSaves.delete(mutationId);
@@ -133,15 +130,15 @@ export function createReviewForm(box, page, host) {
     onLayoutChange: () => host.tell("resized"),
   };
 
-  // Draws a message again as saved. An email's other versions keep the composers
+  // Draws a change again as saved. An email's other versions keep the composers
   // that hold unsaved text: only the saved version changed.
   function replaceMessage(mutationId, saved) {
     const old = ui.messages && ui.messages.get(mutationId);
-    const fresh = outgoingItems(page.request).find((item) => item.mutation.id === mutationId);
+    const fresh = items(page.request).find((item) => item.mutation && item.mutation.id === mutationId);
     if (!old || !fresh) return;
     const kept = new Map();
     old.querySelectorAll("form.composer").forEach((form) => {
-      if (form._variantId !== saved.selected_variant_id && unsaved.has(mutationId + "/" + form._variantId)) kept.set(form._variantId, form);
+      if (saved.selected_variant_id && form._variantId !== saved.selected_variant_id && unsaved.has(mutationId + "/" + form._variantId)) kept.set(form._variantId, form);
     });
     [...unsaved].forEach((key) => { if (key.startsWith(mutationId + "/")) unsaved.delete(key); });
     pendingSaves.delete(mutationId);
@@ -178,7 +175,8 @@ export function createReviewForm(box, page, host) {
     const dirty = pendingSaves.size > 0;
     if (ui.approve) ui.approve.textContent = dirty ? "Save & Approve" : "Approve";
     if (ui.confirm && currentAction === "approve") {
-      ui.confirm.textContent = dirty ? "Confirm save & approve: it runs" : "Confirm approve: it runs";
+      const what = unseen() ? " all " + page.mutations + ": they run" : ": it runs";
+      ui.confirm.textContent = (dirty ? "Confirm save & approve" : "Confirm approve") + what;
     }
   }
 
@@ -234,7 +232,19 @@ export function createReviewForm(box, page, host) {
     head.appendChild(el("strong", null, page.title || "Mutation request"));
     head.appendChild(el("span", { className: "note" }, page.mutations + " mutation(s) · " + String(page.status).replace(/_/g, " ")));
     box.appendChild(head);
-    if (host.appendIntro) host.appendIntro(box);
+    const request = page.request || {};
+    if (request.reason) box.appendChild(el("p", { className: "mreason" }, request.reason));
+    if (request.requested_by) box.appendChild(el("div", { className: "note" }, "Asked by " + request.requested_by));
+    const context = renderContext(request.context);
+    if (context) box.appendChild(context);
+    if (request.error) box.appendChild(el("div", { className: "error" }, request.error));
+  }
+
+  // How many changes the request holds that this page does not show. Approving
+  // takes them all, so it is said where that is decided.
+  function unseen() {
+    const shown = page.request && Array.isArray(page.request.mutations) ? page.request.mutations.length : 0;
+    return Math.max(0, (page.mutations || 0) - shown);
   }
 
   function renderDecided(message, cls, withMessages) {
@@ -265,7 +275,12 @@ export function createReviewForm(box, page, host) {
   // The first thing on the page that can be typed in, when there is one.
   function firstEditor() {
     if (!ui.list) return null;
-    return [...ui.list.querySelectorAll(".slack-compose-text, .editor")].find((node) => node.getClientRects().length > 0) || null;
+    return [...ui.list.querySelectorAll(".slack-compose-text, .editor, .edit-open, .edit-form input, .edit-form select, .edit-form textarea")]
+      .find((node) => node.getClientRects().length > 0) || null;
+  }
+
+  function editable() {
+    return ((page.request && page.request.mutations) || []).some((m) => V.mapSlice(V.asMap(m.edit).fields).length > 0);
   }
 
   function renderPending() {
@@ -273,16 +288,22 @@ export function createReviewForm(box, page, host) {
     renderMessages();
     // Everything that decides is together, so a page can keep it in view.
     const dock = el("div", { className: "inline-dock" });
+    if (unseen()) {
+      const shown = page.mutations - unseen();
+      dock.appendChild(el("div", { className: "error unseen", role: "note" }, "Only the first " + shown + " of " + page.mutations +
+        " changes are shown here. Approving runs all " + page.mutations + ". Open the request in PDW to see the rest."));
+    }
 
     ui.actions = el("div", { className: "row inline-actions" });
     ui.approve = el("button", { type: "button", className: "approve" }, "Approve");
     const reject = el("button", { type: "button", className: "reject" }, "Reject");
     ui.actions.appendChild(ui.approve);
-    if (host.editButton && outgoingItems(page.request).length) {
+    if (host.editButton && editable()) {
       const edit = el("button", { type: "button" }, "Edit");
       edit.addEventListener("click", () => {
-        const editor = firstEditor();
+        let editor = firstEditor();
         if (!editor) return;
+        if (editor.className === "edit-open") { editor.click(); editor = firstEditor(); }
         editor.scrollIntoView({ block: "start" });
         editor.focus({ preventScroll: true });
       });

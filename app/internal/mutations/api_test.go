@@ -23,11 +23,16 @@ type apiFakeStore struct {
 	actors    []string
 	listCalls []RequestFilter
 	pages     []MutationPage
+	edits     [][]EditChange
+	// editLookup stands in for the warehouse an edit is finished with.
+	editLookup EditLookup
 }
 
 func newAPIFakeStore(requests ...Request) *apiFakeStore {
 	s := &apiFakeStore{requests: map[string]Request{}, rejected: map[string]string{}}
 	for _, r := range requests {
+		// The queue's revisions start at 1.
+		r.Revision = max(r.Revision, 1)
 		s.requests[r.ID] = r
 	}
 	return s
@@ -84,62 +89,42 @@ func (s *apiFakeStore) ListPrintDocumentRefs(_ context.Context, requestID string
 	}
 	return refs, nil
 }
-func (s *apiFakeStore) updateMutation(requestID, mutationID, actor string, fn func(Mutation) (map[string]any, map[string]any, string, error)) (Mutation, error) {
+
+// EditMutation has the real queue's rules, less its warehouse.
+func (s *apiFakeStore) EditMutation(ctx context.Context, requestID, mutationID string, in EditMutationInput, actor string) (Mutation, error) {
+	if err := validateEditActor(actor); err != nil {
+		return Mutation{}, err
+	}
 	req, ok := s.requests[requestID]
 	if !ok {
 		return Mutation{}, ErrNotFound
-	}
-	if req.Status != StatusPendingReview {
-		return Mutation{}, errors.New("request is not pending review")
 	}
 	for i, m := range req.Mutations {
 		if m.ID != mutationID {
 			continue
 		}
-		if m.Status != StatusPendingReview {
-			return Mutation{}, errors.New("mutation is not pending review")
+		if err := checkEditable(requestLock{ID: req.ID, Status: req.Status, Revision: req.Revision}, m, in.ExpectedRevision); err != nil {
+			return Mutation{}, err
 		}
-		payload, preview, title, err := fn(m)
+		edited, changes, err := ApplyEdit(ctx, m, in, s.editLookup)
 		if err != nil {
 			return Mutation{}, err
 		}
-		m.Payload = payload
-		m.Preview = preview
-		m.Title = title
-		m.Revision++
-		req.Mutations[i] = m
-		req.Revision++
-		s.requests[requestID] = req
-		s.actors = append(s.actors, actor)
-		return m, nil
+		if len(changes) > 0 {
+			edited.Revision++
+			req.Mutations = append([]Mutation{}, req.Mutations...)
+			req.Mutations[i] = edited
+			req.Revision++
+			req.Policy = nil
+			s.requests[requestID] = req
+			s.actors = append(s.actors, actor)
+			s.edits = append(s.edits, changes)
+		}
+		return withoutStoredBytes(edited), nil
 	}
 	return Mutation{}, ErrNotFound
 }
 
-func (s *apiFakeStore) UpdateGmailEmailMutation(_ context.Context, requestID, mutationID string, input UpdateGmailEmailMutationInput, actor string) (Mutation, error) {
-	return s.updateMutation(requestID, mutationID, actor, func(m Mutation) (map[string]any, map[string]any, string, error) {
-		if !isGmailEmailMutation(m) {
-			return nil, nil, "", errors.New("not a gmail email mutation")
-		}
-		return updatedGmailEmailPayload(m, input)
-	})
-}
-func (s *apiFakeStore) UpdateSlackMessageMutation(_ context.Context, requestID, mutationID string, input UpdateSlackMessageMutationInput, actor string) (Mutation, error) {
-	return s.updateMutation(requestID, mutationID, actor, func(m Mutation) (map[string]any, map[string]any, string, error) {
-		if !isSlackSendMessageMutation(m) {
-			return nil, nil, "", errors.New("not a slack send mutation")
-		}
-		return updatedSlackMessagePayload(m, input)
-	})
-}
-func (s *apiFakeStore) UpdateTextMessageMutation(_ context.Context, requestID, mutationID string, input UpdateTextMessageMutationInput, actor string) (Mutation, error) {
-	return s.updateMutation(requestID, mutationID, actor, func(m Mutation) (map[string]any, map[string]any, string, error) {
-		if !isAndroidMessagesSendMutation(m) {
-			return nil, nil, "", errors.New("not an android messages send mutation")
-		}
-		return updatedTextMessagePayload(m, input)
-	})
-}
 func (s *apiFakeStore) RemoveMutation(_ context.Context, requestID, mutationID, actor string) (Mutation, error) {
 	if _, ok := s.requests[requestID]; !ok {
 		return Mutation{}, ErrNotFound
@@ -229,6 +214,7 @@ var reviewRoutes = []string{
 	"/text-blocks/clear",
 	"/policies/settings",
 	"/policies/heating-winter/mode",
+	"/requests/req-1/mutations/mut-1/edit",
 	"/requests/req-1/mutations/mut-1/update-email",
 	"/requests/req-1/mutations/mut-1/update-slack-message",
 	"/requests/req-1/mutations/mut-1/update-text-message",
@@ -489,10 +475,9 @@ func (s *apiFakeStore) recordSupersede(id, by, actor string) (Request, error) {
 	return r, nil
 }
 
-// supersedingStore is the API fake with supersede and email edits wired up.
+// supersedingStore is the API fake with supersede wired up.
 type supersedingStore struct {
 	*apiFakeStore
-	emailEdits []UpdateGmailEmailMutationInput
 }
 
 func (s *supersedingStore) WithdrawRequest(context.Context, string, WithdrawInput) (Request, error) {
@@ -500,19 +485,6 @@ func (s *supersedingStore) WithdrawRequest(context.Context, string, WithdrawInpu
 }
 func (s *supersedingStore) SupersedeRequest(_ context.Context, id, by, actor string) (Request, error) {
 	return s.recordSupersede(id, by, actor)
-}
-
-func (s *supersedingStore) UpdateGmailEmailMutation(_ context.Context, requestID, mutationID string, input UpdateGmailEmailMutationInput, actor string) (Mutation, error) {
-	r, ok := s.requests[requestID]
-	if !ok {
-		return Mutation{}, ErrNotFound
-	}
-	if r.Status != "pending_review" {
-		return Mutation{}, errors.New("cannot edit mutation for request with status " + r.Status)
-	}
-	s.emailEdits = append(s.emailEdits, input)
-	s.actors = append(s.actors, actor)
-	return Mutation{ID: mutationID, RequestID: requestID, Status: "pending_review", Payload: map[string]any{"message": input.Message, "delivery_mode": input.DeliveryMode}}, nil
 }
 
 func sendEmailFixture() Request {
@@ -559,24 +531,26 @@ func TestAPIUpdateEmailNormalizesTheMessageAndUsesTheAppActor(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || got["mutation"] == nil {
 		t.Fatalf("update-email failed: %d %v", resp.StatusCode, got)
 	}
-	if len(store.emailEdits) != 1 {
-		t.Fatalf("store received %d edits", len(store.emailEdits))
+	payload := store.requests["req-email"].Mutations[0].Payload
+	message := mapFromAny(payload["message"])
+	if payload["delivery_mode"] != "draft" || payload["selected_variant_id"] != "variant-1" {
+		t.Fatalf("payload = %+v", payload)
 	}
-	edit := store.emailEdits[0]
-	if edit.DeliveryMode != "draft" || edit.SelectedVariantID != "variant-1" {
-		t.Fatalf("edit = %+v", edit)
+	if to := stringSliceFromAny(message["to"]); len(to) != 2 || to[0] != "a@example.test" || to[1] != "b@example.test" {
+		t.Fatalf("to not split: %v", message["to"])
 	}
-	if to := edit.Message["to"].([]string); len(to) != 2 || to[0] != "a@example.test" || to[1] != "b@example.test" {
-		t.Fatalf("to not split: %v", edit.Message["to"])
+	if cc := stringSliceFromAny(message["cc"]); len(cc) != 1 || cc[0] != "c@example.test" {
+		t.Fatalf("cc not normalized: %v", message["cc"])
 	}
-	if cc := edit.Message["cc"].([]string); len(cc) != 1 || cc[0] != "c@example.test" {
-		t.Fatalf("cc not normalized: %v", edit.Message["cc"])
+	if message["subject"] != "Re: quote" {
+		t.Fatalf("message = %v", message)
 	}
-	if edit.Message["subject"] != "Re: quote" || edit.Message["reply_to_thread_id"] != "t-9" {
-		t.Fatalf("message = %v", edit.Message)
-	}
-	if refs := edit.Message["references"].([]string); len(refs) != 2 {
-		t.Fatalf("references = %v", edit.Message["references"])
+	// The thread an old build echoes back is not the reviewer's to set: the
+	// chosen version has none, and none is added.
+	for _, key := range []string{"reply_to_thread_id", "references", "in_reply_to"} {
+		if value, ok := message[key]; ok {
+			t.Fatalf("%s = %v was taken from the edit", key, value)
+		}
 	}
 	if store.actors[0] != "app:web" {
 		t.Fatalf("actor = %q", store.actors[0])

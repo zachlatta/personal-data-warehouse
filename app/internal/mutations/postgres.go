@@ -238,9 +238,12 @@ func (s *PostgresStore) CreateRequest(ctx context.Context, input CreateRequestIn
 			if err := s.applyReplacementStandalone(ctx, existing.ID, *input.Replaces, input.RequestedBy, input.RequestedByPrincipal); err != nil {
 				return Request{}, err
 			}
-			return s.GetRequest(ctx, existing.ID, AllMutations)
+			if existing, err = s.GetRequest(ctx, existing.ID, AllMutations); err != nil {
+				return Request{}, err
+			}
 		}
-		return existing, nil
+		existing.reviewerEdited, err = s.reviewerEdited(ctx, existing.ID)
+		return existing, err
 	}
 
 	stage := s.stageUploads
@@ -706,112 +709,6 @@ func (s *PostgresStore) hydrateSlackPreviewLinks(ctx context.Context, mutations 
 // slackPreviewAvatarLimit bounds one read's avatar lookup.
 const slackPreviewAvatarLimit = 2000
 
-func (s *PostgresStore) UpdateGmailEmailMutation(ctx context.Context, requestID string, mutationID string, input UpdateGmailEmailMutationInput, actor string) (Mutation, error) {
-	ctx, cancel := s.withTimeout(ctx)
-	defer cancel()
-	if err := s.EnsureTables(ctx); err != nil {
-		return Mutation{}, err
-	}
-	if actor == "" {
-		actor = reviewerActorID
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Mutation{}, err
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
-		}
-	}()
-	requestStatus, err := requestStatusForUpdate(ctx, tx, requestID)
-	if err != nil {
-		return Mutation{}, err
-	}
-	if requestStatus != "pending_review" {
-		return Mutation{}, fmt.Errorf("cannot edit mutation for request with status %s", requestStatus)
-	}
-	mutation, err := mutationForUpdate(ctx, tx, requestID, mutationID)
-	if err != nil {
-		return Mutation{}, err
-	}
-	if mutation.Status != "pending_review" {
-		return Mutation{}, fmt.Errorf("cannot edit mutation with status %s", mutation.Status)
-	}
-	if mutation.Provider != "gmail" || mutation.Operation != GmailSendEmailOperation {
-		return Mutation{}, fmt.Errorf("cannot edit mutation with operation %s", mutation.Operation)
-	}
-	payload, preview, title, err := updatedGmailEmailPayload(mutation, input)
-	if err != nil {
-		return Mutation{}, err
-	}
-	enriched := s.enrichGmailEmailAddresses(ctx, []storedMutation{{
-		Provider:  mutation.Provider,
-		Operation: mutation.Operation,
-		Account:   mutation.Account,
-		Title:     title,
-		Reason:    mutation.Reason,
-		Payload:   payload,
-		Preview:   preview,
-	}})
-	enriched = s.enrichGmailEmailSignatures(ctx, enriched)
-	if enriched, err = s.enrichGmailEmailReplies(ctx, enriched); err != nil {
-		return Mutation{}, err
-	}
-	if enriched, err = s.enrichGmailEmailForwards(ctx, enriched); err != nil {
-		return Mutation{}, err
-	}
-	if len(enriched) == 1 {
-		payload = enriched[0].Payload
-		preview = enriched[0].Preview
-	}
-	now := time.Now().UTC()
-	if _, err := execContext(ctx, tx, `
-		UPDATE @upstream_mutations
-		   SET title = $1,
-		       payload_json = $2::jsonb,
-		       preview_json = $3::jsonb,
-		       revision = revision + 1,
-		       updated_at = $4
-		 WHERE id = $5
-	`, title, jsonString(payload), jsonString(preview), now, mutationID); err != nil {
-		return Mutation{}, err
-	}
-	if _, err := execContext(ctx, tx, `
-		UPDATE @upstream_mutation_requests
-		   SET revision = revision + 1,
-		       updated_at = $1
-		 WHERE id = $2
-	`, now, requestID); err != nil {
-		return Mutation{}, err
-	}
-	message := mapFromAny(payload["message"])
-	if err := appendMutationEvent(ctx, tx, mutationID, "edited", "human", actor, map[string]any{
-		"request_id":    requestID,
-		"delivery_mode": payload["delivery_mode"],
-		"message":       message,
-	}); err != nil {
-		return Mutation{}, err
-	}
-	if err := appendRequestEvent(ctx, tx, requestID, "mutation_edited", "human", actor, map[string]any{
-		"mutation_id":   mutationID,
-		"delivery_mode": payload["delivery_mode"],
-	}); err != nil {
-		return Mutation{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return Mutation{}, err
-	}
-	committed = true
-	mutation.Title = title
-	mutation.Payload = payload
-	mutation.Preview = preview
-	mutation.Revision++
-	mutation.UpdatedAt = now
-	return mutation, nil
-}
-
 func (s *PostgresStore) RemoveMutation(ctx context.Context, requestID string, mutationID string, actor string) (Mutation, error) {
 	ctx, cancel := s.withTimeout(ctx)
 	defer cancel()
@@ -886,6 +783,13 @@ func (s *PostgresStore) RestoreMutation(ctx context.Context, requestID string, m
 }
 
 func (s *PostgresStore) ApproveRequest(ctx context.Context, id string, actor string) (Request, error) {
+	return s.ApproveRequestAt(ctx, id, actor, 0)
+}
+
+// ApproveRequestAt approves the version of a request the reviewer saw: an edit
+// that lands first, however closely, refuses the approval. Revision 0 is a
+// reviewer whose build does not say.
+func (s *PostgresStore) ApproveRequestAt(ctx context.Context, id string, actor string, revision int64) (Request, error) {
 	ctx, cancel := s.withTimeout(ctx)
 	defer cancel()
 	if err := s.EnsureTables(ctx); err != nil {
@@ -904,16 +808,19 @@ func (s *PostgresStore) ApproveRequest(ctx context.Context, id string, actor str
 			_ = tx.Rollback()
 		}
 	}()
-	status, err := requestStatusForUpdate(ctx, tx, id)
+	lock, err := lockRequest(ctx, tx, id)
 	if err != nil {
 		return Request{}, err
+	}
+	if revision > 0 && lock.Status == StatusPendingReview && lock.Revision != revision {
+		return Request{}, staleEdit(lock)
 	}
 	pendingIDs, err := pendingMutationIDsForUpdate(ctx, tx, id)
 	if err != nil {
 		return Request{}, err
 	}
 	now := time.Now().UTC()
-	if err := writeApproval(ctx, tx, id, status, pendingIDs, humanActor(actor), now); err != nil {
+	if err := writeApproval(ctx, tx, id, lock.Status, pendingIDs, humanActor(actor), now); err != nil {
 		return Request{}, err
 	}
 	// A policy change applies in this transaction: nothing claims it.
@@ -2986,113 +2893,6 @@ func decodeJSONSlice(data []byte) []any {
 		return []any{}
 	}
 	return out
-}
-
-// UpdateSlackMessageMutation applies a reviewer's edit of a pending Slack
-// send. Like the Gmail edit it bumps the revision so a stale client sees the
-// change, and records the edit on both the mutation and the request.
-func (s *PostgresStore) UpdateSlackMessageMutation(ctx context.Context, requestID string, mutationID string, input UpdateSlackMessageMutationInput, actor string) (Mutation, error) {
-	return s.updateMessageText(ctx, requestID, mutationID, actor, isSlackSendMessageMutation, func(mutation Mutation) (map[string]any, map[string]any, string, error) {
-		return updatedSlackMessagePayload(mutation, input)
-	})
-}
-
-// UpdateTextMessageMutation applies a reviewer's edit of the words of a
-// pending text (android_messages.send_message), exactly like a Slack edit:
-// approval then sends what is stored, never what was on screen.
-func (s *PostgresStore) UpdateTextMessageMutation(ctx context.Context, requestID string, mutationID string, input UpdateTextMessageMutationInput, actor string) (Mutation, error) {
-	mutation, err := s.updateMessageText(ctx, requestID, mutationID, actor, isAndroidMessagesSendMutation, func(mutation Mutation) (map[string]any, map[string]any, string, error) {
-		return updatedTextMessagePayload(mutation, input)
-	})
-	if err != nil {
-		return Mutation{}, err
-	}
-	// The response goes back to the reviewer: keep the attachment bytes in the
-	// stored payload and out of the edit's JSON, as every review read does.
-	return stripAndroidMessagesAttachmentBytes([]Mutation{mutation})[0], nil
-}
-
-func (s *PostgresStore) updateMessageText(ctx context.Context, requestID string, mutationID string, actor string, editable func(Mutation) bool, apply func(Mutation) (map[string]any, map[string]any, string, error)) (Mutation, error) {
-	ctx, cancel := s.withTimeout(ctx)
-	defer cancel()
-	if err := s.EnsureTables(ctx); err != nil {
-		return Mutation{}, err
-	}
-	if actor == "" {
-		actor = reviewerActorID
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Mutation{}, err
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
-		}
-	}()
-	requestStatus, err := requestStatusForUpdate(ctx, tx, requestID)
-	if err != nil {
-		return Mutation{}, err
-	}
-	if requestStatus != "pending_review" {
-		return Mutation{}, fmt.Errorf("cannot edit mutation for request with status %s", requestStatus)
-	}
-	mutation, err := mutationForUpdate(ctx, tx, requestID, mutationID)
-	if err != nil {
-		return Mutation{}, err
-	}
-	if mutation.Status != "pending_review" {
-		return Mutation{}, fmt.Errorf("cannot edit mutation with status %s", mutation.Status)
-	}
-	if !editable(mutation) {
-		return Mutation{}, fmt.Errorf("cannot edit mutation with operation %s", mutation.Operation)
-	}
-	payload, preview, title, err := apply(mutation)
-	if err != nil {
-		return Mutation{}, err
-	}
-	now := time.Now().UTC()
-	if _, err := execContext(ctx, tx, `
-		UPDATE @upstream_mutations
-		   SET title = $1,
-		       payload_json = $2::jsonb,
-		       preview_json = $3::jsonb,
-		       revision = revision + 1,
-		       updated_at = $4
-		 WHERE id = $5
-	`, title, jsonString(payload), jsonString(preview), now, mutationID); err != nil {
-		return Mutation{}, err
-	}
-	if _, err := execContext(ctx, tx, `
-		UPDATE @upstream_mutation_requests
-		   SET revision = revision + 1,
-		       updated_at = $1
-		 WHERE id = $2
-	`, now, requestID); err != nil {
-		return Mutation{}, err
-	}
-	if err := appendMutationEvent(ctx, tx, mutationID, "edited", "human", actor, map[string]any{
-		"request_id": requestID,
-		"text":       payload["text"],
-	}); err != nil {
-		return Mutation{}, err
-	}
-	if err := appendRequestEvent(ctx, tx, requestID, "mutation_edited", "human", actor, map[string]any{
-		"mutation_id": mutationID,
-	}); err != nil {
-		return Mutation{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return Mutation{}, err
-	}
-	committed = true
-	mutation.Title = title
-	mutation.Payload = payload
-	mutation.Preview = preview
-	mutation.Revision++
-	mutation.UpdatedAt = now
-	return mutation, nil
 }
 
 // enrichSlackSendMessagePreviews resolves the recipient of every Slack send

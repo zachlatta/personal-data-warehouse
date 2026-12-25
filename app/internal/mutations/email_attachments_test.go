@@ -1,6 +1,7 @@
 package mutations
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"net/http/httptest"
@@ -30,8 +31,8 @@ func TestEmailAttachmentsValidationAndRoundTrip(t *testing.T) {
 	if len(mapSliceFromAny(mapFromAny(payload["message"])["attachments"])) != 1 {
 		t.Fatal("edit dropped attachments")
 	}
-	input := gmailEmailUpdateInputFromJSON(apiUpdateEmailBody{Message: map[string]any{"attachments": []any{}}})
-	if _, ok := input.Message["attachments"]; !ok {
+	fields := legacyEmailFields(apiUpdateEmailBody{Message: map[string]any{"attachments": []any{}}})
+	if _, ok := fields["message.attachments"]; !ok {
 		t.Fatal("explicit removal lost")
 	}
 	for _, invalid := range []any{"bad", []any{map[string]any{}}, []any{map[string]any{"filename": "../bad", "content_type": "text/plain", "data_base64": ""}}, []any{map[string]any{"filename": "ok", "content_type": "text/plain", "data_base64": "!"}}} {
@@ -109,13 +110,13 @@ func TestEmailAttachmentsVariantsAndRemoval(t *testing.T) {
 	if len(mapSliceFromAny(mapFromAny(payload["message"])["attachments"])) != 0 {
 		t.Fatal("selection restored removed files")
 	}
-	input := gmailEmailUpdateInputFromJSON(apiUpdateEmailBody{Message: map[string]any{
+	edited, _, err := ApplyEdit(context.Background(), Mutation{Provider: "gmail", Operation: GmailSendEmailOperation, Payload: map[string]any{"message": base}}, EditMutationInput{Fields: legacyEmailFields(apiUpdateEmailBody{Message: map[string]any{
 		"to": []string{"a@example.test"}, "subject": "Files", "body_text": "Attached", "attachments": []any{},
-	}})
-	payload, _, _, err = updatedGmailEmailPayload(Mutation{Payload: map[string]any{"message": base}}, input)
+	}})}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	payload = edited.Payload
 	if len(mapSliceFromAny(mapFromAny(payload["message"])["attachments"])) != 0 {
 		t.Fatal("explicit removal failed")
 	}

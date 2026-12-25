@@ -1738,13 +1738,24 @@ def c36_starts_on_any_machine() -> Verdict:
     )
 
 
-#: The in-chat card's editors (review_inline.go), by the kinds of request each edits.
-IN_CHAT_EDITORS = {
-    "update-email": ("gmail.send_email",),
-    "update-slack-message": ("slack.send_message",),
-    "update-text-message": ("android_messages.send_message", "apple_messages.send_message"),
-}
+#: What a reviewer can edit, by kind of request (edit_specs.go), and the page inside the chat that saves it.
+EDIT_SPECS = REPO_ROOT / "app/internal/mutations/edit_specs.go"
 IN_CHAT_REVIEW = REPO_ROOT / "app/internal/mutations/review_inline.go"
+_EDIT_SPEC = re.compile(r"^\t(\w+Operation):\s+(\{|\w+EditSpec,$)", re.MULTILINE)
+
+
+def in_chat_editors() -> tuple[set[str], set[str]]:
+    """The kinds the in-chat card edits, and those it says have nothing to edit."""
+    names = dict(match for path in EDIT_SPECS.parent.glob("*.go")
+                 for match in re.findall(r'^\t(\w+Operation)\s*=\s*"([^"]+)"', path.read_text(encoding="utf-8"), re.MULTILINE))
+    if 'parts[4] == "edit"' not in IN_CHAT_REVIEW.read_text(encoding="utf-8"):
+        return set(), set()
+    registry = EDIT_SPECS.read_text(encoding="utf-8").partition("var editSpecs = ")[2].partition("\n}\n")[0]
+    editable: set[str] = set()
+    nothing: set[str] = set()
+    for name, spec in _EDIT_SPEC.findall(registry):
+        (nothing if spec == "{" else editable).add(names[name])
+    return editable, nothing
 
 
 def c37_every_kind_in_an_app() -> Verdict:
@@ -1759,13 +1770,13 @@ def c37_every_kind_in_an_app() -> Verdict:
         GROUP BY o.operation ORDER BY o.operation""")
     if not rows:
         return _unavailable("C37", title, "the month's requests in ops.upstream_mutation_operations")
-    source = IN_CHAT_REVIEW.read_text(encoding="utf-8")
-    editable = {kind for action, kinds in IN_CHAT_EDITORS.items() if f'case "{action}":' in source for kind in kinds}
-    fixed = [r["operation"] for r in rows if r["operation"] not in editable]
+    editable, nothing = in_chat_editors()
+    fixed = [r["operation"] for r in rows if r["operation"] not in editable | nothing]
     used = [r["operation"] for r in rows if _n(r, "decided_in_chat")]
     return _graded(
         "C37", title, [YELLOW if fixed else GREEN],
-        f"{len(rows)} kinds requested in 30 days; no editor in the app: {fixed or 'none'}; approved or rejected there "
+        f"{len(rows)} kinds requested in 30 days; no editor in the app: {fixed or 'none'}; nothing to "
+        f"edit: {[r['operation'] for r in rows if r['operation'] in nothing] or 'none'}; approved or rejected there "
         f"at least once: {used or 'none'}",
         "a recorded check that opens one request of each kind in an agent session",
     )

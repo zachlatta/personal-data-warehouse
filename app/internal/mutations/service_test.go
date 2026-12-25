@@ -29,15 +29,8 @@ func (s *recordingStore) GetRequest(context.Context, string, MutationPage) (Requ
 	return Request{}, nil
 }
 
-func (s *recordingStore) UpdateGmailEmailMutation(context.Context, string, string, UpdateGmailEmailMutationInput, string) (Mutation, error) {
-	return Mutation{}, nil
-}
-
-func (s *recordingStore) UpdateSlackMessageMutation(context.Context, string, string, UpdateSlackMessageMutationInput, string) (Mutation, error) {
-	return Mutation{}, nil
-}
-func (s *recordingStore) UpdateTextMessageMutation(context.Context, string, string, UpdateTextMessageMutationInput, string) (Mutation, error) {
-	return Mutation{}, nil
+func (s *recordingStore) EditMutation(context.Context, string, string, EditMutationInput, string) (Mutation, error) {
+	return Mutation{}, ErrNotFound
 }
 
 func (s *recordingStore) RestoreMutation(context.Context, string, string, string) (Mutation, error) {

@@ -134,7 +134,7 @@ func printDocumentFromInput(mutation MutationInput) (printDocument, error) {
 		return printDocument{}, err
 	}
 	name, _ := raw["filename"].(string)
-	if strings.TrimSpace(name) == "" || len(name) > 255 || name == "." || name == ".." || strings.ContainsAny(name, "/\\") || strings.ContainsFunc(name, func(r rune) bool { return r < 32 || r == 127 }) {
+	if !validPrintFilename(name) {
 		return printDocument{}, errors.New("needs a filename without paths or control characters (max 255 UTF-8 bytes)")
 	}
 	if contentType, _ := raw["content_type"].(string); strings.TrimSpace(contentType) != "application/pdf" {
@@ -202,6 +202,11 @@ func printWholeNumber(value any, field string, min, max, fallback int) (int, err
 		return 0, invalid
 	}
 	return int(n), nil
+}
+
+func validPrintFilename(name string) bool {
+	return strings.TrimSpace(name) != "" && len(name) <= 255 && name != "." && name != ".." && !strings.ContainsAny(name, "/\\") &&
+		!strings.ContainsFunc(name, func(r rune) bool { return r < 32 || r == 127 })
 }
 
 func validatePrintDocument(mutation MutationInput) error {

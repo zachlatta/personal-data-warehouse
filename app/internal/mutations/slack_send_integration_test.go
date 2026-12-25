@@ -128,9 +128,9 @@ func TestUpdateSlackMessageMutationEditsTheWordsBeforeApproval(t *testing.T) {
 		t.Fatalf("CreateRequest: %v", err)
 	}
 	mutation := request.Mutations[0]
-	edited, err := store.UpdateSlackMessageMutation(ctx, request.ID, mutation.ID, UpdateSlackMessageMutationInput{Text: "Final words."}, "app:web")
+	edited, err := editAsRead(store, request.ID, mutation.ID, map[string]any{"text": "Final words."})
 	if err != nil {
-		t.Fatalf("UpdateSlackMessageMutation: %v", err)
+		t.Fatalf("EditMutation: %v", err)
 	}
 	if edited.Payload["text"] != "Final words." || edited.Revision != mutation.Revision+1 {
 		t.Fatalf("edited = %#v", edited)
@@ -148,13 +148,13 @@ func TestUpdateSlackMessageMutationEditsTheWordsBeforeApproval(t *testing.T) {
 	if stored.Payload["user_id"] != "UMARCUS" || slackMessage["recipient_label"] != "Marcus" || slackMessage["team_domain"] != "example" {
 		t.Fatalf("recipient after edit = %#v", slackMessage)
 	}
-	if _, err := store.UpdateSlackMessageMutation(ctx, request.ID, mutation.ID, UpdateSlackMessageMutationInput{Text: " "}, "app:web"); err == nil {
+	if _, err := editAsRead(store, request.ID, mutation.ID, map[string]any{"text": " "}); err == nil {
 		t.Fatal("blank edit was accepted")
 	}
 	if _, err := store.ApproveRequest(ctx, request.ID, "app:web"); err != nil {
 		t.Fatalf("ApproveRequest: %v", err)
 	}
-	if _, err := store.UpdateSlackMessageMutation(ctx, request.ID, mutation.ID, UpdateSlackMessageMutationInput{Text: "Too late."}, "app:web"); err == nil {
+	if _, err := editAsRead(store, request.ID, mutation.ID, map[string]any{"text": "Too late."}); err == nil {
 		t.Fatal("an approved send was edited")
 	}
 }

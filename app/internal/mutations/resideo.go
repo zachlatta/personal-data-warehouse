@@ -266,6 +266,9 @@ func thermostatPreview(change thermostatChange, row *thermostatRow, now time.Tim
 		"units":              row.Units,
 		"as_of":              row.LastPolledAt.UTC().Format(time.RFC3339),
 	}
+	preview["limits"] = map[string]any{
+		"min_heat": row.MinHeat, "max_heat": row.MaxHeat, "min_cool": row.MinCool, "max_cool": row.MaxCool,
+	}
 	if row.IsOnline == 0 {
 		warnings = append(warnings, "The thermostat was offline at the last poll; the worker retries for up to an hour after approval.")
 	}
@@ -308,7 +311,11 @@ func (s *PostgresStore) hydrateThermostatPreviews(ctx context.Context, mutations
 		for key, value := range mutations[index].Preview {
 			preview[key] = value
 		}
-		preview["thermostat"] = thermostatPreview(change, current, time.Now())
+		thermostat := thermostatPreview(change, current, time.Now())
+		if mapFromAny(preview["thermostat"])["edited"] == true {
+			thermostat["edited"] = true
+		}
+		preview["thermostat"] = thermostat
 		mutations[index].Preview = preview
 	}
 }

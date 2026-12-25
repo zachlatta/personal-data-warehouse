@@ -89,9 +89,10 @@ type Store interface {
 	// page: an inbox cleanup is a request of a thousand mutations, and each
 	// read enriches its threads from the warehouse.
 	GetRequest(ctx context.Context, id string, page MutationPage) (Request, error)
-	UpdateGmailEmailMutation(ctx context.Context, requestID string, mutationID string, input UpdateGmailEmailMutationInput, actor string) (Mutation, error)
-	UpdateSlackMessageMutation(ctx context.Context, requestID string, mutationID string, input UpdateSlackMessageMutationInput, actor string) (Mutation, error)
-	UpdateTextMessageMutation(ctx context.Context, requestID string, mutationID string, input UpdateTextMessageMutationInput, actor string) (Mutation, error)
+	// EditMutation stores a reviewer's edit of any kind that has an editor
+	// (edit_specs.go). It refuses a request that is not at the revision the
+	// reviewer saw.
+	EditMutation(ctx context.Context, requestID string, mutationID string, input EditMutationInput, actor string) (Mutation, error)
 	RemoveMutation(ctx context.Context, requestID string, mutationID string, actor string) (Mutation, error)
 	// RestoreMutation puts a mutation RemoveMutation dropped back into its
 	// still-pending request, so dropping one thread from a batch is undoable.
@@ -308,6 +309,10 @@ type Request struct {
 	// Policy is the mutation policy's decision on the request
 	// (context.policy), nil when no policy could touch it.
 	Policy map[string]any
+	// reviewerEdited is set on the answer to a proposal that was already
+	// stored and that a reviewer has edited since, so its proposer does not
+	// take what it sent for what is there.
+	reviewerEdited bool
 	// autoApprovedBy is the approval token that approved this request as
 	// CreateRequest stored it (autoApproveWithToken), so the service sends
 	// its quiet alert once; nil on every other read.

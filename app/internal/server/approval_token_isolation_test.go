@@ -24,6 +24,7 @@ func TestAnApprovalTokenIsRefusedOnEveryOtherSurface(t *testing.T) {
 	for _, route := range []struct{ method, path string }{
 		{"POST", "/api/tools/sql"}, {"GET", "/api/tools"},
 		{"GET", "/api/mutations/requests"}, {"POST", "/api/mutations/requests/r1/approve"},
+		{"POST", "/api/mutations/requests/r1/mutations/m1/edit?expected_revision=1"},
 		{"GET", "/api/mutations/approval-tokens"}, {"POST", "/api/mutations/approval-tokens/x/approve"},
 		{"GET", "/api/auth/tokens"}, {"POST", "/api/auth/tokens"},
 		{"GET", "/api/tokens/children"}, {"POST", "/api/tokens/children"},

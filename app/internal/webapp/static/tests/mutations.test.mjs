@@ -488,6 +488,9 @@ test("appleNotesView reads the note preview", () => {
   assert.equal(v.heading, "Create Apple Note");
   assert.deepEqual(v.changes, ["body"]);
   assert.equal(appleNotesView({ preview: {} }).heading, "Update Apple Note");
+  // The preview is cut short; the card shows all of what is written.
+  const long = "a".repeat(5000);
+  assert.equal(appleNotesView({ preview: { note: { body_preview: "aaa…" } }, payload: { body: long, append_body: "and more" } }).body, long + "\n\nand more");
 });
 
 // --- agent withdrawal ---------------------------------------------------------
@@ -1051,7 +1054,7 @@ test("renderGeneric renders Open PDF link for valid print_document URL and omits
     createTextNode: (text) => ({ nodeType: 3, textContent: String(text) }),
   };
   try {
-    const { renderGeneric } = await import("../mutations.js");
+    const { renderGeneric } = await import("../mutation_cards.js");
     const findLinks = (node, out = []) => {
       if (node.tagName === "A") out.push(node);
       for (const c of node.children || []) findLinks(c, out);

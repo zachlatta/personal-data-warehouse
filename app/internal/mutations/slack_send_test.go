@@ -340,31 +340,12 @@ func TestMutationHelpDocumentsSlackSendMessage(t *testing.T) {
 	}
 }
 
-// slackEditingStore is the API fake with the Slack edit wired up.
-type slackEditingStore struct {
-	*apiFakeStore
-	edits []UpdateSlackMessageMutationInput
-}
-
-func (s *slackEditingStore) UpdateSlackMessageMutation(_ context.Context, requestID, mutationID string, input UpdateSlackMessageMutationInput, actor string) (Mutation, error) {
-	r, ok := s.requests[requestID]
-	if !ok {
-		return Mutation{}, ErrNotFound
-	}
-	if r.Status != "pending_review" {
-		return Mutation{}, errors.New("cannot edit mutation for request with status " + r.Status)
-	}
-	s.edits = append(s.edits, input)
-	s.actors = append(s.actors, actor)
-	return Mutation{ID: mutationID, RequestID: requestID, Provider: SlackProvider, Operation: SlackSendMessageOperation, Status: "pending_review", Payload: map[string]any{"text": input.Text}}, nil
-}
-
 func TestAPIUpdateSlackMessageEditsTheTextWithTheAppActor(t *testing.T) {
-	store := &slackEditingStore{apiFakeStore: newAPIFakeStore(Request{
+	store := newAPIFakeStore(Request{
 		ID: "req-slack", Status: "pending_review", Title: "Reply to Marcus", MutationCount: 1,
 		Mutations: []Mutation{{ID: "mut-slack", RequestID: "req-slack", Provider: SlackProvider, Operation: SlackSendMessageOperation, Account: "zrl", Status: "pending_review",
 			Payload: map[string]any{"conversation_id": "D1", "text": "old"}}},
-	})}
+	})
 	service := NewService(store, Config{})
 	srv := httptest.NewServer(service.APIHandler(passthrough))
 	defer srv.Close()
@@ -382,7 +363,7 @@ func TestAPIUpdateSlackMessageEditsTheTextWithTheAppActor(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("update-slack-message failed: %d %v", resp.StatusCode, got)
 	}
-	if len(store.edits) != 1 || store.edits[0].Text != "new words" || store.actors[len(store.actors)-1] != "app:web" {
+	if len(store.edits) != 1 || store.edits[0][0].After != "new words" || store.actors[len(store.actors)-1] != "app:web" {
 		t.Fatalf("store saw edits %#v by %#v", store.edits, store.actors)
 	}
 	if mapFromAny(mapFromAny(got["mutation"])["payload"])["text"] != "new words" {

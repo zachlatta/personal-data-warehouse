@@ -1,0 +1,143 @@
+// The form of one pending change, on a document small enough to read.
+import test from "node:test";
+import assert from "node:assert/strict";
+
+class Node {
+  constructor(tag = "", text = "") {
+    this.tagName = tag.toUpperCase(); this.childNodes = []; this.own = text; this.attrs = {}; this.handlers = {};
+    this.className = ""; this.style = {}; this.dataset = {}; this.hidden = false; this.value = ""; this.checked = false;
+  }
+  get firstChild() { return this.childNodes[0] || null; }
+  get textContent() { return this.own + this.childNodes.map((node) => node.textContent).join(""); }
+  set textContent(value) { this.childNodes = []; this.own = String(value); }
+  appendChild(node) { this.childNodes.push(node); return node; }
+  removeChild(node) { this.childNodes = this.childNodes.filter((child) => child !== node); return node; }
+  replaceChildren(...nodes) { this.childNodes = nodes; }
+  setAttribute(name, value) { this.attrs[name] = String(value); }
+  addEventListener(name, handler) { this.handlers[name] = handler; }
+  all(match) { return this.childNodes.flatMap((node) => [...(match(node) ? [node] : []), ...node.all(match)]); }
+}
+globalThis.document = { createElement: (tag) => new Node(tag), createDocumentFragment: () => new Node("fragment"), createTextNode: (text) => new Node("", String(text)) };
+const { renderEditor, renderEditNote, shiftDate } = await import("../mutation_editor.js");
+
+const request = { id: "req-1" };
+
+// A form over fields, with what it asked its host for.
+function open(fields, saveEdit) {
+  const saves = [], calls = { unsaved: false, pending: null, reloads: 0 };
+  const node = renderEditor(request, { id: "m1", edit: { fields } }, {
+    saveEdit: saveEdit || (async (requestId, mutationId, values) => { saves.push(values); return {}; }),
+    setUnsaved: (key, dirty) => { assert.equal(key, "m1/"); calls.unsaved = dirty; },
+    setPendingSave: (id, save) => { calls.pending = save; },
+    reload: () => { calls.reloads += 1; },
+  });
+  const at = (label) => node.all((n) => n.attrs["aria-label"] === label)[0];
+  return {
+    node, saves, calls, at,
+    type(label, value) { const input = at(label); input.value = value; (input.handlers.input || input.handlers.change)(); },
+    tick(label, on = true) { const box = at(label); box.checked = on; box.handlers.change(); },
+    press(label) { node.all((n) => n.tagName === "BUTTON" && n.textContent === label)[0].handlers.click(); },
+    async submit() { node.all((n) => n.tagName === "FORM")[0].handlers.submit({ preventDefault() {} }); await new Promise((done) => setTimeout(done)); },
+    alerts: () => node.all((n) => n.attrs.role === "alert" && !n.hidden).map((n) => n.textContent).join(""),
+  };
+}
+
+const title = { path: "event.summary", label: "Title", widget: "text", value: "Lunch", required: true, max_length: 10 };
+const place = { path: "event.location", label: "Location", widget: "text", value: "Room 1", clearable: true, clear_label: "Leave it out" };
+const starts = { path: "event.start", label: "Starts", widget: "datetime", value: { date_time: "2027-01-05T12:00:00", time_zone: "America/New_York" } };
+const ends = { path: "event.end", label: "Ends", widget: "datetime", end: true, value: { date_time: "2027-01-05T13:00:00", time_zone: "America/New_York" } };
+
+test("only what changed is sent, and a value put back is no change", async () => {
+  const form = open([title, place]);
+  form.type("Title", "Dinner");
+  assert.equal(form.calls.unsaved, true);
+  form.type("Title", "Lunch");
+  assert.equal(form.calls.unsaved, false);
+  assert.equal(form.calls.pending, null);
+  await form.submit();
+  assert.deepEqual(form.saves, []);
+  assert.match(form.alerts(), /Nothing has changed/);
+  form.type("Title", "Dinner");
+  await form.submit();
+  assert.deepEqual(form.saves, [{ "event.summary": "Dinner" }]);
+  assert.equal(form.calls.reloads, 1);
+});
+
+test("a field can be left out of the change, or cleared", async () => {
+  const form = open([title, place]);
+  form.tick("Location: Leave it out");
+  await form.calls.pending();
+  form.tick("Location: Leave it out", false);
+  form.type("Location", "");
+  await form.calls.pending();
+  assert.deepEqual(form.saves, [{ "event.location": null }, { "event.location": "" }]);
+  assert.equal(form.calls.reloads, 0, "Save & Approve reloads once, itself");
+});
+
+test("an all-day event ends the day after its last one", async () => {
+  assert.equal(shiftDate("2027-02-28", 1), "2027-03-01");
+  assert.equal(shiftDate("not a date", 1), "");
+  const form = open([starts, ends]);
+  form.tick("Starts all day");
+  assert.equal(form.at("Ends all day").checked, true);
+  await form.submit();
+  assert.deepEqual(form.saves, [{ "event.start": { date: "2027-01-05" }, "event.end": { date: "2027-01-06" } }]);
+  const stored = open([{ ...starts, value: { all_day: true, date: "2027-01-05" } }, { ...ends, value: { all_day: true, date: "2027-01-07" } }]);
+  assert.equal(stored.at("Ends date").value, "2027-01-06");
+  stored.type("Ends date", "2027-01-07");
+  await stored.submit();
+  assert.deepEqual(stored.saves, [{ "event.end": { date: "2027-01-08" } }]);
+});
+
+test("an event's end keeps to the start's zone until it has its own", () => {
+  const form = open([starts, ends]);
+  const zone = (label, value) => { const input = form.at(label + " time zone"); input.value = value; input.handlers.change(); };
+  zone("Starts", "Europe/Paris");
+  assert.equal(form.at("Ends time zone").value, "Europe/Paris");
+  zone("Ends", "Asia/Tokyo");
+  zone("Starts", "Europe/London");
+  assert.equal(form.at("Starts time zone").value, "Europe/London");
+  assert.equal(form.at("Ends time zone").value, "Asia/Tokyo");
+});
+
+test("a wrong value is refused beside its field and not sent, by either save", async () => {
+  const copies = { path: "copies", label: "Copies", widget: "number", value: 1, min: 1, max: 20, step: 1 };
+  const form = open([title, copies]);
+  for (const [label, value, says] of [["Title", " ", /must not be blank/], ["Title", "Far too long", /12 characters; the most is 10/], ["Copies", "21", /from 1 to 20/], ["Copies", "1.5", /multiple of 1/], ["Copies", "", /enter a number/]]) {
+    form.type(label, value);
+    await form.submit();
+    assert.match(form.alerts(), says);
+    await assert.rejects(form.calls.pending(), says);
+    form.press("Revert");
+    assert.equal(form.alerts(), "");
+  }
+  assert.deepEqual(form.saves, []);
+});
+
+test("what PDW refuses is said beside the field, and the typed value stays", async () => {
+  const refused = Object.assign(new Error("invalid"), { body: { field_errors: { "event.summary": "Pick another title." } } });
+  const form = open([title], async () => { throw refused; });
+  form.type("Title", "Dinner");
+  await form.submit();
+  assert.match(form.alerts(), /Pick another title/);
+  assert.equal(form.at("Title").value, "Dinner");
+  assert.equal(form.calls.unsaved, true);
+});
+
+test("guests are added and removed, and one still in the box is not lost", async () => {
+  const form = open([{ path: "event.attendees", label: "Guests", widget: "attendees", value: [{ email: "alex@example.com", displayName: "Alex Rivera", optional: true }, { email: "jordan@example.com" }] }]);
+  form.at("Remove jordan@example.com").handlers.click();
+  form.type("Add a guest", "sam@example.com, ALEX@example.com");
+  await form.submit();
+  assert.deepEqual(form.saves, [{ "event.attendees": [{ email: "alex@example.com", displayName: "Alex Rivera", optional: true }, { email: "sam@example.com" }] }]);
+  form.type("Add a guest", "not an address");
+  await form.submit();
+  assert.match(form.alerts(), /Not an email address: not/);
+});
+
+test("a change with no form has none, and says why", () => {
+  assert.equal(renderEditor(request, { id: "m1", edit: { nothing: "Nothing to edit: example." } }, { saveEdit() {} }), null);
+  assert.equal(renderEditor(request, { id: "m1", edit: { fields: [title] } }, {}), null);
+  assert.equal(renderEditNote({ edit: { nothing: "Nothing to edit: example." } }).textContent, "Nothing to edit: example.");
+  assert.equal(renderEditNote({}), null);
+});

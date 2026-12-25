@@ -138,7 +138,9 @@ func (s *Service) apiRequestRoute(w http.ResponseWriter, r *http.Request) {
 	if webInline(r) && (r.Method != http.MethodGet || r.Header.Get("Origin") != "") && !s.allowWebInlineOrigin(w, r) {
 		return
 	}
-	if r.Method != http.MethodGet && !s.checkExpectedRevision(r.Context(), w, requestID, r.URL.Query().Get("expected_revision")) {
+	// An edit's revision is checked by the store, under the lock.
+	editing := len(parts) == 4 && parts[1] == "mutations" && parts[3] == "edit"
+	if r.Method != http.MethodGet && !editing && !s.checkExpectedRevision(r.Context(), w, requestID, r.URL.Query().Get("expected_revision")) {
 		return
 	}
 	page, err := apiMutationPage(r)
@@ -158,7 +160,12 @@ func (s *Service) apiRequestRoute(w http.ResponseWriter, r *http.Request) {
 	case len(parts) == 4 && parts[1] == "mutations" && parts[3] == "thread-message" && r.Method == http.MethodGet:
 		s.apiThreadMessage(w, r, requestID, parts[2], r.URL.Query().Get("thread"), r.URL.Query().Get("message"))
 	case len(parts) == 2 && parts[1] == "approve" && r.Method == http.MethodPost:
-		if _, err := s.store.ApproveRequest(r.Context(), requestID, actor); err != nil {
+		if _, err := s.approveAt(r.Context(), requestID, actor, r.URL.Query().Get("expected_revision")); err != nil {
+			var stateErr *RequestStateError
+			if errors.As(err, &stateErr) {
+				writeEditError(w, err)
+				return
+			}
 			apiStoreError(w, err)
 			return
 		}
@@ -251,42 +258,10 @@ func (s *Service) apiRequestRoute(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.apiWriteRequestPage(w, r, requestID, page)
-	case len(parts) == 4 && parts[1] == "mutations" && parts[3] == "update-email" && r.Method == http.MethodPost:
-		var body apiUpdateEmailBody
-		if err := decodeOptionalJSONLimit(r, &body, 32<<20); err != nil {
-			apiError(w, http.StatusBadRequest, "invalid JSON body")
-			return
-		}
-		mutation, err := s.store.UpdateGmailEmailMutation(r.Context(), requestID, parts[2], gmailEmailUpdateInputFromJSON(body), actor)
-		if err != nil {
-			apiStoreError(w, err)
-			return
-		}
-		apiWriteReview(w, r, "mutation", mutationJSON(mutation))
-	case len(parts) == 4 && parts[1] == "mutations" && parts[3] == "update-slack-message" && r.Method == http.MethodPost:
-		var body apiUpdateSlackMessageBody
-		if err := decodeOptionalJSON(r, &body); err != nil {
-			apiError(w, http.StatusBadRequest, "invalid JSON body")
-			return
-		}
-		mutation, err := s.store.UpdateSlackMessageMutation(r.Context(), requestID, parts[2], UpdateSlackMessageMutationInput(body), actor)
-		if err != nil {
-			apiStoreError(w, err)
-			return
-		}
-		apiWriteReview(w, r, "mutation", mutationJSON(mutation))
-	case len(parts) == 4 && parts[1] == "mutations" && parts[3] == "update-text-message" && r.Method == http.MethodPost:
-		var body apiUpdateTextMessageBody
-		if err := decodeOptionalJSON(r, &body); err != nil {
-			apiError(w, http.StatusBadRequest, "invalid JSON body")
-			return
-		}
-		mutation, err := s.store.UpdateTextMessageMutation(r.Context(), requestID, parts[2], UpdateTextMessageMutationInput(body), actor)
-		if err != nil {
-			apiStoreError(w, err)
-			return
-		}
-		apiWriteReview(w, r, "mutation", mutationJSON(mutation))
+	case editing && r.Method == http.MethodPost:
+		s.apiEdit(w, r, requestID, parts[2], actor, page)
+	case len(parts) == 4 && parts[1] == "mutations" && isLegacyEditRoute(parts[3]) && r.Method == http.MethodPost:
+		s.apiLegacyEdit(w, r, requestID, parts[2], parts[3], actor)
 	case len(parts) == 4 && parts[1] == "mutations" && parts[3] == "remove" && r.Method == http.MethodPost:
 		mutation, err := s.store.RemoveMutation(r.Context(), requestID, parts[2], actor)
 		if err != nil {
@@ -340,11 +315,13 @@ func apiMutationPage(r *http.Request) (MutationPage, error) {
 }
 
 func (s *Service) apiWriteRequestPage(w http.ResponseWriter, r *http.Request, requestID string, page MutationPage) {
-	item, err := s.requestPageItem(r, requestID, page, nil)
+	request, err := s.store.GetRequest(r.Context(), requestID, page)
 	if err != nil {
 		apiStoreError(w, err)
 		return
 	}
+	item := s.reviewJSON(request)
+	attachMutationsPage(item, request, page, len(request.Mutations))
 	apiWriteReview(w, r, "request", item)
 }
 
@@ -364,6 +341,13 @@ func (s *Service) requestPageItem(r *http.Request, requestID string, page Mutati
 	item := s.requestJSON(request, true)
 	s.attachPrintDocumentURLs(item, request)
 	s.attachTextMessageAttachmentURLs(item, request)
+	attachMutationsPage(item, request, page, read)
+	return item, nil
+}
+
+// attachMutationsPage says which of the request's mutations an answer holds,
+// having read that many from the page's offset on.
+func attachMutationsPage(item map[string]any, request Request, page MutationPage, read int) {
 	var nextOffset any
 	if next := page.Offset + read; read > 0 && next < request.MutationCount {
 		nextOffset = next
@@ -374,7 +358,6 @@ func (s *Service) requestPageItem(r *http.Request, requestID string, page Mutati
 		"total":       request.MutationCount,
 		"next_offset": nextOffset,
 	}
-	return item, nil
 }
 
 func (s *Service) attachPrintDocumentURLs(item map[string]any, request Request) {

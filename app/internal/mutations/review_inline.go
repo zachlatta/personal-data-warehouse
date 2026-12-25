@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	_ "embed"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"html/template"
 	"net/http"
@@ -98,9 +97,8 @@ func (h *inlineReview) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.page(w, r, parts[1])
 	case len(parts) == 3 && parts[0] == "requests" && parts[1] != "" && (parts[2] == "approve" || parts[2] == "reject") && r.Method == http.MethodPost:
 		h.decide(w, r, parts[1], parts[2])
-	case len(parts) == 5 && parts[0] == "requests" && parts[1] != "" && parts[2] == "mutations" && parts[3] != "" &&
-		(parts[4] == "update-email" || parts[4] == "update-slack-message" || parts[4] == "update-text-message") && r.Method == http.MethodPost:
-		h.editMutation(w, r, parts[1], parts[3], parts[4])
+	case len(parts) == 5 && parts[0] == "requests" && parts[1] != "" && parts[2] == "mutations" && parts[3] != "" && parts[4] == "edit" && r.Method == http.MethodPost:
+		h.editMutation(w, r, parts[1], parts[3])
 	case len(parts) == 5 && parts[0] == "requests" && parts[1] != "" && parts[2] == "mutations" && parts[3] != "" && parts[4] == "pdf":
 		h.printDocument(w, r, parts[1], parts[3])
 	case len(parts) == 6 && parts[0] == "requests" && parts[1] != "" && parts[2] == "mutations" && parts[3] != "" && parts[4] == "attachments" && parts[5] != "":
@@ -195,7 +193,7 @@ func (s *Service) checkExpectedRevision(ctx context.Context, w http.ResponseWrit
 		inlineJSON(w, status, map[string]any{"error": err.Error()})
 		return false
 	}
-	if current.Revision > 0 && current.Revision != expected {
+	if current.Revision != expected {
 		inlineJSON(w, http.StatusConflict, map[string]any{
 			"error":    "this request was updated elsewhere; reload to see the latest version",
 			"conflict": true,
@@ -212,6 +210,11 @@ func (s *Service) checkExpectedRevision(ctx context.Context, w http.ResponseWrit
 func (h *inlineReview) refuse(ctx context.Context, w http.ResponseWriter, requestID string, err error) {
 	if errors.Is(err, ErrNotFound) {
 		inlineJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	}
+	var stateErr *RequestStateError
+	if errors.As(err, &stateErr) {
+		writeEditError(w, err)
 		return
 	}
 	body := map[string]any{"error": err.Error()}
@@ -234,7 +237,7 @@ func (h *inlineReview) decide(w http.ResponseWriter, r *http.Request, requestID,
 	)
 	switch action {
 	case "approve":
-		request, err = h.service.store.ApproveRequest(r.Context(), requestID, inlineReviewActor)
+		request, err = h.service.approveAt(r.Context(), requestID, inlineReviewActor, r.PostForm.Get("expected_revision"))
 	default:
 		reason := strings.TrimSpace(r.PostForm.Get("reason"))
 		if reason == "" {
@@ -253,67 +256,16 @@ func (h *inlineReview) decide(w http.ResponseWriter, r *http.Request, requestID,
 	})
 }
 
-func (h *inlineReview) editMutation(w http.ResponseWriter, r *http.Request, requestID, mutationID, action string) {
-	limit := int64(inlineTextFormLimit)
-	if action == "update-email" {
-		limit = inlineEmailFormLimit
-	}
-	if !h.requireAuthorizedPost(w, r, requestID, limit) {
+func (h *inlineReview) editMutation(w http.ResponseWriter, r *http.Request, requestID, mutationID string) {
+	if !h.requireAuthorizedPost(w, r, requestID, inlineEmailFormLimit) {
 		return
 	}
-	if !h.service.checkExpectedRevision(r.Context(), w, requestID, r.PostForm.Get("expected_revision")) {
-		return
-	}
-	rawPayload := strings.TrimSpace(r.PostForm.Get("payload"))
-	if rawPayload == "" {
-		inlineJSON(w, http.StatusBadRequest, map[string]any{"error": "missing edit payload"})
-		return
-	}
-	var (
-		mutation Mutation
-		err      error
-	)
-	switch action {
-	case "update-email":
-		var body apiUpdateEmailBody
-		if err := json.Unmarshal([]byte(rawPayload), &body); err != nil {
-			inlineJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON payload"})
-			return
-		}
-		mutation, err = h.service.store.UpdateGmailEmailMutation(r.Context(), requestID, mutationID, gmailEmailUpdateInputFromJSON(body), inlineReviewActor)
-	case "update-slack-message":
-		var body apiUpdateSlackMessageBody
-		if err := json.Unmarshal([]byte(rawPayload), &body); err != nil {
-			inlineJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON payload"})
-			return
-		}
-		mutation, err = h.service.store.UpdateSlackMessageMutation(r.Context(), requestID, mutationID, UpdateSlackMessageMutationInput(body), inlineReviewActor)
-	case "update-text-message":
-		var body apiUpdateTextMessageBody
-		if err := json.Unmarshal([]byte(rawPayload), &body); err != nil {
-			inlineJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON payload"})
-			return
-		}
-		mutation, err = h.service.store.UpdateTextMessageMutation(r.Context(), requestID, mutationID, UpdateTextMessageMutationInput(body), inlineReviewActor)
-	default:
-		http.NotFound(w, r)
-		return
-	}
+	answer, err := h.service.saveEdit(r.Context(), requestID, mutationID, []byte(r.PostForm.Get("payload")), r.PostForm.Get("expected_revision"), inlineReviewActor, MutationPage{Limit: inlineReviewMutationLimit})
 	if err != nil {
-		h.refuse(r.Context(), w, requestID, err)
+		writeEditError(w, err)
 		return
 	}
-	response := map[string]any{
-		"mutation": mutationJSON(mutation),
-	}
-	if refreshed, err := h.service.store.GetRequest(r.Context(), requestID, MutationPage{Limit: inlineReviewMutationLimit}); err == nil {
-		item := h.service.requestJSON(refreshed, true)
-		h.service.attachPrintDocumentURLs(item, refreshed)
-		h.service.attachTextMessageAttachmentURLs(item, refreshed)
-		response["request"] = item
-		response["revision"] = refreshed.Revision
-	}
-	inlineJSON(w, http.StatusOK, response)
+	inlineJSON(w, http.StatusOK, answer)
 }
 
 type inlinePrintDocument struct {
@@ -438,10 +390,7 @@ func (h *inlineReview) page(w http.ResponseWriter, r *http.Request, requestID st
 			data.Pending = request.Status == StatusPendingReview
 			data.Exp = expRaw
 			data.Sig = sig
-			requestItem := h.service.requestJSON(request, true)
-			h.service.attachPrintDocumentURLs(requestItem, request)
-			h.service.attachTextMessageAttachmentURLs(requestItem, request)
-			data.Request = requestItem
+			data.Request = h.service.reviewJSON(request)
 			if refs := h.service.listPrintDocumentRefs(r.Context(), request); len(refs) > 0 {
 				data.Documents = make([]inlinePrintDocument, 0, len(refs))
 				for _, ref := range refs {

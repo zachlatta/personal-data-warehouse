@@ -591,7 +591,7 @@ the reviewer saw it going, once. Nothing is posted before a human approves the r
   account, archived, not a member of the channel, a deactivated or bot user, a thread
   parent the warehouse does not hold. Faces and permalinks are hydrated on read, like
   mark-read. **Only the words are editable** in the web review
-  (`POST …/mutations/<id>/update-slack-message`); the recipient and the thread were
+  (`POST …/mutations/<id>/edit`); the recipient and the thread were
   validated at proposal time and a wrong recipient is a deny, not a redirect. The phone
   renders the card read-only and says where to edit.
 - **The executor re-checks everything live** (`slack_mutations.py`), through the client

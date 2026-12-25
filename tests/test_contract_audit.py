@@ -1356,9 +1356,14 @@ def test_c36_reads_the_newest_finished_suite_on_a_new_machine(monkeypatch, concl
 
 
 def test_c37_reads_the_cards_editors_from_the_card(monkeypatch, tmp_path: Path) -> None:
-    """Every editor named here is one the card has; one it loses is a finding."""
-    source = contract_audit.IN_CHAT_REVIEW.read_text(encoding="utf-8")
-    assert set(re.findall(r'case "(update-[a-z-]+)":', source)) == set(contract_audit.IN_CHAT_EDITORS)
+    """The kinds come from the registry the card draws its forms from; one it loses is a finding."""
+    editable, nothing = contract_audit.in_chat_editors()
+    assert editable == {
+        "gmail.send_email", "slack.send_message", "android_messages.send_message",
+        "calendar.create_event", "calendar.update_event", "calendar.delete_event",
+        "printer.print_document", "resideo.set_thermostat",
+    }
+    assert len(nothing) == 11 and "gmail.archive_threads" in nothing and not editable & nothing
     monkeypatch.setattr(contract_audit, "pdw_sql", lambda intent, sql, **_: [
         {"operation": "slack.send_message", "requests": 1, "decided_in_chat": 1}])
     assert contract_audit.c37_every_kind_in_an_app().status == contract_audit.NOT_GRADED

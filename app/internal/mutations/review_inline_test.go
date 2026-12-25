@@ -105,6 +105,21 @@ func TestInlineLegacySessionRoutesAreRemoved(t *testing.T) {
 	}
 }
 
+// The one edit route took the place of a route per kind of message.
+func TestInlineRoutesPerKindAreRemoved(t *testing.T) {
+	now := func() time.Time { return time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC) }
+	srv, _, signer := newInlineServer(t, now, reviewAppRequest())
+	exp := now().Add(time.Minute)
+	for _, action := range []string{"update-email", "update-slack-message", "update-text-message"} {
+		path := InlineReviewPath + "/requests/req-1/mutations/mut-1/" + action
+		form := url.Values{"exp": {strconv.FormatInt(exp.Unix(), 10)}, "sig": {signer.SignInlineReview("req-1", exp)}, "expected_revision": {"1"}, "payload": {`{"text":"Changed"}`}}
+		resp, _ := inlineCall{method: http.MethodPost, path: path, origin: "null", form: form}.do(t, srv)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s: got %d, want 404", action, resp.StatusCode)
+		}
+	}
+}
+
 func TestInlinePageRequiresValidPresignedSignature(t *testing.T) {
 	currentTime := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	now := func() time.Time { return currentTime }
@@ -676,11 +691,11 @@ func TestInlineEditEndpointsRequireSignatureAndPersistWithRevision(t *testing.T)
 	srv, store, signer := newInlineServer(t, now, slackReq, gmailReq, smsReq)
 	exp := currentTime.Add(time.Hour)
 
-	slackEditPath := InlineReviewPath + "/requests/req-slack/mutations/mut-slack-1/update-slack-message"
+	slackEditPath := InlineReviewPath + "/requests/req-slack/mutations/mut-slack-1/edit"
 	slackExp, slackSig, _ := signedInlineQuery(signer, "req-slack", exp)
 	gmailExp, gmailSig, _ := signedInlineQuery(signer, "req-gmail", exp)
 	smsExp, smsSig, _ := signedInlineQuery(signer, "req-sms", exp)
-	slackPayload := `{"text":"Updated Slack wording"}`
+	slackPayload := `{"fields":{"text":"Updated Slack wording"}}`
 
 	for name, tc := range map[string]struct {
 		call   inlineCall
@@ -692,7 +707,9 @@ func TestInlineEditEndpointsRequireSignatureAndPersistWithRevision(t *testing.T)
 		"tampered sig":      {inlineCall{origin: "null", form: url.Values{"exp": {slackExp}, "sig": {slackSig + "x"}, "payload": {slackPayload}}}, http.StatusForbidden},
 		"foreign origin":    {inlineCall{origin: "https://evil.example", form: url.Values{"exp": {slackExp}, "sig": {slackSig}, "payload": {slackPayload}}}, http.StatusForbidden},
 		"missing payload":   {inlineCall{origin: "null", form: url.Values{"exp": {slackExp}, "sig": {slackSig}}}, http.StatusBadRequest},
-		"bad json":          {inlineCall{origin: "null", form: url.Values{"exp": {slackExp}, "sig": {slackSig}, "payload": {"{bad"}}}, http.StatusBadRequest},
+		"no revision":       {inlineCall{origin: "null", form: url.Values{"exp": {slackExp}, "sig": {slackSig}, "payload": {slackPayload}}}, http.StatusBadRequest},
+		"revision 0":        {inlineCall{origin: "null", form: url.Values{"exp": {slackExp}, "sig": {slackSig}, "payload": {slackPayload}, "expected_revision": {"0"}}}, http.StatusBadRequest},
+		"bad json":          {inlineCall{origin: "null", form: url.Values{"exp": {slackExp}, "sig": {slackSig}, "payload": {"{bad"}, "expected_revision": {"2"}}}, http.StatusBadRequest},
 		"stale revision":    {inlineCall{origin: "null", form: url.Values{"exp": {slackExp}, "sig": {slackSig}, "payload": {slackPayload}, "expected_revision": {"1"}}}, http.StatusConflict},
 	} {
 		tc.call.method, tc.call.path = http.MethodPost, slackEditPath
@@ -730,8 +747,8 @@ func TestInlineEditEndpointsRequireSignatureAndPersistWithRevision(t *testing.T)
 	}
 
 	// Valid Gmail edit persists subject & body and bumps revision (4 -> 5).
-	gmailEditPath := InlineReviewPath + "/requests/req-gmail/mutations/mut-gmail-1/update-email"
-	gmailPayload := `{"delivery_mode":"send","editor_format":"html","body_edited":true,"message":{"to":["Jordan <jordan@example.test>"],"subject":"Re: Friday dinner at 7:30","body_html":"<div>Actually 7:30pm works better!</div>","body_text":"Actually 7:30pm works better!\n"}}`
+	gmailEditPath := InlineReviewPath + "/requests/req-gmail/mutations/mut-gmail-1/edit"
+	gmailPayload := `{"fields":{"editor_format":"html","body_edited":true,"message.subject":"Re: Friday dinner at 7:30","message.body_html":"<div>Actually 7:30pm works better!</div>","message.body_text":"Actually 7:30pm works better!\n"}}`
 	resp, body = inlineCall{
 		method: http.MethodPost, path: gmailEditPath, origin: "null",
 		form: url.Values{"exp": {gmailExp}, "sig": {gmailSig}, "expected_revision": {"4"}, "payload": {gmailPayload}},
@@ -741,8 +758,8 @@ func TestInlineEditEndpointsRequireSignatureAndPersistWithRevision(t *testing.T)
 	}
 
 	// Valid SMS/Android Messages edit persists and bumps revision (1 -> 2).
-	smsEditPath := InlineReviewPath + "/requests/req-sms/mutations/mut-sms-1/update-text-message"
-	smsPayload := `{"text":"Leaving in 5 mins!"}`
+	smsEditPath := InlineReviewPath + "/requests/req-sms/mutations/mut-sms-1/edit"
+	smsPayload := `{"fields":{"text":"Leaving in 5 mins!"}}`
 	resp, body = inlineCall{
 		method: http.MethodPost, path: smsEditPath, origin: "null",
 		form: url.Values{"exp": {smsExp}, "sig": {smsSig}, "expected_revision": {"1"}, "payload": {smsPayload}},
@@ -773,8 +790,8 @@ func TestAnInlineEditAfterADecisionNamesTheStatus(t *testing.T) {
 	decided.Status = "approved"
 	srv, _, signer := newInlineServer(t, func() time.Time { return now }, decided)
 	expRaw, sig, _ := signedInlineQuery(signer, "req-slack", now.Add(time.Minute))
-	form := url.Values{"exp": {expRaw}, "sig": {sig}, "expected_revision": {"2"}, "payload": {`{"text":"Late"}`}}
-	resp, body := inlineCall{method: http.MethodPost, path: InlineReviewPath + "/requests/req-slack/mutations/mut-slack-1/update-slack-message", origin: "null", form: form}.do(t, srv)
+	form := url.Values{"exp": {expRaw}, "sig": {sig}, "expected_revision": {"2"}, "payload": {`{"fields":{"text":"Late"}}`}}
+	resp, body := inlineCall{method: http.MethodPost, path: InlineReviewPath + "/requests/req-slack/mutations/mut-slack-1/edit", origin: "null", form: form}.do(t, srv)
 	if resp.StatusCode != http.StatusConflict || !strings.Contains(body, `"status":"approved"`) {
 		t.Fatalf("%d %s", resp.StatusCode, body)
 	}
@@ -823,7 +840,7 @@ const f = mount(html, { globals: {
   URLSearchParams,
   fetch: async (path, init) => {
     posts.push({ path, body: String(init.body) });
-    if (path.endsWith("/update-slack-message")) {
+    if (path.endsWith("/edit")) {
       return { ok: true, status: 200, json: async () => ({ revision: 3, mutation: { id: "mut-slack-1" } }) };
     }
     return { ok: true, status: 200, json: async () => ({ status: "approved", revision: 3 }) };
@@ -847,7 +864,7 @@ if (!confirm) fail("missing Confirm save & approve button");
 confirm.click();
 await f.next((m) => m.state === "decided" && m.status === "approved", "decided");
 if (posts.length !== 2) fail("expected 2 posts (edit + approve), got " + JSON.stringify(posts));
-if (!posts[0].path.endsWith("/update-slack-message")) fail("first post was " + posts[0].path);
+if (!posts[0].path.endsWith("/edit")) fail("first post was " + posts[0].path);
 if (!posts[1].path.endsWith("/approve")) fail("second post was " + posts[1].path);
 const approveParams = new URLSearchParams(posts[1].body);
 if (approveParams.get("expected_revision") !== "3") fail("approve did not use bumped revision: " + posts[1].body);
@@ -900,6 +917,6 @@ for (const fn of textarea.listeners.input || []) fn({ type: "input", target: tex
 const saveBtn = walk(box, (n) => n.tagName === "BUTTON" && n.textContent === "Save message changes");
 saveBtn.click();
 await f.next((m) => m.state === "edited" && m.revision === 2, "edited");
-if (posts.length !== 1 || !posts[0].path.endsWith("/update-text-message")) fail("posts=" + JSON.stringify(posts));
+if (posts.length !== 1 || !posts[0].path.endsWith("/edit")) fail("posts=" + JSON.stringify(posts));
 `)
 }

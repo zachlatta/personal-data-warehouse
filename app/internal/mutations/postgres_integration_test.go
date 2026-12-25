@@ -35,6 +35,15 @@ func testStore(t *testing.T) *PostgresStore {
 	return store
 }
 
+// editAsRead edits a request as a reviewer who has just read it.
+func editAsRead(store *PostgresStore, requestID, mutationID string, fields map[string]any) (Mutation, error) {
+	request, err := store.GetRequest(context.Background(), requestID, MutationPage{Limit: 1})
+	if err != nil {
+		return Mutation{}, err
+	}
+	return store.EditMutation(context.Background(), requestID, mutationID, EditMutationInput{ExpectedRevision: request.Revision, Fields: fields}, "app:web")
+}
+
 // seedRequest makes every run's request unique. CreateRequest deduplicates by
 // content hash, so a fixed title would silently reuse the previous run's row
 // and make these tests pass or fail depending on how often they had been run.
@@ -893,17 +902,12 @@ func TestCreateRequestAndUpdateEmailResolveDisplayNames(t *testing.T) {
 		t.Fatalf("cc = %#v, want %#v", msg["cc"], wantCC)
 	}
 
-	updated, err := store.UpdateGmailEmailMutation(ctx, created.ID, created.Mutations[0].ID, UpdateGmailEmailMutationInput{
-		DeliveryMode: "send",
-		Message: map[string]any{
-			"to":        []string{"Edited Name <" + contactOnly + ">"},
-			"cc":        []string{addedLater},
-			"subject":   "Hello",
-			"body_text": "Checking in.",
-		},
-	}, "app:test")
+	updated, err := editAsRead(store, created.ID, created.Mutations[0].ID, map[string]any{
+		"message.to": []string{"Edited Name <" + contactOnly + ">"},
+		"message.cc": []string{addedLater},
+	})
 	if err != nil {
-		t.Fatalf("UpdateGmailEmailMutation: %v", err)
+		t.Fatalf("EditMutation: %v", err)
 	}
 	updatedMsg := mapFromAny(updated.Payload["message"])
 	if got := stringFromAny(updatedMsg["from"]); got != "Ada Example <"+sender+">" {
@@ -1163,9 +1167,9 @@ func TestTextMessageAttachmentBytesStayOutOfReviewResponses(t *testing.T) {
 	}
 	noBytes("GetRequest", read.Mutations[0])
 
-	edited, err := store.UpdateTextMessageMutation(ctx, request.ID, mutationID, UpdateTextMessageMutationInput{Text: ""}, "app:web")
+	edited, err := editAsRead(store, request.ID, mutationID, map[string]any{"text": ""})
 	if err != nil {
-		t.Fatalf("UpdateTextMessageMutation: %v", err)
+		t.Fatalf("EditMutation: %v", err)
 	}
 	if edited.Payload["text"] != "" {
 		t.Fatalf("edited text = %#v", edited.Payload["text"])

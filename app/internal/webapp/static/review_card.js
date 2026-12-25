@@ -10,7 +10,6 @@
 import { getToken, setToken, keepsToken, setClientName, mutations } from "./api.js";
 import { h, clear, button } from "./ui.js";
 import * as V from "./mutation_view.js";
-import { renderContext, renderMutationItem } from "./mutations.js";
 import { createReviewForm } from "./review_form.js";
 
 // What a chat accepts. A longer card scrolls inside itself.
@@ -174,7 +173,6 @@ async function load() {
 }
 
 function draw(request) {
-  const list = Array.isArray(request.mutations) ? request.mutations : [];
   const total = V.requestMutationCount(request);
   const page = {
     requestId, title: request.title, status: request.status, revision: request.revision, mutations: total,
@@ -186,19 +184,9 @@ function draw(request) {
       reportHeight(state !== "resized");
       if (state === "edited" || state === "decided") requestIs(page.status, page.revision);
     },
-    edit: (mutationId, endpoint, input) => send(() => saveEdit(page, mutationId, endpoint, input)),
+    edit: (mutationId, fields) => send(() => mutations.edit(requestId, mutationId, fields, page.revision)),
     decide: (action, reason) => send(() => (action === "approve" ? mutations.approve(requestId, page.revision) : mutations.reject(requestId, reason))),
     reload: () => { form = null; load(); },
-    items: (shown) => V.groupMutations(shown.mutations || []),
-    renderItem,
-    appendIntro(node) {
-      if (page.request.reason) node.appendChild(h("p", "mreason", page.request.reason));
-      if (page.request.requested_by) node.appendChild(h("div", "note", "Asked by " + page.request.requested_by));
-      const context = renderContext(page.request.context);
-      if (context) node.appendChild(context);
-      if (total > list.length) node.appendChild(h("div", "error", "This card shows the first " + list.length + " of " + total + ". Open the request in PDW to see all of them."));
-      if (page.request.error) node.appendChild(h("div", "error", page.request.error));
-    },
     appendDocuments: (node) => node.appendChild(openInPDW()),
     actions: {
       // The frame may not save files either.
@@ -221,14 +209,6 @@ function draw(request) {
   show(formBox);
 }
 
-// A message that can be edited is drawn compact, without its own heading, so
-// the account it goes out from is said here.
-function renderItem(request, item, actions) {
-  const node = renderMutationItem(request, item, actions);
-  if (node.classList.contains("compact")) node.insertBefore(h("p", "mmeta m", item.mutation.operation + " for " + item.mutation.account), node.firstChild);
-  return node;
-}
-
 // Sends one change, and says what became of the request when PDW refuses it.
 async function send(what) {
   writes++;
@@ -243,18 +223,6 @@ async function send(what) {
     if (err.requestStatus) requestIs(err.requestStatus, 0);
     throw err;
   } finally { writes++; lastNews = Date.now(); }
-}
-
-const SAVE = { "update-email": "updateEmail", "update-slack-message": "updateSlackMessage", "update-text-message": "updateTextMessage" };
-
-async function saveEdit(page, mutationId, endpoint, input) {
-  await mutations[SAVE[endpoint]](requestId, mutationId, input, page.revision);
-  // The edit is saved. Without this read, or when more than the edit changed
-  // meanwhile, the form keeps its older revision, which PDW will not approve.
-  let request;
-  try { request = await mutations.get(requestId); } catch { return {}; }
-  if (request.revision !== page.revision + 1) return {};
-  return { request, revision: request.revision, status: request.status };
 }
 
 // What a poll found out.

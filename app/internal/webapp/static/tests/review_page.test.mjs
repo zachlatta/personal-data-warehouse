@@ -144,14 +144,14 @@ test("an edit sends files only when the list changed, and then with their bytes"
   const { container, view } = open({ params: { id: "req-5" } });
   await view.ready;
   await find(container, "Save email changes").click();
-  assert.equal("attachments" in saved[0].message, false, "the server keeps what it has");
+  assert.equal("message.attachments" in saved[0].fields, false, "the server keeps what it has");
 
   const edited = mailServer("req-7");
   const second = open({ params: { id: "req-7" } });
   await second.view.ready;
   removeFirstFile(second.container);
   await find(second.container, "Save email changes").click();
-  assert.deepEqual(edited.saved[0].message.attachments, [bytes["1"]]);
+  assert.deepEqual(edited.saved[0].fields["message.attachments"], [bytes["1"]]);
 });
 
 test("an edit is refused when a file it keeps is no longer the one reviewed", async () => {
