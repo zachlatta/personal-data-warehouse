@@ -1377,10 +1377,12 @@ class WhoopPrivateSyncRunner:
             self._warehouse.insert_whoop_private_sports(rows)
         return len(rows), "snapshot", synced_at
 
-    #: Document kinds keyed by a local day and backfilled. ``trend``,
-    #: ``health_tab`` and ``strength_prs`` are snapshots taken once a day from
-    #: the run's own date (WHOOP serves no past copy of them), and the
-    #: per-workout kinds are keyed by activity, so none of them are here.
+    #: Document kinds keyed by a local day and backfilled. The account
+    #: snapshots (``health_tab``, ``strength_prs``, ``behavior_impact_summary``,
+    #: ``heart_rate_zones``, ``coach_context``) are taken from the run's own date
+    #: because WHOOP serves no past copy of them, ``trend`` is keyed by month
+    #: and has its own backfill (``_trend_backfill``), and the per-workout and
+    #: per-nap kinds are keyed by activity, so none of them are here.
     DAY_DOCUMENT_KINDS = (
         "stress",
         "sleep_deep_dive",
@@ -1603,24 +1605,8 @@ class WhoopPrivateSyncRunner:
             self._warehouse.insert_whoop_private_documents(rows)
             written += len(rows)
         # Last, and each stored on its own, so an endpoint WHOOP retires costs
-        # none of the documents above.
-        for metric, month in self._trend_backfill(config=config, today=today):
-            end = last_day_of_month(month)
-            self._warehouse.insert_whoop_private_documents(
-                [
-                    document_to_row(
-                        account=account,
-                        kind="trend",
-                        doc_key=f"{metric}:{month}",
-                        payload=client.trend(metric=metric, end_date=end.isoformat()),
-                        # The chart's own date, not the fetch's:
-                        # marts_health.trend_points infers years from it.
-                        collected_at=datetime(end.year, end.month, end.day, 12, tzinfo=UTC),
-                        synced_at=synced_at,
-                    )
-                ]
-            )
-            written += 1
+        # none of the documents above. The snapshots go before the old charts,
+        # because a missed snapshot is gone and a missed chart is asked for again.
         for kind, fetch in (
             ("behavior_impact_summary", client.behavior_impact_summary),
             ("heart_rate_zones", client.heart_rate_zones),
@@ -1634,6 +1620,23 @@ class WhoopPrivateSyncRunner:
                         doc_key=recent[0],
                         payload=fetch(),
                         collected_at=synced_at,
+                        synced_at=synced_at,
+                    )
+                ]
+            )
+            written += 1
+        for metric, month in self._trend_backfill(config=config, today=today):
+            end = last_day_of_month(month)
+            self._warehouse.insert_whoop_private_documents(
+                [
+                    document_to_row(
+                        account=account,
+                        kind="trend",
+                        doc_key=f"{metric}:{month}",
+                        payload=client.trend(metric=metric, end_date=end.isoformat()),
+                        # The chart's own date, not the fetch's:
+                        # marts_health.trend_points infers years from it.
+                        collected_at=datetime(end.year, end.month, end.day, 12, tzinfo=UTC),
                         synced_at=synced_at,
                     )
                 ]

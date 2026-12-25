@@ -6049,7 +6049,8 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
         "whoop_workouts", "high-resolution copy of the public workout (zone durations, GPS)"
     ),
     "whoop_private_sleep_events": _detail(
-        "whoop_private_sleeps", "the hypnogram: one row per LIGHT/REM/SWS/DISTURBANCE stage"
+        "whoop_private_sleeps",
+        "the hypnogram: one row per LIGHT/REM/SWS/DISTURBANCE stage; a nap's activity_id is a whoop_sleeps.sleep_id",
     ),
     "whoop_private_heart_rate_samples": _detail(
         "whoop_cycles",
