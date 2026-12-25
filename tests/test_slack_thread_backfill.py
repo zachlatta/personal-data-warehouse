@@ -403,6 +403,51 @@ def test_growth_after_a_full_read_costs_only_the_new_pages(world):
         assert world.next_walk() == []
 
 
+def _edit_and_react(world, ts, index):
+    messages = world.slack.threads[("C1", ts)]
+    messages[index] = {
+        **messages[index], "text": "edited",
+        "reactions": [{"name": "eyes", "users": ["U1"], "count": 1}],
+    }
+    return messages[index]["ts"]
+
+
+def _text_and_reactions(world, message_ts):
+    text, = world.warehouse._query("SELECT text FROM @slack_messages WHERE message_ts = %s", (message_ts,))
+    reactions, = world.warehouse._query(
+        "SELECT count(*) FROM @slack_message_reactions WHERE message_ts = %s", (message_ts,)
+    )
+    return text[0], reactions[0]
+
+
+@pytest.mark.parametrize("options", [{}, AUDIT], ids=["backfill", "recent-audit"])
+@pytest.mark.parametrize("replies", [1, 3], ids=["one-reply", "a-full-page-with-the-parent"])
+def test_growth_of_a_one_page_thread_brings_edits_and_reactions(world, monkeypatch, options, replies):
+    monkeypatch.setenv("SLACK_PAGE_SIZE", "4")
+    world.settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
+    ts = world.thread("C1", NOW - timedelta(days=2), replies=replies)
+    assert len(world.run(**options)) == 1
+    earlier = _edit_and_react(world, ts, 1)
+    _grow(world, ts, 1)
+
+    assert len(world.run(**options)) == 1
+    assert _text_and_reactions(world, earlier) == ("edited", 1)
+    assert world.held("C1", ts) == replies + 1
+
+
+@pytest.mark.parametrize("replies", [2, 20], ids=["just-over-one-page", "ten-pages"])
+def test_growth_of_a_longer_thread_leaves_its_earlier_replies_alone(world, replies):
+    """The stated limit: the new page is all that is read, edits below it stay."""
+    ts = world.thread("C1", OLD, replies=replies)
+    world.run()
+    earlier = _edit_and_react(world, ts, 1)
+    _grow(world, ts, 1)
+
+    assert len(world.next_walk()) == 1
+    assert _text_and_reactions(world, earlier) == ("reply", 0)
+    assert world.held("C1", ts) == replies + 1
+
+
 def test_growth_longer_than_a_runs_allowance_resumes_inside_the_growth(world):
     ts = world.thread("C1", OLD, replies=20)
     world.run()

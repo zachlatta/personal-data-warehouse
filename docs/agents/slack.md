@@ -128,10 +128,15 @@ What keeps it from asking forever:
   later than anything Slack returned (the newest reply was deleted). `status = 'ok'` with a
   cursor at the latest reply is *not* proof of completeness; `_thread_is_complete` is.
 - **A read starts after what is known to be stored**, by passing the cursor as `oldest`: a
-  read the budget cut short (`running`), and a thread read in full before that has grown
-  (`ok` with settled counts), so growth costs its new pages and not the whole thread. An
-  `ok` row without settled counts is read from page one. If the count rose by more than the
-  new replies, one is missing below the cursor and the thread is read in full once.
+  read the budget cut short (`running`), and a thread longer than one page, read in full
+  before, that has grown (`ok`, `settled_reply_count >= SLACK_PAGE_SIZE`), so growth costs
+  its new pages and not the whole thread. An `ok` row without settled counts is read from
+  page one. If the count rose by more than the new replies, one is missing below the cursor
+  and the thread is read in full once.
+- **A thread that fitted one page is read whole when it grows**: the same call also brings
+  edits and reactions on its earlier replies. **Limit:** growth on a longer thread does not
+  fetch again any reply up to the cursor, so an edit or a reaction made there after the
+  freshness pass stopped polling the thread is not picked up.
 - **A dead conversation costs one call**: the refusal is recorded on the conversation, and
   holds for as long as it is archived. A deleted parent is `gone`. A transient error is
   retried once in place, then left for the next walk so it cannot hold up older threads.

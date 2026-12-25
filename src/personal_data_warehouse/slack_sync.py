@@ -2127,11 +2127,13 @@ class SlackSyncRunner:
 
         Replies come oldest first, so a cursor vouches for everything up to it
         in two cases: a read an earlier run cut short ('running', saved after
-        every page with more behind it), and a thread read in full before
-        ('ok' with settled counts) that has grown. Either way only later
-        replies are asked for; without that a thread too long for one run would
-        never finish, and one new reply on it would cost every page again. An
-        'ok' cursor without settled counts vouches for nothing.
+        every page with more behind it), and a thread longer than one page
+        read in full before ('ok' with settled counts) that has grown. Either
+        way only later replies are asked for; without that a thread too long
+        for one run would never finish, and one new reply on it would cost
+        every page again. An 'ok' cursor without settled counts vouches for
+        nothing. A thread that fitted one page is read whole: it costs the same
+        call, and brings the edits and reactions on its earlier replies.
         """
         conversation_id = str(thread_ref["conversation_id"])
         thread_ts = str(thread_ref["thread_ts"])
@@ -2140,6 +2142,9 @@ class SlackSyncRunner:
         latest_cursor = thread_ts
         resume: dict[str, str] = {}
         grown_from = self._settled_counts(state) if self._state_is_ok(state) else None
+        # Page one also holds the parent, so it fits page_size - 1 replies.
+        if grown_from is not None and grown_from[0] < self._settings.slack_page_size:
+            grown_from = None
         if grown_from is not None or self._state_has_status(state, "running"):
             resumed_from = self._state_cursor_ts(state)
             if resumed_from is not None and resumed_from > float(thread_ts):
