@@ -6,6 +6,8 @@
 //   - compact: boolean (inline frame uses tighter chrome and caps visible history)
 //   - saveEdit(requestId, mutationId, fields): saves what changed, by path
 //     (mutations/edit_specs.go); without it nothing can be edited
+//   - loadEditor(): resolves to mutation_editor.js, when a form is first opened;
+//     needed wherever saveEdit is given
 //   - openFile() (optional, for a page that may not save files): what a click on
 //     an email's file does instead of downloading it
 //   - listsFiles (optional): the page lists a printout's PDF beside its decision
