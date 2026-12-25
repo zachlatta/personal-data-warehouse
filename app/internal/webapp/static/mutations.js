@@ -661,9 +661,16 @@ function renderMutationCard(request, mutation, actions) {
   return renderGeneric(mutation);
 }
 
+// renderMutationItem draws one item of V.groupMutations.
+export function renderMutationItem(request, item, actions) {
+  if (item.kind === "gmail") return renderGmailGroup(item);
+  if (item.kind === "contact") return renderContactGroup(item);
+  return renderMutation(request, item.mutation, actions);
+}
+
 // --- request context -----------------------------------------------------------------
 
-function renderContext(ctxMap) {
+export function renderContext(ctxMap) {
   const review = V.mutationReviewContext(ctxMap);
   if (review.counts.length || review.selection.length || review.preserved.length) {
     const sect = h("section", "rsect review-overview");
@@ -1177,11 +1184,7 @@ function paintDetail(root, ctx, request, actions, refreshing) {
     const sect = h("section", "rsect");
     sect.appendChild(h("h2", "", "Mutations"));
     if (!list.length) sect.appendChild(h("p", "m", total ? "No mutations on this page." : "This request carries no mutations."));
-    for (const item of V.groupMutations(list)) {
-      if (item.kind === "gmail") sect.appendChild(renderGmailGroup(item));
-      else if (item.kind === "contact") sect.appendChild(renderContactGroup(item));
-      else sect.appendChild(renderMutation(request, item.mutation, pageActions));
-    }
+    for (const item of V.groupMutations(list)) sect.appendChild(renderMutationItem(request, item, pageActions));
     content.appendChild(sect);
   }
   content.appendChild(frag(renderPager(request)));

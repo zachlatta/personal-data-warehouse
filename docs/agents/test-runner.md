@@ -123,7 +123,8 @@ Browser: the Go tests named `...InABrowser` run the app's pages in a headless Ch
 headless shell). The test answers every request over the DevTools pipe, so the browser opens no
 connection: Chromium drops the ones it is opening whenever a container starts or stops on the
 machine. The suite sets `PDW_REQUIRE_BROWSER`, so a missing browser fails; a plain `go test` skips
-them. Install one with `npx playwright install --with-deps --only-shell chromium`.
+them. Install one with `npx playwright install --with-deps chromium`: the test of a page without
+storage needs the full browser, because the headless shell ignores the cookie settings.
 
 Proxies: a session fixture in `tests/conftest.py` removes `HTTP_PROXY`, `HTTPS_PROXY`,
 `ALL_PROXY`, `NO_PROXY` and `GRPC_PROXY` (both spellings) in every worker, so tests and the

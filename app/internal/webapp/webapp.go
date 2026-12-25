@@ -58,6 +58,7 @@ type handler struct {
 	sources []string          // every shell's policy
 	bundle  *bundle
 	static  fs.FS
+	card    http.Handler
 }
 
 // New builds the SPA handler: the bundles and one shell per route, all made
@@ -79,10 +80,14 @@ func New() (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &handler{shells: map[string][]byte{}, sources: sources, bundle: built, static: sub}
+	card, err := newCard(built)
+	if err != nil {
+		return nil, err
+	}
+	h := &handler{shells: map[string][]byte{}, sources: sources, bundle: built, static: sub, card: card}
 	h.assets = http.StripPrefix(AssetPrefix, http.FileServer(http.FS(sub)))
 	for _, route := range slices.Concat(Routes, SubRoutes) {
-		tags, err := built.tags("app.js", views[route])
+		tags, err := built.tags([]string{"app.css", "mutations.css"}, "app.js", views[route])
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", route, err)
 		}
@@ -129,6 +134,9 @@ func shellSources(files fs.FS) ([]string, error) {
 // Register mounts the shell on every SPA route, the assets on AssetPrefix,
 // and the Android App Links file that lets the phone app open those routes.
 func Register(mux *http.ServeMux, h http.Handler) {
+	if app, ok := h.(*handler); ok {
+		mux.Handle(CardPath, app.card)
+	}
 	mux.HandleFunc(AssetLinksPath, serveAssetLinks)
 	mux.Handle(AssetPrefix, h)
 	for _, route := range slices.Concat(Routes, SubRoutes) {

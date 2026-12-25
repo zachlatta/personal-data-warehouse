@@ -21,14 +21,37 @@ export function adoptTokenFromLocation() {
   }
 }
 
-export function getToken() { return localStorage.getItem(TOKEN_KEY) || ""; }
-export function setToken(value) { localStorage.setItem(TOKEN_KEY, (value || "").trim()); }
-export function clearToken() { localStorage.removeItem(TOKEN_KEY); }
+// A browser that blocks third-party storage throws as soon as a framed page
+// reads localStorage, so every access is caught. The token then lives
+// in this page alone, until it is left.
+let heldToken = null;
+export function getToken() {
+  if (heldToken !== null) return heldToken;
+  try { return localStorage.getItem(TOKEN_KEY) || ""; } catch { return ""; }
+}
+export function setToken(value) {
+  const token = (value || "").trim();
+  heldToken = null;
+  try { localStorage.setItem(TOKEN_KEY, token); } catch { heldToken = token; }
+}
+export function clearToken() {
+  heldToken = null;
+  try { localStorage.removeItem(TOKEN_KEY); } catch { /* nothing was kept */ }
+}
+// Whether a token given now would still be here after a reload.
+export function keepsToken() {
+  try { return !!localStorage; } catch { return false; }
+}
+
+// The client name requests go out under, for a page that is not the web app.
+let clientName = CLIENT_NAME;
+export function setClientName(name) { clientName = name; }
 
 export class ApiError extends Error {
-  constructor(status, message) {
+  constructor(status, message, body) {
     super(message);
     this.status = status;
+    this.body = body || {};
   }
 }
 
@@ -44,7 +67,7 @@ function queryString(params) {
 }
 
 export async function request(path, options = {}) {
-  const client = options.client || CLIENT_NAME;
+  const client = options.client || clientName;
   const headers = new Headers(options.headers || {});
   headers.set("Authorization", "Bearer " + client + ":" + getToken());
   headers.set("X-PDW-Client", client);
@@ -65,7 +88,7 @@ export async function request(path, options = {}) {
   }
   if (!response.ok) {
     const message = (parsed && typeof parsed.error === "string" && parsed.error) || text.trim() || ("HTTP " + response.status);
-    throw new ApiError(response.status, message);
+    throw new ApiError(response.status, message, parsed);
   }
   return parsed;
 }
@@ -98,6 +121,10 @@ function requestPath(id, ...rest) {
 // one at a time below, and the plain text of a thread it shows as HTML.
 const LEAN = { omit: "attachment_data,thread_text" };
 
+// revision, where a call takes one, is the request as it was read: PDW refuses
+// the call (409, body.conflict) when the request has changed since.
+function at(revision, params = {}) { return revision > 0 ? { ...params, expected_revision: revision } : params; }
+
 export const mutations = {
   async list(options = {}) {
     const params = {};
@@ -113,7 +140,7 @@ export const mutations = {
   async emailAttachment(requestId, mutationId, variant, index) {
     return (await request(requestPath(requestId, "mutations", mutationId, "email-attachment"), { params: { variant, index } })).attachment;
   },
-  async approve(id) { return (await request(requestPath(id, "approve"), { method: "POST", params: LEAN })).request; },
+  async approve(id, revision) { return (await request(requestPath(id, "approve"), { method: "POST", params: at(revision, LEAN) })).request; },
   // Mutation policies: GET lists them with their grants and the kill switch;
   // the two writes are reviewer-only switches.
   async policies() { return request("/api/mutations/policies"); },
@@ -133,15 +160,15 @@ export const mutations = {
   // input: { delivery_mode, selected_variant_id, message: { to, cc, bcc, subject, body_text, body_html, reply_to_thread_id, in_reply_to, references } }
   // The reply fields are echoed back as shown. The server keeps the stored reply_to_message_id
   // (never sent from here) and re-derives the thread, in_reply_to and references from that message.
-  async updateEmail(requestId, mutationId, input) {
-    return (await request(requestPath(requestId, "mutations", mutationId, "update-email"), { method: "POST", params: LEAN, body: input })).mutation;
+  async updateEmail(requestId, mutationId, input, revision) {
+    return (await request(requestPath(requestId, "mutations", mutationId, "update-email"), { method: "POST", params: at(revision, LEAN), body: input })).mutation;
   },
-  async updateSlackMessage(requestId, mutationId, input) {
-    return (await request(requestPath(requestId, "mutations", mutationId, "update-slack-message"), { method: "POST", body: input })).mutation;
+  async updateSlackMessage(requestId, mutationId, input, revision) {
+    return (await request(requestPath(requestId, "mutations", mutationId, "update-slack-message"), { method: "POST", params: at(revision), body: input })).mutation;
   },
   // input: { text } -- the words of a pending android_messages.send_message
-  async updateTextMessage(requestId, mutationId, input) {
-    return (await request(requestPath(requestId, "mutations", mutationId, "update-text-message"), { method: "POST", body: input })).mutation;
+  async updateTextMessage(requestId, mutationId, input, revision) {
+    return (await request(requestPath(requestId, "mutations", mutationId, "update-text-message"), { method: "POST", params: at(revision), body: input })).mutation;
   },
 };
 

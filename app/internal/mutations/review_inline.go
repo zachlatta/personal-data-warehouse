@@ -174,7 +174,9 @@ func (h *inlineReview) requireAuthorizedPost(w http.ResponseWriter, r *http.Requ
 	return true
 }
 
-func (h *inlineReview) checkExpectedRevision(ctx context.Context, w http.ResponseWriter, requestID, raw string) bool {
+// checkExpectedRevision refuses a change meant for an earlier version of the
+// request than the queue holds. An empty raw asks for no check.
+func (s *Service) checkExpectedRevision(ctx context.Context, w http.ResponseWriter, requestID, raw string) bool {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return true
@@ -184,7 +186,7 @@ func (h *inlineReview) checkExpectedRevision(ctx context.Context, w http.Respons
 		inlineJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid expected_revision"})
 		return false
 	}
-	current, err := h.service.store.GetRequest(ctx, requestID, MutationPage{Limit: 1})
+	current, err := s.store.GetRequest(ctx, requestID, MutationPage{Limit: 1})
 	if err != nil {
 		status := http.StatusConflict
 		if errors.Is(err, ErrNotFound) {
@@ -223,7 +225,7 @@ func (h *inlineReview) decide(w http.ResponseWriter, r *http.Request, requestID,
 	if !h.requireAuthorizedPost(w, r, requestID, inlineTextFormLimit) {
 		return
 	}
-	if action == "approve" && !h.checkExpectedRevision(r.Context(), w, requestID, r.PostForm.Get("expected_revision")) {
+	if action == "approve" && !h.service.checkExpectedRevision(r.Context(), w, requestID, r.PostForm.Get("expected_revision")) {
 		return
 	}
 	var (
@@ -259,7 +261,7 @@ func (h *inlineReview) editMutation(w http.ResponseWriter, r *http.Request, requ
 	if !h.requireAuthorizedPost(w, r, requestID, limit) {
 		return
 	}
-	if !h.checkExpectedRevision(r.Context(), w, requestID, r.PostForm.Get("expected_revision")) {
+	if !h.service.checkExpectedRevision(r.Context(), w, requestID, r.PostForm.Get("expected_revision")) {
 		return
 	}
 	rawPayload := strings.TrimSpace(r.PostForm.Get("payload"))
