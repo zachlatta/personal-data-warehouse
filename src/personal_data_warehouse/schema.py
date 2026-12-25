@@ -3860,18 +3860,24 @@ GITHUB_SYNC_STATE_COLUMNS = (
     "error",
     "last_success_at",
     # Backfill walks newest to oldest: everything before the cursor is still
-    # to walk; completed_at is stamped when the cursor passes the floor.
+    # to walk. completed_at is when the last walk passed the floor; a repeat
+    # walk leaves it alone until it has done the same. started_at is when the
+    # walk the cursor belongs to began.
     "backfill_cursor_at",
     "backfill_span_seconds",
+    "backfill_started_at",
     "backfill_completed_at",
     # Reads already spent on the window under the cursor: a run may end first.
     "backfill_window_reads",
     # Which SearchStream.walk_version this walk is; an older one starts again.
     "backfill_version",
-    # Windows the walk left holding fewer rows than GitHub counted (or whose
-    # search kept timing out), and how many rows short they were.
+    # Windows the last finished walk left holding fewer rows than GitHub
+    # counted (or whose search kept timing out), and how many rows short they
+    # were; then the same for the walk under way, which replaces them at its end.
     "backfill_short_windows",
     "backfill_missing_items",
+    "backfill_walk_short_windows",
+    "backfill_walk_missing_items",
     "incremental_watermark_at",
     # Runs in a row whose search for new items came back short, holding the
     # watermark, and how many rows short the last one was.

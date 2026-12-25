@@ -17,6 +17,7 @@ from personal_data_warehouse.github_api import GitHubClient, GitHubCredential, R
 from personal_data_warehouse.github_sync import GitHubSyncRunner
 from personal_data_warehouse.pipeline_health import PipelineHealthCollector
 from personal_data_warehouse.postgres import PostgresWarehouse
+from personal_data_warehouse.schema import GITHUB_SYNC_STATE_COLUMNS
 
 pytestmark = pytest.mark.local_integration
 
@@ -142,10 +143,10 @@ def issue(issue_id, number, *, user, created, updated, streams, repo="org/app", 
     return item
 
 
-def commit(sha, when, repo="zachlatta/demo"):
+def commit(sha, when, repo="zachlatta/demo", authored=None):
     return {
         "sha": sha, "repository": {"full_name": repo, "private": False}, "author": ME, "committer": ME,
-        "commit": {"message": f"commit {sha}", "author": {"date": ts(when)}, "committer": {"date": ts(when)}},
+        "commit": {"message": f"commit {sha}", "author": {"date": ts(authored or when)}, "committer": {"date": ts(when)}},
     }
 
 
@@ -345,10 +346,10 @@ def _commit_count(wh) -> int:
     return wh._query("SELECT count(*) FROM @github_commits")[0][0]
 
 
-def _github_health(wh, fake) -> tuple:
+def _github_health(wh, fake, *, now=None, max_requests=2000) -> tuple:
     """The github row of marts_ops.pipeline_health after one more, clean, run:
     an ordinary run must not paint a recorded shortfall green."""
-    run(wh, fake, now=datetime.now(tz=UTC))
+    run(wh, fake, now=now or datetime.now(tz=UTC), max_requests=max_requests)
     wh.ensure_pipeline_health_tables()
     PipelineHealthCollector(warehouse=wh).run()
     return wh._query(
@@ -562,7 +563,11 @@ def test_a_search_that_stays_short_is_passed_after_a_limit_and_stays_recorded(wa
     assert warehouse._query("SELECT sha FROM @github_commits") == [("next",)]
     state = _commit_state(warehouse)
     assert (state["status"], state["backfill_short_windows"], state["backfill_missing_items"]) == ("partial", 1, 1)
-    assert _github_health(warehouse, fake)[0] == "attention"
+    assert "1 rows missing" in state["error"]
+    # The next walk of the history finds it, and clears the record.
+    run(warehouse, fake, now=NOW + timedelta(days=30))
+    assert ("lost",) in warehouse._query("SELECT sha FROM @github_commits")
+    assert _commit_state(warehouse)["status"] == "ok"
 
 
 def test_a_short_search_and_a_short_history_are_both_reported(warehouse) -> None:
@@ -592,3 +597,232 @@ def test_a_second_over_the_cap_does_not_hold_new_items_silently(warehouse, monke
     state = _commit_state(warehouse)
     assert state["incremental_watermark_at"] == NOW + timedelta(minutes=30)
     assert state["backfill_missing_items"] == 200
+
+
+# --- commits that become visible late: the recent sweep and the monthly walk ----
+
+
+def _shas(wh) -> set[str]:
+    return {row[0] for row in wh._query("SELECT sha FROM @github_commits")}
+
+
+def _walk_searches(fake) -> list[str]:
+    return [q for q, _n in fake.searches if " author-date:" in q]
+
+
+@pytest.mark.parametrize(
+    ("late", "authored_before"),
+    [
+        (timedelta(hours=16), timedelta(0)),
+        (timedelta(days=2, hours=12), timedelta(0)),
+        (timedelta(days=3), timedelta(0)),
+        # Rebased: only its committer date is recent.
+        (timedelta(days=3), timedelta(days=40)),
+    ],
+)
+def test_a_commit_visible_up_to_three_days_late_lands_within_a_day(warehouse, late, authored_before) -> None:
+    fake = FakeGitHub()
+    # Whatever sweep runs at hour 69 has just missed it: the longest wait.
+    for hour in (0, 23, 46, 69):
+        run(warehouse, fake, now=NOW + timedelta(hours=hour))
+    visible = NOW + timedelta(hours=69, minutes=1)
+    made = visible - late
+    fake.commits.append(commit("late", made, authored=made - authored_before))
+    for hour in range(70, 94):
+        now = NOW + timedelta(hours=hour)
+        run(warehouse, fake, now=now)
+        if "late" in _shas(warehouse):
+            break
+    assert "late" in _shas(warehouse)
+    assert now - visible <= timedelta(days=1)
+
+
+def test_the_recent_sweep_is_daily_and_covers_commits_only(warehouse) -> None:
+    fake = seeded()
+    run(warehouse, fake)
+    fake.searches.clear()
+    for quarter in range(1, 4 * 24):
+        run(warehouse, fake, now=NOW + timedelta(minutes=15 * quarter))
+    sweeps = [q for q, _n in fake.searches if ":>=" not in q]
+    assert len(sweeps) == 1
+    assert "committer-date:" in sweeps[0]
+
+
+def test_over_a_thousand_recent_commits_delay_neither_a_new_one_nor_a_late_one(warehouse) -> None:
+    fake = FakeGitHub()
+    run(warehouse, fake)
+    # A copy of a repository appears: 1,100 commits of the last three days.
+    first = NOW - timedelta(days=2)
+    fake.commits = [commit(f"copy{n}", first + timedelta(minutes=2 * n)) for n in range(1100)]
+    fake.commits.append(commit("new", NOW + timedelta(minutes=10)))
+    run(warehouse, fake, now=NOW + timedelta(minutes=15))
+    assert "new" in _shas(warehouse)
+    state = _commit_state(warehouse)
+    assert (state["status"], state["incremental_watermark_at"]) == ("ok", NOW + timedelta(minutes=15))
+
+    day = NOW + timedelta(days=1)
+    fake.commits.append(commit("newer", day - timedelta(minutes=5)))
+    run(warehouse, fake, now=day)
+    assert _commit_count(warehouse) == 1102
+    state = _commit_state(warehouse)
+    assert (state["status"], state["incremental_watermark_at"]) == ("ok", day)
+
+
+def test_a_recent_sweep_cut_short_goes_on_in_the_next_run(warehouse) -> None:
+    fake = FakeGitHub()
+    run(warehouse, fake)
+    fake.commits = [commit(f"copy{n}", NOW - timedelta(days=2) + timedelta(minutes=2 * n)) for n in range(1100)]
+    # A day later with room for a handful of requests a run.
+    for n in range(12):
+        run(warehouse, fake, now=NOW + timedelta(days=1, minutes=15 * n), max_requests=15)
+        if n == 0:
+            assert _commit_count(warehouse) < 1100
+    assert _commit_count(warehouse) == 1100
+
+
+def test_a_sweep_that_comes_back_short_shows_until_a_clean_one(warehouse) -> None:
+    fake = FakeGitHub()
+    now = datetime.now(tz=UTC)
+    fake.distort = lambda q, _p, body: body.update(incomplete_results=True) if " committer-date:2" in q else None
+    run(warehouse, fake, now=now - timedelta(days=1))
+    status, _errors, attention, last_error = _github_health(warehouse, fake, now=now - timedelta(hours=2))
+    assert (status, attention) == ("attention", 1)
+    assert "commits_recent" in last_error
+    fake.distort = None
+    assert _github_health(warehouse, fake, now=now)[0] == "ok"
+
+
+def test_the_full_walk_repeats_thirty_days_after_the_last_one_completed(warehouse) -> None:
+    fake = FakeGitHub()
+    # The first walk needs several runs; the thirty days count from its end.
+    for n in range(10):
+        completed = NOW + timedelta(minutes=15 * n)
+        if run(warehouse, fake, now=completed, max_requests=15).backfill_complete["commits_authored@proxy"]:
+            break
+    assert completed > NOW
+    fake.commits = [commit("copied", NOW - timedelta(days=2000), repo="example/copy")]
+    fake.searches.clear()
+    for early in (timedelta(days=29), timedelta(days=30) - timedelta(minutes=1)):
+        run(warehouse, fake, now=completed + early)
+    assert not _walk_searches(fake)
+    run(warehouse, fake, now=completed + timedelta(days=30))
+    assert _shas(warehouse) == {"copied"}
+    assert not [q for q, _n in fake.searches if " created:" in q]  # commits only
+    # And thirty days from that one, not sooner.
+    fake.searches.clear()
+    run(warehouse, fake, now=completed + timedelta(days=59))
+    assert not _walk_searches(fake)
+    run(warehouse, fake, now=completed + timedelta(days=60))
+    assert _walk_searches(fake)
+
+
+def test_a_repeat_walk_resumes_and_leaves_the_last_result_standing(warehouse) -> None:
+    fake = FakeGitHub()
+    now = datetime.now(tz=UTC)
+    began = now - timedelta(days=30, hours=1)
+    fake.commits = _copies("sha", NOW - timedelta(days=400), 1200)
+    run(warehouse, fake, now=began)
+    before = _commit_state(warehouse)
+    assert (before["status"], before["backfill_missing_items"]) == ("partial", 200)
+
+    # GitHub now serves them all, in dates a search can split, and one older copy.
+    fake.commits = _copies("sha", NOW - timedelta(days=400), 50)
+    fake.commits.append(commit("copied", NOW - timedelta(days=5000), repo="example/copy"))
+    fake.searches.clear()
+    runs = 0
+    while "copied" not in _shas(warehouse):
+        # Each run is a new process: only the saved row carries over.
+        summary = run(warehouse, fake, now=now - timedelta(minutes=30 - runs), max_requests=15)
+        runs += 1
+        assert runs < 12
+        state = _commit_state(warehouse)
+        if state["backfill_completed_at"] == before["backfill_completed_at"]:
+            # Under way: the last walk's verdict stands, shortfall and all.
+            assert "200 rows missing" in state["error"]
+            status, _errors, attention, last_error = _github_health(warehouse, fake, now=now, max_requests=5)
+            assert (status, attention) == ("attention", 1)
+            assert "200 rows missing" in last_error
+    assert runs > 1
+    walked = _walk_searches(fake)
+    assert len(walked) == len(set(walked))  # no window read twice: it never started over
+    for _ in range(12):
+        summary = run(warehouse, fake, now=now, max_requests=15)
+    assert summary.backfill_complete["commits_authored@proxy"] is True
+    state = _commit_state(warehouse)
+    assert (state["status"], state["error"], state["backfill_missing_items"]) == ("ok", "", 0)
+    assert _github_health(warehouse, fake, now=now)[1:] == (0, 0, None)
+
+
+def test_a_repeat_walk_does_not_make_a_complete_history_look_incomplete(warehouse) -> None:
+    fake = FakeGitHub()
+    now = datetime.now(tz=UTC)
+    run(warehouse, fake, now=now - timedelta(days=31))
+    fake.commits = _copies("sha", NOW - timedelta(days=400), 1200)
+    fake.searches.clear()
+    seen_running = 0
+    for n in range(40):
+        summary = run(warehouse, fake, now=now - timedelta(minutes=60 - n), max_requests=30)
+        state = _commit_state(warehouse)
+        if state["status"] == "partial":
+            break
+        seen_running += 1
+        assert summary.backfill_complete["commits_authored@proxy"] is True
+        assert (state["status"], state["error"]) == ("ok", "")
+        assert state["backfill_completed_at"] == now - timedelta(days=31)
+    assert seen_running and _walk_searches(fake)
+    # Finished short: the new walk's own shortfall replaces the old, clean, result.
+    assert (state["backfill_short_windows"], state["backfill_missing_items"]) == (1, 200)
+    assert state["backfill_completed_at"] > now - timedelta(days=1)
+
+
+def test_new_items_given_up_during_a_repeat_walk_outlive_it(warehouse, monkeypatch) -> None:
+    """The walk began before them, so its clean end says nothing about them."""
+    monkeypatch.setattr(github_sync, "MAX_INCREMENTAL_SHORT_READS", 1)
+    fake = FakeGitHub()
+    run(warehouse, fake)
+    month = NOW + timedelta(days=30)
+    run(warehouse, fake, now=month, max_requests=15)
+    fake.commits = [commit("lost", month + timedelta(minutes=5))]
+    fake.distort = _only("committer-date", _counted_but_empty)
+    run(warehouse, fake, now=month + timedelta(minutes=15), max_requests=15)
+    fake.distort = None
+    for n in range(2, 14):
+        run(warehouse, fake, now=month + timedelta(minutes=15 * n), max_requests=15)
+    state = _commit_state(warehouse)
+    assert state["backfill_completed_at"] > month
+    assert (state["status"], state["backfill_short_windows"], state["backfill_missing_items"]) == ("partial", 1, 1)
+
+
+def test_a_state_row_from_the_first_release_walks_once_then_waits_thirty_days(warehouse) -> None:
+    fake = FakeGitHub()
+    # The table as first released, holding a finished walk.
+    first_release = (
+        "account", "stream", "credential_scope", "status", "error", "last_success_at", "backfill_cursor_at",
+        "backfill_span_seconds", "backfill_completed_at", "incremental_watermark_at", "items_seen", "updated_at",
+        "sync_version",
+    )
+    for column in GITHUB_SYNC_STATE_COLUMNS:
+        if column not in first_release:
+            warehouse._command(f"ALTER TABLE @github_sync_state DROP COLUMN {column}")
+    warehouse._command(
+        "INSERT INTO @github_sync_state (account, stream, credential_scope, status, error, last_success_at,"
+        " backfill_cursor_at, backfill_span_seconds, backfill_completed_at, incremental_watermark_at, items_seen,"
+        " updated_at, sync_version) VALUES (%s, 'commits_authored@proxy', 'proxy', 'ok', '', %s,"
+        " '2008-01-01 00:00:00+00', 126144000, %s, %s, 7, %s, 1)",
+        (ACCOUNT, NOW, NOW - timedelta(days=2), NOW, NOW),
+    )
+    fake.commits = [commit("missed", NOW - timedelta(days=3990))]
+    upgraded = PostgresWarehouse(os.environ["POSTGRES_DATABASE_URL"], schema=warehouse._schema)
+    try:
+        done = NOW + timedelta(minutes=15)
+        run(upgraded, fake, now=done)
+        assert _shas(upgraded) == {"missed"}
+        assert _commit_state(upgraded)["backfill_completed_at"] == done
+        assert _commit_state(upgraded)["items_seen"] > 7
+        fake.searches.clear()
+        run(upgraded, fake, now=done + timedelta(days=29))
+        assert not _walk_searches(fake)
+        run(upgraded, fake, now=done + timedelta(days=30))
+        assert _walk_searches(fake)
+    finally:
+        upgraded.close()
