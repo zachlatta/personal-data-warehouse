@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -462,3 +463,20 @@ def test_the_service_resumes_itself_and_reports_under_its_own_pipeline():
     entry = pipeline(file_archive.PIPELINE)
     assert entry.state is not None and entry.state.scope_value == file_archive.PIPELINE
     assert entry.expected_run_interval is not None
+
+
+def test_a_failed_window_posts_its_reason_as_the_heartbeat(tmp_path):
+    bin_dir = tmp_path / ".local/bin"
+    bin_dir.mkdir(parents=True)
+    posted = tmp_path / "posted"
+    (bin_dir / "uv").write_text("#!/bin/sh\necho 'error: behind: 3 new file(s) waiting over two days' >&2\nexit 1\n")
+    (bin_dir / "pdw").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {posted}\n')
+    for stub in bin_dir.iterdir():
+        stub.chmod(0o755)
+    wrapper = Path(__file__).resolve().parent.parent / "bin/file-archive-systemd"
+    done = subprocess.run([str(wrapper)], env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}, timeout=60)
+    assert done.returncode == 1
+    args = posted.read_text().splitlines()
+    assert args[args.index("--pipeline") + 1] == "file_archive"
+    assert args[args.index("--exit-code") + 1] == "1"
+    assert args[args.index("--error") + 1] == "behind: 3 new file(s) waiting over two days"

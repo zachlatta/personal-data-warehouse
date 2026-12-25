@@ -93,7 +93,8 @@ def test_table_pipelines_reference_declared_pipelines():
     declared = {entry.id for entry in PIPELINES}
     named = {coverage.pipeline for coverage in TABLE_PIPELINES.values()}
     assert named <= declared, f"tables name undeclared pipelines: {sorted(named - declared)}"
-    assert declared == named, f"declared pipelines with no tables: {sorted(declared - named)}"
+    unowned = declared - named - set(HEARTBEAT_ONLY_PIPELINES)
+    assert not unowned, f"declared pipelines with no tables: {sorted(unowned)}"
 
 
 def test_pipeline_ids_are_unique_and_resolvable():
@@ -105,6 +106,46 @@ def test_pipeline_ids_are_unique_and_resolvable():
         pipeline("nope")
 
 
+#: Pipelines that write no warehouse rows. Their heartbeat must itself say when
+#: nothing has arrived, since no table can.
+HEARTBEAT_ONLY_PIPELINES: dict[str, str] = {
+    "file_archive": "writes files to the NAS; its heartbeat is an error when new files wait or nothing is stored",
+}
+
+
+def test_heartbeat_only_pipelines_have_a_heartbeat_and_no_table():
+    for pipeline_id in HEARTBEAT_ONLY_PIPELINES:
+        entry = pipeline(pipeline_id)
+        assert entry.state is not None and entry.state.table == "uploader_heartbeats"
+        assert entry.expected_run_interval is not None
+        assert not [table for table, coverage in TABLE_PIPELINES.items() if coverage.pipeline == pipeline_id]
+
+
+def test_the_file_archive_reads_failing_and_stale_from_its_heartbeat_alone(warehouse):
+    _provision_every_table(warehouse)
+
+    def status(*, age: timedelta, error: str = "") -> dict:
+        ran_at = datetime.now(tz=UTC) - age
+        warehouse._command("DELETE FROM @uploader_heartbeats")
+        warehouse._command(
+            """
+            INSERT INTO @uploader_heartbeats (pipeline, device, ran_at, status, error, exit_code, updated_at, sync_version)
+            VALUES ('file_archive', 'devhost', %s, %s, %s, %s, %s, 1)
+            """,
+            (ran_at, "error" if error else "ok", error, 1 if error else 0, ran_at),
+        )
+        PipelineHealthCollector(warehouse).run()
+        return warehouse._query_dicts(
+            "SELECT status, last_error FROM @marts_pipeline_health WHERE pipeline = 'file_archive'"
+        )[0]
+
+    assert status(age=timedelta(minutes=1))["status"] == "ok"
+    behind = status(age=timedelta(minutes=1), error="behind: 3 new file(s) waiting over two days")
+    assert (behind["status"], behind["last_error"]) == ("failing", "behind: 3 new file(s) waiting over two days")
+    assert status(age=timedelta(minutes=90))["status"] == "late"
+    assert status(age=timedelta(hours=4))["status"] == "stale"
+
+
 def test_every_pipeline_has_a_payload_table():
     """Data freshness is measured from ``data`` tables only.
 
@@ -113,6 +154,8 @@ def test_every_pipeline_has_a_payload_table():
     say.
     """
     for entry in PIPELINES:
+        if entry.id in HEARTBEAT_ONLY_PIPELINES:
+            continue
         assert pipeline_tables(entry.id, role="data"), f"{entry.id} has no data table"
 
 
@@ -214,7 +257,7 @@ def test_the_pipelines_data_tables_are_cheaply_probeable():
         leading = index.sql[opening + 1 :].split(",")[0].split(")")[0].split()[0]
         leading_indexed.add((index.table, leading))
 
-    exempt = {"timeline"}
+    exempt = {"timeline", *HEARTBEAT_ONLY_PIPELINES}
     for entry in PIPELINES:
         if entry.id in exempt:
             continue
