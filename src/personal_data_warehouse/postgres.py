@@ -20225,17 +20225,20 @@ class PostgresWarehouse:
         if skip_completed:
             # A cursor at the latest reply says how far a read got, not that
             # every reply is stored, so a thread holding fewer than its parent
-            # counts stays offered until a full read settles that count.
+            # counts stays offered until a full read settles that count. Once
+            # settled, neither test applies: when the newest reply was deleted
+            # the parent can name a latest_reply no read will ever reach.
             where.append(
                 "("
                 "s.object_id IS NULL "
                 "OR s.status != 'ok' "
-                "OR (m.latest_reply_ts != '' AND s.cursor_ts != '' AND "
+                f"OR (NOT {_slack_thread_settled_sql('m', 's')} AND ("
+                "(m.latest_reply_ts != '' AND s.cursor_ts != '' AND "
                 + _numeric_ts("m.latest_reply_ts")
                 + " > "
                 + _numeric_ts("s.cursor_ts")
                 + ")"
-                f" OR (NOT {_slack_thread_settled_sql('m', 's')} AND {held} < m.reply_count)"
+                f" OR {held} < m.reply_count))"
                 ")"
             )
         order_by = "m.message_datetime DESC, m.message_ts DESC, m.conversation_id DESC"

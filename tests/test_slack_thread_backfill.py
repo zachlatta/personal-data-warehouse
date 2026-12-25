@@ -257,7 +257,55 @@ def test_a_stale_count_is_settled_by_one_full_read_until_it_changes(world, missi
     parent["latest_reply"] = f"{int(float(ts)) + 90}.000100"
     world.store("C1", [parent], at=world.now)
     assert set(world.next_walk(**options)) == {("C1", ts)}
-    assert world.next_walk(thread_missing_replies_only=True) == []
+    assert world.next_walk(**options) == []
+
+
+AUDIT = dict(thread_missing_replies_only=False, thread_since_days=30, thread_call_limit=None)
+
+
+def _claim_a_later_reply(world, ts):
+    """The newest reply was deleted and the parent still names it."""
+    parent = world.slack.threads[("C1", ts)][0]
+    parent["latest_reply"] = f"{int(float(ts)) + 90}.000100"
+    world.store("C1", [parent], at=NOW)
+
+
+@pytest.mark.parametrize("options", [{}, AUDIT], ids=["backfill", "recent-audit"])
+@pytest.mark.parametrize("claims", [2, 3], ids=["count-right", "count-stale"])
+def test_a_latest_reply_no_read_can_reach_is_settled_by_one_read(world, options, claims):
+    ts = world.thread("C1", NOW - timedelta(days=2), replies=2, held=(0,), claims=claims)
+    _claim_a_later_reply(world, ts)
+    assert [len(world.run(**options)) for _ in range(5)] == [1, 0, 0, 0, 0]
+    assert world.held("C1", ts) == 2
+
+
+def test_the_runner_and_the_query_agree_a_settled_thread_is_complete(world):
+    """The runner checks state itself, for refs the query did not filter."""
+    ts = world.thread("C1", NOW - timedelta(days=2), replies=2)
+    _claim_a_later_reply(world, ts)
+    world.run()
+
+    def complete():
+        ref, = world.warehouse.load_slack_thread_parent_refs(account=ACCOUNT, team_id=TEAM)
+        states = world.warehouse.load_slack_thread_sync_state(
+            account=ACCOUNT, team_id=TEAM, object_ids=[f"C1:{ts}"]
+        )
+        return world.runner()._thread_is_complete(states[(ACCOUNT, TEAM, "thread", f"C1:{ts}")], ref)
+
+    assert complete()
+    _grow(world, ts, 1)
+    assert not complete()
+
+
+def test_settled_threads_do_not_starve_the_audit(world):
+    for minutes in range(3):
+        ts = world.thread("C1", NOW - timedelta(days=2, minutes=minutes), replies=1, claims=2)
+        _claim_a_later_reply(world, ts)
+    older = world.thread("C1", NOW - timedelta(days=5), replies=2)
+
+    assert len(world.run(**AUDIT, thread_limit=3)) == 3
+    assert world.run(**AUDIT, thread_limit=3) == [("C1", older)]
+    assert world.held("C1", older) == 2
 
 
 def test_a_deleted_parent_is_asked_for_once(world):
@@ -322,6 +370,82 @@ def test_a_thread_longer_than_a_runs_allowance_still_finishes(world):
         assert 0 < len(world.run(thread_call_limit=2)) <= 2
         runs += 1
         assert runs <= 3
+
+
+def _grow(world, ts, count, **extra):
+    """Slack's thread gains ``count`` replies and PDW's parent learns of them."""
+    parent, *replies = world.slack.threads[("C1", ts)]
+    last = int(float(replies[-1]["ts"]))
+    new = [
+        {"ts": f"{last + i + 1}.000100", "thread_ts": ts, "user": "U2", "text": "later", **extra}
+        for i in range(count)
+    ]
+    parent = {**parent, "reply_count": parent["reply_count"] + count, "latest_reply": new[-1]["ts"]}
+    world.slack.threads[("C1", ts)] = [parent, *replies, *new]
+    world.store("C1", [parent], at=world.now)
+    return new
+
+
+def test_growth_after_a_full_read_costs_only_the_new_pages(world):
+    ts = world.thread("C1", OLD, replies=20)  # ten pages of two
+    assert len(world.run()) == 10
+
+    for count, pages in ((1, 1), (2, 1), (5, 3)):
+        new = _grow(world, ts, count)
+        assert len(world.next_walk()) == pages
+        state = world.warehouse.load_slack_thread_sync_state(
+            account=ACCOUNT, team_id=TEAM, object_ids=[f"C1:{ts}"]
+        )[(ACCOUNT, TEAM, "thread", f"C1:{ts}")]
+        held = world.held("C1", ts)
+        assert held == len(world.slack.threads[("C1", ts)]) - 1
+        assert (state["status"], state["cursor_ts"]) == ("ok", new[-1]["ts"])
+        assert (state["settled_reply_count"], state["settled_latest_reply_ts"]) == (held, new[-1]["ts"])
+        assert world.next_walk() == []
+
+
+def test_growth_longer_than_a_runs_allowance_resumes_inside_the_growth(world):
+    ts = world.thread("C1", OLD, replies=20)
+    world.run()
+    _grow(world, ts, 6)
+    assert [len(world.next_walk(thread_call_limit=2)), len(world.run(thread_call_limit=2))] == [2, 1]
+    assert world.held("C1", ts) == 26
+    assert world.next_walk() == []
+
+
+def test_a_thread_never_settled_is_read_from_page_one(world):
+    """An older read's cursor can sit past replies that were never stored."""
+    ts = world.thread("C1", OLD, replies=20, held=(19,))
+    world.state("C1", ts, cursor=f"{int(float(ts)) + 20}.000100")
+    assert len(world.run()) == 10
+    assert world.held("C1", ts) == 20
+
+
+def test_a_reply_missing_below_a_settled_cursor_brings_one_full_read(world):
+    ts = world.thread("C1", OLD, replies=20)
+    world.run()
+    # One more reply than the tail can explain: it sits below the cursor.
+    parent, *replies = world.slack.threads[("C1", ts)]
+    late = {**replies[4], "ts": f"{int(float(replies[4]['ts']))}.000500"}
+    world.slack.threads[("C1", ts)] = [parent, *replies[:5], late, *replies[5:]]
+    _grow(world, ts, 1)
+    grown = world.slack.threads[("C1", ts)][0]
+    grown["reply_count"] = 22
+    world.store("C1", [grown], at=world.now)
+
+    assert len(world.next_walk()) == 1 + 11
+    assert world.held("C1", ts) == 22
+    assert world.next_walk() == []
+
+
+def test_a_busy_old_thread_costs_its_new_replies_per_broadcast(world):
+    ts = world.thread("C1", OLD, replies=20)
+    world.run()
+    for _ in range(3):
+        broadcast, _unseen = _grow(world, ts, 2)
+        root = world.slack.threads[("C1", ts)][0]
+        _freshness(world, [{**broadcast, "subtype": "thread_broadcast", "root": root}])
+        assert len(world.next_walk()) == 1
+    assert world.held("C1", ts) == 26
 
 
 def test_the_walk_resumes_across_restarts_and_asks_for_each_thread_once(world, monkeypatch):
@@ -495,3 +619,21 @@ def test_the_walk_through_old_threads_stores_no_file_rows(world):
         "SELECT raw_json FROM @slack_messages WHERE thread_ts = %s AND is_thread_reply = 1", (old,)
     )
     assert "F_OLD" in raw
+
+
+def test_a_state_table_from_before_settling_gains_the_columns(world):
+    wh = world.warehouse
+    wh._command("ALTER TABLE @slack_sync_state DROP COLUMN settled_reply_count, DROP COLUMN settled_latest_reply_ts")
+    world.state("C1", "1700000000.000100", cursor="1700000001.000100")
+    wh.ensure_slack_tables()
+    assert wh._query("SELECT settled_reply_count, settled_latest_reply_ts FROM @slack_sync_state") == [(0, "")]
+
+
+def test_recent_threads_that_keep_failing_do_not_block_the_walk(world):
+    for minutes in range(3):
+        ts = world.thread("C1", NOW - timedelta(days=2, minutes=minutes), replies=1)
+        world.slack.errors[("C1", ts)] = "internal_error"
+    old = world.thread("C1", OLD, replies=1)
+    for _ in range(4):
+        world.run(thread_limit=4)
+    assert world.held("C1", old) == 1

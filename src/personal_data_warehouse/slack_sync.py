@@ -2123,11 +2123,15 @@ class SlackSyncRunner:
         synced_at: datetime,
         sync_version: int,
     ) -> dict[str, int]:
-        """Read one thread to its end, resuming a read an earlier run cut short.
+        """Read one thread to its end, starting after what is known to be stored.
 
-        Replies come oldest first, so after every page with more behind it the
-        newest reply stored is saved as a 'running' cursor. Without it a thread
-        too long for one run's budget would restart at page one forever.
+        Replies come oldest first, so a cursor vouches for everything up to it
+        in two cases: a read an earlier run cut short ('running', saved after
+        every page with more behind it), and a thread read in full before
+        ('ok' with settled counts) that has grown. Either way only later
+        replies are asked for; without that a thread too long for one run would
+        never finish, and one new reply on it would cost every page again. An
+        'ok' cursor without settled counts vouches for nothing.
         """
         conversation_id = str(thread_ref["conversation_id"])
         thread_ts = str(thread_ref["thread_ts"])
@@ -2135,11 +2139,14 @@ class SlackSyncRunner:
         files_written = 0
         latest_cursor = thread_ts
         resume: dict[str, str] = {}
-        resumed_from = self._state_cursor_ts(state) if self._state_has_status(state, "running") else None
-        if resumed_from is not None and resumed_from > float(thread_ts):
-            latest_cursor = str(state["cursor_ts"])
-            resume = {"oldest": latest_cursor}
+        grown_from = self._settled_counts(state) if self._state_is_ok(state) else None
+        if grown_from is not None or self._state_has_status(state, "running"):
+            resumed_from = self._state_cursor_ts(state)
+            if resumed_from is not None and resumed_from > float(thread_ts):
+                latest_cursor = str(state["cursor_ts"])
+                resume = {"oldest": latest_cursor}  # exclusive: that reply is stored
         settled = (int(thread_ref.get("reply_count") or 0), str(thread_ref.get("latest_reply_ts") or ""))
+        new_replies = 0
 
         def persist(*, finished: bool) -> None:
             self._warehouse.insert_slack_sync_state(
@@ -2182,13 +2189,32 @@ class SlackSyncRunner:
             for row in rows:
                 if float(row["message_ts"]) > float(latest_cursor):
                     latest_cursor = row["message_ts"]
+                    new_replies += 1
                 if row["message_ts"] == thread_ts:
                     # What Slack says now is what the stored parent now says.
                     settled = (int(row["reply_count"]), str(row["latest_reply_ts"]))
             if next_cursor:
                 persist(finished=False)
 
-        persist(finished=True)
+        if resume and grown_from is not None and settled[0] - grown_from[0] > new_replies:
+            # The count rose by more than the replies after the cursor, so one
+            # is missing below it. Start over, once: this read settles.
+            latest_cursor = thread_ts
+            persist(finished=False)
+            full = self._sync_one_thread_replies(
+                account=account,
+                team_id=team_id,
+                thread_ref=thread_ref,
+                state={"status": "running", "cursor_ts": thread_ts},
+                store_files=store_files,
+                client=client,
+                synced_at=synced_at,
+                sync_version=sync_version,
+            )
+            messages_written += full["messages_written"]
+            files_written += full["files_written"]
+        else:
+            persist(finished=True)
         return {"messages_written": messages_written, "files_written": files_written}
 
     def _sync_members(
@@ -2754,22 +2780,26 @@ class SlackSyncRunner:
     def _thread_is_complete(self, state: Any, thread_ref: Mapping[str, Any]) -> bool:
         """Whether asking Slack for this thread again could add nothing.
 
-        The cursor reaching the latest reply is not enough: it says where a
-        read stopped, and a thread can still hold fewer replies than its parent
-        counts. Such a thread is complete only once a full read has settled the
-        very counts the parent carries now.
+        A read to the end settles the parent's counts as they were, and nothing
+        is owed while they stand: not the replies it still lacks, and not a
+        latest_reply later than any reply Slack returned (the newest one was
+        deleted). Before that, the cursor reaching the latest reply is not
+        enough, since the thread can hold fewer replies than its parent counts.
         """
-        if not self._thread_state_covers_latest_reply(
-            state, latest_reply_ts=str(thread_ref.get("latest_reply_ts") or "")
-        ):
-            return False
+        latest_reply_ts = str(thread_ref.get("latest_reply_ts") or "")
         reply_count = int(thread_ref.get("reply_count") or 0)
-        if int(thread_ref["held_replies"]) >= reply_count:
+        if self._state_is_ok(state) and self._settled_counts(state) == (reply_count, latest_reply_ts):
             return True
-        return (int(state.get("settled_reply_count") or 0), str(state.get("settled_latest_reply_ts") or "")) == (
-            reply_count,
-            str(thread_ref.get("latest_reply_ts") or ""),
+        return (
+            self._thread_state_covers_latest_reply(state, latest_reply_ts=latest_reply_ts)
+            and int(thread_ref["held_replies"]) >= reply_count
         )
+
+    def _settled_counts(self, state: Any) -> tuple[int, str] | None:
+        """The parent's counts as of the thread's last full read; None if never read in full."""
+        reply_count = int((state or {}).get("settled_reply_count") or 0)
+        latest_reply_ts = str((state or {}).get("settled_latest_reply_ts") or "")
+        return (reply_count, latest_reply_ts) if reply_count or latest_reply_ts else None
 
     def _advance_broadcast_parents(
         self, *, account: str, team_id: str, conversation_id: str, messages: Sequence[object]
