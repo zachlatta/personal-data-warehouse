@@ -136,7 +136,7 @@ def google_loopback(api: str, version: str) -> Iterator[tuple[Any, Loopback]]:
         do_POST = do_PUT = do_PATCH = do_DELETE = _write
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        thread = Thread(target=server.serve_forever, daemon=True)
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         # The root of the API's own description, so uploads come here over http too.
         described = json.loads(get_static_doc(api, version))

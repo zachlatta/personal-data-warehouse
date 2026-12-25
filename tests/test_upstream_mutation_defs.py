@@ -15,6 +15,7 @@ from personal_data_warehouse.gmail_mutations import (
     GMAIL_UNARCHIVE_OPERATION,
     GmailMutationResult,
 )
+from personal_data_warehouse.google_drive_mutations import GOOGLE_DRIVE_OPERATIONS
 from personal_data_warehouse.slack_mutations import (
     SLACK_MARK_CONVERSATION_READ_OPERATION,
     SLACK_SEND_MESSAGE_OPERATION,
@@ -941,6 +942,19 @@ def test_sends_are_never_in_the_reclaimable_set() -> None:
     for operation in upstream_mutation_defs.NON_RECLAIMABLE_SEND_OPERATIONS:
         assert operation not in upstream_mutation_defs.RECLAIMABLE_IDEMPOTENT_OPERATIONS
     assert ("slack", SLACK_SEND_MESSAGE_OPERATION) in upstream_mutation_defs.NON_RECLAIMABLE_SEND_OPERATIONS
+
+
+def test_every_google_write_that_is_sent_once_is_in_the_non_reclaimable_set() -> None:
+    # A reclaim runs the write again, which is what google_write_once.py exists to prevent.
+    once = {
+        ("gmail", "gmail.send_email"),
+        ("google_calendar", "calendar.create_event"),
+        ("google_calendar", "calendar.update_event"),
+        ("google_calendar", "calendar.delete_event"),
+        ("google_people", "contacts.batch_mutation"),
+        *(("google_drive", operation) for operation in GOOGLE_DRIVE_OPERATIONS),
+    }
+    assert once <= set(upstream_mutation_defs.NON_RECLAIMABLE_SEND_OPERATIONS)
 
 
 def test_process_upstream_mutation_batch_routes_slack_send_to_slack_executor() -> None:

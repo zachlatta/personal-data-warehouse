@@ -135,7 +135,7 @@ CLI uses:
   the web and phone cards show it. A contact batch that fails part way resumes after the
   operations in its `result_json`, so a retry never repeats a create. Drive sharing is sent once
   too, without a lookup. A new Google write that creates something or emails people goes through
-  `send_once_or_find`.
+  `send_once_or_find` and into `NON_RECLAIMABLE_SEND_OPERATIONS`.
 - **An email names its people, not just their addresses.** At proposal and at every
   reviewer edit (`app/internal/mutations/gmail_addresses.go`) the store writes
   `message.from` as `Name <account>` and each bare To/Cc/Bcc address as `Name <addr>`, so
@@ -754,8 +754,9 @@ and Dagster workers. `propose_mutation_help` documents each field on CLI and MCP
 role and explicit notification fields as `add_permission`). The preview includes the
 whole array; one approval creates and shares the folder without waiting for source sync.
 The result retains the new folder id and each successful permission receipt even if
-a later permission fails. Uncertain writes still fail terminal for inspection; a
-credential-repair retry resumes using those receipts, never creates another folder.
+a later permission fails. A lost answer to the create is looked up, and one to a
+permission change fails terminal for inspection; a credential-repair retry resumes
+using those receipts, never creates another folder.
 The observer requires both the folder and every initial permission to match upstream.
 The app accepts only `GOOGLE_DRIVE_SOURCE_ACCOUNTS`. File/destination names are resolved
 from that account's synced `base_google_drive.files`; missing ids and non-folder parents
@@ -805,7 +806,7 @@ Folder sharing affects children; user/group additions require an explicit notifi
 choice, and domain/anyone additions require false. Ownership transfers and inherited
 permission edits are refused. Updates/removals re-read the permission and compare its
 type, recipient and expected role before writing. Nothing reclaims a stale Drive execution,
-and a transport error after a write starts is terminal (it may have applied); inspect
+and a lost answer that no lookup settles is terminal (it may have applied); inspect
 Drive before proposing again. Normal source sync brings created files to the existing
 Drive timeline adapter; the observer independently reads upstream files/permissions and
 advances matching queue rows from succeeded to observed. Mutation requests already use

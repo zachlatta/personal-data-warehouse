@@ -27,18 +27,26 @@ from personal_data_warehouse.resideo_mutations import (
     resideo_mutation_executor,
 )
 from personal_data_warehouse.calendar_mutations import (
+    CALENDAR_CREATE_EVENT_OPERATION,
+    CALENDAR_DELETE_EVENT_OPERATION,
     CALENDAR_PROVIDER,
+    CALENDAR_UPDATE_EVENT_OPERATION,
     CalendarMutationExecutor,
 )
 from personal_data_warehouse.config import load_settings
 from personal_data_warehouse.google_drive_mutations import (
+    GOOGLE_DRIVE_OPERATIONS,
     GOOGLE_DRIVE_PROVIDER,
     GoogleDriveMutationExecutor,
 )
-from personal_data_warehouse.contact_mutations import GoogleContactMutationExecutor
+from personal_data_warehouse.contact_mutations import (
+    GOOGLE_CONTACTS_BATCH_MUTATION_OPERATION,
+    GoogleContactMutationExecutor,
+)
 from personal_data_warehouse.gmail_mutations import (
     GMAIL_ARCHIVE_OPERATION,
     GMAIL_MODIFY_THREAD_LABELS_OPERATION,
+    GMAIL_SEND_EMAIL_OPERATION,
     GMAIL_UNARCHIVE_OPERATION,
     GmailMutationExecutor,
     GmailMutationResult,
@@ -90,9 +98,15 @@ RECLAIMABLE_IDEMPOTENT_OPERATIONS: tuple[tuple[str, str], ...] = (
     # A setpoint already held writes nothing, so a replay is a no-op.
     (RESIDEO_PROVIDER, RESIDEO_SET_THERMOSTAT_OPERATION),
 )
+# Writes that make an item or email people, which a second run would do twice.
 NON_RECLAIMABLE_SEND_OPERATIONS: tuple[tuple[str, str], ...] = (
-    ("gmail", "gmail.send_email"),
+    ("gmail", GMAIL_SEND_EMAIL_OPERATION),
     (SLACK_PROVIDER, SLACK_SEND_MESSAGE_OPERATION),
+    (CALENDAR_PROVIDER, CALENDAR_CREATE_EVENT_OPERATION),
+    (CALENDAR_PROVIDER, CALENDAR_UPDATE_EVENT_OPERATION),
+    (CALENDAR_PROVIDER, CALENDAR_DELETE_EVENT_OPERATION),
+    ("google_people", GOOGLE_CONTACTS_BATCH_MUTATION_OPERATION),
+    *((GOOGLE_DRIVE_PROVIDER, operation) for operation in sorted(GOOGLE_DRIVE_OPERATIONS)),
 )
 
 # Providers whose upstream has no server API, so the only write path is an app running on
