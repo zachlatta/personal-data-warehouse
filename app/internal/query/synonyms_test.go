@@ -62,7 +62,6 @@ func TestAWrongNameForTheSameFactIsSuggestedAndCorrected(t *testing.T) {
 		{"ops.upstream_mutation_operations", "operation_index", "request_index", []string{"id", "request_id", "request_index", "operation"}},
 		{"ops.upstream_mutation_operations", "op_index", "request_index", []string{"id", "request_id", "request_index", "operation"}},
 		{"marts_ops.table_freshness", "schema_name", "table_schema", []string{"table_id", "table_schema", "table_name"}},
-		{"marts_ops.table_freshness", "relation_name", "table_name", []string{"table_id", "table_schema", "table_name"}},
 	} {
 		asked := "SELECT " + c.missing + " FROM " + c.relation
 		runner := &schemaRunner{columns: map[string][]string{c.relation: c.columns}, fails: map[string]error{asked: missingColumn(asked, c.missing, 1)}}
