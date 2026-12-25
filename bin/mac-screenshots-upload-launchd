@@ -27,6 +27,105 @@ LOG_DIR="$HOME/Library/Logs/personal-data-warehouse"
 LOG_FILE="$LOG_DIR/mac-screenshots-upload.run.log"
 HEARTBEAT_FILE="$LOG_DIR/mac-screenshots-upload.heartbeat"
 
+# This log is shipped to Loki, and pdw names the screenshots, folders, hosts and
+# Wi-Fi networks it meets. So no line of pdw's reaches the log as it is: the
+# counts line and the "another run" line have nothing private in them and must
+# match in full, every other known line becomes fixed text, and a line this
+# filter does not know is only counted. When pdw's wording changes
+# (app/internal/uploaders/macscreenshots, common, ingestclient), change it here.
+# A failure keeps the "pdw ingest mac-screenshots: " prefix, which
+# pdw_run_error looks for, so the heartbeat's last error is fixed text too.
+# LC_ALL=C: a file name need not be valid text. Plain awk: mawk runs the tests.
+filter_output() {
+  LC_ALL=C awk '
+    BEGIN {
+      prefix = "pdw ingest mac-screenshots: "
+      n = split("permission denied|operation not permitted|no such file or directory|not a directory|input/output error|resource deadlock avoided|no space left on device|read-only file system|too many open files|no locks available|operation timed out|connection refused|connection reset by peer|no such host|network is unreachable|no route to host|broken pipe|i/o timeout|context deadline exceeded|EOF", causes, "|")
+      split("password|token|login code|private browsing|unreadable", kinds, "|")
+      for (i in kinds) known_kind[kinds[i]] = 1
+    }
+    # The system error s ends with, as ": <cause>", or "" for one not in the list.
+    function cause(s,   i, more) {
+      more = ""
+      if (match(s, / \(and [0-9]+ more\)$/)) { more = substr(s, RSTART); s = substr(s, 1, RSTART - 1) }
+      sub(/\)$/, "", s)
+      for (i = 1; i <= n; i++)
+        if (length(s) >= length(causes[i]) && substr(s, length(s) - length(causes[i]) + 1) == causes[i]) return ": " causes[i] more
+      return more
+    }
+    # Why a request to the app failed.
+    function request(s) {
+      if (match(s, /\/ingest\/[a-z\/-]+: HTTP [0-9][0-9][0-9]/)) return "HTTP " substr(s, RSTART + RLENGTH - 3, 3)
+      if (index(s, "response was not JSON")) return "the answer was not JSON"
+      s = cause(s)
+      return s ~ /^: / ? substr(s, 3) : "reason not recognized"
+    }
+    function deferral(s) {
+      if (s == "no default network route") return s
+      if (s ~ /^blocked hardware port: /) return "blocked network (phone, tether or hotspot)"
+      if (s ~ /^blocked Wi-Fi SSID: /) return "blocked Wi-Fi network"
+      if (s == "Wi-Fi SSID unavailable") return "Wi-Fi network name unavailable"
+      if (s == "PDW_API_URL (or MCP_BASE_URL) is not set") return "PDW_API_URL is not set"
+      if (s ~ /^invalid ingest base URL: /) return "PDW_API_URL is not valid"
+      if (s ~ /^app ingest preflight failed: /) return "the app could not be reached: " request(s)
+      return "reason not recognized"
+    }
+    # Why the run failed, or "" when s is not a failure this filter knows.
+    function failure(s) {
+      if (s ~ /^error: /) return "bad command-line arguments"
+      if (s == "--account or MAC_SCREENSHOTS_ACCOUNT must be set") return "MAC_SCREENSHOTS_ACCOUNT is not set"
+      if (s == "no screenshot folder found") return s
+      if (s == "account and device are required") return s
+      if (s ~ /^PDW_API_URL .*must be set for uploads/) return "PDW_API_URL is not set, run pdw login"
+      if (s ~ /^PDW_INGEST_SECRET .*must be set for uploads/) return "no upload key is set, run pdw login"
+      if (s ~ /^load .*\.env: /) return "could not read the .env file" cause(s)
+      if (s ~ /^read the folder macOS saves screenshots in: /) return "could not read which folder macOS saves screenshots in" cause(s)
+      if (s ~ /^Could not open .* Grant Full Disk Access /) return "could not read a folder or file, grant Full Disk Access to pdw" cause(s)
+      if (s ~ /^could not look at /) return "could not look at a folder or file" cause(s)
+      if (match(s, /: upload (file|metadata): /)) return "an upload failed: " request(substr(s, RSTART + RLENGTH))
+      if (s ~ /: (open|read) .*: /) return "could not read a screenshot" cause(s)
+      if (s ~ /^mkdir / || s ~ /SQLITE_|database|^state schema: |^sql: /) return "the upload ledger failed" cause(s)
+      return ""
+    }
+    function say(s) { print s; fflush() }
+    function fail(s) { failed = 1; say(prefix s) }
+
+    /^Mac screenshot upload complete:( [a-z_]+=([0-9]+|true|false))+$/ { say($0); next }
+    $0 == "Mac screenshot upload skipped: another uploader run is active" { say($0); next }
+    /^\[[0-9]+\/[0-9]+\] .* -> app$/ || /^$/ { next }
+    /^Withheld .*: / {
+      sub(/^.*: /, "")
+      count = split($0, kinds, ", ")
+      for (i = 1; i <= count; i++) if (!(kinds[i] in known_kind)) { $0 = "reason not recognized"; break }
+      say("withheld a screenshot: " $0)
+      next
+    }
+    sub(/^Skipping Mac screenshot upload: /, "") { say("upload deferred: " deferral($0)); next }
+    /^retrying \/ingest\/[a-z\/-]+ upload in [0-9]+s after transient failure: / {
+      sub(/^.*: /, "")
+      say("retrying an upload after " ($0 ~ /^HTTP [0-9][0-9][0-9]$/ ? $0 : "a transport error"))
+      next
+    }
+    /^Could not post the mac_screenshots source observation: / { say("could not post the source observation: " request($0)); next }
+    /^Preferring Tailscale-direct ingest origin / { say("uploading by the direct route to the app"); next }
+    /^Tailscale-direct ingest origin .* not reachable; / { say("the direct route to the app is not reachable, using the public one"); next }
+    /^pdw ingest: unknown source / { fail("this pdw is too old to have the command"); next }
+    /^(panic|fatal error): / { fail("pdw crashed"); next }
+    index($0, prefix) == 1 {
+      reason = failure(substr($0, length(prefix) + 1))
+      fail(reason == "" ? "reason not recognized" : reason)
+      next
+    }
+    # The run lock is the one failure pdw prints with no prefix, and then it is
+    # the only line there is.
+    NR == 1 && (/^(open|mkdir) \/.*: / || cause($0) == ": " $0) { fail("could not take the run lock" cause($0)); next }
+    # Joined failures: one to a line, and only the first has the prefix.
+    failed && (reason = failure($0)) != "" { fail(reason); next }
+    { unknown++ }
+    END { if (unknown) say("left out " unknown (unknown == 1 ? " line" : " lines") " this log does not know") }
+  '
+}
+
 mkdir -p "$LOG_DIR"
 
 started_at_epoch="$(date +%s)"
@@ -37,12 +136,15 @@ echo "[$started_at_iso] starting Mac screenshots upload" >> "$LOG_FILE"
 if [ -z "$PDW" ]; then
   exit_code=1
   echo "[$(date -Iseconds)] no pdw binary found (install a release to ~/.local/bin/pdw or set PDW_BIN)" >> "$LOG_FILE"
-elif ! cd "$REPO_DIR"; then
+elif ! cd "$REPO_DIR" 2>/dev/null; then
   exit_code=1
-  echo "[$(date -Iseconds)] failed to cd to $REPO_DIR" >> "$LOG_FILE"
+  echo "pdw ingest mac-screenshots: could not enter the install folder" >> "$LOG_FILE"
 else
-  "$PDW" ingest mac-screenshots >> "$LOG_FILE" 2>&1
-  exit_code=$?
+  # pdw's own exit code goes around the filter, on descriptor 3.
+  exit_code="$({ { "$PDW" ingest mac-screenshots 2>&1 3>&-; echo "$?" >&3; } | filter_output >> "$LOG_FILE"; } 3>&1)"
+  if [ "$exit_code" -ne 0 ] && [ -z "$(pdw_run_error "$LOG_FILE")" ]; then
+    echo "pdw ingest mac-screenshots: failed with exit code $exit_code and no reason this log knows" >> "$LOG_FILE"
+  fi
 fi
 
 finished_at_epoch="$(date +%s)"
