@@ -63,9 +63,24 @@ type jsContext struct{ session, id string }
 // TLS as in production. Any other host answers 404.
 func Open(t *testing.T, hosts map[string]http.Handler) *Page {
 	t.Helper()
-	binary := findBrowser()
+	return open(t, hosts, false)
+}
+
+// OpenBlockingThirdPartyCookies is Open in a browser set, as in its settings
+// page, to block third-party cookies, and which does not give a framed page
+// storage of its own instead (storage partitioning, which newer Chromiums have
+// on). There a framed page of another site gets a SecurityError for touching
+// localStorage. The setting is the full browser's: the headless shell has none.
+func OpenBlockingThirdPartyCookies(t *testing.T, hosts map[string]http.Handler) *Page {
+	t.Helper()
+	return open(t, hosts, true)
+}
+
+func open(t *testing.T, hosts map[string]http.Handler, blockThirdPartyCookies bool) *Page {
+	t.Helper()
+	binary := findBrowser(blockThirdPartyCookies)
 	if binary == "" {
-		const missing = "no Chromium found; install one with: npx playwright install --with-deps --only-shell chromium"
+		const missing = "no Chromium found; install one with: npx playwright install --with-deps chromium"
 		if os.Getenv(RequireEnv) != "" {
 			t.Fatal(missing)
 		}
@@ -86,6 +101,15 @@ func Open(t *testing.T, hosts map[string]http.Handler) *Page {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(profile) })
+	if blockThirdPartyCookies {
+		settings := filepath.Join(profile, "Default")
+		if err := os.Mkdir(settings, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(settings, "Preferences"), []byte(`{"profile":{"cookie_controls_mode":1,"block_third_party_cookies":true}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	childIn, in, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -94,15 +118,19 @@ func Open(t *testing.T, hosts map[string]http.Handler) *Page {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), binary,
-		"--headless", "--remote-debugging-pipe", "--user-data-dir="+profile,
+	args := []string{
+		"--headless", "--remote-debugging-pipe", "--user-data-dir=" + profile,
 		"--no-first-run", "--no-default-browser-check", "--disable-background-networking",
 		"--ignore-certificate-errors",
-		"--host-resolver-rules=MAP * "+srv.Listener.Addr().(*net.TCPAddr).String(),
+		"--host-resolver-rules=MAP * " + srv.Listener.Addr().(*net.TCPAddr).String(),
 		// The host may not let an unprivileged user start Chromium's sandbox,
 		// and only the test's own pages are ever loaded.
 		"--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
-		"about:blank")
+	}
+	if blockThirdPartyCookies {
+		args = append(args, "--disable-features=ThirdPartyStoragePartitioning")
+	}
+	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), binary, append(args, "about:blank")...)
 	// Headless Chromium takes its proxy from the environment whatever its flags say.
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "=")
@@ -157,7 +185,7 @@ var watchFrames = []struct {
 	{"Runtime.runIfWaitingForDebugger", nil},
 }
 
-func findBrowser() string {
+func findBrowser(full bool) string {
 	for _, name := range []string{"google-chrome", "chromium", "chromium-browser"} {
 		if found, err := exec.LookPath(name); err == nil {
 			return found
@@ -165,6 +193,9 @@ func findBrowser() string {
 	}
 	home, _ := os.UserHomeDir()
 	found, _ := filepath.Glob(filepath.Join(home, ".cache/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell"))
+	if full || len(found) == 0 {
+		found, _ = filepath.Glob(filepath.Join(home, ".cache/ms-playwright/chromium-*/*/chrome"))
+	}
 	if len(found) == 0 {
 		return ""
 	}
@@ -347,19 +378,52 @@ func (p *Page) WaitFor(what, expression string) {
 // deep, sandboxed or cross-origin.
 func (p *Page) WaitForFrame(what, expression string) {
 	p.t.Helper()
-	p.wait(what, func() bool {
-		p.mu.Lock()
-		contexts := slices.Clone(p.contexts)
-		p.mu.Unlock()
-		for _, c := range contexts {
-			var got evaluated
-			err := p.try(c.session, "Runtime.evaluate", map[string]any{"expression": expression, "returnByValue": true, "uniqueContextId": c.id}, &got)
-			if err == nil && got.Result.Value == true {
-				return true
-			}
+	p.wait(what, func() bool { return p.inFrames(expression, false) == true })
+}
+
+// ActInFrame is WaitForFrame for an expression that does what a person would:
+// the browser counts it as their click, which a cross-origin frame needs before
+// it may take the focus.
+func (p *Page) ActInFrame(what, expression string) {
+	p.t.Helper()
+	p.wait(what, func() bool { return p.inFrames(expression, true) == true })
+}
+
+// FrameValue waits until some frame has a value for expression that is not
+// null, and returns it.
+func (p *Page) FrameValue(what, expression string) any {
+	p.t.Helper()
+	var value any
+	p.wait(what, func() bool { value = p.inFrames(expression, false); return value != nil })
+	return value
+}
+
+// inFrames returns the first value any frame has for expression that is neither
+// null nor false.
+func (p *Page) inFrames(expression string, gesture bool) any {
+	p.mu.Lock()
+	contexts := slices.Clone(p.contexts)
+	p.mu.Unlock()
+	for _, c := range contexts {
+		var got evaluated
+		err := p.try(c.session, "Runtime.evaluate", map[string]any{"expression": expression, "returnByValue": true, "userGesture": gesture, "uniqueContextId": c.id}, &got)
+		if err == nil && got.Result.Value != nil && got.Result.Value != false {
+			return got.Result.Value
 		}
-		return false
-	})
+	}
+	return nil
+}
+
+// Click presses the mouse at a point of the tab, in whatever frame is there.
+func (p *Page) Click(x, y float64) {
+	p.t.Helper()
+	for _, kind := range []string{"mouseMoved", "mousePressed", "mouseReleased"} {
+		event := map[string]any{"type": kind, "x": x, "y": y}
+		if kind != "mouseMoved" {
+			event["button"], event["clickCount"] = "left", 1
+		}
+		p.call(p.session, "Input.dispatchMouseEvent", event, nil)
+	}
 }
 
 func (p *Page) wait(what string, done func() bool) {

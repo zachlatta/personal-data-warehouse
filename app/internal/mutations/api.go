@@ -135,6 +135,12 @@ func (s *Service) apiRequestRoute(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusForbidden, reviewerOnlyMessage)
 		return
 	}
+	if webInline(r) && (r.Method != http.MethodGet || r.Header.Get("Origin") != "") && !s.allowWebInlineOrigin(w, r) {
+		return
+	}
+	if r.Method != http.MethodGet && !s.checkExpectedRevision(r.Context(), w, requestID, r.URL.Query().Get("expected_revision")) {
+		return
+	}
 	page, err := apiMutationPage(r)
 	if err != nil {
 		apiError(w, http.StatusBadRequest, err.Error())

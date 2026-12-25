@@ -65,6 +65,10 @@ the same JSON API the phone app uses, authenticated with `PDW_SECRET_TOKEN` like
 The old `PDW_MUTATION_UI_PASSWORD` / `PDW_MUTATION_UI_SESSION_SECRET` /
 `PDW_MUTATION_UI_SESSION_TTL_SECONDS` settings are ignored and logged as deprecated.
 
+`PDW_CARD_FRAME_ANCESTORS` (optional) lists the origins, separated by spaces, that may show one
+request in a frame at `/mutation-review/requests/<id>/card`, e.g. `https://chat.example.com`.
+Unset, nobody may. See `docs/agents/mutations-and-app.md`.
+
 Set `PDW_OBJECT_STORE_GOOGLE_DRIVE_FOLDER_ID` and `PDW_OBJECT_STORE_GOOGLE_TOKEN_JSON` (or
 `_B64`) to enable object downloads and client upload ingestion. Local uploaders POST signed domain
 payloads to `/ingest/...`; the app owns the Drive credential, object keys, `kind` values, and

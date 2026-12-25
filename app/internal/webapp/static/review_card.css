@@ -1,0 +1,25 @@
+/* The card page: one mutation request inside another app's page. */
+html.card-page, .card-page body { height: auto; min-height: 0; background: var(--surface); }
+.card-page body { font-size: 13px; overflow-x: hidden; }
+#card { padding: 10px; overflow-wrap: anywhere; }
+.card-page .box, .card-signin, .inline-messages, .inline-dock { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.card-page .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.card-page .box[inert] { opacity: .6; }
+.inline-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.card-page .note { color: var(--text-3); font-size: 12px; }
+.card-page .error { color: var(--danger); font-size: 12.5px; }
+.ok-msg { color: var(--ok); font-weight: 600; }
+.conflict-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--danger-border); border-radius: var(--radius); background: var(--danger-soft); color: var(--danger); }
+.card-page button { min-height: 36px; }
+a.doc-link { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font-weight: 500; color: var(--text); }
+button.approve { background: var(--ok); border-color: var(--ok); color: var(--on-ok); }
+button.approve:hover { filter: brightness(.95); background: var(--ok); border-color: var(--ok); }
+button.reject { color: var(--danger); border-color: var(--danger-border); }
+.inline-reject-reason { width: 100%; min-height: 52px; resize: vertical; }
+/* However long the request, what decides it stays in view while it scrolls. */
+.inline-dock { position: sticky; bottom: 0; z-index: 20; margin: 0 -10px -10px; padding: 10px; background: var(--surface); border-top: 1px solid var(--border); }
+/* Edit brings the message into view with a line of what is above it. */
+.card-page .slack-compose-text, .card-page .editor { scroll-margin-top: 48px; }
+@media (max-width: 480px) {
+  .inline-actions > *, .inline-confirm > * { flex: 1; }
+}

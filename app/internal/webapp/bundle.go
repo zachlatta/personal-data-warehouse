@@ -33,12 +33,12 @@ var embeddedBundle = sync.OnceValues(func() (*bundle, error) {
 	return buildBundle(files)
 })
 
-// buildBundle bundles app.js (and what it imports, view by view) and the
-// stylesheets from the embedded sources.
+// buildBundle bundles app.js (and what it imports, view by view), the card
+// page's review_card.js and the stylesheets from the embedded sources.
 func buildBundle(files fs.FS) (*bundle, error) {
 	const namespace = "static"
 	result := api.Build(api.BuildOptions{
-		EntryPoints:       []string{"app.js", "app.css", "mutations.css"},
+		EntryPoints:       []string{"app.js", "app.css", "mutations.css", "review_card.js", "review_card.css"},
 		Bundle:            true,
 		Splitting:         true,
 		Format:            api.FormatESModule,
@@ -122,14 +122,14 @@ func (b *bundle) needs(sources ...string) ([]string, error) {
 	return found, nil
 }
 
-// tags is what the shell's <head> names: the stylesheets, and the page's own
-// code, so that it arrives in one round trip instead of one per import.
-func (b *bundle) tags(app, view string) (string, error) {
-	scripts, err := b.needs(app, view)
+// tags is what a page's <head> names: its stylesheets, and its own code, so
+// that it arrives in one round trip instead of one per import.
+func (b *bundle) tags(sheets []string, sources ...string) (string, error) {
+	scripts, err := b.needs(sources...)
 	if err != nil {
 		return "", err
 	}
-	styles, err := b.needs("app.css", "mutations.css")
+	styles, err := b.needs(sheets...)
 	if err != nil {
 		return "", err
 	}

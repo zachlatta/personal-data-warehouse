@@ -444,13 +444,17 @@ func (s *Service) apiApprovalTokensAdmin(w http.ResponseWriter, r *http.Request)
 	}
 }
 
+// webInline reports whether a call comes from a page of PDW shown in a frame.
+func webInline(r *http.Request) bool {
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-PDW-Client")), "web-inline")
+}
+
 // allowWebInlineOrigin pins a decision sent from the inline frame (X-PDW-Client
 // web-inline, or any browser request carrying Origin) to PDW's own origin:
 // never "null", never another site. The phone and the CLI send no Origin.
 func (s *Service) allowWebInlineOrigin(w http.ResponseWriter, r *http.Request) bool {
 	origin := r.Header.Get("Origin")
-	inline := strings.EqualFold(strings.TrimSpace(r.Header.Get("X-PDW-Client")), "web-inline")
-	if !inline && origin == "" {
+	if !webInline(r) && origin == "" {
 		return true
 	}
 	pdw := s.origin()

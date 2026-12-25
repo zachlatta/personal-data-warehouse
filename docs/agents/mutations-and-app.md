@@ -548,6 +548,49 @@ capability.
   (`app/internal/server/mcp_apps_test.go`) runs the presigned inline review flow end to end on
   PDW's real auth.
 
+## The card page: one request inside a chat app
+
+`/mutation-review/requests/<id>/card` (`app/internal/webapp/card.go`,
+`static/review_card.js`) shows one mutation request inside another app's page, a chat for
+example, whoever filed the request. It is the review page in small: the same review API
+(`/api/mutations/requests/...`), the same credential, the same renderer
+(`mutation_messages.js`) and the same edit and confirm flow as the inline review page
+(`static/review_form.js`). It is not an MCP App and takes no signed link.
+
+- **Setting.** `PDW_CARD_FRAME_ANCESTORS` names the pages that may frame it: exact origins
+  separated by spaces, e.g. `https://chat.example.com https://chat.example.org:8443`. Lower
+  case, `https` only (`http` for `localhost` and `127.0.0.1`), no path, no trailing slash, no
+  wildcard. Unset, empty, or with any entry that is not an exact origin, nobody may frame it.
+  It is read on each request and sent as `frame-ancestors` in the page's one
+  `Content-Security-Policy`; the page sends no `X-Frame-Options`, which cannot name an origin.
+  No other page's headers depend on it.
+- **Embedding.** `<iframe sandbox="allow-scripts allow-forms allow-same-origin">`, directly in a
+  page of an allowed origin. Every page around the frame must be allowed, so one with an opaque
+  origin (a sandboxed frame) cannot hold it. `allow-same-origin` is what gives the card PDW's
+  origin, and with it the sign-in; the page around it is on another origin and cannot read it.
+- **The page itself says nothing.** The HTML is the same for every id, real or not, and signed
+  out it shows a sign-in alone. The sign-in is the web app's unlock: a token `api.js` keeps in
+  this browser and sends as a bearer. A decision needs a reviewer credential, PDW's own
+  `Origin`, two clicks, and for an edit or an approval the revision that was on show
+  (`?expected_revision=`; 409 with `conflict: true` when the request changed since). The recorded
+  actor is `app:web-inline`.
+- **What the page around it is told**: three JSON-RPC 2.0 notifications by `postMessage`, sent to
+  the configured origin that frames it and never to `"*"`. The card listens to nothing.
+  - `ui/notifications/size-changed` `{height}`: whole CSS pixels from 40 to 1400, first with the
+    sign-in and then whenever the content changes. A longer request scrolls inside the card,
+    with Approve, Edit and Reject always in view at its bottom.
+  - `ui/open-link` `{url}`: open this in a new tab; the sandbox allows no windows. An address on
+    PDW is always the request's own review page, so a file's signed address stays inside.
+  - `pdw/request-changed` `{id, status}`: the request was edited or decided, here or elsewhere.
+- **Typed text stays** when the request changes or is decided elsewhere and when the sign-in is
+  refused: signing in again brings it back. It is lost when the chat reloads the frame.
+- **Storage.** Browsers partition a framed page's storage by the page around it, so the first
+  card in a chat asks for a sign-in even where PDW's own tab is signed in, and later cards in
+  that chat do not. Where the browser refuses storage altogether (`SecurityError`), the sign-in
+  lasts until the frame reloads, the card says so, and "Open in PDW" is beside it.
+- **Limits.** The first 50 mutations of a request are shown, with a note to open the rest in PDW.
+- Tests: `app/internal/server/review_card_test.go` and `review_card_browser_test.go`.
+
 ## 1Password credential approvals
 
 `onepassword.get_credential` (`app/internal/mutations/onepassword.go`,
