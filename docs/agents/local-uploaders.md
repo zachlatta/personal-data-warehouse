@@ -417,7 +417,12 @@ whole-screen captures are another source ([below](#local-screen-timelapse-upload
   `bin/mac-screenshots-upload-status`
 - Command: `pdw ingest mac-screenshots` (`app/internal/uploaders/macscreenshots`)
 - Logs: `~/Library/Logs/personal-data-warehouse/mac-screenshots-upload.run.log` and `.heartbeat`;
-  the run heartbeat posts as pipeline `mac_screenshots`
+  the run heartbeat posts as pipeline `mac_screenshots`. The run log is shipped to Loki, so the
+  wrapper passes the uploader's output through a filter: it keeps the counts and says in fixed
+  text why a run was deferred, refused a file or failed, never with a file name, path, host or
+  Wi-Fi name. A line it does not know is only counted. The heartbeat's last error comes from the
+  same text. To see the names, run `pdw ingest mac-screenshots` by hand. A change to what the
+  uploader prints needs the same change in the filter (`filter_output` in the wrapper).
 - Permission: the Desktop and iCloud Drive are protected folders, so `~/.local/bin/pdw` needs the
   Full Disk Access the other uploaders use. A folder it may not read fails the run, after the
   screenshots in the others are sent.
@@ -437,9 +442,10 @@ Mac's own zone when the file was copied here later.
 
 **A screenshot that shows a password, a token or a login code is never stored.** The app reads
 the text in each one before it stores a byte, with the check the periodic captures go through
-([what it withholds](#local-screen-timelapse-upload-scheduler)). A refused file stays on the Mac,
-is `withheld: <kinds>` in the run log and the ledger, and is asked about again only when its bytes
-change: crop it or black the secret out, save, and it is sent. Its envelope is not sent.
+([what it withholds](#local-screen-timelapse-upload-scheduler)). A refused file stays on the Mac
+and is asked about again only when its bytes change: crop it or black the secret out, save, and
+it is sent. Its envelope is not sent. The run log says `withheld a screenshot: <kinds>`; which
+file it was is only in the ledger.
 
 **Ledger and backlog.** `mac-screenshots-upload-state.sqlite` keeps the answer for each path. A
 run asks about at most 40 files, newest first, so a first run's backlog drains over several runs,

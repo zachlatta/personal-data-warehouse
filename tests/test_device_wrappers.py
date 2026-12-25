@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import plistlib
 import re
+import shutil
 import signal
 import subprocess
 import time
@@ -631,8 +632,6 @@ def test_recorder_supervisor_retries_settled_audio_without_another_write(tmp_pat
     The last write at 1002 is consumed by an unsettled run. No later write
     arrives, so the wrapper must requeue it. A write during upload must survive.
     """
-    import shutil
-
     state = tmp_path / "state"
     state.mkdir()
     module = tmp_path / "module"
@@ -737,8 +736,6 @@ def test_the_photos_service_runs_on_every_camera_and_screenshot_write_and_holds_
 def test_the_photos_wrapper_asks_for_the_next_run_only_for_a_backlog_it_can_drain(
     tmp_path: Path, summary: str, exit_code: int, requeued: bool
 ) -> None:
-    import shutil
-
     state = tmp_path / "state"
     commands = tmp_path / "bin"
     commands.mkdir()
@@ -935,3 +932,254 @@ def test_a_reader_that_dies_at_once_is_retried_every_five_seconds_with_bounded_l
     assert kept <= names <= kept | {"service.log", "system-log-tail.log"}
     # Over the cap by at most what is written between two looks at the size.
     assert largest < cap + 32 * 1024
+
+
+# --- the Mac screenshots run log ---------------------------------------------
+#
+# The run log is shipped to Loki, and the uploader names files in what it prints.
+# Every name, folder, host and network below is invented.
+
+_SHOT = "Desktop/Sample-Shot-1.png"
+_SHOT_PATH = "/Users/example/Desktop/Sample-Shot-1.png"
+_LEDGER_DIR = "/Users/example/Library/Application Support/personal-data-warehouse"
+_PRIVATE = ("Sample", "Shot-", "Users", "example", "Desktop", "Library", "https:", "sig=", ".png")
+_MSS = "pdw ingest mac-screenshots: "
+_COUNTS = (
+    "Mac screenshot upload complete: folders=2 seen=9 uploaded={uploaded} withheld={withheld} already_answered=6 "
+    "unsettled=0 unread={unread} remaining=0 deferred={deferred} dry_run=false"
+)
+
+
+def _counts(uploaded: int = 0, withheld: int = 0, unread: int = 0, deferred: str = "false") -> str:
+    return _COUNTS.format(uploaded=uploaded, withheld=withheld, unread=unread, deferred=deferred)
+
+
+def _run_mac_screenshots(tmp_path: Path, output: str, exit_code: int) -> tuple[int, list[str], str | None]:
+    """Run the real wrapper on a fake pdw that prints `output`.
+
+    Returns the exit code, what the run log holds between the wrapper's own first
+    and last line, and the heartbeat's last error (None when it carries none).
+    """
+    home = tmp_path / "home"
+    (home / "bin").mkdir(parents=True)
+    for name in ("mac-screenshots-upload-launchd", LIB):
+        shutil.copy(BIN / name, home / "bin")
+    (tmp_path / "output").write_text(output)
+    fake = tmp_path / "fake-pdw"
+    fake.write_text(
+        "#!/bin/sh\n"
+        f'if [ "$1" = heartbeat ]; then printf "%s\\n" "$@" > "{tmp_path}/heartbeat"; exit 0; fi\n'
+        f'[ "$*" = "ingest mac-screenshots" ] || exit 99\n'
+        f'cat "{tmp_path}/output" >&2\n'
+        f"exit {exit_code}\n"
+    )
+    fake.chmod(0o755)
+    # GitHub's runner has no zsh; the wrapper is written so that bash runs it too.
+    shell = shutil.which("zsh") or "bash"
+    result = subprocess.run(
+        [shell, str(home / "bin" / "mac-screenshots-upload-launchd")],
+        env={"HOME": str(home), "PATH": "/usr/bin:/bin", "PDW_BIN": str(fake)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    logs = home / "Library/Logs/personal-data-warehouse"
+    log = (logs / "mac-screenshots-upload.run.log").read_text()
+    heartbeat = (tmp_path / "heartbeat").read_text().splitlines()
+    for text in (log, "\n".join(heartbeat), result.stdout, result.stderr):
+        assert [word for word in _PRIVATE if word in text] == []
+        assert str(tmp_path) not in text
+    lines = log.splitlines()
+    assert lines[0].endswith("] starting Mac screenshots upload")
+    assert f"] finished Mac screenshots upload exit_code={exit_code} " in lines[-1]
+    assert heartbeat[heartbeat.index("--exit-code") + 1] == str(exit_code)
+    assert (logs / "mac-screenshots-upload.heartbeat").read_text().endswith(f" exit_code={exit_code}\n")
+    error = heartbeat[heartbeat.index("--error") + 1] if "--error" in heartbeat else None
+    return result.returncode, lines[1:-1], error
+
+
+@pytest.mark.parametrize(
+    ("output", "logged"),
+    [
+        pytest.param([f"[1/1] {_SHOT} (1.2 MB) -> app", _counts(uploaded=1)], [_counts(uploaded=1)], id="success"),
+        pytest.param(
+            # macOS puts a narrow no-break space before AM and PM.
+            ["[1/1] Desktop/Sample\u202fShot-2.png (1.2 MB) -> app", _counts(uploaded=1)],
+            [_counts(uploaded=1)],
+            id="success, a name that is not ASCII",
+        ),
+        pytest.param(
+            [
+                f"[1/2] {_SHOT} (1.2 MB) -> app",
+                f"Withheld {_SHOT}: password, login code",
+                "[2/2] Desktop/Sample: Shot-2.png (1.2 MB) -> app",
+                "Withheld Desktop/Sample: Shot-2.png: private browsing",
+                _counts(withheld=2),
+            ],
+            [
+                "withheld a screenshot: password, login code",
+                "withheld a screenshot: private browsing",
+                _counts(withheld=2),
+            ],
+            id="refusal",
+        ),
+        pytest.param(
+            [f"Withheld {_SHOT}: Sample-Reason", _counts(withheld=1)],
+            ["withheld a screenshot: reason not recognized", _counts(withheld=1)],
+            id="refusal for an unknown reason",
+        ),
+        pytest.param(
+            ["Mac screenshot upload skipped: another uploader run is active"],
+            ["Mac screenshot upload skipped: another uploader run is active"],
+            id="another run active",
+        ),
+        pytest.param(
+            [
+                "Preferring Tailscale-direct ingest origin https://example.test for example.test (bypasses the Cloudflare body-size cap)",
+                "retrying /ingest/photos/screenshot upload in 2s after transient failure: HTTP 503",
+                "retrying /ingest/photos/metadata upload in 4s after transient failure: transport error",
+                'Could not post the mac_screenshots source observation: Post "https://example.test/ingest/x?sig=abc": dial tcp: connection refused',
+                _counts(uploaded=1),
+            ],
+            [
+                "uploading by the direct route to the app",
+                "retrying an upload after HTTP 503",
+                "retrying an upload after a transport error",
+                "could not post the source observation: connection refused",
+                _counts(uploaded=1),
+            ],
+            id="network notes",
+        ),
+        pytest.param(
+            [f"new wording about {_SHOT_PATH}", f"Mac screenshot upload complete: folders={_SHOT_PATH}", _counts()],
+            [_counts(), "left out 2 lines this log does not know"],
+            id="unknown lines",
+        ),
+    ],
+)
+def test_the_mac_screenshots_log_of_a_good_run_names_no_file(tmp_path: Path, output: list[str], logged: list[str]) -> None:
+    code, lines, error = _run_mac_screenshots(tmp_path, "\n".join(output) + "\n", 0)
+    assert (code, lines, error) == (0, logged, None)
+
+
+@pytest.mark.parametrize(
+    ("reason", "logged"),
+    [
+        ("no default network route", "no default network route"),
+        ("blocked hardware port: Sample-Phone USB", "blocked network (phone, tether or hotspot)"),
+        ("blocked Wi-Fi SSID: Sample-Hotspot", "blocked Wi-Fi network"),
+        ("Wi-Fi SSID unavailable", "Wi-Fi network name unavailable"),
+        ("PDW_API_URL (or MCP_BASE_URL) is not set", "PDW_API_URL is not set"),
+        ("invalid ingest base URL: https:/example", "PDW_API_URL is not valid"),
+        ("app ingest preflight failed: dial tcp: lookup example.test: no such host", "the app could not be reached: no such host"),
+        ("Sample-Reason", "reason not recognized"),
+    ],
+)
+def test_the_mac_screenshots_log_says_why_a_run_was_deferred(tmp_path: Path, reason: str, logged: str) -> None:
+    counts = _counts(deferred="true")
+    code, lines, error = _run_mac_screenshots(tmp_path, f"Skipping Mac screenshot upload: {reason}\n{counts}\n", 0)
+    assert (code, lines, error) == (0, [f"upload deferred: {logged}", counts], None)
+
+
+@pytest.mark.parametrize(
+    ("output", "reasons"),
+    [
+        # The lock error is the one failure the uploader prints with no prefix.
+        pytest.param(
+            f"open {_LEDGER_DIR}/mac-screenshots-upload-state.lock: permission denied",
+            ["could not take the run lock: permission denied"],
+            id="lock file",
+        ),
+        pytest.param(
+            f"mkdir {_LEDGER_DIR}: no space left on device",
+            ["could not take the run lock: no space left on device"],
+            id="lock folder",
+        ),
+        pytest.param("no locks available", ["could not take the run lock: no locks available"], id="lock refused"),
+        pytest.param(
+            f"{_MSS}{_SHOT}: upload file: /ingest/photos/screenshot: HTTP 502: <title>Sample</title>\n<p>example</p>",
+            ["an upload failed: HTTP 502"],
+            id="upload refused, a page in the answer",
+        ),
+        pytest.param(
+            f'{_MSS}{_SHOT}: upload metadata: Post "https://example.test/ingest/photos/metadata?sig=abc": context deadline exceeded',
+            ["an upload failed: context deadline exceeded"],
+            id="upload timed out",
+        ),
+        pytest.param(
+            f"{_MSS}{_SHOT}: upload file: Sample-Reason",
+            ["an upload failed: reason not recognized"],
+            id="upload failed for an unknown reason",
+        ),
+        pytest.param(
+            f"{_MSS}Could not open /Users/example/Desktop. Grant Full Disk Access to the launching executable chain and retry. "
+            "(open /Users/example/Desktop: operation not permitted) (and 3 more)",
+            ["could not read a folder or file, grant Full Disk Access to pdw: operation not permitted (and 3 more)"],
+            id="no Full Disk Access",
+        ),
+        pytest.param(
+            f"{_MSS}could not look at /Users/example/Sample-Folder: open /Users/example/Sample-Folder: no such file or directory",
+            ["could not look at a folder or file: no such file or directory"],
+            id="folder missing",
+        ),
+        pytest.param(
+            f"{_MSS}read the folder macOS saves screenshots in: exit status 1",
+            ["could not read which folder macOS saves screenshots in"],
+            id="save location",
+        ),
+        pytest.param(
+            # Joined errors: one to a line, and only the first has the prefix.
+            f"{_MSS}{_SHOT}: open {_SHOT_PATH}: resource deadlock avoided\n"
+            "Desktop/Sample-Shot-2.png: upload file: /ingest/photos/screenshot: HTTP 401",
+            ["could not read a screenshot: resource deadlock avoided", "an upload failed: HTTP 401"],
+            id="two reasons",
+        ),
+        pytest.param(
+            f"{_MSS}load /Users/example/.env: open /Users/example/.env: permission denied",
+            ["could not read the .env file: permission denied"],
+            id="settings file",
+        ),
+        pytest.param(
+            f"{_MSS}--account or MAC_SCREENSHOTS_ACCOUNT must be set", ["MAC_SCREENSHOTS_ACCOUNT is not set"], id="account"
+        ),
+        pytest.param(f"{_MSS}no screenshot folder found", ["no screenshot folder found"], id="no folder"),
+        pytest.param(
+            f"{_MSS}PDW_API_URL (or MCP_BASE_URL) must be set for uploads; run `pdw login`",
+            ["PDW_API_URL is not set, run pdw login"],
+            id="no URL",
+        ),
+        pytest.param(
+            f"{_MSS}PDW_INGEST_SECRET (or PDW_SECRET_TOKEN / MCP_SECRET_TOKEN) must be set for uploads; run `pdw login`",
+            ["no upload key is set, run pdw login"],
+            id="no key",
+        ),
+        pytest.param(f"{_MSS}{_SHOT}: database is locked (5) (SQLITE_BUSY)", ["the upload ledger failed"], id="ledger"),
+        pytest.param(f"{_MSS}mkdir {_LEDGER_DIR}: permission denied", ["the upload ledger failed: permission denied"], id="ledger folder"),
+        pytest.param(
+            'pdw ingest: unknown source "mac-screenshots"; valid sources: example',
+            ["this pdw is too old to have the command"],
+            id="old pdw",
+        ),
+        pytest.param("panic: Sample-Reason\n\ngoroutine 1 [running]:", ["pdw crashed"], id="crash"),
+        pytest.param(f"{_MSS}new wording about {_SHOT_PATH}", ["reason not recognized"], id="unknown reason"),
+    ],
+)
+def test_the_mac_screenshots_log_says_why_a_run_failed_and_names_no_file(tmp_path: Path, output: str, reasons: list[str]) -> None:
+    code, lines, error = _run_mac_screenshots(tmp_path, output + "\n", 7)
+    assert code == 7
+    assert [line for line in lines if not line.startswith("left out ")] == [_MSS + reason for reason in reasons]
+    assert error == _MSS + reasons[-1]
+
+
+@pytest.mark.parametrize("output", ["", f"new wording about {_SHOT_PATH}\n"])
+def test_a_mac_screenshots_run_that_fails_without_a_known_line_still_has_an_error(tmp_path: Path, output: str) -> None:
+    code, lines, error = _run_mac_screenshots(tmp_path, output, 137)
+    assert code == 137
+    assert error == lines[-1] == f"{_MSS}failed with exit code 137 and no reason this log knows"
+
+
+def test_the_mac_screenshots_filter_never_changes_the_exit_code(tmp_path: Path) -> None:
+    # More than a pipe holds, so a filter that stopped early would end pdw by SIGPIPE.
+    many = "".join(f"[{n}/5000] {_SHOT} (1.2 MB) -> app\n" for n in range(1, 5001))
+    code, lines, error = _run_mac_screenshots(tmp_path, many + _counts(uploaded=5000) + "\n", 0)
+    assert (code, lines, error) == (0, [_counts(uploaded=5000)], None)
