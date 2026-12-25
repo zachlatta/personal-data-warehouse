@@ -945,14 +945,24 @@ _GMAIL_ESIGN_COMPLETED = (
     "waiting for you|sent you a document)')"
 )
 # The same services asking for a signature. Judged by its own words, so the first
-# request needs nothing of Zach's in the thread and a later reminder is direct
-# because the document still waits on him, not because something answered it.
+# request needs nothing of Zach's in the thread. A notice that he is copied on
+# somebody else's request asks him for nothing.
+_GMAIL_SIGNATURE_WORDING = (
+    "(t.subject || ' . ' || t.snippet) ~* '(review and sign|(requested|needs) your signature|"
+    "sent you a document|signature (is )?requested|(a)?waiting (for )?(you to sign|your signature)|"
+    "\\mplease (docu)?sign\\M|invited you to sign)'"
+)
 _GMAIL_SIGNATURE_REQUEST = (
     f"(t.from_address ~* {_GMAIL_ESIGN_SENDER_PATTERN} "
-    "AND t.subject !~* '^\\s*(voided|declined|expired|cancel(l)?ed|completed|signed)\\M' "
-    "AND (t.subject || ' . ' || t.snippet) ~* '(review and sign|(requested|needs) your signature|"
-    "sent you a document|signature (is )?requested|waiting for (you to sign|your signature)|"
-    "\\mplease (docu)?sign\\M|invited you to sign)')"
+    "AND t.subject !~* '(^\\s*(reminder|voided|declined|expired|cancel(l)?ed|completed|signed)\\M|\\mcc.?d you\\M)' "
+    f"AND {_GMAIL_SIGNATURE_WORDING})"
+)
+# The service repeating a request on a timer. Every one of them opens the subject
+# with the word. Nobody sent this copy, so it is not a second direct request: it is
+# cc, because the document still waits, and direct only in a thread Zach wrote in.
+_GMAIL_SIGNATURE_REMINDER = (
+    f"(t.from_address ~* {_GMAIL_ESIGN_SENDER_PATTERN} AND t.subject ~* '^\\s*reminder\\M' "
+    f"AND {_GMAIL_SIGNATURE_WORDING})"
 )
 # A newsletter declares the list it goes to and a one-click way off it (List-Id
 # with RFC 8058). One-click alone proves nothing: a friend's party invitation, an
@@ -1304,10 +1314,10 @@ _GMAIL_TYPED_NOTE = (
     f"AND NOT {_GMAIL_AUTOMATED_MAILER} AND NOT {_GMAIL_LIST_OR_SYSTEM_NOTICE})"
 )
 # Mail the bulk fallback would call noise that a person wrote, or that waits on
-# Zach: direct when it is to him, cc when he is only copied. A staff answer is
-# direct only in a case he took part in.
+# Zach: direct when it is to him, cc when he is only copied. A staff answer and a
+# reminder to sign are direct only in a thread he took part in.
 _GMAIL_BULK_FALLBACK = (
-    f"CASE WHEN {_GMAIL_STAFF_ANSWER} THEN "
+    f"CASE WHEN {_GMAIL_STAFF_ANSWER} OR {_GMAIL_SIGNATURE_REMINDER} THEN "
     f"  CASE WHEN {_GMAIL_ADDRESSED} AND {_GMAIL_I_POSTED_IN_THREAD} THEN 'direct' ELSE 'cc' END "
     f"WHEN {_GMAIL_RELAYED_MESSAGE} OR {_GMAIL_SIGNATURE_REQUEST} OR {_GMAIL_TYPED_NOTE} THEN "
     f"  CASE WHEN {_GMAIL_ADDRESSED} THEN 'direct' ELSE 'cc' END "
@@ -1322,6 +1332,8 @@ _GMAIL_DIRECT_DEMOTION = (
     # already decided which of their copies are aimed at him.
     f"WHEN t.from_address !~* {_GMAIL_RELAY_SENDER_PATTERN} AND {_GMAIL_MONITORING_ALERT} THEN 'noise' "
     f"WHEN {_GMAIL_ESIGN_COMPLETED} THEN 'noise' "
+    # Some services put mass-mail headers on a request for one signature.
+    f"WHEN {_GMAIL_SIGNATURE_REQUEST} THEN 'direct' "
     f"WHEN t.from_address !~* {_GMAIL_RELAY_SENDER_PATTERN} AND {_GMAIL_NEWSLETTER} "
     f"  AND NOT {_GMAIL_I_POSTED_BEFORE} THEN 'noise' "
     f"WHEN t.from_address !~* {_GMAIL_RELAY_SENDER_PATTERN} "
@@ -1333,6 +1345,7 @@ _GMAIL_DIRECT_DEMOTION = (
     f"       OR {_GMAIL_VENDOR_POLICY_NOTICE} "
     f"       OR {_GMAIL_BULK_BROADCAST}) THEN 'noise' "
     f"WHEN {_GMAIL_I_POSTED_IN_THREAD} OR t.from_address ~* {_GMAIL_RELAY_SENDER_PATTERN} THEN 'direct' "
+    f"WHEN {_GMAIL_SIGNATURE_REMINDER} THEN 'cc' "
     f"WHEN {_GMAIL_BULK_MAIL} THEN 'noise' "
     f"WHEN {_GMAIL_LIST_OR_SYSTEM_NOTICE} THEN 'cc' "
     f"WHEN {_GMAIL_COLD_OUTREACH} THEN 'noise' "

@@ -3610,15 +3610,20 @@ def test_mail_a_person_typed_is_not_noise_because_gmail_filed_it_under_updates(w
 
 
 def test_a_request_to_sign_reaches_him_the_first_time_and_a_finished_one_does_not(warehouse):
-    """Nothing in the thread has to be his for a document to wait on him. A
-    later reminder is judged by its own words too, not by his away message."""
+    """Nothing in the thread has to be his for a document to wait on him."""
     signer = {"from": "Example Sender via Docusign <dse_na1@docusign.net>", "labels": ["CATEGORY_UPDATES"]}
     asked = "Example Sender sent you a document to review and sign."
     tiers = _gmail_tiers(warehouse, [
         {**signer, "id": "first", "subject": "Please DocuSign: Example agreement", "body": asked},
-        {**signer, "id": "reminder", "subject": "Reminder: Please DocuSign: Example agreement", "body": asked},
         {**signer, "id": "for-a-colleague", "subject": "Please DocuSign: Example agreement", "body": asked,
          "to": ["teammate@example.com"], "cc": ["z@x.test"]},
+        # Some services put mass-mail headers on a request for one signature.
+        {**signer, "id": "bulk-headers", "from": "Example Sign <mail@signnow.com>", "subject": "Please sign the example lease",
+         "body": "You were invited to review and sign a document",
+         "headers": {"List-Id": "<example.sign.test>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}},
+        {**signer, "id": "copied-notice", "from": "Example Sign <mail@signnow.com>",
+         "subject": "sender@example.com has CC'd you on an invitation",
+         "body": "sender@example.com has invited a colleague to review and sign a document"},
         {**signer, "id": "done", "subject": "Completed: Example agreement", "body": "Your document has been completed"},
         {**signer, "id": "voided", "subject": "Voided: Please DocuSign: Example agreement",
          "body": "Example Sender voided the document sent to you to review and sign."},
@@ -3626,8 +3631,37 @@ def test_a_request_to_sign_reaches_him_the_first_time_and_a_finished_one_does_no
         {**signer, "id": "not-the-service", "from": "Offers <deals@example-shop.test>",
          "subject": "Please DocuSign: Example agreement", "body": asked},
     ])
-    assert tiers == {"first": "direct", "reminder": "direct", "for-a-colleague": "cc", "done": "noise",
+    assert tiers == {"first": "direct", "for-a-colleague": "cc", "bulk-headers": "direct",
+                     "copied-notice": "noise", "done": "noise",
                      "voided": "noise", "tips": "noise", "not-the-service": "noise"}
+
+
+def test_an_automated_reminder_to_sign_is_cc_unless_he_wrote_in_the_thread(warehouse):
+    """The service repeats a request on a timer: the first one is direct, the
+    copies are not, whichever Gmail category they land in."""
+    signer = {"from": "Example Sender via Docusign <dse_na1@docusign.net>", "labels": ["CATEGORY_UPDATES"]}
+    asked = "Example Sender sent you a document to review and sign."
+    reminder = {**signer, "subject": "Reminder: Please DocuSign: Example agreement", "body": asked}
+    tiers = _gmail_tiers(warehouse, [
+        {**signer, "id": "first", "subject": "Please DocuSign: Example agreement", "body": asked},
+        {**reminder, "id": "reminder"},
+        {**reminder, "id": "reminder-personal", "labels": ["CATEGORY_PERSONAL"]},
+        {**reminder, "id": "reminder-no-colon", "from": "Example Sign <mail@signnow.com>",
+         "subject": "Reminder Example agreement: Signature Request from Example Guild"},
+        {**reminder, "id": "reminder-awaiting", "from": "Example Sign <noreply@mail.hellosign.com>",
+         "subject": "Reminder: Example agreement is awaiting your signature", "body": "Get started"},
+        # The same service on its own business, not on a document.
+        {**reminder, "id": "billing", "subject": "Reminder: your credit card is out of date", "body": "Please update your card."},
+        {**reminder, "id": "engaged"},
+        _sent_by_zach("engaged", to="sender@example.com", at=_NOW + timedelta(hours=1)),
+        # A document may be about reminders, and a person may send one.
+        {**signer, "id": "titled", "subject": "Please DocuSign: Reminder policy", "body": asked},
+        {"id": "person", "from": "Friend <friend@example.com>", "subject": "Reminder: please sign the card", "body": "By Friday?"},
+    ])
+    assert {key: tier for key, tier in tiers.items() if not key.startswith("zach-")} == {
+        "first": "direct", "reminder": "cc", "reminder-personal": "cc", "reminder-no-colon": "cc",
+        "reminder-awaiting": "cc", "billing": "noise", "engaged": "direct", "titled": "direct", "person": "direct",
+    }
 
 
 def test_an_away_message_is_not_taking_part_in_a_thread(warehouse):
@@ -4442,7 +4476,7 @@ def test_gmail_targeted_rewalk_is_pinned_to_the_change_it_was_proven_for():
     adapter = adapter_by_name("gmail_email")
     if adapter.targeted_rewalk_from_signatures:
         assert adapter_definition_signature(adapter) == (
-            "ced068c06621e17285c694a59ca9e4727fbb7d976a5a26f5821695907e3eb551"
+            "2902230dcf62f6411d940427e4f5826cacbbc050430f8af598753afe20ed6d87"
         )
 
 

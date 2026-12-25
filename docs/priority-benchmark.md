@@ -172,8 +172,9 @@ leave `noise`: `direct` when addressed to Zach, `cc` when he is only copied:
 - **A typed note**: sent from Gmail or Outlook (its `Message-ID` says so), with no
   mailing-software or list header and no role address.
 - **A request to sign** from an e-signature service. The first request needs nothing of
-  Zach's in the thread. A reminder is judged by its own words and is `direct` for the
-  same reason: the document still waits on him. Finished and voided ones stay noise.
+  Zach's in the thread. A later reminder, which the service sends on a timer with
+  `Reminder` opening the subject, is `cc`, and `direct` only in a thread Zach wrote in.
+  Finished and voided ones stay noise.
 
 Eleven more kinds that would be direct are noise, the first two even in a thread Zach
 wrote in:
