@@ -195,6 +195,16 @@ func (c *framedCard) hears(id, status string) {
 	c.page.WaitFor(id+" is "+status, "sent('pdw/request-changed').some((p) => p.id === "+strconv.Quote(id)+" && p.status === "+strconv.Quote(status)+")")
 }
 
+// hearsNothing fails if the chat is told of a change, through the card's next
+// look at PDW.
+func (c *framedCard) hearsNothing() {
+	c.t.Helper()
+	c.page.Eval("new Promise((done) => setTimeout(done, 5500))")
+	if got := c.told("pdw/request-changed"); len(got) != 0 {
+		c.t.Errorf("told of a change: %v", got)
+	}
+}
+
 func (c *framedCard) hasHeight() {
 	c.t.Helper()
 	c.page.WaitFor("a height", "sent('ui/notifications/size-changed').length > 0")
@@ -376,14 +386,23 @@ func TestTheFramedCardFollowsWhatHappensElsewhereInABrowser(t *testing.T) {
 
 	c.show("idle")
 	c.inFrame("the request", "typed() === 'First draft'")
+	c.hearsNothing()
 	if _, err := c.store.edit("idle", "mut-1", func(p map[string]any) { p["text"] = "Theirs" }); err != nil {
 		t.Fatal(err)
 	}
 	c.inFrame("the latest text", "typed() === 'Theirs'")
+	c.hears("idle", "pending_review")
 	c.store.set("idle", func(r *mutations.Request) { r.Status = "succeeded" })
 	c.inFrame("the outcome", "says('is now succeeded') && !button('Approve')")
 	c.hears("idle", "succeeded")
-	c.told("")
+	if got := c.told("pdw/request-changed"); len(got) != 2 {
+		t.Errorf("told of an edit and an outcome as %v", got)
+	}
+
+	// Already finished when the card opens: nothing has changed.
+	c.show("idle")
+	c.inFrame("the outcome", "says('is succeeded')")
+	c.hearsNothing()
 	c.page.NoProblems("elsewhere")
 }
 
@@ -438,6 +457,80 @@ func TestOnlyTheConfiguredPageFramesTheCardInABrowser(t *testing.T) {
 	if got := c.store.decided(); len(got) != 0 {
 		t.Fatalf("decisions = %v", got)
 	}
+}
+
+// The frame may open no window and save no file, so the chat is asked to open
+// what is clicked, and only when it is a web address. A link in text being
+// edited is text: a click places the cursor.
+func TestLinksAndFilesInTheFramedCardInABrowser(t *testing.T) {
+	t.Parallel()
+	withLink := func(id, url string) mutations.Request {
+		r := messageRequest(id, "slack")
+		message := r.Mutations[0].Preview["slack_message"].(map[string]any)
+		message["open"] = map[string]any{"url": url, "label": "Slack"}
+		return r
+	}
+	email := func(id, status string) mutations.Request {
+		r := messageRequest(id, "email")
+		r.Status, r.Mutations[0].Status = status, status
+		message := r.Mutations[0].Payload["message"].(map[string]any)
+		message["body_html"] = `<div>First <a href="https://site.example.net/page">draft</a></div>`
+		message["attachments"] = []any{map[string]any{"filename": "notes.pdf", "content_type": "application/pdf", "size_bytes": 3, "data_base64": "YWJj"}}
+		return r
+	}
+	const permalink = "https://example.slack.com/archives/D1/p1700000000000100"
+	c := openFramedCard(t, browsertest.Open, withLink("web", permalink), withLink("script", "javascript:alert(document.domain)"), email("open", "pending_review"), email("sent", "succeeded"))
+	opened := func(want ...string) {
+		t.Helper()
+		// Long enough for a message already on its way.
+		c.page.Eval("new Promise((done) => setTimeout(done, 200))")
+		var got []string
+		for _, params := range c.told("ui/open-link") {
+			got = append(got, params["url"].(string))
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("asked to open %q, want %q", got, want)
+		}
+	}
+	const arrow = "(() => { const a = document.querySelector('a.slack-open'); if (!shown(a)) return false; "
+	for screen, size := range screens {
+		c.page.Resize(size[0], size[1])
+		c.show("web")
+		if c.page.FrameValue("the sign-in or the request", inCard+"shown(signIn()) ? 'sign-in' : editor() ? 'request' : null; })()") == "sign-in" {
+			c.signIn(muxAPITestSecret)
+		}
+		c.page.ActInFrame("Slack's link", inCard+arrow+"a.click(); return true; })(); })()")
+		c.page.WaitFor("the link", "sent('ui/open-link').length > 0")
+		opened(permalink)
+		// A click with a key held asks for a window too.
+		c.page.ActInFrame("Slack's link", inCard+arrow+"a.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true })); return true; })(); })()")
+		c.page.WaitFor("the link again", "sent('ui/open-link').length > 1")
+		opened(permalink, permalink)
+
+		c.show("script")
+		c.page.ActInFrame("Slack's link", inCard+arrow+"if (a.protocol !== 'javascript:') return false; const click = new MouseEvent('click', { bubbles: true, cancelable: true }); a.dispatchEvent(click); return click.defaultPrevented; })(); })()")
+		opened()
+
+		for _, id := range []string{"open", "sent"} {
+			c.show(id)
+			c.page.ActInFrame("the file", inCard+"(() => { const b = [...document.querySelectorAll('.attachments button, .attachment-row button')].find((b) => b.textContent.startsWith('notes.pdf')); if (!shown(b)) return false; b.click(); return true; })(); })()")
+			c.page.WaitFor("the request to be opened", "sent('ui/open-link').length > 0")
+			opened(cardPDWOrigin + "/mutation-review/requests/" + id)
+		}
+
+		c.show("open")
+		at := c.page.FrameValue("the link in the editor", inCard+"(() => { const a = editor()?.querySelector('a[href]'); if (!shown(a)) return null; const at = a.getBoundingClientRect(); return document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2) === a ? [at.left + at.width / 2, at.top + at.height / 2] : null; })(); })()").([]any)
+		c.inFrame("the link to be followed by nothing", "(document.querySelector('.editor a').addEventListener('click', () => { self.clicked = true; }), true)")
+		// A press on a frame that has only just moved is ignored, so try again.
+		c.page.Until("the cursor in the link on a "+screen, func() bool {
+			point := c.page.Eval(fmt.Sprintf("(() => { const top = frame.getBoundingClientRect(); return [top.left + %v, top.top + %v]; })()", at[0], at[1])).([]any)
+			c.page.Click(point[0].(float64), point[1].(float64))
+			return c.page.Eval("new Promise((done) => setTimeout(() => done(document.activeElement === frame), 300))") == true
+		})
+		c.inFrame("the cursor in the link", "self.clicked === true && document.activeElement === editor() && editor().querySelector('a').contains(getSelection().anchorNode)")
+		opened()
+	}
+	c.page.NoProblems("links")
 }
 
 // With third-party cookies blocked, Chromium refuses the framed page its

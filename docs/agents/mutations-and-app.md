@@ -607,8 +607,12 @@ example, whoever filed the request. It is the review page in small: the same rev
     sign-in and then whenever the content changes. A longer request scrolls inside the card,
     with Approve, Edit and Reject always in view at its bottom.
   - `ui/open-link` `{url}`: open this in a new tab; the sandbox allows no windows. An address on
-    PDW is always the request's own review page, so a file's signed address stays inside.
-  - `pdw/request-changed` `{id, status}`: the request was edited or decided, here or elsewhere.
+    PDW is always the request's own review page, so a file's signed address stays inside. The
+    sandbox allows no downloads either: a click on an email's file asks for that page too.
+  - `pdw/request-changed` `{id, status}`: since the card first read it, the request was edited
+    (same `status`) or got another status, here or elsewhere. Never for what that first read
+    finds, so a chat may reload the card on it. A change elsewhere is told within seconds, by
+    the card's next poll.
 - **Typed text stays** when the request changes or is decided elsewhere and when the sign-in is
   refused: signing in again brings it back. It is lost when the chat reloads the frame.
 - **Storage.** Browsers partition a framed page's storage by the page around it, so the first
