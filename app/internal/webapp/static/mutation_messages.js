@@ -5,6 +5,8 @@
 // Callers supply surface-specific callbacks through `actions`:
 //   - compact: boolean (inline frame uses tighter chrome and caps visible history)
 //   - saveEmail(requestId, mutationId, input)
+//   - openFile() (optional, for a page that may not save files): what a click on
+//     an email's file does instead of downloading it
 //   - loadAttachment(requestId, mutationId, variantId, index)
 //   - saveSlackMessage(requestId, mutationId, input)
 //   - saveTextMessage(requestId, mutationId, input)
@@ -281,12 +283,13 @@ function attachmentLoader(request, mutation, variantId, stored, actions) {
 }
 
 // Download as opaque bytes: never render an attachment as active HTML in our origin.
-function attachmentList(attachments, load, onRemove) {
+function attachmentList(attachments, load, openFile, onRemove) {
   const list = h("div", "attachment-list");
   for (const [index, attachment] of attachments.entries()) {
     const row = h("div", "attachment-row");
     const problem = h("span", "bad");
     row.appendChild(button(attachment.filename + " (" + V.attachmentSize(attachment).toLocaleString() + " bytes)", "subtle", async () => {
+      if (openFile) { openFile(); return; }
       problem.textContent = "";
       let file;
       try { file = await load(attachment); } catch (err) { problem.textContent = errorText(err); return; }
@@ -399,7 +402,7 @@ function renderComposer(request, mutation, variant, deliveryMode, hasVariants, a
     paintAttachments = () => {
       clear(attachmentWrap);
       attachmentWrap.appendChild(h("strong", "", "Attachments"));
-      attachmentWrap.appendChild(attachmentList(attachments, loadAttachment, compact ? null : (index) => {
+      attachmentWrap.appendChild(attachmentList(attachments, loadAttachment, actions.openFile, compact ? null : (index) => {
         attachments.splice(index, 1);
         attachmentsChanged = true;
         paintAttachments();
@@ -727,7 +730,7 @@ export function renderGmailEmail(request, mutation, actions = {}) {
       ["Subject", V.str(message.subject)],
     ]));
     const files = V.emailAttachments(message);
-    ro.appendChild(attachmentList(files, attachmentLoader(request, mutation, "", files, actions)));
+    ro.appendChild(attachmentList(files, attachmentLoader(request, mutation, "", files, actions), actions.openFile));
     const forward = V.gmailForwardView(email);
     if (forward) ro.appendChild(renderForwardNote(forward));
     ro.appendChild(bodyFrame(V.trimStr(message.body_html), false));

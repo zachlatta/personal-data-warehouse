@@ -196,3 +196,19 @@ func TestCardDecisionsPassTheReviewAPIsChecks(t *testing.T) {
 		t.Fatalf("approve: %d %s, %v", got.Code, got.Body, store.decided())
 	}
 }
+
+// A browser shows no page which origin a message was meant for, so this reads
+// the code: one place sends, to the trusted origin, and nothing listens.
+func TestTheCardSendsToOneOriginAndListensToNone(t *testing.T) {
+	source, err := os.ReadFile("../webapp/static/review_card.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := string(source)
+	if strings.Count(code, "postMessage(") != 1 || !strings.Contains(code, "window.parent.postMessage({ jsonrpc: \"2.0\", method, params }, target)") {
+		t.Error("a message goes somewhere else than to the trusted origin")
+	}
+	if strings.Contains(code, "\"message\"") || strings.Contains(code, "onmessage") {
+		t.Error("the card listens to messages")
+	}
+}

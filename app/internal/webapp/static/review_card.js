@@ -53,10 +53,17 @@ function reportHeight(again) {
   notify("ui/notifications/size-changed", { height });
 }
 
-let toldStatus = "";
-function requestChanged(status) {
-  toldStatus = status;
-  notify("pdw/request-changed", { id: requestId, status });
+// The request as the page around this one can know it. What the first read finds
+// is where that starts, not a change: a chat that reloads the card on a change
+// would otherwise reload it for ever.
+let known = null;
+function requestIs(status, revision) {
+  const changed = known !== null && (status !== known.status || revision > known.revision);
+  known = { status, revision: Math.max(revision, known ? known.revision : 0) };
+  if (changed) {
+    lastNews = Date.now();
+    notify("pdw/request-changed", { id: requestId, status });
+  }
 }
 
 function openInPDW() {
@@ -68,14 +75,16 @@ function openInPDW() {
 }
 
 // The frame may not open windows, so the page around it is asked to. A file of
-// PDW's own has a signed address, which stays here: the request is opened.
+// PDW's own has a signed address, which stays here: the request is opened. This
+// runs before a link's own listeners, which may stop the click. A click on a link
+// in text being edited places the cursor.
 document.addEventListener("click", (event) => {
   const a = event.target.closest && event.target.closest("a[href]");
-  if (!a || !framed) return;
+  if (!a || !framed || a.isContentEditable) return;
   event.preventDefault();
   if (a.protocol !== "https:" && a.protocol !== "http:") return;
   notify("ui/open-link", { url: a.origin === location.origin ? requestURL : a.href });
-});
+}, true);
 
 // --- what is on show ---
 let form = null;        // the request, with whatever is typed in it
@@ -174,7 +183,7 @@ function draw(request) {
   form = createReviewForm(formBox, page, {
     tell(state) {
       reportHeight(state !== "resized");
-      if (state === "edited" || (state === "decided" && toldStatus !== page.status)) requestChanged(page.status);
+      if (state === "edited" || state === "decided") requestIs(page.status, page.revision);
     },
     edit: (mutationId, endpoint, input) => send(() => saveEdit(page, mutationId, endpoint, input)),
     decide: (action, reason) => send(() => (action === "approve" ? mutations.approve(requestId, page.revision) : mutations.reject(requestId, reason))),
@@ -190,9 +199,14 @@ function draw(request) {
       if (page.request.error) node.appendChild(h("div", "error", page.request.error));
     },
     appendDocuments: (node) => node.appendChild(openInPDW()),
-    actions: { loadAttachment: (...file) => call(() => mutations.emailAttachment(...file)) },
+    actions: {
+      // The frame may not save files either.
+      openFile: framed ? () => notify("ui/open-link", { url: requestURL }) : null,
+      loadAttachment: (...file) => call(() => mutations.emailAttachment(...file)),
+    },
     editButton: true,
   });
+  requestIs(request.status, request.revision);
   try {
     form.render("This request is " + String(request.status).replace(/_/g, " ") + ".");
   } catch (err) {
@@ -202,7 +216,6 @@ function draw(request) {
     show(h("div", "error", "This request could not be shown in full, so it cannot be decided here."), openInPDW());
     return;
   }
-  toldStatus = request.status;
   show(formBox);
 }
 
@@ -225,7 +238,7 @@ async function send(what) {
       try { err.requestStatus = (await mutations.get(requestId, { limit: 1 })).status; } catch { /* the first error stands */ }
     }
     if (err.requestStatus === "pending_review") err.requestStatus = "";
-    if (err.requestStatus) requestChanged(err.requestStatus);
+    if (err.requestStatus) requestIs(err.requestStatus, 0);
     throw err;
   } finally { writes++; lastNews = Date.now(); }
 }
@@ -245,7 +258,7 @@ async function saveEdit(page, mutationId, endpoint, input) {
 // What a poll found out.
 function seen(request) {
   const page = form.page;
-  if (request.status !== toldStatus) { requestChanged(request.status); lastNews = Date.now(); }
+  requestIs(request.status, request.revision);
   if (page.pending) {
     if (request.status !== "pending_review") form.decidedElsewhere(request.status);
     else if (request.revision > page.revision) {
