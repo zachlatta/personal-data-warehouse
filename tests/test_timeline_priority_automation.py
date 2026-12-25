@@ -1727,8 +1727,8 @@ def test_text_that_only_quotes_zachs_email_is_not_a_delivery(warehouse):
     quoted = _delivery("cc01").split("What started it:")[1]
     agent_tag = '\n<paseo-message kind="agent-message" message-id="00000000-0000-0000-0000-000000000001"/>'
     _insert_turns(warehouse, "claude_code_events", "claude_code", [
-        ("brief", 10, "You are the Builder. The request was:" + quoted, {}),
-        ("notice", 20, "Another run was steered here. Its whole request:" + quoted, {}),
+        ("brief", 10, "Role: Builder\nThe request was:" + quoted, {}),
+        ("notice", 20, "This is an unattended run. Its whole request:" + quoted, {}),
         ("agent-sent", 30, _delivery("cc02") + agent_tag, {}),
         ("sidechain", 40, _delivery("cc03"), {"is_sidechain": 1}),
         ("agent-0001", 50, _delivery("cc04"), {}),
