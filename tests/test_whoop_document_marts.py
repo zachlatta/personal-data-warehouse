@@ -26,6 +26,10 @@ STRENGTH_LOG = {
     "total_effective_volume_kg": 2000.0,
     "scaled_msk_strain_score": 3.8,
     "total_strain_score": 7.9,
+    "cardio_strain_score": 5.5,
+    "cardio_strain_contribution_percent": 0.6,
+    "msk_strain_contribution_percent": 0.4,
+    "msk_intensity_percent": 0.25,
     "workout_groups": [
         {
             "workout_exercises": [
@@ -209,6 +213,11 @@ def test_strength_sets_are_one_row_per_set_with_the_exercise_and_workout(warehou
     assert first["workout_start_at"] == datetime(2025, 1, 15, 10, 8, 0, 319000, tzinfo=UTC)
     assert first["is_complete"] == 1 and second["is_complete"] == 0
     assert first["workout_muscular_strain"] == pytest.approx(3.8)
+    assert first["workout_cardio_strain"] == pytest.approx(5.5)
+    # WHOOP's "percent" fields are fractions; the view reads them as percents.
+    assert first["workout_cardio_strain_percent"] == pytest.approx(60)
+    assert first["workout_muscular_strain_percent"] == pytest.approx(40)
+    assert first["workout_muscular_intensity_percent"] == pytest.approx(25)
 
 
 def test_strength_prs_mark_the_newest_snapshot(warehouse: PostgresWarehouse) -> None:
