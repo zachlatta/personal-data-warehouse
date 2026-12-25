@@ -29,24 +29,30 @@ const (
 	// maxDerivedReferences bounds the uses of a name that are compared when
 	// the error does not say which one it is about.
 	maxDerivedReferences = 8
+	// maxDerivedPaths bounds the ways down from one CTE or subquery to the
+	// tables it reads.
+	maxDerivedPaths = 64
 )
 
 // outputColumn is one column a query returns. known is false when it has a
 // name this does not work out; a known column with no name ("?column?") cannot
-// be asked for. source is the column it is a plain copy of.
+// be asked for. source is the column it is a plain copy of, and from the FROM
+// item that column was asked of, "" when the statement does not say.
 type outputColumn struct {
-	name, source string
-	known        bool
+	name, source, from string
+	known              bool
 }
 
 // queryShape is what a parenthesized query returns.
 type queryShape struct {
 	columns []outputColumn
-	// readable is false when the number of columns is not certain.
+	// readable is false when there may be columns beyond these.
 	readable bool
 	// merged is true when a USING or NATURAL join folded columns together, so
 	// their names are certain and their positions are not.
 	merged bool
+	// stars are the FROM items returned whole, by * or alias.*.
+	stars []string
 }
 
 // cteDefinition is `name (columns) AS (body)`; columnList and body are the
@@ -66,20 +72,40 @@ type withClause struct {
 	main        int
 }
 
-// tableUnder is a table a CTE or subquery reads, through the ones in via.
-type tableUnder struct {
-	ref tableRef
-	via []string
+// derivedLevel is one CTE or subquery on the way down to a table: its own name,
+// the alias it is read by, and what it returns.
+type derivedLevel struct {
+	name, alias string
+	columns     []outputColumn
+	readable    bool
+	stars       []string
 }
 
-// derivedRelation is the CTE or subquery a missing column was asked of.
+// readPath is one way down from a CTE or subquery: the items it goes through,
+// outermost first, and the table at the end, if there is one.
+type readPath struct {
+	items []fromItem
+	table *fromItem
+}
+
+// derivedPath is a readPath with what each level returns. columns are the
+// table's, as the innermost level sees them.
+type derivedPath struct {
+	levels     []derivedLevel
+	table      tableRef
+	tableAlias string
+	columns    []outputColumn
+}
+
+// derivedRelation is the CTE or subquery a missing column was asked of. Every
+// path starts at it.
 type derivedRelation struct {
 	// label is the name the statement uses for it, and name its own.
 	label, name string
 	subquery    bool
 	columns     []outputColumn
 	readable    bool
-	tables      []tableUnder
+	paths       []derivedPath
 }
 
 type statementReader struct {
@@ -164,12 +190,44 @@ func (r *statementReader) missingFrom(ctx context.Context, service *Service, sql
 	if !certain {
 		return derived
 	}
-	derived.tables = r.tablesUnder(*found, nil, nil)
-	r.readColumns(ctx, service, derived.tables)
-	columns, _, readable := r.itemColumns(*found)
-	derived.columns = columns
-	derived.readable = readable && !slices.ContainsFunc(columns, func(c outputColumn) bool { return !c.known })
+	paths := r.pathsUnder(*found, nil, nil)
+	r.readColumns(ctx, service, paths)
+	levels := map[int]derivedLevel{}
+	levelOf := func(item fromItem) derivedLevel {
+		level, ok := levels[item.at]
+		if !ok {
+			level = r.levelOf(item)
+			levels[item.at] = level
+		}
+		return level
+	}
+	top := levelOf(*found)
+	derived.columns, derived.readable = top.columns, top.readable
+	for _, path := range paths {
+		out := derivedPath{}
+		for _, item := range path.items {
+			out.levels = append(out.levels, levelOf(item))
+		}
+		if path.table != nil {
+			out.table, out.tableAlias = path.table.ref, path.table.alias
+			out.columns, _, _ = r.itemColumns(*path.table)
+		}
+		derived.paths = append(derived.paths, out)
+	}
 	return derived
+}
+
+func (r *statementReader) levelOf(item fromItem) derivedLevel {
+	level := derivedLevel{name: item.alias, alias: item.alias}
+	body := item.open
+	if cte := r.cteOf(item); cte != nil {
+		level.name, body = cte.name, cte.body
+	}
+	columns, _, readable := r.itemColumns(item)
+	level.columns = columns
+	level.readable = readable && !slices.ContainsFunc(columns, func(c outputColumn) bool { return !c.known })
+	level.stars = r.shapeOf(body).stars
+	return level
 }
 
 // references returns the uses of qualifier.missing the error can be about: the
@@ -387,8 +445,8 @@ func (r *statementReader) readShape(open int) queryShape {
 		}
 		return shape
 	case start.is("select"):
-		columns, readable := r.selectList(arm, fromItems(r.tokens, arm))
-		return queryShape{columns: columns, readable: readable,
+		columns, stars, readable := r.selectList(arm, fromItems(r.tokens, arm))
+		return queryShape{columns: columns, readable: readable, stars: stars,
 			merged: slices.ContainsFunc(arm, func(j int) bool { return r.tokens[j].is("using", "natural") })}
 	}
 	return queryShape{}
@@ -416,42 +474,47 @@ func (r *statementReader) arms(open int) [][]int {
 
 var selectListEnd = []string{"where", "group", "having", "order", "limit", "offset", "fetch", "window", "for"}
 
-// selectList reads the columns of one SELECT. ok is false when it cannot tell
-// how many there are.
-func (r *statementReader) selectList(arm []int, reads []fromItem) (columns []outputColumn, ok bool) {
+// selectList reads the columns of one SELECT, and the FROM items it returns
+// whole. ok is false when there may be columns it could not read.
+func (r *statementReader) selectList(arm []int, reads []fromItem) (columns []outputColumn, stars []string, ok bool) {
 	var item []int
-	flush := func() bool {
-		defer func() { item = nil }()
-		if len(item) == 0 {
-			return false
+	ok = true
+	whole := func(read fromItem) {
+		stars = append(stars, read.alias)
+		found, _, readable := r.itemColumns(read)
+		ok = ok && readable
+		for _, column := range found {
+			columns = append(columns, outputColumn{name: column.name, source: column.name, from: read.alias, known: column.known})
 		}
-		if !r.tokens[item[len(item)-1]].is("*") {
-			columns = append(columns, r.selectedColumn(item))
-			return true
-		}
-		if len(item) > 1 {
+	}
+	flush := func() {
+		selected := item
+		item = nil
+		switch {
+		case len(selected) == 0:
+			ok = false
+		case !r.tokens[selected[len(selected)-1]].is("*"):
+			columns = append(columns, r.selectedColumn(selected))
+		case len(selected) > 1:
 			// t.* or schema.t.*
-			chain, named := nameChainAt(r.tokens, item[0])
-			if !named || chain.last != item[len(item)-1]-2 || !r.tokens[chain.last+1].is(".") {
-				return false
+			chain, named := nameChainAt(r.tokens, selected[0])
+			if !named || chain.last != selected[len(selected)-1]-2 || !r.tokens[chain.last+1].is(".") {
+				ok = false
+				return
 			}
 			alias := chain.parts[len(chain.parts)-1]
 			n := slices.IndexFunc(reads, func(read fromItem) bool { return read.alias == alias })
 			if n < 0 {
-				return false
+				ok = false
+				return
 			}
-			found, _, readable := r.itemColumns(reads[n])
-			columns = append(columns, found...)
-			return readable
-		}
-		for _, read := range reads {
-			found, _, readable := r.itemColumns(read)
-			if !readable {
-				return false
+			whole(reads[n])
+		default:
+			ok = ok && len(reads) > 0
+			for _, read := range reads {
+				whole(read)
 			}
-			columns = append(columns, found...)
 		}
-		return len(reads) > 0
 	}
 	k := 1
 	if k < len(arm) && r.tokens[arm[k]].is("all", "distinct") {
@@ -475,16 +538,16 @@ func (r *statementReader) selectList(arm []int, reads []fromItem) (columns []out
 			cases--
 		case brackets > 0 || cases > 0:
 		case token.is(","):
-			if !flush() {
-				return nil, false
-			}
+			flush()
 			continue
 		case (token.is("from") && !previous.is("distinct")) || (token.is(selectListEnd...) && !previous.is("within")):
-			return columns, flush()
+			flush()
+			return columns, stars, ok
 		}
 		item = append(item, arm[k])
 	}
-	return columns, flush()
+	flush()
+	return columns, stars, ok
 }
 
 // notAliasAfter are the words, beyond notBeforeAlias, that end no expression.
@@ -501,15 +564,22 @@ var notNamedAfterCall = []string{"cast", "trim", "treat", "any", "some", "all", 
 func (r *statementReader) selectedColumn(item []int) outputColumn {
 	tokens := r.tokens
 	last := len(item) - 1
-	copyOf := func(expression []int) string {
+	named := func(name string, chain nameChain) outputColumn {
+		out := outputColumn{name: name, source: chain.parts[len(chain.parts)-1], known: true}
+		if len(chain.parts) > 1 {
+			out.from = chain.parts[len(chain.parts)-2]
+		}
+		return out
+	}
+	aliased := func(name string, expression []int) outputColumn {
 		chain, ok := nameChainAt(tokens, expression[0])
 		if !ok || chain.last != expression[len(expression)-1] || tokens[chain.first].is(notAColumn...) {
-			return ""
+			return outputColumn{name: name, known: true}
 		}
-		return chain.parts[len(chain.parts)-1]
+		return named(name, chain)
 	}
 	if last >= 2 && tokens[item[last-1]].is("as") && tokens[item[last]].isName() {
-		return outputColumn{name: tokens[item[last]].text, source: copyOf(item[:last-1]), known: true}
+		return aliased(tokens[item[last]].text, item[:last-1])
 	}
 	if slices.ContainsFunc(item, func(j int) bool { return tokens[j].is("operator", "interval") }) {
 		return outputColumn{}
@@ -518,7 +588,7 @@ func (r *statementReader) selectedColumn(item []int) outputColumn {
 		previous := item[last-1]
 		// The end of a CASE does end an expression.
 		if tokens[previous].is("end") || (endsExpression(tokens, previous) && !tokens[previous].is(notAliasAfter...)) {
-			return outputColumn{name: tokens[item[last]].text, source: copyOf(item[:last]), known: true}
+			return aliased(tokens[item[last]].text, item[:last])
 		}
 	}
 	if chain, ok := nameChainAt(tokens, item[0]); ok && !tokens[item[0]].is(notAColumn...) {
@@ -526,7 +596,7 @@ func (r *statementReader) selectedColumn(item []int) outputColumn {
 		rest := item[chain.last-chain.first+1:]
 		switch {
 		case r.onlyCasts(rest):
-			return outputColumn{name: name, source: name, known: true}
+			return named(name, chain)
 		case len(rest) >= 2 && tokens[rest[0]].is("(") && !tokens[chain.last].is(notNamedAfterCall...) && r.onlyCallClauses(rest[2:]):
 			return outputColumn{name: name, known: true}
 		}
@@ -587,7 +657,8 @@ func (r *statementReader) onlyCallClauses(rest []int) bool {
 	return true
 }
 
-// itemColumns returns the columns of one FROM item.
+// itemColumns returns the columns of one FROM item. When ok is false they are
+// the ones that are certain, and there may be more.
 func (r *statementReader) itemColumns(item fromItem) (columns []outputColumn, merged, ok bool) {
 	switch cte := r.cteOf(item); {
 	case item.known:
@@ -599,27 +670,24 @@ func (r *statementReader) itemColumns(item fromItem) (columns []outputColumn, me
 	case cte != nil:
 		shape := r.shapeOf(cte.body)
 		columns, merged, ok = shape.columns, shape.merged, shape.readable && !cte.extended
-		if ok {
-			columns, ok = r.renamed(columns, merged, cte.columnList)
-		}
+		columns, ok = r.renamed(columns, merged, ok, cte.columnList)
 	case item.open >= 0:
 		shape := r.shapeOf(item.open)
 		columns, merged, ok = shape.columns, shape.merged, shape.readable
 	}
-	if ok {
-		columns, ok = r.renamed(columns, merged, item.columnList)
-	}
-	if !ok {
-		return nil, merged, false
-	}
-	return columns, merged, true
+	columns, ok = r.renamed(columns, merged, ok, item.columnList)
+	return columns, merged, ok
 }
 
 // renamed applies a column list, `x(a, b)`, whose "(" is at open: it names the
-// first columns and leaves the rest.
-func (r *statementReader) renamed(columns []outputColumn, merged bool, open int) ([]outputColumn, bool) {
+// first columns and leaves the rest. It goes by position, so columns that are
+// not all read cannot be renamed.
+func (r *statementReader) renamed(columns []outputColumn, merged, readable bool, open int) ([]outputColumn, bool) {
 	if open < 0 {
-		return columns, true
+		return columns, readable
+	}
+	if !readable {
+		return nil, false
 	}
 	out := slices.Clone(columns)
 	n := 0
@@ -636,38 +704,33 @@ func (r *statementReader) renamed(columns []outputColumn, merged bool, open int)
 	return out, n > 0
 }
 
-// tablesUnder lists the tables item reads, itself or through other CTEs and
-// subqueries, nearest first in each FROM list.
-func (r *statementReader) tablesUnder(item fromItem, via []string, seen map[int]bool) []tableUnder {
-	if seen == nil {
-		seen = map[int]bool{}
-	}
+// pathsUnder lists the ways down from item to the tables it reads, itself or
+// through other CTEs and subqueries. One that ends without a table counts too.
+func (r *statementReader) pathsUnder(item fromItem, through []fromItem, open []int) []readPath {
 	if item.known {
-		return []tableUnder{{ref: item.ref, via: via}}
+		return []readPath{{items: through, table: &item}}
 	}
 	body := item.open
 	if cte := r.cteOf(item); cte != nil {
 		body = cte.body
 	}
-	if body < 0 || seen[body] || len(via) > maxDerivedDepth {
+	if body < 0 || slices.Contains(open, body) || len(open) > maxDerivedDepth {
 		return nil
 	}
-	seen[body] = true
-	var out []tableUnder
+	open = append(slices.Clone(open), body)
+	// A parenthesized arm of a UNION is part of the query around it.
+	if item.alias != "" {
+		through = append(slices.Clone(through), item)
+	}
+	var out []readPath
 	for _, read := range r.readsOf(body) {
-		inside := via
-		if !read.known && read.alias != "" {
-			name := read.alias
-			if read.name != "" {
-				name = read.name
-			}
-			inside = append(slices.Clone(via), name)
+		out = append(out, r.pathsUnder(read, through, open)...)
+		if len(out) >= maxDerivedPaths {
+			return out[:maxDerivedPaths]
 		}
-		for _, table := range r.tablesUnder(read, inside, seen) {
-			if !slices.ContainsFunc(out, func(t tableUnder) bool { return t.ref == table.ref }) {
-				out = append(out, table)
-			}
-		}
+	}
+	if len(out) == 0 && len(through) > 0 {
+		out = append(out, readPath{items: through})
 	}
 	return out
 }
@@ -687,13 +750,17 @@ func (r *statementReader) readsOf(open int) []fromItem {
 
 // readColumns fetches the columns of the tables under a CTE, all at once: an
 // error that needed no lookup before must not wait for several in a row.
-func (r *statementReader) readColumns(ctx context.Context, service *Service, tables []tableUnder) {
+func (r *statementReader) readColumns(ctx context.Context, service *Service, paths []readPath) {
 	var lookups []tableRef
-	for _, table := range tables {
-		if table.ref.Schema == "timeline" && searchFunctionSignatures[table.ref.Name] != "" {
-			r.columns[table.ref] = strings.Split(searchHitColumns, ", ")
-		} else if len(lookups) < maxHintRelations {
-			lookups = append(lookups, table.ref)
+	for _, path := range paths {
+		if path.table == nil {
+			continue
+		}
+		ref := path.table.ref
+		if ref.Schema == "timeline" && searchFunctionSignatures[ref.Name] != "" {
+			r.columns[ref] = strings.Split(searchHitColumns, ", ")
+		} else if len(lookups) < maxHintRelations && !slices.Contains(lookups, ref) {
+			lookups = append(lookups, ref)
 		}
 	}
 	found := make([][]string, len(lookups))
@@ -748,13 +815,15 @@ func (d *derivedRelation) hint(shown, missing string, columnsOf map[tableRef][]s
 		return out
 	}
 	lists := []string{}
-	for _, table := range d.tables {
-		columns := columnsOf[table.ref]
-		heading := "columns on " + table.ref.DisplayName() + ", which " + d.name + " reads: "
-		if len(columns) == 0 || len(lists) == maxHintRelations || strings.Contains(shown, heading) ||
+	listed := []tableRef{}
+	for _, path := range d.paths {
+		columns := columnsOf[path.table]
+		heading := "columns on " + path.table.DisplayName() + ", which " + d.name + " reads: "
+		if len(columns) == 0 || len(lists) == maxHintRelations || slices.Contains(listed, path.table) || strings.Contains(shown, heading) ||
 			!slices.ContainsFunc(columns, func(column string) bool { return !slices.Contains(returned, column) }) {
 			continue
 		}
+		listed = append(listed, path.table)
 		if len(columns) > maxHintColumns {
 			columns = append(slices.Clone(columns[:maxHintColumns]), "...")
 		}
@@ -766,76 +835,177 @@ func (d *derivedRelation) hint(shown, missing string, columnsOf map[tableRef][]s
 	return out
 }
 
-// suggestions names what missing most likely meant, best first: a column the
-// relation returns under another name, the same column of a table under it, a
-// column holding the same fact, then one that shares its words. add says where
-// a table's column has to be added, and is empty for one already returned.
-func (d *derivedRelation) suggestions(missing string, returned []string, columnsOf map[tableRef][]string) (names []string, add string) {
+// columnTrace is where a column gets to on its way up a path.
+type columnTrace struct {
+	// names are the names the relation returns it by; none when it does not.
+	names []string
+	// holder is what has it, as a name to suggest.
+	holder string
+	// absent are the levels it has to be added in, and unread the ones that
+	// may or may not return it, both innermost first.
+	absent, unread []string
+}
+
+// trace follows a column up the path. It starts out as column of the table, or
+// of the level at index from when that is not the table's (len(levels)).
+func (p derivedPath) trace(from int, column string) columnTrace {
+	var out columnTrace
+	names, alias, renamed := []string{}, "", false
+	if from == len(p.levels) {
+		out.holder, alias = p.table.DisplayName()+"."+column, p.tableAlias
+		for _, c := range p.columns {
+			if c.source == column {
+				names = append(names, c.name)
+			}
+		}
+	} else {
+		out.holder, alias, names = p.levels[from].name+"."+column, p.levels[from].alias, []string{column}
+	}
+	for n := from - 1; n >= 0; n-- {
+		level := p.levels[n]
+		copied, named := []string{}, []string{}
+		for _, c := range level.columns {
+			switch {
+			case c.name == "":
+			case slices.Contains(names, c.source) && (c.from == "" || c.from == alias):
+				copied = append(copied, c.name)
+			case slices.Contains(names, c.name):
+				// Computed, max(sent) AS sent, or another column of that
+				// name: either way a second one could not be asked for.
+				named = append(named, c.name)
+			}
+		}
+		computed := len(copied) == 0
+		if computed {
+			copied = named
+		}
+		whole := slices.Contains(level.stars, alias)
+		alias = level.alias
+		switch {
+		case len(copied) > 0:
+			// The table's name for it stays the clearest while it is the same.
+			if renamed = renamed || computed || !slices.Contains(copied, column); renamed {
+				out.holder = level.name + "." + copied[0]
+			}
+			names, out.absent, out.unread = copied, nil, nil
+			if n == 0 {
+				out.names = copied
+			}
+		case whole && len(out.absent)+len(out.unread) > 0:
+			// It returns whatever the level below comes to return.
+		case level.readable:
+			out.absent = append(out.absent, level.name)
+		default:
+			out.unread = append(out.unread, level.name)
+		}
+	}
+	return out
+}
+
+// steps is what a caller has to do about a column that is not returned yet.
+func (t columnTrace) steps(label string) string {
+	out := ""
+	if len(t.absent) > 0 {
+		out = " That column has to be added inside " + strings.Join(t.absent, ", then inside ") + ", before " + label + " can return it."
+	}
+	if len(t.unread) > 0 {
+		out += " Check whether " + strings.Join(t.unread, " and ") + " already returns it, maybe under another name: that cannot be told from the statement."
+	}
+	return out
+}
+
+// suggestions names what missing most likely meant, best first: the same column
+// of a table, or of a CTE, under the relation, then one holding the same fact,
+// then one that shares its words. Whichever it is, the name the relation
+// already returns it by is the answer when there is one; else steps says what
+// has to change.
+func (d *derivedRelation) suggestions(missing string, returned []string, columnsOf map[tableRef][]string) (names []string, steps string) {
 	give := func(name string) {
 		if !slices.Contains(names, name) {
 			names = append(names, name)
 		}
 	}
-	// returnedAs finds a table's column among the ones returned.
-	returnedAs := func(column string) {
-		for _, out := range d.columns {
-			if out.name != "" && out.source == column {
-				give(d.label + "." + out.name)
+	// answer takes the columns already returned, or without any the ones that
+	// need the fewest changes.
+	answer := func(traces []columnTrace) bool {
+		fewest := -1
+		for _, trace := range traces {
+			for _, name := range trace.names {
+				give(d.label + "." + name)
+			}
+			if changes := len(trace.absent) + len(trace.unread); fewest < 0 || changes < fewest {
+				fewest = changes
 			}
 		}
+		if len(names) > 0 {
+			return true
+		}
+		for _, trace := range traces {
+			if len(trace.absent)+len(trace.unread) != fewest {
+				continue
+			}
+			give(trace.holder)
+			if step := trace.steps(d.label); !strings.Contains(steps, step) {
+				steps += step
+			}
+		}
+		return len(names) > 0
 	}
-	fromTables := func(columnsFor func(tableRef, []string) []string) {
-		where := []string{}
-		for _, table := range d.tables {
-			for _, column := range columnsFor(table.ref, columnsOf[table.ref]) {
-				give(table.ref.DisplayName() + "." + column)
-				path := append([]string{d.name}, table.via...)
-				slices.Reverse(path)
-				if inside := "inside " + strings.Join(path, ", then inside "); !slices.Contains(where, inside) {
-					where = append(where, inside)
-				}
+	fromTables := func(columnsFor func(tableRef, []string) []string) []columnTrace {
+		var traces []columnTrace
+		for _, path := range d.paths {
+			for _, column := range columnsFor(path.table, columnsOf[path.table]) {
+				traces = append(traces, path.trace(len(path.levels), column))
 			}
 		}
-		if len(where) > 0 {
-			add = " That column has to be added " + strings.Join(where, ", or ") + ", before " + d.label + " can return it."
-		}
+		return traces
 	}
 
-	if d.readable {
-		if returnedAs(missing); len(names) > 0 {
-			return names, ""
+	for _, column := range d.columns {
+		if column.name != "" && column.source == missing {
+			give(d.label + "." + column.name)
 		}
 	}
-	fromTables(func(_ tableRef, columns []string) []string {
+	if len(names) > 0 {
+		return names, ""
+	}
+	if answer(fromTables(func(_ tableRef, columns []string) []string {
 		if slices.Contains(columns, missing) {
 			return []string{missing}
 		}
 		return nil
-	})
-	if len(names) > 0 || !d.readable {
-		return names, add
+	})) {
+		return names, steps
 	}
-	refused := false
-	for _, table := range d.tables {
-		listed, ok := listedSynonyms(table.ref, missing)
-		refused = refused || (ok && len(listed) == 0)
-		for _, column := range columnSynonyms(table.ref, missing, columnsOf[table.ref]) {
-			returnedAs(column)
+	var computed []columnTrace
+	for _, path := range d.paths {
+		for n := 1; n < len(path.levels); n++ {
+			if slices.ContainsFunc(path.levels[n].columns, func(c outputColumn) bool { return c.name == missing }) {
+				computed = append(computed, path.trace(n, missing))
+				break
+			}
 		}
 	}
-	if len(names) > 0 {
-		return names, ""
+	if answer(computed) {
+		return names, steps
 	}
-	fromTables(func(ref tableRef, columns []string) []string { return columnSynonyms(ref, missing, columns) })
-	if len(names) > 0 || refused {
-		return names, add
+	synonyms := fromTables(func(ref tableRef, columns []string) []string { return columnSynonyms(ref, missing, columns) })
+	if !d.readable {
+		synonyms = slices.DeleteFunc(synonyms, func(trace columnTrace) bool { return len(trace.names) == 0 })
+	}
+	if answer(synonyms) || !d.readable {
+		return names, steps
+	}
+	for _, path := range d.paths {
+		if listed, ok := listedSynonyms(path.table, missing); ok && len(listed) == 0 {
+			return nil, ""
+		}
 	}
 	for _, column := range similarColumns(missing, returned) {
 		give(d.label + "." + column)
 	}
-	if len(names) > 0 {
-		return names, ""
+	if len(names) == 0 {
+		answer(fromTables(func(_ tableRef, columns []string) []string { return similarColumns(missing, columns) }))
 	}
-	fromTables(func(_ tableRef, columns []string) []string { return similarColumns(missing, columns) })
-	return names, add
+	return names, steps
 }

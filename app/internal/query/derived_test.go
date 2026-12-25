@@ -132,7 +132,7 @@ func TestAMissingColumnOfACTEOrSubqueryIsAnsweredFromItsSelectList(t *testing.T)
 		},
 		"a subquery reading a CTE": {
 			"WITH x AS (SELECT user_id FROM base_slack.users) SELECT s.name FROM (SELECT * FROM x) s", "s.name",
-			[]string{"it returns only user_id.", "added inside x, then inside s,"}, nil,
+			[]string{"it returns only user_id.", "added inside x, before s can return it."}, nil,
 		},
 		"a LATERAL subquery": {
 			"SELECT l.ts FROM base_slack.users u LEFT JOIN LATERAL (SELECT max(message_datetime) AS newest FROM base_slack.messages m WHERE m.user_id = u.user_id) l ON true", "l.ts",
@@ -141,6 +141,74 @@ func TestAMissingColumnOfACTEOrSubqueryIsAnsweredFromItsSelectList(t *testing.T)
 		"a subquery of parenthesized arms": {
 			"SELECT s.name FROM ((SELECT user_id FROM base_slack.users) UNION (SELECT user_id FROM base_slack.messages)) s", "s.name",
 			[]string{"it returns only user_id.", "did you mean base_slack.users.name? That column has to be added inside s,"}, nil,
+		},
+		"SELECT * in the inner CTE": {
+			"WITH a AS (SELECT * FROM base_slack.messages), b AS (SELECT user_id FROM a) SELECT b.is_deleted FROM b", "b.is_deleted",
+			[]string{"did you mean base_slack.messages.is_deleted? That column has to be added inside b, before b can return it.)"}, []string{"inside a"},
+		},
+		"the column in the inner CTE": {
+			"WITH a AS (SELECT user_id, is_deleted FROM base_slack.messages), b AS (SELECT user_id FROM a) SELECT b.is_deleted FROM b", "b.is_deleted",
+			[]string{"did you mean base_slack.messages.is_deleted? That column has to be added inside b, before b can return it.)"}, []string{"inside a"},
+		},
+		"SELECT * in the inner subquery": {
+			"SELECT s.is_deleted FROM (SELECT user_id FROM (SELECT * FROM base_slack.messages) i) s", "s.is_deleted",
+			[]string{"did you mean base_slack.messages.is_deleted? That column has to be added inside s, before s can return it.)"}, []string{"inside i"},
+		},
+		"SELECT * in the outer CTE": {
+			"WITH a AS (SELECT user_id FROM base_slack.messages), b AS (SELECT * FROM a) SELECT b.is_deleted FROM b", "b.is_deleted",
+			[]string{"added inside a, before b can return it.)"}, []string{"inside b"},
+		},
+		"renamed two levels down": {
+			"WITH a AS (SELECT message_datetime AS sent FROM base_slack.messages), b AS (SELECT sent FROM a) SELECT b.message_datetime FROM b", "b.message_datetime",
+			[]string{"did you mean b.sent?)"}, []string{"has to be added"},
+		},
+		"a synonym renamed two levels down": {
+			"WITH a AS (SELECT message_datetime AS sent FROM base_slack.messages), b AS (SELECT q.sent AS at FROM a q) SELECT b.ts FROM b", "b.ts",
+			[]string{"did you mean b.at?)"}, []string{"has to be added"},
+		},
+		"a synonym renamed under SELECT *": {
+			"WITH a AS (SELECT message_datetime AS sent FROM base_slack.messages), b AS (SELECT * FROM a) SELECT b.ts FROM b", "b.ts",
+			[]string{"did you mean b.sent?)"}, []string{"has to be added"},
+		},
+		"renamed inside, then left out": {
+			"WITH a AS (SELECT user_id, message_datetime AS sent FROM base_slack.messages), b AS (SELECT user_id FROM a) SELECT b.ts FROM b", "b.ts",
+			[]string{"did you mean a.sent? That column has to be added inside b, before b can return it.)"}, []string{"inside a", "message_ts"},
+		},
+		"renamed and renamed back, then left out": {
+			"WITH a AS (SELECT message_datetime AS sent FROM base_slack.messages), b AS (SELECT sent AS message_datetime FROM a), c AS (SELECT 1 AS n FROM b) SELECT c.message_datetime FROM c", "c.message_datetime",
+			[]string{"did you mean b.message_datetime? That column has to be added inside c, before c can return it.)"}, []string{"a.sent"},
+		},
+		"another table's column of the renamed name": {
+			"WITH a AS (SELECT user_id, message_datetime AS sent FROM base_slack.messages), b AS (SELECT o.sent FROM a JOIN (SELECT 1 AS sent) o ON true) SELECT b.user_id FROM b", "b.user_id",
+			[]string{"added inside b, before b can return it.)"}, []string{"inside a", "did you mean b."},
+		},
+		"computed in the inner CTE": {
+			"WITH a AS (SELECT user_id, count(*) AS total FROM base_slack.messages GROUP BY 1), b AS (SELECT user_id FROM a) SELECT b.total FROM b", "b.total",
+			[]string{"did you mean a.total? That column has to be added inside b, before b can return it.)"}, []string{"inside a"},
+		},
+		"two ways to the table, one with the column": {
+			"WITH a AS (SELECT user_id FROM base_slack.messages), c AS (SELECT * FROM base_slack.messages), b AS (SELECT a.user_id FROM a JOIN c USING (user_id)) SELECT b.is_deleted FROM b", "b.is_deleted",
+			[]string{"added inside b, before b can return it.)"}, []string{"inside a", "inside c"},
+		},
+		"an inner CTE that cannot be read": {
+			"WITH a AS (SELECT m.user_id, n.* FROM base_slack.messages m, unnest(ARRAY[1]) n), b AS (SELECT user_id FROM a) SELECT b.is_deleted FROM b", "b.is_deleted",
+			[]string{"added inside b, before b can return it. Check whether a already returns it"}, []string{"inside a"},
+		},
+		"a CTE that cannot be read over a table with the column": {
+			"WITH x AS (SELECT m.user_id, n.* FROM base_slack.messages m, unnest(ARRAY[1]) n) SELECT x.is_deleted FROM x", "x.is_deleted",
+			[]string{"did you mean base_slack.messages.is_deleted? Check whether x already returns it"}, []string{"has to be added"},
+		},
+		"an aggregate that keeps the name": {
+			"WITH x AS (SELECT user_id, max(message_datetime) AS message_datetime FROM base_slack.messages GROUP BY 1) SELECT x.ts FROM x", "x.ts",
+			[]string{"it returns only user_id, message_datetime.", "did you mean x.message_datetime?)"}, []string{"has to be added", "base_slack"},
+		},
+		"an expression that keeps the name": {
+			"WITH x AS (SELECT (message_datetime AT TIME ZONE 'utc') AS message_datetime FROM base_slack.messages) SELECT x.ts FROM x", "x.ts",
+			[]string{"did you mean x.message_datetime?)"}, []string{"has to be added", "base_slack"},
+		},
+		"an aggregate that keeps the name, left out above": {
+			"WITH a AS (SELECT user_id, max(message_datetime) AS message_datetime FROM base_slack.messages GROUP BY 1), b AS (SELECT user_id FROM a) SELECT b.ts FROM b", "b.ts",
+			[]string{"did you mean a.message_datetime? That column has to be added inside b,"}, []string{"inside a"},
 		},
 		"a VALUES list": {
 			"SELECT v.id FROM (VALUES (1, 'a'), (2, 'b')) AS v(n, label) JOIN base_slack.users u ON true", "v.id",
@@ -271,6 +339,10 @@ func difficultStatements() map[string]string {
 	for i := range 300 {
 		chain = append(chain, fmt.Sprintf("c%d AS (SELECT * FROM %s)", i, map[bool]string{true: "x", false: fmt.Sprintf("c%d", i-1)}[i == 0]))
 	}
+	diamond := []string{"d0 AS (SELECT user_id FROM base_slack.messages)"}
+	for i := 1; i < 20; i++ {
+		diamond = append(diamond, fmt.Sprintf("d%d AS (SELECT a.user_id FROM d%d a JOIN d%d b ON true)", i, i-1, i-1))
+	}
 	wide := strings.Repeat("coalesce(m.text, 'a') || ARRAY[1, 2]::text AS c, ", 500)
 	good := "WITH x AS (SELECT user_id, text FROM base_slack.messages) SELECT x.ts FROM x"
 	statements := map[string]string{
@@ -281,6 +353,8 @@ func difficultStatements() map[string]string {
 		"many uses":         "WITH x AS (SELECT * FROM base_slack.messages) SELECT " + strings.Repeat("x.ts, ", 2000) + "1 FROM x",
 		"deep parentheses":  "WITH x AS (SELECT 1 AS a) SELECT " + strings.Repeat("(", 3000) + "x.ts" + strings.Repeat(")", 3000) + " FROM x",
 		"deep subqueries":   strings.Repeat("SELECT * FROM (", 800) + "SELECT x.ts FROM (SELECT 1 AS a) x" + strings.Repeat(") q", 800),
+		"many ways down":    "WITH " + strings.Join(diamond, ", ") + " SELECT x.ts FROM d19 x",
+		"ways to nowhere":   "WITH " + strings.Replace(strings.Join(diamond, ", "), "FROM base_slack.messages", "", 1) + " SELECT x.ts FROM d19 x",
 		"mutual recursion":  "WITH RECURSIVE x AS (SELECT * FROM y), y AS (SELECT * FROM x) SELECT x.ts FROM x",
 		"self star":         "WITH RECURSIVE x AS (SELECT * FROM x) SELECT x.ts FROM x",
 		"very long":         good + " WHERE x.text IN (" + strings.Repeat("'word', ", 20_000) + "'')",
