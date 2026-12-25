@@ -638,7 +638,8 @@ the reviewer saw it going, once. Nothing is posted before a human approves the r
 
 `get_object` takes a `base_slack.files.file_id` (`F...`) directly and returns metadata plus a
 signed `download_url` that needs no further auth. The app resolves the file live through
-`files.info` across every configured workspace token and downloads `url_private`
+`files.info` across every configured workspace token and downloads `url_private_download`
+(or `url_private` when Slack gives no download address)
 (`app/internal/objectstore/slack.go`, wired in `server.go`); it already holds the tokens.
 
 ```bash
@@ -662,7 +663,7 @@ Slack fingerprinter).
 
 **Do not build a second Slack fetch path.** A 2026-08-16 session concluded pdw could not fetch
 Slack file bytes and guessed an answer; it had tried the *public* `slack-files.com` permalink,
-which 404s unless the file was explicitly shared publicly. `url_private` needs the bearer token
+which 404s unless the file was explicitly shared publicly. Slack's own addresses need the bearer token
 and `get_object` supplies it. Sampled 2026-08-18 across recent, 2016-era and mid-era files,
 images and non-images: 19/19 returned bytes, including a 20 MB PNG.
 

@@ -244,14 +244,16 @@ def test_slack_is_spread_over_the_day_and_downtime_is_not_made_up(tmp_path):
     rig.fill()
     for number in range(60):
         rig.pdw.add("slack_dm", f"F0DM{number:03}")
-    rig.archive.run(DAY - 60)
+    # One-hour windows: Slack stops when its audit log has not been read for two hours.
+    for _ in range(24):
+        rig.archive.run(3600)
     rig.clock.now += 5 * 3600
-    rig.archive.run(4 * 3600)
-    times = [at for url, at in rig.pdw.fetched if url.startswith("F0")]
-    slack = [at for (url, at) in rig.pdw.fetched if url != "F0FILL4"]
+    for _ in range(4):
+        rig.archive.run(3600)
+    slack = [at for url, at in rig.pdw.fetched if url != "F0FILL4"]
     assert min(b - a for a, b in zip(slack, slack[1:])) >= 3600
     assert max(sum(1 for t in slack if start <= t < start + DAY) for start in slack) <= 24
-    assert times
+    assert len(slack) > 24
 
 
 def test_a_rate_limit_stops_slack_for_a_day_and_drive_goes_on(rig):
@@ -367,10 +369,9 @@ def test_every_file_not_stored_has_a_reason(rig):
     rig.pdw.add(DRIVE, "D0FORM", mime_type="application/vnd.google-apps.form")
     rig.pdw.add(DRIVE, "D0FLAKY")
     rig.pdw.failures["D0FLAKY"] = TryLater("the app answered HTTP 502")
-    for _ in range(MAX_DAYS := 20):
+    for _ in range(20):
         rig.archive.run(3600)
         rig.clock.now += 2 * DAY
-    assert MAX_DAYS
     rows = {row["file_id"]: (row["status"], row["reason"]) for row in rig.archive.state.rows("SELECT * FROM files WHERE reason <> ''")}
     assert rows["F0EXTERNAL"][0] == "failed" and "not hosted" in rows["F0EXTERNAL"][1]
     assert rows["F0DELETED"] == ("failed", "deleted at the source")

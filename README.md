@@ -1896,7 +1896,7 @@ Answers "who sent this image?" from a picture alone.
 **Getting a Slack file's bytes is not part of this** — `get_object` already does it. Pass a
 `base_slack.files.file_id` (`F...`) and it returns metadata plus a signed `download_url`; the app
 resolves the file live via `files.info` across every configured workspace token and downloads
-`url_private` (`app/internal/objectstore/slack.go`). The public `slack-files.com` permalink is
+`url_private_download` (`app/internal/objectstore/slack.go`). The public `slack-files.com` permalink is
 not a substitute: it 404s unless the file was explicitly shared publicly.
 
 ```bash

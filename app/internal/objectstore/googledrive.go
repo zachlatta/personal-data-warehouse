@@ -604,10 +604,7 @@ func (s *GoogleDriveStore) GetObject(ctx context.Context, ref StoredObject) ([]b
 			values.Set("mimeType", exportMime)
 			data, err := s.doRequest(ctx, http.MethodGet, s.apiBaseURL+"/files/"+url.PathEscape(ref.StorageFileID)+"/export?"+values.Encode(), nil, nil)
 			if err != nil {
-				if driveStatus(err) == http.StatusNotFound {
-					return nil, ErrNotFound
-				}
-				return nil, err
+				return nil, driveReadError(err)
 			}
 			return data, nil
 		}
@@ -619,10 +616,7 @@ func (s *GoogleDriveStore) GetObject(ctx context.Context, ref StoredObject) ([]b
 	values.Set("supportsAllDrives", "true")
 	data, err := s.doRequest(ctx, http.MethodGet, s.apiBaseURL+"/files/"+url.PathEscape(ref.StorageFileID)+"?"+values.Encode(), nil, nil)
 	if err != nil {
-		if driveStatus(err) == http.StatusNotFound {
-			return nil, ErrNotFound
-		}
-		return nil, err
+		return nil, driveReadError(err)
 	}
 	return data, nil
 }

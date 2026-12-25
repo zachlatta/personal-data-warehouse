@@ -69,6 +69,12 @@ WRAPPERS: dict[str, tuple[str, str | None]] = {
     "claude-desktop-auth-launchd": ('"$PDW" ingest claude-desktop', None),
 }
 
+# Wrappers that run Python from a checkout, each with why it may. The signed-binary
+# rule is for device uploaders, whose hosts have no checkout.
+CHECKOUT_WRAPPERS: dict[str, str] = {
+    "file-archive-systemd": "runs only on the dev host, from its checkout, and reads no device data",
+}
+
 # LaunchAgent label -> (wrapper, resident?)
 LAUNCH_AGENTS: dict[str, tuple[str, bool]] = {
     "agent-sessions-upload": ("agent-sessions-upload-launchd", True),
@@ -125,7 +131,7 @@ def test_no_wrapper_is_missing_from_the_contract() -> None:
     present = sorted(
         p.name for p in BIN.iterdir() if p.name.endswith(("-launchd", "-systemd", "-android")) and "-status" not in p.name
     )
-    assert present == sorted(WRAPPERS)
+    assert present == sorted([*WRAPPERS, *CHECKOUT_WRAPPERS])
 
 
 @pytest.mark.parametrize("label", sorted(LAUNCH_AGENTS))
