@@ -1548,7 +1548,8 @@ def c33_tokens_never_leak() -> Verdict:
 
 
 #: The coding agents whose sessions must arrive, by pipeline (`argon` is
-#: Antigravity). Muse's stored sessions are kept; new ones are not required.
+#: Antigravity). Muse's stored sessions are kept, and new sessions of the hosted
+#: agent (`muse`) must arrive too. Muse Code needs only what its uploaders report.
 AGENT_PROVIDERS = ("claude_code", "codex", "pi", "argon")
 KEPT_AGENT_PROVIDERS = ("muse", "muse_code")
 #: A temporary dev box is named for the day it was made: <name>-YYYYMMDD-<hex>.
@@ -1570,8 +1571,8 @@ def permanent_hosts() -> tuple[str, ...]:
 
 def c34_agent_sessions() -> Verdict:
     title = "agent sessions are synced from every coding agent on every host"
-    listed = ", ".join(f"'{provider}'" for provider in AGENT_PROVIDERS)
-    scopes = pdw_sql("agent transcripts per host", f"""
+    listed = ", ".join(f"'{provider}'" for provider in (*AGENT_PROVIDERS, "muse_code"))
+    uploads = pdw_sql("agent transcripts per host", f"""
         SELECT pipeline, substr(scope, length(split_part(scope, '/', 1)) + 2) AS device, status, landed
         FROM marts_ops.source_upstream_health WHERE pipeline IN ({listed}) ORDER BY pipeline, scope""")
     # A second witness of what exists: where Intelligence says its bots ran.
@@ -1584,9 +1585,14 @@ def c34_agent_sessions() -> Verdict:
     kept = pdw_sql("kept agent sessions", """
         SELECT source, count(*) AS sessions FROM derived_ai_conversations.sessions
         WHERE source IN ('muse', 'muse_code') GROUP BY source""")
-    if not scopes or turns is None or kept is None:
-        return _unavailable("C34", title, "marts_ops.source_upstream_health, marts_ai_conversations.bot_turns or "
-                            "derived_ai_conversations.sessions")
+    # Hosted Muse has a VM of its own, no development host. Its pipeline can be
+    # ok while the detector says sessions are missing, so both count.
+    muse = pdw_sql("new Muse sessions", """
+        SELECT status, sla_detector_status FROM marts_ops.pipeline_health WHERE pipeline = 'muse'""")
+    if not uploads or turns is None or kept is None or muse is None:
+        return _unavailable("C34", title, "marts_ops.source_upstream_health, marts_ai_conversations.bot_turns, "
+                            "derived_ai_conversations.sessions or marts_ops.pipeline_health")
+    scopes = [r for r in uploads if r["pipeline"] in AGENT_PROVIDERS]
     statuses, bad = [GREEN], []
     for provider in AGENT_PROVIDERS:
         if not any(r["pipeline"] == provider for r in scopes):
@@ -1604,8 +1610,8 @@ def c34_agent_sessions() -> Verdict:
     # not synced. Nothing says which, unless a bot ran there (below).
     silent = [f"{provider} on {host}" for host in permanent if host not in lost
               for provider in AGENT_PROVIDERS if (provider, host) not in reported]
-    boxes = {r["device"] for r in scopes if _TEMPORARY_BOX.search(str(r["device"]))}
-    for r in scopes:
+    boxes = {r["device"] for r in uploads if _TEMPORARY_BOX.search(str(r["device"]))}
+    for r in uploads:
         status = str(r["status"])
         # Nothing looks at a wiped box again, so `unknown` is right for it. What
         # counts is whether the newest event it reported had landed.
@@ -1626,6 +1632,14 @@ def c34_agent_sessions() -> Verdict:
     if gone:
         statuses.append(RED)
         bad.append(f"kept sessions gone: {gone}")
+    if not muse:
+        statuses.append(YELLOW)
+        bad.append("new Muse sessions: no muse row in marts_ops.pipeline_health")
+    for r in muse:
+        run, seen = str(r["status"]), str(r["sla_detector_status"] or "unknown")
+        statuses += [{"ok": GREEN, "failing": RED}.get(status, YELLOW) for status in (run, seen)]
+        if (run, seen) != ("ok", "ok"):
+            bad.append(f"new Muse sessions: pipeline {run}, against its source {seen}")
     hosts = sorted({str(r["device"]) for r in scopes} - boxes)
     unknown = f"whether these are used, since no transcript of theirs was ever reported: {', '.join(silent)}; " if silent else ""
     return _graded(

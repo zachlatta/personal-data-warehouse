@@ -341,9 +341,18 @@ def _bot_turn(wh, turn: str = TURN, *, session: bool = True, finished: str = "3 
                 occurred_at=("sql", f"now() - interval '{finished}' - interval '{50 - 10 * index} seconds'"))
 
 
+def _muse(wh, **values: Any) -> None:
+    """The hosted Muse agent's pipeline, healthy but for `values`."""
+    wh._command("DELETE FROM @pipeline_health WHERE pipeline = 'muse'")
+    _insert(wh, "pipeline_health", **{
+        "pipeline": "muse", "collected_at": _ago("1 minute"), "last_write_at": _ago("1 hour"),
+        "expected_data_interval_seconds": 86400, "sla_detector": "marts_ops.source_upstream_health",
+        "sla_detector_status": "ok", **values})
+
+
 @pytest.fixture()
 def synced_agents(audited, monkeypatch):
-    """Two hosts and every coding agent arriving, a bot turn that did, and Muse's kept sessions."""
+    """Two hosts and every coding agent arriving, a bot turn that did, and Muse's kept and new sessions."""
     monkeypatch.setattr(contract_audit, "permanent_hosts", lambda: ("host-a", "host-b"))
     for provider in contract_audit.AGENT_PROVIDERS:
         _transcript_report(audited, provider, "host-a")
@@ -353,6 +362,7 @@ def synced_agents(audited, monkeypatch):
     for source in contract_audit.KEPT_AGENT_PROVIDERS:
         _insert(audited, "ai_conversation_session_rollups", source=source, session_id=f"kept-{source}",
                 started_at=_ago("90 days"))
+    _muse(audited)
     return audited
 
 
@@ -386,6 +396,16 @@ BOX = "example-box-20260102-0a1b2c"
      "claude on host-d: 1 bot turns ran, no session arrived"),
     (lambda wh: wh._command("DELETE FROM @ai_conversation_session_rollups WHERE source = 'muse'"), "red",
      "kept sessions gone: ['muse']"),
+    # Muse's kept sessions are there, but new ones do not arrive.
+    (lambda wh: _muse(wh, state_rows=1, state_error_rows=1), "red", "new Muse sessions: pipeline failing"),
+    (lambda wh: _muse(wh, sla_detector_status="failing"), "red", "pipeline ok, against its source failing"),
+    (lambda wh: _muse(wh, last_write_at=_ago("9 days")), "yellow", "new Muse sessions: pipeline stale"),
+    (lambda wh: _muse(wh, sla_detector_status="unknown"), "yellow", "pipeline ok, against its source unknown"),
+    (lambda wh: _muse(wh, collected_at=_ago("2 days")), "yellow", "new Muse sessions: pipeline unknown"),
+    (lambda wh: wh._command("DELETE FROM @pipeline_health WHERE pipeline = 'muse'"), "yellow", "no muse row"),
+    # Muse Code is judged by what its uploaders report, and needs no report.
+    (lambda wh: _transcript_report(wh, "muse_code", "host-a"), "not graded", "missing or late: none"),
+    (lambda wh: _transcript_report(wh, "muse_code", "host-a", landed=False), "red", "muse_code on host-a=failing"),
 ])
 def test_c34_names_each_agent_and_host_that_is_missing(synced_agents, change, expected: str, named: str) -> None:
     change(synced_agents)

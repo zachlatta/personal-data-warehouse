@@ -308,6 +308,11 @@ reports from: the audit reads those hosts from this file (the Macs in the note a
 the Linux sections' headings), so a new one belongs there. An agent no transcript was ever
 reported for on a permanent host is named, because nothing says whether it is used there.
 
+**Muse's stored sessions are kept, and its new ones must arrive too.** Hosted Muse runs on its own
+VM, not on a development host, so C34 reads the `muse` row of `marts_ops.pipeline_health`: its
+status and its detector's. `failing` in either is red, anything else but `ok` is yellow, and so is
+a missing row. Muse Code needs its stored sessions and whatever its uploaders report.
+
 **A wiped temporary box is not a missing host.** A box named `<name>-YYYYMMDD-<hex>` stops
 reporting when it is wiped, so its scope reads `unknown` for good. The audit then asks whether
 the newest event it reported had landed: yes is fine, no is a lost session. Any other host that
