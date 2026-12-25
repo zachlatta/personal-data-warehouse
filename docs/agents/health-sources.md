@@ -241,47 +241,6 @@ the walk spends ten years of runs asking for windows that cannot contain a
 reading — production had reached 2025-02-03 for an account whose first cycle is
 2025-10-23.
 
-### One-second heart rate
-
-Added 2026-12-24. WHOOP stores a reading a second and its `step=6` endpoint can be made to
-give all of them ([how](../whoop-private-api.md#real-one-second-heart-rate)). `_sync_heart_rate_seconds`
-rebuilds them for every hour the strap's own series does not hold: the whole history before
-the strap feed, and since then the hours with holes.
-
-- **Which hours.** One rule for both: an hour is due once it is 24 h old (the strap delivers
-  late after a disconnection) and the strap lacks any of its 3,600 seconds.
-  Newest first, down to the first cycle. There is no standing one-second sync.
-- **The ledger is the cursor.** `base_whoop_private.heart_rate_second_hours` gets a row, in the
-  same transaction as the hour's readings. `complete = 1` means every absent second is proven
-  to be WHOOP's own hole; `requests = 0` beside it means the strap held all 3,600 seconds. An hour that
-  could not be proven, or that came back empty although the six-second series has readings, is
-  asked for again eight days later. To fetch an hour again, delete its ledger row.
-- **It cannot hurt the regular sync.** It runs after every collection succeeded, in the same
-  run and with the same login. It sends one request a second (300 in five minutes, and it waits
-  while the run's own total is at 450), stops two minutes before the next quarter-hour tick,
-  and never refreshes the login: a token due for refresh ends it until the next run.
-- **It stops by itself.** A 401 or 429 sets its `ops.whoop_private_sync_state` row
-  (`heart_rate_seconds`) to `paused` and it asks for nothing for six hours. Another failure
-  reads `retrying`: after a failed answer the hour is recorded as not proven and the next run
-  goes on behind it; after a database error nothing of the hour is stored and it stays due.
-  Neither fails the run or colours the pipeline; `error` says what happened.
-- **Pause it** with `WHOOP_PRIVATE_HEART_RATE_SECONDS_REQUESTS_PER_RUN=0` on the Dagster
-  deployment (default 600). Unset it to resume where it stopped.
-- **Storage.** `heart_rate_seconds` is three columns and one index led by the time, about 120
-  bytes a second against 246 for the six-second table's shape, which carries a JSON copy and
-  two more indexes. An array per hour is 100 times smaller, but Postgres cannot turn a filter on
-  the second into one on the hour, so every ordinary time-range query would unpack all history.
-- **Existing readers are unchanged.** `base_whoop_private.heart_rate_samples`,
-  `marts_health.heart_rate_samples` and `marts_health.workout_heart_rate_samples` still hold the
-  six-second series under `source = 'whoop_cloud'` with `step_seconds = 6`.
-
-```sql
--- how far the backfill has come, and hours it could not prove
-SELECT count(*) AS hours, min(hour_at), sum(seconds), sum(requests),
-       count(*) FILTER (WHERE complete = 0) AS unproven
-FROM base_whoop_private.heart_rate_second_hours;
-```
-
 **After an outage, each collection goes back for what it missed.** A regular run reads only
 the last hours or days, so an outage longer than that used to leave a permanent hole.
 `ops.whoop_private_sync_state.covered_until` is how far forward a collection has been read
@@ -324,6 +283,47 @@ duplicate: those events are already on the timeline through the four public adap
 an adapter over the private copies would emit a duplicate of every health event onto a
 43M-row table. Read a health *event* from `timeline.events`, then
 drill into `base_whoop_private.*` for the resolution the public row does not carry.
+
+### One-second heart rate
+
+Added 2026-12-24. WHOOP stores a reading a second and its `step=6` endpoint can be made to
+give all of them ([how](../whoop-private-api.md#real-one-second-heart-rate)). `_sync_heart_rate_seconds`
+rebuilds them for every hour the strap's own series does not hold: the whole history before
+the strap feed, and since then the hours with holes.
+
+- **Which hours.** One rule for both: an hour is due once it is 24 h old (the strap delivers
+  late after a disconnection) and the strap lacks any of its 3,600 seconds.
+  Newest first, down to the first cycle. There is no standing one-second sync.
+- **The ledger is the cursor.** `base_whoop_private.heart_rate_second_hours` gets a row, in the
+  same transaction as the hour's readings. `complete = 1` means every absent second is proven
+  to be WHOOP's own hole; `requests = 0` beside it means the strap held all 3,600 seconds. An hour that
+  could not be proven, or that came back empty although the six-second series has readings, is
+  asked for again eight days later. To fetch an hour again, delete its ledger row.
+- **It cannot hurt the regular sync.** It runs after every collection succeeded, in the same
+  run and with the same login. It sends one request a second (300 in five minutes, and it waits
+  while the run's own total is at 450), stops two minutes before the next quarter-hour tick,
+  and never refreshes the login: a token due for refresh ends it until the next run.
+- **It stops by itself.** A 401 or 429 sets its `ops.whoop_private_sync_state` row
+  (`heart_rate_seconds`) to `paused` and it asks for nothing for six hours. Another failure
+  reads `retrying`: after a failed answer the hour is recorded as not proven and the next run
+  goes on behind it; after a database error nothing of the hour is stored and it stays due.
+  Neither fails the run or colours the pipeline; `error` says what happened.
+- **Pause it** with `WHOOP_PRIVATE_HEART_RATE_SECONDS_REQUESTS_PER_RUN=0` on the Dagster
+  deployment (default 600). Unset it to resume where it stopped.
+- **Storage.** `heart_rate_seconds` is three columns and one index led by the time, about 120
+  bytes a second against 246 for the six-second table's shape, which carries a JSON copy and
+  two more indexes. An array per hour is 100 times smaller, but Postgres cannot turn a filter on
+  the second into one on the hour, so every ordinary time-range query would unpack all history.
+- **Existing readers are unchanged.** `base_whoop_private.heart_rate_samples`,
+  `marts_health.heart_rate_samples` and `marts_health.workout_heart_rate_samples` still hold the
+  six-second series under `source = 'whoop_cloud'` with `step_seconds = 6`.
+
+```sql
+-- how far the backfill has come, and hours it could not prove
+SELECT count(*) AS hours, min(hour_at), sum(seconds), sum(requests),
+       count(*) FILTER (WHERE complete = 0) AS unproven
+FROM base_whoop_private.heart_rate_second_hours;
+```
 
 ### Auth: a captured browser session, not OAuth
 

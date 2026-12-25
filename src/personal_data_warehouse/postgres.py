@@ -1593,7 +1593,8 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
         ),
     ),
     # Up to 86,400 rows a day of history. The key leads with the time, so the one
-    # index serves every range read, with or without the account.
+    # index serves every range read, with or without the account. A row carries no
+    # version of its own; the key's time is always equal, so the last write wins.
     "whoop_private_heart_rate_seconds": TableSpec(
         WHOOP_PRIVATE_HEART_RATE_SECOND_COLUMNS,
         ("sample_at", "account"),
