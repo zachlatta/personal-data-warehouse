@@ -194,6 +194,8 @@ func (s *Service) approvalTokenView(token ApprovalToken) ApprovalTokenView {
 	return out
 }
 
+// showApprovalTokenTool's output holds a signed link, so it stays out of the
+// logs.
 func showApprovalTokenTool(service *Service) tool.Tool {
 	return &tool.Typed[ShowApprovalTokenInput, ApprovalTokenView]{
 		NameStr:  ShowApprovalTokenToolName,
@@ -201,7 +203,8 @@ func showApprovalTokenTool(service *Service) tool.Tool {
 		DescriptionStr: "Show your own temporary mutation approval token request to Zach inline, with its live status. Read-only: it changes nothing and cannot approve, deny or claim. " +
 			"needs_decision is true while Zach has not decided; review_url is where he decides in PDW, and embed_url (only while pending) is a short-lived view of the request for MCP Apps hosts. " +
 			"After Zach approves, claim the token with your claim secret. On the CLI: pdw call show_approval_token --data '{\"id\":\"<id>\"}' (pdw approval-token status reads the same).",
-		MetaField: mcpapps.ToolMeta(ApprovalTokenAppURI),
+		SuppressLogOutput: true,
+		MetaField:         mcpapps.ToolMeta(ApprovalTokenAppURI),
 		Handle: func(ctx context.Context, in ShowApprovalTokenInput) (ApprovalTokenView, error) {
 			view, err := service.ShowApprovalToken(ctx, in)
 			return view, agentFacingError(err)
@@ -209,13 +212,16 @@ func showApprovalTokenTool(service *Service) tool.Tool {
 	}
 }
 
+// approvalTokenReviewStatusTool's output holds a signed link, so it stays out
+// of the logs.
 func approvalTokenReviewStatusTool(service *Service) tool.Tool {
 	return &tool.Typed[ShowApprovalTokenInput, ApprovalTokenView]{
-		NameStr:        ApprovalTokenReviewStatusToolName,
-		TitleStr:       "Approval Token Review Status",
-		DescriptionStr: "Read-only status of an approval token request you made, for the inline approval token view: it refreshes the status and the short-lived embed_url. It cannot approve, deny or claim anything.",
-		SurfacesField:  tool.SurfaceMCPOnly,
-		MetaField:      mcpapps.ToolMeta(ApprovalTokenAppURI, mcpapps.VisibilityApp),
+		NameStr:           ApprovalTokenReviewStatusToolName,
+		TitleStr:          "Approval Token Review Status",
+		DescriptionStr:    "Read-only status of an approval token request you made, for the inline approval token view: it refreshes the status and the short-lived embed_url. It cannot approve, deny or claim anything.",
+		SurfacesField:     tool.SurfaceMCPOnly,
+		SuppressLogOutput: true,
+		MetaField:         mcpapps.ToolMeta(ApprovalTokenAppURI, mcpapps.VisibilityApp),
 		Handle: func(ctx context.Context, in ShowApprovalTokenInput) (ApprovalTokenView, error) {
 			view, err := service.ShowApprovalToken(ctx, in)
 			return view, agentFacingError(err)

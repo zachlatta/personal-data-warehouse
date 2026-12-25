@@ -67,6 +67,9 @@ func (t *Typed[I, O]) Description() string { return t.DescriptionStr }
 func (t *Typed[I, O]) Surfaces() Surface   { return t.SurfacesField }
 func (t *Typed[I, O]) LogOutput() bool     { return !t.SuppressLogOutput }
 
+// OutputType is the type Handle returns, for checks over every tool's output.
+func (t *Typed[I, O]) OutputType() reflect.Type { return reflect.TypeFor[O]() }
+
 func (t *Typed[I, O]) annotations() *mcp.ToolAnnotations {
 	if !t.ReadOnlyHint {
 		return nil

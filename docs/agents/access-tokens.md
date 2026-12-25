@@ -364,7 +364,8 @@ unique prefix>"}` (MCP and `/api/tools`, so `pdw call show_approval_token --data
 (`/inline-review/approval-tokens/<id>?exp=&sig=`, HMAC under its own HKDF purpose
 `pdw/inline-approval-token/v1`, so no mutation inline-review signature verifies there or
 the reverse). The view `ui://pdw/approval-token-review` frames it and refreshes through
-the app-only `approval_token_review_status`. **The presigned link only shows the
+the app-only `approval_token_review_status`. Both keep their output out of the logs, and
+`TestNoToolLogsASignedLink` fails for any tool that returns a signed link and logs it. **The presigned link only shows the
 request; it never decides it**, so the agent that asked cannot approve itself with it.
 In the frame (PDW's origin) a browser already unlocked in PDW decides with its stored
 bearer (`Authorization: Bearer web-inline:<token>`, `decided_via: "inline"`, no password);
