@@ -5,14 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
 
-// seedKind files one waiting request of a kind through the real queue.
-func seedKind(t *testing.T, store *PostgresStore, kind string, raw map[string]any) (Request, CreateRequestInput) {
+// seedKind files one waiting request of a kind through the real queue, with a
+// context when one is given.
+func seedKind(t *testing.T, store *PostgresStore, kind string, raw map[string]any, about ...map[string]any) (Request, CreateRequestInput) {
 	t.Helper()
 	raw = cloneJSONMap(raw)
 	raw["type"] = kind
@@ -22,6 +24,9 @@ func seedKind(t *testing.T, store *PostgresStore, kind string, raw map[string]an
 	}
 	input := CreateRequestInput{
 		Title: fmt.Sprintf("%s %d", t.Name(), time.Now().UnixNano()), Reason: "integration test", RequestedBy: "test", Mutations: []MutationInput{mutation},
+	}
+	if len(about) > 0 {
+		input.Context = about[0]
 	}
 	request, err := store.CreateRequest(context.Background(), input)
 	if err != nil {
@@ -203,4 +208,147 @@ func TestEditingAPrintoutKeepsItsBytesInTheQueue(t *testing.T) {
 	if got := mapFromAny(review.Mutations[0].Preview["print_document"]); !jsonEqual(got["copies"], 2) || got["sides"] != PrintShortEdge {
 		t.Errorf("the review shows %v", got)
 	}
+}
+
+// thermostatColumns are what the queue holds for a thermostat change: the rows
+// themselves, since a review writes the preview again from the device as it is.
+type thermostatColumns struct {
+	title, payload, preview, schedule string
+	revision                          int64
+}
+
+func readThermostatColumns(t *testing.T, store *PostgresStore, request Request) thermostatColumns {
+	t.Helper()
+	var got thermostatColumns
+	if err := queryRowContext(context.Background(), store.db, `
+		SELECT m.title, m.payload_json::text, m.preview_json::text, m.revision,
+		       concat_ws(' ', m.not_before, m.not_after, m.precondition_json, r.not_before, r.not_after)
+		FROM @upstream_mutations m JOIN @upstream_mutation_requests r ON r.id = m.request_id
+		WHERE m.id = $1
+	`, request.Mutations[0].ID).Scan(&got.title, &got.payload, &got.preview, &got.revision, &got.schedule); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// A thermostat edit is checked against the device the warehouse has, through
+// the queue's own lookup: its limits hold, the review is written again from it,
+// and when the change may run stays as proposed.
+func TestAThermostatEditIsCheckedAgainstTheDevice(t *testing.T) {
+	store := testStore(t)
+	device := fmt.Sprintf("edited-%d", time.Now().UnixNano())
+	seedThermostatDevice(t, store, device) // heat 45 to 85, cool 60 to 90
+	notAfter := time.Now().Add(24 * time.Hour).UTC().Truncate(time.Second)
+	propose := func(title string) Request {
+		t.Helper()
+		raw := map[string]any{"device_id": device, "heat_setpoint": 68.0, "hold": "temporary", "reason": "an example",
+			"not_after": notAfter.Format(time.RFC3339), "precondition": map[string]any{"kind": "not_home", "within_minutes": 120}}
+		if title != "" {
+			raw["title"] = title
+		}
+		request, _ := seedKind(t, store, ResideoSetThermostatOperation, raw, map[string]any{"note": "an example"})
+		return request
+	}
+
+	t.Run("limits", func(t *testing.T) {
+		request := propose("")
+		before := readThermostatColumns(t, store, request)
+		// Each is a temperature PDW takes in general, and this device does not.
+		for name, tc := range map[string]struct {
+			fields       map[string]any
+			field, limit string
+		}{
+			"heat too low":  {map[string]any{"heat_setpoint": 44.5}, "heat_setpoint", "45 to 85"},
+			"heat too high": {map[string]any{"heat_setpoint": 85.5}, "heat_setpoint", "45 to 85"},
+			"cool too low":  {map[string]any{"heat_setpoint": 50.0, "cool_setpoint": 59.5}, "cool_setpoint", "60 to 90"},
+			"cool too high": {map[string]any{"cool_setpoint": 90.5}, "cool_setpoint", "60 to 90"},
+		} {
+			_, err := edit(store, request, request.Revision, tc.fields)
+			var refused *EditError
+			if !errors.As(err, &refused) || refused.HTTPStatus != http.StatusUnprocessableEntity || !strings.Contains(refused.Fields[tc.field], tc.limit) {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		if after := readThermostatColumns(t, store, request); after != before {
+			t.Errorf("a refused edit was stored: %+v", after)
+		}
+		// The limits themselves are allowed.
+		if _, err := edit(store, request, request.Revision, map[string]any{"heat_setpoint": 45.0, "cool_setpoint": 90.0}); err != nil {
+			t.Errorf("the device's own limits: %v", err)
+		}
+	})
+
+	t.Run("saved", func(t *testing.T) {
+		request := propose("")
+		before := readThermostatColumns(t, store, request)
+		if !strings.Contains(before.title, "heat to 68° (temporary hold)") {
+			t.Fatalf("proposed as %q", before.title)
+		}
+		// The device has moved since the proposal: the review must say so.
+		if _, err := execContext(context.Background(), store.db, `UPDATE @resideo_thermostats SET indoor_temperature = 63.5 WHERE device_id = $1`, device); err != nil {
+			t.Fatal(err)
+		}
+		answer, err := edit(store, request, request.Revision, map[string]any{"heat_setpoint": 67.5, "cool_setpoint": 75.5, "hold": "permanent"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		after := readThermostatColumns(t, store, request)
+		wantTitle := "Set the thermostat: heat to 67.5°, cool to 75.5° (permanent hold)"
+		if after.title != wantTitle || answer.Title != wantTitle || after.revision != before.revision+1 {
+			t.Errorf("title %q, answered %q, revision %d after %d", after.title, answer.Title, after.revision, before.revision)
+		}
+		var payload, stored map[string]any
+		if json.Unmarshal([]byte(after.payload), &payload) != nil || json.Unmarshal([]byte(after.preview), &stored) != nil {
+			t.Fatalf("unreadable: %+v", after)
+		}
+		if want := map[string]any{"device_id": device, "heat_setpoint": 67.5, "cool_setpoint": 75.5, "hold": "permanent"}; !jsonEqual(payload, want) {
+			t.Errorf("payload %v, want %v", payload, want)
+		}
+		for name, whole := range map[string]map[string]any{"stored": stored, "answered": answer.Preview, "reviewed": reread(t, store, request.ID).Mutations[0].Preview} {
+			preview := mapFromAny(whole["thermostat"])
+			if !jsonEqual(preview["heat_setpoint"], 67.5) || !jsonEqual(preview["cool_setpoint"], 75.5) || preview["hold"] != "permanent" ||
+				!strings.Contains(stringFromAny(preview["effect"]), "until something changes it again") {
+				t.Errorf("the %s preview is of another change: %v", name, preview)
+			}
+			if !jsonEqual(mapFromAny(preview["current"])["indoor_temperature"], 63.5) || !jsonEqual(mapFromAny(preview["limits"])["max_heat"], 85) {
+				t.Errorf("the %s preview is not of the device as it is: %v", name, preview)
+			}
+		}
+		if stored["thermostat"].(map[string]any)["edited"] != true {
+			t.Error("the stored preview does not say it was edited")
+		}
+
+		if !strings.Contains(before.schedule, "not_home") || !request.Mutations[0].NotAfter.Equal(notAfter) {
+			t.Fatalf("proposed with another schedule: %s", before.schedule)
+		}
+		if after.schedule != before.schedule {
+			t.Errorf("the edit moved the schedule or the precondition:\n%s\n%s", before.schedule, after.schedule)
+		}
+	})
+
+	t.Run("a written title", func(t *testing.T) {
+		request := propose("Example, warm the hallway")
+		if _, err := edit(store, request, request.Revision, map[string]any{"heat_setpoint": 70.0}); err != nil {
+			t.Fatal(err)
+		}
+		if got := readThermostatColumns(t, store, request).title; got != "Example, warm the hallway" {
+			t.Errorf("the edit replaced a written title with %q", got)
+		}
+	})
+
+	t.Run("a device that is gone", func(t *testing.T) {
+		request := propose("")
+		before := readThermostatColumns(t, store, request)
+		if _, err := execContext(context.Background(), store.db, `DELETE FROM @resideo_thermostats WHERE device_id = $1`, device); err != nil {
+			t.Fatal(err)
+		}
+		_, err := edit(store, request, request.Revision, map[string]any{"heat_setpoint": 70.0})
+		var refused *EditError
+		if !errors.As(err, &refused) || refused.HTTPStatus != http.StatusConflict || !refused.Precondition {
+			t.Errorf("want a 409 precondition, got %v", err)
+		}
+		if after := readThermostatColumns(t, store, request); after != before {
+			t.Errorf("a refused edit was stored: %+v", after)
+		}
+	})
 }
