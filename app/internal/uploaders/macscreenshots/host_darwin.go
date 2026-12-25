@@ -1,9 +1,9 @@
 package macscreenshots
 
 import (
+	"errors"
 	"os"
 	"os/exec"
-	"strings"
 	"syscall"
 	"time"
 
@@ -19,18 +19,17 @@ func birthTime(info os.FileInfo) time.Time {
 }
 
 // isScreenCapture reports the mark macOS leaves on a screenshot, which survives
-// a rename.
-func isScreenCapture(path string) bool {
+// a rename. Only a file without the mark is not one; a refusal is an error.
+func isScreenCapture(path string) (bool, error) {
 	size, err := unix.Getxattr(path, "com.apple.metadata:kMDItemIsScreenCapture", nil)
-	return err == nil && size > 0
+	if errors.Is(err, unix.ENOATTR) || errors.Is(err, unix.ENODATA) {
+		return false, nil
+	}
+	return size > 0, err
 }
 
 // saveLocation is the folder macOS is set to save screenshots in, "" when it
 // uses the Desktop.
-func saveLocation() string {
-	out, err := exec.Command("/usr/bin/defaults", "read", "com.apple.screencapture", "location").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
+func saveLocation() (string, error) {
+	return parseSaveLocation(exec.Command("/usr/bin/defaults", "read", "com.apple.screencapture", "location").Output())
 }

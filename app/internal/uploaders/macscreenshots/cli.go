@@ -32,7 +32,8 @@ cannot read, is refused: nothing is stored, the file stays here, and it is
 asked about again only once it is edited.
 
 A file is remembered by its path and sent again only when its bytes change. A
-run stops at the first failed upload and exits non-zero.
+run stops at the first failed upload and exits non-zero. A folder or file it
+cannot read fails the run too, after the rest is sent.
 
 FLAGS
   --folders DIR,...   Folders to look in (default MAC_SCREENSHOTS_FOLDERS, else
@@ -92,8 +93,11 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 			folders = append(folders, common.ExpandUser(folder))
 		}
 	}
+	var foldersErr error
 	if len(folders) == 0 {
-		folders = DefaultFolders(common.HomeDir(), saveLocation())
+		var saved string
+		saved, foldersErr = saveLocation()
+		folders = DefaultFolders(common.HomeDir(), saved)
 	}
 	lockPath := *lockFile
 	if lockPath == "" {
@@ -107,12 +111,13 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 
 	logger := common.NewWriterLogger(stdout)
 	runner := &Runner{
-		Home:    common.HomeDir(),
-		Folders: folders,
-		Device:  common.FirstNonEmpty(*device, env.Env("MAC_SCREENSHOTS_DEVICE"), common.LocalDeviceName()),
-		Account: accountName,
-		Logger:  logger,
-		Limit:   *limit,
+		Home:       common.HomeDir(),
+		Folders:    folders,
+		FoldersErr: foldersErr,
+		Device:     common.FirstNonEmpty(*device, env.Env("MAC_SCREENSHOTS_DEVICE"), common.LocalDeviceName()),
+		Account:    accountName,
+		Logger:     logger,
+		Limit:      *limit,
 	}
 	statePath := *stateFile
 	if *dryRun {

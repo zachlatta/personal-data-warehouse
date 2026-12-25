@@ -345,7 +345,7 @@ fetched:
 | `apple_contacts` / `apple_notes` | the Mac's AddressBook / NoteStore: the newest modification | `base_apple_contacts.cards.source_updated_at` / `base_apple_notes.notes.modified_at` |
 | `browser_history` | the Mac's History databases: the newest visit across profiles | `base_browser_history.visits.visited_at` per device |
 | `android_photos` | MediaStore: the newest gallery file by `date_added`, with its relative path | that exact file by `source_native_id` in `base_android_photos.files` |
-| `mac_screenshots` | each Mac's screenshot folders: the newest file the app has not refused, with its path | that exact file by `source_native_id` in `base_mac_screenshots.files`, per device |
+| `mac_screenshots` | each Mac's screenshot folders: the newest file the app has not refused, with its path; a folder, file mark or save-folder setting it could not read is a `read_error` | that exact file by `source_native_id` in `base_mac_screenshots.files`, per device |
 | `android_messages` / `android_screen_time` | bugle_db's newest `received_timestamp` / UsageStatsManager's newest event | `base_android_messages.messages.message_at` / `base_android_screen_time.events.event_at` per device |
 | `openwhoop` | open_whoop.db's newest `hr_samples.timestampMs` (tolerance 20 min, so `failing` after 2 h) | `base_openwhoop.hr_samples.sample_at` per device |
 
@@ -375,7 +375,9 @@ could read; `status_reason` then says what could not be read and what it needs, 
 `sla_detector_reason` repeats it. Before, a browser macOS refused left no newest visit, and "no
 newest item" reads as "nothing to land", so a source nobody could see read `ok`. The next look that
 reads everything clears it; silence, asleep or not, does not. Browser history, the agent session
-tools and Android screen time post it. A store that is read whole or not at all (Apple Messages,
+tools, the Macs' screenshots and Android screen time post it. It is about reading the source only:
+a failed upload fails the run and is not a `read_error`. A folder or setting counts as absent only
+when the system says it does not exist; any other answer is a failed read. A store that is read whole or not at all (Apple Messages,
 Notes, Contacts) posts nothing when refused and ages to `unknown`, `failing` beside its failed run.
 An empty answer that a refusal also gives (X's first page, MediaStore) is not posted either, and
 neither is a newest item without a time.

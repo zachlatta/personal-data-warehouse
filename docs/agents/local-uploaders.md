@@ -419,7 +419,8 @@ whole-screen captures are another source ([below](#local-screen-timelapse-upload
 - Logs: `~/Library/Logs/personal-data-warehouse/mac-screenshots-upload.run.log` and `.heartbeat`;
   the run heartbeat posts as pipeline `mac_screenshots`
 - Permission: the Desktop and iCloud Drive are protected folders, so `~/.local/bin/pdw` needs the
-  Full Disk Access the other uploaders use. A folder it may not read fails the run.
+  Full Disk Access the other uploaders use. A folder it may not read fails the run, after the
+  screenshots in the others are sent.
 
 **What it reads.** The folder macOS is set to save screenshots in
 (`defaults read com.apple.screencapture location`), `~/Desktop`, and the Desktop in iCloud Drive,
@@ -447,7 +448,10 @@ so `/pipelines` says so.
 
 **Per-Mac freshness.** Every run posts the newest screenshot the app has not refused, with its
 path. `marts_ops.source_upstream_health` has one `mac_screenshots` row per Mac and reads `late`
-when that exact file has not landed.
+when that exact file has not landed. When a folder, a file's capture mark or the save-folder setting
+could not be read, the observation carries a `read_error` and the row reads `failing` until a run
+reads everything; only a folder that does not exist, a file without the mark and a setting macOS
+says is not set are passed over.
 
 `pdw ingest mac-screenshots --dry-run` lists what would be sent and records nothing. Install on
 each Mac, from a development checkout, once the runtime's `.env` there has `MAC_SCREENSHOTS_ACCOUNT`

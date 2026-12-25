@@ -1,8 +1,10 @@
 package macscreenshots
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -42,7 +44,8 @@ var screenshotName = regexp.MustCompile(`(?i)^(?:screen ?shot |cleanshot |scr-\d
 
 // DefaultFolders are where a Mac's screenshots are: the folder macOS is set to
 // save them in, and the Desktop it uses otherwise, with the Desktop iCloud
-// Drive keeps when the two are apart.
+// Drive keeps when the two are apart. Only one that does not exist is left out:
+// one that cannot be looked at stays, for List to report.
 func DefaultFolders(home, saveLocation string) []string {
 	folders := []string{
 		filepath.Join(home, "Desktop"),
@@ -53,14 +56,35 @@ func DefaultFolders(home, saveLocation string) []string {
 	}
 	var kept []string
 	for _, folder := range folders {
-		if info, err := os.Stat(folder); err == nil && info.IsDir() && !slices.ContainsFunc(kept, func(other string) bool { return sameFolder(folder, other) }) {
+		info, err := os.Stat(folder)
+		if errors.Is(err, os.ErrNotExist) || (err == nil && !info.IsDir()) {
+			continue
+		}
+		if !slices.ContainsFunc(kept, func(other string) bool { return sameFolder(folder, other) }) {
 			kept = append(kept, folder)
 		}
 	}
 	return kept
 }
 
+// parseSaveLocation reads the answer of `defaults read` for the folder macOS
+// saves screenshots in: "" when none is set, which it says in words and with the
+// same exit status as any other failure.
+func parseSaveLocation(out []byte, err error) (string, error) {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && strings.Contains(string(exit.Stderr), "does not exist") {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the folder macOS saves screenshots in: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
 func sameFolder(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true // also when neither can be looked at
+	}
 	first, errA := os.Stat(a)
 	second, errB := os.Stat(b)
 	return errA == nil && errB == nil && os.SameFile(first, second)
@@ -69,13 +93,14 @@ func sameFolder(a, b string) bool {
 // List finds the screenshots directly inside the folders, newest first. A
 // folder below one of them (such as the periodic captures', which has its own
 // uploader) is not entered. isCapture says whether macOS marked a file as a
-// screen capture, whatever it is named now.
-func List(home string, folders []string, isCapture func(path string) bool) ([]Screenshot, error) {
-	var found []Screenshot
+// screen capture, whatever it is named now. unread is every folder and file that
+// could not be looked at: the screenshots found are then not all there are.
+func List(home string, folders []string, isCapture func(path string) (bool, error)) (found []Screenshot, unread []error) {
 	for _, folder := range folders {
 		entries, err := os.ReadDir(folder)
 		if err != nil {
-			return nil, fmt.Errorf("read screenshot folder: %w", err)
+			unread = append(unread, lookError(folder, err))
+			continue
 		}
 		for _, entry := range entries {
 			name := entry.Name()
@@ -83,15 +108,22 @@ func List(home string, folders []string, isCapture func(path string) bool) ([]Sc
 				continue
 			}
 			path := filepath.Join(folder, name)
-			if !screenshotName.MatchString(name) && !isCapture(path) {
-				continue
+			if !screenshotName.MatchString(name) {
+				marked, err := isCapture(path)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					unread = append(unread, lookError(path, err))
+				}
+				if err != nil || !marked {
+					continue
+				}
 			}
 			info, err := entry.Info()
-			if os.IsNotExist(err) {
+			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
 			if err != nil {
-				return nil, fmt.Errorf("%s: %w", name, err)
+				unread = append(unread, lookError(path, err))
+				continue
 			}
 			if info.Size() == 0 {
 				continue
@@ -108,7 +140,15 @@ func List(home string, folders []string, isCapture func(path string) bool) ([]Sc
 		}
 	}
 	slices.SortStableFunc(found, func(a, b Screenshot) int { return b.Created.Compare(a.Created) })
-	return found, nil
+	return found, unread
+}
+
+// lookError is a folder or file that is there and could not be looked at.
+func lookError(path string, err error) error {
+	if errors.Is(err, os.ErrPermission) {
+		return &common.PermissionError{Path: path, Err: err}
+	}
+	return fmt.Errorf("could not look at %s: %w", path, err)
 }
 
 // "Screenshot 2026-05-20 at 2.41.43 PM.png"; macOS puts a narrow no-break

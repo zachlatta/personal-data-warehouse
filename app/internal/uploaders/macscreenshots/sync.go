@@ -54,7 +54,7 @@ type Summary struct {
 	Withheld  int // the app refused it: it shows a secret, or could not be read
 	Skipped   int // answered before, unchanged
 	Unsettled int // changed in the last few seconds
-	Unread    int // could not be read from disk; the run fails, the rest is sent
+	Unread    int // folders and files that could not be read; the run fails, the rest is sent
 	Remaining int // waiting for a later run (the limit)
 	Deferred  bool
 }
@@ -63,6 +63,7 @@ type Summary struct {
 type Runner struct {
 	Home              string
 	Folders           []string
+	FoldersErr        error // why Folders may lack one; the run fails, the rest is sent
 	Device            string
 	Account           string
 	Client            Uploader
@@ -73,7 +74,7 @@ type Runner struct {
 	SettleAge         time.Duration
 	Limit             int
 	BeforeUploadCheck func() string
-	IsCapture         func(path string) bool
+	IsCapture         func(path string) (bool, error)
 	// Observe posts this Mac's newest screenshot (contract C11); nil disables it.
 	Observe ingestclient.ObservationPoster
 }
@@ -92,7 +93,7 @@ func (r *Runner) Sync() (Summary, error) {
 	if r.Account == "" || r.Device == "" {
 		return Summary{}, errors.New("account and device are required")
 	}
-	if len(r.Folders) == 0 {
+	if len(r.Folders) == 0 && r.FoldersErr == nil {
 		return Summary{}, errors.New("no screenshot folder found")
 	}
 	if r.Now == nil {
@@ -113,18 +114,23 @@ func (r *Runner) Sync() (Summary, error) {
 	if r.IsCapture == nil {
 		r.IsCapture = isScreenCapture
 	}
-	screenshots, err := List(r.Home, r.Folders, r.IsCapture)
-	if err != nil {
-		return Summary{}, err
+	screenshots, unread := List(r.Home, r.Folders, r.IsCapture)
+	if r.FoldersErr != nil {
+		unread = append([]error{r.FoldersErr}, unread...)
 	}
-	summary := Summary{Seen: len(screenshots)}
+	summary := Summary{Seen: len(screenshots), Unread: len(unread)}
+	// One refusal often refuses every file alike: the first stands for them.
+	if len(unread) > 1 {
+		unread = []error{fmt.Errorf("%w (and %d more)", unread[0], len(unread)-1)}
+	}
+	lookErr := errors.Join(unread...)
 	var queue []pending
 	var newest *pending // of those the app has not refused
 	for _, shot := range screenshots {
 		p := pending{Screenshot: shot, nativeID: r.Device + "/" + shot.Relative}
 		known, ok, err := r.State.entry(p.nativeID)
 		if err != nil {
-			return summary, err
+			return summary, errors.Join(lookErr, err)
 		}
 		current := ok && known.SizeBytes == shot.SizeBytes && known.ModifiedNS == shot.ModTime.UnixNano()
 		if newest == nil && (!current || known.Withheld == "") {
@@ -140,7 +146,7 @@ func (r *Runner) Sync() (Summary, error) {
 		}
 	}
 	// Before anything is sent, so a stuck upload is seen from the outside.
-	r.observe(newest, len(screenshots))
+	r.observe(newest, len(screenshots), lookErr)
 	if len(queue) > r.Limit {
 		summary.Remaining = len(queue) - r.Limit
 		queue = queue[:r.Limit]
@@ -150,10 +156,9 @@ func (r *Runner) Sync() (Summary, error) {
 			r.Logger.Warningf("Skipping Mac screenshot upload: %s", reason)
 			summary.Deferred = true
 			summary.Remaining += len(queue)
-			return summary, nil
+			return summary, lookErr
 		}
 	}
-	var unread []error
 	for i, p := range queue {
 		content, err := os.ReadFile(p.Path)
 		if err != nil {
@@ -243,13 +248,18 @@ func (r *Runner) envelope(p pending, content []byte, sha, capturedAt, offset str
 
 // observe posts this Mac's newest screenshot and its native id, so the detector
 // asks whether that exact file landed. One the app refused never will, and is
-// passed over.
-func (r *Runner) observe(newest *pending, count int) {
+// passed over. lookErr is what could not be looked at: the newest is then only
+// that of the rest, and the source reads failing.
+func (r *Runner) observe(newest *pending, count int, lookErr error) {
 	var at time.Time
 	var id string
 	if newest != nil {
 		at, id = newest.Created, newest.nativeID
 	}
-	ingestclient.Observe(r.Observe, r.Logger, PhotoSource, r.Account+"/"+r.Device, at, id,
-		fmt.Sprintf("the newest of %d screenshots in this Mac's screenshot folders", count), r.Now())
+	var readError string
+	if lookErr != nil {
+		readError = lookErr.Error()
+	}
+	ingestclient.ObservePartial(r.Observe, r.Logger, PhotoSource, r.Account+"/"+r.Device, at, id,
+		fmt.Sprintf("the newest of %d screenshots in this Mac's screenshot folders", count), readError, r.Now())
 }

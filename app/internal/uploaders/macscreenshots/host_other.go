@@ -9,6 +9,6 @@ import (
 
 func birthTime(os.FileInfo) time.Time { return time.Time{} }
 
-func isScreenCapture(string) bool { return false }
+func isScreenCapture(string) (bool, error) { return false, nil }
 
-func saveLocation() string { return "" }
+func saveLocation() (string, error) { return "", nil }

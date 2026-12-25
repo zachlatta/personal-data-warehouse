@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -82,7 +83,7 @@ func newRunner(t *testing.T, app *fakeApp, home string, folders ...string) *Runn
 	t.Cleanup(func() { state.Close() })
 	return &Runner{
 		Home: home, Folders: folders, Device: "laptop", Account: "user@example.com", Client: app, State: state,
-		Now: func() time.Time { return testNow }, Zone: time.UTC, IsCapture: func(string) bool { return false },
+		Now: func() time.Time { return testNow }, Zone: time.UTC, IsCapture: func(string) (bool, error) { return false, nil },
 	}
 }
 
@@ -105,7 +106,7 @@ func TestSyncSendsEveryScreenshotAsItIsNewestFirst(t *testing.T) {
 
 	app := &fakeApp{}
 	runner := newRunner(t, app, home, desktop)
-	runner.IsCapture = func(path string) bool { return filepath.Base(path) == "renamed diagram.png" }
+	runner.IsCapture = func(path string) (bool, error) { return filepath.Base(path) == "renamed diagram.png", nil }
 	var observed []ingestclient.SourceObservation
 	runner.Observe = func(o ingestclient.SourceObservation) (map[string]any, error) {
 		observed = append(observed, o)
@@ -277,6 +278,132 @@ func TestDefaultFoldersAreTheOnesThatExistOnce(t *testing.T) {
 	}
 }
 
+// A folder macOS refuses is not a folder that is absent: the source must say it
+// could not be read, not that the newest of the rest, or nothing, is all there is.
+func TestSyncReportsWhatItCouldNotLookAt(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	const readable = "Desktop/Screenshot 1.png"
+	cloud := filepath.Join("Library", "Mobile Documents", "com~apple~CloudDocs")
+	notMarked := func(string) (bool, error) { return false, nil }
+	for name, tc := range map[string]struct {
+		files        []string // the first is the newest
+		refuse       string   // made unreadable
+		saveLocation string
+		foldersErr   error
+		isCapture    func(string) (bool, error)
+		wantNewest   string // "" for none
+		wantError    string // "" when everything was read
+	}{
+		"iCloud's Desktop refused, the Desktop readable": {
+			files:  []string{filepath.Join(cloud, "Desktop", "Screenshot 2.png"), readable},
+			refuse: cloud, wantNewest: readable, wantError: cloud,
+		},
+		"the save folder refused, the Desktop empty": {
+			files:  []string{"Pictures/Shots/Screenshot 2.png"},
+			refuse: "Pictures", saveLocation: "Pictures/Shots", wantError: "Pictures/Shots",
+		},
+		"the save folder can be seen and not listed": {
+			files:  []string{"Shots/Screenshot 2.png", readable},
+			refuse: "Shots", saveLocation: "Shots", wantNewest: readable, wantError: "Shots",
+		},
+		"the save folder setting cannot be read": {
+			files: []string{readable}, foldersErr: errors.New("defaults: no answer"), wantNewest: readable, wantError: "defaults: no answer",
+		},
+		"the capture marks of renamed files are refused": {
+			files: []string{"Desktop/diagram.png", "Desktop/drawing.png", readable},
+			isCapture: func(path string) (bool, error) {
+				return false, &os.PathError{Op: "getxattr", Path: path, Err: os.ErrPermission}
+			},
+			wantNewest: readable, wantError: "(and 1 more)",
+		},
+		"a file gone since it was listed": {
+			files:      []string{"Desktop/diagram.png", readable},
+			isCapture:  func(string) (bool, error) { return false, os.ErrNotExist },
+			wantNewest: readable,
+		},
+		"a save folder that does not exist": {
+			files: []string{readable}, saveLocation: "gone", wantNewest: readable,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(home, "Desktop"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for i, file := range tc.files {
+				write(t, filepath.Join(home, file), file, testNow.Add(-time.Duration(i+1)*time.Hour))
+			}
+			if tc.refuse != "" {
+				refused := filepath.Join(home, tc.refuse)
+				if err := os.Chmod(refused, 0); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(refused, 0o755) })
+			}
+			saveLocation := tc.saveLocation
+			if saveLocation != "" {
+				saveLocation = filepath.Join(home, saveLocation)
+			}
+			app := &fakeApp{}
+			runner := newRunner(t, app, home, DefaultFolders(home, saveLocation)...)
+			runner.FoldersErr = tc.foldersErr
+			runner.IsCapture = notMarked
+			if tc.isCapture != nil {
+				runner.IsCapture = tc.isCapture
+			}
+			var observed []ingestclient.SourceObservation
+			runner.Observe = func(o ingestclient.SourceObservation) (map[string]any, error) {
+				observed = append(observed, o)
+				return nil, nil
+			}
+			_, err := runner.Sync()
+			if len(observed) != 1 {
+				t.Fatalf("observed = %+v, %v", observed, err)
+			}
+			got := observed[0]
+			var wantID string
+			var wantLanded []string
+			if tc.wantNewest != "" {
+				wantID = "laptop/" + tc.wantNewest
+				wantLanded = []string{wantID}
+			}
+			if got.NewestID != wantID || !slices.Equal(app.landed(), wantLanded) {
+				t.Errorf("newest = %q, landed = %q, want %q", got.NewestID, app.landed(), wantID)
+			}
+			if tc.wantError == "" {
+				if err != nil || got.ReadError != "" {
+					t.Errorf("err = %v, read_error = %q, want none", err, got.ReadError)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantError) || !strings.Contains(got.ReadError, tc.wantError) {
+				t.Errorf("err = %v, read_error = %q, want both to name %q", err, got.ReadError, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestSaveLocationIsUnsetOnlyWhenDefaultsSaysSo(t *testing.T) {
+	unset := &exec.ExitError{Stderr: []byte("2026-05-21 12:00:00.000 defaults[1:2] \nThe domain/default pair of (com.apple.screencapture, location) does not exist\n")}
+	if got, err := parseSaveLocation([]byte("~/Pictures/Shots\n"), nil); got != "~/Pictures/Shots" || err != nil {
+		t.Errorf("set: %q, %v", got, err)
+	}
+	if got, err := parseSaveLocation(nil, unset); got != "" || err != nil {
+		t.Errorf("not set: %q, %v", got, err)
+	}
+	for name, failure := range map[string]error{
+		"another answer": &exec.ExitError{Stderr: []byte("Could not read the preferences")},
+		"not started":    &os.PathError{Op: "fork/exec", Path: "/usr/bin/defaults", Err: os.ErrPermission},
+		"missing":        &os.PathError{Op: "fork/exec", Path: "/usr/bin/defaults", Err: os.ErrNotExist},
+	} {
+		if got, err := parseSaveLocation(nil, failure); got != "" || !errors.Is(err, failure) {
+			t.Errorf("%s: %q, %v, want the failure", name, got, err)
+		}
+	}
+}
+
 func TestRunNeedsAnAccountAndDryRunSendsNothing(t *testing.T) {
 	home := t.TempDir()
 	write(t, filepath.Join(home, "Screenshot 2026-05-20 at 2.41.43 PM.png"), "pixels", time.Now().Add(-time.Hour))
@@ -341,7 +468,7 @@ func TestSyncWithRealClientSendsWithheldSupportHeaderAndKeepsFile(t *testing.T) 
 	runner := &Runner{
 		Home: home, Folders: []string{filepath.Dir(path)}, Device: "laptop", Account: "user@example.com",
 		Client: client, State: state, Now: func() time.Time { return testNow }, Zone: time.UTC,
-		IsCapture: func(string) bool { return false },
+		IsCapture: func(string) (bool, error) { return false, nil },
 	}
 	summary, err := runner.Sync()
 	if err != nil {
