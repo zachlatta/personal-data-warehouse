@@ -24905,6 +24905,10 @@ class PostgresWarehouse:
             RETURNS SETOF @search_text_hit
             LANGUAGE plpgsql
             SET jit = off
+            -- Keeps the walk below lazy: with a full sort disabled the planner
+            -- always takes the incremental one, whatever it estimates.
+            SET enable_sort = off
+            SET enable_incremental_sort = on
             STABLE
             AS $fuse$
             DECLARE
@@ -24978,6 +24982,28 @@ class PostgresWarehouse:
                     FROM lex l
                     FULL OUTER JOIN sem_ranked s ON s.ref = l.ref
                     FULL OUTER JOIN exact_ranked x ON x.ref = COALESCE(l.ref, s.ref)
+                ),
+                -- Walk the candidates best score first and stop once enough
+                -- have passed the filter. The input arrives in score order, so
+                -- an Incremental Sort reads whole groups of equal score: a tie
+                -- at the cut is still settled by the newest event. The ref only
+                -- settles events of one score and one time, which had no order.
+                winners AS MATERIALIZED (
+                    SELECT m.ref, m.chunk_id, m.rrf,
+                           t.adapter, t.source, t.kind, t.context, t.actor, t.occurred_at,
+                           t.source_pk, t.metadata, t.search_text, t.title, t.source_table,
+                           t.priority
+                    FROM (SELECT * FROM merged ORDER BY merged.rrf DESC) m
+                    -- Per-result primary-key probes avoid a 47M-row hash join.
+                    CROSS JOIN LATERAL (
+                        SELECT t.* FROM @timeline_events t
+                        WHERE t.adapter = split_part(m.ref, ':', 1)
+                          AND t.event_id = substring(m.ref FROM length(split_part(m.ref, ':', 1)) + 2)
+                          AND (priorities IS NULL OR t.priority::text = ANY (priorities))
+                        LIMIT 1
+                    ) t
+                    ORDER BY m.rrf DESC, t.occurred_at DESC, m.ref
+                    LIMIT per_source
                 )
                 SELECT COALESCE(tmap.source, t.source) AS source,
                        """ + exact_subsource_case + r""" AS subsource,
@@ -24985,29 +25011,19 @@ class PostgresWarehouse:
                        COALESCE(t.actor, '') AS who,
                        t.occurred_at AS occurred_at,
                        COALESCE(t.source_pk->>'account', t.metadata->>'account', '') AS account,
-                       m.ref,
+                       t.ref,
                        COALESCE(c.text, """ + preview_fn_sql + r"""(t.search_text, query)) AS text,
-                       (-m.rrf)::real AS score,
+                       (-t.rrf)::real AS score,
                        COALESCE(t.title, '') AS title,
                        COALESCE(t.source_table, '') AS source_table,
                        t.source_pk,
                        t.priority::text AS priority
-                FROM merged m
-                -- Per-result primary-key probes avoid a 47M-row hash join.
-                LEFT JOIN LATERAL (
-                    SELECT te.* FROM @timeline_events te
-                    WHERE te.adapter = split_part(m.ref, ':', 1)
-                      AND te.event_id = substring(m.ref FROM length(split_part(m.ref, ':', 1)) + 2)
-                    LIMIT 1
-                ) t ON TRUE
-                LEFT JOIN @search_chunks c ON c.chunk_id = m.chunk_id
+                FROM winners t
+                LEFT JOIN @search_chunks c ON c.chunk_id = t.chunk_id
                 LEFT JOIN (VALUES """
                 + adapter_source_values
                 + r""") AS tmap(adapter, source) ON tmap.adapter = t.adapter
-                WHERE t.event_id IS NOT NULL
-                  AND (priorities IS NULL OR t.priority::text = ANY (priorities))
-                ORDER BY m.rrf DESC, t.occurred_at DESC
-                LIMIT per_source;
+                ORDER BY t.rrf DESC, t.occurred_at DESC, t.ref;
             END;
             $fuse$;
             """
