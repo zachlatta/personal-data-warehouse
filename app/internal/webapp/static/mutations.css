@@ -214,7 +214,7 @@ summary.gmsg-sum::-webkit-details-marker { display: none; }
 .gmsg-preview { color: var(--text-2); font-size: 13px; margin-top: 2px; }
 details.gmsg[open] .gmsg-preview { display: none; }
 .gmsg-body { padding: 0 12px 12px 52px; }
-.gmsg-body p { color: var(--text-2); font-size: 13.5px; white-space: pre-wrap; }
+.gmsg-body p { color: var(--text-2); font-size: 13.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 iframe.mail-frame { display: block; width: 100%; border: 1px solid var(--border); border-radius: var(--radius-sm); background: white; }
 iframe.mail-frame.quoted { margin-top: 6px; }
 details.gquoted { margin-top: 8px; }

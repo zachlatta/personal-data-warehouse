@@ -118,9 +118,9 @@ function requestPath(id, ...rest) {
 }
 
 // What the review does without (review_omit.go): the bytes of attachments and
-// what a thread's messages quote, both read one at a time below, and the plain
-// text of a thread it shows as HTML.
-const LEAN = { omit: "attachment_data,thread_text,thread_quotes" };
+// a thread's closed messages, both read one at a time below, and the plain text
+// of a thread it shows as HTML.
+const LEAN = { omit: "attachment_data,thread_text,thread_bodies" };
 
 // revision, where a call takes one, is the request as it was read: PDW refuses
 // the call (409, body.conflict) when the request has changed since.
@@ -141,9 +141,9 @@ export const mutations = {
   async emailAttachment(requestId, mutationId, variant, index) {
     return (await request(requestPath(requestId, "mutations", mutationId, "email-attachment"), { params: { variant, index } })).attachment;
   },
-  // The HTML that one message of the thread an email replies to quotes.
-  async threadQuote(requestId, mutationId, thread, message) {
-    return (await request(requestPath(requestId, "mutations", mutationId, "thread-quote"), { params: { thread, message } })).quoted_html;
+  // One message of the thread an email replies to: { body_html, body_text, quoted_html }.
+  async threadMessage(requestId, mutationId, thread, message) {
+    return (await request(requestPath(requestId, "mutations", mutationId, "thread-message"), { params: { thread, message } })).message;
   },
   async approve(id, revision) { return (await request(requestPath(id, "approve"), { method: "POST", params: at(revision, LEAN) })).request; },
   // Mutation policies: GET lists them with their grants and the kill switch;

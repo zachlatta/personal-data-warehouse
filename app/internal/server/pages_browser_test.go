@@ -75,7 +75,8 @@ func newBrowserStore() browserStore {
 					"to": []any{"friend@example.com"}, "subject": "Example subject", "body_text": "Hello", "body_html": mail(id + "-body"), "reply_to_thread_id": "thread-1",
 					"attachments": []any{map[string]any{"filename": "example.txt", "content_type": "text/plain", "data_base64": base64.StdEncoding.EncodeToString([]byte(id + " file"))}},
 				}},
-				Preview: map[string]any{"reply_threads": []any{map[string]any{"thread_id": "thread-1", "subject": "Example subject", "message_count": 1, "messages": []any{
+				Preview: map[string]any{"reply_threads": []any{map[string]any{"thread_id": "thread-1", "subject": "Example subject", "message_count": 2, "messages": []any{
+					map[string]any{"message_id": "m0", "from_name": "Friend", "from_address": "friend@example.com", "body_html": mail(id + "-older"), "preview_text": "hello", "internal_date": "2026-01-01T10:00:00Z"},
 					map[string]any{"message_id": "m1", "from_name": "Friend", "from_address": "friend@example.com", "body_html": mail(id+"-thread") + `<div class="gmail_quote">` + mail(id+"-quote") + `</div>`, "preview_text": "hi", "internal_date": "2026-01-02T10:00:00Z"},
 				}}}},
 			}},
@@ -249,18 +250,22 @@ func TestPagesWorkUnderTheirPolicyInABrowser(t *testing.T) {
 			if id == "req-1" {
 				// Whatever is decided on is there when Approve is.
 				page.WaitFor("Approve", "[...document.querySelectorAll('.decision-dock button')].some((b) => b.textContent.startsWith('Approve'))")
-				if whole := page.Eval("document.querySelector('.editor').innerText.includes('req-1-body') && [...document.querySelectorAll('input')].some((i) => i.value === 'friend@example.com') && " + hasText("example.txt") + " && !!document.querySelector('.gquoted')"); whole != true {
+				if whole := page.Eval("document.querySelector('.editor').innerText.includes('req-1-body') && [...document.querySelectorAll('input')].some((i) => i.value === 'friend@example.com') && " + hasText("example.txt") + " && document.querySelectorAll('.gmsg').length === 2"); whole != true {
 					t.Errorf("%s: Approve is offered without the whole email", host)
 				}
 			}
-			if _, early := sites.asked("mail.example.com/" + id + "-quote.png"); early {
-				t.Errorf("%s: %s loaded a quote nobody opened", host, id)
+			for _, part := range []string{"-older", "-quote"} {
+				if _, early := sites.asked("mail.example.com/" + id + part + ".png"); early {
+					t.Errorf("%s: %s loaded %s, which nobody opened", host, id, part)
+				}
 			}
-			page.Eval("document.querySelectorAll('details').forEach((d) => { d.open = true; })")
+			// Opening a message draws it, and the quote inside it to open in turn.
+			page.WaitFor("every part of the thread", "document.querySelectorAll('details:not([open])').forEach((d) => { d.open = true; }), document.querySelectorAll('.gmsg iframe').length === 3")
 			page.Until("the pictures in the email thread", loaded("mail.example.com/"+id+"-thread.png"))
+			page.Until("the pictures in the older message", loaded("mail.example.com/"+id+"-older.png"))
 			page.Until("the pictures in what the thread quotes", loaded("mail.example.com/"+id+"-quote.png"))
-			if page.Eval("performance.getEntriesByType('resource').some((r) => r.name.includes('/mutations/mut-1/thread-quote?'))") != true {
-				t.Errorf("%s: what the thread of %s quotes came with the request", host, id)
+			if got := page.Eval("performance.getEntriesByType('resource').filter((r) => r.name.includes('/mutations/mut-1/thread-message?')).length"); got != 2.0 {
+				t.Errorf("%s: the thread of %s took %v reads to open, want one for the older message and one for the quote", host, id, got)
 			}
 			page.Until("the http: pictures in the email thread", loaded("plain.example.com/"+id+"-thread.png"))
 			// A file's bytes are read when it is opened, then saved from a blob: address.

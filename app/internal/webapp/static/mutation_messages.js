@@ -8,7 +8,7 @@
 //   - openFile() (optional, for a page that may not save files): what a click on
 //     an email's file does instead of downloading it
 //   - loadAttachment(requestId, mutationId, variantId, index)
-//   - loadThreadQuote(requestId, mutationId, threadId, messageId)
+//   - loadThreadMessage(requestId, mutationId, threadId, messageId)
 //   - saveSlackMessage(requestId, mutationId, input)
 //   - saveTextMessage(requestId, mutationId, input)
 //   - removeMutation(requestId, mutationId) (optional; full page only)
@@ -138,30 +138,50 @@ export function slackOpenLink(link, name, onOpenLink) {
 
 // --- gmail thread & message rendering ---------------------------------------
 
-// What a thread's message quotes, which the review may have left on the server.
-function quotedPart(message, quoted, loadQuote, onLayoutChange) {
-  const node = details("Quoted message", "gquoted", false);
-  const box = h("div");
-  node.appendChild(box);
-  async function fill() {
-    let html = quoted;
-    if (!html) {
-      clear(box).appendChild(h("p", "m", "Loading…"));
-      try { html = await loadQuote(message); } catch (err) {
-        clear(box).appendChild(h("p", "bad", "Could not load the quoted message. " + errorText(err)));
-        box.appendChild(button("Try again", "subtle", fill));
-        if (onLayoutChange) onLayoutChange();
-        return;
-      }
-    }
-    clear(box).appendChild(bodyFrame(html, true));
-    if (onLayoutChange) onLayoutChange();
+// Puts what load answers in box, or says that it could not and offers to ask again.
+async function loadInto(box, what, load, draw, onLayoutChange) {
+  clear(box).appendChild(h("p", "m", "Loading…"));
+  let nodes;
+  try { nodes = draw(await load()); } catch (err) {
+    nodes = [
+      h("p", "bad", "Could not load " + what + ". " + errorText(err)),
+      button("Try again", "subtle", () => loadInto(box, what, load, draw, onLayoutChange)),
+    ];
   }
-  fillWhenOpen(node, fill, onLayoutChange);
-  return node;
+  clear(box);
+  nodes.forEach((node) => box.appendChild(node));
+  if (onLayoutChange) onLayoutChange();
 }
 
-export function renderGmailMessage(message, open, { compact = false, latest = false, onLayoutChange = null, loadQuote = null } = {}) {
+// All that a thread's message says, as nodes. What it quotes stays folded, and
+// may still be on the server.
+function messageBody(message, preview, loadMessage, onLayoutChange) {
+  const rawBody = V.trimStr(message.body_html);
+  if (!rawBody) return [h("p", "", V.trimStr(message.body_text) || preview)];
+  // email.reply_threads messages arrive with quoted_html already split off;
+  // preview.threads messages carry the whole thing and are split here.
+  let body = rawBody;
+  let quoted = V.trimStr(message.quoted_html);
+  if (!quoted && !message.quoted_omitted) ({ body, quoted } = V.splitGmailQuotedHTML(rawBody));
+  const nodes = [bodyFrame(body, false)];
+  if (quoted || message.quoted_omitted) {
+    const node = details("Quoted message", "gquoted", false);
+    const box = h("div");
+    node.appendChild(box);
+    const draw = (html) => {
+      if (!html) throw new Error("PDW did not send it.");
+      return [bodyFrame(html, true)];
+    };
+    fillWhenOpen(node, () => {
+      if (quoted) box.appendChild(bodyFrame(quoted, true));
+      else return loadInto(box, "the quoted message", async () => (await loadMessage(message)).quoted_html, draw, onLayoutChange);
+    }, onLayoutChange);
+    nodes.push(node);
+  }
+  return nodes;
+}
+
+export function renderGmailMessage(message, open, { compact = false, latest = false, onLayoutChange = null, loadMessage = null } = {}) {
   const from = V.gmailMessageSender(message);
   const to = V.stringSlice(message.to_addresses).join(", ");
   const cc = V.stringSlice(message.cc_addresses).join(", ");
@@ -181,35 +201,28 @@ export function renderGmailMessage(message, open, { compact = false, latest = fa
   header.appendChild(h("time", "", compact ? V.formatGmailCompactTime(message.internal_date) : V.formatGmailFullTime(message.internal_date)));
   main.appendChild(header);
   if (preview) main.appendChild(h("p", "gmsg-preview", preview));
-  const rawBody = V.trimStr(message.body_html);
-  if (compact && rawBody) {
+  const omitted = message.body_omitted === true;
+  const hasBody = omitted || !!(V.trimStr(message.body_html) || V.trimStr(message.body_text));
+  if (compact && hasBody) {
     main.appendChild(h("span", "gmsg-expand-hint", "Show full message"));
   }
   summary.appendChild(main);
   node.appendChild(summary);
 
   const wrap = h("div", "gmsg-body");
-  let fill = () => {};
-  if (rawBody) {
-    // email.reply_threads messages arrive with quoted_html already split off;
-    // preview.threads messages carry the whole thing and are split here.
-    let body = rawBody;
-    let quoted = V.trimStr(message.quoted_html);
-    if (!quoted && !message.quoted_omitted) ({ body, quoted } = V.splitGmailQuotedHTML(rawBody));
-    const box = h("div");
-    wrap.appendChild(box);
-    fill = () => box.appendChild(bodyFrame(body, false));
-    if (quoted || message.quoted_omitted) wrap.appendChild(quotedPart(message, quoted, loadQuote, onLayoutChange));
-    node.appendChild(wrap);
-  } else if (preview) {
-    wrap.appendChild(h("p", "", preview));
-    node.appendChild(wrap);
-  }
-  fillWhenOpen(node, fill, onLayoutChange);
+  if (hasBody || preview) node.appendChild(wrap);
+  fillWhenOpen(node, () => {
+    const draw = (whole) => {
+      if (!whole) throw new Error("PDW did not send it.");
+      return messageBody(whole, preview, loadMessage, onLayoutChange);
+    };
+    if (omitted) return loadInto(wrap, "this message", () => loadMessage(message), draw, onLayoutChange);
+    draw(message).forEach((part) => wrap.appendChild(part));
+  }, onLayoutChange);
   return node;
 }
 
-export function renderGmailThread(thread, { open = false, afterMessages = null, compact = false, maxRecentMessages = 0, onLayoutChange = null, loadQuote = null } = {}) {
+export function renderGmailThread(thread, { open = false, afterMessages = null, compact = false, maxRecentMessages = 0, onLayoutChange = null, loadMessage = null } = {}) {
   const t = V.gmailThreadSummary(thread);
   const flatCompact = compact && open;
   const node = flatCompact ? h("div", "gthread gthread-inline") : h("details", "gthread");
@@ -260,7 +273,7 @@ export function renderGmailThread(thread, { open = false, afterMessages = null, 
       // "Show full message" so the initial frame stays compact on mobile;
       // the full-page review keeps unread/latest messages expanded.
       const shouldOpen = compact ? false : V.gmailMessageOpen(message, index, t.messages, t.unread);
-      const msgNode = renderGmailMessage(message, shouldOpen, { compact, latest: isLatest, onLayoutChange, loadQuote });
+      const msgNode = renderGmailMessage(message, shouldOpen, { compact, latest: isLatest, onLayoutChange, loadMessage });
       if (!isRecent) {
         msgNode.hidden = true;
         earlierNodes.push(msgNode);
@@ -710,7 +723,7 @@ function renderReplyContext(request, mutation, threads, composer, actions) {
       compact,
       maxRecentMessages: compact ? INLINE_RECENT_GMAIL_LIMIT : 0,
       onLayoutChange,
-      loadQuote: (message) => actions.loadThreadQuote(request.id, mutation.id, thread.thread_id, message.message_id),
+      loadMessage: (message) => actions.loadThreadMessage(request.id, mutation.id, thread.thread_id, message.message_id),
     }));
   });
   wrap.appendChild(list);

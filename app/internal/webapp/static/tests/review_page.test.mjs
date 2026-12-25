@@ -34,6 +34,7 @@ globalThis.DOMParser = class { parseFromString() { return { body: new Node("body
 globalThis.location = { search: "" };
 globalThis.localStorage = { getItem: () => "example" };
 const { mount } = await import("../mutations.js");
+const { renderGmailMessage } = await import("../mutation_messages.js");
 
 // The first button under node whose label begins this way.
 function find(node, label) {
@@ -128,7 +129,7 @@ test("an email names its files, and reads one only when it is opened", async () 
   const { asked } = mailServer("req-4");
   const { container, view } = open({ params: { id: "req-4" } });
   await view.ready;
-  assert.match(asked[0], /omit=attachment_data%2Cthread_text%2Cthread_quotes/);
+  assert.match(asked[0], /omit=attachment_data%2Cthread_text%2Cthread_bodies/);
   assert.match(container.textContent, /one\.txt \(3 bytes\).*two\.txt \(3 bytes\)/);
   assert.equal(asked.length, 1);
   const kept = [];
@@ -163,13 +164,14 @@ test("an edit is refused when a file it keeps is no longer the one reviewed", as
   assert.match(container.textContent, /attachments changed since this page was opened/);
 });
 
-// A reply whose thread the server sent without what its messages quote.
+// A reply as the server sends it: the thread's closed messages are left out,
+// and so is what the last one quotes.
 const reply = (id, status = "pending_review") => {
   const request = mail(id);
   const mutation = request.mutations[0];
   request.status = mutation.status = status;
   mutation.email.reply_threads = [{ thread_id: "t1", subject: "Example thread", messages: [
-    { message_id: "a", from_name: "Guest One", preview_text: "The first words", body_html: "<p>First body</p>" },
+    { message_id: "a", from_name: "Guest One", preview_text: "The first words", body_omitted: true },
     { message_id: "b", from_name: "Guest Two", preview_text: "The last words", body_html: "<p>Last body</p>", quoted_omitted: true },
   ] }];
   return request;
@@ -186,37 +188,60 @@ test("a reply offers Approve together with its recipients, thread and files, and
   await view.ready;
   assert.ok(buttons().includes("Approve 1"));
   assert.deepEqual(byClass(container, "gmsg-preview").map((el) => el.textContent), ["The first words", "The last words"]);
-  assert.equal(byClass(container, "gquoted").length, 1, "the message that quotes says so");
   assert.match(container.textContent, /one\.txt.*two\.txt/);
   assert.ok(container.all((el) => el.tagName === "INPUT" && el.value === "guest-one@example.com").length);
   assert.ok(byClass(container, "editor").length);
 });
 
-test("a thread's message is drawn when it is opened, and what it quotes is read then", async () => {
+const messagesOf = (container) => container.all((el) => el.tagName === "DETAILS" && /^gmsg( |$)/.test(el.className));
+
+test("a thread's message is read when it is opened, and says so when it cannot be", async () => {
   const asked = [];
-  let quote = () => { throw new Error("example outage"); };
-  globalThis.fetch = async (url) => { asked.push(url); return quote(); };
+  let read = () => { throw new Error("example outage"); };
+  globalThis.fetch = async (url) => { asked.push(url); return read(url); };
   const { container, view } = open({ params: { id: "req-9" }, ahead: Promise.resolve(reply("req-9")) });
   await view.ready;
+  const [first, last] = messagesOf(container);
   assert.deepEqual(frames(container), []);
-  const [first, last] = container.all((el) => el.tagName === "DETAILS" && el.className === "gmsg");
   await expand(first);
-  await expand(last);
-  assert.equal(frames(container).length, 2);
-  assert.match(frames(container)[0], /First body/);
-  assert.match(frames(container)[1], /Last body/);
-  assert.deepEqual(asked, []);
+  assert.match(asked[0], /requests\/req-9\/mutations\/m1\/thread-message\?thread=t1&message=a/);
+  assert.match(first.textContent, /Could not load this message.*example outage/);
+  read = () => answer({});
+  await find(first, "Try again").click();
+  assert.match(first.textContent, /Could not load this message/, "an answer without the message is a failure too");
+  read = () => answer({ message: { body_html: "<p>First body</p>", quoted_html: "<p>Oldest words</p>" } });
+  await find(first, "Try again").click();
+  assert.match(frames(first)[0], /First body/);
+  assert.doesNotMatch(first.textContent, /Could not load/);
+  await expand(byClass(first, "gquoted")[0]);
+  assert.match(frames(first)[1], /Oldest words/);
+  await first.handlers.toggle();
+  assert.equal(asked.length, 3, "a message is read once, with what it quotes");
 
-  const [quoted] = byClass(container, "gquoted");
+  // The last message came with the request; only what it quotes did not.
+  await expand(last);
+  assert.match(frames(last)[0], /Last body/);
+  assert.equal(asked.length, 3);
+  const [quoted] = byClass(last, "gquoted");
+  read = () => { throw new Error("example outage"); };
   await expand(quoted);
-  assert.match(asked[0], /requests\/req-9\/mutations\/m1\/thread-quote\?thread=t1&message=b/);
   assert.match(quoted.textContent, /Could not load the quoted message.*example outage/);
-  quote = () => answer({ quoted_html: "<p>Older words</p>" });
+  read = () => answer({ message: { body_html: "<p>Last body</p>", quoted_html: "<p>Older words</p>" } });
   await find(quoted, "Try again").click();
+  assert.match(asked[4], /thread-message\?thread=t1&message=b/);
   assert.match(frames(quoted)[0], /Older words/);
-  assert.doesNotMatch(quoted.textContent, /Could not load/);
-  await quoted.handlers.toggle();
-  assert.equal(asked.length, 2, "a quote is read once");
+});
+
+test("a plain-text message opens in full, with or without a preview, on the page and in a card", async () => {
+  const body_text = "First line <b>as typed</b>\n\n" + "Example words. ".repeat(180) + "\n\nOn an example day Guest wrote:\n> The quoted ending";
+  for (const compact of [false, true]) for (const preview_text of ["Example words", ""]) for (const omitted of [false, true]) {
+    const message = { message_id: "a", preview_text, ...(omitted ? { body_omitted: true } : { body_text }) };
+    const node = renderGmailMessage(message, false, { compact, loadMessage: async () => ({ body_text }) });
+    if (compact) assert.match(node.textContent, /Show full message/);
+    await expand(node);
+    assert.equal(byClass(node, "gmsg-body")[0].textContent, body_text, JSON.stringify({ compact, preview_text, omitted }));
+    assert.deepEqual(frames(node), []);
+  }
 });
 
 test("a decided reply shows its whole body at once", async () => {

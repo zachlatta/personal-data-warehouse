@@ -289,11 +289,12 @@ CLI uses:
   email view. `?omit=attachment_data` gives each file's `size_bytes` instead, and
   `GET …/mutations/<id>/email-attachment?variant=&index=` answers one file when the reviewer
   opens it; `thread_text` also drops the plain text of thread messages that have HTML.
-  `thread_quotes` drops what the messages of a replied-to thread quote (mostly the thread again,
-  once per message) and the preview's second copy of it: a message that quotes says `quoted_omitted`, and
-  `GET …/mutations/<id>/thread-quote?thread=&message=` answers it when "Quoted message" is
-  opened, or the page says it could not load it and offers to try again. The thread's messages
-  themselves, and what the draft quotes, always come with the request. The web page asks for all
+  `thread_bodies` drops the messages of a replied-to thread that the page shows closed, what the
+  others quote, and the preview's second copy of the thread. Every message's row, the unread
+  messages, the last one and the whole draft always come with the request, so nothing the page
+  shows beside Approve is missing. What was left out says `body_omitted` or `quoted_omitted`, and
+  `GET …/mutations/<id>/thread-message?thread=&message=` answers that message whole when it is
+  opened, or the page says it could not load it and offers to try again. The web page asks for all
   three, the phone app (which shows a thread as text) for the first. Without
   `omit` the answer is whole, for older phone builds and the inline frame. An edit that
   leaves the files alone sends no `attachments` key, and the server keeps the stored ones; one

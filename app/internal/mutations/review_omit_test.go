@@ -125,10 +125,20 @@ func TestAnEmailAttachmentIsReadAsStored(t *testing.T) {
 	}
 }
 
-// What a thread's message quotes can wait until it is opened: the read says it
-// is there, and nothing else about the thread or the draft is missing.
-func TestAReviewReadNamesTheThreadQuotesItLeavesOut(t *testing.T) {
-	srv := newAPIServer(t, newAPIFakeStore(omitTestRequest()))
+// A thread's closed messages can wait until they are opened. The read says which
+// it left out, and keeps every row, what the page opens by itself, and the draft.
+func TestAReviewReadNamesTheThreadBodiesItLeavesOut(t *testing.T) {
+	const quoting = `<p>Yes</p><div class="gmail_quote">Hi, quoted</div>`
+	request := omitTestRequest()
+	request.Mutations[0].Preview["reply_threads"] = []any{map[string]any{"thread_id": "t1", "messages": []any{
+		map[string]any{"message_id": "a", "snippet": "Yes", "body_html": quoting, "body_text": "Yes"},
+		map[string]any{"message_id": "b", "snippet": "Only", "body_text": "Only text"},
+		map[string]any{"message_id": "c", "snippet": "Nothing more"},
+		map[string]any{"message_id": "d", "label_ids": []any{"UNREAD"}, "body_text": "New text"},
+		map[string]any{"snippet": "No id to read it by", "body_text": "Nameless"},
+		map[string]any{"message_id": "f", "snippet": "Yes", "body_html": quoting},
+	}}}
+	srv := newAPIServer(t, newAPIFakeStore(request))
 	read := func(target string) (email, preview map[string]any) {
 		t.Helper()
 		code, body := omitTestGET(t, srv, target)
@@ -143,41 +153,44 @@ func TestAReviewReadNamesTheThreadQuotesItLeavesOut(t *testing.T) {
 		return got.Request.Mutations[0].Email, got.Request.Mutations[0].Preview
 	}
 	whole, wholePreview := read("req-1")
-	lean, leanPreview := read("req-1?omit=thread_quotes")
+	lean, leanPreview := read("req-1?omit=thread_bodies")
 
-	messages := func(email map[string]any) []map[string]any {
-		return mapSliceFromAny(mapSliceFromAny(email["reply_threads"])[0]["messages"])
+	got := mapSliceFromAny(mapSliceFromAny(lean["reply_threads"])[0]["messages"])
+	want := []map[string]any{
+		{"message_id": "a", "snippet": "Yes", "body_omitted": true},
+		{"message_id": "b", "snippet": "Only", "body_omitted": true},
+		{"message_id": "c", "snippet": "Nothing more"},
+		{"message_id": "d", "label_ids": []any{"UNREAD"}, "body_text": "New text"},
+		{"snippet": "No id to read it by", "body_text": "Nameless"},
+		{"message_id": "f", "snippet": "Yes", "body_html": "<p>Yes</p>", "quoted_omitted": true},
 	}
-	want, got := messages(whole), messages(lean)
-	if want[2]["quoted_html"] != `<div class="gmail_quote">Hi, quoted</div>` || wholePreview["reply_threads"] == nil {
-		t.Fatalf("a read without omit lost a quote: %v", want[2])
-	}
-	for _, message := range want {
-		delete(message, "quoted_html")
-	}
-	want[2]["quoted_omitted"] = true // the others quote nothing
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("thread = %v\nwant %v", got, want)
 	}
 	if !reflect.DeepEqual(lean["message"], whole["message"]) || !reflect.DeepEqual(lean["variants"], whole["variants"]) {
 		t.Error("the draft, with what it quotes, is not whole")
 	}
-	// The preview's copy of the thread still has every quote in it.
-	if _, ok := leanPreview["reply_threads"]; ok || !reflect.DeepEqual(leanPreview["email"], wholePreview["email"]) {
+	// The preview's copy of the thread still has every message in it.
+	if _, ok := leanPreview["reply_threads"]; ok || wholePreview["reply_threads"] == nil || !reflect.DeepEqual(leanPreview["email"], wholePreview["email"]) {
 		t.Errorf("preview = %v", leanPreview)
 	}
 }
 
-func TestAThreadQuoteIsReadByItsMessage(t *testing.T) {
+func TestAThreadMessageIsReadWhole(t *testing.T) {
 	srv := newAPIServer(t, newAPIFakeStore(omitTestRequest()))
-	code, body := omitTestGET(t, srv, "req-1/mutations/one/thread-quote?thread=t1&message=c")
-	var got map[string]string
-	if err := json.Unmarshal([]byte(body), &got); err != nil || code != http.StatusOK || got["quoted_html"] != `<div class="gmail_quote">Hi, quoted</div>` {
-		t.Fatalf("%d %s", code, body)
+	for id, want := range map[string]map[string]any{
+		"b": {"body_text": "Only text"},
+		"c": {"body_html": "<p>Yes</p>", "body_text": "Yes", "quoted_html": `<div class="gmail_quote">Hi, quoted</div>`},
+	} {
+		code, body := omitTestGET(t, srv, "req-1/mutations/one/thread-message?thread=t1&message="+id)
+		var got struct{ Message map[string]any }
+		if err := json.Unmarshal([]byte(body), &got); err != nil || code != http.StatusOK || !reflect.DeepEqual(got.Message, want) {
+			t.Errorf("%s: %d %s", id, code, body)
+		}
 	}
 	for _, target := range []string{
-		"one/thread-quote", "one/thread-quote?thread=t1&message=a", "one/thread-quote?thread=t1&message=missing",
-		"one/thread-quote?thread=t2&message=c", "two/thread-quote?thread=t1&message=c", "missing/thread-quote?thread=t1&message=c",
+		"one/thread-message", "one/thread-message?thread=t1&message=missing", "one/thread-message?thread=t2&message=c",
+		"two/thread-message?thread=t1&message=c", "missing/thread-message?thread=t1&message=c",
 	} {
 		if code, body := omitTestGET(t, srv, "req-1/mutations/"+target); code != http.StatusNotFound {
 			t.Errorf("%s: %d %s, want 404", target, code, body)
