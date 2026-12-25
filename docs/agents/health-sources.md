@@ -339,11 +339,10 @@ warehouse, exactly like the ChatGPT session:
 Persisting the rotation slides the 30-day window forward, so this source is hands-off
 indefinitely: unlike ChatGPT's 10-day token, nothing here expires on a fixed clock while
 the sync keeps running. The refresh goes to
-`POST /auth-service/v2/whoop/refresh` with the **refresh** token in the `Authorization`
-header and an **empty body** — sending it as `{"refresh_token": ...}` returns 401, which is
-what makes every published recipe fail. Rotations are persisted under the same advisory
-lock the public WHOOP credential uses; three production incidents came from treating a
-rotating credential casually.
+`POST /auth-service/v3/whoop/` as an AWS Cognito `InitiateAuth` call, the one WHOOP's web
+login library makes ([request shape](../whoop-private-api.md)). Rotations are persisted
+under the same advisory lock the public WHOOP credential uses; three production incidents
+came from treating a rotating credential casually.
 
 When the refresh window does lapse, `ops.whoop_private_sync_state` goes `action_required`
 and `/pipelines` shows it. Repair it from the Mac whose Chrome holds the whoop.com login:

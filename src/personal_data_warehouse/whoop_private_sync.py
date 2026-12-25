@@ -65,6 +65,7 @@ from personal_data_warehouse.whoop_private_healthspan import (
     parse_healthspan,
 )
 from personal_data_warehouse.whoop_private_api import (
+    REFRESH_PATH,
     WhoopPrivateApiError,
     WhoopPrivateAuthError,
     WhoopPrivateClient,
@@ -250,6 +251,17 @@ def whoop_private_credential_sha256(refresh_token: str) -> str:
     return hashlib.sha256(refresh_token.encode("utf-8")).hexdigest()
 
 
+def whoop_private_rejection_fingerprint(refresh_token: str) -> str:
+    """The session together with the refresh endpoint it was offered to.
+
+    A session one endpoint rejected was never offered to another, so changing
+    ``REFRESH_PATH`` gives a rejected session one more try.
+    """
+    if not refresh_token:
+        return ""
+    return hashlib.sha256(f"{REFRESH_PATH}\n{refresh_token}".encode()).hexdigest()
+
+
 def whoop_private_reauthorization_skip_reason(
     state_by_key: Mapping[tuple[str, str], Mapping[str, Any]],
     *,
@@ -264,7 +276,7 @@ def whoop_private_reauthorization_skip_reason(
     self-clearing: a newly published session differs and is tried on the very
     next tick.
     """
-    fingerprint = whoop_private_credential_sha256(refresh_token)
+    fingerprint = whoop_private_rejection_fingerprint(refresh_token)
     if not fingerprint:
         return None
     states = [state_by_key.get((account, collection)) for collection in WHOOP_PRIVATE_COLLECTIONS]
@@ -958,7 +970,7 @@ class WhoopPrivateSyncRunner:
             # green and let /pipelines carry the attention.
             return [self._skipped(account, reason)]
 
-        self._credential_sha256 = whoop_private_credential_sha256(session.refresh_token)
+        self._credential_sha256 = whoop_private_rejection_fingerprint(session.refresh_token)
         if session.refresh_token_expired(now=synced_at):
             reason = (
                 f"the WHOOP private refresh token for {account} expired on "
@@ -2157,7 +2169,7 @@ class WhoopPrivateSyncRunner:
                 updated_at=self._now(),
             )
             held["refresh_token"] = rotated.refresh_token
-            self._credential_sha256 = whoop_private_credential_sha256(rotated.refresh_token)
+            self._credential_sha256 = whoop_private_rejection_fingerprint(rotated.refresh_token)
 
         kwargs: dict[str, Any] = {}
         if self._http_factory is not None:

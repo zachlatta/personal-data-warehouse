@@ -10,6 +10,7 @@ those.
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
+import hashlib
 
 import pytest
 
@@ -45,8 +46,8 @@ from personal_data_warehouse.whoop_private_sync import (
     sleep_to_row,
     sports_to_rows,
     whoop_private_collection_signature,
-    whoop_private_credential_sha256,
     whoop_private_reauthorization_skip_reason,
+    whoop_private_rejection_fingerprint,
     workout_to_row,
 )
 
@@ -1326,7 +1327,7 @@ def test_a_rejected_session_records_action_required_once_and_is_then_skippable(m
 
     assert {row["collection"] for row in warehouse.state_rows} == set(WHOOP_PRIVATE_COLLECTIONS)
     assert {row["status"] for row in warehouse.state_rows} == {WHOOP_PRIVATE_STATUS_ACTION_REQUIRED}
-    fingerprint = whoop_private_credential_sha256("refresh-1")
+    fingerprint = whoop_private_rejection_fingerprint("refresh-1")
     assert {row["credential_sha256"] for row in warehouse.state_rows} == {fingerprint}
     assert any("publish-session" in warning for warning in logger.warnings)
 
@@ -1341,6 +1342,64 @@ def test_a_rejected_session_records_action_required_once_and_is_then_skippable(m
     assert whoop_private_reauthorization_skip_reason(
         recorded, account=ACCOUNT, refresh_token="a-freshly-published-token"
     ) is None
+
+
+def test_a_session_the_old_refresh_endpoint_rejected_is_tried_once_on_the_new_one(monkeypatch) -> None:
+    """A rejection counts only for the refresh endpoint that gave it.
+
+    Rows written while the sync refreshed through v2 hold the bare token hash.
+    That session was never offered to v3, so it gets one request there; when v3
+    refuses it too, the next runs send nothing.
+    """
+
+    class RejectingHttp:
+        def __init__(self):
+            self.urls = []
+
+        def request(self, method, url, **_kwargs):
+            self.urls.append(url)
+
+            class Response:
+                status_code = 400
+                headers: dict = {}
+
+                @staticmethod
+                def json():
+                    return {"__type": "NotAuthorizedException", "message": "Invalid Refresh Token"}
+
+            return Response()
+
+    state = {
+        (ACCOUNT, collection): {
+            "status": WHOOP_PRIVATE_STATUS_ACTION_REQUIRED,
+            "credential_sha256": hashlib.sha256(b"refresh-1").hexdigest(),
+        }
+        for collection in WHOOP_PRIVATE_COLLECTIONS
+    }
+    warehouse = FakeWhoopPrivateWarehouse(
+        state=state, session=_session_row(access_expires_at=NOW - timedelta(hours=1))
+    )
+    http = RejectingHttp()
+
+    def run():
+        WhoopPrivateSyncRunner(
+            settings=_settings(monkeypatch),
+            warehouse=warehouse,
+            logger=NullLogger(),
+            now=lambda: NOW,
+            http_factory=lambda: http,
+        ).sync_all()
+
+    with pytest.raises(WhoopPrivateActionRequiredError, match="NotAuthorizedException: Invalid Refresh Token"):
+        run()
+    assert http.urls == ["https://api.prod.whoop.com/auth-service/v3/whoop/"]
+    assert all("Invalid Refresh Token" in row["error"] for row in warehouse.state_rows)
+
+    warehouse.state = {(row["account"], row["collection"]): row for row in warehouse.state_rows}
+    for _ in range(2):
+        with pytest.raises(WhoopPrivateActionRequiredError, match="skipping repeated API calls"):
+            run()
+    assert len(http.urls) == 1
 
 
 def test_rate_limiting_ends_the_run_cleanly_instead_of_hammering(monkeypatch) -> None:
@@ -1409,10 +1468,11 @@ def test_session_rotation_is_persisted_so_the_thirty_day_window_slides(monkeypat
                 @staticmethod
                 def json():
                     return {
-                        "access_token": "access-2",
-                        "access_token_expires_in": 86_400,
-                        "refresh_token": "refresh-2",
-                        "refresh_token_expires_in": 2_592_000,
+                        "AuthenticationResult": {
+                            "AccessToken": "access-2",
+                            "ExpiresIn": 86_400,
+                            "RefreshToken": "refresh-2",
+                        }
                     }
 
             return Response()

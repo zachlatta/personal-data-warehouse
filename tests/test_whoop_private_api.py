@@ -7,6 +7,7 @@ broken state. Each such test says which discovery it protects.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 import json
@@ -15,6 +16,7 @@ import pytest
 
 from personal_data_warehouse.whoop_private_api import (
     WHOOP_PRIVATE_VALID_STEPS,
+    WHOOP_WEB_CLIENT_ID,
     WhoopPrivateApiError,
     WhoopPrivateAuthError,
     WhoopPrivateClient,
@@ -74,28 +76,38 @@ def make_client(responses: list[FakeResponse], **kwargs: Any) -> tuple[WhoopPriv
 
 
 REFRESH_PAYLOAD = {
-    "access_token": "access-2",
-    "access_token_expires_in": 86_400,
-    "refresh_token": "refresh-2",
-    "refresh_token_expires_in": 2_592_000,
+    "AuthenticationResult": {
+        "AccessToken": "access-2",
+        "ExpiresIn": 86_400,
+        "RefreshToken": "refresh-2",
+        "TokenType": "Bearer",
+    },
+    "ChallengeParameters": {},
 }
 
 
-def test_refresh_sends_the_refresh_token_as_the_bearer_with_an_empty_body() -> None:
-    """The discovery that made unattended sync possible.
+def test_refresh_sends_the_request_whoops_own_web_login_sends() -> None:
+    """Cognito's InitiateAuth, through WHOOP's v3 proxy.
 
-    Passing the refresh token in the body (the obvious shape) returns 401. It
-    must go in the Authorization header, and the body must be empty.
+    The trailing slash is what the web login library puts on the wire, and the
+    content type is Cognito's own, not application/json.
     """
     client, http = make_client([FakeResponse(200, REFRESH_PAYLOAD)])
 
     client.refresh()
 
-    call = http.calls[0]
+    [call] = http.calls
     assert call["method"] == "POST"
-    assert call["url"].endswith("/auth-service/v2/whoop/refresh")
-    assert call["headers"]["authorization"] == "bearer refresh-1"
-    assert call["json"] == {}
+    assert call["url"] == "https://api.prod.whoop.com/auth-service/v3/whoop/"
+    assert call["headers"] == {
+        "content-type": "application/x-amz-json-1.1",
+        "x-amz-target": "AWSCognitoIdentityProviderService.InitiateAuth",
+    }
+    assert json.loads(call["data"]) == {
+        "AuthFlow": "REFRESH_TOKEN_AUTH",
+        "AuthParameters": {"REFRESH_TOKEN": "refresh-1"},
+        "ClientId": WHOOP_WEB_CLIENT_ID,
+    }
 
 
 def test_refresh_returns_a_rotated_session_with_both_expiries() -> None:
@@ -108,6 +120,76 @@ def test_refresh_returns_a_rotated_session_with_both_expiries() -> None:
     assert rotated.access_expires_at == NOW + timedelta(seconds=86_400)
     assert rotated.refresh_expires_at == NOW + timedelta(seconds=2_592_000)
     assert client.session == rotated
+
+
+def test_refresh_keeps_the_refresh_token_and_its_expiry_when_whoop_returns_no_new_one() -> None:
+    """Cognito leaves RefreshToken out while the old one stays valid, on its old clock."""
+    result = {"AccessToken": "access-2", "ExpiresIn": 3_600}
+    session = replace(make_session(), refresh_expires_at=NOW + timedelta(days=9))
+    client, _ = make_client([FakeResponse(200, {"AuthenticationResult": result})], session=session)
+
+    rotated = client.refresh()
+
+    assert rotated.access_token == "access-2"
+    assert rotated.access_expires_at == NOW + timedelta(seconds=3_600)
+    assert rotated.refresh_token == "refresh-1"
+    assert rotated.refresh_expires_at == NOW + timedelta(days=9)
+
+
+def test_a_refresh_answer_without_tokens_is_an_error_and_keeps_the_session() -> None:
+    client, _ = make_client([FakeResponse(200, {"ChallengeName": "SMS_MFA"})])
+
+    with pytest.raises(WhoopPrivateApiError, match="AuthenticationResult"):
+        client.refresh()
+    assert client.session == make_session()
+
+
+@pytest.mark.parametrize(
+    ("payload", "headers"),
+    [
+        ({"__type": "NotAuthorizedException", "message": "Refresh Token has expired"}, None),
+        (
+            {"__type": "com.amazonaws.cognitoidentityprovider#NotAuthorizedException", "Message": "Refresh Token has expired"},
+            None,
+        ),
+        ({"message": "Refresh Token has expired"}, {"x-amzn-ErrorType": "NotAuthorizedException:"}),
+    ],
+)
+def test_a_rejected_refresh_says_why_whoop_refused(payload, headers) -> None:
+    client, _ = make_client([FakeResponse(400, payload, headers=headers)])
+
+    with pytest.raises(WhoopPrivateAuthError, match=r"HTTP 400, NotAuthorizedException: Refresh Token has expired"):
+        client.refresh()
+
+
+@pytest.mark.parametrize("status", [400, 500])
+def test_a_refresh_error_never_carries_a_token(status) -> None:
+    unknown_token = "eyJ" + "a1B2-_" * 20
+    client, _ = make_client(
+        [FakeResponse(status, {"__type": "refresh-1", "message": f"bad refresh-1 access-1 {unknown_token} given"})]
+    )
+
+    with pytest.raises(WhoopPrivateApiError) as excinfo:
+        client.refresh()
+
+    text = str(excinfo.value)
+    assert "bad [redacted] [redacted] [redacted] given" in text
+    assert not any(secret in text for secret in ("refresh-1", "access-1", unknown_token))
+
+
+def test_a_rejection_without_a_readable_reason_is_still_an_auth_error() -> None:
+    for payload in (None, ["nope"], {"message": {"nested": 1}}):
+        client, _ = make_client([FakeResponse(401, payload)])
+        with pytest.raises(WhoopPrivateAuthError, match="HTTP 401, no reason given"):
+            client.refresh()
+
+
+def test_a_throttled_refresh_is_not_a_dead_session() -> None:
+    """Cognito throttles with HTTP 400, the status it also rejects a token with."""
+    client, _ = make_client([FakeResponse(400, {"__type": "TooManyRequestsException", "message": "Rate exceeded"})])
+
+    with pytest.raises(WhoopPrivateRateLimitedError):
+        client.refresh()
 
 
 def test_a_rejected_refresh_is_an_auth_error_needing_a_new_browser_login() -> None:
@@ -134,7 +216,7 @@ def test_an_expired_access_token_refreshes_once_and_retries() -> None:
     )
 
     assert client.get_json("/users-service/v2/bootstrap/") == {"ok": True}
-    assert [c["url"].rsplit("/", 1)[-1] for c in http.calls][1] == "refresh"
+    assert http.calls[1]["url"].endswith("/auth-service/v3/whoop/")
     assert http.calls[2]["headers"]["authorization"] == "bearer access-2"
 
 
@@ -155,7 +237,7 @@ def test_a_near_expiry_token_refreshes_before_the_call_rather_than_after_a_401()
 
     client.get_json("/users-service/v2/bootstrap/")
 
-    assert http.calls[0]["url"].endswith("/auth-service/v2/whoop/refresh")
+    assert http.calls[0]["url"].endswith("/auth-service/v3/whoop/")
 
 
 def test_rate_limiting_surfaces_retry_after() -> None:
