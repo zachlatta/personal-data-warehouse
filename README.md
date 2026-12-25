@@ -627,7 +627,9 @@ adapters (`github_commit`, `github_issue`, `github_comment`, `github_event`) and
 scope `github`. The Dagster `github_sync` poller runs every 15 minutes: the
 `/users/<login>/events` feed, incremental search (`updated:>=` / `committer-date:>=`), a backfill
 of the same searches walked newest to oldest in date windows that stay under GitHub's
-1,000-result cap, then the comment threads of every issue that moved.
+1,000-result cap, then the comment threads of every issue that moved. Commits that become
+visible late are found by reading the last five days again daily and the whole commit history
+again every 30 days.
 
 Configure `GITHUB_ACCOUNT` (the login) on the Dagster deployment and one credential:
 `GITHUB_SOURCE_TOKENS` (comma-separated read-only tokens; a fine-grained token sees one owner's

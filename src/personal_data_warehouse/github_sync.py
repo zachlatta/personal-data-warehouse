@@ -299,6 +299,8 @@ class GitHubSyncRunner:
         return "; ".join(parts)
 
     def _mark_scope(self, scope: str, status: str, error: str) -> None:
+        # Not the recent sweep's row: it is saved only when a sweep is due, so
+        # the mark would outlive the repaired credential by up to a day.
         for stream in ("events", *(s.name for s in STREAMS)):
             self._save(stream, scope, status=status, error=error)
 
@@ -395,7 +397,7 @@ class GitHubSyncRunner:
             **given_up,
         )
 
-    # --- stage 3: backfill search -----------------------------------------------
+    # --- stages 3 and 4: recent sweep and backfill search -------------------------
 
     def _backfill(self, client: GitHubClient, stream: SearchStream) -> None:
         row = self._row(stream.name, client.scope)
@@ -538,7 +540,7 @@ class GitHubSyncRunner:
         self._summary.issues += len(rows)
         return {(r["issue_id"],) for r in rows}
 
-    # --- stage 4: threads ------------------------------------------------------------
+    # --- stage 5: threads ------------------------------------------------------------
 
     def _sync_threads(self) -> None:
         clients = [c for c in self._clients if c.scope not in self._stopped]
