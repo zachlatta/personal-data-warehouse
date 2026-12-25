@@ -25,6 +25,7 @@ from personal_data_warehouse.agent_runner import (
     agent_run_event_rows,
     agent_run_row,
     agent_run_tool_call_rows,
+    logged_output_is_masked,
 )
 from personal_data_warehouse.credential_redaction import TAX_ID_MARKER
 
@@ -207,3 +208,51 @@ def test_ordinary_numbers_stay_in_the_log(plain: str) -> None:
     assert plain in agent_run_event_rows(result)[0]["event_json"]
     (call,) = agent_run_tool_call_rows(result)
     assert plain in call["arguments_json"] and plain in call["result_json"]
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_a_number_json_cannot_hold_keeps_the_log_valid_and_masked(value: float, plain: str) -> None:
+    payload = {"type": "mcp_tool_call", "tool_name": "query", "ssn": int(plain), "x": [value],
+               "arguments": {"ssn": int(plain), "x": value}, "result": {"ssn": int(plain), "x": value}}
+    result = _result(output=payload, stdout=[payload])
+
+    def strict(stored: str) -> dict:
+        assert plain not in stored
+        return json.loads(stored, parse_constant=lambda name: pytest.fail(f"{name} is not JSON"))
+
+    final = strict(agent_run_row(result)["final_output_json"])
+    assert final["ssn"] == TAX_ID_MARKER and final["x"] == [str(value)]
+    (event,) = agent_run_event_rows(result)
+    assert strict(event["event_json"])["arguments"] == {"ssn": TAX_ID_MARKER, "x": str(value)}
+    (call,) = agent_run_tool_call_rows(result)
+    assert strict(call["arguments_json"]) == strict(call["result_json"]) == {"ssn": TAX_ID_MARKER, "x": str(value)}
+    assert result.final_output_json is payload
+
+
+def test_masking_that_fails_withholds_the_log_instead_of_failing_the_run(monkeypatch, plain: str) -> None:
+    def broken(_value: str) -> str:
+        raise RecursionError
+
+    monkeypatch.setattr("personal_data_warehouse.agent_runner.redact_credentials", broken)
+    result = _result(output={"ssn": plain}, error=f"SSN {plain}", stdout=[
+        {"type": "mcp_tool_call", "tool_name": "query", "arguments": {"ssn": plain}, "error": f"SSN {plain}"}])
+
+    rows = [agent_run_row(result), *agent_run_event_rows(result), *agent_run_tool_call_rows(result)]
+
+    assert plain not in json.dumps(rows, default=str)
+    for row in rows:
+        for column in ("final_output_json", "event_json", "arguments_json", "result_json"):
+            json.loads(row.get(column, "{}"))
+    assert logged_output_is_masked(rows[0]["final_output_json"])
+
+
+@pytest.mark.parametrize("depth", [400, 1_200, 3_000])
+def test_json_nested_too_deeply_for_the_masker_stays_valid(depth: int, plain: str) -> None:
+    nested: dict = {"ssn": int(plain)}
+    for _ in range(depth):
+        nested = {"n": nested}
+    result = _result(output=nested, stdout=[{"type": "note", "n": nested}])
+
+    for stored in (agent_run_row(result)["final_output_json"], agent_run_event_rows(result)[0]["event_json"]):
+        assert plain not in stored
+        assert isinstance(json.loads(stored), dict)
