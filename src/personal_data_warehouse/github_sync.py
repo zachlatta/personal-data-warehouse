@@ -12,7 +12,11 @@ One run, in order, under a shared request/time budget:
    is short of GitHub's count, or timed out, holds the watermark so the next
    run reads it again; after ``MAX_INCREMENTAL_SHORT_READS`` runs the stream
    moves on and the shortfall is recorded with the history walk's.
-3. **Backfill search** per credential and stream: the same search walked
+3. **Recent sweep** (commits only), once a day: the last
+   ``RECENT_LOOKBACK`` of ``committer-date:`` through the walk below. A commit
+   pushed hours or days after it was made is older than the watermark, so the
+   incremental search never sees it. The sweep has a state row of its own.
+4. **Backfill search** per credential and stream: the same search walked
    newest to oldest in ``created:`` (commits: ``author-date:``) windows that
    halve until GitHub's 1,000-result cap holds and double again when they
    come back thin. A window is done when it holds as many distinct rows as
@@ -20,9 +24,11 @@ One run, in order, under a shared request/time budget:
    split, a limited number of times, and then recorded as short, which keeps
    the stream ``partial`` on ``/pipelines``. The cursor is persisted after
    every window, so a run cut short resumes where it stopped; it ends at the
-   floor (GitHub's launch). Raising a stream's ``walk_version`` walks its
-   history once more, for rows that became visible after the last walk.
-4. **Threads**: every archived issue whose comment walk is unread, or older
+   floor (GitHub's launch). Commits are walked again ``HISTORY_REPEAT`` after
+   the last walk ended, for copies of repositories published with old dates;
+   until the new walk ends, the last one's result (complete, or short by so
+   many) stands. Raising a stream's ``walk_version`` walks it again at once.
+5. **Threads**: every archived issue whose comment walk is unread, or older
    than the issue's ``updated_at``, has its comments (and, for a PR, its
    reviews and review comments) read, by anyone. That is what puts other
    people's replies to Zach's PRs on the timeline.
@@ -76,6 +82,15 @@ MAX_SPAN = timedelta(days=4 * 365)
 THIN_WINDOW = 300
 #: Reads of one stretch of history before its shortfall is recorded instead.
 MAX_WINDOW_READS = 4
+#: How often the last days of commits are read again, start to start. With the
+#: poll interval on top this stays under a day.
+RECENT_REPEAT = timedelta(hours=23)
+#: A commit may become visible three days after its committer date, and just
+#: after a sweep passed it, so the next one must reach back four; the fifth
+#: day covers runs that did not happen.
+RECENT_LOOKBACK = timedelta(days=5)
+#: From the end of one walk of the whole commit history to the next one's start.
+HISTORY_REPEAT = timedelta(days=30)
 INCREMENTAL_OVERLAP = timedelta(hours=1)
 INITIAL_INCREMENTAL_LOOKBACK = timedelta(days=2)
 #: Runs in a row (a day of them) that a short search may hold the watermark.
@@ -93,8 +108,12 @@ class SearchStream:
     query: str  # formatted with {account}
     created_qualifier: str
     updated_qualifier: str
-    #: Raise to walk this stream's whole history once more.
+    #: Raise to walk this stream's whole history again at once.
     walk_version: int = 0
+    #: Walk again this long after the last walk ended; None: never.
+    repeat_after: timedelta | None = None
+    #: Walk back only this far, timing ``repeat_after`` from the walk's start.
+    lookback: timedelta | None = None
 
     def render(self, account: str) -> str:
         return self.query.format(account=account)
@@ -105,9 +124,18 @@ STREAMS: tuple[SearchStream, ...] = (
     SearchStream("issues_involved", "issues", "involves:{account} is:issue", "created", "updated"),
     SearchStream("prs_involved", "issues", "involves:{account} is:pr", "created", "updated"),
     SearchStream("prs_reviewed", "issues", "reviewed-by:{account} is:pr", "created", "updated"),
-    # 1: a commit pushed or published long after its date is older than the
-    # incremental watermark, so only another walk finds it.
-    SearchStream("commits_authored", "commits", "author:{account}", "author-date", "committer-date", walk_version=1),
+    # 1: the first walk predates the check against GitHub's count.
+    SearchStream(
+        "commits_authored", "commits", "author:{account}", "author-date", "committer-date",
+        walk_version=1, repeat_after=HISTORY_REPEAT,
+    ),
+)
+
+#: The daily sweep. By committer date, which is what lateness is measured from:
+#: a rebased commit keeps an author date of long ago.
+RECENT_COMMITS = SearchStream(
+    "commits_recent", "commits", "author:{account}", "committer-date", "committer-date",
+    repeat_after=RECENT_REPEAT, lookback=RECENT_LOOKBACK,
 )
 
 
@@ -174,7 +202,7 @@ class GitHubSyncRunner:
                 for stream in STREAMS:
                     self._guarded(client, stream.name, lambda c=client, s=stream: self._incremental(c, s))
             for client in self._clients:
-                for stream in STREAMS:
+                for stream in (RECENT_COMMITS, *STREAMS):
                     self._guarded(client, stream.name, lambda c=client, s=stream: self._backfill(c, s))
             self._sync_threads()
         except GitHubBudgetExhausted as exc:
@@ -217,11 +245,14 @@ class GitHubSyncRunner:
                 "last_success_at": EPOCH,
                 "backfill_cursor_at": EPOCH,
                 "backfill_span_seconds": 0,
+                "backfill_started_at": EPOCH,
                 "backfill_completed_at": EPOCH,
                 "backfill_window_reads": 0,
                 "backfill_version": 0,
                 "backfill_short_windows": 0,
                 "backfill_missing_items": 0,
+                "backfill_walk_short_windows": 0,
+                "backfill_walk_missing_items": 0,
                 "incremental_watermark_at": EPOCH,
                 "incremental_short_reads": 0,
                 "incremental_missing_items": 0,
@@ -254,11 +285,16 @@ class GitHubSyncRunner:
                 f"{stream} new items: {reads} search{'' if reads == 1 else 'es'} in a row short of GitHub's count, "
                 f"{int(row.get('incremental_missing_items') or 0)} rows missing"
             )
-        # Outlives the clean runs after the walk, until the next walk.
-        if windows := int(row.get("backfill_short_windows") or 0):
+        # Outlives the clean runs after the walk, until the next walk ends. A
+        # first walk has no earlier result to stand, so it shows its own.
+        windows, missing = int(row.get("backfill_short_windows") or 0), int(row.get("backfill_missing_items") or 0)
+        if not windows and (row.get("backfill_completed_at") or EPOCH) <= EPOCH:
+            windows = int(row.get("backfill_walk_short_windows") or 0)
+            missing = int(row.get("backfill_walk_missing_items") or 0)
+        if windows:
             parts.append(
                 f"{stream} history: {windows} window{'' if windows == 1 else 's'} short of GitHub's count, "
-                f"{int(row.get('backfill_missing_items') or 0)} rows missing"
+                f"{missing} rows missing"
             )
         return "; ".join(parts)
 
@@ -336,9 +372,16 @@ class GitHubSyncRunner:
                 "GitHub %s@%s is short of new items since %s after %d runs: %d of %d results",
                 stream.name, client.scope, iso(watermark), short_reads, len(found), total,
             )
+            # A walk under way began before these rows, so its end must not
+            # clear them: they go on its count too. The next walk zeroes it.
             given_up = {
-                "backfill_short_windows": int(row.get("backfill_short_windows") or 0) + 1,
-                "backfill_missing_items": int(row.get("backfill_missing_items") or 0) + missing,
+                column: int(row.get(column) or 0) + more
+                for column, more in (
+                    ("backfill_short_windows", 1),
+                    ("backfill_missing_items", missing),
+                    ("backfill_walk_short_windows", 1),
+                    ("backfill_walk_missing_items", missing),
+                )
             }
             short_reads = missing = 0
         self._save(
@@ -358,29 +401,36 @@ class GitHubSyncRunner:
         row = self._row(stream.name, client.scope)
         key = f"{stream.name}@{client.scope}"
         if int(row.get("backfill_version") or 0) < stream.walk_version:
-            row.update(
-                backfill_version=stream.walk_version,
-                backfill_cursor_at=EPOCH,
-                backfill_span_seconds=0,
-                backfill_completed_at=EPOCH,
-                backfill_window_reads=0,
-                backfill_short_windows=0,
-                backfill_missing_items=0,
-            )
-        if (row.get("backfill_completed_at") or EPOCH) > EPOCH:
-            self._summary.backfill_complete[key] = not row.get("backfill_short_windows")
-            return
-        self._summary.backfill_complete[key] = False
+            row.update(backfill_version=stream.walk_version, backfill_cursor_at=EPOCH, backfill_completed_at=EPOCH)
+        completed = row.get("backfill_completed_at") or EPOCH
+        if stream.lookback is None:
+            # A repeat walk does not make a complete history incomplete.
+            self._summary.backfill_complete[key] = completed > EPOCH and not row.get("backfill_short_windows")
         cursor = row.get("backfill_cursor_at") or EPOCH
-        if cursor <= EPOCH:
-            cursor = self._run_start
+        started = row.get("backfill_started_at") or EPOCH
+        floor = self._walk_floor(stream, started)
+        if cursor <= max(floor, EPOCH):
+            # No walk under way: begin one if it is the first, or due.
+            since = completed if stream.lookback is None else started
+            if completed > EPOCH and (stream.repeat_after is None or self._run_start - since < stream.repeat_after):
+                return
+            cursor = started = self._run_start
+            floor = self._walk_floor(stream, started)
+            row.update(
+                backfill_cursor_at=cursor,
+                backfill_span_seconds=int(min(INITIAL_SPAN, cursor - floor).total_seconds()),
+                backfill_started_at=started,
+                backfill_window_reads=0,
+                backfill_walk_short_windows=0,
+                backfill_walk_missing_items=0,
+            )
         span = timedelta(seconds=int(row.get("backfill_span_seconds") or 0)) or INITIAL_SPAN
         base_query = stream.render(self._account)
         reads = int(row.get("backfill_window_reads") or 0)
         found: set[tuple[Any, ...]] = set()
         limit = PER_PAGE if reads else SEARCH_RESULT_CAP
-        while cursor > BACKFILL_FLOOR and self._budget.fraction_left() > self._thread_reserve:
-            start = max(BACKFILL_FLOOR, cursor - span)
+        while cursor > floor and self._budget.fraction_left() > self._thread_reserve:
+            start = max(floor, cursor - span)
             end = cursor - timedelta(seconds=1)
             query = f"{base_query} {stream.created_qualifier}:{iso(start)}..{iso(end)}"
             # A repeat read asks for the other sort order: another page edge
@@ -424,20 +474,29 @@ class GitHubSyncRunner:
             cursor = start
             if total < THIN_WINDOW:
                 span = min(span * 2, MAX_SPAN)
-            done = cursor <= BACKFILL_FLOOR
+            done = cursor <= floor
+            short_windows = int(row.get("backfill_walk_short_windows") or 0) + int(short)
+            missing_items = int(row.get("backfill_walk_missing_items") or 0) + missing
+            # Only a finished walk replaces what the last one reported.
+            finished = {
+                "backfill_completed_at": self._now(),
+                "backfill_short_windows": short_windows,
+                "backfill_missing_items": missing_items,
+            }
             self._save(
                 stream.name,
                 client.scope,
                 backfill_cursor_at=cursor,
                 backfill_span_seconds=int(span.total_seconds()),
                 backfill_window_reads=0,
-                backfill_completed_at=self._now() if done else EPOCH,
-                backfill_short_windows=int(row.get("backfill_short_windows") or 0) + int(short),
-                backfill_missing_items=int(row.get("backfill_missing_items") or 0) + missing,
+                backfill_walk_short_windows=short_windows,
+                backfill_walk_missing_items=missing_items,
                 items_seen=int(row.get("items_seen") or 0) + seen,
+                **(finished if done else {}),
             )
             if done:
-                self._summary.backfill_complete[key] = not row["backfill_short_windows"]
+                if stream.lookback is None:
+                    self._summary.backfill_complete[key] = not short_windows
                 return
         # Out of this run's share: the next one goes on splitting and reading
         # this window, or a window costlier than a run would never be passed.
@@ -448,6 +507,10 @@ class GitHubSyncRunner:
             backfill_span_seconds=int(span.total_seconds()),
             backfill_window_reads=reads,
         )
+
+    @staticmethod
+    def _walk_floor(stream: SearchStream, started: datetime) -> datetime:
+        return BACKFILL_FLOOR if stream.lookback is None else started - stream.lookback
 
     # --- storage helpers ----------------------------------------------------------
 

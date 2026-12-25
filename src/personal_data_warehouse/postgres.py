@@ -4602,6 +4602,7 @@ TIMESTAMP_COLUMNS = {
     "thread_synced_at",
     "thread_updated_at",
     "backfill_cursor_at",
+    "backfill_started_at",
     "backfill_completed_at",
     "incremental_watermark_at",
     # WHOOP Advanced Labs: when the blood was drawn. WHOOP Coach: when the
@@ -5193,6 +5194,8 @@ INTEGER_COLUMNS = {
     "backfill_version",
     "backfill_short_windows",
     "backfill_missing_items",
+    "backfill_walk_short_windows",
+    "backfill_walk_missing_items",
     "incremental_short_reads",
     "incremental_missing_items",
     # ops.gmail_settings_sync_state: what the last snapshot held.
