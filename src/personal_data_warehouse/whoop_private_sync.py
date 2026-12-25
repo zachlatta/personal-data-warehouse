@@ -24,10 +24,11 @@ Four things in this module look arbitrary and are not:
   responses -- ``education_carousel``, ``design_items`` -- that WHOOP can
   restyle without notice. A typed column over one of those is a silent-breakage
   machine.
-* **The refresh token rotates on every refresh.** Persisting the rotation is
-  what slides the 30-day window forward and keeps the source hands-off; a
-  rejected session is recorded as ``action_required`` and then skipped, because
-  a */15 schedule turns one dead credential into ~96 red runs a day.
+* **A refresh may return a new refresh token.** It is persisted at once, but it
+  does not extend the login's original 30-day window. A rejected session is
+  recorded as ``action_required`` and then skipped, because a */15 schedule
+  turns one dead credential into ~96 red runs a day. The one early refresh of a
+  newly published login is the exception: a refusal there leaves the sync running.
 
 Nothing here logs, returns, or stores a token: the only credential identity
 that leaves this module is a SHA-256 fingerprint.
