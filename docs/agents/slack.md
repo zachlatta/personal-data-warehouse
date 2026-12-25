@@ -124,10 +124,14 @@ What keeps it from asking forever:
 - **A full read settles the counts it was made for.** Deleted replies and a stale
   `reply_count` leave a thread short however often it is read. The thread's state row keeps
   the parent's counts as of that read (`settled_reply_count`, `settled_latest_reply_ts`),
-  and the thread is offered again only when either one changes. `status = 'ok'` with a
+  and the thread is offered again only when either one changes, even if its `latest_reply` is
+  later than anything Slack returned (the newest reply was deleted). `status = 'ok'` with a
   cursor at the latest reply is *not* proof of completeness; `_thread_is_complete` is.
-- **A thread cut short by the budget resumes.** Its state is `running` with the newest
-  stored reply as cursor, and the next read passes that as `oldest`.
+- **A read starts after what is known to be stored**, by passing the cursor as `oldest`: a
+  read the budget cut short (`running`), and a thread read in full before that has grown
+  (`ok` with settled counts), so growth costs its new pages and not the whole thread. An
+  `ok` row without settled counts is read from page one. If the count rose by more than the
+  new replies, one is missing below the cursor and the thread is read in full once.
 - **A dead conversation costs one call**: the refusal is recorded on the conversation, and
   holds for as long as it is archived. A deleted parent is `gone`. A transient error is
   retried once in place, then left for the next walk so it cannot hold up older threads.
