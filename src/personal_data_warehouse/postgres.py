@@ -22009,7 +22009,7 @@ class PostgresWarehouse:
         # here it IS generic-vs-custom. Measured 2026-10-26 on production with
         # plan_cache_mode = force_generic_plan: the generic plan for the
         # timeline scan walks timeline_events_time_idx backwards and filters
-        # every row (a no-match needle hit the 60s timeout, 'Mt Foolery' took
+        # every row (a no-match needle hit the 60s timeout, 'Zorbin Hall' took
         # 25.7s), and the chunk-count probe became a Seq Scan over the whole
         # chunk heap. With the pattern as a literal, the planner can see its
         # trigrams and both use their trigram index. plpgsql switches a static
@@ -24028,7 +24028,7 @@ class PostgresWarehouse:
                             -- recent matching windows. Until 2026-09-30 this ran
                             -- search_text_exact over every chat event instead: a
                             -- trigram scan of the 45 GB timeline heap that took
-                            -- 1.6-11s ("Mt Foolery" 7.3s, an amount 10.7s, a
+                            -- 1.6-11s ("Zorbin Hall" 7.3s, an amount 10.7s, a
                             -- phone number 8.9s) and was the slowest leg of
                             -- every short hybrid search that touched a chat.
                             EXECUTE format($lit$

@@ -2523,7 +2523,7 @@ def _daily_valuations(
         if as_of is None or value is None:
             continue
         # Negative "valuations" are deltas, not asset values (an Edmunds
-        # appraisal's "total depreciation over five years: -11,330" both went
+        # appraisal's "total depreciation over five years: -12,345" both went
         # negative AND matched the totals heuristic). Assets are worth >= 0.
         if value < 0:
             continue

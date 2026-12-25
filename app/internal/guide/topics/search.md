@@ -9,9 +9,9 @@ functions below are the pieces an SQL-native workflow can call on its own.
 
 Measured on the labeled benchmark (68 cases, hybrid, depth 50): a bare identifier scores
 MRR 0.68 (hit@10 19/20), a term bag 0.42, a sentence-shaped question 0.29. Inside the
-term-bag stratum, **adding generic words to a distinctive anchor hurts** — "Mt Foolery" #1
-against "Mt Foolery cancelled postponed weather" absent from the top 50; "Sunbeam
-Marrakesh" #5 against "customs duty charged to receive package shirt Sunbeam" #41. The
+term-bag stratum, **adding generic words to a distinctive anchor hurts** — "Zorbin Hall" #1
+against "Zorbin Hall cancelled postponed weather" absent from the top 50; "Quorvel
+Tunic" #5 against "store credit issued for a returned shirt Quorvel" #41. The
 queries that miss are the ones with no name, number or identifier in them.
 
 So: anchor on a name, a product, an amount, an id or a subject-line phrase; search an

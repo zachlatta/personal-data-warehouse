@@ -77,16 +77,16 @@ const searchPhrasingHint = "This query reads like a sentence. Retrieval here is 
 // searchLongBagHint fires on a long query that carries no anchor at all -- no
 // capitalized name, no number, no identifier punctuation. Measured on the
 // labeled set 2026-08-27, adding generic words to a distinctive anchor HURTS:
-// "Mt Foolery" ranks #1 and "Woody Mt Foolery cancelled postponed weather" is
-// not in the top 50; "Sunbeam Marrakesh" #5 against "customs duty charged to
-// receive package shirt Sunbeam" #41. Each generic term dilutes both the BM25
+// "Zorbin Hall" ranks #1 and "Casey Zorbin Hall cancelled postponed weather" is
+// not in the top 50; "Quorvel Tunic" #5 against "store credit issued for
+// a returned shirt Quorvel" #41. Each generic term dilutes both the BM25
 // score and the embedding neighbourhood, and rank fusion then averages the
 // anchor away. The rule is deliberately crude (word count and a lexical anchor
 // test) for the same reason the sentence test is: the alternative is a model
 // call to classify a string.
 const searchLongBagHint = "This is a long query with no distinctive anchor (no name, id, number or " +
 	"identifier). Measured on the labeled benchmark, adding generic words to a distinctive term " +
-	"makes retrieval WORSE, not better: \"Mt Foolery\" ranks first while \"Woody Mt Foolery cancelled " +
+	"makes retrieval WORSE, not better: \"Zorbin Hall\" ranks first while \"Casey Zorbin Hall cancelled " +
 	"postponed weather\" is not in the top 50. If the results below miss, re-issue with the two to " +
 	"four most distinctive words the record itself would contain, and prefer several short " +
 	"searches over one long one."

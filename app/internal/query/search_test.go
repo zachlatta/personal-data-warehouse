@@ -881,7 +881,7 @@ func TestSearchResponseMarksAnInvalidPriorityScopeBeforeReturning(t *testing.T) 
 
 func TestSearchHintsOnALongUnanchoredTermBag(t *testing.T) {
 	// Measured on the labeled set 2026-08-27: adding generic words to a
-	// distinctive anchor hurts ("Mt Foolery" #1, "Woody Mt Foolery cancelled
+	// distinctive anchor hurts ("Zorbin Hall" #1, "Casey Zorbin Hall cancelled
 	// postponed weather" absent from the top 50). A long query with no name,
 	// number or identifier in it is the shape that loses, so it gets told to
 	// shorten -- and told what an anchor is.

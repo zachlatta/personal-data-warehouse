@@ -78,8 +78,8 @@ credential publishers exist only there.
 Search with the **fewest, most distinctive words the answering record would contain** — a
 name, an id, a product, an amount, a subject-line phrase — not the question. Measured on the labeled benchmark, a bare identifier
 scores MRR 0.68, a term bag 0.42, a question 0.29, and **adding generic words to
-a distinctive anchor hurts** ("Mt Foolery" ranks first; the same anchor inside
-"Mt Foolery cancelled postponed weather" is not in the top 50). Search an identifier alone. Prefer several short
+a distinctive anchor hurts** ("Zorbin Hall" ranks first; the same anchor inside
+"Zorbin Hall cancelled postponed weather" is not in the top 50). Search an identifier alone. Prefer several short
 searches over one long one. On a miss, drop words rather than add them; when the tool
 attaches a `hint`, act on it.
 
