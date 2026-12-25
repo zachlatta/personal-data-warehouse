@@ -24,8 +24,8 @@ var (
 )
 
 // InlineMutationReviewBundle returns the shared CSS and JS from the web SPA
-// (format.js, ui.js, mutation_view.js, mutation_messages.js, plus design tokens
-// and mutations.css) packaged for the inline review iframe
+// (format.js, ui.js, mutation_view.js, mutation_messages.js, review_form.js,
+// plus design tokens and mutations.css) packaged for the inline review iframe
 // (/mutation-review/inline/requests/<id>). Inlining the exact embedded SPA
 // modules under a per-request CSP nonce keeps a single source of truth without
 // requiring CORS module fetches from opaque-origin sandboxed iframes.
@@ -42,6 +42,7 @@ func buildInlineMutationReviewBundle() (string, string, error) {
 		{"./ui.js", "UI"},
 		{"./mutation_view.js", "V"},
 		{"./mutation_messages.js", "Messages"},
+		{"./review_form.js", "Form"},
 	})
 }
 
