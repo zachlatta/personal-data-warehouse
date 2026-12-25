@@ -98,6 +98,59 @@ rate-limit sleep budget and the 30-minute lock wait). A walk that reaches the en
 `object_type = 'user_list_pass'`, which is the run heartbeat of the `slack_users`
 pipeline on `/pipelines`: it reads `late` after four days without a finished pass.
 
+
+## Threads stored in part
+
+**Holding some of a thread's replies proves nothing about the rest.**
+`conversations.history` returns a reply that was also sent to the channel (subtype
+`thread_broadcast`), and it is stored as the reply it is, so a thread whose replies were
+never fetched can hold exactly its broadcasts. Until 2026-12 the backfill took only threads
+with *no* reply stored, so one broadcast hid a thread from it for good. A thread read once
+that then grew past the 30-day audit was hidden the same way.
+
+`slack_workspace_thread_backfill_sync` now counts: a thread is short when it holds fewer
+live replies than its parent's `reply_count` (`load_slack_short_threads`). Each run:
+
+1. takes every short thread of the last 30 days in live conversations, so a new gap closes
+   within a run or two even while an old backlog drains;
+2. gives the rest of its allowance to a walk of all history, one lane at a time: live
+   conversations Zach is in, then his archived ones (`conversations.replies` still answers
+   for them), then public channels he is not in. Archived channels he is not in are left out.
+   Each lane keeps its keyset in `ops.slack_sync_state` (`thread_backfill_walk/<lane>`) and
+   rests six hours after reaching the oldest parent.
+
+What keeps it from asking forever:
+
+- **A full read settles the counts it was made for.** Deleted replies and a stale
+  `reply_count` leave a thread short however often it is read. The thread's state row keeps
+  the parent's counts as of that read (`settled_reply_count`, `settled_latest_reply_ts`),
+  and the thread is offered again only when either one changes. `status = 'ok'` with a
+  cursor at the latest reply is *not* proof of completeness; `_thread_is_complete` is.
+- **A thread cut short by the budget resumes.** Its state is `running` with the newest
+  stored reply as cursor, and the next read passes that as `oldest`.
+- **A dead conversation costs one call**: the refusal is recorded on the conversation, and
+  holds for as long as it is archived. A deleted parent is `gone`. A transient error is
+  retried once in place, then left for the next walk so it cannot hold up older threads.
+
+**The rate budget.** A run makes at most `SLACK_ASSET_THREAD_BACKFILL_LIMIT` (100)
+`conversations.replies` calls, whatever the length of the threads, and stops at the first
+429 rather than sleeping: the freshness pass uses the same method for new threads.
+
+**The walk stores no file rows.** A row in `base_slack.files` makes the image fingerprint job
+fetch that file, and old Slack files need no copy. The metadata stays in the message's
+`raw_json`. The recent check and the audit store file rows as every other stage does.
+
+**The query is bounded by parents read, not by matches** (`THREAD_BACKFILL_SCAN_ROWS`), and
+both sides are index-only: `slack_messages_thread_parent_walk_idx` for the parents,
+`slack_messages_thread_replies_live_idx` for the counts.
+
+**A thread older than the polled window grows unseen, except through a broadcast.** History
+returns a parent only while the parent itself is in the window, so a late reply never
+updates the stored `reply_count` and the thread still looks complete. A broadcast reply
+carries its parent (`root`) with current counts, and `advance_slack_thread_parents` raises
+the stored ones from it, which makes the thread short and so repaired. A late reply that was
+not sent to the channel leaves no trace in history; nothing here finds it.
+
 ## Slack channels Zach is not in: discovery is not coverage
 
 **Being listed is not being read, and for four months those were the same word
@@ -137,8 +190,8 @@ is how the 601 channels created in July 2026 and never fetched get their history
 
 Thread replies are deliberately **not** fetched inline: a page of 200 parents can
 carry dozens of threads, and one busy channel would eat the whole run. They are
-drained by `slack_workspace_thread_backfill_sync`, which selects parents whose
-replies we do not hold from any conversation, newest first.
+drained by `slack_workspace_thread_backfill_sync`; see
+[Threads stored in part](#threads-stored-in-part).
 
 `SLACK_ASSET_SWEEP_HOT_LIMIT` (10) and `SLACK_ASSET_SWEEP_COLD_LIMIT` (20) are a
 **rate budget, not a preference**: they are the sustained call rate this stage

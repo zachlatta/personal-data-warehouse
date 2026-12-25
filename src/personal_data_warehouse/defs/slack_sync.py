@@ -349,8 +349,8 @@ def run_slack_public_sweep_sync(*, settings, warehouse, logger) -> list[SlackSyn
         # of 200 parents can carry dozens of threads, and fetching each one
         # inline would spend this stage's whole rate budget inside one channel
         # while 13k others wait. `slack_workspace_thread_backfill_sync` is the
-        # purpose-built drain — it selects parents with replies we do not hold,
-        # newest first, from any conversation — and it has ~29k threads/day of
+        # purpose-built drain — it selects threads holding fewer replies than
+        # their parent counts, recent ones first — and it has ~29k threads/day of
         # capacity against a workspace that opens far fewer.
         sync_thread_replies=False,
         max_rate_limit_sleep_seconds=_rate_limit_budget_seconds(),
@@ -453,9 +453,14 @@ def run_slack_thread_sync(*, settings, warehouse, logger) -> list[SlackSyncSumma
 
 
 def run_slack_thread_backfill_sync(*, settings, warehouse, logger) -> list[SlackSyncSummary]:
-    # Walks parents that have reply_count > 0 but no reply rows in the warehouse,
-    # ignoring the rolling thread_since_days window so old backlogs can actually
-    # be drained.
+    # Threads holding fewer replies than their parent counts, whether they hold
+    # none or some: recent ones first, then all history a lane at a time
+    # (SlackSyncRunner._sync_account_short_threads).
+    #
+    # The limit bounds threads AND conversations.replies calls, so a run is at
+    # most 100 calls however long its threads are: 20 a minute, half or less of
+    # what Slack allows the method.
+    limit = _int_env("SLACK_ASSET_THREAD_BACKFILL_LIMIT", 100)
     return SlackSyncRunner(
         settings=settings,
         warehouse=warehouse,
@@ -465,20 +470,13 @@ def run_slack_thread_backfill_sync(*, settings, warehouse, logger) -> list[Slack
         sync_thread_replies_only=True,
         skip_completed_threads=True,
         skip_known_errors=True,
-        # Newest-first. missing_replies_only means every processed thread drops
-        # out of the candidate set, so ordering only decides which gap closes
-        # first — and oldest-first left 35k+ threads from the last 90 days
-        # (450k+ replies) unfetched in production while the walker ground
-        # through years-old history. Recent threads are what timeline queries
-        # actually hit; the historical tail still drains after them.
-        thread_order=os.getenv("SLACK_ASSET_THREAD_BACKFILL_ORDER", "recent"),
-        # Drain the backlog of parents whose replies were never fetched.
-        # At 5/run this would take years; 100/run lets each pass use its full
-        # rate-limit budget (it aborts gracefully when the budget is hit, so this is
-        # an upper bound, not a guarantee of 100 replies per run).
-        thread_limit=_int_env("SLACK_ASSET_THREAD_BACKFILL_LIMIT", 100),
+        thread_limit=limit,
+        thread_call_limit=limit,
         thread_missing_replies_only=True,
-        max_rate_limit_sleep_seconds=_rate_limit_budget_seconds(),
+        # Stop at the first 429 instead of sleeping and asking again: the
+        # freshness pass reads new threads' replies with the same method, and
+        # old gaps can wait for the next run where a person cannot.
+        max_rate_limit_sleep_seconds=_int_env("SLACK_ASSET_THREAD_BACKFILL_RATE_LIMIT_BUDGET_SECONDS", 0),
     ).sync_all()
 
 

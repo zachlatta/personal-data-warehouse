@@ -134,6 +134,10 @@ class SlackRateLimitBudgetExceeded(Exception):
     pass
 
 
+class SlackThreadCallLimitReached(SlackRateLimitBudgetExceeded):
+    """The thread stage spent its own per-run conversations.replies allowance."""
+
+
 class SlackApiCallError(Exception):
     def __init__(self, message: str, *, code: str | None = None) -> None:
         super().__init__(message)
@@ -277,21 +281,44 @@ class SlackSessionFallbackClient:
         return self._oauth.call(method, **params)
 
 
-# Marker row in slack_sync_state recording that the unbounded missing-replies
-# walk last came up (nearly) empty, so the next full walk can wait.
+# The short-thread backfill keeps one walk row per lane in slack_sync_state
+# (object_id = the lane): the keyset it has read down to while 'running', or
+# 'ok' once it reached the oldest parent, after which the lane waits out the
+# cooldown before it is walked again.
 THREAD_BACKFILL_WALK_TYPE = "thread_backfill_walk"
-THREAD_BACKFILL_WALK_ID = "drained"
+#: Drain order: live conversations Zach is in, then his archived ones, then
+#: public channels he is not in (warehouse SLACK_THREAD_BACKFILL_LANES).
+THREAD_BACKFILL_LANES = ("live_member", "archived_member", "live_other")
+#: The recent check covers every live conversation in one read.
+THREAD_BACKFILL_RECENT_LANES = ("live_member", "live_other")
+#: The single walk row the lanes replaced; it covered only threads with no
+#: stored reply at all, so its cursor and its verdict mean nothing now.
+RETIRED_THREAD_BACKFILL_WALK_ID = "drained"
 THREAD_BACKFILL_DRAINED_COOLDOWN = timedelta(hours=6)
-# While the full walk is cooling down, still look for gaps among parents this
-# recent: a parent that only just arrived through history sync is the common
-# way a new gap appears, and this window is index-bounded.
+# Every run first looks for gaps among parents this recent, ahead of the walk:
+# a new gap appears here, and must not wait behind a backlog of old ones.
 THREAD_BACKFILL_RECENT_WINDOW = timedelta(days=30)
+# Parents one walk query reads, and how many such queries one run may make. The
+# bound is on parents read, so a run costs the same however few are short.
+THREAD_BACKFILL_SCAN_ROWS = 50_000
+THREAD_BACKFILL_SCAN_PAGES = 4
 
 
-def _thread_backfill_cursor(ref: Mapping[str, Any]) -> str:
-    """Serialize the complete newest-first parent keyset into sync state."""
+#: Written as the cursor of a walk that starts at the newest parent. The upsert
+#: keeps the stored cursor when given an empty one, so '' cannot rewind a walk.
+THREAD_BACKFILL_WALK_START = "|"
 
-    return f"{ref.get('thread_ts', '')}|{ref.get('conversation_id', '')}"
+
+@dataclass
+class _ThreadBatch:
+    """What one pass over a list of threads did, and how far it got."""
+
+    messages_written: int = 0
+    files_written: int = 0
+    #: The last thread fully dealt with; None when the first one stopped it.
+    last_ref: Mapping[str, Any] | None = None
+    #: The run is out of budget, or a thread must be retried before moving on.
+    stopped: bool = False
 
 
 def _parse_thread_backfill_cursor(value: object) -> tuple[str | None, str]:
@@ -361,6 +388,7 @@ class SlackSyncRunner:
         thread_limit: int | None = None,
         thread_since_days: int | None = None,
         thread_missing_replies_only: bool = False,
+        thread_call_limit: int | None = None,
         max_rate_limit_sleep_seconds: int | None = None,
         max_transient_attempts: int = 8,
         freshness_window_by_type: Mapping[str, timedelta] | None = None,
@@ -415,6 +443,10 @@ class SlackSyncRunner:
         self._thread_limit = thread_limit
         self._thread_since_days = thread_since_days
         self._thread_missing_replies_only = thread_missing_replies_only
+        # conversations.replies pages the thread stages may request in one run.
+        # A thread count alone does not bound a run: one very long thread can be
+        # thousands of pages. A thread cut off here resumes where it stopped.
+        self._thread_calls_left = thread_call_limit
         self._max_rate_limit_sleep_seconds = max_rate_limit_sleep_seconds
         self._rate_limit_sleep_seconds = 0
         self._max_transient_attempts = max_transient_attempts
@@ -1590,51 +1622,177 @@ class SlackSyncRunner:
         sync_version: int,
         state_by_key: Mapping[tuple[str, str, str, str], Any],
     ) -> SlackSyncSummary:
+        if self._thread_missing_replies_only:
+            return self._sync_account_short_threads(
+                account=account,
+                team_id=team_id,
+                client=client,
+                synced_at=synced_at,
+                sync_version=sync_version,
+                state_by_key=state_by_key,
+            )
         since_ts = None
         if self._thread_since_days is not None:
             since_ts = self._now().timestamp() - self._thread_since_days * 24 * 60 * 60
-        # The unbounded missing-replies walk reads every thread parent in the
-        # workspace (~1.2M rows, ~8 GB of heap and index pages on production)
-        # to find the parents whose replies were never fetched. Once that
-        # backlog is drained the walk returns nothing, and repeating it every
-        # five minutes evicted the search indexes from the page cache for no
-        # work. So a drained walk is remembered, and until the cooldown
-        # elapses only the recent window is checked -- which is where a new
-        # gap appears in practice (a newly synced parent), and which the
-        # message_datetime index answers cheaply.
-        full_walk = False
-        before_thread_ts: str | None = None
-        before_conversation_id = ""
-        if self._thread_missing_replies_only and since_ts is None:
-            drained_key = (account.account, team_id, THREAD_BACKFILL_WALK_TYPE, THREAD_BACKFILL_WALK_ID)
-            drained = state_by_key.get(drained_key)
-            drained_at = _state_updated_at(drained) if drained else None
-            if self._state_has_status(drained, "ok") and drained_at is not None and (
-                self._now() - drained_at < THREAD_BACKFILL_DRAINED_COOLDOWN
-            ):
-                since_ts = self._now().timestamp() - THREAD_BACKFILL_RECENT_WINDOW.total_seconds()
-            else:
-                full_walk = True
-                raw_cursor = (
-                    drained.get("cursor_ts", "")
-                    if isinstance(drained, Mapping)
-                    else getattr(drained, "cursor_ts", "")
-                )
-                before_thread_ts, before_conversation_id = _parse_thread_backfill_cursor(
-                    raw_cursor
-                )
         thread_refs = self._warehouse.load_slack_thread_parent_refs(
             account=account.account,
             team_id=team_id,
             since_ts=since_ts,
-            before_thread_ts=before_thread_ts,
-            before_conversation_id=before_conversation_id,
             limit=self._thread_limit,
             skip_completed=self._skip_completed_threads,
             skip_known_errors=self._skip_known_errors,
             order=self._thread_order,
-            missing_replies_only=self._thread_missing_replies_only,
         )
+        batch = self._sync_thread_refs(
+            thread_refs,
+            account=account,
+            team_id=team_id,
+            client=client,
+            synced_at=synced_at,
+            sync_version=sync_version,
+        )
+        return SlackSyncSummary(
+            account=account.account,
+            team_id=team_id,
+            sync_type="thread_replies",
+            conversations_seen=len(thread_refs),
+            messages_written=batch.messages_written,
+            users_written=0,
+            files_written=batch.files_written,
+        )
+
+    def _sync_account_short_threads(
+        self,
+        *,
+        account: SlackAccount,
+        team_id: str,
+        client,
+        synced_at: datetime,
+        sync_version: int,
+        state_by_key: Mapping[tuple[str, str, str, str], Any],
+    ) -> SlackSyncSummary:
+        """Fetch threads that hold fewer replies than their parent counts.
+
+        First every recent one, so a new gap closes while an old backlog is
+        still draining; then what is left of the run's allowance goes to the
+        walk through all history, one lane at a time.
+        """
+        limit = self._thread_limit or 100
+        retired = (account.account, team_id, THREAD_BACKFILL_WALK_TYPE, RETIRED_THREAD_BACKFILL_WALK_ID)
+        if retired in state_by_key:
+            self._warehouse.delete_slack_sync_state(*retired)
+
+        seen = messages_written = files_written = 0
+
+        def run(refs: list[dict[str, Any]], *, historical: bool) -> _ThreadBatch:
+            nonlocal seen, messages_written, files_written
+            batch = self._sync_thread_refs(
+                refs,
+                account=account,
+                team_id=team_id,
+                client=client,
+                synced_at=synced_at,
+                sync_version=sync_version,
+                historical=historical,
+            )
+            seen += len(refs)
+            messages_written += batch.messages_written
+            files_written += batch.files_written
+            return batch
+
+        recent = self._warehouse.load_slack_short_threads(
+            account=account.account,
+            team_id=team_id,
+            lanes=THREAD_BACKFILL_RECENT_LANES,
+            since_ts=self._now().timestamp() - THREAD_BACKFILL_RECENT_WINDOW.total_seconds(),
+            limit=limit,
+        )
+        stopped = run(recent.refs, historical=False).stopped
+        limit -= len(recent.refs)
+
+        pages_left = THREAD_BACKFILL_SCAN_PAGES
+        for lane in THREAD_BACKFILL_LANES:
+            if stopped or limit <= 0 or pages_left <= 0:
+                break
+            walk = state_by_key.get((account.account, team_id, THREAD_BACKFILL_WALK_TYPE, lane))
+            walked_at = _state_updated_at(walk) if walk else None
+            if self._state_has_status(walk, "ok"):
+                if walked_at is not None and self._now() - walked_at < THREAD_BACKFILL_DRAINED_COOLDOWN:
+                    continue
+                walk = None
+            before_ts, before_conversation = _parse_thread_backfill_cursor((walk or {}).get("cursor_ts", ""))
+            finished = False
+            while not (finished or stopped) and limit > 0 and pages_left > 0:
+                page = self._warehouse.load_slack_short_threads(
+                    account=account.account,
+                    team_id=team_id,
+                    lanes=(lane,),
+                    before_thread_ts=before_ts,
+                    before_conversation_id=before_conversation,
+                    scan_limit=THREAD_BACKFILL_SCAN_ROWS,
+                    limit=limit,
+                )
+                pages_left -= 1
+                batch = run(page.refs, historical=True)
+                stopped = batch.stopped
+                # Move only past what is settled: the last thread handled when
+                # the page held more short threads than the run may take, the
+                # end of the page when it held no more. Saved after the work,
+                # so a killed run repeats a page rather than skipping one.
+                if stopped or len(page.refs) >= limit:
+                    reached = batch.last_ref
+                else:
+                    reached = page.last_ref
+                    finished = page.scanned < THREAD_BACKFILL_SCAN_ROWS
+                limit -= len(page.refs)
+                if reached is not None:
+                    before_ts, before_conversation = str(reached["thread_ts"]), str(reached["conversation_id"])
+                self._warehouse.insert_slack_sync_state(
+                    account=account.account,
+                    team_id=team_id,
+                    object_type=THREAD_BACKFILL_WALK_TYPE,
+                    object_id=lane,
+                    cursor_ts=(
+                        THREAD_BACKFILL_WALK_START
+                        if finished or not before_ts
+                        else f"{before_ts}|{before_conversation}"
+                    ),
+                    last_sync_type="thread_backfill_walk",
+                    status="ok" if finished else "running",
+                    error="",
+                    updated_at=synced_at,
+                    sync_version=sync_version,
+                )
+
+        return SlackSyncSummary(
+            account=account.account,
+            team_id=team_id,
+            sync_type="thread_replies",
+            conversations_seen=seen,
+            messages_written=messages_written,
+            users_written=0,
+            files_written=files_written,
+        )
+
+    def _sync_thread_refs(
+        self,
+        thread_refs: Sequence[Mapping[str, Any]],
+        *,
+        account: SlackAccount,
+        team_id: str,
+        client,
+        synced_at: datetime,
+        sync_version: int,
+        historical: bool = False,
+    ) -> _ThreadBatch:
+        """Read each thread's replies in the order given, until done or out of budget.
+
+        ``historical`` is the walk through old threads. It stores what people
+        wrote and leaves base_slack.files alone: a file row there makes the
+        image fingerprint job fetch the file, and old files need no copy. Their
+        metadata stays in each message's raw_json. It also stops at a new
+        transient error, since its cursor must not pass a thread not yet read.
+        """
         thread_state_by_key = self._warehouse.load_slack_thread_sync_state(
             account=account.account,
             team_id=team_id,
@@ -1646,33 +1804,29 @@ class SlackSyncRunner:
                 for thread_ref in thread_refs
             ],
         )
-        messages_written = 0
-        files_written = 0
-        last_walk_ref: Mapping[str, Any] | None = None
-        walk_stopped_early = False
+        batch = _ThreadBatch()
+        gone_conversations: set[str] = set()
         for index, thread_ref in enumerate(thread_refs, start=1):
             conversation_id = str(thread_ref["conversation_id"])
             thread_ts = str(thread_ref["thread_ts"])
-            latest_reply_ts = str(thread_ref.get("latest_reply_ts") or "")
             object_id = thread_state_object_id(conversation_id=conversation_id, thread_ts=thread_ts)
             state = thread_state_by_key.get((account.account, team_id, "thread", object_id))
             # Only terminally-gone threads are dropped; a transient 'error' is
             # retried so it can heal instead of freezing as failing forever.
-            if self._skip_known_errors and self._state_has_status(state, SLACK_SYNC_STATE_GONE):
-                last_walk_ref = thread_ref
-                continue
-            if self._skip_completed_threads and self._thread_state_covers_latest_reply(
-                state,
-                latest_reply_ts=latest_reply_ts,
+            if (
+                conversation_id in gone_conversations
+                or (self._skip_known_errors and self._state_has_status(state, SLACK_SYNC_STATE_GONE))
+                or (self._skip_completed_threads and self._thread_is_complete(state, thread_ref))
             ):
-                last_walk_ref = thread_ref
+                batch.last_ref = thread_ref
                 continue
             try:
                 result = self._sync_one_thread_replies(
                     account=account.account,
                     team_id=team_id,
-                    conversation_id=conversation_id,
-                    thread_ts=thread_ts,
+                    thread_ref=thread_ref,
+                    state=state,
+                    store_files=not historical,
                     client=client,
                     synced_at=synced_at,
                     sync_version=sync_version,
@@ -1680,13 +1834,13 @@ class SlackSyncRunner:
             except SlackRateLimitBudgetExceeded as exc:
                 if self._skip_known_errors:
                     self._logger.warning(
-                        "Stopping Slack thread sync for %s after rate limit budget was exhausted at %s/%s: %s",
+                        "Stopping Slack thread sync for %s after its call budget was exhausted at %s/%s: %s",
                         account.account,
                         conversation_id,
                         thread_ts,
                         exc,
                     )
-                    walk_stopped_early = True
+                    batch.stopped = True
                     break
                 raise
             except SlackApiCallError as exc:
@@ -1706,69 +1860,33 @@ class SlackSyncRunner:
                     sync_version=sync_version,
                 )
                 if channel_gone:
-                    self._warehouse.mark_slack_conversation_inactive(
+                    # Every other thread in it fails the same way: the verdict
+                    # on the conversation is what stops them being offered.
+                    gone_conversations.add(conversation_id)
+                    self._handle_conversation_sync_error(
                         account=account.account,
                         team_id=team_id,
                         conversation_id=conversation_id,
+                        sync_type="partial",
+                        exc=exc,
+                        synced_at=synced_at,
+                        sync_version=sync_version,
                     )
-                    self._logger.warning(
-                        "Marked Slack conversation %s inactive after %s: %s",
-                        conversation_id,
-                        exc.code,
-                        exc,
-                    )
-                if full_walk and not thread_gone:
-                    # The historical keyset may advance only across terminal
-                    # outcomes. Leave a transiently failed parent below the
-                    # saved cursor so the next bounded page retries it.
-                    walk_stopped_early = True
+                if historical and not thread_gone and not self._state_has_status(state, "error"):
+                    # Leave a thread that just failed below the walk's cursor so
+                    # the next run retries it. One that fails twice running is
+                    # passed, or it would hold everything older behind it; the
+                    # next walk asks again.
+                    batch.stopped = True
                     break
-                last_walk_ref = thread_ref
+                batch.last_ref = thread_ref
                 continue
-            messages_written += result["messages_written"]
-            files_written += result["files_written"]
-            last_walk_ref = thread_ref
+            batch.messages_written += result["messages_written"]
+            batch.files_written += result["files_written"]
+            batch.last_ref = thread_ref
             if index % 100 == 0:
                 self._logger.info("Synced Slack replies for %s threads on %s so far", index, account.account)
-
-        if full_walk:
-            reached_end = not walk_stopped_early and (
-                self._thread_limit is None or len(thread_refs) < self._thread_limit
-            )
-            # Persist progress after processing, never before: on a rate-limit
-            # break the current candidate must remain visible next run. Once a
-            # short page is fully handled the keyset reached the historical
-            # end and the cheap recent-window cooldown can begin.
-            self._warehouse.insert_slack_sync_state(
-                account=account.account,
-                team_id=team_id,
-                object_type=THREAD_BACKFILL_WALK_TYPE,
-                object_id=THREAD_BACKFILL_WALK_ID,
-                cursor_ts=(
-                    ""
-                    if reached_end
-                    else _thread_backfill_cursor(last_walk_ref)
-                    if last_walk_ref is not None
-                    else f"{before_thread_ts}|{before_conversation_id}"
-                    if before_thread_ts
-                    else ""
-                ),
-                last_sync_type="thread_backfill_walk",
-                status="ok" if reached_end else "running",
-                error="",
-                updated_at=synced_at,
-                sync_version=sync_version,
-            )
-
-        return SlackSyncSummary(
-            account=account.account,
-            team_id=team_id,
-            sync_type="thread_replies",
-            conversations_seen=len(thread_refs),
-            messages_written=messages_written,
-            users_written=0,
-            files_written=files_written,
-        )
+        return batch
 
     def _sync_account_public_sweep(
         self,
@@ -1986,28 +2104,67 @@ class SlackSyncRunner:
             files_written=0,
         )
 
+    def _call_thread_replies(self, client, method: str, **params) -> dict[str, Any]:
+        if self._thread_calls_left is not None:
+            if self._thread_calls_left <= 0:
+                raise SlackThreadCallLimitReached("this run's conversations.replies allowance is spent")
+            self._thread_calls_left -= 1
+        return self._call(client, method, **params)
+
     def _sync_one_thread_replies(
         self,
         *,
         account: str,
         team_id: str,
-        conversation_id: str,
-        thread_ts: str,
+        thread_ref: Mapping[str, Any],
+        state: Any,
+        store_files: bool = True,
         client,
         synced_at: datetime,
         sync_version: int,
     ) -> dict[str, int]:
+        """Read one thread to its end, resuming a read an earlier run cut short.
+
+        Replies come oldest first, so after every page with more behind it the
+        newest reply stored is saved as a 'running' cursor. Without it a thread
+        too long for one run's budget would restart at page one forever.
+        """
+        conversation_id = str(thread_ref["conversation_id"])
+        thread_ts = str(thread_ref["thread_ts"])
         messages_written = 0
         files_written = 0
         latest_cursor = thread_ts
-        for messages in iter_cursor_pages(
+        resume: dict[str, str] = {}
+        resumed_from = self._state_cursor_ts(state) if self._state_has_status(state, "running") else None
+        if resumed_from is not None and resumed_from > float(thread_ts):
+            latest_cursor = str(state["cursor_ts"])
+            resume = {"oldest": latest_cursor}
+        settled = (int(thread_ref.get("reply_count") or 0), str(thread_ref.get("latest_reply_ts") or ""))
+
+        def persist(*, finished: bool) -> None:
+            self._warehouse.insert_slack_sync_state(
+                account=account,
+                team_id=team_id,
+                object_type="thread",
+                object_id=thread_state_object_id(conversation_id=conversation_id, thread_ts=thread_ts),
+                cursor_ts=latest_cursor,
+                last_sync_type="thread_replies",
+                status="ok" if finished else "running",
+                error="",
+                updated_at=synced_at,
+                sync_version=sync_version,
+                **({"settled": settled} if finished else {}),
+            )
+
+        for messages, next_cursor in iter_cursor_pages_with_cursor(
             client,
             "conversations.replies",
             "messages",
             limit=self._settings.slack_page_size,
-            call=self._call,
+            call=self._call_thread_replies,
             channel=conversation_id,
             ts=thread_ts,
+            **resume,
         ):
             rows, reaction_rows, file_rows = self._message_related_rows(
                 account=account,
@@ -2018,28 +2175,20 @@ class SlackSyncRunner:
             )
             self._warehouse.insert_slack_messages(rows)
             self._warehouse.insert_slack_message_reactions(reaction_rows)
-            self._warehouse.insert_slack_files(file_rows)
+            if store_files:
+                self._warehouse.insert_slack_files(file_rows)
+                files_written += len(file_rows)
             messages_written += len(rows)
-            files_written += len(file_rows)
-            page_latest = max(
-                (str(message.get("ts")) for message in messages if isinstance(message, Mapping) and message.get("ts")),
-                default="",
-            )
-            if page_latest and float(page_latest) > float(latest_cursor):
-                latest_cursor = page_latest
+            for row in rows:
+                if float(row["message_ts"]) > float(latest_cursor):
+                    latest_cursor = row["message_ts"]
+                if row["message_ts"] == thread_ts:
+                    # What Slack says now is what the stored parent now says.
+                    settled = (int(row["reply_count"]), str(row["latest_reply_ts"]))
+            if next_cursor:
+                persist(finished=False)
 
-        self._warehouse.insert_slack_sync_state(
-            account=account,
-            team_id=team_id,
-            object_type="thread",
-            object_id=thread_state_object_id(conversation_id=conversation_id, thread_ts=thread_ts),
-            cursor_ts=latest_cursor,
-            last_sync_type="thread_replies",
-            status="ok",
-            error="",
-            updated_at=synced_at,
-            sync_version=sync_version,
-        )
+        persist(finished=True)
         return {"messages_written": messages_written, "files_written": files_written}
 
     def _sync_members(
@@ -2215,6 +2364,9 @@ class SlackSyncRunner:
                         file_rows.extend(reply_files)
 
                 self._warehouse.insert_slack_messages(rows)
+                self._advance_broadcast_parents(
+                    account=account, team_id=team_id, conversation_id=conversation_id, messages=page_messages
+                )
                 self._warehouse.insert_slack_message_reactions(reaction_rows)
                 self._warehouse.insert_slack_files(file_rows)
                 messages_written += len(rows)
@@ -2432,6 +2584,9 @@ class SlackSyncRunner:
                 file_rows.extend(reply_files)
 
         self._warehouse.insert_slack_messages(rows)
+        self._advance_broadcast_parents(
+            account=account, team_id=team_id, conversation_id=conversation_id, messages=messages
+        )
         self._warehouse.insert_slack_message_reactions(reaction_rows)
         self._warehouse.insert_slack_files(file_rows)
         return len(rows), len(file_rows)
@@ -2595,6 +2750,45 @@ class SlackSyncRunner:
         if not cursor_ts:
             return True
         return float(str(cursor_ts)) >= float(latest_reply_ts)
+
+    def _thread_is_complete(self, state: Any, thread_ref: Mapping[str, Any]) -> bool:
+        """Whether asking Slack for this thread again could add nothing.
+
+        The cursor reaching the latest reply is not enough: it says where a
+        read stopped, and a thread can still hold fewer replies than its parent
+        counts. Such a thread is complete only once a full read has settled the
+        very counts the parent carries now.
+        """
+        if not self._thread_state_covers_latest_reply(
+            state, latest_reply_ts=str(thread_ref.get("latest_reply_ts") or "")
+        ):
+            return False
+        reply_count = int(thread_ref.get("reply_count") or 0)
+        if int(thread_ref["held_replies"]) >= reply_count:
+            return True
+        return (int(state.get("settled_reply_count") or 0), str(state.get("settled_latest_reply_ts") or "")) == (
+            reply_count,
+            str(thread_ref.get("latest_reply_ts") or ""),
+        )
+
+    def _advance_broadcast_parents(
+        self, *, account: str, team_id: str, conversation_id: str, messages: Sequence[object]
+    ) -> None:
+        """Learn from a broadcast reply that its (older) thread has grown."""
+        parents: dict[str, Mapping[str, object]] = {}
+        for message in messages:
+            root = message.get("root") if isinstance(message, Mapping) else None
+            if isinstance(root, Mapping) and root.get("ts") and root.get("reply_count") and root.get("latest_reply"):
+                held = parents.get(str(root["ts"]))
+                if held is None or float(str(root["latest_reply"])) >= float(str(held["latest_reply"])):
+                    parents[str(root["ts"])] = root
+        if parents:
+            self._warehouse.advance_slack_thread_parents(
+                account=account,
+                team_id=team_id,
+                conversation_id=conversation_id,
+                parents=list(parents.values()),
+            )
 
     def _call(self, client, method: str, **params) -> dict[str, Any]:
         transient_attempts = 0
@@ -3129,7 +3323,7 @@ def main() -> None:
     parser.add_argument(
         "--thread-missing-replies-only",
         action="store_true",
-        help="Only process thread parents with reply_count > 0 and no replies stored in the warehouse",
+        help="Only process threads holding fewer replies than their parent's reply_count",
     )
     parser.add_argument(
         "--max-rate-limit-sleep-seconds",

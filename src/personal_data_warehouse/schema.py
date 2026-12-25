@@ -1892,6 +1892,12 @@ SLACK_SYNC_STATE_COLUMNS = (
     "sync_version",
 )
 
+#: The parent's (reply_count, latest_reply) as of a thread's last read to its
+#: end. A thread that is still short of a count it was already read in full for
+#: has nothing more to give (deleted replies, a stale count) and is not asked
+#: again until either value moves. Thread rows only; '' / 0 everywhere else.
+SLACK_THREAD_SETTLED_COLUMNS = ("settled_reply_count", "settled_latest_reply_ts")
+
 SLACK_ACCOUNT_STATE_ITEM_ROW_COLUMNS = (
     "source",
     "account",
