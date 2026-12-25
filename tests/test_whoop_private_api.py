@@ -184,9 +184,10 @@ def test_a_rejection_without_a_readable_reason_is_still_an_auth_error() -> None:
             client.refresh()
 
 
-def test_a_throttled_refresh_is_not_a_dead_session() -> None:
+@pytest.mark.parametrize("error_type", ["TooManyRequestsException", "ThrottlingException"])
+def test_a_throttled_refresh_is_not_a_dead_session(error_type) -> None:
     """Cognito throttles with HTTP 400, the status it also rejects a token with."""
-    client, _ = make_client([FakeResponse(400, {"__type": "TooManyRequestsException", "message": "Rate exceeded"})])
+    client, _ = make_client([FakeResponse(400, {"__type": error_type, "message": "Rate exceeded"})])
 
     with pytest.raises(WhoopPrivateRateLimitedError):
         client.refresh()

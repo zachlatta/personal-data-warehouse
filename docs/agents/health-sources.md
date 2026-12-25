@@ -334,11 +334,11 @@ implement. The web app's session is captured from ordinary Chrome cookies on `.w
 warehouse, exactly like the ChatGPT session:
 
 - `whoop-auth-token` — the bearer, an AWS Cognito JWT, **24 hours**.
-- `whoop-auth-refresh-token` — opaque, **30 days**, and **every refresh returns a new one**.
+- `whoop-auth-refresh-token` — opaque, **30 days**. A refresh may return a new one;
+  when it does not, the old one keeps its expiry.
 
-Persisting the rotation slides the 30-day window forward, so this source is hands-off
-indefinitely: unlike ChatGPT's 10-day token, nothing here expires on a fixed clock while
-the sync keeps running. The refresh goes to
+Persisting a new refresh token slides the 30-day window forward, so this source is hands-off
+for as long as refreshes return one. The refresh goes to
 `POST /auth-service/v3/whoop/` as an AWS Cognito `InitiateAuth` call, the one WHOOP's web
 login library makes ([request shape](../whoop-private-api.md)). Rotations are persisted
 under the same advisory lock the public WHOOP credential uses; three production incidents
