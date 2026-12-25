@@ -259,9 +259,10 @@ comments read, by anyone. The `/users/<login>/events` feed adds the acts search 
 
 **The incremental search cannot see a commit that becomes visible late.** It asks for commits
 newer than the watermark, less an hour. A commit that reaches the default branch hours after it
-was made, or a copy of a repository published or made public today, carries an older date. Only another walk finds those commits: raise the stream's
-`walk_version` in `github_sync.py`, and each scope walks that history once more inside the
-backfill's share of the run budget, after new items and without the threads' share.
+was made, or a copy of a repository published or made public today, carries an older date.
+Only another walk finds those commits: raise the stream's `walk_version` in `github_sync.py`,
+and each scope walks that history once more inside the backfill's share of the run budget,
+after new items and without the threads' share.
 
 **Walk state is per (stream, credential scope)** in `ops.github_sync_state`. The proxy
 credential sees public data only; a token in `GITHUB_SOURCE_TOKENS` gets its own
