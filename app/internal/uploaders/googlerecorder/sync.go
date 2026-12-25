@@ -95,7 +95,7 @@ func (r *Runner) Sync() (Summary, error) {
 					// subsequent state-3 sync share the same ledger identity.
 					v.State = CompletedState
 				}
-				items = append(items, recordingupload.Item[Recording]{Key: v.UUID, Path: v.Path, SizeBytes: v.SizeBytes, ModifiedAt: v.ModifiedAt, SettleAt: v.ModifiedAt, Ready: v.State == CompletedState, Exists: v.FileExists, Value: v})
+				items = append(items, recordingupload.Item[Recording]{Key: v.UUID, Path: v.Path, SizeBytes: v.SizeBytes, ModifiedAt: v.ModifiedAt, SettleAt: v.ModifiedAt, Ready: v.State == CompletedState, Exists: v.FileExists, ReadErr: v.ReadErr, Value: v})
 			}
 			if r.RecoveryIDs != nil && len(items) != len(r.RecoveryIDs) {
 				return nil, 0, errors.New("some recovery UUIDs are missing from Recorder's database")

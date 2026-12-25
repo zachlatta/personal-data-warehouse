@@ -3510,15 +3510,16 @@ class PipelineHealthCollector:
         if entry.detector not in self._detector_rows:
             scope = DETECTOR_SCOPE_COLUMNS.get(entry.detector)
             select = f"{scope}::text AS scope" if scope else "''::text AS scope"
-            # Only the upstream view gives a reason per row; to_jsonb reads it
-            # where it exists and NULL everywhere else.
+            # Not every view gives a reason per row, or says what the row is
+            # about; to_jsonb reads both where they exist and NULL elsewhere.
             row_json = "to_jsonb(detector)"
             # Already inside collect()'s probe budget: nesting it would reset
             # statement_timeout to the default for every probe after this one.
             try:
                 rows = self._warehouse._query_dicts(
                     f"SELECT {select}, status::text AS status,"
-                    f" {row_json} ->> 'scope' AS part, {row_json} ->> 'status_reason' AS reason"
+                    f" COALESCE({row_json} ->> 'scope', {row_json} ->> 'device') AS part,"
+                    f" {row_json} ->> 'status_reason' AS reason"
                     f" FROM @{entry.detector} AS detector"
                 )
             except psycopg2.Error as error:
@@ -3528,7 +3529,7 @@ class PipelineHealthCollector:
                 (
                     str(row["scope"] or ""),
                     str(row["status"] or "unknown"),
-                    f"{row['part']}: {row['reason']}" if row["reason"] else "",
+                    ": ".join(filter(None, (row["part"], row["reason"]))) if row["reason"] else "",
                 )
                 for row in rows
             ]

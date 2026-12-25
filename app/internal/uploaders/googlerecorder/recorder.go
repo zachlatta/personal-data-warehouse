@@ -48,6 +48,7 @@ type Recording struct {
 	SizeBytes       int64
 	ModifiedAt      time.Time
 	FileExists      bool
+	ReadErr         error // why the audio could not be looked at; audio that is gone only has no FileExists
 }
 
 // ReadRecordings reads every recording, newest first, from a copy of
@@ -133,10 +134,14 @@ func readCopy(databases, copyDir, recorderDir string) ([]Recording, error) {
 			StoredPath:      row.String("file_path"),
 		}
 		r.Path = filepath.Join(recorderDir, "files", "recordings", filepath.Base(r.StoredPath))
-		if info, err := os.Stat(r.Path); err == nil && info.Mode().IsRegular() {
+		info, err := os.Stat(r.Path)
+		switch {
+		case err == nil && info.Mode().IsRegular():
 			r.FileExists = true
 			r.SizeBytes = info.Size()
 			r.ModifiedAt = info.ModTime().UTC()
+		case err != nil && !errors.Is(err, os.ErrNotExist):
+			r.ReadErr = err
 		}
 		recordings = append(recordings, r)
 	}

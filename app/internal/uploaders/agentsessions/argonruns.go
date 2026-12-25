@@ -52,26 +52,29 @@ var argonRunExportLogs = []string{".system_generated", "logs"}
 // isArgonRunExportName reports whether name is a run export's directory name.
 func isArgonRunExportName(name string) bool { return argonRunExportDirRe.MatchString(name) }
 
-func discoverArgonRunExports(root string) []SessionFile {
+// discoverArgonRunExports lists the exports under root, passing failed what is
+// there and could not be read. The rest are returned all the same.
+func discoverArgonRunExports(root string, failed func(error)) []SessionFile {
 	rootFile, rootPath, err := openArgonRunExportRoot(root)
 	if err != nil {
+		failed(argonRunExportUnread("the Argon run export root", err))
 		return nil
 	}
 	defer rootFile.Close()
 	names, err := listArgonRunExports(rootFile)
-	if err != nil {
-		return nil
-	}
+	failed(argonRunExportUnread("the list of Argon run exports", err))
 	var files []SessionFile
+	refused := 0
+	var refusal error
 	for _, name := range names {
 		match := argonRunExportDirRe.FindStringSubmatch(name)
-		handle, err := openArgonRunExportAt(int(rootFile.Fd()), name)
-		if err != nil {
-			continue
+		info, err := statArgonRunExportAt(int(rootFile.Fd()), name)
+		if errors.Is(err, syscall.ENOENT) {
+			continue // no transcript yet, or removed since it was listed
 		}
-		info, err := handle.Stat()
-		_ = handle.Close()
 		if err != nil {
+			refused++
+			refusal = err
 			continue
 		}
 		path := filepath.Join(append(append([]string{rootPath, name}, argonRunExportLogs...), argonTranscriptName)...)
@@ -84,7 +87,33 @@ func discoverArgonRunExports(root string) []SessionFile {
 		}
 		files = append(files, file)
 	}
+	failed(argonRunExportUnread(fmt.Sprintf("%d Argon run export(s)", refused), refusal))
 	return files
+}
+
+// argonRunExportUnread is err as an observation may carry it: what could not be
+// read and why, with no path or session name. It is nil for something that does
+// not exist. It does not wrap err, because the ENOTDIR that Linux answers for a
+// symlink opened with O_NOFOLLOW would pass for an absent file (unread.note).
+func argonRunExportUnread(what string, err error) error {
+	if err == nil || errors.Is(err, syscall.ENOENT) {
+		return nil
+	}
+	reason := "could not be read"
+	var refusal argonRunExportRefusal
+	var errno syscall.Errno
+	var pathErr *os.PathError
+	switch {
+	case errors.As(err, &refusal):
+		reason = string(refusal)
+	case errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR):
+		reason = "a symlink, or a file in a folder's place, is on the way to it"
+	case errors.As(err, &errno):
+		reason = errno.Error()
+	case errors.As(err, &pathErr):
+		reason = pathErr.Err.Error()
+	}
+	return fmt.Errorf("%s: %s", what, reason)
 }
 
 // ArgonRunExportRootProblem is why root cannot be read as a run export root,
@@ -101,8 +130,11 @@ func ArgonRunExportRootProblem(root string) error {
 	return err
 }
 
-// errArgonRunExportRefused is an open met by something the contract rules out.
-var errArgonRunExportRefused = errors.New("refused")
+// argonRunExportRefusal is why an open met something the contract rules out.
+// It never holds a path or a name.
+type argonRunExportRefusal string
+
+func (r argonRunExportRefusal) Error() string { return string(r) + ": refused" }
 
 // openArgonRunExportRoot opens root, an absolute path, from / without
 // following a symlink at any component, and requires root itself to be the
@@ -114,7 +146,7 @@ func openArgonRunExportRoot(root string) (*os.File, string, error) {
 	}
 	root = common.ExpandUser(root)
 	if !filepath.IsAbs(root) {
-		return nil, "", fmt.Errorf("%s is not an absolute path: %w", root, errArgonRunExportRefused)
+		return nil, "", fmt.Errorf("%s: %w", root, argonRunExportRefusal("not an absolute path"))
 	}
 	root = filepath.Clean(root)
 	fd, err := openDirNoFollow(unix.AT_FDCWD, "/")
@@ -139,11 +171,16 @@ func openArgonRunExportRoot(root string) (*os.File, string, error) {
 	return os.NewFile(uintptr(fd), root), root, nil
 }
 
-// listArgonRunExports is every name in root that is exactly a run export's.
+// readDirNames is replaced in tests: no file mode makes a listing fail once the
+// directory is open.
+var readDirNames = (*os.File).Readdirnames
+
+// listArgonRunExports is every name in root that is exactly a run export's, or
+// those read before the listing failed.
 func listArgonRunExports(root *os.File) ([]string, error) {
 	var names []string
 	for {
-		batch, err := root.Readdirnames(512)
+		batch, err := readDirNames(root, 512)
 		for _, name := range batch {
 			if isArgonRunExportName(name) {
 				names = append(names, name)
@@ -153,7 +190,8 @@ func listArgonRunExports(root *os.File) ([]string, error) {
 			break
 		}
 		if err != nil {
-			return nil, err
+			slices.Sort(names)
+			return names, err
 		}
 	}
 	slices.Sort(names)
@@ -165,7 +203,7 @@ func listArgonRunExports(root *os.File) ([]string, error) {
 // the user, the file a private regular file with a single link.
 func openArgonRunExportAt(rootFD int, name string) (*os.File, error) {
 	if !isArgonRunExportName(name) {
-		return nil, errArgonRunExportRefused
+		return nil, argonRunExportRefusal("not a run export's name")
 	}
 	fd := rootFD
 	for _, dir := range append([]string{name}, argonRunExportLogs...) {
@@ -201,6 +239,15 @@ func openArgonRunExportAt(rootFD int, name string) (*os.File, error) {
 	return os.NewFile(uintptr(file), argonTranscriptName), nil
 }
 
+func statArgonRunExportAt(rootFD int, name string) (os.FileInfo, error) {
+	handle, err := openArgonRunExportAt(rootFD, name)
+	if err != nil {
+		return nil, err
+	}
+	defer handle.Close()
+	return handle.Stat()
+}
+
 // openArgonRunExport opens file's transcript again from / (discovery and the
 // read are separate opens, and a checkpoint replaces the file in between).
 func openArgonRunExport(file SessionFile) (*os.File, error) {
@@ -232,13 +279,13 @@ func requirePrivate(fd int, dir bool) error {
 	kind := uint32(st.Mode) & unix.S_IFMT
 	switch {
 	case dir && kind != unix.S_IFDIR:
-		return fmt.Errorf("not a directory: %w", errArgonRunExportRefused)
+		return argonRunExportRefusal("not a directory")
 	case !dir && (kind != unix.S_IFREG || uint64(st.Nlink) != 1):
-		return fmt.Errorf("not a regular file with one link: %w", errArgonRunExportRefused)
+		return argonRunExportRefusal("not a regular file with one link")
 	case int(st.Uid) != os.Geteuid():
-		return fmt.Errorf("owned by another user: %w", errArgonRunExportRefused)
+		return argonRunExportRefusal("owned by another user")
 	case uint32(st.Mode)&0o077 != 0:
-		return fmt.Errorf("mode %o is open to others: %w", uint32(st.Mode)&0o777, errArgonRunExportRefused)
+		return argonRunExportRefusal(fmt.Sprintf("mode %o is open to others", uint32(st.Mode)&0o777))
 	}
 	return nil
 }

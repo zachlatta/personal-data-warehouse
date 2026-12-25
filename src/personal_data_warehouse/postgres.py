@@ -1270,6 +1270,22 @@ class SlackAccountStateRefresh:
 # and the second one rewrites the whole table again behind the first.
 
 
+def _failed_run_reason_sql(heartbeat: str) -> str:
+    """Why the latest uploader run in ``ops.uploader_heartbeats`` row ``heartbeat``
+    failed, or NULL when it did not.
+
+    It never quotes the row's own error, which can hold a path, and so a person's
+    or a recording's name. That text stays in the pipeline's ``last_error``.
+    """
+    return f"""CASE WHEN {heartbeat}.status IN ('error', 'failed') THEN 'the last uploader run failed' || CASE
+                    WHEN {heartbeat}.error ~* 'permission denied|operation not permitted|full disk access'
+                        THEN ': access was refused'
+                    WHEN {heartbeat}.error ~* 'no such file or directory|database is not at'
+                        THEN ': the source was not found'
+                    WHEN {heartbeat}.exit_code = 124 THEN ': it ran past its time limit'
+                    ELSE ' (exit code ' || {heartbeat}.exit_code || ')' END END"""
+
+
 def _sha256_hex(value: str) -> str:
     """Fingerprint a credential so state can name it without storing it twice."""
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
@@ -9341,47 +9357,54 @@ class PostgresWarehouse:
         )
         self.ensure_priority_benchmark_tables()
         self._ensure_pipeline_health_mart_views()
-        self._ensure_table_group(["android_call_recordings_recordings"])
-        self._ensure_view("marts_ops_android_call_recordings_health", """
-            CREATE OR REPLACE VIEW @marts_ops_android_call_recordings_health AS
-            SELECT h.device, NULLIF(h.newest_finished_at, TIMESTAMPTZ '1970-01-01') AS newest_finished_at,
-                   b.newest_landed_at,
-                   CASE WHEN h.newest_finished_at = TIMESTAMPTZ '1970-01-01 00:00:00+00' THEN 'ok'
-                        WHEN h.ran_at < now() - interval '30 minutes' THEN 'failing'
-                        WHEN h.newest_finished_at > COALESCE(b.newest_landed_at, TIMESTAMPTZ '1970-01-01')
-                         AND h.newest_finished_at < now() - interval '5 minutes' THEN 'failing'
-                        ELSE 'ok' END AS status
-            FROM @uploader_heartbeats h
-            LEFT JOIN LATERAL (
-                SELECT max(COALESCE(NULLIF(r.raw_metadata_json::text, '')::jsonb -> 'recording' ->> 'ended_at', (r.recorded_at + make_interval(secs => r.duration_seconds::float8))::text)::timestamptz) AS newest_landed_at
-                FROM @android_call_recordings_recordings r
-                WHERE r.device = h.device AND r.is_deleted = 0 AND r.storage_key <> ''
-            ) b ON true
-            WHERE h.pipeline = 'android_call_recordings'
-        """)
-        # The same comparison for the dialer's voicemails (C11): the phone's
-        # newest downloaded voicemail, as the uploader last saw it, against the
-        # newest one landed. A voicemail ends its duration after it was left.
-        self._ensure_table_group(["android_voicemails_voicemails"])
-        self._ensure_view("marts_ops_android_voicemails_health", """
-            CREATE OR REPLACE VIEW @marts_ops_android_voicemails_health AS
-            SELECT h.device, NULLIF(h.newest_finished_at, TIMESTAMPTZ '1970-01-01') AS newest_finished_at,
-                   b.newest_landed_at,
-                   CASE WHEN h.newest_finished_at = TIMESTAMPTZ '1970-01-01 00:00:00+00' THEN 'ok'
-                        WHEN h.ran_at < now() - interval '30 minutes' THEN 'failing'
-                        WHEN h.newest_finished_at > COALESCE(b.newest_landed_at, TIMESTAMPTZ '1970-01-01')
-                         AND h.newest_finished_at < now() - interval '5 minutes' THEN 'failing'
-                        ELSE 'ok' END AS status
-            FROM @uploader_heartbeats h
-            LEFT JOIN LATERAL (
-                SELECT max(COALESCE(NULLIF(r.raw_metadata_json::text, '')::jsonb -> 'recording' ->> 'ended_at', (r.recorded_at + make_interval(secs => r.duration_seconds::float8))::text)::timestamptz) AS newest_landed_at
-                FROM @android_voicemails_voicemails r
-                WHERE r.device = h.device AND r.is_deleted = 0 AND r.storage_key <> ''
-            ) b ON true
-            WHERE h.pipeline = 'android_voicemails'
-        """)
+        # The phone's newest finished recording, as the uploader last saw it,
+        # against the newest one landed (C11): its calls and its voicemails.
+        for source, view, table in (
+            ("android_call_recordings", "marts_ops_android_call_recordings_health", "android_call_recordings_recordings"),
+            ("android_voicemails", "marts_ops_android_voicemails_health", "android_voicemails_voicemails"),
+        ):
+            self._ensure_table_group([table])
+            self._ensure_device_inventory_health_view(source, view, table)
         self.ensure_source_upstream_health_view_if_possible()
         self._ensure_browser_change_health_view_if_possible()
+
+    def _ensure_device_inventory_health_view(self, source: str, view: str, table: str) -> None:
+        """One row per device that uploads ``source``: did what it has land?
+
+        The device posts its newest finished recording with every run, and none
+        when it has none. A run that failed may have seen nothing, so it is
+        judged before its inventory: a refused read is not an empty device. The
+        device's own later success clears it; its silence, or another device,
+        does not. A stopped uploader with nothing pending is the pipeline's run
+        status to report.
+        """
+        self._ensure_view(
+            view,
+            f"""
+            CREATE OR REPLACE VIEW @{view} AS
+            SELECT h.device, NULLIF(h.newest_finished_at, TIMESTAMPTZ '1970-01-01') AS newest_finished_at,
+                   b.newest_landed_at,
+                   CASE WHEN judged.failed_run IS NOT NULL OR judged.gap IS NOT NULL THEN 'failing' ELSE 'ok' END AS status,
+                   NULLIF(concat_ws('; ', judged.failed_run, judged.gap), '') AS status_reason
+            FROM @uploader_heartbeats h
+            LEFT JOIN LATERAL (
+                SELECT max(COALESCE(NULLIF(r.raw_metadata_json::text, '')::jsonb -> 'recording' ->> 'ended_at', (r.recorded_at + make_interval(secs => r.duration_seconds::float8))::text)::timestamptz) AS newest_landed_at
+                FROM @{table} r
+                WHERE r.device = h.device AND r.is_deleted = 0 AND r.storage_key <> ''
+            ) b ON true
+            CROSS JOIN LATERAL (
+                SELECT {_failed_run_reason_sql("h")} AS failed_run,
+                       CASE WHEN h.newest_finished_at = TIMESTAMPTZ '1970-01-01 00:00:00+00' THEN NULL
+                            WHEN h.ran_at < now() - interval '30 minutes'
+                                THEN 'no run for over 30 minutes on a device that had a recording'
+                            WHEN h.newest_finished_at > COALESCE(b.newest_landed_at, TIMESTAMPTZ '1970-01-01')
+                             AND h.newest_finished_at < now() - interval '5 minutes'
+                                THEN 'the newest recording on the device has not landed'
+                       END AS gap
+            ) judged
+            WHERE h.pipeline = '{source}'
+            """,
+        )
 
     def _ensure_browser_change_health_view_if_possible(self) -> None:
         """One row per recent agent browser session: did it record what it changed?
@@ -26524,10 +26547,15 @@ class PostgresWarehouse:
         detector read ``unknown``). A quiet row carries the source's newest
         recording and the PDW p50 of its last active week, the 7 days ending
         at its newest short transcribed memo.
+
+        ``quiet`` and ``ok`` are only true of a device that could be read, so a
+        source is ``failing`` while the latest run of any of its uploaders is a
+        failed one (ops.uploader_heartbeats); ``status_reason`` names each.
         """
+        self._ensure_table_group(["uploader_heartbeats"])
         self._ensure_view(
             "marts_ops_voice_memo_landing_health",
-            """
+            f"""
             CREATE OR REPLACE VIEW @marts_ops_voice_memo_landing_health AS
             WITH recordings AS (
                 SELECT
@@ -26636,6 +26664,15 @@ class PostgresWarehouse:
                     COALESCE(m.stuck_untranscribed, 0) AS stuck_untranscribed
                 FROM (SELECT source FROM measured_sources UNION SELECT source FROM measured) s
                 LEFT JOIN measured m ON m.source = s.source
+            ),
+            -- Per device: a working one says nothing about another's refusal.
+            failed_runs AS (
+                SELECT h.pipeline AS source,
+                       string_agg(h.device || ': ' || failed.reason, '; ' ORDER BY h.device) AS reason
+                FROM @uploader_heartbeats h
+                CROSS JOIN LATERAL (SELECT {_failed_run_reason_sql("h")} AS reason) failed
+                WHERE h.pipeline IN (SELECT source FROM measured_sources) AND failed.reason IS NOT NULL
+                GROUP BY h.pipeline
             )
             SELECT
                 s.source,
@@ -26653,14 +26690,22 @@ class PostgresWarehouse:
                 CASE
                     WHEN stuck_untranscribed > 0 THEN 'failing'
                     WHEN s.source NOT IN (SELECT source FROM measured_sources) THEN 'unmeasured'
+                    WHEN f.reason IS NOT NULL THEN 'failing'
                     WHEN pdw_landing_p50_seconds IS NULL THEN 'quiet'
                     WHEN pdw_landing_p50_seconds > 300 THEN 'failing'
                     WHEN pdw_landing_p50_seconds > 30 THEN 'attention'
                     ELSE 'ok'
                 END AS status,
                 COALESCE(a.last_active_short_recordings, 0) AS last_active_short_recordings,
-                round(a.last_active_pdw_landing_p50_seconds::numeric, 1) AS last_active_pdw_landing_p50_seconds
+                round(a.last_active_pdw_landing_p50_seconds::numeric, 1) AS last_active_pdw_landing_p50_seconds,
+                NULLIF(concat_ws('; ', f.reason,
+                    CASE WHEN stuck_untranscribed > 0
+                         THEN stuck_untranscribed || ' recording(s) with no transcript' END,
+                    CASE WHEN s.source IN (SELECT source FROM measured_sources) AND pdw_landing_p50_seconds > 30
+                         THEN 'a typical short recording took ' || round(pdw_landing_p50_seconds::numeric)
+                              || ' s to become a transcript, over the 30 s target' END), '') AS status_reason
             FROM sourced s
+            LEFT JOIN failed_runs f ON f.source = s.source
             LEFT JOIN newest n ON n.source = s.source
             LEFT JOIN last_active a ON a.source = s.source
             """,

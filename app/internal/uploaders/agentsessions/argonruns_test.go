@@ -512,7 +512,7 @@ func TestRunnerWarnsOnceAboutAnUnusableExportRoot(t *testing.T) {
 		t.Fatalf("warnings = %v, want one about the export root", warnings)
 	}
 	// A root that does not exist yet (the runner has copied nothing) is quiet.
-	quiet := exportRunner(filepath.Join(t.TempDir(), "missing"), &fakeUploads{}, nil)
+	quiet := exportRunner(filepath.Join(filepath.Dir(root), "missing"), &fakeUploads{}, nil)
 	if _, err := quiet.Sync(); err != nil {
 		t.Fatal(err)
 	}

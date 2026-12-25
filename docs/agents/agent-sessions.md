@@ -674,6 +674,11 @@ root and every directory under it must belong to the uploading user with no grou
 permissions. The file must also be a regular file (a FIFO opens non-blocking and is refused)
 with exactly one link. A root that exists but fails these checks is logged once per window
 (`Skipping the Argon run export root: ...`). A root that does not exist yet is silent.
+A root, a listing or an export that is there and was refused, by the system or by these checks,
+is also a `read_error` on the host's `argon` observation, so `marts_ops.source_upstream_health`
+reads `failing` until a look reads them all. The other exports are still sent. The text says what
+was refused and why, and how many, never a path or a session. An export with no transcript yet
+is not a refusal.
 
 **Identity.** An export's `session_id` is the whole directory name,
 `intelligence-run-<run>-<session>`, so its `event_uuid` is `<that>#<step_index>`, its

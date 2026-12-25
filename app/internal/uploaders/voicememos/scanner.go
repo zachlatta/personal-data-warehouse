@@ -5,6 +5,8 @@ package voicememos
 
 import (
 	"database/sql"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -64,7 +66,9 @@ const coreDataEpochUnix = 978307200
 // tests can pin it.
 var filenameLocation = time.Local
 
-// ScanCandidates lists the recordings under root with one of the extensions.
+// ScanCandidates lists the recordings under root with one of the extensions. An
+// error means there may be more: it says what could not be read, without the
+// path, which names the Mac's user.
 func ScanCandidates(root string, extensions []string) ([]Candidate, error) {
 	root = common.ExpandUser(root)
 	allowed := map[string]bool{}
@@ -73,7 +77,7 @@ func ScanCandidates(root string, extensions []string) ([]Candidate, error) {
 	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return nil, err
+		return nil, common.WithoutPath("read the Voice Memos folder", err)
 	}
 	metadata := loadCloudRecordingMetadata(root)
 	names := make([]string, 0, len(entries))
@@ -82,25 +86,33 @@ func ScanCandidates(root string, extensions []string) ([]Candidate, error) {
 	}
 	sort.Strings(names)
 	var candidates []Candidate
+	unread := 0
+	var readFailure error
 	for _, name := range names {
-		path := filepath.Join(root, name)
-		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() {
-			continue
-		}
 		if !allowed[strings.ToLower(filepath.Ext(name))] {
 			continue
 		}
-		candidate, err := candidateFromPath(path, info, metadata[name])
+		path := filepath.Join(root, name)
+		info, err := os.Stat(path)
 		if err != nil {
-			return nil, err
+			if !errors.Is(err, os.ErrNotExist) {
+				unread++
+				readFailure = err
+			}
+			continue
 		}
-		candidates = append(candidates, candidate)
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		candidates = append(candidates, candidateFromPath(path, info, metadata[name]))
+	}
+	if readFailure != nil {
+		return candidates, common.WithoutPath(fmt.Sprintf("%d recording(s) could not be read", unread), readFailure)
 	}
 	return candidates, nil
 }
 
-func candidateFromPath(path string, info os.FileInfo, meta cloudMetadata) (Candidate, error) {
+func candidateFromPath(path string, info os.FileInfo, meta cloudMetadata) Candidate {
 	birthSec, birthNsec, mtimeSec, mtimeNsec := fileTimes(info)
 	createdAt := common.UnixFromFloat(common.StatSeconds(birthSec, birthNsec))
 	modifiedAt := common.UnixFromFloat(common.StatSeconds(mtimeSec, mtimeNsec))
@@ -132,7 +144,7 @@ func candidateFromPath(path string, info os.FileInfo, meta cloudMetadata) (Candi
 		RecordedAt:     recordedAt,
 		Duration:       meta.duration,
 		LocalDuration:  meta.localDuration,
-	}, nil
+	}
 }
 
 func fileTimes(info os.FileInfo) (birthSec, birthNsec, mtimeSec, mtimeNsec int64) {
@@ -149,7 +161,7 @@ func fileTimes(info os.FileInfo) (birthSec, birthNsec, mtimeSec, mtimeNsec int64
 func RecordingFromCandidate(candidate Candidate) (Recording, error) {
 	sha, err := common.FileSHA256(candidate.Path)
 	if err != nil {
-		return Recording{}, err
+		return Recording{}, common.WithoutPath("read "+candidate.Filename, err)
 	}
 	return Recording{
 		Candidate:     candidate,
