@@ -74,9 +74,22 @@ class WhoopPrivateAuthError(WhoopPrivateApiError):
     """
 
 
+class WhoopPrivateRefreshRefusedError(WhoopPrivateAuthError):
+    """WHOOP refused the refresh token. ``refusal`` is its answer, safe to store."""
+
+    def __init__(self, refusal: str) -> None:
+        super().__init__(
+            f"WHOOP private session rejected ({refusal}); "
+            "re-publish it with `pdw whoop publish-session` after logging in to app.whoop.com"
+        )
+        self.refusal = refusal
+
+
 class WhoopPrivateRateLimitedError(WhoopPrivateApiError):
-    def __init__(self, *, retry_after: int) -> None:
-        super().__init__(f"WHOOP private API rate limited; retry after {retry_after}s")
+    def __init__(self, *, retry_after: int, refusal: str = "") -> None:
+        super().__init__(
+            f"WHOOP private API rate limited; retry after {retry_after}s" + (f" ({refusal})" if refusal else "")
+        )
         self.retry_after = retry_after
 
 
@@ -98,6 +111,11 @@ class WhoopPrivateSession:
     refresh_token: str
     access_expires_at: datetime
     refresh_expires_at: datetime
+    #: No refresh has been stored since `pdw whoop publish-session` wrote it.
+    as_published: bool = False
+    #: WHOOP already refused this refresh token, so it is not offered again
+    #: before the access token is due.
+    refresh_refused: bool = False
 
     def access_token_expired(self, *, now: datetime, skew_seconds: int = ACCESS_TOKEN_REFRESH_SKEW_SECONDS) -> bool:
         return self.access_expires_at - timedelta(seconds=skew_seconds) <= now
@@ -122,6 +140,49 @@ def epoch_millis_text(moment_ms: int) -> str:
     """``rfc3339_millis`` for an instant whose milliseconds matter."""
     seconds, millis = divmod(moment_ms, 1_000)
     return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%S.") + f"{millis:03d}Z"
+
+
+#: A field named like a credential or an identity, up to the end of its value.
+_PRIVATE_FIELD = re.compile(
+    r"""([\w-]{0,40}(?:token|cookie|secret|password|session|authorization|user|account|email|sub)[\w-]{0,40}"""
+    r"""[\\"']*\s*[:=]\s*[\\"']*)[^\\"\r\n<}]+""",
+    re.IGNORECASE,
+)
+_EMAIL = re.compile(r"""[^\s"'<>=:,;]{1,100}(?:@|%40)[^\s"'<>,;]+""")
+_LONG_RUN = re.compile(r"\S{60,}")
+#: UUIDs, account numbers and anything shaped like a token.
+_OPAQUE_ID = re.compile(
+    r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+    r"|(?=[\w+/=.~%-]*\d)[\w+/=.~%-]{20,}|[\w+/=.~%-]{40,}|\d{5,}",
+    re.IGNORECASE,
+)
+REFUSAL_BODY_MAX_CHARS = 300
+REFUSAL_HEADER_MAX_CHARS = 120
+#: As much of an error page as is searched for private text: the excerpt is far shorter.
+REDACT_MAX_CHARS = 20_000
+
+
+def redact_private(text: str, session: WhoopPrivateSession, *, opaque_ids: bool = True) -> str:
+    """``text`` on one line without tokens, cookies or the account's identity.
+
+    ``opaque_ids=False`` is for response headers, where a request id or a CDN
+    host is the diagnosis and looks exactly like an account id.
+    """
+    if len(text) > REDACT_MAX_CHARS:
+        # Without the last word, which may be half a token.
+        whole_words = text[:REDACT_MAX_CHARS].rsplit(maxsplit=1)
+        text = whole_words[0] if len(whole_words) == 2 else ""
+    # JSON may spell an "@" as an escape.
+    text = re.sub(r"\\u([0-9a-fA-F]{4})", lambda escape: chr(int(escape[1], 16)), text)
+    for secret in sorted((session.access_token, session.refresh_token, session.account), key=len, reverse=True):
+        if secret:
+            text = re.sub(re.escape(secret), "[redacted]", text, flags=re.IGNORECASE)
+    text = _PRIVATE_FIELD.sub(r"\1[redacted]", text)
+    for pattern in (_EMAIL, _LONG_RUN, *((_OPAQUE_ID,) if opaque_ids else ())):
+        text = pattern.sub("[redacted]", text)
+    # Postgres stores neither a NUL nor half a surrogate pair.
+    text = re.sub(r"[\x00-\x1f\x7f]", " ", text).encode("utf-8", "replace").decode()
+    return " ".join(text.split())
 
 
 class WhoopPrivateClient:
@@ -180,16 +241,14 @@ class WhoopPrivateClient:
         )
         status = response.status_code
         if status != 200:
-            error_type, reason = self._refusal(response)
+            error_type, refusal = self._refusal(response)
             # Cognito throttles with a 400, which must not read as a dead session.
             if error_type in ("TooManyRequestsException", "ThrottlingException"):
-                raise WhoopPrivateRateLimitedError(retry_after=self._retry_after(response))
+                raise WhoopPrivateRateLimitedError(retry_after=self._retry_after(response), refusal=refusal)
             if status in AUTH_REJECTED_STATUSES:
-                raise WhoopPrivateAuthError(
-                    f"WHOOP private session rejected (HTTP {status}, {reason}); "
-                    "re-publish it with `pdw whoop publish-session` after logging in to app.whoop.com"
-                )
-            raise WhoopPrivateApiError(f"WHOOP private token refresh failed (HTTP {status}, {reason})")
+                self._session = replace(self._session, refresh_refused=True)
+                raise WhoopPrivateRefreshRefusedError(refusal)
+            raise WhoopPrivateApiError(f"WHOOP private token refresh failed ({refusal})")
         try:
             payload = response.json()
         except Exception as error:  # noqa: BLE001
@@ -204,6 +263,8 @@ class WhoopPrivateClient:
             self._session,
             access_token=str(result["AccessToken"]),
             access_expires_at=now + timedelta(seconds=int(result.get("ExpiresIn") or 86_400)),
+            as_published=False,
+            refresh_refused=False,
         )
         # Left out while the old refresh token stays valid, on its old clock.
         if result.get("RefreshToken"):
@@ -218,7 +279,11 @@ class WhoopPrivateClient:
         return rotated
 
     def _refusal(self, response: Any) -> tuple[str, str]:
-        """Cognito's error type, and that type with its message, safe to store."""
+        """Cognito's error type, and what tells one refusal from another, safe to store.
+
+        The headers say who answered: Cognito names itself in ``x-amzn-*``, a
+        proxy or firewall in front of it only in ``server`` and ``via``.
+        """
         try:
             payload = response.json()
         except Exception:  # noqa: BLE001 - a proxy's HTML page has no reason to read
@@ -230,13 +295,24 @@ class WhoopPrivateClient:
         error_type = raw_type.split(":")[0].split("#")[-1] if isinstance(raw_type, str) else ""
         message = body.get("message") or body.get("Message")
         parts = [error_type, message if isinstance(message, str) else ""]
-        reason = ": ".join(part for part in parts if part)
-        for secret in (self._session.access_token, self._session.refresh_token):
-            if secret:
-                reason = reason.replace(secret, "[redacted]")
-        # Any other token has no spaces and runs far longer than an error name.
-        reason = re.sub(r"\S{60,}", "[redacted]", reason)
-        return error_type, reason[:300] or "no reason given"
+        # Each on its own: "UserNotFoundException: ..." is not a field named "user".
+        reason = ": ".join(redact_private(part, self._session) for part in parts if part)
+
+        def header(name: str) -> str:
+            value = str(headers.get(name) or "")
+            if name == "x-amzn-errortype":
+                value = value.split(":")[0]
+            return redact_private(value, self._session, opaque_ids=False)[:REFUSAL_HEADER_MAX_CHARS] or "none"
+
+        text = str(getattr(response, "text", "") or "") if payload is None else json.dumps(payload, ensure_ascii=False)
+        excerpt = redact_private(text, self._session)[:REFUSAL_BODY_MAX_CHARS] or "none"
+        described = ", ".join(
+            f"{name}={header(name)}" for name in ("x-amzn-errortype", "x-amzn-requestid", "server", "via")
+        )
+        return error_type, (
+            f"HTTP {response.status_code}, {reason[:REFUSAL_BODY_MAX_CHARS] or 'no reason given'}; "
+            f"{described}, body={excerpt}"
+        )
 
     # ---- transport ------------------------------------------------------
 
@@ -246,6 +322,11 @@ class WhoopPrivateClient:
         if self._session.access_token_expired(now=self._now()):
             self.refresh()
         response = self._request(path, params)
+        if response.status_code == 401 and self._session.refresh_refused:
+            raise WhoopPrivateAuthError(
+                "WHOOP private API returned 401 before the access token was due to expire, "
+                "and WHOOP had already refused to refresh it"
+            )
         if response.status_code == 401:
             # Either the token aged out mid-run or the server disagrees with our
             # expiry arithmetic. Refresh once, then believe a second 401.

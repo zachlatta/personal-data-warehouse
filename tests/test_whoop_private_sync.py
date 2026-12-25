@@ -11,12 +11,14 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 import hashlib
+import json
 
 import pytest
 
 from tests import whoop_healthspan_fixtures as fixtures
 
 from personal_data_warehouse.config import load_settings
+from personal_data_warehouse.pipeline_health import pipeline
 from personal_data_warehouse.whoop_private_api import (
     WhoopPrivateApiError,
     WhoopPrivateAuthError,
@@ -1500,6 +1502,304 @@ def test_session_rotation_is_persisted_so_the_thirty_day_window_slides(monkeypat
     # A second rotation compares against the token it actually refreshed from.
     client.refresh()
     assert warehouse.rotations[1]["expected_refresh_token"] == "refresh-2"
+
+
+# ------------------------------------------- one early refresh per login ----
+
+REFRESH_URL = "https://api.prod.whoop.com/auth-service/v3/whoop/"
+PUBLISHED = NOW - timedelta(minutes=5)
+
+
+class LoginWarehouse(FakeWhoopPrivateWarehouse):
+    """Keeps sessions by account label, and state and rotations between runs."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sessions: dict[str, dict] = {}
+        self.lose_rotations = False
+
+    def publish(self, *, account=ACCOUNT, refresh_token="refresh-1", at=PUBLISHED, **overrides) -> None:
+        row = _session_row(account=account, refresh_token=refresh_token, published_at=at, updated_at=at)
+        self.sessions[account] = {**row, **overrides}
+
+    def load_whoop_private_session(self, *, account):
+        return self.sessions.get(account)
+
+    def rotate_whoop_private_session(self, *, account, expected_refresh_token, **rotation):
+        if self.lose_rotations:
+            raise ProcessDied
+        assert self.sessions[account]["refresh_token"] == expected_refresh_token
+        self.sessions[account].update(rotation)
+
+    def insert_whoop_private_sync_state(self, **row):
+        super().insert_whoop_private_sync_state(**row)
+        self.state[(row["account"], row["collection"])] = row
+
+    @property
+    def early_refreshes(self) -> list[dict]:
+        return [row for (_, collection), row in self.state.items() if collection.startswith("early_refresh:")]
+
+    @property
+    def collection_statuses(self) -> set[str]:
+        return {self.state[(ACCOUNT, collection)]["status"] for collection in WHOOP_PRIVATE_COLLECTIONS}
+
+
+class ProcessDied(BaseException):
+    """The run ends here: not an Exception, so nothing in the sync can handle it."""
+
+
+class LoginHttp:
+    """WHOOP's server: answers a refresh as told, and GETs by whether the bearer is live."""
+
+    def __init__(self, warehouse) -> None:
+        self.warehouse = warehouse
+        self.refreshed: list[str] = []
+        self.bearers: list[str] = []
+        self.marked_before_refresh: list[bool] = []
+        self.answer: object = "rotate"
+        self.live = True
+
+    def request(self, method, url, *, headers, **kwargs):
+        if method == "POST":
+            assert url == REFRESH_URL
+            offered = json.loads(kwargs["data"])["AuthParameters"]["REFRESH_TOKEN"]
+            self.refreshed.append(offered)
+            self.marked_before_refresh.append(bool(self.warehouse.early_refreshes))
+            if isinstance(self.answer, BaseException):
+                raise self.answer
+            if self.answer == "refuse":
+                return FakeAnswer(
+                    400,
+                    {
+                        "__type": "NotAuthorizedException",
+                        "message": f"Incorrect username or password. {offered} access-1 {ACCOUNT}",
+                    },
+                    {"x-amzn-errortype": "NotAuthorizedException:", "x-amzn-requestid": "req-1", "server": "edge"},
+                )
+            result = {"AccessToken": "access-2", "ExpiresIn": 86_400}
+            if self.answer == "rotate":
+                result["RefreshToken"] = "refresh-2"
+            return FakeAnswer(200, {"AuthenticationResult": result})
+        self.bearers.append(headers["authorization"])
+        if not self.live:
+            return FakeAnswer(401, {})
+        return FakeAnswer(200, {"profile": {"user_id": 42, "timezone_offset": "-04:00"}})
+
+
+class FakeAnswer:
+    def __init__(self, status_code, payload, headers=None) -> None:
+        self.status_code = status_code
+        self.headers = headers or {}
+        self.text = json.dumps(payload)
+        self._payload = payload
+
+    def json(self):
+        return self._payload
+
+
+class LogLines(RecordingLogger):
+    def info(self, message, *args, **kwargs):
+        self.warning(message, *args, **kwargs)
+
+
+class Login:
+    """One simulated WHOOP login and the production job that syncs it."""
+
+    def __init__(self, monkeypatch) -> None:
+        self.monkeypatch = monkeypatch
+        self.warehouse = LoginWarehouse()
+        self.http = LoginHttp(self.warehouse)
+        self.log = LogLines()
+
+    def sync(self, *, now=NOW, account=ACCOUNT) -> None:
+        runner = WhoopPrivateSyncRunner(
+            settings=_settings(self.monkeypatch, WHOOP_PRIVATE_ACCOUNT=account),
+            warehouse=self.warehouse,
+            logger=self.log,
+            now=lambda: now,
+            http_factory=lambda: self.http,
+        )
+
+        # The collections have their own tests; here each just makes one request.
+        def one_request(*, client, state, synced_at, **_kwargs):
+            client.get_json("/any")
+            return 1, "incremental", synced_at
+
+        self.monkeypatch.setattr(runner, "_sync_collection", one_request)
+        runner.sync_all()
+
+
+@pytest.fixture
+def login(monkeypatch) -> Login:
+    return Login(monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("answer", "outcome", "refresh_token", "said"),
+    [("rotate", "new_refresh_token", "refresh-2", "yes"), ("keep", "same_refresh_token", "refresh-1", "no")],
+)
+def test_a_newly_published_login_is_refreshed_once_on_its_first_sync(login, answer, outcome, refresh_token, said) -> None:
+    login.warehouse.publish()
+    login.http.answer = answer
+
+    for tick in range(4):
+        login.sync(now=NOW + tick * timedelta(minutes=15))
+
+    assert login.http.refreshed == ["refresh-1"]
+    assert login.http.marked_before_refresh == [True]
+    stored = login.warehouse.sessions[ACCOUNT]
+    assert (stored["access_token"], stored["refresh_token"]) == ("access-2", refresh_token)
+    assert set(login.http.bearers) == {"bearer access-2"}
+    [early] = login.warehouse.early_refreshes
+    assert (early["status"], early["last_sync_type"], early["error"]) == ("ok", outcome, "")
+    assert login.warehouse.collection_statuses == {"ok"}
+    [line] = [line for line in login.log.warnings if "early refresh" in line]
+    assert line.endswith(f"new refresh token (fingerprint changed): {said}")
+    assert "refresh-" not in line and "access-" not in line
+
+
+def test_a_login_refused_while_fresh_syncs_on_and_asks_for_a_sign_in_only_at_expiry(login) -> None:
+    login.warehouse.publish()
+    login.http.answer = "refuse"
+
+    for tick in range(3):
+        login.sync(now=NOW + tick * timedelta(minutes=15))
+
+    assert login.http.refreshed == ["refresh-1"]
+    assert set(login.http.bearers) == {"bearer access-1"}
+    assert login.warehouse.collection_statuses == {"ok"}
+    [early] = login.warehouse.early_refreshes
+    assert early["status"] == "refused_while_fresh"
+    assert early["status"] not in pipeline("whoop_private").state.error_statuses
+    assert early["status"] not in pipeline("whoop_private").state.attention_statuses
+    [line] = [line for line in login.log.warnings if "early refresh" in line]
+    for text in (early["error"], line):
+        assert "refused while fresh: HTTP 400, NotAuthorizedException: Incorrect username or password." in text
+        assert "x-amzn-errortype=NotAuthorizedException, x-amzn-requestid=req-1, server=edge, via=none, body=" in text
+        assert not any(private in text for private in ("refresh-1", "access-1", ACCOUNT))
+
+    # The normal refresh time: twelve hours after NOW, less the skew.
+    expiry = NOW + timedelta(hours=12)
+    login.sync(now=expiry - timedelta(minutes=6))
+    assert login.http.refreshed == ["refresh-1"]
+    with pytest.raises(WhoopPrivateActionRequiredError, match="NotAuthorizedException"):
+        login.sync(now=expiry)
+    assert login.http.refreshed == ["refresh-1"] * 2
+    assert login.warehouse.collection_statuses == {WHOOP_PRIVATE_STATUS_ACTION_REQUIRED}
+    error = login.warehouse.state[(ACCOUNT, "cycles")]["error"]
+    assert "x-amzn-requestid=req-1" in error
+    assert not any(private in error for private in ("refresh-1", "access-1", ACCOUNT))
+
+
+def test_a_401_after_an_early_refusal_does_not_offer_the_refused_token_again(login) -> None:
+    login.warehouse.publish()
+    login.http.answer = "refuse"
+    login.sync()
+    login.http.live = False
+
+    with pytest.raises(WhoopPrivateActionRequiredError, match="already refused"):
+        login.sync(now=NOW + timedelta(minutes=15))
+
+    assert login.http.refreshed == ["refresh-1"]
+
+
+def test_a_run_that_dies_before_storing_the_new_pair_has_used_the_early_refresh(login) -> None:
+    login.warehouse.publish()
+    login.warehouse.lose_rotations = True
+    with pytest.raises(ProcessDied):
+        login.sync()
+    [early] = login.warehouse.early_refreshes
+    assert early["status"] == "started"
+
+    login.warehouse.lose_rotations = False
+    for tick in range(1, 4):
+        login.sync(now=NOW + tick * timedelta(minutes=15))
+
+    assert login.http.refreshed == ["refresh-1"]
+    assert set(login.http.bearers) == {"bearer access-1"}
+
+
+def test_a_new_pair_that_cannot_be_stored_fails_the_run_and_is_not_asked_for_again(login, monkeypatch) -> None:
+    login.warehouse.publish()
+
+    def refuse_the_row(**_rotation):
+        raise RuntimeError("database is down")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(login.warehouse, "rotate_whoop_private_session", refuse_the_row)
+        with pytest.raises(RuntimeError, match="database is down"):
+            login.sync()
+    login.sync(now=NOW + timedelta(minutes=15))
+
+    assert login.http.refreshed == ["refresh-1"]
+
+
+def test_an_early_refresh_whoop_never_answers_is_not_a_refusal_and_not_repeated(login) -> None:
+    login.warehouse.publish()
+    login.http.answer = TimeoutError("timed out sending refresh-1")
+
+    for tick in range(3):
+        login.sync(now=NOW + tick * timedelta(minutes=15))
+
+    assert login.http.refreshed == ["refresh-1"]
+    [early] = login.warehouse.early_refreshes
+    assert (early["status"], early["error"]) == ("unanswered", "timed out sending [redacted]")
+    assert login.warehouse.collection_statuses == {"ok"}
+
+
+@pytest.mark.parametrize("answer", ["rotate", "refuse", ProcessDied()])
+def test_the_same_login_under_a_second_account_label_gets_no_second_early_refresh(login, answer) -> None:
+    login.warehouse.publish()
+    login.http.answer = answer
+    try:
+        login.sync()
+    except ProcessDied:
+        pass
+
+    later = NOW + timedelta(minutes=15)
+    for account in ("second@example.com", ACCOUNT):
+        login.warehouse.publish(account=account, at=later)
+        login.sync(account=account, now=later)
+        login.sync(account=account, now=later + timedelta(minutes=15))
+
+    assert login.http.refreshed == ["refresh-1"]
+    [early] = login.warehouse.early_refreshes
+    assert early["account"] == ""
+
+
+def test_a_different_login_gets_its_own_early_refresh(login) -> None:
+    login.http.answer = "keep"
+    for index, refresh_token in enumerate(("refresh-1", "refresh-9", "refresh-1")):
+        at = NOW + index * timedelta(hours=1)
+        login.warehouse.publish(refresh_token=refresh_token, at=at)
+        login.sync(now=at + timedelta(minutes=5))
+
+    assert login.http.refreshed == ["refresh-1", "refresh-9"]
+
+
+@pytest.mark.parametrize("answer", ["rotate", "refuse"])
+def test_a_token_due_at_its_first_sync_takes_the_normal_refresh(login, answer) -> None:
+    login.warehouse.publish(access_expires_at=NOW + timedelta(minutes=1))
+    login.http.answer = answer
+
+    if answer == "refuse":
+        with pytest.raises(WhoopPrivateActionRequiredError):
+            login.sync()
+        assert login.warehouse.collection_statuses == {WHOOP_PRIVATE_STATUS_ACTION_REQUIRED}
+    else:
+        login.sync()
+        login.sync(now=NOW + timedelta(minutes=15))
+
+    assert login.http.refreshed == ["refresh-1"]
+    assert login.warehouse.early_refreshes == []
+
+
+def test_a_login_already_rotated_is_not_refreshed_early(login) -> None:
+    login.warehouse.publish(updated_at=PUBLISHED + timedelta(minutes=1))
+
+    login.sync()
+
+    assert login.http.refreshed == []
 
 
 def test_a_disabled_source_does_not_call_the_api(monkeypatch) -> None:

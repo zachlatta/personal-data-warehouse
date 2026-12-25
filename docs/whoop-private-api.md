@@ -45,10 +45,20 @@ web login library makes. It was read from that library's JavaScript, not yet con
 by a request. There is no `Authorization` header. The client id is in the same
 JavaScript; it is not a secret.
 When the answer has no `RefreshToken`, the old one stays in use and keeps its expiry;
-when it has one, **persisting the rotation slides the 30-day window forward**, so the
-source does not need a human again. A refusal names its reason in `__type` and
-`message`, and the sync stores both (tokens redacted) in
-`ops.whoop_private_sync_state.error`.
+when it has one, **the sync persists it** and uses it from then on. The sync sets
+`refresh_expires_at` to 30 days from any refresh that returns a new token, but Cognito's
+refresh-token rotation does not extend the original window: a rotated token lives only
+for what is left of it. So the stored date can be too late, and a refusal can come
+before it.
+
+A refusal is stored in `ops.whoop_private_sync_state.error` and logged with the HTTP
+status, `x-amzn-errortype`, `x-amzn-requestid`, `server`, `via` and a short body, with
+tokens, cookies and account ids redacted. A refusal without the `x-amzn-*` headers
+may come from a proxy in front of Cognito.
+
+**A newly published login is refreshed once on its first sync**, so a refusal shows in
+minutes, not a day later. See
+[the rules](agents/health-sources.md#auth-a-captured-browser-session-not-oauth).
 
 The sync first used `POST /auth-service/v2/whoop/refresh`, with the refresh token as the
 `Authorization` bearer and `{}` as the body, until WHOOP answered it with 401. A session

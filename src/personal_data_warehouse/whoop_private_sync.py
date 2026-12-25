@@ -36,7 +36,7 @@ that leaves this module is a SHA-256 fingerprint.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 import argparse
@@ -71,8 +71,10 @@ from personal_data_warehouse.whoop_private_api import (
     WhoopPrivateClient,
     WhoopPrivateIdentity,
     WhoopPrivateRateLimitedError,
+    WhoopPrivateRefreshRefusedError,
     WhoopPrivateSession,
     WhoopPrivateTokenExpiringError,
+    redact_private,
 )
 from personal_data_warehouse.whoop_private_stress import parse_whoop_stress_samples
 from personal_data_warehouse.whoop_sync import (
@@ -140,6 +142,20 @@ WHOOP_PRIVATE_STATUS_ACTION_REQUIRED = "action_required"
 #: Deliberately NOT one of pipeline_health's error statuses: being rate limited
 #: is a clean early end to a run, not a failure to page on.
 WHOOP_PRIVATE_STATUS_RATE_LIMITED = "rate_limited"
+
+#: A newly published login is refreshed once on its first sync, so a refusal is
+#: known in minutes instead of when the access token expires a day later. The
+#: try has its own row in ops.whoop_private_sync_state, named by the refresh
+#: token's hash. Its account is empty because the token, not the label it was
+#: published under, is what may be tried only once.
+WHOOP_PRIVATE_EARLY_REFRESH_ACCOUNT = ""
+WHOOP_PRIVATE_EARLY_REFRESH_PREFIX = "early_refresh:"
+#: Written before the request, so a run that dies in it has still used the try.
+WHOOP_PRIVATE_EARLY_REFRESH_STARTED = "started"
+#: Neither is one of pipeline_health's error statuses: the access token still
+#: works, and no sign-in is needed until the normal refresh is refused too.
+WHOOP_PRIVATE_EARLY_REFRESH_REFUSED = "refused_while_fresh"
+WHOOP_PRIVATE_EARLY_REFRESH_UNANSWERED = "unanswered"
 
 #: metrics-service accepts only 6/60/600, and serves 6 for any window. This is
 #: the ONE grain the heart-rate series is stored at; changing it changes
@@ -313,6 +329,16 @@ def session_from_row(row: Any, *, account: str) -> WhoopPrivateSession | None:
         refresh_token=refresh_token,
         access_expires_at=parse_rfc3339(row.get("access_expires_at")),
         refresh_expires_at=parse_rfc3339(row.get("refresh_expires_at")),
+        # A publish stamps both with one instant; a rotation moves only updated_at.
+        as_published=EPOCH_UTC < parse_rfc3339(row.get("updated_at")) <= parse_rfc3339(row.get("published_at")),
+    )
+
+
+def early_refresh_key(refresh_token: str) -> tuple[str, str]:
+    """The sync-state key of a login's one early refresh, the same under every account label."""
+    return (
+        WHOOP_PRIVATE_EARLY_REFRESH_ACCOUNT,
+        WHOOP_PRIVATE_EARLY_REFRESH_PREFIX + whoop_private_credential_sha256(refresh_token),
     )
 
 
@@ -987,7 +1013,18 @@ class WhoopPrivateSyncRunner:
             self._logger.warning(skip_reason)
             raise WhoopPrivateActionRequiredError(skip_reason)
 
+        early_refresh = state_by_key.get(early_refresh_key(session.refresh_token))
+        if early_refresh and early_refresh.get("status") == WHOOP_PRIVATE_EARLY_REFRESH_REFUSED:
+            session = replace(session, refresh_refused=True)
         client = self._build_client(config, session)
+        if (
+            early_refresh is None
+            and session.as_published
+            and session.refresh_token
+            # A token already due is refreshed by the first request, as always.
+            and not session.access_token_expired(now=synced_at)
+        ):
+            session = self._refresh_early(client, session)
         summary = WhoopPrivateSyncSummary(account=account, sync_type="mixed", records_written=0)
 
         try:
@@ -2182,6 +2219,54 @@ class WhoopPrivateSyncRunner:
             on_session_rotated=on_session_rotated,
             **kwargs,
         )
+
+    def _refresh_early(self, client, session: WhoopPrivateSession) -> WhoopPrivateSession:
+        """Spend a newly published login's one early refresh; return the session to go on with.
+
+        Whatever WHOOP answers, the run goes on: the access token is still good.
+        """
+        _, collection = early_refresh_key(session.refresh_token)
+
+        def record(status: str, *, outcome: str = "early_refresh", error: str = "") -> None:
+            self._insert_state(
+                account=WHOOP_PRIVATE_EARLY_REFRESH_ACCOUNT,
+                collection=collection,
+                watermark_updated_at=EPOCH_UTC,
+                last_sync_type=outcome,
+                status=status,
+                error=truncate_error(error),
+                updated_at=self._now(),
+                credential_sha256=whoop_private_credential_sha256(session.refresh_token),
+                collection_signature="",
+            )
+
+        record(WHOOP_PRIVATE_EARLY_REFRESH_STARTED)
+        try:
+            rotated = client.refresh()
+        except WhoopPrivateRefreshRefusedError as error:
+            reason = f"refused while fresh: {error.refusal}"
+            record(WHOOP_PRIVATE_EARLY_REFRESH_REFUSED, error=reason)
+            self._logger.warning(
+                "WHOOP private early refresh %s; syncing on with the access token, which is good until %s",
+                reason,
+                session.access_expires_at,
+            )
+            return client.session
+        except Exception as error:  # noqa: BLE001 - no answer is not a refusal
+            if client.session.access_token != session.access_token:
+                # WHOOP answered and storing the new pair failed: fail loudly.
+                raise
+            reason = redact_private(_describe(error), session)
+            record(WHOOP_PRIVATE_EARLY_REFRESH_UNANSWERED, error=reason)
+            self._logger.warning("WHOOP private early refresh got no usable answer: %s", reason)
+            return session
+        changed = rotated.refresh_token != session.refresh_token
+        record(WHOOP_PRIVATE_STATUS_OK, outcome="new_refresh_token" if changed else "same_refresh_token")
+        self._logger.info(
+            "WHOOP private early refresh worked; new refresh token (fingerprint changed): %s",
+            "yes" if changed else "no",
+        )
+        return rotated
 
     def _insert_state(self, **row) -> None:
         row.setdefault("credential_sha256", self._credential_sha256)

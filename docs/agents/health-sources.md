@@ -154,7 +154,7 @@ ORDER BY started_at DESC LIMIT 50;
 | `marts_health.behavior_impacts`, `.behavior_impact_days` | WHOOP's impact of each journal behavior on recovery (daily snapshots of kind `behavior_impact_summary`), and the behaviors named on each day's card |
 | `marts_health.heart_rate_zones` | bpm limits of zones 0-5, daily snapshots |
 | `base_whoop_private.stress_samples` | per-minute Stress Monitor series (`0.0`–`3.0`, `LOW`/`MEDIUM`/`HIGH`) materialized from `documents` (`kind = 'stress'`) with reconstructed UTC timestamps; read `marts_health.stress_samples` |
-| `ops.whoop_private_sync_state` | per-collection watermark, status and error |
+| `ops.whoop_private_sync_state` | per-collection watermark, status and error, and one `early_refresh:` row per published login |
 | `private.whoop_private_sessions` | the credential |
 
 **The Strain Coach target lives in `documents`, and it is not in strain units.**
@@ -337,12 +337,23 @@ warehouse, exactly like the ChatGPT session:
 - `whoop-auth-refresh-token` — opaque, **30 days**. A refresh may return a new one;
   when it does not, the old one keeps its expiry.
 
-Persisting a new refresh token slides the 30-day window forward, so this source is hands-off
-for as long as refreshes return one. The refresh goes to
-`POST /auth-service/v3/whoop/` as an AWS Cognito `InitiateAuth` call, the one WHOOP's web
-login library makes ([request shape](../whoop-private-api.md)). Rotations are persisted
+The refresh goes to `POST /auth-service/v3/whoop/` as an AWS Cognito `InitiateAuth` call,
+the one WHOOP's web login library makes ([request shape](../whoop-private-api.md)). Rotations are persisted
 under the same advisory lock the public WHOOP credential uses; three production incidents
 came from treating a rotating credential casually.
+
+PDW moves `refresh_expires_at` to 30 days ahead on each new refresh token, but Cognito's
+rotation does not extend the original window, so the login can end before that date.
+
+A newly published login gets **one early refresh**, on its first sync. Its row in
+`ops.whoop_private_sync_state` has an empty `account` and the collection
+`early_refresh:<sha256 of the refresh token>`, and is written before the request. So a
+crash, a retry or a publish of the same login under another account label never causes a
+second one. `status` says how it went: `ok` (`last_sync_type` says whether a new refresh
+token came back), `refused_while_fresh` (`error` holds WHOOP's answer), `unanswered`, or
+`started` when the run died in it. After a refusal the sync goes on with the access token
+until its normal refresh time, and only a refusal then means a new sign-in. The one
+exception is WHOOP answering 401 to that access token before it expires.
 
 When the refresh window does lapse, `ops.whoop_private_sync_state` goes `action_required`
 and `/pipelines` shows it. Repair it from the Mac whose Chrome holds the whoop.com login:

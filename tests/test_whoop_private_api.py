@@ -11,6 +11,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 import json
+import time
 
 import pytest
 
@@ -21,6 +22,7 @@ from personal_data_warehouse.whoop_private_api import (
     WhoopPrivateAuthError,
     WhoopPrivateClient,
     WhoopPrivateRateLimitedError,
+    WhoopPrivateRefreshRefusedError,
     WhoopPrivateSession,
 )
 
@@ -191,6 +193,120 @@ def test_a_throttled_refresh_is_not_a_dead_session(error_type) -> None:
 
     with pytest.raises(WhoopPrivateRateLimitedError):
         client.refresh()
+
+
+def test_a_refusal_carries_what_tells_cognito_from_a_proxy() -> None:
+    client, _ = make_client(
+        [
+            FakeResponse(
+                400,
+                {"__type": "NotAuthorizedException", "message": "Incorrect username or password."},
+                headers={
+                    "x-amzn-ErrorType": "NotAuthorizedException:",
+                    "x-amzn-RequestId": "11111111-2222-3333-4444-555555555555",
+                    "Server": "istio-envoy",
+                    "Via": "1.1 0123456789abcdef0123456789abcdef.cloudfront.net (CloudFront)",
+                },
+            )
+        ]
+    )
+
+    with pytest.raises(WhoopPrivateRefreshRefusedError) as excinfo:
+        client.refresh()
+
+    assert excinfo.value.refusal == (
+        "HTTP 400, NotAuthorizedException: Incorrect username or password.; "
+        "x-amzn-errortype=NotAuthorizedException, x-amzn-requestid=11111111-2222-3333-4444-555555555555, "
+        "server=istio-envoy, via=1.1 0123456789abcdef0123456789abcdef.cloudfront.net (CloudFront), "
+        'body={"__type": "NotAuthorizedException", "message": "Incorrect username or password."}'
+    )
+    assert excinfo.value.refusal in str(excinfo.value)
+
+
+def test_a_refusal_that_is_not_json_says_so_and_is_cut_short() -> None:
+    page = "<html><title>403 Forbidden</title>\n" + "blocked here " * 5_000 + "\x00</html>"
+    client, _ = make_client([FakeResponse(403, None, headers={"server": "cloudflare"}, text=page)])
+
+    with pytest.raises(WhoopPrivateRefreshRefusedError) as excinfo:
+        client.refresh()
+
+    head, _, body = excinfo.value.refusal.partition(", body=")
+    assert head == "HTTP 403, no reason given; x-amzn-errortype=none, x-amzn-requestid=none, server=cloudflare, via=none"
+    assert body.startswith("<html><title>403 Forbidden</title> blocked here")
+    assert len(body) == 300
+
+
+#: Shaped like a JWT, and put together here so that no secret scan has to ask.
+JWT = ".".join(("ey" + "Ab3" * 8, "ey" + "Cd4" * 8, "Ef5" * 6))
+SUB = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+
+
+@pytest.mark.parametrize("status", [400, 429, 500])
+@pytest.mark.parametrize(
+    ("payload", "text"),
+    [
+        ({"message": f"no {JWT} for zach@example.com"}, ""),
+        ({"message": "ACCESS-1 Refresh-1 ZACH@example.com"}, ""),
+        ({"user_id": 42, "id": 7654321, "sub": SUB, "seen": [SUB]}, ""),
+        ({"RefreshToken": "short-1", "echo": '{"token":"short-2"}'}, ""),
+        ({"set-cookie": "whoop-auth-token=short-1; sid=short-2; Path=/"}, ""),
+        (None, '{"message": "no zach\\u0040example.com'),
+        (None, "Cookie: sid=short-1; other=short-2\r\nAuthorization: Bearer short-1\r\n"),
+        (None, "<p>user=short-1</p><p>zach%40example.com 7654321</p>"),
+    ],
+)
+def test_a_refusal_never_carries_a_token_a_cookie_or_the_account(status, payload, text) -> None:
+    client, _ = make_client(
+        [
+            FakeResponse(
+                status,
+                payload,
+                headers={
+                    "server": f"refresh-1 {JWT * 2}",
+                    "via": "zach@example.com",
+                    "x-amzn-requestid": "access-1",
+                    "set-cookie": "sid=short-1",
+                },
+                text=text,
+            )
+        ]
+    )
+
+    with pytest.raises(WhoopPrivateApiError) as excinfo:
+        client.refresh()
+
+    said = str(excinfo.value).lower()
+    assert "[redacted]" in said
+    for private in (JWT, SUB, "access-1", "refresh-1", "example.com", "7654321", "short-1", "short-2", '"user_id": 42'):
+        assert private.lower() not in said
+
+
+def test_redacting_a_huge_page_is_quick() -> None:
+    client, _ = make_client([FakeResponse(403, None, text="word " + "a" * 2_000_000)])
+    started = time.monotonic()
+
+    with pytest.raises(WhoopPrivateRefreshRefusedError, match="body=word"):
+        client.refresh()
+    assert time.monotonic() - started < 5
+
+
+def test_a_throttled_refresh_says_who_throttled_it() -> None:
+    client, _ = make_client([FakeResponse(400, {"__type": "TooManyRequestsException"}, headers={"server": "edge"})])
+
+    with pytest.raises(WhoopPrivateRateLimitedError, match="HTTP 400, TooManyRequestsException; .*server=edge"):
+        client.refresh()
+
+
+def test_a_refused_refresh_token_is_not_offered_again_before_expiry() -> None:
+    refused = FakeResponse(400, {"__type": "NotAuthorizedException"})
+    client, http = make_client([refused, FakeResponse(200, {"ok": True}), FakeResponse(401, None)])
+
+    with pytest.raises(WhoopPrivateRefreshRefusedError):
+        client.refresh()
+    assert client.get_json("/x") == {"ok": True}
+    with pytest.raises(WhoopPrivateAuthError, match="already refused"):
+        client.get_json("/x")
+    assert [call["method"] for call in http.calls] == ["POST", "GET", "GET"]
 
 
 def test_a_rejected_refresh_is_an_auth_error_needing_a_new_browser_login() -> None:
