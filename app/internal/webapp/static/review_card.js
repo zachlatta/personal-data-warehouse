@@ -5,7 +5,8 @@
 //
 // The page around it is told three things, as JSON-RPC notifications sent to an
 // origin PDW was set up to trust and to no other: the height the card needs, a
-// link to open, and that a request has another status. It is never listened to.
+// link to open, and that the request was edited or has another status. It is
+// never listened to.
 import { getToken, setToken, keepsToken, setClientName, mutations } from "./api.js";
 import { h, clear, button } from "./ui.js";
 import * as V from "./mutation_view.js";

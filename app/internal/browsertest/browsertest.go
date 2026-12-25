@@ -38,10 +38,9 @@ const waitLimit = 30 * time.Second
 
 // Page is one browser tab.
 type Page struct {
-	t         *testing.T
-	out       io.Writer
-	session   string
-	downloads string // the directory files are saved in
+	t       *testing.T
+	out     io.Writer
+	session string
 
 	mu       sync.Mutex
 	nextID   int
@@ -143,7 +142,7 @@ func open(t *testing.T, hosts map[string]http.Handler, blockThirdPartyCookies bo
 	_ = childIn.Close()
 	_ = childOut.Close()
 
-	p := &Page{t: t, out: in, downloads: t.TempDir(), replies: map[int]chan reply{}}
+	p := &Page{t: t, out: in, replies: map[int]chan reply{}}
 	go p.read(out)
 	t.Cleanup(func() {
 		exited := make(chan struct{})
@@ -159,7 +158,6 @@ func open(t *testing.T, hosts map[string]http.Handler, blockThirdPartyCookies bo
 		_ = out.Close()
 	})
 
-	p.call("", "Browser.setDownloadBehavior", map[string]any{"behavior": "allow", "downloadPath": p.downloads}, nil)
 	var target struct{ TargetID string }
 	p.call("", "Target.createTarget", map[string]any{"url": "about:blank"}, &target)
 	var attached struct{ SessionID string }
@@ -435,22 +433,6 @@ func (p *Page) wait(what string, done func() bool) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-}
-
-// Downloaded waits for the page to save a file called name, and takes it.
-func (p *Page) Downloaded(name string) string {
-	p.t.Helper()
-	saved := filepath.Join(p.downloads, name)
-	// Chromium gives a file its own name only once it is whole.
-	p.wait("the download of "+name, func() bool { _, err := os.Stat(saved); return err == nil })
-	content, err := os.ReadFile(saved)
-	if err != nil {
-		p.t.Fatal(err)
-	}
-	if err := os.Remove(saved); err != nil {
-		p.t.Fatal(err)
-	}
-	return string(content)
 }
 
 // Problems returns, and forgets, what the browser refused so far in any
