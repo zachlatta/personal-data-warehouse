@@ -686,14 +686,14 @@ func TestInlineEditEndpointsRequireSignatureAndPersistWithRevision(t *testing.T)
 		call   inlineCall
 		status int
 	}{
-		"no signature":       {inlineCall{origin: "null", form: url.Values{"payload": {slackPayload}}}, http.StatusForbidden},
-		"bearer ignored":     {inlineCall{origin: "null", bearer: "x:master-secret", form: url.Values{"payload": {slackPayload}}}, http.StatusForbidden},
-		"wrong request sig":  {inlineCall{origin: "null", form: url.Values{"exp": {gmailExp}, "sig": {gmailSig}, "payload": {slackPayload}}}, http.StatusForbidden},
-		"tampered sig":       {inlineCall{origin: "null", form: url.Values{"exp": {slackExp}, "sig": {slackSig + "x"}, "payload": {slackPayload}}}, http.StatusForbidden},
-		"foreign origin":     {inlineCall{origin: "https://evil.example", form: url.Values{"exp": {slackExp}, "sig": {slackSig}, "payload": {slackPayload}}}, http.StatusForbidden},
-		"missing payload":    {inlineCall{origin: "null", form: url.Values{"exp": {slackExp}, "sig": {slackSig}}}, http.StatusBadRequest},
-		"bad json":           {inlineCall{origin: "null", form: url.Values{"exp": {slackExp}, "sig": {slackSig}, "payload": {"{bad"}}}, http.StatusBadRequest},
-		"stale revision":     {inlineCall{origin: "null", form: url.Values{"exp": {slackExp}, "sig": {slackSig}, "payload": {slackPayload}, "expected_revision": {"1"}}}, http.StatusConflict},
+		"no signature":      {inlineCall{origin: "null", form: url.Values{"payload": {slackPayload}}}, http.StatusForbidden},
+		"bearer ignored":    {inlineCall{origin: "null", bearer: "x:master-secret", form: url.Values{"payload": {slackPayload}}}, http.StatusForbidden},
+		"wrong request sig": {inlineCall{origin: "null", form: url.Values{"exp": {gmailExp}, "sig": {gmailSig}, "payload": {slackPayload}}}, http.StatusForbidden},
+		"tampered sig":      {inlineCall{origin: "null", form: url.Values{"exp": {slackExp}, "sig": {slackSig + "x"}, "payload": {slackPayload}}}, http.StatusForbidden},
+		"foreign origin":    {inlineCall{origin: "https://evil.example", form: url.Values{"exp": {slackExp}, "sig": {slackSig}, "payload": {slackPayload}}}, http.StatusForbidden},
+		"missing payload":   {inlineCall{origin: "null", form: url.Values{"exp": {slackExp}, "sig": {slackSig}}}, http.StatusBadRequest},
+		"bad json":          {inlineCall{origin: "null", form: url.Values{"exp": {slackExp}, "sig": {slackSig}, "payload": {"{bad"}}}, http.StatusBadRequest},
+		"stale revision":    {inlineCall{origin: "null", form: url.Values{"exp": {slackExp}, "sig": {slackSig}, "payload": {slackPayload}, "expected_revision": {"1"}}}, http.StatusConflict},
 	} {
 		tc.call.method, tc.call.path = http.MethodPost, slackEditPath
 		resp, body := tc.call.do(t, srv)
@@ -763,6 +763,48 @@ func TestInlineEditEndpointsRequireSignatureAndPersistWithRevision(t *testing.T)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expired edit POST: got %d, want 403", resp.StatusCode)
 	}
+}
+
+// An edit that arrives after the request was decided elsewhere is refused with
+// the status it now has, so the page can say so instead of blaming the text.
+func TestAnInlineEditAfterADecisionNamesTheStatus(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	decided := sampleSlackSendRequest("req-slack")
+	decided.Status = "approved"
+	srv, _, signer := newInlineServer(t, func() time.Time { return now }, decided)
+	expRaw, sig, _ := signedInlineQuery(signer, "req-slack", now.Add(time.Minute))
+	form := url.Values{"exp": {expRaw}, "sig": {sig}, "expected_revision": {"2"}, "payload": {`{"text":"Late"}`}}
+	resp, body := inlineCall{method: http.MethodPost, path: InlineReviewPath + "/requests/req-slack/mutations/mut-slack-1/update-slack-message", origin: "null", form: form}.do(t, srv)
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(body, `"status":"approved"`) {
+		t.Fatalf("%d %s", resp.StatusCode, body)
+	}
+
+	// The page, still open on the waiting request, keeps the text and says so.
+	waiting := sampleSlackSendRequest("req-slack")
+	srv, _, signer = newInlineServer(t, func() time.Time { return now }, waiting)
+	_, _, query := signedInlineQuery(signer, "req-slack", now.Add(time.Minute))
+	_, html := inlineCall{method: http.MethodGet, path: InlineReviewPath + "/requests/req-slack" + query}.do(t, srv)
+	data, _ := json.Marshal(map[string]any{"refusal": body})
+	mcpappstest.Run(t, html, data, `
+const f = mount(html, { globals: {
+  location: { pathname: "/mutation-review/inline/requests/req-slack", replace() { fail("reloaded"); } },
+  URLSearchParams,
+  fetch: async () => ({ ok: false, status: 409, json: async () => JSON.parse(data.refusal) }),
+} });
+const box = f.document.getElementById("box");
+const walk = (n, fn) => { if (n.hidden) return null; if (fn(n)) return n; for (const c of n.children || []) { const r = walk(c, fn); if (r) return r; } return null; };
+const editor = () => walk(box, (n) => n.tagName === "TEXTAREA");
+await f.next((m) => m.state === "ready" && m.busy === false, "ready");
+editor().value = "Late";
+for (const fn of editor().listeners.input) fn({ type: "input" });
+await f.next((m) => m.state === "editing" && m.busy === true, "editing");
+walk(box, (n) => n.tagName === "BUTTON" && n.textContent === "Save & Approve").click();
+walk(box, (n) => n.tagName === "BUTTON" && n.textContent === "Confirm save & approve: it runs").click();
+await f.settle();
+if (!box.textContent.includes("is now approved") || !box.textContent.includes("not saved")) fail(box.textContent);
+if (!editor() || editor().value !== "Late") fail("the text is gone");
+if (walk(box, (n) => n.tagName === "BUTTON" && /Approve|Save/.test(n.textContent))) fail("still offers to approve or save");
+`)
 }
 
 func TestInlineFrameRendersContextAndSavesEditsBeforeApproving(t *testing.T) {

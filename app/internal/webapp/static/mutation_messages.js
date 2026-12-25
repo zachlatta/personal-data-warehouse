@@ -11,6 +11,8 @@
 //   - removeMutation(requestId, mutationId) (optional; full page only)
 //   - reload(updatedMutation)
 //   - setPendingSave(mutationId, saveFn | null)
+//   - setUnsaved(key, dirty) (optional; key is "<mutation>/<variant>", so text in
+//     an email version that is not the one on show counts too)
 //   - onLayoutChange() (notifies the inline frame to post its updated height)
 //   - openLink(url) (optional; inline frame delegates external links)
 import { h, clear, button, confirmDialog, formatWhen, fmtFull } from "./ui.js";
@@ -609,12 +611,24 @@ function renderComposer(request, mutation, variant, deliveryMode, hasVariants, a
       attachmentsChanged;
     state.dirty = state.bodyEdited || metadataDirty;
     revert.hidden = !state.dirty;
+    if (actions && actions.setUnsaved) actions.setUnsaved(mutation.id + "/" + V.str(variant.id), state.dirty);
     if (actions && actions.setPendingSave) {
       const active = !form.parentElement || !form.parentElement.hidden;
       actions.setPendingSave(mutation.id, active && state.dirty ? () => save(null, { reload: false }) : null);
     }
   }
   form._syncPendingSave = updateDirty;
+  form._variantId = V.str(variant.id);
+  // The email's delivery mode was saved from another version: take it over,
+  // unless it was changed here too.
+  form._followDeliveryMode = (mode) => {
+    if (state.deliveryMode === baseline.deliveryMode) {
+      state.deliveryMode = mode;
+      for (const [val, radio] of Object.entries(modeRadios)) radio.checked = val === mode;
+    }
+    baseline.deliveryMode = mode;
+    updateDirty();
+  };
   return form;
 }
 
@@ -761,6 +775,7 @@ function renderMessageTextComposer({ request, mutation, baselineText, hint, save
   function updateDirty() {
     dirty = editor.value.trim() !== baselineText.trim();
     revertBtn.hidden = !dirty;
+    if (actions && actions.setUnsaved) actions.setUnsaved(mutation.id + "/", dirty);
     if (actions && actions.setPendingSave) {
       actions.setPendingSave(mutation.id, dirty ? () => save({ reload: false }) : null);
     }

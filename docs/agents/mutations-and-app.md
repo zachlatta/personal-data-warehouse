@@ -461,8 +461,10 @@ capability.
 - **The view itself decides nothing.** It runs in the agent's own MCP session, so any tool it
   can call the agent's token can call too, and its HTML comes from `resources/read` in that
   session. It gets one tool: `mutation_review_status`, app-only (`_meta.ui.visibility:
-  ["app"]`), read-only, MCP-only, and answering only the token (or, for a request without
-  one, the client name) that proposed the request. It stops polling when that tool answers
+  ["app"]`), read-only (the one PDW tool listed with `readOnlyHint: true`, for chat apps that
+  let a view call nothing else), MCP-only, and answering only the token (or, for a request
+  without one, the client name) that proposed the request. Its output holds a signed link and
+  is kept out of the logs. It stops polling when that tool answers
   "no mutation request".
 - **Inline review, editing, approve and reject** (`app/internal/mutations/review_inline.go`,
   `review_inline.html`, under `/mutation-review/inline/`). The view frames a presigned page from
@@ -503,10 +505,21 @@ capability.
     and self-approving via HTTP POST. The 10-minute TTL bounds link lifetime; normal web UI
     review (`/mutation-review/requests/{id}`) and `/api/mutations/...` remain gated on reviewer
     credentials.
-  - Auto-refresh and fallbacks: while the view is open and polling, it proactively rotates the
-    frame to a fresh presigned `inline_url` within 2 minutes of expiry (without interrupting an
-    in-progress confirmation). If a link expires anyway (on GET or POST 403), the view triggers
-    an automatic status refresh to mint a fresh URL. No base URL (or no valid presigned
+  - **The page must stay framable.** It is framed by the view, whose sandboxed frame
+    (`allow-scripts allow-forms`) has no origin, inside whatever app shows the card. No
+    `frame-ancestors` source matches that and `X-Frame-Options` refuses it, so the page sends
+    neither (`TestTheInlineReviewPageMayBeFramed`).
+  - **Renewing the link never loses typed text.** Within 2 minutes of the link's end the view
+    fetches another and posts it to the page (`pdw-mutation-review`: `exp`, `sig`, `status`)
+    instead of reloading the frame. The page reloads itself with it when nothing would be lost;
+    while someone is typing, confirming or saving it only takes the link over. Each message
+    from the page says whether it is `busy`, and the view never removes a busy one. No link
+    lives longer: a POST with an ended link is refused (403) before it does anything, and the
+    page then asks for a new link and sends it once more, or says nothing was sent. A change
+    elsewhere (409) or a decision elsewhere leaves the text on the page to copy. Saving one
+    version of an email keeps what is typed in another. Text not saved is still lost when the
+    chat app itself reloads the card.
+  - Fallbacks: a page opened with an ended link makes the view fetch a fresh one. No base URL (or no valid presigned
     `inline_url`) means no frame; a frame the host never loads (8 s) falls back to the review
     link. Polling still shows a decision made on the review page.
 - **Proxied views** (`app/internal/mcpproxy/apps.go`): discovery keeps each upstream tool's

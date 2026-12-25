@@ -27,8 +27,11 @@ import (
 //   - When the view calls the app-only mutation_review_status tool, PDW mints
 //     a presigned inline_url for that one request ID with an HMAC-SHA256
 //     signature derived from a dedicated HKDF subkey (pdw/inline-review/v1)
-//     and a 10-minute expiry (inlineReviewLinkTTL). The view proactively
-//     refreshes the frame before expiry while open.
+//     and a 10-minute expiry (inlineReviewLinkTTL). Before it ends the view
+//     gets another and posts it to the page, which reloads with it, or, while
+//     someone is typing or confirming, only takes it over. No link lives
+//     longer for that, and a POST with an ended one is refused: the page then
+//     asks the view for a new link and sends it once more.
 //   - The view embeds that presigned URL from PDW's own origin (named in
 //     _meta.ui.csp.frameDomains). GET verifies (requestID, exp, sig) in
 //     constant time before reading the request, and never serves CORS headers.
@@ -202,6 +205,20 @@ func (h *inlineReview) checkExpectedRevision(ctx context.Context, w http.Respons
 	return true
 }
 
+// refuse answers a change the store would not make. The request's status goes
+// with it, so the page can tell "decided elsewhere" from a mistake in the edit.
+func (h *inlineReview) refuse(ctx context.Context, w http.ResponseWriter, requestID string, err error) {
+	if errors.Is(err, ErrNotFound) {
+		inlineJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	}
+	body := map[string]any{"error": err.Error()}
+	if current, readErr := h.service.store.GetRequest(ctx, requestID, MutationPage{Limit: 1}); readErr == nil {
+		body["status"] = current.Status
+	}
+	inlineJSON(w, http.StatusConflict, body)
+}
+
 func (h *inlineReview) decide(w http.ResponseWriter, r *http.Request, requestID, action string) {
 	if !h.requireAuthorizedPost(w, r, requestID, inlineTextFormLimit) {
 		return
@@ -224,11 +241,7 @@ func (h *inlineReview) decide(w http.ResponseWriter, r *http.Request, requestID,
 		request, err = h.service.store.RejectRequest(r.Context(), requestID, inlineReviewActor, clip(reason, 2000))
 	}
 	if err != nil {
-		status := http.StatusConflict
-		if errors.Is(err, ErrNotFound) {
-			status = http.StatusNotFound
-		}
-		inlineJSON(w, status, map[string]any{"error": err.Error()})
+		h.refuse(r.Context(), w, requestID, err)
 		return
 	}
 	inlineJSON(w, http.StatusOK, map[string]any{
@@ -285,11 +298,7 @@ func (h *inlineReview) editMutation(w http.ResponseWriter, r *http.Request, requ
 		return
 	}
 	if err != nil {
-		status := http.StatusConflict
-		if errors.Is(err, ErrNotFound) {
-			status = http.StatusNotFound
-		}
-		inlineJSON(w, status, map[string]any{"error": err.Error()})
+		h.refuse(r.Context(), w, requestID, err)
 		return
 	}
 	response := map[string]any{
@@ -386,6 +395,10 @@ func (h *inlineReview) textMessageAttachment(w http.ResponseWriter, r *http.Requ
 	writeTextMessageAttachmentHTTP(w, r, file)
 }
 
+// page is framed by the view, whose sandboxed frame has no origin, inside
+// whatever app shows the card. No frame-ancestors source matches that, so this
+// page must never send frame-ancestors or X-Frame-Options: either blanks every
+// card (server.TestTheInlineReviewPageMayBeFramed).
 func (h *inlineReview) page(w http.ResponseWriter, r *http.Request, requestID string) {
 	nonce := make([]byte, 16)
 	if _, err := rand.Read(nonce); err != nil {
