@@ -125,6 +125,8 @@ class RequestBudget:
 class SearchPage:
     total_count: int
     items: tuple[Mapping[str, Any], ...]
+    #: The search timed out on GitHub's side: both the count and the items are partial.
+    incomplete: bool = False
 
 
 class GitHubClient:
@@ -230,6 +232,7 @@ class GitHubClient:
         return SearchPage(
             total_count=int(body.get("total_count") or 0),
             items=tuple(body.get("items") or ()),
+            incomplete=bool(body.get("incomplete_results")),
         )
 
     def user_events(self, login: str, *, page: int = 1) -> list[Mapping[str, Any]]:

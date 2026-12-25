@@ -5189,6 +5189,10 @@ INTEGER_COLUMNS = {
     "comments_count",
     "is_public",
     "backfill_span_seconds",
+    "backfill_window_reads",
+    "backfill_version",
+    "backfill_short_windows",
+    "backfill_missing_items",
     # ops.gmail_settings_sync_state: what the last snapshot held.
     "label_count",
     "filter_count",

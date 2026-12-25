@@ -242,10 +242,21 @@ The source is the GitHub REST API, polled by the `github_sync` Dagster asset eve
 
 Each stream runs twice a run: incrementally (`updated:>=` / `committer-date:>=` the watermark,
 an hour of overlap) and as a backfill walked newest to oldest in `created:` /
-`author-date:` windows that halve until GitHub's 1,000-result cap holds. Then every issue
+`author-date:` windows that halve until GitHub's 1,000-result cap holds. **A window is done only
+when its distinct rows reach GitHub's `total_count` and no search came back with
+`incomplete_results`.** Otherwise it is read again in the other sort order and split, at most
+`MAX_WINDOW_READS` reads, and then counted in `backfill_short_windows` and
+`backfill_missing_items`: the stream reads `partial`, and `marts_ops.pipeline_health` shows the
+`github` row at `attention` with the shortfall in `last_error`, until the next walk. Then every issue
 whose thread is unread or older than its `updated_at` has its comments, reviews and review
 comments read, by anyone. The `/users/<login>/events` feed adds the acts search cannot find
 (stars, forks, releases, new repositories); GitHub keeps only 90 days of it.
+
+**The incremental search cannot see a commit that becomes visible late.** It asks for commits
+newer than the watermark, less an hour. A commit that reaches the default branch hours after it
+was made, or a copy of a repository published or made public today, carries an older date. Only another walk finds those commits: raise the stream's
+`walk_version` in `github_sync.py`, and each scope walks that history once more inside the
+backfill's share of the run budget, after new items and without the threads' share.
 
 **Walk state is per (stream, credential scope)** in `ops.github_sync_state`. The proxy
 credential sees public data only; a token in `GITHUB_SOURCE_TOKENS` gets its own
