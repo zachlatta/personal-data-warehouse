@@ -202,8 +202,16 @@ def c2_priority_tiers() -> Verdict:
     # use) is a classification or sync gap the labeled sample cannot see.
     screen = pdw_sql(
         "screen self audit",
-        "SELECT channel, status FROM marts_ops.screen_self_audit WHERE is_latest",
+        "SELECT channel, status, to_jsonb(s)->>'delivered_emails_missing' AS missing, "
+        "to_jsonb(s)->>'delivered_emails_duplicated' AS duplicated "
+        "FROM marts_ops.screen_self_audit s WHERE is_latest",
     )
+    # Zach's own emails to his agents, counted from the deliveries themselves: a
+    # missing or doubled one is a fact, not a weak signal from a screenshot.
+    emails = next((r for r in screen or [] if r["channel"] == "agent_email"), None)
+    if emails and emails["status"] == "failing":
+        return Verdict("C2", title, RED, "emails from Zach to his agents are not each in `self` once: "
+                       f"{emails['missing']} missing, {emails['duplicated']} counted twice")
     flagged = sorted(r["channel"] for r in screen or [] if r["status"] in ("failing", "attention"))
     if flagged:
         return Verdict("C2", title, YELLOW, f"screenshot-vs-self audit flags {flagged}")

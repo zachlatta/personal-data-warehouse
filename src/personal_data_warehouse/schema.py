@@ -3151,6 +3151,11 @@ SCREEN_SELF_AUDIT_COLUMNS = (
     "recall_window_days",
     "recall_sent_frames",
     "recall_sent_frames_matched",
+    # The agent_email channel (agent_email_audit.py): zero on the others.
+    "delivered_emails",
+    "delivered_emails_in_self",
+    "delivered_emails_duplicated",
+    "self_emails_unverified",
     "collected_at",
 )
 

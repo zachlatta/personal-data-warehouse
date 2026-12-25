@@ -17,6 +17,9 @@ timeline adapter, over a trailing window:
   ``COVERAGE_WINDOW`` of them. A `self` send with no screen in use around it is
   what an automated send misfiled as Zach's looks like.
 
+Emails to his agents get a check that needs no screen at all, run alongside and
+stored as the ``agent_email`` channel (``agent_email_audit``).
+
 The frame selection reads the describing agent's own words; it is a measured
 baseline, not a judgment of its own: it only routes a frame to the adapter its
 app writes to and splits "sent" from "draft" wording. Results are written per
@@ -27,6 +30,8 @@ run to ``ops.screen_self_audit`` (one row per channel per run) and published (co
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+
+from personal_data_warehouse.agent_email_audit import measure_agent_email
 
 #: Trailing window each run measures. Frames from the last ``SETTLE`` are left
 #: for the next run: their sends may not have synced yet.
@@ -66,7 +71,7 @@ SCREEN_SELF_AUDIT_FAILING_COVERAGE = 0.5
 #: through the Mac (apple_message), so either one is a match.
 #: Zach writes to his agents (zrl-bot) from a mailbox PDW does not sync; that
 #: email reaches the timeline as the agent turn that delivered it, `self` and
-#: flagged ``zach_email`` (timeline._AGENT_DELIVERS_ZACH_EMAIL). Only those
+#: flagged ``zach_email`` (timeline._AGENT_EMAIL_DELIVERY). Only those
 #: turns of agent_session_turn count for the email channel.
 CHANNELS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("email", ("Superhuman", "Gmail"), ("agent_session_turn", "gmail_email")),
@@ -115,7 +120,7 @@ def _values(rows: list[tuple[str, str]]) -> str:
 
 
 def audit_sql() -> str:
-    """One row per channel for the window ``[%(window_start)s, %(window_end)s)``,
+    """One row per screen channel for the window ``[%(window_start)s, %(window_end)s)``,
     plus send-frame counts over each recall window ending at ``%(window_end)s``
     (``recall_<days>_sent`` / ``recall_<days>_matched``)."""
     apps = [(app.lower(), channel) for channel, names, _ in CHANNELS for app in names]
@@ -236,10 +241,11 @@ def run_screen_self_audit(warehouse, *, now: datetime, force: bool = False) -> l
         if latest is not None and now - latest < timedelta(hours=RUN_INTERVAL_HOURS):
             return None
     params = audit_params(now)
-    rows = warehouse._query_dicts(audit_sql(), params)
+    rows = [_recall_window(row) for row in warehouse._query_dicts(audit_sql(), params)]
+    rows.append(measure_agent_email(warehouse, params))
     written = [
         {
-            **_recall_window(row),
+            **row,
             "measured_at": now,
             "window_start_at": params["window_start"],
             "window_end_at": params["window_end"],

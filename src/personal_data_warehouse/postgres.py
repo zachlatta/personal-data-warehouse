@@ -20,6 +20,7 @@ from psycopg2 import Binary
 from psycopg2.extras import Json, execute_values
 
 from personal_data_warehouse.agent_delivery import delivery_call_predicate
+from personal_data_warehouse.agent_email_audit import CHANNEL as AGENT_EMAIL_AUDIT_CHANNEL
 from personal_data_warehouse.email_delivery import email_delivery_index_sql, email_starter_index_sql
 
 from personal_data_warehouse.search_benchmark_runner import (
@@ -5142,6 +5143,7 @@ INTEGER_COLUMNS = {
     "sent_frames", "sent_frames_matched", "draft_frames", "draft_frames_matched",
     "self_events", "self_events_with_screen",
     "recall_window_days", "recall_sent_frames", "recall_sent_frames_matched",
+    "delivered_emails", "delivered_emails_in_self", "delivered_emails_duplicated", "self_emails_unverified",
     # comma.ai
     "segment_number",
     "offset_seconds",
@@ -10428,6 +10430,13 @@ class PostgresWarehouse:
                 CASE
                     WHEN now() - measured_at > make_interval(secs => {SCREEN_SELF_AUDIT_STALE_SECONDS})
                         THEN 'unknown'
+                    -- Exact evidence, so one email missing or counted twice fails.
+                    WHEN channel = '{AGENT_EMAIL_AUDIT_CHANNEL}' THEN CASE
+                        WHEN delivered_emails_in_self < delivered_emails OR delivered_emails_duplicated > 0
+                            THEN 'failing'
+                        WHEN self_emails_unverified > 0 THEN 'attention'
+                        WHEN delivered_emails = 0 THEN 'unknown'
+                        ELSE 'ok' END
                     WHEN act_frames = 0 AND self_events = 0 THEN 'unknown'
                     WHEN act_frames >= {SCREEN_SELF_AUDIT_MIN_FRAMES} AND act_frames_matched = 0
                         THEN 'failing'
@@ -10453,7 +10462,11 @@ class PostgresWarehouse:
                 recall_matched AS recall_sent_frames_matched,
                 string_to_array(adapters, ',') AS adapters,
                 window_start_at, window_end_at,
-                (EXTRACT(EPOCH FROM now() - measured_at))::bigint AS run_age_seconds
+                (EXTRACT(EPOCH FROM now() - measured_at))::bigint AS run_age_seconds,
+                delivered_emails,
+                delivered_emails - delivered_emails_in_self AS delivered_emails_missing,
+                delivered_emails_duplicated,
+                self_emails_unverified
             FROM rated
             """,
         )

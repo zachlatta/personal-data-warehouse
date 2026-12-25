@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -15,6 +16,17 @@ from personal_data_warehouse.screen_self_audit import (
 )
 from personal_data_warehouse.timeline import TIMELINE_ADAPTERS
 from tests.test_pipeline_health import _provision_every_table, warehouse  # noqa: F401
+from tests.test_timeline_priority_automation import (
+    _CONTINUE_WRAPPER,
+    _FOLLOW_UP_WRAPPER,
+    _delivery,
+    _follow_up,
+    _footer,
+    _insert_turns,
+    _run_agent_adapters,
+    spoofed_deliveries,
+    two_emails,
+)
 
 
 def _frame(wh, device, captured_at, app, summary, *, state="active", window_title=""):
@@ -88,7 +100,7 @@ def test_audit_records_follow_through_and_screen_coverage_per_channel(warehouse)
         row["channel"]: row
         for row in warehouse._query_dicts("SELECT * FROM @marts_screen_self_audit WHERE is_latest")
     }
-    assert set(view) == {"email", "slack", "phone_messages", "whatsapp"}
+    assert set(view) == {"agent_email", "email", "slack", "phone_messages", "whatsapp"}
     email = view["email"]
     assert (email["sent_frames"], email["sent_frames_matched"]) == (1, 0)
     assert (email["draft_frames"], email["draft_frames_matched"]) == (2, 1)
@@ -108,6 +120,7 @@ def test_audit_records_follow_through_and_screen_coverage_per_channel(warehouse)
     assert phone["adapters"] == ["android_message", "apple_message"]
 
     assert view["whatsapp"]["status"] == "unknown", "no evidence either way is not green"
+    assert view["agent_email"]["status"] == "unknown"
 
     # A run that stops arriving reads unknown, not yesterday's verdict.
     warehouse._command("UPDATE @screen_self_audit SET measured_at = measured_at - interval '3 days'")
@@ -243,4 +256,154 @@ def test_the_collector_records_a_run(warehouse):  # noqa: F811
     warehouse.ensure_timeline_tables()
     PipelineHealthCollector(warehouse).run()
     rows = warehouse._query_dicts("SELECT channel FROM @screen_self_audit ORDER BY channel")
-    assert [row["channel"] for row in rows] == ["email", "phone_messages", "slack", "whatsapp"]
+    assert [row["channel"] for row in rows] == ["agent_email", "email", "phone_messages", "slack", "whatsapp"]
+
+
+def _agent_email_audit(wh, now):
+    run_screen_self_audit(wh, now=now, force=True)
+    [row] = wh._query_dicts(
+        "SELECT status, delivered_emails, delivered_emails_missing, delivered_emails_duplicated, "
+        "self_emails_unverified, sent_frames FROM @marts_screen_self_audit "
+        "WHERE is_latest AND channel = 'agent_email'"
+    )
+    return row
+
+
+def _audited_deliveries(wh):
+    """Three emails from Zach, one of them delivered again, through the real adapters."""
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    start = now - timedelta(days=2)
+    rows = [
+        ("one", 1, _delivery("a1")),
+        ("two", 2, _delivery("a2", opener=_FOLLOW_UP_WRAPPER)),
+        ("three", 3, _delivery("a3", opener=_CONTINUE_WRAPPER)),
+        ("three-again", 4, _delivery("a3")),
+        # Not his: another sender, and a mailbox PDW syncs.
+        ("someone", 5, _delivery("a4", sender="Alex Example <alex@example.test>", workflow="Example Email Task")),
+        ("synced", 6, _delivery("a5", sender="Zach Latta <zach@hackclub.com>")),
+    ]
+    _insert_turns(wh, "claude_code_events", "claude_code", [
+        (session, seq, text, {"occurred_at": start + timedelta(minutes=seq), "ingested_at": now})
+        for session, seq, text in rows
+    ])
+    _run_agent_adapters(wh)
+    return now, start
+
+
+def _set_tier(wh, event_id, tier, flag, ids=()):
+    wh._command(
+        "UPDATE @timeline_events SET priority = %s::{0}.timeline_priority, "
+        "metadata = metadata || jsonb_build_object('zach_email', %s::boolean, 'zach_email_ids', %s::jsonb) "
+        "WHERE event_id = %s".format(wh.physical_schema_name("timeline")), (tier, flag, json.dumps(ids), event_id),
+    )
+
+
+def test_the_audit_flags_an_omitted_email_and_recovers_when_it_is_restored(warehouse):  # noqa: F811
+    """No screenshot is involved: the deliveries themselves say what is missing."""
+    _provision_every_table(warehouse)
+    warehouse.ensure_timeline_tables()
+    now, _ = _audited_deliveries(warehouse)
+    healthy = {"status": "ok", "delivered_emails": 3, "delivered_emails_missing": 0,
+               "delivered_emails_duplicated": 0, "self_emails_unverified": 0, "sent_frames": 0}
+    assert _agent_email_audit(warehouse, now) == healthy
+
+    _set_tier(warehouse, "claude_code|two|2", "background", False)
+    assert _agent_email_audit(warehouse, now + timedelta(seconds=1)) == {
+        **healthy, "status": "failing", "delivered_emails_missing": 1}
+
+    # A row gone altogether is an omission too.
+    warehouse._command("DELETE FROM @timeline_events WHERE event_id = 'claude_code|one|1'")
+    assert _agent_email_audit(warehouse, now + timedelta(seconds=2)) == {
+        **healthy, "status": "failing", "delivered_emails_missing": 2}
+
+    # The adapter puts both back, and the next run is clean.
+    warehouse._command("DELETE FROM @timeline_sync_state WHERE adapter = 'agent_session_turn'")
+    _run_agent_adapters(warehouse)
+    assert _agent_email_audit(warehouse, now + timedelta(seconds=3)) == healthy
+
+
+def test_the_audit_flags_an_email_counted_twice_and_a_self_turn_nobody_delivered(warehouse):  # noqa: F811
+    _provision_every_table(warehouse)
+    warehouse.ensure_timeline_tables()
+    now, _ = _audited_deliveries(warehouse)
+    _set_tier(warehouse, "claude_code|three-again|4", "self", True, ["a3"])
+    doubled = _agent_email_audit(warehouse, now)
+    assert (doubled["status"], doubled["delivered_emails_missing"], doubled["delivered_emails_duplicated"]) == (
+        "failing", 0, 1)
+
+    _set_tier(warehouse, "claude_code|three-again|4", "background", False)
+    _set_tier(warehouse, "claude_code|someone|5", "self", True, ["a4"])
+    unverified = _agent_email_audit(warehouse, now + timedelta(seconds=1))
+    assert (unverified["status"], unverified["self_emails_unverified"]) == ("attention", 1)
+
+
+def test_the_audit_sees_an_email_in_a_wrapper_the_timeline_rule_does_not_know(warehouse):  # noqa: F811
+    """The audit must not share the rule's blind spot: his address is vouched for
+    by earlier deliveries, so a new wording is a miss, not silence."""
+    _provision_every_table(warehouse)
+    warehouse.ensure_timeline_tables()
+    now, start = _audited_deliveries(warehouse)
+    _insert_turns(warehouse, "claude_code_events", "claude_code", [
+        ("reworded", 9, _delivery("a9", label="Here is a message for you:"),
+         {"occurred_at": start + timedelta(hours=1), "ingested_at": now}),
+    ])
+    _run_agent_adapters(warehouse)
+    row = _agent_email_audit(warehouse, now)
+    assert (row["status"], row["delivered_emails"], row["delivered_emails_missing"]) == ("failing", 4, 1)
+
+
+def _audit_of(warehouse, texts):
+    """The verdict on these turns after the real adapters ran, two days into the window."""
+    _provision_every_table(warehouse)
+    warehouse.ensure_timeline_tables()
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    _insert_turns(warehouse, "claude_code_events", "claude_code", [
+        (name, seq, text, {"occurred_at": now - timedelta(days=2) + timedelta(minutes=seq), "ingested_at": now})
+        for seq, (name, text) in enumerate(texts.items(), 1)
+    ])
+    _run_agent_adapters(warehouse)
+    return now, _agent_email_audit(warehouse, now)
+
+
+@pytest.mark.parametrize("name", list(spoofed_deliveries()))
+def test_the_audit_never_takes_someone_elses_email_for_his(warehouse, name):  # noqa: F811
+    """Nothing in a stranger's email makes it Zach's, and a reply inside a run
+    of his does not make the replier's later emails his."""
+    spoofs = spoofed_deliveries()
+    _, row = _audit_of(warehouse, {
+        "his": _delivery("a1"), name: spoofs[name], "replier-again": spoofs["replier-again"]})
+    assert row == {"status": "ok", "delivered_emails": 1, "delivered_emails_missing": 0,
+                   "delivered_emails_duplicated": 0, "self_emails_unverified": 0, "sent_frames": 0}
+
+
+@pytest.mark.parametrize("name", list(spoofed_deliveries()))
+def test_the_audit_says_a_stranger_counted_as_him_is_unverified(warehouse, name):  # noqa: F811
+    now, _ = _audit_of(warehouse, {"his": _delivery("a1"), **spoofed_deliveries()})
+    seq = 2 + list(spoofed_deliveries()).index(name)
+    _set_tier(warehouse, f"claude_code|{name}|{seq}", "self", True, ["f0ff"])
+    row = _agent_email_audit(warehouse, now + timedelta(seconds=1))
+    assert (row["status"], row["delivered_emails"], row["self_emails_unverified"]) == ("attention", 1, 1)
+
+
+def test_the_audit_sees_a_buried_email_that_quotes_an_older_footer(warehouse):  # noqa: F811
+    texts = {
+        "older": _delivery("a1"),
+        "mentions": _delivery("a2", body="See Gmail message a1 in thread 1d2e3f please."),
+        "pastes": _follow_up("a3", body="You wrote:\n" + _footer("a1") + "\n\nWhy?"),
+    }
+    now, row = _audit_of(warehouse, texts)
+    assert (row["status"], row["delivered_emails"], row["delivered_emails_missing"]) == ("ok", 3, 0)
+    _set_tier(warehouse, "claude_code|mentions|2", "background", False)
+    row = _agent_email_audit(warehouse, now + timedelta(seconds=1))
+    assert (row["status"], row["delivered_emails_missing"]) == ("failing", 1)
+
+
+def test_the_audit_checks_both_emails_of_one_turn(warehouse):  # noqa: F811
+    now, row = _audit_of(warehouse, {"both": two_emails("a1", "a2")})
+    assert (row["status"], row["delivered_emails"], row["delivered_emails_missing"]) == ("ok", 2, 0)
+    _set_tier(warehouse, "claude_code|both|1", "self", True, ["a1"])
+    row = _agent_email_audit(warehouse, now + timedelta(seconds=1))
+    assert (row["status"], row["delivered_emails_missing"]) == ("failing", 1)
+    _set_tier(warehouse, "claude_code|both|1", "background", False)
+    row = _agent_email_audit(warehouse, now + timedelta(seconds=2))
+    assert (row["status"], row["delivered_emails_missing"]) == ("failing", 2)
