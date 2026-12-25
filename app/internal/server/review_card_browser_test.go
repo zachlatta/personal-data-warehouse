@@ -21,13 +21,11 @@ import (
 // browser: framed without the right to open windows, told what the chat's page
 // is told and nothing more. PDW is the real mux; only the queue is a fake.
 
-const frameSandbox = "allow-scripts allow-forms allow-same-origin"
-
 // framingHTML is the chat's page. It keeps every message the frame sends.
 const framingHTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Example Chat</title></head>
 <body style="margin:8px">
-<iframe title="card" sandbox="__SANDBOX__" src="__CARD__" style="width:100%;height:40px;border:0"></iframe>
+<iframe title="card" sandbox="allow-scripts allow-forms allow-same-origin" src="__CARD__" style="width:100%;height:40px;border:0"></iframe>
 <script>
 const frame = document.querySelector("iframe");
 const got = [];
@@ -45,6 +43,8 @@ type framedCard struct {
 	page  *browsertest.Page
 	// parents, when set, replaces the origins the card page is told to talk to.
 	parents atomic.Pointer[string]
+	// reads counts PDW's answers about a request.
+	reads atomic.Int64
 }
 
 func openFramedCard(t *testing.T, open func(*testing.T, map[string]http.Handler) *browsertest.Page, requests ...mutations.Request) *framedCard {
@@ -53,7 +53,6 @@ func openFramedCard(t *testing.T, open func(*testing.T, map[string]http.Handler)
 	c.pdw, _ = reviewCardMux(c.store)
 	framing := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		sandbox := frameSandbox
 		switch r.URL.Path {
 		case "/opaque": // a page with no origin of its own
 			w.Header().Set("Content-Security-Policy", "sandbox allow-scripts")
@@ -63,7 +62,7 @@ func openFramedCard(t *testing.T, open func(*testing.T, map[string]http.Handler)
 		case "/silent": // a page that does not say where it is
 			w.Header().Set("Referrer-Policy", "no-referrer")
 		}
-		_, _ = io.WriteString(w, strings.NewReplacer("__SANDBOX__", sandbox, "__CARD__", cardPDWOrigin+cardPath(r.URL.Query().Get("id"))).Replace(framingHTML))
+		_, _ = io.WriteString(w, strings.Replace(framingHTML, "__CARD__", cardPDWOrigin+cardPath(r.URL.Query().Get("id")), 1))
 	}
 	c.page = open(t, map[string]http.Handler{
 		"chat.example.org":  http.HandlerFunc(framing),
@@ -72,6 +71,9 @@ func openFramedCard(t *testing.T, open func(*testing.T, map[string]http.Handler)
 			parents := c.parents.Load()
 			if parents == nil || !strings.HasSuffix(r.URL.Path, "/card") {
 				c.pdw.ServeHTTP(w, r)
+				if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, mutations.APIPath+"/requests/") {
+					c.reads.Add(1)
+				}
 				return
 			}
 			rec := httptest.NewRecorder()
@@ -195,11 +197,21 @@ func (c *framedCard) hears(id, status string) {
 	c.page.WaitFor(id+" is "+status, "sent('pdw/request-changed').some((p) => p.id === "+strconv.Quote(id)+" && p.status === "+strconv.Quote(status)+")")
 }
 
+// look has the card ask PDW at once, as it does when its tab comes back into
+// view, so a test need not sit through the card's own wait.
+func (c *framedCard) look() {
+	c.t.Helper()
+	before := c.reads.Load()
+	c.inFrame("the card to look", "(document.dispatchEvent(new Event('visibilitychange')), true)")
+	c.page.Until("PDW's answer", func() bool { return c.reads.Load() > before })
+}
+
 // hearsNothing fails if the chat is told of a change, through the card's next
 // look at PDW.
 func (c *framedCard) hearsNothing() {
 	c.t.Helper()
-	c.page.Eval("new Promise((done) => setTimeout(done, 5500))")
+	c.look()
+	c.page.Eval("new Promise((done) => setTimeout(done, 300))")
 	if got := c.told("pdw/request-changed"); len(got) != 0 {
 		c.t.Errorf("told of a change: %v", got)
 	}
@@ -380,6 +392,7 @@ func TestTheFramedCardFollowsWhatHappensElsewhereInABrowser(t *testing.T) {
 	c.signIn(muxAPITestSecret)
 	c.write("Mine")
 	c.store.set("typed", func(r *mutations.Request) { r.Status = "rejected" })
+	// Nothing prompts this one: the card finds out by its own poll.
 	c.inFrame("the news", "says('is now rejected') && says('not saved') && typed() === 'Mine'")
 	c.inFrame("nothing left to press", "!button('Approve') && !button('Save & Approve') && !button('Save message changes')")
 	c.hears("typed", "rejected")
@@ -390,9 +403,11 @@ func TestTheFramedCardFollowsWhatHappensElsewhereInABrowser(t *testing.T) {
 	if _, err := c.store.edit("idle", "mut-1", func(p map[string]any) { p["text"] = "Theirs" }); err != nil {
 		t.Fatal(err)
 	}
+	c.look()
 	c.inFrame("the latest text", "typed() === 'Theirs'")
 	c.hears("idle", "pending_review")
 	c.store.set("idle", func(r *mutations.Request) { r.Status = "succeeded" })
+	c.look()
 	c.inFrame("the outcome", "says('is now succeeded') && !button('Approve')")
 	c.hears("idle", "succeeded")
 	if got := c.told("pdw/request-changed"); len(got) != 2 {

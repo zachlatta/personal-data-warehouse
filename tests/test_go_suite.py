@@ -23,7 +23,7 @@ GO_MODULE = "github.com/zachlatta/personal-data-warehouse/app"
 # only balance them: a package not named here still lands in exactly one.
 GO_SUITE_SHARES = 2
 GO_PACKAGE_SECONDS = {
-    "./internal/server": 14.0,
+    "./internal/server": 21.0,
     "./internal/uploaders/agentsessions": 16.0,
     "./cmd/pdw-cli": 16.0,
     "./internal/uploaders/screentimelapse": 7.0,
