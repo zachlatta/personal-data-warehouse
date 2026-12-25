@@ -197,3 +197,52 @@ func TestAThreadMessageIsReadWhole(t *testing.T) {
 		}
 	}
 }
+
+// An edit answers as a read does: it names the thread bodies it leaves out, in
+// the change and in the request around it, and they are still there to ask for.
+func TestAnEditAnswersWithoutTheThreadBodiesAReadLeavesOut(t *testing.T) {
+	request := omitTestRequest()
+	request.Revision = 1
+	srv := newAPIServer(t, newAPIFakeStore(request))
+	edit := func(revision, omit, subject string) (changed, inRequest map[string]any) {
+		t.Helper()
+		resp, err := http.Post(srv.URL+APIPath+"/requests/req-1/mutations/one/edit?expected_revision="+revision+omit, "application/json",
+			strings.NewReader(`{"fields":{"message.subject":"`+subject+`"}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := decodeBody(t, resp)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%d %v", resp.StatusCode, body)
+		}
+		return body["mutation"].(map[string]any), body["request"].(map[string]any)["mutations"].([]any)[0].(map[string]any)
+	}
+	threadOf := func(mutation map[string]any) []map[string]any {
+		return mapSliceFromAny(mapSliceFromAny(mutation["email"].(map[string]any)["reply_threads"])[0]["messages"])
+	}
+	want := []map[string]any{
+		{"message_id": "a", "body_omitted": true},
+		{"message_id": "b", "body_omitted": true},
+		{"message_id": "c", "body_html": "<p>Yes</p>", "body_text": "Yes", "quoted_omitted": true},
+	}
+	changed, inRequest := edit("1", "&omit=thread_bodies", "Second")
+	for where, mutation := range map[string]map[string]any{"mutation": changed, "request": inRequest} {
+		if got := threadOf(mutation); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: thread = %v\nwant %v", where, got, want)
+		}
+		if _, ok := mutation["preview"].(map[string]any)["reply_threads"]; ok {
+			t.Errorf("%s: the preview still has the thread", where)
+		}
+		if got := mutation["email"].(map[string]any)["message"].(map[string]any)["subject"]; got != "Second" {
+			t.Errorf("%s: subject = %v", where, got)
+		}
+	}
+	if code, body := omitTestGET(t, srv, "req-1/mutations/one/thread-message?thread=t1&message=a"); code != http.StatusOK || !strings.Contains(body, `"body_text":"Hi"`) {
+		t.Errorf("an earlier message after the edit: %d %s", code, body)
+	}
+	// Without omit the answer is whole: the edit took nothing from what is stored.
+	whole, _ := edit("2", "", "Third")
+	if got := threadOf(whole)[0]; got["body_text"] != "Hi" || got["body_omitted"] != nil {
+		t.Errorf("without omit: %v", got)
+	}
+}

@@ -470,3 +470,62 @@ func TestAFormThatIsLateOrFailsLeavesTheChangeWholeInABrowser(t *testing.T) {
 		})
 	}
 }
+
+// The messages an email replies to are read as they are opened, and can be after
+// the email is edited as well as before.
+func TestAnEarlierMessageOpensBeforeAndAfterAnEditInABrowser(t *testing.T) {
+	t.Parallel()
+	for where, save := range map[string]string{"card": "Save changes", "web page": "Save email changes"} {
+		t.Run(where, func(t *testing.T) {
+			t.Parallel()
+			r := messageRequest("reply", "email")
+			m := &r.Mutations[0]
+			m.Payload["message"].(map[string]any)["reply_to_thread_id"] = "thread-1"
+			m.Preview = map[string]any{"reply_threads": []any{map[string]any{"thread_id": "thread-1", "subject": "Example", "message_count": 2, "messages": []any{
+				map[string]any{"message_id": "m0", "from_name": "Friend", "from_address": "friend@example.com", "body_html": "<p>Earlier words</p>", "preview_text": "hello", "internal_date": "2026-01-01T10:00:00Z"},
+				map[string]any{"message_id": "m1", "from_name": "Friend", "from_address": "friend@example.com", "body_html": `<p>Last words</p><div class="gmail_quote">Quoted words</div>`, "preview_text": "hi", "internal_date": "2026-01-02T10:00:00Z"},
+			}}}}
+			c := openFramedCard(t, browsertest.Open, r)
+			var asked atomic.Int64
+			pdw := c.pdw
+			c.pdw = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/thread-message") {
+					asked.Add(1)
+				}
+				pdw.ServeHTTP(w, r)
+			})
+			path := "/requests/reply"
+			if where == "card" {
+				path += "/card"
+				c.show("reply")
+				c.signIn(muxAPITestSecret)
+			} else {
+				c.page.Goto(cardPDWOrigin + "/mutation-review/requests/reply#token=" + muxAPITestSecret)
+			}
+			in := func(expression string) string {
+				return "(() => { if (!location.pathname.endsWith(" + strconv.Quote(path) + ")) return false; " + frameHelpers +
+					"const mail = () => [...document.querySelectorAll('.gmsg iframe')].map((f) => f.srcdoc).join(' '); return " + expression + "; })()"
+			}
+			see := func(what, expression string) { t.Helper(); c.page.WaitForFrame(what, in(expression)) }
+			openAll := func(when string, reads int64) {
+				t.Helper()
+				see("the thread closed "+when, "document.querySelectorAll('.gmsg').length === 2 && !mail().includes('Earlier words') && !mail().includes('Quoted words')")
+				see("every message "+when, "(document.querySelectorAll('.reply-context details:not([open])').forEach((d) => { d.open = true; }), ['Earlier words', 'Last words', 'Quoted words'].every((words) => mail().includes(words)))")
+				if got := asked.Load(); got != reads {
+					t.Errorf("%s: %d reads of a message, want %d", when, got, reads)
+				}
+			}
+			see("the draft", "typed() === 'First draft'")
+			openAll("before the edit", 2)
+			see("the editor", "write('Second draft')")
+			c.page.ActInFrame("the save", in("press("+strconv.Quote(save)+")"))
+			c.page.Until("the save", func() bool { return c.store.get("reply").Revision == 2 })
+			see("the saved draft", "typed() === 'Second draft'")
+			openAll("after the edit", 4)
+			if got := savedText(c.store.get("reply")); got != "Second draft" {
+				t.Errorf("saved %q", got)
+			}
+			c.page.NoProblems(where)
+		})
+	}
+}
