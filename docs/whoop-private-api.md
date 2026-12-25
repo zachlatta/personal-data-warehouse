@@ -104,10 +104,13 @@ existing rows in that interval.
 **Real 1-second heart rate can be rebuilt (tested 2026-12-24).** The server does
 not interpolate: `step=6` returns every sixth stored 1 Hz sample, with that
 sample's own timestamp. Six `step=6` requests over one window, `start` shifted by
-0 to 5 seconds, together return every second.
+0 to 5 seconds, together return every second. The method: ask for the same window
+six times with `step=6`, `start` moved by one second each time, and merge on
+`sample_at`.
 
-- Against OpenWhoop's independent 1 Hz series over one 30-minute window with
-  changing heart rate, **every** off-grid second was equal (error 0). A straight
+- **Accuracy was checked on one 30-minute window only**, a recent one where OpenWhoop's
+  independent 1 Hz Bluetooth series exists and heart rate was changing. **100%** of the
+  off-grid seconds were equal (error 0). A straight
   line between the 6 s points was off by about 1 bpm on average (MAE 0.92, RMSE
   1.26) and matched after rounding only 39% of the time.
 - **The window must be 1 hour or shorter.** Samples drift against the 6 s grid,
@@ -115,7 +118,8 @@ sample's own timestamp. Six `step=6` requests over one window, `start` shifted b
   gave 100% of the seconds, 2 h 96%, 4 h 66%, 6 h 49%, 24 h 25%. Every value
   returned was still right. Shifting `end` as well changes nothing.
 - Windows sampled from recent weeks back to the first ones carry the same kind of
-  detail, so the 1 Hz series seems to go back to the start.
+  detail, so the 1 Hz series seems to go back to the start. No independent series
+  exists there, so that is not confirmed.
 - Cost: 144 requests per day of data. PDW still stores the 6 s series only.
 
 **`heart_rate` is the only metric name.** `hrv`, `rmssd`, `spo2`, `skin_temp`,
@@ -309,10 +313,10 @@ are closed (2026-12-24):
 ### What else was tested on 2026-12-24
 
 The path list is the Android app's string table (5.472.0) plus the published
-endpoint table of the `totem` project (from the iOS app 5.78.0), each path tried here
-with one GET. Google Play listed Android 5.484.0 that day; **its strings were not
-read**, because the public mirrors refused a scripted download, so a path new
-since 5.472.0 may be missing.
+endpoint table of the `totem` project (from the iOS app 5.78.0), with the promising
+paths tried here by GET. Google Play listed Android 5.484.0 that day; **its strings
+were not read**, because the public mirrors refused a scripted download. That gap is
+accepted: a path new since 5.472.0 may be missing.
 
 | path | answer | verdict |
 | --- | --- | --- |
@@ -333,7 +337,7 @@ since 5.472.0 may be missing.
 | `/sage-service/v1/sage/bff?date=` | 200, locked | blood pressure insights exist after all, for another strap and plan |
 | `/arrhythmia-service/v2/afibhistory/screen` | 404 "No anf user" | needs irregular-rhythm notifications set up |
 | `/ecg-service/v1/ecg/readings` | 405 | a write; the app has no read of ECG recordings |
-| `/advanced-labs-service/v1/advanced-labs/{insights,insights/deep-dives,action-plan}`, `/core-details-bff/v1/live-activity-targets/bff/activity-details` | 404 | nothing for this account |
+| `/advanced-labs-service/v1/advanced-labs/{insights,insights/deep-dives,action-plan}`, `/core-details-bff/v1/live-activity-targets/bff/activity-details` | 404 | nothing served |
 | `/journal-service/v2/journals/entries/user/date/{date}` | 401 | write only |
 | `/advanced-labs-service/v2/advanced-labs/biomarkers/categories/{category}` | 200 | the stored biomarkers grouped by body system |
 
