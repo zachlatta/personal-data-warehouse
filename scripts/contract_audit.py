@@ -1765,7 +1765,7 @@ def c37_every_kind_in_an_app() -> Verdict:
                count(DISTINCT e.request_id) AS decided_in_chat
         FROM ops.upstream_mutation_operations o
         LEFT JOIN ops.upstream_mutation_request_events e
-            ON e.request_id = o.request_id AND e.event_type IN ('approved', 'rejected') AND e.actor_id = 'app:inline'
+            ON e.request_id = o.request_id AND e.event_type IN ('approved', 'rejected') AND starts_with(e.actor_id, 'app:inline')
         WHERE o.created_at > now() - interval '30 days'
         GROUP BY o.operation ORDER BY o.operation""")
     if not rows:
@@ -1785,7 +1785,7 @@ def c37_every_kind_in_an_app() -> Verdict:
 def c38_requests_show_in_chat() -> Verdict:
     title = "every request that needs approval shows as an MCP app in the chat"
     rows = pdw_sql("where requests were decided", """
-        SELECT count(*) AS decided, count(*) FILTER (WHERE actor_id = 'app:inline') AS in_chat
+        SELECT count(*) AS decided, count(*) FILTER (WHERE starts_with(actor_id, 'app:inline')) AS in_chat
         FROM ops.upstream_mutation_request_events
         WHERE event_type IN ('approved', 'rejected') AND actor_type = 'human'
           AND created_at > now() - interval '7 days'""")

@@ -467,6 +467,7 @@ def test_c35_counts_each_bots_late_turns(bot_logs, change, expected: str, named:
     ("calendar.create_event", "app:inline", "not graded", "not graded"),
     ("gmail.archive_threads", "app:inline", "not graded", "not graded"),
     ("apple_notes.create_note", "app:inline", "yellow", "not graded"),
+    ("slack.send_message", "app:inline:grant:example", "not graded", "not graded"),
     ("slack.send_message", "app:web", "not graded", "yellow"),
 ])
 def test_c37_and_c38_read_kinds_and_where_they_were_decided(audited, operation, actor, c37, c38) -> None:
@@ -476,7 +477,9 @@ def test_c37_and_c38_read_kinds_and_where_they_were_decided(audited, operation, 
     kinds, chat = contract_audit.c37_every_kind_in_an_app(), contract_audit.c38_requests_show_in_chat()
     assert (kinds.status, chat.status) == (c37, c38), (kinds.evidence, chat.evidence)
     assert ("no editor in the app: ['apple_notes.create_note']" in kinds.evidence) == (c37 == "yellow")
-    assert f"{int(actor == 'app:inline')} of 1 decisions" in chat.evidence
+    in_chat = actor.startswith("app:inline")
+    assert f"{int(in_chat)} of 1 decisions" in chat.evidence
+    assert f"at least once: {[operation] if in_chat else 'none'}" in kinds.evidence
 
 
 def test_every_new_checks_sql_runs_on_an_empty_warehouse(guarded) -> None:

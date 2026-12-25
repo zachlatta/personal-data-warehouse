@@ -134,8 +134,10 @@ func everyTool(authSvc *pdwauth.Service) []tool.Tool {
 		cliAuthorizeTool(nil, "https://pdw.example.test"),
 		getObjectTool(nil, nil, authSvc, "https://pdw.example.test", time.Minute, time.Now),
 	}, feed.Tools(nil)...)
+	// What a review sign-in is served, on an MCP server of its own.
+	review := mutations.ReviewSignInTools(mutationSvc)
 	registry, _ := buildRegistry(fakeRunner{}, query.Options{}, mutationSvc, slog.Default(), extra...)
-	return append(slices.Clone(registry.All()), connectionTools(nil, nil)...)
+	return slices.Concat(registry.All(), review, connectionTools(nil, nil))
 }
 
 func TestNoToolLogsASignedLink(t *testing.T) {

@@ -74,6 +74,14 @@ The old `PDW_MUTATION_UI_PASSWORD` / `PDW_MUTATION_UI_SESSION_SECRET` /
 request in a frame at `/mutation-review/requests/<id>/card`, e.g. `https://chat.example.com`.
 Unset, nobody may. See `docs/agents/mutations-and-app.md`.
 
+`PDW_REVIEW_PAGE_ORIGIN` and `PDW_REVIEW_PAGE_REDIRECT_URI` (optional, both or neither) turn on
+the `review` sign-in for one web page, which may then show PDW's review app for any mutation
+request. The first is the page's exact `https` origin as a browser sends it, e.g.
+`https://reviews.example.com`; the second its one return address on that origin, without a query
+or fragment, e.g. `https://reviews.example.com/oauth/callback`. Unset, or with a value that is not
+exactly that, the sign-in is off and everything else works as before; a wrong value is one error
+line in the log at start. See "The review sign-in" in `docs/agents/access-tokens.md`.
+
 Set `PDW_OBJECT_STORE_GOOGLE_DRIVE_FOLDER_ID` and `PDW_OBJECT_STORE_GOOGLE_TOKEN_JSON` (or
 `_B64`) to enable object downloads and client upload ingestion. Local uploaders POST signed domain
 payloads to `/ingest/...`; the app owns the Drive credential, object keys, `kind` values, and

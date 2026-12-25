@@ -13,6 +13,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/zachlatta/personal-data-warehouse/app/internal/auth"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mcpapps"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/tool"
 )
@@ -28,13 +29,15 @@ import (
 // read-only, app-only ReviewStatusToolName, which mints a 10-minute presigned
 // URL for that request's inline frame (scoped to one request id and expiry
 // under a dedicated HKDF subkey) so inline review works in sandboxed host
-// webviews without third-party cookies. Because the view runs in the proposing
-// agent's MCP session and _meta.ui.visibility: ["app"] is host-enforced
-// metadata rather than server-enforced, presigned inline approval relies on
-// the MCP host hiding app-only tools from the model rather than
-// cryptographically preventing the proposing MCP session (or a proxied view in
-// that session) from self-approving. Feedback typed into the view goes back to
-// the agent as a user message (ui/message).
+// webviews without third-party cookies. The tool answers the connector that
+// proposed the request, and a review sign-in (auth/review_signin.go) for any
+// request: its link names the grant. For a connector, the view runs in the
+// proposing agent's MCP session, and because _meta.ui.visibility: ["app"] is
+// host-enforced metadata rather than server-enforced, presigned inline
+// approval relies on the MCP host hiding app-only tools from the model rather
+// than cryptographically preventing the proposing MCP session (or a proxied
+// view in that session) from self-approving. Feedback typed into the view goes
+// back to the agent as a user message (ui/message).
 const (
 	// ReviewAppURI is the view propose_mutation names in _meta.ui.resourceUri.
 	ReviewAppURI = "ui://pdw/mutation-review"
@@ -149,9 +152,11 @@ var terminalRequestStatuses = map[string]bool{
 	StatusCancelled: true, "failed_terminal": true, StatusSkippedPrecondition: true,
 }
 
-// ReviewStatus reads a request for the view. Only the client that proposed
-// it may read it: the review queue is not agent-readable in SQL, and this
-// must not become a way to read another agent's proposals.
+// ReviewStatus reads a request for the view. A connector reads only what it
+// proposed: the review queue is not agent-readable in SQL, and this must not
+// become a way to read another agent's proposals. A review sign-in, which only
+// a person with the master secret can make, reads any request, and the link it
+// gets is the right to decide it.
 func (s *Service) ReviewStatus(ctx context.Context, in ReviewStatusInput) (ReviewStatus, error) {
 	if s == nil || s.store == nil {
 		return ReviewStatus{}, errors.New("mutation store is not configured")
@@ -167,6 +172,13 @@ func (s *Service) ReviewStatus(ctx context.Context, in ReviewStatusInput) (Revie
 	}
 	if err != nil {
 		return ReviewStatus{}, err
+	}
+	if principal, ok := auth.PrincipalFromContext(ctx); ok && principal.Scope == auth.ScopeOAuthReview {
+		status := s.reviewStatusFor(request)
+		if status.InlineURL != "" {
+			status.InlineURL = s.inlineReviewURL(request.ID, principal.TokenID)
+		}
+		return status, nil
 	}
 	if !proposedByCaller(ctx, request) {
 		return ReviewStatus{}, notFound
@@ -200,7 +212,7 @@ func (s *Service) reviewStatusFor(request Request) ReviewStatus {
 		Mutations:     []ReviewStatusMutation{},
 	}
 	if request.Status == StatusPendingReview {
-		out.InlineURL = s.inlineReviewURL(request.ID)
+		out.InlineURL = s.inlineReviewURL(request.ID, "")
 	}
 	for _, m := range request.Mutations {
 		out.Mutations = append(out.Mutations, ReviewStatusMutation{
@@ -308,13 +320,21 @@ func clip(s string, limit int) string {
 	return string(runes[:limit]) + "…"
 }
 
-// reviewStatusTool is the view's one tool: app-only, read-only, and scoped
-// to the caller's own proposals. Its output holds a signed link.
-func reviewStatusTool(service *Service) tool.Tool {
+// ReviewSignInTools is everything a review sign-in may call.
+func ReviewSignInTools(service *Service) []tool.Tool {
+	return []tool.Tool{reviewStatusTool(service, "Read-only status of any mutation request, for PDW's review view. For a pending request it returns a short-lived presigned inline_url the view frames for approve, edit and reject.")}
+}
+
+const proposerStatusDescription = "Read-only status of a mutation request you proposed, for the inline mutation review view. It cannot approve, deny, edit or run anything itself; for a pending request it returns a short-lived presigned inline_url the view frames for approve and reject."
+
+// reviewStatusTool is the view's one tool: app-only and read-only.
+// ReviewStatus decides which requests the caller may read. Its output holds a
+// signed link, so it stays out of the logs.
+func reviewStatusTool(service *Service, description string) tool.Tool {
 	return &tool.Typed[ReviewStatusInput, ReviewStatus]{
 		NameStr:        ReviewStatusToolName,
 		TitleStr:       "Mutation Review Status",
-		DescriptionStr: "Read-only status of a mutation request you proposed, for the inline mutation review view. It cannot approve, deny, edit or run anything itself; for a pending request it returns a short-lived presigned inline_url the view frames for approve and reject.",
+		DescriptionStr: description,
 		SurfacesField:  tool.SurfaceMCPOnly,
 		// Some chat apps let a view call only tools that are listed as read-only.
 		ReadOnlyHint: true,

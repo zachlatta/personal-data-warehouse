@@ -43,6 +43,11 @@ const (
 	// ScopeOAuthQuery is an OAuth MCP connector grant (/mcp only). It is
 	// never a static bearer: the token store refuses it there.
 	ScopeOAuthQuery Scope = "query"
+	// ScopeOAuthReview is a review sign-in's grant (review_signin.go): the
+	// review app's resource and status tool on /mcp, for any request, and
+	// nothing else. Never a static bearer, so Allows and CanReview are false:
+	// it decides only through the signed link the status tool returns.
+	ScopeOAuthReview Scope = "review"
 )
 
 // Issuable reports whether s is one of the scopes an issued token may carry.
@@ -118,7 +123,7 @@ func (p Principal) Allows(path string) bool {
 		return path == IssuerChildrenPath || strings.HasPrefix(path, IssuerChildrenPath+"/")
 	case ScopeFeedShelf:
 		return slices.Contains(FeedShelfPaths, path)
-	case ScopeOAuthQuery:
+	case ScopeOAuthQuery, ScopeOAuthReview:
 		return false
 	}
 	return false
@@ -132,7 +137,7 @@ func (p Principal) CanReview() bool {
 	switch p.Scope {
 	case ScopeRoot, ScopeReviewer:
 		return true
-	case ScopeFull, ScopeAgent, ScopeIssuer, ScopeFeedShelf, ScopeOAuthQuery:
+	case ScopeFull, ScopeAgent, ScopeIssuer, ScopeFeedShelf, ScopeOAuthQuery, ScopeOAuthReview:
 		return false
 	}
 	return false

@@ -33,6 +33,7 @@ type Service struct {
 	logger        *slog.Logger
 	tokens        TokenAuthenticator
 	grants        OAuthGrants
+	review        *reviewSignIn
 	// ingestSecret verifies upload signatures only (SetIngestSecret).
 	ingestSecret []byte
 	// legacyCutoff is when tokens issued before grants existed (no gid)
@@ -148,12 +149,12 @@ func (s *Service) RegisterHandlers(mux *http.ServeMux, baseURL string) {
 	mux.HandleFunc("/mcp/.well-known/openid-configuration", authMeta)
 	mux.HandleFunc("/oauth/register", s.registerClient)
 	mux.HandleFunc("/oauth/authorize", s.authorize)
-	mux.HandleFunc("/oauth/token", s.token)
+	mux.Handle("/oauth/token", s.ReviewCORS("POST", "Content-Type", http.HandlerFunc(s.token)))
 	mux.HandleFunc("/oauth/jwks", s.jwks)
 }
 
 func (s *Service) RequireBearer(metadataURL string) func(http.Handler) http.Handler {
-	return mcpauth.RequireBearerToken(func(ctx context.Context, token string, req *http.Request) (*mcpauth.TokenInfo, error) {
+	connector := mcpauth.RequireBearerToken(func(ctx context.Context, token string, req *http.Request) (*mcpauth.TokenInfo, error) {
 		claims, err := s.VerifyBearer(ctx, token)
 		var unavailable *GrantUnavailableError
 		if errors.As(err, &unavailable) {
@@ -181,6 +182,14 @@ func (s *Service) RequireBearer(metadataURL string) func(http.Handler) http.Hand
 		ResourceMetadataURL: metadataURL,
 		Scopes:              []string{"query"},
 	})
+	return func(next http.Handler) http.Handler {
+		connectors := connector(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !s.serveReviewBearer(w, r, metadataURL, next) {
+				connectors.ServeHTTP(w, r)
+			}
+		})
+	}
 }
 
 // VerifyBearer checks an OAuth access token: its signature, its expiry, and
@@ -262,6 +271,9 @@ func (s *Service) registerClient(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusBadRequest, "invalid_client_metadata", "invalid registration JSON")
 		return
 	}
+	if s.refuseReviewScope(w, r, []string{req.Scope}) {
+		return
+	}
 	if len(req.RedirectURIs) == 0 {
 		s.logger.WarnContext(r.Context(), "client registration rejected", "reason", "missing_redirect_uris")
 		oauthError(w, http.StatusBadRequest, "invalid_client_metadata", "redirect_uris is required")
@@ -304,6 +316,14 @@ func (s *Service) authorize(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		s.logger.DebugContext(r.Context(), "authorization page requested")
+		params := r.URL.Query()
+		if s.isReviewAuthorize(params) {
+			s.authorizeReview(w, r, params)
+			return
+		}
+		if s.refuseReviewScope(w, r, params["scope"]) {
+			return
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if err := authorizePage.Execute(w, r.URL.Query()); err != nil {
 			s.logger.ErrorContext(r.Context(), "authorization page render failed", "error", err)
@@ -320,6 +340,13 @@ func (s *Service) authorizePost(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.logger.WarnContext(r.Context(), "authorization rejected", "reason", "invalid_form", "error", err)
 		http.Error(w, "invalid form", http.StatusBadRequest)
+		return
+	}
+	if s.isReviewAuthorize(r.Form) {
+		s.authorizeReview(w, r, r.PostForm)
+		return
+	}
+	if s.refuseReviewScope(w, r, r.Form["scope"]) {
 		return
 	}
 	// Only the current secret authorizes a new connector, even during a
@@ -404,6 +431,9 @@ func (s *Service) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.logger.DebugContext(r.Context(), "token request received", "grant_type", r.Form.Get("grant_type"), "client", tokenFingerprint(r.Form.Get("client_id")))
+	if s.reviewToken(w, r) || s.refuseReviewScope(w, r, r.Form["scope"]) {
+		return
+	}
 	switch r.Form.Get("grant_type") {
 	case "authorization_code":
 		s.tokenFromCode(w, r)
@@ -500,7 +530,7 @@ func (s *Service) tokenFromRefresh(w http.ResponseWriter, r *http.Request) {
 		}
 		// A token from before grants: its grant id comes from the token
 		// itself, so every use of it (and a revoke) meets the same row.
-		grantID = legacyGrantID(key, rawRefresh)
+		grantID = derivedGrantID(key, rawRefresh)
 		err = s.ensureGrant(r.Context(), grantID, refresh.ClientName)
 	} else {
 		err = s.checkGrant(r.Context(), grantID)
@@ -552,10 +582,10 @@ func classifyGrantError(err error) error {
 	}
 }
 
-// legacyGrantID is the grant a pre-grant refresh token moves onto: a keyed
-// hash of the token under the key that signed it, so it is stable for that
-// token across rotations and reveals nothing about it.
-func legacyGrantID(key rootKey, token string) string {
+// derivedGrantID is the grant a pre-grant refresh token moves onto, or a review
+// code opens: a keyed hash of it under the key that signed it, so it is stable
+// for that value across rotations and reveals nothing about it.
+func derivedGrantID(key rootKey, token string) string {
 	mac := hmac.New(sha256.New, key.sub[purposeOAuthGrant])
 	mac.Write([]byte(token))
 	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(mac.Sum(nil)[:10]))

@@ -17,6 +17,7 @@ import (
 // approval token one (purposeInlineApprovalToken), or the reverse.
 const (
 	inlineReviewKind        = "inline-review"
+	inlineReviewGrantKind   = "inline-review-grant"
 	inlineApprovalTokenKind = "inline-approval-token"
 )
 

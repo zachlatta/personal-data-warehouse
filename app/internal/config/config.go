@@ -45,7 +45,13 @@ type Config struct {
 	// IngestSecret (PDW_INGEST_SECRET) verifies upload signatures and nothing
 	// else. Uploader hosts hold it instead of the master secret, so what a
 	// host holds can never authenticate to the API or decide a mutation.
-	IngestSecret            string
+	IngestSecret string
+	// ReviewPageOrigin (PDW_REVIEW_PAGE_ORIGIN) and ReviewPageRedirectURI
+	// (PDW_REVIEW_PAGE_REDIRECT_URI) name the one web page that may show PDW's
+	// review app after a `review` sign-in. auth.NewReviewPage checks them;
+	// unless both are right the sign-in is off.
+	ReviewPageOrigin        string
+	ReviewPageRedirectURI   string
 	MaxRows                 int
 	MaxFieldChars           int
 	QueryTimeout            time.Duration
@@ -195,6 +201,8 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		SecretToken:              firstNonEmpty(getenv("PDW_SECRET_TOKEN"), getenv("MCP_SECRET_TOKEN")),
 		PreviousSecretToken:      strings.TrimSpace(getenv("PDW_SECRET_TOKEN_PREVIOUS")),
 		IngestSecret:             strings.TrimSpace(getenv("PDW_INGEST_SECRET")),
+		ReviewPageOrigin:         strings.TrimSpace(getenv("PDW_REVIEW_PAGE_ORIGIN")),
+		ReviewPageRedirectURI:    strings.TrimSpace(getenv("PDW_REVIEW_PAGE_REDIRECT_URI")),
 		MaxRows:                  100000,
 		MaxFieldChars:            4000,
 		// One end-to-end query budget. No caller can wait longer than the

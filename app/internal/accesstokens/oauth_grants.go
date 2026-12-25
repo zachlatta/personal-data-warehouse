@@ -101,7 +101,7 @@ func (s *Service) CheckOAuthGrant(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if token.Kind != KindOAuth {
+	if token.Kind != KindOAuth || token.Scope != pdwauth.ScopeOAuthQuery {
 		return pdwauth.ErrUnknownToken
 	}
 	if status := token.Status(now); status != StatusActive {

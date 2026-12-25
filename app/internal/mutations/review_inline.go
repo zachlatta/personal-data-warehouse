@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zachlatta/personal-data-warehouse/app/internal/auth"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/webapp"
 )
 
@@ -46,6 +47,9 @@ import (
 //     MCP host hiding app-only tools from the model rather than
 //     cryptographically preventing the proposing MCP session (or a proxied
 //     view in that session) from self-approving.
+//   - A review sign-in (auth/review_signin.go) is the other way in: there a
+//     person signed in to PDW in that browser, reading a pending request is
+//     the right to decide it, and the link and the decision name its grant.
 //   - Print proposal PDFs on the inline card carry their own short-lived
 //     presigned URLs (printDocumentInlineURL) verified under the separate
 //     object-download subkey.
@@ -56,7 +60,8 @@ import (
 const (
 	// InlineReviewPath is the inline approval surface the view frames.
 	InlineReviewPath = ReviewPath + "/inline"
-	// inlineReviewActor is recorded as who approved, edited or rejected.
+	// inlineReviewActor is recorded as who approved, edited or rejected. For a
+	// link issued to a review grant, ":grant:<id>" follows it.
 	inlineReviewActor = apiReviewerActorPrefix + "inline"
 	// inlineReviewLinkTTL bounds how long one presigned inline review URL is valid.
 	inlineReviewLinkTTL       = 10 * time.Minute
@@ -69,7 +74,11 @@ const (
 // MCP App inline review frame (*auth.Service implements it).
 type InlineReviewSigner interface {
 	SignInlineReview(requestID string, exp time.Time) string
-	VerifyInlineReview(requestID, expRaw, sig string) error
+	// SignGrantInlineReview signs a link issued to a review grant.
+	SignGrantInlineReview(requestID, grantID string, exp time.Time) string
+	// AuthorizeInlineReview checks a link of either kind and returns the
+	// review grant it was issued to, if any, while that grant lives.
+	AuthorizeInlineReview(ctx context.Context, requestID, expRaw, sig string) (grantID string, err error)
 }
 
 //go:embed review_inline.html
@@ -109,24 +118,40 @@ func (h *inlineReview) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // inlineReviewURL returns a short-lived presigned URL for one request's inline
-// review frame, or "" when no public base URL or signer is configured.
-func (s *Service) inlineReviewURL(requestID string) string {
+// review frame, or "" when no public base URL or signer is configured. grantID
+// is the review grant it is issued to, "" for a proposer's connector.
+func (s *Service) inlineReviewURL(requestID, grantID string) string {
 	origin := s.origin()
 	if origin == "" || s.inlineSigner == nil || requestID == "" {
 		return ""
 	}
 	exp := s.now().Add(inlineReviewLinkTTL)
 	sig := s.inlineSigner.SignInlineReview(requestID, exp)
+	if grantID != "" {
+		sig = s.inlineSigner.SignGrantInlineReview(requestID, grantID, exp)
+	}
 	return origin + InlineReviewPath + "/requests/" + url.PathEscape(requestID) +
 		"?exp=" + strconv.FormatInt(exp.Unix(), 10) +
 		"&sig=" + url.QueryEscape(sig)
 }
 
-func (h *inlineReview) verifySignature(requestID, expRaw, sig string) bool {
+// verifySignature checks a signed link and returns the actor its holder's
+// decisions are recorded as, and the status to refuse with, 0 for none.
+func (h *inlineReview) verifySignature(ctx context.Context, requestID, expRaw, sig string) (actor string, refused int) {
 	if h.service == nil || h.service.inlineSigner == nil {
-		return false
+		return "", http.StatusForbidden
 	}
-	return h.service.inlineSigner.VerifyInlineReview(requestID, expRaw, sig) == nil
+	grantID, err := h.service.inlineSigner.AuthorizeInlineReview(ctx, requestID, expRaw, sig)
+	var unavailable *auth.GrantUnavailableError
+	switch {
+	case errors.As(err, &unavailable):
+		return "", http.StatusServiceUnavailable
+	case err != nil:
+		return "", http.StatusForbidden
+	case grantID != "":
+		return inlineReviewActor + ":grant:" + grantID, 0
+	}
+	return inlineReviewActor, 0
 }
 
 // origin is PDW's public origin (scheme://host), "" without a base URL.
@@ -154,22 +179,27 @@ func allowInlineOrigin(w http.ResponseWriter, r *http.Request, pdwOrigin string)
 	return true
 }
 
-func (h *inlineReview) requireAuthorizedPost(w http.ResponseWriter, r *http.Request, requestID string, maxBytes int64) bool {
+func (h *inlineReview) requireAuthorizedPost(w http.ResponseWriter, r *http.Request, requestID string, maxBytes int64) (actor string, ok bool) {
 	if !allowInlineOrigin(w, r, h.service.origin()) {
-		return false
+		return "", false
 	}
 	if maxBytes > 0 {
 		r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 	}
 	if err := r.ParseForm(); err != nil {
 		inlineJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid form"})
-		return false
+		return "", false
 	}
-	if !h.verifySignature(requestID, r.PostForm.Get("exp"), r.PostForm.Get("sig")) {
+	actor, refused := h.verifySignature(r.Context(), requestID, r.PostForm.Get("exp"), r.PostForm.Get("sig"))
+	if refused == http.StatusServiceUnavailable {
+		inlineJSON(w, refused, map[string]any{"error": "PDW could not check this sign-in, so nothing was done; try again"})
+		return "", false
+	}
+	if refused != 0 {
 		inlineJSON(w, http.StatusForbidden, map[string]any{"error": "this inline review link is invalid or expired; refresh status or open review in PDW"})
-		return false
+		return "", false
 	}
-	return true
+	return actor, true
 }
 
 // checkExpectedRevision refuses a change meant for an earlier version of the
@@ -225,7 +255,8 @@ func (h *inlineReview) refuse(ctx context.Context, w http.ResponseWriter, reques
 }
 
 func (h *inlineReview) decide(w http.ResponseWriter, r *http.Request, requestID, action string) {
-	if !h.requireAuthorizedPost(w, r, requestID, inlineTextFormLimit) {
+	actor, ok := h.requireAuthorizedPost(w, r, requestID, inlineTextFormLimit)
+	if !ok {
 		return
 	}
 	if action == "approve" && !h.service.checkExpectedRevision(r.Context(), w, requestID, r.PostForm.Get("expected_revision")) {
@@ -237,13 +268,13 @@ func (h *inlineReview) decide(w http.ResponseWriter, r *http.Request, requestID,
 	)
 	switch action {
 	case "approve":
-		request, err = h.service.approveAt(r.Context(), requestID, inlineReviewActor, r.PostForm.Get("expected_revision"))
+		request, err = h.service.approveAt(r.Context(), requestID, actor, r.PostForm.Get("expected_revision"))
 	default:
 		reason := strings.TrimSpace(r.PostForm.Get("reason"))
 		if reason == "" {
 			reason = "rejected inline"
 		}
-		request, err = h.service.store.RejectRequest(r.Context(), requestID, inlineReviewActor, clip(reason, 2000))
+		request, err = h.service.store.RejectRequest(r.Context(), requestID, actor, clip(reason, 2000))
 	}
 	if err != nil {
 		h.refuse(r.Context(), w, requestID, err)
@@ -257,10 +288,11 @@ func (h *inlineReview) decide(w http.ResponseWriter, r *http.Request, requestID,
 }
 
 func (h *inlineReview) editMutation(w http.ResponseWriter, r *http.Request, requestID, mutationID string) {
-	if !h.requireAuthorizedPost(w, r, requestID, inlineEmailFormLimit) {
+	actor, ok := h.requireAuthorizedPost(w, r, requestID, inlineEmailFormLimit)
+	if !ok {
 		return
 	}
-	answer, err := h.service.saveEdit(r.Context(), requestID, mutationID, []byte(r.PostForm.Get("payload")), r.PostForm.Get("expected_revision"), inlineReviewActor, MutationPage{Limit: inlineReviewMutationLimit})
+	answer, err := h.service.saveEdit(r.Context(), requestID, mutationID, []byte(r.PostForm.Get("payload")), r.PostForm.Get("expected_revision"), actor, MutationPage{Limit: inlineReviewMutationLimit})
 	if err != nil {
 		writeEditError(w, err)
 		return
@@ -374,9 +406,9 @@ func (h *inlineReview) page(w http.ResponseWriter, r *http.Request, requestID st
 	query := r.URL.Query()
 	expRaw, sig := query.Get("exp"), query.Get("sig")
 	httpStatus := http.StatusOK
-	if !h.verifySignature(requestID, expRaw, sig) {
+	if _, refused := h.verifySignature(r.Context(), requestID, expRaw, sig); refused != 0 {
 		data.State = "expired"
-		httpStatus = http.StatusForbidden
+		httpStatus = refused
 	} else {
 		request, err := h.service.store.GetRequest(r.Context(), requestID, MutationPage{Limit: inlineReviewMutationLimit})
 		if err != nil {

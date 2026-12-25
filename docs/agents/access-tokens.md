@@ -23,6 +23,8 @@ when the token is issued.
 | bootstrap code | `pdwb_<id>_<secret>` | none: redeemable once for one `agent` token | 15 minutes, single use |
 | delegated issuer | `pdw_<id>_<secret>` | `issuer`: only `/api/tokens/children`, to mint, list and revoke its own `agent` children | hard expiry, at most 183 days, plus the idle window |
 | issuer child | `pdw_<id>_<secret>` | `agent`, minted by an issuer | at most 24 h, idle at most 1 h, and never past its issuer |
+| MCP connector grant | OAuth tokens, `/mcp` only | `query`: every MCP tool ([below](#mcp-connector-grants)) | 90 days unused |
+| review sign-in grant | OAuth tokens, `/mcp` only | `review`: the review app for any request ([below](#the-review-sign-in)) | 30 days unused, and 90 days after the sign-in |
 
 Answers to the open questions in the original tasks:
 
@@ -598,6 +600,57 @@ refresh tokens (365 days) name the row as `gid`, and both are checked against it
 
 The code is `app/internal/auth/service.go` (the OAuth handlers and `VerifyBearer`) and
 `app/internal/accesstokens/oauth_grants.go` (the store side).
+
+## The review sign-in
+
+One configured web page on another origin may show PDW's own review app
+(`ui://pdw/mutation-review`) for any mutation request, after a person signs in to PDW in that
+browser. No server holds a key for it. It is **off until configured**: `PDW_REVIEW_PAGE_ORIGIN`
+and `PDW_REVIEW_PAGE_REDIRECT_URI` (`app/README.md`), checked by `auth.NewReviewPage`. A missing,
+malformed or mismatched value leaves it off and is one error line at start.
+
+- **One client.** `client_id` is `pdw-review-page`, built in and public. Its only redirect address
+  is the configured one, compared exactly, with no loopback exception. It must ask for
+  `scope=review`, by name, with PKCE S256. `review` asked for any other way (another client, a
+  registration, a refresh) is `invalid_scope`, whether the sign-in is on or off, and never
+  answered with `query`.
+- **The page** is `/oauth/authorize` from start to return: a mistyped secret shows the same page
+  again. It says the device will be able to approve, edit and reject requests, and where it
+  returns to. A secret in the address does not count.
+- **What the token reaches:** on `/mcp`, an MCP server of its own (`server/review_signin.go`) with
+  the review app's resource and `mutation_review_status` for any request. It is built from those
+  two and nothing else, so a new tool or connection cannot appear in it. No other route takes the
+  token, and it is not a static bearer. **Reading a pending request is the right to decide it**,
+  because the status holds the signed link of the frame. The grant is signed into that link and
+  recorded with each decision and edit as `app:inline:grant:<grant id>`.
+- **Lifetimes:** access token 15 minutes, 30 days unused, 90 days after the sign-in at the most.
+  The first is short because a page on another site holds it; the last makes a person type the
+  secret again.
+- **Each refresh replaces the refresh token.** The row's `secret_sha256`, which a connector grant
+  does not use, holds the hash of the current one, replaced under the row's lock, so it holds
+  across restarts and processes. A used one presented again ends the grant, and so does a code
+  used twice. So a page must refresh from one tab at a time and store the new token before it
+  uses it; an answer lost on the way costs a new sign-in and never leaves two live chains.
+- **Revoking:** `pdw token list` shows the grant with scope `review`; `pdw token revoke <id>` ends
+  it. Nothing is cached for these grants, so the next MCP request is a 401, the next refresh
+  `invalid_grant`, and **a link already issued is refused too** (403), in every process. Changing the
+  configured origin does not revoke a grant; revoke it as well.
+- **When the grant store cannot answer,** `/mcp`, `/oauth/token` and the frame say 503
+  (`temporarily_unavailable`) and use nothing up: the same code or refresh token works afterwards.
+- **Cross-origin:** `/mcp` and `/oauth/token` answer exactly the configured origin, its preflights
+  before any bearer check and its refusals too, with `Vary: Origin`, never with credentials, `*`
+  or `null`. The cross-origin guard on `/mcp` stays on for every other origin, and for a `query`
+  token from the configured one (`auth.ReviewCrossOriginGuard`).
+- **Discovery documents do not mention it.** A browser page on another origin cannot read them,
+  and naming `review` there would invite other clients to ask for it. The page uses the three
+  fixed addresses.
+- **Older builds refuse all of it.** Codes and tokens are signed under types of their own
+  (`review_code`, `review_access`, `review_refresh`) and a link's signature has three parts, so a
+  build from before the sign-in answers "wrong token type" rather than issuing `query`.
+
+The code is `app/internal/auth/review_signin.go`, `app/internal/accesstokens/review_grants.go` and
+`app/internal/server/review_signin.go`; the tests are `app/internal/server/review_signin_test.go`
+and, in a real browser, `review_signin_browser_test.go`.
 
 ## Keys and rotating the master secret
 

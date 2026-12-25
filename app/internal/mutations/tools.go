@@ -63,7 +63,7 @@ func Tools(service *Service) []tool.Tool {
 			},
 		},
 		recordBrowserChangeTool(service),
-		reviewStatusTool(service),
+		reviewStatusTool(service, proposerStatusDescription),
 		showApprovalTokenTool(service),
 		approvalTokenReviewStatusTool(service),
 	}

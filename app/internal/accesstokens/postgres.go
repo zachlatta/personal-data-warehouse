@@ -117,15 +117,19 @@ type execer interface {
 }
 
 func insertToken(ctx context.Context, db execer, token Token, hash string) error {
-	_, err := db.ExecContext(ctx, warehouse.ExpandRelations(`
+	_, err := execInsertToken(ctx, db, token, hash, "")
+	return err
+}
+
+func execInsertToken(ctx context.Context, db execer, token Token, hash, onConflict string) (sql.Result, error) {
+	return db.ExecContext(ctx, warehouse.ExpandRelations(`
 		INSERT INTO @app_access_tokens (`+tokenColumns+`, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19::jsonb, $20::jsonb, $8)`),
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19::jsonb, $20::jsonb, $8)`+onConflict),
 		token.ID, token.Kind, string(token.Scope), token.ClientName, token.Label, token.CreatedBy, hash,
 		token.CreatedAt.UTC(), token.LastUsedAt.UTC(), int64(token.IdleTimeout/time.Second),
 		toDB(token.ExpiresAt), toDB(token.RevokedAt), int64(token.GrantTTL/time.Second),
 		toDB(token.RedeemedAt), token.RedeemedTokenID, token.RequestCount,
 		token.ParentTokenID, token.Principal, labelsJSON(token.Labels), principalsJSON(token.AllowedPrincipals))
-	return err
 }
 
 func labelsJSON(labels map[string]string) string {

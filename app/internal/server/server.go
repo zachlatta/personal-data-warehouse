@@ -331,6 +331,7 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 	tokenSvc := newAccessTokenService(cfg, logger)
 	authSvc.SetTokenAuthenticator(tokenSvc)
 	authSvc.SetOAuthGrants(tokenSvc)
+	enableReviewSignIn(cfg, authSvc, tokenSvc, mutationSvc, logger)
 	accesstokens.Register(mux, tokenSvc, authSvc.RequireStaticBearer(), baseURL)
 	var feedStore externalfeeds.Store = externalfeeds.NewMemoryStore()
 	if cfg.PostgresDatabaseURL != "" {
@@ -747,8 +748,11 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 	// The SDK stopped checking Origin by default in v1.6.0, so a browser page on
 	// another origin is refused here instead (CSRF on a bearer-authenticated
 	// endpoint the OAuth connectors reach from their own servers, never a page).
-	protected := authSvc.RequireBearer(strings.TrimRight(baseURL, "/") + "/.well-known/oauth-protected-resource")(http.NewCrossOriginProtection().Handler(mcpHandler))
-	mux.Handle("/mcp", withSearchSurface("mcp", mcpproxy.TraceMiddleware(protected)))
+	// The one exception is the configured review page, with a review login, which
+	// gets a server of its own.
+	protected := authSvc.RequireBearer(strings.TrimRight(baseURL, "/") + "/.well-known/oauth-protected-resource")(
+		authSvc.ReviewCrossOriginGuard(mcpHandler, reviewMCPHandler(mutationSvc)))
+	mux.Handle("/mcp", authSvc.ReviewCORS(reviewMCPMethods, reviewMCPHeaders, withSearchSurface("mcp", mcpproxy.TraceMiddleware(protected))))
 
 	apiHandler := api.NewDynamicHandler(func(ctx context.Context) (*tool.Registry, error) {
 		current, _ := snapshot(ctx)

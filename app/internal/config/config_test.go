@@ -316,6 +316,29 @@ func TestPreviousSecretTokenJoinsTheKeyringDuringARotation(t *testing.T) {
 	}
 }
 
+func TestLoadFromEnvReadsTheReviewPage(t *testing.T) {
+	env := map[string]string{
+		"POSTGRES_DATABASE_URL": "postgres://default:secret@example.com/default",
+		"PDW_SECRET_TOKEN":      "0123456789abcdef0123456789abcdef",
+	}
+	load := func() Config {
+		t.Helper()
+		cfg, err := LoadFromEnv(func(key string) string { return env[key] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	if cfg := load(); cfg.ReviewPageOrigin != "" || cfg.ReviewPageRedirectURI != "" {
+		t.Fatalf("unset: %q %q", cfg.ReviewPageOrigin, cfg.ReviewPageRedirectURI)
+	}
+	env["PDW_REVIEW_PAGE_ORIGIN"] = "https://reviews.example.com"
+	env["PDW_REVIEW_PAGE_REDIRECT_URI"] = "https://reviews.example.com/oauth/callback"
+	if cfg := load(); cfg.ReviewPageOrigin != env["PDW_REVIEW_PAGE_ORIGIN"] || cfg.ReviewPageRedirectURI != env["PDW_REVIEW_PAGE_REDIRECT_URI"] {
+		t.Fatalf("set: %q %q", cfg.ReviewPageOrigin, cfg.ReviewPageRedirectURI)
+	}
+}
+
 func pdwauthKeyID(secret string) string { return pdwauth.NewKeyring([]byte(secret)).CurrentKeyID() }
 
 func TestLoadFromEnvParsesSlackAccounts(t *testing.T) {

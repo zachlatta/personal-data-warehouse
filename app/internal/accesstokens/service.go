@@ -131,6 +131,15 @@ type Issued struct {
 // calls for one code, exactly one may see check succeed and mint.
 type Store interface {
 	Insert(ctx context.Context, token Token, secretHash string) error
+	// InsertNew is Insert that reports false, and changes nothing, when a
+	// token of that id exists.
+	InsertNew(ctx context.Context, token Token, secretHash string) (bool, error)
+	// ReplaceSecret locks token id, calls check with it, and when check
+	// returns nil and its secret hash is oldHash stores newHash and marks it
+	// used at. When the stored hash is another one it revokes the token and
+	// returns ErrSecretReplaced. Of any number of concurrent calls with one
+	// oldHash at most one succeeds. check's error is returned as is.
+	ReplaceSecret(ctx context.Context, id, oldHash, newHash string, at time.Time, check func(Token) error) error
 	Get(ctx context.Context, id string) (Token, string, error)
 	Touch(ctx context.Context, id string, at time.Time) error
 	RecordFeedUse(ctx context.Context, id string, at time.Time) error

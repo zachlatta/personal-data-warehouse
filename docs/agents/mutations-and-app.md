@@ -468,8 +468,10 @@ capability.
   can call the agent's token can call too, and its HTML comes from `resources/read` in that
   session. It gets one tool: `mutation_review_status`, app-only (`_meta.ui.visibility:
   ["app"]`), read-only (the one PDW tool listed with `readOnlyHint: true`, for chat apps that
-  let a view call nothing else), MCP-only, and answering only the token (or, for a request
-  without one, the client name) that proposed the request. Its output holds a signed link and
+  let a view call nothing else), MCP-only, and answering a connector only for what its token (or,
+  for a request without one, its client name) proposed. A `review` sign-in, made by a person in a
+  browser, gets the status of any request
+  ([The review sign-in](access-tokens.md#the-review-sign-in)). Its output holds a signed link and
   is kept out of the logs. It stops polling when that tool answers
   "no mutation request".
 - **Inline review, editing, approve and reject** (`app/internal/mutations/review_inline.go`,
@@ -482,6 +484,9 @@ capability.
     dedicated HKDF subkey (`pdw/inline-review/v1`, separate from object-download and OAuth keys,
     keyed by key id for secret rotation) and valid for 10 minutes. `propose_mutation` never
     returns the presigned URL; only the app-only `mutation_review_status` tool does.
+  - A link issued to a `review` sign-in carries its grant, `sig=<kid>.<grant>.<mac>`, under the
+    MAC. It works only while that grant does: revoked, expired or switched off is the 403 of an
+    ended link, and a grant store that cannot answer is a 503 with nothing done.
   - GET verifies `(requestID, exp, sig)` in constant time before reading the request, never
     serves CORS headers, and returns 403 (`state: "expired"`) for missing, tampered, cross-request,
     or expired links. Print proposal PDFs on the inline card carry their own short-lived
@@ -494,7 +499,7 @@ capability.
     the request `expected_revision` the frame rendered and answer 409 (`conflict: true`) when
     the request changed elsewhere; Save & Approve saves pending edits, then approves at the
     bumped revision. The frame requires two clicks (approve, then confirm); the actor recorded
-    is `app:inline`. The `Origin` check and two-click step guard browser cross-origin requests
+    is `app:inline`, and for a `review` sign-in's link `app:inline:grant:<grant id>`. The `Origin` check and two-click step guard browser cross-origin requests
     and accidental clicks, not non-browser HTTP clients that already hold `(exp, sig)`.
   - **One renderer for every surface.** Every kind renders through
     `app/internal/webapp/static/mutation_cards.js` in the SPA, the inline frame and the card page:
