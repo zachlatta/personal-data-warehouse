@@ -89,8 +89,9 @@ EXPORTABLE_NATIVE = {
     f"application/vnd.google-apps.{kind}" for kind in ("document", "presentation", "spreadsheet")
 }
 #: Slack serves these as HTML, which the app cannot always tell from a login
-#: page. One failing says nothing about a rate limit.
-SERVED_AS_HTML = {"text/html", "application/vnd.slack-docs"}
+#: page, and redirects PDFs and SVGs on some addresses. One of these failing
+#: says nothing about a rate limit.
+SPECIAL_ON_SLACK = {"text/html", "application/vnd.slack-docs", "application/pdf", "image/svg+xml"}
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9_@+-][A-Za-z0-9._@+-]*$")
 _CHANNEL_ID = re.compile(r"^[CGD][A-Z0-9]{2,}$")
 
@@ -412,6 +413,9 @@ def _raise_for_download(resp: Any) -> None:
         raise Unfetchable("deleted at the source")
     if status == 413:
         raise NeedsNewerApp("larger than the app serves")
+    if status == 403 and "blocked:redirect" in resp.text:
+        # The app would not follow Slack's redirect: about that address, not the file.
+        raise TryLater("Slack redirected the download")
     if status == 403 and (blocked := re.search(r"blocked:[a-z_]+", resp.text)):
         raise Unfetchable(blocked.group(0))
     if status == 502 and "web page" in resp.text:
@@ -616,7 +620,7 @@ class Archive:
         return values.get("status", "pending")
 
     def _slack_result(self, row: Mapping[str, Any], *, failed: bool) -> None:
-        if row["source"] != SLACK or (failed and row["mime_type"] in SERVED_AS_HTML):
+        if row["source"] != SLACK or (failed and row["mime_type"] in SPECIAL_ON_SLACK):
             return
         streak = self.state.get("slack_failure_streak", 0) + 1 if failed else 0
         if streak >= SLACK_FAILURE_BREAKER:

@@ -79,7 +79,7 @@ type SlackFileStoreOptions struct {
 // SlackFileStore is a read-only ObjectStore over the Slack Web API. Slack
 // files are never copied into the warehouse's object storage — the sync only
 // records metadata (slack_files.url_private) — so reads resolve the file with
-// files.info and download url_private live, using the same bearer tokens as
+// files.info and download it live, using the same bearer tokens as
 // the Slack sync. Write and discovery operations return ErrNotImplemented.
 type SlackFileStore struct {
 	tokens     []string
@@ -107,12 +107,22 @@ type slackFile struct {
 	Size         int64  `json:"size"`
 	Created      int64  `json:"created"`
 	URLPrivate   string `json:"url_private"`
+	URLDownload  string `json:"url_private_download"`
 	Permalink    string `json:"permalink"`
 	IsDeleted    bool   `json:"is_deleted"`
 	IsExternal   bool   `json:"is_external"`
 	Mode         string `json:"mode"`
 	ExternalType string `json:"external_type"`
 	ExternalURL  string `json:"external_url"`
+}
+
+// downloadURL is the address of the original bytes. url_private is the inline
+// view, which Slack can answer with a redirect for PDFs and SVGs.
+func (f slackFile) downloadURL() string {
+	if f.URLDownload != "" {
+		return f.URLDownload
+	}
+	return f.URLPrivate
 }
 
 func isASCII(s string) bool {
@@ -220,7 +230,7 @@ func validateSlackFileURL(rawURL string) error {
 }
 
 // validateSlackFileDownload rejects external/remote Slack files and validates
-// url_private before any authenticated download request can be made.
+// its download address before any authenticated download request can be made.
 func validateSlackFileDownload(file slackFile) error {
 	if file.IsExternal || strings.TrimSpace(file.ExternalType) != "" || strings.TrimSpace(file.ExternalURL) != "" {
 		return &SlackFileBlockedError{Reason: "blocked:external"}
@@ -229,7 +239,7 @@ func validateSlackFileDownload(file slackFile) error {
 	if mode == "external" || mode == "remote" {
 		return &SlackFileBlockedError{Reason: "blocked:external_mode"}
 	}
-	return validateSlackFileURL(file.URLPrivate)
+	return validateSlackFileURL(file.downloadURL())
 }
 
 // fileInfo resolves a file id via files.info, trying each token until one
@@ -333,7 +343,7 @@ func (s *SlackFileStore) GetObject(ctx context.Context, ref StoredObject) ([]byt
 	return io.ReadAll(stream.Body)
 }
 
-// OpenObject resolves the file and returns url_private's body unread.
+// OpenObject resolves the file and returns its download's body unread.
 func (s *SlackFileStore) OpenObject(ctx context.Context, ref StoredObject) (*ObjectStream, error) {
 	file, token, err := s.fileInfo(ctx, ref.StorageFileID)
 	if err != nil {
@@ -342,7 +352,7 @@ func (s *SlackFileStore) OpenObject(ctx context.Context, ref StoredObject) (*Obj
 	if err := validateSlackFileDownload(file); err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, file.URLPrivate, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, file.downloadURL(), nil)
 	if err != nil {
 		return nil, err
 	}

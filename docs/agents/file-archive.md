@@ -75,8 +75,9 @@ uv run python -m personal_data_warehouse.file_archive resume-slack            # 
 
 The standing job is `ops/systemd/personal-data-warehouse-file-archive.service`, installed as a
 user unit. It runs `bin/file-archive-systemd` in windows of five minutes; `Restart=always` and
-lingering bring it back after a reboot. Deploy the app before the first full copy, so large
-files and HTML attachments are served. Its state is `~/.local/state/pdw-file-archive/`; if
+lingering bring it back after a reboot. Deploy the app before the first full copy: an
+older one refuses large files, HTML attachments, and PDFs and SVGs (it asks for Slack's
+viewing address, which redirects, instead of the download address). Its state is `~/.local/state/pdw-file-archive/`; if
 that is lost, the job reads the records on the NAS and downloads nothing twice.
 
 ## Health

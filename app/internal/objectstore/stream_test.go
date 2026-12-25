@@ -102,3 +102,38 @@ func TestDriveOpenObjectRetriesBeforeTheFirstByteAndMapsRateLimits(t *testing.T)
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestSlackOpenObjectUsesTheDownloadAddressUnderTheSameHostPolicy(t *testing.T) {
+	view := "https://files.slack.com/files-pri/T01-" + slackTestFileID + "/paper.pdf"
+	for name, tc := range map[string]struct {
+		download string
+		ok       bool
+	}{
+		"allowed host": {"https://files.slack.com/files-pri/T01-" + slackTestFileID + "/download/paper.pdf", true},
+		"other host":   {"https://external.example/paper.pdf", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var fetched []string
+			store := NewSlackFileStore(SlackFileStoreOptions{Tokens: []string{"tok"}, HTTPClient: doerFunc(func(r *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(r.URL.Path, "/files.info") {
+					return slackJSONResponse(map[string]any{"ok": true, "file": map[string]any{
+						"id": slackTestFileID, "mimetype": "application/pdf", "size": 4, "url_private": view, "url_private_download": tc.download,
+					}}), nil
+				}
+				fetched = append(fetched, r.URL.String())
+				return &http.Response{StatusCode: 200, ContentLength: 4, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("%PDF"))}, nil
+			})})
+			stream, err := store.OpenObject(context.Background(), StoredObject{StorageFileID: slackTestFileID})
+			if tc.ok {
+				if err != nil || len(fetched) != 1 || fetched[0] != tc.download {
+					t.Fatalf("err %v, fetched %v", err, fetched)
+				}
+				stream.Body.Close()
+				return
+			}
+			if !errors.Is(err, ErrPolicyBlocked) || len(fetched) != 0 {
+				t.Fatalf("err %v, fetched %v", err, fetched)
+			}
+		})
+	}
+}

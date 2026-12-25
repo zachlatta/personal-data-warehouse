@@ -275,7 +275,7 @@ def test_repeated_unexplained_slack_failures_are_treated_as_a_rate_limit(rig):
     assert len([url for url in rig.pdw.order if url != "F0FILL4"]) == file_archive.SLACK_FAILURE_BREAKER
 
 
-def test_files_slack_serves_as_html_do_not_look_like_a_rate_limit(rig):
+def test_files_slack_serves_in_a_special_way_do_not_look_like_a_rate_limit(rig):
     for number in range(6):
         rig.pdw.add("slack_dm", f"F0PAGE{number}", mime_type="text/html")
         rig.pdw.failures[f"F0PAGE{number}"] = TryLater("the provider returned a web page instead of the file")
@@ -437,6 +437,7 @@ def test_download_streams_and_hashes(tmp_path):
         (FakeResponse(429), RateLimited),
         (FakeResponse(404), Unfetchable),
         (FakeResponse(403, b"blocked by policy: blocked:external"), Unfetchable),
+        (FakeResponse(403, b"blocked by policy: blocked:redirect"), TryLater),
         (FakeResponse(403, b"invalid or expired link"), TryLater),
         (FakeResponse(413), file_archive.NeedsNewerApp),
         (FakeResponse(502), TryLater),
