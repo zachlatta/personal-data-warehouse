@@ -473,8 +473,9 @@ whatever was seen before it.
 - The device's next successful run clears it, and the comparison with what landed then speaks
   for itself. Silence does not clear it. A device asleep after a good run, one that never
   reported, a run that put its uploads off and a week without recordings are not failures.
-- Audio that is listed and cannot be looked at fails the run after the rest is sent. Only audio
-  that does not exist is passed over.
+- Audio that is listed and cannot be looked at fails the run after the rest is sent. Audio that
+  can be looked at and not opened fails it before anything is sent. Only audio that does not
+  exist is passed over.
 
 ## Collation drift and index corruption
 

@@ -9375,8 +9375,8 @@ class PostgresWarehouse:
         when it has none. A run that failed may have seen nothing, so it is
         judged before its inventory: a refused read is not an empty device. The
         device's own later success clears it; its silence, or another device,
-        does not. A stopped uploader with nothing pending is the pipeline's run
-        status to report.
+        does not. A stopped uploader whose last run saw no recording is the
+        pipeline's run status to report.
         """
         self._ensure_view(
             view,
