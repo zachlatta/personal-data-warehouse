@@ -164,7 +164,7 @@ def test_a_passing_share_prints_each_packages_time(tmp_path: Path) -> None:
     go.write_text(
         "#!/bin/sh\n"
         f"case $1 in list) echo {GO_MODULE}/internal/one;;\n"
-        "*) printf 'chatter\\nok  \\t%s\\t1.500s\\n?   \\tother\\t[no test files]\\n' $4;; esac\n"
+        "*) for last; do :; done; printf 'chatter\\nok  \\t%s\\t1.500s\\n?   \\tother\\t[no test files]\\n' $last;; esac\n"
     )
     go.chmod(0o755)
     env = {key: value for key, value in os.environ.items() if not key.startswith("PYTEST_")}
