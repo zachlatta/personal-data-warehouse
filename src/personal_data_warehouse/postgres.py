@@ -20,6 +20,7 @@ from psycopg2 import Binary
 from psycopg2.extras import Json, execute_values
 
 from personal_data_warehouse.agent_delivery import delivery_call_predicate
+from personal_data_warehouse.email_delivery import email_delivery_index_sql, email_starter_index_sql
 
 from personal_data_warehouse.search_benchmark_runner import (
     LATENCY_P50_TARGET_MS,
@@ -2182,6 +2183,11 @@ def _ai_conversation_event_index_specs() -> tuple[IndexSpec, ...]:
                 + delivery_call_predicate(""),
             )
         )
+        # The few turns that name a Gmail message, by that message: the timeline
+        # asks whether an email was delivered before, and the daily audit and the
+        # adapter's upgrade walk read them all. Built on the shared expressions.
+        specs.append(IndexSpec(f"{table}_email_delivery_idx", table, email_delivery_index_sql(table)))
+        specs.append(IndexSpec(f"{table}_email_starter_idx", table, email_starter_index_sql(table)))
         specs.append(
             IndexSpec(
                 f"{table}_ingested_at_idx",

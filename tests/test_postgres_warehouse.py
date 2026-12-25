@@ -2559,7 +2559,33 @@ def test_postgres_ai_conversation_event_tables_create_read_path_indexes(
         assert f"{table}_first_prompt_idx" in index_names, table
         assert f"{table}_broadcast_prompt_idx" in index_names, table
         assert f"{table}_agent_delivery_idx" in index_names, table
+        assert f"{table}_email_delivery_idx" in index_names, table
+        assert f"{table}_email_starter_idx" in index_names, table
         assert f"{table}_ingested_at_idx" in index_names, table
+
+
+def test_the_email_delivery_lookups_read_their_indexes_through_the_union_view(warehouse: PostgresWarehouse) -> None:
+    """Both are expression indexes: a probe spelled differently reads every transcript."""
+    from personal_data_warehouse.email_delivery import footer_message_ids, mentions_gmail_message, workflow_starter
+
+    warehouse.ensure_agent_sessions_tables()
+    warehouse._command(
+        "INSERT INTO @claude_code_events (source, session_id, event_uuid, seq, occurred_at, role, text, ingested_at) "
+        "SELECT 'claude_code', 'session-' || n, 'event-' || n, 1, now(), 'user', "
+        "       'Please read this.' || E'\\n---\\n' || 'Gmail message ' || to_hex(n) || ' in thread ' || to_hex(n), now() "
+        "FROM generate_series(1, 3000) n"
+    )
+    warehouse._command("ANALYZE @claude_code_events")
+    warehouse._command("SET enable_seqscan = off")
+    for index, probe in (
+        ("email_delivery_idx", f"{footer_message_ids('e')} @> ARRAY['aa01']"),
+        ("email_starter_idx", f"{workflow_starter('e')} = 'control@example.test'"),
+    ):
+        plan = "\n".join(line for (line,) in warehouse._query(
+            f"EXPLAIN SELECT 1 FROM @ai_conversation_events e WHERE {mentions_gmail_message('e')} AND {probe}"
+        ))
+        scan = plan.split(f"claude_code_events_{index}", 1)
+        assert len(scan) == 2 and scan[1].split("\n")[1].strip().startswith("Index Cond:"), plan
 
 
 def test_postgres_indexes_define_no_legacy_agent_session_events_specs() -> None:
