@@ -116,6 +116,14 @@ def sent_by_dispatcher(alias: str) -> str:
     )
 
 
+def opens_with_delivery(alias: str) -> str:
+    """The dispatcher wrote this turn, whoever wrote the email in it."""
+    return (
+        f"({mentions_gmail_message(alias)} "
+        f"AND {_column(alias, 'text')} ~ '^(?:{_LABEL})\\n\\n{_MAIL_HEADERS}')"
+    )
+
+
 def email_blocks(alias: str, *, where: str, any_lead_in: bool = False) -> str:
     """A subquery: one row (``ord``, ``message_id``, ``sender``, ``disowned``)
     for each email block of a turn for which ``where`` holds."""

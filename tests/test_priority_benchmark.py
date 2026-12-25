@@ -560,3 +560,54 @@ def test_gmail_direct_demotion_synthetic_benchmark_cases(warehouse):
     assert len(summary) == 1
     assert summary[0]["correct"] == len(cases)
     assert summary[0]["failures"] == 0
+
+
+def test_human_mail_restored_from_noise_synthetic_benchmark_cases(warehouse):
+    """Labeled synthetic twins of the mail the bulk fallback used to bury, with
+    the automation beside each, scored by the engine and by proposed_sql."""
+    from datetime import timedelta
+    from tests.test_timeline import _NOW, _away_reply, _gmail_tiers, _sent_by_zach
+
+    updates = ["CATEGORY_UPDATES"]
+    typed = "<CAExampleTypedByHand@mail.gmail.com>"
+    desk = {"X-Intercom-Comment-Id": "7", "X-Intercom-Notification-Reason": "support_email"}
+    signer = "Example Sender via Docusign <dse_na1@docusign.net>"
+    asked = "Example Sender sent you a document to review and sign."
+    cases = [
+        ("host-message", "direct", {
+            "from": "express@example-rentals.test", "subject": "RE: Reservation at Example Cabin", "labels": updates,
+            "headers": {"X-Category": "message", "Reply-To": "a1b2c3d4e5f6a7b8c9d0e1f2@reply.example-rentals.test"}}),
+        ("host-receipt", "noise", {
+            "from": "express@example-rentals.test", "subject": "Your receipt for Example Cabin", "labels": updates}),
+        ("staff-answer", "direct", {
+            "from": "support@example-bank.test", "subject": "Re: Moving the kite fund", "headers": desk}),
+        ("staff-answer-copied", "cc", {
+            "from": "support@example-bank.test", "subject": "Re: Moving the kite fund", "headers": desk,
+            "to": ["teammate@example.com"], "cc": ["z@x.test"]}),
+        ("personal-address", "direct", {"from": "example.user.hello@gmail.com", "subject": "Kite evening"}),
+        ("community-note", "direct", {
+            "from": "robin@example-guild.test", "subject": "The robot club started", "labels": updates,
+            "rfc822_message_id": typed}),
+        ("community-mailing", "noise", {
+            "from": "robin@example-guild.test", "subject": "The robot club started", "labels": updates}),
+        ("first-signature-request", "direct", {
+            "from": signer, "subject": "Please DocuSign: Example agreement", "body": asked, "labels": updates}),
+        ("signed", "noise", {
+            "from": signer, "subject": "Completed: Example agreement", "labels": updates,
+            "body": "Your document has been completed"}),
+        ("traffic-notice", "noise", {
+            "from": "express@example-host.test", "subject": "Server example-1 has exceeded its included traffic",
+            "labels": updates}),
+    ]
+    messages = [{"id": name, **message} for name, _, message in cases]
+    messages.append(_sent_by_zach("staff-answer", to="support@example-bank.test", at=_NOW - timedelta(hours=1)))
+    messages.append(_away_reply("traffic-notice", to="express@example-host.test", at=_NOW + timedelta(hours=1)))
+    tiers = _gmail_tiers(warehouse, messages)
+    assert {name: tiers[name] for name, _, _ in cases} == {name: expected for name, expected, _ in cases}
+
+    data = payload([
+        dict(adapter="gmail_email", event_id=f"z@x.test|{name}", expected=expected, stratum="synthetic_restored_mail")
+        for name, expected, _ in cases
+    ])
+    [summary] = warehouse._query_dicts(proposed_sql(data, output="summary", namespace=warehouse.schema_namespace))
+    assert (summary["correct"], summary["failures"]) == (len(cases), 0)

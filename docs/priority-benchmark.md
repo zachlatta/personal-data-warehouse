@@ -106,7 +106,13 @@ use the cc/direct rules. Attachment shells are background.
 Automated agent prompts are background, and only sessions Zach starts himself are
 self (Zach, 2026-12-01: a scheduled job he asked for is not his own act). An email
 Zach writes to his agents is his act: the turn that delivered it is self, the
-dispatcher's session stays background. The detailed provenance, envelope and
+dispatcher's session stays background. That holds whatever the dispatcher wraps
+around it (a follow-up instruction, a continuation of an earlier run), and each
+Gmail message counts once: only its first delivery is self. The proof is the
+dispatcher's own envelope (its label, the header after the subject, the footer
+after the body) and an address that started his own workflow, never a display name
+or a quoted `From:` line
+(`src/personal_data_warehouse/email_delivery.py`). The detailed provenance, envelope and
 repetition rules are in the [agent sessions guide](../app/internal/guide/topics/agent-sessions.md).
 The fan-out probe examines at most 16 matching deliveries and requires four
 distinct non-subagent sessions. Repeated deliveries within one session do not
@@ -148,7 +154,28 @@ held-message moderation notice are cc. These only demote what would be direct,
 and list or bulk mail in a thread Zach wrote in, and relays (GitHub, Docs), keep
 their tier.
 
-Ten more kinds that would be direct are noise, the first two even in a thread Zach
+Taking part in a thread means Zach wrote in it. His vacation responder answers
+machines too, so what it sent counts in none of the checks for his part in a
+thread, nor in the count of people he writes to.
+
+A role name (`hello@`, `support@`, `bot@`) marks a machine only when it is the
+whole mailbox name. A longer name that ends in one is a person at a personal mail
+provider (`example.user.hello@gmail.com`), and elsewhere when a mail client sent it.
+
+Gmail files some mail a person wrote under Updates, beside the receipts. Four kinds
+leave `noise`: `direct` when addressed to Zach, `cc` when he is only copied:
+
+- **A message a marketplace relays**: an `X-Category: message` reply whose `Reply-To`
+  is an address made for that one conversation. Its receipts and reviews have none.
+- **A staff answer from a support desk**: a reply the help-desk software stamped with a
+  staff comment. `direct` only in a case Zach wrote in himself, otherwise `cc`.
+- **A typed note**: sent from Gmail or Outlook (its `Message-ID` says so), with no
+  mailing-software or list header and no role address.
+- **A request to sign** from an e-signature service. The first request needs nothing of
+  Zach's in the thread. A reminder is judged by its own words and is `direct` for the
+  same reason: the document still waits on him. Finished and voided ones stay noise.
+
+Eleven more kinds that would be direct are noise, the first two even in a thread Zach
 wrote in:
 
 - **A monitoring alert**: the subject opens with an alert state (`[tool] WARNING:`,
@@ -181,6 +208,8 @@ wrote in:
   percentage of monthly quota reached) delivered via CRM/ESP headers or bulk categories,
   even under an account representative's name or when forwarded. Impending suspension or
   payment failures stay direct.
+- **Hosting traffic notices**: a server has used, or is about to use, the traffic or
+  bandwidth its plan includes. A threatened suspension stays direct.
 - **Mass holiday mailings**: standalone holiday greeting subjects paired with a genuine
   collective-audience signal (such as a group salutation or organizational sign-off) or
   bulk headers. Personal holiday notes and plain cold pitches stay direct.
@@ -272,7 +301,8 @@ schedule refreshes the measurement against the same independently labeled set.
 
 The labels above grade a fixed sample. `marts_ops.screen_self_audit` checks `self`
 against what the screen timelapse saw, with no labels, once a day per channel (email,
-Slack, phone messages, WhatsApp). The pipeline-health collector runs it (the
+Slack, phone messages, WhatsApp), plus one channel that needs no screen
+([below](#emails-to-his-agents)). The pipeline-health collector runs it (the
 `screen_self_audit` module) over the seven days that ended two hours ago and stores each
 run in `ops.screen_self_audit`. The mart keeps 30 days of runs; `is_latest` marks the
 newest one.
@@ -304,3 +334,17 @@ or a run older than two days. `scripts/contract_audit.py` reads a flagged channe
 C2 yellow. Frame selection uses the describing agent's own words (app plus summary).
 It is a measured baseline, not a judgment of its own. The thresholds were set from
 the first prod measurement (2026-11-26), whose numbers stay in the warehouse.
+
+### Emails to his agents
+
+The `agent_email` channel (`agent_email_audit.py`) asks whether each email Zach sent
+his agents is in `self` exactly once. It finds the emails without the timeline's rule:
+an address is his when the dispatcher started his own email workflow for it in the last
+28 days, and every Gmail message an agent turn names under such an address counts,
+whatever wrapped it. A wrapper the rule does not know therefore shows up as a miss.
+
+`delivered_emails` is how many it found, `delivered_emails_missing` how many have no
+`self` turn, `delivered_emails_duplicated` how many have two or more, and
+`self_emails_unverified` how many flagged `self` turns it could not verify. One miss or
+one duplicate reads `failing`, and `scripts/contract_audit.py` reads that as C2 red. An
+unverified turn reads `attention`, and no emails at all reads `unknown`.

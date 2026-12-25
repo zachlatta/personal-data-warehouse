@@ -3427,13 +3427,14 @@ def _gmail_tiers(warehouse, messages: list[dict]) -> dict[str, str]:
         headers = [{"name": name, "value": value} for name, value in message.get("headers", {}).items()]
         warehouse._command(
             "INSERT INTO @gmail_messages (account,message_id,thread_id,internal_date,from_address,subject,snippet,"
-            "body_text,label_ids,to_addresses,cc_addresses,payload_json,synced_at)"
-            " VALUES ('z@x.test',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            "body_text,label_ids,to_addresses,cc_addresses,payload_json,rfc822_message_id,synced_at)"
+            " VALUES ('z@x.test',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (
                 message["id"], message.get("thread", message["id"]), message.get("at", _NOW), message["from"],
                 message["subject"], message.get("snippet", message.get("body", ""))[:200], message.get("body", ""),
                 message.get("labels", ["CATEGORY_PERSONAL"]), message.get("to", ["z@x.test"]),
-                message.get("cc", []), json.dumps({"payload": {"headers": headers}}), _NOW,
+                message.get("cc", []), json.dumps({"payload": {"headers": headers}}),
+                message.get("rfc822_message_id", ""), _NOW,
             ),
         )
     engine = _engine(warehouse, adapters=[adapter_by_name("gmail_email")])
@@ -3503,6 +3504,179 @@ def test_a_finished_signature_is_noise_and_a_request_to_sign_stays_direct(wareho
     assert {key: tier for key, tier in tiers.items() if not key.startswith("zach-")} == {
         "request": "direct", "reminder": "direct", "odd-title": "direct", "person": "direct",
         "completed": "noise", "completed-elsewhere": "noise",
+    }
+
+
+_TYPED = "<CAExampleTypedByHand@mail.gmail.com>"
+_AWAY = {"Auto-Submitted": "auto-replied", "X-Autoreply": "yes", "Precedence": "bulk"}
+
+
+def _away_reply(thread: str, *, to: str, at) -> dict:
+    """Zach's vacation responder answering in a thread: sent as him, not by him."""
+    return {**_sent_by_zach(thread, to=to, at=at), "to": [to], "subject": "Away for the week Re: note",
+            "headers": _AWAY}
+
+
+def test_a_role_name_is_the_whole_mailbox_not_part_of_a_persons_address(warehouse):
+    tiers = _gmail_tiers(warehouse, [
+        {"id": "role", "from": "Example Shop <hello@example-shop.test>", "subject": "News from the shop"},
+        {"id": "bare-role", "from": "support@example-shop.test", "subject": "A note about the shop"},
+        {"id": "person-hello", "from": "Robin <example.user.hello@gmail.com>", "subject": "Kite evening"},
+        {"id": "person-design", "from": "Casey <exampleupdates@outlook.com>", "subject": "Kite drawings"},
+        {"id": "person-at-work", "from": "Taylor <taylor.contact@example-guild.test>", "subject": "Kite evening",
+         "rfc822_message_id": _TYPED},
+        {"id": "role-in-name", "from": '"info@example-guild.test" <robin@example-guild.test>', "subject": "Kite evening"},
+        # A machine's compound name: no person's mail client wrote it.
+        {"id": "machine-compound", "from": "clientsupport@example-shop.test", "subject": "Your case",
+         "rfc822_message_id": "<1.2.3@mailer.example-shop.test>"},
+        {"id": "machine-suffix", "from": "calendar-alerts@example-shop.test", "subject": "Schedule"},
+        {"id": "list-address", "from": "kite_updates@googlegroups.com", "subject": "Kite news",
+         "rfc822_message_id": _TYPED},
+        {"id": "away", "from": "Example Library <front.info@example-library.test>",
+         "subject": "Automatic reply: Kite evening", "rfc822_message_id": _TYPED, "to": ["teammate@example.com"]},
+        {"id": "desk", "from": "library_mail@example-library.test", "subject": "Your posters are up"},
+        # A bot can send through Gmail and still is a bot.
+        {"id": "bot", "from": "Example Bot <example-bot@example-guild.test>", "subject": "Report",
+         "rfc822_message_id": _TYPED},
+    ])
+    assert tiers == {
+        "role": "noise", "bare-role": "noise", "machine-compound": "noise", "machine-suffix": "noise",
+        "bot": "noise", "list-address": "noise", "away": "noise", "desk": "direct",
+        "person-hello": "direct", "person-design": "direct", "person-at-work": "direct",
+        "role-in-name": "direct",
+    }
+
+
+def test_a_persons_message_relayed_by_a_marketplace_reaches_him(warehouse):
+    """A rental site passes on what a host typed. Its Reply-To is a private
+    address for that one conversation; its receipts and reviews have none."""
+    token = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4"
+    message = {"from": "Example Rentals <express@example-rentals.test>", "labels": ["CATEGORY_UPDATES"],
+               "subject": "RE: Reservation at Example Cabin, June 3 - 5",
+               "body": "The key is under the blue pot. Will you arrive before noon?"}
+    relayed = {"X-Category": "message", "List-Unsubscribe": "<https://example-rentals.test/u>",
+               "Reply-To": f'"Host, Example" <{token}@reply.example-rentals.test>'}
+    tiers = _gmail_tiers(warehouse, [
+        {**message, "id": "host", "headers": relayed},
+        {**message, "id": "host-to-group", "headers": relayed, "to": ["friend@example.com"], "cc": ["z@x.test"]},
+        {**message, "id": "receipt", "subject": "Your receipt from Example Rentals", "headers": relayed},
+        {**message, "id": "review", "headers": {"X-Category": "message"}, "subject": "Write a review"},
+        {**message, "id": "no-token", "headers": {**relayed, "Reply-To": "help@reply.example-rentals.test"}},
+        {**message, "id": "campaign", "headers": {**relayed, "X-Category": "marketing"}},
+    ])
+    assert tiers == {"host": "direct", "host-to-group": "cc", "receipt": "noise", "review": "noise",
+                     "no-token": "noise", "campaign": "noise"}
+
+
+def test_a_staff_answer_from_a_support_desk_follows_his_involvement(warehouse):
+    """Help-desk software stamps the comment a person wrote. In a case Zach
+    opened it is an answer to him; in a colleague's case he is copied."""
+    desk = {"X-Intercom-Comment-Id": "123", "X-Intercom-Notification-Reason": "support_email",
+            "X-Auto-Response-Suppress": "All"}
+    answer = {"from": "Robin from Example Bank <support@example-bank.test>", "subject": "Re: Moving the kite fund",
+              "body": "I moved it this morning. Anything else?", "headers": desk}
+    earlier, later = _NOW - timedelta(hours=2), _NOW + timedelta(hours=1)
+    tiers = _gmail_tiers(warehouse, [
+        {**answer, "id": "his-case"},
+        _sent_by_zach("his-case", to="support@example-bank.test", at=earlier),
+        {**answer, "id": "colleagues-case", "to": ["teammate@example.com"], "cc": ["z@x.test"]},
+        {**answer, "id": "away-case"},
+        _away_reply("away-case", to="support@example-bank.test", at=later),
+        {**answer, "id": "auto-answer", "headers": {**desk, "Auto-Submitted": "auto-replied"}},
+        {**answer, "id": "statement", "subject": "Your statement is ready"},
+        {**answer, "id": "not-staff", "headers": {"X-Auto-Response-Suppress": "All"}},
+    ])
+    assert {key: tier for key, tier in tiers.items() if not key.startswith("zach-")} == {
+        "his-case": "direct", "colleagues-case": "cc", "away-case": "cc",
+        "auto-answer": "noise", "statement": "noise", "not-staff": "noise",
+    }
+
+
+def test_mail_a_person_typed_is_not_noise_because_gmail_filed_it_under_updates(warehouse):
+    note = {"from": "Robin <robin@example-guild.test>", "subject": "The robot club started",
+            "body": "Eleven students came. Thank you for the kit!", "labels": ["CATEGORY_UPDATES"],
+            "rfc822_message_id": _TYPED}
+    tiers = _gmail_tiers(warehouse, [
+        {**note, "id": "typed"},
+        {**note, "id": "typed-to-others", "to": ["teammate@example.com"], "cc": ["z@x.test"]},
+        {**note, "id": "software", "rfc822_message_id": "<1.2@mailer.example-guild.test>"},
+        {**note, "id": "mail-merge", "headers": {"List-Unsubscribe": "<https://example-guild.test/u>"}},
+        {**note, "id": "list", "headers": {"List-Id": "<news.example-guild.test>"}},
+        {**note, "id": "role", "from": "Example Guild <updates@example-guild.test>"},
+        {**note, "id": "promotion", "labels": ["CATEGORY_PROMOTIONS"]},
+    ])
+    assert tiers == {"typed": "direct", "typed-to-others": "cc", "software": "noise", "mail-merge": "noise",
+                     "list": "noise", "role": "noise", "promotion": "noise"}
+
+
+def test_a_request_to_sign_reaches_him_the_first_time_and_a_finished_one_does_not(warehouse):
+    """Nothing in the thread has to be his for a document to wait on him. A
+    later reminder is judged by its own words too, not by his away message."""
+    signer = {"from": "Example Sender via Docusign <dse_na1@docusign.net>", "labels": ["CATEGORY_UPDATES"]}
+    asked = "Example Sender sent you a document to review and sign."
+    tiers = _gmail_tiers(warehouse, [
+        {**signer, "id": "first", "subject": "Please DocuSign: Example agreement", "body": asked},
+        {**signer, "id": "reminder", "subject": "Reminder: Please DocuSign: Example agreement", "body": asked},
+        {**signer, "id": "for-a-colleague", "subject": "Please DocuSign: Example agreement", "body": asked,
+         "to": ["teammate@example.com"], "cc": ["z@x.test"]},
+        {**signer, "id": "done", "subject": "Completed: Example agreement", "body": "Your document has been completed"},
+        {**signer, "id": "voided", "subject": "Voided: Please DocuSign: Example agreement",
+         "body": "Example Sender voided the document sent to you to review and sign."},
+        {**signer, "id": "tips", "subject": "Get more from your account", "body": "Five ways to work faster."},
+        {**signer, "id": "not-the-service", "from": "Offers <deals@example-shop.test>",
+         "subject": "Please DocuSign: Example agreement", "body": asked},
+    ])
+    assert tiers == {"first": "direct", "reminder": "direct", "for-a-colleague": "cc", "done": "noise",
+                     "voided": "noise", "tips": "noise", "not-the-service": "noise"}
+
+
+def test_an_away_message_is_not_taking_part_in_a_thread(warehouse):
+    """The vacation responder answers machines too. None of the participation
+    checks, nor the people Zach writes to, may count what it sent."""
+    earlier, later = _NOW - timedelta(hours=1), _NOW + timedelta(hours=1)
+    notice = {"from": "Example Host <express@example-host.test>", "labels": ["CATEGORY_UPDATES"],
+              "subject": "Server example-1 is offline", "body": "The server stopped answering."}
+    colleague = {"from": "Robin <robin@example-guild.test>", "subject": "Kite evening",
+                 "to": ["teammate@example.com"], "cc": ["z@x.test"]}
+    tiers = _gmail_tiers(warehouse, [
+        {**notice, "id": "away-after"},
+        _away_reply("away-after", to="express@example-host.test", at=later),
+        {**notice, "id": "away-before"},
+        _away_reply("away-before", to="express@example-host.test", at=earlier),
+        # Both away messages went to one address: not two letters to a contact.
+        {**notice, "id": "third-notice"},
+        {**colleague, "id": "answered"},
+        _sent_by_zach("answered", to="robin@example-guild.test", at=later),
+        {**colleague, "id": "away-only"},
+        _away_reply("away-only", to="robin@example-guild.test", at=later),
+    ])
+    assert {key: tier for key, tier in tiers.items() if not key.startswith("zach-")} == {
+        "away-after": "noise", "away-before": "noise", "third-notice": "noise",
+        "answered": "direct", "away-only": "cc",
+    }
+
+
+def test_a_hosting_traffic_notice_is_noise_and_a_person_or_a_shutdown_is_not(warehouse):
+    host = {"from": "Example Host <express@example-host.test>", "labels": ["CATEGORY_PERSONAL"],
+            "headers": {"X-SES-Outgoing": "2026.02.02-1.2.3.4"}}
+    earlier = _NOW - timedelta(hours=1)
+    tiers = _gmail_tiers(warehouse, [
+        {**host, "id": "exceeded", "subject": "Server example-1 has exceeded its included traffic",
+         "body": "Further traffic is billed per terabyte."},
+        {**host, "id": "close", "subject": "Server example-1 is close to exceeding its included bandwidth",
+         "body": "It has used 75% of its included bandwidth."},
+        {**host, "id": "shutdown", "subject": "Server example-1 has exceeded its included traffic",
+         "body": "Your server will be suspended today."},
+        {**host, "id": "teammate", "from": "Robin <example.user@gmail.com>", "headers": {},
+         "subject": "We exceeded our included traffic", "body": "Shall I move the kite photos?"},
+        {**host, "id": "answered", "subject": "Re: example-1 has exceeded its included traffic",
+         "body": "I raised the ceiling for you."},
+        _sent_by_zach("answered", to="express@example-host.test", at=earlier),
+        {**host, "id": "sights", "subject": "Your guide to the old town", "body": "A walk with no traffic is included."},
+    ])
+    assert {key: tier for key, tier in tiers.items() if not key.startswith("zach-")} == {
+        "exceeded": "noise", "close": "noise", "shutdown": "direct", "teammate": "direct",
+        "answered": "direct", "sights": "direct",
     }
 
 
@@ -4095,8 +4269,8 @@ def test_an_automated_notice_with_list_headers_is_noise_and_other_list_mail_stay
     assert tiers == {"booking": "noise", "announcement": "cc"}
 
 
-def test_targeted_direct_rewalk_only_walks_direct_rows_resumes_and_survives_orphans(warehouse):
-    """Upgrading from a listed completed signature re-walks only `direct` rows,
+def test_a_targeted_rewalk_walks_only_candidates_resumes_and_survives_orphans(warehouse):
+    """Upgrading from a listed completed signature re-walks only candidate rows,
     resumes across ticks, does not terminate early on an orphaned timeline row,
     and falls back to full backfill from an unknown signature."""
     _ensure_all_source_tables(warehouse)
@@ -4211,18 +4385,64 @@ def test_targeted_direct_rewalk_only_walks_direct_rows_resumes_and_survives_orph
         engine3.close()
 
 
+def test_the_gmail_upgrade_reaches_every_row_its_rules_can_move_and_no_other(warehouse):
+    """The candidate page is written apart from the rules, so each rule needs a
+    stored row here: one it leaves out would stay wrong for good."""
+    updates = ["CATEGORY_UPDATES"]
+    asked = "Example Sender sent you a document to review and sign."
+    messages = [
+        {"id": "relayed", "from": "express@example-rentals.test", "subject": "RE: Reservation", "labels": updates,
+         "headers": {"X-Category": "message", "Reply-To": "a1b2c3d4e5f6a7b8c9d0e1f2@reply.example-rentals.test"}},
+        {"id": "staff", "from": "support@example-bank.test", "subject": "Re: Kite fund",
+         "headers": {"X-Intercom-Comment-Id": "7", "X-Intercom-Notification-Reason": "support_email"}},
+        {"id": "typed", "from": "robin@example-guild.test", "subject": "Robot club", "labels": updates,
+         "rfc822_message_id": _TYPED},
+        {"id": "sign", "from": "Example <dse_na1@docusign.net>", "subject": "Please sign", "body": asked, "labels": updates},
+        {"id": "compound", "from": "example.user.hello@gmail.com", "subject": "Kite evening"},
+        {"id": "traffic", "from": "express@example-host.test", "labels": ["CATEGORY_PERSONAL"],
+         "subject": "Server example-1 has exceeded its included traffic", "headers": {"X-SES-Outgoing": "1"}},
+        {"id": "promotion", "from": "deals@example-shop.test", "subject": "Sale", "labels": ["CATEGORY_PROMOTIONS"]},
+        {"id": "receipt", "from": "express@example-rentals.test", "subject": "Your receipt", "labels": updates},
+    ]
+    expected = _gmail_tiers(warehouse, messages)
+    assert expected == {"relayed": "direct", "staff": "cc", "typed": "direct", "sign": "direct", "compound": "direct",
+                        "traffic": "noise", "promotion": "noise", "receipt": "noise"}
+    adapter = adapter_by_name("gmail_email")
+    warehouse._command(
+        "UPDATE @timeline_events SET snippet = 'as stored', priority = (CASE event_id WHEN 'z@x.test|traffic' "
+        "THEN 'direct' ELSE 'noise' END)::{0}.timeline_priority".format(warehouse.physical_schema_name("timeline"))
+    )
+    warehouse._command(
+        "UPDATE @timeline_sync_state SET adapter_signature = %s, backfill_rows = 0 WHERE adapter = 'gmail_email'",
+        (adapter.targeted_rewalk_from_signatures[0],),
+    )
+    engine = _engine(warehouse, adapters=[adapter], batch_size=2)
+    try:
+        engine._connect()
+        state = engine._load_state(adapter)
+        assert state.targeted_rewalk is True
+        while not state.backfill_done:
+            engine._run_backfill_batch(adapter, state)
+    finally:
+        engine.close()
+    rows = warehouse._query("SELECT event_id, priority::text, snippet = 'as stored' FROM @timeline_events")
+    assert {event_id.removeprefix("z@x.test|"): tier for event_id, tier, _ in rows} == expected
+    assert {event_id.removeprefix("z@x.test|") for event_id, _, untouched in rows if untouched} == {
+        "promotion", "receipt"}
+
+
 def test_gmail_targeted_rewalk_is_pinned_to_the_change_it_was_proven_for():
-    """Walking only `direct` rows was proven for one step between two signatures.
+    """The candidate page was proven for one step between two signatures.
 
     If this fails, the gmail SQL changed again. A database still on the listed
-    signature would then skip every non-direct row the new change moves. Replay
-    the stored rows of the other tiers and pin the new signature here, or empty
-    `_GMAIL_DIRECT_ONLY_REWALK_FROM_SIGNATURES` to take the full re-walk.
+    signature would then skip every row the new change moves and the page leaves
+    out. Replay those rows and pin the new signature here, or empty
+    `_GMAIL_TARGETED_REWALK_FROM_SIGNATURES` to take the full re-walk.
     """
     adapter = adapter_by_name("gmail_email")
     if adapter.targeted_rewalk_from_signatures:
         assert adapter_definition_signature(adapter) == (
-            "28060fdb0ddf749c4e0b6c3a1936b1d540b7d74c4a64db04fa8be4dd4da9f3e6"
+            "ced068c06621e17285c694a59ca9e4727fbb7d976a5a26f5821695907e3eb551"
         )
 
 

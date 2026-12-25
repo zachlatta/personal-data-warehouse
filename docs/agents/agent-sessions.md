@@ -707,6 +707,11 @@ summaries database or annotations, and ingest ignores those fields and any
 `argon_session_title` record for it. The `agent_session` adapter files the session
 `background`. `agent_session_turn` files every turn `background`, including a turn that
 quotes one of Zach's emails, which the delivered-email rule would otherwise make `self`.
+That rule and the daily audit of it share `email_delivery.py`: each Gmail message Zach sends
+his agents is `self` on the first turn that delivered it (`metadata.zach_email`,
+`metadata.zach_email_ids`; a turn can deliver two), and every later delivery of it is
+`background`. An address is his when its email started his own workflow, never by its display
+name, and a reply inside such a run vouches for nobody.
 The transcript's own model label (`Model Selection` in a `USER_INPUT`) and its token
 counters (`input_tokens`, `output_tokens`, `cache_read_tokens`) are mapped exactly as for a
 native line. Reasoning counters stay in `raw_json` only and are never added to

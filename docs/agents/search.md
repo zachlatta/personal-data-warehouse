@@ -1315,7 +1315,11 @@ preserves the legacy generated SQL only for signature calculation, so removing t
 `COALESCE(..., 'cc')` wrapper itself does **not** reset all adapter backfills; changing an
 adapter's actual classification expression still resets that adapter normally. The one
 exception is `targeted_rewalk_from_signatures`: a change proven to move only some stored rows
-re-walks just those, from the exact listed signature.
+re-walks just those, from the exact listed signature. Its page has to name every row the
+change can move: replay the rows it leaves out, read-only, before listing a signature. It
+keeps its cursor under `targeted:<signature>`, so an interrupted walk resumes. Rolling the
+SQL back does not walk back by itself, because the older code does not list the newer
+signature: it would re-walk the adapter's whole history unless the revert lists it too.
 
 ## Timeline priority tier history
 

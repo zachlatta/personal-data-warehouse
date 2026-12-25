@@ -56,6 +56,12 @@ from personal_data_warehouse.agent_delivery import (
     delivery_text,
     delivery_text_matches,
 )
+from personal_data_warehouse.email_delivery import (
+    footer_message_ids,
+    his_deliveries,
+    mentions_gmail_message,
+    opens_with_delivery,
+)
 from personal_data_warehouse.relations import expand_relations, physical_schema_names
 from personal_data_warehouse.warehouse_catalog import CATALOG
 
@@ -620,16 +626,27 @@ def _html_unescape(expr: str) -> str:
 # real person's activity (GitHub comments, Docs comments, list mail).
 _GMAIL_BULK_SENDER_PATTERN = (
     "'(no-?reply|donotreply|do-not-reply|mailer|postmaster|bounce|"
-    "newsletter|marketing@|promo)'"
+    "newsletter|(^|<)marketing@|promo)'"
+)
+# Mailboxes named for a job. The name must be the whole local part: a person's
+# own address can end in one ("example.user.hello@gmail.com", "exampleupdates@...").
+_GMAIL_ROLE_NAMES = (
+    "notifications?|digest|updates|alerts?|billing|receipts?|statements?|bank|hcb|dinobox|sign|bot|"
+    "metabase|info|contact|hello|support|feedback|service|security|accounts?|apply|jobs|menu|reports?|"
+    "abuse|coolify|deploy|build|marketing"
 )
 _GMAIL_AUTOMATED_SENDER_PATTERN = (
-    "'(notifications?@|digest@|updates@|alerts?@|billing@|receipts?@|invoice|"
-    "statements?@|bank@|hcb@|dinobox@|sign@|bot@|metabase@|\\mfact\\w*@|replies\\+|info@|contact@|hello@|"
-    "support@|feedback@|service@|security@|accounts?@|verify|apply@|jobs@|"
-    "calendar-notification@|\\mmail@|menu@|reports?@|abuse@|coolify@|deploy@|(^|<)system@|"
-    "\\mci@|build@|@members\\.|ebay@ebay\\.com|"
+    f"'((^|<)({_GMAIL_ROLE_NAMES}|mail|ci|system|fact\\w*)@[^<]*$|[._+-]bot@[^<]*$|"
+    "invoice|verify|replies\\+|@members\\.|ebay@ebay\\.com|"
     "@(email|mail|msg|messaging|notify|notification|alert|news|marketing|info|update)[\\w-]*\\.|"
     "^(education|announce(ments)?|events?|press|community|news)@)'"
+)
+# A longer name ending in a job ("clientsupport@", "calendar-alerts@") is a
+# machine's as often as a person's, so how the mail was made decides
+# (_GMAIL_COMPOUND_ROLE_SENDER). The three short words need a separator that is
+# not an underscore: "library_mail@" is a desk with a person behind it.
+_GMAIL_COMPOUND_ROLE_PATTERN = (
+    f"'([[:alnum:]._+-]({_GMAIL_ROLE_NAMES})|[.+-](mail|ci|fact\\w*))@[^<]*$'"
 )
 # Automated senders that carry a human's words to Zach (code-review comments,
 # issue replies, list discussion) stay at the cc tier instead of noise.
@@ -716,6 +733,29 @@ _GMAIL_MERGE_PREFIX = (
     "left(regexp_replace(lower({col}), '^((re|fwd|fw)(\\[\\d+\\])?:\\s*)+', ''), 24)"
 )
 
+
+def _gmail_header(name: str, value: str = "", alias: str = "t") -> str:
+    """A message header, read from the stored Gmail API payload's JSON text."""
+    return f"({alias}.payload_json ~* '\"name\":\\s*\"({name})\",\\s*\"value\":\\s*\"({value})')"
+
+
+def _gmail_responder(alias: str) -> str:
+    """Sent by a mailbox's automatic responder, by the responder's own headers."""
+    return (
+        f"({_gmail_header('auto-submitted', 'auto-replied', alias)} "
+        f"OR {_gmail_header('x-autoreply|x-autorespond', '', alias)})"
+    )
+
+
+def _gmail_zach_was_away(alias: str) -> str:
+    """One of Zach's own messages that his vacation responder sent.
+
+    Its few lines are far under the size limit, which spares reading the stored
+    payload of everything large he ever sent.
+    """
+    return f"({alias}.size_estimate < 65536 AND {_gmail_responder(alias)})"
+
+
 # From-address belongs to one of Zach's synced mailboxes (any account).
 _GMAIL_FROM_SELF = (
     "(t.from_address ILIKE '%%' || t.account || '%%' "
@@ -763,18 +803,22 @@ _GMAIL_THREAD_INBOUND_BEFORE = (
     "                          WHERE s3.account <> '' AND g3.from_address ILIKE '%%' || s3.account || '%%'))"
 )
 # Zach answered this thread after the message arrived (within 48h): the
-# strongest "this conversation has his attention" signal.
+# strongest "this conversation has his attention" signal. His vacation responder
+# answers machines as readily as people, so what it sent is no sign of his: every
+# check for his part in a thread, and the count of whom he writes to, leaves it out.
 _GMAIL_MY_REPLY_AFTER = (
     "EXISTS (SELECT 1 FROM @gmail_messages g4 "
     "        WHERE g4.thread_id = t.thread_id "
     "          AND g4.internal_date > t.internal_date "
     "          AND g4.internal_date < t.internal_date + interval '48 hours' "
-    "          AND g4.from_address ILIKE '%%' || g4.account || '%%')"
+    "          AND g4.from_address ILIKE '%%' || g4.account || '%%' "
+    f"          AND NOT {_gmail_zach_was_away('g4')})"
 )
 _GMAIL_I_POSTED_IN_THREAD = (
     "EXISTS (SELECT 1 FROM @gmail_messages g5 "
     "        WHERE g5.thread_id = t.thread_id "
-    "          AND g5.from_address ILIKE '%%' || g5.account || '%%')"
+    "          AND g5.from_address ILIKE '%%' || g5.account || '%%' "
+    f"          AND NOT {_gmail_zach_was_away('g5')})"
 )
 # Sender is someone Zach has written to at least twice (relationship signal;
 # the table is timeline-owned state refreshed by the sync engine).
@@ -787,14 +831,21 @@ _GMAIL_KNOWN_CORRESPONDENT = (
 
 
 def gmail_correspondents_sql(accounts_relation: str = '@gmail_sync_state') -> str:
-    """One aggregation for the engine cache and the read-only benchmark."""
+    """One aggregation for the engine cache and the read-only benchmark.
+
+    CASE keeps the order: the planner would otherwise read the stored payload
+    of every message in the mailbox before asking who sent it.
+    """
     return f"""SELECT lower(COALESCE(NULLIF(substring(rcpt FROM '<([^>]+)>'), ''), rcpt)) AS addr,
                      count(*) AS n_sent_to,max(m.internal_date) AS last_sent_at
         FROM @gmail_messages m CROSS JOIN LATERAL unnest(m.to_addresses) rcpt
-        WHERE m.from_address ILIKE '%%' || m.account || '%%'
-           OR EXISTS (SELECT 1 FROM {accounts_relation} s
-                      WHERE s.account <> '' AND m.from_address ILIKE '%%' || s.account || '%%')
+        WHERE CASE WHEN m.from_address ILIKE '%%' || m.account || '%%'
+                     OR EXISTS (SELECT 1 FROM {accounts_relation} s
+                                WHERE s.account <> '' AND m.from_address ILIKE '%%' || s.account || '%%')
+                   THEN NOT {_gmail_zach_was_away('m')} ELSE false END
         GROUP BY 1"""
+
+
 _GMAIL_BULK_CATEGORY = (
     "('CATEGORY_PROMOTIONS' = ANY(t.label_ids) OR 'CATEGORY_UPDATES' = ANY(t.label_ids) "
     " OR 'CATEGORY_FORUMS' = ANY(t.label_ids) OR 'CATEGORY_SOCIAL' = ANY(t.label_ids))"
@@ -811,17 +862,37 @@ _GMAIL_FORUMS_NOISE = (
     "dear .{0,60}(members|newlisters|craigs?newlisters))' "
     " OR t.snippet LIKE '%%͏%%' OR t.snippet LIKE '%%­%%' OR t.snippet LIKE '%%‌%%')"
 )
+# A free mailbox anyone can open: whatever name it carries, a person has it.
+_GMAIL_PERSONAL_MAILBOX = (
+    "t.from_address ~* '@(gmail|googlemail|outlook|hotmail|live|msn|yahoo|ymail|aol|icloud|me|mac|"
+    "proton|protonmail|pm|gmx|hey|duck|fastmail|zoho|mail|yandex|qq|163|126)\\.[a-z.]{2,8}>?\\s*$'"
+)
+# Gmail and Outlook give the mail they send an id of their own; mailing software
+# makes one under its own domain. A bot can send through either too, so this only
+# counts beside a sender that is no bot and headers that show no mailing software.
+_GMAIL_TYPED_IN_MAIL_CLIENT = (
+    "(t.rfc822_message_id ~* '@(mail\\.gmail\\.com|[a-z0-9.-]+\\.prod\\.outlook\\.com)>?\\s*$')"
+)
+# An out-of-office answer, by its subject or its headers.
+_GMAIL_AUTO_REPLY = (
+    "(t.subject ~* '^(automatic reply|auto(matic)?[ -]?(reply|response)|autoreply|"
+    "out of (the )?office|ooo)\\M' "
+    f"OR {_gmail_responder('t')})"
+)
+# A person at a shared mailbox types in a mail client too. A mailing list's own
+# address and the mailbox's automatic answer are still no person.
+_GMAIL_COMPOUND_ROLE_SENDER = (
+    f"(t.from_address ~* {_GMAIL_COMPOUND_ROLE_PATTERN} "
+    f"AND NOT {_GMAIL_PERSONAL_MAILBOX} "
+    f"AND NOT ({_GMAIL_TYPED_IN_MAIL_CLIENT} AND t.from_address !~* '@googlegroups\\.com' "
+    f"         AND NOT {_GMAIL_AUTO_REPLY}))"
+)
 _GMAIL_AUTOMATED_FROM = (
     f"(t.from_address ~* {_GMAIL_BULK_SENDER_PATTERN} "
     f" OR t.from_address ~* {_GMAIL_AUTOMATED_SENDER_PATTERN} "
+    f" OR {_GMAIL_COMPOUND_ROLE_SENDER} "
     " OR t.from_address ~* '\\[bot\\]')"
 )
-
-
-def _gmail_header(name: str, value: str = "") -> str:
-    """A message header, read from the stored Gmail API payload's JSON text."""
-    return f"(t.payload_json ~* '\"name\":\\s*\"({name})\",\\s*\"value\":\\s*\"({value})')"
-
 
 # Mail a machine wrote that still reached `direct` through the in-my-thread and
 # addressed-to-me fallbacks (sampled 2026-12-01): an out-of-office reply lands
@@ -832,12 +903,6 @@ def _gmail_header(name: str, value: str = "") -> str:
 # (see _GMAIL_DIRECT_DEMOTION): an auto-reply is always machinery; list and bulk
 # mail stay direct in a thread Zach has written in (a newsletter only when he
 # wrote first, see _GMAIL_NEWSLETTER), and so does a relay.
-_GMAIL_AUTO_REPLY = (
-    "(t.subject ~* '^(automatic reply|auto(matic)?[ -]?(reply|response)|autoreply|"
-    "out of (the )?office|ooo)\\M' "
-    f"OR {_gmail_header('auto-submitted', 'auto-replied')} "
-    f"OR {_gmail_header('x-autoreply|x-autorespond', '')})"
-)
 _GMAIL_BULK_MAIL = (
     "(t.subject ~* '\\m(newsletter|(week|month|year) in review|weekly (digest|roundup|recap))\\M' "
     f"OR {_gmail_header('precedence', 'bulk|junk')} "
@@ -864,17 +929,30 @@ _GMAIL_MONITORING_ALERT = (
     "  OR t.subject ~* '^\\s*\\[(firing|alerting|triggered|critical|warning|resolved|recovered)(:\\s*\\d+)?\\]') "
     f"AND {_GMAIL_SENT_BY_SOFTWARE})"
 )
+_GMAIL_ESIGN_SENDER_PATTERN = (
+    "'[@.](docusign\\.(net|com)|hellosign\\.com|dropboxsign\\.com|pandadoc\\.(net|com)|"
+    "echosign\\.com|adobesign\\.com|signnow\\.com|signwell\\.com|docuseal\\.com|boldsign\\.com)>?\\s*$'"
+)
 # An e-signature service reporting that a document is finished. Its request to
 # sign is someone waiting on Zach, so any request wording keeps the mail direct
 # whatever the document is called.
 _GMAIL_ESIGN_COMPLETED = (
-    "(t.from_address ~* '[@.](docusign\\.(net|com)|hellosign\\.com|dropboxsign\\.com|pandadoc\\.(net|com)|"
-    "echosign\\.com|adobesign\\.com|signnow\\.com|signwell\\.com|docuseal\\.com|boldsign\\.com)>?\\s*$' "
+    f"(t.from_address ~* {_GMAIL_ESIGN_SENDER_PATTERN} "
     "AND (t.subject ~* '^\\s*completed:' "
     "     OR t.snippet ~* '(document|envelope|agreement)s? (has|have) been (completed|signed by (all|everyone))|"
     "everyone has signed|all parties have (signed|completed)') "
     "AND t.snippet !~* '(review and sign|requested your signature|needs your signature|"
     "waiting for you|sent you a document)')"
+)
+# The same services asking for a signature. Judged by its own words, so the first
+# request needs nothing of Zach's in the thread and a later reminder is direct
+# because the document still waits on him, not because something answered it.
+_GMAIL_SIGNATURE_REQUEST = (
+    f"(t.from_address ~* {_GMAIL_ESIGN_SENDER_PATTERN} "
+    "AND t.subject !~* '^\\s*(voided|declined|expired|cancel(l)?ed|completed|signed)\\M' "
+    "AND (t.subject || ' . ' || t.snippet) ~* '(review and sign|(requested|needs) your signature|"
+    "sent you a document|signature (is )?requested|waiting for (you to sign|your signature)|"
+    "\\mplease (docu)?sign\\M|invited you to sign)')"
 )
 # A newsletter declares the list it goes to and a one-click way off it (List-Id
 # with RFC 8058). One-click alone proves nothing: a friend's party invitation, an
@@ -892,18 +970,16 @@ _GMAIL_I_POSTED_BEFORE = (
     "EXISTS (SELECT 1 FROM @gmail_messages g6 "
     "        WHERE g6.account = t.account AND g6.thread_id = t.thread_id "
     "          AND g6.internal_date < t.internal_date "
-    "          AND g6.from_address ILIKE '%%' || g6.account || '%%')"
+    "          AND g6.from_address ILIKE '%%' || g6.account || '%%' "
+    f"          AND NOT {_gmail_zach_was_away('g6')})"
 )
 # Cold outreach that says so itself. Most of it cannot be told from a stranger
 # writing to Zach personally, and that stays direct: only a quoted list command
 # to send back ("stop", "unsubscribe") moves a message. A sales tool's footer or
 # header does not: the same tool sends a person's answer to an enquiry, a
 # sign-up or an introduction. Mail from a personal mailbox, and from anyone Zach
-# has written to more than once, never counts either.
-_GMAIL_PERSONAL_MAILBOX = (
-    "t.from_address ~* '@(gmail|googlemail|outlook|hotmail|live|msn|yahoo|ymail|aol|icloud|me|mac|"
-    "proton|protonmail|pm|gmx|hey|duck|fastmail|zoho|mail|yandex|qq|163|126)\\.[a-z.]{2,8}>?\\s*$'"
-)
+# has written to more than once, never counts either (_GMAIL_COLD_OUTREACH).
+
 # Zach either wrote earlier in the thread OR replied directly back to the
 # sender (non-forward with the sender in To/CC). Forwarding an automated alert
 # to a colleague does not satisfy this, whereas replying to a concierge or
@@ -912,6 +988,7 @@ _GMAIL_I_ENGAGED_SENDER_IN_THREAD = (
     "EXISTS (SELECT 1 FROM @gmail_messages g6 "
     "        WHERE g6.account = t.account AND g6.thread_id = t.thread_id "
     "          AND g6.from_address ILIKE '%%' || g6.account || '%%' "
+    f"          AND NOT {_gmail_zach_was_away('g6')} "
     "          AND (g6.internal_date < t.internal_date "
     "               OR (g6.subject !~* '^\\s*(fwd?|fw):' "
     "                   AND EXISTS (SELECT 1 FROM unnest(g6.to_addresses || g6.cc_addresses) rcpt "
@@ -1090,6 +1167,16 @@ _GMAIL_USAGE_LIMIT_NOTICE = (
     f"AND ({_GMAIL_BULK_CATEGORY} OR {_GMAIL_AUTOMATED_MAILER}) "
     f"AND {_GMAIL_NOTHING_WAITS_ON_ZACH})"
 )
+# A host telling a customer that a server has used, or is about to use, the
+# traffic its plan includes. Billing for more is routine; a shutdown is not, and
+# the urgent guard keeps that direct.
+_GMAIL_TRAFFIC_NOTICE = (
+    f"({_GMAIL_NOT_A_PERSONS_MAIL} "
+    "AND t.subject ~* '\\m(exceed(s|ed|ing)?|reached|used|over)\\M.{0,40}"
+    "\\mincluded\\s+(monthly\\s+)?(traffic|bandwidth|(data\\s+)?transfer)\\M' "
+    f"AND ({_GMAIL_BULK_CATEGORY} OR {_GMAIL_AUTOMATED_MAILER}) "
+    f"AND {_GMAIL_NOTHING_WAITS_ON_ZACH})"
+)
 # Mass holiday / seasonal mailings sent by organizations (even through a
 # corporate mailbox without bulk headers). Requires both a standalone holiday
 # greeting subject AND a genuine collective-audience or bulk header signal so
@@ -1192,8 +1279,44 @@ _GMAIL_COLD_OUTREACH = (
     "AND t.subject !~* '^\\s*(fwd?|fw):' "
     f"AND {_GMAIL_SCRIPTED_OPT_OUT})"
 )
+# A person's words that a service carried to Zach. The mail is the service's, so
+# Gmail files it with its receipts; how it was made tells them apart.
+#
+# A marketplace passes on what a guest or host typed, with a Reply-To address
+# made for that one conversation. Its receipts and reviews have no such address.
+_GMAIL_JSON_TEXT = '([^"\\\\]|\\\\.)*'
+_GMAIL_RELAYED_MESSAGE = (
+    "(t.subject ~* '^\\s*re:' "
+    f"AND {_gmail_header('x-category', 'message')} "
+    f"AND {_gmail_header('reply-to', _GMAIL_JSON_TEXT + '[[:alnum:]_-]{20,}@reply[.]')})"
+)
+# Help-desk software stamps the comment a staff member wrote on a case.
+_GMAIL_STAFF_ANSWER = (
+    "(t.subject ~* '^\\s*re:' "
+    f"AND {_gmail_header('x-intercom-comment-id')} "
+    f"AND {_gmail_header('x-intercom-notification-reason', 'support_email')} "
+    f"AND NOT {_GMAIL_AUTO_REPLY})"
+)
+# A note someone wrote in Gmail or Outlook that Gmail filed under Updates.
+_GMAIL_TYPED_NOTE = (
+    "('CATEGORY_UPDATES' = ANY(t.label_ids) "
+    f"AND {_GMAIL_TYPED_IN_MAIL_CLIENT} AND NOT {_GMAIL_AUTOMATED_FROM} "
+    f"AND NOT {_GMAIL_AUTOMATED_MAILER} AND NOT {_GMAIL_LIST_OR_SYSTEM_NOTICE})"
+)
+# Mail the bulk fallback would call noise that a person wrote, or that waits on
+# Zach: direct when it is to him, cc when he is only copied. A staff answer is
+# direct only in a case he took part in.
+_GMAIL_BULK_FALLBACK = (
+    f"CASE WHEN {_GMAIL_STAFF_ANSWER} THEN "
+    f"  CASE WHEN {_GMAIL_ADDRESSED} AND {_GMAIL_I_POSTED_IN_THREAD} THEN 'direct' ELSE 'cc' END "
+    f"WHEN {_GMAIL_RELAYED_MESSAGE} OR {_GMAIL_SIGNATURE_REQUEST} OR {_GMAIL_TYPED_NOTE} THEN "
+    f"  CASE WHEN {_GMAIL_ADDRESSED} THEN 'direct' ELSE 'cc' END "
+    "ELSE 'noise' END"
+)
 _GMAIL_DIRECT_DEMOTION = (
     f"CASE WHEN {_GMAIL_AUTO_REPLY} THEN 'noise' "
+    # Their software puts mass-mail headers on these too.
+    f"WHEN {_GMAIL_RELAYED_MESSAGE} OR {_GMAIL_STAFF_ANSWER} THEN 'direct' "
     # A relayed mention can be titled like an alert ("[repo] ERROR: ..."), and
     # GitHub and Docs put list headers on every relay; the relay rules above
     # already decided which of their copies are aimed at him.
@@ -1205,6 +1328,7 @@ _GMAIL_DIRECT_DEMOTION = (
     f"  AND ({_GMAIL_AUTOMATED_BOOKING_NOTICE} "
     f"       OR {_GMAIL_AUTOMATED_CHECKIN_REMINDER} "
     f"       OR {_GMAIL_USAGE_LIMIT_NOTICE} "
+    f"       OR {_GMAIL_TRAFFIC_NOTICE} "
     f"       OR {_GMAIL_MASS_HOLIDAY_MAILING} "
     f"       OR {_GMAIL_VENDOR_POLICY_NOTICE} "
     f"       OR {_GMAIL_BULK_BROADCAST}) THEN 'noise' "
@@ -1215,29 +1339,51 @@ _GMAIL_DIRECT_DEMOTION = (
     "ELSE 'direct' END"
 )
 
-# The completed gmail_email signature deployed before the automated-notice
-# branch above was added. Upgrading from it re-walks only stored `direct` rows.
-# The branch sits above the list/system-notice `cc` branch, so NEW mail carrying
-# a List-Id or Auto-Submitted header can read `noise` where it would have read
-# `cc`; a read-only replay of every stored `cc` row found none that changes, so
-# leaving them out misses nothing. That proof holds for this one step only: the
-# next change to this adapter's SQL must redo it or empty this tuple
+# The completed gmail_email signature deployed before person-written mail was
+# taken out of the bulk fallback and the vacation responder out of the
+# participation checks. Upgrading from it walks only the rows those rules can
+# move: every stored `direct` row (demotions), and the few others that meet a
+# rule's own condition. A `cc` row can also leave `cc` when an automatic reply
+# was Zach's only part in its thread; a read-only replay of the stored `cc` rows
+# of those threads found none that changes, so they are left out. That proof
+# holds for this one step only: the next change to this adapter's SQL must redo
+# it or empty this tuple
 # (test_gmail_targeted_rewalk_is_pinned_to_the_change_it_was_proven_for).
-_GMAIL_DIRECT_ONLY_REWALK_FROM_SIGNATURES = (
-    "ed77ceb94e4778933d7bd53ccf89fb226b139982fecb393343927204f45c9b81",
+_GMAIL_TARGETED_REWALK_FROM_SIGNATURES = (
+    "28060fdb0ddf749c4e0b6c3a1936b1d540b7d74c4a64db04fa8be4dd4da9f3e6",
 )
-_GMAIL_DIRECT_TARGETED_REWALK_PAGE_SQL = """
+_GMAIL_TARGETED_REWALK_PAGE_SQL = f"""
     SELECT tl.occurred_at, tl.event_id
-    FROM @timeline_events tl
-    WHERE tl.source = 'gmail'
-      AND tl.adapter = 'gmail_email'
-      AND tl.priority = 'direct'
-      AND tl.occurred_at <= %(cursor_ts)s
-      AND (tl.occurred_at, tl.event_id) < (%(cursor_ts)s, %(cursor_id)s)
+    FROM (
+        -- Sorted first, so the page's tests stop at its last row. Tested first,
+        -- every page read the stored headers of all older mail.
+        SELECT occurred_at, event_id, priority, actor, title, metadata
+        FROM @timeline_events
+        WHERE source = 'gmail'
+          AND adapter = 'gmail_email'
+          AND occurred_at <= %(cursor_ts)s
+          AND (occurred_at, event_id) < (%(cursor_ts)s, %(cursor_id)s)
+        ORDER BY occurred_at DESC, event_id DESC
+        OFFSET 0
+    ) tl
+    WHERE (tl.priority = 'direct'
+           -- A job title inside a longer address no longer makes it a machine's.
+           OR (tl.priority IN ('noise', 'cc')
+               AND tl.actor ~* {_GMAIL_COMPOUND_ROLE_PATTERN})
+           OR (tl.priority = 'noise' AND tl.actor ~* {_GMAIL_ESIGN_SENDER_PATTERN})
+           -- GitHub and other relays are settled before the bulk fallback.
+           OR (tl.priority = 'noise' AND tl.actor !~* {_GMAIL_RELAY_SENDER_PATTERN}
+               AND (tl.title ~* '^\\s*re:' OR tl.metadata->'labels' ? 'CATEGORY_UPDATES')
+               AND EXISTS (
+                   SELECT 1 FROM @gmail_messages t
+                   WHERE t.account = split_part(tl.event_id, '|', 1)
+                     AND t.message_id = split_part(tl.event_id, '|', 2)
+                     AND ({_GMAIL_RELAYED_MESSAGE} OR {_GMAIL_STAFF_ANSWER}
+                          OR ('CATEGORY_UPDATES' = ANY(t.label_ids) AND {_GMAIL_TYPED_IN_MAIL_CLIENT})))))
     ORDER BY tl.occurred_at DESC, tl.event_id DESC
     LIMIT %(limit)s
 """
-_GMAIL_DIRECT_TARGETED_REWALK_JOIN = """INNER JOIN (
+_GMAIL_TARGETED_REWALK_JOIN = """INNER JOIN (
         SELECT split_part(eid, '|', 1) AS account,
                split_part(eid, '|', 2) AS message_id
         FROM unnest(%(event_ids)s::text[]) AS eid
@@ -1271,9 +1417,9 @@ _GMAIL_EMAIL = _simple_adapter(
         JOIN @file_attachment_enrichments e ON e.content_sha256 = a.content_sha256
         WHERE e.updated_at >= %(watermark_ts)s
     ) pdw_changed ON pdw_changed.account = t.account AND pdw_changed.message_id = t.message_id""",
-    targeted_rewalk_from_signatures=_GMAIL_DIRECT_ONLY_REWALK_FROM_SIGNATURES,
-    targeted_rewalk_page_sql=_GMAIL_DIRECT_TARGETED_REWALK_PAGE_SQL,
-    targeted_rewalk_join_sql=_GMAIL_DIRECT_TARGETED_REWALK_JOIN,
+    targeted_rewalk_from_signatures=_GMAIL_TARGETED_REWALK_FROM_SIGNATURES,
+    targeted_rewalk_page_sql=_GMAIL_TARGETED_REWALK_PAGE_SQL,
+    targeted_rewalk_join_sql=_GMAIL_TARGETED_REWALK_JOIN,
     targeted_rewalk_join_anchor="@gmail_messages t",
     event_id="concat_ws('|', t.account, t.message_id)",
     # Bare column, not a COALESCE chain: event_ts is the backfill's ORDER BY
@@ -1353,7 +1499,7 @@ _GMAIL_EMAIL = _simple_adapter(
         f"WHEN NOT {_GMAIL_AUTOMATED_FROM} AND {_GMAIL_KNOWN_CORRESPONDENT} AND {_GMAIL_ADDRESSED} THEN 'direct' "
         f"WHEN 'STARRED' = ANY(t.label_ids) AND NOT {_GMAIL_AUTOMATED_FROM} "
         f"  AND NOT {_GMAIL_BULK_CATEGORY} THEN 'direct' "
-        f"WHEN {_GMAIL_BULK_CATEGORY} OR {_GMAIL_AUTOMATED_FROM} THEN 'noise' "
+        f"WHEN {_GMAIL_BULK_CATEGORY} OR {_GMAIL_AUTOMATED_FROM} THEN {_GMAIL_BULK_FALLBACK} "
         f"WHEN {_GMAIL_ADDRESSED} THEN 'direct' "
         "ELSE 'cc' END AS tier) gmail_base)"
     ),
@@ -4514,8 +4660,10 @@ def _agent_delegated_prompt(alias: str) -> str:
 
 
 # Workflow harness envelopes for email-task runs: the follow-up reply instruction
-# wrapper and the continuation handoff naming both run UUIDs. Even when they quote
-# a delivered Gmail message, the envelope turn is machinery, not Zach's own act.
+# wrapper and the continuation handoff naming both run UUIDs. They make the
+# SESSION machinery. They say nothing about the turn: the dispatcher opens most
+# deliveries of a new email from Zach with one of them, and that email is his act
+# (see _AGENT_EMAIL_DELIVERY).
 _AGENT_EMAIL_RUN_HARNESS_PATTERN = (
     r"'^\s*for follow-up email replies,\s+compare your answer with earlier sent replies in the thread\M"
     r"|\min new run [0-9a-f-]{36} \(earlier run [0-9a-f-]{36} is over\)'"
@@ -5086,28 +5234,40 @@ _AGENT_DELIVERED_TURN = f"""(
 
 # Zach mails his agents (zrl-bot) from a mailbox PDW does not sync, so the
 # only record of that act is the agent turn the email dispatcher delivered it
-# in: its envelope names the Gmail message and quotes the headers, "From: Zach
-# Latta <...>". Each delivered Gmail message appears in exactly one prompt
-# (checked over the 30 days to 2026-12-02), so that turn is `self` whatever
-# the session's tier: the envelope keeps the session machinery, the email in
-# it is his. Mail from a mailbox PDW syncs is already a gmail_email `self`
-# event, so a delivery of it stays background. The flag in metadata is what
-# screen_self_audit matches an email send frame against.
-_ZACH_SYNCED_MAIL_DOMAINS = ("zachlatta.com", "hackclub.com")
-_AGENT_ZACH_EMAIL_SENDER = "substring(e.text FROM '\nFrom: Zach Latta <([^>\n]+)>')"
-# An Intelligence V2 run's copied transcript (entrypoint 'intelligence_run',
-# agent_sessions_drive_ingest.argon_record_row) is the guest agent's own
-# account: an email it quotes is not evidence that Zach delivered it.
-_AGENT_DELIVERS_ZACH_EMAIL = (
-    "(e.role = 'user' AND e.entrypoint <> 'intelligence_run' "
-    "AND e.text ~ 'Gmail message [0-9a-f]+ in thread [0-9a-f]+' "
-    f"AND NOT ({_agent_opening('e')} ~* {_AGENT_EMAIL_RUN_HARNESS_PATTERN}) "
-    f"AND {_AGENT_ZACH_EMAIL_SENDER} !~* "
-    f"'@({'|'.join(d.replace('.', '[.]') for d in _ZACH_SYNCED_MAIL_DOMAINS)})$')"
-)
+# in (email_delivery.his_deliveries). That turn is `self` whatever the
+# session's tier and whatever machinery the dispatcher wrapped around it: the
+# envelope keeps the session, the email in it is his.
+#
+# One Gmail message is one act, so only its first delivery counts: a retry, a
+# continuation carrying the same message and a copy of the session are
+# `repeat`, and background. A turn that delivers two emails is one row; it is
+# `self` when either is new, and its metadata names each email it is first with.
+# The flag and those ids are what agent_email_audit checks against the
+# deliveries it finds for itself.
+_AGENT_EMAIL_DELIVERY = f"""(
+        SELECT CASE WHEN count(*) FILTER (WHERE mail.is_first) > 0 THEN 'first'
+                    WHEN count(*) > 0 THEN 'repeat' ELSE '' END AS email_delivery,
+               jsonb_agg(mail.message_id ORDER BY mail.message_id) FILTER (WHERE mail.is_first) AS zach_email_ids
+        FROM (
+            SELECT delivery.message_id, NOT EXISTS (
+                SELECT 1 FROM @ai_conversation_events prior
+                WHERE {mentions_gmail_message('prior')}
+                  AND {footer_message_ids('prior')} @> ARRAY[delivery.message_id]
+                  AND (prior.occurred_at, prior.source, prior.session_id, prior.seq)
+                      < (e.occurred_at, e.source, e.session_id, e.seq)
+                  AND delivery.message_id IN (
+                      SELECT message_id FROM {his_deliveries('prior', where=f"NOT {_agent_codex_subagent('prior')}")} earlier
+                  )
+            ) AS is_first
+            FROM {his_deliveries('e', where=f"NOT {_agent_codex_subagent('e')}")} delivery
+        ) mail
+    )"""
 
 _AGENT_TURN_PRIORITY = (
-    f"CASE WHEN {_AGENT_DELIVERS_ZACH_EMAIL} THEN {TIMELINE_PRIORITY_SELF} "
+    f"CASE WHEN e.email_delivery = 'first' THEN {TIMELINE_PRIORITY_SELF} "
+    f"WHEN e.email_delivery = 'repeat' THEN {TIMELINE_PRIORITY_BACKGROUND} "
+    # Someone else's email can open a session with no other envelope around it.
+    f"WHEN {opens_with_delivery('e')} THEN {TIMELINE_PRIORITY_BACKGROUND} "
     "WHEN e.role = 'user' AND e.session_priority = 'self' THEN CASE "
     f"WHEN {_agent_environment_preamble('e')} "
     f"  OR e.text ~* {_AGENT_HARNESS_USER_TURN_PATTERN} THEN {TIMELINE_PRIORITY_BACKGROUND} "
@@ -5116,6 +5276,15 @@ _AGENT_TURN_PRIORITY = (
     f"WHEN {_AGENT_DELIVERED_TURN} THEN {TIMELINE_PRIORITY_BACKGROUND} "
     f"ELSE {TIMELINE_PRIORITY_SELF} END ELSE {TIMELINE_PRIORITY_BACKGROUND} END"
 )
+
+# The completed agent_session_turn signature deployed before wrapped deliveries
+# counted and repeats stopped counting. That change moves only turns naming a
+# Gmail message; the next change to this adapter's SQL must prove its own step or
+# empty this tuple (test_agent_turn_targeted_rewalk_is_pinned_to_its_change).
+_AGENT_EMAIL_REWALK_FROM_SIGNATURES = (
+    "48b012e7b6d0c9529c2ec5f93923dd0ea9ad8a57807f233f147ef8716118dda3",
+)
+
 
 def _agent_session_turn_adapter() -> TimelineAdapter:
     """One timeline row per user/assistant turn of every agent session.
@@ -5144,11 +5313,13 @@ def _agent_session_turn_adapter() -> TimelineAdapter:
     context_and_deliveries = f"""
         agent_turn_context AS MATERIALIZED (
             SELECT e.*,sess.priority AS session_priority,
+                mail.email_delivery,mail.zach_email_ids,
                 CASE WHEN e.role='user' THEN {delivery_text('e.text')} ELSE '' END AS delivery_prompt
             FROM agent_turn_page e
             LEFT JOIN @timeline_events sess
               ON sess.adapter = 'agent_session'
              AND sess.event_id = concat_ws('|', e.source, e.session_id)
+            CROSS JOIN LATERAL {_AGENT_EMAIL_DELIVERY} mail
         ), agent_delivery_window AS MATERIALIZED (
             SELECT min(occurred_at)-interval '{DELIVERY_WINDOW_MINUTES} minutes' AS since,
                    max(occurred_at) AS until
@@ -5177,7 +5348,10 @@ def _agent_session_turn_adapter() -> TimelineAdapter:
                                 'event_uuid', e.event_uuid))::text AS source_pk,
             (jsonb_build_object('seq', e.seq, 'role', e.role, 'device', e.device,
                                 'session_title', e.session_title,
-                                'zach_email', COALESCE({_AGENT_DELIVERS_ZACH_EMAIL}, false)))::text AS metadata,
+                                'zach_email', e.email_delivery = 'first')
+             || CASE WHEN e.email_delivery = 'first'
+                     THEN jsonb_build_object('zach_email_ids', e.zach_email_ids)
+                     ELSE '{{}}'::jsonb END)::text AS metadata,
             concat_ws(E'\n', NULLIF(e.session_title, ''), NULLIF(e.text, '')) AS search_text,
             e.ingested_at AS ingest_ts,
             {_AGENT_TURN_PRIORITY} AS priority
@@ -5234,6 +5408,28 @@ def _agent_session_turn_adapter() -> TimelineAdapter:
         {select}
         ORDER BY 4 DESC, 1 DESC
     """
+    # Upgrading from the rule before this one: every turn it can move names a
+    # Gmail message, so the walk pages those from their partial index and
+    # leaves the rest of the transcripts alone.
+    targeted_page_sql = f"""
+        SELECT e.occurred_at, concat_ws('|', e.source, e.session_id, e.seq::text) AS event_id
+        FROM @ai_conversation_events e
+        WHERE {mentions_gmail_message('e')}
+          AND e.occurred_at <= %(cursor_ts)s
+          AND (e.occurred_at, concat_ws('|', e.source, e.session_id, e.seq::text))
+              < (%(cursor_ts)s, %(cursor_id)s)
+        ORDER BY e.occurred_at DESC, concat_ws('|', e.source, e.session_id, e.seq::text) DESC
+        LIMIT %(limit)s
+    """
+    targeted_sql = f"""
+        WITH agent_turn_page AS MATERIALIZED (
+        {page_rows}
+          AND {mentions_gmail_message('e')}
+          AND concat_ws('|', e.source, e.session_id, e.seq::text) = ANY(%(event_ids)s::text[])
+        ), {context_and_deliveries}
+        {select}
+        ORDER BY 4 DESC, 1 DESC
+    """
     return TimelineAdapter(
         name="agent_session_turn",
         source_table=AI_CONVERSATION_SOURCE_TABLE,
@@ -5251,6 +5447,9 @@ def _agent_session_turn_adapter() -> TimelineAdapter:
         refresh_hours=AGENT_PRIORITY_REFRESH_HOURS,
         refresh_sql=refresh_sql,
         mask_credentials=True,
+        targeted_rewalk_from_signatures=_AGENT_EMAIL_REWALK_FROM_SIGNATURES,
+        targeted_rewalk_page_sql=targeted_page_sql,
+        targeted_rewalk_sql=targeted_sql,
     )
 
 
