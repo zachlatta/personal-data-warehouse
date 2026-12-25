@@ -46,3 +46,34 @@ func TestAFrameTakenAwayAnswersAtOnceInABrowser(t *testing.T) {
 		}
 	}
 }
+
+// A handler sees the browser give a request up as it would on a real
+// connection: the request's context ends.
+func TestARequestTheBrowserGivesUpEndsInABrowser(t *testing.T) {
+	started, ended := make(chan struct{}), make(chan struct{})
+	page := Open(t, map[string]http.Handler{
+		"app.example.com": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/slow" {
+				html("").ServeHTTP(w, r)
+				return
+			}
+			close(started)
+			<-r.Context().Done()
+			close(ended)
+		}),
+	})
+	page.Goto("https://app.example.com/")
+	page.Eval("window.asked = new AbortController(); fetch('/slow', { signal: asked.signal }).catch(() => {}); 0")
+	limit := time.After(waitLimit)
+	for _, step := range []struct {
+		what string
+		done chan struct{}
+	}{{"start", started}, {"end", ended}} {
+		select {
+		case <-step.done:
+		case <-limit:
+			t.Fatalf("the request did not %s", step.what)
+		}
+		page.Eval("asked.abort()")
+	}
+}

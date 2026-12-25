@@ -52,8 +52,9 @@ type Page struct {
 	replies  map[int]pending
 	contexts []jsContext
 	problems []string
-	saving   map[string]string // the name of each download, by the browser's id for it
-	saved    map[string]string // the id of each whole download not yet taken, by name
+	asking   map[string]context.CancelFunc // ends each request being answered, by the browser's id for it
+	saving   map[string]string             // the name of each download, by the browser's id for it
+	saved    map[string]string             // the id of each whole download not yet taken, by name
 	readErr  error
 }
 
@@ -118,7 +119,7 @@ func Open(t *testing.T, hosts map[string]http.Handler) *Page {
 	_ = childIn.Close()
 	_ = childOut.Close()
 
-	p := &Page{t: t, out: in, hosts: hosts, downloads: t.TempDir(), replies: map[int]pending{}, saving: map[string]string{}, saved: map[string]string{}}
+	p := &Page{t: t, out: in, hosts: hosts, downloads: t.TempDir(), replies: map[int]pending{}, asking: map[string]context.CancelFunc{}, saving: map[string]string{}, saved: map[string]string{}}
 	go p.read(out)
 	t.Cleanup(func() {
 		exited := make(chan struct{})
@@ -157,6 +158,7 @@ var watchFrames = []struct {
 }{
 	{"Runtime.enable", nil},
 	{"Log.enable", nil},
+	{"Network.enable", nil},
 	{"Target.setAutoAttach", map[string]any{"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}},
 	{"Runtime.runIfWaitingForDebugger", nil},
 }
@@ -238,7 +240,8 @@ type event struct {
 		ExecutionContextUniqueID string
 		GUID, SuggestedFilename  string // Browser.downloadWillBegin
 		State                    string // Browser.downloadProgress
-		RequestID                string // Fetch.requestPaused
+		RequestID                string // Fetch.requestPaused, Network.loadingFailed
+		NetworkID                string // Fetch.requestPaused: its RequestID in Network events
 		Request                  struct {
 			URL, Method     string
 			Headers         map[string]string
@@ -273,22 +276,30 @@ func (p *Page) read(from io.Reader) {
 			continue
 		}
 		if ev.Method == "Fetch.requestPaused" {
-			go p.answer(ev)
+			ctx, cancel := context.WithCancel(p.t.Context())
+			p.mu.Lock()
+			p.asking[ev.Params.NetworkID] = cancel
+			p.mu.Unlock()
+			go func() {
+				defer cancel()
+				p.answer(ctx, ev)
+			}()
 			continue
 		}
 		p.note(ev)
 	}
 }
 
-// answer serves one request of the browser's from the handler of its host.
-func (p *Page) answer(ev event) {
+// answer serves one request of the browser's from the handler of its host. ctx
+// ends when the browser gives the request up, as a closed connection ends it.
+func (p *Page) answer(ctx context.Context, ev event) {
 	asked := ev.Params.Request
 	var body bytes.Buffer
 	for _, part := range asked.PostDataEntries {
 		body.Write(part.Bytes)
 	}
 	rec := httptest.NewRecorder()
-	if req, err := http.NewRequestWithContext(p.t.Context(), asked.Method, asked.URL, &body); err != nil {
+	if req, err := http.NewRequestWithContext(ctx, asked.Method, asked.URL, &body); err != nil {
 		http.Error(rec, err.Error(), http.StatusBadRequest)
 	} else {
 		for name, value := range asked.Headers {
@@ -338,6 +349,10 @@ func (p *Page) note(ev event) {
 				delete(p.replies, id)
 				sent.reply <- reply{Error: &struct{ Message string }{"the frame is gone"}}
 			}
+		}
+	case "Network.loadingFailed":
+		if cancel, ok := p.asking[ev.Params.RequestID]; ok {
+			cancel()
 		}
 	case "Browser.downloadWillBegin":
 		p.saving[ev.Params.GUID] = ev.Params.SuggestedFilename
