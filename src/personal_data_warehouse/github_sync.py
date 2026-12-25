@@ -8,7 +8,10 @@ One run, in order, under a shared request/time budget:
    for history.
 2. **Incremental search** per credential and stream: each search re-run with
    ``updated:>=`` (commits: ``committer-date:>=``) the stream's watermark, an
-   hour of overlap for search-index lag. Ids dedupe the overlap.
+   hour of overlap for search-index lag. Ids dedupe the overlap. A read that
+   is short of GitHub's count, or timed out, holds the watermark so the next
+   run reads it again; after ``MAX_INCREMENTAL_SHORT_READS`` runs the stream
+   moves on and the shortfall is recorded with the history walk's.
 3. **Backfill search** per credential and stream: the same search walked
    newest to oldest in ``created:`` (commits: ``author-date:``) windows that
    halve until GitHub's 1,000-result cap holds and double again when they
@@ -61,7 +64,7 @@ from personal_data_warehouse.github_api import (
 STATUS_OK = "ok"
 STATUS_ERROR = "error"
 STATUS_ACTION_REQUIRED = "action_required"
-#: Working, but the history walk ended with windows short of GitHub's count.
+#: Working, but a search came back short of GitHub's count.
 STATUS_PARTIAL = "partial"
 #: GitHub launched in 2008; nothing a login did is older.
 BACKFILL_FLOOR = datetime(2008, 1, 1, tzinfo=UTC)
@@ -75,6 +78,8 @@ THIN_WINDOW = 300
 MAX_WINDOW_READS = 4
 INCREMENTAL_OVERLAP = timedelta(hours=1)
 INITIAL_INCREMENTAL_LOOKBACK = timedelta(days=2)
+#: Runs in a row (a day of them) that a short search may hold the watermark.
+MAX_INCREMENTAL_SHORT_READS = 96
 MAX_INCREMENTAL_PAGES = SEARCH_RESULT_CAP // 100
 MAX_EVENT_PAGES = 3
 THREADS_STREAM = "threads"
@@ -218,6 +223,8 @@ class GitHubSyncRunner:
                 "backfill_short_windows": 0,
                 "backfill_missing_items": 0,
                 "incremental_watermark_at": EPOCH,
+                "incremental_short_reads": 0,
+                "incremental_missing_items": 0,
                 "items_seen": 0,
             }
             self._state[key] = row
@@ -229,18 +236,31 @@ class GitHubSyncRunner:
         now = self._now()
         if status == STATUS_OK:
             row["last_success_at"] = now
-            # Outlives the clean runs after the walk, until the next walk.
-            if short := int(row.get("backfill_short_windows") or 0):
-                status = STATUS_PARTIAL
-                error = (
-                    f"{stream} history: {short} window{'' if short == 1 else 's'} short of GitHub's count, "
-                    f"{int(row.get('backfill_missing_items') or 0)} rows missing"
-                )
+            if shortfall := self._shortfall(stream, row):
+                status, error = STATUS_PARTIAL, shortfall
         row["status"] = status
         row["error"] = error
         row["updated_at"] = now
         row["sync_version"] = int(now.timestamp() * 1_000_000)
         self._wh.save_github_sync_state(row)
+
+    @staticmethod
+    def _shortfall(stream: str, row: Mapping[str, Any]) -> str:
+        """What the row says is missing, in words; empty when nothing is."""
+        parts = []
+        # Until a complete read of the same stretch.
+        if reads := int(row.get("incremental_short_reads") or 0):
+            parts.append(
+                f"{stream} new items: {reads} search{'' if reads == 1 else 'es'} in a row short of GitHub's count, "
+                f"{int(row.get('incremental_missing_items') or 0)} rows missing"
+            )
+        # Outlives the clean runs after the walk, until the next walk.
+        if windows := int(row.get("backfill_short_windows") or 0):
+            parts.append(
+                f"{stream} history: {windows} window{'' if windows == 1 else 's'} short of GitHub's count, "
+                f"{int(row.get('backfill_missing_items') or 0)} rows missing"
+            )
+        return "; ".join(parts)
 
     def _mark_scope(self, scope: str, status: str, error: str) -> None:
         for stream in ("events", *(s.name for s in STREAMS)):
@@ -288,26 +308,48 @@ class GitHubSyncRunner:
             watermark = self._run_start - INITIAL_INCREMENTAL_LOOKBACK
         query = f"{stream.render(self._account)} {stream.updated_qualifier}:>={iso(watermark - INCREMENTAL_OVERLAP)}"
         fetched = 0
-        last_seen = None
-        total = 0
+        found: set[tuple[Any, ...]] = set()
+        last_seen = EPOCH
+        total, incomplete = 0, False
         for page in range(1, MAX_INCREMENTAL_PAGES + 1):
             result = client.search(stream.kind, query, page=page, sort=stream.updated_qualifier, order="asc")
-            total = result.total_count
+            total, incomplete = max(total, result.total_count), incomplete or result.incomplete
             if not result.items:
                 break
-            self._store(stream, result.items)
+            found |= self._store(stream, result.items)
             fetched += len(result.items)
             last_seen = self._updated_ts(stream, result.items[-1])
             if fetched >= min(total, SEARCH_RESULT_CAP) or len(result.items) < 100:
                 break
         # More than one search can return means a long outage: advance only as
         # far as what was actually read, sorted ascending, and finish next run.
-        new_watermark = last_seen if (total > fetched and last_seen) else self._run_start
+        # Unless that is no further than before: then it is short like any other.
+        capped = total > SEARCH_RESULT_CAP and last_seen > watermark
+        new_watermark = last_seen if capped else self._run_start
+        missing = max((SEARCH_RESULT_CAP if capped else total) - len(found), 0)
+        short_reads = int(row.get("incremental_short_reads") or 0) + 1 if incomplete or missing else 0
+        given_up = {}
+        if short_reads >= MAX_INCREMENTAL_SHORT_READS:
+            # Never going to be whole: move on, and leave the hole on record
+            # with the history walk's, since only another walk can fill it.
+            self._log.warning(
+                "GitHub %s@%s is short of new items since %s after %d runs: %d of %d results",
+                stream.name, client.scope, iso(watermark), short_reads, len(found), total,
+            )
+            given_up = {
+                "backfill_short_windows": int(row.get("backfill_short_windows") or 0) + 1,
+                "backfill_missing_items": int(row.get("backfill_missing_items") or 0) + missing,
+            }
+            short_reads = missing = 0
         self._save(
             stream.name,
             client.scope,
-            incremental_watermark_at=max(new_watermark, watermark),
-            items_seen=int(row.get("items_seen") or 0) + fetched,
+            # A short read proves nothing past the old watermark.
+            incremental_watermark_at=watermark if short_reads else max(new_watermark, watermark),
+            incremental_short_reads=short_reads,
+            incremental_missing_items=missing,
+            items_seen=int(row.get("items_seen") or 0) + len(found),
+            **given_up,
         )
 
     # --- stage 3: backfill search -----------------------------------------------

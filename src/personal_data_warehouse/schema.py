@@ -3873,6 +3873,10 @@ GITHUB_SYNC_STATE_COLUMNS = (
     "backfill_short_windows",
     "backfill_missing_items",
     "incremental_watermark_at",
+    # Runs in a row whose search for new items came back short, holding the
+    # watermark, and how many rows short the last one was.
+    "incremental_short_reads",
+    "incremental_missing_items",
     "items_seen",
     "updated_at",
     "sync_version",

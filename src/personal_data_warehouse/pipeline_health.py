@@ -1615,11 +1615,11 @@ PIPELINES: tuple[Pipeline, ...] = (
             updated_column="updated_at",
             status_column="status",
             error_column="error",
-            # A history walk that got fewer rows than GitHub counted.
+            # A search that got fewer rows than GitHub counted.
             attention_statuses=("action_required", "partial"),
         ),
         note=(
-            "partial means a history walk ended short of GitHub's own count; "
+            "partial means a search or a history walk came back short of GitHub's own count; "
             "action_required means GitHub rejected a token in GITHUB_SOURCE_TOKENS —"
             " replace it on the Dagster deployment; the other credentials keep running"
         ),
