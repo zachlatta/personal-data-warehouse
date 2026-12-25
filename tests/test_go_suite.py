@@ -24,20 +24,27 @@ GO_MODULE = "github.com/zachlatta/personal-data-warehouse/app"
 
 # `go test ./...` in shares, so CI can give each its own machine. The seconds
 # only balance them: a package not named here still lands in exactly one.
+# Each is the median of three warm GitHub runs (2026-12-25), which print them.
 GO_SUITE_SHARES = 2
 GO_PACKAGE_SECONDS = {
-    "./internal/server": 21.0,
-    "./internal/uploaders/agentsessions": 16.0,
-    "./cmd/pdw-cli": 16.0,
-    "./internal/uploaders/screentimelapse": 7.0,
-    "./internal/uploaders/manualfinance": 6.0,
-    "./internal/mcpproxy": 6.0,
-    "./internal/scripts": 5.0,
-    "./internal/mutations": 3.0,
-    "./internal/uploaders/openwhoop": 3.0,
-    "./internal/uploaders/x": 3.0,
-    "./internal/query": 3.0,
-    "./internal/webapp": 2.0,
+    "./internal/server": 47.6,
+    "./cmd/pdw-cli": 22.7,
+    "./internal/uploaders/agentsessions": 16.1,
+    "./internal/redaction": 15.7,
+    "./internal/screenguard": 12.5,
+    "./internal/browsertest": 10.3,
+    "./internal/uploaders/screentimelapse": 9.5,
+    "./internal/uploaders/manualfinance": 6.1,
+    "./internal/mcpproxy": 5.6,
+    "./internal/mutations": 4.5,
+    "./internal/scripts": 4.2,
+    "./internal/uploaders/x": 3.8,
+    "./internal/query": 2.3,
+    "./internal/webapp": 2.2,
+    "./internal/uploaders/openwhoop": 2.1,
+    "./internal/selfupdate": 2.1,
+    "./internal/uploaders/browserhistory": 1.8,
+    "./internal/uploaders/photos": 1.7,
 }
 
 # A failure has to say why in the CI log without burying it: each reason, the

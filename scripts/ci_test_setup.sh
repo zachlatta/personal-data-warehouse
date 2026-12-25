@@ -124,8 +124,13 @@ for pid in "${pids[@]}"; do
   wait "$pid" || status=1
 done
 if [[ "$part" == image ]]; then
-  await agent-image-prefetch || status=1
   await agent-image || status=1
+  # The prefetch only helps that build, and may end after it.
+  if [[ -s "$hand_over-agent-image-prefetch.status" ]]; then
+    await agent-image-prefetch || status=1
+  else
+    echo "agent-image-prefetch: still running, and no longer needed"
+  fi
   for name in agent-image-prefetch agent-image; do
     echo "::group::$name log"
     cat "$hand_over-$name.log"
