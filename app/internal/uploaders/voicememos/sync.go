@@ -111,7 +111,8 @@ func (r *Runner) Sync() (Summary, error) {
 	}
 	kick(root, r.Logger)
 	r.Logger.Infof("Scanning Voice Memos in %s for extensions: %s", root, strings.Join(r.Extensions, ", "))
-	// What could not be read fails the run, after the rest is sent.
+	// A memo the scan could not look at fails the run after the rest is sent.
+	// One it lists that then cannot be opened stops the run before any is sent.
 	candidates, unread := ScanCandidates(root, r.Extensions)
 	send := r.syncFull
 	if r.Mode == "incremental" {
