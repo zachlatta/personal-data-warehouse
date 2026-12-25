@@ -144,6 +144,31 @@ func TestMCPListsConnectionToolsBehindTwoToolsNotFlat(t *testing.T) {
 	}
 }
 
+// An upstream's result reaches the caller of connection_call and no log line,
+// whether the upstream calls it a success or an error.
+func TestAnUpstreamResultStaysOutOfTheLogs(t *testing.T) {
+	logs := &lockedBuffer{}
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(before) })
+
+	upstream := &fakeProxiedTool{name: "example__read", description: "[example] Read.", schema: map[string]any{"type": "object"}}
+	registry, _ := buildRegistry(fakeRunner{}, query.Options{}, nil, slog.Default(), upstream)
+	session := connectMCP(t, registry)
+	for arg, answer := range map[string]string{"x": "upstream says hi", "boom": "Input validation error"} {
+		result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "connection_call", Arguments: map[string]any{"tool": "example__read", "arguments": map[string]any{"q": arg}}})
+		if err != nil || !strings.Contains(result.Content[0].(*mcp.TextContent).Text, answer) {
+			t.Fatalf("connection_call: %v %#v", err, result)
+		}
+		if strings.Contains(logs.String(), answer) {
+			t.Errorf("a log line carries the upstream's result %q", answer)
+		}
+	}
+	if n := strings.Count(logs.String(), `"msg":"MCP tool result"`); n != 2 {
+		t.Fatalf("%d results in the logs, want 2, so this test sees too little", n)
+	}
+}
+
 // compactText re-encodes a JSON text result without whitespace so tests can
 // match on key/value pairs regardless of the SDK's indentation.
 func compactText(t *testing.T, result *mcp.CallToolResult) string {

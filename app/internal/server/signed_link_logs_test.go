@@ -120,7 +120,10 @@ func signedLinkLogProblems(tl tool.Tool) []string {
 
 // everyTool is each tool PDW itself defines. Two kinds are not here, because
 // they log no output whatever it holds: 1Password's (onepassword's own tests
-// check it) and an upstream connection's (mcpproxy's proxyTool).
+// check it) and an upstream connection's (mcpproxy's proxyTool). An upstream
+// tool called through connection_call logs none either: its result is an
+// interface the walk cannot see into, so
+// TestAnUpstreamResultStaysOutOfTheLogs checks that one.
 func everyTool(authSvc *pdwauth.Service) []tool.Tool {
 	mutationSvc := mutations.NewService(nil, mutations.Config{BaseURL: "https://pdw.example.test"})
 	extra := append([]tool.Tool{
