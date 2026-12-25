@@ -3,18 +3,21 @@
 // page work, and whether a page may be framed.
 //
 // It speaks the DevTools protocol over --remote-debugging-pipe, so it needs no
-// port, driver or module. Every hostname resolves to the test's own handlers;
-// nothing reaches the network.
+// port, driver or module. The test's own handlers answer every request over that
+// pipe. The browser opens no connection at all: it drops one it is opening when
+// the machine's network interfaces change, as they do when a container starts, and
+// a page does not ask again for what it lost.
 package browsertest
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -41,13 +44,16 @@ type Page struct {
 	t         *testing.T
 	out       io.Writer
 	session   string
+	hosts     map[string]http.Handler
 	downloads string // the directory files are saved in
 
 	mu       sync.Mutex
 	nextID   int
-	replies  map[int]chan reply
+	replies  map[int]pending
 	contexts []jsContext
 	problems []string
+	saving   map[string]string // the name of each download, by the browser's id for it
+	saved    map[string]string // the id of each whole download not yet taken, by name
 	readErr  error
 }
 
@@ -56,11 +62,17 @@ type reply struct {
 	Error  *struct{ Message string }
 }
 
+// pending is a command whose reply has not come, and the session it was sent to.
+type pending struct {
+	session string
+	reply   chan reply
+}
+
 // jsContext is one frame's page script world.
 type jsContext struct{ session, id string }
 
-// Open starts a browser in which https://<host>/ is served by hosts[host], over
-// TLS as in production. Any other host answers 404.
+// Open starts a browser in which https://<host>/ is served by hosts[host]. Any
+// other host answers 404.
 func Open(t *testing.T, hosts map[string]http.Handler) *Page {
 	t.Helper()
 	binary := findBrowser()
@@ -71,16 +83,6 @@ func Open(t *testing.T, hosts map[string]http.Handler) *Page {
 		}
 		t.Skip(missing)
 	}
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler, ok := hosts[r.Host]
-		if !ok || r.URL.Path == "/favicon.ico" {
-			http.NotFound(w, r)
-			return
-		}
-		handler.ServeHTTP(w, r)
-	}))
-	t.Cleanup(srv.Close)
-
 	profile, err := os.MkdirTemp("", "pdw-browsertest-")
 	if err != nil {
 		t.Fatal(err)
@@ -97,13 +99,14 @@ func Open(t *testing.T, hosts map[string]http.Handler) *Page {
 	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), binary,
 		"--headless", "--remote-debugging-pipe", "--user-data-dir="+profile,
 		"--no-first-run", "--no-default-browser-check", "--disable-background-networking",
-		"--ignore-certificate-errors",
-		"--host-resolver-rules=MAP * "+srv.Listener.Addr().(*net.TCPAddr).String(),
+		// Whatever the handlers were not asked for fails instead of leaving the machine.
+		"--host-resolver-rules=MAP * ~NOTFOUND",
 		// The host may not let an unprivileged user start Chromium's sandbox,
 		// and only the test's own pages are ever loaded.
 		"--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
 		"about:blank")
-	// Headless Chromium takes its proxy from the environment whatever its flags say.
+	// Headless Chromium takes its proxy from the environment whatever its flags say,
+	// and a proxy would resolve hostnames itself.
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "=")
 		return strings.HasSuffix(strings.ToLower(name), "_proxy")
@@ -115,7 +118,7 @@ func Open(t *testing.T, hosts map[string]http.Handler) *Page {
 	_ = childIn.Close()
 	_ = childOut.Close()
 
-	p := &Page{t: t, out: in, downloads: t.TempDir(), replies: map[int]chan reply{}}
+	p := &Page{t: t, out: in, hosts: hosts, downloads: t.TempDir(), replies: map[int]pending{}, saving: map[string]string{}, saved: map[string]string{}}
 	go p.read(out)
 	t.Cleanup(func() {
 		exited := make(chan struct{})
@@ -131,7 +134,8 @@ func Open(t *testing.T, hosts map[string]http.Handler) *Page {
 		_ = out.Close()
 	})
 
-	p.call("", "Browser.setDownloadBehavior", map[string]any{"behavior": "allow", "downloadPath": p.downloads}, nil)
+	p.call("", "Fetch.enable", nil, nil)
+	p.call("", "Browser.setDownloadBehavior", map[string]any{"behavior": "allowAndName", "downloadPath": p.downloads, "eventsEnabled": true}, nil)
 	var target struct{ TargetID string }
 	p.call("", "Target.createTarget", map[string]any{"url": "about:blank"}, &target)
 	var attached struct{ SessionID string }
@@ -184,7 +188,7 @@ func (p *Page) send(session, method string, params map[string]any) <-chan reply 
 		message["sessionId"] = session
 	}
 	ch := make(chan reply, 1)
-	p.replies[p.nextID] = ch
+	p.replies[p.nextID] = pending{session, ch}
 	raw, err := json.Marshal(message)
 	if err == nil {
 		_, err = p.out.Write(append(raw, 0))
@@ -232,8 +236,16 @@ type event struct {
 			AuxData  struct{ IsDefault bool }
 		}
 		ExecutionContextUniqueID string
-		Entry                    struct{ Source, Level, Text, URL string }
-		ExceptionDetails         struct {
+		GUID, SuggestedFilename  string // Browser.downloadWillBegin
+		State                    string // Browser.downloadProgress
+		RequestID                string // Fetch.requestPaused
+		Request                  struct {
+			URL, Method     string
+			Headers         map[string]string
+			PostDataEntries []struct{ Bytes []byte }
+		}
+		Entry            struct{ Source, Level, Text, URL string }
+		ExceptionDetails struct {
 			Text      string
 			Exception struct{ Description string }
 		}
@@ -260,8 +272,44 @@ func (p *Page) read(from io.Reader) {
 			}
 			continue
 		}
+		if ev.Method == "Fetch.requestPaused" {
+			go p.answer(ev)
+			continue
+		}
 		p.note(ev)
 	}
+}
+
+// answer serves one request of the browser's from the handler of its host.
+func (p *Page) answer(ev event) {
+	asked := ev.Params.Request
+	var body bytes.Buffer
+	for _, part := range asked.PostDataEntries {
+		body.Write(part.Bytes)
+	}
+	rec := httptest.NewRecorder()
+	if req, err := http.NewRequestWithContext(p.t.Context(), asked.Method, asked.URL, &body); err != nil {
+		http.Error(rec, err.Error(), http.StatusBadRequest)
+	} else {
+		for name, value := range asked.Headers {
+			req.Header.Set(name, value)
+		}
+		handler, ok := p.hosts[req.Host]
+		if !ok || req.URL.Path == "/favicon.ico" {
+			handler = http.NotFoundHandler()
+		}
+		handler.ServeHTTP(rec, req)
+	}
+	headers := []map[string]string{}
+	for name, values := range rec.Result().Header {
+		for _, value := range values {
+			headers = append(headers, map[string]string{"name": name, "value": value})
+		}
+	}
+	p.send(ev.SessionID, "Fetch.fulfillRequest", map[string]any{
+		"requestId": ev.Params.RequestID, "responseCode": rec.Code, "responseHeaders": headers,
+		"body": base64.StdEncoding.EncodeToString(rec.Body.Bytes()),
+	})
 }
 
 func (p *Page) note(ev event) {
@@ -270,9 +318,9 @@ func (p *Page) note(ev event) {
 	drop := func(gone func(jsContext) bool) { p.contexts = slices.DeleteFunc(p.contexts, gone) }
 	switch ev.Method {
 	case "":
-		if ch, ok := p.replies[ev.ID]; ok {
+		if sent, ok := p.replies[ev.ID]; ok {
 			delete(p.replies, ev.ID)
-			ch <- reply{Result: ev.Result, Error: ev.Error}
+			sent.reply <- reply{Result: ev.Result, Error: ev.Error}
 		}
 	case "Runtime.executionContextCreated":
 		if ev.Params.Context.AuxData.IsDefault {
@@ -284,6 +332,20 @@ func (p *Page) note(ev event) {
 		drop(func(c jsContext) bool { return c.session == ev.SessionID })
 	case "Target.detachedFromTarget":
 		drop(func(c jsContext) bool { return c.session == ev.Params.SessionID })
+		// A frame that is gone never answers what it was asked.
+		for id, sent := range p.replies {
+			if sent.session == ev.Params.SessionID {
+				delete(p.replies, id)
+				sent.reply <- reply{Error: &struct{ Message string }{"the frame is gone"}}
+			}
+		}
+	case "Browser.downloadWillBegin":
+		p.saving[ev.Params.GUID] = ev.Params.SuggestedFilename
+	case "Browser.downloadProgress":
+		// The file is there, empty, before this says it is whole.
+		if ev.Params.State == "completed" {
+			p.saved[p.saving[ev.Params.GUID]] = ev.Params.GUID
+		}
 	case "Log.entryAdded":
 		// Everything the browser refuses. A failed request alone ("network") is
 		// the page's business: a refused sign-in is one.
@@ -376,14 +438,16 @@ func (p *Page) wait(what string, done func() bool) {
 // Downloaded waits for the page to save a file called name, and takes it.
 func (p *Page) Downloaded(name string) string {
 	p.t.Helper()
-	saved := filepath.Join(p.downloads, name)
-	// Chromium gives a file its own name only once it is whole.
-	p.wait("the download of "+name, func() bool { _, err := os.Stat(saved); return err == nil })
-	content, err := os.ReadFile(saved)
+	var id string
+	p.wait("the download of "+name, func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		id = p.saved[name]
+		delete(p.saved, name)
+		return id != ""
+	})
+	content, err := os.ReadFile(filepath.Join(p.downloads, id))
 	if err != nil {
-		p.t.Fatal(err)
-	}
-	if err := os.Remove(saved); err != nil {
 		p.t.Fatal(err)
 	}
 	return string(content)
