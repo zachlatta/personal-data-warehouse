@@ -16,7 +16,16 @@ Beyond the contrib modules that ship with the official image (`pg_trgm`,
 `unaccent`, `pg_stat_statements`, ...), the image installs:
 
 - [`pg_textsearch`](https://github.com/timescale/pg_textsearch) (BM25 full-text
-  search), pinned by version and SHA-256 in the Dockerfile.
+  search), built from source at the commit pinned in the Dockerfile, with
+  `pg_textsearch-heap-read-ahead.patch` applied. The patch reads the table
+  pages of a BM25 result ahead of the executor instead of one at a time
+  (`docs/agents/search.md`, "BM25 heap read-ahead"). The build runs
+  `check-heap-read-ahead.sh`, which fails if any query returns other rows or
+  another order with it on, if a waiting scan keeps the pages it read ahead
+  pinned, or if a scan reads further ahead than its share of the cache or while
+  its reads count as cached. `pg_textsearch.heap_read_ahead = off` turns it off.
+  The on-disk format and the extension's SQL are those of the stock release, so
+  going back to an older image needs no reindex.
 
 Installing the image only ships the extension files. To enable `pg_textsearch`
 in a deployment:

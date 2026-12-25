@@ -1,4 +1,29 @@
 ARG POSTGRES_IMAGE=postgres:18.7-bookworm
+
+FROM ${POSTGRES_IMAGE} AS pg-textsearch
+ARG PG_TEXTSEARCH_VERSION=1.5.1
+# The commit of the v1.5.1 tag. git verifies what it fetched against it.
+ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates git libkrb5-dev postgresql-server-dev-18 \
+    && rm -rf /var/lib/apt/lists/*
+COPY pg_textsearch-heap-read-ahead.patch check-heap-read-ahead.sh /tmp/
+# The flags are the ones upstream's own release workflow uses.
+RUN set -eu; \
+    git init -q /src; \
+    cd /src; \
+    git fetch -q --depth 1 https://github.com/timescale/pg_textsearch.git "${PG_TEXTSEARCH_COMMIT}"; \
+    git checkout -q --detach FETCH_HEAD; \
+    test "$(git rev-parse HEAD)" = "${PG_TEXTSEARCH_COMMIT}"; \
+    grep -qx "default_version = '${PG_TEXTSEARCH_VERSION}'" pg_textsearch.control; \
+    git apply --check /tmp/pg_textsearch-heap-read-ahead.patch; \
+    git apply /tmp/pg_textsearch-heap-read-ahead.patch; \
+    CFLAGS="-O3 -DNDEBUG" make -j"$(nproc)" with_llvm=no; \
+    make install with_llvm=no; \
+    make install with_llvm=no DESTDIR=/out; \
+    bash /tmp/check-heap-read-ahead.sh
+
 FROM ${POSTGRES_IMAGE}
 
 LABEL org.opencontainers.image.title="personal-data-warehouse-postgres-pgbackrest"
@@ -29,8 +54,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # pg_textsearch: BM25 full-text search (https://github.com/timescale/pg_textsearch).
-# The release zip wraps a Debian package targeting the same pgdg paths the official
-# postgres image uses. Installing it only ships the extension files; enabling it
+# Copying it in only ships the extension files; enabling it
 # requires shared_preload_libraries to include pg_textsearch in the deployment's
 # postgresql.conf, a restart, then CREATE EXTENSION pg_textsearch per database.
 # pg_trgm needs no install step here: it ships with the base image's contrib
@@ -43,29 +67,16 @@ RUN apt-get update \
 # logical page", "corrupt segment: term length ...") and all search down.
 # After bumping, the warehouse runs ALTER EXTENSION pg_textsearch UPDATE on
 # its own; already-damaged indexes still need a REINDEX.
-ARG TARGETARCH
-ARG PG_TEXTSEARCH_VERSION=1.5.1
-ARG PG_TEXTSEARCH_SHA256_AMD64=6adc4c390c61109af337c5d5c15239623d6fc8b89e972625de04f52a5771cebf
-ARG PG_TEXTSEARCH_SHA256_ARM64=54843473cbad144812be0437bc708233087c7823018700ffb99a2fb92d1466bb
-RUN set -eu; \
-    case "${TARGETARCH}" in \
-        amd64) pgts_sha256="${PG_TEXTSEARCH_SHA256_AMD64}" ;; \
-        arm64) pgts_sha256="${PG_TEXTSEARCH_SHA256_ARM64}" ;; \
-        *) echo "unsupported TARGETARCH for pg_textsearch: ${TARGETARCH}" >&2; exit 1 ;; \
-    esac; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends curl unzip; \
-    curl -fsSL -o /tmp/pg-textsearch.zip \
-        "https://github.com/timescale/pg_textsearch/releases/download/v${PG_TEXTSEARCH_VERSION}/pg-textsearch-v${PG_TEXTSEARCH_VERSION}-pg18-${TARGETARCH}.zip"; \
-    echo "${pgts_sha256}  /tmp/pg-textsearch.zip" | sha256sum -c -; \
-    unzip -o /tmp/pg-textsearch.zip -d /tmp/pg-textsearch; \
-    dpkg -i "/tmp/pg-textsearch/pg-textsearch-postgresql-18_${PG_TEXTSEARCH_VERSION}-1_${TARGETARCH}.deb"; \
-    test -f "$(pg_config --pkglibdir)/pg_textsearch.so"; \
-    test -f "$(pg_config --sharedir)/extension/pg_textsearch.control"; \
-    rm -rf /tmp/pg-textsearch /tmp/pg-textsearch.zip; \
-    apt-get purge -y curl unzip; \
-    apt-get autoremove -y; \
-    rm -rf /var/lib/apt/lists/*
+#
+# Built from source, with one patch, so the release .deb cannot be used. A BM25
+# scan knows its whole ordered result before it returns the first row, but
+# PostgreSQL then fetches those heap rows one at a time, so a cold search waited
+# on one chain of random reads on an idle host. The patch reads the pages ahead
+# (docs/agents/search.md, "BM25 heap read-ahead"); upstream has no equivalent as
+# of 1.6.1. `pg_textsearch.heap_read_ahead = off` turns it off without a new
+# image. To bump: change the version and commit, and rebase the patch; the
+# build fails if it does not apply or if it changes any result.
+COPY --from=pg-textsearch /out/ /
 
 COPY entrypoint.sh /usr/local/bin/pdw-postgres-pgbackrest-entrypoint
 COPY backup-loop.sh /usr/local/bin/pdw-pgbackrest-backup-loop

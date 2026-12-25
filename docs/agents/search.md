@@ -695,7 +695,8 @@ guest saw as idle. Three plan faults, fixed in the functions themselves, and a c
   parallel plan for `SELECT ... INTO`, which is why the pool is a function of its own.
   This is the smaller half: the 5,000-row partition stays one serial chain of heap reads,
   and running the two partitions from two sessions gave 3.4-4.2 s against 2.6-5.0 s
-  serial. Three things keep that chain serial, and each was checked:
+  serial. Three things kept that chain serial (the first until
+  [BM25 heap read-ahead](#bm25-heap-read-ahead)), and each was checked:
   - pg_textsearch 1.5.1's `bm25` access method has no bitmap scan and no returnable
     column (`pg_index_has_property(..., 'bitmap_scan')` and `'returnable'` are false), so
     every pooled row is a heap visit. PostgreSQL 18 prefetches heap pages for bitmap heap
@@ -828,14 +829,17 @@ plain unescaped needles (`%1$L`–`%3$L`) in the final query for `position()` pr
 windowing:
 
 1. Read the newest 5,000 rows in scope and filter them. A needle that fills the limit there
-   is answered: every other match is older. When `sources` is set, read the newest 5,000 rows
-   per source from `timeline_events_source_time_idx (source, occurred_at DESC, seq DESC)`
-   (resolving `scope_timeline_sources` via a 3.7ms recursive skip-scan on that index plus
-   `TIMELINE_ADAPTERS`); when `sources` is unset, bound `timeline_events_time_idx` to 5,000
-   rows (`OFFSET 0`) *before* filtering `priorities`, so a narrow scope (`sources =>
+   is answered: every other match is older. The slice is bounded *before* the other filters, in
+   the index of its scope: `timeline_events_source_time_idx (source, occurred_at DESC, seq DESC)`
+   when `sources` is set (resolving `scope_timeline_sources` via a 3.7ms recursive skip-scan on
+   that index plus `TIMELINE_ADAPTERS`), `timeline_events_priority_time_idx` when only
+   `priorities` is, and `timeline_events_time_idx` otherwise. So a narrow scope (`sources =>
    ['transcript']` with 1,180 rows in 64.1M, or `priorities => ['self']`) never walks 64M
-   timeline rows looking for 5,000 matching rows.
-2. Otherwise probe `timeline_events_search_text_trgm_idx`, unordered, for up to 2,001
+   timeline rows looking for 5,000 matching rows. Since 2026-12-23 the index gives only the
+   slice's time range, and a [bitmap heap scan](#exact-search-reads-its-indexes-and-rows-in-parallel)
+   reads the rows.
+2. Otherwise probe the trigram index, unordered (since 2026-12-23
+   [in shards](#exact-search-reads-its-indexes-and-rows-in-parallel)), for up to 2,001
    matches (`WHERE t.search_text ~* %1$L`). Seq and plain index scans are off,
    `cpu_operator_cost` is raised so the planner pays for the recheck and runs the probe on
    parallel workers (a LIMIT plan stays serial otherwise: 8.9s against 2.3s), and the adapter
@@ -909,6 +913,83 @@ predicate whenever `priorities` is a subset of that scope (and Stage 1 walks
 `timeline_events_priority_time_idx` when `sources IS NULL AND priorities IS NOT NULL`). Because
 the literal predicate is always implied by the runtime `priorities` filter, it is safe before the
 concurrent build finishes and switches automatically to the ~4% partial trigram index once valid.
+
+### BM25 heap read-ahead
+
+Since 2026-12-23 the database image builds pg_textsearch from its pinned source commit with one
+patch (`docker/postgres-pgbackrest/pg_textsearch-heap-read-ahead.patch`), because the serial
+chain above cannot be fixed from SQL. A BM25 scan holds its whole ordered result before it
+returns the first row; the patch reads those heap pages in batches (16 results, doubling to
+1,024) through a PostgreSQL 18 read stream, so up to `effective_io_concurrency` of them are read
+at once by the I/O workers instead of one per fetched row. Rows, scores and order do not change,
+and a scan stopped early reads only a few pages it did not need. Upstream 1.6.1 has no equivalent.
+
+- Measured on production 2026-12-23, before it: a cold attention pool made ~900 heap reads in each
+  of its three shards and spent 80-90% of its time waiting on them, ~0.3-0.5 ms each, with the CPU
+  and the disk idle. The same disk served reads at a median of 33 µs each through the I/O workers
+  against 276 µs one at a time. `posix_fadvise` gained nothing there, so `pg_prewarm`-style
+  prefetch hints are not a substitute.
+- A source-scoped search gains the most: its filter is applied after the row is fetched, so
+  `sources => ARRAY['gmail']` made up to 11,400 such reads in one process (2.9-3.1 s cold,
+  0.3-0.5 s warm, the same day).
+- Every batch is read to its end, so nothing stays pinned between two rows. The first version kept
+  one stream open per scan, and a scan that stops at its `LIMIT` stays open until the query ends:
+  its look-ahead held the backend's share of pins, and the second and third shard of a one-source
+  search read one page at a time again (2.7 s and 2.0 s cold where the first took 0.4 s,
+  synthetic corpus, `shared_buffers` 128 MB). A one-scan `EXPLAIN` does not show this.
+- A batch is never larger than one backend's share of `shared_buffers` (`GetPinLimit()`), because
+  pages read ahead can be evicted before their rows are fetched. Without that limit, 12 ranked
+  searches at once on a 128 MB cache read 8% more table pages with read-ahead than without, and
+  took longer. Production's 20 GB gives a share above 1,024 pages, so the limit does not bind there.
+- It reads ahead only while pages come from disk. A page that the operating system has cached costs
+  2-10 µs more through an I/O worker than read directly (synthetic corpus), and with 12 ranked
+  searches at once on 4 CPUs that made them slower than without read-ahead. So a scan times 8 of
+  its own reads every 512 results and leaves the reading to the executor while they average under
+  `pg_textsearch.heap_read_ahead_min_latency` (50 µs; production's disk takes 276; 0 = always).
+- Re-scoring the candidates is not a read and stays in one process, because the extension marks
+  its operator parallel unsafe. Each candidate is now scored once: `broad_scored` is
+  `MATERIALIZED`, since inlined, every use of the score ran the operator again. Eight invented
+  searches spent 0.23-1.00 s there before and 0.14-0.33 s after, with the same rows, order and
+  scores in one snapshot. What is left is ~35 ms for each document over
+  `SEARCH_TEXT_SCORE_SCAN_CHARS`.
+- `SET pg_textsearch.heap_read_ahead = off` turns it off, per session or in the config, with no
+  new image.
+- The image build runs `check-heap-read-ahead.sh` and fails when any query returns other rows, or
+  another order, with it on, when a waiting scan keeps look-ahead pages pinned, or when a scan
+  reads further ahead than its share or while its reads count as cached. Until the database
+  container runs that image, searches work as before.
+
+### Exact search reads its indexes and rows in parallel
+
+Two serial reads in `search_text_exact` left the host idle while a cold search took 5-8 s
+(production, 2026-12-23, invented needles):
+
+- **The trigram index scan.** PostgreSQL reads one GIN index in one process, a page at a time. A
+  cold two-word needle read 6,000-12,000 pages of the 14 GB index in 2.0-5.0 s while the plan's
+  workers waited for it. `SEARCH_TEXT_EXACT_TRGM_SHARDS` holds the same rows in six partial
+  indexes (three Slack, two Gmail, one for every other adapter), and stage 2 is a `UNION ALL`
+  over the shards the `sources` can match, which PostgreSQL scans side by side. It is used only
+  when all six are valid; until then, and for ad hoc `search_text ILIKE`, the whole index serves.
+  The attention and agent-work scopes keep their own small indexes.
+- **The newest 5,000 rows of stage 1**, one chain of up to 1,800 random reads (0.8-1.6 s cold).
+  Stage 1 now finds the slice's oldest time in the index alone and reads that time range with a
+  bitmap heap scan, which PostgreSQL reads ahead. A full slice stops just after its oldest
+  timestamp, so a batch import at that instant cannot make it huge; stage 2 covers those rows.
+
+**The shards index `NULLIF(search_text, '')`, not `search_text`,** and a shard's branch searches the
+same expression, so the whole index cannot serve it. It used to: the probe sets
+`cpu_operator_cost = 1`, and at that price the planner charges about 51 for each page of new rows
+waiting in a GIN index (up to 512 pages), more than the size of the index changes the cost. A shard
+with more of them than the whole index lost its branch, and one search could read the 14 GB index
+six times. Do not cure that with `fastupdate = off`: a normal 300-row batch then took 5.3 s instead
+of 0.8 s in the median of three pairs (synthetic corpus, 2026-12-24).
+
+The shard predicate is one `(CASE ...) < 1` expression on purpose. The planner cannot estimate it
+and assumes a third of the table, so each shard gets the workers of a large scan. With a plain
+`adapter = 'gmail_email'` it expected a few rows, and a Gmail-only search went back to one process
+(1.9 s warm against 0.9 s on the whole index, synthetic corpus). What stays: rechecking a
+candidate detoasts its document, up to 5 MB each, so a needle whose trigrams are common still
+pays CPU for it.
 
 **The search working set does not fit in RAM, so what evicts it decides the latency.**
 Measured 2026-08-26 on `mew-coolify` (28 vCPU, 26 GB; `shared_buffers` was then 10 GB,
