@@ -7,8 +7,7 @@ import { mutations } from "./api.js";
 import { h, clear, frag, button, link, confirmDialog, formatWhen, fmtFull } from "./ui.js";
 import * as V from "./mutation_view.js";
 import { errorText, pill } from "./mutation_messages.js";
-import { renderSlackMarkRead, renderContext, renderMutationItem } from "./mutation_cards.js";
-import { renderEditNote } from "./mutation_editor.js";
+import { renderSlackMarkRead, renderContext, renderEditNote, renderMutationItem } from "./mutation_cards.js";
 import { RequestCache } from "./request_cache.js";
 import { approvalTokenBadge } from "./approval_token_link.js";
 
@@ -378,6 +377,7 @@ function paintDetail(root, ctx, request, actions, refreshing) {
     reload: () => mine.page.reload(),
     loadAttachment: mutations.emailAttachment,
     loadThreadMessage: mutations.threadMessage,
+    loadEditor: () => import("./mutation_editor.js"),
     // Whether err is PDW refusing because the request is not as shown.
     changedElsewhere(err) {
       const body = (err && err.body) || {};

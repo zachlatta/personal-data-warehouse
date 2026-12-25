@@ -81,7 +81,8 @@
     reload: reloadPage,
     engaged: keepPage,
     appendDocuments: appendDocuments,
-    actions: { listsFiles: true }
+    // This page may fetch no script: the form is in the bundle.
+    actions: { listsFiles: true, loadEditor: function () { return Promise.resolve(Shared.Editor); } }
   });
 
   function measureHeight() {

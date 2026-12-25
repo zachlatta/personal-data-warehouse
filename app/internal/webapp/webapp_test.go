@@ -116,7 +116,7 @@ func TestShellNamesEveryScriptThePageRunsOnce(t *testing.T) {
 func TestAPagePreloadsOnlyItsOwnView(t *testing.T) {
 	srv := newServer(t)
 	for route, others := range map[string][]string{
-		"/mutation-review/requests/req-1": {"feed-", "timeline-", "approval_tokens-", "search-", "connections-"},
+		"/mutation-review/requests/req-1": {"mutation_editor-", "feed-", "timeline-", "approval_tokens-", "search-", "connections-"},
 		"/timeline":                       {"mutations-", "feed-", "approval_tokens-"},
 	} {
 		_, shell := get(t, srv.URL+route)
@@ -148,6 +148,7 @@ func TestAMutationRequestOpensWithinItsByteBudget(t *testing.T) {
 		t.Logf("%7d %s", packed.Len(), strings.TrimPrefix(address, srv.URL))
 		total += packed.Len()
 	}
+	t.Logf("%7d in all, of %d", total, budget)
 	if total > budget {
 		t.Fatalf("a mutation request needs %d bytes before it can show, over its budget of %d", total, budget)
 	}
@@ -183,12 +184,18 @@ func TestUnhashedAndMissingAssetsAreNotPinned(t *testing.T) {
 // Every ES module the shell loads must import only modules that exist: a
 // typo in an import path is a blank page in production, not a build error.
 func TestModuleImportsResolve(t *testing.T) {
+	loaded := regexp.MustCompile(`\bimport\("([^"]+)"\)`)
 	sub, _ := fs.Sub(staticFS, "static")
 	err := fs.WalkDir(sub, ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() || !strings.HasSuffix(name, ".js") {
 			return err
 		}
 		data, _ := fs.ReadFile(sub, name)
+		for _, m := range loaded.FindAllStringSubmatch(string(data), -1) {
+			if _, err := fs.Stat(sub, filepath.ToSlash(filepath.Join(filepath.Dir(name), m[1]))); err != nil || !strings.HasPrefix(m[1], "./") {
+				t.Fatalf("%s loads %q, which is not an embedded module", name, m[1])
+			}
+		}
 		for _, line := range strings.Split(string(data), "\n") {
 			line = strings.TrimSpace(line)
 			if !strings.HasPrefix(line, "import ") && !strings.HasPrefix(line, "export ") {
@@ -591,6 +598,10 @@ func TestInlineMutationReviewBundleExecutesInNode(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(js), "</script") {
 		t.Fatalf("inline JS contains unescaped </script")
+	}
+	// The frame may fetch no script, so all it runs is in the bundle.
+	if strings.Contains(js, "import(") || !strings.Contains(js, "function renderEditor(") {
+		t.Fatalf("inline JS fetches a module, or has no edit form")
 	}
 	node, err := exec.LookPath("node")
 	if err != nil {

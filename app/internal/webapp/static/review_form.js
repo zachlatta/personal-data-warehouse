@@ -20,7 +20,7 @@ function empty(node) { while (node.firstChild) node.removeChild(node.firstChild)
 
 function hideButtonRows(node) {
   if (!node) return;
-  if (/(^| )cactions( |$)/.test(node.className)) { node.hidden = true; return; }
+  if (/(^| )(cactions|edit-open)( |$)/.test(node.className)) { node.hidden = true; return; }
   for (let i = 0; i < node.children.length; i++) hideButtonRows(node.children[i]);
 }
 
@@ -300,10 +300,10 @@ export function createReviewForm(box, page, host) {
     ui.actions.appendChild(ui.approve);
     if (host.editButton && editable()) {
       const edit = el("button", { type: "button" }, "Edit");
-      edit.addEventListener("click", () => {
+      edit.addEventListener("click", async () => {
         let editor = firstEditor();
-        if (!editor) return;
-        if (editor.className === "edit-open") { editor.click(); editor = firstEditor(); }
+        if (editor && editor._open) { await editor._open(); editor = firstEditor(); }
+        if (!editor || !page.pending || currentAction) return;
         editor.scrollIntoView({ block: "start" });
         editor.focus({ preventScroll: true });
       });

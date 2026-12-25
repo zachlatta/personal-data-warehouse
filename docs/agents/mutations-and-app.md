@@ -614,6 +614,11 @@ review frame and on the card page. The phone app edits messages only.
   one revision cannot both win. Approve takes `expected_revision` too; the web surfaces always send
   it. The routes phone builds in use still call (`update-email`, `update-slack-message`,
   `update-text-message`) are translated to the same edit (`edit_legacy.go`).
+- **The form's code (`static/mutation_editor.js`) loads when a form is first opened**, on the web page
+  and the card page, which keeps a request inside its byte budget. Everything a request needs to be
+  seen or decided loads with the page, so a form that is late or fails leaves the change drawn whole
+  beside Approve (`TestAFormThatIsLateOrFailsLeavesTheChangeWholeInABrowser`). A chat's frame may
+  fetch no script and carries the form in its bundle.
 - **Who.** The same as approving: a reviewer's sign-in, or in a chat the presigned link for that one
   request. No agent, host, issuer, approval or connector token can edit
   (`TestOnlyAReviewSessionEditsARequest`).

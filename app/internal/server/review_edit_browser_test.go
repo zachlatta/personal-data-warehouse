@@ -3,8 +3,10 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/browsertest"
@@ -311,38 +313,44 @@ var readOnlyKinds = map[string]bool{
 	"google_drive.remove_permission": false, "pdw.mutation_policy": false, "onepassword.get_credential": false,
 }
 
+// readOnlyRequests is one request of each kind with no form, named after it.
+func readOnlyRequests() []mutations.Request {
+	var requests []mutations.Request
+	for operation := range readOnlyKinds {
+		r := formKinds()[0].request(operation)
+		m := &r.Mutations[0]
+		m.Provider, m.Operation = strings.Split(operation, ".")[0], operation
+		m.Payload = map[string]any{"thread_id": "thread-1", "conversation_id": "D1", "title": "Example", "name": "Example"}
+		m.Preview = map[string]any{}
+		requests = append(requests, r)
+	}
+	return requests
+}
+
+func readOnlyNote(operation string) string {
+	if readOnlyKinds[operation] {
+		return "This kind of request cannot be edited here yet"
+	}
+	return "Nothing to edit"
+}
+
 // A kind with no form is still drawn whole and decided, and says why there is
 // nothing to edit. A request too long for one page says so beside Approve.
 func TestAKindWithNoFormSaysWhyInABrowser(t *testing.T) {
 	t.Parallel()
-	c := openChat(t, func() []mutations.Request {
-		var requests []mutations.Request
-		for operation := range readOnlyKinds {
-			r := formKinds()[0].request(operation)
-			m := &r.Mutations[0]
-			m.Provider, m.Operation = strings.Split(operation, ".")[0], operation
-			m.Payload = map[string]any{"thread_id": "thread-1", "conversation_id": "D1", "title": "Example", "name": "Example"}
-			m.Preview = map[string]any{}
-			requests = append(requests, r)
-		}
-		long := messageRequest("long", "slack")
-		long.MutationCount, long.PendingMutationCount = 30, 30
-		return append(requests, long)
-	}()...)
+	long := messageRequest("long", "slack")
+	long.MutationCount, long.PendingMutationCount = 30, 30
+	c := openChat(t, append(readOnlyRequests(), long)...)
 	see := func(what, expression string) {
 		t.Helper()
 		c.page.WaitForFrame(what, "(() => { if (!location.pathname.startsWith("+strconv.Quote(mutations.InlineReviewPath)+")) return false; "+frameHelpers+"return "+expression+"; })()")
 	}
-	for operation, coming := range readOnlyKinds {
+	for operation := range readOnlyKinds {
 		c.show(operation)
-		note := "Nothing to edit"
-		if coming {
-			note = "This kind of request cannot be edited here yet"
-		}
 		// Read once drawn, so that every kind that is wrong is named.
 		got, _ := c.page.FrameValue(operation, "(() => { if (!location.pathname.endsWith("+strconv.Quote("/"+operation)+")) return null; "+frameHelpers+
 			"if (!button('Approve') || !button('Reject')) return null; return (button('Edit this change') || button('Edit') ? 'HAS A FORM ' : '') + document.body.innerText; })()").(string)
-		if !strings.Contains(got, note) || strings.Contains(got, "HAS A FORM") {
+		if note := readOnlyNote(operation); !strings.Contains(got, note) || strings.Contains(got, "HAS A FORM") {
 			t.Errorf("%s, want %q:\n%s", operation, note, got)
 		}
 	}
@@ -351,4 +359,114 @@ func TestAKindWithNoFormSaysWhyInABrowser(t *testing.T) {
 	c.page.ActInFrame("the approval", "(() => { if (!location.pathname.includes('long')) return false; "+frameHelpers+"return press('Approve'); })()")
 	see("a confirmation that counts them", "!!button('Confirm approve all 30: they run')")
 	c.page.NoProblems("read-only kinds")
+}
+
+// Every kind is on the framed card and on the web page as whole as it is in a
+// chat, before Approve is, and without the edit form's code.
+func TestEveryKindIsDrawnOnTheCardAndTheWebPageInABrowser(t *testing.T) {
+	t.Parallel()
+	shows := map[string]string{}
+	requests := readOnlyRequests()
+	for operation := range readOnlyKinds {
+		shows[operation] = readOnlyNote(operation)
+	}
+	for _, k := range formKinds() {
+		requests, shows[k.name] = append(requests, k.request(k.name)), k.shows
+	}
+	for _, kind := range cardKinds {
+		requests, shows[kind] = append(requests, messageRequest(kind, kind)), "First draft"
+	}
+	c := openFramedCard(t, browsertest.Open, requests...)
+	var asked atomic.Int64
+	c.serveForm(func(w http.ResponseWriter, r *http.Request) { asked.Add(1); http.NotFound(w, r) })
+	const drawn = "return (document.querySelector('.mut, .slack-review-row, .composer') ? '' : 'NO CARD ') + document.body.innerText + ' ' + typed(); })()"
+	check := func(where, id string, got any) {
+		t.Helper()
+		text, _ := got.(string)
+		if !strings.Contains(text, shows[id]) || strings.Contains(text, "NO CARD") || strings.Contains(text, "could not be shown") {
+			t.Errorf("%s on %s, want %q:\n%s", id, where, shows[id], text)
+		}
+	}
+	first := true
+	for id := range shows {
+		c.show(id)
+		if first {
+			c.signIn(muxAPITestSecret)
+			first = false
+		}
+		check("the card", id, c.page.FrameValue(id+" on the card", "(() => { if (!location.pathname.endsWith("+strconv.Quote("/"+id+"/card")+")) return null; "+frameHelpers+"if (!button('Approve')) return null; "+drawn))
+	}
+	for id := range shows {
+		c.page.Goto(cardPDWOrigin + "/mutation-review/requests/" + id + "#token=" + muxAPITestSecret)
+		check("the web page", id, c.page.FrameValue(id+" on the web page", "(() => { if (!location.pathname.endsWith("+strconv.Quote("/requests/"+id)+")) return null; "+frameHelpers+"if (!button('Approve 1')) return null; "+drawn))
+	}
+	if asked.Load() != 0 {
+		t.Errorf("the form's code was asked for %d times to draw", asked.Load())
+	}
+	c.page.NoProblems("every kind")
+}
+
+func (c *framedCard) serveForm(handler http.HandlerFunc) { c.form.Store(&handler) }
+
+// The form's code comes when a form is opened. While it is on its way, and when
+// it does not come, the change stays drawn whole, what Approve would run is what
+// is on show, and nothing offers to save.
+func TestAFormThatIsLateOrFailsLeavesTheChangeWholeInABrowser(t *testing.T) {
+	t.Parallel()
+	for where, address := range map[string]string{"card": "", "web page": cardPDWOrigin + "/mutation-review/requests/thermostat#token=" + muxAPITestSecret} {
+		t.Run(where, func(t *testing.T) {
+			t.Parallel()
+			k := formKinds()[5]
+			c := openFramedCard(t, browsertest.Open, k.request(k.name))
+			path := "/requests/thermostat"
+			approve := "[...document.querySelectorAll('button')].find((b) => /^Approve/.test(b.textContent) && shown(b) && !b.disabled)"
+			if address == "" {
+				path += "/card"
+				c.show(k.name)
+				c.signIn(muxAPITestSecret)
+			} else {
+				c.page.Goto(address)
+			}
+			in := func(expression string) string {
+				return "(() => { if (!location.pathname.endsWith(" + strconv.Quote(path) + ")) return false; " + frameHelpers + formHelpers + "return " + expression + "; })()"
+			}
+			act := func(what, expression string) { t.Helper(); c.page.ActInFrame(what, in(expression)) }
+			see := func(what, expression string) { t.Helper(); c.page.WaitForFrame(what, in(expression)) }
+			whole := "says('Example hallway') && says('68°') && !button('Save changes') && !!" + approve
+
+			failing := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			})
+			c.serveForm(failing)
+			act("the form", "press('Edit this change')")
+			see("the failure", "says('The form could not be loaded') && !!button('Edit this change') && "+whole)
+			if got := c.store.get(k.name); got.Revision != 1 || len(c.store.decided()) != 0 {
+				t.Error("a form that failed changed the request")
+			}
+			_ = c.page.Problems() // the refused script, as meant
+
+			// Pressed again, the same page asks again; this time the answer is slow.
+			asked, arrive := make(chan struct{}, 1), make(chan struct{})
+			c.serveForm(func(w http.ResponseWriter, r *http.Request) {
+				asked <- struct{}{}
+				select {
+				case <-arrive:
+				case <-r.Context().Done():
+				}
+				c.pdw.ServeHTTP(w, r)
+			})
+			act("the form", "press('Edit this change')")
+			<-asked
+			see("the wait", "!!button('Opening the form…') && "+whole)
+			close(arrive)
+			for _, step := range k.steps {
+				act(step, step)
+			}
+			see("an edit that is not saved", "/^Save & Approve/.test([...document.querySelectorAll('button')].find((b) => /Approve/.test(b.textContent) && shown(b)).textContent)")
+			act("the save", "press('Save changes')")
+			c.page.Until("the save", func() bool { return c.store.get(k.name).Revision == 2 })
+			k.holds(t, c.store.get(k.name))
+			c.page.NoProblems(where)
+		})
+	}
 }

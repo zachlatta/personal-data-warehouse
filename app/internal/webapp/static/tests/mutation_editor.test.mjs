@@ -18,19 +18,21 @@ class Node {
   all(match) { return this.childNodes.flatMap((node) => [...(match(node) ? [node] : []), ...node.all(match)]); }
 }
 globalThis.document = { createElement: (tag) => new Node(tag), createDocumentFragment: () => new Node("fragment"), createTextNode: (text) => new Node("", String(text)) };
-const { renderEditor, renderEditNote, shiftDate } = await import("../mutation_editor.js");
+const { renderEditor, shiftDate } = await import("../mutation_editor.js");
+const { renderEditorOpener, renderEditNote } = await import("../mutation_cards.js");
 
 const request = { id: "req-1" };
 
 // A form over fields, with what it asked its host for.
 function open(fields, saveEdit) {
   const saves = [], calls = { unsaved: false, pending: null, reloads: 0 };
-  const node = renderEditor(request, { id: "m1", edit: { fields } }, {
+  const node = new Node("section"), opener = new Node("button");
+  node.appendChild(renderEditor(request, { id: "m1", edit: { fields } }, {
     saveEdit: saveEdit || (async (requestId, mutationId, values) => { saves.push(values); return {}; }),
     setUnsaved: (key, dirty) => { assert.equal(key, "m1/"); calls.unsaved = dirty; },
     setPendingSave: (id, save) => { calls.pending = save; },
     reload: () => { calls.reloads += 1; },
-  });
+  }, opener));
   const at = (label) => node.all((n) => n.attrs["aria-label"] === label)[0];
   return {
     node, saves, calls, at,
@@ -136,8 +138,50 @@ test("guests are added and removed, and one still in the box is not lost", async
 });
 
 test("a change with no form has none, and says why", () => {
-  assert.equal(renderEditor(request, { id: "m1", edit: { nothing: "Nothing to edit: example." } }, { saveEdit() {} }), null);
-  assert.equal(renderEditor(request, { id: "m1", edit: { fields: [title] } }, {}), null);
+  assert.equal(renderEditorOpener(request, { id: "m1", edit: { nothing: "Nothing to edit: example." } }, { saveEdit() {} }), null);
+  assert.equal(renderEditorOpener(request, { id: "m1", edit: { fields: [title] } }, {}), null);
   assert.equal(renderEditNote({ edit: { nothing: "Nothing to edit: example." } }).textContent, "Nothing to edit: example.");
   assert.equal(renderEditNote({}), null);
+});
+
+test("the form's code is asked for once, when it is opened, and closing keeps the form", async () => {
+  let asked = 0, arrive;
+  const node = renderEditorOpener(request, { id: "m1", edit: { fields: [title] } }, { saveEdit() {}, loadEditor: () => { asked += 1; return new Promise((done) => { arrive = done; }); } });
+  const opener = node.childNodes[0], form = () => node.all((n) => n.tagName === "FORM");
+  assert.equal(asked, 0);
+  const opened = opener._open();
+  opener.handlers.click();
+  assert.equal(asked, 1);
+  assert.equal(opener.textContent, "Opening the form…");
+  arrive({ renderEditor });
+  await opened;
+  assert.equal(opener.hidden, true);
+  form()[0].all((n) => n.textContent === "Close" && n.tagName === "BUTTON")[0].handlers.click();
+  assert.deepEqual([opener.hidden, form()[0].hidden, opener.textContent], [false, true, "Edit this change"]);
+  opener.handlers.click();
+  assert.deepEqual([asked, form().length, form()[0].hidden], [1, 1, false]);
+});
+
+test("a form that cannot be loaded says so, and can be asked for again", async () => {
+  const error = console.error;
+  console.error = () => {};
+  let broken = true;
+  const node = renderEditorOpener(request, { id: "m1", edit: { fields: [title] } }, { saveEdit() {}, loadEditor: async () => { if (broken) throw new Error("offline"); return { renderEditor }; } });
+  const [opener, problem] = node.childNodes;
+  await opener._open();
+  console.error = error;
+  assert.match(problem.textContent, /could not be loaded/);
+  assert.deepEqual([opener.hidden, opener.textContent], [false, "Edit this change"]);
+  broken = false;
+  await opener._open();
+  assert.equal(problem.textContent, "");
+  assert.equal(node.all((n) => n.tagName === "FORM").length, 1);
+});
+
+test("a form that comes after the request was decided is not shown", async () => {
+  const node = renderEditorOpener(request, { id: "m1", edit: { fields: [title] } }, { saveEdit() {}, loadEditor: async () => ({ renderEditor }) });
+  const opened = node.childNodes[0]._open();
+  node.childNodes[0].hidden = true;
+  await opened;
+  assert.equal(node.all((n) => n.tagName === "FORM").length, 0);
 });

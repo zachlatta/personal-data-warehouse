@@ -1,8 +1,10 @@
 // The form that edits one pending change, drawn from what PDW says may change
 // about it (mutation.edit, mutations/edit_specs.go): its fields, each with a
 // widget and its value now. A kind whose fields use these widgets needs no code
-// here. Messages are edited in the message itself (mutation_messages.js), and a
-// kind with nothing to edit says why.
+// here. Messages are edited in the message itself (mutation_messages.js).
+//
+// Pages read this file when a form is first opened, so nothing a request needs
+// to be seen or decided may live here (renderEditorOpener, mutation_cards.js).
 //
 // actions, as in mutation_messages.js: saveEdit, setUnsaved, setPendingSave,
 // reload and onLayoutChange.
@@ -279,14 +281,11 @@ function fieldRow(field, changed, form) {
 
 let zoneLists = 0;
 
-// The editor of one pending change, or null when it has none here.
-export function renderEditor(request, mutation, actions = {}) {
+// The form of one pending change, open. opener is the button that brings it
+// back once closed, and is hidden meanwhile.
+export function renderEditor(request, mutation, actions, opener) {
   const edit = V.asMap(mutation.edit);
-  const fields = V.mapSlice(edit.fields);
-  if (!actions.saveEdit || edit.composer || !fields.length) return null;
-  const node = h("section", "edit-block");
   const form = h("form", "edit-form");
-  form.hidden = true;
   form.noValidate = true; // the form says what is wrong itself
   const layout = () => { if (actions.onLayoutChange) actions.onLayoutChange(); };
 
@@ -315,7 +314,7 @@ export function renderEditor(request, mutation, actions = {}) {
       return list.id;
     },
   };
-  const rows = fields.map((field) => fieldRow(field, () => changed(), shared));
+  const rows = V.mapSlice(edit.fields).map((field) => fieldRow(field, () => changed(), shared));
   rows.forEach((row) => form.appendChild(row.row));
 
   function refuse(errors, message) {
@@ -370,20 +369,13 @@ export function renderEditor(request, mutation, actions = {}) {
     save().catch(() => { /* shown beside the field */ });
   });
 
-  const openBtn = button("Edit this change", "edit-open", () => open(true));
   function open(on) {
     form.hidden = !on;
-    openBtn.hidden = on;
+    opener.hidden = on;
     layout();
   }
+  form._open = () => open(true);
   revertBtn.hidden = true;
-  node.appendChild(openBtn);
-  node.appendChild(form);
-  return node;
-}
-
-// Why a pending change has no editor, said on its card.
-export function renderEditNote(mutation) {
-  const reason = V.str(V.asMap(mutation && mutation.edit).nothing);
-  return reason ? h("p", "note edit-note", reason) : null;
+  open(true);
+  return form;
 }

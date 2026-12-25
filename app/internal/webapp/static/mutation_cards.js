@@ -3,10 +3,9 @@
 // inside an MCP App (mutations/review_inline.html, which bundles this file with
 // what it imports). So nothing here may import the API client or keep state:
 // what a card can do arrives in actions (mutation_messages.js lists them).
-import { h, formatWhen, fmtFull } from "./ui.js";
+import { h, button, formatWhen, fmtFull } from "./ui.js";
 import * as V from "./mutation_view.js";
 import { details, dl, mutationHead, pill, pre, renderGmailThread, renderGmailEmail, renderSlackSendMessage, renderTextMessage, slackAvatar, slackOpenLink } from "./mutation_messages.js";
-import { renderEditor, renderEditNote } from "./mutation_editor.js";
 
 function codeList(container, fields) {
   fields.forEach((field, index) => {
@@ -671,6 +670,45 @@ function renderMutationCard(request, mutation, actions) {
   return renderGeneric(mutation, actions);
 }
 
+// Why a pending change has no editor, said on its card.
+export function renderEditNote(mutation) {
+  const reason = V.str(V.asMap(mutation && mutation.edit).nothing);
+  return reason ? h("p", "note edit-note", reason) : null;
+}
+
+// The button that opens a change's form, or null when it has none here. The
+// form's code (mutation_editor.js) comes from actions.loadEditor on the first
+// press: the change itself is drawn without it, so a form that is late or never
+// comes takes nothing from what is being approved.
+export function renderEditorOpener(request, mutation, actions = {}) {
+  const edit = V.asMap(mutation.edit);
+  if (!actions.saveEdit || edit.composer || !V.mapSlice(edit.fields).length) return null;
+  const node = h("section", "edit-block");
+  const label = "Edit this change";
+  let form = null, loading = null;
+  const load = async () => {
+    opener.textContent = "Opening the form…";
+    problem.textContent = "";
+    try {
+      const editor = await actions.loadEditor();
+      if (!opener.hidden) form = node.appendChild(editor.renderEditor(request, mutation, actions, opener)); // hidden: decided meanwhile
+    } catch (err) {
+      console.error(err);
+      problem.textContent = "The form could not be loaded. The change is as shown above. Try again, or reload the page.";
+    }
+    opener.textContent = label;
+    loading = null;
+    if (actions.onLayoutChange) actions.onLayoutChange();
+  };
+  const opener = button(label, "edit-open", () => opener._open());
+  opener._open = () => { if (form) form._open(); else loading = loading || load(); return loading; };
+  const problem = h("div", "bad");
+  problem.setAttribute("role", "alert");
+  node.appendChild(opener);
+  node.appendChild(problem);
+  return node;
+}
+
 // renderMutationItem draws one item of V.groupMutations.
 export function renderMutationItem(request, item, actions = {}) {
   const card = item.kind === "gmail" ? renderGmailGroup(item)
@@ -680,7 +718,7 @@ export function renderMutationItem(request, item, actions = {}) {
   if (card.tagName === "DETAILS") card.open = true; // what is decided is in sight
   // Every change of a group is the same kind, so one note speaks for all.
   const mutation = item.mutation || item.mutations[0];
-  const editor = item.mutation && renderEditor(request, mutation, actions);
+  const editor = item.mutation && renderEditorOpener(request, mutation, actions);
   const note = editor || renderEditNote(mutation);
   if (note) card.appendChild(note);
   return card;

@@ -191,6 +191,7 @@ function draw(request) {
     actions: {
       // The frame may not save files either.
       openFile: framed ? () => notify("ui/open-link", { url: requestURL }) : null,
+      loadEditor: () => import("./mutation_editor.js"),
       loadAttachment: (...file) => call(() => mutations.emailAttachment(...file)),
       loadThreadMessage: (...message) => call(() => mutations.threadMessage(...message)),
     },

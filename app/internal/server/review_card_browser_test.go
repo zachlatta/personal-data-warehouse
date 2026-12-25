@@ -43,6 +43,8 @@ type framedCard struct {
 	page  *browsertest.Page
 	// parents, when set, replaces the origins the card page is told to talk to.
 	parents atomic.Pointer[string]
+	// form, when set, answers for the edit form's code in PDW's place.
+	form atomic.Pointer[http.HandlerFunc]
 	// reads counts PDW's answers about a request.
 	reads atomic.Int64
 }
@@ -68,6 +70,10 @@ func openFramedCard(t *testing.T, open func(*testing.T, map[string]http.Handler)
 		"chat.example.org":  http.HandlerFunc(framing),
 		"other.example.net": http.HandlerFunc(framing),
 		"pdw.example.com": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if form := c.form.Load(); form != nil && strings.HasPrefix(r.URL.Path, "/app/mutation_editor-") {
+				(*form)(w, r)
+				return
+			}
 			parents := c.parents.Load()
 			if parents == nil || !strings.HasSuffix(r.URL.Path, "/card") {
 				c.pdw.ServeHTTP(w, r)
