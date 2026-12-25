@@ -187,7 +187,7 @@ func TestReviewerScopeReachesWhatFullDoesAndMayDecideMutations(t *testing.T) {
 	if (Principal{Scope: ScopeRoot}).CanReview() != true {
 		t.Fatal("the master secret (the web app) must be able to review")
 	}
-	for _, scope := range []Scope{ScopeFull, ScopeAgent, ScopeOAuthQuery, Scope("feed:voice-memos"), Scope("")} {
+	for _, scope := range []Scope{ScopeFull, ScopeAgent, ScopeOAuthQuery, ScopeOAuthReview, Scope("feed:voice-memos"), Scope("")} {
 		if (Principal{Scope: scope}).CanReview() {
 			t.Fatalf("scope %q must not review mutations", scope)
 		}
@@ -232,7 +232,7 @@ func TestFeedShelfScopeReachesOnlyTheShelfsThreeCalls(t *testing.T) {
 }
 
 func TestApprovalTokenRequestsAreRefusedToNarrowScopes(t *testing.T) {
-	for _, scope := range []Scope{ScopeIssuer, ScopeFeedShelf, ScopeOAuthQuery} {
+	for _, scope := range []Scope{ScopeIssuer, ScopeFeedShelf, ScopeOAuthQuery, ScopeOAuthReview} {
 		p := Principal{Scope: scope}
 		for _, path := range []string{ApprovalTokenRequestsPath, ApprovalTokenRequestsPath + "/abc/claim"} {
 			if p.Allows(path) {

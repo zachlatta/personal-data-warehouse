@@ -499,8 +499,9 @@ capability.
     the request `expected_revision` the frame rendered and answer 409 (`conflict: true`) when
     the request changed elsewhere; Save & Approve saves pending edits, then approves at the
     bumped revision. The frame requires two clicks (approve, then confirm); the actor recorded
-    is `app:inline`, and for a `review` sign-in's link `app:inline:grant:<grant id>`. The `Origin` check and two-click step guard browser cross-origin requests
-    and accidental clicks, not non-browser HTTP clients that already hold `(exp, sig)`.
+    is `app:inline`, and for a `review` sign-in's link `app:inline:grant:<grant id>`. The
+    `Origin` check and two-click step guard browser cross-origin requests and accidental clicks,
+    not non-browser HTTP clients that already hold `(exp, sig)`.
   - **One renderer for every surface.** Every kind renders through
     `app/internal/webapp/static/mutation_cards.js` in the SPA, the inline frame and the card page:
     messages, with their reply thread or recent conversation, through `mutation_messages.js`

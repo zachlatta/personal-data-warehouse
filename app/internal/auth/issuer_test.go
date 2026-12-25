@@ -44,7 +44,7 @@ func TestIssuerScopeReachesOnlyTheChildrenAPI(t *testing.T) {
 // No other scope reaches the children API, the master secret included: it
 // administers tokens through /api/auth/tokens.
 func TestOnlyAnIssuerReachesTheChildrenAPI(t *testing.T) {
-	for _, scope := range []Scope{ScopeAgent, Scope("feed:voice-memos"), ScopeOAuthQuery} {
+	for _, scope := range []Scope{ScopeAgent, Scope("feed:voice-memos"), ScopeOAuthQuery, ScopeOAuthReview} {
 		if (Principal{Scope: scope}).Allows(IssuerChildrenPath) {
 			t.Fatalf("scope %q must not reach %s", scope, IssuerChildrenPath)
 		}

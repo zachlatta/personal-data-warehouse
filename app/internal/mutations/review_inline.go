@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"html/template"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -145,6 +146,7 @@ func (h *inlineReview) verifySignature(ctx context.Context, requestID, expRaw, s
 	var unavailable *auth.GrantUnavailableError
 	switch {
 	case errors.As(err, &unavailable):
+		slog.Default().ErrorContext(ctx, "inline review link not checked", "request_id", requestID, "error", err)
 		return "", http.StatusServiceUnavailable
 	case err != nil:
 		return "", http.StatusForbidden

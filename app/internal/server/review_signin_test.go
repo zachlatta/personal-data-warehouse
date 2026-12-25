@@ -1040,7 +1040,7 @@ func TestAReviewSignInLeavesNoSecretInTheLogs(t *testing.T) {
 	postForm(pdw, path+"/approve", "null", signed)
 
 	logged := logs.String()
-	for _, seen := range []string{mutations.ReviewStatusToolName, `"path":"/oauth/token"`, `"path":"/oauth/authorize"`, path + "/approve"} {
+	for _, seen := range []string{mutations.ReviewStatusToolName, `"path":"/oauth/token"`, `"path":"/oauth/authorize"`, path + "/approve", "inline review link not checked"} {
 		if !strings.Contains(logged, seen) {
 			t.Errorf("the logs lack %s, so this test sees nothing", seen)
 		}
