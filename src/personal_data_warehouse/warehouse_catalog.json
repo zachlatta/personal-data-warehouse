@@ -5549,15 +5549,21 @@
       "body": ["text"],
       "body_text": ["text"],
       "content": ["text"],
-      "user_name": []
+      "user_name": [],
+      "ts_utc": ["message_datetime", "message_ts"],
+      "conversation_type": []
     },
     "slack_conversations": {
       "channel_id": ["conversation_id"],
       "channel_name": ["name"],
-      "conversation_name": ["name"]
+      "conversation_name": ["name"],
+      "kind": ["conversation_type"],
+      "type": ["conversation_type"],
+      "channel_type": ["conversation_type"]
     },
     "slack_users": {
-      "deleted": ["is_deleted"]
+      "deleted": ["is_deleted"],
+      "username": ["name"]
     },
     "gmail_messages": {
       "ts": ["internal_date"],
@@ -5572,7 +5578,8 @@
       "to_emails": ["to_addresses"],
       "to_address": ["to_addresses"],
       "cc_address": ["cc_addresses"],
-      "cc_emails": ["cc_addresses"]
+      "cc_emails": ["cc_addresses"],
+      "sender_email": ["from_address"]
     },
     "apple_messages": {
       "ts": ["message_at"],
@@ -5647,20 +5654,25 @@
       "event_ts": ["occurred_at"],
       "event_time": ["occurred_at"],
       "tier": ["priority"],
-      "who": ["actor"]
+      "who": ["actor"],
+      "event_type": ["kind"],
+      "text": []
     },
     "marts_voice_memos_recordings": {
       "ts": ["recorded_at"],
       "timestamp": ["recorded_at"],
       "occurred_at": ["recorded_at"],
       "transcript_text": [],
-      "participants": ["participants_json"]
+      "participants": ["participants_json"],
+      "started_at": ["recorded_at"]
     },
     "plaid_transactions": {
       "authorized_date": ["authorized_at"]
     },
     "google_drive_files": {
-      "created_at": ["created_time"]
+      "created_at": ["created_time"],
+      "title": ["name"],
+      "owner_name": []
     },
     "finance_transactions": {
       "merchant_name": ["merchant"],
@@ -5670,7 +5682,8 @@
     "marts_finance_transactions": {
       "merchant_name": ["merchant"],
       "posted_date": ["posted_at"],
-      "transaction_date": []
+      "transaction_date": [],
+      "account_mask": ["mask"]
     },
     "calendar_events": {
       "start_time": ["start_at"],
@@ -5698,7 +5711,9 @@
     "upstream_mutations": {
       "operation_type": ["operation"],
       "op_type": ["operation"],
-      "error_message": ["error"]
+      "error_message": ["error"],
+      "operation_index": ["request_index"],
+      "op_index": ["request_index"]
     },
     "intelligence_bot_messages": {
       "id": ["message_id"],
@@ -5735,6 +5750,29 @@
     },
     "marts_timeline_adapter_health": {
       "lag_seconds": ["ingest_lag_seconds"]
+    },
+    "gmail_attachments": {
+      "size_bytes": ["size"]
+    },
+    "browser_history_visits": {
+      "visit_time": ["visited_at"]
+    },
+    "whoop_private_documents": {
+      "document_type": ["kind"],
+      "doc_type": ["kind"]
+    },
+    "marts_finance_accounts": {
+      "account_name": ["name"]
+    },
+    "plaid_accounts": {
+      "account_name": ["name"]
+    },
+    "clean_contact_points": {
+      "kind": []
+    },
+    "marts_pipeline_table_freshness": {
+      "schema_name": ["table_schema"],
+      "relation_name": ["table_name"]
     }
   }
 }

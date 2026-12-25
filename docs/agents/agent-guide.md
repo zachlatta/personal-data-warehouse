@@ -153,16 +153,6 @@ The rules that keep it from answering a different question:
   `2>/dev/null`, `pdw run` and older CLIs could drop the note, so they get the original
   error, with the corrected statement (checked with `EXPLAIN`, not run) in the message.
 
-**A missing column of a CTE or a subquery is answered from its own select list.** For `x.col`
-with `x` a CTE, the tables of the statement are the wrong place to look: `x` has what it returns.
-`app/internal/query/derived.go` finds what `x` is at the position Postgres reports, names the
-columns it returns, and suggests one of them, or a column of a table under it with the CTEs it has
-to be added inside. It is a reader, not a parser: a name it cannot be sure of (`SELECT *` over a
-function, a cast expression without an alias, broken SQL) is said to be unread and nothing is
-suggested. It adds no more column lookups than a plain table's error makes, and they run together.
-The AI-conversation events tables share one block of `column_synonyms`: a relation id in place of a
-block means "the same as that one".
-
 A corrected statement returned rows, so its session is not a SQL-error session.
 `sql_corrected_sessions`, in both views, counts the sessions that needed one. Read the two
 together: errors falling while corrections rise means agents still guess and PDW now absorbs

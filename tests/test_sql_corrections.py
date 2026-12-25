@@ -71,6 +71,19 @@ def test_the_base_ai_conversation_events_tables_share_one_written_block() -> Non
     assert owners == {"ai_conversation_events"}
 
 
+@pytest.mark.parametrize(
+    ("logical_id", "wrong", "why"),
+    [
+        ("timeline_events", "text", "it could be snippet (the preview) or search_text (the title and body, indexed)"),
+        ("slack_messages", "conversation_type", "type is the message's own type; the conversation's is on base_slack.conversations"),
+        ("google_drive_files", "owner_name", "name is the file's name; the owners are in owners_json"),
+        ("clean_contact_points", "kind", "it could be point_type (email or phone) or source_kind"),
+    ],
+)
+def test_a_look_alike_of_another_fact_is_not_suggested(logical_id: str, wrong: str, why: str) -> None:
+    assert CATALOG.column_synonyms[logical_id][wrong] == (), why
+
+
 def test_no_warehouse_relation_has_both_synced_at_and_ingested_at(warehouse: PostgresWarehouse) -> None:  # noqa: F811
     _provision_everything(warehouse)
     rows = warehouse._query(

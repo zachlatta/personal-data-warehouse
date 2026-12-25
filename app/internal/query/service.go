@@ -340,7 +340,7 @@ func (s *Service) executeFull(
 			s.logger.InfoContext(ctx, "sql corrected", "question", question, "sql", sql, "error", err, "corrected_sql", corrected.sql, "corrections", corrected.notes)
 			resp.Hint = s.sqlUsageHint(ctx, corrected.sql)
 		} else {
-			resp.Error = s.queryErrorMessage(ctx, err, sql)
+			resp.Error = s.queryErrorMessage(ctx, err.Error(), sql)
 			resp.Error += s.correctionErrorSuffix(ctx, resp.Error, corrected)
 		}
 	}
@@ -711,8 +711,8 @@ func csvValue(value any) string {
 // references. The wrong column names are a long tail of one-offs, so the only fix
 // that scales is answering each miss with the columns that do exist instead of
 // sending the caller back to the catalog.
-func (s *Service) queryErrorMessage(ctx context.Context, err error, sql string) string {
-	return s.queryErrorMessageAfter(ctx, "", err, sql)
+func (s *Service) queryErrorMessage(ctx context.Context, message, sql string) string {
+	return s.queryErrorMessageAfter(ctx, "", message, sql)
 }
 
 var missingColumnInErrorRe = regexp.MustCompile(`column (?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_$.]*)) does not exist`)
@@ -731,30 +731,41 @@ func missingColumnFromError(message string) (qualifier, column string) {
 	return "", name
 }
 
+// relationsForAlias returns the known relations bound to alias anywhere in sql.
+func relationsForAlias(sql, alias string) []tableRef {
+	if alias == "" {
+		return nil
+	}
+	tokens := tokenizeSQL(sql)
+	byGroup := map[int][]int{}
+	for j, token := range tokens {
+		byGroup[token.parent] = append(byGroup[token.parent], j)
+	}
+	var refs []tableRef
+	for _, members := range byGroup {
+		for _, item := range fromItems(tokens, members) {
+			if item.known && item.alias == alias && !slices.Contains(refs, item.ref) {
+				refs = append(refs, item.ref)
+			}
+		}
+	}
+	return refs
+}
+
 // queryErrorMessageAfter is queryErrorMessage for text that follows shown in
 // the same response: a relation whose columns shown already lists is not
 // listed again.
-func (s *Service) queryErrorMessageAfter(ctx context.Context, shown string, err error, sql string) string {
-	message := err.Error()
+func (s *Service) queryErrorMessageAfter(ctx context.Context, shown, message, sql string) string {
 	out := queryErrorWithHint(message, sql)
 	if !strings.Contains(message, "42703") {
 		return out
-	}
-	qualifier, missing := missingColumnFromError(message)
-	var hintRefs []tableRef
-	if qualifier != "" {
-		reader := newStatementReader(sql)
-		// A CTE or a subquery has the columns its own select list returns, so
-		// neither the tables around it nor a hint about them answers for it.
-		if derived := reader.missingFrom(ctx, s, sql, err, qualifier, missing); derived != nil {
-			return message + derived.hint(shown, missing, reader.columns)
-		}
-		hintRefs = reader.relationsForAlias(qualifier)
 	}
 	refs := relationsInSQL(sql)
 	if len(refs) == 0 || len(refs) > maxHintRelations {
 		return out
 	}
+	qualifier, missing := missingColumnFromError(message)
+	hintRefs := relationsForAlias(sql, qualifier)
 	parts := make([]string, 0, len(refs))
 	similar := make([]string, 0, 4)
 	addSimilar := func(candidate string) {

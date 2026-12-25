@@ -94,7 +94,7 @@ func (s *Service) Context(ctx context.Context, req ContextRequest) ContextRespon
 	}
 	raw, err := runner.QueryArgs(ctx, statement, args, 0)
 	if err != nil {
-		resp.Error = s.queryErrorMessage(ctx, err, statement)
+		resp.Error = s.queryErrorMessage(ctx, err.Error(), statement)
 		prefix, id, hasPrefix := strings.Cut(resp.Ref, ":")
 		if hasPrefix && id != "" && strings.Contains(err.Error(), "no timeline event for ref") {
 			gmail := prefix == "gmail" || prefix == "gmail_message" || prefix == "gmail_email"
