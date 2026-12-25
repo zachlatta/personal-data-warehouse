@@ -269,9 +269,9 @@ function renderSlackBatch(request, list) {
 
 // What is typed on a request's page and not saved. It outlives a repaint: a
 // save of another change or a sign-in that ended redraws the page around the
-// same editors. It holds the revision the reviewer
-// has read, too, which moves only with their own edits while text is held, so
-// PDW refuses to save or approve over a change they have not seen.
+// same editors. It holds the revision the reviewer has read, too, which moves
+// only with their own edits while text is held, so PDW refuses to save or
+// approve over a change they have not seen.
 class HeldEdits {
   constructor(key) { this.key = key; this.drop(); }
   drop() {

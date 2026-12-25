@@ -133,7 +133,7 @@ func TestUpdatedSlackMessagePayloadChangesOnlyTheText(t *testing.T) {
 		Payload: map[string]any{"conversation_id": "C1", "user_id": "", "text": "Old words", "thread_ts": "1.2", "reply_broadcast": false},
 		Preview: map[string]any{"slack_message": map[string]any{"conversation_id": "C1", "text": "Old words", "recipient_label": "#ops", "warnings": []any{}}},
 	}
-	payload, preview, title, err := updatedSlackMessagePayload(mutation, UpdateSlackMessageMutationInput{Text: "  New words.  "})
+	payload, preview, err := updatedSlackMessagePayload(mutation, UpdateSlackMessageMutationInput{Text: "  New words.  "})
 	if err != nil {
 		t.Fatalf("updatedSlackMessagePayload: %v", err)
 	}
@@ -144,15 +144,12 @@ func TestUpdatedSlackMessagePayloadChangesOnlyTheText(t *testing.T) {
 	if slackMessage["text"] != "New words." || slackMessage["edited"] != true || slackMessage["recipient_label"] != "#ops" {
 		t.Fatalf("preview = %#v", slackMessage)
 	}
-	if title != mutation.Title {
-		t.Fatalf("title changed to %q", title)
-	}
 	// The stored mutation is untouched: the caller decides what to persist.
 	if mutation.Payload["text"] != "Old words" || mapFromAny(mutation.Preview["slack_message"])["text"] != "Old words" {
 		t.Fatalf("edit mutated its input: %#v", mutation)
 	}
 	for _, bad := range []string{"", "   ", strings.Repeat("y", slackMessageTextMaxLength+1)} {
-		if _, _, _, err := updatedSlackMessagePayload(mutation, UpdateSlackMessageMutationInput{Text: bad}); err == nil {
+		if _, _, err := updatedSlackMessagePayload(mutation, UpdateSlackMessageMutationInput{Text: bad}); err == nil {
 			t.Fatalf("edit accepted %q", bad)
 		}
 	}

@@ -24,14 +24,6 @@ import * as V from "./mutation_view.js";
 const INLINE_RECENT_GMAIL_LIMIT = 4;
 const INLINE_RECENT_CHAT_LIMIT = 5;
 
-export function isOutgoingMessageMutation(mutation) {
-  return !!mutation && (
-    V.isGmailEmailMutation(mutation) ||
-    V.isSlackSendMessageMutation(mutation) ||
-    V.isTextMessageMutation(mutation)
-  );
-}
-
 // An "unauthorized" error is handled globally (the token gate opens); showing
 // it inline would only duplicate the gate.
 export function errorText(err) {

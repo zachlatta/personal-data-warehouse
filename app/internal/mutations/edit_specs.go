@@ -628,7 +628,7 @@ var slackSendMessageEditSpec = editSpec{
 		if err != nil {
 			return nil, nil, err
 		}
-		payload, preview, _, err := updatedSlackMessagePayload(m, UpdateSlackMessageMutationInput{Text: text})
+		payload, preview, err := updatedSlackMessagePayload(m, UpdateSlackMessageMutationInput{Text: text})
 		if err != nil {
 			return nil, nil, invalidEdit("text", err.Error())
 		}
@@ -652,7 +652,7 @@ var androidSendMessageEditSpec = editSpec{
 		if err != nil {
 			return nil, nil, err
 		}
-		payload, preview, _, err := updatedTextMessagePayload(m, UpdateTextMessageMutationInput{Text: text})
+		payload, preview, err := updatedTextMessagePayload(m, UpdateTextMessageMutationInput{Text: text})
 		if err != nil {
 			return nil, nil, invalidEdit("text", err.Error())
 		}
@@ -757,7 +757,7 @@ func applyEmailEdit(m Mutation, fields map[string]any) (map[string]any, map[stri
 			in.Message[key] = text
 		}
 	}
-	payload, preview, _, err := updatedGmailEmailPayload(m, in)
+	payload, preview, err := updatedGmailEmailPayload(m, in)
 	if err != nil {
 		return nil, nil, invalidEdit(emailErrorField(err), err.Error())
 	}

@@ -1838,10 +1838,10 @@ func emailVariantID(index int) string {
 	return fmt.Sprintf("variant_%d", index+1)
 }
 
-func updatedGmailEmailPayload(mutation Mutation, input UpdateGmailEmailMutationInput) (map[string]any, map[string]any, string, error) {
+func updatedGmailEmailPayload(mutation Mutation, input UpdateGmailEmailMutationInput) (map[string]any, map[string]any, error) {
 	deliveryMode, err := normalizeDeliveryMode(input.DeliveryMode)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, err
 	}
 	existingPayload := cloneMap(mutation.Payload)
 	variants := normalizeStoredEmailVariants(existingPayload["variants"])
@@ -1866,20 +1866,20 @@ func updatedGmailEmailPayload(mutation Mutation, input UpdateGmailEmailMutationI
 		mergedMessage[key] = value
 	}
 	if err := reconcileUpdatedGmailBody(existingMessage, mergedMessage, input); err != nil {
-		return nil, nil, "", err
+		return nil, nil, err
 	}
 	if err := validateEmailAttachments(mergedMessage["attachments"]); err != nil {
-		return nil, nil, "", err
+		return nil, nil, err
 	}
 	message := normalizeMessageForStorage(mergedMessage)
 	if !hasAnyRecipient(message) {
-		return nil, nil, "", errors.New("Gmail email mutation must include at least one recipient")
+		return nil, nil, errors.New("Gmail email mutation must include at least one recipient")
 	}
 	if strings.TrimSpace(stringFromAny(message["subject"])) == "" {
-		return nil, nil, "", errors.New("Gmail email mutation must include subject")
+		return nil, nil, errors.New("Gmail email mutation must include subject")
 	}
 	if strings.TrimSpace(stringFromAny(message["body_text"])) == "" && strings.TrimSpace(stringFromAny(message["body_html"])) == "" {
-		return nil, nil, "", errors.New("Gmail email mutation must include body_text or body_html")
+		return nil, nil, errors.New("Gmail email mutation must include body_text or body_html")
 	}
 
 	payload := existingPayload
@@ -1887,7 +1887,7 @@ func updatedGmailEmailPayload(mutation Mutation, input UpdateGmailEmailMutationI
 	payload["message"] = message
 	if len(variants) > 0 {
 		if selectedVariantIndex < 0 {
-			return nil, nil, "", fmt.Errorf("unknown Gmail email variant %q", selectedVariantID)
+			return nil, nil, fmt.Errorf("unknown Gmail email variant %q", selectedVariantID)
 		}
 		variants[selectedVariantIndex]["message"] = message
 		payload["variants"] = variants
@@ -1904,7 +1904,7 @@ func updatedGmailEmailPayload(mutation Mutation, input UpdateGmailEmailMutationI
 	}
 	preview["email"] = previewEmail
 
-	return payload, preview, gmailEmailRequestTitle(deliveryMode, message), nil
+	return payload, preview, nil
 }
 
 func (signature gmailSignature) Empty() bool {

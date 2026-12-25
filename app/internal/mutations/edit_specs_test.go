@@ -122,7 +122,7 @@ func storedKind(t *testing.T, kind string, raw map[string]any) Mutation {
 // or one named here. A payload that gains a field gets a decision with it.
 func TestEditSpecsCoverStoredPayloads(t *testing.T) {
 	unedited := map[string][]string{
-		// What the proposer added for a check, never what is sent.
+		// Google's own keys: one with no field here is kept as proposed.
 		CalendarCreateEventOperation: {"event"},
 		CalendarUpdateEventOperation: {"patch"},
 	}

@@ -60,26 +60,6 @@ const (
 	apiMaxMutationPage     = 200
 )
 
-type apiUpdateEmailBody struct {
-	DeliveryMode      string         `json:"delivery_mode"`
-	SelectedVariantID string         `json:"selected_variant_id"`
-	EditorFormat      string         `json:"editor_format,omitempty"`
-	BodyEdited        *bool          `json:"body_edited,omitempty"`
-	Message           map[string]any `json:"message"`
-}
-
-// apiUpdateSlackMessageBody is the reviewer's edit of a Slack send: the text
-// only. Recipient and thread are fixed at proposal time.
-type apiUpdateSlackMessageBody struct {
-	Text string `json:"text"`
-}
-
-// apiUpdateTextMessageBody is the reviewer's edit of a text
-// (android_messages.send_message): the words only.
-type apiUpdateTextMessageBody struct {
-	Text string `json:"text"`
-}
-
 func (s *Service) apiListRequests(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		apiError(w, http.StatusMethodNotAllowed, "method not allowed")

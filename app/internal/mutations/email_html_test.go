@@ -79,7 +79,7 @@ func TestOldPlainTextClientEditPreservesRichHTMLFormatting(t *testing.T) {
 		sampleQuotedHTML,
 	}, "<div><br></div>")
 
-	payload, _, _, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{
+	payload, _, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{
 		DeliveryMode: "send",
 		Message: map[string]any{
 			"to":        []string{"alex@example.org"},
@@ -141,7 +141,7 @@ func TestOldPlainTextClientEditInsideBoldAndLinkParagraphKeepsInlineTags(t *test
 		sampleQuotedHTML,
 	}, "<div><br></div>")
 
-	payload, _, _, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{
+	payload, _, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{
 		DeliveryMode: "send",
 		Message: map[string]any{
 			"to":        []string{"alex@example.org"},
@@ -440,7 +440,7 @@ func TestMetadataOnlyEditLeavesBodyVerbatim(t *testing.T) {
 	origText := stringFromAny(origMsg["body_text"])
 
 	notEdited := false
-	payload, _, _, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{
+	payload, _, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{
 		DeliveryMode: "draft",
 		BodyEdited:   &notEdited,
 		Message: map[string]any{
@@ -469,7 +469,7 @@ func TestRichHTMLClientEditSanitizesAndPreservesSignatureAndQuote(t *testing.T) 
 	mutation := sampleRichEmailMutation()
 	editedHTML := `<p>Hi Alex,</p><h2>Plan</h2><table><tr><td>Item</td><td>Cost</td></tr><tr><td>Parts</td><td>$100</td></tr></table><p><img src="https://example.org/pic.png" alt="chart" onerror="alert(1)"></p><script>alert(2)</script><p><a href="javascript:alert(3)">bad</a> and <a href="https://example.org">good</a></p><p>Set once = 5 and only=yes, online=true.</p>`
 
-	payload, _, _, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{
+	payload, _, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{
 		DeliveryMode: "send",
 		EditorFormat: "html",
 		Message: map[string]any{
@@ -571,7 +571,7 @@ func TestPlainTextTypedQuoteIsNotDuplicated(t *testing.T) {
 		Payload:   map[string]any{"delivery_mode": "send", "message": msg},
 		Preview:   map[string]any{},
 	}
-	payload, _, _, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{
+	payload, _, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{
 		DeliveryMode: "send",
 		EditorFormat: "html",
 		Message: map[string]any{

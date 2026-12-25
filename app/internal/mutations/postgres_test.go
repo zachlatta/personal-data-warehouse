@@ -183,7 +183,7 @@ func TestUpdatedGmailEmailPayloadConvertsSendToDraft(t *testing.T) {
 		},
 	}
 
-	payload, preview, title, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{
+	payload, preview, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{
 		DeliveryMode: "draft",
 		Message: map[string]any{
 			"to":        []string{"new@example.test"},
@@ -195,9 +195,6 @@ func TestUpdatedGmailEmailPayloadConvertsSendToDraft(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("updatedGmailEmailPayload returned error: %v", err)
-	}
-	if title != "Create draft: Edited" {
-		t.Fatalf("title = %q", title)
 	}
 	if payload["delivery_mode"] != "draft" {
 		t.Fatalf("delivery_mode = %#v", payload["delivery_mode"])
@@ -470,7 +467,7 @@ func TestUpdatedGmailEmailPayloadSelectsVariant(t *testing.T) {
 		Preview: map[string]any{},
 	}
 
-	payload, preview, title, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{
+	payload, preview, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{
 		DeliveryMode:      "draft",
 		SelectedVariantID: "variant_2",
 		Message: map[string]any{
@@ -479,9 +476,6 @@ func TestUpdatedGmailEmailPayloadSelectsVariant(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("updatedGmailEmailPayload returned error: %v", err)
-	}
-	if title != "Create draft: Softer" {
-		t.Fatalf("title = %q", title)
 	}
 	if payload["selected_variant_id"] != "variant_2" || payload["delivery_mode"] != "draft" {
 		t.Fatalf("payload metadata = %#v", payload)
@@ -516,13 +510,13 @@ func TestUpdatedGmailEmailPayloadRejectsInvalidDraft(t *testing.T) {
 		Preview: map[string]any{},
 	}
 
-	if _, _, _, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{
+	if _, _, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{
 		DeliveryMode: "maybe",
 		Message:      map[string]any{"to": []string{"new@example.test"}, "subject": "Edited", "body_text": "Body"},
 	}); err == nil {
 		t.Fatal("expected invalid delivery mode error")
 	}
-	if _, _, _, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{
+	if _, _, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{
 		DeliveryMode: "draft",
 		Message:      map[string]any{"to": []string{}, "subject": "Edited", "body_text": "Body"},
 	}); err == nil {

@@ -95,13 +95,6 @@ function selectWidget(field, changed) {
   return { node: select, show(value) { select.value = V.str(value); }, read: () => select.value || null };
 }
 
-function checkboxWidget(field, changed) {
-  const box = labelled(h("input"), field);
-  box.type = "checkbox";
-  box.addEventListener("change", changed);
-  return { node: box, show(value) { box.checked = value === true; }, read: () => box.checked };
-}
-
 // An all-day event is stored as ending the day after its last one.
 export function shiftDate(date, days) {
   const at = new Date(date + "T00:00:00Z");
@@ -234,7 +227,7 @@ function attendeesWidget(field, changed) {
 
 const WIDGETS = {
   text: textWidget, textarea: textWidget, number: numberWidget, select: selectWidget,
-  checkbox: checkboxWidget, datetime: datetimeWidget, attendees: attendeesWidget,
+  datetime: datetimeWidget, attendees: attendeesWidget,
 };
 
 // One field: its widget, the tick that takes the field out of the change, and

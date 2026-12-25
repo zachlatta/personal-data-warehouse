@@ -447,11 +447,11 @@ func androidMessagesPreview(payload map[string]any) map[string]any {
 // words only. The recipient (or a group's members) and attachments were
 // validated at proposal time; a wrong recipient or attachment is a deny, not a
 // redirect.
-func updatedTextMessagePayload(mutation Mutation, input UpdateTextMessageMutationInput) (map[string]any, map[string]any, string, error) {
+func updatedTextMessagePayload(mutation Mutation, input UpdateTextMessageMutationInput) (map[string]any, map[string]any, error) {
 	text := strings.TrimRight(input.Text, " \t\r\n")
 	attachments := attachmentMetadataSlice(mutation.Payload["attachments"])
 	if err := validateTextMessageText(text, len(attachments) > 0); err != nil {
-		return nil, nil, "", fmt.Errorf("text message %w", err)
+		return nil, nil, fmt.Errorf("text message %w", err)
 	}
 	payload := cloneMap(mutation.Payload)
 	payload["text"] = text
@@ -467,7 +467,7 @@ func updatedTextMessagePayload(mutation Mutation, input UpdateTextMessageMutatio
 		message["effect"] = androidMessagesEffectText(androidMessagesGroupMembers(payload) != nil, strings.TrimSpace(text) != "", attachments)
 	}
 	preview["text_message"] = message
-	return payload, preview, mutation.Title, nil
+	return payload, preview, nil
 }
 
 // textMessageAttachmentFromPayload decodes and verifies one attachment's

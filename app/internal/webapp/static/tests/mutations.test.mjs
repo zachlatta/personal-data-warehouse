@@ -1101,15 +1101,6 @@ test("emailHTMLDocument adds restrictive CSP and strips script tags", () => {
   assert.ok(doc.includes("<div>Hello</div>") && doc.includes("<p>World</p>"));
 });
 
-test("isOutgoingMessageMutation covers Slack, Gmail, and SMS sends", async () => {
-  const { isOutgoingMessageMutation } = await import("../mutation_messages.js");
-  assert.equal(isOutgoingMessageMutation({ provider: "gmail", operation: "gmail.send_email" }), true);
-  assert.equal(isOutgoingMessageMutation({ provider: "slack", operation: "slack.send_message" }), true);
-  assert.equal(isOutgoingMessageMutation({ provider: "android_messages", operation: "android_messages.send_message" }), true);
-  assert.equal(isOutgoingMessageMutation({ provider: "gmail", operation: "gmail.archive_threads" }), false);
-  assert.equal(isOutgoingMessageMutation({ provider: "slack", operation: "slack.mark_conversation_read" }), false);
-});
-
 // --- delegated approvals --------------------------------------------------------
 
 import { approvalTokenBadge } from "../approval_token_link.js";

@@ -175,12 +175,12 @@ func TestUpdatedTextMessagePayloadChangesOnlyTheWords(t *testing.T) {
 	mutation := Mutation{Provider: AndroidMessagesProvider, Operation: AndroidMessagesSendMessageOperation, Title: "Text +13105550123",
 		Payload: map[string]any{"recipient": "+13105550123", "text": "Draft words."},
 		Preview: map[string]any{"text_message": map[string]any{"recipient": "+13105550123", "text": "Draft words."}}}
-	payload, preview, title, err := updatedTextMessagePayload(mutation, UpdateTextMessageMutationInput{Text: "Final words.\nSee you there.  \n"})
+	payload, preview, err := updatedTextMessagePayload(mutation, UpdateTextMessageMutationInput{Text: "Final words.\nSee you there.  \n"})
 	if err != nil {
 		t.Fatalf("updatedTextMessagePayload: %v", err)
 	}
-	if payload["text"] != "Final words.\nSee you there." || payload["recipient"] != "+13105550123" || title != "Text +13105550123" {
-		t.Fatalf("payload = %#v, title = %q", payload, title)
+	if payload["text"] != "Final words.\nSee you there." || payload["recipient"] != "+13105550123" {
+		t.Fatalf("payload = %#v", payload)
 	}
 	message := mapFromAny(preview["text_message"])
 	if message["text"] != "Final words.\nSee you there." || message["edited"] != true {
@@ -190,7 +190,7 @@ func TestUpdatedTextMessagePayloadChangesOnlyTheWords(t *testing.T) {
 		t.Fatal("the edit mutated the original payload")
 	}
 	for _, bad := range []string{"", "   ", strings.Repeat("a", androidMessagesTextLimit+1)} {
-		if _, _, _, err := updatedTextMessagePayload(mutation, UpdateTextMessageMutationInput{Text: bad}); err == nil {
+		if _, _, err := updatedTextMessagePayload(mutation, UpdateTextMessageMutationInput{Text: bad}); err == nil {
 			t.Fatalf("edit to %d characters was accepted", len(bad))
 		}
 	}
@@ -365,7 +365,7 @@ func TestUpdatedTextMessagePayloadKeepsAGroupsMembers(t *testing.T) {
 	mutation := Mutation{Provider: AndroidMessagesProvider, Operation: AndroidMessagesSendMessageOperation, Title: "Group text +13105550123, +13105550199",
 		Payload: map[string]any{"recipients": members, "text": "Draft."},
 		Preview: map[string]any{}}
-	payload, preview, _, err := updatedTextMessagePayload(mutation, UpdateTextMessageMutationInput{Text: "Final."})
+	payload, preview, err := updatedTextMessagePayload(mutation, UpdateTextMessageMutationInput{Text: "Final."})
 	if err != nil {
 		t.Fatalf("updatedTextMessagePayload: %v", err)
 	}
@@ -521,7 +521,7 @@ func TestUpdatedTextMessageAllowsClearingCaptionWhenAttachmentPresent(t *testing
 		Payload:   map[string]any{"recipient": "+15550100100", "text": "Draft caption", "attachments": []any{att}},
 		Preview:   map[string]any{},
 	}
-	payload, preview, _, err := updatedTextMessagePayload(mutation, UpdateTextMessageMutationInput{Text: ""})
+	payload, preview, err := updatedTextMessagePayload(mutation, UpdateTextMessageMutationInput{Text: ""})
 	if err != nil {
 		t.Fatalf("clearing caption on attachment message failed: %v", err)
 	}

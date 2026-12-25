@@ -174,10 +174,10 @@ func slackSendMessageTitleFor(delivery string, recipientLabel string) string {
 // updatedSlackMessagePayload applies a reviewer's edit. Only the text changes:
 // the recipient and the thread were validated against the warehouse at
 // proposal time, and the review UI has no way to re-run that check.
-func updatedSlackMessagePayload(mutation Mutation, input UpdateSlackMessageMutationInput) (map[string]any, map[string]any, string, error) {
+func updatedSlackMessagePayload(mutation Mutation, input UpdateSlackMessageMutationInput) (map[string]any, map[string]any, error) {
 	text := strings.TrimSpace(input.Text)
 	if err := validateSlackMessageText(text); err != nil {
-		return nil, nil, "", fmt.Errorf("Slack message %w", err)
+		return nil, nil, fmt.Errorf("Slack message %w", err)
 	}
 	payload := cloneMap(mutation.Payload)
 	payload["text"] = text
@@ -186,7 +186,7 @@ func updatedSlackMessagePayload(mutation Mutation, input UpdateSlackMessageMutat
 	slackMessage["text"] = text
 	slackMessage["edited"] = true
 	preview["slack_message"] = slackMessage
-	return payload, preview, mutation.Title, nil
+	return payload, preview, nil
 }
 
 // --- proposal-time enrichment -------------------------------------------------

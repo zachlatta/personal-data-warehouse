@@ -24,7 +24,7 @@ func TestEmailAttachmentsValidationAndRoundTrip(t *testing.T) {
 		t.Fatal("review dropped attachments")
 	}
 	mutation := Mutation{Payload: map[string]any{"message": stored}}
-	payload, _, _, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{Message: map[string]any{"subject": "Edited"}})
+	payload, _, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{Message: map[string]any{"subject": "Edited"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestEmailAttachmentsVariantsAndRemoval(t *testing.T) {
 		t.Fatal("removal failed")
 	}
 	mutation := Mutation{Payload: map[string]any{"message": base, "variants": variants}}
-	payload, _, _, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{SelectedVariantID: "variant_2"})
+	payload, _, err := updatedGmailEmailPayload(mutation, UpdateGmailEmailMutationInput{SelectedVariantID: "variant_2"})
 	if err != nil {
 		t.Fatal(err)
 	}

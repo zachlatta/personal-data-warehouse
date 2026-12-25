@@ -599,13 +599,9 @@ func TestInlineMutationReviewBundleExecutesInNode(t *testing.T) {
 	check := js + `
 const m = globalThis.PDWMutationReview;
 if (!m || !m.V || !m.UI || !m.Messages) throw new Error("missing namespace");
-for (const fn of ["isOutgoingMessageMutation", "renderGmailEmail", "renderSlackSendMessage", "renderTextMessage", "renderGmailThread"]) {
+for (const fn of ["renderGmailEmail", "renderSlackSendMessage", "renderTextMessage", "renderGmailThread"]) {
   if (typeof m.Messages[fn] !== "function") throw new Error("missing Messages." + fn);
 }
-if (!m.Messages.isOutgoingMessageMutation({ provider: "slack", operation: "slack.send_message" })) throw new Error("slack not outgoing");
-if (!m.Messages.isOutgoingMessageMutation({ provider: "gmail", operation: "gmail.send_email" })) throw new Error("gmail not outgoing");
-if (!m.Messages.isOutgoingMessageMutation({ provider: "android_messages", operation: "android_messages.send_message" })) throw new Error("sms not outgoing");
-if (m.Messages.isOutgoingMessageMutation({ provider: "gmail", operation: "gmail.archive_threads" })) throw new Error("archive should not be outgoing");
 `
 	cmd := exec.Command(node)
 	cmd.Stdin = strings.NewReader(check)

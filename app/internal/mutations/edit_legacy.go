@@ -12,6 +12,26 @@ import (
 // revision, always send an email whole, and answer with the mutation alone.
 // Delete this file, and its cases in api.go, once no installed build uses them.
 
+type apiUpdateEmailBody struct {
+	DeliveryMode      string         `json:"delivery_mode"`
+	SelectedVariantID string         `json:"selected_variant_id"`
+	EditorFormat      string         `json:"editor_format,omitempty"`
+	BodyEdited        *bool          `json:"body_edited,omitempty"`
+	Message           map[string]any `json:"message"`
+}
+
+// apiUpdateSlackMessageBody is the reviewer's edit of a Slack send: the text
+// only. Recipient and thread are fixed at proposal time.
+type apiUpdateSlackMessageBody struct {
+	Text string `json:"text"`
+}
+
+// apiUpdateTextMessageBody is the reviewer's edit of a text
+// (android_messages.send_message): the words only.
+type apiUpdateTextMessageBody struct {
+	Text string `json:"text"`
+}
+
 func isLegacyEditRoute(name string) bool {
 	return name == "update-email" || name == "update-slack-message" || name == "update-text-message"
 }
