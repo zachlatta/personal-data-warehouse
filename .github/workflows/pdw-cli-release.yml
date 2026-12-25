@@ -31,9 +31,46 @@ jobs:
         with:
           go-version-file: app/go.mod
           cache-dependency-path: app/go.sum
+      # The screen guard's tests run tesseract and heif-convert, which the
+      # trusted runner lacks and cannot install (no root). So the tests run in a
+      # container with the Debian release app/Dockerfile serves from. The three
+      # packages are also listed there and in scripts/ci_test_setup.sh: change
+      # them together. The Dockerfile is inline so that an edit to it triggers
+      # this workflow.
+      - name: Build the test image
+        run: |
+          set -euo pipefail
+          go_version="$(cd app && go list -m -f '{{.GoVersion}}')"
+          docker build --pull -t pdw-cli-go-tests \
+            --build-arg "GO_VERSION=${go_version}" --build-arg "RUNNER_UID=$(id -u)" - <<'DOCKERFILE'
+          ARG GO_VERSION
+          FROM golang:${GO_VERSION}-trixie
+          RUN apt-get update -qq \
+              && apt-get install -y -qq --no-install-recommends \
+                  libheif-examples \
+                  libheif-plugin-libde265 \
+                  tesseract-ocr \
+              && rm -rf /var/lib/apt/lists/*
+          # Whoever owns the checkout. Never root, whom no file refuses: the tests of
+          # refused files would skip (and useradd fails if this is root's uid).
+          ARG RUNNER_UID
+          RUN useradd --uid "${RUNNER_UID}" --create-home tester
+          USER tester
+          DOCKERFILE
+
+      # The caches are the ones setup-go restores and saves. GOFLAGS=-v names
+      # every skipped test in the log.
       - name: Run tests
-        working-directory: app
-        run: go test ./...
+        run: |
+          set -euo pipefail
+          build_cache="$(go env GOCACHE)" module_cache="$(go env GOMODCACHE)"
+          mkdir -p "$build_cache" "$module_cache"
+          docker run --rm --init \
+            -v "$GITHUB_WORKSPACE:/src" -w /src/app \
+            -v "$build_cache:/cache/build" -e GOCACHE=/cache/build \
+            -v "$module_cache:/cache/mod" -e GOMODCACHE=/cache/mod \
+            -e GOFLAGS=-v \
+            pdw-cli-go-tests go test ./...
 
   version:
     name: Resolve version
