@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -174,5 +175,33 @@ func TestRunnerObservesTheAddressBooksNewestEdit(t *testing.T) {
 	if len(observed) != 1 || observed[0].Pipeline != "apple_contacts" || observed[0].Scope != "zach@example.com" ||
 		observed[0].NewestAt != newest || observed[0].NewestID == "" {
 		t.Fatalf("observed = %+v, newest uploaded = %s", observed, newest)
+	}
+}
+
+// A refused account folder is not an account without contacts: its cards must
+// be neither left out of the newest edit nor sent as deleted.
+func TestARefusedAccountFolderFailsTheRunAndObservesNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 folder")
+	}
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, StoreFilename), nil, 0o644)
+	account := filepath.Join(root, "Sources", "account-source")
+	os.MkdirAll(account, 0o755)
+	os.Chmod(account, 0)
+	t.Cleanup(func() { os.Chmod(account, 0o755) })
+	client := &fakeClient{}
+	_, err := (&Runner{
+		Account: "owner@example.com", StorePath: root, Client: client, Logger: &common.RecordingLogger{},
+		Observe: func(o ingestclient.SourceObservation) (map[string]any, error) {
+			t.Errorf("observed %+v", o)
+			return nil, nil
+		},
+	}).Sync()
+	if err == nil || !strings.Contains(err.Error(), "account-source") || !strings.Contains(err.Error(), "Full Disk Access") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(client.batches) != 0 {
+		t.Fatalf("uploaded %v", client.batches)
 	}
 }

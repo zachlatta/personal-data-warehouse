@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
 type fakeSourceObservationStore struct {
@@ -90,6 +92,22 @@ func TestSourceObservationIngestRejectsAnUnsignedPost(t *testing.T) {
 	}
 }
 
+func TestSourceObservationIngestStoresWhatCouldNotBeRead(t *testing.T) {
+	store := &fakeSourceObservationStore{}
+	svc := sourceObservationTestService(store)
+	long := strings.Repeat("x", 499) + "\u00e9 and more"
+	body, _ := json.Marshal(sourceObservation{
+		Pipeline: "browser_history", Scope: "owner@example.com/test-host", ReadError: long,
+		ObservedAt: "2026-11-11T12:00:00Z",
+	})
+	if code := postSourceObservation(t, svc, signedIngestTarget(sourceObservationEndpoint, body, url.Values{}), body); code != http.StatusOK {
+		t.Fatalf("status = %d", code)
+	}
+	if store.last.ReadError != strings.Repeat("x", 499) {
+		t.Fatalf("read error = %q: want it cut before the split character", store.last.ReadError)
+	}
+}
+
 // testdata/source_upstream_observations.ddl is the Python TableSpec, kept equal
 // to it by tests/test_source_sla.py; the app's DDL must be that, line for line,
 // because whichever side provisions first defines the table for both.
@@ -100,7 +118,7 @@ func TestSourceObservationDDLMatchesThePythonTableSpec(t *testing.T) {
 	}
 	want := strings.Split(strings.TrimSpace(string(golden)), "\n")
 	ddl := sourceObservationDDL("ops", `"ops"."source_upstream_observations"`)
-	create := ddl[len(ddl)-1]
+	create := ddl[1]
 	body := create[strings.Index(create, "(")+1 : strings.LastIndex(create, ")")]
 	var got []string
 	for _, line := range strings.Split(body, "\n") {
@@ -111,5 +129,45 @@ func TestSourceObservationDDLMatchesThePythonTableSpec(t *testing.T) {
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("app DDL drifted from the Python TableSpec:\n got: %q\nwant: %q", got, want)
+	}
+}
+
+// Driven by tests/test_upload_heartbeat_store.py against a Python-provisioned
+// pdw_test_* schema; go test alone never guesses a database.
+func TestSourceObservationStoreIntegration(t *testing.T) {
+	databaseURL := os.Getenv("PDW_HEARTBEAT_TEST_DATABASE_URL")
+	schema := os.Getenv("PDW_HEARTBEAT_TEST_SCHEMA")
+	if databaseURL == "" || schema == "" {
+		t.Skip("exercised by tests/test_upload_heartbeat_store.py in uv run pytest")
+	}
+	if !strings.HasPrefix(schema, "pdw_test_") {
+		t.Fatal("integration test requires an isolated test schema")
+	}
+	store, err := newSourceObservationStore(databaseURL, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	store.schema = schema
+	store.relation = warehouse.QuoteIdent(schema) + `."source_upstream_observations"`
+	ctx := context.Background()
+	// The app deploys before the Python ensure path: it meets the old table.
+	if _, err := store.db.ExecContext(ctx, `ALTER TABLE `+store.relation+` DROP COLUMN read_error`); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct{ at, readError, want string }{
+		{"2026-11-11T12:00:00Z", "chrome: refused", "chrome: refused"},
+		{"2026-11-11T11:00:00Z", "", "chrome: refused"}, // a replayed older look
+		{"2026-11-11T12:15:00Z", "", ""},                // access granted
+	} {
+		if err := store.upsert(ctx, sourceObservation{
+			Pipeline: "browser_history", Scope: "owner@example.com/test-host", ReadError: step.readError, ObservedAt: step.at,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if err := store.db.QueryRowContext(ctx, `SELECT read_error FROM `+store.relation).Scan(&got); err != nil || got != step.want {
+			t.Fatalf("after %s: read_error = %q (%v), want %q", step.at, got, err, step.want)
+		}
 	}
 }

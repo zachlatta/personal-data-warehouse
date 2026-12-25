@@ -3,6 +3,7 @@ package agentsessions
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"strconv"
@@ -112,8 +113,9 @@ func parseISO(text string) (time.Time, bool) {
 }
 
 // newestDeviceEvents reads the end of every recently modified transcript and
-// returns each tool's newest event and its session.
-func newestDeviceEvents(files []SessionFile) map[string]newestEvent {
+// returns each tool's newest event and its session, noting in missed what it
+// could not read.
+func newestDeviceEvents(files []SessionFile, missed unread) map[string]newestEvent {
 	latestMod := map[string]time.Time{}
 	mods := make([]time.Time, len(files))
 	for i, file := range files {
@@ -127,7 +129,9 @@ func newestDeviceEvents(files []SessionFile) map[string]newestEvent {
 		if latestMod[file.Tool].Sub(mods[i]) > observeRecentSpan {
 			continue
 		}
-		for _, line := range tailLines(file) {
+		lines, err := tailLines(file)
+		missed.note(file.Tool, err)
+		for _, line := range lines {
 			at, ok := eventTime(file.Tool, line)
 			if ok && at.After(newest[file.Tool].At) {
 				newest[file.Tool] = newestEvent{At: at, SessionID: file.SessionID}
@@ -139,10 +143,10 @@ func newestDeviceEvents(files []SessionFile) map[string]newestEvent {
 
 // tailLines parses the complete JSON lines in the last observeTailBytes of a
 // transcript (of its decompressed bytes, for a compressed one).
-func tailLines(file SessionFile) []map[string]any {
-	data, start := tailBytes(file)
-	if data == nil {
-		return nil
+func tailLines(file SessionFile) ([]map[string]any, error) {
+	data, start, err := tailBytes(file)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", file.Path, err)
 	}
 	if start > 0 {
 		// The first line may be cut mid-way; drop it.
@@ -157,45 +161,45 @@ func tailLines(file SessionFile) []map[string]any {
 			lines = append(lines, parsed)
 		}
 	}
-	return lines
+	return lines, nil
 }
 
 // tailBytes is the last observeTailBytes of file and where they start.
-func tailBytes(file SessionFile) ([]byte, int64) {
+func tailBytes(file SessionFile) ([]byte, int64, error) {
 	if file.compressed {
 		data, err := readZstdFile(file.Path)
 		if err != nil {
-			return nil, 0
+			return nil, 0, err
 		}
 		start := int64(len(data)) - observeTailBytes
 		if start < 0 {
 			start = 0
 		}
-		return data[start:], start
+		return data[start:], start, nil
 	}
 	handle, err := openSessionFile(file)
 	if err != nil {
-		return nil, 0
+		return nil, 0, err
 	}
 	defer handle.Close()
 	info, err := handle.Stat()
 	if err != nil {
-		return nil, 0
+		return nil, 0, err
 	}
 	start := info.Size() - observeTailBytes
 	if start < 0 {
 		start = 0
 	}
 	if _, err := handle.Seek(start, io.SeekStart); err != nil {
-		return nil, 0
+		return nil, 0, err
 	}
-	data, _ := io.ReadAll(io.LimitReader(handle, observeTailBytes))
-	return data, start
+	data, err := io.ReadAll(io.LimitReader(handle, observeTailBytes))
+	return data, start, err
 }
 
 // observeNewest posts each tool's newest event, at most once per
 // observeInterval, before this pass uploads anything. Never fails the pass.
-func (r *Runner) observeNewest(files []SessionFile) {
+func (r *Runner) observeNewest(files []SessionFile, missed unread) {
 	if r.Observe == nil {
 		return
 	}
@@ -204,33 +208,46 @@ func (r *Runner) observeNewest(files []SessionFile) {
 		return
 	}
 	r.lastObserved = now
-	newest := newestDeviceEvents(files)
-	if store, ok := r.openClawStoreNewest(); ok && store.At.After(newest[OpenClawTool].At) {
+	newest := newestDeviceEvents(files, missed)
+	store, err := r.openClawStoreNewest()
+	missed.note(OpenClawTool, err)
+	if store.At.After(newest[OpenClawTool].At) {
 		newest[OpenClawTool] = store
 	}
+	for tool := range missed {
+		if _, ok := newest[tool]; !ok {
+			newest[tool] = newestEvent{} // observed even when nothing could be read
+		}
+	}
 	for tool, event := range newest {
-		ingestclient.Observe(r.Observe, r.Logger, tool, r.Account+"/"+r.Device, event.At, event.SessionID,
-			"the device's own transcripts: the newest event time", now)
+		readError := ""
+		if err := missed[tool]; err != nil {
+			readError = err.Error()
+			r.Logger.Warningf("Some %s transcripts could not be read: %v", tool, err)
+		}
+		ingestclient.ObservePartial(r.Observe, r.Logger, tool, r.Account+"/"+r.Device, event.At, event.SessionID,
+			"the device's own transcripts: the newest event time", readError, now)
 	}
 }
 
-// openClawStoreNewest reads the newest events in the OpenClaw SQLite store.
-func (r *Runner) openClawStoreNewest() (newestEvent, bool) {
+// openClawStoreNewest reads the newest events in the OpenClaw SQLite store;
+// zero when there is none.
+func (r *Runner) openClawStoreNewest() (newestEvent, error) {
 	path := r.Dirs.OpenClawStore
 	if strings.TrimSpace(path) == "" {
-		return newestEvent{}, false
+		return newestEvent{}, nil
 	}
 	if _, err := os.Stat(path); err != nil {
-		return newestEvent{}, false
+		return newestEvent{}, err
 	}
 	db, err := common.OpenSQLiteReadOnly(path)
 	if err != nil {
-		return newestEvent{}, false
+		return newestEvent{}, err
 	}
 	defer db.Close()
 	rows, err := common.Query(db, `SELECT session_id, event_json FROM transcript_events ORDER BY rowid DESC LIMIT 200`)
 	if err != nil {
-		return newestEvent{}, false
+		return newestEvent{}, err
 	}
 	var best newestEvent
 	for _, row := range rows {
@@ -242,5 +259,5 @@ func (r *Runner) openClawStoreNewest() (newestEvent, bool) {
 			best = newestEvent{At: at, SessionID: row.String("session_id")}
 		}
 	}
-	return best, !best.At.IsZero()
+	return best, nil
 }

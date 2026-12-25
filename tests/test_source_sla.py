@@ -35,6 +35,7 @@ from personal_data_warehouse.source_sla import (
     LAPTOP_WAKE_GAP,
     SOURCE_UPSTREAM_CHECKS,
     SOURCE_UPSTREAM_HEALTH_VIEW,
+    record_upstream_observation,
     source_upstream_health_view_sql,
     upstream_check,
 )
@@ -308,6 +309,84 @@ def test_a_calendar_whose_stamp_trails_its_newest_event_by_a_second_has_landed(w
     assert (row["status"], row["landed"], row["pending_since"]) == ("ok", 1, None)
     # The slack is the calendar's alone: Gmail still reads a one-second gap as missing.
     assert upstream_check("gmail").landed_slack == timedelta(seconds=1)
+
+
+def _unread(wh, pipeline, scope, *, newest_at, read_error, observed_at) -> None:
+    """What the app stores when a device uploader posts what it could not read."""
+    _observe(wh, pipeline, scope, newest_at=newest_at, observed_at=observed_at)
+    wh._command(
+        "UPDATE @source_upstream_observations SET read_error = %s WHERE pipeline = %s AND scope = %s",
+        (read_error, pipeline, scope),
+    )
+
+
+REFUSED = "chrome: Could not open /home/example/Chrome. Grant Full Disk Access to the launching executable chain"
+
+
+@pytest.mark.parametrize("device", ["test-host", LAPTOP_DEVICES[0]])
+def test_a_source_that_could_not_be_read_is_never_ok(warehouse, device):
+    """An uploader macOS refused posted no newest visit, and nothing upstream read as
+    nothing to land: ``ok`` for weeks over a browser nobody could see."""
+    _provision_everything(warehouse)
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    scope = f"a@x.test/{device}"
+    seen_at = now - timedelta(hours=1)
+    warehouse._command(
+        "INSERT INTO @browser_history_visits (account, device, browser, profile, visit_id, visited_at)"
+        " VALUES ('a@x.test', %s, 'safari', 'Default', '1', %s)",
+        (device, seen_at),
+    )
+
+    def verdict() -> tuple[str, str]:
+        warehouse.advance_source_upstream_pending()
+        row = _health(warehouse)[("browser_history", scope)]
+        return row["status"], row["status_reason"] or ""
+
+    # A good look, and then a refusal: the good one does not outlive it.
+    _observe(warehouse, "browser_history", scope, newest_at=seen_at, observed_at=now - timedelta(minutes=30))
+    assert verdict() == ("ok", "")
+    for newest_at in (seen_at, None):  # another browser was readable and landed; none was
+        _unread(warehouse, "browser_history", scope, newest_at=newest_at, read_error=REFUSED, observed_at=now)
+        status, reason = verdict()
+        assert status == "failing"
+        assert "chrome" in reason and "Full Disk Access" in reason
+    assert _health(warehouse)[("browser_history", scope)]["landed"] == 0
+    PipelineHealthCollector(warehouse).run()
+    [row] = warehouse._query_dicts(
+        "SELECT sla_detector_status, sla_detector_reason FROM @marts_pipeline_health WHERE pipeline = 'browser_history'"
+    )
+    assert row["sla_detector_status"] == "failing"
+    assert "chrome" in row["sla_detector_reason"]
+
+    # Silence after a refusal, asleep or not, does not lift it.
+    warehouse._command("UPDATE @source_upstream_observations SET observed_at = %s", (now - timedelta(hours=12),))
+    assert verdict()[0] == "failing"
+
+    # Access granted: the app's next observation carries no read error.
+    _unread(warehouse, "browser_history", scope, newest_at=seen_at, read_error="", observed_at=now)
+    assert verdict() == ("ok", "")
+
+
+def test_a_newest_item_without_a_time_is_not_recorded_as_an_empty_source():
+    class Recorder:
+        def __init__(self):
+            self.rows, self.warnings = [], []
+
+        def record_source_upstream_observation(self, **row):
+            self.rows.append(row)
+
+        def warning(self, message, *args):
+            self.warnings.append(message % args)
+
+    recorder = Recorder()
+    for newest_at in (None, datetime.fromtimestamp(0, tz=UTC)):
+        record_upstream_observation(
+            recorder, recorder, pipeline="chatgpt", scope="a@x.test", upstream_newest_at=newest_at, upstream_newest_id="c1"
+        )
+    assert recorder.rows == []
+    assert len(recorder.warnings) == 2
+    record_upstream_observation(recorder, recorder, pipeline="chatgpt", scope="a@x.test", upstream_newest_at=None)
+    assert len(recorder.rows) == 1
 
 
 def test_a_writer_never_clobbers_the_pending_item(warehouse):

@@ -46,6 +46,8 @@ FROM marts_ops.mart_view_health WHERE status <> 'ok' ORDER BY status;
   refresh token, an expired ChatGPT or Claude Desktop session, a Plaid Item needing
   re-consent). It stays until a real success clears it, so an unchanged row is an active
   incident.
+- A `status_reason` that opens "could not be read" is an uploader refused part of its source:
+  what it could read may be current, the rest is unseen. It names what to grant.
 - `away` (`sla_detector_status`, and a row of `marts_ops.source_upstream_health`) is a
   laptop asleep or offline since `away_since`, for four days at most. Its pipeline is judged
   on its other hosts; a pipeline that itself reads `away` has none, so nothing is being

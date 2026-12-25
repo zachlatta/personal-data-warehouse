@@ -17,6 +17,14 @@ type ObservationPoster func(SourceObservation) (map[string]any, error)
 // still go up. A missed observation reads `unknown` once it ages, which is
 // the honest verdict. A zero newestAt means the store holds nothing.
 func Observe(post ObservationPoster, logger common.Logger, pipeline, scope string, newestAt time.Time, newestID, detail string, observedAt time.Time) {
+	ObservePartial(post, logger, pipeline, scope, newestAt, newestID, detail, "", observedAt)
+}
+
+// ObservePartial is Observe for a store that may not have been read in full.
+// A non-empty readError says what could not be read and what it needs: newestAt
+// is then only the newest of the part that could, and the source reads
+// `failing`, never "nothing there", until a look succeeds.
+func ObservePartial(post ObservationPoster, logger common.Logger, pipeline, scope string, newestAt time.Time, newestID, detail, readError string, observedAt time.Time) {
 	if post == nil {
 		return
 	}
@@ -24,6 +32,7 @@ func Observe(post ObservationPoster, logger common.Logger, pipeline, scope strin
 		Pipeline:   pipeline,
 		Scope:      scope,
 		Detail:     detail,
+		ReadError:  readError,
 		ObservedAt: common.ISOFormat(observedAt),
 	}
 	if !newestAt.IsZero() && newestAt.Unix() > 0 {

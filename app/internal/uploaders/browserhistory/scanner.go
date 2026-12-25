@@ -155,7 +155,9 @@ func DiscoverProfiles(home string, browsers []Browser) (profiles []Profile, fail
 			}
 			profiles = append(profiles, found...)
 		case EngineSafari:
-			profiles = append(profiles, safariProfiles(browser, home)...)
+			found, errs := safariProfiles(browser, home)
+			profiles = append(profiles, found...)
+			failures = append(failures, errs...)
 		default:
 			return nil, nil, fmt.Errorf("unknown browser engine %q", browser.Engine)
 		}
@@ -169,10 +171,7 @@ func chromiumProfiles(browser Browser, root string) ([]Profile, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
-		if errors.Is(err, os.ErrPermission) {
-			return nil, &common.PermissionError{Path: root, Err: err}
-		}
-		return nil, err
+		return nil, folderError(root, err)
 	}
 	names := chromiumProfileNames(filepath.Join(root, "Local State"))
 	var profiles []Profile
@@ -187,7 +186,7 @@ func chromiumProfiles(browser Browser, root string) ([]Profile, error) {
 			continue
 		}
 		history := filepath.Join(root, key, "History")
-		if info, err := os.Stat(history); err != nil || !info.Mode().IsRegular() {
+		if !holdsHistory(history) {
 			continue
 		}
 		name := names[key]
@@ -198,6 +197,25 @@ func chromiumProfiles(browser Browser, root string) ([]Profile, error) {
 	}
 	sort.Slice(profiles, func(i, j int) bool { return profiles[i].Key < profiles[j].Key })
 	return profiles, nil
+}
+
+// folderError is a browser folder that is there and could not be listed.
+func folderError(path string, err error) error {
+	if errors.Is(err, os.ErrPermission) {
+		return &common.PermissionError{Path: path, Err: err}
+	}
+	return err
+}
+
+// holdsHistory reports whether path is a history database, or something whose
+// refusal hides whether it is one: that is listed too, so a missing grant is a
+// loud error at read time rather than a silently skipped profile.
+func holdsHistory(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return errors.Is(err, os.ErrPermission)
+	}
+	return info.Mode().IsRegular()
 }
 
 // chromiumProfileNames reads profile.info_cache from Local State: directory
@@ -224,24 +242,24 @@ func chromiumProfileNames(localState string) map[string]string {
 	return out
 }
 
-func safariProfiles(browser Browser, home string) []Profile {
-	var profiles []Profile
-	// Safari's History.db is unreadable without Full Disk Access, but its
-	// existence is not: list it whenever it is there, so a missing grant is a
-	// loud error at read time rather than a silently skipped browser.
+func safariProfiles(browser Browser, home string) (profiles []Profile, failures []error) {
 	main := filepath.Join(home, browser.Root, "History.db")
-	if _, err := os.Lstat(main); err == nil {
+	if holdsHistory(main) {
 		profiles = append(profiles, Profile{Browser: browser.Name, Engine: EngineSafari, Key: "Default", Name: "Default", HistoryPath: main})
 	}
 	for _, root := range safariProfileRoots {
-		matches, _ := filepath.Glob(filepath.Join(home, root, "*", "History.db"))
-		sort.Strings(matches)
-		for _, match := range matches {
-			key := filepath.Base(filepath.Dir(match))
-			profiles = append(profiles, Profile{Browser: browser.Name, Engine: EngineSafari, Key: key, Name: key, HistoryPath: match})
+		entries, err := os.ReadDir(filepath.Join(home, root)) // sorted by name
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			failures = append(failures, fmt.Errorf("%s: %w", browser.Name, folderError(filepath.Join(home, root), err)))
+		}
+		for _, entry := range entries {
+			key := entry.Name()
+			if history := filepath.Join(home, root, key, "History.db"); holdsHistory(history) {
+				profiles = append(profiles, Profile{Browser: browser.Name, Engine: EngineSafari, Key: key, Name: key, HistoryPath: history})
+			}
 		}
 	}
-	return profiles
+	return profiles, failures
 }
 
 // Snapshot copies a history database and its -wal / -journal sidecars into

@@ -454,3 +454,117 @@ func TestDryRunSendsNothingAndKeepsNoState(t *testing.T) {
 		t.Fatalf("dry run wrote state: %v", err)
 	}
 }
+
+func observations(app *testfixtures.FakeApp) []map[string]any {
+	var out []map[string]any
+	for _, call := range app.Calls() {
+		if call.Path == "/ingest/source-observation" {
+			var observation map[string]any
+			_ = json.Unmarshal(call.Body, &observation)
+			out = append(out, observation)
+		}
+	}
+	return out
+}
+
+// C11: a browser or profile that could not be read is said with the newest
+// visit of the others, so the detector cannot read ok over it. A browser that
+// is not installed is not a refusal, and access granted again clears it.
+func TestTheObservationSaysWhatCouldNotBeRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 file")
+	}
+	const (
+		chrome     = "Library/Application Support/Google/Chrome"
+		brave      = "Library/Application Support/BraveSoftware/Brave-Browser"
+		safariMain = "Library/Safari/History.db"
+	)
+	refuse := func(path string) func(*testing.T, string) {
+		return func(t *testing.T, home string) {
+			t.Helper()
+			if err := os.Chmod(filepath.Join(home, path), 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(filepath.Join(home, path), 0o755) })
+		}
+	}
+	all := func(changes ...func(*testing.T, string)) func(*testing.T, string) {
+		return func(t *testing.T, home string) {
+			t.Helper()
+			for _, change := range changes {
+				change(t, home)
+			}
+		}
+	}
+	for name, c := range map[string]struct {
+		change   func(*testing.T, string)
+		says     []string // what read_error names; none means all was read
+		grant    bool     // it says to grant Full Disk Access
+		uploaded int
+	}{
+		"one browser refused":        {refuse(chrome), []string{"chrome:", chrome}, true, 4},
+		"one browser's file refused": {refuse(safariMain), []string{"safari/Default:", safariMain}, true, 8},
+		"every browser refused": {all(refuse(chrome), refuse(brave), refuse(safariMain)),
+			[]string{"chrome:", "brave:", "safari/Default:"}, true, 0},
+		"one profile's folder refused": {refuse(chrome + "/Profile 1"), []string{"chrome/Profile 1:"}, true, 10},
+		"safari's folder refused":      {refuse("Library/Safari"), []string{"safari/Default:", "Library/Safari/Profiles"}, true, 8},
+		"one profile damaged": {func(t *testing.T, home string) {
+			t.Helper()
+			if err := os.WriteFile(filepath.Join(home, chrome, "Profile 1", "History"), []byte("not a database, only text"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"chrome/Profile 1:"}, false, 10},
+		"a browser not installed": {func(t *testing.T, home string) {
+			t.Helper()
+			if err := os.RemoveAll(filepath.Join(home, brave)); err != nil {
+				t.Fatal(err)
+			}
+		}, nil, false, 10},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env, args, home := cliSetup(t)
+			c.change(t, home)
+			app := testfixtures.NewFakeApp(t)
+			cfg := ingestclient.Config{BaseURL: app.URL(), Token: "secret"}
+			code, _, errOut := runCLI(t, args, env, cfg)
+			if wantCode := min(len(c.says), 1); code != wantCode {
+				t.Fatalf("code = %d, want %d: %s", code, wantCode, errOut)
+			}
+			if got := len(byKey(uploadedRecords(app))); got != c.uploaded {
+				t.Fatalf("uploaded %d visits, want %d", got, c.uploaded)
+			}
+			seen := observations(app)
+			if len(seen) != 1 {
+				t.Fatalf("observations = %v", seen)
+			}
+			readError := seen[0]["read_error"].(string)
+			if (readError != "") != (len(c.says) > 0) || strings.Contains(readError, "Full Disk Access") != c.grant {
+				t.Fatalf("read error = %q", readError)
+			}
+			for _, want := range c.says {
+				if !strings.Contains(readError, want) {
+					t.Fatalf("read error = %q, want it to name %q", readError, want)
+				}
+			}
+			if (seen[0]["upstream_newest_at"] == "") != (c.uploaded == 0) {
+				t.Fatalf("newest = %v with %d visits read", seen[0]["upstream_newest_at"], c.uploaded)
+			}
+
+			if !c.grant {
+				return
+			}
+			for _, path := range []string{chrome, chrome + "/Profile 1", brave, "Library/Safari", safariMain} {
+				if err := os.Chmod(filepath.Join(home, path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if code, _, errOut := runCLI(t, args, env, cfg); code != 0 {
+				t.Fatalf("after the grant: code = %d: %s", code, errOut)
+			}
+			granted := observations(app)[1]
+			if granted["read_error"] != "" || granted["upstream_newest_at"] == "" || len(byKey(uploadedRecords(app))) != 11 {
+				t.Fatalf("after the grant: %v", granted)
+			}
+		})
+	}
+}

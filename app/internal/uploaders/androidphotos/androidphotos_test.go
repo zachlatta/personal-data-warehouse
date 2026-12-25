@@ -726,3 +726,15 @@ func TestSyncObservesTheGallerysNewestArrival(t *testing.T) {
 		t.Fatalf("observed = %+v", observed)
 	}
 }
+
+func TestAnEmptyMediaStoreListingIsNotObserved(t *testing.T) {
+	lib := newLibrary(t)
+	runner := lib.runner(t, &fakeUploader{}, openState(t))
+	runner.Observe = func(o ingestclient.SourceObservation) (map[string]any, error) {
+		t.Errorf("observed %+v", o)
+		return nil, nil
+	}
+	if _, err := runner.Sync(); err != nil {
+		t.Fatal(err)
+	}
+}

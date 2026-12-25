@@ -405,6 +405,12 @@ func (r *Runner) observeNewest(items []MediaItem) {
 			newest = item
 		}
 	}
+	if newest.RelativePath == "" {
+		// MediaStore also lists nothing while the storage is not ready. No
+		// observation, which ages to unknown, rather than an empty gallery.
+		r.Logger.Warningf("MediaStore listed no gallery file; not observing it")
+		return
+	}
 	ingestclient.Observe(r.Observe, r.Logger, "android_photos", r.Account, newest.AddedAt, newest.RelativePath,
 		fmt.Sprintf("MediaStore: the newest date_added of %d gallery files", len(items)), r.Now())
 }

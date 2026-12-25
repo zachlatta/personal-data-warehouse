@@ -26,12 +26,12 @@ func defaultMuseCodeSessions(getenv func(string) string) string {
 	return "~/.local/share/muse/sessions"
 }
 
-func discoverMuseCode(root string) []SessionFile {
+func discoverMuseCode(root string, failed func(error)) []SessionFile {
 	var files []SessionFile
 	skip := func(name string) bool {
 		return name == ".msp-view-v1" || name == ".spool" || name == "tool-outputs" || name == "approval-review"
 	}
-	walkJSONLSkipping(root, skip, func(path, name string, info fs.FileInfo) {
+	walkJSONLSkipping(root, skip, failed, func(path, name string, info fs.FileInfo) {
 		if name != museCodeTranscriptName {
 			return
 		}

@@ -87,13 +87,14 @@ func (c *argonMetaCache) sessionMeta(path, sessionID string) map[string]any {
 	return meta
 }
 
-func discoverArgon(root string) []SessionFile {
+func discoverArgon(root string, failed func(error)) []SessionFile {
 	if strings.TrimSpace(root) == "" {
 		return nil
 	}
 	root = common.ExpandUser(root)
 	entries, err := os.ReadDir(root)
 	if err != nil {
+		failed(err)
 		return nil
 	}
 	var files []SessionFile
@@ -110,7 +111,11 @@ func discoverArgon(root string) []SessionFile {
 		}
 		path := filepath.Join(root, sessionID, ".system_generated", "logs", argonTranscriptName)
 		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() {
+		if err != nil {
+			failed(err)
+			continue
+		}
+		if !info.Mode().IsRegular() {
 			continue
 		}
 		files = append(files, sessionFileWithInfo(ArgonTool, sessionID, path, info))

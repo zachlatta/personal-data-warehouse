@@ -166,10 +166,17 @@ func (r *Runner) Sync() (Summary, error) {
 	}
 	// C11: UsageStatsManager's own newest event, the field the warehouse
 	// stores as event_at, before anything is sent. With nothing new since the
-	// cursor, the newest the phone reported is the cursor itself.
+	// cursor, the newest the phone reported is the cursor itself. The read
+	// starts before the cursor, so it always finds the cursor's own event:
+	// nothing at all is what Android answers an app without usage access.
 	if !r.DryRun && newestMS > 0 {
-		ingestclient.Observe(r.Observe, r.Logger, "android_screen_time", r.Account+"/"+r.Device,
-			time.UnixMilli(newestMS).UTC(), newestKey, "UsageStatsManager: the newest usage event", now)
+		readError := ""
+		if len(events) == 0 {
+			readError = "UsageStatsManager returned no event, not even the last one sent; the exporter needs usage access (appops GET_USAGE_STATS)"
+			r.Logger.Warningf("Android screen time: %s", readError)
+		}
+		ingestclient.ObservePartial(r.Observe, r.Logger, "android_screen_time", r.Account+"/"+r.Device,
+			time.UnixMilli(newestMS).UTC(), newestKey, "UsageStatsManager: the newest usage event", readError, now)
 	}
 
 	daily, err := r.readJSONL("daily", now.Add(-dailyLookback).UnixMilli(), endMS)

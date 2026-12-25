@@ -32,6 +32,7 @@ type sourceObservation struct {
 	UpstreamNewestAt string `json:"upstream_newest_at"`
 	UpstreamNewestID string `json:"upstream_newest_id"`
 	Detail           string `json:"detail"`
+	ReadError        string `json:"read_error"`
 	ObservedAt       string `json:"observed_at"`
 }
 
@@ -88,12 +89,14 @@ func sourceObservationDDL(schema, relation string) []string {
 	upstream_newest_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
 	upstream_newest_id text NOT NULL DEFAULT '',
 	detail text NOT NULL DEFAULT '',
+	read_error text NOT NULL DEFAULT '',
 	observed_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
 	pending_since timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
 	updated_at timestamptz NOT NULL DEFAULT '1970-01-01 00:00:00+00'::timestamptz,
 	sync_version bigint NOT NULL DEFAULT 0,
 	PRIMARY KEY (pipeline, scope)
 )`,
+		`ALTER TABLE ` + relation + ` ADD COLUMN IF NOT EXISTS read_error text NOT NULL DEFAULT ''`,
 	}
 }
 
@@ -131,18 +134,29 @@ func (s *sourceObservationStore) upsert(ctx context.Context, obs sourceObservati
 	// pending_since is the pipeline_health collector's: never set here.
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO `+s.relation+` AS o
-			(pipeline, scope, upstream_newest_at, upstream_newest_id, detail, observed_at, updated_at, sync_version)
-		VALUES ($1, $2, $3, $4, $5, $6, now(), $7)
+			(pipeline, scope, upstream_newest_at, upstream_newest_id, detail, read_error, observed_at, updated_at, sync_version)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, now(), $8)
 		ON CONFLICT (pipeline, scope) DO UPDATE SET
 			upstream_newest_at = EXCLUDED.upstream_newest_at,
 			upstream_newest_id = EXCLUDED.upstream_newest_id,
 			detail = EXCLUDED.detail,
+			read_error = EXCLUDED.read_error,
 			observed_at = EXCLUDED.observed_at,
 			updated_at = now(),
 			sync_version = EXCLUDED.sync_version
 		WHERE o.sync_version <= EXCLUDED.sync_version
-	`, obs.Pipeline, obs.Scope, newestAt, obs.UpstreamNewestID, obs.Detail, observedAt, observedAt.UnixMicro())
+	`, obs.Pipeline, obs.Scope, newestAt, obs.UpstreamNewestID, obs.Detail, obs.ReadError, observedAt, observedAt.UnixMicro())
 	return err
+}
+
+// observationText is a note cut to 500 bytes, never inside a character: a path
+// in it may hold any, and Postgres refuses half of one.
+func observationText(text string) string {
+	text = strings.TrimSpace(text)
+	if len(text) > 500 {
+		text = strings.ToValidUTF8(text[:500], "")
+	}
+	return text
 }
 
 // sourceObservationIngestService takes the same HMAC upload signature as the
@@ -190,10 +204,8 @@ func (svc *sourceObservationIngestService) handler() http.Handler {
 		obs.Pipeline = strings.TrimSpace(obs.Pipeline)
 		obs.Scope = strings.TrimSpace(obs.Scope)
 		obs.UpstreamNewestID = strings.TrimSpace(obs.UpstreamNewestID)
-		obs.Detail = strings.TrimSpace(obs.Detail)
-		if len(obs.Detail) > 500 {
-			obs.Detail = obs.Detail[:500]
-		}
+		obs.Detail = observationText(obs.Detail)
+		obs.ReadError = observationText(obs.ReadError)
 		if obs.Pipeline == "" || obs.Scope == "" {
 			http.Error(w, "pipeline and scope are required", http.StatusBadRequest)
 			return

@@ -13,7 +13,8 @@ Mac's own chat.db -- in ``ops.source_upstream_observations`` before it writes
 what it fetched. ``marts_ops.source_upstream_health`` then asks, per
 (pipeline, scope): has that item landed in ``base_*``? If not, how long has it
 existed upstream? A newest item missing past the source's tolerance is
-``late`` (``failing`` past six times it); an observation older than the
+``late`` (``failing`` past six times it); a look that could not read all of the
+source (``read_error``) is ``failing`` until one can; an observation older than the
 collector's own cadence allows is ``unknown``, because a detector that stopped
 looking is not evidence of health. On a laptop that shows no sign of being
 awake it is ``away`` instead (``LAPTOP_DEVICES``), and on a dev box Intelligence
@@ -681,7 +682,7 @@ def source_upstream_health_view_sql() -> str:
         branches.append(
             f"""
             SELECT o.pipeline, o.scope, o.upstream_newest_at, o.upstream_newest_id,
-                   o.detail, o.observed_at, o.pending_since,
+                   o.detail, o.read_error, o.observed_at, o.pending_since,
                    {check.pdw_newest_sql} AS pdw_newest_at,
                    {_seconds(check.tolerance)}::bigint AS tolerance_seconds,
                    {_observation_seconds_sql(check)}::bigint AS expected_observation_seconds,
@@ -713,6 +714,7 @@ def source_upstream_health_view_sql() -> str:
                 NULLIF(observed_at, {epoch}) AS observed_at,
                 NULLIF(pending_since, {epoch}) AS carried_pending_since,
                 NULLIF(detail, '') AS detail,
+                NULLIF(read_error, '') AS read_error,
                 tolerance_seconds, expected_observation_seconds, landed_slack_seconds, laptop,
                 grace_seconds, missing_days, explained_days, box.*
             FROM observed
@@ -742,8 +744,9 @@ def source_upstream_health_view_sql() -> str:
             SELECT
                 judged.*,
                 -- Landed: PDW's newest is at least the source's newest. A
-                -- source with nothing at all has nothing to land.
-                (upstream_newest_at IS NULL
+                -- source with nothing at all has nothing to land; one that
+                -- could not be read has not said that.
+                ((upstream_newest_at IS NULL AND read_error IS NULL)
                  OR COALESCE(pdw_newest_at >= upstream_newest_at
                         - make_interval(secs => landed_slack_seconds), false)) AS landed
             FROM judged
@@ -846,6 +849,10 @@ def source_upstream_health_view_sql() -> str:
                     -- Both ends are in PDW, so this needs no recent look at
                     -- the source and outranks a newest item that landed.
                     WHEN missing_days IS NOT NULL THEN 'failing'
+                    -- The newest item of the part that could be read says
+                    -- nothing about the rest, and the lid closing after a
+                    -- refusal does not lift it: only a look that reads all does.
+                    WHEN read_error IS NOT NULL THEN 'failing'
                     WHEN box_ended_at IS NOT NULL AND landed THEN
                         CASE WHEN observed_at >= box_written_until THEN 'ended' ELSE 'unknown' END
                     WHEN blind AND box_ended_at IS NULL
@@ -881,7 +888,7 @@ def source_upstream_health_view_sql() -> str:
             detail,
             -- Appended, so CREATE OR REPLACE keeps the columns above.
             CASE WHEN status = 'away' THEN observed_at END AS away_since,
-            NULLIF(concat_ws('; ', missing_days, CASE
+            NULLIF(concat_ws('; ', missing_days, 'could not be read: ' || read_error, CASE
                 WHEN status = 'ended' THEN
                     'dev box ' || box || ' was wiped at ' || {_utc_sql("box_ended_at")}
                     || ' and no longer exists; its last known item is in PDW'
@@ -942,8 +949,13 @@ def record_upstream_observation(
 
     The observation is evidence for a detector, so a failure to store it is a
     warning: the sync's own data must still land, and a missing observation
-    already reads ``unknown`` once it ages past the source's interval.
+    already reads ``unknown`` once it ages past the source's interval. A source
+    that names a newest item without a usable time was not read: storing that
+    would say it holds nothing.
     """
+    if upstream_newest_id and (upstream_newest_at is None or upstream_newest_at.timestamp() <= 0):
+        logger.warning("%s named a newest item for %s without its time; not observing it", pipeline, scope)
+        return
     try:
         warehouse.record_source_upstream_observation(
             pipeline=pipeline,

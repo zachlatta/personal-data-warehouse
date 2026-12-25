@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1211,5 +1212,23 @@ func TestPostsFallBackToUserTweetsWhenTheRepliesTimelineIs404(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("calls %v", api.calls)
+	}
+}
+
+// X can answer a refusal with an empty page: that is not "he has no posts".
+func TestAnEmptyFirstPageIsNotObserved(t *testing.T) {
+	api := &fakeAPI{pages: map[string]map[string]any{"UserTweetsAndReplies|": roundTrip(t, profileTimeline())}}
+	if _, err := (&x.Runner{
+		Account: myHandle, UserID: myID, API: api, Client: &recordingUploader{}, State: openState(t),
+		Logger: common.NewWriterLogger(io.Discard),
+		Observe: func(o ingestclient.SourceObservation) (map[string]any, error) {
+			t.Errorf("observed %+v", o)
+			return nil, nil
+		},
+	}).Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(api.calls, "UserTweetsAndReplies|") {
+		t.Fatalf("calls = %v", api.calls)
 	}
 }

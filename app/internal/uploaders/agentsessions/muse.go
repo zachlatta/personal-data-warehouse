@@ -41,9 +41,9 @@ var museChatSources = map[string]bool{
 	"runtime.chats":      true,
 }
 
-func discoverMuse(root string) []SessionFile {
+func discoverMuse(root string, failed func(error)) []SessionFile {
 	var files []SessionFile
-	walkJSONL(root, func(path, name string, info fs.FileInfo) {
+	walkJSONL(root, failed, func(path, name string, info fs.FileInfo) {
 		if filepath.Base(filepath.Dir(path)) != "sessions" {
 			return
 		}
@@ -186,7 +186,7 @@ type museManifestFile struct {
 // files share.
 func MuseManifest(agentsRoot string, cache MuseManifestCache) ([]MuseManifestEntry, error) {
 	files := map[string][]museManifestFile{}
-	walkJSONL(agentsRoot, func(path, name string, info fs.FileInfo) {
+	walkJSONL(agentsRoot, func(error) {}, func(path, name string, info fs.FileInfo) {
 		if filepath.Base(filepath.Dir(path)) != "sessions" {
 			return
 		}

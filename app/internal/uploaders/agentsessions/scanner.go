@@ -6,12 +6,14 @@
 package agentsessions
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/common"
 )
@@ -156,16 +158,35 @@ func lookup(getenv common.Getenv, name string) (string, bool) {
 
 // Discover lists every transcript under the configured roots, in a stable
 // order so batching is deterministic across runs.
-func Discover(dirs Dirs) []SessionFile {
+func Discover(dirs Dirs) []SessionFile { return discover(dirs, unread{}) }
+
+// unread is, per tool, the first of its transcripts or folders that is there
+// and could not be read.
+type unread map[string]error
+
+// note keeps tool's first failure. Something gone is not a failed read.
+func (u unread) note(tool string, err error) {
+	if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || u[tool] != nil {
+		return
+	}
+	u[tool] = err
+}
+
+func (u unread) noter(tool string) func(error) {
+	return func(err error) { u.note(tool, err) }
+}
+
+// discover is Discover, noting in missed what it could not list.
+func discover(dirs Dirs, missed unread) []SessionFile {
 	var files []SessionFile
-	files = append(files, discoverClaudeCode(dirs.ClaudeProjects)...)
-	files = append(files, discoverCodex(dirs.CodexSessions, dirs.CodexArchivedSessions)...)
-	files = append(files, discoverOpenClaw(dirs.OpenClawSessions)...)
-	files = append(files, discoverPi(dirs.PiSessions)...)
-	files = append(files, discoverMuseCode(dirs.MuseCodeSessions)...)
-	files = append(files, discoverArgon(dirs.ArgonSessions)...)
+	files = append(files, discoverClaudeCode(dirs.ClaudeProjects, missed.noter(ClaudeCodeTool))...)
+	files = append(files, discoverCodex(dirs.CodexSessions, dirs.CodexArchivedSessions, missed.noter(CodexTool))...)
+	files = append(files, discoverOpenClaw(dirs.OpenClawSessions, missed.noter(OpenClawTool))...)
+	files = append(files, discoverPi(dirs.PiSessions, missed.noter(PiTool))...)
+	files = append(files, discoverMuseCode(dirs.MuseCodeSessions, missed.noter(MuseCodeTool))...)
+	files = append(files, discoverArgon(dirs.ArgonSessions, missed.noter(ArgonTool))...)
 	files = append(files, discoverArgonRunExports(dirs.ArgonRunExports)...)
-	files = append(files, discoverMuse(dirs.MuseAgents)...)
+	files = append(files, discoverMuse(dirs.MuseAgents, missed.noter(MuseTool))...)
 	sort.Slice(files, func(i, j int) bool {
 		if files[i].Tool != files[j].Tool {
 			return files[i].Tool < files[j].Tool
@@ -175,25 +196,34 @@ func Discover(dirs Dirs) []SessionFile {
 	return files
 }
 
-func walkJSONL(root string, visit func(path, name string, info fs.FileInfo)) {
-	walkJSONLSkipping(root, nil, visit)
+func walkJSONL(root string, failed func(error), visit func(path, name string, info fs.FileInfo)) {
+	walkJSONLSkipping(root, nil, failed, visit)
 }
 
-func walkJSONLSkipping(root string, skipDir func(name string) bool, visit func(path, name string, info fs.FileInfo)) {
-	walkTranscripts(root, skipDir, []string{".jsonl"}, visit)
+func walkJSONLSkipping(root string, skipDir func(name string) bool, failed func(error), visit func(path, name string, info fs.FileInfo)) {
+	walkTranscripts(root, skipDir, []string{".jsonl"}, failed, visit)
 }
 
-func walkTranscripts(root string, skipDir func(name string) bool, suffixes []string, visit func(path, name string, info fs.FileInfo)) {
+// walkTranscripts visits every transcript under root and passes failed what it
+// could not list, including something that is no longer there.
+func walkTranscripts(root string, skipDir func(name string) bool, suffixes []string, failed func(error), visit func(path, name string, info fs.FileInfo)) {
 	if strings.TrimSpace(root) == "" {
 		return
 	}
 	root = common.ExpandUser(root)
 	info, err := os.Stat(root)
-	if err != nil || !info.IsDir() {
+	if err != nil {
+		failed(err)
+		return
+	}
+	if !info.IsDir() {
 		return
 	}
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			// A refused folder comes after its own visit; one skipDir names is
+			// never entered.
+			failed(err)
 			return nil
 		}
 		if d.IsDir() {
@@ -207,7 +237,11 @@ func walkTranscripts(root string, skipDir func(name string) bool, suffixes []str
 		}
 		// Symlinks and other non-regular entries are not transcripts.
 		fi, err := d.Info()
-		if err != nil || !fi.Mode().IsRegular() {
+		if err != nil {
+			failed(err)
+			return nil
+		}
+		if !fi.Mode().IsRegular() {
 			return nil
 		}
 		visit(path, d.Name(), fi)
@@ -224,10 +258,10 @@ func sessionFileWithInfo(tool, sessionID, path string, info fs.FileInfo) Session
 	}
 }
 
-func discoverClaudeCode(root string) []SessionFile {
+func discoverClaudeCode(root string, failed func(error)) []SessionFile {
 	var files []SessionFile
 	// tool-results holds spilled tool outputs (.txt), never session transcripts.
-	walkJSONLSkipping(root, func(name string) bool { return name == "tool-results" }, func(path, name string, info fs.FileInfo) {
+	walkJSONLSkipping(root, func(name string) bool { return name == "tool-results" }, failed, func(path, name string, info fs.FileInfo) {
 		// journal.jsonl is Claude Code's journal feature, not a session
 		// transcript; shipping it created a fake session_id='journal' session.
 		if name == "journal.jsonl" {
@@ -262,7 +296,7 @@ var codexRolloutDate = regexp.MustCompile(`^rollout-(\d{4})-(\d{2})-(\d{2})T`)
 // compressed or archived copy keeps its progress under the live path Codex
 // first wrote (sessions/YYYY/MM/DD/<name>.jsonl), so the offset shipped from
 // the live file carries over and nothing is shipped twice.
-func discoverCodex(sessionsRoot, archivedRoot string) []SessionFile {
+func discoverCodex(sessionsRoot, archivedRoot string, failed func(error)) []SessionFile {
 	if strings.TrimSpace(sessionsRoot) == "" {
 		return nil
 	}
@@ -295,8 +329,8 @@ func discoverCodex(sessionsRoot, archivedRoot string) []SessionFile {
 		byKey[file.key()] = file
 	}
 	suffixes := []string{".jsonl", codexCompressedSuffix}
-	walkTranscripts(sessionsRoot, nil, suffixes, visit)
-	walkTranscripts(archivedRoot, nil, suffixes, visit)
+	walkTranscripts(sessionsRoot, nil, suffixes, failed, visit)
+	walkTranscripts(archivedRoot, nil, suffixes, failed, visit)
 	files := make([]SessionFile, 0, len(order))
 	for _, key := range order {
 		files = append(files, byKey[key])
@@ -314,9 +348,9 @@ func codexLivePath(sessionsRoot, liveName string) string {
 	return filepath.Join(sessionsRoot, match[1], match[2], match[3], liveName)
 }
 
-func discoverOpenClaw(root string) []SessionFile {
+func discoverOpenClaw(root string, failed func(error)) []SessionFile {
 	var files []SessionFile
-	walkJSONL(root, func(path, name string, info fs.FileInfo) {
+	walkJSONL(root, failed, func(path, name string, info fs.FileInfo) {
 		if strings.HasSuffix(name, openClawSidecarSuffix) {
 			return
 		}
@@ -325,9 +359,9 @@ func discoverOpenClaw(root string) []SessionFile {
 	return files
 }
 
-func discoverPi(root string) []SessionFile {
+func discoverPi(root string, failed func(error)) []SessionFile {
 	var files []SessionFile
-	walkJSONL(root, func(path, name string, info fs.FileInfo) {
+	walkJSONL(root, failed, func(path, name string, info fs.FileInfo) {
 		files = append(files, sessionFileWithInfo(PiTool, PiSessionID(name), path, info))
 	})
 	return files

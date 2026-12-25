@@ -4,6 +4,7 @@ package applecontacts
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -63,6 +64,9 @@ type Store struct {
 func DiscoverStores(storePath string) ([]Store, error) {
 	path := common.ExpandUser(storePath)
 	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrPermission) {
+		return nil, &common.PermissionError{Path: path, Err: err}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("No Apple Contacts stores found under %s", path)
 	}
@@ -74,7 +78,12 @@ func DiscoverStores(storePath string) ([]Store, error) {
 		return []Store{{SourceID: sourceID, Path: path}}, nil
 	}
 	var candidates []string
-	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		// A refused account folder is not an account without contacts: its
+		// cards would be missing from the newest edit and read as deleted.
+		if errors.Is(err, os.ErrPermission) {
+			return &common.PermissionError{Path: p, Err: err}
+		}
 		if err != nil || d.IsDir() {
 			return nil
 		}
@@ -85,6 +94,9 @@ func DiscoverStores(storePath string) ([]Store, error) {
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
 	sort.Strings(candidates)
 	var stores []Store
 	for _, candidate := range candidates {

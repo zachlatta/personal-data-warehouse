@@ -159,8 +159,9 @@ func (r *Runner) Sync() (Summary, error) {
 			summary.Failed = append(summary.Failed, fmt.Sprintf("%s/%s: %v", profile.Browser, profile.Key, err))
 		}
 	}
-	ingestclient.Observe(r.Observe, r.Logger, "browser_history", r.Account+"/"+r.Device, run.newest.VisitedAt,
-		run.newestKey, fmt.Sprintf("History databases: the newest visit across %d profiles", len(profiles)), r.Now())
+	ingestclient.ObservePartial(r.Observe, r.Logger, "browser_history", r.Account+"/"+r.Device, run.newest.VisitedAt,
+		run.newestKey, fmt.Sprintf("History databases: the newest visit across %d profiles", len(profiles)),
+		strings.Join(summary.Failed, "; "), r.Now())
 	summary.VisitsUploaded = run.uploaded
 	summary.Searches = run.searches
 	summary.BatchesUploaded = run.batches
@@ -207,12 +208,14 @@ func (p *profileRun) sync(profile Profile, dir string) error {
 	// The newest visits have the highest ids; their times go through the same
 	// conversion as every uploaded visited_at, and a visit with no time (which
 	// never ships) is skipped by ScanVisits.
-	if recent, err := ScanVisits(db, profile.Engine, max(0, maxID-newestVisitWindow), newestVisitWindow); err == nil {
-		for _, visit := range recent {
-			if visit.VisitedAt.After(p.newest.VisitedAt) {
-				p.newest = visit
-				p.newestKey = fmt.Sprintf("%s/%s/%d", profile.Browser, profile.Key, visit.VisitID)
-			}
+	recent, err := ScanVisits(db, profile.Engine, max(0, maxID-newestVisitWindow), newestVisitWindow)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", profile.HistoryPath, err)
+	}
+	for _, visit := range recent {
+		if visit.VisitedAt.After(p.newest.VisitedAt) {
+			p.newest = visit
+			p.newestKey = fmt.Sprintf("%s/%s/%d", profile.Browser, profile.Key, visit.VisitID)
 		}
 	}
 	after := int64(0)

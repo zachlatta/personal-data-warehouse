@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,5 +122,56 @@ func TestAFailedObservationNeverFailsTheUpload(t *testing.T) {
 	summary, err := runner.Sync()
 	if err != nil || summary.BatchesUploaded != 1 {
 		t.Fatalf("summary = %+v, err = %v", summary, err)
+	}
+}
+
+// A transcript, or a folder of them, that is there and cannot be read may hold
+// the newest event, so the newest of the rest is reported as only that.
+func TestARefusedTranscriptOrFolderIsReportedWithTheNewestOfTheRest(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 file")
+	}
+	const session = "11111111-1111-1111-1111-111111111111"
+	for _, refused := range []string{"file", "folder", "everything", "nothing"} {
+		t.Run(refused, func(t *testing.T) {
+			root := t.TempDir()
+			hidden := filepath.Join(root, "proj")
+			os.MkdirAll(hidden, 0o755)
+			line := []byte(`{"timestamp":"2026-11-11T20:00:00Z"}` + "\n")
+			os.WriteFile(filepath.Join(root, session+".jsonl"), line, 0o644)
+			os.WriteFile(filepath.Join(hidden, "22222222-2222-2222-2222-222222222222.jsonl"), line, 0o644)
+			target := map[string]string{
+				"file": filepath.Join(hidden, "22222222-2222-2222-2222-222222222222.jsonl"), "folder": hidden, "everything": root,
+			}[refused]
+			if target != "" {
+				os.Chmod(target, 0)
+				t.Cleanup(func() { os.Chmod(target, 0o755) })
+			}
+			var observed []ingestclient.SourceObservation
+			runner := newRunner(t, root, &fakeUploads{}, nil)
+			runner.Observe = func(o ingestclient.SourceObservation) (map[string]any, error) {
+				observed = append(observed, o)
+				return nil, nil
+			}
+			if _, err := runner.Sync(); err != nil {
+				t.Fatal(err)
+			}
+			if len(observed) != 1 || observed[0].Pipeline != ClaudeCodeTool {
+				t.Fatalf("observed = %+v", observed)
+			}
+			got := observed[0]
+			if refused == "nothing" {
+				if got.ReadError != "" {
+					t.Fatalf("read error = %q", got.ReadError)
+				}
+				return
+			}
+			if !strings.Contains(got.ReadError, target) || !strings.Contains(got.ReadError, "permission denied") {
+				t.Fatalf("read error = %q, want it to name %s", got.ReadError, target)
+			}
+			if want := map[bool]string{true: "", false: session}[refused == "everything"]; got.NewestID != want {
+				t.Fatalf("newest = %q, want %q", got.NewestID, want)
+			}
+		})
 	}
 }

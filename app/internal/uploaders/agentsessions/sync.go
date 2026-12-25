@@ -264,8 +264,9 @@ func (r *Runner) Sync() (Summary, error) {
 			r.Logger.Warningf("Skipping the Argon run export root: %v", err)
 		}
 	}
-	files := Discover(r.Dirs)
-	r.observeNewest(files)
+	missed := unread{}
+	files := discover(r.Dirs, missed)
+	r.observeNewest(files, missed)
 	if !r.SkipUnchanged {
 		r.Logger.Infof("Discovered %d agent session transcript file(s)", len(files))
 	}

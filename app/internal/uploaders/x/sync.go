@@ -1132,6 +1132,12 @@ func (r *Runner) observeNewest(page Page) {
 			}
 		}
 	}
+	if newest.PostID == "" {
+		// X answers some refusals with an empty page. No observation, which
+		// ages to unknown, rather than a claim that he has no posts.
+		r.Logger.Warningf("X returned no post of his own on the first page of his timeline; not observing it")
+		return
+	}
 	ingestclient.Observe(r.Observe, r.Logger, "x", r.Account, newest.CreatedAt, newest.PostID,
 		"x.com UserTweetsAndReplies: the newest post of his own on the first page", r.Now())
 }

@@ -219,11 +219,21 @@ func TestSyncObservesThePhonesNewestUsageEvent(t *testing.T) {
 	// Nothing new: still a fresh look, naming the newest the phone reported.
 	r = runner(t, exp, &fakeUploader{}, statePath, now.Add(time.Minute))
 	r.Observe = observe
+	if _, err := r.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if len(observed) != 2 || observed[1].NewestAt != want || observed[1].ReadError != "" {
+		t.Fatalf("idle observation = %+v", observed)
+	}
+	// Without usage access Android answers with no event at all, not even the
+	// one at the cursor, and no error: that is not an idle phone.
+	r = runner(t, exp, &fakeUploader{}, statePath, now.Add(2*time.Minute))
+	r.Observe = observe
 	exp.events = nil
 	if _, err := r.Sync(); err != nil {
 		t.Fatal(err)
 	}
-	if len(observed) != 2 || observed[1].NewestAt != want {
-		t.Fatalf("idle observation = %+v", observed)
+	if len(observed) != 3 || observed[2].NewestAt != want || !strings.Contains(observed[2].ReadError, "usage access") {
+		t.Fatalf("refused observation = %+v", observed)
 	}
 }

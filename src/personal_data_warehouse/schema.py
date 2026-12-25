@@ -3174,6 +3174,9 @@ SOURCE_UPSTREAM_OBSERVATION_COLUMNS = (
     "upstream_newest_at",
     "upstream_newest_id",
     "detail",
+    # What part of the source could not be read at that look and what it needs
+    # (a browser folder macOS refuses). Empty when all of it was read.
+    "read_error",
     "observed_at",
     # The oldest upstream item PDW has not caught up with, carried by the
     # pipeline_health collector until PDW passes it (epoch when none). Writers

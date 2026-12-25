@@ -330,7 +330,7 @@ fetched:
 | source | upstream evidence | compared with |
 | --- | --- | --- |
 | `gmail` | `messages.list` first id + `messages.get(format=minimal)` `internalDate`, every reconcile pass (10 min) | `base_gmail.messages.internal_date` per account |
-| `google_calendar` | the top-level `updated` of the sync's own `events.list` response (present even on an empty incremental page; checked 2026-11-11), every run; when it is more than 10 s ahead of PDW's newest event, the newest event `events.list(updatedMin=<PDW's newest>)` lists, asked without the sync token (the stamp also moves with no event changing: 2026-11-27..29 it read two days ahead of a calendar PDW held in full); a calendar with no events at all, which still has a stamp, is recorded as nothing to land | `base_google_calendar.events.updated_at` per account/calendar |
+| `google_calendar` | the top-level `updated` of the sync's own `events.list` response (present even on an empty incremental page; checked 2026-11-11), every run; when it is more than 10 s ahead of PDW's newest event, instead the newest event `events.list(updatedMin=<PDW's newest>)` lists, asked without the sync token (the stamp also moves with no event changing: 2026-11-27..29 it read two days ahead of a calendar PDW held in full); a calendar with no events at all, which still has a stamp, is recorded as nothing to land | `base_google_calendar.events.updated_at` per account/calendar |
 | `google_drive` | `files.list(orderBy='modifiedTime desc', pageSize=1)` over the files the sync crawls, every run | `base_google_drive.files.modified_time`, plus that file by id (it may be excluded) |
 | `whatsapp` | the linked-device client's newest delivered message, every 5 min while connected | `base_whatsapp.messages.message_at` |
 | `apple_messages` | `pdw ingest apple-messages` posts the newest message in the chat.db snapshot it just read to `/ingest/source-observation` | `base_apple_messages.messages.message_at` |
@@ -368,6 +368,24 @@ is checked line by line against a golden file the Python TableSpec generates. Ea
 comparison is one indexed lookup. On 2026-11-11 the Calendar API's `updated` matched
 `max(updated_at)` exactly on both calendars and the Gmail API's newest message matched
 `max(internal_date)` to the second on both mailboxes.
+
+**A look that could not read all of the source is `failing`, whatever it did read.** A device
+uploader posts `read_error` (`ingestclient.ObservePartial`) with the newest item of the part it
+could read; `status_reason` then says what could not be read and what it needs, and
+`sla_detector_reason` repeats it. Before, a browser macOS refused left no newest visit, and "no
+newest item" reads as "nothing to land", so a source nobody could see read `ok`. The next look that
+reads everything clears it; silence, asleep or not, does not. Browser history, the agent session
+tools and Android screen time post it. A store that is read whole or not at all (Apple Messages,
+Notes, Contacts) posts nothing when refused and ages to `unknown`, `failing` beside its failed run.
+An empty answer that a refusal also gives (X's first page, MediaStore) is not posted either, and
+neither is a newest item without a time.
+
+**A calendar is observed once per sync, after the check and before the write.** The calendar's raw
+`updated` stamp is never stored while it is ahead of PDW: it used to be, for the length of one
+Google request, and a health read in that moment said `failing` over a calendar with nothing
+missing. The observation still comes before the events are written, so a sync that dies in between
+leaves the missing event on record. If the check itself fails, nothing is stored, the events are
+still written, and the run fails.
 
 **Newest against newest cannot see a hole behind a fresh row.** Where a second source
 witnesses the same days, a check also compares day by day over a bounded window
@@ -430,7 +448,8 @@ item is compared, so an older session that failed to upload does not show.
 
 Adding a source-side check for another source: record an observation from the collector
 (Python: `source_sla.record_upstream_observation`; a device uploader: `POST
-/ingest/source-observation` through `ingestclient.PostSourceObservation`), add an
+/ingest/source-observation` through `ingestclient.Observe`, or `ObservePartial` when part of the
+store can be refused while the rest is read), add an
 `UpstreamCheck`, and point the pipeline's `detector` at
 `SOURCE_UPSTREAM_HEALTH_VIEW`. Each exemption in `PIPELINES` already says which evidence
 that source would need.

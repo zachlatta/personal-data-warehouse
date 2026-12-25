@@ -787,11 +787,13 @@ func (c *Client) PostHeartbeat(h Heartbeat) (map[string]any, error) {
 // SourceObservation is what a device's own store says is its newest item
 // (contract C11). NewestAt is RFC 3339, or empty when the store holds nothing.
 type SourceObservation struct {
-	Pipeline   string
-	Scope      string
-	NewestAt   string
-	NewestID   string
-	Detail     string
+	Pipeline string
+	Scope    string
+	NewestAt string
+	NewestID string
+	Detail   string
+	// ReadError is what part of the store could not be read, or empty.
+	ReadError  string
 	ObservedAt string
 }
 
@@ -804,6 +806,7 @@ func (c *Client) PostSourceObservation(o SourceObservation) (map[string]any, err
 		"upstream_newest_at": o.NewestAt,
 		"upstream_newest_id": o.NewestID,
 		"detail":             o.Detail,
+		"read_error":         o.ReadError,
 		"observed_at":        o.ObservedAt,
 	})
 	if err != nil {
