@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 
@@ -449,3 +450,42 @@ def test_pg_textsearch_is_pinned_past_the_crash_unsafe_page_reuse() -> None:
     assert len(pins) == 1
     version = tuple(int(part) for part in pins[0].split("."))
     assert version >= (1, 4, 0), pins[0]
+
+
+def test_pg_textsearch_is_built_from_a_pinned_commit_with_the_read_ahead_checked() -> None:
+    """The image carries one patch to pg_textsearch. Production's database loads
+    that library into every backend, so the source must be pinned by commit and
+    the build itself must prove the patch changes no result."""
+
+    directory = Path(__file__).resolve().parents[1] / "docker" / "postgres-pgbackrest"
+    dockerfile = (directory / "Dockerfile").read_text(encoding="utf-8")
+    commits = re.findall(r"^ARG PG_TEXTSEARCH_COMMIT=([0-9a-f]{40})$", dockerfile, re.MULTILINE)
+    assert len(commits) == 1
+    build, final = dockerfile.split("\nFROM ${POSTGRES_IMAGE}\n")
+    for step in (
+        'test "$(git rev-parse HEAD)" = "${PG_TEXTSEARCH_COMMIT}"',
+        "git apply /tmp/pg_textsearch-heap-read-ahead.patch",
+        'CFLAGS="-O3 -DNDEBUG" make',
+        "bash /tmp/check-heap-read-ahead.sh",
+    ):
+        assert step in build, step
+    assert build.index("git apply /tmp") < build.index("make -j") < build.index("bash /tmp/check")
+    assert "COPY --from=pg-textsearch /out/ /" in final
+    assert "releases/download" not in dockerfile, "a release package would lack the patch"
+
+    patch = (directory / "pg_textsearch-heap-read-ahead.patch").read_text(encoding="utf-8")
+    assert '"pg_textsearch.heap_read_ahead"' in patch, "the switch that turns it off without a new image"
+    check = (directory / "check-heap-read-ahead.sh").read_text(encoding="utf-8")
+    for step in (
+        "run_case off",
+        "run_case on",
+        "after_rows off 120",
+        "after_rows on 120",
+        # An open scan that keeps pages pinned slows the scans after it.
+        'test "$ahead_pins" -le "$serial_pins"',
+        # Pages read too far ahead are evicted unused when many searches run.
+        'test "$ahead" -le "$((serial + share))"',
+        # Handing a page to an I/O worker costs more than copying a cached one.
+        'test "$cached" -le "$((serial + 8))"',
+    ):
+        assert step in check, step

@@ -8858,6 +8858,25 @@ def test_search_text_broad_candidates_score_a_bounded_prefix_of_huge_documents()
     assert f"left(t.search_text, {cap})" in broad
 
 
+def test_search_text_broad_candidates_are_scored_once_each(warehouse: PostgresWarehouse) -> None:
+    """Contract C6: scoring re-tokenizes the document, in one process.
+
+    Every later step reads the score several times: the guard, the floor's
+    rank, the order. As an inlined CTE each reading ran the operator again:
+    43 candidates took 1,058 ms on production 2026-12-23 with every page in
+    memory, against 331 ms scored once, for the same rows and scores.
+    """
+    _seed_exact_probe_messages(warehouse)
+    notices = _capture_nested_plans(warehouse)
+    try:
+        notices.clear()
+        assert warehouse._query("SELECT count(*) FROM @search_text('order', 5)")[0][0] > 0
+        plans = [n for n in notices if "broad_scored" in n.split("\nLimit", 1)[0] and "CTE Scan on broad_scored" in n]
+    finally:
+        _release_nested_plans(warehouse)
+    assert len(plans) == 1, "broad_scored must be computed on its own, not inlined into every use of the score"
+
+
 def test_search_text_broad_pool_ranks_by_scan_ordinal_not_a_per_row_rescore() -> None:
     """The pooled scan must not recompute the bm25 operator per pooled row.
 
@@ -8995,6 +9014,28 @@ def test_search_schema_signature_covers_the_broad_pool_constants() -> None:
         "SEARCH_TEXT_LOW_VOLUME_ADAPTERS_SQL",
     ):
         assert constant in signature_source, f"{constant} is missing from the search DDL signature"
+
+
+def test_rewording_an_exact_shard_changes_the_search_signature(monkeypatch) -> None:
+    # The scan has to repeat the index predicate word for word or the planner
+    # cannot use the shard. The function text comes from SearchTrigramShard, so
+    # a reworded predicate that kept the signature would leave the old function
+    # running beside rebuilt indexes it can no longer read.
+    import personal_data_warehouse.postgres as postgres_module
+
+    warehouse = object.__new__(postgres_module.PostgresWarehouse)
+    monkeypatch.setattr(warehouse, "pgvector_available", lambda: False, raising=False)
+    before = warehouse._search_schema_signature()
+    assert before == warehouse._search_schema_signature()
+    monkeypatch.setattr(
+        postgres_module.SearchTrigramShard, "predicate", lambda self, prefix: f"{prefix}adapter = 'reworded'"
+    )
+    reworded = warehouse._search_schema_signature()
+    assert reworded != before
+    monkeypatch.setattr(
+        postgres_module.SearchTrigramShard, "text", staticmethod(lambda prefix: f"lower({prefix}search_text)")
+    )
+    assert warehouse._search_schema_signature() not in (before, reworded)
 
 
 def test_search_hybrid_drops_its_previous_signature() -> None:
@@ -9505,12 +9546,14 @@ def test_search_text_exact_scan_is_one_shot_dynamic_sql_with_the_patterns_inline
     sql = _search_text_exact_sql()
     sql = sql[: sql.index("$fn$;")]
     assert sql.count("RETURN QUERY") == 1
-    assert sql.count("EXECUTE format($lit$") == 5
+    assert sql.count("EXECUTE format($lit$") == 4
 
     recent_at = sql.index("EXECUTE format($lit$")
     recent = sql[recent_at : sql.index("INTO matched", recent_at)]
-    probe_at = sql.index("EXECUTE format($lit$", recent_at + 1)
+    # The probe is one format()ted branch per trigram index, joined and run once.
+    probe_at = sql.index("EXECUTE (\n", recent_at + 1)
     probe = sql[probe_at : sql.index("INTO matched", probe_at)]
+    assert sql.count("string_agg(format($lit$") == 1
     source_walk_at = sql.index("EXECUTE format($lit$", probe_at + 1)
     source_walk = sql[source_walk_at : sql.index("INTO matched", source_walk_at)]
     priority_walk_at = sql.index("EXECUTE format($lit$", source_walk_at + 1)
@@ -9521,8 +9564,8 @@ def test_search_text_exact_scan_is_one_shot_dynamic_sql_with_the_patterns_inline
             sql.index("RETURN QUERY"),
         )
     ]
-    assert "$lit$, needle_regex, recent_slice_sql)" in recent
-    assert "$lit$, needle_regex, stage2_priority_literal)" in probe
+    assert "$lit$, needle_regex, recent_scope," in recent
+    assert "$lit$, needle_regex, scope.predicate, probe_text), ' UNION ALL ') || ' LIMIT $4) m'" in probe
     assert "$lit$, needle_regex, coalesce(scope_timeline_sources, '{}'::text[]))" in source_walk
     assert "$lit$, needle_regex)" in priority_walk
     assert scan.startswith("RETURN QUERY EXECUTE format($lit$")
@@ -9533,15 +9576,23 @@ def test_search_text_exact_scan_is_one_shot_dynamic_sql_with_the_patterns_inline
     priority_walk_template = priority_walk[: priority_walk.index("$lit$, needle_regex")]
     template = scan[: scan.index("$lit$, needle")]
 
-    assert sql.count(f"{SEARCH_TEXT_EXACT_RECENT_ROWS}") == 5
-    assert "FROM (%2$s) t" in recent_template
-    assert "OFFSET 0" in recent_template
-    assert "r.search_text ~* %1$L" in recent_template
-    assert "t.search_text ~* %1$L" in probe_template
+    # Five slice bounds, and the test that the slice is full.
+    assert sql.count(f"{SEARCH_TEXT_EXACT_RECENT_ROWS}") == 6
+    assert "WHERE %2$s" in recent_template
+    assert "t.occurred_at %3$s $7" in recent_template
+    # The regex as a function: as ~* the trigram index could answer this
+    # stage, and then it would not be the recent rows any more.
+    assert "pg_catalog.texticregexeq(t.search_text, %1$L)" in recent_template
+    assert "~*" not in recent_template
+    assert "WHERE %3$s ~* %1$L" in probe_template
+    # The column itself for the whole index, the shards' own expression for a shard.
+    assert "probe_text text := 't.search_text';" in sql
+    assert "probe_text := $p$NULLIF(t.search_text, '')$p$;" in sql
     assert "t.source = s.source" in source_walk_template
     assert "t.search_text ~* %1$L" in source_walk_template
     assert "t.priority = p.priority" in priority_walk_template
     assert "t.search_text ~* %1$L" in priority_walk_template
+    assert " LIMIT $4) m'" in probe and "LIMIT" not in probe_template, "one cap over every branch"
     assert "ORDER BY" not in probe_template, (
         "ordered by time, the probe is the newest-first walk it exists to avoid"
     )
@@ -9549,7 +9600,10 @@ def test_search_text_exact_scan_is_one_shot_dynamic_sql_with_the_patterns_inline
         f"USING sources, since, priorities, {SEARCH_TEXT_EXACT_PROBE_CAP + 1}, matched, scope_adapters;"
         in sql
     )
-    assert sql.count("USING sources, since, priorities, per_source, matched, scope_adapters;") == 4
+    assert sql.count("USING sources, since, priorities, per_source, matched, scope_adapters;") == 3
+    assert (
+        sql.count("USING sources, since, priorities, per_source, matched, scope_adapters, recent_cutoff;") == 1
+    )
     assert "WHERE %4$s" in template
     # The final query keeps %1$L-%3$L as the plain unescaped needles so
     # position() windows the preview around the match even on metacharacter needles.
@@ -9570,7 +9624,8 @@ def test_search_text_exact_scan_is_one_shot_dynamic_sql_with_the_patterns_inline
         assert "($6 IS NULL OR (t.adapter || '') = ANY ($6))" in template_text
         assert "($2 IS NULL OR t.occurred_at >= $2)" in template_text
         assert "($3 IS NULL OR t.priority::text = ANY ($3))" in template_text
-        assert "LIMIT $4" in template_text
+        # The probe is one branch per index and is capped once, over them all.
+        assert template_text is probe_template or "LIMIT $4" in template_text
         assert "%" not in _without_format_codes(template_text), (
             "format() would misread any other percent sign in the template"
         )
@@ -10108,6 +10163,251 @@ def test_search_text_exact_returns_the_newest_matches_from_every_stage(
         ("muse-shared-7741",),
     ) == [("muse_file:mf-newest",)]
     assert warehouse._query("SELECT count(*) FROM @search_text_exact(%s, 10)", ("qzvxk-no-match",)) == [(0,)]
+
+
+def _exact_trgm_shards():
+    import personal_data_warehouse.postgres as postgres_module
+
+    return postgres_module.SEARCH_TEXT_EXACT_TRGM_SHARDS
+
+
+def test_the_exact_trigram_shards_hold_every_event_exactly_once(warehouse: PostgresWarehouse) -> None:
+    """A row in no shard is a literal match exact search silently loses.
+
+    The adapters are the two that get shards of their own, one that does not,
+    and one no registry knows: the last shard is everything else, so a new
+    adapter needs no index rebuild.
+    """
+    shards = _exact_trgm_shards()
+    matches = " + ".join(f"({shard.predicate('e.')})::int" for shard in shards)
+    rows = warehouse._query(
+        f"SELECT e.adapter, min({matches}), max({matches}) "
+        "FROM (SELECT a.adapter, 'evt-' || g AS event_id FROM generate_series(1, 2000) AS g, "
+        "unnest(ARRAY['slack_message', 'gmail_email', 'drive_file', 'an_adapter_added_later']) AS a(adapter)) AS e "
+        "GROUP BY 1"
+    )
+    assert len(rows) == 4 and all((low, high) == (1, 1) for _, low, high in rows), rows
+    # Every shard is a real index on exactly the predicate the scan repeats.
+    import personal_data_warehouse.postgres as postgres_module
+
+    specs = {spec.name: spec.sql for spec in postgres_module.POSTGRES_INDEXES}
+    for shard in shards:
+        assert specs[shard.index_name].endswith(f"WHERE {shard.predicate('')}")
+        assert f"gin (({shard.text('')}) public.gin_trgm_ops)" in specs[shard.index_name]
+        assert "CREATE INDEX CONCURRENTLY IF NOT EXISTS" in specs[shard.index_name]
+
+
+def test_the_planner_sizes_every_exact_shard_like_a_large_scan(warehouse: PostgresWarehouse) -> None:
+    """PostgreSQL picks a scan's workers from the rows it expects.
+
+    With `adapter = 'gmail_email'` in the predicate it expected a handful, so a
+    Gmail-only search over 1.7M synthetic rows lost its parallel plan and one
+    process rechecked 30,000 documents: 1.9 s warm, against 0.9 s on the whole
+    index. The predicate is therefore one expression the planner cannot
+    estimate, for which it assumes a third of the table.
+    """
+    warehouse.ensure_timeline_tables()
+    warehouse._command(
+        """
+        INSERT INTO @timeline_events (adapter, event_id, source, kind, occurred_at, source_table,
+                                     search_text, actor, title, snippet, context)
+        SELECT CASE WHEN g % 100 = 0 THEN 'gmail_email' WHEN g % 100 = 1 THEN 'drive_file'
+                    ELSE 'slack_message' END,
+               'sized-' || g, 's', 'filler', timestamptz '2020-01-01', 'filler', 'filler', 'x', 't', 's', 'c'
+        FROM generate_series(1, 6000) AS g
+        """
+    )
+    warehouse._command("ANALYZE @timeline_events")
+    for shard in _exact_trgm_shards():
+        plan = warehouse._query(
+            f"EXPLAIN (FORMAT JSON) SELECT * FROM @timeline_events t WHERE {shard.predicate('t.')}"
+        )[0][0]
+        assert 1500 <= plan[0]["Plan"]["Plan Rows"] <= 2500, (shard.index_name, plan)
+
+
+def _exact_probe_plan(warehouse: PostgresWarehouse, call: str, params: tuple) -> str:
+    """The plan of the trigram probe one search_text_exact() call ran."""
+    notices = _capture_nested_plans(warehouse)
+    try:
+        notices.clear()
+        warehouse._query(call, params)
+        return "".join(n for n in notices if "SELECT array_agg(m.ctid) FROM (" in n and "Bitmap Index Scan" in n)
+    finally:
+        _release_nested_plans(warehouse)
+
+
+def test_search_text_exact_probes_only_the_shards_its_scope_can_match(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """Contract C6: one 14 GB trigram index is read by one process.
+
+    Measured on production 2026-12-23: a cold two-word needle spent 2-5 s of a
+    5-8.5 s exact search in that single serial index scan while eight planned
+    workers waited. The shards are scanned side by side, and a source scope
+    skips the shards that cannot hold it.
+    """
+    _seed_exact_probe_messages(warehouse)
+    names = {shard.index_name for shard in _exact_trgm_shards()}
+    slack = {name for name in names if "_slack" in name}
+    gmail = {name for name in names if "_gmail" in name}
+    assert slack and gmail and names - slack - gmail
+    # Enough rows that reading a whole adapter or tier through a btree index is
+    # not the cheaper plan, as it is for the handful seeded above.
+    warehouse._command(
+        """
+        INSERT INTO @timeline_events (adapter, event_id, source, kind, occurred_at, source_table,
+                                     search_text, priority, actor, title, snippet, context)
+        SELECT a.adapter, a.adapter || '-filler-' || g, a.source, 'filler', timestamptz '2020-01-01',
+               'filler', 'filler row ' || g,
+               (ARRAY['direct', 'noise', 'background'])[1 + g % 3]::@timeline_priority,
+               'x', 't', 's', 'c'
+        FROM generate_series(1, 6000) AS g,
+             (VALUES ('slack_message', 'slack'), ('gmail_email', 'gmail'), ('drive_file', 'google_drive'))
+                 AS a(adapter, source)
+        """
+    )
+    warehouse._command("VACUUM ANALYZE @timeline_events")
+
+    def used(extra: str = "", needle: str = "qzvxk-no-match") -> set[str]:
+        plan = _exact_probe_plan(
+            warehouse, f"SELECT count(*) FROM @search_text_exact(%s, 10{extra})", (needle,)
+        )
+        assert '_trgm_' in plan, plan
+        # The shard already holds only its adapter, so reading that adapter
+        # through the primary key as well would add a scan and drop no row.
+        assert "BitmapAnd" not in plan and "_pkey" not in plan, plan
+        return {name for name in names if name in plan}
+
+    assert used() == names
+    assert used(", sources => ARRAY['slack']") == slack
+    assert used(", sources => ARRAY['gmail']") == gmail
+    assert used(", sources => ARRAY['google_drive']") == names - slack - gmail
+    assert used(", sources => ARRAY['gmail', 'imessage']") == names - slack
+    # A word in every row, where the whole index does get combined with the
+    # primary key (production's planner, 2026-12-23).
+    assert used(needle="filler row") == names
+    # A tier scope keeps its own small partial index.
+    assert used(", priorities => ARRAY['self']") == set()
+
+
+def test_rows_just_written_do_not_send_the_exact_probe_to_the_whole_index(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """A GIN index keeps new rows in a pending list, and the planner charges for it.
+
+    Under the probe's operator cost every waiting page adds about 51 to a scan's
+    cost, and nothing else sets a shard far apart from the whole index. So a
+    shard with a longer list than the whole index lost its branch to it, and one
+    search read the whole index up to six times (found 2026-12-24).
+    """
+    _seed_exact_probe_messages(warehouse)
+    warehouse._command("VACUUM ANALYZE @timeline_events")
+    # About 2 MB for each shard's list, under the 4 MB at which a write empties it.
+    warehouse._command(
+        """
+        INSERT INTO @timeline_events (adapter, event_id, source, kind, occurred_at, source_table,
+                                     search_text, actor, title, snippet, context)
+        SELECT a.adapter, a.adapter || '-new-' || g, a.source, 'filler', timestamptz '2020-01-01',
+               'filler', (SELECT string_agg(md5(g || '-' || i), ' ') FROM generate_series(1, 12) AS i),
+               'x', 't', 's', 'c'
+        FROM (VALUES ('slack_message', 'slack', 1200), ('gmail_email', 'gmail', 800),
+                     ('drive_file', 'google_drive', 400)) AS a(adapter, source, n),
+             generate_series(1, a.n) AS g
+        """
+    )
+    warehouse._query(
+        "SELECT gin_clean_pending_list(to_regclass('timeline.timeline_events_search_text_trgm_idx'))"
+    )
+    plan = _exact_probe_plan(
+        warehouse, "SELECT count(*) FROM @search_text_exact(%s, 10)", ("qzvxk-no-match",)
+    )
+    assert "timeline_events_search_text_trgm_idx" not in plan, plan
+    assert all(shard.index_name in plan for shard in _exact_trgm_shards()), plan
+
+
+def test_search_text_exact_reads_the_whole_index_until_every_shard_is_valid(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """The shards are CONCURRENTLY builds a deploy may not have finished.
+
+    A scan of the shards that do exist would drop the rest of the corpus
+    without a word, so one missing or invalid shard keeps the whole index.
+    """
+    _seed_exact_probe_messages(warehouse)
+    needle = ("112-4417092-3305861",)
+    call = "SELECT ref FROM @search_text_exact(%s, 10)"
+    expected = warehouse._query(call, needle)
+    assert len(expected) == 4
+    broken = next(s.index_name for s in _exact_trgm_shards() if "_slack" in s.index_name)
+    warehouse._command(
+        "UPDATE pg_index SET indisvalid = false WHERE indexrelid = to_regclass(%s)",
+        (f"{warehouse.physical_schema_name('timeline')}.{broken}",),
+    )
+    try:
+        plan = _exact_probe_plan(warehouse, call, ("qzvxk-no-match",))
+        assert "timeline_events_search_text_trgm_idx" in plan, plan
+        assert not any(shard.index_name in plan for shard in _exact_trgm_shards()), plan
+        assert warehouse._query(call, needle) == expected
+    finally:
+        warehouse._command(
+            "UPDATE pg_index SET indisvalid = true WHERE indexrelid = to_regclass(%s)",
+            (f"{warehouse.physical_schema_name('timeline')}.{broken}",),
+        )
+
+
+def test_search_text_exact_reads_the_recent_rows_by_bitmap_not_one_at_a_time(
+    warehouse: PostgresWarehouse,
+) -> None:
+    """Contract C6: PostgreSQL reads ahead for a bitmap heap scan, never for an index walk.
+
+    The newest 5,000 rows of a scope were one chain of up to ~1,800 random
+    reads: 0.8-1.6 s cold on production 2026-12-23, before the probe began.
+    """
+    _seed_exact_probe_messages(warehouse)
+    for extra in ("", ", sources => ARRAY['slack']", ", priorities => ARRAY['cc']"):
+        notices = _capture_nested_plans(warehouse)
+        try:
+            notices.clear()
+            warehouse._query(f"SELECT count(*) FROM @search_text_exact(%s, 10{extra})", ("qzvxk-no-match",))
+            recent = [n for n in notices if "SELECT array_agg(w.ctid) FROM (" in n]
+        finally:
+            _release_nested_plans(warehouse)
+        assert recent, (extra, notices)
+        assert all("Bitmap Heap Scan" in n and "_trgm_" not in n for n in recent), (extra, recent)
+
+
+def test_search_text_exact_recent_rows_survive_a_crowd_at_the_cutoff_time(
+    warehouse: PostgresWarehouse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Many rows at one timestamp (a batch import) straddle the recent-rows cutoff.
+
+    The cutoff row's own timestamp is left out when the slice is full, so a
+    crowd there is neither half read nor read whole, and the answer is still
+    the newest matches.
+    """
+    import personal_data_warehouse.postgres as postgres_module
+
+    monkeypatch.setattr(postgres_module, "SEARCH_TEXT_EXACT_RECENT_ROWS", 10)
+    _seed_exact_probe_messages(warehouse)
+    warehouse._command(
+        """
+        INSERT INTO @timeline_events (adapter, event_id, source, kind, occurred_at, source_table,
+                                     search_text, priority, actor, title, snippet, context)
+        SELECT 'photo', 'crowd-' || g, 'apple_photos', 'photo',
+               CASE WHEN g <= 3 THEN timestamptz '2026-06-02' + make_interval(secs => g)
+                    ELSE timestamptz '2026-06-01' END,
+               'photos', 'crowd-needle-88 row ' || g, 'self', 'me', 't', 's', 'c'
+        FROM generate_series(1, 200) AS g
+        """
+    )
+    warehouse._command("DELETE FROM @search_schema_state")
+    warehouse._ensure_search_views_if_possible()
+    for extra in ("", ", sources => ARRAY['photo']", ", priorities => ARRAY['self']"):
+        top = warehouse._query(f"SELECT ref FROM @search_text_exact(%s, 3{extra})", ("crowd-needle-88",))
+        assert top == [("photo:crowd-3",), ("photo:crowd-2",), ("photo:crowd-1",)], extra
+        assert warehouse._query(
+            f"SELECT count(*), count(DISTINCT ref) FROM @search_text_exact(%s, 50{extra})", ("crowd-needle-88",)
+        ) == [(50, 50)], extra
 
 
 def test_search_text_exact_restores_the_probe_planner_settings(

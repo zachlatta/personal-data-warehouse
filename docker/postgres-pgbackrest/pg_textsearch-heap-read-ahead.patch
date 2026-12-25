@@ -1,0 +1,302 @@
+diff --git a/src/access/am.h b/src/access/am.h
+index f8b5f2c..519acd0 100644
+--- a/src/access/am.h
++++ b/src/access/am.h
+@@ -49,6 +49,15 @@ typedef struct TpScanOpaqueData
+ 
+ 	/* CTIDs already emitted; used across limit-doubling re-execs. */
+ 	struct HTAB *returned_ctids;
++
++	/*
++	 * Heap read-ahead, in batches: the heap pages of result_ctids before
++	 * heap_ready_pos have been read, the last heap_batch of them together.
++	 */
++	int	 heap_ready_pos;
++	int	 heap_batch;
++	int	 heap_probe_pos; /* time a few reads again from here */
++	bool heap_cached;	 /* they were too quick to come from disk */
+ } TpScanOpaqueData;
+ 
+ typedef TpScanOpaqueData *TpScanOpaque;
+diff --git a/src/access/scan.c b/src/access/scan.c
+index 04654a2..8549ddc 100644
+--- a/src/access/scan.c
++++ b/src/access/scan.c
+@@ -11,9 +11,14 @@
+ #include <access/sdir.h>
+ #include <access/table.h>
+ #include <catalog/namespace.h>
++#include <catalog/pg_am.h>
++#include <executor/instrument.h>
+ #include <fmgr.h>
+ #include <pgstat.h>
+ #include <storage/bufmgr.h>
++#if PG_VERSION_NUM >= 180000
++#include <storage/read_stream.h>
++#endif
+ #include <utils/builtins.h>
+ #include <utils/hsearch.h>
+ #include <utils/lsyscache.h>
+@@ -114,6 +119,161 @@ tp_returned_ctids_reset(TpScanOpaque so)
+ 	}
+ }
+ 
++/*
++ * Heap read-ahead.
++ *
++ * An ordered index scan fetches the heap row of every CTID it is handed, one
++ * at a time, and PostgreSQL does not prefetch heap pages for a plain index
++ * scan.  BM25 results are scattered over the heap, so on a cold cache a scan
++ * for k rows was one chain of k random reads.  This access method already
++ * holds the whole ordered result, so it reads those pages itself, a batch of
++ * results at a time, through a read stream: asynchronous, at most
++ * effective_io_concurrency in flight.  The first batch is small and each one
++ * doubles, so a scan stopped early has read few pages it did not need.
++ *
++ * Each batch gets its own stream and is read to its end, so nothing is pinned
++ * between two rows.  A scan that stopped at its LIMIT stays open until its
++ * query ends; a stream left open there keeps its look-ahead pinned, and the
++ * next scan of the same query, short of pins, reads one page at a time.  Pages
++ * read ahead can be evicted before the executor gets to them, so a batch is
++ * never larger than this backend's share of shared buffers.
++ *
++ * It pays only for pages that come from disk.  One that the operating system
++ * has cached is quicker to copy here than to hand to an I/O worker, all the
++ * more when many searches keep the CPUs busy.  So every few hundred results a
++ * scan reads a few pages the ordinary way and times them, and leaves the
++ * reading to the executor for as long as they are that quick.
++ *
++ * Only the buffer cache is affected.  The executor still fetches every row,
++ * checks its visibility, and sees the same CTIDs in the same order.
++ */
++#define TP_HEAP_BATCH_MIN 16
++#define TP_HEAP_BATCH_MAX 1024
++#define TP_HEAP_PROBE_RESULTS 8
++#define TP_HEAP_PROBE_INTERVAL 512
++
++#if PG_VERSION_NUM >= 180000
++typedef struct TpHeapBatch
++{
++	ItemPointer next;
++	ItemPointer end;
++	BlockNumber last_block;
++} TpHeapBatch;
++
++static BlockNumber
++tp_heap_batch_next_block(
++		ReadStream *stream, void *callback_private_data, void *per_buffer_data)
++{
++	TpHeapBatch *batch = (TpHeapBatch *)callback_private_data;
++
++	(void)stream;
++	(void)per_buffer_data;
++
++	while (batch->next < batch->end)
++	{
++		BlockNumber block = BlockIdGetBlockNumber(&batch->next->ip_blkid);
++
++		batch->next++;
++		if (block == InvalidBlockNumber || block == batch->last_block)
++			continue;
++
++		batch->last_block = block;
++		return block;
++	}
++
++	return InvalidBlockNumber;
++}
++#endif
++
++#if PG_VERSION_NUM >= 180000
++/*
++ * Read the pages of the batch's first few results one at a time, as the
++ * executor would, and note whether they were too quick to come from disk.
++ */
++static void
++tp_heap_probe(TpScanOpaque so, Relation heap, TpHeapBatch *batch)
++{
++	ItemPointer	end	 = batch->end;
++	int64		read = pgBufferUsage.shared_blks_read;
++	BlockNumber block;
++	instr_time	start;
++	instr_time	elapsed;
++
++	INSTR_TIME_SET_CURRENT(start);
++	batch->end = Min(end, batch->next + TP_HEAP_PROBE_RESULTS);
++	while ((block = tp_heap_batch_next_block(NULL, batch, NULL)) !=
++		   InvalidBlockNumber)
++		ReleaseBuffer(ReadBuffer(heap, block));
++	batch->end = end;
++	INSTR_TIME_SET_CURRENT(elapsed);
++	INSTR_TIME_SUBTRACT(elapsed, start);
++
++	/* Pages in shared buffers say nothing about where the others are. */
++	read = pgBufferUsage.shared_blks_read - read;
++	so->heap_cached = read > 0 && INSTR_TIME_GET_MICROSEC(elapsed) / read <
++										  tp_heap_read_ahead_min_latency;
++}
++#endif
++
++/* Make sure the heap page of result number pos has been read. */
++static void
++tp_heap_read_ahead_to(IndexScanDesc scan, int pos)
++{
++#if PG_VERSION_NUM >= 180000
++	TpScanOpaque so	  = (TpScanOpaque)scan->opaque;
++	Relation	 heap = scan->heapRelation;
++	TpHeapBatch	 batch;
++	ReadStream	*stream;
++	Buffer		 buffer;
++
++	if (pos < so->heap_ready_pos || !tp_heap_read_ahead ||
++		so->result_count - pos < 2 || heap == NULL ||
++		heap->rd_rel->relam != HEAP_TABLE_AM_OID)
++		return;
++
++	so->heap_batch = so->heap_batch == 0
++							 ? TP_HEAP_BATCH_MIN
++							 : Min(so->heap_batch * 2, TP_HEAP_BATCH_MAX);
++	so->heap_batch = Min(so->heap_batch, Max((int)GetPinLimit(), 1));
++	so->heap_ready_pos = pos + Min(so->heap_batch, so->result_count - pos);
++
++	batch.next		 = so->result_ctids + pos;
++	batch.end		 = so->result_ctids + so->heap_ready_pos;
++	batch.last_block = InvalidBlockNumber;
++
++	/* While reads are quick the probe is free: the executor needs the pages. */
++	if (tp_heap_read_ahead_min_latency > 0 &&
++		(so->heap_cached || pos >= so->heap_probe_pos))
++	{
++		tp_heap_probe(so, heap, &batch);
++		so->heap_probe_pos = pos + TP_HEAP_PROBE_INTERVAL;
++		if (so->heap_cached)
++		{
++			so->heap_ready_pos = Min(so->heap_ready_pos, so->heap_probe_pos);
++			return;
++		}
++	}
++
++	stream = read_stream_begin_relation(
++			READ_STREAM_FULL,
++			NULL,
++			heap,
++			MAIN_FORKNUM,
++			tp_heap_batch_next_block,
++			&batch,
++			0);
++
++	/* The executor pins the page itself when it fetches the row. */
++	while (BufferIsValid(buffer = read_stream_next_buffer(stream, NULL)))
++		ReleaseBuffer(buffer);
++
++	read_stream_end(stream);
++#else
++	(void)scan;
++	(void)pos;
++#endif
++}
++
+ /*
+  * Clean up any previous scan results in the scan opaque structure
+  */
+@@ -125,6 +285,12 @@ tp_rescan_cleanup_results(TpScanOpaque so)
+ 
+ 	Assert(so->scan_context != NULL);
+ 
++	/* The next scan reads ahead from its first result, a little at first */
++	so->heap_ready_pos = 0;
++	so->heap_batch	   = 0;
++	so->heap_probe_pos = 0;
++	so->heap_cached	   = false;
++
+ 	/* Clean up result CTIDs */
+ 	if (so->result_ctids)
+ 	{
+@@ -426,6 +592,10 @@ tp_execute_scoring_query(IndexScanDesc scan)
+ 
+ 	Assert(so->scan_context != NULL);
+ 
++	/* New positions; the scan goes on, so its batches stay large */
++	so->heap_ready_pos = 0;
++	so->heap_probe_pos = 0;
++
+ 	/* Clean up previous results */
+ 	if (so->result_ctids || so->result_scores)
+ 	{
+@@ -650,6 +820,8 @@ tp_gettuple(IndexScanDesc scan, ScanDirection dir)
+ 		break;
+ 	}
+ 
++	tp_heap_read_ahead_to(scan, so->current_pos);
++
+ 	scan->xs_heaptid		= so->result_ctids[so->current_pos];
+ 	scan->xs_recheck		= so->boolean_recheck;
+ 	scan->xs_recheckorderby = false;
+diff --git a/src/constants.h b/src/constants.h
+index 32ea50a..0e3bb3a 100644
+--- a/src/constants.h
++++ b/src/constants.h
+@@ -234,6 +234,8 @@ extern int tp_tranche_id(int fixed_tranche_id);
+  * access/reloptions.h
+  */
+ extern bool	  tp_log_scores;
++extern bool	  tp_heap_read_ahead;
++extern int	  tp_heap_read_ahead_min_latency;
+ extern bool	  tp_allow_rls;
+ extern int	  tp_bulk_load_threshold;
+ extern int	  tp_memtable_pages_threshold;
+diff --git a/src/mod.c b/src/mod.c
+index 9adb9f1..1cb6c2c 100644
+--- a/src/mod.c
++++ b/src/mod.c
+@@ -88,6 +88,12 @@ static char *tp_library_version = NULL;
+ /* Global variable for score logging */
+ bool tp_log_scores = false;
+ 
++/* Read the heap pages of a BM25 scan's results ahead of the executor. */
++bool tp_heap_read_ahead = true;
++
++/* ... when reading one page takes at least this many microseconds. */
++int tp_heap_read_ahead_min_latency = 50;
++
+ /* Global variable for BMW stats logging - declared in query/score.c */
+ bool tp_log_bmw_stats = false;
+ 
+@@ -623,6 +629,37 @@ _PG_init(void)
+ 			NULL,
+ 			NULL);
+ 
++	DefineCustomBoolVariable(
++			"pg_textsearch.heap_read_ahead",
++			"Read the heap pages of BM25 results ahead of the executor.",
++			"A BM25 scan knows its ordered results before it returns the "
++			"first. When enabled, their heap pages are read asynchronously, up "
++			"to effective_io_concurrency at a time, instead of one by one. "
++			"Results and their order are the same either way.",
++			&tp_heap_read_ahead,
++			true,
++			PGC_USERSET,
++			0,
++			NULL,
++			NULL,
++			NULL);
++
++	DefineCustomIntVariable(
++			"pg_textsearch.heap_read_ahead_min_latency",
++			"Read ahead only while one heap page takes this many microseconds.",
++			"A scan times a few of its own reads. Quicker ones come from the "
++			"operating system's cache, where handing a page to an I/O worker "
++			"costs more than reading it. 0 reads ahead always.",
++			&tp_heap_read_ahead_min_latency,
++			50,
++			0,
++			INT_MAX,
++			PGC_USERSET,
++			0,
++			NULL,
++			NULL,
++			NULL);
++
+ 	DefineCustomBoolVariable(
+ 			"pg_textsearch.compress_segments",
+ 			"Enable compression for new segment blocks",
