@@ -2,12 +2,12 @@
 
 Development practices:
 
-* **Develop on `mew-dev`** (Ubuntu VM on mew, `ssh mew-dev`, Paseo host `mew-dev`), in
-  `~/dev/zachlatta/personal-data-warehouse` there; its `.env` is the dev env file. Since
+* **Code work and tests run on any machine** set up by `.intelligence/environment.yaml`. Only work
+  with live settings (syncs, logins, API keys, production Dagster) needs the dev host's `.env`. Since
   2026-10-24 porygon has no checkout and no Paseo project for this repo: it only runs the
-  macOS device jobs from `~/.local/share/personal-data-warehouse` (wrappers plus an uploader
+  macOS device jobs from `~/.local/share/personal-data-warehouse` (wrappers and
   `.env`, no git), refreshed with `bin/sync-mac-device-runtime porygon` after a wrapper or
-  plist change ([docs/agents/local-uploaders.md](docs/agents/local-uploaders.md)). Never clone
+  plist change ([local-uploaders.md](docs/agents/local-uploaders.md)). Never clone
   this repo on porygon again. Work that needs macOS (the iOS simulator, Apple data sources)
   goes over SSH from mew-dev.
 * We use TDD for this repo and follow good code practices
