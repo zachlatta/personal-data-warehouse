@@ -41,6 +41,8 @@ class CalendarSyncSummary:
     recurring_changes_seen: bool = False
     #: The calendar's own top-level ``updated`` from the first events.list page.
     calendar_updated_at: datetime | None = None
+    #: Events Google modified after PDW's newest, listed before this sync wrote.
+    events_ahead: tuple[Mapping[str, Any], ...] = ()
     #: Why this run replaced an incremental sync with a full resync, if it did.
     resync_reason: str = ""
 
@@ -183,16 +185,7 @@ class CalendarSyncRunner:
                 account=account, calendar_id=calendar_id, service=service, state=state, reason=reason
             )
 
-        # Only an event modified by the time the token's response was stamped
-        # is one the token should have returned; a later edit is the next run's.
-        answered_at = summary.calendar_updated_at
-        skipped = [
-            event
-            for event in self._events_missing_from_pdw(
-                account=account, calendar_id=calendar_id, service=service, summary=summary
-            )
-            if answered_at is not None and event_updated_at(event) <= answered_at
-        ]
+        skipped = self._events_the_token_skipped(summary)
         if skipped:
             newest = max(event_updated_at(event) for event in skipped)
             reason = (
@@ -203,7 +196,12 @@ class CalendarSyncRunner:
                 "Calendar %s/%s: %s; running a full resync", account.email_address, calendar_id, reason
             )
             return self._full_resync(
-                account=account, calendar_id=calendar_id, service=service, state=state, reason=reason
+                account=account,
+                calendar_id=calendar_id,
+                service=service,
+                state=state,
+                reason=reason,
+                already_observed=True,
             )
         return self._with_expanded_instances(
             account=account,
@@ -222,6 +220,7 @@ class CalendarSyncRunner:
         service,
         state: Mapping[str, Any] | None,
         reason: str = "",
+        already_observed: bool = False,
     ) -> CalendarSyncSummary:
         summary = self._sync_events(
             account=account,
@@ -229,11 +228,8 @@ class CalendarSyncRunner:
             service=service,
             sync_type="full",
             sync_token=None,
+            already_observed=already_observed,
         )
-        # A full listing holds every event, so whatever it finds newer than
-        # PDW is a change made during the run: the observation records it and
-        # the next run lands it; it is no reason to resync again.
-        self._events_missing_from_pdw(account=account, calendar_id=calendar_id, service=service, summary=summary)
         summary = self._with_expanded_instances(
             account=account,
             calendar_id=calendar_id,
@@ -244,59 +240,79 @@ class CalendarSyncRunner:
         )
         return replace(summary, resync_reason=reason)
 
-    def _events_missing_from_pdw(
+    def _events_the_token_skipped(self, summary: CalendarSyncSummary) -> list[Mapping[str, Any]]:
+        """Events Google listed as changed that the token's answer did not bring.
+
+        Only an event modified by the time the token's response was stamped is
+        one the token should have returned; a later edit is the next run's.
+        """
+        answered_at = summary.calendar_updated_at
+        if answered_at is None or not summary.events_ahead:
+            return []
+        landed = (
+            self._warehouse.load_calendar_newest_updated_at(
+                account=summary.account, calendar_id=summary.calendar_id
+            )
+            or EPOCH_UTC
+        )
+        return [event for event in summary.events_ahead if landed < event_updated_at(event) <= answered_at]
+
+    def _observe_newest(
         self,
         *,
         account: CalendarAccount,
         calendar_id: str,
         service,
-        summary: CalendarSyncSummary,
+        sync_type: str,
+        stamp: datetime,
     ) -> list[Mapping[str, Any]]:
-        """Events Google modified after PDW's newest, asked without the sync token.
+        """Record the calendar's newest change (C11), once per sync and before it writes.
 
-        Runs only when the calendar's own stamp is ahead of what landed. The
-        stamp also moves when no event changes (2026-11-27..29: two days ahead
-        of a calendar PDW held in full), so it alone is no proof of a miss.
-        ``events.list(updatedMin=<PDW's newest>)`` is: it does not consult the
-        token, so a token that silently skips a change cannot hide it. The
-        C11 observation is replaced by what that listing shows: the newest
-        missing event's own stamp, or PDW's newest when nothing is missing.
+        A stamp ahead of PDW is checked first, because it also moves when no
+        event changes (2026-11-27..29: two days ahead of a calendar PDW held in
+        full): stored as it is, it read ``failing`` until the check replaced
+        it. ``events.list(updatedMin=<PDW's newest>)`` settles it, and does not
+        consult the token, so a token that silently skips a change cannot hide
+        it. What is stored is the newest event PDW lacks, or PDW's own newest
+        when it lacks none. Returns the events PDW lacks. Raises, with nothing
+        stored, when Google cannot answer.
         """
-        stamp = summary.calendar_updated_at
-        if stamp is None:
-            return []
         landed = self._warehouse.load_calendar_newest_updated_at(
             account=account.email_address, calendar_id=calendar_id
         )
         if landed == EPOCH_UTC:
             landed = None
+        ahead: list[Mapping[str, Any]] = []
+        upstream_newest_at: datetime | None
         if landed is not None and stamp - landed <= CALENDAR_STAMP_SLACK:
-            return []
-        newer = [
-            event
-            for event in list_events_since(
-                service=service,
-                calendar_id=calendar_id,
-                page_size=self._settings.calendar_page_size,
-                updated_min=landed,
-            )
-            if event_updated_at(event) > (landed or EPOCH_UTC)
-        ]
-        if newer:
-            upstream_newest_at = max(event_updated_at(event) for event in newer)
-            detail = (
-                f"newest event events.list(updatedMin=PDW's newest) lists; calendar `updated` "
-                f"{stamp.isoformat()} ({summary.sync_type} sync)"
-            )
-        elif landed is None:
-            upstream_newest_at = None
-            detail = f"events.list lists no event: the calendar is empty ({summary.sync_type} sync)"
+            upstream_newest_at = stamp
+            detail = f"events.list top-level updated ({sync_type} sync)"
         else:
-            upstream_newest_at = landed
-            detail = (
-                f"calendar `updated` {stamp.isoformat()} has no event modified after PDW's newest: "
-                f"events.list(updatedMin=...) lists none ({summary.sync_type} sync)"
-            )
+            ahead = [
+                event
+                for event in list_events_since(
+                    service=service,
+                    calendar_id=calendar_id,
+                    page_size=self._settings.calendar_page_size,
+                    updated_min=landed,
+                )
+                if event_updated_at(event) > (landed or EPOCH_UTC)
+            ]
+            if ahead:
+                upstream_newest_at = max(event_updated_at(event) for event in ahead)
+                detail = (
+                    f"newest event events.list(updatedMin=PDW's newest) lists; calendar `updated` "
+                    f"{stamp.isoformat()} ({sync_type} sync)"
+                )
+            elif landed is None:
+                upstream_newest_at = None
+                detail = f"events.list lists no event: the calendar is empty ({sync_type} sync)"
+            else:
+                upstream_newest_at = landed
+                detail = (
+                    f"calendar `updated` {stamp.isoformat()} has no event modified after PDW's newest: "
+                    f"events.list(updatedMin=...) lists none ({sync_type} sync)"
+                )
         record_upstream_observation(
             self._warehouse,
             self._logger,
@@ -305,7 +321,7 @@ class CalendarSyncRunner:
             upstream_newest_at=upstream_newest_at,
             detail=detail,
         )
-        return newer
+        return ahead
 
     def _with_expanded_instances(
         self,
@@ -360,6 +376,7 @@ class CalendarSyncRunner:
         service,
         sync_type: str,
         sync_token: str | None,
+        already_observed: bool = False,
     ) -> CalendarSyncSummary:
         synced_at = self._now()
         events_written = 0
@@ -374,21 +391,31 @@ class CalendarSyncRunner:
             account.email_address,
             calendar_id,
         )
+        events_ahead: list[Mapping[str, Any]] = []
+        check_failures: list[Exception] = []
+
         def observe(updated: datetime | None) -> None:
-            # C11: the calendar's own newest change, recorded before writing.
-            # A response without the stamp is no observation (it ages to
-            # unknown), not a claim that the calendar is empty.
+            # Called with the first page, before it is written, so a sync that
+            # dies while writing leaves the missing event on record. A response
+            # without the stamp is no observation (it ages to unknown), not a
+            # claim that the calendar is empty.
             if updated is None:
                 return
             calendar_updated.append(updated)
-            record_upstream_observation(
-                self._warehouse,
-                self._logger,
-                pipeline="google_calendar",
-                scope=f"{account.email_address}/{calendar_id}",
-                upstream_newest_at=updated,
-                detail=f"events.list top-level updated ({sync_type} sync)",
-            )
+            if already_observed:
+                return
+            try:
+                events_ahead.extend(
+                    self._observe_newest(
+                        account=account,
+                        calendar_id=calendar_id,
+                        service=service,
+                        sync_type=sync_type,
+                        stamp=updated,
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 - the events still land; raised below
+                check_failures.append(exc)
 
         for events, page_sync_token in iter_event_pages(
             service=service,
@@ -419,6 +446,8 @@ class CalendarSyncRunner:
                 calendar_id,
             )
 
+        if check_failures:
+            raise RuntimeError(f"could not check for missing events: {check_failures[0]}") from check_failures[0]
         return CalendarSyncSummary(
             account=account.email_address,
             calendar_id=calendar_id,
@@ -428,6 +457,7 @@ class CalendarSyncRunner:
             deleted_events=deleted_events,
             recurring_changes_seen=recurring_changes_seen,
             calendar_updated_at=calendar_updated[0] if calendar_updated else None,
+            events_ahead=tuple(events_ahead),
         )
 
     def _sync_expanded_instances(

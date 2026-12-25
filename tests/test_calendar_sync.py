@@ -615,7 +615,8 @@ def test_a_calendar_stamp_with_no_event_behind_it_reports_the_newest_landed_even
     assert len(service.list_calls) == 2
     assert summaries[0].sync_type == "partial"
     assert warehouse.state_rows[0]["status"] == "ok"
-    newest = warehouse.observations[-1]
+    # The only row stored: the raw stamp, two days ahead, never was.
+    [newest] = warehouse.observations
     assert newest["upstream_newest_at"] == landed
     assert "no event modified after" in newest["detail"]
 
@@ -654,10 +655,10 @@ def test_a_sync_token_that_skipped_a_change_triggers_a_full_resync_with_an_alert
     assert (state["sync_token"], state["status"], state["resynced_at"]) == ("fresh-token", "resynced", now)
     assert "skipped 1 changed event" in state["error"]
     assert any("skipped 1 changed event" in warning for warning in logger.warnings)
-    # The detector saw the miss before the resync landed it.
-    assert any(
-        o["upstream_newest_at"] == datetime(2026, 11, 29, 17, 31, 29, tzinfo=UTC) for o in warehouse.observations
-    )
+    # The detector saw the miss before the resync landed it, and one sync is one observation.
+    assert [o["upstream_newest_at"] for o in warehouse.observations] == [
+        datetime(2026, 11, 29, 17, 31, 29, tzinfo=UTC)
+    ]
 
 
 def test_a_resync_alert_stays_on_the_pipeline_for_a_day_then_clears(monkeypatch) -> None:
@@ -720,7 +721,8 @@ def test_an_event_edited_after_the_token_answered_is_not_a_skip(monkeypatch) -> 
     assert warehouse.state_rows[0]["status"] == "ok"
     assert len(service.list_calls) == 2
     # The detector still sees it as not landed yet; the next run lands it.
-    assert warehouse.observations[-1]["upstream_newest_at"] == datetime(2026, 11, 29, 17, 31, 30, tzinfo=UTC)
+    [observation] = warehouse.observations
+    assert observation["upstream_newest_at"] == datetime(2026, 11, 29, 17, 31, 30, tzinfo=UTC)
 
 
 def _sync_with_calendar_list(monkeypatch, service, warehouse, *, calendar_ids: str = ""):
@@ -803,8 +805,9 @@ def test_an_empty_calendar_reports_nothing_to_land(monkeypatch) -> None:
     [summary] = _sync_with_calendar_list(monkeypatch, service, warehouse)
 
     assert summary.resync_reason == ""
-    assert warehouse.observations[-1]["upstream_newest_at"] is None
-    assert "the calendar is empty" in warehouse.observations[-1]["detail"]
+    [observation] = warehouse.observations
+    assert observation["upstream_newest_at"] is None
+    assert "the calendar is empty" in observation["detail"]
 
 
 def test_a_calendar_quiet_for_too_long_is_checked_with_a_plain_listing(monkeypatch) -> None:
@@ -825,9 +828,78 @@ def test_a_calendar_quiet_for_too_long_is_checked_with_a_plain_listing(monkeypat
     )
     service.events = lambda: QuietCalendarEvents(service)
     warehouse = FakeCalendarWarehouse()
+    # PDW already holds the event, so the check asks updatedMin and is refused.
+    warehouse.newest_updated_at = datetime(2020, 1, 1, tzinfo=UTC)
 
     [summary] = _sync_with_calendar_list(monkeypatch, service, warehouse)
 
     assert summary.resync_reason == ""
     assert "updatedMin" not in service.list_calls[2] and "syncToken" not in service.list_calls[2]
     assert warehouse.observations[-1]["upstream_newest_at"] == datetime(2020, 1, 1, tzinfo=UTC)
+
+
+_STAMPED = {"updated": "2026-11-29T17:31:29.136Z", "nextSyncToken": "new-token"}
+_CHANGED = {"id": "e2", "summary": "Dinner", "updated": "2026-11-29T17:31:29.000Z"}
+
+
+def _held_calendar() -> FakeCalendarWarehouse:
+    warehouse = FakeCalendarWarehouse(state=_partial_state(expanded_synced_at=datetime(2026, 11, 29, 17, tzinfo=UTC)))
+    warehouse.newest_updated_at = datetime(2026, 11, 27, 2, 25, 47, tzinfo=UTC)
+    return warehouse
+
+
+def test_a_changed_event_is_observed_once_before_it_is_written(monkeypatch) -> None:
+    service = FakeCalendarService([{"items": [_CHANGED], **_STAMPED}, {"items": [_CHANGED]}])
+    warehouse = _held_calendar()
+    order = []
+    record, insert = warehouse.record_source_upstream_observation, warehouse.insert_calendar_events
+    warehouse.record_source_upstream_observation = lambda **row: (order.append("observe"), record(**row))
+    warehouse.insert_calendar_events = lambda rows: (order.append("write"), insert(rows))
+
+    [summary] = _sync_with_calendar_list(monkeypatch, service, warehouse, calendar_ids="primary")
+
+    assert order == ["observe", "write"]
+    [observation] = warehouse.observations
+    assert observation["upstream_newest_at"] == datetime(2026, 11, 29, 17, 31, 29, tzinfo=UTC)
+    # The token brought the event, so it skipped nothing.
+    assert (summary.sync_type, summary.resync_reason) == ("partial", "")
+
+
+def test_a_sync_that_dies_before_the_write_leaves_the_missing_event_on_record(monkeypatch) -> None:
+    service = FakeCalendarService([{"items": [_CHANGED], **_STAMPED}, {"items": [_CHANGED]}])
+    warehouse = _held_calendar()
+
+    def die(rows) -> None:
+        raise KeyboardInterrupt  # not an Exception: nothing in the sync may tidy up after it
+
+    warehouse.insert_calendar_events = die
+    with pytest.raises(KeyboardInterrupt):
+        _sync_with_calendar_list(monkeypatch, service, warehouse, calendar_ids="primary")
+
+    [observation] = warehouse.observations
+    assert observation["upstream_newest_at"] == datetime(2026, 11, 29, 17, 31, 29, tzinfo=UTC)
+    assert warehouse.events == []
+
+
+@pytest.mark.parametrize("sync_token", ["old-token", ""])
+def test_a_failed_check_stores_no_observation_and_fails_the_run_after_writing(monkeypatch, sync_token) -> None:
+    refused = HttpError(Response({"status": "403"}), b"forbidden")
+
+    class RefusedCheck(FakeCalendarEventsResource):
+        def list(self, **kwargs):
+            if "updatedMin" in kwargs:
+                return FakeCalendarRequest(self._service, error=refused)
+            return super().list(**kwargs)
+
+    service = FakeCalendarService([{"items": [_CHANGED], **_STAMPED}])
+    service.events = lambda: RefusedCheck(service)
+    warehouse = _held_calendar()
+    warehouse.state[("zach@example.com", "primary")]["sync_token"] = sync_token
+
+    with pytest.raises(RuntimeError, match="could not check for missing events"):
+        _sync_with_calendar_list(monkeypatch, service, warehouse, calendar_ids="primary")
+
+    assert warehouse.observations == []
+    # The events still land, and the token does not move past an unchecked answer.
+    assert [row["event_id"] for row in warehouse.events] == ["e2"]
+    assert (warehouse.state_rows[0]["status"], warehouse.state_rows[0]["sync_token"]) == ("failed", sync_token)
