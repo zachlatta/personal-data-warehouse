@@ -81,6 +81,16 @@ func TestNotificationAvatarSigningAndCaching(t *testing.T) {
 	}
 }
 
+func TestNotificationAvatarsAreServedAsFiles(t *testing.T) {
+	for contentType, disposition := range map[string]string{"image/png": "inline", "Image/JPEG": "inline", "image/svg+xml": "attachment"} {
+		w := httptest.NewRecorder()
+		writeAvatarResponse(w, httptest.NewRequest(http.MethodGet, notificationAvatarPath, nil), contentType, []byte("picture"))
+		if w.Header().Get("Content-Type") != contentType || w.Header().Get("Content-Disposition") != disposition || w.Header().Get("Content-Security-Policy") != "sandbox" {
+			t.Errorf("%s: headers %v", contentType, w.Header())
+		}
+	}
+}
+
 func TestIsAllowedAvatarURL(t *testing.T) {
 	allowed := []string{
 		"https://ca.slack-edge.com/T123-U123-abc-192",

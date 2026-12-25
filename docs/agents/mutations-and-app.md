@@ -1176,8 +1176,8 @@ videos, propose one `android_messages.send_message` mutation per file in the sam
   on every read so review JSON and push alerts stay small. `attachTextMessageAttachmentURLs`
   attaches short-lived HMAC-signed preview URLs
   (`/mutation-review/inline/requests/{id}/mutations/{id}/attachments/{index}?exp=...&sig=...`),
-  verifying `sha256` on read and serving active types (`text/html`, `image/svg+xml`, etc.) as
-  sandboxed `attachment` downloads. Web, inline MCP App, and mobile reviews render inline
+  verifying `sha256` on read. `pageheaders.SetStoredFile` serves every file sandboxed: images,
+  audio, video, PDF and plain text show in the browser, every other type downloads. Web, inline MCP App, and mobile reviews render inline
   media previews and allow editing or clearing the optional caption before approval.
 
 ## Marking texts read (apple_messages.mark_read)

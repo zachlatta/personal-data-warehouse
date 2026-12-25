@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"mime"
 	"net/http"
 	"sort"
 	"strconv"
@@ -16,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/zachlatta/personal-data-warehouse/app/internal/pageheaders"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
@@ -510,23 +510,9 @@ func textMessageAttachmentFromPayload(mutationID string, payload map[string]any,
 	}, nil
 }
 
-func isActiveContentType(ct string) bool {
-	switch strings.ToLower(strings.TrimSpace(ct)) {
-	case "text/html", "application/xhtml+xml", "image/svg+xml", "application/javascript", "text/javascript":
-		return true
-	}
-	return false
-}
-
 func writeTextMessageAttachmentHTTP(w http.ResponseWriter, r *http.Request, file TextMessageAttachmentFile) {
-	disposition := "inline"
-	if isActiveContentType(file.ContentType) {
-		disposition = "attachment"
-		w.Header().Set("Content-Security-Policy", "sandbox")
-	}
 	w.Header().Set("Content-Type", file.ContentType)
-	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": file.Filename}))
-	w.Header().Set("X-Content-Type-Options", "nosniff")
+	pageheaders.SetStoredFile(w, file.ContentType, file.Filename)
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Length", strconv.Itoa(len(file.Data)))

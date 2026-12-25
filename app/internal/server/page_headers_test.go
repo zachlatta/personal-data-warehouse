@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"io"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -206,7 +208,7 @@ func TestOnlyPagesGetPageHeaders(t *testing.T) {
 		{"bundled stylesheet", pageRequest(mux, http.MethodGet, pageTestHosts[0], bundled[0], ""), http.StatusOK, asset("public, max-age=31536000, immutable")},
 		{"bundled script", pageRequest(mux, http.MethodGet, pageTestHosts[0], bundled[len(bundled)-1], ""), http.StatusOK, asset("public, max-age=31536000, immutable")},
 		{"missing bundle", pageRequest(mux, http.MethodGet, pageTestHosts[0], "/app/app-GONE1234.js", ""), http.StatusNotFound, asset("no-store")},
-		{"print document", pageRequest(mux, http.MethodGet, pageTestHosts[0], pdf, ""), http.StatusOK, map[string]string{"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}},
+		{"print document", pageRequest(mux, http.MethodGet, pageTestHosts[0], pdf, ""), http.StatusOK, map[string]string{"Content-Security-Policy": "sandbox", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}},
 		{"stored object", serveObjectRequest(t, &fakeObjectStore{
 			meta:    objectstore.ObjectMetadata{StorageFileID: "FILE", ContentType: "image/png", SizeBytes: 5},
 			content: []byte("image"),
@@ -215,7 +217,7 @@ func TestOnlyPagesGetPageHeaders(t *testing.T) {
 			rec := httptest.NewRecorder()
 			writeAvatarResponse(rec, httptest.NewRequest(http.MethodGet, notificationAvatarPath, nil), "image/png", []byte("image"))
 			return rec.Result()
-		}(), http.StatusOK, map[string]string{"X-Content-Type-Options": "nosniff"}},
+		}(), http.StatusOK, map[string]string{"Content-Security-Policy": "sandbox", "X-Content-Type-Options": "nosniff"}},
 	} {
 		if c.resp.StatusCode != c.status {
 			body, _ := io.ReadAll(c.resp.Body)
@@ -246,6 +248,39 @@ func TestTheSwitchReturnsPagesToHowTheyWere(t *testing.T) {
 					t.Errorf("%s%s: %s = %q with the switch off", host, path, name, got)
 				}
 			}
+		}
+	}
+}
+
+// attachmentStore holds the one text message attachment the review page links.
+type attachmentStore struct {
+	appsMutationStore
+	file mutations.TextMessageAttachmentFile
+}
+
+func (s *attachmentStore) GetTextMessageAttachment(context.Context, string, string, int) (mutations.TextMessageAttachmentFile, error) {
+	return s.file, nil
+}
+
+func TestTheAppHandsOverReviewAttachmentsAsFiles(t *testing.T) {
+	exp := time.Now().Add(time.Minute)
+	for _, c := range []struct{ contentType, filename, disposition string }{
+		{"text/xml", "page.xml", "attachment"},
+		{"application/atom+xml", "news.atom", "attachment"},
+		{"application/x-custom", "sample.custom", "attachment"},
+		{"image/png", "photo.png", "inline"},
+		{"video/mp4", "clip.mp4", "inline"},
+	} {
+		mux, _, authSvc := newPageTestMux(&attachmentStore{file: mutations.TextMessageAttachmentFile{Filename: c.filename, ContentType: c.contentType, Data: []byte(scriptedDocument)}})
+		target := signedPath(mutations.InlineReviewPath+"/requests/req-1/mutations/mut-1/attachments/0", exp, authSvc.SignObjectDownload("text-message-attachment:req-1:mut-1", "0", exp))
+		resp := pageRequest(mux, http.MethodGet, pageTestHosts[0], target, "")
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK || string(body) != scriptedDocument {
+			t.Fatalf("%s: %d %q", c.contentType, resp.StatusCode, body)
+		}
+		disposition, params, err := mime.ParseMediaType(resp.Header.Get("Content-Disposition"))
+		if err != nil || disposition != c.disposition || params["filename"] != c.filename || resp.Header.Get("Content-Security-Policy") != "sandbox" {
+			t.Errorf("%s: headers %v", c.contentType, resp.Header)
 		}
 	}
 }

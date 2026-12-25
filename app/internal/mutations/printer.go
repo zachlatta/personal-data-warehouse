@@ -10,12 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"mime"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/zachlatta/personal-data-warehouse/app/internal/pageheaders"
 )
 
 // printer.print_document prints one PDF on Zach's home printer, the Brother
@@ -311,8 +312,7 @@ func printDocumentFromPayload(mutationID string, payload map[string]any) (PrintD
 
 func writePrintDocumentHTTP(w http.ResponseWriter, r *http.Request, doc PrintDocumentFile) {
 	w.Header().Set("Content-Type", "application/pdf")
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": doc.Filename}))
-	w.Header().Set("X-Content-Type-Options", "nosniff")
+	pageheaders.SetStoredFile(w, "application/pdf", doc.Filename)
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Length", strconv.Itoa(len(doc.Data)))

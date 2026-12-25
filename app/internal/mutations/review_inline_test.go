@@ -378,6 +378,9 @@ func TestInlinePrintDocumentEndpointSecurityAndHeaders(t *testing.T) {
 	if got := resp.Header.Get("Content-Disposition"); !strings.HasPrefix(got, "inline;") || !strings.Contains(got, "reading.pdf") {
 		t.Fatalf("Content-Disposition = %q, want inline with reading.pdf", got)
 	}
+	if got := resp.Header.Get("Content-Security-Policy"); got != "sandbox" {
+		t.Fatalf("Content-Security-Policy = %q", got)
+	}
 	if got := resp.Header.Get("X-Content-Type-Options"); got != "nosniff" {
 		t.Fatalf("X-Content-Type-Options = %q", got)
 	}

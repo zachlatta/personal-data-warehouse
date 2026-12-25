@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -556,20 +557,12 @@ func TestTextMessageAttachmentFromPayloadAndHTTPHeaders(t *testing.T) {
 		t.Fatalf("out of bounds err = %v, want ErrTextMessageAttachmentMissing", err)
 	}
 
-	// Safe media serves inline; active HTML serves as sandboxed attachment.
+	// Media shows inline.
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/test", nil)
 	writeTextMessageAttachmentHTTP(rec, req, file)
 	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "video/mp4" || !strings.HasPrefix(rec.Header().Get("Content-Disposition"), "inline") {
 		t.Fatalf("video headers = %v, code = %d", rec.Header(), rec.Code)
-	}
-
-	recHTML := httptest.NewRecorder()
-	writeTextMessageAttachmentHTTP(recHTML, req, TextMessageAttachmentFile{
-		Filename: "page.html", ContentType: "text/html", Data: []byte("<script>alert(1)</script>"),
-	})
-	if !strings.HasPrefix(recHTML.Header().Get("Content-Disposition"), "attachment") || recHTML.Header().Get("Content-Security-Policy") != "sandbox" {
-		t.Fatalf("html headers = %v", recHTML.Header())
 	}
 
 	// Tampered sha256 is refused.
@@ -578,4 +571,58 @@ func TestTextMessageAttachmentFromPayloadAndHTTPHeaders(t *testing.T) {
 		t.Fatalf("tampered sha256 err = %v, want ErrTextMessageAttachmentCorrupt", err)
 	}
 	_ = time.Second
+}
+
+// What a reviewer opens from a pending text is a file: only passive types show
+// in the browser, and every reply is sandboxed.
+func TestTextMessageAttachmentsAreServedAsFiles(t *testing.T) {
+	document := []byte(`<html xmlns="http://www.w3.org/1999/xhtml"><head><title>sample</title></head><body><script>document.title = "ran"</script></body></html>`)
+	sum := sha256.Sum256(document)
+	for _, c := range []struct{ contentType, filename, served, name, disposition string }{
+		{"text/html", "page.html", "text/html", "page.html", "attachment"},
+		{"text/xml", "page.xml", "text/xml", "page.xml", "attachment"},
+		{"application/xml", "page.xml", "application/xml", "page.xml", "attachment"},
+		{"application/atom+xml", "news.atom", "application/atom+xml", "news.atom", "attachment"},
+		{"application/rss+xml", "news.rss", "application/rss+xml", "news.rss", "attachment"},
+		{"application/xhtml+xml", "page.xhtml", "application/xhtml+xml", "page.xhtml", "attachment"},
+		{"image/svg+xml", "drawing.svg", "image/svg+xml", "drawing.svg", "attachment"},
+		{"Text/XML", "page.xml", "text/xml", "page.xml", "attachment"},
+		{"application/x-custom", "sample.custom", "application/x-custom", "sample.custom", "attachment"},
+		{"application/octet-stream", "sample.bin", "application/octet-stream", "sample.bin", "attachment"},
+		{"text/xml; charset=utf-8", "page.xml", "application/octet-stream", "page.xml", "attachment"},
+		{"", "sample.bin", "application/octet-stream", "sample.bin", "attachment"},
+		{"not/a/valid;type===", "sample.bin", "application/octet-stream", "sample.bin", "attachment"},
+		{"text/xml", "", "text/xml", "attachment.bin", "attachment"},
+		{"image/png", "photo.png", "image/png", "photo.png", "inline"},
+		{"Image/JPEG", "", "image/jpeg", "attachment.bin", "inline"},
+		{"video/mp4", "clip.mp4", "video/mp4", "clip.mp4", "inline"},
+	} {
+		t.Run(c.contentType+" "+c.filename, func(t *testing.T) {
+			file, err := textMessageAttachmentFromPayload("m1", map[string]any{"attachments": []any{map[string]any{
+				"filename": c.filename, "content_type": c.contentType,
+				"data_base64": base64.StdEncoding.EncodeToString(document), "sha256": hex.EncodeToString(sum[:]),
+			}}}, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			writeTextMessageAttachmentHTTP(rec, httptest.NewRequest(http.MethodGet, "/test", nil), file)
+			if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), document) || file.SHA256 != hex.EncodeToString(sum[:]) {
+				t.Fatalf("%d %q", rec.Code, rec.Body.String())
+			}
+			if got := rec.Header().Get("Content-Type"); got != c.served {
+				t.Errorf("Content-Type = %q, want %q", got, c.served)
+			}
+			disposition, params, err := mime.ParseMediaType(rec.Header().Get("Content-Disposition"))
+			if err != nil || disposition != c.disposition || params["filename"] != c.name {
+				t.Errorf("Content-Disposition = %q, want %s named %q", rec.Header().Get("Content-Disposition"), c.disposition, c.name)
+			}
+			if got := rec.Header().Get("Content-Security-Policy"); got != "sandbox" {
+				t.Errorf("Content-Security-Policy = %q, want sandbox with nothing allowed", got)
+			}
+			if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+				t.Errorf("X-Content-Type-Options = %q", got)
+			}
+		})
+	}
 }
