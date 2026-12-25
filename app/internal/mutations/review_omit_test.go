@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -20,9 +21,11 @@ func omitTestRequest() Request {
 	thread := map[string]any{"thread_id": "t1", "messages": []any{
 		map[string]any{"message_id": "a", "body_html": "<p>Hi</p>", "body_text": "Hi"},
 		map[string]any{"message_id": "b", "body_text": "Only text"},
+		map[string]any{"message_id": "c", "body_html": `<p>Yes</p><div class="gmail_quote">Hi, quoted</div>`, "body_text": "Yes"},
 	}}
 	one := message("One", file("agenda.txt", "agenda"), file("notes.txt", "seven b"))
 	one["reply_to_thread_id"] = "t1"
+	one["body_html"] = `<p>Hello</p><div class="gmail_quote">Yes, quoted</div>`
 	return Request{ID: "req-1", Status: StatusPendingReview, MutationCount: 2, Mutations: []Mutation{
 		{ID: "one", Provider: "gmail", Operation: GmailSendEmailOperation, Account: "user@example.com", Status: StatusPendingReview,
 			Payload: map[string]any{"message": one},
@@ -115,6 +118,66 @@ func TestAnEmailAttachmentIsReadAsStored(t *testing.T) {
 	for _, target := range []string{
 		"one/email-attachment", "one/email-attachment?index=2", "one/email-attachment?index=-1",
 		"two/email-attachment?index=0", "missing/email-attachment?index=0",
+	} {
+		if code, body := omitTestGET(t, srv, "req-1/mutations/"+target); code != http.StatusNotFound {
+			t.Errorf("%s: %d %s, want 404", target, code, body)
+		}
+	}
+}
+
+// What a thread's message quotes can wait until it is opened: the read says it
+// is there, and nothing else about the thread or the draft is missing.
+func TestAReviewReadNamesTheThreadQuotesItLeavesOut(t *testing.T) {
+	srv := newAPIServer(t, newAPIFakeStore(omitTestRequest()))
+	read := func(target string) (email, preview map[string]any) {
+		t.Helper()
+		code, body := omitTestGET(t, srv, target)
+		var got struct {
+			Request struct {
+				Mutations []struct{ Email, Preview map[string]any }
+			}
+		}
+		if err := json.Unmarshal([]byte(body), &got); err != nil || code != http.StatusOK {
+			t.Fatalf("%s: %d %v", target, code, err)
+		}
+		return got.Request.Mutations[0].Email, got.Request.Mutations[0].Preview
+	}
+	whole, wholePreview := read("req-1")
+	lean, leanPreview := read("req-1?omit=thread_quotes")
+
+	messages := func(email map[string]any) []map[string]any {
+		return mapSliceFromAny(mapSliceFromAny(email["reply_threads"])[0]["messages"])
+	}
+	want, got := messages(whole), messages(lean)
+	if want[2]["quoted_html"] != `<div class="gmail_quote">Hi, quoted</div>` || wholePreview["reply_threads"] == nil {
+		t.Fatalf("a read without omit lost a quote: %v", want[2])
+	}
+	for _, message := range want {
+		delete(message, "quoted_html")
+	}
+	want[2]["quoted_omitted"] = true // the others quote nothing
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("thread = %v\nwant %v", got, want)
+	}
+	if !reflect.DeepEqual(lean["message"], whole["message"]) || !reflect.DeepEqual(lean["variants"], whole["variants"]) {
+		t.Error("the draft, with what it quotes, is not whole")
+	}
+	// The preview's copy of the thread still has every quote in it.
+	if _, ok := leanPreview["reply_threads"]; ok || !reflect.DeepEqual(leanPreview["email"], wholePreview["email"]) {
+		t.Errorf("preview = %v", leanPreview)
+	}
+}
+
+func TestAThreadQuoteIsReadByItsMessage(t *testing.T) {
+	srv := newAPIServer(t, newAPIFakeStore(omitTestRequest()))
+	code, body := omitTestGET(t, srv, "req-1/mutations/one/thread-quote?thread=t1&message=c")
+	var got map[string]string
+	if err := json.Unmarshal([]byte(body), &got); err != nil || code != http.StatusOK || got["quoted_html"] != `<div class="gmail_quote">Hi, quoted</div>` {
+		t.Fatalf("%d %s", code, body)
+	}
+	for _, target := range []string{
+		"one/thread-quote", "one/thread-quote?thread=t1&message=a", "one/thread-quote?thread=t1&message=missing",
+		"one/thread-quote?thread=t2&message=c", "two/thread-quote?thread=t1&message=c", "missing/thread-quote?thread=t1&message=c",
 	} {
 		if code, body := omitTestGET(t, srv, "req-1/mutations/"+target); code != http.StatusNotFound {
 			t.Errorf("%s: %d %s, want 404", target, code, body)

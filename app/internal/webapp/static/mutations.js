@@ -1145,6 +1145,7 @@ function paintDetail(root, ctx, request, actions, refreshing) {
     ...actions,
     compact: false,
     loadAttachment: mutations.emailAttachment,
+    loadThreadQuote: mutations.threadQuote,
     async saveEmail(requestId, mutationId, input) {
       const updated = await mutations.updateEmail(requestId, mutationId, input);
       mutationsChanged();

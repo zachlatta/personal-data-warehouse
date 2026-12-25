@@ -8,6 +8,7 @@
 //   - openFile() (optional, for a page that may not save files): what a click on
 //     an email's file does instead of downloading it
 //   - loadAttachment(requestId, mutationId, variantId, index)
+//   - loadThreadQuote(requestId, mutationId, threadId, messageId)
 //   - saveSlackMessage(requestId, mutationId, input)
 //   - saveTextMessage(requestId, mutationId, input)
 //   - removeMutation(requestId, mutationId) (optional; full page only)
@@ -58,6 +59,15 @@ export function details(summaryText, cls, open, onToggle) {
   if (open) node.open = true;
   if (onToggle) node.addEventListener("toggle", onToggle);
   return node;
+}
+
+// Draws what is inside a <details> when it first opens: a long thread's frames,
+// nearly all of them closed, otherwise hold up the page.
+function fillWhenOpen(node, fill, onToggle) {
+  let filled = false;
+  const fillOnce = () => { if (node.open && !filled) { filled = true; fill(); } };
+  fillOnce();
+  node.addEventListener("toggle", () => { fillOnce(); if (onToggle) onToggle(); });
 }
 
 export function dl(pairs) {
@@ -128,7 +138,30 @@ export function slackOpenLink(link, name, onOpenLink) {
 
 // --- gmail thread & message rendering ---------------------------------------
 
-export function renderGmailMessage(message, open, { compact = false, latest = false, onLayoutChange = null } = {}) {
+// What a thread's message quotes, which the review may have left on the server.
+function quotedPart(message, quoted, loadQuote, onLayoutChange) {
+  const node = details("Quoted message", "gquoted", false);
+  const box = h("div");
+  node.appendChild(box);
+  async function fill() {
+    let html = quoted;
+    if (!html) {
+      clear(box).appendChild(h("p", "m", "Loading…"));
+      try { html = await loadQuote(message); } catch (err) {
+        clear(box).appendChild(h("p", "bad", "Could not load the quoted message. " + errorText(err)));
+        box.appendChild(button("Try again", "subtle", fill));
+        if (onLayoutChange) onLayoutChange();
+        return;
+      }
+    }
+    clear(box).appendChild(bodyFrame(html, true));
+    if (onLayoutChange) onLayoutChange();
+  }
+  fillWhenOpen(node, fill, onLayoutChange);
+  return node;
+}
+
+export function renderGmailMessage(message, open, { compact = false, latest = false, onLayoutChange = null, loadQuote = null } = {}) {
   const from = V.gmailMessageSender(message);
   const to = V.stringSlice(message.to_addresses).join(", ");
   const cc = V.stringSlice(message.cc_addresses).join(", ");
@@ -136,7 +169,6 @@ export function renderGmailMessage(message, open, { compact = false, latest = fa
   if (!preview) preview = V.truncateRunes(V.trimStr(message.snippet), compact ? 280 : 900);
   const node = h("details", "gmsg" + (compact && latest ? " gmsg-latest" : ""));
   if (open) node.open = true;
-  if (onLayoutChange) node.addEventListener("toggle", onLayoutChange);
   const summary = h("summary", "gmsg-sum");
   summary.appendChild(h("span", "avatar", V.senderInitial(from)));
   const main = h("div", "gmsg-main");
@@ -156,29 +188,28 @@ export function renderGmailMessage(message, open, { compact = false, latest = fa
   summary.appendChild(main);
   node.appendChild(summary);
 
+  const wrap = h("div", "gmsg-body");
+  let fill = () => {};
   if (rawBody) {
     // email.reply_threads messages arrive with quoted_html already split off;
     // preview.threads messages carry the whole thing and are split here.
     let body = rawBody;
     let quoted = V.trimStr(message.quoted_html);
-    if (!quoted) ({ body, quoted } = V.splitGmailQuotedHTML(rawBody));
-    const wrap = h("div", "gmsg-body");
-    wrap.appendChild(bodyFrame(body, false));
-    if (quoted) {
-      const q = details("Quoted message", "gquoted", false, onLayoutChange);
-      q.appendChild(bodyFrame(quoted, true));
-      wrap.appendChild(q);
-    }
+    if (!quoted && !message.quoted_omitted) ({ body, quoted } = V.splitGmailQuotedHTML(rawBody));
+    const box = h("div");
+    wrap.appendChild(box);
+    fill = () => box.appendChild(bodyFrame(body, false));
+    if (quoted || message.quoted_omitted) wrap.appendChild(quotedPart(message, quoted, loadQuote, onLayoutChange));
     node.appendChild(wrap);
   } else if (preview) {
-    const wrap = h("div", "gmsg-body");
     wrap.appendChild(h("p", "", preview));
     node.appendChild(wrap);
   }
+  fillWhenOpen(node, fill, onLayoutChange);
   return node;
 }
 
-export function renderGmailThread(thread, { open = false, afterMessages = null, compact = false, maxRecentMessages = 0, onLayoutChange = null } = {}) {
+export function renderGmailThread(thread, { open = false, afterMessages = null, compact = false, maxRecentMessages = 0, onLayoutChange = null, loadQuote = null } = {}) {
   const t = V.gmailThreadSummary(thread);
   const flatCompact = compact && open;
   const node = flatCompact ? h("div", "gthread gthread-inline") : h("details", "gthread");
@@ -229,7 +260,7 @@ export function renderGmailThread(thread, { open = false, afterMessages = null, 
       // "Show full message" so the initial frame stays compact on mobile;
       // the full-page review keeps unread/latest messages expanded.
       const shouldOpen = compact ? false : V.gmailMessageOpen(message, index, t.messages, t.unread);
-      const msgNode = renderGmailMessage(message, shouldOpen, { compact, latest: isLatest, onLayoutChange });
+      const msgNode = renderGmailMessage(message, shouldOpen, { compact, latest: isLatest, onLayoutChange, loadQuote });
       if (!isRecent) {
         msgNode.hidden = true;
         earlierNodes.push(msgNode);
@@ -666,7 +697,7 @@ function renderComposerPanels(request, mutation, email, actions) {
   return wrap;
 }
 
-function renderReplyContext(threads, composer, actions) {
+function renderReplyContext(request, mutation, threads, composer, actions) {
   const compact = !!(actions && actions.compact);
   const onLayoutChange = () => notifyLayout(actions);
   const wrap = h("div", "reply-context");
@@ -679,6 +710,7 @@ function renderReplyContext(threads, composer, actions) {
       compact,
       maxRecentMessages: compact ? INLINE_RECENT_GMAIL_LIMIT : 0,
       onLayoutChange,
+      loadQuote: (message) => actions.loadThreadQuote(request.id, mutation.id, thread.thread_id, message.message_id),
     }));
   });
   wrap.appendChild(list);
@@ -700,7 +732,7 @@ export function renderGmailEmail(request, mutation, actions = {}) {
   }
   if (pending) {
     const composer = renderComposerPanels(request, mutation, email, actions);
-    if (threads.length) article.appendChild(renderReplyContext(threads, composer, actions));
+    if (threads.length) article.appendChild(renderReplyContext(request, mutation, threads, composer, actions));
     else article.appendChild(composer);
     if (!compact && actions.removeMutation) {
       const removeRow = h("div", "remove-row");
@@ -719,7 +751,7 @@ export function renderGmailEmail(request, mutation, actions = {}) {
       article.appendChild(removeRow);
     }
   } else {
-    if (threads.length) article.appendChild(renderReplyContext(threads, null, actions));
+    if (threads.length) article.appendChild(renderReplyContext(request, mutation, threads, null, actions));
     const ro = h("div", "email-ro");
     ro.appendChild(dl([
       ["Delivery", deliveryMode],

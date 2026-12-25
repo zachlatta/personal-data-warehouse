@@ -288,8 +288,13 @@ CLI uses:
   An email stores them inline and its JSON repeats them in the payload, the preview and the
   email view. `?omit=attachment_data` gives each file's `size_bytes` instead, and
   `GET …/mutations/<id>/email-attachment?variant=&index=` answers one file when the reviewer
-  opens it; `thread_text` also drops the plain text of thread messages that have HTML. The web
-  page asks for both, the phone app (which shows a thread as text) for the first. Without
+  opens it; `thread_text` also drops the plain text of thread messages that have HTML.
+  `thread_quotes` drops what the messages of a replied-to thread quote (mostly the thread again,
+  once per message) and the preview's second copy of it: a message that quotes says `quoted_omitted`, and
+  `GET …/mutations/<id>/thread-quote?thread=&message=` answers it when "Quoted message" is
+  opened, or the page says it could not load it and offers to try again. The thread's messages
+  themselves, and what the draft quotes, always come with the request. The web page asks for all
+  three, the phone app (which shows a thread as text) for the first. Without
   `omit` the answer is whole, for older phone builds and the inline frame. An edit that
   leaves the files alone sends no `attachments` key, and the server keeps the stored ones; one
   that changes the list first reads the files it keeps, and is refused if they are not the

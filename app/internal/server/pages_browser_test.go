@@ -76,7 +76,7 @@ func newBrowserStore() browserStore {
 					"attachments": []any{map[string]any{"filename": "example.txt", "content_type": "text/plain", "data_base64": base64.StdEncoding.EncodeToString([]byte(id + " file"))}},
 				}},
 				Preview: map[string]any{"reply_threads": []any{map[string]any{"thread_id": "thread-1", "subject": "Example subject", "message_count": 1, "messages": []any{
-					map[string]any{"message_id": "m1", "from_name": "Friend", "from_address": "friend@example.com", "body_html": mail(id + "-thread"), "preview_text": "hi", "internal_date": "2026-01-02T10:00:00Z"},
+					map[string]any{"message_id": "m1", "from_name": "Friend", "from_address": "friend@example.com", "body_html": mail(id+"-thread") + `<div class="gmail_quote">` + mail(id+"-quote") + `</div>`, "preview_text": "hi", "internal_date": "2026-01-02T10:00:00Z"},
 				}}}},
 			}},
 		}
@@ -245,9 +245,23 @@ func TestPagesWorkUnderTheirPolicyInABrowser(t *testing.T) {
 		page.WaitFor("the queue", hasText("Example email"))
 		for _, id := range []string{"req-1", "req-2"} {
 			page.Goto(origin + "/mutation-review/requests/" + id)
-			page.WaitFor("the email's frame", "!!document.querySelector('iframe.mail-frame')")
+			page.WaitFor("the email's thread", "!!document.querySelector('.gmsg')")
+			if id == "req-1" {
+				// Whatever is decided on is there when Approve is.
+				page.WaitFor("Approve", "[...document.querySelectorAll('.decision-dock button')].some((b) => b.textContent.startsWith('Approve'))")
+				if whole := page.Eval("document.querySelector('.editor').innerText.includes('req-1-body') && [...document.querySelectorAll('input')].some((i) => i.value === 'friend@example.com') && " + hasText("example.txt") + " && !!document.querySelector('.gquoted')"); whole != true {
+					t.Errorf("%s: Approve is offered without the whole email", host)
+				}
+			}
+			if _, early := sites.asked("mail.example.com/" + id + "-quote.png"); early {
+				t.Errorf("%s: %s loaded a quote nobody opened", host, id)
+			}
 			page.Eval("document.querySelectorAll('details').forEach((d) => { d.open = true; })")
 			page.Until("the pictures in the email thread", loaded("mail.example.com/"+id+"-thread.png"))
+			page.Until("the pictures in what the thread quotes", loaded("mail.example.com/"+id+"-quote.png"))
+			if page.Eval("performance.getEntriesByType('resource').some((r) => r.name.includes('/mutations/mut-1/thread-quote?'))") != true {
+				t.Errorf("%s: what the thread of %s quotes came with the request", host, id)
+			}
 			page.Until("the http: pictures in the email thread", loaded("plain.example.com/"+id+"-thread.png"))
 			// A file's bytes are read when it is opened, then saved from a blob: address.
 			const openFile = "[...document.querySelectorAll('.attachment-row button')].find((b) => b.textContent.startsWith('example.txt'))"

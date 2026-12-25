@@ -128,7 +128,7 @@ test("an email names its files, and reads one only when it is opened", async () 
   const { asked } = mailServer("req-4");
   const { container, view } = open({ params: { id: "req-4" } });
   await view.ready;
-  assert.match(asked[0], /omit=attachment_data%2Cthread_text/);
+  assert.match(asked[0], /omit=attachment_data%2Cthread_text%2Cthread_quotes/);
   assert.match(container.textContent, /one\.txt \(3 bytes\).*two\.txt \(3 bytes\)/);
   assert.equal(asked.length, 1);
   const kept = [];
@@ -161,4 +161,68 @@ test("an edit is refused when a file it keeps is no longer the one reviewed", as
   await find(container, "Save email changes").click();
   assert.equal(saved.length, 0);
   assert.match(container.textContent, /attachments changed since this page was opened/);
+});
+
+// A reply whose thread the server sent without what its messages quote.
+const reply = (id, status = "pending_review") => {
+  const request = mail(id);
+  const mutation = request.mutations[0];
+  request.status = mutation.status = status;
+  mutation.email.reply_threads = [{ thread_id: "t1", subject: "Example thread", messages: [
+    { message_id: "a", from_name: "Guest One", preview_text: "The first words", body_html: "<p>First body</p>" },
+    { message_id: "b", from_name: "Guest Two", preview_text: "The last words", body_html: "<p>Last body</p>", quoted_omitted: true },
+  ] }];
+  return request;
+};
+const frames = (node) => node.all((el) => el.tagName === "IFRAME").map((el) => el.srcdoc);
+const byClass = (node, name) => node.all((el) => el.className === name);
+async function expand(node) { node.open = true; await node.handlers.toggle(); await new Promise((done) => setTimeout(done)); }
+
+test("a reply offers Approve together with its recipients, thread and files, and never before", async () => {
+  let arrive;
+  const { container, view, buttons } = open({ params: { id: "req-8" }, ahead: new Promise((done) => { arrive = done; }) });
+  assert.equal(buttons().some((label) => /Approve/.test(label)), false, "nothing to decide while the request is on its way");
+  arrive(reply("req-8"));
+  await view.ready;
+  assert.ok(buttons().includes("Approve 1"));
+  assert.deepEqual(byClass(container, "gmsg-preview").map((el) => el.textContent), ["The first words", "The last words"]);
+  assert.equal(byClass(container, "gquoted").length, 1, "the message that quotes says so");
+  assert.match(container.textContent, /one\.txt.*two\.txt/);
+  assert.ok(container.all((el) => el.tagName === "INPUT" && el.value === "guest-one@example.com").length);
+  assert.ok(byClass(container, "editor").length);
+});
+
+test("a thread's message is drawn when it is opened, and what it quotes is read then", async () => {
+  const asked = [];
+  let quote = () => { throw new Error("example outage"); };
+  globalThis.fetch = async (url) => { asked.push(url); return quote(); };
+  const { container, view } = open({ params: { id: "req-9" }, ahead: Promise.resolve(reply("req-9")) });
+  await view.ready;
+  assert.deepEqual(frames(container), []);
+  const [first, last] = container.all((el) => el.tagName === "DETAILS" && el.className === "gmsg");
+  await expand(first);
+  await expand(last);
+  assert.equal(frames(container).length, 2);
+  assert.match(frames(container)[0], /First body/);
+  assert.match(frames(container)[1], /Last body/);
+  assert.deepEqual(asked, []);
+
+  const [quoted] = byClass(container, "gquoted");
+  await expand(quoted);
+  assert.match(asked[0], /requests\/req-9\/mutations\/m1\/thread-quote\?thread=t1&message=b/);
+  assert.match(quoted.textContent, /Could not load the quoted message.*example outage/);
+  quote = () => answer({ quoted_html: "<p>Older words</p>" });
+  await find(quoted, "Try again").click();
+  assert.match(frames(quoted)[0], /Older words/);
+  assert.doesNotMatch(quoted.textContent, /Could not load/);
+  await quoted.handlers.toggle();
+  assert.equal(asked.length, 2, "a quote is read once");
+});
+
+test("a decided reply shows its whole body at once", async () => {
+  const { container, view, buttons } = open({ params: { id: "req-10" }, ahead: Promise.resolve(reply("req-10", "rejected")) });
+  await view.ready;
+  assert.equal(frames(container).length, 1);
+  assert.match(frames(container)[0], /Attached\./);
+  assert.equal(buttons().some((label) => /Approve/.test(label)), false);
 });

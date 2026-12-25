@@ -155,6 +155,8 @@ func (s *Service) apiRequestRoute(w http.ResponseWriter, r *http.Request) {
 		s.apiWriteRequestPage(w, r, requestID, page)
 	case len(parts) == 4 && parts[1] == "mutations" && parts[3] == "email-attachment" && r.Method == http.MethodGet:
 		s.apiEmailAttachment(w, r, requestID, parts[2], r.URL.Query().Get("variant"), r.URL.Query().Get("index"))
+	case len(parts) == 4 && parts[1] == "mutations" && parts[3] == "thread-quote" && r.Method == http.MethodGet:
+		s.apiThreadQuote(w, r, requestID, parts[2], r.URL.Query().Get("thread"), r.URL.Query().Get("message"))
 	case len(parts) == 2 && parts[1] == "approve" && r.Method == http.MethodPost:
 		if _, err := s.store.ApproveRequest(r.Context(), requestID, actor); err != nil {
 			apiStoreError(w, err)

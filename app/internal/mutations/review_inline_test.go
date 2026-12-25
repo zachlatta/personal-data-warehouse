@@ -870,7 +870,10 @@ if (!box.textContent.includes("Replying in thread") || !box.textContent.includes
 const walk = (n, fn) => { if (fn(n)) return n; for (const c of n.children || []) { const r = walk(c, fn); if (r) return r; } return null; };
 const editor = walk(box, (n) => n.className === "editor");
 if (!editor || String(editor.innerHTML).includes("<script")) fail("editor missing or unsanitized: " + (editor && editor.innerHTML));
-const frame = walk(box, (n) => n.tagName === "IFRAME");
+const message = walk(box, (n) => n.tagName === "DETAILS" && /^gmsg( |$)/.test(n.className));
+message.open = true;
+for (const fn of message.listeners.toggle) fn();
+const frame = walk(message, (n) => n.tagName === "IFRAME");
 if (!frame || String(frame.srcdoc).includes("<script")) fail("mail frame missing or unsanitized");
 `)
 
