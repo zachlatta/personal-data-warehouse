@@ -746,8 +746,20 @@ bearer token to any download URL:
   parser-ambiguous syntax such as backslashes, percent-encoded authority, trailing dots,
   multiple slashes, or whitespace/control chars).
 - Disable automatic redirects on the authenticated download client (`allow_redirects=False`
-  in Python, `CheckRedirect -> http.ErrUseLastResponse` in Go); any 3xx response is treated
-  as `blocked:redirect` and never triggers a second authenticated request.
+  in Python, `CheckRedirect -> http.ErrUseLastResponse` in Go), so the login never goes
+  anywhere but `files.slack.com`. The Python fetcher treats any 3xx as `blocked:redirect`.
+- The Go app follows one redirect, without the login. Slack sends PDF, HTML, SVG and XML
+  downloads from `files.slack.com` to `slack-files.com`. `SlackFileStore` makes a new request
+  there with no `Authorization`, cookie or other login header, after the same address checks
+  against a separate exact allowlist (`slackRedirectFileHosts`); a file that host will not
+  serve without the login fails. Any other target (a sign-in page, `files.slack.com` again,
+  `http`, an IP literal, userinfo, a relative address) is refused as `blocked:redirect_<why>`
+  before a request is made, and a second redirect as `blocked:redirect_second`. Errors never
+  carry the redirect address.
+- Slack can answer a refused download with its login page and status 200. The Go app returns
+  an HTML answer only when Slack lists the file as `text/html` and the body is exactly the
+  listed size. An HTML answer for any other type, or an HTML file with no listed size or
+  another size, is refused. The stored-file headers then make it a sandboxed download.
 - Policy blocks in `derived_slack.file_fingerprints` are recorded as terminal `status = 'blocked'`
   with sanitized reason codes (`blocked:external`, `blocked:host`, etc.) and never retried.
 - Kill switches: `SLACK_FILE_FINGERPRINTS_ENABLED=0` (Dagster fingerprinter) and

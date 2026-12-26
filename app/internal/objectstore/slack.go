@@ -3,8 +3,10 @@ package objectstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -22,6 +24,13 @@ const defaultSlackAPIBaseURL = "https://slack.com/api"
 // suffix matching.
 var allowedSlackFileHosts = map[string]struct{}{
 	"files.slack.com": {},
+}
+
+// slackRedirectFileHosts is the exact allowlist of hosts a download may be
+// redirected to. Slack sends documents (PDF, HTML, SVG, XML) there. These
+// hosts never get the login; a file they will not serve without it fails.
+var slackRedirectFileHosts = map[string]struct{}{
+	"slack-files.com": {},
 }
 
 // SlackFileBlockedError is returned when a Slack file download is refused by
@@ -50,6 +59,7 @@ func noRedirectHTTPClient(doer httpDoer) httpDoer {
 	if hc, ok := doer.(*http.Client); ok {
 		clone := *hc
 		clone.CheckRedirect = noRedirect
+		clone.Jar = nil // a cookie is a login too
 		return &clone
 	}
 	return doer
@@ -125,9 +135,9 @@ func isASCII(s string) bool {
 }
 
 // validateSlackFileURL enforces the fail-closed Slack file download URL policy.
-// Only unambiguous HTTPS URLs on an exact allowlisted Slack file host with no
+// Only unambiguous HTTPS URLs on a host in allowedHosts (exact match) with no
 // userinfo and no non-default port (only omitted or :443) are permitted.
-func validateSlackFileURL(rawURL string) error {
+func validateSlackFileURL(rawURL string, allowedHosts map[string]struct{}) error {
 	if rawURL == "" {
 		return &SlackFileBlockedError{Reason: "blocked:url_empty"}
 	}
@@ -193,7 +203,7 @@ func validateSlackFileURL(rawURL string) error {
 		return &SlackFileBlockedError{Reason: "blocked:ip_literal"}
 	}
 	host := strings.ToLower(rawHost)
-	if _, ok := allowedSlackFileHosts[host]; !ok {
+	if _, ok := allowedHosts[host]; !ok {
 		return &SlackFileBlockedError{Reason: "blocked:host"}
 	}
 
@@ -229,7 +239,7 @@ func validateSlackFileDownload(file slackFile) error {
 	if mode == "external" || mode == "remote" {
 		return &SlackFileBlockedError{Reason: "blocked:external_mode"}
 	}
-	return validateSlackFileURL(file.URLPrivate)
+	return validateSlackFileURL(file.URLPrivate, allowedSlackFileHosts)
 }
 
 // fileInfo resolves a file id via files.info, trying each token until one
@@ -329,18 +339,25 @@ func (s *SlackFileStore) GetObject(ctx context.Context, ref StoredObject) ([]byt
 	if err := validateSlackFileDownload(file); err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, file.URLPrivate, nil)
+	resp, err := s.download(ctx, file.URLPrivate, token)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return nil, &SlackFileBlockedError{Reason: "blocked:redirect"}
+	defer func() { resp.Body.Close() }()
+	if isRedirect(resp) {
+		target, err := slackRedirectTarget(resp)
+		if err != nil {
+			return nil, err
+		}
+		resp.Body.Close()
+		next, err := s.download(ctx, target, "")
+		if err != nil {
+			return nil, err
+		}
+		resp = next
+		if isRedirect(resp) {
+			return nil, &SlackFileBlockedError{Reason: "blocked:redirect_second"}
+		}
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, ErrNotFound
@@ -348,12 +365,83 @@ func (s *SlackFileStore) GetObject(ctx context.Context, ref StoredObject) ([]byt
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("slack file download: HTTP %d", resp.StatusCode)
 	}
-	// Slack answers unauthorized url_private fetches with an HTML login page
-	// instead of an error status; surface that as an error rather than bytes.
-	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
-		return nil, fmt.Errorf("slack file download returned HTML instead of file content; token may lack the files:read scope")
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
 	}
-	return io.ReadAll(resp.Body)
+	if err := refuseSlackLoginPage(file, resp.Header.Get("Content-Type"), data); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+// download sends one GET, with the login only when token is set. Its errors
+// never carry the address: a redirect address may be enough to read the file.
+func (s *SlackFileStore) download(ctx context.Context, address, token string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err == nil {
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		var resp *http.Response
+		if resp, err = s.client.Do(req); err == nil {
+			return resp, nil
+		}
+	}
+	// Go's errors quote the address, or a Location it could not parse, so only
+	// causes known to hold neither are passed on.
+	var network *net.OpError
+	switch {
+	case errors.Is(err, context.Canceled):
+		return nil, fmt.Errorf("slack file download: %w", context.Canceled)
+	case errors.Is(err, context.DeadlineExceeded):
+		return nil, fmt.Errorf("slack file download: %w", context.DeadlineExceeded)
+	case errors.As(err, &network):
+		return nil, fmt.Errorf("slack file download: %w", network)
+	}
+	return nil, errors.New("slack file download: request failed")
+}
+
+func isRedirect(resp *http.Response) bool {
+	return resp.StatusCode >= 300 && resp.StatusCode < 400
+}
+
+// slackRedirectTarget returns the one address a redirect names, after the same
+// checks as the first request but against slackRedirectFileHosts.
+func slackRedirectTarget(resp *http.Response) (string, error) {
+	locations := resp.Header.Values("Location")
+	if len(locations) != 1 {
+		return "", &SlackFileBlockedError{Reason: "blocked:redirect"}
+	}
+	err := validateSlackFileURL(locations[0], slackRedirectFileHosts)
+	var blocked *SlackFileBlockedError
+	if errors.As(err, &blocked) {
+		return "", &SlackFileBlockedError{Reason: "blocked:redirect_" + strings.TrimPrefix(blocked.Reason, "blocked:")}
+	}
+	return locations[0], err
+}
+
+func isHTMLType(contentType string) bool {
+	mediaType, _, _ := strings.Cut(contentType, ";")
+	return strings.EqualFold(strings.TrimSpace(mediaType), "text/html")
+}
+
+// refuseSlackLoginPage tells an HTML file from the login page Slack answers
+// with, status 200, when it refuses a download. An answer counts as the file
+// only when Slack lists the file as HTML and of exactly this size; an HTML
+// answer for any other file, or a file with no listed size, is refused.
+func refuseSlackLoginPage(file slackFile, contentType string, data []byte) error {
+	if contentType == "" {
+		contentType = http.DetectContentType(data)
+	}
+	listedHTML := isHTMLType(file.Mimetype)
+	if !listedHTML && !isHTMLType(contentType) {
+		return nil
+	}
+	if listedHTML && file.Size > 0 && int64(len(data)) == file.Size {
+		return nil
+	}
+	return errors.New("slack file download returned HTML that does not match the type and size Slack lists for the file; it may be the login page (a token may lack the files:read scope)")
 }
 
 func (s *SlackFileStore) ObjectExists(ctx context.Context, ref StoredObject) (bool, error) {

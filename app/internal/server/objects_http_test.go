@@ -518,3 +518,65 @@ func TestTheAppHandsOverStoredFilesAsFiles(t *testing.T) {
 		}
 	}
 }
+
+// slackRedirectingFake answers files.info, then sends the download to Slack's
+// file host, which takes no login.
+type slackRedirectingFake struct {
+	info         slackAPIFake
+	redirectedTo string
+	served       int
+}
+
+func (f *slackRedirectingFake) Do(req *http.Request) (*http.Response, error) {
+	switch req.URL.String() {
+	case f.info.urlPrivate:
+		return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {f.redirectedTo}}, Body: http.NoBody}, nil
+	case f.redirectedTo:
+		if len(req.Header) != 0 {
+			return &http.Response{StatusCode: http.StatusBadRequest, Body: http.NoBody}, nil
+		}
+		f.served++
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {f.info.mimetype}}, Body: io.NopCloser(bytes.NewReader(f.info.content))}, nil
+	}
+	return f.info.Do(req)
+}
+
+// A Slack page, drawing or XML file arrives through a redirect and is still
+// handed to the browser as a sandboxed download.
+func TestObjectDownloadServesRedirectedSlackFilesAsStoredFiles(t *testing.T) {
+	const fileID = "F0123ABCDEF"
+	for _, c := range []struct{ name, mimetype, disposition string }{
+		{"page.html", "text/html", "attachment"},
+		{"drawing.svg", "image/svg+xml", "attachment"},
+		{"data.xml", "text/xml", "attachment"},
+		{"data.xml", "application/xml", "attachment"},
+		{"notes.pdf", "application/pdf", "inline"},
+	} {
+		t.Run(c.mimetype, func(t *testing.T) {
+			fake := &slackRedirectingFake{
+				info: slackAPIFake{
+					fileID: fileID, urlPrivate: "https://files.slack.com/files-pri/T01-" + fileID + "/" + c.name,
+					name: c.name, mimetype: c.mimetype, content: []byte(scriptedDocument),
+				},
+				redirectedTo: "https://slack-files.com/files-pri-safe/T01-" + fileID + "/" + c.name,
+			}
+			store := objectstore.WithSlackFiles(&fakeObjectStore{notFound: true}, objectstore.NewSlackFileStore(objectstore.SlackFileStoreOptions{
+				Tokens: []string{"tok"}, HTTPClient: fake,
+			}))
+			rec := serveObjectRequest(t, store, 1024, http.MethodGet, signedObjectPath(fileID, objectsTestNow.Add(time.Hour)))
+			if rec.Code != http.StatusOK || rec.Body.String() != scriptedDocument || fake.served != 1 {
+				t.Fatalf("status %d, body %q, served %d", rec.Code, rec.Body.String(), fake.served)
+			}
+			if got := rec.Header().Get("Content-Type"); got != c.mimetype {
+				t.Errorf("Content-Type = %q, want %q", got, c.mimetype)
+			}
+			if got := rec.Header().Get("Cache-Control"); got != "private, no-store, no-transform" {
+				t.Errorf("Cache-Control = %q", got)
+			}
+			assertStoredFileHeaders(t, rec.Header(), c.disposition, c.name)
+			for _, name := range []string{"Content-Type", "Content-Disposition", "Content-Security-Policy", "X-Content-Type-Options", "Cache-Control", "Content-Length"} {
+				t.Logf("%s: %s", name, rec.Header().Get(name))
+			}
+		})
+	}
+}
