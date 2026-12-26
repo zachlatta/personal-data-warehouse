@@ -12,7 +12,7 @@ app's `/pipelines` page.
 | timeline adapters | `marts_ops.timeline_adapter_health` | is THIS kind of data reaching `timeline.events`, and how far behind its source it is (`ingest_lag_seconds`) |
 | priority mix | `marts_ops.timeline_priority_mix` | how each source's last seven days split across the tiers; an `unclassified` row is `failing` |
 | notifications | `marts_ops.notification_health`, `marts_ops.notification_coverage` | is the push experiment paused, running, backlogged, failing or dropping phone alerts (`android_accepted_24h`, `android_posted_24h`, `android_missing_24h`), plus off-channel skips (`android_channel_disabled_24h`) and per-source coverage (`coverage_summary`, `source_coverage`) |
-| agent usage | `marts_ops.agent_usage` | are agents starting at the timeline and scoping by tier, per agent source |
+| agent usage | `marts_ops.agent_usage` | are agents starting at the timeline and scoping by tier, per agent source; `no_search_*`: why the rest did not search first |
 | agent usage by day | `marts_ops.agent_usage_daily` | the same counts per day a session began, to see a change before the 14-day window does (`complete` days only) |
 | browser changes | `marts_ops.browser_change_health` | did each agent browser session of the last seven days record what it changed and the permission behind it; how to record is in the mutations topic |
 | search | `marts_ops.search_health`, `marts_ops.search_request_latency`, `marts_ops.search_benchmark`, `marts_ops.search_benchmark_history` | chunk/embedding convergence, BM25 index integrity, cache residency; real-traffic p50/p90 and slow-host mixes; weekly latency and MRR |

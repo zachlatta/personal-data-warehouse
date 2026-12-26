@@ -87,7 +87,9 @@ that, not from this prose.
   shares (`test_scheduled_sweeps_are_left_out_of_the_first_move_counts_and_counted`). The
   search-first share (also ≥ 60%) leaves out sessions whose first question is an aggregate
   (`aggregate_first`), which start-here sends to SQL first
-  (`test_sessions_whose_first_need_is_an_aggregate_leave_the_search_first_denominator`). Its subcommand
+  (`test_sessions_whose_first_need_is_an_aggregate_leave_the_search_first_denominator`), and
+  `no_search_*` counts why the rest did not
+  (`test_every_session_that_did_not_search_first_has_one_reason`). Its subcommand
   list is pinned to the Go dispatcher by
   `test_the_python_subcommand_lists_are_the_go_dispatchers_commands`.
 - **C4 — raw source data for every source is queryable via SQL.** `base_<source>` is a

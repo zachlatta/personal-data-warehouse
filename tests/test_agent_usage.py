@@ -538,7 +538,9 @@ def test_agent_usage_view_judges_against_the_targets(warehouse: PostgresWarehous
     def snap(source: str, **over) -> AgentUsageSnapshot:
         base = dict(source=source, window_days=14, sessions=100, pdw_sessions=40, scheduled_sessions=0,
                     aggregate_first=0, first_search=30,
-                    first_schema=8, first_sql=2, first_invented=0, search_calls=50, search_with_priority=25,
+                    first_schema=8, first_sql=2, first_invented=0,
+                    no_search_schema_then_timeline=3, no_search_schema_only=5, no_search_pdw_state=1,
+                    no_search_other_sql=1, no_search_other_read=0, no_search_invented=0, search_calls=50, search_with_priority=25,
                     search_attention_only=20, search_including_lower_tiers=5,
                     search_noop_priority=3, search_invalid_or_failed_priority=2,
                     bulk_hints_shown=8, bulk_hint_scoped_retries=5,
@@ -1226,6 +1228,83 @@ def test_timeouts_are_counted_apart_from_sql_error_sessions(warehouse: PostgresW
     assert snapshot.sql_timeouts == 2
 
 
+_KETTLE_ERROR = 'pdw sql: ERROR: column "kettle" does not exist (SQLSTATE 42703) (hint: read the columns)'
+
+
+def _sql_error_sessions(warehouse: PostgresWarehouse, calls: dict[str, tuple[str, str]]) -> set[str]:
+    """Which one-call sessions the collector and the failure shapes call failed SQL; they must agree."""
+    from personal_data_warehouse.agent_usage import AGENT_FAILURE_CALLS_SQL, failure_shape
+
+    _provision_agent_usage(warehouse)
+    warehouse.insert_agent_session_events([
+        event for name, (command, result) in calls.items()
+        for event in (_event(name, 1, tool="Bash", inp=_bash(command)), _event(name, 2, res=result))
+    ])
+    rows = warehouse._query_dicts(AGENT_FAILURE_CALLS_SQL, {"days": 14, "since": datetime(2020, 1, 1, tzinfo=UTC)})
+    failed = [row for row in rows if row["kind"] == "sql"]
+    assert all(failure_shape("sql", row["inp"], row["error"]) for row in failed)
+    snapshot = {s.source: s for s in AgentUsageCollector(warehouse).collect()}["all"]
+    names = {row["session_id"] for row in failed}
+    assert snapshot.pdw_sessions == len(calls)
+    assert snapshot.sql_error_sessions == len(names)
+    return names
+
+
+def test_a_sql_error_counts_wherever_it_falls_among_a_calls_commands(warehouse: PostgresWarehouse) -> None:
+    """A call with a search and SQL in it is one `search`; its SQL error still counts."""
+    sql = "pdw sql 'SELECT kettle FROM base_feed.items'"
+    hits = "Search: \"toaster\" - 1 hit\n1. A toaster note"
+    calls = {
+        "first": (f"{sql}; pdw search toaster; pdw columns base_feed.items", f"{_KETTLE_ERROR}\n{hits}\nslug text"),
+        "middle": (f"pdw search toaster; {sql}; pdw columns base_feed.items", f"{hits}\n{_KETTLE_ERROR}\nslug text"),
+        "last": (f"pdw columns base_feed.items; pdw search toaster; {sql}", f"slug text\n{hits}\n{_KETTLE_ERROR}"),
+        "beside a guess": (f"pdw paints; {sql}", f'pdw: there is no "paints" command\n{_KETTLE_ERROR}'),
+        "beside another tool": (f"pdw search toaster; pdw call shed__list; {sql}", f"{hits}\n[]\n{_KETTLE_ERROR}"),
+        "second of two": (f"pdw sql 'SELECT slug FROM base_feed.items'; {sql}", f"slug\nshed\n{_KETTLE_ERROR}"),
+    }
+    # A call to another connection reads no PDW question, so give that session one.
+    warehouse_calls = {name: call for name, call in calls.items() if name != "beside another tool"}
+    assert _sql_error_sessions(warehouse, warehouse_calls) == set(warehouse_calls)
+    command, result = calls["beside another tool"]
+    warehouse.insert_agent_session_events([
+        _event("beside another tool", 1, tool="Bash", inp=_bash("pdw search toaster")),
+        _event("beside another tool", 2, res=hits),
+        _event("beside another tool", 3, tool="Bash", inp=_bash(command)), _event("beside another tool", 4, res=result),
+    ])
+    snapshot = {s.source: s for s in AgentUsageCollector(warehouse).collect()}["all"]
+    assert snapshot.sql_error_sessions == len(calls)
+
+
+def test_a_sql_error_counts_behind_a_scripts_own_label_or_a_cut_cell(warehouse: PostgresWarehouse) -> None:
+    relabel = 'q() { printf "%s => %s" "$1" "$(pdw sql "$1" 2>&1 | head -1)"; }\nq "SELECT kettle FROM base_feed.items"'
+    calls = {
+        "indented": (relabel, f"SELECT kettle\n   {_KETTLE_ERROR}"),
+        "labelled": (relabel, f"1\n   => {_KETTLE_ERROR}"),
+        "from a file": ("pdw sql --file a.sql > a.csv 2> a.err\necho \"a $(wc -l < a.csv) $(head -c 90 a.err)\"",
+                        "a 0 pdw sql: ERROR: invalid input syntax for type date (SQLSTATE 22007)"),
+        "cut cell": ("pdw sql 'SELECT text FROM base_feed.items' | cut -c1-20; pdw sql 'SELECT kettle FROM base_feed.items'",
+                     f'text\n"the shed, painted\n{_KETTLE_ERROR}'),
+    }
+    assert _sql_error_sessions(warehouse, calls) == set(calls)
+
+
+def test_error_words_in_a_successful_call_are_not_a_sql_error(warehouse: PostgresWarehouse) -> None:
+    sql = "pdw sql 'SELECT text FROM base_feed.items'"
+    doubled = _KETTLE_ERROR.replace('"', '""')
+    calls = {
+        "all succeed": (f"pdw search toaster; pdw columns base_feed.items; {sql}", "1. A toaster note\nslug text\ntext\nshed"),
+        "search hit": (f"pdw search toaster; {sql}", f"1. A note\n   text: it said {_KETTLE_ERROR}\ntext\nshed"),
+        "captured beside hits": (f"pdw search toaster; n=$({sql}); echo $n", f"1. A note\n   {_KETTLE_ERROR}\nshed"),
+        "quoted cell": (f"pdw search toaster; {sql}", f'1. A note\ntext\n"a transcript:\n{doubled}\nend"'),
+        "cut quoted cell": (f"{sql} | cut -c1-90", f'text\n"the shed\n1,"a transcript:\n{doubled}'),
+        "plain cell": (f"n=$({sql}); echo \"$n\"", "id,text\n7,pdw sql: ERROR: canceled (SQLSTATE 57014)"),
+        "printed words": (f"{sql}; echo done", "text\nshed\nnote: pdw sql: ERROR: was fixed (SQLSTATE 42703)"),
+        "only a search": ("pdw search 'pdw sql ERROR'", f"1. A note\n{_KETTLE_ERROR}"),
+        "columns only": ("pdw columns base_feed.kettles", "pdw columns: ERROR: no such relation (SQLSTATE 42P01)"),
+    }
+    assert _sql_error_sessions(warehouse, calls) == set()
+
+
 def test_the_daily_figure_adds_up_to_the_window_and_keeps_older_days(warehouse: PostgresWarehouse) -> None:
     """One row per day a session started, from the same per-session grading, so
     a change shows the next day instead of after a whole window turns over."""
@@ -1291,3 +1370,376 @@ def test_the_correction_note_is_the_one_the_cli_prints() -> None:
     go = (Path(__file__).resolve().parents[1] / "app/cmd/pdw-cli/run.go").read_text()
     for note in SQL_CORRECTED_NOTES:
         assert f'"pdw sql: NOTE: {note}' in go
+
+
+# --- commands that read nothing, and why a session did not search first ----------
+
+
+def _bash(command: str) -> str:
+    import json
+
+    return json.dumps({"command": command})
+
+
+def _one_call_sessions(warehouse: PostgresWarehouse, commands: dict[str, str]) -> AgentUsageSnapshot:
+    _provision_agent_usage(warehouse)
+    warehouse.insert_agent_session_events(
+        [_event(name, 1, tool="Bash", inp=_bash(command)) for name, command in commands.items()]
+    )
+    return {s.source: s for s in AgentUsageCollector(warehouse).run()}["all"]
+
+
+def test_tool_help_is_not_a_question_on_any_subcommand(warehouse: PostgresWarehouse) -> None:
+    snapshot = _one_call_sessions(warehouse, {
+        "sql": "pdw sql --help 2>&1 | head -30",
+        "search": "cd /srv/app && pdw search --help",
+        "late flag": "pdw search 'blue kettle' --help",
+        "columns": "pdw columns -h",
+        "context": "pdw context --help; echo done",
+        "feed": "pdw feed list --help",
+        "guess": "pdw query --help",
+        "call": "pdw call search --help",
+    })
+    assert snapshot.pdw_sessions == 0
+    assert snapshot.admin_calls == 8
+    # Asking for the help of a command that does not exist is still a stumble.
+    assert snapshot.invented_calls == 2
+
+
+def test_a_constant_probe_is_not_a_question(warehouse: PostgresWarehouse) -> None:
+    snapshot = _one_call_sessions(warehouse, {
+        "one": 'pdw sql "select 1"',
+        "alias": "pdw sql -q 'is it up' 'SELECT 1 AS ok;' | tail -1",
+        "now": 'pdw sql --output json "SELECT now(), \'x\' AS label"',
+        "nested": """ssh toaster 'zsh -lc "pdw sql \\"select 1\\" | tail -1"'""",
+        # These read something.
+        "nested column": """ssh toaster 'zsh -lc "pdw sql \\"SELECT kind FROM base_feed.items\\""'""",
+        "relation": 'pdw sql "SELECT 1 FROM base_feed.items LIMIT 1"',
+        "function": 'pdw sql "SELECT timeline.search_text(\'kettle\', 5)"',
+        "literal first": 'pdw sql "SELECT title, raw_json->>\'kind\' AS kind FROM base_feed.items"',
+        "shell-escaped literal": "pdw sql 'SELECT title, '\\''x'\\'' AS label FROM base_feed.items'",
+        "quoted column": 'pdw sql "SELECT \\"window\\" FROM marts_ops.search_health"',
+        "size": 'pdw sql "SELECT pg_database_size(current_database())"',
+    })
+    assert snapshot.pdw_sessions == 7
+    assert snapshot.admin_calls == 4
+    assert (snapshot.first_search, snapshot.first_sql) == (1, 6)
+
+    mcp = "mcp__claude_ai_Personal_Data_Warehouse__query"
+    warehouse.insert_agent_session_events([
+        _event("mcp probe", 1, tool=mcp, inp='{"queries":[{"question":"up?","sql":"SELECT 1"}]}'),
+        _event("mcp pair", 1, tool=mcp,
+               inp='{"queries":[{"sql":"SELECT 1"},{"sql":"SELECT subject FROM base_gmail.messages LIMIT 1"}]}'),
+    ])
+    snapshot = {s.source: s for s in AgentUsageCollector(warehouse).run()}["all"]
+    assert (snapshot.pdw_sessions, snapshot.admin_calls) == (8, 5)
+
+
+def test_prose_heredoc_and_grep_text_that_name_pdw_are_not_calls(warehouse: PostgresWarehouse) -> None:
+    snapshot = _one_call_sessions(warehouse, {
+        "grep": "git log --oneline | grep -iE 'kettle|pdw cards|toaster' | head",
+        "double quoted": 'grep -E "passed|pdw search runner" build.log',
+        "message": 'notes post --summary "first line\npdw sql is slow; pdw paints the shed"',
+        "heredoc": "cat > notes.md <<'END'\npdw search is the first step\npdw waters the plants\nEND\nwc -l notes.md",
+        "python heredoc": "python3 - <<'E'\nrow = \"| 1 | the shed; pdw paints it |\"\nE",
+        "comment": "ls # the next step; pdw search shed",
+        "remote grep": "ssh toaster \"ls | grep -iE 'kettle|pdw|shed'\"",
+        "remote grep, first": "ssh toaster 'ls | grep -iE \"pdw|shed\" | head'",
+        "remote grep, last": "ssh toaster 'ls | grep -E \"/(shed|pdw)$\"; uptime'",
+    })
+    assert snapshot.pdw_sessions == 0
+    assert snapshot.invented_calls == 0
+    assert snapshot.admin_calls == 0
+
+
+def test_pdw_with_no_subcommand_prints_the_guide_and_is_not_a_question(warehouse: PostgresWarehouse) -> None:
+    from personal_data_warehouse.agent_usage import _command_text
+
+    commands = {
+        "alone": "pdw",
+        "pipe": "pdw | head -40",
+        "tight pipe": "pdw|head",
+        "redirect": "pdw 2>&1 | head",
+        "to a file": "pdw > guide.txt",
+        "wrapped": "timeout 5 pdw 2>&1 | head",
+        "wrapped alone": "timeout 5 pdw",
+        "separator": "pdw; ls",
+        "and": "cd /srv && pdw && ls",
+        "or": "pdw || echo none",
+        # The next line is a command of its own, not `pdw ls`.
+        "next line": "pdw\nls -la",
+        "substitution": "guide=$(pdw)",
+    }
+    snapshot = _one_call_sessions(warehouse, commands)
+    assert (snapshot.pdw_sessions, snapshot.invented_calls) == (0, 0)
+    assert snapshot.admin_calls == len(commands)
+    assert all("pdw readme" in _command_text(_bash(command)) for command in commands.values())
+
+
+def test_a_real_read_after_a_bare_pdw_still_counts(warehouse: PostgresWarehouse) -> None:
+    snapshot = _one_call_sessions(warehouse, {
+        "and": "pdw | head && pdw search 'widget'",
+        "separator": "pdw; pdw search widget",
+        "next line": "pdw\npdw search widget",
+        "wrapped": "timeout 5 pdw 2>&1 | head; timeout 60 pdw search widget",
+        "sql": "pdw 2>&1 | head -5; pdw sql 'SELECT subject FROM base_gmail.messages LIMIT 1'",
+        "guess": "pdw | head; pdw paints",
+    })
+    assert snapshot.pdw_sessions == 6
+    assert (snapshot.first_search, snapshot.first_sql, snapshot.first_invented) == (4, 1, 1)
+
+
+def test_a_real_read_beside_a_misread_one_still_counts(warehouse: PostgresWarehouse) -> None:
+    snapshot = _one_call_sessions(warehouse, {
+        "help then search": "pdw search --help | head -5; pdw search --priority self 'blue kettle'",
+        "guessed help then sql": "pdw query --help; pdw sql 'SELECT subject FROM base_gmail.messages LIMIT 1'",
+        "probe then search": "pdw sql 'select 1' && pdw search kettle",
+        "grep then search": "grep -E 'a|pdw cards' notes.md; pdw search kettle",
+        # Two heredocs with one tag: the command between them ran.
+        "between heredocs": "cat > a.md <<'E'\npdw paints\nE\npdw search kettle\ncat > b.md <<'E'\nx\nE",
+        "heredoc line": "cat <<'E' > q.txt; pdw search kettle\npdw paints\nE",
+        "sql from heredoc": "pdw sql -q why <<'E'\nSELECT subject FROM base_gmail.messages LIMIT 1\nE",
+        "substitution": 'n="$(pdw search kettle | wc -l)"; echo "$n"',
+        "remote shell": "ssh toaster 'zsh -s' <<'E'\npdw search kettle\nE",
+        "script file": "cat > run.sh <<'E'\npdw search kettle\nE\nsh run.sh",
+        "help then guess": "pdw --help | head -3; pdw tools | grep kettle",
+        "continued line": "echo checking && \\\npdw search kettle",
+        "script after tag": "cat <<'E' > \"$tmp/run.sh\"\npdw search kettle\nE\nsh $tmp/run.sh",
+        "timed": "/usr/bin/time -f '%es' pdw search kettle",
+        "timeout": "pdw sql --help | head -5; timeout 60 pdw search kettle",
+        "timeout alone": "timeout -k 5 60 pdw search kettle | tail",
+        "subshells": "(time pdw search kettle) > a.txt 2>&1 &\nwait",
+        "loop": "for w in kettle toaster; do pdw search $w; done",
+        "condition": "if ! pdw search kettle; then echo none; fi",
+        "assignment": "cd /srv && TZ=UTC LABEL='two words' pdw search kettle",
+        "script argument": "xargs -I{} sh -c \"pdw search '{}'\" < words.txt",
+        "apostrophe": "echo it\\'s on; pdw search kettle; echo it\\'s off",
+    })
+    assert snapshot.pdw_sessions == 22
+    assert (snapshot.first_search, snapshot.first_sql, snapshot.first_invented) == (19, 2, 1)
+    assert snapshot.invented_calls == 2
+
+
+def test_an_argon_command_and_a_codex_argv_are_read_as_the_command_they_ran(warehouse: PostgresWarehouse) -> None:
+    """A lone Argon CommandLine and a Codex ["zsh", "-lc", "..."] argv carry the
+    command one level down; the quotes around it are the transcript's."""
+    import json
+
+    _provision_agent_usage(warehouse)
+    warehouse.insert_agent_session_events([
+        _event("argon-real", 1, source="argon", tool="run_command",
+               inp=json.dumps({"CommandLine": "pdw search kettle", "WaitMsBeforeAsync": 500})),
+        _event("argon-grep", 1, source="argon", tool="run_command",
+               inp=json.dumps({"CommandLine": "grep -E 'x|pdw cards' notes.md"})),
+        _event("codex-real", 1, source="codex", subtype="item_completed",
+               raw=_codex_item_completed("ls; pdw search 'blue kettle'", "")),
+        _event("codex-grep", 1, source="codex", subtype="item_completed",
+               raw=_codex_item_completed("grep -E 'x|pdw cards' notes.md", "")),
+        _event("codex-help", 1, source="codex", subtype="item_completed",
+               raw=_codex_item_completed("pdw sql --help | head", "")),
+    ])
+    snapshots = {s.source: s for s in AgentUsageCollector(warehouse).run()}
+    assert (snapshots["argon"].pdw_sessions, snapshots["argon"].first_search) == (1, 1)
+    assert (snapshots["codex"].pdw_sessions, snapshots["codex"].first_search) == (1, 1)
+    assert snapshots["codex"].admin_calls == 1
+
+
+def test_every_session_that_did_not_search_first_has_one_reason(warehouse: PostgresWarehouse) -> None:
+    """The six reasons are read from the first question after any schema read,
+    and add up to the sessions in search-first's denominator that missed it."""
+    _provision_agent_usage(warehouse)
+    calls = {
+        "searched": ["pdw search kettle"],
+        "timeline sql": ["pdw sql 'SELECT title FROM timeline.events LIMIT 1'"],
+        "aggregate": ["pdw sql 'SELECT count(*) FROM marts_ops.pipeline_health'"],
+        "columns then search": ["pdw columns base_gmail.messages", "pdw search kettle"],
+        "columns then timeline": ["pdw columns timeline.events", "pdw sql 'SELECT title FROM timeline.events LIMIT 1'"],
+        "columns only": ["pdw columns base_gmail.messages", "pdw schema marts_ops"],
+        "state": ["pdw sql 'SELECT status FROM marts_ops.pipeline_health'"],
+        "columns then state": ["pdw columns ops.sync_state", "pdw sql 'SELECT status FROM ops.sync_state'"],
+        "state joined to data": ["pdw sql 'SELECT 1 FROM marts_ops.pipeline_health, base_gmail.messages'"],
+        "catalog": ["pdw sql 'SELECT table_name FROM information_schema.tables'"],
+        "context": ["pdw context 'gmail_email:inbox@example.invalid|1'"],
+        "guess": ["pdw tools | grep kettle", "pdw search kettle"],
+    }
+    warehouse.insert_agent_session_events([
+        _event(name, seq, tool="Bash", inp=_bash(command))
+        for name, commands in calls.items() for seq, command in enumerate(commands, 1)
+    ])
+    AgentUsageCollector(warehouse).run()
+
+    expected = {
+        "no_search_schema_then_timeline": 2, "no_search_schema_only": 1, "no_search_pdw_state": 2,
+        "no_search_other_sql": 2, "no_search_other_read": 1, "no_search_invented": 1,
+    }
+    for view in ("@marts_agent_usage", "@marts_agent_usage_daily"):
+        row = {r["source"]: r for r in warehouse._query_dicts(f"SELECT * FROM {view}")}["all"]
+        assert {name: row[name] for name in expected} == expected
+        assert row["no_search_first"] == sum(expected.values()) == 9
+        # The rate, its denominator and what counts as a search are unchanged.
+        assert float(row["search_first_rate"]) == round(2 / 11, 3)
+
+
+_REASONS = (
+    "no_search_schema_then_timeline", "no_search_schema_only", "no_search_pdw_state",
+    "no_search_other_sql", "no_search_other_read", "no_search_invented",
+)
+_USAGE_VIEWS = ("@marts_agent_usage", "@marts_agent_usage_daily")
+
+
+def _insert_usage_rows(warehouse: PostgresWarehouse, rows: dict[str, tuple[int, ...]], *, reasons: bool = True) -> None:
+    """One row per source in both tables: 20 graded sessions, 12 search first, so 8 misses."""
+    now = datetime.now(tz=UTC)
+    columns = ["source", "pdw_sessions", "first_search", "first_schema", "collected_at"]
+    for source, counts in rows.items():
+        values = [source, 20, 12, 5, now]
+        names = [*columns, *(_REASONS if reasons else ())]
+        values += list(counts) if reasons else []
+        for table, extra, value in (("@agent_usage", "window_days", 14), ("@agent_usage_daily", "day", now.date())):
+            warehouse._command(
+                f"INSERT INTO {table} ({', '.join([*names, extra])}) VALUES ({', '.join(['%s'] * (len(names) + 1))})",
+                (*values, value),
+            )
+
+
+def test_reasons_are_null_in_both_views_unless_they_add_up_to_the_misses(warehouse: PostgresWarehouse) -> None:
+    """A row collected before the reasons were counted holds zeroes. Neither view
+    may show them as "no such session"; no_search_first and the rate still read."""
+    _provision_agent_usage(warehouse)
+    rows = {
+        "legacy": (0, 0, 0, 0, 0, 0),
+        # Part of the row's sessions were counted by reason and part were not.
+        "mixed": (1, 0, 2, 0, 0, 0),
+        "counted": (1, 2, 2, 1, 1, 1),
+    }
+    _insert_usage_rows(warehouse, rows)
+    for view in _USAGE_VIEWS:
+        shown = {row["source"]: row for row in warehouse._query_dicts(f"SELECT * FROM {view}")}
+        assert set(shown) == set(rows)
+        for source, row in shown.items():
+            expected = rows[source] if source == "counted" else (None,) * 6
+            assert tuple(row[name] for name in _REASONS) == expected, (view, source)
+            assert row["no_search_first"] == 8
+            assert float(row["search_first_rate"]) == 0.6
+        assert sum(shown["counted"][name] for name in _REASONS) == 8
+
+
+#: Both views as they were before the reasons existed, for the upgrade test.
+_VIEWS_BEFORE_REASONS = {
+    "@marts_agent_usage": """
+CREATE OR REPLACE VIEW @marts_agent_usage AS
+WITH measured AS (
+    SELECT *,
+           NULLIF(newest_session_at, '1970-01-01 00:00:00+00'::timestamptz) AS newest_session,
+           NULLIF(collected_at, '1970-01-01 00:00:00+00'::timestamptz) AS collected
+    FROM @agent_usage
+),
+rated AS (
+    SELECT source, window_days, sessions, pdw_sessions, scheduled_sessions,
+           aggregate_first, first_search, first_schema, first_sql, first_invented,
+           search_calls, search_with_priority, search_attention_only,
+           search_including_lower_tiers, search_noop_priority,
+           search_invalid_or_failed_priority, bulk_hints_shown,
+           bulk_hint_scoped_retries, bulk_hint_improved_retries,
+           sql_calls, sql_base_only,
+           sql_error_sessions, sql_corrected_sessions, sql_timeouts, invented_calls,
+           admin_calls, connection_calls,
+           newest_session AS newest_session_at,
+           collected AS collected_at,
+           CASE WHEN pdw_sessions - scheduled_sessions - aggregate_first > 0 THEN round(first_search::numeric / (pdw_sessions - scheduled_sessions - aggregate_first), 3) END AS search_first_rate,
+           CASE WHEN search_calls > 0 THEN round(search_with_priority::numeric / search_calls, 3) END AS priority_filter_rate,
+           CASE WHEN search_calls > 0 THEN round(search_attention_only::numeric / search_calls, 3) END AS attention_scope_rate,
+           CASE WHEN search_calls > 0 THEN round(search_including_lower_tiers::numeric / search_calls, 3) END AS lower_tier_scope_rate,
+           CASE WHEN search_calls > 0 THEN round(search_noop_priority::numeric / search_calls, 3) END AS noop_priority_rate,
+           CASE WHEN search_calls > 0 THEN round(search_invalid_or_failed_priority::numeric / search_calls, 3) END AS invalid_or_failed_priority_rate,
+           CASE WHEN bulk_hints_shown > 0 THEN round(bulk_hint_scoped_retries::numeric / bulk_hints_shown, 3) END AS bulk_hint_retry_rate,
+           CASE WHEN bulk_hint_scoped_retries > 0 THEN round(bulk_hint_improved_retries::numeric / bulk_hint_scoped_retries, 3) END AS bulk_hint_improvement_rate,
+           CASE WHEN sql_calls > 0 THEN round(sql_base_only::numeric / sql_calls, 3) END AS sql_base_only_rate,
+           CASE WHEN pdw_sessions > 0 THEN round(sql_error_sessions::numeric / pdw_sessions, 3) END AS sql_error_session_rate,
+           CASE WHEN pdw_sessions - scheduled_sessions > 0 THEN round((first_search + first_schema)::numeric / (pdw_sessions - scheduled_sessions), 3) END AS right_start_rate
+    FROM measured
+)
+SELECT *,
+       CASE
+           WHEN collected_at IS NULL OR now() - collected_at > interval '2 days' THEN 'unknown'
+           WHEN pdw_sessions - scheduled_sessions < 10 THEN 'no_data'
+           WHEN right_start_rate < 0.6
+             OR search_first_rate < 0.6
+             OR priority_filter_rate < 0.4
+             OR sql_error_session_rate > 0.1 THEN 'attention'
+           ELSE 'ok'
+       END AS status,
+       (EXTRACT(EPOCH FROM now() - collected_at))::bigint AS snapshot_age_seconds
+FROM rated
+""",
+    "@marts_agent_usage_daily": """
+CREATE OR REPLACE VIEW @marts_agent_usage_daily AS
+SELECT day, source, pdw_sessions, scheduled_sessions, aggregate_first,
+       first_search, first_schema, first_sql, first_invented,
+       sql_calls, sql_error_sessions, sql_corrected_sessions, sql_timeouts, invented_calls,
+       CASE WHEN pdw_sessions - scheduled_sessions - aggregate_first > 0 THEN round(first_search::numeric / (pdw_sessions - scheduled_sessions - aggregate_first), 3) END AS search_first_rate,
+       CASE WHEN pdw_sessions - scheduled_sessions > 0 THEN round((first_search + first_schema)::numeric / (pdw_sessions - scheduled_sessions), 3) END AS right_start_rate,
+       CASE WHEN pdw_sessions > 0 THEN round(sql_error_sessions::numeric / pdw_sessions, 3) END AS sql_error_session_rate,
+       (CASE WHEN day < (collected_at AT TIME ZONE 'UTC')::date THEN 1 ELSE 0 END)::bigint AS complete,
+       NULLIF(collected_at, '1970-01-01 00:00:00+00'::timestamptz) AS collected_at
+FROM @agent_usage_daily
+""",
+}
+
+
+def test_ensure_upgrades_both_views_from_before_the_reasons_and_keeps_them_readable(warehouse: PostgresWarehouse) -> None:
+    """The reasons sit mid-view, which CREATE OR REPLACE refuses, so ensure drops
+    and recreates both views. The query role must be able to read the new ones."""
+    import psycopg2
+
+    from tests.test_postgres_warehouse import _postgres_url
+
+    def read_as_query_role() -> dict[str, list[dict]]:
+        connection = psycopg2.connect(_postgres_url())
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(f'SET LOCAL ROLE "{warehouse.query_role}"')
+                read = {}
+                for view in _USAGE_VIEWS:
+                    cursor.execute(f"SELECT * FROM {warehouse.sql_relation(view.removeprefix('@'))}")
+                    names = [column.name for column in cursor.description]
+                    read[view] = [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
+                return read
+        finally:
+            connection.rollback()
+            connection.close()
+
+    _provision_agent_usage(warehouse)
+    for view in _USAGE_VIEWS:
+        warehouse._command(f"DROP VIEW {view}")
+    for table in ("@agent_usage", "@agent_usage_daily"):
+        warehouse._command(f"ALTER TABLE {table} " + ", ".join(f"DROP COLUMN {name}" for name in _REASONS))
+    for definition in _VIEWS_BEFORE_REASONS.values():
+        warehouse._command(definition)
+    _insert_usage_rows(warehouse, {"all": ()}, reasons=False)
+    before = read_as_query_role()
+    assert all(len(rows) == 1 and "no_search_first" not in rows[0] for rows in before.values())
+
+    # A deploy opens a new connection on the new code and runs its ensure path.
+    upgraded = PostgresWarehouse(_postgres_url(), schema=warehouse.schema_namespace)
+    try:
+        upgraded.ensure_pipeline_health_tables()
+        # And again: the ensure path runs on every tick.
+        upgraded.ensure_pipeline_health_tables()
+    finally:
+        upgraded.close()
+
+    after = read_as_query_role()
+    for view in _USAGE_VIEWS:
+        (old,), (new,) = before[view], after[view]
+        assert set(new) - set(old) == {"no_search_first", *_REASONS}
+        assert {name: new[name] for name in old if name != "snapshot_age_seconds"} == {
+            name: value for name, value in old.items() if name != "snapshot_age_seconds"
+        }
+        assert new["no_search_first"] == 8
+        assert {new[name] for name in _REASONS} == {None}
+
+    # The next collection fills the reasons in, on the same rows.
+    warehouse._command("UPDATE @agent_usage SET no_search_other_sql = 8")
+    warehouse._command("UPDATE @agent_usage_daily SET no_search_other_sql = 8")
+    assert all(rows[0]["no_search_other_sql"] == 8 for rows in read_as_query_role().values())

@@ -49,6 +49,11 @@ their transcripts (`marts_ai_conversations.events`) and writes two things:
   `pdw sql` / `query` result has its own error: a line beginning
   `pdw sql|columns|schema: ERROR:` (optionally after an exit-code line), or an
   MCP query result with `isError: true`. A result row quoting an error is data.
+  Every shell call that ran `pdw sql` is judged, whatever else it ran: a call that searches and
+  then runs SQL is one `search`, and its SQL error still counts. So does an error line below a
+  quoted cell that `cut` or `head` left open, and one behind a script's own label
+  (`orders => pdw sql: ERROR: ...`) when the command captured that output and printed no search
+  hits. SQL run by a helper script whose name does not show `pdw sql` is not seen.
   Until 2026-10-28 it matched the bare digits, so a result row holding `42703` counted, and
   42804 (`NOT is_deleted` on an integer flag) did not count at all.
   The search-first share is the C3 timeline-first share: a session's first question call is
@@ -66,7 +71,13 @@ their transcripts (`marts_ai_conversations.events`) and writes two things:
   stays, and `status` judges it beside the right start). Only the first statement of that
   call is read: the first `pdw sql` argument after its flags, or the MCP `query`'s `sql`,
   never its `question` or the rest of a shell line. A timeline aggregate is already a
-  timeline start. A shell call is a PDW call only when its extracted command invokes `pdw`:
+  timeline start. The graded sessions that did not search first, aggregates apart, are counted by
+  reason, from the same first question: `no_search_schema_then_timeline` (a schema or columns
+  read, then a search or timeline SQL), `no_search_schema_only` (nothing else was asked),
+  `no_search_pdw_state` (SQL over `ops.*` / `marts_ops.*` alone, which the timeline does not
+  hold), `no_search_other_sql`, `no_search_other_read` (`pdw context`, the Feed, a script) and
+  `no_search_invented`. They add up to `no_search_first`; both views show NULL for a row
+  last collected before they were counted. A shell call is a PDW call only when its extracted command invokes `pdw`:
   an Argon batch whose sub-agent brief names `pdw sql`, or a Bash description that starts
   with "pdw", ran nothing, and until 2026-12-02 such batches read as `other_read` openers. A run is a schedule's when its opening
   prompt (the first user row that is not a harness preamble) is the "Recurring desk task"
@@ -92,9 +103,14 @@ their transcripts (`marts_ai_conversations.events`) and writes two things:
   `token_usage_record` between), so the wrapper is skipped rather than counted as a read.
   Three rules keep the denominator to sessions that asked the warehouse something. A Codex `item_completed` row is classified by its `command` only, not the
   output it printed or a message naming a command (a printed skill or README names
-  `pdw sql` at a line start without running it). `pdw list` and `pdw describe <connection>__<tool>`
-  are connection calls, like MCP `connections`. Tool help (`pdw describe <tool>`,
-  `pdw call --help`, MCP `readme`, `propose_mutation_help`) and writes (`propose_mutation`,
+  `pdw sql` at a line start without running it). In a shell command only what runs counts:
+  quoted arguments, comments and heredocs that hold text are set aside first, so a grep pattern
+  or a note that names `pdw` is no call, while `$(pdw ...)`, the script of `sh -c` / `ssh` and a
+  heredoc a shell reads still are. So is `pdw` behind a wrapper, a loop keyword or an
+  assignment (`timeout 60 pdw ...`, `do pdw ...`, `TZ=UTC pdw ...`). `pdw list` and `pdw describe <connection>__<tool>`
+  are connection calls, like MCP `connections`. Tool help (`--help` or `-h` on any subcommand, `pdw` with none,
+  `pdw describe <tool>`, MCP `readme`, `propose_mutation_help`), a constant probe
+  (`pdw sql 'select 1'`, no relation) and writes (`propose_mutation`,
   `withdraw_mutation`, `record_browser_change`, `notify`, `cli_authorize`, Feed
   push/update/remove/restore/rank/save) are admin calls. Reads stay reads: `get_mutation` and the Feed reads (list, get, history,
   stats, events, on both surfaces) are `other_read`, so opening on one is not search-first.
@@ -181,7 +197,12 @@ Two things make the top three move week to week:
 - **Agents translate MCP tool names.** A Claude Code session with the PDW connector sees
   tools named `query`, `schema_overview` and `describe_table`, and types them as `pdw`
   commands. Zach chose on 2026-10-28 to keep refusing them with the real command rather
-  than alias them (C9: one spelling per surface).
+  than alias them (C9: one spelling per surface). `pdw tools` is the exception, and no MCP tool
+  has that name: it was the most common guess, nearly always with stderr hidden or filtered
+  (`pdw tools 2>/dev/null | grep x`), so the redirect went unread. It can only mean `pdw list`,
+  so it runs it and names the real commands on stderr, a named connection's own
+  (`pdw list acme`, `pdw describe acme__<tool>`). It still counts in `invented_calls`, as
+  does the `--help` of any command the CLI does not have.
 - **A recurring schedule repeats its mistake every run.** Each run is a fresh agent. Of
   the 255 SQL-error sessions from 2026-10-20 to 2026-10-27, 44% were recurring desk-task
   runs. One hourly task produced 51 `pdw query` sessions in two days. Its prompt did not

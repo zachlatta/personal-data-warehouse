@@ -3082,7 +3082,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "How agents use PDW, measured daily from request/result pairs over a trailing window, per agent source plus 'all'. Priority telemetry distinguishes successful effective filters, attention-only scopes, scopes including noise/background, empty or all-five no-ops, invalid or failed filters, and bulk-hint retries whose returned mix improved. Rates also cover the graded right start (search, timeline SQL or a schema/columns read first), search-first alone, base-only SQL, and SQL-error sessions; statement timeouts are counted apart in sql_timeouts. Runs a schedule started are counted in scheduled_sessions and left out of the first-move rates. Sessions whose first question is aggregate SQL are counted in aggregate_first and left out of search-first's denominator. Reads attention when the guidance is not landing against the targets; fewer than 10 graded PDW sessions reads no_data."
+      "comment": "How agents use PDW, measured daily from request/result pairs over a trailing window, per agent source plus 'all'. Priority telemetry distinguishes successful effective filters, attention-only scopes, scopes including noise/background, empty or all-five no-ops, invalid or failed filters, and bulk-hint retries whose returned mix improved. Rates also cover the graded right start (search, timeline SQL or a schema/columns read first), search-first alone, base-only SQL, and SQL-error sessions; statement timeouts are counted apart in sql_timeouts. Runs a schedule started are counted in scheduled_sessions and left out of the first-move rates. Sessions whose first question is aggregate SQL are counted in aggregate_first and left out of search-first's denominator. no_search_first counts the graded sessions that missed it; the no_search_* reasons add up to it, NULL on a row last collected before they existed. Reads attention when the guidance is not landing against the targets; fewer than 10 graded PDW sessions reads no_data."
     },
     {
       "id": "marts_agent_usage_daily",
@@ -3094,7 +3094,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Agent usage by day. The marts_ops.agent_usage grading by the UTC day each session first read PDW, kept past the window: search-first, right-start and SQL-error shares per agent source plus 'all'. sql_corrected_sessions got rows for a statement the server corrected and said so. complete = 0 marks a day still in progress when collected."
+      "comment": "Agent usage by day. The marts_ops.agent_usage grading by the UTC day each session first read PDW, kept past the window: search-first, right-start and SQL-error shares per agent source plus 'all'. sql_corrected_sessions got rows for a statement the server corrected and said so. The no_search_* reasons add up to no_search_first, NULL on days last collected before they existed. complete = 0 marks a day still in progress when collected."
     },
     {
       "id": "marts_agent_top_failures",

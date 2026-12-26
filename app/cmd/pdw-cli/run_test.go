@@ -1321,14 +1321,28 @@ func TestDescribeConnectionPrintsToolsAndArgSummary(t *testing.T) {
 	}
 }
 
-func TestToolsRedirectNamesConnectionCommands(t *testing.T) {
+func TestToolsNamesConnectionCommands(t *testing.T) {
 	t.Parallel()
-	_, diagnostics, code := runCLI(t, "", "", "tools", "acme_bot")
-	if code != 2 {
-		t.Fatalf("tools acme_bot code=%d, want 2", code)
-	}
-	if !strings.Contains(diagnostics, "pdw list acme_bot") || !strings.Contains(diagnostics, "pdw describe acme_bot__<tool>") {
-		t.Fatalf("tools acme_bot stderr = %q", diagnostics)
+	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"data":[{"name":"acme_bot__get_thread","title":"","description":"","input_schema":{}},`+
+			`{"name":"search","title":"","description":"","input_schema":{}}]}`)
+	})
+	for _, tc := range []struct{ args, list, describe string }{
+		{"acme_bot", "`pdw list acme_bot`", "`pdw describe acme_bot__<tool>`"},
+		{"acme_bot__*", "`pdw list acme_bot__*`", "`pdw describe acme_bot__<tool>`"},
+		{"acme_bot__get_thread", "`pdw list acme_bot__get_thread`", "`pdw describe acme_bot__<tool>`"},
+		{"acme_bot --json", "`pdw list --json acme_bot`", "`pdw describe acme_bot__<tool>`"},
+		// Neither names a connection.
+		{"acme*", "`pdw list acme*`", "`pdw describe <connection>__<tool>`"},
+		{"search", "`pdw list search`", "`pdw describe <connection>__<tool>`"},
+	} {
+		out, diagnostics, code := runCLI(t, srv.URL, "", append([]string{"tools"}, strings.Fields(tc.args)...)...)
+		if code != 0 || out == "" {
+			t.Fatalf("tools %s code=%d stdout=%q stderr=%q", tc.args, code, out, diagnostics)
+		}
+		if !strings.Contains(diagnostics, tc.list) || !strings.Contains(diagnostics, tc.describe) {
+			t.Fatalf("tools %s stderr = %q, want %s and %s", tc.args, diagnostics, tc.list, tc.describe)
+		}
 	}
 }
 

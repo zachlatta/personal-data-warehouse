@@ -187,3 +187,66 @@ func TestToolNameRedirectsWinOverHelp(t *testing.T) {
 		}
 	}
 }
+
+// `pdw tools` was the most common guessed command, and nearly every call hid
+// or filtered stderr (`pdw tools 2>/dev/null | grep x`), so the one-line
+// redirect was never read. It can only mean `pdw list`, so it runs it: the
+// rows go to stdout and the real command to stderr.
+func TestToolsRunsList(t *testing.T) {
+	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, deadEndToolList) })
+	for _, args := range [][]string{{}, {"tasks"}, {"tasks__*"}, {"tasks__create_task"}, {"--json"}, {"--json", "tasks"}} {
+		want, _, code := runCLI(t, srv.URL, "", append([]string{"list"}, args...)...)
+		if code != 0 {
+			t.Fatalf("pdw list %v: code=%d", args, code)
+		}
+		out, errOut, code := runCLI(t, srv.URL, "", append([]string{"tools"}, args...)...)
+		if code != 0 || out != want || !strings.Contains(out, "tasks__create_task") {
+			t.Fatalf("pdw tools %v: code=%d out=%q, want what pdw list prints: %q", args, code, out, want)
+		}
+		if !strings.Contains(errOut, "ran `"+strings.Join(append([]string{"pdw list"}, args...), " ")+"`") || strings.Count(errOut, "\n") != 1 {
+			t.Fatalf("pdw tools %v: stderr must name the real command in one line: %q", args, errOut)
+		}
+	}
+}
+
+// With an argument `pdw list` does not take, the meaning is a guess: refuse
+// with the real command and run nothing.
+func TestToolsWithUnknownArgumentsIsRefused(t *testing.T) {
+	srv := newStubServer(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected network request") })
+	for _, args := range [][]string{{"tools", "--search", "acme"}, {"tools", "search", "acme"}, {"tools", "acme", "--output", "json"},
+		{"tools", "--output", "json"}, {"tools", "-acme"}, {"tools", "acme;ls"}, {"tools", "`acme`"}, {"tools", "acme crm"}, {"tools", ""}} {
+		out, errOut, code := runCLI(t, srv.URL, "", args...)
+		if code != 2 || out != "" || !strings.Contains(errOut, "pdw list [connection]") || !strings.Contains(errOut, "pdw describe <connection>__<tool>") {
+			t.Fatalf("pdw %v: code=%d stdout=%q stderr=%q", args, code, out, errOut)
+		}
+	}
+}
+
+// The setup hint names a statement to run, so it names the columns read first.
+func TestSetupHintReadsColumnsBeforeSQL(t *testing.T) {
+	for _, cmd := range []string{"status", "doctor", "whoami"} {
+		_, errOut, _ := runCLI(t, "http://127.0.0.1:1", "", cmd)
+		columns, sql := strings.Index(errOut, "`pdw columns marts_ops.pipeline_health`"), strings.Index(errOut, "`pdw sql ")
+		if columns < 0 || sql < columns {
+			t.Fatalf("pdw %s must name pdw columns before pdw sql: %s", cmd, errOut)
+		}
+	}
+}
+
+// Guesses that were answered only with the list of every command.
+func TestMoreGuessedCommandsNameTheRealOne(t *testing.T) {
+	for cmd, want := range map[string]string{
+		"skills":          "skills__skill_search",
+		"skill":           "skills__skill_search",
+		"status":          "marts_ops.pipeline_health",
+		"doctor":          "pdw config show",
+		"whoami":          "pdw config show",
+		"describe-table":  "pdw columns",
+		"schema-overview": "pdw schema",
+	} {
+		_, errOut, code := runCLI(t, "http://127.0.0.1:1", "", cmd)
+		if code != 2 || !strings.Contains(errOut, want) || strings.Contains(errOut, "unknown command") {
+			t.Fatalf("pdw %s: code=%d, want a one-line redirect naming %q, got: %s", cmd, code, want, errOut)
+		}
+	}
+}

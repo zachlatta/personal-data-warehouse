@@ -319,13 +319,17 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	if cmd == "mutations" {
 		return runMutations(rest, stdin, stdout, stderr, getenv, *baseURL, *token)
 	}
+	if listArgs, note, ok := toolsMeansList(cmd, rest); ok {
+		fmt.Fprintf(stderr, "pdw: there is no %q command; %s\n", cmd, note)
+		cmd, rest = "list", listArgs
+	}
 	// A tool name typed as a command, or `pdw call` of a tool with a
 	// first-class command, is redirected before any --help handling: `pdw
 	// query --help` printed the global usage and exited 0 (28 calls in the
 	// fortnight to 2026-10-27), and the next call was `pdw query "<sql>"`.
 	// It is also before the config check: the caller's mistake is the command,
 	// and reporting a missing token instead sends them to fix the wrong thing.
-	if redirect, ok := commandRedirectMessage(cmd, rest); ok {
+	if redirect, ok := commandRedirectMessage(cmd); ok {
 		fmt.Fprintf(stderr, "pdw: there is no %q command; %s\n", cmd, redirect)
 		return 2
 	}
@@ -1602,8 +1606,9 @@ func firstLine(s string) string {
 }
 
 // commandRedirects answer a command name that does not exist with the one that
-// does, in a single line. Every key is a server-side TOOL name an agent typed
-// as a command: `pdw query` and `pdw schema_overview` were both observed in
+// does, in a single line. A key is spelled with underscores and matches the
+// hyphenated form too. Most are server-side TOOL names an agent typed as a
+// command: `pdw query` and `pdw schema_overview` were both observed in
 // real sessions, and both got "unknown command" plus a ~100-line help dump.
 var commandRedirects = map[string]string{
 	"guide":           "read the agent guide with `pdw readme [topic]`",
@@ -1618,6 +1623,12 @@ var commandRedirects = map[string]string{
 	// tool's arguments, in the week to 2026-12-02.
 	"info": describeToolRedirect,
 	"tool": describeToolRedirect,
+	// Skills are a connection's tools, not a command.
+	"skills": skillsRedirect,
+	"skill":  skillsRedirect,
+	"status": checkSetupRedirect,
+	"doctor": checkSetupRedirect,
+	"whoami": checkSetupRedirect,
 	// `pdw tables` / `pdw schemas` / `pdw ls`: the top invented commands in the
 	// week to 2026-11-30, each answered with the whole usage text.
 	"tables":  listRelationsRedirect,
@@ -1635,29 +1646,59 @@ var commandRedirects = map[string]string{
 	// `pdw get <ref>` and `pdw get-object <ref>`: five sessions in the fortnight
 	// to 2026-10-10 wanted a hit's whole record and got the global usage.
 	"get":        readHitRedirect,
-	"get-object": readHitRedirect,
 	"get_object": readHitRedirect,
 	"show":       readHitRedirect,
 	"fetch":      readHitRedirect,
 }
 
-func commandRedirectMessage(name string, rest []string) (string, bool) {
-	redirect, ok := commandRedirects[name]
-	if !ok {
-		return "", false
+// toolsFilter is the one name a guessed `pdw tools` may carry: a connection,
+// one of its tools, or a prefix of either (`acme`, `acme__get`, `acme__*`).
+var toolsFilter = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*\*?$`)
+
+// toolsMeansList reports whether a guessed `pdw tools` can only mean `pdw
+// list`: no argument, one name or prefix, or --json. It returns the arguments
+// to run `pdw list` with and the note that names the real commands. It is the
+// one guess that runs, because agents hide or filter stderr on it and never
+// saw the redirect.
+func toolsMeansList(name string, rest []string) (listArgs []string, note string, ok bool) {
+	if name != "tools" {
+		return nil, "", false
 	}
-	if name == "tools" && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
-		target := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(rest[0]), "*"), "__")
-		if target != "" {
-			return fmt.Sprintf("list %s's tools with `pdw list %s` and inspect one with `pdw describe %s__<tool>`", target, target, target), true
+	var filter string
+	for _, arg := range rest {
+		switch {
+		case arg == "--json":
+			// `pdw list` takes its flag before the name.
+			listArgs = []string{"--json"}
+		case filter == "" && toolsFilter.MatchString(arg):
+			filter = arg
+		default:
+			return nil, "", false
 		}
 	}
-	return redirect, true
+	describe := "<connection>__<tool>"
+	if filter != "" {
+		listArgs = append(listArgs, filter)
+		// A bare prefix (`acme*`) or a built-in tool (`search`) names no connection.
+		connection, _, inside := strings.Cut(filter, "__")
+		if inside || (!strings.HasSuffix(filter, "*") && !slices.Contains(knownCommands, filter)) {
+			describe = connection + "__<tool>"
+		}
+	}
+	command := strings.Join(append([]string{"pdw list"}, listArgs...), " ")
+	return listArgs, fmt.Sprintf("ran `%s` (`pdw describe %s` shows one tool's arguments)", command, describe), true
+}
+
+func commandRedirectMessage(name string) (string, bool) {
+	redirect, ok := commandRedirects[strings.ReplaceAll(name, "-", "_")]
+	return redirect, ok
 }
 
 const (
 	describeToolRedirect  = "a tool's arguments are `pdw describe <tool>` (`pdw list` names every tool), a relation's columns `pdw columns <schema.relation>`"
 	listRelationsRedirect = "list relations with `pdw schema [schema|layer prefix]` (e.g. `pdw schema marts_`) and one relation's columns with `pdw columns <schema.table>`"
+	skillsRedirect        = "find a skill with `pdw call skills__skill_search --output text --data '{\"query\":\"<2-4 keywords>\"}'` and read it with `pdw call skills__skill_read --output text --data '{\"name\":\"<name>\",\"format\":\"markdown\"}'`"
+	checkSetupRedirect    = "`pdw config show` prints the URL and login in use, `pdw version` the build; for each source's freshness read `pdw columns marts_ops.pipeline_health`, then `pdw sql 'SELECT pipeline, status FROM marts_ops.pipeline_health'`"
 	mutationRedirect      = "reviewed writes go through `pdw call propose_mutation_help --data '{\"type\":\"<provider.op>\"}'` then `pdw call propose_mutation`; `pdw readme mutations` is the guide (`pdw mutations` runs the local Apple workers)"
 )
 

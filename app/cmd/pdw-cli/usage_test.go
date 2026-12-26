@@ -343,26 +343,36 @@ func TestUsageDocumentsConnectionToolFiltersAndToolsRedirect(t *testing.T) {
 		}
 	}
 
-	var outBuf, errBuf bytes.Buffer
-	code := run([]string{"tools"}, strings.NewReader(""), &outBuf, &errBuf, func(string) string { return "" })
-	if code != 2 || outBuf.Len() != 0 {
-		t.Fatalf("pdw tools: code=%d stdout=%q, want exit 2 and empty stdout", code, outBuf.String())
-	}
-	for _, want := range []string{"pdw list [connection]", "pdw describe <connection>__<tool>"} {
-		if !strings.Contains(errBuf.String(), want) {
-			t.Fatalf("pdw tools stderr = %q, want %q", errBuf.String(), want)
+	// Arguments `pdw list` does not take get the generic redirect, and nothing runs.
+	for _, args := range [][]string{{"tools", "--search", "acme_crm"}, {"tools", "search", "acme_crm"}} {
+		var outBuf, errBuf bytes.Buffer
+		code := run(args, strings.NewReader(""), &outBuf, &errBuf, func(string) string { return "" })
+		if code != 2 || outBuf.Len() != 0 {
+			t.Fatalf("pdw %v: code=%d stdout=%q, want exit 2 and empty stdout", args, code, outBuf.String())
+		}
+		for _, want := range []string{"pdw list [connection]", "pdw describe <connection>__<tool>"} {
+			if !strings.Contains(errBuf.String(), want) {
+				t.Fatalf("pdw %v stderr = %q, want %q", args, errBuf.String(), want)
+			}
 		}
 	}
 
-	outBuf.Reset()
-	errBuf.Reset()
-	code = run([]string{"tools", "acme_crm"}, strings.NewReader(""), &outBuf, &errBuf, func(string) string { return "" })
-	if code != 2 || outBuf.Len() != 0 {
-		t.Fatalf("pdw tools acme_crm: code=%d stdout=%q, want exit 2 and empty stdout", code, outBuf.String())
-	}
-	for _, want := range []string{"pdw list acme_crm", "pdw describe acme_crm__<tool>"} {
-		if !strings.Contains(errBuf.String(), want) {
-			t.Fatalf("pdw tools acme_crm stderr = %q, want %q", errBuf.String(), want)
+	// With no name, or a connection's, it runs `pdw list` and says so.
+	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"data":[{"name":"acme_crm__get_deal","title":"","description":"","input_schema":{}}]}`)
+	})
+	for _, tc := range []struct{ args, want []string }{
+		{[]string{"tools"}, []string{"`pdw list`", "`pdw describe <connection>__<tool>`"}},
+		{[]string{"tools", "acme_crm"}, []string{"`pdw list acme_crm`", "`pdw describe acme_crm__<tool>`"}},
+	} {
+		out, errOut, code := runCLI(t, srv.URL, "", tc.args...)
+		if code != 0 || !strings.Contains(out, "acme_crm__get_deal") {
+			t.Fatalf("pdw %v: code=%d stdout=%q, want the tool list", tc.args, code, out)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(errOut, want) {
+				t.Fatalf("pdw %v stderr = %q, want %q", tc.args, errOut, want)
+			}
 		}
 	}
 }

@@ -30,6 +30,7 @@ from personal_data_warehouse.answer_benchmark import (
     STALE_DAYS as ANSWER_STALE_DAYS,
 )
 from personal_data_warehouse.agent_usage import (
+    NO_SEARCH_REASONS,
     PRIORITY_FILTER_TARGET,
     RIGHT_START_TARGET,
     SEARCH_FIRST_TARGET,
@@ -98,6 +99,17 @@ SEARCH_HEALTH_LATE_AFTER_MINUTES = 60
 #: grace was tightened, 30-40% were.
 EXACT_CUT_SHARE_ATTENTION = 0.15
 EXACT_CUT_MIN_HYBRID_REQUESTS = 20
+
+
+#: The graded sessions, aggregates apart, that did not search first.
+_NO_SEARCH_FIRST = "pdw_sessions - scheduled_sessions - aggregate_first - first_search"
+#: Why, one column per reason, in both agent-usage views. NULL on a row last
+#: collected before the reasons were counted: its zeroes do not add up to
+#: no_search_first, and reading them as "no such session" would be wrong.
+_NO_SEARCH_REASON_COLUMNS = ", ".join(
+    f"CASE WHEN {' + '.join(NO_SEARCH_REASONS)} = {_NO_SEARCH_FIRST} THEN {name} END AS {name}"
+    for name in NO_SEARCH_REASONS
+)
 
 
 def _failed_run_reason_sql(heartbeat: str) -> str:
@@ -1040,6 +1052,10 @@ class PipelineHealthViews:
             rated AS (
                 SELECT source, window_days, sessions, pdw_sessions, scheduled_sessions,
                        aggregate_first, first_search, first_schema, first_sql, first_invented,
+                       -- The sessions search_first_rate counts as a miss, and
+                       -- why: the first question after any schema/columns read.
+                       {_NO_SEARCH_FIRST} AS no_search_first,
+                       {_NO_SEARCH_REASON_COLUMNS},
                        search_calls, search_with_priority, search_attention_only,
                        search_including_lower_tiers, search_noop_priority,
                        search_invalid_or_failed_priority, bulk_hints_shown,
@@ -1095,6 +1111,8 @@ class PipelineHealthViews:
             CREATE OR REPLACE VIEW @marts_agent_usage_daily AS
             SELECT day, source, pdw_sessions, scheduled_sessions, aggregate_first,
                    first_search, first_schema, first_sql, first_invented,
+                   {_NO_SEARCH_FIRST} AS no_search_first,
+                   {_NO_SEARCH_REASON_COLUMNS},
                    sql_calls, sql_error_sessions, sql_corrected_sessions, sql_timeouts, invented_calls,
                    CASE WHEN pdw_sessions - scheduled_sessions - aggregate_first > 0 THEN round(first_search::numeric / (pdw_sessions - scheduled_sessions - aggregate_first), 3) END AS search_first_rate,
                    CASE WHEN pdw_sessions - scheduled_sessions > 0 THEN round((first_search + first_schema)::numeric / (pdw_sessions - scheduled_sessions), 3) END AS right_start_rate,
