@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -82,75 +83,82 @@ func TestCheckPushedArticlesReadsOnlyTheUrlsItIsGiven(t *testing.T) {
 }
 
 func TestCheckPushedArticlesReadsAtMostFourAtATime(t *testing.T) {
-	var running, peak atomic.Int32
-	read := func(_ context.Context, _ string) (*Article, error) {
-		n := running.Add(1)
-		for {
-			p := peak.Load()
-			if n <= p || peak.CompareAndSwap(p, n) {
-				break
+	synctest.Test(t, func(t *testing.T) {
+		var running, peak atomic.Int32
+		read := func(_ context.Context, _ string) (*Article, error) {
+			n := running.Add(1)
+			for {
+				p := peak.Load()
+				if n <= p || peak.CompareAndSwap(p, n) {
+					break
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
+			running.Add(-1)
+			return &Article{Words: 100}, nil
+		}
+		urls := make([]string, 12)
+		for i := range urls {
+			urls[i] = fmt.Sprintf("https://example.com/%d", i)
+		}
+		notes := checkPushedArticles(context.Background(), read, urls, 5*time.Second)
+		for i, n := range notes {
+			if n != "ok (100 words)" {
+				t.Fatalf("notes[%d] = %q", i, n)
 			}
 		}
-		time.Sleep(20 * time.Millisecond)
-		running.Add(-1)
-		return &Article{Words: 100}, nil
-	}
-	urls := make([]string, 12)
-	for i := range urls {
-		urls[i] = fmt.Sprintf("https://example.com/%d", i)
-	}
-	notes := checkPushedArticles(context.Background(), read, urls, 5*time.Second)
-	for i, n := range notes {
-		if n != "ok (100 words)" {
-			t.Fatalf("notes[%d] = %q", i, n)
+		if got := peak.Load(); got != pushReadConcurrency || pushReadConcurrency != 4 {
+			t.Fatalf("peak concurrent reads %d, cap %d; want 4", got, pushReadConcurrency)
 		}
-	}
-	if got := peak.Load(); got != pushReadConcurrency || pushReadConcurrency != 4 {
-		t.Fatalf("peak concurrent reads %d, cap %d; want 4", got, pushReadConcurrency)
-	}
+	})
 }
 
+// The bubble's clock moves only while every goroutine waits, so a busy machine
+// can neither time out the fast read nor stretch the wait.
+//
 // A page that never answers must not hold the push past the timeout, and a
 // card still waiting for a slot reports timeout too.
 func TestCheckPushedArticlesReportsTimeoutWithoutWaitingForTheRead(t *testing.T) {
-	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
-	read := func(_ context.Context, u string) (*Article, error) {
-		if u == "https://example.com/fast" {
-			return &Article{Words: 300}, nil
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		read := func(_ context.Context, u string) (*Article, error) {
+			if u == "https://example.com/fast" {
+				return &Article{Words: 300}, nil
+			}
+			<-release // ignores ctx, as the shared reader's fetch does
+			return &Article{Words: 1}, nil
 		}
-		<-release // ignores ctx, as the shared reader's fetch does
-		return &Article{Words: 1}, nil
-	}
-	// Four reads fit the four slots: the fast one answers, the hung ones time out.
-	urls := []string{"https://example.com/fast", "https://example.com/hang/0", "https://example.com/hang/1", "https://example.com/hang/2"}
-	started := time.Now()
-	notes := checkPushedArticles(context.Background(), read, urls, 50*time.Millisecond)
-	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Fatalf("took %s with a 50ms timeout", elapsed)
-	}
-	if notes[0] != "ok (300 words)" {
-		t.Fatalf("fast read: %q", notes[0])
-	}
-	for i, n := range notes[1:] {
-		if n != "timeout" {
-			t.Fatalf("notes[%d] = %q, want timeout", i+1, n)
+		// Four reads fit the four slots: the fast one answers, the hung ones time out.
+		urls := []string{"https://example.com/fast", "https://example.com/hang/0", "https://example.com/hang/1", "https://example.com/hang/2"}
+		started := time.Now()
+		notes := checkPushedArticles(context.Background(), read, urls, 50*time.Millisecond)
+		if elapsed := time.Since(started); elapsed != 50*time.Millisecond {
+			t.Fatalf("took %s with a 50ms timeout", elapsed)
 		}
-	}
+		if notes[0] != "ok (300 words)" {
+			t.Fatalf("fast read: %q", notes[0])
+		}
+		for i, n := range notes[1:] {
+			if n != "timeout" {
+				t.Fatalf("notes[%d] = %q, want timeout", i+1, n)
+			}
+		}
 
-	// Seven hung reads: three never get a slot and time out waiting for one.
-	urls = nil
-	for i := range 7 {
-		urls = append(urls, fmt.Sprintf("https://example.com/hang/more/%d", i))
-	}
-	started = time.Now()
-	notes = checkPushedArticles(context.Background(), read, urls, 50*time.Millisecond)
-	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Fatalf("took %s with a 50ms timeout", elapsed)
-	}
-	for i, n := range notes {
-		if n != "timeout" {
-			t.Fatalf("notes[%d] = %q, want timeout", i, n)
+		// Seven hung reads: three never get a slot and time out waiting for one.
+		urls = nil
+		for i := range 7 {
+			urls = append(urls, fmt.Sprintf("https://example.com/hang/more/%d", i))
 		}
-	}
+		started = time.Now()
+		notes = checkPushedArticles(context.Background(), read, urls, 50*time.Millisecond)
+		if elapsed := time.Since(started); elapsed != 50*time.Millisecond {
+			t.Fatalf("took %s with a 50ms timeout", elapsed)
+		}
+		for i, n := range notes {
+			if n != "timeout" {
+				t.Fatalf("notes[%d] = %q, want timeout", i, n)
+			}
+		}
+	})
 }

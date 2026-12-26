@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/image/font"
@@ -253,54 +254,56 @@ func TestLegibleReadsGreyAndColourAlike(t *testing.T) {
 }
 
 func TestCheckImageReturnsErrBusyQuicklyWhenAllSlotsAreSaturated(t *testing.T) {
-	started := make(chan struct{}, 2)
-	release := make(chan struct{})
-	guard := &Guard{
-		Timeout:     5 * time.Second,
-		WaitTimeout: 25 * time.Millisecond,
-		slots:       make(chan struct{}, 2),
-		Read: func(ctx context.Context, _ []byte, _ string) ([]Segment, error) {
-			started <- struct{}{}
-			select {
-			case <-release:
-				return nil, nil
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-		},
-	}
-
-	done := make(chan error, 2)
-	for range 2 {
-		go func() {
-			_, err := guard.CheckImage(t.Context(), nil, "image/png")
-			done <- err
-		}()
-	}
-	<-started
-	<-started
-
-	// All slots are held: a third caller must return ErrBusy promptly instead of
-	// waiting unboundedly for the in-flight reads to finish.
-	begin := time.Now()
-	kinds, err := guard.CheckImage(t.Context(), nil, "image/png")
-	elapsed := time.Since(begin)
-	if !errors.Is(err, ErrBusy) || kinds != nil {
-		t.Fatalf("saturated CheckImage = (%v, %v), want (nil, ErrBusy)", kinds, err)
-	}
-	if elapsed > 500*time.Millisecond {
-		t.Fatalf("saturated CheckImage waited %v, want fast ErrBusy", elapsed)
-	}
-
-	close(release)
-	for range 2 {
-		if err := <-done; err != nil {
-			t.Fatalf("in-flight CheckImage failed: %v", err)
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{}, 2)
+		release := make(chan struct{})
+		guard := &Guard{
+			Timeout:     5 * time.Second,
+			WaitTimeout: 25 * time.Millisecond,
+			slots:       make(chan struct{}, 2),
+			Read: func(ctx context.Context, _ []byte, _ string) ([]Segment, error) {
+				started <- struct{}{}
+				select {
+				case <-release:
+					return nil, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			},
 		}
-	}
 
-	// Once slots drain, a subsequent call succeeds cleanly.
-	if kinds, err := guard.CheckImage(t.Context(), nil, "image/png"); err != nil || len(kinds) != 0 {
-		t.Fatalf("post-drain CheckImage = (%v, %v), want (empty, nil)", kinds, err)
-	}
+		done := make(chan error, 2)
+		for range 2 {
+			go func() {
+				_, err := guard.CheckImage(t.Context(), nil, "image/png")
+				done <- err
+			}()
+		}
+		<-started
+		<-started
+
+		// All slots are held: a third caller must return ErrBusy promptly instead of
+		// waiting unboundedly for the in-flight reads to finish.
+		begin := time.Now()
+		kinds, err := guard.CheckImage(t.Context(), nil, "image/png")
+		elapsed := time.Since(begin)
+		if !errors.Is(err, ErrBusy) || kinds != nil {
+			t.Fatalf("saturated CheckImage = (%v, %v), want (nil, ErrBusy)", kinds, err)
+		}
+		if elapsed != guard.WaitTimeout {
+			t.Fatalf("saturated CheckImage waited %v, want ErrBusy after %v", elapsed, guard.WaitTimeout)
+		}
+
+		close(release)
+		for range 2 {
+			if err := <-done; err != nil {
+				t.Fatalf("in-flight CheckImage failed: %v", err)
+			}
+		}
+
+		// Once slots drain, a subsequent call succeeds cleanly.
+		if kinds, err := guard.CheckImage(t.Context(), nil, "image/png"); err != nil || len(kinds) != 0 {
+			t.Fatalf("post-drain CheckImage = (%v, %v), want (empty, nil)", kinds, err)
+		}
+	})
 }

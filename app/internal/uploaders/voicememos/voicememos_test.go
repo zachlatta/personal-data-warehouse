@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/ingestclient"
@@ -458,26 +459,29 @@ func TestIncrementalRunContinuesPastAFailingUploadThenReturnsIt(t *testing.T) {
 }
 
 func TestRunnerUsesParallelWorkersAndHonoursLimit(t *testing.T) {
-	root := t.TempDir()
-	var names []string
-	for i := 0; i < 6; i++ {
-		names = append(names, fmt.Sprintf("20260101 10000%d-AAAA000%d.m4a", i, i))
-	}
-	writeRecordings(t, root, names...)
-	client := &fakeUploader{}
-	runner := newRunner(root, client, EmptyState("zach@example.com", root))
-	runner.Workers = 3
-	runner.Limit = 4
-	summary, err := runner.Sync()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if summary.RecordingsSeen != 4 || summary.RecordingsUploaded != 4 {
-		t.Fatalf("summary = %+v", summary)
-	}
-	if client.peak.Load() < 2 {
-		t.Fatalf("peak concurrency = %d, want parallel uploads", client.peak.Load())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		root := t.TempDir()
+		var names []string
+		for i := 0; i < 6; i++ {
+			names = append(names, fmt.Sprintf("20260101 10000%d-AAAA000%d.m4a", i, i))
+		}
+		writeRecordings(t, root, names...)
+		client := &fakeUploader{}
+		runner := newRunner(root, client, EmptyState("zach@example.com", root))
+		runner.Workers = 3
+		runner.Limit = 4
+		summary, err := runner.Sync()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if summary.RecordingsSeen != 4 || summary.RecordingsUploaded != 4 {
+			t.Fatalf("summary = %+v", summary)
+		}
+		// In the bubble an upload ends only once every worker is waiting in one.
+		if client.peak.Load() != 3 {
+			t.Fatalf("peak concurrency = %d, want one upload per worker", client.peak.Load())
+		}
+	})
 }
 
 func TestFullModeUploadsEverythingAndStopsOnError(t *testing.T) {

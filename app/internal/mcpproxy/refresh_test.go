@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -75,76 +76,80 @@ func TestScheduledDiscoveryReplacesSnapshotAndIsolatesFailures(t *testing.T) {
 }
 
 func TestDiscoveryCancellationRetainsSnapshot(t *testing.T) {
-	store := newMemoryStore()
-	store.Update(context.Background(), "slow", func(c *record) error {
-		c.Enabled = true
-		c.URL = "https://upstream.example/mcp"
-		c.Tools = []*mcp.Tool{{Name: "cached"}}
-		return nil
+	synctest.Test(t, func(t *testing.T) {
+		store := newMemoryStore()
+		store.Update(context.Background(), "slow", func(c *record) error {
+			c.Enabled = true
+			c.URL = "https://upstream.example/mcp"
+			c.Tools = []*mcp.Tool{{Name: "cached"}}
+			return nil
+		})
+		started := make(chan struct{})
+		var once sync.Once
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodDelete {
+				return nil, context.Canceled
+			}
+			first := false
+			once.Do(func() { first = true; close(started) })
+			if !first {
+				return nil, context.Canceled
+			}
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})}
+		svc := New(store, "https://pdw.example", client)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- svc.RefreshAll(ctx) }()
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("discovery did not start")
+		}
+		cancel()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatal("cancellation not reported")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("discovery ignored cancellation")
+		}
+		records, _ := store.List(context.Background())
+		if len(records[0].Tools) != 1 || records[0].Tools[0].Name != "cached" || records[0].DiscoveryStatus != "error" {
+			t.Fatal("cancellation erased snapshot or failure")
+		}
 	})
-	started := make(chan struct{})
-	var once sync.Once
-	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.Method == http.MethodDelete {
-			return nil, context.Canceled
-		}
-		first := false
-		once.Do(func() { first = true; close(started) })
-		if !first {
-			return nil, context.Canceled
-		}
-		<-r.Context().Done()
-		return nil, r.Context().Err()
-	})}
-	svc := New(store, "https://pdw.example", client)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- svc.RefreshAll(ctx) }()
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("discovery did not start")
-	}
-	cancel()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("cancellation not reported")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("discovery ignored cancellation")
-	}
-	records, _ := store.List(context.Background())
-	if len(records[0].Tools) != 1 || records[0].Tools[0].Name != "cached" || records[0].DiscoveryStatus != "error" {
-		t.Fatal("cancellation erased snapshot or failure")
-	}
 }
 
 func TestRefreshLoopRunsImmediatelyRepeatsAndStops(t *testing.T) {
-	svc := New(newMemoryStore(), "https://pdw.example", nil)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	reports := make(chan error, 10)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		svc.runRefreshLoop(ctx, 10*time.Millisecond, func(err error) { reports <- err })
-	}()
-	for range 2 {
-		select {
-		case err := <-reports:
-			if err != nil {
-				t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		svc := New(newMemoryStore(), "https://pdw.example", nil)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		reports := make(chan error, 10)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			svc.runRefreshLoop(ctx, 10*time.Millisecond, func(err error) { reports <- err })
+		}()
+		for range 2 {
+			select {
+			case err := <-reports:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("missing scheduled pass")
 			}
-		case <-time.After(time.Second):
-			t.Fatal("missing scheduled pass")
 		}
-	}
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("loop did not stop")
-	}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("loop did not stop")
+		}
+	})
 }

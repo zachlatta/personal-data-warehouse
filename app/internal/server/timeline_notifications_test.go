@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -188,53 +189,58 @@ func TestChatAlertsCarryTheConversationForAndroid(t *testing.T) {
 
 // The media lookup runs while the worker holds the outbox row: a failing,
 // empty, non-https or hung lookup leaves the initial avatar and text-only body
-// and never holds the alert past its timeout.
+// and never holds the alert past its timeout, on a clock that a busy machine
+// cannot move.
 func TestAvatarLookupNeverDelaysOrDropsAnAlert(t *testing.T) {
 	t.Parallel()
-	row := map[string]any{"source": "apple_messages", "actor": "Sam", "snippet": "Hi"}
-	alert := renderTimelineNotification(row, "", timelineLinkEnv{})
-	found := func(media notificationMedia, err error) mediaLookup {
-		return func(context.Context, map[string]any) (notificationMedia, error) { return media, err }
-	}
-	got := withMedia(alert, row, found(notificationMedia{
-		AvatarURL:      "https://pdw.example/api/notifications/avatar?k=contact&exp=1&sig=s",
-		AvatarCacheKey: "abc123",
-		ImageURL:       "https://pdw.example/objects/file1?exp=1&sig=s",
-		ImageMimeType:  "image/jpeg",
-	}, nil), time.Second)
-	if got.Android.AvatarURL == "" || got.Android.AvatarCacheKey != "abc123" || got.Android.ImageURL == "" || got.Android.ImageMimeType != "image/jpeg" {
-		t.Fatalf("media not attached: %+v", got.Android)
-	}
-	if alert.Android.AvatarURL != "" || alert.Android.ImageURL != "" {
-		t.Fatal("withMedia mutated the alert it was given")
-	}
-	for name, lookup := range map[string]mediaLookup{
-		"error":     found(notificationMedia{AvatarURL: "https://photos.example/sam.jpg"}, errors.New("db down")),
-		"not https": found(notificationMedia{AvatarURL: "http://photos.example/sam.jpg", ImageURL: "http://photos.example/img.jpg"}, nil),
-		"empty":     found(notificationMedia{}, nil),
-		"hung": func(context.Context, map[string]any) (notificationMedia, error) {
-			time.Sleep(2 * time.Second)
-			return notificationMedia{AvatarURL: "https://photos.example/late.jpg"}, nil
-		},
-	} {
-		start := time.Now()
-		got := withMedia(alert, row, lookup, 50*time.Millisecond)
-		if got.Android == nil || got.Android.AvatarURL != "" || got.Android.ImageURL != "" || got.Title != "Sam" || time.Since(start) > time.Second {
-			t.Errorf("%s: %+v after %s", name, got.Android, time.Since(start))
+	synctest.Test(t, func(t *testing.T) {
+		row := map[string]any{"source": "apple_messages", "actor": "Sam", "snippet": "Hi"}
+		alert := renderTimelineNotification(row, "", timelineLinkEnv{})
+		found := func(media notificationMedia, err error) mediaLookup {
+			return func(context.Context, map[string]any) (notificationMedia, error) { return media, err }
 		}
-	}
-	// Non-chat alerts (Gmail) also receive contact faces via AndroidAlert, without gaining a chat style.
-	gmail := renderTimelineNotification(map[string]any{"source": "gmail", "actor": "Sam", "title": "Quarterly update", "snippet": "Attached"}, "https://pdw.example", timelineLinkEnv{})
-	if gmail.Android != nil || gmail.AndroidAlert == nil {
-		t.Fatalf("expected AndroidAlert on gmail: %+v", gmail)
-	}
-	if gmail.AndroidAlert.ChannelID != "mail" || gmail.AndroidAlert.Category != "email" || gmail.AndroidAlert.Color != "#D93025" || gmail.AndroidAlert.Subject != "Quarterly update" || gmail.AndroidAlert.AvatarName != "Sam" {
-		t.Fatalf("unexpected gmail AndroidAlert: %+v", gmail.AndroidAlert)
-	}
-	gotGmail := withMedia(gmail, map[string]any{"source": "gmail"}, found(notificationMedia{AvatarURL: "https://pdw.example/api/notifications/avatar?k=slack&exp=1&sig=s", AvatarCacheKey: "k1"}, nil), time.Second)
-	if gotGmail.Android != nil || gotGmail.AndroidAlert.AvatarURL == "" || gotGmail.AndroidAlert.AvatarCacheKey != "k1" {
-		t.Fatalf("gmail avatar not attached: %+v", gotGmail.AndroidAlert)
-	}
+		got := withMedia(alert, row, found(notificationMedia{
+			AvatarURL:      "https://pdw.example/api/notifications/avatar?k=contact&exp=1&sig=s",
+			AvatarCacheKey: "abc123",
+			ImageURL:       "https://pdw.example/objects/file1?exp=1&sig=s",
+			ImageMimeType:  "image/jpeg",
+		}, nil), time.Second)
+		if got.Android.AvatarURL == "" || got.Android.AvatarCacheKey != "abc123" || got.Android.ImageURL == "" || got.Android.ImageMimeType != "image/jpeg" {
+			t.Fatalf("media not attached: %+v", got.Android)
+		}
+		if alert.Android.AvatarURL != "" || alert.Android.ImageURL != "" {
+			t.Fatal("withMedia mutated the alert it was given")
+		}
+		release := make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		for name, lookup := range map[string]mediaLookup{
+			"error":     found(notificationMedia{AvatarURL: "https://photos.example/sam.jpg"}, errors.New("db down")),
+			"not https": found(notificationMedia{AvatarURL: "http://photos.example/sam.jpg", ImageURL: "http://photos.example/img.jpg"}, nil),
+			"empty":     found(notificationMedia{}, nil),
+			"hung": func(context.Context, map[string]any) (notificationMedia, error) {
+				<-release // ignores ctx
+				return notificationMedia{AvatarURL: "https://photos.example/late.jpg"}, nil
+			},
+		} {
+			start := time.Now()
+			got := withMedia(alert, row, lookup, 50*time.Millisecond)
+			if got.Android == nil || got.Android.AvatarURL != "" || got.Android.ImageURL != "" || got.Title != "Sam" || time.Since(start) > 50*time.Millisecond {
+				t.Errorf("%s: %+v after %s", name, got.Android, time.Since(start))
+			}
+		}
+		// Non-chat alerts (Gmail) also receive contact faces via AndroidAlert, without gaining a chat style.
+		gmail := renderTimelineNotification(map[string]any{"source": "gmail", "actor": "Sam", "title": "Quarterly update", "snippet": "Attached"}, "https://pdw.example", timelineLinkEnv{})
+		if gmail.Android != nil || gmail.AndroidAlert == nil {
+			t.Fatalf("expected AndroidAlert on gmail: %+v", gmail)
+		}
+		if gmail.AndroidAlert.ChannelID != "mail" || gmail.AndroidAlert.Category != "email" || gmail.AndroidAlert.Color != "#D93025" || gmail.AndroidAlert.Subject != "Quarterly update" || gmail.AndroidAlert.AvatarName != "Sam" {
+			t.Fatalf("unexpected gmail AndroidAlert: %+v", gmail.AndroidAlert)
+		}
+		gotGmail := withMedia(gmail, map[string]any{"source": "gmail"}, found(notificationMedia{AvatarURL: "https://pdw.example/api/notifications/avatar?k=slack&exp=1&sig=s", AvatarCacheKey: "k1"}, nil), time.Second)
+		if gotGmail.Android != nil || gotGmail.AndroidAlert.AvatarURL == "" || gotGmail.AndroidAlert.AvatarCacheKey != "k1" {
+			t.Fatalf("gmail avatar not attached: %+v", gotGmail.AndroidAlert)
+		}
+	})
 }
 
 func TestNotificationEmailExtraction(t *testing.T) {
