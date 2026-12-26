@@ -37,7 +37,8 @@ read-only prod connection (see ``python -m personal_data_warehouse.timeline``).
 from __future__ import annotations
 
 import argparse
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 import hashlib
@@ -47,6 +48,7 @@ import time
 from typing import Any
 
 import psycopg2
+from psycopg2.errors import QueryCanceled
 from psycopg2.extras import execute_values
 
 from personal_data_warehouse.config import normalize_postgres_url
@@ -57,6 +59,8 @@ from personal_data_warehouse.agent_delivery import (
     delivery_text_matches,
 )
 from personal_data_warehouse.email_delivery import (
+    VOUCHED_SENDER,
+    VOUCHED_SENDER_BY_INDEX,
     footer_message_ids,
     his_deliveries,
     mentions_gmail_message,
@@ -343,6 +347,10 @@ class TimelineAdapter:
     targeted_rewalk_from_signatures: tuple[str, ...] = ()
     targeted_rewalk_page_sql: str = ""
     targeted_rewalk_sql: str = ""
+    # Rows per page of that walk; 0 = ``batch_size``. The budget is only looked at
+    # between pages, so a page has to be small enough to finish well inside
+    # TARGETED_PAGE_MAX_SECONDS.
+    targeted_rewalk_batch_size: int = 0
     # Set when the adapter's event_id changed shape: stored rows are renamed
     # in place before the changed definition's re-walk, which would otherwise
     # insert each under its new id beside the old one. Absent from
@@ -389,6 +397,7 @@ def _simple_adapter(
     targeted_rewalk_page_sql: str = "",
     targeted_rewalk_join_sql: str = "",
     targeted_rewalk_join_anchor: str = "",
+    targeted_rewalk_batch_size: int = 0,
     batch_size: int = TIMELINE_DEFAULT_BATCH_SIZE,
     max_incremental_batches_per_run: int = 0,
     refresh_hours: float = 0.0,
@@ -588,6 +597,7 @@ def _simple_adapter(
         targeted_rewalk_from_signatures=targeted_rewalk_from_signatures,
         targeted_rewalk_page_sql=targeted_rewalk_page_sql,
         targeted_rewalk_sql=targeted_rewalk_sql,
+        targeted_rewalk_batch_size=targeted_rewalk_batch_size,
         rekey=rekey,
     )
 
@@ -1434,6 +1444,7 @@ _GMAIL_EMAIL = _simple_adapter(
     targeted_rewalk_from_signatures=_GMAIL_TARGETED_REWALK_FROM_SIGNATURES,
     targeted_rewalk_page_sql=_GMAIL_TARGETED_REWALK_PAGE_SQL,
     targeted_rewalk_join_sql=_GMAIL_TARGETED_REWALK_JOIN,
+    targeted_rewalk_batch_size=500,
     targeted_rewalk_join_anchor="@gmail_messages t",
     event_id="concat_ws('|', t.account, t.message_id)",
     # Bare column, not a COALESCE chain: event_ts is the backfill's ORDER BY
@@ -5246,6 +5257,11 @@ _AGENT_DELIVERED_TURN = f"""(
           AND {delivery_text_matches('delivered.sent_text','e.delivery_prompt')}
     ))"""
 
+# The stored turns that may already have delivered the email ``delivery``.
+_PRIOR_EMAIL_TURNS = f"""FROM @ai_conversation_events prior
+                WHERE {mentions_gmail_message('prior')}
+                  AND {footer_message_ids('prior')} @> ARRAY[delivery.message_id]"""
+
 # Zach mails his agents (zrl-bot) from a mailbox PDW does not sync, so the
 # only record of that act is the agent turn the email dispatcher delivered it
 # in (email_delivery.his_deliveries). That turn is `self` whatever the
@@ -5264,9 +5280,7 @@ _AGENT_EMAIL_DELIVERY = f"""(
                jsonb_agg(mail.message_id ORDER BY mail.message_id) FILTER (WHERE mail.is_first) AS zach_email_ids
         FROM (
             SELECT delivery.message_id, NOT EXISTS (
-                SELECT 1 FROM @ai_conversation_events prior
-                WHERE {mentions_gmail_message('prior')}
-                  AND {footer_message_ids('prior')} @> ARRAY[delivery.message_id]
+                SELECT 1 {_PRIOR_EMAIL_TURNS}
                   AND (prior.occurred_at, prior.source, prior.session_id, prior.seq)
                       < (e.occurred_at, e.source, e.session_id, e.seq)
                   AND delivery.message_id IN (
@@ -5276,6 +5290,40 @@ _AGENT_EMAIL_DELIVERY = f"""(
             FROM {his_deliveries('e', where=f"NOT {_agent_codex_subagent('e')}")} delivery
         ) mail
     )"""
+
+_AGENT_TURN_CONTEXT_CTE = "agent_turn_context AS MATERIALIZED ("
+
+
+def _agent_email_lookups_once(sql: str) -> str:
+    """The same query, parsing each stored email turn once instead of once per email.
+
+    The planner takes the turns naming a Gmail message for a single row, so it
+    answers "was this email delivered before?" by parsing the footers of all of
+    them again for every email on the page. Here one CTE parses them the first
+    time an email asks, and a page without an email never reads it.
+
+    Only the plan differs, so the adapter's signature stays that of the query
+    this is given (``signature_backfill_sql``, ``signature_incremental_sql``).
+    """
+    for text, times in ((_AGENT_TURN_CONTEXT_CTE, 1), (_PRIOR_EMAIL_TURNS, 1), (VOUCHED_SENDER, 2)):
+        if sql.count(text) != times:
+            raise ValueError(f"agent email lookup must occur exactly {times} time(s): {text[:60]!r}")
+    return (
+        sql.replace(
+            _AGENT_TURN_CONTEXT_CTE,
+            f"""agent_email_turns AS MATERIALIZED (
+            SELECT named.*, {footer_message_ids('named')} AS footer_message_ids
+            FROM @ai_conversation_events named WHERE {mentions_gmail_message('named')}
+        ), {_AGENT_TURN_CONTEXT_CTE}""",
+        )
+        .replace(
+            _PRIOR_EMAIL_TURNS,
+            """FROM agent_email_turns prior
+                WHERE prior.footer_message_ids @> ARRAY[delivery.message_id]""",
+        )
+        .replace(VOUCHED_SENDER, VOUCHED_SENDER_BY_INDEX)
+    )
+
 
 _AGENT_TURN_PRIORITY = (
     f"CASE WHEN e.email_delivery = 'first' THEN {TIMELINE_PRIORITY_SELF} "
@@ -5325,7 +5373,7 @@ def _agent_session_turn_adapter() -> TimelineAdapter:
     # A page with no human-session user turns has a NULL window and reads no
     # delivery candidates. Each source has the shared partial time index.
     context_and_deliveries = f"""
-        agent_turn_context AS MATERIALIZED (
+        {_AGENT_TURN_CONTEXT_CTE}
             SELECT e.*,sess.priority AS session_priority,
                 mail.email_delivery,mail.zach_email_ids,
                 CASE WHEN e.role='user' THEN {delivery_text('e.text')} ELSE '' END AS delivery_prompt
@@ -5449,8 +5497,10 @@ def _agent_session_turn_adapter() -> TimelineAdapter:
         source_table=AI_CONVERSATION_SOURCE_TABLE,
         source="agent_sessions",
         kind="agent_turn",
-        backfill_sql=backfill_sql,
-        incremental_sql=incremental_sql,
+        backfill_sql=_agent_email_lookups_once(backfill_sql),
+        incremental_sql=_agent_email_lookups_once(incremental_sql),
+        signature_backfill_sql=backfill_sql,
+        signature_incremental_sql=incremental_sql,
         max_ingest_sql=(
             "SELECT max(ingested_at) FROM @ai_conversation_events "
             "WHERE role IN ('user', 'assistant') AND text != ''"
@@ -5459,11 +5509,12 @@ def _agent_session_turn_adapter() -> TimelineAdapter:
         batch_size=5000,
         backfill_after="agent_session",
         refresh_hours=AGENT_PRIORITY_REFRESH_HOURS,
-        refresh_sql=refresh_sql,
+        refresh_sql=_agent_email_lookups_once(refresh_sql),
         mask_credentials=True,
         targeted_rewalk_from_signatures=_AGENT_EMAIL_REWALK_FROM_SIGNATURES,
         targeted_rewalk_page_sql=targeted_page_sql,
-        targeted_rewalk_sql=targeted_sql,
+        targeted_rewalk_batch_size=250,
+        targeted_rewalk_sql=_agent_email_lookups_once(targeted_sql),
     )
 
 
@@ -6638,6 +6689,11 @@ class _AdapterState:
 
 _TARGETED_REWALK_SIG_PREFIX = "targeted:"
 
+# The longest one page of a targeted walk may take, reads and writes together.
+# The run's budget is checked between pages, so without this one slow query
+# holds the whole sync, and every source's new rows with it.
+TARGETED_PAGE_MAX_SECONDS = 60.0
+
 
 class TimelineSyncEngine:
     """Pumps normalized rows from the source warehouse into timeline_events.
@@ -7043,6 +7099,22 @@ class TimelineSyncEngine:
             cursor.execute(self._source_sql(sql), params)
             return cursor.fetchall()
 
+    @contextmanager
+    def _statements_end_by(self, deadline: float) -> Iterator[None]:
+        """Postgres cancels whatever either connection still runs at ``deadline``."""
+        connections = (self._source_conn, self._dest_conn)
+        try:
+            for conn in connections:
+                with conn.cursor() as cursor:
+                    remaining_ms = int((deadline - time.monotonic()) * 1000)
+                    # 0 would mean no limit.
+                    cursor.execute("SET statement_timeout = %s", (max(1, remaining_ms),))
+            yield
+        finally:
+            for conn in connections:
+                with conn.cursor() as cursor:
+                    cursor.execute("SET statement_timeout = DEFAULT")
+
     def _upsert(self, adapter: TimelineAdapter, rows: list[tuple[Any, ...]], *, masked: bool = False) -> None:
         """``masked=True``: the caller already applied ``masked_rows`` (the scrub checks them first)."""
         if not rows:
@@ -7333,38 +7405,58 @@ class TimelineSyncEngine:
             )
         return total
 
-    def _run_backfill_batch(self, adapter: TimelineAdapter, state: _AdapterState) -> int:
-        limit = self._batch_limit(adapter)
-        if state.targeted_rewalk:
-            page = self._fetch(
-                adapter.targeted_rewalk_page_sql,
-                {
-                    "cursor_ts": state.backfill_cursor_ts,
-                    "cursor_id": state.backfill_cursor_id,
-                    "limit": limit,
-                },
-            )
-            rows = (
-                self._fetch(
-                    adapter.targeted_rewalk_sql,
-                    {"event_ids": [row[1] for row in page]},
+    def _run_targeted_page(
+        self, adapter: TimelineAdapter, state: _AdapterState, deadline: float | None
+    ) -> int:
+        """Walk one page, or raise TargetedPageTimeout and leave the cursor where it was.
+
+        The cursor and ``backfill_done`` move only once every row of the page is
+        written, so a page that is cut short is read again, never skipped.
+        """
+        limit = self._batch_size or adapter.targeted_rewalk_batch_size or adapter.batch_size
+        page_deadline = time.monotonic() + TARGETED_PAGE_MAX_SECONDS
+        run_ends_first = deadline is not None and deadline < page_deadline
+        if run_ends_first:
+            page_deadline = deadline
+        rows: list[tuple[Any, ...]] = []
+        try:
+            with self._statements_end_by(page_deadline):
+                page = self._fetch(
+                    adapter.targeted_rewalk_page_sql,
+                    {
+                        "cursor_ts": state.backfill_cursor_ts,
+                        "cursor_id": state.backfill_cursor_id,
+                        "limit": limit,
+                    },
                 )
-                if page
-                else []
-            )
-            if rows:
-                self._upsert(adapter, rows)
             if page:
-                state.backfill_cursor_ts = page[-1][0]
-                state.backfill_cursor_id = page[-1][1]
-            # Decide completion from the inner page count, never the joined row
-            # count, so an orphaned timeline row cannot terminate the walk early.
-            if len(page) < limit:
-                state.backfill_done = True
-                state.targeted_rewalk = False
-            self._save_state(adapter, state)
-            self._bump_counter(adapter, "backfill_rows", len(rows))
-            return len(rows)
+                with self._statements_end_by(page_deadline):
+                    rows = self._fetch(
+                        adapter.targeted_rewalk_sql,
+                        {"event_ids": [row[1] for row in page]},
+                    )
+                with self._statements_end_by(page_deadline):
+                    self._upsert(adapter, rows)
+        except QueryCanceled as exc:
+            raise TargetedPageTimeout(adapter.name, run_ended=run_ends_first) from exc
+        if page:
+            state.backfill_cursor_ts = page[-1][0]
+            state.backfill_cursor_id = page[-1][1]
+        # Decide completion from the inner page count, never the joined row
+        # count, so an orphaned timeline row cannot terminate the walk early.
+        if len(page) < limit:
+            state.backfill_done = True
+            state.targeted_rewalk = False
+        self._save_state(adapter, state)
+        self._bump_counter(adapter, "backfill_rows", len(rows))
+        return len(rows)
+
+    def _run_backfill_batch(
+        self, adapter: TimelineAdapter, state: _AdapterState, deadline: float | None = None
+    ) -> int:
+        if state.targeted_rewalk:
+            return self._run_targeted_page(adapter, state, deadline)
+        limit = self._batch_limit(adapter)
         rows = self._fetch(
             adapter.backfill_sql,
             {
@@ -7711,7 +7803,22 @@ class TimelineSyncEngine:
                     continue
                 state = states[adapter.name]
                 try:
-                    stats[adapter.name].backfill_rows += self._run_backfill_batch(adapter, state)
+                    stats[adapter.name].backfill_rows += self._run_backfill_batch(
+                        adapter, state, deadline
+                    )
+                except TargetedPageTimeout as exc:
+                    # Its cursor has not moved, so the next pass reads the page
+                    # again. Cut short by the end of this run, that is all there
+                    # is to it. A page that had its full time would only fail
+                    # again, so say so where the adapter's health is read; the
+                    # other adapters and the run itself carry on.
+                    logger.warning("%s", exc)
+                    if not exc.run_ended:
+                        stats[adapter.name].error = str(exc)
+                        self._save_state(adapter, state, error=str(exc))
+                        failed.append(adapter.name)
+                    active.remove(adapter)
+                    continue
                 except Exception as exc:  # noqa: BLE001
                     logger.exception("timeline backfill failed for %s", adapter.name)
                     stats[adapter.name].error = str(exc)
@@ -7776,6 +7883,19 @@ class TimelineSyncError(RuntimeError):
     def __init__(self, message: str, *, stats: list[AdapterSyncStats] | None = None) -> None:
         super().__init__(message)
         self.stats = stats or []
+
+
+class TargetedPageTimeout(RuntimeError):
+    """One page of a targeted walk did not finish in time. ``run_ended``: the run's
+    own deadline cut it short, not TARGETED_PAGE_MAX_SECONDS."""
+
+    def __init__(self, adapter: str, *, run_ended: bool) -> None:
+        self.run_ended = run_ended
+        limit = "before the run ended" if run_ended else f"in {TARGETED_PAGE_MAX_SECONDS:.0f} s"
+        super().__init__(
+            f"timeline adapter {adapter!r}: a page of its targeted re-walk did not finish {limit}; "
+            "its cursor has not moved"
+        )
 
 
 class TimelinePriorityError(ValueError):

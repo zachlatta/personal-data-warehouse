@@ -1,10 +1,17 @@
 from datetime import UTC, datetime
 from datetime import timedelta
+import time
 
 import pytest
 
-from personal_data_warehouse.timeline import adapter_by_name, adapter_definition_signature
-from tests.test_timeline import _NOW, _engine as _timeline_engine, _ensure_all_source_tables, warehouse
+from personal_data_warehouse.timeline import (
+    BACKFILL_CURSOR_START,
+    TimelineSyncEngine,
+    _AdapterState,
+    adapter_by_name,
+    adapter_definition_signature,
+)
+from tests.test_timeline import _NOW, _engine as _timeline_engine, _ensure_all_source_tables, _postgres_url, warehouse
 
 
 def _engine(warehouse, **kwargs):
@@ -1900,6 +1907,175 @@ def test_the_email_delivery_upgrade_re_sorts_only_turns_that_mention_a_gmail_mes
     assert warehouse._query(
         "SELECT title FROM @timeline_events WHERE event_id = 'claude_code|plain|40'"
     ) == [("left alone",)]
+
+
+_BOTH_WALK_SIGNATURES = {
+    "gmail_email": "2902230dcf62f6411d940427e4f5826cacbbc050430f8af598753afe20ed6d87",
+    "agent_session_turn": "8fa2034950e7ad720dcda7a30539b09a155999f473f5dddd92c13c400cb81d6a",
+}
+
+
+def test_a_faster_plan_keeps_both_walks_signatures():
+    """An unfinished walk keeps its cursor under its signature. A plan change that
+    moved the signature would drop the cursor and walk the whole history."""
+    assert {name: adapter_definition_signature(adapter_by_name(name)) for name in _BOTH_WALK_SIGNATURES} == (
+        _BOTH_WALK_SIGNATURES
+    )
+
+
+def test_every_agent_turn_query_parses_stored_email_turns_once(warehouse, monkeypatch):
+    """Asking "delivered before?" per email made each email parse every stored
+    email turn. All four queries (new rows, history, refresh and the walk) read
+    one parsed copy instead, and return what the signed query returns."""
+    from personal_data_warehouse import timeline
+
+    _ensure_all_source_tables(warehouse)
+    now = datetime.now(tz=UTC)
+    turns = [
+        ("first", _delivery("ca01", opener=_FOLLOW_UP_WRAPPER)),
+        ("again", _delivery("ca01")),
+        ("continued", _delivery("ca01", opener=_CONTINUE_WRAPPER)),
+        ("late-wrapper", _delivery("ca02", opener=_CONTINUE_WRAPPER)),
+        ("both", two_emails("ca03", "ca04")),
+        ("second-again", _follow_up("ca04")),
+        ("one-new", two_emails("ca01", "ca05")),
+        ("stranger", _follow_up("ca06", sender="Example Person <person@example.test>", disowned=True)),
+        ("spoofed", _delivery("ca07", sender=_STRANGER, workflow="Example Email Task")),
+        ("plain", "a turn that names no Gmail message"),
+    ]
+    _insert_turns(warehouse, "claude_code_events", "claude_code", [
+        (name, n, text, {"occurred_at": now - timedelta(minutes=60 - n), "ingested_at": now})
+        for n, (name, text) in enumerate(turns)
+    ])
+    _insert_turns(warehouse, "codex_events", "codex", [
+        ("copied", 60, _delivery("ca02"), {"occurred_at": now, "ingested_at": now}),
+    ])
+    _run_agent_adapters(warehouse)
+    adapter = adapter_by_name("agent_session_turn")
+    event_ids = [event_id for [event_id] in warehouse._query(
+        "SELECT event_id FROM @timeline_events WHERE adapter = 'agent_session_turn'")]
+    params = {
+        "cursor_ts": now + timedelta(days=1), "cursor_id": "", "limit": 100, "cutoff_ts": now - timedelta(days=1),
+        "watermark_ts": now - timedelta(days=1), "watermark_id": "", "event_ids": event_ids,
+    }
+    # The adapter as it reads without the plan change.
+    monkeypatch.setattr(timeline, "_agent_email_lookups_once", lambda sql: sql)
+    signed = timeline._agent_session_turn_adapter()
+    assert signed.backfill_sql == adapter.signature_backfill_sql
+    assert signed.incremental_sql == adapter.signature_incremental_sql
+    engine = _engine(warehouse, adapters=[adapter])
+    try:
+        engine._connect()
+        for name in ("backfill_sql", "incremental_sql", "refresh_sql", "targeted_rewalk_sql"):
+            sql, signed_sql = getattr(adapter, name), getattr(signed, name)
+            assert sql.count("agent_email_turns AS MATERIALIZED") == 1, name
+            assert "agent_email_turns" not in signed_sql, name
+            rows = engine._fetch(sql, params)
+            assert sorted(rows) == sorted(engine._fetch(signed_sql, params)), name
+            assert {row[0].split("|")[1] for row in rows if row[13] == "self" and '"zach_email": true' in row[10]} == {
+                "first", "late-wrapper", "both", "one-new"}, name
+    finally:
+        engine.close()
+
+
+def _walk_with_a_slow_page(warehouse, monkeypatch, *, page_seconds, run_seconds=None):
+    """Three stored emails, one per page. The second page stalls in Postgres."""
+    from dataclasses import replace
+
+    from personal_data_warehouse import timeline
+
+    _ensure_all_source_tables(warehouse)
+    _insert_turns(warehouse, "claude_code_events", "claude_code", [
+        (name, n, _delivery(f"da0{n}"), {}) for n, name in enumerate(("oldest", "middle", "newest"), start=1)
+    ])
+    _run_agent_adapters(warehouse)
+    # Without the new-rows pass's look back, which would re-sort these rows itself.
+    adapter = replace(adapter_by_name("agent_session_turn"), incremental_lag_hours=0.0)
+    warehouse._command(
+        "UPDATE @timeline_events SET priority = 'background'::{0}.timeline_priority "
+        "WHERE adapter = 'agent_session_turn'".format(warehouse.physical_schema_name("timeline"))
+    )
+    warehouse._command(
+        "UPDATE @timeline_sync_state SET adapter_signature = %s, backfill_rows = 0, last_reconcile_at = now() "
+        "WHERE adapter = 'agent_session_turn'", (adapter.targeted_rewalk_from_signatures[0],)
+    )
+    slow = replace(adapter, backfill_after=None, targeted_rewalk_sql=(
+        "SELECT page.* FROM (" + adapter.targeted_rewalk_sql + ") page CROSS JOIN LATERAL (SELECT pg_sleep("
+        "CASE WHEN page.event_id LIKE '%%|middle|%%' THEN 30 ELSE 0 END)) stall"
+    ))
+    monkeypatch.setattr(timeline, "TARGETED_PAGE_MAX_SECONDS", page_seconds, raising=False)
+    engine = _engine(warehouse, adapters=[slow], batch_size=1)
+    started = time.monotonic()
+    error = None
+    try:
+        stats = engine.run(max_seconds=run_seconds)
+        with engine._source_conn.cursor() as cursor:
+            cursor.execute("SHOW statement_timeout")
+            assert cursor.fetchone() == ("0",), "the limit must not outlive the page"
+    except timeline.TimelineSyncError as exc:
+        error, stats = exc, exc.stats
+    finally:
+        engine.close()
+    assert time.monotonic() - started < 28, "one slow page held the whole run"
+    return adapter, stats, error
+
+
+def _walk_state(warehouse):
+    return warehouse._query_dicts(
+        "SELECT backfill_done, backfill_cursor_event_id, adapter_signature, last_error "
+        "FROM @timeline_sync_state WHERE adapter = 'agent_session_turn'"
+    )[0]
+
+
+@pytest.mark.parametrize("cut_by_run", [False, True])
+def test_a_page_that_runs_out_of_time_is_walked_again_and_never_skipped(warehouse, monkeypatch, cut_by_run):
+    """The run's budget is only checked between pages, so a page whose query never
+    came back held the whole sync. Postgres now ends it. The walk stays where the
+    last finished page left it: not done, and no row passed over."""
+    limits = {"page_seconds": 60, "run_seconds": 8} if cut_by_run else {"page_seconds": 4}
+    adapter, stats, error = _walk_with_a_slow_page(warehouse, monkeypatch, **limits)
+    state = _walk_state(warehouse)
+    assert state["backfill_done"] == 0
+    assert state["backfill_cursor_event_id"] == "claude_code|newest|3"
+    assert state["adapter_signature"] == f"targeted:{adapter_definition_signature(adapter)}"
+    assert _email_turns(warehouse)["claude_code|middle|2"][0] == "background"
+    if cut_by_run:
+        # Out of run, not out of order: the next pass gives the page its full time.
+        assert error is None and stats[0].error == "" and state["last_error"] == ""
+    else:
+        assert error is not None and "did not finish in 4 s" in state["last_error"]
+
+    healthy = _engine(warehouse, adapters=[adapter], batch_size=1)
+    try:
+        healthy.run()
+    finally:
+        healthy.close()
+    state = _walk_state(warehouse)
+    assert (state["backfill_done"], state["last_error"]) == (1, "")
+    assert state["adapter_signature"] == adapter_definition_signature(adapter)
+    assert {tier for tier, _ in _email_turns(warehouse).values()} == {"self"}
+
+
+def test_a_targeted_walk_pages_by_its_own_size(warehouse):
+    adapter = adapter_by_name("agent_session_turn")
+    assert 0 < adapter.targeted_rewalk_batch_size < adapter.batch_size
+    limits = []
+
+    class Recorder(TimelineSyncEngine):
+        def _fetch(self, sql, params):
+            limits.append(params["limit"])
+            return []
+
+    _ensure_all_source_tables(warehouse)
+    engine = Recorder(source_url=_postgres_url(), source_schema=warehouse._schema, dest_schema=warehouse._schema,
+                      adapters=[adapter])
+    try:
+        engine._connect()
+        state = _AdapterState(BACKFILL_CURSOR_START, "", False, BACKFILL_CURSOR_START, "", targeted_rewalk=True)
+        engine._run_backfill_batch(adapter, state)
+    finally:
+        engine.close()
+    assert limits == [adapter.targeted_rewalk_batch_size]
 
 
 def test_agent_turn_targeted_rewalk_is_pinned_to_its_change():

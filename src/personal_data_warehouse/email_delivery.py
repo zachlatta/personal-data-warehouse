@@ -150,17 +150,24 @@ def email_blocks(alias: str, *, where: str, any_lead_in: bool = False) -> str:
     )"""
 
 
+# Did this address start Zach's own workflow? The second form asks the same
+# question one address at a time through the starter index; the planner answers
+# the first by parsing every turn that names a Gmail message.
+_STARTER_OF_BLOCK = (
+    f"FROM @ai_conversation_events starter "
+    f"WHERE {workflow_starter('starter')} = block.sender AND {sent_by_dispatcher('starter')}"
+)
+VOUCHED_SENDER = f"EXISTS (SELECT 1 {_STARTER_OF_BLOCK})"
+VOUCHED_SENDER_BY_INDEX = f"COALESCE((SELECT true {_STARTER_OF_BLOCK} LIMIT 1), false)"
+
+
 def his_deliveries(alias: str, *, where: str) -> str:
     """A subquery: the ``message_id`` of each email from Zach a turn delivers."""
-    vouched = (
-        f"EXISTS (SELECT 1 FROM @ai_conversation_events starter "
-        f"WHERE {workflow_starter('starter')} = block.sender AND {sent_by_dispatcher('starter')})"
-    )
     return f"""(
         SELECT DISTINCT chain.message_id FROM (
             SELECT block.message_id, bool_and(
                        block.message_id IS NOT NULL AND block.sender IS NOT NULL AND NOT block.disowned
-                       AND NOT {is_synced_address('block.sender')} AND {vouched}
+                       AND NOT {is_synced_address('block.sender')} AND {VOUCHED_SENDER}
                    ) OVER (ORDER BY block.ord) AS his
             FROM {email_blocks(alias, where=f"{sent_by_dispatcher(alias)} AND {where}")} block
         ) chain WHERE chain.his

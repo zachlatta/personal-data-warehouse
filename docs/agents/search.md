@@ -1317,7 +1317,15 @@ adapter's actual classification expression still resets that adapter normally. T
 exception is `targeted_rewalk_from_signatures`: a change proven to move only some stored rows
 re-walks just those, from the exact listed signature. Its page has to name every row the
 change can move: replay the rows it leaves out, read-only, before listing a signature. It
-keeps its cursor under `targeted:<signature>`, so an interrupted walk resumes. Rolling the
+keeps its cursor under `targeted:<signature>`, so an interrupted walk resumes. The budget is
+only checked between pages, so each page has its own row limit (`targeted_rewalk_batch_size`)
+and Postgres ends any that runs past `TARGETED_PAGE_MAX_SECONDS` or the end of the run. A page
+cut short moves neither the cursor nor `backfill_done`: the next run reads it again. One that
+had its full time and failed is the adapter's `last_error`. To make a query faster without
+walking again, keep the text the signature was taken from in `signature_backfill_sql` and
+`signature_incremental_sql` and prove both return the same rows; an unfinished targeted walk
+loses its cursor, and walks everything, if the signature moves. Before starting a walk, time a
+full page of its row query read-only, not a small sample. Rolling the
 SQL back does not walk back by itself, because the older code does not list the newer
 signature: it would re-walk the adapter's whole history unless the revert lists it too.
 
