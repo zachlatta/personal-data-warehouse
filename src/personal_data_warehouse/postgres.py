@@ -18928,19 +18928,28 @@ class PostgresWarehouse:
         tail of a longer superseded transcript in place, and enrichment reads
         every segment the recording has. Insert first, then delete what the new
         transcript did not write: the recording never reads as segment-less.
+        One transaction, because a long transcript is inserted in pages and a
+        reader counting its speakers (the external voice feed) must never see
+        only the first ones.
         """
-        self.insert_apple_voice_memos_transcript_segments(rows)
-        self._command(
-            """
-            DELETE FROM @apple_voice_memos_transcript_segments
-             WHERE source = %s
-               AND account = %s
-               AND recording_id = %s
-               AND provider = %s
-               AND provider_transcript_id <> %s
-            """,
-            (source, account, recording_id, provider, provider_transcript_id),
-        )
+        self._command("BEGIN")
+        try:
+            self.insert_apple_voice_memos_transcript_segments(rows)
+            self._command(
+                """
+                DELETE FROM @apple_voice_memos_transcript_segments
+                 WHERE source = %s
+                   AND account = %s
+                   AND recording_id = %s
+                   AND provider = %s
+                   AND provider_transcript_id <> %s
+                """,
+                (source, account, recording_id, provider, provider_transcript_id),
+            )
+            self._command("COMMIT")
+        except Exception:
+            self._command("ROLLBACK")
+            raise
 
     def insert_apple_voice_memos_enrichments(self, rows: list[dict[str, Any]]) -> None:
         self._insert_rows("apple_voice_memos_enrichments", rows, VOICE_MEMO_ENRICHMENT_COLUMNS)

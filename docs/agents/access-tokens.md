@@ -725,7 +725,7 @@ Each recording includes `source`, `account`, `recording_id`, `content_sha256`,
 `recorded_at`, duration, title, summary, transcript, participants/action-items/evidence
 JSON text, calendar result and transcription/enrichment timestamps. Storage URLs
 and audio credentials are excluded. Identity is the source/account/recording-id
-triple; use `enriched_at` to detect revised enrichment.
+triple; use `enriched_at` to detect revised enrichment (NULL: not enriched yet).
 
 Start with a GET without `since`. After processing a response, persist its opaque
 `next_cursor` and pass it as `?since=<next_cursor>`. Drain pages immediately while
@@ -763,8 +763,18 @@ watermark: the same refresh removes items that aged out of the window or became
 ineligible, and neither moves any timestamp. A failed refresh is not recorded, so
 the next poll retries it.
 
-Voice enrichment must postdate its latest transcription (`enriched_at >= transcribed_at`).
-A re-transcribed memo disappears until re-enrichment finishes. Calendar matching
+Voice enrichment must postdate its latest transcription (`enriched_at >= transcribed_at`),
+with one exception: a `google_recorder` or `apple_voice_memos` memo in which the
+transcriber heard exactly one speaker is listed as soon as it is transcribed. Enrichment
+adds a title and a summary to such a memo but hardly changes its words. Until it is
+enriched the item carries the raw transcript, the source title (else the filename) and
+NULL in every enrichment field, also when an older transcript was enriched; then the same
+item is delivered once more at a higher cursor. Conversations, calls, voicemails, other
+sources and a transcript with a missing or blank speaker label wait, because the labels are
+stored just after the transcription run. Only labels of the run's own transcript count, and
+one transcript's segments are stored in one transaction.
+
+Any other re-transcribed memo disappears until re-enrichment finishes. Calendar matching
 is part of enrichment; unmatched outcomes qualify. Session joining does not hold
 recordings back, so a stopped-and-restarted memo may arrive as separate parts.
 There are no deletion notices or tombstones when a memo disappears or ages out.

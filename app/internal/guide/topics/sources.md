@@ -412,6 +412,9 @@ Android voicemails (the phone dialer's visual voicemail): `base_android_voicemai
 External consumers: the web app's `/external-feeds` page issues scoped voice-memo
 keys. `GET /api/external-feeds/voice-memos` exposes only the last 48 hours after
 transcription and current recording enrichment, including unmatched calendar outcomes.
+A Google Recorder or Apple Voice Memos memo with exactly one speaker label does not wait:
+it is listed once transcribed (raw transcript, source title, NULL enrichment fields),
+then again when enriched, so keep one receipt per source, account and recording id.
 Pass `next_cursor` as `?since=` to poll new arrivals. Session joining does not hold
 memos back: parts of a stopped-and-restarted memo may arrive separately.
 Feed keys cannot access warehouse tools.

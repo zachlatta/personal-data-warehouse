@@ -3,6 +3,7 @@ package externalfeeds
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
 	"testing"
@@ -279,4 +280,130 @@ func feed(t *testing.T) Definition {
 	f := All()[0]
 	f.SourceSQL = `SELECT item_key,recorded_at,payload_json FROM pg_temp.ttl_source WHERE ready AND recorded_at>=now()-interval '48 hours'`
 	return f
+}
+
+// A one-speaker memo is delivered from its raw transcript, then once more, at
+// a higher cursor, when its enrichment is stored. The consumer here keeps one
+// receipt per recording, as Intelligence does, so it starts one run whichever
+// delivery it sees first and however often the recording is transcribed again.
+func TestPostgresOneSpeakerMemoArrivesEarlyThenRevised(t *testing.T) {
+	url := os.Getenv("PDW_EXTERNAL_FEED_TEST_URL")
+	if url == "" {
+		t.Skip("disposable warehouse required")
+	}
+	store, err := NewPostgresStore(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	store.refreshEvery = 0
+	ctx := context.Background()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := store.db.ExecContext(ctx, warehouse.ExpandRelations(q), args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	feed := All()[0]
+	var cursor uint64
+	receipts, runs := map[string]bool{}, 0
+	poll := func() []map[string]any {
+		t.Helper()
+		rows, next, more, err := store.Page(ctx, feed, cursor, 100)
+		if err != nil || more {
+			t.Fatalf("poll: %v, more %v", err, more)
+		}
+		if (len(rows) > 0) != (next > cursor) {
+			t.Fatalf("%d rows moved the cursor from %d to %d", len(rows), cursor, next)
+		}
+		cursor = next
+		for _, row := range rows {
+			key := fmt.Sprint(row["source"], "/", row["account"], "/", row["recording_id"])
+			if !receipts[key] {
+				receipts[key] = true
+				runs++
+			}
+		}
+		return rows
+	}
+	expect := func(step, title, transcript string, enriched bool) {
+		t.Helper()
+		rows := poll()
+		if len(rows) != 1 {
+			t.Fatalf("%s: %d deliveries, want 1", step, len(rows))
+		}
+		row := rows[0]
+		if row["recording_id"] != "memo" || row["title"] != title || row["transcript"] != transcript || (row["enriched_at"] != nil) != enriched || (row["summary"] != nil) != enriched {
+			t.Fatalf("%s: delivered %v", step, row)
+		}
+		if again := poll(); len(again) != 0 {
+			t.Fatalf("%s: delivered twice: %v", step, again)
+		}
+	}
+	silent := func(step string) {
+		t.Helper()
+		if rows := poll(); len(rows) != 0 {
+			t.Fatalf("%s: delivered %v", step, rows)
+		}
+	}
+	stored := func() (key string) {
+		t.Helper()
+		if err := store.db.QueryRowContext(ctx, warehouse.ExpandRelations(`SELECT COALESCE(string_agg(item_key,'|'),'') FROM @external_feed_items`)).Scan(&key); err != nil {
+			t.Fatal(err)
+		}
+		return key
+	}
+	transcribe := func(id, text string, minutesAgo int) {
+		t.Helper()
+		exec(`INSERT INTO @apple_voice_memos_transcription_runs(source,account,recording_id,provider,provider_transcript_id,content_sha256,status,transcript_text,requested_at,completed_at)
+ VALUES('google_recorder','owner','memo','assemblyai',$1,'sha','completed',$2,now(),now()-make_interval(mins=>$3))
+ ON CONFLICT(source,account,recording_id,provider) DO UPDATE SET provider_transcript_id=EXCLUDED.provider_transcript_id,transcript_text=EXCLUDED.transcript_text,completed_at=EXCLUDED.completed_at`, id, text, minutesAgo)
+	}
+	label := func(id string, speakers ...string) {
+		t.Helper()
+		exec(`DELETE FROM @apple_voice_memos_transcript_segments`)
+		for i, speaker := range speakers {
+			exec(`INSERT INTO @apple_voice_memos_transcript_segments(source,account,recording_id,provider,provider_transcript_id,segment_index,speaker_label,text)
+ VALUES('google_recorder','owner','memo','assemblyai',$1,$2,$3,'words')`, id, i, speaker)
+		}
+	}
+	enrich := func(title, text string, minutesAgo int) {
+		t.Helper()
+		exec(`INSERT INTO @apple_voice_memos_enrichments(source,account,recording_id,provider,model,prompt_version,content_sha256,status,title,summary,transcript,created_at)
+ VALUES('google_recorder','owner','memo','agent','m','v1','sha','completed',$1,'Summary',$2,now()-make_interval(mins=>$3))
+ ON CONFLICT(source,account,recording_id,provider,model,prompt_version) DO UPDATE SET title=EXCLUDED.title,transcript=EXCLUDED.transcript,created_at=EXCLUDED.created_at`, title, text, minutesAgo)
+	}
+
+	exec(`INSERT INTO @google_recorder_recordings(account,recording_id,title,filename,content_sha256,size_bytes,recorded_at,ingested_at)
+ VALUES('owner','memo','Quick note','memo.m4a','sha',1,now()-interval '1 hour',now()-interval '1 hour')`)
+	silent("no transcript yet")
+	transcribe("t1", "raw words", 50)
+	silent("run stored, speaker labels not yet")
+	label("t1", "A", "A")
+	expect("one speaker", "Quick note", "raw words", false)
+	key := stored()
+	enrich("AI title", "clean words", 40)
+	expect("enriched", "AI title", "clean words", true)
+	if stored() != key {
+		t.Fatalf("enrichment changed the item key from %s to %s", key, stored())
+	}
+
+	// Transcribed again with one speaker: the same two deliveries.
+	transcribe("t2", "new raw words", 30)
+	silent("new run stored, its speaker labels not yet")
+	label("t2", "A")
+	expect("transcribed again", "Quick note", "new raw words", false)
+	enrich("AI title 2", "new clean words", 20)
+	expect("enriched again", "AI title 2", "new clean words", true)
+
+	// Transcribed again as a conversation: only the enriched delivery.
+	transcribe("t3", "raw talk", 10)
+	label("t3", "A", "B")
+	silent("two speakers")
+	enrich("AI title 3", "clean talk", 5)
+	expect("conversation enriched", "AI title 3", "clean talk", true)
+
+	if stored() != key || runs != 1 {
+		t.Fatalf("five deliveries of %s (now %s) started %d runs, want 1", key, stored(), runs)
+	}
 }
