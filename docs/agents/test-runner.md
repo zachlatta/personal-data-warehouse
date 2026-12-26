@@ -5,6 +5,12 @@
 `tests/local_test_runtime.py` and `tests/conftest.py`; this page is how it works and which
 knobs it has.
 
+Before landing changes to `app/` or its release workflow, check out the topic branch
+and make sure its remote tip matches HEAD. Run
+`gh workflow run pdw-cli-release.yml --ref "$(git branch --show-current)"`
+and wait for the Go tests and every client build to pass on that commit.
+This dry run saves build artifacts without tagging or publishing a release.
+
 ## The owned Postgres
 
 With no `POSTGRES_DATABASE_URL`, the run owns its Postgres (the warehouse image, with
