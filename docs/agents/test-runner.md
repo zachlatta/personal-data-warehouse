@@ -196,7 +196,7 @@ packages were last weighed and 5 after. The column before it is the first 13 gre
 
 **C31's target is 30 s and it is still not met, so C31 reads red.** Free machines cannot reach it:
 the Go suite alone needs 47-60 s on two of them (`internal/server` is one package of 38-51 s), and
-no part starts its tests in under about 20 s. The machine GitHub hands out moves every figure by
+a part's own set-up takes 13 s at best before its first test. The machine GitHub hands out moves every figure by
 half. Single tests of 15-28 s (a repair over 7,000 rows, Codex retrying a broken gateway) mean
 that more splitting alone gains little. The contract check (C31) counts from the first part's
 first test to the last part's last one, because one part's time says nothing about the suite.
