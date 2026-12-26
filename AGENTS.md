@@ -30,8 +30,8 @@ Development practices:
   is an explicit faster iteration, never final verification; missing environment variables
   never opt tests out, and no production database URL is needed.
   Do not decorate a `@provisions_template` helper whose result depends on anything but its warehouse.
-  The suite runs under `pytest-xdist` (`-n auto`: half the idle CPUs locally, 1 per CPU under
-  `CI`, capped at 12 and by RAM; `-n 0` for `--pdb`; one or two explicit node IDs run
+  The suite runs under `pytest-xdist` (`-n auto`: half the idle CPUs locally, at least 4
+  when every target is a test file, 1 per CPU under `CI`, capped at 12 and by RAM; `-n 0` for `--pdb`; one or two explicit node IDs run
   in-process). `bin/pytest-fast` runs only
   the tests whose recorded inputs changed (`--full` rebuilds its map); it is the inner loop,
   not the gate. Detail, env vars and measurements: [docs/agents/test-runner.md](docs/agents/test-runner.md).
