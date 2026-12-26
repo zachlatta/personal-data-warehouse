@@ -151,6 +151,22 @@ func TestAHangingTrialIsKilledWithItsChildren(t *testing.T) {
 	TrialTimeout = 250 * time.Millisecond
 	t.Cleanup(func() { TrialTimeout = prev })
 	pidFile := filepath.Join(t.TempDir(), "pid")
+	// A busy machine can take longer than the trial to start the child, so the
+	// kill waits until there is one to take along.
+	start := startTrial
+	startTrial = func(cmd *exec.Cmd) error {
+		kill := cmd.Cancel
+		cmd.Cancel = func() error {
+			for limit := time.Now().Add(20 * time.Second); time.Now().Before(limit); time.Sleep(5 * time.Millisecond) {
+				if pid, _ := os.ReadFile(pidFile); strings.HasSuffix(string(pid), "\n") {
+					break
+				}
+			}
+			return kill()
+		}
+		return start(cmd)
+	}
+	t.Cleanup(func() { startTrial = start })
 	target, before := seedTarget(t, oldScript)
 	script := "#!/bin/sh\nsleep 600 &\necho $! > " + pidFile + "\nwait\n"
 	started := time.Now()

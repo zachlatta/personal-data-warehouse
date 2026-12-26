@@ -1415,13 +1415,22 @@ def test_c34_reads_its_permanent_hosts_from_the_runbook(monkeypatch, tmp_path: P
 
 def test_the_audit_holds_at_most_two_database_connections(monkeypatch) -> None:
     held, most, lock = 0, 0, threading.Lock()
+    two, three = threading.Event(), threading.Event()
 
     def run(*args, **kwargs) -> subprocess.CompletedProcess:
         nonlocal held, most
         with lock:
             held += 1
             most = max(most, held)
-        time.sleep(0.02)
+            if held > 1:
+                two.set()
+            if held > 2:
+                three.set()
+        # The first call waits for a second beside it, however late its thread
+        # starts; a third would come in while these are held.
+        if not two.wait(30):
+            two.set()  # they run one at a time: fail once, not twelve times
+        three.wait(0.02)
         with lock:
             held -= 1
         return subprocess.CompletedProcess(args, 0, stdout="[]", stderr="")

@@ -1,6 +1,7 @@
 """Narrow maintenance policy is independent of the ingest boundary."""
 import gzip
 import json
+import time
 import pytest
 
 from personal_data_warehouse.schema import AGENT_SESSION_EVENT_COLUMNS
@@ -153,7 +154,6 @@ def test_worker_budget_preserves_connection_headroom():
 
 
 def test_maintenance_deadline_rolls_back(warehouse,monkeypatch):
-    import time
     import personal_data_warehouse.scrub_conversation_cards as module
     row=event();warehouse._insert_rows('claude_code_events',[row],AGENT_SESSION_EVENT_COLUMNS)
     plan=module.discover(warehouse)
@@ -167,15 +167,26 @@ def test_maintenance_deadline_rolls_back(warehouse,monkeypatch):
     assert warehouse._query('SELECT text FROM @claude_code_events')[0][0]==row['text']
 
 
-def test_deadline_does_not_wait_for_confirmation_children():
-    import time
+def wait_for_release(path):
+    while not path.exists(): time.sleep(.05)
+
+
+def test_deadline_does_not_wait_for_confirmation_children(tmp_path):
+    import threading
     from personal_data_warehouse.card_prefilter import ConfirmationPool
     from personal_data_warehouse.scrub_conversation_cards import maintenance_deadline
-    start=time.monotonic()
-    with pytest.raises(TimeoutError):
-        with maintenance_deadline(.1),ConfirmationPool(2) as pool:
-            pool._map(time.sleep,[.2]*64)
-    assert time.monotonic()-start<2
+    # No child finishes before the release, which comes only to a pool that waits
+    # for them: leaving the pool first is the proof, however long it takes.
+    release=tmp_path/'release'
+    late=threading.Timer(30,release.touch);late.start()
+    try:
+        with pytest.raises(TimeoutError):
+            with maintenance_deadline(.1),ConfirmationPool(2) as pool:
+                pool._map(wait_for_release,[release]*64)
+        assert not release.exists(),'the deadline waited for the confirmation children'
+    finally:
+        late.cancel()
+        release.touch()
 
 
 def test_selector_preserves_unselected_bytes_and_json_lexemes():
