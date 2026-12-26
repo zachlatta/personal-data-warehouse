@@ -262,6 +262,7 @@ Read the file for the area you are changing before you change it.
 | access tokens beside `PDW_SECRET_TOKEN`, `pdw token`, the `cli_authorize` bootstrap, MCP connector grants, secret rotation | [docs/agents/access-tokens.md](docs/agents/access-tokens.md) |
 | the Feed tab: `pdw feed`, engagement logging, why `feed_get`/`feed_history`/`feed_events` exist beside SQL over `base_feed`, how to remove it | [docs/feed.md](docs/feed.md#why-get-history-and-events-are-tools-and-not-only-sql) |
 | the test runner: persistent test Postgres, templates, warm slots, `bin/pytest-fast` | [docs/agents/test-runner.md](docs/agents/test-runner.md) |
+| landing rules, `/version` | [docs/agents/landing-rules.md](docs/agents/landing-rules.md) |
 | WhatsApp, Hacker News, GitHub, Android notifications, scans, the Resideo thermostat, comma.ai drives, shared attachment enrichment | [docs/agents/other-sources.md](docs/agents/other-sources.md) |
 
 ## The agent guide
@@ -600,7 +601,7 @@ one of them by running `hostname` (or `scutil --get LocalHostName`)
 and checking the output equals one of those. If you are anywhere else, stop and
 ask Zach instead of guessing.
 
-Once you have confirmed you are on one of those hosts, useful starting points:
+On one of those hosts, start with:
 
 ```bash
 # Recent app/container logs for the PDW deployments (they live on mew-coolify).
@@ -644,6 +645,5 @@ Find the UUID for the exact app name you want, plug it into the
 `coolify[...]` tag should share one `<resource-uuid>-<deploy-timestamp>` prefix.
 More than one prefix means the filter is still too broad.
 
-See `~/dev/zachlatta/sysadmin/README.md` and the script's `--help` for the
-full set of selectors and flags.
+All selectors and flags: the script's `--help`.
 
