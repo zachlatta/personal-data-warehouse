@@ -93,6 +93,7 @@ let signedOut = true;
 let writes = 0;         // a read that began before a change was sent says nothing new
 let lastNews = Date.now();
 let timer = 0;
+let startAt = 0;        // the first change of the page to show
 
 function show(...nodes) {
   clear(box);
@@ -151,7 +152,7 @@ async function load() {
   if (!form) show(h("div", "note", "Loading…"));
   signedOut = false;
   let request;
-  try { request = await call(() => mutations.get(requestId)); } catch (err) {
+  try { request = await call(() => read(startAt)); } catch (err) {
     if (signedOut || err.status === 401 || err.status === 403) return;
     const row = h("div", "row");
     if (err.status !== 404) row.appendChild(button("Try again", "", load));
@@ -172,6 +173,12 @@ async function load() {
   schedule();
 }
 
+// A page of the request's changes, the first when it has none so far in.
+async function read(offset) {
+  const request = await mutations.get(requestId, offset ? { offset } : {});
+  return offset && !(request.mutations || []).length ? mutations.get(requestId) : request;
+}
+
 function draw(request) {
   const total = V.requestMutationCount(request);
   const page = {
@@ -184,9 +191,13 @@ function draw(request) {
       reportHeight(state !== "resized");
       if (state === "edited" || state === "decided") requestIs(page.status, page.revision);
     },
-    edit: (mutationId, fields) => send(() => mutations.edit(requestId, mutationId, fields, page.revision)),
+    edit: (mutationId, fields, offset) => send(() => mutations.edit(requestId, mutationId, fields, page.revision, { offset })),
+    async page(offset) {
+      const request = await call(() => mutations.get(requestId, { offset }));
+      return { request, revision: request.revision, status: request.status };
+    },
     decide: (action, reason) => send(() => (action === "approve" ? mutations.approve(requestId, page.revision) : mutations.reject(requestId, reason))),
-    reload: () => { form = null; load(); },
+    reload: () => { startAt = form ? form.offset() : 0; form = null; load(); },
     appendDocuments: (node) => node.appendChild(openInPDW()),
     actions: {
       // The frame may not save files either.
@@ -233,9 +244,14 @@ function seen(request) {
   if (page.pending) {
     if (request.status !== "pending_review") form.decidedElsewhere(request.status);
     else if (request.revision > page.revision) {
-      if (form.isBusy()) form.changedElsewhere(); else load();
+      if (form.isBusy()) form.changedElsewhere(); else latest();
     }
-  } else if (request.status !== page.status && !form.hasText()) load();
+  } else if (request.status !== page.status && !form.hasText()) latest();
+}
+
+function latest() {
+  startAt = form.offset();
+  load();
 }
 
 function schedule() {

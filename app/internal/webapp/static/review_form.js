@@ -41,10 +41,12 @@ function renderItem(request, item, actions) {
 // host:
 //   tell(state, extra)   what just happened: ready, editing, confirming, edited,
 //                        decided, resized
-//   edit(mutationId, fields), decide(action, reason)
+//   edit(mutationId, fields, offset), decide(action, reason)
 //                        send to PDW; the answer is { status, revision, request },
-//                        and an error may carry conflict and requestStatus
-//   reload()             show the request as PDW has it now
+//                        and an error may carry conflict and requestStatus. offset
+//                        is where the page to answer with starts.
+//   page(offset)         read the page of changes that starts there; the same answer
+//   reload()             show the request as PDW has it now, from offset() on
 //   engaged()            someone started typing or confirming (optional)
 //   appendDocuments(node), actions, editButton (all optional)
 export function createReviewForm(box, page, host) {
@@ -57,6 +59,16 @@ export function createReviewForm(box, page, host) {
   let reloadWhenIdle = false;     // what is shown is behind PDW
   let ui = {};
   let toldBusy = false;
+  // The pages of changes on the page: the one on show, and each other that holds
+  // text that is not saved, kept as it is. offset -> { offset, request, list, messages }.
+  const views = new Map();
+  let view = null;
+
+  const offsetOf = (request) => Number(V.asMap(request && request.mutations_page).offset) || 0;
+  const offset = () => (view ? view.offset : offsetOf(page.request));
+  const holds = (v, key) => (v.request.mutations || []).some((m) => key.startsWith(m.id + "/"));
+  const viewOf = (mutationId) => [...views.values()].find((v) => holds(v, mutationId + "/"));
+  const hasUnsaved = (v) => [...unsaved].some((key) => holds(v, key)) || [...pendingSaves.keys()].some((id) => holds(v, id + "/"));
 
   // --- what a reload would lose ---
   function hasText() { return unsaved.size > 0 || !!(ui.reason && ui.reason.value.trim()); }
@@ -92,7 +104,8 @@ export function createReviewForm(box, page, host) {
   }
 
   function saveEdit(mutationId, fields) {
-    return send(() => host.edit(mutationId, fields)).then((body) => {
+    const at = viewOf(mutationId);
+    return send(() => host.edit(mutationId, fields, at.offset)).then((body) => {
       // An edit raises the revision by one. A higher one means someone else
       // changed the request too, and that has not been seen here: keep the
       // revision this edit made, which PDW will not approve.
@@ -101,8 +114,9 @@ export function createReviewForm(box, page, host) {
       reloadWhenIdle = !mine || !body.request;
       // This editor now edits what was saved; the others keep what is typed in them.
       if (!reloadWhenIdle) {
-        page.request = body.request;
-        replaceMessage(mutationId, fields);
+        at.request = body.request;
+        if (at === view) page.request = body.request;
+        replaceMessage(at, mutationId, fields);
       }
       return body;
     }).catch((err) => {
@@ -132,11 +146,10 @@ export function createReviewForm(box, page, host) {
 
   // Draws a change again as saved. An email's other versions keep the composers
   // that hold unsaved text: only the saved version changed.
-  function replaceMessage(mutationId, saved) {
-    if (!ui.messages) return;
-    const old = ui.messages.get(mutationId);
-    const fresh = items(page.request).find((item) => item.mutation && item.mutation.id === mutationId);
-    if (!old) redrawGroups(mutationId);
+  function replaceMessage(at, mutationId, saved) {
+    const old = at.messages.get(mutationId);
+    const fresh = items(at.request).find((item) => item.mutation && item.mutation.id === mutationId);
+    if (!old) redrawGroups(at, mutationId);
     if (!old || !fresh) return;
     const kept = new Map();
     old.querySelectorAll("form.composer").forEach((form) => {
@@ -144,29 +157,29 @@ export function createReviewForm(box, page, host) {
     });
     [...unsaved].forEach((key) => { if (key.startsWith(mutationId + "/")) unsaved.delete(key); });
     pendingSaves.delete(mutationId);
-    const node = renderItem(page.request, fresh, actions);
+    const node = renderItem(at.request, fresh, actions);
     node.querySelectorAll("form.composer").forEach((form) => {
       const typed = kept.get(form._variantId);
       if (!typed) return;
       form.parentNode.replaceChild(typed, form);
       typed._followDeliveryMode(saved.delivery_mode);
     });
-    ui.list.replaceChild(node, old);
-    ui.messages.set(mutationId, node);
+    at.list.replaceChild(node, old);
+    at.messages.set(mutationId, node);
     syncApproveLabels();
   }
 
   // A change that is drawn with others: saved, it may belong to another group.
-  function redrawGroups(mutationId) {
+  function redrawGroups(at, mutationId) {
     unsaved.delete(mutationId + "/");
     pendingSaves.delete(mutationId);
-    const nodes = items(page.request).map((item) => {
-      if (item.mutation) return ui.messages.get(item.mutation.id);
-      const node = renderItem(page.request, item, actions);
-      keepForms(ui.list, node, (id) => unsaved.has(id + "/"));
+    const nodes = items(at.request).map((item) => {
+      if (item.mutation) return at.messages.get(item.mutation.id);
+      const node = renderItem(at.request, item, actions);
+      keepForms(at.list, node, (id) => unsaved.has(id + "/"));
       return node;
     });
-    ui.list.replaceChildren(...nodes);
+    at.list.replaceChildren(...nodes);
     syncApproveLabels();
   }
 
@@ -187,12 +200,22 @@ export function createReviewForm(box, page, host) {
     host.tell("resized");
   }
 
+  // How many changes Approve runs is said beside it and on it, whatever part of
+  // them is on show.
   function syncApproveLabels() {
     const dirty = pendingSaves.size > 0;
-    if (ui.approve) ui.approve.textContent = dirty ? "Save & Approve" : "Approve";
+    const total = page.mutations || 0;
+    const runs = V.requestApproveCount(page.request || {});
+    if (ui.approve) ui.approve.textContent = (dirty ? "Save & Approve" : "Approve") + (total > 1 ? " " + runs : "");
     if (ui.confirm && currentAction === "approve") {
-      const what = unseen() ? " all " + page.mutations + ": they run" : ": it runs";
-      ui.confirm.textContent = (dirty ? "Confirm save & approve" : "Confirm approve") + what;
+      const count = total <= 1 ? "" : runs === total ? " all " + total : " " + runs + " of " + total;
+      ui.confirm.textContent = (dirty ? "Confirm save & approve" : "Confirm approve") + count + (total <= 1 || runs === 1 ? ": it runs" : ": they run");
+    }
+    if (ui.runs) {
+      ui.runs.textContent = "Approving runs " + (total <= 1 ? "1 change." : runs === total ? "all " + total + " changes." : runs + " of " + total + " changes.");
+      const kept = [...views.values()].filter((v) => v !== view && hasUnsaved(v)).map((v) => rangeOf(v.request));
+      ui.kept.hidden = !kept.length;
+      ui.kept.textContent = "Not saved yet: what you typed on " + kept.join(" and ") + ".";
     }
   }
 
@@ -233,7 +256,7 @@ export function createReviewForm(box, page, host) {
     if (!hasText()) { renderDecided(now, "note"); return; }
     ui.actions.hidden = true;
     ui.reason.hidden = !ui.reason.value.trim();
-    hideButtonRows(ui.list);
+    views.forEach((v) => hideButtonRows(v.list));
     notice(now + " Your text was not saved. It is still here to copy.", "", "Discard my text", () => renderDecided(now, "note"));
     tell("editing");
   }
@@ -243,6 +266,8 @@ export function createReviewForm(box, page, host) {
     pendingSaves.clear();
     currentAction = "";
     ui = {};
+    views.clear();
+    view = null;
     empty(box);
     const head = el("div", { className: "inline-head" });
     head.appendChild(el("strong", null, page.title || "Mutation request"));
@@ -256,17 +281,77 @@ export function createReviewForm(box, page, host) {
     if (request.error) box.appendChild(el("div", { className: "error" }, request.error));
   }
 
-  // How many changes the request holds that this page does not show. Approving
-  // takes them all, so it is said where that is decided.
-  function unseen() {
-    const shown = page.request && Array.isArray(page.request.mutations) ? page.request.mutations.length : 0;
-    return Math.max(0, (page.mutations || 0) - shown);
+  function rangeOf(request) {
+    const at = V.mutationPageView(request);
+    return at.from + " to " + at.to;
+  }
+
+  // Previous, which changes are on show, next: nothing when they all are.
+  function renderPager(container) {
+    ui.pager = el("nav", { className: "inline-pager", "aria-label": "Pages of changes" });
+    container.appendChild(ui.pager);
+    syncPager();
+  }
+
+  function syncPager() {
+    if (!ui.pager) return;
+    empty(ui.pager);
+    const at = V.mutationPageView(page.request || {});
+    ui.pager.hidden = at.pages <= 1;
+    if (at.pages <= 1) return;
+    const size = Number(V.asMap(page.request.mutations_page).limit);
+    const turn = (label, there, to) => {
+      const btn = el("button", { type: "button" }, label);
+      btn.disabled = !there;
+      btn.addEventListener("click", () => turnTo(Math.max(0, to)));
+      ui.pager.appendChild(btn);
+    };
+    turn("← Previous", at.prevPage, offset() - size);
+    ui.pager.appendChild(el("span", { className: "pager-where" }, rangeOf(page.request) + " of " + at.total));
+    turn("Next →", at.nextPage, offset() + size);
+  }
+
+  // Shows the page that starts at to: as it was left when it holds unsaved text,
+  // or read from PDW. Pages of two versions of the request are never mixed.
+  function turnTo(to) {
+    if (sending) return;
+    engaged();
+    if (page.pending) askToConfirm("");
+    if (views.has(to)) { show(views.get(to)); return; }
+    notice("");
+    send(() => host.page(to)).then((body) => {
+      if (page.pending && body.status !== "pending_review") { decidedElsewhere(body.status); return; }
+      if (page.pending && body.revision !== page.revision) {
+        if (hasText()) changedElsewhere(); else host.reload();
+        return;
+      }
+      if ((body.request.mutations || []).length) show(drawView(body.request));
+    }).catch((err) => notice("Could not show those changes: " + err.message, "error"));
+  }
+
+  function show(next) {
+    const last = view;
+    view = next;
+    views.set(next.offset, next);
+    page.request = next.request;
+    next.list.hidden = false;
+    if (last && last !== next) {
+      if (hasUnsaved(last)) last.list.hidden = true;
+      else { views.delete(last.offset); last.list.parentNode.removeChild(last.list); }
+      next.list.scrollIntoView({ block: "start" });
+    }
+    syncPager();
+    syncApproveLabels();
+    host.tell("resized");
   }
 
   function renderDecided(message, cls, withMessages) {
     renderHead();
-    if (withMessages) renderMessages();
+    if (withMessages) { renderMessages(); renderPager(box); }
     box.appendChild(el("div", { className: cls }, message));
+    ui.notice = el("div", { role: "status" });
+    ui.notice.hidden = true;
+    box.appendChild(ui.notice);
     if (host.appendDocuments) {
       const row = el("div", { className: "row" });
       host.appendDocuments(row);
@@ -275,23 +360,30 @@ export function createReviewForm(box, page, host) {
     tell("decided", { status: page.status });
   }
 
-  function renderMessages() {
-    const list = items(page.request);
-    if (!list.length) return;
-    ui.list = el("div", { className: "inline-messages" });
-    ui.messages = new Map();
-    list.forEach((item) => {
-      const node = renderItem(page.request, item, actions);
-      if (item.mutation) ui.messages.set(item.mutation.id, node);
-      ui.list.appendChild(node);
+  // Draws a page of changes, out of sight.
+  function drawView(request) {
+    const drawn = { offset: offsetOf(request), request, list: el("div", { className: "inline-messages" }), messages: new Map() };
+    items(request).forEach((item) => {
+      const node = renderItem(request, item, actions);
+      if (item.mutation) drawn.messages.set(item.mutation.id, node);
+      drawn.list.appendChild(node);
     });
-    box.appendChild(ui.list);
+    drawn.list.hidden = true;
+    ui.pages.appendChild(drawn.list);
+    return drawn;
+  }
+
+  function renderMessages() {
+    if (!items(page.request).length) return;
+    ui.pages = el("div", { className: "inline-pages" });
+    box.appendChild(ui.pages);
+    show(drawView(page.request));
   }
 
   // The first thing on the page that can be typed in, when there is one.
   function firstEditor() {
-    if (!ui.list) return null;
-    return [...ui.list.querySelectorAll(".slack-compose-text, .editor, .edit-open, .edit-form input, .edit-form select, .edit-form textarea")]
+    if (!view) return null;
+    return [...view.list.querySelectorAll(".slack-compose-text, .editor, .edit-open, .edit-form input, .edit-form select, .edit-form textarea")]
       .find((node) => node.getClientRects().length > 0) || null;
   }
 
@@ -304,11 +396,11 @@ export function createReviewForm(box, page, host) {
     renderMessages();
     // Everything that decides is together, so a page can keep it in view.
     const dock = el("div", { className: "inline-dock" });
-    if (unseen()) {
-      const shown = page.mutations - unseen();
-      dock.appendChild(el("div", { className: "error unseen", role: "note" }, "Only the first " + shown + " of " + page.mutations +
-        " changes are shown here. Approving runs all " + page.mutations + ". Open the request in PDW to see the rest."));
-    }
+    renderPager(dock);
+    ui.runs = el("div", { className: "note inline-runs" });
+    dock.appendChild(ui.runs);
+    ui.kept = el("div", { className: "error" });
+    dock.appendChild(ui.kept);
 
     ui.actions = el("div", { className: "row inline-actions" });
     ui.approve = el("button", { type: "button", className: "approve" }, "Approve");
@@ -345,6 +437,7 @@ export function createReviewForm(box, page, host) {
     ui.notice.hidden = true;
     dock.appendChild(ui.notice);
     box.appendChild(dock);
+    syncApproveLabels();
 
     ui.approve.addEventListener("click", () => { askToConfirm("approve"); tell("confirming"); });
     reject.addEventListener("click", () => { askToConfirm("reject"); tell("confirming"); });
@@ -360,11 +453,14 @@ export function createReviewForm(box, page, host) {
   function decide(action) {
     ui.confirm.disabled = true;
     ui.cancel.disabled = true;
-    const saves = action === "approve" ? [...pendingSaves.values()] : [];
+    const saves = action === "approve" ? [...pendingSaves] : [];
     ui.confirm.textContent = action === "approve" ? (saves.length ? "Saving & approving…" : "Approving…") : "Rejecting…";
     notice("");
     let chain = Promise.resolve();
-    saves.forEach((save) => { chain = chain.then(() => save()); });
+    saves.forEach(([id, save]) => {
+      // What is wrong with it is said beside it, so it comes on show.
+      chain = chain.then(async () => { try { await save(); } catch (err) { if (viewOf(id)) show(viewOf(id)); throw err; } });
+    });
     chain.then(() => send(() => host.decide(action, action === "reject" ? ui.reason.value.trim() : ""))).then((body) => {
       page.status = body.status || (action === "approve" ? "approved" : "rejected");
       if (typeof body.revision === "number" && body.revision > 0) page.revision = body.revision;
@@ -392,6 +488,7 @@ export function createReviewForm(box, page, host) {
     notice,
     decidedElsewhere,
     changedElsewhere,
+    offset,
     behind() { reloadWhenIdle = true; },
     render(message) {
       if (page.pending) renderPending();

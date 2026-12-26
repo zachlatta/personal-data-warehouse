@@ -363,7 +363,11 @@ func (c *cardChat) show(id string) {
 	c.card = id
 	c.mu.Unlock()
 	c.page.Goto(cardChatOrigin + "/")
-	c.inFrame(id+"'s approve button", "self.origin === 'null' && !!button('Approve')")
+	approve := "Approve"
+	if count := c.store.get(id).MutationCount; count > 1 {
+		approve += " " + strconv.Itoa(count)
+	}
+	c.inFrame(id+"'s approve button", "self.origin === 'null' && !!button("+strconv.Quote(approve)+")")
 }
 
 // showOneMinuteLink shows a card whose link has a minute left and which gets no

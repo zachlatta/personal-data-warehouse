@@ -421,16 +421,10 @@ func moreFormKinds() []formKind {
 }
 
 // A kind with no form is still drawn whole and decided, and says why there is
-// nothing to edit. A request too long for one page says so beside Approve.
+// nothing to edit.
 func TestAKindWithNoFormSaysWhyInABrowser(t *testing.T) {
 	t.Parallel()
-	long := messageRequest("long", "slack")
-	long.MutationCount, long.PendingMutationCount = 30, 30
-	c := openChat(t, append(readOnlyRequests(), long)...)
-	see := func(what, expression string) {
-		t.Helper()
-		c.page.WaitForFrame(what, "(() => { if (!location.pathname.startsWith("+strconv.Quote(mutations.InlineReviewPath)+")) return false; "+frameHelpers+"return "+expression+"; })()")
-	}
+	c := openChat(t, readOnlyRequests()...)
 	for _, operation := range readOnlyKinds {
 		c.show(operation)
 		// Read once drawn, so that every kind that is wrong is named.
@@ -440,10 +434,6 @@ func TestAKindWithNoFormSaysWhyInABrowser(t *testing.T) {
 			t.Errorf("%s, want %q:\n%s", operation, readOnlyNote, got)
 		}
 	}
-	c.show("long")
-	see("the changes not shown", "says('Only the first 1 of 30 changes are shown here. Approving runs all 30.')")
-	c.page.ActInFrame("the approval", "(() => { if (!location.pathname.includes('long')) return false; "+frameHelpers+"return press('Approve'); })()")
-	see("a confirmation that counts them", "!!button('Confirm approve all 30: they run')")
 	c.page.NoProblems("read-only kinds")
 }
 

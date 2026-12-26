@@ -127,13 +127,18 @@ func (s *appsMutationStore) CreateRequest(_ context.Context, input mutations.Cre
 	return request, nil
 }
 
-func (s *appsMutationStore) GetRequest(_ context.Context, id string, _ mutations.MutationPage) (mutations.Request, error) {
+func (s *appsMutationStore) GetRequest(_ context.Context, id string, page mutations.MutationPage) (mutations.Request, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	request, ok := s.requests[id]
 	if !ok {
 		return mutations.Request{}, mutations.ErrNotFound
 	}
+	start, end := min(page.Offset, len(request.Mutations)), len(request.Mutations)
+	if page.Limit > 0 {
+		end = min(start+page.Limit, end)
+	}
+	request.Mutations = request.Mutations[start:end]
 	return request, nil
 }
 

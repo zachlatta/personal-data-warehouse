@@ -54,7 +54,7 @@ __ASSETS__</head>
 `
 
 func newCard(built *bundle) (http.Handler, error) {
-	tags, err := built.tags([]string{"app.css", "mutations.css", "review_card.css"}, "review_card.js")
+	tags, err := built.tags([]string{"app.css", "mutations.css", "review_form.css", "review_card.css"}, "review_card.js")
 	if err != nil {
 		return nil, err
 	}

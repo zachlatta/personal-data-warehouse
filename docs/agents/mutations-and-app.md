@@ -559,11 +559,18 @@ capability.
     is `app:inline`, and for a `review` sign-in's link `app:inline:grant:<grant id>`. The
     `Origin` check and two-click step guard browser cross-origin requests and accidental clicks,
     not non-browser HTTP clients that already hold `(exp, sig)`.
+  - **A long request is read a page at a time** (`turnTo` in `static/review_form.js`), 25 changes in
+    the frame (`POST …/requests/<id>/page` with `exp`, `sig` and `offset`) and 50 on the card page
+    (`GET …/requests/<id>?offset=`). Beside Approve, and on it, is how many changes it runs, whatever
+    part of them is on show. A page that holds text not saved stays in the document, hidden, and the
+    card says which it is; Save & Approve saves it too. A page of another revision than the one on
+    show is never drawn beside it: the card reloads, or keeps the typed text and says why.
   - **One renderer for every surface.** Every kind renders through
     `app/internal/webapp/static/mutation_cards.js` in the SPA, the inline frame and the card page:
     messages, with their reply thread or recent conversation, through `mutation_messages.js`
     (`compact` caps visible history), and forms through `mutation_editor.js`. The frame inlines
-    those ES modules plus `app.css`'s tokens and `mutations.css` under its CSP nonce via
+    those ES modules plus `app.css`'s tokens, `mutations.css` and `review_form.css` (what only a card
+    has) under its CSP nonce via
     `webapp.InlineMutationReviewBundle` (`inline_bundle.go`), which rewrites single-line
     `import`/`export` statements only, so keep those modules' imports on one line;
     `TestInlineMutationReviewBundleExecutesInNode` fails otherwise.

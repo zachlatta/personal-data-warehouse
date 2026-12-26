@@ -69,6 +69,7 @@
   // card does not remove the page either.
   var reloading = false;
   var linkWaiter = null;
+  var hasPages = !!PAGE.request && PAGE.mutations > (PAGE.request.mutations || []).length;
   var form = Shared.Form.createReviewForm(box, PAGE, {
     tell: function (state, extra) { if (state === "resized") reportHeightIfChanged(); else tell(state, extra); },
     edit: postEdit,
@@ -78,11 +79,14 @@
       if (action === "reject") fields.reason = reason;
       return post(base + "/requests/" + encodeURIComponent(PAGE.requestId) + "/" + action, fields);
     },
+    page: function (offset) { return post(base + "/requests/" + encodeURIComponent(PAGE.requestId) + "/page", { offset: String(offset) }); },
     reload: reloadPage,
     engaged: keepPage,
     appendDocuments: appendDocuments,
-    // This page may fetch no script: the form is in the bundle.
-    actions: { listsFiles: true, loadEditor: function () { return Promise.resolve(Shared.Editor); } }
+    // This page may fetch no script: the form is in the bundle. The files are
+    // listed beside Approve, unless there are pages of them: then each change
+    // has its own link.
+    actions: { listsFiles: !hasPages, loadEditor: function () { return Promise.resolve(Shared.Editor); } }
   });
 
   function measureHeight() {
@@ -124,7 +128,9 @@
   }
   function reloadPage() {
     reloading = true;
-    location.replace(location.pathname + "?" + new URLSearchParams({ exp: PAGE.exp, sig: PAGE.sig }).toString());
+    var query = { exp: PAGE.exp, sig: PAGE.sig };
+    if (form.offset() > 0) query.offset = String(form.offset());
+    location.replace(location.pathname + "?" + new URLSearchParams(query).toString());
   }
 
   // On a slow connection the page is still here, and usable, while it reloads.
@@ -209,8 +215,9 @@
     });
   }
 
-  function postEdit(mutationId, changed) {
+  function postEdit(mutationId, changed, offset) {
     var fields = { payload: JSON.stringify({ fields: changed }), expected_revision: String(PAGE.revision) };
+    if (offset > 0) fields.offset = String(offset);
     return post(base + "/requests/" + encodeURIComponent(PAGE.requestId) + "/mutations/" + encodeURIComponent(mutationId) + "/edit", fields);
   }
 
@@ -226,7 +233,7 @@
   if (typeof box.addEventListener === "function") box.addEventListener("click", openLinkOutside);
 
   function appendDocuments(container) {
-    var docs = Array.isArray(PAGE.documents) ? PAGE.documents : [];
+    var docs = Array.isArray(PAGE.documents) && !hasPages ? PAGE.documents : [];
     var embedded = !!(window.parent && window.parent !== window);
     for (var i = 0; i < docs.length; i++) {
       var doc = docs[i];

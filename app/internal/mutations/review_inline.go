@@ -107,6 +107,8 @@ func (h *inlineReview) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.page(w, r, parts[1])
 	case len(parts) == 3 && parts[0] == "requests" && parts[1] != "" && (parts[2] == "approve" || parts[2] == "reject") && r.Method == http.MethodPost:
 		h.decide(w, r, parts[1], parts[2])
+	case len(parts) == 3 && parts[0] == "requests" && parts[1] != "" && parts[2] == "page" && r.Method == http.MethodPost:
+		h.changes(w, r, parts[1])
 	case len(parts) == 5 && parts[0] == "requests" && parts[1] != "" && parts[2] == "mutations" && parts[3] != "" && parts[4] == "edit" && r.Method == http.MethodPost:
 		h.editMutation(w, r, parts[1], parts[3])
 	case len(parts) == 5 && parts[0] == "requests" && parts[1] != "" && parts[2] == "mutations" && parts[3] != "" && parts[4] == "pdf":
@@ -289,12 +291,50 @@ func (h *inlineReview) decide(w http.ResponseWriter, r *http.Request, requestID,
 	})
 }
 
+// inlineMutationPage is the page of a request's changes that starts at offset,
+// "" for the first.
+func inlineMutationPage(offset string) (MutationPage, bool) {
+	page := MutationPage{Limit: inlineReviewMutationLimit}
+	if offset == "" {
+		return page, true
+	}
+	at, err := strconv.Atoi(offset)
+	page.Offset = at
+	return page, err == nil && at >= 0
+}
+
+// changes answers one page of the request's changes. It is a POST because no
+// signed GET may be read across origins (allowInlineOrigin).
+func (h *inlineReview) changes(w http.ResponseWriter, r *http.Request, requestID string) {
+	if _, ok := h.requireAuthorizedPost(w, r, requestID, inlineTextFormLimit); !ok {
+		return
+	}
+	page, ok := inlineMutationPage(r.PostForm.Get("offset"))
+	if !ok {
+		inlineJSON(w, http.StatusBadRequest, map[string]any{"error": "offset must be a non-negative integer"})
+		return
+	}
+	request, err := h.service.store.GetRequest(r.Context(), requestID, page)
+	if err != nil {
+		h.refuse(r.Context(), w, requestID, err)
+		return
+	}
+	item := h.service.reviewJSON(request)
+	attachMutationsPage(item, request, page, len(request.Mutations))
+	inlineJSON(w, http.StatusOK, map[string]any{"request": item, "revision": request.Revision, "status": request.Status})
+}
+
 func (h *inlineReview) editMutation(w http.ResponseWriter, r *http.Request, requestID, mutationID string) {
 	actor, ok := h.requireAuthorizedPost(w, r, requestID, inlineEmailFormLimit)
 	if !ok {
 		return
 	}
-	answer, err := h.service.saveEdit(r.Context(), requestID, mutationID, []byte(r.PostForm.Get("payload")), r.PostForm.Get("expected_revision"), actor, MutationPage{Limit: inlineReviewMutationLimit})
+	page, ok := inlineMutationPage(r.PostForm.Get("offset"))
+	if !ok {
+		inlineJSON(w, http.StatusBadRequest, map[string]any{"error": "offset must be a non-negative integer"})
+		return
+	}
+	answer, err := h.service.saveEdit(r.Context(), requestID, mutationID, []byte(r.PostForm.Get("payload")), r.PostForm.Get("expected_revision"), actor, page)
 	if err != nil {
 		writeEditError(w, err)
 		return
@@ -412,7 +452,15 @@ func (h *inlineReview) page(w http.ResponseWriter, r *http.Request, requestID st
 		data.State = "expired"
 		httpStatus = refused
 	} else {
-		request, err := h.service.store.GetRequest(r.Context(), requestID, MutationPage{Limit: inlineReviewMutationLimit})
+		page, ok := inlineMutationPage(query.Get("offset"))
+		if !ok {
+			page.Offset = 0
+		}
+		request, err := h.service.store.GetRequest(r.Context(), requestID, page)
+		if err == nil && len(request.Mutations) == 0 && page.Offset > 0 {
+			page.Offset = 0
+			request, err = h.service.store.GetRequest(r.Context(), requestID, page)
+		}
 		if err != nil {
 			data.State = "not_found"
 		} else {
@@ -425,6 +473,7 @@ func (h *inlineReview) page(w http.ResponseWriter, r *http.Request, requestID st
 			data.Exp = expRaw
 			data.Sig = sig
 			data.Request = h.service.reviewJSON(request)
+			attachMutationsPage(data.Request, request, page, len(request.Mutations))
 			if refs := h.service.listPrintDocumentRefs(r.Context(), request); len(refs) > 0 {
 				data.Documents = make([]inlinePrintDocument, 0, len(refs))
 				for _, ref := range refs {

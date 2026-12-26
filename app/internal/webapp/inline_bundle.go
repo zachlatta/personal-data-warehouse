@@ -26,7 +26,7 @@ var (
 // InlineMutationReviewBundle returns the shared CSS and JS from the web SPA
 // (format.js, ui.js, mutation_view.js, mutation_messages.js,
 // mutation_editor.js, mutation_cards.js, review_form.js,
-// plus design tokens and mutations.css) packaged for the inline review iframe
+// plus design tokens, mutations.css and review_form.css) packaged for the inline review iframe
 // (/mutation-review/inline/requests/<id>). Inlining the exact embedded SPA
 // modules under a per-request CSP nonce keeps a single source of truth without
 // requiring CORS module fetches from opaque-origin sandboxed iframes.
@@ -38,7 +38,7 @@ func InlineMutationReviewBundle() (css string, js string, err error) {
 }
 
 func buildInlineMutationReviewBundle() (string, string, error) {
-	return buildInlineBundle("PDWMutationReview", []inlineModule{
+	css, js, err := buildInlineBundle("PDWMutationReview", []inlineModule{
 		{"./format.js", "Format"},
 		{"./ui.js", "UI"},
 		{"./mutation_view.js", "V"},
@@ -47,6 +47,14 @@ func buildInlineMutationReviewBundle() (string, string, error) {
 		{"./mutation_cards.js", "Cards"},
 		{"./review_form.js", "Form"},
 	})
+	if err != nil {
+		return "", "", err
+	}
+	card, err := fs.ReadFile(staticFS, "static/review_form.css")
+	if err != nil {
+		return "", "", fmt.Errorf("read review_form.css: %w", err)
+	}
+	return css + "\n" + closeStylePattern.ReplaceAllString(string(card), `<\/style`), js, nil
 }
 
 var (

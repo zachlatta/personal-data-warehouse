@@ -43,8 +43,9 @@ const (
 	ReviewAppURI = "ui://pdw/mutation-review"
 	// ReviewStatusToolName is the app-only read the view polls.
 	ReviewStatusToolName = "mutation_review_status"
-	// reviewStatusMutationLimit bounds the mutations one status read returns;
-	// the view says how many more there are and links to the full review.
+	// reviewStatusMutationLimit bounds the mutations one status read returns.
+	// The view says how many more there are; the inline frame and the full
+	// review page through all of them.
 	reviewStatusMutationLimit = 25
 )
 

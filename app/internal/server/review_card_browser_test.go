@@ -614,24 +614,24 @@ func TestALongRequestScrollsInsideTheFramedCardInABrowser(t *testing.T) {
 			c.page.WaitFor("the greatest height", "frame.style.height === '1400px'")
 			c.inFrame("a request that scrolls down, not sideways", `(() => {
 				const page = document.documentElement;
-				return innerHeight === 1400 && page.scrollHeight > 2 * innerHeight && page.scrollWidth <= innerWidth && !!button("Approve");
+				return innerHeight === 1400 && page.scrollHeight > 2 * innerHeight && page.scrollWidth <= innerWidth && !!button("Approve 40");
 			})()`)
 			for _, part := range []string{"0", "0.5", "1"} {
 				scrolled := func() {
 					c.inFrame("the card to scroll", "(() => { const end = document.documentElement.scrollHeight - innerHeight; scrollTo(0, "+part+" * end); return Math.abs(scrollY - "+part+" * end) < 2; })()")
 				}
 				scrolled()
-				c.click("Approve", "!!button('Confirm approve: it runs')")
-				c.click("Cancel", "!!button('Approve')")
+				c.click("Approve 40", "!!button('Confirm approve all 40: they run')")
+				c.click("Cancel", "!!button('Approve 40')")
 				c.click("Reject", "!!button('Confirm reject')")
-				c.click("Cancel", "!!button('Approve')")
+				c.click("Cancel", "!!button('Approve 40')")
 				scrolled()
 				c.click("Edit", "document.activeElement === editor()")
 				c.inFrame("the first message in view", "editor().getBoundingClientRect().top >= 0 && editor().getBoundingClientRect().top < innerHeight")
 				c.inFrame("nothing focused", "(document.activeElement.blur(), true)")
 			}
-			c.click("Approve", "!!button('Confirm approve: it runs')")
-			c.click("Confirm approve: it runs", "says('Approved. It runs shortly.')")
+			c.click("Approve 40", "!!button('Confirm approve all 40: they run')")
+			c.click("Confirm approve all 40: they run", "says('Approved. It runs shortly.')")
 			c.hears("long", "approved")
 			c.told("")
 			c.page.NoProblems("long")

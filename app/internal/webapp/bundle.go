@@ -38,7 +38,7 @@ var embeddedBundle = sync.OnceValues(func() (*bundle, error) {
 func buildBundle(files fs.FS) (*bundle, error) {
 	const namespace = "static"
 	result := api.Build(api.BuildOptions{
-		EntryPoints:       []string{"app.js", "app.css", "mutations.css", "review_card.js", "review_card.css"},
+		EntryPoints:       []string{"app.js", "app.css", "mutations.css", "review_form.css", "review_card.js", "review_card.css"},
 		Bundle:            true,
 		Splitting:         true,
 		Format:            api.FormatESModule,
