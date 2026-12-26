@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -27,6 +28,9 @@ func (boundedScriptFake) QueryArgs(_ context.Context, sql string, _ []any, _ int
 	return query.RawResult{Rows: []map[string]any{{"script_rows": rows, "script_oversize": false, "script_truncated": false}}}, nil
 }
 func TestScriptFacadeUsesParameterizedSearchContextAndStructuredColumns(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("the script worker requires Linux seccomp")
+	}
 	tool := scriptTool(boundedScriptFake{}, query.Options{})
 	out, bad, err := tool.Invoke(context.Background(), []byte(`{"code":"const c=await pdw.columns({table:'timeline.events'}); const s=await pdw.search({query:'anchor',mode:'keyword',priorities:['self']}); await pdw.context({ref:s.rows[0].ref}); return c.columns[0].name;"}`))
 	if err != nil || bad {

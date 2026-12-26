@@ -22,6 +22,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -661,6 +662,7 @@ def test_the_openwhoop_service_runs_every_five_minutes_after_unlock() -> None:
     assert '--lock-file "$STATE_DIR/openwhoop-upload.lock"' in text
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="the Android recorder loop requires timeout and stat -c")
 def test_recorder_supervisor_retries_settled_audio_without_another_write(tmp_path: Path) -> None:
     """Execute the shipped loop and wrapper; only OS/provider boundaries are fake.
 
@@ -886,6 +888,7 @@ def test_linux_device_runtime_restarts_a_running_service_whose_unit_changed(tmp_
     assert "enable" not in calls.read_text()
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="the Android log rotation loop requires stat -c")
 @pytest.mark.parametrize("pdw", ["exits at once", "cannot run at all"])
 def test_a_reader_that_dies_at_once_is_retried_every_five_seconds_with_bounded_logs(tmp_path, pdw) -> None:
     """The whole notification service, run against a pdw that never survives.
