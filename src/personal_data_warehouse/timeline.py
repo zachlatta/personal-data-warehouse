@@ -6267,6 +6267,9 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
         "what each source itself reports as its newest item (C11), judged in"
         " marts_ops.source_upstream_health"
     ),
+    "google_reconciliation": _state(
+        "weekly counts and oldest dates of mail, calendars and Drive at Google against PDW (no ids)"
+    ),
     "search_request_timings": _state(
         "per-search latency, leg timings and host pressure (C6 evidence; no query text)"
     ),

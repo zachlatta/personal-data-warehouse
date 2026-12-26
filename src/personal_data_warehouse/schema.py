@@ -3193,6 +3193,35 @@ SOURCE_UPSTREAM_OBSERVATION_COLUMNS = (
     "sync_version",
 )
 
+# The weekly comparison of base_gmail, base_google_calendar and base_google_drive
+# with everything Google lists (google_reconciliation.py): counts and dates, no
+# ids. One row per (run, source, account, calendar). The counts, gaps and dates
+# are NULL when the listing was not complete, so they cannot read as a total.
+GOOGLE_RECONCILIATION_COLUMNS = (
+    "run_started_at",
+    "source",
+    "account",
+    # Empty for mail and Drive, and for a calendar list that could not be read.
+    "calendar_id",
+    "started_at",
+    "finished_at",
+    "listing_complete",
+    "incomplete_reason",
+    "pages_read",
+    "google_items_read",
+    "google_count",
+    "pdw_count",
+    "missing_in_pdw",
+    "missing_at_google",
+    "added_in_flight",
+    "removed_in_flight",
+    "google_cancelled",
+    "pdw_cancelled",
+    "pdw_expanded_left_out",
+    "google_oldest_at",
+    "pdw_oldest_at",
+)
+
 # One row per (pipeline, device) from the machines that push data through the
 # app's /ingest/* endpoints: the run's own verdict, posted by the upload
 # wrapper after the uploader exits. It is the only in-warehouse heartbeat a

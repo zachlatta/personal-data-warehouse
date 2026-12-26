@@ -320,7 +320,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
             # +4 marts: marts_health.strain_contributors, behavior_impacts,
             # behavior_impact_days and heart_rate_zones, WHOOP screens PDW stored or missed.
             # +1 marts: marts_health.heart_rate_seconds, one heart rate per second.
-            "marts": 103,  # daily script pilot usage
+            # +1 marts: marts_ops.google_reconciliation, Google's own counts and
+            # oldest dates against base_* (C29).
+            "marts": 104,  # daily script pilot usage
         # +1 timeline: timeline.context(ref, before, after), the search-hit
         # neighborhood reader. +3 timeline: the semantic, literal, and fusion
         # helpers that let the app execute hybrid retrieval legs concurrently.
@@ -370,7 +372,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # made in a browser (app/internal/mutations/browser_changes.go).
         # +1 ops: ops.ai_processing_claims, durable per-(checksum, task, prompt_version)
         # claim leases so no identical file is paid for twice.
-        "ops": 68,  # outgoing feed projection and script-run telemetry
+        # +1 ops: ops.google_reconciliation, one row per weekly run and Google
+        # mailbox, calendar or Drive account.
+        "ops": 69,  # outgoing feed projection and script-run telemetry
         # +1 private: push_devices, the iOS app's registered push tokens.
         # +1 private: private.search_benchmark_labels, the benchmark's labels kept
         # where a lost gitignored directory cannot take them (C8's stated gap).

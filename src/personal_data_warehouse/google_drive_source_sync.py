@@ -797,7 +797,16 @@ class GoogleApiDriveClient:
         files = response.get("files", [])
         return files[0] if files else None
 
+    def iter_file_id_pages(self) -> Iterator[tuple[list[Mapping[str, Any]], bool]]:
+        """``iter_files``'s files as id and createdTime, with Drive's ``incompleteSearch``."""
+        for response in self._pages(self._file_query(), "nextPageToken,incompleteSearch,files(id,createdTime)"):
+            yield response.get("files", []), bool(response.get("incompleteSearch"))
+
     def _list(self, query: str, fields: str) -> Iterator[Mapping[str, Any]]:
+        for response in self._pages(query, fields):
+            yield from response.get("files", [])
+
+    def _pages(self, query: str, fields: str) -> Iterator[Mapping[str, Any]]:
         page_token = ""
         while True:
             params: dict[str, Any] = {
@@ -809,7 +818,7 @@ class GoogleApiDriveClient:
             if page_token:
                 params["pageToken"] = page_token
             response = self._service.files().list(**params).execute()
-            yield from response.get("files", [])
+            yield response
             page_token = response.get("nextPageToken", "")
             if not page_token:
                 return
@@ -822,7 +831,7 @@ class GoogleApiDriveClient:
             params: dict[str, Any] = {
                 "pageToken": token,
                 "includeRemoved": True,
-                "fields": f"newStartPageToken,nextPageToken,changes(fileId,removed,file({FILE_FIELDS}))",
+                "fields": f"newStartPageToken,nextPageToken,changes(fileId,removed,time,file({FILE_FIELDS}))",
                 **self._shared_drive_params(),
             }
             response = self._service.changes().list(**params).execute()

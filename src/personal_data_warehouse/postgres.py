@@ -57,6 +57,7 @@ from personal_data_warehouse.schema import (
     ALICE_VOICE_RECORDING_ARTIFACT_COLUMNS,
     ALICE_VOICE_RECORDINGS_SYNC_STATE_COLUMNS,
     ALICE_VOICE_RECORDING_COLUMNS,
+    GOOGLE_RECONCILIATION_COLUMNS,
     GOOGLE_RECORDER_RECORDING_COLUMNS,
     ANDROID_CALL_RECORDINGS_RECORDING_COLUMNS,
     ANDROID_VOICEMAILS_COLUMNS,
@@ -2039,6 +2040,9 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
     # creates it with the same DDL because it deploys first).
     "source_upstream_observations": TableSpec(
         SOURCE_UPSTREAM_OBSERVATION_COLUMNS, ("pipeline", "scope")
+    ),
+    "google_reconciliation": TableSpec(
+        GOOGLE_RECONCILIATION_COLUMNS, ("run_started_at", "source", "account", "calendar_id"), "finished_at"
     ),
     # C6's per-request evidence, appended by the app after every search and
     # pruned after SEARCH_REQUEST_TIMING_RETENTION_DAYS; the state row is the
@@ -4515,6 +4519,11 @@ BYTEA_COLUMNS_BY_TABLE = {
 
 #: bigint columns whose name another table uses for a different type.
 INTEGER_COLUMNS_BY_TABLE = {
+    "google_reconciliation": {
+        "listing_complete", "pages_read", "google_items_read", "google_count", "pdw_count", "missing_in_pdw",
+        "missing_at_google", "added_in_flight", "removed_in_flight", "google_cancelled", "pdw_cancelled",
+        "pdw_expanded_left_out",
+    },
     "slack_sync_state": {"settled_reply_count"},
     "whoop_private_heart_rate_second_hours": {"seconds", "strap_seconds", "requests", "complete"},
     # finance_observations.value is text.
@@ -4554,6 +4563,13 @@ NULLABLE_COLUMNS_BY_TABLE = {
     "openwhoop_raw_ble_frames": {"strap_time"},
     # NULL: the event has no number. 0 would read as a 0% battery.
     "openwhoop_strap_events": {"value"},
+    # NULL: Google's listing was not complete, so nothing was compared. A 0 or
+    # an epoch would read as a total.
+    "google_reconciliation": {
+        "google_count", "pdw_count", "missing_in_pdw", "missing_at_google", "added_in_flight",
+        "removed_in_flight", "google_cancelled", "pdw_cancelled", "pdw_expanded_left_out",
+        "google_oldest_at", "pdw_oldest_at",
+    },
 }
 
 
@@ -4571,6 +4587,10 @@ def _column_constraint_sql(column: str, *, table: str) -> str:
 TIMESTAMP_COLUMNS = {
     # base_whoop_private.heart_rate_second_hours
     "hour_at",
+    # ops.google_reconciliation
+    "run_started_at",
+    "google_oldest_at",
+    "pdw_oldest_at",
     # derived_ai_conversations.sessions (the per-session roll-up)
     "last_ingested_at",
     "opening_prompt_occurred_at",
@@ -9448,6 +9468,7 @@ class PostgresWarehouse:
             [
                 *PIPELINE_HEALTH_SNAPSHOT_TABLES,
                 "screen_self_audit",
+                "google_reconciliation",
                 "search_benchmark_history",
                 "search_request_timings",
                 "script_runs",
@@ -10674,6 +10695,59 @@ class PostgresWarehouse:
             """,
         )
 
+        # Google's own counts against base_*, every weekly run kept. The CASEs
+        # repeat what the table's NULLs already say: only a complete listing
+        # has a total. A scope no run has reached for ten days reads unknown.
+        self._ensure_view(
+            "marts_google_reconciliation",
+            """
+            CREATE OR REPLACE VIEW @marts_google_reconciliation AS
+            WITH ranked AS (
+                SELECT r.*,
+                       row_number() OVER (
+                           PARTITION BY source, account, calendar_id ORDER BY run_started_at DESC
+                       ) = 1 AS latest
+                FROM @google_reconciliation r
+            ), judged AS (
+                SELECT ranked.*,
+                       CASE
+                           WHEN latest AND finished_at < now() - interval '10 days' THEN 'unknown'
+                           WHEN listing_complete = 0 THEN 'incomplete'
+                           WHEN missing_in_pdw > 0 OR missing_at_google > 0
+                             OR google_oldest_at IS DISTINCT FROM pdw_oldest_at THEN 'attention'
+                           ELSE 'ok'
+                       END AS status
+                FROM ranked
+            )
+            SELECT source, account, NULLIF(calendar_id, '') AS calendar_id,
+                   latest::int::bigint AS is_latest,
+                   status,
+                   CASE status
+                       WHEN 'unknown' THEN 'not compared for ten days'
+                       WHEN 'incomplete' THEN source || ' listing not complete: ' || incomplete_reason
+                       WHEN 'attention' THEN format(
+                           '%s: %s missing in PDW, %s missing at Google%s', source, missing_in_pdw, missing_at_google,
+                           CASE WHEN google_oldest_at IS DISTINCT FROM pdw_oldest_at
+                                THEN ', oldest dates differ' ELSE '' END)
+                   END AS status_reason,
+                   run_started_at, started_at, finished_at,
+                   listing_complete, NULLIF(incomplete_reason, '') AS incomplete_reason,
+                   pages_read, google_items_read,
+                   CASE WHEN listing_complete = 1 THEN google_count END AS google_count,
+                   CASE WHEN listing_complete = 1 THEN pdw_count END AS pdw_count,
+                   CASE WHEN listing_complete = 1 THEN missing_in_pdw END AS missing_in_pdw,
+                   CASE WHEN listing_complete = 1 THEN missing_at_google END AS missing_at_google,
+                   CASE WHEN listing_complete = 1 THEN added_in_flight END AS added_in_flight,
+                   CASE WHEN listing_complete = 1 THEN removed_in_flight END AS removed_in_flight,
+                   CASE WHEN listing_complete = 1 THEN google_cancelled END AS google_cancelled,
+                   CASE WHEN listing_complete = 1 THEN pdw_cancelled END AS pdw_cancelled,
+                   CASE WHEN listing_complete = 1 THEN pdw_expanded_left_out END AS pdw_expanded_left_out,
+                   CASE WHEN listing_complete = 1 THEN google_oldest_at END AS google_oldest_at,
+                   CASE WHEN listing_complete = 1 THEN pdw_oldest_at END AS pdw_oldest_at
+            FROM judged
+            """,
+        )
+
         # C8 measured: the weekly benchmark's latency and labeled quality as a
         # health row, judged against the goals (p50 and p90 within two seconds) and the
         # MRR floor. A row older than ten days reads unknown -- the asset is
@@ -10991,6 +11065,9 @@ class PostgresWarehouse:
             "DELETE FROM @mart_view_health WHERE view_id <> ALL(%s)",
             ([snapshot.view_id for snapshot in views],),
         )
+
+    def write_google_reconciliation(self, rows: list[dict[str, Any]]) -> None:
+        self._insert_rows("google_reconciliation", rows, GOOGLE_RECONCILIATION_COLUMNS)
 
     def write_collation_health(
         self, findings: Sequence[Any], *, collected_at: datetime

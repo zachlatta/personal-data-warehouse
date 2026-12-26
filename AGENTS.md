@@ -183,7 +183,8 @@ have a part nothing readable measures: the audit reads "not graded" there and na
 - **C28 — screen captures keep no incognito tabs or secrets.** *Held up by* the app's check before it
   stores one (`TestScreenTimelapseIngestStoresNothingOfAScreenshotThatShowsASecret`) and the frame readings.
 - **C29 — PDW is an archive: the original app may not exist later.** Each source keeps its full
-  history and original files. *Held up by* the stored-file counts in `marts_files.attachments`.
+  history and original files. *Held up by* the stored-file counts in `marts_files.attachments` and, for
+  Gmail, Calendar and Drive, the weekly counts and oldest dates of `marts_ops.google_reconciliation`.
 - **C30 — everything runs through PDW**: agents sign in only to PDW and reach every connected tool
   through it. *Held up by* `marts_ops.mcp_connection_health`.
 - **C31 — the entire test suite runs in 30 s or less, ideally 15, without losing coverage.**
