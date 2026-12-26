@@ -38,7 +38,7 @@ from typing import Any
 import requests
 
 from personal_data_warehouse.card_redaction import redact_row
-from personal_data_warehouse.source_sla import record_upstream_observation
+from personal_data_warehouse.source_sla import FIRST_REPORT_GRACE, LAPTOP_WAKE_GAP, record_upstream_observation
 
 logger = logging.getLogger(__name__)
 
@@ -49,9 +49,16 @@ MAX_SQL_LIMIT = 10000
 # A provider can be available, or receive a prompt, without ever running.
 # Look up just the first output of each transcript by its ordered key. Container
 # sessions have their own record even when the host has no transcript entries.
-HOSTS_SQL = """
+_HOST_PROVIDERS = ("claude", "codex", "antigravity")
+_HOST_EVIDENCE = ",\n       ".join(
+    f"min(a.started_at) FILTER (WHERE a.provider = '{provider}') AS first_{provider}_at, "
+    f"min(a.available_at) FILTER (WHERE a.provider = '{provider}') AS {provider}_available_at, "
+    f"bool_or(a.finished) FILTER (WHERE a.provider = '{provider}') AS {provider}_finished"
+    for provider in _HOST_PROVIDERS
+)
+HOSTS_SQL = f"""
 WITH activity AS (
-    SELECT t.host, entry.provider, entry.started_at
+    SELECT t.host, entry.provider, entry.started_at, entry.started_at AS available_at, false AS finished
     FROM transcripts t
     CROSS JOIN LATERAL (
         SELECT e.provider, coalesce(e.at, e.received_at) AS started_at
@@ -60,15 +67,25 @@ WITH activity AS (
           AND e.kind IN ('assistant_message', 'reasoning', 'tool_call')
         ORDER BY e.seq_start LIMIT 1
     ) entry
+    WHERE NOT EXISTS (SELECT 1 FROM run_agent_sessions s WHERE s.host = t.host AND s.agent_id = t.agent_id)
     UNION ALL
-    SELECT host, provider, first_seen_at FROM run_agent_sessions
+    SELECT s.host, s.provider, s.first_seen_at, c.first_copied_at,
+           CASE WHEN r.id IS NOT NULL THEN r.finished_at IS NOT NULL END
+    FROM run_agent_sessions s
+    LEFT JOIN workflow_runs r ON r.id = s.run_id
+    LEFT JOIN run_agent_transcripts c ON c.host = s.host AND c.run_id = s.run_id AND c.provider = s.provider
+        AND (c.client_session = s.session_id OR c.session_id = s.session_id)
+), removals AS (
+    SELECT object_id AS name, max(created_at) AS removed_at
+    FROM audit_log WHERE action = 'host.remove' AND object_type = 'host' AND result = 'done'
+    GROUP BY object_id
 )
-SELECT h.name, h.last_seen, h.lifecycle, h.archived_at, h.intermittent,
-       min(a.started_at) FILTER (WHERE a.provider = 'claude') AS first_claude_at,
-       min(a.started_at) FILTER (WHERE a.provider = 'codex') AS first_codex_at,
-       min(a.started_at) FILTER (WHERE a.provider = 'antigravity') AS first_antigravity_at
-FROM hosts h LEFT JOIN activity a ON a.host = h.name
-GROUP BY h.name, h.last_seen, h.lifecycle, h.archived_at, h.intermittent
+SELECT coalesce(h.name, d.name) AS name, h.last_seen, h.lifecycle, h.archived_at, h.intermittent, h.online_since,
+       CASE WHEN h.name IS NULL THEN d.removed_at END AS removed_at,
+       {_HOST_EVIDENCE}
+FROM hosts h FULL JOIN removals d USING (name)
+LEFT JOIN activity a ON a.host = h.name
+GROUP BY h.name, d.name, d.removed_at, h.last_seen, h.lifecycle, h.archived_at, h.intermittent, h.online_since
 """
 
 #: Grace window before importing Intelligence transcript_entries for a V1 Paseo
@@ -152,6 +169,18 @@ def _parse_ts(value: Any, *, default: datetime = EPOCH) -> datetime:
     except ValueError:
         return default
     return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _first_report_grace_at(available: datetime, online: datetime, old: Mapping[str, Any], key: str) -> datetime:
+    """Only renew a laptop's clock if its previous wake ended inside grace."""
+    if available == EPOCH:
+        return EPOCH
+    prior = _parse_ts(old.get(key))
+    start = prior if prior >= available else available
+    last = max(start, _parse_ts(old.get("last_seen_at")))
+    if online - last > LAPTOP_WAKE_GAP and last - start <= FIRST_REPORT_GRACE:
+        return online
+    return start
 
 
 def _as_bool_int(value: Any) -> int:
@@ -1063,13 +1092,25 @@ class IntelligenceSyncRunner:
         hosts = []
         for row in rows:
             name = _as_str(row.get("name")).strip()
+            old = previous.get(name, {})
+            if row.get("removed_at") is not None:
+                removed = _parse_ts(row["removed_at"])
+                if not name or removed <= EPOCH:
+                    return "host list contained an incomplete removal"
+                # Ignore old names and removals predating the last live snapshot.
+                if old and (removed >= old["ingested_at"] or old["lifecycle"] == "removed"):
+                    hosts.append({**old, "lifecycle": "removed", "removed_at": removed,
+                                  "ingested_at": now, "sync_version": sync_version})
+                continue
             last_seen = _parse_ts(row.get("last_seen"))
             archived = _parse_ts(row.get("archived_at"))
+            online = _parse_ts(row.get("online_since"))
             if (not name or "/" in name or not row.get("lifecycle") or last_seen <= EPOCH
                     or "intermittent" not in row or "archived_at" not in row
+                    or "removed_at" not in row or "online_since" not in row
+                    or (row["online_since"] is not None and online <= EPOCH)
                     or (row["archived_at"] is not None and archived <= EPOCH)):
                 return "host list contained an incomplete record"
-            old = previous.get(name, {})
             host = {
                 "account": self._account,
                 "host_name": name,
@@ -1077,6 +1118,7 @@ class IntelligenceSyncRunner:
                 "intermittent": _as_bool_int(row.get("intermittent")),
                 "last_seen_at": last_seen,
                 "archived_at": archived,
+                "removed_at": EPOCH,
                 # Intelligence gives retirement as a state without a timestamp.
                 "retired_at": EPOCH,
                 "ingested_at": now,
@@ -1084,12 +1126,31 @@ class IntelligenceSyncRunner:
             }
             if row["lifecycle"] == "retired":
                 host["retired_at"] = old["retired_at"] if old.get("lifecycle") == "retired" else now
-            for key in ("first_claude_at", "first_codex_at", "first_antigravity_at"):
-                if key not in row or (row[key] is not None and _parse_ts(row[key]) <= EPOCH):
+            for provider in _HOST_PROVIDERS:
+                first, available = f"first_{provider}_at", f"{provider}_available_at"
+                for key in (first, available):
+                    if key not in row or (row[key] is not None and _parse_ts(row[key]) <= EPOCH):
+                        return "host list contained invalid tool activity"
+                    times = (_parse_ts(row[key]), _parse_ts(old.get(key)))
+                    host[key] = min((at for at in times if at > EPOCH), default=EPOCH)
+                finished = f"{provider}_finished"
+                if finished not in row or (row[finished] is not None and not isinstance(row[finished], bool)):
                     return "host list contained invalid tool activity"
-                times = (_parse_ts(row[key]), _parse_ts(old.get(key)))
-                host[key] = min((at for at in times if at > EPOCH), default=EPOCH)
+                state = f"{provider}_copy_state"
+                host[state] = ""
+                if host[first] > EPOCH and host[available] == EPOCH:
+                    # A vanished run no longer proves an export is in progress.
+                    if row[finished] or old.get(state) == "missing":
+                        host[state] = "missing"
+                    else:
+                        host[state] = "pending" if row[finished] is False else "unverified"
+                grace = f"{provider}_grace_at"
+                host[grace] = (
+                    _first_report_grace_at(host[available], online, old, grace) if host["intermittent"] else EPOCH
+                )
             hosts.append(redact_row(host))
+        if not hosts:
+            return "host list was empty or truncated"
         self._warehouse.insert_intelligence_hosts(hosts)
         return ""
 

@@ -56,10 +56,12 @@ FROM marts_ops.mart_view_health WHERE status <> 'ok' ORDER BY status;
   Past four days, or once the laptop has woken and this uploader has missed its next run
   (15 to 40 minutes), it reads `unknown`. `sla_detector_reason` / `status_reason` say which.
 - A missing first report has NULL `observed_at` and `landed = 0`. Check `status_reason`
-  for the Mac or the first use of the agent tool. It reads `unknown` after the agent's
-  15-minute grace period, immediately for screenshots. An account-only row on an agent
+  for the Mac or the first use of the agent tool. Screenshots read `unknown` immediately.
+  Agents get 15 minutes from local output or the first container copy to the host.
+  A running container can still be waiting for that copy. A run that finishes without it
+  reads `unknown`. A laptop that sleeps during grace can read `away`. An account-only row on an agent
   pipeline means Intelligence's host list could not be checked within 30 minutes.
-- `ended` (same columns) is a burst dev box Intelligence wiped or a host it archived or retired, last known
+- `ended` (same columns) is a burst dev box Intelligence wiped or a host it archived, retired or removed, last known
   item in PDW. Its pipeline is judged on its other hosts; one that itself reads `ended` has
   none, so nothing is being observed. A box still alive but silent, or wiped before a last
   look, reads `unknown`; one whose last item never landed, `late` or `failing`.

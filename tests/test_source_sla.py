@@ -836,6 +836,75 @@ def test_retiring_a_host_requires_a_last_report_and_its_session(warehouse):
     assert row()["status"] == "unknown"
 
 
+@pytest.mark.parametrize("closure", ["archived_at", "removed_at"])
+def test_final_look_must_cover_the_last_possible_write(warehouse, closure):
+    _provision_everything(warehouse)
+    now = warehouse._query("SELECT now()")[0][0]
+    closed = now - timedelta(hours=9)
+    session = closed - timedelta(hours=1)
+    scope = "a@x.test/host-alpha"
+    look = closed - timedelta(minutes=2)
+    _inventory(warehouse, now, first_codex_at=session, last_seen_at=look, **{closure: closed})
+
+    def row():
+        return _health(warehouse)[("codex", scope)]
+
+    assert row()["status"] == "unknown" and closure[:-3] in row()["status_reason"]
+    _observe(warehouse, "codex", scope, newest_at=session, newest_id="one", observed_at=look)
+    assert row()["status"] == "failing"
+    _landed(warehouse, "codex", "one", session, device="host-alpha")
+    assert (row()["status"], row()["ended_at"]) == ("ended", closed)
+    assert closure[:-3] in row()["status_reason"]
+    warehouse._command("UPDATE @intelligence_hosts SET last_seen_at = %s", (closed + timedelta(minutes=1),))
+    assert row()["status"] == "unknown"
+    _observe(warehouse, "codex", scope, newest_at=session, newest_id="one", observed_at=now)
+    assert row()["status"] == "ended"
+
+
+def test_first_laptop_report_can_wait_for_a_wake_but_only_for_four_days(warehouse):
+    _provision_everything(warehouse)
+    now = warehouse._query("SELECT now()")[0][0]
+    first = now - timedelta(hours=7)
+    asleep = first + timedelta(minutes=4)
+    _inventory(warehouse, now, first_claude_at=first, intermittent=1, last_seen_at=asleep)
+
+    def row():
+        return _health(warehouse)[("claude_code", "a@x.test/host-alpha")]
+
+    assert (row()["status"], row()["away_since"], row()["observed_at"]) == ("away", asleep, None)
+    assert "asleep" in row()["status_reason"] and "host-alpha" in row()["status_reason"]
+    assert _verdict(warehouse, "claude_code")[0] == "away"
+    warehouse._command("UPDATE @intelligence_hosts SET last_seen_at = %s", (now,))
+    assert row()["status"] == "unknown"
+    warehouse._command("UPDATE @intelligence_hosts SET claude_grace_at = %s", (now - timedelta(minutes=3),))
+    assert row()["status"] == "away" and "woke" in row()["status_reason"]
+    warehouse._command("UPDATE @intelligence_hosts SET claude_grace_at = %s", (now - timedelta(minutes=17),))
+    assert row()["status"] == "unknown"
+    old = now - timedelta(days=5)
+    warehouse._command("UPDATE @intelligence_hosts SET first_claude_at = %s, last_seen_at = %s,"
+                       " claude_grace_at = to_timestamp(0)", (old, old))
+    assert row()["status"] == "unknown" and "4 days" in row()["status_reason"]
+
+
+def test_container_grace_begins_only_when_the_host_has_the_file(warehouse):
+    _provision_everything(warehouse)
+    now = warehouse._query("SELECT now()")[0][0]
+    first = now - timedelta(hours=2)
+    _inventory(warehouse, now, first_codex_at=first, codex_copy_state="pending")
+
+    def row():
+        return _health(warehouse)[("codex", "a@x.test/host-alpha")]
+
+    assert row()["status"] == "ok" and "waiting" in row()["status_reason"]
+    warehouse._command("UPDATE @intelligence_hosts SET codex_copy_state = 'missing'")
+    assert row()["status"] == "unknown" and "finished without" in row()["status_reason"]
+    warehouse._command("UPDATE @intelligence_hosts SET codex_copy_state = '', codex_available_at = %s",
+                       (now - timedelta(minutes=10),))
+    assert row()["status"] == "ok" and "copied" in row()["status_reason"] and "15 minutes" in row()["status_reason"]
+    warehouse._command("UPDATE @intelligence_hosts SET codex_available_at = %s", (now - timedelta(minutes=20),))
+    assert row()["status"] == "unknown" and "never reported" in row()["status_reason"]
+
+
 def test_intermittent_host_with_a_previous_report_can_sleep(warehouse):
     _provision_everything(warehouse)
     now = warehouse._query("SELECT now()")[0][0]

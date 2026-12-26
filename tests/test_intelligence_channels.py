@@ -222,15 +222,26 @@ def _state(warehouse) -> dict:  # noqa: F811
     return warehouse.load_intelligence_sync_state(account=ACCOUNT)
 
 
-def test_host_inventory_requires_tool_output_or_a_real_container_session(warehouse, upstream):  # noqa: F811
+@pytest.fixture()
+def fleet(upstream):
     upstream.run("""
         CREATE TABLE hosts (name text, last_seen timestamptz, lifecycle text, archived_at timestamptz,
-                            intermittent boolean);
+                            intermittent boolean, online_since timestamptz);
+        CREATE TABLE audit_log (action text, result text, object_type text, object_id text, created_at timestamptz);
         CREATE TABLE transcripts (host text, agent_id text);
-        CREATE TABLE run_agent_sessions (host text, provider text, first_seen_at timestamptz);
+        CREATE TABLE run_agent_sessions (host text, provider text, first_seen_at timestamptz,
+                                         run_id uuid, session_id text, agent_id text);
+        CREATE TABLE run_agent_transcripts (host text, provider text, run_id uuid, session_id text,
+                                            client_session text, first_copied_at timestamptz);
+        CREATE TABLE workflow_runs (id uuid, finished_at timestamptz);
     """)
     for name in ("host-alpha", "host-beta"):
         upstream.add("hosts", name=name, last_seen=NOW, lifecycle="ready", intermittent=False)
+    return upstream
+
+
+def test_host_inventory_requires_tool_output_or_a_real_container_session(warehouse, fleet):  # noqa: F811
+    upstream = fleet
     for provider, kind in (("claude", "tool_call"), ("codex", "user_message")):
         upstream.add("transcripts", host="host-alpha", agent_id=provider)
         upstream.add("transcript_entries", host="host-alpha", agent_id=provider, kind=kind, provider=provider, at=NOW)
@@ -239,6 +250,7 @@ def test_host_inventory_requires_tool_output_or_a_real_container_session(warehou
     first, second = _rows(warehouse, "intelligence_hosts", "host_name")
     assert first["first_claude_at"] == NOW and first["first_codex_at"] == EPOCH
     assert second["first_antigravity_at"] == NOW and second["first_claude_at"] == EPOCH
+    assert second["antigravity_copy_state"] == "unverified"
     upstream.run("DELETE FROM transcripts")
     upstream.run("UPDATE hosts SET archived_at = %s WHERE name = 'host-alpha'", (NOW,))
     _sync(warehouse, upstream, minutes=5)
@@ -257,6 +269,68 @@ def test_host_inventory_requires_tool_output_or_a_real_container_session(warehou
     first, second = _rows(warehouse, "intelligence_hosts", "host_name")
     assert first["archived_at"] == NOW
     assert second["retired_at"] == NOW + timedelta(minutes=75)
+
+
+def test_only_completed_removal_of_the_current_host_counts(warehouse, fleet):  # noqa: F811
+    fleet.add("transcripts", host="host-alpha", agent_id="agent")
+    fleet.add("transcript_entries", host="host-alpha", agent_id="agent", kind="tool_call", provider="codex", at=NOW)
+    event = dict(action="host.remove", object_type="host", object_id="host-alpha")
+    fleet.add("audit_log", **event, result="done", created_at=NOW - timedelta(days=1))
+    _sync(warehouse, fleet)
+    fleet.run("DELETE FROM hosts WHERE name = 'host-alpha'")
+    fleet.run("DELETE FROM transcripts")
+    removed = NOW + timedelta(minutes=62)
+    fleet.add("audit_log", **event, result="failed", created_at=removed)
+    _sync(warehouse, fleet, minutes=5)
+    host = warehouse.load_intelligence_hosts(ACCOUNT)["host-alpha"]
+    assert host["lifecycle"] == "ready" and host["removed_at"] == EPOCH
+    fleet.add("audit_log", **event, result="done", created_at=removed)
+    _sync(warehouse, fleet, minutes=10)
+    host = warehouse.load_intelligence_hosts(ACCOUNT)["host-alpha"]
+    assert not _state(warehouse)["hosts_error"]
+    assert host["lifecycle"] == "removed" and host["removed_at"] == removed
+    assert host["last_seen_at"] == host["first_codex_at"] == NOW
+    fleet.add("hosts", name="host-alpha", last_seen=removed, lifecycle="ready", intermittent=False)
+    _sync(warehouse, fleet, minutes=15)
+    assert warehouse.load_intelligence_hosts(ACCOUNT)["host-alpha"]["removed_at"] == EPOCH
+
+
+def test_container_copy_is_matched_to_the_session_and_first_use_survives(warehouse, fleet):  # noqa: F811
+    def host():
+        return warehouse.load_intelligence_hosts(ACCOUNT)["host-beta"]
+
+    session = dict(host="host-beta", provider="codex", run_id=ALPHA)
+    fleet.add("workflow_runs", id=ALPHA)
+    fleet.add("run_agent_sessions", **session, first_seen_at=NOW, session_id="one", agent_id="agent")
+    fleet.add("run_agent_transcripts", **session, client_session="other", first_copied_at=NOW)
+    _sync(warehouse, fleet)
+    assert host()["codex_copy_state"] == "pending" and host()["codex_available_at"] == EPOCH
+    fleet.run("UPDATE workflow_runs SET finished_at = %s", (NOW + timedelta(hours=1),))
+    _sync(warehouse, fleet, minutes=5)
+    assert host()["codex_copy_state"] == "missing"
+    copied = NOW + timedelta(minutes=66)
+    fleet.add("run_agent_transcripts", **session, session_id="file", client_session="one", first_copied_at=copied)
+    _sync(warehouse, fleet, minutes=10)
+    assert host()["codex_copy_state"] == ""
+    assert host()["first_codex_at"] == NOW and host()["codex_available_at"] == copied
+    fleet.run("DELETE FROM run_agent_transcripts")
+    _sync(warehouse, fleet, minutes=15)
+    assert host()["codex_available_at"] == copied and host()["codex_copy_state"] == ""
+
+
+def test_a_reconnect_only_renews_unspent_laptop_grace(warehouse, fleet):  # noqa: F811
+    fleet.run("UPDATE hosts SET intermittent = true")
+    for name in ("host-alpha", "host-beta"):
+        fleet.add("transcripts", host=name, agent_id="agent")
+        fleet.add("transcript_entries", host=name, agent_id="agent", kind="tool_call", provider="claude", at=NOW)
+    fleet.run("UPDATE hosts SET last_seen = %s WHERE name = 'host-beta'", (NOW + timedelta(minutes=20),))
+    _sync(warehouse, fleet)
+    wake = NOW + timedelta(hours=3)
+    fleet.run("UPDATE hosts SET online_since = %s, last_seen = %s", (wake, wake))
+    _sync(warehouse, fleet, minutes=125)
+    hosts = warehouse.load_intelligence_hosts(ACCOUNT)
+    assert hosts["host-alpha"]["claude_grace_at"] == wake
+    assert hosts["host-beta"]["claude_grace_at"] == NOW
 
 
 def _timeline(warehouse) -> None:  # noqa: F811

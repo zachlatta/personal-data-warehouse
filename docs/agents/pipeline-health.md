@@ -423,11 +423,24 @@ is the one that does ([health sources](health-sources.md)).
 For Claude Code, Codex and Argon, Intelligence must show agent output in a transcript
 or a provider session in a container. Listing a tool or sending a prompt does not count.
 `base_intelligence.hosts` keeps the earliest evidence even if a transcript disappears.
-An intermittent host follows the laptop rules below.
+The uploader has 15 minutes from the first local output or the first container
+file copied to the host, whichever comes first. A container can run until a
+checkpoint or teardown before it exports anything. Match `run_agent_transcripts.first_copied_at`
+to the session by run, host, provider and session ID (including `client_session`).
+While the only evidence is a running container with no copy, the row reads `ok`
+and says it is waiting for the copy. A finished run without a copy, or a run
+that cannot be verified, reads `unknown` when no file has reached the host.
 
-The uploader has 15 minutes from first use to report, allowing one scheduled run
-and the usual wake margin. The row reads `ok` with a reason during that time, then
-`unknown`. A missing first report has `landed = 0` and NULL `observed_at` and
+During the 15 minutes the row reads `ok` with a reason, then `unknown`. If an
+intermittent host was last seen within that window, it can instead read `away`
+for up to four days from first file availability. Before the first report the
+clock uses Intelligence's last ping or report. After a gap over an hour, the
+start of a new connection (`online_since`) gives the laptop 15 minutes to report
+while it still reads `away`. This never extends the four-day limit. A laptop seen
+awake past its deadline stays `unknown` even if it later sleeps or reconnects.
+Once the uploader reports, the laptop rules below use its observation history.
+
+A missing first report has `landed = 0` and NULL `observed_at` and
 `missing_seconds`. The view adds these rows without writing observations. A real
 report replaces the extra row for that account, device and tool. The same check
 covers [Mac screenshots](local-uploaders.md#mac-screenshots-mac_screenshots) immediately.
@@ -436,9 +449,13 @@ An account-only row on each of the three agent pipelines means the host list is
 unavailable. A refused, malformed, empty or truncated read makes it `unknown`
 immediately. A successful read expires after 30 minutes, six scheduled passes.
 The previous list stays visible. Silence or disappearance never retires a host.
-For an archived or retired host, `ended` requires a report at or after the archive
-time (or the first time retirement was seen), with a known session no newer than
-that cutoff and its newest item in PDW. Burst boxes still require the wipe check below.
+A completed `host.remove` audit record closes a previously seen host only when
+the name is absent and the removal does not predate its last live inventory.
+For archive, retirement (first seen) or removal, `ended` requires a final look
+covering the earlier of the last host ping and the closure. A machine can shut down
+before it is archived. The look must also cover the first file's arrival, and the
+newest reported session item must fall between first use and closure and be in PDW.
+An empty report cannot establish that. Burst boxes still require the wipe check below.
 
 **A laptop that is asleep is `away`, not `unknown`.** One sleeping laptop used to turn every
 pipeline it shares with servers `unknown` while the servers went on reporting. A laptop's

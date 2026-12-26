@@ -115,7 +115,7 @@ const pipelinesPageHTML = `<!doctype html>
     no_data: "nothing has ever arrived",
     unknown: "the snapshot is stale, the host list is unavailable, or a source report is overdue or never arrived. Check the row for the reason",
     away: "a laptop asleep or offline, for no longer than one may be: nothing is being observed from it. A pipeline reads away only when it has no other host",
-    ended: "a burst dev box that Intelligence wiped or a host it archived or retired, with its final report accounted for. A pipeline reads ended only when it has no other host",
+    ended: "a burst dev box that Intelligence wiped or a host it archived, retired or removed, with its final report accounted for. A pipeline reads ended only when it has no other host",
     backfilling: "still working through its historical backlog",
     unmeasured: "we did not look — the probe was too expensive to afford, which is not the same claim as no data",
     unmonitored: "nothing declares an expectation here, so there is nothing to be late against",

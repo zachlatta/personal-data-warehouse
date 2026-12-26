@@ -224,8 +224,10 @@ into `base_intelligence.bots`, `base_intelligence.bot_turns`, `base_intelligence
 host-disk session), all redacted through `card_redaction.redact_row`. The same run copies each
 burst dev box's lifecycle into `base_intelligence.devboxes`, which is how
 [`marts_ops.source_upstream_health`](pipeline-health.md#a-sources-own-sla-c11) knows a box was
-wiped. It also records the host lifecycle and first observed use of each supported provider
-in `base_intelligence.hosts`. The [first report check](pipeline-health.md#devices-that-have-never-reported)
+wiped. It also records the host lifecycle (including completed removals), first use
+of each supported provider and when a file first became available to its uploader
+in `base_intelligence.hosts`. A container session may wait for a checkpoint before
+the file reaches the host. The [first report check](pipeline-health.md#devices-that-have-never-reported)
 matches the account and `host_name` to the uploader's device name. Use
 `marts_ai_conversations.bot_turns` to join bot turns to PDW sessions and
 `marts_ai_conversations.bot_session_coverage` to check per-bot transcript lag. Free-text

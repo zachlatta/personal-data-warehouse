@@ -618,8 +618,9 @@ MINUTE = timedelta(minutes=1)
 UPLOADER_RUN_INTERVAL = 30 * MINUTE
 
 FIRST_AGENT_REPORT = (
-    ". Each host has 15 minutes from the first use Intelligence records for this tool"
-    " to report. The host list must be readable and at most 30 minutes old"
+    ". Each host has 15 minutes from local output or the first container copy to report."
+    " A laptop that sleeps during grace can be away for up to four days."
+    " The host list must be readable and at most 30 minutes old"
 )
 
 #: The phone's system-log reader (`pdw ingest android-notifications

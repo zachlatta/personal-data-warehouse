@@ -87,6 +87,8 @@ LAPTOP_WAKE_MARGIN = 10 * MINUTE
 #: minutes and its screenshots every minute.
 LAPTOP_WAKE_GAP = HOUR
 
+FIRST_REPORT_GRACE = 5 * MINUTE + LAPTOP_WAKE_MARGIN
+
 #: A burst dev box lives for hours and is then wiped, so its scope goes silent for
 #: good. Silence alone never says so: the box is ``ended`` only on Intelligence's
 #: own record (``@intelligence_devboxes``) that its disk was wiped, and only when
@@ -670,15 +672,27 @@ def _utc_sql(at: str) -> str:
 
 def _expected_scopes_sql(epoch: str) -> str:
     """Independent witnesses for scopes that have never sent an observation."""
+    grace = f"make_interval(secs => {_seconds(FIRST_REPORT_GRACE)})"
+    max_away = f"make_interval(secs => {_seconds(LAPTOP_MAX_AWAY)})"
     return f"""
         tools AS (
             SELECT h.account || '/' || h.host_name AS scope, h.host_name, h.intermittent,
-                   NULLIF(h.archived_at, {epoch}) AS archived_at,
-                   NULLIF(h.retired_at, {epoch}) AS retired_at, used.*
+                   NULLIF(h.last_seen_at, {epoch}) AS last_seen_at,
+                   coalesce(NULLIF(h.archived_at, {epoch}), NULLIF(h.retired_at, {epoch}),
+                            NULLIF(h.removed_at, {epoch})) AS closed_at,
+                   CASE WHEN h.archived_at > {epoch} THEN 'archived'
+                        WHEN h.retired_at > {epoch} THEN 'retired'
+                        WHEN h.removed_at > {epoch} THEN 'removed' END AS closure,
+                   pipeline, first_at, copy_state,
+                   coalesce(NULLIF(available, {epoch}), first_at) AS available_at,
+                   coalesce(NULLIF(wake, {epoch}), NULLIF(available, {epoch}), first_at) AS grace_at
             FROM @intelligence_hosts h
-            CROSS JOIN LATERAL (VALUES ('claude_code', h.first_claude_at),
-                                       ('codex', h.first_codex_at),
-                                       ('argon', h.first_antigravity_at)) used(pipeline, first_at)
+            CROSS JOIN LATERAL (VALUES
+                ('claude_code', h.first_claude_at, h.claude_available_at, h.claude_grace_at, h.claude_copy_state),
+                ('codex', h.first_codex_at, h.codex_available_at, h.codex_grace_at, h.codex_copy_state),
+                ('argon', h.first_antigravity_at, h.antigravity_available_at,
+                 h.antigravity_grace_at, h.antigravity_copy_state)
+            ) used(pipeline, first_at, available, wake, copy_state)
             WHERE used.first_at > {epoch}
         ),
         inventory AS (
@@ -698,30 +712,47 @@ def _expected_scopes_sql(epoch: str) -> str:
             ) accounts
             LEFT JOIN @intelligence_sync_state s USING (account)
         ),
+        unreported AS (
+            SELECT t.*,
+                   CASE WHEN closed_at IS NOT NULL OR copy_state IN ('missing', 'unverified') THEN 'unknown'
+                        WHEN copy_state = 'pending' THEN 'ok'
+                        WHEN now() - available_at BETWEEN interval '0' AND {grace} THEN 'ok'
+                        WHEN intermittent = 1 AND now() - available_at BETWEEN {grace} AND {max_away}
+                             AND last_seen_at <= grace_at + {grace}
+                            THEN 'away'
+                        ELSE 'unknown' END AS status
+            FROM tools t
+            WHERE NOT EXISTS (SELECT 1 FROM @source_upstream_observations o
+                              WHERE o.pipeline = t.pipeline AND o.scope = t.scope)
+        ),
         missing AS (
-            SELECT pipeline, scope,
-                   CASE WHEN grace THEN 'ok' ELSE 'unknown' END AS status,
+            SELECT pipeline, scope, status,
+                   CASE WHEN status = 'away' THEN last_seen_at END AS away_since,
                    'host ' || host_name || ' first ran '
                    || CASE pipeline WHEN 'claude_code' THEN 'Claude Code' WHEN 'codex' THEN 'Codex'
                                     ELSE 'Antigravity' END || ' at ' || {_utc_sql("first_at")}
-                   || CASE WHEN grace THEN ' and has 15 minutes from then to report'
+                   || CASE WHEN available_at > first_at THEN ' and the first local or copied file was available at '
+                                || {_utc_sql("available_at")} ELSE '' END
+                   || CASE WHEN copy_state = 'missing' THEN ' but the run finished without a recorded container copy'
+                           WHEN copy_state = 'unverified' THEN ' but the container run and copy cannot be verified'
+                           WHEN copy_state = 'pending' THEN ' and is waiting for the first container copy'
+                           WHEN status = 'ok' THEN ' and has 15 minutes from then to report'
+                           WHEN status = 'away' AND now() <= grace_at + {grace} THEN ' and woke at '
+                                || {_utc_sql("grace_at")} || ' with 15 minutes to report'
+                           WHEN status = 'away' THEN ' and appears asleep since ' || {_utc_sql("last_seen_at")}
+                                || ' before its first report was due'
+                           WHEN intermittent = 1 AND now() - available_at > {max_away}
+                                THEN ' and has gone over {LAPTOP_MAX_AWAY.days} days without a report'
                            ELSE ' but has never reported for this tool' END
-                   || CASE WHEN archived_at IS NOT NULL THEN ' (archived, sessions unverified)'
-                           WHEN retired_at IS NOT NULL THEN ' (retired, sessions unverified)'
+                   || CASE WHEN closure IS NOT NULL THEN ' (' || closure || ', sessions unverified)'
                            ELSE '' END AS reason
-            FROM (
-                SELECT t.*, archived_at IS NULL AND retired_at IS NULL
-                    AND now() - first_at BETWEEN interval '0' AND interval '15 minutes' AS grace
-                FROM tools t
-            ) expected
-            WHERE NOT EXISTS (SELECT 1 FROM @source_upstream_observations o
-                              WHERE o.pipeline = expected.pipeline AND o.scope = expected.scope)
+            FROM unreported
             UNION ALL
-            SELECT p.pipeline, i.account, 'unknown', i.reason
+            SELECT p.pipeline, i.account, 'unknown', NULL, i.reason
             FROM inventory i CROSS JOIN (VALUES ('claude_code'), ('codex'), ('argon')) p(pipeline)
             WHERE i.reason IS NOT NULL
             UNION ALL
-            SELECT 'mac_screenshots', b.scope, 'unknown',
+            SELECT 'mac_screenshots', b.scope, 'unknown', NULL,
                    'Mac ' || split_part(b.scope, '/', 2) || ' has a browser uploader but has never reported screenshots'
             FROM @source_upstream_observations b
             WHERE b.pipeline = 'browser_history' AND split_part(b.scope, '/', 2) <> ''
@@ -784,8 +815,11 @@ def source_upstream_health_view_sql() -> str:
                     ELSE expected_observation_seconds END AS expected_observation_seconds,
                 landed_slack_seconds, CASE WHEN t.intermittent = 1 THEN device ELSE laptop END AS laptop,
                 grace_seconds, missing_days, explained_days, box.*,
-                CASE WHEN box.box IS NULL THEN coalesce(t.archived_at, t.retired_at) END AS closed_at,
-                CASE WHEN t.archived_at IS NOT NULL THEN 'archived' ELSE 'retired' END AS closure,
+                CASE WHEN box.box IS NULL THEN t.closed_at END AS closed_at,
+                -- A powered-off host may be archived later. A container export
+                -- can arrive after the last ping and must also have been seen.
+                greatest(least(t.closed_at, t.last_seen_at), t.available_at) AS written_until,
+                t.closure, t.copy_state,
                 t.host_name, t.first_at
             FROM observed
             LEFT JOIN tools t USING (pipeline, scope)
@@ -927,7 +961,8 @@ def source_upstream_health_view_sql() -> str:
                     WHEN box_ended_at IS NOT NULL AND landed THEN
                         CASE WHEN observed_at >= box_written_until THEN 'ended' ELSE 'unknown' END
                     WHEN closed_at IS NOT NULL AND landed THEN
-                        CASE WHEN observed_at >= closed_at AND upstream_newest_at BETWEEN first_at AND closed_at
+                        CASE WHEN copy_state = '' AND observed_at >= written_until
+                                  AND upstream_newest_at BETWEEN first_at AND least(observed_at, closed_at)
                             THEN 'ended' ELSE 'unknown' END
                     WHEN blind AND box_ended_at IS NULL AND closed_at IS NULL
                      AND NOT (COALESCE(laptop, box) IS NOT NULL AND COALESCE(late_when_last_seen, false)) THEN
@@ -1014,7 +1049,7 @@ def source_upstream_health_view_sql() -> str:
         UNION ALL
         -- No uploader clock, item or gap to invent. These rows never enter the observation ledger.
         SELECT pipeline, scope, status, 0,
-               NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, reason, NULL
+               NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, away_since, reason, NULL
         FROM missing
     """
 

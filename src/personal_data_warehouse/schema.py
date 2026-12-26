@@ -3992,7 +3992,11 @@ INTELLIGENCE_DEVBOX_COLUMNS = (
 
 INTELLIGENCE_HOST_COLUMNS = (
     "account", "host_name", "lifecycle", "intermittent", "last_seen_at", "archived_at", "retired_at",
-    "first_claude_at", "first_codex_at", "first_antigravity_at", "ingested_at", "sync_version",
+    "removed_at",
+    "first_claude_at", "claude_available_at", "claude_grace_at", "claude_copy_state",
+    "first_codex_at", "codex_available_at", "codex_grace_at", "codex_copy_state",
+    "first_antigravity_at", "antigravity_available_at", "antigravity_grace_at", "antigravity_copy_state",
+    "ingested_at", "sync_version",
 )
 
 
