@@ -234,7 +234,8 @@ rows over GitHub notification emails in Gmail, which are `noise`.
 `title`, `visited_at`, `transition` (Chromium's `typed`, `link`, `reload`, …; empty for
 Safari), `search_term` (set on a web search). `is_redirect`/`is_synced` are 0/1; a synced
 visit came from another device (Safari via iCloud includes the phone). Chrome keeps ~90
-days, Safari ~a year, so older history never existed here. Timeline source
+days, Safari ~a year, so older history never existed here. Clearing a browser's history keeps
+its archived visits and restarts `visit_id`: name one visit by `visit_id` and `visited_at`. Timeline source
 `browser_history`, search scope `browser_history`, all `self`: kind `search` for a search,
 `visit` for a page view. The timeline skips redirect hops, subframes, reloads and
 revisits of one page within 30 minutes; query `base_*` for every visit.

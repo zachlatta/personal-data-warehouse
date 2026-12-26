@@ -380,6 +380,39 @@ func TestTimelineItemNotFound(t *testing.T) {
 	}
 }
 
+// oldRefTimelineRunner has one event, which timeline.context() also knows by
+// the id it had before its adapter's event_id changed shape.
+type oldRefTimelineRunner struct{ present, old string }
+
+func (r oldRefTimelineRunner) QueryArgs(_ context.Context, sql string, args []any, _ int) (query.RawResult, error) {
+	event := query.RawResult{Rows: []map[string]any{timelineEventRow(r.present, 20, "2026-06-01T12:00:00Z")}}
+	switch {
+	case sql == timelineItemSQL && args[1] == r.present:
+		return event, nil
+	case sql == timelineContextSQL:
+		if ref := args[0]; ref == "gmail_email:"+r.present || ref == "gmail_email:"+r.old {
+			return event, nil
+		}
+		return query.RawResult{}, fmt.Errorf("ERROR: context: no timeline event for ref %v", args[0])
+	}
+	return query.RawResult{}, nil
+}
+
+func TestTimelineItemOpensAnEventByTheIDItHadBefore(t *testing.T) {
+	runner := oldRefTimelineRunner{present: "a|1|2026", old: "a|1"}
+	svc := newTimelineService(runner, runner, nil, slog.Default())
+	for id, want := range map[string]int{"a%7C1%7C2026": http.StatusOK, "a%7C1": http.StatusOK, "a%7C2": http.StatusNotFound} {
+		resp := httptest.NewRecorder()
+		svc.handleItem(resp, httptest.NewRequest(http.MethodGet, "/api/timeline/item?adapter=gmail_email&event_id="+id, nil))
+		if resp.Code != want {
+			t.Fatalf("%s got %d, want %d: %s", id, resp.Code, want, resp.Body)
+		}
+		if want == http.StatusOK && !strings.Contains(resp.Body.String(), `"event_id":"a|1|2026"`) {
+			t.Fatalf("%s: %s", id, resp.Body)
+		}
+	}
+}
+
 // statsTimelineRunner answers the sidebar's count statements by what they
 // bind, so a test can tell an estimate from an exact count and see exactly
 // which values were counted.

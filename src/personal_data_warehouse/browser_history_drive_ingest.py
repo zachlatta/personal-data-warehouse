@@ -60,14 +60,13 @@ class BrowserHistoryDriveIngestRunner:
             source = islice(source, self._max_batches)
         for batch in source:
             batches += 1
-            by_key: dict[tuple[str, ...], dict[str, Any]] = {}
+            by_key: dict[tuple[Any, ...], dict[str, Any]] = {}
             for envelope in batch_records(batch):
                 if str(envelope.get("record_type", "")) != "visit":
                     continue
                 row = record_to_visit_row(envelope)
-                by_key[
-                    (row["account"], row["device"], row["browser"], row["profile"], row["visit_id"])
-                ] = row
+                key = ("account", "device", "browser", "profile", "visit_id", "visited_at")
+                by_key[tuple(row[column] for column in key)] = row
             rows = list(by_key.values())
             self._warehouse.insert_browser_history_visits(rows)
             written += len(rows)

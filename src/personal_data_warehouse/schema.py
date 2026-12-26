@@ -4126,8 +4126,8 @@ INTELLIGENCE_SYNC_STATE_COLUMNS = (
 #
 # One row per visit from a Mac's Chrome, Brave and Safari history databases
 # (every profile), shipped by `pdw ingest browser-history`. `visit_id` and
-# `url_id` are the browser's own local ids, unique per (device, browser,
-# profile) history database.
+# `url_id` are the browser's own local ids. Chromium restarts them at 1
+# when all history is cleared, so `visited_at` is part of the key.
 BROWSER_HISTORY_VISIT_COLUMNS = (
     "account",
     "device",

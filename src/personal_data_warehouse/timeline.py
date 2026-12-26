@@ -186,6 +186,23 @@ def masked_rows(
 
 
 @dataclass(frozen=True)
+class TimelineRekey:
+    """How rows stored under an adapter's older event_id get their present one.
+
+    The SQL is over ``@timeline_events e``. The new values must equal
+    what the adapter's own SELECT gives the same source row, or the re-walk
+    that follows inserts the event a second time.
+    """
+
+    stale_sql: str
+    event_id_sql: str
+    source_pk_sql: str
+    #: Matches an older event_id as a reader may still hold it. Such an id plus
+    #: "|" must start the present one: timeline.context() resolves it that way.
+    old_event_id_pattern: str
+
+
+@dataclass(frozen=True)
 class TimelineAdapter:
     """Normalizes one source table (plus dimension joins) into timeline rows.
 
@@ -320,6 +337,11 @@ class TimelineAdapter:
     targeted_rewalk_from_signatures: tuple[str, ...] = ()
     targeted_rewalk_page_sql: str = ""
     targeted_rewalk_sql: str = ""
+    # Set when the adapter's event_id changed shape: stored rows are renamed
+    # in place before the changed definition's re-walk, which would otherwise
+    # insert each under its new id beside the old one. Absent from
+    # `adapter_signature` (the new event_id is already in it).
+    rekey: TimelineRekey | None = None
 
     @property
     def is_ai_conversation(self) -> bool:
@@ -368,6 +390,7 @@ def _simple_adapter(
     max_ingest_sql: str = "",
     mask_credentials: bool = False,
     mask_cards: bool = False,
+    rekey: TimelineRekey | None = None,
 ) -> TimelineAdapter:
     if not priority.strip():
         raise ValueError(f"timeline adapter {name!r} must declare a priority expression")
@@ -559,6 +582,7 @@ def _simple_adapter(
         targeted_rewalk_from_signatures=targeted_rewalk_from_signatures,
         targeted_rewalk_page_sql=targeted_rewalk_page_sql,
         targeted_rewalk_sql=targeted_rewalk_sql,
+        rekey=rekey,
     )
 
 
@@ -2800,10 +2824,14 @@ _WHOOP_PRIVATE_COACH = _simple_adapter(
 # in the same profile is the same stretch of reading, not a new event. A web
 # search is its own kind (`search`) so "what did I search for" is one filter.
 # Both are `self`: Zach did it -- the rule that keeps a card swipe at self.
+#
+# A visit is its id AND its time: clearing all history restarts a browser's
+# visit ids at 1. Its page ids restart too, so a revisit is the same page id
+# with the same URL.
 _BROWSER_KEY = "t.account = p.account AND t.device = p.device AND t.browser = p.browser AND t.profile = p.profile"
 _BROWSER_NOT_REVISIT = (
     "NOT EXISTS (SELECT 1 FROM @browser_history_visits p "
-    f"WHERE {_BROWSER_KEY} AND p.url_id = t.url_id "
+    f"WHERE {_BROWSER_KEY} AND p.url_id = t.url_id AND p.url = t.url "
     "AND p.visited_at < t.visited_at "
     "AND p.visited_at >= t.visited_at - interval '30 minutes')"
 )
@@ -2812,11 +2840,20 @@ _BROWSER_PAGE_VIEW = (
     "AND t.transition NOT IN ('auto_subframe', 'manual_subframe', 'reload') "
     f"AND {_BROWSER_NOT_REVISIT}"
 )
+
+
+def _browser_visit_time(column: str) -> str:
+    return f"to_char({column} AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')"
+
+
 _BROWSER_COMMON = dict(
     source_table="browser_history_visits",
     source="browser_history",
     from_sql="@browser_history_visits t",
-    event_id="concat_ws('|', t.account, t.device, t.browser, t.profile, t.visit_id)",
+    event_id=(
+        "concat_ws('|', t.account, t.device, t.browser, t.profile, t.visit_id, "
+        f"{_browser_visit_time('t.visited_at')})"
+    ),
     event_ts="t.visited_at",
     ingest_ts="t.synced_at",
     actor="'me'",
@@ -2829,7 +2866,19 @@ _BROWSER_COMMON = dict(
     ),
     source_pk=(
         "jsonb_build_object('account', t.account, 'device', t.device, "
-        "'browser', t.browser, 'profile', t.profile, 'visit_id', t.visit_id)"
+        "'browser', t.browser, 'profile', t.profile, 'visit_id', t.visit_id, "
+        f"'visited_at', {_browser_visit_time('t.visited_at')})"
+    ),
+    # Ids ended at visit_id once. The event's own time is the visit's, and is
+    # still right where a later visit has since taken the source row.
+    rekey=TimelineRekey(
+        stale_sql="NOT (e.source_pk ? 'visited_at')",
+        event_id_sql=f"e.event_id || '|' || {_browser_visit_time('e.occurred_at')}",
+        source_pk_sql=(
+            "e.source_pk || jsonb_build_object("
+            f"'visited_at', {_browser_visit_time('e.occurred_at')})"
+        ),
+        old_event_id_pattern="^([^|]*[|]){4}[0-9]+$",
     ),
     metadata=(
         "jsonb_build_object("
@@ -5648,6 +5697,28 @@ def timeline_context_branch_sql() -> str:
     return "".join(branches)
 
 
+def timeline_old_ref_sql() -> str:
+    """The statement timeline.context() runs for a ref it has no event for.
+
+    A ref saved before its adapter's event_id changed shape (TimelineRekey)
+    still opens its event. Where several events now start with the old id, it
+    is the one first on the timeline: the one that had the id then.
+    """
+    old_shape = " OR ".join(
+        f"(ref_adapter = '{adapter.name}' AND ref_event_id ~ '{adapter.rekey.old_event_id_pattern}')"
+        for adapter in TIMELINE_ADAPTERS
+        if adapter.rekey is not None
+    )
+    return f"""
+                    IF {old_shape or "false"} THEN
+                        SELECT * INTO anchor FROM @timeline_events t
+                        WHERE t.adapter = ref_adapter
+                          AND starts_with(t.event_id, ref_event_id || '|')
+                        ORDER BY t.first_seen_at, t.occurred_at, t.event_id
+                        LIMIT 1;
+                    END IF;"""
+
+
 def adapter_by_name(name: str) -> TimelineAdapter:
     for adapter in TIMELINE_ADAPTERS:
         if adapter.name == name:
@@ -6517,6 +6588,7 @@ class TimelineSyncEngine:
                     state.targeted_rewalk = True
                     self._save_state(adapter, state)
                     return state
+                self._rekey_events(adapter)
                 # The adapter's normalization SQL changed since this cursor was
                 # written: already-synced history is stale (old search document,
                 # old priority rules, ...). Restart the newest-first backfill so
@@ -6547,6 +6619,88 @@ class TimelineSyncEngine:
         )
         self._save_state(adapter, state)
         return state
+
+    REKEY_BATCH_SIZE = 1_000
+
+    def _rekey_events(self, adapter: TimelineAdapter) -> int:
+        """Rename stored rows to the adapter's present event_id (TimelineRekey).
+
+        In place, so each keeps its first_seen_at and no notification trigger
+        sees an insert. ``seq`` moves, and the chunk builder rebuilds the
+        renamed row's search chunks from it; the old id's chunks go here,
+        because the builder only looks for chunks under a row's present id.
+        Vectors are kept by text, so nothing is embedded again. Batches commit
+        one at a time: one long transaction would hold back ``seq`` values the
+        chunk builder has already walked past. An interrupted rename goes on
+        at the next pass, which still finds the old signature.
+        """
+        if adapter.rekey is None:
+            return 0
+        rekey = adapter.rekey
+        renamed = 0
+        cursor_id = ""
+        with self._dest_conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT to_regclass(%s) IS NOT NULL",
+                (self._qualified_regclass("search_chunks", namespace=self._dest_schema),),
+            )
+            has_chunks = bool(cursor.fetchone()[0])
+            sequence_ref = self._qualified_regclass("timeline_events_seq", namespace=self._dest_schema)
+            while True:
+                cursor.execute(
+                    self._dest_sql(
+                        f"""
+                        SELECT e.event_id FROM @timeline_events e
+                        WHERE e.adapter = %s AND e.event_id > %s AND {rekey.stale_sql}
+                        ORDER BY e.event_id LIMIT %s
+                        """
+                    ),
+                    (adapter.name, cursor_id, self.REKEY_BATCH_SIZE),
+                )
+                ids = [row[0] for row in cursor.fetchall()]
+                if not ids:
+                    break
+                cursor_id = ids[-1]
+                cursor.execute("BEGIN")
+                try:
+                    if has_chunks:
+                        cursor.execute(
+                            self._dest_sql("DELETE FROM @search_chunks WHERE anchor = ANY(%s)"),
+                            ([f"{adapter.name}|{event_id}" for event_id in ids],),
+                        )
+                    # Code from before the change, run again after it (a
+                    # rollback), puts the old id back beside the new one.
+                    cursor.execute(
+                        self._dest_sql(
+                            f"""
+                            DELETE FROM @timeline_events e USING @timeline_events present
+                            WHERE e.adapter = %s AND e.event_id = ANY(%s)
+                              AND present.adapter = e.adapter
+                              AND present.event_id = {rekey.event_id_sql}
+                            """
+                        ),
+                        (adapter.name, ids),
+                    )
+                    cursor.execute(
+                        self._dest_sql(
+                            f"""
+                            UPDATE @timeline_events e
+                            SET event_id = {rekey.event_id_sql},
+                                source_pk = {rekey.source_pk_sql},
+                                seq = nextval('{sequence_ref}'),
+                                updated_at = now()
+                            WHERE e.adapter = %s AND e.event_id = ANY(%s)
+                            """
+                        ),
+                        (adapter.name, ids),
+                    )
+                    renamed += cursor.rowcount
+                    cursor.execute("COMMIT")
+                except BaseException:
+                    cursor.execute("ROLLBACK")
+                    raise
+        logger.info("timeline adapter %s: renamed %d stored events", adapter.name, renamed)
+        return renamed
 
     def _restart_after_parent(
         self,

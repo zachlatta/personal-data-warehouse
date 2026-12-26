@@ -329,6 +329,7 @@ from personal_data_warehouse.timeline import (
     TIMELINE_PRIORITY_DEFINITIONS,
     agent_environment_preamble_sql,
     timeline_context_branch_sql,
+    timeline_old_ref_sql,
 )
 
 logger = logging.getLogger(__name__)
@@ -337,6 +338,7 @@ logger = logging.getLogger(__name__)
 #: lock before failing the run (a later run retries).
 EVENT_TS_RENAME_LOCK_TIMEOUT = "5s"
 SPEC_COLUMN_ADD_LOCK_TIMEOUT = "2s"
+PRIMARY_KEY_SWAP_LOCK_TIMEOUT = "5s"
 
 
 class EventTsRenameLockTimeout(RuntimeError):
@@ -1806,10 +1808,11 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
         WHOOP_PRIVATE_UNSERVED_DAY_COLUMNS,
         ("account", "kind", "day"),
     ),
-    # Browser history: one row per visit, keyed by the browser's own ids.
+    # Browser history: one row per visit. visited_at is in the key because a
+    # browser's visit ids restart at 1 when all its history is cleared.
     "browser_history_visits": TableSpec(
         BROWSER_HISTORY_VISIT_COLUMNS,
-        ("account", "device", "browser", "profile", "visit_id"),
+        ("account", "device", "browser", "profile", "visit_id", "visited_at"),
     ),
     # X: posts, relations, followers, follower transitions, notifications, and per-person post engagements.
     "x_posts": TableSpec(X_POST_COLUMNS, ("account", "post_id")),
@@ -14547,6 +14550,10 @@ class PostgresWarehouse:
         table that gains a key column keeps upserting on the OLD conflict
         target -- which is not a loud error, it is a silent overwrite of a
         different row. Returns True when it changed anything.
+
+        One statement swaps the keys, so the table is never without one. It
+        waits at most PRIMARY_KEY_SWAP_LOCK_TIMEOUT for its lock and then
+        fails the run; the next run retries.
         """
         desired = tuple(POSTGRES_TABLES[table].primary_key)
         if self._primary_key_columns(table) == desired:
@@ -14562,11 +14569,18 @@ class PostgresWarehouse:
             """,
             (rel.schema, rel.name),
         )
-        relation_sql = self.sql_relation(table)
-        for (constraint_name,) in rows:
-            self._command(f"ALTER TABLE {relation_sql} DROP CONSTRAINT {_identifier(str(constraint_name))}")
         columns = ", ".join(_identifier(column) for column in desired)
-        self._command(f"ALTER TABLE {relation_sql} ADD PRIMARY KEY ({columns})")
+        actions = [f"DROP CONSTRAINT {_identifier(str(name))}" for (name,) in rows]
+        actions.append(f"ADD PRIMARY KEY ({columns})")
+        with self._connection.cursor() as cursor:
+            cursor.execute("BEGIN")
+            try:
+                cursor.execute(f"SET LOCAL lock_timeout = '{PRIMARY_KEY_SWAP_LOCK_TIMEOUT}'")
+                cursor.execute(f"ALTER TABLE {self.sql_relation(table)} {', '.join(actions)}")
+                cursor.execute("COMMIT")
+            except BaseException:
+                cursor.execute("ROLLBACK")
+                raise
         return True
 
     def _table_reloptions(self, table: str) -> set[str]:
@@ -16185,9 +16199,10 @@ class PostgresWarehouse:
     def ensure_browser_history_tables(self) -> None:
         """Provision base_browser_history.visits."""
         self._ensure_table_group(list(_BROWSER_HISTORY_TABLES))
+        self._ensure_primary_key("browser_history_visits")
 
     def insert_browser_history_visits(self, rows: Sequence[Mapping[str, Any]]) -> None:
-        """Upsert visits by (account, device, browser, profile, visit_id)."""
+        """Upsert visits by (account, device, browser, profile, visit_id, visited_at)."""
         if not rows:
             return
         self._insert_rows(
@@ -22202,6 +22217,7 @@ class PostgresWarehouse:
                 SEARCH_TEXT_LOW_VOLUME_ADAPTERS_SQL,
                 SEARCH_TEXT_ATTENTION_PRIORITIES_SQL,
                 timeline_context_branch_sql(),
+                timeline_old_ref_sql(),
                 ",".join(self._SEARCH_PRIORITY_TOKENS),
                 str(SEARCH_TEXT_EXACT_PROBE_CAP),
                 str(SEARCH_TEXT_EXACT_RECENT_ROWS),
@@ -24256,7 +24272,11 @@ class PostgresWarehouse:
                 ref_event_id := substring(ref FROM length(ref_adapter) + 2);
                 SELECT * INTO anchor FROM @timeline_events t
                 WHERE t.adapter = ref_adapter AND t.event_id = ref_event_id;
-                IF NOT FOUND THEN
+                IF NOT FOUND THEN"""
+            + timeline_old_ref_sql()
+            + r"""
+                END IF;
+                IF anchor.event_id IS NULL THEN
                     RAISE EXCEPTION 'context: no timeline event for ref %', ref
                         USING HINT = 'refs come from search_text()/search_text_exact() as <adapter>:<event_id>';
                 END IF;

@@ -1009,6 +1009,25 @@ func (s *timelineService) handleItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(result.Rows) == 0 {
+		// A link saved before its adapter's event_id changed shape:
+		// timeline.context() knows the event by the old id too. It raises for
+		// an id nothing has, which is this request's 404.
+		old, oldErr := s.timeline.QueryArgs(r.Context(), timelineContextSQL, []any{adapter + ":" + eventID, 0, 0}, 1)
+		if oldErr == nil && len(old.Rows) == 1 {
+			eventID, _ = old.Rows[0]["event_id"].(string)
+			result, err = s.timeline.QueryArgs(r.Context(), timelineItemSQL, []any{adapter, eventID}, 1)
+			if err != nil {
+				s.logger.ErrorContext(r.Context(), "timeline item query failed", "error", err)
+				httpError(w, http.StatusInternalServerError, "timeline item query failed")
+				return
+			}
+		} else if oldErr != nil && !strings.Contains(oldErr.Error(), "no timeline event for ref") {
+			s.logger.ErrorContext(r.Context(), "timeline item query failed", "error", oldErr)
+			httpError(w, http.StatusInternalServerError, "timeline item query failed")
+			return
+		}
+	}
+	if len(result.Rows) == 0 {
 		httpError(w, http.StatusNotFound, "timeline item not found")
 		return
 	}
