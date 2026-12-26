@@ -524,7 +524,7 @@ func TestAReviewTokenReachesNoOtherRoute(t *testing.T) {
 		"GET /api/tools", "POST /api/tools/sql", "POST /api/tools/search", "POST /api/tools/propose_mutation", "POST /api/tools/withdraw_mutation", "POST /api/tools/connection_call",
 		"GET /api/connections", "POST /api/connections/example/share", "GET " + onepassword.APIPath,
 		"GET " + accesstokens.TokensPath, "POST " + accesstokens.TokensPath, "DELETE " + accesstokens.TokensPath + "/example", "GET " + pdwauth.IssuerChildrenPath, "POST " + pdwauth.IssuerChildrenPath,
-		"GET " + mutations.APIPath + "/requests", "GET " + mutations.APIPath + "/requests/req-1", "POST " + mutations.APIPath + "/requests/req-1/approve", "POST " + mutations.APIPath + "/requests/req-1/reject",
+		"GET " + mutations.APIPath + "/requests", "GET " + mutations.APIPath + "/requests/req-1", "POST " + mutations.APIPath + "/requests/req-1/approve", "POST " + mutations.APIPath + "/requests/req-1/reject", "POST " + mutations.APIPath + "/requests/req-1/close-unknown",
 		"GET " + mutations.PolicyAPIPath, "GET " + mutations.ApprovalTokensAdminPath, "GET " + mutations.TextBlocksAPIPath,
 		"POST " + pdwauth.ApprovalTokenRequestsPath, "GET " + mutations.ApprovalTokenPath + "/requests/req-1", "POST " + mutations.ApprovalTokenPath + "/requests/req-1/approve",
 		"POST " + push.RegisterPath, "POST " + push.SendPath, "POST " + push.TestPath, "GET " + push.CategoriesPath,
@@ -966,6 +966,23 @@ func TestAReviewLinkBelongsToItsGrant(t *testing.T) {
 	old := url.Values{"exp": {strconv.FormatInt(exp.Unix(), 10)}, "sig": {pdw.auth.SignInlineReview("req-2", exp)}}
 	if got := postForm(pdw, mutations.InlineReviewPath+"/requests/req-2/reject", "null", old); got.Code != http.StatusOK || !slices.Contains(pdw.store.decided(), "reject req-2 by app:inline") {
 		t.Errorf("an old link: %d %v", got.Code, pdw.store.decided())
+	}
+}
+
+// A live link decides its request. Closing an outcome nobody knows is not among
+// what it may do: that is for a web or phone session.
+func TestAReviewLinkCannotCloseAnUnknownOutcome(t *testing.T) {
+	pdw := newReviewPDW(t, messageRequest("req-1", "slack"))
+	status, _ := reviewStatus(t, pdw, reviewSignIn(t, pdw).Access, "req-1")
+	path, signed := signedLink(t, status.InlineURL)
+	if got := postForm(pdw, path+"/close-unknown", "null", signed); got.Code != http.StatusNotFound {
+		t.Errorf("on the link's own page: %d %s", got.Code, got.Body)
+	}
+	if got := postForm(pdw, mutations.APIPath+"/requests/req-1/close-unknown?"+signed.Encode(), "null", signed); got.Code != http.StatusUnauthorized {
+		t.Errorf("on the review API: %d %s", got.Code, got.Body)
+	}
+	if got := postForm(pdw, path+"/approve", "null", signed); got.Code != http.StatusOK {
+		t.Errorf("the same link approving: %d %s", got.Code, got.Body)
 	}
 }
 

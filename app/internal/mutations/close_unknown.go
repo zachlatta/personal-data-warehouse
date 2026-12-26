@@ -62,7 +62,8 @@ type closeUnknownStore interface {
 
 // CloseUnknown ends every claim of the request that has gone without an
 // outcome for OutcomeUnknownAfter. Only the review API calls it, behind its
-// reviewer check: no tool, inline link or approval token reaches it.
+// reviewer check: no tool, inline link, review sign-in or approval token
+// reaches it.
 func (s *Service) CloseUnknown(ctx context.Context, id, actor string) (Request, error) {
 	store, ok := s.store.(closeUnknownStore)
 	if !ok {

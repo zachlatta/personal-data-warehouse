@@ -104,7 +104,7 @@ func TestOnlyAReviewerClosesAnUnknownOutcomeAndClosingRunsNothing(t *testing.T) 
 	}
 
 	refused := map[string]*auth.Principal{"no principal": nil}
-	for _, scope := range []auth.Scope{auth.ScopeFull, auth.ScopeAgent, auth.ScopeIssuer, auth.ScopeFeedShelf, auth.ScopeOAuthQuery} {
+	for _, scope := range []auth.Scope{auth.ScopeFull, auth.ScopeAgent, auth.ScopeIssuer, auth.ScopeFeedShelf, auth.ScopeOAuthQuery, auth.ScopeOAuthReview} {
 		refused[string(scope)] = &auth.Principal{Scope: scope, TokenID: f.tokenID}
 	}
 	for name, principal := range refused {

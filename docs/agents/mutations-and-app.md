@@ -157,8 +157,8 @@ CLI uses:
   the stored `executing`, with `stale_claim_count`. `POST …/requests/<id>/close-unknown` ends those
   claims as `failed_terminal` with `result_json.outcome` `unknown` and a `stale_claim_closed` event.
   It takes a reviewer credential like every decision, and it sends, approves and queues nothing. A
-  success the worker records later still replaces it. No tool, chat card link or approval token
-  reaches it, and a closed text still counts toward the automatic-text hourly limit.
+  success the worker records later still replaces it. No tool, chat card link, review sign-in
+  or approval token reaches it, and a closed text still counts toward the automatic-text hourly limit.
 - **An email names its people, not just their addresses.** At proposal and at every
   reviewer edit (`app/internal/mutations/gmail_addresses.go`) the store writes
   `message.from` as `Name <account>` and each bare To/Cc/Bcc address as `Name <addr>`, so
