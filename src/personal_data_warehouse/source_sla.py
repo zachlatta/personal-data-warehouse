@@ -87,6 +87,8 @@ LAPTOP_WAKE_MARGIN = 10 * MINUTE
 #: minutes and its screenshots every minute.
 LAPTOP_WAKE_GAP = HOUR
 
+#: How long an agent uploader has to send its first report once the host holds a
+#: file to read: one scheduled run plus the same margin a woken laptop gets.
 FIRST_REPORT_GRACE = 5 * MINUTE + LAPTOP_WAKE_MARGIN
 
 #: A burst dev box lives for hours and is then wiped, so its scope goes silent for
@@ -609,7 +611,8 @@ SOURCE_UPSTREAM_INPUT_TABLES: tuple[str, ...] = (
     "uploader_heartbeats",
     "uploader_heartbeat_history",
     "screen_timelapse_screenshots",
-    # Not compared either: which device is a burst dev box, and whether it ended.
+    # Not compared either: which device is a burst dev box, which hosts ran which
+    # agent, whether each ended, and whether that host list is current.
     "intelligence_devboxes",
     "intelligence_hosts",
     "intelligence_sync_state",

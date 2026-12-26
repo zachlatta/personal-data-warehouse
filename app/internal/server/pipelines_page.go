@@ -893,7 +893,8 @@ const pipelinesPageHTML = `<!doctype html>
         ["PDW newest", o.pdw_newest_at ? ago(ageOf(o.pdw_newest_at)) + " ago" : "none",
           "the newest matching row in base_*", false],
         ["gap", missing,
-          "late once the source's newest item has been missing for " + ago(Number(o.tolerance_seconds)), false],
+          !o.observed_at ? "nothing to compare until the first report"
+            : "late once the source's newest item has been missing for " + ago(Number(o.tolerance_seconds)), false],
         ["looked", o.observed_at ? ago(ageOf(o.observed_at)) + " ago" : "never",
           o.observed_at ? "unknown once older than " + ago(Number(o.expected_observation_seconds)) + ". A sleeping laptop can read away. A retired host can read ended after a final check." : "This scope never reported. See the reason for the expected device or host list.", true]
       ], o.status_reason || o.detail || "");

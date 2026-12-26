@@ -888,7 +888,8 @@ func TestPipelinesPageExplainsAWipedDevBox(t *testing.T) {
 }
 
 func TestPipelinesPageExplainsMissingReports(t *testing.T) {
-	for _, needle := range []string{`!o.observed_at ? "unobserved"`, "never reported", "archived"} {
+	for _, needle := range []string{`!o.observed_at ? "unobserved"`, "never reported", "archived",
+		`!o.observed_at ? "nothing to compare until the first report"`} {
 		if !strings.Contains(pipelinesPageHTML, needle) {
 			t.Fatalf("pipelines page is missing %q", needle)
 		}

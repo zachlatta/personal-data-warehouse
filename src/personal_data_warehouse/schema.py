@@ -3990,6 +3990,8 @@ INTELLIGENCE_DEVBOX_COLUMNS = (
     "sync_version",
 )
 
+#: Each host's lifecycle and first use of each agent, as Intelligence records it:
+#: the evidence marts_ops.source_upstream_health needs to expect a first report.
 INTELLIGENCE_HOST_COLUMNS = (
     "account", "host_name", "lifecycle", "intermittent", "last_seen_at", "archived_at", "retired_at",
     "removed_at", "offline_observed_at",
@@ -3998,7 +4000,6 @@ INTELLIGENCE_HOST_COLUMNS = (
     "first_antigravity_at", "antigravity_available_at", "antigravity_grace_at", "antigravity_copy_state",
     "ingested_at", "sync_version",
 )
-
 
 INTELLIGENCE_BOT_TURN_COLUMNS = (
     "account",
