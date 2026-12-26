@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/query"
@@ -80,6 +81,8 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 	}
 }
 
+// searchOnce runs in a synctest bubble: time passes there only while the search
+// waits for something, so any at all means the writer held it up.
 func searchOnce(t *testing.T, svc *query.Service) query.SearchResponse {
 	t.Helper()
 	started := time.Now()
@@ -87,7 +90,7 @@ func searchOnce(t *testing.T, svc *query.Service) query.SearchResponse {
 	if resp.Error != "" || resp.TotalRows != 1 {
 		t.Fatalf("search = error %q, rows %d", resp.Error, resp.TotalRows)
 	}
-	if elapsed := time.Since(started); elapsed > time.Second {
+	if elapsed := time.Since(started); elapsed != 0 {
 		t.Fatalf("search took %s with the timing writer attached", elapsed)
 	}
 	return resp
@@ -95,56 +98,60 @@ func searchOnce(t *testing.T, svc *query.Service) query.SearchResponse {
 
 func TestAFailingTimingWriteNeverFailsTheSearchAndTheHeartbeatSaysWhy(t *testing.T) {
 	t.Parallel()
-	sink := &fakeTimingSink{insertErr: errors.New("permission denied for schema ops")}
-	writer := newSearchTimingWriter(sink, quietLogger())
-	writer.readHostFile = func(string) ([]byte, error) { return nil, errors.New("no /proc") }
-	writer.start(time.Hour)
-	defer writer.close()
-	svc := query.NewService(keywordRunner{}, query.Options{TimingRecorder: writer, Logger: quietLogger()})
+	synctest.Test(t, func(t *testing.T) {
+		sink := &fakeTimingSink{insertErr: errors.New("permission denied for schema ops")}
+		writer := newSearchTimingWriter(sink, quietLogger())
+		writer.readHostFile = func(string) ([]byte, error) { return nil, errors.New("no /proc") }
+		writer.start(time.Hour)
+		defer writer.close()
+		svc := query.NewService(keywordRunner{}, query.Options{TimingRecorder: writer, Logger: quietLogger()})
 
-	searchOnce(t, svc)
-	waitFor(t, "the startup heartbeat", func() bool { _, beats := sink.snapshot(); return len(beats) == 1 })
-	waitFor(t, "the queued write to be attempted", func() bool { return len(writer.queue) == 0 })
-	writer.close() // waits for the worker to finish the attempt it dequeued
-	writer.beat()
+		searchOnce(t, svc)
+		waitFor(t, "the startup heartbeat", func() bool { _, beats := sink.snapshot(); return len(beats) == 1 })
+		waitFor(t, "the queued write to be attempted", func() bool { return len(writer.queue) == 0 })
+		writer.close() // waits for the worker to finish the attempt it dequeued
+		writer.beat()
 
-	_, beats := sink.snapshot()
-	last := beats[len(beats)-1]
-	if last.Status != searchTimingStatusError || !strings.Contains(last.Error, "permission denied") {
-		t.Fatalf("heartbeat after a failed write = %+v", last)
-	}
-	// A beat that reported the error clears it: the next one is judged afresh.
-	writer.beat()
-	_, beats = sink.snapshot()
-	if got := beats[len(beats)-1]; got.Status != searchTimingStatusOK {
-		t.Fatalf("heartbeat after the error was reported = %+v", got)
-	}
+		_, beats := sink.snapshot()
+		last := beats[len(beats)-1]
+		if last.Status != searchTimingStatusError || !strings.Contains(last.Error, "permission denied") {
+			t.Fatalf("heartbeat after a failed write = %+v", last)
+		}
+		// A beat that reported the error clears it: the next one is judged afresh.
+		writer.beat()
+		_, beats = sink.snapshot()
+		if got := beats[len(beats)-1]; got.Status != searchTimingStatusOK {
+			t.Fatalf("heartbeat after the error was reported = %+v", got)
+		}
+	})
 }
 
 func TestABlockedTimingWriterNeverBlocksTheSearchAndCountsWhatItDropped(t *testing.T) {
 	t.Parallel()
-	sink := &fakeTimingSink{block: make(chan struct{})}
-	writer := newSearchTimingWriter(sink, quietLogger())
-	writer.readHostFile = func(string) ([]byte, error) { return nil, errors.New("no /proc") }
-	writer.start(time.Hour)
-	svc := query.NewService(keywordRunner{}, query.Options{TimingRecorder: writer, Logger: quietLogger()})
+	synctest.Test(t, func(t *testing.T) {
+		sink := &fakeTimingSink{block: make(chan struct{})}
+		writer := newSearchTimingWriter(sink, quietLogger())
+		writer.readHostFile = func(string) ([]byte, error) { return nil, errors.New("no /proc") }
+		writer.start(time.Hour)
+		svc := query.NewService(keywordRunner{}, query.Options{TimingRecorder: writer, Logger: quietLogger()})
 
-	// The worker holds one timing in a blocked insert; the queue takes
-	// searchTimingQueueSize more; everything past that is dropped, and no
-	// search waits for any of it.
-	for i := 0; i < searchTimingQueueSize+25; i++ {
-		searchOnce(t, svc)
-	}
-	waitFor(t, "drops to be counted", func() bool { return writer.dropped.Load() >= 24 })
-	close(sink.block)
-	writer.close()
+		// The worker holds one timing in a blocked insert; the queue takes
+		// searchTimingQueueSize more; everything past that is dropped, and no
+		// search waits for any of it.
+		for i := 0; i < searchTimingQueueSize+25; i++ {
+			searchOnce(t, svc)
+		}
+		waitFor(t, "drops to be counted", func() bool { return writer.dropped.Load() >= 24 })
+		close(sink.block)
+		writer.close()
 
-	writer.beat()
-	_, beats := sink.snapshot()
-	last := beats[len(beats)-1]
-	if last.Status != searchTimingStatusDropped || last.Dropped < 24 || !strings.Contains(last.Error, "dropped") {
-		t.Fatalf("heartbeat after an overflow = %+v", last)
-	}
+		writer.beat()
+		_, beats := sink.snapshot()
+		last := beats[len(beats)-1]
+		if last.Status != searchTimingStatusDropped || last.Dropped < 24 || !strings.Contains(last.Error, "dropped") {
+			t.Fatalf("heartbeat after an overflow = %+v", last)
+		}
+	})
 }
 
 func TestTheTimingWriterKeepsThePressureASlowSearchEndedUnder(t *testing.T) {
@@ -163,50 +170,54 @@ func TestTheTimingWriterKeepsThePressureASlowSearchEndedUnder(t *testing.T) {
 
 func TestTheTimingWriterStoresHostPressureAndAnIDWithEachSearch(t *testing.T) {
 	t.Parallel()
-	sink := &fakeTimingSink{}
-	writer := newSearchTimingWriter(sink, quietLogger())
-	writer.readHostFile = func(path string) ([]byte, error) {
-		if path == "/proc/pressure/io" {
-			return []byte("some avg10=30.00 avg60=0 avg300=0 total=1\nfull avg10=18.50 avg60=0 avg300=0 total=1\n"), nil
+	synctest.Test(t, func(t *testing.T) {
+		sink := &fakeTimingSink{}
+		writer := newSearchTimingWriter(sink, quietLogger())
+		writer.readHostFile = func(path string) ([]byte, error) {
+			if path == "/proc/pressure/io" {
+				return []byte("some avg10=30.00 avg60=0 avg300=0 total=1\nfull avg10=18.50 avg60=0 avg300=0 total=1\n"), nil
+			}
+			return nil, errors.New("unreadable")
 		}
-		return nil, errors.New("unreadable")
-	}
-	writer.start(time.Hour)
-	defer writer.close()
-	svc := query.NewService(keywordRunner{}, query.Options{TimingRecorder: writer, Logger: quietLogger()})
+		writer.start(time.Hour)
+		defer writer.close()
+		svc := query.NewService(keywordRunner{}, query.Options{TimingRecorder: writer, Logger: quietLogger()})
 
-	searchOnce(t, svc)
-	waitFor(t, "the write", func() bool { got, _ := sink.snapshot(); return len(got) == 1 })
-	got, _ := sink.snapshot()
-	if got[0].RequestID == "" || got[0].Mode != query.SearchModeKeyword || got[0].Hybrid {
-		t.Fatalf("stored timing = %+v", got[0])
-	}
-	sink.mu.Lock()
-	pressure := sink.pressures[0]
-	sink.mu.Unlock()
-	if pressure.IOFullAvg10 != 18.5 || pressure.CPUSomeAvg10 != -1 || pressure.Load1m != -1 {
-		t.Fatalf("stored pressure = %+v", pressure)
-	}
+		searchOnce(t, svc)
+		waitFor(t, "the write", func() bool { got, _ := sink.snapshot(); return len(got) == 1 })
+		got, _ := sink.snapshot()
+		if got[0].RequestID == "" || got[0].Mode != query.SearchModeKeyword || got[0].Hybrid {
+			t.Fatalf("stored timing = %+v", got[0])
+		}
+		sink.mu.Lock()
+		pressure := sink.pressures[0]
+		sink.mu.Unlock()
+		if pressure.IOFullAvg10 != 18.5 || pressure.CPUSomeAvg10 != -1 || pressure.Load1m != -1 {
+			t.Fatalf("stored pressure = %+v", pressure)
+		}
+	})
 }
 
 func TestSearchSurfaceMiddlewareTagsTheRecordedSearch(t *testing.T) {
 	t.Parallel()
-	for _, surface := range []string{"mcp", "api"} {
-		sink := &fakeTimingSink{}
-		writer := newSearchTimingWriter(sink, quietLogger())
-		writer.readHostFile = func(string) ([]byte, error) { return nil, errors.New("no /proc") }
-		writer.start(time.Hour)
-		svc := query.NewService(keywordRunner{}, query.Options{TimingRecorder: writer, Logger: quietLogger()})
-		handler := withSearchSurface(surface, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			svc.Search(r.Context(), query.SearchRequest{Query: "offer", Mode: query.SearchModeKeyword})
-		}))
-		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil))
-		waitFor(t, "the write", func() bool { got, _ := sink.snapshot(); return len(got) == 1 })
-		writer.close()
-		if got, _ := sink.snapshot(); got[0].Surface != surface {
-			t.Fatalf("surface = %q, want %q", got[0].Surface, surface)
+	synctest.Test(t, func(t *testing.T) {
+		for _, surface := range []string{"mcp", "api"} {
+			sink := &fakeTimingSink{}
+			writer := newSearchTimingWriter(sink, quietLogger())
+			writer.readHostFile = func(string) ([]byte, error) { return nil, errors.New("no /proc") }
+			writer.start(time.Hour)
+			svc := query.NewService(keywordRunner{}, query.Options{TimingRecorder: writer, Logger: quietLogger()})
+			handler := withSearchSurface(surface, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				svc.Search(r.Context(), query.SearchRequest{Query: "offer", Mode: query.SearchModeKeyword})
+			}))
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil))
+			waitFor(t, "the write", func() bool { got, _ := sink.snapshot(); return len(got) == 1 })
+			writer.close()
+			if got, _ := sink.snapshot(); got[0].Surface != surface {
+				t.Fatalf("surface = %q, want %q", got[0].Surface, surface)
+			}
 		}
-	}
+	})
 }
 
 // Driven by tests/test_search_request_timing_store.py against a
