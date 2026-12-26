@@ -32,6 +32,13 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from personal_data_warehouse.agent_email_audit import measure_agent_email
+from personal_data_warehouse.schema import SCREEN_SELF_AUDIT_COLUMNS
+
+#: What a channel counts. Each channel leaves the others' counts at zero.
+COUNT_COLUMNS = tuple(
+    column for column in SCREEN_SELF_AUDIT_COLUMNS
+    if column not in ("measured_at", "channel", "adapters", "window_start_at", "window_end_at", "collected_at")
+)
 
 #: Trailing window each run measures. Frames from the last ``SETTLE`` are left
 #: for the next run: their sends may not have synced yet.
@@ -245,6 +252,7 @@ def run_screen_self_audit(warehouse, *, now: datetime, force: bool = False) -> l
     rows.append(measure_agent_email(warehouse, params))
     written = [
         {
+            **dict.fromkeys(COUNT_COLUMNS, 0),
             **row,
             "measured_at": now,
             "window_start_at": params["window_start"],
