@@ -858,6 +858,55 @@ func TestAReviewGrantOutageIsTemporary(t *testing.T) {
 	}
 }
 
+// Every kind that can be edited, through the frame of a review sign-in: the
+// edit and the approval after it name the grant, and an edit of an older
+// version is refused as for anyone else.
+func TestEveryKindOfEditNamesTheReviewGrant(t *testing.T) {
+	kinds := map[string]mutations.Request{}
+	for _, kind := range []string{"slack", "text", "email"} {
+		kinds[kind] = messageRequest(kind, kind)
+	}
+	for _, kind := range formKinds() {
+		kinds[kind.name] = kind.request(kind.name)
+	}
+	fields := map[string]string{
+		"slack":      `{"text":"Second draft"}`,
+		"text":       `{"text":"Second draft"}`,
+		"email":      `{"message.subject":"Second subject"}`,
+		"print":      `{"copies":3}`,
+		"create":     `{"event.summary":"Example dinner"}`,
+		"all-day":    `{"event.location":"Room 3"}`,
+		"update":     `{"patch.summary":"Example lunch, moved again"}`,
+		"delete":     `{"send_updates":"none"}`,
+		"thermostat": `{"heat_setpoint":67}`,
+	}
+	for name, request := range kinds {
+		t.Run(name, func(t *testing.T) {
+			pdw := newReviewPDW(t, request)
+			tokens := reviewSignIn(t, pdw)
+			actor := " by app:inline:grant:" + pdw.onlyGrant().ID
+			status, _ := reviewStatus(t, pdw, tokens.Access, name)
+			path, signed := signedLink(t, status.InlineURL)
+			edit := with(signed, "payload", `{"fields":`+fields[name]+`}`, "expected_revision", "1")
+			if got := postForm(pdw, path+"/mutations/mut-1/edit", "null", edit); got.Code != http.StatusOK || pdw.store.get(name).Revision != 2 {
+				t.Fatalf("edit: %d %s", got.Code, got.Body)
+			}
+			if got := postForm(pdw, path+"/mutations/mut-1/edit", "null", edit); got.Code != http.StatusConflict || !strings.Contains(got.Body.String(), `"conflict":true`) {
+				t.Errorf("an edit of the version before: %d %s", got.Code, got.Body)
+			}
+			if want := []string{"edit " + name + actor}; !slices.Equal(*pdw.store.edits, want) {
+				t.Errorf("edits %v, want %v", *pdw.store.edits, want)
+			}
+			if got := postForm(pdw, path+"/approve", "null", with(signed, "expected_revision", "2")); got.Code != http.StatusOK {
+				t.Fatalf("approve: %d %s", got.Code, got.Body)
+			}
+			if want := []string{"approve " + name + actor}; !slices.Equal(pdw.store.decided(), want) {
+				t.Errorf("decided %v, want %v", pdw.store.decided(), want)
+			}
+		})
+	}
+}
+
 // A link carries the grant it was issued to: the holder cannot change it, and
 // it ends with the grant.
 func TestAReviewLinkBelongsToItsGrant(t *testing.T) {

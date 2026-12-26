@@ -635,7 +635,8 @@ malformed or mismatched value leaves it off and is one error line at start.
   it. Nothing is cached for these grants, so the next MCP request is a 401, the next refresh
   `invalid_grant`, and **a link already issued is refused too** (403), in every process. Changing the
   configured origin does not revoke a grant; revoke it as well. Nor does signing in again: each
-  sign-in is a grant of its own, and an earlier one lives until it ends or is revoked.
+  sign-in is a grant of its own, and an earlier one lives until it ends or is revoked. A signed
+  PDF address already issued inside an opened review frame stays readable until it expires by itself.
 - **When the grant store cannot answer,** `/mcp`, `/oauth/token` and the frame say 503
   (`temporarily_unavailable`) and use nothing up: the same code or refresh token works afterwards.
 - **Cross-origin:** `/mcp` and `/oauth/token` answer exactly the configured origin, its preflights

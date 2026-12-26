@@ -102,6 +102,33 @@ func TestAnEditIsStoredWithItsTrail(t *testing.T) {
 	}
 }
 
+// Who edited is stored as the review surface named them, on the request's trail
+// and the change's, down to the grant of a review sign-in.
+func TestAnEditIsStoredUnderItsActor(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	const actor = inlineReviewActor + ":grant:example"
+	request, _ := seedKind(t, store, CalendarCreateEventOperation, eventExample)
+	in := EditMutationInput{ExpectedRevision: request.Revision, Fields: map[string]any{"event.summary": "Example dinner"}}
+	if _, err := store.EditMutation(ctx, request.ID, request.Mutations[0].ID, in, actor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApproveRequestAt(ctx, request.ID, actor, request.Revision+1); err != nil {
+		t.Fatal(err)
+	}
+	var edited, change, approved string
+	if err := queryRowContext(ctx, store.db, `
+		SELECT (SELECT actor_id FROM @upstream_mutation_request_events WHERE request_id = $1 AND event_type = 'mutation_edited'),
+		       (SELECT actor_id FROM @upstream_mutation_events WHERE mutation_id = $2 AND event_type = 'edited'),
+		       (SELECT actor_id FROM @upstream_mutation_request_events WHERE request_id = $1 AND event_type = 'approved')
+	`, request.ID, request.Mutations[0].ID).Scan(&edited, &change, &approved); err != nil {
+		t.Fatal(err)
+	}
+	if edited != actor || change != actor || approved != actor {
+		t.Errorf("edited by %q and %q, approved by %q", edited, change, approved)
+	}
+}
+
 // Of two writes that both saw the same revision, one is taken.
 func TestTwoWritesOfOneRevisionCannotBothWin(t *testing.T) {
 	store := testStore(t)
