@@ -178,34 +178,34 @@ the split, `tests/test_ci_parts.py` its rules.
   for the 723 MB node/npm layer was after the Go build; `prefetch` fetches it beside that build.
   The scope changes weekly, so no apt or npm layer is older than a week.
 
-### Measured (GitHub, 2026-12-25)
+### Measured (GitHub, 2026-12-26)
 
-The last column is 8 green runs in a row with warm caches, as range and median: 3 before the Go
-packages were last weighed and 5 after. The column before it is the first 13 green runs of
-2026-12-24, and the two times from a run's creation are 8 later runs of that setup.
+Every figure is a range and a median, warm caches unless it says otherwise. "Before" is the 8
+pushes to `main` of 2026-12-25 and 26. "Now" is 5 green runs in a row of one commit on
+2026-12-26, slow ones included. The overall result is the end of `Contract suites`.
 
-| | one machine | 17 parts, 2026-12-24 | 17 parts and a waiting gate, 2026-12-25 |
+| | one machine | 17 parts, before | 17 parts and a waiting gate, now |
 |---|---:|---:|---:|
-| slowest `Test suite` step, warm caches | 263 s | 29-38 s | 47-60 s, median 56 s (the Go suite) |
-| the same, cold caches | 357-374 s | 138 s (a Go part) | not measured |
-| first part's start to last part's end, warm | 263 s | 41-99 s | 81-102 s, median 84 s |
-| first test to last test, warm (what C31 counts) | | | 61-86 s, median 64 s |
-| start to overall result, warm / cold | 343 s / 416-433 s | 78-140 s / 197 s | |
-| run's creation to overall result, warm | | 118-219 s, median 133 s | 94-113 s, median 98 s |
-| `agent-image`, warm | | 25-132 s, median 84 s | 18-41 s, median 33 s |
+| run's creation to overall result | | 114-169 s, median 130 s | 97-152 s, median 102 s |
+| `agent-image` | | 25-109 s, median 59 s | 23-59 s, median 34 s |
+| slowest `Test suite` step | 263 s | 56-103 s, median 59 s | 48-62 s, median 56 s |
+| first test step's start to last one's end (what C31 counts) | 263 s | 74-130 s, median 89 s | 62-115 s, median 67 s |
+| first part's start to last part's end | 263 s | 96-151 s, median 111 s | 84-135 s, median 90 s |
+| start to overall result, cold caches | 416-433 s | 197 s (2026-12-24) | not measured |
 
 **C31's target is 30 s and it is still not met, so C31 reads red.** Free machines cannot reach it:
-the Go suite alone needs 47-60 s on two of them (`internal/server` is one package of 38-51 s), and
-a part's own set-up takes 13 s at best before its first test. The machine GitHub hands out moves every figure by
-half. Single tests of 15-28 s (a repair over 7,000 rows, Codex retrying a broken gateway) mean
-that more splitting alone gains little. The contract check (C31) counts from the first part's
-first test to the last part's last one, because one part's time says nothing about the suite.
+the Go suite alone needs 48-62 s on two of them (`internal/server` is one package of 41-53 s), and
+a part's own set-up takes 13 s at best before its first test. The machine GitHub hands out moves
+every figure by half, and so does the wait for it: in the 152 s run `image` waited 61 s. Single tests of 15-28 s (a
+repair over 7,000 rows, Codex retrying a broken gateway) mean that more splitting alone gains
+little. The contract check (C31) counts from the first part's first test to the last part's last
+one, because one part's time says nothing about the suite.
 
-The `agent-image` figures flatter the change: those runs' `app/` was the one `main` had last saved
-layers for, so nothing of the CLI was compiled, and most of the earlier 8 runs had to compile it.
-With the CLI rebuilt on purpose, as after an edit to `app/`, three runs each gave 42, 42 and 60 s
-with the prefetch (96-118 s to the overall result) and 58, 59 and 113 s without it (113-185 s).
-When nothing is compiled the prefetch saves nothing.
+The `agent-image` figures flatter the change: the runs of "now" had an `app/` that `main` had
+saved layers for, so nothing of the CLI was compiled, and most of the runs before had to compile
+it. With the CLI rebuilt on purpose, as after an edit to `app/`, three runs each gave 42, 42 and
+60 s with the prefetch (96-118 s to the overall result) and 58, 59 and 113 s without it
+(113-185 s). When nothing is compiled the prefetch saves nothing.
 
 The parts are for GitHub. A full local run is still one machine's work, about 1,500 seconds of
 tests divided by the workers the host has room for: 191 s with 8 workers, 660 s with 3.
