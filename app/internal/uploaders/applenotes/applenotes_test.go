@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -82,23 +83,31 @@ func TestDecodeNoteBlobPrefersProtobufText(t *testing.T) {
 	}
 }
 
+// fakeClient keeps what it is given. The runner's workers upload side by side.
 type fakeClient struct {
+	mu          sync.Mutex
 	bodies      []string
 	attachments []ingestclient.AppleNotesAttachment
 	revisions   []map[string]any
 }
 
 func (f *fakeClient) UploadAppleNotesBody(html []byte, noteID, revisionID, modifiedAt string) (ingestclient.StoredObject, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.bodies = append(f.bodies, string(html))
 	return ingestclient.StoredObject{StorageKey: "body"}, nil
 }
 
 func (f *fakeClient) UploadAppleNotesAttachment(content []byte, a ingestclient.AppleNotesAttachment) (ingestclient.StoredObject, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.attachments = append(f.attachments, a)
 	return ingestclient.StoredObject{StorageKey: "attachment"}, nil
 }
 
 func (f *fakeClient) UploadAppleNotesRevision(payload map[string]any, noteID, revisionID, modifiedAt, sha string) (ingestclient.StoredObject, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.revisions = append(f.revisions, payload)
 	return ingestclient.StoredObject{StorageKey: "revision"}, nil
 }
