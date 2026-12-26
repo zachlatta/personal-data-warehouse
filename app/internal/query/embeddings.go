@@ -56,8 +56,8 @@ type EmbeddingsOptions struct {
 	APIKey string
 	// Model defaults to DefaultEmbeddingsModel.
 	Model string
-	// Dimensions defaults to DefaultEmbeddingsDimensions. The response vector
-	// must come back with exactly this many dimensions.
+	// Dimensions defaults to DefaultEmbeddingsDimensions. Wider vectors are
+	// truncated and normalized. Shorter vectors are rejected.
 	Dimensions int
 	// QueryPrefix is prepended to every text before embedding. Instruction-
 	// tuned retrieval models (Qwen3-Embedding) embed documents raw but expect
@@ -76,7 +76,7 @@ type EmbeddingsClient struct {
 	dimensions  int
 	queryPrefix string
 	httpClient  *http.Client
-	// hedgeDelay is embeddingsHedgeDelay; tests shorten it.
+	// hedgeDelay defaults to embeddingsHedgeDelay. Tests override it.
 	hedgeDelay time.Duration
 }
 
@@ -119,9 +119,9 @@ func (c *EmbeddingsClient) Model() string { return c.model }
 
 // Embed returns the single instructed query vector. It sends one request, and
 // at most one more: beside the first when that has not answered after
-// hedgeDelay, or in its place when it was refused with a 429 or 5xx before
-// then. The first good vector wins and the other request is canceled; when
-// both fail, the first failure is the error.
+// hedgeDelay, or as a retry after an earlier transport error, 429 or 5xx.
+// The first good vector wins and the other request is canceled. If both fail,
+// Embed returns the first failure it received.
 //
 // This replaces the old instructed/raw plus content-word fanout. Re-measured
 // on 2026-09-01 after the private benchmark grew to 73 live-agent-shaped cases
@@ -144,7 +144,7 @@ func (c *EmbeddingsClient) Embed(ctx context.Context, text string) ([]float64, e
 		err       error
 	}
 	// Canceling on return stops whichever request is still running. The
-	// channel holds both answers, so neither goroutine outlives its request.
+	// channel holds both answers, so a late sender can exit after Embed returns.
 	reqCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	answers := make(chan answer, 2)
@@ -196,7 +196,7 @@ func (e *embeddingsStatusError) Error() string {
 
 // embedOnce performs a single POST /embeddings round trip and returns the one
 // vector it asked for. retryable reports whether the failure is worth one more
-// attempt (rate limit or server error).
+// attempt (transport error, rate limit or server error).
 func (c *EmbeddingsClient) embedOnce(ctx context.Context, body []byte) (vector []float64, retryable bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/embeddings", bytes.NewReader(body))
 	if err != nil {

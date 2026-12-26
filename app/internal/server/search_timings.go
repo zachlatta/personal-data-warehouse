@@ -24,7 +24,8 @@ import (
 // contract check reads: on 2026-10-25 half of 1,165 real searches took over
 // two seconds while the weekly nine-probe benchmark read ok. Every search the
 // app answers now leaves one row in ops.search_request_timings: its duration,
-// leg timings and the host's pressure at that moment -- never the query text.
+// leg timings and the host's pressure when the writer takes the timing.
+// The row never includes query text.
 //
 // The write is best-effort and off the request path. Search hands the timing
 // to Record, which queues it without blocking and drops it when the queue is
@@ -137,8 +138,8 @@ func (w *searchTimingWriter) close() {
 }
 
 func (w *searchTimingWriter) write(timing query.SearchTiming) {
-	// Sampled as the worker takes the timing, a few milliseconds after the
-	// search: PSI avg10 is a ten-second average, so the lag does not move it.
+	// The slow-search log samples pressure at completion. This sample can
+	// differ if the ranked leg's counters or the write queue took seconds.
 	pressure := query.SampleHostPressure(w.readHostFile)
 	ctx, cancel := context.WithTimeout(context.Background(), w.writeTimeout)
 	defer cancel()

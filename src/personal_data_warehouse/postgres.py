@@ -27662,7 +27662,8 @@ UNMEASURED_SENTINEL_COLUMNS_BY_TABLE: dict[str, tuple[str, ...]] = {
         "load_1m",
         "cpu_count",
     ),
-    # A keyword or exact search has no legs; 0 ms would read as an instant leg.
+    # Keyword and exact searches time one leg each. Zero would make the
+    # other legs look instant and an unmeasured read look cached.
     "search_request_timings": (
         "embed_ms",
         "lexical_ms",

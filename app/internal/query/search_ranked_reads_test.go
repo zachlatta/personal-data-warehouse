@@ -110,6 +110,12 @@ func (r *countersRunner) QueryArgs(ctx context.Context, statement string, args [
 			row = map[string]any{"queryid": int64(-77), "calls": 11 + r.otherCalls, "blocks": int64(5400), "wait_ms": 500 + r.readWait}
 		}
 		r.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return RawResult{}, err
+		}
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > rankedCountersTimeout {
+			return RawResult{}, errors.New("counter read has no bounded deadline")
+		}
 		if r.readErr != nil {
 			return RawResult{}, r.readErr
 		}
@@ -217,6 +223,17 @@ func TestReadWaitIsUnmeasuredWhenPostgresDoesNotTimeReads(t *testing.T) {
 	svc.Search(context.Background(), SearchRequest{Query: "offer letter"})
 	if got := recorder.wait(t); got.LexicalBlocksRead != 4400 || got.LexicalReadWaitMillis != -1 {
 		t.Fatalf("ranked reads = %d, %d; want 4400 blocks and no wait", got.LexicalBlocksRead, got.LexicalReadWaitMillis)
+	}
+}
+
+// The HTTP request can end before the final counter read even starts.
+func TestRankedCountersHaveTheirOwnDeadlineAfterTheRequestEnds(t *testing.T) {
+	runner := newCountersRunner(0)
+	svc, _ := rankedReadsService(runner, &lockedBuffer{})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if svc.readRankedCounters(ctx, runner) == nil {
+		t.Fatal("counter read needs its own live, bounded context after request cancellation")
 	}
 }
 

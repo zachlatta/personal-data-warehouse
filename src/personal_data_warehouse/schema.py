@@ -3280,12 +3280,13 @@ UPLOADER_HEARTBEAT_HISTORY_COLUMNS = (
 
 # One row per search the app answered (app/internal/server/search_timings.go),
 # written in the background after the response: how long it took, which
-# retrieval leg was slowest, and how busy the host was at that moment. C6's
+# phase was slowest, and host pressure sampled by the writer. C6's
 # per-request evidence. Never the query text, the priority or source values, or
 # the error text -- only whether a scope was given. `client` is the
 # authenticated client label (pdw, web, search-benchmark), never a token.
-# Leg timings are -1 for a search that was not hybrid; pressure gauges are -1
-# when unreadable, because 0 reads as an idle host. Pruned after 30 days.
+# Keyword and exact searches time one leg each and store -1 for the rest.
+# Unreadable pressure gauges are -1 because 0 reads as an idle host.
+# Pruned after 30 days.
 SEARCH_REQUEST_TIMING_COLUMNS = (
     "occurred_at",
     "request_id",
@@ -3315,9 +3316,9 @@ SEARCH_REQUEST_TIMING_COLUMNS = (
     "error_sqlstate",
     # On a hybrid search over two seconds, what its ranked (lexical) leg read
     # from outside Postgres's cache, in 8 kB blocks, and its processes' summed
-    # wait for it, which can exceed lexical_ms. -1 is unmeasured, as every
-    # script (pdw run) search is
-    # (app/internal/query/search_ranked_reads.go).
+    # wait for it, which can exceed lexical_ms. Unmeasured values are -1,
+    # including both fields for every script search (pdw run).
+    # See app/internal/query/search_ranked_reads.go.
     "lexical_blocks_read",
     "lexical_read_wait_ms",
 )

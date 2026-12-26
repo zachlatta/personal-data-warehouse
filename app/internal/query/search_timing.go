@@ -58,9 +58,9 @@ type hybridTimings struct {
 }
 
 // slowestLeg names the longest of the embedding wait and the three legs. The
-// literal leg counts up to exactLegDeadline and no further: past that it runs
-// only because another leg had not answered yet, so it always outlasts a slow
-// one, and naming it would hide the leg the search was waiting for.
+// literal leg counts only up to exactLegDeadline. Its grace period starts
+// when the other legs answer, so a cut can make it look slower than the leg
+// the search waited for.
 func (t hybridTimings) slowestLeg() string {
 	leg, longest := "lexical", t.Lexical
 	for _, other := range []struct {

@@ -302,14 +302,16 @@ nothing: the 50 rows it scores are the 50 it returns. Lowering the depth or scop
 `since` is the lever an agent has today.
 
 **Fusion weights are conditional on query shape, and they were measured offline.**
+The current rule triples the weight of the first two BM25 hits for term bags and
+identifiers. The measurements below describe the earlier four-vector experiment.
 `scripts/search_fusion_lab.py collect` gathers each hybrid leg's raw evidence once per
-labeled query (the same SQL helpers the app calls, the same four query embeddings) and
+labeled query (the same SQL helpers and single instructed vector the app uses) and
 `score` re-fuses it under a weight grid in seconds, so a fusion change is measured before
 it is written into `search_hybrid_fuse`. Measured 2026-08-26 on 67 scored queries: four
 ANN legs return hundreds of candidates each, and at the old 1.5 semantic weight semantic
 ranks 1-16 outvoted a correct BM25 #1 on every term bag (keyword alone hit@1 7/20, hybrid
-2/20). Now semantic weight 1.0, literal 3.0, and for a query that is NOT sentence-shaped
-(the app's own function-word test, repeated in SQL) the BM25 head, ranks 1-5, counts
+2/20). The experiment set semantic weight to 1.0 and literal to 3.0. For queries that
+were not sentence-shaped (the function-word test in SQL), BM25 ranks 1-5 counted
 double: MRR 0.339 -> 0.394, hit@1 15 -> 20, hit@10 40 -> 44, found@50 unchanged at 51.
 Flat lexical 2.0 / semantic 0.5 scored MRR 0.400 but lost seven found@50 -- a head
 bonus, not a flat weight, is what keeps semantic recall. Re-run the lab before touching
@@ -365,7 +367,7 @@ search path. Natural-language questions at 0.29 remain a retrieval-side problem 
 will always sometimes pass a user's question through — and are not fixed by guidance.
 
 - The app's `search` tool — hybrid retrieval over **three** legs fused by reciprocal rank:
-  BM25, pgvector ANN (one leg per query representation, see below), and — for a query of
+  BM25, pgvector ANN over one query vector, and — for a query of
   at most `SEARCH_HYBRID_EXACT_MAX_WORDS` words — literal substring. The literal leg is
   what makes identifier-shaped questions work ("admin/api-keys", a Drive file id, a
   person's name), where BM25 tokenization and embeddings both fail: adding it took the
@@ -467,23 +469,14 @@ over 0.6B off the 2026 MTEB standings (multilingual 69.45 vs 64.33; the 8B leade
 not fit 12 GB) — the family tops open self-hosted models and the GPU is otherwise idle.
 Queries (the app's Go client only, never the Python document indexer) are wrapped in the
 instruction prefix from `SEARCH_EMBEDDINGS_QUERY_PREFIX`, per Qwen3-Embedding's
-instruction-asymmetric training. The app embeds the instructed **and** raw query in one
-batched request; sentence-shaped queries also get instructed and raw deterministic
-content-word forms in that request. BM25 and literal legs overlap with query embedding as soon as the helper probe confirms
-hybrid is installed, and the ANN leg launches as soon as the vector returns (preserving
-`exactLegGrace` until both lexical and semantic answer); `timeline.search_hybrid_fuse`
-then combines their compact evidence, and `timeline.search_hybrid` is the compatible
-direct-SQL wrapper over the same helpers. Separate legs, not a blend: the instructed and raw forms land in different
-neighbourhoods and each retrieves answers the other misses, so averaging them into one vector
-averages the difference away — measured on the labeled benchmark, blending scored MRR 0.234
-where two legs scored 0.300. The content-word forms raised the expanded live-agent benchmark
-from MRR 0.305 to 0.321 and hit@1 from 7 to 8 without reducing hit@5, hit@10, or found@50. Their
-ANN legs deliberately use only `max(200, 2 * max_results)` candidates; repeating the original
-vectors' 1,000-row floor made warm searches slower, while the 200-row floor preserved every
-headline quality metric. In an in-container pooled A/B over eight queries twice, the parallel
-path kept median latency flat (1.108s → 1.102s) while cutting mean 2.10s → 1.25s, p90
-3.79s → 1.82s, and max 6.40s → 3.01s. The instruction
-*text* matters as much as its presence (0.240 vs 0.300 for two wordings of the same task),
+instruction-asymmetric training. The app requests **one instructed vector**, even for a
+sentence. The single vector beat the earlier mix of raw and instructed forms on the
+expanded benchmark (see `EmbeddingsClient.Embed`). BM25 and literal retrieval overlap
+with embedding once the helper probe confirms hybrid is installed. The ANN leg starts
+when the vector arrives. `timeline.search_hybrid_fuse` combines the legs' evidence, and
+`timeline.search_hybrid` is the direct-SQL wrapper over the same helpers.
+
+The wording of the instruction affects retrieval quality,
 so re-measure with `search_benchmark` before changing it. Write the instruction's newline as
 the two characters `\n`, which the app decodes: Coolify truncates an environment value at a
 real newline, and production silently ran with the instruction's second half missing. `SEARCH_EMBEDDINGS_QUERY_RAW_WEIGHT`
@@ -491,19 +484,21 @@ is removed; the app logs a warning if it is still set. None of this changes docu
 embeddings. Find and inspect the live Coolify-managed container with
 `ssh mew 'docker ps --filter label=coolify.resourceName=personal-data-warehouse-embeddings'`;
 deploy changes through Coolify rather than running a replacement container by hand.
-**The server answers in arrival order, so the indexer decides how long a search can wait.**
-A query needs a few milliseconds of GPU, but it cannot overtake the document request ahead of
-it. For a late query embedding, read `queue_time` beside `inference_time` in the server's own
-log line first. The indexer therefore sends one request at a time, of at most
-`EMBED_BATCH_SIZE` texts **and** `EMBED_REQUEST_MAX_CHARS` characters (the longest single
-chunk). The app also sends a second request when the first has not answered after
-`embeddingsHedgeDelay` (250 ms), uses the first good vector and cancels the other. That covers
-a lost request or a dead connection; behind a busy queue the second only queues behind the
-first. It is the search's one retry too, so a search never sends more than two. The
-compose definition pins `--auto-truncate` (required: the model's
-32k context exceeds TEI's default batch limit) **and `--max-client-batch-size 256`**
-(the indexer posts 128-text batches; TEI's default cap of 32 makes them 413 —
-this exact omission broke a relaunch once already).
+
+**The embedding server answers in arrival order.** For a late query embedding, read
+`queue_time` beside `inference_time` in the server log. The indexer sends one request at
+a time with at most 32 texts (`EMBED_BATCH_SIZE`) and 6,000 characters in total
+(`EMBED_REQUEST_MAX_CHARS`). A single oversized text goes alone to keep its vector intact.
+
+If the first request is still pending after `embeddingsHedgeDelay` (250 ms), the app
+sends the same input again, uses the first valid vector and cancels the other request.
+This helps with a lost request or a dead connection. Both requests still queue behind
+earlier work. An early transport error, HTTP 429 or 5xx uses the same retry after a
+500 ms pause. The app sends at most two requests per search.
+
+The compose definition pins `--auto-truncate` because the model's 32k context exceeds
+TEI's batch limit. Its `--max-client-batch-size 256` sets the server's ceiling. The
+default of 32 rejected the indexer's former 128-text batches with HTTP 413.
 Wider-than-512 vectors are MRL-truncated + renormalized client-side on both the Python
 and Go sides, so the server honoring the `dimensions` parameter is optional. pgvector
 ships in the warehouse postgres image; a host that predates it degrades (no embedding
@@ -585,27 +580,32 @@ Since 2026-10-27 each row also carries `degraded_legs`: the legs the fused answe
 without (`exact` when the literal leg was cut, or any leg that hit the statement timeout),
 empty when all three answered; the log lines carry the same field.
 
-`slowest_leg` is the longest of `embed`, `lexical`, `exact` and `semantic`. The literal leg
-counts only up to `exactLegDeadline`: past that it runs only while another leg has not
-answered, so it always outlasts a slow one, and naming it hid the leg the search waited for.
-Rows written before this rule never say `embed` and can say `exact` for such a search; the
-leg times themselves have not changed meaning.
+For hybrid searches, `slowest_leg` names the longest of `embed`, `lexical`, `exact` and
+`semantic`. Only this comparison caps the literal leg at `exactLegDeadline`. Its grace
+period starts when the other legs answer, so a cut can make it appear to be the slowest.
+Older rows never say `embed` and can say `exact` in that case. The stored durations still
+include the full elapsed time.
 
-`lexical_blocks_read` and `lexical_read_wait_ms` say how much of a slow search's ranked leg
-was reading from outside `shared_buffers`: 8 kB blocks, and the wait for them summed over the
-leg's parallel processes, so it can exceed `lexical_ms`. A block found in the operating
-system's cache counts as read with almost no wait, so the wait is the disk evidence. It is in
-whole milliseconds, rounded down: 0 beside blocks is a real reading, and -1 beside blocks means
-`track_io_timing` is off. They are
-the difference in the leg's own `pg_stat_statements` row, which moves only when its statement
-ends: the first reading starts when the search passes two seconds and the second runs behind
-the answer (`app/internal/query/search_ranked_reads.go`). A search under two seconds asks
-nothing. -1 is unmeasured: a leg that ended before the first reading came back, failed, or
-overlapped another search's ranked leg, a keyword or exact search, or a host without the
-extension. **A search made by a script (`pdw run`, the `run` tool) is never measured and asks
-nothing:** the script runner wraps the leg in a statement of its own, so the row read here
-would hold only other searches' reads. Its leg times are recorded as usual. Only numbers are read, never a statement's values. The table is not readable by the
-query role; read the `slow search` log line, or the table as superuser.
+`lexical_blocks_read` counts 8 kB blocks read from outside `shared_buffers` by the ranked
+leg. `lexical_read_wait_ms` sums read time across its parallel processes, so it can exceed
+`lexical_ms`. The operating system may have cached those blocks. A positive wait under
+one millisecond rounds down to 0. Blocks with no recorded wait give -1 for the wait,
+as when `track_io_timing` is off.
+
+The app reads the ranked statement's counters in `pg_stat_statements` when a hybrid
+search reaches two seconds with the leg still running. The statement updates its row
+when it ends. A second read then runs asynchronously (`app/internal/query/search_ranked_reads.go`).
+The app records the difference only if the first read returned before the leg ended
+and the call count rose by exactly one. Unmeasured values are -1, including when a read
+fails, the extension is unavailable or multiple calls finish between readings.
+Fast searches and keyword and exact modes issue no counter queries. **Script searches
+(`pdw run`, the `run` tool) also skip the counters** because the script runner wraps the
+leg in a different statement. Their leg times are recorded as usual.
+
+The `slow search` line samples host pressure at search completion. Both that line and
+the timing row wait for any pending counter reads. The writer samples pressure when
+it takes the row from the queue, so the two samples can differ by seconds. The query
+role cannot read the timing table. Use the log line or read the table as superuser.
 
 **Real traffic and probes both count.** `marts_ops.search_request_latency` always returns
 one row per `rolling_24h` and `rolling_7d` window, excluding clients `search-benchmark`
