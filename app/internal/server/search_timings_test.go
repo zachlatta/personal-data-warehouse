@@ -147,6 +147,20 @@ func TestABlockedTimingWriterNeverBlocksTheSearchAndCountsWhatItDropped(t *testi
 	}
 }
 
+func TestTheTimingWriterKeepsThePressureASlowSearchEndedUnder(t *testing.T) {
+	sink := &fakeTimingSink{}
+	writer := newSearchTimingWriter(sink, slog.New(slog.DiscardHandler))
+	writer.readHostFile = func(string) ([]byte, error) {
+		t.Error("the writer sampled again")
+		return nil, errors.New("no")
+	}
+	ended := query.HostPressure{IOFullAvg10: 2.25, CPUSomeAvg10: 1.5, Load1m: 3.7, CPUCount: 28}
+	writer.write(query.SearchTiming{RequestID: "r", Pressure: &ended})
+	if len(sink.pressures) != 1 || sink.pressures[0] != ended {
+		t.Fatalf("stored pressures = %+v, want %+v", sink.pressures, ended)
+	}
+}
+
 func TestTheTimingWriterStoresHostPressureAndAnIDWithEachSearch(t *testing.T) {
 	t.Parallel()
 	sink := &fakeTimingSink{}

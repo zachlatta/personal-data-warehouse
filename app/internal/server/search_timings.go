@@ -138,9 +138,14 @@ func (w *searchTimingWriter) close() {
 }
 
 func (w *searchTimingWriter) write(timing query.SearchTiming) {
-	// The slow-search log samples pressure at completion. This sample can
-	// differ if the ranked leg's counters or the write queue took seconds.
-	pressure := query.SampleHostPressure(w.readHostFile)
+	// A slow search brings the pressure it ended under: its counters, or this
+	// queue, can take seconds. A normal one is sampled here, off its own path.
+	var pressure query.HostPressure
+	if timing.Pressure != nil {
+		pressure = *timing.Pressure
+	} else {
+		pressure = query.SampleHostPressure(w.readHostFile)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), w.writeTimeout)
 	defer cancel()
 	if err := w.sink.insert(ctx, timing, pressure); err != nil {

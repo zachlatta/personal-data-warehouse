@@ -3316,8 +3316,10 @@ SEARCH_REQUEST_TIMING_COLUMNS = (
     "error_sqlstate",
     # On a hybrid search over two seconds, what its ranked (lexical) leg read
     # from outside Postgres's cache, in 8 kB blocks, and its processes' summed
-    # wait for it, which can exceed lexical_ms. Unmeasured values are -1,
-    # including both fields for every script search (pdw run).
+    # wait for it, which can exceed lexical_ms. The wait is rounded down to whole
+    # milliseconds: 0 beside blocks is a measured wait under 1 ms, not proof the
+    # OS had them cached. Unmeasured or ambiguous values are -1, including both
+    # fields for every script search (pdw run).
     # See app/internal/query/search_ranked_reads.go.
     "lexical_blocks_read",
     "lexical_read_wait_ms",

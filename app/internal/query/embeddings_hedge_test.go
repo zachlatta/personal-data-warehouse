@@ -2,7 +2,10 @@ package query
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -237,4 +240,49 @@ func TestHybridSearchWithALateEmbeddingAnswer(t *testing.T) {
 			t.Fatalf("search = mode %q, fallback %q, error %q", resp.Mode, resp.FallbackReason, resp.Error)
 		}
 	})
+}
+
+// The hedge must change when the vector arrives and nothing else: the same
+// statements with the same arguments, so the same hits in the same order.
+func TestTheHedgeChangesNoHitAndNoOrder(t *testing.T) {
+	const vector = `[0.123456789012,-0.987654321098]`
+	hits := RawResult{Columns: []string{"ref", "score"}, Rows: []map[string]any{
+		{"ref": "gmail_email:a|m2", "score": -0.031}, {"ref": "gmail_email:a|m9", "score": -0.030}, {"ref": "slack_message:c|1", "score": -0.030},
+	}}
+	search := func(embedder Embedder) (map[string]string, string) {
+		runner := &fakeSearchRunner{
+			fakeRunner: fakeRunner{results: hybridProbeResult(true)},
+			argsResults: map[string]RawResult{
+				searchHybridLexicalSQL: searchRefRows("gmail_email:a|m2", "gmail_email:a|m9"), searchHybridSemanticSQL: semanticHits(),
+				searchHybridExactSQL: searchRefRows("slack_message:c|1"), searchHybridFuseSQL: hits,
+			},
+		}
+		resp := NewService(runner, Options{SearchEmbedder: embedder}).Search(context.Background(), SearchRequest{Query: "offer letter"})
+		if resp.Error != "" || resp.Mode != SearchModeHybrid {
+			t.Fatalf("search = mode %q, error %q", resp.Mode, resp.Error)
+		}
+		sent := map[string]string{}
+		for i, statement := range runner.statements {
+			sent[statement] = fmt.Sprint(runner.args[i])
+		}
+		return sent, fmt.Sprint(resp.Rows)
+	}
+	var parsed []float64
+	if err := json.Unmarshal([]byte(vector), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	wantSent, wantRows := search(&fakeEmbedder{model: DefaultEmbeddingsModel, vector: parsed})
+
+	one := newHedgeServer(t, answerVector(vector))
+	var late *hedgeServer
+	late = newHedgeServer(t, func(w http.ResponseWriter, r *http.Request) { late.hang(w, r) }, answerVector(vector))
+	for name, client := range map[string]*EmbeddingsClient{"one request": one.client(time.Minute), "second request": late.client(10 * time.Millisecond)} {
+		sent, rows := search(client)
+		if !maps.Equal(sent, wantSent) {
+			t.Errorf("%s: sent %v, want %v", name, sent, wantSent)
+		}
+		if rows != wantRows {
+			t.Errorf("%s: rows %s, want %s", name, rows, wantRows)
+		}
+	}
 }

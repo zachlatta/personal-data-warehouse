@@ -588,23 +588,28 @@ include the full elapsed time.
 
 `lexical_blocks_read` counts 8 kB blocks read from outside `shared_buffers` by the ranked
 leg. `lexical_read_wait_ms` sums read time across its parallel processes, so it can exceed
-`lexical_ms`. The operating system may have cached those blocks. A positive wait under
-one millisecond rounds down to 0. Blocks with no recorded wait give -1 for the wait,
-as when `track_io_timing` is off.
+`lexical_ms`. The wait is in whole milliseconds, rounded down, so 0 beside blocks is a
+measured wait under 1 ms. That fits pages the operating system had cached, or a few fast
+reads, and proves neither. Blocks with no recorded wait give -1 for the wait, as when
+`track_io_timing` is off.
 
 The app reads the ranked statement's counters in `pg_stat_statements` when a hybrid
 search reaches two seconds with the leg still running. The statement updates its row
 when it ends. A second read then runs asynchronously (`app/internal/query/search_ranked_reads.go`).
-The app records the difference only if the first read returned before the leg ended
-and the call count rose by exactly one. Unmeasured values are -1, including when a read
-fails, the extension is unavailable or multiple calls finish between readings.
+Both reads look only at the executing role's row in this database. The app records the
+difference only if the first read returned before the leg ended, both reads saw the same
+`queryid` and `stats_since`, the call count rose by exactly one, and neither blocks nor
+wait went down. Anything else is ambiguous and stored as -1, as are a failed read, a
+missing extension and a statement text that has more than one row (possible after
+`timeline.search_text` is dropped and recreated, until the old row is evicted or the
+counters are reset).
 Fast searches and keyword and exact modes issue no counter queries. **Script searches
 (`pdw run`, the `run` tool) also skip the counters** because the script runner wraps the
 leg in a different statement. Their leg times are recorded as usual.
 
-The `slow search` line samples host pressure at search completion. Both that line and
-the timing row wait for any pending counter reads. The writer samples pressure when
-it takes the row from the queue, so the two samples can differ by seconds. The query
+A search over two seconds samples host pressure once, when it ends, before any wait for
+the counters. The `slow search` line and the timing row both carry that sample, however
+late they are written. The writer samples for a faster search, off its path. The query
 role cannot read the timing table. Use the log line or read the table as superuser.
 
 **Real traffic and probes both count.** `marts_ops.search_request_latency` always returns

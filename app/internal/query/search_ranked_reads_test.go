@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -79,8 +80,14 @@ type countersRunner struct {
 	readWait   float64
 	readErr    error
 	readDelay  time.Duration
-	byText     int
-	byID       int
+	// holdAfter keeps the second reading waiting until it is closed.
+	holdAfter chan struct{}
+	// changeAfter edits the row the second reading sees; twoRows adds another
+	// statement with the same text.
+	changeAfter func(map[string]any)
+	twoRows     bool
+	byText      int
+	byID        int
 }
 
 func newCountersRunner(lexical time.Duration) *countersRunner {
@@ -105,9 +112,16 @@ func (r *countersRunner) QueryArgs(ctx context.Context, statement string, args [
 		} else {
 			r.byID++
 		}
-		row := map[string]any{"queryid": int64(-77), "calls": int64(10), "blocks": int64(1000), "wait_ms": 500.0}
+		row := map[string]any{"queryid": int64(-77), "stats_since": "2020-01-01T00:00:00Z", "calls": int64(10), "blocks": int64(1000), "wait_ms": 500.0}
 		if r.legEnded {
-			row = map[string]any{"queryid": int64(-77), "calls": 11 + r.otherCalls, "blocks": int64(5400), "wait_ms": 500 + r.readWait}
+			row["calls"], row["blocks"], row["wait_ms"] = 11+r.otherCalls, int64(5400), 500+r.readWait
+			if r.changeAfter != nil {
+				r.changeAfter(row)
+			}
+		}
+		rows := []map[string]any{row}
+		if r.twoRows {
+			rows = append(rows, map[string]any{"queryid": int64(-78), "stats_since": "2020-01-02T00:00:00Z", "calls": int64(3), "blocks": int64(9), "wait_ms": 1.0})
 		}
 		r.mu.Unlock()
 		if err := ctx.Err(); err != nil {
@@ -120,7 +134,10 @@ func (r *countersRunner) QueryArgs(ctx context.Context, statement string, args [
 			return RawResult{}, r.readErr
 		}
 		time.Sleep(r.readDelay)
-		return RawResult{Rows: []map[string]any{row}}, nil
+		if r.holdAfter != nil && row["calls"] != int64(10) {
+			<-r.holdAfter
+		}
+		return RawResult{Rows: rows}, nil
 	}
 	raw, err := r.fakeSearchRunner.QueryArgs(ctx, statement, args, maxRows)
 	if statement == searchHybridLexicalSQL {
@@ -262,8 +279,8 @@ func TestAHostWithoutTheCountersIsAskedOnce(t *testing.T) {
 	}
 }
 
-// The wait is stored in whole milliseconds, rounded down: 0 beside blocks says
-// they came from the operating system's cache, which is not "unmeasured".
+// The wait is stored in whole milliseconds, rounded down: 0 beside blocks is a
+// measured wait under 1 ms, which is not "unmeasured".
 func TestAReadWaitUnderAMillisecondIsMeasured(t *testing.T) {
 	runner := newCountersRunner(80 * time.Millisecond)
 	runner.readWait = 0.5
@@ -317,5 +334,124 @@ func TestASlowScriptSearchReadsNoCounters(t *testing.T) {
 	}
 	if byText, byID := counters.reads(); byText+byID != 0 {
 		t.Fatalf("a script search read the counters %d times", byText+byID)
+	}
+}
+
+// Every way the two readings can fail to be one execution of one statement
+// must read as unmeasured, never as a number.
+func TestAnAmbiguousReadingIsUnmeasured(t *testing.T) {
+	for name, change := range map[string]func(*countersRunner){
+		"another statement id": func(r *countersRunner) { r.changeAfter = func(row map[string]any) { row["queryid"] = int64(-99) } },
+		"no statement id":      func(r *countersRunner) { r.changeAfter = func(row map[string]any) { row["queryid"] = int64(0) } },
+		"counters were reset": func(r *countersRunner) {
+			r.changeAfter = func(row map[string]any) { row["stats_since"] = "2020-01-03T00:00:00Z" }
+		},
+		"no reset time":         func(r *countersRunner) { r.changeAfter = func(row map[string]any) { row["stats_since"] = nil } },
+		"blocks went down":      func(r *countersRunner) { r.changeAfter = func(row map[string]any) { row["blocks"] = int64(999) } },
+		"read wait went down":   func(r *countersRunner) { r.changeAfter = func(row map[string]any) { row["wait_ms"] = 499.0 } },
+		"calls went down":       func(r *countersRunner) { r.otherCalls = -2 },
+		"no completion":         func(r *countersRunner) { r.otherCalls = -1 },
+		"two completions":       func(r *countersRunner) { r.otherCalls = 1 },
+		"three completions":     func(r *countersRunner) { r.otherCalls = 2 },
+		"two rows for the text": func(r *countersRunner) { r.twoRows = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			runner := newCountersRunner(80 * time.Millisecond)
+			change(runner)
+			svc, recorder := rankedReadsService(runner, &lockedBuffer{})
+			svc.Search(context.Background(), SearchRequest{Query: "offer letter"})
+			if got := recorder.wait(t); got.LexicalBlocksRead != -1 || got.LexicalReadWaitMillis != -1 {
+				t.Fatalf("ranked reads = %d, %d; want unmeasured", got.LexicalBlocksRead, got.LexicalReadWaitMillis)
+			}
+			if id := svc.rankedStatementID.Load(); runner.twoRows && id != 0 {
+				t.Fatalf("kept statement id %d from an ambiguous text", id)
+			}
+		})
+	}
+}
+
+// Another role's statement can share the text and the id.
+func TestBothCounterReadingsAreScopedToTheExecutingRole(t *testing.T) {
+	for _, statement := range []string{rankedCountersByTextSQL, rankedCountersByIDSQL} {
+		for _, want := range []string{
+			"userid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)",
+			"dbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())",
+			"toplevel", "queryid", "stats_since",
+		} {
+			if !strings.Contains(statement, want) {
+				t.Errorf("statement lacks %q: %s", want, statement)
+			}
+		}
+	}
+}
+
+// pressureGauge is a /proc whose I/O pressure a test can change.
+type pressureGauge struct{ ioFull atomic.Value }
+
+func (g *pressureGauge) read(path string) ([]byte, error) {
+	switch path {
+	case "/proc/pressure/io":
+		return []byte("some avg10=0.00 avg60=0 avg300=0 total=1\nfull avg10=" + g.ioFull.Load().(string) + " avg60=0 avg300=0 total=1\n"), nil
+	case "/proc/pressure/cpu":
+		return []byte("some avg10=1.50 avg60=0 avg300=0 total=1\n"), nil
+	case "/proc/loadavg":
+		return []byte("3.70 2.55 1.99 2/900 1234\n"), nil
+	}
+	return nil, errors.New("unexpected " + path)
+}
+
+// The counters can come back seconds after the answer. The pressure that
+// judges the search is the one it ended under, in the row and the log alike.
+func TestASlowSearchKeepsThePressureItEndedUnder(t *testing.T) {
+	for name, fuseErr := range map[string]error{"answered": nil, "failed": errors.New("connection reset")} {
+		t.Run(name, func(t *testing.T) {
+			runner, logs, gauge := newCountersRunner(80*time.Millisecond), &lockedBuffer{}, &pressureGauge{}
+			runner.holdAfter = make(chan struct{})
+			runner.argsErrs = map[string]error{searchHybridFuseSQL: fuseErr}
+			gauge.ioFull.Store("2.25")
+			svc, recorder := rankedReadsService(runner, logs)
+			svc.readHostFile = gauge.read
+
+			svc.Search(context.Background(), SearchRequest{Query: "offer letter"})
+			gauge.ioFull.Store("88.00")
+			select {
+			case <-recorder.got:
+				t.Fatal("the timing was recorded before the delayed counters came back")
+			default:
+			}
+			close(runner.holdAfter)
+			got := recorder.wait(t)
+			if got.LexicalBlocksRead != 4400 {
+				t.Fatalf("blocks = %d, want 4400", got.LexicalBlocksRead)
+			}
+			if got.Pressure == nil || got.Pressure.IOFullAvg10 != 2.25 || got.Pressure.CPUSomeAvg10 != 1.5 || got.Pressure.Load1m != 3.7 {
+				t.Fatalf("stored pressure = %+v, want the sample taken when the search ended", got.Pressure)
+			}
+			if fuseErr != nil {
+				return
+			}
+			for deadline := time.Now().Add(5 * time.Second); !strings.Contains(logs.String(), `msg="slow search"`); time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("no slow-search line in:\n%s", logs.String())
+				}
+			}
+			if out := logs.String(); !strings.Contains(out, "io_full_avg10=2.25") || strings.Contains(out, "io_full_avg10=88") {
+				t.Fatalf("the slow-search line does not carry the same sample:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestANormalSearchLeavesPressureToItsRecorder(t *testing.T) {
+	runner := newCountersRunner(0)
+	svc, recorder := rankedReadsService(runner, &lockedBuffer{})
+	svc.slowSearchThreshold = time.Minute
+	svc.readHostFile = func(string) ([]byte, error) {
+		t.Error("a normal search read the host's pressure on its own path")
+		return nil, errors.New("no")
+	}
+	svc.Search(context.Background(), SearchRequest{Query: "offer letter"})
+	if got := recorder.wait(t); got.Pressure != nil {
+		t.Fatalf("pressure = %+v, want none", got.Pressure)
 	}
 }

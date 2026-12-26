@@ -18,10 +18,14 @@ import (
 // Reading them by statement text makes the server load the text of every
 // statement it tracks, about twenty times the cost of reading them by id. The
 // first reading finds the id and the rest use it.
+//
+// A row belongs to one role, database, id and level. Both lookups name all but
+// the id, so another role's searches never count, and LIMIT 2 lets a text that
+// has two ids show itself: which one ran is then unknowable.
 const (
-	rankedCountersColumns = "SELECT queryid, calls, shared_blks_read AS blocks, shared_blk_read_time AS wait_ms "
+	rankedCountersColumns = "SELECT queryid, stats_since, calls, shared_blks_read AS blocks, shared_blk_read_time AS wait_ms "
 	rankedCountersScope   = " AND toplevel AND dbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()) " +
-		"ORDER BY stats_since DESC LIMIT 1"
+		"AND userid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user) LIMIT 2"
 	rankedCountersByTextSQL = rankedCountersColumns + "FROM public.pg_stat_statements(true) WHERE query = $1" + rankedCountersScope
 	rankedCountersByIDSQL   = rankedCountersColumns + "FROM public.pg_stat_statements(false) WHERE queryid = $1" + rankedCountersScope
 )
@@ -36,17 +40,33 @@ const rankedCountersTimeout = 2 * time.Second
 type rankedReads struct {
 	Blocks int64
 	// WaitMillis adds up every process of the leg, so it can exceed the leg's
-	// own time. Whole milliseconds, rounded down: 0 beside blocks means the
-	// operating system had them cached.
+	// own time. Whole milliseconds, rounded down: 0 beside blocks is a measured
+	// wait under 1 ms, which fits pages the operating system had cached but
+	// does not prove it. -1 beside blocks means no wait was counted at all,
+	// as when track_io_timing is off.
 	WaitMillis int64
 }
 
 var unmeasuredReads = rankedReads{Blocks: -1, WaitMillis: -1}
 
 type rankedCounters struct {
+	queryID       int64
+	statsSince    string
 	calls, blocks int64
 	waitMillis    float64
 	readAt        time.Time
+}
+
+// oneExecution says whether the counters moved from before to after by exactly
+// one finished statement. Anything else (another id, a reset in between, a
+// counter that went down, no completion or several) is not this search's.
+func (after rankedCounters) oneExecution(before rankedCounters) bool {
+	return after.sameStatement(before) && after.calls-before.calls == 1 &&
+		after.blocks >= before.blocks && after.waitMillis >= before.waitMillis
+}
+
+func (after rankedCounters) sameStatement(before rankedCounters) bool {
+	return after.queryID == before.queryID && after.statsSince == before.statsSince
 }
 
 // rankedReadsProbe measures one ranked leg. It does nothing until the search
@@ -94,10 +114,13 @@ func (s *Service) finishRankedReads(ctx context.Context, runner ArgsRunner, prob
 		if after == nil {
 			return
 		}
-		if after.calls != before.calls+1 {
-			// Another search's ranked leg ended in between, or the statement
-			// has a new id since its function was recreated.
-			s.rankedStatementID.Store(0)
+		if !after.oneExecution(*before) {
+			// A row that did not move is no longer the statement searches run:
+			// it gets a new id when its function is recreated. One that moved
+			// twice is, and the next slow search can use its id.
+			if !after.sameStatement(*before) || after.calls <= before.calls {
+				s.rankedStatementID.Store(0)
+			}
 			return
 		}
 		probe.reads.Blocks = after.blocks - before.blocks
@@ -129,7 +152,7 @@ func (s *Service) readRankedCounters(ctx context.Context, runner ArgsRunner) *ra
 	if id := s.rankedStatementID.Load(); id != 0 {
 		statement, arg = rankedCountersByIDSQL, id
 	}
-	raw, err := runner.QueryArgs(ctx, statement, []any{arg}, 1)
+	raw, err := runner.QueryArgs(ctx, statement, []any{arg}, 2)
 	if err != nil {
 		// No extension, no function or no permission will not change while
 		// this process runs; do not log a failure for every slow search.
@@ -138,18 +161,20 @@ func (s *Service) readRankedCounters(ctx context.Context, runner ArgsRunner) *ra
 		}
 		return nil
 	}
-	if len(raw.Rows) == 0 {
+	if len(raw.Rows) != 1 {
 		s.rankedStatementID.Store(0)
 		return nil
 	}
 	row := raw.Rows[0]
 	id, idOK := row["queryid"].(int64)
+	since, sinceOK := row["stats_since"].(string)
 	calls, callsOK := row["calls"].(int64)
 	blocks, blocksOK := row["blocks"].(int64)
 	wait, waitOK := row["wait_ms"].(float64)
-	if !idOK || !callsOK || !blocksOK || !waitOK {
+	if !idOK || id == 0 || !sinceOK || since == "" || !callsOK || !blocksOK || !waitOK {
+		s.rankedStatementID.Store(0)
 		return nil
 	}
 	s.rankedStatementID.Store(id)
-	return &rankedCounters{calls: calls, blocks: blocks, waitMillis: wait, readAt: time.Now()}
+	return &rankedCounters{queryID: id, statsSince: since, calls: calls, blocks: blocks, waitMillis: wait, readAt: time.Now()}
 }

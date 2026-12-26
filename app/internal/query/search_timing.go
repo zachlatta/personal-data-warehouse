@@ -86,21 +86,43 @@ func (t hybridTimings) logAttrs() []any {
 	}
 }
 
-// hostPressure reads the PSI averages and load the kernel already keeps, so a
-// slow search can say whether the host was saturated. Every field is optional:
-// an unreadable file is left out rather than reported as zero, because zero
-// pressure reads as an idle host, which is the verdict that matters most.
-func (s *Service) hostPressure() []any {
-	attrs := []any{"cpu_count", runtime.NumCPU()}
-	if s.readHostFile == nil {
-		return attrs
+// hostSample is one reading of the PSI averages and load the kernel already
+// keeps, so a slow search can say whether the host was saturated.
+type hostSample struct {
+	gauges []hostGauge
+	load   float64
+	loadOK bool
+}
+
+func sampleHost(read func(string) ([]byte, error)) hostSample {
+	if read == nil {
+		return hostSample{}
 	}
-	gauges, load, loadOK := readHostGauges(s.readHostFile)
-	for _, gauge := range gauges {
+	gauges, load, loadOK := readHostGauges(read)
+	return hostSample{gauges, load, loadOK}
+}
+
+// slowSearchHost samples the host as a slow search ends. Its log line and its
+// stored timing both wait for the ranked leg's counters, by when the pressure
+// may be another's, so they share this one. Nil for a normal search, which
+// reads nothing here.
+func (s *Service) slowSearchHost(duration time.Duration) *hostSample {
+	if s.slowSearchThreshold <= 0 || duration < s.slowSearchThreshold {
+		return nil
+	}
+	sample := sampleHost(s.readHostFile)
+	return &sample
+}
+
+// logAttrs leaves an unreadable value out rather than reporting zero, because
+// zero pressure reads as an idle host, which is the verdict that matters most.
+func (h hostSample) logAttrs() []any {
+	attrs := []any{"cpu_count", runtime.NumCPU()}
+	for _, gauge := range h.gauges {
 		attrs = append(attrs, gauge.name, gauge.value)
 	}
-	if loadOK {
-		attrs = append(attrs, "load_1m", load)
+	if h.loadOK {
+		attrs = append(attrs, "load_1m", h.load)
 	}
 	return attrs
 }
@@ -158,12 +180,12 @@ type HostPressure struct {
 // SampleHostPressure reads the same PSI and load gauges the slow-search log
 // carries. read is os.ReadFile in production.
 func SampleHostPressure(read func(string) ([]byte, error)) HostPressure {
+	return sampleHost(read).pressure()
+}
+
+func (h hostSample) pressure() HostPressure {
 	p := HostPressure{IOFullAvg10: -1, CPUSomeAvg10: -1, Load1m: -1, CPUCount: runtime.NumCPU()}
-	if read == nil {
-		return p
-	}
-	gauges, load, loadOK := readHostGauges(read)
-	for _, gauge := range gauges {
+	for _, gauge := range h.gauges {
 		switch gauge.name {
 		case "io_full_avg10":
 			p.IOFullAvg10 = gauge.value
@@ -171,8 +193,8 @@ func SampleHostPressure(read func(string) ([]byte, error)) HostPressure {
 			p.CPUSomeAvg10 = gauge.value
 		}
 	}
-	if loadOK {
-		p.Load1m = load
+	if h.loadOK {
+		p.Load1m = h.load
 	}
 	return p
 }
@@ -208,6 +230,10 @@ type SearchTiming struct {
 	// search_ranked_reads.go.
 	LexicalBlocksRead     int64
 	LexicalReadWaitMillis int64
+	// Pressure is the host's pressure when a search over slowSearchThreshold
+	// ended, the same sample its slow-search line carries. Nil on a faster
+	// search, whose recorder samples for itself.
+	Pressure *HostPressure
 	// DegradedLegs is the comma-separated legs the answer went without
 	// ("exact" when the literal leg was cut); empty when all three answered.
 	DegradedLegs string
@@ -277,7 +303,7 @@ func searchSurfaceFrom(ctx context.Context) string {
 
 // recordSearch hands the finished search to the recorder. A recorder that
 // panics is logged and swallowed: a timing is never worth a search.
-func (s *Service) recordSearch(ctx context.Context, req SearchRequest, resp SearchResponse, status string, err error, duration time.Duration, timings *hybridTimings) {
+func (s *Service) recordSearch(ctx context.Context, req SearchRequest, resp SearchResponse, status string, err error, duration time.Duration, timings *hybridTimings, host *hostSample) {
 	if s.timingRecorder == nil {
 		return
 	}
@@ -292,6 +318,10 @@ func (s *Service) recordSearch(ctx context.Context, req SearchRequest, resp Sear
 		Rows:          resp.TotalRows,
 		Duration:      duration,
 		ErrorSQLState: logsafe.SQLState(err),
+	}
+	if host != nil {
+		pressure := host.pressure()
+		timing.Pressure = &pressure
 	}
 	if timings != nil {
 		timing.Hybrid = true
@@ -349,7 +379,7 @@ func (f searchFallback) logAttrs() []any {
 	return attrs
 }
 
-func (s *Service) logSearchCompleted(ctx context.Context, resp SearchResponse, fallback searchFallback, duration time.Duration, timings *hybridTimings) {
+func (s *Service) logSearchCompleted(ctx context.Context, resp SearchResponse, fallback searchFallback, duration time.Duration, timings *hybridTimings, host *hostSample) {
 	attrs := []any{"query_chars", utf8.RuneCountInString(resp.Query), "mode", resp.Mode}
 	attrs = append(attrs, fallback.logAttrs()...)
 	attrs = append(attrs, "rows", resp.TotalRows, "duration", duration)
@@ -357,11 +387,11 @@ func (s *Service) logSearchCompleted(ctx context.Context, resp SearchResponse, f
 		attrs = append(attrs, timings.logAttrs()...)
 	}
 	s.logger.InfoContext(ctx, "search completed", attrs...)
-	if s.slowSearchThreshold <= 0 || duration < s.slowSearchThreshold {
+	if host == nil {
 		return
 	}
 	slow := append([]any{"duration_ms", duration.Milliseconds()}, attrs...)
-	slow = append(slow, s.hostPressure()...)
+	slow = append(slow, host.logAttrs()...)
 	timings.whenRankedReadsMeasured(func(reads rankedReads) {
 		s.logger.WarnContext(ctx, "slow search", append(slow,
 			"lexical_blocks_read", reads.Blocks, "lexical_read_wait_ms", reads.WaitMillis)...)
