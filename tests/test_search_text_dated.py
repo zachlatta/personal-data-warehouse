@@ -22,6 +22,7 @@ import personal_data_warehouse.postgres as postgres_module
 from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.timeline import TIMELINE_ADAPTERS
 from tests.conftest import cleanup_test_warehouse, open_test_warehouse
+from tests.local_test_runtime import provisions_template
 from tests.test_postgres_warehouse import _ensure_all_table_groups, _pg_textsearch_usable, _postgres_url
 
 NOW = datetime(2026, 5, 20, 12, tzinfo=UTC)
@@ -48,7 +49,10 @@ def _words(hits: int, length: int) -> str:
 
 
 def _giant(size: int, head: str = "", tail: str = "") -> str:
-    return head + " " + "padding " * (size // 8) + " " + tail
+    # Long numbers: the size is what counts, and Postgres takes in a few long
+    # tokens, with no word to stem, several times faster than many short words.
+    word = "7" * 200 + " "
+    return head + " " + word * (size // len(word)) + " " + tail
 
 
 def _recent_docs(giant: int = GIANT) -> dict[str, Doc]:
@@ -127,12 +131,28 @@ def warehouse():
 
 
 @pytest.fixture()
-def seeded(warehouse: PostgresWarehouse) -> PostgresWarehouse:
-    return _seed(warehouse, GIANT)
+def seeded():
+    """A database cloned with _provision_history's rows in it."""
+    wh = open_test_warehouse(_postgres_url())
+    try:
+        if not _pg_textsearch_usable(wh):
+            pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
+        _provision_history(wh)
+        wh._set_search_path()
+        yield wh
+    finally:
+        cleanup_test_warehouse(wh)
 
 
-def _seed(warehouse: PostgresWarehouse, giant: int) -> PostgresWarehouse:
-    """A long history that matches better than anything recent, and a short recent slice."""
+@provisions_template
+def _provision_history(warehouse: PostgresWarehouse) -> None:
+    """Every table, a long history that matches better than anything recent, and a short recent slice.
+
+    The rows come from this module's constants alone, so a clone of them is as
+    good as a fresh build (docs/agents/test-runner.md).
+    """
+    _ensure_all_table_groups(warehouse)
+    warehouse._set_search_path()
     old = [
         Doc(
             *(("slack_message", "slack") if n % 2 else ("gmail_email", "gmail")),
@@ -155,11 +175,10 @@ def _seed(warehouse: PostgresWarehouse, giant: int) -> PostgresWarehouse:
         for n in range(200)
     ]
     _insert(warehouse, old)
-    _insert(warehouse, list(_recent_docs(giant).values()))
+    _insert(warehouse, list(_recent_docs().values()))
     # Deliberately not analyzed. On a corpus this small the partial BM25 indexes
     # cost the planner as much as the whole one, it picks by creation order, and
     # to_bm25query() raises when the index it names was not the one scanned.
-    return warehouse
 
 
 def _set_cap(
@@ -282,7 +301,7 @@ def _in_scope(since: datetime, priorities: list[str] | None, tokens: list[str] |
 
 
 def _score_slice(
-    warehouse: PostgresWarehouse, since: datetime, priorities: list[str] | None, tokens: list[str] | None, query: str
+    warehouse: PostgresWarehouse, since: datetime, priorities: list[str] | None, query: str
 ) -> list[Scored]:
     """Every match in scope, best first and then by key, from the bare operator over each row."""
     chars = postgres_module.SEARCH_TEXT_SCORE_SCAN_CHARS
@@ -292,7 +311,7 @@ def _score_slice(
         for adapter, event_id, priority, big, prefix, whole in warehouse._query(
             f"SELECT t.adapter, t.event_id, t.priority::text, octet_length(t.search_text) > {chars}, "
             f"(left(t.search_text, {chars}) {operator})::real, (t.search_text {operator})::real "
-            f"FROM @timeline_events t WHERE {_in_scope(since, priorities, tokens)} AND {predicate}"
+            f"FROM @timeline_events t WHERE {_in_scope(since, priorities, None)} AND {predicate}"
         ):
             score = prefix if big else whole
             if big and prefix == 0 and whole < 0:
@@ -396,10 +415,22 @@ def _unexplained(
     return bad
 
 
+PARITY_SCOPES = (("all", "attention", "one-attention-tier"), ("agent-work", "one-agent-work-tier", "custom-mix"))
+
+
+def test_the_parity_cases_cover_every_tier_scope() -> None:
+    assert sorted(scope for scopes in PARITY_SCOPES for scope in scopes) == sorted(SCOPES)
+
+
+@pytest.mark.parametrize("scopes", PARITY_SCOPES, ids=["attention-scopes", "other-scopes"])
 @pytest.mark.parametrize("query", ["quokka", "quokka filler"])
 @pytest.mark.parametrize("since", [SHORT, NOW - timedelta(hours=2)], ids=["two-days", "two-hours"])
 def test_a_short_date_filter_returns_the_hits_order_and_scores_of_the_scoring_rule(
-    warehouse: PostgresWarehouse, monkeypatch: pytest.MonkeyPatch, since: datetime, query: str
+    seeded: PostgresWarehouse,
+    monkeypatch: pytest.MonkeyPatch,
+    since: datetime,
+    query: str,
+    scopes: tuple[str, ...],
 ) -> None:
     """Every tier scope with every source scope, against the rule and against the index-ordered path.
 
@@ -410,32 +441,43 @@ def test_a_short_date_filter_returns_the_hits_order_and_scores_of_the_scoring_ru
     it the dated path must equal the rule, computed here row by row, and every
     difference between the two paths must be one of those two causes.
     """
-    # The rule for huge documents, at a size that keeps some 600 searches quick.
-    # The next test holds it at the real size.
-    monkeypatch.setattr(postgres_module, "SEARCH_TEXT_SCORE_SCAN_CHARS", 8_000)
-    _seed(warehouse, 10_000)
+    # The rules for huge documents and long previews, scaled down together so
+    # that some 860 searches stay quick: a huge document is still longer than
+    # the scored prefix, that prefix longer than the preview, and every ordinary
+    # document shorter than the prefix. The next test holds the real sizes.
+    monkeypatch.setattr(postgres_module, "SEARCH_TEXT_SCORE_SCAN_CHARS", 2_500)
+    monkeypatch.setattr(postgres_module, "SEARCH_TEXT_PREVIEW_CHARS", 2_000)
+    recent = _recent_docs(3_000).values()
+    small = [doc for doc in recent if doc.event_id.startswith("giant-")]
+    assert min(len(doc.text) for doc in small) > 2_500 > max(len(doc.text) for doc in recent if doc not in small)
+    seeded._command("DELETE FROM @timeline_events WHERE event_id LIKE 'giant-%%'", ())
+    _insert(seeded, small)
     limits = (3, 10, 200)
-    cases = [(scope, source, limit) for scope in SCOPES for source in SOURCES for limit in limits]
+    cases = [(scope, source, limit) for scope in scopes for source in SOURCES for limit in limits]
 
-    def run(cap: int) -> dict[tuple, list[tuple]]:
-        _set_cap(warehouse, monkeypatch, cap)
+    def run() -> dict[tuple, list[tuple]]:
         return {
             (scope, source, limit): _search(
-                warehouse, since, priorities=SCOPES[scope], sources=SOURCES[source], limit=limit, query=query
+                seeded, since, priorities=SCOPES[scope], sources=SOURCES[source], limit=limit, query=query
             )
             for scope, source, limit in cases
         }
 
-    indexed_hits = run(0)
-    dated_hits = run(100_000)
-    assert run(100_000) == dated_hits, "the same dated search must return the same order"
+    _set_cap(seeded, monkeypatch, 0)
+    indexed_hits = run()
+    _set_cap(seeded, monkeypatch, 100_000)
+    dated_hits = run()
+    assert run() == dated_hits, "the same dated search must return the same order"
 
-    warehouse._command("SET enable_sort = off")
-    differing = 0
+    seeded._command("SET enable_sort = off")
+    # A row's score does not depend on the source filter, so each tier scope is
+    # scored once and every source scope takes its rows from it.
+    scored = {scope: _score_slice(seeded, since, SCOPES[scope], query) for scope in scopes}
+    tied, reordered = 0, 0
     for scope, source, limit in cases:
         case = (scope, source, limit)
         priorities, tokens = SCOPES[scope], SOURCES[source]
-        rows = _score_slice(warehouse, since, priorities, tokens, query)
+        rows = [row for row in scored[scope] if tokens is None or row.token in tokens]
         by_ref = {row.ref: row for row in rows}
         assert len(rows) < 200
         dated = [by_ref[hit[0]] for hit in dated_hits[case]]
@@ -459,12 +501,15 @@ def test_a_short_date_filter_returns_the_hits_order_and_scores_of_the_scoring_ru
             continue
         if dated == indexed:
             continue
-        differing += 1
+        if [row.score for row in dated] == [row.score for row in indexed]:
+            tied += 1
+        else:
+            reordered += 1
         parts = range(len(_index_set(priorities)))
         depth = (*[postgres_module.SEARCH_TEXT_POOL_SHARD_DEPTH] * 3, postgres_module.SEARCH_TEXT_BROAD_SMALL_POOL)
         scans = {
             (token, part): _index_scan(
-                warehouse, since, priorities, token and [token], query, part, limit if token else depth[part]
+                seeded, since, priorities, token and [token], query, part, limit if token else depth[part]
             )
             for token in tokens or [None]
             for part in parts
@@ -475,23 +520,25 @@ def test_a_short_date_filter_returns_the_hits_order_and_scores_of_the_scoring_ru
         assert [row.score for row in replayed] == [row.score for row in indexed], (case, replayed, indexed)
         assert not _unexplained(dated, indexed, scans), (case, _unexplained(dated, indexed, scans))
     # This corpus holds ties and out-of-order scans, so the checks above did run.
-    assert differing
+    assert tied + reordered
+    if query == "quokka" and "agent-work" in scopes:
+        assert tied and reordered
 
 
+@pytest.mark.parametrize("sources", [None, ["slack", "note"]], ids=["broad", "two-sources"])
 def test_a_huge_document_in_a_short_slice_is_a_hit_only_when_it_matches(
-    seeded: PostgresWarehouse, monkeypatch: pytest.MonkeyPatch
+    seeded: PostgresWarehouse, monkeypatch: pytest.MonkeyPatch, sources: list[str] | None
 ) -> None:
     """The last-place score stands for "matched past the scored prefix", never for "is big"."""
     _set_cap(seeded, monkeypatch, 100_000)
-    for sources in (None, ["slack", "note"]):
-        for priorities in SCOPES.values():
-            hits = {row[0]: row[1] for row in _search(seeded, SHORT, sources=sources, priorities=priorities)}
-            assert not [ref for ref in hits if "giant-miss" in ref]
-            tails = {ref: score for ref, score in hits.items() if "giant-tail" in ref}
-            heads = {ref: score for ref, score in hits.items() if "giant-head" in ref}
-            assert len(tails) == len(heads) == 2 * len(priorities or ["any"] * 5)
-            assert {round(score, 12) for score in tails.values()} == {-1e-9}
-            assert all(score < -1e-9 for score in heads.values())
+    for priorities in SCOPES.values():
+        hits = {row[0]: row[1] for row in _search(seeded, SHORT, sources=sources, priorities=priorities)}
+        assert not [ref for ref in hits if "giant-miss" in ref]
+        tails = {ref: score for ref, score in hits.items() if "giant-tail" in ref}
+        heads = {ref: score for ref, score in hits.items() if "giant-head" in ref}
+        assert len(tails) == len(heads) == 2 * len(priorities or ["any"] * 5)
+        assert {round(score, 12) for score in tails.values()} == {-1e-9}
+        assert all(score < -1e-9 for score in heads.values())
 
 
 def test_the_per_source_floor_survives_a_short_date_filter(
@@ -514,7 +561,8 @@ def _plans(warehouse: PostgresWarehouse, since: datetime | None, **scope) -> str
     # psycopg2 trims a plain list to its last 50 notices, fewer than one search logs.
     connection.notices = deque()
     try:
-        _search(warehouse, since, **scope)
+        # The limit does not choose the path, and every hit's preview is logged too.
+        _search(warehouse, since, **{"limit": 10, **scope})
         # Only plan lines name an index after "using" or "on"; a query's text does not.
         return "".join(connection.notices)
     finally:
