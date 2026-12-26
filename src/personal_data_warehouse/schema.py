@@ -3280,7 +3280,8 @@ UPLOADER_HEARTBEAT_HISTORY_COLUMNS = (
 
 # One row per search the app answered (app/internal/server/search_timings.go),
 # written in the background after the response: how long it took, which
-# phase was slowest, and host pressure sampled by the writer. C6's
+# phase was slowest, and host pressure: as the search ended when it took over
+# two seconds, otherwise as the writer took the row. C6's
 # per-request evidence. Never the query text, the priority or source values, or
 # the error text -- only whether a scope was given. `client` is the
 # authenticated client label (pdw, web, search-benchmark), never a token.

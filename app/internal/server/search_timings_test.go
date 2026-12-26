@@ -149,7 +149,7 @@ func TestABlockedTimingWriterNeverBlocksTheSearchAndCountsWhatItDropped(t *testi
 
 func TestTheTimingWriterKeepsThePressureASlowSearchEndedUnder(t *testing.T) {
 	sink := &fakeTimingSink{}
-	writer := newSearchTimingWriter(sink, slog.New(slog.DiscardHandler))
+	writer := newSearchTimingWriter(sink, quietLogger())
 	writer.readHostFile = func(string) ([]byte, error) {
 		t.Error("the writer sampled again")
 		return nil, errors.New("no")

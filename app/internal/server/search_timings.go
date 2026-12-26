@@ -24,12 +24,12 @@ import (
 // contract check reads: on 2026-10-25 half of 1,165 real searches took over
 // two seconds while the weekly nine-probe benchmark read ok. Every search the
 // app answers now leaves one row in ops.search_request_timings: its duration,
-// leg timings and the host's pressure when the writer takes the timing.
-// The row never includes query text.
+// leg timings and the host's pressure as a slow search ended, or as the writer
+// took a faster one. The row never includes query text.
 //
 // The write is best-effort and off the request path. Search hands the timing
 // to Record, which queues it without blocking and drops it when the queue is
-// full; one goroutine samples /proc and inserts. A dead or failing writer is
+// full; one goroutine inserts. A dead or failing writer is
 // visible through its own heartbeat row (ops.search_request_timing_state),
 // refreshed every ten minutes whatever the traffic, which the search_requests
 // pipeline reads -- so it cannot pass for a quiet night.
