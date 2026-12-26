@@ -553,9 +553,10 @@ Query the warehouse directly as superuser, which is the only way to read `privat
 credential metadata and the `ops.*` tables the read-only `pdw` role cannot see:
 
 ```bash
-# Match on the IMAGE: the container name is a bare uuid and says nothing.
-ssh mew-coolify 'PG=$(sudo -n docker ps --format "{{.Names}} {{.Image}}" | awk "/pgbackrest/ {print \$1}");
-  sudo -n docker exec "$PG" psql -U postgres -c "SELECT ..."'
+# The warehouse image sets this label even when Docker displays an image ID.
+ssh mew-coolify 'set -- $(sudo -n docker ps -q --filter label=org.opencontainers.image.title=personal-data-warehouse-postgres-pgbackrest)
+  [ "$#" -eq 1 ] || { echo "Expected one warehouse container, found $#" >&2; exit 1; }
+  sudo -n docker exec "$1" psql -X -U postgres -d postgres -c "SELECT current_database()"'
 ```
 
 Two traps that cost a session each: `docker` on both hosts needs `sudo -n` (the login user is
