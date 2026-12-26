@@ -304,6 +304,30 @@ def test_the_gate_reads_this_attempts_jobs_and_keeps_its_token_to_that_host(monk
     assert seen[0][1] == "Bearer example-token"
 
 
+def test_running_only_the_failed_part_again_turns_the_gate_green(reports: list[dict], monkeypatch) -> None:
+    """The other parts keep the result and the report of the attempt they passed in."""
+    monkeypatch.setattr(ci_parts, "part_names", lambda: PARTS)
+    failed = copy.deepcopy(reports)
+    failed[1]["outcomes"]["tests/test_light.py::test_only"] = "failed"
+    monkeypatch.setattr(ci_parts, "attempt_jobs", lambda: _jobs(python_1="success", python_2="failure"))
+    assert ci_parts.main(["wait"]) == 1
+    assert ci_parts.gate_problems(failed, FILES, PARTS)
+
+    # The second attempt lists the part that passed as completed from the start.
+    again = FakeActions(_jobs(python_1="success", python_2=None), _jobs(python_1="success", python_2="success"))
+    assert again.wait() == []
+    assert again.asked == 2, "the part that runs again has to be waited for"
+    monkeypatch.setattr(ci_parts, "attempt_jobs", lambda: _jobs(python_1="success", python_2="success"))
+    assert ci_parts.main(["wait"]) == 0
+    assert ci_parts.gate_problems([failed[0], reports[1]], FILES, PARTS) == []
+
+    # One report per part, whichever attempt it is from.
+    upload = _workflow_step("Upload the part's report")
+    assert upload["if"] == "always()"
+    assert upload["with"]["name"] == "part-${{ matrix.part }}"
+    assert upload["with"]["overwrite"] is True
+
+
 def test_the_gate_command_runs_without_the_projects_dependencies(tmp_path: Path) -> None:
     result = subprocess.run(
         [sys.executable, "-I", str(Path(ci_parts.__file__)), "gate", str(tmp_path)],
