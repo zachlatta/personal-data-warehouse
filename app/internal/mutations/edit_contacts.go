@@ -14,7 +14,8 @@ import (
 
 // Editing a contact, in Google or on an Apple card. Which contact it is, and
 // what it looked like when the change was proposed, never move. A field left
-// blank is not part of the change: nothing here clears what a contact holds.
+// wholly blank is not part of the change. Google replaces each field that is
+// sent whole, so a part left blank in one is gone from the contact.
 
 const contactVersionReason = "it is the version of the contact this change was written against"
 
@@ -23,7 +24,8 @@ const contactVersionReason = "it is the version of the contact this change was w
 const (
 	googleContactOp     = "operations.0."
 	googleContactPerson = googleContactOp + "person."
-	googleListWarning   = "This is the contact's whole list: anything not on it is taken off. Empty the list to leave the contact's own."
+	googleListWarning   = "This is the contact's whole list: anything not on it, or left blank in it, is taken off. Empty the list to leave the contact's own."
+	googleNameWarning   = "This is the contact's whole name: a part left blank is taken off. Empty every part to leave the contact's own."
 	googleBlankWarning  = "Blank leaves the contact's own."
 )
 
@@ -102,6 +104,9 @@ func googleContactEditFields(m Mutation) []editField {
 		switch key {
 		case "names":
 			field.Columns, field.Add = googleNameColumns(value, field.Columns), payloadListLen(value) == 0
+			if update {
+				field.Warning = googleNameWarning
+			}
 		case "birthdays", "biographies":
 			if payloadListLen(value) > 1 {
 				continue // one line cannot show them all

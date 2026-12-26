@@ -680,10 +680,12 @@ review frame and on the card page. The phone app edits messages only.
 - **An edit is merged into the stored row**, and every precondition stays as it was reviewed:
   `expected_filter`, `expected_name`, `expected_etag`, `client_op_id`, `expected_role`, a merge's
   evidence, a staged upload's key and its seven days. When Gmail or a card has moved on from one, the
-  edit is a 409. A blank field of a contact means "leave the contact's own": an edit never clears one,
-  and an email or phone edited on a Google contact sends that whole list, which the form says.
+  edit is a 409. A contact's field left wholly blank means "leave the contact's own". Google replaces
+  each field it is sent whole, so an edited list is the contact's whole list and a part left blank in a
+  row or a name (a middle name, a job title) is taken off the contact; the form says both.
 - **Gmail labels and filters are judged with the request's other changes** (`checkGmailSiblings`): a
-  label another change names cannot be renamed, and the refusal gives that change's title.
+  label another change names cannot be renamed, a filter or conversation cannot be edited to name a
+  label another change renames or deletes, and the refusal gives that change's title.
 - **One route**, `POST /api/mutations/requests/<id>/mutations/<mutation_id>/edit?expected_revision=N`
   with `{"fields": {"<path>": value}}`: only what changed, by its path in the payload; `null` takes
   a clearable field out. It answers `{mutation, request, revision, status}`. 422 carries

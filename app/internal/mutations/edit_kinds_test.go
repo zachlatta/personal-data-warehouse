@@ -303,6 +303,47 @@ func TestAFormOffersOnlyWhatTheChangeHolds(t *testing.T) {
 	}
 }
 
+// Google replaces each field a change names whole, so a part left blank is gone
+// from the contact, and the form says so. Only a field left wholly blank stays
+// the contact's own.
+func TestAContactsFormSaysWhatABlankPartDoes(t *testing.T) {
+	person := map[string]any{"names": rows(map[string]any{"givenName": "Alex", "middleName": "Q", "familyName": "Rivera"}), "organizations": rows(map[string]any{"name": "Example Co", "title": "Lead"}),
+		"emailAddresses": rows(map[string]any{"value": "alex@example.com", "type": "work"}), "biographies": rows(map[string]any{"value": "Example"})}
+	before := storedKind(t, GooglePeopleContactsOperation, map[string]any{"account": kindsAccount, "operations": rows(map[string]any{"op": "update_contact", "resource_name": "people/example", "etag": "etag-1", "person": person})})
+	for _, field := range editSpecs[before.Operation].Fields(before) {
+		if len(field.Columns) > 1 && (!strings.Contains(field.Warning, "left blank") || !strings.Contains(field.Warning, "taken off") || !strings.Contains(field.Warning, "leave the contact's own")) {
+			t.Errorf("%s does not say what a blank part does: %q", field.Path, field.Warning)
+		}
+		if len(field.Columns) == 0 && !strings.Contains(field.Warning, googleBlankWarning) {
+			t.Errorf("%s does not say what a blank does: %q", field.Path, field.Warning)
+		}
+	}
+	after, _, err := ApplyEdit(context.Background(), before, EditMutationInput{Fields: map[string]any{
+		"operations.0.person.names":         rows(map[string]any{"givenName": "Alex", "middleName": "", "familyName": "Rivera"}),
+		"operations.0.person.organizations": rows(map[string]any{"name": "Example Co", "title": " "}),
+	}}, asIs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]any{
+		"operations.0.person.names":         rows(map[string]any{"givenName": "Alex", "familyName": "Rivera", "displayName": "Alex Rivera"}),
+		"operations.0.person.organizations": rows(map[string]any{"name": "Example Co"}),
+		"operations.0.update_person_fields": []any{"biographies", "emailAddresses", "names", "organizations"},
+	} {
+		if got, _ := valueAtPath(after.Payload, path); !jsonEqual(got, want) {
+			t.Errorf("%s = %v, want %v", path, got, want)
+		}
+	}
+	// Every part blank: the name is no longer part of the change.
+	after, _, err = ApplyEdit(context.Background(), before, EditMutationInput{Fields: map[string]any{"operations.0.person.names": rows(map[string]any{"givenName": "", "middleName": "", "familyName": ""})}}, asIs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mask, _ := valueAtPath(after.Payload, "operations.0.update_person_fields"); slices.Contains(stringSliceFromAny(mask), "names") {
+		t.Errorf("a wholly blank name is still sent: %v", mask)
+	}
+}
+
 // A row goes back as it is stored, with only its columns changed: a key no form
 // shows is not saved, even an empty one.
 func TestAnEditedRowKeepsOnlyWhatIsStoredAndItsColumns(t *testing.T) {
@@ -364,6 +405,7 @@ func TestALabelOrFilterEditIsCheckedAgainstTheRestOfItsRequest(t *testing.T) {
 	rename := func(name string) Mutation {
 		return change(GmailUpdateLabelOperation, "the rename", map[string]any{"label_id": "Label_7", "expected_name": "Example Label", "new_name": name})
 	}
+	remove := change(GmailDeleteLabelOperation, "the deletion", map[string]any{"label": "Example Label", "label_id": "Label_7", "expected_name": "Example Label"})
 	threadGets := func(key, label string) Mutation {
 		return change(GmailModifyThreadLabelsOperation, "the thread", map[string]any{key: []any{label}})
 	}
@@ -385,6 +427,11 @@ func TestALabelOrFilterEditIsCheckedAgainstTheRestOfItsRequest(t *testing.T) {
 		"a filter making what a rename makes":   {filter("the first", "add_labels", "UNREAD"), filter("the first", "create_and_add_labels", "Example Other"), []Mutation{rename("Example Other")}, "the rename"},
 		"a thread naming a label being renamed": {threadGets("remove_labels", "UNREAD"), threadGets("remove_labels", "Example Label"), []Mutation{rename("Example Other")}, "the rename"},
 		"a label that only changes its color":   {filter("the first", "add_labels", "UNREAD"), filter("the first", "add_labels", "Example Label"), []Mutation{rename("")}, ""},
+		"a filter naming a label being deleted": {filter("the first", "add_labels", "UNREAD"), filter("the first", "add_labels", "example label"), []Mutation{remove}, "the deletion"},
+		"a filter naming it by its id":          {filter("the first", "add_labels", "UNREAD"), filter("the first", "remove_labels", "Label_7"), []Mutation{remove}, "the deletion"},
+		"a filter making it again":              {filter("the first", "add_labels", "UNREAD"), filter("the first", "create_and_add_labels", "Example Label"), []Mutation{remove}, "the deletion"},
+		"a thread naming a label being deleted": {threadGets("add_labels", "UNREAD"), threadGets("add_labels", "Example Label"), []Mutation{remove}, "the deletion"},
+		"a thread that named it as proposed":    {threadGets("add_labels", "Example Label"), change(GmailModifyThreadLabelsOperation, "the thread", map[string]any{"add_labels": []any{"Example Label"}, "remove_labels": []any{"UNREAD"}}), []Mutation{remove}, ""},
 		"a filter that named it as proposed":    {filter("the first", "add_labels", "Example Label"), filter("the second", "add_labels", "Example Label"), []Mutation{rename("Example Other")}, ""},
 		"a rename to what a filter makes":       {rename("Example Other"), rename("Example New"), []Mutation{filter("the filter", "create_and_add_labels", "Example New")}, "the filter"},
 		"a filter another change already makes": {filter("the first", "add_labels", "Example Label"), filter("the filter", "add_labels", "Example Label"), []Mutation{filter("the filter", "create_and_add_labels", "EXAMPLE LABEL")}, "the filter"},

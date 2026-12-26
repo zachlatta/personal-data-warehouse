@@ -379,7 +379,7 @@ func checkGmailSiblings(m, before Mutation, others []Mutation, mailbox gmailMail
 	made := gmailLabelsMadeBy(append(slices.Clone(others), before))
 	makes := gmailLabelsMadeBy(append(slices.Clone(others), m))
 	for _, other := range others {
-		if err := checkGmailNamesNoRename(m, before, other); err != nil {
+		if err := checkGmailNamesNoMovedLabel(m, before, other); err != nil {
 			return err
 		}
 		if renamed {
@@ -414,25 +414,30 @@ func checkGmailSiblings(m, before Mutation, others []Mutation, mailbox gmailMail
 	return nil
 }
 
-// checkGmailNamesNoRename refuses an edit that has a filter or a conversation
-// name a label which other, a change of the same request, renames: by its old
-// name or its new one, what that finds depends on which of them runs first.
-func checkGmailNamesNoRename(m, before, other Mutation) error {
+// checkGmailNamesNoMovedLabel refuses an edit that has a filter or a
+// conversation name a label which other, a change of the same request, renames
+// or deletes: what the name finds depends on which of them runs first.
+func checkGmailNamesNoMovedLabel(m, before, other Mutation) error {
 	from, to := stringFromAny(other.Payload["expected_name"]), stringFromAny(other.Payload["new_name"])
-	if other.Operation != GmailUpdateLabelOperation || to == "" || strings.EqualFold(from, to) {
+	gone := []string{from, to}
+	does := fmt.Sprintf("renames the label %q to %q", from, to)
+	switch {
+	case other.Operation == GmailDeleteLabelOperation:
+		gone, does = []string{from, stringFromAny(other.Payload["label_id"])}, fmt.Sprintf("deletes the label %q", from)
+	case other.Operation != GmailUpdateLabelOperation || to == "" || strings.EqualFold(from, to):
 		return nil
 	}
 	had := gmailLabelsNamed(before)
 	for key, labels := range gmailLabelsNamed(m) {
 		for _, label := range labels {
-			if slices.Contains(had[key], label) || (!strings.EqualFold(label, from) && !strings.EqualFold(label, to)) {
+			if slices.Contains(had[key], label) || !slices.ContainsFunc(gone, func(name string) bool { return strings.EqualFold(label, name) }) {
 				continue
 			}
 			path := key
 			if isGmailFilterOperation(m.Operation) {
 				path = "action." + key
 			}
-			return invalidEdit(path, fmt.Sprintf("Another change in this request renames the label %q to %q, so this one cannot name it: %s.", from, to, other.Title))
+			return invalidEdit(path, "Another change in this request "+does+", so this one cannot name it: "+other.Title+".")
 		}
 	}
 	return nil
