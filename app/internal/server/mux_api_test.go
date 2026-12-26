@@ -15,6 +15,7 @@ import (
 	"time"
 
 	pdwauth "github.com/zachlatta/personal-data-warehouse/app/internal/auth"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/buildinfo"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/config"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mutations"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/push"
@@ -99,6 +100,7 @@ func TestRootShowsGitSHA(t *testing.T) {
 }
 
 func TestHealthzReturnsNoContent(t *testing.T) {
+	t.Setenv("PDW_GIT_SHA", "example-revision")
 	runner := fakeRunner{results: map[string]query.RawResult{}}
 	authSvc := pdwauth.NewService([]byte(muxAPITestSecret), func() time.Time { return time.Unix(0, 0) })
 	cfg := config.Config{Addr: ":0", SecretToken: muxAPITestSecret}
@@ -113,6 +115,9 @@ func TestHealthzReturnsNoContent(t *testing.T) {
 	}
 	if resp.Body.Len() != 0 {
 		t.Fatalf("body = %q", resp.Body.String())
+	}
+	if got, want := resp.Result().Header.Get("X-Git-SHA"), buildinfo.GitSHA(); got != want {
+		t.Fatalf("X-Git-SHA = %q, want %q", got, want)
 	}
 }
 

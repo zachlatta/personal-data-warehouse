@@ -383,6 +383,7 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 		_, _ = w.Write([]byte(body))
 	})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Git-SHA", buildinfo.GitSHA())
 		w.WriteHeader(http.StatusNoContent)
 	})
 

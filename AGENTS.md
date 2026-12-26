@@ -531,6 +531,9 @@ explicitly instructs otherwise.
 
 ## Deployment / Production
 
+Read the deployed commit in the `X-Git-SHA` header with `curl -fsSI "$PDW_API_URL/healthz"`.
+The response is an empty 204.
+
 **PDW runs on `mew-coolify`, not on `rotom`.** The Coolify *control plane* (UI, API, the
 `coolify` container) still lives on `rotom`, but as of 2026-08-19/21 the app, Dagster, the
 warehouse Postgres, and the Dagster Postgres were all migrated to the Coolify server named
