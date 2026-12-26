@@ -35,13 +35,14 @@ from tests.test_postgres_warehouse import _ensure_all_table_groups as _pg_wh_ens
 from tests.test_postgres_warehouse import _provision_slack
 from tests.test_schema_reorg_contract import _provision_everything
 from tests.test_search_index import _provision as _search_index_provision
+from tests.test_search_text_dated import _provision_history
 from tests.test_slack_file_fingerprints_warehouse import _provision_slack_fingerprints
 from tests.test_timeline import _ensure_all_source_tables
 from tests.test_whoop_private_warehouse import _provision_whoop_private
 
 # Columns whose value is the moment provisioning ran, so a template built
 # minutes earlier legitimately differs from a fresh build.
-_BUILD_TIME_COLUMNS = {"updated_at", "created_at"}
+_BUILD_TIME_COLUMNS = {"updated_at", "created_at", "first_seen_at"}
 
 
 def _owned_postgres_url() -> str:
@@ -177,6 +178,7 @@ def _catalog(url: str, namespace: str) -> dict[str, object]:
         (_provision_messages, "gw9016", 20),
         (_provision_health, "gw9017", 20),
         (_provision_slack_fingerprints, "gw9018", 20),
+        (_provision_history, "gw9019", 500),
     ],
     ids=[
         "_ensure_all_source_tables",
@@ -197,6 +199,7 @@ def _catalog(url: str, namespace: str) -> dict[str, object]:
         "_provision_messages",
         "_provision_health",
         "_provision_slack_fingerprints",
+        "_provision_history",
     ],
 )
 def test_a_cloned_template_is_exactly_what_its_helper_builds(provision, worker, min_relations) -> None:
