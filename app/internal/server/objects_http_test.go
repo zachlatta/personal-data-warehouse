@@ -574,9 +574,6 @@ func TestObjectDownloadServesRedirectedSlackFilesAsStoredFiles(t *testing.T) {
 				t.Errorf("Cache-Control = %q", got)
 			}
 			assertStoredFileHeaders(t, rec.Header(), c.disposition, c.name)
-			for _, name := range []string{"Content-Type", "Content-Disposition", "Content-Security-Policy", "X-Content-Type-Options", "Cache-Control", "Content-Length"} {
-				t.Logf("%s: %s", name, rec.Header().Get(name))
-			}
 		})
 	}
 }
