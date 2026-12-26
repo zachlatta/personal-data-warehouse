@@ -640,7 +640,7 @@ def test_context_branches_are_generated_for_every_stream():
 def test_a_context_stream_edit_forces_the_search_layer_to_rebuild():
     """The deployed timeline.context() is only recreated when the search
     schema signature changes, and that signature is built from the SOURCE of
-    postgres.py's generator -- which does not contain the branches, only the
+    search_functions.py's generator -- which does not contain the branches, only the
     call that interpolates them. Without the registry in the payload, editing
     TIMELINE_CONTEXT_STREAMS would leave production serving the previous
     conversation shapes indefinitely, with nothing to see."""

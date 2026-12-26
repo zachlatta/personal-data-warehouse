@@ -28,6 +28,31 @@ else is an invented name and raises. `priorities` is the attention filter docume
 [Timeline priority tiers](../../AGENTS.md#timeline-priority-tiers) — `priorities => ARRAY['self','direct']`
 in SQL, `--priority self,direct` on the CLI, `"priorities": [...]` on the tool.
 
+### Where the search SQL is written
+
+`src/personal_data_warehouse/search_functions.py` generates `search_text`, `search_text_exact`,
+`search_hybrid` and `timeline.context()`. It holds the generator
+(`_ensure_search_text_function`), every setting and helper the generator puts in the SQL
+(`SEARCH_TEXT_*`, `SEARCH_HYBRID_*`, `SEARCH_VECTOR_*`, `SEARCH_SOURCE_DEFS`, the shards) and
+`_search_schema_signature`. `PostgresWarehouse` inherits its class. When to rebuild, the prewarm
+and the index definitions are still in `postgres.py`.
+
+- **The signature decides whether a deploy rebuilds the functions.** It hashes the generator
+  method's source text and the values listed in `_search_schema_signature`. An edit inside the
+  generator, even to a comment or its indentation, rebuilds once. A setting that is not listed
+  (`SEARCH_TEXT_SCORE_SCAN_CHARS` is one) changes the SQL but not the signature, so a deployment
+  keeps the old function: list a setting there before you add or retune it.
+- **To change a setting in a running process or a test, set it on `search_functions`.**
+  `postgres.py` re-exports the names other modules import from it, and those are copies: setting
+  one there changes neither the SQL nor the signature.
+
+To run the tests of this area:
+
+```bash
+uv run pytest tests/test_search_functions.py tests/test_search_text_dated.py \
+  tests/test_postgres_warehouse.py tests/test_search_index.py tests/test_timeline.py
+```
+
 ### Conversation context: what `timeline.context()` returns
 
 A hit is one line. What makes it readable is the conversation it was said in — and for the
@@ -874,7 +899,7 @@ chunk-count probe became a Seq Scan over the whole chunk heap. A fresh psql sess
 showed it; `SET plan_cache_mode = force_generic_plan` reproduces it. Both now run
 `EXECUTE format(...)` with the needles and patterns inlined as `%L` literals, and the
 filters (`sources`, `since`, `priorities`, the limit) passed with `USING` (see
-`exact_one_shot` in `postgres.py`). The rows in the table above were timed on production with
+`exact_one_shot` in `search_functions.py`). The rows in the table above were timed on production with
 generic plans forced. The custom plan still walked the time index for needles of digits and
 punctuation: the planner estimated 8,798 matches for an Amazon order number that has 11, so
 it walked `timeline_events_time_idx` newest-first and filtered every row. Agents hit this

@@ -489,7 +489,8 @@ Then remove one registration in each of these places:
 | `mobile/src/app/(tabs)/mutations.tsx` | `ReviewToFeedDoor` and its `connectFeedLogger` / `review-door-card` imports |
 | `mobile/src/app/_layout.tsx` | `<Stack.Screen name="feed/[id]" ... />`, `<TrackedBrowserHost />`, the offline-copy `useEffect` (`refreshOfflineCopy`) and their three feed imports |
 | `mobile/package.json` | `src/features/*/*.test.mjs` in the test script (harmless if left) |
-| `src/personal_data_warehouse/postgres.py` | `ensure_feed_tables(self)` in `ensure_timeline_tables`, the `feed` entry in `SEARCH_SOURCE_DEFS` |
+| `src/personal_data_warehouse/postgres.py` | `ensure_feed_tables(self)` in `ensure_timeline_tables` |
+| `src/personal_data_warehouse/search_functions.py` | the `feed` entry in `SEARCH_SOURCE_DEFS` |
 | module `personal_data_warehouse.timeline` | `_FEED_ENGAGEMENT` and its entries in `TIMELINE_ADAPTERS`, `TIMELINE_CONTEXT_GENERIC_ADAPTERS`, `TIMELINE_TABLE_COVERAGE`, `RAW_DDL_TABLES` |
 | `src/personal_data_warehouse/pipeline_health.py` | the `feed` pipeline and the three `TABLE_PIPELINES` rows |
 | `src/personal_data_warehouse/pdw_cli_commands.py` | `"feed"` |

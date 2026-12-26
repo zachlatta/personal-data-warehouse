@@ -18,6 +18,7 @@ SRC_ROOT = Path(__file__).resolve().parents[1] / "src/personal_data_warehouse"
 WAREHOUSE_SOURCE_FILES: tuple[Path, ...] = (
     SRC_ROOT / "postgres.py",
     SRC_ROOT / "pipeline_health_views.py",
+    SRC_ROOT / "search_functions.py",
 )
 
 

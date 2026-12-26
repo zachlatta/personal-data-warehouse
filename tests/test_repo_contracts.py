@@ -280,7 +280,7 @@ def test_every_timeline_adapter_has_a_search_source_token() -> None:
     assert not missing, (
         "timeline adapters with no SEARCH_SOURCE_DEFS entry: "
         + ", ".join(missing)
-        + " — add each to a source token in src/personal_data_warehouse/postgres.py"
+        + " — add each to a source token in src/personal_data_warehouse/search_functions.py"
     )
 
 

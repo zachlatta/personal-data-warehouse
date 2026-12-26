@@ -15,7 +15,7 @@ the *semantic* half on top of it:
   text is paid for once) through any OpenAI-compatible ``/v1/embeddings``
   endpoint: cloud OpenAI, Gemini's compatibility endpoint, or a self-hosted
   server. Unconfigured hosts skip loudly instead of failing.
-- ``timeline.search_hybrid()`` (created in postgres.py where pgvector is
+- ``timeline.search_hybrid()`` (created in search_functions.py where pgvector is
   available) fuses BM25 and ANN ranks with reciprocal rank fusion.
 
 Nothing here assumes pgvector: chunks build everywhere, and the embedding

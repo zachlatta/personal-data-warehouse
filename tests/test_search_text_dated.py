@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-import personal_data_warehouse.postgres as postgres_module
+from personal_data_warehouse import search_functions
 from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.timeline import TIMELINE_ADAPTERS
 from tests.conftest import cleanup_test_warehouse, open_test_warehouse
@@ -28,7 +28,7 @@ from tests.test_postgres_warehouse import _ensure_all_table_groups, _pg_textsear
 NOW = datetime(2026, 5, 20, 12, tzinfo=UTC)
 SHORT = NOW - timedelta(days=2)
 WIDE = NOW - timedelta(days=400)
-SCORED_CHARS = postgres_module.SEARCH_TEXT_SCORE_SCAN_CHARS
+SCORED_CHARS = search_functions.SEARCH_TEXT_SCORE_SCAN_CHARS
 GIANT = SCORED_CHARS + 5_000
 OLD_ROWS = 3_000
 
@@ -185,8 +185,8 @@ def _set_cap(
     warehouse: PostgresWarehouse, monkeypatch: pytest.MonkeyPatch, cap: int, text_bytes: int = 1_000_000_000
 ) -> None:
     """Rebuild search_text() with these ceilings. Cap 0 sends every dated search down the index-ordered path."""
-    monkeypatch.setattr(postgres_module, "SEARCH_TEXT_DATED_SLICE_CAP", cap)
-    monkeypatch.setattr(postgres_module, "SEARCH_TEXT_DATED_SLICE_BYTES", text_bytes)
+    monkeypatch.setattr(search_functions, "SEARCH_TEXT_DATED_SLICE_CAP", cap)
+    monkeypatch.setattr(search_functions, "SEARCH_TEXT_DATED_SLICE_BYTES", text_bytes)
     warehouse._ensure_search_text_function()
     warehouse._set_search_path()
 
@@ -261,8 +261,8 @@ class Scored:
     priority: str
 
 
-ADAPTER_TOKENS = {adapter: token for token, adapters, _ in postgres_module.SEARCH_SOURCE_DEFS for adapter in adapters}
-FLOOR = postgres_module.SEARCH_TEXT_SOURCE_FLOOR
+ADAPTER_TOKENS = {adapter: token for token, adapters, _ in search_functions.SEARCH_SOURCE_DEFS for adapter in adapters}
+FLOOR = search_functions.SEARCH_TEXT_SOURCE_FLOOR
 
 
 def _index_set(priorities: list[str] | None) -> list[tuple[str, str]]:
@@ -270,18 +270,18 @@ def _index_set(priorities: list[str] | None) -> list[tuple[str, str]]:
     tiers = set(priorities or ["every tier"])
     attention, agent_work = {"self", "direct", "cc"}, {"self", "background"}
     if tiers <= attention:
-        name, literal = "attention_", f" AND t.priority IN ({postgres_module.SEARCH_TEXT_ATTENTION_PRIORITIES_SQL})"
+        name, literal = "attention_", f" AND t.priority IN ({search_functions.SEARCH_TEXT_ATTENTION_PRIORITIES_SQL})"
     elif tiers <= agent_work:
-        name, literal = "agent_work_", f" AND t.priority IN ({postgres_module.SEARCH_TEXT_AGENT_WORK_PRIORITIES_SQL})"
+        name, literal = "agent_work_", f" AND t.priority IN ({search_functions.SEARCH_TEXT_AGENT_WORK_PRIORITIES_SQL})"
     else:
         name, literal = "", ""
-    low = f"t.adapter IN ({postgres_module.SEARCH_TEXT_LOW_VOLUME_ADAPTERS_SQL})"
+    low = f"t.adapter IN ({search_functions.SEARCH_TEXT_LOW_VOLUME_ADAPTERS_SQL})"
     shards = [
         (
             f"timeline_events_search_text_bm25_{name}shard{shard}_idx",
-            f"NOT {low} AND {postgres_module.search_text_pool_shard_sql('t.event_id', shard)}{literal}",
+            f"NOT {low} AND {search_functions.search_text_pool_shard_sql('t.event_id', shard)}{literal}",
         )
-        for shard in range(postgres_module.SEARCH_TEXT_POOL_SHARDS)
+        for shard in range(search_functions.SEARCH_TEXT_POOL_SHARDS)
     ]
     return [*shards, (f"timeline_events_search_text_bm25_{name}lowvol_idx", low + literal)]
 
@@ -290,7 +290,7 @@ def _in_scope(since: datetime, priorities: list[str] | None, tokens: list[str] |
     where = (
         f"t.occurred_at >= '{since.isoformat()}' AND t.search_text != '' "
         "AND NOT COALESCE((t.metadata->>'deleted')::boolean, false) "
-        f"AND {postgres_module.SEARCH_DRIVE_EXCLUSION_SQL}"
+        f"AND {search_functions.SEARCH_DRIVE_EXCLUSION_SQL}"
     )
     if priorities is not None:
         where += f" AND t.priority::text = ANY ('{{{','.join(priorities)}}}')"
@@ -304,7 +304,7 @@ def _score_slice(
     warehouse: PostgresWarehouse, since: datetime, priorities: list[str] | None, query: str
 ) -> list[Scored]:
     """Every match in scope, best first and then by key, from the bare operator over each row."""
-    chars = postgres_module.SEARCH_TEXT_SCORE_SCAN_CHARS
+    chars = search_functions.SEARCH_TEXT_SCORE_SCAN_CHARS
     rows: list[tuple] = []
     for part, (index, predicate) in enumerate(_index_set(priorities)):
         operator = f"<@> to_bm25query('{query}', '{index}')"
@@ -445,8 +445,8 @@ def test_a_short_date_filter_returns_the_hits_order_and_scores_of_the_scoring_ru
     # that some 860 searches stay quick: a huge document is still longer than
     # the scored prefix, that prefix longer than the preview, and every ordinary
     # document shorter than the prefix. The next test holds the real sizes.
-    monkeypatch.setattr(postgres_module, "SEARCH_TEXT_SCORE_SCAN_CHARS", 2_500)
-    monkeypatch.setattr(postgres_module, "SEARCH_TEXT_PREVIEW_CHARS", 2_000)
+    monkeypatch.setattr(search_functions, "SEARCH_TEXT_SCORE_SCAN_CHARS", 2_500)
+    monkeypatch.setattr(search_functions, "SEARCH_TEXT_PREVIEW_CHARS", 2_000)
     recent = _recent_docs(3_000).values()
     small = [doc for doc in recent if doc.event_id.startswith("giant-")]
     assert min(len(doc.text) for doc in small) > 2_500 > max(len(doc.text) for doc in recent if doc not in small)
@@ -506,7 +506,7 @@ def test_a_short_date_filter_returns_the_hits_order_and_scores_of_the_scoring_ru
         else:
             reordered += 1
         parts = range(len(_index_set(priorities)))
-        depth = (*[postgres_module.SEARCH_TEXT_POOL_SHARD_DEPTH] * 3, postgres_module.SEARCH_TEXT_BROAD_SMALL_POOL)
+        depth = (*[search_functions.SEARCH_TEXT_POOL_SHARD_DEPTH] * 3, search_functions.SEARCH_TEXT_BROAD_SMALL_POOL)
         scans = {
             (token, part): _index_scan(
                 seeded, since, priorities, token and [token], query, part, limit if token else depth[part]
@@ -663,7 +663,7 @@ def test_a_dated_slice_keeps_the_floor_of_a_source_the_pool_would_cut(
     source out of it, floor and all. A slice holds every row, so the floor
     promise is kept.
     """
-    depth = postgres_module.SEARCH_TEXT_BROAD_SMALL_POOL
+    depth = search_functions.SEARCH_TEXT_BROAD_SMALL_POOL
     _insert(
         warehouse,
         [
@@ -708,7 +708,7 @@ def test_a_dated_search_loses_no_row_of_a_source_that_adapters_share(
 def test_an_adapter_whose_source_is_not_looked_up_writes_it_as_a_literal() -> None:
     """A dated search reads these adapters' source from the registry; a computed one would lose rows."""
     adapters = {adapter.name: adapter for adapter in TIMELINE_ADAPTERS}
-    looked_up = set(postgres_module.SEARCH_TEXT_LOOKED_UP_SOURCE_ADAPTERS)
+    looked_up = set(search_functions.SEARCH_TEXT_LOOKED_UP_SOURCE_ADAPTERS)
     assert looked_up <= set(ADAPTER_TOKENS)
     for name in set(ADAPTER_TOKENS) - looked_up:
         adapter = adapters[name]
@@ -722,5 +722,5 @@ def test_the_dated_ceilings_are_in_the_search_signature(monkeypatch: pytest.Monk
     warehouse = object.__new__(PostgresWarehouse)
     monkeypatch.setattr(warehouse, "pgvector_available", lambda: False, raising=False)
     before = warehouse._search_schema_signature()
-    monkeypatch.setattr(postgres_module, ceiling, 7)
+    monkeypatch.setattr(search_functions, ceiling, 7)
     assert warehouse._search_schema_signature() != before

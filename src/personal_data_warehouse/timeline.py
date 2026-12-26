@@ -5909,7 +5909,7 @@ def _context_stream_sql(stream: TimelineContextStream) -> str:
 def timeline_context_branch_sql() -> str:
     """The per-adapter plpgsql branches of timeline.context().
 
-    Emitted into the function body by postgres.py. Each branch loads the
+    Emitted into the function body by search_functions.py. Each branch loads the
     anchor's own source row into ``src``, tries its adapter's streams in
     order, and RETURNs on the first that produced rows. Anything that resolves
     nothing -- an iMessage with no chat row, a source row deleted out from

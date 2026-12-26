@@ -19,6 +19,7 @@ from tests.conftest import cleanup_test_warehouse, make_test_schema, open_test_w
 from tests.local_test_runtime import provisions_template
 
 import personal_data_warehouse.postgres as postgres_module
+from personal_data_warehouse import search_functions
 from personal_data_warehouse.config import load_settings
 from personal_data_warehouse.slack_sync import SlackApiCallError, SlackSyncRunner
 
@@ -2949,35 +2950,35 @@ def test_search_schema_signature_covers_hybrid_tuning(monkeypatch) -> None:
     monkeypatch.setattr(warehouse, "pgvector_available", lambda: True)
     monkeypatch.setattr(warehouse, "_relation_exists", lambda _table: True)
     baseline = warehouse._search_schema_signature()
-    baseline_weight = postgres_module.SEARCH_HYBRID_SEMANTIC_WEIGHT
-    baseline_multiplier = postgres_module.SEARCH_HYBRID_CANDIDATE_MULTIPLIER
+    baseline_weight = search_functions.SEARCH_HYBRID_SEMANTIC_WEIGHT
+    baseline_multiplier = search_functions.SEARCH_HYBRID_CANDIDATE_MULTIPLIER
 
     monkeypatch.setattr(
-        postgres_module,
+        search_functions,
         "SEARCH_HYBRID_SEMANTIC_WEIGHT",
         baseline_weight + 0.01,
     )
     assert warehouse._search_schema_signature() != baseline
 
     monkeypatch.setattr(
-        postgres_module, "SEARCH_HYBRID_SEMANTIC_WEIGHT", baseline_weight
+        search_functions, "SEARCH_HYBRID_SEMANTIC_WEIGHT", baseline_weight
     )
     monkeypatch.setattr(
-        postgres_module,
+        search_functions,
         "SEARCH_HYBRID_CANDIDATE_MULTIPLIER",
         baseline_multiplier + 1,
     )
     assert warehouse._search_schema_signature() != baseline
 
     monkeypatch.setattr(
-        postgres_module,
+        search_functions,
         "SEARCH_HYBRID_CANDIDATE_MULTIPLIER",
         baseline_multiplier,
     )
     monkeypatch.setattr(
-        postgres_module,
+        search_functions,
         "SEARCH_HYBRID_MIN_CANDIDATES",
-        postgres_module.SEARCH_HYBRID_MIN_CANDIDATES + 1,
+        search_functions.SEARCH_HYBRID_MIN_CANDIDATES + 1,
     )
     assert warehouse._search_schema_signature() != baseline
 
@@ -9803,8 +9804,6 @@ def test_search_hybrid_exact_planner_gate_skips_common_needles_and_keeps_rare_on
 ) -> None:
     """Integration test: planner gate skips needles estimated above the threshold
     while allowing rare needles and narrowly scoped queries through."""
-    import personal_data_warehouse.postgres as postgres_module
-
     _ensure_all_table_groups(warehouse)
     base_time = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     for idx in range(50):
@@ -9843,7 +9842,7 @@ def test_search_hybrid_exact_planner_gate_skips_common_needles_and_keeps_rare_on
 
     # Lower the planner gate threshold to 10 so 50 matching chunks triggers it
     # while 1-2 matching chunks pass through.
-    monkeypatch.setattr(postgres_module, "SEARCH_HYBRID_EXACT_PLANNER_MAX_ROWS", 10)
+    monkeypatch.setattr(search_functions, "SEARCH_HYBRID_EXACT_PLANNER_MAX_ROWS", 10)
     warehouse._ensure_search_text_function()
 
     # Unscoped common phrase (50 est rows > 10) -> skipped by planner gate.
@@ -10076,10 +10075,8 @@ def test_search_text_exact_returns_the_newest_matches_from_every_stage(
     are read back; with a cap of 2 the probe overflows and the scan walks the
     time, source, or priority index.
     """
-    import personal_data_warehouse.postgres as postgres_module
-
-    monkeypatch.setattr(postgres_module, "SEARCH_TEXT_EXACT_RECENT_ROWS", recent_rows)
-    monkeypatch.setattr(postgres_module, "SEARCH_TEXT_EXACT_PROBE_CAP", probe_cap)
+    monkeypatch.setattr(search_functions, "SEARCH_TEXT_EXACT_RECENT_ROWS", recent_rows)
+    monkeypatch.setattr(search_functions, "SEARCH_TEXT_EXACT_PROBE_CAP", probe_cap)
     _seed_exact_probe_messages(warehouse)
     warehouse._command("DELETE FROM @search_schema_state")
     warehouse._ensure_search_views_if_possible()
@@ -10345,9 +10342,7 @@ def test_search_text_exact_recent_rows_survive_a_crowd_at_the_cutoff_time(
     crowd there is neither half read nor read whole, and the answer is still
     the newest matches.
     """
-    import personal_data_warehouse.postgres as postgres_module
-
-    monkeypatch.setattr(postgres_module, "SEARCH_TEXT_EXACT_RECENT_ROWS", 10)
+    monkeypatch.setattr(search_functions, "SEARCH_TEXT_EXACT_RECENT_ROWS", 10)
     _seed_exact_probe_messages(warehouse)
     warehouse._command(
         """
@@ -10374,8 +10369,6 @@ def test_search_text_exact_restores_the_probe_planner_settings(
     warehouse: PostgresWarehouse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The probe and Stage 3 planner hints must not outlive the call, on any return path."""
-    import personal_data_warehouse.postgres as postgres_module
-
     _seed_exact_probe_messages(warehouse)
     settings = (
         "enable_indexscan",
@@ -10392,9 +10385,12 @@ def test_search_text_exact_restores_the_probe_planner_settings(
             "SELECT " + ", ".join(f"current_setting('{name}')" for name in settings)
         )
 
-    for recent_rows, probe_cap in ((SEARCH_TEXT_EXACT_RECENT_ROWS, SEARCH_TEXT_EXACT_PROBE_CAP), (1, 2)):
-        monkeypatch.setattr(postgres_module, "SEARCH_TEXT_EXACT_RECENT_ROWS", recent_rows)
-        monkeypatch.setattr(postgres_module, "SEARCH_TEXT_EXACT_PROBE_CAP", probe_cap)
+    for recent_rows, probe_cap in (
+        (search_functions.SEARCH_TEXT_EXACT_RECENT_ROWS, search_functions.SEARCH_TEXT_EXACT_PROBE_CAP),
+        (1, 2),
+    ):
+        monkeypatch.setattr(search_functions, "SEARCH_TEXT_EXACT_RECENT_ROWS", recent_rows)
+        monkeypatch.setattr(search_functions, "SEARCH_TEXT_EXACT_PROBE_CAP", probe_cap)
         warehouse._command("DELETE FROM @search_schema_state")
         warehouse._ensure_search_views_if_possible()
         before = current()
@@ -10581,12 +10577,12 @@ def test_search_schema_signature_covers_the_attention_tiers() -> None:
 
     stub = _Stub()
     before = stub._search_schema_signature()
-    original = postgres_module.SEARCH_TEXT_ATTENTION_PRIORITIES_SQL
-    postgres_module.SEARCH_TEXT_ATTENTION_PRIORITIES_SQL = "'self'"
+    original = search_functions.SEARCH_TEXT_ATTENTION_PRIORITIES_SQL
+    search_functions.SEARCH_TEXT_ATTENTION_PRIORITIES_SQL = "'self'"
     try:
         after = stub._search_schema_signature()
     finally:
-        postgres_module.SEARCH_TEXT_ATTENTION_PRIORITIES_SQL = original
+        search_functions.SEARCH_TEXT_ATTENTION_PRIORITIES_SQL = original
     assert before and before != after, (
         "changing the attention tier list must change the search schema signature"
     )

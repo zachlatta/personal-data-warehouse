@@ -498,7 +498,7 @@ someone notices a gap in an answer).
     `EXPECTED_SEEDED_EVENTS` in `tests/test_timeline.py`). **ENFORCED** —
     `test_timeline.py` asserts the seed dictionary covers exactly the registered adapters,
     so an unseeded adapter fails the suite instead of never having its SQL run.
-14. **Add the `SEARCH_SOURCE_DEFS` token** in `postgres.py`. **ENFORCED**
+14. **Add the `SEARCH_SOURCE_DEFS` token** in `search_functions.py`. **ENFORCED**
     (`tests/test_repo_contracts.py::test_every_timeline_adapter_has_a_search_source_token`):
     keeps `sources => ARRAY[...]` complete and puts low-volume sources in the partial BM25 index.
 15. **Document it** — a section in `AGENTS.md` and/or `README.md` with the SQL starting

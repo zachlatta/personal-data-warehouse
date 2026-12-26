@@ -1632,9 +1632,9 @@ def test_semantic_leg_scopes_by_source_and_time_on_both_routes(
     """A scoped semantic search returns only in-scope chunks, nearest first,
     whether the router scans the slice exactly or walks the partition graphs."""
 
-    import personal_data_warehouse.postgres as postgres_module
+    from personal_data_warehouse import search_functions
 
-    monkeypatch.setattr(postgres_module, "SEARCH_VECTOR_EXACT_SLICE_ROWS", exact_slice_rows)
+    monkeypatch.setattr(search_functions, "SEARCH_VECTOR_EXACT_SLICE_ROWS", exact_slice_rows)
     _provision(warehouse)
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
