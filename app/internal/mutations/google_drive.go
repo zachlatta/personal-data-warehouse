@@ -61,6 +61,17 @@ func renewableDriveUpload(request Request) bool {
 var driveID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,256}$`)
 var driveMIME = regexp.MustCompile(`^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$`)
 
+// validDriveName judges the name of a new file or folder.
+func validDriveName(name string) error {
+	if strings.TrimSpace(name) == "" {
+		return errors.New("name must be a nonempty string")
+	}
+	if len(name) > 255 || strings.ContainsAny(name, "/\\") || strings.ContainsFunc(name, func(r rune) bool { return r < 32 || r == 127 }) {
+		return errors.New("invalid name (max 255 bytes, no paths or controls)")
+	}
+	return nil
+}
+
 func drivePayload(m MutationInput) (map[string]any, error) {
 	fields := ""
 	switch m.Type {
@@ -113,8 +124,8 @@ func drivePayload(m MutationInput) (map[string]any, error) {
 		if e != nil {
 			return nil, e
 		}
-		if len(name) > 255 || strings.ContainsAny(name, "/\\") || strings.ContainsFunc(name, func(r rune) bool { return r < 32 || r == 127 }) {
-			return nil, errors.New("invalid name (max 255 bytes, no paths or controls)")
+		if e := validDriveName(name); e != nil {
+			return nil, e
 		}
 	}
 	if m.Type == GoogleDriveUploadFileOperation {

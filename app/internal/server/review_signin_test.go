@@ -866,7 +866,7 @@ func TestEveryKindOfEditNamesTheReviewGrant(t *testing.T) {
 	for _, kind := range []string{"slack", "text", "email"} {
 		kinds[kind] = messageRequest(kind, kind)
 	}
-	for _, kind := range formKinds() {
+	for _, kind := range append(formKinds(), moreFormKinds()...) {
 		kinds[kind.name] = kind.request(kind.name)
 	}
 	fields := map[string]string{
@@ -879,6 +879,23 @@ func TestEveryKindOfEditNamesTheReviewGrant(t *testing.T) {
 		"update":     `{"patch.summary":"Example lunch, moved again"}`,
 		"delete":     `{"send_updates":"none"}`,
 		"thermostat": `{"heat_setpoint":67}`,
+		"filter":     `{"criteria.from":"store@example.com"}`,
+		"label":      `{"name":"Second Label"}`,
+		"contact":    `{"operations.0.person.names":[{"givenName":"Alexis","familyName":"Rivera","displayName":"Alex Rivera"}]}`,
+		"folder":     `{"name":"Example folder"}`,
+
+		mutations.GmailModifyThreadLabelsOperation:     `{"add_labels":["Second Label"]}`,
+		mutations.GmailReplaceFilterOperation:          `{"criteria.from":"store@example.com"}`,
+		mutations.GmailUpdateLabelOperation:            `{"new_name":"Second Label"}`,
+		mutations.GooglePeopleContactsOperation:        `{"operations.0.person.biographies":"Example note"}`,
+		mutations.AppleNotesCreateNoteOperation:        `{"body":"Second words"}`,
+		mutations.AppleNotesUpdateNoteOperation:        `{"append_body":"Second words"}`,
+		mutations.AppleContactsCreateContactOperation:  `{"contact.given_name":"Alexis"}`,
+		mutations.AppleContactsUpdateContactOperation:  `{"contact.given_name":"Alexis"}`,
+		mutations.AppleContactsMergeContactsOperation:  `{"contact.given_name":"Alexis"}`,
+		mutations.GoogleDriveUploadFileOperation:       `{"name":"second.txt"}`,
+		mutations.GoogleDriveAddPermissionOperation:    `{"role":"writer"}`,
+		mutations.GoogleDriveUpdatePermissionOperation: `{"role":"commenter"}`,
 	}
 	for name, request := range kinds {
 		t.Run(name, func(t *testing.T) {

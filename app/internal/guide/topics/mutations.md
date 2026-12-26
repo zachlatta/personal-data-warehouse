@@ -73,8 +73,8 @@ authoritative when this list and it disagree.
   the thread's latest message). Never set `in_reply_to`/`references`; they are refused,
   as headers without the thread start a new conversation. To forward, set `message.forward_message_id` to the
   original's `base_gmail.messages.message_id` and write only your note: the `Fwd:`
-  subject, Gmail's forwarded block and the original's attachments are added for you. The reviewer can edit an email (and a message, a calendar
-  change, a printout or a thermostat change) before approving it,
+  subject, Gmail's forwarded block and the original's attachments are added for you. The reviewer can edit an email, and most other
+  kinds of request, before approving it,
   drop one item from a batch without denying the rest, or mark a dead request superseded.
 - **Email attachments:** set `message.attachments` to an array of
   `{filename, content_type, data_base64}` (standard base64 bytes, not a path or URL).

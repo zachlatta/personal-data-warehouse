@@ -652,9 +652,8 @@ A reviewer changes a waiting request and saves it before approving, on the web p
 review frame and on the card page. The phone app edits messages only.
 
 - **One registry**, `app/internal/mutations/edit_specs.go`, says for every kind PDW can store
-  either which fields may change (`editSpecs`), that there is nothing sensible to change and why
-  (`Nothing`, shown on the card), or that no editor is built yet (`notBuiltYet`, also said on the
-  card). `TestEveryMutationKindHasAnEditSpec` fails for a kind with no decision and
+  either which fields may change, or that there is nothing sensible to change and why (`Nothing`,
+  shown on the card). `TestEveryMutationKindHasAnEditSpec` fails for a kind with no decision and
   `TestEditSpecsCoverStoredPayloads` for a stored field that is neither editable nor fixed.
   Contract C37's audit reads the same registry.
 
@@ -667,9 +666,24 @@ review frame and on the card page. The phone app edits messages only.
   | `calendar.delete_event` | guest emails |
   | `printer.print_document` | copies, sides, file name |
   | `resideo.set_thermostat` | setpoints within the device's limits, hold |
+  | `gmail.modify_thread_labels` | the labels added, created and removed, one conversation at a time |
+  | `gmail.create_filter`, `gmail.replace_filter` | what it matches and what it does; never forwarding |
+  | `gmail.create_label`, `gmail.update_label` | name, color, where it shows |
+  | `google_people.contacts` (stored as `contacts.batch_mutation`) | a new contact's fields; for an existing one, the fields it already changes, and what it clears |
+  | `apple_contacts.create_contact`, `update_contact`, `merge_contacts` | names, work, emails, phones, websites, note; leaving out a removal |
+  | `apple_notes.create_note`, `update_note` | title, words, a new note's folder; adding to a note and replacing it stay what they were |
+  | `google_drive.upload_file`, `create_folder` | name; for a new folder also each person's access and email, or leaving them out |
+  | `google_drive.add_permission`, `update_permission` | access; whether a new person is emailed |
 
   What a request is aimed at (the account, conversation, number, event, calendar, thermostat,
   file, email thread) never changes: an edit that names one is a 400. Propose a new request.
+- **An edit is merged into the stored row**, and every precondition stays as it was reviewed:
+  `expected_filter`, `expected_name`, `expected_etag`, `client_op_id`, `expected_role`, a merge's
+  evidence, a staged upload's key and its seven days. When Gmail or a card has moved on from one, the
+  edit is a 409. A blank field of a contact means "leave the contact's own": an edit never clears one,
+  and an email or phone edited on a Google contact sends that whole list, which the form says.
+- **Gmail labels and filters are judged with the request's other changes** (`checkGmailSiblings`): a
+  label another change names cannot be renamed, and the refusal gives that change's title.
 - **One route**, `POST /api/mutations/requests/<id>/mutations/<mutation_id>/edit?expected_revision=N`
   with `{"fields": {"<path>": value}}`: only what changed, by its path in the payload; `null` takes
   a clearable field out. It answers `{mutation, request, revision, status}`. 422 carries
@@ -696,9 +710,10 @@ review frame and on the card page. The phone app edits messages only.
   no client code.
 - **Typed text is kept** when the request changes elsewhere, a save is refused, a link is renewed or
   the sign-in is lost. Save & Approve saves every open form first, then approves that revision.
-- Tests: `edit_specs_test.go`, `edit_store_integration_test.go`, `review_edit_test.go` and
-  `review_edit_browser_test.go` in Go; `tests/test_edited_mutations.py` runs what the editors store
-  through the Python workers.
+- Tests: `edit_specs_test.go`, `edit_kinds_test.go`, `edit_store_integration_test.go`,
+  `edit_kinds_integration_test.go`, `review_edit_test.go` and `review_edit_browser_test.go` in Go;
+  `tests/test_edited_mutations.py` and the Mac workers' `edited_test.go` run what the editors store
+  through the workers.
 
 ## The card page: one request inside a chat app
 

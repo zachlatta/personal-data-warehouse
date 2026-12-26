@@ -363,6 +363,11 @@ test("contactFieldDisplayValue summarises People API values", () => {
   assert.equal(contactFieldDisplayValue([{ value: "a@example.test" }, { value: "b@example.test" }]), "a@example.test; b@example.test");
   assert.equal(contactFieldDisplayValue([{ displayName: "Ada Old" }]), "Ada Old");
   assert.equal(contactFieldDisplayValue("  plain   text "), "plain text");
+  assert.equal(contactFieldDisplayValue([{ givenName: "Ada", familyName: "Lovelace" }]), "Ada Lovelace");
+  assert.equal(contactFieldDisplayValue([{ value: "a@example.test", type: "work" }]), "a@example.test (work)");
+  assert.equal(contactFieldDisplayValue([{ streetAddress: "1 Example St", city: "Testville", type: "home" }]), "1 Example St, Testville (home)");
+  assert.equal(contactFieldDisplayValue([{ date: { month: 5, day: 4 } }]), "05-04");
+  assert.equal(contactFieldDisplayValue([{ name: "Lab", department: "Example" }]), "Lab, Example");
   assert.equal(contactFieldDisplayValue({ other: 1 }), '{ "other": 1 }');
 });
 

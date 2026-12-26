@@ -1,4 +1,26 @@
 {
+  "access": {
+    "operation": "google_drive.update_permission",
+    "payload_json": {
+      "email_address": "alex@example.com",
+      "expected_role": "reader",
+      "file_id": "file-1",
+      "permission_id": "permission-1",
+      "permission_type": "user",
+      "role": "commenter"
+    },
+    "provider": "google_drive"
+  },
+  "added to a note": {
+    "operation": "apple_notes.update_note",
+    "payload_json": {
+      "append_body": "Two more lines",
+      "body": "",
+      "name": "",
+      "note_id": "x-coredata://EXAMPLE/ICNote/p1"
+    },
+    "provider": "apple_notes"
+  },
   "all-day event": {
     "operation": "calendar.create_event",
     "payload_json": {
@@ -27,6 +49,97 @@
       "send_updates": "all"
     },
     "provider": "google_calendar"
+  },
+  "changed Google contact": {
+    "operation": "contacts.batch_mutation",
+    "payload_json": {
+      "operations": [
+        {
+          "client_op_id": "example-2",
+          "expected_etag": "etag-1",
+          "op": "update_contact",
+          "person": {
+            "emailAddresses": [
+              {
+                "metadata": {
+                  "primary": true
+                },
+                "type": "home",
+                "value": "alexis@example.com"
+              },
+              {
+                "type": "work",
+                "value": "sam@example.com"
+              }
+            ],
+            "etag": "etag-1",
+            "nicknames": [
+              {
+                "value": "Al"
+              }
+            ],
+            "resourceName": "people/example"
+          },
+          "resource_name": "people/example",
+          "update_person_fields": [
+            "emailAddresses",
+            "nicknames"
+          ]
+        }
+      ]
+    },
+    "provider": "google_people"
+  },
+  "changed card": {
+    "operation": "apple_contacts.update_contact",
+    "payload_json": {
+      "card_id": "00000000-0000-4000-8000-0000000000A1:ABPerson",
+      "contact": {
+        "append_note": "Example",
+        "family_name": "Rivera",
+        "phones": [
+          {
+            "label": "mobile",
+            "value": "+1 555 555 0102"
+          }
+        ]
+      },
+      "remove": {
+        "emails": [
+          "old@example.com"
+        ]
+      }
+    },
+    "provider": "apple_contacts"
+  },
+  "changed label": {
+    "operation": "gmail.update_label",
+    "payload_json": {
+      "color": {
+        "background_color": "#16a766",
+        "text_color": "#ffffff"
+      },
+      "expected_name": "Example Label",
+      "label": "Example Label",
+      "label_id": "Label_7"
+    },
+    "provider": "gmail"
+  },
+  "conversation labels": {
+    "operation": "gmail.modify_thread_labels",
+    "payload_json": {
+      "add_labels": [
+        "Second Label"
+      ],
+      "create_and_add_labels": [],
+      "remove_labels": [
+        "UNREAD"
+      ],
+      "thread_ids": [
+        "thread-1"
+      ]
+    },
+    "provider": "gmail"
   },
   "email draft": {
     "operation": "gmail.send_email",
@@ -96,6 +209,198 @@
     },
     "provider": "google_calendar"
   },
+  "filter": {
+    "operation": "gmail.create_filter",
+    "payload_json": {
+      "action": {
+        "add_labels": [
+          "Second Label"
+        ],
+        "category": "updates",
+        "mark_read": true
+      },
+      "criteria": {
+        "from": "store@example.com",
+        "size": 1048576,
+        "size_comparison": "larger"
+      }
+    },
+    "provider": "gmail"
+  },
+  "folder": {
+    "operation": "google_drive.create_folder",
+    "payload_json": {
+      "initial_permissions": [
+        {
+          "email_address": "alex@example.com",
+          "permission_type": "user",
+          "role": "reader",
+          "send_notification_email": false
+        }
+      ],
+      "name": "Example folder",
+      "parent_id": "folder-1"
+    },
+    "provider": "google_drive"
+  },
+  "label": {
+    "operation": "gmail.create_label",
+    "payload_json": {
+      "label_list_visibility": "labelShowIfUnread",
+      "message_list_visibility": "hide",
+      "name": "Example/Receipts"
+    },
+    "provider": "gmail"
+  },
+  "merged cards": {
+    "operation": "apple_contacts.merge_contacts",
+    "payload_json": {
+      "contact": {
+        "nickname": "Lex",
+        "urls": [
+          {
+            "label": "home",
+            "value": "https://example.com"
+          }
+        ]
+      },
+      "evidence": [
+        {
+          "card_id": "00000000-0000-4000-8000-0000000000A2:ABPerson",
+          "emails": [
+            "alex@example.com"
+          ]
+        }
+      ],
+      "keep_card_id": "00000000-0000-4000-8000-0000000000A1:ABPerson",
+      "merge_card_ids": [
+        "00000000-0000-4000-8000-0000000000A2:ABPerson"
+      ]
+    },
+    "provider": "apple_contacts"
+  },
+  "new Google contact": {
+    "operation": "contacts.batch_mutation",
+    "payload_json": {
+      "operations": [
+        {
+          "client_op_id": "example-1",
+          "op": "create_contact",
+          "person": {
+            "biographies": [
+              {
+                "value": "Met at an example"
+              }
+            ],
+            "birthdays": [
+              {
+                "date": {
+                  "day": 4,
+                  "month": 5
+                }
+              }
+            ],
+            "emailAddresses": [
+              {
+                "type": "work",
+                "value": "alex@example.com"
+              }
+            ],
+            "names": [
+              {
+                "displayName": "Alexis Rivera",
+                "familyName": "Rivera",
+                "givenName": "Alexis"
+              }
+            ],
+            "phoneNumbers": [
+              {
+                "type": "mobile",
+                "value": "+1 555 555 0102"
+              }
+            ],
+            "relations": [
+              {
+                "person": "Sam"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "provider": "google_people"
+  },
+  "new card": {
+    "operation": "apple_contacts.create_contact",
+    "payload_json": {
+      "contact": {
+        "emails": [
+          {
+            "label": "work",
+            "value": "alexis@example.com"
+          }
+        ],
+        "given_name": "Alexis",
+        "note": "Example"
+      }
+    },
+    "provider": "apple_contacts"
+  },
+  "new note": {
+    "operation": "apple_notes.create_note",
+    "payload_json": {
+      "append_body": "",
+      "body": "First line\nSecond line",
+      "folder": "Other Folder",
+      "name": "Edited note"
+    },
+    "provider": "apple_notes"
+  },
+  "replaced filter": {
+    "operation": "gmail.replace_filter",
+    "payload_json": {
+      "action": {
+        "skip_inbox": true
+      },
+      "criteria": {
+        "from": "old@example.com",
+        "subject": "Example"
+      },
+      "expected_filter": {
+        "action": {
+          "removeLabelIds": [
+            "INBOX"
+          ]
+        },
+        "criteria": {
+          "from": "old@example.com"
+        }
+      },
+      "filter_id": "filter-1"
+    },
+    "provider": "gmail"
+  },
+  "replaced note": {
+    "operation": "apple_notes.update_note",
+    "payload_json": {
+      "append_body": "",
+      "body": "All of it, edited",
+      "name": "",
+      "note_id": "x-coredata://EXAMPLE/ICNote/p1"
+    },
+    "provider": "apple_notes"
+  },
+  "share": {
+    "operation": "google_drive.add_permission",
+    "payload_json": {
+      "email_address": "alex@example.com",
+      "file_id": "file-1",
+      "permission_type": "user",
+      "role": "commenter",
+      "send_notification_email": false
+    },
+    "provider": "google_drive"
+  },
   "slack": {
     "operation": "slack.send_message",
     "payload_json": {
@@ -115,5 +420,17 @@
       "hold": "permanent"
     },
     "provider": "resideo"
+  },
+  "upload": {
+    "operation": "google_drive.upload_file",
+    "payload_json": {
+      "mime_type": "text/plain",
+      "name": "Example report.txt",
+      "parent_id": "folder-1",
+      "sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+      "size_bytes": 5,
+      "staging_key": "pending/sha256/example/upload-1"
+    },
+    "provider": "google_drive"
   }
 }

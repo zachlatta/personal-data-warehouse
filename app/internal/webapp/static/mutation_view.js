@@ -879,13 +879,16 @@ export function contactFieldValueSummary(value) {
 }
 
 export function contactFieldMapSummary(value) {
-  const organization = contactOrganizationSummary([value]);
-  if (organization) return organization;
-  for (const keys of [["displayName", "unstructuredName", "givenName"], ["canonicalForm", "value"], ["value"], ["name"], ["title"]]) {
-    const text = firstContactValueFromMap(value, ...keys);
-    if (text) return text;
-  }
-  return compactWhitespace(prettyJSON(value));
+  value = asMap(value);
+  const join = (keys, by) => keys.map((key) => trimStr(value[key])).filter(Boolean).join(by);
+  const date = asMap(value.date);
+  const text = [contactOrganizationSummary([value]), join(["department"], "")].filter(Boolean).join(", ") ||
+    firstContactValueFromMap(value, "displayName", "unstructuredName") || join(["givenName", "middleName", "familyName"], " ") ||
+    firstContactValueFromMap(value, "canonicalForm", "value") ||
+    join(["streetAddress", "extendedAddress", "city", "region", "postalCode", "country"], ", ") || firstContactValueFromMap(value, "formattedValue") ||
+    [date.year, date.month, date.day].filter(Boolean).map((part) => String(part).padStart(2, "0")).join("-");
+  if (!text) return compactWhitespace(prettyJSON(value));
+  return text + (trimStr(value.type) ? " (" + trimStr(value.type) + ")" : "");
 }
 
 export function firstContactFieldValue(value, ...keys) {
@@ -1758,6 +1761,11 @@ export function gmailSettingsView(mutation) {
     name,
     newName: trimStr(payload.new_name),
     changes: stringSlice(view.changes),
+    // An update says these among its changes.
+    visibility: operation === "gmail.create_label" ? [
+      ["In label list", { labelShow: "Show", labelShowIfUnread: "Show if unread", labelHide: "Hide" }[payload.label_list_visibility]],
+      ["In message list", { show: "Show", hide: "Hide" }[payload.message_list_visibility]],
+    ].filter((pair) => pair[1]) : [],
     color: trimStr(color.background_color) ? { background: trimStr(color.background_color), text: trimStr(color.text_color) } : null,
     labelFacts,
     warnings,

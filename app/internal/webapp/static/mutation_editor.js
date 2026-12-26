@@ -227,9 +227,129 @@ function attendeesWidget(field, changed) {
   };
 }
 
+function checkboxWidget(field, changed) {
+  const input = labelled(h("input"), field);
+  input.type = "checkbox";
+  input.addEventListener("change", changed);
+  return { node: input, show(value) { input.checked = value === true; }, read: () => input.checked };
+}
+
+// A label's two colors, from the only ones Gmail takes.
+function colorWidget(field, changed) {
+  const node = h("div", "edit-color");
+  const sample = h("span", "label-chip", "Example");
+  node.appendChild(sample);
+  let color = {};
+  const paint = () => {
+    sample.style.background = color.background_color || "";
+    sample.style.color = color.text_color || "";
+    swatches.forEach(([key, value, swatch]) => swatch.setAttribute("aria-pressed", String(color[key] === value)));
+  };
+  const swatches = [];
+  [["background_color", "Background"], ["text_color", "Text"]].forEach(([key, name]) => {
+    node.appendChild(h("span", "m", name));
+    const grid = h("div", "edit-swatches");
+    (field.options || []).forEach(({ value }) => {
+      const swatch = button("", "", () => { color = { ...color, [key]: value }; paint(); changed(); });
+      swatch.setAttribute("aria-label", name + " " + value);
+      swatch.style.background = value;
+      swatches.push([key, value, swatch]);
+      grid.appendChild(swatch);
+    });
+    node.appendChild(grid);
+  });
+  return {
+    node,
+    show(value) { color = { ...V.asMap(value) }; paint(); },
+    read() {
+      if (!color.background_color || !color.text_color) throw new Error(field.label + ": choose a background and a text color.");
+      return color;
+    },
+  };
+}
+
+// A list, a row for each thing in it. A row's columns are drawn with the widgets
+// above; what else a stored row holds goes back as it came. With no columns
+// each row is one text.
+function rowsWidget(field, changed) {
+  const node = h("div", "edit-rows");
+  const list = h("ul", "edit-row-list");
+  const none = h("div", "m", "None");
+  const plain = !field.columns;
+  const columns = field.columns || [{ label: "", widget: "text" }];
+  let rows = [], made = 0;
+  const count = () => { none.hidden = rows.length > 0; };
+  const add = (raw) => {
+    made += 1;
+    const item = h("li"), name = field.label + " " + made;
+    const row = { item, raw, cells: [] };
+    const fixed = columns.filter((column) => column.widget === "fixed").map((column) => V.str(raw[column.key])).filter(Boolean).join(" · ");
+    if (fixed) item.appendChild(h("span", "edit-row-fixed", fixed));
+    columns.forEach((column) => {
+      if (column.widget === "fixed") return;
+      const value = plain ? raw : raw[column.key];
+      const widget = WIDGETS[column.widget]({ ...column, value, label: (name + " " + column.label).trim() }, changed);
+      widget.show(value);
+      const cell = h("label", "edit-row-cell");
+      if (column.label) cell.appendChild(h("span", "m", column.label));
+      cell.appendChild(widget.node);
+      item.appendChild(cell);
+      row.cells.push({ column, widget });
+    });
+    const drop = button("Remove", "subtle", () => { rows = rows.filter((other) => other !== row); list.removeChild(item); count(); changed(); });
+    drop.setAttribute("aria-label", "Remove " + name);
+    item.appendChild(drop);
+    rows.push(row);
+    list.appendChild(item);
+    count();
+    return row;
+  };
+  const addBlank = () => {
+    const row = add(plain ? "" : {});
+    const first = row.cells[0].widget.node;
+    if (first.focus) first.focus();
+    changed();
+  };
+  list.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || !field.add || event.target.tagName !== "INPUT") return;
+    event.preventDefault();
+    addBlank();
+  });
+  node.appendChild(none);
+  node.appendChild(list);
+  if (field.add) {
+    const more = button("Add", "", addBlank);
+    more.setAttribute("aria-label", "Add to " + field.label);
+    node.appendChild(more);
+  }
+  return {
+    node,
+    show(value) {
+      rows = []; made = 0;
+      clear(list);
+      (plain ? V.stringSlice(value) : V.mapSlice(value)).forEach(add);
+      count();
+    },
+    // A row left blank is no row.
+    read() {
+      const read = rows.map(({ raw, cells }) => {
+        if (plain) return cells[0].widget.read().trim();
+        const out = { ...raw };
+        cells.forEach(({ column, widget }) => {
+          const value = widget.read();
+          if (value === null || (typeof value === "string" && !value.trim())) delete out[column.key]; else out[column.key] = value;
+        });
+        return cells.some(({ column }) => out[column.key]) ? out : null;
+      });
+      return read.filter(Boolean);
+    },
+  };
+}
+
 const WIDGETS = {
   text: textWidget, textarea: textWidget, number: numberWidget, select: selectWidget,
   datetime: datetimeWidget, attendees: attendeesWidget,
+  checkbox: checkboxWidget, color: colorWidget, rows: rowsWidget,
 };
 
 // One field: its widget, the tick that takes the field out of the change, and

@@ -11,18 +11,18 @@ import (
 	"time"
 )
 
-// Every kind PDW can store has made its decision about editing: fields, a
-// reason there is nothing to edit, or a place on the list of what is not built.
+// Every kind PDW can store has made its decision about editing: fields, or a
+// reason there is nothing to edit. A new kind fails here until it has one.
 func TestEveryMutationKindHasAnEditSpec(t *testing.T) {
 	kinds := append(supportedMutationTypes(), storedOnlyKinds...)
 	for _, kind := range kinds {
 		spec, has := editSpecs[kind]
 		switch {
-		case has == notBuiltYet[kind]:
-			t.Errorf("%s must be in exactly one of editSpecs and notBuiltYet", kind)
-		case has && (spec.Nothing != "") == (spec.Fields != nil):
+		case !has:
+			t.Errorf("%s has no editSpec: give it fields, or a reason there is nothing to edit", kind)
+		case (spec.Nothing != "") == (spec.Fields != nil):
 			t.Errorf("%s must have either fields or a reason there are none", kind)
-		case has && spec.Nothing == "" && (spec.Apply == nil || spec.Preview == "" || len(spec.Fixed) == 0):
+		case spec.Nothing == "" && (spec.Apply == nil || spec.Preview == "" || len(spec.Fixed) == 0):
 			t.Errorf("%s cannot be applied, or does not say what is fixed", kind)
 		}
 	}
@@ -31,49 +31,11 @@ func TestEveryMutationKindHasAnEditSpec(t *testing.T) {
 			t.Errorf("editSpecs has %s, which nothing stores", kind)
 		}
 	}
-	for kind := range notBuiltYet {
-		if !slices.Contains(kinds, kind) {
-			t.Errorf("notBuiltYet has %s, which nothing stores", kind)
-		}
-	}
 }
 
 // storedOnlyKinds are stored but not offered to an agent by propose_mutation:
 // an older name, a retired sender, and the login share PDW files itself.
 var storedOnlyKinds = []string{ContactsBatchMutationOperation, AppleMessagesSendMessageOperation, OnePasswordGetCredentialOperation}
-
-// The kinds still without an editor. Taking one off this list is how the next
-// part of the work shows; adding one needs a reason.
-func TestEditSpecPhaseList(t *testing.T) {
-	want := []string{
-		"apple_contacts.create_contact", "apple_contacts.merge_contacts", "apple_contacts.update_contact",
-		"apple_notes.create_note", "apple_notes.update_note",
-		"contacts.batch_mutation",
-		"gmail.create_filter", "gmail.create_label", "gmail.modify_thread_labels", "gmail.replace_filter", "gmail.update_label",
-		"google_drive.add_permission", "google_drive.create_folder", "google_drive.update_permission", "google_drive.upload_file",
-		"google_people.contacts",
-	}
-	got := []string{}
-	for kind := range notBuiltYet {
-		got = append(got, kind)
-	}
-	slices.Sort(got)
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Errorf("notBuiltYet = %q\nwant %q", got, want)
-	}
-	editable, nothing := 0, 0
-	for _, spec := range editSpecs {
-		if spec.Nothing != "" {
-			nothing++
-		} else {
-			editable++
-		}
-	}
-	if editable != 8 || nothing != 11 {
-		t.Errorf("%d editable kinds and %d with nothing to edit, want 8 and 11", editable, nothing)
-	}
-}
 
 const samplePDF = "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyA+PgplbmRvYmoKdHJhaWxlcgo8PD4+CiUlRU9GCg=="
 
@@ -84,7 +46,7 @@ func storedKind(t *testing.T, kind string, raw map[string]any) Mutation {
 	t.Helper()
 	if raw == nil {
 		for _, entry := range MutationHelp().Mutations {
-			if entry.Type == kind {
+			if entry.Type == kind || (kind == ContactsBatchMutationOperation && entry.Type == GooglePeopleContactsOperation) {
 				raw = cloneMap(entry.Example)
 			}
 		}
@@ -92,10 +54,16 @@ func storedKind(t *testing.T, kind string, raw map[string]any) Mutation {
 	if kind == PrinterPrintDocumentOperation {
 		raw["data_base64"] = samplePDF
 	}
+	if raw == nil {
+		raw = map[string]any{}
+	}
 	raw["type"] = kind
 	encoded, _ := json.Marshal(raw)
 	raw = map[string]any{}
 	_ = json.Unmarshal(encoded, &raw)
+	if kind == "example.unknown" {
+		return Mutation{ID: "mut-1", RequestID: "req-1", Status: StatusPendingReview, Revision: 1, Operation: kind, Payload: raw, Preview: map[string]any{}}
+	}
 	input, err := mutationInputFromMap(raw, 0)
 	if err != nil {
 		t.Fatalf("%s: %v", kind, err)
@@ -106,6 +74,13 @@ func storedKind(t *testing.T, kind string, raw map[string]any) Mutation {
 	stored, err := normalizeForStorage(CreateRequestInput{Title: "Example", Reason: "an example", Mutations: []MutationInput{input}})
 	if err != nil || len(stored) == 0 {
 		t.Fatalf("%s: %v", kind, err)
+	}
+	// What the queue adds from the warehouse as it files one.
+	for key, value := range warehouseAdds[kind] {
+		stored[0].Payload[key] = value
+	}
+	if kind == GoogleDriveUploadFileOperation {
+		delete(stored[0].Payload, "data_base64")
 	}
 	m := Mutation{ID: "mut-1", RequestID: "req-1", Status: StatusPendingReview, Revision: 1,
 		Provider: stored[0].Provider, Operation: stored[0].Operation, Account: stored[0].Account, Title: stored[0].Title, Reason: stored[0].Reason}
@@ -118,13 +93,27 @@ func storedKind(t *testing.T, kind string, raw map[string]any) Mutation {
 	return m
 }
 
+const (
+	appleCard      = "00000000-0000-4000-8000-0000000000A1:ABPerson"
+	otherAppleCard = "00000000-0000-4000-8000-0000000000A2:ABPerson"
+)
+
+var warehouseAdds = map[string]map[string]any{
+	GmailUpdateLabelOperation:           {"label_id": "Label_7", "expected_name": "Example Label"},
+	GmailReplaceFilterOperation:         {"expected_filter": map[string]any{"criteria": map[string]any{"from": "old@example.com"}, "action": map[string]any{"removeLabelIds": []any{"INBOX"}}}},
+	GoogleDriveUploadFileOperation:      {"staging_key": "pending/sha256/example/upload-1"},
+	AppleContactsMergeContactsOperation: {"evidence": []any{map[string]any{"card_id": otherAppleCard, "emails": []any{"alex@example.com"}}}},
+}
+
 // Every field of a stored payload is a field the kind can edit, one it fixes,
 // or one named here. A payload that gains a field gets a decision with it.
 func TestEditSpecsCoverStoredPayloads(t *testing.T) {
 	unedited := map[string][]string{
 		// Google's own keys: one with no field here is kept as proposed.
-		CalendarCreateEventOperation: {"event"},
-		CalendarUpdateEventOperation: {"patch"},
+		CalendarCreateEventOperation:   {"event"},
+		CalendarUpdateEventOperation:   {"patch"},
+		GooglePeopleContactsOperation:  {"operations.0.person"},
+		ContactsBatchMutationOperation: {"operations.0.person"},
 	}
 	for kind, spec := range editSpecs {
 		if spec.Nothing != "" {
@@ -145,6 +134,9 @@ func TestEditSpecsCoverStoredPayloads(t *testing.T) {
 				}
 				if covered(key) {
 					continue
+				}
+				if operations := mapSliceFromAny(value); key == "operations" && len(operations) == 1 {
+					key, value = "operations.0", operations[0]
 				}
 				object, _ := value.(map[string]any)
 				if len(object) == 0 {
@@ -167,14 +159,11 @@ func TestEditSpecsCoverStoredPayloads(t *testing.T) {
 			}
 		})
 	}
-	// A kind that is not editable says why, and one that is not built says so.
+	// A kind that is not editable says why.
 	for _, kind := range supportedMutationTypes() {
 		descriptor := editDescriptor(Mutation{Operation: kind, Payload: map[string]any{}, Preview: map[string]any{}})
 		if nothing, _ := descriptor["nothing"].(string); (nothing != "") == (editSpecs[kind].Fields != nil && len(spec(kind, map[string]any{})) > 0) {
 			t.Errorf("%s: %v", kind, descriptor)
-		}
-		if _, notBuilt := descriptor["not_built"]; notBuilt != notBuiltYet[kind] {
-			t.Errorf("%s: not_built = %v", kind, notBuilt)
 		}
 	}
 }
@@ -335,7 +324,7 @@ func TestEditsThatAreRefused(t *testing.T) {
 		"no email recipient":     {GmailSendEmailOperation, nil, map[string]any{"message.to": []any{}, "message.cc": []any{}, "message.bcc": []any{}}, 422, "message.to"},
 		"an unknown send mode":   {GmailSendEmailOperation, nil, map[string]any{"delivery_mode": "later"}, 422, "delivery_mode"},
 		"nothing to edit":        {GmailArchiveOperation, nil, map[string]any{"thread_ids": []any{"t2"}}, 422, ""},
-		"not built":              {GmailCreateLabelOperation, nil, map[string]any{"name": "Other"}, 422, ""},
+		"an unknown kind":        {"example.unknown", nil, map[string]any{"name": "Other"}, 422, ""},
 		"a whole-payload update": {ResideoSetThermostatOperation, thermostat, map[string]any{"payload": map[string]any{}}, 400, "payload"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -418,9 +407,9 @@ func TestOnlyAWaitingReviewCarriesEditors(t *testing.T) {
 	}
 }
 
-// editedFixture is what the queue holds after an edit of each kind the Python
-// workers carry out. tests/test_edited_mutations.py hands the same file to the
-// real executors, so an editor cannot store what its worker does not take.
+// editedFixture is what the queue holds after an edit of each kind a worker
+// carries out. tests/test_edited_mutations.py hands the same file to the real
+// Python executors, and the Mac's workers read it in their own tests, so an editor cannot store what its worker does not take.
 // UPDATE_EDITED_MUTATIONS=1 writes it again.
 const editedFixture = "../../../tests/fixtures/edited_mutations.json"
 
@@ -453,6 +442,13 @@ func TestEditedPayloadsAreTheOnesTheWorkersAreTestedWith(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		got[name] = map[string]any{"provider": after.Provider, "operation": after.Operation, "payload_json": after.Payload}
+	}
+	for _, k := range organizedKinds() {
+		after, _, err := ApplyEdit(context.Background(), storedKind(t, k.kind, k.proposal()), EditMutationInput{Fields: k.fields}, asIs)
+		if err != nil {
+			t.Fatalf("%s: %v", k.name, err)
+		}
+		got[k.name] = map[string]any{"provider": after.Provider, "operation": after.Operation, "payload_json": after.Payload}
 	}
 	encoded, _ := json.MarshalIndent(got, "", "  ")
 	encoded = append(encoded, '\n')

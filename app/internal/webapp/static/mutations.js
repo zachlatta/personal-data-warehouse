@@ -7,7 +7,7 @@ import { mutations } from "./api.js";
 import { h, clear, frag, button, link, confirmDialog, formatWhen, fmtFull } from "./ui.js";
 import * as V from "./mutation_view.js";
 import { errorText, pill } from "./mutation_messages.js";
-import { renderSlackMarkRead, renderContext, renderEditNote, renderMutationItem } from "./mutation_cards.js";
+import { renderSlackMarkRead, renderContext, renderEditNote, renderMutationItem, keepForms } from "./mutation_cards.js";
 import { RequestCache } from "./request_cache.js";
 import { approvalTokenBadge } from "./approval_token_link.js";
 
@@ -457,6 +457,12 @@ function paintDetail(root, ctx, request, actions, refreshing) {
       const id = item.mutation ? item.mutation.id : "";
       const card = id && mine.has(id) && mine.cards.get(id) || renderMutationItem(request, item, pageActions);
       if (id) mine.cards.set(id, card);
+      // Changes drawn together: a form that holds text goes back beside its own.
+      for (const mutation of item.mutations || []) {
+        const old = mine.has(mutation.id) && mine.cards.get(mutation.id);
+        if (old) keepForms(old, card, (held) => held === mutation.id);
+        mine.cards.set(mutation.id, card);
+      }
       sect.appendChild(card);
     }
     content.appendChild(sect);

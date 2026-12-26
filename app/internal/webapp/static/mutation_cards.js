@@ -50,7 +50,7 @@ function appendGroupErrors(article, group) {
   for (const error of new Set(group.mutations.map((m) => V.trimStr(m.error)).filter(Boolean))) article.appendChild(h("p", "bad", error));
 }
 
-function renderGmailGroup(group) {
+function renderGmailGroup(group, attach) {
   const verb = V.gmailMutationGroupVerb(group.operation);
   const threads = V.gmailMutationGroupThreads(group.mutations);
   const payload = group.mutations.length > 0 ? group.mutations[0].payload : {};
@@ -64,8 +64,15 @@ function renderGmailGroup(group) {
     article.appendChild(h("p", "mreason", V.gmailMutationGroupActionText(group.operation, threads.length, payload)));
   }
   const list = h("div", "gthreads");
-  threads.forEach((thread) => list.appendChild(renderGmailThread(thread)));
+  if (group.operation === V.GMAIL_MODIFY_THREAD_LABELS) {
+    // Each conversation is a change of its own, and is edited on its own.
+    group.mutations.forEach((mutation) => {
+      V.gmailMutationGroupThreads([mutation]).forEach((thread) => list.appendChild(renderGmailThread(thread)));
+      attach(list, mutation);
+    });
+  } else threads.forEach((thread) => list.appendChild(renderGmailThread(thread)));
   article.appendChild(list);
+  if (group.operation !== V.GMAIL_MODIFY_THREAD_LABELS) attach(article, group.mutations[0]); // one note speaks for all
   return article;
 }
 
@@ -80,7 +87,7 @@ function renderContactPersonBlock(title, person) {
   return block;
 }
 
-function renderContactOperation({ operation, mutation }) {
+function renderContactOperation({ operation, mutation }, attach) {
   const op = V.canonicalContactOp(V.trimStr(operation.op));
   const summary = V.contactOperationSummary(operation);
   const node = h("div", "contact-op " + V.contactOperationClass(op));
@@ -140,8 +147,10 @@ function renderContactOperation({ operation, mutation }) {
   } else if (op === "create_contact") {
     let person = V.asMap(operation.person);
     if (Object.keys(person).length === 0) person = V.personFromFlatOperation(operation);
-    const block = renderContactPersonBlock("Contact to create", person);
-    if (block) node.appendChild(block);
+    const block = h("div", "person-block");
+    block.appendChild(h("div", "eyebrow", "Contact to create"));
+    block.appendChild(dl(Object.keys(person).map((field) => [V.humanFieldName(field.replace(/[A-Z]/g, (c) => " " + c.toLowerCase())), V.contactFieldDisplayValue(person[field])])));
+    node.appendChild(block);
   } else if (op === "delete_contact") {
     let person = V.asMap(operation.before);
     if (Object.keys(person).length === 0) person = V.personFromFlatOperation(operation);
@@ -151,17 +160,18 @@ function renderContactOperation({ operation, mutation }) {
   const raw = details("Raw contact operation", "raw");
   raw.appendChild(pre(operation));
   node.appendChild(raw);
+  attach(node, mutation);
   return node;
 }
 
-function renderContactGroup(group) {
+function renderContactGroup(group, attach) {
   const operations = V.contactMutationGroupOperations(group.mutations);
   const article = h("article", "mut contacts");
   article.appendChild(mutationHead("Contacts", V.contactMutationGroupTitle(operations.length), V.gmailMutationGroupStatus(group.status, group.mutations.length)));
   article.appendChild(h("p", "mmeta m", "contacts.batch_mutation for " + group.account));
   appendGroupErrors(article, group);
   const list = h("div", "contact-ops");
-  operations.forEach((view) => list.appendChild(renderContactOperation(view)));
+  operations.forEach((view) => list.appendChild(renderContactOperation(view, attach)));
   article.appendChild(list);
   return article;
 }
@@ -519,6 +529,7 @@ function renderGmailSettings(mutation) {
     const pairs = [["Account", mutation.account]];
     if (view.newName) pairs.push(["New name", view.newName]);
     if (view.color) pairs.push(["Color", view.color.background + " on " + view.color.text]);
+    pairs.push(...view.visibility);
     if (view.labelFacts) pairs.push(["Now", view.labelFacts]);
     action.appendChild(dl(pairs));
     if (view.color) {
@@ -610,6 +621,23 @@ function renderThermostat(mutation, actions) {
   ], preview);
 }
 
+const ROLES = { reader: "Can view", commenter: "Can comment", writer: "Can edit" };
+
+// Drawn from the payload, so it is what will run; the preview adds the names of
+// what the payload has by id.
+function renderDrive(mutation, actions) {
+  const change = V.asMap(mutation.payload), names = V.asMap(V.asMap(mutation.preview).google_drive);
+  const role = (value) => ROLES[value] || V.str(value);
+  const who = (share) => V.str(share.email_address) || V.str(share.domain) || (share.permission_type === "anyone" ? "Anyone with the link" : "");
+  const emailed = (share) => (share.send_notification_email === undefined ? "" : share.send_notification_email ? "Gets an email" : "Gets no email");
+  return renderDevice(mutation, actions, "Google Drive", [
+    ["Name", V.str(change.name)], ["In folder", V.str(names.parent_id_name) || V.str(change.parent_id)], ["File", V.str(names.file_id_name) || V.str(change.file_id)],
+    ["Kind of file", V.str(change.mime_type)], ["Bytes", V.str(change.size_bytes)], ["Shared with", who(change)],
+    ["Access", role(change.role)], ["Access now", role(change.expected_role)], ["Notice", emailed(change)],
+    ...V.mapSlice(change.initial_permissions).map((share) => ["Shared with", [who(share), role(share.role), emailed(share)].filter(Boolean).join(" · ")]),
+  ], names);
+}
+
 export function renderGeneric(mutation, actions = {}) {
   const article = h("article", "mut generic");
   article.appendChild(mutationHead(mutation.provider || "mutation", mutation.title || mutation.operation || "mutation", mutation.status));
@@ -679,6 +707,7 @@ function renderMutationCard(request, mutation, actions) {
   if (V.isSlackSendMessageMutation(mutation)) return renderSlackSendMessage(request, mutation, actions);
   if (mutation.operation === "printer.print_document") return renderPrintDocument(mutation, actions);
   if (mutation.operation === "resideo.set_thermostat") return renderThermostat(mutation, actions);
+  if (mutation.provider === "google_drive") return renderDrive(mutation, actions);
   return renderGeneric(mutation, actions);
 }
 
@@ -696,6 +725,7 @@ export function renderEditorOpener(request, mutation, actions = {}) {
   const edit = V.asMap(mutation.edit);
   if (!actions.saveEdit || edit.composer || !V.mapSlice(edit.fields).length) return null;
   const node = h("section", "edit-block");
+  node._mutationId = mutation.id;
   const label = "Edit this change";
   let form = null, loading = null;
   const load = async () => {
@@ -721,19 +751,27 @@ export function renderEditorOpener(request, mutation, actions = {}) {
   return node;
 }
 
+// Puts the forms that hold unsaved text back where a card was drawn again: its
+// other changes are as they were.
+export function keepForms(from, to, holds) {
+  const blocks = (node) => [...node.querySelectorAll(".edit-block")];
+  const held = new Map(blocks(from).filter((block) => holds(block._mutationId)).map((block) => [block._mutationId, block]));
+  blocks(to).forEach((block) => { const kept = held.get(block._mutationId); if (kept) block.replaceWith(kept); });
+}
+
 // renderMutationItem draws one item of V.groupMutations.
 export function renderMutationItem(request, item, actions = {}) {
+  // A waiting change gets its form, or why it has none.
+  const attach = (node, mutation) => {
+    const block = request.status === "pending_review" && (renderEditorOpener(request, mutation, actions) || renderEditNote(mutation));
+    if (block) node.appendChild(block);
+  };
   const group = item.mutations && { ...item, mutations: item.mutations.map((m) => V.withOwnError(request, m)) };
-  const card = item.kind === "gmail" ? renderGmailGroup(group)
-    : item.kind === "contact" ? renderContactGroup(group)
-      : renderMutation(request, V.withOwnError(request, item.mutation), actions);
-  if (request.status !== "pending_review") return card;
-  if (card.tagName === "DETAILS") card.open = true; // what is decided is in sight
-  // Every change of a group is the same kind, so one note speaks for all.
-  const mutation = item.mutation || item.mutations[0];
-  const editor = item.mutation && renderEditorOpener(request, mutation, actions);
-  const note = editor || renderEditNote(mutation);
-  if (note) card.appendChild(note);
+  if (item.kind === "gmail") return renderGmailGroup(group, attach);
+  if (item.kind === "contact") return renderContactGroup(group, attach);
+  const card = renderMutation(request, V.withOwnError(request, item.mutation), actions);
+  if (request.status === "pending_review" && card.tagName === "DETAILS") card.open = true; // what is decided is in sight
+  attach(card, item.mutation);
   return card;
 }
 

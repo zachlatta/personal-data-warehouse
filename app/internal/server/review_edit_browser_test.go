@@ -24,6 +24,7 @@ type formKind struct {
 	shows                     string   // something of the change the card says
 	steps                     []string // in the form
 	saved                     map[string]any
+	after                     string // what the card says of it once saved
 	wrong, refusal            string // a step the form refuses, and what it says
 }
 
@@ -46,6 +47,12 @@ func formKinds() []formKind {
 		}
 		return map[string]any{"event": preview}
 	}
+	shared := func(email, role string, notify bool) map[string]any {
+		return map[string]any{"permission_type": "user", "email_address": email, "role": role, "send_notification_email": notify}
+	}
+	contact := map[string]any{"operations": []any{map[string]any{"op": "update_contact", "client_op_id": "example-1", "resource_name": "people/example", "expected_etag": "etag-1", "update_person_fields": []any{"emailAddresses", "names"},
+		"person": map[string]any{"resourceName": "people/example", "etag": "etag-1", "names": []any{map[string]any{"givenName": "Alex", "familyName": "Rivera", "displayName": "Alex Rivera"}},
+			"emailAddresses": []any{map[string]any{"value": "alex@example.com", "type": "home", "metadata": map[string]any{"primary": true}}, map[string]any{"value": "old@example.com"}}}}}}
 	return []formKind{
 		{
 			name: "print", provider: mutations.PrinterProvider, operation: mutations.PrinterPrintDocumentOperation,
@@ -93,6 +100,55 @@ func formKinds() []formKind {
 			steps: []string{"press('−')", tick("Cool to: Leave as it is"), set("Cool to", "75.5"), set("Hold", "permanent")},
 			saved: map[string]any{"heat_setpoint": 67.5, "cool_setpoint": 75.5, "hold": "permanent", "device_id": "device-1"},
 			wrong: set("Heat to", "95"), refusal: "enter a number from 50 to 80",
+		},
+		{
+			name: "filter", provider: "gmail", operation: mutations.GmailCreateFilterOperation,
+			payload: map[string]any{"criteria": map[string]any{"from": "shop@example.com"}, "action": map[string]any{"skip_inbox": true, "add_labels": []any{"Example Label"}}},
+			preview: map[string]any{"gmail_filter": map[string]any{"kind": "create", "warnings": []any{}, "rule": map[string]any{"text": "From shop@example.com → skip inbox"}}},
+			shows:   "From shop@example.com",
+			steps: []string{set("From", "store@example.com"), tick("Skip inbox"), tick("Mark read"), set("Category", "updates"), set("Size", "larger"), tick("Size in bytes: Any size"), set("Size in bytes", "1048576"),
+				set("Add labels 1", "Second Label"), tick("Add to Add labels"), set("Add labels 2", "Third Label")},
+			saved: map[string]any{"criteria": map[string]any{"from": "store@example.com", "size": 1048576, "size_comparison": "larger"},
+				"action": map[string]any{"add_labels": []any{"Second Label", "Third Label"}, "category": "updates", "mark_read": true}},
+			after: "From store@example.com, Larger than 1 MB → mark read, label \"Second Label\", label \"Third Label\", categorize as Updates",
+			wrong: set("From", strings.Repeat("x", 1501)), refusal: "From is 1501 characters",
+		},
+		{
+			name: "label", provider: "gmail", operation: mutations.GmailCreateLabelOperation,
+			payload: map[string]any{"name": "Example Label"}, preview: map[string]any{"gmail_label": map[string]any{"kind": "create", "name": "Example Label", "warnings": []any{}}},
+			shows: "Example Label",
+			steps: []string{set("Name", "Example/Label"), tick("Color: Gmail's default"), tick("Background #16a766"), tick("Text #ffffff"), set("In label list", "labelShowIfUnread")},
+			saved: map[string]any{"name": "Example/Label", "color": map[string]any{"background_color": "#16a766", "text_color": "#ffffff"}, "label_list_visibility": "labelShowIfUnread"},
+			after: "Show if unread",
+			wrong: tick("Color: Gmail's default"), refusal: "choose a background and a text color",
+		},
+		{
+			name: "contact", provider: "google_people", operation: mutations.ContactsBatchMutationOperation,
+			payload: contact, preview: map[string]any{"operations": []any{func() map[string]any {
+				view := map[string]any{"op_index": 0, "contact_found": true, "etag_is_current": true, "before": map[string]any{"emailAddresses": []any{map[string]any{"value": "before@example.com"}}}}
+				operation := contact["operations"].([]any)[0].(map[string]any)
+				for key, value := range operation {
+					view[key] = value
+				}
+				view["after"] = operation["person"]
+				return view
+			}()}},
+			shows: "before@example.com",
+			steps: []string{set("Emails 1 Email", "alexis@example.com"), set("Emails 1 Label", "work"), tick("Remove Emails 2"), tick("Add to Emails"), set("Emails 3 Email", "sam@example.com"),
+				set("Name 1 First", "Alexis")},
+			saved: map[string]any{"operations": []any{map[string]any{"op": "update_contact", "client_op_id": "example-1", "resource_name": "people/example", "expected_etag": "etag-1", "update_person_fields": []any{"emailAddresses", "names"},
+				"person": map[string]any{"resourceName": "people/example", "etag": "etag-1", "names": []any{map[string]any{"givenName": "Alexis", "familyName": "Rivera", "displayName": "Alexis Rivera"}},
+					"emailAddresses": []any{map[string]any{"value": "alexis@example.com", "type": "work", "metadata": map[string]any{"primary": true}}, map[string]any{"value": "sam@example.com"}}}}}},
+			after: "alexis@example.com (work); sam@example.com",
+			wrong: set("Emails 1 Email", "alex"), refusal: "Not an email address: alex",
+		},
+		{
+			name: "folder", provider: mutations.GoogleDriveProvider, operation: mutations.GoogleDriveCreateFolderOperation,
+			payload: map[string]any{"name": "Example", "parent_id": "folder-1", "initial_permissions": []any{shared("alex@example.com", "writer", true), shared("jordan@example.com", "reader", true)}},
+			preview: map[string]any{"google_drive": map[string]any{"name": "Example", "parent_id_name": "Example parent"}}, shows: "jordan@example.com",
+			steps: []string{set("Name", "Example folder"), set("Shared with 1 Access", "reader"), tick("Shared with 1 Email them"), tick("Remove Shared with 2")},
+			saved: map[string]any{"name": "Example folder", "parent_id": "folder-1", "initial_permissions": []any{shared("alex@example.com", "reader", false)}},
+			after: "alex@example.com · Can view · Gets no email", wrong: set("Name", " "), refusal: "Name must not be blank",
 		},
 	}
 }
@@ -157,6 +213,13 @@ func (s reviewScreen) fill(k formKind) {
 	s.see("a form that fits", "fits() && !!button('Save changes')")
 }
 
+// saysAsSaved waits for the card to read as the edit left it.
+func (s reviewScreen) saysAsSaved(k formKind) {
+	if k.after != "" {
+		s.see(k.name+" as it was saved", "says("+strconv.Quote(k.after)+")")
+	}
+}
+
 func TestEveryFormWorksOnTheFramedCardInABrowser(t *testing.T) {
 	t.Parallel()
 	for screen, size := range screens {
@@ -183,6 +246,7 @@ func TestEveryFormWorksOnTheFramedCardInABrowser(t *testing.T) {
 				page.fill(k)
 				page.act("the save", "press('Save changes')")
 				page.see("it saved", "says('Saved changes.') && !!button('Approve')")
+				page.saysAsSaved(k)
 				k.holds(t, c.store.get(k.name))
 				c.hears(k.name, "pending_review")
 				page.act("the approval", "press('Approve')")
@@ -219,6 +283,7 @@ func TestEveryFormSavesAndApprovesInAChatsCardInABrowser(t *testing.T) {
 				page.act("the approval", "press('Save & Approve')")
 				page.act("the confirmation", "press('Confirm save & approve: it runs')")
 				page.see("the approval", "says('Approved. It runs shortly.')")
+				page.saysAsSaved(k)
 				k.holds(t, c.store.get(k.name))
 			}
 			if got := len(c.store.decided()); got != len(formKinds()) {
@@ -301,22 +366,17 @@ func TestTheWebPageKeepsEveryFormWhileOneIsSavedInABrowser(t *testing.T) {
 	}
 }
 
-// readOnlyKinds are the kinds with no form: true when an editor is still to
-// come, false when there is nothing sensible to edit.
-var readOnlyKinds = map[string]bool{
-	"gmail.modify_thread_labels": true, "gmail.create_filter": true, "gmail.replace_filter": true, "gmail.create_label": true, "gmail.update_label": true,
-	"google_people.contacts": true, "contacts.batch_mutation": true, "apple_notes.create_note": true, "apple_notes.update_note": true,
-	"apple_contacts.create_contact": true, "apple_contacts.update_contact": true, "apple_contacts.merge_contacts": true,
-	"google_drive.upload_file": true, "google_drive.create_folder": true, "google_drive.add_permission": true, "google_drive.update_permission": true,
-	"gmail.archive_threads": false, "gmail.unarchive_threads": false, "gmail.delete_filter": false, "gmail.delete_label": false,
-	"slack.mark_conversation_read": false, "apple_messages.mark_read": false, "apple_messages.send_message": false, "screen_timelapse.purge_moment": false,
-	"google_drive.remove_permission": false, "pdw.mutation_policy": false, "onepassword.get_credential": false,
+// readOnlyKinds are the kinds with nothing sensible to edit.
+var readOnlyKinds = []string{
+	"gmail.archive_threads", "gmail.unarchive_threads", "gmail.delete_filter", "gmail.delete_label",
+	"slack.mark_conversation_read", "apple_messages.mark_read", "apple_messages.send_message", "screen_timelapse.purge_moment",
+	"google_drive.remove_permission", "pdw.mutation_policy", "onepassword.get_credential",
 }
 
 // readOnlyRequests is one request of each kind with no form, named after it.
 func readOnlyRequests() []mutations.Request {
 	var requests []mutations.Request
-	for operation := range readOnlyKinds {
+	for _, operation := range readOnlyKinds {
 		r := formKinds()[0].request(operation)
 		m := &r.Mutations[0]
 		m.Provider, m.Operation = strings.Split(operation, ".")[0], operation
@@ -327,11 +387,37 @@ func readOnlyRequests() []mutations.Request {
 	return requests
 }
 
-func readOnlyNote(operation string) string {
-	if readOnlyKinds[operation] {
-		return "This kind of request cannot be edited here yet"
+const readOnlyNote = "Nothing to edit"
+
+// moreFormKinds are the kinds whose forms use only the widgets formKinds fill
+// in, as a card has to draw them. Their rules are tested in the mutations
+// package.
+func moreFormKinds() []formKind {
+	person := map[string]any{"names": []any{map[string]any{"givenName": "Alex", "familyName": "Rivera"}}}
+	card := map[string]any{"given_name": "Alex", "emails": []any{map[string]any{"label": "home", "value": "alex@example.com"}}}
+	kind := func(operation, shows string, payload, preview map[string]any) formKind {
+		provider := strings.Split(operation, ".")[0]
+		return formKind{name: operation, provider: provider, operation: operation, payload: payload, preview: preview, shows: shows}
 	}
-	return "Nothing to edit"
+	contact := func(action string) map[string]any {
+		return map[string]any{"contact": map[string]any{"action": action, "name": "Alex", "contact": card, "changes": []any{"given_name"}}}
+	}
+	return []formKind{
+		kind(mutations.GmailModifyThreadLabelsOperation, "Example Label", map[string]any{"thread_ids": []any{"thread-1"}, "add_labels": []any{"Example Label"}}, nil),
+		kind(mutations.GmailReplaceFilterOperation, "Example rule", map[string]any{"filter_id": "filter-1", "criteria": map[string]any{"from": "a@example.com"}, "action": map[string]any{"star": true}},
+			map[string]any{"gmail_filter": map[string]any{"rule": map[string]any{"text": "Example rule"}, "previous_rule": map[string]any{"text": "Earlier rule"}}}),
+		kind(mutations.GmailUpdateLabelOperation, "Example Renamed", map[string]any{"label": "Example Label", "label_id": "Label_7", "expected_name": "Example Label", "new_name": "Example Renamed"}, nil),
+		{name: mutations.GooglePeopleContactsOperation, provider: "google_people", operation: mutations.GooglePeopleContactsOperation, shows: "Alex Rivera",
+			payload: map[string]any{"operations": []any{map[string]any{"op": "create_contact", "client_op_id": "example-1", "person": person}}}},
+		kind(mutations.AppleNotesCreateNoteOperation, "Example words", map[string]any{"name": "Example", "folder": "Example", "body": "Example words"}, nil),
+		kind(mutations.AppleNotesUpdateNoteOperation, "Example words", map[string]any{"note_id": "note-1", "append_body": "Example words"}, nil),
+		kind(mutations.AppleContactsCreateContactOperation, "alex@example.com", map[string]any{"contact": card}, contact("create")),
+		kind(mutations.AppleContactsUpdateContactOperation, "alex@example.com", map[string]any{"card_id": "00000000-0000-4000-8000-0000000000A1:ABPerson", "contact": card, "remove": map[string]any{}}, contact("update")),
+		kind(mutations.AppleContactsMergeContactsOperation, "alex@example.com", map[string]any{"keep_card_id": "00000000-0000-4000-8000-0000000000A1:ABPerson", "merge_card_ids": []any{"00000000-0000-4000-8000-0000000000A2:ABPerson"}, "contact": card}, contact("merge")),
+		kind(mutations.GoogleDriveUploadFileOperation, "report.txt", map[string]any{"name": "report.txt", "parent_id": "folder-1", "sha256": "x", "size_bytes": 5, "mime_type": "text/plain", "staging_key": "pending/x"}, nil),
+		kind(mutations.GoogleDriveAddPermissionOperation, "alex@example.com", map[string]any{"file_id": "file-1", "permission_type": "user", "email_address": "alex@example.com", "role": "reader", "send_notification_email": false}, nil),
+		kind(mutations.GoogleDriveUpdatePermissionOperation, "alex@example.com", map[string]any{"file_id": "file-1", "permission_id": "p-1", "permission_type": "user", "email_address": "alex@example.com", "role": "reader", "expected_role": "writer"}, nil),
+	}
 }
 
 // A kind with no form is still drawn whole and decided, and says why there is
@@ -345,13 +431,13 @@ func TestAKindWithNoFormSaysWhyInABrowser(t *testing.T) {
 		t.Helper()
 		c.page.WaitForFrame(what, "(() => { if (!location.pathname.startsWith("+strconv.Quote(mutations.InlineReviewPath)+")) return false; "+frameHelpers+"return "+expression+"; })()")
 	}
-	for operation := range readOnlyKinds {
+	for _, operation := range readOnlyKinds {
 		c.show(operation)
 		// Read once drawn, so that every kind that is wrong is named.
 		got, _ := c.page.FrameValue(operation, "(() => { if (!location.pathname.endsWith("+strconv.Quote("/"+operation)+")) return null; "+frameHelpers+
 			"if (!button('Approve') || !button('Reject')) return null; return (button('Edit this change') || button('Edit') ? 'HAS A FORM ' : '') + document.body.innerText; })()").(string)
-		if note := readOnlyNote(operation); !strings.Contains(got, note) || strings.Contains(got, "HAS A FORM") {
-			t.Errorf("%s, want %q:\n%s", operation, note, got)
+		if !strings.Contains(got, readOnlyNote) || strings.Contains(got, "HAS A FORM") {
+			t.Errorf("%s, want %q:\n%s", operation, readOnlyNote, got)
 		}
 	}
 	c.show("long")
@@ -367,11 +453,12 @@ func TestEveryKindIsDrawnOnTheCardAndTheWebPageInABrowser(t *testing.T) {
 	t.Parallel()
 	shows := map[string]string{}
 	requests := readOnlyRequests()
-	for operation := range readOnlyKinds {
-		shows[operation] = readOnlyNote(operation)
+	for _, operation := range readOnlyKinds {
+		shows[operation] = readOnlyNote
 	}
-	for _, k := range formKinds() {
-		requests, shows[k.name] = append(requests, k.request(k.name)), k.shows
+	hasForm := map[string]bool{}
+	for _, k := range append(formKinds(), moreFormKinds()...) {
+		requests, shows[k.name], hasForm[k.name] = append(requests, k.request(k.name)), k.shows, true
 	}
 	for _, kind := range cardKinds {
 		requests, shows[kind] = append(requests, messageRequest(kind, kind)), "First draft"
@@ -383,7 +470,7 @@ func TestEveryKindIsDrawnOnTheCardAndTheWebPageInABrowser(t *testing.T) {
 	check := func(where, id string, got any) {
 		t.Helper()
 		text, _ := got.(string)
-		if !strings.Contains(text, shows[id]) || strings.Contains(text, "NO CARD") || strings.Contains(text, "could not be shown") {
+		if !strings.Contains(text, shows[id]) || strings.Contains(text, "NO CARD") || strings.Contains(text, "could not be shown") || strings.Contains(text, "Edit this change") != hasForm[id] {
 			t.Errorf("%s on %s, want %q:\n%s", id, where, shows[id], text)
 		}
 	}
@@ -404,6 +491,58 @@ func TestEveryKindIsDrawnOnTheCardAndTheWebPageInABrowser(t *testing.T) {
 		t.Errorf("the form's code was asked for %d times to draw", asked.Load())
 	}
 	c.page.NoProblems("every kind")
+}
+
+// Conversations that get the same labels are drawn together and edited one at a
+// time. The one that is saved moves to a card of its own, and what is typed for
+// the other is still there.
+func TestConversationsDrawnTogetherAreEditedOneAtATimeInABrowser(t *testing.T) {
+	t.Parallel()
+	for screen, size := range screens {
+		for where, address := range map[string]string{"card": "", "web page": cardPDWOrigin + "/mutation-review/requests/threads#token=" + muxAPITestSecret} {
+			t.Run(screen+" "+where, func(t *testing.T) {
+				t.Parallel()
+				r := moreFormKinds()[0].request("threads")
+				second := moreFormKinds()[0].request("threads").Mutations[0]
+				second.ID, second.Payload["thread_ids"] = "mut-2", []any{"thread-2"}
+				r.Mutations = append(r.Mutations, second)
+				r.MutationCount, r.PendingMutationCount = 2, 2
+				c := openFramedCard(t, browsertest.Open, r)
+				c.page.Resize(size[0], size[1])
+				path := "/requests/threads"
+				if address == "" {
+					path += "/card"
+					c.show("threads")
+					c.signIn(muxAPITestSecret)
+				} else {
+					c.page.Goto(address)
+				}
+				in := func(expression string) string {
+					return "(() => { if (!location.pathname.endsWith(" + strconv.Quote(path) + ")) return false; " + frameHelpers + formHelpers +
+						"const fields = () => [...document.querySelectorAll('[aria-label=\"Add labels 1\"]')].filter(shown); const cards = () => document.querySelectorAll('.mut.gmail').length; return " + expression + "; })()"
+				}
+				act := func(what, expression string) { t.Helper(); c.page.ActInFrame(what, in(expression)) }
+				see := func(what, expression string) { t.Helper(); c.page.WaitForFrame(what, in(expression)) }
+				see("one card for both", "cards() === 1 && [...document.querySelectorAll('button')].filter((b) => b.textContent === 'Edit this change' && shown(b)).length === 2")
+				act("the first form", "press('Edit this change')")
+				see("it", "fields().length === 1")
+				act("the second form", "press('Edit this change')")
+				see("both, side by side", "fields().length === 2 && fits()")
+				act("the labels", "(fields().forEach((e, i) => { e.value = 'Typed ' + (i + 1); tell(e, 'input'); }), true)")
+				act("the save of the first", "press('Save changes')")
+				c.page.Until("the save", func() bool { return c.store.get("threads").Revision == 2 })
+				see("a card each, and the text of the other", "cards() === 2 && fields().length === 1 && fields()[0].value === 'Typed 2' && says('+ Typed 1')")
+				got := c.store.get("threads").Mutations
+				if a, b := fmt.Sprint(got[0].Payload["add_labels"]), fmt.Sprint(got[1].Payload["add_labels"]); a != "[Typed 1]" || b != "[Example Label]" {
+					t.Errorf("saved %s and %s", a, b)
+				}
+				act("the save of the other", "press('Save changes')")
+				c.page.Until("the save", func() bool { return c.store.get("threads").Revision == 3 })
+				see("both as saved", "fields().length === 0 && says('+ Typed 1') && says('+ Typed 2')")
+				c.page.NoProblems(where)
+			})
+		}
+	}
 }
 
 func (c *framedCard) serveForm(handler http.HandlerFunc) { c.form.Store(&handler) }

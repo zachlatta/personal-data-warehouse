@@ -13,10 +13,12 @@ import (
 // EditMutation is the one way a reviewer's edit is stored, for every kind.
 //
 // What the warehouse knows is read before any row is locked, from an unlocked
-// read of the same mutation. That is safe because the lookups use only fields
-// no edit can change, and because the revision is checked again under the lock:
-// every write to a pending request's payload raises it, so an unchanged
-// revision means the locked row is the one the edit was worked out from.
+// read of the same mutation and, for a kind checked against them, the request's
+// other changes. That is safe because the lookups read the warehouse only by
+// fields no edit can change, and because the revision is checked again under
+// the lock: every write to a pending request's payload raises it, so an
+// unchanged revision means the locked rows are the ones the edit was worked out
+// from.
 //
 // An edit decides nothing. The request stays pending whatever a policy would
 // say about it now, and the policy's earlier verdict is dropped from it, since
@@ -33,14 +35,16 @@ func (s *PostgresStore) EditMutation(ctx context.Context, requestID, mutationID 
 	if err := s.EnsureTables(ctx); err != nil {
 		return Mutation{}, err
 	}
-	snapshot, state, err := s.editSnapshot(ctx, requestID, mutationID)
+	snapshot, siblings, state, err := s.editSnapshot(ctx, requestID, mutationID)
 	if err != nil {
 		return Mutation{}, err
 	}
 	if err := checkEditable(state, snapshot, in.ExpectedRevision); err != nil {
 		return Mutation{}, err
 	}
-	edited, changes, err := ApplyEdit(ctx, snapshot, in, s.editLookup)
+	edited, changes, err := ApplyEdit(ctx, snapshot, in, func(ctx context.Context, m Mutation) (Mutation, error) {
+		return s.editLookup(ctx, m, snapshot, siblings)
+	})
 	if err != nil {
 		return Mutation{}, err
 	}
@@ -130,35 +134,53 @@ func validateEditActor(actor string) error {
 	return &EditError{HTTPStatus: http.StatusForbidden, Message: "only a review session can edit a mutation request"}
 }
 
-// editSnapshot reads the mutation and its request's state from one database
-// snapshot, so the payload and the revision belong together.
-func (s *PostgresStore) editSnapshot(ctx context.Context, requestID, mutationID string) (Mutation, requestLock, error) {
+// editSnapshot reads the mutation, its waiting siblings when its kind is checked
+// against them, and its request's state from one database snapshot, so they and
+// the revision belong together.
+func (s *PostgresStore) editSnapshot(ctx context.Context, requestID, mutationID string) (Mutation, []Mutation, requestLock, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
-		return Mutation{}, requestLock{}, err
+		return Mutation{}, nil, requestLock{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	lock := requestLock{ID: requestID}
 	err = queryRowContext(ctx, tx, `SELECT status, revision FROM @upstream_mutation_requests WHERE id = $1`, requestID).Scan(&lock.Status, &lock.Revision)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Mutation{}, requestLock{}, ErrNotFound
+		return Mutation{}, nil, requestLock{}, ErrNotFound
 	}
 	if err != nil {
-		return Mutation{}, requestLock{}, err
+		return Mutation{}, nil, requestLock{}, err
 	}
-	mutation, err := scanMutation(queryRowContext(ctx, tx, `
-		SELECT id, request_id, request_index, provider, operation, account, status, title, reason,
-		       payload_json, preview_json, result_json, error, idempotency_key, revision, attempt_count,
-		       requested_by, approved_by, claimed_by, claimed_at, created_at, updated_at, approved_at,
-		       executed_at, observed_at, not_before, not_after, precondition_json
-		FROM @upstream_mutations
-		WHERE request_id = $1 AND id = $2
-	`, requestID, mutationID))
+	mutation, err := scanMutation(queryRowContext(ctx, tx, editSnapshotSQL+` AND id = $2`, requestID, mutationID))
 	if errors.Is(err, sql.ErrNoRows) {
-		return Mutation{}, requestLock{}, ErrNotFound
+		return Mutation{}, nil, requestLock{}, ErrNotFound
 	}
-	return mutation, lock, err
+	if err != nil || !editSpecs[mutation.Operation].Siblings {
+		return mutation, nil, lock, err
+	}
+	rows, err := queryContext(ctx, tx, editSnapshotSQL+` AND id <> $2 AND status = 'pending_review' AND account = $3 ORDER BY request_index`, requestID, mutationID, mutation.Account)
+	if err != nil {
+		return Mutation{}, nil, requestLock{}, err
+	}
+	defer rows.Close()
+	siblings := []Mutation{}
+	for rows.Next() {
+		sibling, err := scanMutation(rows)
+		if err != nil {
+			return Mutation{}, nil, requestLock{}, err
+		}
+		siblings = append(siblings, sibling)
+	}
+	return mutation, siblings, lock, rows.Err()
 }
+
+const editSnapshotSQL = `
+	SELECT id, request_id, request_index, provider, operation, account, status, title, reason,
+	       payload_json, preview_json, result_json, error, idempotency_key, revision, attempt_count,
+	       requested_by, approved_by, claimed_by, claimed_at, created_at, updated_at, approved_at,
+	       executed_at, observed_at, not_before, not_after, precondition_json
+	FROM @upstream_mutations
+	WHERE request_id = $1`
 
 // checkEditable refuses an edit of a request that is no longer the one the
 // reviewer saw, or no longer waiting.

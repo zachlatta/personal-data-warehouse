@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -17,9 +19,8 @@ import (
 
 // What a reviewer may change on a pending request, per kind.
 //
-// Every kind PDW can store is in exactly one of three places: it has an
-// editSpec with fields, it has an editSpec whose Nothing says why there is
-// nothing sensible to change, or it is in notBuiltYet. edit_specs_test.go
+// Every kind PDW can store has an editSpec: one with fields, or one whose
+// Nothing says why there is nothing sensible to change. edit_specs_test.go
 // holds the registry to that, so a new kind cannot ship without a decision.
 //
 // The review surfaces draw their form from the descriptor (editDescriptor),
@@ -34,7 +35,12 @@ const (
 	widgetSelect    = "select"
 	widgetDateTime  = "datetime"
 	widgetAttendees = "attendees"
+	widgetCheckbox  = "checkbox"
+	widgetColor     = "color"
+	widgetRows      = "rows"
 	widgetHidden    = "hidden"
+	// widgetFixed is a column of a row that is shown and cannot be changed.
+	widgetFixed = "fixed"
 )
 
 type editOption struct {
@@ -64,6 +70,18 @@ type editField struct {
 	// End marks a datetime that ends a range: an all-day end is stored as the
 	// day after the last one.
 	End bool `json:"end,omitempty"`
+	// Columns are the parts of each row of a list; a list with none is of plain
+	// texts. Add lets a reviewer add rows.
+	Columns []editColumn `json:"columns,omitempty"`
+	Add     bool         `json:"add,omitempty"`
+}
+
+// editColumn is one part of a row: Key is its name in the stored object.
+type editColumn struct {
+	Key     string       `json:"key"`
+	Label   string       `json:"label"`
+	Widget  string       `json:"widget"`
+	Options []editOption `json:"options,omitempty"`
 }
 
 // fixedField is a stored field no edit may change, and why.
@@ -101,6 +119,8 @@ type editSpec struct {
 	Apply func(m Mutation, fields map[string]any) (payload, preview map[string]any, err error)
 	// Lookup marks a kind that must be finished with an EditLookup.
 	Lookup bool
+	// Siblings marks a kind whose lookup needs the request's other changes.
+	Siblings bool
 }
 
 // editSpecs is keyed by the stored operation.
@@ -113,6 +133,25 @@ var editSpecs = map[string]editSpec{
 	CalendarDeleteEventOperation:        calendarDeleteEditSpec,
 	PrinterPrintDocumentOperation:       printDocumentEditSpec,
 	ResideoSetThermostatOperation:       thermostatEditSpec,
+
+	GmailModifyThreadLabelsOperation: threadLabelsEditSpec,
+	GmailCreateFilterOperation:       createFilterEditSpec,
+	GmailReplaceFilterOperation:      replaceFilterEditSpec,
+	GmailCreateLabelOperation:        createLabelEditSpec,
+	GmailUpdateLabelOperation:        updateLabelEditSpec,
+
+	GooglePeopleContactsOperation:       googleContactEditSpec,
+	ContactsBatchMutationOperation:      googleContactEditSpec,
+	AppleContactsCreateContactOperation: createAppleContactEditSpec,
+	AppleContactsUpdateContactOperation: updateAppleContactEditSpec,
+	AppleContactsMergeContactsOperation: mergeAppleContactsEditSpec,
+	AppleNotesCreateNoteOperation:       createNoteEditSpec,
+	AppleNotesUpdateNoteOperation:       updateNoteEditSpec,
+
+	GoogleDriveUploadFileOperation:       driveUploadEditSpec,
+	GoogleDriveCreateFolderOperation:     driveFolderEditSpec,
+	GoogleDriveAddPermissionOperation:    driveShareEditSpec,
+	GoogleDriveUpdatePermissionOperation: driveRoleEditSpec,
 
 	GmailArchiveOperation:               {Nothing: "Nothing to edit: this only archives the conversation shown. Remove it from the request to leave it in the inbox."},
 	GmailUnarchiveOperation:             {Nothing: "Nothing to edit: this only moves the conversation shown back to the inbox. Remove it from the request to leave it archived."},
@@ -129,29 +168,7 @@ var editSpecs = map[string]editSpec{
 	AppleMessagesSendMessageOperation: {Nothing: "Nothing to edit: PDW no longer sends iMessages, so this request cannot run."},
 }
 
-// notBuiltYet lists the kinds that have something to edit and no editor yet.
-// Their cards are read-only and say so. Shrinking this list is the work;
-// TestEditSpecPhaseList pins it.
-var notBuiltYet = map[string]bool{
-	GmailModifyThreadLabelsOperation:     true,
-	GmailCreateFilterOperation:           true,
-	GmailReplaceFilterOperation:          true,
-	GmailCreateLabelOperation:            true,
-	GmailUpdateLabelOperation:            true,
-	GooglePeopleContactsOperation:        true,
-	ContactsBatchMutationOperation:       true,
-	AppleNotesCreateNoteOperation:        true,
-	AppleNotesUpdateNoteOperation:        true,
-	AppleContactsCreateContactOperation:  true,
-	AppleContactsUpdateContactOperation:  true,
-	AppleContactsMergeContactsOperation:  true,
-	GoogleDriveUploadFileOperation:       true,
-	GoogleDriveCreateFolderOperation:     true,
-	GoogleDriveAddPermissionOperation:    true,
-	GoogleDriveUpdatePermissionOperation: true,
-}
-
-const notBuiltYetReason = "This kind of request cannot be edited here yet. To change it, reject it with a note, or ask for a corrected request."
+const unknownKindReason = "Nothing to edit: PDW does not know this kind of change."
 
 // EditMutationInput is a reviewer's edit. Fields holds only what changed, by
 // path: a missing path is unchanged, and null removes a clearable field.
@@ -288,7 +305,7 @@ func ApplyEdit(ctx context.Context, m Mutation, in EditMutationInput, lookup Edi
 	} else if spec.Lookup {
 		return Mutation{}, nil, errors.New("cannot check this change: the warehouse is not connected")
 	}
-	if err := fixedFieldsUnchanged(spec, base, edited.Payload); err != nil {
+	if err := fixedFieldsUnchanged(spec, allowed, base, edited.Payload); err != nil {
 		return Mutation{}, nil, err
 	}
 	section := cloneMap(mapFromAny(edited.Preview[spec.Preview]))
@@ -316,7 +333,7 @@ func editSpecFor(operation string) (editSpec, error) {
 	spec, ok := editSpecs[operation]
 	switch {
 	case !ok:
-		return editSpec{}, invalidEdit("", notBuiltYetReason)
+		return editSpec{}, invalidEdit("", unknownKindReason)
 	case spec.Nothing != "":
 		return editSpec{}, invalidEdit("", spec.Nothing)
 	}
@@ -348,9 +365,11 @@ func asEditError(err error) error {
 
 // fixedFieldsUnchanged is the net under every Apply: a fixed field that moved
 // is a bug in the spec, and the edit is refused rather than stored.
-func fixedFieldsUnchanged(spec editSpec, before, after map[string]any) error {
+// A path this request offers is not fixed on it: a note is replaced or added
+// to, and only the one that was proposed can be edited.
+func fixedFieldsUnchanged(spec editSpec, offered map[string]editField, before, after map[string]any) error {
 	for _, fixed := range spec.Fixed {
-		if fixed.derived {
+		if _, ok := offered[fixed.Path]; ok || fixed.derived {
 			continue
 		}
 		was, had := valueAtPath(before, fixed.Path)
@@ -375,13 +394,14 @@ func baseMoved(payload, base map[string]any) bool { return !jsonEqual(payload, b
 func editDescriptor(m Mutation) map[string]any {
 	spec, ok := editSpecs[m.Operation]
 	if !ok {
-		return map[string]any{"nothing": notBuiltYetReason, "not_built": true}
+		return map[string]any{"nothing": unknownKindReason}
 	}
 	if spec.Nothing != "" {
 		return map[string]any{"nothing": spec.Nothing}
 	}
-	fields := []editField{}
+	fields, offered := []editField{}, map[string]bool{}
 	for _, field := range spec.Fields(m) {
+		offered[field.Path] = true
 		if field.Widget != widgetHidden {
 			fields = append(fields, field)
 		}
@@ -391,7 +411,7 @@ func editDescriptor(m Mutation) map[string]any {
 	}
 	fixed := []fixedField{}
 	for _, field := range spec.Fixed {
-		if value, ok := valueAtPath(m.Payload, field.Path); ok && !jsonEqual(value, nil) && !field.derived {
+		if value, ok := valueAtPath(m.Payload, field.Path); ok && !jsonEqual(value, nil) && !field.derived && !offered[field.Path] {
 			fixed = append(fixed, field)
 		}
 	}
@@ -419,9 +439,17 @@ func attachEditDescriptors(item map[string]any, request Request) {
 
 // --- values -----------------------------------------------------------------
 
-// valueAtPath reads a dotted path of object keys.
+// valueAtPath reads a dotted path of object keys and list indexes.
 func valueAtPath(value any, path string) (any, bool) {
 	for _, key := range strings.Split(path, ".") {
+		if list, isList := value.([]any); isList {
+			index, err := strconv.Atoi(key)
+			if err != nil || index < 0 || index >= len(list) {
+				return nil, false
+			}
+			value = list[index]
+			continue
+		}
 		object, ok := value.(map[string]any)
 		if !ok {
 			return nil, false
@@ -605,11 +633,132 @@ func editChoice(fields map[string]any, path, label string, options []editOption)
 	return "", invalidEdit(path, label+" must be one of: "+strings.Join(labels, ", ")+".")
 }
 
+// editTexts reads an edited list of plain texts, without blanks and repeats.
+// Unless the field takes new ones, each must be one the change already has.
+func editTexts(stored, value any, field editField) ([]string, error) {
+	items, ok := cloneJSON(value).([]any)
+	if !ok && value != nil {
+		return nil, invalidEdit(field.Path, field.Label+" must be a list of texts.")
+	}
+	had, out := stringSliceFromAny(stored), []string{}
+	for _, item := range items {
+		text, isText := item.(string)
+		if !isText {
+			return nil, invalidEdit(field.Path, field.Label+" must be a list of texts.")
+		}
+		text = strings.TrimSpace(text)
+		if text == "" || slices.Contains(out, text) {
+			continue
+		}
+		if !field.Add && !slices.Contains(had, text) {
+			return nil, invalidEdit(field.Path, field.Label+": nothing can be added here, only taken out. "+text+" was not in this change.")
+		}
+		out = append(out, text)
+	}
+	return out, nil
+}
+
+// editedRow is one row of an edited list of objects.
+type editedRow struct {
+	Row map[string]any
+	// Changed says the row is new, or differs in a column from the stored one.
+	Changed bool
+}
+
+// editRows reads an edited list of objects. A reviewer changes the columns of
+// a row; whatever else it holds has to be what one of the stored rows holds,
+// so nothing arrives that no form shows. Blank columns are left out, and a row
+// with nothing in any column is dropped.
+func editRows(stored, value any, field editField) ([]editedRow, error) {
+	items, ok := cloneJSON(value).([]any)
+	if !ok && value != nil {
+		return nil, invalidEdit(field.Path, field.Label+" must be a list.")
+	}
+	editable := map[string]editColumn{}
+	for _, column := range field.Columns {
+		if column.Widget != widgetFixed {
+			editable[column.Key] = column
+		}
+	}
+	rest := func(row map[string]any) map[string]any {
+		out := map[string]any{}
+		for key, item := range row {
+			if _, ok := editable[key]; !ok {
+				out[key] = item
+			}
+		}
+		return out
+	}
+	left, out := mapSliceFromAny(cloneJSON(stored)), []editedRow{}
+	for _, item := range items {
+		row, isRow := item.(map[string]any)
+		if !isRow {
+			return nil, invalidEdit(field.Path, field.Label+" must be a list of rows.")
+		}
+		empty := true
+		for key, column := range editable {
+			if column.Widget == widgetCheckbox {
+				ticked, isBool := row[key].(bool)
+				if !isBool {
+					return nil, invalidEdit(field.Path, field.Label+": "+column.Label+" must be true or false.")
+				}
+				empty = empty && !ticked
+				continue
+			}
+			text, isText := row[key].(string)
+			if !isText && row[key] != nil {
+				return nil, invalidEdit(field.Path, field.Label+": "+column.Label+" must be text.")
+			}
+			if text = strings.TrimSpace(text); text == "" {
+				delete(row, key)
+				continue
+			}
+			row[key], empty = text, false
+			if column.Widget == widgetSelect {
+				if _, err := editChoice(map[string]any{field.Path: text}, field.Path, column.Label, column.Options); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if empty {
+			continue
+		}
+		// The stored row it is: the same one if there is one, otherwise the
+		// first that differs only in what can be edited.
+		same := slices.IndexFunc(left, func(was map[string]any) bool { return jsonEqual(was, row) })
+		from := same
+		if from < 0 {
+			from = slices.IndexFunc(left, func(was map[string]any) bool { return jsonEqual(rest(was), rest(row)) })
+		}
+		switch {
+		case from >= 0:
+			left = slices.Delete(left, from, from+1)
+		case len(rest(row)) > 0 || !field.Add:
+			return nil, invalidEdit(field.Path, field.Label+": a row can be changed or taken out here. Another one needs a new request.")
+		}
+		out = append(out, editedRow{Row: row, Changed: same < 0})
+	}
+	return out, nil
+}
+
+// errorPath is the edited field a kind's own validation error names, or "".
+func errorPath(err error, paths []string) string {
+	named := ""
+	for _, path := range paths {
+		if len(path) > len(named) && strings.Contains(err.Error(), path) {
+			named = path
+		}
+	}
+	return named
+}
+
 // --- messages ---------------------------------------------------------------
 
 // Fields every kind fixes: what a request acts on was checked when it was
 // proposed, so a wrong target is a request to reject, not to redirect.
 const fixedTargetReason = "it was checked when this was proposed; reject the request if it is wrong"
+
+var fixedAccount = fixedField{Path: "account", Reason: fixedTargetReason}
 
 var slackSendMessageEditSpec = editSpec{
 	Composer: true,
@@ -782,8 +931,16 @@ func emailErrorField(err error) string {
 
 // editLookup is the EditLookup of the real queue. It reads the warehouse by
 // fields no edit can change, so it runs before any row is locked.
-func (s *PostgresStore) editLookup(ctx context.Context, m Mutation) (Mutation, error) {
+// others are the request's other waiting changes, for a kind that is checked
+// against them (editSpec.Siblings).
+func (s *PostgresStore) editLookup(ctx context.Context, m Mutation, before Mutation, others []Mutation) (Mutation, error) {
 	switch m.Operation {
+	case GmailModifyThreadLabelsOperation, GmailCreateFilterOperation, GmailReplaceFilterOperation, GmailCreateLabelOperation, GmailUpdateLabelOperation:
+		return s.lookupEditedGmailLabels(ctx, m, before, others)
+	case ContactsBatchMutationOperation:
+		return s.lookupEditedGoogleContact(ctx, m), nil
+	case AppleContactsMergeContactsOperation:
+		return s.lookupEditedAppleMerge(ctx, m)
 	case GmailSendEmailOperation:
 		return s.lookupEditedEmail(ctx, m)
 	case ResideoSetThermostatOperation:

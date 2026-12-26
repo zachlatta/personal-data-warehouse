@@ -137,6 +137,59 @@ test("guests are added and removed, and one still in the box is not lost", async
   assert.match(form.alerts(), /Not an email address: not/);
 });
 
+test("the names in a list are changed, added and taken out, and a blank one is none", async () => {
+  const labels = { path: "add_labels", label: "Labels", widget: "rows", add: true, value: ["Receipts", "Travel"] };
+  const form = open([labels]);
+  form.at("Add to Labels").handlers.click();
+  assert.equal(form.calls.unsaved, false, "a blank row is no change");
+  form.type("Labels 1", " Bills ");
+  form.at("Remove Labels 2").handlers.click();
+  await form.submit();
+  assert.deepEqual(form.saves, [{ add_labels: ["Bills"] }]);
+  form.press("Revert");
+  assert.equal(form.at("Labels 2").value, "Travel");
+  assert.equal(form.calls.unsaved, false);
+});
+
+test("a row keeps what its columns do not show, and what is fixed cannot be typed in", async () => {
+  const role = { key: "role", label: "Access", widget: "select", options: [{ value: "reader", label: "Can view" }, { value: "writer", label: "Can edit" }] };
+  const people = { path: "initial_permissions", label: "Shared with", widget: "rows", columns: [{ key: "email_address", label: "Email", widget: "fixed" }, role, { key: "send_notification_email", label: "Email them", widget: "checkbox" }],
+    value: [{ permission_type: "user", email_address: "alex@example.com", role: "writer", send_notification_email: true }, { permission_type: "user", email_address: "sam@example.com", role: "reader", send_notification_email: false }] };
+  const form = open([people]);
+  assert.match(form.node.textContent, /alex@example\.com/);
+  assert.equal(form.at("Shared with 1 Email"), undefined);
+  assert.equal(form.at("Add to Shared with"), undefined);
+  form.type("Shared with 1 Access", "reader");
+  form.tick("Shared with 1 Email them", false);
+  form.at("Remove Shared with 2").handlers.click();
+  await form.submit();
+  assert.deepEqual(form.saves, [{ initial_permissions: [{ permission_type: "user", email_address: "alex@example.com", role: "reader", send_notification_email: false }] }]);
+});
+
+test("a cleared column is left out, and so is a row with nothing in it", async () => {
+  const emails = { path: "emails", label: "Emails", widget: "rows", add: true, columns: [{ key: "value", label: "Email", widget: "text" }, { key: "type", label: "Label", widget: "text" }], value: [{ value: "alex@example.com", type: "home", metadata: { primary: true } }, { value: "old@example.com" }] };
+  const form = open([emails]);
+  form.type("Emails 1 Label", "");
+  form.type("Emails 2 Email", "");
+  await form.submit();
+  assert.deepEqual(form.saves, [{ emails: [{ value: "alex@example.com", metadata: { primary: true } }] }]);
+});
+
+test("a tick is yes or no, and a label's colors are chosen together", async () => {
+  const star = { path: "action.star", label: "Star", widget: "checkbox", value: false };
+  const color = { path: "color", label: "Color", widget: "color", clearable: true, clear_label: "Gmail's default", options: [{ value: "#000000" }, { value: "#ffffff" }] };
+  const form = open([star, color]);
+  form.tick("Star");
+  form.tick("Color: Gmail's default", false);
+  form.at("Background #000000").handlers.click();
+  await form.submit();
+  assert.match(form.alerts(), /choose a background and a text color/);
+  form.at("Text #ffffff").handlers.click();
+  assert.equal(form.at("Text #ffffff").attrs["aria-pressed"], "true");
+  await form.submit();
+  assert.deepEqual(form.saves, [{ "action.star": true, color: { background_color: "#000000", text_color: "#ffffff" } }]);
+});
+
 test("a change with no form has none, and says why", () => {
   assert.equal(renderEditorOpener(request, { id: "m1", edit: { nothing: "Nothing to edit: example." } }, { saveEdit() {} }), null);
   assert.equal(renderEditorOpener(request, { id: "m1", edit: { fields: [title] } }, {}), null);

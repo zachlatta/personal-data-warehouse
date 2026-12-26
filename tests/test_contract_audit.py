@@ -1362,6 +1362,11 @@ def test_c37_reads_the_cards_editors_from_the_card(monkeypatch, tmp_path: Path) 
         "gmail.send_email", "slack.send_message", "android_messages.send_message",
         "calendar.create_event", "calendar.update_event", "calendar.delete_event",
         "printer.print_document", "resideo.set_thermostat",
+        "gmail.modify_thread_labels", "gmail.create_filter", "gmail.replace_filter", "gmail.create_label", "gmail.update_label",
+        "google_people.contacts", "contacts.batch_mutation",
+        "apple_contacts.create_contact", "apple_contacts.update_contact", "apple_contacts.merge_contacts",
+        "apple_notes.create_note", "apple_notes.update_note",
+        "google_drive.upload_file", "google_drive.create_folder", "google_drive.add_permission", "google_drive.update_permission",
     }
     assert len(nothing) == 11 and "gmail.archive_threads" in nothing and not editable & nothing
     monkeypatch.setattr(contract_audit, "pdw_sql", lambda intent, sql, **_: [

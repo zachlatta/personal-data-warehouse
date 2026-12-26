@@ -5,7 +5,7 @@
 // (review_card.js). Text a reviewer has typed is never dropped by the form
 // itself: a change or a decision made elsewhere leaves it on the page to copy.
 import * as V from "./mutation_view.js";
-import { renderContext, renderMutationItem } from "./mutation_cards.js";
+import { keepForms, renderContext, renderMutationItem } from "./mutation_cards.js";
 
 function el(tag, attrs, text) {
   const node = document.createElement(tag);
@@ -133,8 +133,10 @@ export function createReviewForm(box, page, host) {
   // Draws a change again as saved. An email's other versions keep the composers
   // that hold unsaved text: only the saved version changed.
   function replaceMessage(mutationId, saved) {
-    const old = ui.messages && ui.messages.get(mutationId);
+    if (!ui.messages) return;
+    const old = ui.messages.get(mutationId);
     const fresh = items(page.request).find((item) => item.mutation && item.mutation.id === mutationId);
+    if (!old) redrawGroups(mutationId);
     if (!old || !fresh) return;
     const kept = new Map();
     old.querySelectorAll("form.composer").forEach((form) => {
@@ -151,6 +153,20 @@ export function createReviewForm(box, page, host) {
     });
     ui.list.replaceChild(node, old);
     ui.messages.set(mutationId, node);
+    syncApproveLabels();
+  }
+
+  // A change that is drawn with others: saved, it may belong to another group.
+  function redrawGroups(mutationId) {
+    unsaved.delete(mutationId + "/");
+    pendingSaves.delete(mutationId);
+    const nodes = items(page.request).map((item) => {
+      if (item.mutation) return ui.messages.get(item.mutation.id);
+      const node = renderItem(page.request, item, actions);
+      keepForms(ui.list, node, (id) => unsaved.has(id + "/"));
+      return node;
+    });
+    ui.list.replaceChildren(...nodes);
     syncApproveLabels();
   }
 

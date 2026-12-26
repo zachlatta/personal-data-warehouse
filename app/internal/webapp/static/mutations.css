@@ -646,6 +646,16 @@ summary.atf-narrow-summary:hover { color: var(--text); }
 .edit-guest-list { list-style: none; display: grid; gap: 4px; font-size: 13px; }
 .edit-guest-list li { display: flex; justify-content: space-between; align-items: center; gap: 8px; overflow-wrap: anywhere; }
 .edit-guest-add input { flex: 1 1 160px; min-width: 0; }
+.edit-rows, .edit-color { display: grid; gap: 8px; justify-items: start; }
+.edit-row-list { list-style: none; display: grid; gap: 8px; width: 100%; }
+.edit-row-list li { display: flex; flex-wrap: wrap; gap: 6px; align-items: end; }
+.edit-row-fixed { flex: 1 0 100%; overflow-wrap: anywhere; }
+.edit-row-cell { display: grid; flex: 1 1 130px; min-width: 0; font-size: 12.5px; }
+.edit-row-cell input, .edit-row-cell select { width: 100%; min-width: 0; }
+.edit-form input[type="checkbox"] { width: auto; justify-self: start; }
+.edit-swatches { display: flex; flex-wrap: wrap; gap: 3px; }
+.edit-form .edit-swatches button { width: 26px; height: 26px; min-height: 0; padding: 0; border: 1px solid var(--border); }
+.edit-swatches button[aria-pressed="true"] { outline: 2px solid var(--text); outline-offset: 1px; }
 .edit-form .cactions { margin-top: 0; }
 .edit-form .note, .edit-note { color: var(--text-3); font-size: 12.5px; }
 .edit-form .edit-warning { color: var(--warn); }
