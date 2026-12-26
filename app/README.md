@@ -677,6 +677,15 @@ blocks on it and never fails because of it — the refreshed binary is simply
 picked up on the next invocation. The five-minute debounce means a burst of
 calls (e.g. an agent firing many queries) costs at most one release check.
 
+The worker outlives the command that started it, but not a supervisor that kills
+the command's whole control group, which systemd does by default as soon as a
+unit's main process exits. So the uploader wrappers (`bin/*-upload-*`) check for
+updates in the `pdw ingest` that starts a run, never in the `pdw heartbeat` that
+ends it: `pdw_post_heartbeat` sets `PDW_NO_AUTO_UPDATE=1` for that one call. The
+systemd unit also sets `ExitType=cgroup`, so a run whose ingest fails at once
+still waits for the updater it started. Anything else that runs `pdw` as the last
+step of a systemd service needs one or the other.
+
 A release this machine refused (damaged download or failed trial) is noted in
 `update-refused.json` beside the stamp. The worker tries that release again after
 1, 2, 4 and 8 hours, then leaves it alone; the next release is tried at the next

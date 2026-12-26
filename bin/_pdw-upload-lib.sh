@@ -182,6 +182,10 @@ pdw_run_error() {
 # PDW_HEARTBEAT_DEVICE optionally pins the uploader's resolved device name.
 # If PDW_HEARTBEAT_NEWEST_FINISHED_AT is set, send that inventory timestamp;
 # an explicitly empty value means no finished local recordings remain.
+# PDW_NO_AUTO_UPDATE, for this one call: the wrapper exits right after it, and
+# systemd then kills whatever the wrapper left running. An updater started here
+# died half way, having used up the five-minute check of the next `pdw ingest`.
+# The ingest at the start of each run is what checks for updates.
 pdw_post_heartbeat() {
   _pipelines="$1"
   _iso="$2"
@@ -207,7 +211,7 @@ pdw_post_heartbeat() {
   if [ -n "$_error" ]; then
     set -- "$@" --error "$_error"
   fi
-  "$_pdw" heartbeat "$@" \
+  PDW_NO_AUTO_UPDATE=1 "$_pdw" heartbeat "$@" \
     >/dev/null 2>&1 || echo "[$_iso] heartbeat post failed for $_pipelines (ignored)" >&2
   return 0
 }

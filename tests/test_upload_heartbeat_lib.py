@@ -13,6 +13,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 LIB = Path(__file__).resolve().parent.parent / "bin" / "_pdw-upload-lib.sh"
 
 
@@ -153,6 +155,34 @@ def test_post_heartbeat_never_changes_the_wrappers_exit_code(tmp_path: Path):
         env={"PDW_BIN": str(fake_pdw)},
     )
     assert out.strip() == "rc=0"
+
+
+def test_post_heartbeat_never_starts_the_auto_updater(tmp_path: Path):
+    """The heartbeat is a wrapper's last act. Under systemd the wrapper's exit kills
+    its whole control group, so an updater started here died about 0.2 s in, after
+    using up the five-minute check the next `pdw ingest` would have made. One host
+    stayed on the same release for 16 days that way."""
+    fake_pdw = _fake_pdw(tmp_path, 'printf "%s %s\\n" "$1" "${PDW_NO_AUTO_UPDATE-unset}" > "$FAKE_PDW_LOG"\n')
+    log = tmp_path / "pdw.log"
+    _run(
+        'unset PDW_NO_AUTO_UPDATE; pdw_post_heartbeat "codex" "2026-08-27T03:00:00-04:00" 0 1',
+        env={"PDW_BIN": str(fake_pdw), "FAKE_PDW_LOG": str(log)},
+    )
+    assert log.read_text().strip() == "heartbeat 1"
+
+
+@pytest.mark.parametrize("before", ["unset PDW_NO_AUTO_UPDATE", "export PDW_NO_AUTO_UPDATE=0"])
+@pytest.mark.parametrize("pdw_exit", [0, 7])
+def test_post_heartbeat_leaves_the_callers_auto_update_setting_alone(tmp_path: Path, before: str, pdw_exit: int):
+    """Whatever the calling shell runs next must still be able to update."""
+    fake_pdw = _fake_pdw(tmp_path, f"exit {pdw_exit}\n")
+    show = 'echo "shell=${PDW_NO_AUTO_UPDATE-unset}"; sh -c \'echo "child=${PDW_NO_AUTO_UPDATE-unset}"\''
+    out = _run(
+        f'{before}; pdw_post_heartbeat "codex" "2026-08-27T03:00:00-04:00" 0 1 2>/dev/null; {show}',
+        env={"PDW_BIN": str(fake_pdw)},
+    )
+    expected = "0" if before.endswith("=0") else "unset"
+    assert out.split() == [f"shell={expected}", f"child={expected}"]
 
 
 def test_post_heartbeat_is_a_noop_without_a_pdw_binary(tmp_path: Path):

@@ -575,7 +575,15 @@ changed; it refuses a host whose unit runs a checkout (mew-dev, openclaw). A
 `AGENT_SESSIONS_ACCOUNT`,
 `AGENT_SESSIONS_DEVICE=mew` and `AGENT_SESSIONS_HEARTBEAT_PIPELINES=claude_code,codex`.
 The user needs `Linger=yes` so the unit runs without a login. `pdw` is a release binary at
-`~/.local/bin/pdw`, kept current by its own auto-update.
+`~/.local/bin/pdw`, kept current by its own auto-update, without help from
+another job on the host: the `pdw ingest` that opens a window starts the updater, and the next window
+runs the new version. The heartbeat that closes a window never starts it, because systemd
+kills what is left of the window a moment later. When ingest fails at once,
+`ExitType=cgroup` in the unit (systemd 250 or later; an older one ignores it) keeps the
+window open until the updater is done, so a release that repairs ingest can still arrive.
+It is not an `ExecStartPre` update because that would add a release check to every restart,
+one about every five seconds while ingest is failing, and hold back each upload until the
+check ends. To see whether a host is current, run `~/.local/bin/pdw update --check` there.
 
 ### Muse Code (the Muse models' coding CLI)
 

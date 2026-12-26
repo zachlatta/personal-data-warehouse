@@ -20,6 +20,11 @@ ExecStart=%h/dev/zachlatta/personal-data-warehouse/bin/agent-sessions-upload-sys
 Restart=always
 # A failed window (app unreachable, box offline) retries after this pause.
 RestartSec=5
+# `pdw ingest` starts a background self-update that needs a few seconds. When
+# ingest fails at once, the wrapper exits first; without this systemd would kill
+# the updater, and a host whose ingest is broken could never fetch the fix. The
+# window now ends when its last process does. A stop still kills them all.
+ExitType=cgroup
 Nice=10
 
 [Install]

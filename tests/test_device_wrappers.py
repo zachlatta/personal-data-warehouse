@@ -124,6 +124,30 @@ def test_uploader_wrapper_posts_its_heartbeat_through_pdw_heartbeat(name: str) -
     assert '"$_pdw" heartbeat' in lib
 
 
+@pytest.mark.parametrize("name", sorted(n for n, (_, p) in WRAPPERS.items() if p))
+def test_wrapper_checks_for_updates_through_its_ingest_and_never_its_heartbeat(tmp_path: Path, name: str) -> None:
+    """Runs each wrapper. Its `pdw ingest` is the one call that may start the
+    background updater: it comes first, so the updater has the run to finish in.
+    The heartbeat comes last and must not (see pdw_post_heartbeat)."""
+    calls = tmp_path / "calls"
+    fake_pdw = tmp_path / "fake-pdw"
+    fake_pdw.write_text('#!/bin/sh\necho "$1 ${PDW_NO_AUTO_UPDATE-unset}" >> "$FAKE_CALLS"\n')
+    fake_pdw.chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(home),
+        "PDW_BIN": str(fake_pdw),
+        "FAKE_CALLS": str(calls),
+        **{state_env: str(tmp_path / "state") for _, state_env, _ in ANDROID_UPLOADERS.values()},
+    }
+    shell = "sh" if name.endswith("-android") else "bash"
+    result = subprocess.run([shell, str(BIN / name)], env=env, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text().splitlines() == ["ingest unset", "heartbeat 1"]
+
+
 def test_no_wrapper_is_missing_from_the_contract() -> None:
     present = sorted(
         p.name for p in BIN.iterdir() if p.name.endswith(("-launchd", "-systemd", "-android")) and "-status" not in p.name
@@ -223,6 +247,18 @@ def test_agent_sessions_uploader_is_resident_and_ships_within_seconds() -> None:
     for wrapper in ("agent-sessions-upload-launchd", "agent-sessions-upload-systemd"):
         text = (BIN / wrapper).read_text()
         assert '--watch "${AGENT_SESSIONS_WATCH_WINDOW:-300s}"' in text, wrapper
+
+
+def test_systemd_unit_lets_a_started_self_update_finish() -> None:
+    """When ingest fails at once, the wrapper is gone before the updater that ingest
+    started is done, and systemd would kill it with the control group: the host could
+    not fetch the release that repairs its ingest. ExitType=cgroup ends the window
+    when the updater does. KillMode stays the default, so a stop or restart still
+    leaves no second uploader behind."""
+    service = (SYSTEMD / "personal-data-warehouse-agent-sessions-upload.service").read_text()
+    directives = [line for line in service.splitlines() if not line.startswith("#")]
+    assert "ExitType=cgroup" in directives
+    assert not any(line.startswith("KillMode=") for line in directives)
 
 
 def test_message_and_note_uploaders_also_fire_when_the_store_changes() -> None:
