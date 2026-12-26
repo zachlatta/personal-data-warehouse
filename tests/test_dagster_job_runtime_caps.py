@@ -16,6 +16,7 @@ from __future__ import annotations
 import pytest
 
 from personal_data_warehouse.defs import contacts_sync, gmail_settings_sync, gmail_sync, google_drive_source_sync
+from personal_data_warehouse.defs import google_reconciliation
 from personal_data_warehouse.defs import pipeline_health as pipeline_health_defs
 from personal_data_warehouse.defs import plaid_sync, simplefin_sync, slack_sync, timeline_sync
 from personal_data_warehouse.defs import search_index as search_index_defs
@@ -41,6 +42,8 @@ MAX_RUNTIME_TAG = "dagster/max_runtime"
         (plaid_sync.plaid_finance_sync_job, 3600),
         (simplefin_sync.simplefin_finance_sync_job, 1800),
         (google_drive_source_sync.google_drive_source_sync_job, 7200),
+        # A three-hour listing budget the runner enforces itself, plus room to store.
+        (google_reconciliation.google_reconciliation_job, 12600),
     ],
 )
 def test_frequent_jobs_carry_a_run_time_cap_below_the_global_one(job, cap_seconds) -> None:

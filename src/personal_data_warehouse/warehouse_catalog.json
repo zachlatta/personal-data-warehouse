@@ -2889,6 +2889,17 @@
       "secret": false
     },
     {
+      "id": "google_reconciliation",
+      "kind": "table",
+      "layer": "ops",
+      "domain": "ops",
+      "schema": "ops",
+      "name": "google_reconciliation",
+      "discoverable": false,
+      "query_access": "denied",
+      "secret": false
+    },
+    {
       "id": "source_upstream_observations",
       "kind": "table",
       "layer": "ops",
@@ -3180,6 +3191,18 @@
       "query_access": "public",
       "secret": false,
       "comment": "Per SimpleFIN account: bridge balance age, sync verdict (`action_required` = claim a new setup token), and which ledger account it reconciled onto (`shared_with_plaid = 0` at a Plaid institution = possible double count)."
+    },
+    {
+      "id": "marts_google_reconciliation",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "ops",
+      "schema": "marts_ops",
+      "name": "google_reconciliation",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Google counts vs PDW. One row per weekly run and mailbox, owned calendar or Drive account; is_latest = 1 is the newest. status: ok, attention (an item on one side only, or oldest dates differ), incomplete (Google's listing did not finish: counts, gaps and dates are NULL, incomplete_reason says why, google_items_read is only how far it got), unknown (no run for ten days). Counts are live items on the same basis on both sides: mail with spam and trash, dated by internalDate; calendar series and their exceptions, dated by start, with cancelled events and expanded instances counted apart; Drive files the account owns, without folders or trash, dated by createdTime. added_in_flight and removed_in_flight changed while the run compared and are not gaps."
     },
     {
       "id": "marts_ops_source_upstream_health",

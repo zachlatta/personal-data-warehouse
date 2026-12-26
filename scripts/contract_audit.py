@@ -1348,7 +1348,8 @@ def c29_archive() -> Verdict:
         f"{no_file} attachments that never had a file (Gmail containers and empty parts, Apple Notes tables, links, "
         f"galleries and inline text); an Apple Notes attachment is kept when any revision of its note has the file",
         "each source's own oldest item and item count to compare with base_* "
-        "(marts_ops.source_upstream_health holds only the newest), and a recorded opening of sample stored files",
+        "(marts_ops.source_upstream_health holds only the newest; marts_ops.google_reconciliation compares both, "
+        "for Gmail, Calendar and Drive only), and a recorded opening of sample stored files",
     )
 
 

@@ -169,6 +169,7 @@ config read again, or posts a heartbeat without sourcing the lib, and
 | 3d — search benchmark | `marts_ops.search_benchmark` + `search_benchmark_history` | weekly p50/p90 search latency and labeled MRR through the search tool, with retained trend (C8) |
 | 3d — real search latency | `marts_ops.search_request_latency` | rolling 24-hour and 7-day real-traffic p50/p90, errors, slow legs, per-search saturation and the hybrid literal-leg cut share (C6) |
 | 3e — search internals | `marts_ops.search_health` | chunk/vector convergence, orphan completeness, BM25 integrity, and shared-buffer residency |
+| 3f — Google's own counts | `marts_ops.google_reconciliation` | weekly: does `base_gmail` / `base_google_calendar` / `base_google_drive` hold what Google lists, by count, oldest date and stable id ([detail](#google-counts-against-pdw)) |
 | 4 — integrity | `marts_ops.collation_health` | did the sort order move under us, and did anything break |
 
 **A mart row names the input that coloured it.** `marts_ops.mart_view_health.cause_pipelines`
@@ -663,3 +664,44 @@ concurrent runs on a 28-core host at load 2. Diagnose this shape from the Dagste
 Postgres, not from `marts_ops.*`: `runs.create_timestamp` far behind `to_timestamp(start_time)`
 is a starved queue, and a run whose event log stops at `STEP_WORKER_STARTED` is a hung
 step, not a slow one.
+
+## Google counts against PDW
+
+`marts_ops.source_upstream_health` compares each source's *newest* item, so a hole behind an
+item that landed is invisible to it. `google_reconciliation`
+(`src/personal_data_warehouse/google_reconciliation.py`) lists everything Google holds once a
+week and matches it with `base_*` by stable id. `ops.google_reconciliation` keeps one row per
+run and mailbox, owned calendar or Drive account, with counts and dates only.
+
+- **Same basis on both sides.** Mail: every live message, spam and trash included, dated by
+  `internalDate`. Calendar: the sync's own unexpanded listing, so series and their exceptions,
+  dated by start; cancelled events are counted apart, and so are the instances the sync
+  expanded (`pdw_expanded_left_out`). An instance nobody edited carries its series' `updated`;
+  any other event of a series that only PDW holds is looked up at Google. Drive: the sync's own
+  file query, so files the account owns, without folders or trash, dated by `createdTime`.
+- **The oldest mail date costs a few calls.** `messages.list` returns ids without dates, so
+  `before:<epoch seconds>` searches find the first second that holds a message, and the date is
+  read from that message.
+- **In flight is not a gap.** PDW is read before and after each listing, and Google is asked
+  what changed since the comparison began (Gmail history, Drive changes, an event's `created`
+  and `updated`). Items gained or lost in that time are `added_in_flight` / `removed_in_flight`.
+  After every listing is done, the remaining differences are checked against PDW once more,
+  which takes out what a sync a few minutes behind has landed since.
+- **An incomplete listing is not a total.** On `quota`, `runtime_cap`, `incomplete_search`
+  (Drive's `incompleteSearch`), `google_http_<status>` or `error_<class>`, the counts, gaps and
+  dates are NULL. `pages_read` and `google_items_read` say how far it got.
+- **It cannot disturb a sync.** It has its own lock, starts at most one Google call a second,
+  and stops the service at the first quota error; the service's other accounts get a row with
+  the same reason. It may only `list` and `get` (`ReadOnlyGoogle`), and it writes no sync
+  state and no `base_*` row. Gaps are reported, never repaired.
+
+`google_reconciliation_weekly` runs `google_reconciliation_job` on Sundays at 10:23 UTC; a run
+stops listing after three hours. To start one by hand, launch that job in Dagster. To turn it
+off, stop the schedule in Dagster or set `GOOGLE_RECONCILIATION_ENABLED=0`. A deploy during a
+run ends it: the rows already stored stay, and the rest wait for the next run.
+
+```sql
+SELECT source, account, calendar_id, status, status_reason, google_count, pdw_count,
+       google_oldest_at, pdw_oldest_at
+FROM marts_ops.google_reconciliation WHERE is_latest = 1 ORDER BY source, account, calendar_id;
+```

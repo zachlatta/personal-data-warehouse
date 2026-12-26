@@ -2169,6 +2169,30 @@ PIPELINES: tuple[Pipeline, ...] = (
         note="real past questions graded on answer, cited source, PDW calls and time; marts_ops.answer_benchmark judges staleness",
     ),
     Pipeline(
+        id="google_reconciliation",
+        label="Google counts vs PDW (contract C29)",
+        kind="internal",
+        cadence="weekly Sunday 10:23 UTC",
+        transport=(
+            "Dagster google_reconciliation asset → Gmail, Calendar and Drive list calls"
+            " → ops.google_reconciliation"
+        ),
+        expected_data_interval=8 * DAY,
+        expected_run_interval=None,
+        data_basis="a weekly asset; 8d puts late at 16d, so one missed week is late and two are stale",
+        # Every run is kept, so only each scope's newest row is its state.
+        state=replace(
+            _health_view_verdict("marts_google_reconciliation", "finished_at"),
+            error_column="status_reason",
+            attention_statuses=("attention", "incomplete"),
+            history_key_columns=("source", "account", "calendar_id"),
+        ),
+        note=(
+            "attention: a listing was not complete, or an item is on one side only;"
+            " GOOGLE_RECONCILIATION_ENABLED=0 turns it off"
+        ),
+    ),
+    Pipeline(
         id="search_requests",
         label="Search request timings (contract C6)",
         kind="internal",
@@ -2690,6 +2714,9 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
     # which the pipeline_health collector folds into sla_detector_status.
     "source_upstream_observations": _state(
         "pipeline_health", "updated_at", note="each source's own newest item, per scope (C11)"
+    ),
+    "google_reconciliation": _data(
+        "google_reconciliation", "finished_at", note="counts and dates at Google against PDW, per weekly run"
     ),
     "search_request_timings": _data("search_requests", "occurred_at", "occurred_at"),
     "script_runs": _support("agent_usage", "occurred_at", "occurred_at", note="traffic-dependent script telemetry; no calls is not a collector outage"),
