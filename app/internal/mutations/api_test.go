@@ -125,7 +125,7 @@ func (s *apiFakeStore) EditMutation(ctx context.Context, requestID, mutationID s
 	return Mutation{}, ErrNotFound
 }
 
-func (s *apiFakeStore) RemoveMutation(_ context.Context, requestID, mutationID, actor string) (Mutation, error) {
+func (s *apiFakeStore) RemoveMutation(_ context.Context, requestID, mutationID string, _ int64, actor string) (Mutation, error) {
 	if _, ok := s.requests[requestID]; !ok {
 		return Mutation{}, ErrNotFound
 	}
@@ -133,7 +133,7 @@ func (s *apiFakeStore) RemoveMutation(_ context.Context, requestID, mutationID, 
 	s.actors = append(s.actors, actor)
 	return Mutation{ID: mutationID, RequestID: requestID, Status: "removed"}, nil
 }
-func (s *apiFakeStore) RestoreMutation(_ context.Context, requestID, mutationID, actor string) (Mutation, error) {
+func (s *apiFakeStore) RestoreMutation(_ context.Context, requestID, mutationID string, _ int64, actor string) (Mutation, error) {
 	if _, ok := s.requests[requestID]; !ok {
 		return Mutation{}, ErrNotFound
 	}

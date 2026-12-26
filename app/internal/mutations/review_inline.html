@@ -73,6 +73,10 @@
   var form = Shared.Form.createReviewForm(box, PAGE, {
     tell: function (state, extra) { if (state === "resized") reportHeightIfChanged(); else tell(state, extra); },
     edit: postEdit,
+    leaveOut: function (mutationId, out) {
+      return post(base + "/requests/" + encodeURIComponent(PAGE.requestId) + "/mutations/" + encodeURIComponent(mutationId) + (out ? "/remove" : "/restore"),
+        { expected_revision: String(PAGE.revision) });
+    },
     decide: function (action, reason) {
       var fields = {};
       if (action === "approve" && PAGE.revision > 0) fields.expected_revision = String(PAGE.revision);

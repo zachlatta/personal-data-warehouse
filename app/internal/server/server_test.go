@@ -69,11 +69,11 @@ func (s fakeMutationStore) EditMutation(context.Context, string, string, mutatio
 	return mutations.Mutation{}, mutations.ErrNotFound
 }
 
-func (s fakeMutationStore) RestoreMutation(context.Context, string, string, string) (mutations.Mutation, error) {
+func (s fakeMutationStore) RestoreMutation(context.Context, string, string, int64, string) (mutations.Mutation, error) {
 	return mutations.Mutation{}, mutations.ErrNotFound
 }
 
-func (s fakeMutationStore) RemoveMutation(context.Context, string, string, string) (mutations.Mutation, error) {
+func (s fakeMutationStore) RemoveMutation(context.Context, string, string, int64, string) (mutations.Mutation, error) {
 	return mutations.Mutation{}, mutations.ErrNotFound
 }
 
@@ -115,11 +115,11 @@ func (s *recordingMutationStore) EditMutation(context.Context, string, string, m
 	return mutations.Mutation{}, mutations.ErrNotFound
 }
 
-func (s *recordingMutationStore) RestoreMutation(context.Context, string, string, string) (mutations.Mutation, error) {
+func (s *recordingMutationStore) RestoreMutation(context.Context, string, string, int64, string) (mutations.Mutation, error) {
 	return mutations.Mutation{}, mutations.ErrNotFound
 }
 
-func (s *recordingMutationStore) RemoveMutation(context.Context, string, string, string) (mutations.Mutation, error) {
+func (s *recordingMutationStore) RemoveMutation(context.Context, string, string, int64, string) (mutations.Mutation, error) {
 	return mutations.Mutation{}, mutations.ErrNotFound
 }
 

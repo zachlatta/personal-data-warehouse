@@ -248,27 +248,28 @@ func (s *Service) apiRequestRoute(w http.ResponseWriter, r *http.Request) {
 		s.apiEdit(w, r, requestID, parts[2], actor, page)
 	case len(parts) == 4 && parts[1] == "mutations" && isLegacyEditRoute(parts[3]) && r.Method == http.MethodPost:
 		s.apiLegacyEdit(w, r, requestID, parts[2], parts[3], actor)
-	case len(parts) == 4 && parts[1] == "mutations" && parts[3] == "remove" && r.Method == http.MethodPost:
-		mutation, err := s.store.RemoveMutation(r.Context(), requestID, parts[2], actor)
+	case len(parts) == 4 && parts[1] == "mutations" && (parts[3] == "remove" || parts[3] == "restore") && r.Method == http.MethodPost:
+		// checkExpectedRevision has refused a malformed one; phone builds send none.
+		revision, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("expected_revision")), 10, 64)
+		answer, err := s.changeWhatRuns(r.Context(), requestID, parts[2], parts[3], revision, actor)
 		if err != nil {
+			var stateErr *RequestStateError
+			if errors.As(err, &stateErr) {
+				writeEditError(w, err)
+				return
+			}
 			apiStoreError(w, err)
 			return
 		}
-		apiWriteReview(w, r, "mutation", mutationJSON(mutation))
-	case len(parts) == 4 && parts[1] == "mutations" && parts[3] == "restore" && r.Method == http.MethodPost:
-		mutation, err := s.store.RestoreMutation(r.Context(), requestID, parts[2], actor)
-		if err != nil {
-			apiStoreError(w, err)
-			return
-		}
-		apiWriteReview(w, r, "mutation", mutationJSON(mutation))
+		omit, _ := apiOmit(r) // refused above when malformed
+		apiJSON(w, http.StatusOK, omitFrom(answer, omit))
 	default:
 		http.NotFound(w, r)
 	}
 }
 
 // reviewerOnlyMessage is the 403 an agent sees when it calls a review route.
-const reviewerOnlyMessage = "only Zach's web or phone session can approve, deny, supersede, undo, close or edit a mutation request; " +
+const reviewerOnlyMessage = "only Zach's web or phone session can approve, deny, supersede, undo, close or edit a mutation request, or leave a change out of one; " +
 	"an agent proposes with propose_mutation, withdraws with withdraw_mutation and cancels its own approved request with cancel_mutation"
 
 // requestCanReview reports whether the request's static-bearer principal may

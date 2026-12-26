@@ -137,7 +137,7 @@ func TestWithdrawRequestRefusesAStaleRevisionAfterAReviewerEdit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, err := store.RemoveMutation(ctx, edited.ID, edited.Mutations[0].ID, "app:web"); err != nil {
+	if _, err := store.RemoveMutation(ctx, edited.ID, edited.Mutations[0].ID, 0, "app:web"); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
 	if after, _ := store.GetRequest(ctx, edited.ID, AllMutations); after.Revision != 2 {

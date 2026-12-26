@@ -458,7 +458,7 @@ func TestInlineApprovalUsesPresignedSignatureEndToEnd(t *testing.T) {
 		t.Fatalf("decided without valid signature: %v", store.decisions)
 	}
 
-	code, body, _ := inlinePost(t, srv, approve, "", url.Values{"exp": {expVal}, "sig": {sigVal}})
+	code, body, _ := inlinePost(t, srv, approve, "", url.Values{"exp": {expVal}, "sig": {sigVal}, "expected_revision": {"1"}})
 	if code != http.StatusOK || !strings.Contains(body, `"status":"approved"`) || len(store.decisions) != 1 || store.decisions[0] != "approve req-apps by app:inline" {
 		t.Fatalf("approve: %d %s %v", code, body, store.decisions)
 	}

@@ -272,7 +272,7 @@ func TestALabelRenameIsCheckedAgainstTheFiltersOfItsRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Once the filter is taken out of the request, the label is free again.
-	if _, err := store.RemoveMutation(context.Background(), request.ID, request.Mutations[1].ID, "app:web"); err != nil {
+	if _, err := store.RemoveMutation(context.Background(), request.ID, request.Mutations[1].ID, 0, "app:web"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := edit(store, request, reread(t, store, request.ID).Revision, map[string]any{"name": "Example Other"}); err != nil {

@@ -712,38 +712,8 @@ func (s *PostgresStore) hydrateSlackPreviewLinks(ctx context.Context, mutations 
 // slackPreviewAvatarLimit bounds one read's avatar lookup.
 const slackPreviewAvatarLimit = 2000
 
-func (s *PostgresStore) RemoveMutation(ctx context.Context, requestID string, mutationID string, actor string) (Mutation, error) {
-	ctx, cancel := s.withTimeout(ctx)
-	defer cancel()
-	if err := s.EnsureTables(ctx); err != nil {
-		return Mutation{}, err
-	}
-	if actor == "" {
-		actor = reviewerActorID
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Mutation{}, err
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
-		}
-	}()
-	requestStatus, err := requestStatusForUpdate(ctx, tx, requestID)
-	if err != nil {
-		return Mutation{}, err
-	}
-	mutation, err := writeRemoval(ctx, tx, requestID, requestStatus, mutationID, humanActor(actor), time.Now().UTC())
-	if err != nil {
-		return Mutation{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return Mutation{}, err
-	}
-	committed = true
-	return mutation, nil
+func (s *PostgresStore) RemoveMutation(ctx context.Context, requestID string, mutationID string, revision int64, actor string) (Mutation, error) {
+	return s.changeWhatRuns(ctx, writeRemoval, requestID, mutationID, revision, actor)
 }
 
 // removalError marks a mutation the reviewer dropped from a pending request.
@@ -751,7 +721,14 @@ func (s *PostgresStore) RemoveMutation(ctx context.Context, requestID string, mu
 // which share the rejected status.
 const removalError = "removed during review"
 
-func (s *PostgresStore) RestoreMutation(ctx context.Context, requestID string, mutationID string, actor string) (Mutation, error) {
+func (s *PostgresStore) RestoreMutation(ctx context.Context, requestID string, mutationID string, revision int64, actor string) (Mutation, error) {
+	return s.changeWhatRuns(ctx, writeRestore, requestID, mutationID, revision, actor)
+}
+
+// changeWhatRuns makes one of the two writes above, of the version of the
+// request the reviewer saw: an edit, a removal or a decision that lands first,
+// however closely, refuses it.
+func (s *PostgresStore) changeWhatRuns(ctx context.Context, write func(context.Context, *sql.Tx, string, string, string, reviewActor, time.Time) (Mutation, error), requestID, mutationID string, revision int64, actor string) (Mutation, error) {
 	ctx, cancel := s.withTimeout(ctx)
 	defer cancel()
 	if err := s.EnsureTables(ctx); err != nil {
@@ -770,11 +747,14 @@ func (s *PostgresStore) RestoreMutation(ctx context.Context, requestID string, m
 			_ = tx.Rollback()
 		}
 	}()
-	requestStatus, err := requestStatusForUpdate(ctx, tx, requestID)
+	lock, err := lockRequest(ctx, tx, requestID)
 	if err != nil {
 		return Mutation{}, err
 	}
-	mutation, err := writeRestore(ctx, tx, requestID, requestStatus, mutationID, humanActor(actor), time.Now().UTC())
+	if revision > 0 && lock.Revision != revision {
+		return Mutation{}, staleEdit(lock)
+	}
+	mutation, err := write(ctx, tx, requestID, lock.Status, mutationID, humanActor(actor), time.Now().UTC())
 	if err != nil {
 		return Mutation{}, err
 	}

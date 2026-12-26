@@ -213,7 +213,7 @@ CLI uses:
     mutation to `pending_review` only when it was dropped during review (status
     `rejected`, error `removed during review`) and its request is still pending; a denial
     or a failure shares the status but not the error, and is never resurrected. Both bump
-    the request's revision and write a `mutation_removed` / `mutation_restored` event.
+    the request's revision and write a `mutation_removed` / `mutation_restored` event with it.
     The phone makes it the row's own control: "✓ Archive" ⇄ "Keep in inbox", one tap each
     way, applied optimistically, with the approve count following. In the 2026-10-11
     screen recording keeping one thread cost an expand, a scroll past its body and a
@@ -565,6 +565,14 @@ capability.
     part of them is on show. A page that holds text not saved stays in the document, hidden, and the
     card says which it is; Save & Approve saves it too. A page of another revision than the one on
     show is never drawn beside it: the card reloads, or keeps the typed text and says why.
+  - **One change can be left out of a request that has several**, whatever its kind, and put back:
+    `POST …/requests/<id>/mutations/<mutation_id>/remove` and `…/restore`, in the frame and on the
+    card page, over the same `RemoveMutation` and `RestoreMutation` as the phone. What is left out
+    stays on the card as removed, apart from what runs, and leaves Approve's count. The last change stays in:
+    a request that runs nothing is a rejected one, and the card says so. Both are refused (409) for
+    another revision than the one on show, checked under the lock an edit and an approval take, and
+    the frame's approve is refused (400) without a revision. The phone names no revision. No tool
+    does either.
   - **One renderer for every surface.** Every kind renders through
     `app/internal/webapp/static/mutation_cards.js` in the SPA, the inline frame and the card page:
     messages, with their reply thread or recent conversation, through `mutation_messages.js`

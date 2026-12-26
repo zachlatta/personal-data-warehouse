@@ -161,8 +161,10 @@ export const mutations = {
   async supersede(id, supersededBy) {
     return (await request(requestPath(id, "supersede"), { method: "POST", params: LEAN, body: { superseded_by: supersededBy } })).request;
   },
-  async remove(requestId, mutationId) {
-    return (await request(requestPath(requestId, "mutations", mutationId, "remove"), { method: "POST", params: LEAN })).mutation;
+  // Leaves a change out of its request, or puts it back (out false): the answer
+  // is { mutation, revision, status, pending_mutation_count }.
+  async leaveOut(requestId, mutationId, out, revision) {
+    return request(requestPath(requestId, "mutations", mutationId, out ? "remove" : "restore"), { method: "POST", params: at(revision, LEAN) });
   },
   // Saves a reviewer's edit of any kind. fields holds what changed, by path
   // (mutation.edit); the answer is { mutation, request, revision, status }, with

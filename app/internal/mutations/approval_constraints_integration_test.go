@@ -137,7 +137,7 @@ func TestApproveObeysTargetConstraints(t *testing.T) {
 	// Trimmed by a reviewer the batch comes into scope, and the token cannot
 	// put the outsider back.
 	outsider := mixed + "_mb"
-	if _, err := e.store.RemoveMutation(context.Background(), mixed, outsider, "reviewer"); err != nil {
+	if _, err := e.store.RemoveMutation(context.Background(), mixed, outsider, 0, "reviewer"); err != nil {
 		t.Fatal(err)
 	}
 	if status, _ := e.call(http.MethodPost, ApprovalTokenPath+"/requests/"+mixed+"/mutations/"+outsider+"/restore", caller{raw: raw}, nil); status != http.StatusForbidden {

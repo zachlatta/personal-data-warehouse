@@ -33,11 +33,11 @@ func (s *recordingStore) EditMutation(context.Context, string, string, EditMutat
 	return Mutation{}, ErrNotFound
 }
 
-func (s *recordingStore) RestoreMutation(context.Context, string, string, string) (Mutation, error) {
+func (s *recordingStore) RestoreMutation(context.Context, string, string, int64, string) (Mutation, error) {
 	return Mutation{}, nil
 }
 
-func (s *recordingStore) RemoveMutation(context.Context, string, string, string) (Mutation, error) {
+func (s *recordingStore) RemoveMutation(context.Context, string, string, int64, string) (Mutation, error) {
 	return Mutation{}, nil
 }
 

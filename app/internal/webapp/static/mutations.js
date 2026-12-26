@@ -422,11 +422,15 @@ function paintDetail(root, ctx, request, actions, refreshing) {
       return saved;
     },
     async removeMutation(requestId, mutationId) {
-      const updated = await mutations.remove(requestId, mutationId);
+      let updated;
+      try { updated = await mutations.leaveOut(requestId, mutationId, true, mine.revision); } catch (err) {
+        pageActions.changedElsewhere(err);
+        throw err;
+      }
       mine.revision += 1;
       mine.forget(mutationId);
       mutationsChanged();
-      return updated;
+      return updated.mutation;
     },
     setPendingSave(mutationId, fn) {
       if (fn) mine.saves.set(mutationId, fn);

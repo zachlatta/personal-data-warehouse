@@ -98,6 +98,47 @@ func (s cardStore) EditMutation(ctx context.Context, id, mutationID string, inpu
 	return mutations.Mutation{}, mutations.ErrNotFound
 }
 
+// setLeftOut leaves a change out or puts it back by the real queue's rules.
+func (s cardStore) setLeftOut(id, mutationID string, revision int64, out bool) (mutations.Mutation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	request, ok := s.requests[id]
+	if !ok {
+		return mutations.Mutation{}, mutations.ErrNotFound
+	}
+	if request.Status != mutations.StatusPendingReview || (revision > 0 && request.Revision != revision) {
+		return mutations.Mutation{}, &mutations.RequestStateError{RequestID: id, Status: request.Status, Revision: request.Revision, Message: "this request was updated elsewhere"}
+	}
+	request.Mutations = append([]mutations.Mutation{}, request.Mutations...)
+	for i, m := range request.Mutations {
+		if m.ID != mutationID || (m.Status == mutations.StatusPendingReview) != out {
+			continue
+		}
+		if out && request.PendingMutationCount == 1 {
+			return mutations.Mutation{}, errors.New("cannot remove every pending mutation from a request; deny the request instead")
+		}
+		m.Status, m.Error = mutations.StatusPendingReview, ""
+		request.PendingMutationCount++
+		if out {
+			m.Status, m.Error = "rejected", "removed during review"
+			request.PendingMutationCount -= 2
+		}
+		request.Revision++
+		request.Mutations[i] = m
+		s.requests[id] = request
+		return m, nil
+	}
+	return mutations.Mutation{}, mutations.ErrNotFound
+}
+
+func (s cardStore) RemoveMutation(_ context.Context, id, mutationID string, revision int64, _ string) (mutations.Mutation, error) {
+	return s.setLeftOut(id, mutationID, revision, true)
+}
+
+func (s cardStore) RestoreMutation(_ context.Context, id, mutationID string, revision int64, _ string) (mutations.Mutation, error) {
+	return s.setLeftOut(id, mutationID, revision, false)
+}
+
 func (s cardStore) RejectRequest(ctx context.Context, id, actor, reason string) (mutations.Request, error) {
 	if _, err := s.appsMutationStore.RejectRequest(ctx, id, actor, reason); err != nil {
 		return mutations.Request{}, err

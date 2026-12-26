@@ -138,24 +138,33 @@ func writeRemoval(ctx context.Context, tx *sql.Tx, requestID, requestStatus, mut
 	`, removalError, now, mutationID); err != nil {
 		return Mutation{}, err
 	}
-	if _, err := execContext(ctx, tx, `
-		UPDATE @upstream_mutation_requests
-		   SET revision = revision + 1,
-		       updated_at = $1
-		 WHERE id = $2
-	`, now, requestID); err != nil {
+	revision, err := raiseRequestRevision(ctx, tx, requestID, now)
+	if err != nil {
 		return Mutation{}, err
 	}
 	if err := appendMutationEvent(ctx, tx, mutationID, "removed", actor.Type, actor.ID, actor.event(map[string]any{"request_id": requestID})); err != nil {
 		return Mutation{}, err
 	}
-	if err := appendRequestEvent(ctx, tx, requestID, "mutation_removed", actor.Type, actor.ID, actor.event(map[string]any{"mutation_id": mutationID})); err != nil {
+	if err := appendRequestEvent(ctx, tx, requestID, "mutation_removed", actor.Type, actor.ID, actor.event(map[string]any{"mutation_id": mutationID, "revision": revision})); err != nil {
 		return Mutation{}, err
 	}
 	mutation.Status = "rejected"
 	mutation.Error = removalError
 	mutation.UpdatedAt = now
 	return mutation, nil
+}
+
+// raiseRequestRevision makes a locked request a new version, and returns it.
+func raiseRequestRevision(ctx context.Context, tx *sql.Tx, requestID string, now time.Time) (int64, error) {
+	var revision int64
+	err := queryRowContext(ctx, tx, `
+		UPDATE @upstream_mutation_requests
+		   SET revision = revision + 1,
+		       updated_at = $1
+		 WHERE id = $2
+		RETURNING revision
+	`, now, requestID).Scan(&revision)
+	return revision, err
 }
 
 // writeRestore puts a mutation removed during review back into its locked
@@ -180,18 +189,14 @@ func writeRestore(ctx context.Context, tx *sql.Tx, requestID, requestStatus, mut
 	`, now, mutationID); err != nil {
 		return Mutation{}, err
 	}
-	if _, err := execContext(ctx, tx, `
-		UPDATE @upstream_mutation_requests
-		   SET revision = revision + 1,
-		       updated_at = $1
-		 WHERE id = $2
-	`, now, requestID); err != nil {
+	revision, err := raiseRequestRevision(ctx, tx, requestID, now)
+	if err != nil {
 		return Mutation{}, err
 	}
 	if err := appendMutationEvent(ctx, tx, mutationID, "restored", actor.Type, actor.ID, actor.event(map[string]any{"request_id": requestID})); err != nil {
 		return Mutation{}, err
 	}
-	if err := appendRequestEvent(ctx, tx, requestID, "mutation_restored", actor.Type, actor.ID, actor.event(map[string]any{"mutation_id": mutationID})); err != nil {
+	if err := appendRequestEvent(ctx, tx, requestID, "mutation_restored", actor.Type, actor.ID, actor.event(map[string]any{"mutation_id": mutationID, "revision": revision})); err != nil {
 		return Mutation{}, err
 	}
 	mutation.Status = "pending_review"

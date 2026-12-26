@@ -48,3 +48,11 @@
 .inline-pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .inline-pager .pager-where { color: var(--text-2); text-align: center; font-variant-numeric: tabular-nums; }
 .inline-pager button { min-height: 36px; }
+
+/* leaving one change out of a request (placeLeaveOut) */
+.leave-out { display: flex; justify-content: flex-end; margin-top: 10px; }
+.leave-out button { min-height: 32px; }
+.leave-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: start; }
+.leave-row > .gthreads, .leave-row > .leave-out { margin-top: 0; }
+.leave-row > [role="status"] { grid-column: 1 / -1; }
+@media (max-width: 480px) { .leave-out button { min-height: 36px; } }

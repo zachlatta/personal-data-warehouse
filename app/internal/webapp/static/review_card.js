@@ -192,6 +192,7 @@ function draw(request) {
       if (state === "edited" || state === "decided") requestIs(page.status, page.revision);
     },
     edit: (mutationId, fields, offset) => send(() => mutations.edit(requestId, mutationId, fields, page.revision, { offset })),
+    leaveOut: (mutationId, out) => send(() => mutations.leaveOut(requestId, mutationId, out, page.revision)),
     async page(offset) {
       const request = await call(() => mutations.get(requestId, { offset }));
       return { request, revision: request.revision, status: request.status };

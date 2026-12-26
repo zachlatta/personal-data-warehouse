@@ -93,10 +93,14 @@ type Store interface {
 	// (edit_specs.go). It refuses a request that is not at the revision the
 	// reviewer saw.
 	EditMutation(ctx context.Context, requestID string, mutationID string, input EditMutationInput, actor string) (Mutation, error)
-	RemoveMutation(ctx context.Context, requestID string, mutationID string, actor string) (Mutation, error)
+	// RemoveMutation leaves one mutation out of a pending request that has
+	// others: it does not run when the request is approved. revision is the
+	// request's as the reviewer saw it, checked under the lock an approval
+	// takes; 0 is a reviewer whose build does not say.
+	RemoveMutation(ctx context.Context, requestID string, mutationID string, revision int64, actor string) (Mutation, error)
 	// RestoreMutation puts a mutation RemoveMutation dropped back into its
 	// still-pending request, so dropping one thread from a batch is undoable.
-	RestoreMutation(ctx context.Context, requestID string, mutationID string, actor string) (Mutation, error)
+	RestoreMutation(ctx context.Context, requestID string, mutationID string, revision int64, actor string) (Mutation, error)
 	// ApproveRequest, RejectRequest and SupersedeRequest return the request
 	// header — status, counts, who and when — without its mutations; a caller
 	// that shows mutations reads the page it shows with GetRequest.

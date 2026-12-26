@@ -36,10 +36,12 @@ import (
 //   - The view embeds that presigned URL from PDW's own origin (named in
 //     _meta.ui.csp.frameDomains). GET verifies (requestID, exp, sig) in
 //     constant time before reading the request, and never serves CORS headers.
-//   - Approve, reject and inline message edits are form POSTs carrying the
-//     verified (exp, sig) pair in the POST body (no cookies, no Authorization
-//     header). Each POST checks Origin ("null" for a sandboxed frame or PDW's
-//     own origin) and re-verifies (requestID, exp, sig) in constant time.
+//   - Approve, reject, edits, and leaving a change out or putting it back are
+//     form POSTs carrying the verified (exp, sig) pair in the POST body (no
+//     cookies, no Authorization header). Each POST checks Origin ("null" for a
+//     sandboxed frame or PDW's own origin) and re-verifies (requestID, exp,
+//     sig) in constant time. All but reject name the revision on show and are
+//     refused (409) for any other.
 //     Those checks guard browser cross-origin requests and accidental clicks,
 //     not non-browser HTTP clients that already hold (exp, sig).
 //   - Security boundary: mutation_review_status is app-only
@@ -111,6 +113,8 @@ func (h *inlineReview) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.changes(w, r, parts[1])
 	case len(parts) == 5 && parts[0] == "requests" && parts[1] != "" && parts[2] == "mutations" && parts[3] != "" && parts[4] == "edit" && r.Method == http.MethodPost:
 		h.editMutation(w, r, parts[1], parts[3])
+	case len(parts) == 5 && parts[0] == "requests" && parts[1] != "" && parts[2] == "mutations" && parts[3] != "" && (parts[4] == "remove" || parts[4] == "restore") && r.Method == http.MethodPost:
+		h.changeWhatRuns(w, r, parts[1], parts[3], parts[4])
 	case len(parts) == 5 && parts[0] == "requests" && parts[1] != "" && parts[2] == "mutations" && parts[3] != "" && parts[4] == "pdf":
 		h.printDocument(w, r, parts[1], parts[3])
 	case len(parts) == 6 && parts[0] == "requests" && parts[1] != "" && parts[2] == "mutations" && parts[3] != "" && parts[4] == "attachments" && parts[5] != "":
@@ -263,8 +267,15 @@ func (h *inlineReview) decide(w http.ResponseWriter, r *http.Request, requestID,
 	if !ok {
 		return
 	}
-	if action == "approve" && !h.service.checkExpectedRevision(r.Context(), w, requestID, r.PostForm.Get("expected_revision")) {
-		return
+	if action == "approve" {
+		// An approval is of the version on show, so it has to say which.
+		if _, err := requiredRevision(r.PostForm.Get("expected_revision")); err != nil {
+			writeEditError(w, err)
+			return
+		}
+		if !h.service.checkExpectedRevision(r.Context(), w, requestID, r.PostForm.Get("expected_revision")) {
+			return
+		}
 	}
 	var (
 		request Request
@@ -322,6 +333,25 @@ func (h *inlineReview) changes(w http.ResponseWriter, r *http.Request, requestID
 	item := h.service.reviewJSON(request)
 	attachMutationsPage(item, request, page, len(request.Mutations))
 	inlineJSON(w, http.StatusOK, map[string]any{"request": item, "revision": request.Revision, "status": request.Status})
+}
+
+// changeWhatRuns leaves a change out of the request or puts it back.
+func (h *inlineReview) changeWhatRuns(w http.ResponseWriter, r *http.Request, requestID, mutationID, action string) {
+	actor, ok := h.requireAuthorizedPost(w, r, requestID, inlineTextFormLimit)
+	if !ok {
+		return
+	}
+	revision, err := requiredRevision(r.PostForm.Get("expected_revision"))
+	if err != nil {
+		writeEditError(w, err)
+		return
+	}
+	answer, err := h.service.changeWhatRuns(r.Context(), requestID, mutationID, action, revision, actor)
+	if err != nil {
+		h.refuse(r.Context(), w, requestID, err)
+		return
+	}
+	inlineJSON(w, http.StatusOK, answer)
 }
 
 func (h *inlineReview) editMutation(w http.ResponseWriter, r *http.Request, requestID, mutationID string) {

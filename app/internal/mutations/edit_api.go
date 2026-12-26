@@ -86,16 +86,44 @@ func (s *Service) saveEdit(ctx context.Context, requestID, mutationID string, ra
 	}
 	if row == nil {
 		// It lies outside the page that was asked for.
-		if single, err := s.store.GetRequest(ctx, requestID, MutationPage{Offset: int(mutation.RequestIndex), Limit: 1}); err == nil && len(single.Mutations) == 1 && single.Mutations[0].ID == mutationID {
-			row = s.reviewJSON(single)["mutations"].([]map[string]any)[0]
-		} else {
-			row = mutationJSON(mutation)
-			if request.Status == StatusPendingReview {
-				row["edit"] = editDescriptor(mutation)
-			}
-		}
+		row, _, _ = s.readBack(ctx, mutation)
 	}
 	return map[string]any{"mutation": row, "request": item, "revision": request.Revision, "status": request.Status}, nil
+}
+
+// readBack is a mutation just written as a review reads it, and its request;
+// without them, the row as it was written.
+func (s *Service) readBack(ctx context.Context, mutation Mutation) (map[string]any, Request, error) {
+	request, err := s.store.GetRequest(ctx, mutation.RequestID, MutationPage{Offset: int(mutation.RequestIndex), Limit: 1})
+	if err == nil && len(request.Mutations) == 1 && request.Mutations[0].ID == mutation.ID {
+		return s.reviewJSON(request)["mutations"].([]map[string]any)[0], request, nil
+	}
+	row := mutationJSON(mutation)
+	if mutation.Status == StatusPendingReview {
+		row["edit"] = editDescriptor(mutation)
+	}
+	return row, request, err
+}
+
+// changeWhatRuns leaves a change out of its request (action remove) or puts it
+// back (restore), and returns the answer both routes give: the change, and the
+// request's revision and counts, which the next call has to name.
+func (s *Service) changeWhatRuns(ctx context.Context, requestID, mutationID, action string, revision int64, actor string) (map[string]any, error) {
+	change := s.store.RemoveMutation
+	if action == "restore" {
+		change = s.store.RestoreMutation
+	}
+	mutation, err := change(ctx, requestID, mutationID, revision, actor)
+	if err != nil {
+		return nil, err
+	}
+	row, request, err := s.readBack(ctx, mutation)
+	answer := map[string]any{"mutation": row}
+	if err == nil {
+		// Without these a card reads the request again: the change is made.
+		answer["revision"], answer["status"], answer["pending_mutation_count"] = request.Revision, request.Status, request.PendingMutationCount
+	}
+	return answer, nil
 }
 
 // reviewJSON is a request as a review surface that can edit it reads it.

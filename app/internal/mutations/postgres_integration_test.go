@@ -734,7 +734,7 @@ func TestGetRequestReadsOnePageOfMutationsAndCountsTheWhole(t *testing.T) {
 	if len(created.Mutations) != 5 {
 		t.Fatalf("a proposal reads back every mutation, got %d", len(created.Mutations))
 	}
-	if _, err := store.RemoveMutation(ctx, created.ID, created.Mutations[0].ID, "web-ui"); err != nil {
+	if _, err := store.RemoveMutation(ctx, created.ID, created.Mutations[0].ID, 0, "web-ui"); err != nil {
 		t.Fatalf("remove mutation: %v", err)
 	}
 
@@ -790,13 +790,13 @@ func TestRestoreMutationUndoesARemovalDuringReview(t *testing.T) {
 	}
 	target := created.Mutations[1].ID
 
-	if _, err := store.RestoreMutation(ctx, created.ID, target, "app:test"); err == nil {
+	if _, err := store.RestoreMutation(ctx, created.ID, target, 0, "app:test"); err == nil {
 		t.Fatal("a mutation that was never removed has nothing to restore")
 	}
-	if _, err := store.RemoveMutation(ctx, created.ID, target, "app:test"); err != nil {
+	if _, err := store.RemoveMutation(ctx, created.ID, target, 0, "app:test"); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
-	restored, err := store.RestoreMutation(ctx, created.ID, target, "app:test")
+	restored, err := store.RestoreMutation(ctx, created.ID, target, 0, "app:test")
 	if err != nil {
 		t.Fatalf("restore: %v", err)
 	}
@@ -814,13 +814,13 @@ func TestRestoreMutationUndoesARemovalDuringReview(t *testing.T) {
 		t.Fatalf("remove and restore each move the revision: %d -> %d", created.Revision, page.Revision)
 	}
 
-	if _, err := store.RemoveMutation(ctx, created.ID, target, "app:test"); err != nil {
+	if _, err := store.RemoveMutation(ctx, created.ID, target, 0, "app:test"); err != nil {
 		t.Fatalf("remove again: %v", err)
 	}
 	if _, err := store.RejectRequest(ctx, created.ID, "app:test", ""); err != nil {
 		t.Fatalf("reject: %v", err)
 	}
-	if _, err := store.RestoreMutation(ctx, created.ID, target, "app:test"); err == nil {
+	if _, err := store.RestoreMutation(ctx, created.ID, target, 0, "app:test"); err == nil {
 		t.Fatal("a decided request cannot take a mutation back")
 	}
 }
@@ -1301,5 +1301,85 @@ func TestTextMessageAttachmentBytesStayOutOfReviewResponses(t *testing.T) {
 	}
 	if _, err := store.GetTextMessageAttachment(ctx, request.ID, mutationID, 1); !errors.Is(err, ErrTextMessageAttachmentMissing) {
 		t.Fatalf("index 1 err = %v, want ErrTextMessageAttachmentMissing", err)
+	}
+}
+
+// Leaving a change out and putting it back are of the version the reviewer saw,
+// under the lock an edit and an approval take. Each is a new version, recorded
+// with who did it, and what is left out does not run.
+func TestLeavingAChangeOutIsOfTheVersionOnShow(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	const actor = "app:inline"
+	title := fmt.Sprintf("%s %d", t.Name(), time.Now().UnixNano())
+	operations := []map[string]any{}
+	for i := 0; i < 3; i++ {
+		operations = append(operations, map[string]any{"op": "delete_contact", "resource_name": fmt.Sprintf("people/%s-%d", title, i), "etag": "etag"})
+	}
+	request, err := store.CreateRequest(ctx, CreateRequestInput{Title: title, Reason: "integration test", RequestedBy: "test",
+		Mutations: []MutationInput{{Type: GooglePeopleContactsOperation, Account: "user@example.com", Operations: operations}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b, c := request.Mutations[0].ID, request.Mutations[1].ID, request.Mutations[2].ID
+	at := request.Revision
+
+	if _, err := store.RemoveMutation(ctx, request.ID, a, at+1, actor); !isStale(err) {
+		t.Errorf("of another version: %v", err)
+	}
+	// Two reviewers of one version: one of them has not seen the other's change.
+	errs := make(chan error, 2)
+	for _, id := range []string{a, b} {
+		go func() { _, err := store.RemoveMutation(ctx, request.ID, id, at, actor); errs <- err }()
+	}
+	first, second := <-errs, <-errs
+	if (first == nil) == (second == nil) || (!isStale(first) && !isStale(second)) {
+		t.Fatalf("both of one version: %v, %v", first, second)
+	}
+	now := reread(t, store, request.ID)
+	if now.Revision != at+1 || now.PendingMutationCount != 2 {
+		t.Fatalf("revision %d with %d to run", now.Revision, now.PendingMutationCount)
+	}
+	out, in := a, b
+	if now.Mutations[1].Status != StatusPendingReview {
+		out, in = b, a
+	}
+	if _, err := store.RestoreMutation(ctx, request.ID, out, at, actor); !isStale(err) {
+		t.Errorf("put back in an older version: %v", err)
+	}
+	if _, err := store.ApproveRequestAt(ctx, request.ID, actor, at); !isStale(err) {
+		t.Errorf("approved a version nobody saw: %v", err)
+	}
+	if _, err := store.RemoveMutation(ctx, request.ID, in, at+1, actor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RemoveMutation(ctx, request.ID, c, at+2, actor); err == nil || !strings.Contains(err.Error(), "deny the request instead") {
+		t.Errorf("the last change: %v", err)
+	}
+	if _, err := store.RestoreMutation(ctx, request.ID, in, at+2, actor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApproveRequestAt(ctx, request.ID, actor, at+3); err != nil {
+		t.Fatal(err)
+	}
+	if _, status := queuedPayload(t, store, out); status != "rejected" {
+		t.Errorf("a change that was left out is %s after the approval", status)
+	}
+	for _, id := range []string{in, c} {
+		if _, status := queuedPayload(t, store, id); status != "approved" {
+			t.Errorf("a change that was kept is %s after the approval", status)
+		}
+	}
+	if _, err := store.RestoreMutation(ctx, request.ID, out, 0, actor); err == nil {
+		t.Error("a change was put back in an approved request")
+	}
+	var trail string
+	if err := queryRowContext(ctx, store.db, `
+		SELECT string_agg(event_type || ' ' || (event_json->>'revision') || ' ' || actor_id, ', ' ORDER BY event_index)
+		FROM @upstream_mutation_request_events WHERE request_id = $1 AND event_type LIKE 'mutation_%'`, request.ID).Scan(&trail); err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("mutation_removed %d app:inline, mutation_removed %d app:inline, mutation_restored %d app:inline", at+1, at+2, at+3); trail != want {
+		t.Errorf("the trail is %q, want %q", trail, want)
 	}
 }

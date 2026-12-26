@@ -154,8 +154,8 @@ var editSpecs = map[string]editSpec{
 	GoogleDriveAddPermissionOperation:    driveShareEditSpec,
 	GoogleDriveUpdatePermissionOperation: driveRoleEditSpec,
 
-	GmailArchiveOperation:               {Nothing: "Nothing to edit: this only archives the conversation shown. Remove it from the request to leave it in the inbox."},
-	GmailUnarchiveOperation:             {Nothing: "Nothing to edit: this only moves the conversation shown back to the inbox. Remove it from the request to leave it archived."},
+	GmailArchiveOperation:               {Nothing: "Nothing to edit: this only archives the conversation shown. Leave it out of the request to keep it in the inbox."},
+	GmailUnarchiveOperation:             {Nothing: "Nothing to edit: this only moves the conversation shown back to the inbox. Leave it out of the request to keep it archived."},
 	GmailDeleteFilterOperation:          {Nothing: "Nothing to edit: this deletes the filter shown, exactly as it is now."},
 	GmailDeleteLabelOperation:           {Nothing: "Nothing to edit: this deletes the label shown, exactly as it is now."},
 	SlackMarkConversationReadOperation:  {Nothing: "Nothing to edit: this only marks the conversation shown as read, up to the message shown."},

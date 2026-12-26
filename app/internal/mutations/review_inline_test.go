@@ -216,7 +216,7 @@ func TestInlineApproveAndRejectNeedValidPresignedSignature(t *testing.T) {
 		t.Fatalf("approved without valid signature: %v", store.approved)
 	}
 
-	resp, body := inlineCall{method: http.MethodPost, path: approve, origin: "null", form: url.Values{"exp": {exp1}, "sig": {sig1}}}.do(t, srv)
+	resp, body := inlineCall{method: http.MethodPost, path: approve, origin: "null", form: url.Values{"exp": {exp1}, "sig": {sig1}, "expected_revision": {"3"}}}.do(t, srv)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"status":"approved"`) || resp.Header.Get("Access-Control-Allow-Origin") != "null" {
 		t.Fatalf("approve: %d %s %v", resp.StatusCode, body, resp.Header)
 	}
@@ -224,7 +224,7 @@ func TestInlineApproveAndRejectNeedValidPresignedSignature(t *testing.T) {
 		t.Fatalf("approved %v by %v", store.approved, store.actors)
 	}
 	// A second approve is a state conflict, not a repeat.
-	if resp, _ := (inlineCall{method: http.MethodPost, path: approve, origin: "null", form: url.Values{"exp": {exp1}, "sig": {sig1}}}).do(t, srv); resp.StatusCode != http.StatusConflict {
+	if resp, _ := (inlineCall{method: http.MethodPost, path: approve, origin: "null", form: url.Values{"exp": {exp1}, "sig": {sig1}, "expected_revision": {"3"}}}).do(t, srv); resp.StatusCode != http.StatusConflict {
 		t.Fatalf("second approve: %d", resp.StatusCode)
 	}
 
@@ -236,7 +236,7 @@ func TestInlineApproveAndRejectNeedValidPresignedSignature(t *testing.T) {
 
 	// Expired signature on POST is refused.
 	currentTime = exp.Add(time.Second)
-	resp, _ = inlineCall{method: http.MethodPost, path: approve, origin: "null", form: url.Values{"exp": {exp1}, "sig": {sig1}}}.do(t, srv)
+	resp, _ = inlineCall{method: http.MethodPost, path: approve, origin: "null", form: url.Values{"exp": {exp1}, "sig": {sig1}, "expected_revision": {"3"}}}.do(t, srv)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expired POST: got %d, want 403", resp.StatusCode)
 	}

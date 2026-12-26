@@ -43,6 +43,9 @@ func TestOnlyAReviewSessionEditsARequest(t *testing.T) {
 		mutations.APIPath + "/requests/req-1/mutations/mut-1/update-slack-message": `{"text":"Changed"}`,
 		// Closing an outcome nobody knows is a review decision like the rest.
 		mutations.APIPath + "/requests/req-1/close-unknown": "",
+		// So is leaving a change out of a request, or putting one back.
+		mutations.APIPath + "/requests/req-1/mutations/mut-1/remove":  "",
+		mutations.APIPath + "/requests/req-1/mutations/mut-1/restore": "",
 	}
 	post := func(path, bearer, extra string) int {
 		headers := map[string]string{"Content-Type": "application/json", "Origin": cardPDWOrigin}

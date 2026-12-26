@@ -20,8 +20,47 @@ function empty(node) { while (node.firstChild) node.removeChild(node.firstChild)
 
 function hideButtonRows(node) {
   if (!node) return;
-  if (/(^| )(cactions|edit-open)( |$)/.test(node.className)) { node.hidden = true; return; }
+  if (/(^| )(cactions|edit-open|leave-out)( |$)/.test(node.className)) { node.hidden = true; return; }
   for (let i = 0; i < node.children.length; i++) hideButtonRows(node.children[i]);
+}
+
+// The button that leaves one change of a request out, or puts it back.
+function leaveOut(mutation, setLeftOut) {
+  const out = mutation.status === "removed"; // V.groupMutations
+  const subjects = V.isGmailThreadMutation(mutation) ? V.gmailMutationGroupThreads([mutation]).map((thread) => V.str(thread.subject) || V.str(thread.thread_id)).join(", ") : "";
+  const btn = el("button", { type: "button", "aria-label": (out ? "Put back " : "Leave out ") + (subjects || mutation.title || mutation.operation) }, out ? "Put back" : "Leave out");
+  btn._changes = mutation.id;
+  btn._leaves = !out;
+  btn.addEventListener("click", () => setLeftOut(mutation.id, !out));
+  const row = el("div", { className: "leave-out" });
+  row.appendChild(btn);
+  return row;
+}
+
+// Puts that button on each change of item, which node draws: beside its
+// conversations, on its contacts, or on the card of a change drawn alone.
+function placeLeaveOut(node, item, setLeftOut) {
+  if (item.mutation) { node.appendChild(leaveOut(item.mutation, setLeftOut)); return; }
+  const gmail = item.kind === "gmail";
+  const drawn = [...node.querySelectorAll(gmail ? "details.gthread" : ".contact-op")];
+  const parts = gmail ? V.gmailMutationGroupThreads : V.contactMutationGroupOperations;
+  item.mutations.forEach((mutation) => {
+    const own = drawn.splice(0, parts([mutation]).length);
+    if (!own.length) return;
+    const control = leaveOut(mutation, setLeftOut);
+    if (!gmail) { own[own.length - 1].appendChild(control); return; }
+    const row = el("div", { className: "leave-row" });
+    const threads = el("div", { className: "gthreads" });
+    own[0].parentNode.insertBefore(row, own[0]);
+    own.forEach((thread) => threads.appendChild(thread));
+    row.appendChild(threads);
+    row.appendChild(control);
+  });
+}
+
+function leaveButtons(node) {
+  if (node._changes) return [node];
+  return Array.from(node.children).flatMap(leaveButtons);
 }
 
 // A message is drawn compact, without its own heading, so the account it goes
@@ -33,6 +72,8 @@ function renderItem(request, item, actions) {
     const line = el("p", { className: "mmeta m" }, m.operation + " for " + m.account);
     node.insertBefore(line, node.firstChild);
   }
+  // A request of one change has nothing to leave out.
+  if (actions.setLeftOut && request.status === "pending_review" && V.requestMutationCount(request) > 1) placeLeaveOut(node, item, actions.setLeftOut);
   return node;
 }
 
@@ -45,6 +86,9 @@ function renderItem(request, item, actions) {
 //                        send to PDW; the answer is { status, revision, request },
 //                        and an error may carry conflict and requestStatus. offset
 //                        is where the page to answer with starts.
+//   leaveOut(mutationId, out)
+//                        leave a change out of the request, or put it back; the
+//                        answer is { mutation, revision, pending_mutation_count }
 //   page(offset)         read the page of changes that starts there; the same answer
 //   reload()             show the request as PDW has it now, from offset() on
 //   engaged()            someone started typing or confirming (optional)
@@ -126,8 +170,45 @@ export function createReviewForm(box, page, host) {
     });
   }
 
+  // Moves what was just said from beside Approve to the change it is about: on
+  // a long card the two are far apart.
+  function sayAt(mutationId) {
+    const pressed = [...views.values()].flatMap((v) => leaveButtons(v.list)).find((btn) => btn._changes === mutationId);
+    if (pressed && !ui.notice.hidden) pressed.parentNode.parentNode.appendChild(ui.notice);
+  }
+
+  // Takes one change out of what Approve runs, or puts it back.
+  function setLeftOut(mutationId, out) {
+    if (sending) return;
+    if ([...unsaved].some((key) => key.startsWith(mutationId + "/"))) {
+      notice("Save or revert what you typed in this change before you leave it out.", "error");
+      sayAt(mutationId);
+      return;
+    }
+    engaged();
+    askToConfirm("");
+    const at = viewOf(mutationId);
+    send(() => host.leaveOut(mutationId, out)).then((body) => {
+      // As for an edit: a revision raised by more than this is someone else's
+      // change too, and PDW will not approve the one kept here.
+      page.revision += 1;
+      reloadWhenIdle = body.revision !== page.revision;
+      const rows = at.request.mutations;
+      rows[rows.findIndex((m) => m.id === mutationId)] = body.mutation;
+      const runs = body.pending_mutation_count ?? V.requestApproveCount(page.request) + (out ? -1 : 1);
+      views.forEach((v) => { v.request.pending_mutation_count = runs; });
+      redraw(at, mutationId);
+      const pressed = leaveButtons(at.list).find((btn) => btn._changes === mutationId);
+      if (pressed) pressed.focus({ preventScroll: true });
+      notice(out ? "Left out. It does not run." : "Put back. It runs when you approve.", "ok-msg");
+      tell("edited", { revision: page.revision, status: page.status });
+      settle();
+    }).catch((err) => { explain(err); if (page.pending) sayAt(mutationId); });
+  }
+
   const actions = {
     ...(host.actions || {}),
+    ...(host.leaveOut ? { setLeftOut } : {}),
     compact: true,
     saveEdit: (requestId, mutationId, fields) => saveEdit(mutationId, fields),
     setPendingSave(mutationId, fn) {
@@ -149,7 +230,7 @@ export function createReviewForm(box, page, host) {
   function replaceMessage(at, mutationId, saved) {
     const old = at.messages.get(mutationId);
     const fresh = items(at.request).find((item) => item.mutation && item.mutation.id === mutationId);
-    if (!old) redrawGroups(at, mutationId);
+    if (!old) redraw(at, mutationId);
     if (!old || !fresh) return;
     const kept = new Map();
     old.querySelectorAll("form.composer").forEach((form) => {
@@ -169,14 +250,16 @@ export function createReviewForm(box, page, host) {
     syncApproveLabels();
   }
 
-  // A change that is drawn with others: saved, it may belong to another group.
-  function redrawGroups(at, mutationId) {
+  // Draws one change again, and those that are drawn with others: saved, it may
+  // belong to another group.
+  function redraw(at, mutationId) {
     unsaved.delete(mutationId + "/");
     pendingSaves.delete(mutationId);
     const nodes = items(at.request).map((item) => {
-      if (item.mutation) return at.messages.get(item.mutation.id);
+      if (item.mutation && item.mutation.id !== mutationId) return at.messages.get(item.mutation.id);
       const node = renderItem(at.request, item, actions);
-      keepForms(at.list, node, (id) => unsaved.has(id + "/"));
+      if (item.mutation) at.messages.set(mutationId, node);
+      else keepForms(at.list, node, (id) => unsaved.has(id + "/"));
       return node;
     });
     at.list.replaceChildren(...nodes);
@@ -186,6 +269,7 @@ export function createReviewForm(box, page, host) {
   // --- the page ---
   function notice(message, cls, buttonLabel, onClick) {
     if (!ui.notice) return;
+    if (ui.notice.parentNode !== ui.home) ui.home.appendChild(ui.notice);
     empty(ui.notice);
     ui.notice.hidden = !message;
     if (!message) return;
@@ -212,7 +296,13 @@ export function createReviewForm(box, page, host) {
       ui.confirm.textContent = (dirty ? "Confirm save & approve" : "Confirm approve") + count + (total <= 1 || runs === 1 ? ": it runs" : ": they run");
     }
     if (ui.runs) {
-      ui.runs.textContent = "Approving runs " + (total <= 1 ? "1 change." : runs === total ? "all " + total + " changes." : runs + " of " + total + " changes.");
+      const out = total - runs;
+      ui.runs.textContent = "Approving runs " + (total <= 1 ? "1 change." : !out ? "all " + total + " changes."
+        : runs + " of " + total + " changes. " + out + (out === 1 ? " is left out and does not run." : " are left out and do not run."));
+      // PDW keeps the last one in: a request that runs nothing is a rejected one.
+      const last = total > 1 && runs === 1;
+      if (last) ui.runs.textContent += " The last change cannot be left out. To run none of them, press Reject.";
+      if (total > 1) views.forEach((v) => leaveButtons(v.list).forEach((btn) => { btn.disabled = last && btn._leaves; }));
       const kept = [...views.values()].filter((v) => v !== view && hasUnsaved(v)).map((v) => rangeOf(v.request));
       ui.kept.hidden = !kept.length;
       ui.kept.textContent = "Not saved yet: what you typed on " + kept.join(" and ") + ".";
@@ -351,6 +441,7 @@ export function createReviewForm(box, page, host) {
     box.appendChild(el("div", { className: cls }, message));
     ui.notice = el("div", { role: "status" });
     ui.notice.hidden = true;
+    ui.home = box;
     box.appendChild(ui.notice);
     if (host.appendDocuments) {
       const row = el("div", { className: "row" });
@@ -435,6 +526,7 @@ export function createReviewForm(box, page, host) {
 
     ui.notice = el("div", { role: "status" });
     ui.notice.hidden = true;
+    ui.home = dock;
     dock.appendChild(ui.notice);
     box.appendChild(dock);
     syncApproveLabels();

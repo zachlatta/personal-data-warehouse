@@ -38,7 +38,7 @@ const (
 	reviewVerifier = "example-code-verifier-that-is-43-characters!"
 )
 
-// reviewStore also keeps who edited.
+// reviewStore also keeps who edited, left out and put back.
 type reviewStore struct {
 	cardStore
 	edits *[]string
@@ -52,6 +52,25 @@ func (s reviewStore) EditMutation(ctx context.Context, id, mutationID string, in
 		s.mu.Unlock()
 	}
 	return m, err
+}
+
+func (s reviewStore) recorded(m mutations.Mutation, err error, action, actor string) (mutations.Mutation, error) {
+	if err == nil {
+		s.mu.Lock()
+		*s.edits = append(*s.edits, action+" "+m.ID+" by "+actor)
+		s.mu.Unlock()
+	}
+	return m, err
+}
+
+func (s reviewStore) RemoveMutation(ctx context.Context, id, mutationID string, revision int64, actor string) (mutations.Mutation, error) {
+	m, err := s.cardStore.RemoveMutation(ctx, id, mutationID, revision, actor)
+	return s.recorded(m, err, "remove", actor)
+}
+
+func (s reviewStore) RestoreMutation(ctx context.Context, id, mutationID string, revision int64, actor string) (mutations.Mutation, error) {
+	m, err := s.cardStore.RestoreMutation(ctx, id, mutationID, revision, actor)
+	return s.recorded(m, err, "restore", actor)
 }
 
 // flakyTokens is a token store that can stop answering.
@@ -292,7 +311,7 @@ func TestAReviewSignInShowsTheAppAndDecidesAnyRequest(t *testing.T) {
 	if want := []string{"edit req-1" + actor}; !slices.Equal(*pdw.store.edits, want) {
 		t.Errorf("edits %v, want %v", *pdw.store.edits, want)
 	}
-	if got := postForm(pdw, path+"/approve", "null", signed); got.Code != http.StatusOK {
+	if got := postForm(pdw, path+"/approve", "null", with(signed, "expected_revision", "2")); got.Code != http.StatusOK {
 		t.Fatalf("approve: %d %s", got.Code, got.Body)
 	}
 	status, _ = reviewStatus(t, pdw, tokens.Access, "req-2")
@@ -865,7 +884,7 @@ func TestAReviewGrantOutageIsTemporary(t *testing.T) {
 			t.Errorf("%s after the outage: %d %s", form.Get("grant_type"), got.Code, got.Body)
 		}
 	}
-	if got := postForm(pdw, path+"/approve", "null", signed); got.Code != http.StatusOK {
+	if got := postForm(pdw, path+"/approve", "null", with(signed, "expected_revision", "1")); got.Code != http.StatusOK {
 		t.Errorf("approve after the outage: %d", got.Code)
 	}
 }
@@ -991,7 +1010,7 @@ func TestAReviewLinkBelongsToItsGrant(t *testing.T) {
 	// Another sign-in, and a link of the old kind, go on working.
 	status, _ = reviewStatus(t, pdw, otherSignIn.Access, "req-1")
 	path, signed = signedLink(t, status.InlineURL)
-	if got := postForm(pdw, path+"/approve", "null", signed); got.Code != http.StatusOK {
+	if got := postForm(pdw, path+"/approve", "null", with(signed, "expected_revision", "1")); got.Code != http.StatusOK {
 		t.Errorf("the other sign-in: %d", got.Code)
 	}
 	old := url.Values{"exp": {strconv.FormatInt(exp.Unix(), 10)}, "sig": {pdw.auth.SignInlineReview("req-2", exp)}}
@@ -1013,7 +1032,7 @@ func TestAReviewLinkCannotCloseAnUnknownOutcome(t *testing.T) {
 	if got := postForm(pdw, mutations.APIPath+"/requests/req-1/close-unknown?"+signed.Encode(), "null", signed); got.Code != http.StatusUnauthorized {
 		t.Errorf("on the review API: %d %s", got.Code, got.Body)
 	}
-	if got := postForm(pdw, path+"/approve", "null", signed); got.Code != http.StatusOK {
+	if got := postForm(pdw, path+"/approve", "null", with(signed, "expected_revision", "1")); got.Code != http.StatusOK {
 		t.Errorf("the same link approving: %d %s", got.Code, got.Body)
 	}
 }
@@ -1124,20 +1143,20 @@ func TestAReviewSignInLeavesNoSecretInTheLogs(t *testing.T) {
 	secrets["the link"] = signed.Get("sig")
 	serve(pdw, http.MethodGet, path+"?"+signed.Encode(), nil, "")
 	postForm(pdw, path+"/mutations/mut-1/edit", "null", with(signed, "payload", `{"fields":{"text":"Second draft"}}`, "expected_revision", "1"))
-	postForm(pdw, path+"/approve", "null", signed)
+	postForm(pdw, path+"/approve", "null", with(signed, "expected_revision", "2"))
 	next := decodeTokens(t, postForm(pdw, "/oauth/token", reviewOrigin, refreshForm(first.Refresh)))
 	secrets["next access"], secrets["next refresh"] = next.Access, next.Refresh
 	pdw.tokens.down.Store(true)
 	mcpFrom(pdw, reviewOrigin, next.Access, "tools/list", map[string]any{})
 	postForm(pdw, "/oauth/token", reviewOrigin, refreshForm(next.Refresh))
-	postForm(pdw, path+"/approve", "null", signed)
+	postForm(pdw, path+"/approve", "null", with(signed, "expected_revision", "2"))
 	pdw.tokens.down.Store(false)
 	serve(pdw, http.MethodGet, "/api/tools", map[string]string{"Authorization": "Bearer page:" + next.Access}, "")
 	postForm(pdw, "/oauth/token", "https://other.example.com", refreshForm(next.Refresh))
 	postForm(pdw, "/oauth/token", reviewOrigin, exchangeForm(secrets["the code"]))
 	postForm(pdw, "/oauth/token", reviewOrigin, refreshForm(first.Refresh))
 	mcpFrom(pdw, reviewOrigin, next.Access, "tools/list", map[string]any{})
-	postForm(pdw, path+"/approve", "null", signed)
+	postForm(pdw, path+"/approve", "null", with(signed, "expected_revision", "1"))
 
 	logged := logs.String()
 	for _, seen := range []string{mutations.ReviewStatusToolName, `"path":"/oauth/token"`, `"path":"/oauth/authorize"`, path + "/approve", "inline review link not checked"} {
