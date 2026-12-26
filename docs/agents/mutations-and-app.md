@@ -145,7 +145,13 @@ CLI uses:
   applied" and `result_json.outcome` `unknown`. A precondition that cannot be checked skips its
   step. An outcome the database will not take is tried again on a new connection; failing that the
   row stays `executing`, never called failed and never sent again. A failure recorded late never
-  reopens a row that was closed.
+  reopens a row that was closed. An executor that loses the answer to its own write returns
+  `outcome_unknown` (Go: `queue.OutcomeUnknown`), which sets the same mark, so the review never
+  calls it failed. A Slack post with no answer is remembered in
+  `result_json.post_unconfirmed_since`: until a complete look in Slack settles it, every later
+  failure of that send says "may have been sent" too. The device workers
+  (`mutationworkers/queue/process.go`) claim every row alone, and a row the database refuses, or
+  whose executor panics, does not stop the next.
 - **A claim with no outcome after 15 minutes reads "outcome unknown"** on web and phone
   (`app/internal/mutations/close_unknown.go`). The review API answers `outcome_unknown` in place of
   the stored `executing`, with `stale_claim_count`. `POST …/requests/<id>/close-unknown` ends those

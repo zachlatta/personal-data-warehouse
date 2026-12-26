@@ -72,6 +72,18 @@ type Result struct {
 	ResultJSON map[string]any
 }
 
+// OutcomeUnknown is the terminal result of a write that may have happened: the
+// review shows it as unknown, never as failed.
+func OutcomeUnknown(message string, result map[string]any) Result {
+	marked := map[string]any{"outcome": "unknown"}
+	for key, value := range result {
+		if key != "outcome" {
+			marked[key] = value
+		}
+	}
+	return Result{Status: StatusFailedTerminal, Error: message, ResultJSON: marked}
+}
+
 // Executor applies one claimed mutation through the local app.
 type Executor interface {
 	Execute(mutation Mutation) Result
@@ -98,11 +110,11 @@ type Store interface {
 	// back to `approved`, for the listed idempotent operations only. Only safe
 	// while holding the provider's worker lock.
 	ReclaimStaleExecuting(ctx context.Context, staleAfter time.Duration, idempotent []Operation, actorID string) (int, error)
-	// ClaimApproved claims up to limit rows for the given providers.
-	ClaimApproved(ctx context.Context, limit int, claimedBy string, providers []string) ([]Mutation, error)
-	// Holds reports whether claimedBy still holds the claim: a reviewer may
-	// have closed one that waited too long.
-	Holds(ctx context.Context, mutationID, claimedBy string) (bool, error)
+	// Approved lists up to limit rows a pass would claim now, in order, claiming none.
+	Approved(ctx context.Context, limit int, providers []string) ([]string, error)
+	// ClaimApproved claims up to limit rows for the given providers; with ids,
+	// only those of them that are still waiting.
+	ClaimApproved(ctx context.Context, limit int, claimedBy string, providers []string, ids ...string) ([]Mutation, error)
 	Complete(ctx context.Context, mutationID string, resultJSON map[string]any, actorID string) error
 	Fail(ctx context.Context, mutationID string, status string, errorText string, resultJSON map[string]any, actorID string) error
 	Close() error
@@ -115,7 +127,9 @@ type Summary struct {
 	FailedRetryable           int
 	FailedTerminal            int
 	BlockedMissingCredentials int
-	SkippedDueToLock          bool
+	// Unrecorded ran, but the store would not take the outcome.
+	Unrecorded       int
+	SkippedDueToLock bool
 }
 
 // Describe renders the summary the way the Python worker logged it, with the
@@ -124,8 +138,12 @@ func (s Summary) Describe(displayName string) string {
 	if s.SkippedDueToLock {
 		return fmt.Sprintf("%s mutations skipped: another worker holds the lock", displayName)
 	}
-	return fmt.Sprintf("%s mutations: claimed=%d succeeded=%d retryable=%d terminal=%d blocked=%d",
+	text := fmt.Sprintf("%s mutations: claimed=%d succeeded=%d retryable=%d terminal=%d blocked=%d",
 		displayName, s.Claimed, s.Succeeded, s.FailedRetryable, s.FailedTerminal, s.BlockedMissingCredentials)
+	if s.Unrecorded > 0 {
+		text += fmt.Sprintf(" unrecorded=%d", s.Unrecorded)
+	}
+	return text
 }
 
 // Epoch is the warehouse-wide "absent" timestamp sentinel.

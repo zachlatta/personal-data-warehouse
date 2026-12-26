@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -929,17 +930,8 @@ func TestIntegrationALateFailureNeverQueuesAClosedRowAgain(t *testing.T) {
 	if _, err := worker.db.Exec(expand(`UPDATE @upstream_mutations SET status = 'executing', claimed_by = $2, claimed_at = now() - interval '20 minutes' WHERE id = $1`), id, actor); err != nil {
 		t.Fatal(err)
 	}
-	if held, err := worker.Holds(ctx, id, actor); err != nil || !held {
-		t.Fatalf("holds = %v, %v", held, err)
-	}
-	if held, _ := worker.Holds(ctx, id, "another worker"); held {
-		t.Fatal("another worker holds the claim")
-	}
 	if _, err := app.CloseUnknown(ctx, request.ID, "app:test"); err != nil {
 		t.Fatal(err)
-	}
-	if held, _ := worker.Holds(ctx, id, actor); held {
-		t.Fatal("a closed claim is still held")
 	}
 	if err := worker.Fail(ctx, id, StatusFailedRetryable, "busy", nil, actor); err != nil {
 		t.Fatal(err)
@@ -957,5 +949,79 @@ func TestIntegrationALateFailureNeverQueuesAClosedRowAgain(t *testing.T) {
 	}
 	if row := readMutation(t, worker, id); row.Status != StatusSucceeded {
 		t.Fatalf("a late success left %s", row.Status)
+	}
+}
+
+func TestIntegrationAWorkerThatDiesLeavesTheOtherRowsWaiting(t *testing.T) {
+	app, worker := testStores(t)
+	ctx := context.Background()
+	const provider = "example_device"
+	create := func() mutations.MutationInput {
+		return mutations.MutationInput{Type: mutations.AppleNotesCreateNoteOperation, Body: fmt.Sprint(time.Now().UnixNano())}
+	}
+	request := approvedRequest(t, app, "dies", create(), create(), create())
+	// A provider of its own, so other tests' rows stay out of this queue.
+	if _, err := worker.db.Exec(expand(`UPDATE @upstream_mutations SET provider = $2 WHERE request_id = $1`), request.ID, provider); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Store: worker, Lock: alwaysAcquire, Provider: provider, ClaimedBy: "mac:test:worker"}
+	opts.Executor = ExecutorFunc(func(Mutation) Result { runtime.Goexit(); return Result{} })
+	died(t, opts)
+
+	counts := func() map[string]int {
+		out := map[string]int{}
+		for _, status := range mutationStatuses(t, worker, request.ID) {
+			out[status]++
+		}
+		return out
+	}
+	if got := counts(); got["executing"] != 1 || got["approved"] != 2 {
+		t.Fatalf("after the death: %v", got)
+	}
+	opts.Executor = ExecutorFunc(func(Mutation) Result { return Result{Status: StatusSucceeded} })
+	if summary, err := Process(ctx, opts); err != nil || summary.Succeeded != 2 {
+		t.Fatalf("next pass: %+v, %v", summary, err)
+	}
+	if got := counts(); got["executing"] != 1 || got["succeeded"] != 2 {
+		t.Fatalf("after the next pass: %v", got)
+	}
+}
+
+func TestIntegrationAResultPostgresRefusesDoesNotStopTheNextRow(t *testing.T) {
+	app, worker := testStores(t)
+	const provider = "example_refusing_device"
+	create := func(body string) mutations.MutationInput {
+		return mutations.MutationInput{Type: mutations.AppleNotesCreateNoteOperation, Body: body}
+	}
+	request := approvedRequest(t, app, "refused", create("one"), create("two"))
+	if _, err := worker.db.Exec(expand(`UPDATE @upstream_mutations SET provider = $2 WHERE request_id = $1`), request.ID, provider); err != nil {
+		t.Fatal(err)
+	}
+	ran := 0
+	summary, err := Process(context.Background(), Options{Store: worker, Lock: alwaysAcquire, Provider: provider, ClaimedBy: "mac:test:worker",
+		Executor: ExecutorFunc(func(Mutation) Result {
+			ran++
+			// Postgres stores no NUL in jsonb.
+			return Result{Status: StatusSucceeded, ResultJSON: map[string]any{"text": "a\x00b"}}
+		})})
+	if err != nil || ran != 2 || summary.Succeeded != 2 {
+		t.Fatalf("ran %d, summary %+v, err %v", ran, summary, err)
+	}
+}
+
+func TestIntegrationARowPastItsDeadlineIsStillFailedWhenNothingElseWaits(t *testing.T) {
+	app, worker := testStores(t)
+	const provider = "example_late_device"
+	request := approvedRequest(t, app, "late", mutations.MutationInput{Type: mutations.AppleNotesCreateNoteOperation, Body: "late"})
+	if _, err := worker.db.Exec(expand(`UPDATE @upstream_mutations SET provider = $2, not_after = now() - interval '1 minute' WHERE request_id = $1`), request.ID, provider); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := Process(context.Background(), Options{Store: worker, Lock: alwaysAcquire, Provider: provider, ClaimedBy: "mac:test:worker",
+		Executor: ExecutorFunc(func(Mutation) Result { t.Error("ran past its deadline"); return Result{} })})
+	if err != nil || summary.Claimed != 0 {
+		t.Fatalf("summary %+v, err %v", summary, err)
+	}
+	if got := mutationStatuses(t, worker, request.ID); got[0] != StatusFailedTerminal {
+		t.Fatalf("statuses %v", got)
 	}
 }

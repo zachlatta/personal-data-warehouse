@@ -275,8 +275,8 @@ func TestResidentWorkerClaimsAsMacResidentAndReconnectsAfterAFailure(t *testing.
 	if store.ensured != 1 || len(store.completed) != 1 || store.completed[0].actor != "mac-resident:porygon:apple_notes_mutation_worker" {
 		t.Fatalf("store %+v", store)
 	}
-	if !reflect.DeepEqual(store.claimCalls[0].providers, []string{"apple_notes"}) || store.claimCalls[0].limit != 2 {
-		t.Fatalf("claim %+v", store.claimCalls[0])
+	if want := (listCall{2, []string{"apple_notes"}}); !reflect.DeepEqual(store.listCalls[0], want) {
+		t.Fatalf("list %+v", store.listCalls[0])
 	}
 	if store.closed != 1 || len(listeners) != 1 || listeners[0].closed != 1 {
 		t.Fatalf("closed store %d listeners %d", store.closed, len(listeners))

@@ -3,6 +3,7 @@ package printer
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -120,5 +121,65 @@ func TestIntegrationAnApprovedPrintIsClaimedOnlyByThePrinterWorker(t *testing.T)
 	got := read.Mutations[0]
 	if got.Status != "succeeded" || got.Result["job_id"] != "41" || got.Result["verified"] != true || got.Result["sides"] != raw["sides"] {
 		t.Fatalf("mutation after the pass = %s %#v", got.Status, got.Result)
+	}
+}
+
+// A print whose job was lost, or ended part way, reads as unknown in the review.
+func TestIntegrationAPrintThatMayHaveHappenedReadsAsUnknown(t *testing.T) {
+	url := strings.TrimSpace(os.Getenv("PDW_TEST_POSTGRES_URL"))
+	if url == "" {
+		t.Skip("PDW_TEST_POSTGRES_URL is not set")
+	}
+	ctx := context.Background()
+	app, err := mutations.NewPostgresStore(url, 30*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+	worker, err := queue.OpenPostgres(ctx, url, 30*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = worker.Close() })
+	if err := worker.EnsureTables(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for name, commands := range map[string]*fakeCommands{
+		"connection lost": {pages: "2", print: "\"print_job.test\":\n    Print-Job ", printErr: errors.New("signal: killed")},
+		"job aborted":     {pages: "2", print: printPass, statuses: []string{strings.ReplaceAll(statusCompleted, "= completed", "= aborted")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := map[string]any{
+				"type": mutations.PrinterPrintDocumentOperation, "filename": "a.pdf", "content_type": "application/pdf",
+				"data_base64": base64.StdEncoding.EncodeToString(testPDF), "page_count": float64(2), "copies": float64(1), "sides": "two-sided-long-edge",
+			}
+			request, err := app.CreateRequest(ctx, mutations.CreateRequestInput{
+				Title: fmt.Sprintf("%s %d", t.Name(), time.Now().UnixNano()), Reason: "integration test", RequestedBy: "test",
+				Mutations: []mutations.MutationInput{{Type: mutations.PrinterPrintDocumentOperation, Account: mutations.PrinterAccount, Raw: raw}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := app.ApproveRequest(ctx, request.ID, "test-reviewer"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := queue.Process(ctx, queue.Options{
+				Store: worker, Lock: noLock{}, Provider: Spec.Provider, Idempotent: Spec.Idempotent, ClaimedBy: "test:printer", Executor: testExecutor(commands),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			read, err := app.GetRequest(ctx, request.ID, mutations.AllMutations)
+			if err != nil {
+				t.Fatal(err)
+			}
+			shown := mutations.NewService(app, mutations.Config{}).RequestJSON(read, true)
+			mutation := shown["mutations"].([]map[string]any)[0]
+			if shown["status"] != mutations.StatusOutcomeUnknown || mutation["status"] != mutations.StatusOutcomeUnknown {
+				t.Fatalf("shown as %v / %v", shown["status"], mutation["status"])
+			}
+			if !strings.Contains(mutation["error"].(string), "may have printed") {
+				t.Fatalf("error %v", mutation["error"])
+			}
+		})
 	}
 }

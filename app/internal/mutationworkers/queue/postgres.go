@@ -171,8 +171,65 @@ func (s *PostgresStore) ReclaimStaleExecuting(ctx context.Context, staleAfter ti
 	return len(reclaimedRows), tx.Commit()
 }
 
+// claimableFilter is what makes a row this queue's to run now, for a statement
+// whose arguments so far are args, and args with its own appended.
+//
+// A failed_retryable row waits out RetryBackoff(attempt_count) from its
+// failure (updated_at) before it is claimable again.
+// Approve now, run later (mutations/schedule.go): a step is not claimed before
+// not_before.
+// A row a policy approved is never claimed here: device types are never
+// auto-approvable, and this queue does not re-check a policy at claim the way
+// the cloud worker does (upstream_mutation_policy.py).
+func claimableFilter(args []any, now time.Time) (string, []any) {
+	n := len(args)
+	args = append(args, now, RetryBackoffBase.Seconds(), RetryBackoffMax.Seconds())
+	filter := `approved_by NOT LIKE 'policy:%'`
+	// The kill switch (PDW_APPROVAL_TOKENS_ENABLED=0) also stops execution:
+	// what a token approved stays approved, unclaimed, until it is back on.
+	if !mutations.ApprovalTokensEnabled() {
+		filter += ` AND approved_by NOT LIKE '` + approvalTokenActorPrefix + `%'`
+	}
+	return filter + fmt.Sprintf(`
+		  AND not_before <= $%d::timestamptz
+		  AND (
+		      status <> 'failed_retryable'
+		      OR updated_at <= $%d::timestamptz - make_interval(secs => LEAST(
+		          $%d::double precision,
+		          $%d::double precision * power(2, LEAST(GREATEST(attempt_count, 1), 20) - 1)
+		      ))
+		  )`, n+1, n+1, n+3, n+2), args
+}
+
+// Approved implements Store. A row past its deadline is listed too: claiming
+// is what fails it.
+func (s *PostgresStore) Approved(ctx context.Context, limit int, providers []string) ([]string, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	filter, args := claimableFilter([]any{ClaimableStatuses, providers, limit}, s.now())
+	rows, err := s.db.QueryContext(ctx, expand(`
+		SELECT id FROM @upstream_mutations
+		WHERE status = ANY($1) AND provider = ANY($2)
+		  AND ((`+filter+`) OR (not_after > '1970-01-01 00:00:00+00'::timestamptz AND not_after < $4))
+		ORDER BY approved_at ASC, created_at ASC, id ASC
+		LIMIT $3`), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // ClaimApproved implements Store.
-func (s *PostgresStore) ClaimApproved(ctx context.Context, limit int, claimedBy string, providers []string) ([]Mutation, error) {
+func (s *PostgresStore) ClaimApproved(ctx context.Context, limit int, claimedBy string, providers []string, ids ...string) ([]Mutation, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
@@ -191,41 +248,24 @@ func (s *PostgresStore) ClaimApproved(ctx context.Context, limit int, claimedBy 
 		providerFilter = "AND provider = ANY($2)"
 		args = append(args, included)
 	}
-	n := len(args)
-	args = append(args, limit, now, RetryBackoffBase.Seconds(), RetryBackoffMax.Seconds())
-	// A failed_retryable row waits out RetryBackoff(attempt_count) from its
-	// failure (updated_at) before it is claimable again.
-	// Approve now, run later (mutations/schedule.go): a step is not claimed
-	// before not_before, and one past its not_after is failed below, not run.
-	// A row a policy approved is never claimed here: device types are never
-	// auto-approvable, and this queue does not re-check a policy at claim the
-	// way the cloud worker does (upstream_mutation_policy.py).
-	providerFilter += `
-			  AND approved_by NOT LIKE 'policy:%'`
-	// The kill switch (PDW_APPROVAL_TOKENS_ENABLED=0) also stops execution:
-	// what a token approved stays approved, unclaimed, until it is back on.
-	if !mutations.ApprovalTokensEnabled() {
-		providerFilter += `
-			  AND approved_by NOT LIKE '` + approvalTokenActorPrefix + `%'`
+	if len(ids) > 0 {
+		args = append(args, ids)
+		providerFilter += fmt.Sprintf(" AND id = ANY($%d)", len(args))
 	}
-	providerFilter += fmt.Sprintf(`
-			  AND not_before <= $%d::timestamptz
-			  AND (not_after <= '1970-01-01 00:00:00+00'::timestamptz OR not_after >= $%d::timestamptz)`, n+2, n+2)
+	args = append(args, limit)
+	limitArg := len(args)
+	filter, args := claimableFilter(args, now)
+	// A step past its not_after is failed below, not run.
 	selectCandidates := fmt.Sprintf(`
 		SELECT id, request_id, approved_by, operation, payload_json::text
 		FROM @upstream_mutations
 		WHERE status = ANY($1)
 		  %s
-		  AND (
-		      status <> 'failed_retryable'
-		      OR updated_at <= $%d::timestamptz - make_interval(secs => LEAST(
-		          $%d::double precision,
-		          $%d::double precision * power(2, LEAST(GREATEST(attempt_count, 1), 20) - 1)
-		      ))
-		  )
+		  AND %s
+		  AND (not_after <= '1970-01-01 00:00:00+00'::timestamptz OR not_after >= $%d::timestamptz)
 		ORDER BY approved_at ASC, created_at ASC, id ASC
 		FOR UPDATE SKIP LOCKED
-		LIMIT $%d`, providerFilter, n+2, n+4, n+3, n+1)
+		LIMIT $%d`, providerFilter, filter, limitArg+1, limitArg)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -616,17 +656,6 @@ func (s *PostgresStore) expireScheduled(ctx context.Context, tx *sql.Tx, provide
 		}
 	}
 	return s.refreshRequests(ctx, tx, requestIDs)
-}
-
-// Holds implements Store.
-func (s *PostgresStore) Holds(ctx context.Context, mutationID, claimedBy string) (bool, error) {
-	ctx, cancel := s.withTimeout(ctx)
-	defer cancel()
-	var held bool
-	err := s.db.QueryRowContext(ctx, expand(`
-		SELECT EXISTS (SELECT 1 FROM @upstream_mutations WHERE id = $1 AND status = 'executing' AND claimed_by = $2)
-	`), mutationID, claimedBy).Scan(&held)
-	return held, err
 }
 
 // Complete implements Store.

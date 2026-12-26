@@ -181,7 +181,7 @@ func sendFailure(out []byte, err error, report ippReport, result map[string]any)
 	case strings.HasPrefix(report.Status, "client-error-") || strings.HasPrefix(report.Status, "server-error-"):
 		return terminal("the printer refused the job ("+report.Status+" "+report.Message+"); nothing was printed", result)
 	}
-	return terminal("the connection to the printer failed after the document may have been sent ("+detail+"); it may have printed, check the printer. It is not sent again: propose a new request to reprint", result)
+	return queue.OutcomeUnknown("the connection to the printer failed after the document may have been sent ("+detail+"); it may have printed, check the printer. It is not sent again: propose a new request to reprint", result)
 }
 
 // follow polls the job until it ends or followFor passes.
@@ -195,7 +195,7 @@ func (e *Executor) follow(jobID, statusTest, state string, result map[string]any
 			return queue.Result{Status: queue.StatusSucceeded, ResultJSON: result}
 		case "canceled", "aborted":
 			result["job_state"] = state
-			return terminal(fmt.Sprintf("the printer ended job %s as %s (%v); part of it may have printed", jobID, state, result["job_state_reasons"]), result)
+			return queue.OutcomeUnknown(fmt.Sprintf("the printer ended job %s as %s (%v); part of it may have printed", jobID, state, result["job_state_reasons"]), result)
 		}
 		if !e.now().Before(deadline) {
 			result["job_state"] = state
