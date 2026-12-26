@@ -22,6 +22,7 @@ from tests.local_test_runtime import (
     auto_worker_count,
     available_memory_bytes,
     busy_cpus_now,
+    names_only_files,
     callable_requires_postgres,
     direct_postgres_url,
     provisions_template,
@@ -232,6 +233,7 @@ def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
         busy_cpus=busy,
         available_bytes=available_memory_bytes(),
         target_nodes=target_nodes,
+        named_files=names_only_files(config.args, rootdir=Path(config.rootpath)),
     )
 
 

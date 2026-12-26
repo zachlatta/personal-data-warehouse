@@ -13,6 +13,9 @@ from tests.test_timeline import (
     _ensure_all_source_tables,
     _seed_sources,
     _engine,
+    _gmail_tiers,
+    _NOW,
+    _sent_by_zach,
     EXPECTED_SEEDED_PRIORITIES,
 )
 
@@ -444,7 +447,6 @@ def test_gmail_direct_demotion_synthetic_benchmark_cases(warehouse):
     categories and the must-stay-direct categories, verified through both
     TimelineSyncEngine and proposed_sql."""
     from datetime import timedelta
-    from tests.test_timeline import _NOW, _gmail_tiers, _sent_by_zach
 
     later = _NOW + timedelta(hours=1)
     cases = [

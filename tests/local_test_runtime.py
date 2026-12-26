@@ -359,6 +359,9 @@ DEFAULT_PERSISTENT_LOCK_DIR = "/tmp/pdw-test-pg-locks"
 WORKERS_PER_CPU = 0.5
 CI_WORKERS_PER_CPU = 1.0
 MAX_AUTO_WORKERS = 12
+# A run that names its test files is somebody waiting for one area's answer. On
+# a busy host half the idle CPUs came to 1-3 workers, and the area took minutes.
+MIN_NAMED_FILE_WORKERS = 4
 
 
 # What one worker costs while the suite runs: its Python process (~180-220 MB
@@ -400,6 +403,14 @@ def target_node_count(args: Sequence[str], *, rootdir: Path | None = None) -> in
     return len(nodes) if nodes else None
 
 
+def names_only_files(args: Sequence[str], *, rootdir: Path | None = None) -> bool:
+    """Whether every positional arg is a test file or a node in one."""
+    positional = [arg.split("::", 1)[0] for arg in args if arg and not arg.startswith("-")]
+    return bool(positional) and all(
+        path.endswith(".py") and ((rootdir or Path()) / path).is_file() for path in positional
+    )
+
+
 def auto_worker_count(
     env: Mapping[str, str],
     *,
@@ -407,6 +418,7 @@ def auto_worker_count(
     busy_cpus: float = 0.0,
     available_bytes: int | None = None,
     target_nodes: int | None = None,
+    named_files: bool = False,
 ) -> int:
     """What `-n auto` means on this host right now.
 
@@ -414,7 +426,8 @@ def auto_worker_count(
     CPUs the others leave idle, caps at MAX_AUTO_WORKERS (or
     PDW_PYTEST_MAX_WORKERS), takes at most half of the memory still available,
     and never spawns more workers than explicit `::` node IDs when every target
-    is one.
+    is one. A run that names its files gets MIN_NAMED_FILE_WORKERS however busy
+    the host is, within those same caps.
     """
     if env.get("CI"):
         # A CI runner VM is dedicated to this job: use every CPU instead of
@@ -424,6 +437,8 @@ def auto_worker_count(
     else:
         idle = max(1.0, cpus - busy_cpus)
         workers = max(1, round(idle * WORKERS_PER_CPU))
+        if named_files:
+            workers = max(workers, min(MIN_NAMED_FILE_WORKERS, cpus))
     workers = min(workers, max_auto_workers(env))
     if available_bytes is not None:
         workers = min(workers, max(1, available_bytes // (2 * WORKER_BYTES)))

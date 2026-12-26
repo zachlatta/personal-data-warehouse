@@ -10,6 +10,8 @@ import pillow_heif
 import pytest
 from PIL import Image
 
+from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.test_marts_layering import _postgres_url
 from personal_data_warehouse.agent_runner import AgentRunRequest, AgentRunResult
 from personal_data_warehouse.file_attachment_enrichment import (
     AGENT_ATTACHMENT_PROMPT_VERSION,
@@ -830,8 +832,6 @@ def test_attachment_parent_timeline_lookup_sql_executes_against_timeline_events_
         SCANS_SOURCE,
     )
     from personal_data_warehouse.postgres import PostgresWarehouse
-    from tests.conftest import cleanup_test_warehouse, make_test_schema
-    from tests.test_marts_layering import _postgres_url
 
     ts = datetime(2026, 6, 11, 15, 30, tzinfo=UTC)
     wh = PostgresWarehouse(_postgres_url(), schema=make_test_schema("att_parent_sql"))

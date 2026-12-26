@@ -62,8 +62,6 @@ def _pgvector_usable(wh: PostgresWarehouse) -> bool:
 def _provision(wh: PostgresWarehouse) -> None:
     # The timeline engine runs every adapter, so every source table must
     # exist; borrow the exhaustive helper the search_text tests use.
-    from tests.test_postgres_warehouse import _ensure_all_table_groups
-
     _ensure_all_table_groups.__wrapped__(wh)
     wh.ensure_search_index_tables()
 
@@ -215,6 +213,7 @@ def test_oldest_pending_timeline_write_is_the_epoch_when_nothing_is_pending(
 # --- chunk builder (live) -----------------------------------------------------
 
 from tests.test_postgres_warehouse import (  # noqa: E402 - shared fixtures
+    _ensure_all_table_groups,
     _message_row,
     _slack_conversation_row,
     _slack_message_row,

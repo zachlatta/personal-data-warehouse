@@ -11003,9 +11003,6 @@ def _landed_slack_messages(warehouse: PostgresWarehouse, *, now: datetime, writt
                 )
             )
     warehouse.insert_slack_messages(rows)
-    # The engine runs every adapter and fails the run if any source table is
-    # missing, so the whole warehouse must exist before it lands the rows.
-    _ensure_all_table_groups(warehouse)
     _sync_timeline(warehouse)
 
 
@@ -11031,7 +11028,9 @@ def test_slack_conversation_health_judges_dm_landing_latency(
     )
 
     assert SLACK_DM_LANDING_P95_SECONDS < SLACK_DM_LANDING_LATE_P95_SECONDS
-    _provision_slack(warehouse)
+    # Timeline sync reads every source. Provision them together before the
+    # first insert, including when a configured database has no templates.
+    _ensure_all_table_groups(warehouse)
     now = datetime.now(tz=UTC)
     fresh = now - timedelta(minutes=30)
     warehouse.insert_slack_conversations(
@@ -11116,7 +11115,7 @@ def test_slack_conversation_health_reads_late_dms_as_late_and_quiet_dms_as_unkno
     """
     from personal_data_warehouse.postgres import SLACK_DM_LANDING_P95_SECONDS
 
-    _provision_slack(warehouse)
+    _ensure_all_table_groups(warehouse)
     now = datetime.now(tz=UTC)
     fresh = now - timedelta(minutes=30)
     warehouse.insert_slack_conversations(

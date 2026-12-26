@@ -16,6 +16,14 @@ from dotenv import load_dotenv
 
 from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.local_test_runtime import provisions_template
+from tests.test_collation_health import _provision_pipeline_health
+from tests.test_postgres_warehouse import (
+    _ensure_all_table_groups,
+    _health_conversation_row,
+    _poll_every_health_conversation,
+    _slack_message_row,
+    _sync_timeline,
+)
 
 from personal_data_warehouse.calendar_sync import RESYNCED_STATUS
 from personal_data_warehouse.pipeline_health import (
@@ -2400,7 +2408,7 @@ def test_no_valid_backup_is_the_loudest_state_there_is(warehouse):
     what must NOT be allowed to redeem it: you cannot restore from WAL alone.
     """
 
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     row = _backup_row(
         warehouse,
         backup_count=0,
@@ -2423,7 +2431,7 @@ def test_no_valid_backup_is_the_loudest_state_there_is(warehouse):
 def test_a_healthy_repository_reads_ok(warehouse):
     """Healthy means backups exist, WAL ships, AND a restore has been verified."""
 
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     _backup_row(warehouse)
     warehouse.record_pgbackrest_restore_drill(stanza="pdw", label="20260826-120000F", rows=1, note="")
     assert warehouse._query_dicts("SELECT * FROM @marts_pgbackrest_health")[0]["status"] == "ok"
@@ -2434,7 +2442,7 @@ def test_a_failing_retention_is_attention_even_when_every_backup_succeeds(wareho
     retention policy is not what is on disk: 2.3 TiB and ~8 days of history
     on 2026-09-28 while this row read ok."""
 
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     _backup_row(
         warehouse,
         last_expire_at="now() - interval '2 hours'",
@@ -2455,7 +2463,7 @@ def test_a_newest_backup_that_copied_corrupt_pages_is_attention_and_names_the_cl
     this row read ok. Restoring the newest backup would restore the corruption;
     the row must say so, and name the newest backup that is clean."""
 
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     _backup_row(
         warehouse,
         last_backup_error=1,
@@ -2475,7 +2483,7 @@ def test_a_newest_backup_that_copied_corrupt_pages_is_attention_and_names_the_cl
 def test_no_clean_backup_at_all_is_failing(warehouse):
     """Every retained backup copied corrupt pages: nothing restores clean."""
 
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     row = _backup_row(
         warehouse,
         last_backup_error=1,
@@ -2488,7 +2496,7 @@ def test_no_clean_backup_at_all_is_failing(warehouse):
 
 
 def test_a_clean_newest_backup_reads_ok_integrity(warehouse):
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     _backup_row(warehouse)
     warehouse.record_pgbackrest_restore_drill(stanza="pdw", label="20260826-120000F", rows=1, note="")
     row = warehouse._query_dicts("SELECT * FROM @marts_pgbackrest_health")[0]
@@ -2499,7 +2507,7 @@ def test_a_clean_newest_backup_reads_ok_integrity(warehouse):
 def test_a_failing_loop_with_an_older_good_backup_is_attention_not_ok(warehouse):
     """Distinct from "no backup": the clock is running but the floor still holds."""
 
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     row = _backup_row(warehouse, last_attempt_ok=0, last_error="incr backup failed")
     assert row["status"] == "attention"
 
@@ -2507,7 +2515,7 @@ def test_a_failing_loop_with_an_older_good_backup_is_attention_not_ok(warehouse)
 def test_stalled_wal_archiving_is_reported_even_with_a_recent_full(warehouse):
     """A backup is a floor, not a recovery point, once shipping stops."""
 
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     row = _backup_row(warehouse, last_archived_at="now() - interval '6 hours'")
     assert row["status"] == "attention"
 
@@ -2518,7 +2526,7 @@ def test_a_stale_snapshot_reports_unknown_rather_than_stale_facts(warehouse):
     A row nobody has refreshed cannot testify that backups are fine.
     """
 
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     row = _backup_row(warehouse, collected_at="now() - interval '30 days'")
     assert row["status"] == "unknown"
 
@@ -2538,7 +2546,7 @@ def test_a_fresh_daily_collation_snapshot_reads_ok_not_unknown(warehouse):
     it.
     """
 
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     warehouse._command("DELETE FROM @collation_health")
     warehouse._command(
         """
@@ -2560,7 +2568,7 @@ def test_a_fresh_daily_collation_snapshot_reads_ok_not_unknown(warehouse):
 def test_a_genuinely_abandoned_collation_snapshot_still_reads_unknown(warehouse):
     """Loosening the window must not remove the self-distrust that motivates it."""
 
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     warehouse._command("DELETE FROM @collation_health")
     warehouse._command(
         """
@@ -2585,7 +2593,7 @@ def test_a_backup_nobody_has_restored_reads_attention(warehouse):
     themselves are all good and this is the row saying "unverified".
     """
 
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     row = _backup_row(warehouse)
     assert row["status"] == "attention"
     assert row["restore_status"] == "never"
@@ -2593,7 +2601,7 @@ def test_a_backup_nobody_has_restored_reads_attention(warehouse):
 
 
 def test_a_recorded_restore_drill_makes_the_row_ok(warehouse):
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     _backup_row(warehouse)
     warehouse.record_pgbackrest_restore_drill(
         stanza="pdw",
@@ -2614,7 +2622,7 @@ def test_a_recorded_restore_drill_makes_the_row_ok(warehouse):
 def test_a_stale_restore_drill_reads_attention_again(warehouse):
     """Weekly fulls and a monthly drill: 45 days is one missed month plus margin."""
 
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     _backup_row(warehouse)
     warehouse.record_pgbackrest_restore_drill(
         stanza="pdw",
@@ -2631,7 +2639,7 @@ def test_a_stale_restore_drill_reads_attention_again(warehouse):
 def test_a_restore_drill_never_stands_in_for_a_backup_report(warehouse):
     """A drill recorded before the loop has reported must not read ok."""
 
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     warehouse._command("DELETE FROM @pgbackrest_health")
     warehouse.record_pgbackrest_restore_drill(stanza="pdw", label="x", rows=1, note="")
     row = warehouse._query_dicts("SELECT * FROM @marts_pgbackrest_health")[0]
@@ -2639,7 +2647,7 @@ def test_a_restore_drill_never_stands_in_for_a_backup_report(warehouse):
 
 
 def test_a_restore_drill_must_carry_a_label_and_a_count(warehouse):
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     with pytest.raises(ValueError):
         warehouse.record_pgbackrest_restore_drill(stanza="pdw", label=" ", rows=1, note="")
     with pytest.raises(ValueError):
@@ -2953,7 +2961,7 @@ def _seed_search_benchmark_run(warehouse, **over):
     ],
 )
 def test_search_benchmark_view_judges_host_saturation(warehouse, over, expected):
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     row = _seed_search_benchmark_run(warehouse, **over)
     assert row["saturation"] == expected
     assert row["cpu_count"] == over.get("cpu_count", 28)
@@ -3357,7 +3365,7 @@ def test_a_replaced_containers_error_tick_does_not_pin_search_requests_red(wareh
 
 
 def test_search_request_timings_are_pruned_after_thirty_days(warehouse):
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     now = datetime.now(tz=UTC)
     warehouse._command(
         """
@@ -3379,7 +3387,7 @@ def test_search_request_timings_are_pruned_after_thirty_days(warehouse):
 
 def test_a_search_timing_row_defaults_unmeasured_legs_and_pressure_to_minus_one(warehouse):
     """0 ms reads as an instant leg and 0 pressure as an idle host; absent is -1."""
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     warehouse._command(
         "INSERT INTO @search_request_timings (occurred_at, request_id, mode, duration_ms)"
         " VALUES (now(), 'keyword-1', 'keyword', 300)"
@@ -3442,17 +3450,9 @@ def test_slack_dm_landing_leaves_out_quiet_dms_waking_inside_their_poll_interval
     allows, and a brand-new conversation are still judged, so a tier that
     stopped polling stays visible.
     """
-    from tests.test_postgres_warehouse import (
-        _ensure_all_table_groups,
-        _health_conversation_row,
-        _poll_every_health_conversation,
-        _slack_message_row,
-        _sync_timeline,
-    )
-
     from personal_data_warehouse.postgres import SLACK_DM_LANDING_LATE_P95_SECONDS
 
-    warehouse.ensure_slack_tables()
+    _ensure_all_table_groups(warehouse)
     now = datetime.now(tz=UTC)
     fresh = now - timedelta(minutes=30)
     conversations = {
@@ -3496,7 +3496,6 @@ def test_slack_dm_landing_leaves_out_quiet_dms_waking_inside_their_poll_interval
             for index, age in enumerate(ages)
         ]
     )
-    _ensure_all_table_groups(warehouse)
     _sync_timeline(warehouse)
     # The sync stamps first_seen_at now. D_ANSWERED's wake landed two hours
     # ago (inside its 2h tier), so the reply written 20 minutes ago was
@@ -3555,7 +3554,7 @@ def test_slack_dm_landing_leaves_out_quiet_dms_waking_inside_their_poll_interval
 
 
 def test_benchmark_slow_p90_grades_attention_and_idle(warehouse):
-    warehouse.ensure_pipeline_health_tables()
+    _provision_pipeline_health(warehouse)
     row = _seed_search_benchmark_run(warehouse, latency_p50_ms=900, latency_p90_ms=2001)
     assert row['status'] == 'attention'
     assert row['saturation'] == 'idle'

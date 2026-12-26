@@ -17,8 +17,10 @@ from personal_data_warehouse.pipeline_health import (
     MUSE_TRANSCRIPTS_MISSING,
     PipelineHealthCollector,
 )
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.test_agent_sessions_drive_ingest import claude_record, envelope
+from tests.test_ai_conversation_session_rollups import _provision as _provision_sessions
+from tests.test_pipeline_health import _provision_every_table
+from tests.test_timeline import _engine, _ensure_all_source_tables, warehouse  # noqa: F401 - fixture
 
 CHAT = "11111111-2222-4333-8444-555555555555"
 ACCOUNT = "owner@example.com"
@@ -80,18 +82,6 @@ def test_only_the_copies_path_is_read() -> None:
 
 
 # --- through the warehouse ----------------------------------------------------
-
-
-@pytest.fixture()
-def warehouse():
-    from tests.test_timeline import _postgres_url
-
-    wh = open_test_warehouse(_postgres_url())
-    try:
-        wh.ensure_agent_sessions_tables()
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 class _Logger:
@@ -158,6 +148,7 @@ def _copied(warehouse) -> list[dict]:
 
 
 def test_daily_copies_land_once_on_arrival_even_when_deleted_in_the_same_run(warehouse) -> None:
+    _provision_sessions(warehouse)
     first = _copy(ASKED, ANSWERED)
     summary = _ingest(warehouse, _file(first), _file("", deleted=True, at=NOON + timedelta(minutes=1)))
     assert summary.events_written == 2
@@ -177,6 +168,7 @@ def test_daily_copies_land_once_on_arrival_even_when_deleted_in_the_same_run(war
 
 
 def test_messages_a_transcript_already_holds_are_left_out(warehouse) -> None:
+    _provision_sessions(warehouse)
     posted = _message(10, "assistant", NOON + timedelta(hours=2), "m-9", "Want a kite?")
     _ingest(
         warehouse,
@@ -193,8 +185,6 @@ def test_messages_a_transcript_already_holds_are_left_out(warehouse) -> None:
 
 
 def test_copied_turns_reach_the_timeline_with_zachs_words_as_self(warehouse) -> None:
-    from tests.test_timeline import _engine, _ensure_all_source_tables
-
     _ensure_all_source_tables(warehouse)
     _ingest(warehouse, _file(_copy(ASKED, ANSWERED)))
     _engine(warehouse).run()
@@ -216,6 +206,7 @@ CUT = _message(4, "assistant", NOON, "a", "A long rep...[truncated 20 chars; con
 @pytest.mark.parametrize("order", [(WHOLE, CUT), (CUT, WHOLE), (WHOLE, CUT, CUT), (CUT, WHOLE, CUT)])
 @pytest.mark.parametrize("how", ["one run", "separate runs", "backfill"])
 def test_a_cut_text_never_replaces_the_whole_one(warehouse, order, how) -> None:
+    _provision_sessions(warehouse)
     times = [NOON + timedelta(days=day) for day in range(1, len(order) + 1)]
     copies = [_file(_copy(message), at=at) for message, at in zip(order, times, strict=True)]
     if how == "one run":
@@ -232,6 +223,7 @@ def test_a_cut_text_never_replaces_the_whole_one(warehouse, order, how) -> None:
 
 
 def test_backfill_previews_then_writes_once(warehouse) -> None:
+    _provision_sessions(warehouse)
     _ingest(warehouse, _file(_copy(ASKED)))
     warehouse._command("DELETE FROM @muse_events")
     saved = [{"path": PATH + "x", "content_text": "", "modified_at": NOON.isoformat()}] + [
@@ -280,8 +272,6 @@ MISSING = f"pdw ingest muse: {MUSE_TRANSCRIPTS_MISSING}, but earlier runs shippe
     ],
 )
 def test_a_partial_source_is_never_ok_and_turns_red_when_it_stops(warehouse, copied_ago, error, status, says) -> None:
-    from tests.test_pipeline_health import _provision_every_table
-
     _provision_every_table(warehouse)
     row = _muse_health(warehouse, copied_ago=copied_ago, error=error)
     assert row["status"] == status
@@ -301,8 +291,6 @@ PARTLY_READABLE = _copy(ASKED, ANSWERED.replace("message_id:", "msg:"))
     ],
 )
 def test_a_copy_that_cannot_be_read_is_failing_and_logged(warehouse, content, says) -> None:
-    from tests.test_pipeline_health import _provision_every_table
-
     _provision_every_table(warehouse)
     now, logger = datetime.now(tz=UTC), _Logger()
     # Yesterday's copy was fine, which must not hide today's.
@@ -318,8 +306,6 @@ def test_a_copy_that_cannot_be_read_is_failing_and_logged(warehouse, content, sa
     "impossible", ["2026-13-20T12:00:09Z", "2026-02-30T12:00:09Z", "2026-12-20T25:00:09Z", "9999-12-31T23:59:59Z"]
 )
 def test_an_impossible_date_costs_only_its_own_message(warehouse, impossible) -> None:
-    from tests.test_pipeline_health import _provision_every_table
-
     _provision_every_table(warehouse)
     now, logger = datetime.now(tz=UTC), _Logger()
     bad = ANSWERED.replace(f"{NOON + timedelta(seconds=9):%Y-%m-%dT%H:%M:%SZ}", impossible)
@@ -347,8 +333,6 @@ def test_an_impossible_date_costs_only_its_own_message(warehouse, impossible) ->
 
 
 def test_a_copy_whose_messages_are_all_held_still_counts(warehouse) -> None:
-    from tests.test_pipeline_health import _provision_every_table
-
     _provision_every_table(warehouse)
     now, logger = datetime.now(tz=UTC), _Logger()
     _ingest(

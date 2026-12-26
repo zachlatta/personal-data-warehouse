@@ -13,6 +13,64 @@ and make sure its remote tip matches HEAD. Run
 and wait for the Go tests and every client build to pass on that commit.
 This dry run saves build artifacts without tagging or publishing a release.
 
+## Running one area
+
+From the repository root, run a Go package with `go -C app test -count=1 ./internal/server`.
+Replace `./internal/server` with the package directory. Use `go -C app list ./...` to find it.
+The Postgres cases also need their Python harness. For example, the mutation stores run
+under `uv run pytest tests/test_mutation_policies.py`. To locate the other harnesses,
+run `rg -l 'run_go_test\(' tests/test_*.py`. The `go-suite` row runs every package.
+
+For Python, use `uv run pytest tests/test_<module>.py` for a single file. These Bash commands
+cover related files together. They include integration tests and use the usual worker limits.
+
+| Area | Command |
+| --- | --- |
+| agent-containers | `uv run pytest tests/test_{agent_runner_live,agent_image}.py` |
+| agent-runner | `uv run pytest tests/test_{agent_runner,agent_gateway,agent_delivery,agent_run_log_masking,agent_tool_proxy,ai_processing_claims,dagster_*}.py` |
+| agent-sessions | `uv run pytest tests/test_{agent_sessions_*,ai_conversation_session_rollups,claude_desktop_*,chatgpt_*}.py` |
+| android | `uv run pytest tests/test_android_*.py` |
+| app-tools | `uv run pytest tests/test_{script_runs*,mcp_proxy,ingest_client,pgbackrest_image}.py` |
+| apple | `uv run pytest tests/test_{apple_messages_*,apple_notes_*}.py` |
+| calendar | `uv run pytest tests/test_calendar_*.py` |
+| card-redaction | `uv run pytest tests/test_{card_redaction*,card_encoded_tokens,card_fixture_provenance,card_issuer_policy}.py` |
+| collation | `uv run pytest tests/test_collation_health*.py` |
+| contacts | `uv run pytest tests/test_{contact_*,contacts_*,apple_contacts_*}.py` |
+| conversation-scrub | `uv run pytest tests/test_{card_scrub_*,conversation_card_storage,conversation_scrub_controller}.py` |
+| credential-scrub | `uv run pytest tests/test_{credential_*,masked_log_reuse}.py` |
+| devices | `uv run pytest tests/test_device_wrappers.py` |
+| drive | `uv run pytest tests/test_{google_drive_*,attachment_text_extraction,file_attachment_enrichment,objectstore_*,scans_drive_ingest}.py` |
+| external-feeds | `uv run pytest tests/test_{external_feeds,feed,kindle_feed_shelf_script}.py` |
+| finance | `uv run pytest tests/test_{finance_*,plaid_*,simplefin_sync,manual_finance_*,securities_ledger,receipt_enrichment*}.py` |
+| github | `uv run pytest tests/test_{github_api,github_defs,github_sync}.py` |
+| gmail | `uv run pytest tests/test_{gmail_*,email_attachments_e2e,capital_one_*}.py` |
+| go-suite | `uv run pytest tests/test_go_suite.py` |
+| google-reconciliation | `uv run pytest tests/test_google_reconciliation.py` |
+| hacker-news | `uv run pytest tests/test_hacker_news_*.py` |
+| health | `uv run pytest tests/test_{whoop_*,openwhoop_*}.py` |
+| intelligence | `uv run pytest tests/test_intelligence_*.py` |
+| muse | `uv run pytest tests/test_muse_*.py` |
+| mutations | `uv run pytest tests/test_{mutation_policies,mutation_approval_tokens,mutation_status_guide,mutation_worker_model,upstream_mutation*,stale_mutation_reconciliation,edited_mutations,google_write_once,request_status_ladder,review_signin,delegated_issuer,lost_answers}.py` |
+| notifications | `uv run pytest tests/test_{timeline_notifications,mutation_notifications}.py` |
+| other-sources | `uv run pytest tests/test_{resideo,comma,x_*,browser_history_*,onepassword}.py` |
+| photos | `uv run pytest tests/test_photo*.py` |
+| pipeline-health | `uv run pytest tests/test_pipeline_health*.py` |
+| priority-benchmark | `uv run pytest tests/test_priority_benchmark*.py` |
+| repo-contracts | `uv run pytest tests/test_{repo_contracts,contracts_doc,schema_reorg_contract,contract_audit*,no_agent_output_tracked,sql_corrections,agent_usage,build_info,github_actions_runner_policy,script_usage,command_startup,schedule_guards,browser_changes}.py` |
+| schema-layers | `uv run pytest tests/test_{marts_layering,schema_upgrade}.py` |
+| screen | `uv run pytest tests/test_screen_*.py` |
+| search | `uv run pytest tests/test_{search_*,embeddings_deployment,context_lookup_plans,answer_benchmark*}.py` |
+| slack | `uv run pytest tests/test_slack_*.py` |
+| source-sla | `uv run pytest tests/test_source_sla.py` |
+| tax-ids | `uv run pytest tests/test_tax_id_scrub.py` |
+| test-runner | `uv run pytest tests/test_{warehouse_templates,local_test_runtime,incremental,ci_parts,go_test_runner,proxy_hermeticity}.py` |
+| timeline | `uv run pytest tests/test_{timeline,timeline_defs,timeline_fast_lane*,timeline_priority_contract}.py` |
+| timeline-priority-automation | `uv run pytest tests/test_timeline_priority_automation.py` |
+| uploader-runs | `uv run pytest tests/test_{uploader_run_failure_health,upload_heartbeat*,call_recordings_heartbeat}.py` |
+| voice | `uv run pytest tests/test_{apple_voice_memos_*,alice_voice_*,voice_memo_*,paired_audio_*,audio_attachment_enrichment,google_recorder_*}.py` |
+| warehouse-core | `uv run pytest tests/test_{postgres_*,schema_reaper,sync_locks}.py` |
+| whatsapp | `uv run pytest tests/test_whatsapp_*.py` |
+
 ## The owned Postgres
 
 With no `POSTGRES_DATABASE_URL`, the run owns its Postgres (the warehouse image, with
@@ -107,7 +165,9 @@ create-and-grant branch still runs every run.
 
 Outside CI, `-n auto` is half the idle CPUs (sampled from `/proc/stat`), capped at 12
 (`PDW_PYTEST_MAX_WORKERS`), at half of MemAvailable and at the number of explicit `::` node
-IDs. Under `CI` (where the runner VM is dedicated to one job), `-n auto` uses 1 worker per CPU
+IDs. When every target is a file or a node in a file, a local run starts with at least
+four workers before applying the CPU, memory, worker and node limits. Under `CI`
+(where the runner VM is dedicated to one job), `-n auto` uses 1 worker per CPU
 (ignoring startup `busy_cpus` noise, still bounded by `PDW_PYTEST_MAX_WORKERS`, half of
 MemAvailable and explicit `::` node IDs). One or two explicit node IDs run in this process,
 without xdist. `-n 0` for `--pdb`. Every run logs `pdw test runner: ...` with the active

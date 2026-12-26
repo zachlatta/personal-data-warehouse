@@ -29,6 +29,7 @@ from tests.local_test_runtime import (
     SuiteSlots,
     callable_requires_postgres,
     direct_postgres_url,
+    names_only_files,
     preflight_subscription_auth,
     provisions_template,
     refuse_live_warehouse,
@@ -778,6 +779,24 @@ def test_auto_workers_size_to_the_cpus_other_runs_leave_idle() -> None:
     assert auto_worker_count({}, cpus=16, busy_cpus=12.0) == 2
     assert auto_worker_count({}, cpus=24, busy_cpus=16.0) == 4
     assert auto_worker_count({}, cpus=16, busy_cpus=16.0) == 1
+
+
+def test_a_run_that_names_its_files_gets_a_few_workers_on_a_busy_host(tmp_path) -> None:
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_a.py").write_text("", encoding="utf-8")
+    assert names_only_files(["tests/test_a.py", "tests/test_a.py::test_one"], rootdir=tmp_path)
+    assert names_only_files([str(tmp_path / "tests" / "test_a.py")], rootdir=tmp_path)
+    # The whole suite, a folder and a mix keep sizing to the idle CPUs.
+    for args in ([], ["tests"], [str(tmp_path)], ["tests/test_a.py", "tests"], ["tests/test_gone.py"]):
+        assert not names_only_files(args, rootdir=tmp_path), args
+
+    assert auto_worker_count({}, cpus=48, busy_cpus=48.0, named_files=True) == 4
+    assert auto_worker_count({}, cpus=48, named_files=True) == 12
+    # The other caps still hold.
+    assert auto_worker_count({}, cpus=2, busy_cpus=2.0, named_files=True) == 2
+    assert auto_worker_count({"PDW_PYTEST_MAX_WORKERS": "2"}, cpus=48, busy_cpus=48.0, named_files=True) == 2
+    assert auto_worker_count({}, cpus=48, busy_cpus=48.0, available_bytes=1, named_files=True) == 1
+    assert auto_worker_count({}, cpus=48, busy_cpus=48.0, target_nodes=3, named_files=True) == 3
 
 
 def test_auto_workers_under_ci_use_all_runner_cpus_within_caps() -> None:
@@ -1537,6 +1556,34 @@ def test_the_template_hash_covers_every_file_under_src(tmp_path, monkeypatch) ->
     finally:
         monkeypatch.undo()
         runtime.warehouse_schema_hash.cache_clear()
+
+
+def test_source_tests_expose_their_database_helpers_to_the_runner() -> None:
+    from pathlib import Path
+
+    from tests import local_test_runtime, test_muse_conversation, test_pipeline_health, test_search_index
+    from tests import test_file_attachment_enrichment as attachments
+    from tests import test_postgres_warehouse as postgres
+    from tests import test_priority_benchmark, test_timeline
+
+    # A local import hides the call from both template selection and cache invalidation.
+    assert callable_requires_postgres(
+        attachments.test_attachment_parent_timeline_lookup_sql_executes_against_timeline_events_for_every_source
+    )
+    assert template_provisioner(
+        test_muse_conversation.test_a_partial_source_is_never_ok_and_turns_red_when_it_stops
+    ) is test_pipeline_health._provision_every_table
+    assert template_provisioner(
+        test_priority_benchmark.test_gmail_direct_demotion_synthetic_benchmark_cases
+    ) is test_timeline._ensure_all_source_tables
+    for test in (
+        test_pipeline_health.test_slack_dm_landing_leaves_out_quiet_dms_waking_inside_their_poll_interval,
+        postgres.test_slack_conversation_health_judges_dm_landing_latency,
+        postgres.test_slack_conversation_health_reads_late_dms_as_late_and_quiet_dms_as_unknown,
+    ):
+        assert template_provisioner(test) is postgres._ensure_all_table_groups
+    sources = local_test_runtime._provisioner_source_files(test_search_index._provision.__wrapped__)
+    assert Path(postgres.__file__).resolve() in sources
 
 
 def test_a_provisioner_template_key_covers_the_test_helpers_it_calls() -> None:
