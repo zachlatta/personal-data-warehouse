@@ -31,6 +31,7 @@ from personal_data_warehouse.postgres import _bot_turn_header_ids_sql
 from personal_data_warehouse.timeline import TimelineSyncEngine, adapter_by_name
 from tests.local_test_runtime import provisions_template
 from tests.test_postgres_warehouse import warehouse  # noqa: F401 - fixture
+from tests.test_source_sla import _health, _landed, _observe, _provision_everything
 
 ACCOUNT = "owner@example.com"
 NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
@@ -227,6 +228,7 @@ def fleet(upstream):
     upstream.run("""
         CREATE TABLE hosts (name text, last_seen timestamptz, lifecycle text, archived_at timestamptz,
                             intermittent boolean, online_since timestamptz);
+        CREATE TABLE host_status (name text, online boolean);
         CREATE TABLE audit_log (action text, result text, object_type text, object_id text, created_at timestamptz);
         CREATE TABLE transcripts (host text, agent_id text);
         CREATE TABLE run_agent_sessions (host text, provider text, first_seen_at timestamptz,
@@ -237,6 +239,7 @@ def fleet(upstream):
     """)
     for name in ("host-alpha", "host-beta"):
         upstream.add("hosts", name=name, last_seen=NOW, lifecycle="ready", intermittent=False)
+        upstream.add("host_status", name=name, online=False)
     return upstream
 
 
@@ -293,6 +296,48 @@ def test_only_completed_removal_of_the_current_host_counts(warehouse, fleet):  #
     fleet.add("hosts", name="host-alpha", last_seen=removed, lifecycle="ready", intermittent=False)
     _sync(warehouse, fleet, minutes=15)
     assert warehouse.load_intelligence_hosts(ACCOUNT)["host-alpha"]["removed_at"] == EPOCH
+
+
+@pytest.mark.parametrize("online", [True, False, None])
+def test_removed_host_final_look_uses_the_last_live_snapshot(warehouse, fleet, online):  # noqa: F811
+    _provision_everything(warehouse)
+    runner = IntelligenceSyncRunner(warehouse=warehouse, client=fleet, account="a@x.test")
+    snapshot = NOW + timedelta(hours=1)
+    removed = snapshot + timedelta(minutes=4)
+    ping = snapshot - timedelta(seconds=5) if online else NOW + timedelta(minutes=20)
+    scope = "a@x.test/host-alpha"
+    fleet.add("transcripts", host="host-alpha", agent_id="agent")
+    fleet.add("transcript_entries", host="host-alpha", agent_id="agent", kind="tool_call", provider="codex", at=NOW)
+    # A prior offline reading must not survive an online or uncertain snapshot.
+    assert runner._sync_hosts(snapshot - timedelta(minutes=5), 1) == ""
+    fleet.run("UPDATE hosts SET last_seen = %s WHERE name = 'host-alpha'", (ping,))
+    fleet.run("UPDATE host_status SET online = %s WHERE name = 'host-alpha'", (online,))
+    assert runner._sync_hosts(snapshot, 2) == ""
+    _landed(warehouse, "codex", "one", NOW, device="host-alpha")
+    before = ping - timedelta(seconds=1) if online is False else snapshot + timedelta(minutes=1)
+    _observe(warehouse, "codex", scope, newest_at=NOW, newest_id="one", observed_at=before)
+    if online:
+        # More work after the last look, unseen when the host row disappears.
+        fleet.add("transcript_entries", host="host-alpha", agent_id="agent", kind="tool_call", provider="codex",
+                  at=removed - timedelta(minutes=1))
+    fleet.run("DELETE FROM hosts WHERE name = 'host-alpha'")
+    fleet.run("DELETE FROM host_status WHERE name = 'host-alpha'")
+    fleet.add("audit_log", action="host.remove", object_type="host", object_id="host-alpha",
+              result="done", created_at=removed)
+    for version in (3, 4):
+        assert runner._sync_hosts(removed + timedelta(minutes=version), version) == ""
+        row = _health(warehouse)[("codex", scope)]
+        assert (row["status"], row["ended_at"], row["landed"]) == ("unknown", None, 1)
+
+    final = ping + timedelta(minutes=1) if online is False else removed
+    if online:
+        latest = removed - timedelta(minutes=1)
+        _landed(warehouse, "codex", "two", latest, device="host-alpha")
+        _observe(warehouse, "codex", scope, newest_at=latest, newest_id="two", observed_at=final)
+    else:
+        _observe(warehouse, "codex", scope, newest_at=NOW, newest_id="one", observed_at=final)
+    row = _health(warehouse)[("codex", scope)]
+    assert (row["status"], row["ended_at"]) == ("ended", removed)
 
 
 def test_container_copy_is_matched_to_the_session_and_first_use_survives(warehouse, fleet):  # noqa: F811

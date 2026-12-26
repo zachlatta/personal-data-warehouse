@@ -4550,6 +4550,7 @@ TIMESTAMP_COLUMNS = {
     "transcripts_synced_at",
     "comms_synced_at",
     "hosts_synced_at",
+    "offline_observed_at",
     "retired_at",
     "first_claude_at",
     "first_codex_at",

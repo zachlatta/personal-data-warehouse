@@ -81,11 +81,14 @@ WITH activity AS (
     GROUP BY object_id
 )
 SELECT coalesce(h.name, d.name) AS name, h.last_seen, h.lifecycle, h.archived_at, h.intermittent, h.online_since,
+       status.online,
        CASE WHEN h.name IS NULL THEN d.removed_at END AS removed_at,
        {_HOST_EVIDENCE}
 FROM hosts h FULL JOIN removals d USING (name)
+LEFT JOIN host_status status ON status.name = h.name
 LEFT JOIN activity a ON a.host = h.name
-GROUP BY h.name, d.name, d.removed_at, h.last_seen, h.lifecycle, h.archived_at, h.intermittent, h.online_since
+GROUP BY h.name, d.name, d.removed_at, h.last_seen, h.lifecycle, h.archived_at, h.intermittent, h.online_since,
+         status.online
 """
 
 #: Grace window before importing Intelligence transcript_entries for a V1 Paseo
@@ -1117,6 +1120,9 @@ class IntelligenceSyncRunner:
                 "lifecycle": row["lifecycle"],
                 "intermittent": _as_bool_int(row.get("intermittent")),
                 "last_seen_at": last_seen,
+                # Only the last snapshot with a hosts row can establish silence.
+                # A removal refreshes ingested_at but preserves this evidence.
+                "offline_observed_at": now if row.get("online") is False else EPOCH,
                 "archived_at": archived,
                 "removed_at": EPOCH,
                 # Intelligence gives retirement as a state without a timestamp.

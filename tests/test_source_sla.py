@@ -844,7 +844,8 @@ def test_final_look_must_cover_the_last_possible_write(warehouse, closure):
     session = closed - timedelta(hours=1)
     scope = "a@x.test/host-alpha"
     look = closed - timedelta(minutes=2)
-    _inventory(warehouse, now, first_codex_at=session, last_seen_at=look, **{closure: closed})
+    _inventory(warehouse, now, first_codex_at=session, last_seen_at=look,
+               offline_observed_at=look + timedelta(minutes=1), **{closure: closed})
 
     def row():
         return _health(warehouse)[("codex", scope)]

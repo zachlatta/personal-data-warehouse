@@ -451,9 +451,14 @@ immediately. A successful read expires after 30 minutes, six scheduled passes.
 The previous list stays visible. Silence or disappearance never retires a host.
 A completed `host.remove` audit record closes a previously seen host only when
 the name is absent and the removal does not predate its last live inventory.
-For archive, retirement (first seen) or removal, `ended` requires a final look
-covering the earlier of the last host ping and the closure. A machine can shut down
-before it is archived. The look must also cover the first file's arrival, and the
+For archive or retirement (first seen), `ended` requires a final look covering
+the earlier of the last host ping and the closure. A machine can shut down before
+it is archived. Removal deletes the host row, so the last ping PDW saw can be
+stale. The final look must cover removal unless the last inventory with the host
+present explicitly showed it offline (`host_status.online = false`) after its
+last ping and before removal. In that case the look only needs to cover that ping.
+Later syncs of the removal preserve this evidence in `offline_observed_at`.
+The look must also cover the first file's arrival, and the
 newest reported session item must fall between first use and closure and be in PDW.
 An empty report cannot establish that. Burst boxes still require the wipe check below.
 

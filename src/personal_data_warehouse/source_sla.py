@@ -678,6 +678,8 @@ def _expected_scopes_sql(epoch: str) -> str:
         tools AS (
             SELECT h.account || '/' || h.host_name AS scope, h.host_name, h.intermittent,
                    NULLIF(h.last_seen_at, {epoch}) AS last_seen_at,
+                   h.offline_observed_at > h.last_seen_at AND h.offline_observed_at < h.removed_at
+                       AS offline_before_removal,
                    coalesce(NULLIF(h.archived_at, {epoch}), NULLIF(h.retired_at, {epoch}),
                             NULLIF(h.removed_at, {epoch})) AS closed_at,
                    CASE WHEN h.archived_at > {epoch} THEN 'archived'
@@ -816,9 +818,10 @@ def source_upstream_health_view_sql() -> str:
                 landed_slack_seconds, CASE WHEN t.intermittent = 1 THEN device ELSE laptop END AS laptop,
                 grace_seconds, missing_days, explained_days, box.*,
                 CASE WHEN box.box IS NULL THEN t.closed_at END AS closed_at,
-                -- A powered-off host may be archived later. A container export
-                -- can arrive after the last ping and must also have been seen.
-                greatest(least(t.closed_at, t.last_seen_at), t.available_at) AS written_until,
+                -- Removal deletes the host row. Its cached ping cannot bound
+                -- writes unless the last live snapshot already saw it offline.
+                greatest(CASE WHEN t.closure = 'removed' AND NOT t.offline_before_removal THEN t.closed_at
+                              ELSE least(t.closed_at, t.last_seen_at) END, t.available_at) AS written_until,
                 t.closure, t.copy_state,
                 t.host_name, t.first_at
             FROM observed
