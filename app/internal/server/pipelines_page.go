@@ -113,9 +113,9 @@ const pipelinesPageHTML = `<!doctype html>
     quiet: "past its usual gap: for a usage-driven source, Zach not using it; for a contact book, nobody editing a contact while its upstream check agrees and its run is current. The run heartbeat and upstream check are the detectors",
     paused: "intentionally paused — enable the experiment on the notifications page",
     no_data: "nothing has ever arrived",
-    unknown: "the freshness snapshot itself is stale — check the pipeline_health asset; on a source check, nobody has looked at the source for longer than allowed, and the row says why",
+    unknown: "the snapshot is stale, the host list is unavailable, or a source report is overdue or never arrived. Check the row for the reason",
     away: "a laptop asleep or offline, for no longer than one may be: nothing is being observed from it. A pipeline reads away only when it has no other host",
-    ended: "a burst dev box that Intelligence wiped, with its last known item in PDW: nothing is observed from it again. A pipeline reads ended only when it has no other host",
+    ended: "a burst dev box that Intelligence wiped or a host it archived or retired, with its final report accounted for. A pipeline reads ended only when it has no other host",
     backfilling: "still working through its historical backlog",
     unmeasured: "we did not look — the probe was too expensive to afford, which is not the same claim as no data",
     unmonitored: "nothing declares an expectation here, so there is nothing to be late against",
@@ -884,18 +884,18 @@ const pipelinesPageHTML = `<!doctype html>
   }
 
   function sourceUpstreamNode(o) {
-    var missing = o.missing_seconds === null || o.missing_seconds === undefined
+    var missing = !o.observed_at ? "unobserved" : o.missing_seconds === null || o.missing_seconds === undefined
       ? "landed" : ago(Number(o.missing_seconds)) + " missing";
     return healthRow(o, o.pipeline + " · " + o.scope, "",
       [
-        ["source newest", o.upstream_newest_at ? ago(ageOf(o.upstream_newest_at)) + " ago" : "nothing",
+        ["source newest", o.upstream_newest_at ? ago(ageOf(o.upstream_newest_at)) + " ago" : o.observed_at ? "nothing" : "unknown",
           "what the source itself reports as its newest item" + (o.upstream_newest_id ? " (" + o.upstream_newest_id + ")" : ""), false],
         ["PDW newest", o.pdw_newest_at ? ago(ageOf(o.pdw_newest_at)) + " ago" : "none",
           "the newest matching row in base_*", false],
         ["gap", missing,
           "late once the source's newest item has been missing for " + ago(Number(o.tolerance_seconds)), false],
         ["looked", o.observed_at ? ago(ageOf(o.observed_at)) + " ago" : "never",
-          "unknown once older than " + ago(Number(o.expected_observation_seconds)) + ": a detector that stopped looking is not evidence of health. A laptop reads away instead while nothing says it is awake, and a dev box ended once Intelligence says it was wiped with nothing missing", true]
+          o.observed_at ? "unknown once older than " + ago(Number(o.expected_observation_seconds)) + ". A sleeping laptop can read away. A retired host can read ended after a final check." : "This scope never reported. See the reason for the expected device or host list.", true]
       ], o.status_reason || o.detail || "");
   }
 

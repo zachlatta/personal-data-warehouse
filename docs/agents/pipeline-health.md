@@ -418,6 +418,28 @@ witnesses the same days, a check also compares day by day over a bounded window
 item says, and `status_reason` names the days. `whoop_private` against the public WHOOP feed
 is the one that does ([health sources](health-sources.md)).
 
+### Devices that have never reported
+
+For Claude Code, Codex and Argon, Intelligence must show agent output in a transcript
+or a provider session in a container. Listing a tool or sending a prompt does not count.
+`base_intelligence.hosts` keeps the earliest evidence even if a transcript disappears.
+An intermittent host follows the laptop rules below.
+
+The uploader has 15 minutes from first use to report, allowing one scheduled run
+and the usual wake margin. The row reads `ok` with a reason during that time, then
+`unknown`. A missing first report has `landed = 0` and NULL `observed_at` and
+`missing_seconds`. The view adds these rows without writing observations. A real
+report replaces the extra row for that account, device and tool. The same check
+covers [Mac screenshots](local-uploaders.md#mac-screenshots-mac_screenshots) immediately.
+
+An account-only row on each of the three agent pipelines means the host list is
+unavailable. A refused, malformed, empty or truncated read makes it `unknown`
+immediately. A successful read expires after 30 minutes, six scheduled passes.
+The previous list stays visible. Silence or disappearance never retires a host.
+For an archived or retired host, `ended` requires a report at or after the archive
+time (or the first time retirement was seen), with a known session no newer than
+that cutoff and its newest item in PDW. Burst boxes still require the wipe check below.
+
 **A laptop that is asleep is `away`, not `unknown`.** One sleeping laptop used to turn every
 pipeline it shares with servers `unknown` while the servers went on reporting. A laptop's
 scope past its interval now reads `away`, with `away_since` and `status_reason`, and
@@ -467,9 +489,9 @@ only when all three hold:
 `worst_detector_status` leaves `ended` out as it does `away`; a pipeline with only `ended`
 rows reads `ended`, and its reason opens with "nothing is being observed". A box Intelligence
 has not wiped is judged like a server, and its reason names the state Intelligence gave. If the
-box records cannot be read, a silent box stays `unknown`. Two things this cannot see: a box
-that never posted an observation has no row at all, and like every check here only the newest
-item is compared, so an older session that failed to upload does not show.
+box records cannot be read, a silent box stays `unknown`. A tool used only outside
+Intelligence needs a first report to be visible. Comparing the newest item cannot
+find an older session that failed to upload.
 
 Adding a source-side check for another source: record an observation from the collector
 (Python: `source_sla.record_upstream_observation`; a device uploader: `POST

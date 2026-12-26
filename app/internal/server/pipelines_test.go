@@ -887,6 +887,14 @@ func TestPipelinesPageExplainsAWipedDevBox(t *testing.T) {
 	}
 }
 
+func TestPipelinesPageExplainsMissingReports(t *testing.T) {
+	for _, needle := range []string{`!o.observed_at ? "unobserved"`, "never reported", "archived"} {
+		if !strings.Contains(pipelinesPageHTML, needle) {
+			t.Fatalf("pipelines page is missing %q", needle)
+		}
+	}
+}
+
 func TestPipelinesPageExplainsAnExemptSource(t *testing.T) {
 	for _, needle := range []string{"exempt: \"", "marts_ops.source_upstream_health", "sla_exemption"} {
 		if !strings.Contains(pipelinesPageHTML, needle) {

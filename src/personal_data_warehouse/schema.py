@@ -3990,6 +3990,12 @@ INTELLIGENCE_DEVBOX_COLUMNS = (
     "sync_version",
 )
 
+INTELLIGENCE_HOST_COLUMNS = (
+    "account", "host_name", "lifecycle", "intermittent", "last_seen_at", "archived_at", "retired_at",
+    "first_claude_at", "first_codex_at", "first_antigravity_at", "ingested_at", "sync_version",
+)
+
+
 INTELLIGENCE_BOT_TURN_COLUMNS = (
     "account",
     "turn_id",
@@ -4148,6 +4154,8 @@ INTELLIGENCE_SYNC_STATE_COLUMNS = (
     # The last run that read every Channels table. A run that could not says
     # which in `error`, with `status = 'partial'`.
     "comms_synced_at",
+    "hosts_synced_at",
+    "hosts_error",
     "last_sync_type",
     "status",
     "error",

@@ -222,6 +222,43 @@ def _state(warehouse) -> dict:  # noqa: F811
     return warehouse.load_intelligence_sync_state(account=ACCOUNT)
 
 
+def test_host_inventory_requires_tool_output_or_a_real_container_session(warehouse, upstream):  # noqa: F811
+    upstream.run("""
+        CREATE TABLE hosts (name text, last_seen timestamptz, lifecycle text, archived_at timestamptz,
+                            intermittent boolean);
+        CREATE TABLE transcripts (host text, agent_id text);
+        CREATE TABLE run_agent_sessions (host text, provider text, first_seen_at timestamptz);
+    """)
+    for name in ("host-alpha", "host-beta"):
+        upstream.add("hosts", name=name, last_seen=NOW, lifecycle="ready", intermittent=False)
+    for provider, kind in (("claude", "tool_call"), ("codex", "user_message")):
+        upstream.add("transcripts", host="host-alpha", agent_id=provider)
+        upstream.add("transcript_entries", host="host-alpha", agent_id=provider, kind=kind, provider=provider, at=NOW)
+    upstream.add("run_agent_sessions", host="host-beta", provider="antigravity", first_seen_at=NOW)
+    _sync(warehouse, upstream)
+    first, second = _rows(warehouse, "intelligence_hosts", "host_name")
+    assert first["first_claude_at"] == NOW and first["first_codex_at"] == EPOCH
+    assert second["first_antigravity_at"] == NOW and second["first_claude_at"] == EPOCH
+    upstream.run("DELETE FROM transcripts")
+    upstream.run("UPDATE hosts SET archived_at = %s WHERE name = 'host-alpha'", (NOW,))
+    _sync(warehouse, upstream, minutes=5)
+    first = _rows(warehouse, "intelligence_hosts", "host_name")[0]
+    assert first["first_claude_at"] == first["archived_at"] == NOW
+    upstream.broken = "hosts"
+    _sync(warehouse, upstream, minutes=10)
+    assert _state(warehouse)["hosts_error"]
+    assert _state(warehouse)["hosts_synced_at"] == NOW + timedelta(minutes=65)
+    assert len(_rows(warehouse, "intelligence_hosts")) == 2
+    upstream.broken = ""
+    upstream.run("DELETE FROM hosts WHERE name = 'host-alpha'")
+    upstream.run("UPDATE hosts SET lifecycle = 'retired'")
+    _sync(warehouse, upstream, minutes=15)
+    assert not _state(warehouse)["hosts_error"]
+    first, second = _rows(warehouse, "intelligence_hosts", "host_name")
+    assert first["archived_at"] == NOW
+    assert second["retired_at"] == NOW + timedelta(minutes=75)
+
+
 def _timeline(warehouse) -> None:  # noqa: F811
     engine = TimelineSyncEngine(
         source_url=warehouse._database_url,

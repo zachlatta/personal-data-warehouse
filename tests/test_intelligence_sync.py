@@ -58,6 +58,8 @@ class FakeIntelligenceSqlClient:
     def query(self, sql: str, *, limit: int = 1000) -> tuple[list[dict[str, Any]], bool]:
         self.queries.append(sql)
         normalized = " ".join(sql.split())
+        if "FROM hosts h" in normalized:
+            return [], False
         if "FROM bot_turns ORDER BY created_at DESC LIMIT 1" in normalized:
             if not self.turns:
                 return [], False
@@ -130,6 +132,20 @@ def _provision(wh):
     wh.ensure_intelligence_tables()
     wh.ensure_timeline_tables()
     wh.ensure_pipeline_health_tables()
+
+
+@pytest.mark.parametrize("rows,truncated", [([], False), ([{"name": "host-alpha"}], True), ([{}], False)])
+def test_incomplete_host_inventory_is_never_published(rows, truncated):
+    class Client:
+        def query(self, sql, *, limit):
+            return rows, truncated
+
+    class Warehouse:
+        def load_intelligence_hosts(self, account):
+            return {}
+
+    runner = IntelligenceSyncRunner(warehouse=Warehouse(), client=Client(), account="a@x.test")
+    assert "host list" in runner._sync_hosts(datetime(2025, 1, 1, tzinfo=UTC), 1)
 
 
 def test_normalizers_redact_credentials_and_preserve_structure() -> None:

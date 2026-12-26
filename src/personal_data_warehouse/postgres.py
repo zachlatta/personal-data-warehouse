@@ -112,6 +112,7 @@ from personal_data_warehouse.schema import (
     INTELLIGENCE_COMMS_READ_COLUMNS,
     INTELLIGENCE_COMMS_TOPIC_COLUMNS,
     INTELLIGENCE_DEVBOX_COLUMNS,
+    INTELLIGENCE_HOST_COLUMNS,
     INTELLIGENCE_SYNC_STATE_COLUMNS,
     HACKER_NEWS_ITEM_COLUMNS,
     BROWSER_HISTORY_VISIT_COLUMNS,
@@ -1903,6 +1904,7 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
     "intelligence_bot_comms_settings": TableSpec(INTELLIGENCE_BOT_COMMS_SETTINGS_COLUMNS, ("account",)),
     # host_name is unique in Intelligence, and it is the device a box uploads as.
     "intelligence_devboxes": TableSpec(INTELLIGENCE_DEVBOX_COLUMNS, ("account", "host_name")),
+    "intelligence_hosts": TableSpec(INTELLIGENCE_HOST_COLUMNS, ("account", "host_name")),
     "intelligence_events": TableSpec(AGENT_SESSION_EVENT_COLUMNS, ("source", "session_id", "event_uuid")),
     "intelligence_sync_state": TableSpec(INTELLIGENCE_SYNC_STATE_COLUMNS, ("account",), "updated_at"),
     # Owner-managed gateway configuration, encrypted by the Go app.
@@ -4486,6 +4488,7 @@ INTEGER_COLUMNS_BY_TABLE = {
     "intelligence_comms_reactions": {"message_id"},
     "intelligence_comms_reads": {"last_read_message_id"},
     "intelligence_bot_comms_settings": {"bot_comms_paused"},
+    "intelligence_hosts": {"intermittent"},
     "intelligence_sync_state": {
         "messages_last_id",
         "bots_seen",
@@ -4546,6 +4549,11 @@ TIMESTAMP_COLUMNS = {
     "messages_repaired_at",
     "transcripts_synced_at",
     "comms_synced_at",
+    "hosts_synced_at",
+    "retired_at",
+    "first_claude_at",
+    "first_codex_at",
+    "first_antigravity_at",
     "archived_at",
     "waiting_since",
     "resolved_at",
@@ -5835,6 +5843,7 @@ _INTELLIGENCE_TABLES = (
     "intelligence_comms_reads",
     "intelligence_bot_comms_settings",
     "intelligence_devboxes",
+    "intelligence_hosts",
     "intelligence_events",
     "intelligence_sync_state",
 )
@@ -15935,6 +15944,13 @@ class PostgresWarehouse(PipelineHealthViews):
 
     def insert_intelligence_bot_messages(self, rows: Sequence[Mapping[str, Any]]) -> None:
         self._insert_rows("intelligence_bot_messages", [dict(r) for r in rows], INTELLIGENCE_BOT_MESSAGE_COLUMNS)
+
+    def load_intelligence_hosts(self, account: str) -> dict[str, dict[str, Any]]:
+        rows = self._query_dicts("SELECT * FROM @intelligence_hosts WHERE account = %s", (account,))
+        return {row["host_name"]: row for row in rows}
+
+    def insert_intelligence_hosts(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        self._insert_rows("intelligence_hosts", [dict(r) for r in rows], INTELLIGENCE_HOST_COLUMNS)
 
     def insert_intelligence_devboxes(self, rows: Sequence[Mapping[str, Any]]) -> None:
         self._insert_rows("intelligence_devboxes", [dict(r) for r in rows], INTELLIGENCE_DEVBOX_COLUMNS)

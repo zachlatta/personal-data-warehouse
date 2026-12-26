@@ -20,6 +20,7 @@ or Bearer token.
   ``_sync_comms`` for how a change or a deletion upstream is caught.
 - ``devbox_instances`` -> ``base_intelligence.devboxes`` (each burst dev box's
   lifecycle, by the host name its agent sessions are uploaded under)
+- ``hosts`` -> ``base_intelligence.hosts`` (including first use by provider)
 
 All free-text and JSON fields pass through ``card_redaction.redact_row`` so
 secrets become ``[REDACTED:<kind>:<hash6>]`` before hitting Postgres.
@@ -44,6 +45,32 @@ logger = logging.getLogger(__name__)
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 DEFAULT_PAGE_SIZE = 1000
 MAX_SQL_LIMIT = 10000
+
+# A provider can be available, or receive a prompt, without ever running.
+# Look up just the first output of each transcript by its ordered key. Container
+# sessions have their own record even when the host has no transcript entries.
+HOSTS_SQL = """
+WITH activity AS (
+    SELECT t.host, entry.provider, entry.started_at
+    FROM transcripts t
+    CROSS JOIN LATERAL (
+        SELECT e.provider, coalesce(e.at, e.received_at) AS started_at
+        FROM transcript_entries e
+        WHERE e.host = t.host AND e.agent_id = t.agent_id
+          AND e.kind IN ('assistant_message', 'reasoning', 'tool_call')
+        ORDER BY e.seq_start LIMIT 1
+    ) entry
+    UNION ALL
+    SELECT host, provider, first_seen_at FROM run_agent_sessions
+)
+SELECT h.name, h.last_seen, h.lifecycle, h.archived_at, h.intermittent,
+       min(a.started_at) FILTER (WHERE a.provider = 'claude') AS first_claude_at,
+       min(a.started_at) FILTER (WHERE a.provider = 'codex') AS first_codex_at,
+       min(a.started_at) FILTER (WHERE a.provider = 'antigravity') AS first_antigravity_at
+FROM hosts h LEFT JOIN activity a ON a.host = h.name
+GROUP BY h.name, h.last_seen, h.lifecycle, h.archived_at, h.intermittent
+"""
+
 #: Grace window before importing Intelligence transcript_entries for a V1 Paseo
 #: turn whose host-disk transcript has not landed in marts_ai_conversations.
 PASEO_FALLBACK_GRACE_SECONDS = 300
@@ -707,8 +734,13 @@ class IntelligenceSyncRunner:
         run_now = now or datetime.now(tz=UTC)
         sync_version = int(run_now.timestamp() * 1000)
         state = self._warehouse.load_intelligence_sync_state(account=self._account)
+        hosts_synced_at = _parse_ts(state.get("hosts_synced_at"))
+        hosts_error = "host list could not be read"
 
         try:
+            hosts_error = self._sync_hosts(run_now, sync_version)
+            if not hosts_error:
+                hosts_synced_at = run_now
             upstream_newest = self._record_upstream_observation(run_now)
             comms_errors: dict[str, str] = {}
             self._upstream_columns = self._load_upstream_columns(comms_errors)
@@ -766,6 +798,8 @@ class IntelligenceSyncRunner:
                     "messages_repaired_at": next_messages_repaired_at,
                     "transcripts_synced_at": run_now,
                     "comms_synced_at": run_now if not comms_errors else _parse_ts(state.get("comms_synced_at")),
+                    "hosts_synced_at": hosts_synced_at,
+                    "hosts_error": hosts_error,
                     "last_sync_type": "incremental" if state else "full",
                     # partial: bots, turns, messages and transcripts are current,
                     # and a Channels table is not.
@@ -801,6 +835,8 @@ class IntelligenceSyncRunner:
                     "messages_repaired_at": _parse_ts(state.get("messages_repaired_at")) if state else EPOCH,
                     "transcripts_synced_at": _parse_ts(state.get("transcripts_synced_at")) if state else EPOCH,
                     "comms_synced_at": _parse_ts(state.get("comms_synced_at")),
+                    "hosts_synced_at": hosts_synced_at,
+                    "hosts_error": hosts_error,
                     "last_sync_type": "incremental" if state else "full",
                     "status": "error",
                     "error": f"{type(exc).__name__}: {exc}"[:1000],
@@ -1008,6 +1044,54 @@ class IntelligenceSyncRunner:
             self._warehouse.insert_intelligence_bot_turns(
                 [normalize_bot_turn_row(r, account=self._account, now=now, sync_version=sync_version) for r in rows]
             )
+
+    def _sync_hosts(self, now: datetime, sync_version: int) -> str:
+        """Preserve evidence through pruning. Silence never retires a host.
+
+        Read a single consistent snapshot. A failed or incomplete read leaves
+        the previous names in place and immediately marks the list unreliable.
+        """
+        try:
+            rows, truncated = self._client.query(HOSTS_SQL, limit=MAX_SQL_LIMIT)
+        except (IntelligenceError, requests.RequestException) as exc:
+            self._logger.warning("Cannot read Intelligence hosts: %s", type(exc).__name__)
+            return "host list could not be read"
+        if not rows or truncated:
+            return "host list was empty or truncated"
+
+        previous = self._warehouse.load_intelligence_hosts(self._account)
+        hosts = []
+        for row in rows:
+            name = _as_str(row.get("name")).strip()
+            last_seen = _parse_ts(row.get("last_seen"))
+            archived = _parse_ts(row.get("archived_at"))
+            if (not name or "/" in name or not row.get("lifecycle") or last_seen <= EPOCH
+                    or "intermittent" not in row or "archived_at" not in row
+                    or (row["archived_at"] is not None and archived <= EPOCH)):
+                return "host list contained an incomplete record"
+            old = previous.get(name, {})
+            host = {
+                "account": self._account,
+                "host_name": name,
+                "lifecycle": row["lifecycle"],
+                "intermittent": _as_bool_int(row.get("intermittent")),
+                "last_seen_at": last_seen,
+                "archived_at": archived,
+                # Intelligence gives retirement as a state without a timestamp.
+                "retired_at": EPOCH,
+                "ingested_at": now,
+                "sync_version": sync_version,
+            }
+            if row["lifecycle"] == "retired":
+                host["retired_at"] = old["retired_at"] if old.get("lifecycle") == "retired" else now
+            for key in ("first_claude_at", "first_codex_at", "first_antigravity_at"):
+                if key not in row or (row[key] is not None and _parse_ts(row[key]) <= EPOCH):
+                    return "host list contained invalid tool activity"
+                times = (_parse_ts(row[key]), _parse_ts(old.get(key)))
+                host[key] = min((at for at in times if at > EPOCH), default=EPOCH)
+            hosts.append(redact_row(host))
+        self._warehouse.insert_intelligence_hosts(hosts)
+        return ""
 
     def _sync_devboxes(self, now: datetime, sync_version: int) -> None:
         """Copy each burst dev box's lifecycle: how PDW learns that a box was wiped.

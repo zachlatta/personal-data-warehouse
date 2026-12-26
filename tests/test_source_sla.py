@@ -760,6 +760,107 @@ def _verdict(wh, pipeline: str) -> tuple[str, str]:
     return row["sla_detector_status"], row["sla_detector_reason"]
 
 
+def _inventory(wh, now, **fields):
+    wh.save_intelligence_sync_state({"account": "a@x.test", "hosts_synced_at": now})
+    row = {"account": "a@x.test", "host_name": "host-alpha", "last_seen_at": now,
+           "lifecycle": "ready", "ingested_at": now, **fields}
+    wh._command(
+        f"INSERT INTO @intelligence_hosts ({', '.join(row)}) VALUES ({', '.join(['%s'] * len(row))})",
+        tuple(row.values()),
+    )
+
+
+def test_each_used_tool_expects_its_own_report_after_grace(warehouse):
+    _provision_everything(warehouse)
+    now = warehouse._query("SELECT now()")[0][0]
+    first = now - timedelta(minutes=16)
+    _inventory(warehouse, now, first_claude_at=first, first_codex_at=now - timedelta(minutes=14))
+    _inventory(warehouse, now, host_name="host-beta", first_antigravity_at=first)
+    _observe(warehouse, "claude_code", "a@x.test/other", newest_at=None, observed_at=now)
+    _observe(warehouse, "claude_code", "b@x.test/host-alpha", newest_at=None, observed_at=now)
+    rows = _health(warehouse)
+    scope = "a@x.test/host-alpha"
+    row = rows[("claude_code", scope)]
+    assert (row["status"], row["observed_at"], row["landed"]) == ("unknown", None, 0)
+    assert "host-alpha" in row["status_reason"] and f"{first:%Y-%m-%d %H:%M} UTC" in row["status_reason"]
+    assert _verdict(warehouse, "claude_code") == ("unknown", f"{scope}: {row['status_reason']}")
+    assert rows[("codex", scope)]["status"] == "ok"
+    assert "15 minutes" in rows[("codex", scope)]["status_reason"]
+    assert ("argon", scope) not in rows and ("pi", scope) not in rows
+    assert rows[("argon", "a@x.test/host-beta")]["status"] == "unknown"
+    _observe(warehouse, "claude_code", scope, newest_at=None, observed_at=now)
+    assert _verdict(warehouse, "claude_code")[0] == "ok"
+
+
+def test_inventory_failure_and_expiry_are_visible_beside_healthy_uploads(warehouse):
+    _provision_everything(warehouse)
+    now = warehouse._query("SELECT now()")[0][0]
+    _inventory(warehouse, now, first_codex_at=now - timedelta(hours=1))
+    _observe(warehouse, "codex", "a@x.test/host-alpha", newest_at=None, observed_at=now)
+    for at, error in ((now, "unreadable"), (now - timedelta(minutes=31), "")):
+        warehouse.save_intelligence_sync_state({"account": "a@x.test", "hosts_synced_at": at, "hosts_error": error})
+        rows = _health(warehouse)
+        for pipeline in ("claude_code", "codex", "argon"):
+            row = rows[(pipeline, "a@x.test")]
+            assert row["status"] == "unknown" and "Intelligence" in row["status_reason"]
+        assert _verdict(warehouse, "codex")[0] == "unknown"
+        assert ("pi", "a@x.test") not in rows
+
+
+def test_retiring_a_host_requires_a_last_report_and_its_session(warehouse):
+    _provision_everything(warehouse)
+    now = warehouse._query("SELECT now()")[0][0]
+    archived = now - timedelta(hours=8)
+    first = archived - timedelta(hours=1)
+    _inventory(warehouse, now, first_codex_at=first, archived_at=archived, last_seen_at=archived)
+    scope = "a@x.test/host-alpha"
+
+    def row():
+        return _health(warehouse)[("codex", scope)]
+
+    assert row()["status"] == "unknown" and "archived" in row()["status_reason"]
+    _observe(warehouse, "codex", scope, newest_at=None, observed_at=first)
+    assert row()["status"] == "unknown"
+    _observe(warehouse, "codex", scope, newest_at=first, newest_id="session", observed_at=now)
+    assert row()["status"] == "failing"
+    _landed(warehouse, "codex", "session", first, device="host-alpha")
+    assert (row()["status"], row()["ended_at"]) == ("ended", archived)
+    assert "archived" in row()["status_reason"]
+    status, reason = _verdict(warehouse, "codex")
+    assert status == "ended" and "archived" in reason and "wiped" not in reason
+    warehouse._command("UPDATE @intelligence_hosts SET archived_at = to_timestamp(0), lifecycle = 'retired',"
+                       " retired_at = %s", (archived,))
+    assert row()["status"] == "ended" and "retired" in row()["status_reason"]
+    warehouse._command("UPDATE @intelligence_hosts SET retired_at = to_timestamp(0), lifecycle = 'lost'")
+    warehouse._command("UPDATE @source_upstream_observations SET observed_at = %s", (archived,))
+    assert row()["status"] == "unknown"
+
+
+def test_intermittent_host_with_a_previous_report_can_sleep(warehouse):
+    _provision_everything(warehouse)
+    now = warehouse._query("SELECT now()")[0][0]
+    asleep = now - timedelta(hours=8)
+    _inventory(warehouse, now, first_codex_at=asleep, intermittent=1, last_seen_at=asleep)
+    scope = "a@x.test/host-alpha"
+    _observe(warehouse, "codex", scope, newest_at=None, observed_at=asleep)
+    assert _health(warehouse)[("codex", scope)]["status"] == "away"
+
+
+def test_mac_screenshot_coverage_is_independent_of_screenshot_arrivals(warehouse):
+    _provision_everything(warehouse)
+    now = warehouse._query("SELECT now()")[0][0]
+    scope = "a@x.test/mac-laptop"
+    _observe(warehouse, "browser_history", scope, newest_at=None, observed_at=now - timedelta(days=2))
+    _observe(warehouse, "mac_screenshots", "a@x.test/mac-desktop", newest_at=None, observed_at=now)
+    _observe(warehouse, "mac_screenshots", "b@x.test/mac-laptop", newest_at=None, observed_at=now)
+    row = _health(warehouse)[("mac_screenshots", scope)]
+    assert (row["status"], row["observed_at"], row["landed"]) == ("unknown", None, 0)
+    assert "mac-laptop" in row["status_reason"] and "never" in row["status_reason"]
+    assert _verdict(warehouse, "mac_screenshots") == ("unknown", f"{scope}: {row['status_reason']}")
+    _observe(warehouse, "mac_screenshots", scope, newest_at=None, observed_at=now)
+    assert _verdict(warehouse, "mac_screenshots")[0] == "ok"
+
+
 def test_a_sleeping_laptop_is_away_and_the_pipeline_is_judged_on_its_other_hosts(warehouse):
     _provision_everything(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)

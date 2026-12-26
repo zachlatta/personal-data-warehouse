@@ -452,6 +452,14 @@ run asks about at most 40 files, newest first, so a first run's backlog drains o
 and stops at the first failed upload. A file iCloud cannot download is skipped, and the run fails
 so `/pipelines` says so.
 
+**Covered Macs.** Read the `mac_screenshots` scopes in `marts_ops.source_upstream_health`.
+These are the Macs that have reported screenshots or browser history. The browser
+uploader runs on macOS and supplies the same account and device even when a browser
+refuses a read. This gives an independent check without guessing from CPU architecture
+or keeping machine names in source. A Mac that has sent neither report is outside this
+list. A Mac known only through browser history reads `unknown` until its first
+screenshot report, even if the folders are empty.
+
 **Per-Mac freshness.** Every run posts the newest screenshot the app has not refused, with its
 path. `marts_ops.source_upstream_health` has one `mac_screenshots` row per Mac and reads `late`
 when that exact file has not landed. When a folder, a file's capture mark or the save-folder setting

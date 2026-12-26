@@ -1590,7 +1590,8 @@ def c34_agent_sessions() -> Verdict:
     title = "agent sessions are synced from every coding agent on every host"
     listed = ", ".join(f"'{provider}'" for provider in (*AGENT_PROVIDERS, "muse_code"))
     uploads = pdw_sql("agent transcripts per host", f"""
-        SELECT pipeline, substr(scope, length(split_part(scope, '/', 1)) + 2) AS device, status, landed
+        SELECT pipeline, substr(scope, length(split_part(scope, '/', 1)) + 2) AS device, status, landed,
+               observed_at IS NOT NULL AS observed
         FROM marts_ops.source_upstream_health WHERE pipeline IN ({listed}) ORDER BY pipeline, scope""")
     # A second witness of what exists: where Intelligence says its bots ran.
     turns = pdw_sql("agents that ran per host", """
@@ -1609,7 +1610,7 @@ def c34_agent_sessions() -> Verdict:
     if not uploads or turns is None or kept is None or muse is None:
         return _unavailable("C34", title, "marts_ops.source_upstream_health, marts_ai_conversations.bot_turns, "
                             "derived_ai_conversations.sessions or marts_ops.pipeline_health")
-    scopes = [r for r in uploads if r["pipeline"] in AGENT_PROVIDERS]
+    scopes = [r for r in uploads if r["pipeline"] in AGENT_PROVIDERS and r["device"]]
     statuses, bad = [GREEN], []
     for provider in AGENT_PROVIDERS:
         if not any(r["pipeline"] == provider for r in scopes):
@@ -1618,7 +1619,7 @@ def c34_agent_sessions() -> Verdict:
     permanent = permanent_hosts()
     if not permanent:
         return _unavailable("C34", title, f"the permanent hosts named in {AGENT_HOSTS_DOC.name}")
-    reported = {(r["pipeline"], r["device"]) for r in scopes}
+    reported = {(r["pipeline"], r["device"]) for r in scopes if r["observed"]}
     lost = [host for host in permanent if host not in {device for _, device in reported}]
     if lost:
         statuses.append(RED)
@@ -1630,13 +1631,17 @@ def c34_agent_sessions() -> Verdict:
     boxes = {r["device"] for r in uploads if _TEMPORARY_BOX.search(str(r["device"]))}
     for r in uploads:
         status = str(r["status"])
+        if not r["device"]:
+            statuses.append(YELLOW)
+            bad.append(f"{r['pipeline']}: Intelligence host list unavailable")
+            continue
         # Nothing looks at a wiped box again, so `unknown` is right for it. What
         # counts is whether the newest event it reported had landed.
-        if r["device"] in boxes and status == "unknown":
+        if r["device"] in boxes and status == "unknown" and r["observed"]:
             grade, status = (GREEN, "ok") if _n(r, "landed") else (RED, "gone before its newest session landed")
         else:
             # `away` is a sleeping laptop, `unknown` a host that stopped reporting.
-            grade = {"ok": GREEN, "away": GREEN, "failing": RED}.get(status, YELLOW)
+            grade = {"ok": GREEN, "away": GREEN, "ended": GREEN, "failing": RED}.get(status, YELLOW)
         statuses.append(grade)
         if grade != GREEN:
             bad.append(f"{r['pipeline']} on {r['device']}={status}")
@@ -1666,8 +1671,7 @@ def c34_agent_sessions() -> Verdict:
         f"and {len(boxes)} temporary boxes ({', '.join(sorted(boxes)) or 'none'}); bots ran on "
         f"{sorted({str(r['host']) for r in turns}) or 'no host'} in 7 days; missing or late: {bad or 'none'}; "
         f"kept from Muse: {held or 'none'}",
-        f"{unknown}a list of the temporary boxes and other hosts that exist (one that never uploaded, and that no bot "
-        "ran on, is in no table); and each wiped box's own sessions to compare with PDW",
+        f"{unknown}hosts outside Intelligence that never uploaded, and each wiped box's own sessions to compare with PDW",
     )
 
 

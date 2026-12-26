@@ -379,6 +379,8 @@ Channels, where Zach and the bots talk by topic, is `marts_ai_conversations.bot_
 
 `base_intelligence.devboxes` is one row per burst dev box, from creation to wipe; its sessions
 carry `device = host_name`.
+`base_intelligence.hosts` records each host's lifecycle and first evidence of each coding
+tool. Compare `host_name` with the device in `marts_ops.source_upstream_health` (topic `ops`).
 
 Search scope `agent_session` (and `intelligence` for bot thread messages and Channels) with
 priorities `self,background`. Topic `agent-sessions`.

@@ -6168,6 +6168,9 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
         "intelligence_bot_messages",
         "bot execution turns; reach from intelligence_bot_messages via turn_id or through marts_ai_conversations.bot_turns",
     ),
+    "intelligence_hosts": _entity(
+        "host lifecycle and tool use for marts_ops.source_upstream_health, join sessions by account and device = host_name"
+    ),
     "intelligence_devboxes": _entity(
         "burst dev box lifecycle, read by marts_ops.source_upstream_health; its sessions reach the timeline"
         " under device = host_name"

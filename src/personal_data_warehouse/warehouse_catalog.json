@@ -4445,6 +4445,17 @@
       "secret": false
     },
     {
+      "id": "intelligence_hosts",
+      "kind": "table",
+      "layer": "base",
+      "domain": "intelligence",
+      "schema": "base_intelligence",
+      "name": "hosts",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false
+    },
+    {
       "id": "intelligence_events",
       "kind": "table",
       "layer": "base",

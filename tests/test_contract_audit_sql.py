@@ -366,6 +366,14 @@ def synced_agents(audited, monkeypatch):
     return audited
 
 
+def test_c34_does_not_count_an_inventory_problem_as_a_computer(synced_agents):
+    _insert(synced_agents, "intelligence_sync_state", account="example", hosts_error="host list unavailable")
+    verdict = contract_audit.c34_agent_sessions()
+    assert "2 hosts (host-a, host-b;" in verdict.evidence
+    assert "Intelligence host list" in verdict.evidence
+    assert verdict.status == "yellow"
+
+
 def test_c34_names_what_it_compared_and_what_it_cannot_see(synced_agents) -> None:
     verdict = contract_audit.c34_agent_sessions()
     assert verdict.status == contract_audit.NOT_GRADED, verdict.evidence

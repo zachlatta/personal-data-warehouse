@@ -609,6 +609,8 @@ SOURCE_UPSTREAM_INPUT_TABLES: tuple[str, ...] = (
     "screen_timelapse_screenshots",
     # Not compared either: which device is a burst dev box, and whether it ended.
     "intelligence_devboxes",
+    "intelligence_hosts",
+    "intelligence_sync_state",
 )
 
 
@@ -666,8 +668,70 @@ def _utc_sql(at: str) -> str:
     return f"to_char({at} AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"')"
 
 
+def _expected_scopes_sql(epoch: str) -> str:
+    """Independent witnesses for scopes that have never sent an observation."""
+    return f"""
+        tools AS (
+            SELECT h.account || '/' || h.host_name AS scope, h.host_name, h.intermittent,
+                   NULLIF(h.archived_at, {epoch}) AS archived_at,
+                   NULLIF(h.retired_at, {epoch}) AS retired_at, used.*
+            FROM @intelligence_hosts h
+            CROSS JOIN LATERAL (VALUES ('claude_code', h.first_claude_at),
+                                       ('codex', h.first_codex_at),
+                                       ('argon', h.first_antigravity_at)) used(pipeline, first_at)
+            WHERE used.first_at > {epoch}
+        ),
+        inventory AS (
+            SELECT accounts.account, CASE
+                WHEN s.hosts_error <> '' THEN 'Intelligence ' || s.hosts_error
+                WHEN s.hosts_synced_at IS NULL OR s.hosts_synced_at = {epoch}
+                  OR NOT EXISTS (SELECT 1 FROM @intelligence_hosts h WHERE h.account = accounts.account)
+                    THEN 'Intelligence host list has never been read'
+                WHEN now() - s.hosts_synced_at > interval '30 minutes'
+                    THEN 'Intelligence host list was last read at ' || {_utc_sql("s.hosts_synced_at")}
+                        || ', over 30 minutes ago'
+            END AS reason
+            FROM (
+                SELECT account FROM @intelligence_sync_state
+                UNION SELECT account FROM @intelligence_hosts
+                UNION SELECT scope FROM @source_upstream_observations WHERE pipeline = 'intelligence'
+            ) accounts
+            LEFT JOIN @intelligence_sync_state s USING (account)
+        ),
+        missing AS (
+            SELECT pipeline, scope,
+                   CASE WHEN grace THEN 'ok' ELSE 'unknown' END AS status,
+                   'host ' || host_name || ' first ran '
+                   || CASE pipeline WHEN 'claude_code' THEN 'Claude Code' WHEN 'codex' THEN 'Codex'
+                                    ELSE 'Antigravity' END || ' at ' || {_utc_sql("first_at")}
+                   || CASE WHEN grace THEN ' and has 15 minutes from then to report'
+                           ELSE ' but has never reported for this tool' END
+                   || CASE WHEN archived_at IS NOT NULL THEN ' (archived, sessions unverified)'
+                           WHEN retired_at IS NOT NULL THEN ' (retired, sessions unverified)'
+                           ELSE '' END AS reason
+            FROM (
+                SELECT t.*, archived_at IS NULL AND retired_at IS NULL
+                    AND now() - first_at BETWEEN interval '0' AND interval '15 minutes' AS grace
+                FROM tools t
+            ) expected
+            WHERE NOT EXISTS (SELECT 1 FROM @source_upstream_observations o
+                              WHERE o.pipeline = expected.pipeline AND o.scope = expected.scope)
+            UNION ALL
+            SELECT p.pipeline, i.account, 'unknown', i.reason
+            FROM inventory i CROSS JOIN (VALUES ('claude_code'), ('codex'), ('argon')) p(pipeline)
+            WHERE i.reason IS NOT NULL
+            UNION ALL
+            SELECT 'mac_screenshots', b.scope, 'unknown',
+                   'Mac ' || split_part(b.scope, '/', 2) || ' has a browser uploader but has never reported screenshots'
+            FROM @source_upstream_observations b
+            WHERE b.pipeline = 'browser_history' AND split_part(b.scope, '/', 2) <> ''
+              AND NOT EXISTS (SELECT 1 FROM @source_upstream_observations o
+                              WHERE o.pipeline = 'mac_screenshots' AND o.scope = b.scope)
+        )"""
+
+
 def source_upstream_health_view_sql() -> str:
-    """The live detector: one row per observation, judged against base_*."""
+    """Compare observations with base_* and include missing first reports."""
     epoch = "'1970-01-01 00:00:00+00'::timestamptz"
     branches = []
     for check in SOURCE_UPSTREAM_CHECKS:
@@ -701,7 +765,8 @@ def source_upstream_health_view_sql() -> str:
     max_away_words = f"{LAPTOP_MAX_AWAY.days} days"
     return f"""
         CREATE OR REPLACE VIEW @marts_ops_source_upstream_health AS
-        WITH observed AS ({union}
+        WITH {_expected_scopes_sql(epoch)},
+        observed AS ({union}
         ),
         judged AS (
             -- Absence is the epoch in ops (AGENTS.md); translated here, once,
@@ -715,9 +780,15 @@ def source_upstream_health_view_sql() -> str:
                 NULLIF(pending_since, {epoch}) AS carried_pending_since,
                 NULLIF(detail, '') AS detail,
                 NULLIF(read_error, '') AS read_error,
-                tolerance_seconds, expected_observation_seconds, landed_slack_seconds, laptop,
-                grace_seconds, missing_days, explained_days, box.*
+                tolerance_seconds, CASE WHEN t.intermittent = 1 THEN {_seconds(LAPTOP_OBSERVATION_INTERVAL)}
+                    ELSE expected_observation_seconds END AS expected_observation_seconds,
+                landed_slack_seconds, CASE WHEN t.intermittent = 1 THEN device ELSE laptop END AS laptop,
+                grace_seconds, missing_days, explained_days, box.*,
+                CASE WHEN box.box IS NULL THEN coalesce(t.archived_at, t.retired_at) END AS closed_at,
+                CASE WHEN t.archived_at IS NOT NULL THEN 'archived' ELSE 'retired' END AS closure,
+                t.host_name, t.first_at
             FROM observed
+            LEFT JOIN tools t USING (pipeline, scope)
             LEFT JOIN LATERAL (
                 -- Only for a device Intelligence made as a burst dev box: is it
                 -- gone, and until when could its agents still write?
@@ -855,7 +926,10 @@ def source_upstream_health_view_sql() -> str:
                     WHEN read_error IS NOT NULL THEN 'failing'
                     WHEN box_ended_at IS NOT NULL AND landed THEN
                         CASE WHEN observed_at >= box_written_until THEN 'ended' ELSE 'unknown' END
-                    WHEN blind AND box_ended_at IS NULL
+                    WHEN closed_at IS NOT NULL AND landed THEN
+                        CASE WHEN observed_at >= closed_at AND upstream_newest_at BETWEEN first_at AND closed_at
+                            THEN 'ended' ELSE 'unknown' END
+                    WHEN blind AND box_ended_at IS NULL AND closed_at IS NULL
                      AND NOT (COALESCE(laptop, box) IS NOT NULL AND COALESCE(late_when_last_seen, false)) THEN
                         CASE WHEN laptop IS NOT NULL AND NOT awake
                               AND now() - observed_at <= {max_away} THEN 'away'
@@ -889,6 +963,11 @@ def source_upstream_health_view_sql() -> str:
             -- Appended, so CREATE OR REPLACE keeps the columns above.
             CASE WHEN status = 'away' THEN observed_at END AS away_since,
             NULLIF(concat_ws('; ', missing_days, 'could not be read: ' || read_error, CASE
+                WHEN closed_at IS NOT NULL THEN
+                    'host ' || host_name || ' was ' || closure || ' by ' || {_utc_sql("closed_at")}
+                    || CASE WHEN status = 'ended' THEN ' and its last known session is in PDW'
+                            WHEN NOT landed THEN ' and its last known session is missing'
+                            ELSE ' without a confirmed final session upload' END
                 WHEN status = 'ended' THEN
                     'dev box ' || box || ' was wiped at ' || {_utc_sql("box_ended_at")}
                     || ' and no longer exists; its last known item is in PDW'
@@ -930,8 +1009,13 @@ def source_upstream_health_view_sql() -> str:
                     || ', past the ' || round(expected_observation_seconds / 3600.0, 1)::float8
                     || ' hours allowed'
             END, explained_days), '') AS status_reason,
-            CASE WHEN status = 'ended' THEN box_ended_at END AS ended_at
+            CASE WHEN status = 'ended' THEN coalesce(box_ended_at, closed_at) END AS ended_at
         FROM classified
+        UNION ALL
+        -- No uploader clock, item or gap to invent. These rows never enter the observation ledger.
+        SELECT pipeline, scope, status, 0,
+               NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, reason, NULL
+        FROM missing
     """
 
 

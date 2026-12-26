@@ -617,6 +617,11 @@ MINUTE = timedelta(minutes=1)
 #: an evening reads late, a LaunchAgent that stopped firing reads stale.
 UPLOADER_RUN_INTERVAL = 30 * MINUTE
 
+FIRST_AGENT_REPORT = (
+    ". Each host has 15 minutes from the first use Intelligence records for this tool"
+    " to report. The host list must be readable and at most 30 minutes old"
+)
+
 #: The phone's system-log reader (`pdw ingest android-notifications
 #: tail-system-log`) has no heartbeat of its own: the uploader's says the phone
 #: runs, and the pipeline's data age counts the notification listener's rows too.
@@ -1111,7 +1116,8 @@ PIPELINES: tuple[Pipeline, ...] = (
         data=None,
         basis=(
             "no expectation: a screenshot exists only when someone takes one, so a"
-            " quiet month is not an outage. The detector is each Mac's own newest"
+            " quiet month is not an outage. Macs reporting browser history or screenshots"
+            " are covered. The detector is each Mac's own newest"
             " screenshot, which must have landed, and the run heartbeat"
         ),
         note=(
@@ -1310,13 +1316,13 @@ PIPELINES: tuple[Pipeline, ...] = (
         "claude_code",
         "Claude Code sessions",
         cadence="uploader every 5 min",
-        transport="Mac LaunchAgent tails ~/.claude/projects → /ingest/agent-sessions/batch",
+        transport="Device uploader tails ~/.claude/projects → /ingest/agent-sessions/batch",
         data=2 * DAY,
         run=UPLOADER_RUN_INTERVAL,
         state=_uploader_heartbeat("claude_code"),
         basis=(
             "measured 2026-11-11: p95 0.02d, max 1.96d -- 2d covers the "
-            "longest pause on record"
+            "longest pause on record" + FIRST_AGENT_REPORT
         ),
         detector=SOURCE_UPSTREAM_HEALTH_VIEW,
     ),
@@ -1324,9 +1330,9 @@ PIPELINES: tuple[Pipeline, ...] = (
         "codex",
         "Codex sessions",
         cadence="uploader every 5 min",
-        transport="Mac LaunchAgent tails ~/.codex/sessions → /ingest/agent-sessions/batch",
+        transport="Device uploader tails ~/.codex/sessions → /ingest/agent-sessions/batch",
         data=7 * DAY,
-        basis="measured: 2,479 gaps, p95 0.06d, max 3.94d — 7d leaves ample headroom",
+        basis="measured: 2,479 gaps, p95 0.06d, max 3.94d — 7d leaves ample headroom" + FIRST_AGENT_REPORT,
         run=UPLOADER_RUN_INTERVAL,
         state=_uploader_heartbeat("codex"),
         detector=SOURCE_UPSTREAM_HEALTH_VIEW,
@@ -1399,7 +1405,7 @@ PIPELINES: tuple[Pipeline, ...] = (
         "argon",
         "Argon sessions",
         cadence="uploader every 5 min",
-        transport="Mac LaunchAgent tails ~/.gemini/antigravity-cli/brain → /ingest/agent-sessions/batch",
+        transport="Device uploader tails ~/.gemini/antigravity-cli/brain → /ingest/agent-sessions/batch",
         data=45 * DAY,
         basis=(
             "no history yet: the source was added 2026-10-13, the day Zach"
@@ -1407,8 +1413,7 @@ PIPELINES: tuple[Pipeline, ...] = (
             " Argon). Borrowed from pi, the other occasionally-used coding CLI"
             " on the same uploader, whose longest real gap between uses was"
             " 40d. Past it the data reads 'quiet' without escalating, because a"
-            " gap between uses is Zach not using the tool; the uploader"
-            " heartbeat is this source's only detector"
+            " gap between uses is normal" + FIRST_AGENT_REPORT
         ),
         run=UPLOADER_RUN_INTERVAL,
         state=_uploader_heartbeat("argon"),
@@ -1632,7 +1637,7 @@ PIPELINES: tuple[Pipeline, ...] = (
         "Intelligence Bots",
         cadence="every 5 min",
         transport=(
-            "Dagster intelligence_sync → Intelligence /api/sql (bots, bot_turns, bot_messages, devbox_instances,"
+            "Dagster intelligence_sync → Intelligence /api/sql (bots, bot_turns, bot_messages, hosts, devbox_instances,"
             " transcript_entries for container or missing-file bot turns, and Channels: comms_*,"
             " bot_comms_settings)"
         ),
@@ -2497,6 +2502,7 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
     "github_sync_state": _state("github", "updated_at"),
     "intelligence_bots": _support("intelligence", "ingested_at", note="bot metadata snapshot"),
     "intelligence_devboxes": _support("intelligence", "ingested_at", note="burst dev box lifecycle"),
+    "intelligence_hosts": _support("intelligence", "ingested_at", note="host lifecycle and first agent activity"),
     "intelligence_bot_turns": _data("intelligence", "ingested_at", "created_at"),
     "intelligence_bot_messages": _data("intelligence", "ingested_at", "created_at"),
     # Channels can be quiet for weeks: support, so its age never colours the
@@ -3977,11 +3983,14 @@ def fold_detector_reasons(verdicts: Sequence[tuple[str, str]]) -> str:
     deciding = "; ".join(sorted(reason for status, reason in verdicts if status == worst and reason))
     away = "; ".join(sorted(reason for status, reason in verdicts if status == DETECTOR_AWAY_STATUS and reason))
     ended = sum(status == DETECTOR_ENDED_STATUS for status, _reason in verdicts)
-    gone = f"{ended} wiped dev box{'' if ended == 1 else 'es'} left out" if ended else ""
+    archived = any(status == DETECTOR_ENDED_STATUS and " was wiped at " not in reason for status, reason in verdicts)
+    group = "retired host" if archived else "wiped dev box"
+    plural = "s" if archived else "es"
+    gone = f"{ended} {group}{'' if ended == 1 else plural} left out" if ended else ""
     if worst == DETECTOR_ENDED_STATUS:
-        return _one_line(f"nothing is being observed, every host is a wiped dev box: {deciding}")[:500]
+        return _one_line(f"nothing is being observed, every host is a {group}: {deciding}")[:500]
     if worst == DETECTOR_AWAY_STATUS:
-        hosts = "away or a wiped dev box" if ended else "away"
+        hosts = f"away or a {group}" if ended else "away"
         return _one_line(f"nothing is being observed, every host is {hosts}: {deciding}")[:500]
     if away:
         away = f"judged on its other hosts: {away}"
