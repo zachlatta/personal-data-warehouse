@@ -104,7 +104,10 @@ def compiled_go_test_binary(package: str, *, timeout: int = 300) -> Path:
 
 
 def compiled_go_binary(package: str, *, timeout: int = 300) -> Path:
-    """Link commands without debug data, as in the release build."""
+    """Return a cached `go build` binary for `package` (e.g. './cmd/pdw-mcp').
+
+    Linked without debug data, as in the release build.
+    """
     return _build_cached_binary(
         _slug(package),
         ".stripped.bin",
