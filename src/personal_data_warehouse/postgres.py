@@ -405,6 +405,27 @@ SEARCH_TEXT_BROAD_PER_BRANCH_CAP = 12
 # flattens. Re-measure with search_benchmark before moving it.
 SEARCH_TEXT_BROAD_POOL = 5000
 SEARCH_TEXT_BROAD_SMALL_POOL = 800
+#: A date filter that keeps few rows is answered from those rows: an
+#: index-ordered BM25 scan applies the filter only after visiting each matching
+#: row's heap page, so for a short window it walks the matches of the whole
+#: history and discards nearly all of them. Scoring the slice costs what the
+#: slice holds: about 0.07 ms a row and 125 ms a megabyte of text on a first
+#: read (measured on production with the full scoring expression). Both ceilings
+#: together keep it near one second, half the C6 budget. Rows alone cannot
+#: bound it: a mail row holds far more text than a chat message.
+#: Over either one, the index-ordered path runs. See docs/agents/search.md.
+SEARCH_TEXT_DATED_SLICE_CAP = 3_000
+SEARCH_TEXT_DATED_SLICE_BYTES = 6_000_000
+#: The adapters whose timeline.events.source is not theirs alone: an agent
+#: session is stored under the agent that ran it, and Muse's files share `muse`
+#: with Muse's sessions. Which values they cover is looked up in the table.
+#: Every other adapter writes its registered source as a literal, so a dated
+#: search reads it from the registry.
+SEARCH_TEXT_LOOKED_UP_SOURCE_ADAPTERS: tuple[str, ...] = (
+    "agent_session",
+    "agent_session_turn",
+    "muse_file",
+)
 #: How the search cache warm reads the attention-tier timeline heap: a bitmap
 #: heap scan over timeline_events_priority_time_idx, which PostgreSQL 18
 #: prefetches through its read stream (an index walk reads one page at a
@@ -22407,6 +22428,9 @@ class PostgresWarehouse:
                 str(SEARCH_TEXT_BROAD_PER_BRANCH_CAP),
                 str(SEARCH_TEXT_BROAD_POOL),
                 str(SEARCH_TEXT_BROAD_SMALL_POOL),
+                str(SEARCH_TEXT_DATED_SLICE_CAP),
+                str(SEARCH_TEXT_DATED_SLICE_BYTES),
+                repr(SEARCH_TEXT_LOOKED_UP_SOURCE_ADAPTERS),
                 SEARCH_TEXT_LOW_VOLUME_ADAPTERS_SQL,
                 SEARCH_TEXT_ATTENTION_PRIORITIES_SQL,
                 timeline_context_branch_sql(),
@@ -23292,6 +23316,79 @@ class PostgresWarehouse:
             "END"
         )
 
+        # The dated slice scored directly: the pool's columns, for the rows whose
+        # ctids are $1. Each row is scored through the index the pool would have
+        # scanned it with, on the same bounded prefix. A row only counts when it
+        # matches: an index scan emits nothing else, but here a huge document
+        # whose prefix scores zero may hold no query word at all, so it is
+        # scored whole before it gets the last-place score.
+        def dated_slice_pool(
+            shard_indexes: tuple[str, ...],
+            low_index: str,
+            shard_parts: tuple[int, ...],
+            low_part: int,
+        ) -> str:
+            shards = list(enumerate(zip(shard_indexes, shard_parts, strict=True)))
+            part_case = (
+                f"CASE WHEN t.adapter IN ({low_volume_list}) THEN {low_part} "
+                + " ".join(
+                    f"WHEN {search_text_pool_shard_sql('t.event_id', shard)} THEN {part}"
+                    for shard, (_, part) in shards
+                )
+                + " END"
+            )
+
+            def score_case(text_sql: str) -> str:
+                scored = [(low_part, low_index), *((part, name) for _, (name, part) in shards)]
+                return (
+                    "CASE c.part "
+                    + " ".join(
+                        f"WHEN {part} THEN ({text_sql} <@> to_bm25query(%1$L, '{name}'))::real"
+                        for part, name in scored
+                    )
+                    + " END"
+                )
+
+            # nullif() scores the prefix once, and only a zero there reads the
+            # whole document: SEARCH_TEXT_DATED_SLICE_BYTES counts those two.
+            return (
+                "WITH scored AS MATERIALIZED ( "
+                "SELECT t.adapter, t.event_id, "
+                f"{pool_source_case} AS source, c.part, "
+                f"CASE WHEN NOT {broad_candidate_prefix_scored_sql} "
+                f"THEN {score_case('t.search_text')} "
+                f"ELSE coalesce(nullif({score_case(broad_candidate_scored_text_sql)}, 0), "
+                f"CASE WHEN {score_case('t.search_text')} < 0 THEN (-1e-9)::real ELSE 0::real END) "
+                "END AS score "
+                "FROM @timeline_events t "
+                f"CROSS JOIN LATERAL (SELECT {part_case} AS part) c "
+                "WHERE t.ctid = ANY ($1) ), "
+                "ranked AS ( SELECT s.*, row_number() OVER ( "
+                "PARTITION BY s.part ORDER BY s.score, s.adapter, s.event_id ) AS pool_rank "
+                "FROM scored s WHERE s.score < 0 ) "
+                "SELECT array_agg(r.adapter), array_agg(r.event_id), array_agg(r.source), "
+                "array_agg(r.part), array_agg(r.pool_rank), array_agg(r.score) FROM ranked r"
+            )
+
+        dated_global_pool_sql = dated_slice_pool(
+            SEARCH_TEXT_GLOBAL_SHARD_INDEXES,
+            "timeline_events_search_text_bm25_lowvol_idx",
+            SEARCH_TEXT_POOL_PART_GLOBAL_HIGH_VOLUME_SHARDS,
+            SEARCH_TEXT_POOL_PART_LOW_VOLUME,
+        )
+        dated_attention_pool_sql = dated_slice_pool(
+            SEARCH_TEXT_ATTENTION_SHARD_INDEXES,
+            "timeline_events_search_text_bm25_attention_lowvol_idx",
+            SEARCH_TEXT_POOL_PART_ATTENTION_HIGH_VOLUME_SHARDS,
+            SEARCH_TEXT_POOL_PART_ATTENTION_LOW_VOLUME,
+        )
+        dated_agent_work_pool_sql = dated_slice_pool(
+            SEARCH_TEXT_AGENT_WORK_SHARD_INDEXES,
+            "timeline_events_search_text_bm25_agent_work_lowvol_idx",
+            SEARCH_TEXT_POOL_PART_AGENT_WORK_HIGH_VOLUME_SHARDS,
+            SEARCH_TEXT_POOL_PART_AGENT_WORK_LOW_VOLUME,
+        )
+
         # Run each source branch independently so a missing/unusable BM25 index
         # (for example during a deploy before the timeline index finishes) drops
         # search results rather than making the read-only query surface error.
@@ -23354,6 +23451,76 @@ class PostgresWarehouse:
             "                    );\n"
             "                END IF;"
         )
+        # Resolves `sources` tokens to the adapters they cover, and then to the
+        # timeline.events.source values those adapters write, so a scan can use
+        # the (source, occurred_at) index. Shared by both search functions: one
+        # source value can hold several adapters' rows (`muse`), and one adapter
+        # can write several source values (agent sessions).
+        scope_adapters_sql = (
+            r"""SELECT array_agg(DISTINCT map.adapter)
+                      INTO scope_adapters
+                      FROM (VALUES """
+            + adapter_source_values
+            + r""") AS map(adapter, source)
+                     WHERE map.source = ANY (sources);"""
+        )
+        scope_timeline_sources_sql = (
+            r"""WITH RECURSIVE distinct_sources AS (
+                        (SELECT t.source, t.adapter
+                         FROM @timeline_events t
+                         WHERE t.source IS NOT NULL
+                         ORDER BY t.source ASC, t.occurred_at DESC
+                         LIMIT 1)
+                        UNION ALL
+                        SELECT next_row.source, next_row.adapter
+                        FROM distinct_sources s
+                        CROSS JOIN LATERAL (
+                            SELECT t.source, t.adapter
+                            FROM @timeline_events t
+                            WHERE t.source > s.source
+                            ORDER BY t.source ASC, t.occurred_at DESC
+                            LIMIT 1
+                        ) next_row
+                    )
+                    SELECT coalesce(array_agg(DISTINCT u.source), '{}'::text[])
+                      INTO scope_timeline_sources
+                      FROM (
+                          SELECT ts.timeline_source AS source
+                          FROM (VALUES """
+            + adapter_timeline_source_values
+            + r""") AS ts(adapter, timeline_source)
+                          WHERE ts.adapter = ANY (scope_adapters)
+                          UNION ALL
+                          -- Keep a shared timeline source (such as 'muse',
+                          -- written by both muse_file and agent_session*) even
+                          -- when another adapter owns its newest row: probe
+                          -- timeline_events_pkey for the '<source>|...' event_id
+                          -- prefix agent_session* uses, and fall back to the 32
+                          -- newest rows of that source for any other event_id shape.
+                          SELECT d.source
+                          FROM distinct_sources d
+                          WHERE d.adapter = ANY (scope_adapters)
+                             OR EXISTS (
+                                 SELECT 1
+                                 FROM @timeline_events t
+                                 WHERE t.adapter = ANY (scope_adapters)
+                                   AND t.event_id >= d.source || '|'
+                                   AND t.event_id <= d.source || '|zzzzzzzz'
+                                   AND t.source = d.source
+                             )
+                             OR EXISTS (
+                                 SELECT 1
+                                 FROM (
+                                     SELECT t.adapter
+                                     FROM @timeline_events t
+                                     WHERE t.source = d.source
+                                     ORDER BY t.occurred_at DESC
+                                     LIMIT 32
+                                 ) recent_src
+                                 WHERE recent_src.adapter = ANY (scope_adapters)
+                             )
+                      ) u;"""
+        )
         # `priorities` normalization + validation, shared verbatim by all three
         # entry points so a tier token means the same thing everywhere.
         priority_tokens_sql = ", ".join(f"'{token}'" for token in self._SEARCH_PRIORITY_TOKENS)
@@ -23391,6 +23558,142 @@ class PostgresWarehouse:
         hit_type_sql = self.sql_relation("search_text_hit")
         hit_type_literal = hit_type_sql.replace("'", "''")
         preview_fn_sql = self.sql_relation("search_text_preview")
+        # The pool's ranking statement. A dated slice uses it too, whatever its
+        # sources: these floor and fill rules are the scoped merge's own. A slice
+        # was scored to be found, so its scores are read back, not worked out
+        # again, and the row's key is the last sort key, so that rows of equal
+        # score come back in one fixed order.
+        def pool_ranking_sql(*, dated_slice: bool = False) -> str:
+            def tie(alias: str) -> str:
+                return f", {alias}.adapter, {alias}.event_id" if dated_slice else ""
+
+            score_sql, prefix_scored_sql, scored_rows = (
+                (
+                    "t.score",
+                    "false",
+                    "unnest(pool_adapter, pool_event_id, slice_score) AS t(adapter, event_id, score)",
+                )
+                if dated_slice
+                else (broad_candidate_score_sql, broad_candidate_prefix_scored_sql, "@timeline_events t")
+            )
+
+            return (
+                r"""                    RETURN QUERY
+                        -- The per-source floor needs a RANK, not a score, and
+                        -- inside one partition the scan ordinal IS the score
+                        -- order. The high- and low-volume partitions split by
+                        -- adapter and every source's adapters live entirely in
+                        -- one of them
+                        -- (test_the_two_bm25_pool_partitions_cover_every_adapter_exactly_once),
+                        -- but a scoped pool's high-volume partition is hash
+                        -- SHARDED, so a source's rows can sit in every shard.
+                        -- src_rank is therefore the ordinal within the source's
+                        -- rows of ONE part: each part's first floor rows of a
+                        -- source are floor CANDIDATES, and since a source's
+                        -- best floor rows are among the union of every part's
+                        -- first floor rows, scoring the candidates and keeping
+                        -- each source's best floor (in_floor, below) is exact.
+                        -- src_slot interleaves the shards' ordinals only to
+                        -- count how many rows the floor will hold.
+                        WITH broad_ranked AS (
+                            SELECT u.adapter, u.event_id, u.source, u.part, u.pool_rank,
+                                   row_number() OVER (
+                                       PARTITION BY u.source, u.part ORDER BY u.pool_rank
+                                   ) AS src_rank,
+                                   row_number() OVER (
+                                       PARTITION BY u.source ORDER BY u.pool_rank, u.part
+                                   ) AS src_slot
+                            FROM unnest(pool_adapter, pool_event_id, pool_source,
+                                        pool_part, pool_rank)
+                                 AS u(adapter, event_id, source, part, pool_rank)
+                        ),
+                        broad_floor AS (
+                            SELECT * FROM broad_ranked
+                            WHERE src_rank <= """ + str(SEARCH_TEXT_SOURCE_FLOOR) + r"""
+                        ),
+                        -- Only the CROSS-partition fill needs comparable score
+                        -- VALUES, and the top-k of two score-sorted lists is
+                        -- contained in each list's own first k. So the fill
+                        -- candidates are the first (per_source - floor rows)
+                        -- by ordinal from each partition -- at most a couple
+                        -- hundred documents to score, against the ~5,800 the
+                        -- pool used to score.
+                        broad_fill AS (
+                            SELECT f.adapter, f.event_id, f.source, f.part,
+                                   f.pool_rank, f.src_rank
+                            FROM (
+                                SELECT r.*, row_number() OVER (
+                                           PARTITION BY r.part ORDER BY r.pool_rank
+                                       ) AS fill_rank
+                                FROM broad_ranked r
+                                WHERE r.src_rank > """ + str(SEARCH_TEXT_SOURCE_FLOOR) + r"""
+                            ) f
+                            WHERE f.fill_rank <= greatest(
+                                per_source - (
+                                    SELECT count(*) FROM broad_ranked
+                                    WHERE src_slot <= """ + str(SEARCH_TEXT_SOURCE_FLOOR) + r"""
+                                ), 0)
+                        ),
+                        broad_candidates AS (
+                            SELECT adapter, event_id, source, part, src_rank FROM broad_floor
+                            UNION ALL
+                            SELECT adapter, event_id, source, part, src_rank FROM broad_fill
+                        ),
+                        -- A pooled row always carries a matching (negative)
+                        -- score -- a BM25 index scan only emits documents that
+                        -- contain a query term -- so `score < 0` is a guard,
+                        -- not the merge. The one exception is a document too
+                        -- big to score whole: its prefix can miss a match the
+                        -- index saw, and it is kept, ranked after every scored
+                        -- candidate, rather than silently dropped.
+                        -- MATERIALIZED so each candidate is scored once: inlined,
+                        -- every later use of the score ran the operator again
+                        -- (1,058 ms against 331 ms on production 2026-12-23).
+                        broad_scored AS MATERIALIZED (
+                            SELECT c.adapter, c.event_id, c.source,
+                                   """ + score_sql + r""" AS score,
+                                   """ + prefix_scored_sql + r""" AS prefix_scored,
+                                   c.src_rank AS src_rank
+                            FROM broad_candidates c
+                            JOIN """ + scored_rows + r"""
+                              ON t.adapter = c.adapter AND t.event_id = c.event_id
+                        ),
+                        -- A source's floor is its best floor candidates by
+                        -- score. Unsharded, a source has at most floor
+                        -- candidates, so all of them are its floor.
+                        broad_top AS (
+                            SELECT f.* FROM (
+                                SELECT s.*,
+                                       s.src_rank <= """ + str(SEARCH_TEXT_SOURCE_FLOOR) + r"""
+                                       AND row_number() OVER (
+                                           PARTITION BY s.source, (s.src_rank <= """ + str(SEARCH_TEXT_SOURCE_FLOOR) + r""")
+                                           ORDER BY (s.score = 0) ASC, s.score ASC""" + tie("s") + r"""
+                                       ) <= """ + str(SEARCH_TEXT_SOURCE_FLOOR) + r""" AS in_floor
+                                FROM broad_scored s
+                                WHERE s.score < 0 OR (s.prefix_scored AND s.score = 0)
+                            ) f
+                            ORDER BY f.in_floor DESC, (f.score = 0) ASC, f.score ASC""" + tie("f") + r"""
+                            LIMIT per_source
+                        )
+                        -- The preview is windowed only for the rows returned:
+                        -- one more heap visit per returned row, against a
+                        -- multi-megabyte window for every candidate.
+                        SELECT c.source,
+                               """ + pool_subsource_case + r""" AS subsource,
+                               t.context, t.actor, t.occurred_at,
+                               COALESCE(t.source_pk->>'account',
+                                        t.metadata->>'account', ''),
+                               t.adapter || ':' || t.event_id,
+                               """ + preview_fn_sql + r"""(t.search_text, query),
+                               CASE WHEN c.score = 0 THEN (-1e-9)::real ELSE c.score END,
+                               t.title, t.source_table, t.source_pk, t.priority::text
+                        FROM broad_top c
+                        JOIN @timeline_events t
+                          ON t.adapter = c.adapter AND t.event_id = c.event_id
+                        ORDER BY c.in_floor DESC, (c.score = 0) ASC, c.score ASC""" + tie("c") + r""";
+"""
+            )
+
         # The hit type carries drill-down columns (title/source_table/source_pk
         # make a hit one hop from its source row). Its time column is
         # occurred_at, the same name timeline.events uses; the event_ts mirror
@@ -23592,6 +23895,15 @@ class PostgresWarehouse:
                 pool_part integer[];
                 pool_rank bigint[];
                 branch_hits @search_text_hit[];
+                scope_adapters text[];
+                scope_timeline_sources text[];
+                slice_scopes text[];
+                slice_scope text;
+                slice_rows bigint;
+                slice_bytes bigint;
+                slice_ids tid[];
+                slice_pool_sql text;
+                slice_score real[];
                 executed_branches integer := 0;
                 failed_sources text[] := '{}';
                 first_branch_error text;
@@ -23610,6 +23922,104 @@ class PostgresWarehouse:
                 """
             + priorities_guard_sql("search_text")
             + r"""
+                -- SHORT DATE FILTER: read and score only the rows inside it.
+                -- Counting the scope stops one row past the cap and reads one
+                -- index in time order, so a search that turns out to be over
+                -- the cap pays milliseconds for having asked. With both a
+                -- source and a priority filter, either one may be the short one.
+                IF since IS NOT NULL THEN
+                    IF sources IS NOT NULL THEN
+                    """
+            + scope_adapters_sql
+            + r"""
+                        -- Looking the sources up reads every source's newest
+                        -- rows; most adapters write one known value.
+                        IF scope_adapters && ARRAY[""" + ", ".join(f"'{adapter}'" for adapter in SEARCH_TEXT_LOOKED_UP_SOURCE_ADAPTERS) + r"""] THEN
+                    """
+            + scope_timeline_sources_sql
+            + r"""
+                        ELSE
+                            SELECT array_agg(DISTINCT ts.timeline_source)
+                              INTO scope_timeline_sources
+                              FROM (VALUES """
+            + adapter_timeline_source_values
+            + r""") AS ts(adapter, timeline_source)
+                             WHERE ts.adapter = ANY (scope_adapters);
+                        END IF;
+                        slice_scopes := ARRAY[format('t.source = ANY (%L::text[])', scope_timeline_sources)];
+                    END IF;
+                    IF priorities IS NOT NULL THEN
+                        slice_scopes := slice_scopes
+                            || format($s$t.priority = ANY (%L::@timeline_priority[])$s$, priorities);
+                    END IF;
+                    FOREACH slice_scope IN ARRAY coalesce(slice_scopes, ARRAY['true']) LOOP
+                        EXECUTE format(
+                            $s$SELECT count(*) FROM (
+                                SELECT 1 FROM @timeline_events t
+                                WHERE %s AND t.occurred_at >= %L::timestamptz %s LIMIT %s
+                            ) c$s$,
+                            slice_scope, since,
+                            CASE WHEN slice_scope = 'true' THEN 'ORDER BY t.occurred_at DESC' ELSE '' END,
+                            """ + str(SEARCH_TEXT_DATED_SLICE_CAP + 1) + r"""
+                        ) INTO slice_rows;
+                        EXIT WHEN slice_rows <= """ + str(SEARCH_TEXT_DATED_SLICE_CAP) + r""";
+                    END LOOP;
+                    IF slice_rows <= """ + str(SEARCH_TEXT_DATED_SLICE_CAP) + r""" THEN
+                        -- The index set this scope would scan, chosen exactly as
+                        -- below and in search_text_pool: its statistics are the
+                        -- scores. No set fully built means no slice, and the
+                        -- ordinary path decides what a half-built one can answer.
+                        slice_pool_sql := CASE
+                            WHEN priorities <@ ARRAY[""" + SEARCH_TEXT_ATTENTION_PRIORITIES_SQL + r"""]
+                                 AND """ + pool_indexes_ready(
+                    (*SEARCH_TEXT_ATTENTION_SHARD_INDEXES, "timeline_events_search_text_bm25_attention_lowvol_idx")
+                ) + r"""
+                                THEN $slice$""" + dated_attention_pool_sql + r"""$slice$
+                            WHEN priorities <@ ARRAY[""" + SEARCH_TEXT_AGENT_WORK_PRIORITIES_SQL + r"""]
+                                 AND """ + pool_indexes_ready(
+                    (*SEARCH_TEXT_AGENT_WORK_SHARD_INDEXES, "timeline_events_search_text_bm25_agent_work_lowvol_idx")
+                ) + r"""
+                                THEN $slice$""" + dated_agent_work_pool_sql + r"""$slice$
+                            WHEN """ + pool_indexes_ready(
+                    (*SEARCH_TEXT_GLOBAL_SHARD_INDEXES, "timeline_events_search_text_bm25_lowvol_idx")
+                ) + r"""
+                                THEN $slice$""" + dated_global_pool_sql + r"""$slice$
+                        END;
+                    END IF;
+                    IF slice_pool_sql IS NOT NULL THEN
+                        -- octet_length reads the stored size, never the text. A
+                        -- huge document counts its prefix too: when the prefix
+                        -- misses, the whole document is read after it.
+                        EXECUTE format(
+                            $s$
+                            SELECT coalesce(array_agg(t.ctid), '{}'),
+                                   coalesce(sum(octet_length(t.search_text)
+                                       + CASE WHEN octet_length(t.search_text) > """ + str(SEARCH_TEXT_SCORE_SCAN_CHARS) + r"""
+                                              THEN """ + str(SEARCH_TEXT_SCORE_SCAN_CHARS) + r""" ELSE 0 END), 0)
+                            FROM @timeline_events t
+                            WHERE %s AND t.occurred_at >= %L::timestamptz
+                              AND ($1 IS NULL OR t.adapter = ANY ($1))
+                              AND ($2 IS NULL OR t.priority::text = ANY ($2))
+                              AND t.search_text != ''
+                              AND NOT COALESCE((t.metadata->>'deleted')::boolean, false)
+                              AND """ + SEARCH_DRIVE_EXCLUSION_SQL + r"""
+                            $s$,
+                            slice_scope, since
+                        ) INTO slice_ids, slice_bytes USING scope_adapters, priorities;
+                        IF slice_bytes > """ + str(SEARCH_TEXT_DATED_SLICE_BYTES) + r""" THEN
+                            slice_ids := NULL;
+                        END IF;
+                    END IF;
+                END IF;
+                IF slice_ids IS NOT NULL THEN
+                    -- One-shot, with the query as a literal: see one_shot_pool.
+                    EXECUTE format(slice_pool_sql, query)
+                       INTO pool_adapter, pool_event_id, pool_source, pool_part, pool_rank, slice_score
+                      USING slice_ids;
+"""
+            + pool_ranking_sql(dated_slice=True)
+            + r"""                    RETURN;
+                END IF;
                 -- BROAD SEARCH: one pooled scan, not eighteen branches.
                 -- Both partitions are index-ordered scans of a BM25 index, so
                 -- the pool costs tens of milliseconds where the serial branch
@@ -23646,120 +24056,9 @@ class PostgresWarehouse:
                           since
                       ) p;
                     PERFORM set_config('enable_sort', 'on', true);
-                    RETURN QUERY
-                        -- The per-source floor needs a RANK, not a score, and
-                        -- inside one partition the scan ordinal IS the score
-                        -- order. The high- and low-volume partitions split by
-                        -- adapter and every source's adapters live entirely in
-                        -- one of them
-                        -- (test_the_two_bm25_pool_partitions_cover_every_adapter_exactly_once),
-                        -- but a scoped pool's high-volume partition is hash
-                        -- SHARDED, so a source's rows can sit in every shard.
-                        -- src_rank is therefore the ordinal within the source's
-                        -- rows of ONE part: each part's first floor rows of a
-                        -- source are floor CANDIDATES, and since a source's
-                        -- best floor rows are among the union of every part's
-                        -- first floor rows, scoring the candidates and keeping
-                        -- each source's best floor (in_floor, below) is exact.
-                        -- src_slot interleaves the shards' ordinals only to
-                        -- count how many rows the floor will hold.
-                        WITH broad_ranked AS (
-                            SELECT u.adapter, u.event_id, u.source, u.part, u.pool_rank,
-                                   row_number() OVER (
-                                       PARTITION BY u.source, u.part ORDER BY u.pool_rank
-                                   ) AS src_rank,
-                                   row_number() OVER (
-                                       PARTITION BY u.source ORDER BY u.pool_rank, u.part
-                                   ) AS src_slot
-                            FROM unnest(pool_adapter, pool_event_id, pool_source,
-                                        pool_part, pool_rank)
-                                 AS u(adapter, event_id, source, part, pool_rank)
-                        ),
-                        broad_floor AS (
-                            SELECT * FROM broad_ranked
-                            WHERE src_rank <= """ + str(SEARCH_TEXT_SOURCE_FLOOR) + r"""
-                        ),
-                        -- Only the CROSS-partition fill needs comparable score
-                        -- VALUES, and the top-k of two score-sorted lists is
-                        -- contained in each list's own first k. So the fill
-                        -- candidates are the first (per_source - floor rows)
-                        -- by ordinal from each partition -- at most a couple
-                        -- hundred documents to score, against the ~5,800 the
-                        -- pool used to score.
-                        broad_fill AS (
-                            SELECT f.adapter, f.event_id, f.source, f.part,
-                                   f.pool_rank, f.src_rank
-                            FROM (
-                                SELECT r.*, row_number() OVER (
-                                           PARTITION BY r.part ORDER BY r.pool_rank
-                                       ) AS fill_rank
-                                FROM broad_ranked r
-                                WHERE r.src_rank > """ + str(SEARCH_TEXT_SOURCE_FLOOR) + r"""
-                            ) f
-                            WHERE f.fill_rank <= greatest(
-                                per_source - (
-                                    SELECT count(*) FROM broad_ranked
-                                    WHERE src_slot <= """ + str(SEARCH_TEXT_SOURCE_FLOOR) + r"""
-                                ), 0)
-                        ),
-                        broad_candidates AS (
-                            SELECT adapter, event_id, source, part, src_rank FROM broad_floor
-                            UNION ALL
-                            SELECT adapter, event_id, source, part, src_rank FROM broad_fill
-                        ),
-                        -- A pooled row always carries a matching (negative)
-                        -- score -- a BM25 index scan only emits documents that
-                        -- contain a query term -- so `score < 0` is a guard,
-                        -- not the merge. The one exception is a document too
-                        -- big to score whole: its prefix can miss a match the
-                        -- index saw, and it is kept, ranked after every scored
-                        -- candidate, rather than silently dropped.
-                        -- MATERIALIZED so each candidate is scored once: inlined,
-                        -- every later use of the score ran the operator again
-                        -- (1,058 ms against 331 ms on production 2026-12-23).
-                        broad_scored AS MATERIALIZED (
-                            SELECT c.adapter, c.event_id, c.source,
-                                   """ + broad_candidate_score_sql + r""" AS score,
-                                   """ + broad_candidate_prefix_scored_sql + r""" AS prefix_scored,
-                                   c.src_rank AS src_rank
-                            FROM broad_candidates c
-                            JOIN @timeline_events t
-                              ON t.adapter = c.adapter AND t.event_id = c.event_id
-                        ),
-                        -- A source's floor is its best floor candidates by
-                        -- score. Unsharded, a source has at most floor
-                        -- candidates, so all of them are its floor.
-                        broad_top AS (
-                            SELECT f.* FROM (
-                                SELECT s.*,
-                                       s.src_rank <= """ + str(SEARCH_TEXT_SOURCE_FLOOR) + r"""
-                                       AND row_number() OVER (
-                                           PARTITION BY s.source, (s.src_rank <= """ + str(SEARCH_TEXT_SOURCE_FLOOR) + r""")
-                                           ORDER BY (s.score = 0) ASC, s.score ASC
-                                       ) <= """ + str(SEARCH_TEXT_SOURCE_FLOOR) + r""" AS in_floor
-                                FROM broad_scored s
-                                WHERE s.score < 0 OR (s.prefix_scored AND s.score = 0)
-                            ) f
-                            ORDER BY f.in_floor DESC, (f.score = 0) ASC, f.score ASC
-                            LIMIT per_source
-                        )
-                        -- The preview is windowed only for the rows returned:
-                        -- one more heap visit per returned row, against a
-                        -- multi-megabyte window for every candidate.
-                        SELECT c.source,
-                               """ + pool_subsource_case + r""" AS subsource,
-                               t.context, t.actor, t.occurred_at,
-                               COALESCE(t.source_pk->>'account',
-                                        t.metadata->>'account', ''),
-                               t.adapter || ':' || t.event_id,
-                               """ + preview_fn_sql + r"""(t.search_text, query),
-                               CASE WHEN c.score = 0 THEN (-1e-9)::real ELSE c.score END,
-                               t.title, t.source_table, t.source_pk, t.priority::text
-                        FROM broad_top c
-                        JOIN @timeline_events t
-                          ON t.adapter = c.adapter AND t.event_id = c.event_id
-                        ORDER BY c.in_floor DESC, (c.score = 0) ASC, c.score ASC;
-                    RETURN;
+"""
+            + pool_ranking_sql()
+            + r"""                    RETURN;
                 END IF;
 """
             + r"""
@@ -23952,67 +24251,12 @@ class PostgresWarehouse:
                                 USING HINT = 'call search_text_sources() to list the valid source tokens';
                         END IF;
                     END LOOP;
-                    SELECT array_agg(DISTINCT map.adapter)
-                      INTO scope_adapters
-                      FROM (VALUES """
-            + adapter_source_values
-            + r""") AS map(adapter, source)
-                     WHERE map.source = ANY (sources);
-                    WITH RECURSIVE distinct_sources AS (
-                        (SELECT t.source, t.adapter
-                         FROM @timeline_events t
-                         WHERE t.source IS NOT NULL
-                         ORDER BY t.source ASC, t.occurred_at DESC
-                         LIMIT 1)
-                        UNION ALL
-                        SELECT next_row.source, next_row.adapter
-                        FROM distinct_sources s
-                        CROSS JOIN LATERAL (
-                            SELECT t.source, t.adapter
-                            FROM @timeline_events t
-                            WHERE t.source > s.source
-                            ORDER BY t.source ASC, t.occurred_at DESC
-                            LIMIT 1
-                        ) next_row
-                    )
-                    SELECT coalesce(array_agg(DISTINCT u.source), '{}'::text[])
-                      INTO scope_timeline_sources
-                      FROM (
-                          SELECT ts.timeline_source AS source
-                          FROM (VALUES """
-            + adapter_timeline_source_values
-            + r""") AS ts(adapter, timeline_source)
-                          WHERE ts.adapter = ANY (scope_adapters)
-                          UNION ALL
-                          -- Keep a shared timeline source (such as 'muse',
-                          -- written by both muse_file and agent_session*) even
-                          -- when another adapter owns its newest row: probe
-                          -- timeline_events_pkey for the '<source>|...' event_id
-                          -- prefix agent_session* uses, and fall back to the 32
-                          -- newest rows of that source for any other event_id shape.
-                          SELECT d.source
-                          FROM distinct_sources d
-                          WHERE d.adapter = ANY (scope_adapters)
-                             OR EXISTS (
-                                 SELECT 1
-                                 FROM @timeline_events t
-                                 WHERE t.adapter = ANY (scope_adapters)
-                                   AND t.event_id >= d.source || '|'
-                                   AND t.event_id <= d.source || '|zzzzzzzz'
-                                   AND t.source = d.source
-                             )
-                             OR EXISTS (
-                                 SELECT 1
-                                 FROM (
-                                     SELECT t.adapter
-                                     FROM @timeline_events t
-                                     WHERE t.source = d.source
-                                     ORDER BY t.occurred_at DESC
-                                     LIMIT 32
-                                 ) recent_src
-                                 WHERE recent_src.adapter = ANY (scope_adapters)
-                             )
-                      ) u;
+                    """
+            + scope_adapters_sql
+            + r"""
+                    """
+            + scope_timeline_sources_sql
+            + r"""
                 END IF;
                 """
             + priorities_guard_sql("search_text_exact")
