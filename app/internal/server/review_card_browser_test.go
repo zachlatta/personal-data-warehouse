@@ -112,18 +112,25 @@ func (c *framedCard) press(label string) {
 	c.page.ActInFrame("a "+label+" button", inCard+"press("+strconv.Quote(label)+"); })()")
 }
 
-// click brings a button into the chat's window, scrolling the chat and never the
-// card, and presses it with the mouse until done holds in the card: a browser
-// ignores a press on another site's frame that has only just moved.
+// click presses a button with the mouse until done holds in the card.
 func (c *framedCard) click(label, done string) {
 	c.t.Helper()
+	c.clickOn(label, "button("+strconv.Quote(label)+")", done)
+}
+
+// clickOn brings an element of the card into the chat's window, scrolling the
+// chat and never the card, and presses it with the mouse until done holds in the
+// card: a browser ignores a press on another site's frame that has only just
+// moved, and what was measured before a move is no longer where the element is.
+func (c *framedCard) clickOn(what, element, done string) {
+	c.t.Helper()
 	pressed := time.Time{}
-	c.page.Until(label+" to do its work", func() bool {
-		at, waiting := c.page.FrameValue(label+" or what it does", inCard+`(() => {
+	c.page.Until(what+" to do its work", func() bool {
+		at, waiting := c.page.FrameValue(what+" or what it does", inCard+`(() => {
 			if (`+done+`) return "done";
-			const b = button(`+strconv.Quote(label)+`); if (!b) return null;
-			const at = b.getBoundingClientRect();
-			return at.top >= 0 && at.bottom <= innerHeight ? [at.left + at.width / 2, at.top + at.height / 2, b.contains(document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2))] : null;
+			const el = `+element+`; if (!shown(el)) return null;
+			const at = el.getBoundingClientRect();
+			return at.top >= 0 && at.bottom <= innerHeight ? [at.left + at.width / 2, at.top + at.height / 2, el.contains(document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2))] : null;
 		})(); })()`).([]any)
 		if !waiting {
 			return true
@@ -540,15 +547,9 @@ func TestLinksAndFilesInTheFramedCardInABrowser(t *testing.T) {
 		}
 
 		c.show("open")
-		at := c.page.FrameValue("the link in the editor", inCard+"(() => { const a = editor()?.querySelector('a[href]'); if (!shown(a)) return null; const at = a.getBoundingClientRect(); return document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2) === a ? [at.left + at.width / 2, at.top + at.height / 2] : null; })(); })()").([]any)
-		c.inFrame("the link to be followed by nothing", "(document.querySelector('.editor a').addEventListener('click', () => { self.clicked = true; }), true)")
-		// A press on a frame that has only just moved is ignored, so try again.
-		c.page.Until("the cursor in the link on a "+screen, func() bool {
-			point := c.page.Eval(fmt.Sprintf("(() => { const top = frame.getBoundingClientRect(); return [top.left + %v, top.top + %v]; })()", at[0], at[1])).([]any)
-			c.page.Click(point[0].(float64), point[1].(float64))
-			return c.page.Eval("new Promise((done) => setTimeout(() => done(document.activeElement === frame), 300))") == true
-		})
-		c.inFrame("the cursor in the link", "self.clicked === true && document.activeElement === editor() && editor().querySelector('a').contains(getSelection().anchorNode)")
+		c.inFrame("the link to be followed by nothing", "(() => { const a = editor()?.querySelector('a[href]'); if (!shown(a)) return false; a.addEventListener('click', () => { self.clicked = true; }); return true; })()")
+		c.clickOn("the link in the editor on a "+screen, "editor()?.querySelector('a[href]')",
+			"self.clicked === true && document.activeElement === editor() && editor().querySelector('a').contains(getSelection().anchorNode)")
 		opened()
 	}
 	c.page.NoProblems("links")
