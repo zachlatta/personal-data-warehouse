@@ -656,3 +656,129 @@ def test_send_with_no_approval_time_checks_a_week_back() -> None:
         warehouse=_SendWarehouse(session=_session(), conversation=_channel()), slack_post=api, now=lambda: now
     ).execute(mutation)
     assert api.form("conversations.history")["oldest"] == f"{(now - timedelta(days=7, minutes=5)).timestamp():.6f}"
+
+
+# --- an earlier try whose post went unanswered ------------------------------------------
+
+
+class _Worker:
+    """Runs one send as the queue does: what a try stored is what the next one reads."""
+
+    def __init__(self, **warehouse) -> None:
+        self.warehouse = _SendWarehouse(session=_session(), **{"conversation": _channel(), **warehouse})
+        self.history: dict = {"ok": True, "messages": []}
+        self.post: dict = {"ok": False, "error": "The read operation timed out"}
+        self.stored: dict = {}
+        self.posts = 0
+
+    def run(self):
+        def post(form):
+            self.posts += 1
+            return self.post
+
+        api = _SlackAPI(
+            {
+                "auth.test": _ok_auth(),
+                "conversations.info": {"ok": True, "channel": {"id": "C1"}},
+                "conversations.history": lambda form: self.oldest.append(form["oldest"]) or self.history,
+                "chat.postMessage": post,
+            }
+        )
+        self.oldest: list[str] = []
+        now = datetime(2026, 9, 24, 15, 30, tzinfo=UTC)
+        executor = SlackMutationExecutor(warehouse=self.warehouse, slack_post=api, now=lambda: now)
+        result = executor.execute({**_send(), "result_json": self.stored})
+        self.stored = result.result_json
+        return result
+
+
+def _assert_may_have_been_sent(result) -> None:
+    assert "may have been sent" in result.error
+    assert "Nothing was sent" not in result.error
+    assert result.outcome_unknown
+
+
+def test_a_read_that_fails_after_an_unanswered_post_never_says_nothing_was_sent() -> None:
+    worker = _Worker()
+    first = worker.run()
+    assert first.status == "failed_retryable"
+    _assert_may_have_been_sent(first)
+
+    def broken(**kwargs):
+        raise RuntimeError("x")
+
+    read = worker.warehouse.load_slack_conversation_target
+    worker.warehouse.load_slack_conversation_target = broken
+    for _ in range(2):
+        again = worker.run()
+        assert again.status == "failed_retryable"
+        _assert_may_have_been_sent(again)
+
+    # Once Slack can be asked, the message is found and never posted twice.
+    worker.warehouse.load_slack_conversation_target = read
+    worker.history = {"ok": True, "messages": [{"ts": "7.7", "user": "U1", "text": "On it."}]}
+    assert worker.run().status == "succeeded"
+    assert worker.posts == 1
+
+
+def test_a_send_that_must_end_after_an_unanswered_post_ends_unknown() -> None:
+    worker = _Worker()
+    worker.run()
+    worker.warehouse.conversation = _channel(is_archived=1)
+    result = worker.run()
+    assert result.status == "failed_terminal"
+    assert "archived" in result.error and "Check Slack" in result.error
+    _assert_may_have_been_sent(result)
+    assert worker.posts == 1
+
+
+def test_a_lost_session_after_an_unanswered_post_is_still_unknown() -> None:
+    worker = _Worker()
+    worker.run()
+    worker.warehouse.session = _session(session_token="")
+    result = worker.run()
+    assert result.status == "blocked_missing_credentials"
+    _assert_may_have_been_sent(result)
+
+
+def test_a_complete_look_that_finds_nothing_settles_the_earlier_post() -> None:
+    worker = _Worker()
+    worker.run()
+    worker.post = {"ok": False, "error": "channel_not_found"}
+    result = worker.run()
+    # Slack does not hold the first and refused the second, so nothing was sent.
+    assert (result.status, result.outcome_unknown) == ("failed_terminal", False)
+    assert "may have been sent" not in result.error
+    assert worker.posts == 2
+
+
+def test_a_look_that_reads_only_part_does_not_settle_it() -> None:
+    worker = _Worker()
+    worker.run()
+    worker.history = {"ok": True, "messages": [], "has_more": True}
+    result = worker.run()
+    assert result.status == "failed_terminal"
+    _assert_may_have_been_sent(result)
+    assert worker.posts == 1
+
+
+def test_the_look_starts_at_the_unanswered_post_however_late_the_approval() -> None:
+    worker = _Worker()
+    worker.run()
+    earlier = datetime(2026, 9, 20, 12, 0, tzinfo=UTC)
+    worker.stored["post_unconfirmed_since"] = earlier.isoformat()
+    worker.run()
+    assert float(worker.oldest[0]) < earlier.timestamp()
+
+
+def test_only_slacks_own_refusal_proves_a_post_did_not_land() -> None:
+    for error in ("timed out", "Remote end closed connection without response", "http_502", "http_408", "internal_error"):
+        worker = _Worker()
+        worker.post = {"ok": False, "error": error}
+        result = worker.run()
+        assert result.status == "failed_retryable", error
+        _assert_may_have_been_sent(result)
+    for error in ("ratelimited", "http_429", "not_in_channel", "invalid_auth"):
+        worker = _Worker()
+        worker.post = {"ok": False, "error": error}
+        assert not worker.run().outcome_unknown, error

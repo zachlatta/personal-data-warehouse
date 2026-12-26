@@ -194,6 +194,20 @@ def test_progress_an_executor_stored_survives_the_exception_after_it(warehouse) 
     assert (row["status"], row["result_json"]) == ("failed_retryable", {"phase": "rows_deleted"})
 
 
+def test_an_approval_that_expires_after_an_unanswered_send_does_not_say_it_never_ran(warehouse) -> None:  # noqa: F811
+    unanswered, untried = _seed(warehouse, SLACK, SLACK)
+    warehouse._command("UPDATE @upstream_mutations SET not_after = now() - interval '1 minute'")
+    warehouse._command(
+        """UPDATE @upstream_mutations SET status = 'failed_retryable', result_json = '{"outcome": "unknown"}' WHERE id = %s""",
+        (unanswered,),
+    )
+    service = Service()
+    _pass(warehouse, service)
+    assert service.wrote == []
+    assert "may have been sent" in _state(warehouse, unanswered)[1]
+    assert "before this ran" in _state(warehouse, untried)[1]
+
+
 # --- (b) the process dies ------------------------------------------------------------
 
 

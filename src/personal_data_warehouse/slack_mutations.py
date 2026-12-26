@@ -61,6 +61,8 @@ class SlackMutationResult:
     status: str
     result_json: dict[str, Any]
     error: str = ""
+    #: The write may have happened: a person must look (UPSTREAM_MUTATION_OUTCOME_UNKNOWN).
+    outcome_unknown: bool = False
 
 
 @dataclass(frozen=True)
@@ -70,6 +72,14 @@ class _SlackSession:
     team_id: str
     user_id: str
     user_agent: str
+
+
+@dataclass
+class _SendAttempt:
+    """What is known about whether this message is already in Slack."""
+
+    #: When an earlier post was made whose answer never came, until a lookup settles it.
+    unconfirmed_since: datetime | None = None
 
 
 class _PrecheckUnavailable(Exception):
@@ -119,12 +129,18 @@ class SlackMutationExecutor:
         if provider == SLACK_PROVIDER and operation == SLACK_MARK_CONVERSATION_READ_OPERATION:
             return self._execute_mark_conversation_read(mutation)
         if provider == SLACK_PROVIDER and operation == SLACK_SEND_MESSAGE_OPERATION:
+            attempt = _SendAttempt(_unconfirmed_since(mutation))
             try:
-                return self._execute_send_message(mutation)
+                result = self._execute_send_message(mutation, attempt)
             except Exception as exc:  # noqa: BLE001 - see below
                 # Every Slack call in there turns its own failure into a result, so what gets
-                # here is a warehouse read that failed before the post.
-                return _retryable({}, f"Nothing was sent: PDW could not read what the send needs ({type(exc).__name__}).")
+                # here is a warehouse read that failed before this try posted.
+                result = _retryable({}, f"PDW could not read what the send needs ({type(exc).__name__}).")
+                if attempt.unconfirmed_since is None:
+                    result = _retryable({}, "Nothing was sent: " + result.error)
+            if attempt.unconfirmed_since is None or result.status == "succeeded":
+                return result
+            return _unconfirmed(result, attempt.unconfirmed_since)
         return SlackMutationResult(
             status="failed_terminal",
             result_json={},
@@ -259,7 +275,7 @@ class SlackMutationExecutor:
 
     # --- send message ------------------------------------------------------------
 
-    def _execute_send_message(self, mutation: Mapping[str, Any]) -> SlackMutationResult:
+    def _execute_send_message(self, mutation: Mapping[str, Any], attempt: _SendAttempt) -> SlackMutationResult:
         account = str(mutation.get("account") or "").strip().lower()
         payload = _mapping(mutation.get("payload_json"))
         conversation_id = str(payload.get("conversation_id") or "").strip()
@@ -377,7 +393,8 @@ class SlackMutationExecutor:
                 thread_ts=thread_ts,
                 client_msg_id=client_msg_id,
                 text=text,
-                oldest=self._precheck_oldest(mutation),
+                oldest=self._precheck_oldest(mutation, attempt),
+                must_be_complete=attempt.unconfirmed_since is not None,
             )
         except _PrecheckUnavailable as unavailable:
             return SlackMutationResult(
@@ -390,30 +407,39 @@ class SlackMutationExecutor:
                 status="succeeded",
                 result_json={**safe_result, **already, "already_sent": True},
             )
+        # Looked, and it is not there: nothing was sent so far.
+        attempt.unconfirmed_since = None
 
         form: dict[str, str] = {"channel": conversation_id, "text": text, "client_msg_id": client_msg_id}
         if thread_ts:
             form["thread_ts"] = thread_ts
             if reply_broadcast:
                 form["reply_broadcast"] = "true"
+        posting_at = self._now()
         try:
             posted = self._call(session, "chat.postMessage", form)
         except Exception as exc:
+            attempt.unconfirmed_since = posting_at
             return _retryable(
                 safe_result,
                 f"Slack chat.postMessage request failed: {type(exc).__name__}; "
                 "the next attempt looks for the message before sending again",
             )
         if not posted.get("ok"):
-            return _api_failure(safe_result, "chat.postMessage", posted)
+            failure = _api_failure(safe_result, "chat.postMessage", posted)
+            if not _may_have_posted(posted):
+                return failure
+            attempt.unconfirmed_since = posting_at
+            return _retryable(safe_result, f"{failure.error}; the next attempt looks for the message before sending again")
         message_ts = str(posted.get("ts") or _mapping(posted.get("message")).get("ts") or "").strip()
         return SlackMutationResult(
             status="succeeded",
             result_json={**safe_result, "message_ts": message_ts, "already_sent": False},
         )
 
-    def _precheck_oldest(self, mutation: Mapping[str, Any]) -> str:
-        approved_at = mutation.get("approved_at")
+    def _precheck_oldest(self, mutation: Mapping[str, Any], attempt: _SendAttempt) -> str:
+        # A request approved again was approved after its earlier post.
+        approved_at = attempt.unconfirmed_since or mutation.get("approved_at")
         if not isinstance(approved_at, datetime) or approved_at <= _EPOCH:
             approved_at = mutation.get("created_at")
         if not isinstance(approved_at, datetime) or approved_at <= _EPOCH:
@@ -433,13 +459,15 @@ class SlackMutationExecutor:
         client_msg_id: str,
         text: str,
         oldest: str,
+        must_be_complete: bool,
     ) -> dict[str, Any] | None:
         """The message this mutation already posted, if any attempt before us did.
 
         The warehouse is asked first (free, and the sync lands a DM within
         minutes), then Slack itself, because the attempt that timed out may have
         landed seconds ago. A pre-check that cannot run raises: posting without
-        it is exactly the duplicate this exists to prevent.
+        it is exactly the duplicate this exists to prevent. So does one that must
+        be complete, because an earlier post went unanswered, and read only part.
         """
         stored = self._warehouse.find_slack_message_by_client_msg_id(
             account=account, team_id=session.team_id, conversation_id=conversation_id, client_msg_id=client_msg_id
@@ -473,7 +501,41 @@ class SlackMutationExecutor:
                 and _comparable_text(str(message.get("text") or "")) == wanted
             ):
                 return {"message_ts": str(message.get("ts")), "matched_by": "text"}
+        if must_be_complete and response.get("has_more"):
+            raise _PrecheckUnavailable(
+                _terminal({}, f"Slack {method} holds more messages than one look reads, and the first did not have it")
+            )
         return None
+
+
+#: result_json key: when a post was made whose answer never came.
+_UNCONFIRMED_SINCE = "post_unconfirmed_since"
+#: Slack error codes that do not say whether the call was acted on.
+_UNCERTAIN_ERRORS = {"fatal_error", "internal_error", "request_timeout", "service_unavailable", "http_408"}
+_SLACK_ERROR_CODE = re.compile(r"^[a-z0-9_]+$")
+
+
+def _may_have_posted(response: Mapping[str, Any]) -> bool:
+    """Whether a failed chat.postMessage may still have posted the message."""
+    code = str(response.get("error") or "")
+    # What is not a code is the transport's own words: a timeout, a dropped connection.
+    return not _SLACK_ERROR_CODE.fullmatch(code) or code in _UNCERTAIN_ERRORS or code.startswith("http_5")
+
+
+def _unconfirmed_since(mutation: Mapping[str, Any]) -> datetime | None:
+    value = _mapping(mutation.get("result_json")).get(_UNCONFIRMED_SINCE)
+    return datetime.fromisoformat(value) if value else None
+
+
+def _unconfirmed(result: SlackMutationResult, since: datetime) -> SlackMutationResult:
+    """A failure while an earlier post may be in Slack: it never reads as "not sent"."""
+    now_what = "" if result.status == "failed_retryable" else " Check Slack before proposing it again."
+    return SlackMutationResult(
+        status=result.status,
+        result_json={**result.result_json, _UNCONFIRMED_SINCE: since.isoformat()},
+        error=f"This may have been sent, and PDW could not confirm it: {result.error}{now_what}",
+        outcome_unknown=True,
+    )
 
 
 def _mapping(value: Any) -> dict[str, Any]:

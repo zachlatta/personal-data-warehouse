@@ -52,6 +52,8 @@ class DriveMutationResult:
     status: str
     result_json: dict
     error: str = ""
+    #: The write may have happened: a person must look (UPSTREAM_MUTATION_OUTCOME_UNKNOWN).
+    outcome_unknown: bool = False
 
 
 def staging_client(settings: Settings):
@@ -157,6 +159,7 @@ class GoogleDriveMutationExecutor:
     def execute(self, mutation):
         writing = False
         result = dict(mutation.get("result_json") or {})
+        result.pop("outcome", None)  # an earlier try's, not this one's
         try:
             op = mutation["operation"]
             if op not in GOOGLE_DRIVE_OPERATIONS:
@@ -238,7 +241,10 @@ class GoogleDriveMutationExecutor:
             return DriveMutationResult("succeeded", dict(result or {}))
         except WriteOutcomeUnknown:
             return DriveMutationResult(
-                "failed_terminal", result, "Drive may have applied the change; check Drive before proposing again"
+                "failed_terminal",
+                result,
+                "Drive may have applied the change; check Drive before proposing again",
+                outcome_unknown=True,
             )
         except Exception as exc:
             if not writing:

@@ -497,6 +497,7 @@ def test_drive_item_not_found_after_a_lost_reply_ends_for_a_person(monkeypatch, 
     assert len(writes.calls) == 1
     assert result.status == "failed_terminal"
     assert "may have applied" in result.error
+    assert result.outcome_unknown
 
 
 def test_folder_found_after_a_lost_reply_is_still_shared(monkeypatch):
@@ -547,3 +548,4 @@ def test_drive_sharing_reaches_a_real_server_once_when_it_hangs_up(monkeypatch):
     assert len(server.writes) == 1
     assert result.status == "failed_terminal"
     assert "may have applied" in result.error
+    assert result.outcome_unknown

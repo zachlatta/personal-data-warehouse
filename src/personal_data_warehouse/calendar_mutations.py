@@ -33,6 +33,8 @@ class CalendarMutationResult:
     status: str
     result_json: dict[str, Any]
     error: str = ""
+    #: The write may have happened: a person must look (UPSTREAM_MUTATION_OUTCOME_UNKNOWN).
+    outcome_unknown: bool = False
 
 
 class CalendarMutationExecutor:
@@ -136,6 +138,7 @@ class CalendarMutationExecutor:
                 status="failed_terminal",
                 result_json={"calendar_id": calendar_id, "event_id": body.get("id", "")},
                 error=unknown_outcome_error("calendar event", exc, sent=_emails_guests(send_updates, event)),
+                outcome_unknown=True,
             )
         return CalendarMutationResult(
             status="succeeded",
@@ -197,6 +200,7 @@ class CalendarMutationExecutor:
                     error=unknown_outcome_error(
                         "calendar update", exc, sent=_emails_guests(send_updates, live, patch)
                     ),
+                    outcome_unknown=True,
                 )
         return CalendarMutationResult(
             status="succeeded",
@@ -250,6 +254,7 @@ class CalendarMutationExecutor:
                     status="failed_terminal",
                     result_json={"calendar_id": calendar_id, "event_id": event_id},
                     error=unknown_outcome_error("cancellation", exc, sent=_emails_guests(send_updates, live)),
+                    outcome_unknown=True,
                 )
         return CalendarMutationResult(
             status="succeeded",

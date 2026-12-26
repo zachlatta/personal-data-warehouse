@@ -21,15 +21,20 @@ const OutcomeUnknownAfter = 15 * time.Minute
 
 // StatusOutcomeUnknown is what the review shows. It is never stored: the row
 // is executing until it is closed, then failed_terminal with
-// result_json.outcome "unknown", which a worker also writes when a send raised.
+// result_json.outcome "unknown". A worker writes that mark too, on whatever a
+// write whose answer it lost ends as.
 const StatusOutcomeUnknown = "outcome_unknown"
 
 const (
 	// staleClaimSQL picks claims with no outcome from a mutation alias "mutation".
 	staleClaimSQL = `mutation.status = 'executing' AND mutation.claimed_at > 'epoch'::timestamptz
 		AND mutation.claimed_at < now() - interval '15 minutes'`
-	settledUnknownSQL = `mutation.status = 'failed_terminal' AND mutation.result_json->>'outcome' = 'unknown'`
+	// unknownOutcomeSQL picks the ones a worker or a reviewer recorded as unknown.
+	unknownOutcomeSQL = `mutation.status IN ('failed_terminal', 'failed_retryable', 'blocked_missing_credentials')
+		AND mutation.result_json->>'outcome' = 'unknown'`
 )
+
+var failedStatuses = map[string]bool{"failed_terminal": true, "failed_retryable": true, "blocked_missing_credentials": true}
 
 const closedUnknownError = "The outcome is unknown: the worker stopped without saying what happened, so this may have been sent or applied. " +
 	"PDW will not try again. Check the account before proposing it again."
@@ -37,7 +42,7 @@ const closedUnknownError = "The outcome is unknown: the worker stopped without s
 // shownStatus is the mutation's status as the review shows it.
 func (m Mutation) shownStatus(now time.Time) string {
 	stale := m.Status == "executing" && m.ClaimedAt.Unix() > 0 && now.Sub(m.ClaimedAt) > OutcomeUnknownAfter
-	if stale || (m.Status == "failed_terminal" && stringFromAny(m.Result["outcome"]) == "unknown") {
+	if stale || (failedStatuses[m.Status] && stringFromAny(m.Result["outcome"]) == "unknown") {
 		return StatusOutcomeUnknown
 	}
 	return m.Status
@@ -45,7 +50,7 @@ func (m Mutation) shownStatus(now time.Time) string {
 
 // shownStatus is the request's status as the review shows it.
 func (r Request) shownStatus() string {
-	if (r.Status == "executing" && r.StaleClaimCount > 0) || (r.Status == "failed_terminal" && r.SettledUnknownCount > 0) {
+	if (r.Status == "executing" && r.StaleClaimCount > 0) || (failedStatuses[r.Status] && r.UnknownOutcomeCount > 0) {
 		return StatusOutcomeUnknown
 	}
 	return r.Status

@@ -5,10 +5,10 @@ lock and one ``upstream_mutations`` row. Each step a worker can take mirrors
 ``process_upstream_mutation_batch``: reclaim a stale ``executing`` row, claim
 a claimable row, write upstream, record the result, release the lock. A row of
 a kind claimed in batches first waits for the rows ahead of it. The write can
-raise before or after it happened, the outcome can fail to be stored, and a
-worker can die or lose its lock at any point (its connection drops, or it hangs
-past ``UPSTREAM_MUTATION_RECLAIM_AFTER_SECONDS``) and still finish what it
-started. A reviewer can close a claim whose worker is gone or slow.
+raise before or after it happened or lose its answer, the outcome can fail to be
+stored, and a worker can die or lose its lock at any point (its connection drops,
+or it hangs past ``UPSTREAM_MUTATION_RECLAIM_AFTER_SECONDS``) and still finish
+what it started. A reviewer can close a claim whose worker is gone or slow.
 
 Breadth-first search visits every reachable state and checks these invariants:
 
@@ -68,6 +68,8 @@ class Design:
     """Claimed ahead of their turn, so a row can be claimed and not begun."""
     raised_send: str = "outcome_unknown"
     """What a send that raised is recorded as."""
+    lost_answer: str = "outcome_unknown"
+    """What a send whose executor reports a lost answer is recorded as."""
     late_failure_reopens: bool = False
     """Whether a failure may overwrite a row that is no longer executing."""
 
@@ -201,6 +203,8 @@ def _successors(design: Design, row: tuple[str, str], state: State):
                 )
         if me.phase == "wrote":
             yield f"{name} records success", then("locked", status="succeeded")
+            lost = design.lost_answer if is_send else "failed_retryable"
+            yield f"{name}'s executor reports a lost answer", then("locked", _failed(design, state, lost))
             yield f"{name} raises after writing", then("locked", _failed(design, state, raised))
             yield f"{name} cannot store the outcome", then("locked")
         if me.has_lock and me.phase in {"queued", "claimed", "wrote"}:

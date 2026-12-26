@@ -468,6 +468,7 @@ def test_contact_not_found_after_a_lost_reply_ends_for_a_person(monkeypatch, los
     assert len(writes.calls) == 1
     assert result.status == "failed_terminal"
     assert "may have applied" in result.error
+    assert result.outcome_unknown
 
 
 def test_each_contact_of_a_batch_carries_its_own_marker() -> None:

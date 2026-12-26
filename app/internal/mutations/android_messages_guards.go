@@ -639,7 +639,7 @@ func checkRecipientHourlyRateCap(ctx context.Context, tx *sql.Tx, currentRequest
 			  AND GREATEST(approved_at, claimed_at) >= $3
 			  AND id <> $4
 			  -- A text that may have been sent counts as one, closed or not.
-			  AND (status IN ('executing', 'succeeded', 'observed') OR (`+settledUnknownSQL+`))
+			  AND (status IN ('executing', 'succeeded', 'observed') OR (`+unknownOutcomeSQL+`))
 			  AND (payload_json->>'recipient' = $5
 			       OR (jsonb_typeof(payload_json->'recipients') = 'array' AND payload_json->'recipients' ? $5))
 		`, AndroidMessagesSendMessageOperation, ApprovalTokenActorPrefix, targetTime.Add(-time.Hour), excludeMutationID, recipient).Scan(&recent)
@@ -655,7 +655,7 @@ func checkRecipientHourlyRateCap(ctx context.Context, tx *sql.Tx, currentRequest
 			  AND GREATEST(approved_at, claimed_at, not_before) > $3
 			  AND GREATEST(approved_at, claimed_at, not_before) < $4
 			  AND request_id <> $5
-			  AND (status NOT IN ('pending_review', 'rejected', 'withdrawn', 'cancelled', 'failed_terminal') OR (`+settledUnknownSQL+`))
+			  AND (status NOT IN ('pending_review', 'rejected', 'withdrawn', 'cancelled', 'failed_terminal') OR (`+unknownOutcomeSQL+`))
 			  AND (payload_json->>'recipient' = $6
 			       OR (jsonb_typeof(payload_json->'recipients') = 'array' AND payload_json->'recipients' ? $6))
 		`, AndroidMessagesSendMessageOperation, ApprovalTokenActorPrefix, targetTime.Add(-time.Hour), targetTime.Add(time.Hour), currentRequestID, recipient).Scan(&recent)

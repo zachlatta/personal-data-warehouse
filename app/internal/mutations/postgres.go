@@ -426,7 +426,7 @@ func (s *PostgresStore) ListRequests(ctx context.Context, filter RequestFilter) 
 		       count(mutation.id)::bigint AS mutation_count,
 		       count(mutation.id) FILTER (WHERE mutation.status = 'pending_review')::bigint AS pending_mutation_count,
 		       count(mutation.id) FILTER (WHERE `+staleClaimSQL+`)::bigint AS stale_claim_count,
-		       count(mutation.id) FILTER (WHERE `+settledUnknownSQL+`)::bigint AS settled_unknown_count,
+		       count(mutation.id) FILTER (WHERE `+unknownOutcomeSQL+`)::bigint AS unknown_outcome_count,
 		       -- The policy decision is a badge on the list, so it rides apart
 		       -- from the context it is stored in.
 		       request.context_json->'policy' AS policy_json
@@ -897,7 +897,7 @@ func (s *PostgresStore) getRequest(ctx context.Context, id string) (Request, err
 		       count(mutation.id)::bigint AS mutation_count,
 		       count(mutation.id) FILTER (WHERE mutation.status = 'pending_review')::bigint AS pending_mutation_count,
 		       count(mutation.id) FILTER (WHERE `+staleClaimSQL+`)::bigint AS stale_claim_count,
-		       count(mutation.id) FILTER (WHERE `+settledUnknownSQL+`)::bigint AS settled_unknown_count,
+		       count(mutation.id) FILTER (WHERE `+unknownOutcomeSQL+`)::bigint AS unknown_outcome_count,
 		       -- The policy decision is a badge on the list, so it rides apart
 		       -- from the context it is stored in.
 		       request.context_json->'policy' AS policy_json
@@ -1215,7 +1215,7 @@ type scanner interface {
 func scanRequest(row scanner) (Request, error) {
 	var request Request
 	var contextJSON, resultJSON []byte
-	var mutationCount, pendingMutationCount, staleClaimCount, settledUnknownCount int64
+	var mutationCount, pendingMutationCount, staleClaimCount, unknownOutcomeCount int64
 	var policyJSON []byte
 	err := row.Scan(
 		&request.ID,
@@ -1245,7 +1245,7 @@ func scanRequest(row scanner) (Request, error) {
 		&mutationCount,
 		&pendingMutationCount,
 		&staleClaimCount,
-		&settledUnknownCount,
+		&unknownOutcomeCount,
 		&policyJSON,
 	)
 	if err != nil {
@@ -1259,7 +1259,7 @@ func scanRequest(row scanner) (Request, error) {
 	request.MutationCount = int(mutationCount)
 	request.PendingMutationCount = int(pendingMutationCount)
 	request.StaleClaimCount = int(staleClaimCount)
-	request.SettledUnknownCount = int(settledUnknownCount)
+	request.UnknownOutcomeCount = int(unknownOutcomeCount)
 	return request, nil
 }
 

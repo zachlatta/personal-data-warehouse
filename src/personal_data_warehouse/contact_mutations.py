@@ -25,6 +25,8 @@ class ContactMutationResult:
     status: str
     result_json: dict[str, Any]
     error: str = ""
+    #: The write may have happened: a person must look (UPSTREAM_MUTATION_OUTCOME_UNKNOWN).
+    outcome_unknown: bool = False
 
 
 class GoogleContactMutationExecutor:
@@ -73,6 +75,7 @@ class GoogleContactMutationExecutor:
                 status="failed_terminal",
                 result_json={"operation_results": operation_results},
                 error=unknown_outcome_error("new contact", exc),
+                outcome_unknown=True,
             )
         except Exception as exc:
             return ContactMutationResult(

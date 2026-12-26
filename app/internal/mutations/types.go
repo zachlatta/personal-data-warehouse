@@ -302,9 +302,9 @@ type Request struct {
 	PendingMutationCount int
 	// StaleClaimCount is how many mutations a reviewer may close now because
 	// their worker never said what happened (close_unknown.go), and
-	// SettledUnknownCount how many ended that way.
+	// UnknownOutcomeCount how many are recorded as may have happened.
 	StaleClaimCount     int
-	SettledUnknownCount int
+	UnknownOutcomeCount int
 	// Mutations is the page GetRequest was asked for, in request order.
 	Mutations []Mutation
 	// NotBefore is the earliest any mutation may run, NotAfter the latest

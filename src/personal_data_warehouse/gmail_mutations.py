@@ -40,6 +40,8 @@ class GmailMutationResult:
     status: str
     result_json: dict[str, Any]
     error: str = ""
+    #: The write may have happened: a person must look (UPSTREAM_MUTATION_OUTCOME_UNKNOWN).
+    outcome_unknown: bool = False
 
 
 class GmailMutationExecutor:
@@ -365,6 +367,7 @@ class GmailMutationExecutor:
                 status="failed_terminal",
                 result_json={"delivery_mode": delivery_mode},
                 error=unknown_outcome_error("email" if sent else "draft", exc, sent=sent),
+                outcome_unknown=True,
             )
         except Exception as exc:
             return GmailMutationResult(

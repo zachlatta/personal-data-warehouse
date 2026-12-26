@@ -1030,6 +1030,7 @@ def test_email_not_found_after_a_lost_reply_ends_for_a_person(monkeypatch, mode,
     assert len(writes.calls) == 1
     assert result.status == "failed_terminal"
     assert words in result.error
+    assert result.outcome_unknown
 
 
 @pytest.mark.parametrize("mode", ["send", "draft"])

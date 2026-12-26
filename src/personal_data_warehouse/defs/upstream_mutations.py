@@ -645,6 +645,8 @@ class _MutationPass:
     def _record(self, mutation: dict, result) -> str:
         """Store an executor's result."""
         status = result.status if result.status in _OUTCOMES else "failed_terminal"
+        # An executor that lost the answer to its own write says so.
+        outcome_unknown = status != "succeeded" and getattr(result, "outcome_unknown", False)
 
         def write() -> None:
             if status == "succeeded":
@@ -658,13 +660,17 @@ class _MutationPass:
                     error=result.error,
                     result_json=result.result_json,
                     actor_id=self._claimed_by,
+                    outcome_unknown=outcome_unknown,
                 )
 
         return self._store(
-            mutation, status, write, unstorable=lambda exc: self._record_without_result(mutation, status, exc)
+            mutation,
+            status,
+            write,
+            unstorable=lambda exc: self._record_without_result(mutation, status, exc, outcome_unknown),
         )
 
-    def _record_without_result(self, mutation: dict, status: str, exc: Exception) -> str:
+    def _record_without_result(self, mutation: dict, status: str, exc: Exception, outcome_unknown: bool) -> str:
         """Store the outcome when the database refuses the executor's own words for it."""
         refused = f"PDW could not store the full result ({type(exc).__name__})."
         if status == "succeeded":
@@ -675,7 +681,7 @@ class _MutationPass:
                     str(mutation["id"]), result_json={"result_not_stored": refused}, actor_id=self._claimed_by
                 ),
             )
-        if status != "failed_terminal" and not is_claimed_in_batches(*_kind(mutation)):
+        if outcome_unknown or (status != "failed_terminal" and not is_claimed_in_batches(*_kind(mutation))):
             # The lost result may name what was already made, and a retry would make it again.
             return self._record_unknown(mutation, type(exc).__name__)
         return self._record_failure(mutation, status, refused)

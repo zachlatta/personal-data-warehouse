@@ -488,6 +488,7 @@ def test_event_not_found_after_a_lost_reply_ends_for_a_person(
     assert len(writes.calls) == 1
     assert result.status == "failed_terminal"
     assert words in result.error
+    assert result.outcome_unknown
 
 
 def test_event_id_is_the_mutations_own() -> None:
@@ -549,6 +550,7 @@ def test_guest_update_not_seen_after_a_lost_reply_ends_for_a_person(monkeypatch,
     assert len(writes.calls) == 1
     assert result.status == "failed_terminal"
     assert "may have been sent" in result.error
+    assert result.outcome_unknown
 
 
 @pytest.mark.parametrize("gone", [http_error(404), http_error(410), {**BEFORE, "status": "cancelled"}])
@@ -564,6 +566,7 @@ def test_guest_cancellation_is_never_repeated(monkeypatch, loss, gone) -> None:
     result = run_until_settled(_executor(service), mutation)
     assert (len(writes.calls), result.status) == (1, "failed_terminal")
     assert "may have been sent" in result.error
+    assert result.outcome_unknown
 
 
 CALENDAR_WRITES = [
@@ -591,6 +594,7 @@ def test_calendar_write_reaches_a_real_server_once_when_it_hangs_up(monkeypatch,
     assert len(server.writes) == 1
     assert result.status == "failed_terminal"
     assert "may have been sent" in result.error
+    assert result.outcome_unknown
 
 
 def test_quiet_calendar_update_still_retries(monkeypatch) -> None:

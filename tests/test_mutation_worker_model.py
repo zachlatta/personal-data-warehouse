@@ -69,6 +69,14 @@ def test_the_model_finds_a_send_that_raised_after_going_out_being_called_failed(
     assert {violation.row for violation in violations} == set(NON_RECLAIMABLE_SEND_OPERATIONS)
 
 
+def test_the_model_finds_a_lost_answer_being_called_failed() -> None:
+    violations = model.check(replace(model.current_design(), lost_answer="failed"))
+
+    assert {violation.invariant for violation in violations} == {"no_false_failure"}
+    assert {violation.row for violation in violations} == set(NON_RECLAIMABLE_SEND_OPERATIONS)
+    assert all(violation.trace[-1].endswith("reports a lost answer") for violation in violations)
+
+
 def test_the_model_finds_a_closed_row_running_again_when_a_late_failure_overwrites_it() -> None:
     violations = model.check(replace(model.current_design(), late_failure_reopens=True))
 

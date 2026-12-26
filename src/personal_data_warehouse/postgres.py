@@ -13112,7 +13112,10 @@ class PostgresWarehouse:
                 f"""
                 UPDATE @upstream_mutations
                    SET status = 'failed_terminal', updated_at = %s,
-                       error = 'the approval expired at ' || to_char(not_after AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') || ' UTC before this ran; propose it again if it is still wanted'
+                       error = CASE WHEN result_json->>'outcome' = 'unknown'
+                           THEN 'This may have been sent or applied by an earlier try, and the approval expired before PDW could confirm it. Check the account before proposing it again.'
+                           ELSE 'the approval expired at ' || to_char(not_after AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') || ' UTC before this ran; propose it again if it is still wanted'
+                       END
                  WHERE status = ANY(%s)
                    {provider_filter}
                    AND not_after > '1970-01-01 00:00:00+00'::timestamptz AND not_after < %s

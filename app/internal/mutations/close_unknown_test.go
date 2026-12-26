@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,9 @@ func TestAClaimOlderThanFifteenMinutesReadsAsUnknown(t *testing.T) {
 		"no claim time":    {Mutation{Status: "executing", ClaimedAt: time.Unix(0, 0)}, "executing"},
 		"done long ago":    {Mutation{Status: "succeeded", ClaimedAt: now.Add(-time.Hour)}, "succeeded"},
 		"ended unknown":    {Mutation{Status: "failed_terminal", Result: map[string]any{"outcome": "unknown"}}, StatusOutcomeUnknown},
+		"retried unknown":  {Mutation{Status: "failed_retryable", Result: map[string]any{"outcome": "unknown"}}, StatusOutcomeUnknown},
+		"blocked unknown":  {Mutation{Status: "blocked_missing_credentials", Result: map[string]any{"outcome": "unknown"}}, StatusOutcomeUnknown},
+		"then succeeded":   {Mutation{Status: "succeeded", Result: map[string]any{"outcome": "unknown"}}, "succeeded"},
 		"certainly failed": {Mutation{Status: "failed_terminal"}, "failed_terminal"},
 	} {
 		if got := c.mutation.shownStatus(now); got != c.want {
@@ -136,5 +140,38 @@ func TestOnlyAReviewerClosesAnUnknownOutcomeAndClosingRunsNothing(t *testing.T) 
 	}
 	if code, _ := closeOver(t, f.service, id, &reviewer); code != http.StatusConflict {
 		t.Fatalf("closing twice: %d", code)
+	}
+}
+
+// tests/test_lost_answers.py runs every Google and Slack executor against a
+// service whose answer is lost, then this reads what the review shows for each.
+func TestLostAnswersReadAsUnknown(t *testing.T) {
+	url := os.Getenv("PDW_LOST_ANSWERS_TEST_URL")
+	if url == "" {
+		t.Skip("PDW_LOST_ANSWERS_TEST_URL is not set; tests/test_lost_answers.py runs this")
+	}
+	store, err := NewPostgresStore(url, 30*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	service := NewService(store, Config{})
+	requests, err := store.ListRequests(context.Background(), RequestFilter{})
+	if err != nil || len(requests) == 0 {
+		t.Fatalf("%d requests, %v", len(requests), err)
+	}
+	for _, listed := range requests {
+		request, err := store.GetRequest(context.Background(), listed.ID, AllMutations)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shown := service.RequestJSON(request, true)
+		mutation := shown["mutations"].([]map[string]any)[0]
+		if inList := service.RequestJSON(listed, false)["status"]; inList != StatusOutcomeUnknown || shown["status"] != StatusOutcomeUnknown || mutation["status"] != StatusOutcomeUnknown {
+			t.Errorf("%s reads %v in the list, %v on its page and %v on its card", request.Title, inList, shown["status"], mutation["status"])
+		}
+		if text := mutation["error"].(string); !strings.Contains(text, "may have") {
+			t.Errorf("%s says %q", request.Title, text)
+		}
 	}
 }
