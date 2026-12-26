@@ -247,7 +247,13 @@ when its distinct rows reach GitHub's `total_count` and no search came back with
 `incomplete_results`.** Otherwise it is read again in the other sort order and split, at most
 `MAX_WINDOW_READS` reads, and then counted in `backfill_short_windows` and
 `backfill_missing_items`: the stream reads `partial`, and `marts_ops.pipeline_health` shows the
-`github` row at `attention` with the shortfall in `last_error`, until the next walk ends. The
+`github` row at `attention` with the shortfall in `last_error`, until the next walk ends.
+**One second of commits over the cap is compared by held rows.** It can be neither split nor
+listed whole, so `total_count` is compared with the commits PDW holds for that second after the
+write: the same login, public rows only unless the credential is the one configured token. Held
+rows can include commits GitHub no longer shows, so the state row's text says the window was
+compared this way (`backfill_held_windows`), also when nothing is missing. No other window, and
+no issue or PR stream, uses this rule. The
 incremental search holds to the same count: a short read shows the same way
 (`incremental_short_reads`, `incremental_missing_items`) and does not move the watermark, so the
 next run reads the same stretch again and a complete read clears it. After

@@ -22,12 +22,15 @@ One run, in order, under a shared request/time budget:
    come back thin. A window is done when it holds as many distinct rows as
    GitHub counted and no search timed out; otherwise it is read again and
    split, a limited number of times, and then recorded as short, which keeps
-   the stream ``partial`` on ``/pipelines``. The cursor is persisted after
-   every window, so a run cut short resumes where it stopped; it ends at the
-   floor (GitHub's launch). Commits are walked again ``HISTORY_REPEAT`` after
-   the last walk ended, for copies of repositories published with old dates;
-   until the new walk ends, the last one's result (complete, or short by so
-   many) stands. Raising a stream's ``walk_version`` walks it again at once.
+   the stream ``partial`` on ``/pipelines``. One second of commits over the
+   cap can be neither split nor listed whole, so that window alone is held
+   against the rows PDW has for that second, and the state row says so. The
+   cursor is persisted after every window, so a run cut short resumes where
+   it stopped; it ends at the floor (GitHub's launch). Commits are walked
+   again ``HISTORY_REPEAT`` after the last walk ended, for copies of
+   repositories published with old dates; until the new walk ends, the last
+   one's result (complete, or short by so many) stands. Raising a stream's
+   ``walk_version`` walks it again at once.
 5. **Threads**: every archived issue whose comment walk is unread, or older
    than the issue's ``updated_at``, has its comments (and, for a PR, its
    reviews and review comments) read, by anyone. That is what puts other
@@ -78,6 +81,8 @@ INITIAL_SPAN = timedelta(days=90)
 #: GitHub's dates have no finer grain, so no window can.
 MIN_SPAN = timedelta(seconds=1)
 MAX_SPAN = timedelta(days=4 * 365)
+#: The stored column behind each date a commit walk can go by.
+COMMIT_DATE_COLUMNS = {"author-date": "authored_at", "committer-date": "committed_at"}
 #: A window this thin doubles the next one.
 THIN_WINDOW = 300
 #: Reads of one stretch of history before its shortfall is recorded instead.
@@ -253,6 +258,8 @@ class GitHubSyncRunner:
                 "backfill_missing_items": 0,
                 "backfill_walk_short_windows": 0,
                 "backfill_walk_missing_items": 0,
+                "backfill_held_windows": 0,
+                "backfill_walk_held_windows": 0,
                 "incremental_watermark_at": EPOCH,
                 "incremental_short_reads": 0,
                 "incremental_missing_items": 0,
@@ -267,8 +274,12 @@ class GitHubSyncRunner:
         now = self._now()
         if status == STATUS_OK:
             row["last_success_at"] = now
-            if shortfall := self._shortfall(stream, row):
-                status, error = STATUS_PARTIAL, shortfall
+            shortfall, compared = self._shortfall(stream, row), self._held_note(stream, row)
+            if shortfall:
+                status = STATUS_PARTIAL
+            # On a row that is ok this is a remark: only an alarm status
+            # brings `error` to /pipelines.
+            error = "; ".join(filter(None, (shortfall, compared)))
         row["status"] = status
         row["error"] = error
         row["updated_at"] = now
@@ -297,6 +308,19 @@ class GitHubSyncRunner:
                 f"{missing} rows missing"
             )
         return "; ".join(parts)
+
+    @staticmethod
+    def _held_note(stream: str, row: Mapping[str, Any]) -> str:
+        """Which windows were compared by the rows PDW holds; empty when none was."""
+        windows = int(row.get("backfill_held_windows") or 0)
+        if not windows and (row.get("backfill_completed_at") or EPOCH) <= EPOCH:
+            windows = int(row.get("backfill_walk_held_windows") or 0)
+        if not windows:
+            return ""
+        return (
+            f"{stream} history: {windows} one-second window{'' if windows == 1 else 's'} over GitHub's search cap "
+            "compared by the rows PDW holds, which can include commits GitHub no longer shows"
+        )
 
     def _mark_scope(self, scope: str, status: str, error: str) -> None:
         # Not the recent sweep's row: it is saved only when a sweep is due, so
@@ -425,6 +449,7 @@ class GitHubSyncRunner:
                 backfill_window_reads=0,
                 backfill_walk_short_windows=0,
                 backfill_walk_missing_items=0,
+                backfill_walk_held_windows=0,
             )
         span = timedelta(seconds=int(row.get("backfill_span_seconds") or 0)) or INITIAL_SPAN
         base_query = stream.render(self._account)
@@ -455,7 +480,13 @@ class GitHubSyncRunner:
                 page += 1
             found |= self._store(stream, items)
             reads += 1
-            missing = max(total - len(found), 0)
+            have = len(found)
+            by_held = stream.kind == "commits" and iso(start) == iso(end) and total > SEARCH_RESULT_CAP
+            if by_held:
+                # No search can list this window whole; earlier ones may have
+                # brought the rest, so count what is stored, this read included.
+                have = self._held_commits(client, stream, start)
+            missing = max(total - have, 0)
             short = incomplete or missing > 0
             if short and reads < MAX_WINDOW_READS:
                 # GitHub does not order equal dates, so they can move between
@@ -468,8 +499,8 @@ class GitHubSyncRunner:
                 continue
             if short:
                 self._log.warning(
-                    "GitHub %s window %s..%s is short: %d of %d results after %d reads%s",
-                    key, iso(start), iso(end), len(found), total, reads, ", search timed out" if incomplete else "",
+                    "GitHub %s window %s..%s is short: %d of %d rows after %d reads%s",
+                    key, iso(start), iso(end), have, total, reads, ", search timed out" if incomplete else "",
                 )
             seen = len(found)
             reads, found, limit = 0, set(), SEARCH_RESULT_CAP
@@ -479,11 +510,13 @@ class GitHubSyncRunner:
             done = cursor <= floor
             short_windows = int(row.get("backfill_walk_short_windows") or 0) + int(short)
             missing_items = int(row.get("backfill_walk_missing_items") or 0) + missing
+            held_windows = int(row.get("backfill_walk_held_windows") or 0) + int(by_held)
             # Only a finished walk replaces what the last one reported.
             finished = {
                 "backfill_completed_at": self._now(),
                 "backfill_short_windows": short_windows,
                 "backfill_missing_items": missing_items,
+                "backfill_held_windows": held_windows,
             }
             self._save(
                 stream.name,
@@ -493,6 +526,7 @@ class GitHubSyncRunner:
                 backfill_window_reads=0,
                 backfill_walk_short_windows=short_windows,
                 backfill_walk_missing_items=missing_items,
+                backfill_walk_held_windows=held_windows,
                 items_seen=int(row.get("items_seen") or 0) + seen,
                 **(finished if done else {}),
             )
@@ -520,6 +554,22 @@ class GitHubSyncRunner:
         if stream.kind == "commits":
             return parse_ts(((item.get("commit") or {}).get("committer") or {}).get("date"))
         return parse_ts(item.get("updated_at"))
+
+    def _held_commits(self, client: GitHubClient, stream: SearchStream, start: datetime) -> int:
+        """Commits PDW holds for the second at ``start`` that this credential's search could count."""
+        # The walk's edges carry fractions of a second; the query drops them.
+        second = start.replace(microsecond=0)
+        # Only a token sees private repositories, and a row does not say which
+        # token found it: with several, private rows are left out, which can
+        # only overstate what is missing.
+        sees_private = client.scope.startswith("token:") and len(self._clients) == 1
+        return self._wh.github_commits_held(
+            account=self._account,
+            date_column=COMMIT_DATE_COLUMNS[stream.created_qualifier],
+            start=second,
+            end=second + MIN_SPAN,
+            include_private=sees_private,
+        )
 
     def _store(self, stream: SearchStream, items: Sequence[Mapping[str, Any]]) -> set[tuple[Any, ...]]:
         """Upsert one read's rows; returns their distinct keys."""

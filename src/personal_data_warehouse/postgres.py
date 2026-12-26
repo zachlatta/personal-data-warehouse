@@ -5235,6 +5235,8 @@ INTEGER_COLUMNS = {
     "backfill_missing_items",
     "backfill_walk_short_windows",
     "backfill_walk_missing_items",
+    "backfill_held_windows",
+    "backfill_walk_held_windows",
     "incremental_short_reads",
     "incremental_missing_items",
     # ops.gmail_settings_sync_state: what the last snapshot held.
@@ -17354,6 +17356,21 @@ class PostgresWarehouse:
             (account, ids),
         )
         return {str(r[0]) for r in rows}
+
+    def github_commits_held(
+        self, *, account: str, date_column: str, start: datetime, end: datetime, include_private: bool
+    ) -> int:
+        """The account's own commits dated in ``[start, end)``; ``date_column`` is authored_at or committed_at."""
+        rows = self._query(
+            f"""
+            SELECT count(*) FROM @github_commits
+            WHERE account = %s AND lower(author_login) = lower(account)
+              AND {_identifier(date_column)} >= %s AND {_identifier(date_column)} < %s
+              AND (is_private = 0 OR %s)
+            """,
+            (account, start, end, include_private),
+        )
+        return int(rows[0][0])
 
     def github_threads_due(self, *, account: str, limit: int) -> list[dict[str, Any]]:
         """Issues whose comment thread is unread or older than the issue.
