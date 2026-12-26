@@ -63,7 +63,10 @@ func TestSyncSendsNothingOfAMomentWhoseTreeShowsASecret(t *testing.T) {
 	if len(client.asked) != 0 || summary.Withheld != 5 || summary.Uploaded != 0 || summary.Deleted != 0 {
 		t.Fatalf("asked = %v, summary = %+v", client.asked, summary)
 	}
-	if strings.Contains(logs.String(), "plum7") || strings.Contains(logs.String(), "482915") {
+	// Every line names a path under t.TempDir(), whose random number can itself
+	// contain the code. Only those folders' exact paths are taken out.
+	said := strings.NewReplacer(phone, "", mac, "").Replace(logs.String())
+	if strings.Contains(said, "plum7") || strings.Contains(said, "482915") {
 		t.Fatalf("the log repeats what the screen showed: %s", logs)
 	}
 	// Remembered: the next run asks about none of them.
