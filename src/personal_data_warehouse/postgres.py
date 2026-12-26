@@ -13019,18 +13019,6 @@ class PostgresWarehouse:
         # schema convergence path.
         self._ensure_search_views_if_possible()
 
-    def list_upstream_mutations_for_request(self, request_id: str) -> list[dict[str, Any]]:
-        self.ensure_upstream_mutation_tables()
-        return self._query_dicts(
-            """
-            SELECT *
-            FROM @upstream_mutations
-            WHERE request_id = %s
-            ORDER BY request_index ASC, created_at ASC, id ASC
-            """,
-            (request_id,),
-        )
-
     def get_upstream_mutation(self, mutation_id: str) -> dict[str, Any] | None:
         rows = self._query_dicts("SELECT * FROM @upstream_mutations WHERE id = %s", (mutation_id,))
         return rows[0] if rows else None
@@ -13367,12 +13355,13 @@ class PostgresWarehouse:
                     "closed_at": now.isoformat(),
                     "reason": reason,
                 }
+                marker = UPSTREAM_MUTATION_OUTCOME_UNKNOWN if closure["verdict"] == "outcome_unknown" else {}
                 rows = self._query_dicts(
                     """
                     UPDATE @upstream_mutations
                        SET status = 'failed_terminal',
                            error = %s,
-                           result_json = result_json || jsonb_build_object('reconciliation', %s::jsonb),
+                           result_json = result_json || %s::jsonb,
                            updated_at = %s
                      WHERE id = %s
                        AND request_id = %s
@@ -13384,7 +13373,7 @@ class PostgresWarehouse:
                     """,
                     (
                         str(closure["error"]),
-                        _jsonb_param(reconciliation),
+                        _jsonb_param({"reconciliation": reconciliation, **marker}),
                         now,
                         str(closure["mutation_id"]),
                         request_id,
@@ -14268,8 +14257,7 @@ class PostgresWarehouse:
             ORDER BY request.id
             """
         )
-        for row in rows:
-            self._refresh_upstream_mutation_request_status(str(row["id"]))
+        self._roll_up_upstream_mutation_requests({str(row["id"]) for row in rows})
         return len(rows)
 
     def _refresh_upstream_mutation_request_status(self, request_id: str) -> None:

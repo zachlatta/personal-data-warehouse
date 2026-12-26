@@ -220,6 +220,7 @@ def test_a_claim_that_never_wrote_is_superseded_or_not_applied_and_nothing_is_a_
         assert row["result_json"]["reconciliation"]["verdict"] == plan[mutation_id].verdict
         assert row["result_json"]["reconciliation"]["closed_by"] == "operator-test"
         assert row["result_json"]["reconciliation"]["reason"] == "worker died"
+        assert "outcome" not in row["result_json"], name  # it certainly did not apply
         assert row["claimed_by"] == GONE_WORKER  # the claim it closed stays on the row
         event = _mutation_events(warehouse, mutation_id)[-1]
         assert event["event_type"] == "stale_claim_closed"
@@ -252,6 +253,7 @@ def test_a_card_nobody_explains_that_changed_after_the_claim_is_an_unknown_outco
     row = _status(warehouse, ids["casey"])
     assert row["status"] == "failed_terminal"
     assert "outcome unknown, the evidence cannot settle whether it applied" in row["error"]
+    assert row["result_json"]["outcome"] == "unknown"  # what the review reads
     assert "needs human review" in row["error"]
 
 

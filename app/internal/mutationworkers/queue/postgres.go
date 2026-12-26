@@ -691,7 +691,7 @@ func (s *PostgresStore) Complete(ctx context.Context, mutationID string, resultJ
 	return tx.Commit()
 }
 
-// Fail implements Store. A row that ended stays ended: one a reviewer closed
+// Fail implements Store. A failed_terminal row stays so: one a reviewer closed
 // meanwhile would otherwise be queued again by a late failed_retryable.
 func (s *PostgresStore) Fail(ctx context.Context, mutationID string, status string, errorText string, resultJSON map[string]any, actorID string) error {
 	switch status {

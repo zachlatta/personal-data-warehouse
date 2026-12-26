@@ -1067,7 +1067,8 @@ A batch takes the worst verdict among its operations. The tool dry-runs by defau
 `failed_terminal`. It never writes `succeeded`, and never returns a row to the queue.
 `error` says which verdict applied. `result_json.reconciliation` holds the verdict, the
 evidence (card ids, the successor mutation and request, `observed_through`), and the
-operator and reason. Each close writes a `stale_claim_closed` mutation event, and the
+operator and reason; an `outcome_unknown` close also sets `result_json.outcome` `unknown`, so
+the review reads "outcome unknown". Each close writes a `stale_claim_closed` mutation event, and the
 request gets a `stale_claims_reconciled` event with per-verdict counts. The close is a
 compare-and-set on the exact claim (`status = 'executing'` plus the same `claimed_by`,
 `claimed_at` and `attempt_count`). A worker that recorded an outcome first keeps it, and

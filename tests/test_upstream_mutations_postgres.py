@@ -317,7 +317,7 @@ def test_complete_upstream_mutations_bulk_updates_rows_and_events(warehouse: Pos
 
     assert completed == 2
     assert _request_status(warehouse, request["id"]) == "succeeded"
-    for mutation in warehouse.list_upstream_mutations_for_request(request["id"]):
+    for mutation in map(warehouse.get_upstream_mutation, [row["id"] for row in claimed]):
         assert mutation["status"] == "succeeded"
         events = _mutation_events(warehouse, mutation["id"])
         assert events[-1]["event_type"] == "executed"
@@ -351,7 +351,7 @@ def test_observe_upstream_mutations_bulk_updates_rows_and_events(warehouse: Post
     )
 
     assert observed == 2
-    for mutation in warehouse.list_upstream_mutations_for_request(request["id"]):
+    for mutation in map(warehouse.get_upstream_mutation, [row["id"] for row in claimed]):
         assert mutation["status"] == "observed"
         events = _mutation_events(warehouse, mutation["id"])
         assert events[-1]["event_type"] == "observed"

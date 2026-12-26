@@ -219,9 +219,10 @@ on) or `permanent`. It does not change the
   it. An operator closes it from warehouse evidence as `failed_terminal`, with
   `result_json.reconciliation.verdict` `superseded`, `not_applied` or `outcome_unknown`
   (a person must check the address book before anything is proposed again).
-- **`result_json.outcome` `unknown`** on a `failed_terminal` row means it may have been sent or
-  applied: the worker raised, or stopped and Zach closed it. Check the account before
-  proposing it again.
+- **`result_json.outcome` `unknown`** on a failed row (the review reads `outcome_unknown`) means
+  it may have been sent or applied: its answer was lost, or its worker crashed or stopped. Check
+  the account before proposing it again, and leave a `failed_retryable` one alone: PDW still
+  tries it.
 - Do not retry one mutation across both surfaces{{if .CLI}} (CLI and MCP){{end}}; check the queue first.
 
 ## Record what you changed in a browser
