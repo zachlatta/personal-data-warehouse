@@ -14,6 +14,7 @@ import pytest
 
 from personal_data_warehouse.postgres import PostgresWarehouse
 from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.warehouse_source import warehouse_method_source
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -26,8 +27,7 @@ def test_python_declares_exactly_the_go_ddl() -> None:
     go = (ROOT / "app/internal/mutations/browser_changes.go").read_text()
     block = go.split("var browserChangeSchemaStatements = []string{", 1)[1]
     statements = [_normalize(s) for s in re.findall(r"`(.*?)`", block, re.S)]
-    python = (ROOT / "src/personal_data_warehouse/postgres.py").read_text()
-    method = python.split("def ensure_upstream_mutation_browser_change_table(self)", 1)[1].split("\n    def ", 1)[0]
+    method = warehouse_method_source("ensure_upstream_mutation_browser_change_table")
     declared = [_normalize(a or b) for a, b in re.findall(r'"""(.*?)"""|"(CREATE [^"]*)"', method, re.S)]
     assert len(statements) == 3
     assert [s for s in declared if s.startswith("CREATE")] == statements

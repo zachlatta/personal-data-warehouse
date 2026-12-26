@@ -50,6 +50,7 @@ from personal_data_warehouse.timeline import (
 )
 
 from tests import ci_parts
+from tests.warehouse_source import warehouse_method_source
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 AGENTS_MD = REPO_ROOT / "AGENTS.md"
@@ -579,8 +580,7 @@ def test_slack_dm_wakeup_exclusion_reads_the_schedulers_own_windows() -> None:
     runner_default = inspect.signature(slack_sync.SlackSyncRunner).parameters["freshness_cool_window"].default
     assert runner_default == slack_sync.SLACK_FRESHNESS_COOL_WINDOW
 
-    postgres_source = (REPO_ROOT / "src/personal_data_warehouse/postgres.py").read_text()
-    view = postgres_source.split("def _ensure_slack_conversation_health_view", 1)[1].split("\n    def ", 1)[0]
+    view = warehouse_method_source("_ensure_slack_conversation_health_view")
     for name in (
         "SLACK_IM_FRESHNESS_WINDOW",
         "SLACK_FRESHNESS_WARM_WINDOW",

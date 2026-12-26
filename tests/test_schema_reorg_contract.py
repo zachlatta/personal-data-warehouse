@@ -28,6 +28,7 @@ import pytest
 from dotenv import load_dotenv
 
 from tests.local_test_runtime import provisions_template
+from tests.warehouse_source import WAREHOUSE_SOURCE_FILES, warehouse_source
 from tests.conftest import cleanup_test_warehouse, make_test_schema, open_test_warehouse
 
 from personal_data_warehouse.postgres import POSTGRES_TABLES, PostgresWarehouse
@@ -661,7 +662,7 @@ def test_relation_markers_are_not_expanded_inside_literals_or_comments() -> None
 
 
 def test_no_runtime_legacy_migration_paths_remain() -> None:
-    postgres_py = (REPO_ROOT / "src/personal_data_warehouse/postgres.py").read_text()
+    source = warehouse_source()
     for banned in (
         "_migrate_legacy_table_if_present",
         "_migrate_legacy_named_table_if_present",
@@ -672,7 +673,7 @@ def test_no_runtime_legacy_migration_paths_remain() -> None:
         "_drop_legacy_view_if_present",
         "_ensure_ai_conversation_events_insert_trigger",
     ):
-        assert banned not in postgres_py, banned
+        assert banned not in source, banned
 
 
 def test_warehouse_sql_never_names_a_relation_bare() -> None:
@@ -718,7 +719,7 @@ def test_warehouse_sql_never_names_a_relation_bare() -> None:
     )
     offenders: list[str] = []
     for path in (
-        REPO_ROOT / "src/personal_data_warehouse/postgres.py",
+        *WAREHOUSE_SOURCE_FILES,
         REPO_ROOT / "src/personal_data_warehouse/timeline.py",
     ):
         tree = ast.parse(path.read_text())

@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.warehouse_source import warehouse_source
+
 ROOT = Path(__file__).resolve().parents[1]
 GO_POLICY_STORE = ROOT / "app/internal/mutations/policy_store.go"
 
@@ -24,9 +26,9 @@ def test_python_declares_the_same_policy_ddl_as_the_go_app() -> None:
     block = go.split("var mutationPolicySchemaStatements = []string{", 1)[1].split("\n}\n", 1)[0]
     statements = [_normalize(s) for s in re.findall(r"`(.*?)`", block, re.S)]
     assert len(statements) >= 4
-    python = _normalize((ROOT / "src/personal_data_warehouse/postgres.py").read_text())
+    python = _normalize(warehouse_source())
     for statement in statements:
-        assert statement in python, f"postgres.py is missing the Go DDL: {statement[:80]}"
+        assert statement in python, f"the warehouse source is missing the Go DDL: {statement[:80]}"
 
 
 def test_the_claim_time_hand_change_check_is_the_go_query() -> None:

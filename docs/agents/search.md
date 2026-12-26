@@ -808,7 +808,7 @@ guest saw as idle. Three plan faults, fixed in the functions themselves, and a c
   carries a 30-minute `dagster/max_runtime`.
   **Since 2026-11-23 both gauges read `attention` below a floor**, not only at zero
   (`SEARCH_CACHE_RESIDENCY_FLOOR` 0.20, `TIMELINE_HEAP_RESIDENCY_FLOOR` 0.10 in
-  `postgres.py`): on 2026-11-23 40% of real searches took over 2 s while `cache_residency`
+  `pipeline_health_views.py`): on 2026-11-23 40% of real searches took over 2 s while `cache_residency`
   read `ok` at 9.9% and the heap at 1.9%. The index floor is the low end of the
   2026-11-05..07 readings (0.21-0.51, real p90 3.4 s), and the cold-cache re-warm uses it.
 

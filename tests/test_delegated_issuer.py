@@ -15,6 +15,7 @@ import re
 import pytest
 
 from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.warehouse_source import warehouse_source
 
 from personal_data_warehouse.postgres import PostgresWarehouse
 
@@ -38,10 +39,10 @@ def _normalize(text: str) -> str:
 
 def test_the_go_and_python_ddl_declare_the_same_issuer_columns() -> None:
     go = _normalize((ROOT / "app/internal/accesstokens/postgres.go").read_text())
-    python = _normalize((ROOT / "src/personal_data_warehouse/postgres.py").read_text())
+    python = _normalize(warehouse_source())
     for column in sorted(ISSUER_COLUMNS):
         statement = next(s for s in re.findall(r"ALTER TABLE @app_access_tokens ADD COLUMN IF NOT EXISTS [^`\"]+", go) if f"EXISTS {column} " in s)
-        assert statement in python, f"postgres.py does not declare: {statement}"
+        assert statement in python, f"the warehouse source does not declare: {statement}"
     index = re.search(r"CREATE INDEX IF NOT EXISTS app_access_tokens_parent_idx [^`\"]+", go)
     assert index and index.group(0) in python
     go_mutations = _normalize(
@@ -50,7 +51,7 @@ def test_the_go_and_python_ddl_declare_the_same_issuer_columns() -> None:
     for table, column in (("mutation_policy_grants", "principal"), ("upstream_mutation_requests", "requested_by_principal")):
         statement = f"ALTER TABLE @{table} ADD COLUMN IF NOT EXISTS {column} text NOT NULL DEFAULT ''"
         assert statement in go_mutations, f"Go does not declare {statement}"
-        assert statement in python, f"postgres.py does not declare {statement}"
+        assert statement in python, f"the warehouse source does not declare {statement}"
 
 
 @pytest.mark.local_integration

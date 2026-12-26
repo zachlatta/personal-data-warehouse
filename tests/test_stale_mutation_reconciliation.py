@@ -26,6 +26,7 @@ from tests.test_upstream_mutations_postgres import (
     _seed_mutation_request,
     warehouse,  # noqa: F401 - the fixture
 )
+from tests.warehouse_source import warehouse_method_source
 
 from personal_data_warehouse import stale_mutation_reconciliation as reconcile
 from personal_data_warehouse.postgres import GOOGLE_CONTACTS_BATCH_MUTATION_OPERATION, PostgresWarehouse
@@ -550,8 +551,7 @@ def test_the_reconciler_cannot_reach_an_address_book():
 
 
 def test_the_close_never_writes_success():
-    source = Path(reconcile.__file__).parent.joinpath("postgres.py").read_text(encoding="utf-8")
-    body = source.split("def close_stale_executing_mutations", 1)[1].split("\n    def ", 1)[0]
+    body = warehouse_method_source("close_stale_executing_mutations")
     assert "SET status = 'failed_terminal'" in body
     assert "succeeded" not in body.replace("Never writes ``succeeded``", "")
     assert "AND status = 'executing'" in body and "AND attempt_count = %s" in body

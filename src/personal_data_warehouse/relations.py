@@ -248,3 +248,7 @@ def _validate_identifier(value: str) -> str:
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):
         raise ValueError(f"invalid SQL identifier: {value!r}")
     return value
+
+
+def _literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"

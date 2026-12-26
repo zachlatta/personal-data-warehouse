@@ -1,6 +1,8 @@
 import re
 from pathlib import Path
 
+from tests.warehouse_source import warehouse_method_source, warehouse_source
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ENTRYPOINT = REPO_ROOT / "docker/postgres-pgbackrest/entrypoint.sh"
@@ -232,10 +234,10 @@ def test_health_report_records_the_wal_backlog() -> None:
 def test_marts_view_escalates_on_a_growing_wal_backlog() -> None:
     """A backlog past a threshold is an outage in progress, not a curiosity."""
 
-    postgres = (REPO_ROOT / "src/personal_data_warehouse/postgres.py").read_text()
+    view = warehouse_method_source("_ensure_pipeline_health_mart_views")
 
-    assert "wal_ready_count" in postgres
-    assert "WAL_READY_ATTENTION" in postgres
+    assert "wal_ready_count" in view
+    assert "WAL_READY_ATTENTION" in view
 
 
 def test_new_health_column_is_migrated_onto_existing_tables() -> None:
@@ -328,7 +330,7 @@ def test_archiving_freshness_is_judged_against_the_snapshot_not_now() -> None:
     question, and the staleness rule above already answers it.
     """
 
-    postgres = (REPO_ROOT / "src/personal_data_warehouse/postgres.py").read_text()
+    postgres = warehouse_source()
 
     assert "last_archived_at < collected_at - interval '1 hour'" in postgres
     assert "last_archived_at < now() - interval '1 hour'" not in postgres

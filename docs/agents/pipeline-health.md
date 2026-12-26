@@ -15,6 +15,28 @@ measured**, in `src/personal_data_warehouse/pipeline_health.py`:
   (`data` payload / `support` dimension / `state` cursor), the column the pipeline stamps on
   write, and the column holding the row's real-world event time.
 
+The `marts_ops` views that judge those facts are in
+`src/personal_data_warehouse/pipeline_health_views.py`, with the thresholds only they use.
+`PostgresWarehouse` inherits its class, so `ensure_pipeline_health_tables` in `postgres.py`
+still creates the snapshot tables and then calls it for the views. A view whose method also
+creates tables, or waits for them, is still in `postgres.py`: `browser_change_health` and
+`source_upstream_health` (its SQL is in `source_sla.py`), and so is `mcp_connection_health`,
+which is written inside that ensure method. The module never imports `postgres.py`. Tests that
+read the warehouse's code as text read both files through `tests/warehouse_source.py`. To run
+the tests of these views:
+
+```bash
+uv run pytest tests/test_pipeline_health*.py tests/test_pgbackrest_image.py \
+  tests/test_collation_health.py tests/test_search_index.py tests/test_search_request_latency.py \
+  tests/test_search_benchmark_runner.py tests/test_answer_benchmark.py tests/test_agent_usage.py \
+  tests/test_screen_self_audit.py tests/test_script_runs_integration.py \
+  tests/test_uploader_run_failure_health.py tests/test_android_call_recordings_pipeline.py \
+  tests/test_android_voicemails_pipeline.py tests/test_google_reconciliation.py \
+  tests/test_timeline.py::test_null_priority_fails_the_adapter_and_is_visible_in_health \
+  tests/test_timeline.py::test_adapter_health_uses_eligible_highwater_and_flags_missing_measurement \
+  tests/test_timeline.py::test_filtered_out_newer_github_event_does_not_create_adapter_backlog
+```
+
 **Three intervals, and collapsing them is how a monitor ends up unable to catch anything.**
 `expected_run_interval` is how often the pipeline *runs*; `expected_data_interval` is how
 often *data legitimately arrives*; `expected_event_interval` is how far behind *the newest
