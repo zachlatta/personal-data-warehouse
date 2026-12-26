@@ -379,6 +379,9 @@ func checkGmailSiblings(m, before Mutation, others []Mutation, mailbox gmailMail
 	made := gmailLabelsMadeBy(append(slices.Clone(others), before))
 	makes := gmailLabelsMadeBy(append(slices.Clone(others), m))
 	for _, other := range others {
+		if err := checkGmailNamesNoRename(m, before, other); err != nil {
+			return err
+		}
 		if renamed {
 			for _, key := range []string{"name", "new_name"} {
 				if isGmailSettingsOperation(other.Operation) && strings.EqualFold(stringFromAny(other.Payload[key]), name) {
@@ -389,9 +392,14 @@ func checkGmailSiblings(m, before Mutation, others []Mutation, mailbox gmailMail
 		for key, labels := range gmailLabelsNamed(other) {
 			for _, label := range labels {
 				uses := renamed && !strings.EqualFold(label, name) && (strings.EqualFold(label, was) || strings.EqualFold(label, now))
+				// The other way round: it would make a label of the new name.
+				clashes := renamed && now != "" && key == "create_and_add_labels" && strings.EqualFold(label, name) && !strings.EqualFold(label, now)
 				orphaned := key != "create_and_add_labels" && gmailLabelExists(label, mailbox, made) && !gmailLabelExists(label, mailbox, makes)
 				if uses {
 					return invalidEdit(nameKey, fmt.Sprintf("Another change in this request uses the label %q, so it cannot be renamed here: %s.", label, other.Title))
+				}
+				if clashes {
+					return invalidEdit(nameKey, fmt.Sprintf("Another change in this request makes the label %q, so this one cannot take that name: %s.", label, other.Title))
 				}
 				if orphaned {
 					return invalidEdit("", fmt.Sprintf("Another change in this request needs the label %q that this one creates: %s.", label, other.Title))
@@ -401,6 +409,30 @@ func checkGmailSiblings(m, before Mutation, others []Mutation, mailbox gmailMail
 		if isGmailFilterOperation(m.Operation) && other.Operation != GmailDeleteFilterOperation && isGmailFilterOperation(other.Operation) &&
 			gmailRuleKey(m) == gmailRuleKey(other) && gmailRuleKey(m) != gmailRuleKey(before) {
 			return invalidEdit("", "Another change in this request already makes this filter: "+other.Title+".")
+		}
+	}
+	return nil
+}
+
+// checkGmailNamesNoRename refuses an edit that has a filter or a conversation
+// name a label which other, a change of the same request, renames: by its old
+// name or its new one, what that finds depends on which of them runs first.
+func checkGmailNamesNoRename(m, before, other Mutation) error {
+	from, to := stringFromAny(other.Payload["expected_name"]), stringFromAny(other.Payload["new_name"])
+	if other.Operation != GmailUpdateLabelOperation || to == "" || strings.EqualFold(from, to) {
+		return nil
+	}
+	had := gmailLabelsNamed(before)
+	for key, labels := range gmailLabelsNamed(m) {
+		for _, label := range labels {
+			if slices.Contains(had[key], label) || (!strings.EqualFold(label, from) && !strings.EqualFold(label, to)) {
+				continue
+			}
+			path := key
+			if isGmailFilterOperation(m.Operation) {
+				path = "action." + key
+			}
+			return invalidEdit(path, fmt.Sprintf("Another change in this request renames the label %q to %q, so this one cannot name it: %s.", from, to, other.Title))
 		}
 	}
 	return nil

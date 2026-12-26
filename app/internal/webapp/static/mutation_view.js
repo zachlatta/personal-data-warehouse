@@ -770,9 +770,9 @@ function contactPersonValue(person, ...keys) {
 export function contactSummaryFromPerson(person) {
   person = asMap(person);
   return {
-    displayName: firstContactFieldValue(person.names, "displayName", "unstructuredName", "givenName"),
+    displayName: mapSlice(person.names).map(contactNameText).find(Boolean) || "",
     primaryEmail: firstContactFieldValue(contactPersonValue(person, "emailAddresses", "email_addresses", "emails"), "value"),
-    primaryPhone: firstContactFieldValue(contactPersonValue(person, "phoneNumbers", "phone_numbers", "phones"), "canonicalForm", "value"),
+    primaryPhone: firstContactFieldValue(contactPersonValue(person, "phoneNumbers", "phone_numbers", "phones"), "value", "canonicalForm"),
     organization: contactOrganizationSummary(contactPersonValue(person, "organizations")),
   };
 }
@@ -878,15 +878,31 @@ export function contactFieldValueSummary(value) {
   return compactWhitespace(str(value));
 }
 
+// What a row holds in parts, and as a whole when that says something else:
+// Google takes both.
+function partsAndWhole(value, keys, by, whole) {
+  const parts = keys.map((key) => trimStr(value[key])).filter(Boolean).join(by);
+  const text = compactWhitespace(value[whole]);
+  const known = parts.toLowerCase().split(/[\s,]+/);
+  return parts && text.toLowerCase().split(/[\s,]+/).every((word) => !word || known.includes(word)) ? parts : [parts, text].filter(Boolean).join(" / ");
+}
+
+// Google works out displayName itself, so it only stands in for a missing name.
+function contactNameText(name) {
+  return partsAndWhole(name, ["honorificPrefix", "givenName", "middleName", "familyName", "honorificSuffix"], " ", "unstructuredName") || trimStr(name.displayName);
+}
+
+// What Google writes comes first; what a row says about itself (displayName,
+// canonicalForm) is said beside it, or alone when there is nothing else.
 export function contactFieldMapSummary(value) {
   value = asMap(value);
-  const join = (keys, by) => keys.map((key) => trimStr(value[key])).filter(Boolean).join(by);
+  const written = trimStr(value.value), called = trimStr(value.displayName);
   const date = asMap(value.date);
-  const text = [contactOrganizationSummary([value]), join(["department"], "")].filter(Boolean).join(", ") ||
-    firstContactValueFromMap(value, "displayName", "unstructuredName") || join(["givenName", "middleName", "familyName"], " ") ||
-    firstContactValueFromMap(value, "canonicalForm", "value") ||
-    join(["streetAddress", "extendedAddress", "city", "region", "postalCode", "country"], ", ") || firstContactValueFromMap(value, "formattedValue") ||
-    [date.year, date.month, date.day].filter(Boolean).map((part) => String(part).padStart(2, "0")).join("-");
+  const text = (written && (trimStr(value.key) ? trimStr(value.key) + ": " : "") + written + (called && called !== written ? " “" + called + "”" : "")) ||
+    [contactOrganizationSummary([value]), trimStr(value.department)].filter(Boolean).join(", ") ||
+    contactNameText(value) ||
+    partsAndWhole(value, ["streetAddress", "extendedAddress", "poBox", "city", "region", "postalCode", "country"], ", ", "formattedValue") ||
+    [date.year, date.month, date.day].filter(Boolean).map((part) => String(part).padStart(2, "0")).join("-") || trimStr(value.canonicalForm);
   if (!text) return compactWhitespace(prettyJSON(value));
   return text + (trimStr(value.type) ? " (" + trimStr(value.type) + ")" : "");
 }

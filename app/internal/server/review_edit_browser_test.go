@@ -52,7 +52,7 @@ func formKinds() []formKind {
 	}
 	contact := map[string]any{"operations": []any{map[string]any{"op": "update_contact", "client_op_id": "example-1", "resource_name": "people/example", "expected_etag": "etag-1", "update_person_fields": []any{"emailAddresses", "names"},
 		"person": map[string]any{"resourceName": "people/example", "etag": "etag-1", "names": []any{map[string]any{"givenName": "Alex", "familyName": "Rivera", "displayName": "Alex Rivera"}},
-			"emailAddresses": []any{map[string]any{"value": "alex@example.com", "type": "home", "metadata": map[string]any{"primary": true}}, map[string]any{"value": "old@example.com"}}}}}}
+			"emailAddresses": []any{map[string]any{"value": "alex@example.com", "type": "home", "displayName": "Alex", "metadata": map[string]any{"primary": true}}, map[string]any{"value": "old@example.com"}}}}}}
 	return []formKind{
 		{
 			name: "print", provider: mutations.PrinterProvider, operation: mutations.PrinterPrintDocumentOperation,
@@ -125,7 +125,7 @@ func formKinds() []formKind {
 		{
 			name: "contact", provider: "google_people", operation: mutations.ContactsBatchMutationOperation,
 			payload: contact, preview: map[string]any{"operations": []any{func() map[string]any {
-				view := map[string]any{"op_index": 0, "contact_found": true, "etag_is_current": true, "before": map[string]any{"emailAddresses": []any{map[string]any{"value": "before@example.com"}}}}
+				view := map[string]any{"op_index": 0, "contact_found": true, "etag_is_current": true, "before": map[string]any{"emailAddresses": []any{map[string]any{"value": "before@example.com", "displayName": "Alex"}}}}
 				operation := contact["operations"].([]any)[0].(map[string]any)
 				for key, value := range operation {
 					view[key] = value
@@ -138,8 +138,8 @@ func formKinds() []formKind {
 				set("Name 1 First", "Alexis")},
 			saved: map[string]any{"operations": []any{map[string]any{"op": "update_contact", "client_op_id": "example-1", "resource_name": "people/example", "expected_etag": "etag-1", "update_person_fields": []any{"emailAddresses", "names"},
 				"person": map[string]any{"resourceName": "people/example", "etag": "etag-1", "names": []any{map[string]any{"givenName": "Alexis", "familyName": "Rivera", "displayName": "Alexis Rivera"}},
-					"emailAddresses": []any{map[string]any{"value": "alexis@example.com", "type": "work", "metadata": map[string]any{"primary": true}}, map[string]any{"value": "sam@example.com"}}}}}},
-			after: "alexis@example.com (work); sam@example.com",
+					"emailAddresses": []any{map[string]any{"value": "alexis@example.com", "type": "work", "displayName": "Alex", "metadata": map[string]any{"primary": true}}, map[string]any{"value": "sam@example.com"}}}}}},
+			after: "alexis@example.com “Alex” (work); sam@example.com",
 			wrong: set("Emails 1 Email", "alex"), refusal: "Not an email address: alex",
 		},
 		{

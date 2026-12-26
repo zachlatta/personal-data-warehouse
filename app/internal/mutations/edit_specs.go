@@ -257,6 +257,9 @@ func ApplyEdit(ctx context.Context, m Mutation, in EditMutationInput, lookup Edi
 		if fields[path] == nil && !field.Clearable {
 			return Mutation{}, nil, invalidEdit(path, field.Label+" cannot be removed.")
 		}
+		if holdsNUL(fields[path]) {
+			return Mutation{}, nil, invalidEdit(path, field.Label+" holds a character that cannot be stored (NUL).")
+		}
 	}
 
 	if spec.Check != nil {
@@ -597,6 +600,23 @@ func withoutFileBytes(value any) any {
 	}
 }
 
+// holdsNUL reports a NUL in any text of an edited value. Postgres takes none.
+func holdsNUL(value any) bool {
+	switch v := cloneJSON(value).(type) {
+	case string:
+		return strings.ContainsRune(v, 0)
+	case []any:
+		return slices.ContainsFunc(v, holdsNUL)
+	case map[string]any:
+		for key, item := range v {
+			if strings.ContainsRune(key, 0) || holdsNUL(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func sortedPaths(fields map[string]any) []string {
 	keys := make([]string, 0, len(fields))
 	for key := range fields {
@@ -731,8 +751,19 @@ func editRows(stored, value any, field editField) ([]editedRow, error) {
 			from = slices.IndexFunc(left, func(was map[string]any) bool { return jsonEqual(rest(was), rest(row)) })
 		}
 		switch {
-		case from >= 0:
+		case from >= 0 && left != nil:
+			// Only the columns are taken from the edit: the rest of the row is
+			// the stored one's own.
+			kept := left[from]
 			left = slices.Delete(left, from, from+1)
+			for key := range editable {
+				if value, ok := row[key]; ok {
+					kept[key] = value
+				} else {
+					delete(kept, key)
+				}
+			}
+			row = kept
 		case len(rest(row)) > 0 || !field.Add:
 			return nil, invalidEdit(field.Path, field.Label+": a row can be changed or taken out here. Another one needs a new request.")
 		}

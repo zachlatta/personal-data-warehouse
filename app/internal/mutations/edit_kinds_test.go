@@ -283,6 +283,8 @@ func TestAFormOffersOnlyWhatTheChangeHolds(t *testing.T) {
 		"a replaced note":    {AppleNotesUpdateNoteOperation, note(map[string]any{"body": "Example"}), []string{"name", "body"}},
 		"a deleted contact":  {GooglePeopleContactsOperation, contact(map[string]any{"op": "delete_contact"}), []string{}},
 		"a contact's emails": {GooglePeopleContactsOperation, contact(map[string]any{"op": "update_contact", "person": map[string]any{"emailAddresses": rows(map[string]any{"value": "alex@example.com"})}}), []string{"operations.0.person.emailAddresses"}},
+		"a field Google is not asked to change": {GooglePeopleContactsOperation, contact(map[string]any{"op": "update_contact", "update_person_fields": []any{"emailAddresses"},
+			"person": map[string]any{"emailAddresses": rows(map[string]any{"value": "alex@example.com"}), "phoneNumbers": rows(map[string]any{"value": "+1 555 555 0101"})}}), []string{"operations.0.person.emailAddresses"}},
 		"an open link": {GoogleDriveAddPermissionOperation, map[string]any{"account": kindsAccount, "file_id": "file-1", "permission_type": "anyone", "role": "reader", "send_notification_email": false},
 			[]string{"role"}},
 		"an unshared folder": {GoogleDriveCreateFolderOperation, map[string]any{"account": kindsAccount, "name": "Example", "parent_id": "folder-1"}, []string{"name"}},
@@ -298,6 +300,51 @@ func TestAFormOffersOnlyWhatTheChangeHolds(t *testing.T) {
 	}
 	if fields := editSpecs[GooglePeopleContactsOperation].Fields(m); !strings.Contains(fields[0].Warning, "whole list") {
 		t.Errorf("the form does not say the whole list is sent: %q", fields[0].Warning)
+	}
+}
+
+// A row goes back as it is stored, with only its columns changed: a key no form
+// shows is not saved, even an empty one.
+func TestAnEditedRowKeepsOnlyWhatIsStoredAndItsColumns(t *testing.T) {
+	field := editField{Path: "emails", Label: "Emails", Add: true, Columns: typedColumns("Email")}
+	metadata := map[string]any{"primary": true}
+	stored := rows(map[string]any{"value": "alex@example.com", "metadata": metadata}, map[string]any{"value": "sam@example.com"})
+	edited, err := editRows(stored, rows(
+		map[string]any{"value": "alexis@example.com", "metadata": metadata, "anything": nil},
+		map[string]any{"value": "sam@example.com", "anything": ""},
+	), field)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := json.Marshal([]map[string]any{edited[0].Row, edited[1].Row})
+	if want := `[{"metadata":{"primary":true},"value":"alexis@example.com"},{"value":"sam@example.com"}]`; string(got) != want {
+		t.Errorf("stored %s, want %s", got, want)
+	}
+	if !edited[0].Changed || edited[1].Changed {
+		t.Errorf("changed: %v %v", edited[0].Changed, edited[1].Changed)
+	}
+	if _, err := editRows(stored, rows(stored[0].(map[string]any), stored[1].(map[string]any), map[string]any{"value": "new@example.com", "anything": nil}), field); err == nil {
+		t.Error("a new row with an unknown key was taken")
+	}
+}
+
+// The database cannot hold a NUL, so an edit with one is refused as wrong
+// rather than failing as it is saved.
+func TestATextWithANULIsRefused(t *testing.T) {
+	note := storedKind(t, AppleNotesCreateNoteOperation, map[string]any{"account": kindsAccount, "body": "Example"})
+	labels := storedKind(t, GmailModifyThreadLabelsOperation, map[string]any{"account": kindsAccount, "thread_ids": []any{"thread-1"}, "add_labels": []any{"Example Label"}})
+	for path, tc := range map[string]struct {
+		m     Mutation
+		value any
+	}{"body": {note, "Exam\x00ple"}, "add_labels": {labels, []any{"Example", "La\x00bel"}}} {
+		_, _, err := ApplyEdit(context.Background(), tc.m, EditMutationInput{Fields: map[string]any{path: tc.value}}, asIs)
+		if err == nil {
+			t.Errorf("%s was taken", path)
+			continue
+		}
+		if status, field := refusal(t, err); status != 422 || field != path {
+			t.Errorf("%s: %d blaming %q: %v", path, status, field, err)
+		}
 	}
 }
 
@@ -317,6 +364,9 @@ func TestALabelOrFilterEditIsCheckedAgainstTheRestOfItsRequest(t *testing.T) {
 	rename := func(name string) Mutation {
 		return change(GmailUpdateLabelOperation, "the rename", map[string]any{"label_id": "Label_7", "expected_name": "Example Label", "new_name": name})
 	}
+	threadGets := func(key, label string) Mutation {
+		return change(GmailModifyThreadLabelsOperation, "the thread", map[string]any{key: []any{label}})
+	}
 	thread := change(GmailModifyThreadLabelsOperation, "the thread", map[string]any{"add_labels": []any{"Example New"}})
 	for name, tc := range map[string]struct {
 		before, after Mutation
@@ -331,6 +381,12 @@ func TestALabelOrFilterEditIsCheckedAgainstTheRestOfItsRequest(t *testing.T) {
 		"a rename put back":                     {rename("Example Other"), rename(""), []Mutation{filter("the filter", "add_labels", "Example Label")}, ""},
 		"a name another change takes":           {newLabel("Example New"), newLabel("Example Other"), []Mutation{rename("example other")}, "the rename"},
 		"a filter that made another's label":    {filter("the first", "create_and_add_labels", "Example New"), filter("the first", "add_labels", "Example Label"), []Mutation{filter("the filter", "remove_labels", "Example New")}, "the filter"},
+		"a filter naming a label being renamed": {filter("the first", "add_labels", "UNREAD"), filter("the first", "add_labels", "example label"), []Mutation{rename("Example Other")}, "the rename"},
+		"a filter making what a rename makes":   {filter("the first", "add_labels", "UNREAD"), filter("the first", "create_and_add_labels", "Example Other"), []Mutation{rename("Example Other")}, "the rename"},
+		"a thread naming a label being renamed": {threadGets("remove_labels", "UNREAD"), threadGets("remove_labels", "Example Label"), []Mutation{rename("Example Other")}, "the rename"},
+		"a label that only changes its color":   {filter("the first", "add_labels", "UNREAD"), filter("the first", "add_labels", "Example Label"), []Mutation{rename("")}, ""},
+		"a filter that named it as proposed":    {filter("the first", "add_labels", "Example Label"), filter("the second", "add_labels", "Example Label"), []Mutation{rename("Example Other")}, ""},
+		"a rename to what a filter makes":       {rename("Example Other"), rename("Example New"), []Mutation{filter("the filter", "create_and_add_labels", "Example New")}, "the filter"},
 		"a filter another change already makes": {filter("the first", "add_labels", "Example Label"), filter("the filter", "add_labels", "Example Label"), []Mutation{filter("the filter", "create_and_add_labels", "EXAMPLE LABEL")}, "the filter"},
 	} {
 		err := checkGmailSiblings(tc.after, tc.before, tc.others, mailbox)

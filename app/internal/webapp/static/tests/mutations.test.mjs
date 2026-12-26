@@ -371,6 +371,31 @@ test("contactFieldDisplayValue summarises People API values", () => {
   assert.equal(contactFieldDisplayValue({ other: 1 }), '{ "other": 1 }');
 });
 
+// Google writes a row's value and a name's parts. What a row says about itself
+// besides that must never be shown in their place.
+test("a contact card shows what Google writes, whatever else a row claims", () => {
+  const email = (value) => [{ value, displayName: "Alex", type: "home" }];
+  assert.equal(contactFieldDisplayValue(email("old@example.test")), "old@example.test “Alex” (home)");
+  assert.equal(contactFieldDisplayValue(email("new@example.test")), "new@example.test “Alex” (home)");
+  const person = {
+    names: [{ displayName: "Shown Name", givenName: "Written", familyName: "Name" }],
+    emailAddresses: [{ value: "written@example.test", displayName: "shown@example.test", name: "shown@example.test" }],
+    phoneNumbers: [{ value: "+1 555 555 0101", canonicalForm: "+15555550199" }],
+  };
+  assert.equal(contactFieldDisplayValue(person.names), "Written Name");
+  assert.match(contactFieldDisplayValue(person.emailAddresses), /^written@example\.test/);
+  assert.equal(contactFieldDisplayValue(person.phoneNumbers), "+1 555 555 0101");
+  assert.deepEqual(contactSummaryFromPerson(person), { displayName: "Written Name", primaryEmail: "written@example.test", primaryPhone: "+1 555 555 0101", organization: "" });
+  // Parts and a whole that disagree are both written, so both are shown.
+  assert.equal(contactFieldDisplayValue([{ givenName: "Written", unstructuredName: "Another Name" }]), "Written / Another Name");
+  assert.equal(contactFieldDisplayValue([{ unstructuredName: "Whole Name", displayName: "Shown Name" }]), "Whole Name");
+  assert.equal(contactFieldDisplayValue([{ city: "Testville", formattedValue: "1 Other St\nTestville" }]), "Testville / 1 Other St Testville");
+  assert.equal(contactFieldDisplayValue([{ streetAddress: "1 Example St", city: "Testville", formattedValue: "1 Example St\nTestville" }]), "1 Example St, Testville");
+  // Nothing else to go by: what the row says of itself is better than nothing.
+  assert.equal(contactFieldDisplayValue([{ canonicalForm: "+15555550101" }]), "+15555550101");
+  assert.equal(contactFieldDisplayValue([{ key: "Team", value: "Example" }]), "Team: Example");
+});
+
 test("canonicalContactOp and update-field parsing", () => {
   assert.equal(canonicalContactOp("create"), "create_contact");
   assert.equal(canonicalContactOp("update"), "update_contact");

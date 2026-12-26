@@ -83,10 +83,13 @@ func googleContactEditFields(m Mutation) []editField {
 		return nil
 	}
 	update, fields := op == "update_contact", []editField{}
+	mask := stringSliceFromAny(operation["update_person_fields"])
 	for _, field := range googleContactFields {
 		value, present := person[field.Path]
-		if update && !present {
-			continue // it would replace what the contact has, unseen
+		// Another field would replace what the contact has, unseen; one the
+		// change does not ask Google for would not be written at all.
+		if update && (!present || !slices.Contains(mask, field.Path)) {
+			continue
 		}
 		key := field.Path
 		field.Path, field.Value = googleContactPerson+key, value
