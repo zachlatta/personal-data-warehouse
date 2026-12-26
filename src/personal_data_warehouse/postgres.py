@@ -4466,6 +4466,7 @@ INTEGER_COLUMNS_BY_TABLE = {
         "listing_complete", "pages_read", "google_items_read", "google_count", "pdw_count", "missing_in_pdw",
         "missing_at_google", "added_in_flight", "removed_in_flight", "google_cancelled", "pdw_cancelled",
         "pdw_expanded_left_out",
+        "pdw_cancelled_series_copies",
     },
     "slack_sync_state": {"settled_reply_count"},
     "whoop_private_heart_rate_second_hours": {"seconds", "strap_seconds", "requests", "complete"},
@@ -4513,6 +4514,7 @@ NULLABLE_COLUMNS_BY_TABLE = {
         "google_count", "pdw_count", "missing_in_pdw", "missing_at_google", "added_in_flight",
         "removed_in_flight", "google_cancelled", "pdw_cancelled", "pdw_expanded_left_out",
         "google_oldest_at", "pdw_oldest_at",
+        "pdw_cancelled_series_copies",
     },
 }
 

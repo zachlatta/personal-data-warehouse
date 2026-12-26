@@ -212,6 +212,7 @@ def _settings(*, gmail=(), calendar=(), drive=()):
     return SimpleNamespace(
         gmail_accounts=tuple(GmailAccount(email_address=a) for a in gmail),
         calendar_accounts=tuple(calendar),
+        calendar_expanded_sync_lookback_days=365,
         google_drive_source=GoogleDriveSourceConfig(accounts=tuple(drive)) if drive else None,
     )
 
@@ -326,6 +327,7 @@ def _event(event_id: str, *, day: int = 1, updated="2025-01-01T00:00:00Z", creat
         "id": event_id,
         "status": "confirmed",
         "start": {"dateTime": f"2025-02-{day:02d}T15:00:00Z"},
+        "end": {"dateTime": f"2025-02-{day:02d}T16:00:00Z"},
         "updated": updated,
         "created": created,
         **extra,
@@ -373,7 +375,7 @@ def test_mail_that_matches_reads_ok_with_the_oldest_date_of_both_sides(warehouse
     assert (row["missing_in_pdw"], row["missing_at_google"]) == (0, 0)
     assert row["google_oldest_at"] == row["pdw_oldest_at"] == mail["m1"]
     assert (row["listing_complete"], row["pages_read"], row["google_items_read"]) == (1, 3, 5)
-    assert row["google_cancelled"] is row["pdw_expanded_left_out"] is None
+    assert row["google_cancelled"] is row["pdw_expanded_left_out"] is row["pdw_cancelled_series_copies"] is None
     # Agreeing costs two searches and one read for the oldest date.
     assert google.count("messages.get") == 1
     assert _status(warehouse, "gmail")[0]["status"] == "ok"
@@ -980,7 +982,7 @@ def test_drive_gaps_and_changes_during_the_run(warehouse):
 def _series_with_instances():
     series = _event("s", day=3, recurrence=["RRULE:FREQ=DAILY"])
     exception = _event("s_2", day=4, recurringEventId="s", updated="2025-03-01T00:00:00Z")
-    unedited = _event("s_3", day=5, recurringEventId="s")
+    unedited = _event("s_3", day=5, recurringEventId="s", originalStartTime={"dateTime": "2025-02-05T15:00:00Z"})
     stale = _event("s_4", day=1, recurringEventId="s", updated="2024-06-01T00:00:00Z")
     return series, exception, unedited, stale
 
@@ -1024,6 +1026,218 @@ def test_calendar_gaps_and_changes_during_the_run(warehouse):
     row = _run(warehouse, calendar={ACCOUNT: google})[("google_calendar", ACCOUNT, "primary")]
     assert (row["missing_in_pdw"], row["missing_at_google"]) == (1, 2)
     assert (row["added_in_flight"], row["removed_in_flight"]) == (1, 1)
+
+
+CANCELLED_AT = datetime(2026, 6, 1, tzinfo=UTC)
+
+
+def _copy(day: datetime, *, series="s", updated="2024-01-01T00:00:00Z", **extra):
+    """An instance the sync expanded from ``series``, one hour long, that nobody edited."""
+    start = {"dateTime": day.isoformat()}
+    end = {"dateTime": (day + timedelta(hours=1)).isoformat()}
+    event = _event(f"{series}_{day:%Y%m%d}", recurringEventId=series, updated=updated, summary="Desk", etag=f"{day}")
+    return {**event, "start": start, "end": end, "originalStartTime": start, **extra}
+
+
+def _cancelled_series(series="s", *, at=CANCELLED_AT):
+    return _event(series, status="cancelled", updated=at.isoformat(), recurrence=["RRULE:FREQ=WEEKLY"], summary="Desk")
+
+
+def _old_copies(count=3, **extra):
+    last = CANCELLED_AT - timedelta(days=366)
+    return [_copy(last - timedelta(weeks=n), **extra) for n in range(count)]
+
+
+@pytest.mark.parametrize("google_says", ["listed", "looked-up"])
+def test_old_copies_of_a_cancelled_series_are_counted_apart(warehouse, google_says):
+    series, copies = _cancelled_series(), _old_copies()
+    _hold_events(warehouse, [_event("one"), series, *copies])
+    before = warehouse._query("SELECT e.*::text FROM @calendar_events e ORDER BY event_id")
+    google = FakeCalendar(
+        [_event("one"), *([series] if google_says == "listed" else [])],
+        # Google answers for one instance with its series' cancellation, for the others with a 404.
+        instances={copies[0]["id"]: {"status": "cancelled", "updated": series["updated"]}, **({"s": series} if google_says == "looked-up" else {})},
+    )
+    row = _run(warehouse, calendar={ACCOUNT: google})[("google_calendar", ACCOUNT, "primary")]
+    assert (row["google_count"], row["pdw_count"], row["missing_at_google"], row["missing_in_pdw"]) == (1, 1, 0, 0)
+    assert (row["pdw_cancelled_series_copies"], row["pdw_expanded_left_out"]) == (3, 0)
+    assert row["google_oldest_at"] == row["pdw_oldest_at"], "a copy left out sets no oldest date"
+    [shown] = _status(warehouse, "google_calendar")
+    assert (shown["status"], shown["pdw_cancelled_series_copies"]) == ("ok", 3)
+    # Each instance once, and the series once at most.
+    assert google.count("events.get") == (3 if google_says == "listed" else 4)
+    assert warehouse._query("SELECT e.*::text FROM @calendar_events e ORDER BY event_id") == before
+
+
+def test_an_instance_the_sync_marked_itself_still_proves_its_twin(warehouse):
+    [old] = _old_copies(1)
+    recent = _copy(CANCELLED_AT - timedelta(days=10))
+    _hold_events(warehouse, [_cancelled_series(), old, recent])
+    warehouse.mark_calendar_events_deleted(
+        account=ACCOUNT, calendar_id="primary", event_ids=[recent["id"]], synced_at=NOW
+    )
+    google = FakeCalendar([_cancelled_series()])
+    row = _run(warehouse, calendar={ACCOUNT: google})[("google_calendar", ACCOUNT, "primary")]
+    assert (row["missing_at_google"], row["pdw_cancelled_series_copies"]) == (0, 1)
+
+
+_OLD = CANCELLED_AT - timedelta(days=500)
+
+
+@pytest.mark.parametrize(
+    "odd",
+    [
+        _copy(_OLD, updated="2024-02-02T00:00:00Z"),
+        _copy(_OLD, summary="Desk, edited"),
+        _copy(_OLD, location="Elsewhere"),
+        _copy(_OLD, originalStartTime={"dateTime": (_OLD - timedelta(hours=2)).isoformat()}),
+        _copy(_OLD, end={"dateTime": (_OLD + timedelta(hours=3)).isoformat()}),
+        _copy(CANCELLED_AT - timedelta(days=364)),
+        _copy(CANCELLED_AT + timedelta(days=7)),
+    ],
+    ids=["own-updated", "own-summary", "own-location", "moved", "longer", "ended-inside-the-window", "still-to-come"],
+)
+def test_an_occurrence_that_is_not_an_old_unedited_copy_stays_a_gap(warehouse, odd):
+    _hold_events(warehouse, [_cancelled_series(), *_old_copies(), odd])
+    google = FakeCalendar([_cancelled_series()])
+    row = _run(warehouse, calendar={ACCOUNT: google})[("google_calendar", ACCOUNT, "primary")]
+    assert (row["missing_at_google"], row["pdw_cancelled_series_copies"], row["pdw_count"]) == (1, 3, 1)
+    [shown] = _status(warehouse, "google_calendar")
+    assert shown["status"] == "attention"
+
+
+def test_a_copy_is_a_gap_unless_both_sides_say_its_series_is_cancelled(warehouse):
+    live = _event("live", recurrence=["RRULE:FREQ=WEEKLY"])
+    _hold_events(warehouse, [live, *_old_copies(series="live")])  # PDW holds a live series
+    _hold_events(warehouse, [_cancelled_series("back"), *_old_copies(series="back")])  # Google lists it live
+    _hold_events(warehouse, [_cancelled_series("found"), *_old_copies(series="found")])  # Google has it when asked
+    _hold_events(warehouse, _old_copies(series="unknown"))  # PDW never held the series
+    google = FakeCalendar([live, _event("back")], instances={"found": {"status": "confirmed"}})
+    row = _run(warehouse, calendar={ACCOUNT: google})[("google_calendar", ACCOUNT, "primary")]
+    assert (row["missing_in_pdw"], row["missing_at_google"], row["pdw_cancelled_series_copies"]) == (1, 12, 0)
+
+
+def test_a_copy_is_a_gap_when_google_no_longer_knows_its_series(warehouse):
+    """A 404 for the series is not Google saying it was cancelled."""
+    _hold_events(warehouse, [_cancelled_series(), *_old_copies(2)])
+    google = FakeCalendar([])
+    row = _run(warehouse, calendar={ACCOUNT: google})[("google_calendar", ACCOUNT, "primary")]
+    assert (row["missing_at_google"], row["pdw_cancelled_series_copies"], row["pdw_count"]) == (2, 0, 2)
+    assert google.count("events.get") == 3
+
+
+@pytest.mark.parametrize(
+    "own, gaps",
+    [
+        (CANCELLED_AT - timedelta(days=30), 1),
+        (CANCELLED_AT - timedelta(milliseconds=1), 1),
+        (None, 1),
+        (CANCELLED_AT, 0),
+    ],
+    ids=["a-month-before", "just-before", "does-not-say-when", "with-its-series"],
+)
+def test_an_occurrence_cancelled_before_its_series_stays_a_gap(warehouse, own, gaps):
+    copies = _old_copies()
+    _hold_events(warehouse, [_cancelled_series(), *copies])
+    answer = {"status": "cancelled", **({"updated": own.isoformat()} if own else {})}
+    google = FakeCalendar([_cancelled_series()], instances={copies[0]["id"]: answer})
+    row = _run(warehouse, calendar={ACCOUNT: google})[("google_calendar", ACCOUNT, "primary")]
+    assert (row["missing_at_google"], row["pdw_cancelled_series_copies"]) == (gaps, 3 - gaps)
+
+
+@pytest.mark.parametrize(
+    "updated",
+    ["", (CANCELLED_AT + timedelta(days=1)).isoformat(), CANCELLED_AT.isoformat()],
+    ids=["missing", "after-the-cancellation", "at-the-cancellation"],
+)
+def test_twins_whose_updated_is_not_before_the_cancellation_stay_gaps(warehouse, updated):
+    copies = _old_copies(2, updated=updated)
+    _hold_events(warehouse, [_cancelled_series(), *copies])
+    google = FakeCalendar([_cancelled_series()])
+    row = _run(warehouse, calendar={ACCOUNT: google})[("google_calendar", ACCOUNT, "primary")]
+    assert (row["missing_at_google"], row["pdw_cancelled_series_copies"], row["pdw_expanded_left_out"]) == (2, 0, 0)
+
+
+@pytest.mark.parametrize("side", ["pdw", "google"])
+def test_a_cancellation_without_a_date_on_either_side_proves_nothing(warehouse, side):
+    undated = {**_cancelled_series(), "updated": ""}
+    _hold_events(warehouse, [undated if side == "pdw" else _cancelled_series(), *_old_copies(2)])
+    google = FakeCalendar([undated if side == "google" else _cancelled_series()])
+    row = _run(warehouse, calendar={ACCOUNT: google})[("google_calendar", ACCOUNT, "primary")]
+    assert (row["missing_at_google"], row["pdw_cancelled_series_copies"]) == (2, 0)
+
+
+def test_two_undated_events_of_a_series_are_not_taken_for_expanded_ones(warehouse):
+    _hold_events(warehouse, [{**_event("s", summary="Desk"), "updated": ""}, *_old_copies(2, updated="")])
+    row = _run(warehouse, calendar={ACCOUNT: FakeCalendar([_event("s")])})[("google_calendar", ACCOUNT, "primary")]
+    assert (row["missing_at_google"], row["pdw_expanded_left_out"]) == (2, 0)
+
+
+_SLOT = LONG_AGO + timedelta(days=30)
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {"originalStartTime": {"dateTime": (_SLOT - timedelta(hours=2)).isoformat()}},
+        {"originalStartTime": {}},
+        {"end": {"dateTime": (_SLOT + timedelta(hours=3)).isoformat()}},
+        {"summary": "Desk, edited"},
+        {"location": "Elsewhere"},
+        {"description": "Bring a chair"},
+    ],
+    ids=["moved", "no-original-time", "longer", "summary", "location", "description"],
+)
+def test_an_edited_occurrence_with_its_series_updated_is_still_compared(warehouse, edit):
+    series = _event("s", recurrence=["RRULE:FREQ=WEEKLY"], summary="Desk")
+    edited = _copy(_SLOT, updated=series["updated"], **edit)
+    unedited = _copy(_SLOT + timedelta(days=7), updated=series["updated"])
+    _hold_events(warehouse, [series, edited, unedited])
+    google = FakeCalendar([series])
+    row = _run(warehouse, calendar={ACCOUNT: google})[("google_calendar", ACCOUNT, "primary")]
+    assert (row["missing_at_google"], row["pdw_expanded_left_out"], row["pdw_count"]) == (1, 1, 2)
+
+
+def test_a_moved_occurrence_google_has_but_did_not_list_counts_on_both_sides(warehouse):
+    series = _event("s", recurrence=["RRULE:FREQ=WEEKLY"], summary="Desk")
+    moved = _copy(_SLOT, updated=series["updated"], originalStartTime={"dateTime": LONG_AGO.isoformat()})
+    _hold_events(warehouse, [series, moved])
+    google = FakeCalendar([series], instances={moved["id"]: moved})
+    row = _run(warehouse, calendar={ACCOUNT: google})[("google_calendar", ACCOUNT, "primary")]
+    assert (row["google_count"], row["pdw_count"], row["missing_at_google"]) == (2, 2, 0)
+    assert (row["pdw_expanded_left_out"], row["google_oldest_at"], row["pdw_oldest_at"]) == (0, _SLOT, _SLOT)
+
+
+def test_an_instance_google_cancelled_by_name_stays_a_gap(warehouse):
+    copies = _old_copies()
+    _hold_events(warehouse, [_cancelled_series(), *copies])
+    google = FakeCalendar([_cancelled_series(), {**copies[0], "status": "cancelled"}])
+    row = _run(warehouse, calendar={ACCOUNT: google})[("google_calendar", ACCOUNT, "primary")]
+    assert (row["missing_at_google"], row["pdw_cancelled_series_copies"]) == (1, 2)
+
+
+def test_an_edited_occurrence_google_still_lists_is_matched(warehouse):
+    kept = _copy(_OLD, updated="2024-02-02T00:00:00Z", summary="Desk, edited")
+    _hold_events(warehouse, [_cancelled_series(), *_old_copies(), kept])
+    google = FakeCalendar([_cancelled_series(), kept])
+    row = _run(warehouse, calendar={ACCOUNT: google})[("google_calendar", ACCOUNT, "primary")]
+    assert (row["google_count"], row["pdw_count"], row["missing_at_google"]) == (1, 1, 0)
+    assert row["pdw_cancelled_series_copies"] == 3
+
+
+def test_a_quota_error_while_looking_up_instances_leaves_no_total(warehouse):
+    _hold_events(warehouse, [_cancelled_series(), *_old_copies()])
+    google = FakeCalendar([])
+
+    def refuse(method, _kwargs):
+        if google.count("events.get") == 2:
+            raise http_error(403, "userRateLimitExceeded")
+
+    google.before_answer = refuse
+    row = _run(warehouse, calendar={ACCOUNT: google})[("google_calendar", ACCOUNT, "primary")]
+    assert row["incomplete_reason"].startswith("quota")
+    _assert_no_total(warehouse, row, row["incomplete_reason"])
+    assert google.count("events.get") == 2
 
 
 def test_every_owned_calendar_is_compared_and_a_refused_calendar_list_is_a_row(warehouse):

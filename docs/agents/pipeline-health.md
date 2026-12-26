@@ -743,8 +743,15 @@ run and mailbox, owned calendar or Drive account, with counts and dates only.
 - **Same basis on both sides.** Mail: every live message, spam and trash included, dated by
   `internalDate`. Calendar: the sync's own unexpanded listing, so series and their exceptions,
   dated by start; cancelled events are counted apart, and so are the instances the sync
-  expanded (`pdw_expanded_left_out`). An instance nobody edited carries its series' `updated`;
-  any other event of a series that only PDW holds is looked up at Google. Drive: the sync's own
+  expanded (`pdw_expanded_left_out`). An instance nobody edited has its series' `updated`, time
+  slot and content; any other event of a series that only PDW holds is looked up at Google.
+  When a series is cancelled, the sync marks its instances only inside its lookback window, so
+  older ones stay live in PDW as history. They are `pdw_cancelled_series_copies`, not gaps, when
+  Google does not have the instance or cancelled it with its series, both sides say the series
+  is cancelled and when, the instance ended before the window at that time, and it is an unedited
+  copy from before then (its series' slot, length and content, and the `updated` of another such
+  instance). A series Google answers 404 for, an occurrence cancelled by itself, edited or
+  moved, one without such a twin and one with a missing date stay gaps. Drive: the sync's own
   file query, so files the account owns, without folders or trash, dated by `createdTime`.
 - **The oldest mail date costs a few calls.** `messages.list` returns ids without dates, so
   `before:<epoch seconds>` searches find the first second that holds a message, and the date is

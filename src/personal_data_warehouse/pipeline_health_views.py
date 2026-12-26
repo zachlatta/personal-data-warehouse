@@ -1305,7 +1305,9 @@ class PipelineHealthViews:
                    CASE WHEN listing_complete = 1 THEN pdw_cancelled END AS pdw_cancelled,
                    CASE WHEN listing_complete = 1 THEN pdw_expanded_left_out END AS pdw_expanded_left_out,
                    CASE WHEN listing_complete = 1 THEN google_oldest_at END AS google_oldest_at,
-                   CASE WHEN listing_complete = 1 THEN pdw_oldest_at END AS pdw_oldest_at
+                   CASE WHEN listing_complete = 1 THEN pdw_oldest_at END AS pdw_oldest_at,
+                   CASE WHEN listing_complete = 1 THEN pdw_cancelled_series_copies
+                   END AS pdw_cancelled_series_copies
             FROM judged
             """,
         )

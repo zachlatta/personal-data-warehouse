@@ -394,6 +394,7 @@ class ReconciliationRow:
     google_cancelled: int | None = None
     pdw_cancelled: int | None = None
     pdw_expanded_left_out: int | None = None
+    pdw_cancelled_series_copies: int | None = None
     google_oldest_at: datetime | None = None
     pdw_oldest_at: datetime | None = None
 
@@ -413,6 +414,7 @@ class Comparison:
     google_cancelled: int | None = None
     pdw_cancelled: int | None = None
     pdw_expanded_left_out: int | None = None
+    pdw_cancelled_series_copies: int | None = None
 
     def counts(self) -> dict[str, Any]:
         return {
@@ -831,10 +833,11 @@ class GoogleReconciliationRunner:
         after = self._load_events(pdw)
 
         def on_basis(events: Mapping[str, _PdwEvent]) -> list[str]:
-            """Live events, without the instances the sync expanded from a series.
+            """Live events, without the instances the sync expanded from a live series.
 
-            An instance nobody edited carries its series' own ``updated``. What
-            Google lists unexpanded is never one, whatever it carries.
+            An instance nobody edited carries its series' own ``updated``, time
+            slot and content. What Google lists unexpanded is never one,
+            whatever it carries.
             """
             return [
                 event_id
@@ -848,6 +851,9 @@ class GoogleReconciliationRunner:
         compared = on_basis(after)
         _mark(seen, compared, _AFTER)
         expanded: set[str] = set()
+        #: Looked up one by one and not live: when Google says that instance
+        #: was itself cancelled, or None when Google does not know it.
+        gone: dict[str, datetime | None] = {}
 
         def changed(_google_only: set[str], _pdw_only: set[str]) -> tuple[set[str], set[str]]:
             return (
@@ -861,39 +867,125 @@ class GoogleReconciliationRunner:
             try:
                 event = execute_calendar_request(
                     lambda: service.events()
-                    .get(calendarId=pdw.calendar_id, eventId=event_id, fields="status,start")
+                    .get(calendarId=pdw.calendar_id, eventId=event_id, fields="status,start,originalStartTime,updated")
                     .execute()
                 )
             except HttpError as exc:
-                if _http_status(exc) in (404, 410):
-                    return None
-                raise
+                if _http_status(exc) not in (404, 410):
+                    raise
+                gone[event_id] = None
+                return None
             if event.get("status") == "cancelled":
+                gone[event_id] = event_updated_at(event)
                 return None
             # Google has it and did not list it: for an event of a series that
-            # is an instance PDW expanded from an older version of the series.
-            if after[event_id].of_series:
+            # is an instance PDW expanded from an older version of the series,
+            # unless it was moved, which only an exception is.
+            is_expanded = after[event_id].of_series and not _was_moved(event)
+            if is_expanded:
                 expanded.add(event_id)
-            return _AtGoogle(expanded=after[event_id].of_series, at=_event_start(event))
+            return _AtGoogle(expanded=is_expanded, at=_event_start(event))
 
         google_oldest_at: datetime | None = None
         for event in live.values():
             google_oldest_at = _earlier(google_oldest_at, event["at"])
         result = compare(seen, changed_at_google=changed, look_up=look_up, google_oldest_at=google_oldest_at)
+        copies = self._cancelled_series_copies(service, pdw, gone, live, cancelled)
+        result.missing_at_google -= copies
+        result.pdw_count -= len(copies)
+        result.pdw_cancelled_series_copies = len(copies)
         for event_id in compared:
-            if event_id not in expanded:
+            if event_id not in expanded and event_id not in copies:
                 result.pdw_oldest_at = _earlier(result.pdw_oldest_at, after[event_id].at)
         result.google_cancelled = len(cancelled)
         result.pdw_cancelled = sum(1 for event in after.values() if event.cancelled)
         result.pdw_expanded_left_out += sum(1 for event in after.values() if event.live) - len(compared)
         return result
 
+    def _cancelled_series_copies(
+        self,
+        service: ReadOnlyGoogle,
+        pdw: _PdwItems,
+        gone: Mapping[str, datetime | None],
+        live: Mapping[str, Any],
+        cancelled: Mapping[str, datetime],
+    ) -> set[str]:
+        """Which of ``gone`` are old instances the sync could not have cancelled.
+
+        Google cancels a series as one event. The sync marks its expanded
+        instances itself, but only inside its lookback window, so those that
+        had left the window by then stay live in PDW as history. That is not a
+        gap, once all of it is shown for the instance: Google does not have it,
+        and does not say it was cancelled before its series; the sync expanded
+        it before the cancellation and nobody edited or moved it; both sides
+        say its series is cancelled, and when; and it ended before the window
+        at that moment. Anything else, a series Google no longer knows or a
+        missing date included, stays a gap.
+        """
+        if not gone:
+            return set()
+        lookback_days = self._settings.calendar_expanded_sync_lookback_days
+        cancelled_at: dict[str, datetime | None] = {}
+        copies: set[str] = set()
+        for event_id, series_id, ended_at, updated_at, pdw_cancelled_at in self._unedited_copies(pdw, gone):
+            if series_id not in cancelled_at:
+                cancelled_at[series_id] = (
+                    None if series_id in live else _series_cancelled_at(service, pdw.calendar_id, series_id, cancelled)
+                )
+            google_cancelled_at = cancelled_at[series_id]
+            if google_cancelled_at is None:
+                continue
+            itself_cancelled_at = gone[event_id]
+            if itself_cancelled_at is not None and itself_cancelled_at < google_cancelled_at:
+                continue
+            at = min(google_cancelled_at, pdw_cancelled_at)
+            if EPOCH < updated_at < at and ended_at > EPOCH and (at - ended_at).days >= lookback_days:
+                copies.add(event_id)
+        return copies
+
+    def _unedited_copies(
+        self, pdw: _PdwItems, event_ids: Iterable[str]
+    ) -> list[tuple[str, str, datetime, datetime, datetime]]:
+        """Id, series, end, ``updated`` and the series' cancellation, for unedited instances of cancelled series.
+
+        An instance takes the ``updated`` its series had when it was expanded;
+        an edit mostly gives it one of its own. So a copy has the series' time
+        slot and content, and another instance of the series has the same
+        ``updated`` and content.
+        """
+        return self._warehouse._query(
+            f"""
+            WITH of_series AS MATERIALIZED (
+                SELECT e.event_id, e.recurring_event_id, e.is_deleted, e.updated_at, e.end_at,
+                       series.updated_at AS series_cancelled_at,
+                       {_content_sql("e")} AS content, {_UNEDITED_SQL} AS unedited
+                FROM @calendar_events e
+                JOIN @calendar_events series
+                  ON series.account = e.account AND series.calendar_id = e.calendar_id
+                 AND series.event_id = e.recurring_event_id
+                WHERE e.account = %s AND e.calendar_id = %s AND e.recurring_event_id <> ''
+                  AND series.is_deleted = 1 AND series.status = 'cancelled'
+            )
+            SELECT event_id, recurring_event_id, end_at, updated_at, series_cancelled_at
+            FROM of_series one
+            WHERE event_id = ANY(%s) AND is_deleted = 0 AND unedited
+              AND EXISTS (
+                  SELECT 1 FROM of_series other
+                  WHERE other.recurring_event_id = one.recurring_event_id AND other.event_id <> one.event_id
+                    AND other.updated_at = one.updated_at AND other.unedited AND other.content = one.content
+              )
+            """,
+            (pdw.account, pdw.calendar_id, sorted(event_ids)),
+        )
+
     def _load_events(self, pdw: _PdwItems) -> dict[str, _PdwEvent]:
         rows = self._warehouse._query(
-            """
+            f"""
             SELECT e.event_id, e.start_at, e.is_deleted = 0,
                    e.recurring_event_id <> '',
-                   COALESCE(e.updated_at = series.updated_at, FALSE),
+                   CASE WHEN series.is_deleted = 0 AND e.updated_at = series.updated_at
+                             AND e.updated_at > '1970-01-01 00:00:00+00'
+                        THEN {_UNEDITED_SQL} ELSE FALSE END,
                    -- The sync marks an expanded instance that went away as
                    -- cancelled itself; Google's own cancellation says so in the event.
                    e.is_deleted = 1 AND (e.recurring_event_id = '' OR e.raw_json::jsonb ->> 'status' = 'cancelled')
@@ -910,6 +1002,24 @@ class GoogleReconciliationRunner:
             str(event_id): _PdwEvent(at=at, live=live, of_series=of_series, series_copy=series_copy, cancelled=cancelled)
             for event_id, at, live, of_series, series_copy, cancelled in rows
         }
+
+
+def _content_sql(event: str) -> str:
+    """What a person can edit of an event besides its time: all but its identity, revision and state."""
+    return (
+        f"({event}.raw_json::jsonb - ARRAY['id', 'etag', 'htmlLink', 'start', 'end', 'originalStartTime',"
+        " 'recurringEventId', 'recurrence', 'updated', 'sequence', 'status'])"
+    )
+
+
+#: Instance ``e`` is still in its own slot, as long as ``series`` and with the
+#: same content. A missing time is not a match.
+_UNEDITED_SQL = f"""COALESCE(
+    COALESCE(e.raw_json::jsonb #>> '{{start,dateTime}}', e.raw_json::jsonb #>> '{{start,date}}')::timestamptz
+        = COALESCE(e.raw_json::jsonb #>> '{{originalStartTime,dateTime}}',
+                   e.raw_json::jsonb #>> '{{originalStartTime,date}}')::timestamptz
+    AND e.end_at - e.start_at = series.end_at - series.start_at
+    AND {_content_sql("e")} = {_content_sql("series")}, FALSE)"""
 
 
 @dataclass(frozen=True)
@@ -1002,6 +1112,38 @@ def _earlier(one: datetime | None, other: datetime | None) -> datetime | None:
 def _event_start(event: Mapping[str, Any]) -> datetime | None:
     start = event.get("start")
     return parse_calendar_event_time(start) if isinstance(start, Mapping) else None
+
+
+def _was_moved(event: Mapping[str, Any]) -> bool:
+    original = event.get("originalStartTime")
+    return isinstance(original, Mapping) and parse_calendar_event_time(original) != _event_start(event)
+
+
+def _series_cancelled_at(
+    service: Any, calendar_id: str, series_id: str, cancelled: Mapping[str, datetime]
+) -> datetime | None:
+    """When Google says the series was cancelled; None unless it says both that and when.
+
+    Google drops old cancellations from its listing, so a series that is not
+    in it is looked up. Not found is not a cancellation.
+    """
+    if series_id in cancelled:
+        at = cancelled[series_id]
+    else:
+        try:
+            series = execute_calendar_request(
+                lambda: service.events()
+                .get(calendarId=calendar_id, eventId=series_id, fields="status,updated")
+                .execute()
+            )
+        except HttpError as exc:
+            if _http_status(exc) not in (404, 410):
+                raise
+            return None
+        if series.get("status") != "cancelled":
+            return None
+        at = event_updated_at(series)
+    return None if at == EPOCH else at
 
 
 def gmail_internal_date(service: Any, message_id: str) -> datetime | None:

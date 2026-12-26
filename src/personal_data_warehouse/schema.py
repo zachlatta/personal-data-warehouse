@@ -3237,6 +3237,7 @@ GOOGLE_RECONCILIATION_COLUMNS = (
     "google_cancelled",
     "pdw_cancelled",
     "pdw_expanded_left_out",
+    "pdw_cancelled_series_copies",
     "google_oldest_at",
     "pdw_oldest_at",
 )
