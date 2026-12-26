@@ -113,12 +113,22 @@ func calendarEventFields(m Mutation, section string) []editField {
 // calendarBoundaryValue is a stored start or end as a form shows it: a wall
 // clock time in a named zone, or a date.
 func calendarBoundaryValue(value any, zone string) map[string]any {
-	if own := strings.TrimSpace(stringFromAny(mapFromAny(value)["timeZone"])); own != "" {
-		if _, err := time.LoadLocation(own); err == nil {
-			zone = own
+	boundary := mapFromAny(value)
+	own := strings.TrimSpace(stringFromAny(boundary["timeZone"]))
+	location, err := time.LoadLocation(own)
+	switch {
+	case own != "" && own != "Local" && err == nil:
+		zone = own
+	case stringFromAny(boundary["dateTime"]) != "":
+		// A clock without a zone stays unassigned until the reviewer
+		// supplies one. An explicit offset can safely be shown in UTC.
+		location, zone = time.UTC, ""
+		if _, err := time.Parse(time.RFC3339, stringFromAny(boundary["dateTime"])); err == nil {
+			zone = "UTC"
 		}
+	default:
+		location = calendarPreviewLocation(zone)
 	}
-	location := calendarPreviewLocation(zone)
 	at, date, allDay, ok := parseCalendarPreviewBoundary(value, location)
 	switch {
 	case !ok:

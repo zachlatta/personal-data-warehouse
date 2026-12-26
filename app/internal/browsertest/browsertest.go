@@ -923,3 +923,15 @@ func (p *Page) Until(what string, done func() bool) {
 	p.t.Helper()
 	p.wait(what, done)
 }
+
+// SetTimeZone emulates a viewer in zone in the loaded page and its
+// cross-origin frames. A pooled browser keeps its process timezone.
+func (p *Page) SetTimeZone(zone string) {
+	p.t.Helper()
+	p.mu.Lock()
+	frames := slices.Clone(p.contexts)
+	p.mu.Unlock()
+	for _, frame := range frames {
+		p.call(frame.session, "Emulation.setTimezoneOverride", map[string]any{"timezoneId": zone}, nil)
+	}
+}

@@ -157,3 +157,19 @@ func TestApplyCalendarDayPreviewRowsCarriesTheWholeDayAndInviteDetails(t *testin
 		t.Fatalf("attendees = %#v", attendees)
 	}
 }
+
+func TestCalendarEditorUsesEachBoundaryZone(t *testing.T) {
+	for _, zone := range []string{"", "Invalid/Example"} {
+		got := calendarBoundaryValue(map[string]any{"dateTime": "2032-02-09T12:00", "timeZone": zone}, "America/New_York")
+		if got["time_zone"] != "" || got["date_time"] != "2032-02-09T12:00" {
+			t.Errorf("unresolved time shown as %#v", got)
+		}
+	}
+	event := map[string]any{
+		"start": map[string]any{"dateTime": "2032-02-09T12:00", "timeZone": "America/New_York"},
+		"end":   map[string]any{"dateTime": "2032-02-09T10:00", "timeZone": "America/Los_Angeles"},
+	}
+	if err := checkCalendarRange(event, "event", false); err != nil {
+		t.Errorf("valid interval refused: %v", err)
+	}
+}

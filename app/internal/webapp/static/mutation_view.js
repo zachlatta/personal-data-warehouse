@@ -1091,12 +1091,22 @@ export function calendarAvatarColor(seed) {
   return "color-" + AVATAR_PALETTE[sum % AVATAR_PALETTE.length];
 }
 
-// parseCalendarTime reads a Google Calendar start/end object. An all-day
-// value is a bare date (year/month/day, no instant); a timed value is an
-// instant. A naive dateTime with no offset is read as the browser's local
-// time — the Go renderer resolved the event's IANA timeZone there, which the
-// browser cannot do without a tz database, and the only such payloads are
-// hand-written proposals.
+// Resolve a wall clock using the browser's IANA data. Try the offsets on
+// either side of a transition, preferring the first occurrence in a fold.
+// In a gap the pre-transition offset moves the clock forward by the gap.
+function calendarInstant(wall, zone) {
+  const fmt = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "longOffset" });
+  const offset = (ms) => {
+    const name = fmt.formatToParts(ms).find((p) => p.type === "timeZoneName").value;
+    const m = /^GMT([+-])(\d\d):(\d\d)$/.exec(name);
+    return m ? (m[1] === "-" ? -1 : 1) * (+m[2] * 60 + +m[3]) * 60000 : 0;
+  };
+  const before = offset(wall - DAY_MS);
+  const after = offset(wall + DAY_MS);
+  if (before !== after && offset(wall - before) !== before && offset(wall - after) === after) return new Date(wall - after);
+  return new Date(wall - before);
+}
+
 export function parseCalendarTime(value) {
   value = asMap(value);
   const timezone = trimStr(value.timeZone);
@@ -1106,11 +1116,24 @@ export function parseCalendarTime(value) {
     if (m) return { allDay: true, date: { year: +m[1], month: +m[2], day: +m[3] }, time: null, timezone: "" };
   }
   const dt = trimStr(value.dateTime);
-  if (dt) {
-    const parsed = new Date(dt);
-    if (!isNaN(parsed.getTime())) return { allDay: false, date: null, time: parsed, timezone };
+  const offset = dt.match(/Z$|[+-]\d\d:\d\d$/i)?.[0];
+  const wall = Date.parse(dt.slice(0, dt.length - (offset?.length || 0)) + "Z");
+  const instant = offset ? new Date(dt) : null;
+  if (!Number.isFinite(wall) || (instant && isNaN(instant.getTime()))) return null;
+  if (timezone) {
+    try {
+      const time = instant || calendarInstant(wall, timezone);
+      if (instant) new Intl.DateTimeFormat("en-US", { timeZone: timezone });
+      return { allDay: false, time, timezone };
+    } catch (err) {
+      if (!(err instanceof RangeError)) throw err;
+    }
   }
-  return null;
+  // With no usable zone, keep the supplied clock and offset. UTC is only
+  // a formatting coordinate for the wall fields, never an inferred zone.
+  const label = offset ? "UTC" + (offset.toUpperCase() === "Z" ? "" : offset)
+    : timezone ? "(unknown time zone: " + timezone + ")" : "(time zone not given)";
+  return { allDay: false, time: instant, wall: new Date(wall), label, timezone: "UTC" };
 }
 
 const DAY_MS = 86400000;
@@ -1121,58 +1144,36 @@ export function addDays(d, n) {
 }
 export function sameDate(a, b) { return a.year === b.year && a.month === b.month && a.day === b.day; }
 
-// localParts breaks an instant into the reviewer's local calendar fields; an
-// explicit timeZone makes the output deterministic for tests.
-export function localParts(instant, timeZone) {
-  const fmt = new Intl.DateTimeFormat("en-US", {
-    timeZone: timeZone || undefined, hour12: false, weekday: "long", year: "numeric", month: "long", day: "numeric",
-    hour: "numeric", minute: "2-digit", timeZoneName: "short",
-  });
-  const parts = {};
-  for (const part of fmt.formatToParts(instant)) parts[part.type] = part.value;
-  const hour = parseInt(parts.hour, 10) % 24; // some ICU builds print midnight as "24"
-  return { weekday: parts.weekday, month: parts.month, day: parseInt(parts.day, 10), year: parseInt(parts.year, 10), hour, minute: parseInt(parts.minute, 10), zone: parts.timeZoneName || "" };
-}
-
-const MONTHS_LONG = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const WEEKDAYS_LONG = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-
-// formatFullDate accepts either a bare {year, month, day} (all-day) or an
-// instant plus timeZone: "Wednesday, January 2, 2030".
+// Use UTC for bare calendar dates so the viewer's zone cannot shift the day.
 export function formatFullDate(value, timeZone) {
-  if (value instanceof Date) {
-    const p = localParts(value, timeZone);
-    return p.weekday + ", " + p.month + " " + p.day + ", " + p.year;
-  }
-  const weekday = WEEKDAYS_LONG[new Date(dateToUTC(value)).getUTCDay()];
-  return weekday + ", " + MONTHS_LONG[value.month - 1] + " " + value.day + ", " + value.year;
+  if (value instanceof Date) return value.toLocaleDateString("en-US", { timeZone, dateStyle: "full" });
+  return new Date(dateToUTC(value)).toLocaleDateString("en-US", { timeZone: "UTC", dateStyle: "full" });
 }
 
 export function formatTimeOfDay(instant, timeZone) {
-  const p = localParts(instant, timeZone);
-  const period = p.hour >= 12 ? "PM" : "AM";
-  const hour12 = p.hour % 12 === 0 ? 12 : p.hour % 12;
-  return hour12 + ":" + (p.minute < 10 ? "0" : "") + p.minute + " " + period;
+  return instant.toLocaleTimeString("en-US", { timeZone, timeStyle: "short" }).replace(/\s/, " ");
 }
 
-export function calendarTimeZoneLabel(instant, timeZone) { return localParts(instant, timeZone).zone; }
+export function calendarTimeZoneLabel(instant, timeZone) {
+  return new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "short" })
+    .formatToParts(instant).find((part) => part.type === "timeZoneName").value;
+}
 
-// formatTimeRange: "6:00 – 6:30 PM UTC", merging the AM/PM when both ends share it.
-export function formatTimeRange(start, end, timeZone) {
-  let startStr = formatTimeOfDay(start, timeZone);
-  const startTz = calendarTimeZoneLabel(start, timeZone);
-  if (!end) return startTz ? startStr + " " + startTz : startStr;
-  const endStr = formatTimeOfDay(end, timeZone);
-  const endTz = calendarTimeZoneLabel(end, timeZone);
-  const tz = startTz || endTz;
-  if (startTz && endTz && startTz !== endTz) return startStr + " " + startTz + " – " + endStr + " " + endTz;
-  if (startStr.endsWith(" AM") && endStr.endsWith(" AM")) startStr = startStr.slice(0, -3);
-  else if (startStr.endsWith(" PM") && endStr.endsWith(" PM")) startStr = startStr.slice(0, -3);
-  return tz ? startStr + " – " + endStr + " " + tz : startStr + " – " + endStr;
+// Share the period and zone only when they match at both ends.
+export function formatTimeRange(start, end, timeZone, label) {
+  const clock = (at) => formatTimeOfDay(at, timeZone);
+  const zone = (at) => label || calendarTimeZoneLabel(at, timeZone);
+  let from = clock(start);
+  const first = zone(start);
+  if (!end) return from + " " + first;
+  const to = clock(end), last = zone(end);
+  if (first !== last) from += " " + first;
+  else if (from.slice(-3) === to.slice(-3)) from = from.slice(0, -3);
+  return from + " – " + to + " " + last;
 }
 
 // calendarWhen is the hero "when" block: {date, time} strings, or null.
-export function calendarWhen(preview, timeZone) {
+export function calendarWhen(preview) {
   preview = asMap(preview);
   const start = parseCalendarTime(preview.start); const end = parseCalendarTime(preview.end);
   if (!start && !end) return null;
@@ -1185,28 +1186,39 @@ export function calendarWhen(preview, timeZone) {
     }
     return { date: formatFullDate(start.date), time };
   }
-  if (start && start.time) {
-    return { date: formatFullDate(start.time, timeZone), time: formatTimeRange(start.time, end && end.time ? end.time : null, timeZone) };
+  if (!start) return null;
+  const date = formatFullDate(start.wall || start.time, start.timezone);
+  const until = end && !end.allDay ? end : null;
+  if (until) {
+    const endDate = formatFullDate(until.wall || until.time, until.timezone);
+    if (start.timezone !== until.timezone || start.label !== until.label || date !== endDate) {
+      return { date, time: calendarClock(start) + " – " + (date === endDate ? "" : endDate + " ") + calendarClock(until) };
+    }
   }
-  return null;
+  return { date, time: calendarClock(start, until) };
 }
 
-export function formatCalendarPatchTime(value, timeZone) {
+function calendarClock(start, end) {
+  const range = formatTimeRange(start.wall || start.time, end && (end.wall || end.time), start.timezone, start.label);
+  return start.label || start.timezone === "UTC" ? range : range + " (" + start.timezone + ")";
+}
+
+export function formatCalendarPatchTime(value) {
   const parsed = parseCalendarTime(value);
   if (!parsed) return "";
   if (parsed.allDay) return formatFullDate(parsed.date) + " (all day)";
-  return formatFullDate(parsed.time, timeZone) + " " + formatTimeOfDay(parsed.time, timeZone) + " " + calendarTimeZoneLabel(parsed.time, timeZone);
+  return formatFullDate(parsed.wall || parsed.time, parsed.timezone) + " " + calendarClock(parsed);
 }
 
 // calendarPatchValue renders one patch field: {text} for a readable value,
 // {json} when only the raw structure is honest.
-export function calendarPatchValue(key, value, timeZone) {
+export function calendarPatchValue(key, value) {
   if (typeof value === "string") return { text: value };
   if (Array.isArray(value)) {
     if (key === "recurrence") return { text: humanRecurrence(stringSliceForList(value)) };
     if (key === "attendees") return { text: mapSlice(value).map((m) => trimStr(m.email)).filter(Boolean).join(", ") };
   } else if (value && typeof value === "object" && (key === "start" || key === "end")) {
-    const formatted = formatCalendarPatchTime(value, timeZone);
+    const formatted = formatCalendarPatchTime(value);
     if (formatted) return { text: formatted };
   }
   return { json: prettyJSON(value) };
@@ -1221,7 +1233,7 @@ export function humanRecurrence(rules) {
 function formatUntil(until) {
   const m = /^(\d{4})(\d{2})(\d{2})(?:T\d{6}Z)?$/.exec(until);
   if (!m) return "";
-  return MONTHS_LONG[+m[2] - 1] + " " + (+m[3]) + ", " + m[1];
+  return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).toLocaleDateString("en-US", { timeZone: "UTC", dateStyle: "long" });
 }
 
 export function humanSingleRecurrence(raw) {

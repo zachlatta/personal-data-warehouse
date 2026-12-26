@@ -150,6 +150,12 @@ func parseCalendarPreviewBoundary(value any, location *time.Location) (time.Time
 			return parsed, "", false, true
 		}
 	}
+	// Trips may end in a different zone from the one they start in.
+	if zone := strings.TrimSpace(stringFromAny(boundary["timeZone"])); zone != "" && zone != "Local" {
+		if own, err := time.LoadLocation(zone); err == nil {
+			location = own
+		}
+	}
 	for _, layout := range []string{"2006-01-02T15:04:05.999999999", "2006-01-02T15:04:05", "2006-01-02T15:04", "2006-01-02 15:04:05"} {
 		if parsed, err := time.ParseInLocation(layout, dateTime, location); err == nil {
 			return parsed, "", false, true

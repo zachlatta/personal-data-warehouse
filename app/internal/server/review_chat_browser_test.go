@@ -740,3 +740,50 @@ func TestTheInlineReviewPageMayBeFramed(t *testing.T) {
 		}
 	}
 }
+
+func TestCalendarReviewBoundaryZonesInABrowser(t *testing.T) {
+	for _, zone := range []string{"America/New_York", "Asia/Tokyo"} {
+		t.Run(zone, func(t *testing.T) {
+			c := openChat(t, messageRequest("sample", "slack"))
+			c.show("sample")
+			c.page.SetTimeZone(zone)
+			got := c.page.FrameValue("calendar labels", `(() => {
+				if (!window.PDWMutationReview) return null;
+				const { calendarWhen, calendarPatchValue, parseCalendarTime } = PDWMutationReview.V;
+				const at = (dateTime, timeZone = "America/Los_Angeles") => ({dateTime, timeZone});
+				const range = (start, end) => calendarWhen({start, end}).time;
+				return [
+					Intl.DateTimeFormat().resolvedOptions().timeZone,
+					range(at("2032-02-09T12:00"), at("2032-02-09T13:00")),
+					range(at("2032-03-14T01:30"), at("2032-03-14T03:30")),
+					range(at("2032-11-07T00:30"), at("2032-11-07T02:30")),
+					range(at("2032-11-07T01:30:00-07:00"), at("2032-11-07T01:30:00-08:00")),
+					range(at("2032-02-09T20:00:00Z"), at("2032-02-09T16:30", "America/New_York")),
+					range({dateTime:"2032-02-09T12:00:00+05:30"}),
+					range({dateTime:"2032-02-09T12:00"}),
+					range(at("2032-02-09T12:00", "Invalid/Example")),
+					range({date:"2032-02-09"}, {date:"2032-02-10"}),
+					calendarPatchValue("start", at("2032-02-09T12:00")).text,
+					calendarPatchValue("end", at("2032-02-09T00:30:00Z")).text,
+					parseCalendarTime(at("2032-03-14T03:30")).time.toISOString(),
+				].join("\n");
+			})()`)
+			want := zone + `
+12:00 – 1:00 PM PST (America/Los_Angeles)
+1:30 AM PST – 3:30 AM PDT (America/Los_Angeles)
+12:30 AM PDT – 2:30 AM PST (America/Los_Angeles)
+1:30 AM PDT – 1:30 AM PST (America/Los_Angeles)
+12:00 PM PST (America/Los_Angeles) – 4:30 PM EST (America/New_York)
+12:00 PM UTC+05:30
+12:00 PM (time zone not given)
+12:00 PM (unknown time zone: Invalid/Example)
+All day
+Monday, February 9, 2032 12:00 PM PST (America/Los_Angeles)
+Sunday, February 8, 2032 4:30 PM PST (America/Los_Angeles)
+2032-03-14T10:30:00.000Z`
+			if got != want {
+				t.Errorf("calendar labels in %s:\n%s\nwant:\n%s", zone, got, want)
+			}
+		})
+	}
+}
