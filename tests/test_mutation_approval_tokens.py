@@ -241,13 +241,12 @@ def test_a_busy_token_lock_skips_only_that_tokens_requests(warehouse) -> None:
     token_id = _seed_token(warehouse, revoked=False)
     token_request = _seed_token_approved_request(warehouse, token_id)
     human_request = _seed_approved_request(warehouse, "app:phone")
-    # Unfixed, the claim would wait on the lock forever; fail instead.
-    warehouse._raw_command("SET lock_timeout = '5s'")
+    # Any wait for a lock is an error here, so the claim succeeds only if it never
+    # asks for one, however slowly the machine runs it.
+    warehouse._raw_command("SET lock_timeout = '1ms'")
     holder = _token_lock_holder(warehouse, token_id)
     try:
-        started = time.monotonic()
         claimed = {row["request_id"] for row in _claim(warehouse)}
-        assert time.monotonic() - started < 1.0
         assert claimed == {human_request}
         status = warehouse._query("SELECT status FROM @upstream_mutations WHERE request_id = %s", (token_request,))
         assert status == [("approved",)]
