@@ -14,6 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+
 	"github.com/zachlatta/personal-data-warehouse/app/internal/push"
 )
 
@@ -458,6 +461,15 @@ func TestPostgresNotifications(t *testing.T) {
 		exec(`INSERT INTO @push_devices (expo_push_token,registered_at) VALUES ('ExponentPushToken[reader-fixture]',now()-interval '30 days')`)
 		exec(`INSERT INTO @notification_deliveries (id,notification_id,device_id,transport,endpoint,payload,opened_at,status)
 		 VALUES ('reader-witness','fixture',$1,'web','{}','{}',now(),'provider_accepted')`, deviceID("web:fallback"))
+		// Postgres refuses this service any wait for a lock, so its writes succeed
+		// only if they never ask for one, however slowly the machine runs them.
+		config, err := pgx.ParseConfig(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config.RuntimeParams["lock_timeout"] = "1ms"
+		impatient := &Service{DB: stdlib.OpenDB(*config), Secret: s.Secret, Sender: sender, Render: s.Render, Expand: s.Expand}
+		defer impatient.Close()
 		tx, err := s.DB.BeginTx(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -466,12 +478,10 @@ func TestPostgresNotifications(t *testing.T) {
 		if _, err = tx.ExecContext(ctx, s.q(`LOCK TABLE @push_devices IN ACCESS SHARE MODE`)); err != nil {
 			t.Fatal(err)
 		}
-		bounded, cancel := context.WithTimeout(ctx, time.Second)
-		defer cancel()
-		if err = s.changeDevice(bounded, deviceID("web:fallback"), "active"); err != nil {
+		if err = impatient.changeDevice(ctx, deviceID("web:fallback"), "active"); err != nil {
 			t.Fatalf("status change blocked by a reader: %v", err)
 		}
-		if err = s.quietDevices(bounded); err != nil {
+		if err = impatient.quietDevices(ctx); err != nil {
 			t.Fatalf("dormancy change blocked by a reader: %v", err)
 		}
 		if count(`SELECT count(*) FROM @push_devices WHERE expo_push_token='ExponentPushToken[reader-fixture]' AND status='dormant'`) != 1 {

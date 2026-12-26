@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mutations"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
@@ -41,6 +44,21 @@ func testStores(t *testing.T) (*mutations.PostgresStore, *PostgresStore) {
 		t.Fatalf("ensure tables: %v", err)
 	}
 	return app, worker
+}
+
+// impatientWorker is worker with connections on which every wait for a lock is an
+// error.
+func impatientWorker(t *testing.T, worker *PostgresStore) *PostgresStore {
+	t.Helper()
+	config, err := pgx.ParseConfig(worker.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.RuntimeParams["lock_timeout"] = "1ms"
+	impatient := *worker
+	impatient.db = stdlib.OpenDB(*config)
+	t.Cleanup(func() { _ = impatient.Close() })
+	return &impatient
 }
 
 // approvedRequest proposes one apple_notes / apple_contacts request with the
@@ -774,13 +792,9 @@ func TestIntegrationABusyApprovalTokenLockSkipsOnlyThatTokensRequests(t *testing
 		}
 	}()
 
-	claimCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	started := time.Now()
-	got := claimedRequests(t, claimCtx, worker)
-	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Fatalf("the claim waited %v on a busy token lock", elapsed)
-	}
+	// Postgres refuses this worker any wait for a lock, so its claim succeeds only
+	// if it never asks for one, however slowly the machine runs it.
+	got := claimedRequests(t, ctx, impatientWorker(t, worker))
 	if !got[human.ID] {
 		t.Fatal("a human-approved request was not claimed beside a busy token")
 	}

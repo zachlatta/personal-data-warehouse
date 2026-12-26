@@ -387,6 +387,28 @@ func holdLock(t *testing.T, store *PostgresStore, key string) func() {
 	return func() { _ = tx.Rollback() }
 }
 
+// waitForLock waits until some session is blocked on the advisory lock of key. A
+// pause instead would end before a busy machine has got that far.
+func waitForLock(t *testing.T, store *PostgresStore, key string) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		var blocked bool
+		if err := store.db.QueryRow(`
+			SELECT EXISTS (SELECT 1 FROM pg_locks
+			 WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1
+			   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+			   AND (classid::bigint << 32) | objid::bigint = hashtextextended($1, 0))`, key).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no session ever waited for the lock of %s", key)
+		}
+	}
+}
+
 // waitsFor runs write and reports whether it was still blocked after a pause
 // while the lock was held, and that it finished once released.
 func waitsFor(t *testing.T, release func(), write func() error) {
@@ -479,7 +501,7 @@ func TestPolicyOutcomesTakePolicyLocksInSortedOrder(t *testing.T) {
 	release := holdLock(t, f.store, policyLockPrefix+b)
 	done := make(chan error, 1)
 	go func() { _, err := f.store.ClaimPolicyOutcomes(ctx, 500); done <- err }()
-	time.Sleep(300 * time.Millisecond)
+	waitForLock(t, f.store, policyLockPrefix+b)
 	var free bool
 	if err := f.store.db.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1, 0))`, policyLockPrefix+a).Scan(&free); err != nil {
 		t.Fatal(err)
