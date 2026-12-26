@@ -159,11 +159,14 @@ func TestAnUpstreamCallPastTheBudgetSaysSo(t *testing.T) {
 	previous := upstreamCallBudget
 	upstreamCallBudget = 200 * time.Millisecond
 	defer func() { upstreamCallBudget = previous }()
+	// Release the handler as soon as Invoke gives up so Close needn't wait.
+	gaveUp := make(chan struct{})
 	upstream := mcp.NewServer(&mcp.Implementation{Name: "fake", Version: "1"}, nil)
 	upstream.AddTool(&mcp.Tool{Name: "query", Description: "Slow", InputSchema: json.RawMessage(`{"type":"object"}`)}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		select {
 		case <-ctx.Done():
-		case <-time.After(5 * time.Second):
+		case <-gaveUp:
+		case <-time.After(5 * time.Second): // still fail promptly if the budget disappears
 		}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "late"}}}, nil
 	})
@@ -188,6 +191,7 @@ func TestAnUpstreamCallPastTheBudgetSaysSo(t *testing.T) {
 		t.Fatalf("tools: %d %v", len(ts), err)
 	}
 	_, _, err = ts[0].Invoke(ctx, json.RawMessage(`{}`))
+	close(gaveUp)
 	if err == nil {
 		t.Fatal("a call past the budget succeeded")
 	}

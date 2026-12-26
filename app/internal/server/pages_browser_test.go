@@ -187,6 +187,7 @@ func runsTheBundle(t *testing.T, page *browsertest.Page, view string) {
 // in, each tab, the pictures, frames and players inside them, and consent
 // through to the connector's own site.
 func TestPagesWorkUnderTheirPolicyInABrowser(t *testing.T) {
+	t.Parallel()
 	store := newBrowserStore()
 	mux, _, _ := newPageTestMux(store)
 	app := browserAPI(mux)
@@ -355,6 +356,7 @@ func registerConnector(t *testing.T, mux http.Handler, host string) string {
 // inside a sandboxed frame with no origin; and every other page refuses to be
 // framed there at all. Nothing is decided.
 func TestTheReviewCardOpensInAChatAppInABrowser(t *testing.T) {
+	t.Parallel()
 	store := newBrowserStore()
 	mux, mutationSvc, _ := newPageTestMux(store)
 	status, err := mutationSvc.ReviewStatus(pdwauth.WithPrincipal(context.Background(), pdwauth.Principal{TokenID: "tok-1", ClientName: "example-agent", Scope: pdwauth.ScopeAgent}), mutations.ReviewStatusInput{RequestID: "req-1"})
