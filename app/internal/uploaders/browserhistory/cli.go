@@ -31,7 +31,8 @@ read fails the run AFTER every readable profile has uploaded.
 
 FLAGS
   --mode MODE         incremental (default; visits above each profile's upload
-                      mark) or full (re-send every visit; the warehouse upserts).
+                      mark, or all of a history that was cleared) or full
+                      (re-send every visit; the warehouse upserts).
   --limit N           Maximum visits to upload this run; 0 (default) is unlimited.
   --browser LIST      Comma-separated subset of chrome, brave, safari.
   --dry-run           Read every profile and print what would upload; sends

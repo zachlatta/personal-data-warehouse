@@ -18,12 +18,28 @@ import (
 // gzipped batch around a megabyte and each Dagster promotion small.
 const DefaultBatchSize = 5000
 
-// State is the per-profile upload high-water mark: the largest visit id
-// shipped from each (browser, profile) history database. Visit ids are
-// AUTOINCREMENT in both Chromium and Safari, so everything above the mark is
-// new -- including visits a browser's sync delivered from another device.
+// State is the per-profile upload mark: the last visit shipped from each
+// (browser, profile) history database. Visit ids are AUTOINCREMENT in both
+// Chromium and Safari, so within one database everything above the mark is new
+// -- including visits a browser's sync delivered from another device.
+//
+// An id alone does not say which database it is from: Chromium drops and
+// creates its visits table again when all history is cleared, and ids restart
+// at 1. So the mark keeps its visit's time and URL too.
 type State struct {
 	db *common.StateDB
+}
+
+// Mark is the last uploaded visit of one profile; the zero Mark means never
+// uploaded. VisitedAt and URL are empty in a mark stored before they were kept.
+type Mark struct {
+	VisitID   int64
+	VisitedAt string
+	URL       string
+}
+
+func markOf(visit Visit) Mark {
+	return Mark{VisitID: visit.VisitID, VisitedAt: common.ISOFormat(visit.VisitedAt), URL: visit.URL}
 }
 
 // DefaultStateFile is the state path.
@@ -39,11 +55,28 @@ func OpenState(path, account, device string) (*State, error) {
 			profile TEXT NOT NULL,
 			last_visit_id INTEGER NOT NULL DEFAULT 0,
 			last_success_at TEXT NOT NULL DEFAULT '',
+			last_visited_at TEXT NOT NULL DEFAULT '',
+			last_url TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (browser, profile)
 		)`,
 	}, map[string]string{"schema_version": "1", "account": account, "device": device}, []string{"upload_state"})
 	if err != nil {
 		return nil, err
+	}
+	// Older state files hold only the id.
+	columns, err := db.ColumnsOf("upload_state")
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	for _, column := range []string{"last_visited_at", "last_url"} {
+		if columns[column] {
+			continue
+		}
+		if _, err := db.DB.Exec("ALTER TABLE upload_state ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ''"); err != nil {
+			db.Close()
+			return nil, err
+		}
 	}
 	return &State{db: db}, nil
 }
@@ -51,20 +84,21 @@ func OpenState(path, account, device string) (*State, error) {
 // Close releases the database.
 func (s *State) Close() error { return s.db.Close() }
 
-// LastVisitID is the profile's high-water mark (0 when never uploaded).
-func (s *State) LastVisitID(browser, profile string) (int64, error) {
-	rows, err := common.Query(s.db.DB, "SELECT last_visit_id FROM upload_state WHERE browser = ? AND profile = ?", browser, profile)
+// Mark is the profile's upload mark.
+func (s *State) Mark(browser, profile string) (Mark, error) {
+	rows, err := common.Query(s.db.DB, "SELECT last_visit_id, last_visited_at, last_url FROM upload_state WHERE browser = ? AND profile = ?", browser, profile)
 	if err != nil || len(rows) == 0 {
-		return 0, err
+		return Mark{}, err
 	}
-	return rows[0].Int("last_visit_id"), nil
+	return Mark{VisitID: rows[0].Int("last_visit_id"), VisitedAt: rows[0].String("last_visited_at"), URL: rows[0].String("last_url")}, nil
 }
 
-// SetLastVisitID records an uploaded batch's last visit id.
-func (s *State) SetLastVisitID(browser, profile string, visitID int64, now time.Time) error {
-	_, err := s.db.DB.Exec(`INSERT INTO upload_state (browser, profile, last_visit_id, last_success_at) VALUES (?, ?, ?, ?)
-		ON CONFLICT(browser, profile) DO UPDATE SET last_visit_id = excluded.last_visit_id, last_success_at = excluded.last_success_at`,
-		browser, profile, visitID, common.ISOFormat(now))
+// SetMark records an uploaded batch's last visit.
+func (s *State) SetMark(browser, profile string, mark Mark, now time.Time) error {
+	_, err := s.db.DB.Exec(`INSERT INTO upload_state (browser, profile, last_visit_id, last_visited_at, last_url, last_success_at) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(browser, profile) DO UPDATE SET last_visit_id = excluded.last_visit_id, last_visited_at = excluded.last_visited_at,
+			last_url = excluded.last_url, last_success_at = excluded.last_success_at`,
+		browser, profile, mark.VisitID, mark.VisitedAt, mark.URL, common.ISOFormat(now))
 	return err
 }
 
@@ -235,15 +269,27 @@ func (p *profileRun) sync(profile Profile, dir string) error {
 	}
 	after := int64(0)
 	if r.Mode == "incremental" && r.State != nil {
-		if after, err = r.State.LastVisitID(profile.Browser, profile.Key); err != nil {
+		mark, err := r.State.Mark(profile.Browser, profile.Key)
+		if err != nil {
 			return fmt.Errorf("%w: %w", errUploadUnfinished, err)
 		}
-		// A history database whose ids fell below the mark was recreated
-		// (profile reset, history wiped and rebuilt): start it over. The
-		// warehouse upserts by visit id, so a re-send never duplicates.
-		if maxID < after {
-			r.Logger.Warningf("Browser history %s/%s restarted below the upload mark (%d < %d); re-reading it", profile.Browser, profile.Key, maxID, after)
-			after = 0
+		if mark != (Mark{}) {
+			// Only a database that still holds the mark's visit is known to be
+			// the one the mark was made in. Any other (history cleared, the
+			// visit deleted or expired, a mark from before its visit was kept)
+			// is read from the start. The warehouse upserts by visit id and
+			// time, so a re-send never duplicates or replaces another visit,
+			// and it moves the mark to a visit that is there, so the next run
+			// does not repeat it.
+			found, err := ScanVisits(db, profile.Engine, mark.VisitID-1, 1)
+			if err != nil {
+				return fmt.Errorf("read %s: %w", profile.HistoryPath, err)
+			}
+			if len(found) == 1 && markOf(found[0]) == mark {
+				after = mark.VisitID
+			} else {
+				r.Logger.Warningf("Browser history %s/%s no longer holds the last uploaded visit (id %d); re-reading it from the start", profile.Browser, profile.Key, mark.VisitID)
+			}
 		}
 	}
 	for {
@@ -288,10 +334,11 @@ func (p *profileRun) sync(profile Profile, dir string) error {
 		p.batches++
 		p.uploaded += len(visits)
 		p.remaining -= len(visits)
-		after = visits[len(visits)-1].VisitID
+		last := visits[len(visits)-1]
+		after = last.VisitID
 		r.Logger.Infof("Uploaded browser history batch %s with %d %s/%s visits", stored.StorageKey, len(visits), profile.Browser, profile.Key)
 		if r.State != nil {
-			if err := r.State.SetLastVisitID(profile.Browser, profile.Key, after, exportedAt); err != nil {
+			if err := r.State.SetMark(profile.Browser, profile.Key, markOf(last), exportedAt); err != nil {
 				return fmt.Errorf("%w: %w", errUploadUnfinished, err)
 			}
 		}

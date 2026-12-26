@@ -515,10 +515,19 @@ plus Safari 17 profiles under `Profiles/<uuid>/History.db`). Each database is **
 `-wal`/`-journal` sidecars to a temp directory before it is opened: Chromium holds `History` under
 an exclusive lock while running, and nothing may write to a live browser store. Times convert from
 Chromium's microseconds since 1601 and Safari's seconds since 2001. The state file keeps one
-upload mark per (browser, profile) — the largest visit id shipped — and both browsers'
-visit ids are AUTOINCREMENT, so every newer visit (including ones sync delivered from another
-device) is above it; a database whose ids fall below the mark was recreated and is re-read
-from the start (the warehouse upserts by `(account, device, browser, profile, visit_id)`).
+upload mark per (browser, profile) — the last visit shipped, with its id, time and URL — and both
+browsers' visit ids are AUTOINCREMENT, so within one database every newer visit (including ones
+sync delivered from another device) is above it. **An id does not name a visit on its own:**
+clearing all history makes Chromium drop and create its visits table again, and ids restart at 1.
+A database that no longer holds the mark's own visit is therefore read from the start, whatever
+its highest id is. That also happens once when the visit expired or was deleted, or when the state
+file is from before the time and URL were kept; the re-read moves the mark to a visit that is
+there, so the next run does not repeat it. Safari's visit ids are AUTOINCREMENT too; whether
+clearing its history restarts them is not known, and the same check covers it if so.
+The warehouse key is `(account, device, browser, profile, visit_id, visited_at)`, so a re-send
+changes nothing and a reused id is a second row; both timeline adapters carry `visited_at` in
+`event_id` and `source_pk`. A timeline ref saved before it did (it ends at the visit id) still opens
+in `timeline.context()`, `pdw context` and the app; `timeline.events` itself holds only the longer id.
 History deleted in the browser is **not** deleted from the warehouse. A first run backfills
 everything the browsers still hold (Chrome keeps ~90 days, Safari ~a year).
 
@@ -530,7 +539,7 @@ Yahoo, Ecosia) fills `search_term`, which is how Safari searches are captured.
 timeline row would put redirect hops, subframe loads, reloads and tab-switch revisits into the
 BM25 index and the embedding queue. The `browser_visit` adapter therefore emits only page views:
 not a redirect hop (`is_redirect = 0`), not `auto_subframe`/`manual_subframe`/`reload`, and not
-a revisit of the same `url_id` in the same profile within 30 minutes of a previous visit.
+a revisit of the same page (`url_id` and `url`) in the same profile within 30 minutes of a previous visit.
 `browser_search` emits the same filter for visits with a `search_term`, titled
 `Searched: <term>`. Both are `self` (Zach did it). `context` is the profile's UTC day, so
 `timeline.context()` on a hit shows what else was read around it.

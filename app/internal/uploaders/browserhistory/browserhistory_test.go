@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -409,27 +410,196 @@ func TestUnreadableChromeFolderFailsAfterTheOtherBrowsersUpload(t *testing.T) {
 	}
 }
 
-func TestRecreatedHistoryIsReadFromTheStart(t *testing.T) {
-	env, args, home := cliSetup(t)
+// writeHistory replaces a browser's main history with visits ids[0], ids[1], ...
+// one minute apart from start. A new file stands for a cleared history: Chromium
+// drops and creates its visits table again, so ids restart at 1.
+func writeHistory(t *testing.T, home, browser string, start time.Time, ids ...int64) string {
+	t.Helper()
+	paths := map[string]string{
+		"brave":  "Library/Application Support/BraveSoftware/Brave-Browser/Default/History",
+		"safari": "Library/Safari/History.db",
+	}
+	path := filepath.Join(home, paths[browser])
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	page := fmt.Sprintf("https://%s.example/%d", browser, start.Unix())
+	var statements []string
+	if browser == "safari" {
+		statements = append(statements, safariSchema, fmt.Sprintf("INSERT INTO history_items (id, url, visit_count) VALUES (1, '%s', 1)", page))
+	} else {
+		statements = append(statements, chromiumSchema, fmt.Sprintf("INSERT INTO urls (id, url, title, last_visit_time) VALUES (1, '%s', 'Page', 0)", page))
+	}
+	for i, id := range ids {
+		at := start.Add(time.Duration(i) * time.Minute)
+		if browser == "safari" {
+			statements = append(statements, fmt.Sprintf("INSERT INTO history_visits (id, history_item, visit_time) VALUES (%d, 1, %f)", id, safariSeconds(at)))
+		} else {
+			statements = append(statements, chromiumVisit(id, 1, at, linkChainBoth))
+		}
+	}
+	testfixtures.ExecScript(t, path, statements...)
+	return path
+}
+
+// uploadRun returns a function that runs the uploader for one browser and
+// gives back the visits that run sent, as "id@visited_at".
+func uploadRun(t *testing.T, env map[string]string, args []string, browser string) func(extra ...string) []string {
+	t.Helper()
 	app := testfixtures.NewFakeApp(t)
 	cfg := ingestclient.Config{BaseURL: app.URL(), Token: "secret"}
-	if code, _, errOut := runCLI(t, append(args, "--browser", "brave"), env, cfg); code != 0 {
-		t.Fatal(errOut)
+	seen := 0
+	return func(extra ...string) []string {
+		t.Helper()
+		all := append(append(append([]string{}, args...), "--browser", browser), extra...)
+		if code, _, errOut := runCLI(t, all, env, cfg); code != 0 {
+			t.Fatalf("code=%d stderr=%q", code, errOut)
+		}
+		records := uploadedRecords(app)
+		sent := []string{}
+		for _, envelope := range records[seen:] {
+			record := envelope["record"].(map[string]any)
+			sent = append(sent, fmt.Sprintf("%s@%s", record["visit_id"], record["visited_at"]))
+		}
+		seen = len(records)
+		return sent
 	}
-	brave := filepath.Join(home, "Library/Application Support/BraveSoftware/Brave-Browser/Default/History")
-	os.Remove(brave)
-	writeChromium(t, brave,
-		"INSERT INTO urls (id, url, title, last_visit_time) VALUES (1, 'https://fresh.example/', 'Fresh', 0)",
-		chromiumVisit(1, 1, fixtureTime, linkChainBoth),
-	)
-	// Same max id as the mark: nothing new yet.
-	if code, out, _ := runCLI(t, append(args, "--browser", "brave"), env, cfg); code != 0 || !strings.Contains(out, "visits=0") {
-		t.Fatalf("out=%q", out)
+}
+
+// visitsFrom is what uploadRun reports for writeHistory(start, ids...).
+func visitsFrom(start time.Time, ids ...int64) []string {
+	out := []string{}
+	for i, id := range ids {
+		out = append(out, fmt.Sprintf("%d@%s", id, common.ISOFormat(start.Add(time.Duration(i)*time.Minute))))
 	}
-	os.Remove(brave)
-	writeChromium(t, brave, "INSERT INTO urls (id, url, title, last_visit_time) VALUES (1, 'https://x.example/', 'x', 0)")
-	if code, out, _ := runCLI(t, append(args, "--browser", "brave"), env, cfg); code != 0 || !strings.Contains(out, "visits=0") {
-		t.Fatalf("out=%q", out)
+	return out
+}
+
+func wantSent(t *testing.T, step string, got, want []string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Fatalf("%s: sent %v, want %v", step, got, want)
+	}
+}
+
+// A cleared history reuses the ids below the upload mark. Every visit of the
+// new one uploads whether its ids stop below the mark, at it or past it, and
+// the run after that sends nothing.
+func TestRecreatedHistoryIsReadFromTheStart(t *testing.T) {
+	later := fixtureTime.Add(24 * time.Hour)
+	for _, browser := range []string{"brave", "safari"} {
+		for name, ids := range map[string][]int64{
+			"ids below the mark":    {1, 2},
+			"ids 1 to 3, at it":     {1, 2, 3},
+			"ids already past it":   {1, 2, 3, 4, 5},
+			"the mark's id skipped": {1, 2, 4},
+		} {
+			t.Run(browser+", "+name, func(t *testing.T) {
+				env, args, home := cliSetup(t)
+				run := uploadRun(t, env, args, browser)
+				writeHistory(t, home, browser, fixtureTime, 1, 2, 3)
+				wantSent(t, "first run", run(), visitsFrom(fixtureTime, 1, 2, 3))
+
+				writeHistory(t, home, browser, later, ids...)
+				wantSent(t, "after the clear", run(), visitsFrom(later, ids...))
+				wantSent(t, "the run after", run(), nil)
+			})
+		}
+	}
+	t.Run("the same page and id at another time", func(t *testing.T) {
+		env, args, home := cliSetup(t)
+		run := uploadRun(t, env, args, "brave")
+		page := "UPDATE urls SET url = 'https://same.example/'"
+		testfixtures.ExecScript(t, writeHistory(t, home, "brave", fixtureTime, 1), page)
+		wantSent(t, "first run", run(), visitsFrom(fixtureTime, 1))
+		testfixtures.ExecScript(t, writeHistory(t, home, "brave", later, 1), page)
+		wantSent(t, "after the clear", run(), visitsFrom(later, 1))
+	})
+	t.Run("another page at the same id and time", func(t *testing.T) {
+		env, args, home := cliSetup(t)
+		run := uploadRun(t, env, args, "brave")
+		path := writeHistory(t, home, "brave", fixtureTime, 1)
+		wantSent(t, "first run", run(), visitsFrom(fixtureTime, 1))
+		testfixtures.ExecScript(t, path, "UPDATE urls SET url = 'https://other.example/'")
+		wantSent(t, "after the clear", run(), visitsFrom(fixtureTime, 1))
+	})
+	t.Run("a cleared history with no visit yet", func(t *testing.T) {
+		env, args, home := cliSetup(t)
+		run := uploadRun(t, env, args, "brave")
+		writeHistory(t, home, "brave", fixtureTime, 1, 2, 3)
+		run()
+		writeHistory(t, home, "brave", later)
+		wantSent(t, "empty", run(), nil)
+		writeHistory(t, home, "brave", later, 1)
+		wantSent(t, "its first visit", run(), visitsFrom(later, 1))
+	})
+}
+
+// A re-read that --limit cuts short goes on from where it stopped.
+func TestAnInterruptedReReadContinues(t *testing.T) {
+	env, args, home := cliSetup(t)
+	run := uploadRun(t, env, args, "brave")
+	writeHistory(t, home, "brave", fixtureTime, 1, 2, 3)
+	run()
+	later := fixtureTime.Add(24 * time.Hour)
+	writeHistory(t, home, "brave", later, 1, 2, 3, 4, 5)
+	want := visitsFrom(later, 1, 2, 3, 4, 5)
+	wantSent(t, "first part", run("--limit", "2"), want[:2])
+	wantSent(t, "second part", run("--limit", "2"), want[2:4])
+	wantSent(t, "the rest", run(), want[4:])
+	wantSent(t, "nothing left", run(), nil)
+}
+
+// A state file from before the mark's time and address were kept cannot say
+// which history its mark is from: that profile is sent once more in full, so
+// no visit is lost, and later runs send only what is new.
+func TestAStateFileWithoutTheMarksVisitLosesNothing(t *testing.T) {
+	later := fixtureTime.Add(24 * time.Hour)
+	for name, start := range map[string]time.Time{"same history": fixtureTime, "cleared since": later} {
+		t.Run(name, func(t *testing.T) {
+			env, args, home := cliSetup(t)
+			testfixtures.ExecScript(t, args[1],
+				"CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '')",
+				"INSERT INTO metadata VALUES ('schema_version', '1'), ('account', 'owner@example.com'), ('device', 'testmac')",
+				`CREATE TABLE upload_state (browser TEXT NOT NULL, profile TEXT NOT NULL,
+					last_visit_id INTEGER NOT NULL DEFAULT 0, last_success_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (browser, profile))`,
+				"INSERT INTO upload_state VALUES ('brave', 'Default', 3, '2026-10-01T12:05:00+00:00')",
+			)
+			run := uploadRun(t, env, args, "brave")
+			path := writeHistory(t, home, "brave", start, 1, 2, 3, 4)
+			wantSent(t, "first run", run(), visitsFrom(start, 1, 2, 3, 4))
+			wantSent(t, "second run", run(), nil)
+			testfixtures.ExecScript(t, path, chromiumVisit(5, 1, start.Add(4*time.Minute), linkChainBoth))
+			wantSent(t, "a new visit", run(), visitsFrom(start, 1, 2, 3, 4, 5)[4:])
+		})
+	}
+}
+
+// Browsers drop old visits (Chromium after 90 days), and a person can delete
+// one. When the mark's own visit goes, what is left is sent once more -- the
+// warehouse already holds it -- and the next run sends nothing.
+func TestAnExpiredMarkVisitCostsAtMostOneReSend(t *testing.T) {
+	all := visitsFrom(fixtureTime, 1, 2, 3, 4)
+	for name, c := range map[string]struct {
+		change string
+		want   []string
+	}{
+		"only the mark's visit":            {"DELETE FROM visits WHERE id = 3", all[:2]},
+		"every visit":                      {"DELETE FROM visits", nil},
+		"older visits, the mark stays":     {"DELETE FROM visits WHERE id < 3", nil},
+		"the mark's visit, and a new came": {"DELETE FROM visits WHERE id = 3; " + chromiumVisit(4, 1, fixtureTime.Add(3*time.Minute), linkChainBoth), []string{all[0], all[1], all[3]}},
+		"every visit, and a new came":      {"DELETE FROM visits; " + chromiumVisit(4, 1, fixtureTime.Add(3*time.Minute), linkChainBoth), all[3:]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env, args, home := cliSetup(t)
+			run := uploadRun(t, env, args, "brave")
+			path := writeHistory(t, home, "brave", fixtureTime, 1, 2, 3)
+			wantSent(t, "first run", run(), all[:3])
+			testfixtures.ExecScript(t, path, c.change)
+			wantSent(t, "after it went", run(), c.want)
+			wantSent(t, "second run after", run(), nil)
+			wantSent(t, "third run after", run(), nil)
+		})
 	}
 }
 
@@ -625,8 +795,8 @@ func TestARunThatStopsEarlyStillLooksAtEveryProfile(t *testing.T) {
 					t.Fatalf("observed = %+v, want Safari's visit, the newest of all", observed[0])
 				}
 				// Looking is not uploading: a profile the run never reached keeps no mark.
-				if mark, err := state.LastVisitID("safari", "Default"); err != nil || mark != 0 {
-					t.Fatalf("safari mark = %d (%v)", mark, err)
+				if mark, err := state.Mark("safari", "Default"); err != nil || mark != (Mark{}) {
+					t.Fatalf("safari mark = %+v (%v)", mark, err)
 				}
 			})
 		}
