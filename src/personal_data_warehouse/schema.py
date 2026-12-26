@@ -3232,6 +3232,7 @@ GOOGLE_RECONCILIATION_COLUMNS = (
     "pdw_count",
     "missing_in_pdw",
     "missing_at_google",
+    "missing_at_google_unchecked",
     "added_in_flight",
     "removed_in_flight",
     "google_cancelled",

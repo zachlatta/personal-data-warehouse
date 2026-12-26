@@ -753,6 +753,9 @@ run and mailbox, owned calendar or Drive account, with counts and dates only.
   instance). A series Google answers 404 for, an occurrence cancelled by itself, edited or
   moved, one without such a twin and one with a missing date stay gaps. Drive: the sync's own
   file query, so files the account owns, without folders or trash, dated by `createdTime`.
+- **A gap at Google is looked up, up to 1,000 a comparison.** One that Google listed as
+  cancelled needs no look and takes no place. The rest still count in `missing_at_google`, and
+  `missing_at_google_unchecked` says how many they are.
 - **The oldest mail date costs a few calls.** `messages.list` returns ids without dates, so
   `before:<epoch seconds>` searches find the first second that holds a message, and the date is
   read from every message of that second.

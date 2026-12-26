@@ -1291,6 +1291,8 @@ class PipelineHealthViews:
                            '%s: %s missing in PDW, %s missing at Google%s', source, missing_in_pdw, missing_at_google,
                            CASE WHEN google_oldest_at IS DISTINCT FROM pdw_oldest_at
                                 THEN ', oldest dates differ' ELSE '' END)
+                           || CASE WHEN missing_at_google_unchecked > 0
+                                   THEN format(' (%s not looked up)', missing_at_google_unchecked) ELSE '' END
                    END AS status_reason,
                    run_started_at, started_at, finished_at,
                    listing_complete, NULLIF(incomplete_reason, '') AS incomplete_reason,
@@ -1306,6 +1308,8 @@ class PipelineHealthViews:
                    CASE WHEN listing_complete = 1 THEN pdw_expanded_left_out END AS pdw_expanded_left_out,
                    CASE WHEN listing_complete = 1 THEN google_oldest_at END AS google_oldest_at,
                    CASE WHEN listing_complete = 1 THEN pdw_oldest_at END AS pdw_oldest_at,
+                   CASE WHEN listing_complete = 1 THEN missing_at_google_unchecked
+                   END AS missing_at_google_unchecked,
                    CASE WHEN listing_complete = 1 THEN pdw_cancelled_series_copies
                    END AS pdw_cancelled_series_copies
             FROM judged

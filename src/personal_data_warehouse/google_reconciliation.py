@@ -83,8 +83,10 @@ RUN_BUDGET_SECONDS = 3 * 3600
 GMAIL_PAGE_SIZE = 500
 CALENDAR_PAGE_SIZE = 2500
 PDW_PAGE_ROWS = 20_000
-#: Ids only PDW holds are looked up at Google one by one, this many per
-#: comparison. Any beyond it are counted as missing without the second look.
+#: Ids only PDW holds, and that the listing did not already answer for, are
+#: looked up at Google one by one, this many per comparison. Any beyond it are
+#: counted as missing without the second look, and
+#: ``missing_at_google_unchecked`` says how many.
 CONFIRM_LIMIT = 1000
 
 #: Stored with the class of limit, ``quota:user_rate_limit``.
@@ -389,6 +391,7 @@ class ReconciliationRow:
     pdw_count: int | None = None
     missing_in_pdw: int | None = None
     missing_at_google: int | None = None
+    missing_at_google_unchecked: int | None = None
     added_in_flight: int | None = None
     removed_in_flight: int | None = None
     google_cancelled: int | None = None
@@ -415,12 +418,15 @@ class Comparison:
     pdw_cancelled: int | None = None
     pdw_expanded_left_out: int | None = None
     pdw_cancelled_series_copies: int | None = None
+    #: Those of ``missing_at_google`` past CONFIRM_LIMIT, not looked up.
+    unchecked: set[str] = field(default_factory=set)
 
     def counts(self) -> dict[str, Any]:
         return {
-            **{name: getattr(self, name) for name in self.__dataclass_fields__},
+            **{name: getattr(self, name) for name in self.__dataclass_fields__ if name != "unchecked"},
             "missing_in_pdw": len(self.missing_in_pdw),
             "missing_at_google": len(self.missing_at_google),
+            "missing_at_google_unchecked": len(self.unchecked),
         }
 
 
@@ -460,13 +466,15 @@ def compare(
     changed_at_google: Callable[[set[str], set[str]], tuple[set[str], set[str]]],
     look_up: Callable[[str], _AtGoogle | None],
     google_oldest_at: datetime | None,
+    listed_as_gone: Iterable[str] = (),
 ) -> Comparison:
     """Sort every id into held by both, missing on one side, or in flight.
 
     ``changed_at_google`` gets the ids only Google and only PDW holds and
     returns which of them Google gained and lost since the comparison began.
     ``look_up`` reads one id at Google, None when it is not there: a listing
-    can skip an item that changed under it, and that is not a gap.
+    can skip an item that changed under it, and that is not a gap. The ids in
+    ``listed_as_gone`` need no such look and take none of CONFIRM_LIMIT.
     """
     result = Comparison(
         google_count=0, pdw_count=0, missing_in_pdw=set(), missing_at_google=set(),
@@ -494,7 +502,9 @@ def compare(
         result.added_in_flight += len(gained)
         result.removed_in_flight += len(lost)
 
-    for item_id in sorted(result.missing_at_google)[:CONFIRM_LIMIT]:
+    to_confirm = sorted(result.missing_at_google.difference(listed_as_gone))
+    result.unchecked = set(to_confirm[CONFIRM_LIMIT:])
+    for item_id in to_confirm[:CONFIRM_LIMIT]:
         found = look_up(item_id)
         if found is None:
             continue
@@ -602,8 +612,10 @@ class GoogleReconciliationRunner:
             return
         comparison.missing_in_pdw -= landed
         comparison.missing_at_google -= dropped
+        comparison.unchecked -= dropped
         row.missing_in_pdw = len(comparison.missing_in_pdw)
         row.missing_at_google = len(comparison.missing_at_google)
+        row.missing_at_google_unchecked = len(comparison.unchecked)
         row.added_in_flight = (row.added_in_flight or 0) + len(landed)
         row.removed_in_flight = (row.removed_in_flight or 0) + len(dropped)
         row.finished_at = self._now()
@@ -862,8 +874,6 @@ class GoogleReconciliationRunner:
             )
 
         def look_up(event_id: str) -> _AtGoogle | None:
-            if event_id in cancelled:
-                return None
             try:
                 event = execute_calendar_request(
                     lambda: service.events()
@@ -889,7 +899,13 @@ class GoogleReconciliationRunner:
         google_oldest_at: datetime | None = None
         for event in live.values():
             google_oldest_at = _earlier(google_oldest_at, event["at"])
-        result = compare(seen, changed_at_google=changed, look_up=look_up, google_oldest_at=google_oldest_at)
+        result = compare(
+            seen,
+            changed_at_google=changed,
+            look_up=look_up,
+            google_oldest_at=google_oldest_at,
+            listed_as_gone=cancelled,
+        )
         copies = self._cancelled_series_copies(service, pdw, gone, live, cancelled)
         result.missing_at_google -= copies
         result.pdw_count -= len(copies)

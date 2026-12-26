@@ -434,6 +434,28 @@ def test_an_item_the_listing_skipped_is_looked_up_and_is_not_a_gap(warehouse):
     assert (row["google_count"], row["pdw_count"], row["missing_at_google"]) == (3, 3, 0)
 
 
+def test_gaps_past_the_lookup_limit_are_counted_and_said_to_be_unchecked(warehouse, monkeypatch):
+    monkeypatch.setattr(module, "CONFIRM_LIMIT", 2)
+    _hold_mail(warehouse, _mail(1, 2, 3, 4, 5, 6))
+    google = FakeGmail(_mail(1))
+    row = _run(warehouse, gmail={ACCOUNT: google})[("gmail", ACCOUNT, "")]
+    assert (row["missing_at_google"], row["missing_at_google_unchecked"]) == (5, 3)
+    assert google.count("messages.get") == 3  # two gaps and the oldest date
+    [shown] = _status(warehouse, "gmail")
+    assert shown["missing_at_google_unchecked"] == 3
+    assert shown["status_reason"] == "gmail: 0 missing in PDW, 5 missing at Google (3 not looked up)"
+
+
+@pytest.mark.parametrize("cancelled, lost", [("a", "b"), ("b", "a")], ids=["cancelled-first", "cancelled-last"])
+def test_a_listed_cancellation_takes_no_lookup_and_is_not_unchecked(warehouse, monkeypatch, cancelled, lost):
+    monkeypatch.setattr(module, "CONFIRM_LIMIT", 1)
+    _hold_events(warehouse, [_event("a"), _event("b")])
+    google = FakeCalendar([{**_event(cancelled), "status": "cancelled"}], instances={lost: _event(lost)})
+    row = _run(warehouse, calendar={ACCOUNT: google})[("google_calendar", ACCOUNT, "primary")]
+    assert [kwargs["eventId"] for method, kwargs in google.calls if method == "events.get"] == [lost]
+    assert (row["missing_at_google"], row["missing_at_google_unchecked"], row["google_count"]) == (1, 0, 1)
+
+
 def test_what_a_sync_lands_before_the_run_ends_is_not_a_gap(warehouse):
     """Drive syncs every 30 minutes; the mail listing after it gives it that time."""
     _hold_files(warehouse, [_file("f1"), _file("f3")])
