@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
 import hashlib
@@ -1046,6 +1046,14 @@ SLACK_CONVERSATION_STATS_COLUMNS = (
     "updated_at",
 )
 UPSTREAM_MUTATION_CLAIMABLE_STATUSES = ("approved", "failed_retryable")
+# What a worker can act on now: due (not_before reached) or past its deadline (the claim fails those).
+_UPSTREAM_MUTATION_DUE_SQL = """(not_before <= now()
+                   OR (not_after > '1970-01-01 00:00:00+00'::timestamptz AND not_after < now()))"""
+# The order rows run in. Mutations of one request share approved_at and created_at; request_index
+# keeps them in the order they were proposed (a label is created before the filter that uses it).
+_UPSTREAM_MUTATION_QUEUE_ORDER = "approved_at ASC, created_at ASC, request_id ASC, request_index ASC, id ASC"
+# In result_json when nobody can tell whether the write happened (app/internal/mutations/close_unknown.go).
+UPSTREAM_MUTATION_OUTCOME_UNKNOWN = {"outcome": "unknown"}
 GOOGLE_CONTACTS_BATCH_MUTATION_OPERATION = "contacts.batch_mutation"
 GMAIL_ARCHIVE_OPERATION = "gmail.archive_threads"
 GMAIL_UNARCHIVE_OPERATION = "gmail.unarchive_threads"
@@ -6386,6 +6394,28 @@ class PostgresWarehouse:
 
     def close(self) -> None:
         self._connection.close()
+
+    def reconnect(self) -> None:
+        """Replace a connection the server dropped; everything holding this warehouse keeps working."""
+        with suppress(psycopg2.Error):
+            self._connection.close()
+        self._connection = psycopg2.connect(
+            self._database_url, application_name=self._application_name, connect_timeout=10
+        )
+        self._connection.autocommit = True
+        self._set_search_path()
+
+    @contextmanager
+    def _transaction(self) -> Iterator[None]:
+        self._command("BEGIN")
+        try:
+            yield
+        except BaseException:
+            # On a dead connection there is nothing to roll back, and the first error says more.
+            with suppress(psycopg2.Error):
+                self._command("ROLLBACK")
+            raise
+        self._command("COMMIT")
 
     def _ensure_canonical_schemas(self) -> None:
         # One round trip, not one per schema: every PostgresWarehouse
@@ -13005,15 +13035,53 @@ class PostgresWarehouse:
         rows = self._query_dicts("SELECT * FROM @upstream_mutations WHERE id = %s", (mutation_id,))
         return rows[0] if rows else None
 
+    def approved_upstream_mutation_queue(
+        self, *, limit: int, providers: Sequence[str] | None = None
+    ) -> list[dict[str, Any]]:
+        """What a worker pass would claim now, in the order it runs, without claiming it."""
+        provider_filter, provider_params = _upstream_mutation_provider_filter(
+            providers=providers, exclude_providers=None
+        )
+        tokens_on = approval_tokens_enabled()
+        return self._query_dicts(
+            f"""
+            SELECT id, provider, operation
+            FROM @upstream_mutations
+            WHERE status = ANY(%s)
+              {provider_filter}
+              AND {_UPSTREAM_MUTATION_DUE_SQL}
+              {"" if tokens_on else "AND NOT starts_with(approved_by, %s)"}
+            ORDER BY {_UPSTREAM_MUTATION_QUEUE_ORDER}
+            LIMIT %s
+            """,
+            (
+                list(UPSTREAM_MUTATION_CLAIMABLE_STATUSES),
+                *provider_params,
+                *(() if tokens_on else (APPROVAL_TOKEN_ACTOR_PREFIX,)),
+                max(int(limit), 0),
+            ),
+        )
+
+    def held_upstream_mutation_claims(self, mutation_ids: Sequence[str], *, claimed_by: str) -> set[str]:
+        """Which of these rows this worker still holds: a person may have closed one since the claim."""
+        rows = self._query(
+            "SELECT id FROM @upstream_mutations WHERE id = ANY(%s) AND status = 'executing' AND claimed_by = %s",
+            (list(mutation_ids), claimed_by),
+        )
+        return {str(row[0]) for row in rows}
+
     def claim_approved_upstream_mutations(
         self,
         *,
         limit: int,
         claimed_by: str,
         providers: Sequence[str] | None = None,
+        ids: Sequence[str] | None = None,
         ensure_tables: bool = True,
     ) -> list[dict[str, Any]]:
-        """Claim approved mutations, optionally scoped to a set of providers."""
+        """Claim approved mutations, optionally scoped to a set of providers or to
+        rows approved_upstream_mutation_queue listed. All or nothing: when this
+        raises, no row is left ``executing``."""
 
         if ensure_tables:
             self.ensure_upstream_mutation_tables()
@@ -13023,6 +13091,9 @@ class PostgresWarehouse:
             providers=providers,
             exclude_providers=None,
         )
+        if ids is not None:
+            provider_filter += " AND id = ANY(%s)"
+            provider_params = (*provider_params, list(ids))
         now = datetime.now(tz=UTC)
         # The kill switch (PDW_APPROVAL_TOKENS_ENABLED=0) also stops execution:
         # what a token approved stays approved, unclaimed, until it is back on.
@@ -13035,8 +13106,7 @@ class PostgresWarehouse:
         # sends the request back to review; one committed after it waits on
         # these locks and does not stop the write already claimed.
         sent_back: dict[str, str] = {}
-        self._command("BEGIN")
-        try:
+        with self._transaction():
             # A step whose not_after passed before it ran is not run late.
             expired = self._query_dicts(
                 f"""
@@ -13059,10 +13129,7 @@ class PostgresWarehouse:
                   -- Approved now, run later: not before its time.
                   AND not_before <= %s
                   {token_filter}
-                -- Mutations of one request share approved_at and created_at;
-                -- request_index keeps them in the order they were proposed
-                -- (a label is created before the filter that uses it).
-                ORDER BY approved_at ASC, created_at ASC, request_id ASC, request_index ASC, id ASC
+                ORDER BY {_UPSTREAM_MUTATION_QUEUE_ORDER}
                 FOR UPDATE SKIP LOCKED
                 LIMIT %s
                 """,
@@ -13133,42 +13200,35 @@ class PostgresWarehouse:
                     actor_type="dagster",
                     actor_id="pdw-approval-token-check",
                 )
-            self._command("COMMIT")
-        except BaseException:
-            self._command("ROLLBACK")
-            raise
-        for request_id in sorted(bounced):
-            self._refresh_upstream_mutation_request_status(request_id)
-        for row in expired:
-            self._append_upstream_mutation_event(
-                str(row["id"]),
+            self._append_upstream_mutation_events(
+                [
+                    (str(row["id"]), {"status": "failed_terminal", "error": str(row["error"])})
+                    for row in expired
+                ],
                 event_type="failed",
-                actor_type="dagster",
                 actor_id=claimed_by,
-                event_json={"status": "failed_terminal", "error": str(row["error"])},
+                now=now,
             )
-        for request_id in sorted({str(row["request_id"]) for row in expired if row.get("request_id")}):
-            self._refresh_upstream_mutation_request_status(request_id)
-        # UPDATE ... RETURNING comes back in heap order, not the CTE's.
-        rows.sort(
-            key=lambda row: (
-                row["approved_at"],
-                row["created_at"],
-                str(row["request_id"] or ""),
-                int(row["request_index"] or 0),
-                str(row["id"]),
+            # UPDATE ... RETURNING comes back in heap order, not the CTE's.
+            rows.sort(
+                key=lambda row: (
+                    row["approved_at"],
+                    row["created_at"],
+                    str(row["request_id"] or ""),
+                    int(row["request_index"] or 0),
+                    str(row["id"]),
+                )
             )
-        )
-        for row in rows:
-            self._append_upstream_mutation_event(
-                str(row["id"]),
+            self._append_upstream_mutation_events(
+                [(str(row["id"]), {"attempt_count": int(row["attempt_count"])}) for row in rows],
                 event_type="claimed",
-                actor_type="dagster",
                 actor_id=claimed_by,
-                event_json={"attempt_count": int(row["attempt_count"])},
+                now=now,
             )
-        for request_id in sorted({str(row.get("request_id") or "") for row in rows if row.get("request_id")}):
-            self._refresh_upstream_mutation_request_status(request_id)
+            # Inside the claim: a crash after it must not leave rows nobody ran.
+            touched = {str(row["request_id"]) for row in (*expired, *rows) if row.get("request_id")}
+            for request_id in sorted(bounced | touched):
+                self._refresh_upstream_mutation_request_status(request_id)
         return rows
 
     def reclaim_stale_executing_mutations(
@@ -13381,35 +13441,13 @@ class PostgresWarehouse:
             self._command("ROLLBACK")
             raise
         if closed:
-            # After the commit, as the claim path does: the refresh re-runs the
-            # ensure DDL, which has no business inside this transaction.
             self._refresh_upstream_mutation_request_status(request_id)
         return [str(closure["mutation_id"]) for closure in closed]
 
     def complete_upstream_mutation(self, mutation_id: str, *, result_json: dict[str, Any], actor_id: str) -> None:
-        now = datetime.now(tz=UTC)
-        self._command(
-            """
-            UPDATE @upstream_mutations
-               SET status = 'succeeded',
-                   result_json = %s,
-                   error = '',
-                   executed_at = %s,
-                   updated_at = %s
-             WHERE id = %s
-            """,
-            (_jsonb_param(result_json), now, now, mutation_id),
+        self.complete_upstream_mutations(
+            completions=[(mutation_id, result_json)], actor_id=actor_id, ensure_tables=False
         )
-        self._append_upstream_mutation_event(
-            mutation_id,
-            event_type="executed",
-            actor_type="dagster",
-            actor_id=actor_id,
-            event_json=result_json,
-        )
-        mutation = self.get_upstream_mutation(mutation_id)
-        if mutation and mutation.get("request_id"):
-            self._refresh_upstream_mutation_request_status(str(mutation["request_id"]))
 
     def complete_upstream_mutations(
         self,
@@ -13427,13 +13465,13 @@ class PostgresWarehouse:
             {"id": mutation_id, "result_json": dict(result_json)}
             for mutation_id, result_json in completions
         ]
-        rows = self._query_dicts(
-            """
-            WITH completion_data AS (
-                SELECT id, result_json
-                FROM jsonb_to_recordset(%s::jsonb) AS row(id text, result_json jsonb)
-            ),
-            updated AS (
+        with self._transaction():
+            rows = self._query_dicts(
+                """
+                WITH completion_data AS (
+                    SELECT id, result_json
+                    FROM jsonb_to_recordset(%s::jsonb) AS row(id text, result_json jsonb)
+                )
                 UPDATE @upstream_mutations AS mutation
                    SET status = 'succeeded',
                        result_json = completion_data.result_json,
@@ -13443,51 +13481,16 @@ class PostgresWarehouse:
                   FROM completion_data
                  WHERE mutation.id = completion_data.id
                 RETURNING mutation.id, mutation.request_id, completion_data.result_json
+                """,
+                (_jsonb_param(completion_rows), now, now),
             )
-            SELECT id, request_id, result_json
-            FROM updated
-            """,
-            (_jsonb_param(completion_rows), now, now),
-        )
-        if not rows:
-            return 0
-        event_rows = [
-            {"mutation_id": str(row["id"]), "event_json": _as_json_dict(row["result_json"])}
-            for row in rows
-        ]
-        self._command(
-            """
-            WITH event_data AS (
-                SELECT mutation_id, event_json
-                FROM jsonb_to_recordset(%s::jsonb) AS row(mutation_id text, event_json jsonb)
-            ),
-            next_indexes AS (
-                SELECT
-                    event_data.mutation_id,
-                    COALESCE(max(event.event_index) + 1, 0) AS event_index
-                FROM event_data
-                LEFT JOIN @upstream_mutation_events AS event
-                  ON event.mutation_id = event_data.mutation_id
-                GROUP BY event_data.mutation_id
+            self._append_upstream_mutation_events(
+                [(str(row["id"]), _as_json_dict(row["result_json"])) for row in rows],
+                event_type="executed",
+                actor_id=actor_id,
+                now=now,
             )
-            INSERT INTO @upstream_mutation_events (
-                mutation_id, event_index, event_type, actor_type, actor_id, event_json, created_at
-            )
-            SELECT
-                event_data.mutation_id,
-                next_indexes.event_index,
-                'executed',
-                'dagster',
-                %s,
-                event_data.event_json,
-                %s
-            FROM event_data
-            JOIN next_indexes ON next_indexes.mutation_id = event_data.mutation_id
-            """,
-            (_jsonb_param(event_rows), actor_id, now),
-        )
-        for request_id in sorted({str(row.get("request_id") or "") for row in rows if row.get("request_id")}):
-            self._refresh_upstream_mutation_request_status(request_id)
+        self._roll_up_upstream_mutation_requests({str(row["request_id"] or "") for row in rows})
         return len(rows)
 
     def observe_upstream_mutations(
@@ -13562,32 +13565,39 @@ class PostgresWarehouse:
         """End a scheduled step whose precondition failed: never a write. The
         request gets a precondition_skipped event, which the app reports."""
         now = datetime.now(tz=UTC)
-        self._command(
-            "UPDATE @upstream_mutations SET status = 'skipped_precondition', error = %s, updated_at = %s, executed_at = %s WHERE id = %s",
-            (reason, now, now, mutation_id),
-        )
-        self._append_upstream_mutation_event(
-            mutation_id,
-            event_type="skipped_precondition",
-            actor_type="dagster",
-            actor_id=actor_id,
-            event_json={"reason": reason},
-        )
-        mutation = self.get_upstream_mutation(mutation_id)
-        request_id = str((mutation or {}).get("request_id") or "")
-        if request_id:
-            self._command(
+        with self._transaction():
+            rows = self._query_dicts(
                 """
-                INSERT INTO @upstream_mutation_request_events (
-                    request_id, event_index, event_type, actor_type, actor_id, event_json, created_at
-                )
-                SELECT %s, COALESCE(max(event_index) + 1, 0), 'precondition_skipped', 'dagster', %s, %s, %s
-                FROM @upstream_mutation_request_events
-                WHERE request_id = %s
+                UPDATE @upstream_mutations
+                   SET status = 'skipped_precondition', error = %s, updated_at = %s, executed_at = %s
+                 WHERE id = %s AND status = 'executing'
+                RETURNING request_id
                 """,
-                (request_id, actor_id, _jsonb_param({"mutation_id": mutation_id, "reason": reason}), now, request_id),
+                (reason, now, now, mutation_id),
             )
-            self._refresh_upstream_mutation_request_status(request_id)
+            if not rows:
+                return
+            self._append_upstream_mutation_event(
+                mutation_id,
+                event_type="skipped_precondition",
+                actor_type="dagster",
+                actor_id=actor_id,
+                event_json={"reason": reason},
+            )
+            request_id = str(rows[0]["request_id"] or "")
+            if request_id:
+                self._command(
+                    """
+                    INSERT INTO @upstream_mutation_request_events (
+                        request_id, event_index, event_type, actor_type, actor_id, event_json, created_at
+                    )
+                    SELECT %s, COALESCE(max(event_index) + 1, 0), 'precondition_skipped', 'dagster', %s, %s, %s
+                    FROM @upstream_mutation_request_events
+                    WHERE request_id = %s
+                    """,
+                    (request_id, actor_id, _jsonb_param({"mutation_id": mutation_id, "reason": reason}), now, request_id),
+                )
+        self._roll_up_upstream_mutation_requests({request_id})
 
     def fail_upstream_mutation(
         self,
@@ -13597,31 +13607,45 @@ class PostgresWarehouse:
         error: str,
         result_json: dict[str, Any] | None = None,
         actor_id: str,
+        outcome_unknown: bool = False,
     ) -> None:
+        """Record why a claimed row did not succeed. ``result_json=None`` keeps
+        what the row already holds: an executor may have stored progress there.
+
+        Only an ``executing`` row changes. One a person closed meanwhile stays
+        closed, since a late ``failed_retryable`` would queue it to run again."""
         if status not in {"failed_retryable", "failed_terminal", "blocked_missing_credentials"}:
             raise ValueError(f"unsupported failure status: {status}")
         now = datetime.now(tz=UTC)
-        self._command(
-            """
-            UPDATE @upstream_mutations
-               SET status = %s,
-                   error = %s,
-                   result_json = %s,
-                   updated_at = %s
-             WHERE id = %s
-            """,
-            (status, error, _jsonb_param(result_json or {}), now, mutation_id),
-        )
-        self._append_upstream_mutation_event(
-            mutation_id,
-            event_type="failed",
-            actor_type="dagster",
-            actor_id=actor_id,
-            event_json={"status": status, "error": error, "result": result_json or {}},
-        )
-        mutation = self.get_upstream_mutation(mutation_id)
-        if mutation and mutation.get("request_id"):
-            self._refresh_upstream_mutation_request_status(str(mutation["request_id"]))
+        marker = UPSTREAM_MUTATION_OUTCOME_UNKNOWN if outcome_unknown else {}
+        with self._transaction():
+            rows = self._query_dicts(
+                """
+                UPDATE @upstream_mutations
+                   SET status = %s,
+                       error = %s,
+                       result_json = COALESCE(%s::jsonb, result_json) || %s::jsonb,
+                       updated_at = %s
+                 WHERE id = %s AND status = 'executing'
+                RETURNING request_id
+                """,
+                (
+                    status,
+                    error,
+                    None if result_json is None else _jsonb_param(result_json),
+                    _jsonb_param(marker),
+                    now,
+                    mutation_id,
+                ),
+            )
+            self._append_upstream_mutation_event(
+                mutation_id,
+                event_type="failed" if rows else "late_failure_ignored",
+                actor_type="dagster",
+                actor_id=actor_id,
+                event_json={"status": status, "error": error, "result": {**(result_json or {}), **marker}},
+            )
+        self._roll_up_upstream_mutation_requests({str(row["request_id"] or "") for row in rows})
 
     def approved_upstream_mutation_count(
         self,
@@ -13645,8 +13669,7 @@ class PostgresWarehouse:
             FROM @upstream_mutations
             WHERE status = ANY(%s)
               {provider_filter}
-              AND (not_before <= now()
-                   OR (not_after > '1970-01-01 00:00:00+00'::timestamptz AND not_after < now()))
+              AND {_UPSTREAM_MUTATION_DUE_SQL}
             """,
             (list(UPSTREAM_MUTATION_CLAIMABLE_STATUSES), *provider_params),
         )
@@ -14218,11 +14241,47 @@ class PostgresWarehouse:
         live_event = _as_json_dict(row.get("raw_json"))
         return str(live_event.get("etag") or "").strip() == expected_etag
 
+    def _roll_up_upstream_mutation_requests(self, request_ids: set[str]) -> None:
+        """Refresh requests after an outcome is committed. A failure here must not
+        make the caller record the outcome again;
+        repair_upstream_mutation_request_statuses catches up."""
+        for request_id in sorted(request_ids - {""}):
+            try:
+                self._refresh_upstream_mutation_request_status(request_id)
+            except psycopg2.Error:
+                logger.exception("could not refresh the status of mutation request %s", request_id)
+
+    def repair_upstream_mutation_request_statuses(self) -> int:
+        """Refresh every request that says ``executing`` while none of its mutations is."""
+        rows = self._query_dicts(
+            """
+            SELECT request.id
+            FROM @upstream_mutation_requests AS request
+            WHERE request.status = 'executing'
+              AND EXISTS (SELECT 1 FROM @upstream_mutations AS m WHERE m.request_id = request.id)
+              AND NOT EXISTS (
+                  SELECT 1 FROM @upstream_mutations AS m WHERE m.request_id = request.id AND m.status = 'executing'
+              )
+            ORDER BY request.id
+            """
+        )
+        for row in rows:
+            self._refresh_upstream_mutation_request_status(str(row["id"]))
+        return len(rows)
+
     def _refresh_upstream_mutation_request_status(self, request_id: str) -> None:
         request = self._query_dicts("SELECT * FROM @upstream_mutation_requests WHERE id = %s", (request_id,))
         if not request:
             return
-        mutations = self.list_upstream_mutations_for_request(request_id)
+        mutations = self._query_dicts(
+            """
+            SELECT id, status, executed_at, observed_at
+            FROM @upstream_mutations
+            WHERE request_id = %s
+            ORDER BY request_index ASC, created_at ASC, id ASC
+            """,
+            (request_id,),
+        )
         if not mutations:
             return
         statuses = [str(mutation["status"]) for mutation in mutations]
@@ -14401,6 +14460,42 @@ class PostgresWarehouse:
             return False
         self._command("RELEASE SAVEPOINT upstream_mutation_request_bounce")
         return True
+
+    def _append_upstream_mutation_events(
+        self, events: Sequence[tuple[str, Mapping[str, Any]]], *, event_type: str, actor_id: str, now: datetime
+    ) -> None:
+        """One worker event for each of many mutations, in one statement."""
+        if not events:
+            return
+        self._command(
+            """
+            WITH event_data AS (
+                SELECT mutation_id, event_json
+                FROM jsonb_to_recordset(%s::jsonb) AS row(mutation_id text, event_json jsonb)
+            ),
+            next_indexes AS (
+                SELECT
+                    event_data.mutation_id,
+                    COALESCE(max(event.event_index) + 1, 0) AS event_index
+                FROM event_data
+                LEFT JOIN @upstream_mutation_events AS event
+                  ON event.mutation_id = event_data.mutation_id
+                GROUP BY event_data.mutation_id
+            )
+            INSERT INTO @upstream_mutation_events (
+                mutation_id, event_index, event_type, actor_type, actor_id, event_json, created_at
+            )
+            SELECT event_data.mutation_id, next_indexes.event_index, %s, 'dagster', %s, event_data.event_json, %s
+            FROM event_data
+            JOIN next_indexes ON next_indexes.mutation_id = event_data.mutation_id
+            """,
+            (
+                _jsonb_param([{"mutation_id": mutation_id, "event_json": dict(event)} for mutation_id, event in events]),
+                event_type,
+                actor_id,
+                now,
+            ),
+        )
 
     def _append_upstream_mutation_event(
         self,

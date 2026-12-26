@@ -1,12 +1,16 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field, fields
 from datetime import UTC, datetime, timedelta
+from itertools import groupby
 import json
+import logging
 import os
 import socket
 import time
+from typing import TypeVar
 
 from dagster import (
     DefaultSensorStatus,
@@ -18,6 +22,7 @@ from dagster import (
     op,
     sensor,
 )
+import psycopg2
 
 from personal_data_warehouse.upstream_mutation_schedule import precondition_failure
 from personal_data_warehouse.resideo_mutations import (
@@ -69,6 +74,10 @@ from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
 
+logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
+
 UPSTREAM_MUTATION_WORKER_POSTGRES_LOCK_ID = 7_403_111_843
 UPSTREAM_MUTATION_OBSERVER_POSTGRES_LOCK_ID = 8_407_112_481
 UPSTREAM_MUTATION_SENSOR_INTERVAL_SECONDS = 10
@@ -76,6 +85,8 @@ UPSTREAM_MUTATION_OBSERVATION_SENSOR_INTERVAL_SECONDS = 30
 UPSTREAM_MUTATION_OBSERVATION_RETRY_DELAYS_SECONDS = (60, 300, 900, 3_600, 21_600)
 DEFAULT_UPSTREAM_MUTATION_BATCH_SIZE = 500
 DEFAULT_UPSTREAM_MUTATION_RECLAIM_AFTER_SECONDS = 900
+# Waits before each new try to store what a mutation did: a write that happened must not be lost to a blip.
+RECORD_RETRY_DELAYS_SECONDS = (0.5, 2.0, 5.0)
 GMAIL_THREAD_LABEL_OPERATIONS = {
     GMAIL_ARCHIVE_OPERATION,
     GMAIL_UNARCHIVE_OPERATION,
@@ -108,6 +119,16 @@ NON_RECLAIMABLE_SEND_OPERATIONS: tuple[tuple[str, str], ...] = (
     ("google_people", GOOGLE_CONTACTS_BATCH_MUTATION_OPERATION),
     *((GOOGLE_DRIVE_PROVIDER, operation) for operation in sorted(GOOGLE_DRIVE_OPERATIONS)),
 )
+
+
+def is_claimed_in_batches(provider: str, operation: str) -> bool:
+    """Whether a worker may claim rows of this kind before it gets to them.
+
+    A worker that dies leaves everything it claimed ``executing``. A reclaimable row is then
+    queued again; any other kind waits for a person, so it is claimed alone, right before it runs.
+    """
+    return (provider, operation) in RECLAIMABLE_IDEMPOTENT_OPERATIONS
+
 
 # Providers whose upstream has no server API, so the only write path is an app running on
 # one of Zach's machines. The cloud worker must not claim these: it cannot execute them, and
@@ -162,6 +183,9 @@ class UpstreamMutationWorkerSummary:
     blocked_missing_credentials: int = 0
     observed: int = 0
     reclaimed: int = 0
+    # Ran, but the database would not take the outcome: the row stays `executing` until it is
+    # reclaimed or a person closes it.
+    unrecorded: int = 0
     skipped_due_to_lock: bool = False
 
 
@@ -299,7 +323,9 @@ def observe_upstream_mutations(context) -> dict[str, object]:
             if not acquired:
                 context.log.warning("Skipping upstream mutation observer because another run is active")
                 return asdict(UpstreamMutationObservationSummary(skipped_due_to_lock=True))
-            summary = observe_upstream_mutation_batch(warehouse=warehouse, drive_executor=GoogleDriveMutationExecutor(settings=settings))
+            summary = observe_upstream_mutation_batch(
+                warehouse=warehouse, drive_executor=GoogleDriveMutationExecutor(settings=settings)
+            )
     finally:
         warehouse.close()
     context.log.info("Observed upstream mutations: %s", summary)
@@ -378,9 +404,7 @@ def upstream_mutation_observation_sensor(context):
     finally:
         warehouse.close()
     if count <= 0:
-        context.update_cursor(
-            json.dumps({"watermark": None, "attempts": 0, "next_retry_at": 0})
-        )
+        context.update_cursor(json.dumps({"watermark": None, "attempts": 0, "next_retry_at": 0}))
         return SkipReason("No succeeded upstream mutations await source observation.")
 
     watermark = newest_updated_at.isoformat() if newest_updated_at is not None else None
@@ -438,95 +462,350 @@ def process_upstream_mutation_batch(
         actor_id=claimed_by,
         ensure_tables=False,
     )
-    claimed = warehouse.claim_approved_upstream_mutations(
-        limit=limit,
-        claimed_by=claimed_by,
-        providers=CLOUD_MUTATION_PROVIDERS,
-        ensure_tables=False,
-    )
-    executor_for = executors.by_provider()
-
-    succeeded = 0
-    failed_retryable = 0
-    failed_terminal = 0
-    blocked_missing_credentials = 0
-    processed_mutation_ids: set[str] = set()
-    changed_gmail_settings_accounts: set[str] = set()
-    # Label and filter changes first, in proposal order: a request that
-    # creates a label and moves threads under it needs the label to exist
-    # before the thread batch below resolves it.
-    for mutation in claimed:
-        if mutation.get("provider") != "gmail" or mutation.get("operation") not in GMAIL_SETTINGS_OPERATIONS:
-            continue
-        status = _record_mutation_result(
-            warehouse=warehouse,
-            mutation=mutation,
-            result=executors.gmail.execute(mutation),
-            claimed_by=claimed_by,
-        )
-        processed_mutation_ids.add(str(mutation["id"]))
-        if status == "succeeded":
-            succeeded += 1
-            changed_gmail_settings_accounts.add(str(mutation.get("account") or ""))
-        elif status == "failed_retryable":
-            failed_retryable += 1
-        elif status == "blocked_missing_credentials":
-            blocked_missing_credentials += 1
-        else:
-            failed_terminal += 1
-    if changed_gmail_settings_accounts:
-        executors.on_gmail_settings_changed(changed_gmail_settings_accounts)
-
-    for group in _gmail_thread_label_mutation_groups(claimed):
-        processed, counts = _process_gmail_thread_label_mutation_group(
-            warehouse=warehouse,
-            gmail_executor=executors.gmail,
-            mutations=group,
-            claimed_by=claimed_by,
-        )
-        processed_mutation_ids.update(processed)
-        succeeded += counts["succeeded"]
-        failed_retryable += counts["failed_retryable"]
-        failed_terminal += counts["failed_terminal"]
-        blocked_missing_credentials += counts["blocked_missing_credentials"]
-
-    for mutation in claimed:
-        if str(mutation["id"]) in processed_mutation_ids:
-            continue
-        # A scheduled step checks its precondition right before it runs.
-        skip_reason = precondition_failure(
-            warehouse._query_dicts,
-            mutation,
-            now=datetime.now(tz=UTC),
-            relation_exists=warehouse._relation_exists,
-        ) if mutation.get("precondition_json") else None
-        if skip_reason:
-            warehouse.skip_upstream_mutation_for_precondition(str(mutation["id"]), reason=skip_reason, actor_id=claimed_by)
-            continue
-        result = executor_for[str(mutation["provider"])].execute(mutation)
-        status = _record_mutation_result(
-            warehouse=warehouse,
-            mutation=mutation,
-            result=result,
-            claimed_by=claimed_by,
-        )
-        if status == "succeeded":
-            succeeded += 1
-        elif status == "failed_retryable":
-            failed_retryable += 1
-        elif status == "blocked_missing_credentials":
-            blocked_missing_credentials += 1
-        else:
-            failed_terminal += 1
-
+    warehouse.repair_upstream_mutation_request_statuses()
+    run = _MutationPass(warehouse=warehouse, executors=executors, claimed_by=claimed_by)
+    run.process(warehouse.approved_upstream_mutation_queue(limit=limit, providers=CLOUD_MUTATION_PROVIDERS))
     return UpstreamMutationWorkerSummary(
-        claimed=len(claimed),
-        succeeded=succeeded,
-        failed_retryable=failed_retryable,
-        failed_terminal=failed_terminal,
-        blocked_missing_credentials=blocked_missing_credentials,
+        claimed=run.counts["claimed"],
+        succeeded=run.counts["succeeded"],
+        failed_retryable=run.counts["failed_retryable"],
+        failed_terminal=run.counts["failed_terminal"],
+        blocked_missing_credentials=run.counts["blocked_missing_credentials"],
+        unrecorded=run.counts["unrecorded"],
         reclaimed=reclaimed,
     )
+
+
+class _MutationPass:
+    """One pass over the approved queue in which no mutation can stop another.
+
+    Whatever a mutation raises becomes that row's outcome. Only a database that stays
+    unreachable ends the pass, and then nothing more is claimed.
+    """
+
+    def __init__(self, *, warehouse, executors: CloudMutationExecutors, claimed_by: str) -> None:
+        self._warehouse = warehouse
+        self._executors = executors
+        self._executor_for = executors.by_provider()
+        self._claimed_by = claimed_by
+        self._database_lost = False
+        self.counts: Counter[str] = Counter()
+
+    def process(self, queue: list[dict]) -> None:
+        # Label and filter changes first, in proposal order: a request that
+        # creates a label and moves threads under it needs the label to exist
+        # before the thread batch below resolves it.
+        settings = [row for row in queue if _kind(row) in _GMAIL_SETTINGS_KINDS]
+        threads = [row for row in queue if _kind(row) in _GMAIL_THREAD_LABEL_KINDS]
+        others = [row for row in queue if _kind(row) not in _GMAIL_SETTINGS_KINDS | _GMAIL_THREAD_LABEL_KINDS]
+
+        changed_accounts = {
+            str(mutation.get("account") or "")
+            for row in settings
+            for mutation in self._claim([row])
+            if self._run(mutation) == "succeeded"
+        }
+        if changed_accounts:
+            try:
+                self._executors.on_gmail_settings_changed(changed_accounts)
+            except Exception:  # noqa: BLE001 - the changes are made; the schedule catches up
+                logger.exception("could not re-read the Gmail settings the mutations changed")
+
+        if threads:
+            claimed = self._claim(threads)
+            done: set[str] = set()
+            for group in _gmail_thread_label_mutation_groups(claimed):
+                try:
+                    self._run_thread_label_group(group, done)
+                except Exception:  # noqa: BLE001 - its rows are run one by one below
+                    logger.exception("a Gmail thread batch failed; running its mutations one by one")
+            self._run_batch([mutation for mutation in claimed if str(mutation["id"]) not in done])
+
+        for in_batches, rows in groupby(others, key=lambda row: is_claimed_in_batches(*_kind(row))):
+            if in_batches:
+                self._run_batch(self._claim(list(rows)))
+                continue
+            for row in rows:
+                for mutation in self._claim([row]):
+                    self._run(mutation)
+
+    def _claim(self, rows: list[dict]) -> list[dict]:
+        """Claim these queued rows, less any that are no longer waiting."""
+        try:
+            claimed = self._with_database(
+                lambda: self._warehouse.claim_approved_upstream_mutations(
+                    limit=len(rows),
+                    claimed_by=self._claimed_by,
+                    providers=CLOUD_MUTATION_PROVIDERS,
+                    ids=[str(row["id"]) for row in rows],
+                    ensure_tables=False,
+                ),
+                retry_delays=(0,),
+            )
+        except Exception as exc:
+            if _connection_lost(exc):
+                raise
+            logger.exception("could not claim %d upstream mutation(s)", len(rows))
+            # One bad row fails the whole claim, so the others are claimed without it.
+            return [] if len(rows) == 1 else [mutation for row in rows for mutation in self._claim([row])]
+        self._database_lost = False
+        self.counts["claimed"] += len(claimed)
+        return claimed
+
+    def _run_batch(self, claimed: list[dict]) -> None:
+        """Run rows claimed ahead of their turn, less any a person closed since."""
+        for mutation in claimed:
+            if self._database_lost:
+                # Reclaimable, so a later pass does it and can say so.
+                self.counts["unrecorded"] += 1
+            elif self._still_held([mutation]):
+                self._run(mutation)
+
+    def _still_held(self, mutations: list[dict]) -> list[dict]:
+        ids = [str(mutation["id"]) for mutation in mutations]
+        try:
+            held = self._with_database(
+                lambda: self._warehouse.held_upstream_mutation_claims(ids, claimed_by=self._claimed_by),
+                retry_delays=(0,),
+            )
+        except Exception:  # noqa: BLE001 - not run, so the claim is left to go stale and be reclaimed
+            logger.exception("could not check %d claimed mutation(s)", len(ids))
+            self.counts["unrecorded"] += len(ids)
+            return []
+        return [mutation for mutation in mutations if str(mutation["id"]) in held]
+
+    def _run(self, mutation: dict) -> str:
+        """Run one claimed mutation and store what came of it."""
+        try:
+            # A scheduled step checks its precondition right before it runs.
+            skip_reason = self._with_database(lambda: self._precondition_failure(mutation), retry_delays=(0,))
+        except Exception as exc:  # noqa: BLE001 - a check that cannot run never lets the step run
+            logger.exception("could not check the precondition of mutation %s", mutation["id"])
+            skip_reason = f"the precondition could not be checked ({type(exc).__name__}), so this did not run"
+        if skip_reason:
+            return self._store(
+                mutation,
+                "skipped",
+                lambda: self._warehouse.skip_upstream_mutation_for_precondition(
+                    str(mutation["id"]), reason=skip_reason, actor_id=self._claimed_by
+                ),
+            )
+        try:
+            result = self._executor_for[str(mutation["provider"])].execute(mutation)
+        except Exception as exc:  # noqa: BLE001 - one mutation's failure is that mutation's outcome
+            logger.exception("mutation %s raised", mutation["id"])
+            return self._record_raised(mutation, exc)
+        return self._record(mutation, result)
+
+    def _precondition_failure(self, mutation: dict) -> str | None:
+        if not mutation.get("precondition_json"):
+            return None
+        return precondition_failure(
+            self._warehouse._query_dicts,
+            mutation,
+            now=datetime.now(tz=UTC),
+            relation_exists=self._warehouse._relation_exists,
+        )
+
+    def _record_raised(self, mutation: dict, exc: Exception) -> str:
+        """An executor that raised never said how far it got."""
+        if is_claimed_in_batches(*_kind(mutation)):
+            return self._record_failure(
+                mutation,
+                "failed_retryable",
+                f"The worker hit {type(exc).__name__}; running this again is safe, so it will be.",
+            )
+        return self._record_unknown(mutation, type(exc).__name__)
+
+    def _record_unknown(self, mutation: dict, cause: str) -> str:
+        happened = "may have been sent" if _reaches_people(mutation) else "may have applied"
+        return self._record_failure(
+            mutation,
+            "failed_terminal",
+            f"This {happened}: the worker hit {cause} and could not confirm it. "
+            "PDW will not try again. Check the account before proposing it again.",
+            outcome_unknown=True,
+        )
+
+    def _record_failure(self, mutation: dict, status: str, error: str, *, outcome_unknown: bool = False) -> str:
+        # No result_json: the row keeps the progress an executor stored in it.
+        return self._store(
+            mutation,
+            status,
+            lambda: self._warehouse.fail_upstream_mutation(
+                str(mutation["id"]),
+                status=status,
+                error=error,
+                result_json=None,
+                actor_id=self._claimed_by,
+                outcome_unknown=outcome_unknown,
+            ),
+        )
+
+    def _record(self, mutation: dict, result) -> str:
+        """Store an executor's result."""
+        status = result.status if result.status in _OUTCOMES else "failed_terminal"
+
+        def write() -> None:
+            if status == "succeeded":
+                self._warehouse.complete_upstream_mutation(
+                    str(mutation["id"]), result_json=result.result_json, actor_id=self._claimed_by
+                )
+            else:
+                self._warehouse.fail_upstream_mutation(
+                    str(mutation["id"]),
+                    status=status,
+                    error=result.error,
+                    result_json=result.result_json,
+                    actor_id=self._claimed_by,
+                )
+
+        return self._store(
+            mutation, status, write, unstorable=lambda exc: self._record_without_result(mutation, status, exc)
+        )
+
+    def _record_without_result(self, mutation: dict, status: str, exc: Exception) -> str:
+        """Store the outcome when the database refuses the executor's own words for it."""
+        refused = f"PDW could not store the full result ({type(exc).__name__})."
+        if status == "succeeded":
+            return self._store(
+                mutation,
+                status,
+                lambda: self._warehouse.complete_upstream_mutation(
+                    str(mutation["id"]), result_json={"result_not_stored": refused}, actor_id=self._claimed_by
+                ),
+            )
+        if status != "failed_terminal" and not is_claimed_in_batches(*_kind(mutation)):
+            # The lost result may name what was already made, and a retry would make it again.
+            return self._record_unknown(mutation, type(exc).__name__)
+        return self._record_failure(mutation, status, refused)
+
+    def _store(
+        self,
+        mutation: dict,
+        outcome: str,
+        write: Callable[[], None],
+        *,
+        unstorable: Callable[[Exception], str] | None = None,
+    ) -> str:
+        try:
+            self._with_database(write)
+        except Exception as exc:  # noqa: BLE001 - the claim stays, so a send is never repeated or called failed
+            if unstorable is not None and not _connection_lost(exc):
+                logger.exception("the database refused the result of mutation %s", mutation["id"])
+                return unstorable(exc)
+            logger.exception("could not store that mutation %s ended %s", mutation["id"], outcome)
+            self._database_lost = _connection_lost(exc)
+            self.counts["unrecorded"] += 1
+            return "unrecorded"
+        self.counts[outcome] += 1
+        return outcome
+
+    def _with_database(self, call: Callable[[], T], *, retry_delays: Sequence[float] | None = None) -> T:
+        """Call the database, again on a new connection when this one is lost.
+
+        Once it stayed lost, later calls of the pass do not each wait it out.
+        """
+        if retry_delays is None:
+            retry_delays = RECORD_RETRY_DELAYS_SECONDS
+        for delay in () if self._database_lost else retry_delays:
+            try:
+                return call()
+            except Exception as exc:
+                if not _connection_lost(exc):
+                    raise
+                logger.warning("lost the database (%s); reconnecting", type(exc).__name__)
+                time.sleep(delay)
+                try:
+                    self._warehouse.reconnect()
+                except psycopg2.Error:
+                    logger.warning("the database is still unreachable")
+        return call()
+
+    def _run_thread_label_group(self, group: list[dict], done: set[str]) -> None:
+        """Change the labels of many threads in one Gmail call.
+
+        Adds to `done` each mutation that is dealt with; the caller runs the rest one by one.
+        """
+        mutations = self._still_held(group)
+        done.update({str(mutation["id"]) for mutation in group} - {str(mutation["id"]) for mutation in mutations})
+        if not mutations:
+            return
+        account = str(mutations[0].get("account") or "")
+        operation = str(mutations[0].get("operation") or "")
+        add_labels, create_and_add_labels, remove_labels = _mutation_label_changes(mutations[0])
+        message_ids_by_thread = self._warehouse.gmail_message_ids_for_thread_label_mutation(
+            account=account,
+            thread_ids=_unique(thread_id for mutation in mutations for thread_id in _mutation_thread_ids(mutation)),
+            archive={GMAIL_ARCHIVE_OPERATION: True, GMAIL_UNARCHIVE_OPERATION: False}.get(operation),
+        )
+        message_ids_by_mutation_id = {
+            str(mutation["id"]): _unique(
+                message_id
+                for thread_id in _mutation_thread_ids(mutation)
+                for message_id in message_ids_by_thread.get(thread_id, [])
+            )
+            for mutation in mutations
+        }
+        batch = [mutation for mutation in mutations if message_ids_by_mutation_id[str(mutation["id"])]]
+        if not batch:
+            return
+        batch_result = self._executors.gmail.execute_message_batch_modify(
+            account=account,
+            operation=operation,
+            message_ids=_unique(
+                message_id for mutation in batch for message_id in message_ids_by_mutation_id[str(mutation["id"])]
+            ),
+            add_labels=add_labels,
+            create_and_add_labels=create_and_add_labels,
+            remove_labels=remove_labels,
+        )
+        if batch_result.status == "failed_terminal":
+            return
+        done.update(str(mutation["id"]) for mutation in batch)
+        succeeded = batch_result.status == "succeeded"
+        modified = set(batch_result.result_json.get("batch_modified_message_ids") or [])
+        results = [
+            (
+                mutation,
+                GmailMutationResult(
+                    status=batch_result.status,
+                    result_json=_gmail_thread_label_batch_result_json(
+                        operation=operation,
+                        mutation=mutation,
+                        message_ids=[
+                            message_id
+                            for message_id in message_ids_by_mutation_id[str(mutation["id"])]
+                            if succeeded or message_id in modified
+                        ],
+                        batch_result_json=batch_result.result_json,
+                    ),
+                    error=batch_result.error,
+                ),
+            )
+            for mutation in batch
+        ]
+        if succeeded and self._record_successes(results):
+            return
+        for mutation, result in results:
+            self._record(mutation, result)
+
+    def _record_successes(self, results: list[tuple[dict, GmailMutationResult]]) -> bool:
+        """Store many successes in one statement, or say they must be stored one by one."""
+        try:
+            self._with_database(
+                lambda: self._warehouse.complete_upstream_mutations(
+                    completions=[(str(mutation["id"]), result.result_json) for mutation, result in results],
+                    actor_id=self._claimed_by,
+                    ensure_tables=False,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - the threads are changed; only the record is missing
+            logger.exception("could not store %d thread changes at once", len(results))
+            self._database_lost = _connection_lost(exc)
+            return False
+        self.counts["succeeded"] += len(results)
+        return True
 
 
 def observe_upstream_mutation_batch(
@@ -582,9 +861,7 @@ def _upstream_mutation_reclaim_after() -> timedelta:
 
 
 def _gmail_thread_label_mutation_groups(claimed: list[dict]) -> list[list[dict]]:
-    groups: dict[
-        tuple[str, str, tuple[str, ...], tuple[str, ...], tuple[str, ...]], list[dict]
-    ] = {}
+    groups: dict[tuple[str, str, tuple[str, ...], tuple[str, ...], tuple[str, ...]], list[dict]] = {}
     for mutation in claimed:
         if not _is_gmail_thread_label_mutation(mutation):
             continue
@@ -600,172 +877,41 @@ def _gmail_thread_label_mutation_groups(claimed: list[dict]) -> list[list[dict]]
     return list(groups.values())
 
 
+_GMAIL_SETTINGS_KINDS = frozenset(("gmail", operation) for operation in GMAIL_SETTINGS_OPERATIONS)
+_GMAIL_THREAD_LABEL_KINDS = frozenset(("gmail", operation) for operation in GMAIL_THREAD_LABEL_OPERATIONS)
+_OUTCOMES = frozenset({"succeeded", "failed_retryable", "failed_terminal", "blocked_missing_credentials"})
+
+
+def _kind(mutation: dict) -> tuple[str, str]:
+    return str(mutation.get("provider") or ""), str(mutation.get("operation") or "")
+
+
+def _reaches_people(mutation: dict) -> bool:
+    """Whether the write puts words in front of someone, so a reviewer reads "sent"."""
+    provider, operation = _kind(mutation)
+    payload = mutation.get("payload_json")
+    payload = payload if isinstance(payload, dict) else {}
+    if operation == GMAIL_SEND_EMAIL_OPERATION:
+        return payload.get("delivery_mode") != "draft"
+    if provider == CALENDAR_PROVIDER:
+        return payload.get("send_updates") != "none"
+    return operation == SLACK_SEND_MESSAGE_OPERATION
+
+
+def _connection_lost(exc: Exception) -> bool:
+    """Whether the database went away, rather than refused a statement."""
+    if isinstance(exc, psycopg2.InterfaceError):
+        return True
+    code = getattr(exc, "pgcode", None)
+    return isinstance(exc, psycopg2.OperationalError) and (code is None or code.startswith(("08", "57P")))
+
+
 def _is_gmail_thread_label_mutation(mutation: dict) -> bool:
     return (
         mutation.get("provider") == "gmail"
         and mutation.get("operation") in GMAIL_THREAD_LABEL_OPERATIONS
         and bool(_mutation_thread_ids(mutation))
     )
-
-
-def _process_gmail_thread_label_mutation_group(
-    *,
-    warehouse,
-    gmail_executor: GmailMutationExecutor,
-    mutations: list[dict],
-    claimed_by: str,
-) -> tuple[set[str], dict[str, int]]:
-    processed_mutation_ids: set[str] = set()
-    counts = {"succeeded": 0, "failed_retryable": 0, "failed_terminal": 0, "blocked_missing_credentials": 0}
-    if not mutations:
-        return processed_mutation_ids, counts
-
-    account = str(mutations[0].get("account") or "")
-    operation = str(mutations[0].get("operation") or "")
-    add_labels, create_and_add_labels, remove_labels = _mutation_label_changes(mutations[0])
-    if operation == GMAIL_ARCHIVE_OPERATION:
-        archive = True
-    elif operation == GMAIL_UNARCHIVE_OPERATION:
-        archive = False
-    else:
-        archive = None
-    all_thread_ids = _unique(
-        thread_id
-        for mutation in mutations
-        for thread_id in _mutation_thread_ids(mutation)
-    )
-    try:
-        message_ids_by_thread = warehouse.gmail_message_ids_for_thread_label_mutation(
-            account=account,
-            thread_ids=all_thread_ids,
-            archive=archive,
-        )
-    except Exception:
-        return processed_mutation_ids, counts
-
-    batch_mutations: list[dict] = []
-    fallback_mutations: list[dict] = []
-    message_ids_by_mutation_id: dict[str, list[str]] = {}
-    for mutation in mutations:
-        mutation_id = str(mutation["id"])
-        message_ids = _unique(
-            message_id
-            for thread_id in _mutation_thread_ids(mutation)
-            for message_id in message_ids_by_thread.get(thread_id, [])
-        )
-        message_ids_by_mutation_id[mutation_id] = message_ids
-        if message_ids:
-            batch_mutations.append(mutation)
-        else:
-            fallback_mutations.append(mutation)
-
-    if batch_mutations:
-        batch_message_ids = _unique(
-            message_id
-            for mutation in batch_mutations
-            for message_id in message_ids_by_mutation_id[str(mutation["id"])]
-        )
-        batch_result = gmail_executor.execute_message_batch_modify(
-            account=account,
-            operation=operation,
-            message_ids=batch_message_ids,
-            add_labels=add_labels,
-            create_and_add_labels=create_and_add_labels,
-            remove_labels=remove_labels,
-        )
-        if batch_result.status == "succeeded":
-            successful_results: list[tuple[dict, dict[str, object]]] = []
-            for mutation in batch_mutations:
-                mutation_id = str(mutation["id"])
-                successful_results.append(
-                    (
-                        mutation,
-                        _gmail_thread_label_batch_result_json(
-                            operation=operation,
-                            mutation=mutation,
-                            message_ids=message_ids_by_mutation_id[mutation_id],
-                            batch_result_json=batch_result.result_json,
-                        ),
-                    )
-                )
-            _record_successful_mutation_results(
-                warehouse=warehouse,
-                mutation_results=successful_results,
-                claimed_by=claimed_by,
-            )
-            for mutation, _result_json in successful_results:
-                mutation_id = str(mutation["id"])
-                counts["succeeded"] += 1
-                processed_mutation_ids.add(mutation_id)
-        elif batch_result.status == "failed_terminal":
-            fallback_mutations.extend(batch_mutations)
-        else:
-            modified_message_ids = set(batch_result.result_json.get("batch_modified_message_ids") or [])
-            for mutation in batch_mutations:
-                mutation_id = str(mutation["id"])
-                result_json = _gmail_thread_label_batch_result_json(
-                    operation=operation,
-                    mutation=mutation,
-                    message_ids=[
-                        message_id
-                        for message_id in message_ids_by_mutation_id[mutation_id]
-                        if message_id in modified_message_ids
-                    ],
-                    batch_result_json=batch_result.result_json,
-                )
-                result = GmailMutationResult(
-                    status=batch_result.status,
-                    result_json=result_json,
-                    error=batch_result.error,
-                )
-                status = _record_mutation_result(
-                    warehouse=warehouse,
-                    mutation=mutation,
-                    result=result,
-                    claimed_by=claimed_by,
-                )
-                counts[status] += 1
-                processed_mutation_ids.add(mutation_id)
-
-    for mutation in fallback_mutations:
-        mutation_id = str(mutation["id"])
-        if mutation_id in processed_mutation_ids:
-            continue
-        result = gmail_executor.execute(mutation)
-        status = _record_mutation_result(
-            warehouse=warehouse,
-            mutation=mutation,
-            result=result,
-            claimed_by=claimed_by,
-        )
-        counts[status] += 1
-        processed_mutation_ids.add(mutation_id)
-
-    return processed_mutation_ids, counts
-
-
-def _record_successful_mutation_results(
-    *,
-    warehouse,
-    mutation_results: list[tuple[dict, dict[str, object]]],
-    claimed_by: str,
-) -> None:
-    if not mutation_results:
-        return
-    if hasattr(warehouse, "complete_upstream_mutations"):
-        warehouse.complete_upstream_mutations(
-            completions=[(str(mutation["id"]), result_json) for mutation, result_json in mutation_results],
-            actor_id=claimed_by,
-            ensure_tables=False,
-        )
-        return
-    for mutation, result_json in mutation_results:
-        _record_mutation_result(
-            warehouse=warehouse,
-            mutation=mutation,
-            result=GmailMutationResult(status="succeeded", result_json=result_json),
-            claimed_by=claimed_by,
-        )
 
 
 def _gmail_thread_label_batch_result_json(
@@ -791,28 +937,6 @@ def _gmail_thread_label_batch_result_json(
         result["remove_label_ids"] = list(batch_result_json.get("remove_label_ids") or [])
         result["created_labels"] = list(batch_result_json.get("created_labels") or [])
     return result
-
-
-def _record_mutation_result(*, warehouse, mutation: dict, result, claimed_by: str) -> str:
-    if result.status == "succeeded":
-        warehouse.complete_upstream_mutation(
-            str(mutation["id"]),
-            result_json=result.result_json,
-            actor_id=claimed_by,
-        )
-        return "succeeded"
-    warehouse.fail_upstream_mutation(
-        str(mutation["id"]),
-        status=result.status,
-        error=result.error,
-        result_json=result.result_json,
-        actor_id=claimed_by,
-    )
-    if result.status == "failed_retryable":
-        return "failed_retryable"
-    if result.status == "blocked_missing_credentials":
-        return "blocked_missing_credentials"
-    return "failed_terminal"
 
 
 def _mutation_thread_ids(mutation: dict) -> list[str]:

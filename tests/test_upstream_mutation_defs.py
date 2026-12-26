@@ -134,18 +134,20 @@ class FakeWarehouse:
         newest = self.succeeded_updated_at if self.succeeded_count else None
         return self.succeeded_count, newest
 
-    def claim_approved_upstream_mutations(
-        self,
-        *,
-        limit: int,
-        claimed_by: str,
-        providers=None,
-        ensure_tables=True,
-    ):
+    def approved_upstream_mutation_queue(self, *, limit: int, providers=None):
         self.calls.append("claim")
         self.claim_limit = limit
-        self.claimed_by = claimed_by
         return self.claimed
+
+    def claim_approved_upstream_mutations(self, *, limit: int, claimed_by: str, ids, providers=None, ensure_tables=True):
+        self.claimed_by = claimed_by
+        return [mutation for mutation in self.claimed if mutation["id"] in ids]
+
+    def held_upstream_mutation_claims(self, mutation_ids, *, claimed_by: str):
+        return set(mutation_ids)
+
+    def repair_upstream_mutation_request_statuses(self) -> int:
+        return 0
 
     def reclaim_stale_executing_mutations(
         self, *, stale_after, idempotent_operations, actor_id, ensure_tables=True
@@ -176,6 +178,7 @@ class FakeWarehouse:
         error: str,
         result_json: dict,
         actor_id: str,
+        outcome_unknown: bool = False,
     ) -> None:
         self.failed.append((mutation_id, status, error, result_json, actor_id))
 

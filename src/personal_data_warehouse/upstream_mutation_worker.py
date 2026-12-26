@@ -62,7 +62,9 @@ class CloudMutationProcessor:
             )
         if summary.claimed or summary.reclaimed:
             logger.info("processed upstream mutations: %s", summary)
-        return summary.claimed > 0
+        # A row that must be tried again waits for the next poll: going straight back to it would
+        # call a service that is down many times a second.
+        return summary.claimed > summary.failed_retryable + summary.unrecorded
 
     def close(self) -> None:
         self.warehouse.close()

@@ -119,7 +119,12 @@ class SlackMutationExecutor:
         if provider == SLACK_PROVIDER and operation == SLACK_MARK_CONVERSATION_READ_OPERATION:
             return self._execute_mark_conversation_read(mutation)
         if provider == SLACK_PROVIDER and operation == SLACK_SEND_MESSAGE_OPERATION:
-            return self._execute_send_message(mutation)
+            try:
+                return self._execute_send_message(mutation)
+            except Exception as exc:  # noqa: BLE001 - see below
+                # Every Slack call in there turns its own failure into a result, so what gets
+                # here is a warehouse read that failed before the post.
+                return _retryable({}, f"Nothing was sent: PDW could not read what the send needs ({type(exc).__name__}).")
         return SlackMutationResult(
             status="failed_terminal",
             result_json={},

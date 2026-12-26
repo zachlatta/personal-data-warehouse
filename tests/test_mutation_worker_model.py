@@ -48,3 +48,33 @@ def test_every_cloud_row_can_succeed_so_the_invariants_are_not_vacuous() -> None
             assert "succeeded" in statuses, row
         else:
             assert statuses == {"approved"}, row
+
+
+def test_the_model_finds_the_rows_a_dead_worker_never_began_when_sends_are_claimed_in_batches() -> None:
+    send = ("gmail", "gmail.send_email")
+    design = model.current_design()
+    assert send not in design.batched
+    design = replace(design, batched=design.batched | {send})
+
+    violations = model.check(design)
+
+    assert [(violation.invariant, violation.row) for violation in violations] == [("untried_row_is_not_stranded", send)]
+    assert violations[0].trace[-1].endswith("dies")
+
+
+def test_the_model_finds_a_send_that_raised_after_going_out_being_called_failed() -> None:
+    violations = model.check(replace(model.current_design(), raised_send="failed"))
+
+    assert {violation.invariant for violation in violations} == {"no_false_failure"}
+    assert {violation.row for violation in violations} == set(NON_RECLAIMABLE_SEND_OPERATIONS)
+
+
+def test_the_model_finds_a_closed_row_running_again_when_a_late_failure_overwrites_it() -> None:
+    violations = model.check(replace(model.current_design(), late_failure_reopens=True))
+
+    assert "closed_stays_closed" in {violation.invariant for violation in violations}
+
+
+def test_only_reclaimable_rows_are_claimed_ahead_of_their_turn() -> None:
+    design = model.current_design()
+    assert design.batched == design.reclaimable
