@@ -35,6 +35,11 @@ func seedOrganizedWarehouse(t *testing.T, store *PostgresStore, account string) 
 		`CREATE TABLE IF NOT EXISTS @contact_cards (source text, account text, source_kind text, address_book_id text, card_id text, etag text, is_deleted int, raw_json jsonb)`,
 		`CREATE TABLE IF NOT EXISTS @apple_contact_cards (card_id text, display_name text, given_name text, family_name text, organization text, job_title text, emails jsonb, phones jsonb,
 			urls jsonb, addresses jsonb, nicknames jsonb, dates jsonb, photos jsonb, notes text, source_updated_at timestamptz, is_deleted bigint DEFAULT 0, raw_json jsonb DEFAULT '{}')`,
+		// The queue package's tests share this database and make the same table,
+		// keyed on these four columns. Whichever package runs first defines it, so
+		// they are added here and filled below.
+		`ALTER TABLE @apple_contact_cards ADD COLUMN IF NOT EXISTS source text, ADD COLUMN IF NOT EXISTS account text,
+			ADD COLUMN IF NOT EXISTS source_kind text, ADD COLUMN IF NOT EXISTS address_book_id text`,
 		`DELETE FROM @apple_contact_cards`,
 		// Other tests make this table with fewer columns, whichever runs first.
 		`CREATE TABLE IF NOT EXISTS @gmail_messages (account text, message_id text, thread_id text, internal_date timestamptz, label_ids text[], is_deleted bigint, body_html text, body_text text,
@@ -49,7 +54,9 @@ func seedOrganizedWarehouse(t *testing.T, store *PostgresStore, account string) 
 	run(`INSERT INTO @gmail_filters (account, filter_id, criteria_json, action_json) VALUES ($1, 'filter-1', '{"from":"old@example.com"}', '{"removeLabelIds":["INBOX"]}')`, account)
 	run(`INSERT INTO @google_drive_files (account, file_id, name, mime_type) VALUES ($1, 'folder-1', 'Example folder', 'application/vnd.google-apps.folder'), ($1, 'file-1', 'Example file', 'text/plain')`, account)
 	run(`INSERT INTO @contact_cards VALUES ('google_people', $1, 'google_contacts', 'people/me', 'people/example', 'etag-1', 0, '{"names":[{"displayName":"Alex Rivera"}]}')`, account)
-	run(`INSERT INTO @apple_contact_cards (card_id, given_name, emails) VALUES ($1, 'Alex', '[{"value":"alex@example.com"}]'), ($2, 'Alex', '[{"value":"alex@example.com"}]')`, appleCard, otherAppleCard)
+	run(`INSERT INTO @apple_contact_cards (source, account, source_kind, address_book_id, card_id, given_name, emails) VALUES
+		('apple_contacts', 'owner@example.test', 'apple_contacts', 'synthetic-book', $1, 'Alex', '[{"value":"alex@example.com"}]'),
+		('apple_contacts', 'owner@example.test', 'apple_contacts', 'synthetic-book', $2, 'Alex', '[{"value":"alex@example.com"}]')`, appleCard, otherAppleCard)
 }
 
 func organizedStore(t *testing.T) (*PostgresStore, string) {
