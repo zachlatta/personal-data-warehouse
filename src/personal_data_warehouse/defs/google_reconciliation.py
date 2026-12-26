@@ -26,7 +26,7 @@ GOOGLE_RECONCILIATION_ENABLED_ENV = "GOOGLE_RECONCILIATION_ENABLED"
 
 # Weekly, Sunday 10:23 UTC (05:23 or 06:23 in New York), after the daily heap
 # checks of 09:41 and in the quiet hours for search. One call per page of a
-# listing, at one a second: expect an hour or more.
+# listing, at one a second (mail: one every two): expect an hour or two.
 GOOGLE_RECONCILIATION_CRON = "23 10 * * 0"
 
 
@@ -50,6 +50,7 @@ def google_reconciliation(context) -> MaterializeResult:
     settings = load_settings(require_gmail=False)
     warehouse = warehouse_from_settings(settings)
     rows = []
+    quota_pauses: dict[str, int] = {}
     try:
         with exclusive_sync_lock(
             name="google_reconciliation",
@@ -59,13 +60,16 @@ def google_reconciliation(context) -> MaterializeResult:
                 context.log.warning("Skipping the Google reconciliation because another run is already active")
             else:
                 warehouse.ensure_pipeline_health_tables()
-                rows = GoogleReconciliationRunner(settings=settings, warehouse=warehouse, logger=context.log).run()
+                runner = GoogleReconciliationRunner(settings=settings, warehouse=warehouse, logger=context.log)
+                rows = runner.run()
+                quota_pauses = dict(runner.quota_pauses)
     finally:
         warehouse.close()
     return MaterializeResult(
         metadata={
             "compared": MetadataValue.int(sum(1 for row in rows if row.listing_complete)),
             "incomplete": MetadataValue.int(sum(1 for row in rows if not row.listing_complete)),
+            "quota_pauses": MetadataValue.json(quota_pauses),
             "pages_read": MetadataValue.int(sum(row.pages_read for row in rows)),
             "missing_in_pdw": MetadataValue.int(sum(row.missing_in_pdw or 0 for row in rows)),
             "missing_at_google": MetadataValue.int(sum(row.missing_at_google or 0 for row in rows)),

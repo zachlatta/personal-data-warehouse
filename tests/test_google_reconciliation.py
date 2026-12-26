@@ -7,10 +7,13 @@ answer the calls the runner makes and refuse any other.
 from __future__ import annotations
 
 import json
+import logging
 import os
+import threading
 from contextlib import contextmanager
 from dataclasses import fields
 from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
@@ -35,8 +38,8 @@ from personal_data_warehouse.google_reconciliation import (
     GoogleReconciliationRunner,
     ReadOnlyGoogle,
     ReconciliationRow,
-    is_quota_error,
     oldest_gmail_date,
+    quota_stop,
 )
 from personal_data_warehouse.pipeline_health import PipelineHealthCollector, pipeline
 
@@ -46,9 +49,23 @@ NOW = datetime.now(tz=UTC).replace(microsecond=0)
 LONG_AGO = datetime(2020, 1, 1, tzinfo=UTC)
 
 
-def http_error(status: int, reason: str = "") -> HttpError:
-    content = json.dumps({"error": {"errors": [{"reason": reason}], "message": f"about {ACCOUNT}"}}).encode()
-    return HttpError(SimpleNamespace(status=status, reason=reason), content)
+def http_error(status: int, reason: str = "", *, message=f"about {ACCOUNT}", details=(), **headers) -> HttpError:
+    error = {"errors": [{"reason": reason}], "message": message, "details": list(details)}
+    response = httplib2.Response({"status": str(status), **{k.replace("_", "-"): v for k, v in headers.items()}})
+    return HttpError(response, json.dumps({"error": error}).encode())
+
+
+class Clock:
+    """A meter on a clock that only its own sleeps move."""
+
+    def __init__(self, **meter) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+        self.meter = GoogleMeter(clock=lambda: self.now, sleep=self._sleep, **meter)
+
+    def _sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
 
 
 class Request:
@@ -441,6 +458,24 @@ def test_the_oldest_mail_date_is_found_without_reading_every_message(held):
     assert len(google.calls) < 45
 
 
+@pytest.mark.parametrize("held", [True, False], ids=["pdw-holds-one", "pdw-empty"])
+def test_the_oldest_mail_date_is_the_least_of_all_messages_in_its_second(held):
+    """Spam and trash are in the fake's one mailbox, and its listing asserts they are asked for."""
+    second = {f"m{n:02d}": LONG_AGO + timedelta(milliseconds=900 - n) for n in range(11)}
+    google = FakeGmail({**second, "z-oldest": LONG_AGO + timedelta(milliseconds=90), **_mail(5, 6)})
+    google.page_size = 10
+    service = ReadOnlyGoogle(google, GoogleMeter(spacing_seconds=0))
+    pdw_oldest = ("m00", second["m00"]) if held else None
+    assert oldest_gmail_date(service, now=NOW, pdw_oldest=pdw_oldest) == google.mailbox["z-oldest"]
+
+
+def test_an_oldest_second_that_cannot_be_read_in_full_leaves_no_total(warehouse):
+    google, clock = FakeGmail({f"m{n}": LONG_AGO for n in range(40)}), Clock(budget_seconds=60)
+    _hold_mail(warehouse, google.mailbox)
+    row = _run(warehouse, gmail={ACCOUNT: google}, meter=clock.meter)[("gmail", ACCOUNT, "")]
+    _assert_no_total(warehouse, row, "runtime_cap")
+
+
 def test_an_empty_mailbox_has_no_oldest_date(warehouse):
     row = _run(warehouse, gmail={ACCOUNT: FakeGmail({})})[("gmail", ACCOUNT, "")]
     assert (row["google_count"], row["google_oldest_at"], row["pdw_oldest_at"]) == (0, None, None)
@@ -463,8 +498,15 @@ def _assert_no_total(warehouse, row, reason):
         assert {name: view_row[name] for name in COMPARED} == dict.fromkeys(COMPARED)
 
 
-@pytest.mark.parametrize("status, code", [(429, "rateLimitExceeded"), (403, "userRateLimitExceeded"), (403, "quotaExceeded")])
-def test_a_quota_error_stops_that_service_at_once_and_the_others_go_on(warehouse, status, code):
+@pytest.mark.parametrize(
+    "status, code, stored",
+    [
+        (429, "rateLimitExceeded", "rate_limit"),
+        (403, "userRateLimitExceeded", "user_rate_limit"),
+        (403, "quotaExceeded", "quota_exceeded"),
+    ],
+)
+def test_a_quota_error_stops_that_service_at_once_and_the_others_go_on(warehouse, status, code, stored):
     _hold_mail(warehouse, _mail(1, 2, 3))
     drive, second_drive = FakeDrive([_file("f1"), _file("f2"), _file("f3")]), FakeDrive([])
 
@@ -477,10 +519,10 @@ def test_a_quota_error_stops_that_service_at_once_and_the_others_go_on(warehouse
         warehouse, gmail={ACCOUNT: FakeGmail(_mail(1, 2, 3))}, drive={ACCOUNT: drive, SECOND: second_drive}
     )
     stopped = rows[("google_drive", ACCOUNT, "")]
-    _assert_no_total(warehouse, stopped, "quota")
+    _assert_no_total(warehouse, stopped, f"quota:{stored}")
     assert (stopped["pages_read"], stopped["google_items_read"]) == (1, 2)
     assert drive.count("files.list") == 2, "a quota error is not retried"
-    _assert_no_total(warehouse, rows[("google_drive", SECOND, "")], "quota")
+    _assert_no_total(warehouse, rows[("google_drive", SECOND, "")], f"quota:{stored}")
     assert second_drive.calls == [], "the service is left alone after a quota error"
     assert rows[("gmail", ACCOUNT, "")]["listing_complete"] == 1
 
@@ -490,19 +532,230 @@ def test_mail_and_calendar_quota_errors_skip_the_sync_helpers_retries(warehouse)
     other = FakeCalendar([])
 
     def refuse(_method, _kwargs):
-        raise http_error(429, "rateLimitExceeded")
+        raise http_error(429, "dailyLimitExceeded")
 
     gmail.before_answer = calendar.before_answer = refuse
     rows = _run(warehouse, gmail={ACCOUNT: gmail}, calendar={ACCOUNT: calendar, SECOND: other}, discover=True)
     assert len(gmail.calls) == len(calendar.calls) == 1
     assert other.calls == []
-    assert {row["incomplete_reason"] for row in rows.values()} == {"quota"}
+    assert {row["incomplete_reason"] for row in rows.values()} == {"quota:daily_limit"}
     assert ("google_calendar", ACCOUNT, "primary") in rows and ("google_calendar", SECOND, "primary") in rows
 
 
+@pytest.mark.parametrize(
+    "error, reason, short",
+    [
+        (http_error(403, "userRateLimitExceeded"), "quota:user_rate_limit", True),
+        (http_error(429, "rateLimitExceeded"), "quota:rate_limit", True),
+        (http_error(429, "rateLimitExceeded", message="Too many concurrent requests for user"),
+         "quota:concurrent_requests", True),
+        (http_error(429, "RATE_LIMIT_EXCEEDED", details=[{"metadata": {"quota_unit": "1/min/{project}/{user}"}}]),
+         "quota:user_rate_limit", True),
+        (http_error(429, "RATE_LIMIT_EXCEEDED", details=[{"metadata": {"quota_unit": "1/d/{project}"}}]),
+         "quota:daily_limit", False),
+        (http_error(403, "dailyLimitExceeded", retry_after="5"), "quota:daily_limit", False),
+        (http_error(403, "quotaExceeded"), "quota:quota_exceeded", False),
+        (http_error(429, "RESOURCE_EXHAUSTED"), "quota:resource_exhausted", False),
+        (http_error(429, "somethingNew"), "quota:unspecified", False),
+        (http_error(429, "somethingNew", retry_after="5"), "quota:unspecified", True),
+        (http_error(403, "otherLimitExceeded"), "quota:unspecified", False),
+    ],
+)  # fmt: skip
+def test_a_quota_error_is_stored_as_a_class_from_a_fixed_list(error, reason, short):
+    stop = quota_stop(error)
+    assert (stop.reason, stop.is_short) == (reason, short)
+    assert ACCOUNT not in repr(stop)
+
+
 def test_an_ordinary_refusal_is_not_a_quota_error():
-    assert not is_quota_error(http_error(403, "insufficientPermissions"))
-    assert is_quota_error(http_error(403, "dailyLimitExceeded"))
+    assert quota_stop(http_error(403, "insufficientPermissions")) is None
+    assert quota_stop(http_error(503, "rateLimitExceeded")) is None
+
+
+def test_retry_after_is_read_as_seconds_or_a_date_from_the_header_or_the_message():
+    later = datetime.now(tz=UTC) + timedelta(hours=1)
+
+    def seconds(**kwargs):
+        return quota_stop(http_error(429, "userRateLimitExceeded", **kwargs)).retry_after_seconds
+
+    assert seconds(retry_after="120") == 120
+    assert seconds(retry_after=format_datetime(later, usegmt=True)) == pytest.approx(3600, abs=30)
+    assert seconds(message=f"Retry after {later:%Y-%m-%dT%H:%M:%S.000Z}") == pytest.approx(3600, abs=30)
+    assert seconds(retry_after="Wed, 01 Jan 2020 00:00:00 GMT") == 0
+    assert seconds(retry_after="soon") is seconds(retry_after="-5") is seconds() is None
+    for text, wait in [("Retry after 90 seconds.", 90), ("try again in 2 minutes", 120), ("Retry-After: 1h", 3600)]:
+        assert seconds(message=text) == wait
+    assert seconds(details=[{"retryDelay": "30s"}]) == 30
+
+
+def test_the_longest_of_the_waits_google_names_is_kept():
+    later = f"Retry after {datetime.now(tz=UTC) + timedelta(hours=2):%Y-%m-%dT%H:%M:%SZ}"
+    short_header = quota_stop(http_error(429, "userRateLimitExceeded", message=later, retry_after="5"))
+    long_header = quota_stop(http_error(429, "userRateLimitExceeded", message="retry in 5 s", retry_after="7200"))
+    bad_header = quota_stop(http_error(429, "userRateLimitExceeded", message=later, retry_after="soon"))
+    for stop in (short_header, long_header, bad_header):
+        assert stop.retry_after_seconds == pytest.approx(7200, abs=30)
+
+
+def _server_errors(google, clock, *errors):
+    """Fail the first calls; returns when each call started."""
+    left, starts = list(errors), []
+
+    def answer(_method, _kwargs):
+        starts.append(clock.now)
+        if left:
+            raise left.pop(0)
+
+    google.before_answer = answer
+    return starts
+
+
+@pytest.mark.parametrize(
+    "said", [{"retry_after": "120"}, {"message": "Retry after 120 seconds", "retry_after": "2"}], ids=["header", "text"]
+)
+def test_a_server_errors_retry_after_is_kept_by_whoever_retries(monkeypatch, said):
+    monkeypatch.setattr("personal_data_warehouse.gmail_sync.time.sleep", lambda _seconds: None)
+    clock = Clock()
+    google = FakeGmail(_mail(1))
+    starts = _server_errors(google, clock, http_error(503, "backendError", **said))
+    service = ReadOnlyGoogle(google, clock.meter, service="gmail")
+    assert module.current_history_id(service) == 100  # the mail sync's retry loop
+    assert starts == [0, 120]
+
+    drive, clock = FakeDrive([]), Clock()
+    starts = _server_errors(drive, clock, http_error(503, "backendError", **said))
+    service = ReadOnlyGoogle(drive, clock.meter, service="google_drive", attempts=4)
+    service.changes().list(pageToken="sync-token").execute()
+    assert starts == [0, 120]
+
+
+def test_a_retry_after_binds_its_own_service_only():
+    clock = Clock()
+    clock.meter.leave_alone("google_drive", 600)
+    clock.meter.wait_for_turn("gmail")
+    assert clock.now == 0
+    clock.meter.wait_for_turn("google_drive")
+    assert clock.now == 600
+
+
+def test_a_retry_after_past_the_runs_end_stops_without_waiting(monkeypatch):
+    monkeypatch.setattr("personal_data_warehouse.gmail_sync.time.sleep", lambda _seconds: None)
+    google, clock = FakeGmail({}), Clock(budget_seconds=60)
+    starts = _server_errors(google, clock, http_error(503, "backendError", retry_after="120"))
+    with pytest.raises(module.ListingStopped, match="runtime_cap"):
+        module.current_history_id(ReadOnlyGoogle(google, clock.meter, service="gmail"))
+    assert (starts, clock.sleeps) == ([0], [])
+
+
+def test_no_call_starts_once_the_runs_time_is_over():
+    google, clock = FakeGmail({}), Clock(budget_seconds=1.5)
+    clock.meter.pace = 2
+    starts = _server_errors(google, clock)
+    service = ReadOnlyGoogle(google, clock.meter)
+    service.users().getProfile(userId="me").execute()
+    with pytest.raises(module.ListingStopped, match="runtime_cap"):
+        service.users().getProfile(userId="me").execute()
+    assert starts == [0]
+
+    # The sleep before a call can also take longer than asked.
+    clock = Clock(budget_seconds=2.5)
+    meter = GoogleMeter(budget_seconds=2.5, clock=lambda: clock.now, sleep=lambda s: clock._sleep(s + 5))
+    meter.wait_for_turn()
+    with pytest.raises(module.ListingStopped, match="runtime_cap"):
+        meter.wait_for_turn()
+
+
+# --- the bounded later attempt for mail -----------------------------------------
+
+
+def _refuse_pages(google, clock, *refusals):
+    """Refuse the listing's next pages after its first, one per item; returns when each page was asked for."""
+    left, asked = list(refusals), []
+
+    def answer(method, kwargs):
+        if method != "messages.list" or kwargs.get("q"):
+            return
+        asked.append((kwargs["pageToken"], clock.now))
+        if kwargs["pageToken"] and left:
+            raise left.pop(0)
+
+    google.before_answer = answer
+    return asked
+
+
+@pytest.mark.parametrize("retry_after, pause", [("5", 900), ("2400", 2400)], ids=["our-pause", "googles-longer-one"])
+def test_mail_goes_on_from_the_refused_page_after_a_pause_and_more_slowly(warehouse, retry_after, pause):
+    mail = _mail(1, 2, 3, 4, 5)
+    _hold_mail(warehouse, mail)
+    google, second, clock = FakeGmail(mail), FakeGmail({}), Clock()
+    asked = _refuse_pages(google, clock, http_error(403, "userRateLimitExceeded", retry_after=retry_after))
+    rows = _run(warehouse, gmail={ACCOUNT: google, SECOND: second}, meter=clock.meter)
+    row = rows[("gmail", ACCOUNT, "")]
+    assert (row["listing_complete"], row["incomplete_reason"], row["pages_read"]) == (1, "", 3)
+    assert (row["google_count"], row["missing_in_pdw"], row["missing_at_google"]) == (5, 0, 0)
+    assert row["google_oldest_at"] == row["pdw_oldest_at"] == mail["m1"]
+    assert [token for token, _at in asked] == [None, "2", "2", "4"], "no page is listed twice but the refused one"
+    first, refused, again, last = (at for _token, at in asked)
+    assert (refused - first, again - refused, last - again) == (2, pause, 4)
+    assert rows[("gmail", SECOND, "")]["listing_complete"] == 1
+
+
+def test_mail_that_changes_during_the_pause_is_in_flight(warehouse):
+    mail = _mail(1, 2, 3)
+    _hold_mail(warehouse, mail)
+    google, clock = FakeGmail(mail), Clock()
+    _refuse_pages(google, clock, http_error(429, "rateLimitExceeded"))
+    refuse = google.before_answer
+
+    def and_mail_arrives(method, kwargs):
+        if clock.now > 900 and not google.history_records:
+            google.mailbox["m9"] = NOW
+            google.history_records = [{"messagesAdded": [{"message": {"id": "m9"}}]}]
+        refuse(method, kwargs)
+
+    google.before_answer = and_mail_arrives
+    row = _run(warehouse, gmail={ACCOUNT: google}, meter=clock.meter)[("gmail", ACCOUNT, "")]
+    assert (row["google_count"], row["pdw_count"]) == (4, 3)
+    assert (row["missing_in_pdw"], row["added_in_flight"]) == (0, 1)
+
+
+def test_the_pauses_of_a_run_are_counted_and_then_mail_stops(warehouse):
+    _hold_mail(warehouse, _mail(1, 2, 3))
+    google, second, clock = FakeGmail(_mail(1, 2, 3)), FakeGmail({}), Clock()
+    asked = _refuse_pages(google, clock, *[http_error(403, "userRateLimitExceeded")] * 9)
+    rows = _run(warehouse, gmail={ACCOUNT: google, SECOND: second}, meter=clock.meter)
+    _assert_no_total(warehouse, rows[("gmail", ACCOUNT, "")], "quota:user_rate_limit")
+    assert (rows[("gmail", ACCOUNT, "")]["pages_read"], rows[("gmail", ACCOUNT, "")]["google_items_read"]) == (1, 2)
+    assert len(asked) == 2 + module.QUOTA_PAUSES_PER_RUN
+    assert [s for s in clock.sleeps if s > module.MAX_PACE] == [900, 900]
+    _assert_no_total(warehouse, rows[("gmail", SECOND, "")], "quota:user_rate_limit")
+    assert second.calls == []
+
+
+@pytest.mark.parametrize(
+    "error, budget",
+    [
+        (http_error(403, "dailyLimitExceeded"), 10_800),
+        (http_error(403, "userRateLimitExceeded"), 600),
+        (http_error(403, "userRateLimitExceeded", retry_after="86400"), 10_800),
+    ],
+    ids=["a-days-limit", "no-time-left", "retry-after-past-the-run"],
+)
+def test_mail_does_not_wait_when_waiting_cannot_help(warehouse, error, budget):
+    _hold_mail(warehouse, _mail(1, 2, 3))
+    google, clock = FakeGmail(_mail(1, 2, 3)), Clock(budget_seconds=budget)
+    asked = _refuse_pages(google, clock, error)
+    row = _run(warehouse, gmail={ACCOUNT: google}, meter=clock.meter)[("gmail", ACCOUNT, "")]
+    _assert_no_total(warehouse, row, quota_stop(error).reason)
+    assert len(asked) == 2 and max(clock.sleeps) <= module.MAX_PACE
+
+
+def test_the_slowest_pace_a_pause_can_set_is_bounded():
+    clock = Clock()
+    clock.meter.pace = module.GMAIL_PACE
+    for _ in range(4):
+        clock.meter.pause(1)
+    assert clock.meter.pace == module.MAX_PACE
 
 
 def test_drives_incomplete_search_is_not_a_total(warehouse):
@@ -517,7 +770,7 @@ def test_drives_incomplete_search_is_not_a_total(warehouse):
 def test_the_run_time_cap_ends_the_listing_and_every_scope_after_it(warehouse):
     clock = SimpleNamespace(now=0.0)
     meter = GoogleMeter(
-        spacing_seconds=1, budget_seconds=9, clock=lambda: clock.now, sleep=lambda s: setattr(clock, "now", clock.now + s)
+        spacing_seconds=1, budget_seconds=14, clock=lambda: clock.now, sleep=lambda s: setattr(clock, "now", clock.now + s)
     )
     google, second = FakeGmail(_mail(*range(40))), FakeGmail(_mail(1))
     _hold_mail(warehouse, _mail(*range(40)))
@@ -600,6 +853,53 @@ def test_every_call_is_a_get_googles_own_client_accepts(warehouse):
     assert {method for method, _uri in asked} == {"GET"}
     called = {urlsplit(uri).path.split("/")[-1] for _method, uri in asked}
     assert called == {"profile", "messages", "m1", "history", "calendarList", "events", "e", "files", "f", "changes"}
+
+
+SECRET = "the text Google sent"
+
+
+@pytest.mark.parametrize(
+    "status, body, reason",
+    [
+        (403, json.dumps({"error": {"message": SECRET}}), "google_http_403"),
+        (403, json.dumps({"error": {"errors": [{"reason": SECRET}], "message": SECRET}}), "google_http_403"),
+        (403, f"<html>{SECRET}", "google_http_403"),
+        (429, json.dumps({"error": {"message": SECRET}}), "quota:unspecified"),
+        (400, json.dumps({"error": {"message": SECRET}}), "google_http_400"),
+        (200, f"<html>{SECRET}", "error_TypeError"),
+        (200, json.dumps({"historyId": SECRET}), "error_ValueError"),
+    ],
+    ids=["403-message", "403-reason", "403-not-json", "429", "400", "200-not-json", "200-body"],
+)
+def test_nothing_google_answers_is_logged_by_its_own_client(warehouse, caplog, monkeypatch, status, body, reason):
+    """The real client and its loggers, down to DEBUG and with its body dump on, over a fake transport."""
+    monkeypatch.setattr("googleapiclient.model.dump_request_response", True)
+
+    class Http:
+        def request(self, _uri, *_args, **_kw):
+            logging.getLogger("unrelated").warning("another library")
+            return httplib2.Response({"status": str(status), "x-header": SECRET}), body.encode()
+
+    service = build("gmail", "v1", http=Http(), static_discovery=True, cache_discovery=False)
+    with caplog.at_level(logging.DEBUG):
+        row = _run(warehouse, gmail={ACCOUNT: service})[("gmail", ACCOUNT, "")]
+        assert (row["listing_complete"], row["incomplete_reason"]) == (0, reason)
+        assert "URL being requested" not in caplog.text, "a URL holds ids"
+        assert SECRET not in caplog.text and SECRET not in repr(row)
+        assert "another library" in caplog.text
+        # The client logs again as soon as the call is over: nothing is switched off for others.
+        logging.getLogger("googleapiclient.http").warning("someone else's call")
+        assert "someone else's call" in caplog.text
+
+
+def test_only_the_calling_threads_client_logs_are_dropped(caplog):
+    client = logging.getLogger("googleapiclient.http")
+    with module._google_client_not_logging():
+        client.warning("ours")
+        other = threading.Thread(target=client.warning, args=("an ordinary sync's",))
+        other.start()
+        other.join()
+    assert [record.message for record in caplog.records] == ["an ordinary sync's"]
 
 
 def test_a_drive_listing_survives_a_server_error(warehouse):

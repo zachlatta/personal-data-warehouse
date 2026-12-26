@@ -748,19 +748,29 @@ run and mailbox, owned calendar or Drive account, with counts and dates only.
   file query, so files the account owns, without folders or trash, dated by `createdTime`.
 - **The oldest mail date costs a few calls.** `messages.list` returns ids without dates, so
   `before:<epoch seconds>` searches find the first second that holds a message, and the date is
-  read from that message.
+  read from every message of that second.
 - **In flight is not a gap.** PDW is read before and after each listing, and Google is asked
   what changed since the comparison began (Gmail history, Drive changes, an event's `created`
   and `updated`). Items gained or lost in that time are `added_in_flight` / `removed_in_flight`.
   After every listing is done, the remaining differences are checked against PDW once more,
   which takes out what a sync a few minutes behind has landed since.
-- **An incomplete listing is not a total.** On `quota`, `runtime_cap`, `incomplete_search`
-  (Drive's `incompleteSearch`), `google_http_<status>` or `error_<class>`, the counts, gaps and
-  dates are NULL. `pages_read` and `google_items_read` say how far it got.
-- **It cannot disturb a sync.** It has its own lock, starts at most one Google call a second,
-  and stops the service at the first quota error; the service's other accounts get a row with
-  the same reason. It may only `list` and `get` (`ReadOnlyGoogle`), and it writes no sync
-  state and no `base_*` row. Gaps are reported, never repaired.
+- **An incomplete listing is not a total.** On `quota:<class>`, `runtime_cap`,
+  `incomplete_search` (Drive's `incompleteSearch`), `google_http_<status>` or `error_<class>`,
+  the counts, gaps and dates are NULL. `pages_read` and `google_items_read` say how far it got.
+  The quota classes are a fixed list: `user_rate_limit`, `rate_limit`, `concurrent_requests`,
+  `daily_limit`, `quota_exceeded`, `resource_exhausted`, `unspecified`. Google's own text is
+  never stored or logged: its client's own log lines are dropped during each call.
+- **It cannot disturb a sync.** It has its own lock and starts at most one Google call a
+  second, for mail one every two. Calendar and Drive stop at the first quota error; the
+  service's other accounts get a row with the same reason. Mail that meets a short limit (one
+  of the first three classes, or a refusal with `Retry-After`) makes no call for 15 minutes,
+  or as long as `Retry-After` says, then goes on from the same page at half the pace. It does
+  that at most twice a run and only when the run-time cap leaves room; after that, and on any
+  other class, it stops too. The wait is the longest that the header or the error's text asks
+  for, a server error's `Retry-After` is kept too, and no call starts after the cap. The run's
+  `quota_pauses` metadata counts the pauses by class. It may only `list` and `get`
+  (`ReadOnlyGoogle`), and it writes no sync state and no `base_*` row. Gaps are reported,
+  never repaired.
 
 `google_reconciliation_weekly` runs `google_reconciliation_job` on Sundays at 10:23 UTC; a run
 stops listing after three hours. To start one by hand, launch that job in Dagster. To turn it

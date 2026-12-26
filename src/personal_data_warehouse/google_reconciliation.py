@@ -9,8 +9,10 @@ comparison and appear in no row, log line or error.
 
 It only reads. Every Google call goes through :class:`ReadOnlyGoogle`, which
 refuses anything but ``list``/``get``/``getProfile``, starts at most one call a
-second, and stops the service at the first quota error so the normal syncs keep
-the quota. It reads the syncs' checkpoints and never writes one.
+second (mail: one every two), and leaves the service alone at a quota error so
+the normal syncs keep the quota. Only a mailbox that hit a short rate limit is
+asked again, after a long pause, more slowly and a fixed number of times a run.
+It reads the syncs' checkpoints and never writes one.
 
 What counts as a gap. PDW is read before and after the listing, and Google is
 asked what changed since the comparison began. An item either side gained or
@@ -25,9 +27,15 @@ a total. ``pages_read`` and ``google_items_read`` say how far it got.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+import logging
+import re
+import threading
 import time
 from typing import Any
 
@@ -60,6 +68,15 @@ DRIVE = "google_drive"
 
 #: At most one Google call starts per this many seconds, across all services.
 CALL_SPACING_SECONDS = 1.0
+#: Mail calls start this many times further apart than that, and twice as far
+#: again after each quota pause, up to the maximum.
+GMAIL_PACE = 2
+MAX_PACE = 4
+#: A mailbox that hit a short rate limit is left alone this long (longer if
+#: Google's Retry-After says so), this many times a run, before the call is
+#: made once more. Limits are per minute, so this is far past the refill.
+QUOTA_PAUSE_SECONDS = 15 * 60
+QUOTA_PAUSES_PER_RUN = 2
 #: The whole pass stops listing after this long; the Dagster cap is above it.
 RUN_BUDGET_SECONDS = 3 * 3600
 #: The most a page may hold (Gmail's own maximum).
@@ -69,9 +86,8 @@ PDW_PAGE_ROWS = 20_000
 #: Ids only PDW holds are looked up at Google one by one, this many per
 #: comparison. Any beyond it are counted as missing without the second look.
 CONFIRM_LIMIT = 1000
-#: Messages read to settle the oldest date when several share its second.
-OLDEST_READS = 10
 
+#: Stored with the class of limit, ``quota:user_rate_limit``.
 QUOTA = "quota"
 RUNTIME_CAP = "runtime_cap"
 INCOMPLETE_SEARCH = "incomplete_search"
@@ -86,6 +102,22 @@ class ListingStopped(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class QuotaStop(ListingStopped):
+    """Google refused a call for quota. Holds a class from a fixed list, never Google's text."""
+
+    def __init__(self, quota_class: str, retry_after_seconds: float | None) -> None:
+        super().__init__(f"{QUOTA}:{quota_class}")
+        self.quota_class = quota_class
+        self.retry_after_seconds = retry_after_seconds
+
+    @property
+    def is_short(self) -> bool:
+        """Whether waiting minutes can help: a rate, or a refusal that says when to return."""
+        if self.quota_class in _LONG_QUOTAS:
+            return False
+        return self.quota_class in _SHORT_QUOTAS or self.retry_after_seconds is not None
 
 
 class GoogleMeter:
@@ -104,18 +136,37 @@ class GoogleMeter:
         self._sleep = sleep
         self._deadline = clock() + budget_seconds
         self._next_start = clock()
+        #: Until when Google asked each service to be left alone.
+        self._not_before: dict[str, float] = {}
+        #: How many spacings apart calls start.
+        self.pace = 1
         self.answers = 0
 
     def out_of_time(self) -> bool:
         return self._clock() >= self._deadline
 
-    def wait_for_turn(self) -> None:
-        if self.out_of_time():
+    def wait_for_turn(self, service: str = "") -> None:
+        """Sleep until the next call may start; raises if that is not inside the run's time."""
+        wait = max(self._next_start, self._not_before.get(service, 0)) - self._clock()
+        if not self.has_time_for(max(wait, 0)):
             raise ListingStopped(RUNTIME_CAP)
-        wait = self._next_start - self._clock()
         if wait > 0:
             self._sleep(wait)
-        self._next_start = self._clock() + self._spacing
+            if self.out_of_time():  # a sleep may take longer than asked
+                raise ListingStopped(RUNTIME_CAP)
+        self._next_start = self._clock() + self._spacing * self.pace
+
+    def has_time_for(self, seconds: float) -> bool:
+        return self._clock() + seconds < self._deadline
+
+    def leave_alone(self, service: str, seconds: float) -> None:
+        """No call to ``service`` starts for ``seconds``, whoever retries."""
+        self._not_before[service] = max(self._not_before.get(service, 0), self._clock() + seconds)
+
+    def pause(self, seconds: float) -> None:
+        """Make no call for ``seconds``, then go slower."""
+        self._sleep(seconds)
+        self.pace = max(self.pace, min(self.pace * 2, MAX_PACE))
 
 
 class ReadOnlyGoogle:
@@ -127,38 +178,101 @@ class ReadOnlyGoogle:
     _RESOURCES = frozenset({"users", "messages", "history", "calendarList", "events", "files", "changes"})
     _READS = frozenset({"list", "get", "getProfile"})
 
-    def __init__(self, resource: Any, meter: GoogleMeter, *, attempts: int = 1) -> None:
+    def __init__(
+        self,
+        resource: Any,
+        meter: GoogleMeter,
+        *,
+        service: str = "",
+        attempts: int = 1,
+        on_quota: Callable[[QuotaStop], None] | None = None,
+    ) -> None:
         self._resource = resource
         self._meter = meter
+        self._service = service
         self._attempts = attempts
+        #: Returns when the refused call may be made again; raises to stop.
+        self._on_quota = on_quota or _stop_at_quota
 
     def __getattr__(self, name: str) -> Callable[..., Any]:
+        settings = {"service": self._service, "attempts": self._attempts, "on_quota": self._on_quota}
         if name in self._RESOURCES:
-            return lambda: ReadOnlyGoogle(getattr(self._resource, name)(), self._meter, attempts=self._attempts)
+            return lambda: ReadOnlyGoogle(getattr(self._resource, name)(), self._meter, **settings)
         if name in self._READS:
-            return lambda **kwargs: _MeteredRead(
-                getattr(self._resource, name)(**kwargs), self._meter, attempts=self._attempts
-            )
+            return lambda **kwargs: _MeteredRead(self._request(name, kwargs), self._meter, **settings)
         raise PermissionError(f"the Google reconciliation only reads; it may not call {name!r}")
+
+    def _request(self, name: str, kwargs: Mapping[str, Any]) -> Any:
+        with _google_client_not_logging():
+            return getattr(self._resource, name)(**kwargs)
+
+
+def _stop_at_quota(stop: QuotaStop) -> None:
+    raise stop
+
+
+#: Google's client logs what it is refused with: a 403's message, a body that is
+#: not JSON, a URL with an id in it.
+_GOOGLE_CLIENT_LOGGERS = (
+    "googleapiclient.discovery",
+    "googleapiclient.http",
+    "googleapiclient.model",
+    "google_auth_httplib2",
+)
+
+
+@contextmanager
+def _google_client_not_logging() -> Iterator[None]:
+    """Drop what Google's client logs from this thread, and nothing else, for one call.
+
+    The failure is still stored, as a class or a status. Other threads and
+    other loggers are untouched.
+    """
+    caller = threading.get_ident()
+
+    def from_elsewhere(_record: logging.LogRecord) -> bool:
+        return threading.get_ident() != caller
+
+    loggers = [logging.getLogger(name) for name in _GOOGLE_CLIENT_LOGGERS]
+    for logger in loggers:
+        logger.addFilter(from_elsewhere)
+    try:
+        yield
+    finally:
+        for logger in loggers:
+            logger.removeFilter(from_elsewhere)
 
 
 class _MeteredRead:
-    def __init__(self, request: Any, meter: GoogleMeter, *, attempts: int) -> None:
+    def __init__(
+        self,
+        request: Any,
+        meter: GoogleMeter,
+        *,
+        service: str,
+        attempts: int,
+        on_quota: Callable[[QuotaStop], None],
+    ) -> None:
         self._request = request
         self._meter = meter
+        self._service = service
         self._attempts = attempts
+        self._on_quota = on_quota
 
     def execute(self) -> Any:
-        for attempt in range(1, self._attempts + 1):
-            self._meter.wait_for_turn()
+        attempt = 1
+        while True:
+            self._meter.wait_for_turn(self._service)
+            stop = None
             try:
-                response = self._request.execute()
+                with _google_client_not_logging():
+                    response = self._request.execute()
             except HttpError as exc:
-                # Before the sync helpers' own retry loops see it: they would
-                # ask four more times.
-                if is_quota_error(exc):
-                    raise ListingStopped(QUOTA) from None
-                if _http_status(exc) < 500 or attempt == self._attempts:
+                stop = quota_stop(exc)
+                if stop is None:
+                    # Before the next try, ours or the sync helpers' own.
+                    self._meter.leave_alone(self._service, _retry_after_seconds(exc) or 0)
+                if stop is None and (_http_status(exc) < 500 or attempt == self._attempts):
                     raise
             except OSError:
                 if attempt == self._attempts:
@@ -166,19 +280,82 @@ class _MeteredRead:
             else:
                 self._meter.answers += 1
                 return response
-        raise RuntimeError("unreachable retry state")
+            if stop is None:
+                attempt += 1
+            else:
+                # Here, before the sync helpers' own retry loops see it: they
+                # would ask four more times. Outside the handler, so Google's
+                # text is not chained to it.
+                self._on_quota(stop)
 
 
-def is_quota_error(exc: HttpError) -> bool:
+#: What a refusal holds, lower-cased, and the class stored for it; the first
+#: match wins, so a response that names a day's limit and a rate is the day's.
+_QUOTA_CLASSES = (
+    ("dailylimitexceeded", "daily_limit"),
+    ('"1/d/', "daily_limit"),  # ErrorInfo's quota_unit, "1/d/{project}"
+    ("quotaexceeded", "quota_exceeded"),
+    ("too many concurrent requests", "concurrent_requests"),
+    ("userratelimitexceeded", "user_rate_limit"),
+    ('/{project}/{user}"', "user_rate_limit"),  # quota_unit again
+    ("ratelimitexceeded", "rate_limit"),
+    ("rate_limit_exceeded", "rate_limit"),
+    ("resource_exhausted", "resource_exhausted"),
+    ("limitexceeded", "unspecified"),
+)
+_SHORT_QUOTAS = frozenset({"concurrent_requests", "user_rate_limit", "rate_limit"})
+_LONG_QUOTAS = frozenset({"daily_limit", "quota_exceeded"})
+#: What an error's body, lower-cased, may say about when to come back: a time
+#: ("Retry after 2020-01-01T00:00:00Z"), a length ("retry in 30 seconds") or
+#: RetryInfo's retryDelay ("30s").
+_RETRY_WORDS = r"(?:(?:retry|try again)[ -](?:after|in):?\s+|\"retrydelay\"\s*:\s*\")"
+_RETRY_AT = re.compile(_RETRY_WORDS + r"(\d{4}-\d\d-\d\dt\d\d:\d\d:\d\d(?:\.\d+)?(?:z|[+-]\d\d:\d\d)?)")
+_RETRY_IN = re.compile(_RETRY_WORDS + r"(\d+(?:\.\d+)?)\s*(ms|milli|s|m|h)?(?![\d:-])")
+_UNIT_SECONDS = {"ms": 0.001, "milli": 0.001, "s": 1, "m": 60, "h": 3600, "": 1}
+
+
+def quota_stop(exc: HttpError) -> QuotaStop | None:
+    """The quota refusal in ``exc``, None for any other error."""
     status = _http_status(exc)
-    if status != 403:
-        return status == 429
-    content = exc.content.decode("utf-8", "replace") if isinstance(exc.content, bytes) else str(exc.content)
-    content = content.lower()
-    # rateLimitExceeded, userRateLimitExceeded, dailyLimitExceeded, quotaExceeded.
-    return any(
-        word in content for word in ("limitexceeded", "quotaexceeded", "rate_limit_exceeded", "resource_exhausted")
-    )
+    if status not in (403, 429):
+        return None
+    content = _content(exc)
+    quota_class = next((name for text, name in _QUOTA_CLASSES if text in content), None)
+    if quota_class is None:
+        if status == 403:
+            return None
+        quota_class = "unspecified"
+    return QuotaStop(quota_class, _retry_after_seconds(exc))
+
+
+def _content(exc: HttpError) -> str:
+    content = exc.content
+    return (content.decode("utf-8", "replace") if isinstance(content, bytes) else str(content)).lower()
+
+
+def _retry_after_seconds(exc: HttpError) -> float | None:
+    """How long Google asks to be left alone: the longest the header or the body says."""
+    content = _content(exc)
+    header = str(exc.resp.get("retry-after") or "").strip()
+    seconds: list[float] = [
+        float(number) * _UNIT_SECONDS[unit] for number, unit in _RETRY_IN.findall(content)
+    ]
+    times: list[Callable[[], datetime | None]] = [
+        lambda text=text: parse_rfc3339(text.upper()) for text in _RETRY_AT.findall(content)
+    ]
+    if header.isascii() and header.isdigit():
+        seconds.append(float(header))
+    elif header:
+        times.append(lambda: parsedate_to_datetime(header))
+    for read in times:
+        try:
+            until = read()
+        except ValueError:
+            continue
+        if until is not None:
+            until = until if until.tzinfo else until.replace(tzinfo=UTC)
+            seconds.append(max(0.0, (until - datetime.now(tz=UTC)).total_seconds()))
+    return max(seconds, default=None)
 
 
 def _http_status(exc: HttpError) -> int:
@@ -357,6 +534,8 @@ class GoogleReconciliationRunner:
         self._run_started_at = self._now()
         #: Why each service that may not be called again this run stopped.
         self._stopped: dict[str, str] = {}
+        #: Quota pauses this run took, by class.
+        self.quota_pauses: Counter[str] = Counter()
 
     def run(self) -> list[ReconciliationRow]:
         """Compare every scope, storing each row as it finishes.
@@ -366,6 +545,7 @@ class GoogleReconciliationRunner:
         """
         self._run_started_at = self._now()
         self._stopped.clear()
+        self.quota_pauses.clear()
         finished: list[tuple[ReconciliationRow, Comparison, _PdwItems]] = []
         rows: list[ReconciliationRow] = []
         for scopes in (self._calendar_scopes(), self._drive_scopes(), self._gmail_scopes()):
@@ -375,7 +555,7 @@ class GoogleReconciliationRunner:
                 self._warehouse.write_google_reconciliation([asdict(row)])
                 if comparison is not None:
                     finished.append((row, comparison, scope.pdw))
-                if row.incomplete_reason in (QUOTA, RUNTIME_CAP):
+                if row.incomplete_reason == RUNTIME_CAP or row.incomplete_reason.startswith(f"{QUOTA}:"):
                     self._stopped[row.source] = row.incomplete_reason
         for row, comparison, pdw in finished:
             self._look_again(row, comparison, pdw)
@@ -443,7 +623,10 @@ class GoogleReconciliationRunner:
             yield _Scope(pdw, lambda started, listing, account=account, pdw=pdw: self._gmail(account, pdw, listing))
 
     def _gmail(self, account: GmailAccount, pdw: _PdwItems, listing: _Listing) -> Comparison:
-        service = ReadOnlyGoogle(self._gmail_service(account), self._meter)
+        self._meter.pace = max(self._meter.pace, GMAIL_PACE)
+        service = ReadOnlyGoogle(
+            self._gmail_service(account), self._meter, service=GMAIL, on_quota=self._pause_for_quota
+        )
         # Mail history from here on is what changed while the comparison ran.
         history_id = current_history_id(service)
         seen: dict[str, int] = {}
@@ -470,6 +653,23 @@ class GoogleReconciliationRunner:
         )
         result.pdw_oldest_at = pdw_oldest[1] if pdw_oldest else None
         return result
+
+    def _pause_for_quota(self, stop: QuotaStop) -> None:
+        """Leave mail alone for a while so the refused call can be made again, or raise.
+
+        The listing goes on from the page it was refused. Mail that changes
+        meanwhile is in flight like any other change during the comparison.
+        """
+        seconds = max(QUOTA_PAUSE_SECONDS, stop.retry_after_seconds or 0)
+        if (
+            not stop.is_short
+            or self.quota_pauses.total() >= QUOTA_PAUSES_PER_RUN
+            or not self._meter.has_time_for(seconds)
+        ):
+            raise stop
+        self._logger.warning("Google reconciliation: mail stops for %d s after %s", seconds, stop.reason)
+        self._meter.pause(seconds)
+        self.quota_pauses[stop.quota_class] += 1
 
     # -- Drive ---------------------------------------------------------------
 
@@ -510,7 +710,7 @@ class GoogleReconciliationRunner:
     def _drive(self, pdw: _PdwItems, started_at: datetime, listing: _Listing) -> Comparison:
         config = self._settings.google_drive_source
         # The Drive sync has no retry loop to reuse, and one lost page would end the listing.
-        service = ReadOnlyGoogle(self._drive_service(pdw.account), self._meter, attempts=4)
+        service = ReadOnlyGoogle(self._drive_service(pdw.account), self._meter, service=DRIVE, attempts=4)
         client = GoogleApiDriveClient(service, config=config)
         # Read, never written: the change feed from where the sync stood.
         state = self._warehouse.load_google_drive_sync_state().get(pdw.account)
@@ -575,7 +775,7 @@ class GoogleReconciliationRunner:
                 try:
                     if CALENDAR in self._stopped:
                         raise ListingStopped(self._stopped[CALENDAR])
-                    service = ReadOnlyGoogle(self._calendar_service(account), self._meter)
+                    service = ReadOnlyGoogle(self._calendar_service(account), self._meter, service=CALENDAR)
                     owned = own_secondary_calendar_ids(service=service, account=account.email_address)
                 except Exception as exc:  # noqa: BLE001 - reported as a row of its own
                     # The calendars PDW already syncs are still compared; the
@@ -605,7 +805,7 @@ class GoogleReconciliationRunner:
     def _calendar(
         self, account: CalendarAccount, pdw: _PdwItems, started_at: datetime, listing: _Listing
     ) -> Comparison:
-        service = ReadOnlyGoogle(self._calendar_service(account), self._meter)
+        service = ReadOnlyGoogle(self._calendar_service(account), self._meter, service=CALENDAR)
         before = self._load_events(pdw)
         live: dict[str, Mapping[str, Any]] = {}
         cancelled: dict[str, datetime] = {}
@@ -829,17 +1029,19 @@ def oldest_gmail_date(
     ``before:<epoch seconds>`` says whether anything is older than a moment, so
     the first second that holds a message is found by halving, trying PDW's own
     oldest second first (two calls when both sides agree). The date itself is
-    always read from the messages found there and from PDW's oldest message, so
-    it never rests on how the search box reads dates.
+    read from every message found in that second and from PDW's oldest message,
+    so it never rests on how the search box reads dates or orders ids.
     """
 
-    def before(second: int) -> list[str]:
-        batches = iter_full_message_id_batches(
-            service=service, page_size=OLDEST_READS, include_spam_trash=True, query=f"before:{second}"
+    def pages(second: int, size: int) -> Iterator[list[str]]:
+        return iter_full_message_id_batches(
+            service=service, page_size=size, include_spam_trash=True, query=f"before:{second}"
         )
-        return next(batches, [])
 
-    # Invariant: nothing is before `empty`; `found` is what is before `full`.
+    def before(second: int) -> list[str]:
+        return next(pages(second, 1), [])
+
+    # Invariant: nothing is before `empty`; `found` is some of what is before `full`.
     empty, full = 0, int(now.timestamp()) + 86_400
     found: list[str] | None = None
     if pdw_oldest is not None:
@@ -861,8 +1063,9 @@ def oldest_gmail_date(
         else:
             empty = middle
 
+    in_oldest_second = [message_id for ids in pages(full, GMAIL_PAGE_SIZE) for message_id in ids] if found else []
     oldest_at: datetime | None = None
-    for message_id in dict.fromkeys([*found, *([pdw_oldest[0]] if pdw_oldest else [])]):
+    for message_id in dict.fromkeys([*in_oldest_second, *([pdw_oldest[0]] if pdw_oldest else [])]):
         oldest_at = _earlier(oldest_at, gmail_internal_date(service, message_id))
     return oldest_at
 
