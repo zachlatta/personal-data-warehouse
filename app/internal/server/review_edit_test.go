@@ -40,6 +40,8 @@ func TestOnlyAReviewSessionEditsARequest(t *testing.T) {
 	body := map[string]string{
 		edit: `{"fields":{"text":"Changed"}}`,
 		mutations.APIPath + "/requests/req-1/mutations/mut-1/update-slack-message": `{"text":"Changed"}`,
+		// Closing an outcome nobody knows is a review decision like the rest.
+		mutations.APIPath + "/requests/req-1/close-unknown": "",
 	}
 	post := func(path, bearer, extra string) int {
 		headers := map[string]string{"Content-Type": "application/json", "Origin": cardPDWOrigin}

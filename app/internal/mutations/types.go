@@ -300,6 +300,11 @@ type Request struct {
 	// PendingMutationCount is how many mutations an approval would run now:
 	// the review's approve button, which a page of mutations cannot count.
 	PendingMutationCount int
+	// StaleClaimCount is how many mutations a reviewer may close now because
+	// their worker never said what happened (close_unknown.go), and
+	// SettledUnknownCount how many ended that way.
+	StaleClaimCount     int
+	SettledUnknownCount int
 	// Mutations is the page GetRequest was asked for, in request order.
 	Mutations []Mutation
 	// NotBefore is the earliest any mutation may run, NotAfter the latest

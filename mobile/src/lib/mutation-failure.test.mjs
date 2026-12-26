@@ -82,3 +82,23 @@ for (const [kind, path, name, words, fields] of cards) {
     assert.equal(texts(tree).filter((line) => line === error).length, 1);
   });
 }
+
+test('a request whose worker never reported back says so, and closing it is one button', () => {
+  const Bar = load('../components/stale-claim-bar.tsx', 'StaleClaimBar');
+  let closed = 0;
+  const tree = Bar({ request: { stale_claim_count: 1 }, busy: false, bottomInset: 0, onClose: () => { closed += 1; } });
+  const said = texts(tree).join(' ');
+  assert.match(said, /never reported back/);
+  assert.match(said, /nothing is sent or tried again/);
+  assert.match(said, /Close as outcome unknown/);
+  const button = [tree.props.children].flat().find((node) => node.type === 'Pressable');
+  button.props.onPress();
+  assert.equal(closed, 1);
+  assert.equal(Bar({ request: { stale_claim_count: 0 }, busy: false, bottomInset: 0, onClose() {} }), null);
+  // A server that predates the count.
+  assert.equal(Bar({ request: {}, busy: false, bottomInset: 0, onClose() {} }), null);
+});
+
+test('the status a stopped worker leaves reads as unknown, not as running', () => {
+  assert.equal(require('./mutation-review.ts').requestStatusTitle('outcome_unknown'), 'Outcome unknown');
+});

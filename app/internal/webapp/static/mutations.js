@@ -160,6 +160,19 @@ function renderDecisionDock(request, actions) {
       try { await mutations.reject(request.id, reason.value.trim()); actions.held.drop(); mutationsChanged(); actions.reload(); } catch (err) { errorNode.textContent = errorText(err); }
     }));
     dock.appendChild(controls);
+  } else if (V.staleClaimCount(request) > 0) {
+    const count = V.staleClaimCount(request);
+    const copy = h("div", "decision-copy");
+    copy.appendChild(h("strong", "", "Outcome unknown"));
+    copy.appendChild(h("span", "", count + " action" + V.plural(count) + " started over 15 minutes ago and never reported back. It may have been sent or applied, so check the account."));
+    dock.appendChild(copy);
+    const controls = h("div", "decision-controls");
+    controls.appendChild(button("Close", "", async () => {
+      if (!confirmDialog("Close as outcome unknown? This only records it: nothing is sent or tried again.")) return;
+      errorNode.textContent = "";
+      try { await mutations.closeUnknown(request.id); mutationsChanged(); actions.reload(); } catch (err) { errorNode.textContent = errorText(err); }
+    }));
+    dock.appendChild(controls);
   } else if (request.can_cancel === true) {
     const copy = h("div", "decision-copy");
     const schedule = V.requestSchedule(request);

@@ -118,6 +118,8 @@ export type MutationRequestStatus =
   | 'approved'
   | 'rejected'
   | 'executing'
+  // Shown for a claim whose worker never said what happened.
+  | 'outcome_unknown'
   | 'executed'
   | 'failed'
   | 'superseded'
@@ -178,6 +180,8 @@ export type MutationRequest = {
   mutation_count: number;
   // What approving runs now, across every page of the request.
   pending_mutation_count?: number;
+  // How many a stopped worker left without an outcome, for the reviewer to close.
+  stale_claim_count?: number;
   review_url: string;
   // The detail read carries a page of the request's mutations, in order;
   // mutations_page says which, and where the next one starts.
@@ -269,6 +273,14 @@ export async function cancelMutationRequest(config: AppConfig, id: string, reaso
   const body = await request<{ request: MutationRequest }>(config, `/api/mutations/requests/${encodeURIComponent(id)}/cancel?${LEAN}`, {
     method: 'POST',
     body: JSON.stringify({ reason }),
+  });
+  return body.request;
+}
+
+// Record that nobody knows what a stopped worker did. Nothing is sent or tried again.
+export async function closeUnknownMutationRequest(config: AppConfig, id: string): Promise<MutationRequest> {
+  const body = await request<{ request: MutationRequest }>(config, `/api/mutations/requests/${encodeURIComponent(id)}/close-unknown?${LEAN}`, {
+    method: 'POST',
   });
   return body.request;
 }

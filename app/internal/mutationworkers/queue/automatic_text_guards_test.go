@@ -157,6 +157,22 @@ func TestClaimApprovedEnforcesAutomaticTextGuardsInBatch(t *testing.T) {
 		t.Fatalf("batch: failed_terminal count = %d, want 2", failedRate)
 	}
 
+	// Closing the two as "outcome unknown" frees no place: they may have gone out.
+	for _, m := range claimed {
+		if _, err := worker.db.ExecContext(ctx, expand(`UPDATE @upstream_mutations SET claimed_at = now() - interval '20 minutes' WHERE id = $1`), m.ID); err != nil {
+			t.Fatal(err)
+		}
+		if m.Payload["recipient"] == batchPhone {
+			if _, err := app.CloseUnknown(ctx, m.RequestID, "app:test"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	seedApprovedText("after-close", batchPhone, mutations.ApprovalTokenActorPrefix+tokenID)
+	if again, err := worker.ClaimApproved(ctx, 25, "test-worker", []string{mutations.AndroidMessagesProvider}); err != nil || len(again) != 0 {
+		t.Fatalf("after closing: claimed %d (%v), want 0", len(again), err)
+	}
+
 	// (b) Queued token-approved text after recipient sends "STOP" -> 0 claimed, failed_terminal.
 	stopPhone := "+15550100302"
 	stopReq := seedApprovedText("after-stop", stopPhone, mutations.ApprovalTokenActorPrefix+tokenID)

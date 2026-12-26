@@ -136,6 +136,23 @@ CLI uses:
   operations in its `result_json`, so a retry never repeats a create. Drive sharing is sent once
   too, without a lookup. A new Google write that creates something or emails people goes through
   `send_once_or_find` and into `NON_RECLAIMABLE_SEND_OPERATIONS`.
+- **One action's failure is only its own.** A worker pass (`_MutationPass` in
+  `defs/upstream_mutations.py`) reads the queue, then claims. Kinds in
+  `RECLAIMABLE_IDEMPOTENT_OPERATIONS` are claimed in batches; every other kind is claimed alone,
+  right before it runs, so a worker that dies strands at most the write it was making. An
+  exception becomes that row's outcome and the pass goes on: a repeatable kind ends
+  `failed_retryable`; any other ends `failed_terminal` with "may have been sent" or "may have
+  applied" and `result_json.outcome` `unknown`. A precondition that cannot be checked skips its
+  step. An outcome the database will not take is tried again on a new connection; failing that the
+  row stays `executing`, never called failed and never sent again. A failure recorded late never
+  reopens a row that was closed.
+- **A claim with no outcome after 15 minutes reads "outcome unknown"** on web and phone
+  (`app/internal/mutations/close_unknown.go`). The review API answers `outcome_unknown` in place of
+  the stored `executing`, with `stale_claim_count`. `POST …/requests/<id>/close-unknown` ends those
+  claims as `failed_terminal` with `result_json.outcome` `unknown` and a `stale_claim_closed` event.
+  It takes a reviewer credential like every decision, and it sends, approves and queues nothing. A
+  success the worker records later still replaces it. No tool, chat card link or approval token
+  reaches it, and a closed text still counts toward the automatic-text hourly limit.
 - **An email names its people, not just their addresses.** At proposal and at every
   reviewer edit (`app/internal/mutations/gmail_addresses.go`) the store writes
   `message.from` as `Name <account>` and each bare To/Cc/Bcc address as `Name <addr>`, so

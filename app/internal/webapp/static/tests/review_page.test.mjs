@@ -228,6 +228,27 @@ test("contact changes that failed for one reason say it once, and each other rea
   });
 });
 
+test("an action whose worker never reported back reads unknown, and only Close is offered", async () => {
+  const stuck = { ...lost("send", "gmail", "gmail.send_email", ""), status: "outcome_unknown", error: "" };
+  const request = { id: "stuck", status: "outcome_unknown", title: "Example", mutation_count: 1, pending_mutation_count: 0, stale_claim_count: 1, mutations: [stuck] };
+  const { container, view, buttons } = open({ params: { id: "stuck" }, ahead: Promise.resolve(request) });
+  await view.ready;
+  const pills = container.all((el) => /(^| )mpill /.test(el.className)).map((el) => el.textContent);
+  assert.ok(pills.length >= 2 && pills.every((text) => text === "Outcome unknown"), pills.join());
+  assert.match(container.textContent, /never reported back/);
+  assert.ok(!buttons().some((label) => /^(Approve|Cancel|Undo|Mark superseded)/.test(label)));
+
+  const asked = [];
+  globalThis.confirm = () => true;
+  globalThis.window = { ...globalThis.window, confirm: () => true };
+  globalThis.fetch = async (url, options) => {
+    asked.push([options?.method || "GET", String(url).split("?")[0]]);
+    return { status: 200, ok: true, text: async () => JSON.stringify({ request: { ...request, stale_claim_count: 0 } }) };
+  };
+  await find(container, "Close").click();
+  assert.deepEqual(asked[0], ["POST", "/api/mutations/requests/stuck/close-unknown"]);
+});
+
 const files = [
   { filename: "one.txt", content_type: "text/plain", size_bytes: 3 },
   { filename: "two.txt", content_type: "text/plain", size_bytes: 3 },

@@ -2322,11 +2322,20 @@ const STATUS_TITLES: Record<string, string> = {
   approved: 'Approved',
   rejected: 'Denied',
   executing: 'Running',
+  outcome_unknown: 'Outcome unknown',
   executed: 'Done',
   failed: 'Failed',
   superseded: 'Superseded',
   withdrawn: 'Withdrawn',
 };
+
+// What the request screen says above Close, or null when there is nothing to close.
+export function staleClaimNotice(request: { stale_claim_count?: number } | null | undefined): string | null {
+  const count = request?.stale_claim_count ?? 0;
+  if (count <= 0) return null;
+  const actions = count === 1 ? '1 action' : `${count} actions`;
+  return `${actions} started over 15 minutes ago and never reported back. It may have been sent or applied, so check the account. Closing only records that: nothing is sent or tried again.`;
+}
 
 export function requestStatusTitle(status: string): string {
   return STATUS_TITLES[status] ?? (status.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) || 'Request');

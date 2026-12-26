@@ -173,6 +173,12 @@ func (s *Service) apiRequestRoute(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.apiWriteRequestPage(w, r, requestID, page)
+	case len(parts) == 2 && parts[1] == "close-unknown" && r.Method == http.MethodPost:
+		if _, err := s.CloseUnknown(r.Context(), requestID, actor); err != nil {
+			apiStoreError(w, err)
+			return
+		}
+		s.apiWriteRequestPage(w, r, requestID, page)
 	case len(parts) == 2 && parts[1] == "assign-principal" && r.Method == http.MethodPost:
 		var body AssignPrincipalInput
 		if err := decodeStrictJSON(r, &body, false); err != nil {
@@ -262,7 +268,7 @@ func (s *Service) apiRequestRoute(w http.ResponseWriter, r *http.Request) {
 }
 
 // reviewerOnlyMessage is the 403 an agent sees when it calls a review route.
-const reviewerOnlyMessage = "only Zach's web or phone session can approve, deny, supersede, undo or edit a mutation request; " +
+const reviewerOnlyMessage = "only Zach's web or phone session can approve, deny, supersede, undo, close or edit a mutation request; " +
 	"an agent proposes with propose_mutation, withdraws with withdraw_mutation and cancels its own approved request with cancel_mutation"
 
 // requestCanReview reports whether the request's static-bearer principal may
@@ -448,7 +454,7 @@ func (s *Service) RequestJSON(request Request, withMutations bool) map[string]an
 func (s *Service) requestJSON(request Request, withMutations bool) map[string]any {
 	item := map[string]any{
 		"id":                     request.ID,
-		"status":                 request.Status,
+		"status":                 request.shownStatus(),
 		"title":                  request.Title,
 		"reason":                 request.Reason,
 		"error":                  request.Error,
@@ -473,7 +479,9 @@ func (s *Service) requestJSON(request Request, withMutations bool) map[string]an
 		"mutation_count": request.MutationCount,
 		// What approving runs now, across every page of the request.
 		"pending_mutation_count": request.PendingMutationCount,
-		"review_url":             s.requestURL(request.ID),
+		// How many a reviewer may close as outcome unknown now.
+		"stale_claim_count": request.StaleClaimCount,
+		"review_url":        s.requestURL(request.ID),
 		// Only a request nothing else can move may be closed out by naming
 		// its replacement; the status list lives here, not in each client.
 		"can_supersede": strings.TrimSpace(request.SupersededBy) == "" && requestIsSupersedable(request.Status),
@@ -507,7 +515,7 @@ func mutationJSON(mutation Mutation) map[string]any {
 		"provider":      mutation.Provider,
 		"operation":     mutation.Operation,
 		"account":       mutation.Account,
-		"status":        mutation.Status,
+		"status":        mutation.shownStatus(time.Now()),
 		"title":         mutation.Title,
 		"reason":        mutation.Reason,
 		"payload":       emptyMap(mutation.Payload),

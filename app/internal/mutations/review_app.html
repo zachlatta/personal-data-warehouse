@@ -201,7 +201,7 @@
   function setError(message) { text("error", message); reportSize(); }
   function tone(status) {
     if (/^(succeeded|observed|approved|executing)$/.test(status)) return "good";
-    if (/^(rejected|failed_terminal|failed_retryable|blocked_missing_credentials)$/.test(status)) return "bad";
+    if (/^(rejected|failed_terminal|failed_retryable|blocked_missing_credentials|outcome_unknown)$/.test(status)) return "bad";
     if (status === "pending_review") return "wait";
     return "";
   }

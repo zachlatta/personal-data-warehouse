@@ -618,6 +618,17 @@ func (s *PostgresStore) expireScheduled(ctx context.Context, tx *sql.Tx, provide
 	return s.refreshRequests(ctx, tx, requestIDs)
 }
 
+// Holds implements Store.
+func (s *PostgresStore) Holds(ctx context.Context, mutationID, claimedBy string) (bool, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	var held bool
+	err := s.db.QueryRowContext(ctx, expand(`
+		SELECT EXISTS (SELECT 1 FROM @upstream_mutations WHERE id = $1 AND status = 'executing' AND claimed_by = $2)
+	`), mutationID, claimedBy).Scan(&held)
+	return held, err
+}
+
 // Complete implements Store.
 func (s *PostgresStore) Complete(ctx context.Context, mutationID string, resultJSON map[string]any, actorID string) error {
 	ctx, cancel := s.withTimeout(ctx)
@@ -651,7 +662,8 @@ func (s *PostgresStore) Complete(ctx context.Context, mutationID string, resultJ
 	return tx.Commit()
 }
 
-// Fail implements Store.
+// Fail implements Store. A row that ended stays ended: one a reviewer closed
+// meanwhile would otherwise be queued again by a late failed_retryable.
 func (s *PostgresStore) Fail(ctx context.Context, mutationID string, status string, errorText string, resultJSON map[string]any, actorID string) error {
 	switch status {
 	case StatusFailedRetryable, StatusFailedTerminal, StatusBlockedMissingCredentials:
@@ -669,17 +681,26 @@ func (s *PostgresStore) Fail(ctx context.Context, mutationID string, status stri
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	if _, err := tx.ExecContext(ctx, expand(`
+	updated, err := tx.ExecContext(ctx, expand(`
 		UPDATE @upstream_mutations
 		   SET status = $1,
 		       error = $2,
 		       result_json = $3::jsonb,
 		       updated_at = $4
-		 WHERE id = $5
-	`), status, errorText, jsonString(resultJSON), now, mutationID); err != nil {
+		 WHERE id = $5 AND status <> 'failed_terminal'
+	`), status, errorText, jsonString(resultJSON), now, mutationID)
+	if err != nil {
 		return err
 	}
-	if err := appendEvent(ctx, tx, mutationID, "failed", "dagster", actorID, map[string]any{
+	changed, err := updated.RowsAffected()
+	if err != nil {
+		return err
+	}
+	eventType := "failed"
+	if changed == 0 {
+		eventType = "late_failure_ignored"
+	}
+	if err := appendEvent(ctx, tx, mutationID, eventType, "dagster", actorID, map[string]any{
 		"status": status,
 		"error":  errorText,
 		"result": resultJSON,

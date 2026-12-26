@@ -153,6 +153,8 @@ export const mutations = {
   async setAutoApprove(enabled) { return request("/api/mutations/policies/settings", { method: "POST", body: { auto_approve: enabled } }); },
   // Cancel an approved request before it runs (a scheduled plan).
   async cancel(id, reason) { return (await request(requestPath(id, "cancel"), { method: "POST", params: LEAN, body: { reason: reason || "" } })).request; },
+  // Record that nobody knows what a stopped worker did; runs nothing.
+  async closeUnknown(id) { return (await request(requestPath(id, "close-unknown"), { method: "POST", params: LEAN })).request; },
   // Undo a thermostat change that ran: the answer is the new request.
   async undo(id) { return (await request(requestPath(id, "undo"), { method: "POST", params: LEAN })).request; },
   async reject(id, reason) { return (await request(requestPath(id, "reject"), { method: "POST", params: LEAN, body: { reason: reason || "" } })).request; },

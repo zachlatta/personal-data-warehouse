@@ -915,3 +915,47 @@ func TestIntegrationBouncingARevokedRequestNeverDeadlocksAgainstACancel(t *testi
 		t.Fatalf("mutations %v, want both pending_review", statuses)
 	}
 }
+
+func TestIntegrationALateFailureNeverQueuesAClosedRowAgain(t *testing.T) {
+	app, worker := testStores(t)
+	ctx := context.Background()
+	request := approvedRequest(t, app, "closed", mutations.MutationInput{Type: mutations.AppleNotesCreateNoteOperation, Body: "hello"})
+	stored, err := app.GetRequest(ctx, request.ID, mutations.AllMutations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := stored.Mutations[0].ID
+	const actor = "mac:test:worker"
+	if _, err := worker.db.Exec(expand(`UPDATE @upstream_mutations SET status = 'executing', claimed_by = $2, claimed_at = now() - interval '20 minutes' WHERE id = $1`), id, actor); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := worker.Holds(ctx, id, actor); err != nil || !held {
+		t.Fatalf("holds = %v, %v", held, err)
+	}
+	if held, _ := worker.Holds(ctx, id, "another worker"); held {
+		t.Fatal("another worker holds the claim")
+	}
+	if _, err := app.CloseUnknown(ctx, request.ID, "app:test"); err != nil {
+		t.Fatal(err)
+	}
+	if held, _ := worker.Holds(ctx, id, actor); held {
+		t.Fatal("a closed claim is still held")
+	}
+	if err := worker.Fail(ctx, id, StatusFailedRetryable, "busy", nil, actor); err != nil {
+		t.Fatal(err)
+	}
+	row := readMutation(t, worker, id)
+	if row.Status != StatusFailedTerminal || !strings.Contains(row.Error, "outcome is unknown") {
+		t.Fatalf("row %+v", row)
+	}
+	if events := readEvents(t, worker, id); events[len(events)-1]["type"] != "late_failure_ignored" {
+		t.Fatalf("events %+v", events)
+	}
+	// What did happen is worth more than not knowing.
+	if err := worker.Complete(ctx, id, map[string]any{}, actor); err != nil {
+		t.Fatal(err)
+	}
+	if row := readMutation(t, worker, id); row.Status != StatusSucceeded {
+		t.Fatalf("a late success left %s", row.Status)
+	}
+}

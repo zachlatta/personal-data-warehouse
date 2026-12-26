@@ -100,6 +100,9 @@ type Store interface {
 	ReclaimStaleExecuting(ctx context.Context, staleAfter time.Duration, idempotent []Operation, actorID string) (int, error)
 	// ClaimApproved claims up to limit rows for the given providers.
 	ClaimApproved(ctx context.Context, limit int, claimedBy string, providers []string) ([]Mutation, error)
+	// Holds reports whether claimedBy still holds the claim: a reviewer may
+	// have closed one that waited too long.
+	Holds(ctx context.Context, mutationID, claimedBy string) (bool, error)
 	Complete(ctx context.Context, mutationID string, resultJSON map[string]any, actorID string) error
 	Fail(ctx context.Context, mutationID string, status string, errorText string, resultJSON map[string]any, actorID string) error
 	Close() error

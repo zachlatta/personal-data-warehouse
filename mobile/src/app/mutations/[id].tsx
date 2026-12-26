@@ -19,8 +19,9 @@ import { SlackMarkReadCard } from '@/components/slack-read-review';
 import { SlackSendMessageCard } from '@/components/slack-send-review';
 import { TextMessageCard } from '@/components/text-message-review';
 import { UndoBar, useDecidedRequestIds } from '@/components/undo-bar';
+import { StaleClaimBar } from '@/components/stale-claim-bar';
 import { StatusPill } from '@/components/status-pill';
-import { approveMutationRequest, cancelMutationRequest, undoMutationRequest, getMutationRequest, listMutationRequests, rejectMutationRequest, removeMutation, restoreMutation, updateEmailMutation, updateSlackMessageMutation, updateTextMessageMutation, type Mutation, type MutationRequest, type UpdateEmailMutationInput, type UpdateSlackMessageMutationInput, type UpdateTextMessageMutationInput } from '@/lib/api';
+import { approveMutationRequest, cancelMutationRequest, closeUnknownMutationRequest, undoMutationRequest, getMutationRequest, listMutationRequests, rejectMutationRequest, removeMutation, restoreMutation, updateEmailMutation, updateSlackMessageMutation, updateTextMessageMutation, type Mutation, type MutationRequest, type UpdateEmailMutationInput, type UpdateSlackMessageMutationInput, type UpdateTextMessageMutationInput } from '@/lib/api';
 import { approvalTokenActorBadge } from '@/lib/approval-tokens';
 import { formatWhen, pretty } from '@/lib/format';
 import {
@@ -563,6 +564,19 @@ function MutationReview({ id }: { id: string | undefined }) {
       setBusy(false);
     }
   };
+  // Close what a stopped worker left without an outcome. It runs nothing.
+  const closeUnknown = async () => {
+    if (!request) return;
+    setBusy(true);
+    try {
+      setRequest(rememberMutationRequest(await closeUnknownMutationRequest(config, request.id)));
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
   // Undo a thermostat change that ran (a policy's automatic change, usually):
   // the server proposes and approves the inverse, and the screen moves to it.
   const undo = async () => {
@@ -873,6 +887,7 @@ function MutationReview({ id }: { id: string | undefined }) {
             </View>
           </View>
         ) : null}
+        <StaleClaimBar request={request} busy={busy} bottomInset={insets.bottom} onClose={closeUnknown} />
         {!pending && request?.can_cancel ? (
           <View style={[styles.actions, { backgroundColor: theme.background, paddingBottom: Spacing.two + insets.bottom }]}>
             <View style={styles.actionButtons}>

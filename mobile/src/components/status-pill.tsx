@@ -11,6 +11,7 @@ export const STATUS_COLORS: Record<string, string> = {
   observed: '#4FAFA3',
   rejected: '#8A8784',
   failed: '#F2838D',
+  outcome_unknown: '#E0A05C',
   superseded: '#8A8784',
   withdrawn: '#8A8784',
   // Approval tokens (src/lib/approval-tokens.ts).

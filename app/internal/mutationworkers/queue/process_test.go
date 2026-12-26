@@ -21,6 +21,7 @@ type fakeStore struct {
 	completed    []completion
 	failed       []failure
 	closed       int
+	lost         map[string]bool
 }
 
 type claimCall struct {
@@ -55,6 +56,7 @@ func (f *fakeStore) ClaimApproved(_ context.Context, limit int, claimedBy string
 	f.claimable = nil
 	return claimed, nil
 }
+func (f *fakeStore) Holds(_ context.Context, id, _ string) (bool, error) { return !f.lost[id], nil }
 func (f *fakeStore) Complete(_ context.Context, id string, result map[string]any, actor string) error {
 	f.completed = append(f.completed, completion{id, result, actor})
 	return nil
@@ -256,5 +258,16 @@ func TestRetryBackoffDoublesAndIsCapped(t *testing.T) {
 		if got := RetryBackoff(attempts); got != want {
 			t.Fatalf("RetryBackoff(%d) = %s, want %s", attempts, got, want)
 		}
+	}
+}
+
+func TestARowClosedBeforeItsTurnIsNeverRun(t *testing.T) {
+	store := &fakeStore{claimable: []Mutation{{ID: "closed"}, {ID: "held"}}, lost: map[string]bool{"closed": true}}
+	executor := &fakeExecutor{results: []Result{{Status: StatusSucceeded}}}
+	if _, err := Process(context.Background(), notesOptions(store, executor)); err != nil {
+		t.Fatal(err)
+	}
+	if len(executor.seen) != 1 || executor.seen[0].ID != "held" || len(store.failed) != 0 {
+		t.Fatalf("ran %+v, failed %+v", executor.seen, store.failed)
 	}
 }

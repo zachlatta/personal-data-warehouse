@@ -152,6 +152,9 @@ export function requestMutationCount(request) {
   return count || (Array.isArray(request.mutations) ? request.mutations.length : 0);
 }
 
+// How many actions a stopped worker left without an outcome, for the reviewer to close.
+export function staleClaimCount(request) { return intFromAny(request.stale_claim_count); }
+
 // What approving runs now, across every page — not the page on screen.
 export function requestApproveCount(request) {
   if (typeof request.pending_mutation_count === "number") return request.pending_mutation_count;
@@ -1008,7 +1011,7 @@ export function calendarStatusClass(status) {
     case "approved": return "approved";
     case "succeeded": case "observed": return "succeeded";
     case "rejected": case "failed_terminal": case "blocked_missing_credentials": return "failed";
-    case "failed_retryable": return "retry";
+    case "failed_retryable": case "outcome_unknown": return "retry";
   }
   return "";
 }
@@ -1019,6 +1022,7 @@ export function humanStatus(status) {
     case "blocked_missing_credentials": return "Blocked";
     case "failed_retryable": return "Retrying";
     case "failed_terminal": return "Failed";
+    case "outcome_unknown": return "Outcome unknown";
   }
   if (!status) return "";
   return status[0].toUpperCase() + status.slice(1);

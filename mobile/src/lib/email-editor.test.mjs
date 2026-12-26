@@ -351,6 +351,7 @@ test('real MutationReview screen flushes live email editor HTML on Approve befor
       '@/components/slack-send-review': { SlackSendMessageCard: 'SlackSendMessageCard' },
       '@/components/text-message-review': { TextMessageCard: 'TextMessageCard' },
       '@/components/undo-bar': { UndoBar: 'UndoBar', useDecidedRequestIds: () => new Set() },
+      '@/components/stale-claim-bar': { StaleClaimBar: 'StaleClaimBar' },
       '@/components/status-pill': { StatusPill: 'StatusPill' },
       '@/lib/api': {
         approveMutationRequest: async () => req,

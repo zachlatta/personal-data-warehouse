@@ -237,9 +237,15 @@ func writeCancel(ctx context.Context, tx *sql.Tx, id, status string, locked []lo
 	if err := appendRequestEvent(ctx, tx, id, "cancelled", actor.Type, actor.ID, actor.event(map[string]any{"cancelled_mutation_ids": waiting, "reason": reason})); err != nil {
 		return err
 	}
-	// What the request is now, by the ladder every rollup uses
-	// (DeriveRequestStatus): cancelled when nothing in it ran, otherwise
-	// the outcome of the steps that did.
+	// Cancelled when nothing in it ran, otherwise the outcome of the steps that did.
+	requestError := "cancelled: " + reason
+	return rollUpRequest(ctx, tx, id, status, &requestError, now)
+}
+
+// rollUpRequest sets a locked request to what its mutations make it, by the
+// ladder every rollup uses (DeriveRequestStatus). A nil requestError keeps the
+// request's own.
+func rollUpRequest(ctx context.Context, tx *sql.Tx, id, status string, requestError *string, now time.Time) error {
 	statusRows, err := queryContext(ctx, tx, `SELECT id, status FROM @upstream_mutations WHERE request_id = $1 ORDER BY request_index`, id)
 	if err != nil {
 		return err
@@ -262,9 +268,9 @@ func writeCancel(ctx context.Context, tx *sql.Tx, id, status string, locked []lo
 	result, _ := json.Marshal(map[string]any{"mutation_statuses": byID})
 	_, err = execContext(ctx, tx, `
 		UPDATE @upstream_mutation_requests
-		   SET status = $2, result_json = COALESCE(result_json, '{}'::jsonb) || $3::jsonb, error = $4, updated_at = $5
+		   SET status = $2, result_json = COALESCE(result_json, '{}'::jsonb) || $3::jsonb, error = COALESCE($4, error), updated_at = $5
 		 WHERE id = $1
-	`, id, DeriveRequestStatus(statuses, status), string(result), "cancelled: "+reason, now)
+	`, id, DeriveRequestStatus(statuses, status), string(result), requestError, now)
 	return err
 }
 

@@ -210,7 +210,7 @@ func (s *Service) reviewStatusFor(request Request) ReviewStatus {
 		RequestID:     request.ID,
 		Title:         request.Title,
 		Reason:        clip(request.Reason, 600),
-		Status:        request.Status,
+		Status:        request.shownStatus(),
 		Terminal:      terminalRequestStatuses[request.Status],
 		Revision:      request.Revision,
 		ReviewURL:     s.requestURL(request.ID),
@@ -230,7 +230,7 @@ func (s *Service) reviewStatusFor(request Request) ReviewStatus {
 			Type:    m.Operation,
 			Service: m.Provider,
 			Account: m.Account,
-			Status:  m.Status,
+			Status:  m.shownStatus(time.Now()),
 			Error:   clip(ownError(request, m), 400),
 			Payload: payloadPreview(m.Payload),
 		})

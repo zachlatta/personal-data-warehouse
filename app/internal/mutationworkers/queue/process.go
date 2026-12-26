@@ -65,6 +65,14 @@ func Process(ctx context.Context, opts Options) (Summary, error) {
 	}
 	summary := Summary{Claimed: len(claimed)}
 	for _, mutation := range claimed {
+		// Rows are claimed ahead of their turn; one closed since never runs.
+		held, err := opts.Store.Holds(ctx, mutation.ID, opts.ClaimedBy)
+		if err != nil {
+			return summary, err
+		}
+		if !held {
+			continue
+		}
 		result := opts.Executor.Execute(mutation)
 		if result.Status == StatusSucceeded {
 			if err := opts.Store.Complete(ctx, mutation.ID, result.ResultJSON, opts.ClaimedBy); err != nil {
