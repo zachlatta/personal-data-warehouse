@@ -235,7 +235,7 @@ func TestSearchTimingStoreIntegration(t *testing.T) {
 		HasPriorities: true, Rows: 10, Duration: 3400 * time.Millisecond, Hybrid: true,
 		Embed: 40 * time.Millisecond, Lexical: 800 * time.Millisecond, Exact: 300 * time.Millisecond,
 		Semantic: 3100 * time.Millisecond, Fuse: 20 * time.Millisecond, SlowestLeg: "semantic",
-		DegradedLegs: "exact",
+		DegradedLegs: "exact", LexicalBlocksRead: 4400, LexicalReadWaitMillis: 650,
 	}
 	keyword := query.SearchTiming{OccurredAt: occurred, RequestID: "r2", Surface: "api", Client: "pdw", Mode: "keyword", Status: "error", Duration: time.Minute}
 	if err := store.insert(ctx, hybrid, query.HostPressure{IOFullAvg10: 18.5, CPUSomeAvg10: 0.4, Load1m: 3.1, CPUCount: 28}); err != nil {
@@ -259,9 +259,13 @@ func TestSearchTimingStoreIntegration(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `SELECT degraded_legs FROM `+store.timings+` WHERE request_id = 'r1'`).Scan(&degradedLegs); err != nil || degradedLegs != "exact" {
 		t.Fatalf("hybrid row degraded_legs = %q (%v), want exact", degradedLegs, err)
 	}
+	var blocksRead, readWait int64
+	if err := store.db.QueryRowContext(ctx, `SELECT lexical_blocks_read, lexical_read_wait_ms FROM `+store.timings+` WHERE request_id = 'r1'`).Scan(&blocksRead, &readWait); err != nil || blocksRead != 4400 || readWait != 650 {
+		t.Fatalf("hybrid row ranked reads = %d blocks, %d ms (%v), want 4400, 650", blocksRead, readWait, err)
+	}
 
-	// A table provisioned before degraded_legs existed gets the column from
-	// the app, which deploys before the Python ensure path runs.
+	// A table provisioned before these columns existed gets them from the
+	// app, which deploys before the Python ensure path runs.
 	legacy := open(goSchema)
 	defer legacy.Close()
 	legacy.timings = warehouse.QuoteIdent(goSchema) + `."search_request_timings_legacy"`
@@ -269,11 +273,11 @@ func TestSearchTimingStoreIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer legacy.db.ExecContext(ctx, `DROP TABLE IF EXISTS `+legacy.timings)
-	if _, err := legacy.db.ExecContext(ctx, `ALTER TABLE `+legacy.timings+` DROP COLUMN degraded_legs`); err != nil {
+	if _, err := legacy.db.ExecContext(ctx, `ALTER TABLE `+legacy.timings+` DROP COLUMN degraded_legs, DROP COLUMN lexical_blocks_read, DROP COLUMN lexical_read_wait_ms`); err != nil {
 		t.Fatal(err)
 	}
 	if err := legacy.insert(ctx, hybrid, query.HostPressure{IOFullAvg10: -1, CPUSomeAvg10: -1, Load1m: -1, CPUCount: 28}); err != nil {
-		t.Fatalf("insert into a pre-degraded_legs table: %v", err)
+		t.Fatalf("insert into a table without the later columns: %v", err)
 	}
 
 	// Two containers during a deploy beat into the ONE row; the newest wins.

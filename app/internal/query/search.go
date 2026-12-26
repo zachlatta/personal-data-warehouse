@@ -670,6 +670,8 @@ func (s *Service) runHybridSearch(
 		defer others.Done()
 		started := time.Now()
 		defer func() { timings.Lexical = time.Since(started) }()
+		timings.rankedReads = s.startRankedReads(ctx, runner, searchStarted)
+		defer func() { s.finishRankedReads(ctx, runner, timings.rankedReads, lexicalErr) }()
 		lexical, lexicalErr = runner.QueryArgs(
 			legCtx, searchHybridLexicalSQL,
 			[]any{query, maxResults, sources, since, priorities}, maxResults,

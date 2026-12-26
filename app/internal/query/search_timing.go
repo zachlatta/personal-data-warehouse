@@ -42,7 +42,7 @@ const exactLegDeadline = 1500 * time.Millisecond
 // hybridTimings is where a hybrid search spent its wall clock. Embedding
 // overlaps with the lexical and exact legs, and semantic starts as soon as the
 // vector returns, so wall time is roughly max(embed+semantic, lexical, exact)+fuse;
-// naming the slowest leg says which one to fix.
+// naming the slowest one says which to fix.
 type hybridTimings struct {
 	Embed    time.Duration
 	Lexical  time.Duration
@@ -53,15 +53,23 @@ type hybridTimings struct {
 	// when the literal leg was cut at its grace or deadline, or any leg that hit
 	// the statement timeout.
 	DegradedLegs []string
+	// rankedReads measures the lexical leg's disk reading on a slow search.
+	rankedReads *rankedReadsProbe
 }
 
+// slowestLeg names the longest of the embedding wait and the three legs. The
+// literal leg counts up to exactLegDeadline and no further: past that it runs
+// only because another leg had not answered yet, so it always outlasts a slow
+// one, and naming it would hide the leg the search was waiting for.
 func (t hybridTimings) slowestLeg() string {
 	leg, longest := "lexical", t.Lexical
-	if t.Exact > longest {
-		leg, longest = "exact", t.Exact
-	}
-	if t.Semantic > longest {
-		leg = "semantic"
+	for _, other := range []struct {
+		name string
+		took time.Duration
+	}{{"embed", t.Embed}, {"exact", min(t.Exact, exactLegDeadline)}, {"semantic", t.Semantic}} {
+		if other.took > longest {
+			leg, longest = other.name, other.took
+		}
 	}
 	return leg
 }
@@ -194,6 +202,12 @@ type SearchTiming struct {
 	Semantic   time.Duration
 	Fuse       time.Duration
 	SlowestLeg string
+	// What the ranked leg of a slow hybrid search read from outside
+	// Postgres's cache, and its processes' summed wait for it; -1 when
+	// unmeasured, which every search under slowSearchThreshold is. See
+	// search_ranked_reads.go.
+	LexicalBlocksRead     int64
+	LexicalReadWaitMillis int64
 	// DegradedLegs is the comma-separated legs the answer went without
 	// ("exact" when the literal leg was cut); empty when all three answered.
 	DegradedLegs string
@@ -293,12 +307,25 @@ func (s *Service) recordSearch(ctx context.Context, req SearchRequest, resp Sear
 			timing.Lexical = duration
 		}
 	}
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			s.logger.WarnContext(ctx, "search timing recorder panicked", slog.Any("panic", recovered))
-		}
-	}()
-	s.timingRecorder.Record(timing)
+	timings.whenRankedReadsMeasured(func(reads rankedReads) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				s.logger.WarnContext(ctx, "search timing recorder panicked", slog.Any("panic", recovered))
+			}
+		}()
+		timing.LexicalBlocksRead, timing.LexicalReadWaitMillis = reads.Blocks, reads.WaitMillis
+		s.timingRecorder.Record(timing)
+	})
+}
+
+// whenRankedReadsMeasured is whenMeasured for a search that may have had no
+// hybrid legs at all.
+func (t *hybridTimings) whenRankedReadsMeasured(use func(rankedReads)) {
+	if t == nil {
+		use(unmeasuredReads)
+		return
+	}
+	t.rankedReads.whenMeasured(use)
 }
 
 // searchFallback is why hybrid mode answered with less than every leg: told is
@@ -335,5 +362,8 @@ func (s *Service) logSearchCompleted(ctx context.Context, resp SearchResponse, f
 	}
 	slow := append([]any{"duration_ms", duration.Milliseconds()}, attrs...)
 	slow = append(slow, s.hostPressure()...)
-	s.logger.WarnContext(ctx, "slow search", slow...)
+	timings.whenRankedReadsMeasured(func(reads rankedReads) {
+		s.logger.WarnContext(ctx, "slow search", append(slow,
+			"lexical_blocks_read", reads.Blocks, "lexical_read_wait_ms", reads.WaitMillis)...)
+	})
 }

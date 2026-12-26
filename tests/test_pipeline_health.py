@@ -3395,12 +3395,14 @@ def test_a_search_timing_row_defaults_unmeasured_legs_and_pressure_to_minus_one(
     row = warehouse._query_dicts(
         "SELECT embed_ms, lexical_ms, exact_ms, semantic_ms, fuse_ms, slowest_leg,"
         " io_pressure_full_avg10, cpu_pressure_some_avg10, load_1m, cpu_count,"
+        " lexical_blocks_read, lexical_read_wait_ms,"
         " has_priorities, result_rows FROM @search_request_timings"
     )[0]
     assert row == {
         "embed_ms": -1, "lexical_ms": -1, "exact_ms": -1, "semantic_ms": -1, "fuse_ms": -1,
         "slowest_leg": "", "io_pressure_full_avg10": -1, "cpu_pressure_some_avg10": -1,
-        "load_1m": -1, "cpu_count": -1, "has_priorities": 0, "result_rows": 0,
+        "load_1m": -1, "cpu_count": -1, "lexical_blocks_read": -1, "lexical_read_wait_ms": -1,
+        "has_priorities": 0, "result_rows": 0,
     }
 
 

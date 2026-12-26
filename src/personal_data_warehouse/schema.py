@@ -3313,6 +3313,13 @@ SEARCH_REQUEST_TIMING_COLUMNS = (
     # Postgres SQLSTATE when status = 'error' (for example '53300' for
     # too_many_connections or '57014' for query_canceled); '' on ok or non-PG errors.
     "error_sqlstate",
+    # On a hybrid search over two seconds, what its ranked (lexical) leg read
+    # from outside Postgres's cache, in 8 kB blocks, and its processes' summed
+    # wait for it, which can exceed lexical_ms. -1 is unmeasured, as every
+    # script (pdw run) search is
+    # (app/internal/query/search_ranked_reads.go).
+    "lexical_blocks_read",
+    "lexical_read_wait_ms",
 )
 
 # The search-timing writer's own heartbeat: ONE upserted row, refreshed every

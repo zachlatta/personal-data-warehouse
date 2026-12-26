@@ -5207,6 +5207,8 @@ INTEGER_COLUMNS = {
     "exact_ms",
     "semantic_ms",
     "fuse_ms",
+    "lexical_blocks_read",
+    "lexical_read_wait_ms",
     "written_since_tick",
     "dropped_since_tick",
     # ops.uploader_heartbeats: failed uploader runs in a row.
@@ -27667,6 +27669,8 @@ UNMEASURED_SENTINEL_COLUMNS_BY_TABLE: dict[str, tuple[str, ...]] = {
         "exact_ms",
         "semantic_ms",
         "fuse_ms",
+        "lexical_blocks_read",
+        "lexical_read_wait_ms",
         "io_pressure_full_avg10",
         "cpu_pressure_some_avg10",
         "load_1m",

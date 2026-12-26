@@ -404,7 +404,8 @@ will always sometimes pass a user's question through — and are not fixed by gu
 - **Every hybrid search logs where its time went.** `search completed` carries
   `embed_ms`/`lexical_ms`/`exact_ms`/`semantic_ms`/`fuse_ms` and the slowest leg; a search
   over two seconds also logs `slow search` with the host's CPU and I/O pressure, load and
-  CPU count, which is how C6's "is the host saturated" question is answered per request.
+  CPU count, which is how C6's "is the host saturated" question is answered per request, and
+  with the ranked leg's disk reading (`lexical_blocks_read`, `lexical_read_wait_ms`).
 - Hybrid falls back to keyword with an explicit `fallback_reason` when embeddings or
   pgvector are unavailable. Agent sessions are indexed per turn (`kind = 'agent_turn'`); the
   session roll-up row carries headline fields only.
@@ -489,7 +490,16 @@ real newline, and production silently ran with the instruction's second half mis
 is removed; the app logs a warning if it is still set. None of this changes document
 embeddings. Find and inspect the live Coolify-managed container with
 `ssh mew 'docker ps --filter label=coolify.resourceName=personal-data-warehouse-embeddings'`;
-deploy changes through Coolify rather than running a replacement container by hand. The
+deploy changes through Coolify rather than running a replacement container by hand.
+**The server answers in arrival order, so the indexer decides how long a search can wait.**
+A query needs a few milliseconds of GPU, but it cannot overtake the document request ahead of
+it. For a late query embedding, read `queue_time` beside `inference_time` in the server's own
+log line first. The indexer therefore sends one request at a time, of at most
+`EMBED_BATCH_SIZE` texts **and** `EMBED_REQUEST_MAX_CHARS` characters (the longest single
+chunk). The app also sends a second request when the first has not answered after
+`embeddingsHedgeDelay` (250 ms), uses the first good vector and cancels the other. That covers
+a lost request or a dead connection; behind a busy queue the second only queues behind the
+first. It is the search's one retry too, so a search never sends more than two. The
 compose definition pins `--auto-truncate` (required: the model's
 32k context exceeds TEI's default batch limit) **and `--max-client-batch-size 256`**
 (the indexer posts 128-text batches; TEI's default cap of 32 makes them 413 —
@@ -574,6 +584,28 @@ tool sets `LogOutputField`; none does.
 Since 2026-10-27 each row also carries `degraded_legs`: the legs the fused answer went
 without (`exact` when the literal leg was cut, or any leg that hit the statement timeout),
 empty when all three answered; the log lines carry the same field.
+
+`slowest_leg` is the longest of `embed`, `lexical`, `exact` and `semantic`. The literal leg
+counts only up to `exactLegDeadline`: past that it runs only while another leg has not
+answered, so it always outlasts a slow one, and naming it hid the leg the search waited for.
+Rows written before this rule never say `embed` and can say `exact` for such a search; the
+leg times themselves have not changed meaning.
+
+`lexical_blocks_read` and `lexical_read_wait_ms` say how much of a slow search's ranked leg
+was reading from outside `shared_buffers`: 8 kB blocks, and the wait for them summed over the
+leg's parallel processes, so it can exceed `lexical_ms`. A block found in the operating
+system's cache counts as read with almost no wait, so the wait is the disk evidence. It is in
+whole milliseconds, rounded down: 0 beside blocks is a real reading, and -1 beside blocks means
+`track_io_timing` is off. They are
+the difference in the leg's own `pg_stat_statements` row, which moves only when its statement
+ends: the first reading starts when the search passes two seconds and the second runs behind
+the answer (`app/internal/query/search_ranked_reads.go`). A search under two seconds asks
+nothing. -1 is unmeasured: a leg that ended before the first reading came back, failed, or
+overlapped another search's ranked leg, a keyword or exact search, or a host without the
+extension. **A search made by a script (`pdw run`, the `run` tool) is never measured and asks
+nothing:** the script runner wraps the leg in a statement of its own, so the row read here
+would hold only other searches' reads. Its leg times are recorded as usual. Only numbers are read, never a statement's values. The table is not readable by the
+query role; read the `slow search` log line, or the table as superuser.
 
 **Real traffic and probes both count.** `marts_ops.search_request_latency` always returns
 one row per `rolling_24h` and `rolling_7d` window, excluding clients `search-benchmark`

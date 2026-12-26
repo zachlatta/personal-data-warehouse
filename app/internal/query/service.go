@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -85,6 +86,10 @@ type Service struct {
 	exactLegDeadline time.Duration
 	readHostFile     func(string) ([]byte, error)
 	timingRecorder   TimingRecorder
+	// The ranked leg's id in pg_stat_statements once a slow search has found
+	// it, and whether this host has no such counters; search_ranked_reads.go.
+	rankedStatementID     atomic.Int64
+	rankedCountersMissing atomic.Bool
 	// now resolves a relative search since (7d); tests pin it.
 	now func() time.Time
 

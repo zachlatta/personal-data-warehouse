@@ -8,7 +8,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +23,19 @@ const (
 )
 
 const embeddingsRequestTimeout = 30 * time.Second
+
+// embeddingsRetryPause is the wait before the one retry of a request that was
+// refused, so a rate limit or a restarting server has a moment to recover.
+const embeddingsRetryPause = 500 * time.Millisecond
+
+// embeddingsHedgeDelay is how long Embed waits for its request before it
+// sends a second one beside it. A normal answer takes a small fraction of
+// this, so a normal search never sends two, and a late one has spent an eighth
+// of C6's two seconds. A second request helps when the first is lost or its
+// connection is dead. It does not overtake a busy server: TEI answers in
+// arrival order, so there the size of the indexer's requests is what bounds
+// the wait (_embed_requests in search_index.py).
+const embeddingsHedgeDelay = 250 * time.Millisecond
 
 // Embedder turns a query string into the embedding vector timeline.search_hybrid
 // compares against. *EmbeddingsClient implements it; tests substitute fakes.
@@ -64,6 +76,8 @@ type EmbeddingsClient struct {
 	dimensions  int
 	queryPrefix string
 	httpClient  *http.Client
+	// hedgeDelay is embeddingsHedgeDelay; tests shorten it.
+	hedgeDelay time.Duration
 }
 
 // NewEmbeddingsClient returns a client, or nil when embeddings are not
@@ -97,13 +111,17 @@ func NewEmbeddingsClient(opts EmbeddingsOptions) *EmbeddingsClient {
 		dimensions:  dimensions,
 		queryPrefix: opts.QueryPrefix,
 		httpClient:  httpClient,
+		hedgeDelay:  embeddingsHedgeDelay,
 	}
 }
 
 func (c *EmbeddingsClient) Model() string { return c.model }
 
-// Embed returns the single instructed query vector. It retries once on a 429
-// or 5xx response; every other failure is returned immediately.
+// Embed returns the single instructed query vector. It sends one request, and
+// at most one more: beside the first when that has not answered after
+// hedgeDelay, or in its place when it was refused with a 429 or 5xx before
+// then. The first good vector wins and the other request is canceled; when
+// both fail, the first failure is the error.
 //
 // This replaces the old instructed/raw plus content-word fanout. Re-measured
 // on 2026-09-01 after the private benchmark grew to 73 live-agent-shaped cases
@@ -111,34 +129,59 @@ func (c *EmbeddingsClient) Model() string { return c.model }
 // MRR, hit@1, hit@5, and found@50 while deleting three quarters of the
 // sentence-query ANN work.
 func (c *EmbeddingsClient) Embed(ctx context.Context, text string) ([]float64, error) {
-	inputs := []string{text}
-	if c.queryPrefix != "" {
-		inputs[0] = c.queryPrefix + text
-	}
 	body, err := json.Marshal(map[string]any{
 		"model":      c.model,
-		"input":      inputs,
+		"input":      []string{c.queryPrefix + text},
 		"dimensions": c.dimensions,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode embeddings request: %w", err)
 	}
-	vectors, retryable, err := c.embedOnce(ctx, body)
-	if err != nil && retryable {
-		time.Sleep(500 * time.Millisecond)
-		vectors, _, err = c.embedOnce(ctx, body)
+
+	type answer struct {
+		vector    []float64
+		retryable bool
+		err       error
 	}
-	if err != nil {
-		return nil, err
+	// Canceling on return stops whichever request is still running. The
+	// channel holds both answers, so neither goroutine outlives its request.
+	reqCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	answers := make(chan answer, 2)
+	send := func() {
+		vector, retryable, err := c.embedOnce(reqCtx, body)
+		answers <- answer{vector, retryable, err}
 	}
-	if len(vectors) != len(inputs) {
-		return nil, fmt.Errorf("embeddings response carried %d data entries for %d inputs", len(vectors), len(inputs))
+	go send()
+	sent, failed := 1, 0
+	var firstErr error
+	second := time.NewTimer(c.hedgeDelay)
+	defer second.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("embeddings request failed: %w", ctx.Err())
+		case <-second.C:
+			sent++
+			go send()
+		case got := <-answers:
+			if got.err == nil {
+				return got.vector, nil
+			}
+			failed++
+			if firstErr == nil {
+				firstErr = got.err
+			}
+			if sent == 1 {
+				if !got.retryable {
+					return nil, got.err
+				}
+				second.Reset(embeddingsRetryPause)
+			} else if failed == sent {
+				return nil, firstErr
+			}
+		}
 	}
-	vector, err := c.fitDimensions(vectors[0])
-	if err != nil {
-		return nil, err
-	}
-	return vector, nil
 }
 
 // embeddingsStatusError is a reply the embeddings endpoint refused with.
@@ -151,9 +194,10 @@ func (e *embeddingsStatusError) Error() string {
 	return fmt.Sprintf("embeddings endpoint returned status %d: %s", e.status, e.reply)
 }
 
-// embedOnce performs a single POST /embeddings round trip. retryable reports
-// whether the failure is worth one more attempt (rate limit or server error).
-func (c *EmbeddingsClient) embedOnce(ctx context.Context, body []byte) (vectors [][]float64, retryable bool, err error) {
+// embedOnce performs a single POST /embeddings round trip and returns the one
+// vector it asked for. retryable reports whether the failure is worth one more
+// attempt (rate limit or server error).
+func (c *EmbeddingsClient) embedOnce(ctx context.Context, body []byte) (vector []float64, retryable bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/embeddings", bytes.NewReader(body))
 	if err != nil {
 		return nil, false, fmt.Errorf("build embeddings request: %w", err)
@@ -181,21 +225,16 @@ func (c *EmbeddingsClient) embedOnce(ctx context.Context, body []byte) (vectors 
 	var decoded struct {
 		Data []struct {
 			Embedding []float64 `json:"embedding"`
-			Index     int       `json:"index"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(respBody, &decoded); err != nil {
 		return nil, false, fmt.Errorf("decode embeddings response: %w", err)
 	}
-	if len(decoded.Data) == 0 {
-		return nil, false, fmt.Errorf("embeddings response carried no data entries")
+	if len(decoded.Data) != 1 {
+		return nil, false, fmt.Errorf("embeddings response carried %d data entries for 1 input", len(decoded.Data))
 	}
-	sort.SliceStable(decoded.Data, func(i, j int) bool { return decoded.Data[i].Index < decoded.Data[j].Index })
-	vectors = make([][]float64, 0, len(decoded.Data))
-	for _, item := range decoded.Data {
-		vectors = append(vectors, item.Embedding)
-	}
-	return vectors, false, nil
+	vector, err = c.fitDimensions(decoded.Data[0].Embedding)
+	return vector, false, err
 }
 
 func (c *EmbeddingsClient) fitDimensions(embedding []float64) ([]float64, error) {
