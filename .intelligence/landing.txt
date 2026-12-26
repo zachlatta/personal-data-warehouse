@@ -1,0 +1,74 @@
+# What a change on main means for a change that was signed before it. A rebase keeps the sign-off
+# while the patch is the signed one; the review runs again when both changed a file on the risk
+# list. What each file here does: docs/agents/landing-rules.md.
+#
+#   risk <path>       a failure here stops the warehouse or loses data
+#   built <path>      written by the build below: no part of the signed patch
+#   #!build <command> writes the built files again on the rebased commit
+#
+# Keep each reason on a line of its own above its paths: words after a risk path are read as table
+# names, and the path then counts for SQL files alone. A path ending in / is a folder and all in
+# it; * matches within one name. No path is uncounted: tests read README.md and the docs too.
+
+# Two changes of the catalog or the card policy conflict in the Go copies that these commands make
+# of them. The suite runs both with --check, so a copy that is not the build's own never lands.
+built app/internal/warehouse/catalog_gen.go
+built app/internal/cardpolicy/policy_gen.go
+#!build uv run --frozen python scripts/generate_go_warehouse_catalog.py && uv run --frozen python scripts/generate_go_card_policy.py
+
+# The schema: every job and every read needs it, and what it drops or rewrites is gone.
+risk src/personal_data_warehouse/postgres.py
+risk src/personal_data_warehouse/schema.py
+risk src/personal_data_warehouse/schema_upgrade.py
+risk src/personal_data_warehouse/relations.py
+risk src/personal_data_warehouse/warehouse_catalog.json
+risk src/personal_data_warehouse/warehouse_catalog.py
+risk app/internal/warehouse/
+# The timeline: a changed adapter reads and writes a source's whole history again, which has filled
+# the disk's write-ahead log before.
+risk src/personal_data_warehouse/timeline.py
+risk src/personal_data_warehouse/agent_delivery.py
+risk src/personal_data_warehouse/email_delivery.py
+risk src/personal_data_warehouse/notifications.py
+# The health views are built with the tables: one that fails stops the jobs that build them.
+risk src/personal_data_warehouse/pipeline_health_views.py
+# Search: its functions are replaced in place, and its chunks and embeddings take days to make again.
+risk src/personal_data_warehouse/search_functions.py
+risk src/personal_data_warehouse/search_index.py
+# These delete or rewrite stored rows and files.
+risk src/personal_data_warehouse/screen_timelapse_purge.py
+risk src/personal_data_warehouse/scrub_conversation_*.py
+risk src/personal_data_warehouse/finance_ledger.py
+risk src/personal_data_warehouse/objectstore/
+risk app/internal/objectstore/
+# The way in for every device: what it refuses or loses may be gone from the device next time.
+risk app/internal/server/ingest.go
+risk app/internal/ingestclient/
+# The database image, its backups and its restore.
+risk docker/postgres-pgbackrest/
+risk .github/workflows/postgres-pgbackrest-image.yml
+# The images, and how the app and the jobs start.
+risk Dockerfile
+risk app/Dockerfile
+risk docker/dagster.yaml
+risk docker/entrypoint.sh
+risk docker/start-dagster.sh
+risk workspace.yaml
+risk pyproject.toml
+risk uv.lock
+risk app/go.mod
+risk src/personal_data_warehouse/definitions.py
+risk src/personal_data_warehouse/dagster_bootstrap.py
+risk src/personal_data_warehouse/config.py
+risk app/internal/config/
+risk app/internal/server/server.go
+risk app/cmd/pdw-mcp/
+# Sign-in and the owner's accounts: a failure lets someone in, or changes an account twice.
+risk app/internal/auth/
+risk app/internal/accesstokens/
+risk app/internal/mutations/
+risk src/personal_data_warehouse/*_mutations.py
+risk src/personal_data_warehouse/upstream_mutation_*.py
+risk src/personal_data_warehouse/google_write_once.py
+# These rules.
+risk .intelligence/

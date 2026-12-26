@@ -1,6 +1,19 @@
 # The checks a V2 Intelligence run's gates need at its commit: those AGENTS.md asks for before a
 # change is done. The runner runs them on a scratch checkout, with environment.yaml's settings.
+# A V1 landing runs them too, on the machine it lands from (docs/agents/landing-rules.md).
+#
+# After a push the runner asks the app which commit it runs until that is the landed one or a later
+# one. The slowest of nine recent deploys took 3 minutes. A failure is reported, never reverted: a
+# revert is a deploy too, and it does not undo a change of the tables.
+deploy_version_url: https://personal-data-warehouse.zachlatta.com/version
+deploy_timeout: 20m
+deploy_on_failure: report
 checks:
+  # This repository is public: no credential in its files or the week's commits, and no agent output.
+  - name: public
+    run: uv run --frozen pytest -q --unit-only tests/test_no_agent_output_tracked.py && uv run --frozen python -c "import sys; sys.path.insert(0, 'scripts'); import contract_audit; found = contract_audit.repo_credentials(); sys.exit(None if found and not found.leaks else str(found))"
+    timeout: 10m
+    public: true
   - name: go-lint
     run: scripts/go_lint.sh
     timeout: 60m
