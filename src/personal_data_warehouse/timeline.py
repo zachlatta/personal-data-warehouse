@@ -983,13 +983,6 @@ _GMAIL_I_POSTED_BEFORE = (
     "          AND g6.from_address ILIKE '%%' || g6.account || '%%' "
     f"          AND NOT {_gmail_zach_was_away('g6')})"
 )
-# Cold outreach that says so itself. Most of it cannot be told from a stranger
-# writing to Zach personally, and that stays direct: only a quoted list command
-# to send back ("stop", "unsubscribe") moves a message. A sales tool's footer or
-# header does not: the same tool sends a person's answer to an enquiry, a
-# sign-up or an introduction. Mail from a personal mailbox, and from anyone Zach
-# has written to more than once, never counts either (_GMAIL_COLD_OUTREACH).
-
 # Zach either wrote earlier in the thread OR replied directly back to the
 # sender (non-forward with the sender in To/CC). Forwarding an automated alert
 # to a colleague does not satisfy this, whereas replying to a concierge or
@@ -1284,6 +1277,12 @@ _GMAIL_SCRIPTED_OPT_OUT = (
     "\\mif (this|it)( is|.s)? ?(not|isn.t) (a fit|relevant|for you|a priority)[^.!?\\n]{0,20}"
     f"\\m(reply|respond|say)\\M[^.!?\\n]{{0,10}}{_GMAIL_LIST_COMMAND}')"
 )
+# Cold outreach that says so itself. Most of it cannot be told from a stranger
+# writing to Zach personally, and that stays direct: only a quoted list command
+# to send back ("stop", "unsubscribe") moves a message. A sales tool's footer or
+# header does not: the same tool sends a person's answer to an enquiry, a
+# sign-up or an introduction. Mail from a personal mailbox, and from anyone Zach
+# has written to more than once, never counts either.
 _GMAIL_COLD_OUTREACH = (
     f"(NOT {_GMAIL_PERSONAL_MAILBOX} AND NOT {_GMAIL_KNOWN_CORRESPONDENT} "
     "AND t.subject !~* '^\\s*(fwd?|fw):' "

@@ -46,6 +46,25 @@ def test_c2_requires_five_tiers_and_passing_labeled_correctness(monkeypatch, mis
     assert contract_audit.c2_priority_tiers().status == expected
 
 
+@pytest.mark.parametrize("status,expected", [
+    ("ok", "green"), ("unknown", "green"), ("attention", "yellow"), ("failing", "red"),
+])
+def test_c2_is_red_when_an_email_to_his_agents_is_not_in_self_once(monkeypatch, status, expected):
+    def query(question, sql):
+        if question == "priority mix":
+            return [dict(source="example", priority=tier, status="ok", events_7d=1)
+                    for tier in ("self", "direct", "cc", "noise", "background")]
+        if question == "screen self audit":
+            return [dict(channel="email", status="attention" if status == "failing" else "ok"),
+                    dict(channel="agent_email", status=status, missing="2", duplicated="1")]
+        return [dict(adapter="gmail_email", status="ok", accuracy=1, missing=0)]
+    monkeypatch.setattr(contract_audit, "pdw_sql", query)
+    verdict = contract_audit.c2_priority_tiers()
+    assert verdict.status == expected
+    if status == "failing":
+        assert "2 missing, 1 counted twice" in verdict.evidence
+
+
 def _search_payload(**overrides: object) -> str:
     payload: dict[str, object] = {
         "mode": "hybrid",
