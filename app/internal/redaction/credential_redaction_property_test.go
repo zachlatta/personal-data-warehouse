@@ -11,10 +11,13 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Mirrors tests/credential_redaction_properties.py: the same fixture, LCG,
@@ -383,6 +386,19 @@ func TestAFieldHoldingOnlyANumberFarApartIsNamedByItsKey(t *testing.T) {
 	}
 }
 
+// cpuTime is the processor time the test's own thread has used; the caller holds
+// the thread with runtime.LockOSThread. Unlike the clock it stands still while a
+// busy machine runs something else, and unlike the time of the whole process it
+// leaves out the tests that run beside this one.
+func cpuTime(t *testing.T) time.Duration {
+	t.Helper()
+	var used unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_THREAD_CPUTIME_ID, &used); err != nil {
+		t.Fatal(err)
+	}
+	return time.Duration(used.Nano())
+}
+
 // The mirror of WORST_CASES in tests/test_credential_redaction.py.
 func TestLongRunsOfSeparatorsAndDigitsAreLinear(t *testing.T) {
 	gap := strings.Repeat(" ", 199)
@@ -405,12 +421,14 @@ func TestLongRunsOfSeparatorsAndDigitsAreLinear(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
 			seconds := func(n int) float64 {
 				value, best := "SSN "+build(n), math.Inf(1)
 				for range 3 {
-					started := time.Now()
+					started := cpuTime(t)
 					textTaxIDEdits(value, nil)
-					best = min(best, time.Since(started).Seconds())
+					best = min(best, (cpuTime(t) - started).Seconds())
 				}
 				return best
 			}
