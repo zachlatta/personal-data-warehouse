@@ -1,6 +1,7 @@
 """Exercise the shipped entry points without accounts, a database or a running service."""
 
 import ast
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from importlib.metadata import EntryPoint
 import io
@@ -71,7 +72,7 @@ def _start_python_commands():
         _check_help(entry.name, entry.load())
 
 
-def test_python_commands_start(tmp_path):
+def _check_python_commands(tmp_path):
     # One interpreter amortizes the imports and keeps settings and signal handlers out of pytest.
     subprocess.run(
         [sys.executable, __file__],
@@ -87,28 +88,39 @@ def test_python_commands_start(tmp_path):
     )
 
 
-def test_go_commands_start(tmp_path):
+def _check_go_command(command, tmp_path):
     from tests.go_test_runner import compiled_go_binary
 
+    try:
+        binary = compiled_go_binary(f"./{command}")
+    except subprocess.CalledProcessError as error:
+        pytest.fail(error.stderr)
+    result = subprocess.run(
+        [binary, "--help"], cwd=tmp_path, env={"HOME": str(tmp_path)}, capture_output=True, text=True, timeout=10
+    )
+    if command.name == "pdw-mcp":
+        # The server has no help flag. It must reach configuration validation before connecting.
+        assert result.returncode == 1 and "missing required env vars" in result.stderr, result
+    else:
+        assert result.returncode == 0 and (result.stdout or result.stderr), result
+
+
+def test_commands_start(tmp_path):
     app = ROOT / "app"
-    commands = subprocess.check_output(
-        ["go", "list", "-f", '{{if eq .Name "main"}}{{.Dir}}{{end}}', "./..."], cwd=app, text=True, timeout=300
-    ).splitlines()
-    assert commands
-    for directory in commands:
-        command = Path(directory).relative_to(app)
-        try:
-            binary = compiled_go_binary(f"./{command}")
-        except subprocess.CalledProcessError as error:
-            pytest.fail(error.stderr)
-        result = subprocess.run(
-            [binary, "--help"], cwd=tmp_path, env={"HOME": str(tmp_path)}, capture_output=True, text=True, timeout=10
-        )
-        if command.name == "pdw-mcp":
-            # The server has no help flag. It must reach configuration validation before connecting.
-            assert result.returncode == 1 and "missing required env vars" in result.stderr, result
-        else:
-            assert result.returncode == 0 and (result.stdout or result.stderr), result
+    # Overlap Python imports and independent links even on a fresh checkout.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        checks = [pool.submit(_check_python_commands, tmp_path)]
+        commands = subprocess.check_output(
+            ["go", "list", "-find", "-f", '{{if eq .Name "main"}}{{.Dir}}{{end}}', "./..."],
+            cwd=app,
+            text=True,
+            timeout=300,
+        ).splitlines()
+        assert commands
+        for directory in commands:
+            checks.append(pool.submit(_check_go_command, Path(directory).relative_to(app), tmp_path))
+        for check in checks:
+            check.result()
 
 
 if __name__ == "__main__":
