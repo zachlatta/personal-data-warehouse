@@ -67,6 +67,12 @@ CHUNK_MIN_CHARS = 3
 # wait 23s. Thirty-two was faster in texts/second as well as latency, so keep
 # one bounded background request in flight and leave TEI room for user traffic.
 EMBED_BATCH_SIZE = 32
+# The count alone does not bound the wait. The endpoint answers in arrival order
+# and a search cannot overtake the request ahead of it, whose GPU time follows
+# its tokens: 32 full-size window chunks are 192,000 characters, several full
+# GPU batches. One request therefore carries no more text than the longest
+# single chunk, which cannot be split.
+EMBED_REQUEST_MAX_CHARS = WINDOW_CHUNK_MAX_CHARS
 # Candidate rows fetched per keyset page (pre-dedupe); bounds memory while
 # amortizing the anti-join probe cost over many embed batches.
 EMBED_SLAB_SIZE = 5_000
@@ -1093,15 +1099,11 @@ class SearchEmbeddingRunner:
         budget: "_EmbedBudget",
     ) -> None:
         table = self._wh.sql_relation("search_chunk_embeddings")
-        batches = [
-            pending[i : i + EMBED_BATCH_SIZE]
-            for i in range(0, len(pending), EMBED_BATCH_SIZE)
-        ]
         # Serial on purpose: TEI is also the latency-critical query embedder.
         # Pre-submitting a whole run to a worker pool leaves its queue occupied
         # continuously, so an interactive request waits behind bulk work. The
         # DB insert between calls creates a natural scheduling gap as well.
-        for batch in batches:
+        for batch in _embed_requests(pending):
             if budget.exhausted():
                 break
             vectors = client.embed([text for _, text in batch])
@@ -1126,6 +1128,23 @@ class SearchEmbeddingRunner:
             stats.embedded += len(batch)
             budget.remaining -= len(batch)
             budget.check_deadline()
+
+
+def _embed_requests(pending: list[tuple[str, str]]) -> list[list[tuple[str, str]]]:
+    """Split ``(sha, text)`` pairs, in order, into requests a search can wait behind."""
+    requests: list[list[tuple[str, str]]] = []
+    chars = 0
+    for sha, text in pending:
+        if (
+            not requests
+            or len(requests[-1]) == EMBED_BATCH_SIZE
+            or chars + len(text) > EMBED_REQUEST_MAX_CHARS
+        ):
+            requests.append([])
+            chars = 0
+        requests[-1].append((sha, text))
+        chars += len(text)
+    return requests
 
 
 @dataclass

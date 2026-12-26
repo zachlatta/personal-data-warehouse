@@ -21,12 +21,15 @@ from personal_data_warehouse.postgres import (
 )
 from personal_data_warehouse.postgres import TIMELINE_HEAP_RESIDENCY_FLOOR
 from personal_data_warehouse.search_index import (
+    EMBED_BATCH_SIZE,
+    EMBED_REQUEST_MAX_CHARS,
     CHUNK_MAX_CHARS,
     EmbedStats,
     EmbeddingClient,
     SearchChunkBuilder,
     SearchEmbeddingRunner,
     _EmbedBudget,
+    _embed_requests,
     record_search_cache_residency,
     rewarm_search_indexes_if_cold,
     should_rewarm_search_indexes,
@@ -385,6 +388,25 @@ def test_embedding_backfill_keeps_interactive_embedding_latency_bounded(
     assert client.max_active == 1, "bulk embedding occupied every TEI request lane"
     assert max(client.batch_sizes) <= 32, "one bulk request can block search for >2 seconds"
     assert stats.embedded == len(pending)
+
+
+def test_an_embedding_request_is_bounded_by_its_size_not_only_its_count() -> None:
+    """The endpoint answers in arrival order, so a search waits for the whole
+    request ahead of it: 32 long chunks held one for seconds."""
+    pending = [
+        *((f"long-{i}", "x" * 5_000) for i in range(4)),
+        *((f"short-{i}", "y" * 10) for i in range(70)),
+        ("oversize", "z" * (EMBED_REQUEST_MAX_CHARS + 1)),
+        ("last", "w"),
+    ]
+    requests = _embed_requests(pending)
+
+    assert [item for request in requests for item in request] == pending
+    for request in requests:
+        assert len(request) <= EMBED_BATCH_SIZE
+        # A text longer than the bound cannot be split, so it goes alone.
+        assert len(request) == 1 or sum(len(text) for _, text in request) <= EMBED_REQUEST_MAX_CHARS
+    assert _embed_requests([]) == []
 
 
 def test_embedding_runner_reports_unconfigured(warehouse: PostgresWarehouse) -> None:
