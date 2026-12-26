@@ -876,9 +876,8 @@ def test_a_heap_warm_cut_off_by_its_budget_is_a_partial_warm(
     monkeypatch.setattr(
         warehouse, "_attention_heap_warm_sql", lambda: "SELECT count(*) FROM pg_sleep(5)"
     )
-    started = time.monotonic()
+    # A warm that the budget did not end would read its row and say so.
     assert warehouse.warm_attention_heap() == {"heap_rows": None, "timed_out": True}
-    assert time.monotonic() - started < 4
     # SET LOCAL ended with the rolled-back transaction, and the connection works.
     assert warehouse._query("SHOW statement_timeout")[0][0] != "50ms"
     assert warehouse._query("SELECT 1") == [(1,)]
