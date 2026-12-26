@@ -3913,6 +3913,11 @@ GITHUB_SYNC_STATE_COLUMNS = (
     "backfill_missing_items",
     "backfill_walk_short_windows",
     "backfill_walk_missing_items",
+    # One-second windows over GitHub's search cap, compared by the rows PDW
+    # holds instead of the rows one search returned: last finished walk, then
+    # the walk under way.
+    "backfill_held_windows",
+    "backfill_walk_held_windows",
     "incremental_watermark_at",
     # Runs in a row whose search for new items came back short, holding the
     # watermark, and how many rows short the last one was.

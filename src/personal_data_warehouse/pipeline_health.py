@@ -1619,7 +1619,9 @@ PIPELINES: tuple[Pipeline, ...] = (
             attention_statuses=("action_required", "partial"),
         ),
         note=(
-            "partial means a search or a history walk came back short of GitHub's own count; "
+            "partial means a search or a history walk came back short of GitHub's own count"
+            " (one second of commits over the search cap is compared by the rows PDW holds,"
+            " which can include commits GitHub no longer shows); "
             "action_required means GitHub rejected a token in GITHUB_SOURCE_TOKENS —"
             " replace it on the Dagster deployment; the other credentials keep running"
         ),

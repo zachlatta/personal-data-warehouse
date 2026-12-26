@@ -13,7 +13,7 @@ import pytest
 from tests.conftest import cleanup_test_warehouse, make_test_schema
 
 from personal_data_warehouse import github_sync
-from personal_data_warehouse.github_api import GitHubClient, GitHubCredential, RequestBudget
+from personal_data_warehouse.github_api import GitHubClient, GitHubCredential, RequestBudget, commit_row
 from personal_data_warehouse.github_sync import GitHubSyncRunner
 from personal_data_warehouse.pipeline_health import PipelineHealthCollector
 from personal_data_warehouse.postgres import PostgresWarehouse
@@ -430,6 +430,98 @@ def test_more_than_a_thousand_commits_in_one_second_are_reported_short(warehouse
     status, errors, attention, last_error = _github_health(warehouse, fake)
     assert (status, errors, attention) == ("attention", 0, 1)
     assert "200" in last_error
+
+
+def _held(wh, commits: list[dict]) -> None:
+    """Commits earlier searches brought, beyond what one search can list."""
+    wh.upsert_github_commits([commit_row(ACCOUNT, c, now=NOW - timedelta(days=1)) for c in commits])
+
+
+HELD_TEXT = "1 one-second window over GitHub's search cap compared by the rows PDW holds"
+
+
+def test_a_second_over_the_cap_is_complete_when_pdw_holds_every_row(warehouse) -> None:
+    fake = FakeGitHub()
+    when = NOW - timedelta(days=9)
+    fake.commits = _copies("sha", when, 1200)
+    # The rest of that second, and one more that GitHub no longer shows.
+    _held(warehouse, [*fake.commits[1000:], commit("gone", when)])
+    summary = run(warehouse, fake)
+    assert summary.backfill_complete["commits_authored@proxy"] is True
+    state = _commit_state(warehouse)
+    assert (state["status"], state["backfill_short_windows"], state["backfill_missing_items"]) == ("ok", 0, 0)
+    assert HELD_TEXT in state["error"] and "no longer shows" in state["error"]
+    # A remark, not an alarm, and it stays through the ordinary runs after it.
+    _status, errors, attention, last_error = _github_health(warehouse, fake)
+    assert (errors, attention, last_error or "") == (0, 0, "")
+    assert HELD_TEXT in _commit_state(warehouse)["error"]
+
+
+def test_a_second_over_the_cap_is_short_by_what_pdw_does_not_hold(warehouse) -> None:
+    fake = FakeGitHub()
+    when = NOW - timedelta(days=9)
+    fake.commits = _copies("sha", when, 1200)
+    _held(
+        warehouse,
+        [
+            *fake.commits[1000:1070],
+            # Not this search's: other seconds, a private copy, another author.
+            commit("before", when - timedelta(seconds=1)),
+            commit("after", when + timedelta(seconds=1)),
+            {**commit("private", when), "repository": {"full_name": "example/secret", "private": True}},
+            {**commit("theirs", when), "author": FRIEND},
+        ],
+    )
+    summary = run(warehouse, fake)
+    assert summary.backfill_complete["commits_authored@proxy"] is False
+    state = _commit_state(warehouse)
+    assert (state["status"], state["backfill_short_windows"], state["backfill_missing_items"]) == ("partial", 1, 130)
+    status, _errors, attention, last_error = _github_health(warehouse, fake)
+    assert (status, attention) == ("attention", 1)
+    assert "130 rows missing" in last_error and HELD_TEXT in last_error
+
+
+@pytest.mark.parametrize(("tokens", "missing"), [(1, 199), (2, 200)])
+def test_private_rows_count_only_for_the_one_token_that_can_have_found_them(warehouse, tokens, missing) -> None:
+    fake = FakeGitHub()
+    when = NOW - timedelta(days=9)
+    fake.commits = _copies("sha", when, 1200)
+    _held(warehouse, [{**commit("private", when), "repository": {"full_name": "example/secret", "private": True}}])
+    credentials = [GitHubCredential.token(f"t{n}", base_url="https://api.example.test/gh") for n in range(tokens)]
+    run(warehouse, fake, credentials=credentials)
+    state = warehouse.load_github_sync_state(account=ACCOUNT)[f"commits_authored@{credentials[0].scope}"]
+    assert state["backfill_missing_items"] == missing
+
+
+@pytest.mark.parametrize("spread", [timedelta(0), timedelta(seconds=30)], ids=["one-second", "wider"])
+def test_an_ordinary_short_window_is_never_excused_by_held_rows(warehouse, spread) -> None:
+    """Under the cap GitHub can list every row, so a search that does not is short."""
+    fake = FakeGitHub()
+    when = NOW - timedelta(days=9)
+    fake.commits = [commit("one", when), commit("two", when + spread)]
+    _held(warehouse, [commit(f"held{n}", when) for n in range(5)])
+    fake.distort = lambda q, _p, body: body.update(total_count=body["total_count"] + 1) if (
+        " author-date:" in q and body["total_count"]
+    ) else None
+    run(warehouse, fake)
+    state = _commit_state(warehouse)
+    assert state["status"] == "partial"
+    assert state["backfill_short_windows"] >= 1 and state["backfill_held_windows"] == 0
+    assert "compared by the rows PDW holds" not in state["error"]
+
+
+def test_a_repeat_walk_clears_a_second_that_was_recorded_short_before(warehouse) -> None:
+    fake = FakeGitHub()
+    fake.commits = _copies("sha", NOW - timedelta(days=9), 1200)
+    run(warehouse, fake)
+    assert _commit_state(warehouse)["status"] == "partial"
+    _held(warehouse, fake.commits[1000:])
+    # Holding the rows is not enough: only a walk reads the second again.
+    run(warehouse, fake, now=NOW + timedelta(days=29))
+    assert _commit_state(warehouse)["status"] == "partial"
+    run(warehouse, fake, now=NOW + timedelta(days=30))
+    state = _commit_state(warehouse)
+    assert (state["status"], state["backfill_short_windows"]) == ("ok", 0)
 
 
 def test_a_window_whose_retries_outlast_a_run_does_not_stop_the_walk(warehouse) -> None:
