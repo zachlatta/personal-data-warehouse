@@ -694,7 +694,7 @@ func TestOnlyTheReviewPageMayReadAcrossOrigins(t *testing.T) {
 	readable("a refresh", postForm(pdw, "/oauth/token", reviewOrigin, refreshForm(tokens.Refresh)), http.StatusOK)
 
 	// Nowhere else.
-	for _, path := range []string{"/oauth/register", "/oauth/authorize", "/oauth/jwks", "/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server", "/api/tools", "/healthz", "/"} {
+	for _, path := range []string{"/oauth/register", "/oauth/authorize", "/oauth/jwks", "/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server", "/api/tools", "/healthz", "/version", "/"} {
 		for _, got := range []*httptest.ResponseRecorder{preflight(pdw, path, reviewOrigin, http.MethodPost, "content-type"), serve(pdw, http.MethodGet, path, map[string]string{"Origin": reviewOrigin}, "")} {
 			if len(got.Header().Values("Access-Control-Allow-Origin")) != 0 {
 				t.Errorf("%s is readable from the page", path)

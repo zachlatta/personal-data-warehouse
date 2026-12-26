@@ -191,6 +191,7 @@ func TestOnlyPagesGetPageHeaders(t *testing.T) {
 		headers map[string]string
 	}{
 		{"health", pageRequest(mux, http.MethodGet, pageTestHosts[0], "/healthz", ""), http.StatusNoContent, nil},
+		{"version", pageRequest(mux, http.MethodGet, pageTestHosts[0], "/version", ""), http.StatusOK, nil},
 		{"api", pageRequest(mux, http.MethodGet, pageTestHosts[0], "/api/pipelines", "", "Authorization", bearer), http.StatusOK, nil},
 		{"api refusal", pageRequest(mux, http.MethodGet, pageTestHosts[0], "/api/pipelines", ""), http.StatusUnauthorized, map[string]string{"X-Content-Type-Options": "nosniff"}},
 		{"mcp refusal", pageRequest(mux, http.MethodPost, pageTestHosts[0], "/mcp", "{}"), http.StatusUnauthorized, map[string]string{"X-Content-Type-Options": "nosniff"}},

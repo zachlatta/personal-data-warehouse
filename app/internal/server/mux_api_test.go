@@ -122,6 +122,30 @@ func TestHealthzReturnsNoContent(t *testing.T) {
 	}
 }
 
+// A landing polls this for the commit it deployed, through a cache it does not control.
+func TestVersionAnswersTheCommitAlone(t *testing.T) {
+	t.Setenv("PDW_GIT_SHA", "test-sha")
+	runner := fakeRunner{results: map[string]query.RawResult{}}
+	authSvc := pdwauth.NewService([]byte(muxAPITestSecret), func() time.Time { return time.Unix(0, 0) })
+	cfg := config.Config{Addr: ":0", SecretToken: muxAPITestSecret}
+	mux := NewMux(cfg, authSvc, runner)
+
+	resp := httptest.NewRecorder()
+	mux.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/version", nil))
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status = %d", resp.Code)
+	}
+	if got := resp.Body.String(); got != `{"version":"test-sha"}`+"\n" {
+		t.Fatalf("body = %q", got)
+	}
+	for name, want := range map[string]string{"Content-Type": "application/json", "Cache-Control": "no-store"} {
+		if got := resp.Header().Get(name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestAPIListsTools(t *testing.T) {
 	t.Parallel()
 	srv := newMuxAPITestServer(t)

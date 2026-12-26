@@ -385,6 +385,11 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 		w.Header().Set("X-Git-SHA", buildinfo.GitSHA())
 		w.WriteHeader(http.StatusNoContent)
 	})
+	// Which commit this app runs, for whoever waits for a deploy to be live.
+	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, map[string]string{"version": buildinfo.GitSHA()})
+	})
 
 	for _, deprecated := range cfg.DeprecatedEnvVars {
 		logger.Warn("ignoring deprecated environment variable", "variable", deprecated)
