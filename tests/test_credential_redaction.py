@@ -84,10 +84,11 @@ def test_redact_row_masks_every_column():
 def test_long_identifier_runs_are_linear():
     import time
     blob = ('aB3dE5_token.Secret-' * 50000) + ' password'
-    started = time.monotonic()
+    # Processor time stands still while a busy machine runs something else.
+    started = time.process_time()
     for value in (blob, json.dumps({'tool_result': blob}), 'token=' + blob):
         credential_edits(value)
-    assert time.monotonic() - started < 3
+    assert time.process_time() - started < 3
 
 
 def test_generated_v2_and_approval_credentials_mask_in_place_identically_to_go():
@@ -124,10 +125,11 @@ def test_v2_prefixes_inside_long_encoded_payloads_stay_and_are_linear():
     unit = 'Qx9-irt_' + 'aB3_' * 11 + 'igt_isql_iaptc_pdwat_' + 'abcdefghijklmnop_' + '0a' * 32
     blob = unit * 500
     spaced = ' '.join('irt_' + 'aB3_' * 11 for _ in range(2000))
-    started = time.monotonic()
+    # Processor time stands still while a busy machine runs something else.
+    started = time.process_time()
     for value in (blob, json.dumps({'tool_result': blob}), spaced, 'payload=' + blob):
         assert redact_credentials(value) == value
-    assert time.monotonic() - started < 3
+    assert time.process_time() - started < 3
 
 
 def test_only_an_approval_stub_with_its_own_marker_survives_a_second_pass():
@@ -286,10 +288,11 @@ def test_a_cut_copy_of_masked_text_holds_no_value_and_no_broken_marker():
 def test_number_heavy_text_beside_labels_is_linear():
     import time
     table = 'SSN report\n' + '\n'.join('%09d, 5 6 7 8, 17%%2020-01-02' % (n * 7919 % 10**9) for n in range(60000))
-    started = time.monotonic()
+    # Processor time stands still while a busy machine runs something else.
+    started = time.process_time()
     for value in (table, json.dumps({'text': table}), json.dumps(['SSN'] + ['%09d' % n for n in range(20000)])):
         credential_edits(value)
-    assert time.monotonic() - started < 12
+    assert time.process_time() - started < 12
 
 
 # Input that makes a careless pattern read the same characters again and again:

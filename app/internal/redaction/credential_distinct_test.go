@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -138,14 +139,16 @@ func TestV2PrefixesInsideLongEncodedPayloadsStay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	started := time.Now()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	started := cpuTime(t)
 	for _, value := range []string{blob, string(quoted), strings.Join(spaced, " "), "payload=" + blob} {
 		if redactCredentials(value) != value {
 			t.Fatal("an encoded payload was changed")
 		}
 	}
-	if elapsed := time.Since(started); elapsed > 3*time.Second {
-		t.Fatalf("took %s", elapsed)
+	if used := cpuTime(t) - started; used > 3*time.Second {
+		t.Fatalf("used %s of processor time", used)
 	}
 }
 

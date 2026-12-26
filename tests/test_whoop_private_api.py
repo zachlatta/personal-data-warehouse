@@ -283,11 +283,12 @@ def test_a_refusal_never_carries_a_token_a_cookie_or_the_account(status, payload
 
 def test_redacting_a_huge_page_is_quick() -> None:
     client, _ = make_client([FakeResponse(403, None, text="word " + "a" * 2_000_000)])
-    started = time.monotonic()
+    # Processor time stands still while a busy machine runs something else.
+    started = time.process_time()
 
     with pytest.raises(WhoopPrivateRefreshRefusedError, match="body=word"):
         client.refresh()
-    assert time.monotonic() - started < 5
+    assert time.process_time() - started < 5
 
 
 def test_a_throttled_refresh_says_who_throttled_it() -> None:
