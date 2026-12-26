@@ -18948,7 +18948,9 @@ class PostgresWarehouse:
             )
             self._command("COMMIT")
         except Exception:
-            self._command("ROLLBACK")
+            # On a lost connection the rollback fails as well; report the first error.
+            with suppress(Exception):
+                self._command("ROLLBACK")
             raise
 
     def insert_apple_voice_memos_enrichments(self, rows: list[dict[str, Any]]) -> None:

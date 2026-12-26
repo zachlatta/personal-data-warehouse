@@ -357,6 +357,23 @@ def test_a_transcripts_segments_are_stored_all_or_nothing(voice, monkeypatch):
     assert set(_feed(voice)) == {"control"}
 
 
+def test_a_failed_segment_write_reports_its_own_error_when_the_rollback_fails_too(voice, monkeypatch):
+    # On a lost connection the ROLLBACK fails as well; the first error is the
+    # one to report.
+    def lost(_rows):
+        raise RuntimeError("the insert failed")
+
+    def command(sql, params=None):
+        if sql == "ROLLBACK":
+            raise psycopg2.InterfaceError("connection already closed")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(voice, "insert_apple_voice_memos_transcript_segments", lost)
+        patched.setattr(voice, "_command", command)
+        with pytest.raises(RuntimeError, match="the insert failed"):
+            _labels(voice, "control", ("A",))
+
+
 def test_go_feed_delivers_an_early_memo_once_more_when_it_is_enriched():
     from tests.go_test_runner import run_go_test
 
