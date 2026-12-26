@@ -365,7 +365,8 @@
     if (!state.requestId) return Promise.resolve();
     return request("tools/call", { name: STATUS_TOOL, arguments: { request_id: state.requestId } }).then(function (result) {
       var data = parseResult(result);
-      if (!data || result.isError || data.error) {
+      // A status has the request's own error; only an answer without a request is a failed read.
+      if (!data || result.isError || !data.request_id) {
         var message = (data && data.error) || "status unavailable";
         // The request is not there (or not this agent's): polling cannot
         // change that, so stop instead of asking for half an hour.

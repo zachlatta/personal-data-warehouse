@@ -35,6 +35,7 @@ globalThis.location = { search: "" };
 globalThis.localStorage = { getItem: () => "example" };
 const { mount } = await import("../mutations.js");
 const { renderGmailMessage } = await import("../mutation_messages.js");
+const { createReviewForm } = await import("../review_form.js");
 
 // The first button under node whose label begins this way.
 function find(node, label) {
@@ -107,6 +108,12 @@ const lost = (id, provider, operation, words, rest = {}) => ({
   error: "The example " + words + ": Google's answer was lost.", ...rest,
 });
 const contact = { op: "create_contact", person: { names: [{ givenName: "Example" }] } };
+// How often a drawn request says a mutation's error, rows that are open included.
+function told(node, error) {
+  node.all((el) => el.tagName === "DETAILS" && el.open).forEach((el) => el.handlers.toggle?.());
+  return node.all((el) => /(^| )bad( |$)/.test(el.className) && el.textContent === error).length;
+}
+// Every kind of card, each in a failed request.
 for (const mutation of [
   lost("send", "gmail", "gmail.send_email", "may have been sent", { email: { delivery_mode: "send", message: { to: ["guest-one@example.com"], subject: "Example" } } }),
   lost("draft", "gmail", "gmail.send_email", "may have applied", { email: { delivery_mode: "draft", message: { to: ["guest-one@example.com"], subject: "Example" } } }),
@@ -114,15 +121,112 @@ for (const mutation of [
   lost("update", "google_calendar", "calendar.update_event", "may have been sent", { payload: { patch: { summary: "New" } }, preview: { event } }),
   lost("contact", "google_people", "contacts.batch_mutation", "may have applied", { payload: { operations: [contact] }, preview: { operations: [contact] } }),
   lost("folder", "google_drive", "google_drive.create_folder", "may have applied", { payload: { name: "Example", parent_id: "parent" } }),
+  lost("delete", "google_calendar", "calendar.delete_event", "may have been sent", { preview: { event } }),
+  lost("archive", "gmail", "gmail.archive_threads", "failed", { payload: { thread_ids: ["thread-1"] } }),
+  lost("labels", "gmail", "gmail.modify_thread_labels", "failed", { payload: { thread_ids: ["thread-1"], add_labels: ["Example"] } }),
+  lost("filter", "gmail", "gmail.create_filter", "failed"),
+  lost("note", "apple_notes", "apple_notes.create_note", "failed"),
+  lost("card", "apple_contacts", "apple_contacts.update_contact", "failed"),
+  lost("messages-read", "apple_messages", "apple_messages.mark_read", "failed"),
+  lost("text", "android_messages", "android_messages.send_message", "failed"),
+  lost("slack-read", "slack", "slack.mark_conversation_read", "failed"),
+  lost("slack-send", "slack", "slack.send_message", "failed"),
+  lost("print", "printer", "printer.print_document", "failed", { preview: { print_document: { filename: "example.pdf" } } }),
+  lost("thermostat", "resideo", "resideo.set_thermostat", "failed", { preview: { thermostat: { device_id: "example" } } }),
+  lost("policy", "pdw", "pdw.mutation_policy", "failed"),
 ]) {
-  test("a lost answer is told on the page: " + mutation.id, async () => {
+  test("a failure is told once in a chat's card: " + mutation.id, () => {
+    const box = new Node("div");
+    const request = { id: "lost", status: "failed", mutations: [mutation] };
+    createReviewForm(box, { requestId: "lost", status: "failed", mutations: 1, pending: false, request }, { tell() {} }).render();
+    assert.equal(told(box, mutation.error), 1);
+  });
+  test("a failure is told once on the page: " + mutation.id, async () => {
     const id = "lost-" + mutation.id;
     const request = { id, status: "failed", title: "Example", mutation_count: 1, pending_mutation_count: 0, mutations: [mutation] };
     const { container, view } = open({ params: { id }, ahead: Promise.resolve(request) });
     await view.ready;
-    assert.equal(container.all((el) => /(^| )bad( |$)/.test(el.className) && el.textContent === mutation.error).length, 1);
+    assert.equal(told(container, mutation.error), 1);
   });
 }
+
+test("threads that failed for one reason say it once, and each other reason too", () => {
+  const box = new Node("div");
+  const thread = (id, error) => ({ ...lost(id, "gmail", "gmail.archive_threads", "failed", { payload: { thread_ids: [id] } }), error });
+  const request = { id: "lost", status: "failed", mutations: [thread("a", "one"), thread("b", "one"), thread("c", "two"), thread("d", "")] };
+  createReviewForm(box, { requestId: "lost", status: "failed", mutations: 4, pending: false, request }, { tell() {} }).render();
+  assert.deepEqual([told(box, "one"), told(box, "two"), told(box, "")], [1, 1, 0]);
+});
+
+// Draws one request on both surfaces and gives each to check.
+async function onBoth(request, check) {
+  const box = new Node("div");
+  createReviewForm(box, { requestId: request.id, status: request.status, mutations: request.mutations.length, pending: false, request }, { tell() {} }).render();
+  check(box, "chat");
+  const { container, view } = open({ params: { id: request.id }, ahead: Promise.resolve({ title: "Example", mutation_count: request.mutations.length, pending_mutation_count: 0, ...request }) });
+  await view.ready;
+  check(container, "page");
+}
+const times = (node, words) => node.textContent.split(words).length - 1;
+const unfold = (node) => node.all((el) => el.tagName === "DETAILS" && el.open).forEach((el) => el.handlers.toggle?.());
+const slackRows = (node) => node.all((el) => el.className === "slack-review-row");
+
+const sameKind = {
+  "1password": ["onepassword", "onepassword.get_credential", {}],
+  email: ["gmail", "gmail.send_email", { email: { delivery_mode: "send", message: {} } }],
+  archive: ["gmail", "gmail.archive_threads", { payload: { thread_ids: ["thread-1"] } }],
+  contacts: ["google_people", "contacts.batch_mutation", { payload: { operations: [contact] }, preview: { operations: [contact] } }],
+  event: ["google_calendar", "calendar.create_event", { preview: { event } }],
+  note: ["apple_notes", "apple_notes.create_note", {}],
+  card: ["apple_contacts", "apple_contacts.update_contact", {}],
+  text: ["android_messages", "android_messages.send_message", {}],
+  "slack-send": ["slack", "slack.send_message", {}],
+  "slack-read": ["slack", "slack.mark_conversation_read", {}],
+};
+for (const status of ["failed_terminal", "rejected", "withdrawn"]) {
+  for (const [kind, [provider, operation, rest]] of Object.entries(sameKind)) {
+    for (const count of [1, 3]) {
+      test(`a reason the request gives is not said again: ${count} ${status} ${kind}`, async () => {
+        const reason = "Example reason";
+        const list = Array.from({ length: count }, (_, i) => ({ ...lost("m" + i, provider, operation, "", rest), status, error: reason + "\n" }));
+        await onBoth({ id: ["same", status, kind, count].join("-"), status, error: reason, withdrawn_by: "agent-a", mutations: list }, (node, surface) => {
+          unfold(node);
+          assert.equal(times(node, reason), 1, surface);
+          if (kind === "slack-read") assert.deepEqual(slackRows(node).map((row) => !!row.open), list.map(() => false), surface);
+        });
+      });
+    }
+  }
+}
+
+for (const [kind, [provider, operation, rest]] of Object.entries(sameKind)) {
+  test("a change's own reason is said beside the request's: " + kind, async () => {
+    const change = { ...lost("m1", provider, operation, "", rest), error: "Own reason" };
+    await onBoth({ id: "differ-" + kind, status: "failed_terminal", error: "Request reason", mutations: [change] }, (node, surface) => {
+      unfold(node);
+      assert.deepEqual([times(node, "Own reason"), times(node, "Request reason")], [1, 1], surface);
+    });
+  });
+}
+
+test("of many Slack rows only the one with its own reason is open", async () => {
+  const row = (id, error) => ({ ...lost(id, "slack", "slack.mark_conversation_read", ""), error });
+  await onBoth({ id: "slack-own", status: "failed_terminal", error: "Request reason", mutations: [row("a", "Request reason"), row("b", "Own reason"), row("c", "")] }, (node, surface) => {
+    unfold(node);
+    assert.deepEqual(slackRows(node).map((el) => !!el.open), [false, true, false], surface);
+    assert.deepEqual([times(node, "Own reason"), times(node, "Request reason")], [1, 1], surface);
+  });
+});
+
+test("contact changes that failed for one reason say it once, and each other reason too", async () => {
+  const change = (id, error) => ({ ...lost(id, ...sameKind.contacts.slice(0, 2), "", sameKind.contacts[2]), error });
+  await onBoth({ id: "contacts-one", status: "failed_terminal", mutations: [change("a", "one-reason"), change("b", "one-reason")] }, (node, surface) => {
+    assert.equal(times(node, "one-reason"), 1, surface);
+  });
+  await onBoth({ id: "contacts-many", status: "failed_terminal", error: "all-reason", mutations: [change("a", "one-reason"), change("b", "two-reason"), change("c", "all-reason")] }, (node, surface) => {
+    assert.deepEqual(["one-reason", "two-reason", "all-reason"].map((words) => times(node, words)), [1, 1, 1], surface);
+  });
+});
 
 const files = [
   { filename: "one.txt", content_type: "text/plain", size_bytes: 3 },

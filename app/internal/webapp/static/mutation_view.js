@@ -238,6 +238,14 @@ export function isSlackSendMessageMutation(m) {
   return m.provider === "slack" && m.operation === SLACK_SEND_MESSAGE;
 }
 
+// withOwnError is the mutation as its card draws it: without an error that only
+// repeats the request's, which the request's heading already shows. Rejecting,
+// withdrawing and an expired approval write one reason to both.
+export function withOwnError(request, mutation) {
+  const error = trimStr(mutation.error);
+  return error && error === trimStr(request && request.error) ? { ...mutation, error: "" } : mutation;
+}
+
 // groupMutations mirrors renderMutationList: Gmail thread mutations group by
 // operation+account+label changes, contact mutations by account, everything
 // else stands alone. Groups keep the position of their first member and report

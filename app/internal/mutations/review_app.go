@@ -195,6 +195,16 @@ func proposedByCaller(ctx context.Context, request Request) bool {
 	return request.RequestedBy == requestActor(ctx)
 }
 
+// ownError is a mutation's error unless it only repeats the request's, which the
+// view shows by itself (mutation_view.js's withOwnError). It compares the whole
+// texts: the two are clipped to different lengths.
+func ownError(request Request, m Mutation) string {
+	if strings.TrimSpace(m.Error) == strings.TrimSpace(request.Error) {
+		return ""
+	}
+	return m.Error
+}
+
 func (s *Service) reviewStatusFor(request Request) ReviewStatus {
 	out := ReviewStatus{
 		RequestID:     request.ID,
@@ -221,7 +231,7 @@ func (s *Service) reviewStatusFor(request Request) ReviewStatus {
 			Service: m.Provider,
 			Account: m.Account,
 			Status:  m.Status,
-			Error:   clip(m.Error, 400),
+			Error:   clip(ownError(request, m), 400),
 			Payload: payloadPreview(m.Payload),
 		})
 	}

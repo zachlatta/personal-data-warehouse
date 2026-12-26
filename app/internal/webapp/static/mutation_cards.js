@@ -45,6 +45,11 @@ function renderGmailLabelChanges(payload, threadCount) {
   return section;
 }
 
+// Changes of one group usually fail for one reason, so each reason is told once.
+function appendGroupErrors(article, group) {
+  for (const error of new Set(group.mutations.map((m) => V.trimStr(m.error)).filter(Boolean))) article.appendChild(h("p", "bad", error));
+}
+
 function renderGmailGroup(group) {
   const verb = V.gmailMutationGroupVerb(group.operation);
   const threads = V.gmailMutationGroupThreads(group.mutations);
@@ -52,6 +57,7 @@ function renderGmailGroup(group) {
   const article = h("article", "mut gmail");
   article.appendChild(mutationHead(verb, V.gmailMutationGroupTitle(verb, threads.length), V.gmailMutationGroupStatus(group.status, group.mutations.length)));
   article.appendChild(h("p", "mmeta m", group.operation + " for " + group.account));
+  appendGroupErrors(article, group);
   if (group.operation === V.GMAIL_MODIFY_THREAD_LABELS) {
     article.appendChild(renderGmailLabelChanges(payload, threads.length));
   } else {
@@ -153,7 +159,7 @@ function renderContactGroup(group) {
   const article = h("article", "mut contacts");
   article.appendChild(mutationHead("Contacts", V.contactMutationGroupTitle(operations.length), V.gmailMutationGroupStatus(group.status, group.mutations.length)));
   article.appendChild(h("p", "mmeta m", "contacts.batch_mutation for " + group.account));
-  for (const mutation of group.mutations) if (mutation.error) article.appendChild(h("p", "bad", mutation.error));
+  appendGroupErrors(article, group);
   const list = h("div", "contact-ops");
   operations.forEach((view) => list.appendChild(renderContactOperation(view)));
   article.appendChild(list);
@@ -285,6 +291,7 @@ function renderAppleNotes(mutation) {
   const article = h("article", "mut notes");
   article.appendChild(mutationHead("Apple Notes", note.heading, mutation.status));
   article.appendChild(h("p", "mmeta m", mutation.operation + " for " + mutation.account));
+  if (mutation.error) article.appendChild(h("p", "bad", mutation.error));
   article.appendChild(dl([["Title", note.name], ["Folder", note.folder], ["Note", note.noteId], ["Changes", note.changes.join(", ")]]));
   if (note.body) article.appendChild(pre(note.body));
   return article;
@@ -330,6 +337,7 @@ function renderAppleContacts(mutation) {
   const article = h("article", "mut contacts");
   article.appendChild(mutationHead("Apple Contacts", view.heading, mutation.status));
   article.appendChild(h("p", "mmeta m", mutation.operation + " for " + mutation.account));
+  if (mutation.error) article.appendChild(h("p", "bad", mutation.error));
   if (view.mergeProblems.length) article.appendChild(h("p", "bad", "This merge will stop without deleting anything: " + view.mergeProblems.join(" ")));
   if (view.destructive) article.appendChild(h("p", "bad", "Destructive: " + view.changes.filter((c) => c.includes("removed") || c.includes("replaced") || c.includes("deleted")).join("; ")));
   const proposed = h("section", "contact-proposed");
@@ -414,7 +422,8 @@ function renderSlackMarkReadBody(mutation, view, requestReason) {
   return body;
 }
 
-export function renderSlackMarkRead(request, mutation, suppliedView) {
+export function renderSlackMarkRead(request, change, suppliedView) {
+  const mutation = V.withOwnError(request, change); // a batch draws its rows without renderMutationItem
   const view = suppliedView || V.slackMarkReadView(mutation);
   const node = h("details", "slack-review-row");
   const summary = h("summary", "slack-review-summary");
@@ -456,6 +465,7 @@ export function renderSlackMarkRead(request, mutation, suppliedView) {
     rendered = true;
     node.appendChild(renderSlackMarkReadBody(mutation, view, request && request.reason));
   });
+  if (mutation.error) node.open = true; // the body is where a failure is told
   return node;
 }
 
@@ -713,9 +723,10 @@ export function renderEditorOpener(request, mutation, actions = {}) {
 
 // renderMutationItem draws one item of V.groupMutations.
 export function renderMutationItem(request, item, actions = {}) {
-  const card = item.kind === "gmail" ? renderGmailGroup(item)
-    : item.kind === "contact" ? renderContactGroup(item)
-      : renderMutation(request, item.mutation, actions);
+  const group = item.mutations && { ...item, mutations: item.mutations.map((m) => V.withOwnError(request, m)) };
+  const card = item.kind === "gmail" ? renderGmailGroup(group)
+    : item.kind === "contact" ? renderContactGroup(group)
+      : renderMutation(request, V.withOwnError(request, item.mutation), actions);
   if (request.status !== "pending_review") return card;
   if (card.tagName === "DETAILS") card.open = true; // what is decided is in sight
   // Every change of a group is the same kind, so one note speaks for all.

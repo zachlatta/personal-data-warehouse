@@ -294,6 +294,53 @@ if (!evil.document.getElementById("open").disabled) fail("a javascript: link was
 `)
 }
 
+// A mutation's error is on the view's own list, once, and the frame that also
+// draws the mutation is not there. What the request already says is not repeated.
+func TestReviewAppTellsAFailureOnce(t *testing.T) {
+	long := "Long reason" + strings.Repeat(" example", 200)
+	for _, status := range []string{"failed_terminal", "rejected", StatusWithdrawn} {
+		for _, tc := range []struct {
+			name, request string
+			mutations     []string
+			told          []string
+		}{
+			{"only the mutation's", "", []string{"Own reason"}, []string{"Own reason"}},
+			{"the request's again", "Same reason", []string{"Same reason\n", "Same reason"}, []string{"Same reason"}},
+			{"a long one of the request's again", long, []string{long}, []string{"Long reason"}},
+			{"one of each", "Request reason", []string{"Own reason", "Request reason"}, []string{"Own reason", "Request reason"}},
+		} {
+			t.Run(status+" "+tc.name, func(t *testing.T) {
+				request := reviewAppRequest()
+				request.Status, request.Error = status, tc.request
+				first := request.Mutations[0]
+				request.Mutations, request.MutationCount = nil, len(tc.mutations)
+				for i, reason := range tc.mutations {
+					m := first
+					m.ID, m.Status, m.Error = "mut-"+strconv.Itoa(i+1), status, reason
+					request.Mutations = append(request.Mutations, m)
+				}
+				got, err := NewService(newAPIFakeStore(request), Config{BaseURL: "https://pdw.example.test"}).ReviewStatus(agentContext("tok-a", "agent-a"), ReviewStatusInput{RequestID: "req-1"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, _ := json.Marshal(map[string]any{"status": got, "told": tc.told})
+				mcpappstest.Run(t, ReviewAppHTML("https://pdw.example.test"), data, reviewAppScenarioPrelude+`
+const poll = await v.next((m) => m.method === "tools/call", "poll");
+v.respond(poll.id, { content: [{ type: "text", text: JSON.stringify(data.status) }] });
+await v.settle();
+const badge = v.document.getElementById("status").textContent;
+if (badge !== data.status.status.replace(/_/g, " ")) fail("the status is not shown: " + badge);
+for (const reason of data.told) {
+  const told = v.document.getElementById("app").textContent.split(reason).length - 1;
+  if (told !== 1) fail(JSON.stringify(reason) + " is told " + told + " times");
+}
+if (frame()) fail("a decided request is framed too");
+`)
+			})
+		}
+	}
+}
+
 // reviewAppScenarioPrelude mounts the view fast-forwarded, answers
 // initialize, and delivers a pending proposal; it leaves `v` and `frame()`.
 const reviewAppScenarioPrelude = `
