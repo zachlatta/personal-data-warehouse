@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 )
 
 type heartbeatRecorder struct {
@@ -179,12 +180,19 @@ func TestHeartbeatFallsBackToTheProjectDotenv(t *testing.T) {
 
 func TestHeartbeatReportsFailedPipelinesAndExitsOne(t *testing.T) {
 	rec := &heartbeatRecorder{status: http.StatusInternalServerError}
-	srv := httptest.NewServer(rec)
+	srv := httptest.NewUnstartedServer(rec)
+	// A connection that outlives its answer would keep the fake clock still.
+	srv.Config.SetKeepAlivesEnabled(false)
+	srv.Start()
 	defer srv.Close()
 	pinHeartbeatHostname(t, "crobat", nil)
 	env := isolatedEnv(t, map[string]string{"PDW_API_URL": srv.URL, "PDW_SECRET_TOKEN": "secret-token"})
 	var out, errBuf bytes.Buffer
-	code := runHeartbeat([]string{"--pipeline", "claude_code,codex", "--exit-code", "0"}, &out, &errBuf, env, "", "")
+	var code int
+	// The client waits between its attempts; in the bubble that takes no time.
+	synctest.Test(t, func(*testing.T) {
+		code = runHeartbeat([]string{"--pipeline", "claude_code,codex", "--exit-code", "0"}, &out, &errBuf, env, "", "")
+	})
 	if code != 1 {
 		t.Fatalf("exit=%d want 1", code)
 	}

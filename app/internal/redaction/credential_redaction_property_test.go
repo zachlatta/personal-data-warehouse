@@ -281,17 +281,27 @@ func (f credentialFixture) conversationCorpus() []string {
 
 func TestGeneratedConversationTextMasksIdenticallyToPythonAndOnlyOnce(t *testing.T) {
 	fixture := loadCredentialFixture(t)
+	corpus := fixture.conversationCorpus()
+	masked := make([]string, len(corpus))
+	checks := newPropertyChecks()
+	for i, value := range corpus {
+		checks.add(func() error {
+			cleaned := redactCredentials(value)
+			masked[i] = cleaned
+			if redactCredentials(cleaned) != cleaned {
+				return fmt.Errorf("%d: not idempotent", i)
+			}
+			if both := redactCardText(value, false); redactCardText(both, false) != both {
+				return fmt.Errorf("%d: not idempotent with cards", i)
+			}
+			return nil
+		})
+	}
+	checks.wait(t)
 	digest := sha256.New()
-	for i, value := range fixture.conversationCorpus() {
-		cleaned := redactCredentials(value)
+	for _, cleaned := range masked {
 		digest.Write([]byte(cleaned))
 		digest.Write([]byte{0})
-		if redactCredentials(cleaned) != cleaned {
-			t.Fatalf("%d: not idempotent", i)
-		}
-		if both := redactCardText(value, false); redactCardText(both, false) != both {
-			t.Fatalf("%d: not idempotent with cards", i)
-		}
 	}
 	if got := hex.EncodeToString(digest.Sum(nil)); got != fixture.Conversation.RedactedSHA256 {
 		t.Fatalf("masked text digest %s differs from the shared fixture", got)
@@ -331,21 +341,28 @@ func (f credentialFixture) wideGapCorpus() []credentialCorpusItem {
 
 func TestDigitGroupsFarApartNeedALabelAndNothingElse(t *testing.T) {
 	masked := 0
+	checks := newPropertyChecks()
 	for _, item := range loadCredentialFixture(t).wideGapCorpus() {
 		value, expected := item.input, item.expected
 		for range 3 {
-			if got := redactCredentials(value); got != expected {
-				t.Fatalf("%s: got %q want %q", item.name, got, expected)
-			}
-			if redactCredentials(expected) != expected {
-				t.Fatalf("%s: not idempotent", item.name)
-			}
+			// Each check keeps its own pair: the loop wraps value and expected again.
+			input, want := value, expected
+			checks.add(func() error {
+				if got := redactCredentials(input); got != want {
+					return fmt.Errorf("%s: got %q want %q", item.name, got, want)
+				}
+				if redactCredentials(want) != want {
+					return fmt.Errorf("%s: not idempotent", item.name)
+				}
+				return nil
+			})
 			if value != expected {
 				masked++
 			}
 			value, expected = `{"text":`+testJSONQuote(value)+`}`, `{"text":`+testJSONQuote(expected)+`}`
 		}
 	}
+	checks.wait(t)
 	if masked < 5000 {
 		t.Fatalf("only %d masked", masked)
 	}
@@ -451,14 +468,19 @@ func TestEachCredentialShapeMasksOnlyTheSecret(t *testing.T) {
 }
 
 func TestGeneratedCredentialWrappersMaskIdentically(t *testing.T) {
+	checks := newPropertyChecks()
 	for _, item := range loadCredentialFixture(t).corpus() {
-		if got := redactCredentials(item.input); got != item.expected {
-			t.Fatalf("%s: got %q want %q", item.name, got, item.expected)
-		}
-		if redactCredentials(item.expected) != item.expected {
-			t.Fatalf("%s: not idempotent", item.name)
-		}
+		checks.add(func() error {
+			if got := redactCredentials(item.input); got != item.expected {
+				return fmt.Errorf("%s: got %q want %q", item.name, got, item.expected)
+			}
+			if redactCredentials(item.expected) != item.expected {
+				return fmt.Errorf("%s: not idempotent", item.name)
+			}
+			return nil
+		})
 	}
+	checks.wait(t)
 }
 
 func TestCardAndCredentialBoundariesCompose(t *testing.T) {

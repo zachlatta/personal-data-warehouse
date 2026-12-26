@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -94,5 +96,17 @@ func TestParsePSLine(t *testing.T) {
 	ppid, started, comm, err := parsePSLine("  123 Wed Sep 24 13:41:02 2026 /usr/bin/node\n")
 	if err != nil || ppid != 123 || started != "Wed Sep 24 13:41:02 2026" || comm != "/usr/bin/node" {
 		t.Fatalf("got %d %q %q %v", ppid, started, comm, err)
+	}
+}
+
+// The other tests run a stand-in ps (main_test.go); this one runs the machine's.
+func TestProcessInfoReadsARealProcess(t *testing.T) {
+	if realPS == "" {
+		t.Fatal("no ps on PATH")
+	}
+	t.Setenv("PATH", filepath.Dir(realPS))
+	ppid, started, comm, err := processInfo(os.Getpid())
+	if err != nil || ppid != os.Getppid() || started == "" || comm == "" {
+		t.Fatalf("got parent %d (want %d), started %q, command %q, error %v", ppid, os.Getppid(), started, comm, err)
 	}
 }

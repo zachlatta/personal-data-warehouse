@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/ingestclient"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/common"
@@ -154,11 +155,14 @@ func TestRunReportsABlockedNetworkAsADeliberateSkip(t *testing.T) {
 }
 
 func TestRunFailsLoudlyWhenTheAppRefuses(t *testing.T) {
-	env, root := cliEnv(t)
-	code, _, errOut := runCLI(t, stateArgs(root), env, ingestclient.Config{BaseURL: "http://127.0.0.1:1", Token: "secret"})
-	if code != 1 || errOut == "" {
-		t.Fatalf("a mid-run transport failure must exit non-zero: code=%d stderr=%q", code, errOut)
-	}
+	// The ingest client waits between its attempts; in the bubble that takes no time.
+	synctest.Test(t, func(t *testing.T) {
+		env, root := cliEnv(t)
+		code, _, errOut := runCLI(t, stateArgs(root), env, ingestclient.Config{BaseURL: "http://127.0.0.1:1", Token: "secret"})
+		if code != 1 || errOut == "" {
+			t.Fatalf("a mid-run transport failure must exit non-zero: code=%d stderr=%q", code, errOut)
+		}
+	})
 }
 
 func TestRunLoadsTheProjectDotenv(t *testing.T) {

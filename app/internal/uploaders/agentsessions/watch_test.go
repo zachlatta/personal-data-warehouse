@@ -158,17 +158,20 @@ func TestRunWatchShipsLinesAppendedDuringTheWindowThenExits(t *testing.T) {
 }
 
 func TestRunWatchFailsLoudlyWhenTheAppRefuses(t *testing.T) {
-	env, root := cliEnv(t)
-	args := append([]string{"--watch", "10m", "--interval", "20ms"}, stateArgs(root)...)
-	started := time.Now()
-	code, _, errOut := runCLI(t, args, env, ingestclient.Config{BaseURL: "http://127.0.0.1:1", Token: "secret"})
-	if code != 1 || errOut == "" {
-		t.Fatalf("code=%d stderr=%q", code, errOut)
-	}
-	// The ingest client's own retries take seconds; the window is minutes.
-	if time.Since(started) > time.Minute {
-		t.Fatal("a failed pass must end the window so the wrapper records the failure")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		env, root := cliEnv(t)
+		args := append([]string{"--watch", "10m", "--interval", "20ms"}, stateArgs(root)...)
+		started := time.Now()
+		code, _, errOut := runCLI(t, args, env, ingestclient.Config{BaseURL: "http://127.0.0.1:1", Token: "secret"})
+		if code != 1 || errOut == "" {
+			t.Fatalf("code=%d stderr=%q", code, errOut)
+		}
+		// On the bubble's clock the ingest client's own retries take seconds;
+		// the window is minutes.
+		if time.Since(started) > time.Minute {
+			t.Fatal("a failed pass must end the window so the wrapper records the failure")
+		}
+	})
 }
 
 func TestRunWatchRejectsANonPositiveInterval(t *testing.T) {
