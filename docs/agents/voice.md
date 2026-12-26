@@ -709,11 +709,15 @@ so all voice sources share its deduplication and resolved contents. Eligibility
 requires completed transcription AND current completed recording enrichment
 (`enriched_at >= transcribed_at`), a nonempty
 transcript, a nondeleted recording, and a recording timestamp in the last 48 hours.
+One case does not wait for enrichment: a Google Recorder or Apple Voice Memos memo with
+exactly one speaker label is listed once transcribed, with its raw transcript, source title
+and NULL enrichment fields, then delivered again when enriched.
 Calendar matching is part of recording enrichment: an unmatched outcome is eligible.
 Session continuity and merged-session enrichment are separate passes and do not
 hold back individual recordings; a later recording can change a session's membership.
 A consumer may therefore receive parts of a stopped-and-restarted memo separately.
-A new transcription hides the old enrichment until re-enrichment completes.
+A new transcription hides the old enrichment until re-enrichment completes (a one-speaker
+memo re-qualifies at once, with its new raw transcript and no enrichment).
 When it re-qualifies, the memo is delivered again at a new cursor position;
 consumers should upsert/deduplicate by `(source, account, recording_id)`.
 Disappearing or aged-out memos produce no deletion notices or tombstones.
