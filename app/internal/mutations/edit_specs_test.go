@@ -409,7 +409,8 @@ func TestOnlyAWaitingReviewCarriesEditors(t *testing.T) {
 
 // editedFixture is what the queue holds after an edit of each kind a worker
 // carries out. tests/test_edited_mutations.py hands the same file to the real
-// Python executors, and the Mac's workers read it in their own tests, so an editor cannot store what its worker does not take.
+// Python executors, and the Mac's workers read it in their own tests, so an
+// editor cannot store what its worker does not take.
 // UPDATE_EDITED_MUTATIONS=1 writes it again.
 const editedFixture = "../../../tests/fixtures/edited_mutations.json"
 

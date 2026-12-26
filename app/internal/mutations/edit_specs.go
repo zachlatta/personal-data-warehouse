@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/mail"
 	"slices"
 	"sort"
 	"strconv"
@@ -781,6 +782,18 @@ func errorPath(err error, paths []string) string {
 		}
 	}
 	return named
+}
+
+// sentence is a validator's message as a form shows it.
+func sentence(err error) string {
+	text := strings.TrimSuffix(strings.TrimPrefix(err.Error(), "mutation 0: "), ".")
+	return strings.ToUpper(text[:1]) + text[1:] + "."
+}
+
+// isEmailAddress reports whether text is one bare address, with no name.
+func isEmailAddress(text string) bool {
+	parsed, err := mail.ParseAddress(text)
+	return err == nil && parsed != nil && parsed.Address == text
 }
 
 // --- messages ---------------------------------------------------------------

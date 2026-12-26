@@ -267,12 +267,6 @@ func applyGmailLabelEdit(operation, nameKey string, m Mutation, fields map[strin
 	return payload, gmailSettingsEditedPreview(operation, m.Preview, payload), nil
 }
 
-// sentence is a validator's message as a form shows it.
-func sentence(err error) string {
-	text := strings.TrimSuffix(strings.TrimPrefix(err.Error(), "mutation 0: "), ".")
-	return strings.ToUpper(text[:1]) + text[1:] + "."
-}
-
 // --- against the mailbox and the rest of the request ------------------------
 
 // lookupEditedGmailLabels finishes an edit of a label, a filter or a

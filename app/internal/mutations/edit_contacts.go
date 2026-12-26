@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/mail"
 	"slices"
 	"strings"
 	"time"
@@ -256,11 +255,6 @@ func editGooglePersonField(key string, stored, value any, field editField) ([]an
 		out = append(out, row.Row)
 	}
 	return out, nil
-}
-
-func isEmailAddress(text string) bool {
-	parsed, err := mail.ParseAddress(text)
-	return err == nil && parsed != nil && parsed.Address == text
 }
 
 func googleDisplayName(name map[string]any) string {

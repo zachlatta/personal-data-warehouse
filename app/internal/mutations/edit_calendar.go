@@ -1,7 +1,6 @@
 package mutations
 
 import (
-	"net/mail"
 	"strings"
 	"time"
 )
@@ -351,7 +350,7 @@ func editCalendarGuests(stored, value any, path string) ([]any, error) {
 		email, _ := next["email"].(string)
 		email = strings.TrimSpace(email)
 		key := strings.ToLower(email)
-		if parsed, err := mail.ParseAddress(email); err != nil || parsed.Address != email {
+		if !isEmailAddress(email) {
 			return nil, invalidEdit(path, "Not an email address: "+email)
 		}
 		if seen[key] {
